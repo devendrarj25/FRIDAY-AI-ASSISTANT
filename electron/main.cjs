@@ -3,48 +3,10 @@
 // providers, spawns the local Python kernel, then loads the React UI and keeps
 // watching the workspace for changes.
 
-// Installer smoke passes these on the command line as well as the environment.
-// A GUI process started with redirected standard handles does not always see
-// the parent's environment. The arguments still arrive. Apply them before any
-// other startup work so a headless failure can see the mode, and so the
-// software compositor is selected before Chromium creates a renderer.
-function applyLaunchArgs() {
-  for (const arg of process.argv) {
-    if (arg === "--friday-boot-selftest" || arg === "friday-boot-selftest") {
-      process.env.FRIDAY_BOOT_SELFTEST = "1";
-    }
-    if (arg === "--friday-readiness" || arg === "friday-readiness") {
-      process.env.FRIDAY_READINESS = "1";
-    }
-    const workspaceArg = arg.startsWith("--friday-workspace=")
-      ? arg.slice("--friday-workspace=".length)
-      : arg.startsWith("friday-workspace=")
-        ? arg.slice("friday-workspace=".length)
-        : "";
-    if (workspaceArg) {
-      process.env.FRIDAY_WORKSPACE_ROOT = workspaceArg.replace(/^["']|["']$/g, "");
-    }
-    const pythonArg = arg.startsWith("--friday-python=")
-      ? arg.slice("--friday-python=".length)
-      : arg.startsWith("friday-python=")
-        ? arg.slice("friday-python=".length)
-        : "";
-    if (pythonArg) {
-      process.env.FRIDAY_PYTHON = pythonArg.replace(/^["']|["']$/g, "");
-    }
-    const progressArg = arg.startsWith("--friday-progress=")
-      ? arg.slice("--friday-progress=".length)
-      : "";
-    if (progressArg) {
-      process.env.FRIDAY_READINESS_PROGRESS = progressArg.replace(/^["']|["']$/g, "");
-    }
-    const portArg = arg.startsWith("--friday-kernel-port=")
-      ? arg.slice("--friday-kernel-port=".length)
-      : "";
-    if (portArg) process.env.FRIDAY_KERNEL_PORT = portArg.replace(/^["']|["']$/g, "");
-  }
-}
-applyLaunchArgs();
+// Installer smoke passes these on the command line as well as the environment. A GUI process started with redirected
+// standard handles does not always see the parent's environment. The arguments still arrive. Apply them before any
+// other startup work so a headless failure can see the mode (electron/pre-ready.cjs).
+require("./pre-ready.cjs").applyLaunchArgs();
 
 function headlessFatalMode() {
   return (
@@ -203,8 +165,14 @@ const {
 // it can run beside an installed FRIDAY without touching it. This must run before anything reads `userData`, asks for
 // the single-instance lock or registers a window.
 const portableData = require("./portable-data.cjs");
-const localEngines = require("./local-engines.cjs");
-const portableMode = portableData.prepare(app, process.env);
+const { lazyModule } = require("./lazy-module.cjs");
+const loadHooks = require("./lazy-hooks.cjs").createLoadHooks({ log: (line) => log(line) });
+const localEngines = lazyModule(() => require("./local-engines.cjs"));
+// The portable folders, the graphics fallback and the Chromium switches are decided before the app is ready, in
+// electron/pre-ready.cjs (the bootstrap entry runs it first; here it is a no-op the second time).
+const preReady = require("./pre-ready.cjs");
+const preReadyState = preReady.apply({ app });
+const { portableMode, gpuGuard } = preReadyState;
 const PORTABLE_RUN = portableMode.portable;
 
 // The shortcut starts FRIDAY with the program folder as its current directory, and every program FRIDAY starts and
@@ -233,6 +201,9 @@ try {
 // The first window: a small splash that appears the moment Electron is ready, before the folder, the settings and the
 // real window are worked on (electron/early-splash.cjs). The real window replaces it in `reveal`.
 const earlySplash = (() => {
+  // The bootstrap entry (electron/bootstrap.cjs) already put the splash on screen before this module loaded.
+  const early = globalThis.__fridayBootstrap && globalThis.__fridayBootstrap.splash;
+  if (early) return early;
   try {
     return require("./early-splash.cjs").create({
       app,
@@ -242,7 +213,13 @@ const earlySplash = (() => {
       loginArg: require("./login-item.cjs").LOGIN_ARG,
     });
   } catch {
-    return { shown: false, status() {}, close() {}, whenPainted: () => Promise.resolve() };
+    return {
+      shown: false,
+      status() {},
+      progress() {},
+      close() {},
+      whenPainted: () => Promise.resolve(),
+    };
   }
 })();
 
@@ -313,22 +290,8 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 
-// A graphics driver that crashed repeatedly last time: this start draws in software, which every PC can do.
-// The marker expires after a week; FRIDAY_FORCE_GPU=1 ignores it. See electron/system-health.cjs.
 const systemHealth = require("./system-health.cjs");
 const safeWrite = require("./safe-write.cjs");
-const gpuGuard = systemHealth.createGpuGuard({
-  fs,
-  file: path.join(app.getPath("userData"), "gpu-fallback.json"),
-  log: (message) => log(message),
-});
-if (
-  !process.env.FRIDAY_BOOT_SELFTEST &&
-  process.env.FRIDAY_READINESS !== "1" &&
-  gpuGuard.softwareMode()
-) {
-  app.disableHardwareAcceleration();
-}
 const readinessTrace = require("./readiness-trace.cjs");
 const appLifecycle = require("./app-lifecycle.cjs");
 const loginItem = require("./login-item.cjs");
@@ -337,6 +300,12 @@ const loginItem = require("./login-item.cjs");
 const bootPlan = require("./boot-plan.cjs");
 const gpuStatus = require("./gpu-status.cjs");
 const processPriority = require("./process-priority.cjs");
+/** Background inference (the model servers and workers FRIDAY started) drops to the lowest class under pressure. */
+const inferenceYield = require("./cpu-topology.cjs").createInferenceYield({
+  log: (message) => log(message),
+});
+/** pid -> role of every helper FRIDAY started and tracks (the EcoQoS opt-out reads the foreground ones). */
+const trackedRoles = new Map();
 const loopLag = require("./loop-lag.cjs").createLoopLag({
   log: (message) => log(message),
   // The resource governor rides this existing window (no timer of its own): see governorWindow below.
@@ -353,6 +322,102 @@ const priority = processPriority.createPriorityManager({
   },
   log: (message) => log(message),
 });
+// The staged start (electron/startup-scheduler.cjs): milestones are always recorded, and everything that is not needed
+// for the first paint or the first click waits for the first paint and then for a calm PC.
+const startupScheduler = require("./startup-scheduler.cjs");
+const hardwarePlanStore = require("./hardware-plan-store.cjs");
+let lastInputAtMs = Date.now();
+const scheduler = startupScheduler.createStartupScheduler({
+  startedAt: Date.now() - process.uptime() * 1000,
+  readLag: () => loopLag.read(),
+  lastInputAt: () => lastInputAtMs,
+  isBusy: () => {
+    try {
+      const snapshot =
+        typeof pressureMonitor !== "undefined" && pressureMonitor && pressureMonitor.snapshot();
+      return Boolean(snapshot && snapshot.level && snapshot.level !== "ok");
+    } catch {
+      return false;
+    }
+  },
+  log: (message) => log(message),
+});
+// Model residency (electron/model-residency.cjs): which local models stay loaded, for how long and what pins them, by
+// class and by this PC's tier. One table (config/capability-ttl.json and config/chat-tiers.json) for the governor, the
+// engines and the kernel; nothing here loads a model.
+const modelResidency = require("./model-residency.cjs");
+const residency = modelResidency.createResidency({
+  // The PC's total memory and video memory from the last hardware probe (the tier is set from the same probe).
+  getFacts: () => {
+    try {
+      const card = lastHardware && Array.isArray(lastHardware.gpus) ? lastHardware.gpus[0] : null;
+      const ramGb = Number(lastHardware?.memory?.totalGb) || 0;
+      return ramGb > 0
+        ? {
+            ramGb,
+            vramGb: card && Number(card.vramTotalMb) > 0 ? Number(card.vramTotalMb) / 1024 : 0,
+          }
+        : null;
+    } catch {
+      return null;
+    }
+  },
+  getPower: () => {
+    try {
+      const snapshot = typeof pressureMonitor !== "undefined" && pressureMonitor?.snapshot();
+      return snapshot ? { onBattery: Boolean(snapshot.onBattery), saver: false } : null;
+    } catch {
+      return null;
+    }
+  },
+  log: (line) => log(line),
+});
+/** Tell the scheduler and the residency policy the PC's tier at the same moment. */
+function applyPcTier(tier) {
+  scheduler.setTier(tier);
+  try {
+    residency.setTier(tier);
+  } catch {
+    /* the residency policy reads the tier from the PC's facts instead */
+  }
+}
+// Every helper FRIDAY starts and tracks (speech worker, wake word, sandbox and plugin runs, model servers) runs at
+// below-normal priority from its first instruction, so none of them competes with the window while it loads.
+appLifecycle.onTrackedSpawn((role, child) => {
+  if (processPriority.BACKGROUND_ROLES.has(role) && child && child.pid) {
+    priority.lowerChild(child.pid, role);
+    // Background inference gives way further while memory is tight or the window drops frames (governorWindow).
+    const pid = child.pid;
+    if (inferenceYield.track(pid, "background"))
+      child.once?.("exit", () => inferenceYield.untrack(pid));
+  }
+  if (child && child.pid) trackedRoles.set(child.pid, role);
+});
+for (const [name, at] of Object.entries(
+  (globalThis.__fridayBootstrap && globalThis.__fridayBootstrap.marks) || {},
+)) {
+  scheduler.milestone(name, undefined, at);
+}
+scheduler.milestone("process-start");
+scheduler.milestone("main-loaded");
+let firstPaintResolve = () => {};
+/** Resolves when the real window has been shown, or after `maxMs`: the work that waits for the first paint. */
+const firstPaint = new Promise((resolve) => {
+  firstPaintResolve = resolve;
+});
+function afterFirstPaint(maxMs = 3000) {
+  return Promise.race([
+    firstPaint,
+    new Promise((resolve) => {
+      const timer = setTimeout(resolve, maxMs);
+      timer.unref?.();
+    }),
+  ]);
+}
+/** A module that was read lazily the first time something used it: recorded so a slow first use shows in the log. */
+function noteModuleLoad(name, ms) {
+  if (ms >= 25) scheduler.milestone(`module:${name}`, { ms: Math.round(ms) });
+}
 const lifeSteps = {};
 function restartArgv() {
   // A restart the owner asked for shows the window, so the "started at sign-in" marker is not carried over.
@@ -468,14 +533,14 @@ const {
 } = require("./workspace.cjs");
 const paths = require("./friday-paths.cjs");
 const stateStore = require("./state-store.cjs");
-const fridayVersion = require("./friday-version.cjs");
+const fridayVersion = lazyModule(() => require("./friday-version.cjs"));
 const productVersion = () => fridayVersion.displayVersion();
 const { createStallWatchdog, firstDeltaDeadlineMs } = require("./stream-watchdog.cjs");
 const kernelAutoRestart = require("./kernel-auto-restart.cjs");
 const rootRegistry = require("./root-registry.cjs");
 const projectPaths = require("./project.cjs");
 const connectivityGraph = require("./connectivity.cjs");
-const modelRouter = require("./model-router.cjs");
+const modelRouter = lazyModule(() => require("./model-router.cjs"));
 const modelAccess = require("./model-access.cjs");
 const netStatus = require("./net-status.cjs");
 const billingPolicy = require("./billing-policy.cjs");
@@ -491,7 +556,70 @@ const kernelMethods = require("./kernel-methods.cjs");
 function traceLoad(name) {
   if (process.env.FRIDAY_READINESS === "1") readinessTrace.trace(`load:${name}`);
 }
+// Modules that only act on a request or after boot load on first use, so the first window is not held back by the
+// require graph (electron/lazy-module.cjs). Every name here is read as a whole object, never destructured. The
+// readiness run loads everything in order so its trace still names the module a hang is in.
+const LAZY_MODULES = new Set([
+  "env-registry",
+  "importer",
+  "builder",
+  "import-factory",
+  "sandbox",
+  "capability-verify",
+  "skill-pack",
+  "tool-pack",
+  "agent-pack",
+  "module-pack",
+  "plugin-pack",
+  "workflow-pack",
+  "mcp-server",
+  "mcp-launch",
+  "mcp-paths",
+  "browser",
+  "browser-live",
+  "screen-vision",
+  "diagram-ocr",
+  "camera",
+  "finetune",
+  "source-access",
+  "neural-voice",
+  "audio-duck",
+  "meeting-watch",
+  "voiceprint",
+  "voice-enroll",
+  "voice-verify",
+  "remote-access",
+  "library",
+  "projects",
+  "staged-assets",
+  "install-inventory",
+  "local-sources",
+  "voice-pins",
+  "stt",
+  // The self-change engine (impact analysis, sandbox verify, backup), the model downloader and the connector client act
+  // only on an owner request or after the first paint; their first use reads and compiles them (about 30 ms of main
+  // file evaluation they no longer cost the first window).
+  "self-maintenance",
+  "model-download",
+  "connectors",
+  "models",
+  // The capability index lists, watches and installs packs when the Capabilities page, the idle watcher or a request asks.
+  "capabilities",
+  // Skills, tools, modules and agents load their runner (sandbox, browser, document extractors) on first use, so these
+  // four are read only when a skill, tool, module or agent is asked for (electron/lazy-module.cjs).
+  "skills",
+  "tools",
+  "modules",
+  "agents",
+]);
 function loadNamed(name, load) {
+  const loadAndHook = () => loadHooks.loaded(name, loadEager(name, load));
+  if (LAZY_MODULES.has(name) && process.env.FRIDAY_READINESS !== "1") {
+    return lazyModule(loadAndHook, { onLoad: (ms) => noteModuleLoad(name, ms) });
+  }
+  return loadAndHook();
+}
+function loadEager(name, load) {
   traceLoad(name);
   try {
     return load();
@@ -513,7 +641,7 @@ function loadNamed(name, load) {
 if (process.env.FRIDAY_READINESS === "1") readinessTrace.trace("before-subsystems");
 
 /** Live model health/cooldown state (rate limits, quota, bad keys). */
-const providerHealth = new modelRouter.ProviderHealthManager();
+const providerHealth = lazyModule(() => new modelRouter.ProviderHealthManager());
 const modelUsage = require("./model-usage.cjs");
 let usageSaveTimer = null;
 const usageLedger = modelUsage.createUsageLedger({
@@ -547,7 +675,10 @@ const { detectComponents, detectProviders, listOllamaModels } = loadNamed("provi
   require("./providers.cjs"),
 );
 const providerRegistry = loadNamed("provider-registry", () => require("./provider-registry.cjs"));
-const { detectHardware, hardwareFacts } = loadNamed("hardware", () => require("./hardware.cjs"));
+// The hardware probe is read and compiled on the first hardware question, not when this file is evaluated.
+const hardwareModule = lazyModule(() => require("./hardware.cjs"));
+const detectHardware = (...args) => hardwareModule.detectHardware(...args);
+const hardwareFacts = (...args) => hardwareModule.hardwareFacts(...args);
 const systemMonitor = loadNamed("system-monitor", () => require("./system-monitor.cjs"));
 const serviceHealth = loadNamed("service-health", () => require("./service-health.cjs"));
 const { applyUpdate, rollbackUpdate } = loadNamed("updater-apply", () => require("./updater.cjs"));
@@ -603,6 +734,10 @@ const tray = loadNamed("tray", () => require("./tray.cjs"));
 const startupTasks = loadNamed("startup-tasks", () =>
   require("./startup-tasks.cjs").createStartupRegistry(),
 );
+// Work that is not needed for the first paint waits for the real window to show (3 s at most); idle work then waits for
+// a calm PC, one task at a time, with the thread handed back to the event loop between two tasks.
+startupTasks.setGate("after-first-paint", () => afterFirstPaint(3000));
+startupTasks.setGate("idle", () => scheduler.whenCalm({ maxMs: 20_000 }));
 const startupTrace = loadNamed("startup-trace", () => require("./startup-trace.cjs"));
 if (process.env.FRIDAY_READINESS === "1") readinessTrace.trace("load:voice");
 const neuralVoice = loadNamed("neural-voice", () => require("./neural-voice.cjs"));
@@ -830,26 +965,6 @@ if (!singleInstance) {
   appLifecycle.writeOwnerPid(lifecyclePidFile(), process.pid);
 }
 
-// Native spellchecking can block Chromium's UI thread while Windows language
-// services initialise. Keep only the browser spellchecker disabled. Do not
-// disable TSFImeSupport: Chromium needs its Text Services Framework path for
-// reliable keyboard focus, composition and typing across Windows layouts. When
-// it is disabled, every editable control can stop accepting input together.
-app.commandLine.appendSwitch(
-  "disable-features",
-  "CalculateNativeWinOcclusion,WinUseBrowserSpellChecker,HardwareMediaKeyHandling",
-);
-
-// FRIDAY listens, speaks and works for the owner while her window is hidden in the tray, minimized or behind another
-// window. Chromium lowers the priority of such a window's renderer and slows its timers; the page already opts out of
-// throttling (`backgroundThrottling: false`), and these switches opt the whole renderer out, so wake word, voice
-// activity, streaming speech and the live task view keep their pace. The harness runs keep the defaults.
-if (!process.env.FRIDAY_BOOT_SELFTEST && process.env.FRIDAY_READINESS !== "1") {
-  app.commandLine.appendSwitch("disable-renderer-backgrounding");
-  app.commandLine.appendSwitch("disable-background-timer-throttling");
-  app.commandLine.appendSwitch("disable-backgrounding-occluded-windows");
-}
-
 // Windows groups the taskbar icon and the installed shortcut by this id — with
 // the default id the app is filed under "Electron" instead of FRIDAY.
 app.setAppUserModelId(portableData.appUserModelId("dev.friday.desk"));
@@ -894,6 +1009,8 @@ function log(message, level = "info") {
     logRaw(message);
   }
 }
+
+preReadyState.attachLog((message) => log(message));
 
 const KERNEL_HOST = "127.0.0.1";
 const kernelBind = require("./kernel-bind.cjs");
@@ -946,6 +1063,61 @@ function offerGpuToSpeech(hw) {
 }
 
 /** The worker plan for what is free right now: a kernel started under pressure starts lighter. */
+/** `FRIDAY_VOICE_CORES`: the speech stack's share under the one thread rule (electron/cpu-topology.cjs `split`). */
+function voiceCoresEnv(hardware) {
+  const cpu = hardware?.cpu;
+  const physical = Number(cpu?.physicalCores);
+  if (!(physical >= 1)) return {};
+  // The measured topology (P/E split included) goes through the one thread rule; the training and build budgets are
+  // exported with the voice one so the trainers and the build read the same split (never more than 64 GB counted).
+  return require("./cpu-topology.cjs").coreEnv(
+    {
+      physicalCores: physical,
+      logicalThreads: Number(cpu?.threads) || Number(cpu?.logicalCores) || null,
+      performanceCores: Number(cpu?.performanceCores) || null,
+      efficiencyCores: Number.isInteger(cpu?.efficiencyCores) ? cpu.efficiencyCores : null,
+    },
+    { ramGb: require("./setup-thresholds.cjs").planRamGb(hardware?.memory?.totalGb) },
+    {},
+  );
+}
+/** The training and build core budgets (the one thread rule) go into this process's environment for the trainers it starts. */
+function exportCoreBudget(hardware) {
+  for (const [key, value] of Object.entries(voiceCoresEnv(hardware)))
+    if (!(Number(process.env[key]) >= 1)) process.env[key] = value;
+}
+/** Where the last hardware probe is kept so the first kernel start has its thread and memory budget (hardware-plan-store.cjs). */
+function hardwarePlanFile() {
+  return path.join(app.getPath("userData"), "hardware-plan.json");
+}
+/** A new probe result: it becomes the plan, is saved for the next start and sets the scheduler's tier. */
+function adoptHardware(hw) {
+  lastHardware = hw;
+  hardwareAt = Date.now();
+  exportCoreBudget(hw);
+  offerGpuToSpeech(hw);
+  try {
+    applyPcTier(startupScheduler.tierFromHardware(hw));
+  } catch {
+    /* the tier stays */
+  }
+  void hardwarePlanStore.save({ fs, file: hardwarePlanFile(), os: require("node:os"), hw });
+}
+/** Before the first kernel start: the saved plan stands in until the probe answers (it is replaced, never trusted for long). */
+function seedHardwareFromDisk() {
+  if (lastHardware) return;
+  const saved = hardwarePlanStore.load({ fs, file: hardwarePlanFile(), os: require("node:os") });
+  if (!saved) return;
+  lastHardware = saved;
+  hardwareAt = 0;
+  exportCoreBudget(saved);
+  try {
+    applyPcTier(startupScheduler.tierFromHardware(saved));
+  } catch {
+    /* the tier stays */
+  }
+  log(`hardware plan from the last start: ${saved.plan.backend}, ${saved.plan.threads} threads`);
+}
 function currentPlan() {
   if (!lastHardware) return null;
   return systemHealth.adaptPlan(
@@ -1019,6 +1191,8 @@ let kernelStartPromise = null;
 let kernelFailure = "";
 /** True from app start (and from the start of every restart) until the kernel process is spawned or has failed to. */
 let kernelBootPending = true;
+/** When the AI service last stopped answering (ms since the epoch), 0 while it answers or has not been started yet. */
+let kernelDownSince = 0;
 let kernelStderr = "";
 let shutdownStarted = false;
 /** Filled in after restartKernel() exists so the exit handler can recover. */
@@ -1202,6 +1376,37 @@ function readRegistryWorkspace() {
   return paths.readRegistryWorkspace({ execFile });
 }
 
+/** What Setup recorded when its Python repair could not finish (empty when nothing is pending). */
+let setupPendingReason = "";
+
+/**
+ * Once the AI service answers, Setup's "Python runtime pending" mark is stale: it is cleared. Until then its reason is
+ * logged and offered through app:paths, so it does not vanish with Setup's window.
+ */
+async function settleSetupPending() {
+  if (PORTABLE_RUN || process.platform !== "win32") return;
+  try {
+    const reason = await paths.readSetupPending({ execFile, profile: paths.profile() });
+    if (!reason) {
+      setupPendingReason = "";
+      return;
+    }
+    if (kernelReady) {
+      await paths.clearSetupPending({ execFile, profile: paths.profile() });
+      log(`setup: the Python runtime is working now; cleared the pending mark (${reason})`);
+      setupPendingReason = "";
+    } else {
+      setupPendingReason = reason;
+      log(
+        `setup: Python runtime setup did not finish (${reason}); Setup & Doctor can finish it`,
+        "warn",
+      );
+    }
+  } catch {
+    /* the registry is a bonus signal */
+  }
+}
+
 function writeRegistryWorkspace(root) {
   // ...and never overwrites it: that would move the installed FRIDAY onto the portable one's data.
   if (PORTABLE_RUN) return;
@@ -1218,9 +1423,17 @@ function writeRegistryWorkspace(root) {
 const THROWAWAY_ROOT =
   /[\\/]_?(?:temp|tmp)[\\/](?:friday-installer-smoke-[0-9a-f]{32}|friday-readiness-[A-Za-z0-9]{6})(?:[\\/]|$)/i;
 
+/**
+ * The recorded FRIDAY folder that was not reachable at the last resolve (null when it was found or none was recorded).
+ * The folder page offers it back as Retry, which is workspace:set on that same path.
+ */
+let staleWorkspaceRoot = null;
+
 async function resolveWorkspaceRoot() {
+  staleWorkspaceRoot = null;
   const publish = (value) => {
     paths.setRoot(value || null);
+    if (value) staleWorkspaceRoot = null;
     return value || null;
   };
   // A pointer to a folder that no longer exists (the user moved or deleted it)
@@ -1234,6 +1447,9 @@ async function resolveWorkspaceRoot() {
       /* not on disk any more */
     }
     log(`the recorded FRIDAY folder is not available: ${value} — asking for a folder`);
+    // Remembered for the folder page: the owner is told his folder is only unreachable (a disk not connected), and
+    // the recorded pointer stays as it is until he chooses another folder himself.
+    if (!staleWorkspaceRoot) staleWorkspaceRoot = String(value);
     return null;
   };
   // A recorded folder inside a test sandbox under %TEMP% (installer smoke,
@@ -1313,6 +1529,27 @@ function discoverLocalBuilds(root = getWorkspaceRoot()) {
 }
 
 /**
+ * The same list with the registry read awaited first, so the first answer already holds the install-source folder and
+ * the main loop never waits on `reg query`. The memo is filled, so the sync reader above answers from it afterwards.
+ */
+async function discoverLocalBuildsAsync(root = getWorkspaceRoot()) {
+  if (!root) return [];
+  const useLocalBuilds = ownerPrefToggle("installUseLocalBuilds", true);
+  const key = `${root}|${useLocalBuilds}|${productVersion()}`;
+  if (localBuildsMemo.key === key && Date.now() - localBuildsMemo.at < LOCAL_BUILDS_MEMO_MS) {
+    return localBuildsMemo.entries;
+  }
+  const entries = await localSources.discoverLocalBundlesAsync(root, {
+    useLocalBuilds,
+    appVersion: productVersion(),
+  });
+  localBuildsMemo.key = key;
+  localBuildsMemo.at = Date.now();
+  localBuildsMemo.entries = entries;
+  return entries;
+}
+
+/**
  * Catalog rows gain `localSource: { origin, dir }` when a local build holds that model with its files on this PC.
  * The matching itself is install-inventory's one matcher (the same one the inventory rows use). Only the voice-model
  * rows hold a pinned model a build can carry (the upstream pins of the voice registry); a chat-model row is an engine
@@ -1336,19 +1573,24 @@ function catalogWithLocalSources(catalog, entries = discoverLocalBuilds()) {
  * that finishes it; an item that is installed now is cleared. The reader is scripts/setup-notices.cjs, loaded from
  * resources/ like the other setup scripts; without it the list is empty.
  */
-const setupNotices = loadNamed("setup-notices", () => {
-  try {
-    const file = require("./resource-paths.cjs").resolveResourceFile("scripts/setup-notices.cjs");
-    return file ? require(file) : null;
-  } catch (error) {
-    console.error(`[FRIDAY] setup notices unavailable: ${error?.message || error}`);
-    return null;
-  }
-});
+let setupNoticesReader;
+function setupNotices() {
+  if (setupNoticesReader !== undefined) return setupNoticesReader;
+  setupNoticesReader = loadNamed("setup-notices", () => {
+    try {
+      const file = require("./resource-paths.cjs").resolveResourceFile("scripts/setup-notices.cjs");
+      return file ? require(file) : null;
+    } catch (error) {
+      console.error(`[FRIDAY] setup notices unavailable: ${error?.message || error}`);
+      return null;
+    }
+  });
+  return setupNoticesReader;
+}
 function catalogWithSetupNotices(catalog) {
   return require("./installer-catalog.cjs").withSetupNotices(catalog, {
     root: getWorkspaceRoot(),
-    notices: setupNotices,
+    notices: setupNotices(),
   });
 }
 
@@ -1467,6 +1709,15 @@ function send(channel, payload) {
   }
 }
 
+// Whether the window is shown and the PC awake and unlocked (electron/app-visibility.cjs). The page pauses only what is
+// for the eye while it is false; the services never listen to it.
+const appVisibility = require("./app-visibility.cjs");
+const visibility = appVisibility.createAppVisibility({
+  send: (channel, payload) => send(channel, payload),
+  log: (message) => log(message),
+});
+ipcMain.handle("app:visibility", () => visibility.get());
+
 // One canonical live telemetry sampler for the whole app (CPU/RAM/GPU/disk).
 systemMonitor.init(send);
 telemetry.init(send);
@@ -1476,21 +1727,54 @@ serviceHealth.init(send, {
   userData: keyStoreRoot,
 });
 
+/** The boot clock: process start, so the boot screen counts the owner's whole wait, not the renderer's. */
+const bootTracker = bootPlan.createTracker({ startedAt: Date.now() - process.uptime() * 1000 });
+let bootSeq = 0;
+
+/** One report to the boot screen and the first window: the step itself and the weighted `boot:progress` event. */
+function bootEmit(step, progress) {
+  bootSteps.push(step);
+  send("boot:step", step);
+  send("boot:progress", progress);
+  if (earlySplash.shown) {
+    const percent = Math.min(99, Math.round((progress.weightDone / progress.weightTotal) * 100));
+    earlySplash.progress(percent, progress.detail || progress.label);
+  }
+}
+
+/** A stage starts: the boot screen shows it working (with a live clock) before it has anything to report. */
+function bootBegin(label, detail = "") {
+  const started = bootTracker.begin(label, detail);
+  if (!started) return null;
+  const step = {
+    label,
+    status: "running",
+    detail: started.text,
+    at: started.at,
+    stage: started.id,
+    seq: (bootSeq += 1),
+  };
+  bootEmit(step, started.event);
+  return step;
+}
+
 /** Boot progress: buffered so the UI gets the full sequence once it loads. */
 function boot(label, status = "ok", detail = "") {
   // `stage` ties the step to a stage of the boot plan (electron/boot-plan.cjs); a detail line has none.
-  const step = { label, status, detail, at: Date.now(), stage: bootPlan.stageFor(label) };
-  bootSteps.push(step);
-  send("boot:step", step);
-  // The first window (before the real one is shown) names the stage that is being worked on.
-  if (earlySplash.shown) {
-    const stage = step.stage
-      ? bootPlan.STAGES.find((candidate) => candidate.id === step.stage)
-      : null;
-    earlySplash.status(stage ? stage.label : label);
-  }
+  const done = bootTracker.finish(label, status, detail);
+  const step = {
+    label,
+    status,
+    detail,
+    at: done.at,
+    stage: bootPlan.stageFor(label),
+    seq: (bootSeq += 1),
+    ms: done.ms,
+  };
+  bootEmit(step, done.event);
   return step;
 }
+boot.begin = bootBegin;
 
 // A full scan walks the whole workspace, so it is never run twice for the same
 // question: the UI gets the cached result unless it explicitly asks to refresh.
@@ -1558,6 +1842,14 @@ function scheduleRescan(root, delay = 1200) {
   }, delay);
 }
 
+const fileChangeBatcher = require("./change-batcher.cjs").createChangeBatcher({
+  dispatch: (payload) => {
+    void plugins
+      .dispatch(capabilityRoots(), "on-file-change", payload, { services: pluginServices })
+      .catch((error) => log(`plugin on-file-change failed: ${error?.message || error}`));
+  },
+});
+
 function startWatching(root, approvedFolders) {
   if (ownerPrefToggle("repoWatch", true) === false) {
     if (watcher) {
@@ -1586,19 +1878,13 @@ function startWatching(root, approvedFolders) {
         hour: new Date().getHours(),
       });
     }
-    void plugins
-      .dispatch(
-        capabilityRoots(),
-        "on-file-change",
-        {
-          component: change.component,
-          file: change.file || "",
-          relative: change.relative || `${change.component}/${change.file || ""}`,
-          at: change.at || Date.now(),
-        },
-        { services: pluginServices },
-      )
-      .catch((error) => log(`plugin on-file-change failed: ${error?.message || error}`));
+    // One plugin dispatch per window for a burst of changes, never one per file (electron/change-batcher.cjs).
+    fileChangeBatcher.push({
+      component: change.component,
+      file: change.file || "",
+      relative: change.relative || `${change.component}/${change.file || ""}`,
+      at: change.at || Date.now(),
+    });
     // Feed the same event into self-maintenance: it updates the architecture
     // index and publishes an impact verdict for this change.
     selfMaintenance.noteChange({
@@ -1660,6 +1946,12 @@ function startupLogFile() {
 }
 
 function noteStartup(milestone) {
+  scheduler.milestone(milestone);
+  if (milestone === "window-shown" || milestone === "renderer-loaded") firstPaintResolve();
+  if (milestone === "interactive") {
+    // One compact line for every launch, so a slow start on the owner's PC can be read back from the log.
+    log(`startup: ${scheduler.summaryLine()}`);
+  }
   startupTrace.note(milestone, null, startupLogFile());
 }
 
@@ -1681,17 +1973,15 @@ async function recoverStaleOwned() {
   const registry = ownerPidRegistry();
   let recovered = false;
   for (const row of registry.list()) {
-    if (!appLifecycle.shouldStop(row)) {
-      registry.forget(row.pid);
-      continue;
-    }
-    if (appLifecycle.pidAlive(row.pid)) {
+    if (!appLifecycle.shouldStop(row)) registry.forget(row.pid);
+    else if (appLifecycle.pidAlive(row.pid)) {
       log(`recovering a leftover FRIDAY ${row.role} (pid ${row.pid})`);
-      appLifecycle.killProcessTree(row.pid, { command: row.command });
       recovered = true;
     }
-    registry.forget(row.pid);
   }
+  // Rows survive a crash or a reboot, so a pid may now belong to an unrelated program. The registry stops a row only
+  // while the live process still has the image and start time that were recorded, and drops every other row.
+  registry.stopAll();
   if (recovered) {
     const deadline = Date.now() + 8000;
     while (Date.now() < deadline && (await portBusy(KERNEL_PORT))) {
@@ -1773,6 +2063,8 @@ async function startKernelNow(root) {
   if (kernel) await stopKernel();
   kernelInstanceId = "";
   await recoverStaleOwned();
+  // The saved plan of the last start gives the first spawn its thread and memory budget (the probe answers later).
+  seedHardwareFromDisk();
   if (!lastHardware && hardwareBoot) {
     await Promise.race([hardwareBoot, new Promise((resolve) => setTimeout(resolve, 5000))]);
   }
@@ -1832,12 +2124,21 @@ async function startKernelNow(root) {
   } catch {
     /* the kernel then starts with the PATH it already has */
   }
+  // Everything the kernel prints, and how it ended, goes to <root>/logs/kernel-output.log (one file per start), so a
+  // kernel that never listens can be read back: the readiness run prints no kernel text on its console.
+  kernelBind.startKernelOutput(
+    root,
+    `[launcher] ${new Date().toISOString()} start: ${python} ${[...pythonPrefix, entry].join(" ")} (port ${KERNEL_PORT}, app pid ${process.pid}, ${process.platform} ${process.arch}, packaged ${app.isPackaged})`,
+  );
   try {
     kernel = spawn(python, [...pythonPrefix, entry], {
       env: {
         ...process.env,
         FRIDAY_BRIDGE_TOKEN: BRIDGE_TOKEN,
         FRIDAY_INSTANCE_ID: kernelInstanceId,
+        // The kernel ends itself when this process is gone (kernel/parent_watch.py): its stdin is a pipe that
+        // closes with us, and the pid is polled as a second guard.
+        FRIDAY_PARENT_PID: String(process.pid),
         FRIDAY_TOOL_AUTHORITY_SECRET: TOOL_AUTHORITY_SECRET,
         FRIDAY_HOST: KERNEL_HOST,
         FRIDAY_PORT: String(KERNEL_PORT),
@@ -1848,6 +2149,12 @@ async function startKernelNow(root) {
         ...(kernelConfigDir ? { FRIDAY_CONFIG_DIR: kernelConfigDir } : {}),
         // A read-only install folder must never be written to at import time.
         PYTHONDONTWRITEBYTECODE: "1",
+        // A kernel that hangs or dies shows why in <root>/logs/kernel-output.log: output reaches the pipe line by
+        // line, a native crash prints its stack, and a readiness run asks for every thread's stack when the kernel
+        // has not started listening after 40 s.
+        PYTHONUNBUFFERED: "1",
+        PYTHONFAULTHANDLER: "1",
+        ...(process.env.FRIDAY_READINESS === "1" ? { FRIDAY_KERNEL_HANG_DUMP: "40" } : {}),
         // The kernel re-scans this root on every launch and then watches it.
         FRIDAY_WORKSPACE_ROOT: root || "",
         // The resolved FRIDAY folder and the Chroma model cache setup filled (see kernelRootEnv).
@@ -1868,16 +2175,22 @@ async function startKernelNow(root) {
               FRIDAY_GPU_FALLBACK: currentPlan().fallback,
               // The libraries the kernel really uses read these, not the FRIDAY_ ones above.
               ...systemHealth.threadEnv(currentPlan().threads),
+              // ONE thread rule for the speech stack: its share of the cores the interface leaves free.
+              ...voiceCoresEnv(lastHardware),
             }
           : {}),
       },
-      stdio: ["ignore", "pipe", "pipe"],
+      // The stdin pipe is the kernel's parent-death signal on macOS and Linux. On Windows the kernel watches the pid
+      // alone (kernel/parent_watch.py) and its own children must not inherit an open pipe, so stdin is the null device.
+      stdio: [process.platform === "win32" ? "ignore" : "pipe", "pipe", "pipe"],
       // Without this Windows opens a console window for the Python kernel on
       // every launch and restart — the "popup" the owner sees at boot.
       windowsHide: true,
     });
     ownerPidRegistry().track("kernel", kernel, python);
+    kernelBind.appendKernelOutput(root, `[launcher] spawned pid ${kernel.pid || "none"}\n`);
   } catch (error) {
+    kernelBind.appendKernelOutput(root, `[launcher] spawn failed: ${error?.stack || error}\n`);
     kernel = null;
     kernelFailure = `Python could not be started (${python}). Install Python 3 and reopen FRIDAY.`;
     log(`kernel spawn failed: ${error?.stack || error}`);
@@ -1890,6 +2203,7 @@ async function startKernelNow(root) {
   const forward = (level) => (chunk) => {
     const text = chunk.toString();
     if (level === "error") kernelStderr = `${kernelStderr}${text}`.slice(-2000);
+    kernelBind.appendKernelOutput(root, text);
     send("kernel:log", { level, text });
     for (const line of String(text).split(/\r?\n/)) {
       // uvicorn writes INFO lines to stderr; each line keeps its own level.
@@ -1906,9 +2220,11 @@ async function startKernelNow(root) {
   // An event from an older kernel that arrives after a newer one started must not mark the new one as down.
   const thisKernel = kernel;
   kernel.on("error", (err) => {
+    kernelBind.appendKernelOutput(root, `[launcher] process error: ${err?.stack || err}\n`);
     if (kernel === thisKernel) {
       kernelReady = false;
       kernel = null;
+      kernelDownSince ||= Date.now();
     }
     kernelFailure =
       err?.code === "ENOENT"
@@ -1919,10 +2235,15 @@ async function startKernelNow(root) {
     boot("Starting services", "warn", kernelFailure);
     serviceHealth.invalidate();
   });
-  thisKernel.on("exit", (code) => {
+  thisKernel.on("exit", (code, signal) => {
+    kernelBind.appendKernelOutput(
+      root,
+      `[launcher] ${new Date().toISOString()} kernel exited: code ${code ?? "none"}, signal ${signal || "none"}\n`,
+    );
     if (kernel === thisKernel) {
       kernelReady = false;
       kernel = null;
+      kernelDownSince ||= Date.now();
     }
     if (code !== 0 && code !== null) {
       const tail = kernelStderr.trim().split("\n").slice(-2).join(" ").slice(0, 300);
@@ -1937,7 +2258,7 @@ async function startKernelNow(root) {
     serviceHealth.invalidate();
     // Unexpected mid-session crash: try restartKernel() with backoff. A
     // deliberate stop (apply-fix, folder change, quit) is ignored here.
-    kernelAuto?.onProcessExit(code, { shutdownStarted });
+    kernelAuto?.onProcessExit(code, { shutdownStarted, signal });
   });
 
   // The process now exists, so a wait can tell a dead kernel from a starting one.
@@ -1988,6 +2309,8 @@ function connectSessionStream() {
     else if (message.type === "chat.delta" && message.data?.origin === "phone")
       send("session:delta", message.data);
     else if (message.type === "privacy.ask") void handleCompanionPrivacyAsk(message.data || {});
+    else if (message.type === "governor.lease.ask") void handleKernelLeaseAsk(message.data || {});
+    else if (message.type === "governor.lease.release") kernelLeaseRelease(message.data?.id);
     else if (message.type === "billing.spent") {
       // The kernel spent a one-shot unlock at its own provider boundary. The
       // desktop owns the persisted record, so mirror the spend here too.
@@ -2049,6 +2372,48 @@ async function handleCompanionPrivacyAsk(data) {
   }
 }
 
+// The kernel asks before it embeds (kernel/embedder.py). The slot is the governor's one-at-a-time model-load lane at
+// background priority, taken only for the admission: the answer is given inside the slot and the slot is freed at
+// once, so an embed never holds the lane against a chat or voice model that is about to load. The kernel's release
+// message is accepted and has nothing left to free.
+const KERNEL_LEASE_DEADLINE_MS = 10_000;
+function kernelLeaseRelease() {
+  /* the admission already freed the slot */
+}
+async function handleKernelLeaseAsk(data) {
+  const id = String(data.id || "");
+  if (!id) return;
+  const answer = (granted, reason) => {
+    try {
+      sessionSocket?.send(
+        JSON.stringify({
+          id: Date.now(),
+          method: "governor.lease.decide",
+          params: { askId: id, granted, reason },
+        }),
+      );
+    } catch {
+      /* the kernel's own wait ends */
+    }
+  };
+  try {
+    // A stop-everything that was stored before this launch holds the embed too.
+    syncGovernorHalt();
+    if (governor?.status?.().halted) {
+      answer(false, "halted");
+      return;
+    }
+    const waitMs = Math.min(10_000, Math.max(0, Number(data.waitMs) || 5000));
+    const slot = await loadLeases.runLoad("background", async () => answer(true), {
+      waitMs,
+      deadlineMs: KERNEL_LEASE_DEADLINE_MS,
+    });
+    if (!slot.ran) answer(false, slot.reason);
+  } catch {
+    answer(false, "error");
+  }
+}
+
 function scheduleSessionReconnect() {
   if (sessionRetry || app.__fridayQuitting) return;
   sessionRetry = setTimeout(() => {
@@ -2057,6 +2422,11 @@ function scheduleSessionReconnect() {
     if (kernelReady) connectSessionStream();
   }, sessionBackoff);
 }
+
+const KERNEL_HEALTH_REUSE_MS = 5000;
+let kernelHealthyAt = 0;
+/** The kernel instance whose ready side effects already ran (so a repeat caller does not run them again). */
+let kernelReadyEffects = "";
 
 async function waitForKernel(timeoutMs = 20000) {
   // A known spawn/configuration failure cannot heal by polling an unopened
@@ -2069,6 +2439,16 @@ async function waitForKernel(timeoutMs = 20000) {
     bootPending: kernelBootPending,
   });
   if (kernelWait.hasKnownFailure(waitState())) return false;
+  // Eight callers ask this; one that finds the same kernel instance answered a moment ago does not poll again.
+  if (
+    kernelReady &&
+    kernel &&
+    kernelInstanceId &&
+    kernelReadyEffects === kernelInstanceId &&
+    Date.now() - kernelHealthyAt < KERNEL_HEALTH_REUSE_MS
+  ) {
+    return true;
+  }
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
     // The child died (crash or deliberate stop). Stop polling so auto-restart
@@ -2086,20 +2466,30 @@ async function waitForKernel(timeoutMs = 20000) {
       if (response.ok) {
         const body = await response.json().catch(() => null);
         const identity = require("./readiness.cjs").kernelIdentityOk(body, kernelInstanceId);
-        if (!identity) continue;
-        kernelReady = true;
-        kernelFailure = "";
-        readinessTrace.trace("kernel-ready");
-        noteStartup("kernel-ready");
-        // Only now does the AI service step aside for the window: while it starts it needs every bit of CPU, and the
-        // boot screen waits for it, so a slower start would be the very lag this is meant to remove.
-        if (kernel && kernel.pid) priority.lowerKernel(kernel.pid);
-        if (process.env.FRIDAY_READINESS !== "1") connectSessionStream();
-        coreWiring.onKernelReady();
-        // The kernel starts locked down; hand it the owner's real policy.
-        void pushBillingToKernel();
-        serviceHealth.invalidate();
-        return true;
+        if (identity) {
+          kernelReady = true;
+          kernelDownSince = 0;
+          kernelHealthyAt = Date.now();
+          kernelFailure = "";
+          // The ready side effects run once per kernel instance, however many callers ask and however often.
+          if (kernelReadyEffects !== kernelInstanceId) {
+            kernelReadyEffects = kernelInstanceId;
+            void settleSetupPending();
+            readinessTrace.trace("kernel-ready");
+            noteStartup("kernel-ready");
+            // The AI service also steps aside for the window from its spawn (below normal); this is the same call
+            // for a kernel adopted rather than spawned here.
+            if (kernel && kernel.pid) priority.lowerKernel(kernel.pid);
+            if (process.env.FRIDAY_READINESS !== "1") connectSessionStream();
+            coreWiring.onKernelReady();
+            // The kernel starts locked down; hand it the owner's real policy.
+            void pushBillingToKernel();
+            // The desktop's enabled-module set becomes the kernel's: nothing is imported there until a module is called.
+            void syncKernelModules();
+            serviceHealth.invalidate();
+          }
+          return true;
+        }
       }
     } catch {
       // Kernel process is still importing or binding the local port.
@@ -2110,11 +2500,44 @@ async function waitForKernel(timeoutMs = 20000) {
 }
 
 /**
+ * Send the kernel the modules the owner has enabled (config/capabilities.json is the one store; the kernel's own manifest
+ * flags are only a default). The kernel imports nothing now: a module loads on its first call and leaves after its idle
+ * time. A failure only means the kernel keeps its own default until the next start.
+ */
+async function syncKernelModules() {
+  try {
+    const roots = capabilityRoots();
+    const items = (capabilityIndex.list(roots).items || []).filter(
+      (item) => item.tree === "modules" && item.enabled,
+    );
+    const names = [
+      ...new Set(
+        items
+          .map((item) =>
+            String(
+              item.name ||
+                String(item.id || "")
+                  .split("/")
+                  .filter(Boolean)
+                  .pop(),
+            ),
+          )
+          .filter(Boolean),
+      ),
+    ];
+    return await kernelRequest("module.sync", { enabled: names }, 8000);
+  } catch (error) {
+    log(`module.sync failed: ${error?.message || error}`);
+    return null;
+  }
+}
+
+/**
  * FRIDAY Core wiring (the owner's `brainCoreEnabled` setting, off by default). The kernel call is bound once; every
  * later kernel-ready (a restart) pushes the Core row again. Core starts only while the setting is on and stops when it
  * turns off; quitting stops it through `stopManagedEngines`. A failure never reaches the caller.
  */
-function createCoreWiring({ api, request, isEnabled, prefer, log: say = () => undefined }) {
+function createCoreWiring({ api, request, isEnabled, prefer, facts, log: say = () => undefined }) {
   let bound = false;
   let desired = null;
   const guard = (promise) => Promise.resolve(promise).catch((e) => say(`core: ${e?.message || e}`));
@@ -2126,6 +2549,8 @@ function createCoreWiring({ api, request, isEnabled, prefer, log: say = () => un
         ? api.startCore?.({
             isEnabled: () => isEnabled() === true,
             ...(prefer ? { prefer: prefer() } : {}),
+            // The PC facts: thread, batch, battery and adapter choices of the launch (llama-runtime launchTuning).
+            ...(facts ? { engine: { facts: facts() } } : {}),
           })
         : api.stopCore?.(),
     );
@@ -2156,6 +2581,7 @@ const coreWiring = createCoreWiring({
   isEnabled: () => ownerPrefToggle("brainCoreEnabled", false),
   // The owner's `brain.engine.prefer` (auto, own or official) picks which llama.cpp build runs Core.
   prefer: () => ownerPrefField("brainEnginePrefer", "auto"),
+  facts: () => routingHardwareFacts(),
   log: (m) => log(m),
 });
 
@@ -2234,6 +2660,10 @@ async function stopKernel({ timeoutMs = 10_000 } = {}) {
   kernelAuto?.endExpectedStop();
   return false;
 }
+
+/** Shown when an update, backup or rollback finds the kernel still alive after the stop window. */
+const KERNEL_NOT_STOPPED =
+  "The AI service did not stop in time, so nothing was changed. Close any running work and try again.";
 
 let kernelRestart = Promise.resolve();
 
@@ -2326,7 +2756,7 @@ function stopOwnedProcesses() {
     kernel = null;
   }
   try {
-    stt.shutdown();
+    if (loadHooks.isLoaded("stt")) stt.shutdown();
   } catch {
     /* worker may already be gone */
   }
@@ -2345,14 +2775,20 @@ function stopOwnedProcesses() {
 }
 
 function stopChat(requestId) {
-  const socket = activeChats.get(requestId);
-  if (!socket) return;
-  socket.__fridayCancelled = true;
-  activeChats.delete(requestId);
-  try {
-    socket.close(1000, "cancelled");
-  } catch {
-    // The socket may already be closing.
+  // A turn that runs more than one model at once (hedge, race, ensemble) has one socket per leg, named
+  // `<requestId>-h<n>` (electron/route-executor.cjs legIdFor): Stop reaches all of them.
+  const legPrefix = `${requestId}-h`;
+  for (const id of [...activeChats.keys()]) {
+    if (id !== requestId && !(typeof id === "string" && id.startsWith(legPrefix))) continue;
+    const socket = activeChats.get(id);
+    if (!socket) continue;
+    socket.__fridayCancelled = true;
+    activeChats.delete(id);
+    try {
+      socket.close(1000, "cancelled");
+    } catch {
+      // The socket may already be closing.
+    }
   }
 }
 
@@ -2843,6 +3279,8 @@ async function checkNetwork(force = false) {
   if (result.online !== before) {
     log(`network ${result.online ? "online" : "offline"} — ${result.detail}`);
     send("system:network", result);
+    // Connectivity is back: a failed update check is retried now, not at the next interval.
+    if (result.online && githubRetryStep) void runGithubCheck();
   }
   return result;
 }
@@ -2894,6 +3332,63 @@ function setModelSelection(ids) {
   const next = Array.isArray(ids) ? ids.map((id) => String(id || "").trim()).filter(Boolean) : [];
   writeSettings({ ...readSettings(), modelSelection: next });
   send("models:selection", { ids: next });
+  // Picking another model is the surest sign it is needed next: it loads ahead of the first turn (tier permitting).
+  prewarmModelFor("model-switch", next);
+  return { ids: next };
+}
+
+/** The Ollama tag of a routable local model (by its id or its tag); null for a cloud model or one not listed. */
+function ollamaTagOfModel(id) {
+  const want = String(id || "").trim();
+  if (!want) return null;
+  const row = (routableCache.models || []).find(
+    (m) => m && (m.id === want || m.meta?.modelName === want),
+  );
+  if (row && row.type === "local" && row.meta?.providerId === "ollama")
+    return row.meta.modelName || null;
+  return row ? null : want.includes(":") && !want.includes("/") ? want : null;
+}
+
+/** Ask the prewarm to load the first selected local model for a trigger. Never throws, never blocks. */
+function prewarmModelFor(trigger, ids, idleForMs = Infinity) {
+  try {
+    const tag = (Array.isArray(ids) ? ids : []).map(ollamaTagOfModel).find(Boolean);
+    if (!tag || !modelPrewarm) return { status: "skipped", reason: "no-local-model" };
+    return modelPrewarm.request({ trigger, tag, role: "best", idleForMs });
+  } catch {
+    return { status: "skipped", reason: "error" };
+  }
+}
+
+/** The models the owner asked to keep loaded (the per-model "keep loaded" toggle); nothing is pinned by default. */
+function ownerKeepLoaded() {
+  const raw = readSettings().modelKeepLoaded;
+  return Array.isArray(raw) ? raw.map((id) => String(id || "").trim()).filter(Boolean) : [];
+}
+/** The owner's "release after idle" minutes (1..60, Normal 10). Scales every idle time of the residency table. */
+function ownerIdleMinutes() {
+  const n = Number(readSettings().modelIdleMinutes);
+  return Number.isFinite(n) ? Math.min(60, Math.max(1, Math.round(n))) : 10;
+}
+function setOwnerIdleMinutes(minutes) {
+  const next = residency.setIdleMinutes(minutes);
+  writeSettings({ ...readSettings(), modelIdleMinutes: next });
+  return { minutes: next };
+}
+function applyKeepLoaded() {
+  residency.setIdleMinutes(ownerIdleMinutes());
+  const ids = ownerKeepLoaded();
+  residency.setOwnerPins([...ids, ...ids.map(ollamaTagOfModel).filter(Boolean)]);
+  return ids;
+}
+function setKeepLoaded(ids) {
+  const next = [
+    ...new Set(
+      (Array.isArray(ids) ? ids : []).map((id) => String(id || "").trim()).filter(Boolean),
+    ),
+  ].slice(0, 16);
+  writeSettings({ ...readSettings(), modelKeepLoaded: next });
+  applyKeepLoaded();
   return { ids: next };
 }
 
@@ -3426,8 +3921,11 @@ async function leaseLocalModel({ model, request, hardwareOffload, requestId }) {
     if (!fit || !(fit.needGb > 0) || fit.fit === "unknown" || fit.fit === "resident") {
       return fit?.fit === "resident" ? { ...nothing, cold: false } : nothing;
     }
-    const onGpu = fit.offload === "gpu" || fit.offload === "gpu-if-supported";
+    const { placement, option } = loadLeases.placementOf(fit);
     const priority = request?.routingSurface === "voice" ? "voice" : "chat";
+    const ollamaTag = model.meta?.providerId === "ollama" ? model.meta?.modelName : null;
+    // A real turn needs this model: a prewarm of it was a hit, and prewarms of other models no longer matter.
+    if (ollamaTag) modelPrewarm?.noteUse(ollamaTag);
     const taken = await loadLeases.acquire({
       // `chat:<Ollama tag>` for an Ollama model: the idle unload compares it with the tag Ollama reports.
       owner: `chat:${model.meta?.providerId === "ollama" && model.meta?.modelName ? model.meta.modelName : model.id}`,
@@ -3436,22 +3934,34 @@ async function leaseLocalModel({ model, request, hardwareOffload, requestId }) {
       label: model.displayName || model.label || model.id,
       // Held for the turn, never longer: the finally in streamOnce releases it.
       ttlMs: 15 * 60 * 1000,
-      options: onGpu
-        ? [
-            { vramGb: fit.needGb, hint: null },
-            { ramGb: fit.needGb, hint: "cpu" },
-          ]
-        : [{ ramGb: fit.needGb, hint: null }],
+      // The planned size and placement are kept: the governor plans from this PC's total memory (the model load
+      // manager) and free memory only holds or refuses; the model is never moved to the CPU to squeeze in.
+      fixed: true,
+      // The planned row of this model (its real weights, cache and window, matched by tag) when the setup plan has
+      // one, else this PC's fit; pinned only while a voice session is live or the owner asked to keep it loaded.
+      spec: residency.specForChat({
+        tag: ollamaTag || model.id,
+        role: "chat",
+        fit,
+        placement,
+        rows: plannedSpecRows(),
+        engine: ollamaTag ? "ollama" : model.meta?.providerId,
+      }),
+      resident: Boolean(ollamaTag),
+      options: [option],
     });
     if (taken.state === "refused") return { lease: null, refused: taken.line };
     if (taken.state !== "granted") return nothing;
-    if (taken.hint === "cpu") hardwareOffload?.set(model.id, "cpu");
     // Ollama loads a model on its first request; loading it here, inside the governor's one-at-a-time model-load
     // slot, keeps two big loads from landing on the PC together. A shrunk plan loads through the turn itself, since
     // a different placement would only make the engine load it twice.
     const tag = model.meta?.providerId === "ollama" ? model.meta?.modelName : null;
     if (tag && !taken.shrunk) {
+      const loadStartedAt = Date.now();
       const warmed = await loadLeases.runLoad(priority, () => modelsApi.ollamaWarm(tag));
+      // The measured seconds of a cold load (a rolling median per model): the next turn's progressive answer and the
+      // prewarm read it, never an invented number.
+      if (warmed.ran) coldLoadStats.record(tag, Date.now() - loadStartedAt);
       if (!warmed.ran) {
         taken.lease?.release();
         const line = `${model.displayName || model.label || model.id} was not loaded: other models are still loading.`;
@@ -3466,6 +3976,16 @@ async function leaseLocalModel({ model, request, hardwareOffload, requestId }) {
   } catch (error) {
     log(`chat ${requestId}: the load lease failed (${error?.message || error}); loading as before`);
     return nothing;
+  }
+}
+
+/** The ModelSpec rows the setup plan recorded for this PC (empty when none, or the file cannot be read). */
+function plannedSpecRows() {
+  try {
+    const rows = require("./ollama-env.cjs").recordedSpecs(paths.root());
+    return Array.isArray(rows) ? rows : [];
+  } catch {
+    return [];
   }
 }
 
@@ -3522,6 +4042,9 @@ async function streamOnceRaw({
   collect = false,
   hardwareOffload = null,
   coldLoad = false,
+  // A leg of a planned route (electron/route-executor.cjs): its words and tool notices go to the executor, which
+  // decides when they reach the owner. Without one the pieces are sent to the window as before.
+  sink = null,
 }) {
   // BILLING FIREWALL — the last gate before a CHAT request leaves this
   // machine. Every caller of a chat turn (chat, agents, tools, workflows,
@@ -3707,14 +4230,18 @@ async function streamOnceRaw({
             }
           }
           if (message.data?.tool) watchdog.progress();
-          if (message.data?.tool && !collect) {
+          if (message.data?.tool && (sink || !collect)) {
             const name = String(message.data.tool).slice(0, 120);
             if (name) {
-              send("chat:tool", {
-                requestId,
-                modelId: message.data.modelId || model.id,
-                name,
-              });
+              if (sink) {
+                sink.tool(name);
+              } else {
+                send("chat:tool", {
+                  requestId,
+                  modelId: message.data.modelId || model.id,
+                  name,
+                });
+              }
             }
           }
           if (message.data?.delta) {
@@ -3729,7 +4256,10 @@ async function streamOnceRaw({
                 received = true;
                 watchdog.progress();
               }
-              if (collect) {
+              if (sink) {
+                collected += text;
+                sink.delta(text, { modelId: message.data.modelId || model.id });
+              } else if (collect) {
                 collected += text;
               } else {
                 send("chat:delta", {
@@ -3779,6 +4309,508 @@ async function streamOnceRaw({
 }
 
 /**
+ * Record one failed leg of a chat turn: the model's health and cooldown, its access record, the catalogue when it was
+ * removed, and the owner-facing failure row. Shared by the one-after-another walk and the planned route (hedge, race,
+ * cascade, ensemble), so a failure is judged the same way however the turn was run. Returns the health verdict.
+ */
+function noteChatLegFailure({ requestId, model, result, candidates, failures }) {
+  const noted = providerHealth.noteFailure(model.id, {
+    message: result.error,
+    modelId: model.id,
+    provider: model.providerId || model.meta?.providerId || "",
+    kind: model.type === "local" ? "local" : "cloud",
+    elapsedMs: result.latencyMs,
+    path: "/chat",
+  });
+  providerHealth.noteDecision({
+    modelId: model.id,
+    why: noted.nextStep || noted.category,
+    outcome: noted.category,
+    latencyMs: result.latencyMs,
+  });
+  // OpenRouter's free-model daily cap belongs to the account, not to one
+  // model: the others on it would fail the same way, so they rest too and the
+  // turn goes to another provider at once instead of trying each in turn.
+  if (noted.category === "daily_limit" && /free-models-per-day/i.test(String(result.error))) {
+    for (const sibling of candidates) {
+      if (
+        sibling.id !== model.id &&
+        sibling.providerId === model.providerId &&
+        sibling.access === "free"
+      ) {
+        providerHealth.noteFailure(sibling.id, {
+          message: result.error,
+          modelId: sibling.id,
+          provider: sibling.providerId || "",
+          kind: "cloud",
+          path: "/chat",
+        });
+      }
+    }
+  }
+  if (noted.delist) {
+    model.status = "unavailable";
+    if (model.meta) model.meta.loaded = false;
+    routableCache = {
+      ...routableCache,
+      models: (routableCache.models || []).map((row) =>
+        row.id === model.id
+          ? { ...row, status: "unavailable", meta: { ...(row.meta || {}), loaded: false } }
+          : row,
+      ),
+    };
+  }
+  persistRouterHealth();
+  const failed = modelAccess.applyProbe(model.accessRecord || model.meta?.accessRecord, {
+    ok: false,
+    status: Number(noted.status || /http (\d{3})/i.exec(String(result.error || ""))?.[1] || 0),
+    error: result.error,
+    headers: {},
+  });
+  if (model.meta) model.meta.accessRecord = failed;
+  if (model.options) model.options.accessRecord = failed;
+  model.accessRecord = failed;
+  failures.push({
+    modelId: model.id,
+    label: model.label,
+    display: model.displayName || model.label,
+    category: noted.category,
+    nextStep: noted.nextStep,
+    facts: noted.facts || null,
+  });
+  const removed = require("./provider-federation.cjs").noteRemovedId(
+    noted.category,
+    model.meta?.modelName || model.id,
+  );
+  if (removed.line) log(`chat ${requestId}: ${removed.line}`);
+  log(
+    `chat ${requestId}: ${model.id} failed (${noted.category}) — cooldown ${Math.round(
+      noted.cooldownMs / 1000,
+    )}s`,
+  );
+  send("models:health-changed", {
+    modelId: model.id,
+    status: noted.category,
+    cooldownUntil: noted.cooldownUntil,
+    kind: modelRouter.lifecycleKindFromHealth(noted.category),
+  });
+  return noted;
+}
+
+/** Record one answered leg: health, the access record the answer verified, and the log line. Shared by every route shape. */
+function noteChatLegSuccess({ requestId, model, result }) {
+  providerHealth.noteSuccess(model.id, result.latencyMs);
+  providerHealth.noteDecision({
+    modelId: model.id,
+    why: "answered",
+    outcome: "ok",
+    latencyMs: result.latencyMs,
+  });
+  persistRouterHealth();
+  const verified = modelAccess.applyProbe(model.accessRecord || model.meta?.accessRecord, {
+    ok: true,
+    response: result.text || "ok",
+    status: 200,
+    headers: {},
+  });
+  if (model.meta) model.meta.accessRecord = verified;
+  if (model.options) model.options.accessRecord = verified;
+  model.accessRecord = verified;
+  log(`chat ${requestId}: answered by ${model.id} in ${result.latencyMs}ms`);
+  send("models:health-changed", {
+    modelId: model.id,
+    status: "available",
+    kind: "MODEL_VERIFIED",
+  });
+}
+
+/**
+ * Progressive answering (electron/model-prewarm.cjs chooseProgressive): when the model the route chose is not loaded and
+ * a faster local model is, a quick typed turn or a spoken one starts on the loaded model instead of waiting for the cold
+ * load, and a model the owner picked by hand is never replaced. A hard task keeps its model. Either way the window gets
+ * `chat:model-loading` as data (no new text) so it can show that a model is loading. Never throws.
+ */
+function settleColdStart({ candidates, request, task, wanted, prompt }) {
+  try {
+    const first = candidates[0];
+    const tag = first?.meta?.providerId === "ollama" ? first.meta.modelName : null;
+    if (!tag || residentModelTag(tag)) return candidates;
+    const loaded = candidates.filter(
+      (m) =>
+        m !== first &&
+        m.type === "local" &&
+        m.meta?.providerId === "ollama" &&
+        residentModelTag(m.meta.modelName),
+    );
+    const manual = wanted.length > 0 || modelSelection().length > 0;
+    const hard =
+      ["coding", "reasoning", "research", "vision", "tools"].includes(String(task)) ||
+      String(prompt || "").length > 1500;
+    const voice = request?.routingSurface === "voice";
+    const choice = require("./model-prewarm.cjs").chooseProgressive({
+      selected: {
+        id: first.id,
+        resident: false,
+        coldLoadMs: coldLoadStats.median(tag),
+        role: "best",
+      },
+      resident: loaded.map((m) => ({ id: m.id, role: "fast" })),
+      mode: manual ? "manual" : "auto",
+      hard,
+      voice,
+      coldLoadMsOfResident: coldLoadStats.median(loaded[0]?.meta?.modelName),
+    });
+    if (choice.loading) {
+      send("chat:model-loading", { requestId: request.requestId, ...choice.loading });
+    }
+    if (choice.model && choice.model !== first.id && (!hard || voice)) {
+      const swap = candidates.find((m) => m.id === choice.model);
+      if (swap) return [swap, ...candidates.filter((m) => m !== swap)];
+    }
+  } catch {
+    /* the route's own order stands */
+  }
+  return candidates;
+}
+
+/** The shapes that run more than one model, or a model and its escalation, and so need the route executor. */
+const EXECUTOR_SHAPES = new Set(["cascade-up", "cascade-down", "hedge", "race", "ensemble"]);
+
+/** The route record the window shows beside the answer when only the one-after-another walk ran. */
+function walkRoute({ shape = "fallback", routingOptions, model, failures, result, offline }) {
+  const legs = [
+    ...failures.map((f) => ({
+      modelId: f.modelId,
+      label: f.display || f.label,
+      role: "answer",
+      outcome: "failed",
+      ttftMs: null,
+    })),
+    {
+      modelId: model.id,
+      label: model.displayName || model.label || model.id,
+      role: "answer",
+      outcome: "won",
+      ttftMs: null,
+    },
+  ];
+  return modelRouter.publicRoute({
+    shape,
+    lane: routingOptions?.lane || null,
+    legs,
+    offline,
+    latencyMs: result?.latencyMs,
+  });
+}
+
+/**
+ * The plan for one turn: which shape and which legs (electron/model-router.cjs executionPlan). The candidates already
+ * passed both firewalls; the plan only removes legs, and removes every cloud leg for a SENSITIVE or private turn, an
+ * offline PC and local-only mode, in every shape. Never throws: a plan that cannot be built means the plain walk.
+ */
+function planChatRoute({ request, prompt, candidates, wanted, routeMode, routingOptions, task }) {
+  try {
+    const ownerText = privacyFirewall.cleanOwnerText(request?.ownerText);
+    const sensitive =
+      privacyFirewall.classify(privacyFirewall.egressContent(prompt, ownerText)).level ===
+      "sensitive";
+    const settings = readSettings();
+    const allowlist = modelRouter.normaliseAllowlist(settings.modelAllowlist);
+    const billing = billingState();
+    const unlocked = billingPolicy.paidUnlocked(billing);
+    const legacyPaid =
+      allowlist == null && unlocked.allowed === true && billing.autoPaidUsage === true;
+    return modelRouter.executionPlan({
+      models: candidates,
+      mode: routeMode,
+      strategy: routingOptions.strategy,
+      surface: request.routingSurface === "voice" ? "voice" : "chat",
+      task,
+      lane: routingOptions.lane,
+      sensitive,
+      offline: netStatus.isOffline(),
+      requirements: routingOptions.requirements,
+      qualityTarget: routingOptions.qualityTarget,
+      cloudFirst: request.cloudFirst === true || settings.modelCloudFirst === true,
+      pinned: wanted,
+      taskShapes: settings.modelTaskShapes,
+      isResident: (model) =>
+        model?.meta?.providerId === "ollama" && model?.meta?.modelName
+          ? residentModelTag(model.meta.modelName)
+          : model?.meta?.resident === true,
+      health: providerHealth,
+      hardware: routingHardwareFacts(),
+      paid: {
+        policy: effectiveUsagePolicy(),
+        costPolicy: routingOptions.costPolicy,
+        paidEnabled: allowlist ? allowlist.paidEnabled === true : legacyPaid,
+        firewallAllowsPaid: unlocked.allowed === true,
+        budgetAllows: modelBudget().allows,
+      },
+    });
+  } catch (error) {
+    log(`route plan failed (${error?.message || error}); the models are tried one after another`);
+    return null;
+  }
+}
+
+/**
+ * Run a planned turn (a hedge, race, cascade or ensemble) through the route executor (electron/route-executor.cjs).
+ * Every leg is one `streamOnce`, so the privacy gate, the billing gate, the load lease and the stall watchdog apply to
+ * each leg exactly as to a single turn, and every leg has its own request id so a loser is closed alone. The failure
+ * and success bookkeeping is the same as the walk's. Resolves `{ done: true }` when the window was already answered
+ * (an answer, a Stop, an error) and `{ done: false, failures, candidates }` when no model could answer.
+ */
+async function runPlannedChat(ctx) {
+  const { request, requestId, prompt, task, routeMode, routingOptions, wanted, hardwareOffload } =
+    ctx;
+  const ownerPicked = (model) =>
+    wanted.includes(model?.id) || wanted.includes(model?.meta?.modelName);
+  const failures = ctx.failures;
+  let candidates = ctx.candidates;
+  let plan = ctx.plan;
+  let kernelHealTried = false;
+  for (let pass = 0; pass < 2; pass += 1) {
+    failures.length = 0;
+    log(`chat ${requestId}: route ${plan.shape}: ${plan.reason}`);
+    const result = await modelRouter.executeRoute({
+      plan,
+      requestId,
+      health: providerHealth,
+      halted: () => Boolean(governor?.status?.().halted),
+      cancelLeg: (legId) => stopChat(legId),
+      budgetAllows: () => modelBudget().allows !== false,
+      isResident: (model) =>
+        model?.meta?.providerId === "ollama" && model?.meta?.modelName
+          ? residentModelTag(model.meta.modelName)
+          : false,
+      waitForLane: () => new Promise((resolve) => setTimeout(resolve, 400)),
+      emit: (event) => {
+        if (event.type === "tool") {
+          send("chat:tool", { requestId, modelId: event.modelId, name: event.name });
+        } else {
+          send("chat:delta", {
+            requestId,
+            modelId: event.modelId,
+            text: event.text,
+            ...(event.replace ? { replace: true } : {}),
+          });
+        }
+      },
+      runLeg: async ({ model, legId, sink, collect }) => {
+        // A call to a cloud model is interactive traffic: bulk downloads are paced while it streams.
+        const chatNet = model.type === "local" ? null : governor?.netBegin("chat");
+        try {
+          return await streamOnce({
+            requestId: legId,
+            request,
+            prompt,
+            model,
+            explicitPaid: ownerPicked(model),
+            hardwareOffload,
+            collect,
+            sink,
+          });
+        } finally {
+          chatNet?.end();
+        }
+      },
+      onSuccess: ({ leg, result: leg_result }) =>
+        noteChatLegSuccess({ requestId, model: leg.model, result: leg_result }),
+      onFailure: async ({ leg, result: leg_result, midStream }) => {
+        const model = leg.model;
+        if (
+          leg_result.code === "IPC_BUDGET" ||
+          /ipc budget expired/i.test(String(leg_result.error || ""))
+        ) {
+          return {
+            action: "abort",
+            error: String(leg_result.error || "ipc budget expired"),
+            code: "IPC_BUDGET",
+          };
+        }
+        const noted = noteChatLegFailure({
+          requestId,
+          model,
+          result: leg_result,
+          candidates,
+          failures,
+        });
+        if (midStream || leg_result.received) {
+          const streamPlan = modelRouter.midStreamFallback(noted.category);
+          if (!streamPlan.resume) {
+            return {
+              action: "abort",
+              error: `${model.label} stopped mid-answer.`,
+              code: "MID_STREAM",
+            };
+          }
+        }
+        const blip = modelRouter.blipRetry({
+          category: noted.category,
+          status: noted.status,
+          online: !netStatus.isOffline() && (await netStatus.check(true)).online !== false,
+          alreadyRetried: model.blipRetried === true,
+          received: Boolean(leg_result.received),
+        });
+        if (blip.retry) {
+          model.blipRetried = true;
+          log(
+            `chat ${requestId}: ${model.id} dropped (${noted.category}), one retry in ${blip.waitMs}ms`,
+          );
+          return { action: "retry", waitMs: blip.waitMs };
+        }
+        if (
+          noted.category === "timeout" &&
+          modelRouter.timeoutRetry({
+            firstDeltaMiss: leg_result.firstDeltaMiss === true,
+            alreadyRetried: model.timeoutRetried === true,
+          }).retrySmaller
+        ) {
+          model.timeoutRetried = true;
+          request.maxTokens = modelRouter.smallerReplyCap(request.maxTokens);
+          return { action: "retry", waitMs: 0 };
+        }
+        if (noted.category === "kernel_down" && !kernelHealTried) {
+          kernelHealTried = true;
+          log(`chat ${requestId}: restarting the local AI service once`);
+          try {
+            await restartKernel({ reason: "chat" });
+          } catch (error) {
+            log(`chat ${requestId}: kernel restart failed: ${error && error.message}`);
+          }
+          return { action: "retry", waitMs: 0 };
+        }
+        if (
+          !modelRouter.fallbackAdvances(noted.category, { compacted: request.compacted === true })
+        ) {
+          return { action: "abort", error: String(leg_result.error || "request failed") };
+        }
+        return { action: "next" };
+      },
+    });
+    if (result.cancelled || result.halted) {
+      lastChatRoute = result.route || null;
+      send("chat:done", { requestId, cancelled: true });
+      return { done: true };
+    }
+    if (result.ok) {
+      lastChatRoute = result.route || null;
+      const answeredBy = modelRouter.formatAnsweredBy({
+        winner: result.model,
+        failures,
+        auto: wanted.length === 0 && modelSelection().length === 0,
+      });
+      log(
+        `chat ${requestId}: trace ${JSON.stringify(
+          modelRouter.modelExecutionTrace({
+            task,
+            mode: routeMode,
+            candidates: candidates.map((row) => row.id),
+            rejected: failures.map((row) => ({ id: row.modelId, reason: row.category })),
+            selected: result.modelId,
+            planType: plan.shape,
+            startedAt: ctx.chatStarted,
+            endedAt: Date.now(),
+            ttftMs: result.ttftMs ?? result.latencyMs,
+            fallbacks: failures.length,
+            validation: "passed",
+          }),
+        )}`,
+      );
+      send("chat:done", {
+        requestId,
+        modelId: result.modelId,
+        answeredBy,
+        route: result.route,
+      });
+      return { done: true };
+    }
+    if (result.code === "IPC_BUDGET" || result.code === "MID_STREAM") {
+      send("chat:error", { requestId, error: String(result.error || "the answer stopped") });
+      return { done: true };
+    }
+    const rotated =
+      !candidates.length ||
+      failures.every((f) => f.category === "model_unavailable" || f.category === "unknown");
+    if (pass === 0 && rotated) {
+      log(`chat ${requestId}: refreshing the live model catalogue before giving up`);
+      await refreshRoutable(true, "after-failure");
+      await syncKernelModels();
+      candidates = await resolveChatModels(wanted, task, ctx.requestedMode, routingOptions);
+      ctx.candidates = candidates;
+      plan = planChatRoute({ ...ctx, candidates });
+      if (plan && plan.legs.length) continue;
+    }
+    break;
+  }
+  return { done: false, failures, candidates };
+}
+
+/** Nothing could answer: the plain reason (what was checked, what failed, what to do), once, to the window. */
+function reportNoModel({
+  requestId,
+  task,
+  routeMode,
+  policy,
+  wanted,
+  selectedProviderIds,
+  candidates,
+  failures,
+  routingOptions,
+  chatStarted,
+}) {
+  const checked = candidates.length
+    ? [
+        ...new Set(
+          candidates.map((m) => (m.type === "local" ? "Local models" : "Connected cloud models")),
+        ),
+      ]
+    : ["Local models", "Connected free cloud models"];
+  const preferred = wanted.length ? wanted : modelSelection();
+  const unlocked = billingPolicy.paidUnlocked(billingState()).allowed;
+  const detail = modelRouter.explainUnavailable({
+    mode: routeMode,
+    policy,
+    preferred,
+    providers: selectedProviderIds,
+    unlocked,
+    checked,
+    failures: failures.length
+      ? failures
+      : providerHealth
+          .snapshot()
+          .filter((entry) => entry.coolingDown)
+          .map((entry) => ({ modelId: entry.modelId, category: entry.category })),
+    offline: netStatus.isOffline(),
+  });
+  log(`chat ${requestId}: no model could answer (policy=${policy})`);
+  log(
+    `chat ${requestId}: trace ${JSON.stringify(
+      modelRouter.modelExecutionTrace({
+        task,
+        mode: routeMode,
+        candidates: candidates.map((row) => row.id),
+        rejected: failures.map((row) => ({ id: row.modelId, reason: row.category })),
+        planType: routingOptions.strategy || "auto",
+        startedAt: chatStarted,
+        endedAt: Date.now(),
+        fallbacks: failures.length,
+        category: failures[failures.length - 1]?.category || null,
+        validation: "failed",
+      }),
+    )}`,
+  );
+  const reason = modelRouter.blockedSummary({
+    detail,
+    failures,
+    offline: netStatus.isOffline(),
+    checked,
+  });
+  send("chat:error", { requestId, error: honestHandoff(detail, reason) });
+}
+
+/**
  * Main-process chat broker.
  *
  * Resolves the eligible models (free first, paid blocked unless the owner
@@ -3786,6 +4818,11 @@ async function streamOnceRaw({
  * A 429/quota failure is never shown as a chat failure while another eligible
  * model can still answer.
  */
+/** The route record of the last chat turn (governor:status shows it; no prompt, no key). */
+let lastChatRoute = null;
+/** When the last chat turn started (the chat-focus prewarm waits for a quiet spell after it). */
+let lastChatTurnAt = 0;
+
 async function startChat(request) {
   const requestId = request?.requestId;
   const prompt = typeof request?.prompt === "string" ? request.prompt.trim() : "";
@@ -3865,6 +4902,9 @@ async function startChat(request) {
     ...(request.lane === "quick" || request.lane === "full" ? { lane: request.lane } : {}),
   };
   let candidates = await resolveChatModels(wanted, task, requestedMode, routingOptions);
+  lastChatTurnAt = Date.now();
+  lastChatRoute = null;
+  candidates = settleColdStart({ candidates, request, task, wanted, prompt });
 
   // Only the exact model the OWNER named for this turn counts as an explicit
   // paid choice; a fallback candidate the router picked never does.
@@ -3873,10 +4913,41 @@ async function startChat(request) {
   let failures = [];
   let kernelHealTried = false;
 
+  // The plan says HOW the turn is answered. A hedge, race, cascade or ensemble runs through the route executor; the
+  // default shapes (single, fallback) keep the one-after-another walk below, exactly as before.
+  let routeShape = "fallback";
+  let walkCandidates = true;
+  const plan = candidates.length
+    ? planChatRoute({ request, prompt, candidates, wanted, routeMode, routingOptions, task })
+    : null;
+  if (plan) {
+    routeShape = plan.shape;
+    if (EXECUTOR_SHAPES.has(plan.shape) && plan.legs.length >= 2) {
+      const planned = await runPlannedChat({
+        request,
+        requestId,
+        prompt,
+        task,
+        routeMode,
+        requestedMode,
+        routingOptions,
+        wanted,
+        hardwareOffload,
+        failures,
+        candidates,
+        plan,
+        chatStarted,
+      });
+      if (planned.done) return;
+      candidates = planned.candidates;
+      walkCandidates = false;
+    }
+  }
+
   // Two passes at most: free-tier catalogues (OpenRouter especially) rotate
   // their available models often, so a stale list is re-fetched live once
   // before FRIDAY gives up.
-  for (let pass = 0; pass < 2; pass += 1) {
+  for (let pass = 0; pass < (walkCandidates ? 2 : 0); pass += 1) {
     failures = [];
     let index = 0;
     while (index < candidates.length) {
@@ -3890,42 +4961,27 @@ async function startChat(request) {
       log(
         `chat ${requestId}: trying ${model.id} (${model.type}/${model.access}, score-ordered, policy=${policy})`,
       );
-      const result = await streamOnce({
-        requestId,
-        request,
-        prompt,
-        model,
-        explicitPaid: ownerPicked(model),
-        hardwareOffload,
-      });
+      // A call to a cloud model is interactive traffic: bulk downloads are paced while it streams.
+      const chatNet = model.type === "local" ? null : governor?.netBegin("chat");
+      let result;
+      try {
+        result = await streamOnce({
+          requestId,
+          request,
+          prompt,
+          model,
+          explicitPaid: ownerPicked(model),
+          hardwareOffload,
+        });
+      } finally {
+        chatNet?.end();
+      }
       if (result.cancelled) {
         send("chat:done", { requestId, cancelled: true });
         return;
       }
       if (result.ok) {
-        providerHealth.noteSuccess(model.id, result.latencyMs);
-        providerHealth.noteDecision({
-          modelId: model.id,
-          why: "answered",
-          outcome: "ok",
-          latencyMs: result.latencyMs,
-        });
-        persistRouterHealth();
-        const verified = modelAccess.applyProbe(model.accessRecord || model.meta?.accessRecord, {
-          ok: true,
-          response: result.text || "ok",
-          status: 200,
-          headers: {},
-        });
-        if (model.meta) model.meta.accessRecord = verified;
-        if (model.options) model.options.accessRecord = verified;
-        model.accessRecord = verified;
-        log(`chat ${requestId}: answered by ${model.id} in ${result.latencyMs}ms`);
-        send("models:health-changed", {
-          modelId: model.id,
-          status: "available",
-          kind: "MODEL_VERIFIED",
-        });
+        noteChatLegSuccess({ requestId, model, result });
         const answeredBy = modelRouter.formatAnsweredBy({
           winner: model,
           failures,
@@ -3948,7 +5004,16 @@ async function startChat(request) {
             }),
           )}`,
         );
-        send("chat:done", { requestId, modelId: model.id, answeredBy });
+        const route = walkRoute({
+          shape: routeShape,
+          routingOptions,
+          model,
+          failures,
+          result,
+          offline: netStatus.isOffline(),
+        });
+        lastChatRoute = route;
+        send("chat:done", { requestId, modelId: model.id, answeredBy, route });
         return;
       }
       // The governor held this model back for lack of memory: nothing is wrong with the model, so it is not marked
@@ -3965,86 +5030,7 @@ async function startChat(request) {
         });
         return;
       }
-      const noted = providerHealth.noteFailure(model.id, {
-        message: result.error,
-        modelId: model.id,
-        provider: model.providerId || model.meta?.providerId || "",
-        kind: model.type === "local" ? "local" : "cloud",
-        elapsedMs: result.latencyMs,
-        path: "/chat",
-      });
-      providerHealth.noteDecision({
-        modelId: model.id,
-        why: noted.nextStep || noted.category,
-        outcome: noted.category,
-        latencyMs: result.latencyMs,
-      });
-      // OpenRouter's free-model daily cap belongs to the account, not to one
-      // model: the others on it would fail the same way, so they rest too and the
-      // turn goes to another provider at once instead of trying each in turn.
-      if (noted.category === "daily_limit" && /free-models-per-day/i.test(String(result.error))) {
-        for (const sibling of candidates) {
-          if (
-            sibling.id !== model.id &&
-            sibling.providerId === model.providerId &&
-            sibling.access === "free"
-          ) {
-            providerHealth.noteFailure(sibling.id, {
-              message: result.error,
-              modelId: sibling.id,
-              provider: sibling.providerId || "",
-              kind: "cloud",
-              path: "/chat",
-            });
-          }
-        }
-      }
-      if (noted.delist) {
-        model.status = "unavailable";
-        if (model.meta) model.meta.loaded = false;
-        routableCache = {
-          ...routableCache,
-          models: (routableCache.models || []).map((row) =>
-            row.id === model.id
-              ? { ...row, status: "unavailable", meta: { ...(row.meta || {}), loaded: false } }
-              : row,
-          ),
-        };
-      }
-      persistRouterHealth();
-      const failed = modelAccess.applyProbe(model.accessRecord || model.meta?.accessRecord, {
-        ok: false,
-        status: Number(noted.status || /http (\d{3})/i.exec(String(result.error || ""))?.[1] || 0),
-        error: result.error,
-        headers: {},
-      });
-      if (model.meta) model.meta.accessRecord = failed;
-      if (model.options) model.options.accessRecord = failed;
-      model.accessRecord = failed;
-      failures.push({
-        modelId: model.id,
-        label: model.label,
-        display: model.displayName || model.label,
-        category: noted.category,
-        nextStep: noted.nextStep,
-        facts: noted.facts || null,
-      });
-      const removed = require("./provider-federation.cjs").noteRemovedId(
-        noted.category,
-        model.meta?.modelName || model.id,
-      );
-      if (removed.line) log(`chat ${requestId}: ${removed.line}`);
-      log(
-        `chat ${requestId}: ${model.id} failed (${noted.category}) — cooldown ${Math.round(
-          noted.cooldownMs / 1000,
-        )}s`,
-      );
-      send("models:health-changed", {
-        modelId: model.id,
-        status: noted.category,
-        cooldownUntil: noted.cooldownUntil,
-        kind: modelRouter.lifecycleKindFromHealth(noted.category),
-      });
+      const noted = noteChatLegFailure({ requestId, model, result, candidates, failures });
       if (result.received) {
         const streamPlan = modelRouter.midStreamFallback(noted.category);
         if (!streamPlan.resume) {
@@ -4123,54 +5109,18 @@ async function startChat(request) {
     break;
   }
 
-  const checked = candidates.length
-    ? [
-        ...new Set(
-          candidates.map((m) => (m.type === "local" ? "Local models" : "Connected cloud models")),
-        ),
-      ]
-    : ["Local models", "Connected free cloud models"];
-  const preferred = wanted.length ? wanted : modelSelection();
-  const unlocked = billingPolicy.paidUnlocked(billingState()).allowed;
-  const detail = modelRouter.explainUnavailable({
-    mode: routeMode,
+  reportNoModel({
+    requestId,
+    task,
+    routeMode,
     policy,
-    preferred,
-    providers: selectedProviderIds,
-    unlocked,
-    checked,
-    failures: failures.length
-      ? failures
-      : providerHealth
-          .snapshot()
-          .filter((entry) => entry.coolingDown)
-          .map((entry) => ({ modelId: entry.modelId, category: entry.category })),
-    offline: netStatus.isOffline(),
-  });
-  log(`chat ${requestId}: no model could answer (policy=${policy})`);
-  log(
-    `chat ${requestId}: trace ${JSON.stringify(
-      modelRouter.modelExecutionTrace({
-        task,
-        mode: routeMode,
-        candidates: candidates.map((row) => row.id),
-        rejected: failures.map((row) => ({ id: row.modelId, reason: row.category })),
-        planType: routingOptions.strategy || "auto",
-        startedAt: chatStarted,
-        endedAt: Date.now(),
-        fallbacks: failures.length,
-        category: failures[failures.length - 1]?.category || null,
-        validation: "failed",
-      }),
-    )}`,
-  );
-  const reason = modelRouter.blockedSummary({
-    detail,
+    wanted,
+    selectedProviderIds,
+    candidates,
     failures,
-    offline: netStatus.isOffline(),
-    checked,
+    routingOptions,
+    chatStarted,
   });
-  send("chat:error", { requestId, error: honestHandoff(detail, reason) });
 }
 
 /**
@@ -4621,6 +5571,29 @@ function createWindow() {
   win.__fridayStartMaximized = state.maximized;
   // The window in use gets the CPU first; one that is not (a game has the screen) goes back to normal.
   win.on("focus", () => priority.setUiFocus(true));
+  // Coming back from the taskbar or the tray: the window process is raised and the page is told it is visible at
+  // once, so the first frame after a restore is not waiting for a throttled renderer. Input also marks the PC as in
+  // use for the staged start (electron/startup-scheduler.cjs).
+  const wake = () => {
+    lastInputAtMs = Date.now();
+    priority.setUiFocus(true);
+    try {
+      if (win && !win.isDestroyed()) win.webContents.setBackgroundThrottling(false);
+    } catch {
+      /* the window is going away */
+    }
+  };
+  win.on("restore", wake);
+  win.on("show", wake);
+  // The page follows `app:visibility`: it pauses what is for the eye while the window is hidden and resumes the instant
+  // the window is back, with one repaint so the first frame after a restore is not a stale one.
+  visibility.attachWindow(win, { onVisible: () => repaintWindow("shown") });
+  const noteInput = () => {
+    lastInputAtMs = Date.now();
+  };
+  win.webContents.on("before-input-event", noteInput);
+  // Mouse, touch and wheel input (newer Electron): the same marker.
+  win.webContents.on("input-event", noteInput);
   win.on("blur", () => priority.setUiFocus(false));
   const windowWatch = require("./watchdog.cjs");
   windowWatch.watchWindow(win, {
@@ -4790,7 +5763,10 @@ function createWindow() {
   };
   loadInterface();
 
-  win.once("ready-to-show", reveal);
+  win.once("ready-to-show", () => {
+    scheduler.milestone("ready-to-show");
+    reveal();
+  });
   // Fail-safe: some GPU/driver combinations never emit ready-to-show.
   setTimeout(reveal, 6000);
 
@@ -4829,6 +5805,7 @@ function createWindow() {
   });
 
   win.webContents.on("render-process-gone", (_e, details) => {
+    rendererRecovery.noteGone();
     log(`render process gone: ${details.reason}`);
     governor?.note("render-process-gone", details.reason);
     if (process.env.FRIDAY_BOOT_SELFTEST) {
@@ -4921,6 +5898,7 @@ function createWindow() {
 
   // Replay the boot log and push the first full scan once the UI is ready.
   win.webContents.on("did-finish-load", () => {
+    rendererRecovery.noteLoaded();
     interfaceLoaded = committed && !isFailurePage(win.webContents.getURL());
     if (interfaceLoaded) {
       // The real interface is up: whatever failed before is over, and the next trouble gets its own retries.
@@ -4950,6 +5928,7 @@ function createWindow() {
         getWorkspaceRoot,
         kernelInstanceId: () => kernelInstanceId,
         kernelFailure: () => kernelFailure,
+        kernelOutput: () => kernelBind.tailKernelOutput(paths.root(), 6),
         kernelFacts: () => ({
           pid: kernel && kernel.pid ? kernel.pid : null,
           port: KERNEL_PORT,
@@ -4992,7 +5971,7 @@ function isFailurePage(url) {
 /**
  * The interface did not load and its retries are used up (electron/interface-recovery.cjs). A graphics card that
  * cannot draw the window is a common cause, so the first time FRIDAY restarts once drawing in software (the same marker
- * a crashed graphics driver writes; it expires after a week and `FRIDAY_FORCE_GPU=1` turns this off). Only when that
+ * a crashed graphics driver writes; the next start tries the card again, a strike expires after a day and `FRIDAY_FORCE_GPU=1` turns this off). Only when that
  * is not possible or already tried does the owner see the failure page with its buttons.
  */
 function failInterface(detail, info = {}) {
@@ -5159,6 +6138,50 @@ function showFridayWindow() {
     /* window went away between the check and the call */
   }
   return true;
+}
+
+/** Ask the compositor for a fresh frame (after a restore, a wake from sleep or a display change). Never throws. */
+function repaintWindow(reason) {
+  try {
+    const target = liveWin();
+    if (target && !target.webContents.isDestroyed() && !target.webContents.isLoading()) {
+      target.webContents.invalidate();
+    }
+  } catch (error) {
+    log(`repaint after ${reason} skipped: ${error?.message || error}`);
+  }
+}
+
+/** A window left on a display that is gone (unplugged, new resolution) is brought back to the middle of the screen. */
+function keepWindowOnScreen() {
+  try {
+    const target = liveWin();
+    if (!target || target.isMinimized() || target.isMaximized() || target.isFullScreen()) return;
+    if (!appVisibility.boundsVisibleOn(screen.getAllDisplays(), target.getBounds())) {
+      target.center();
+      log("the window was off every screen after a display change: centred");
+    }
+  } catch {
+    /* a window that went away between the check and the call */
+  }
+}
+
+/** After sleep or a screen unlock the GPU process may have lost its context: repaint, and reload a page that died. */
+function recoverAfterWake(reason) {
+  setTimeout(() => {
+    try {
+      const target = liveWin();
+      if (!target || app.__fridayQuitting) return;
+      if (target.webContents.isCrashed()) {
+        log(`the page was gone after ${reason}: recovering`);
+        interfaceRecovery?.rendererGone?.("crashed-after-sleep");
+        return;
+      }
+      repaintWindow(reason);
+    } catch (error) {
+      log(`wake recovery skipped: ${error?.message || error}`);
+    }
+  }, 1200).unref?.();
 }
 
 /** Close-to-tray: the renderer keeps running (wake word, timers, background). */
@@ -5334,16 +6357,28 @@ lifeSteps.runner = () => {
   stopModelRegistryRefresh();
 };
 lifeSteps.plugins = () => {
+  // Plugins hear that the app is quitting first; then every plugin worker and MCP child ends and any waiting prewarm is
+  // cancelled (the kill switch does the same). Quit waits for that, bounded, so a plugin worker (which runs the
+  // FRIDAY program file itself) is gone before the folder is released; the final sweep ends any left.
+  const stopCapabilities = () =>
+    capabilityWiringNow()
+      .stopAll("quit")
+      .catch(() => undefined);
+  let work;
   try {
-    void plugins.dispatch(
-      capabilityRoots(),
-      "on-app-quit",
-      { at: Date.now() },
-      { services: pluginServices },
-    );
+    work = Promise.resolve(
+      plugins.dispatch(
+        capabilityRoots(),
+        "on-app-quit",
+        { at: Date.now() },
+        { services: pluginServices },
+      ),
+    ).then(stopCapabilities, stopCapabilities);
   } catch {
     /* quitting must not wait on a plugin */
+    work = stopCapabilities();
   }
+  return Promise.race([work, new Promise((resolve) => setTimeout(resolve, 1500))]);
 };
 lifeSteps.browser = async () => {
   try {
@@ -5359,7 +6394,7 @@ lifeSteps.kernel = async () => {
 };
 lifeSteps.stt = () => {
   try {
-    stt.shutdown();
+    if (loadHooks.isLoaded("stt")) stt.shutdown();
   } catch {
     /* worker may already be gone */
   }
@@ -5375,7 +6410,11 @@ lifeSteps.wake = () => {
   try {
     wakeEngine.shutdown();
     // llama.cpp is started by FRIDAY, so it ends with her.
-    void modelsApi.stopManagedEngines?.().catch(() => undefined);
+    // The engine stop is awaited (bounded) so llama-server no longer holds model files when the folder is released.
+    return Promise.race([
+      Promise.resolve(modelsApi.stopManagedEngines?.()).catch(() => undefined),
+      new Promise((resolve) => setTimeout(resolve, 2000)),
+    ]);
   } catch {
     /* worker may already be gone */
   }
@@ -5402,22 +6441,24 @@ lifeSteps.tray = () => {
   }
 };
 lifeSteps.windows = () => destroyOwnedWindows();
+const rendererRecovery = require("./renderer-recovery.cjs").createRendererRecovery({
+  log: (line) => log(line),
+});
 lifeSteps.reload = () => {
   if (!win || win.isDestroyed() || !win.webContents || win.webContents.isDestroyed()) return false;
   // Two watchdogs can ask for a reload within seconds of each other (after sleep, on a busy PC). A page that is
   // already loading is left to finish: a second reload would abort it (ERR_ABORTED) and start over. A window that
   // shows no interface (the failure page, or a load that never started) gets a fresh load, not a reload of the
-  // failure page itself.
-  if (win.webContents.isLoading()) {
-    log("reload skipped: the interface is still loading");
-    return true;
-  }
-  if (interfaceFailed || !interfaceLoaded) {
-    if (interfaceRecovery) interfaceRecovery.manualRetry("window recovery");
-    else win.webContents.reload();
-    return true;
-  }
-  win.webContents.reload();
+  // failure page itself. A reload that is still not loaded 10 s later means the renderer is stuck, and reloading
+  // cannot stop it: the renderer process is ended and the render-process-gone recovery brings the page back.
+  rendererRecovery.request(win.webContents, () => {
+    if (interfaceFailed || !interfaceLoaded) {
+      if (interfaceRecovery) interfaceRecovery.manualRetry("window recovery");
+      else win.webContents.reload();
+    } else {
+      win.webContents.reload();
+    }
+  });
   return true;
 };
 lifeSteps.lock = () => {
@@ -5428,6 +6469,15 @@ lifeSteps.lock = () => {
   }
 };
 lifeSteps.hide = () => hideToTray();
+// The synchronous last sweep (electron/app-lifecycle.cjs exitOnce): runs on every exit path, including a quit cut
+// short by its deadline, so no process FRIDAY started outlives it and holds the FRIDAY folder.
+lifeSteps.final = () => {
+  try {
+    ownerPidRegistry().stopAll();
+  } catch {
+    /* registry is best-effort */
+  }
+};
 
 async function shutdownFriday(reason) {
   return life.requestShutdown(reason || "requested by the owner");
@@ -5457,6 +6507,12 @@ ipcMain.handle("app:quit", () => {
 // really stops recognition there (assistant-mode.ts).
 ipcMain.on("voice:state", (_e, state) => {
   if (state?.paused || state?.muted) stt.onMute(true);
+  // Auto mode with the microphone on is the one live voice session: it pins the fast model and the speech worker, and
+  // switching to it warms the fast model ahead of the first spoken turn (electron/model-residency.cjs).
+  const wasAuto = residency.status().voiceMode === "auto";
+  residency.setVoiceMode(state?.mode);
+  residency.setMuted(Boolean(state?.paused || state?.muted));
+  if (!wasAuto && state?.mode === "auto") warmFastChatModel();
   tray.setState({
     mode: state?.mode === "auto" ? "auto" : "manual",
     listening: Boolean(state?.listening),
@@ -5551,6 +6607,37 @@ app.whenReady().then(() => {
       }, 5000);
     },
   });
+  // The fast chat model loads in the background once the PC has been calm for this tier's quiet time, and only for an
+  // owner who has used a chat model before or picked one (electron/model-prewarm.cjs bootWarmDecision). A T0 PC never.
+  startupTasks.register({
+    id: "warm-chat-model",
+    phase: "idle",
+    timeoutMs: 1000,
+    readiness: false,
+    run() {
+      const attempt = (left) => {
+        try {
+          const used = Object.keys(readSettings().modelUsage || {}).length > 0;
+          const decision = require("./model-prewarm.cjs").bootWarmDecision({
+            tier: scheduler.tier(),
+            idleMs: Date.now() - lastInputAtMs,
+            hasIntent: used || modelSelection().length > 0,
+          });
+          if (decision.warm) warmFastChatModel();
+          else if (decision.reason === "not-quiet" && left > 0) {
+            const timer = setTimeout(
+              () => attempt(left - 1),
+              Math.min(decision.waitMs + 500, 60_000),
+            );
+            timer.unref?.();
+          }
+        } catch (error) {
+          log(`warm chat model: ${String(error?.message || error)}`);
+        }
+      };
+      attempt(3);
+    },
+  });
   void startupTasks.runPhase("idle");
 });
 
@@ -5634,18 +6721,12 @@ ipcMain.handle("voice-privacy:delete-all", () => voicePrivacy.deleteAll());
 // Real on-device transcription. Auto Mode sets localOnly so neither status
 // discovery nor transcription can select a cloud provider.
 /** Auto mode and dictation are starting: load the light chat model too, so the first answer is not a cold start. */
-let fastChatWarmedAt = 0;
 function warmFastChatModel() {
-  if (Date.now() - fastChatWarmedAt < 10 * 60 * 1000) return;
-  // A speed-up, never worth memory: not under pressure, on battery or while the app is lagging.
-  if (governor && !governor.allowsPrefetch()) return;
-  fastChatWarmedAt = Date.now();
-  // The chat model this PC really holds (setup picks it by memory, not always qwen3:4b), never a single hard-coded tag.
+  // A speed-up, never worth memory: the prewarm policy of this PC's tier decides whether it runs at all, debounces it
+  // (10 minutes per model), and skips it under pressure, on battery, while the app is lagging or after Stop everything.
   void localChatTag()
     .then((tag) => {
-      // Through the model-load slot at prefetch priority: it never waits behind a real load, it just does not happen.
-      if (tag) return loadLeases.runLoad("prefetch", () => modelsApi.ollamaWarm(tag));
-      return undefined;
+      if (tag) modelPrewarm.request({ trigger: "voice-mode", tag, role: "fast" });
     })
     .catch(() => {
       /* warming is a speed-up, never a requirement */
@@ -5674,22 +6755,24 @@ async function localChatTag() {
 
 // Every speech download (first install, a size fetched while another listens, the engine package) reports
 // through one sink, so the Auto window draws one bar from one event shape.
-stt.setProgressSink((payload) => {
-  send("voice:stt-progress", {
-    stage: String(payload?.stage || "download").slice(0, 16),
-    model: String(payload?.model || "").slice(0, 32),
-    status: String(payload?.status || "").slice(0, 120),
-    progress: typeof payload?.progress === "number" ? payload.progress : null,
-    gbDone: typeof payload?.gbDone === "number" ? payload.gbDone : null,
-    gbTotal: typeof payload?.gbTotal === "number" ? payload.gbTotal : null,
-    speedMbps: typeof payload?.speedMbps === "number" ? payload.speedMbps : null,
-    etaSeconds: typeof payload?.etaSeconds === "number" ? payload.etaSeconds : null,
-    host: String(payload?.host || "").slice(0, 80),
-    error: String(payload?.error || "").slice(0, 200),
-    updateAvailable: Boolean(payload?.updateAvailable),
-    latest: String(payload?.latest || "").slice(0, 24),
-  });
-});
+loadHooks.afterLoad("stt", (engine) =>
+  engine.setProgressSink((payload) => {
+    send("voice:stt-progress", {
+      stage: String(payload?.stage || "download").slice(0, 16),
+      model: String(payload?.model || "").slice(0, 32),
+      status: String(payload?.status || "").slice(0, 120),
+      progress: typeof payload?.progress === "number" ? payload.progress : null,
+      gbDone: typeof payload?.gbDone === "number" ? payload.gbDone : null,
+      gbTotal: typeof payload?.gbTotal === "number" ? payload.gbTotal : null,
+      speedMbps: typeof payload?.speedMbps === "number" ? payload.speedMbps : null,
+      etaSeconds: typeof payload?.etaSeconds === "number" ? payload.etaSeconds : null,
+      host: String(payload?.host || "").slice(0, 80),
+      error: String(payload?.error || "").slice(0, 200),
+      updateAvailable: Boolean(payload?.updateAvailable),
+      latest: String(payload?.latest || "").slice(0, 24),
+    });
+  }),
+);
 ipcMain.handle("voice:stt-status", (_e, request) => {
   const options = request && typeof request === "object" ? request : { force: Boolean(request) };
   if (options.warm) warmFastChatModel();
@@ -5758,7 +6841,10 @@ ipcMain.handle("voice:budget", async () => {
   const probe = weights.probeHardware({ gpuInfo, hardwareFacts: () => facts, cudaRuntimeReady });
   const budget = weights.budgetForProbe(probe);
   // The profile's idle unload reaches both workers (the speech ear and the speaker).
-  void stt.setSpeechProfile(budget, { cardVramGb: probe.gpu?.vramGb });
+  void stt.setSpeechProfile(budget, {
+    cardVramGb: probe.gpu?.vramGb,
+    computeCap: probe.gpu?.computeCap,
+  });
   neuralVoice.setIdleUnloadMs(budget.idleUnloadMs);
   return { ok: true, ...budget };
 });
@@ -6052,8 +7138,25 @@ async function authorizeToolCall(name, args) {
 // The renderer may only reach an explicitly allowlisted method, and it can
 // never supply its own approval: the authorization is minted here, by the
 // owner-backed policy, or not at all.
-ipcMain.handle("kernel:restart", async () => {
-  await restartKernel({ reason: "voice-heal" });
+/** The voice self-heal never restarts the AI service in the first three minutes after the app started. */
+const VOICE_HEAL_KERNEL_QUIET_MS = 3 * 60_000;
+ipcMain.handle("kernel:restart", async (_e, reason) => {
+  const heal = reason === "voice-heal";
+  if (heal) {
+    // A heal that finds the service answering its health probe has nothing to repair: it must not restart a working service.
+    if (process.uptime() * 1000 < VOICE_HEAL_KERNEL_QUIET_MS) {
+      return { ok: true, skipped: "starting" };
+    }
+    try {
+      const response = await fetch(`http://${KERNEL_HOST}:${KERNEL_PORT}/health`, {
+        signal: AbortSignal.timeout(1500),
+      });
+      if (response.ok) return { ok: true, skipped: "healthy" };
+    } catch {
+      /* it does not answer: the restart is what the heal asked for */
+    }
+  }
+  await restartKernel({ reason: heal ? "voice-heal" : "manual" });
   return { ok: true };
 });
 
@@ -6111,6 +7214,11 @@ ipcMain.handle("kernel:rpc", async (_e, method, params) => {
     if (!verdict.allowed)
       return { ok: false, error: verdict.reason, risk: verdict.risk, denied: true };
     if (verdict.authorization) payload.authorization = verdict.authorization;
+  }
+  // Before the first-run folder choice there is no kernel to ask: answer with a typed envelope instead of a thrown
+  // error (a stack trace in the log and a rejected promise in the page on every first start).
+  if (!paths.root() && !kernelReady && !kernel) {
+    return { ok: false, reason: "no-root", error: "No FRIDAY folder has been selected yet." };
   }
   return kernelRequest(name, payload);
 });
@@ -6283,6 +7391,10 @@ ipcMain.handle("app:paths", () => ({
   install: path.dirname(app.getPath("exe")),
   userData: app.getPath("userData"),
   workspace: getWorkspaceRoot(),
+  // The recorded FRIDAY folder that could not be reached (drive not connected, folder moved), when there is one.
+  staleWorkspace: getWorkspaceRoot() ? null : staleWorkspaceRoot,
+  // Setup could not finish the Python runtime (the reason it recorded), until the AI service runs.
+  setupPending: setupPendingReason,
   canonical: paths.describe(),
   checkout: paths.checkoutGuard(getWorkspaceRoot()),
   kernelPort: KERNEL_PORT,
@@ -6290,9 +7402,18 @@ ipcMain.handle("app:paths", () => ({
   portableHome: portableMode.home || "",
 }));
 ipcMain.handle("boot:steps", () => bootSteps);
+// Plan, every step so far and the process start in one call, so the first paint already has all three.
+ipcMain.handle("boot:snapshot", () => ({
+  plan: bootPlanState || bootPlan.planFor("start", { startedAt: bootTracker.startedAt }),
+  steps: bootSteps,
+  startedAt: bootTracker.startedAt,
+  now: Date.now(),
+}));
 // Why this launch is a launch and which stages the boot screen waits for (fixed before the window exists).
 let bootPlanState = null;
-ipcMain.handle("boot:plan", () => bootPlanState || bootPlan.planFor("start"));
+const currentBootPlan = () =>
+  bootPlanState || bootPlan.planFor("start", { startedAt: bootTracker.startedAt });
+ipcMain.handle("boot:plan", currentBootPlan);
 
 // The desktop declares the open conversation so a phone turn joins it.
 ipcMain.handle("session:set-active", async (_e, sessionId) => {
@@ -6345,7 +7466,7 @@ let senseFeed = null;
 
 function ensureSenses() {
   if (senseFeed) return senseFeed;
-  const { createSenseFeed, readForegroundTitle } = require("./sense-feed.cjs");
+  const { createSenseFeed, readForegroundTitleAsync } = require("./sense-feed.cjs");
   const clips = require("./clipboard-history.cjs");
   let power = null;
   try {
@@ -6356,7 +7477,7 @@ function ensureSenses() {
   senseFeed = createSenseFeed({
     powerMonitor: power,
     now: () => Date.now(),
-    foregroundTitle: () => readForegroundTitle(),
+    foregroundTitle: () => readForegroundTitleAsync(),
     readClipboard: () => {
       try {
         const { clipboard } = require("electron");
@@ -6629,7 +7750,7 @@ ipcMain.handle("state:identity", () => {
   }
 });
 
-ipcMain.handle("state:get", async (_e, namespace) => {
+async function readStateNamespace(namespace) {
   try {
     const file = stateFile(namespace);
     // A save of this file that is still on its way lands first, so a read never sees an older body.
@@ -6638,6 +7759,25 @@ ipcMain.handle("state:get", async (_e, namespace) => {
   } catch {
     return null;
   }
+}
+
+ipcMain.handle("state:get", (_e, namespace) => readStateNamespace(namespace));
+
+/**
+ * Several namespaces in one round trip: the page used to ask for each one on its own at start-up, one IPC call (and one
+ * wait on the main process) per store. Answers `{ [namespace]: body | null }`; a bad name or an unreadable file reads
+ * as null, exactly like `state:get`. At most 32 names.
+ */
+ipcMain.handle("state:getMany", async (_e, namespaces) => {
+  const names = (Array.isArray(namespaces) ? namespaces : [])
+    .map((name) => String(name))
+    .slice(0, 32);
+  const bodies = await Promise.all(names.map((name) => readStateNamespace(name)));
+  const out = {};
+  names.forEach((name, index) => {
+    out[name] = bodies[index];
+  });
+  return out;
 });
 
 ipcMain.handle("state:set", async (_e, namespace, value) => {
@@ -6666,20 +7806,8 @@ ipcMain.handle("workspace:pick", async () => {
 // Folders whose contents belong to the user and must follow the workspace when
 // the folder is changed. The old folder is never deleted — it stays as a
 // recovery copy and the user is told where it is.
-const MIGRATED_FOLDERS = [
-  "database",
-  "memory",
-  "config",
-  "data",
-  "conversations",
-  path.join("resources", "voices"),
-  "models",
-  "voices",
-  "downloads",
-  "cache",
-  "runtime",
-  "logs",
-];
+// Derived from OWNERSHIP (electron/friday-contract.cjs): a data folder added there is carried over automatically.
+const MIGRATED_FOLDERS = require("./friday-contract.cjs").migrationFolders();
 
 /**
  * Whether two paths name one folder: both go through realpath, and on Windows the case is folded, so `c:\friday` and
@@ -6719,7 +7847,9 @@ async function migrateWorkspaceData(from, to) {
       if (!copied.ok) {
         report.failed.push({
           folder: relative,
-          error: `copied ${copied.targetCount} of ${copied.sourceCount} files`,
+          error: copied.missing
+            ? `${copied.missing} files did not arrive, for example ${copied.firstMissing}`
+            : `copied ${copied.targetCount} of ${copied.sourceCount} files`,
         });
       } else {
         report.copied.push(relative);
@@ -6781,7 +7911,19 @@ ipcMain.handle("workspace:set", async (_e, root) => {
       // seed in an empty folder would otherwise win over the owner's own.
       if (moving && decision === "copy") {
         send("workspace:migrate", { phase: "start", from: previousRoot, to: resolvedRoot });
-        const report = await migrateWorkspaceData(previousRoot, resolvedRoot);
+        // The AI service holds the open database (and its -wal file) in the old folder: it stops first, so the copy is
+        // a whole, quiet database and not a torn one. It starts again on the new folder at the end of this setup.
+        const stopped = await stopKernel();
+        const report = stopped
+          ? await migrateWorkspaceData(previousRoot, resolvedRoot)
+          : {
+              from: previousRoot,
+              to: resolvedRoot,
+              copied: [],
+              skipped: [],
+              failed: [{ folder: "*", error: KERNEL_NOT_STOPPED }],
+            };
+        if (!stopped) send("workspace:migrate", { phase: "failed", ...report });
         if (report.failed.length) {
           log(
             `workspace data could not be fully copied from ${previousRoot}; ` +
@@ -6789,7 +7931,7 @@ ipcMain.handle("workspace:set", async (_e, root) => {
           );
         } else {
           log(
-            `workspace data copied to ${resolvedRoot}. The previous folder ` +
+            `workspace data copied to ${resolvedRoot} (${report.copied.join(", ") || "nothing to copy"}). The previous folder ` +
               `${previousRoot} was left in place — delete it once the new one is verified.`,
           );
         }
@@ -7089,6 +8231,16 @@ ipcMain.handle("models:set-route-mode", (_e, mode) => setModelRouteMode(mode));
 ipcMain.handle("models:set-quality-target", (_e, value) => setModelQualityTarget(value));
 ipcMain.handle("models:set-route-strategy", (_e, value) => setModelRouteStrategy(value));
 ipcMain.handle("models:set-selection", (_e, ids) => setModelSelection(ids));
+// The owner's per-model "keep loaded" choice (pins the model, never a default) and the chat box asking for a warm-up.
+ipcMain.handle("models:keep-loaded", () => ({ ids: ownerKeepLoaded() }));
+ipcMain.handle("models:set-keep-loaded", (_e, ids) => setKeepLoaded(ids));
+ipcMain.handle("models:idle-minutes", () => ({ minutes: ownerIdleMinutes() }));
+ipcMain.handle("models:set-idle-minutes", (_e, minutes) => setOwnerIdleMinutes(minutes));
+ipcMain.handle("models:prewarm", (_e, payload) => {
+  const trigger = payload?.trigger === "chat-focus" ? "chat-focus" : "model-switch";
+  const ids = Array.isArray(payload?.ids) && payload.ids.length ? payload.ids : modelSelection();
+  return prewarmModelFor(trigger, ids, Math.max(0, Date.now() - lastChatTurnAt));
+});
 ipcMain.handle("models:set-allowlist", (_e, value) => setModelAllowlist(value));
 ipcMain.handle("models:set-budget", (_e, value) => setModelBudget(value));
 ipcMain.handle("models:record-spend", (_e, event) => {
@@ -7383,12 +8535,23 @@ async function generateImageRouted(payload) {
   }
   return { ok: false, error: problems.join(" · ") || "no picture was made" };
 }
-ipcMain.handle("image:generate", (_e, payload) => generateImageRouted(payload));
+// Picture, video and music jobs run in the governor's generation lane (one at a time, with a deadline). A ComfyUI
+// workflow is heavy GPU work, so it also waits while the page drops frames.
+ipcMain.handle("image:generate", (_e, payload) =>
+  cappedJob("generation", () => generateImageRouted(payload), null, null),
+);
 ipcMain.handle("comfyui:status", () => require("./comfyui-client.cjs").status());
 ipcMain.handle("comfyui:run", (_e, workflow) =>
-  require("./comfyui-client.cjs").run(workflow, {
-    outDir: path.join(paths.ensureDir("assets"), "comfyui"),
-  }),
+  cappedJob(
+    "generation",
+    () =>
+      require("./comfyui-client.cjs").run(workflow, {
+        outDir: path.join(paths.ensureDir("assets"), "comfyui"),
+      }),
+    null,
+    null,
+    { gpu: true },
+  ),
 );
 ipcMain.handle("brain:core-status", () => {
   const endpoint = modelsApi.coreEndpoint();
@@ -7422,6 +8585,7 @@ function llmEngine() {
         ? modelsApi.startCore({
             isEnabled: () => ownerPrefToggle("brainCoreEnabled", false),
             prefer: ownerPrefField("brainEnginePrefer", "auto"),
+            engine: { facts: routingHardwareFacts() },
           })
         : undefined,
     voiceBusy: () => Boolean(governor?.status().leases.some((lease) => lease.priority === "voice")),
@@ -7783,9 +8947,7 @@ function detectHardwareCached(force = false) {
     return Promise.resolve(lastHardware);
   hardwareJob ??= detectHardware(hardwareProbeOptions())
     .then((hw) => {
-      lastHardware = hw;
-      hardwareAt = Date.now();
-      offerGpuToSpeech(hw);
+      adoptHardware(hw);
       // A forced probe means the hardware may have changed: the chat plan follows it.
       if (force) warmChatPlan(true);
       return hw;
@@ -7796,6 +8958,93 @@ function detectHardwareCached(force = false) {
   return hardwareJob;
 }
 ipcMain.handle("hardware:detect", (_e, force = false) => detectHardwareCached(force));
+
+/** What Chromium does with the graphics card: the adapter, the ANGLE backend, what is on the card and what is not. */
+async function gpuReport() {
+  try {
+    const info = await app.getGPUInfo("basic").catch(() => null);
+    const report = gpuStatus.describeGpu(app.getGPUFeatureStatus(), info, {
+      softwareMode: gpuGuard.softwareMode(),
+      preference: process.platform === "win32" ? gpuPreferenceNote() : "",
+      fallback: gpuGuard.status(),
+    });
+    // The record the command-line Doctor reads for its graphics row (<FRIDAY_ROOT>/runtime/gpu-status.json): rewritten only
+    // when the answer changed, and a read-only folder is a quiet no-op.
+    gpuStatus.writeStatus(paths.root(), report);
+    return report;
+  } catch (error) {
+    return {
+      accelerated: null,
+      text: `Graphics: status not available (${error?.message || error})`,
+    };
+  }
+}
+/** Whether this start asked Windows for the fast card (electron/gpu-preference.cjs): a note for the report. */
+function gpuPreferenceNote() {
+  return require("./gpu-preference.cjs").wanted({ portable: PORTABLE_RUN })
+    ? "High performance requested for FRIDAY"
+    : "";
+}
+ipcMain.handle("gpu:status", () => gpuReport());
+// "Try the graphics card again": the remembered strikes are forgotten at once. A start that draws in software restarts
+// (Chromium picks software or the card before the app is ready); a start that already uses the card changes nothing.
+function retryGpuNow() {
+  const before = gpuGuard.status();
+  const cleared = gpuGuard.reset();
+  const restarting = before.mode === "software" && !app.__fridayQuitting;
+  log(`graphics: strikes cleared by the owner (${before.mode}${restarting ? ", restarting" : ""})`);
+  if (restarting) setTimeout(() => void life.requestRestart("gpu-retry"), 600);
+  return {
+    ok: true,
+    cleared,
+    restarting,
+    was: before.mode,
+    log: [
+      restarting
+        ? "Graphics strikes cleared; FRIDAY restarts to try the card"
+        : "Graphics strikes cleared",
+    ],
+  };
+}
+ipcMain.handle("gpu:retry", () => retryGpuNow());
+// The Doctor row for the window's graphics: the one gpu:status line, with "Try the graphics card again" as its fix.
+async function graphicsDoctorRow() {
+  const report = await gpuReport();
+  const fb = report.fallback || null;
+  const onCard = report.accelerated === true;
+  const faulted = Boolean(fb && (fb.mode === "software" || fb.held || (fb.strikes || 0) > 0));
+  return {
+    id: "graphics",
+    label: "Window graphics",
+    group: "Hardware",
+    status:
+      onCard && !faulted ? "Ready" : report.accelerated === null && !faulted ? "Ready" : "Warning",
+    detail: report.text,
+    cause: faulted
+      ? "The graphics driver faulted earlier, so FRIDAY drew in software to stay stable."
+      : null,
+    fix: faulted
+      ? "Try the graphics card again: FRIDAY forgets the fault and re-tests the card."
+      : null,
+    fixable: faulted,
+  };
+}
+// A start that drew on the card for a few minutes without a graphics crash clears the strike an earlier crash left.
+{
+  const clean = setTimeout(() => {
+    if (gpuGuard.markHealthy())
+      log("graphics: a clean session on the card, the earlier strike is cleared");
+  }, systemHealth.GPU_CLEAN_MS);
+  clean.unref?.();
+}
+// The staged start's milestones and what is still waiting (diagnostics and the boot screen's details).
+ipcMain.handle("startup:timeline", () => ({
+  timeline: scheduler.timeline(),
+  stage: scheduler.status(),
+}));
+app.on("gpu-info-update", () => {
+  void gpuReport().then((report) => log(report.text));
+});
 
 // The shared hardware facts (electron/hardware.cjs hardwareFacts) once the probe has answered: the one object the
 // voice budget, the Doctor "This PC" rows and the model router all read. Never throws; a probe that failed gives the
@@ -7830,6 +9079,12 @@ ipcMain.handle("hardware:facts", async (_e, force) => {
 const DOWNLOAD_CONCURRENCY_MAX = 4;
 const governorApi = require("./resource-governor.cjs");
 const idleLocalModels = governorApi.createIdleTracker({ minIdleMs: 45_000 });
+// Everything that lives beside the governor and stops with it (plugin workers, MCP children, prewarm timers): built on
+// first use further down (electron/capability-wiring.cjs), reached through these late bindings so Stop everything
+// always finds it, whenever it was built.
+let capabilityWiring = null;
+let modelPrewarm = null;
+const governorHalt = { hook: null, resume: null };
 const governor = (() => {
   try {
     const osApi = require("node:os");
@@ -7842,6 +9097,15 @@ const governor = (() => {
         return reading && Date.now() - reading.at < 120_000 ? reading : null;
       },
       refreshVram: () => systemMonitor.refreshVram(),
+      // A metered line holds background and prefetch downloads (the facts' own network read, never a new probe).
+      getNetwork: () => ({ metered: routingHardwareFacts()?.network?.metered === true }),
+      // The planned ModelSpec rows (weights, cache, window, placement) the setup plan recorded for this PC.
+      getPlannedSpecs: () => require("./ollama-env.cjs").recordedSpecs(paths.root()),
+      // Idle times by class and tier, the pin rule and the tier's memory margin and resident chat cap.
+      ...residency.governorOptions(),
+      // Stop everything also ends the capability workers, the MCP children and the waiting prewarms.
+      onHalt: [(reason) => governorHalt.hook?.(reason)],
+      onResume: [() => governorHalt.resume?.()],
       getFacts: () => {
         try {
           return routingHardwareFacts();
@@ -7869,6 +9133,29 @@ const governor = (() => {
         // The speech worker holds its lease for as long as it lives, so a held lease says nothing about a turn: the
         // worker itself knows (nothing in flight, not asked anything for a minute) and closes only then.
         unloadSpeech: async () => stt.releaseIdle(60_000),
+        // The least recently used resident the load manager chose to make room for a bigger model, or one whose idle
+        // time is over: each kind leaves memory its own way (a tag through Ollama, the speech worker by closing).
+        evictModel: modelResidency.createEvictor({
+          ollamaUnload: (id) => modelsApi.ollamaUnload(id),
+          releaseSpeech: () => stt.releaseIdle(0),
+          stopCore: () => modelsApi.stopCore?.(),
+        }),
+        // Models Ollama holds that no lease booked leave after their class's idle time, whatever the pressure.
+        unloadIdleByClass: modelResidency.createClassUnload({
+          residency,
+          ollamaRunning: () => modelsApi.ollamaRunning(),
+          ollamaUnload: (id) => modelsApi.ollamaUnload(id),
+          tracker: idleLocalModels,
+          getRows: () => require("./ollama-env.cjs").recordedSpecs(paths.root()),
+        }),
+        // The wake and speech workers close outside Auto mode or while muted, and after their idle time inside it; an
+        // engine FRIDAY started (not Ollama) stops after the chat class time.
+        idleSweep: modelResidency.createIdleSweep({
+          residency,
+          releaseWake: (ms) => wakeEngine.releaseIdle(ms),
+          releaseSpeech: (ms) => stt.releaseIdle(ms),
+          engineSweep: (extra) => modelsApi.engineLifecycle.sweep(extra),
+        }),
       },
       notify: (line) => send("governor:notice", { line }),
     });
@@ -7885,7 +9172,135 @@ const loadLeases = require("./load-lease.cjs").createLoadLeases({
   log: (line) => log(line),
   notify: (line) => send("governor:notice", { line }),
 });
-stt.setLoadLeases(loadLeases);
+loadHooks.afterLoad("stt", (engine) => engine.setLoadLeases(loadLeases));
+// Core's start and the Ollama server's start take their turn in the same one-at-a-time model-load slot. While stop
+// everything is on nothing starts.
+modelsApi.setLoadLane?.(async (run, options) => {
+  syncGovernorHalt();
+  const halted = () => Boolean(governor?.status?.().halted);
+  if (halted()) return { ran: false, reason: "halted" };
+  const slot = await loadLeases.runLoad("chat", run, options);
+  // A load cancelled by stop everything while it waited is not started late.
+  return !slot.ran && halted() ? { ran: false, reason: "halted" } : slot;
+});
+
+// The speech worker books its own spec (and the planned size) with the governor, so it is a resident the idle sweep sees.
+loadHooks.afterLoad("stt", (engine) => engine.setResidency?.(residency));
+
+// ------------------------------------------------ capability manager ---
+// Prewarm (electron/model-prewarm.cjs): one model is loaded ahead of the turn that is about to need it, through the
+// governor's prefetch rate, never under pressure or on battery, never on a PC tier that does not run that trigger.
+const coldLoadStats = require("./model-prewarm.cjs").createColdLoadStats({
+  read: () => {
+    try {
+      return readSettings().modelColdLoadMs || {};
+    } catch {
+      return {};
+    }
+  },
+  write: (table) => writeSettings({ ...readSettings(), modelColdLoadMs: table }),
+});
+modelPrewarm = require("./model-prewarm.cjs").createPrewarm({
+  tier: () => scheduler.tier(),
+  warm: ({ tag }) => {
+    const startedAt = Date.now();
+    return loadLeases
+      .runLoad("prefetch", () => modelsApi.ollamaWarm(tag))
+      .then((slot) => {
+        if (slot?.ran) coldLoadStats.record(tag, Date.now() - startedAt);
+        return { ok: Boolean(slot?.ran) };
+      });
+  },
+  allowed: () => !governor || (governor.allowsPrefetch() && !governor.status().halted),
+  isResident: (tag) => residentModelTag(tag),
+  log: (line) => log(line),
+});
+/** True when the governor sees this Ollama tag resident (loaded now, or held by a lease). */
+function residentModelTag(tag) {
+  try {
+    const want = modelResidency.normalizeTag(tag);
+    return Boolean(
+      want &&
+      governor?.status().resident.some((row) => modelResidency.normalizeTag(row.id) === want),
+    );
+  } catch {
+    return false;
+  }
+}
+/** The capability host, the plugin and MCP bindings and the idle sweep: built on first use, never at boot. */
+function capabilityWiringNow() {
+  capabilityWiring ||= require("./capability-wiring.cjs").createCapabilityWiring({
+    plugins,
+    connectors,
+    getRoot: () => paths.root() || getWorkspaceRoot(),
+    getRoots: () => capabilityRoots(),
+    services: pluginServices,
+    governor,
+    tier: () => scheduler.tier(),
+    battery: () => {
+      try {
+        return Boolean(pressureMonitor?.snapshot()?.onBattery);
+      } catch {
+        return false;
+      }
+    },
+    prewarm: modelPrewarm,
+    runners: () => runnerManager,
+    log: (line) => log(line),
+  });
+  return capabilityWiring;
+}
+
+/**
+ * The model runner manager (electron/runner-manager.cjs): the one registry and lifecycle of Ollama, LM Studio, llama.cpp,
+ * FRIDAY Core, the Hugging Face runner, the kernel libraries and the other servers, built on first use (the idle task
+ * below, a Doctor scan). It rides the governor tick for its idle sweep and Stop everything for its halt through the
+ * capability wiring; its status joins `governor:status` as `runners`, its rows join the Doctor.
+ */
+let runnerManager = null;
+function runnersNow() {
+  if (runnerManager) return runnerManager;
+  const { createRunnerManager } = require("./runner-manager.cjs");
+  const { createRunnerAdapters } = require("./runner-adapters.cjs");
+  runnerManager = createRunnerManager({
+    adapters: createRunnerAdapters({
+      models: modelsApi,
+      keepAliveFor: (role) => residency.keepAliveFor(role),
+      kernel: { ready: () => kernelReady },
+      speech: stt,
+    }),
+    governor,
+    facts: () => routingHardwareFacts(),
+    tier: () => scheduler.tier(),
+    battery: () => {
+      try {
+        return Boolean(pressureMonitor?.snapshot()?.onBattery);
+      } catch {
+        return false;
+      }
+    },
+    log: (line) => log(line),
+    emit: (event) => {
+      // Breaker and halt changes are worth a line; every runner-state and runner-load change is in governor:status.
+      if (event?.type === "runner-breaker" || event?.type === "runner-halt") {
+        log(`runner ${event.type}: ${JSON.stringify(event).slice(0, 200)}`);
+      }
+    },
+  });
+  // A halt that came before the manager existed (Stop everything is on) holds it too.
+  try {
+    if (governor?.status().halted) void runnerManager.halt("stop-everything");
+  } catch {
+    /* the governor tick halts it on the next stop */
+  }
+  return runnerManager;
+}
+// Stop everything and the app quit reach the workers and MCP children even when nothing had started them.
+governorHalt.hook = (reason) => capabilityWiringNow().stopAll(reason || "stop-everything");
+governorHalt.resume = () => capabilityWiringNow().resume();
+
+// Every download loop yields the line to interactive traffic through the governor's one share rule.
+require("./download-safety.cjs").setBulkPacer((bytes) => (governor ? governor.netPace(bytes) : 0));
 
 /** One window of the main event loop (electron/loop-lag.cjs): feed the lag rule, then take a pressure reading. */
 function governorWindow(window) {
@@ -7893,18 +9308,30 @@ function governorWindow(window) {
   void governor
     .onLag(window)
     .then(() => governor.tick())
+    // The capability host stops what has been idle past its class time (one sweep on the governor's own tick).
+    .then(() => capabilityWiring?.sweep())
+    // The same window carries the GPU load the shared monitor last read: a saturated GPU holds heavy GPU work.
+    .then(() => governor.onFrames({ gpuPct: systemMonitor.cachedGpuLoad()?.percent ?? 0 }))
+    .then(() => {
+      // One reading for the yield rule: the governor's pressure level and its dropped-frame hold (no timer of its own).
+      const state = governor.status();
+      inferenceYield.update({
+        pressure: state.level || "ok",
+        frameDrop: Boolean(state.frames?.held),
+      });
+    })
     .then(() => learnScheduleTick())
     .catch((error) => log(`resource governor tick failed: ${String(error?.message || error)}`));
 }
 
 /** Run `fn` inside the governor's cap for `cls`; tells the caller once when it has to wait. */
-function cappedJob(cls, fn, signal, onWaiting) {
+function cappedJob(cls, fn, signal, onWaiting, options = {}) {
   if (!governor) return fn();
   const lane = governor.status().jobs[cls];
   if (lane && lane.running >= lane.cap && typeof onWaiting === "function") {
     onWaiting(`waiting for a free ${cls} slot (${lane.queued + 1} in line)`);
   }
-  return governor.run(cls, () => fn(), { priority: "chat", signal });
+  return governor.run(cls, () => fn(), { priority: "chat", signal, ...options });
 }
 
 /** The page is stuck: a native notice (the page itself cannot draw one). */
@@ -7921,9 +9348,60 @@ function notifyWindowStuck(autoMs) {
   }
 }
 
-ipcMain.handle("governor:status", () =>
-  governor ? governor.status() : { ok: false, error: "resource governor is not running" },
-);
+/** The governor's own status plus what the capability manager keeps loaded and how the last turn was routed. */
+function governorStatusNow() {
+  if (!governor) return { ok: false, error: "resource governor is not running" };
+  const base = governor.status();
+  let capabilities = null;
+  try {
+    capabilities = capabilityWiring ? capabilityWiring.status() : { built: false };
+  } catch {
+    capabilities = null;
+  }
+  let mcp = null;
+  try {
+    mcp = capabilityWiring?.host?.status()?.byKind?.mcp || null;
+  } catch {
+    mcp = null;
+  }
+  return {
+    ...base,
+    capabilities: capabilities ? { ...capabilities, mcp } : null,
+    runners: capabilities?.runners ?? null,
+    residency: residency.status(),
+    prewarm: modelPrewarm ? modelPrewarm.status() : null,
+    route: lastChatRoute,
+  };
+}
+ipcMain.handle("governor:status", () => governorStatusNow());
+
+/**
+ * Owner Start and Stop on a plugin or MCP server row. Start loads it through the capability host (the same lane,
+ * caps and backoff as a real use) and lets it idle out by its class time; Stop ends it now. Never throws.
+ */
+ipcMain.handle("capabilities:start", async (_e, id) => {
+  const text = String(id || "");
+  if (!text) return { ok: false, error: "no item named" };
+  try {
+    const host = capabilityWiringNow().ensureHost();
+    host.retry(text);
+    const lease = await host.ensure(text, { reason: "owner-start", priority: "app" });
+    host.release(lease);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  }
+});
+ipcMain.handle("capabilities:stop", async (_e, id) => {
+  const text = String(id || "");
+  if (!text) return { ok: false, error: "no item named" };
+  try {
+    await capabilityWiringNow().ensureHost().forget(text, "owner-stop");
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  }
+});
 
 // Live measured telemetry. The renderer subscribes once; the main process
 // samples on a single interval and broadcasts to every screen.
@@ -8147,6 +9625,46 @@ ipcMain.handle("app:restart", (_e, reason) => {
 
 ipcMain.handle("app:lifecycle-preview", () => lifecyclePreview());
 
+// Repair and remove (Settings -> Updates): what the in-app uninstall entry can do on this install, and the entry itself. The
+// real uninstaller runs after FRIDAY exits; electron/app-uninstall.cjs holds the rules and the native confirmation.
+function uninstallDeps() {
+  return {
+    platform: process.platform,
+    packaged: app.isPackaged,
+    portable: PORTABLE_RUN,
+    portableData: portableMode.home || "",
+    execPath: process.execPath,
+    readRegistry: (key, name) => require("./installer-catalog.cjs").readRegistryString(key, name),
+    exists: (file) => require("node:fs").existsSync(file),
+  };
+}
+ipcMain.handle("app:uninstall-info", () => {
+  const { describe } = require("./app-uninstall.cjs");
+  const info = describe(uninstallDeps());
+  return { ...info, uninstaller: undefined };
+});
+ipcMain.handle("app:uninstall", async (_e, payload) => {
+  const mode = payload && typeof payload === "object" ? payload.mode : "";
+  return require("./app-uninstall.cjs").run(mode, {
+    ...uninstallDeps(),
+    pid: process.pid,
+    confirm: async ({ message, detail, buttons }) => {
+      const { response } = await dialog.showMessageBox(liveWin(), {
+        type: "warning",
+        buttons,
+        defaultId: 1,
+        cancelId: 1,
+        title: "Uninstall FRIDAY",
+        message,
+        detail,
+      });
+      return response === 0;
+    },
+    spawn: (command, args, options) => require("node:child_process").spawn(command, args, options),
+    shutdown: () => void life.requestShutdown("uninstall", { delayMs: 1200 }),
+  });
+});
+
 ipcMain.handle("app:shutdown", (_e, reason) => {
   void shutdownFriday(reason || "requested by the user");
   return true;
@@ -8176,8 +9694,38 @@ ipcMain.handle("startup:set", (_e, enabled) =>
 // ---- Install Manager & Doctor ---------------------------------------------
 // All of this runs asynchronously in the main process; the renderer only ever
 // receives compact results and stream events, so the UI never blocks.
-const toolchain = require("./toolchain.cjs");
-const diagnostics = require("./diagnostics.cjs");
+const toolchain = lazyModule(() => {
+  const loaded = require("./toolchain.cjs");
+  // Engine installs (llama.cpp build by facts, CUDA libraries, ONNX Runtime variants) read the same facts and run their
+  // heavy steps in the governor's download and install lanes; wired when the toolchain is first read.
+  loaded.setFactsProvider(() => routingHardwareFacts());
+  loaded.setJobRunner((kind, fn, signal) => cappedJob(kind, fn, signal));
+  return loaded;
+});
+const diagnostics = lazyModule(() => require("./diagnostics.cjs"));
+
+/**
+ * What the Doctor's "Python kernel bridge" row needs to tell a service that is still starting from one that is really
+ * down (electron/diagnostics.cjs kernelBridgeCheck): the owner is told only after the start is over, the service has been
+ * down for 45 s with nothing in flight, and the automatic restart failed or Setup's Python mark is still set.
+ */
+function kernelStateNow() {
+  let auto = null;
+  try {
+    auto = kernelAuto?.getState?.() || null;
+  } catch {
+    auto = null;
+  }
+  const since = kernelDownSince || (kernelReady ? 0 : Date.now() - process.uptime() * 1000);
+  return {
+    bootDone: scheduler.timeline().some((row) => row.name === "interactive"),
+    bootPending: kernelBootPending,
+    recovering: Boolean(auto?.running),
+    downForMs: kernelReady ? 0 : Math.max(0, Math.round(Date.now() - since)),
+    autoRestartFailed: Boolean(auto?.givenUp),
+    setupPending: Boolean(setupPendingReason),
+  };
+}
 
 const diagnosticsContext = () => ({
   root: getWorkspaceRoot(),
@@ -8192,6 +9740,7 @@ const diagnosticsContext = () => ({
   kernelPort: KERNEL_PORT,
   routerHealth: providerHealth.debugReport(),
   kernelRunning: Boolean(kernel && !kernel.killed),
+  kernelState: kernelStateNow(),
   eventLoop: eventLoopLag ? eventLoopLag.snapshot() : null,
   logPath: logFile(),
   packaged: app.isPackaged,
@@ -8206,11 +9755,12 @@ ipcMain.handle("watchdog:beat", () => {
 
 ipcMain.handle("doctor:run", async (_e, options) => {
   const deep = Boolean(options && options.deep);
+  Reflect.has(toolchain, "run"); // wires the facts provider and the governor lanes before the first scan
   // De-duplicate concurrent scans triggered by impatient clicking.
   if (diagnosticsInflight) return diagnosticsInflight;
   diagnosticsInflight = diagnostics
     .runDiagnostics(diagnosticsContext(), { deep })
-    .then((result) => {
+    .then(async (result) => {
       const checks = Array.isArray(result?.checks) ? result.checks.slice() : [];
       checks.push(require("./csp.cjs").doctorCheck());
       checks.push(require("./watchdog.cjs").doctorCheck());
@@ -8219,6 +9769,16 @@ ipcMain.handle("doctor:run", async (_e, options) => {
           path.join(paths.dir("cache"), "model-catalogue"),
         ),
       );
+      try {
+        checks.push(...(await runnersNow().doctorRows()));
+      } catch (error) {
+        log(`doctor: runner rows skipped: ${error?.message || error}`, "warn");
+      }
+      try {
+        checks.push(await graphicsDoctorRow());
+      } catch (error) {
+        log(`doctor: graphics row skipped: ${error?.message || error}`, "warn");
+      }
       try {
         const modelRow = modelCheckDoctorRow();
         if (modelRow) checks.push(modelRow);
@@ -8249,7 +9809,10 @@ ipcMain.handle("doctor:csp", () => ({
 
 ipcMain.handle("doctor:fix", async (_e, id) => {
   send("doctor:fix-progress", { id, phase: "Repairing" });
-  const result = await diagnostics.applyFix(diagnosticsContext(), String(id), { restartKernel });
+  const result =
+    String(id) === "graphics"
+      ? retryGpuNow()
+      : await diagnostics.applyFix(diagnosticsContext(), String(id), { restartKernel });
   send("doctor:fix-progress", { id, phase: result.ok ? "Done" : "Failed", ...result });
   return result;
 });
@@ -8394,6 +9957,7 @@ function recordInventory(scan) {
 }
 ipcMain.handle("tools:detect", async (_e, force) => {
   const scan = await toolchain.detectTools({ force: Boolean(force) });
+  await discoverLocalBuildsAsync().catch(() => []);
   recordInventory(scan);
   return scan;
 });
@@ -8438,13 +10002,10 @@ function getInstallerCatalog() {
   });
   return installerCatalogMemo;
 }
-// Engine installs (llama.cpp build by facts, CUDA libraries, ONNX Runtime variants) read the same facts and run their
-// heavy steps in the governor's download and install lanes.
-toolchain.setFactsProvider(() => routingHardwareFacts());
-toolchain.setJobRunner((kind, fn, signal) => cappedJob(kind, fn, signal));
 ipcMain.handle("installer:catalog", async () => {
   await getInstallerCatalog().probeModels();
-  return catalogWithSetupNotices(catalogWithLocalSources(getInstallerCatalog().catalog()));
+  const builds = await discoverLocalBuildsAsync().catch(() => []);
+  return catalogWithSetupNotices(catalogWithLocalSources(getInstallerCatalog().catalog(), builds));
 });
 ipcMain.handle("installer:refresh", () => getInstallerCatalog().requestRefresh("manual"));
 // "Use local builds": bring verified models from a build on this PC into the FRIDAY folder, into free places only.
@@ -8478,6 +10039,11 @@ ipcMain.on("autonomy:halt-sync", (event, halted) => {
     return;
   }
   event.returnValue = autonomyReader.signalHalted(halted);
+  // Stop everything halts every lane of the resource governor; turning it off lets them move again.
+  if (governor) {
+    if (halted === true) void governor.haltAll("stop-everything").catch(() => {});
+    else void governor.resumeAll();
+  }
 });
 // ---- install and update gate (main-side) ---------------------------------------------------------------------------
 // The renderer's word is never the authority: the autonomy dial is read here from the owner's stored state, the data
@@ -8486,6 +10052,18 @@ ipcMain.on("autonomy:halt-sync", (event, halted) => {
 function ownerAutonomyState() {
   return autonomyReader.read();
 }
+// The governor starts running; a stop-everything stored before this launch must halt it too, not only the renderer's
+// sync message. Called at start and before a lane admits work.
+function syncGovernorHalt() {
+  try {
+    if (governor && ownerAutonomyState().halted === true && !governor.status().halted) {
+      void governor.haltAll("stop-everything-restored").catch(() => {});
+    }
+  } catch {
+    /* the renderer's sync message still halts it */
+  }
+}
+syncGovernorHalt();
 function ownerAutonomyDial() {
   const { dial, halted } = ownerAutonomyState();
   return halted ? "ask" : dial;
@@ -8711,7 +10289,7 @@ ipcMain.handle("import:rollback", (_e, backup) =>
 // FRIDAY's own repository (public or private) as an update feed. Downloads go
 // through the importer above, so every GitHub update is backed up, diffed and
 // rollback-able exactly like a manually uploaded ZIP.
-const githubSync = require("./github-sync.cjs");
+const githubSync = lazyModule(() => require("./github-sync.cjs"));
 let githubTimer = null;
 
 ipcMain.handle("github:config", () =>
@@ -8756,6 +10334,11 @@ ipcMain.handle("github:check", async (_e, override) => {
     ...(app.isPackaged ? { channel: "release" } : {}),
     ...(BUILD_CHANNEL.isTest ? { channel: "release" } : {}),
   });
+  // A check that worked ends the retry cycle of an earlier failure: no stale timer fires after it.
+  if (result?.ok) {
+    githubRetryStep = 0;
+    clearTimeout(githubRetryTimer);
+  }
   // The renderer hides the source "Download & apply" action for a packaged app.
   return { ...(result || {}), packaged: app.isPackaged };
 });
@@ -8796,7 +10379,7 @@ ipcMain.handle("github:record", (_e, payload) =>
 // FRIDAY never builds a release locally: "Build & Release" starts the same
 // .github/workflows/release.yml a human runs from the Actions tab, so version,
 // changelog, EXE and cleanup are produced by one system only.
-const githubRelease = require("./github-release.cjs");
+const githubRelease = lazyModule(() => require("./github-release.cjs"));
 
 ipcMain.handle("github:releases", (_e, override) =>
   githubRelease.listReleases(getWorkspaceRoot(), override || {}),
@@ -8849,7 +10432,7 @@ ipcMain.handle("github:release-runs", (_e, override) =>
 // manifest, the FRIDAY data is backed up, and the pending update is recorded so
 // the next launch can health-check it and roll back if it did not come up.
 const updateSafety = require("./update-safety.cjs");
-const githubPush = require("./github-push.cjs");
+const githubPush = lazyModule(() => require("./github-push.cjs"));
 
 let installerDownload = null;
 
@@ -8866,6 +10449,29 @@ function nativeUpdateAsk() {
   const target = liveWin();
   if (!target || process.env.FRIDAY_READINESS || process.env.FRIDAY_BOOT_SELFTEST) return null;
   return async (options) => (await dialog.showMessageBox(target, options)).response;
+}
+
+/** The owner's yes when a fine-tune, a model download or an Install Manager job would be cut short by this update. */
+async function confirmUpdateWorkLoss() {
+  let finetune = false;
+  try {
+    finetune = require("./finetune.cjs").snapshot().busy === true;
+  } catch {
+    finetune = false;
+  }
+  let installJobs = 0;
+  try {
+    installJobs = toolchain.activeJobs().length;
+  } catch {
+    installJobs = 0;
+  }
+  const work = updateSafety.runningWork({ finetune, downloads: modelJobs.size, installJobs });
+  if (await updateSafety.confirmWorkLoss({ work, ask: nativeUpdateAsk() })) return null;
+  return {
+    ok: false,
+    jobsRunning: work,
+    error: `FRIDAY is busy with ${work.join(" and ")}, so the update was not started. Nothing was changed.`,
+  };
 }
 
 /** Certificate thumbprints pinned for updates in config/security/update-signer.json; none while the file is absent. */
@@ -8938,6 +10544,14 @@ async function stageInstaller({ root, check, payload = {}, onProgress, signal })
   const release = (check?.assets || []).some((a) => a.name === asset.name)
     ? check
     : check?.otherChannel;
+  // A checksum list that exists but could not be read (a network blip) is a retry, never "unverified".
+  if (release?.manifestStatus === "unreadable") {
+    return {
+      ok: false,
+      manifestUnreadable: true,
+      error: "Could not read the release checksum list. Check the connection and try again.",
+    };
+  }
   const expected = githubSync.expectedChecksum(release?.manifest, asset.name);
   // electron-builder publishes <installer>.blockmap next to the installer.
   const blockmap = pool.find((a) => a.name === `${asset.name}.blockmap`) || null;
@@ -9006,10 +10620,159 @@ ipcMain.handle("github:download-installer", async (_e, payload) => {
   }
 });
 
+// Downloads started from the release list (any file of any release), one controller per download id.
+const assetDownloads = new Map();
+
 ipcMain.handle("github:cancel-download", () => {
-  const running = installerDownload !== null;
+  const running = installerDownload !== null || assetDownloads.size > 0;
   installerDownload?.abort();
+  for (const controller of assetDownloads.values()) controller.abort();
   return { ok: true, cancelled: running };
+});
+
+const githubAssets = lazyModule(() => require("./github-assets.cjs"));
+const sourceUpdate = lazyModule(() => require("./source-update.cjs"));
+const releaseTagOk = (tag) => /^[\w.+-]{1,100}$/.test(String(tag || ""));
+
+// Every published release with every file, paged and conditional (a 304 costs no request budget).
+ipcMain.handle("github:list-releases", async () => {
+  const root = getWorkspaceRoot();
+  if (!root) return { ok: false, releases: [], error: "No FRIDAY workspace is selected." };
+  return githubAssets.listReleases({
+    root,
+    home: updateHome(root),
+    githubSync,
+    compareBuilds: require("./release-engine-loader.cjs").releaseEngine().compareBuilds,
+  });
+});
+
+// One file of a release, verified. The Setup/Portable this FRIDAY would install goes through the staged-installer path.
+ipcMain.handle("github:download-asset", async (_e, payload = {}) => {
+  const root = getWorkspaceRoot();
+  const tag = String(payload?.tag || "");
+  const name = String(payload?.name || "");
+  if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
+  if (!releaseTagOk(tag) || !name || /[\\/]/.test(name)) {
+    return { ok: false, error: "Choose a release file from the list." };
+  }
+  const id = require("crypto").randomBytes(4).toString("hex");
+  const controller = new AbortController();
+  assetDownloads.set(id, controller);
+  const progress = (info) => send("github:download-progress", info);
+  try {
+    const result = await githubAssets.downloadAsset({
+      root,
+      home: updateHome(root),
+      tag,
+      name,
+      githubSync,
+      downloadToFile: require("./resilient-download.cjs").downloadToFile,
+      onProgress: progress,
+      signal: controller.signal,
+      id,
+      installer: async ({ release, asset, assets, kind, emit }) => {
+        const mine = PORTABLE_RUN
+          ? kind === "portable" || kind === "test-portable"
+          : kind === "setup" || kind === "test-setup";
+        if (!mine) return null;
+        const cfg = githubSync.updateCfg(githubSync.readConfig(root));
+        const { manifest, status } = await githubSync.readReleaseManifest(cfg, assets);
+        const staged = await stageInstaller({
+          root,
+          check: {
+            ok: true,
+            assets,
+            manifest,
+            manifestStatus: status,
+            version: String(release.tag_name || "").replace(/^v/i, ""),
+            testBuild: githubSync.isTestRelease(release),
+            ref: release.tag_name,
+            otherChannel: null,
+          },
+          payload: { name: asset.name },
+          onProgress: emit,
+          signal: controller.signal,
+        });
+        if (!staged?.ok) return { ok: false, ...staged };
+        return {
+          ok: true,
+          path: staged.file,
+          bytes: staged.bytes,
+          sha256: staged.sha256,
+          sha256Verified: staged.verified === true,
+          staged: true,
+        };
+      },
+    });
+    if (
+      result?.ok &&
+      payload?.then === "open-folder" &&
+      result.path &&
+      fs.existsSync(result.path)
+    ) {
+      shell.showItemInFolder(result.path);
+    }
+    return result;
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  } finally {
+    assetDownloads.delete(id);
+  }
+});
+
+// The tag's source archive: downloaded, checked, extracted safely, backed up and applied with a crash journal.
+ipcMain.handle("github:apply-source-zip", async (_e, payload = {}) => {
+  const root = getWorkspaceRoot();
+  const tag = String(payload?.tag || "");
+  if (!root)
+    return {
+      ok: false,
+      applied: false,
+      needsSetup: false,
+      error: "No FRIDAY workspace is selected.",
+    };
+  if (!releaseTagOk(tag)) {
+    return {
+      ok: false,
+      applied: false,
+      needsSetup: false,
+      error: "Choose a release from the list.",
+    };
+  }
+  // An installed FRIDAY replaces its program only through a verified installer; the archive itself can still be downloaded.
+  if (app.isPackaged) {
+    return {
+      ok: false,
+      applied: false,
+      needsSetup: false,
+      sourceUpdateBlocked: true,
+      error:
+        "An installed FRIDAY installs new versions from the release installer. Download the source archive to keep it, or use Import & Build for a source checkout.",
+    };
+  }
+  const id = require("crypto").randomBytes(4).toString("hex");
+  const controller = new AbortController();
+  assetDownloads.set(id, controller);
+  try {
+    const result = await githubAssets.applySourceZip({
+      root,
+      home: updateHome(root),
+      tag,
+      githubSync,
+      downloadToFile: require("./resilient-download.cjs").downloadToFile,
+      importer,
+      sourceUpdate,
+      onProgress: (info) => send("github:download-progress", info),
+      signal: controller.signal,
+      id,
+    });
+    if (result?.ok && result.applied) scheduleRescan(root, 300);
+    return result;
+  } catch (error) {
+    return { ok: false, applied: false, needsSetup: false, error: String(error?.message || error) };
+  } finally {
+    assetDownloads.delete(id);
+  }
 });
 
 /**
@@ -9030,8 +10793,8 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
   });
   if (!staged.ok) return staged;
   const file = staged.file;
-  // One install attempt per download, spent before anything is asked: the next try downloads and checks again.
-  stagedInstallerRecord = null;
+  // The record is spent only when the hand-over starts (below). A "Wait", a declined confirmation or a kernel or backup
+  // failure leaves the file and its record, so the next Install does not download and hash it all again.
 
   // Channel gate. A test build is installable ONLY from the TEST channel and
   // only when the owner said so explicitly — it can never arrive on stable by
@@ -9079,6 +10842,7 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
     }
   }
 
+  sendApplyStep(1, "Verifying the installer", staged.version);
   const verified = await updateSafety.verifyArtifactAsync({
     file,
     expected: staged.sha256,
@@ -9088,9 +10852,13 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
     // A deliberate channel switch may install a build that is not strictly
     // newer (TEST 1.3.2-test.1 → Stable 1.3.2, or back); every other path
     // still refuses a downgrade.
-    channelSwitch: crossing,
+    // The owner's explicit "Install this version" on an older release (acceptDowngrade) is the same deliberate act.
+    channelSwitch: crossing || payload.acceptDowngrade === true,
   });
-  if (!verified.ok) return verified;
+  if (!verified.ok) {
+    stagedInstallerRecord = null; // a file that failed its checks is never offered again without a new download
+    return verified;
+  }
   // An unsigned/unmanifested release may only proceed when the owner accepted it.
   if (!verified.verified && payload.acceptUnverified !== true) {
     return {
@@ -9123,7 +10891,10 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
     publisher: updatePublisher(),
     pinned: pinnedUpdateSigners(),
   });
-  if (!signature.ok) return { ok: false, error: signature.error };
+  if (!signature.ok) {
+    stagedInstallerRecord = null;
+    return { ok: false, error: signature.error };
+  }
   if (signature.signed === false)
     log("update: the installer is not code-signed; the checksum is the only proof");
 
@@ -9143,7 +10914,13 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
 
   // Release sqlite/python handles before copying `database/` and before NSIS
   // replaces files. A live kernel on Windows locks friday.sqlite3.
-  await stopKernel();
+  const busy = await confirmUpdateWorkLoss();
+  if (busy) return busy;
+  if (!(await stopKernel())) {
+    await resumeKernel("kernel resume after kernel did not stop");
+    return { ok: false, error: KERNEL_NOT_STOPPED };
+  }
+  sendApplyStep(2, "Backing up your data", staged.version);
   const backup = await updateSafety.backupStateAsync({
     root: home,
     version: staged.version,
@@ -9162,6 +10939,9 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
     backup: backup.backup,
     sha256: verified.sha256,
     signed: signature.signed,
+    // A Stable/Test switch is recorded here and applied by the health check once the new version really came up: a
+    // Setup that is refused must leave the stored channel as it was.
+    channel: crossing ? targetChannel : null,
   });
   if (!pending.ok) {
     await resumeKernel("kernel resume after failed update record");
@@ -9178,6 +10958,7 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
     .then((digest) => digest.toLowerCase() === staged.sha256.toLowerCase())
     .catch(() => false);
   if (!unchanged) {
+    stagedInstallerRecord = null;
     updateSafety.cancelInstall({ root: home });
     await resumeKernel("kernel resume after the installer changed");
     return { ok: false, error: "The installer changed after it was checked, so it was not run." };
@@ -9201,24 +10982,26 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
           "FRIDAY could not prepare the update launcher for this folder, so Setup was not started and nothing was changed.",
       };
     }
+    stagedInstallerRecord = null; // the hand-over starts: this download's one install attempt is spent
+    sendApplyStep(3, "Handing over to Setup", staged.version);
     const child = require("child_process").spawn(launch.command, launch.args, launch.options);
-    child.on("error", () => {});
+    // A launcher that cannot start (blocked, access denied) reports it after spawn() returned: FRIDAY stays open then.
+    const started = await require("./portable-update.cjs").confirmStarted(child);
+    if (!started.ok) {
+      updateSafety.cancelInstall({ root: home });
+      await resumeKernel("kernel resume after the update launcher did not start");
+      return {
+        ok: false,
+        error: `The update could not be started (${started.error}). FRIDAY stays open and nothing was changed.`,
+      };
+    }
     child.unref();
   } catch (error) {
     updateSafety.cancelInstall({ root: home });
     await resumeKernel("kernel resume after installer launch failure");
     return { ok: false, error: String(error.message || error) };
   }
-  // Move channels only after Windows accepted the installer process. A failed
-  // launch must leave both update state and the selected channel unchanged.
-  if (crossing) {
-    const moved = githubSync.writeStoredConfig(root, { updateChannel: targetChannel });
-    if (!moved.ok) {
-      updateSafety.cancelInstall({ root: home });
-      await resumeKernel("kernel resume after channel-switch failure");
-      return moved;
-    }
-  }
+  sendApplyStep(4, "Closing FRIDAY to install the update", staged.version);
   void life.requestShutdown("installer", { delayMs: 1200 });
   return { ok: true, launched: file, backup: backup.backup, verified: verified.verified };
 });
@@ -9256,7 +11039,13 @@ async function installPortableUpdate({
         "This is the Portable file that is running now, or its folder cannot be written. Run the downloaded file from its own folder.",
     };
   }
-  await stopKernel();
+  const busy = await confirmUpdateWorkLoss();
+  if (busy) return busy;
+  if (!(await stopKernel())) {
+    await resumeKernel("kernel resume after kernel did not stop");
+    return { ok: false, error: KERNEL_NOT_STOPPED };
+  }
+  sendApplyStep(2, "Backing up your data", version);
   const backup = await updateSafety.backupStateAsync({
     root: updateHome(root),
     version,
@@ -9266,34 +11055,59 @@ async function installPortableUpdate({
     await resumeKernel("kernel resume after failed portable update backup");
     return backup;
   }
+  const portableUpdate = require("./portable-update.cjs");
+  const home = updateHome(root);
   try {
-    // The file is checked again before it is copied and the copy again before it is started.
+    // The file is checked again before it is copied; the copy goes to <new>.part, is checked again, and only then
+    // takes its name. A record says "pending" before the new file starts, so the next start can settle or undo it.
     const matches = async (candidate) =>
       (await updateSafety.sha256Async(candidate)).toLowerCase() === sha256.toLowerCase();
     if (!(await matches(file))) {
       throw new Error("The Portable file changed after it was checked, so it was not started.");
     }
     if (path.resolve(target).toLowerCase() !== path.resolve(file).toLowerCase()) {
-      fs.copyFileSync(file, target);
-      if (!(await matches(target))) {
-        fs.rmSync(target, { force: true });
-        throw new Error(
-          "The copied Portable file does not match the download, so it was not started.",
-        );
-      }
+      const staged = await portableUpdate.stageCopy({
+        file,
+        target,
+        sha256,
+        hash: (candidate) => updateSafety.sha256Async(candidate),
+        freeSpace: (dir) => require("./resilient-download.cjs").freeBytes(dir),
+      });
+      if (!staged.ok) throw new Error(staged.error);
     }
+    // The file that is about to be started is checked once more, after it took its name.
+    if (!(await matches(target))) {
+      throw new Error(
+        "The copied Portable file does not match the download, so it was not started.",
+      );
+    }
+    portableUpdate.beginUpdate({
+      home,
+      from: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath,
+      to: target,
+      version,
+      fromVersion: productVersion(),
+      sha256,
+      backup: backup.backup,
+    });
+    stagedInstallerRecord = null; // the hand-over starts: this download's one install attempt is spent
+    sendApplyStep(3, "Handing over to the new file", version);
     const child = require("child_process").spawn(target, ["--friday-restart=1"], {
       detached: true,
       stdio: "ignore",
       windowsHide: false,
     });
-    child.on("error", () => {});
+    // The old FRIDAY closes only after the new file really started; a blocked or refused start leaves this one open.
+    const started = await portableUpdate.confirmStarted(child);
+    if (!started.ok) throw new Error(`The new file could not be started (${started.error}).`);
     child.unref();
   } catch (error) {
+    portableUpdate.failUpdate({ home, reason: String(error?.message || error) });
     await resumeKernel("kernel resume after portable update launch failure");
     return { ok: false, error: String(error?.message || error) };
   }
   if (crossing) githubSync.writeStoredConfig(root, { updateChannel: targetChannel });
+  sendApplyStep(4, "Closing FRIDAY to start the new file", version);
   void life.requestShutdown("portable-update", { delayMs: 1200 });
   return {
     ok: true,
@@ -9305,7 +11119,46 @@ async function installPortableUpdate({
 }
 
 /** Pending/stable update state and the rollback the owner can trigger. */
-ipcMain.handle("github:update-state", (_e, ack) => {
+/**
+ * One step of an installed update, on the same channel as the download so the global "Updating FRIDAY" dialog and the
+ * Updates page read one stream. `step` of 4 gives the dialog a true bar for the part after the download.
+ */
+function sendApplyStep(step, phase, version) {
+  send("github:download-progress", {
+    phase,
+    state: "APPLYING",
+    step,
+    steps: 4,
+    percent: Math.round((step / 4) * 100),
+    ...(version ? { version: String(version) } : {}),
+  });
+}
+
+ipcMain.handle("github:update-state", (_e, ack) => updateStateSnapshot(ack));
+
+// The update state plus why and when the background check last failed and when it tries again.
+ipcMain.handle("github:check-state", (_e, ack) => {
+  const root = getWorkspaceRoot();
+  const stored = root ? githubSync.readConfig(root) : {};
+  return {
+    ...updateStateSnapshot(ack),
+    lastCheck: Number(stored.lastCheck) || 0,
+    lastCheckError: String(stored.lastCheckError || ""),
+    lastFailedAt: Number(stored.lastFailedAt) || 0,
+    nextRetryAt: Number(stored.nextRetryAt) || 0,
+    ...(PORTABLE_RUN && root
+      ? {
+          portablePrevious:
+            require("./portable-update.cjs").previous({
+              home: updateHome(root),
+              running: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath,
+            }) || null,
+        }
+      : {}),
+  };
+});
+
+function updateStateSnapshot(ack) {
   const root = getWorkspaceRoot();
   const home = updateHome(root);
   const product = updateProduct();
@@ -9314,10 +11167,22 @@ ipcMain.handle("github:update-state", (_e, ack) => {
   // It counts only from the visible main window (not a start hidden in the tray), and once it counts the saved state
   // stops showing the offer; the next start clears the record.
   if (ack === true && home) updateSafety.acknowledgeOffer({ root: home, product, win: liveWin() });
+  // The finished-update notice is read here, not pushed only: it survives a window that was not up when health ran.
+  const justUpdated = home
+    ? updateSafety.updateResult(home, product, { ack: ack === "result" })
+    : null;
   const pending = updateSafety.offerPending(home, product);
   return {
     ok: true,
     pending: pending || null,
+    justUpdated: justUpdated
+      ? {
+          from: justUpdated.from,
+          to: justUpdated.to,
+          at: justUpdated.at,
+          backup: justUpdated.backup,
+        }
+      : null,
     stable: root ? updateSafety.stable(home, product) : null,
     version: productVersion(),
     // The sentence for a failed update, so the page shows main's own words.
@@ -9325,19 +11190,83 @@ ipcMain.handle("github:update-state", (_e, ack) => {
       ? { message: updateSafety.failedMessage(pending, productVersion()) }
       : {}),
   };
-});
+}
 
 ipcMain.handle("github:rollback", async (_e, backup) => {
   // The kernel holds database/friday.sqlite3; restoring PROTECTED folders
   // while it is alive fails on Windows (EBUSY) and can copy a torn sqlite.
-  await stopKernel();
-  const result = updateSafety.rollback({
+  if (!(await stopKernel())) {
+    await resumeKernel("kernel resume after kernel did not stop");
+    return { ok: false, error: KERNEL_NOT_STOPPED };
+  }
+  const result = await updateSafety.rollbackAsync({
     root: updateHome(getWorkspaceRoot()),
     product: updateProduct(),
     backup: backup || null,
   });
   await resumeKernel("kernel resume after rollback");
   return result;
+});
+
+/**
+ * After a rollback: start the installer of the version that ran before the update, in one step. It is the installer
+ * FRIDAY kept (verified against the checksum recorded when that version was installed), started with its wizard so the
+ * downgrade question is asked, never silently. A file that is missing or changed is not run and the answer names it.
+ */
+ipcMain.handle("github:run-previous-installer", async () => {
+  const home = updateHome(getWorkspaceRoot());
+  if (PORTABLE_RUN) {
+    // The older Portable file stayed next to the new one: start it again.
+    const older = require("./portable-update.cjs").previous({
+      home,
+      running: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath,
+    });
+    if (!older) {
+      return {
+        ok: false,
+        error: "The earlier Portable file is no longer here, so there is nothing to go back to.",
+      };
+    }
+    if (!(await stopKernel())) {
+      await resumeKernel("kernel resume after kernel did not stop");
+      return { ok: false, error: KERNEL_NOT_STOPPED };
+    }
+    try {
+      const child = require("child_process").spawn(older.file, ["--friday-restart=1"], {
+        detached: true,
+        stdio: "ignore",
+      });
+      const started = await require("./portable-update.cjs").confirmStarted(child);
+      if (!started.ok) throw new Error(started.error);
+      child.unref();
+    } catch (error) {
+      await resumeKernel("kernel resume after the earlier Portable file could not start");
+      return { ok: false, error: String(error.message || error) };
+    }
+    void life.requestShutdown("portable-update", { delayMs: 1200 });
+    return { ok: true, launched: older.file, version: older.version, portable: true };
+  }
+  const found = await updateSafety.previousInstaller({ root: home, product: updateProduct() });
+  if (!found.ok) return found;
+  if (process.platform !== "win32") return { ok: true, staged: true, file: found.file };
+  if (!(await stopKernel())) {
+    await resumeKernel("kernel resume after kernel did not stop");
+    return { ok: false, error: KERNEL_NOT_STOPPED };
+  }
+  try {
+    const child = require("child_process").spawn(found.file, [], {
+      detached: true,
+      stdio: "ignore",
+    });
+    const started = await require("./portable-update.cjs").confirmStarted(child);
+    if (!started.ok) throw new Error(started.error);
+    child.unref();
+  } catch (error) {
+    await resumeKernel("kernel resume after the previous installer could not start");
+    return { ok: false, error: String(error.message || error) };
+  }
+  void life.requestShutdown("installer", { delayMs: 1200 });
+  return { ok: true, launched: found.file, version: found.version };
 });
 
 // ---- Source push (explicit, never automatic) -------------------------------
@@ -9383,6 +11312,33 @@ async function stageInBackground(root, result) {
 }
 
 /** One background look at the repository: notify, and (source checkout only) apply when allowed. */
+// A failed background check is retried soon (1, 2, 5, 15 minutes, then every 15), not only at the next interval.
+const GITHUB_RETRY_MIN = [1, 2, 5, 15];
+let githubRetryStep = 0;
+let githubRetryTimer = null;
+function noteGithubCheckFailure(root, result) {
+  const reason = String(result?.error || "GitHub could not be reached.").slice(0, 300);
+  try {
+    githubSync.writeStoredConfig(root, { lastCheckError: reason, lastFailedAt: Date.now() });
+  } catch {
+    /* the retry below still runs */
+  }
+  const minutes = GITHUB_RETRY_MIN[Math.min(githubRetryStep, GITHUB_RETRY_MIN.length - 1)];
+  githubRetryStep += 1;
+  const wait =
+    result?.resetAt > Date.now()
+      ? Math.min(result.resetAt - Date.now(), 3600_000)
+      : minutes * 60_000;
+  clearTimeout(githubRetryTimer);
+  githubRetryTimer = setTimeout(() => void runGithubCheck(), wait);
+  githubRetryTimer.unref?.();
+  try {
+    githubSync.writeStoredConfig(root, { nextRetryAt: Date.now() + wait });
+  } catch {
+    /* the timer above still runs */
+  }
+}
+
 async function runGithubCheck() {
   try {
     const root = getWorkspaceRoot();
@@ -9391,7 +11347,16 @@ async function runGithubCheck() {
       currentVersion: productVersion(),
       ...(app.isPackaged ? { channel: "release" } : {}),
     });
-    if (!result?.ok || !result.updateAvailable) return;
+    if (!result?.ok) {
+      noteGithubCheckFailure(root, result);
+      return;
+    }
+    if (githubRetryStep) {
+      githubRetryStep = 0;
+      clearTimeout(githubRetryTimer);
+      githubSync.writeStoredConfig(root, { lastCheckError: "", lastFailedAt: 0, nextRetryAt: 0 });
+    }
+    if (!result.updateAvailable) return;
     send("github:update-available", result);
     // A packaged FRIDAY is only ever replaced by a verified release the owner
     // approves — background polling notifies, it never installs.
@@ -9408,25 +11373,45 @@ async function runGithubCheck() {
       const scan = await githubSync.pullUpdate({ root, importer, ref: result.ref });
       if (!scan?.ok) return;
       rememberImportScan(scan);
-      const applied = await importer.applyImport({ root, scan });
-      if (applied?.ok) {
-        githubSync.recordApplied(root, {
-          ref: result.ref,
-          applied: applied.applied,
-          areas: applied.areas,
-          backup: applied.backup,
-          notes: result.title,
+      // Journaled, and never automatic when the packages (package.json, the lock file, the kernel requirements) change.
+      const applied = await sourceUpdate.applyStaged({
+        root,
+        importer,
+        scan,
+        tag: result.ref,
+        repo: live.repo,
+        blockOnDependencies: true,
+        record: (done) =>
+          githubSync.recordApplied(root, {
+            ref: result.ref,
+            applied: done.applied,
+            areas: done.areas,
+            backup: done.backup,
+            notes: result.title,
+          }),
+      });
+      if (applied?.blocked) {
+        send("github:update-available", {
+          ...result,
+          needsSetup: true,
+          dependencyChanges: applied.dependencyChanges,
+          autoApplyBlocked: true,
         });
+        return;
+      }
+      if (applied?.ok) {
         scheduleRescan(root, 300);
         send("github:update-available", {
           ...result,
-          applied: applied.applied,
+          applied: applied.count,
           autoApplied: true,
+          needsSetup: applied.needsSetup,
         });
       }
     }
   } catch {
-    /* offline — the next tick tries again */
+    const root = getWorkspaceRoot();
+    if (root) noteGithubCheckFailure(root, { error: "The update check did not finish." });
   }
 }
 
@@ -9479,12 +11464,55 @@ ipcMain.handle("github:connection", (_e, refresh) =>
   refresh ? reconnectGithub() : githubSync.connection(),
 );
 
+/** Early recovery: shown before the window when the version an update installed keeps failing to come up. */
+async function offerBootRecovery(root) {
+  try {
+    const home = updateHome(root);
+    const product = updateProduct();
+    const boot = updateSafety.noteBoot({ root: home, product, version: productVersion() });
+    if (!boot.stuck || !boot.backup) return;
+    const installerNote = boot.previousInstaller
+      ? `\n\nThe previous program is kept at:\n${boot.previousInstaller}\nRun it to go back to the older version.`
+      : "";
+    const answer = await dialog.showMessageBox({
+      type: "warning",
+      buttons: ["Restore my data from before the update", "Keep trying"],
+      defaultId: 0,
+      cancelId: 1,
+      title: "FRIDAY update",
+      message: `FRIDAY v${productVersion()} did not finish starting last time.`,
+      detail: `You can put back the data FRIDAY saved just before the update. What you made since then is kept in the backup folder, not deleted.${installerNote}`,
+    });
+    if (answer.response !== 0) return;
+    const result = updateSafety.rollback({ root: home, product, backup: boot.backup });
+    log(
+      result.ok
+        ? `boot recovery: data restored from ${boot.backup}; newer data kept in ${result.keptCurrent || "backup/rolled-back"}`
+        : `boot recovery failed: ${result.error}`,
+      result.ok ? "info" : "warn",
+    );
+    if (!result.ok)
+      await dialog.showMessageBox({
+        type: "error",
+        buttons: ["OK"],
+        title: "FRIDAY update",
+        message: result.error,
+      });
+  } catch (error) {
+    log(`boot recovery skipped: ${error?.message || error}`, "warn");
+  }
+}
+
+const UPDATE_HEALTH_RETRIES = 8;
+const UPDATE_HEALTH_RETRY_MS = 15_000;
+let bootMigrationError = null;
+
 /**
  * Post-update health check. If a release was installed, this launch proves it
  * came up; if the running version is not the one that was installed, the
  * pending record is marked failed and the renderer is offered the rollback.
  */
-function checkUpdateHealth() {
+function checkUpdateHealth(attempt = 0) {
   const root = getWorkspaceRoot();
   if (!root) return null;
   try {
@@ -9499,11 +11527,25 @@ function checkUpdateHealth() {
       // The exit code the update launcher left (read once, deleted), so a refused Setup can say why.
       setupExit: updateSafety.takeSetupExit({ root: home }),
       ...(pending?.installer ? { installer: pending.installer } : {}),
+      // "Healthy" needs the AI service up and the data migrations clean, not only a process that is still alive.
+      proof: { kernelReady, migrationError: bootMigrationError },
+      final: attempt >= UPDATE_HEALTH_RETRIES,
     });
+    if (health.state === "waiting") {
+      log(`update health: waiting, ${health.reason}`, "warn");
+      setTimeout(() => checkUpdateHealth(attempt + 1), UPDATE_HEALTH_RETRY_MS);
+      return health;
+    }
+    if (health.state === "updated" && health.targetChannel) {
+      // The channel the owner switched to is applied only now that the new version proved itself.
+      githubSync.writeStoredConfig(root, { updateChannel: health.targetChannel });
+    }
     if (health.legacy) log(health.message);
     if (health.state === "updated") {
       updateSafety.pruneInstallers({ root: home, product, keep: 2 });
       updateSafety.pruneBackups({ root: home, product, keep: 2 });
+      // Staged source trees, old archives and import backups beyond the last two; user data is never touched.
+      sourceUpdate.pruneUpdates({ root, home, keep: 2 });
     }
     if (health.state === "updated" || health.state === "failed" || health.state === "setup-not-run")
       send("github:update-health", health);
@@ -9549,6 +11591,72 @@ async function syncKernelDepsNow() {
 
 app.whenReady().then(() => {
   if (!readinessTrace.backgroundWorkAllowed()) return;
+  // The runner manager reads which runners are installed and answering once, after the window has settled; its status
+  // then rides governor:status. Nothing is started: a runner starts when a task needs it.
+  // The toolchain module is read when first needed; its facts provider and governor lanes are wired at that moment. This
+  // reads it once at idle so every direct user of it (sandbox, wake engine, Doctor) finds both in place.
+  startupTasks.register({
+    id: "toolchain-wiring",
+    phase: "idle",
+    timeoutMs: 1000,
+    readiness: false,
+    run() {
+      const timer = setTimeout(() => void Reflect.has(toolchain, "run"), 4000);
+      timer.unref?.();
+    },
+  });
+  startupTasks.register({
+    id: "runner-registry",
+    phase: "idle",
+    timeoutMs: 1000,
+    readiness: false,
+    run() {
+      const timer = setTimeout(() => {
+        void runnersNow()
+          .refresh()
+          .catch((error) => log(`runner registry: ${error?.message || error}`));
+      }, 12_000);
+      timer.unref?.();
+    },
+  });
+  // Windows may put FRIDAY's window, graphics and AI-service processes into EcoQoS (efficiency cores, low clock): one
+  // PowerShell call, at idle, opts them out (electron/qos.cjs). Silent on any failure; FRIDAY_QOS=0 turns it off.
+  startupTasks.register({
+    id: "ecoqos-opt-out",
+    phase: "idle",
+    timeoutMs: 1000,
+    readiness: false,
+    run() {
+      const qos = require("./qos.cjs");
+      if (process.platform !== "win32" || !qos.enabled()) return { armed: false };
+      const timer = setTimeout(() => {
+        const metrics = (() => {
+          try {
+            return app.getAppMetrics();
+          } catch {
+            return [];
+          }
+        })();
+        const rows = [{ pid: process.pid, role: "main" }];
+        for (const entry of metrics) {
+          if (entry?.type === "Tab") rows.push({ pid: entry.pid, role: "renderer" });
+          else if (entry?.type === "GPU") rows.push({ pid: entry.pid, role: "gpu" });
+        }
+        if (kernel?.pid) rows.push({ pid: kernel.pid, role: "kernel" });
+        for (const [pid, role] of trackedRoles) rows.push({ pid, role });
+        void qos
+          .createQosManager({ log: (line) => log(line) })
+          .apply(rows)
+          .then((result) => {
+            if (result.applied.length)
+              log(`EcoQoS opt-out applied to ${result.applied.length} process(es)`);
+          })
+          .catch(() => undefined);
+      }, 20_000);
+      timer.unref?.();
+      return { armed: true };
+    },
+  });
   startupTasks.register({
     id: "github-checks",
     phase: "idle",
@@ -9556,6 +11664,74 @@ app.whenReady().then(() => {
     readiness: false,
     run() {
       setTimeout(scheduleGithubChecks, 8000);
+    },
+  });
+  // A source update that a crash or a power cut cut short is rolled back (or its record finished) from its journal.
+  startupTasks.register({
+    id: "portable-update-settle",
+    phase: "idle",
+    timeoutMs: 2000,
+    readiness: false,
+    run() {
+      try {
+        const root = getWorkspaceRoot();
+        if (!root || !PORTABLE_RUN) return;
+        const settled = require("./portable-update.cjs").settle({
+          home: updateHome(root),
+          running: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath,
+        });
+        if (settled.settled !== "none") {
+          log(`portable update: ${settled.settled}`);
+          // The owner hears how it ended, exactly as after a Setup update: "Update complete", or a failed offer.
+          const done = settled.settled === "done";
+          const home = updateHome(root);
+          updateSafety.recordPortableOutcome({
+            root: home,
+            product: updateProduct(),
+            ok: done,
+            from: settled.fromVersion,
+            to: settled.version,
+            backup: settled.backup,
+          });
+          if (done) {
+            send("github:update-health", {
+              ok: true,
+              state: "updated",
+              version: settled.version,
+              from: settled.fromVersion || null,
+            });
+          }
+        }
+      } catch (error) {
+        log(`portable update: ${error?.message || error}`);
+      }
+    },
+  });
+  startupTasks.register({
+    id: "source-update-recovery",
+    phase: "idle",
+    timeoutMs: 5000,
+    readiness: false,
+    run() {
+      try {
+        const root = getWorkspaceRoot();
+        if (!root) return;
+        const recovered = sourceUpdate.recoverSourceApply({
+          root,
+          importer,
+          record: ({ ref, backup }) =>
+            githubSync.recordApplied(root, { ref, backup, notes: "Recovered after restart" }),
+        });
+        if (recovered.recovered && recovered.recovered !== "none") {
+          log(
+            `source update recovery: ${recovered.recovered}${recovered.error ? ` (${recovered.error})` : ""}`,
+          );
+        }
+        // Half-finished downloads of cancelled or failed release files older than a day do not pile up on disk.
+        sourceUpdate.pruneUpdates({ root, home: updateHome(root), partsOnly: true });
+      } catch (error) {
+        log(`source update recovery: ${error?.message || error}`);
+      }
     },
   });
   startupTasks.register({
@@ -9615,12 +11791,12 @@ app.whenReady().then(() => {
 // which capabilities to adopt. The staged copy can be listed, previewed,
 // edited and tested first — the live FRIDAY tree is only touched by
 // hub:extract, which backs up exactly like a full import.
-const hubLab = require("./hub-lab.cjs");
+const hubLab = lazyModule(() => require("./hub-lab.cjs"));
 
 // ------------------------------------------------------- Friday Hub · dev flow
 // Repo control only: inspect, validate, branch, push, pull request. Nothing
 // here releases or installs — that stays with github-release/github-sync.
-const devFlow = require("./dev-workflow.cjs");
+const devFlow = lazyModule(() => require("./dev-workflow.cjs"));
 
 const devDir = () => buildRunner.sourceRoot(buildContext()) || getWorkspaceRoot();
 
@@ -10309,8 +12485,10 @@ function runDataBootSteps(root, state = builtinsBoot) {
     const migrated = dataMigrations.run(root, productVersion());
     if (migrated.applied.length) log(`data migrations applied: ${migrated.applied.join(", ")}`);
     if (migrated.error) log(`data migrations: ${migrated.error}`, "warn");
+    bootMigrationError = migrated.error ? String(migrated.error) : null;
   } catch (error) {
     log(`data migrations skipped: ${error?.message || error}`, "warn");
+    bootMigrationError = String(error?.message || error);
   }
   try {
     state.last = builtinsSync.run({ appRoot: packagedCapabilityRoot(), workspaceRoot: root });
@@ -11023,9 +13201,19 @@ ipcMain.handle("mcp:desk", async (_e, payload) => {
 let lastStartup = null;
 let startupJob = null;
 
+/** Resolves when the plugins have registered their capabilities: the background part of the startup flow waits for it. */
+let startupGate = Promise.resolve();
+
 function startupContext() {
   return {
     workspaceRoot: getWorkspaceRoot(),
+    backgroundGate: startupGate,
+    // "FRIDAY ready" does not wait for the plugins or the engines: the essential report goes out as soon as it is known.
+    onEssential: (report) => {
+      lastStartup = report;
+      send("startup:state", report);
+    },
+    autoStartEngines: scheduler.policy().autoStartEngines,
     boot,
     log,
     listCapabilities: () => capabilityIndex.list(capabilityRoots()),
@@ -11109,7 +13297,11 @@ const voiceCloudApi = voiceCloud.createVoiceCloud({
     }
   },
 });
-stt.setCloudGate((provider) => ({ ok: voiceCloudApi.gate(String(provider || "")).ok === true }));
+loadHooks.afterLoad("stt", (engine) =>
+  engine.setCloudGate((provider) => ({
+    ok: voiceCloudApi.gate(String(provider || "")).ok === true,
+  })),
+);
 ipcMain.handle("voice-cloud:speak", (_e, provider, request) =>
   voiceCloudApi.speak(String(provider || ""), request),
 );
@@ -11123,6 +13315,12 @@ const sarvamStreams = require("./sarvam-stream.cjs").createSarvamStreams({
 });
 // The answer is sent when the socket has really opened (or failed to), so "ok" means "a connection exists", not
 // "the request was accepted": a renderer that sent text on an accepted-but-still-connecting socket lost it.
+// A live speech stream is interactive traffic: bulk downloads are paced from open to close.
+const voiceStreamNet = new Map();
+const endVoiceStreamNet = (streamId) => {
+  voiceStreamNet.get(streamId)?.end();
+  voiceStreamNet.delete(streamId);
+};
 ipcMain.handle("voice-stream:open", async (e, id, kind, options) => {
   const streamId = String(id || "");
   const started = sarvamStreams.open(
@@ -11131,18 +13329,29 @@ ipcMain.handle("voice-stream:open", async (e, id, kind, options) => {
     options && typeof options === "object" ? options : {},
     {
       onOpen: () => e.sender.send("voice-stream:opened", { id }),
-      onEvent: (event) => e.sender.send("voice-stream:event", { id, event }),
-      onClose: (info) => e.sender.send("voice-stream:closed", { id, ...info }),
+      onEvent: (event) => {
+        voiceStreamNet.get(streamId)?.touch();
+        e.sender.send("voice-stream:event", { id, event });
+      },
+      onClose: (info) => {
+        endVoiceStreamNet(streamId);
+        e.sender.send("voice-stream:closed", { id, ...info });
+      },
     },
   );
   if (!started.ok) return started;
+  endVoiceStreamNet(streamId);
+  if (governor) voiceStreamNet.set(streamId, governor.netBegin("voice"));
   const opened = await sarvamStreams.whenOpen(streamId);
   return opened.ok ? { ...started, opened: true } : { ok: false, error: opened.error };
 });
 // Every clause is classified here, in the main process, before it reaches the socket (a sensitive one stays local).
 const sendStream = voiceCloud.guardedStreamSend(voiceCloudApi, sarvamStreams);
 ipcMain.handle("voice-stream:send", (_e, id, message) => sendStream(String(id || ""), message));
-ipcMain.handle("voice-stream:close", (_e, id) => sarvamStreams.close(String(id || "")));
+ipcMain.handle("voice-stream:close", (_e, id) => {
+  endVoiceStreamNet(String(id || ""));
+  return sarvamStreams.close(String(id || ""));
+});
 ipcMain.handle("voice-cloud:key-status", () => {
   const credentials = require("./credentials.cjs");
   return Object.fromEntries(
@@ -11315,7 +13524,7 @@ ipcMain.handle("sandbox:run", (_e, options) =>
 // ---- Sandbox Lab -------------------------------------------------------------
 // A real isolated dev/test runtime under <workspace>/sandbox. Nothing here can
 // touch the production FRIDAY source without an explicit approved apply.
-const sandboxLab = require("./sandbox-lab.cjs");
+const sandboxLab = lazyModule(() => require("./sandbox-lab.cjs"));
 
 const labRoot = () => getWorkspaceRoot();
 const labSource = () => buildRunner.sourceRoot(buildContext());
@@ -11372,9 +13581,12 @@ ipcMain.handle("sandbox-lab:install-engine", async (_e, id) => {
 });
 
 // "Installed but not running" is repairable: really start the daemon
-// (Docker Desktop, the Podman machine) and wait for its own ready probe.
+// (Docker Desktop, the Podman machine) and wait for its own ready probe. A sandbox engine is a child app: its start
+// waits in the governor's app lane, with a deadline.
 ipcMain.handle("sandbox-lab:start-engine", (_e, id) =>
-  sandboxLab.startEngineService(String(id || ""), (event) => send("sandbox-lab:runtime", event)),
+  cappedJob("app", () =>
+    sandboxLab.startEngineService(String(id || ""), (event) => send("sandbox-lab:runtime", event)),
+  ),
 );
 
 ipcMain.handle("sandbox-lab:set-engine", (_e, id, engine) =>
@@ -11386,7 +13598,7 @@ ipcMain.handle("sandbox-lab:launch-engine", (_e, id, dir) =>
 ipcMain.handle("sandbox-lab:cancel", (_e, runId) => sandboxLab.cancelRun(String(runId || "")));
 
 // ---- real workspace terminal (replaces the old simulated shell) ----------
-const terminal = require("./terminal.cjs");
+const terminal = lazyModule(() => require("./terminal.cjs"));
 /** The FRIDAY venv interpreter, so `python` runs in FRIDAY's own environment. */
 async function terminalPython() {
   try {
@@ -11496,6 +13708,8 @@ ipcMain.handle("env:registry", () => envRegistry.readRegistry());
  * they held it long enough for Windows to mark FRIDAY "Not Responding".
  */
 function envRegistryJob(job, id) {
+  // Reading a member loads the registry, which is also what learns where it lives (envRegistryPath).
+  void envRegistry.readRegistry;
   const fallback = () =>
     job === "env-refresh"
       ? envRegistry.refreshRegistry()
@@ -11544,6 +13758,7 @@ ipcMain.handle("env:readiness", () =>
     getWorkspaceRoot,
     kernelInstanceId: () => kernelInstanceId,
     kernelFailure: () => kernelFailure,
+    kernelOutput: () => kernelBind.tailKernelOutput(paths.root(), 6),
     kernelFacts: () => ({
       pid: kernel && kernel.pid ? kernel.pid : null,
       port: KERNEL_PORT,
@@ -11575,10 +13790,18 @@ app
     }
     if (!fridayInstanceLockHeld) return;
     readinessTrace.trace("app-ready");
+    // The bootstrap entry noted both (the real ready, the splash) before this module was loaded.
+    const noted = (globalThis.__fridayBootstrap && globalThis.__fridayBootstrap.marks) || {};
+    if (!noted["app-ready"]) scheduler.milestone("app-ready");
+    seedHardwareFromDisk();
+    if (earlySplash.shown && !noted["splash-shown"]) scheduler.milestone("splash-shown");
     if (process.env.FRIDAY_BOOT_SELFTEST) armBootSelfTestWatchdog();
     ownerPidRegistry();
     // Secrets are opened now that the app is ready (never earlier: see lazy-electron.cjs).
-    await primeSecretStores();
+    // Opening the stored keys asks the OS keystore, which can take a moment: it starts right after the window is
+    // created (the page loads in its own process meanwhile) and is awaited before the kernel starts, so the window no
+    // longer waits for it.
+    let secretsPrimed = Promise.resolve();
     log(`FRIDAY ${productVersion()} starting · packaged=${app.isPackaged}`);
     // Voice needs the microphone. Electron denies every permission request by
     // default when no handler is installed, which is what made the renderer's
@@ -11613,6 +13836,9 @@ app
         };
         powerMonitor.on("resume", wakeSession);
         powerMonitor.on("unlock-screen", wakeSession);
+        visibility.attachPower(powerMonitor);
+        powerMonitor.on("resume", () => recoverAfterWake("sleep"));
+        powerMonitor.on("unlock-screen", () => recoverAfterWake("unlock"));
         startPressureMonitor(powerMonitor);
         // Going to sleep: send what is still waiting on a save delay now, because nothing says the page
         // is hiding when the lid closes. The pressure timer stops while the PC sleeps.
@@ -11628,13 +13854,22 @@ app
         powerMonitor.on("shutdown", () => {
           void life.onSessionEnd("os-shutdown");
         });
-        screen.on("display-added", () => pushWindowState());
-        screen.on("display-removed", () => pushWindowState());
+        // A display plugged in or out, or a new resolution or scale: the window state is sent again, a window left off
+        // every screen is centred and the page repaints at the new scale.
+        const displayChanged = () => {
+          pushWindowState();
+          keepWindowOnScreen();
+          repaintWindow("display change");
+        };
+        screen.on("display-added", displayChanged);
+        screen.on("display-removed", displayChanged);
+        screen.on("display-metrics-changed", displayChanged);
       }
     } catch (err) {
       log(`permission handler install failed: ${String(err?.message || err)}`);
     }
 
+    scheduler.milestone("session-ready");
     const bootStartedAt = Date.now();
     loopLag.start();
     systemMonitor.setLoopLagReader(() => loopLag.read());
@@ -11646,6 +13881,7 @@ app
         firstRun: !readSettings().windowState,
         loginArg: loginItem.LOGIN_ARG,
       }),
+      { startedAt: bootTracker.startedAt },
     );
     boot("Detecting installation", "ok", path.dirname(app.getPath("exe")));
     // Setup writes HKCU WorkspacePath. Resolve that pointer BEFORE the window
@@ -11654,7 +13890,12 @@ app
     // registry lookup is still in flight, and first-run.json can land in the
     // userData fallback.
     const root = await resolveWorkspaceRoot();
+    scheduler.milestone("root-resolved");
     readinessTrace.trace("root-selected", { selected: Boolean(root) });
+    // A new version that crashes before its health check ever runs would leave no rollback anywhere: the second launch
+    // on the same update record asks, before any window, whether to put the pre-update data back.
+    if (root) await offerBootRecovery(root);
+    void settleSetupPending();
     // A folder that was moved or restored from a backup may be missing parts of
     // the canonical layout; recreate only what is absent, never overwrite.
     // ensureStructure repairs the layout INSIDE the root only; the storage
@@ -11706,9 +13947,12 @@ app
       );
       // Stored data is brought to this build's shape, then the built-in capabilities are reconciled
       // with the owner's record, both before the kernel reads anything. Neither step can stop boot.
+      scheduler.milestone("folder-ready");
       runDataBootSteps(root);
+      scheduler.milestone("data-steps-done");
     }
     // Screen-vision state follows the chosen folder like everything else.
+    scheduler.milestone("boot-sync-done");
     screenVision.setRoot(root);
     camera.setRoot(root);
     healStaleBootState(root);
@@ -11742,6 +13986,8 @@ app
       return;
     }
     readinessTrace.trace("window-created");
+    scheduler.milestone("window-created");
+    secretsPrimed = primeSecretStores().then(() => scheduler.milestone("secrets-ready"));
 
     // The smoke test only needs a mounted window. Python extraction and the
     // kernel spawn used to run first and block this process until the 240s
@@ -11822,6 +14068,10 @@ app
 
     // Start the kernel before scans and runtime detection. Those jobs may take
     // seconds on a large workspace, but chat and navigation must be ready now.
+    // A PC with no saved plan (the first start) learns its hardware before the kernel is spawned, so even that first
+    // spawn has its thread and memory budget; a saved plan makes this a no-op and the probe runs later.
+    if (!lastHardware && !hardwareBoot) hardwareBoot = detectHardwareCached().catch(() => null);
+    await secretsPrimed;
     await startKernel(root);
     // startKernel already recorded a warn when spawn/config failed. Do not
     // overwrite that with "ok" — the boot list is what the owner sees.
@@ -11904,149 +14154,211 @@ app
   });
 
 function startAfterKernel(root, bootStartedAt) {
-  // Workspace plugins activate in the background so they can never slow down
-  // or block the first paint, but the order is deterministic: plugins are
-  // always loaded before the startup flow evaluates readiness, and a failing
-  // plugin is reported by name instead of silently degrading FRIDAY.
-  const pluginsLoaded = root
-    ? plugins
-        .loadEnabled(capabilityRoots(), pluginServices)
-        .then((results) => {
-          const failed = results.filter((r) => !r.ok);
-          boot(
-            "Activating plugins",
-            !results.length ? "ok" : failed.length ? "warn" : "ok",
-            results.length
-              ? `${results.length - failed.length}/${results.length} loaded${
-                  failed.length ? ` · failed: ${failed.map((f) => f.id).join(", ")}` : ""
-                }`
-              : "none enabled",
-          );
-          return results;
-        })
-        .catch((error) => {
-          boot("Activating plugins", "warn", String(error?.message || error));
-          return [];
-        })
-        .then((results) => {
-          void plugins
-            .dispatch(
-              capabilityRoots(),
-              "on-app-start",
-              { at: Date.now() },
-              { services: pluginServices },
-            )
-            .catch((error) => log(`plugin on-app-start failed: ${error?.message || error}`));
-          return results;
-        })
-    : Promise.resolve([]);
-
-  if (root) {
-    const verified = verifyWorkspace(root);
-    boot(
-      "Detecting workspace",
-      verified.exists ? "ok" : "missing",
-      verified.exists ? root : "No workspace configured",
-    );
-    if (verified.exists) {
-      ensureRootFiles(root, { version: productVersion() });
-      boot("Reading workspace.json", "ok");
-      // Rebuild the root's own indexes: every component is re-validated
-      // against disk, so nothing counts as installed just because a folder
-      // exists. Off the first paint — never blocks the window.
-      setImmediate(() => {
-        void rebuildRootIndexes(root, { ms: Date.now() - bootStartedAt }).then((result) => {
-          if (!result) return boot("Rebuilding registry", "warn", "registry not written");
-          const { totals } = result.registry;
-          boot(
-            "Rebuilding registry",
-            totals.invalid ? "warn" : "ok",
-            `${totals.registered}/${totals.components} components validated`,
-          );
-        });
-      });
-      boot("Scanning folders", "ok", "running in background");
-
-      void rescan(root)
-        .then((scan) => {
-          // The canonical config was already validated before the kernel
-          // started; this step only reports the extra files the scan found.
-          boot(
-            "Reading workspace config files",
-            scan?.settingsFiles?.length ? "ok" : "warn",
-            `${scan?.settingsFiles?.length ?? 0} file(s)`,
-          );
-          boot("Loading plugins", "ok", `${scan?.plugins?.length ?? 0} found`);
-          boot("Loading modules", "ok", `${scan?.modules?.length ?? 0} found`);
-          boot("Loading agents", "ok", `${scan?.agents?.length ?? 0} found`);
-          boot("Loading skills", "ok", `${scan?.skills?.length ?? 0} found`);
-          boot("Loading workflows", "ok", `${scan?.workflows?.length ?? 0} found`);
-        })
-        .catch((error) => boot("Scanning folders", "warn", error.message));
-      startWatching(root);
-      try {
-        const saved = JSON.parse(fs.readFileSync(preferencesFile(), "utf8"));
-        applyOwnerPreferenceEffects(saved);
-      } catch {
-        /* no saved preferences — senses stay off */
-      }
-      initSelfMaintenance(root);
-      boot("Watching for changes", "ok");
-    }
-  } else {
-    boot("Detecting workspace", "missing", "Choose your FRIDAY folder to continue");
+  // Stage 3 of the staged start (electron/startup-scheduler.cjs): each piece is a task with a cost class. A task starts
+  // only when the PC is calm and its class has room (per tier), so the scans, probes and plugin processes no longer
+  // run on top of each other and of the owner's first clicks. The order is the order of importance.
+  // The owner's "keep loaded" models are known before any model is touched.
+  try {
+    applyKeepLoaded();
+  } catch {
+    /* nothing is pinned by default */
   }
+  let pluginsDone = () => {};
+  const pluginsLoaded = new Promise((resolve) => {
+    pluginsDone = resolve;
+  });
 
-  detectComponents()
-    .then((components) => {
-      lastComponents = { detectedAt: Date.now(), components };
-      const missing = components.filter((c) => c.required && !c.installed).map((c) => c.name);
-      boot("Detecting runtimes", missing.length ? "warn" : "ok", missing.join(", "));
-    })
-    .catch(() => boot("Detecting runtimes", "warn"));
+  // The hardware plan first: it sizes everything after it (and the next kernel start).
+  scheduler.define({
+    id: "hardware",
+    label: "Checking acceleration",
+    cost: "spawn",
+    run: () => {
+      // The boot screen shows this stage working (with its clock) from the moment it really starts.
+      bootBegin("Checking acceleration");
+      warmChatPlan();
+      // A probe that already answered this start (the first start probes before the kernel) is not repeated.
+      const answered = Boolean(lastHardware && hardwareAt > 0);
+      hardwareBoot = (
+        answered ? Promise.resolve(lastHardware) : detectHardware(hardwareProbeOptions())
+      )
+        .then(async (hw) => {
+          if (!answered) adoptHardware(hw);
+          const graphics = (await gpuReport()).text;
+          boot(
+            "Checking acceleration",
+            "ok",
+            `${hw.plan.backend.toUpperCase()} · ${hw.cpu.physicalCores ?? hw.cpu.cores} cores · ${hw.plan.reason}${graphics ? ` · ${graphics}` : ""}`,
+          );
+          if (graphics) log(graphics);
+        })
+        .catch(() => boot("Checking acceleration", "warn"));
 
-  detectProviders({ keyStore: keyStoreRoot() })
-    .then((result) => {
-      lastProviders = result;
-      send("providers:detected", result);
-      const online = result.providers.filter((p) => p.status === "online").map((p) => p.name);
-      boot(
-        "Detecting AI providers",
-        online.length ? "ok" : "warn",
-        online.join(", ") || "none online",
-      );
-    })
-    .catch(() => boot("Detecting AI providers", "warn"));
+      return hardwareBoot;
+    },
+  });
 
-  // The first plan, written before the kernel serves chat when the probe is quick, else right after.
-  warmChatPlan();
-  hardwareBoot = detectHardware(hardwareProbeOptions())
-    .then((hw) => {
-      lastHardware = hw;
-      hardwareAt = Date.now();
-      offerGpuToSpeech(hw);
-      let graphics = "";
-      try {
-        graphics = gpuStatus.summarizeGpu(app.getGPUFeatureStatus(), {
-          softwareMode: gpuGuard.softwareMode(),
-        }).text;
-      } catch {
-        graphics = "";
+  // The workspace: registry, scan, watcher, self-maintenance (disk).
+  scheduler.define({
+    id: "workspace",
+    label: "Scanning folders",
+    cost: "disk",
+    run: () => {
+      // The boot screen shows this stage working (with its clock) from the moment it really starts.
+      if (root) bootBegin("Scanning folders");
+      if (root) {
+        const verified = verifyWorkspace(root);
+        boot(
+          "Detecting workspace",
+          verified.exists ? "ok" : "missing",
+          verified.exists ? root : "No workspace configured",
+        );
+        if (verified.exists) {
+          ensureRootFiles(root, { version: productVersion() });
+          boot("Reading workspace.json", "ok");
+          // Rebuild the root's own indexes: every component is re-validated
+          // against disk, so nothing counts as installed just because a folder
+          // exists. Off the first paint — never blocks the window.
+          setImmediate(() => {
+            void rebuildRootIndexes(root, { ms: Date.now() - bootStartedAt }).then((result) => {
+              if (!result) return boot("Rebuilding registry", "warn", "registry not written");
+              const { totals } = result.registry;
+              boot(
+                "Rebuilding registry",
+                totals.invalid ? "warn" : "ok",
+                `${totals.registered}/${totals.components} components validated`,
+              );
+            });
+          });
+          boot("Scanning folders", "ok", "running in background");
+
+          void rescan(root)
+            .then((scan) => {
+              // The canonical config was already validated before the kernel
+              // started; this step only reports the extra files the scan found.
+              boot(
+                "Reading workspace config files",
+                scan?.settingsFiles?.length ? "ok" : "warn",
+                `${scan?.settingsFiles?.length ?? 0} file(s)`,
+              );
+              boot("Loading plugins", "ok", `${scan?.plugins?.length ?? 0} found`);
+              boot("Loading modules", "ok", `${scan?.modules?.length ?? 0} found`);
+              boot("Loading agents", "ok", `${scan?.agents?.length ?? 0} found`);
+              boot("Loading skills", "ok", `${scan?.skills?.length ?? 0} found`);
+              boot("Loading workflows", "ok", `${scan?.workflows?.length ?? 0} found`);
+            })
+            .catch((error) => boot("Scanning folders", "warn", error.message));
+          startWatching(root);
+          try {
+            const saved = JSON.parse(fs.readFileSync(preferencesFile(), "utf8"));
+            applyOwnerPreferenceEffects(saved);
+          } catch {
+            /* no saved preferences — senses stay off */
+          }
+          initSelfMaintenance(root);
+          boot("Watching for changes", "ok");
+        }
+      } else {
+        boot("Detecting workspace", "missing", "Choose your FRIDAY folder to continue");
       }
-      boot(
-        "Checking acceleration",
-        "ok",
-        `${hw.plan.backend.toUpperCase()} · ${hw.cpu.physicalCores ?? hw.cpu.cores} cores · ${hw.plan.reason}${graphics ? ` · ${graphics}` : ""}`,
-      );
-      if (graphics) log(graphics);
-    })
-    .catch(() => boot("Checking acceleration", "warn"));
+    },
+  });
 
-  // The full startup flow runs after the window is interactive and after
-  // plugins have registered their capabilities: scan → persistent state →
-  // auto-start services → verify → readiness. It never blocks first paint,
-  // and its result is broadcast to every screen.
-  void pluginsLoaded.finally(() => setTimeout(() => void runStartup(), 400));
+  scheduler.define({
+    id: "runtimes",
+    label: "Detecting runtimes",
+    cost: "spawn",
+    run: () => {
+      // The boot screen shows this stage working (with its clock) from the moment it really starts.
+      bootBegin("Detecting runtimes");
+      return detectComponents()
+        .then((components) => {
+          lastComponents = { detectedAt: Date.now(), components };
+          const missing = components.filter((c) => c.required && !c.installed).map((c) => c.name);
+          boot("Detecting runtimes", missing.length ? "warn" : "ok", missing.join(", "));
+        })
+        .catch(() => boot("Detecting runtimes", "warn"));
+    },
+  });
+
+  scheduler.define({
+    id: "providers",
+    label: "Detecting AI providers",
+    cost: "net",
+    run: () => {
+      // The boot screen shows this stage working (with its clock) from the moment it really starts.
+      bootBegin("Detecting AI providers");
+      return detectProviders({ keyStore: keyStoreRoot() })
+        .then((result) => {
+          lastProviders = result;
+          send("providers:detected", result);
+          const online = result.providers.filter((p) => p.status === "online").map((p) => p.name);
+          boot(
+            "Detecting AI providers",
+            online.length ? "ok" : "warn",
+            online.join(", ") || "none online",
+          );
+        })
+        .catch(() => boot("Detecting AI providers", "warn"));
+    },
+  });
+
+  // Workspace plugins activate last of the probes (one process per plugin), never on the first paint, and a failing
+  // plugin is reported by name instead of silently degrading FRIDAY.
+  scheduler.define({
+    id: "plugins",
+    label: "Activating plugins",
+    cost: "spawn",
+    run: () => {
+      // The boot screen shows this stage working (with its clock) from the moment it really starts.
+      if (root) bootBegin("Activating plugins");
+      // Registration reads manifests only; a plugin starts on its first use (or at boot only when it declared
+      // onStartupFinished, within this tier's spawn cap), and the capability host owns its idle stop.
+      if (root) capabilityWiringNow().ensureHost();
+      const loading = root
+        ? plugins
+            .loadEnabled(capabilityRoots(), pluginServices, plugins.bootOptions(scheduler.policy()))
+            .then((results) => {
+              const failed = results.filter((r) => !r.ok);
+              boot(
+                "Activating plugins",
+                !results.length ? "ok" : failed.length ? "warn" : "ok",
+                results.length
+                  ? `${results.length - failed.length}/${results.length} loaded${
+                      failed.length ? ` · failed: ${failed.map((f) => f.id).join(", ")}` : ""
+                    }`
+                  : "none enabled",
+              );
+              return results;
+            })
+            .catch((error) => {
+              boot("Activating plugins", "warn", String(error?.message || error));
+              return [];
+            })
+            .then((results) => {
+              void plugins
+                .dispatch(
+                  capabilityRoots(),
+                  "on-app-start",
+                  { at: Date.now() },
+                  { services: pluginServices },
+                )
+                .catch((error) => log(`plugin on-app-start failed: ${error?.message || error}`));
+              return results;
+            })
+        : Promise.resolve([]);
+
+      loading.then(pluginsDone, pluginsDone);
+      return loading;
+    },
+  });
+  scheduler.startDeferred();
+
+  // The startup flow runs in two parts (electron/startup.cjs): the essential part (saved state, a kernel that answers)
+  // reports "FRIDAY ready" at once; the background part (capability scan, local engines, models) waits for the plugins
+  // to register theirs and never holds the window. Both results are broadcast to every screen.
+  startupGate = pluginsLoaded;
+  void runStartup();
 }
 
 function startPressureMonitor(powerMonitor) {
@@ -12099,7 +14411,7 @@ app.on("child-process-gone", (_event, details) => {
     title: "FRIDAY graphics",
     message: "The graphics driver stopped working twice.",
     detail:
-      "FRIDAY will restart now and draw in software mode so it stays stable. Your files, memory and settings are not touched. FRIDAY tries the graphics card again in a week.",
+      "FRIDAY will restart now and draw in software mode so it stays stable. Your files, memory and settings are not touched. FRIDAY tries the graphics card again at the next start.",
     buttons: ["Restart now"],
     defaultId: 0,
     noLink: true,
@@ -12110,8 +14422,11 @@ app.on("child-process-gone", (_event, details) => {
     .finally(() => void life.requestRestart("gpu-fallback"));
 });
 
+// A second start (the shortcut, the taskbar entry of a hidden window) restores and focuses the window first, before
+// any other work: nothing is awaited here.
 app.on("second-instance", () => {
   showFridayWindow();
+  priority.setUiFocus(true);
 });
 
 app.on("window-all-closed", () => {

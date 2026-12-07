@@ -82,6 +82,23 @@ function record(run) {
 }
 
 /** The training script, in a packaged install or a source checkout. */
+/**
+ * The environment a Python trainer gets: unbuffered output and, when the desktop measured the cores,
+ * `FRIDAY_TRAIN_CORES` (the one thread rule's training budget, cpu-topology.cjs coreEnv) as the thread count torch and
+ * the maths libraries use. A value the owner already set is kept.
+ */
+function trainerEnv(base = process.env) {
+  const cores = Number(base.FRIDAY_TRAIN_CORES);
+  const threads =
+    Number.isInteger(cores) && cores >= 1
+      ? {
+          OMP_NUM_THREADS: base.OMP_NUM_THREADS || String(cores),
+          MKL_NUM_THREADS: base.MKL_NUM_THREADS || String(cores),
+        }
+      : {};
+  return { ...base, ...threads, PYTHONUNBUFFERED: "1", PYTHONDONTWRITEBYTECODE: "1" };
+}
+
 function scriptPath(name = "finetune_lora.py") {
   const packaged = path.join(process.resourcesPath || "", "kernel", name);
   if (fs.existsSync(packaged)) return packaged;
@@ -878,7 +895,7 @@ async function startEmbed(options = {}) {
       [scriptPath("finetune_embed.py"), "--config", jobFile],
       {
         windowsHide: true,
-        env: { ...process.env, PYTHONUNBUFFERED: "1", PYTHONDONTWRITEBYTECODE: "1" },
+        env: trainerEnv(),
       },
     );
     active = { id, child, run, lease: holder.lease };
@@ -1192,7 +1209,7 @@ async function startVoice(options = {}) {
       [scriptPath("finetune_voice.py"), "--config", jobFile],
       {
         windowsHide: true,
-        env: { ...process.env, PYTHONUNBUFFERED: "1", PYTHONDONTWRITEBYTECODE: "1" },
+        env: trainerEnv(),
       },
     );
     active = { id, child, run, lease: holder.lease };
@@ -1331,7 +1348,7 @@ async function launch({
 
   const child = (ctx.spawn || spawn)(command[0], command.slice(1), {
     windowsHide: true,
-    env: { ...process.env, PYTHONUNBUFFERED: "1", PYTHONDONTWRITEBYTECODE: "1" },
+    env: trainerEnv(),
   });
   active = { id, child, run, lease: holder.lease };
   const owned = active;
@@ -1476,7 +1493,7 @@ function convertSeparately({ job, jobFile, converter, resolved, run }) {
         [...(resolved.prefix || []), scriptPath(), "--config", file],
         {
           windowsHide: true,
-          env: { ...process.env, PYTHONUNBUFFERED: "1", PYTHONDONTWRITEBYTECODE: "1" },
+          env: trainerEnv(),
         },
       );
     } catch (error) {
@@ -3071,6 +3088,7 @@ function init(options = {}) {
 }
 
 module.exports = {
+  trainerEnv,
   init,
   probe,
   start,

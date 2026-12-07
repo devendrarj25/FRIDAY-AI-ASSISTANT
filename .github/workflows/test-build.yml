@@ -146,7 +146,7 @@ jobs:
                 kind=tag
               elif git ls-remote --exit-code "$remote" "$ref" >/dev/null 2>&1; then
                 kind=ref
-              elif printf '%s' "$ref" | grep -Eq '^[0-9a-f]{40}$'; then
+              elif grep -Eq '^[0-9a-f]{40}$' <<<"$ref"; then
                 kind=sha # checked after the checkout: it must be on a branch or a tag of this repository
               fi ;;
           esac
@@ -460,7 +460,7 @@ jobs:
           names=$(gh release view "$tag" --json assets --jq '.assets[].name')
           echo "$names"
           for required in "FRIDAY-Test-Setup-$version.exe" "FRIDAY-Portable-$version.exe" friday-update.json friday-bundle.json; do
-            echo "$names" | grep -qx "$required" \
+            grep -qx "$required" <<<"$names" \
               || { echo "::error::$required was not uploaded — test prerelease incomplete."; exit 1; }
           done
           # Read what GitHub serves back and check it against the manifest, the

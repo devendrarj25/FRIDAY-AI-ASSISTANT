@@ -80,7 +80,7 @@ describe("the optional voice models are part of the setup, as optional rows", ()
     expect(recorded[0].installManagerId).toBe(`voice:${item.id}`);
   });
 
-  it("the setup plan lists them as fetched voice rows and reports their bytes apart from downloadBytes", () => {
+  it("the setup plan lists them as fetched voice rows; their bytes are in downloadBytes and reported apart too", () => {
     const voice = plans.buildSetupPlan(
       {
         ramGb: 16,
@@ -99,8 +99,12 @@ describe("the optional voice models are part of the setup, as optional rows", ()
     ))
       expect(voice.install).toContain(item.id);
     expect(voice.optionalBytes).toBeGreaterThan(0);
-    // downloadBytes is the required rows only (plan items plus the streaming ear)
-    expect(voice.downloadBytes).toBe(plan.downloadBytes + (plan.streamEarBytes || 0));
+    // downloadBytes is every byte of the voice plan: the plan items, the streaming ear and the voice extras
+    expect(voice.downloadBytes).toBe(
+      plan.downloadBytes + (plan.streamEarBytes || 0) + plan.optionalBytes,
+    );
+    expect(voice.downloadBytes).toBe(plan.totalBytes);
+    expect(voice.optionalBytes).toBe(plan.optionalBytes);
   });
 });
 
@@ -287,7 +291,7 @@ describe("a url-set mirror source is accepted, ordered by reach and verified", (
 describe("setup-python installs the GPU ONNX Runtime after the CUDA libraries, with a health check and a fallback", () => {
   const src = read("scripts/setup-python.cjs");
   const at = src.indexOf("function installGpuOnnxRuntime()");
-  const body = src.slice(at, src.indexOf("installGpuOnnxRuntime();", at));
+  const body = src.slice(at, src.indexOf("\n}\n", at) + 3);
 
   it("runs after the CUDA libraries and only when the plan says gpu", () => {
     expect(src.indexOf("installGpuSpeechLibraries();")).toBeLessThan(

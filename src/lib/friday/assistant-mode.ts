@@ -110,6 +110,7 @@ import {
   whereItStopped,
 } from "./voice-turn-trace";
 import { registerVoiceHealth, registerVoiceRepair } from "./voice-health";
+import { kernelRestartAllowed } from "./notification-policy";
 import { preferences } from "./preferences";
 import { canStreamSpeechToText, speakWithCloud } from "./voice-engine/voice-cloud-client";
 import { createStreamingSpeak, pickClauseRule } from "./voice-engine/streaming-speak";
@@ -590,6 +591,8 @@ export type AssistantModeState = {
   };
 };
 
+/** The shortest wait before the speech or microphone retry: a missing microphone is not hammered. */
+const MIN_VOICE_RETRY_MS = 2_000;
 /** How many pipeline steps the Auto Mode screen keeps. */
 const MAX_VOICE_LOG = 30;
 /** How long the ear's needs-a-wake-word tag stays valid for its turn (ms). */
@@ -673,7 +676,7 @@ type VoiceDesktop = {
     updateAvailable?: boolean;
   }>;
   installWakeEngine?: () => Promise<{ ok: boolean; ready?: boolean; error?: string }>;
-  restartKernel?: () => Promise<{ ok: boolean }>;
+  restartKernel?: (reason?: string) => Promise<{ ok: boolean }>;
   openExternalUrl?: (url: string) => Promise<{ ok: boolean; error?: string }>;
   restartTts?: () => Promise<{ ok: boolean; state: string; error?: string }>;
 };
@@ -3465,8 +3468,8 @@ class AssistantModeStore {
           return;
         }
         this.stopWakeOnly();
-        this.resetVoiceRecovery();
-        this.markHealFixed();
+        // The recovery counter resets only when the microphone really opened (dictation.start below): resetting here
+        // made a missing microphone retry at the first back-off step forever.
         this.state.supported = true;
         this.startDesktopDictation();
         // The microphone may have opened before the engine was known ready; say it now if so.
@@ -4109,7 +4112,19 @@ class AssistantModeStore {
       return;
     }
     if (action === "restart-kernel") {
-      void desktop()?.restartKernel?.();
+      // The renderer's clock starts with the app: no restart of the local AI service in the first minutes, and the
+      // main process refuses one while it answers its health probe (reason "voice-heal").
+      if (
+        !kernelRestartAllowed({
+          reason: "voice-heal",
+          sinceBootMs: performance.now(),
+          healthOk: null,
+        })
+      ) {
+        this.trace("heal", "kernel restart held: the app only just started");
+        return;
+      }
+      void desktop()?.restartKernel?.("voice-heal");
       return;
     }
     if (action === "drop-heard") {
@@ -4122,9 +4137,13 @@ class AssistantModeStore {
     if (!this.wantRunning) return;
     const plan = this.applyVoiceHeal(healFault(reason || "stt-engine-crash"), false, false);
     if (!plan.retry) return;
-    const delay = plan.delayMs === 0 ? recoveryDelayMs(0) : plan.delayMs;
+    // One pending retry is enough: a second failure report while it waits must not stack timers or restart the back-off.
+    if (this.sttRecoveryTimer !== null) return;
+    const delay = Math.max(
+      MIN_VOICE_RETRY_MS,
+      plan.delayMs === 0 ? recoveryDelayMs(this.sttRecoveryAttempt) : plan.delayMs,
+    );
     this.sttRecoveryAttempt += 1;
-    this.cancelVoiceRecoveryTimer();
     this.sttRecoveryTimer = window.setTimeout(() => {
       this.sttRecoveryTimer = null;
       if (this.wantRunning && !this.state.paused && this.state.mode === "auto") {
@@ -4438,6 +4457,7 @@ class AssistantModeStore {
         );
       } else {
         this.resetVoiceRecovery();
+        this.markHealFixed();
       }
     });
   }

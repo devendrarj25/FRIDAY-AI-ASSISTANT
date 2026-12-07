@@ -43,6 +43,7 @@ const KERNEL_METHODS = [
   "memory.status",
   "module.list",
   "module.toggle",
+  "module.sync",
   "runtime.list",
   "runtime.install",
   "project.detect",

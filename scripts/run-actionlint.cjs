@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 /**
- * Lint .github/workflows with pinned actionlint and shellcheck.
+ * Lint .github/workflows with actionlint and shellcheck.
  *
- * The binaries are downloaded from the official release archives, checked
- * against the SHA-256 below, and kept in the temp directory. They are not
- * committed. A hash mismatch refuses to run the tool.
+ * Nothing is pinned. For each tool: (1) the newest stable release is read from the official release feed through the
+ * pin resolver (electron/pin-resolver.cjs: one answer per run, the ETag cache, the host allow-list, the audit log);
+ * (2) the copy on this PC is found by running `<tool> --version` (FRIDAY's own tools folder and the PATH) and compared with
+ * a real version compare; (3) a copy at the newest version is used as it is, with no download and no line printed; an
+ * older or missing copy is fetched (resumable, SHA-256 from the release's own asset digest), unpacked beside its final
+ * folder, run once to prove it works, and moved into `<FRIDAY_ROOT>/tools/lint-tools/<tool>/<version>`. A feed that
+ * cannot be read keeps the copy that is installed and prints one line saying the version was not re-checked; with no copy
+ * at all it stops and says why.
  */
-const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -16,72 +20,152 @@ const { spawnDirect, localTar } = require("./win-spawn.cjs");
 
 const ROOT = path.resolve(__dirname, "..");
 
-const PINS = {
+/** The release asset a tool ships for this host (a regular expression; `{version}` is the release's version). */
+const ASSETS = {
   actionlint: {
-    version: "1.7.12",
-    linux: {
-      url: "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz",
-      sha256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8",
-      binary: "actionlint",
-    },
-    win32: {
-      url: "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_windows_amd64.zip",
-      sha256: "6e7241b51e6817ea6a047693d8e6fed13b31819c9a0dd6c5a726e1592d22f6e9",
-      binary: "actionlint.exe",
-    },
+    linux: "^actionlint_{version}_linux_amd64\\.tar\\.gz$",
+    win32: "^actionlint_{version}_windows_amd64\\.zip$",
   },
   shellcheck: {
-    version: "0.11.0",
-    linux: {
-      url: "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz",
-      sha256: "8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198",
-      binary: "shellcheck",
-    },
-    win32: {
-      url: "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.zip",
-      sha256: "8a4e35ab0b331c85d73567b12f2a444df187f483e5079ceffa6bda1faa2e740e",
-      binary: "shellcheck.exe",
-    },
+    linux: "^shellcheck-v{version}\\.linux\\.x86_64\\.tar\\.xz$",
+    win32: "^shellcheck-v{version}\\.zip$",
   },
 };
+const REPOS = { actionlint: "rhysd/actionlint", shellcheck: "koalaman/shellcheck" };
+const BINARIES = {
+  actionlint: { linux: "actionlint", win32: "actionlint.exe" },
+  shellcheck: { linux: "shellcheck", win32: "shellcheck.exe" },
+};
 
-function pinFor(name) {
-  const tool = PINS[name];
-  if (!tool) throw new Error(`unknown lint tool ${name}`);
-  const osKey = process.platform === "win32" ? "win32" : "linux";
-  const pin = tool[osKey];
-  if (!pin) throw new Error(`${name} has no pin for ${process.platform}`);
-  if (process.platform !== "win32" && process.platform !== "linux") {
+function hostKey(platform = process.platform, arch = process.arch) {
+  if (platform !== "win32" && platform !== "linux") {
     throw new Error(
-      `${name} download is pinned for linux and win32 only (this host: ${process.platform})`,
+      `the workflow lint tools are downloaded for linux and win32 only (this host: ${platform})`,
     );
   }
-  if (process.arch !== "x64") {
-    throw new Error(`${name} download is pinned for x64 only (this host: ${process.arch})`);
+  if (arch !== "x64") {
+    throw new Error(`the workflow lint tools are downloaded for x64 only (this host: ${arch})`);
   }
-  return { ...pin, version: tool.version, name };
+  return platform;
 }
 
-function sha256File(file) {
-  const hash = crypto.createHash("sha256");
-  hash.update(fs.readFileSync(file));
-  return hash.digest("hex");
+/** The resolver spec of one tool for this host: the repository, the asset to take, and the binary inside it. */
+function toolSpec(name, platform = process.platform, arch = process.arch) {
+  if (!REPOS[name]) throw new Error(`unknown lint tool ${name}`);
+  const key = hostKey(platform, arch);
+  return {
+    id: name,
+    home: "friday-root",
+    sources: [{ kind: "github-releases", repo: REPOS[name], asset: ASSETS[name][key] }],
+    binary: BINARIES[name][key],
+  };
 }
 
-function assertSha256(file, expected) {
-  const got = sha256File(file);
-  if (got !== expected) {
-    throw new Error(`${path.basename(file)} SHA-256 ${got} does not match ${expected}`);
+/** The folder FRIDAY keeps these tools in: `<FRIDAY_ROOT>/tools/lint-tools`. */
+function toolsHome(env = process.env) {
+  const root = env.FRIDAY_ROOT || path.join(os.homedir(), ".friday");
+  return { root, dir: path.join(root, "tools", "lint-tools") };
+}
+
+const versionOf = (text) => /(\d+\.\d+\.\d+)/.exec(String(text || ""))?.[1] || "";
+
+/** The version a binary reports for `--version` (actionlint prints it first, shellcheck as `version: x.y.z`), or "". */
+function probeVersion(binary, run = spawnSync) {
+  try {
+    const result = run(binary, ["--version"], { encoding: "utf8", timeout: 15000 });
+    if (!result || result.error || result.status !== 0) return "";
+    return versionOf(result.stdout);
+  } catch {
+    return "";
   }
-  return got;
 }
 
-async function download(url, dest) {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`download failed ${response.status} for ${url}`);
-  const body = Buffer.from(await response.arrayBuffer());
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
-  fs.writeFileSync(dest, body);
+function findBinary(dir, name) {
+  const stack = [dir];
+  while (stack.length) {
+    const current = stack.pop();
+    let entries = [];
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) stack.push(full);
+      else if (entry.name === name) return full;
+    }
+  }
+  return null;
+}
+
+const newer = (a, b) =>
+  require("../electron/pin-resolver.cjs").compareVersions(undefined, a, b) > 0;
+
+/**
+ * The copy of a tool on this PC, from what it reports and not from a file name: every version folder under
+ * `<FRIDAY_ROOT>/tools/lint-tools/<tool>` whose binary reports that very version, and a copy on the PATH. The highest
+ * version wins; FRIDAY's own copy wins a tie. `{ version, path, home }` or null.
+ */
+function detectInstalled(
+  name,
+  { env = process.env, run = spawnSync, platform = process.platform } = {},
+) {
+  const spec = toolSpec(name, platform);
+  const found = [];
+  const base = path.join(toolsHome(env).dir, name);
+  let folders = [];
+  try {
+    folders = fs.readdirSync(base, { withFileTypes: true });
+  } catch {
+    folders = [];
+  }
+  for (const folder of folders) {
+    if (!folder.isDirectory() || folder.name.startsWith(".")) continue;
+    const binary = findBinary(path.join(base, folder.name), spec.binary);
+    const version = binary ? probeVersion(binary, run) : "";
+    if (version && version === folder.name) found.push({ version, path: binary, home: "friday" });
+  }
+  for (const dir of String(env.PATH || env.Path || "").split(path.delimiter)) {
+    if (!dir) continue;
+    const binary = path.join(dir, spec.binary);
+    if (!fs.existsSync(binary)) continue;
+    const version = probeVersion(binary, run);
+    if (version) {
+      found.push({ version, path: binary, home: "path" });
+      break;
+    }
+  }
+  let best = null;
+  for (const item of found) {
+    if (!best || newer(item.version, best.version)) best = item;
+  }
+  return best;
+}
+
+/**
+ * The last copy this PC installed and verified (the resolver's install record: version, SHA-256, path), as
+ * `{ version, path }`, or null. The file must still be there, hash to the recorded SHA-256 (the hash check is kept) and
+ * report the recorded version when run. Used only when the release feed cannot be read.
+ */
+function lastVerifiedCopy(
+  name,
+  { resolver, root, run = spawnSync, platform = process.platform } = {},
+) {
+  try {
+    const stamp = resolver.stampOf(name, { root });
+    if (!stamp || !stamp.path || !stamp.sha256 || !stamp.version) return null;
+    const digest = require("node:crypto")
+      .createHash("sha256")
+      .update(fs.readFileSync(stamp.path))
+      .digest("hex");
+    if (digest !== String(stamp.sha256).toLowerCase()) return null;
+    if (platform !== "win32") fs.chmodSync(stamp.path, 0o755);
+    if (probeVersion(stamp.path, run) !== stamp.version) return null;
+    return { version: stamp.version, path: stamp.path };
+  } catch {
+    return null;
+  }
 }
 
 function extractArchive(archive, dest) {
@@ -93,38 +177,102 @@ function extractArchive(archive, dest) {
   }
 }
 
-function findBinary(dir, name) {
-  const stack = [dir];
-  while (stack.length) {
-    const current = stack.pop();
-    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-      const full = path.join(current, entry.name);
-      if (entry.isDirectory()) stack.push(full);
-      else if (entry.name === name) return full;
+/**
+ * The path of a working copy of the newest stable `name`. Reuses an installed copy at the newest version without a
+ * download or a line; otherwise fetches, unpacks beside the final folder, proves it with `--version`, and moves it
+ * into place. `deps` (tests): env, resolver, fetchImpl, download, extract, run, log, platform.
+ */
+async function ensureTool(name, deps = {}) {
+  const env = deps.env || process.env;
+  const platform = deps.platform || process.platform;
+  const run = deps.run || spawnSync;
+  const log = deps.log || ((line) => process.stdout.write(`${line}\n`));
+  const resolver = deps.resolver || require("../electron/pin-resolver.cjs");
+  const spec = toolSpec(name, platform, deps.arch || process.arch);
+  const { root, dir } = toolsHome(env);
+  const found = await resolver.resolve(spec, {
+    root,
+    env,
+    runId: env.FRIDAY_RUN_ID || null,
+    installed: () => detectInstalled(name, { env, run, platform }),
+    ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+  });
+  const installed = found.installed || null;
+  if (!found.ok) {
+    // The feed answered nothing (a rate limit on the unauthenticated GitHub API, or no network) and no copy is
+    // installed: the last copy this PC verified is used when it is still intact, never a failure where a verified copy exists.
+    const verified = installed ? null : lastVerifiedCopy(name, { resolver, root, run, platform });
+    if (verified) {
+      log(
+        `[FRIDAY] ${name} ${verified.version} (last verified copy) in use; the newest version was not checked (${found.reason}).`,
+      );
+      return verified.path;
     }
+    if (installed) {
+      log(
+        `[FRIDAY] ${name} ${installed.version} in use; the newest version was not checked (${found.reason}).`,
+      );
+      return installed.path;
+    }
+    throw new Error(`${name} is not installed and could not be fetched: ${found.reason}`);
   }
-  return null;
-}
-
-function cachedBinary(home, name) {
-  if (!fs.existsSync(home)) return null;
-  const binary = findBinary(home, name);
-  return binary && fs.existsSync(binary) ? binary : null;
-}
-
-async function ensureTool(name) {
-  const pin = pinFor(name);
-  const home = path.join(os.tmpdir(), "friday-lint-tools", pin.sha256);
-  const binary = cachedBinary(home, pin.binary);
-  if (binary) return binary;
-  const archive = path.join(home, "archive.bin");
-  await download(pin.url, archive);
-  assertSha256(archive, pin.sha256);
-  extractArchive(archive, home);
-  const extracted = findBinary(home, pin.binary);
-  if (!extracted) throw new Error(`${name} archive did not contain ${pin.binary}`);
-  if (process.platform !== "win32") fs.chmodSync(extracted, 0o755);
-  return extracted;
+  if (found.action === "reuse" && installed) {
+    if (found.notice) {
+      log(
+        `[FRIDAY] ${name} ${installed.version} in use; the newest version was not re-checked (${found.notice}).`,
+      );
+    }
+    return installed.path;
+  }
+  const home = path.join(dir, name);
+  const archive = path.join(home, ".download", found.assetName || `${name}.archive`);
+  const stage = path.join(home, `.tmp-${process.pid}-${Date.now().toString(36)}`);
+  const final = path.join(home, found.version);
+  log(
+    installed
+      ? `[FRIDAY] updating ${name} ${installed.version} -> ${found.version}`
+      : `[FRIDAY] fetching ${name} ${found.version}`,
+  );
+  try {
+    const got = await (deps.download || resolver.download)(found, {
+      dest: archive,
+      root,
+      env,
+      ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+    });
+    if (!got || !got.ok) throw new Error(String(got?.reason || "the download was refused"));
+    (deps.extract || extractArchive)(archive, stage);
+    const extracted = findBinary(stage, spec.binary);
+    if (!extracted) throw new Error(`${name} archive did not contain ${spec.binary}`);
+    if (platform !== "win32") fs.chmodSync(extracted, 0o755);
+    const reported = probeVersion(extracted, run);
+    if (reported !== found.version) {
+      throw new Error(
+        `${name} reports "${reported || "nothing"}", not ${found.version}; not installed`,
+      );
+    }
+    fs.rmSync(final, { recursive: true, force: true });
+    fs.renameSync(stage, final);
+    const binary = path.join(final, path.relative(stage, extracted));
+    resolver.recordInstall(
+      name,
+      {
+        version: found.version,
+        sha256: require("node:crypto")
+          .createHash("sha256")
+          .update(fs.readFileSync(binary))
+          .digest("hex"),
+        path: binary,
+        url: found.url,
+        digestSource: found.digestSource,
+      },
+      { root },
+    );
+    return binary;
+  } finally {
+    fs.rmSync(stage, { recursive: true, force: true });
+    fs.rmSync(archive, { force: true });
+  }
 }
 
 const SHELLCHECK_EXCLUDES = "SC1091,SC2194,SC2050,SC2153,SC2154,SC2157,SC2043";
@@ -246,7 +394,7 @@ function shellcheckFindings(shellcheck, scripts, spawnImpl = spawnSync) {
 async function main() {
   const actionlint = await ensureTool("actionlint");
   const shellcheck = await ensureTool("shellcheck");
-  // actionlint 1.7.12 (2026-03-30) does not know the 2026-07-30 `$/`
+  // actionlint 1.7.12 (2026-03-30) did not know the 2026-07-30 `$/`
   // same-repository syntax. Ignore only that message. Every other finding,
   // including shellcheck, still fails the run.
   process.stdout.write("workflow lint: actionlint\n");
@@ -269,11 +417,12 @@ async function main() {
 }
 
 module.exports = {
-  PINS,
-  assertSha256,
-  pinFor,
-  sha256File,
-  cachedBinary,
+  toolSpec,
+  toolsHome,
+  probeVersion,
+  detectInstalled,
+  lastVerifiedCopy,
+  ensureTool,
   actionlintArguments,
   sanitizeExpressions,
   shellScriptsFromWorkflow,

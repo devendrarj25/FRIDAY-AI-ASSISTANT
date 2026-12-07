@@ -77,10 +77,7 @@ function manifest() {
         files: [file("model", "friday-core-recall.gguf", "org/recall", "recall.gguf", BODY.recall)],
       },
     ],
-    fallbackTiers: [
-      { tier: "cpu-ram-8", tag: "qwen3.5:2b", minRamGb: 8, minFreeGb: 5 },
-      { tier: "cpu-ram-under-8", tag: "qwen3.5:0.8b", minRamGb: 0, minFreeGb: 0 },
-    ],
+    fallbackTiers: [{ tier: "cpu-ram-16", tag: "qwen3.5:2b", minRamGb: 0, minFreeGb: 5 }],
   };
 }
 const FACTS_16 = { ramGb: 16, ramFreeGb: 12, diskFreeGb: 200 };
@@ -168,6 +165,11 @@ describe("coreJobs: the Core variant follows this PC (real manifest, plan only)"
     expect(ids(plan({ ramGb: 15.8, ramFreeGb: 3.1, diskFreeGb: 300 }))[0]).toBe("friday-core");
     const lite = plan({ ramGb: 12, ramFreeGb: 8, diskFreeGb: 300 });
     expect(lite.jobs[0]).toMatchObject({ id: "friday-core", variant: "e2b" });
+    // an 8 GB PC fits no Core model: only the recall embedder (the Q4_K_M build) is planned
+    const eight = plan({ ramGb: 7.7, ramFreeGb: 4, diskFreeGb: 300 });
+    expect(
+      eight.jobs.some((j: { variant?: string }) => j.variant === "e2b" || j.variant === "e4b"),
+    ).toBe(false);
   });
 
   it("a 32 GB PC picks FRIDAY Core (e4b) and plans the recall embedder from the same manifest", () => {
@@ -446,7 +448,7 @@ describe("prefetchCore and the plan print", () => {
     const asJob = (pc: { ramGb: number; ramFreeGb: number; diskFreeGb: number }) =>
       prefetch.coreJobs(pc, { root: "/friday", env: {}, requiredBytes: 0 }).lines;
     const lines = asJob(plan.pc);
-    expect(lines.join("\n")).toMatch(/optional/);
+    expect(lines.join("\n")).not.toMatch(/optional|skipped|offered/);
     expect(lines.join("\n")).toMatch(/FRIDAY Core/);
     expect(lines.join("\n")).toMatch(/bge-m3/);
     // A PC with no room says so instead of listing a job that would not run.

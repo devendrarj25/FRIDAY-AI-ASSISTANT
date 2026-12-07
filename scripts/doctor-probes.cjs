@@ -28,7 +28,10 @@ const HUGGING_FACE = "huggingface.co";
 const PYPI_HOSTS = Object.freeze(["pypi.org", "files.pythonhosted.org"]);
 /** winget's package index; the installer itself comes from the vendor (the tool's own host follows it). */
 const WINGET_HOST = "cdn.winget.microsoft.com";
-const PROBE_TIMEOUT_MS = 4000;
+// DNS, the TLS handshake and a cold first byte are slow on some lines: the first try gets 5 s, the second (made only when the
+// first failed) 12 s. A host is "down" only after both failed, and a lone timeout is never remembered as down.
+const PROBE_TIMEOUT_MS = 5000;
+const PROBE_RETRY_MS = 12000;
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
 /* ------------------------------------------------------------------------------------------------ sources */
@@ -119,37 +122,60 @@ function unchecked(env) {
   return proxy ? `a proxy is set (${proxy}), so hosts are not probed directly` : "probe off";
 }
 
-/** One host: any answer below 500 means the host is up; a network error, a timeout or a 5xx means down. */
+/**
+ * One host: any answer below 500 means the host is up (a 403 or 405 to HEAD included: the host answered). A network error,
+ * a timeout or a 5xx is asked once more with a longer limit; only a second failure means down. The request goes through the
+ * app's own network stack (the Windows or environment proxy and the system certificate store), the stack the real
+ * downloads use. `timedOut` marks a down that was only silence, which is not remembered.
+ */
 async function probeHost(
   host,
-  { fetchImpl = globalThis.fetch, timeoutMs = PROBE_TIMEOUT_MS, now = Date.now } = {},
+  { fetchImpl = null, timeoutMs = PROBE_TIMEOUT_MS, retryMs = 0, now = Date.now } = {},
 ) {
+  const ask =
+    fetchImpl ||
+    ((url, init) => require("./electron-module.cjs").load("net-fetch.cjs").fetchCompat(url, init));
   const started = now();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetchImpl(`https://${host}/`, {
-      method: "HEAD",
-      redirect: "manual",
-      signal: controller.signal,
-      headers: { "user-agent": "FRIDAY-Doctor" },
-    });
+  const limits = [
+    timeoutMs,
+    retryMs > 0 ? retryMs : Math.max(timeoutMs, Math.round(timeoutMs * 2.4)),
+  ];
+  let last = null;
+  for (const limit of limits) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), limit);
     try {
-      await res.body?.cancel?.();
-    } catch {
-      /* a HEAD answer has no body to drop */
+      const res = await ask(`https://${host}/`, {
+        method: "HEAD",
+        redirect: "manual",
+        signal: controller.signal,
+        headers: { "user-agent": "FRIDAY-Doctor" },
+      });
+      try {
+        await res.body?.cancel?.();
+      } catch {
+        /* a HEAD answer has no body to drop */
+      }
+      const status = Number(res.status) || 0;
+      if (status > 0 && status < 500) return { state: "up", ms: now() - started, status };
+      last = { status, error: `HTTP ${status}` };
+    } catch (error) {
+      const text = String((error && error.message) || error);
+      last = {
+        error: text.slice(0, 80),
+        timedOut: controller.signal.aborted || /timed out|timeout|ETIMEDOUT/i.test(text),
+      };
+    } finally {
+      clearTimeout(timer);
     }
-    const status = Number(res.status) || 0;
-    return { state: status > 0 && status < 500 ? "up" : "down", ms: now() - started, status };
-  } catch (error) {
-    return {
-      state: "down",
-      ms: now() - started,
-      error: String((error && error.message) || error).slice(0, 80),
-    };
-  } finally {
-    clearTimeout(timer);
   }
+  return {
+    state: "down",
+    ms: now() - started,
+    ...(last && last.status ? { status: last.status } : {}),
+    error: String(last?.error || "no answer").slice(0, 80),
+    ...(last?.timedOut ? { timedOut: true } : {}),
+  };
 }
 
 /** Every distinct host at once. Returns `{ host: { state, ms } }`. */
@@ -188,7 +214,7 @@ function reachSync(
 ) {
   const unique = [...new Set((hosts || []).filter(Boolean))];
   const out = {};
-  if (!reachEnabled(env) || proxyVar(env)) {
+  if (!reachEnabled(env)) {
     for (const host of unique) out[host] = { state: "unchecked", reason: unchecked(env) };
     return out;
   }
@@ -206,7 +232,7 @@ function reachSync(
   try {
     const result = run(process.execPath, [__filename, "--probe", ...todo], {
       encoding: "utf8",
-      timeout: PROBE_TIMEOUT_MS * 2 + 3000,
+      timeout: PROBE_TIMEOUT_MS + PROBE_RETRY_MS + 6000,
       windowsHide: true,
       shell: false,
       env,
@@ -229,7 +255,15 @@ function reachSync(
       out[host] = { state: "unchecked", reason: "the probe did not run" };
       continue;
     }
-    out[host] = { state: answer.state, ms: answer.ms };
+    out[host] = {
+      state: answer.state,
+      ms: answer.ms,
+      ...(answer.timedOut
+        ? { timedOut: true, seconds: Math.round((PROBE_TIMEOUT_MS + PROBE_RETRY_MS) / 1000) }
+        : {}),
+    };
+    // A host that only stayed silent is asked again by the next step, not remembered as down for five minutes.
+    if (answer.timedOut) continue;
     memo.set(host, { state: answer.state, ms: answer.ms, at: stamp });
     keep[host] = { state: answer.state, ms: answer.ms, at: stamp };
   }
@@ -268,8 +302,11 @@ function sourcesLine(hosts, reach = {}, { missing = false } = {}) {
         : `the first source ${first} is down now; ${up} answers as the fallback`,
     );
   } else if (missing && hosts.every((host) => stateOf(host) === "down")) {
+    const silent = hosts.every((host) => reach[host]?.timedOut);
     parts.push(
-      "no source answers now (offline or blocked), so it cannot be fetched until one does",
+      silent
+        ? `no source answered within ${reach[hosts[0]]?.seconds || 17} s (offline, blocked or a slow line), so it cannot be fetched until one does`
+        : "no source answers now (offline or blocked), so it cannot be fetched until one does",
     );
   }
   return parts.join("; ");
@@ -434,6 +471,47 @@ function userEnvValue(name, { run = spawnSync, platform = process.platform } = {
 }
 
 /**
+ * What Setup recorded when its Python repair could not finish (`HKCU\\Software\\FRIDAY` > PythonSetupPending); "" off Windows,
+ * when nothing is pending, or when the registry cannot be read. The app clears the value once the AI service is up.
+ */
+function setupPendingValue({ run = spawnSync, platform = process.platform, test = false } = {}) {
+  if (platform !== "win32") return "";
+  try {
+    const out = run(
+      "reg",
+      [
+        "query",
+        test ? "HKCU\\Software\\FRIDAY Test" : "HKCU\\Software\\FRIDAY",
+        "/v",
+        "PythonSetupPending",
+      ],
+      { encoding: "utf8", timeout: 4000, windowsHide: true },
+    );
+    const hit = String(out?.stdout || "").match(/PythonSetupPending\s+REG_SZ\s+(.+?)\s*$/im);
+    return hit ? hit[1].trim() : "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * The Doctor row for a Python repair Setup could not finish: one true line with the reason and the install log that holds
+ * the details. Nothing pending, no row (null), so a healthy PC prints nothing.
+ */
+function setupPendingRow({ reason, root } = {}) {
+  const why = String(reason || "").trim();
+  if (!why) return null;
+  const log = root
+    ? path.win32.join(String(root), "logs", "setup.log")
+    : "<FRIDAY folder>\\logs\\setup.log";
+  return {
+    ok: false,
+    found: `Setup could not finish the Python runtime (${why}); details are in ${log}`,
+    want: "the Python runtime set up by Setup or by npm run setup",
+  };
+}
+
+/**
  * `text` cut to at most `max` characters at the last word boundary, with `…` at the end: never in the middle of a word.
  * A single word longer than `max` is cut (nothing else can be done). Text that fits is returned as it is. Pure.
  */
@@ -558,6 +636,65 @@ function atLeast(found, minimum) {
 }
 
 /**
+ * The recorded destination of every plan row (electron/plan-platform.cjs `destinationOf`): a FRIDAY item is looked for under
+ * `<FRIDAY_ROOT>` at the folder the row records, a PC item has its own check elsewhere (registry, PATH, the Ollama store).
+ * `rows` are the plan rows (`required`, `platform`, `toolkit`), `exists` answers for an absolute path. Returns
+ * `{ ok, checked, missing, found, want }`; a row without a folder to look at is not counted. Read-only.
+ */
+function destinationRow(rows, { root, exists } = {}) {
+  const platform = require("./electron-module.cjs").load("plan-platform.cjs");
+  const seen = new Set();
+  const there = [];
+  const missing = [];
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const target = platform.destinationPath(row?.destination, root);
+    if (!target || seen.has(target)) continue;
+    seen.add(target);
+    (exists(target) ? there : missing).push({ id: row.id, where: row.destination.where });
+  }
+  const checked = there.length + missing.length;
+  return {
+    ok: missing.length === 0,
+    checked,
+    missing,
+    found: missing.length
+      ? `${missing.length} of ${checked} not at the recorded place: ${missing.map((m) => `${m.id} (${m.where})`).join(", ")}`
+      : `${checked} of ${checked} at the recorded place under the FRIDAY folder`,
+    want: "every FRIDAY item sits at the folder the plan recorded for it (docs/FRIDAY_STORAGE_CONTRACT.md)",
+  };
+}
+
+/**
+ * Items the install inventory (scripts/setup-ledger.cjs) records at a place that does not fit their recorded home: a
+ * FRIDAY item outside <FRIDAY_ROOT>, a PC item inside the FRIDAY runtime folder. Each is named with its recorded and its
+ * actual place. Warn-only; no wrong-place item, no row (null). Read-only: a stat of each recorded path.
+ */
+function wrongPlaceRow({ root, pc, ledger } = {}) {
+  const book = ledger || require("./setup-ledger.cjs");
+  const entries = book.readInventory({ root, pc }).entries || {};
+  const wrong = Object.keys(entries)
+    .filter((id) => book.inventoryStatus(id, { root, pc }) === "wrong-place")
+    .map((id) => ({
+      id,
+      home: entries[id].home,
+      recorded: book.expectedPlace(entries[id].home, root),
+      actual: entries[id].path,
+    }));
+  if (!wrong.length) return null;
+  return {
+    ok: false,
+    wrong,
+    found: wrong
+      .map(
+        (w) =>
+          `${w.id} is at ${w.actual}, its recorded home is ${w.home} (${w.recorded || "its own place"})`,
+      )
+      .join("; "),
+    want: "every installed item sits at the home recorded for it: FRIDAY items under the FRIDAY folder, PC items at their system place",
+  };
+}
+
+/**
  * The Visual C++ runtime version against the floor in config/toolchain-versions.json (`vcRedistMinimum`). No floor,
  * no row (null); a version that could not be read is fine, because the presence row already says whether the DLL exists.
  */
@@ -571,6 +708,34 @@ function vcRedistRow(version, minimum) {
     found: `v${have}`,
     want: `Visual C++ runtime >=${floor} (native Python wheels and model runtimes need a current one)`,
   };
+}
+
+/**
+ * The Visual C++ 14.x runtime version, one reading for Doctor, the environment check and the environment registry:
+ * the registry Version value of this PC's architecture first (the value electron/hardware.cjs parses), and the file
+ * version of vcruntime140.dll only when the key has none. `capture(cmd, args)` returns the output text or "".
+ * Returns { version, arch, source } or null.
+ */
+function vcRuntimeVersion(capture, { arch = process.arch, dll = "" } = {}) {
+  const archs = arch === "arm64" ? ["arm64", "x64"] : ["x64"];
+  for (const a of archs) {
+    const key = `HKLM\\SOFTWARE\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\${a}`;
+    const out = capture("reg", ["query", key, "/v", "Version"]);
+    const raw = out ? /Version\s+REG_SZ\s+(\S+)/i.exec(out)?.[1] : null;
+    const version = raw
+      ? require("./electron-module.cjs").load("hardware.cjs").parseVcVersion({ version: raw })
+      : null;
+    if (version) return { version, arch: a, source: "registry" };
+  }
+  if (!dll) return null;
+  const out = capture("powershell", [
+    "-NoProfile",
+    "-NonInteractive",
+    "-Command",
+    `(Get-Item -LiteralPath '${dll}').VersionInfo.ProductVersion`,
+  ]);
+  const m = out ? /\d+\.\d+(?:\.\d+)?/.exec(out) : null;
+  return m ? { version: m[0], arch, source: "file" } : null;
 }
 
 /** The onnxruntime flavour setup installs against the one installed: "" when they agree or cannot be compared. */
@@ -999,8 +1164,18 @@ function wheelhouseMissingWheels(lock, staged) {
     .map((wheel) => ({ name: pipName(wheel.name), filename: String(wheel.filename) }));
 }
 
-/** The free space setup plans for (its Get-DiskLevel line in scripts/setup-windows.ps1): the toolchain, Python, models and EXE. */
-const DISK_NEED_GB = 25;
+/**
+ * The free space setup plans for: the toolchain, Python, models and EXE. One number in config/setup-thresholds.json
+ * (`diskLowGb`), the same file Get-DiskLevel in scripts/setup-windows.ps1 reads.
+ */
+const DISK_NEED_GB = (() => {
+  try {
+    const value = Number(require("../config/setup-thresholds.json").diskLowGb);
+    return Number.isFinite(value) && value > 0 ? value : 25;
+  } catch {
+    return 25;
+  }
+})();
 
 /** Free bytes on the drive of `dir` (the nearest existing parent when it is not made yet); `null` when unreadable. */
 function freeBytesSync(dir) {
@@ -1145,6 +1320,7 @@ function markerApplies(marker, { platform = "", pythonVersion = "" } = {}) {
 /** The phases of scripts/setup-python.cjs --phase, in the order they run. */
 const REPAIR_PHASES = Object.freeze([
   "runtimes",
+  "gpu-libs",
   "engines",
   "ollama-models",
   "local-models",
@@ -1162,6 +1338,7 @@ const PHASES = Object.freeze([
   "toolchain",
   "electron",
   "runtimes",
+  "gpu-libs",
   "engines",
   "service",
   "ollama-models",
@@ -1193,8 +1370,13 @@ function repairPhaseOf(row) {
   if (/^(node|npm|git|powershell|ffmpeg|tesseract|vc-)/.test(rid)) return "toolchain";
   const id = String(row.noticeId || "").toLowerCase();
   const name = String(row.name || "");
-  // The CUDA 12 libraries are pip wheels of the venv: the runtimes phase installs them.
-  if (/^CUDA 12 libraries/.test(name) || id === "cuda-libs") return "runtimes";
+  // The CUDA 12 and 13 libraries and the GPU builds of ONNX Runtime are the gpu-libs phase (setup step 5): the runtimes
+  // phase installs none of them, so a repair that ran only `--phase runtimes` would leave the row open.
+  if (
+    /^CUDA (12|13) libraries/.test(name) ||
+    /^(package:)?(cuda(13)?-libs|onnxruntime-(gpu|directml)|gpu-smoke)$/.test(id)
+  )
+    return "gpu-libs";
   if (/^Chat model in Ollama/.test(name) || /^(ollama-models?|voice-twin)/.test(id))
     return "ollama-models";
   if (/^(llamacpp-runtime|ollama|ollama-setup|ollama-update)$/.test(id)) return "engines";
@@ -1317,14 +1499,16 @@ const STEP_OF_PHASE = Object.freeze({
   toolchain: 2,
   toolkit: 3,
   runtimes: 4,
-  "exe-packs": 5,
+  "voice-runtimes": 4,
+  "gpu-libs": 5,
   engines: 6,
   service: 6,
   "ollama-models": 7,
   "local-models": 7,
-  "voice-runtimes": 8,
-  "voice-packs": 9,
-  "voice-models": 10,
+  "voice-packs": 8,
+  "voice-models": 8,
+  "exe-packs": 9,
+  training: 10,
 });
 
 /** The stable id of a row whose name is fixed. */
@@ -1349,6 +1533,7 @@ const ROW_IDS = Object.freeze({
   "Electron binary": "electron-binary",
   "Electron binary runnable": "electron-runnable",
   "Installer tools (NSIS)": "nsis",
+  "Windows SDK signtool": "signtool",
   "Ollama (local models)": "ollama",
   "This PC's setup plan": "setup-plan",
   "This PC since setup": "setup-changed",
@@ -1365,6 +1550,7 @@ const ROW_IDS = Object.freeze({
   "NVIDIA GPU / CUDA": "gpu-cuda",
   "Vulkan runtime (vulkan-1.dll)": "vulkan",
   "CUDA 12 libraries (cuBLAS, cuDNN)": "cuda-libs",
+  "GPU speech proof (speech model on CUDA)": "gpu-speech-proof",
 });
 
 const idSlug = (text) =>
@@ -1407,7 +1593,7 @@ function envPhaseOf(check) {
   const withId = { ...check, id: rowIdOf(check) };
   if (PHASES.includes(withId.phase)) return withId.phase;
   const rid = withId.id;
-  if (rid === "onnx-runtime") return "runtimes";
+  if (rid === "onnx-runtime" || rid === "cuda-libs") return "gpu-libs";
   if (rid === "wheelhouse") return "exe-packs";
   if (rid === "electron-package") return "deps";
   if (/^(setup-changed|gpu-cuda|vulkan)$/.test(rid)) return "owner";
@@ -1432,6 +1618,7 @@ function phaseCommand(phase, { win = process.platform === "win32" } = {}) {
     case "electron":
       return "node scripts/ensure-electron.cjs";
     case "runtimes":
+    case "gpu-libs":
     case "engines":
     case "ollama-models":
     case "local-models":
@@ -1533,6 +1720,104 @@ function envDocument(checks, { at = new Date(), platform = process.platform, ...
   };
 }
 
+/* ------------------------------------------------------------------------------------------------ window graphics */
+
+/** How old the app's graphics record may be before the CLI says so (the app rewrites it whenever the answer changes). */
+const GRAPHICS_STALE_DAYS = 30;
+const GRAPHICS_RETRY_HINT =
+  "open FRIDAY > Doctor > Window graphics > Try the graphics card again (it forgets the fault and re-tests the card)";
+
+/** The Windows adapter list when the app never wrote a record: `Win32_VideoController` rows, as `{ name, driver, ramGb }`. */
+function probeVideoController({ run = spawnSync, platform = process.platform } = {}) {
+  if (platform !== "win32") return null;
+  try {
+    const result = run(
+      "powershell",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion,AdapterRAM,Status | ConvertTo-Json -Compress",
+      ],
+      { encoding: "utf8", timeout: 8000, windowsHide: true },
+    );
+    if (!result || result.status !== 0 || !String(result.stdout || "").trim()) return null;
+    const data = JSON.parse(String(result.stdout).trim());
+    const rows = (Array.isArray(data) ? data : [data]).filter((r) => r && r.Name);
+    return rows.map((r) => ({
+      name: String(r.Name),
+      driver: String(r.DriverVersion || ""),
+      ramGb:
+        Number(r.AdapterRAM) > 0 ? Math.round((Number(r.AdapterRAM) / 1024 ** 3) * 10) / 10 : null,
+      status: String(r.Status || ""),
+    }));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The Doctor row "Window graphics" for the CLI. `record` is what the app wrote on its last `gpu-info-update`
+ * (electron/gpu-status.cjs `statusRecord`); with none, `adapters` is the `probeVideoController` answer and the row only
+ * lists the cards (the CLI cannot see how Chromium draws). A driver fault or a software window is a warning that points
+ * at the in-app action. Pure; `nowMs` is injected.
+ */
+function graphicsRow({ record = null, adapters = null, nowMs = Date.now() } = {}) {
+  const base = {
+    id: "window-graphics",
+    name: "Window graphics",
+    required: false,
+    warn: true,
+    owner: true,
+    group: "toolchain",
+    want: "the window drawn on the graphics card (software drawing is slower and uses the CPU)",
+    fix: GRAPHICS_RETRY_HINT,
+  };
+  if (record && typeof record === "object") {
+    const fb = record.fallback || null;
+    const faulted = Boolean(
+      record.softwareMode || (fb && (fb.mode === "software" || fb.held || fb.strikes > 0)),
+    );
+    const software = record.accelerated === false;
+    const at = Date.parse(record.at || "");
+    const stale = Number.isFinite(at) && nowMs - at > GRAPHICS_STALE_DAYS * 24 * 3600 * 1000;
+    const cards =
+      Array.isArray(record.adapters) && record.adapters.length
+        ? record.adapters.map((a) => `${a.vendor} ${a.device}`.trim()).join(" + ")
+        : record.adapter
+          ? `${record.adapter.vendor} ${record.adapter.device}`.trim()
+          : "";
+    const found = [
+      record.text || "graphics status recorded",
+      cards && !String(record.text || "").includes(cards) ? `cards: ${cards}` : "",
+      fb && fb.strikes > 0 ? `${fb.strikes} driver fault(s) remembered` : "",
+      stale
+        ? `last seen ${record.at} (older than ${GRAPHICS_STALE_DAYS} days; open FRIDAY to refresh)`
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" | ");
+    return { ...base, ok: !(software || faulted), found };
+  }
+  if (Array.isArray(adapters) && adapters.length) {
+    const list = adapters
+      .map((a) => `${a.name}${a.driver ? ` (driver ${a.driver})` : ""}`)
+      .join(" + ");
+    const bad = adapters.some((a) => a.status && !/^ok$/i.test(a.status));
+    return {
+      ...base,
+      ok: !bad,
+      found: `${list}; FRIDAY has not recorded how the window is drawn yet (open FRIDAY once)`,
+    };
+  }
+  return {
+    ...base,
+    ok: true,
+    skipped: true,
+    found: "not checked: FRIDAY has not run yet and this PC has no Windows adapter list",
+  };
+}
+
 /**
  * The row "Ollama is installed but nothing answers on 127.0.0.1:11434". `installed` and `answers` come from the caller
  * (a probe it can replace), so this is pure. null when Ollama is not installed (its own row says so).
@@ -1553,8 +1838,23 @@ function ollamaServiceRow({ installed = false, answers = false, required = true 
 }
 
 /** The row "a port FRIDAY needs is free": held by `holder` (a program name) or by one nobody can name. Pure. */
-function portRow({ port, held = false, holder = "", name = "kernel" } = {}) {
+function portRow({ port, held = false, holder = "", name = "kernel", own = false } = {}) {
   const who = String(holder || "").trim();
+  // FRIDAY's own running kernel on its port is the expected state of a PC where the app is open, never a warning.
+  if (held && own) {
+    return {
+      id: `port-${name}`,
+      name: `Port ${port} (FRIDAY ${name})`,
+      required: false,
+      warn: true,
+      owner: true,
+      group: "toolchain",
+      ok: true,
+      found: `FRIDAY ${name} running`,
+      want: `${port} free for the FRIDAY ${name}`,
+      url: "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT",
+    };
+  }
   return {
     id: `port-${name}`,
     name: `Port ${port} (FRIDAY ${name})`,
@@ -1585,6 +1885,22 @@ function localAnswersSync(port, { host = "127.0.0.1", urlPath = "", run = spawnS
         FRIDAY_PROBE_PORT: String(port),
         FRIDAY_PROBE_PATH: urlPath,
       },
+    });
+    return r.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+/** True when the program on host:port is FRIDAY's own kernel: its /health answers ok with the data folder and the model list. */
+function fridayKernelAnswersSync(port, { host = "127.0.0.1", run = spawnSync } = {}) {
+  const code =
+    'const r=require("node:http").get({host:process.env.FRIDAY_PROBE_HOST,port:+process.env.FRIDAY_PROBE_PORT,path:"/health",timeout:1500},(x)=>{let b="";x.setEncoding("utf8");x.on("data",(c)=>{if(b.length<65536)b+=c});x.on("end",()=>{try{const j=JSON.parse(b);process.exit(x.statusCode===200&&j.ok===true&&typeof j.data_dir==="string"&&Array.isArray(j.models)?0:1)}catch{process.exit(1)}})});r.on("error",()=>process.exit(1));r.on("timeout",()=>process.exit(1))';
+  try {
+    const r = run(process.execPath, ["-e", code], {
+      timeout: 4000,
+      windowsHide: true,
+      env: { ...process.env, FRIDAY_PROBE_HOST: host, FRIDAY_PROBE_PORT: String(port) },
     });
     return r.status === 0;
   } catch {
@@ -1676,8 +1992,11 @@ function planSkipMap({ record, planData, voicePlan } = {}) {
     if (row && (row.item === "Skipped" || row.state === "skipped-by-plan"))
       put(row.choice ?? row.id, row.why ?? row.reason);
   }
-  for (const row of Array.isArray(planData?.skipped) ? planData.skipped : [])
+  // The plan's `decisions` (what this PC does not get and why) are the data; `skipped` is the older name of the same list.
+  for (const row of Array.isArray(record?.decisions) ? record.decisions : [])
     put(row?.id, row?.reason);
+  for (const list of [planData?.decisions, planData?.skipped])
+    for (const row of Array.isArray(list) ? list : []) put(row?.id, row?.reason);
   for (const row of Array.isArray(voicePlan?.blocked) ? voicePlan.blocked : [])
     put(row?.id, row?.reason);
   for (const list of [voicePlan?.items, voicePlan?.extras, voicePlan?.optionalItems])
@@ -1688,8 +2007,8 @@ function planSkipMap({ record, planData, voicePlan } = {}) {
   return out;
 }
 
-/** The text of a plan-skipped model's INFO row. */
-const planSkippedFound = (reason) => `skipped by the plan: ${reason}`.slice(0, 160);
+/** The text of a row for a model this PC does not get: the reason alone (the row itself is never printed). */
+const planSkippedFound = (reason) => String(reason).slice(0, 160);
 
 /* --------------------------------------------------------------------------- run counts and optional groups */
 
@@ -1710,11 +2029,9 @@ function environmentCounts(checks) {
   };
 }
 
-/** The passing line of the environment check: "N ready, M skipped by plan" once a row was left out, never "13/13". */
+/** The passing line of the environment check: "N ready" once a row is not part of this PC, else "all N components pass". */
 function environmentPassLine(counts, total) {
-  return counts && counts.skipped
-    ? `${counts.ready} ready, ${counts.skipped} skipped by plan`
-    : `all ${total} components pass`;
+  return counts && counts.skipped ? `${counts.ready} ready` : `all ${total} components pass`;
 }
 
 const OPTIONAL_GROUP_SWITCH = {
@@ -1757,6 +2074,9 @@ function withoutOptionalGroups(entries, env = process.env) {
 }
 
 module.exports = {
+  setupPendingValue,
+  setupPendingRow,
+  STEP_OF_PHASE,
   environmentCounts,
   environmentPassLine,
   optionalGroupOf,
@@ -1782,6 +2102,9 @@ module.exports = {
   ortRow,
   ortMismatch,
   vcRedistRow,
+  wrongPlaceRow,
+  vcRuntimeVersion,
+  destinationRow,
   llamaBackendRow,
   LLAMA_CPP_URL,
   jobSourceUrl,
@@ -1810,8 +2133,12 @@ module.exports = {
   envRow,
   envDocument,
   ollamaServiceRow,
+  graphicsRow,
+  probeVideoController,
+  GRAPHICS_RETRY_HINT,
   portRow,
   localAnswersSync,
+  fridayKernelAnswersSync,
   portHolderSync,
   fixThroughEngine,
   modelRepair,
@@ -1852,9 +2179,13 @@ module.exports = {
 if (require.main === module) {
   const args = process.argv.slice(2);
   if (args[0] === "--probe") {
-    probeHosts(args.slice(1)).then((answers) => {
-      console.log(JSON.stringify(answers));
-    });
+    // The same trust and proxy as the real downloads: the Windows store's roots and the Windows proxy.
+    require("./net-env.cjs")
+      .prepareNetworkEnv()
+      .then(() => probeHosts(args.slice(1)))
+      .then((answers) => {
+        console.log(JSON.stringify(answers));
+      });
   } else {
     console.error("usage: node scripts/doctor-probes.cjs --probe host [host ...]");
     process.exitCode = 2;

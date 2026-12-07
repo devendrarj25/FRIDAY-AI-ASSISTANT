@@ -85,8 +85,12 @@ describe("nvidiaDriverVersion", () => {
 
 describe("pinnedGpuOrtLines follows the tier", () => {
   const code = `${fn("function pinnedGpuOrtLines(")}; return pinnedGpuOrtLines;`;
-  const lines = new Function("require", code)((id: string) =>
-    id === "./electron-module.cjs" ? loader : require_(id),
+  // Offline: the resolver child process is not started; the stored answer is the fallback.
+  const lines = new Function("require", "ortResolved", "envFlag", "process", code)(
+    (id: string) => (id === "./electron-module.cjs" ? loader : require_(id)),
+    new Set(),
+    () => true,
+    { env: {}, execPath: process.execPath },
   ) as (
     tag: string,
     tier?: string,
@@ -122,7 +126,10 @@ describe("pinnedGpuOrtLines follows the tier", () => {
 
 describe("installTierLibraries installs the library bundles of the tier, in order, by pin", () => {
   type Ctx = { installs: string[][]; files: Record<string, string>; cudaProbe: number };
-  function make(driver: string, opts: { cudaLibsPresent?: boolean; failOn?: string } = {}) {
+  function make(
+    driver: string,
+    opts: { cudaLibsPresent?: boolean; cudaLibsOld?: boolean; failOn?: string } = {},
+  ) {
     const dir = mkdtempSync(path.join(tmpdir(), "friday-tier-"));
     const ctx: Ctx = { installs: [], files: {}, cudaProbe: opts.cudaLibsPresent ? 0 : 1 };
     const stack = engine.gpuStackFor(driver);
@@ -151,6 +158,7 @@ describe("installTierLibraries installs the library bundles of the tier, in orde
       "path",
       "fs",
       "PIP_BUNDLES",
+      "cudaLibsCurrent",
       `${fn("function installTierLibraries(")}; return installTierLibraries;`,
     )(
       pinned,
@@ -163,6 +171,7 @@ describe("installTierLibraries installs the library bundles of the tier, in orde
       path,
       require_("node:fs"),
       engine.PIP_BUNDLES,
+      () => !opts.cudaLibsOld,
     ) as (s: unknown) => { ok: boolean; reason?: string };
     return { out: () => call(stack), ctx, stack, dir };
   }
@@ -215,6 +224,13 @@ describe("installTierLibraries installs the library bundles of the tier, in orde
     }
   });
 
+  it("cuda-libs whose DLLs load but whose wheels are older than the newest are installed again", () => {
+    const t = make("577.0", { cudaLibsPresent: true, cudaLibsOld: true });
+    expect(t.out().ok).toBe(true);
+    expect(t.ctx.installs.some((args) => args.join(" ").includes("cuda-libs"))).toBe(true);
+    rmSync(t.dir, { recursive: true, force: true });
+  });
+
   it("a bundle that does not install stops the tier with a reason and later bundles are not tried", () => {
     const t = make("577.0", { failOn: "cuda-libs" });
     const out = t.out();
@@ -229,7 +245,7 @@ describe("installGpuOnnxRuntime runs the tier's ONNX Runtime and its real health
   function swap(driver: string, opts: { libsFail?: boolean } = {}) {
     const text = (() => {
       const start = setup.indexOf("function installGpuOnnxRuntime()");
-      return setup.slice(start, setup.indexOf("\ninstallGpuOnnxRuntime();", start));
+      return setup.slice(start, setup.indexOf("\n}\n", start) + 3);
     })();
     const pips: string[] = [];
     const probes: string[] = [];
@@ -256,7 +272,11 @@ describe("installGpuOnnxRuntime runs the tier's ONNX Runtime and its real health
     new Function(
       "win",
       "thisPcPlan",
-      "installedOnnxRuntimes",
+      "ortReportsCuda",
+      "installedOrtGpu",
+      "ortIsCurrent",
+      "checkedAction",
+      "recordItem",
       "log",
       "notice",
       "noticeCleared",
@@ -280,7 +300,13 @@ describe("installGpuOnnxRuntime runs the tier's ONNX Runtime and its real health
     )(
       true,
       () => ({ required: [{ id: "onnxruntime", variant: "gpu", action: "install" }] }),
-      () => ({ gpu: [], plain: true }),
+      // The health check after the swap sees a working CUDA build.
+      () => true,
+      // No GPU build is installed before the swap (the reuse check does not return early).
+      () => ({ usable: false, dist: "", version: "", tier: "" }),
+      () => false,
+      () => "",
+      () => {},
       () => {},
       (entry: { id: string }) => notices.push(entry.id),
       () => {},

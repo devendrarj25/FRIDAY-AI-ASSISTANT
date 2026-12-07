@@ -10,8 +10,8 @@
 import { governance, type GovAction, type GovItem } from "./governance";
 import { ledger } from "./task-ledger";
 import { personalDesk } from "../personal-desk";
-import { listCapabilities } from "../capability-trees";
-import { planAgent, runAgent } from "../agent-runtime";
+import { listCapabilities, type CapabilityItem } from "../capability-trees";
+import { listAgents, planAgent, runAgent } from "../agent-runtime";
 import {
   acceptArtifact,
   acceptRouteDecision,
@@ -38,6 +38,11 @@ export type ScheduledAgent = {
   risk: "safe" | "write" | "exec";
   enabled: boolean;
   approvalPrompt?: string;
+  /** False when the pack has no entry to run (a catalog row only): it is never planned. A missing value reads as runnable. */
+  runnable?: boolean;
+  /** What identifies this version of the manifest; a plan is reused only for the same one. */
+  manifestHash?: string;
+  version?: string | null;
 };
 
 export type AgentPlanValue = {
@@ -147,16 +152,32 @@ export function defaultInputFor(agent: ScheduledAgent): Record<string, unknown> 
 export function desktopAgentHost(): AgentSchedulerHost {
   return {
     listEnabledAgents: async () => {
-      const index = await listCapabilities();
-      return (index?.items ?? [])
-        .filter((item) => item.tree === "agents" && item.enabled)
+      // The agent list says which packs can really run (`runnable`); the capability index is the fallback for a
+      // main process that does not answer it, and then every enabled agent reads as runnable.
+      const listed = await listAgents();
+      const rows = (listed.ok ? listed.agents : []) as (Partial<CapabilityItem> & {
+        runnable?: boolean;
+        manifestHash?: string;
+      })[];
+      const source = rows.length
+        ? rows
+        : ((await listCapabilities())?.items ?? []).filter((item) => item.tree === "agents");
+      return source
+        .filter((item) => item.enabled && typeof item.id === "string")
         .map((item) => ({
-          id: item.id,
-          name: item.name,
-          category: item.category,
-          risk: item.risk,
-          enabled: item.enabled,
-          approvalPrompt: item.approvalPrompt,
+          id: item.id as string,
+          name: item.name ?? (item.id as string),
+          category: item.category ?? "",
+          risk: item.risk ?? "safe",
+          enabled: Boolean(item.enabled),
+          ...(item.approvalPrompt ? { approvalPrompt: item.approvalPrompt } : {}),
+          ...(typeof (item as { runnable?: boolean }).runnable === "boolean"
+            ? { runnable: (item as { runnable?: boolean }).runnable }
+            : {}),
+          ...(item.version ? { version: item.version } : {}),
+          ...((item as { manifestHash?: string }).manifestHash
+            ? { manifestHash: (item as { manifestHash?: string }).manifestHash }
+            : {}),
         }));
     },
     planAgent: async (id, input) => {
@@ -257,26 +278,154 @@ function claimedRemoved(value: unknown): string[] {
   return Array.isArray(removed) ? removed.map((item) => String(item)).filter(Boolean) : [];
 }
 
-export async function reviewEnabledAgents(host: AgentSchedulerHost): Promise<number> {
-  const agents = await host.listEnabledAgents();
+type PlanResult = { ok: boolean; value?: AgentPlanValue; error?: string };
+
+/**
+ * What an idle pass remembers between passes: the plan of an agent that had nothing to do (or failed) is reused until
+ * its time is up, for the same manifest and the same input. An actionable plan is never cached: it is filed for the
+ * owner and must be looked at fresh. The cache also holds the rotating start of a pass that is capped.
+ */
+export type AgentPlanCache = {
+  /** Plan of a quiet agent stays this long (ms). */
+  quietTtlMs: number;
+  /** Plan of a failing agent stays this long (ms). */
+  failTtlMs: number;
+  maxEntries: number;
+  entries: Map<string, { at: number; result: PlanResult }>;
+  cursor: number;
+  stats: { planned: number; reused: number; notRunnable: number; deferred: number };
+};
+
+export function createAgentPlanCache(
+  options: Partial<Pick<AgentPlanCache, "quietTtlMs" | "failTtlMs" | "maxEntries">> = {},
+): AgentPlanCache {
+  return {
+    quietTtlMs: options.quietTtlMs ?? 15 * 60_000,
+    failTtlMs: options.failTtlMs ?? 60 * 60_000,
+    maxEntries: options.maxEntries ?? 128,
+    entries: new Map(),
+    cursor: 0,
+    stats: { planned: 0, reused: 0, notRunnable: 0, deferred: 0 },
+  };
+}
+
+export type ReviewOptions = {
+  cache?: AgentPlanCache;
+  now?: () => number;
+  /** Plans running at once (default 1: one after another). */
+  concurrency?: number;
+  /** At most this many agents are planned in one pass; the rest wait for the next, in rotation. */
+  maxPerPass?: number;
+};
+
+function planKey(agent: ScheduledAgent, input: Record<string, unknown>): string {
+  let inputKey: string;
+  try {
+    inputKey = JSON.stringify(input);
+  } catch {
+    inputKey = "?";
+  }
+  return `${agent.id}|${agent.manifestHash ?? agent.version ?? ""}|${inputKey}`;
+}
+
+function limiter(width: number) {
+  let active = 0;
+  const waiting: (() => void)[] = [];
+  return <T>(work: () => Promise<T>): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      const go = () => {
+        active += 1;
+        work()
+          .then(resolve, reject)
+          .finally(() => {
+            active -= 1;
+            waiting.shift()?.();
+          });
+      };
+      if (active < width) go();
+      else waiting.push(go);
+    });
+}
+
+export async function reviewEnabledAgents(
+  host: AgentSchedulerHost,
+  options: ReviewOptions = {},
+): Promise<number> {
+  const all = await host.listEnabledAgents();
+  const cache = options.cache;
+  const now = options.now ?? Date.now;
+  // An agent with nothing to run (a catalog row without an entry) is never planned: it cannot answer, and planning it
+  // every pass only costs time.
+  const runnable = all.filter((agent) => agent.enabled && agent.runnable !== false);
+  if (cache) cache.stats.notRunnable += all.filter((a) => a.enabled && a.runnable === false).length;
+  let agents = runnable;
+  const cap = options.maxPerPass;
+  if (cap && cap > 0 && runnable.length > cap) {
+    const from = (cache?.cursor ?? 0) % runnable.length;
+    agents = [...runnable, ...runnable].slice(from, from + cap);
+    if (cache) cache.cursor = (from + cap) % runnable.length;
+  }
   let queued = 0;
   const writesThisPass: { writes: string[] }[] = [];
+  const withSlot = limiter(Math.max(1, Math.floor(options.concurrency ?? 1)));
+  const inputs = new Map<ScheduledAgent, Record<string, unknown>>();
+  const plans = new Map<ScheduledAgent, Promise<{ planned: PlanResult; fresh: boolean }>>();
   for (const agent of agents) {
-    if (!agent.enabled) continue;
     const input = host.inputFor?.(agent) ?? {};
-    let planned: { ok: boolean; value?: AgentPlanValue; error?: string };
-    try {
-      planned = await host.planAgent(agent.id, input);
-    } catch (error) {
-      planned = { ok: false, error: String((error as Error)?.message ?? error) };
+    inputs.set(agent, input);
+    const key = planKey(agent, input);
+    const hit = cache?.entries.get(key);
+    if (cache && hit) {
+      const ttl = hit.result.ok ? cache.quietTtlMs : cache.failTtlMs;
+      if (now() - hit.at < ttl) {
+        cache.stats.reused += 1;
+        plans.set(agent, Promise.resolve({ planned: hit.result, fresh: false }));
+        continue;
+      }
+      cache.entries.delete(key);
     }
+    plans.set(
+      agent,
+      withSlot(async () => {
+        let planned: PlanResult;
+        try {
+          planned = await host.planAgent(agent.id, input);
+        } catch (error) {
+          planned = { ok: false, error: String((error as Error)?.message ?? error) };
+        }
+        if (cache) {
+          cache.stats.planned += 1;
+          const actionable = isPlanActionable({
+            ok: planned.ok,
+            ...(planned.value && typeof planned.value === "object" ? planned.value : {}),
+          });
+          if (!actionable) {
+            cache.entries.set(key, { at: now(), result: planned });
+            while (cache.entries.size > cache.maxEntries) {
+              const oldest = cache.entries.keys().next().value;
+              if (oldest === undefined) break;
+              cache.entries.delete(oldest);
+            }
+          }
+        }
+        return { planned, fresh: true };
+      }),
+    );
+  }
+  for (const agent of agents) {
+    const input = inputs.get(agent) ?? {};
+    const { planned, fresh } = await (plans.get(agent) as Promise<{
+      planned: PlanResult;
+      fresh: boolean;
+    }>);
     const plan: AgentPlanValue = {
       ok: planned.ok,
       ...(planned.value && typeof planned.value === "object" ? planned.value : {}),
       ...(planned.error ? { error: planned.error } : {}),
     };
     try {
-      await host.recordPlan?.(agent, plan);
+      // A reused plan is not recorded again: nothing was planned.
+      if (fresh) await host.recordPlan?.(agent, plan);
     } catch {
       /* ledger is observational — a failed record must not skip the gate */
     }

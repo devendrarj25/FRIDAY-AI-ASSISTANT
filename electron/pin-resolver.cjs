@@ -30,15 +30,34 @@ const nodeCrypto = require("node:crypto");
 const vendor = require("./vendor-sources.cjs");
 const downloadSafety = require("./download-safety.cjs");
 const { fetchCompat } = require("./net-fetch.cjs");
+const netCause = require("./net-cause.cjs");
 
 const SCHEMA = 1;
 const DEFAULT_TTL_MS = 6 * 60 * 60 * 1000;
 const LOG_LIMIT_BYTES = 2 * 1024 * 1024;
 /** The most one download may be when the source gave no size (a row may set `maxBytes` itself). */
 const DEFAULT_MAX_BYTES = 8 * 1000 * 1000 * 1000;
+// A file this large, from a server that does ranges, is pulled as 8 MB ranges over several connections at once.
+const POOL_MIN_BYTES = 24 * 1024 * 1024;
+const POOL_CHUNK_BYTES = 8 * 1024 * 1024;
+const POOL_CONNECTIONS = 8;
+// The write buffer: pieces are gathered up to this size and written while the next ones are read.
+const WRITE_BUFFER_BYTES = 1024 * 1024;
 /** Sources whose answer is a commit or a digest: compared by equality, never as a version number. */
-const COMMIT_KINDS = new Set(["hf-file", "github-commit", "ollama-model"]);
+const COMMIT_KINDS = new Set([
+  "hf-api",
+  "hf-file",
+  "github-commit",
+  "github-commit-web",
+  "ollama-model",
+]);
 const OFFLINE_NOTICE = "version not re-checked (offline)";
+/** The notice for a source that could not be asked, by its true cause; "offline" only when nothing answered at all. */
+const NOTICE_BY_CAUSE = {
+  rate: "version not re-checked (rate limited by the host; a GITHUB_TOKEN raises the limit)",
+  cert: "version not re-checked (certificate not trusted by Node; NODE_USE_SYSTEM_CA=1 uses the Windows store)",
+  timeout: "version not re-checked (the host did not answer in time)",
+};
 const VERSION_TEXT = /^[A-Za-z0-9][A-Za-z0-9._+~:-]{0,127}$/;
 const isSha = (value) => /^[a-f0-9]{64}$/.test(String(value ?? ""));
 
@@ -78,6 +97,16 @@ function defaultRoot(env = process.env) {
   return env && typeof env.FRIDAY_ROOT === "string" ? env.FRIDAY_ROOT : "";
 }
 
+/** The pauses before each extra full pass: `passPausesMs` (a list), else `FRIDAY_RETRY_PAUSE_MS` for both, else 5 s then 20 s. */
+function passPausesOf(opts, env) {
+  if (Array.isArray(opts.passPausesMs))
+    return opts.passPausesMs.map((n) => Math.max(0, Number(n) || 0)).slice(0, 3);
+  const raw = env.FRIDAY_RETRY_PAUSE_MS ?? process.env.FRIDAY_RETRY_PAUSE_MS;
+  const fixed = Number(raw);
+  if (raw !== undefined && Number.isFinite(fixed)) return [Math.max(0, fixed), Math.max(0, fixed)];
+  return [5000, 20000];
+}
+
 function settings(opts = {}) {
   const env = isObject(opts.env) ? opts.env : process.env;
   const now =
@@ -98,6 +127,8 @@ function settings(opts = {}) {
     runId: opts.runId !== undefined ? opts.runId : env.FRIDAY_RUN_ID || null,
     token: String(env.GITHUB_TOKEN || ""),
     timeout: Number.isFinite(opts.timeout) ? opts.timeout : vendor.SOURCE_TIMEOUT_MS,
+    retryPauseMs: Number.isFinite(opts.retryPauseMs) ? opts.retryPauseMs : undefined,
+    passPauses: passPausesOf(opts, env),
     installed: opts.installed,
     toolSources: opts.toolSources,
     platform: opts.platform || process.platform,
@@ -302,6 +333,37 @@ function stampOf(id, { root } = {}) {
   return isObject(stamp) ? stamp : null;
 }
 
+/** A file touched later than its stamp plus this is not trusted by the stamp (a clock written a moment apart). */
+const STAMP_SLACK_MS = 2000;
+/** A stamp dated later than this past "now" cannot be true: it vouches for nothing. */
+const STAMP_FUTURE_MS = 5 * 60 * 1000;
+
+/**
+ * Does the install record of `id` vouch for the file at `file` with no new hash? True when the stamp holds the wanted
+ * `version` (and `sha256`, `bytes` when given), names this very path, and the file is the size it was and was not
+ * written after the stamp. Anything else (no stamp, another version, a newer file) is false: the caller hashes or
+ * fetches. `want`: `{ version, sha256?, bytes? }`; `deps.now` is the clock (the tests).
+ */
+function stampCovers(id, file, want = {}, { root, now } = {}) {
+  const stamp = stampOf(id, { root });
+  if (!stamp || !file) return false;
+  if (want.version !== undefined && String(want.version) !== String(stamp.version)) return false;
+  const sha = String(want.sha256 ?? "").toLowerCase();
+  if (sha && stamp.sha256 !== sha) return false;
+  const at = Date.parse(stamp.installedAt);
+  const clock = typeof now === "function" ? now() : Date.now();
+  if (!Number.isFinite(at) || at > clock + STAMP_FUTURE_MS) return false;
+  if (stamp.path && nodePath.resolve(stamp.path) !== nodePath.resolve(file)) return false;
+  try {
+    const stat = nodeFs.statSync(file);
+    if (want.bytes !== undefined && Number(want.bytes) > 0 && stat.size !== Number(want.bytes))
+      return false;
+    return stat.mtimeMs <= at + STAMP_SLACK_MS;
+  } catch {
+    return false;
+  }
+}
+
 /** Remember an install: `{ version, sha256, path, url?, digestSource?, signer?, previous? }`. The version before is kept for the rollback. */
 function recordInstall(id, record = {}, { root, now } = {}) {
   const base = root !== undefined ? root : defaultRoot();
@@ -324,6 +386,10 @@ function recordInstall(id, record = {}, { root, now } = {}) {
       digestSource: String(record.digestSource ?? ""),
       signer: String(record.signer ?? ""),
       path: String(record.path ?? ""),
+      // The program inside an unpacked archive: `sha256`/`path` describe the download, these describe what runs.
+      ...(isSha(String(record.binSha256 ?? "").toLowerCase()) && record.binPath
+        ? { binSha256: String(record.binSha256).toLowerCase(), binPath: String(record.binPath) }
+        : {}),
       installedAt: new Date(typeof now === "function" ? now() : Date.now()).toISOString(),
       previous,
     };
@@ -389,10 +455,41 @@ function effectiveSource(src, spec) {
     case "github-list":
       return { ...base, kind: "github-releases", ...(asset ? { asset } : {}) };
     case "github-releases":
+    case "github-web":
       return { ...base, ...(asset ? { asset } : {}) };
     default:
       return base;
   }
+}
+
+/**
+ * Every GitHub API source also gets its public-page twin right after it (`github-web`, or `github-commit-web` for one
+ * file of a branch), unless the row already lists one for that repository: the API is limited to 60 requests an hour
+ * without a token, and a 403 or 429 there must not end the item while github.com itself answers.
+ */
+const WEB_TWIN = {
+  "github-releases": "github-web",
+  "github-api": "github-web",
+  "github-list": "github-web",
+  "github-commit": "github-commit-web",
+};
+function withWebTwins(list) {
+  const has = new Set(
+    list
+      .filter((s) => s.kind === "github-web" || s.kind === "github-commit-web")
+      .map((s) => `${s.kind}:${String(s.repo).toLowerCase()}:${s.path || ""}`),
+  );
+  const out = [];
+  for (const src of list) {
+    out.push(src);
+    const kind = WEB_TWIN[src.kind];
+    if (!kind || !src.repo) continue;
+    const key = `${kind}:${String(src.repo).toLowerCase()}:${src.path || ""}`;
+    if (has.has(key)) continue;
+    has.add(key);
+    out.push({ ...src, kind, auto: true });
+  }
+  return out;
 }
 
 /* ------------------------------------------------------------------ one source to one answer */
@@ -420,6 +517,7 @@ function liveRules(spec) {
     publisher: publisherOf(spec),
     compare: spec.compare || null,
     installable: ready.installable === true,
+    firstSeenOk: spec.firstSeenOk === true,
     maxBytes: Number(spec.maxBytes) > 0 ? Number(spec.maxBytes) : null,
   };
 }
@@ -448,6 +546,7 @@ async function toBody(spec, src, value, o) {
     if (!hostAllowed(url, { extraHosts: spec.hosts || [] }))
       throw policyError(`${new URL(url).hostname} is not on the download allow-list`);
   }
+  const mirrors = mirrorsOf(spec, url, version, tag, [value.mirrors, asset?.mirrors]);
   let sha256 = vendor.stripSha(asset?.sha256);
   let vendorIntegrity = "";
   let digestSource = isSha(sha256)
@@ -505,9 +604,39 @@ async function toBody(spec, src, value, o) {
     gitBlob: value.gitBlob ? String(value.gitBlob) : null,
     integrity: integrity || null,
     integrityUrl: integrityUrl || null,
+    mirrors,
     ...liveRules(spec),
     current: value.current === true,
   };
+}
+
+/**
+ * The other official addresses of the same file: those a source named and those the row's `download.mirrors` fill with
+ * this version. Only an address on the allow-list, not an alias and not the primary one is kept. Every one is checked
+ * against the same SHA-256 as the primary, so a mirror never brings a digest of its own.
+ */
+function mirrorsOf(spec, url, version, tag, named) {
+  if (!url) return [];
+  const out = [];
+  const add = (raw) => {
+    try {
+      const filled = /\{\w+\}/.test(String(raw)) ? "" : vendor.httpsUrl(String(raw));
+      if (
+        filled &&
+        filled !== url &&
+        !out.includes(filled) &&
+        !isAliasUrl(filled) &&
+        hostAllowed(filled, { extraHosts: spec.hosts || [] })
+      )
+        out.push(filled);
+    } catch {
+      /* an address that does not fit is not a road */
+    }
+  };
+  for (const list of named) for (const m of Array.isArray(list) ? list : []) add(m);
+  for (const m of Array.isArray(spec.download?.mirrors) ? spec.download.mirrors : [])
+    add(vendor.expandTemplate(String(m), version, tag ? { tag } : {}));
+  return out.slice(0, 4);
 }
 
 function condFor(entry, index, o) {
@@ -556,6 +685,7 @@ async function revalidate(spec, body, o) {
     gitBlob: body.gitBlob,
     integrity: body.integrity,
     integrityUrl: body.integrityUrl ?? null,
+    mirrors: body.mirrors,
     current: body.current,
   };
   return toBody(spec, { kind: body.source }, value, { ...o, noNetwork: true });
@@ -563,10 +693,15 @@ async function revalidate(spec, body, o) {
 
 /** Ask the sources in order; the first that answers sets the version, later ones may only add the missing digest. */
 async function readChain(spec, o, entry, installed) {
-  const list = spec.sources.filter((s) => isObject(s) && s.kind !== "pinned");
+  const list = withWebTwins(spec.sources.filter((s) => isObject(s) && s.kind !== "pinned"));
   const errors = [];
   let unreachable = 0;
   let limited = 0;
+  let transient = 0;
+  let weakRejected = 0;
+  let retryAfter = 0;
+  let weak = null;
+  const causes = [];
   let policy = false;
   let newerMajor = null;
   let primary = null;
@@ -575,7 +710,8 @@ async function readChain(spec, o, entry, installed) {
     if (
       primary &&
       (primary.body.sha256 ||
-        (primary.body.integrity && primary.body.integrityUrl === primary.body.url))
+        (primary.body.integrity && primary.body.integrityUrl === primary.body.url) ||
+        primary.body.gitBlob)
     )
       break;
     const extra = {
@@ -584,13 +720,50 @@ async function readChain(spec, o, entry, installed) {
     };
     let one;
     try {
-      one = await readOne(spec, o, list[i], i, primary ? null : condFor(entry, i, o), extra, entry);
+      const ask = () =>
+        readOne(spec, o, list[i], i, primary ? null : condFor(entry, i, o), extra, entry);
+      try {
+        one = await ask();
+      } catch (first) {
+        // A slow cold start, a reset or a transient DNS answer is asked once more after a short pause; a certificate,
+        // a policy refusal or an HTTP status is final.
+        const kind = netCause.classifyNetworkError(first).kind;
+        if (
+          first?.policy ||
+          list[i].auto ||
+          !["timeout", "reset", "dns", "network"].includes(kind) ||
+          /ENOTFOUND/.test(String(first?.code || first?.cause?.code || ""))
+        )
+          throw first;
+        await new Promise((resume) => setTimeout(resume, o.retryPauseMs ?? 800));
+        one = await ask();
+      }
     } catch (error) {
       errors.push(`${list[i].kind}: ${shortError(error)}`);
+      causes.push(netCause.classifyNetworkError(error).kind);
       if (vendor.isNetworkFailure(error)) unreachable += 1;
       else if (/\banswered (?:403|429)\b/.test(String(error?.message || ""))) limited += 1;
-      if (error?.policy) policy = true;
+      else if (/\banswered 5\d\d\b/.test(String(error?.message || ""))) transient += 1;
+      // The public-page twin of an API source only adds a road: when it answers nothing useful (a 404, no match) it
+      // neither changes how the failure of the API is read nor flags a policy refusal.
+      else if (list[i].auto) weakRejected += 1;
+      retryAfter = Math.max(retryAfter, Number(error?.retryAfterMs) || 0);
+      if (error?.policy && !list[i].auto) policy = true;
       if (error?.newerMajor && !newerMajor) newerMajor = error.newerMajor;
+      continue;
+    }
+    // An answer that cannot be used on its own is not a primary: an Atom feed names a version but no file or digest.
+    const gap = answerGap(spec, list[i], one.body);
+    if (gap === "digest") {
+      errors.push(
+        `${list[i].kind}: no SHA-256 is published for ${one.body.tag || one.body.version}`,
+      );
+      causes.push("policy");
+      weakRejected += 1;
+      continue;
+    }
+    if (gap === "address" && !primary) {
+      weak = weak || { ...one, index: i };
       continue;
     }
     if (!primary) {
@@ -613,18 +786,43 @@ async function readChain(spec, o, entry, installed) {
     if (!primary.body.size && mate.size) primary.body.size = mate.size;
     if (!primary.body.gitBlob && mate.gitBlob) primary.body.gitBlob = mate.gitBlob;
   }
+  // The version alone is better than nothing for an update notice: it is kept, with why no file came with it.
+  if (!primary && weak) {
+    weak.body.note = `no download address could be read (${errors.join("; ") || "the source lists no file"})`;
+    primary = weak;
+  }
   if (primary) return { ...primary, policy: false, errors };
+  const asked = unreachable + limited + transient;
   return {
     body: null,
     policy,
     newerMajor,
     errors,
+    retryAfterMs: retryAfter,
+    // Worth one more pass after a pause: every failure was a missing answer, a limit (403/429) or a server error.
+    retryable: !policy && asked > 0 && asked + weakRejected === errors.length,
     // Offline only when every source failed for want of any answer (DNS, connect, timeout); an HTTP status, a redirect
     // the rules refuse or a page that does not fit is a reachable PC and a different cause.
-    unreachable: errors.length > 0 && unreachable === errors.length,
-    limited: errors.length > 0 && unreachable + limited === errors.length && limited > 0,
+    unreachable:
+      errors.length > 0 && unreachable + weakRejected === errors.length && unreachable > 0,
+    limited:
+      errors.length > 0 && unreachable + limited + weakRejected === errors.length && limited > 0,
+    // The one cause every failing source shares (a certificate, a rate limit, a timeout), or "" when they differ.
+    cause: causes.length > 0 && causes.every((kind) => kind === causes[0]) ? causes[0] : "",
     reason: `no official source gave an answer that fits (${errors.join("; ") || "none listed"})`,
   };
+}
+
+/**
+ * Whether one answer is too thin to stand alone: "digest" when its source demands a SHA-256 (`requireDigest`) and
+ * none came, "address" when the row downloads a named file and the answer names none. "" otherwise.
+ */
+function answerGap(spec, src, body) {
+  if (!body || body.current) return "";
+  if (src.requireDigest && !body.sha256 && !body.integrity) return "digest";
+  const wantsFile = Boolean(src.asset || spec.download?.assetPattern);
+  if (wantsFile && spec.notifyOnly !== true && !body.url) return "address";
+  return "";
 }
 
 /* ------------------------------------------------------------------ resolve */
@@ -685,11 +883,25 @@ function capNotice(spec, body) {
   return `a newer major (${body.newerMajor}) exists; kept below ${spec.cap}${why}`;
 }
 
+/** The digest a stamp vouches for about the installed copy: the program's (`binSha256`), else the download's when it names that very file, else "". */
+function stampDigestFor(stamp, installed) {
+  if (
+    isSha(stamp.binSha256) &&
+    (!installed.path || !stamp.binPath || samePath(stamp.binPath, installed.path))
+  )
+    return stamp.binSha256;
+  if (!isSha(stamp.sha256)) return "";
+  if (installed.path && stamp.path && !samePath(stamp.path, installed.path)) return "";
+  return stamp.sha256;
+}
+const samePath = (a, b) => nodePath.resolve(String(a)) === nodePath.resolve(String(b));
+
 /** The decision for one answer: what to do with the installed copy, and the notices to show. */
-async function decide(spec, o, body, installed, { offline, cached }) {
+async function decide(spec, o, body, installed, { offline, cached, why = OFFLINE_NOTICE }) {
   const notices = [];
   const cap = capNotice(spec, body);
   if (cap) notices.push(cap);
+  if (body.note) notices.push(body.note);
   const out = {
     ...blank(spec.id),
     ok: true,
@@ -708,6 +920,7 @@ async function decide(spec, o, body, installed, { offline, cached }) {
     gitBlob: body.gitBlob ?? null,
     integrity: body.integrity ?? null,
     integrityUrl: body.integrityUrl ?? null,
+    mirrors: Array.isArray(body.mirrors) ? body.mirrors : [],
     ...liveRules(spec),
   };
   // An integrity that describes another file (the npm tarball of a release zip) is not a digest of this address.
@@ -726,15 +939,18 @@ async function decide(spec, o, body, installed, { offline, cached }) {
   if (!installed) out.action = "install";
   else if (offline) {
     out.action = "reuse";
-    notices.unshift(OFFLINE_NOTICE);
+    notices.unshift(why);
   } else if (compareVersions(spec.compare, out.version, installed.version) > 0)
     out.action = "update";
   else {
     out.action = "reuse";
     const stamp = stampOf(spec.id, { root: o.root });
-    if (stamp && stamp.version === installed.version && isSha(stamp.sha256)) {
+    // Like with like: a record of an unpacked archive holds the program's own digest (binSha256); one with only the
+    // download's digest is compared only with the very file it names, never with a program unpacked from it.
+    const expected = stamp ? stampDigestFor(stamp, installed) : "";
+    if (stamp && stamp.version === installed.version && expected) {
       const onDisk = installed.sha256 || (installed.path ? await hashFile(installed.path) : null);
-      if (onDisk && onDisk !== stamp.sha256) {
+      if (onDisk && onDisk !== expected) {
         out.action = "install";
         notices.push("the installed copy differs from what was recorded; it is reinstalled");
       }
@@ -763,8 +979,9 @@ async function resolveInner(found, o) {
       return null;
     }
   };
-  const unavailable = async (reason, offline, body) => {
-    if (body) return decide(spec, o, body, installed, { offline: true, cached: true });
+  const unavailable = async (reason, offline, body, cause = "") => {
+    const why = NOTICE_BY_CAUSE[cause] || OFFLINE_NOTICE;
+    if (body) return decide(spec, o, body, installed, { offline: true, cached: true, why });
     if (installed)
       return {
         ...blank(spec.id),
@@ -773,7 +990,7 @@ async function resolveInner(found, o) {
         installed,
         action: "reuse",
         offline,
-        notice: offline ? OFFLINE_NOTICE : reason,
+        notice: offline ? why : NOTICE_BY_CAUSE[cause] || reason,
         reason: offline ? null : reason,
       };
     return { ...blank(spec.id), offline, reason };
@@ -789,7 +1006,18 @@ async function resolveInner(found, o) {
     const body = await stored();
     if (body) return decide(spec, o, body, installed, { offline: false, cached: true });
   }
-  const read = await readChain(spec, o, entry, installed);
+  let read = await readChain(spec, o, entry, installed);
+  // A second full pass after a pause when every source was out of reach or limited (403/429/5xx): the whole chain is
+  // asked again, with no cached validators, before the stored answer or the installed copy is used.
+  for (
+    let pass = 0;
+    !read.body && read.retryable === true && pass < o.passPauses.length;
+    pass += 1
+  ) {
+    const wait = o.passPauses[pass] === 0 ? 0 : read.retryAfterMs || o.passPauses[pass];
+    if (wait) await new Promise((resume) => setTimeout(resume, wait));
+    read = await readChain(spec, { ...o, refresh: true, retryPauseMs: 0 }, entry, installed);
+  }
   if (!read.body) {
     if (read.policy) {
       const out = await unavailable(read.reason, false, null);
@@ -798,7 +1026,12 @@ async function resolveInner(found, o) {
     // A source that cannot be re-asked right now (no answer, or a 403/429 limit) keeps the installed copy as "offline";
     // `down` tells the caller whether the PC really got no answer (a limit or a refusal is a reachable host).
     const down = read.unreachable === true;
-    const out = await unavailable(read.reason, down || read.limited === true, await stored());
+    const out = await unavailable(
+      read.reason,
+      down || read.limited === true,
+      await stored(),
+      read.limited === true ? "rate" : read.cause,
+    );
     return { ...out, down };
   }
   const file = cacheFile(o.root);
@@ -916,6 +1149,120 @@ function assertFetchable(raw, extraHosts, originFamily = "") {
 }
 
 /**
+ * `size` bytes of `href` as ranges over up to POOL_CONNECTIONS connections, each written at its own offset into `part`.
+ * Resolves true when the part holds every byte; false (the part removed) when the server does not serve ranges or any
+ * range fails, so the caller reads the file as one stream instead. `href` is an address that already passed the allow-list;
+ * a redirect from it is not followed here (it counts as a refusal).
+ */
+async function fetchRanges(
+  href,
+  part,
+  size,
+  { fetchImpl, idleMs, connections = POOL_CONNECTIONS },
+) {
+  const handle = await nodeFs.promises.open(part, "w+");
+  const chunks = Math.ceil(size / POOL_CHUNK_BYTES);
+  let next = 0;
+  let broken = false;
+  const one = async (index) => {
+    const start = index * POOL_CHUNK_BYTES;
+    const end = Math.min(size - 1, start + POOL_CHUNK_BYTES - 1);
+    const controller = new AbortController();
+    let timer = setTimeout(() => controller.abort(), idleMs);
+    try {
+      const res = await fetchImpl(href, {
+        redirect: "manual",
+        signal: controller.signal,
+        headers: {
+          "user-agent": "FRIDAY-PinResolver",
+          accept: "*/*",
+          range: `bytes=${start}-${end}`,
+        },
+      });
+      const range = /^bytes (\d+)-(\d+)\//.exec(String(res.headers?.get?.("content-range") || ""));
+      if (Number(res.status) !== 206 || !range || Number(range[1]) !== start)
+        throw new Error("the server did not serve the range");
+      const reader = res.body?.getReader?.();
+      if (!reader) throw new Error("no body");
+      let at = start;
+      // Pieces are gathered into ~1 MB writes; the write of one piece runs while the next is read.
+      let gathered = [];
+      let gatheredBytes = 0;
+      let writing = Promise.resolve();
+      const flush = () => {
+        if (!gatheredBytes) return;
+        const buffer = Buffer.concat(gathered, gatheredBytes);
+        const where = at;
+        at += buffer.length;
+        gathered = [];
+        gatheredBytes = 0;
+        const before = writing;
+        writing = (async () => {
+          await before;
+          await handle.write(buffer, 0, buffer.length, where);
+        })();
+        writing.catch(() => {});
+      };
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        clearTimeout(timer);
+        timer = setTimeout(() => controller.abort(), idleMs);
+        if (at + gatheredBytes + value.byteLength > end + 1)
+          throw new Error("a range is longer than asked");
+        gathered.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+        gatheredBytes += value.byteLength;
+        if (gatheredBytes >= WRITE_BUFFER_BYTES) {
+          flush();
+          await writing; // one write in flight: never more than one buffer behind
+        }
+      }
+      flush();
+      await writing;
+      if (at !== end + 1) throw new Error("a range ended early");
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const worker = async () => {
+    while (!broken) {
+      const index = next;
+      next += 1;
+      if (index >= chunks) return;
+      try {
+        await one(index);
+      } catch (error) {
+        broken = true;
+        throw error;
+      }
+    }
+  };
+  let ok = false;
+  try {
+    await handle.truncate(size);
+    await Promise.all(Array.from({ length: Math.min(connections, chunks) }, worker));
+    ok = true;
+  } catch {
+    ok = false;
+  } finally {
+    await handle.close();
+    if (!ok) nodeFs.rmSync(part, { force: true });
+  }
+  return ok;
+}
+
+/** The SHA-256 (and SHA-512 on request) of a finished part, read in big pieces. */
+async function hashPart(file, sha512) {
+  const hash = nodeCrypto.createHash("sha256");
+  const hash512 = sha512 ? nodeCrypto.createHash("sha512") : null;
+  for await (const chunk of nodeFs.createReadStream(file, { highWaterMark: WRITE_BUFFER_BYTES })) {
+    hash.update(chunk);
+    if (hash512) hash512.update(chunk);
+  }
+  return { sha256: hash.digest("hex"), ...(hash512 ? { sha512: hash512.digest("hex") } : {}) };
+}
+
+/**
  * One file over https into `dest`, a fresh unique file opened exclusively (`wx`): never the final path. Every hop (the
  * first address and each redirect) is checked against the allow-list, and stays inside the first host's family,
  * before any request goes there; credentials are never sent. The bytes are hashed while they stream; the size is
@@ -932,16 +1279,40 @@ async function fetchToFile(
     maxBytes = DEFAULT_MAX_BYTES,
     idleMs = 60_000,
     sha512 = false,
+    partMaxAgeMs = 24 * 60 * 60 * 1000,
   },
 ) {
   const cap = expectedSize > 0 ? expectedSize : maxBytes;
   let current = String(raw);
   let family = "";
+  // An interrupted download is kept as `.pin-<address hash>.part` beside `dest` and continued with a Range request; the partial
+  // belongs to this one address, so a mirror never appends to another host's bytes. The bytes only reach `dest` when
+  // complete, and the caller still verifies them there.
+  const part = nodePath.join(
+    nodePath.dirname(dest),
+    `.pin-${nodeCrypto.createHash("sha1").update(String(raw)).digest("hex").slice(0, 16)}.part`,
+  );
+  let freshOnly = false;
+  let rangesRefused = false;
   try {
     nodeFs.mkdirSync(nodePath.dirname(dest), { recursive: true });
-    for (let hop = 0; hop < 6; hop += 1) {
+    for (let hop = 0; hop < 8; hop += 1) {
       const url = assertFetchable(current, extraHosts, family);
       if (!family) family = downloadSafety.familyFor(url.hostname, extraHosts) || "";
+      let offset = 0;
+      try {
+        const stat = nodeFs.statSync(part);
+        if (
+          !freshOnly &&
+          stat.size > 0 &&
+          stat.size < cap &&
+          Date.now() - stat.mtimeMs < partMaxAgeMs
+        )
+          offset = stat.size;
+        else nodeFs.rmSync(part, { force: true });
+      } catch {
+        offset = 0;
+      }
       const controller = new AbortController();
       let timer = setTimeout(() => controller.abort(), idleMs);
       const rearm = () => {
@@ -952,7 +1323,11 @@ async function fetchToFile(
         const res = await fetchImpl(url.href, {
           redirect: "manual",
           signal: controller.signal,
-          headers: { "user-agent": "FRIDAY-PinResolver", accept: "*/*" },
+          headers: {
+            "user-agent": "FRIDAY-PinResolver",
+            accept: "*/*",
+            ...(offset > 0 ? { range: `bytes=${offset}-` } : {}),
+          },
         });
         const status = Number(res.status) || 0;
         if (status >= 300 && status < 400) {
@@ -961,20 +1336,85 @@ async function fetchToFile(
           current = new URL(location, url.href).href;
           continue;
         }
+        if (status === 416 && offset > 0) {
+          // The server cannot serve that range (the file changed or the partial is whole): start again from zero.
+          nodeFs.rmSync(part, { force: true });
+          freshOnly = true;
+          continue;
+        }
         if (!res.ok) throw new Error(`${url.hostname} answered ${status}`);
+        // A 206 whose range starts where the partial ends is a continuation; anything else is the whole file again.
+        const range = /^bytes (\d+)-/.exec(String(res.headers?.get?.("content-range") || ""));
+        const resumed = status === 206 && offset > 0 && range && Number(range[1]) === offset;
+        if (!resumed) offset = 0;
         const announced = Number(res.headers?.get?.("content-length"));
-        if (Number.isFinite(announced) && announced > cap)
-          throw new Error(`${url.hostname} announces ${announced} bytes, over the limit of ${cap}`);
+        if (Number.isFinite(announced) && announced + offset > cap)
+          throw new Error(
+            `${url.hostname} announces ${announced + offset} bytes, over the limit of ${cap}`,
+          );
+        if (
+          offset === 0 &&
+          status === 200 &&
+          !rangesRefused &&
+          expectedSize >= POOL_MIN_BYTES &&
+          /bytes/i.test(String(res.headers?.get?.("accept-ranges") || ""))
+        ) {
+          // The server does ranges and the size is known: drop this single stream and pull the file in parallel ranges.
+          await res.body?.cancel?.().catch?.(() => {});
+          clearTimeout(timer);
+          if (await fetchRanges(url.href, part, expectedSize, { fetchImpl, idleMs })) {
+            const sums = await hashPart(part, sha512);
+            nodeFs.rmSync(dest, { force: true });
+            nodeFs.renameSync(part, dest);
+            return { bytes: expectedSize, ...sums, resumedFrom: 0 };
+          }
+          rangesRefused = true;
+          current = url.href;
+          continue;
+        }
         const hash = nodeCrypto.createHash("sha256");
         const hash512 = sha512 ? nodeCrypto.createHash("sha512") : null;
-        const fd = nodeFs.openSync(dest, "wx");
-        let written = 0;
+        if (offset > 0) {
+          for await (const chunk of nodeFs.createReadStream(part, {
+            highWaterMark: WRITE_BUFFER_BYTES,
+          })) {
+            hash.update(chunk);
+            if (hash512) hash512.update(chunk);
+          }
+        }
+        const fd = nodeFs.openSync(part, offset > 0 ? "a" : "w");
+        let written = offset;
+        // Pieces are gathered into ~1 MB writes, and one write runs while the next pieces are read and hashed.
+        let batch = [];
+        let batched = 0;
+        let inflight = Promise.resolve();
+        const flush = () => {
+          if (!batched) return;
+          const data = Buffer.concat(batch, batched);
+          batch = [];
+          batched = 0;
+          const before = inflight;
+          inflight = before.then(
+            () =>
+              new Promise((resolve, reject) =>
+                nodeFs.write(fd, data, 0, data.length, null, (error) =>
+                  error ? reject(error) : resolve(),
+                ),
+              ),
+          );
+          inflight.catch(() => {});
+        };
         const take = (chunk) => {
           written += chunk.byteLength;
-          if (written > cap) throw new Error(`the body is longer than the limit of ${cap} bytes`);
-          nodeFs.writeSync(fd, chunk);
+          if (written > cap) {
+            nodeFs.rmSync(part, { force: true });
+            throw new Error(`the body is longer than the limit of ${cap} bytes`);
+          }
+          batch.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+          batched += chunk.byteLength;
           hash.update(chunk);
           if (hash512) hash512.update(chunk);
+          if (batched >= WRITE_BUFFER_BYTES) flush();
         };
         try {
           const reader = typeof res.body?.getReader === "function" ? res.body.getReader() : null;
@@ -988,17 +1428,28 @@ async function fetchToFile(
           } else {
             take(Buffer.from(await res.arrayBuffer()));
           }
+          flush();
         } finally {
+          // The bytes read so far reach the disk (a kept partial continues from them) before the file is closed.
+          flush();
+          await inflight.catch(() => {});
           nodeFs.closeSync(fd);
         }
-        if (expectedSize > 0 && written !== expectedSize)
+        await inflight;
+        if (expectedSize > 0 && written !== expectedSize) {
+          // A short body is an interrupted one: it is kept and continued; a longer one is wrong and dropped.
+          if (written > expectedSize) nodeFs.rmSync(part, { force: true });
           throw new Error(
             `the size ${written} differs from the ${expectedSize} bytes seen at resolve time`,
           );
+        }
+        nodeFs.rmSync(dest, { force: true });
+        nodeFs.renameSync(part, dest);
         return {
           bytes: written,
           sha256: hash.digest("hex"),
           ...(hash512 ? { sha512: hash512.digest("hex") } : {}),
+          resumedFrom: offset,
         };
       } finally {
         clearTimeout(timer);
@@ -1006,6 +1457,7 @@ async function fetchToFile(
     }
     throw new Error("too many redirects");
   } catch (error) {
+    // The partial stays for the next try (a dropped connection, a stalled host); `dest` never holds unverified bytes.
     nodeFs.rmSync(dest, { force: true });
     throw error;
   }
@@ -1146,13 +1598,27 @@ async function download(resolved, opts = {}) {
     // Nothing published and nothing seen before: only a signed installer of an installable row may be taken.
     const trustOnFirstUse = !expected && !official;
     if (integrity && !expected) digestSource = "official";
-    if (trustOnFirstUse && !(resolved.installable === true && resolved.publisher))
-      return done(
-        false,
-        "the publisher lists no SHA-256 for this file, so it is not installed unchecked (no digest is published: a file without a digest is accepted only for an installable row that names its signer)",
-      );
+    // A row may say its file is an optional, hash-recorded one with no digest published anywhere
+    // (`firstSeenOk`): the hash seen now is recorded and holds every later install of that version.
+    if (
+      trustOnFirstUse &&
+      !(resolved.firstSeenOk === true || (resolved.installable === true && resolved.publisher))
+    )
+      return done(false, "no SHA-256 is published for this file, so it is not installed unchecked");
     const expectedSize = Number(resolved.size) > 0 ? Number(resolved.size) : 0;
     const maxBytes = Number(resolved.maxBytes) > 0 ? Number(resolved.maxBytes) : DEFAULT_MAX_BYTES;
+    // The other official addresses of the same file, tried after the primary one against the very same digest.
+    const roads = [url];
+    for (const mirror of Array.isArray(resolved.mirrors) ? resolved.mirrors : []) {
+      try {
+        assertFetchable(mirror, extraHosts);
+        if (!isAliasUrl(mirror) && !roads.includes(mirror)) roads.push(mirror);
+      } catch {
+        /* an address the rules refuse is not a road */
+      }
+    }
+    const candidates = (want) =>
+      roads.map((road) => ({ url: road, ...want, source: new URL(road).hostname }));
     let streamed = "";
     let streamed512 = "";
     const fetchOne = async (u, d) => {
@@ -1170,7 +1636,7 @@ async function download(resolved, opts = {}) {
     if (integrity) {
       const want =
         integrity.algo === "sha512" ? { sha512: integrity.hex } : { sha256: integrity.hex };
-      const got = await vendor.downloadVerified([{ url, ...want, source: new URL(url).hostname }], {
+      const got = await vendor.downloadVerified(candidates(want), {
         dest: stage,
         download: fetchOne,
         verify: async (_file, hex) => {
@@ -1181,15 +1647,12 @@ async function download(resolved, opts = {}) {
       if (!got.ok) return done(false, got.error);
       sha256 = streamed;
     } else if (expected) {
-      const got = await vendor.downloadVerified(
-        [{ url, sha256: expected, source: new URL(url).hostname }],
-        {
-          dest: stage,
-          download: fetchOne,
-          verify: async (_file, hex) =>
-            streamed === hex ? { ok: true, actual: streamed } : { ok: false, actual: streamed },
-        },
-      );
+      const got = await vendor.downloadVerified(candidates({ sha256: expected }), {
+        dest: stage,
+        download: fetchOne,
+        verify: async (_file, hex) =>
+          streamed === hex ? { ok: true, actual: streamed } : { ok: false, actual: streamed },
+      });
       if (!got.ok) {
         return done(
           false,
@@ -1200,7 +1663,17 @@ async function download(resolved, opts = {}) {
       }
       sha256 = got.sha256;
     } else {
-      await fetchOne(url, stage);
+      let lastError = null;
+      for (const road of roads) {
+        try {
+          await fetchOne(road, stage);
+          lastError = null;
+          break;
+        } catch (error) {
+          lastError = error;
+        }
+      }
+      if (lastError) throw lastError;
       sha256 = streamed;
       // The hash seen now is only a record: it is "first-seen" when the signature or the git blob below vouches for
       // the file, and "none" when no check of the bytes exists at all.
@@ -1428,8 +1901,10 @@ module.exports = {
   resolve,
   readResolved,
   download,
+  fetchToFile,
   recordInstall,
   stampOf,
+  stampCovers,
   withRollback,
   verifyAuthenticode,
   hostAllowed,

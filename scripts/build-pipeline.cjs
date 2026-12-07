@@ -18,6 +18,9 @@ const { spawnDirect } = require("./win-spawn.cjs");
 const layout = require("../electron/runtime-layout.cjs");
 const stage = require("./stage-toolchain.cjs");
 const setupNotices = require("./setup-notices.cjs");
+const categories = require("./setup-categories.cjs");
+const readiness = require("./setup-readiness.cjs");
+const buildGate = require("./build-gate.cjs");
 const verifiedStamp = require("./verified-stamp.cjs");
 const consoleTable = require("./console-table.cjs");
 const runStateLib = require("./run-state.cjs");
@@ -209,12 +212,52 @@ function readManifest(root = ROOT) {
 }
 
 /**
+ * The manifest with every pack resolved (version, url, bytes, sha256), the same record the stage wrote: the copy that
+ * ships beside the staged packs, else the one under the data root. The committed manifest alone carries no sizes, so
+ * the size floor and the pack checks would read 0 from it. Never throws; an unresolved manifest comes back as is.
+ */
+function resolvedManifest(root = ROOT, deps = {}) {
+  const raw = readManifest(root);
+  const read = (file) => {
+    try {
+      const data = JSON.parse(fs.readFileSync(file, "utf8"));
+      return data && data.schema === 1 && data.packs && typeof data.packs === "object"
+        ? data
+        : null;
+    } catch {
+      return null;
+    }
+  };
+  let record = read(
+    path.join(root, "release", "win-unpacked", "resources", "toolchain", "toolchain-packs.json"),
+  );
+  if (!record) {
+    try {
+      const home =
+        deps.home || require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root;
+      record = stage.readRecord({ root: home });
+    } catch {
+      record = null;
+    }
+  }
+  if (!record) return raw;
+  return require("./electron-module.cjs").load("toolchain-pack.cjs").overlayRecord(raw, record);
+}
+
+/**
  * What the packed app carries under resources/toolchain and resources/speech must be exactly the plan: a pack id the
  * manifest does not know (a leftover of an older build, a model weight dropped there by hand) would ship inside the EXE,
  * and a pack.bin whose size differs from the manifest is a cut or swapped file. The offline wheelhouse is the one
  * extra folder, and only while it is switched on. Pure: the folder is read through `fsImpl`.
  */
-function packLayoutProblems({ resourcesDir, plan, manifest, env = process.env, fsImpl = fs }) {
+function packLayoutProblems({
+  resourcesDir,
+  plan,
+  manifest,
+  env = process.env,
+  fsImpl = fs,
+  checkSha = false,
+}) {
   const errors = [];
   const wheelhouseOn = Boolean(manifest?.wheelhouse) && String(env.FRIDAY_WHEELHOUSE || "") !== "0";
   for (const dest of ["toolchain", "speech"]) {
@@ -246,6 +289,14 @@ function packLayoutProblems({ resourcesDir, plan, manifest, env = process.env, f
           errors.push(
             `${dest}/${name}/pack.bin is ${bytes} bytes, the manifest pins ${want} — the pack is cut or was swapped; refusing it inside the EXE`,
           );
+        } else if (checkSha && known.get(name).sha256) {
+          // Streamed in 1 MiB pieces; a pack the source published no digest for (first seen) has nothing to compare.
+          const got = fileSha256(file, fsImpl);
+          if (got !== String(known.get(name).sha256).toLowerCase()) {
+            errors.push(
+              `${dest}/${name}/pack.bin has SHA-256 ${String(got).slice(0, 12)}, the toolchain record has ${String(known.get(name).sha256).slice(0, 12)} — the pack was changed after staging; refusing it inside the EXE`,
+            );
+          }
         }
       } else if (!(dest === "toolchain" && name === "wheelhouse" && wheelhouseOn)) {
         errors.push(
@@ -298,6 +349,7 @@ function assertPackagedLayout({
   env = process.env,
   wheels,
   version = "",
+  checkSha = false,
 }) {
   const plan = stage.stagePlan(manifest);
   const bounds = installerBounds(manifest);
@@ -312,7 +364,13 @@ function assertPackagedLayout({
     }
   }
   errors.push(
-    ...packLayoutProblems({ resourcesDir: path.join(unpacked, "resources"), plan, manifest, env }),
+    ...packLayoutProblems({
+      resourcesDir: path.join(unpacked, "resources"),
+      plan,
+      manifest,
+      env,
+      checkSha,
+    }),
   );
   // The offline Python wheelhouse is part of every build unless FRIDAY_WHEELHOUSE=0 switched it off.
   if (manifest.wheelhouse && String(env.FRIDAY_WHEELHOUSE || "") !== "0") {
@@ -939,7 +997,7 @@ function defaultElectronCache() {
 function applyBuildCache(root = ROOT) {
   const cache = path.join(root, ".cache");
   if (!process.env.ELECTRON_BUILDER_CACHE) {
-    process.env.ELECTRON_BUILDER_CACHE = path.join(cache, "electron-builder");
+    process.env.ELECTRON_BUILDER_CACHE = require("./ensure-electron.cjs").builderCacheDir({}, root);
   }
   if (!process.env.ELECTRON_CACHE) process.env.ELECTRON_CACHE = path.join(cache, "electron");
   process.env.CSC_IDENTITY_AUTO_DISCOVERY = "false";
@@ -978,7 +1036,7 @@ function readinessSkip(options, env = process.env) {
 function installerSmokeSkip(options, env = process.env) {
   const local = options && (options.caller === "cmd" || options.caller === "npm");
   if (!local || String(env.FRIDAY_BUILD_INSTALLER_SMOKE ?? "").trim() === "1") return "";
-  return "skipped: a local build does not install FRIDAY on this PC; run the installer yourself (FRIDAY_BUILD_INSTALLER_SMOKE=1 runs the install-and-uninstall check on demand)";
+  return "skipped: a local build does not install FRIDAY on this PC; run the installer yourself (FRIDAY_BUILD_INSTALLER_SMOKE=1 runs the install-and-uninstall check)";
 }
 
 // Each node script of the pipeline can run for minutes without printing (electron-builder compressing the
@@ -1026,6 +1084,17 @@ const NOTICE_TIER = Object.freeze({
 function runNode(script, args, root, deps = {}) {
   const { withActivityCommand } = require("./with-activity.cjs");
   const watched = (ACTIVITY_WATCH[script] || []).map((dir) => path.join(root, dir));
+  // electron-builder reports no bytes of its own downloads (NSIS tools, winCodeSign, the Electron zip): they are written
+  // into its cache folders, so the live line watches those too and shows the size and speed of a download as it grows.
+  if (script === "scripts/electron-pack.cjs" && !deps.run) {
+    try {
+      watched.push(
+        ...require("./electron-pack.cjs").builderCacheFolders(deps.childEnv || process.env),
+      );
+    } catch {
+      /* the release folder alone is watched then */
+    }
+  }
   const target = [path.join(root, script), ...args];
   // `deps.childEnv`: the environment the child gets, when it must differ from this process's own.
   const childEnv = deps.childEnv ? { env: deps.childEnv } : {};
@@ -1182,6 +1251,21 @@ const NPM_CI_REGISTRIES = Object.freeze([
   "https://registry.npmmirror.com/",
 ]);
 
+/**
+ * The environment of an `npm ci`: npm waits 10 s before its first retry of a failed fetch (a blip on a good line costs
+ * 10 s each), so the first retry is made after 1 s and a fourth try is allowed. A value the owner set wins.
+ */
+function npmFetchEnv(env = process.env) {
+  const has = (name) => Object.keys(env).some((key) => key.toLowerCase() === name);
+  return {
+    ...env,
+    ...(has("npm_config_fetch_retry_mintimeout")
+      ? {}
+      : { npm_config_fetch_retry_mintimeout: "1000" }),
+    ...(has("npm_config_fetch_retries") ? {} : { npm_config_fetch_retries: "4" }),
+  };
+}
+
 /** One `npm ci` against one registry, under the npm-ci limit (STEP_LIMITS in scripts/live-console.cjs): exit 124 = no progress. */
 function npmCiAttempt(root, registry, deps = {}) {
   const run = deps.run || require("./with-activity.cjs").withActivityCommand;
@@ -1192,7 +1276,7 @@ function npmCiAttempt(root, registry, deps = {}) {
     [path.join(root, "node_modules")],
     "npm",
     args,
-    { cwd: root },
+    { cwd: root, env: npmFetchEnv() },
     { summary: true, limit: "npm-ci" },
   );
 }
@@ -1232,7 +1316,7 @@ function npmCiFallbacks(root, deps = {}) {
 
 function npmCi(root, force = false, deps = {}) {
   if (!force && nodeModulesCurrent(root)) {
-    console.log(`${PREFIX} node_modules already matches package-lock.json; npm ci skipped`);
+    console.log(`${PREFIX} node_modules already matches package-lock.json; npm ci not needed`);
     return;
   }
   const once = npmCiAttempt(root, NPM_CI_REGISTRIES[0], deps);
@@ -1637,20 +1721,22 @@ function doctorSkip(options, env = process.env, platform = process.platform) {
 /**
  * Prints this PC's plan once, before anything is downloaded, and sets FRIDAY_PLAN_PRINTED=1 so no later step prints it
  * again. `npm run setup` printed and recorded the full table already, so the build prints only the rows that changed since
- * (`--delta`; the whole table when nothing was recorded). Never a stop: a plan that could not be made is left to the step
+ * (`--delta --read-only`; the whole table when nothing was recorded). Never a stop: a plan that could not be made is left to the step
  * that needs it.
  */
 function printPcPlan(root, env = process.env, run = spawnDirect) {
   if (String(env.FRIDAY_PLAN_PRINTED ?? "") === "1") return "already printed";
   try {
     console.log(
-      consoleTable.say("measuring this PC: the plan below decides every model and GPU package", {
+      consoleTable.say("this PC's plan below decides every model and GPU package", {
         width: consoleTable.lineWidth(env),
       }),
     );
+    // Read-only: the build reads the plan setup recorded and never writes setup-plan.json; the closing "PC measure" line
+    // (recorded date, or measured now) is printed by the planner after it answered.
     const result = run(
       process.execPath,
-      [path.join(root, "scripts", "prefetch-models.cjs"), "--plan", "--delta"],
+      [path.join(root, "scripts", "prefetch-models.cjs"), "--plan", "--delta", "--read-only"],
       {
         cwd: root,
         stdio: "inherit",
@@ -1673,14 +1759,17 @@ function printPcPlan(root, env = process.env, run = spawnDirect) {
  */
 function runDoctorStep(root, env, runNode, log = console.log) {
   try {
-    runNode("scripts/doctor.cjs", ["--once"], root, { childEnv: { ...env } });
+    // Doctor reads the recorded plan: it never writes setup-plan.json (one replan after this PC changed is the exception).
+    runNode("scripts/doctor.cjs", ["--once"], root, {
+      childEnv: { ...env, FRIDAY_PLAN_READONLY: "1" },
+    });
     return "";
   } catch (error) {
     const reason = error && error.message ? error.message : String(error);
     if (/\(130\)/.test(reason)) throw error;
     log(
       consoleTable.say(
-        `NOTICE Doctor could not finish (${reason}). The build goes on; what is open is listed at the end. Run npm run doctor to try again.`,
+        `NOTICE Doctor could not finish (${reason}). The build goes on only when no required item is open (NOT READY FOR BUILD otherwise); what is open is listed at the end.`,
       ),
     );
     return reason;
@@ -1708,7 +1797,7 @@ function runSetupStep(root, env, run = spawnDirect, log = console.log) {
   if (code !== 0) {
     log(
       consoleTable.say(
-        `NOTICE setup ended with exit code ${code}: the reasons are listed above. The build goes on with what is installed; npm run doctor repairs the rest.`,
+        `NOTICE setup ended with exit code ${code}: the reasons are listed above. Doctor runs once next; a required item still open stops the build with NOT READY FOR BUILD.`,
       ),
     );
   }
@@ -1744,6 +1833,7 @@ function prepareEnvironment(
     nodeModulesCurrent: modulesCurrent = nodeModulesCurrent,
     state = runStateLib,
     stateRoot,
+    gate = buildGate.decide,
     log = console.log,
   } = {},
 ) {
@@ -1765,31 +1855,114 @@ function prepareEnvironment(
   if (ownerRun) {
     const at = { root: stateRoot };
     const { runId } = state.begin({ by: "build", env, ...at });
+    // A step that FAILED or is still `running` (a crash, a reboot, a closed window) is not finished: it continues from
+    // the setup ledger (scripts/setup-ledger.cjs), which names the items that are not verified yet.
     const finished = (step) => {
       const record = state.ran(step, { ...at, runId });
-      return record && record.state !== "running" ? record : null;
+      return record && record.state !== "running" && record.state !== "failed" ? record : null;
+    };
+    const resume = (step) => {
+      const record = state.ran(step, { ...at, runId });
+      return record && (record.state === "failed" || record.state === "running")
+        ? resumeLine(step, record.state, stateRoot)
+        : "";
     };
     state.mark("build", { state: "running" }, { ...at, runId });
+    // The ONE readiness verdict (scripts/setup-readiness.cjs): a REQUIRED item still open after setup and the one Doctor pass
+    // ends the build here with NOT READY FOR BUILD and the fix of each item, before any phase packages anything. An item
+    // FRIDAY installs later from Install Manager / Models never stops or repeats anything.
+    const requireReady = () => {
+      const verdict = readiness.assessNotices(setupNotices.readNotices(stateRoot));
+      readiness.persist(verdict, { ...(stateRoot ? { root: stateRoot } : {}), by: "build" });
+      if (verdict.ready) return;
+      for (const line of readiness.verdictLines(verdict)) log(consoleTable.say(line));
+      throw new Error(
+        `NOT READY FOR BUILD: ${verdict.blockers.map((row) => row.label).join(", ")}`,
+      );
+    };
+    // The recorded readiness of this PC (scripts/build-gate.cjs) decides what runs before the phases: ready -> neither setup
+    // nor Doctor; setup done but a required item open -> Doctor once and never setup again; nothing recorded -> both. The
+    // CMD file asked the same question first and passes its answer (FRIDAY_SKIP_SETUP, FRIDAY_SKIP_DOCTOR).
+    const skipped = {
+      setup: env.FRIDAY_SKIP_SETUP === "1",
+      doctor: env.FRIDAY_SKIP_DOCTOR === "1",
+    };
+    // A step that already has a record IN THIS RUN (finished, failed or interrupted) is continued by the logic below instead.
+    const freshRun =
+      !state.ran("setup", { ...at, runId }) && !state.ran("doctor", { ...at, runId });
+    if (freshRun && !skipped.setup && !skipped.doctor && options.caller !== "cmd" && withDoctor) {
+      const verdict = gate({ root: stateRoot, env });
+      if (verdict && verdict.state !== "setup") {
+        log(consoleTable.say(`${PREFIX} ${verdict.reason}`));
+        skipped.setup = true;
+        skipped.doctor = verdict.state === "ready" || verdict.state === "notReady";
+        if (verdict.state === "notReady") {
+          for (const step of ["setup", "doctor"])
+            state.mark(
+              step,
+              { state: "done", mode: "recorded", exit: 0, skipped: true, ready: false },
+              { ...at, runId },
+            );
+          const open = ((verdict.record && verdict.record.blockers) || []).map(
+            (row) => row.label || row.id,
+          );
+          for (const line of buildGate.finalCheck({ root: stateRoot }).lines)
+            log(consoleTable.say(line));
+          throw new Error(`NOT READY FOR BUILD: ${open.join(", ")}`);
+        }
+      }
+    }
+    for (const step of ["setup", "doctor"]) {
+      if (skipped[step] && !finished(step))
+        state.mark(
+          step,
+          { state: "done", mode: "recorded", exit: 0, skipped: true, ready: skipped.doctor },
+          { ...at, runId },
+        );
+    }
+    if (skipped.setup && skipped.doctor) {
+      runNode("scripts/check-engines.cjs", [], root);
+      return "environment ready; setup and doctor not repeated (readiness recorded on this PC)";
+    }
     if (finished("setup") && finished("doctor")) {
       log(`${PREFIX} setup and doctor ran in parts 1 and 2 of this build; nothing repeats`);
+      requireReady();
       runNode("scripts/check-engines.cjs", [], root);
       return "environment ready; setup and doctor ran once";
     }
     if (withDoctor) {
       if (!finished("setup") && options.caller === "cmd") {
         // The cmd ran setup as its part 1; it left no record (it ended before it began one). Never a second setup.
+        const open = resume("setup");
+        const recorded = state.ran("setup", { ...at, runId });
+        if (open) log(consoleTable.say(`NOTICE ${open}`));
         log(
           consoleTable.say(
-            "NOTICE setup left no record in this run, so it is not run a second time. The build goes on; npm run doctor repairs the rest.",
+            recorded
+              ? `NOTICE setup ended as ${recorded.state} in this run, so it is not run a second time. Doctor runs once next; a required item still open stops the build with NOT READY FOR BUILD.`
+              : "NOTICE setup left no record in this run, so it is not run a second time. Doctor runs once next; a required item still open stops the build with NOT READY FOR BUILD.",
           ),
         );
       } else if (!finished("setup")) {
+        const open = resume("setup");
+        if (open) log(`${PREFIX} ${open}`);
         state.mark("setup", { state: "running" }, { ...at, runId });
         const code = runSetup(root, env, undefined, log);
         const exit = typeof code === "number" ? code : code && code.status === 0 ? 0 : 1;
         if (!finished("setup")) {
           state.mark("setup", { state: exit === 0 ? "done" : "failed", exit }, { ...at, runId });
         }
+      }
+      const setupReady =
+        typeof state.readyOf === "function" && state.readyOf("setup", { ...at, runId });
+      if (!finished("doctor") && setupReady) {
+        // Setup ended ready (nothing required open): Doctor has nothing to repair and does not run.
+        log(consoleTable.say(`${PREFIX} setup left nothing required open; doctor does not run`));
+        state.mark(
+          "doctor",
+          { state: "done", mode: "once", exit: 0, ready: true, blockers: 0 },
+          { ...at, runId },
+        );
       }
       if (!finished("doctor")) {
         state.mark("doctor", { state: "running", mode: "once" }, { ...at, runId });
@@ -1802,6 +1975,7 @@ function prepareEnvironment(
           );
         }
       }
+      requireReady();
       runNode("scripts/check-engines.cjs", [], root);
       return "environment ready; setup and doctor ran once";
     }
@@ -1811,6 +1985,13 @@ function prepareEnvironment(
   ensureToolchain(root, env, platform, { stamps: record, log });
   runNode("scripts/check-engines.cjs", [], root);
   if (local) printPlan(root, env);
+  // The newest stable npm packages inside the declared ranges (electron, electron-builder, vite, ...): package-lock.json is
+  // brought up to them before npm ci reads it. Silent when the lockfile already holds them; once per run.
+  // The build never rewrites the tracked package-lock.json: it only reports how far behind it is (npm run setup updates it).
+  if (local)
+    runNode("scripts/npm-newest.cjs", [], root, {
+      childEnv: { ...env, FRIDAY_LOCK_READONLY: "1" },
+    });
   // npm ci and the Electron binary: one line when they were verified a short while ago and are still in place.
   const reused = verifiedHit("node-deps", {
     env,
@@ -1999,21 +2180,29 @@ function runPhase(phase, options, root) {
     }
     assertBuiltins(path.join(root, "release", "win-unpacked", "resources"));
     if (!options.targets.includes("dir") || options.targets.length > 1) {
-      const manifest = readManifest(root);
+      const manifest = resolvedManifest(root);
+      if (stage.stagePlan(manifest).packs.length && !installerBounds(manifest).sum) {
+        throw new Error(
+          "the toolchain record has no pack sizes, so the size floor of the installer cannot be checked - run the build from the toolchain step (npm run build:win) so the packs are resolved and staged",
+        );
+      }
       assertPackagedLayout({
         releaseDir: path.join(root, "release"),
         manifest,
+        checkSha: true,
         targets: options.targets,
         wheels: lockedWheels(root, manifest),
         version: artifactVersion(root, options),
       });
     }
     return counts
-      ? `artifacts verified: ${consoleTable.countText(counts.passed, "check")} passed${counts.skipped ? `, ${counts.skipped} skipped` : ""}`
+      ? `artifacts verified: ${consoleTable.countText(counts.passed, "check")} passed`
       : "artifacts verified";
   }
   if (phase === "verify-boot") {
-    runNode("scripts/verify-boot.cjs", [], root);
+    // Only the packaged FRIDAY.exe is booted, and nothing is repaired in the middle of a build: setup and Doctor already
+    // vouch for the Python environment, the kernel storage and the development Electron.
+    runNode("scripts/verify-boot.cjs", ["--packaged", "--no-repair"], root);
     return "boot verified";
   }
   if (phase === "readiness") {
@@ -2023,7 +2212,18 @@ function runPhase(phase, options, root) {
     return "readiness passed";
   }
   if (phase === "packaged-self-check") {
-    const detail = runPackagedSelfCheck({
+    // The unpacking and the probes run synchronously in this process: a ticker process beside them prints what is going on
+    // and the time (a runner injected by a test is called as it is).
+    const selfCheck = (input) =>
+      options.runner
+        ? runPackagedSelfCheck(input)
+        : require("./with-activity.cjs").withActivity(
+            "unpacking the packaged Python, whisper and Node, then probing them",
+            [path.join(root, "release", "self-check")],
+            () => runPackagedSelfCheck(input),
+            { first: 4000, every: 10000 },
+          );
+    const detail = selfCheck({
       platform: options.platform,
       unpackDir: options.unpackDir,
       root,
@@ -2055,7 +2255,9 @@ function runPhase(phase, options, root) {
     const setup = releaseArtifacts(releaseDir, version).setup;
     if (!setup) throw new Error(`installer smoke found no Setup EXE for version ${version}`);
     const product = options.channel === "test" ? "FRIDAY Test" : "FRIDAY";
-    const result = spawnDirect(
+    const result = require("./with-activity.cjs").withActivityCommand(
+      "installing, starting and uninstalling FRIDAY to prove the installer",
+      [],
       "powershell",
       [
         "-NoProfile",
@@ -2070,7 +2272,9 @@ function runPhase(phase, options, root) {
         "-ReleaseDir",
         releaseDir,
       ],
-      { cwd: root, stdio: "inherit" },
+      { cwd: root },
+      // A smoke test that prints nothing for 10 minutes, or runs 25 minutes, is stopped and said so.
+      { idleMs: 10 * 60_000, hardMs: 25 * 60_000, summary: true },
     );
     if (result.status !== 0) throw new Error("installer lifecycle smoke failed");
     return "installer smoke passed";
@@ -2131,9 +2335,19 @@ function ensureToolchain(root, env = process.env, platform = process.platform, d
   // A tool installed just now is not on this process's PATH yet; read the new PATH once.
   mergedPath(env, read, true);
   if (stamps && !verified && String(env.FRIDAY_TOOLCHAIN_DONE || "") !== "1") {
-    // A clean pass is stamped, unless the pass stamped itself a moment ago (its own counts stay).
+    // The pass stamps itself (its own counts stay). The build stamps only a pass that left no open toolchain notice: a
+    // pass that raised one (a runtime that did not install) is not verified, and a stamp would say it was.
     try {
-      if (!stamps.fresh("toolchain", 1)) stamps.record("toolchain", { by: "build" });
+      const open = deps.openToolchainNotices
+        ? deps.openToolchainNotices()
+        : setupNotices
+            .readNotices(root)
+            .some(
+              (item) =>
+                setupNotices.isRealFailure(item) &&
+                require("./setup-categories.cjs").categoryOf(item) === 2,
+            );
+      if (!open && !stamps.fresh("toolchain", 1)) stamps.record("toolchain", { by: "build" });
     } catch {
       /* the stamp is a convenience: the next run then runs the pass in full */
     }
@@ -2181,6 +2395,21 @@ function verifiedHit(name, { env = process.env, stamps, log = console.log, prese
     return hit;
   } catch {
     return null;
+  }
+}
+
+/**
+ * The one true line a build prints when a step it would skip ended badly: how it ended and what the setup ledger still
+ * lists as not verified (the next run continues with exactly those). "" when the ledger lists nothing.
+ */
+function resumeLine(step, endedAs, root) {
+  try {
+    const summary = require("./setup-ledger.cjs").resumeSummary({ root });
+    if (!summary.open) return "";
+    const how = endedAs === "failed" ? "ended with errors" : "did not finish";
+    return `${step} ${how}; ${summary.open} of ${summary.total} planned items are not verified yet (${summary.failed} failed, ${summary.reboot} waiting for a restart) and are continued from the ledger`;
+  } catch {
+    return "";
   }
 }
 
@@ -2294,9 +2523,16 @@ const STEP_TITLES = {
 };
 const stepTitle = (name) => STEP_TITLES[name] || String(name);
 
+/** The honest next step of a phase that failed, printed under its first error. */
+const FAILED_NEXT = {
+  "stage-toolchain":
+    "a pack named above has no working official source right now; check the network, then run npm run build:win (every source is tried again)",
+  package: "the packaging error above names the file or tool; fix that, then run npm run build:win",
+};
+
 /**
  * The open items of the report as the table shows them: each once (the same id, or the same label and reason, is one
- * item), the real failures apart from what was left out on purpose (an optional item, a planned skip, FRIDAY Core).
+ * item), the real failures apart from the items that are not a fault (a planned decision, FRIDAY Core).
  */
 function readyNotices(notices) {
   const list = (Array.isArray(notices) ? notices : [])
@@ -2338,16 +2574,23 @@ function openItems(open, ledger) {
     if (!row || (row.state !== "STILL BROKEN" && row.state !== "NEEDS YOU")) continue;
     if (known(row.id, row.name)) continue;
     note(row.id, row.name);
+    // The notice a setup step recorded for the same item (ONNX Runtime GPU build) is this row, not a second item.
+    for (const alias of require("./doctor-fix.cjs").ROW_NOTICE_IDS[row.id] || []) note(alias);
     rows.push({
+      later: row.blocker !== true && !categories.blocksBuild({ id: row.id, stage: row.stage }),
+      id: String(row.id || ""),
       item: String(row.name || row.id || "item"),
       why: String(row.why || "not finished"),
-      next: String(row.next || "npm run doctor"),
+      // A row Doctor attempted never sends the owner back to Doctor: its own manual step, or the later install.
+      next: String(row.next || require("./doctor-fix.cjs").afterAttemptNext(null, {}, [], row)),
     });
   }
   for (const entry of open) {
     if (known(entry.id, entry.label)) continue;
     note(entry.id, entry.label);
     rows.push({
+      later: !categories.blocksBuild(entry),
+      id: String(entry.id || ""),
       item: String(entry.label || entry.id),
       why: String(entry.reason || "not finished"),
       next: String(entry.repair || `finish it in ${setupNotices.WHERE}`),
@@ -2420,9 +2663,20 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
   const whole = options.from === PHASES[0] && options.through === PHASES[PHASES.length - 1];
   const rule = "=".repeat(Math.min(78, limit));
   const say = (text) => consoleTable.say(text, { width: limit, prefix: "" }).split("\n");
-  const { open, left } = readyNotices(report?.notices);
-  const items = openItems(open, runLedger(env, deps));
-  const skipped = phases.some((phase) => phase.status === "skipped") || left.length > 0;
+  const { open } = readyNotices(report?.notices);
+  const everyItem = openItems(open, runLedger(env, deps));
+  // What FRIDAY installs later is a short list of its own, never a notice left by the build.
+  const laterItems = everyItem.filter((row) => row.later);
+  const items = everyItem.filter((row) => !row.later);
+  // A copy into the FRIDAY folder that did not happen for a reason the owner did not choose is an open item.
+  const notPlaced = phases.find((phase) => phase.name === "placed" && phase.notice);
+  if (notPlaced) {
+    items.push({
+      item: stepTitle("placed"),
+      why: String(notPlaced.detail || "not placed").replace(/^not placed \((.*)\)$/s, "$1"),
+      next: "npm run build:win again (FRIDAY_PLACE_BUILD=0 turns the copy off)",
+    });
+  }
   lines.push(rule);
   if (report?.ok && whole) {
     const installable = (() => {
@@ -2439,8 +2693,8 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
       ...say(
         items.length
           ? `The build passed. ${consoleTable.countText(items.length)} left to finish later (listed at the end).`
-          : skipped
-            ? "Every check that applies passed; skipped steps are listed below."
+          : laterItems.length
+            ? `Every check passed. ${consoleTable.countText(laterItems.length)} ${laterItems.length === 1 ? "installs" : "install"} later from ${setupNotices.WHERE}.`
             : "Every check passed.",
       ),
     );
@@ -2449,7 +2703,20 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
       ...say(`FRIDAY BUILD PARTIAL - phases ${options.from} .. ${options.through} passed`),
     );
   } else {
-    lines.push("FRIDAY BUILD FAILED - see the first error above");
+    // The first failed phase is the first error: it is repeated here with its cause, so the closing table alone says why.
+    const first = phases.find((phase) => phase.status === "failed");
+    const detail = String(first?.detail || "").trim();
+    const notReady = /^NOT READY FOR BUILD/i.test(detail);
+    lines.push(
+      notReady
+        ? "NOT READY FOR BUILD - a required item is open"
+        : "FRIDAY BUILD FAILED - see the first error above",
+    );
+    if (first) {
+      const cause = detail.split(/\r?\n/).find((line) => line.trim()) || "no message";
+      lines.push(...say(`First error: ${stepTitle(first.name)}: ${cause.slice(0, 300)}`));
+      if (FAILED_NEXT[first.name]) lines.push(...say(`Next: ${FAILED_NEXT[first.name]}`));
+    }
   }
   lines.push(rule);
   const render = (rows, columns) => consoleTable.renderTable(rows, columns, { width }).split("\n");
@@ -2511,8 +2778,11 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
     lines.push("");
   }
   // CHECKS AND TESTS: one row per step with its title and result, then the counts.
-  const checks = phases.map((phase) => ({
-    mark: phase.status === "ok" ? "PASS" : phase.status === "skipped" ? "SKIP" : "FAIL",
+  // A phase this build never runs (a local build does not install FRIDAY or chat with it) is not a result: the tables list
+  // what ran, and it is not part of the count (the `build N/13` headers above are unchanged).
+  const ranPhases = phases.filter((phase) => phase.status !== "skipped" || phase.notice);
+  const checks = ranPhases.map((phase) => ({
+    mark: phase.notice ? "NOTICE" : phase.status === "ok" ? "PASS" : "FAIL",
     step: stepTitle(phase.name),
     // The placed folder is listed once, under WHAT WAS BUILT; its row says so instead of repeating a long path.
     result:
@@ -2529,13 +2799,6 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
       result: `${consoleTable.countText(items.length)} left, listed below`,
     });
   }
-  if (left.length) {
-    checks.push({
-      mark: "SKIP",
-      step: "Optional items",
-      result: `${left.length} left out on purpose (FRIDAY > Models)`,
-    });
-  }
   lines.push("CHECKS AND TESTS");
   lines.push(
     ...render(checks, [
@@ -2546,12 +2809,13 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
   );
   const steps = phases.filter((phase) => PHASES.includes(phase.name));
   const count = (state) => steps.filter((phase) => phase.status === state).length;
-  const total = report?.ok && whole ? PHASES.length : steps.length;
+  const notRun = count("skipped");
+  const total = (report?.ok && whole ? PHASES.length : steps.length) - notRun;
   const tally = checkCounts(phases);
   lines.push(
     ...say(
-      `Phases passed ${count("ok")} of ${total} (${count("skipped")} skipped, ${count("failed")} failed).` +
-        (tally ? ` Build checks: ${tally.passed} passed, ${tally.skipped} skipped.` : ""),
+      `Phases passed ${count("ok")} of ${total} (${count("failed")} failed).` +
+        (tally ? ` Build checks: ${tally.passed} passed.` : ""),
     ),
   );
   lines.push("");
@@ -2566,6 +2830,17 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
         ])
       : ["none: nothing is left to finish"]),
   );
+  if (laterItems.length) {
+    lines.push("");
+    lines.push(`LATER, IN ${setupNotices.WHERE}`);
+    lines.push(
+      ...laterItems.flatMap((row) =>
+        say(
+          `- ${row.item}${setupNotices.laterHintOf(row) && setupNotices.laterHintOf(row) !== row.item ? ` (${setupNotices.laterHintOf(row)})` : ""}`,
+        ),
+      ),
+    );
+  }
   lines.push("");
   // The hints under the table: printed once, the colon of each in the same column, wrapped under the text.
   const hint = (name, text) =>
@@ -2582,10 +2857,21 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
     // Each hint follows the file it is about: a Setup EXE, a Portable EXE, or only the unpacked folder.
     const setup = files.some((name) => /^FRIDAY(?:[- ]Test)?-Setup-.+\.exe$/i.test(name));
     const portable = files.some((name) => /^FRIDAY(?:[- ]Test)?-Portable-.+\.exe$/i.test(name));
+    const where = (kind) => {
+      const name = files.find((file) =>
+        new RegExp(`^FRIDAY(?:[- ]Test)?-${kind}-.+\\.exe$`, "i").test(file),
+      );
+      return name ? path.resolve(release, name) : "";
+    };
     if (setup) {
-      lines.push(...hint("Install", "run the Setup EXE above (Next, choose a folder, Install)."));
+      lines.push(
+        ...hint(
+          "Install",
+          `run ${where("Setup")} (Next, choose a folder, Install). Your data stays in your FRIDAY folder.`,
+        ),
+      );
     }
-    if (portable) lines.push(...hint("Portable", "run the Portable EXE; no install needed."));
+    if (portable) lines.push(...hint("Portable", `run ${where("Portable")}; no install needed.`));
     if (
       !setup &&
       !portable &&
@@ -2600,15 +2886,35 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
     }
     if (phases.some((phase) => phase.name === "readiness" && phase.status === "skipped")) {
       lines.push(
-        ...hint(
-          "Check",
-          "npm run verify:install runs this build once and chats with it (optional).",
-        ),
+        ...hint("Check", "npm run verify:install runs this build once and chats with it."),
       );
     }
     lines.push(...hint("Repair", "npm run doctor checks and fixes this PC at any time."));
   } else {
-    lines.push(...say("After fixing the cause: npm run doctor, then npm run build:win"));
+    // Doctor already tried what it can before the build started: the fix is the item's own NEXT step, never another Doctor run.
+    const notReady = phases.some(
+      (phase) =>
+        phase.status === "failed" && /^NOT READY FOR BUILD/i.test(String(phase.detail || "")),
+    );
+    lines.push(
+      ...say(
+        notReady
+          ? "After fixing the cause of each item above (the NEXT column): npm run build:win"
+          : "After fixing the cause: npm run build:win",
+      ),
+    );
+  }
+  if (report?.ok && whole) {
+    const installable = (() => {
+      try {
+        return fsImpl
+          .readdirSync(release)
+          .some((name) => /^FRIDAY(?:[- ]Test)?-(?:Setup|Portable)-.+\.exe$/i.test(String(name)));
+      } catch {
+        return false;
+      }
+    })();
+    if (installable) lines.push("READY TO INSTALL FRIDAY");
   }
   lines.push(rule);
   return lines;
@@ -2657,12 +2963,19 @@ function dropNoticeListFile(env = process.env) {
 }
 
 /** Tells the run state how the build ended (the owner's own builds only; hosted CI never writes it). Never throws. */
-function closeRunState(options, report, env = process.env, state = runStateLib) {
+function closeRunState(options, report, env = process.env, state = runStateLib, placed = null) {
   try {
     const owner = options.caller === "cmd" || options.caller === "npm";
     const runId = state.currentRunId(env);
     if (!owner || env.CI || env.GITHUB_ACTIONS || !runId) return;
-    state.mark("build", { state: report.ok ? "done" : "failed" }, { runId });
+    state.mark(
+      "build",
+      {
+        state: report.ok ? "done" : "failed",
+        ...(placed && placed.notice ? { notice: String(placed.detail || "not placed") } : {}),
+      },
+      { runId },
+    );
     state.done({ runId, exit: report.ok ? 0 : 1 });
   } catch {
     /* the run state is a record, never a reason to fail the build */
@@ -2670,6 +2983,23 @@ function closeRunState(options, report, env = process.env, state = runStateLib) 
 }
 
 async function main() {
+  // A direct `npm run build:win` has none of what setup-windows.ps1 exports: the Windows store's roots and proxy. The
+  // children of every step inherit them.
+  await require("./net-env.cjs").prepareNetworkEnv();
+  // Build parallelism follows the PC's cores (the one thread rule); FRIDAY_BUILD_JOBS set by the owner wins.
+  {
+    const os = require("node:os");
+    const cores = require("../electron/cpu-topology.cjs").coreEnv(
+      { logicalThreads: os.cpus().length || null },
+      { ramGb: require("../electron/setup-thresholds.cjs").planRamGb(os.totalmem() / 1024 ** 3) },
+      process.env,
+    );
+    for (const key of ["FRIDAY_BUILD_JOBS", "FRIDAY_TRAIN_CORES"])
+      if (cores[key]) process.env[key] = cores[key];
+    // The jobs reach every child of the build as the variables compilers and packers read (an own value wins).
+    for (const [key, value] of Object.entries(require("./core-env.cjs").buildJobsEnv(process.env)))
+      process.env[key] = value;
+  }
   const options = parseArgs(process.argv);
   if (options.planOnly) {
     console.log(
@@ -2683,9 +3013,11 @@ async function main() {
   }
   const report = await runPipeline(options);
   dropNoticeListFile();
-  closeRunState(options, report);
+  // The copy into the FRIDAY folder runs first, so the run record says how the whole build ended.
+  const placed =
+    options.caller === "cmd" || options.caller === "npm" ? placedRow(options, report) : null;
+  closeRunState(options, report, process.env, runStateLib, placed);
   if (options.caller === "cmd" || options.caller === "npm") {
-    const placed = placedRow(options, report);
     if (placed) report.phases.push(placed);
     for (const line of readySummary(options, report)) console.log(line);
   }
@@ -2693,8 +3025,10 @@ async function main() {
 }
 
 module.exports = {
+  npmFetchEnv,
   readinessSkip,
   installerSmokeSkip,
+  applyBuildCache,
   seedElectronCache,
   seedElectronChecksums,
   skipReason,
@@ -2711,6 +3045,7 @@ module.exports = {
   selectedPhases,
   commandsFor,
   installerBounds,
+  resolvedManifest,
   assertPackagedLayout,
   releaseArtifacts,
   artifactVersion,

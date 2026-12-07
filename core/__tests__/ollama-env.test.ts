@@ -65,12 +65,32 @@ describe("ollamaServeEnv", () => {
     expect(safeEnv({ OLLAMA_NUM_PARALLEL: "9", PATH: "x" })).toEqual({});
   });
 
+  it("always serves one request at a time, unless the owner set it", () => {
+    expect(ollamaServeEnv({ env: {}, recorded: {} })["OLLAMA_NUM_PARALLEL"]).toBe("1");
+    expect(
+      ollamaServeEnv({ env: { OLLAMA_NUM_PARALLEL: "4" }, recorded: {} })["OLLAMA_NUM_PARALLEL"],
+    ).toBe("4");
+  });
+
+  it("reports that the plan env is not applied to an Ollama FRIDAY did not start", () => {
+    const { planEnvStatus } = require_(path.join(repo, "electron/ollama-env.cjs"));
+    expect(planEnvStatus({ running: true, ours: false })).toMatchObject({
+      applied: false,
+      restart: false,
+    });
+    expect(planEnvStatus({ running: true, ours: true })).toEqual({ applied: true });
+    expect(planEnvStatus({ running: false })).toEqual({ applied: null });
+  });
+
   it("reads the plan record of this PC, chat-ctx first then setup-plan", () => {
     recordPlan("setup-plan.json", { OLLAMA_MAX_LOADED_MODELS: "2" });
     expect(ollamaServeEnv({ root: dir, env: {} })["OLLAMA_MAX_LOADED_MODELS"]).toBe("2");
     recordPlan("chat-ctx.json", { OLLAMA_MAX_LOADED_MODELS: "1" });
     expect(ollamaServeEnv({ root: dir, env: {} })["OLLAMA_MAX_LOADED_MODELS"]).toBe("1");
-    expect(ollamaServeEnv({ root: path.join(dir, "none"), env: { A: "b" } })).toEqual({ A: "b" });
+    expect(ollamaServeEnv({ root: path.join(dir, "none"), env: { A: "b" } })).toEqual({
+      A: "b",
+      OLLAMA_NUM_PARALLEL: "1",
+    });
   });
 
   it("the small-GPU plan carries OLLAMA_MAX_LOADED_MODELS=1 into the serve env", () => {
@@ -124,6 +144,7 @@ describe("a running Ollama", () => {
       const result = await models.startEngine("ollama");
       expect(result.ok).toBe(true);
       expect(result.detail).toMatch(/already running/);
+      expect((result as { planEnvApplied?: boolean }).planEnvApplied).toBe(false);
       expect(spawned).toBe(0);
     } finally {
       cp.spawn = realSpawn;

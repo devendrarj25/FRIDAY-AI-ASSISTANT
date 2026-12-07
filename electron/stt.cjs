@@ -284,13 +284,14 @@ function rememberSpeechPlan(profile, card) {
   speechPlan = {
     cuda: device === "cuda",
     ...(total >= 0 ? { cardVramGb: Math.round(total * 10) / 10 } : {}),
+    ...(Number(card?.computeCap) > 0 ? { computeCap: Number(card.computeCap) } : {}),
   };
 }
 
 /**
  * The speech worker's GPU env from the last budget (kernel/stt.py gpu_compute_type, hindi_ear): nothing without a
  * budget (the kernel keeps today's behaviour), FRIDAY_STT_CUDA=0 when the plan keeps speech on the CPU, and
- * FRIDAY_GPU=1 with the card's total video memory only when the plan runs speech on CUDA.
+ * FRIDAY_GPU=1 with the card's total video memory (and its compute capability, FRIDAY_STT_GPU_CC) only when the plan runs speech on CUDA.
  */
 function speechGpuEnv() {
   if (!speechPlan) return {};
@@ -299,6 +300,10 @@ function speechGpuEnv() {
     FRIDAY_GPU: "1",
     ...(speechPlan.cardVramGb !== undefined
       ? { FRIDAY_STT_VRAM_GB: String(speechPlan.cardVramGb) }
+      : {}),
+    // kernel/stt.py gpu_compute_capability: a card below 6.1 is not used, 6.1 to 6.9 run int8_float32
+    ...(speechPlan.computeCap !== undefined
+      ? { FRIDAY_STT_GPU_CC: String(speechPlan.computeCap) }
       : {}),
   };
 }
@@ -448,6 +453,13 @@ function workerCacheOf(ping) {
 function noteWorkerCache(ping) {
   const cache = workerCacheOf(ping);
   if (cache) lastWorkerCache = cache;
+  // The worker's own idle timer unloaded its models: the process is only a baseline now, so the memory the lease
+  // booked goes back to the governor. The next turn books it again (ensureWorker) before the worker reloads.
+  if (cache && cache.loadedModels.length === 0 && worker?.alive && worker.loaded && speechHeld) {
+    speechHeld.release();
+    speechHeld = null;
+    worker.leasedFor = null;
+  }
 }
 
 /** What the worker last said about the optional large Hinglish ear: its files are ready, and why a request for it was skipped. */
@@ -549,6 +561,9 @@ function getVoiceWorker() {
     env: () => ({
       FRIDAY_ROOT: paths.root() || process.env.FRIDAY_ROOT || "",
       FRIDAY_STT_TIER: "auto",
+      // The app's resource governor planned and leased this worker's memory: the worker's own eviction is only the
+      // last-resort live guard (kernel/stt.py admit).
+      FRIDAY_GOVERNED: loadLeases ? "1" : "0",
       FRIDAY_RAM_GB: String(Math.round((os.totalmem() / 1024 ** 3) * 10) / 10),
       ...speechGpuEnv(),
     }),
@@ -629,8 +644,9 @@ async function initWorker(send, info) {
   }
   if (!plan.loadModel) return;
   lastLocalLayers.dependency = "ready";
-  const loaded = await guardedLoad(() =>
-    send({ op: "load", model: plan.wanted, model_path: plan.modelPath }, { hardMs: 180000 }),
+  const loaded = await guardedLoad(
+    () => send({ op: "load", model: plan.wanted, model_path: plan.modelPath }, { hardMs: 180000 }),
+    plan.wanted,
   );
   if (!loaded?.ok) {
     lastLocalLayers.inference = "failed";
@@ -872,6 +888,11 @@ const SPEECH_LEASE_BOUND_MS = 400;
 function setLoadLeases(api) {
   loadLeases = api && typeof api.acquire === "function" ? api : null;
 }
+/** Model residency (electron/model-residency.cjs): builds the speech worker's ModelSpec; absent, the lease carries none. */
+let residency = null;
+function setResidency(api) {
+  residency = api && typeof api.specForSpeech === "function" ? api : null;
+}
 
 /** Speech sizes the PC could load for `wanted`: itself first, then smaller installed ones, each with its weight memory. */
 function speechLoadOptions(wanted) {
@@ -912,6 +933,15 @@ async function leaseSpeechLoad(wanted) {
       priority: "voice",
       label: "The speech model",
       options: rows.map((row) => row.option),
+      // The worker is a resident of this PC's plan: carried as a spec, pinned while a voice session is live.
+      ...(residency
+        ? {
+            bookSpec: residency.specForSpeech({
+              needGb: Number(rows[0].option.ramGb ?? rows[0].option.vramGb) || 0,
+              onGpu: rows[0].option.vramGb !== undefined,
+            }),
+          }
+        : {}),
       alive: () => holder.loading || Boolean(worker?.alive),
     });
     // Voice never waits long for the governor: past the bound the worker loads as before, and a lease that lands
@@ -958,10 +988,17 @@ async function leaseSpeechLoad(wanted) {
   }
 }
 
-/** The load itself runs in the governor's one-at-a-time model-load slot; voice never gives up waiting for it. */
-async function guardedLoad(run) {
+/**
+ * The load itself runs in the governor's one-at-a-time model-load slot. Only the pinned speech size (the fast model
+ * voice always keeps) goes first and never gives up waiting; any other size takes its turn behind the rest of the
+ * model loads (chat priority, a longer wait) and still runs when the wait ends, so voice is never left without an ear.
+ */
+async function guardedLoad(run, model = DEFAULT_MODEL) {
   if (!loadLeases) return run();
-  const slot = await loadLeases.runLoad("voice", run);
+  const pinned = !model || model === DEFAULT_MODEL;
+  const slot = pinned
+    ? await loadLeases.runLoad("voice", run)
+    : await loadLeases.runLoad("chat", run, { waitMs: 30_000 });
   return slot.ran ? slot.value : run();
 }
 
@@ -969,7 +1006,9 @@ async function ensureWorker(model, onEvent, options = {}) {
   const wanted = MODELS.includes(model) ? model : DEFAULT_MODEL;
   const resident =
     worker?.alive && worker.loaded && (worker.modelName === wanted || worker.leasedFor === wanted);
-  if (!loadLeases || options.load === false || resident) return loadWorker(model, onEvent, options);
+  if (!loadLeases || options.load === false) return loadWorker(model, onEvent, options);
+  // A resident worker that still holds its lease just answers; one whose models were unloaded books its memory again.
+  if (resident && speechHeld) return loadWorker(model, onEvent, options);
   // One lease per resident worker: the one it holds is replaced, never stacked.
   speechHeld?.fail();
   const held = await leaseSpeechLoad(wanted);
@@ -1008,8 +1047,9 @@ async function loadWorker(model, onEvent, options = {}) {
   if (!loadModel) return session;
   // A start shared with another caller may have loaded a different size: switch it, as an alive worker always did.
   if (session.modelName && session.modelName !== wanted) {
-    const loaded = await guardedLoad(() =>
-      workerRequest(session, { op: "load", model: wanted, model_path: modelPath }, 180000),
+    const loaded = await guardedLoad(
+      () => workerRequest(session, { op: "load", model: wanted, model_path: modelPath }, 180000),
+      wanted,
     );
     if (!loaded?.ok) throw new Error(loaded?.error || "STT model reload failed");
     session.loaded = true;
@@ -1132,7 +1172,7 @@ const refused = (reason) => ({ ok: false, fallback: true, reason });
 
 /** An "auto" ear this PC is too small or too slow for reads `auto-<reason>`; any other reason is the worker's own. */
 const autoRefusal = (reason) =>
-  reason === "low-ram" || reason === "few-cores" || reason === "slow" ? `auto-${reason}` : reason;
+  reason === "few-cores" || reason === "slow" ? `auto-${reason}` : reason;
 
 /** The stored bench of the "auto" streaming ear, `<FRIDAY_ROOT>/cache/stream-ear-auto.json`; a wiped cache re-benches once. */
 const STREAM_AUTO_FILE = "stream-ear-auto.json";
@@ -1289,7 +1329,7 @@ function createStreamAuto({
       detail = `the live streaming ear is on: a 320 ms chunk took ${last.p95Ms} ms (limit ${rule.p95LimitMs} ms)`;
     } else if (last.reason === "slow") {
       detail = `the live streaming ear stays off: a 320 ms chunk took ${last.p95Ms} ms, over the ${rule.p95LimitMs} ms limit; choose an engine in Settings to use it anyway`;
-    } else if (last.on === false && last.reason !== "low-ram" && last.reason !== "few-cores") {
+    } else if (last.on === false && last.reason !== "few-cores") {
       detail = `the live streaming ear could not be measured yet (${last.reason}); the ordinary listening path runs`;
     } else if (last.on === false) {
       let current = {};
@@ -2611,7 +2651,10 @@ async function openWhisperServer(found) {
     port: whisperApi.WHISPER_PORT,
     spawn: (argv) => {
       const { spawn } = require("child_process");
-      return spawn(argv[0], argv.slice(1), { windowsHide: true, stdio: "ignore" });
+      const child = spawn(argv[0], argv.slice(1), { windowsHide: true, stdio: "ignore" });
+      // Tracked like the speech worker, so a quit or a crash of FRIDAY never leaves the whisper server behind.
+      trackOwned("stt", child, argv[0]);
+      return child;
     },
     health: async () => {
       try {
@@ -2721,6 +2764,7 @@ module.exports = {
   install,
   setProgressSink,
   setLoadLeases,
+  setResidency,
   speechLoadOptions,
   leaseSpeechLoad,
   transcribe,

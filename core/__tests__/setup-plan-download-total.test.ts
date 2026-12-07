@@ -116,7 +116,7 @@ describe("setup plan download total: the shape", () => {
     const bytes = (id: string) => assets.find((a) => a.id === id)!.sizeHint;
     expect(stageOf(p, "llama")).toBe(bytes("cuda-13.5-x64") + bytes("cudart-13.5-x64"));
     expect(p.chat.fastModel.tag).toBe("qwen3.5:2b");
-    expect(p.chat.bestModel.tag).toBe("qwen3.5:4b");
+    expect(p.chat.bestModel.tag).toBe("qwen3.5:9b");
     expect(p.chat.voice).toBeNull();
     const GIB = 1024 ** 3;
     // only the two chat models count: there is no voice twin any more

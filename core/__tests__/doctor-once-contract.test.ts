@@ -38,9 +38,12 @@ const row = (extra: Row = {}): Row => ({
 });
 const packsRow = (extra: Row = {}): Row =>
   row({
-    id: "pack:tesseract",
+    // A voice pack is installed later from FRIDAY > Install Manager / Models: a NOTICE, never a blocker (the packs for the
+    // EXE are required, see the readiness tests).
+    id: "voice:tesseract",
     name: "Tesseract pack",
-    phase: "exe-packs",
+    phase: "voice-packs",
+    setupStep: 8,
     blocker: false,
     required: false,
     found: "missing",
@@ -115,7 +118,15 @@ describe("doctor --once is the build's single pass", () => {
     expect(out.exitCode).toBe(0);
     const text = h.lines.join("\n");
     expect(text).toMatch(/^DOCTOR FAIL - /m);
-    expect(text).toContain("The build continues; 1 item stays as a notice.");
+    // One list feeds every count: the blocker is called a blocker, never a notice.
+    expect(text).toContain("DOCTOR FAIL - 1 blocker still broken: Node dependencies");
+    const verdict = text.replace(/\s+/g, " ");
+    expect(verdict).toContain("DOCTOR: NOT READY FOR BUILD: Doctor tried: ");
+    expect(verdict).toContain("What is left needs you: Node dependencies");
+    expect(verdict).toContain("The build stops before it packages anything.");
+    // Never sent back to Doctor or setup for what Doctor just tried.
+    expect(verdict).not.toMatch(/run (npm run|node scripts\/)(doctor|setup)/i);
+    expect(text).not.toMatch(/stays? (open|as a notice)/);
     expect(h.recorded).toHaveLength(1);
     expect(h.recorded[0]).toMatchObject({ id: "node-modules", repair: "npm ci" });
     expect(h.spawn).toHaveBeenCalledTimes(1);
@@ -197,6 +208,15 @@ describe("plain doctor", () => {
     expect((await h.go([])).exitCode).toBe(1);
     expect((await harness({ probeThrows: true }).go(["--once"])).exitCode).toBe(0);
   });
+
+  it("a check that does not answer leaves a NOT READY record, so the next build runs nothing on a false ready", async () => {
+    const h = harness({ rows: [row()], probeThrows: true });
+    await h.go(["--once"]);
+    const record = JSON.parse(readFileSync(path.join(root, "runtime", "readiness.json"), "utf8"));
+    expect(record.ready).toBe(false);
+    expect(record.blockers.length).toBeGreaterThan(0);
+    expect(record.by).toBe("doctor");
+  });
 });
 
 describe("the printed shape", () => {
@@ -214,7 +234,7 @@ describe("the printed shape", () => {
     "every printed line fits the line width at FRIDAY_COLUMNS=%s",
     async (columns) => {
       const h = harness({
-        rows: [row(), packsRow(), packsRow({ id: "pack:x", name: "A long pack name that wraps" })],
+        rows: [row(), packsRow(), packsRow({ id: "voice:x", name: "A long pack name that wraps" })],
         columns,
       });
       await h.go(["--once"]);
@@ -261,5 +281,37 @@ describe("the source has no in-setup branch and uses the shared pieces", () => {
     expect(source).toContain("doctor-fix.cjs");
     expect(source).toContain("run-state.cjs");
     expect(source).toMatch(/check-environment\.cjs[\s\S]{0,80}--json/);
+  });
+});
+
+describe("one list of open items feeds every count and every sentence", () => {
+  it("a blocker and an optional item: the verdict, the table and the closing line agree, grouped by category", async () => {
+    const h = harness({ rows: [row({ setupStep: 1 }), packsRow({ setupStep: 8 })] });
+    await h.go(["--once"]);
+    const text = h.lines.join("\n");
+    // One blocker (named); the voice pack is a later item, listed apart and counted in neither the blockers nor the notices.
+    expect(text).toMatch(/DOCTOR FAIL - 1 blocker still broken: Node dependencies/);
+    expect(text).not.toMatch(/\d+ notices?\b/);
+    expect(text).not.toContain("The build continues");
+    expect(text).not.toMatch(/item\(s\) could not be finished here/);
+    // The ledger table and the open list are headed by the setup category in setup order.
+    const step1 = text.indexOf("Step 1  Node + Electron");
+    expect(step1).toBeGreaterThan(-1);
+    // The later item is no row of the ledger table or of the open list: it has no step block of its own.
+    expect(text).not.toContain("Step 8  Voice packs and models");
+    expect(text).toMatch(/STILL BROKEN\s+1\s+NOTICE\s+0|STILL BROKEN 1 {2}NOTICE 0/);
+  });
+});
+
+describe("a stray line before the JSON of the environment check", () => {
+  const rows = [{ id: "a", ok: true }];
+  it("still yields the rows", () => {
+    const stdout = `Downloading Electron binary...\n${JSON.stringify({ rows })}\n`;
+    expect(doctor.parseProbe({ stdout, stderr: "" })).toEqual({ ok: true, rows });
+  });
+  it("garbage with no document still says the check gave no answer", () => {
+    const out = doctor.parseProbe({ stdout: "nothing here", stderr: "boom" });
+    expect(out.ok).toBe(false);
+    expect(out.reason).toBe("boom");
   });
 });

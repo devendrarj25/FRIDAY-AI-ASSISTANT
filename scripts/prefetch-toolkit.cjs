@@ -25,14 +25,15 @@
  * - Missing: installed, with the size and the live progress printed. There is no
  *   size cap: a needed tool is installed however large it is (Docker Desktop,
  *   WSL 2, Windows Sandbox, the CUDA Toolkit).
- * - An entry gated on hardware (`requires`) is skipped on a PC without it: CUDA
- *   only where an NVIDIA GPU driver answers. An `optional` entry (the CUDA Toolkit: nothing runs nvcc,
- *   speech uses the CUDA 12 libraries pip installs) is shown as skipped with its reason and is installed
- *   only with FRIDAY_PREFETCH_TOOLKIT_OPTIONAL=1 or from the Install Manager; an installed copy is kept.
- * - What stays for later is a kind, not a size (config/agent-toolkit.json
- *   `onDemand`): big AI models come from the Models section, and runners that
- *   only a model needs (Hugging Face runner with PyTorch, vLLM) from the Install
- *   Manager when that model is used. The last line of the step names them.
+ * - Capability-driven (R10): the PC checkup comes first, and every entry carries its own FIT (`minRamGb`,
+ *   `minDiskGb` on the drive its `home` names, `requires`, `vramGb`) read against the measured facts of this PC
+ *   (the per-run record <root>/runtime/pc-measure.json, else the hardware detection). An entry that fits is
+ *   installed, with no switch; an entry that does not fit is simply not part of this PC's plan: it prints no
+ *   row, only `decisions` (the quiet record the Doctor reads, returned as `rows.decisions`). A fact that was not
+ *   measured lets a tool in; a measured failure leaves it out; an installed copy is never held back.
+ * - What is not part of setup is a kind, not a size (config/agent-toolkit.json `onDemand`): big AI models come
+ *   from the Models section, and the CUDA Toolkit, the Vulkan SDK, aria2 and the runners only a model needs
+ *   (Hugging Face runner with PyTorch, vLLM) are Install Manager rows. They print nothing here.
  *
  * An `elevated` tool shows a Windows administrator prompt and may ask for a
  * restart; a pending restart is reported (RESTART WINDOWS) and is not a failure.
@@ -43,10 +44,9 @@
  * line per tool, records it in <root>/runtime/setup-notices.json (scripts/setup-notices.cjs,
  * finished later from the Install Manager) and exits 0, so setup and the build go on.
  * FRIDAY_SETUP_STRICT=1 (or FRIDAY_PREFETCH_TOOLKIT_STRICT=1) restores exit 1 and the
- * ACTION REQUIRED report. What cannot apply to this PC is skipped, not failed: CUDA
- * without an NVIDIA driver, Windows Sandbox on an edition that lacks it. The optional
- * CUDA Toolkit also follows this PC's setup plan: an NVIDIA card, a driver that reports
- * CUDA 12, a compute capability the plan accepts and free disk space.
+ * ACTION REQUIRED report. What cannot apply to this PC is not part of its plan, never failed: Windows Sandbox on
+ * an edition that lacks it, Docker where virtualization is off. FRIDAY_PREFETCH_TOOLKIT_OPTIONAL=1 is a silent
+ * owner override that installs every entry whatever this PC measures.
  * Opt out: FRIDAY_PREFETCH=0 or FRIDAY_PREFETCH_TOOLKIT=0 skips the step,
  * FRIDAY_PREFETCH_TOOLKIT_ELEVATED=0 skips only the administrator ones (a quick
  * build, chosen on purpose); FRIDAY_PREFETCH_TOOLKIT_TIMEOUT_MIN (default 30, 45 for an
@@ -61,6 +61,19 @@ const { tidyLine } = require("./electron-module.cjs").load("installer-output.cjs
 const setupNotices = require("./setup-notices.cjs");
 const { PREFIX, formatBytes, countText } = require("./console-table.cjs");
 
+// The PC fit gates are the plan's (electron/plan-platform.cjs): the plan decides which entries this PC carries, and this
+// step executes those rows; the same functions answer when no plan is recorded.
+const {
+  gpuVendorsOf,
+  fitTokens,
+  hardwareGated,
+  hasFitGate,
+  homeOf,
+  fitReason,
+  gateFactsOf,
+  RAM_SLACK,
+} = require("./electron-module.cjs").load("plan-platform.cjs");
+
 function enabled(env, key) {
   return String(env[key] ?? "1").trim() !== "0";
 }
@@ -74,25 +87,9 @@ const shortVersion = (value) => {
 /** A size the way every console table prints it (decimal, one decimal). */
 const mb = (bytes) => formatBytes(bytes);
 
-/** Is `latest` a newer release than `have`? Dotted numbers; anything else is "not newer". */
-function newer(latest, have) {
-  // A packaging revision after a full version (Ruby 3.4.13-1) is the same release as 3.4.13, not a newer one.
-  const parts = (text) =>
-    String(text || "")
-      .replace(/^v/i, "")
-      .replace(/^(\d+(?:\.\d+)+)-\d+$/, "$1")
-      .split(/[^0-9]+/)
-      .filter(Boolean)
-      .map(Number);
-  const a = parts(latest);
-  const b = parts(have);
-  if (!a.length || !b.length) return false;
-  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
-    const delta = (a[i] || 0) - (b[i] || 0);
-    if (delta) return delta > 0;
-  }
-  return false;
-}
+/** Is `latest` a newer release than `have`? The one shared comparator (electron/vendor-sources.cjs). */
+const newer = (latest, have) =>
+  require("./electron-module.cjs").load("vendor-sources.cjs").isNewerVersion(latest, have);
 
 const RETRY_FAILED_MS = 24 * 60 * 60 * 1000;
 
@@ -110,8 +107,7 @@ function fileLedger(root) {
     },
     write(data) {
       try {
-        fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`);
+        require("./atomic-json.cjs").atomicWriteJson(file, data);
       } catch {
         /* a ledger that cannot be written only means the next run may try again */
       }
@@ -131,8 +127,36 @@ function memoryLedger(initial = {}) {
 function alreadyTried(ledger, id, to, now = Date.now()) {
   const hit = ledger?.[id];
   if (!hit || String(hit.to) !== String(to)) return null;
+  // A source that was limited or out of reach said nothing about the release: it is asked again every run.
+  if (hit.outcome === "unreached") return null;
   if (hit.outcome === "installed" || hit.outcome === "shadowed") return hit;
   return now - Number(hit.at || 0) < RETRY_FAILED_MS ? hit : null;
+}
+
+const TRANSIENT_TEXT =
+  /\banswered (?:403|429|5\d\d)\b|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|fetch failed|timed out|rate.?limit|unreachable/i;
+
+/**
+ * Whether a job ended because a source was limited (403/429), failing (5xx) or out of reach, not because of the
+ * release or its installer. `feedFailure` names the last reason a vendor feed gave no installer. Pure.
+ */
+function transientCause(id, result, feedFailure) {
+  const texts = [result?.error, result?.vendorUpdateFailed, result?.notice];
+  if (!result?.ok || result?.upToDate) {
+    try {
+      texts.push(feedFailure?.(id));
+    } catch {
+      /* no reason is known */
+    }
+  }
+  return texts.some((text) => TRANSIENT_TEXT.test(String(text || "")));
+}
+
+/** The pause before a limited or unreachable source is asked once more (`FRIDAY_RETRY_PAUSE_MS`, else 5 s). */
+function retryPause(deps = {}, env = process.env) {
+  if (Number.isFinite(deps.retryPauseMs)) return Math.max(0, deps.retryPauseMs);
+  const raw = env.FRIDAY_RETRY_PAUSE_MS ?? process.env.FRIDAY_RETRY_PAUSE_MS;
+  return raw !== undefined && Number.isFinite(Number(raw)) ? Math.max(0, Number(raw)) : 5000;
 }
 
 /** The version number a copy of a tool answers with, or "" when it cannot be run. */
@@ -290,7 +314,9 @@ function shadowWhere(entry, deps = {}) {
 }
 
 /** What a finished update turned out to be, from the job result and the version seen afterwards. Pure. */
-function updateOutcome(result, to, seen) {
+function updateOutcome(result, to, seen, transient = false) {
+  // The source, not the release, failed: the next run asks again.
+  if (transient) return "unreached";
   if (!result?.ok) return "failed";
   if (result.vendorUpdateFailed) return "failed";
   if (result.upToDate || result.outsideWinget) return "current";
@@ -344,25 +370,46 @@ function cudaToolkitGate(plan, entry = {}) {
  * sum is more than the free space the rows are taken in order and each one that no longer fits is named with the
  * reason `not enough disk space: needs X GB, Y GB free`. Pure.
  */
-function diskPlan(plan, freeBytes) {
+function diskPlan(plan, freeBytes, { systemFreeBytes, homeOf: homeFor } = {}) {
   const GIB = 1024 ** 3;
   const todo = plan.filter((row) => row.action === "install" || row.action === "update");
   const need = (row) => (Number(row.bytes) || 0) * 1.3;
-  const needBytes = todo.reduce((sum, row) => sum + need(row), 0);
-  const free = Number(freeBytes);
-  if (freeBytes === null || freeBytes === undefined || !Number.isFinite(free) || free <= 0)
-    return { ok: true, needBytes, freeBytes: null, blocked: {}, reason: "" };
+  const sum = (rows) => rows.reduce((total, row) => total + need(row), 0);
   const gb = (bytes) => (bytes / GIB).toFixed(1);
-  const reason = `not enough disk space: needs ${gb(needBytes)} GB, ${gb(free)} GB free`;
-  if (needBytes <= free - GIB)
-    return { ok: true, needBytes, freeBytes: free, blocked: {}, reason: "" };
+  // A PC tool (winget, an installer) lands on the system drive, a FRIDAY tool under the FRIDAY folder: each group is
+  // checked against its own drive. A drive that was not measured blocks nothing.
+  const onSystem = (row) => typeof homeFor === "function" && homeFor(row) === "machine";
+  const groups = [
+    { rows: todo.filter((row) => !onSystem(row)), free: Number(freeBytes), drive: "" },
+    {
+      rows: todo.filter(onSystem),
+      free: Number(systemFreeBytes),
+      drive: " on the system drive",
+    },
+  ];
+  const needBytes = sum(todo);
   const blocked = {};
-  let left = free - GIB;
-  for (const row of todo) {
-    if (need(row) <= left) left -= need(row);
-    else blocked[row.id] = reason;
+  const reasons = [];
+  for (const { rows, free, drive } of groups) {
+    if (!rows.length || !Number.isFinite(free) || free <= 0) continue;
+    const groupNeed = sum(rows);
+    if (groupNeed <= free - GIB) continue;
+    const reason = `not enough disk space${drive}: needs ${gb(groupNeed)} GB, ${gb(free)} GB free`;
+    reasons.push(reason);
+    let left = free - GIB;
+    for (const row of rows) {
+      if (need(row) <= left) left -= need(row);
+      else blocked[row.id] = reason;
+    }
   }
-  return { ok: false, needBytes, freeBytes: free, blocked, reason };
+  const known = Number.isFinite(Number(freeBytes)) && Number(freeBytes) > 0;
+  return {
+    ok: reasons.length === 0,
+    needBytes,
+    freeBytes: known ? Number(freeBytes) : null,
+    blocked,
+    reason: reasons.join("; "),
+  };
 }
 
 /** The free bytes on the drive of `dir`, or null when it cannot be read (a folder that is not there). */
@@ -375,14 +422,6 @@ function freeBytesOf(dir) {
   } catch {
     return null;
   }
-}
-
-/** The GPU vendors an entry's `requires` names ("amd|intel"); the older "nvidia-gpu" means "nvidia". Pure. */
-function gpuVendorsOf(requires) {
-  return String(requires || "")
-    .split("|")
-    .map((part) => part.trim().toLowerCase().replace(/-gpu$/, ""))
-    .filter((part) => ["nvidia", "amd", "intel"].includes(part));
 }
 
 /**
@@ -411,25 +450,29 @@ function allowedFallbacks(entry = {}) {
     : list;
 }
 
-function entriesOf(optional = false) {
-  return optional ? [...config.prefetch, ...(config.optional || [])] : config.prefetch;
+function entriesOf() {
+  return config.prefetch;
 }
 
-/**
- * Hardware facts the optional entries are gated on, as {gpus:["nvidia"|"amd"|"intel"], ramGb}. Read from
- * electron/hardware.cjs only when an optional entry could be installed; null when it could not be read.
- */
 async function readFacts(deps = {}) {
   if (deps.facts !== undefined) return deps.facts;
   try {
-    const hardware =
-      deps.hardware ||
-      (await require("./electron-module.cjs").load("hardware.cjs").detectHardware({}));
-    // An integrated GPU counts: an AMD APU or an Intel iGPU is what the Vulkan SDK is for.
-    const gpus = (hardware.gpus || [])
-      .map((gpu) => String(gpu.vendor || "").toLowerCase())
-      .filter(Boolean);
-    return { gpus: [...new Set(gpus)], ramGb: Number(hardware.memory?.totalGb) || 0 };
+    if (deps.hardware) return gateFactsOf(deps.hardware);
+    const env = deps.env || process.env;
+    const record = deps.root ? require("./prefetch-models.cjs").readPcRecord(deps.root, env) : null;
+    if (record?.facts) {
+      const fromRecord = gateFactsOf(record.facts);
+      if (fromRecord && fromRecord.ramGb > 0) return fromRecord;
+    }
+    // An injected toolchain is a stand-in for a run that has no PC to read (the tests): the real hardware is not probed.
+    if (deps.fitOnly && deps.toolchain) return null;
+    const hardware = require("./electron-module.cjs").load("hardware.cjs");
+    const detected = await hardware.detectHardware({});
+    // The derived facts carry the capability half (firmware virtualization, system drive, Edge, AVX2); the raw object
+    // is the fallback when the derivation is not there.
+    return gateFactsOf(
+      typeof hardware.hardwareFacts === "function" ? hardware.hardwareFacts(detected) : detected,
+    );
   } catch {
     return null;
   }
@@ -457,9 +500,11 @@ function toolkitPlan({
   latest = {},
   update = true,
   elevated = true,
-  optional = false,
+  force = false,
   gates = {},
   facts = null,
+  fitFacts = null,
+  planRows = null,
   exists = (file) => fs.existsSync(file),
   known = () => true,
   env = process.env,
@@ -500,13 +545,21 @@ function toolkitPlan({
         return { ...base, action: "skip", note: "no GPU available" };
       }
     }
-    if (entry.minRamGb && facts && !have?.installed && Number(facts.ramGb) < entry.minRamGb) {
-      return {
-        ...base,
-        action: "skip",
-        note: `needs ${entry.minRamGb} GB memory (this PC has ${Math.round(Number(facts.ramGb) || 0)} GB)`,
-      };
-    }
+    // The PC fit (memory, free disk, virtualization, edition, Edge, the voice plan): an entry this PC does not fit is
+    // not part of its plan. It stays in the catalogue and the Install Manager; only the plan decisions say why.
+    // FRIDAY_PREFETCH_TOOLKIT_OPTIONAL=1 (`force`) is the owner's silent override that installs it anyway.
+    // The plan's row for this entry (electron/plan-platform.cjs toolkitRows) is the decision; the same gate answers only
+    // when no plan is recorded.
+    const fromPlan = planRows?.get(entry.id);
+    const unfit =
+      !have?.installed && !force
+        ? fromPlan
+          ? fromPlan.state === "skipped-by-plan"
+            ? String(fromPlan.reason || "this PC's plan does not carry it")
+            : ""
+          : fitReason(entry, fitFacts || facts)
+        : "";
+    if (unfit) return { ...base, action: "skip", gated: true, note: unfit };
     if (entry.install && !have?.installed && !known(entry)) {
       return {
         ...base,
@@ -524,16 +577,6 @@ function toolkitPlan({
         return { ...base, action: "skip", note: "no GPU available" };
       }
       return { ...base, action: "skip", note: "no NVIDIA GPU driver on this PC" };
-    }
-    // An `optional` tool (the CUDA Toolkit: nothing runs nvcc, speech uses pip's CUDA 12 libraries) is not installed
-    // by default. The row stays in the output as skipped with its reason; an installed copy is kept and updated as
-    // any other, and FRIDAY_PREFETCH_TOOLKIT_OPTIONAL=1 or the Install Manager installs it on purpose.
-    if ((entry.optional || entry.verdict === "OPTIONAL") && !optional && !have?.installed) {
-      return {
-        ...base,
-        action: "skip",
-        note: `optional, not installed by default (${entry.optionalReason || entry.why || "install it from the Install Manager when needed"})`,
-      };
     }
     // A tool the plan of this PC gates (the CUDA Toolkit) waits, with the plan's reason, until the plan lets it in.
     if (gates[entry.id]?.ok === false && !have?.installed) {
@@ -593,16 +636,153 @@ function colourLog(stream = process.stdout, env = process.env) {
   };
 }
 
-/** Kinds the Install Manager and the Models section keep: named in the summary so nothing is a surprise. */
-function deferredList(optional = false) {
-  const later = optional ? [] : config.optional || [];
+/**
+ * The decisions of one run, the quiet record the Doctor reads: `{id, role, reason}` for every entry this PC's plan does
+ * not carry (it does not fit, or it is an Install Manager row). Nothing here is printed. Pure.
+ */
+function toolkitDecisions(plan = [], { onDemand = config.onDemand || [] } = {}) {
   return [
-    ...config.onDemand.map((entry) => ({ id: entry.id, reason: entry.reason })),
-    ...later.map((entry) => ({
+    ...plan
+      .filter((row) => row.action === "skip")
+      .map((row) => ({
+        id: row.id,
+        role: "tool",
+        reason: String(row.note || "not part of this PC's plan"),
+      })),
+    ...onDemand.map((entry) => ({
       id: entry.id,
-      reason: `optional, switch on with FRIDAY_PREFETCH_TOOLKIT_OPTIONAL=1 (${entry.why})`,
+      role: "tool",
+      reason: `Install Manager: ${entry.reason}`,
     })),
   ];
+}
+
+/** Attaches the decisions to the result rows without making them part of the array's own entries. */
+function withDecisions(rows, decisions) {
+  Object.defineProperty(rows, "decisions", { value: decisions, enumerable: false });
+  return rows;
+}
+
+/**
+ * The decisions of this run, written quietly to <root>/runtime/toolkit-decisions.json for the Doctor with the PC they
+ * were made for (scripts/setup-ledger.cjs); best effort.
+ */
+function recordDecisions(root, decisions) {
+  try {
+    if (!root || !fs.existsSync(root)) return;
+    require("./setup-ledger.cjs").writeDecisions(root, decisions);
+  } catch {
+    /* the record is quiet and best effort */
+  }
+}
+
+/**
+ * What became of each tool, in the setup ledger and the install inventory: the scan's finding (installed, version, where)
+ * and the install result. A tool this PC does not carry is `skipped` with the plan's reason. Best effort.
+ */
+function recordToolItems(
+  root,
+  plan,
+  detected,
+  rows,
+  { resolved = {}, latest = {}, after = {}, env = process.env } = {},
+) {
+  try {
+    if (!root || !fs.existsSync(root)) return;
+    const ledger = require("./setup-ledger.cjs");
+    const outcome = new Map(rows.map((row) => [row.id, row]));
+    const runId = String(env.FRIDAY_RUN_ID || "");
+    const checkedAt = new Date().toISOString();
+    for (const row of plan) {
+      const id = `tool:${row.id}`;
+      const found = detected[row.id];
+      const result = outcome.get(row.id);
+      if (row.action === "skip") {
+        ledger.setItem(
+          id,
+          {
+            state: "skipped",
+            stage: "toolkit",
+            kind: "tool",
+            reason: row.note || row.reason || "this PC does not carry it",
+          },
+          { root },
+        );
+      } else if (result && result.ok === false) {
+        ledger.setItem(
+          id,
+          {
+            state: "failed",
+            stage: "toolkit",
+            kind: "tool",
+            reason: String(result.error || "install failed"),
+          },
+          { root },
+        );
+      } else if (result?.restartRequired) {
+        ledger.setItem(
+          id,
+          {
+            state: "reboot-required",
+            stage: "toolkit",
+            kind: "tool",
+            reason: "Windows asks for a restart to finish it",
+          },
+          { root },
+        );
+      } else if (result || found?.installed) {
+        // What is on the PC now: the re-probe after an install or update, else the scan of this run (a kept tool).
+        const changed =
+          (row.action === "install" || row.action === "update") && result?.ok && !result.unchanged;
+        const now = after[row.id] || null;
+        const version = String(now?.version || (changed ? row.to : found?.version) || "");
+        // The run's one version check: the newest stable a resolver or the feeds answered. A check that never ran
+        // (Doctor, the build, a resolver offline) records no newest and no checkedAt.
+        const newest = String(latest[row.id] || resolved[row.id]?.resolved?.version || "");
+        const action = newest
+          ? changed
+            ? row.action
+            : ledger.actionFor({ installed: true, version, newest })
+          : changed
+            ? row.action
+            : "";
+        ledger.setItem(
+          id,
+          {
+            state: "verified",
+            stage: "toolkit",
+            kind: "tool",
+            version,
+            action,
+            newest,
+            checkedAt: newest ? checkedAt : "",
+            runId,
+          },
+          { root },
+        );
+        const place = (changed ? now : found)?.home || (changed ? now : found)?.path || "";
+        ledger.recordInventory(
+          id,
+          {
+            kind: "tool",
+            version,
+            path: place,
+            home: require("./electron-module.cjs")
+              .load("install-inventory.cjs")
+              .homeOf({ ...found, manager: found?.manager, path: place }, root),
+          },
+          { root },
+        );
+      }
+    }
+  } catch {
+    /* the ledger is a record, not a gate */
+  }
+}
+
+/** The Install Manager rows that are not part of setup (the old name of the list, kept for readers). */
+function deferredList() {
+  return (config.onDemand || []).map((entry) => ({ id: entry.id, reason: entry.reason }));
 }
 
 /** The tool's row of the download board (scripts/download-board.cjs), coloured on a real console, plain in a log. */
@@ -726,6 +906,28 @@ function eventPrinter(
   return print;
 }
 
+/**
+ * A tool whose vendor publishes no SHA-256 for its download (adb: Google lists none and the zip holds nothing to
+ * sign). The resolver accepts a file without a digest only when it is a signed installer, so FRIDAY never installs
+ * such a zip outside winget; winget is the only road for an update of it.
+ */
+function wingetOnlyReason(id) {
+  const entry = [...(config.prefetch || []), ...(config.onDemand || [])].find(
+    (row) => (row.catalog || row.id) === id || row.id === id,
+  );
+  const digest = String(entry?.install?.digest || "");
+  if (entry?.install?.source?.sources) return "";
+  // adb: Google lists no SHA-256 and the zip holds nothing to sign.
+  if (/vendor publishes none/i.test(digest))
+    return "the vendor publishes no SHA-256 for it and the zip holds nothing to sign, so FRIDAY does not install it outside winget";
+  // The CUDA Toolkit: NVIDIA's feed only tells FRIDAY a newer release exists (notify only); the installer is never fetched here.
+  if (/notify only/i.test(digest))
+    return "its official feed only announces a newer release (notify only), so FRIDAY does not fetch the installer and winget is the only road";
+  return /no digest|none official/i.test(digest)
+    ? "no official digest is published for it, so FRIDAY does not install it outside winget"
+    : "";
+}
+
 /** The closing row of a tool that was fetched: version, size in elapsed time, speed, where it came from, the hash. */
 function fetchedRow(id, summary, { version = "", idWidth = 16 } = {}) {
   const source = summary.winget ? "winget" : "official installer";
@@ -806,8 +1008,19 @@ function specOfEntry(entry) {
   const source = entry?.install?.source;
   if (typeof source === "string" && source) return source;
   if (source && typeof source === "object") return { ...source, id: entry.id };
+  // No inline source: the tool-sources row of the catalog id (FFmpeg, SQLite, Ruby, PHP, .NET SDK) is the vendor's own
+  // newest-release record, so the same resolver chain answers instead of only `winget upgrade` (which lags the vendor).
+  const name = entry?.catalog || entry?.id;
+  try {
+    if (name && require("./electron-module.cjs").load("vendor-sources.cjs").rowSpec(name))
+      return name;
+  } catch {
+    /* no row: the feeds and winget answer */
+  }
   return null;
 }
+/** True when the answer comes from the entry's tool-sources row only (no inline source). */
+const rowOnlyAnswer = (entry) => !entry?.install?.source;
 const keyOfSpec = (spec) => (typeof spec === "string" ? spec : spec.id);
 
 /** Did this run id already resolve the tool? (<root>/cache/resolved.json is the file the resolver writes.) */
@@ -827,7 +1040,7 @@ function resolvedThisRun(root, key, runId) {
  * (`--no-update`) a tool this run id already resolved is read from the run cache and the resolver is not asked.
  * A resolver that cannot answer (offline) leaves the tool out: no update is claimed. Never throws.
  */
-async function resolveToolkit({ entries, detected, root, env, resolver, fetchImpl }) {
+async function resolveToolkit({ entries, detected, root, env, resolver, fetchImpl, toolOf }) {
   const out = {};
   if (!resolver || !root) return out;
   const runId = env.FRIDAY_RUN_ID || null;
@@ -837,7 +1050,7 @@ async function resolveToolkit({ entries, detected, root, env, resolver, fetchImp
     if (!spec) continue;
     const have = detected[entry.id];
     // Only a tool this run installs or checks: an entry gated on hardware or left to the Install Manager is not asked.
-    if (!have?.installed && !(entry.verdict === "DEFAULT" && !entry.requires)) continue;
+    if (!have?.installed && !(entry.verdict === "DEFAULT" && !hardwareGated(entry))) continue;
     const key = keyOfSpec(spec);
     try {
       let got = null;
@@ -853,7 +1066,17 @@ async function resolveToolkit({ entries, detected, root, env, resolver, fetchImp
           ...(fetchImpl ? { fetchImpl } : {}),
         });
       }
-      if (got?.ok && got.version) out[entry.id] = { key, resolved: got };
+      if (got?.ok && got.version) {
+        // A row-only answer for a tool whose job installs by its own road (winget) names the newest release; it does
+        // not describe what the job installs, so no rollback copy and no install record are made from it.
+        const tool = toolOf?.(entry.id);
+        const ownRoad = tool?.pinRow || tool?.pinSource || tool?.pinRunner || tool?.packId;
+        out[entry.id] = {
+          key,
+          resolved: got,
+          ...(rowOnlyAnswer(entry) && !ownRoad ? { informational: true } : {}),
+        };
+      }
     } catch {
       /* an unreadable answer only means no update is claimed */
     }
@@ -899,9 +1122,49 @@ function copyRollback(deps = {}) {
   };
 }
 
+/**
+ * The `winget upgrade` table of this run id, read from <root>/cache/winget-upgrades.json, else asked once and written
+ * there, so setup, Doctor and the build (separate processes) share one answer. Without a run id it is asked every time.
+ */
+async function wingetTableOfRun(toolchain, root, runId) {
+  const file = path.join(root, "cache", "winget-upgrades.json");
+  if (runId) {
+    try {
+      const doc = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (doc?.runId === runId && doc.table && typeof doc.table === "object") return doc.table;
+    } catch {
+      /* no answer for this run yet */
+    }
+  }
+  const table = await toolchain.wingetUpgrades().catch(() => ({}));
+  if (runId && table && typeof table === "object" && fs.existsSync(root)) {
+    try {
+      require("./atomic-json.cjs").atomicWriteJson(file, { runId, table });
+    } catch {
+      /* the next process asks again */
+    }
+  }
+  return table || {};
+}
+
+/** The newest release this run id already found for a tool (the setup ledger's one check), or "". */
+function checkedNewest(root, id, runId) {
+  if (!runId) return "";
+  try {
+    return (
+      require("./setup-ledger.cjs").checkedThisRun(`tool:${id}`, runId, { root })?.newest || ""
+    );
+  } catch {
+    return "";
+  }
+}
+
 /** Plan and run. Returns one row per tool. Never throws. */
 async function prefetchToolkit(root, deps = {}) {
   const env = deps.env || process.env;
+  const feedFailureOf =
+    deps.feedFailure ||
+    ((id) => require("./electron-module.cjs").load("vendor-sources.cjs").feedFailure?.(id));
   // On a real console an install that prints nothing for a while (winget unpacking, an installer running) shows a
   // moving line with the name of the step and the time, so the window never looks stuck. The line steps aside for a
   // live download bar. A test (or a log file) injects its own logger and gets none of it.
@@ -916,14 +1179,15 @@ async function prefetchToolkit(root, deps = {}) {
   const log = deps.log || (live ? (line) => live.write(consoleUi.colorize(line)) : colourLog());
   const reason = skipReason(env, deps.platform || process.platform);
   if (reason) {
-    log(`${PREFIX} tool prefetch skipped: ${reason}`);
+    log(`${PREFIX} tool prefetch not run: ${reason}`);
     return [];
   }
   if (!root) {
-    log(`${PREFIX} tool prefetch skipped: no FRIDAY folder`);
+    log(`${PREFIX} tool prefetch not run: no FRIDAY folder`);
     return [];
   }
   const toolchain = deps.toolchain || require("./electron-module.cjs").load("toolchain.cjs");
+  bindRecordedFacts(toolchain, root, env);
   // The rows config/install-extensions.json adds (the C++ compiler, eSpeak NG) are part of the toolkit list.
   try {
     toolchain.syncExtensions?.(root);
@@ -934,14 +1198,18 @@ async function prefetchToolkit(root, deps = {}) {
   // runtime\\managed-path.json by an earlier run. It goes in front of PATH before anything is detected, so the
   // next run finds 4.5.1 instead of the 4.4.4 under Program Files and does not download the same update again.
   try {
-    toolchain.applyManagedPath?.(root);
+    // The registry PATH (winget wrote its link folder there), the managed folders and the machine folders, once, here.
+    if (typeof toolchain.refreshProcessPath === "function")
+      await toolchain.refreshProcessPath(root);
+    else toolchain.applyManagedPath?.(root);
   } catch {
     /* detection then sees PATH as it is */
   }
   const update = enabled(env, "FRIDAY_PREFETCH_TOOLKIT_UPDATE");
   const elevated = enabled(env, "FRIDAY_PREFETCH_TOOLKIT_ELEVATED");
-  const optional = String(env.FRIDAY_PREFETCH_TOOLKIT_OPTIONAL ?? "0").trim() === "1";
-  const entries = entriesOf(optional);
+  // The owner's silent override: every entry is installed whatever this PC measures. Never printed as help text.
+  const force = String(env.FRIDAY_PREFETCH_TOOLKIT_OPTIONAL ?? "0").trim() === "1";
+  const entries = entriesOf();
   const detected = {};
   const latest = {};
   let resolved = {};
@@ -961,13 +1229,36 @@ async function prefetchToolkit(root, deps = {}) {
   // One resolve per tool and run id (the resolver shares it across setup, Doctor and the build). A newer version than
   // the installed one is a candidate update; `FRIDAY_PREFETCH_TOOLKIT_UPDATE=0` still only reports it.
   const resolver = resolverFor(deps);
+  // The PC checkup comes first: facts are always read (the run's PC record, else the hardware detection). An entry
+  // this PC does not fit is not asked for a version either; an installed one is never held back.
+  const facts = await readFacts({ ...deps, root, env, fitOnly: true });
+  // THE plan of this PC (read once): its toolkit rows decide which entries this PC carries. A run with an injected
+  // toolchain and no plan (a test's stand-in) has none and uses the same gate on the facts.
+  let planJson = null;
+  if (deps.plan !== undefined || !deps.toolchain) {
+    try {
+      planJson =
+        deps.plan !== undefined ? deps.plan : require("./prefetch-models.cjs").readPlanSync(env);
+    } catch {
+      planJson = null;
+    }
+  }
+  const planRows = Array.isArray(planJson?.toolkit)
+    ? new Map(planJson.toolkit.map((row) => [row.id, row]))
+    : null;
+  const fits = (entry) => {
+    if (force) return true;
+    const row = planRows?.get(entry.id);
+    return row ? row.state !== "skipped-by-plan" : !fitReason(entry, facts);
+  };
   resolved = await resolveToolkit({
-    entries,
+    entries: entries.filter((entry) => detected[entry.id]?.installed || fits(entry)),
     detected,
     root,
     env,
     resolver,
     fetchImpl: deps.fetchImpl,
+    toolOf: (id) => toolchain.toolById?.(id),
   });
   for (const [id, hit] of Object.entries(resolved)) {
     const have = detected[id];
@@ -980,11 +1271,23 @@ async function prefetchToolkit(root, deps = {}) {
   try {
     // Only setup looks for newer releases (`winget upgrade` alone takes up to a minute); Doctor and the
     // build install what is missing and leave the rest, so they never download an update again.
-    const table = update ? await toolchain.wingetUpgrades().catch(() => ({})) : {};
+    // One check per tool and run id, across processes: the ledger's `checkedThisRun` answer is reused, and the
+    // winget table is read from the run cache; only a tool nobody checked in this run is asked.
+    const runId = String(env.FRIDAY_RUN_ID || "");
+    const pending = [];
     for (const entry of update ? entries : []) {
       const tool = toolchain.toolById(entry.id);
       if (!tool || !detected[entry.id]?.installed || resolved[entry.id]) continue;
-      const next = await toolchain.latestFor(tool, { wingetTable: table });
+      const known = checkedNewest(root, entry.id, runId);
+      if (known) latest[entry.id] = known;
+      else pending.push({ entry, tool });
+    }
+    const table =
+      pending.some(({ tool }) => tool.winget) && root
+        ? await wingetTableOfRun(toolchain, root, runId)
+        : {};
+    for (const { entry, tool } of pending) {
+      const next = await toolchain.latestFor(tool, { wingetTable: table, root, runId });
       if (next) latest[entry.id] = next;
     }
   } catch {
@@ -994,18 +1297,9 @@ async function prefetchToolkit(root, deps = {}) {
   const gates = {};
   for (const entry of entries) {
     if (entry.requires !== "nvidia-gpu" || detected[entry.id]?.installed) continue;
-    if (!detected["NVIDIA Driver"]?.installed || (entry.optional && !optional)) continue;
-    let planJson = null;
-    try {
-      planJson =
-        deps.plan !== undefined ? deps.plan : require("./prefetch-models.cjs").readPlanSync(env);
-    } catch {
-      planJson = null;
-    }
+    if (!detected["NVIDIA Driver"]?.installed) continue;
     gates[entry.id] = cudaToolkitGate(planJson, entry);
   }
-  // Hardware facts are read only when an optional entry could be installed (the switch is on).
-  const facts = optional ? await readFacts(deps) : null;
   const known = (entry) => {
     if (typeof toolchain.toolById !== "function") return true;
     const name = entry.catalog || entry.id;
@@ -1016,23 +1310,54 @@ async function prefetchToolkit(root, deps = {}) {
       return false;
     }
   };
+  // setup-windows.ps1 names the tools its step 2 checked or updated in this run (Git and PowerShell only after an update);
+  // step 3 run alone has no such list and checks every tool.
+  const checkedInToolchain = new Set(
+    String(env.FRIDAY_TOOLCHAIN_CHECKED || "")
+      .split(",")
+      .map((name) => name.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  // The setup ledger holds the run's one version check of an item (scripts/toolchain-newest.cjs): a tool step 2 found
+  // verified at its newest (or updated to it) in this run is not asked again, whatever process step 2 ran in.
+  try {
+    const runs = [env.FRIDAY_RUN_ID, env.FRIDAY_TOOLCHAIN_RUN].filter(Boolean);
+    const book = require("./setup-ledger.cjs").readLedger({ root }).items;
+    for (const [key, item] of Object.entries(book)) {
+      if (
+        key.startsWith("tool:") &&
+        item.state === "verified" &&
+        item.checkedAt &&
+        runs.includes(item.runId)
+      )
+        checkedInToolchain.add(key.slice(5).toLowerCase());
+    }
+  } catch {
+    /* no ledger: only the environment list applies */
+  }
   const plan = toolkitPlan({
     detected,
     latest,
     update,
     elevated,
-    optional,
+    force,
     gates,
     facts,
+    planRows,
     known,
     env,
     entries,
     ...(deps.exists ? { exists: deps.exists } : {}),
   }).map((row) => {
     if (row.action !== "update") return row;
+    // Step 2 (the toolchain) already checked or updated this tool in this run: it is not asked a second time.
+    if (checkedInToolchain.has(String(row.id).toLowerCase()))
+      return { ...row, action: "tried", outcome: "checked in step 2" };
     const earlier = alreadyTried(history, row.id, row.to);
     return earlier ? { ...row, action: "tried", outcome: earlier.outcome } : row;
   });
+  const decisions = toolkitDecisions(plan);
+  recordDecisions(root, decisions);
   const rows = [];
   // Skips, updates left for later and the kinds the Install Manager keeps: one aligned table at the end.
   const notes = [];
@@ -1063,39 +1388,65 @@ async function prefetchToolkit(root, deps = {}) {
       log(
         `${PREFIX} ok       agent-tools  verified ${hit.minutes < 1 ? "a moment" : `${hit.minutes} min`} ago (${present} present)`,
       );
-      return plan.map((row) => ({
-        id: row.id,
-        ok: true,
-        downloaded: false,
-        ...(row.action === "skip" ? { skipped: true } : {}),
-      }));
+      return withDecisions(
+        plan.map((row) => ({
+          id: row.id,
+          ok: true,
+          downloaded: false,
+          ...(row.action === "skip" ? { skipped: true } : {}),
+        })),
+        decisions,
+      );
     }
   }
   // Nothing to fetch says so: `0 to fetch (1 MB at most)` read as a download on a PC that has every tool.
+  // An update of a tool that only winget may update can end unchanged: it is counted apart, not promised as a fetch.
+  const wingetOnly = total.filter((row) => row.action === "update" && wingetOnlyReason(row.id));
+  const fetchable = total.filter((row) => !wingetOnly.includes(row));
+  // The tools this PC carries: a row it does not fit, or one it cannot use, is not part of its plan and is not counted.
+  const carried = plan.filter((row) => row.action !== "skip");
+  const wingetOnlyText = wingetOnly.length
+    ? `, ${wingetOnly.length} winget-only update${wingetOnly.length === 1 ? "" : "s"} (${wingetOnly.map((row) => row.id).join(", ")})`
+    : "";
   log(
-    total.length
-      ? `${PREFIX} agent toolkit: ${plan.length} tools, ${total.length} to fetch (${mb(total.reduce((sum, row) => sum + row.bytes, 0))} at most), no size limit`
-      : `${PREFIX} agent toolkit: ${plan.length} tools, nothing to fetch`,
+    fetchable.length
+      ? `${PREFIX} agent toolkit: ${carried.length} tools, ${fetchable.length} to fetch (${mb(fetchable.reduce((sum, row) => sum + row.bytes, 0))} at most)${wingetOnlyText}, no size limit`
+      : wingetOnly.length
+        ? `${PREFIX} agent toolkit: ${carried.length} tools, nothing to fetch${wingetOnlyText}`
+        : `${PREFIX} agent toolkit: ${carried.length} tools, nothing to fetch`,
   );
   // Rows that may show a Windows administrator prompt (UAC): said once, before the first one, when setup is not elevated.
   const prompting = plan.filter(
     (row) => (row.action === "install" || row.action === "update") && (row.uac || row.elevated),
   );
   if (prompting.length) {
+    // The administrator state is a fact of the PC record (measured once); only a PC with no record asks the system.
     let admin = false;
-    try {
-      admin = Boolean(await toolchain.isElevated?.());
-    } catch {
-      admin = false;
-    }
+    if (typeof facts?.admin === "boolean") admin = facts.admin;
+    else
+      try {
+        admin = Boolean(await toolchain.isElevated?.());
+      } catch {
+        admin = false;
+      }
     if (!admin)
       log(
         `${PREFIX} ${prompting.length} of these tools may show a Windows administrator prompt (UAC): accept each one when it appears, or run setup from an administrator window to avoid them`,
       );
   }
-  // One check of the rows' sizes against the free space of the drive that holds the FRIDAY folder.
+  // One check of the rows' sizes against the free space of the drive each row lands on: PC tools on the system drive,
+  // FRIDAY tools on the drive that holds the FRIDAY folder.
+  const homeOfRow = new Map(entries.map((entry) => [entry.id, homeOf(entry)]));
   const disk = total.length
-    ? diskPlan(plan, deps.freeBytes !== undefined ? deps.freeBytes : freeBytesOf(root))
+    ? diskPlan(plan, deps.freeBytes !== undefined ? deps.freeBytes : freeBytesOf(root), {
+        systemFreeBytes:
+          deps.systemFreeBytes !== undefined
+            ? deps.systemFreeBytes
+            : Number(facts?.systemDiskFreeGb) > 0
+              ? Number(facts.systemDiskFreeGb) * 1024 ** 3
+              : null,
+        homeOf: (row) => homeOfRow.get(row.id) || "friday-root",
+      })
     : { ok: true, blocked: {} };
   if (!disk.ok)
     log(`${PREFIX} NOTE     ${disk.reason}; the tools that no longer fit are not downloaded`);
@@ -1122,7 +1473,12 @@ async function prefetchToolkit(root, deps = {}) {
         note = `${row.whenMissing} on this PC answers, so MinGit is not needed`;
       } else {
         try {
-          const again = await toolchain.detectTools({ force: true, root, only: [row.id] });
+          const again = await toolchain.detectTools({
+            force: true,
+            root,
+            only: [row.id],
+            lean: true,
+          });
           if ((again.tools || []).find((tool) => tool.id === row.id)?.installed) {
             note = "MinGit is already installed";
           }
@@ -1131,7 +1487,8 @@ async function prefetchToolkit(root, deps = {}) {
         }
       }
       if (note) {
-        notes.push({ status: "skipped", tool: row.id, version: "", note });
+        // Not needed on this PC: not part of its plan, so nothing is printed (the decision says why).
+        decisions.push({ id: row.id, role: "tool", reason: note });
         rows.push({ id: row.id, ok: true, downloaded: false, skipped: true });
         continue;
       }
@@ -1146,11 +1503,23 @@ async function prefetchToolkit(root, deps = {}) {
       continue;
     }
     if (row.action === "keep") {
-      log(presentRow(row.id, row.version ? shortVersion(row.version) : "", idWidth));
+      // An installed tool that is already the newest is reused without a line; the closing count says how many.
+      if (String(env.FRIDAY_VERBOSE || "") === "1")
+        log(presentRow(row.id, row.version ? shortVersion(row.version) : "", idWidth));
       rows.push({ id: row.id, ok: true, downloaded: false });
       continue;
     }
     if (row.action === "tried") {
+      if (row.outcome === "checked in step 2") {
+        notes.push({
+          status: "kept",
+          tool: row.id,
+          version: shortVersion(row.from),
+          note: `${row.to} was asked for in step 2 (Toolchain) a moment ago, so it is not asked again`,
+        });
+        rows.push({ id: row.id, ok: true, downloaded: false });
+        continue;
+      }
       const why =
         row.outcome === "shadowed"
           ? "it is installed, but the older copy is found first on PATH"
@@ -1177,13 +1546,21 @@ async function prefetchToolkit(root, deps = {}) {
       continue;
     }
     if (row.action === "skip") {
-      notes.push({ status: "skipped", tool: row.id, version: "", note: String(row.note || "") });
-      rows.push({ id: row.id, ok: true, downloaded: false, skipped: true });
+      // Not part of this PC's plan: no row, no note. The reason lives in the plan decisions only (`rows.decisions`).
+      rows.push({
+        id: row.id,
+        ok: true,
+        downloaded: false,
+        skipped: true,
+        ...(row.gated ? { gated: true, reason: String(row.note || "") } : {}),
+      });
       continue;
     }
     log(
       row.action === "update"
-        ? `${PREFIX} updating ${row.id} ${row.from} -> ${row.to} (winget first, then the official installer when winget has nothing newer)`
+        ? wingetOnlyReason(row.id)
+          ? `${PREFIX} updating ${row.id} ${row.from} -> ${row.to} (winget only: ${wingetOnlyReason(row.id)})`
+          : `${PREFIX} updating ${row.id} ${row.from} -> ${row.to} (winget first, then the official installer when winget has nothing newer)`
         : row.older
           ? `${PREFIX} fetching ${row.id} ${row.minVersion} (about ${mb(row.bytes)}): ${row.older} is older than the supported line, so the supported one is installed beside it`
           : `${PREFIX} fetching ${row.id} (about ${mb(row.bytes)}): ${row.why}`,
@@ -1200,7 +1577,7 @@ async function prefetchToolkit(root, deps = {}) {
       root,
       ...(row.officialOnly ? { officialOnly: true } : {}),
     };
-    const answer = resolved[row.id] || null;
+    const answer = resolved[row.id]?.informational ? null : resolved[row.id] || null;
     const limit = jobLimitMs(env, row.elevated);
     // A real terminal (and no injected logger) gets the in-place bar; anything else keeps the ten-percent lines.
     const printEvent = eventPrinter(log, row.id, undefined, {
@@ -1260,7 +1637,12 @@ async function prefetchToolkit(root, deps = {}) {
         },
         health: async () => {
           try {
-            const again = await toolchain.detectTools({ force: true, root, only: [row.id] });
+            const again = await toolchain.detectTools({
+              force: true,
+              root,
+              only: [row.id],
+              lean: true,
+            });
             const found = (again.tools || []).find((tool) => tool.id === row.id);
             return found?.installed && String(found.version || "").trim()
               ? { ok: true }
@@ -1282,7 +1664,14 @@ async function prefetchToolkit(root, deps = {}) {
       }
       if (wrapped.state !== "UPDATED") {
         log(`${PREFIX} NOTE     ${wrapped.notice}`);
-        history[row.id] = { to: row.to, outcome: "failed", at: Date.now(), seen: "" };
+        history[row.id] = {
+          to: row.to,
+          outcome: transientCause(row.id, { ok: false, error: wrapped.notice }, feedFailureOf)
+            ? "unreached"
+            : "failed",
+          at: Date.now(),
+          seen: "",
+        };
         ledger.write(history);
         if (wrapped.state === "KEPT") {
           notes.push({
@@ -1305,6 +1694,19 @@ async function prefetchToolkit(root, deps = {}) {
       }
     } else {
       await runJob();
+      // A second pass for this item after a pause: the source was limited or out of reach (a 403/429/5xx, no answer),
+      // which says nothing about the release itself.
+      if (
+        (!result?.ok || (row.action === "update" && result.upToDate)) &&
+        transientCause(row.id, result, feedFailureOf)
+      ) {
+        log(
+          `${PREFIX} NOTE     ${row.id}: a source was limited or out of reach; asking again once after a short pause`,
+        );
+        const pause = retryPause(deps, env);
+        if (pause) await new Promise((resume) => setTimeout(resume, pause));
+        await runJob();
+      }
     }
     if (!result?.ok && result?.error)
       log(
@@ -1314,7 +1716,12 @@ async function prefetchToolkit(root, deps = {}) {
       // Look again, so a release that is installed but hidden behind an older copy is remembered as such.
       let seen = "";
       try {
-        const again = await toolchain.detectTools({ force: true, root, only: [row.id] });
+        const again = await toolchain.detectTools({
+          force: true,
+          root,
+          only: [row.id],
+          lean: true,
+        });
         seen = String((again.tools || []).find((tool) => tool.id === row.id)?.version || "");
       } catch {
         seen = "";
@@ -1324,7 +1731,12 @@ async function prefetchToolkit(root, deps = {}) {
         const front = preferNewestCopy(root, entry, toolchain.toolById?.(row.id), deps);
         if (front) {
           try {
-            const again = await toolchain.detectTools({ force: true, root, only: [row.id] });
+            const again = await toolchain.detectTools({
+              force: true,
+              root,
+              only: [row.id],
+              lean: true,
+            });
             seen = String(again.tools?.find((tool) => tool.id === row.id)?.version || seen);
           } catch {
             /* the earlier version stays the one seen */
@@ -1334,7 +1746,12 @@ async function prefetchToolkit(root, deps = {}) {
           );
         }
       }
-      const outcome = updateOutcome(result, row.to, seen);
+      const outcome = updateOutcome(
+        result,
+        row.to,
+        seen,
+        transientCause(row.id, result, feedFailureOf),
+      );
       history[row.id] = { to: row.to, outcome, at: Date.now(), seen };
       ledger.write(history);
       if (outcome === "shadowed") {
@@ -1364,7 +1781,9 @@ async function prefetchToolkit(root, deps = {}) {
       } else if (row.action === "update" && result.upToDate) {
         // winget carries the newest release it knows; a vendor release can be ahead of it.
         log(
-          `${PREFIX} ok       ${row.id} ${row.from} is the newest version winget offers; ${row.to} is not in winget yet, so nothing was changed`,
+          wingetOnlyReason(row.id)
+            ? `${PREFIX} ok       ${row.id} ${row.from} is the newest version winget offers; ${row.to} is out, but ${wingetOnlyReason(row.id)}, so nothing was changed`
+            : `${PREFIX} ok       ${row.id} ${row.from} is the newest version winget offers; ${row.to} is not in winget yet and no official release feed gave an installer, so nothing was changed`,
         );
       } else if (row.action !== "update" && result.upToDate) {
         // winget answered "nothing to do": the tool was already here and current.
@@ -1417,7 +1836,17 @@ async function prefetchToolkit(root, deps = {}) {
       rows.push({
         id: row.id,
         ok: true,
-        downloaded: true,
+        // An update that changed nothing (winget has nothing newer, outside winget, declined, vendor installer failed)
+        // and an install that winget found already current fetched nothing: they are "unchanged", never "fetched".
+        downloaded: !(
+          result.declined ||
+          result.vendorUpdateFailed ||
+          result.upToDate ||
+          result.outsideWinget
+        ),
+        ...(result.declined || result.vendorUpdateFailed || result.upToDate || result.outsideWinget
+          ? { unchanged: true }
+          : {}),
         bytes: Number(printEvent.summary().bytes) || 0,
         ...(result.restartRequired ? { restartRequired: true } : {}),
       });
@@ -1436,18 +1865,29 @@ async function prefetchToolkit(root, deps = {}) {
       rows.push({ id: row.id, ok: false, error: result?.error || "install failed" });
     }
   }
-  for (const entry of deferredList(optional)) {
-    notes.push({
-      status: "later",
-      tool: entry.id,
-      version: "",
-      note: `Install Manager: ${entry.reason}`,
-    });
-  }
   for (const line of noteTable(notes)) log(line);
   const failed = rows.filter((row) => !row.ok);
+  // What the install or update left on the PC is measured again, so the ledger and the inventory record the real
+  // version and place, not the scan taken before the job.
+  const after = {};
+  const touched = plan
+    .filter(
+      (row) =>
+        (row.action === "install" || row.action === "update") &&
+        rows.some((done) => done.id === row.id && done.ok),
+    )
+    .map((row) => row.id);
+  if (touched.length) {
+    try {
+      const again = await toolchain.detectTools({ force: true, root, only: touched, lean: true });
+      for (const tool of again.tools || []) if (tool.installed) after[tool.id] = tool;
+    } catch {
+      /* the record then keeps the version the job reported */
+    }
+  }
+  recordToolItems(root, plan, detected, rows, { resolved, latest, after, env });
   log(
-    `${PREFIX} agent toolkit done: ${rows.filter((row) => row.downloaded).length} fetched, ${rows.filter((row) => row.ok && !row.downloaded).length} reused or skipped, ${failed.length} not installed`,
+    `${PREFIX} agent toolkit done: ${rows.filter((row) => row.downloaded).length} fetched, ${rows.filter((row) => row.unchanged).length} unchanged, ${rows.filter((row) => row.ok && !row.downloaded && !row.unchanged && !row.skipped).length} reused, ${failed.length} not installed`,
   );
   try {
     if (typeof stamps?.tally === "function")
@@ -1455,12 +1895,13 @@ async function prefetchToolkit(root, deps = {}) {
         "agent-tools",
         {
           installed: rows.filter((row) => row.downloaded).length,
-          kept: rows.filter((row) => row.ok && !row.downloaded).length,
-          skipped: notes.filter((note) => note.status === "later").length,
+          kept: rows.filter((row) => row.ok && !row.downloaded && !row.skipped).length,
+          skipped: 0,
           bytes: rows
             .filter((row) => row.downloaded)
             .reduce((n, row) => n + (Number(row.bytes) || 0), 0),
         },
+        // A tool this PC does not fit is not part of its plan: no skipped row, only the plan decisions.
         { root },
       );
     if (stamps && !failed.length) stamps.record("agent-tools", { root, by });
@@ -1472,7 +1913,7 @@ async function prefetchToolkit(root, deps = {}) {
   if (restart.length) {
     log(`${PREFIX} RESTART WINDOWS once to finish: ${restart.join(", ")}`);
   }
-  return rows;
+  return withDecisions(rows, decisions);
 }
 
 /** One line per tool that could not be installed, and the way forward. Empty when all is well. */
@@ -1537,7 +1978,20 @@ function openItemLines(notices, env = process.env) {
   return open ? [`${PREFIX} ${countText(open, "item")} open, listed at the end`] : [];
 }
 
+/**
+ * Hands the toolchain the facts of the one PC measurement (<root>/runtime/pc-measure.json) so its CUDA strategies read the
+ * driver, the compute capability and the driver's CUDA level from the record instead of asking nvidia-smi again. The
+ * provider is lazy and returns null when no valid record exists (the strategies then probe as before).
+ */
+function bindRecordedFacts(toolchain, root, env = process.env) {
+  if (!toolchain || typeof toolchain.setFactsProvider !== "function" || !root) return;
+  toolchain.setFactsProvider(
+    () => require("./prefetch-models.cjs").readPcRecord(root, env)?.facts ?? null,
+  );
+}
+
 module.exports = {
+  bindRecordedFacts,
   prefetchToolkit,
   openItemLines,
   noteTable,
@@ -1545,12 +1999,15 @@ module.exports = {
   presentRow,
   recordToolNotices,
   cudaToolkitGate,
+  wingetOnlyReason,
   diskPlan,
   eventPrinter,
   fileLedger,
   memoryLedger,
   alreadyTried,
   updateOutcome,
+  transientCause,
+  retryPause,
   preferNewestCopy,
   wingetPackageDirs,
   firstCopyOnPath,
@@ -1569,9 +2026,15 @@ module.exports = {
   shortVersion,
   skipReason,
   deferredList,
+  toolkitDecisions,
+  homeOf,
+  fitTokens,
   gpuVendorsOf,
   entriesOf,
   readFacts,
+  gateFactsOf,
+  fitReason,
+  hasFitGate,
   newer,
   mb,
   config,

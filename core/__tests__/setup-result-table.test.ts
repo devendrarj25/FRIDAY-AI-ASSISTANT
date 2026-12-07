@@ -12,6 +12,7 @@ import path from "node:path";
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
 const notices = require_(path.join(root, "scripts/setup-notices.cjs"));
+const readiness = require_(path.join(root, "scripts/setup-readiness.cjs"));
 const stamp = require_(path.join(root, "scripts/verified-stamp.cjs"));
 
 const dirs: string[] = [];
@@ -150,8 +151,8 @@ describe("wrap never cuts a word", () => {
 });
 
 /** Every row of the stage table, one per stage (a long stage name wraps onto a second line that holds no numbers). */
-const numberRows = (lines: string[]) => lines.filter((l) => /\d+\s+\d+\s+\d+\s+\d+\s+\d+$/.test(l));
-const lastFive = (line: string) => line.trim().split(/\s+/).slice(-5);
+const numberRows = (lines: string[]) => lines.filter((l) => /\d+\s+\d+\s+\d+\s+\d+$/.test(l));
+const lastFour = (line: string) => line.trim().split(/\s+/).slice(-4);
 /** The table at 200 columns, from the files of a folder, so no cell wraps (the CLI follows the console). */
 const wide = (dir: string) =>
   notices.resultTable({
@@ -162,7 +163,7 @@ const wide = (dir: string) =>
   }) as string[];
 
 describe("intentional and owner notices", () => {
-  it("survive the record; an intentional one is not a failure and is a SKIPPED row, never FAILED", () => {
+  it("survive the record; an intentional one is not a failure, never FAILED and never a printed row", () => {
     const dir = folder();
     notices.recordNotice(
       {
@@ -189,15 +190,18 @@ describe("intentional and owner notices", () => {
       false,
     );
     const lines = wide(dir);
-    // one reasons row each: the real failure is FAILED, the planned skip SKIPPED, the owner item NEEDS YOU
-    expect(lines.filter((l) => /^FAILED\s+Hindi ear\s+HTTP 404/.test(l))).toHaveLength(1);
-    expect(lines.filter((l) => /^SKIPPED\s+FRIDAY Core\s+left out/.test(l))).toHaveLength(1);
+    // one reasons row each: the failed chat model is a later install (NOTICE, never FAILED), the owner item NEEDS YOU; the
+    // planned decision is in no line
+    expect(lines.filter((l) => /^NOTICE\s+Hindi ear\s+HTTP 404/.test(l))).toHaveLength(1);
+    expect(lines.some((l) => /^FAILED\s+Hindi ear/.test(l))).toBe(false);
+    expect(lines.some((l) => /FRIDAY Core|left out|offered/i.test(l))).toBe(false);
+    expect(lines.some((l) => /^SKIPPED\s+FRIDAY Core/.test(l))).toBe(false);
     expect(lines.filter((l) => /^NEEDS YOU\s+WSL\s+restart Windows first/.test(l))).toHaveLength(1);
     expect(lines.some((l) => /^FAILED\s+FRIDAY Core/.test(l))).toBe(false);
     expect(lines.join("\n")).not.toContain("Could not be finished");
   });
 
-  it("nothing failed: a planned skip is a SKIPPED row and there is no FAILED and no NEEDS YOU row", () => {
+  it("nothing failed: a planned decision prints nothing and there is no FAILED and no NEEDS YOU row", () => {
     const every = Object.fromEntries(
       notices.STAGES.flatMap((stage: { stamps: string[] }) => stage.stamps).map((name: string) => [
         name,
@@ -209,7 +213,7 @@ describe("intentional and owner notices", () => {
       notices: [{ id: "a", kind: "model", label: "a", reason: "x", intentional: true }],
       width: 200,
     }) as string[];
-    expect(lines.some((l) => /^SKIPPED\s+a\s+x/.test(l))).toBe(true);
+    expect(lines.some((l) => /^\s+- a: x|SKIPPED|Offered/.test(l))).toBe(false);
     expect(lines.some((l) => /^(FAILED|NEEDS YOU)\s/.test(l))).toBe(false);
     expect(notices.resultTotals({ root: folder(), env: {} })).toMatchObject({ failed: 0 });
   });
@@ -261,34 +265,47 @@ describe("--result setup prints ONE table", () => {
     return lines;
   };
 
-  it("one row per stage with the counts of this run, then the reasons for what failed, was skipped or needs you", () => {
+  it("one row per stage with the counts of this run, then the reasons for what failed, or needs you", () => {
     const dir = folder();
     seed(dir);
     const lines = out(dir);
-    expect(lines[0]).toMatch(/^STAGE\s+DONE\s+KEPT\s+SKIPPED\s+FAILED\s+NEEDS YOU$/);
+    expect(lines[0]).toMatch(/^STAGE\s+DONE\s+KEPT\s+FAILED\s+NEEDS YOU$/);
     const stages = numberRows(lines);
     expect(stages).toHaveLength(11);
     expect(stages.map((l) => l.slice(0, 12).trim())).toEqual(
       notices.STAGES.map((s: { name: string }) => s.name.slice(0, 12).trim()),
     );
-    const python = stages.find((l) => l.startsWith("Python + GPU libraries"))!;
-    expect(lastFive(python)).toEqual(["3", "9", "0", "0", "0"]);
-    // the voice models: this run's stamp; the Hindi ear is a failed model of step 7, not of this row
-    const voice = stages.find((l) => l.startsWith("Voice models"))!;
-    expect(lastFive(voice)).toEqual(["2", "6", "1", "0", "0"]);
+    const python = stages.find((l) => l.startsWith("Python packages and runtimes"))!;
+    expect(lastFour(python)).toEqual(["3", "9", "0", "0"]);
+    // the voice models: this run's stamp; the Hindi ear is a failed model of step 7 (the chat models), not of this row
+    const voice = stages.find((l) => l.startsWith("Voice packs and models"))!;
+    expect(lastFour(voice)).toEqual(["2", "6", "0", "0"]);
     const chat = stages.find((l) => l.startsWith("Chat models"))!;
-    expect(lastFive(chat).slice(3)).toEqual(["1", "0"]);
-    // No tally and no stamp: the toolchain stage is SKIPPED (one); never "not run". WSL 2 is an agent tool (step 3), so the
-    // owner's WSL item is counted there and not under the toolchain.
+    // the Hindi ear is a chat model installed later from Install Manager / Models: a NOTICE, so FAILED stays 0
+    expect(lastFour(chat).slice(2)).toEqual(["0", "0"]);
+    // No tally and no stamp: the toolchain stage has no count and no word; never "not run". WSL 2 is an agent tool (step 3),
+    // so the owner's WSL item is counted there and not under the toolchain.
     const toolchain = stages.find((l) => l.startsWith("Toolchain"))!;
-    expect(lastFive(toolchain)).toEqual(["0", "0", "1", "0", "0"]);
-    expect(lastFive(stages.find((l) => l.startsWith("Agent tools"))!)[4]).toBe("1");
+    expect(lastFour(toolchain)).toEqual(["0", "0", "0", "0"]);
+    expect(lastFour(stages.find((l) => l.startsWith("Agent tools"))!)[3]).toBe("1");
     expect(toolchain).not.toContain("not run");
     const text = wide(dir).join("\n");
-    expect(text).toMatch(/SKIPPED\s+Turbo final decoder\s+optional on a CPU-only PC/);
-    expect(text).toMatch(/SKIPPED\s+FRIDAY Core\s+off by default/);
+    // what the voice models stamp left out and the planned Core are data of the run record, in no printed line
+    expect(text).not.toMatch(
+      /Turbo final decoder|FRIDAY Core|optional|off by default|offered|skipped/i,
+    );
+    expect(
+      notices
+        .resultModel({
+          tallies: stamp.readTally({ root: dir }),
+          stamps: stamp.readStamps({ root: dir }),
+          notices: notices.readNotices(dir),
+        })
+        .reasons.filter((r: { state: string }) => r.state === "SKIPPED").length,
+    ).toBeGreaterThan(0);
     expect(text).toMatch(/NEEDS YOU\s+WSL\s+restart Windows first/);
-    expect(text).toMatch(/FAILED\s+Hindi ear\s+HTTP 404/);
+    expect(text).toMatch(/NOTICE\s+Hindi ear\s+HTTP 404/);
+    expect(text).not.toMatch(/FAILED\s+Hindi ear/);
     expect(lines.join("\n").match(/STAGE\s+DONE/g)).toHaveLength(1);
   });
 
@@ -307,7 +324,7 @@ describe("--result setup prints ONE table", () => {
     expect(out(dir).join("\n")).not.toContain("Could not be finished");
   });
 
-  it("a stage with no tally and no stamp is SKIPPED, never a dash; an old stamp (outside this run) is left out", () => {
+  it("a stage with no tally and no stamp shows zeros, never a dash or a word; an old stamp (outside this run) is left out", () => {
     const dir = folder();
     stamp.record("runtimes", {
       root: dir,
@@ -317,14 +334,15 @@ describe("--result setup prints ONE table", () => {
     const rows = numberRows(out(dir));
     expect(rows).toHaveLength(11);
     for (const row of rows) {
-      expect(lastFive(row)).toEqual(["0", "0", "1", "0", "0"]);
+      expect(lastFour(row)).toEqual(["0", "0", "0", "0"]);
       expect(row).not.toMatch(/\b9\b/);
       expect(row).not.toContain("not run");
     }
   });
 
-  it("step 5 is 'Packs for the EXE' (no FRIDAY weights), and the candidates SKIPPED row shows when they are off", () => {
-    expect(notices.STAGES[4]).toEqual({ n: 5, name: "Packs for the EXE", stamps: ["exe-packs"] });
+  it("step 9 is the packs for the EXE and step 10 the tuning kits (no FRIDAY weights), and the candidates left out print nothing", () => {
+    expect(notices.STAGES[8]).toEqual({ n: 9, name: "Packs for the EXE", stamps: ["exe-packs"] });
+    expect(notices.STAGES[9]).toEqual({ n: 10, name: "Tuning kits", stamps: ["training-envs"] });
     expect(JSON.stringify(notices.STAGES)).not.toMatch(/weights/i);
     const dir = folder();
     stamp.tally(
@@ -341,21 +359,19 @@ describe("--result setup prints ONE table", () => {
         ],
       },
     );
-    expect(out(dir).some((line: string) => line.startsWith("Packs for the EXE"))).toBe(true);
-    expect(wide(dir).join("\n")).toMatch(
-      /SKIPPED\s+Candidates \(about 13\.7 GB; FRIDAY_SETUP_CANDIDATES=1\)\s+optional, not fetched/,
-    );
+    expect(out(dir).some((line: string) => line.startsWith("Tuning kits"))).toBe(true);
+    expect(wide(dir).join("\n")).not.toMatch(/Candidates|optional|not fetched|offered|skipped/i);
   });
 
-  it("a stage that ran with a tally shows its counts (the agent-tools stage: 4 installed, 28 kept, 0 skipped)", () => {
+  it("a stage that ran with a tally shows its counts (the agent-tools stage: 4 installed, 28 kept)", () => {
     const dir = folder();
     stamp.tally("agent-tools", { installed: 4, kept: 28, skipped: 0 }, { root: dir });
     const rows = numberRows(out(dir));
     const tools = rows.find((l) => l.startsWith("Agent tools"))!;
-    expect(lastFive(tools)).toEqual(["4", "28", "0", "0", "0"]);
+    expect(lastFour(tools)).toEqual(["4", "28", "0", "0"]);
     expect(tools).not.toContain("not run");
-    // the other ten stages did not run: ten SKIPPED rows with the reason
-    expect(wide(dir).filter((l) => /^SKIPPED\s.*no result was recorded/.test(l))).toHaveLength(10);
+    // the other ten stages did not run: no row, no word for them (the record keeps the reason)
+    expect(wide(dir).join("\n")).not.toMatch(/SKIPPED|no result was recorded/);
   });
 
   it("a failed phase (tally only, no clean-pass stamp) still shows its counts, and its stamp-less row is not skipped", () => {
@@ -365,8 +381,8 @@ describe("--result setup prints ONE table", () => {
       { id: "voice:x", kind: "voice", label: "Hindi voice", reason: "HTTP 500", owner: true },
       { root: dir, print: false },
     );
-    const voice = numberRows(out(dir)).find((l) => l.startsWith("Voice models"))!;
-    expect(lastFive(voice)).toEqual(["1", "2", "3", "0", "1"]);
+    const voice = numberRows(out(dir)).find((l) => l.startsWith("Voice packs and models"))!;
+    expect(lastFour(voice)).toEqual(["1", "2", "0", "1"]);
     expect(voice).not.toContain("not run");
   });
 
@@ -374,8 +390,8 @@ describe("--result setup prints ONE table", () => {
     const dir = folder();
     stamp.record("runtimes", { root: dir, counts: { installed: 9, kept: 9, skipped: 9 } });
     stamp.tally("runtimes", { installed: 1, kept: 2, skipped: 3 }, { root: dir });
-    const python = numberRows(out(dir)).find((l) => l.startsWith("Python + GPU libraries"))!;
-    expect(lastFive(python)).toEqual(["1", "2", "3", "0", "0"]);
+    const python = numberRows(out(dir)).find((l) => l.startsWith("Python packages and runtimes"))!;
+    expect(lastFour(python)).toEqual(["1", "2", "0", "0"]);
   });
 
   it("resultLines ends with the READY line, counts the open items in NOT READY, and never prints SETUP PASS itself", () => {
@@ -392,11 +408,33 @@ describe("--result setup prints ONE table", () => {
 
     const open = folder();
     seed(open);
+    // only later items are open (WSL, a model): READY TO BUILD, with one Later line before it
+    const later = notices.resultLines({ root: open, env: {} });
+    expect(later.at(-1)).toBe("READY TO BUILD  npm run build:win");
+    expect(later.at(-2)).toBe("Later: 2 items install from FRIDAY > Install Manager / Models");
+    expect(later.at(-3)).toBe("Downloaded this run 0 B");
+    // a REQUIRED item open (a toolchain owner item) is NOT READY FOR BUILD with its fix, and the verdict is persisted
+    notices.recordNotice(
+      {
+        id: "tool:git",
+        kind: "tool",
+        label: "Git",
+        reason: "restart Windows first",
+        owner: true,
+        repair: "restart Windows",
+      },
+      { root: open, print: false },
+    );
     const not = notices.resultLines({ root: open, env: {} });
-    expect(not.at(-1)).toBe("NOT READY  1 item needs you (listed above)");
-    expect(not.at(-2)).toBe("Downloaded this run 0 B");
+    expect(not.at(-2)).toBe("NOT READY FOR BUILD  1 required item open (listed above)");
+    expect(not.at(-1)).toBe("Fix: Git: restart Windows");
     expect(not.join("\n")).not.toContain("SETUP PASS");
     expect(not.join("\n")).not.toContain("READY TO BUILD");
+    expect(readiness.readRecord({ root: open })).toMatchObject({
+      state: "not-ready",
+      ready: false,
+      blockers: [{ label: "Git" }],
+    });
   });
 
   it("ignores any other word after --result, and never throws on a missing root", () => {

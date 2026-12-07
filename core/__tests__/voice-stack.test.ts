@@ -17,6 +17,7 @@ type Row = {
   name: string;
   state: "PASS" | "FAIL" | "INFO" | "WARN";
   detail: string;
+  decision?: boolean;
 };
 const rows: Row[] = stack.inventory({});
 
@@ -79,7 +80,9 @@ describe("the voice stack is complete and connected (scripts/voice-stack.cjs)", 
       expect(failing).toContain(name);
     }
     expect(
-      disk.filter((r) => r.state === "WARN").every((r) => /npm run doctor/.test(r.detail)),
+      disk
+        .filter((r) => r.state === "WARN")
+        .every((r) => /setup-python\.cjs --phase voice-models/.test(r.detail)),
     ).toBe(true);
     // Optional helpers have a fallback (energy VAD, silence timer), so a missing file is information only.
     for (const name of ["silero-vad", "smart-turn"]) {
@@ -256,15 +259,14 @@ describe("plan-pin and derived-ear jobs are verified by their own pins, not by a
     expect(stack.verifiedBy({ ...ear, id: "no-such-ear" }, undefined, deps).ok).toBe(false);
   });
 
-  it("a derived ear nobody has planned yet is a notice that names the setup, not a failure", () => {
+  it("a derived ear nobody has planned yet is a later install from FRIDAY, never a failure, a notice or a command", () => {
     // The community pin is one the pin resolver settles at run time (a fresh PC, or offline): no plan, a notice.
     const noPlan = { env: {}, communityPinForRepo: () => null };
     const got = stack.verifiedBy(ear, undefined, noPlan);
-    expect(got.ok).toBe(false);
-    expect(got.notice).toBe(true);
-    expect(got.how).toBe(
-      "hinglish-ear-pro not planned yet, the setup resolves it: run npm run doctor",
-    );
+    expect(got.ok).toBe(true);
+    expect(got.later).toBe(true);
+    expect(got.notice).toBeUndefined();
+    expect(got.how).toBe("hinglish-ear-pro: install later from FRIDAY > Install Manager / Models");
     // An ear the registry does not know, or a source nothing can resolve, is still a gap.
     expect(
       stack.verifiedBy({ ...ear, id: "no-such-ear" }, undefined, noPlan).notice,
@@ -274,7 +276,7 @@ describe("plan-pin and derived-ear jobs are verified by their own pins, not by a
     expect(stack.verifiedBy(ear, blind, noPlan).ok).toBe(false);
   });
 
-  it("the doctor row of an unplanned derived ear reads NOTICE with the next action, FAILED never", () => {
+  it("the doctor row of an unplanned derived ear is INFO (install later), never a NOTICE, WARN or FAILED row", () => {
     const fresh = mkdtempSync(path.join(tmpdir(), "friday-fresh-"));
     const before = process.env["FRIDAY_ROOT"];
     const pins = voicePins();
@@ -289,13 +291,14 @@ describe("plan-pin and derived-ear jobs are verified by their own pins, not by a
         },
       });
       const verdict = list.find((r) => r.name === "hinglish-ear-pro is verified");
-      expect(verdict?.state).toBe("WARN");
+      expect(verdict?.state).toBe("INFO");
       expect(verdict?.detail).toContain(
-        "hinglish-ear-pro not planned yet, the setup resolves it: run npm run doctor",
+        "hinglish-ear-pro: install later from FRIDAY > Install Manager / Models",
       );
+      expect(verdict?.detail).not.toContain("setup-python.cjs");
       expect(list.filter((r) => r.state === "FAIL")).toEqual([]);
       const printed: string = stack.stackLines(list).join("\n");
-      expect(printed).toMatch(/NOTICE\b.*hinglish-ear-pro is verified/);
+      expect(printed).not.toMatch(/NOTICE\b.*hinglish-ear-pro is verified/);
     } finally {
       if (before === undefined) delete process.env["FRIDAY_ROOT"];
       else process.env["FRIDAY_ROOT"] = before;
@@ -670,7 +673,9 @@ describe("one row per language and role, by this PC's plan", () => {
     ]) {
       expect(get(missing, name)?.state, name).toBe("WARN");
       expect(get(missing, name)?.detail, name).toContain("MISSING: planned for this PC");
-      expect(get(missing, name)?.detail, name).toContain("run npm run doctor");
+      expect(get(missing, name)?.detail, name).toContain(
+        "run node scripts/setup-python.cjs --phase voice-models",
+      );
     }
     const onDisk = new Set(["hindi-ear", "hindi-light-tts", "hinglish-ear", "hindi-fallback-ear"]);
     const fine = rowsOf({ view, onDisk });
@@ -695,12 +700,11 @@ describe("one row per language and role, by this PC's plan", () => {
     );
     const list = rowsOf({ view });
     expect(get(list, "hinglish ears (STT)")?.state).toBe("INFO");
-    expect(get(list, "hinglish ears (STT)")?.detail).toContain(
-      "hinglish-ear skipped on this PC: not enough RAM",
-    );
-    // Not in the plan at all (an optional extra): information too, and it says where it can be installed.
+    expect(get(list, "hinglish ears (STT)")?.detail).toContain("hinglish-ear: not enough RAM");
+    expect(get(list, "hinglish ears (STT)")?.detail).not.toMatch(/skipped|optional|on demand/i);
+    // Not in the plan at all: information too, and it says where it can be installed.
     expect(get(list, "hindi light TTS")?.state).toBe("INFO");
-    expect(get(list, "hindi light TTS")?.detail).toContain("not planned for this PC");
+    expect(get(list, "hindi light TTS")?.detail).toContain("the Models page installs it");
     expect(list.some((r) => /MISSING/.test(r.detail) && r.name === "hinglish ears (STT)")).toBe(
       false,
     );
@@ -750,7 +754,8 @@ describe("one row per language and role, by this PC's plan", () => {
     expect(get(rowsOf({}), "english ears (STT)")?.detail).toContain("moonshine-en MISSING");
     const off = get(rowsOf({ env: { FRIDAY_PREFETCH_MOONSHINE: "0" } }), "english ears (STT)");
     expect(off?.state).toBe("INFO");
-    expect(off?.detail).toContain("moonshine-en skipped on this PC: its prefetch is switched off");
+    expect(off?.detail).toContain("moonshine-en: its prefetch is switched off");
+    expect(off?.detail).not.toMatch(/skipped/i);
     const noPython = get(rowsOf({ hasPython: false, mods: null }), "english ears (STT)");
     expect(noPython?.state).toBe("INFO");
     expect(noPython?.detail).toContain("no Python runtime yet");
@@ -764,12 +769,11 @@ describe("one row per language and role, by this PC's plan", () => {
     ).toBe("WARN");
   });
 
-  it("noise suppression never says PASS when nothing is installed: INFO 'not installed (optional)'; PASS only with the package", () => {
+  it("noise suppression never says PASS when nothing is installed: INFO 'not required here'; PASS only with the package", () => {
     const missing = rowsOf({ mods: mods({ pyrnnoise: false }) });
     expect(get(missing, "noise suppression (all languages)")?.state).toBe("INFO");
-    expect(get(missing, "noise suppression (all languages)")?.detail).toBe(
-      "not installed (optional)",
-    );
+    expect(get(missing, "noise suppression (all languages)")?.detail).toBe("not required here");
+    expect(get(missing, "noise suppression (all languages)")?.decision).toBe(true);
     const unchecked = rowsOf({ mods: null });
     expect(get(unchecked, "noise suppression (all languages)")?.state).toBe("INFO");
     expect(get(unchecked, "noise suppression (all languages)")?.detail).toContain("not checked");
@@ -827,7 +831,7 @@ describe("inventory with a root reads the plan data, the venv python and the sou
       expect(asked[0]).toEqual(stack.VOICE_MODULES);
       const lang = (name: string) => list.find((r) => r.layer === "language" && r.name === name);
       expect(lang("hindi light TTS")?.state).toBe("WARN");
-      expect(lang("hinglish ears (STT)")?.detail).toContain("skipped on this PC: not enough RAM");
+      expect(lang("hinglish ears (STT)")?.detail).toContain("not enough RAM");
       expect(lang("hindi speaking (TTS)")?.detail).toContain("package supertonic NOT installed");
       const disk = list.filter((r) => r.layer === "disk").map((r) => r.name);
       expect(disk).toContain("hindi-light-tts");
@@ -876,7 +880,8 @@ describe("a model the setup plan left out is information, a wanted one that is a
       });
       const turbo = disk(list, `stt-${TURBO}`);
       expect(turbo?.state).toBe("INFO");
-      expect(turbo?.detail).toMatch(/^skipped by the plan: 2 GB of video memory/);
+      expect(turbo?.detail).toMatch(/^2 GB of video memory/);
+      expect(turbo?.detail).not.toMatch(/skipped|by the plan/i);
       expect(stack.noticeEntries(list).map((n: { id: string }) => n.id)).not.toContain(
         `voice:stt-${TURBO}`,
       );
@@ -919,27 +924,51 @@ describe("the printed voice stack: one formatter, STATE | ROW | DETAIL at the co
   );
   const sample: Row[] = [
     { layer: "disk", name: "stt-base", state: "PASS", detail: "on disk" },
-    { layer: "disk", name: "smart-turn", state: "INFO", detail: "optional, not on disk" },
+    { layer: "disk", name: "smart-turn", state: "INFO", detail: "not on disk" },
     { layer: "disk", name: "hindi-ear", state: "WARN", detail: "missing" },
     { layer: "engine", name: "denoise", state: "INFO", detail: "no engine installed" },
     {
       layer: "language",
       name: "noise suppression (all languages)",
       state: "INFO",
-      detail: "not installed (optional)",
+      detail: "not installed",
     },
     { layer: "package", name: "fastapi", state: "FAIL", detail: "not pinned" },
   ];
   const lines = (rows: Row[], options: Record<string, unknown> = {}): string[] =>
     stack.stackLines(rows, { width: 81, ...options });
 
-  it("prints the shared state words: PASS is KEPT, FAIL is FAILED, WARN is NOTICE, INFO is SKIPPED", () => {
+  it("prints the shared state words: PASS and INFO are KEPT, FAIL is FAILED, WARN is NOTICE, and never SKIPPED", () => {
     const text = lines(sample).join("\n");
     expect(text).toMatch(/KEPT\s+stt-base/);
     expect(text).toMatch(/NOTICE\s+hindi-ear/);
     expect(text).toMatch(/FAILED\s+fastapi/);
-    expect(text).toMatch(/SKIPPED\s+smart-turn/);
+    expect(text).toMatch(/KEPT\s+smart-turn/);
+    expect(text).not.toMatch(/SKIPPED/);
     expect(text).not.toMatch(/\b(PASS|WARN|INFO|FAIL)\s{2,}\S/);
+  });
+
+  it("never prints or counts a row marked as a plan decision, and does not hide a row by its words", () => {
+    const decisions: Row[] = [
+      {
+        layer: "disk",
+        name: "stt-turbo",
+        state: "INFO",
+        detail: "needs 6 GB of video memory",
+        decision: true,
+      },
+      { layer: "disk", name: "hindi-tts", state: "INFO", detail: "not planned", decision: true },
+    ];
+    const out = lines([...sample, ...decisions]).join("\n");
+    expect(out).not.toMatch(/stt-turbo|hindi-tts/);
+    // 5 rows were shown and counted: the 2 decision rows are data and are not in the count.
+    expect(out).toContain("5 rows: 1 kept, 1 failed, 1 notice, 2 noted");
+    // A row that carries a real warning in the old trigger words is still shown (the filter reads the field, not the prose).
+    const warn = lines([
+      ...sample,
+      { layer: "disk", name: "stt-x", state: "WARN", detail: "optional file skipped, damaged" },
+    ]).join("\n");
+    expect(warn).toMatch(/NOTICE\s+stt-x/);
   });
 
   it("the summary lists only what needs a look and folds the INFO rows into the count", () => {
@@ -948,16 +977,17 @@ describe("the printed voice stack: one formatter, STATE | ROW | DETAIL at the co
     expect(text).toMatch(/NOTICE\s+hindi-ear/);
     expect(text).toMatch(/FAILED\s+fastapi/);
     expect(text).not.toMatch(/smart-turn|stt-base/);
-    expect(out).toContain("5 rows: 1 kept, 1 failed, 1 notice, 2 skipped");
+    expect(out).toContain("5 rows: 1 kept, 1 failed, 1 notice, 2 noted");
+    expect(out.join("\n")).not.toMatch(/skipped/i);
   });
 
   it("the engine row `denoise` is not printed twice when the language row names the same fact", () => {
     const text = lines(sample).join("\n");
     expect(text).toMatch(/noise suppression/);
-    expect(text).not.toMatch(/^SKIPPED\s+denoise\s/m);
+    expect(text).not.toMatch(/^KEPT\s+denoise\s/m);
     // Without the language row the engine row stays (it is the only mention).
     expect(lines(sample.filter((r) => r.layer !== "language")).join("\n")).toMatch(
-      /SKIPPED\s+denoise/,
+      /KEPT\s+denoise/,
     );
     // The data itself is untouched: the JSON rows still carry both.
     expect(sample.filter((r) => /denoise|noise suppression/.test(r.name))).toHaveLength(2);

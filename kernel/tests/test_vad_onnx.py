@@ -388,3 +388,11 @@ def test_the_real_model_keeps_quiet_and_noise_as_not_speech_and_repeats_after_a_
     assert again.p == pytest.approx(first.p, abs=1e-6)  # the state and context start clean
     one_shot = vad_onnx.score_window(path, noise[:FRAME])
     assert 0.0 <= one_shot <= 1.0
+
+
+def test_silero_thresholds_are_pinned_so_a_change_is_deliberate():
+    """Silero v6.3 scores slightly stricter at the same threshold; the defaults stay until a test moves them."""
+    assert vad_onnx.DEFAULT_START == 0.5
+    assert vad_onnx.DEFAULT_END == 0.35
+    assert vad_onnx.DEFAULT_MIN_SPEECH_MS == 120
+    assert vad_onnx.SILERO_FILE == "silero_vad.onnx"  # v6.3 dropped the half, op18_ifless and openvino files

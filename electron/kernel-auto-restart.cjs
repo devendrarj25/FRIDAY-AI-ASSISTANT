@@ -15,9 +15,14 @@ const DELAYS_MS = Object.freeze([0, 2000, 8000]);
 const STABLE_MS = 60_000;
 const MAX_ATTEMPTS = DELAYS_MS.length;
 
-function isUnexpectedExit(code, { shutdownStarted = false, expectedStop = false } = {}) {
+function isUnexpectedExit(
+  code,
+  { shutdownStarted = false, expectedStop = false, signal = null } = {},
+) {
   if (shutdownStarted || expectedStop) return false;
-  return code !== 0 && code !== null;
+  // A kernel ended by a signal (out of memory, kill -9, a crash signal) reports no exit code, only the signal.
+  if (code === null) return Boolean(signal);
+  return code !== 0;
 }
 
 function createKernelAutoRestart(options = {}) {
@@ -151,6 +156,7 @@ function createKernelAutoRestart(options = {}) {
     const unexpected = isUnexpectedExit(code, {
       shutdownStarted: Boolean(ctx.shutdownStarted),
       expectedStop,
+      signal: ctx.signal || null,
     });
     if (!unexpected) {
       const event = {

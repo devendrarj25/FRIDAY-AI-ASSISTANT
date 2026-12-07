@@ -558,7 +558,7 @@ describe("a pinned folder on disk is judged by its pin, not by a branch that may
     });
     expect(asked).toEqual([]);
     expect(fetched).not.toContain("base");
-    expect(lines.join("\n")).toContain("stt-base verified on disk; not downloaded again");
+    expect(lines.join("\n")).toContain("stt-base size checked; not downloaded again");
   });
 });
 
@@ -623,7 +623,7 @@ describe("the plan decides the extra speech sizes and English streaming speech",
       expect(find(jobs, id).skipReason, id).toBeUndefined();
   });
 
-  it("English streaming speech is fetched only when the plan keeps it, and a skip is a visible line", async () => {
+  it("English streaming speech is fetched only when the plan keeps it, and a PC without it prints no line about it", async () => {
     const lines: string[] = [];
     let ran = 0;
     const run = async (keep: boolean) => {
@@ -658,7 +658,8 @@ describe("the plan decides the extra speech sizes and English streaming speech",
       ok: true,
       skipped: true,
     });
-    expect(lines.join("\n")).toMatch(/moonshine-en skipped: not in this PC's voice plan/);
+    // R10: what this PC's plan leaves out is a plan decision, never a printed line
+    expect(lines.join("\n")).not.toMatch(/moonshine-en.*(skipped|not in this PC)/);
     // The plan keeps it: the fetch is attempted as before (here the fake runner has no Python, so it says so).
     await run(true);
     expect(lines.join("\n")).not.toMatch(/moonshine-en skipped: not in this PC's voice plan/);
@@ -766,6 +767,44 @@ describe("every printed MB/s is decimal (1 MB = 1,000,000 bytes), like the conso
           /(1024 \*\* 2|1048576|1024 \* 1024)/.test(line),
       );
       expect(bad, file).toEqual([]);
+    }
+  });
+});
+
+describe("the Silero secondary road reads its release tag when the download runs", () => {
+  const helper = () =>
+    weights.pinnedJobs().find((row: { id: string }) => row.id === "silero-vad") as {
+      sources: Array<Source & { tagFrom?: string }>;
+    };
+  const record = {
+    ok: true,
+    digestSource: "official",
+    sha256: "d".repeat(64),
+    size: 2327524,
+    url: `https://huggingface.co/istupakov/silero-vad-onnx/resolve/${"c".repeat(40)}/silero_vad.onnx`,
+  };
+  const resolver = { resolve: async () => record };
+
+  it("fills {tag} with the newest tag and keeps the official digest", async () => {
+    const settled = await weights.settleHelperSources(helper().sources, {
+      resolver,
+      latestTag: async () => "v6.3.0",
+    });
+    const second = settled.sources[1] as Source & { sha256?: string };
+    expect(second.url).toBe(
+      "https://raw.githubusercontent.com/snakers4/silero-vad/v6.3.0/src/silero_vad/data/silero_vad.onnx",
+    );
+    expect(second.sha256).toBe("d".repeat(64));
+  });
+
+  it("leaves the road out when the tag cannot be read or is not a version tag", async () => {
+    for (const latestTag of [
+      async () => null,
+      async () => "master",
+      async () => Promise.reject(new Error("offline")),
+    ]) {
+      const settled = await weights.settleHelperSources(helper().sources, { resolver, latestTag });
+      expect(settled.sources).toHaveLength(1);
     }
   });
 });

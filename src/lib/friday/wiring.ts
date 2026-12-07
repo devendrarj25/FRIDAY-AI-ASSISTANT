@@ -10,6 +10,7 @@
  * in code. No UI convention can make them switchable.
  */
 
+import { wiringPanel, type WiringPanelState } from "./wiring-panel";
 import { FLOW_CHART, type FlowLayerId, type FlowNode } from "./flow-chart";
 import { autonomy } from "./self/autonomy";
 import { governance, type GovItem } from "./self/governance";
@@ -57,16 +58,6 @@ export type WiringSwitchRequest = {
   itemId?: string;
 };
 
-export type WiringPanelState = {
-  open: boolean;
-  lastResult: {
-    nodeId: string;
-    detail: string;
-    stage: string;
-    at: number;
-  } | null;
-};
-
 /** Node ids that must never grow a switch, even if a mapping is added later. */
 export const LOCKED_WIRING_NODE_IDS: readonly string[] = Object.freeze([
   "permission.broker",
@@ -103,39 +94,6 @@ const SWITCH_SPECS: Record<string, WiringSwitchSpec> = {
       on
         ? "Turn the existing background-autonomy setting on. Permission, privacy, governance, billing, and tool-authority stay locked."
         : "Turn the existing background-autonomy setting off. Permission, privacy, governance, billing, and tool-authority stay locked.",
-  },
-};
-
-let panel: WiringPanelState = { open: false, lastResult: null };
-const listeners = new Set<() => void>();
-const emit = () => listeners.forEach((fn) => fn());
-
-export const wiringPanel = {
-  subscribe(fn: () => void) {
-    listeners.add(fn);
-    return () => {
-      listeners.delete(fn);
-    };
-  },
-  getSnapshot: (): WiringPanelState => panel,
-  open() {
-    if (panel.open) return;
-    panel = { ...panel, open: true };
-    emit();
-  },
-  close() {
-    if (!panel.open) return;
-    panel = { ...panel, open: false };
-    emit();
-  },
-  setLastResult(result: WiringPanelState["lastResult"]) {
-    panel = { ...panel, lastResult: result };
-    emit();
-  },
-  /** Test helper — does not persist. */
-  reset() {
-    panel = { open: false, lastResult: null };
-    emit();
   },
 };
 
@@ -433,3 +391,5 @@ export function requestWiringSwitch(nodeId: string, enable: boolean): WiringSwit
     detail: `Proposed ${spec.title} ${enable ? "on" : "off"} — waiting for owner approval.`,
   };
 }
+
+export { wiringPanel, type WiringPanelState };

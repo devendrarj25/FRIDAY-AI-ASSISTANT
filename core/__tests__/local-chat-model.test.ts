@@ -31,6 +31,14 @@ const facts = (ramGb: number, ramFreeGb: number) => ({
   power: { batteryPresent: false, onAc: true },
   health: { level: "ok", reasons: [] },
 });
+/** The best model of the tier config/local-runners.json names as the chat default (config/chat-tiers.json). */
+const defaultBest = (() => {
+  const runner = library.runnerById("ollama") as { chatDefaultTier: string };
+  const table = JSON.parse(readFileSync(path.join(root, "config/chat-tiers.json"), "utf8")) as {
+    tiers: Array<{ id: string; pair: { best: string } }>;
+  };
+  return table.tiers.find((t) => t.id === runner.chatDefaultTier)?.pair.best;
+})();
 const pick = (installed: unknown, options: Record<string, unknown> = {}) =>
   library.installedChatModel(installed, options) as { tag: string; source: string } | null;
 
@@ -43,9 +51,23 @@ describe("the chat model the app serves is the one this PC has", () => {
       source: "installed",
     });
     expect(pick(["qwen3:4b"])).toEqual({ tag: "qwen3:4b", source: "installed" });
+    // Nothing installed or known: the default is the best model of the chat table's default tier (not the old row).
+    const runner = library.runnerById("ollama") as { chatDefaultTier: string };
+    const tiers = JSON.parse(
+      readFileSync(path.join(import.meta.dirname, "../../config/chat-tiers.json"), "utf8"),
+    ) as { tiers: Array<{ id: string; pair: { best: string }; device: string }> };
+    const tier = tiers.tiers.find((t) => t.id === runner.chatDefaultTier);
+    expect(tier?.device).toBe("gpu");
+    expect(tier?.pair.best).not.toBe(old);
     for (const nothing of [[], null, undefined, "x", [""], [{}], [{ name: "" }]]) {
-      expect(pick(nothing, { facts: facts(16, 12) })).toEqual({ tag: old, source: "default" });
+      expect(pick(nothing, { facts: facts(16, 12) })).toEqual({
+        tag: tier?.pair.best,
+        source: "default",
+      });
     }
+    // The older family stays a selectable row, and is the last resort when the chat table cannot be read.
+    expect(library.ollamaModels().map((m: { tag: string }) => m.tag)).toContain("qwen3:4b");
+    expect(pick([], { tiers: { tiers: [], rules: {} } })).toEqual({ tag: old, source: "default" });
   });
 
   it("serves the plan's tier model when setup pulled it", () => {
@@ -78,8 +100,8 @@ describe("the chat model the app serves is the one this PC has", () => {
     expect(pick(rows, { facts: facts(16, 12) })?.tag).toBe("qwen3:4b");
     // Without facts nothing is filtered out.
     expect(pick(["qwen3.5:9b", "qwen3:4b"])?.tag).toBe("qwen3.5:9b");
-    // Nothing installed fits: the old default is still returned, as before.
-    expect(pick(["qwen3.5:9b"], { facts: small })).toEqual({ tag: "qwen3:4b", source: "default" });
+    // Nothing installed fits: the chat table's default tier answers (it was qwen3:4b before the table named one).
+    expect(pick(["qwen3.5:9b"], { facts: small })).toEqual({ tag: defaultBest, source: "default" });
   });
 
   it("prefers the tag in use when it is installed, with or without :latest", () => {
@@ -100,7 +122,7 @@ describe("the chat model the app serves is the one this PC has", () => {
 
   it("skips models that are not chat models and survives a broken table", () => {
     expect(pick(["nomic-embed-text:latest", "bge-m3"], { facts: facts(16, 12) })).toEqual({
-      tag: "qwen3:4b",
+      tag: defaultBest,
       source: "default",
     });
     expect(pick(["nomic-embed-text", "qwen3:4b"])?.tag).toBe("qwen3:4b");
@@ -132,7 +154,17 @@ describe("Auto mode warm-up is wired to the discovery", () => {
   it("goes through the prefetch-priority load slot and the governor", () => {
     const warm = main.slice(main.indexOf("function warmFastChatModel()"));
     const body = warm.slice(0, warm.indexOf("async function localChatTag()"));
-    expect(body).toContain("governor.allowsPrefetch()");
-    expect(body).toContain('loadLeases.runLoad("prefetch", () => modelsApi.ollamaWarm(tag))');
+    // The warm is a prewarm request (debounced, tier-gated, cancelled by Stop everything); the prewarm itself loads through
+    // the prefetch slot and asks the governor first (electron/model-prewarm.cjs, tested in model-prewarm.test.ts).
+    expect(body).toContain('modelPrewarm.request({ trigger: "voice-mode", tag, role: "fast" })');
+    const prewarm = main.slice(main.indexOf("modelPrewarm = require"));
+    const built = prewarm.slice(
+      0,
+      prewarm.indexOf("/** True when the governor sees this Ollama tag"),
+    );
+    expect(built).toContain("governor.allowsPrefetch()");
+    expect(built).toMatch(
+      /loadLeases\s*\.runLoad\("prefetch", \(\) => modelsApi\.ollamaWarm\(tag\)\)/,
+    );
   });
 });

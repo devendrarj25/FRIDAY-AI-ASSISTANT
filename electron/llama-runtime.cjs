@@ -252,21 +252,40 @@ const cudaLevel = (text) => {
   return m ? Number(`${m[1]}.${m[2] ?? "0"}`) : null;
 };
 
-/** The NVIDIA display driver from which CUDA 13 runs (the 13.5 build), and the one from which CUDA 12 builds run (525.60). */
-const CUDA13_MIN_DRIVER = 580;
-const CUDA12_MIN_DRIVER = Object.freeze([525, 60]);
+/**
+ * The one NVIDIA driver floor table of FRIDAY (Windows display driver numbers), read from `config/setup-thresholds.json`
+ * (`electron/setup-thresholds.cjs`, the file the plan, Doctor and the training kit read): CUDA 12 builds from 527.41, the
+ * CUDA 12.9 libraries from 576.02, CUDA 13 from the 580 branch (it starts at 580.65, so 580 and 580.65 give the same
+ * answer on every released driver; the exact CUDA 13.0 figure is unverified), and nothing below 527.41.
+ */
+const DRIVER_FLOORS = (() => {
+  const tiers = require("./setup-thresholds.cjs").load().driverFloors.nvidia;
+  const of = (cuda, fallback) => tiers.tiers.find((t) => t.cuda === cuda)?.driver ?? fallback;
+  return Object.freeze({
+    cuda13: of("13", "580"),
+    cuda129: of("12.9", "576.02"),
+    cuda12: tiers.min,
+  });
+})();
+const CUDA13_MIN_DRIVER = Math.floor(Number(DRIVER_FLOORS.cuda13));
+const CUDA12_MIN_DRIVER = Object.freeze(DRIVER_FLOORS.cuda12.split(".").map(Number));
 /** `cudaReady` is the hardware probe's "this driver runs CUDA 12 applications": the level when no number says more. */
 const CUDA_READY_LEVEL = 12;
+/** The driver number the vendor prints ("551.61"): a Windows WMI string such as 31.0.15.5161 or 32.0.15.8088 is read first. */
+const { nvidiaDriverNumber } = require("./pc-identity.cjs");
+const driverParts = (value) => {
+  const m = /^(\d+)(?:\.(\d+))?$/.exec(String(nvidiaDriverNumber(value) ?? "").trim());
+  return m ? [Number(m[1]), Number(m[2] ?? 0)] : null;
+};
 /**
- * The CUDA level a display-driver number (`610.88`) supports when nvidia-smi did not print "CUDA Version:": 13 from
- * driver 580, 12 from driver 525.60, null below that (or when the text is not a driver number). The same threshold
- * `setup-plan.cjs` uses to name the CUDA 13.5 build, so the plan text and the install chain give one answer.
+ * The CUDA level a display-driver number (`610.88`, or a Windows `32.0.15.8088`) supports when nvidia-smi did not print
+ * "CUDA Version:": 13 from driver 580, 12 from driver 527.41, null below that (or when the text is not a driver number).
+ * The same threshold `setup-plan.cjs` uses to name the CUDA 13.5 build, so the plan text and the install chain give one answer.
  */
 function cudaLevelFromDriver(value) {
-  const m = /^(\d+)(?:\.(\d+))?/.exec(String(value ?? "").trim());
-  if (!m) return null;
-  const major = Number(m[1]);
-  const minor = Number(m[2] ?? 0);
+  const parts = driverParts(value);
+  if (!parts) return null;
+  const [major, minor] = parts;
   if (major >= CUDA13_MIN_DRIVER) return 13;
   if (
     major > CUDA12_MIN_DRIVER[0] ||
@@ -275,6 +294,70 @@ function cudaLevelFromDriver(value) {
     return 12;
   return null;
 }
+
+/**
+ * What is known of the NVIDIA driver of a card, and why it cannot run CUDA 12 when it cannot: one cause each, so no text
+ * says "no GPU" for a discrete card or "unsupported" for a missing driver.
+ *   ok          the driver number, or its own nvidia-smi level, runs CUDA 12 (`number`, `level`)
+ *   absent      no driver text and nvidia-smi did not answer: the NVIDIA driver is not installed
+ *   below-floor the driver number is older than 527.41 (named in `reason`, `floor`)
+ *   unmeasured  a driver is there but its version or CUDA level could not be read
+ */
+function nvidiaDriverState(card, facts) {
+  const f = facts && typeof facts === "object" ? facts : {};
+  const raw = card?.driver ?? f.driverVersion;
+  const hasText = raw !== null && raw !== undefined && String(raw).trim() !== "";
+  const number = hasText ? String(nvidiaDriverNumber(raw)).trim() : null;
+  const parts = hasText ? driverParts(raw) : null;
+  const smi = cudaLevel(f.cuda?.driverCuda);
+  const level = smi ?? cudaLevelFromDriver(raw);
+  const floor = DRIVER_FLOORS.cuda12;
+  // nvidia-smi's own "CUDA Version" is a measurement and wins over the number; a number below the floor rules CUDA out
+  // only when nothing measured says otherwise (a `cudaReady` flag alone never overrides a driver older than the floor).
+  if (smi !== null && smi >= 12) return { state: "ok", number, floor, level: smi, reason: "" };
+  if (parts && cudaLevelFromDriver(raw) === null)
+    return {
+      state: "below-floor",
+      number,
+      floor,
+      level: null,
+      reason: `the NVIDIA driver ${number} is older than ${floor}, which CUDA 12 needs`,
+    };
+  if (level !== null && level >= 12) return { state: "ok", number, floor, level, reason: "" };
+  // A CUDA level that was read and is below 12 is a measured, too-old driver: say so, not "could not be read".
+  if (level !== null)
+    return {
+      state: "below-floor",
+      number,
+      floor,
+      level,
+      reason: `the NVIDIA driver${number ? ` ${number}` : ""} supports CUDA ${level} only, and CUDA 12 needs driver ${floor} or newer`,
+    };
+  if (!hasText && smi === null && f.cudaReady !== true)
+    return {
+      state: "absent",
+      number: null,
+      floor,
+      level: null,
+      reason: "the NVIDIA driver is not installed",
+    };
+  return {
+    state: "unmeasured",
+    number,
+    floor,
+    level: null,
+    reason: "the NVIDIA driver version or its CUDA level could not be read",
+  };
+}
+
+/** `yes`, `no` or `unmeasured`: a Vulkan probe that did not answer (null) is unknown, and unknown is never usable. */
+const vulkanState = (facts) =>
+  facts?.vulkan === true ? "yes" : facts?.vulkan === false ? "no" : "unmeasured";
+/** The skip text of a Vulkan step: no driver was found, or Vulkan was not measured. */
+const vulkanSkipText = (facts) =>
+  vulkanState(facts) === "unmeasured"
+    ? "Vulkan was not measured on this PC"
+    : "no Vulkan driver was found";
 
 /** The CPU build variant the processor's flags allow: avx512, avx2, plain (no AVX2) or cpu (flags not measured). */
 function cpuVariant(facts) {
@@ -363,7 +446,7 @@ function backendChain(facts, options = {}) {
     else
       skipped.push({
         backend: "vulkan",
-        reason: noGpu ? NO_GPU : "no Vulkan driver was found",
+        reason: noGpu ? NO_GPU : vulkanSkipText(f),
       });
     return { chain, optional, skipped };
   }
@@ -374,15 +457,21 @@ function backendChain(facts, options = {}) {
       reason: noGpu ? NO_GPU : "no NVIDIA graphics card was found",
     });
   else {
-    // The level nvidia-smi printed; without one, the level of the driver number itself (never a blind guess).
+    // The level nvidia-smi printed; without one, the level of the driver number itself (never a blind guess). A driver
+    // number below the floor rules CUDA out even when the probe's `cudaReady` flag says otherwise.
+    const driver = nvidiaDriverState(nvidia, f);
     const level =
       cudaLevel(f.cuda?.driverCuda) ?? cudaLevelFromDriver(nvidia.driver ?? f.driverVersion);
     const cap = finite(options.computeCap ?? nvidia.computeCap ?? f.computeCap);
     const total = finite(nvidia.vramGb);
     // llama.cpp's CUDA 12 build runs from compute capability 5.0; a caller whose own build needs Turing passes 7.5.
     const floor = finite(options.cudaFloor) ?? MIN_COMPUTE_CAP_CUDA12;
-    if (level !== null ? level < 12 : f.cudaReady !== true)
-      skipped.push({ backend: "cuda", reason: "the NVIDIA driver does not support CUDA 12" });
+    if (driver.state === "below-floor" || (level !== null ? level < 12 : f.cudaReady !== true))
+      skipped.push({
+        backend: "cuda",
+        reason:
+          driver.state === "ok" ? "the NVIDIA driver does not support CUDA 12" : driver.reason,
+      });
     else if (cap !== null && cap < floor)
       skipped.push({
         backend: "cuda",
@@ -415,7 +504,7 @@ function backendChain(facts, options = {}) {
     skipped.push({
       backend: "rocm",
       reason: rocmListed(amd)
-        ? "no Vulkan driver was found, so the AMD graphics driver is not known to work"
+        ? `${vulkanSkipText(f)}, so the AMD graphics driver is not known to work`
         : "this AMD card is not on the ROCm list (Radeon RX 7600 to 7900, PRO W7500 to W7900); Vulkan is used",
     });
   else if (gpus.some((g) => g.vendor === "amd" && g.integrated === true))
@@ -434,7 +523,7 @@ function backendChain(facts, options = {}) {
       backend: "sycl",
       reason:
         f.vulkan !== true
-          ? "no Vulkan driver was found, so the Intel graphics driver is not known to work"
+          ? `${vulkanSkipText(f)}, so the Intel graphics driver is not known to work`
           : arcGb === null
             ? "the Intel card's video memory could not be measured"
             : `the Intel card has ${arcGb} GB of video memory; ${MIN_SYCL_VRAM_GB} GB is needed for SYCL`,
@@ -459,7 +548,7 @@ function backendChain(facts, options = {}) {
         ? NO_GPU
         : f.vulkan === true
           ? "no real graphics device for Vulkan"
-          : "no Vulkan driver was found",
+          : vulkanSkipText(f),
     });
 
   chain.push({ backend: "cpu", variant: cpuVariant(f), assetId: "cpu-x64" });
@@ -650,16 +739,73 @@ const CORE_ROLES = ["default", "lite"];
  * recognition and the app), 6 cores give 4, 8 give 6, and the number is capped because decode stops scaling.
  * An unknown core count is treated as 4.
  */
-function threadBudget(cpus) {
+function threadBudget(cpus, topology = null) {
   const n = Number.isInteger(cpus) && cpus > 0 ? cpus : 4;
   const free = n <= 4 ? n - 1 : n - EARS_CORES;
-  return Math.max(1, Math.min(MAX_LLM_THREADS, free));
+  const budget = Math.max(1, Math.min(MAX_LLM_THREADS, free));
+  // With a measured topology the ONE thread rule (electron/cpu-topology.cjs) is the limit: never more than the
+  // language model's share of the physical cores the interface leaves free.
+  return topology ? Math.max(1, Math.min(budget, llmShare(topology))) : budget;
+}
+
+/** The language model's share of the cores under the one thread rule (`recommendThreads(...).split.llm`). */
+function llmShare(topology) {
+  return require("./cpu-topology.cjs").recommendThreads(topology, { role: "llm" }).split.llm;
+}
+
+/**
+ * The measured CPU topology of a launch, for the ONE thread rule: `cpu` (the hardware facts' `cpu`, preferred) or the
+ * counts the chat plan recorded (`opts.physicalCores`, `opts.performanceCores`, `opts.efficiencyCores`) and the logical
+ * count `opts.cpus`. Null when the physical core count was never measured (the launch then keeps the logical budget).
+ */
+function measuredTopology(cpu, opts = {}) {
+  const physical = finite(cpu?.physicalCores) ?? finite(opts.physicalCores);
+  if (physical === null || physical < 1) return null;
+  const perf = finite(cpu?.performanceCores) ?? finite(opts.performanceCores);
+  const effRaw = Number.isInteger(cpu?.efficiencyCores)
+    ? cpu.efficiencyCores
+    : opts.efficiencyCores;
+  return {
+    physicalCores: Math.floor(physical),
+    logicalThreads: finite(cpu?.logicalCores) ?? finite(opts.cpus),
+    performanceCores: perf,
+    efficiencyCores: Number.isInteger(effRaw) ? effRaw : null,
+  };
 }
 
 /** The most threads the speed settings use: decode is memory-bound and stops scaling long before this. */
 const TUNING_MAX_THREADS = 16;
 /** The KV cache type of the speed settings (half the memory of f16; it needs flash attention). */
 const KV_CACHE_TYPE = "q8_0";
+/** Above this served window the key-value cache is q8_0 (one rule with Ollama, electron/setup-plan.cjs `runtime`). */
+const KV_Q8_ABOVE_CTX = 16384;
+
+/**
+ * Draftless speculative decoding (llama.cpp `--spec-type ngram-mod`), a benchmarked candidate and never a default.
+ * It guesses the next tokens from the text already in the context (no second model), so it costs no video memory and a
+ * draft model, which would not fit a 6 GB card next to the main one, is not used (`draftModel` is refused). It helps
+ * repetitive output (code edits, quoting a document) and can slow other output down, so only a speed measured on this PC
+ * turns it on: `speculativeDecision` reads two measured rates and answers `enabled` only when the gain is at least
+ * `SPEC_MIN_GAIN`. The flag names follow the llama-server README read 2026-12-06 and are unverified on a pinned build.
+ */
+const SPEC_CANDIDATE = "ngram-mod";
+const SPEC_MIN_GAIN = 0.1;
+
+/**
+ * Decide from two measured decode rates (tokens per second, the same prompt) whether the candidate may be enabled.
+ * Pure: `{ enabled, gain, reason }`. No measurement, a bad number or a gain under `SPEC_MIN_GAIN` keeps it off.
+ */
+function speculativeDecision(measured = {}) {
+  const base = finite(measured.baseTokPerSec);
+  const spec = finite(measured.specTokPerSec);
+  if (measured.draftModel) return { enabled: false, gain: null, reason: "draft-model-refused" };
+  if (base === null || spec === null || base <= 0 || spec <= 0)
+    return { enabled: false, gain: null, reason: "not-measured" };
+  const gain = spec / base - 1;
+  return gain >= SPEC_MIN_GAIN
+    ? { enabled: true, gain, reason: "measured-faster" }
+    : { enabled: false, gain, reason: "not-faster-enough" };
+}
 
 /**
  * The speed settings of one launch, as data (the flags of llama-server's README: `-fa`, `-ctk`/`-ctv`, `-t`,
@@ -670,35 +816,217 @@ const KV_CACHE_TYPE = "q8_0";
  * (`"all"`) or `opts.nCpuMoe` layers, when it does not fit the card (`opts.modelGb` above the total video memory).
  * `coreArgs` reads the result as its `tuning`; nothing here starts a process.
  *
+ * The key-value cache follows ONE rule with Ollama (electron/setup-plan.cjs `runtime.kvCache`): q8_0 when flash
+ * attention is on and the served window `opts.ctx` is above `KV_Q8_ABOVE_CTX` (or `opts.tight` says the memory is
+ * tight), else f16 (`kvCache: null`, the server default). Without `opts.ctx` the speed settings keep q8_0.
+ * `opts.fitTargetMb` is the margin the plan keeps free on the card (`--fit-target`, so the chat model does not starve
+ * the speech models); `opts.physicalCores` stands in for the facts' physical core count.
+ *
  * @param facts the hardware facts (`cpu.physicalCores`, `gpus[].vramGb`) or null
- * @param opts `backend`, `cpus` (logical), `moe`, `modelGb`, `nCpuMoe`
- * @returns `{ flashAttn, kvCache, threads, nCpuMoe }`
+ * @param opts `backend`, `cpus` (logical), `physicalCores`, `moe`, `modelGb`, `nCpuMoe` (a number or "all"), `ctx`,
+ *   `tight`, `fitTargetMb`, `speculative` (a stored `speculativeDecision` answer: the candidate is on only when it
+ *   says `enabled: true`)
+ * @returns `{ flashAttn, kvCache, threads, nCpuMoe, fitTargetMb }` (plus `speculative` only when a measurement turned it on)
  */
 function launchTuning(facts, opts = {}) {
   const backend = opts.backend ?? null;
   const gpu = isGpuBackend(backend);
   const flashAttn = backend === "cuda" || backend === "rocm" || backend === "cpu" ? "on" : "auto";
-  const physical = finite(facts?.cpu?.physicalCores);
-  const threads =
-    physical !== null && physical >= 1
-      ? Math.min(TUNING_MAX_THREADS, Math.floor(physical))
-      : threadBudget(opts.cpus);
+  const topology = measuredTopology(facts?.cpu, opts);
+  const cpuTopo = require("./cpu-topology.cjs");
+  // ONE thread rule: the cores the interface leaves free, minus the speech stack's share (hybrid chips: P cores).
+  const rule = topology
+    ? Math.min(TUNING_MAX_THREADS, llmShare(topology))
+    : threadBudget(opts.cpus);
+  // Battery rule: half the threads (never under 2) while unplugged, unless the owner chose full power.
+  const power = cpuTopo.powerAwareThreads(rule, {
+    power: opts.power ?? facts?.power ?? null,
+    fullPower: opts.fullPower === true,
+  });
+  const threads = power.threads;
+  const compute = gpu ? require("./engine-fit.cjs").selectComputeGpu(facts) : null;
+  const totalVram = Math.max(
+    0,
+    ...(Array.isArray(facts?.gpus) ? facts.gpus : []).map((g) => finite(g?.vramGb) ?? 0),
+  );
   let nCpuMoe = null;
   if (opts.moe === true && gpu) {
-    const total = Math.max(
-      0,
-      ...(Array.isArray(facts?.gpus) ? facts.gpus : []).map((g) => finite(g?.vramGb) ?? 0),
-    );
     const layers = finite(opts.nCpuMoe);
-    if (layers !== null && layers > 0) nCpuMoe = Math.floor(layers);
-    else if (finite(opts.modelGb) !== null && total > 0 && opts.modelGb > total) nCpuMoe = "all";
+    if (opts.nCpuMoe === "all") nCpuMoe = "all";
+    else if (layers !== null && layers > 0) nCpuMoe = Math.floor(layers);
+    else if (finite(opts.modelGb) !== null && totalVram > 0 && opts.modelGb > totalVram)
+      nCpuMoe = "all";
   }
+  const ctx = finite(opts.ctx);
+  const q8 = flashAttn === "on" && (ctx === null || ctx > KV_Q8_ABOVE_CTX || opts.tight === true);
+  let fit = finite(opts.fitTargetMb);
+  // Graphics that share system memory: the "card" is RAM, so the margin keeps room for Windows and the desktop.
+  if (gpu && compute?.unified && fit !== null && fit > 0) fit = Math.max(fit, UNIFIED_FIT_FLOOR_MB);
+  // The prompt is read on the CPU when the model does not live wholly on the card (no card, or experts/layers in RAM).
+  const cpuReadsPrompt =
+    !gpu ||
+    nCpuMoe !== null ||
+    (finite(opts.modelGb) !== null && totalVram > 0 && opts.modelGb > totalVram);
+  const batchThreads = cpuReadsPrompt
+    ? cpuTopo.powerAwareThreads(
+        Math.min(
+          TUNING_MAX_THREADS,
+          topology ? cpuTopo.recommendThreads(topology, { role: "all" }).batch : threads,
+        ),
+        { power: opts.power ?? facts?.power ?? null, fullPower: opts.fullPower === true },
+      ).threads
+    : null;
+  const sizes = batchSizes({
+    gpu,
+    vramGb: compute?.unified ? null : totalVram,
+    ramGb: finite(facts?.ramGb),
+    tight: opts.tight === true,
+    ctx,
+  });
+  const numa = cpuTopo.numaMode(facts?.cpu);
+  const device =
+    typeof opts.device === "string" && DEVICE_ID.test(opts.device) ? opts.device : null;
   return {
     flashAttn,
-    kvCache: flashAttn === "on" ? KV_CACHE_TYPE : null,
+    kvCache: q8 ? KV_CACHE_TYPE : null,
     threads,
     nCpuMoe,
+    fitTargetMb: gpu && fit !== null && fit > 0 ? Math.round(fit) : null,
+    ...(batchThreads !== null && batchThreads !== threads ? { threadsBatch: batchThreads } : {}),
+    ...(sizes.batch ? { batch: sizes.batch } : {}),
+    ...(sizes.ubatch ? { ubatch: sizes.ubatch } : {}),
+    ...(numa ? { numa } : {}),
+    ...(gpu && device ? { device } : {}),
+    ...(power.capped ? { poll: 0 } : {}),
+    ...(opts.speculative?.enabled === true ? { speculative: SPEC_CANDIDATE } : {}),
   };
+}
+
+/** Margin kept free on an integrated GPU whose "video memory" is system RAM (MiB). */
+const UNIFIED_FIT_FLOOR_MB = 3072;
+const DEVICE_ID = /^[A-Za-z]+\d+$/;
+
+/**
+ * Batch sizes (`-b` logical, `-ub` physical) by PC class, from the llama-server README (defaults 2048 / 512). A big card
+ * (12 GB and up) reads the prompt faster with a bigger physical batch (1024; 2048 from 24 GB) at the price of a larger
+ * compute buffer, which only a roomy card can spare; a tight card or a PC with 8 GB of RAM or less shrinks it (256) so the
+ * compute buffer does not take the room the window needs. Everything else keeps the defaults (no flag). The physical batch
+ * never exceeds the window. Pure. Proposals tuned on paper: unverified on a real card.
+ */
+function batchSizes({ gpu, vramGb, ramGb, tight, ctx }) {
+  let ubatch = null;
+  if (tight === true) ubatch = 256;
+  else if (gpu && vramGb !== null && vramGb >= 24) ubatch = 2048;
+  else if (gpu && vramGb !== null && vramGb >= 12) ubatch = 1024;
+  else if (!gpu && ramGb !== null && ramGb <= 8) ubatch = 256;
+  if (ubatch !== null && ctx !== null) ubatch = Math.min(ubatch, Math.max(256, Math.floor(ctx)));
+  const batch = ubatch !== null && ubatch > 512 ? Math.max(2048, ubatch) : null;
+  return { batch, ubatch };
+}
+
+/**
+ * The devices `llama-server --list-devices` prints ("  Vulkan0: NVIDIA GeForce RTX 4060 (8188 MiB, 7000 MiB free)"):
+ * `{ id, backend, index, name, totalMb, freeMb }`. Pure; unparsable lines are skipped.
+ */
+function parseListDevices(text) {
+  const out = [];
+  for (const line of String(text ?? "").split(/\r?\n/)) {
+    const m = /^\s*([A-Za-z]+)(\d+):\s*(.+?)\s*\((\d+)\s*MiB(?:,\s*(\d+)\s*MiB free)?\)\s*$/.exec(
+      line,
+    );
+    if (!m) continue;
+    out.push({
+      id: `${m[1]}${m[2]}`,
+      backend: m[1],
+      index: Number(m[2]),
+      name: m[3],
+      totalMb: Number(m[4]),
+      freeMb: m[5] === undefined ? null : Number(m[5]),
+    });
+  }
+  return out;
+}
+
+/** The device-name prefixes `--list-devices` prints for each build (a ROCm/HIP build says ROCm). */
+const DEVICE_BACKENDS = {
+  cuda: ["cuda"],
+  rocm: ["rocm", "hip"],
+  vulkan: ["vulkan"],
+  sycl: ["sycl"],
+  opencl: ["opencl"],
+};
+
+const deviceWords = (name) =>
+  String(name ?? "")
+    .toLowerCase()
+    .replace(/\((?:r|tm)\)/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .split(" ")
+    .filter(
+      (w) =>
+        w.length > 1 &&
+        ![
+          "nvidia",
+          "amd",
+          "intel",
+          "geforce",
+          "radeon",
+          "graphics",
+          "laptop",
+          "gpu",
+          "series",
+          "with",
+          "max",
+          "q",
+        ].includes(w),
+    );
+
+/**
+ * Which listed device FRIDAY computes on (`--device`), for a PC with two or more of them (a hybrid laptop, a second
+ * card). The adapter is the one `selectComputeGpu` picks (the discrete card; the integrated part only when it is the
+ * only GPU; two cards of one maker: the most video memory, then the newest architecture), matched to the list by the
+ * model words of its name (RTX 4060, RX 7600M), else, for a discrete pick, the device with the most memory that is not
+ * the integrated part. `opts.backend` limits the list to the devices of the running build (CUDA0, ROCm0, Vulkan0).
+ * The id is a `--device` value, so a ROCm build needs no `HIP_VISIBLE_DEVICES` (which would renumber the ids it chose). Returns `{ id, reason }` or null (one device or nothing
+ * certain: no flag, the build's own default stands). Pure.
+ */
+function chooseDevice(devices, facts, opts = {}) {
+  const valid = (Array.isArray(devices) ? devices : []).filter(
+    (d) => d && DEVICE_ID.test(String(d.id)),
+  );
+  // A build that lists one card under two backends (CUDA0 and Vulkan0) is read through the backend it runs on.
+  const prefixes = DEVICE_BACKENDS[opts?.backend] ?? null;
+  const ofBackend = prefixes
+    ? valid.filter((d) => prefixes.includes(String(d.backend).toLowerCase()))
+    : [];
+  const list = ofBackend.length ? ofBackend : valid;
+  if (list.length < 2) return null;
+  const pick = require("./engine-fit.cjs").selectComputeGpu(facts);
+  if (!pick.gpu) return null;
+  const want = deviceWords(pick.gpu.name);
+  const score = (d) => {
+    const have = new Set(deviceWords(d.name));
+    return want.filter((w) => have.has(w)).length;
+  };
+  const ranked = [...list].sort((a, b) => score(b) - score(a));
+  if (want.length && score(ranked[0]) > 0 && score(ranked[0]) > score(ranked[1]))
+    return { id: ranked[0].id, reason: `matches ${pick.gpu.name}` };
+  if (pick.integratedOnly) return null;
+  const integrated = (Array.isArray(facts?.gpus) ? facts.gpus : []).filter(
+    (g) => g?.integrated === true,
+  );
+  const notIntegrated = list.filter(
+    (d) =>
+      !integrated.some(
+        (g) => deviceWords(g.name).some((w) => deviceWords(d.name).includes(w)) && score(d) === 0,
+      ),
+  );
+  const bySize = (notIntegrated.length ? notIntegrated : list).sort(
+    (a, b) => b.totalMb - a.totalMb,
+  );
+  return bySize.length && bySize[0].totalMb > (bySize[1]?.totalMb ?? 0)
+    ? { id: bySize[0].id, reason: "the device with the most memory (not the integrated part)" }
+    : null;
 }
 
 /** A key for one launch, kept in memory by the caller. It is never written to a file or to the command line. */
@@ -741,7 +1069,9 @@ const isGpuBackend = (backend) =>
  *   -t               the thread budget above, so the ears keep their cores.
  *   --cache-reuse    reuse the cached prompt prefix (the fixed system and tools text) after a small change.
  *   -ngl auto        only on a GPU build; a CPU build gets no GPU flag at all.
- *   tuning           optional speed settings (`launchTuning`): `-fa on|auto`, `-ctk`/`-ctv` q8_0, `-t` and the MoE expert flags.
+ *   tuning           the speed settings of the plan (`launchTuning`): `-fa on|auto`, `-ctk`/`-ctv` q8_0 above 16k of window,
+ *                    `-t` (physical cores), `--fit-target` (the card's headroom) and the MoE expert flags.
+ *   --no-mmproj-offload  the vision projector stays in RAM when the plan placed it there (a tight card).
  *   no slot saving   no `--slot-save-path`: a saved slot holds prompt text, which can be owner data.
  *   --no-webui       the server's bundled page is not wanted.
  */
@@ -753,6 +1083,7 @@ function coreArgs({
   threads,
   gpu = false,
   tuning = null,
+  mmprojOffload = true,
   adapters = [],
   loraMode = "hot",
 }) {
@@ -761,6 +1092,7 @@ function coreArgs({
     throw new Error("FRIDAY Core needs its own free loopback port");
   const args = ["-m", model];
   if (mmproj) args.push("--mmproj", mmproj);
+  if (mmproj && mmprojOffload === false) args.push("--no-mmproj-offload");
   args.push(
     "--host",
     LOOPBACK,
@@ -780,10 +1112,29 @@ function coreArgs({
     "--no-webui",
   );
   if (tuning?.kvCache) args.push("-ctk", tuning.kvCache, "-ctv", tuning.kvCache);
+  if (Number.isInteger(tuning?.threadsBatch) && tuning.threadsBatch > 0)
+    args.push("-tb", String(tuning.threadsBatch));
+  if (Number.isInteger(tuning?.batch) && tuning.batch > 0) args.push("-b", String(tuning.batch));
+  if (Number.isInteger(tuning?.ubatch) && tuning.ubatch > 0)
+    args.push("-ub", String(tuning.ubatch));
+  if (tuning?.numa === "distribute") args.push("--numa", "distribute");
+  if (tuning?.poll === 0) args.push("--poll", "0");
+  if (gpu && typeof tuning?.device === "string" && DEVICE_ID.test(tuning.device))
+    args.push("--device", tuning.device);
   if (gpu) args.push("-ngl", "auto");
-  if (gpu && tuning?.nCpuMoe === "all") args.push("--cpu-moe");
-  else if (gpu && Number.isInteger(tuning?.nCpuMoe) && tuning.nCpuMoe > 0)
-    args.push("--n-cpu-moe", String(tuning.nCpuMoe));
+  // Expert placement: --cpu-moe / --n-cpu-moe set tensor overrides, and --fit only adjusts arguments the owner left
+  // unset (it stands down once overrides exist), so a margin for it would be dead text. One placement rule per
+  // launch: explicit experts on the CPU with every other layer on the card, or --fit with its margin; never both.
+  const moeFlag =
+    gpu && tuning?.nCpuMoe === "all"
+      ? ["--cpu-moe"]
+      : gpu && Number.isInteger(tuning?.nCpuMoe) && tuning.nCpuMoe > 0
+        ? ["--n-cpu-moe", String(tuning.nCpuMoe)]
+        : [];
+  if (!moeFlag.length && gpu && Number.isFinite(tuning?.fitTargetMb) && tuning.fitTargetMb > 0)
+    args.push("--fit-target", String(Math.round(tuning.fitTargetMb)));
+  if (tuning?.speculative === SPEC_CANDIDATE) args.push("--spec-type", SPEC_CANDIDATE);
+  args.push(...moeFlag);
   args.push(...loraArgs(adapters, loraMode));
   return args;
 }
@@ -1116,6 +1467,50 @@ function coreEnv(key, base = process.env) {
 }
 
 /**
+ * The chat plan this PC recorded (<root>/runtime/chat-ctx.json, written by electron/models.cjs from
+ * electron/setup-plan.cjs): `{ numCtx, runtime }` with only valid fields, or null. FRIDAY Core serves the plan's window
+ * (not the manifest's fixed 8192) and takes the plan's speed settings, so one number and one rule run through Ollama,
+ * llama.cpp and the kernel. `deps.readFile` is injected by tests.
+ */
+function readChatPlan(root, deps = {}) {
+  try {
+    const read = deps.readFile || ((file) => require("node:fs").readFileSync(file, "utf8"));
+    const rec = JSON.parse(read(path.join(root, "runtime", "chat-ctx.json")));
+    const numCtx = Number(rec?.numCtx);
+    if (!Number.isInteger(numCtx) || numCtx < 2048 || numCtx > 262144) return null;
+    const r = rec.runtime && typeof rec.runtime === "object" ? rec.runtime : {};
+    const mb = Number(r.fitTargetMb);
+    const cores = Number(r.physicalCores);
+    return {
+      numCtx,
+      runtime: {
+        tuning: r.tuning === true,
+        fitTargetMb: Number.isFinite(mb) && mb > 0 && mb <= 65536 ? Math.round(mb) : null,
+        physicalCores: Number.isInteger(cores) && cores > 0 && cores <= 512 ? cores : null,
+        ...(Number.isInteger(Number(r.performanceCores)) &&
+        Number(r.performanceCores) > 0 &&
+        Number(r.performanceCores) <= 512
+          ? { performanceCores: Number(r.performanceCores) }
+          : {}),
+        ...(Number.isInteger(r.efficiencyCores) &&
+        r.efficiencyCores >= 0 &&
+        r.efficiencyCores <= 512
+          ? { efficiencyCores: r.efficiencyCores }
+          : {}),
+        kvCache: r.kvCache === "q8_0" ? "q8_0" : "f16",
+        // The experts of a mixture of experts the plan keeps in RAM ("all", or a layer count).
+        ...(r.nCpuMoe === "all" ||
+        (Number.isInteger(r.nCpuMoe) && r.nCpuMoe > 0 && r.nCpuMoe <= 4096)
+          ? { nCpuMoe: r.nCpuMoe }
+          : {}),
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Everything needed to start FRIDAY Core, from the manifest: `{ ok, bin, args, env, port, key, baseUrl, variant }`.
  * Nothing is spawned and nothing is written. The key exists only in the returned object.
  * `deps`: `port`, `key`, `cpus`, `backend`, `bin`, plus the `corePlan` injections (`stat`, `manifest`).
@@ -1138,18 +1533,62 @@ async function coreLaunch(root, deps = {}) {
         ? choice.entry.backend
         : readBackend(root)?.backend;
   const cpus = deps.cpus ?? require("node:os").cpus().length;
-  // The speed settings are opt-in until they are measured on the owner's PC: `deps.tuning`, or FRIDAY_LLAMA_SPEED=1.
+  // The window and the speed settings follow the plan of this PC (`deps.chatPlan`, else the record the desktop wrote):
+  // the plan's window, the key-value cache rule (q8_0 above 16k), the card's headroom as --fit-target and the physical
+  // core count. FRIDAY_LLAMA_SPEED=0 switches them off, =1 forces them without a plan; speculative decoding stays off
+  // until a measurement turns it on (`speculativeDecision`).
+  const chatPlan = deps.chatPlan !== undefined ? deps.chatPlan : readChatPlan(root, deps);
+  const ctx = chatPlan?.numCtx > 0 ? chatPlan.numCtx : plan.ctx;
+  const speedSwitch = String((deps.env ?? process.env).FRIDAY_LLAMA_SPEED ?? "").trim();
+  // The devices the build itself lists (`--list-devices`, one short async probe, cached per binary): a PC with two
+  // or more GPUs gets `--device` only when the choice is certain. A caller's own `deps.devices` skips the probe.
+  const wantsTuning =
+    deps.tuning === undefined &&
+    speedSwitch !== "0" &&
+    (speedSwitch === "1" || chatPlan?.runtime?.tuning === true);
+  const devices = Array.isArray(deps.devices)
+    ? deps.devices
+    : typeof deps.devices === "string"
+      ? parseListDevices(deps.devices)
+      : wantsTuning &&
+          isGpuBackend(backend) &&
+          deps.probeDevices !== false &&
+          (deps.facts?.gpus?.length ?? 0) >= 2
+        ? await require("./llama-devices.cjs").probeDevices(bin, {
+            // never deps.spawn: that one is the engine's own and tracks the Core child
+            spawn: deps.probeSpawn,
+            stat: deps.probeStat,
+            timeoutMs: deps.probeTimeoutMs,
+          })
+        : [];
   const tuning =
     deps.tuning !== undefined
       ? deps.tuning
-      : (deps.env ?? process.env).FRIDAY_LLAMA_SPEED === "1"
-        ? launchTuning(deps.facts ?? null, {
-            backend,
-            cpus,
-            moe: deps.moe === true,
-            modelGb: deps.modelGb,
-          })
-        : null;
+      : speedSwitch === "0"
+        ? null
+        : speedSwitch === "1" || chatPlan?.runtime?.tuning === true
+          ? launchTuning(deps.facts ?? null, {
+              backend,
+              cpus,
+              moe: deps.moe === true || chatPlan?.runtime?.nCpuMoe !== undefined,
+              nCpuMoe: chatPlan?.runtime?.nCpuMoe,
+              modelGb: deps.modelGb,
+              fullPower: String((deps.env ?? process.env).FRIDAY_FULL_POWER ?? "").trim() === "1",
+              device: chooseDevice(devices, deps.facts ?? null, { backend })?.id,
+              ctx,
+              fitTargetMb: chatPlan?.runtime?.fitTargetMb,
+              physicalCores: chatPlan?.runtime?.physicalCores,
+              performanceCores: chatPlan?.runtime?.performanceCores,
+              efficiencyCores: chatPlan?.runtime?.efficiencyCores,
+            })
+          : null;
+  // The measured topology (facts, else what the chat plan recorded) feeds the one thread rule on EVERY launch path.
+  const topology = measuredTopology(deps.facts?.cpu, {
+    cpus,
+    physicalCores: chatPlan?.runtime?.physicalCores,
+    performanceCores: chatPlan?.runtime?.performanceCores,
+    efficiencyCores: chatPlan?.runtime?.efficiencyCores,
+  });
   const adapterSet =
     deps.adapters === false
       ? { adapters: [], skipped: [], reason: null }
@@ -1159,10 +1598,11 @@ async function coreLaunch(root, deps = {}) {
       model: plan.model,
       mmproj: plan.mmproj || "",
       port,
-      ctx: plan.ctx,
-      threads: tuning ? tuning.threads : threadBudget(cpus),
+      ctx,
+      threads: tuning ? tuning.threads : threadBudget(cpus, topology),
       gpu: isGpuBackend(backend),
       ...(tuning ? { tuning } : {}),
+      ...(deps.mmprojOffload === false ? { mmprojOffload: false } : {}),
       adapters,
       loraMode,
     });
@@ -1180,6 +1620,7 @@ async function coreLaunch(root, deps = {}) {
     key,
     baseUrl: `http://${LOOPBACK}:${port}/v1`,
     variant: plan.variant,
+    ctx,
     fridayName: plan.fridayName,
     vision: Boolean(plan.mmproj),
     capabilities: coreCapabilities(plan),
@@ -1190,6 +1631,7 @@ async function coreLaunch(root, deps = {}) {
     standby: choice?.standby ?? null,
     standbyPlan: choice?.standby ? standbyFor(plan.model, deps) : null,
     outdated: Boolean(choice?.outdated),
+    topology,
   };
 }
 
@@ -1410,6 +1852,14 @@ function spawnEngine(bin, args, env, deps = {}) {
     env,
   });
   (deps.track || require("./app-lifecycle.cjs").trackOwned)("runner", child, bin);
+  // The model server steps aside for the window (below-normal, Windows only, best effort; never the window).
+  try {
+    (
+      deps.priority || require("./process-priority.cjs").createPriorityManager({ env: deps.env })
+    ).lowerChild?.(child.pid, "language model server");
+  } catch {
+    /* a refused priority change never stops the engine */
+  }
   return child;
 }
 
@@ -1583,7 +2033,7 @@ async function startStandby(root, launch, deps = {}) {
     model: launch.model,
     port,
     ctx: Number(plan.args[plan.args.indexOf("-c") + 1]) || 2048,
-    threads: threadBudget(deps.cpus ?? require("node:os").cpus().length),
+    threads: threadBudget(deps.cpus ?? require("node:os").cpus().length, launch.topology ?? null),
     gpu: isGpuBackend(launch.standby.backend),
   });
   let child;
@@ -1615,7 +2065,7 @@ async function benchOne(entry, plan, deps) {
     model: plan.model,
     port,
     ctx: 2048,
-    threads: threadBudget(deps.cpus ?? require("node:os").cpus().length),
+    threads: threadBudget(deps.cpus ?? require("node:os").cpus().length, deps.topology ?? null),
     gpu: isGpuBackend(entry.backend),
   });
   const child = spawnEngine(entry.bin, args, coreEnv(key, deps.env), deps);
@@ -1925,6 +2375,11 @@ function runnerSpec(id) {
 
 module.exports = {
   archOf,
+  DRIVER_FLOORS,
+  nvidiaDriverNumber,
+  nvidiaDriverState,
+  vulkanState,
+  vulkanSkipText,
   engineDir,
   ENGINE_MARKER,
   readFolderMarker,
@@ -1963,10 +2418,18 @@ module.exports = {
   SERVER_NAMES,
   threadBudget,
   launchTuning,
+  batchSizes,
+  parseListDevices,
+  chooseDevice,
+  speculativeDecision,
+  SPEC_CANDIDATE,
+  SPEC_MIN_GAIN,
   newLaunchKey,
   freeLoopbackPort,
   isGpuBackend,
   coreArgs,
+  readChatPlan,
+  KV_Q8_ABOVE_CTX,
   loraArgs,
   resolveAdapters,
   refreshAdapters,

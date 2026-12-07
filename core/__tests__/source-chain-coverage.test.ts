@@ -46,8 +46,8 @@ const KNOWN_GAPS = {
   /** Fewer than two sources in the row's chain (chainOfTool). */
   singleSource: {
     reason:
-      "Memurai publishes its versions only on its own download page (the community registries carry a stale copy or a different product); FRIDAY's own runtime build has no release asset to read until the owner publishes one (config/friday-runtime-llm.json holds null fields)",
-    ids: ["Redis (Memurai)", "friday-runtime-llm"],
+      "Memurai publishes its versions only on its own download page (the community registries carry a stale copy or a different product); FRIDAY's own runtime build has no release asset to read until the owner publishes one (config/friday-runtime-llm.json holds null fields); jq and yq publish only as GitHub releases, kubectl only on dl.k8s.io, and Zig only in ziglang.org/download/index.json, with no second official feed",
+    ids: ["Redis (Memurai)", "friday-runtime-llm", "jq (JSON)", "kubectl", "yq (YAML)", "Zig"],
   },
   /** No live (non-pinned) source at all. */
   noLatestCheck: {
@@ -74,6 +74,7 @@ const KNOWN_GAPS = {
       "MongoDB",
       "NSIS",
       "OpenJDK (Temurin)",
+      "PHP",
       "Redis (Memurai)",
       "Ruby",
       "Temurin JDK zip",
@@ -90,7 +91,7 @@ const KNOWN_GAPS = {
   /** `releases/latest` strings outside vendor-sources.cjs that bypass the source chain (counts per file). */
   rawLatestUrl: {
     reason:
-      "scripts/setup-windows.ps1 (PowerShell, CMD chain) reads FRIDAY's own repos with a direct releases/latest call; the four JS sites were routed through resolveLatest and left this list",
+      "scripts/setup-windows.ps1 (PowerShell, CMD chain) reads FRIDAY's own repos with a direct releases/latest call; the other JS sites were routed through resolveLatest and left this list",
     files: {
       // The setup script (PowerShell, no access to the JS chain) reads FRIDAY's own two repos. Owner's call.
       "scripts/setup-windows.ps1": 1,

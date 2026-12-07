@@ -10,14 +10,15 @@
  */
 const fs = require("node:fs");
 const path = require("node:path");
-const engine = require("./release-engine-loader.cjs").releaseEngine();
+// The release engine is a 150 KB script: it is read the first time an identity is asked for, not when this file loads.
+const engine = () => require("./release-engine-loader.cjs").releaseEngine();
 const resourcePaths = require("./resource-paths.cjs");
 
 function packagedCanonical() {
   try {
     const file = resourcePaths.resolveConfigFile("friday-version.json");
     if (!file) return null;
-    return engine.identityFromCanonical(JSON.parse(fs.readFileSync(file, "utf8")));
+    return engine().identityFromCanonical(JSON.parse(fs.readFileSync(file, "utf8")));
   } catch {
     return null;
   }
@@ -26,7 +27,7 @@ function packagedCanonical() {
 function identity() {
   const packaged = packagedCanonical();
   if (packaged) return packaged;
-  const fromRepo = engine.readCanonicalIdentity();
+  const fromRepo = engine().readCanonicalIdentity();
   if (fromRepo) return fromRepo;
   throw new Error(
     "ERROR: Unable to resolve canonical FRIDAY version (config/friday-version.json).",

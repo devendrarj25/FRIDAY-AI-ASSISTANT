@@ -160,11 +160,13 @@ describe("Silero VAD: the file is chosen here, the commit and digest are the res
     expect(row.sources?.[1]?.sha256From).toBe("silero-vad");
   });
 
-  it("the secondary source is labelled and is a tag, never a branch", () => {
-    const second = row.sources?.[1];
+  it("the secondary source is labelled and names its release tag at run time: no tag is typed, and it is never a branch", () => {
+    const second = row.sources?.[1] as { url?: string; label?: string; tagFrom?: string };
     expect(second?.url).toMatch(
-      /^https:\/\/raw\.githubusercontent\.com\/snakers4\/silero-vad\/v\d+\.\d+\.\d+\/src\/silero_vad\/data\/silero_vad\.onnx$/,
+      /^https:\/\/raw\.githubusercontent\.com\/snakers4\/silero-vad\/\{tag\}\/src\/silero_vad\/data\/silero_vad\.onnx$/,
     );
+    expect(second?.url).not.toMatch(/\/(v\d|master|main)/);
+    expect(second?.tagFrom).toBe("snakers4/silero-vad");
     expect(second?.label).toMatch(/secondary/i);
     expect(row.sources?.[0]?.label).toMatch(/Hugging Face/);
   });

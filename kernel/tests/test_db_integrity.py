@@ -122,3 +122,10 @@ def test_the_health_report_is_a_plain_dict_for_doctor():
         assert set(report) >= {"state", "schemaVersion", "corruptPath"}
         assert report["schemaVersion"] == db.SCHEMA_VERSION
         storage.close()
+
+
+def test_the_schema_version_moves_with_every_added_column():
+    # 11 added columns is schema 2; one more column must raise the version, so an older build sees a newer schema.
+    assert db.SCHEMA_VERSION == 2 + (len(db.ADDED_COLUMNS) - 11)
+    assert db.SCHEMA_VERSION >= 2
+    assert Storage.ADDED_COLUMNS is db.ADDED_COLUMNS

@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "note": "Every version FRIDAY holds back on purpose, and nothing else: all other tools and packages follow the newest stable release. A cap needs a real blocker read from the official source, the reason, and a lift condition that scripts/cap-watch.cjs (npm run caps:check) evaluates against the npm registry and PyPI, so the cap names its own end. A cap whose held-back package Dependabot would propose lists it under `dependabot` (ecosystem, package, updateTypes): .github/dependabot.yml ignores exactly those. Lift kinds: npm-peer-allows, npm-dist-tag-stable, pypi-newer-than, pypi-requires-python-allows, pypi-wheel-exists, index-lists-wheel, and `all` (every part must lift). Checked 2026-12-04.",
+  "note": "Every version FRIDAY holds back on purpose, and nothing else: all other tools and packages follow the newest stable release. A cap needs a real blocker read from the official source, the reason, and a lift condition that scripts/cap-watch.cjs (npm run caps:check) evaluates against the npm registry and PyPI, so the cap names its own end. A cap whose held-back package Dependabot would propose lists it under `dependabot` (ecosystem, package, updateTypes): .github/dependabot.yml ignores exactly those. Lift kinds: npm-peer-allows, npm-dist-tag-stable, pypi-newer-than, pypi-requires-python-allows, pypi-wheel-exists, index-lists-wheel, and `all` (every part must lift), `any` (one part lifting is enough) and the pins of this repository itself: github-tag-newer-than-config, config-date-older-than, python-fit-differs-from-config and node-lts-newer-than-config (scripts/cap-watch.cjs documents each). Checked 2026-12-06.",
   "caps": [
     {
       "id": "typescript-below-7",
@@ -96,6 +96,21 @@
       }
     },
     {
+      "id": "moonshine-english-model-set",
+      "heldBack": "the English streaming model set (folder quantized_26_11_02, nine files, electron/voice-weights.cjs) stays the one moonshine-voice 0.1.6 asks for",
+      "reason": "The model set is chosen by the moonshine-voice package, not by FRIDAY: 0.1.6 (the newest on PyPI) downloads exactly these nine files from download.moonshine.ai, and its native library is the only list of them (read from the Windows wheel and the publisher CDN on 2026-11-28). The publisher's Hugging Face copy already holds quantized_26_11_07, which only a newer package would ask for, so resolving the newest folder from there would pair 0.1.6 with weights it does not read.",
+      "source": [
+        "https://pypi.org/pypi/moonshine-voice/json",
+        "https://huggingface.co/moonshine-ai/moonshine-voice-assets"
+      ],
+      "change": "electron/voice-weights.cjs (MOONSHINE_BASE, the nine files with size and SHA-256, `version` and `package` of the moonshine-en set): re-read the file list of the newer package, then drop this entry",
+      "lift": {
+        "kind": "pypi-newer-than",
+        "package": "moonshine-voice",
+        "version": "0.1.6"
+      }
+    },
+    {
       "id": "training-python-friday-train-memory",
       "heldBack": "the memory training env (friday-train-memory) stays on Python 3.13 while the kernel and the other training envs run 3.14",
       "reason": "ragas needs scikit-network, whose newest release 0.33.5 has Windows wheels for cp310 to cp313 only (PyPI JSON). Resolved for 3.14 with binary wheels only, uv does not fail: it silently falls back to scikit-network 0.12.1, a 2020 pure-Python release, so the lock would install an unusable graph library. On 3.13 the lock holds 0.33.5 and every one of the 216 pins has a win_amd64 wheel.",
@@ -152,6 +167,275 @@
         "kind": "npm-latest-major-above",
         "package": "electron",
         "major": 45
+      }
+    },
+    {
+      "id": "gguf-converter-llama-tag",
+      "heldBack": "the GGUF converter stays on llama.cpp b12230 (config/training-envs.json ggufConvert) with its script, module list and bundle digest pinned by SHA-256",
+      "reason": "This is an integrity design, not a lag: the kernel runs convert_lora_to_gguf.py and the 127 conversion/ and gguf-py/gguf modules beside it only when every file equals its pinned SHA-256 and the list equals CONVERT_BUNDLE_SHA256 in kernel/finetune_lora.py, so a moved tag, a hijacked mirror or a planted module cannot run. A newer tag therefore needs a new record written in one pass, never a loosened check; the runtime llama-server itself already follows the newest release.",
+      "source": [
+        "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest",
+        "https://github.com/ggml-org/llama.cpp/releases"
+      ],
+      "change": "run `node scripts/gguf-converter-lock.cjs` to see the newest tag's record, then `node scripts/gguf-converter-lock.cjs --write` (it rewrites ggufConvert in config/training-envs.json and the tag and two digests in kernel/finetune_lora.py together), then update the b-tag asserted in kernel/tests/test_finetune_lora_gate.py and run npm run test:kernel; the owner runs it, never setup",
+      "lift": {
+        "kind": "github-tag-newer-than-config",
+        "repo": "ggml-org/llama.cpp",
+        "file": "config/training-envs.json",
+        "path": "ggufConvert.tag"
+      }
+    },
+    {
+      "id": "training-lock-friday-train-brain",
+      "heldBack": "the committed hash lock of friday-train-brain (compiled on 2026-12-04, config/training-envs/friday-train-brain.lock.txt) is the offline fallback only: setup compiles the newest closure on this PC (uv pip compile --generate-hashes) and installs that, and uses this lock when it cannot compile",
+      "reason": "An install with --require-hashes is the integrity guarantee of the opt-in training kit: every wheel is named by SHA-256, so nothing can be swapped in transit, and that closure only moves when a newer one is compiled and recorded. The cap names its own end: after 30 days, or as soon as python-fit chooses a newer Python series than the lock was compiled for, a newer lock is due.",
+      "source": ["https://docs.astral.sh/uv/pip/compile/", "https://pypi.org/simple/"],
+      "change": "recompile config/training-envs/friday-train-brain.lock.txt with `uv pip compile --generate-hashes` using the Inputs and Resolved-with lines in its header, then in config/training-envs.json set lockSha256 (sha256 of the file with LF line ends) and lockCompiled to the new date; drop nothing else",
+      "lift": {
+        "any": [
+          {
+            "kind": "config-date-older-than",
+            "file": "config/training-envs.json",
+            "path": "envs.friday-train-brain.lockCompiled",
+            "days": 30
+          },
+          {
+            "kind": "python-fit-differs-from-config",
+            "file": "config/training-envs.json",
+            "path": "envs.friday-train-brain.python"
+          }
+        ]
+      }
+    },
+    {
+      "id": "training-lock-friday-train-voice",
+      "heldBack": "the committed hash lock of friday-train-voice (compiled on 2026-12-04, config/training-envs/friday-train-voice.lock.txt) is the offline fallback only: setup compiles the newest closure on this PC (uv pip compile --generate-hashes) and installs that, and uses this lock when it cannot compile",
+      "reason": "An install with --require-hashes is the integrity guarantee of the opt-in training kit: every wheel is named by SHA-256, so nothing can be swapped in transit, and that closure only moves when a newer one is compiled and recorded. The cap names its own end: after 30 days, or as soon as python-fit chooses a newer Python series than the lock was compiled for, a newer lock is due.",
+      "source": ["https://docs.astral.sh/uv/pip/compile/", "https://pypi.org/simple/"],
+      "change": "recompile config/training-envs/friday-train-voice.lock.txt with `uv pip compile --generate-hashes` using the Inputs and Resolved-with lines in its header, then in config/training-envs.json set lockSha256 (sha256 of the file with LF line ends) and lockCompiled to the new date; drop nothing else",
+      "lift": {
+        "any": [
+          {
+            "kind": "config-date-older-than",
+            "file": "config/training-envs.json",
+            "path": "envs.friday-train-voice.lockCompiled",
+            "days": 30
+          },
+          {
+            "kind": "python-fit-differs-from-config",
+            "file": "config/training-envs.json",
+            "path": "envs.friday-train-voice.python"
+          }
+        ]
+      }
+    },
+    {
+      "id": "training-lock-friday-train-memory",
+      "heldBack": "the committed hash lock of friday-train-memory (compiled on 2026-12-04, config/training-envs/friday-train-memory.lock.txt) is the offline fallback only: setup compiles the newest closure on this PC (uv pip compile --generate-hashes) and installs that, and uses this lock when it cannot compile",
+      "reason": "An install with --require-hashes is the integrity guarantee of the opt-in training kit: every wheel is named by SHA-256, so nothing can be swapped in transit, and that closure only moves when a newer one is compiled and recorded. The cap names its own end: after 30 days, a newer lock is due.",
+      "source": ["https://docs.astral.sh/uv/pip/compile/", "https://pypi.org/simple/"],
+      "change": "recompile config/training-envs/friday-train-memory.lock.txt with `uv pip compile --generate-hashes` using the Inputs and Resolved-with lines in its header, then in config/training-envs.json set lockSha256 (sha256 of the file with LF line ends) and lockCompiled to the new date; drop nothing else",
+      "lift": {
+        "kind": "config-date-older-than",
+        "file": "config/training-envs.json",
+        "path": "envs.friday-train-memory.lockCompiled",
+        "days": 30
+      }
+    },
+    {
+      "id": "training-lock-friday-train-lite",
+      "heldBack": "the committed hash lock of the Lite training kit (friday-train-lite, compiled on 2026-12-04) is the offline fallback only: setup compiles the newest closure on this PC (uv pip compile --generate-hashes) and installs that, and uses this lock when it cannot compile",
+      "reason": "An install with --require-hashes is the integrity guarantee of the training kits: every wheel is named by SHA-256, so nothing can be swapped in transit, and that closure only moves when a newer one is compiled and recorded. The cap names its own end: after 30 days, or as soon as python-fit chooses a newer Python series than the lock was compiled for, a newer lock is due.",
+      "source": ["https://docs.astral.sh/uv/pip/compile/", "https://pypi.org/simple/"],
+      "change": "recompile config/training-envs/friday-train-lite.lock.txt with `uv pip compile --generate-hashes` using the Inputs and Resolved-with lines in its header, then in config/training-envs.json (liteKit) set lockSha256 (sha256 of the file with LF line ends) and lockCompiled to the new date; drop nothing else",
+      "lift": {
+        "any": [
+          {
+            "kind": "config-date-older-than",
+            "file": "config/training-envs.json",
+            "path": "liteKit.lockCompiled",
+            "days": 30
+          },
+          {
+            "kind": "python-fit-differs-from-config",
+            "file": "config/training-envs.json",
+            "path": "liteKit.python"
+          }
+        ]
+      }
+    },
+    {
+      "id": "brain-torch-cu126",
+      "heldBack": "the brain training env keeps torch 2.14.1+cu126 from the PyTorch cu126 index inside its hash lock",
+      "reason": "friday-train-brain is the one env whose torch is part of the lock (QLoRA needs the CUDA build, and the lock names every wheel by SHA-256), compiled against the cu126 index, which every NVIDIA driver FRIDAY supports covers. The other envs swap in the newest CUDA torch the PC's driver covers at run time (scripts/setup-training.cjs); this one moves when a newer torch exists on its index and the lock is recompiled.",
+      "source": [
+        "https://download.pytorch.org/whl/cu126/torch/",
+        "https://pytorch.org/get-started/locally/"
+      ],
+      "change": "recompile config/training-envs/friday-train-brain.lock.txt with uv (see its header; the newest torch of the same index) and update torch, lockSha256 and lockCompiled of friday-train-brain in config/training-envs.json",
+      "lift": {
+        "kind": "index-wheel-newer-than",
+        "index": "https://download.pytorch.org/whl/cu126/torch/",
+        "package": "torch",
+        "version": "2.14.1",
+        "tag": "cp314",
+        "platform": "win_amd64"
+      }
+    },
+    {
+      "id": "wheelhouse-lock-age",
+      "heldBack": "the offline wheelhouse (config/wheelhouse.lock.json) names the exact kernel wheels checked on its date, not the newest releases at build time",
+      "reason": "The wheelhouse is the hash-checked offline copy of every kernel wheel (pip --require-hashes): each file is named by URL and SHA-256 so a build cannot be fed a swapped wheel. It only moves when `node scripts/wheelhouse.cjs lock` reads PyPI again, so the cap ends 30 days after the date in `checked`.",
+      "source": ["https://pypi.org/simple/"],
+      "change": "run `node scripts/wheelhouse.cjs lock` (it rewrites config/wheelhouse.lock.json with the newest wheel of every kernel package and a new `checked` date)",
+      "lift": {
+        "kind": "config-date-older-than",
+        "file": "config/wheelhouse.lock.json",
+        "path": "checked",
+        "days": 30
+      }
+    },
+    {
+      "id": "python-fallback-3-14",
+      "heldBack": "pythonFallback in config/toolchain-versions.json stays 3.14: the series used when PyPI cannot be read and no earlier python-fit answer is kept",
+      "reason": "python-fit decides the Python series from PyPI at run time; the fallback is only the last answer for an offline PC with nothing kept, so it has to be a series proven to have a win_amd64 wheel for every kernel package. It goes stale the day python-fit chooses a newer series than 3.14.",
+      "source": ["https://pypi.org/pypi/onnxruntime/json", "https://pypi.org/pypi/markitdown/json"],
+      "change": "config/toolchain-versions.json: set pythonFallback (and its reasons line) to the python-fit answer (`node scripts/python-fit.cjs --json`), then drop this entry's note",
+      "lift": {
+        "kind": "python-fit-differs-from-config",
+        "file": "config/toolchain-versions.json",
+        "path": "pythonFallback"
+      }
+    },
+    {
+      "id": "node-lts-line",
+      "heldBack": "the app builds and runs on the Node line named by nodeLine in config/toolchain-versions.json (26)",
+      "reason": "FRIDAY follows the newest Node LTS line only, never a Current release: Electron, the native modules and the Windows installer path are proven on the LTS line, and engines.node follows nodeMinimum. The cap ends when nodejs.org lists an LTS release of a newer major.",
+      "source": [
+        "https://nodejs.org/dist/index.json",
+        "https://nodejs.org/en/about/previous-releases"
+      ],
+      "change": "config/toolchain-versions.json: move nodeLine, nodeMinimum and npmMinimum to the new LTS (the npm field of its index.json row), then engines in package.json and the CI node-version",
+      "lift": {
+        "kind": "node-lts-newer-than-config",
+        "file": "config/toolchain-versions.json",
+        "path": "nodeLine",
+        "compare": "major"
+      }
+    },
+    {
+      "id": "node-lts-floors",
+      "heldBack": "nodeMinimum and npmMinimum in config/toolchain-versions.json stay at the LTS release recorded there (26.14.0, npm 11.21.3)",
+      "reason": "The floors are the newest Node LTS release and the npm it ships when they were read; engines.node and engines.npm in package.json follow them. Setup does not keep or update by these floors: the newest LTS of the line is read from nodejs.org at run time (scripts/toolchain-newest.cjs) and compared with the installed Node.js, so a copy above the floor is still updated; the floors only say where Node.js cannot run the app and move by hand when the lift condition fires (npm run caps:check names it).",
+      "source": ["https://nodejs.org/dist/index.json"],
+      "change": "config/toolchain-versions.json: set nodeMinimum and npmMinimum to the newest LTS row of index.json (version and npm), and engines in package.json",
+      "lift": {
+        "kind": "node-lts-newer-than-config",
+        "file": "config/toolchain-versions.json",
+        "path": "nodeMinimum",
+        "compare": "version"
+      }
+    },
+    {
+      "id": "winget-postgresql-18",
+      "heldBack": "The PostgreSQL row installs winget id PostgreSQL.PostgreSQL.18 (electron/toolchain.cjs)",
+      "reason": "winget names every PostgreSQL major as its own package id (PostgreSQL.PostgreSQL.16, .17, .18), and a major installs beside the older one (its own folder, service and data directory; a new major never rewrites the data of the old one). Checked 2026-12-06: manifests/p/PostgreSQL/PostgreSQL has 18 as the newest series folder (PostgreSQL.PostgreSQL.18, 18.7-3).",
+      "source": [
+        "https://github.com/microsoft/winget-pkgs/tree/master/manifests/p/PostgreSQL/PostgreSQL"
+      ],
+      "change": "electron/toolchain.cjs: set the winget id of the PostgreSQL row to PostgreSQL.PostgreSQL.<newest series>",
+      "lift": {
+        "kind": "winget-series-exists",
+        "path": "p/PostgreSQL/PostgreSQL",
+        "series": "18"
+      }
+    },
+    {
+      "id": "winget-ruby-4-0",
+      "heldBack": "The Ruby row installs winget id RubyInstallerTeam.Ruby.4.0 (electron/toolchain.cjs)",
+      "reason": "winget names each Ruby series as its own package id. Checked 2026-12-06: manifests/r/RubyInstallerTeam/Ruby has 4/0 (RubyInstallerTeam.Ruby.4.0, 4.0.9-1) as the newest series.",
+      "source": [
+        "https://github.com/microsoft/winget-pkgs/tree/master/manifests/r/RubyInstallerTeam/Ruby"
+      ],
+      "change": "electron/toolchain.cjs: set the winget id of the Ruby row to RubyInstallerTeam.Ruby.<newest series>",
+      "lift": {
+        "kind": "winget-series-exists",
+        "path": "r/RubyInstallerTeam/Ruby",
+        "series": "4.0"
+      }
+    },
+    {
+      "id": "winget-php-8-6",
+      "heldBack": "The PHP row installs winget id PHP.PHP.8.6 (electron/toolchain.cjs)",
+      "reason": "winget names each PHP series as its own package id. Checked 2026-12-06: manifests/p/PHP/PHP/8 has 6 (PHP.PHP.8.6, 8.6.0) as the newest series.",
+      "source": ["https://github.com/microsoft/winget-pkgs/tree/master/manifests/p/PHP/PHP/8"],
+      "change": "electron/toolchain.cjs: set the winget id of the PHP row to PHP.PHP.<newest series>",
+      "lift": {
+        "kind": "winget-series-exists",
+        "path": "p/PHP/PHP",
+        "series": "8.6"
+      }
+    },
+    {
+      "id": "winget-windows-sdk-28000",
+      "heldBack": "The Windows SDK row installs winget id Microsoft.WindowsSDK.10.0.28000 (electron/toolchain.cjs)",
+      "reason": "winget names each Windows SDK build as its own package id. Checked 2026-12-06: manifests/m/Microsoft/WindowsSDK/10/0 has 28000 (10.0.28000.2957) as the newest build folder.",
+      "source": [
+        "https://github.com/microsoft/winget-pkgs/tree/master/manifests/m/Microsoft/WindowsSDK/10/0"
+      ],
+      "change": "electron/toolchain.cjs: set the winget id of the Windows SDK row to Microsoft.WindowsSDK.10.0.<newest build>",
+      "lift": {
+        "kind": "winget-series-exists",
+        "path": "m/Microsoft/WindowsSDK/10/0",
+        "series": "28000"
+      }
+    },
+    {
+      "id": "temurin-lts-25",
+      "heldBack": "The Temurin rows take JDK 25: winget id EclipseAdoptium.Temurin.25.JDK, the /25/ Adoptium URLs of config/tool-sources/runtimes-databases.json and temurin25 in electron/alt-package-managers.cjs",
+      "reason": "25 is the newest Long Term Support release (api.adoptium.net/v3/info/available_releases most_recent_lts 25, checked 2026-12-06); 26 and 27 are short-lived feature releases that FRIDAY does not install.",
+      "source": ["https://api.adoptium.net/v3/info/available_releases"],
+      "change": "replace 25 with the new most_recent_lts in the Temurin winget id, the Adoptium URLs and the temurin package of the alternative managers",
+      "lift": {
+        "kind": "vendor-series-above",
+        "feed": "adoptium-lts",
+        "series": "25"
+      }
+    },
+    {
+      "id": "dotnet-lts-10",
+      "heldBack": "The .NET SDK row takes the 10.0 line: winget id Microsoft.DotNet.SDK.10, aka.ms/dotnet/10.0 and dotnet-10.0-sdk in electron/alt-package-managers.cjs",
+      "reason": "10.0 is the active Long Term Support channel (builds.dotnet.microsoft.com releases-index.json, checked 2026-12-06); 11.0 is a short-term (STS) release that FRIDAY does not install by default.",
+      "source": ["https://builds.dotnet.microsoft.com/dotnet/release-metadata/releases-index.json"],
+      "change": "move the .NET SDK row (winget id, aka.ms and releases URLs, the alternative managers) to the new active LTS channel",
+      "lift": {
+        "kind": "vendor-series-above",
+        "feed": "dotnet-lts",
+        "series": "10.0"
+      }
+    },
+    {
+      "id": "mariadb-series-13-1",
+      "heldBack": "The MariaDB row downloads the 13.1 series (config/tool-sources/runtimes-databases.json)",
+      "reason": "13.1 is the newest Stable major release of downloads.mariadb.org/rest-api/mariadb (13.2 is a release candidate, checked 2026-12-06); the download URLs and the digest read name one series.",
+      "source": ["https://downloads.mariadb.org/rest-api/mariadb/"],
+      "change": "config/tool-sources/runtimes-databases.json: change the series in the MariaDB source pattern and its URL to the new Stable major release",
+      "lift": {
+        "kind": "vendor-series-above",
+        "feed": "mariadb-stable",
+        "series": "13.1"
+      }
+    },
+    {
+      "id": "visual-studio-18",
+      "heldBack": "The Visual Studio and VS Build Tools rows download the 18 channel (aka.ms/vs/18/stable/... in config/tool-sources/microsoft-gpu-ai.json)",
+      "reason": "aka.ms/vs/18/stable/channel is the newest stable Visual Studio channel manifest (VisualStudio.18.Release, checked 2026-12-06); aka.ms/vs/19/stable/channel answers with a search page, not a manifest, so there is no 19 channel yet.",
+      "source": ["https://aka.ms/vs/18/stable/channel"],
+      "change": "config/tool-sources/microsoft-gpu-ai.json: move the Visual Studio and VS Build Tools channel and installer addresses to the new channel number",
+      "lift": {
+        "kind": "vendor-series-above",
+        "feed": "visual-studio-channel",
+        "series": "18"
       }
     }
   ]

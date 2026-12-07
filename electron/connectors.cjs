@@ -24,6 +24,9 @@ const credentials = require("./credentials.cjs");
 const { fetchCompat } = require("./net-fetch.cjs");
 const oauthLoopback = require("./oauth-loopback.cjs");
 const mcpClient = require("./mcp-client.cjs");
+const mcpServers = require("./mcp-servers.cjs");
+const mcpIndex = require("./mcp-tool-index.cjs");
+const { createMcpSessions } = require("./mcp-sessions.cjs");
 
 const STATE_FILE = path.join("config", "connectors.json");
 const SECRET_ID = (id, field) => `connector.${id}.${field}`;
@@ -4271,11 +4274,7 @@ function describe(root, id) {
     actions.push({
       id: slug,
       label: tool.name,
-      risk: /delete|write|send|create|remove|exec|shell/i.test(
-        `${tool.name} ${tool.description || ""}`,
-      )
-        ? "exec"
-        : "write",
+      risk: mcpIndex.riskOf(tool),
       inputs: ["arguments"],
     });
   }
@@ -4349,6 +4348,19 @@ function incompleteMessage(spec) {
   }
   if (spec.authType === "mcp") return "Give a launch command or a server URL.";
   return "Fill in every field first.";
+}
+
+/** A checked MCP connector keeps what it read as the server's catalog (served while it is stopped, pins kept). */
+function seedMcpCatalog(root, spec, id, verified) {
+  if (spec.authType !== "mcp" || !root || !Array.isArray(verified?.mcpTools)) return;
+  try {
+    mcpSessionsFor(root).seedCatalog(id, {
+      serverName: verified.account,
+      tools: verified.mcpTools,
+    });
+  } catch {
+    /* the catalog is a cache; the connection stands without it */
+  }
 }
 
 function connectionPatch(spec, verified) {
@@ -4435,6 +4447,7 @@ async function connect(root, id, values = {}, fetchImpl = fetchCompat) {
   const saved = await saveSpecFields(root, id, fields);
   if (!saved.ok) return saved;
   persist(root, id, connectionPatch(spec, verified));
+  seedMcpCatalog(root, spec, id, verified);
   return { ok: true, account: verified.account || "", connector: describe(root, id) };
 }
 
@@ -4581,6 +4594,7 @@ async function startOAuth(root, id, values = {}, options = {}) {
     return verified;
   }
   persist(root, id, connectionPatch(spec, verified));
+  seedMcpCatalog(root, spec, id, verified);
   return { ok: true, account: verified.account || "", connector: describe(root, id) };
 }
 
@@ -4740,10 +4754,140 @@ async function verifyConnector(root, id, fetchImpl = fetchCompat) {
     lastVerifiedAt: Date.now(),
     ...(spec.authType === "mcp" ? { mcpTools: result.ok ? result.mcpTools || [] : [] } : {}),
   });
+  if (result.ok) seedMcpCatalog(root, spec, id, result);
   return { ...result, connector: describe(root, id) };
 }
 
-async function callMcpAction(root, id, actionId, params, fields, fetchImpl) {
+/* ------------------------------------------------------------ MCP servers */
+
+const mcpManagers = new Map();
+let mcpHost = null;
+
+/** The `mcp` connector as one server row: a view of its own stored fields, nothing is copied. */
+function legacyMcpServer(root) {
+  const stored = readState(root).mcp;
+  if (!stored || !stored.connected) return null;
+  const fields = loadFields(root, "mcp") || {};
+  const command = text(fields.command).trim();
+  const url = text(fields.url).trim();
+  if (!command && !url) return null;
+  const made = mcpServers.normalize({
+    id: "mcp",
+    name: stored.account || "MCP server",
+    transport: command ? "stdio" : "http",
+    command,
+    url,
+    allow: Array.isArray(stored.mcpTools)
+      ? stored.mcpTools.map((t) => (typeof t === "string" ? t : t?.name)).filter(Boolean)
+      : undefined,
+    source: "connector",
+  });
+  if (!made.server) return null;
+  return { ...made.server, bearer: text(fields.bearer) };
+}
+
+/** The session manager of one workspace: one per root, started on first use, never at boot. */
+function mcpSessionsFor(root) {
+  const key = String(root || "");
+  let sessions = mcpManagers.get(key);
+  if (!sessions) {
+    sessions = createMcpSessions({
+      root: () => root,
+      legacy: legacyMcpServer,
+      credentials,
+    });
+    if (mcpHost) sessions.attachHost(mcpHost);
+    mcpManagers.set(key, sessions);
+  }
+  return sessions;
+}
+
+/** The app's own capability host (built with the `mcp` driver of `mcpSessionsFor(root)`): its sweep ends idle servers. */
+function useMcpHost(host) {
+  mcpHost = host || null;
+  for (const sessions of mcpManagers.values()) if (mcpHost) sessions.attachHost(mcpHost);
+}
+
+/** Stop everything: every server of every workspace ends, starts in flight are cancelled, pending calls are rejected. */
+async function stopMcp(why = "stop-everything") {
+  let count = 0;
+  for (const sessions of mcpManagers.values()) count += await sessions.stopAll(why);
+  return count;
+}
+
+function publicServer(root, row) {
+  const sessions = mcpSessionsFor(root);
+  const catalog = sessions.catalogOf(row.id);
+  const running = sessions.status().running.some((r) => r.serverId === row.id);
+  const { env, bearer, ...rest } = row;
+  void bearer;
+  return {
+    ...rest,
+    envNames: row.envNames || [],
+    envValues: Object.keys(env || {}),
+    running,
+    catalog: catalog
+      ? {
+          serverVersion: catalog.serverVersion,
+          catalogHash: catalog.catalogHash,
+          fetchedAt: catalog.fetchedAt,
+          stale: Boolean(catalog.stale),
+          lastRefreshError: catalog.lastRefreshError || "",
+          toolCount: catalog.tools.length,
+          blocked: catalog.tools.filter((t) => t.blocked).length,
+        }
+      : null,
+  };
+}
+
+function listMcpServers(root) {
+  return {
+    ok: true,
+    servers: mcpServers
+      .list(root, { legacy: legacyMcpServer })
+      .map((row) => publicServer(root, row)),
+  };
+}
+
+async function saveMcpServer(root, input, secrets = {}) {
+  if (input?.id === "mcp") return { ok: false, error: "That id belongs to the MCP connector." };
+  const saved = await mcpServers.save(root, input, {
+    secrets,
+    credentials,
+    refuseRemote: mcpClient.refuseRemote,
+  });
+  if (!saved.ok) return saved;
+  return { ok: true, server: publicServer(root, saved.server) };
+}
+
+async function removeMcpServer(root, id) {
+  await mcpSessionsFor(root).stopServer(String(id || ""), "removed");
+  return mcpServers.remove(root, id, { credentials });
+}
+
+function mcpCatalog(root, id) {
+  return { ok: true, catalog: mcpSessionsFor(root).catalogOf(String(id || "")) };
+}
+
+function refreshMcpCatalog(root, id) {
+  return mcpSessionsFor(root).refreshCatalog(String(id || ""));
+}
+
+function approveMcpTool(root, id, tool) {
+  return mcpSessionsFor(root).approveTool(String(id || ""), String(tool || ""));
+}
+
+/** What the model sees of the owner's servers for this request: summaries plus the best few schemas. */
+function mcpToolExposure(root, options = {}) {
+  return { ok: true, ...mcpSessionsFor(root).exposeTools(options) };
+}
+
+/** Call one tool of a server by its namespaced or plain name. Only isolated output comes back. */
+function callMcpTool(root, serverId, tool, args, options = {}) {
+  return mcpSessionsFor(root).callTool(String(serverId || ""), tool, args || {}, options);
+}
+
+async function callMcpAction(root, id, actionId, params) {
   const name = String(actionId).slice(4);
   if (!name) return { ok: false, error: "MCP tool name is missing." };
   let args = params.arguments;
@@ -4759,41 +4903,35 @@ async function callMcpAction(root, id, actionId, params, fields, fetchImpl) {
     return { ok: false, error: "MCP arguments must be a JSON object." };
   }
   const saved = readState(root)[id] || {};
-  const allow = Array.isArray(saved.mcpTools)
-    ? saved.mcpTools.map((tool) => (typeof tool === "string" ? tool : tool?.name)).filter(Boolean)
-    : [];
-  if (!allow.length) {
+  const known = Array.isArray(saved.mcpTools) ? saved.mcpTools : [];
+  if (!known.length) {
     return { ok: false, error: "List this server's tools before calling one." };
   }
+  const sessions = mcpSessionsFor(root);
+  // A connector connected before the catalog was kept: its stored list is the first catalog.
+  if (!sessions.catalogOf(id)) {
+    sessions.seedCatalog(id, {
+      serverName: saved.account,
+      tools: known.map((t) => (typeof t === "string" ? { name: t } : t)),
+    });
+  }
   const started = Date.now();
-  const out = await mcpClient.callFromConfig(
-    {
-      command: text(fields.command),
-      url: text(fields.url),
-      bearer: text(fields.bearer),
-      fetchImpl,
-      allow,
-    },
-    name,
-    args,
-  );
+  const out = await sessions.callTool(id, name, args);
   if (!out.ok) {
     persist(root, id, { lastError: `${actionId}: ${text(out.error)}`.slice(0, 200) });
     return { ok: false, error: text(out.error) || "The MCP server refused the call." };
   }
   persist(root, id, { lastError: "", lastUsedAt: Date.now() });
-  const content = Array.isArray(out.result?.content) ? out.result.content : [];
-  const lines = content
-    .map((part) => (part?.type === "text" ? text(part.text) : JSON.stringify(part)))
-    .filter(Boolean);
   return {
     ok: true,
     id,
     action: actionId,
     label: name,
     ms: Date.now() - started,
-    lines: lines.length ? lines : ["(MCP returned no text)"],
-    data: out.result,
+    lines: out.lines.length ? out.lines : ["(MCP returned no text)"],
+    // Only the isolated output leaves this layer: redacted, capped, marked as data and never as an instruction.
+    data: out.output,
+    untrusted: true,
   };
 }
 
@@ -4808,7 +4946,7 @@ async function callConnector(root, id, actionId, params = {}, fetchImpl = fetchC
   }
   if (spec.authType === "mcp" && String(actionId).startsWith("mcp:")) {
     try {
-      return await callMcpAction(root, id, actionId, params, fields, fetchImpl);
+      return await callMcpAction(root, id, actionId, params);
     } catch (error) {
       return { ok: false, error: String(error?.message || error) };
     }
@@ -4862,6 +5000,17 @@ async function callConnector(root, id, actionId, params = {}, fetchImpl = fetchC
 
 module.exports = {
   CONNECTORS,
+  listMcpServers,
+  saveMcpServer,
+  removeMcpServer,
+  mcpCatalog,
+  refreshMcpCatalog,
+  approveMcpTool,
+  mcpToolExposure,
+  callMcpTool,
+  mcpSessionsFor,
+  useMcpHost,
+  stopMcp,
   listConnectors,
   connect,
   disconnect,

@@ -54,7 +54,12 @@ describe("the repository stays connected across a restart", () => {
     const check = main.slice(main.indexOf("async function runGithubCheck()"));
     const guard = check.indexOf('if (app.isPackaged || result.channel === "release") {');
     expect(guard).toBeGreaterThan(0);
-    expect(guard).toBeLessThan(check.indexOf("importer.applyImport"));
+    // The auto-apply of a source checkout comes after that guard, goes through the journaled swap, and is blocked
+    // whenever the packages would change.
+    const apply = check.indexOf("sourceUpdate.applyStaged(");
+    expect(apply).toBeGreaterThan(guard);
+    expect(check.slice(apply, apply + 400)).toContain("blockOnDependencies: true");
+    expect(check).not.toContain("importer.applyImport");
     expect(check.slice(guard, guard + 160)).toContain("await stageInBackground(root, result);");
   });
 
@@ -186,7 +191,11 @@ describe("the download shows size, speed and time left", () => {
   it("draws it under the bar for the installer, the source zip and packs", () => {
     const panel = src("src/components/friday/settings/GithubUpdates.tsx");
     expect(panel).toContain("describeTransfer(progress)");
-    expect(panel).toContain("speedBps");
+    // Speed and ETA are drawn by describeTransfer (speedBps, etaSeconds) in the page bar and the global dialog.
+    expect(src("src/lib/friday/github-updates.ts")).toContain("progress.speedBps");
+    expect(src("src/components/friday/UpdateDialogs.tsx")).toContain(
+      "describeTransfer(state.progress)",
+    );
     // The source zip pull reports on the same channel the installer uses.
     const main = src("electron/main.cjs");
     const pull = main.slice(main.indexOf('ipcMain.handle("github:pull"'));
@@ -204,7 +213,9 @@ describe("the new installer is fetched ahead of time, and only fetched", () => {
     expect(sync.readConfig(root).autoDownload).toBe(false);
     const panel = src("src/components/friday/settings/GithubUpdates.tsx");
     expect(panel).toContain("Download new versions in the background");
-    expect(panel).toContain("autoDownload: !config.autoDownload");
+    // The switch flips the newest saved value through the ordered writer (a quick second press still counts).
+    expect(panel).toContain('flip("autoDownload")');
+    expect(panel).toContain("[key]: !shadow.current[key]");
   });
 
   it("never fetches a TEST build, never interrupts the owner's own download, never installs", () => {

@@ -148,16 +148,30 @@ function versionParts(tag) {
     .map((part) => Number(part));
 }
 
+/** A pre-release tag (`0.41.0-rc1`, `v1.0.0-beta.2`, `1.2.3rc1`): never taken as the newest release. */
+function preReleaseTag(tag) {
+  return /^v?\d+(?:\.\d+)*[-.]?(?:rc|alpha|beta|pre|preview|dev|a|b)[-.]?\d*$/i.test(
+    String(tag || "").trim(),
+  );
+}
+
 function newerTag(latest, pinned) {
-  const next = versionParts(latest);
-  const current = versionParts(pinned);
+  // A pre-release is never the newest; a pre-release installed copy is older than its own final.
+  if (preReleaseTag(latest)) return false;
+  const core = (tag) =>
+    preReleaseTag(tag)
+      ? String(tag).replace(/(?<=\d)[-.]?(?:rc|alpha|beta|pre|preview|dev|a|b)[-.]?\d*$/i, "")
+      : tag;
+  const pinnedIsPre = preReleaseTag(pinned);
+  const next = versionParts(core(latest));
+  const current = versionParts(core(pinned));
   const width = Math.max(next.length, current.length);
   for (let i = 0; i < width; i += 1) {
     const delta = (next[i] || 0) - (current[i] || 0);
     if (delta > 0) return true;
     if (delta < 0) return false;
   }
-  return false;
+  return pinnedIsPre;
 }
 
 /**
@@ -336,32 +350,59 @@ function ollamaClientVersion(text) {
   return (client || plain || [])[1] || null;
 }
 
-/** The Ollama on this PC (PATH, then its standard folders): executable and version, or null. */
-function findInstalledOllama({ env = process.env, exists = fs.existsSync, version } = {}) {
+const ollamaVersions = new Map();
+
+/** The candidate executable: PATH first, then the standard folders. */
+function ollamaExecutable({ env = process.env, exists = fs.existsSync } = {}) {
   const names = process.platform === "win32" ? ["ollama.exe"] : ["ollama"];
   const onPath = String(env.PATH || env.Path || "")
     .split(path.delimiter)
     .filter(Boolean)
     .flatMap((dir) => names.map((name) => path.join(dir, name)));
-  const exe = [...onPath, ...ollamaLocations(env)].find((file) => exists(file));
+  return [...onPath, ...ollamaLocations(env)].find((file) => exists(file)) || null;
+}
+
+/** `ollama --version` without blocking the main loop; never rejects. `exec` is injectable for tests. */
+function readOllamaVersion(file, { exec = require("node:child_process").execFile } = {}) {
+  return new Promise((resolve) => {
+    try {
+      exec(
+        file,
+        ["--version"],
+        { encoding: "utf8", timeout: 8000, windowsHide: true },
+        (err, stdout, stderr) => {
+          const version = ollamaClientVersion(
+            err ? `${err.stdout || stdout || ""}${err.stderr || stderr || ""}` : stdout,
+          );
+          ollamaVersions.set(file, version);
+          resolve(version);
+        },
+      );
+    } catch {
+      ollamaVersions.set(file, null);
+      resolve(null);
+    }
+  });
+}
+
+/**
+ * The Ollama on this PC (PATH, then its standard folders): executable and the last version read, or null. It never
+ * spawns on the calling thread: the version is whatever `findInstalledOllamaAsync` read before (null until then, and one
+ * background read starts). The executable path is exact at once.
+ */
+function findInstalledOllama({ env = process.env, exists = fs.existsSync, version } = {}) {
+  const exe = ollamaExecutable({ env, exists });
   if (!exe) return null;
-  const read =
-    version ||
-    ((file) => {
-      try {
-        return ollamaClientVersion(
-          require("node:child_process").execFileSync(file, ["--version"], {
-            encoding: "utf8",
-            timeout: 8000,
-            windowsHide: true,
-            stdio: ["ignore", "pipe", "pipe"],
-          }),
-        );
-      } catch (err) {
-        return ollamaClientVersion(`${err?.stdout || ""}${err?.stderr || ""}`);
-      }
-    });
-  return { exe, version: read(exe) };
+  if (version) return { exe, version: version(exe) };
+  if (!ollamaVersions.has(exe)) void readOllamaVersion(exe);
+  return { exe, version: ollamaVersions.get(exe) ?? null };
+}
+
+/** `findInstalledOllama` with the version read awaited (a timeout of 8 s, never blocks the main loop). */
+async function findInstalledOllamaAsync({ env = process.env, exists = fs.existsSync, exec } = {}) {
+  const exe = ollamaExecutable({ env, exists });
+  if (!exe) return null;
+  return { exe, version: await readOllamaVersion(exe, exec ? { exec } : {}) };
 }
 
 /** The local chat models setup pulls through Ollama (config/local-runners.json): the light fast one first, then larger ones by memory. */
@@ -425,15 +466,28 @@ function voiceScore(row, options) {
  * this PC's memory, so the app must not assume one tag. Order: `options.prefer` (the tag in use) when installed; else
  * the installed chat model ranked best by the plan's `qualityOf`, among those whose weights plus margin fit the plan's
  * usable memory (`options.facts` = hardware facts; without them every installed chat model counts), the plan's own
- * tier tag winning a tie; else the default row of `ollamaModels()` (qwen3:4b), which is also what a PC with only
- * that model gets. With `facts`, the router's voice score orders first (`options.surface: "chat"` keeps quality
+ * tier tag winning a tie; else the default model (the best tag of the chat-tiers tier named by the runner's `chatDefaultTier`; the `ollamaModels()`
+ * row qwen3:4b only when that table cannot be read), and a PC with only qwen3:4b installed keeps it. With `facts`, the router's voice score orders first (`options.surface: "chat"` keeps quality
  * first), because the only caller is the Auto warm-up. `installed`: tag strings or `{ name|model, size }` rows. Pure; null only when nothing is configured.
  * Returns `{ tag, source: "prefer" | "installed" | "default" }`.
  */
 function installedChatModel(installed, options = {}) {
   const fallback = () => {
-    const tag = (options.runner ? ollamaModels({ runner: options.runner }) : ollamaModels())[0]
-      ?.tag;
+    const runner = options.runner || runnerById("ollama");
+    try {
+      // The default is the best model of the chat table's tier that `chatDefaultTier` names (config/local-runners.json),
+      // so it moves with config/chat-tiers.json. The older `models` row stays a selectable model and the last resort.
+      const tier = runner?.chatDefaultTier
+        ? require("./setup-plan.cjs")
+            .loadTiers(options)
+            ?.tiers?.find((row) => row.id === runner.chatDefaultTier)
+        : null;
+      const best = String(tier?.pair?.best || tier?.tag || "").trim();
+      if (best) return { tag: best, source: "default" };
+    } catch {
+      /* the models row below answers */
+    }
+    const tag = ollamaModels({ runner })[0]?.tag;
     return tag ? { tag, source: "default" } : null;
   };
   try {
@@ -455,7 +509,7 @@ function installedChatModel(installed, options = {}) {
 
     const pick = options.facts ? plan.chatModelFor(options.facts, { tiers: cfg }) : null;
     const usable = Number(pick?.memory?.usableGb);
-    const margin = Number(cfg.rules?.weightsMargin) > 0 ? Number(cfg.rules.weightsMargin) : 1.2;
+    const margin = plan.budgetOf(cfg.rules).overhead;
     const listed = new Map();
     for (const tier of cfg.tiers || []) {
       listed.set(bareTag(tier.tag), Number(tier.downloadGb) || null);
@@ -529,6 +583,8 @@ module.exports = {
   ollamaLocations,
   ollamaClientVersion,
   findInstalledOllama,
+  findInstalledOllamaAsync,
+  readOllamaVersion,
   ollamaModels,
   installedChatModel,
   latestOfficialRelease,

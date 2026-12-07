@@ -15,15 +15,18 @@ import os
 import secrets
 import sys
 import time
-from contextlib import asynccontextmanager
+from collections.abc import Callable
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 
+import boot_hang_dump  # arms the start-up hang dump (FRIDAY_KERNEL_HANG_DUMP) before the heavy imports
 import devices_network
 import embedder
 import folder_access
 import folder_watch
 import glossary_learn
+import parent_watch
 import privacy
 import run_trace
 import stt_bench
@@ -266,6 +269,53 @@ async def ask_desktop_privacy(model, content: str, decision: dict) -> bool:
         return False
     finally:
         _PRIVACY_ASKS.pop(ask_id, None)
+
+
+_LEASE_ASKS: dict[str, asyncio.Future] = {}
+
+
+async def ask_desktop_lease(owner: str, wait_s: float) -> tuple[str, Callable[[], None]]:
+    """Ask the desktop's resource governor for a background model-load slot (the kernel-to-main channel).
+
+    ``("none", noop)`` with no desktop connected (nothing governs, go on as before), ``("granted", release)`` when the
+    governor gave the slot (call ``release()`` when the request is done), ``("refused", noop)`` when it held the load
+    back or did not answer inside ``wait_s``."""
+
+    def noop() -> None:
+        return None
+
+    if not DESKTOP_CLIENTS:
+        return "none", noop
+    ask_id = secrets.token_hex(8)
+    fut: asyncio.Future = asyncio.get_running_loop().create_future()
+    _LEASE_ASKS[ask_id] = fut
+    await broadcast(
+        {"type": "governor.lease.ask", "data": {"id": ask_id, "owner": owner, "waitMs": int(wait_s * 1000)}}
+    )
+    try:
+        granted = bool(await asyncio.wait_for(fut, timeout=wait_s))
+    except TimeoutError:
+        granted = False
+    finally:
+        _LEASE_ASKS.pop(ask_id, None)
+    if not granted:
+        # Tell main to drop a request that may still be queued there.
+        await broadcast({"type": "governor.lease.release", "data": {"id": ask_id}})
+        return "refused", noop
+
+    def release() -> None:
+        with suppress(RuntimeError):
+            asyncio.get_running_loop().create_task(
+                broadcast({"type": "governor.lease.release", "data": {"id": ask_id}})
+            )
+
+    return "granted", release
+
+
+def settle_lease_ask(ask_id: str, granted: bool) -> None:
+    fut = _LEASE_ASKS.get(str(ask_id or ""))
+    if fut is not None and not fut.done():
+        fut.set_result(bool(granted))
 
 
 def settle_privacy_ask(ask_id: str, allowed: bool) -> None:
@@ -1143,6 +1193,10 @@ async def dispatch(method: str, params: dict, send) -> dict:
         return {"modules": modules.describe()}
     if method == "module.toggle":
         return modules.toggle(params["name"], params["enabled"])
+    if method == "module.sync":
+        # The desktop owns the enabled set (capabilities.json) and sends it once the kernel is up and after a change.
+        # Nothing is imported here: a module loads on its first call.
+        return modules.sync(params.get("enabled", params.get("names")))
     if method == "runtime.list":
         return {"runtimes": await asyncio.to_thread(runtimes.describe)}
     if method == "runtime.install":
@@ -1277,6 +1331,10 @@ async def bridge(ws: WebSocket) -> None:
                 )
                 await send({"id": req_id, "type": "result", "data": {"ok": True}})
                 return
+            if incoming == "governor.lease.decide":
+                settle_lease_ask(str((params or {}).get("askId") or ""), bool((params or {}).get("granted")))
+                await send({"id": req_id, "type": "result", "data": {"ok": True}})
+                return
             if incoming == "companion.cognize_ack":
                 settle_phone_cognize_ack(str((params or {}).get("sessionId") or ""))
                 await send({"id": req_id, "type": "result", "data": {"ok": True}})
@@ -1391,6 +1449,7 @@ async def on_startup() -> None:
     # Fold any records written while the vector store was down into it, off the boot path.
     memory.start_merge()
     router.on_privacy_ask = ask_desktop_privacy
+    embedder.lease_hook = ask_desktop_lease
     # Tasks that were mid-flight when the kernel died become resumable instead
     # of staying stuck in 'running'.
     try:
@@ -1433,15 +1492,36 @@ def quiet_routine_connections() -> None:
             logger.addFilter(routine)
 
 
+IDLE_SWEEP_S = 30.0
+
+
+async def _sweep_idle_capabilities() -> None:
+    """Release what the kernel loaded on demand and nobody has used for its idle time (modules, the tuned embedder).
+
+    One timer for all of them; each owner decides from its own last-used stamp, so a busy one is never touched.
+    """
+    while True:
+        await asyncio.sleep(IDLE_SWEEP_S)
+        try:
+            modules.sweep()
+            embedder.sweep_loaded()
+        except Exception as exc:  # noqa: BLE001 — one failed sweep must not end the next
+            print(f"[kernel] idle sweep: {exc}")
+
+
 @asynccontextmanager
 async def _kernel_lifespan(_app: FastAPI):
     """One startup and shutdown path. Replaces the deprecated on_event hooks."""
     quiet_routine_connections()
     await _watch_companion_registry()
     await on_startup()
+    boot_hang_dump.disarm()
+    sweeper = asyncio.create_task(_sweep_idle_capabilities())
     try:
         yield
     finally:
+        sweeper.cancel()
+        await asyncio.gather(sweeper, return_exceptions=True)
         # A normal stop leaves the clean mark that lets the next boot skip the full scan of a large database.
         await asyncio.to_thread(storage.mark_clean)
 
@@ -1450,6 +1530,8 @@ app.router.lifespan_context = _kernel_lifespan
 
 
 def main() -> None:
+    # Ends the kernel when the desktop app that started it dies without a clean quit (no-op without FRIDAY_PARENT_PID).
+    parent_watch.start()
     modules.load_all()
     asyncio.run(memory.open())
     # Loopback by default. The phone companion is the only LAN bind, and only

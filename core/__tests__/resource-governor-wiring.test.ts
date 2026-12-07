@@ -281,7 +281,7 @@ describe("main process wiring (source pins)", () => {
     expect(main).toContain("Math.min(Number(payload?.concurrency) || 2, DOWNLOAD_CONCURRENCY_MAX)");
     // the cap helper falls back to a plain call when the governor could not start
     expect(main).toMatch(
-      /function cappedJob\(cls, fn, signal, onWaiting\) \{\s*if \(!governor\) return fn\(\);/,
+      /function cappedJob\(cls, fn, signal, onWaiting, options = \{\}\) \{\s*if \(!governor\) return fn\(\);/,
     );
   });
 
@@ -291,7 +291,10 @@ describe("main process wiring (source pins)", () => {
     );
     expect(main).toContain('governor?.note("render-process-gone"');
     expect(main).toMatch(/governor\?\.note\(\s*"child-process-gone"/);
-    expect(main).toMatch(/if \(governor && !governor\.allowsPrefetch\(\)\) return;/);
+    // A prewarm is a speed-up, never worth memory: the governor must allow a prefetch and Stop everything must be off.
+    expect(main).toContain(
+      "allowed: () => !governor || (governor.allowsPrefetch() && !governor.status().halted)",
+    );
   });
 
   it("shares the video memory reading and the speech release instead of probing again", () => {

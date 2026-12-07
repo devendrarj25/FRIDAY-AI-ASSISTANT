@@ -258,6 +258,7 @@
       "checked": "2026-11-27"
     },
     "PHP": {
+      "singleSourceReason": "windows.php.net is the only publisher of the zip and of its sha256sum.txt list; downloads.php.net is the same server behind a redirect.",
       "home": "friday-root",
       "homeReason": "The non-thread-safe zip is portable: copy php.ini-development to php.ini and run, no installer and no UAC.",
       "sources": [
@@ -277,7 +278,8 @@
       ],
       "download": {
         "urlTemplate": "https://windows.php.net/downloads/releases/php-{version}-nts-Win32-vs18-x64.zip",
-        "archive": "zip"
+        "archive": "zip",
+        "digestUrl": "https://windows.php.net/downloads/releases/sha256sum.txt"
       },
       "checked": "2026-11-27"
     },
@@ -489,7 +491,12 @@
       ],
       "download": {
         "urlTemplate": "https://archive.mariadb.org/mariadb-{version}/winx64-packages/mariadb-{version}-winx64.zip",
-        "archive": "zip"
+        "archive": "zip",
+        "mirrors": [
+          "https://downloads.mariadb.org/rest-api/mariadb/{version}/mariadb-{version}-winx64.zip"
+        ],
+        "digestUrl": "https://downloads.mariadb.org/rest-api/mariadb/{majorMinor}/",
+        "digestPath": "$.releases['{version}'].files[?(@.file_name=='{file}')].checksum.sha256sum"
       },
       "checked": "2026-11-27"
     },

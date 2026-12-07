@@ -57,7 +57,9 @@ describe("main process: leases at the heavy load sites", () => {
     expect(main).toMatch(
       /const loadLeases = require\("\.\/load-lease\.cjs"\)\.createLoadLeases\(\{\s*governor,/,
     );
-    expect(main).toContain("stt.setLoadLeases(loadLeases);");
+    expect(main).toContain(
+      'loadHooks.afterLoad("stt", (engine) => engine.setLoadLeases(loadLeases));',
+    );
     expect(main.match(/require\("\.\/load-lease\.cjs"\)/g)?.length).toBe(1);
   });
 
@@ -66,8 +68,13 @@ describe("main process: leases at the heavy load sites", () => {
     expect(fn).toContain('request?.routingSurface === "voice" ? "voice" : "chat"');
     expect(fn).toContain("modelRouter.hardwareFit(model, routingHardwareFacts())");
     expect(fn).toContain('fit.fit === "unknown" || fit.fit === "resident"');
-    expect(fn).toContain('{ ramGb: fit.needGb, hint: "cpu" }');
-    expect(fn).toContain('if (taken.hint === "cpu") hardwareOffload?.set(model.id, "cpu");');
+    // The planned placement is kept: one option, fixed, and never a CPU fallback.
+    expect(fn).toContain("fixed: true,");
+    // One option from the planned placement: a split fit is booked as a hybrid (GPU and RAM share), never all GPU.
+    expect(fn).toContain("const { placement, option } = loadLeases.placementOf(fit);");
+    expect(fn).toContain("options: [option],");
+    expect(fn).not.toContain('hint: "cpu"');
+    expect(fn).not.toContain('hardwareOffload?.set(model.id, "cpu")');
     expect(fn).toContain("loadLeases.runLoad(priority, () => modelsApi.ollamaWarm(tag");
     expect(fn).toContain('if (!governor || model?.type !== "local") return nothing;');
     const once = /async function streamOnce\(args\) \{[\s\S]*?\n\}\n/.exec(main)?.[0] ?? "";
@@ -78,16 +85,26 @@ describe("main process: leases at the heavy load sites", () => {
 
   it("moves to the next model on a refusal without marking the model unhealthy", () => {
     const at = main.indexOf("if (result.resourceRefused) {");
-    const health = main.indexOf("providerHealth.noteFailure(model.id, {", at);
+    // The failure bookkeeping (noteChatLegFailure) is the one place that marks a model unhealthy; the refusal is handled
+    // before it is reached, in the walk and, for a planned route, by the executor (skipped-refused, no failure noted).
+    const health = main.indexOf(
+      "noteChatLegFailure({ requestId, model, result, candidates, failures })",
+      at,
+    );
     expect(at).toBeGreaterThan(0);
     expect(health).toBeGreaterThan(at);
     expect(main.slice(at, health)).toContain("index += 1;\n        continue;");
+    expect(read("electron/route-executor.cjs")).toContain('st.row.outcome = "skipped-refused";');
     expect(main).toContain("else if (!result.cancelled && !result.resourceRefused) {");
   });
 
   it("warms the fast chat model only through the prefetch slot", () => {
+    // The warm is a prewarm request; the prewarm's own `warm` goes through the prefetch slot and never waits on a real load.
     expect(main).toMatch(
-      /return loadLeases\.runLoad\("prefetch", \(\) => modelsApi\.ollamaWarm\(tag\)\);[\s\S]{0,80}\.catch\(\(\) => \{/,
+      /warm: \(\{ tag \}\) => \{[\s\S]{0,200}loadLeases\s*\.runLoad\("prefetch", \(\) => modelsApi\.ollamaWarm\(tag\)\)/,
+    );
+    expect(main).toMatch(
+      /void localChatTag\(\)\s*\.then\(\(tag\) => \{\s*if \(tag\) modelPrewarm\.request\(\{ trigger: "voice-mode"[\s\S]{0,120}\.catch\(\(\) => \{/,
     );
     // The prefetch slot is the only fire-and-forget warm; the one other call is the lease's own load, which
     // uses the shared plan keep_alive, never a hard-coded duration.
@@ -103,7 +120,7 @@ describe("main process: leases at the heavy load sites", () => {
     expect(stt).toContain('loadLeases.runLoad("voice", run)');
     expect(stt).toContain("return slot.ran ? slot.value : run();");
     expect(stt).toContain('priority: "voice"');
-    expect(stt.match(/guardedLoad\(\(\) =>/g)?.length).toBe(2);
+    expect(stt.match(/guardedLoad\(\s*\(\) =>/g)?.length).toBe(2);
     expect(stt).toMatch(/const held = await leaseSpeechLoad\(wanted\);/);
     // The lease follows the worker: it is dropped when the worker is gone, never stacked.
     expect(stt).toContain("alive: () => holder.loading || Boolean(worker?.alive),");

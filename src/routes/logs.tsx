@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils";
 import { brain } from "@/lib/friday/brain-engine";
 import { useBrain } from "@/lib/friday/use-brain";
 import { copyText } from "@/lib/friday/clipboard";
+import { isUiVisible, visibilityStore } from "@/lib/friday/visibility-store";
 import {
   isDesktopApp,
   onTelemetryCleared,
@@ -116,16 +117,16 @@ function LogsPage() {
       void pull();
     });
     const onVisible = () => {
-      if (!document.hidden) void pull();
+      if (isUiVisible()) void pull();
     };
-    document.addEventListener("visibilitychange", onVisible);
+    const offVisibility = visibilityStore.subscribe(onVisible);
     window.addEventListener("focus", onVisible);
     return () => {
       stop();
       offLog();
       offIpc();
       offClear();
-      document.removeEventListener("visibilitychange", onVisible);
+      offVisibility();
       window.removeEventListener("focus", onVisible);
     };
   }, [desktop, pull]);

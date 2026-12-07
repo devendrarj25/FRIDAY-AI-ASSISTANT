@@ -1319,3 +1319,51 @@ describe("the scripts and the sources stay safe", () => {
     ).toBe("fb");
   });
 });
+
+describe("R10 setup facts: firmware virtualization, system drive, Edge", () => {
+  const withExtra = (extra: Rec) => JSON.stringify({ ...JSON.parse(STATIC_IGPU_LAPTOP), ...extra });
+  const factsOf = async (staticJson: string, env: Rec = {}) => {
+    const caps = await hw.detectCapabilities(
+      winOptions(fakeShell({ static: staticJson, dynamic: DYNAMIC_DESKTOP }), fakeFs([]), {
+        env: { ...WIN_ENV, ...env },
+      }),
+    );
+    return hw.hardwareFacts(hardwareObject({ capabilities: caps })) as Rec;
+  };
+
+  it("counts a present hypervisor as virtualization on, the firmware flag as on, and both false as off", async () => {
+    const vm = { manufacturer: "Dell Inc.", model: "XPS", hypervisor: true };
+    expect((await factsOf(withExtra({ vm, virt: { firmware: false } })))["virtualization"]).toEqual(
+      {
+        enabled: true,
+        firmware: false,
+        hypervisor: true,
+      },
+    );
+    expect(
+      (await factsOf(withExtra({ vm: { ...vm, hypervisor: false }, virt: { firmware: true } })))[
+        "virtualization"
+      ],
+    ).toMatchObject({ enabled: true });
+    expect(
+      (await factsOf(withExtra({ vm: { ...vm, hypervisor: false }, virt: { firmware: false } })))[
+        "virtualization"
+      ],
+    ).toMatchObject({ enabled: false });
+    // One figure missing and the other false: not measured, so a reader lets the tool in.
+    expect(
+      (await factsOf(withExtra({ vm: { ...vm, hypervisor: false } })))["virtualization"],
+    ).toMatchObject({ enabled: null });
+    expect((await factsOf(STATIC_IGPU_LAPTOP))["virtualization"]).toBeNull();
+  });
+
+  it("reports the system drive free space from the drive list and Edge as measured or null", async () => {
+    const facts = await factsOf(withExtra({ edge: true }), { SystemDrive: "C:" });
+    expect(facts["systemDrive"]).toEqual({ letter: "C:", freeGb: 120 });
+    expect(facts["edge"]).toBe(true);
+    expect((await factsOf(withExtra({ edge: false }), { SystemDrive: "C:" }))["edge"]).toBe(false);
+    const bare = await factsOf(STATIC_IGPU_LAPTOP);
+    expect(bare["systemDrive"]).toBeNull();
+    expect(bare["edge"]).toBeNull();
+  });
+});

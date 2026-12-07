@@ -24,6 +24,7 @@ const runtime = require_(path.join(root, "scripts/python-runtime.cjs")) as {
   parsePhases: (argv: string[]) => Parsed;
   modelPhaseArgs: (parsed: Parsed) => string[];
   runtimesFingerprint: (input: Record<string, unknown>) => string;
+  gpuLibsFingerprint: (input: Record<string, unknown>) => string;
   runtimesVerdict: (input: Record<string, unknown>) => { reuse: boolean; why: string };
   installDoneLine: (input: Record<string, unknown>) => string;
   fetchRow: (
@@ -41,6 +42,7 @@ describe("the phase list", () => {
   it("is one canonical order that the model step shares", () => {
     expect(runtime.PHASES).toEqual([
       "runtimes",
+      "gpu-libs",
       "engines",
       "ollama-models",
       "local-models",
@@ -49,7 +51,8 @@ describe("the phase list", () => {
       "voice-models",
     ]);
     expect(runtime.PHASES).not.toContain("weights");
-    expect(runtime.MODEL_PHASES).toEqual(runtime.PHASES.slice(1));
+    // runtimes (step 4) and gpu-libs (step 5) are the Python side; the six after them are the model phases
+    expect(runtime.MODEL_PHASES).toEqual(runtime.PHASES.slice(2));
   });
 
   it("knows voice-runtimes: parsed in order, forwarded to the model step, repaired by its own phase", () => {
@@ -109,7 +112,7 @@ describe("the command line", () => {
     const out = run(["--phase", "runtimes,bogus"]);
     expect(out.status).toBe(2);
     expect(`${out.stderr}`).toContain("bogus");
-    expect(`${out.stderr}`).toContain("runtimes, engines, ollama-models");
+    expect(`${out.stderr}`).toContain("runtimes, gpu-libs, engines, ollama-models");
   });
 
   it("exits 1 with 'run --phase runtimes first' when a model phase finds no virtual environment", () => {
@@ -194,13 +197,11 @@ describe("the runtimes stamp", () => {
     kernelDir: dir,
     pythonVersion: "3.14.10",
     gpu: "nvidia",
-    cudaLibs: true,
-    ortGpu: true,
     root: "C:/friday",
     scripts: ["scripts/setup-python.cjs"],
   });
 
-  it("changes with a requirements file, the Python version, the GPU libraries or the ONNX build, and not otherwise", () => {
+  it("changes with a requirements file, the Python version or the card, and not with the GPU libraries (their own stamp)", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "friday-fp-"));
     try {
       files(dir, "fastapi>=0.1\n", "numpy>=1\n");
@@ -209,8 +210,9 @@ describe("the runtimes stamp", () => {
       expect(runtime.runtimesFingerprint({ ...base(dir), pythonVersion: "3.13.1" })).not.toBe(
         first,
       );
-      expect(runtime.runtimesFingerprint({ ...base(dir), cudaLibs: false })).not.toBe(first);
-      expect(runtime.runtimesFingerprint({ ...base(dir), ortGpu: false })).not.toBe(first);
+      expect(runtime.runtimesFingerprint({ ...base(dir), cudaLibs: false, ortGpu: false })).toBe(
+        first,
+      );
       expect(runtime.runtimesFingerprint({ ...base(dir), gpu: "" })).not.toBe(first);
       writeFileSync(path.join(dir, "requirements-capabilities.txt"), "numpy>=2\n");
       expect(runtime.runtimesFingerprint(base(dir))).not.toBe(first);
@@ -219,6 +221,23 @@ describe("the runtimes stamp", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("the gpu-libs stamp changes with the card, the CUDA libraries and the ONNX build, and not otherwise", () => {
+    const gpuBase = {
+      pythonVersion: "3.14.10",
+      gpu: "nvidia",
+      cudaLibs: true,
+      ortGpu: true,
+      root: "C:/friday",
+      scripts: ["scripts/setup-python.cjs"],
+    };
+    const first = runtime.gpuLibsFingerprint(gpuBase);
+    expect(runtime.gpuLibsFingerprint(gpuBase)).toBe(first);
+    expect(runtime.gpuLibsFingerprint({ ...gpuBase, cudaLibs: false })).not.toBe(first);
+    expect(runtime.gpuLibsFingerprint({ ...gpuBase, ortGpu: false })).not.toBe(first);
+    expect(runtime.gpuLibsFingerprint({ ...gpuBase, gpu: "" })).not.toBe(first);
+    expect(runtime.gpuLibsFingerprint({ ...gpuBase, pythonVersion: "3.13.1" })).not.toBe(first);
   });
 
   it("skips pip only when the stamp is fresh and the presence check passes", () => {
@@ -278,8 +297,27 @@ describe("the runtimes stamp", () => {
     expect(check).toBeLessThan(setup.indexOf("installing kernel requirements from"));
     expect(setup).toContain('verifiedStamp.clear("runtimes"');
     const record = setup.indexOf('verifiedStamp.record("runtimes"');
-    expect(record).toBeGreaterThan(setup.indexOf("installGpuOnnxRuntime();"));
+    expect(record).toBeGreaterThan(setup.indexOf("installing capability extras from"));
     expect(setup.slice(record - 400, record)).toContain("blockers.length");
+  });
+
+  it("the GPU libraries are their own phase: not run by runtimes, stamped as gpu-libs, one line when there is nothing to do", () => {
+    // The runtimes phase no longer installs them: the only calls sit in gpuLibsPhase, after the two stamps are checked.
+    const calls = [...setup.matchAll(/^\s*installGpu(SpeechLibraries|OnnxRuntime)\(\);/gm)];
+    expect(calls).toHaveLength(2);
+    const phaseAt = setup.indexOf("function gpuLibsPhase()");
+    const phase = setup.slice(phaseAt, setup.indexOf("\n}\n", phaseAt) + 3);
+    expect(phase).toContain("installGpuSpeechLibraries();");
+    expect(phase).toContain("installGpuOnnxRuntime();");
+    expect(phase).toContain("GPU libraries: not needed (no NVIDIA GPU on this PC)");
+    expect(phase).toContain("this PC's plan keeps speech and ONNX Runtime on the CPU");
+    expect(phase).toContain("verifiedStamp.record(GPU_LIBS");
+    expect(setup).toContain("runtime.gpuLibsFingerprint(");
+    expect(setup).toMatch(
+      /function finishRun\(\) \{\s*voiceRuntimesPhase\(\);\s*gpuLibsPhase\(\);/,
+    );
+    // the GPU speech proof stays with the voice models (it needs them)
+    expect(setup).toMatch(/gpuSpeechProofStep\(picked\.root\)/);
   });
 });
 
@@ -439,7 +477,7 @@ describe("a pinned (hashed) pip step, run with stand-ins", () => {
     failed.runHashed("python", args("/t/cuda-libs-pinned.txt"));
     expect(failed.installedBytes()).toBe(0);
     // the runtimes tally carries them
-    expect(setup).toMatch(/skipped: done\.missing,\s*bytes: installedBytes,/);
+    expect(setup).toMatch(/failed: done\.missing,\s*bytes: installedBytes,/);
   });
 
   it("claims no hash check for a step that failed", () => {
@@ -453,7 +491,13 @@ describe("the list of open items has one owner per command", () => {
   const notices = [
     { id: "package:x", kind: "package", label: "x", reason: "it did not install" },
     { id: "package:y", kind: "package", label: "y", reason: "it did not install" },
-    { id: "model:z", kind: "model", label: "z", reason: "skipped on this PC" },
+    {
+      id: "model:z",
+      kind: "model",
+      label: "z",
+      reason: "not planned for this PC",
+      state: "skipped",
+    },
   ];
   const setupNotices = require_(path.join(root, "scripts/setup-notices.cjs"));
 
@@ -473,6 +517,21 @@ describe("the list of open items has one owner per command", () => {
     expect(lines.some((line: string) => /item\(s\) open, listed at the end/.test(line))).toBe(
       false,
     );
+  });
+
+  it("the same count line is printed once per command, not twice in a row", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "friday-count-"));
+    try {
+      const file = path.join(dir, "friday-notice-list.json");
+      writeFileSync(file, "[]");
+      const env = { FRIDAY_SUMMARY_OWNER: "setup", FRIDAY_NOTICE_LIST_FILE: file };
+      const first = runtime.openItemsLines(notices, { env, setupNotices });
+      const second = runtime.openItemsLines(notices, { env, setupNotices });
+      expect(first).toEqual(["[FRIDAY] 2 item(s) open, listed at the end"]);
+      expect(second).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("prints nothing when nothing is open", () => {
@@ -587,10 +646,15 @@ describe("the voice runtime check is not printed twice in one setup", () => {
 });
 
 describe("pip stopped by the 30 minute limit (exit 124) is a notice and the end of the methods, never a crash", () => {
-  const text = setup.slice(
+  // The two declarations sit above the phase switch (a run of only the later phases reads them); the functions stay here.
+  const declarations = setup.slice(
+    setup.indexOf("const PIP_HARD_STOP_TEXT"),
+    setup.indexOf("let pipHardStopped = false;") + "let pipHardStopped = false;".length,
+  );
+  const text = `${declarations}\n${setup.slice(
     setup.indexOf("// The step host (scripts/live-console.cjs)"),
     setup.indexOf("// A requirement line may end"),
-  );
+  )}`;
   type Call = { args: string[] };
   /** The real installWithMethods text with a stand-in pip, clock and notice recorder. */
   function harness(runs: Array<{ status: number; takes: number }>) {

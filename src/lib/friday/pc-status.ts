@@ -6,6 +6,7 @@
  * number is never invented, and a video-memory figure that only came from the capped 32-bit reading is marked so.
  */
 import type { GovernorStatus, HardwareFacts } from "./desktop";
+import { loadedNowLine, routeLineOf } from "./capability-runtime";
 import { cudaReasonLine, resourceRows } from "./voice-diagnostics-rows";
 
 export type RowState = "ok" | "warn" | "bad" | "unknown";
@@ -421,7 +422,13 @@ export function governorRows(governor: GovernorStatus | null): PcRow[] {
     value: row.value,
     state: (row.bad ? "bad" : "ok") as RowState,
   }));
-  return [level, ...rows];
+  const extra: PcRow[] = [];
+  if (governor.resident || governor.capabilities) {
+    extra.push({ label: "Loaded now", value: loadedNowLine(governor), state: "ok" });
+  }
+  const route = routeLineOf(governor.route);
+  if (route) extra.push({ label: "Last route", value: route, state: "ok" });
+  return [level, ...rows, ...extra];
 }
 
 /** Every section of the page, in reading order. `facts` null gives no sections (the page shows its own state). */

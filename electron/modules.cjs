@@ -32,22 +32,25 @@ function normalizeRoots(rootOrRoots) {
   return { appRoot: null, workspaceRoot: rootOrRoots || null };
 }
 
+/**
+ * The decorated items of this tree, built once per index generation (capabilities.derived) and
+ * shared: the runnable check and the id lookup are no longer repeated for every call.
+ */
+function decorated(roots) {
+  return capabilities.derived(roots, "modules:runnable", (report) =>
+    (report.items || []).filter((item) => item.tree === "modules").map(withRunnable),
+  );
+}
+
 function list(rootOrRoots) {
-  const roots = normalizeRoots(rootOrRoots);
-  const report = capabilities.list(roots);
-  const modules = (report.items || []).filter((item) => item.tree === "modules").map(withRunnable);
+  const modules = decorated(normalizeRoots(rootOrRoots));
   return { ok: true, modules };
 }
 
 function find(rootOrRoots, id) {
   const wanted = String(id || "");
   if (!wanted) return null;
-  const { modules } = list(rootOrRoots);
-  return (
-    modules.find((item) => item.id === wanted) ||
-    modules.find((item) => item.id.endsWith(`/${wanted}`)) ||
-    null
-  );
+  return capabilities.findIn(decorated(normalizeRoots(rootOrRoots)), wanted);
 }
 
 function entryFile(item) {

@@ -10,13 +10,14 @@
  *
  * Usage: node scripts/setup-python.cjs [--phase <csv>] [--force] [--help]
  *
- * `--phase` runs only the named phases, in this order: runtimes (venv, pip, kernel and capability packages, ONNX Runtime
- * build, CUDA libraries, import check), engines, ollama-models, local-models, voice-runtimes (the Python runners of
- * listening and speaking: checked, and repaired when one is missing), voice-packs, voice-models (the model
- * phases are handed to scripts/prefetch-models.cjs under the same names; voice-runtimes is checked here first). No flag
- * runs every phase. `npm run setup` runs one stage per call: step 4 runtimes, step 6 engines, step 7 ollama-models and
- * local-models, step 8 voice-runtimes, step 9 voice-packs, step 10 voice-models; it neither fetches FRIDAY Core nor
- * assembles FRIDAY weights (setup has no weights phase).
+ * `--phase` runs only the named phases, in this order: runtimes (setup step 4, Python packages and runtimes: venv, pip,
+ * kernel and capability packages, import check, then the check of the voice runners, which `--phase voice-runtimes` also
+ * runs alone), gpu-libs (step 5, GPU libraries: the CUDA 12 and CUDA 13 libraries and the GPU build of ONNX Runtime; on a
+ * PC with no NVIDIA card, or whose plan keeps the CPU, one line and nothing else), engines (step 6, Model runners),
+ * ollama-models and local-models (step 7, Chat models), voice-packs and voice-models (step 8, Voice packs and models;
+ * the GPU speech proof runs at the end of voice-models, it needs the voice models). The model phases are handed to
+ * scripts/prefetch-models.cjs under the same names. No flag runs every phase. `npm run setup` runs one stage per call and
+ * neither fetches FRIDAY Core nor assembles FRIDAY weights (setup has no weights phase).
  * A model phase needs the venv, so a run without one stops with "run --phase runtimes first". The runtimes phase leaves a
  * verified stamp: while it is fresh (FRIDAY_VERIFIED_MINUTES, default 360) and every package is present, a run prints one
  * line and installs nothing; `--force` or FRIDAY_FORCE=1 runs it in full.
@@ -24,32 +25,80 @@
 const { spawnSync } = require("node:child_process");
 /** The phases in the order `npm run setup` runs them, each with the setup step that runs it (`--help` prints this). */
 const PHASE_STEPS = [
-  ["runtimes", "step 4  Python + GPU libraries"],
-  ["engines", "step 6  Ollama + llama.cpp + Hugging Face"],
+  ["runtimes", "step 4  Python packages and runtimes"],
+  ["gpu-libs", "step 5  GPU libraries"],
+  ["engines", "step 6  Model runners"],
   ["ollama-models", "step 7  Chat models (fast + best)"],
   [
     "local-models",
     "step 7  Chat models (fast + best): the memory model, and the tier's fallback chat file when a model cannot be pulled",
   ],
-  ["voice-runtimes", "step 8  Voice runners and runtimes"],
-  ["voice-packs", "step 9  Voice packs, tools, libraries and tuning kit"],
-  ["voice-models", "step 10 Voice models"],
+  ["voice-runtimes", "step 4 (a check inside runtimes)"],
+  ["voice-packs", "step 8  Voice packs and models"],
+  ["voice-models", "step 8  Voice packs and models"],
 ];
 /**
- * What the voice-runtimes phase checks, one row per runner: the module the kernel imports and the PyPI name that provides
- * it. `required` runners are what listening cannot work without (a missing one is a notice, never a stop); an optional
- * one (the cloud voice edge-tts is opt-in) is installed only when kernel/requirements*.txt lists it and is otherwise one NOTE line.
+ * What the voice runtimes check (inside the runtimes phase) checks, one row per runner: the module the kernel imports and the PyPI name that provides
+ * it. The list is the third-party imports of the kernel's listen and speak modules (core/__tests__ and
+ * kernel/tests/test_voice_runtime_imports.py fail when a voice module imports a package that is neither here nor named
+ * as not installed by setup). `required` runners are what the default listening and speaking path cannot work without
+ * (a missing one is a notice, never a stop): faster-whisper and av listen, Supertonic speaks, onnxruntime runs it,
+ * numpy and soundfile carry its audio. An optional one (cloud voice edge-tts, a second ear, the echo canceller, the wake
+ * word) is installed only when kernel/requirements*.txt lists it and is otherwise one NOTE line.
  */
 const VOICE_RUNTIME_CHECKS = [
   { id: "faster-whisper", module: "faster_whisper", pip: "faster-whisper", required: true },
   { id: "av", module: "av", pip: "av", required: true },
+  { id: "supertonic", module: "supertonic", pip: "supertonic", required: true },
+  { id: "onnxruntime", module: "onnxruntime", pip: "onnxruntime", required: true },
+  { id: "numpy", module: "numpy", pip: "numpy", required: true },
+  { id: "soundfile", module: "soundfile", pip: "soundfile", required: true },
   { id: "edge-tts", module: "edge_tts", pip: "edge-tts", required: false },
-  { id: "onnxruntime", module: "onnxruntime", pip: "onnxruntime", required: false },
   { id: "ctranslate2", module: "ctranslate2", pip: "ctranslate2", required: false },
+  { id: "moonshine-voice", module: "moonshine_voice", pip: "moonshine-voice", required: false },
   { id: "sherpa-onnx", module: "sherpa_onnx", pip: "sherpa-onnx", required: false },
+  { id: "sentencepiece", module: "sentencepiece", pip: "sentencepiece", required: false },
+  { id: "pyaec", module: "pyaec", pip: "pyaec", required: false },
+  {
+    id: "aec-audio-processing",
+    module: "aec_audio_processing",
+    pip: "aec-audio-processing",
+    required: false,
+  },
   { id: "pymicro-wakeword", module: "pymicro_wakeword", pip: "pymicro-wakeword", required: false },
   { id: "sounddevice", module: "sounddevice", pip: "sounddevice", required: false },
 ];
+/** What each runner does for the owner, printed with its row (keyed by the row id). */
+const VOICE_RUNTIME_ROLES = {
+  "faster-whisper": "listens (speech to text)",
+  av: "decodes audio files",
+  supertonic: "default speaking voice",
+  onnxruntime: "runs the voice, VAD and noise models",
+  numpy: "audio arrays",
+  soundfile: "writes the spoken audio",
+  "edge-tts": "cloud voice (opt-in)",
+  ctranslate2: "speech engine of faster-whisper",
+  "moonshine-voice": "small live ear",
+  "sherpa-onnx": "Kokoro speaking voice runtime",
+  sentencepiece: "Hindi punctuation model",
+  pyaec: "echo canceller",
+  "aec-audio-processing": "echo canceller (Windows)",
+  "pymicro-wakeword": "wake word",
+  sounddevice: "microphone and speaker access",
+};
+/**
+ * Third-party packages the kernel's voice modules import that setup does not install on purpose, with the reason: each is
+ * fetched on demand with its model pack, or only the fine-tuning kit uses it. The import-coverage tests read this list.
+ */
+const VOICE_IMPORTS_NOT_INSTALLED_BY_SETUP = {
+  onnx_asr: "the Hindi ear pack installs it with its model (optional)",
+  pyrnnoise: "the optional RNNoise denoiser; the ONNX denoiser and the energy gate cover it",
+  openwakeword: "an optional wake scorer, installed on demand",
+  psutil: "only the voice benchmark worker uses it",
+  peft: "only the voice fine-tuning kit uses it",
+  torch: "only the voice fine-tuning kit uses it",
+  transformers: "only the voice fine-tuning kit uses it",
+};
 
 if (process.argv.slice(2).some((arg) => arg === "--help" || arg === "-h")) {
   console.log("usage: node scripts/setup-python.cjs [--phase <csv>] [--force] [--help]");
@@ -62,6 +111,11 @@ if (process.argv.slice(2).some((arg) => arg === "--help" || arg === "-h")) {
 }
 // Colour that means something (ok green, FAIL red, a note yellow) on a real console; plain text everywhere else.
 if (require.main === module) require("./live-console.cjs").installColorConsole();
+// A direct `npm run setup:python` has none of what setup-windows.ps1 exports: the Windows store's roots and proxy.
+if (require.main === module) {
+  require("./net-env.cjs").useSystemCa();
+  require("./net-env.cjs").exportSystemProxySync();
+}
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -103,9 +157,11 @@ const runtime = require("./python-runtime.cjs");
 const verifiedStamp = require("./verified-stamp.cjs");
 // A switch typed in CMD (`set FRIDAY_OFFLINE=1 && ...`) keeps the space before `&&`: it is read trimmed.
 const { envFlag } = require("./doctor-probes.cjs");
-// The phases of this run: scripts/python-runtime.cjs knows every one of them, voice-runtimes included.
+// The phases of this run: scripts/python-runtime.cjs knows every one of them, voice-runtimes included (the alias that runs
+// only the voice runner check, which the runtimes phase runs as its last rows).
 const PHASE_FLAG = "--phase";
 const VOICE_RUNTIMES = "voice-runtimes";
+const GPU_LIBS = "gpu-libs";
 const SETUP_PHASES = PHASE_STEPS.map(([name]) => name);
 const phaseArgs = runtime.parsePhases(process.argv.slice(2));
 if (phaseArgs.unknown.length) {
@@ -118,6 +174,15 @@ const wantsPhase = (name) => phaseArgs.phases.includes(name);
 const modelPhases = phaseArgs.phases.filter((name) => runtime.MODEL_PHASES.includes(name));
 /** True once this run installed or checked the packages itself (a model-phase run or a verified stamp says nothing of the kind). */
 let ranRuntimes = false;
+// Declared before the first top-level call: finishRun() runs at load time and reaches nvidiaCard() before later lines execute.
+let cardMemo;
+/** The venv's pip versions before this run's installs (one `pip list`), for the per-package record. Declared here for the same reason. */
+let pipBefore = null;
+let pyVersionMemo = "";
+/** The marker-excluded packages already named in this process (noteNotHere). */
+const notedOnce = new Set();
+/** The wheel keys the resolver was asked about in this process (one ask each; the resolver dedupes by run id as well). */
+const ortResolved = new Set();
 /**
  * A missing capability package, an uncached speech model or a voice package is a NOTICE, never a stop: one line is
  * printed, the item is recorded (<root>/runtime/setup-notices.json, finished later from the Install Manager) and the
@@ -226,7 +291,8 @@ function settleModelStepFromStamps() {
 // A package that is not requested keeps the version it has (only-if-needed); a newest release that cannot be
 // installed falls through to the methods below, so the installed, supported one stays and nothing fails.
 const updatePolicy = require("./update-policy.cjs");
-const upgradeDue = updatePolicy.due("python-packages");
+// Every run looks for newer releases once (the run id is shared by setup, Doctor and the build); off under CI or offline.
+const upgradeDue = updatePolicy.dueThisRun("python-packages");
 let upgradeTried = false;
 {
   // A FRIDAY_PYTHON left over from an older install must not win over the Python this setup creates.
@@ -240,14 +306,30 @@ let upgradeTried = false;
 // pip prints a "Requirement already satisfied" line per package and redraws a progress bar per wheel,
 // which floods (and, redrawn, flickers) a console; quiet pip prints the errors and one summary line.
 // PIP_NO_INPUT keeps it from ever waiting on a prompt. A caller's own PIP_* choice wins.
-const quietPip = { PIP_QUIET: "1", PIP_PROGRESS_BAR: "off", PIP_NO_INPUT: "1" };
+// pip keeps its downloads in .cache/pip (a hosted CI run keeps pip's own cache), so the wheels of this step are not fetched
+// again by the offline wheelhouse of step 9 (scripts/wheelhouse.cjs reads the same folder).
+const quietPip = {
+  // pip's own 15 s socket timeout and 5 retries read a slow first byte as a failed method: every method gets the long ones.
+  ...require("./net-env.cjs").pipNetworkEnv(),
+  PIP_QUIET: "1",
+  PIP_PROGRESS_BAR: "off",
+  PIP_NO_INPUT: "1",
+  ...(process.env.CI || process.env.GITHUB_ACTIONS
+    ? {}
+    : { PIP_CACHE_DIR: path.join(__dirname, "..", ".cache", "pip") }),
+};
 const rawRun = (exe, args, opts = {}) =>
   spawnSync(exe, args, {
     stdio: "inherit",
     shell: false,
     cwd: root,
     ...opts,
-    env: { ...quietPip, ...process.env, ...(opts.env || {}) },
+    env: {
+      ...quietPip,
+      ...require("./core-env.cjs").buildJobsEnv(),
+      ...process.env,
+      ...(opts.env || {}),
+    },
   });
 // pip draws no bar when its output is piped and it is run quiet, so a package install that takes minutes (the
 // 1 GB CUDA libraries, the capability packages) looked like a hung window. A "still working" line with the time,
@@ -276,7 +358,12 @@ function hashedLabel(args) {
   const bundle = typeof PIP_BUNDLES === "object" && PIP_BUNDLES ? PIP_BUNDLES[key] : null;
   return (
     (bundle && bundle.id) ||
-    { "cuda-libs": "CUDA 12 libraries", "ort-gpu": "onnxruntime-gpu wheel" }[key] ||
+    {
+      "cuda-libs": "CUDA 12 libraries",
+      "ort-gpu": "onnxruntime-gpu wheel",
+      kernel: "kernel packages",
+      capabilities: "capability packages",
+    }[key] ||
     key ||
     "pinned wheels"
   );
@@ -380,13 +467,25 @@ function requirementState() {
 
 /**
  * What the runtimes phase depends on right now (scripts/python-runtime.cjs runtimesFingerprint): the requirement files,
- * this Python, the NVIDIA card, the CUDA 12 libraries and the ONNX Runtime build. `python` is the venv's.
+ * this Python and the NVIDIA card. `python` is the venv's. (The CUDA libraries and the GPU ONNX Runtime are the gpu-libs phase.)
  */
 function runtimesFingerprintNow(pythonVersion) {
-  const gpu = win && capture("nvidia-smi", ["-L"]).status === 0 ? "nvidia" : "";
+  const gpu = win && nvidiaCard().present ? "nvidia" : "";
   return runtime.runtimesFingerprint({
     kernelDir,
     pythonVersion,
+    gpu,
+    root: noticeRoot(),
+  });
+}
+
+/** What the gpu-libs phase depends on right now (scripts/python-runtime.cjs gpuLibsFingerprint). `python` is the venv's. */
+function gpuLibsFingerprintNow() {
+  const gpu = win && nvidiaCard().present ? "nvidia" : "";
+  return runtime.gpuLibsFingerprint({
+    pythonVersion: String(
+      capture(python, ["-c", "import sys; print(sys.version.split()[0])"]).stdout || "",
+    ).trim(),
     gpu,
     cudaLibs: gpu ? capture(python, CUDA_LIBS_PROBE).status === 0 : false,
     ortGpu: installedOnnxRuntimes().gpu.length > 0,
@@ -439,6 +538,121 @@ function runtimesStillVerified() {
   }
 }
 
+// Shared by every phase that installs or checks something with pip (runtimes, gpu-libs, voice-runtimes): declared above the
+// phase switch so a run of only the later phases can use them (a `const` read before its line throws).
+// The GPU tables are the Install Manager's own (electron/engine-install.cjs): which stack a driver can run, the
+// health session, the driver floors and the PyPI mirrors. Setup never stops when they cannot be read.
+const {
+  gpuStackFor,
+  GPU_HEALTH_PROBE,
+  CUDA13_DRIVER_FLOOR,
+  CUDA12_DRIVER_FLOOR,
+  PIP_BUNDLES,
+  pypiMirrors,
+} = (() => {
+  try {
+    return require("./electron-module.cjs").load("engine-install.cjs");
+  } catch {
+    return {};
+  }
+})();
+
+const base = [
+  "-m",
+  "pip",
+  "install",
+  "--disable-pip-version-check",
+  "--upgrade-strategy",
+  "only-if-needed",
+];
+const pipMethods = (extra) => [
+  {
+    label: "PyPI wheels only (no source builds, no Rust toolchain)",
+    args: [...base, "--only-binary=:all:", ...extra],
+  },
+  { label: "PyPI wheels preferred", args: [...base, "--prefer-binary", ...extra] },
+  {
+    label: "explicit official PyPI index",
+    args: [...base, "--prefer-binary", "--index-url", "https://pypi.org/simple", ...extra],
+  },
+  // Last of the official ones: a fresh cache re-downloads everything, so it only helps when the cache itself is the fault.
+  {
+    label: "PyPI with a fresh download cache",
+    args: [...base, "--prefer-binary", "--no-cache-dir", ...extra],
+  },
+  // A second official host for the NVIDIA wheels: pip checks every file against the pinned SHA-256, so a differing file is refused.
+  ...(extra.includes("--require-hashes")
+    ? [
+        {
+          label: "NVIDIA's official index pypi.nvidia.com (hashes checked by pip)",
+          args: [...base, "--prefer-binary", "--index-url", "https://pypi.nvidia.com", ...extra],
+        },
+      ]
+    : []),
+  ...pypiMirrorIndexes().map((index) => ({
+    label: `PyPI mirror ${new URL(index).hostname} (${extra.includes("--require-hashes") ? "opt-in, hashes checked by pip" : "opt-in, no hash check"})`,
+    args: [...base, "--prefer-binary", "--index-url", index, ...extra],
+  })),
+];
+
+// A newest-release install that breaks the kernel must not be the state the owner is left in: the
+// package list is saved once before the first upgrade, and restored when the kernel no longer loads.
+const upgradeSnapshot = path.join(root, "temporary", "downloads", "pip-before-upgrade.txt");
+let snapshotTaken = false;
+
+// pip's 30 minute stop (installWithMethods, exitIfPipStopped; the rules are explained at pipHitHardLimit).
+const PIP_HARD_STOP_TEXT =
+  "pip stopped after 30 min with no finish: run npm run setup again, it continues";
+let pipHardStopped = false;
+
+// Wheels already asked of the resolver in this run (resolveBundlesSync).
+const bundleReads = new Map();
+// GPU smoke check and the GPU speech proof module (gpuSmokeCheck, gpuSpeechProofStep).
+const GPU_SMOKE_CODE = [
+  "import ctypes, importlib.util as u, json, os, pathlib",
+  "out = {'devices': 0, 'cublas': False, 'cudnn': False}",
+  "def load(mod, dll):",
+  "    s = u.find_spec(mod)",
+  "    for p in (s.submodule_search_locations if s else None) or []:",
+  "        f = pathlib.Path(p) / 'bin' / dll",
+  "        if f.is_file():",
+  "            os.add_dll_directory(str(f.parent))",
+  "            ctypes.WinDLL(str(f))",
+  "            return True",
+  "    return False",
+  "try:",
+  "    out['cublas'] = load('nvidia.cublas', 'cublas64_12.dll')",
+  "    out['cudnn'] = load('nvidia.cudnn', 'cudnn64_9.dll')",
+  "    import ctranslate2",
+  "    out['devices'] = int(ctranslate2.get_cuda_device_count())",
+  "except Exception as e:",
+  "    out['error'] = str(e)[:160]",
+  "print(json.dumps(out))",
+].join("\n");
+const gpuProof = () => require("./gpu-speech-proof.cjs");
+/**
+ * Are the installed CUDA 12 libraries (cuBLAS, cuDNN) the newest wheels? The pinned lines are the newest wheels the resolver
+ * read; each installed version is compared with its pin (PEP 440). True when the newest cannot be read (the libraries that
+ * load are kept) or when every part is at the pin or newer; false when one part is older or missing.
+ */
+function cudaLibsCurrent() {
+  const lines = pinnedCudaLibsLines();
+  if (!lines) return true;
+  const tables = engineTables();
+  const have = Object.fromEntries(
+    Object.entries(installedVersions()).map(([name, version]) => [runtime.pipName(name), version]),
+  );
+  return lines.every((line) => {
+    const m = /^([A-Za-z0-9._-]+)==([^\s]+)/.exec(String(line));
+    if (!m) return true;
+    const installed = have[runtime.pipName(m[1])];
+    return Boolean(installed) && tables.comparePep440(installed, m[2]) >= 0;
+  });
+}
+
+/** This PC's plan, read once (thisPcPlan). */
+let planMemo;
+
 if (!wantsPhase("runtimes")) {
   // Model phases only: they run in the venv the runtimes phase made.
   if (!fs.existsSync(venvPython)) {
@@ -457,6 +671,15 @@ if (stillVerified.reuse) {
   console.log(verifiedStamp.stageLine("runtimes", stillVerified.hit));
   finishRun();
   return;
+}
+// A PC below the floor (Windows 11 and the floor RAM of config/setup-thresholds.json) installs nothing, from whichever entry point this run came: the plan says so
+// with the same text setup prints (electron/setup-plan.cjs floor).
+{
+  const floorPlan = thisPcPlan();
+  if (floorPlan && floorPlan.supported === false) {
+    console.error(`[FRIDAY] ${floorPlan.floor?.text || "this PC is below the FRIDAY floor"}`);
+    process.exit(1);
+  }
 }
 // A real run starts here: an older stamp goes now and a new one is written only after a clean finish, so a run that
 // stops half way never leaves one behind.
@@ -645,9 +868,160 @@ function installedVersions() {
     return {};
   }
 }
-const venvPythonVersion = String(
-  capture(python, ["-c", "import platform; print(platform.python_version())"]).stdout || "",
-).trim();
+/** True when version `a` is older than `b`: a real PEP 440 compare (pre, post, dev and epoch handled; engine-install.cjs). */
+function olderVersion(a, b) {
+  return engineTables().comparePep440(a, b) < 0;
+}
+/**
+ * One line when an installed package is older than the newest PyPI release seen at the last daily check. A check that ran in
+ * this run asks pip once (`pip list --outdated`) and records the answer (scripts/update-policy.cjs); a run with no check due
+ * reads the record and asks nothing. Only the packages of the requirements file are named. Never a stop.
+ */
+function reportNewestSeen() {
+  try {
+    const wanted = new Set(
+      parsePins(req).map((pin) => pin.name.toLowerCase().replace(/[-_.]+/g, "-")),
+    );
+    const norm = (name) =>
+      String(name)
+        .toLowerCase()
+        .replace(/[-_.]+/g, "-");
+    let have = null;
+    if (upgradeTried) {
+      const out = capture(python, [
+        "-m",
+        "pip",
+        "list",
+        "--outdated",
+        "--format=json",
+        "--disable-pip-version-check",
+        "--timeout",
+        "15",
+        "--retries",
+        "0",
+      ]);
+      if (out.status === 0) {
+        const rows = JSON.parse(String(out.stdout || "[]"));
+        have = Object.fromEntries(rows.map((row) => [row.name, row.version]));
+        updatePolicy.recordNewest(
+          "python-packages",
+          Object.fromEntries(rows.map((row) => [row.name, row.latest_version])),
+        );
+      }
+    }
+    const newest = updatePolicy.readNewest("python-packages");
+    const installedNow = have || installedVersions();
+    const behind = Object.entries(newest).filter(
+      ([name, latest]) =>
+        wanted.has(norm(name)) &&
+        installedNow[name] &&
+        !engineTables().isPrereleaseVersion(latest) &&
+        olderVersion(installedNow[name], latest),
+    );
+    recordPipPackages([req, path.join(path.dirname(req), "requirements-capabilities.txt")], {
+      installedNow,
+      newest,
+      checked: upgradeTried,
+    });
+    if (!behind.length) return;
+    const [name, latest] = behind[0];
+    const more = behind.length > 1 ? ` (+${behind.length - 1} more)` : "";
+    log(
+      upgradeTried
+        ? `${name} ${installedNow[name]} is installed, ${latest} is out but does not install here${more}`
+        : `${name} ${installedNow[name]} is installed, ${latest} is out${more}${updatePolicy.mode() === "off" ? ": updates are switched off here (CI, offline or FRIDAY_SETUP_UPDATE=0)" : ""}`,
+    );
+  } catch {
+    /* the line is a courtesy */
+  }
+}
+/** The venv's site-packages folder (where its pip packages live); "" when it cannot be named. */
+function sitePackagesDir() {
+  try {
+    const lib = path.join(
+      path.dirname(path.dirname(venvPython)),
+      process.platform === "win32" ? "Lib" : "lib",
+    );
+    const direct = path.join(lib, "site-packages");
+    if (fs.existsSync(direct)) return direct;
+    const sub = fs.readdirSync(lib).find((n) => /^python\d/.test(n));
+    return sub ? path.join(lib, sub, "site-packages") : "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * One ledger record per package of the requirement files this run installed or checked (`pip:<name>`): what it was
+ * (`reuse`, `update`, `install`), the version now, the newest the run saw, when and by which run, so setup, Doctor and the
+ * build read it and do not ask again. The site-packages folder is the one inventory path (home friday-python-env).
+ * `newest` is the installed version when this run's `pip list --outdated` did not name the package; empty when no check ran.
+ */
+function recordPipPackages(files, { installedNow, newest, checked }) {
+  try {
+    const root_ = noticeRoot();
+    if (!root_) return;
+    const ledger = require("./setup-ledger.cjs");
+    const norm = (name) =>
+      String(name)
+        .toLowerCase()
+        .replace(/[-_.]+/g, "-");
+    const have = new Map(Object.entries(installedNow).map(([n, v]) => [norm(n), v]));
+    const was = new Map(Object.entries(pipBefore || {}).map(([n, v]) => [norm(n), v]));
+    const latest = new Map(Object.entries(newest || {}).map(([n, v]) => [norm(n), v]));
+    const stamp = new Date().toISOString();
+    const runId = process.env.FRIDAY_RUN_ID || "";
+    let count = 0;
+    for (const file of files) {
+      if (!fs.existsSync(file)) continue;
+      for (const pin of parsePins(file)) {
+        const key = norm(pin.name);
+        const version = have.get(key);
+        if (!version) continue;
+        const seen = latest.get(key);
+        const behind =
+          seen && !engineTables().isPrereleaseVersion(seen) && olderVersion(version, seen);
+        ledger.setItem(
+          `pip:${key}`,
+          {
+            state: "verified",
+            stage: "runtimes",
+            kind: "package",
+            version,
+            action:
+              !was.has(key) && pipBefore
+                ? "install"
+                : was.get(key) !== version && pipBefore
+                  ? "update"
+                  : "reuse",
+            newest: behind ? seen : checked ? version : "",
+            checkedAt: stamp,
+            runId,
+          },
+          { root: root_ },
+        );
+        count += 1;
+      }
+    }
+    const place = sitePackagesDir();
+    if (count && place)
+      ledger.recordInventory(
+        "pip:venv",
+        { kind: "package", version: `${count} packages`, path: place, home: "friday-python-env" },
+        { root: root_ },
+      );
+  } catch {
+    /* the record is a courtesy */
+  }
+}
+/** The venv interpreter's version (read once, from any phase: a model-phase run never reaches the runtimes flow). */
+function venvPythonVersionNow() {
+  if (!pyVersionMemo)
+    pyVersionMemo = String(
+      capture(python, ["-c", "import platform; print(platform.python_version())"]).stdout || "",
+    ).trim();
+  return pyVersionMemo;
+}
 /**
  * The requirement lines of `file` that this venv already satisfies, or null when something is missing or too old (pip must
  * run). The GPU and DirectML builds of ONNX Runtime satisfy `onnxruntime`. When everything is there pip is NOT run: it
@@ -659,7 +1033,7 @@ function alreadySatisfied(file) {
   const status = probes.checkRequirements(
     fs.readFileSync(file, "utf8").split(/\r?\n/),
     installedVersions(),
-    { platform: process.platform, pythonVersion: venvPythonVersion },
+    { platform: process.platform, pythonVersion: venvPythonVersionNow() },
   );
   return !status.missing.length && status.satisfied.length ? status.satisfied : null;
 }
@@ -685,22 +1059,6 @@ if (onnxBefore.gpu.length) {
     `ONNX Runtime ${onnxBefore.gpu.map((row) => `${row.name} ${row.version}`).join(", ")} is installed; the plain CPU wheel is not installed over it`,
   );
 }
-// The GPU tables are the Install Manager's own (electron/engine-install.cjs): which stack a driver can run, the
-// health session, the driver floors and the PyPI mirrors. Setup never stops when they cannot be read.
-const {
-  gpuStackFor,
-  GPU_HEALTH_PROBE,
-  CUDA13_DRIVER_FLOOR,
-  CUDA12_DRIVER_FLOOR,
-  PIP_BUNDLES,
-  pypiMirrors,
-} = (() => {
-  try {
-    return require("./electron-module.cjs").load("engine-install.cjs");
-  } catch {
-    return {};
-  }
-})();
 
 /**
  * The unhashed `pip --index-url` fallback is opt-in: FRIDAY_PYPI_MIRROR=1 lists the PyPI mirrors of
@@ -718,52 +1076,6 @@ function pypiMirrorIndexes(env = process.env) {
   return /^https:\/\//.test(existing) ? [existing] : [];
 }
 
-const base = [
-  "-m",
-  "pip",
-  "install",
-  "--disable-pip-version-check",
-  "--upgrade-strategy",
-  "only-if-needed",
-];
-const pipMethods = (extra) => [
-  {
-    label: "PyPI wheels only (no source builds, no Rust toolchain)",
-    args: [...base, "--only-binary=:all:", ...extra],
-  },
-  { label: "PyPI wheels preferred", args: [...base, "--prefer-binary", ...extra] },
-  {
-    label: "PyPI with a fresh download cache",
-    args: [...base, "--prefer-binary", "--no-cache-dir", ...extra],
-  },
-  {
-    label: "explicit official PyPI index",
-    args: [...base, "--prefer-binary", "--index-url", "https://pypi.org/simple", ...extra],
-  },
-  {
-    label: "PyPI with extra retries and a longer timeout",
-    args: [
-      ...base,
-      "--prefer-binary",
-      "--retries",
-      "10",
-      "--timeout",
-      "120",
-      "--index-url",
-      "https://pypi.org/simple",
-      ...extra,
-    ],
-  },
-  ...pypiMirrorIndexes().map((index) => ({
-    label: `PyPI mirror ${new URL(index).hostname} (${extra.includes("--require-hashes") ? "opt-in, hashes checked by pip" : "opt-in, no hash check"})`,
-    args: [...base, "--prefer-binary", "--index-url", index, ...extra],
-  })),
-];
-
-// A newest-release install that breaks the kernel must not be the state the owner is left in: the
-// package list is saved once before the first upgrade, and restored when the kernel no longer loads.
-const upgradeSnapshot = path.join(root, "temporary", "downloads", "pip-before-upgrade.txt");
-let snapshotTaken = false;
 function takeUpgradeSnapshot() {
   if (snapshotTaken) return;
   snapshotTaken = true;
@@ -805,9 +1117,6 @@ function rollbackUpgrade() {
 // The step host (scripts/live-console.cjs) answers 124 when it stopped pip: no progress for 90 s, or the 30 minute hard limit
 // of the `pip` kind. Only the hard limit ends the install: every further method would spend another half hour on the same
 // slow line, so the run says so once, as a notice, and `npm run setup` run again continues where pip stopped.
-const PIP_HARD_STOP_TEXT =
-  "pip stopped after 30 min with no finish: run npm run setup again, it continues";
-let pipHardStopped = false;
 function pipHitHardLimit(result, startedAt) {
   if (!result || result.status !== 124) return false;
   const hardMs = require("./live-console.cjs").limitsFor("pip").hardMs;
@@ -839,12 +1148,26 @@ function installWithMethods(extra, options = {}) {
     );
     return true;
   }
+  // Hash-pinned first: the closure pip resolves is written down with its SHA-256 and installed with --require-hashes.
+  // Only what cannot be pinned (a package with no wheel, no resolution report) goes on to pip's own resolution below, and
+  // the line says so.
+  if (
+    typeof hashedKernelInstall === "function" &&
+    !options.unhashed &&
+    !extra.some((a) => /^--(require-hashes|force-reinstall|no-deps)$/.test(a))
+  ) {
+    const pinned = hashedKernelInstall(extra, options);
+    if (pinned.done) return !pinned.failed;
+    log(
+      `NOTE ${options.what || "these packages"} cannot be pinned by SHA-256 (${pinned.reason}); pip resolves them itself and their files are not hash-checked by FRIDAY`,
+    );
+  }
   const methods = options.preferBinaryFirst
     ? pipMethods(extra).filter((method) => !method.args.includes("--only-binary=:all:"))
     : pipMethods(extra);
   if (upgradeDue && !options.noUpgrade) {
     methods.unshift({
-      label: "newest releases from PyPI (checked once a day)",
+      label: "newest releases from PyPI (checked once per run)",
       args: [
         ...base.slice(0, 4),
         "--upgrade",
@@ -896,13 +1219,258 @@ function parsePins(file) {
     });
 }
 
+/**
+ * The pins of `files` that apply on this PC, split from the ones whose marker excludes it (a platform, or a Python newer than
+ * the package has a wheel for). One filter for the capability install and the voice runtime check, so a marker-excluded pin is
+ * never installed or checked, and is named once per run (`notedOnce`).
+ */
+function pinsForThisPc(files) {
+  const probes = require("./doctor-probes.cjs");
+  const pythonVersion = venvPythonVersionNow();
+  const applies = [];
+  const notHere = [];
+  for (const file of files) {
+    if (!fs.existsSync(file)) continue;
+    for (const pin of parsePins(file)) {
+      const marker = probes.parseRequirement(pin.spec)?.marker || "";
+      if (probes.markerApplies(marker, { platform: process.platform, pythonVersion }))
+        applies.push(pin);
+      else notHere.push({ pin, marker, pythonVersion });
+    }
+  }
+  return { applies, notHere };
+}
+
+/** One line saying why a marker-excluded pin is not installed on this PC (printed once per process). */
+function noteNotHere({ pin, marker, pythonVersion }) {
+  if (notedOnce.has(pin.name)) return;
+  notedOnce.add(pin.name);
+  const why = /python_version/.test(marker)
+    ? `no wheel for Python ${pythonVersion.split(".").slice(0, 2).join(".") || "this version"} on this PC`
+    : `not for ${process.platform === "win32" ? "this system" : process.platform}`;
+  log(
+    `${pin.name}: ${why}${pin.name === "aec-audio-processing" ? "; FRIDAY uses pyaec (echo canceller)" : ""}`,
+  );
+  // A notice an older run recorded can never clear by itself: the package is not for this PC.
+  noticeCleared(`package:${pin.name}`);
+}
+
+/** The uv this PC has (the toolchain catalog installs it in step 3), or "" (FRIDAY_PIP_ONLY=1 keeps pip). */
+function uvForWheels(deps = {}) {
+  if (String((deps.env || process.env).FRIDAY_PIP_ONLY || "") === "1") return "";
+  try {
+    return deps.findUv
+      ? deps.findUv() || ""
+      : require("./setup-training.cjs").findUv({ root }) || "";
+  } catch {
+    return "";
+  }
+}
+
+/** The arguments and environment of `uv pip install` for a pinned list: every wheel at once, hashes required. */
+function uvInstallPlan(uv, pythonExe, file, env = process.env) {
+  return {
+    exe: uv,
+    args: [
+      "pip",
+      "install",
+      "--python",
+      pythonExe,
+      "--require-hashes",
+      "--no-deps",
+      "--only-binary",
+      ":all:",
+      "-r",
+      file,
+    ],
+    env: {
+      UV_NO_PROGRESS: "1",
+      // uv's own default (50 downloads at once) stays unless the owner sets a value: a lower number here is a throttle.
+      ...(env.UV_CONCURRENT_DOWNLOADS
+        ? { UV_CONCURRENT_DOWNLOADS: String(env.UV_CONCURRENT_DOWNLOADS) }
+        : {}),
+      UV_HTTP_TIMEOUT: String(env.UV_HTTP_TIMEOUT || "120"),
+      UV_CACHE_DIR: env.UV_CACHE_DIR || path.join(root, "cache", "uv"),
+    },
+  };
+}
+
+/** One live `uv pip install` of a pinned list; true when it installed. A failure is said and pip takes over. */
+function uvPinnedInstall(file, options = {}, deps = {}) {
+  const uv = uvForWheels(deps);
+  if (!uv) return false;
+  const plan = uvInstallPlan(uv, python, file);
+  log(
+    `method: uv, wheels downloaded in parallel${plan.env.UV_CONCURRENT_DOWNLOADS ? ` (${plan.env.UV_CONCURRENT_DOWNLOADS} at once)` : ""}`,
+  );
+  const result = (deps.runUv || runUv)(plan);
+  if (result && result.status === 0) {
+    console.log(`[FRIDAY] ${options.what || "packages"}: SHA-256 checked for every file`);
+    return true;
+  }
+  console.error(
+    `[FRIDAY] method failed: uv (exit code ${result && result.status}); pip installs the same pinned list next`,
+  );
+  return false;
+}
+
+function runUv(plan) {
+  return require("./with-activity.cjs").withActivityCommand(
+    "pip",
+    [plan.env.UV_CACHE_DIR],
+    plan.exe,
+    plan.args,
+    { cwd: root, env: { ...quietPip, ...process.env, ...plan.env } },
+    { combine: "max", summary: false, limit: "pip" },
+  );
+}
+
+/**
+ * The wheels of a resolved pip run fetched through the parallel pool (`scripts/fetch-file.cjs --files`). Returns the
+ * folder and the count, or null when nothing was fetched (then pip downloads as before).
+ */
+function prefetchWheelhouse(report, tables, dir, deps = {}) {
+  if (!tables || typeof tables.wheelRowsFromReport !== "function") return null;
+  const house = path.join(dir, "wheelhouse");
+  const rows = tables.wheelRowsFromReport(report, house);
+  if (!rows.length) return null;
+  try {
+    fs.mkdirSync(house, { recursive: true });
+    const list = path.join(dir, "wheelhouse.json");
+    fs.writeFileSync(list, JSON.stringify(rows));
+    const result = (deps.spawn || spawnSync)(
+      process.execPath,
+      [path.join(__dirname, "fetch-file.cjs"), "--files", list],
+      { stdio: "inherit", shell: false, cwd: root, env: process.env },
+    );
+    fs.rmSync(list, { force: true });
+    if (!result || result.error || result.status !== 0) {
+      console.error(
+        "[FRIDAY] the parallel wheel download did not finish; pip downloads the wheels itself",
+      );
+      return null;
+    }
+    return { dir: house, count: rows.length };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The hash-pinned road for a plain `-r file` or `name>=x` install (PY-11): pip resolves the closure once without installing
+ * (`--dry-run --report`, wheels only), every file it names is written down with the SHA-256 the index publishes, and the
+ * install runs `--require-hashes --no-deps` from that list, so a file that is cut, swapped or damaged in transit is refused
+ * and the closure is the one that was resolved. Returns `{ done: true }` when it installed (or nothing was to install),
+ * `{ done: true, failed: true }` when the pinned install itself failed (a mismatch is never retried unpinned), and
+ * `{ done: false, reason }` when the set cannot be pinned (a package with no wheel, an old pip, no answer), which the caller
+ * says out loud before pip resolves on its own.
+ */
+function hashedKernelInstall(extra, options = {}) {
+  const tables = engineTables();
+  if (!tables || typeof tables.hashedLinesFromReport !== "function")
+    return { done: false, reason: "the hash tables could not be read" };
+  const dir = path.join(root, "temporary", "downloads");
+  const reportFile = path.join(dir, "pip-report.json");
+  const upgrading = upgradeDue && !options.noUpgrade;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.rmSync(reportFile, { force: true });
+  } catch {
+    /* the report is written by pip below */
+  }
+  const dry = capture(
+    python,
+    [
+      ...base.slice(0, 4),
+      ...(upgrading ? ["--upgrade"] : []),
+      ...base.slice(4),
+      "--only-binary=:all:",
+      "--dry-run",
+      "--quiet",
+      "--report",
+      reportFile,
+      ...extra,
+    ],
+    { timeout: 600_000, env: { ...process.env, ...quietPip } },
+  );
+  if (dry.status !== 0)
+    return { done: false, reason: "pip could not resolve a wheel for every package" };
+  let report = null;
+  try {
+    report = JSON.parse(fs.readFileSync(reportFile, "utf8"));
+  } catch {
+    return { done: false, reason: "pip wrote no resolution report (an older pip)" };
+  }
+  const { lines, unhashed } = tables.hashedLinesFromReport(report);
+  if (unhashed.length)
+    return { done: false, reason: `no pinned wheel for ${unhashed.slice(0, 3).join(", ")}` };
+  if (!lines.length) {
+    // Everything is in place at the newest release the index lists: that is a finished check.
+    if (upgrading) upgradeTried = true;
+    return { done: true, nothing: true };
+  }
+  const file = path.join(dir, `${options.pinnedName || "kernel"}-pinned.txt`);
+  fs.writeFileSync(file, `${lines.join("\n")}\n`);
+  if (upgrading) {
+    takeUpgradeSnapshot();
+    upgradeTried = true;
+  }
+  log(`${options.what || "packages"}: ${lines.length} wheels, each checked against its SHA-256`);
+  // uv downloads the wheels in parallel (pip fetches one at a time over one connection) and checks the same hashes, so it
+  // goes first when this PC has it; any failure goes on to pip's methods below with the same pinned list.
+  const viaUv = uvPinnedInstall(file, options);
+  if (viaUv) return { done: true, count: lines.length };
+  // pip fetches one wheel at a time over one connection: the wheels come first through the parallel pool of
+  // scripts/fetch-file.cjs (each checked against its SHA-256), and pip installs them from that folder. Any failure here
+  // leaves pip's own methods below, unchanged.
+  const methods = pipMethods(["--no-deps", "--require-hashes", "-r", file]);
+  const house = prefetchWheelhouse(report, tables, dir);
+  if (house) {
+    methods.unshift({
+      label: `wheels fetched in parallel (${house.count} files, SHA-256 checked)`,
+      args: [
+        ...base,
+        "--no-index",
+        "--find-links",
+        house.dir,
+        "--only-binary=:all:",
+        "--no-deps",
+        "--require-hashes",
+        "-r",
+        file,
+      ],
+    });
+  }
+  for (const method of methods) {
+    log(`method: ${method.label}`);
+    const startedAt = Date.now();
+    const result = run(python, method.args);
+    if (result.status === 0) return { done: true, count: lines.length };
+    console.error(`[FRIDAY] method failed: ${method.label} (pip exit code ${result.status})`);
+    if (pipHitHardLimit(result, startedAt)) {
+      pipHardStopped = true;
+      notice({
+        id: "package:pip-timeout",
+        kind: "package",
+        label: "pip install",
+        reason: PIP_HARD_STOP_TEXT,
+        repair: "npm run setup",
+      });
+      return { done: true, failed: true };
+    }
+  }
+  return { done: true, failed: true };
+}
+
 const voiceNames = new Set(runtime.VOICE_PACKAGES);
 
 // Nothing to install and no newest-release check due: pip is left alone (see installWithMethods).
+pipBefore = installedVersions();
 const kernelSatisfied = upgradeDue ? null : alreadySatisfied(req);
 let installed = installWithMethods(["-r", req], {
   satisfied: kernelSatisfied,
   what: "kernel requirements",
+  pinnedName: "kernel",
 });
 if (!installed) {
   const pins = parsePins(req);
@@ -919,6 +1487,7 @@ if (!installed) {
       // The kernel boots without them and the Install Manager adds them: a notice, not a stop.
       notice({
         id: "package:voice-runtime",
+        stage: 4,
         kind: "voice",
         label: "voice runtime packages (faster-whisper, edge-tts)",
         reason: "they did not install",
@@ -1041,7 +1610,7 @@ function fetchModelsAndProbe() {
       return;
     }
     if (!voiceImportable()) {
-      log("speech model probe and voice check skipped: the voice packages are not importable yet");
+      log("speech model probe and voice check not run: the voice packages are not importable yet");
       if (!fetchFailed)
         notice({
           id: "model:setup",
@@ -1062,6 +1631,10 @@ function fetchModelsAndProbe() {
       noticeCleared("model:setup");
       stampIfClean("models");
     }
+    // The GPU speech proof needs the weights the fetch above placed (it is skipped when the card was proven today).
+    gpuSpeechProofStep(picked.root);
+    // A CPU PC with the RAM and the cores measures large-v3-turbo once; the plan promotes it only on a measured pass.
+    cpuSpeechBenchStep(picked.root);
     // The voice stage of this setup already ran the speech load probe and the speak test, and the fetch above found every
     // voice model verified: one line, not the same ~25 lines again.
     if (!fetchFailed && voiceVerifiedBefore) {
@@ -1186,6 +1759,7 @@ if (!voiceImportable()) {
   incomplete.push("voice packages (faster-whisper, av, edge-tts) are not importable");
   notice({
     id: "package:voice-runtime",
+    stage: 4,
     kind: "voice",
     label: "voice packages (faster-whisper, av, edge-tts)",
     reason: "they are not importable",
@@ -1200,25 +1774,8 @@ if (fs.existsSync(capReq)) {
   log(`installing capability extras from ${capReq}`);
   // A line whose marker does not hold on this PC (a platform, or a Python newer than the package has a wheel for) is not
   // installed and so is not checked either: it is one INFO line saying why, never a repeating NOTICE.
-  const probes = require("./doctor-probes.cjs");
-  const pythonVersion = venvPythonVersion;
-  const notHere = [];
-  const capPins = parsePins(capReq).filter((pin) => {
-    const marker = probes.parseRequirement(pin.spec)?.marker || "";
-    if (probes.markerApplies(marker, { platform: process.platform, pythonVersion })) return true;
-    notHere.push({ pin, marker });
-    return false;
-  });
-  for (const { pin, marker } of notHere) {
-    const why = /python_version/.test(marker)
-      ? `no wheel for Python ${pythonVersion.split(".").slice(0, 2).join(".") || "this version"} on this PC`
-      : `not for ${process.platform === "win32" ? "this system" : process.platform}`;
-    log(
-      `${pin.name}: ${why}; optional${pin.name === "aec-audio-processing" ? ", FRIDAY uses pyaec" : ""}`,
-    );
-    // A notice an older run recorded can never clear by itself: the item is optional here now.
-    noticeCleared(`package:${pin.name}`);
-  }
+  const { applies: capPins, notHere } = pinsForThisPc([capReq]);
+  notHere.forEach(noteNotHere);
   // With a GPU or DirectML ONNX Runtime in the venv, the plain `onnxruntime` line is left out (a filtered copy of
   // the list is installed), so every other capability package still installs and the GPU build keeps its files.
   let capFile = capReq;
@@ -1230,7 +1787,7 @@ if (fs.existsSync(capReq)) {
     capFile = path.join(root, "temporary", "downloads", "kernel-capabilities-requirements.txt");
     fs.mkdirSync(path.dirname(capFile), { recursive: true });
     fs.writeFileSync(capFile, `${keep.lines.join("\n")}\n`);
-    log("onnxruntime is left out of the capability install (a GPU build of it is installed)");
+    log("onnxruntime is not in the capability install (a GPU build of it is installed)");
   }
   const capInstall = keep.dropped.length
     ? capPins.filter((pin) => runtime.pipName(pin.name) !== "onnxruntime")
@@ -1241,6 +1798,7 @@ if (fs.existsSync(capReq)) {
       preferBinaryFirst: true,
       satisfied: capSatisfied,
       what: "capability packages",
+      pinnedName: "capabilities",
     })
   ) {
     // pip stopped at its 30 minute limit: step 4 ends here (a second half hour per package is never spent).
@@ -1248,7 +1806,7 @@ if (fs.existsSync(capReq)) {
     // pip -r is all or nothing: one package without a wheel must not leave the other sixteen uninstalled.
     log("the capability list did not install as one set - installing each package on its own");
     // A line that does not answer fails every package with every method (17 packages x 6 methods): ask the index once.
-    const index = probes.reachSync(["pypi.org"])["pypi.org"];
+    const index = require("./doctor-probes.cjs").reachSync(["pypi.org"])["pypi.org"];
     if (index && index.state === "down") {
       log(
         "pypi.org does not answer, so the packages are not tried one by one; run npm run setup again when the line is back",
@@ -1337,7 +1895,7 @@ if (upgradeTried && !kernelLoads() && !rollbackUpgrade()) {
 // PyMuPDF (AGPL-3.0) is no default package (decision D-10): pdfplumber and pypdfium2 read PDF files. A missing PyMuPDF is
 // one information line, never a notice.
 if (capture(python, ["-c", "import pymupdf"]).status !== 0) {
-  log("info: pymupdf is optional, on demand (PDF reading uses pdfplumber and pypdfium2)");
+  log("info: pymupdf is not installed (PDF reading uses pdfplumber and pypdfium2)");
 }
 
 if (capture(python, ["-c", "import chromadb"]).status !== 0) {
@@ -1454,6 +2012,283 @@ function fetchChromaEmbeddingModel() {
  * silently stayed on the CPU. pip ships both as ordinary wheels, so they are installed on an NVIDIA PC.
  * Best effort: without them speech works on the CPU as before.
  */
+/** The venv Python's wheel tag (`cp314`), or "" when it cannot be read. */
+function venvPyTag() {
+  const tag = capture(python, [
+    "-c",
+    "import sys; print(f'cp{sys.version_info[0]}{sys.version_info[1]}')",
+  ]);
+  const text = String(tag.stdout || "").trim();
+  return /^cp\d+$/.test(text) ? text : "";
+}
+
+/** The engine tables (electron/engine-install.cjs), or null when they cannot be read. */
+function engineTables() {
+  try {
+    return require("./electron-module.cjs").load("engine-install.cjs");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Runs one resolver call of electron/engine-install.cjs in a child (this script is synchronous) with a ticker process
+ * beside it, so a PyPI read that takes a minute shows "still working" with the time instead of a silent console. `call` is
+ * the JavaScript expression that returns the resolver's promise; its JSON answer comes back as `{ answer, why }`, where
+ * `why` is the true cause (DNS, TLS, timeout, an HTTP status) when the child could not read the index at all.
+ */
+function runResolver(label, call, timeout) {
+  const code = [
+    `const net = require(${JSON.stringify(require.resolve("./electron-module.cjs"))});`,
+    `Promise.resolve().then(() => net.load("engine-install.cjs").${call})`,
+    ".then((answer) => { process.stdout.write(JSON.stringify(answer ?? null)); process.exit(0); },",
+    "  (error) => { process.stderr.write(net.load('net-cause.cjs').describeNetworkError(error)); process.exit(1); });",
+  ].join("\n");
+  const done = require("./with-activity.cjs").withActivity(
+    label,
+    [],
+    () =>
+      require("node:child_process").spawnSync(process.execPath, ["-e", code], {
+        timeout,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      }),
+    { first: 4000, every: 10000 },
+  );
+  let answer = null;
+  try {
+    answer = JSON.parse(String(done.stdout || "null"));
+  } catch {
+    answer = null;
+  }
+  const timedOut = done.error && done.error.code === "ETIMEDOUT";
+  const why = timedOut
+    ? `no answer within ${Math.round(timeout / 1000)} s`
+    : String(done.stderr || (done.error && done.error.message) || "")
+        .trim()
+        .slice(0, 200);
+  return { answer, why: done.status === 0 ? "" : why };
+}
+
+/**
+ * Reads, once per run, the wheels of `bundleIds` from the official source (PyPI JSON: the exact wheel file of this
+ * platform and Python with the SHA-256 PyPI publishes, or the CUDA 12 feed) and stores them with the resolver, BEFORE
+ * the plan and the pinned lines are read: they are installed with --require-hashes, and the plan's sizes are the real
+ * wheel sizes. Wheels already stored are not asked again. Offline, or when PyPI cannot be read, nothing is stored and
+ * the status stays "unresolved". The resolver runs in a child process (this script is synchronous).
+ * Returns `{ <bundle>: { state: "resolved"|"unavailable"|"unresolved", bytes, reason? } }`.
+ */
+function resolveBundlesSync(bundleIds) {
+  const engines = engineTables();
+  if (!win || process.arch !== "x64" || !engines?.bundleWheelStatus) return {};
+  const tag = venvPyTag();
+  const todo = bundleIds.filter((id) => !bundleReads.has(id));
+  if (todo.length && !envFlag(process.env.FRIDAY_OFFLINE)) {
+    // One child resolves every wheel of every bundle at once (Promise.all inside resolveBundleWheels).
+    const read = runResolver(
+      "reading the newest wheels from PyPI",
+      `resolveBundleWheels(${JSON.stringify(todo)},{python:${JSON.stringify(tag)}})`,
+      120_000,
+    );
+    if (read.why) log(`could not read PyPI for the GPU wheels: ${read.why}`);
+    for (const id of todo) {
+      const status = read.answer?.bundles?.[id];
+      if (status && status.state === "unresolved" && status.reason)
+        log(`${id}: not resolved (${String(status.reason).slice(0, 160)})`);
+    }
+  }
+  for (const id of todo) bundleReads.set(id, true);
+  return Object.fromEntries(
+    bundleIds.map((id) => [id, engines.bundleWheelStatus(id, tag ? { python: tag } : {})]),
+  );
+}
+
+/** True when the venv's onnxruntime-gpu really lists CUDAExecutionProvider (engine-install.cjs onnxRuntimeBuild). */
+function ortReportsCuda() {
+  return engineTables()?.onnxRuntimeBuild?.(python)?.gpu === true;
+}
+
+/** Why a bundle cannot be installed hashed, as a clause: "not available for this PC: ..." or the resolver's own reason. */
+function bundleWhy(name) {
+  const engines = engineTables();
+  const status = engines?.bundleWheelStatus?.(name, { python: venvPyTag() });
+  if (status?.state === "unavailable") return `not available for this PC: ${status.reason}`;
+  return String(
+    status?.reason || "the index could not be read, so no hashed wheel could be resolved",
+  );
+}
+
+/**
+ * A cheap check that the CUDA 12 libraries really load on the card (ctranslate2 sees the GPU, cuBLAS 12 and cuDNN 9 load),
+ * recorded in <root>/runtime/gpu-smoke.json for the voice plan and the Models page. A failure is a notice (optional),
+ * never a failed setup.
+ */
+
+/**
+ * The bounded GPU speech proof (kernel/gpu_proof.py through scripts/gpu-speech-proof.cjs), run once the voice models are on
+ * disk: the speech size this PC's plan picks (the plan as if the card were verified) opens on CUDA and decodes a generated
+ * clip. One line says the result; the answer is stored in runtime/gpu-smoke.json, which the voice plan and Doctor read. A
+ * failure is an optional notice, never a failed setup. Nothing runs where the plan keeps speech on the CPU or there is no card.
+ */
+function gpuSpeechProofStep(fridayRoot) {
+  if (!win || process.env.FRIDAY_GPU_SPEECH_LIBS === "0") return;
+  try {
+    if (!nvidiaCard().present) return;
+    const weights = require("./electron-module.cjs").load("voice-weights.cjs");
+    const planned = weights.budgetForProbe(
+      weights.probeHardware({ cudaRuntimeReady: true, ignoreGpuProof: true }),
+    );
+    if (planned.sttDevice !== "cuda") {
+      log("GPU speech proof: not needed (this PC's plan keeps speech on the CPU)");
+      return;
+    }
+    const wanted = { size: planned.sttSize, compute: planned.sttCompute, python: venvPyTag() };
+    const proof = gpuProof();
+    if (!proof.proofStale(proof.readRecord(fridayRoot), wanted)) {
+      log("GPU speech proof: already proven today; not run again");
+      return;
+    }
+    if (gpuSmokeStale()) {
+      const check = gpuSmokeCheck();
+      if (!check.ok) {
+        log(
+          "NOTE GPU speech proof: not run, the CUDA 12 libraries did not load (see the check above)",
+        );
+        return;
+      }
+    }
+    log(
+      `GPU speech proof: loading ${wanted.size} ${wanted.compute} on the GPU for a 1.5 s clip (at most 60 s, no download)`,
+    );
+    const result = proof.runWanted(wanted, { python, kernelDir, root: fridayRoot });
+    log(proof.proofLine(result, wanted));
+    proof.storeProof(fridayRoot, result, wanted);
+    if (result.ok === false) {
+      notice({
+        id: "package:gpu-proof",
+        stage: 8,
+        repair: runtime.phaseRepairCommand("voice-models"),
+        kind: "voice",
+        label: "GPU speech proof",
+        reason: `${result.reason}; speech stays on the CPU`.slice(0, 160),
+        installManagerId: "cuda-libs",
+        optional: true,
+      });
+    } else if (result.ok === true) noticeCleared("package:gpu-proof");
+  } catch (error) {
+    log(`NOTE GPU speech proof: could not run (${String(error?.message || error).slice(0, 120)})`);
+  }
+}
+
+/**
+ * The CPU speech bench (kernel/gpu_proof.py `--cpu-bench`): large-v3-turbo int8 on a generated clip, once per PC, when this
+ * PC's plan says `pending-bench` (24 GB of RAM, 8 physical cores, the weights fetched above). The record it writes is what
+ * the voice plan and kernel/stt.py read to promote turbo to the live ear; no record, or a slow one, keeps small.
+ */
+function cpuSpeechBenchStep(fridayRoot) {
+  try {
+    const voice = thisPcPlan()?.voice;
+    if (voice?.cpuPromotion?.state !== "pending-bench") return;
+    const weights = require("./electron-module.cjs").load("voice-weights.cjs");
+    const proof = gpuProof();
+    log(
+      "CPU speech bench: measuring large-v3-turbo int8 on an 8 s clip (at most 3 min, no download)",
+    );
+    const result = proof.runCpuBench({
+      python,
+      kernelDir,
+      root: fridayRoot,
+      ramGb: voice.totalRamGb,
+      cores: voice.physicalCores,
+    });
+    log(proof.cpuBenchLine(result, { maxRtf: weights.CPU_PROMOTION.maxRtf }));
+    proof.storeCpuBench(fridayRoot, result, {
+      ramGb: voice.totalRamGb,
+      cores: voice.physicalCores,
+    });
+  } catch (error) {
+    log(`NOTE CPU speech bench: could not run (${String(error?.message || error).slice(0, 120)})`);
+  }
+}
+
+/** True when the recorded smoke check is missing, unreadable, failed, older than a day, or made for another Python tag. */
+function gpuSmokeStale() {
+  try {
+    const file = path.join(noticeRoot() || root, "runtime", "gpu-smoke.json");
+    const rec = JSON.parse(fs.readFileSync(file, "utf8"));
+    const age = Date.now() - Date.parse(rec?.at);
+    return (
+      rec?.ok !== true ||
+      !Number.isFinite(age) ||
+      age > 24 * 3600 * 1000 ||
+      age < -3600 * 1000 ||
+      rec.python !== venvPyTag()
+    );
+  } catch {
+    return true;
+  }
+}
+
+function gpuSmokeCheck() {
+  let result = { ok: false, devices: 0, cublas: false, cudnn: false, reason: "not run" };
+  try {
+    const got = capture(python, ["-I", "-c", GPU_SMOKE_CODE], { timeout: 60000 });
+    const parsed = JSON.parse(
+      String(got.stdout || "")
+        .trim()
+        .split(/\r?\n/)
+        .pop(),
+    );
+    const ok = parsed.devices > 0 && parsed.cublas === true && parsed.cudnn === true;
+    result = {
+      ok,
+      devices: parsed.devices,
+      cublas: parsed.cublas === true,
+      cudnn: parsed.cudnn === true,
+      reason: ok
+        ? ""
+        : parsed.error ||
+          (parsed.devices > 0
+            ? "cuBLAS 12 or cuDNN 9 did not load"
+            : "ctranslate2 reports no CUDA device"),
+    };
+  } catch {
+    result.reason = "the check could not run";
+  }
+  try {
+    const file = path.join(noticeRoot() || root, "runtime", "gpu-smoke.json");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    // The speech proof (scripts/gpu-speech-proof.cjs) lives in the same record: a library recheck keeps it.
+    const proof = gpuProof().readRecord(noticeRoot() || root)?.proof;
+    fs.writeFileSync(
+      file,
+      `${JSON.stringify({ ...result, ...(proof ? { proof } : {}), at: new Date().toISOString(), python: venvPyTag() }, null, 2)}\n`,
+    );
+  } catch {
+    /* the record is a courtesy */
+  }
+  if (result.ok) {
+    log(`GPU speech check passed (${result.devices} CUDA device(s), cuBLAS 12 and cuDNN 9 load)`);
+    noticeCleared("package:gpu-smoke");
+  } else {
+    log(
+      `NOTE GPU speech check: ${result.reason}; speech large models stay on what the card can prove`,
+    );
+    notice({
+      id: "package:gpu-smoke",
+      stage: 5,
+      repair: "node scripts/setup-python.cjs --phase gpu-libs",
+      kind: "package",
+      label: "GPU speech check (CUDA 12 libraries)",
+      reason: `${result.reason}; setup checks it again when it next runs (the record is older than a day, failed, or for another Python)`,
+      installManagerId: "cuda-libs",
+      optional: true,
+    });
+  }
+  return result;
+}
+
 /** The pinned `name==version --hash=sha256:...` lines of one PIP_BUNDLES entry for Windows x64, or null when no pin fits. */
 function pinnedBundleLines(name) {
   if (!win || process.arch !== "x64") return null;
@@ -1484,20 +2319,42 @@ function pinnedCudaLibsLines() {
 }
 
 /** This PC's plan, read once (a second reader would measure the PC again). */
-let planMemo;
 function thisPcPlan() {
-  if (planMemo === undefined) planMemo = require("./prefetch-models.cjs").readPlanSync(process.env);
+  if (planMemo === undefined)
+    planMemo = require("./prefetch-models.cjs").readPlanSync(process.env, { write: true });
   return planMemo;
+}
+
+/**
+ * The ONE plan could not be read (the planner failed): the GPU items are not decided from the card alone. One NOTICE and
+ * a repair, never a silent second rule. Returns undefined, like the steps that call it.
+ */
+function planUnreadable(id, label) {
+  notice({
+    id,
+    kind: "package",
+    label,
+    reason: "this PC's plan could not be read, so nothing was decided for it",
+    repair: "npm run setup",
+  });
+  return undefined;
 }
 
 function installGpuSpeechLibraries() {
   if (!win || process.env.FRIDAY_GPU_SPEECH_LIBS === "0") return;
-  const smi = capture("nvidia-smi", ["-L"]);
-  if (smi.status !== 0 || !/GPU/i.test(String(smi.stdout || ""))) return;
+  // nvidia-smi answers once per run (nvidiaCard reads the run's record first).
+  if (!nvidiaCard().present) return;
+  // The wheels this card's stack needs are read from PyPI (exact file and SHA-256) before the plan is made, so the plan
+  // states real sizes and the installs below run with --require-hashes.
+  resolveBundlesSync([
+    "cuda-libs",
+    ...(typeof gpuStackFor === "function" ? gpuStackFor(nvidiaDriverVersion()).bundles : []),
+  ]);
   // This PC's plan decides (electron/setup-plan.cjs): the libraries are installed only when it says install (an NVIDIA
   // card whose driver reports CUDA 12, a compute capability the libraries support, room on the disk, a line that may
-  // carry about 1.2 GB). Without a readable plan the card alone decides, as before.
+  // carry about 1.2 GB). Without a readable plan nothing is decided here: that is an error to repair, not a second rule.
   const plan = thisPcPlan();
+  if (!plan) return planUnreadable("package:cuda-libs", "GPU speech libraries");
   const libs = plan?.required.find((row) => row.id === "cuda-libs");
   if (plan && libs?.action !== "install" && libs?.action !== "defer") {
     const why = (plan.skipped || []).find((row) => row.id === "cuda-libs")?.reason;
@@ -1514,9 +2371,23 @@ function installGpuSpeechLibraries() {
     );
     return;
   }
-  if (capture(python, CUDA_LIBS_PROBE).status === 0) {
-    log("GPU speech libraries ok (cuBLAS 12, cuDNN 9)");
+  // An earlier stage of this run already found the libraries current (the ledger): nothing is probed or listed again.
+  if (checkedAction("package:cuda-libs") === "reuse") {
     noticeCleared("package:cuda-libs");
+    return;
+  }
+  if (capture(python, CUDA_LIBS_PROBE).status === 0 && cudaLibsCurrent()) {
+    log("GPU speech libraries ok (cuBLAS 12, cuDNN 9, the newest wheels)");
+    const libsNow = (pinnedCudaLibsLines() || [])
+      .map((line) => String(line).split(/\s/)[0])
+      .join(", ");
+    recordItem(
+      "package:cuda-libs",
+      { version: libsNow, newest: libsNow, action: "reuse" },
+      "nvidia",
+    );
+    noticeCleared("package:cuda-libs");
+    if (gpuSmokeStale()) gpuSmokeCheck();
     return;
   }
   log(
@@ -1541,7 +2412,7 @@ function installGpuSpeechLibraries() {
     });
   } else {
     log(
-      "NOTE no pinned CUDA 12 wheel fits this PC; the libraries are installed from PyPI without a hash check",
+      `NOTE the CUDA 12 libraries have no hashed wheel (${bundleWhy("cuda-libs")}); they are installed from PyPI WITHOUT a hash check`,
     );
     ok = installWithMethods(["nvidia-cublas-cu12", "nvidia-cudnn-cu12>=9,<10"], {
       preferBinaryFirst: true,
@@ -1555,10 +2426,20 @@ function installGpuSpeechLibraries() {
       ? "GPU speech libraries installed"
       : "NOTE the GPU speech libraries did not install; speech runs on the CPU (npm run doctor tries again)",
   );
-  if (ok) noticeCleared("package:cuda-libs");
-  else
+  if (ok) {
+    noticeCleared("package:cuda-libs");
+    const libsNow = (pinned || []).map((line) => String(line).split(/\s/)[0]).join(", ");
+    recordItem(
+      "package:cuda-libs",
+      { version: libsNow, newest: libsNow, action: "install" },
+      "nvidia",
+    );
+    gpuSmokeCheck();
+  } else
     notice({
       id: "package:cuda-libs",
+      stage: 5,
+      repair: "node scripts/setup-python.cjs --phase gpu-libs",
       kind: "package",
       label: "GPU speech libraries (cuBLAS 12, cuDNN 9)",
       reason: "they did not install; speech runs on the CPU",
@@ -1566,10 +2447,42 @@ function installGpuSpeechLibraries() {
     });
 }
 
-installGpuSpeechLibraries();
+/**
+ * The NVIDIA card as nvidia-smi answers it, asked ONCE per run: the GPU rows the run's PC record holds (a matching
+ * fingerprint, prefetch-models.cjs readPcRecord) answer it when one holds an NVIDIA row, and `nvidia-smi -L` runs once when none does.
+ * `driver` is null when only the probe answered (nvidiaDriverVersion then asks once).
+ */
+function nvidiaCard() {
+  if (cardMemo) return cardMemo;
+  if (win) {
+    try {
+      // The record's NVIDIA verdict is final: a measured "no NVIDIA card" asks nvidia-smi nothing (M15).
+      const verdict = require("./prefetch-models.cjs").recordedNvidiaVerdict(
+        noticeRoot(),
+        process.env,
+      );
+      if (verdict) {
+        cardMemo = { present: verdict.present, driver: verdict.driver || "" };
+        return cardMemo;
+      }
+    } catch {
+      /* no record: the probe below answers */
+    }
+  }
+  // No record, or one whose NVIDIA probe failed: nvidia-smi -L answers, once (memoised).
+  const smi = win ? capture("nvidia-smi", ["-L"]) : null;
+  cardMemo = {
+    present: Boolean(smi) && smi.status === 0 && /GPU/i.test(String(smi.stdout || "")),
+    driver: null,
+  };
+  return cardMemo;
+}
 
 /** The `driver_version` nvidia-smi reports for the first GPU ("581.15"), or "" when it cannot be read. */
 function nvidiaDriverVersion() {
+  // The run's record answers first (nvidiaCard); `nvidia-smi` is asked only when no record holds the card.
+  const card = typeof nvidiaCard === "function" ? nvidiaCard() : { driver: null };
+  if (card.driver !== null) return card.driver;
   const out = capture("nvidia-smi", ["--query-gpu=driver_version", "--format=csv,noheader"]);
   if (out.status !== 0) return "";
   return (
@@ -1589,9 +2502,14 @@ function installTierLibraries(stack) {
   for (const name of stack.bundles) {
     const bundle = PIP_BUNDLES[name];
     if (!bundle || bundle.conflicts.length) continue;
-    if (name === "cuda-libs" && capture(python, CUDA_LIBS_PROBE).status === 0) continue;
+    if (name === "cuda-libs" && capture(python, CUDA_LIBS_PROBE).status === 0 && cudaLibsCurrent())
+      continue;
     const lines = pinnedBundleLines(name);
-    if (!lines) return { ok: false, reason: `no pinned ${bundle.id} wheel fits this PC` };
+    if (!lines)
+      return {
+        ok: false,
+        reason: `the ${bundle.id} cannot be installed: ${bundleWhy(name)} (never installed unhashed)`,
+      };
     const file = path.join(root, "temporary", "downloads", `${name}-pinned.txt`);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, `${lines.join("\n")}\n`);
@@ -1633,26 +2551,32 @@ function pinnedGpuOrtLines(pyTag, tier = "cuda13") {
       return pin && wheel && /^[a-f0-9]{64}$/.test(wheel.sha256) ? { pin, wheel } : null;
     };
     let hit = find();
-    if (!hit && /^cp\d+$/.test(pyTag) && !envFlag(process.env.FRIDAY_OFFLINE)) {
+    // The newest wheel is asked every time a decision needs it (the resolver applies its TTL, ETag and run-id dedupe, so
+    // the same run never reads the index twice); a stored answer is only the fallback when nothing could be read.
+    if (/^cp\d+$/.test(pyTag) && !envFlag(process.env.FRIDAY_OFFLINE) && !ortResolved.has(key)) {
+      ortResolved.add(key);
       // The resolver writes its answer into the FRIDAY data root; a child process keeps this script synchronous.
-      require("node:child_process").spawnSync(
-        process.execPath,
-        [
-          "-e",
-          `require(${JSON.stringify(require.resolve("./electron-module.cjs"))}).load("engine-install.cjs").resolveRunner(${JSON.stringify(`wheel:${key}`)},{python:${JSON.stringify(pyTag)}}).then(()=>process.exit(0),()=>process.exit(1))`,
-        ],
-        { timeout: 90_000, stdio: "ignore" },
+      const read = runResolver(
+        `reading the newest ${key} wheel from its index`,
+        `resolveRunner(${JSON.stringify(`wheel:${key}`)},{python:${JSON.stringify(pyTag)}})`,
+        90_000,
       );
+      if (read.why) log(`could not read the index for ${key}: ${read.why}`);
+      else if (read.answer && read.answer.ok === false && read.answer.reason)
+        log(`${key}: ${String(read.answer.reason).slice(0, 160)}`);
       hit = find();
     }
     return hit
       ? {
           line: `${hit.pin.dist || key}==${hit.pin.version} --hash=sha256:${hit.wheel.sha256}`,
+          version: hit.pin.version,
           wheel: hit.wheel,
           ...(engines.WHEEL_FEEDS[key] ? { indexes: engines.WHEEL_FEEDS[key].indexes } : {}),
         }
       : null;
-  } catch {
+  } catch (error) {
+    // A programming error (a name used before its declaration) must show up, not read as "no pin".
+    if (error instanceof ReferenceError) throw error;
     return null;
   }
 }
@@ -1675,16 +2599,121 @@ function installedPlainOrtVersion() {
   }
 }
 
+/**
+ * The record of one Python runtime item in the setup ledger (scripts/setup-ledger.cjs): `{ state, kind, version, action,
+ * newest, checkedAt, runId }`, so a later stage of the same run reads it (`checkedThisRun`) and does not check or download
+ * the same item again. `where` (a folder of the installed files) also goes into the install inventory. Never throws.
+ */
+function recordItem(id, fields, folder) {
+  try {
+    const root = noticeRoot();
+    if (!root) return;
+    // `folder` is the package folder inside the venv's site-packages (nvidia, onnxruntime): the inventory path.
+    const where = folder ? path.join(sitePackagesDir(), folder) : "";
+    const ledger = require("./setup-ledger.cjs");
+    ledger.setItem(
+      id,
+      {
+        state: "verified",
+        stage: "runtimes",
+        kind: "package",
+        ...fields,
+        checkedAt: new Date().toISOString(),
+        runId: process.env.FRIDAY_RUN_ID || "",
+      },
+      { root },
+    );
+    if (where)
+      ledger.recordInventory(
+        id,
+        { kind: "package", version: fields.version, path: where, home: "friday-python-env" },
+        { root },
+      );
+  } catch {
+    /* the record is a courtesy */
+  }
+}
+
+/** The action this run already decided for `id` ("reuse", "update", "install"), or "" when this run did not check it yet. */
+function checkedAction(id) {
+  try {
+    const runId = process.env.FRIDAY_RUN_ID;
+    const root = noticeRoot();
+    if (!runId || !root) return "";
+    return require("./setup-ledger.cjs").checkedThisRun(id, runId, { root })?.action || "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * The GPU or DirectML build of ONNX Runtime the venv really has, from ONE Python run (engine-install.cjs onnxRuntimeBuild):
+ * `{ usable, dist, version, tier }`. CUDA counts when the module lists CUDAExecutionProvider, DirectML when it lists
+ * DmlExecutionProvider; a dist without its provider is not usable (it is repaired).
+ */
+function installedOrtGpu() {
+  const build = engineTables()?.onnxRuntimeBuild?.(python);
+  if (build?.gpu)
+    return {
+      usable: true,
+      dist: "onnxruntime-gpu",
+      version: build.versions?.["onnxruntime-gpu"] || "",
+      tier: "cuda",
+    };
+  if (build?.directml)
+    return {
+      usable: true,
+      dist: "onnxruntime-directml",
+      version: build.versions?.["onnxruntime-directml"] || "",
+      tier: "directml",
+    };
+  return { usable: false, dist: "", version: "", tier: "" };
+}
+
+/**
+ * Is the installed GPU or DirectML ONNX Runtime the newest release (a real PEP 440 compare against the wheel the resolver
+ * read)? When the newest cannot be read (offline), the build that works is kept.
+ */
+function ortIsCurrent(have) {
+  const tables = engineTables();
+  const pyTag = String(
+    capture(python, ["-c", "import sys; print(f'cp{sys.version_info[0]}{sys.version_info[1]}')"])
+      .stdout || "",
+  ).trim();
+  let tier = have.tier === "directml" ? "directml" : "cuda13";
+  if (have.tier === "cuda" && typeof tables?.gpuStackFor === "function") {
+    const stack = tables.gpuStackFor(nvidiaDriverVersion());
+    // A driver that now fits another stack than the installed build: the stack of the driver decides.
+    if (stack.tier === "directml") return false;
+    tier = stack.tier;
+  } else if (have.tier === "directml" && typeof tables?.gpuStackFor === "function") {
+    if (tables.gpuStackFor(nvidiaDriverVersion()).tier !== "directml") return false;
+  }
+  const newest = pinnedGpuOrtLines(pyTag, tier);
+  if (!newest?.version || !have.version) return true;
+  return tables.comparePep440(have.version, newest.version) >= 0;
+}
+
 function installGpuOnnxRuntime() {
   if (!win || process.arch !== "x64" || process.env.FRIDAY_GPU_ORT === "0") return;
   const plan = thisPcPlan();
   const row = plan?.required.find((item) => item.id === "onnxruntime");
   if (!row || row.variant !== "gpu") return;
-  if (installedOnnxRuntimes().gpu.some((item) => item.name === "onnxruntime-gpu")) {
+  // The same check the plan makes (the distribution AND its provider), now also against the NEWEST wheel: a working build
+  // that is older than the newest release is swapped for the newest one; one that is current is reused with no download.
+  const have = installedOrtGpu();
+  // A stage that already found it current in this run (the ledger) says nothing and asks nobody again.
+  if (have.usable && checkedAction("package:onnxruntime-gpu") === "reuse") return;
+  if (have.usable && ortIsCurrent(have)) {
     log(
-      `ONNX Runtime GPU build ok (already installed, ${installedSizeMb(["onnxruntime-gpu"])} MB on disk)`,
+      `ONNX Runtime ${have.dist} ${have.version} ok (already installed and the newest, ${installedSizeMb([have.dist])} MB on disk)`,
     );
     noticeCleared("package:onnxruntime-gpu");
+    recordItem(
+      "package:onnxruntime-gpu",
+      { version: have.version, newest: have.version, action: "reuse" },
+      "onnxruntime",
+    );
     return;
   }
   if (row.action === "defer") {
@@ -1696,15 +2725,18 @@ function installGpuOnnxRuntime() {
   const before = installedPlainOrtVersion();
   // `state` says what is installed now: the CPU build kept (or put back), no build at all because none was there
   // before, or none because the CPU build could not be put back.
-  const fail = (reason, state = before ? "kept" : "none") => {
+  const fail = (reason, state = before ? "kept" : have.usable ? "previous" : "none") => {
     const now = {
       kept: "the CPU build stays in use",
+      previous: `the installed ${have.dist} ${have.version} stays in use`,
       none: "no ONNX Runtime build is installed",
       lost: "the CPU build could not be put back either, so no ONNX Runtime is installed",
     }[state];
     log(`NOTE the GPU build of ONNX Runtime was not installed: ${reason}; ${now}`);
     notice({
       id: "package:onnxruntime-gpu",
+      stage: 5,
+      repair: "node scripts/setup-python.cjs --phase gpu-libs",
       kind: "package",
       label: "ONNX Runtime GPU build",
       reason: String(reason).slice(0, 160),
@@ -1715,6 +2747,8 @@ function installGpuOnnxRuntime() {
         id: "package:onnxruntime",
         kind: "package",
         label: "ONNX Runtime",
+        stage: 5,
+        repair: "node scripts/setup-python.cjs --phase gpu-libs",
         reason:
           "no ONNX Runtime is installed: the swap failed and the CPU build could not be restored",
         installManagerId: "onnxruntime",
@@ -1746,7 +2780,11 @@ function installGpuOnnxRuntime() {
   ]);
   const pinned = pinnedGpuOrtLines(String(tag.stdout || "").trim(), stack.tier);
   if (!pinned) {
-    fail("no pinned GPU wheel fits this Python");
+    fail(
+      typeof bundleWhy === "function"
+        ? `the GPU build of ONNX Runtime cannot be installed: ${bundleWhy(stack.tier === "cuda12" ? "ort-gpu-cu12" : stack.tier === "directml" ? "ort-directml" : "ort-gpu")}`
+        : "no pinned GPU wheel fits this Python",
+    );
     return;
   }
   const ortDist = pinned.line.split("==")[0];
@@ -1794,7 +2832,16 @@ function installGpuOnnxRuntime() {
   // Puts the CPU build back and says whether one is installed afterwards (true when there was none to begin with).
   const restoreCpu = () => {
     run(python, ["-m", "pip", "uninstall", "--yes", "--disable-pip-version-check", ortDist]);
-    if (!before) return true;
+    // An older GPU build that worked before the swap is put back from the same source it came from.
+    if (have.usable && have.version && have.dist === ortDist) {
+      const back = `${ortDist}==${have.version}`;
+      const ok = (pinned.indexes?.length ? pinned.indexes : [null]).some(
+        (index) =>
+          pip("install", "--no-deps", ...(index ? ["--index-url", index] : []), back).status === 0,
+      );
+      if (ok) return true;
+    }
+    if (!before) return !have.usable;
     return (
       pip("install", "--no-index", "--find-links", previous, "--no-deps", `onnxruntime==${before}`)
         .status === 0
@@ -1826,7 +2873,9 @@ function installGpuOnnxRuntime() {
   const healthy =
     put.status === 0 &&
     capture(python, ["-c", stack.tier === "directml" ? "import onnxruntime" : GPU_HEALTH_PROBE])
-      .status === 0;
+      .status === 0 &&
+    // The module must also report CUDAExecutionProvider (the plan's "GPU build present" is this same check).
+    (stack.tier === "directml" || typeof ortReportsCuda !== "function" || ortReportsCuda());
   if (!healthy) {
     giveUp(
       stack.tier === "directml"
@@ -1836,12 +2885,19 @@ function installGpuOnnxRuntime() {
     return;
   }
   log("ONNX Runtime GPU build installed and healthy");
+  recordItem(
+    "package:onnxruntime-gpu",
+    {
+      version: pinned.version || "",
+      newest: pinned.version || "",
+      action: have.usable ? "update" : "install",
+    },
+    "onnxruntime",
+  );
   noticeCleared("package:onnxruntime-gpu");
   noticeCleared("package:onnxruntime-directml");
   noticeCleared("package:onnxruntime");
 }
-
-installGpuOnnxRuntime();
 
 // Everything above is the runtimes phase. A clean finish is stamped (scripts/verified-stamp.cjs) with this PC, the
 // requirement files, the Python and the GPU libraries it ran on, so the next run inside the window prints one line.
@@ -1854,7 +2910,8 @@ try {
     {
       installed: Math.max(0, done.satisfied - satisfiedBefore),
       kept: Math.min(satisfiedBefore, done.satisfied),
-      skipped: done.missing,
+      // A package that is missing after the install is a failure, not a skip.
+      failed: done.missing,
       bytes: installedBytes,
     },
     { root: noticeRoot() },
@@ -1885,6 +2942,16 @@ exitIfPipStopped();
 ranRuntimes = true;
 finishRun();
 
+/**
+ * The ONNX Runtime build the venv really has, in words: " (GPU, CUDA provider)" or " (CPU build)". Same provider check the
+ * plan uses (electron/engine-install.cjs onnxRuntimeBuild); "" when it cannot be read.
+ */
+function onnxBuildKind() {
+  const build = engineTables()?.onnxRuntimeBuild?.(python);
+  if (!build?.present) return "";
+  return build.gpu ? " (GPU, CUDA provider)" : " (CPU build)";
+}
+
 /** Which of the voice runtime modules import in the venv: `{ module: true|false }` from ONE Python process. */
 function importableVoiceRuntimes() {
   const modules = VOICE_RUNTIME_CHECKS.map((check) => check.module);
@@ -1912,17 +2979,21 @@ function importableVoiceRuntimes() {
 }
 
 /**
- * The voice-runtimes phase (setup step 8): the Python runners of listening and speaking are checked, a missing one that
+ * The voice runtimes check (the last rows of setup step 4, Python packages and runtimes; `--phase voice-runtimes` runs it
+ * alone): the Python runners of listening and speaking are checked, a missing one that
  * the requirement files list is installed, and every runner gets one row. A required runner that stays missing is a
  * notice (the kernel boots without it and the Install Manager adds it); an optional one is a NOTE. The run tally and,
  * when every required runner imports, the verified stamp are written. Never a stop.
  */
 function voiceRuntimesPhase() {
-  if (!wantsPhase(VOICE_RUNTIMES)) return;
+  if (!wantsPhase("runtimes") && !wantsPhase(VOICE_RUNTIMES)) return;
   log("voice runners and runtimes: checking what the kernel imports to listen and speak");
-  const listed = [req, path.join(kernelDir, "requirements-capabilities.txt")]
-    .filter((file) => fs.existsSync(file))
-    .flatMap((file) => parsePins(file));
+  const { applies: listed, notHere } = pinsForThisPc([
+    req,
+    path.join(kernelDir, "requirements-capabilities.txt"),
+  ]);
+  const notHereNames = new Set(notHere.map(({ pin }) => runtime.pipName(pin.name)));
+  notHere.forEach(noteNotHere);
   let found = importableVoiceRuntimes();
   let installedNow = 0;
   let kept = 0;
@@ -1941,17 +3012,21 @@ function voiceRuntimesPhase() {
       found = importableVoiceRuntimes();
       ok = Boolean(found[check.module]);
     }
+    const role = VOICE_RUNTIME_ROLES[check.id] ? `  (${VOICE_RUNTIME_ROLES[check.id]})` : "";
     if (ok) {
       if (before) kept += 1;
       else installedNow += 1;
-      log(`ok       ${check.id}  ${before ? "present" : "installed"}`);
+      const state = before ? "present" : "installed";
+      log(
+        `ok       ${check.id}  ${state}${check.id === "onnxruntime" ? onnxBuildKind() : ""}${role}`,
+      );
     } else if (check.required) {
       missingRequired.push(check.id);
-      log(`NOTICE   ${check.id}  not importable`);
+      log(`NOTICE   ${check.id}  not importable${role}`);
     } else {
       skipped += 1;
       log(
-        `NOTE     ${check.id}  not installed (optional${pin ? "" : "; not in this build's package list"})`,
+        `NOTE     ${check.id}  not installed (${notHereNames.has(check.pip) ? "no build for this PC; FRIDAY uses its other echo canceller" : `not required${pin ? "" : "; not in this build's package list"}`})${role}`,
       );
     }
   }
@@ -1959,6 +3034,7 @@ function voiceRuntimesPhase() {
     incomplete.push(`voice runtimes are not importable: ${missingRequired.join(", ")}`);
     notice({
       id: "package:voice-runtime",
+      stage: 4,
       kind: "voice",
       label: `voice runtimes (${missingRequired.join(", ")})`,
       reason: "they are not importable",
@@ -1989,6 +3065,101 @@ function voiceRuntimesPhase() {
   }
 }
 
+/** True while a notice of the GPU libraries is open (a stamp cannot stand beside it). */
+function gpuNoticeOpen() {
+  try {
+    return setupNotices
+      .readNotices(noticeRoot())
+      .some(
+        (entry) =>
+          /^package:(cuda-libs|cuda13-libs|onnxruntime-gpu|gpu-smoke)$/.test(
+            String(entry.id || ""),
+          ) && setupNotices.isRealFailure(entry),
+      );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The gpu-libs phase (setup step 5, GPU libraries): the CUDA 12 speech libraries, the CUDA 13 libraries and the GPU build
+ * of ONNX Runtime this PC's driver can run, then the GPU smoke check. A PC with no NVIDIA card, or whose plan keeps
+ * everything on the CPU, prints ONE line and does nothing. A clean finish is stamped (`gpu-libs`); inside the window the
+ * next run prints one line. The GPU speech proof is not here: it needs the voice models and runs at the end of voice-models.
+ */
+function gpuLibsPhase() {
+  if (!wantsPhase(GPU_LIBS)) return;
+  if (!win || !nvidiaCard().present) {
+    log("GPU libraries: not needed (no NVIDIA GPU on this PC)");
+    return;
+  }
+  // The wheels this card's stack needs are read from PyPI before the plan is made (the plan states real sizes).
+  resolveBundlesSync([
+    "cuda-libs",
+    ...(typeof gpuStackFor === "function" ? gpuStackFor(nvidiaDriverVersion()).bundles : []),
+  ]);
+  const plan = thisPcPlan();
+  if (!plan) return planUnreadable("package:cuda-libs", "GPU libraries");
+  const libs = plan?.required.find((row) => row.id === "cuda-libs");
+  const ort = plan?.required.find((row) => row.id === "onnxruntime");
+  if (plan && !["install", "defer", "present"].includes(libs?.action) && ort?.variant !== "gpu") {
+    log("GPU libraries: not needed (this PC's plan keeps speech and ONNX Runtime on the CPU)");
+    return;
+  }
+  const hit = verifiedStamp.fresh(GPU_LIBS, verifiedStamp.verifiedMinutes(process.env), {
+    root: noticeRoot(),
+    fingerprint: gpuLibsFingerprintNow(),
+  });
+  const verdict = runtime.runtimesVerdict({
+    hit,
+    present: !gpuNoticeOpen(),
+    argv: process.argv.slice(2),
+    env: process.env,
+  });
+  if (verdict.reuse) {
+    console.log(verifiedStamp.stageLine(GPU_LIBS, hit));
+    return;
+  }
+  verifiedStamp.clear(GPU_LIBS, { root: noticeRoot() });
+  const had = {
+    cuda: capture(python, CUDA_LIBS_PROBE).status === 0,
+    ort: installedOnnxRuntimes().gpu.length > 0,
+  };
+  const bytesBefore = installedBytes;
+  installGpuSpeechLibraries();
+  installGpuOnnxRuntime();
+  exitIfPipStopped();
+  try {
+    const now = {
+      cuda: capture(python, CUDA_LIBS_PROBE).status === 0,
+      ort: installedOnnxRuntimes().gpu.length > 0,
+    };
+    verifiedStamp.tally(
+      GPU_LIBS,
+      {
+        installed: Number(now.cuda && !had.cuda) + Number(now.ort && !had.ort),
+        kept: Number(now.cuda && had.cuda) + Number(now.ort && had.ort),
+        skipped: Number(!now.cuda) + Number(!now.ort),
+        bytes: Math.max(0, installedBytes - bytesBefore),
+      },
+      { root: noticeRoot() },
+    );
+    if (!gpuNoticeOpen() && !blockers.length) {
+      verifiedStamp.record(GPU_LIBS, {
+        root: noticeRoot(),
+        by: "setup",
+        fingerprint: gpuLibsFingerprintNow(),
+        counts: {
+          installed: Number(now.cuda && !had.cuda) + Number(now.ort && !had.ort),
+          kept: Number(now.cuda && had.cuda) + Number(now.ort && had.ort),
+        },
+      });
+    }
+  } catch {
+    /* the tally and the stamp are a courtesy */
+  }
+}
+
 /**
  * The model phases of this run (every weight download runs on Windows whether or not the voice packages import; the venv
  * exists here, a missing one is a blocker above; only the load probe and the voice smoke test wait for voiceImportable()),
@@ -1996,9 +3167,10 @@ function voiceRuntimesPhase() {
  */
 function finishRun() {
   voiceRuntimesPhase();
+  gpuLibsPhase();
   if (win) {
     fetchModelsAndProbe();
-  } else {
+  } else if (phaseArgs.phases.some((name) => name !== GPU_LIBS)) {
     fetchMemoryModel();
   }
   if (blockers.length) {
@@ -2013,10 +3185,14 @@ function finishRun() {
     leave(1);
   } else {
     if (upgradeTried) updatePolicy.markChecked("python-packages");
+    reportNewestSeen();
     if (ranRuntimes) {
       log("Python kernel dependencies installed.");
       log(`FRIDAY will use: ${python}`);
     }
+    // Every Python FRIDAY uses (kernel venv, training environments, the ones it installed itself) is written once into the
+    // setup ledger (`python:<series>`): the closing table, Doctor and the app read the same interpreter.
+    if (noticeRoot()) runtime.recordPythonInventory({ base: noticeRoot() });
     // Every item that could not be finished is named once more, as a notice that does not stop the build. The command
     // that owns the list (setup, doctor, the build) prints it itself; its step prints one count line.
     const open = setupNotices.readNotices(noticeRoot());

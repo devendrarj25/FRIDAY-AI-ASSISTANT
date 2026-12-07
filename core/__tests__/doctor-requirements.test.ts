@@ -124,7 +124,12 @@ describe("the free-disk row mirrors setup's 25 GB line", () => {
 
   it("uses the same threshold as Get-DiskLevel in setup-windows.ps1", () => {
     const ps1 = readFileSync(path.join(root, "scripts/setup-windows.ps1"), "utf8");
-    expect(ps1).toMatch(/\$FreeGb -lt 25\) \{ return 'low' \}/);
+    const config = JSON.parse(
+      readFileSync(path.join(root, "config/setup-thresholds.json"), "utf8"),
+    );
+    expect(ps1).toMatch(/\$FreeGb -lt \$line\.Low\) \{ return 'low' \}/);
+    expect(ps1).toContain("setup-thresholds.json");
+    expect(probes.DISK_NEED_GB).toBe(config.diskLowGb);
     expect(probes.DISK_NEED_GB).toBe(25);
   });
 });

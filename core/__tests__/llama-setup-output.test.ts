@@ -104,23 +104,33 @@ describe("the plan block is not printed again a moment after it was printed", ()
   const plan = {
     pc: { cpuClass: "mid", avx2: true, ramGb: 16, arch: "x64", diskMedia: "ssd", gpus: [] },
   };
-  it("the record of the same PC, minutes old, counts as just printed; an old or other one does not", () => {
+  it("the record of the same PC printed in THIS run counts as just printed; another run, no run id or another PC does not", () => {
     const dir = temp();
     mkdirSync(path.join(dir, "runtime"), { recursive: true });
     const setupPlan = require_(path.join(root, "electron/setup-plan.cjs"));
-    const write = (at: string, fingerprint = setupPlan.planFingerprint(plan)) =>
+    const write = (runStarted: string | null, fingerprint = setupPlan.planFingerprint(plan)) =>
       writeFileSync(
         path.join(dir, "runtime", "setup-plan.json"),
-        JSON.stringify({ schema: 1, at, fingerprint, pc: plan.pc }),
+        JSON.stringify({
+          schema: 2,
+          at: "2026-11-29T11:55:00Z",
+          fingerprint,
+          pc: plan.pc,
+          ...(runStarted ? { runStarted } : {}),
+        }),
       );
-    const now = Date.parse("2026-11-29T12:00:00Z");
-    expect(prefetch.planJustPrinted(dir, plan, { now })).toBe(false); // no record yet
-    write("2026-11-29T11:55:00Z");
-    expect(prefetch.planJustPrinted(dir, plan, { now })).toBe(true);
-    write("2026-11-29T11:00:00Z");
-    expect(prefetch.planJustPrinted(dir, plan, { now })).toBe(false);
-    write("2026-11-29T11:55:00Z", "another-pc");
-    expect(prefetch.planJustPrinted(dir, plan, { now })).toBe(false);
+    const env = { FRIDAY_RUN_STARTED: "2026-11-29T11:50:00Z" };
+    expect(prefetch.planJustPrinted(dir, plan, { env })).toBe(false); // no record yet
+    write("2026-11-29T11:50:00Z");
+    expect(prefetch.planJustPrinted(dir, plan, { env })).toBe(true);
+    write("2026-11-29T10:00:00Z"); // another run
+    expect(prefetch.planJustPrinted(dir, plan, { env })).toBe(false);
+    write(null); // minutes old but written by no run: no clock decides it
+    expect(prefetch.planJustPrinted(dir, plan, { env })).toBe(false);
+    write("2026-11-29T11:50:00Z", "another-pc");
+    expect(prefetch.planJustPrinted(dir, plan, { env })).toBe(false);
+    write("2026-11-29T11:50:00Z");
+    expect(prefetch.planJustPrinted(dir, plan, { env: {} })).toBe(false); // this process has no run id
   });
 
   it("FRIDAY_QUIET_PLAN=1 prints no block at all and still downloads", async () => {

@@ -10,10 +10,12 @@
  *            marks and DataVersion, so a later installation reuses the same folder.
  *
  *   "delete" (checkbox ticked + a second YES/NO warning, or a silent /DELETEDATA) — everything "keep" removes, plus:
- *            the whole FRIDAY root only when FRIDAY made it (OwnedRoot and its stamp name it); from a folder it
- *            adopted, only FRIDAY's own data folders that were not there before. Anything that cannot be removed
- *            (a locked file, FRIDAY Test installed in the same folder) is named, and then the pointer, the key and
- *            FRIDAY's app-data folders stay. Permanent and not undoable.
+ *            the WHOLE FRIDAY root, with everything in it (a file of the owner's included), when FRIDAY made it
+ *            (OwnedRoot and its stamp name it) and the owner confirmed once that the whole folder goes; from a folder
+ *            it adopted, only FRIDAY's own data folders that were not there before. Two exceptions keep the named
+ *            erase: FRIDAY Test installed in the same folder, and a source checkout (twice-confirmed removal only).
+ *            What a program still holds is deleted by Windows at the next restart (RMDir /r /REBOOTOK) and named, and
+ *            then the pointer, the key and FRIDAY's app-data folders stay. Permanent and not undoable.
  *
  * electron-builder.yml keeps `deleteAppDataOnUninstall: false` on purpose: the
  * app-data decision belongs to the mode chosen here, not to a build flag that
@@ -97,7 +99,7 @@ export const DELETE_EVERYTHING_PLAN: UninstallPlan = {
   mode: "delete",
   removes: [
     ...APPLICATION_REMOVES,
-    `${WORKSPACE_CONTENT}: the whole folder only when FRIDAY made it; else only FRIDAY's own data folders that were not there before`,
+    `${WORKSPACE_CONTENT}: only when FRIDAY made it, the whole folder with everything in it after one confirmation (with FRIDAY Test installed in it, only FRIDAY's own names by name and your files stay); else only FRIDAY's own data folders that were not there before`,
     "%APPDATA%\\FRIDAY (only when nothing of FRIDAY was kept)",
     "%LOCALAPPDATA%\\FRIDAY (only when nothing of FRIDAY was kept)",
     "%LOCALAPPDATA%\\Programs\\FRIDAY (an older program folder, only when nothing was kept)",
@@ -108,7 +110,7 @@ export const DELETE_EVERYTHING_PLAN: UninstallPlan = {
   ],
   preserves: [],
   warning:
-    "This permanently deletes EVERYTHING in your FRIDAY folder — chats, memory, settings, credentials, models, runtimes and voices. This cannot be undone.",
+    "This permanently deletes the whole FRIDAY folder when FRIDAY made it, with everything in it: chats, memory, settings, credentials, models, runtimes, voices, downloads, installations and any file of yours inside it. A folder FRIDAY did not make loses only FRIDAY's own data folders. This cannot be undone.",
 };
 
 export const UNINSTALL_MODES: Record<UninstallMode, UninstallPlan> = {

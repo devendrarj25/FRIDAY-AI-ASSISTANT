@@ -5,7 +5,7 @@
  * assumed healthy. Checks are grouped so the Doctor UI can render them without
  * knowing anything about the underlying probes.
  *
- * Statuses: Ready | Running | Missing | Outdated | Error | Warning | Repairing
+ * Statuses: Ready | Running | Missing | Outdated | Error | Warning | Repairing | Starting
  */
 const fs = require("fs");
 const os = require("os");
@@ -13,7 +13,12 @@ const net = require("net");
 const path = require("path");
 const { execFile } = require("child_process");
 
-const { detectTools, run, which, anyReachable, pool } = require("./toolchain.cjs");
+// The toolchain probes are read and compiled on the first scan, not when this file is loaded (about 14 ms of start-up).
+const toolchain = require("./lazy-module.cjs").lazyModule(() => require("./toolchain.cjs"));
+const detectTools = (...args) => toolchain.detectTools(...args);
+const run = (...args) => toolchain.run(...args);
+const which = (...args) => toolchain.which(...args);
+const anyReachable = (...args) => toolchain.anyReachable(...args);
 const project = require("./project.cjs");
 const { resolvePython } = require("./python.cjs");
 const resourcePaths = require("./resource-paths.cjs");
@@ -32,6 +37,75 @@ function kernelOwnerSteps() {
     "If this is a packaged install, run the FRIDAY Setup EXE again over the same folder (Repair) — that restores kernel files without touching your data.",
     "When the kernel is listening again, FRIDAY recovers on her own. She does not keep restarting in a tight loop after three failures.",
   ];
+}
+
+/** The kernel must be down this long, continuously, before the owner is told (ms). */
+const KERNEL_NOTICE_GRACE_MS = 45_000;
+
+/**
+ * The "Python kernel bridge" row, and whether it may raise a notice. Pure: the main process passes what it knows in
+ * `ctx.kernelState` ({ bootDone, bootPending, recovering, downForMs, autoRestartFailed, setupPending }).
+ *
+ *  - answering: Running.
+ *  - starting (boot or a restart in flight, or down for less than the grace period with no failed restart):
+ *    `Starting`, which is information only and never raises anything.
+ *  - down: Missing (Warning when the process is alive but not listening), as before. It becomes a notice
+ *    (`meta.notice`) only when the boot is over, it has been down more than 45 s, no recovery is in flight, and the
+ *    automatic restart already failed or the Setup "Python pending" mark is still set.
+ *
+ * Without `kernelState` (an old caller) the row keeps its previous statuses and raises no notice.
+ */
+function kernelBridgeCheck({ port, portOpen, running, state }) {
+  const base = {
+    id: "kernel",
+    label: "Python kernel bridge",
+    group: "Services",
+    command: "python kernel/main.py",
+  };
+  if (portOpen) {
+    return check({
+      ...base,
+      status: "Running",
+      detail: `127.0.0.1:${port} · accepting connections`,
+      meta: { notice: false },
+    });
+  }
+  const known = state && typeof state === "object" ? state : null;
+  const down = known && Number.isFinite(known.downForMs) ? known.downForMs : null;
+  const inFlight = Boolean(known && (known.bootPending || known.recovering));
+  const failed = Boolean(known && known.autoRestartFailed);
+  if (
+    known &&
+    (inFlight || (down !== null && down < KERNEL_NOTICE_GRACE_MS && !failed) || !known.bootDone)
+  ) {
+    return check({
+      ...base,
+      status: "Starting",
+      detail: `127.0.0.1:${port} · starting`,
+      cause: null,
+      fix: null,
+      fixable: false,
+      meta: { notice: false },
+    });
+  }
+  const notice = Boolean(
+    known &&
+    known.bootDone &&
+    down !== null &&
+    down > KERNEL_NOTICE_GRACE_MS &&
+    !inFlight &&
+    (failed || known.setupPending),
+  );
+  return check({
+    ...base,
+    status: running ? "Warning" : "Missing",
+    detail: `127.0.0.1:${port} · closed`,
+    cause: "The kernel process is not listening.",
+    fix: "Restart the kernel (safe fix) or start it manually.",
+    fixable: true,
+    steps: kernelOwnerSteps(),
+    meta: { notice },
+  });
 }
 
 const check = (o) => ({
@@ -392,7 +466,9 @@ async function runDiagnostics(ctx = {}, { deep = false } = {}) {
     /* no folder chosen yet: the first drive stands in for it */
   }
   const hw = await detectHardware({ root: fridayRoot });
-  const ramWarn = hw.memory.totalGb < 8;
+  // The floor of FRIDAY (config/setup-thresholds.json): an 8 GB PC reports about 7.7 GB and is at the floor, not below it.
+  const floorRam = require("./setup-thresholds.cjs").load();
+  const ramWarn = hw.memory.totalGb < floorRam.ramFloorGb * floorRam.ramSlack;
   checks.push(
     check({
       id: "cpu",
@@ -423,11 +499,13 @@ async function runDiagnostics(ctx = {}, { deep = false } = {}) {
       group: "Hardware",
       status: ramWarn ? "Warning" : "Ready",
       detail: `${hw.memory.totalGb} GB total · ${hw.memory.freeGb} GB free`,
-      cause: ramWarn ? "Less than 8 GB RAM — only small models will load." : null,
+      cause: ramWarn
+        ? `Less than ${floorRam.ramFloorGb} GB RAM, the floor FRIDAY needs — only small models will load.`
+        : null,
       fix: ramWarn ? "Close other apps, or use a cloud model instead of a large local one." : null,
       steps: ramWarn
         ? [
-            "FRIDAY cannot install RAM. This machine is below 8 GB, so large local models will fail or thrash.",
+            `FRIDAY cannot install RAM. This machine is below ${floorRam.ramFloorGb} GB, so large local models will fail or thrash.`,
             "Close browsers, games and other memory-heavy apps, then rescan.",
             "In Models, use a small local model or a connected cloud provider.",
             "Adding physical RAM is a hardware step only you can do.",
@@ -633,17 +711,11 @@ async function runDiagnostics(ctx = {}, { deep = false } = {}) {
   // --- kernel, ports, services ---------------------------------------------
   const kernelPortOpen = await portOpen(kernelPort);
   checks.push(
-    check({
-      id: "kernel",
-      label: "Python kernel bridge",
-      group: "Services",
-      status: kernelPortOpen ? "Running" : kernelRunning ? "Warning" : "Missing",
-      detail: `127.0.0.1:${kernelPort} · ${kernelPortOpen ? "accepting connections" : "closed"}`,
-      cause: kernelPortOpen ? null : "The kernel process is not listening.",
-      fix: kernelPortOpen ? null : "Restart the kernel (safe fix) or start it manually.",
-      command: "python kernel/main.py",
-      fixable: !kernelPortOpen,
-      steps: kernelPortOpen ? undefined : kernelOwnerSteps(),
+    kernelBridgeCheck({
+      port: kernelPort,
+      portOpen: kernelPortOpen,
+      running: kernelRunning,
+      state: ctx.kernelState,
     }),
   );
   const ollamaPort = await portOpen(11434);
@@ -1398,6 +1470,8 @@ function ocrDoctorRow(tool) {
 }
 
 module.exports = {
+  kernelBridgeCheck,
+  KERNEL_NOTICE_GRACE_MS,
   runDiagnostics,
   applyFix,
   rollbackFix,

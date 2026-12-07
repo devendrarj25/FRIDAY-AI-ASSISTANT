@@ -548,8 +548,8 @@
         }
       ],
       "download": {
-        "urlTemplate": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin",
-        "digestUrl": "https://huggingface.co/api/models/ggerganov/whisper.cpp/tree/main",
+        "urlTemplate": "https://huggingface.co/ggerganov/whisper.cpp/resolve/{version}/ggml-base.bin",
+        "digestUrl": "https://huggingface.co/api/models/ggerganov/whisper.cpp/tree/{version}",
         "digestPath": "$[?(@.path=='ggml-base.bin')].lfs.oid"
       },
       "notifyOnly": false,
@@ -571,8 +571,8 @@
         }
       ],
       "download": {
-        "urlTemplate": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.bin",
-        "digestUrl": "https://huggingface.co/api/models/ggerganov/whisper.cpp/tree/main",
+        "urlTemplate": "https://huggingface.co/ggerganov/whisper.cpp/resolve/{version}/ggml-tiny.bin",
+        "digestUrl": "https://huggingface.co/api/models/ggerganov/whisper.cpp/tree/{version}",
         "digestPath": "$[?(@.path=='ggml-tiny.bin')].lfs.oid"
       },
       "notifyOnly": false,

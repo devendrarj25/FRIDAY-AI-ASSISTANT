@@ -133,7 +133,7 @@ describe("the GPU ONNX Runtime swap never leaves both wheels or none unrecorded"
   /** Runs the real installGpuOnnxRuntime text with stand-in pip, probes and notice record. */
   function swap(failing: { uninstallCpu?: boolean; health?: boolean; restore?: boolean }) {
     const start = setup.indexOf("function installGpuOnnxRuntime()");
-    const text = setup.slice(start, setup.indexOf("\ninstallGpuOnnxRuntime();", start));
+    const text = setup.slice(start, setup.indexOf("\n}\n", start) + 3);
     const calls: Call[] = [];
     const notices: Array<{ id: string; reason: string }> = [];
     const cleared: string[] = [];
@@ -159,7 +159,11 @@ describe("the GPU ONNX Runtime swap never leaves both wheels or none unrecorded"
     new Function(
       "win",
       "thisPcPlan",
-      "installedOnnxRuntimes",
+      "ortReportsCuda",
+      "installedOrtGpu",
+      "ortIsCurrent",
+      "checkedAction",
+      "recordItem",
       "log",
       "notice",
       "noticeCleared",
@@ -183,7 +187,13 @@ describe("the GPU ONNX Runtime swap never leaves both wheels or none unrecorded"
     )(
       true,
       () => ({ required: [{ id: "onnxruntime", variant: "gpu", action: "install" }] }),
-      () => ({ gpu: [], plain: true }),
+      // The health check after the swap sees a working CUDA build.
+      () => true,
+      // No GPU build is installed before the swap (the reuse check does not return early).
+      () => ({ usable: false, dist: "", version: "", tier: "" }),
+      () => false,
+      () => "",
+      () => {},
       (line: string) => logs.push(line),
       (entry: { id: string; reason: string }) => notices.push(entry),
       (id: string) => cleared.push(id),

@@ -4,9 +4,11 @@
  *
  *  1. createGpuGuard      The graphics process of an Electron app can crash on a driver that Chromium does not
  *                         like. Chromium restarts it, but a driver that keeps failing leaves a flickering or
- *                         dead window. After repeated crashes the guard writes a small marker, and the next
- *                         start (and the restart FRIDAY does at once) draws in software, which every PC can do.
- *                         The marker expires, so a fixed driver gets the GPU back.
+ *                         dead window. After two crashes in ten minutes the guard writes a strike, and the
+ *                         restart FRIDAY does at once draws in software, once. The next start tries the card
+ *                         again (a re-probe on every start); a clean session clears the strike, a third strike
+ *                         inside a day holds software drawing for that day, and "Try the graphics card again"
+ *                         clears it at once.
  *  2. createPressureMonitor  Free memory, FRIDAY's own memory and CPU, battery and the OS speed limit, read
  *                         every few seconds. It reports one level (ok, high, critical) with a margin so it does
  *                         not flip back and forth, and a "lite" flag the interface uses to stop decoration.
@@ -26,7 +28,12 @@ const BAD_GPU_REASONS = new Set([
 
 const GPU_LIMIT = 2;
 const GPU_WINDOW_MS = 10 * 60 * 1000;
-const GPU_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** A strike (and a held software mode) is forgotten after a day: the driver or the PC changed since. */
+const GPU_TTL_MS = 24 * 60 * 60 * 1000;
+/** Strikes inside the TTL after which software drawing is held for every start until the owner retries. */
+const GPU_STRIKE_LIMIT = 3;
+/** A session whose graphics process stayed up this long counts as clean: the strike is cleared. */
+const GPU_CLEAN_MS = 3 * 60 * 1000;
 
 function createGpuGuard({
   fs,
@@ -36,9 +43,14 @@ function createGpuGuard({
   limit = GPU_LIMIT,
   windowMs = GPU_WINDOW_MS,
   ttlMs = GPU_TTL_MS,
+  strikeLimit = GPU_STRIKE_LIMIT,
   log = () => {},
 }) {
   let crashes = [];
+  /** Decided once per process: Chromium reads the choice before the app is ready, so it cannot change mid-run. */
+  let startMode = null;
+  /** A strike written during this run (a crash or an interface that did not load) is never cleared by the same run. */
+  let struck = false;
 
   const read = () => {
     try {
@@ -49,20 +61,59 @@ function createGpuGuard({
     }
   };
 
-  /** True when this start should draw in software. Call before the app is ready. */
-  function softwareMode() {
-    if (env.FRIDAY_FORCE_GPU === "1") return false;
-    const saved = read();
-    if (!saved.softwareSince) return false;
-    if (now() - Number(saved.softwareSince) > ttlMs) {
-      try {
-        fs.rmSync(file, { force: true });
-      } catch {
-        /* an expired marker that cannot be removed expires again next time */
-      }
+  const remove = () => {
+    try {
+      fs.rmSync(file, { force: true });
+      return true;
+    } catch {
+      /* a marker that cannot be removed expires on its own */
       return false;
     }
-    return true;
+  };
+
+  const write = (value) => {
+    try {
+      fs.writeFileSync(file, JSON.stringify(value));
+      return true;
+    } catch (error) {
+      log(
+        `could not save the software-drawing marker: ${error && error.message ? error.message : error}`,
+      );
+      return false;
+    }
+  };
+
+  /** What this start does: "hardware", "probing" (the card again after a strike) or "software" with the reason. */
+  function decide() {
+    if (env.FRIDAY_FORCE_GPU === "1") return { mode: "hardware", forced: true };
+    const saved = read();
+    if (!saved.softwareSince) return { mode: "hardware" };
+    if (now() - Number(saved.softwareSince) > ttlMs) {
+      remove();
+      return { mode: "hardware" };
+    }
+    const strikes = Math.max(1, Number(saved.strikes) || 1);
+    const info = { reason: saved.reason || "", since: Number(saved.softwareSince), strikes };
+    if (strikes >= strikeLimit) return { mode: "software", held: true, ...info };
+    if (!saved.applied) {
+      // The restart right after the fallback draws in software once, so a bad driver never loops; the next start probes.
+      write({ ...saved, applied: true, strikes });
+      return { mode: "software", ...info };
+    }
+    return { mode: "probing", ...info };
+  }
+
+  /** True when this start should draw in software. Call before the app is ready; the answer never changes in a run. */
+  function softwareMode() {
+    if (!startMode) startMode = decide();
+    return startMode.mode === "software";
+  }
+
+  /** The state the Doctor and `gpu:status` show: mode, why, how many strikes, and whether it is held. */
+  function status() {
+    softwareMode();
+    const { mode, reason = "", since = 0, strikes = 0, held = false, forced = false } = startMode;
+    return { mode, reason, since, strikes, held, forced, strikeLimit };
   }
 
   /** Feed every `child-process-gone` detail here. Returns what to do about it. */
@@ -77,20 +128,18 @@ function createGpuGuard({
       `GPU process gone (${details.reason}, exit ${details.exitCode ?? "?"}), ${crashes.length} recent`,
     );
     if (crashes.length < limit) return { action: "noted", count: crashes.length };
+    // The crashes of this window are spent: the next strike needs two fresh ones.
+    crashes = [];
     save(at, details.reason, details.exitCode ?? null);
-    return { action: "fallback", count: crashes.length };
+    return { action: "fallback", count: limit };
   }
 
   function save(at, reason, exitCode) {
-    try {
-      fs.writeFileSync(file, JSON.stringify({ softwareSince: at, reason, exitCode }));
-      return true;
-    } catch (error) {
-      log(
-        `could not save the software-drawing marker: ${error && error.message ? error.message : error}`,
-      );
-      return false;
-    }
+    struck = true;
+    const saved = read();
+    const fresh = saved.softwareSince && at - Number(saved.softwareSince) <= ttlMs;
+    const strikes = (fresh ? Math.max(1, Number(saved.strikes) || 1) : 0) + 1;
+    return write({ softwareSince: at, reason, exitCode, strikes, applied: false });
   }
 
   /**
@@ -103,7 +152,18 @@ function createGpuGuard({
     return save(now(), String(reason || "interface did not load").slice(0, 160), null);
   }
 
-  return { softwareMode, recordChildGone, requestSoftware, file };
+  /** The window stayed healthy on the card for a while: the strike is forgotten. Returns true when one was cleared. */
+  function markHealthy() {
+    softwareMode();
+    return startMode.mode === "probing" && !struck ? remove() : false;
+  }
+
+  /** "Try the graphics card again": forget every strike. The next start (the caller restarts) uses the card. */
+  function reset() {
+    return remove();
+  }
+
+  return { softwareMode, status, recordChildGone, requestSoftware, markHealthy, reset, file };
 }
 
 const MB = 1024 * 1024;
@@ -311,4 +371,6 @@ module.exports = {
   GPU_LIMIT,
   GPU_WINDOW_MS,
   GPU_TTL_MS,
+  GPU_STRIKE_LIMIT,
+  GPU_CLEAN_MS,
 };

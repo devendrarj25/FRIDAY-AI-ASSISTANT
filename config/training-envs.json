@@ -34,6 +34,7 @@
       "python": "3.14",
       "lock": "config/training-envs/friday-train-brain.lock.txt",
       "lockSha256": "88891db2b21411169a91a735107718850ac6c692777016db3c85a85fb64dd01a",
+      "lockCompiled": "2026-12-04",
       "torch": "2.14.1+cu126",
       "sizeBytes": 8000000000,
       "sizeEstimated": true,
@@ -42,7 +43,7 @@
       "requires": {
         "gpu": "nvidia",
         "minComputeCap": 7.5,
-        "minDriver": "525.60"
+        "minDriver": "527.41"
       },
       "packages": [
         {
@@ -666,7 +667,13 @@
       "python": "3.14",
       "lock": "config/training-envs/friday-train-voice.lock.txt",
       "lockSha256": "150173d95d3413b40608885ec5311542e582f89aec7ec9e18099a4d9a40bbd93",
+      "lockCompiled": "2026-12-04",
       "torch": "2.15.0+cpu",
+      "requires": {
+        "minRamGb": 16,
+        "minFreeDiskGb": 25
+      },
+      "gpuTorch": "runtime",
       "sizeBytes": 1000000000,
       "sizeEstimated": true,
       "indexUrl": [],
@@ -1100,7 +1107,13 @@
       "python": "3.13",
       "lock": "config/training-envs/friday-train-memory.lock.txt",
       "lockSha256": "b1b811c20c1dd6c013332b17c4c2a7a52f0a5e4a4be3fa6ba323eed4351a6555",
+      "lockCompiled": "2026-12-04",
       "torch": "2.15.0+cpu",
+      "requires": {
+        "minRamGb": 16,
+        "minFreeDiskGb": 25
+      },
+      "gpuTorch": "runtime",
       "sizeBytes": 3000000000,
       "sizeEstimated": true,
       "indexUrl": [],
@@ -2627,6 +2640,7 @@
     "python": "3.14",
     "lock": "config/training-envs/friday-train-lite.lock.txt",
     "lockSha256": "8ffe11633b567e4a5061f47f5e73a3201db645a9b20c05f217cd72f5ff2853f6",
+    "lockCompiled": "2026-12-04",
     "torch": null,
     "sizeBytes": 150000000,
     "sizeEstimated": true,
@@ -2938,6 +2952,11 @@
         "install": {
           "python": "3.14",
           "requirement": "llamafactory",
+          "requires": {
+            "gpu": "nvidia",
+            "minVramMb": 12000,
+            "minFreeDiskGb": 80
+          },
           "indexUrl": ["https://download.pytorch.org/whl/cu126"],
           "extraIndexUrls": ["https://pypi.org/simple"],
           "sizeBytes": 9000000000,
@@ -3037,6 +3056,27 @@
     "fullKit": ["friday-train-brain", "friday-train-voice", "friday-train-memory"],
     "minVramMb": 6000,
     "minFreeDiskGb": 60,
+    "minRamGb": 16,
+    "cpuEnvMinFreeDiskGb": 25,
+    "trainerMinVramMb": 12000,
+    "trainerMinFreeDiskGb": 80,
+    "note": "Capability-driven (R10): friday-train-voice and friday-train-memory use the CPU torch and need no card, only minRamGb of memory and cpuEnvMinFreeDiskGb of free disk; friday-train-brain needs an NVIDIA card (minVramMb, the compute capability and driver of its requires) and minFreeDiskGb; LLaMA-Factory needs trainerMinVramMb and trainerMinFreeDiskGb. A PC that does not qualify has the environment absent from its plan (a quiet decision). FRIDAY_SETUP_TRAINING=0 and FRIDAY_SETUP_LLAMAFACTORY=0 are the owner turn-off switches.",
     "switch": "FRIDAY_SETUP_TRAINING"
+  },
+  "gpuTorch": {
+    "note": "The CPU torch of a hash lock is swapped for the CUDA build on a PC with an NVIDIA card (envs marked gpuTorch: runtime, and LLaMA-Factory before its own install): scripts/setup-training.cjs takes the newest PyTorch wheel index tag (cuNNN) that the driver's CUDA covers (the CUDA Version nvidia-smi prints, else driverCuda below) and that holds a torch wheel for the env's Python (uv pip compile), with the newest torch of that index. No version is pinned. friday-train-brain follows the same PC tag (its committed cu126 lock is the fallback). cu128 or newer for Blackwell (capability 10+); a card below capability 7.5 stops at cu128.",
+    "indexBase": "https://download.pytorch.org/whl",
+    "defaultIndex": "https://pypi.org/simple",
+    "fallbackTags": ["cu134", "cu132", "cu130", "cu129", "cu128", "cu126"],
+    "minTag": 126,
+    "blackwellMinTag": 128,
+    "preVoltaMaxTag": 128,
+    "maxProbes": 4,
+    "packages": ["torch", "torchvision", "torchaudio"],
+    "driverCuda": [
+      ["580.65", "13.0"],
+      ["570.65", "12.8"],
+      ["560.76", "12.6"]
+    ]
   }
 }

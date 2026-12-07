@@ -26,6 +26,10 @@ const runtime = require("./python-runtime.cjs");
 const root = runtime.root;
 const win = runtime.win;
 const repairEnabled = !process.argv.includes("--no-repair");
+// --packaged: boot only release/win-unpacked/FRIDAY.exe (the build does this; setup and Doctor already vouch for the
+// kernel, the Python environment and the development Electron). A missing packaged app is then a failure, not a skip.
+const packagedOnly = process.argv.includes("--packaged");
+const SKIPPED = Symbol("skipped");
 // Verification must never leave build junk behind: a boot probe used to write
 // kernel/__pycache__ into the checkout, which then failed the project-structure
 // guard. Child Python processes inherit this and compile in memory only.
@@ -249,8 +253,8 @@ function verifyElectron() {
  */
 async function verifyPackaged() {
   if (!fs.existsSync(packagedBinary())) {
-    log("SKIP  Packaged FRIDAY.exe boot — no packaged build in release/win-unpacked");
-    return null;
+    if (packagedOnly) return "no packaged build in release/win-unpacked (run npm run build:win)";
+    return SKIPPED;
   }
   return bootElectron(packagedBinary(), [], "Packaged FRIDAY.exe");
 }
@@ -325,10 +329,17 @@ const stages = [
 
 (async () => {
   const failures = [];
-  for (const stage of stages) {
+  const skipped = [];
+  const ran = [];
+  for (const stage of packagedOnly ? stages.slice(-1) : stages) {
     // Verify → repair → re-verify, twice, so a first repair that only partly
     // succeeds still gets a second attempt before the build is failed.
     let problem = await stage.verify();
+    if (problem === SKIPPED) {
+      log(`SKIP  ${stage.name} — no packaged build in release/win-unpacked`);
+      skipped.push(stage.name);
+      continue;
+    }
     for (let attempt = 0; problem && repairEnabled && stage.repair && attempt < 2; attempt++) {
       fail(`${stage.name}: ${problem} — repairing (attempt ${attempt + 1}/2)...`);
       stage.repair();
@@ -340,11 +351,20 @@ const stages = [
       failures.push(stage.name);
     } else {
       log(`PASS  ${stage.name}`);
+      ran.push(stage.name);
     }
   }
   if (failures.length) {
     fail(`boot verification failed: ${failures.join(", ")}`);
     process.exit(1);
   }
-  log("boot verification passed — FRIDAY starts and loads in both EXE and browser mode.");
+  if (skipped.length) {
+    log(`boot verification: ${ran.length} passed, not run: ${skipped.join(", ")}.`);
+    return;
+  }
+  log(
+    packagedOnly
+      ? "boot verification passed — the packaged FRIDAY.exe starts and loads."
+      : "boot verification passed — FRIDAY starts and loads in both EXE and browser mode.",
+  );
 })();

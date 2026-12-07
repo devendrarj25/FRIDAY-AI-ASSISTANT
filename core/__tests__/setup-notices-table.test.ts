@@ -32,26 +32,47 @@ describe("the closing table fits the console", () => {
         "voice-packs": { counts: { installed: 12, kept: 340, skipped: 17, bytes: 0 } },
       },
       earlier: {
-        toolchain: { at: new Date(NOW - 59 * MIN).toISOString(), by: "setup" },
+        toolchain: {
+          at: new Date(NOW - 59 * MIN).toISOString(),
+          by: "setup",
+          counts: { installed: 1, kept: 5, skipped: 0 },
+        },
         runtimes: { at: new Date(NOW - 59 * MIN).toISOString(), by: "setup" },
       },
       now: NOW,
       notices: [{ id: "x", kind: "voice", label: "Driver", reason: "update", owner: true }],
     };
+    const model = notices.resultModel(input);
     const lines = notices.resultTable({ ...input, width: 78 }) as string[];
     const widths = lines.map((line) => table.displayWidth(line));
     expect(Math.max(...widths)).toBeLessThanOrEqual(78);
     // the header and the rule are the same width, and nothing under them is wider
-    expect(widths[0]).toBe(78);
-    expect(widths[1]).toBe(78);
-    expect(lines[0]).toMatch(/^STAGE\s+DONE\s+KEPT\s+SKIPPED\s+FAILED\s+NEEDS YOU$/);
+    // (the table takes the width its longest stage name needs, never more than the console)
+    expect(widths[0]).toBeLessThanOrEqual(78);
+    // (the longest stage name, "Python packages and runtimes", sets the width)
+    expect(widths[0]).toBeGreaterThanOrEqual(58);
+    expect(widths[1]).toBe(widths[0]);
+    expect(lines[0]).toMatch(/^STAGE\s+DONE\s+KEPT\s+FAILED\s+NEEDS YOU$/);
     // a long stage name wraps and keeps its words; it is never cut
-    expect(lines.find((l) => l.startsWith("Voice packs, tools, libraries"))).toBeDefined();
-    expect(lines.join("\n")).toContain("tuning");
-    // the age of a verified stage names the minute count in the reasons table
+    expect(lines.find((l) => l.startsWith("Voice packs and models"))).toBeDefined();
+    expect(lines.find((l) => l.startsWith("Tuning kits"))).toBeDefined();
+    // a verified stage is a KEPT count in the stage table, never a reasons row with an age
     const wide = notices.resultTable({ ...input, width: 200 }) as string[];
-    const toolchain = wide.find((l) => /^KEPT\s+Toolchain/.test(l)) ?? "";
-    expect(toolchain).toMatch(/verified 59 min ago/);
+    expect(wide.some((l) => /^KEPT\s+Toolchain|verified 59 min ago/.test(l))).toBe(false);
+    expect(
+      Number(
+        wide
+          .find((l) => l.startsWith("Toolchain"))
+          ?.trim()
+          .split(/\s+/)
+          .slice(-4)[1],
+      ),
+    ).toBe(6);
+    // A stamp that recorded no counts keeps 0: nothing is claimed that no number backs.
+    const runtimes = model.stages.find((stage: { name: string }) =>
+      /Python packages/.test(stage.name),
+    );
+    expect(runtimes?.kept).toBe(0);
   });
 
   it("follows a narrower console: the stage name wraps, no ellipsis, never a cut number", () => {
@@ -63,7 +84,7 @@ describe("the closing table fits the console", () => {
     for (const line of lines) expect(table.displayWidth(line)).toBeLessThanOrEqual(60);
     expect(lines.join("\n")).not.toContain("…");
     const packs = lines.find((l) => l.startsWith("Voice packs")) ?? "";
-    expect(packs.trim().split(/\s+/).slice(-5)).toEqual(["12", "340", "17", "0", "0"]);
+    expect(packs.trim().split(/\s+/).slice(-4)).toEqual(["12", "340", "0", "0"]);
   });
 
   it("resultLines takes the console width from FRIDAY_COLUMNS", () => {
@@ -79,9 +100,10 @@ describe("the closing table fits the console", () => {
       now: NOW,
     }) as string[];
     // the console never gives more than 80 columns, and one less than it has when it is narrower
-    expect(table.displayWidth(wide[0])).toBe(80);
-    expect(table.displayWidth(narrow[0])).toBe(63);
-    expect(table.displayWidth(narrow[1])).toBe(63);
+    expect(table.displayWidth(wide[0])).toBeLessThanOrEqual(80);
+    expect(table.displayWidth(wide[0])).toBeGreaterThanOrEqual(58);
+    expect(table.displayWidth(narrow[0])).toBeLessThanOrEqual(63);
+    expect(table.displayWidth(narrow[1])).toBe(table.displayWidth(narrow[0]));
   });
 });
 

@@ -16,10 +16,14 @@ let root = "";
 let file = "";
 const python = { exe: "py", prefix: ["-3"], executable: "C:/FRIDAY/py312/python.exe" };
 const write = (text: string) => fs.writeFileSync(file, text);
-const ok = (calls: string[][]) => async (_exe: string, args: string[]) => {
-  calls.push(args);
-  return { code: 0, out: "installed" };
-};
+/** A fake interpreter: the core import check fails (unless `importable`), pip reports what it installed. */
+const ok =
+  (calls: string[][], { importable = false, out = "Successfully installed fastapi-1.0.0" } = {}) =>
+  async (_exe: string, args: string[]) => {
+    if (args.includes("-c")) return { code: importable ? 0 : 1, out: "" };
+    calls.push(args);
+    return { code: 0, out };
+  };
 
 beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), "friday-deps-"));
@@ -110,6 +114,57 @@ describe("syncing after an update", () => {
       }),
     ).toMatchObject({ ok: true, skipped: true });
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe("what counts as a change", () => {
+  it("pip finding everything already satisfied installs nothing and asks for no restart", async () => {
+    write("fastapi>=1\n");
+    const calls: string[][] = [];
+    const satisfied = ok(calls, { out: "Requirement already satisfied: fastapi in site-packages" });
+    const out = await deps.syncKernelDeps({ root, file, python, run: satisfied });
+    expect(out).toMatchObject({ ok: true, installed: false, packages: [] });
+    // The hash is recorded, so it is not tried again.
+    expect(deps.status({ root, file }).needed).toBe(false);
+  });
+
+  it("a missing stamp on a Python that already imports the core packages is recorded silently", async () => {
+    write("fastapi>=1\n");
+    const calls: string[][] = [];
+    const out = await deps.syncKernelDeps({
+      root,
+      file,
+      python,
+      run: ok(calls, { importable: true }),
+    });
+    expect(out).toMatchObject({ ok: true, installed: false, recorded: true });
+    expect(calls).toHaveLength(0);
+    expect(deps.status({ root, file }).needed).toBe(false);
+  });
+
+  it("a real install names the packages pip installed", async () => {
+    write("fastapi>=1\n");
+    const calls: string[][] = [];
+    const out = await deps.syncKernelDeps({
+      root,
+      file,
+      python,
+      run: ok(calls, {
+        out: "Collecting x\nSuccessfully installed py7zr-0.22.0 pybcj-1.0.2 ruamel.yaml-0.18.6",
+      }),
+    });
+    expect(out).toMatchObject({
+      ok: true,
+      installed: true,
+      packages: ["py7zr", "pybcj", "ruamel.yaml"],
+    });
+  });
+
+  it("parses nothing from output without the success line", () => {
+    expect(
+      deps.installedPackages("Requirement already satisfied: a\nRequirement already satisfied: b"),
+    ).toEqual([]);
+    expect(deps.installedPackages("")).toEqual([]);
   });
 });
 

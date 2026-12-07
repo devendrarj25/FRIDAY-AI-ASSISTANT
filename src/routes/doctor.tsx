@@ -109,7 +109,7 @@ const FILTERS: DoctorFilter[] = ["all", "problems", "warnings", "healthy", "fixa
 
 function statusTone(status: DoctorStatus) {
   if (status === "Ready" || status === "Running") return "accent" as const;
-  if (status === "Repairing") return "primary" as const;
+  if (status === "Repairing" || status === "Starting") return "primary" as const;
   if (status === "Warning" || status === "Outdated") return "warning" as const;
   return "destructive" as const;
 }

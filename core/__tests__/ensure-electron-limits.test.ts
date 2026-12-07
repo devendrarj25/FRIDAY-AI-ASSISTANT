@@ -52,6 +52,27 @@ describe("the electron installer step", () => {
     expect(calls[0]?.[5]).toMatchObject({ limit: "electron" });
   });
 
+  it("a zip already in the cache is unpacked without the live download row", () => {
+    const live: unknown[][] = [];
+    const seen: Array<Record<string, unknown>> = [];
+    ensure.runInstaller({
+      quiet: false,
+      cachedBefore: true,
+      isUsable: () => true,
+      installer: __filename,
+      withActivityCommand: (...args: unknown[]) => {
+        live.push(args);
+        return { status: 0 };
+      },
+      spawnSync: (_cmd: string, _args: string[], options: Record<string, unknown>) => {
+        seen.push(options);
+        return { status: 0 };
+      },
+    });
+    expect(live).toHaveLength(0);
+    expect(seen[0]?.["timeout"]).toBe(STEP_LIMITS.electron.hardMs);
+  });
+
   it("has a hard time limit in quiet mode too, and a killed installer is a failure", () => {
     const seen: Array<Record<string, unknown>> = [];
     const ok = ensure.runInstaller({

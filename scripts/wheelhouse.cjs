@@ -23,6 +23,17 @@
  * --require-hashes against the files the lock names. The build tries the PyPI mirrors of config/download-hosts.json
  * (pypiMirrors) after files.pythonhosted.org; each candidate is checked against the pinned SHA-256 and size, so a
  * mirror is only a different road to the same bytes.
+ *
+ * One download, shared: the venv step (scripts/setup-python.cjs) runs pip with a persistent cache under .cache/pip
+ * (pipCacheDir), and a wheel the lock names that pip already fetched there is copied into the staging cache after its
+ * size and SHA-256 are checked (findInPipCache), so it is not downloaded a second time. The wheelhouse holds the files of
+ * three Python series (cp312, cp313, cp314) pinned by hash in the lock, while the venv holds the newest release for the one
+ * series it runs, so some files differ by design and are fetched. What is never fetched twice is a wheel already in
+ * .cache/wheelhouse (the cache below): a rerun, Doctor and the build reuse it by SHA-256. A hosted CI build (CI or
+ * GITHUB_ACTIONS) uses no pip cache and keeps its own steps.
+ *
+ * The lock is refreshed by the local build (refreshLockIfStale) when it is older than one day and PyPI can be read; the
+ * committed lock is the answer offline and on hosted CI, so a hosted build stays reproducible.
  */
 const crypto = require("crypto");
 const fs = require("fs");
@@ -39,6 +50,59 @@ const WHEEL_HOST = "files.pythonhosted.org";
 const INDEX_URL = "https://pypi.org/simple";
 const DEFAULT_TAGS = ["cp312", "cp313", "cp314"];
 const HOSTS_FILE = path.join(ROOT, "config", "download-hosts.json");
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** True on a hosted CI run, which keeps its own caches and never refreshes the lock. */
+function hostedCi(env = process.env) {
+  return Boolean(env.CI || env.GITHUB_ACTIONS);
+}
+
+/** The persistent pip cache of this checkout (.cache/pip), or "" on a hosted CI run, where pip keeps its own behaviour. */
+function pipCacheDir(env = process.env, root = ROOT) {
+  return hostedCi(env) ? "" : path.join(root, ".cache", "pip");
+}
+
+/**
+ * A file of the pip cache folders whose size is `bytes` and whose SHA-256 is `digest`: a plain wheel (`.whl`) or a
+ * cached response body (pip's http cache stores the downloaded file as a `.body` file, or as the file itself in older
+ * layouts). Only the size picks the candidates, so a big cache is walked once and read only where a size matches.
+ * Returns the bytes, or null.
+ */
+function findInPipCache(dirs, { bytes, sha256: digest }) {
+  const want = Number(bytes);
+  const walk = (dir, depth) => {
+    let names = [];
+    try {
+      names = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return null;
+    }
+    for (const entry of names) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (depth < 8) {
+          const found = walk(file, depth + 1);
+          if (found) return found;
+        }
+        continue;
+      }
+      try {
+        if (!entry.isFile() || fs.statSync(file).size !== want) continue;
+        const body = fs.readFileSync(file);
+        if (sha256(body) === digest) return body;
+      } catch {
+        /* an unreadable cache file is simply not used */
+      }
+    }
+    return null;
+  };
+  for (const dir of dirs || []) {
+    if (!dir) continue;
+    const found = walk(dir, 0);
+    if (found) return found;
+  }
+  return null;
+}
 
 /** PEP 503 name: lower case, runs of -_. become one dash. */
 function normalizeName(name) {
@@ -454,6 +518,7 @@ async function stageWheelhouse({
   log = () => {},
   mirrors = pypiMirrors(),
   progress = null,
+  pipCacheDirs = [],
 }) {
   const plan = planWheelhouse(lock, { budgetBytes, requirementsText });
   if (plan.errors.length) {
@@ -475,6 +540,14 @@ async function stageWheelhouse({
     const good = (body) =>
       body && body.length === Number(wheel.bytes) && sha256(body) === wheel.sha256;
     let body = fs.existsSync(cacheFile) ? fs.readFileSync(cacheFile) : null;
+    if (!good(body)) {
+      // A wheel pip already downloaded for the venv: copied after the same size and SHA-256 check, never fetched again.
+      const shared = findInPipCache(pipCacheDirs, wheel);
+      if (good(shared)) {
+        body = shared;
+        fs.writeFileSync(cacheFile, body);
+      }
+    }
     if (!good(body)) {
       if (offline) {
         const error = new Error(`offline build: ${wheel.filename} is not in the staging cache`);
@@ -570,6 +643,35 @@ async function stageWheelhouse({
     seconds: (Date.now() - began) / 1000,
   });
   return { file: target, wheels: plan.wheels.length, bytes: plan.sum, tags: plan.tags };
+}
+
+/**
+ * Rewrites the committed lock from PyPI when its `checked` day is older than one day, so a local build ships today's
+ * answer (`node scripts/wheelhouse.cjs lock`). Never on a hosted CI run, with FRIDAY_OFFLINE=1, with
+ * FRIDAY_WHEELHOUSE=0, or with FRIDAY_WHEELHOUSE_REFRESH=0: the committed lock stands. A failure (no network, pip older than
+ * 26, no Python) keeps the committed lock and returns the reason. Returns { refreshed, reason, checked }.
+ */
+async function refreshLockIfStale({
+  file = LOCK_FILE,
+  env = process.env,
+  now = new Date(),
+  write = writeLockFromPypi,
+} = {}) {
+  const lock = readLock(file);
+  const skipped = (reason) => ({ refreshed: false, reason, checked: lock.checked });
+  if (hostedCi(env)) return skipped("hosted CI keeps the committed lock");
+  if (String(env.FRIDAY_OFFLINE || "") === "1") return skipped("offline");
+  if (String(env.FRIDAY_WHEELHOUSE || "") === "0") return skipped("wheelhouse off");
+  if (String(env.FRIDAY_WHEELHOUSE_REFRESH || "") === "0") return skipped("refresh off");
+  const last = Date.parse(`${lock.checked}T00:00:00Z`);
+  if (Number.isFinite(last) && now.getTime() - last < DAY_MS && now.getTime() >= last)
+    return skipped("checked within a day");
+  try {
+    const fresh = await write({ file, now });
+    return { refreshed: true, reason: "", checked: fresh.checked };
+  } catch (err) {
+    return skipped(`could not read PyPI (${String((err && err.message) || err).split("\n")[0]})`);
+  }
 }
 
 /** Removes a wheelhouse an earlier build staged, so a build with the wheelhouse switched off never ships it. */
@@ -773,6 +875,9 @@ module.exports = {
   readLock,
   readRequirements,
   stageWheelhouse,
+  refreshLockIfStale,
+  pipCacheDir,
+  findInPipCache,
   removeStaged,
   buildLock,
   formatLock,

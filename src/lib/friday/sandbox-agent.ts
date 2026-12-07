@@ -8,6 +8,7 @@
  * explicit approval in the Sandbox section.
  */
 import { kernelApi } from "@/lib/friday/kernel-api";
+import { formatSandboxExtra, sandboxSnapshot } from "./sandbox-awareness";
 import type { ToolPort } from "@/lib/friday/brain/tool-checks";
 import {
   createProject,
@@ -128,7 +129,6 @@ export async function sandboxDigest(): Promise<string> {
     if (log) lines.push(`Last scratch log: ${log.trim().split("\n").slice(-1)[0]}`);
   }
   try {
-    const { formatSandboxExtra, sandboxSnapshot } = await import("./sandbox-awareness");
     const snap = sandboxSnapshot();
     if (snap.projectId || snap.output) lines.push(formatSandboxExtra(800));
   } catch {

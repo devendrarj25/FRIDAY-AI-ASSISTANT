@@ -40,6 +40,10 @@ export interface StartupState {
   modelsAvailable?: number;
   serviceSource?: string;
   persisted?: { settings: boolean; memory: boolean; database: boolean };
+  /** "essential" while the background stages still run, "complete" when they are over. */
+  phase?: "essential" | "complete";
+  /** True while background stages still run; a failed flow report carries no flag. */
+  background?: boolean;
 }
 
 type Api = {
@@ -107,6 +111,22 @@ export function watchStartup(onReady?: (state: StartupState) => void): void {
     publish(state);
     if (state?.ready) onReady?.(state);
   });
+}
+
+/**
+ * Every start-up report, the current one first when there is one. Used by the notification gate, which has to see the
+ * "background stages over" report as well as the READY one. Returns the function that stops listening.
+ */
+export function onStartupReport(cb: (state: StartupState) => void): () => void {
+  const listener = (state: StartupState | null) => {
+    if (state) cb(state);
+  };
+  listeners.add(listener);
+  watchStartup();
+  if (current) cb(current);
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 /** React binding for the startup report. */

@@ -1,3 +1,4 @@
+import { RunButtons, RunStateBadge } from "@/components/friday/CapabilityRunControls";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState, useDeferredValue } from "react";
 import { FlaskConical, Loader2, Plug, RefreshCw, Search } from "lucide-react";
@@ -590,6 +591,7 @@ function PluginsPage() {
                       />
                     ) : null}
                     <StatusPill label={p.status} tone={toneForStatus(p.status)} />
+                    {p.id && p.enabled ? <RunStateBadge id={p.id} /> : null}
                   </span>,
                   <span
                     key="l"
@@ -620,6 +622,9 @@ function PluginsPage() {
                       refresh={refreshPlugins}
                       disabled={Boolean(busyId)}
                     />
+                    {p.id && p.enabled ? (
+                      <RunButtons id={p.id} name={p.name} disabled={Boolean(busyId)} />
+                    ) : null}
                     <Button
                       size="sm"
                       variant="outline"

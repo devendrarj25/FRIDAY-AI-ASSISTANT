@@ -11,6 +11,7 @@
     "download.moonshine.ai",
     "archive.apache.org",
     "getcomposer.org",
+    "bootstrap.pypa.io",
     "cmake.org",
     "downloads.gradle.org",
     "dlcdn.apache.org",
@@ -116,6 +117,7 @@
     {
       "id": "officialsources",
       "hosts": [
+        "bootstrap.pypa.io",
         "download.documentfoundation.org",
         "download.visualstudio.microsoft.com",
         "pypi.org",
@@ -189,6 +191,7 @@
   ],
   "pathPrefixes": {
     "aka.ms": ["/vs/", "/dotnet/"],
+    "bootstrap.pypa.io": ["/get-pip.py"],
     "dlcdn.apache.org": ["/maven/"],
     "dotnetcli.azureedge.net": ["/dotnet/Sdk/"],
     "dotnetcli.blob.core.windows.net": ["/dotnet/Sdk/"],

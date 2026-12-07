@@ -113,4 +113,116 @@ function probe(env = process.env, stdout = process.stdout, hooks = {}) {
   return { vt, unicode, colorDepth, columns, interactive };
 }
 
-module.exports = { probe, defaultVtCheck, windowsBuild, WINDOWS_VT_BUILD };
+/* ------------------------------------------------------------------------------------- cursor and synchronized output */
+
+const HIDE_CURSOR = "\x1b[?25l";
+const SHOW_CURSOR = "\x1b[?25h";
+const SYNC_BEGIN = "\x1b[?2026h";
+const SYNC_END = "\x1b[?2026l";
+
+/**
+ * One redraw as one write. Windows Terminal, WezTerm, iTerm2 and other modern terminals hold a frame wrapped in
+ * synchronized output (mode 2026) until it is whole, so a row never shows blank between its erase and its redraw; the
+ * legacy console host ignores the mode. Anywhere else the text is returned as it is.
+ */
+function synchronized(text, env = process.env) {
+  return set(env.WT_SESSION) || set(env.TERM_PROGRAM) ? `${SYNC_BEGIN}${text}${SYNC_END}` : text;
+}
+
+const hiddenOn = new Set();
+const restorers = new Set();
+const hooked = new WeakSet();
+
+/** Put the cursor back, run every registered eraser (a live row left on screen) and reset the colour. Idempotent. */
+function restoreConsole() {
+  for (const erase of [...restorers]) {
+    try {
+      erase();
+    } catch {
+      /* the console is closing anyway */
+    }
+  }
+  for (const stream of [...hiddenOn]) {
+    hiddenOn.delete(stream);
+    try {
+      stream.write(`\x1b[0m${SHOW_CURSOR}`);
+    } catch {
+      /* a closed stream has nothing left to restore */
+    }
+  }
+}
+
+/** Restore the console when the process ends in any way: a normal exit, process.exit, a crash, Ctrl+C or a closed window. */
+function hookProcess(proc) {
+  if (hooked.has(proc)) return;
+  hooked.add(proc);
+  proc.on("exit", restoreConsole);
+  // A monitor: it sees a crash and never turns it into a silent exit.
+  proc.on("uncaughtExceptionMonitor", restoreConsole);
+  const signals = [
+    ["SIGINT", 130],
+    ["SIGTERM", 143],
+    ...(proc.platform === "win32" || process.platform === "win32" ? [["SIGBREAK", 149]] : []),
+  ];
+  for (const [signal, code] of signals) {
+    const handler = () => {
+      restoreConsole();
+      // The default of Node.js is to end the process; a program with its own handler (runLive's) keeps deciding.
+      if (proc.listenerCount(signal) <= 1) proc.exit(code);
+    };
+    proc.on(signal, handler);
+  }
+}
+
+/**
+ * Hide the cursor while a live row or board redraws (a visible cursor blinks at the end of the row and jumps between
+ * rows). Only on a real terminal with escape sequences; the cursor is shown again by `showCursor`, at the process end
+ * and on a crash or a signal. `erase` (optional) is run on those paths first: it wipes the row left on screen.
+ * Returns true when the cursor was hidden.
+ */
+function hideCursor(stream, env = process.env, { erase, proc } = {}) {
+  if (!stream || !stream.isTTY || !probe(env, stream).vt) return false;
+  const real = proc || (stream === process.stdout || stream === process.stderr ? process : null);
+  if (real) hookProcess(real);
+  if (erase) restorers.add(erase);
+  if (!hiddenOn.has(stream)) {
+    hiddenOn.add(stream);
+    stream.write(HIDE_CURSOR);
+  }
+  return true;
+}
+
+/** Show the cursor again (the live row ended). Safe to call when it was never hidden. */
+function showCursor(stream, erase) {
+  if (erase) restorers.delete(erase);
+  if (!stream || !hiddenOn.delete(stream)) return;
+  stream.write(SHOW_CURSOR);
+}
+
+/**
+ * Show the cursor and reset the colour whatever this process did: a live host or a board killed by `taskkill /F` (no exit
+ * hook runs on TerminateProcess) leaves the cursor hidden in the window. Idempotent; nothing on a pipe or a plain console.
+ */
+function forceShowCursor(stream = process.stdout, env = process.env) {
+  if (!stream || !stream.isTTY || !probe(env, stream).vt) return false;
+  try {
+    stream.write(`\x1b[0m${SHOW_CURSOR}`);
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+module.exports = {
+  probe,
+  forceShowCursor,
+  defaultVtCheck,
+  windowsBuild,
+  WINDOWS_VT_BUILD,
+  hideCursor,
+  showCursor,
+  restoreConsole,
+  synchronized,
+  HIDE_CURSOR,
+  SHOW_CURSOR,
+};

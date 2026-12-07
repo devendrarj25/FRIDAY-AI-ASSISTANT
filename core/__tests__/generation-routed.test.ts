@@ -197,8 +197,9 @@ describe("a picture is drawn only with the model the router picked", () => {
   });
 
   it("is the handler behind image:generate", () => {
-    expect(main).toContain(
-      'ipcMain.handle("image:generate", (_e, payload) => generateImageRouted(payload));',
+    // the same routed function, now inside the governor's generation lane
+    expect(main).toMatch(
+      /ipcMain\.handle\("image:generate", \(_e, payload\) =>\s*cappedJob\("generation", \(\) => generateImageRouted\(payload\), null, null\),\s*\);/,
     );
   });
 });

@@ -146,22 +146,24 @@ describe("runStartupFlow", () => {
       kernelAlive: async () => false,
       routableModels: async () => 0,
     });
+    // The essential part first (FRIDAY ready), then the background part.
     expect(steps).toEqual([
-      "Scanning capabilities",
       "Loading persistent state",
-      "Starting local services",
       "Verifying kernel",
-      "Restoring models",
       "FRIDAY ready",
+      "Scanning capabilities",
+      "Starting local services",
+      "Restoring models",
+      "Background start-up",
     ]);
     expect(report.ready).toBe(false);
     expect(report.blockers).toContain("no FRIDAY folder selected");
     expect(report.blockers).toContain("kernel is not responding");
   });
 
-  it("with no services.json, starts every engine that canStart", async () => {
+  it("with no services.json, starts only Ollama at boot and leaves the other engines to their first turn", async () => {
     const started: string[] = [];
-    await startup.runStartupFlow({
+    const report = await startup.runStartupFlow({
       totalGb: 16,
       workspaceRoot: null,
       boot: () => {},
@@ -169,6 +171,7 @@ describe("runStartupFlow", () => {
       engineStatus: async () => [
         { id: "ollama", name: "Ollama", running: false, canStart: true, hint: null },
         { id: "llamacpp", name: "llama.cpp", running: false, canStart: true, hint: null },
+        { id: "lmstudio", name: "LM Studio", running: false, canStart: true, hint: null },
         { id: "jan", name: "Jan", running: false, canStart: false, hint: "manual" },
       ],
       startEngine: async (id: string) => {
@@ -178,16 +181,25 @@ describe("runStartupFlow", () => {
       kernelAlive: async () => true,
       routableModels: async () => 1,
     });
-    expect(started).toEqual(["ollama", "llamacpp"]);
+    // Installed engines are never the same as running engines: llama.cpp and LM Studio start on the first turn that
+    // routes to them (models.cjs ensureEngine) and stop after their idle time; the report names them.
+    expect(started).toEqual(["ollama"]);
+    expect(report.lazyEngines).toEqual(["llamacpp", "lmstudio"]);
   });
 
-  it("starts the engines together, so a slow one does not hold the others", async () => {
+  it("starts the engines the owner listed together, so a slow one does not hold the others", async () => {
     const order: string[] = [];
     let releaseSlow: () => void = () => undefined;
     const slow = new Promise<void>((resolve) => (releaseSlow = resolve));
+    const listed = fs.mkdtempSync(path.join(os.tmpdir(), "friday-startup-parallel-"));
+    fs.mkdirSync(path.join(listed, "config"), { recursive: true });
+    fs.writeFileSync(
+      path.join(listed, "config", "services.json"),
+      JSON.stringify({ autoStart: ["ollama", "llamacpp"] }),
+    );
     const run = startup.runStartupFlow({
       totalGb: 16,
-      workspaceRoot: null,
+      workspaceRoot: listed,
       boot: () => {},
       listCapabilities: async () => ({ items: [], counts: {} }),
       engineStatus: async () => [
@@ -257,5 +269,77 @@ describe("runStartupFlow", () => {
     });
     expect(started).toEqual(["ollama"]);
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe("runStartupFlow: ready comes before the background work", () => {
+  const engines2 = [{ id: "ollama", name: "Ollama", running: false, canStart: true, hint: null }];
+
+  it("reports FRIDAY ready and the essential state before the plugins gate opens, then finishes in the background", async () => {
+    const order: string[] = [];
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    const essential: Array<{ phase: string; ready: boolean; state: string; warnings: string[] }> =
+      [];
+    const run = startup.runStartupFlow({
+      workspaceRoot: null,
+      totalGb: 16,
+      boot: (label: string) => order.push(label),
+      backgroundGate: gate,
+      onEssential: (report: { phase: string; ready: boolean; state: string; warnings: string[] }) =>
+        essential.push(report),
+      listCapabilities: async () => ({ items: [{ enabled: true }], counts: { skills: {} } }),
+      engineStatus: async () => engines2,
+      startEngine: async () => ({ ok: true, detail: "verified" }),
+      kernelAlive: async () => true,
+      routableModels: async () => 2,
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    // Held at the gate: ready was reported, nothing of the background part ran yet.
+    expect(order).toEqual(["Loading persistent state", "Verifying kernel", "FRIDAY ready"]);
+    expect(essential).toHaveLength(1);
+    expect(essential[0]).toMatchObject({ phase: "essential", background: true });
+    // The notes about what is not known yet are not warnings of the early report.
+    expect(essential[0]!.warnings).toEqual([]);
+    open();
+    const report = await run;
+    expect(order.slice(3)).toEqual([
+      "Scanning capabilities",
+      "Starting local services",
+      "Restoring models",
+      "Background start-up",
+    ]);
+    expect(report).toMatchObject({ phase: "complete", background: false, modelsAvailable: 2 });
+  });
+
+  it("still reports ready (blocked) when the kernel is down, and still finishes the rest", async () => {
+    const essential: Array<{ ready: boolean; blockers: string[] }> = [];
+    const report = await startup.runStartupFlow({
+      workspaceRoot: null,
+      boot: () => {},
+      onEssential: (r: { ready: boolean; blockers: string[] }) => essential.push(r),
+      listCapabilities: async () => ({ items: [], counts: {} }),
+      engineStatus: async () => [],
+      startEngine: async () => ({ ok: false }),
+      kernelAlive: async () => false,
+      routableModels: async () => 0,
+    });
+    expect(essential[0]!.ready).toBe(false);
+    expect(essential[0]!.blockers).toContain("kernel is not responding");
+    expect(report.phase).toBe("complete");
+  });
+
+  it("a gate that rejects never holds the background part", async () => {
+    const report = await startup.runStartupFlow({
+      workspaceRoot: null,
+      boot: () => {},
+      backgroundGate: Promise.reject(new Error("plugin failed")),
+      listCapabilities: async () => ({ items: [], counts: {} }),
+      engineStatus: async () => [],
+      startEngine: async () => ({ ok: false }),
+      kernelAlive: async () => true,
+      routableModels: async () => 0,
+    });
+    expect(report.phase).toBe("complete");
   });
 });

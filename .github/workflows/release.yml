@@ -498,7 +498,7 @@ jobs:
             branch_npm=$(git show "origin/$branch:package.json" 2>/dev/null | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{process.stdout.write(JSON.parse(s).version)}catch{}})")
             if { [ -n "$branch_public" ] && [ "$branch_public" = "$version" ]; } \
               || [ "$branch_npm" = "$version" ] \
-              && git show "origin/$branch:CHANGELOG.md" 2>/dev/null | grep -Eq "^## (FRIDAY )?v$version\\b" \
+              && git show "origin/$branch:CHANGELOG.md" 2>/dev/null | grep -E "^## (FRIDAY )?v$version\\b" >/dev/null \
               && git merge-base --is-ancestor origin/main "origin/$branch"; then
               valid=true
             fi
@@ -1517,9 +1517,10 @@ jobs:
         id: build
         # The CMD build the owner runs (npm run setup, npm run doctor, then
         # scripts\build-windows.cmd), through the friday-build action, on THIS
-        # runner: the release EXE is built from what setup installed here today,
-        # the newest stable release of every tool, never from what an earlier
-        # PR Validation runner happened to have. Heal and verify run
+        # runner: a tool this image lacks is installed by setup at its newest
+        # stable release, a tool the image already has is reused as it is
+        # (hosted runs keep the committed lockfile), never from what an
+        # earlier PR Validation runner happened to have. Heal and verify run
         # in-tree, never pushed; main is PR-only. Then stage, pack, sign, manifest,
         # verify, boot, readiness and the installer smoke. As in PR Validation
         # and Test Build, the model prefetch and the update check are the
@@ -1634,6 +1635,15 @@ jobs:
             echo "::error::build record (friday-bundle.json) missing — release stopped."
             exit 1
           fi
+          # The update path reads latest.yml and the block map, the checksum list proves every file and the
+          # changelog is the published history: an official release is whole or it is not published.
+          for required in \
+            "release/latest.yml" \
+            "release/FRIDAY-Setup-${{ steps.plan.outputs.version }}.exe.blockmap" \
+            "release/SHA256SUMS.txt" \
+            "CHANGELOG.md"; do
+            [ -f "$required" ] || { echo "::error::$(basename "$required") missing — release stopped."; exit 1; }
+          done
 
           if [ '${{ steps.plan.outputs.exists }}' = 'true' ]; then
             # REBUILD of a version that is already published: the release, its
@@ -1678,21 +1688,25 @@ jobs:
           tag='${{ steps.plan.outputs.tag }}'
           names=$(gh release view "$tag" --json assets --jq '.assets[].name')
           echo "$names"
-          echo "$names" | grep -q "FRIDAY-Setup-${{ steps.plan.outputs.version }}.exe" \
+          grep -qxF "FRIDAY-Setup-${{ steps.plan.outputs.version }}.exe" <<<"$names" \
             || { echo "::error::installer was not uploaded — release incomplete."; exit 1; }
-          echo "$names" | grep -q "FRIDAY-Portable-${{ steps.plan.outputs.version }}.exe" \
+          grep -qxF "FRIDAY-Portable-${{ steps.plan.outputs.version }}.exe" <<<"$names" \
             || { echo "::error::portable EXE was not uploaded — release incomplete."; exit 1; }
 
-          echo "$names" | grep -q "friday-update.json" \
+          grep -q "friday-update.json" <<<"$names" \
             || { echo "::error::update manifest was not uploaded — release incomplete."; exit 1; }
-          echo "$names" | grep -q "friday-bundle.json" \
+          grep -q "friday-bundle.json" <<<"$names" \
             || { echo "::error::build record (friday-bundle.json) was not uploaded — release incomplete."; exit 1; }
+          for required in latest.yml "FRIDAY-Setup-${{ steps.plan.outputs.version }}.exe.blockmap" SHA256SUMS.txt CHANGELOG.md; do
+            grep -qxF "$required" <<<"$names" \
+              || { echo "::error::$required was not uploaded — release incomplete."; exit 1; }
+          done
           # No asset may pass the 2 GiB GitHub accepts for one file.
           big=$(gh release view "$tag" --json assets --jq '.assets[] | select(.size >= 2147483648) | .name')
           [ -z "$big" ] || { echo "::error::an asset of $tag reaches 2147483648 bytes: $big"; exit 1; }
-          gh release view "$tag" --json isDraft --jq '.isDraft' | grep -q false \
+          [ "$(gh release view "$tag" --json isDraft --jq '.isDraft')" = false ] \
             || { echo "::error::release is still a draft."; exit 1; }
-          gh release view "$tag" --json isPrerelease --jq '.isPrerelease' | grep -q false \
+          [ "$(gh release view "$tag" --json isPrerelease --jq '.isPrerelease')" = false ] \
             || { echo "::error::official release was unexpectedly marked as a prerelease."; exit 1; }
           # A new release must be tagged at the merged main commit that was
           # built. A rebuild republishes an existing tag, which legitimately

@@ -13,10 +13,14 @@
  * scripts, or if Chromium refuses the request).
  */
 let electron = null;
-try {
-  electron = require("electron");
-} catch {
-  electron = null;
+// Only the real Electron main process loads "electron": in plain Node the package index downloads its binary on
+// require when it is missing and prints to stdout, which would break every `--json` command line.
+if (process.versions && process.versions.electron) {
+  try {
+    electron = require("electron");
+  } catch {
+    electron = null;
+  }
 }
 
 /**
@@ -24,11 +28,28 @@ try {
  * on purpose (a test double, a proxy shim) and is honoured.
  */
 const LOAD_TIME_FETCH = globalThis.fetch;
-let LOAD_TIME_UNDICI_FETCH = null;
-try {
-  LOAD_TIME_UNDICI_FETCH = require("undici").fetch;
-} catch {
-  LOAD_TIME_UNDICI_FETCH = null;
+// undici is large (its first read costs seconds on a cold disk with a virus scanner) and nothing needs it before the
+// first network call, which is long after the first window. The original `fetch` is therefore recorded the first time
+// undici is read, here or in `fetchCompat`, whichever comes first.
+let LOAD_TIME_UNDICI_FETCH;
+// Outside Electron (the test runner, the build scripts) the cost does not matter and a test double may replace
+// `undici.fetch` before the first request, so the original is recorded now, as before.
+if (!(process.versions && process.versions.electron)) {
+  try {
+    LOAD_TIME_UNDICI_FETCH = require("undici").fetch;
+  } catch {
+    LOAD_TIME_UNDICI_FETCH = null;
+  }
+}
+function loadTimeUndiciFetch() {
+  if (LOAD_TIME_UNDICI_FETCH === undefined) {
+    try {
+      LOAD_TIME_UNDICI_FETCH = require("undici").fetch;
+    } catch {
+      LOAD_TIME_UNDICI_FETCH = null;
+    }
+  }
+  return LOAD_TIME_UNDICI_FETCH;
 }
 
 let dispatcher = null;
@@ -219,7 +240,15 @@ function nodeDispatcher() {
     const { Agent, EnvHttpProxyAgent } = require("undici");
     const proxied = signature.replace(/\|/g, "") !== "" && typeof EnvHttpProxyAgent === "function";
     const trust = trustOptions();
-    const tls = trust.ca ? { connect: trust, requestTls: trust, proxyTls: trust } : {};
+    // Connect budget: 30 s for DNS + TCP + TLS (undici's 10 s reads a slow first handshake as a failure), and 500 ms per
+    // address before the next one is tried (the 250 ms default drops a slow IPv6 or IPv4 answer a good line would give).
+    const connect = {
+      timeout: 30_000,
+      autoSelectFamily: true,
+      autoSelectFamilyAttemptTimeout: 500,
+      ...trust,
+    };
+    const tls = { connect, ...(trust.ca ? { requestTls: trust, proxyTls: trust } : {}) };
     dispatcher = proxied
       ? new EnvHttpProxyAgent({
           keepAliveTimeout: 30_000,
@@ -232,7 +261,7 @@ function nodeDispatcher() {
       : new Agent({
           keepAliveTimeout: 30_000,
           connections: 8,
-          ...(trust.ca ? { connect: trust } : {}),
+          connect,
         });
     dispatcherSignature = signature;
   }
@@ -246,6 +275,108 @@ const chromiumReady = () => {
     return false;
   }
 };
+
+// ---------------------------------------------------------------------------
+// Proxy for the Node path, decided by Chromium. Redirects that are read by hand
+// (every GitHub download) cannot use Chromium's fetch, so without this a PC that
+// reaches the internet through a PAC script would have no proxy at all on that
+// path. session.resolveProxy answers exactly what the browser would use, PAC
+// rules and WPAD included; the answer is cached per host for a few minutes.
+
+const PROXY_CACHE_MS = 5 * 60_000;
+const proxyAnswers = new Map();
+const proxyAgents = new Map();
+let directAgent = null;
+
+/** "PROXY a:80; HTTPS b:443; DIRECT" as an ordered list; SOCKS entries are kept so the caller can skip them. */
+function parseProxyList(text) {
+  const out = [];
+  for (const part of String(text || "").split(";")) {
+    const hit = /^\s*(DIRECT|PROXY|HTTPS|HTTP|SOCKS5?|SOCKS4)\s*(\S*)\s*$/i.exec(part);
+    if (!hit) continue;
+    const kind = hit[1].toUpperCase();
+    if (kind === "DIRECT") out.push({ type: "direct" });
+    else if (hit[2]) {
+      const scheme = kind === "HTTPS" ? "https" : kind.startsWith("SOCKS") ? "socks" : "http";
+      out.push({ type: scheme === "socks" ? "socks" : "proxy", url: `${scheme}://${hit[2]}` });
+    }
+  }
+  return out;
+}
+
+/**
+ * What Chromium would do for `url`: { via: "proxy", url }, { via: "direct" }, or { via: "unknown" } when Chromium is not
+ * available, a proxy variable is set (it wins), the host is loopback or the answer cannot be read.
+ * `deps` injects resolve, now and env for tests.
+ */
+async function electronProxyFor(url, deps = {}) {
+  const env = deps.env || process.env;
+  const resolve =
+    deps.resolve ||
+    (chromiumReady() && electron.session?.defaultSession?.resolveProxy
+      ? (target) => electron.session.defaultSession.resolveProxy(target)
+      : null);
+  if (!resolve || envProxySet(env)) return { via: "unknown" };
+  const host = hostOf(url);
+  if (!host || isLoopback(host.replace(/:\d+$/, ""))) return { via: "unknown" };
+  const now = (deps.now || Date.now)();
+  const cached = proxyAnswers.get(host);
+  if (cached && now - cached.at < PROXY_CACHE_MS) return cached.answer;
+  let answer = { via: "unknown" };
+  try {
+    const list = parseProxyList(await resolve(String(url)));
+    const first = list.find((entry) => entry.type !== "socks");
+    if (first?.type === "proxy") answer = { via: "proxy", url: first.url };
+    else if (first?.type === "direct") answer = { via: "direct" };
+  } catch {
+    answer = { via: "unknown" };
+  }
+  proxyAnswers.set(host, { at: now, answer });
+  if (proxyAnswers.size > 64) proxyAnswers.delete(proxyAnswers.keys().next().value);
+  return answer;
+}
+
+function resetElectronProxy() {
+  proxyAnswers.clear();
+  proxyAgents.clear();
+  directAgent = null;
+}
+
+/** An undici dispatcher for the proxy Chromium chose (cached per proxy), or the plain direct one. */
+function dispatcherFor(answer) {
+  const { Agent, ProxyAgent } = require("undici");
+  const trust = trustOptions();
+  if (answer?.via === "proxy" && typeof ProxyAgent === "function") {
+    if (!proxyAgents.has(answer.url)) {
+      proxyAgents.set(
+        answer.url,
+        new ProxyAgent({
+          uri: answer.url,
+          keepAliveTimeout: 30_000,
+          connect: { timeout: 30_000, ...trust },
+          ...(trust.ca ? { requestTls: trust, proxyTls: trust } : {}),
+        }),
+      );
+    }
+    return proxyAgents.get(answer.url);
+  }
+  if (answer?.via === "direct") {
+    if (!directAgent) {
+      directAgent = new Agent({
+        keepAliveTimeout: 30_000,
+        connections: 8,
+        connect: {
+          timeout: 30_000,
+          autoSelectFamily: true,
+          autoSelectFamilyAttemptTimeout: 500,
+          ...trust,
+        },
+      });
+    }
+    return directAgent;
+  }
+  return null;
+}
 
 /**
  * fetch() with Chromium's network stack when it is available.
@@ -275,19 +406,19 @@ async function fetchCompat(url, init = {}) {
   // global fetch; otherwise the real undici one.
   // Windows' own proxy settings, read once and never in the way of a request that has none to read.
   await primeSystemProxy();
+  const original = loadTimeUndiciFetch();
   const undici = require("undici");
   const globalReplaced =
     typeof globalThis.fetch === "function" && globalThis.fetch !== LOAD_TIME_FETCH;
   const undiciFetch =
-    undici.fetch !== LOAD_TIME_UNDICI_FETCH
-      ? undici.fetch
-      : globalReplaced
-        ? globalThis.fetch
-        : undici.fetch;
+    undici.fetch !== original ? undici.fetch : globalReplaced ? globalThis.fetch : undici.fetch;
   try {
+    // Manual-redirect requests (the GitHub downloads) land here even inside Electron: ask Chromium which proxy its
+    // own rules (PAC, WPAD, system settings) would pick, so a corporate PC works on this path too.
+    const chosen = init.dispatcher ? null : dispatcherFor(await electronProxyFor(String(url)));
     return await undiciFetch(String(url), {
       ...init,
-      dispatcher: init.dispatcher || nodeDispatcher(),
+      dispatcher: init.dispatcher || chosen || nodeDispatcher(),
     });
   } catch (error) {
     throw combinedNetworkError(chromiumError, error);
@@ -342,7 +473,13 @@ function boundedInit(init = {}, ms = 20_000) {
 
 module.exports = {
   boundedInit,
+  parseProxyList,
+  electronProxyFor,
+  resetElectronProxy,
+  dispatcherFor,
   readSystemProxy,
+  windowsProxyUrl,
+  bypassList,
   primeSystemProxy,
   resetSystemProxy,
   fetchCompat,

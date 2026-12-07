@@ -30,7 +30,11 @@ const ui = require_("../../scripts/live-console.cjs") as {
     now: number,
     windowMs?: number,
   ) => number;
-  downloadDetail: (progress: { bytesDone: number; bytesTotal: number }, speed?: number) => string;
+  downloadDetail: (
+    progress: { bytesDone: number; bytesTotal: number },
+    speed?: number,
+    extra?: { etaSeconds?: number; status?: string },
+  ) => string;
   LiveLine: new (o: Record<string, unknown>) => {
     active: boolean;
     start: (label: string) => void;
@@ -239,8 +243,14 @@ describe("size and speed beside a download bar", () => {
       "37.0 MB / 95.0 MB",
     );
     expect(ui.downloadDetail({ bytesDone: 37 * MB, bytesTotal: 95 * MB }, 4.1 * MB)).toBe(
-      "37.0 MB / 95.0 MB · 4.1 MB/s",
+      "37.0 MB / 95.0 MB · 4.1 MB/s · 14s left",
     );
+    expect(
+      ui.downloadDetail({ bytesDone: 37 * MB, bytesTotal: 95 * MB }, 4.1 * MB, {
+        etaSeconds: 65,
+        status: "downloading",
+      }),
+    ).toBe("37.0 MB / 95.0 MB · 4.1 MB/s · 1m05s left · downloading");
     expect(ui.downloadDetail({ bytesDone: 0, bytesTotal: 0 })).toBe("");
   });
 

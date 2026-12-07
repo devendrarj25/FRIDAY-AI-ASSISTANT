@@ -56,7 +56,7 @@ const run = async (
 };
 
 describe("the status column lines up", () => {
-  const STATE_ROW = /^(KEPT|FIXED|STILL BROKEN|SKIPPED|NOTICE)\s/;
+  const STATE_ROW = /^(KEPT|FIXED|STILL BROKEN|NOTICE)\s/;
 
   it("every row starts with one state word of the shared vocabulary, and the step column lines up", async () => {
     const { lines } = await run(
@@ -76,9 +76,8 @@ describe("the status column lines up", () => {
     expect(new Set(column).size).toBe(1);
     expect(rows.find((line) => line.startsWith("KEPT"))).toMatch(/^KEPT\s+alpha\s+checked/);
     expect(rows.find((line) => line.startsWith("NOTICE"))).toMatch(/^NOTICE\s+beta\s+exit 1/);
-    expect(rows.find((line) => line.startsWith("SKIPPED"))).toMatch(
-      /^SKIPPED\s+gamma\s+Windows only/,
-    );
+    expect(rows.find((line) => /\bgamma\b/.test(line))).toMatch(/^KEPT\s+gamma\s+Windows only/);
+    expect(rows.some((line) => line.startsWith("SKIPPED"))).toBe(false);
     expect(lines.some((line) => /^STATE\s+STEP\s+WHAT HAPPENED$/.test(line))).toBe(true);
   });
 
@@ -153,15 +152,20 @@ describe("the list of open items is printed once, with the real count", () => {
         entry("model:a", "download failed"),
         entry("model:a", "download failed"),
         entry("friday-core-e4b-model", "missing"),
-        entry("model:opt", "skipped: not needed here"),
+        entry("model:opt", "not needed here", "model", { state: "skipped" }),
       ],
     );
-    expect(lines.filter((line) => line.includes("could not be finished here"))).toHaveLength(1);
-    expect(lines.join("\n")).toMatch(/1 item(\(s\))? could not be finished here/);
-    expect(lines.join("\n")).toContain(
-      "DOCTOR PASS - FRIDAY is ready to build and run. 1 item can",
+    // The one later item (model:a, twice recorded) is one line of the later list, never a notice.
+    expect(lines.filter((line) => /\d+ notices? open:/.test(line))).toHaveLength(0);
+    expect(lines.filter((line) => line.includes("- ") && line.includes("(a)"))).toHaveLength(1);
+    expect(
+      lines.filter((line) => line.includes("Later, in FRIDAY > Install Manager / Models:")),
+    ).toHaveLength(1);
+    expect(lines.join(" ").replace(/\s+/g, " ")).toContain(
+      "DOCTOR PASS - FRIDAY is ready to build and run: every required item is fine. 1 item installs later from FRIDAY > Install Manager / Models.",
     );
-    expect(lines.join("\n")).toContain("2 optional item(s) are off or not needed");
+    // the decisions (an optional model, a skipped one) are no count and no line
+    expect(lines.join("\n")).not.toMatch(/optional item|are off or not needed|skipped/i);
   });
 
   it("the Doctor command shares one list file with its steps", () => {
@@ -188,8 +192,8 @@ describe("B4: only a real failure turns a reused row into a NOTICE", () => {
     for (const open of [
       [entry("friday-core-e4b-model", "missing")],
       [entry("model:x", "did not finish", "model", { optional: true })],
-      [entry("model:y", "skipped: not enough memory for it")],
-      [entry("voice:z", "optional, not on disk", "voice")],
+      [entry("model:y", "not enough memory for it", "model", { state: "skipped" })],
+      [entry("voice:z", "not on disk", "voice", { optional: true })],
     ]) {
       const { result } = await run(reused, open, {}, { stamps });
       expect(result.rows[0]).toMatchObject({ ok: true, reused: true, state: "KEPT" });
@@ -206,7 +210,9 @@ describe("B4: only a real failure turns a reused row into a NOTICE", () => {
 
   it("isRealFailure reads the entry", () => {
     expect(notices.isRealFailure(entry("model:a", "HTTP 404"))).toBe(true);
-    expect(notices.isRealFailure(entry("model:a", "Off by default"))).toBe(false);
+    // The decision is read from the fields, never from the words of the reason.
+    expect(notices.isRealFailure(entry("model:a", "Off by default"))).toBe(true);
+    expect(notices.isRealFailure(entry("model:a", "x", "model", { state: "skipped" }))).toBe(false);
     expect(notices.isRealFailure(entry("model:a", "x", "model", { optional: true }))).toBe(false);
     expect(notices.isRealFailure(null)).toBe(false);
   });

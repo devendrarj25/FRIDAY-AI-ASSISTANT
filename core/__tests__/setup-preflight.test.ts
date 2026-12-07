@@ -37,6 +37,18 @@ describe("setup-windows.ps1 stays a 7-bit ASCII CRLF file", () => {
   });
 });
 
+describe("the preflight seed goes to the data root Node.js reads (F2)", () => {
+  const body = fn("Write-PcSeed");
+
+  it("resolves the FRIDAY root like the rest of the script, keeps the checkout as the fallback and measures that drive", () => {
+    expect(body).toContain("Get-FridayRootPath");
+    expect(body).toContain('if (-not $dataRoot) { $dataRoot = "$Root" }');
+    expect(body).toContain("Join-Path $dataRoot 'runtime'");
+    expect(body).toContain("Get-FreeGb $dataRoot");
+    expect(body).not.toContain("Join-Path $Root 'runtime'");
+  });
+});
+
 describe("the PC preflight runs before Step 1 and is not a step", () => {
   const body = fn("Test-PcPreflight");
 
@@ -51,7 +63,19 @@ describe("the PC preflight runs before Step 1 and is not a step", () => {
   });
 
   it("checks the Windows build, the disk, the TEMP drive, the folder name, administrator rights and nodejs.org", () => {
-    expect(body).toContain("17763");
+    expect(body).toContain("Get-FloorThresholds");
+    expect(body).toContain("Setup stops here");
+    expect(fn("Get-PcFacts")).toContain("Get-RamGb");
+    expect(fn("Get-FloorThresholds")).toContain("osMinBuild");
+    expect(fn("Get-FloorThresholds")).toContain("ramFloorGb");
+    // the built-in fallback of the script is the same floor as config/setup-thresholds.json (never a second number)
+    const floorFile = JSON.parse(
+      readFileSync(path.join(root, "config", "setup-thresholds.json"), "utf8"),
+    );
+    expect(fn("Get-FloorThresholds")).toContain(`RamGb = ${floorFile.ramFloorGb};`);
+    expect(fn("Get-FloorThresholds")).toContain(`Slack = ${floorFile.ramSlack}`);
+    expect(fn("Test-PcPreflight")).not.toMatch(/\d+ GB of RAM or more/);
+    expect(body).not.toContain("17763");
     expect(body).toMatch(/Get-DiskLevel/);
     expect(body).toMatch(/TEMP/);
     expect(body).toMatch(/Get-RootPathProblem/);
@@ -64,8 +88,15 @@ describe("the PC preflight runs before Step 1 and is not a step", () => {
 
   it("notices below 25 GB, stops (or a strict notice) below 8 GB, and names an over-long or non-ASCII folder", () => {
     const level = fn("Get-DiskLevel");
-    expect(level).toMatch(/-lt 8\b/);
-    expect(level).toMatch(/-lt 25\b/);
+    // The two lines are one config file (config/setup-thresholds.json), 8 and 25 GB when it cannot be read.
+    expect(level).toMatch(/-lt \$line\.Stop\b/);
+    expect(level).toMatch(/-lt \$line\.Low\b/);
+    const lines = fn("Get-DiskThresholds");
+    expect(lines).toContain("$stop = 8; $low = 25");
+    expect(lines).toContain("setup-thresholds.json");
+    expect(
+      JSON.parse(readFileSync(path.join(__dirname, "../../config/setup-thresholds.json"), "utf8")),
+    ).toMatchObject({ diskStopGb: 8, diskLowGb: 25 });
     expect(body).toMatch(/Stop-OrNotice/);
     expect(body).toMatch(/Write-Notice/);
     const path80 = fn("Get-RootPathProblem");
@@ -87,8 +118,8 @@ describe("the PC preflight runs before Step 1 and is not a step", () => {
     expect(show).toContain("prefetch-models.cjs");
     expect(show).toContain("--plan --record");
     expect(show).toContain("$env:FRIDAY_PLAN_PRINTED = '1'");
-    // The plan is recognised by its one-line header, and a plan already printed is never printed again.
-    expect(show).toContain("'^This PC  RAM'");
+    // The plan is recognised by its `This PC` header block, and a plan already printed is never printed again.
+    expect(show).toContain("'^This PC\\b'");
     expect(show).toContain("if ($env:FRIDAY_PLAN_PRINTED -eq '1') { return }");
     // A failed early run (no Node.js yet, or a plan that could not be made) leaves the print to Step 4, which says why.
     expect(show).toMatch(/Get-Command node\.exe/);
@@ -139,10 +170,11 @@ describe("prefetch-models --plan is silent when setup already printed it", () =>
   it("prints nothing for FRIDAY_PLAN_PRINTED=1 and the block otherwise", () => {
     const quiet = run({ FRIDAY_PLAN_PRINTED: "1" });
     expect(quiet.status).toBe(0);
-    expect(quiet.stdout).not.toContain("This PC  RAM ");
+    expect(quiet.stdout).not.toMatch(/^This PC$/m);
     const loud = run({});
-    expect(loud.stdout).toContain("This PC  RAM ");
-    expect(loud.stdout).toMatch(/ITEM +CHOICE +WHY/);
+    expect(loud.stdout).toMatch(/^This PC$/m);
+    expect(loud.stdout).toMatch(/^ {2}RAM {5}/m);
+    expect(loud.stdout).toMatch(/ROLE +PICK +WHERE +SIZE/);
   }, 240_000);
 });
 
@@ -172,7 +204,9 @@ describe.runIf(pwsh !== null && process.platform !== "win32")(
         const names = [
           "Get-LineWidth",
           "Format-Wrapped",
+          "Get-DiskThresholds",
           "Get-DiskLevel",
+          "Write-PcSeed",
           "Get-RootPathProblem",
           "Test-CloudSyncedPath",
           "ConvertTo-ProxyUrl",
@@ -202,7 +236,7 @@ describe.runIf(pwsh !== null && process.platform !== "win32")(
       }
     };
     const facts = (over: string) =>
-      `$f = @{ Build = 19045; Root = 'C:\\FRIDAY'; RootFreeGb = 120; TempPath = 'C:\\Temp\\'; TempFreeGb = 120; SameDrive = $true; IsAdmin = $false; NodeReachable = $true }\n${over}\nTest-PcPreflight $f\n`;
+      `$f = @{ Build = 22631; RamGb = 16; Root = 'C:\\FRIDAY'; RootFreeGb = 120; TempPath = 'C:\\Temp\\'; TempFreeGb = 120; SameDrive = $true; IsAdmin = $false; NodeReachable = $true }\n${over}\nTest-PcPreflight $f\n`;
 
     it("parses the whole script", () => {
       const probe =
@@ -218,14 +252,34 @@ describe.runIf(pwsh !== null && process.platform !== "win32")(
       expect(out).not.toMatch(/NOTICE|STOPNOTICE|administrator/i);
     });
 
-    it("stops below Windows build 17763", () => {
-      const out = run(facts("$f.Build = 17134") + "");
-      expect(out).toMatch(/17763/);
-      expect(out).not.toMatch(/STEP PC check/);
+    it("stops below Windows 11 (build 22000) with the measured build, the floor and the stop", () => {
+      for (const build of ["19045", "21999", "17134"]) {
+        const out = run(facts(`$f.Build = ${build}`));
+        expect(out).toContain(`Windows build ${build}`);
+        expect(out).toMatch(/22000/);
+        expect(out).toMatch(/Setup stops here/);
+        expect(out).not.toMatch(/STEP PC check/);
+      }
+      expect(run(facts("$f.Build = 22000"))).not.toMatch(/Setup stops here/);
+    });
+
+    it("stops below the 8 GB RAM floor with the measured RAM, the floor and the stop; 7.7 GB (an 8 GB PC) passes", () => {
+      for (const ram of ["2", "4", "6", "7.3"]) {
+        const out = run(facts(`$f.RamGb = ${ram}`));
+        expect(out).toContain(`${ram} GB of RAM`);
+        expect(out).toMatch(/floor is 8 GB/);
+        expect(out).toMatch(/with 8 GB of RAM or more/);
+        expect(out).toMatch(/Setup stops here/);
+      }
+      expect(run(facts("$f.RamGb = 7.7"))).not.toMatch(/Setup stops here/);
+      expect(run(facts("$f.RamGb = 8"))).not.toMatch(/Setup stops here/);
+      expect(run(facts("$f.RamGb = 15.8"))).not.toMatch(/Setup stops here/);
+      expect(run(facts("$f.RamGb = 128"))).not.toMatch(/Setup stops here/);
+      expect(run(facts("$f.RamGb = -1"))).not.toMatch(/Setup stops here/);
     });
 
     it("names no Node.js major in the old-Windows message and points at the official platform list", () => {
-      const out = run(facts("$f.Build = 17134") + "");
+      const out = run(facts("$f.Build = 19045") + "");
       expect(out).not.toMatch(/Node\.js \d/);
       expect(out).toContain(
         "https://github.com/nodejs/node/blob/main/BUILDING.md#supported-platforms",

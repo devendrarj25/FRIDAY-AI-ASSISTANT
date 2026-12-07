@@ -29,6 +29,10 @@ const REASONS = {
   "deferred-lag": "FRIDAY is busy",
   "deferred-pressure": "the PC is short of memory",
   "deferred-power": "the PC is saving power",
+  "deferred-halt": "everything is stopped",
+  "exceeds-capacity": "it needs more memory than this PC has",
+  cancelled: "everything is stopped",
+  expired: "memory did not free up in time",
 };
 
 const mb = (gb) => {
@@ -78,6 +82,25 @@ function boundedForVoice(asked, ms) {
   });
 }
 
+/**
+ * Where a local chat model is planned to run, from the router's fit (`hardwareFit`): all on the GPU, all on the CPU,
+ * or a hybrid with the share that fits video memory. A model bigger than free video memory is never booked as all GPU.
+ * Returns the governor spec placement and the one option in GB (video memory and RAM) for the legacy placement.
+ */
+function placementOf(fit) {
+  const need = Number(fit?.needGb);
+  const onGpu = fit?.offload === "gpu" || fit?.offload === "gpu-if-supported";
+  const vram = Math.max(0, Number(fit?.useVramGb) || 0);
+  if (!onGpu) return { placement: { kind: "cpu" }, option: { ramGb: need, hint: null } };
+  if (fit.fit === "split" && vram > 0 && vram < need) {
+    return {
+      placement: { kind: "hybrid", gpuShare: vram / need },
+      option: { vramGb: vram, ramGb: need - vram, hint: null },
+    };
+  }
+  return { placement: { kind: "gpu" }, option: { vramGb: need, hint: null } };
+}
+
 /** One plain line for a refusal: what could not load and why, with no jargon. */
 function refusalLine(label, reason) {
   const why =
@@ -118,7 +141,10 @@ function createLoadLeases({
    */
   async function acquire(spec = {}) {
     if (!enabled) return none();
-    const options = toOptions(spec.options);
+    // `fixed`: the caller's first option is the plan. No smaller or CPU alternative is offered, so a local chat model
+    // keeps its planned size and placement; the governor's answer is granted, queued or refused, never shrunk.
+    const allOptions = toOptions(spec.options);
+    const options = spec.fixed === true ? allOptions.slice(0, 1) : allOptions;
     if (!options.length) return none();
     const priority = Object.hasOwn(QUEUE_WAIT_MS, spec.priority) ? spec.priority : "background";
     const waitMs = Number.isFinite(spec.waitMs)
@@ -134,6 +160,12 @@ function createLoadLeases({
         priority,
         options,
         queue: waitMs > 0,
+        ...(spec.fixed === true ? { fixed: true } : {}),
+        ...(spec.spec && typeof spec.spec === "object" ? { spec: spec.spec } : {}),
+        // Bookkeeping only: the lease is placed as before (free memory, smaller options) and carries this spec so the
+        // governor's plan sees what is held (a speech worker whose size is chosen by the placement).
+        ...(spec.bookSpec && typeof spec.bookSpec === "object" ? { bookSpec: spec.bookSpec } : {}),
+        ...(spec.resident === true ? { resident: true } : {}),
         ttlMs: Number(spec.ttlMs) > 0 ? Number(spec.ttlMs) : RESIDENT_TTL_MS,
         ...(typeof spec.alive === "function" ? { alive: spec.alive } : {}),
         ...(typeof spec.onPause === "function" ? { onPause: spec.onPause } : {}),
@@ -201,7 +233,7 @@ function createLoadLeases({
    * can degrade (skip the model, or load anyway when it must never block). A load that has started is never
    * abandoned and its own errors pass through.
    */
-  async function runLoad(priority, fn, { waitMs } = {}) {
+  async function runLoad(priority, fn, { waitMs, deadlineMs, onTimeout } = {}) {
     if (!enabled || typeof governor.run !== "function") return { ran: true, value: await fn() };
     const rank = Object.hasOwn(SLOT_WAIT_MS, priority) ? priority : "background";
     const limit = Number.isFinite(waitMs) ? Math.max(0, waitMs) : SLOT_WAIT_MS[rank];
@@ -219,12 +251,21 @@ function createLoadLeases({
           clearTimeout(timer);
           return fn();
         },
-        { priority: rank, signal: controller.signal },
+        {
+          priority: rank,
+          signal: controller.signal,
+          ...(Number.isFinite(deadlineMs) ? { deadlineMs } : {}),
+          ...(typeof onTimeout === "function" ? { onTimeout } : {}),
+        },
       );
       return { ran: true, value };
     } catch (error) {
-      if (started) throw error;
       const code = error && typeof error === "object" ? error.code : null;
+      if (code === "DEADLINE") {
+        log("load lease: a model load ran over its deadline and was stopped");
+        return { ran: false, reason: "deadline" };
+      }
+      if (started) throw error;
       if (code === "CANCELLED" || code === "QUEUE_FULL") {
         log(`load lease: a model load was not started (${code})`);
         return { ran: false, reason: code === "QUEUE_FULL" ? "queue-full" : "waited" };
@@ -235,13 +276,14 @@ function createLoadLeases({
     }
   }
 
-  return { enabled, acquire, runLoad };
+  return { enabled, acquire, runLoad, placementOf };
 }
 
 module.exports = {
   createLoadLeases,
   toOptions,
   refusalLine,
+  placementOf,
   QUEUE_WAIT_MS,
   SLOT_WAIT_MS,
   VOICE_BOUND_MS,

@@ -66,7 +66,10 @@ function writeMarker(root, tool, info = {}) {
     const dir = toolRoot(root, tool);
     fs.mkdirSync(dir, { recursive: true });
     const bin = String(info.bin || tool.archiveBin || "").replace(/\\/g, "/");
-    const binSha256 = bin ? hashFile(path.join(dir, ...bin.split("/"))) : "";
+    // A program FRIDAY did not unpack (source "winget") is located, not owned: its hash is not pinned, a package
+    // manager may replace it at any time.
+    const located = info.source === "winget";
+    const binSha256 = bin && !located ? hashFile(path.join(dir, ...bin.split("/"))) : "";
     fs.writeFileSync(
       path.join(dir, MARKER),
       JSON.stringify({
@@ -74,6 +77,7 @@ function writeMarker(root, tool, info = {}) {
         version: info.version || tool.pinVersion || null,
         bin,
         ...(binSha256 ? { binSha256 } : {}),
+        ...(located ? { source: "winget" } : {}),
         url: info.url || tool.installerUrl || null,
         sha256: info.sha256 || tool.sha256 || null,
         at: Date.now(),
@@ -94,7 +98,11 @@ function installedBin(root, tool, exists = fs.existsSync) {
   const base = toolRoot(root, tool);
   const marker = readMarker(root, tool);
   if (marker?.bin) {
-    const bin = path.join(base, ...String(marker.bin).split("/"));
+    // A program a package manager put elsewhere (winget, an MSI) is recorded with its full path.
+    // The marker keeps forward slashes; the path returned is in this platform's own form.
+    const bin = path.isAbsolute(String(marker.bin))
+      ? path.normalize(String(marker.bin))
+      : path.join(base, ...String(marker.bin).split("/"));
     if (exists(bin)) return { bin, version: marker.version || tool.pinVersion || null, marker };
   }
   if (tool.archiveBin) {
@@ -113,6 +121,7 @@ function installedBin(root, tool, exists = fs.existsSync) {
 function verifyBin(root, tool, hash = hashFile) {
   const found = installedBin(root, tool);
   if (!found?.marker) return { ok: true, managed: false };
+  if (found.marker.source === "winget") return { ok: true, managed: false };
   const recorded = String(found.marker.binSha256 || "").toLowerCase();
   if (!recorded) return { ok: false, managed: true, reason: "no program hash was recorded" };
   const actual = String(hash(found.bin) || "").toLowerCase();

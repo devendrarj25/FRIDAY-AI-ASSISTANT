@@ -2126,3 +2126,17 @@ describe("build record in the publishing workflows", () => {
     expect(testBuild).not.toContain("build-friday-models");
   });
 });
+
+describe("release confirm step matches asset names exactly", () => {
+  it("greps the installer and portable names with -qxF so a .blockmap cannot satisfy them", () => {
+    const yml = fs.readFileSync(
+      path.join(__dirname, "../../.github/workflows/release.yml"),
+      "utf8",
+    );
+    expect(yml).toMatch(/grep -qxF "FRIDAY-Setup-\$\{\{ steps\.plan\.outputs\.version \}\}\.exe"/);
+    expect(yml).toMatch(
+      /grep -qxF "FRIDAY-Portable-\$\{\{ steps\.plan\.outputs\.version \}\}\.exe"/,
+    );
+    expect(yml).not.toMatch(/grep -q "FRIDAY-(Setup|Portable)-/);
+  });
+});

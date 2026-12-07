@@ -9,6 +9,7 @@
 
 import { withDeadline } from "./brain/turn-timing";
 import { redactRunText } from "./self/run-receipt";
+import { governance } from "./self/governance";
 
 export type SearchResult = { title: string; url: string; snippet: string };
 
@@ -400,7 +401,6 @@ export async function webInteract(
   if (!pageActionNeedsApproval(action, extra)) {
     return runPageAction(action, options);
   }
-  const { governance } = await import("./self/governance");
   const holder: { result: PageInteractResult | null } = { result: null };
   const decision = await governance.submit({
     kind: "research",

@@ -362,6 +362,117 @@ describe("choosing the engine from the ordered folders", () => {
   });
 });
 
+describe("FRIDAY Core follows the chat plan of this PC", () => {
+  const launch = (extra: Record<string, unknown> = {}) =>
+    llama.coreLaunch(dir, { stat: disk(), facts: FACTS, port: 40555, key: "k", cpus: 4, ...extra });
+  const at = (args: string[], flag: string) => args[args.indexOf(flag) + 1];
+
+  it("serves the plan's window (not the manifest's fixed one) and its speed settings: flash attention, f16 up to 16k, the card's headroom, physical cores", async () => {
+    official();
+    const plain = await launch({ chatPlan: null, backend: "cuda", env: {} });
+    expect(plain.ok).toBe(true);
+    expect(at(plain.args, "-c")).toBe("8192");
+    expect(plain.args).not.toContain("--fit-target");
+    const planned = await launch({
+      backend: "cuda",
+      env: {},
+      chatPlan: {
+        numCtx: 12288,
+        runtime: { tuning: true, fitTargetMb: 1024, physicalCores: 6, kvCache: "f16" },
+      },
+    });
+    expect(planned.ctx).toBe(12288);
+    expect(at(planned.args, "-c")).toBe("12288");
+    // the one thread rule: 6 physical cores = 1 interface, 1 speech, 4 for the model
+    expect(at(planned.args, "-t")).toBe("4");
+    expect(at(planned.args, "-fa")).toBe("on");
+    expect(at(planned.args, "--fit-target")).toBe("1024");
+    expect(planned.args).not.toContain("-ctk");
+    // above 16k the cache is q8_0, one rule with Ollama
+    const wide = await launch({
+      backend: "cuda",
+      env: {},
+      chatPlan: {
+        numCtx: 32768,
+        runtime: { tuning: true, fitTargetMb: null, physicalCores: null },
+      },
+    });
+    expect(at(wide.args, "-ctk")).toBe("q8_0");
+    // speculative decoding stays off until a measured gain turns it on
+    expect(wide.args).not.toContain("--spec-type");
+    // the plan can be switched off, and a plan without tuning leaves the old command line
+    const off = await launch({
+      backend: "cuda",
+      env: { FRIDAY_LLAMA_SPEED: "0" },
+      chatPlan: { numCtx: 12288, runtime: { tuning: true } },
+    });
+    expect(at(off.args, "-c")).toBe("12288");
+    expect(off.args).not.toContain("--fit-target");
+    expect(at(off.args, "-fa")).toBe("auto");
+  });
+
+  it("the default launch path (no speed tuning) follows the one thread rule with the measured topology", async () => {
+    official();
+    const threads = async (runtime: object, cpus = 16) =>
+      Number(
+        at(
+          (await launch({ backend: "cpu", env: {}, cpus, chatPlan: { numCtx: 8192, runtime } }))
+            .args,
+          "-t",
+        ),
+      );
+    // 8 physical cores: the old logical budget gave 8 threads on top of speech and the interface
+    expect(await threads({ tuning: false, physicalCores: 8 })).toBe(5);
+    // a hybrid chip: the interface sits on an efficiency core, the model takes the performance cores minus speech
+    expect(
+      await threads({ tuning: false, physicalCores: 14, performanceCores: 6, efficiencyCores: 8 }),
+    ).toBe(4);
+    // a hybrid chip with few performance cores borrows efficiency cores, never one thread
+    expect(
+      await threads(
+        { tuning: false, physicalCores: 10, performanceCores: 2, efficiencyCores: 8 },
+        12,
+      ),
+    ).toBe(4);
+    // nothing measured: the logical budget stays
+    expect(await threads({ tuning: false })).toBe(8);
+    const rec = (runtime: object) =>
+      llama.readChatPlan(dir, { readFile: () => JSON.stringify({ numCtx: 8192, runtime }) })
+        .runtime;
+    expect(rec({ physicalCores: 14, performanceCores: 6, efficiencyCores: 8 })).toMatchObject({
+      performanceCores: 6,
+      efficiencyCores: 8,
+    });
+    expect(rec({ physicalCores: 8, performanceCores: -1 })).not.toHaveProperty("performanceCores");
+  });
+
+  it("reads the record the desktop wrote (<root>/runtime/chat-ctx.json) and ignores a bad one", async () => {
+    official();
+    const good = {
+      schema: 1,
+      numCtx: 16384,
+      runtime: { tuning: true, fitTargetMb: 1229, physicalCores: 8, kvCache: "f16" },
+    };
+    const read = (value: unknown) =>
+      llama.readChatPlan(dir, { readFile: () => JSON.stringify(value) });
+    expect(read(good)).toEqual({
+      numCtx: 16384,
+      runtime: { tuning: true, fitTargetMb: 1229, physicalCores: 8, kvCache: "f16" },
+    });
+    expect(read({ ...good, numCtx: 100 })).toBeNull();
+    expect(read({ ...good, numCtx: "big" })).toBeNull();
+    expect(
+      read({ ...good, runtime: { tuning: true, fitTargetMb: -5, physicalCores: 9999 } }).runtime,
+    ).toMatchObject({
+      fitTargetMb: null,
+      physicalCores: null,
+    });
+    expect(llama.readChatPlan(dir, { readFile: () => "not json" })).toBeNull();
+    const via = await launch({ backend: "cuda", env: {}, readFile: () => JSON.stringify(good) });
+    expect(at(via.args, "-c")).toBe("16384");
+  });
+});
+
 describe("starting the engine and the standby", () => {
   it("an own build that never comes up is recorded and the official engine takes over; a second failure demotes it", async () => {
     official();

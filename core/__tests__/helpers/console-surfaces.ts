@@ -380,8 +380,13 @@ export const SURFACES: Surface[] = [
           ok: true,
           phases: [{ name: "prepare-environment", status: "ok", detail: "environment ready" }],
           notices: [
-            { id: "h", label: `Voice model: ${LONG.label}`, reason: LONG.reason },
-            { id: "l", label: "Local engine: llama.cpp (llama-server)", reason: "missing" },
+            { id: "h", label: `Voice model: ${LONG.label}`, reason: LONG.reason, required: true },
+            {
+              id: "l",
+              label: "Local engine: llama.cpp (llama-server)",
+              reason: "missing",
+              required: true,
+            },
           ],
         },
         repo,
@@ -406,7 +411,9 @@ export const SURFACES: Surface[] = [
   {
     name: "prefetch plan table",
     render: (c) => prefetch.planTable(planFixture, { width: consoleOf(c), root: repo }),
-    words: ["extraordinarily"],
+    // R10: the table prints the PC and what it gets (role, pick, place, size), never a reason: the long reasons sit in
+    // the plan decisions and the delta table below; every line still has to fit and no printed word may be cut.
+    words: ["NVIDIA", "GeForce"],
   },
   {
     name: "prefetch plan delta table",

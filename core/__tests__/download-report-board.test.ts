@@ -1,7 +1,8 @@
 /**
  * The one finished-download line of setup, Doctor and the build (scripts/download-board.cjs): a downloaded and checked
  * file shows its size, elapsed time, average speed and `sha256 ok`; a file that was already on disk shows no speed and no
- * `in 0s`; a skipped file shows no bar and its reason on its own wrapped line. Pure functions and fake streams only.
+ * `in 0s`; a file this PC does not need draws nothing (no row, no word, no reason: that is plan data) and a failed file
+ * wraps its reason. Pure functions and fake streams only.
  */
 import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
@@ -115,21 +116,25 @@ describe("a finished download row", () => {
     expect(done).toContain("DONE  74 wheels  388.0 MB in 1m12s  5.4 MB/s  sha256 ok");
   });
 
-  it("a skipped row has no bar and no percent, and its reason sits on its own wrapped lines", () => {
+  it("a skipped row draws nothing at all: no word, no bar, no percent, no reason", () => {
     const reason =
       "needs a verified GPU (cuBLAS 12, cuDNN 9) and 16 GB of RAM, which this PC does not have right now";
-    const text = board.renderRow({ id: "stt-medium", state: "skipped", note: reason }, 16, 80);
+    expect(board.renderRow({ id: "stt-medium", state: "skipped", note: reason }, 16, 80)).toBe("");
+  });
+
+  it("a failed row wraps its reason on the lines under the word and cuts none of it", () => {
+    const reason =
+      "needs a verified GPU (cuBLAS 12, cuDNN 9) and 16 GB of RAM, which this PC does not have right now";
+    const text = board.renderRow({ id: "stt-medium", state: "failed", note: reason }, 16, 60);
     const lines = text.split("\n");
-    expect(lines[0]).toBe("stt-medium       SKIPPED");
-    expect(lines.length).toBeGreaterThan(2);
-    for (const line of lines) expect(line.length).toBeLessThanOrEqual(79);
-    expect(text).not.toMatch(/\[#|\[-|100%|DONE|MB\/s/);
-    // Nothing of the reason is cut: every word is on one of the lines.
+    expect(lines.length).toBeGreaterThan(1);
+    for (const line of lines) expect(line.length).toBeLessThanOrEqual(59);
+    expect(lines.join(" ").replace(/\s+/g, " ")).toContain("FAILED");
     expect(
       lines
-        .slice(1)
-        .map((line) => line.trim())
-        .join(" "),
+        .join(" ")
+        .replace(/^.*?FAILED\s+/, "")
+        .replace(/\s+/g, " "),
     ).toBe(reason);
   });
 
@@ -139,7 +144,7 @@ describe("a finished download row", () => {
     expect(board.paint(failed, "failed")).toContain("\x1b[31m");
   });
 
-  it("paints sha256 ok green and skipped yellow, and the plain words stay the same", () => {
+  it("paints sha256 ok green, and the plain words stay the same", () => {
     const done = board.renderRow({
       id: "x",
       state: "done",
@@ -150,10 +155,10 @@ describe("a finished download row", () => {
     const painted = board.paint(done, "done");
     expect(painted).toContain("\x1b[32msha256 ok");
     expect(strip(painted)).toBe(done.replace(/\[#+\]/, "▬".repeat(24)));
-    // The board paints a row line by line: the tag line, then the reason lines dim.
-    const [tag] = board.renderRow({ id: "y", state: "skipped", note: "no" }).split("\n");
-    const skipped = board.paint(tag!, "skipped");
-    expect(skipped).toContain("\x1b[33mSKIPPED");
+    // nothing a PC does not get is ever painted
+    expect(
+      board.paint(board.renderRow({ id: "y", state: "skipped", note: "no" }), "skipped"),
+    ).not.toMatch(/SKIPPED/);
   });
 });
 
@@ -203,7 +208,7 @@ describe("the board and its finish()", () => {
     expect(lines.join("\n")).not.toContain("sha256");
   });
 
-  it("a present file and a skipped file count as ready but a skipped one adds no bytes", () => {
+  it("a present file and a skipped file count as ready, a skipped one adds no bytes and prints no line", () => {
     const lines: string[] = [];
     clockAt.set(0);
     const ui = plainBoard(lines);
@@ -217,11 +222,12 @@ describe("the board and its finish()", () => {
     expect(total).toMatchObject({ done: 2, count: 2, bytesDone: 100 * MB, bytesTotal: 100 * MB });
     const text = lines.join("\n");
     expect(text).toContain("KEPT  100.0 MB  already on disk");
-    expect(text).toMatch(/b\s+SKIPPED\n\s+needs a GPU/);
+    expect(text).not.toMatch(/SKIPPED|needs a GPU/);
+    expect(lines.every((line) => line.trim() !== "")).toBe(true);
     expect(text).toContain("2/2 ready  100.0 MB");
   });
 
-  it("a skipped row takes more than one terminal line and the redraw counts every one of them", () => {
+  it("a failed row takes more than one terminal line and the redraw counts every one of them, a skipped row none", () => {
     let out = "";
     const stream = { isTTY: true, columns: 60, rows: 40, write: (t: string) => void (out += t) };
     clockAt.set(0);
@@ -235,10 +241,11 @@ describe("the board and its finish()", () => {
     ui.start([
       { id: "a", approxBytes: 1 * MB },
       { id: "b", approxBytes: 1 * MB },
+      { id: "c", approxBytes: 1 * MB },
     ]);
+    ui.finish("c", { ok: true, skipped: true, note: "needs a GPU" });
     ui.finish("b", {
-      ok: true,
-      skipped: true,
+      ok: false,
       note: "this reason is long enough to need a second and a third line on a narrow console",
     });
     out = "";
@@ -247,8 +254,9 @@ describe("the board and its finish()", () => {
       .replace(/\x1b\[[0-9]*[AK]/g, "")
       .trimEnd()
       .split("\n");
-    // a, b (skipped, 3 lines or more), ALL
-    expect(rows.length).toBeGreaterThanOrEqual(5);
+    // a, b (failed, 3 lines or more), ALL; c (skipped) has no line
+    expect(rows.length).toBeGreaterThanOrEqual(4);
+    expect(rows.join("\n")).not.toMatch(/SKIPPED|needs a GPU/);
     for (const line of rows) expect(line.length).toBeLessThanOrEqual(59);
     expect(out).toContain(`\x1b[${rows.length}A`);
     ui.stop();

@@ -17,8 +17,10 @@ const crypto = require("crypto");
 const { compareBuilds } = require("./release-engine-loader.cjs").releaseEngine();
 
 const credentials = require("./credentials.cjs");
+const safeWrite = require("./safe-write.cjs");
 // Loaded up front so net-fetch notes the global fetch before anything replaces it.
 const { fetchCompat } = require("./net-fetch.cjs");
+const netCause = require("./net-cause.cjs");
 
 const API = "https://api.github.com";
 
@@ -105,6 +107,10 @@ const DEFAULTS = {
   testAppliedRef: null, // last test build installed — never touches stable state
   testAppliedAt: 0,
   lastCheck: 0,
+  lastCheckError: "", // why the last background check failed (non-secret)
+  lastFailedAt: 0,
+  nextRetryAt: 0, // when the background check tries again after a failure
+  sourceZipBytes: 0, // size of the last source archive, the estimate for the next progress bar
   history: [],
 };
 
@@ -131,11 +137,10 @@ function isTestRelease(release = {}) {
 /** Read the stored config on disk (token excluded — it is never kept here). */
 function readStored(root) {
   if (!root) return { ...DEFAULTS };
-  try {
-    return { ...DEFAULTS, ...JSON.parse(fs.readFileSync(configFile(root), "utf8")) };
-  } catch {
-    return { ...DEFAULTS };
-  }
+  // A half-written github.json falls back to its last good copy (.bak) before the defaults, so the connected repo
+  // and the channel are not lost to a power cut.
+  const { value } = safeWrite.readJsonSafe(configFile(root), null);
+  return value && typeof value === "object" ? { ...DEFAULTS, ...value } : { ...DEFAULTS };
 }
 
 /**
@@ -163,7 +168,9 @@ function adoptConfigToken(root, token) {
       if (!stored.token) return;
       delete stored.token;
       try {
-        fs.writeFileSync(configFile(root), JSON.stringify(stored, null, 2));
+        safeWrite.writeJsonSafe(configFile(root), stored);
+        // The rolling copy still holds the historical token: drop it, the encrypted store has the token now.
+        fs.rmSync(`${configFile(root)}.bak`, { force: true });
       } catch {
         /* the credential store is authoritative from now on regardless */
       }
@@ -212,7 +219,7 @@ function writeStoredConfig(root, patch) {
 
   if (typeof next.repo === "string") next.repo = normalizeRepo(next.repo);
   fs.mkdirSync(path.dirname(configFile(root)), { recursive: true });
-  fs.writeFileSync(configFile(root), JSON.stringify(next, null, 2));
+  safeWrite.writeJsonSafe(configFile(root), next);
   return {
     ok: true,
     config: {
@@ -263,6 +270,56 @@ const etagKey = (cfg, endpoint) =>
 const clockTime = (ms) =>
   new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
+/**
+ * What a response says about the token and the request budget: classic tokens list their scopes in
+ * X-OAuth-Scopes (fine-grained tokens send none), and X-RateLimit-* tell how many requests are left.
+ */
+function responseMeta(res) {
+  const get = (name) => res.headers?.get?.(name);
+  const raw = get("x-oauth-scopes");
+  const limit = Number(get("x-ratelimit-limit"));
+  const remaining = Number(get("x-ratelimit-remaining"));
+  const reset = Number(get("x-ratelimit-reset"));
+  return {
+    ...(raw !== null && raw !== undefined
+      ? {
+          scopes: String(raw)
+            .split(",")
+            .map((part) => part.trim())
+            .filter(Boolean),
+        }
+      : {}),
+    ...(Number.isFinite(limit) && get("x-ratelimit-limit") !== null
+      ? { rate: { limit, remaining, resetAt: reset * 1000 || 0 } }
+      : {}),
+  };
+}
+
+/**
+ * Can this token read a repository? Classic tokens need "repo" for a private one ("public_repo" is
+ * enough only for a public one); a fine-grained token sends no scope header and is judged by the
+ * repository answer alone. Returns { kind, scopes, sufficient, message }.
+ */
+function tokenScopeReport({ token, scopes, repoPrivate }) {
+  if (!token) return { kind: "none", scopes: [], sufficient: !repoPrivate, message: "" };
+  if (!Array.isArray(scopes)) {
+    return { kind: "fine-grained", scopes: [], sufficient: true, message: "" };
+  }
+  const has = (name) => scopes.includes(name);
+  const full = has("repo");
+  const sufficient = repoPrivate ? full : full || has("public_repo");
+  return {
+    kind: "classic",
+    scopes,
+    sufficient,
+    message: sufficient
+      ? ""
+      : repoPrivate
+        ? "This classic token has no repo scope, so it cannot read a private repository. Give it the repo scope, or use a fine-grained token with Contents: Read-only."
+        : "This classic token has neither repo nor public_repo, so GitHub may refuse downloads. Give it public_repo, or use a fine-grained token with Contents: Read-only.",
+  };
+}
+
 async function api(cfg, endpoint, { method = "GET", body } = {}) {
   // The update path only reads. A write that reaches it is a bug, so it stops here.
   if (cfg.readOnly && String(method).toUpperCase() !== "GET") {
@@ -303,17 +360,27 @@ async function api(cfg, endpoint, { method = "GET", body } = {}) {
       }
       // No network, DNS or proxy failure — this is not an auth problem, so the
       // stored credential must never be discarded because of it.
+      // Say the true cause (certificate, DNS, timeout, proxy), never a blanket "offline".
+      const cause = netCause.classifyNetworkError(error);
       return {
         ok: false,
         status: 0,
         offline: true,
-        error: "GitHub is unreachable — FRIDAY is offline or blocked by the network.",
+        cause: cause.kind,
+        error: `GitHub is unreachable: ${netCause.describeNetworkError(error)}.`,
         detail: String(error?.message || error),
       };
     }
   }
   if (res.status === 304 && cached) {
-    return { ok: true, status: 200, body: structuredClone(cached.body), cached: true };
+    return {
+      ok: true,
+      status: 200,
+      body: structuredClone(cached.body),
+      cached: true,
+      ...(cached.meta || {}),
+      etag: cached.etag,
+    };
   }
   const text = await res.text();
   let parsed = null;
@@ -359,12 +426,13 @@ async function api(cfg, endpoint, { method = "GET", body } = {}) {
   }
 
   const etag = isRead ? res.headers?.get?.("etag") : "";
+  const meta = responseMeta(res);
   if (etag) {
     etagCache.delete(key);
-    etagCache.set(key, { etag, body: structuredClone(parsed) });
+    etagCache.set(key, { etag, body: structuredClone(parsed), meta });
     if (etagCache.size > ETAG_LIMIT) etagCache.delete(etagCache.keys().next().value);
   }
-  return { ok: true, status: res.status, body: parsed };
+  return { ok: true, status: res.status, body: parsed, ...meta, ...(etag ? { etag } : {}) };
 }
 
 /** Verify the connection and report what FRIDAY can see. */
@@ -444,7 +512,13 @@ async function testUpdateSource(root, override = {}) {
         }
       : null;
   const tokenScope = !cfg.token ? "none" : canWrite ? "write-capable" : "read-only";
+  const scopeReport = tokenScopeReport({
+    token: cfg.token,
+    scopes: repo.scopes,
+    repoPrivate: repo.body.private === true,
+  });
   const notes = [];
+  if (scopeReport.message) notes.push(scopeReport.message);
   if (!cfg.token && repo.body.private !== true) {
     notes.push("Public repository: no token is needed. Add one only if GitHub rate-limits you.");
   }
@@ -457,7 +531,13 @@ async function testUpdateSource(root, override = {}) {
       "This token can also write to the repository. Updates only read, but a read-only token (Contents: Read-only) is safer.",
     );
   }
-  if (!official && !test) {
+  if (!list.ok) {
+    notes.push(
+      cfg.token
+        ? "The token can see the repository but cannot read its releases. Set Contents: Read-only (classic token: the repo scope), then test again."
+        : `The releases could not be read (${list.error || "no answer"}).`,
+    );
+  } else if (!official && !test) {
     notes.push(
       "No release is published yet, so there is nothing to install. Source updates still work from the branch.",
     );
@@ -471,6 +551,10 @@ async function testUpdateSource(root, override = {}) {
     authenticated: Boolean(cfg.token),
     tokenKind: cfg.tokenKind,
     tokenScope,
+    tokenType: scopeReport.kind,
+    tokenScopes: scopeReport.scopes,
+    tokenScopeSufficient: scopeReport.sufficient,
+    ...(repo.rate ? { rateLimit: repo.rate } : {}),
     readOnly: tokenScope !== "write-capable",
     latestOfficial: summary(official),
     latestTest: summary(test),
@@ -692,8 +776,11 @@ function mapReleaseAsset(a = {}) {
 }
 
 /** Prefer the GitHub API asset endpoint; fall back to the browser download URL. */
-function assetDownloadUrl(asset, repo) {
+function assetDownloadUrl(asset, repo, token) {
   if (!asset) return "";
+  // A public repository read without a token goes through github.com, which is not counted against the
+  // 60-requests-an-hour anonymous API limit. A stored token keeps the API URL (the only one a private repo serves).
+  if (token === "" && /^https:\/\/github\.com\//i.test(String(asset.url || ""))) return asset.url;
   if (asset.apiUrl) return asset.apiUrl;
   if (asset.id && repo) return `${API}/repos/${repo}/releases/assets/${asset.id}`;
   return asset.url || "";
@@ -744,6 +831,17 @@ function sha256File(file) {
   return hash.digest("hex");
 }
 
+/** Same digest, streamed: a 250 MB installer is hashed without holding the main thread's turn. */
+function sha256FileAsync(file) {
+  return new Promise((resolve, reject) => {
+    const hash = require("crypto").createHash("sha256");
+    fs.createReadStream(file)
+      .on("data", (chunk) => hash.update(chunk))
+      .on("error", reject)
+      .on("end", () => resolve(hash.digest("hex")));
+  });
+}
+
 function looksLikeHtmlFile(file) {
   const fd = fs.openSync(file, "r");
   const buf = Buffer.alloc(96);
@@ -763,11 +861,82 @@ function looksLikeHtmlFile(file) {
  * downloaded is the file GitHub Actions built. A release without a manifest is
  * treated as unverified, never as trusted.
  */
-async function releaseManifest(cfgIn, assets = []) {
+const manifestCache = new Map();
+const MANIFEST_CACHE_LIMIT = 32;
+
+/** The manifest and checksum assets of a tag are immutable files: the same asset ids read the same bytes. */
+function manifestCacheKey(cfg, assets) {
+  const pick = (re) => assets.find((a) => re.test(a.name || ""));
+  const manifest = pick(/friday-update\.json$/i);
+  const sums = pick(/^SHA256SUMS(\.txt)?$/i);
+  if (!manifest && !sums) return "";
+  const id = (a) => (a ? `${a.id ?? a.name}:${a.bytes ?? 0}` : "-");
+  return `${cfg.repo}|${id(manifest)}|${id(sums)}`;
+}
+
+async function readReleaseManifest(cfgIn, assets = []) {
   const cfg = updateCfg(cfgIn);
+  const cacheKey = manifestCacheKey(cfg, assets);
+  const hit = cacheKey ? manifestCache.get(cacheKey) : null;
+  if (hit) return structuredClone(hit);
+  const fresh = await readReleaseManifestUncached(cfg, assets);
+  // Only a complete answer is kept: a blip ("unreadable") or a missing file is asked again next time.
+  if (cacheKey && fresh.status === "ok") {
+    manifestCache.delete(cacheKey);
+    manifestCache.set(cacheKey, structuredClone(fresh));
+    if (manifestCache.size > MANIFEST_CACHE_LIMIT)
+      manifestCache.delete(manifestCache.keys().next().value);
+  }
+  return fresh;
+}
+
+async function readReleaseManifestUncached(cfg, assets = []) {
   const asset = assets.find((a) => /friday-update\.json$/i.test(a.name || ""));
+  const sums = await readChecksumFile(cfg, assets);
+  // No manifest asset: the release really publishes none, which is the only case that is "unverified"
+  // (unless SHA256SUMS.txt names the files, which then verifies them on its own).
+  if (!asset) return sumsOnly(sums);
+  const url = assetDownloadUrl(asset, cfg.repo, cfg.token || "");
+  if (!url) return sumsOnly(sums);
+  // A network blip is not a missing manifest: one retry, then the answer is "unreadable" (try again), never "missing".
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const res = await require("./resilient-download.cjs").followRedirects(url, {
+        headers: { "user-agent": "FRIDAY", accept: "application/octet-stream" },
+        auth: cfg.token ? { authorization: `Bearer ${cfg.token}` } : null,
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (!res.ok) {
+        await cancelBody(res);
+        if (res.status === 404 || res.status === 410) return sumsOnly(sums);
+        continue;
+      }
+      const body = await res.json();
+      return body && Array.isArray(body.assets)
+        ? mergeChecksums(body, sums)
+        : sumsOnly(sums, "unreadable");
+    } catch {
+      /* retry once */
+    }
+  }
+  return sumsOnly(sums, "unreadable");
+}
+
+/** SHA256SUMS.txt lines ("<sha256>  <name>") as a name -> digest map. */
+function parseChecksumFile(text) {
+  const map = new Map();
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const hit = /^([a-f0-9]{64})\s+\*?(.+?)\s*$/i.exec(line.trim());
+    if (hit) map.set(hit[2], hit[1].toLowerCase());
+  }
+  return map;
+}
+
+/** The release's SHA256SUMS.txt as a map, or null when it is absent or unreadable (small, one try). */
+async function readChecksumFile(cfg, assets = []) {
+  const asset = assets.find((a) => /^SHA256SUMS(\.txt)?$/i.test(a.name || ""));
   if (!asset) return null;
-  const url = assetDownloadUrl(asset, cfg.repo);
+  const url = assetDownloadUrl(asset, cfg.repo, cfg.token || "");
   if (!url) return null;
   try {
     const res = await require("./resilient-download.cjs").followRedirects(url, {
@@ -779,11 +948,37 @@ async function releaseManifest(cfgIn, assets = []) {
       await cancelBody(res);
       return null;
     }
-    const body = await res.json();
-    return body && Array.isArray(body.assets) ? body : null;
+    const map = parseChecksumFile(await res.text());
+    return map.size ? map : null;
   } catch {
     return null;
   }
+}
+
+/** No usable manifest: the checksum file alone can still verify the files. */
+function sumsOnly(sums, fallbackStatus = "missing") {
+  if (!sums) return { manifest: null, status: fallbackStatus };
+  const assets = [...sums].map(([name, sha256]) => ({ name, sha256, kind: "checksum-file" }));
+  return { manifest: { assets, checksumFile: true }, status: "ok" };
+}
+
+/** Fill digests the manifest lacks from the checksum file; a disagreement marks that file as conflicting. */
+function mergeChecksums(manifest, sums) {
+  if (!sums) return { manifest, status: "ok" };
+  const known = new Map((manifest.assets || []).map((a) => [a.name, a]));
+  const extra = [];
+  for (const [name, sha] of sums) {
+    const row = known.get(name);
+    if (!row) extra.push({ name, sha256: sha, kind: "checksum-file" });
+    else if (!row.sha256) row.sha256 = sha;
+    else if (String(row.sha256).toLowerCase() !== sha) row.checksumConflict = true;
+  }
+  manifest.assets = [...(manifest.assets || []), ...extra];
+  return { manifest, status: "ok" };
+}
+
+async function releaseManifest(cfgIn, assets = []) {
+  return (await readReleaseManifest(cfgIn, assets)).manifest;
 }
 
 /**
@@ -815,10 +1010,23 @@ function describeFiles(assets = [], zipUrl = "") {
 }
 
 /** The published SHA-256 for one asset name, when the release carries one. */
-const expectedChecksum = (manifest, name) =>
-  (manifest?.assets || []).find((a) => a.name === name)?.sha256 || null;
+const expectedChecksum = (manifest, name) => {
+  const row = (manifest?.assets || []).find((a) => a.name === name);
+  // The manifest and SHA256SUMS.txt disagree: no digest is trusted, so the file counts as unverified.
+  return row && !row.checksumConflict ? row.sha256 || null : null;
+};
 
 /** Which remote ref is current, and is it different from what is installed? */
+/** A check that reached GitHub clears every trace of an earlier failure: the page then never says "last check failed". */
+function markCheckOk(root) {
+  writeStoredConfig(root, {
+    lastCheck: Date.now(),
+    lastCheckError: "",
+    lastFailedAt: 0,
+    nextRetryAt: 0,
+  });
+}
+
 async function checkUpdate(root, override = {}) {
   const cfg = updateCfg(loadConfig(root, override));
   if (!cfg.repo) return { ok: false, error: "No repository is connected." };
@@ -856,7 +1064,7 @@ async function checkUpdate(root, override = {}) {
       if (!release) return null;
       const ref = release.tag_name;
       const assets = (release.assets || []).map(mapReleaseAsset);
-      const manifest = await releaseManifest(cfg, assets);
+      const { manifest, status: manifestStatus } = await readReleaseManifest(cfg, assets);
       return {
         ref,
         shortRef: ref,
@@ -870,6 +1078,7 @@ async function checkUpdate(root, override = {}) {
         author: release.author?.login || "",
         assets,
         manifest,
+        manifestStatus,
         verified: Boolean(manifest),
         files: describeFiles(assets, `${API}/repos/${cfg.repo}/zipball/${encodeURIComponent(ref)}`),
         requiresChannelSwitch: true,
@@ -878,11 +1087,13 @@ async function checkUpdate(root, override = {}) {
     // Both channels' manifests are read at once, not one after the other.
     const [otherChannel, mainManifest] = await Promise.all([
       describe(otherRaw, !wantTest),
-      body ? releaseManifest(cfg, (body.assets || []).map(mapReleaseAsset)) : Promise.resolve(null),
+      body
+        ? readReleaseManifest(cfg, (body.assets || []).map(mapReleaseAsset))
+        : Promise.resolve({ manifest: null, status: "missing" }),
     ]);
 
     if (!body) {
-      writeStoredConfig(root, { lastCheck: Date.now() });
+      markCheckOk(root);
       return {
         ok: true,
         channel: "release",
@@ -919,7 +1130,7 @@ async function checkUpdate(root, override = {}) {
     // The release manifest (scripts/release-manifest.cjs) carries the SHA-256
     // of every published artifact. Without it an update is "unverified" and the
     // installer is never run without the owner accepting that explicitly.
-    const manifest = mainManifest;
+    const manifest = mainManifest.manifest;
     const result = {
       ok: true,
       channel: "release",
@@ -940,13 +1151,14 @@ async function checkUpdate(root, override = {}) {
       zipUrl: `${API}/repos/${cfg.repo}/zipball/${encodeURIComponent(ref)}`,
       assets,
       manifest,
+      manifestStatus: mainManifest.status,
       verified: Boolean(manifest),
       files: describeFiles(assets, `${API}/repos/${cfg.repo}/zipball/${encodeURIComponent(ref)}`),
       updateAvailable: newer && ref !== appliedRef,
       appliedRef,
       otherChannel,
     };
-    writeStoredConfig(root, { lastCheck: Date.now() });
+    markCheckOk(root);
     return result;
   }
 
@@ -968,7 +1180,7 @@ async function checkUpdate(root, override = {}) {
       }));
     }
   }
-  writeStoredConfig(root, { lastCheck: Date.now() });
+  markCheckOk(root);
   return {
     ok: true,
     channel: "branch",
@@ -997,15 +1209,25 @@ async function pullUpdate({ root, importer, ref, onProgress = () => {} }) {
   if (!target) return { ok: false, error: "Could not resolve a ref to download." };
 
   onProgress({ phase: "Downloading from GitHub" });
-  const url = `${API}/repos/${cfg.repo}/zipball/${encodeURIComponent(target)}`;
+  // A public repository read without a token goes through github.com, which does not use the 60-an-hour API budget.
+  const url = cfg.token
+    ? `${API}/repos/${cfg.repo}/zipball/${encodeURIComponent(target)}`
+    : `https://github.com/${cfg.repo}/archive/${encodeURIComponent(target)}.zip`;
   const download = await importer.downloadArchive({
     root,
     url,
     name: `github-${cfg.repo.replace("/", "-")}-${String(target).slice(0, 12)}`,
     token: cfg.token || undefined,
+    // The archive has no Content-Length: the last one's size makes the bar honest (marked estimated).
+    estimatedBytes: Number(cfg.sourceZipBytes) || 0,
     onProgress,
   });
   if (!download.ok) return download;
+  try {
+    writeStoredConfig(root, { sourceZipBytes: download.bytes });
+  } catch {
+    /* the estimate just stays rougher */
+  }
 
   onProgress({ phase: "Scanning update" });
   // The repository's own layout: every file keeps its place (root files included).
@@ -1092,7 +1314,7 @@ function saveBlockMapSidecar(installerFile, raw) {
 /** Read and parse the release's block map; null when there is none or it cannot be used. */
 async function fetchBlockMap(cfg, asset, repo) {
   if (!asset) return null;
-  const url = assetDownloadUrl(asset, normalizeRepo(repo || cfg.repo));
+  const url = assetDownloadUrl(asset, normalizeRepo(repo || cfg.repo), cfg.token || "");
   if (!url) return null;
   try {
     const { followRedirects } = require("./resilient-download.cjs");
@@ -1160,7 +1382,9 @@ async function findOldInstallerFromRelease({ cfg, dir, target, repo }) {
     .slice(0, 2);
   const slug = normalizeRepo(repo || cfg.repo);
   for (const row of rows) {
-    const version = /^FRIDAY-Setup-(\d+(?:\.\d+){2,3}(?:-[\w.]+)?)\.exe$/i.exec(row.name)?.[1];
+    const version = /^FRIDAY-(?:Test-)?Setup-(\d+(?:\.\d+){2,3}(?:-[\w.]+)?)\.exe$/i.exec(
+      row.name,
+    )?.[1];
     if (!version) continue;
     const release = await api(cfg, `/repos/${slug}/releases/tags/v${version}`);
     if (!release.ok) continue;
@@ -1252,6 +1476,7 @@ async function downloadInstaller({
   const downloadUrl = assetDownloadUrl(
     { url, apiUrl, id: assetId, name, bytes: expectedBytes },
     normalizeRepo(repo || cfg.repo),
+    cfg.token || "",
   );
   if (!downloadUrl) return { ok: false, error: "This release does not publish an installer." };
 
@@ -1274,7 +1499,7 @@ async function downloadInstaller({
       const size = fs.statSync(file).size;
       const sizeOk = !expectedBytes || size === Number(expectedBytes);
       if (sizeOk && size >= 1024 && !looksLikeHtmlFile(file)) {
-        const digest = sha256File(file);
+        const digest = await sha256FileAsync(file);
         if (!expected || digest.toLowerCase() === String(expected).toLowerCase()) {
           onProgress({ phase: "Installer ready", percent: 100, state: "STAGED" });
           return {
@@ -1328,18 +1553,23 @@ async function downloadInstaller({
     }
 
     onProgress({ phase: "Downloading installer", percent: 0, state: "DOWNLOADING" });
+    // The part file is hashed once (streamed) and that digest is reused for the final record.
+    let validatedDigest = "";
     const run = downloader || require("./resilient-download.cjs").downloadToFile;
     const got = await run({
       url: downloadUrl,
       dest: file,
       token: cfg.token || "",
       expectedBytes: Number(expectedBytes) || 0,
+      // Four to eight ranged connections when the storage host allows ranges; one stream otherwise.
+      segments: true,
       signal,
       phase: "Downloading installer",
       onProgress,
       validate: async (part) => {
         onProgress({ phase: "Verifying download", percent: 100, state: "VERIFYING" });
-        if (expected && sha256File(part).toLowerCase() !== String(expected).toLowerCase()) {
+        validatedDigest = await sha256FileAsync(part);
+        if (expected && validatedDigest.toLowerCase() !== String(expected).toLowerCase()) {
           return "Checksum mismatch — the download does not match the published release.";
         }
         return "";
@@ -1354,7 +1584,7 @@ async function downloadInstaller({
         ...(got.resumable ? { resumable: true } : {}),
       };
     }
-    const digest = sha256File(got.file);
+    const digest = validatedDigest || (await sha256FileAsync(got.file));
     // Remember this installer's block map: the next release can then be fetched
     // as a difference against it.
     if (nextMap) saveBlockMapSidecar(got.file, nextMap.raw);
@@ -1591,6 +1821,11 @@ async function testHubConnection(root, id) {
 
 module.exports = {
   mapReleaseAsset,
+  tokenScopeReport,
+  sha256File,
+  sha256FileAsync,
+  manifestCache,
+  looksLikeHtmlFile,
   assetDownloadUrl,
   downloadHeaders,
   installerAsset,
@@ -1625,6 +1860,8 @@ module.exports = {
   recordApplied,
   CONTENT_AREAS,
   releaseManifest,
+  readReleaseManifest,
+  parseChecksumFile,
   expectedChecksum,
   isTestRelease,
   normalizeUpdateChannel,

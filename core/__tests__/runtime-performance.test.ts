@@ -127,8 +127,12 @@ describe("the fast graphics card", () => {
       "disable-background-timer-throttling",
       "disable-backgrounding-occluded-windows",
     ]) {
-      expect(main).toContain(`appendSwitch("${sw}")`);
+      expect(read("electron/chromium-switches.cjs")).toContain(`["${sw}"]`);
     }
+    // main.cjs applies the whole list (not only some of it) unless it is a harness run.
+    expect(read("electron/pre-ready.cjs")).toContain(
+      "for (const [name] of chromiumSwitches.backgroundSwitches()) app.commandLine.appendSwitch(name);",
+    );
     expect(read("installer/build/installer.nsh")).toContain(
       'DeleteRegValue HKCU "Software\\Microsoft\\DirectX\\UserGpuPreferences" "$INSTDIR\\FRIDAY.exe"',
     );
@@ -230,7 +234,7 @@ describe("the knowledge search", () => {
 
 describe("the page does less work for the same result", () => {
   it("builds the companion snapshot once for a burst of notifications", () => {
-    const shell = read("src/components/friday/AppShell.tsx");
+    const shell = read("src/lib/friday/shell-services.ts");
     expect(shell).toContain("const schedulePublish = () =>");
     for (const store of [
       "capabilityRegistry",

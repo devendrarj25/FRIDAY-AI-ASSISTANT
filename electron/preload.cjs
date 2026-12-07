@@ -55,7 +55,9 @@ contextBridge.exposeInMainWorld("friday", {
   // Boot sequence.
   getBootSteps: () => ipcRenderer.invoke("boot:steps"),
   getBootPlan: () => ipcRenderer.invoke("boot:plan"),
+  getBootSnapshot: () => ipcRenderer.invoke("boot:snapshot"),
   onBootStep: on("boot:step"),
+  onBootProgress: on("boot:progress"),
 
   // Startup orchestration (scan → services → verify → readiness).
   getStartupState: () => ipcRenderer.invoke("startup:state"),
@@ -148,6 +150,8 @@ contextBridge.exposeInMainWorld("friday", {
   // discard a browser cache that belongs to a different or deleted root.
   storageIdentity: storageIdentity(),
   getState: (namespace) => ipcRenderer.invoke("state:get", namespace),
+  // Several namespaces in one round trip: { [namespace]: body | null }.
+  getStateMany: (namespaces) => ipcRenderer.invoke("state:getMany", namespaces),
   // Re-validate every component against disk and rewrite the root's registry,
   // integrity and boot records.
   rebuildRootRegistry: () => ipcRenderer.invoke("root:registry"),
@@ -172,6 +176,13 @@ contextBridge.exposeInMainWorld("friday", {
   listOllamaModels: () => ipcRenderer.invoke("providers:ollama-models"),
   detectComponents: () => ipcRenderer.invoke("components:detect"),
   detectHardware: () => ipcRenderer.invoke("hardware:detect"),
+  gpuStatus: () => ipcRenderer.invoke("gpu:status"),
+  // "Try the graphics card again": forgets the remembered driver strikes (a start that draws in software restarts).
+  retryGpu: () => ipcRenderer.invoke("gpu:retry"),
+  // Whether the window is shown and the PC awake and unlocked: { state, window, suspended, locked, active, seq, at }.
+  getVisibility: () => ipcRenderer.invoke("app:visibility"),
+  onVisibility: on("app:visibility"),
+  startupTimeline: () => ipcRenderer.invoke("startup:timeline"),
   hardwareFacts: (force) => ipcRenderer.invoke("hardware:facts", force === true),
   // The resource governor (electron/resource-governor.cjs): a read-only status and its one-line notices.
   governorStatus: () => ipcRenderer.invoke("governor:status"),
@@ -223,7 +234,8 @@ contextBridge.exposeInMainWorld("friday", {
     }),
   onSttProgress: on("voice:stt-progress"),
   installStt: (options) => ipcRenderer.invoke("voice:stt-install", options),
-  restartKernel: () => ipcRenderer.invoke("kernel:restart"),
+  restartKernel: (reason) =>
+    ipcRenderer.invoke("kernel:restart", reason === "voice-heal" ? "voice-heal" : "manual"),
   transcribe: (payload) => ipcRenderer.invoke("voice:transcribe", payload),
   scoreTurn: (payload) => ipcRenderer.invoke("voice:score-turn", payload || {}),
   cancelTranscribe: (payload) => ipcRenderer.invoke("voice:cancel-transcribe", payload || {}),
@@ -250,6 +262,13 @@ contextBridge.exposeInMainWorld("friday", {
   setModelQualityTarget: (value) => ipcRenderer.invoke("models:set-quality-target", value),
   setModelRouteStrategy: (value) => ipcRenderer.invoke("models:set-route-strategy", value),
   setModelSelection: (ids) => ipcRenderer.invoke("models:set-selection", ids),
+  keepLoadedModels: () => ipcRenderer.invoke("models:keep-loaded"),
+  setKeepLoadedModels: (ids) => ipcRenderer.invoke("models:set-keep-loaded", ids),
+  modelIdleMinutes: () => ipcRenderer.invoke("models:idle-minutes"),
+  setModelIdleMinutes: (minutes) => ipcRenderer.invoke("models:set-idle-minutes", minutes),
+  startCapability: (id) => ipcRenderer.invoke("capabilities:start", id),
+  stopCapability: (id) => ipcRenderer.invoke("capabilities:stop", id),
+  prewarmModel: (payload) => ipcRenderer.invoke("models:prewarm", payload),
   setModelAllowlist: (value) => ipcRenderer.invoke("models:set-allowlist", value || {}),
   setModelBudget: (value) => ipcRenderer.invoke("models:set-budget", value || {}),
   recordSpend: (event) => ipcRenderer.invoke("models:record-spend", event || {}),
@@ -378,6 +397,8 @@ contextBridge.exposeInMainWorld("friday", {
   restartApp: (reason) => ipcRenderer.invoke("app:restart", reason),
   shutdownApp: (reason) => ipcRenderer.invoke("app:shutdown", reason),
   lifecyclePreview: () => ipcRenderer.invoke("app:lifecycle-preview"),
+  uninstallInfo: () => ipcRenderer.invoke("app:uninstall-info"),
+  uninstallApp: (mode) => ipcRenderer.invoke("app:uninstall", { mode }),
   restartState: () => ipcRenderer.invoke("app:restart-state"),
   onRestartRequired: on("app:restart-required"),
 
@@ -409,8 +430,13 @@ contextBridge.exposeInMainWorld("friday", {
   githubCancelDownload: () => ipcRenderer.invoke("github:cancel-download"),
   // Safe update — verify, back up, install, then health-check / roll back.
   githubInstallUpdate: (payload) => ipcRenderer.invoke("github:install-update", payload),
-  githubUpdateState: (ack) => ipcRenderer.invoke("github:update-state", ack === true),
+  githubUpdateState: (ack) =>
+    ipcRenderer.invoke(
+      "github:update-state",
+      ack === true ? true : ack === "result" ? "result" : false,
+    ),
   githubRollback: (backup) => ipcRenderer.invoke("github:rollback", backup),
+  githubRunPreviousInstaller: () => ipcRenderer.invoke("github:run-previous-installer"),
   // Source push — development only, and only when the owner asks for it.
   githubSourceStatus: () => ipcRenderer.invoke("github:source-status"),
   githubSourceSync: () => ipcRenderer.invoke("github:source-sync"),
@@ -420,6 +446,10 @@ contextBridge.exposeInMainWorld("friday", {
   // Release control — reads plus one explicit "start the GitHub workflow" call.
   githubReleases: (override) => ipcRenderer.invoke("github:releases", override),
   githubInstallerBundles: (override) => ipcRenderer.invoke("github:installer-bundles", override),
+  githubListReleases: (query) => ipcRenderer.invoke("github:list-releases", query),
+  githubDownloadAsset: (input) => ipcRenderer.invoke("github:download-asset", input),
+  githubApplySourceZip: (input) => ipcRenderer.invoke("github:apply-source-zip", input),
+  githubCheckState: () => ipcRenderer.invoke("github:check-state"),
   githubAnalyze: (override) => ipcRenderer.invoke("github:analyze", override),
   githubDispatchRelease: (input) => ipcRenderer.invoke("github:dispatch-release", input),
   githubReleaseStatus: (override) => ipcRenderer.invoke("github:release-status", override),

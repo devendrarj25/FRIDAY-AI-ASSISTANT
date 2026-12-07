@@ -202,8 +202,8 @@ describe("3. a tidied installer shows only its live line", () => {
   });
 });
 
-describe("4. a stage skipped because it was verified says so in the result table", () => {
-  it("shows kept (verified N min ago) for a stamp older than this run, and counts for a stamp of this run", () => {
+describe("4. a stage reused because it was verified is counted as KEPT in the result table", () => {
+  it("counts a stamp older than this run as KEPT with its own counts, and a stamp of this run as its counts", () => {
     const dir = folder();
     stamp.record("runtimes", {
       root: dir,
@@ -223,42 +223,46 @@ describe("4. a stage skipped because it was verified says so in the result table
       env: {},
       now: NOW,
     }) as string[];
-    // The reused stage keeps its stamp's counts in the table and says how long ago it was verified in the reasons table.
-    const python = lines.find((l) => l.startsWith("Python + GPU libraries")) ?? "";
-    expect(python.trim().split(/\s+/).slice(-5)).toEqual(["0", "30", "0", "0", "0"]);
-    expect(lines.some((l) => /^KEPT\s+Python \+ GPU libraries/.test(l))).toBe(true);
-    expect(lines.join("\n")).toMatch(/verified 40 min\s+ago|verified 40 min ago/);
-    // A stage of this run shows its own counts and is not listed as reused.
-    const voice = lines.find((l) => l.startsWith("Voice models")) ?? "";
-    expect(voice.trim().split(/\s+/).slice(-5)).toEqual(["3", "5", "1", "0", "0"]);
-    expect(lines.some((l) => /^KEPT\s+Voice models/.test(l))).toBe(false);
-    // A stage with no tally and no stamp is SKIPPED with its reason, never `not run` and never a dash.
+    // The reused stage keeps its stamp's counts in the table (DONE, KEPT, FAILED, NEEDS YOU: no SKIPPED column).
+    const python = lines.find((l) => l.startsWith("Python packages and runtimes")) ?? "";
+    expect(python.trim().split(/\s+/).slice(-4)).toEqual(["0", "30", "0", "0"]);
+    // A stage of this run shows its own counts; what it left out is not a column.
+    const voice = lines.find((l) => l.startsWith("Voice packs and models")) ?? "";
+    expect(voice.trim().split(/\s+/).slice(-4)).toEqual(["3", "5", "0", "0"]);
+    expect(lines[0]).toMatch(/DONE\s+KEPT\s+FAILED\s+NEEDS YOU$/);
+    // A stage with no tally and no stamp is zeros, never `not run`, a dash, SKIPPED or a reason row.
     expect(
       lines
         .find((l) => l.startsWith("Agent tools"))
         ?.trim()
         .split(/\s+/)
-        .slice(-5),
-    ).toEqual(["0", "0", "1", "0", "0"]);
-    expect(lines.some((l) => /^SKIPPED\s+Agent tools/.test(l))).toBe(true);
-    expect(lines.join("\n")).not.toContain("not run");
+        .slice(-4),
+    ).toEqual(["0", "0", "0", "0"]);
+    expect(lines.join("\n")).not.toMatch(/not run|SKIPPED|verified \d+ min/);
     // Every row of the table ends on the same column: the numbers are right-aligned.
-    const rows = lines.filter((l) => /\d+\s+\d+\s+\d+\s+\d+\s+\d+$/.test(l));
+    const rows = lines.filter((l) => /\d+\s+\d+\s+\d+\s+\d+$/.test(l));
     expect(rows).toHaveLength(11);
     expect(new Set(rows.map((l) => l.length)).size).toBe(1);
   });
 
-  it("resultTable names the age in the reasons table and keeps the NEEDS YOU column", () => {
+  it("resultTable counts an earlier verified stage as KEPT, keeps the NEEDS YOU column and prints no reason row for it", () => {
     const lines = notices.resultTable({
       stamps: {},
-      earlier: { toolchain: { at: new Date(NOW - 125 * MIN).toISOString(), by: "setup" } },
+      earlier: {
+        toolchain: {
+          at: new Date(NOW - 125 * MIN).toISOString(),
+          by: "setup",
+          counts: { installed: 0, kept: 1, skipped: 0 },
+        },
+      },
       now: NOW,
       notices: [],
       width: 200,
     }) as string[];
     expect(lines[0]).toMatch(/NEEDS YOU$/);
-    const first = lines.find((l) => /^KEPT\s+Toolchain/.test(l)) ?? "";
-    expect(first).toContain("verified 2 h ago");
+    const first = lines.find((l) => /^Toolchain/.test(l)) ?? "";
+    expect(first.trim().split(/\s+/).slice(-4)).toEqual(["0", "1", "0", "0"]);
+    expect(lines.join("\n")).not.toMatch(/verified 2 h ago|SKIPPED/);
   });
 });
 

@@ -86,6 +86,35 @@ describe("build-windows.cmd is three parts", () => {
     );
   });
 
+  it("asks the recorded readiness first: ready skips both parts, not ready runs doctor once and never setup again", () => {
+    const gate = cmd.indexOf('scripts\\build-gate.cjs"');
+    expect(gate).toBeGreaterThan(cmd.indexOf("if defined FRIDAY_ON_CI goto"));
+    expect(gate).toBeLessThan(cmd.indexOf("Part 1 of 3"));
+    // 0 = ready (both skipped), 10 = doctor once (setup skipped), anything else = setup then doctor.
+    expect(cmd).toMatch(/GATE_CODE%"=="0" goto :friday_gate_ready/);
+    expect(cmd).toMatch(/GATE_CODE%"=="10" set "FRIDAY_SKIP_SETUP=1" & goto :friday_part2_only/);
+    const ready = cmd.slice(
+      cmd.lastIndexOf(":friday_gate_ready"),
+      cmd.lastIndexOf(":friday_ci_skip"),
+    );
+    expect(ready).toContain('set "FRIDAY_SKIP_SETUP=1"');
+    expect(ready).toContain('set "FRIDAY_SKIP_DOCTOR=1"');
+    expect(ready).toContain("goto :friday_build_start");
+    // A required item still open after doctor ends the run before the build phases.
+    // Doctor already ran and left a required item open (gate code 30): the run ends at once, Doctor is not repeated.
+    expect(cmd).toMatch(
+      /GATE_CODE%"=="30" \(node "%CD%\\scripts\\build-gate\.cjs" --final & call :friday_quickedit_restore & popd & exit \/b 1\)/,
+    );
+    const after = cmd.indexOf('build-gate.cjs" --final', cmd.indexOf("--once"));
+    expect(after).toBeGreaterThan(cmd.indexOf("--once"));
+    expect(after).toBeLessThan(cmd.indexOf("Part 3 of 3"));
+    expect(cmd).toMatch(
+      /--final\r?\nif not "%ERRORLEVEL%"=="0" \(call :friday_quickedit_restore & popd & exit \/b 1\)/,
+    );
+    // The cmd never tells the owner to run the commands Doctor just tried.
+    expect(cmd).not.toMatch(/run npm run doctor and this file again/);
+  });
+
   it("skips Parts 1 and 2 on hosted CI before either starts, with one printed reason", () => {
     const guard = cmd.indexOf("GITHUB_ACTIONS");
     expect(guard).toBeGreaterThan(-1);
@@ -448,30 +477,41 @@ describe("the FRIDAY BUILD READY table", () => {
     expect(text).toMatch(/SHA-256/);
   });
 
-  it("counts 13 phases and the build's own check counts", () => {
-    const text = render("80").join("\n");
-    expect(text).toMatch(/11 of 13/);
+  it("counts the phases that ran (13 phases in the recipe, 2 not run) and the build's own check counts", () => {
+    const text = render("80").join("\n").replace(/\s+/g, " ");
+    expect(text).toMatch(/Phases passed 11 of 11 \(0 failed\)/);
+    // The two phases that never run in a local build are no row and no sentence: the table lists what ran.
+    expect(text).not.toMatch(/SKIP|Install and chat check|Installer smoke test/);
+    expect(text).not.toMatch(/not run in this build|optional/i);
     expect(text).toMatch(/87 passed/);
-    expect(text).toMatch(/2 skipped/);
+    expect(text).not.toMatch(/\(\d+ skipped/);
     // A step shows a human title, not the phase id.
     expect(text).not.toMatch(/\bprepare-environment\b/);
     expect(text).toContain("Installer and portable EXE");
   });
 
-  it("lists every STILL BROKEN and NEEDS YOU row of this run with its NEXT, and not the FIXED ones", () => {
+  it("lists every required STILL BROKEN row of this run with its NEXT under NOTICES LEFT, and a later item only under LATER", () => {
     const lines = render("80");
     const text = lines.join("\n");
     const start = lines.findIndex((line) => line.includes("NOTICES LEFT"));
-    const block = lines.slice(start).join(" ");
+    const laterAt = lines.findIndex((line) =>
+      line.startsWith("LATER, IN FRIDAY > Install Manager"),
+    );
+    expect(start).toBeGreaterThan(-1);
+    expect(laterAt).toBeGreaterThan(start);
+    const block = lines.slice(start, laterAt).join(" ").replace(/\s+/g, " ");
+    const laterBlock = lines.slice(laterAt).join(" ").replace(/\s+/g, " ");
     // A cell wraps over several lines, so each row's words are checked one by one.
-    const words = block.replace(/\s+/g, " ");
-    for (const row of ledger.rows.filter((r) => r.state !== "FIXED")) {
-      for (const field of [row.name, row.why, row.next]) {
-        for (const word of field.split(/\s+/)) expect(words, `${row.id}: ${word}`).toContain(word);
-      }
+    const required = ledger.rows.find((r) => r.id === "ollama-running")!;
+    for (const field of [required.name, required.why, required.next]) {
+      for (const word of field.split(/\s+/)) expect(block, word).toContain(word);
     }
+    // The later item is named with its hint and carries no reason, no command and no failure word.
+    expect(block).not.toContain("winget");
+    expect(laterBlock).toContain("- winget");
+    expect(laterBlock).not.toMatch(/App Installer|aka\.ms|NOTICE|FAILED|STILL BROKEN/);
     expect(text).not.toMatch(/NOTICES LEFT[\s\S]*\bGit\b[\s\S]*installed/);
-    expect(text).toMatch(/2 items/);
+    expect(text).toMatch(/1 item left to finish later/);
   });
 
   it("ignores a ledger of another run", () => {

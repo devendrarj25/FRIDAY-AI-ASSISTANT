@@ -23,13 +23,13 @@ const TITLES = [
   "Node + Electron",
   "Toolchain",
   "Agent tools",
-  "Python + GPU libraries",
-  "Packs for the EXE",
-  "Ollama + llama.cpp + Hugging Face",
+  "Python packages and runtimes",
+  "GPU libraries",
+  "Model runners",
   "Chat models (fast + best)",
-  "Voice runners and runtimes",
-  "Voice packs, tools, libraries and tuning kit",
-  "Voice models",
+  "Voice packs and models",
+  "Packs for the EXE",
+  "Tuning kits",
   "Final check (no downloads)",
 ];
 
@@ -59,13 +59,15 @@ describe("the titles are one list in the script and in the closing table", () =>
       "toolchain",
       "agent-tools",
       "runtimes",
-      "exe-packs",
+      "voice-runtimes",
+      "gpu-libs",
       "engines",
       "ollama-models",
       "local-models",
-      "voice-runtimes",
       "voice-packs",
       "voice-models",
+      "exe-packs",
+      "training-envs",
       "environment",
     ]);
   });
@@ -81,17 +83,19 @@ describe("the closing table has eleven rows", () => {
     }
     const lines = notices.resultLines({ root: dir, env: {} }) as string[];
     // the eleven stages in order; a long title wraps onto a second line that holds no numbers
-    const rows = lines.filter((l) => /\d+\s+\d+\s+\d+\s+\d+\s+\d+$/.test(l));
+    // DONE, KEPT, FAILED and NEEDS YOU: four numbers, no SKIPPED column
+    const rows = lines.filter((l) => /\d+\s+\d+\s+\d+\s+\d+$/.test(l));
     expect(rows).toHaveLength(11);
+    expect(lines.join("\n")).not.toMatch(/SKIPPED/);
     expect(
       rows.map((row, at) => row.startsWith((TITLES[at] ?? "").slice(0, 30).trimEnd())),
     ).toEqual(TITLES.map(() => true));
-    expect(lines.join("\n")).toContain("tuning");
-    expect(lines.at(-2)).toBe("Downloaded this run 12.0 GB");
+    expect(lines.join("\n")).toContain("Tuning kits");
+    expect(lines.at(-2)).toBe("Downloaded this run 14.0 GB");
     expect(lines.at(-1)).toBe("READY TO BUILD  npm run build:win");
   });
 
-  it("an item that needs the owner is counted on the step that owns it (FFmpeg the toolchain, WSL an agent tool, a voice item the voice models)", () => {
+  it("an item that needs the owner is counted on the step that owns it (FFmpeg the toolchain, WSL an agent tool, a voice item the voice step)", () => {
     const dir = folder();
     notices.recordNotice(
       { id: "tool:wsl", kind: "tool", label: "WSL", reason: "restart Windows first", owner: true },
@@ -113,9 +117,12 @@ describe("the closing table has eleven rows", () => {
         .split(/\s+/)
         .at(-1);
     expect(cell("Toolchain")).toBe("1");
-    expect(cell("Voice models")).toBe("1");
+    expect(cell("Voice packs and models")).toBe("1");
     expect(cell("Agent tools")).toBe("1");
-    expect(lines.at(-1)).toBe("NOT READY  3 items need you (listed above)");
+    // only FFmpeg (the toolchain) is required: NOT READY FOR BUILD with its fix; WSL and the voice item install later
+    expect(lines.at(-3)).toBe("Later: 2 items install from FRIDAY > Install Manager / Models");
+    expect(lines.at(-2)).toBe("NOT READY FOR BUILD  1 required item open (listed above)");
+    expect(lines.at(-1)).toMatch(/^Fix: FFmpeg: /);
   });
 });
 
@@ -133,6 +140,7 @@ describe("setup-python.cjs: the phases behind the steps", () => {
     const names = [...out.stdout.matchAll(/^ {2}([a-z-]+)\s/gm)].map((m) => m[1]);
     expect(names).toEqual([
       "runtimes",
+      "gpu-libs",
       "engines",
       "ollama-models",
       "local-models",
@@ -142,8 +150,10 @@ describe("setup-python.cjs: the phases behind the steps", () => {
     ]);
     // the FRIDAY weight packs are not a setup phase any more (they are hosted by the release and installed from the app)
     expect(names).not.toContain("weights");
-    expect(out.stdout).toMatch(/voice-runtimes\s+step 8\s+Voice runners and runtimes/);
-    expect(out.stdout).toMatch(/voice-models\s+step 10\s+Voice models/);
+    expect(out.stdout).toMatch(/runtimes\s+step 4\s+Python packages and runtimes/);
+    expect(out.stdout).toMatch(/gpu-libs\s+step 5\s+GPU libraries/);
+    expect(out.stdout).toMatch(/voice-runtimes\s+step 4 \(a check inside runtimes\)/);
+    expect(out.stdout).toMatch(/voice-models\s+step 8\s+Voice packs and models/);
     expect(out.stdout).toContain("usage: node scripts/setup-python.cjs [--phase <csv>]");
   });
 
@@ -152,7 +162,7 @@ describe("setup-python.cjs: the phases behind the steps", () => {
     expect(bad.status).toBe(2);
     expect(bad.stderr).toContain("unknown phase: nonsense");
     expect(bad.stderr).toContain(
-      "runtimes, engines, ollama-models, local-models, voice-runtimes, voice-packs, voice-models",
+      "runtimes, gpu-libs, engines, ollama-models, local-models, voice-runtimes, voice-packs, voice-models",
     );
     expect(bad.stderr).not.toContain("unknown phase: voice-runtimes");
     const empty = run("--phase");

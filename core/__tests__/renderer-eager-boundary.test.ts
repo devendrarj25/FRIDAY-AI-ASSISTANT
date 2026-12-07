@@ -1,0 +1,114 @@
+/**
+ * What the first screen is allowed to load.
+ *
+ * The renderer entry (src/renderer/main.tsx) and the root route reach, through static imports, every module that is
+ * parsed and evaluated before the first paint. The heavy engines (voice, brain, doctor, installer, models, the flow
+ * chart) are loaded right after the first paint through `import()` (AppShell.tsx, TitleStrip.tsx, shell-services.ts,
+ * WiringVisualizerLazy.tsx, NotificationCenter.tsx). A static import that reaches one of them again would put it back
+ * in front of the first paint, so this test walks the static graph and fails with the chain that did it.
+ * Route files other than the root route are lazy chunks and are not part of the first screen.
+ */
+import { existsSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+
+const ROOT = path.resolve(__dirname, "..", "..");
+const SRC = path.join(ROOT, "src");
+
+function resolveSpec(from: string, spec: string): string | null {
+  let base: string;
+  if (spec.startsWith("@/")) base = path.join(SRC, spec.slice(2));
+  else if (spec.startsWith(".")) base = path.resolve(path.dirname(from), spec);
+  else return null;
+  for (const suffix of ["", ".ts", ".tsx", "/index.ts", "/index.tsx"]) {
+    const candidate = base + suffix;
+    if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
+  }
+  return null;
+}
+
+function eagerGraph(): { files: Map<string, string | null> } {
+  const files = new Map<string, string | null>();
+  const visit = (file: string, via: string | null) => {
+    if (files.has(file)) return;
+    files.set(file, via);
+    if (!/\.tsx?$/.test(file)) return;
+    const text = readFileSync(file, "utf8");
+    const pattern = /(?:^|\n)\s*(import|export)\s+(type\s+)?([^;'"]*?\s+from\s*)?['"]([^'"]+)['"]/g;
+    for (const m of text.matchAll(pattern)) {
+      if (m[2]) continue;
+      const target = resolveSpec(file, m[4] ?? "");
+      if (!target) continue;
+      if (/[\\/]src[\\/]routes[\\/]/.test(target) && !/__root\.tsx$/.test(target)) continue;
+      visit(target, file);
+    }
+  };
+  visit(path.join(SRC, "renderer", "main.tsx"), null);
+  visit(path.join(SRC, "routes", "__root.tsx"), "root");
+  return { files };
+}
+
+function chain(files: Map<string, string | null>, target: string): string {
+  const out: string[] = [];
+  let current: string | null | undefined = target;
+  while (current && out.length < 12) {
+    out.push(path.relative(SRC, current));
+    current = files.get(current);
+  }
+  return out.join(" <- ");
+}
+
+/** Large engines that must stay behind import(): each is loaded after the first paint. */
+const LAZY_ONLY = [
+  "lib/friday/assistant-mode.ts",
+  "lib/friday/brain-engine.ts",
+  "lib/friday/doctor-engine.ts",
+  "lib/friday/installer-engine.ts",
+  "lib/friday/models-engine.ts",
+  "lib/friday/model-routing-contract.ts",
+  "lib/friday/voice-library.ts",
+  "lib/friday/voice-stt.ts",
+  "lib/friday/voice-session.ts",
+  "lib/friday/self/autonomous-core.ts",
+  "lib/friday/self/task-graph.ts",
+  "lib/friday/flow-chart.ts",
+  "lib/friday/flow-adapters.ts",
+  "lib/friday/wiring.ts",
+  "lib/friday/brain/self-diagnosis.ts",
+  "lib/friday/library-engine.ts",
+  "lib/friday/project-workspace-engine.ts",
+  "lib/friday/character/link.ts",
+] as const;
+
+/** Source bytes (TypeScript and CSS, no images) the first screen may statically reach. A raise needs a reason. */
+const EAGER_SOURCE_BUDGET_KB = 1300;
+
+describe("the first screen's static imports", () => {
+  const { files } = eagerGraph();
+
+  it("reach none of the heavy engines that load after the first paint", () => {
+    const reached = LAZY_ONLY.filter((rel) => files.has(path.join(SRC, rel)));
+    expect(reached.map((rel) => chain(files, path.join(SRC, rel)))).toEqual([]);
+  });
+
+  it("stay inside the recorded source budget", () => {
+    let bytes = 0;
+    for (const file of files.keys()) {
+      if (/\.(tsx?|css)$/.test(file)) bytes += statSync(file).size;
+    }
+    expect(Math.round(bytes / 1024)).toBeLessThanOrEqual(EAGER_SOURCE_BUDGET_KB);
+  });
+
+  it("load the lazy engines through import() from the shell", () => {
+    const read = (rel: string) => readFileSync(path.join(SRC, rel), "utf8");
+    expect(read("components/friday/AppShell.tsx")).toContain(
+      'import("@/lib/friday/shell-services")',
+    );
+    expect(read("components/friday/AppShell.tsx")).toContain("whenBootDone");
+    expect(read("components/friday/TitleStrip.tsx")).toContain("TitleModeSwitch");
+    expect(read("components/friday/WiringVisualizerLazy.tsx")).toContain("lazy(");
+    expect(read("components/friday/NotificationCenter.tsx")).toContain(
+      'import("@/lib/friday/notification-wiring")',
+    );
+  });
+});

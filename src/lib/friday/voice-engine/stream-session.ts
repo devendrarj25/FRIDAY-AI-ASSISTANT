@@ -127,7 +127,7 @@ export type StreamAutoView = {
 };
 
 /** The reasons that mean this PC is too small or too slow for "auto": the ear will not run until restart or a new bench. */
-const AUTO_REFUSALS: readonly string[] = ["low-ram", "few-cores", "slow"];
+const AUTO_REFUSALS: readonly string[] = ["few-cores", "slow"];
 let autoRefusal: string | null = null;
 
 const finiteOrNull = (value: unknown): number | null =>
@@ -160,13 +160,13 @@ export function noteStreamAuto(raw: unknown): StreamAutoView | null {
   return view;
 }
 
-/** An open or warm reply that reads `auto-low-ram`, `auto-few-cores` or `auto-slow` is the same refusal. */
+/** An open or warm reply that reads `auto-few-cores` or `auto-slow` is the same refusal. */
 export function noteStreamRefusal(reason: unknown): void {
   const word = typeof reason === "string" && reason.startsWith("auto-") ? reason.slice(5) : "";
   if (AUTO_REFUSALS.includes(word)) autoRefusal = word;
 }
 
-/** The refusal reason ("low-ram", "few-cores", "slow") while Electron refuses "auto" on this PC, else null. */
+/** The refusal reason ("few-cores", "slow") while Electron refuses "auto" on this PC, else null. */
 export function streamAutoRefusal(): string | null {
   return autoRefusal;
 }

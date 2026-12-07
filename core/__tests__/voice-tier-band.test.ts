@@ -1,8 +1,7 @@
 /**
- * The speech size of a CPU-only PC across the 4-8 GB band: the setup budget (electron/voice-weights.cjs budgetFor), the
+ * The speech size of a CPU-only PC by total RAM (no tiny or base band: 8 GB is the floor): the setup budget (electron/voice-weights.cjs budgetFor), the
  * tier ladder (voice-session.ts applySttTier) and the kernel (kernel/stt.py select_model, kernel/tests/
- * test_stt_vram_select.py) read one table, so setup fetches the size the kernel loads. A real 8 GB PC reports 7.4 to
- * 7.9 GB of total memory.
+ * test_stt_vram_select.py) read one table, so setup fetches the size the kernel loads.
  */
 import { describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
@@ -17,10 +16,11 @@ const rows: { ramGb: number; size: string }[] = JSON.parse(
   readFileSync(path.join(root, "kernel/tests/fixtures/stt_ram_band.json"), "utf8"),
 ).rows;
 
-describe("the CPU speech size across the 4-8 GB RAM band", () => {
-  it("the shared table has rows on both sides of 7 and 8 GB", () => {
-    expect(rows.some((r) => r.ramGb > 6.6 && r.ramGb < 8)).toBe(true);
-    expect(rows.some((r) => r.ramGb === 8)).toBe(true);
+describe("the CPU speech size by RAM", () => {
+  it("the shared table has rows below and at the floor, all small (memory is not a speech band)", () => {
+    expect(rows.some((r) => r.ramGb < 8)).toBe(true);
+    expect(rows.some((r) => r.ramGb > 15)).toBe(true);
+    expect(new Set(rows.map((r) => r.size))).toEqual(new Set(["small"]));
   });
 
   for (const row of rows) {

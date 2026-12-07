@@ -20,6 +20,7 @@ const vendorSources = require("./vendor-sources.cjs");
 const pinResolver = require("./pin-resolver.cjs");
 const hfRunner = require("./hf-runner.cjs");
 const llamaRuntime = require("./llama-runtime.cjs");
+const cudaTags = require("./cuda-tags.cjs");
 const engineInstall = require("./engine-install.cjs");
 const zlib = require("zlib");
 const { resolvePython } = require("./python.cjs");
@@ -58,11 +59,44 @@ const run = (cmd, args, timeout = 6000) => {
     });
 };
 
-const which = async (cmd) => {
-  const out = await run(WIN ? "where" : "which", [cmd], 4000);
-  if (!out) return null;
-  const first = out.split(/\r?\n/).find((l) => l.trim() && !/^INFO:/i.test(l));
-  return first ? first.trim() : null;
+/** First match of `cmd` on PATH (PATHEXT on Windows), found in this process: no `which`/`where` process per probe. */
+const which = async (cmd, env = process.env, platformIsWin = WIN) => {
+  const name = String(cmd || "").trim();
+  if (!name) return null;
+  // A full path is the answer when the file is there (what `which`/`where` did for one).
+  if (path.isAbsolute(name)) {
+    try {
+      return (await fs.promises.stat(name)).isFile() ? name : null;
+    } catch {
+      return null;
+    }
+  }
+  const exts = platformIsWin
+    ? [
+        "",
+        ...String(env.PATHEXT || ".COM;.EXE;.BAT;.CMD")
+          .split(";")
+          .filter(Boolean),
+      ]
+    : [""];
+  const dirs = String(env.PATH || env.Path || "")
+    .split(platformIsWin ? ";" : ":")
+    .map((dir) => dir.trim().replace(/^"|"$/g, ""))
+    .filter(Boolean);
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const candidate = path.join(dir, name + ext);
+      try {
+        if ((await fs.promises.stat(candidate)).isFile()) return candidate;
+      } catch (error) {
+        // A Windows app-execution alias (winget.exe under WindowsApps) cannot always be stat-ed: `where` lists it,
+        // so a failure other than "not there" counts as found.
+        const code = error && error.code;
+        if (platformIsWin && code && code !== "ENOENT" && code !== "ENOTDIR") return candidate;
+      }
+    }
+  }
+  return null;
 };
 
 /**
@@ -76,37 +110,38 @@ const which = async (cmd) => {
  */
 const refreshPathFromRegistry = async (exec = run, platformIsWin = WIN) => {
   if (!platformIsWin) return false;
-  // Base64 of the UTF-8 bytes: PowerShell 5.1 writes piped text in the OEM code page, which would turn a folder with a
-  // Hindi or accented letter into "?" (scripts/win-path.cjs reads the same way).
-  const out = await exec(
-    "powershell",
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')))",
-    ],
-    8000,
-  );
-  const encoded = String(out || "").replace(/\s+/g, "");
-  const fresh = /^[A-Za-z0-9+/]+={0,2}$/.test(encoded)
-    ? Buffer.from(encoded, "base64").toString("utf8").trim()
-    : "";
-  if (!fresh) return false;
-  const seen = new Set();
-  const merged = [];
-  for (const part of `${process.env.PATH || ""};${fresh}`.split(";")) {
-    const dir = part.trim().replace(/[\\/]+$/, "");
-    if (!dir) continue;
-    const key = dir.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    merged.push(dir);
+  const winPath = require("./windows-path.cjs");
+  const out = await exec("powershell", winPath.READ_ARGS, 8000);
+  return winPath.applyFreshPath(process.env, winPath.decodePathOutput(out));
+};
+
+/**
+ * THE place that makes this process see what was installed (electron/windows-path.cjs): the registry PATH, then the folders
+ * FRIDAY unpacked under runtime\<tool> and the folders PC-wide installs use (probe dirs of config/agent-toolkit.json,
+ * WinGet Links and Packages, cargo), judged now, so a program folder an install created a moment ago is on PATH for the
+ * very next probe. Called before every scan and after every install job. The registry is read at most every 20 s unless
+ * `force` (after an install it always is). True when PATH changed. Never throws.
+ */
+let lastRegistryRead = 0;
+const refreshProcessPath = async (root = "", opts = {}) => {
+  const { force = true, exec = run, platformIsWin = WIN, tools = TOOLS } = opts;
+  try {
+    const winPath = require("./windows-path.cjs");
+    let fresh = "";
+    if (platformIsWin && (force || Date.now() - lastRegistryRead > 20_000)) {
+      fresh = winPath.decodePathOutput(await exec("powershell", winPath.READ_ARGS, 8000));
+      lastRegistryRead = Date.now();
+    }
+    return winPath.refreshProcessPath({
+      root,
+      tools,
+      env: process.env,
+      platform: platformIsWin ? "win32" : process.platform,
+      fresh,
+    }).changed;
+  } catch {
+    return false;
   }
-  const next = merged.join(";");
-  const changed = next !== process.env.PATH;
-  process.env.PATH = next;
-  return changed;
 };
 
 const semver = (text) => {
@@ -575,8 +610,29 @@ const readFacts = () => {
   }
 };
 
-/** CUDA compute capability from nvidia-smi (`compute_cap`, driver 510 and newer); null when it cannot say. */
+/**
+ * The NVIDIA card as the one PC measurement recorded it (`{ name, driver, computeCap, cudaDriver }`), or null when no
+ * facts were handed over or they list no NVIDIA card: the strategies below then ask nvidia-smi as they always did.
+ * A record whose probe found no card at all (an empty `gpus` list) is final: `{ none: true }`.
+ */
+function recordedNvidia() {
+  const facts = readFacts();
+  if (!facts || !Array.isArray(facts.gpus)) return null;
+  const card = facts.gpus.find((g) => g && g.vendor === "nvidia" && g.integrated !== true);
+  if (!card) return facts.nvidia?.present === false ? { none: true } : null;
+  const cuda = String(facts.cudaDriverVersion ?? facts.nvidia?.cudaDriver ?? "");
+  return {
+    name: String(card.name || ""),
+    driver: String(card.driver || facts.driverVersion || ""),
+    computeCap: Number(card.computeCap) > 0 ? Number(card.computeCap) : null,
+    cudaDriver: /^\d+(\.\d+)?$/.test(cuda) ? cuda : null,
+  };
+}
+
+/** CUDA compute capability from the recorded facts, else nvidia-smi (`compute_cap`, driver 510 and newer); null when it cannot say. */
 async function readComputeCap(runCmd = run) {
+  const known = recordedNvidia();
+  if (known?.computeCap) return known.computeCap;
   const text = await runCmd(
     "nvidia-smi",
     ["--query-gpu=compute_cap", "--format=csv,noheader"],
@@ -640,6 +696,73 @@ async function llamaWheelPlan(version, backends, readIndex = readLlamaWheelIndex
   return pick ? { series: pick } : { series: "", none: true };
 }
 
+/** llama-cpp-python's own wheel indexes: only the tags the project publishes, so the list read at run time decides. */
+const LLAMA_WHEEL_INDEX = {
+  base: "https://abetlen.github.io/llama-cpp-python/whl",
+  // The answer when the index listing cannot be read: the two builds that index has always carried.
+  fallbackTags: ["cu124", "cu121"],
+  minTag: 121,
+  maxProbes: 1,
+};
+
+/**
+ * The llama-cpp-python wheel index tag for a driver whose CUDA is `level` (12.4): the newest `cuNNN` the project's index
+ * lists that the driver covers (the same tag rule as the PyTorch row and the training kit, electron/cuda-tags.cjs), and
+ * the two tags that index has always carried when the listing cannot be read. `deps.wheelTags` is injected by tests.
+ */
+async function llamaWheelTag(level, deps = {}) {
+  const cuda = Number(level) > 0 ? Number(level).toFixed(1) : "";
+  const available =
+    deps.wheelTags !== undefined
+      ? deps.wheelTags
+      : cuda
+        ? await cudaTags.fetchIndexTags(`${LLAMA_WHEEL_INDEX.base}/`)
+        : null;
+  const policy = { ...cudaTags.GPU_TORCH_DEFAULTS, ...LLAMA_WHEEL_INDEX };
+  return (
+    cudaTags.gpuTagCandidates({ cuda, cap: 0, available, policy })[0] ||
+    (Number(level) >= 12.4 ? "cu124" : "cu121")
+  );
+}
+
+/**
+ * The PyTorch (CUDA) row: the wheel index is the newest `cuNNN` index of download.pytorch.org that this PC's driver
+ * covers and its card has kernels for (electron/cuda-tags.cjs, the rule scripts/setup-training.cjs uses), read from the
+ * index listing at run time. With no NVIDIA driver, or no listing and no table row, the row's own `pipIndex` (the oldest
+ * supported tag) stays. Unlike the training kit it does not probe the index with uv, so a tag that holds no wheel for
+ * this Python fails at pip with its own message. `deps` is injected by tests.
+ */
+async function pytorchCudaStrategy(deps = {}) {
+  const runCmd = deps.run || run;
+  const policy = cudaTags.GPU_TORCH_DEFAULTS;
+  const known = recordedNvidia();
+  let cuda = known?.cudaDriver || null;
+  if (!cuda && known?.driver) cuda = cudaTags.cudaFromDriver(known.driver, policy.driverCuda);
+  if (!cuda && !known?.none) {
+    const smi = await runCmd("nvidia-smi", [], 8000);
+    const driver = String(
+      (await runCmd("nvidia-smi", ["--query-gpu=driver_version", "--format=csv,noheader"], 8000)) ||
+        "",
+    )
+      .split(/\r?\n/)[0]
+      .trim();
+    cuda = cudaTags.parseDriverCuda(smi) || cudaTags.cudaFromDriver(driver, policy.driverCuda);
+  }
+  if (!cuda)
+    return { ok: true, note: "no NVIDIA driver was found - using the default PyTorch CUDA index" };
+  const cap = await readComputeCap(runCmd);
+  const available =
+    deps.cudaTags !== undefined ? deps.cudaTags : await cudaTags.fetchCudaTags(policy);
+  const tag = cudaTags.gpuTagCandidates({ cuda, cap, available, policy })[0];
+  if (!tag)
+    return { ok: true, note: `no PyTorch CUDA index fits CUDA ${cuda} - using the default index` };
+  return {
+    ok: true,
+    pipIndex: `${policy.indexBase}/${tag}`,
+    note: `NVIDIA driver with CUDA ${cuda} - using the PyTorch ${tag} index`,
+  };
+}
+
 /**
  * llama-cpp-python compatibility. A blind `pip install` fails on a Python
  * version with no published wheel and, worse, a CPU wheel silently pretends to
@@ -670,12 +793,15 @@ async function llamaCppStrategy(deps = {}) {
       reason: `Python ${version || "unknown"} is not supported by llama-cpp-python`,
     };
   }
-  const smi = await runCmd(
-    "nvidia-smi",
-    ["--query-gpu=name,driver_version", "--format=csv,noheader"],
-    8000,
-  );
-  const gpuName = smi && smi.trim() ? smi.split(/\r?\n/)[0].trim() : "";
+  const known = recordedNvidia();
+  const smi = known
+    ? ""
+    : await runCmd(
+        "nvidia-smi",
+        ["--query-gpu=name,driver_version", "--format=csv,noheader"],
+        8000,
+      );
+  const gpuName = known ? known.name || "" : smi && smi.trim() ? smi.split(/\r?\n/)[0].trim() : "";
   const computeCap = gpuName ? await readComputeCap(runCmd) : null;
   const facts = deps.facts !== undefined ? deps.facts : readFacts();
   const { chain, skipped } = llamaRuntime.backendChain(facts, {
@@ -690,7 +816,7 @@ async function llamaCppStrategy(deps = {}) {
   const level = wantsCuda
     ? Number(chain.find((entry) => entry.backend === "cuda")?.driverCuda) || 12.4
     : 0;
-  const wheel = level >= 12.4 ? "cu124" : "cu121";
+  const wheel = wantsCuda ? await llamaWheelTag(level, deps) : "cu121";
   // The wheel index decides the series: when it has no wheel for this Python (the newest series trails it), build/reuse
   // FRIDAY's own virtual environment of the newest allowed series it does have, instead of stopping at a manual step.
   const wheelPlan = await (deps.llamaWheelPlan || llamaWheelPlan)(
@@ -762,7 +888,7 @@ function wingetSourceFailure(code) {
   return WINGET_SOURCE_CODES.get(unsigned) || null;
 }
 
-/** The package that carries winget on Windows 10 and 11 (config/agent-toolkit.json, wingetRepair). */
+/** The package that carries winget on Windows 11 (config/agent-toolkit.json, wingetRepair). */
 const WINGET_PACKAGE_FAMILY = "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe";
 const wingetRepairState = { tried: false };
 
@@ -1009,40 +1135,87 @@ async function hfRunnerInstallCommand(root) {
     if (found) base = { exe: found.exe, prefix: found.prefix || [] };
   }
   if (!base) return null;
-  const gpu = await run("nvidia-smi", ["-L"], 6000);
+  const known = recordedNvidia();
+  const gpu = known ? !known.none : await run("nvidia-smi", ["-L"], 6000);
   return [base.exe, [...base.prefix, ...hfRunner.installArgs(root, Boolean(gpu))]];
 }
 
-function detectPlaywrightBrowsers() {
+/** The Chromium revision a Playwright package expects (its driver's browsers.json), or "" when it cannot be read. */
+async function playwrightWantedRevision() {
+  const python = await resolvePython(path.join(__dirname, ".."));
+  if (!python) return "";
+  const code =
+    "import json,os,playwright;" +
+    "p=os.path.join(os.path.dirname(playwright.__file__),'driver','package','browsers.json');" +
+    "print(next(b['revision'] for b in json.load(open(p))['browsers'] if b['name']=='chromium'))";
+  const out = await run(python.exe, [...python.prefix, "-c", code], 15_000);
+  return /^\d+$/.test(String(out || "").trim()) ? String(out).trim() : "";
+}
+
+/**
+ * Playwright's Chromium, measured against the package that drives it. The version is the installed `playwright`
+ * package version (the scheme PyPI's newest uses, so the two compare); the cache folder counts only when it holds the
+ * Chromium revision that package expects (browsers.json). A package with no matching browser is "Missing", so setup
+ * fetches the revision it needs; revisions are compared as numbers (chromium-999 is older than chromium-1200).
+ * `deps` lets a test answer instead of the PC: { env, platform, home, readdir, pipVersions, wantedRevision }.
+ */
+async function detectPlaywrightBrowsers(deps = {}) {
+  const env = deps.env || process.env;
+  const win = deps.platform ? deps.platform === "win32" : WIN;
+  const home = deps.home || os.homedir();
+  const readdir = deps.readdir || ((dir) => fs.readdirSync(dir));
   const bases = [
-    process.env.PLAYWRIGHT_BROWSERS_PATH,
-    WIN
-      ? path.join(
-          process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"),
-          "ms-playwright",
-        )
-      : path.join(os.homedir(), ".cache", "ms-playwright"),
+    env.PLAYWRIGHT_BROWSERS_PATH,
+    win
+      ? path.join(env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "ms-playwright")
+      : path.join(home, ".cache", "ms-playwright"),
   ].filter((dir) => dir && dir !== "0");
+  let best = null;
   for (const base of bases) {
     try {
-      const chromium = fs
-        .readdirSync(base)
-        .filter((name) => /^chromium-\d+$/.test(name))
-        .sort()
-        .pop();
-      if (chromium) {
-        return {
-          installed: true,
-          version: chromium.replace("chromium-", "build "),
-          path: path.join(base, chromium),
-          status: "Ready",
-        };
+      for (const name of readdir(base)) {
+        const m = /^chromium-(\d+)$/.exec(name);
+        if (m && (!best || Number(m[1]) > best.revision))
+          best = { revision: Number(m[1]), dir: path.join(base, name), base };
       }
     } catch {
       /* no cache here */
     }
   }
-  return { installed: false, status: "Missing" };
+  if (!best) return { installed: false, status: "Missing" };
+  let version = "";
+  let wanted = "";
+  try {
+    const versions = deps.pipVersions ? await deps.pipVersions() : await loadPipFreeze();
+    version = String(versions.get("playwright") || "");
+    wanted = deps.wantedRevision
+      ? await deps.wantedRevision()
+      : version
+        ? await playwrightWantedRevision()
+        : "";
+  } catch {
+    version = "";
+  }
+  if (!version) {
+    // Browsers with no package to drive them: not usable from FRIDAY's Python, so the install brings both.
+    return { installed: false, status: "Missing", note: "the playwright package is not installed" };
+  }
+  if (wanted) {
+    const have = bases.some((base) => {
+      try {
+        return readdir(base).includes(`chromium-${wanted}`);
+      } catch {
+        return false;
+      }
+    });
+    if (!have)
+      return {
+        installed: false,
+        status: "Missing",
+        note: `playwright ${version} needs Chromium build ${wanted}, which is not in the cache`,
+      };
+  }
+  return { installed: true, version, path: best.dir, status: "Ready" };
 }
 
 const TOOLS = [
@@ -1175,9 +1348,13 @@ const TOOLS = [
     cmd: "bun",
     args: ["-v"],
     winget: "Oven-sh.Bun",
+    // The release feed (github.com/oven-sh/bun) and the npm package the same project publishes.
+    sources: [
+      { kind: "feed", id: "Bun" },
+      { kind: "npm", pkg: "bun" },
+    ],
     url: "https://bun.sh/",
     source: "bun.sh",
-    latest: { kind: "github", ref: "oven-sh/bun" },
   }),
   T("pnpm", "Languages & Runtimes", {
     cmd: "pnpm",
@@ -1283,6 +1460,8 @@ const TOOLS = [
     // The Visual Studio installer always needs an elevated process.
     elevate: true,
     noVersionProbe: true,
+    // vswhere.exe (the installer ships it) names the installed version; electron/windows-versions.cjs.
+    versionProbe: "vs-build-tools",
     wingetArgs: [
       "--override",
       "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended",
@@ -1295,6 +1474,8 @@ const TOOLS = [
     file: WIN
       ? path.join(process.env.SystemRoot || "C:\\Windows", "System32", "vcruntime140.dll")
       : null,
+    // The file version of that DLL (PowerShell) or the runtime's registry value; electron/windows-versions.cjs.
+    versionProbe: "vc-runtime",
     winget: "Microsoft.VCRedist.2015+.x64",
     elevate: true,
     url: "https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist",
@@ -1339,6 +1520,8 @@ const TOOLS = [
     // that steals focus from FRIDAY. Presence-only detection instead.
     cmd: "wt",
     noVersionProbe: true,
+    // The MSIX package version (Get-AppxPackage), read without running the alias.
+    versionProbe: "windows-terminal",
     winget: "Microsoft.WindowsTerminal",
     url: "https://aka.ms/terminal",
     source: "microsoft.com",
@@ -1483,6 +1666,11 @@ const TOOLS = [
   T("CUDA Toolkit", "GPU Support", {
     cmd: "nvcc",
     args: ["--version"],
+    // nvcc prints `Cuda compilation tools, release 12.9, V12.9.86`: V12.9.86 is the compiler's own build number, not the
+    // toolkit release (12.9.1 is V12.9.86, 12.9.0 is V12.9.41), so the release number `12.9` is the version. The feed
+    // (vendor-sources.cjs cudaFeed) answers in the same major.minor form, so neither a false update loop nor a
+    // never-updating row can come from comparing two different numbers.
+    versionPattern: /\brelease\s+(\d+\.\d+)\b/i,
     winget: "Nvidia.CUDA",
     elevate: true,
     url: "https://developer.nvidia.com/cuda-downloads",
@@ -1492,7 +1680,9 @@ const TOOLS = [
     // Real CUDA wheels come from the official PyTorch index, not plain PyPI.
     pipDist: "torch",
     pip: "torch",
-    pipIndex: "https://download.pytorch.org/whl/cu121",
+    // The index when no driver answers; the strategy below picks the newest one the driver covers.
+    pipIndex: `${cudaTags.GPU_TORCH_DEFAULTS.indexBase}/cu${cudaTags.GPU_TORCH_DEFAULTS.minTag}`,
+    strategy: pytorchCudaStrategy,
     url: "https://pytorch.org/get-started/locally/",
     source: "download.pytorch.org",
     latest: { kind: "pypi", ref: "torch" },
@@ -1714,7 +1904,11 @@ const TOOLS = [
     manual: "run `wsl --install` in an elevated terminal",
     // Microsoft's own command, run with the owner's UAC approval. Windows
     // usually wants a restart before the feature answers.
-    customCommand: async () => (WIN ? ["wsl", ["--install", "--no-distribution"]] : null),
+    // The newest release is Microsoft's own (github.com/microsoft/WSL, what `wsl --update` installs); the installed
+    // one is read from `wsl --version`. An older WSL is updated with `wsl --update`, a missing one installed.
+    latest: { kind: "github", ref: "microsoft/WSL" },
+    customCommand: async (action) =>
+      WIN ? ["wsl", action === "update" ? ["--update"] : ["--install", "--no-distribution"]] : null,
     elevate: true,
     restartMayBeNeeded: true,
     noUninstall: true,
@@ -1737,6 +1931,8 @@ const TOOLS = [
     url: "https://developer.microsoft.com/windows/downloads/windows-sdk/",
     source: "microsoft.com",
     noVersionProbe: true,
+    // The Installed Roots of the Windows Kits registry key; electron/windows-versions.cjs.
+    versionProbe: "windows-sdk",
   }),
   T("jq (JSON)", "Developer Tools", {
     cmd: "jq",
@@ -1744,7 +1940,6 @@ const TOOLS = [
     winget: "jqlang.jq",
     url: "https://jqlang.github.io/jq/",
     source: "jqlang.github.io",
-    latest: { kind: "github", ref: "jqlang/jq" },
   }),
   T("yq (YAML)", "Developer Tools", {
     cmd: "yq",
@@ -1752,7 +1947,6 @@ const TOOLS = [
     winget: "MikeFarah.yq",
     url: "https://github.com/mikefarah/yq",
     source: "github.com/mikefarah",
-    latest: { kind: "github", ref: "mikefarah/yq" },
   }),
 
   // --- additional runtimes, engines, databases and sandboxing ---------------
@@ -1766,6 +1960,9 @@ const TOOLS = [
   T("PHP", "Languages & Runtimes", {
     cmd: "php",
     args: ["-v"],
+    // The non-thread-safe zip is flat: php.exe sits at its top, so the official zip (config/tool-sources) can be unpacked.
+    archiveBin: "php.exe",
+    postInstall: "php-ini",
     winget: "PHP.PHP.8.6",
     url: "https://windows.php.net/",
     source: "windows.php.net",
@@ -1776,7 +1973,6 @@ const TOOLS = [
     winget: "zig.zig",
     url: "https://ziglang.org/",
     source: "ziglang.org",
-    latest: { kind: "github", ref: "ziglang/zig" },
   }),
   T("Perl", "Languages & Runtimes", {
     cmd: "perl",
@@ -1789,9 +1985,12 @@ const TOOLS = [
     cmd: "julia",
     args: ["--version"],
     winget: "Julialang.Julia",
+    sources: [
+      { kind: "feed", id: "Julia" },
+      { kind: "github-api", repo: "JuliaLang/julia" },
+    ],
     url: "https://julialang.org/",
     source: "julialang.org",
-    latest: { kind: "github", ref: "JuliaLang/julia" },
   }),
   T("Lua", "Languages & Runtimes", {
     cmd: "lua",
@@ -1823,6 +2022,8 @@ const TOOLS = [
       id: "Composer",
       compare: "semver",
       sources: [{ kind: "github-releases", repo: "composer/composer", asset: "^composer\\.phar$" }],
+      // The project's own site serves the same file; it is held to the same SHA-256 as the GitHub release asset.
+      download: { mirrors: ["https://getcomposer.org/download/{version}/composer.phar"] },
     },
     archiveBin: "composer.bat",
     pharFile: "composer.phar",
@@ -1849,9 +2050,12 @@ const TOOLS = [
     cmd: "terraform",
     args: ["version"],
     winget: "Hashicorp.Terraform",
+    sources: [
+      { kind: "feed", id: "Terraform" },
+      { kind: "github-api", repo: "hashicorp/terraform" },
+    ],
     url: "https://developer.hashicorp.com/terraform",
     source: "hashicorp.com",
-    latest: { kind: "github", ref: "hashicorp/terraform" },
   }),
   T("kubectl", "Developer Tools", {
     cmd: "kubectl",
@@ -1859,15 +2063,17 @@ const TOOLS = [
     winget: "Kubernetes.kubectl",
     url: "https://kubernetes.io/docs/tasks/tools/",
     source: "kubernetes.io",
-    latest: { kind: "github", ref: "kubernetes/kubernetes" },
   }),
   T("Helm", "Developer Tools", {
     cmd: "helm",
     args: ["version", "--short"],
     winget: "Helm.Helm",
+    sources: [
+      { kind: "feed", id: "Helm" },
+      { kind: "github-api", repo: "helm/helm" },
+    ],
     url: "https://helm.sh/",
     source: "helm.sh",
-    latest: { kind: "github", ref: "helm/helm" },
   }),
   T("AWS CLI", "Developer Tools", {
     cmd: "aws",
@@ -1915,9 +2121,18 @@ const TOOLS = [
     cmd: "deno",
     args: ["-V"],
     winget: "DenoLand.Deno",
+    // The release feed (github.com/denoland/deno) and the project's own release-latest file.
+    sources: [
+      { kind: "feed", id: "Deno" },
+      {
+        kind: "text-line",
+        url: "https://dl.deno.land/release-latest.txt",
+        line: 0,
+        pattern: "^v([0-9.]+)",
+      },
+    ],
     url: "https://deno.com/",
     source: "deno.com",
-    latest: { kind: "github", ref: "denoland/deno" },
   }),
   T("uv (Python)", "Languages & Runtimes", {
     cmd: "uv",
@@ -2084,7 +2299,7 @@ const TOOLS = [
   T("PostgreSQL", "Databases", {
     cmd: "psql",
     args: ["--version"],
-    winget: "PostgreSQL.PostgreSQL.16",
+    winget: "PostgreSQL.PostgreSQL.18",
     url: "https://www.postgresql.org/download/windows/",
     source: "postgresql.org",
   }),
@@ -2206,7 +2421,7 @@ const TOOLS = [
     latest: { kind: "pypi", ref: "playwright" },
     // The browsers are a download Playwright makes into the user's cache, so the
     // folder is the proof, not a command on PATH.
-    detect: () => detectPlaywrightBrowsers(),
+    detect: async () => detectPlaywrightBrowsers(),
     // One interpreter installs the package and then fetches Chromium, so a
     // fresh machine needs no second click and no terminal.
     customCommand: async () => {
@@ -2837,6 +3052,7 @@ function syncExtensions(root) {
       TOOLS.push(tool);
       TOOL_BY_ID.set(tool.id, tool);
     }
+    overlayToolkitLocations(TOOLS);
     extensionReport = { tools: loaded.tools.map((t) => t.id), problems: loaded.problems };
     // The scan cache predates the new list: read the machine again.
     lastDetect = { at: 0, tools: [], root: null };
@@ -3015,6 +3231,35 @@ function extractZip(file, dest, limits = {}) {
   }
 }
 
+/**
+ * The program of a tool whose install does not land on this process's PATH: the folders its record names (Program
+ * Files\LibreOffice\program), winget's link folder and the winget package folders (`Packages\<id>_*`, with a `bin`
+ * below). The first program that exists, or null. `deps`: { env, exists, readdir } for the tests.
+ */
+function locateInstalledProgram(tool, deps = {}) {
+  const env = deps.env || process.env;
+  const exists = deps.exists || fs.existsSync;
+  const names =
+    Array.isArray(tool.probeNames) && tool.probeNames.length
+      ? tool.probeNames
+      : [WIN && !/\.[A-Za-z]{2,4}$/.test(String(tool.cmd)) ? `${tool.cmd}.exe` : String(tool.cmd)];
+  for (const file of tool.fallbackBins || []) if (exists(file)) return file;
+  const local =
+    env.LOCALAPPDATA || (env.USERPROFILE ? path.join(env.USERPROFILE, "AppData", "Local") : "");
+  const dirs = [];
+  if (local) dirs.push(path.join(local, "Microsoft", "WinGet", "Links"));
+  dirs.push(
+    ...require("./managed-path.cjs").wingetPackageFolders(tool.winget, local, deps.readdir || null),
+  );
+  for (const dir of dirs) {
+    for (const name of names) {
+      const file = path.join(dir, name);
+      if (exists(file)) return file;
+    }
+  }
+  return null;
+}
+
 async function probeTool(tool, freeze, installedPackages = "", root = "") {
   // Components with a real machine-level detector (registry, optional Windows
   // feature, packaged executable) decide their own state.
@@ -3088,11 +3333,12 @@ async function probeTool(tool, freeze, installedPackages = "", root = "") {
   // Some components are files Windows installs rather than commands on PATH.
   if (tool.file) {
     const present = Boolean(tool.file) && fs.existsSync(tool.file);
+    const read = present ? await windowsVersionOf(tool) : null;
     return {
       id: tool.id,
       category: tool.category,
       installed: present,
-      version: null,
+      version: read?.version || null,
       path: present ? tool.file : null,
       source: tool.source,
       url: tool.url,
@@ -3102,7 +3348,8 @@ async function probeTool(tool, freeze, installedPackages = "", root = "") {
       status: present ? "Ready" : "Missing",
     };
   }
-  if (tool.archiveBin && root) {
+  let markerBin = null;
+  if ((tool.archiveBin || tool.programRequired) && root) {
     const managed = require("./managed-install.cjs");
     // A `*` in the program path is the folder the archive made (it carries the version).
     const bin = concreteBin(managed.toolRoot(root, tool), tool.archiveBin);
@@ -3110,7 +3357,10 @@ async function probeTool(tool, freeze, installedPackages = "", root = "") {
       root,
       bin === tool.archiveBin ? tool : { ...tool, archiveBin: bin },
     );
-    if (found) {
+    // A program a package manager placed (marker source "winget") is a location, not a copy of FRIDAY's: it is run for
+    // its real version below.
+    if (found?.marker?.source === "winget") markerBin = found.bin;
+    else if (found) {
       return {
         id: tool.id,
         category: tool.category,
@@ -3126,8 +3376,8 @@ async function probeTool(tool, freeze, installedPackages = "", root = "") {
       };
     }
   }
-  let bin = tool.cmd ? await which(tool.cmd) : null;
-  let command = tool.cmd;
+  let bin = markerBin || (tool.cmd ? await which(tool.cmd) : null);
+  let command = markerBin || tool.cmd;
   if (!bin && Array.isArray(tool.fallbackBins)) {
     const found = tool.fallbackBins.find((file) => fs.existsSync(file));
     if (found) {
@@ -3135,14 +3385,52 @@ async function probeTool(tool, freeze, installedPackages = "", root = "") {
       command = found;
     }
   }
+  // A winget or MSI install puts the program where this process's PATH does not look yet (WinGet\\Links, a package
+  // folder, Program Files\\LibreOffice\\program): it is looked for there, so the scan and the job agree.
+  if (!bin && tool.programRequired && tool.cmd) {
+    const located = locateInstalledProgram(tool);
+    if (located) {
+      bin = located;
+      command = located;
+    }
+  }
   const packageHit = !bin && !tool.requireCommand ? wingetPackage(tool, installedPackages) : null;
+  if (packageHit && tool.programRequired) {
+    // The package list names the package, but nothing that runs was found: not installed, whatever the list says.
+    return {
+      id: tool.id,
+      category: tool.category,
+      installed: false,
+      version: packageHit.version || null,
+      path: null,
+      source: tool.source,
+      url: tool.url,
+      manager: "winget",
+      required: Boolean(tool.required),
+      manual: tool.manual || null,
+      status: "Missing",
+      note: "the Windows package is listed, but its program was not found",
+    };
+  }
   let version = packageHit?.version || null;
   let status = bin || packageHit ? "Ready" : "Missing";
 
+  if ((bin || packageHit) && tool.versionProbe && !version) {
+    // A presence-only row reads its real version from Windows itself (registry, vswhere, the MSIX package).
+    version = (await windowsVersionOf(tool))?.version || null;
+  }
   if (bin && !tool.noVersionProbe) {
-    const out = await run(command, tool.args || ["--version"], 8000);
+    let out = await run(command, tool.args || ["--version"], 8000);
+    // A GUI-subsystem launcher (soffice.exe) prints nothing to a pipe; its console twin (soffice.com) does.
+    for (const name of out ? [] : tool.probeNames || []) {
+      const twin = path.join(path.dirname(String(command)), name);
+      if (twin === command || !fs.existsSync(twin)) continue;
+      out = await run(twin, tool.args || ["--version"], 8000);
+      if (out) break;
+    }
     version = (tool.versionPattern && tool.versionPattern.exec(out || "")?.[1]) || semver(out);
-    if (!version && !out) status = "Error";
+    // A program found on disk is installed even when it says nothing about its version.
+    if (!version && !out) status = tool.programRequired ? "Ready" : "Error";
     if (tool.requireCommand && !out) {
       // The launcher exists but runs nothing (rustup without a toolchain): not installed.
       return {
@@ -3186,13 +3474,14 @@ async function probeTool(tool, freeze, installedPackages = "", root = "") {
  * the app: system proxy and Windows certificates). Node's bare fetch ignores
  * both and called an online PC offline.
  */
-async function ping(url, timeout = 1200) {
+async function ping(url, timeout = 1200, { anyAnswer = false } = {}) {
   const { fetchCompat } = require("./net-fetch.cjs");
   const c = new AbortController();
   const t = setTimeout(() => c.abort(), timeout);
   try {
     const res = await fetchCompat(url, { signal: c.signal });
-    return res.ok;
+    // A host that answers at all (403, 405, 503) proves the line works; only a service check needs a 2xx.
+    return anyAnswer ? res.status > 0 : res.ok;
   } catch {
     return false;
   } finally {
@@ -3200,9 +3489,9 @@ async function ping(url, timeout = 1200) {
   }
 }
 
-/** Online when any one of several independent hosts answers. */
+/** Online when any one of several independent hosts answers with any HTTP status (a 403 or 405 is still an answer). */
 async function anyReachable(urls, timeout = 6000) {
-  const results = await Promise.all(urls.map((url) => ping(url, timeout)));
+  const results = await Promise.all(urls.map((url) => ping(url, timeout, { anyAnswer: true })));
   return results.some(Boolean);
 }
 
@@ -3232,22 +3521,34 @@ function withHome(tool, probe) {
   return home ? { ...probe, home } : probe;
 }
 
-async function detectTools({ force = false, root: rootArg, only = null } = {}) {
+async function detectTools({ force = false, root: rootArg, only = null, lean = false } = {}) {
   syncExtensions(rootArg ?? fridayPaths.root() ?? "");
   // A caller that needs a handful of tools (the build-time toolkit step) probes
   // just those and leaves the app's full-scan cache alone.
   if (Array.isArray(only) && only.length) {
     const want = new Set(only);
     const root = rootArg ?? fridayPaths.root() ?? "";
-    const [freeze, installedPackages] = await Promise.all([
-      loadPipFreeze(force),
-      loadWingetList(force),
-    ]);
-    const probed = await pool(
-      TOOLS.filter((t) => want.has(t.id)),
-      6,
-      async (t) => withHome(t, await probeTool(t, freeze, installedPackages, root)),
-    );
+    const wanted = TOOLS.filter((t) => want.has(t.id));
+    // What an install put on the registry PATH, and the folders it created, are seen BEFORE the probes, not by the next scan.
+    await refreshProcessPath(root, { force: lean });
+    // `lean` (one tool probed again right after its install): the direct probe runs alone, and `pip list` and
+    // `winget list` are read only for a tool the direct probe did not find, so the lists are not scanned per install.
+    let freeze = new Map();
+    let installedPackages = "";
+    if (!lean) {
+      [freeze, installedPackages] = await Promise.all([
+        loadPipFreeze(force),
+        loadWingetList(force),
+      ]);
+    }
+    const probed = await pool(wanted, 6, async (t) => {
+      let found = await probeTool(t, freeze, installedPackages, root);
+      if (lean && !found.installed && (t.winget || t.pipDist)) {
+        const [again, listed] = await Promise.all([loadPipFreeze(force), loadWingetList(force)]);
+        found = await probeTool(t, again, listed, root);
+      }
+      return withHome(t, found);
+    });
     try {
       require("./managed-path.cjs").applyManagedPath(root, TOOLS);
     } catch {
@@ -3269,6 +3570,7 @@ async function detectTools({ force = false, root: rootArg, only = null } = {}) {
     if (detectInflight) return detectInflight;
   }
   detectInflight = (async () => {
+    await refreshProcessPath(root, { force: false });
     const [freeze, installedPackages] = await Promise.all([
       loadPipFreeze(force),
       loadWingetList(force),
@@ -3297,6 +3599,12 @@ async function detectTools({ force = false, root: rootArg, only = null } = {}) {
   return detectInflight;
 }
 
+/** The real version of a presence-only Windows row (`tool.versionProbe`); null off Windows or when Windows does not say. */
+async function windowsVersionOf(tool) {
+  if (!WIN || !tool.versionProbe) return null;
+  return require("./windows-versions.cjs").readVersion(tool.versionProbe, { run });
+}
+
 /* --------------------------------------------------------- latest versions */
 
 const latestCache = new Map(); // id -> { at, version }
@@ -3320,16 +3628,38 @@ async function jsonFrom(url, headers = {}) {
   }
 }
 
-/** One registry lookup, each with a second official host when the first does not answer. */
+/**
+ * The version a release tag carries. The row's `strip` (a prefix or regex removed first) and `tagPattern` (a regex
+ * whose first group is the version) apply, as the vendor feed's github reader does; with neither, the leading dotted
+ * number is the version. A tag can carry build words after the number (WinLibs: "16.2.0posix-23.1.3-14.0.0-ucrt-r3");
+ * only the leading release number counts, or the installed 16.2.0 would look older than its own release. A tag with
+ * no dot at all (stable-diffusion.cpp "master-NNN-hash", BtbN "latest") has no version unless `tagPattern` names it.
+ */
+function versionFromTag(tag, spec = {}) {
+  let text = String(tag ?? "");
+  if (!text) return null;
+  try {
+    if (spec.tagPattern) {
+      const m = new RegExp(spec.tagPattern).exec(text);
+      return m ? m[1] || m[0] : null;
+    }
+    if (spec.strip) text = text.replace(new RegExp(spec.strip, "g"), "");
+  } catch {
+    return null;
+  }
+  const lead = /\d+(?:\.\d+){1,3}/.exec(text);
+  if (lead) return lead[0];
+  // A row that strips the tag down to a build number ("master-641-abc1234" with strip "^master-") is compared as that integer.
+  const build = spec.strip ? /^\d+/.exec(text) : null;
+  return build ? build[0] : null;
+}
+
+/** One registry lookup from the registry's own host. */
 async function latestFromSpec(spec) {
   if (spec.kind === "pinned") return spec.ref || null;
   if (spec.kind === "npm") {
-    const hosts = ["https://registry.npmjs.org", "https://registry.npmmirror.com"];
-    for (const host of hosts) {
-      const version = (await jsonFrom(`${host}/${spec.ref}/latest`))?.version;
-      if (version) return version;
-    }
-    return null;
+    // npmjs.org is the registry's one official host; a third-party mirror can lag and answer an older "newest".
+    return (await jsonFrom(`https://registry.npmjs.org/${spec.ref}/latest`))?.version || null;
   }
   if (spec.kind === "pypi") {
     return (await jsonFrom(`https://pypi.org/pypi/${spec.ref}/json`))?.info?.version || null;
@@ -3344,10 +3674,7 @@ async function latestFromSpec(spec) {
   }
   if (spec.kind === "github") {
     const release = await require("./vendor-sources.cjs").githubRelease(spec.ref);
-    // A tag can carry build words after the number (WinLibs: "16.2.0posix-23.1.3-14.0.0-ucrt-r3"); only the
-    // leading release number is a version, or the installed 16.2.0 would look older than its own release.
-    const lead = release?.tag ? /\d+(?:\.\d+){1,3}/.exec(String(release.tag)) : null;
-    return lead ? lead[0] : null;
+    return versionFromTag(release?.tag, spec);
   }
   return null;
 }
@@ -3374,19 +3701,71 @@ async function wingetUpgrades(force = false) {
   return table;
 }
 
+/** The newest release of a row from its `install.source` record (config/agent-toolkit.json), or null. Never throws. */
+async function latestFromToolkitSource(tool, context = {}) {
+  try {
+    const subject = toolkitRecordOf(tool)?.source;
+    if (!subject) return null;
+    const spec = typeof subject === "string" ? subject : { ...subject, id: tool.id };
+    const root = context.root || (fridayPaths.hasRoot() ? fridayPaths.root() : "");
+    const resolver = require("./pin-resolver.cjs");
+    const opts = {
+      ...(root ? { root } : {}),
+      ...(context.runId ? { runId: context.runId } : {}),
+      ...(context.fetchImpl ? { fetchImpl: context.fetchImpl } : {}),
+    };
+    const got = await resolver.resolve(spec, opts);
+    return got?.ok && got.version ? String(got.version) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The newest release of a row from the source chain of its data file (config/tool-sources): the same answer the
+ * install side (`withResolvedPin`, `planRowDownload`, the pin resolver) uses, so the Install Manager, the setup plan and
+ * the download name one "newest". The shared feed store keeps the ETag and the last answer, so a repeat asks with
+ * If-None-Match. A pinned answer is not a release newer than anything, so it is never returned. Never throws.
+ */
+async function latestFromRowChain(tool, context = {}) {
+  try {
+    const vendor = require("./vendor-sources.cjs");
+    const options = { toolSources: context.toolSources };
+    if (!vendor.rowSpec(tool.id, options)) return null;
+    const sources = vendor.chainFor(tool, options);
+    if (!sources.some((s) => s && s.kind !== "pinned")) return null;
+    const root = context.root || (fridayPaths.hasRoot() ? fridayPaths.root() : "");
+    const got = await vendor.resolveLatest(tool.id, sources, {
+      ...(context.fetchImpl ? { fetchImpl: context.fetchImpl } : {}),
+      ...(root ? { store: vendor.storeFor(root) } : {}),
+    });
+    return got?.ok && !got.pinned && got.version ? String(got.version) : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The newest version of one tool, from the first source that answers: its own
- * registry (npm, PyPI, GitHub), the vendor's release feed, then winget.
+ * registry (npm, PyPI, GitHub), the vendor's release feed, the row's data file chain, then winget.
  */
 async function latestFor(tool, context = {}) {
   const hit = latestCache.get(tool.id);
   if (hit && Date.now() - hit.at < LATEST_TTL) return hit.version;
   let version = null;
   try {
-    if (tool.latest) version = await latestFromSpec(tool.latest);
     const vendor = require("./vendor-sources.cjs");
+    // The GitHub release answers and the vendor feed pages are asked with the stored ETag (a 304 costs no body or quota).
+    const etagRoot = context.root || (fridayPaths.hasRoot() ? fridayPaths.root() : "");
+    if (etagRoot) vendor.useEtagRoot(etagRoot);
+    if (tool.latest) version = await latestFromSpec(tool.latest);
     if (!version && vendor.hasFeed(tool.id))
       version = (await vendor.resolveFeed(tool.id))?.version || null;
+    // A row whose official source is declared once in config/agent-toolkit.json (the setup record) answers the
+    // Install Manager from the same place; the resolver keeps its own run and freshness cache, so no extra fetch happens.
+    if (!version) version = await latestFromToolkitSource(tool, context);
+    // The data file's chain is what the install side downloads from; winget (which lags upstream) answers last.
+    if (!version) version = await latestFromRowChain(tool, context);
     if (!version && tool.winget) version = (context.wingetTable || {})[tool.winget] || null;
   } catch {
     version = null;
@@ -3403,7 +3782,9 @@ async function latestVersions({ force = false } = {}) {
     wingetUpgradeCache = { at: 0, table: {} };
   }
   const wingetTable = await wingetUpgrades().catch(() => ({}));
-  const withSource = TOOLS.filter((t) => t.latest || vendor.hasFeed(t.id) || t.winget);
+  const withSource = TOOLS.filter(
+    (t) => t.latest || vendor.hasFeed(t.id) || t.winget || vendor.rowSpec(t.id),
+  );
   const results = await pool(withSource, 5, async (t) => [
     t.id,
     await latestFor(t, { wingetTable }),
@@ -3557,7 +3938,7 @@ async function commandFor(tool, action, opts = {}) {
     if (action === "update") args.push("--upgrade");
     if (action === "repair") args.push("--force-reinstall");
     // Wheels that only exist on a vendor index (CUDA PyTorch, for example).
-    if (tool.pipIndex) args.push("--index-url", tool.pipIndex);
+    if (tool.pipIndex) args.push("--index-url", opts.pipIndex || tool.pipIndex);
     // Hardware-specific wheel index chosen by the tool's own strategy
     // (llama-cpp-python CUDA builds, for example).
     if (opts.extraIndex) args.push("--extra-index-url", opts.extraIndex);
@@ -3827,12 +4208,51 @@ function nirmalaFile(env = process.env) {
   return path.win32.join(env.SystemRoot || env.windir || "C:\\Windows", "Fonts", "Nirmala.ttf");
 }
 
+/**
+ * The version a TrueType font file carries: the "Version 2.006" string (name id 5) of its name table, as "2.006", or ""
+ * when the file cannot be read as a font. Nothing is assumed: an unreadable file has no measured version.
+ */
+function fontVersionOf(file, read = fs.readFileSync) {
+  try {
+    const buf = read(file);
+    if (!buf || buf.length < 12) return "";
+    let table = null;
+    for (let i = 0; i < buf.readUInt16BE(4); i += 1) {
+      const at = 12 + i * 16;
+      if (buf.toString("latin1", at, at + 4) === "name") table = buf.readUInt32BE(at + 8);
+    }
+    if (table === null) return "";
+    const count = buf.readUInt16BE(table + 2);
+    const strings = table + buf.readUInt16BE(table + 4);
+    for (let i = 0; i < count; i += 1) {
+      const at = table + 6 + i * 12;
+      if (buf.readUInt16BE(at + 6) !== 5) continue;
+      const length = buf.readUInt16BE(at + 8);
+      const start = strings + buf.readUInt16BE(at + 10);
+      const raw = buf.subarray(start, start + length);
+      const text =
+        buf.readUInt16BE(at) === 3 || buf.readUInt16BE(at) === 0
+          ? Buffer.from(raw).swap16().toString("utf16le")
+          : raw.toString("latin1");
+      const found = /\d+(?:\.\d+)+/.exec(text);
+      if (found) return found[0];
+    }
+  } catch {
+    /* an unreadable font has no version */
+  }
+  return "";
+}
+
 /** Noto Sans Devanagari is there for this user, or Windows has Nirmala UI, which already shapes Devanagari. */
-function userFontPresent({ env = process.env, exists = fs.existsSync } = {}) {
+function userFontPresent({
+  env = process.env,
+  exists = fs.existsSync,
+  read = fs.readFileSync,
+} = {}) {
   const dir = userFontsDir(env);
   const noto = dir ? path.win32.join(dir, NOTO_FONT_FILE) : "";
   if (noto && exists(noto))
-    return { installed: true, version: "2.006", path: noto, status: "Ready" };
+    return { installed: true, version: fontVersionOf(noto, read), path: noto, status: "Ready" };
   const nirmala = nirmalaFile(env);
   if (exists(nirmala))
     return {
@@ -3886,6 +4306,22 @@ async function installUserFont(source, deps = {}) {
 }
 
 async function runPostInstall(tool, action, say, root = "") {
+  if (tool.postInstall === "php-ini") {
+    // The zip carries php.ini-development only: it becomes php.ini once, and an existing php.ini is never replaced.
+    if (action === "uninstall" || !root) return;
+    const dir = path.join(require("./managed-install.cjs").toolRoot(root, tool));
+    const target = path.join(dir, "php.ini");
+    const source = path.join(dir, "php.ini-development");
+    try {
+      if (!fs.existsSync(target) && fs.existsSync(source)) {
+        fs.copyFileSync(source, target);
+        say("php.ini created from php.ini-development");
+      }
+    } catch (error) {
+      say(`php.ini not created: ${error?.message || error}`);
+    }
+    return;
+  }
   if (tool.postInstall === "font-copy") {
     if (action === "uninstall" || !root || !tool.archiveBin) return;
     const managed = require("./managed-install.cjs");
@@ -4126,12 +4562,19 @@ async function downloadInstaller(
 /** Remember what the resolver installed (version, digest of the file, signer) for the next run's reuse and rollback. */
 function recordResolvedInstall(tool, file, url, root) {
   try {
+    // The record is about two files: the download (sha256, path) and, for an unpacked archive, the program inside the
+    // folder (binSha256, binPath). The next run compares the program with binSha256, never with the archive's digest.
+    const unpacked = require("./managed-install.cjs").installedBin(root, tool);
+    const binSha256 = String(unpacked?.marker?.binSha256 || "").toLowerCase();
     pinResolver.recordInstall(
       tool.id,
       {
         version: tool.releaseTag || tool.pinVersion,
         sha256: fileSha256(file),
         path: file,
+        ...(unpacked?.bin && /^[0-9a-f]{64}$/.test(binSha256)
+          ? { binSha256, binPath: unpacked.bin }
+          : {}),
         url,
         digestSource: tool.resolvedPin?.digestSource || "",
         signer: tool.resolvedPin?.publisher || "",
@@ -4140,6 +4583,97 @@ function recordResolvedInstall(tool, file, url, root) {
     );
   } catch {
     /* the record only speeds up the next run; the install itself is done */
+  }
+}
+
+/**
+ * One record per tool per outcome in the setup ledger and the install inventory (scripts/setup-ledger.cjs): the action
+ * (reuse, update, install), the newest the version check saw, when, and the run, so a later process on the same PC
+ * reads it instead of asking again. Written for every road (winget, npm, pip, vendor, data file), not only archives.
+ * Best effort; `FRIDAY_RUN_ID` names the run; `ledger` lets a test inject the writer. Returns the job's result unchanged.
+ */
+function recordedOutcome(tool, action, root, job, ledger = null) {
+  return job.then(async (result) => {
+    try {
+      if (!root || action === "uninstall" || action === "verify" || !result) return result;
+      const file =
+        ledger || require("./resource-paths.cjs").resolveResourceFile("scripts/setup-ledger.cjs");
+      const book = ledger || (file ? require(file) : null);
+      if (!book) return result;
+      const id = `tool:${tool.id}`;
+      if (!result.ok) return result;
+      const newest = String(latestCache.get(tool.id)?.version || "");
+      const version = String(result.version || "");
+      const kind = result.reused ? "reuse" : action === "update" ? "update" : "install";
+      book.setItem(
+        id,
+        {
+          state: "verified",
+          stage: "toolkit",
+          kind: "tool",
+          version,
+          action: kind,
+          newest,
+          checkedAt: newest ? new Date().toISOString() : "",
+          runId: String(process.env.FRIDAY_RUN_ID || ""),
+        },
+        { root },
+      );
+    } catch {
+      /* the record only saves a later check; the job is done */
+    }
+    return result;
+  });
+}
+
+/**
+ * `{ installed, newest }` when the version detected on this PC is the official newest (or newer), else null: nothing
+ * to update. Both sides are compared as versions (vendor-sources `isNewerVersion`), never as text. A newest that cannot be
+ * read, or a copy whose version cannot be read, is "unknown" and returns null so the update goes on.
+ * `deps` lets a test answer: { probe, newest }.
+ */
+async function installedIsNewest(tool, root, deps = {}) {
+  try {
+    const now = deps.probe
+      ? await deps.probe()
+      : await probeTool(tool, await loadPipFreeze(false), await loadWingetList(false), root);
+    const installed = String(now?.installed && now.status !== "Error" ? now.version || "" : "");
+    if (!/\d/.test(installed)) return null;
+    const newest = String(
+      deps.newest ? await deps.newest() : (await latestFor(tool, { root })) || "",
+    );
+    if (!/\d/.test(newest)) return null;
+    return vendorSources.isNewerVersion(newest, installed) ? null : { installed, newest };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Puts a verified file at `target` atomically: a sibling temp copy, its SHA-256 compared with the source's, then a rename.
+ * `deps` lets a test inject the file system. Returns { ok: true } or { ok: false, error }.
+ */
+function placeStoredFile(file, target, deps = {}) {
+  const fsApi = deps.fs || fs;
+  const rename = deps.rename || ((a, b) => require("./safe-write.cjs").renameWithRetry(a, b));
+  const temp = `${target}.${process.pid}.part`;
+  try {
+    fsApi.copyFileSync(file, temp);
+    const sum = (f) =>
+      require("crypto").createHash("sha256").update(fsApi.readFileSync(f)).digest("hex");
+    if (sum(temp) !== sum(file)) throw new Error("the copy does not match the verified file");
+    rename(temp, target);
+    return { ok: true };
+  } catch (error) {
+    try {
+      fsApi.rmSync(temp, { force: true });
+    } catch {
+      /* nothing left to remove */
+    }
+    return {
+      ok: false,
+      error: `could not store ${path.basename(target)}: ${error?.message || error}`,
+    };
   }
 }
 
@@ -4153,17 +4687,129 @@ async function vendorFeedInstall(tool) {
   }
 }
 
-/** The `install` record of config/agent-toolkit.json for a catalogue row (its choice and its `source`), or null. */
-function toolkitRecordOf(tool) {
+/** The entry of config/agent-toolkit.json for a catalogue row (its probe, its install record), or null. */
+function toolkitEntryOf(tool) {
   if (!tool) return null;
   try {
     const manifest = require("./resource-paths.cjs").readConfigJson("agent-toolkit.json", {
       prefetch: [],
     }).value;
-    const rows = [...(manifest.prefetch || []), ...(manifest.optional || [])];
-    return rows.find((row) => (row.catalog || row.id) === tool.id)?.install || null;
+    const rows = [...(manifest.prefetch || []), ...(manifest.onDemand || [])];
+    return rows.find((row) => (row.catalog || row.id) === tool.id) || null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * After a package-manager install, the program is found once and remembered (a marker with its full path, source
+ * "winget"), so a later scan reads where it is before it reads PATH, even when the package manager changes PATH later.
+ * Only a program outside FRIDAY's own folder is recorded; a copy FRIDAY unpacked already has its marker.
+ */
+function recordLocatedProgram(tool, probe, root) {
+  try {
+    if (!root || !tool.programRequired || !probe?.installed) return false;
+    const file = String(probe.path || "");
+    if (!path.isAbsolute(file) || !fs.existsSync(file)) return false;
+    const managed = require("./managed-install.cjs");
+    if (file.toLowerCase().startsWith(managed.toolRoot(root, tool).toLowerCase())) return false;
+    return managed.writeMarker(root, tool, {
+      version: probe.version || null,
+      bin: file,
+      source: "winget",
+    });
+  } catch {
+    return false;
+  }
+}
+
+/** The `install` record of config/agent-toolkit.json for a catalogue row (its choice and its `source`), or null. */
+function toolkitRecordOf(tool) {
+  return toolkitEntryOf(tool)?.install || null;
+}
+
+/**
+ * Where a toolkit tool lives on this PC, from the one record the installer also reads (config/agent-toolkit.json):
+ * `archiveBin` (the program inside FRIDAY's own folder; a `{version}` or `{tag}` in it is found as `*`), `fallbackBins`
+ * (every probe folder with every program name, variables filled, unresolved ones dropped), `probeNames` and
+ * `programRequired` (a package-list line alone does not make the tool installed: a program must be found).
+ * The installer and every later scan (Install Manager, Doctor, the build) read the same description through this.
+ * Pure: `env` and `platform` are injected.
+ */
+function toolkitLocations(
+  tool,
+  { env = process.env, platform = process.platform, entry: given = null } = {},
+) {
+  const entry = given || toolkitEntryOf(tool);
+  if (!entry) return null;
+  const managedPath = require("./managed-path.cjs");
+  const win = platform === "win32";
+  const names = [];
+  for (const name of [].concat(entry.probe?.cmd || [])) {
+    const plain = String(name || "");
+    if (!plain) continue;
+    const full = win && !/\.[A-Za-z]{2,4}$/.test(plain) ? `${plain}.exe` : plain;
+    if (!names.includes(full)) names.push(full);
+  }
+  const out = { programRequired: true };
+  if (names.length) out.probeNames = names;
+  const dirs = managedPath.toolkitProbeDirs(entry, env);
+  const bins = [];
+  for (const dir of dirs) for (const name of names) bins.push(path.win32.join(dir, name));
+  if (win && bins.length) out.fallbackBins = bins;
+  const install = entry.install || {};
+  if (install.home === "friday-root" && ["zip", "file"].includes(String(install.archive || ""))) {
+    const bin = String(install.archiveBin || "").replace(/\{(?:version|tag)\}/g, "*");
+    if (bin) out.archiveBin = bin;
+  }
+  return out;
+}
+
+/**
+ * The program of a toolkit entry on this PC, found the way the Install Manager finds it, for a scan that runs outside
+ * the app (Doctor, the build's environment check): FRIDAY's own unpacked copy and its marker, then the folders of the
+ * record, WinGet Links and the winget package folders. A path, or null; nothing is run. `deps`: { root, env, exists }.
+ */
+function findToolkitProgram(entry, deps = {}) {
+  const env = deps.env || process.env;
+  const id = String(entry?.catalog || entry?.id || "");
+  if (!id) return null;
+  const tool = {
+    id,
+    cmd: [].concat(entry.probe?.cmd || [])[0] || "",
+    winget: entry.install?.winget || "",
+    ...(toolkitLocations({ id }, { env, platform: deps.platform || "win32", entry }) || {}),
+  };
+  const exists = deps.exists || fs.existsSync;
+  try {
+    if (deps.root) {
+      const managed = require("./managed-install.cjs");
+      const concrete = concreteBin(managed.toolRoot(deps.root, tool), tool.archiveBin);
+      const found = managed.installedBin(deps.root, { ...tool, archiveBin: concrete }, exists);
+      if (found?.bin) return found.bin;
+    }
+  } catch {
+    /* the folders below still answer */
+  }
+  return tool.cmd ? locateInstalledProgram(tool, { env, exists }) : null;
+}
+
+/**
+ * Give the catalog rows the location the toolkit record holds, filling only what a row does not say itself. Without
+ * this a row added by data (qpdf, Tectonic, LibreOffice) had no `archiveBin`: the install job, which merges the record,
+ * found its program, and every later scan did not (so "Ready" and "not installed" were both true).
+ */
+function overlayToolkitLocations(tools, deps = {}) {
+  for (const tool of tools) {
+    try {
+      const where = toolkitLocations(tool, deps);
+      if (!where) continue;
+      for (const [key, value] of Object.entries(where)) {
+        if (tool[key] === undefined || tool[key] === null) tool[key] = value;
+      }
+    } catch {
+      /* the row keeps what it had */
+    }
   }
 }
 
@@ -4206,6 +4852,26 @@ function concreteBin(dest, bin) {
     base = path.join(base, hit);
   }
   return out.join("/");
+}
+
+/**
+ * A record written before programs were recorded (the digest of the download only) is completed once, from the marker
+ * of the unpacked folder, when that folder still verifies: the next run then compares the program with its own digest.
+ */
+function upgradeArchiveStamp(tool, copy, root) {
+  try {
+    if (!root || !copy?.marker?.binSha256) return;
+    const stamp = pinResolver.stampOf(tool.id, { root });
+    if (!stamp || stamp.binSha256 || String(stamp.version) !== String(copy.version)) return;
+    if (!require("./managed-install.cjs").verifyBin(root, tool).ok) return;
+    pinResolver.recordInstall(
+      tool.id,
+      { ...stamp, binSha256: copy.marker.binSha256, binPath: copy.bin, previous: stamp.previous },
+      { root },
+    );
+  } catch {
+    /* the record only speeds up the next run */
+  }
 }
 
 /**
@@ -4367,8 +5033,10 @@ async function withResolvedPin(tool, deps = {}) {
     return { tool: withToolkitPin(tool, resolved), resolved, notice: resolved.notice || null };
   }
   // Reused: the installed copy is the newest the source can tell, nothing to download.
-  if (resolved?.ok && resolved.action === "reuse")
+  if (resolved?.ok && resolved.action === "reuse") {
+    upgradeArchiveStamp(tool, installedCopy, deps.root);
     return { tool, resolved, notice: resolved.notice || null };
+  }
   const staged = stagedPackOf(tool, deps.root);
   if (staged) {
     return {
@@ -4395,7 +5063,9 @@ function applyFeed(tool, feed) {
     ...(feed.installerArgs ? { installerArgs: feed.installerArgs } : {}),
     ...(feed.bin ? { feedBin: feed.bin, archiveBin: feed.bin } : {}),
     releaseTag: feed.version,
-    verifySignature: feed.kind === "exe" || feed.kind === "msi",
+    ...(feed.portable ? { portableExe: true } : {}),
+    // A bare program placed by FRIDAY is never run as an installer: its SHA-256 from the vendor's own host is the check.
+    verifySignature: !feed.portable && (feed.kind === "exe" || feed.kind === "msi"),
     ...(feed.allowUnsigned ? { allowUnsigned: true } : {}),
   };
 }
@@ -4471,6 +5141,15 @@ function installerCommand(file, tool, root) {
     fs.mkdirSync(plan.dest, { recursive: true });
     extractZip(file, plan.dest);
     if (tool.embedPth) require("./toolchain-pack.cjs").writeEmbedPth(plan.dest);
+    return plan.command;
+  }
+  if (ext === ".exe" && tool.portableExe) {
+    // A program published as one bare file (jq, yq, kubectl): placed under the FRIDAY folder, never run as an installer.
+    const plan = archiveInstallCommand(file, root, tool);
+    const name = path.basename(String(tool.archiveBin || path.basename(file)));
+    fs.mkdirSync(plan.dest, { recursive: true });
+    const placed = placeStoredFile(file, path.join(plan.dest, name));
+    if (!placed.ok) throw new Error(placed.error);
     return plan.command;
   }
   if (ext === ".phar") {
@@ -4712,6 +5391,7 @@ async function runEngineJob({ tool, action, root }, emit, hooks = {}) {
       run: (kind, fn) => inLane(kind, fn, abort.signal),
       emit: (line) => say(line),
       force: action === "repair",
+      warm: true,
     });
     loadPipFreeze(true).catch(() => {});
     if (!out.ok) return fail(out.error, { rolledBack: Boolean(out.rolledBack) });
@@ -4819,7 +5499,14 @@ async function runCoreJob({ tool, action, root }, emit, hooks = {}) {
  * the file is fetched from the vendor's own address only, never from a mirror, a proxy road or FRIDAY's release copy,
  * because no hash can judge those copies.
  */
-function runJob({ id, action, root, officialOnly = false }, emit) {
+/** One install, update or uninstall job; its outcome is recorded once (see `recordedOutcome`). */
+function runJob(args, emit) {
+  const tool = toolById(args.id);
+  const job = runJobSteps(args, emit);
+  return tool ? recordedOutcome(tool, args.action, args.root, Promise.resolve(job)) : job;
+}
+
+function runJobSteps({ id, action, root, officialOnly = false }, emit) {
   let tool = toolById(id);
   const key = `${id}:${action}`;
   if (!tool) {
@@ -5024,6 +5711,7 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
       }
       if (plan.note) emit({ id, action, phase: "Running", line: plan.note });
       if (plan.extraIndex) installOpts = { ...installOpts, extraIndex: plan.extraIndex };
+      if (plan.pipIndex) installOpts = { ...installOpts, pipIndex: plan.pipIndex };
       // A strategy may hand back a dedicated interpreter (a managed Python
       // runtime of an older series for wheels that are not published for a newer Python).
       if (plan.python) installOpts = { ...installOpts, python: plan.python };
@@ -5206,7 +5894,7 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
       if (declined) emit({ id, action, phase: "Running", line: declinedLine(tool.name || id) });
       // Pick up any PATH entries the installer just wrote before verifying,
       // otherwise a successful install can still report "Missing".
-      if (await refreshPathFromRegistry()) {
+      if (await refreshProcessPath(root)) {
         emit({ id, action, phase: "Running", line: `[${label}] PATH refreshed` });
       }
       if (
@@ -5220,7 +5908,7 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
           (line) => emit({ id, action, phase: "Running", line: `[${label}] ${line}` }),
           root,
         );
-        await refreshPathFromRegistry();
+        await refreshProcessPath(root);
       }
       const freeze = await loadPipFreeze(true);
       let probe = await probeTool(tool, freeze, await loadWingetList(true), root);
@@ -5233,6 +5921,7 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
         } catch {
           /* convenience only */
         }
+        recordLocatedProgram(tool, probe, root);
       }
       // A service that was answering before the job (Ollama) is started again
       // by the same install, so it comes back on the version just installed.
@@ -5333,6 +6022,23 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
 
     const tryPackageManager = async () => {
       if (!pmCmd) return null;
+      // An update the official newest says is not needed asks the package manager nothing: the detected version is
+      // compared with the newest here, so winget's catalog (which lags upstream) is not the judge of "already current".
+      if (action === "update") {
+        const same = await installedIsNewest(tool, root);
+        if (same) {
+          tried.push("already the newest");
+          emit({
+            id,
+            action,
+            ok: true,
+            phase: "Done",
+            version: same.installed,
+            line: `already the newest official version (${same.installed}); nothing was downloaded`,
+          });
+          return { ok: true, reused: true, version: same.installed };
+        }
+      }
       last = await attempt(pmMethodLabel(tool), pmCmd);
       tried.push(`${pmMethodLabel(tool)} (${exitLabel(last)})`);
       // A refused/stale WinGet source is a package-manager problem FRIDAY can
@@ -5354,6 +6060,17 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
         ...(last.outsideWinget ? { outsideWinget: true } : {}),
         ...(last.restartRequired ? { restartRequired: true } : {}),
       };
+      // A copy winget does not manage (answered "not managed") is updated from the row's official download when the
+      // data file has one; the installed copy stays if that cannot finish.
+      if (
+        action === "update" &&
+        last.outsideWinget &&
+        vendorSources.rowSpec(tool.id)?.download &&
+        !vendorFeeds.hasFeed(tool.id)
+      ) {
+        keptCurrent = { ...finished, viaDataFile: true };
+        return null;
+      }
       if (action === "update" && last.upToDate && vendorFeeds.hasFeed(tool.id)) {
         const feed = await vendorFeedInstall(tool);
         if (feed && inventory.newer(feed.version, last.probe.version)) {
@@ -5463,8 +6180,16 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
         // allow-list on every hop, the first-seen hash and the Windows signature of the named publisher.
         if (tool.resolvedPin?.ownDownload && !tool.sha256 && cached) {
           fs.mkdirSync(path.dirname(cached), { recursive: true });
-          emit({ id, action, phase: "Downloading", line: `downloading ${path.basename(cached)}` });
-          const got = await pinResolver.download(tool.resolvedPin.resolved, { dest: cached, root });
+          emit({
+            id,
+            action,
+            phase: "Downloading",
+            line: `downloading ${path.basename(cached)}`,
+          });
+          const got = await pinResolver.download(tool.resolvedPin.resolved, {
+            dest: cached,
+            root,
+          });
           if (got.ok) {
             file = cached;
             emit({
@@ -5473,6 +6198,14 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
               phase: "Verifying",
               line: `${got.firstSeen ? "no published digest: the hash seen now is recorded" : "hash matches the record"}${got.signer ? `; signed by ${got.signer}` : ""}`,
               verified: true,
+              // The resolver's own downloader sends no progress events: the size on disk is what the closing row shows.
+              bytesTotal: (() => {
+                try {
+                  return fs.statSync(cached).size;
+                } catch {
+                  return 0;
+                }
+              })(),
             });
             break;
           }
@@ -5624,7 +6357,14 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
         fs.mkdirSync(destDir, { recursive: true });
         const target = path.join(destDir, tool.archiveBin || path.basename(file));
         fs.mkdirSync(path.dirname(target), { recursive: true });
-        fs.copyFileSync(file, target);
+        // Copy beside the target, check the copy, then rename it over the target: an interrupted copy leaves the old
+        // file (or nothing) at the final path, never a truncated one, and the marker below is written only after.
+        const placed = placeStoredFile(file, target);
+        if (!placed.ok) {
+          tried.push(`vendor installer (${placed.error})`);
+          emit({ id, action, phase: "Running", line: `${placed.error}; trying the next source` });
+          return null;
+        }
         require("./managed-install.cjs").writeMarker(root, tool, {
           version: tool.releaseTag || tool.pinVersion,
           bin: tool.archiveBin || path.basename(file),
@@ -5642,13 +6382,16 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
       }
       if (!file) return null;
       // An archive is unpacked and a .phar is put in place; only an installer program is run.
+      const portableFile = Boolean(tool.portableExe) && /\.exe$/i.test(file);
       const verb = /\.(zip|7z|gz|tgz|tar)$/i.test(file)
         ? "unpacking"
-        : /\.phar$/i.test(file)
+        : /\.phar$/i.test(file) || portableFile
           ? "placing"
           : "running";
       emit({ id, action, phase: "Installing", line: `${verb} ${path.basename(file)}` });
-      const unpacks = Boolean(tool.archiveBin && root && /\.(zip|gz|tgz|phar)$/i.test(file));
+      const unpacks = Boolean(
+        tool.archiveBin && root && (/\.(zip|gz|tgz|phar)$/i.test(file) || portableFile),
+      );
       const destDir = unpacks ? archiveInstallCommand(file, root, tool).dest : "";
       // An update of a copy FRIDAY manages is applied beside the old one: if the new program does not start, the old
       // folder is put back (the pin resolver's rollback) and the job still ends with the working copy.
@@ -5700,7 +6443,7 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
       if (!last.ok) return null;
       // An unpacked archive records what it is, so the next scan finds it, knows
       // its version and can tell when a newer one exists.
-      if (tool.archiveBin && /\.(zip|gz|phar)$/i.test(file)) {
+      if (tool.archiveBin && (/\.(zip|gz|phar)$/i.test(file) || portableFile)) {
         require("./managed-install.cjs").writeMarker(root, tool, {
           version: tool.releaseTag || tool.pinVersion,
           bin: concreteBin(destDir, tool.feedBin || tool.archiveBin),
@@ -5711,6 +6454,13 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
         } catch {
           /* convenience only */
         }
+        if (tool.postInstall === "php-ini")
+          await runPostInstall(
+            tool,
+            action,
+            (line) => emit({ id, action, phase: "Running", line: `[${tool.name || id}] ${line}` }),
+            root,
+          );
       }
       if (tool.resolvedPin && root) recordResolvedInstall(tool, file, usedUrl, root);
       emit({
@@ -5727,7 +6477,11 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
     // The row's own address from its data file: only after the primary installer had no address or failed, and only
     // with a digest read again from its source. An installed copy that is already the newest is left alone.
     const tryDataFileInstaller = async () => {
-      if (action === "uninstall" || keptCurrent || !vendorSources.rowSpec(tool.id)?.download)
+      if (
+        action === "uninstall" ||
+        (keptCurrent && !keptCurrent.viaDataFile) ||
+        !vendorSources.rowSpec(tool.id)?.download
+      )
         return null;
       let installedVersion = null;
       try {
@@ -5848,7 +6602,7 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
       await runPostInstall(tool, action, (line) =>
         emit({ id, action, phase: "Running", line: `[rustup] ${line}` }),
       );
-      await refreshPathFromRegistry();
+      await refreshProcessPath(root);
       const probe = await probeTool(
         tool,
         await loadPipFreeze(true),
@@ -6012,6 +6766,10 @@ module.exports = {
   commandFor,
   lastDetected: () => lastDetect,
   refreshPathFromRegistry,
+  refreshProcessPath,
+  findToolkitProgram,
+  toolkitLocations,
+  locateInstalledProgram,
   applyManagedPath: (root) => require("./managed-path.cjs").applyManagedPath(root, TOOLS),
   anyReachable,
   TOOLS,
@@ -6020,6 +6778,11 @@ module.exports = {
   detectTools,
   latestVersions,
   latestFor,
+  placeStoredFile,
+  versionFromTag,
+  installedIsNewest,
+  recordedOutcome,
+  latestFromRowChain,
   syncExtensions,
   extensionReport: () => extensionReport,
   /** Owner's list as the Install Manager shows it: what loaded, what was skipped and why, and the file. */
@@ -6073,6 +6836,8 @@ module.exports = {
   wingetHealth,
   installUserFont,
   userFontPresent,
+  detectPlaywrightBrowsers,
+  fontVersionOf,
   isElevationSpawnError,
   launchWithElevationRetry,
   isDeclinedElevation,
@@ -6086,6 +6851,8 @@ module.exports = {
   detectResedit,
   detectHuggingFace,
   llamaCppStrategy,
+  llamaWheelTag,
+  pytorchCudaStrategy,
   vllmStrategy,
   VLLM_WINDOWS_NOTE,
   setFactsProvider,
@@ -6103,6 +6870,9 @@ module.exports = {
   managedRuntimeChoice,
   acceptPinnedFile,
   dataFileDownload,
+  runPostInstall,
+  recordResolvedInstall,
+  upgradeArchiveStamp,
   installerExtraHosts,
   withToolkitPin,
   withResolvedPin,

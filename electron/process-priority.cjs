@@ -47,6 +47,21 @@ function setOne(pid, level, { osModule = os, log = () => {} } = {}) {
   }
 }
 
+/**
+ * The roles whose processes step aside for the window from the moment they start. Not the kernel (it needs every bit of
+ * CPU while it starts and the boot screen waits for it: it is lowered once it answers), not speech output and not the
+ * owner's own terminal.
+ */
+const BACKGROUND_ROLES = new Set([
+  "stt",
+  "wake",
+  "sandbox",
+  "plugin",
+  "runner",
+  "engine",
+  "worker",
+]);
+
 /** The processes that draw FRIDAY's window: the main process, the GPU process and the renderers. */
 function uiPids(metrics, ownPid = process.pid) {
   const pids = new Set([ownPid]);
@@ -64,33 +79,52 @@ function createPriorityManager({
   env = process.env,
   log = () => {},
   platform = process.platform,
+  schedule = (fn) => setImmediate(fn),
 } = {}) {
   const on = enabled(env) && platform === "win32";
   const level = levels(osModule);
   let focused = false;
+  let pending = false;
   return {
     enabled: on,
     /** The local AI service steps aside for the window and for everything else. */
     lowerKernel(pid) {
-      if (!on) return false;
+      return this.lowerChild(pid, "AI service");
+    },
+    /** Any worker FRIDAY starts (language model server, Ollama, a speech worker) steps aside the same way. Never the window. */
+    lowerChild(pid, label = "worker") {
+      if (!on || pid === process.pid) return false;
       const ok = setOne(pid, level.below, { osModule, log });
       if (ok)
-        log(`AI service ${pid} runs at below-normal priority (the window and games come first)`);
+        log(`${label} ${pid} runs at below-normal priority (the window and games come first)`);
       return ok;
     },
-    /** The window is in use (true) or something else is (false). */
+    /**
+     * The window is in use (true) or something else is (false). The process list is read and applied after the caller
+     * returns (a taskbar restore or a focus event never waits for it), and only the last state is applied.
+     */
     setUiFocus(isFocused) {
       if (!on) return false;
       focused = Boolean(isFocused);
-      const target = focused ? level.above : level.normal;
+      if (pending) return true;
+      pending = true;
       let any = false;
-      for (const pid of uiPids(getMetrics())) {
-        if (setOne(pid, target, { osModule, log })) any = true;
-      }
-      return any;
+      let ranNow = false;
+      let inline = true;
+      schedule(() => {
+        pending = false;
+        const target = focused ? level.above : level.normal;
+        for (const pid of uiPids(getMetrics())) {
+          if (setOne(pid, target, { osModule, log })) any = true;
+        }
+        if (inline) ranNow = true;
+      });
+      inline = false;
+      // Applied at once only under a synchronous scheduler (a test); otherwise it is queued and the answer is "yes".
+      return ranNow ? any : true;
     },
     isFocused: () => focused,
   };
 }
 
-module.exports = { createPriorityManager, uiPids, levels, enabled, setOne };
+module.exports = { BACKGROUND_ROLES, createPriorityManager, uiPids, levels, enabled, setOne };

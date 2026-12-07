@@ -108,7 +108,10 @@ describe("installer and winget exit codes", () => {
     expect(fn("Install-Package")).toContain("did not finish within its time limit");
     expect(fn("Install-Package")).not.toContain("made no progress");
     expect(fn("Wait-InstallerProcess")).not.toContain("' ' * 78");
-    expect(fn("Wait-InstallerProcess")).toContain("[Console]::WindowWidth");
+    // The row is cut and wiped as wide as this console (Get-LineWidth reads the window), with ESC[K where VT is on.
+    expect(fn("Wait-InstallerProcess")).toContain("Get-LineWidth");
+    expect(fn("Wait-InstallerProcess")).toContain("[char]27");
+    expect(fn("Wait-InstallerProcess")).not.toContain("$erase = 78");
   });
 });
 
@@ -164,7 +167,7 @@ describe("Visual C++ upgrade that asks for a restart", () => {
   it("is a restart notice, never 'could not be installed or upgraded by any official method'", () => {
     const at = ps1.indexOf("$script:RestartWanted = $false");
     expect(at).toBeGreaterThan(-1);
-    const tail = ps1.slice(at, ps1.indexOf("Show-NodeAndNpmLatest\r\n", at));
+    const tail = ps1.slice(at, ps1.indexOf("if ($ToolchainOnly) { Show-NodeAndNpmLatest }", at));
     expect(tail.indexOf("$vcStillOld -and $script:RestartWanted")).toBeGreaterThan(-1);
     expect(tail.indexOf("$vcStillOld -and $script:RestartWanted")).toBeLessThan(
       tail.indexOf("could not be installed or upgraded by any official method"),
@@ -229,18 +232,24 @@ describe("npm ci guards", () => {
     expect(fn("Initialize-NodeRuntime")).toContain(
       "with-activity.cjs') --label 'npm install -g npm' --limit npm-ci",
     );
-    expect(fn("Show-NodeAndNpmLatest")).toContain("npm_config_fetch_timeout");
-    expect(fn("Show-NodeAndNpmLatest")).toContain("npm_config_fetch_retries");
+    // The newest-release question is one bounded call of the version helper (20 s per request, three tries), never a bare npm view.
+    const latest = fn("Show-NodeAndNpmLatest");
+    expect(latest).toContain("Get-ToolDecision $row.Item");
+    expect(latest).not.toContain("npm.cmd view");
+    const helper = readFileSync(path.join(root, "scripts", "toolchain-newest.cjs"), "utf8");
+    expect(helper).toContain("AbortSignal.timeout(TIMEOUT_MS)");
+    expect(helper).toContain("attempt < 3");
   });
 });
 
 describe("bounded downloads and literal paths", () => {
   it("gives curl a stall limit and every Invoke-WebRequest and Invoke-RestMethod a timeout", () => {
-    expect(fn("Receive-FromSource")).toContain("--speed-limit 1024 --speed-time 60");
+    expect(fn("Receive-FromSource")).toContain("'--speed-limit', '1024', '--speed-time', '60'");
     const calls = ps1
       .split("\r\n")
       .filter((line) => /\b(Invoke-WebRequest|Invoke-RestMethod) -Uri/.test(line));
-    expect(calls.length).toBeGreaterThanOrEqual(8);
+    // Two of the calls (the Node.js and npm newest-release reads) moved into scripts/toolchain-newest.cjs, which bounds its own.
+    expect(calls.length).toBeGreaterThanOrEqual(7);
     for (const line of calls) expect(line, line.trim()).toContain("-TimeoutSec");
   });
 
@@ -262,7 +271,7 @@ describe("bounded downloads and literal paths", () => {
 
 describe("the packs stage tally", () => {
   it("is the real count the packs stage wrote, with the fixed 1 0 0 only as the answer when the record cannot be read", () => {
-    const five = stage(5);
+    const five = stage(9);
     expect(five).toContain("Get-StageTallyCounts 'exe-packs'");
     expect(five).toContain(
       "Write-StageTally 'exe-packs' $packsCounts.installed $packsCounts.kept $packsCounts.skipped $packsBytes",
@@ -527,7 +536,7 @@ describe("one run of the pure functions in PowerShell 7", () => {
   );
 });
 
-describe("the wording of step 7 and step 4", () => {
+describe("the wording of step 7 (the chat models) and step 4", () => {
   it("names the memory model and the conditional fallback, and says what stops at step 4", () => {
     expect(stage(7)).toContain("Fetching the two chat models (fast and best) and the memory model");
     expect(stage(7)).toContain("A small fallback chat model comes only if one cannot be fetched");

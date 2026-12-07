@@ -13,12 +13,29 @@
  *     then `friday-perf-lean`) and comes back after it has been smooth for a while. A PC that copes never leaves the
  *     full look; the owner's own settings are never changed, only held back for the moment.
  *
+ * The frame numbers (median, p95, dropped share) and the GPU-aware starting tier live in frame-budget.ts; a window
+ * drawn in software starts lean and never climbs back, a real card starts full. The title strip shows the reason.
+ *
  * The decision logic is pure (`judgeSample`, `createGovernor`) so a test can read it; `installPerfGovernor` is the
  * only part that touches the page.
  */
 
-export type PerfTier = "full" | "balanced" | "lean";
-export type Verdict = "good" | "bad" | "idle";
+import {
+  MIN_FRAMES,
+  SLOW_FRAME_MS,
+  frameStats,
+  judgeFrames,
+  sampleFrameGaps,
+  startPlanFromGpu,
+  type FrameStats,
+  type GpuReport,
+  type PerfTier,
+  type StartPlan,
+  type Verdict,
+} from "./frame-budget";
+
+export type { PerfTier, Verdict };
+export { MIN_FRAMES, SLOW_FRAME_MS };
 
 export const TIER_CLASS: Record<Exclude<PerfTier, "full">, string> = {
   balanced: "friday-perf-balanced",
@@ -26,22 +43,18 @@ export const TIER_CLASS: Record<Exclude<PerfTier, "full">, string> = {
 };
 export const UNFOCUSED_CLASS = "friday-unfocused";
 
-/** A frame later than this (ms) is a visible hitch (about 25 fps). */
-export const SLOW_FRAME_MS = 40;
 /** A task this long (ms) blocks input and animation. */
 export const LONG_TASK_MS = 120;
-export const MIN_FRAMES = 30;
 
 export type Sample = { frameMs: number[]; longTaskMs: number[] };
 
-/** Turns one sample window into a verdict. Too few frames (a hidden or throttled page) says nothing. */
+/** Turns one sample window into a verdict (frame budget plus blocking tasks). Too few frames says nothing. */
 export function judgeSample(sample: Sample): Verdict {
-  if (sample.frameMs.length < MIN_FRAMES) return "idle";
-  const sorted = [...sample.frameMs].sort((a, b) => a - b);
-  const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] ?? 0;
+  const frames = judgeFrames(frameStats(sample.frameMs));
+  if (frames === "idle") return "idle";
   const blocking = sample.longTaskMs.filter((ms) => ms >= LONG_TASK_MS).length;
   const huge = sample.longTaskMs.some((ms) => ms >= 400);
-  return p95 > SLOW_FRAME_MS || blocking >= 3 || huge ? "bad" : "good";
+  return frames === "bad" || blocking >= 3 || huge ? "bad" : "good";
 }
 
 const ORDER: PerfTier[] = ["full", "balanced", "lean"];
@@ -49,12 +62,29 @@ const ORDER: PerfTier[] = ["full", "balanced", "lean"];
 export const BAD_TO_STEP_DOWN = 2;
 export const GOOD_TO_STEP_UP = 8;
 
-export function createGovernor(start: PerfTier = "full") {
+export function createGovernor(start: PerfTier = "full", floor: PerfTier = "full") {
   let tier: PerfTier = start;
+  let minimum: PerfTier = floor;
   let bad = 0;
   let good = 0;
+  const index = (t: PerfTier) => ORDER.indexOf(t);
+  const clamp = (t: PerfTier): PerfTier => (index(t) < index(minimum) ? minimum : t);
+  tier = clamp(tier);
   return {
     tier: () => tier,
+    /** The best tier the page may climb back to (a window drawn in software never returns to the full look). */
+    setFloor(next: PerfTier): PerfTier {
+      minimum = next;
+      tier = clamp(tier);
+      return tier;
+    },
+    /** Jumps to a tier now (the graphics card is not in use), and resets the counters. */
+    force(next: PerfTier): PerfTier {
+      bad = 0;
+      good = 0;
+      tier = clamp(next);
+      return tier;
+    },
     /** Feed one verdict; returns the tier to use now. "idle" changes nothing. */
     push(verdict: Verdict): PerfTier {
       if (verdict === "idle") return tier;
@@ -63,19 +93,41 @@ export function createGovernor(start: PerfTier = "full") {
         bad += 1;
         if (bad >= BAD_TO_STEP_DOWN) {
           bad = 0;
-          tier = ORDER[Math.min(ORDER.length - 1, ORDER.indexOf(tier) + 1)] ?? tier;
+          tier = ORDER[Math.min(ORDER.length - 1, index(tier) + 1)] ?? tier;
         }
       } else {
         bad = 0;
         good += 1;
         if (good >= GOOD_TO_STEP_UP) {
           good = 0;
-          tier = ORDER[Math.max(0, ORDER.indexOf(tier) - 1)] ?? tier;
+          tier = clamp(ORDER[Math.max(0, index(tier) - 1)] ?? tier);
         }
       }
       return tier;
     },
   };
+}
+
+/** The reason line the title strip shows beside the FPS: "Visual effects: lean (graphics card not used)". */
+export type PerfStatus = { tier: PerfTier; reason: string; text: string };
+export const perfStatusText = (tier: PerfTier, reason: string) =>
+  `Visual effects: ${tier} (${reason})`;
+
+let status: PerfStatus = {
+  tier: "full",
+  reason: "measuring",
+  text: perfStatusText("full", "measuring"),
+};
+const statusListeners = new Set<() => void>();
+export const getPerfStatus = (): PerfStatus => status;
+export function subscribePerfStatus(fn: () => void): () => void {
+  statusListeners.add(fn);
+  return () => void statusListeners.delete(fn);
+}
+function publishStatus(tier: PerfTier, reason: string): void {
+  if (status.tier === tier && status.reason === reason) return;
+  status = { tier, reason, text: perfStatusText(tier, reason) };
+  for (const fn of statusListeners) fn();
 }
 
 type Env = {
@@ -88,25 +140,11 @@ type Env = {
   onFocusChange: (fn: () => void) => () => void;
   onLongTask: (fn: (ms: number) => void) => () => void;
   sampleFrames: (ms: number) => Promise<number[]>;
+  /** What `gpu:status` says about the card; absent in the browser preview and in tests that do not need it. */
+  probeGpu?: () => Promise<GpuReport>;
   setTimer: (fn: () => void, ms: number) => unknown;
   clearTimer: (h: unknown) => void;
 };
-
-/** Frame gaps over `ms`, measured with one short requestAnimationFrame loop that stops by itself. */
-function sampleFramesInPage(ms: number): Promise<number[]> {
-  return new Promise((resolve) => {
-    const gaps: number[] = [];
-    let last = 0;
-    const start = performance.now();
-    const step = (now: number) => {
-      if (last) gaps.push(now - last);
-      last = now;
-      if (now - start < ms) requestAnimationFrame(step);
-      else resolve(gaps);
-    };
-    requestAnimationFrame(step);
-  });
-}
 
 function pageEnv(): Env | null {
   if (typeof document === "undefined" || typeof window === "undefined") return null;
@@ -135,7 +173,12 @@ function pageEnv(): Env | null {
         return () => undefined;
       }
     },
-    sampleFrames: sampleFramesInPage,
+    sampleFrames: (ms) => sampleFrameGaps(ms),
+    probeGpu: async () => {
+      const bridge = (window as unknown as { friday?: { gpuStatus?: () => Promise<GpuReport> } })
+        .friday;
+      return bridge?.gpuStatus ? await bridge.gpuStatus() : null;
+    },
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
   };
@@ -143,22 +186,44 @@ function pageEnv(): Env | null {
 
 const SAMPLE_MS = 2000;
 const EVERY_MS = 10_000;
+/**
+ * The first seconds after the window opens are the heaviest (scripts evaluate, stores hydrate, the shell renders
+ * for the first time) and the governor has measured nothing yet. The page therefore opens in the balanced tier
+ * (no ambient drift, halo, sweep or spin loops) and returns to the full look once it has settled, unless the
+ * governor has already moved it.
+ */
+export const SETTLE_MS = 6000;
 
-export function installPerfGovernor(env: Env | null = pageEnv()): () => void {
-  if (!env) return () => undefined;
-  const e = env;
+export function installPerfGovernor(env?: Env | null, settleMs?: number): () => void {
+  const e = env === undefined ? pageEnv() : env;
+  if (!e) return () => undefined;
+  const settle = settleMs ?? (env === undefined ? SETTLE_MS : 0);
   const governor = createGovernor();
   let stopped = false;
   let handle: unknown = null;
   let longTasks: number[] = [];
   let applied: PerfTier = "full";
+  let settling = false;
+  let plan: StartPlan = startPlanFromGpu(null);
+  let lastStats: FrameStats | null = null;
 
+  const reasonNow = (): string => {
+    if (settling) return "starting up";
+    if (plan.floor === "lean" && applied === "lean") return plan.reason;
+    if (applied === "full")
+      return plan.reason === "measured" ? "frames smooth" : `${plan.reason}, frames smooth`;
+    return lastStats
+      ? `slow frames measured, p95 ${Math.round(lastStats.p95Ms)} ms`
+      : "slow frames measured";
+  };
   const applyTier = (tier: PerfTier) => {
-    if (tier === applied) return;
-    for (const name of Object.values(TIER_CLASS)) e.root.classList.remove(name);
-    if (tier !== "full") e.root.classList.add(TIER_CLASS[tier]);
-    e.root.dataset["fridayPerf"] = tier;
-    applied = tier;
+    if (tier !== applied) {
+      for (const name of Object.values(TIER_CLASS)) e.root.classList.remove(name);
+      if (tier !== "full") e.root.classList.add(TIER_CLASS[tier]);
+      e.root.dataset["fridayPerf"] = tier;
+      applied = tier;
+    }
+    publishStatus(applied, reasonNow());
   };
 
   // 1. Not the window in use: the decorative loops hold still.
@@ -167,13 +232,38 @@ export function installPerfGovernor(env: Env | null = pageEnv()): () => void {
     else e.root.classList.add(UNFOCUSED_CLASS);
   };
   syncFocus();
+  let settleHandle: unknown = null;
+  if (settle > 0) {
+    settling = true;
+    applyTier("balanced");
+    settleHandle = e.setTimer(() => {
+      settleHandle = null;
+      settling = false;
+      if (!stopped) applyTier(governor.tier());
+    }, settle);
+  }
   const offFocus = e.onFocusChange(syncFocus);
   const offLong = e.onLongTask((ms) => {
     longTasks.push(ms);
     if (longTasks.length > 200) longTasks = longTasks.slice(-100);
   });
 
-  // 2. Window in use: a short frame sample every few seconds.
+  // 1b. The graphics card decides where the page starts: software drawing starts lean and stays there.
+  if (e.probeGpu) {
+    void e
+      .probeGpu()
+      .then((report) => {
+        if (stopped) return;
+        plan = startPlanFromGpu(report ?? null);
+        governor.setFloor(plan.floor);
+        if (plan.tier === "lean") governor.force("lean");
+        if (!settling) applyTier(governor.tier());
+        else publishStatus(applied, reasonNow());
+      })
+      .catch(() => undefined);
+  }
+
+  // 2. Window in use: a short frame sample every few seconds, on the shared frame clock.
   const round = async () => {
     handle = null;
     if (stopped) return;
@@ -181,7 +271,10 @@ export function installPerfGovernor(env: Env | null = pageEnv()): () => void {
       longTasks = [];
       const frameMs = await e.sampleFrames(SAMPLE_MS);
       if (stopped) return;
-      applyTier(governor.push(judgeSample({ frameMs, longTaskMs: longTasks })));
+      lastStats = frameStats(frameMs);
+      const verdict = judgeSample({ frameMs, longTaskMs: longTasks });
+      const next = governor.push(verdict);
+      if (!settling) applyTier(next);
     }
     if (!stopped) handle = e.setTimer(() => void round(), EVERY_MS);
   };
@@ -190,6 +283,7 @@ export function installPerfGovernor(env: Env | null = pageEnv()): () => void {
   return () => {
     stopped = true;
     if (handle !== null) e.clearTimer(handle);
+    if (settleHandle !== null) e.clearTimer(settleHandle);
     offFocus();
     offLong();
     e.root.classList.remove(UNFOCUSED_CLASS);

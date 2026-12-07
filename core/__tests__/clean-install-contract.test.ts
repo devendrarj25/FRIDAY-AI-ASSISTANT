@@ -201,7 +201,13 @@ describe("node toolchain version set", () => {
       nsh.indexOf("!macro customInstall"),
       nsh.indexOf("!macroend", nsh.indexOf("!macro customInstall")),
     );
-    expect(install).not.toMatch(/^\s*Abort\s*$/m);
+    // The one Abort of customInstall is the refusal of an incomplete unpack (exit code 3, the previous program put back):
+    // it comes before anything is registered, and nothing from the Python block on can stop Setup.
+    expect(install.match(/^\s*Abort\s*$/gm)).toHaveLength(1);
+    expect(install.indexOf("SetErrorLevel 3")).toBeLessThan(install.indexOf("WriteRegStr"));
+    expect(install.slice(install.indexOf('DetailPrint "Verifying and repairing'))).not.toMatch(
+      /^\s*(Abort|Quit)\s*$/m,
+    );
     expect(install).toContain("PythonSetupPending");
   });
 
@@ -360,12 +366,14 @@ describe("node toolchain version set", () => {
     const approved =
       'DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run" "FRIDAY"';
     // Both values go, but only when this is not the old uninstaller that an upgrade runs first.
-    const guarded = keepBranch.slice(keepBranch.indexOf("${IfNot} ${isUpdated}"));
+    const guardAt = keepBranch.lastIndexOf("${IfNot} ${isUpdated}", keepBranch.indexOf(run));
+    expect(guardAt).toBeGreaterThan(-1);
+    const guarded = keepBranch.slice(guardAt);
     expect(guarded).toContain(run);
     expect(guarded).toContain(approved);
     expect(guarded.indexOf("${EndIf}")).toBeGreaterThan(guarded.indexOf(approved));
     // Neither value is removed outside that guard in the keep branch.
-    const before = keepBranch.slice(0, keepBranch.indexOf("${IfNot} ${isUpdated}"));
+    const before = keepBranch.slice(0, guardAt);
     expect(before).not.toContain(run);
     expect(before).not.toContain(approved);
     // A delete-all uninstall removes the approval flag too.
@@ -589,14 +597,15 @@ describe("multi-fallback installation", () => {
 
   it("shows live details for every download and install the setup makes", () => {
     const setup = read("scripts/setup-windows.ps1");
-    // A download names its file and source, draws curl.exe's live bar, then reports size, time and transport.
+    // A download names its file and source, runs curl.exe under the live row (spinner, size, speed), then reports size, time and transport.
     expect(setup).toContain('Write-Step "downloading $FileName from $Url"');
-    expect(setup).toContain("--progress-bar");
+    expect(setup).toContain('Wait-InstallerProcess $curlProcess "downloading $FileName"');
     expect(setup).toContain("Write-DownloadDone");
     expect(setup).toContain("function Format-Size");
-    // The progress bar is real: it must not be silenced by --silent, and the bar tool runs before the silent one.
-    expect(setup).not.toMatch(/curl\.exe[^\n]*--silent/);
-    expect(setup.indexOf("& curl.exe")).toBeLessThan(setup.indexOf("Invoke-WebRequest -Uri $Url"));
+    // curl's own bar is off (--silent) because the live row draws the real size and speed of the .part; curl runs before Invoke-WebRequest.
+    expect(
+      setup.indexOf("Start-Process -FilePath 'curl.exe' -ArgumentList $curlArgs"),
+    ).toBeLessThan(setup.indexOf("Invoke-WebRequest -Uri `$env:FRIDAY_DL_URL"));
     // An install says what it is doing, and reports the installer's own exit code.
     expect(setup).toContain('Write-Step "installing $leaf silently');
     expect(setup).toContain("installer finished with exit code");
@@ -725,7 +734,8 @@ describe("environment check is actionable", () => {
   it("never calls a tool that is not installed on this run optional or a warning", () => {
     expect(script).not.toContain("optional here");
     // WARN exists only for rows that compare this PC with its plan or describe the PC itself (folder location,
-    // long paths, the models on disk, the video driver of a non-NVIDIA GPU, the VC++ version); a TOOL that is not
+    // long paths, the models on disk, the recorded install places, the video driver of a non-NVIDIA GPU, the VC++ version,
+    // the "This PC's setup plan" rows that say no plan can be read); a TOOL that is not
     // installed is never one (the toolchain rows are required or notice-tier, never `warn`). The offline wheelhouse
     // row compares the staged pack.bin of the Setup EXE with config/wheelhouse.lock.json: a packaging plan, not a tool.
     expect(
@@ -739,9 +749,12 @@ describe("environment check is actionable", () => {
       "This PC since setup",
       "Speech and chat models",
       "Visual C++ runtime version",
+      "Install destinations",
+      "Install places (inventory)",
+      "Python runtime repair (Setup)",
       "Vulkan runtime (vulkan-1.dll)",
     ]);
-    expect(script.match(/warn: true/g)).toHaveLength(11);
+    expect(script.match(/warn: true/g)).toHaveLength(17);
     expect(script).toContain("SKIPPED");
     expect(script).toContain("const notRequiredBecause");
   });
@@ -751,7 +764,7 @@ describe("environment check is actionable", () => {
     expect(script).toMatch(/\.replace\(\/\\u0000\/g, ""\)/);
   });
 
-  it("names the step that does not run when a tool is skipped (hosted CI)", () => {
+  it("prints no skipped, optional or offered row when a tool is absent (hosted CI): a row is a component this PC carries", () => {
     const { spawnSync } = require("node:child_process");
     const run = spawnSync(process.execPath, [path.join(root, "scripts/check-environment.cjs")], {
       cwd: root,
@@ -767,8 +780,12 @@ describe("environment check is actionable", () => {
     for (const line of out.split("\n")) {
       if (/^PASS\s/.test(line)) expect(line).not.toContain("not installed on this run");
     }
-    // Only a skipped row names why, on its own line.
-    expect(out).toMatch(/skipped: not installed on this run \(/);
+    // R10: nothing this PC does not get is printed (it is data in --json and the plan decisions): no skipped line at all.
+    expect(out).not.toMatch(/\bskipped\b/i);
+    expect(out).not.toMatch(/not installed on this run/);
+    // What is printed names the fix of every row that needs one.
+    for (const line of out.split("\n"))
+      if (/^MISSING\s/.test(line)) expect(out).toMatch(/fix:\s+npm run /);
   }, 130_000);
 
   it("is wired into the Windows build script", () => {
@@ -937,12 +954,14 @@ describe("keep-mode uninstall never loses data to a failed move", () => {
       .filter((l) => /^RMDir\b/.test(l));
     expect(lines.length).toBeGreaterThan(0);
     for (const line of lines) {
-      const target = /^RMDir\s+(?:\/r\s+)?"([^"]+)"/.exec(line)?.[1] ?? "";
+      const target = /^RMDir\s+(?:\/r\s+)?(?:\/REBOOTOK\s+)?"([^"]+)"/.exec(line)?.[1] ?? "";
       expect(target, line).not.toBe("");
       const rest = /^\$FridayUnRoot\\(.+)$/.exec(target)?.[1];
       if (rest !== undefined) {
         // Only FRIDAY Test's own profile may be removed beneath the root, and only by a real uninstall: the old
         // uninstaller an in-place update runs first (${isUpdated}) keeps it.
+        // Two plain RMDirs (empty only, never /r) remove FRIDAY's own leftovers: the safety-copy folder and the log folder.
+        if (/^RMDir\s+"/.test(line) && ["backup", "logs"].includes(rest.toLowerCase())) continue;
         expect(rest.toLowerCase(), line).toBe("profiles\\test");
         const before = macro().slice(0, macro().indexOf(line));
         // And only on the owner's "Delete all FRIDAY data" choice: a keep-data uninstall keeps it.

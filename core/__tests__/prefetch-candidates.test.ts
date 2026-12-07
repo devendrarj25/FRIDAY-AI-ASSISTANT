@@ -146,34 +146,27 @@ describe("the candidates phase is not part of the canonical phase list", () => {
   });
 });
 
-describe("candidates off (the default)", () => {
-  it("is ONE skipped row with the size and the switch, fetches nothing and is never a notice", async () => {
+describe("candidates off (the default): not part of setup (R10)", () => {
+  it("returns no row, prints nothing, fetches nothing and records no notice", async () => {
     const root = temp();
     const net = fakeNet();
-    const out = await run(root, {
+    const logs: string[] = [];
+    const rows = await prefetch.prefetchCandidates(root, {
       env: {},
+      log: (l: string) => logs.push(l),
       net,
+      manifest: manifestOf(),
       pins: { "m-stt": pinRow("stt", ["model.safetensors", "config.json"]) },
     });
-    expect(out.rows).toHaveLength(1);
-    const row = out.rows[0] as Record<string, unknown>;
-    const bytes =
-      Buffer.byteLength(CONTENT["model.safetensors"]!) + Buffer.byteLength(CONTENT["config.json"]!);
-    expect(bytes).toBeGreaterThan(0);
-    expect(row).toMatchObject({ ok: true, skipped: true, downloaded: false });
-    expect(String(row["item"])).toMatch(/^Candidates \(about \d+ B; FRIDAY_SETUP_CANDIDATES=1\)$/);
+    expect(rows).toEqual([]);
+    expect(logs).toEqual([]);
     expect(net.calls).toEqual([]);
     expect(existsSync(path.join(root, "models"))).toBe(false);
-    // a skipped optional row records no notice
-    const logs: string[] = [];
-    prefetch.recordRowNotices(out.rows, { root, log: (l: string) => logs.push(l) });
-    expect(logs).toEqual([]);
     expect(existsSync(path.join(root, "runtime", "setup-notices.json"))).toBe(false);
   });
 
-  it("names the size of the real catalog in GB (every row of both catalogs counts)", async () => {
+  it("keeps the catalog (nothing is deleted): every row of both catalogs is still listed for the Models page and the Install Manager", () => {
     const root = temp();
-    const out = await prefetch.prefetchCandidates(root, { env: {}, log: () => {}, net: fakeNet() });
     const catalog = prefetch.candidateCatalog(root);
     const total = catalog.reduce(
       (n: number, row: { files: { bytes: number }[] }) =>
@@ -181,10 +174,6 @@ describe("candidates off (the default)", () => {
       0,
     );
     expect(total).toBeGreaterThan(5 * 1024 ** 3);
-    expect(out[0].item).toBe(
-      `Candidates (about ${(total / 1e9).toFixed(1)} GB; FRIDAY_SETUP_CANDIDATES=1)`,
-    );
-    // the plan's own optional group is the same set of rows
     expect(
       catalog.filter((row: { via: string }) => row.via === "core").map((r: { id: string }) => r.id),
     ).toEqual(["q4b", "recall-lite"]);
@@ -245,7 +234,12 @@ describe("candidates on (FRIDAY_SETUP_CANDIDATES=1)", () => {
 
   it("fetches a flagged core variant through the Core downloader and records it under candidates", async () => {
     const root = temp();
-    const out = await run(root, { manifest: manifestOf([], [coreVariant]) });
+    // The Core variant is resolved through the engine: a stub answers, so no host is asked and no network decides the result.
+    const known = fileOf(CONTENT["q4b.gguf"]!);
+    const resolver = {
+      resolve: async () => ({ ok: true, ...known, size: known.bytes, version: REV }),
+    };
+    const out = await run(root, { manifest: manifestOf([], [coreVariant]), resolver });
     expect(out.rows).toMatchObject([{ id: "candidate-q4b", ok: true, downloaded: true }]);
     const disk = path.join(root, "models", "friday-core", "friday-core-q4b.gguf");
     expect(readFileSync(disk, "utf8")).toBe("gguf-brain");
@@ -478,22 +472,20 @@ describe("through prefetch(): the phase, the tally and the plan total", () => {
     expect(none).toEqual([]);
   });
 
-  it("when off, the one SKIPPED row is tallied with its label and is not a failure", async () => {
+  it("when off, the phase returns no row, writes no tally and prints nothing", async () => {
     const dir = temp();
-    const rows = await base(dir, {
+    const call = base(dir, {
       env: { FRIDAY_PREFETCH: "1", FRIDAY_PREFETCH_MOONSHINE: "0" },
       candidates: { net: fakeNet(), pack: null, manifest: manifestOf(), pins: {} },
       stamps: { now: Date.UTC(2026, 10, 29) },
-    }).call();
-    expect(rows).toHaveLength(1);
-    const tally = stamp.readTally({ root: dir }).candidates;
-    expect(tally.counts).toMatchObject({ installed: 0, kept: 0, skipped: 1 });
-    expect(tally.skipped[0].item).toMatch(
-      /^Candidates \(about .* (B|KB|MB|GB); FRIDAY_SETUP_CANDIDATES=1\)$/,
-    );
+    });
+    const rows = await call.call();
+    expect(rows).toEqual([]);
+    expect(stamp.readTally({ root: dir }).candidates).toBeUndefined();
+    expect(call.lines.join("\n")).not.toMatch(/candidate|FRIDAY_SETUP_CANDIDATES|skipped/i);
   });
 
-  it("`--phase candidates` alone needs no plan of this PC: no measurement, no table, the one SKIPPED row", async () => {
+  it("`--phase candidates` alone needs no plan of this PC: no measurement, no table, no row without the override", async () => {
     const dir = temp();
     const lines: string[] = [];
     const rows = await prefetch.prefetch(dir, {
@@ -505,11 +497,9 @@ describe("through prefetch(): the phase, the tally and the plan total", () => {
       candidates: { net: fakeNet(), pack: null, manifest: manifestOf(), pins: {} },
       stamps: { now: Date.UTC(2026, 10, 29) },
     });
-    expect(rows).toHaveLength(1);
-    expect(lines.join("\n")).not.toMatch(/This PC|model prefetch skipped/);
-    expect(stamp.readTally({ root: dir }).candidates.skipped[0].item).toMatch(
-      /^Candidates \(about .* (B|KB|MB|GB); FRIDAY_SETUP_CANDIDATES=1\)$/,
-    );
+    expect(rows).toEqual([]);
+    expect(lines.join("\n")).not.toMatch(/This PC|model prefetch skipped|candidate/i);
+    expect(stamp.readTally({ root: dir }).candidates).toBeUndefined();
   });
 
   it("a failed candidate is tallied too (no installed, no kept) and the step goes on", async () => {
@@ -674,6 +664,14 @@ describe("the one download total of the plan", () => {
     ).toBe(false);
     expect(stages(off)).toHaveProperty("exe-packs");
     expect(stages(off)["toolchain"]).toBe(123_456);
+    // a planned Ollama update is a download of the run: it is in the same one total, so the table, the disk line and the
+    // closing line cannot name different figures
+    expect(stages(off)["ollama-update"] ?? 0).toBe(0);
+    const withUpdate = await plan({ FRIDAY_GPU_FINGERPRINT: "test-gpu" }, 123_456, {
+      ollamaUpdateBytes: 2_000_000_000,
+    });
+    expect(stages(withUpdate)["ollama-update"]).toBe(2_000_000_000);
+    expect(withUpdate.download.totalBytes - off.download.totalBytes).toBe(2_000_000_000);
     expect(stages(off)).not.toHaveProperty("candidates");
     expect(off.download.totalBytes).toBe(off.downloadBytes);
     const on = await plan({ FRIDAY_GPU_FINGERPRINT: "test-gpu", ...ON }, 123_456);

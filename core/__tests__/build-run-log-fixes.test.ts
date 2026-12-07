@@ -140,7 +140,9 @@ describe("build run log fixes (2026-11-11)", () => {
     expect(text).toContain("NOTICE  two  y");
     expect(text).not.toContain("one ");
     expect(text).not.toContain("info row");
-    expect(text).toContain("3 rows: 1 kept, 0 failed, 1 notice, 1 skipped");
+    // R10: an INFO row is a fact this PC carries (noted, never called kept); the count never says "skipped"
+    expect(text).toContain("3 rows: 1 kept, 0 failed, 1 notice, 1 noted");
+    expect(text).not.toMatch(/skipped/i);
     expect(lines.every((line) => line.length <= 79)).toBe(true);
     expect(fs.readFileSync(path.join(ROOT, "scripts/doctor.cjs"), "utf8")).toContain('"--summary"');
   });
@@ -333,10 +335,13 @@ describe("build run log fixes (2026-11-11)", () => {
     expect(full.rows.some((row) => row.reused)).toBe(false);
     const real = doctor as unknown as { STEPS: { name: string; stamp?: string }[] };
     expect(real.STEPS.filter((step) => step.stamp).map((step) => step.name)).toEqual([
+      "runtime folders and database",
       "speech, voice and chat models",
       "voice files load and speak",
       "voice stack: runners, models, packages and connections",
       "packs that ship inside the EXE",
+      "main-process dependencies",
+      "environment registry",
     ]);
   });
 
@@ -394,7 +399,7 @@ describe("a build step in a log still ends with its one closing line", () => {
   it("npm ci asks for the same closing line, and the pack step keeps its label", () => {
     const src = fs.readFileSync(path.join(ROOT, "scripts/build-pipeline.cjs"), "utf8");
     expect(src).toMatch(
-      /run\(\s*"npm ci",\s*\[path\.join\(root, "node_modules"\)\],\s*"npm",\s*args,\s*\{ cwd: root \},\s*\{ summary: true, limit: "npm-ci" \},?\s*\)/,
+      /run\(\s*"npm ci",\s*\[path\.join\(root, "node_modules"\)\],\s*"npm",\s*args,\s*\{ cwd: root, env: npmFetchEnv\(\) \},\s*\{ summary: true, limit: "npm-ci" \},?\s*\)/,
     );
     expect(src).toContain('"scripts/electron-pack.cjs": "packing the installer and portable EXE"');
   });

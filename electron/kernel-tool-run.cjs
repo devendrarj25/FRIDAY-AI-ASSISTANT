@@ -9,7 +9,7 @@
  */
 const path = require("node:path");
 const { spawn } = require("node:child_process");
-const { killProcessTree } = require("./app-lifecycle.cjs");
+const { killProcessTree, trackOwned } = require("./app-lifecycle.cjs");
 const python = require("./python.cjs");
 
 // Packaged: resources/kernel (next to app.asar, never inside it). Development: the checkout's kernel folder.
@@ -86,6 +86,12 @@ function spawnJson(executable, args, input, timeoutMs) {
       env: { ...process.env, PYTHONPATH: KERNEL },
       windowsHide: true,
     });
+    // A phone or device action that is still running when FRIDAY quits is stopped with it, not left for its timeout.
+    try {
+      trackOwned("tool", child, executable);
+    } catch {
+      /* the timeout below still ends it */
+    }
     let stdout = "";
     let stderr = "";
     timer = setTimeout(() => {

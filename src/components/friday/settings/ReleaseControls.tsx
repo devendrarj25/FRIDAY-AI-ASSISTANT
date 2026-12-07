@@ -8,6 +8,7 @@
  */
 import { useCallback, useEffect, useState } from "react";
 import { deferEffect } from "@/lib/friday/defer-effect";
+import { visibleInterval } from "@/lib/friday/visibility-store";
 import {
   GitCommitHorizontal,
   Rocket,
@@ -105,12 +106,11 @@ export function ReleaseControls() {
   // While a release is running on GitHub, follow it — then stop polling.
   useEffect(() => {
     if (!desktop || !run || run.status === "completed") return;
-    const timer = setInterval(() => {
+    return visibleInterval(() => {
       void loadRuns();
       void loadReleases();
       void loadStatus();
     }, 20_000);
-    return () => clearInterval(timer);
   }, [desktop, run, loadRuns, loadReleases, loadStatus]);
 
   const act = async (id: string, fn: () => Promise<void>) => {

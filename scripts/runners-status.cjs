@@ -140,11 +140,15 @@ function detectInstalled({ env = process.env, find, timeoutMs = 3000, root } = {
     /* no Ollama found */
   }
   try {
-    const base = root || env.FRIDAY_ROOT;
+    // FRIDAY's own engine folder (<root>\runtime\engines\llama.cpp\b13023-cuda-13.5\llama-server.exe): the root is the
+    // caller's, FRIDAY_ROOT, or the data folder this PC uses (Doctor runs this without FRIDAY_ROOT in its environment).
+    const base = root || env.FRIDAY_ROOT || defaultRoot();
     if (base) {
       const engines = load("engine-install.cjs");
       const cpp = engines.detectEngine(base, engines.ENGINES["llama.cpp"]);
-      if (cpp.installed && cpp.tag) found.llamacpp = String(cpp.tag);
+      // The folder is named `<b-tag>-<backend>-<runtime>`; the release it holds is the b-tag alone.
+      const named = cpp.installed ? /^b\d+/i.exec(String(cpp.tag || "")) : null;
+      if (cpp.installed && cpp.tag) found.llamacpp = named ? named[0] : String(cpp.tag);
     }
   } catch {
     /* no llama.cpp found */

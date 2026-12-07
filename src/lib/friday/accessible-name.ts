@@ -8,6 +8,8 @@
  * name, a `<label>`, a placeholder or a title is left alone.
  */
 
+import { isUiVisible } from "./visibility-store";
+
 const LABEL_TAGS = new Set(["P", "SPAN", "LABEL", "DT", "H3", "H4", "STRONG", "DIV"]);
 const CONTROLS = "input,select,textarea,button,[role=slider],[role=switch]";
 
@@ -57,7 +59,7 @@ export function watchControlNames(root: Node & ParentNode, quietMs = 300): () =>
   let timer: ReturnType<typeof setTimeout> | null = null;
   const run = () => {
     timer = null;
-    if (typeof document !== "undefined" && document.hidden) return;
+    if (typeof document !== "undefined" && !isUiVisible()) return;
     nameUnnamedControls(root);
   };
   const schedule = () => {

@@ -30,7 +30,8 @@ const crypto = require("node:crypto");
 
 const ROOT = path.resolve(__dirname, "..");
 
-const sha256 = (file) => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+// Streamed in 1 MiB pieces: an installer of over a gigabyte is never held in memory.
+const sha256 = (file) => require("./place-build.cjs").sha256OfFile(fs, file);
 
 /** Serve one file with HTTP Range support, like GitHub's CDN does. */
 function serveFile(file) {

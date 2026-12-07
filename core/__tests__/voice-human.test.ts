@@ -100,8 +100,9 @@ describe("listening and speaking policy", () => {
     expect(applySttTier({ auto: true, ramGb: 32, gpu: false, battery: false })).toBe("small");
     expect(applySttTier({ auto: true, ramGb: 15.8, gpu: false, battery: false })).toBe("small");
     expect(applySttTier({ auto: true, ramGb: 32, gpu: true, battery: true })).toBe("small");
-    expect(applySttTier({ auto: true, ramGb: 6, gpu: false, battery: false })).toBe("base");
-    expect(applySttTier({ auto: true, ramGb: 2, gpu: false, battery: false })).toBe("tiny");
+    // no tiny or base band by memory: 8 GB is the floor
+    expect(applySttTier({ auto: true, ramGb: 6, gpu: false, battery: false })).toBe("small");
+    expect(applySttTier({ auto: true, ramGb: 2, gpu: false, battery: false })).toBe("small");
   });
 
   it("lets a low turn score wait longer and never shortens a mid-thought pause", () => {

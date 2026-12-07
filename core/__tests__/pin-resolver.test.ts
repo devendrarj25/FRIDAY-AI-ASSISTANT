@@ -3,7 +3,7 @@
  * package is asked from its official source. Fixtures stand in for the sources (an injected fetch); nothing here
  * touches the network, the clock or the real data folder.
  */
-import { mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -777,6 +777,7 @@ describe("the cache, the offline road and the reuse decision", () => {
       runId: "run-bbbb",
       installed: { version: "1.2.0" },
       now: () => Date.now() + 90 * 86_400_000,
+      retryPauseMs: 0,
       fetchImpl: async () => {
         throw new Error("connect ETIMEDOUT");
       },
@@ -785,7 +786,47 @@ describe("the cache, the offline road and the reuse decision", () => {
     expect(got.offline).toBe(true);
     expect(got.cached).toBe(true);
     expect(got.action).toBe("reuse");
-    expect(got.notice).toBe("version not re-checked (offline)");
+    // A source that did not answer in time is not "offline": the notice says what happened.
+    expect(got.notice).toBe("version not re-checked (the host did not answer in time)");
+  });
+
+  it("asks a slow source once more before giving up, and says offline only when the route is gone", async () => {
+    let calls = 0;
+    const flaky = await pr.resolve(spec, {
+      root: freshRoot(),
+      retryPauseMs: 0,
+      fetchImpl: async (...args: unknown[]) => {
+        calls += 1;
+        if (calls === 1) throw new Error("connect ETIMEDOUT");
+        return net({ [url]: list("2.0.0") })(...(args as [string]));
+      },
+    });
+    expect(calls).toBeGreaterThan(1);
+    expect(flaky.ok).toBe(true);
+    const gone = await pr.resolve(spec, {
+      root: freshRoot(),
+      installed: { version: "1.0.0" },
+      retryPauseMs: 0,
+      fetchImpl: async () => {
+        throw new Error("connect ENETUNREACH");
+      },
+    });
+    expect(gone.notice).toBe("version not re-checked (offline)");
+    const cert = await pr.resolve(spec, {
+      root: freshRoot(),
+      installed: { version: "1.0.0" },
+      retryPauseMs: 0,
+      fetchImpl: async () => {
+        throw Object.assign(new TypeError("fetch failed"), {
+          cause: {
+            code: "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+            message: "unable to get local issuer certificate",
+          },
+        });
+      },
+    });
+    expect(cert.offline).toBe(false);
+    expect(cert.notice).toMatch(/certificate not trusted by Node.*NODE_USE_SYSTEM_CA=1/);
   });
 
   it("a 403 or 429 from the source reads as offline, not as a crash", async () => {
@@ -838,6 +879,65 @@ describe("the cache, the offline road and the reuse decision", () => {
       installed: { version: "1.2.3", sha256: H("1") },
     });
     expect(honest.action).toBe("reuse");
+  });
+
+  it("a record of an unpacked archive (the zip's digest) is compared with the program's own digest, never with the zip's", async () => {
+    const root = freshRoot();
+    const exe = join(root, "runtime", "Tool", "tool.exe");
+    mkdirSync(join(root, "runtime", "Tool"), { recursive: true });
+    writeFileSync(exe, "program bytes");
+    const exeSha = createHash("sha256").update("program bytes").digest("hex");
+    const zip = join(root, "installer", "tool-1.2.3.zip");
+    const fetchImpl = net({ [url]: list("1.2.3") });
+    // The record names the download (digest of the zip, path of the zip) and the program unpacked from it.
+    pr.recordInstall(
+      "Tool",
+      { version: "1.2.3", sha256: H("a"), path: zip, binSha256: exeSha, binPath: exe },
+      { root },
+    );
+    expect(pr.stampOf("Tool", { root })).toMatchObject({ binSha256: exeSha, binPath: exe });
+    const same = await pr.resolve(spec, {
+      root,
+      fetchImpl,
+      installed: { version: "1.2.3", path: exe },
+    });
+    expect(same.action).toBe("reuse");
+    expect(same.notice).toBeNull();
+    writeFileSync(exe, "someone swapped this program");
+    const swapped = await pr.resolve(spec, {
+      root,
+      fetchImpl,
+      installed: { version: "1.2.3", path: exe },
+    });
+    expect(swapped.action).toBe("install");
+    expect(swapped.notice).toMatch(/differs from what was recorded/);
+  });
+
+  it("an older record (only the zip's digest and the zip's path) does not make the unpacked program 'differ'", async () => {
+    const root = freshRoot();
+    const exe = join(root, "runtime", "Tool", "tool.exe");
+    mkdirSync(join(root, "runtime", "Tool"), { recursive: true });
+    writeFileSync(exe, "program bytes");
+    pr.recordInstall(
+      "Tool",
+      { version: "1.2.3", sha256: H("a"), path: join(root, "installer", "tool-1.2.3.zip") },
+      { root },
+    );
+    const got = await pr.resolve(spec, {
+      root,
+      fetchImpl: net({ [url]: list("1.2.3") }),
+      installed: { version: "1.2.3", path: exe },
+    });
+    expect(got.action).toBe("reuse");
+    expect(got.notice).toBeNull();
+    // A single file recorded under its own path is still held to its digest.
+    pr.recordInstall("Tool", { version: "1.2.3", sha256: H("b"), path: exe }, { root });
+    const single = await pr.resolve(spec, {
+      root,
+      fetchImpl: net({ [url]: list("1.2.3") }),
+      installed: { version: "1.2.3", path: exe },
+    });
+    expect(single.action).toBe("install");
   });
 
   it("with no official digest the recorded first-seen hash of the same version is the one to hold", async () => {

@@ -198,7 +198,19 @@ def _check_role(role: str) -> None:
 
 def _create(ort: Any, path: Path, options: Any, providers: list[str]) -> Any:
     given = (str(path),) if options is None else (str(path), options)
-    return ort.InferenceSession(*given, providers=providers)
+    attempts: list[list[Any]] = [list(providers)]
+    if ort_providers.DML in providers:
+        device = ort_providers.dml_device_id()
+        if device is not None:
+            # The chosen adapter first; an index this runtime rejects falls back to DirectML's default adapter.
+            attempts.insert(0, ort_providers.with_dml_device(providers, device))
+    for position, chosen in enumerate(attempts):
+        try:
+            return ort.InferenceSession(*given, providers=chosen)
+        except Exception:
+            if position == len(attempts) - 1:
+                raise
+    raise RuntimeError("no execution provider list")
 
 
 def open_session(

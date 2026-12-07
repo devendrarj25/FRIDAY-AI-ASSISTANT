@@ -76,11 +76,11 @@ jobs:
             --jq '.workflow_runs[] | [.id, .name, .event, .run_attempt, .head_sha] | @tsv' |
           while IFS=$'\t' read -r id name event attempt sha; do
             [ "$reran" -ge 5 ] && break
-            echo "$name" | grep -Eq "^($allowed)$" || continue
+            grep -Eq "^($allowed)$" <<<"$name" || continue
             [ "$attempt" = "1" ] || continue
 
             if [ "$event" = "pull_request" ]; then
-              echo "$open_heads" | grep -qx "$sha" || { echo "skip $id: PR head moved or PR closed"; continue; }
+              grep -qx "$sha" <<<"$open_heads" || { echo "skip $id: PR head moved or PR closed"; continue; }
             elif [ "$event" != "schedule" ] && [ "$event" != "workflow_dispatch" ]; then
               continue
             fi

@@ -94,18 +94,20 @@ describe("a model row needs the model prefetch to have run", () => {
     return { result, lines };
   };
 
-  it("FRIDAY_PREFETCH=0 is a SKIPPED row that says nothing was fetched or checked", async () => {
+  it("FRIDAY_PREFETCH=0 is a KEPT row (data: skipped) that says nothing was fetched or checked, and prints no SKIPPED", async () => {
     const { result, lines } = await go({ FRIDAY_PREFETCH: "0" });
     expect(lines.join("\n")).not.toMatch(/verified by npm run setup/);
-    expect(result.rows[0]).toMatchObject({ state: "SKIPPED", skipped: true, ok: true });
+    expect(result.rows[0]).toMatchObject({ state: "KEPT", skipped: true, ok: true });
     expect(result.rows[0].what).toMatch(/FRIDAY_PREFETCH=0/);
-    expect(lines.some((l) => /^SKIPPED\s+speech, voice and chat/.test(l))).toBe(true);
+    expect(lines.some((l) => /^KEPT\s+speech, voice and chat/.test(l))).toBe(true);
+    expect(lines.join("\n")).not.toMatch(/SKIPPED|skipped/);
     expect(result.ok).toBe(true);
   });
 
-  it("a hosted run without FRIDAY_PREFETCH=1 is skipped too", async () => {
+  it("a hosted run without FRIDAY_PREFETCH=1 has no models step either (recorded as skipped data, printed KEPT)", async () => {
     const { result } = await go({ CI: "true" });
-    expect(result.rows[0].state).toBe("SKIPPED");
+    expect(result.rows[0].state).toBe("KEPT");
+    expect(result.rows[0].skipped).toBe(true);
   });
 
   it("with the prefetch on the step runs its own check and the row is KEPT", async () => {
@@ -121,7 +123,7 @@ describe("a model row needs the model prefetch to have run", () => {
   });
 });
 
-describe("a Windows-only step on another system is a SKIPPED row", () => {
+describe("a Windows-only step on another system is a KEPT row that names Windows", () => {
   const steps = [
     { name: "voice files load and speak", run: ok, windowsOnly: true, tier: "notice" },
     { name: "other", run: ok, tier: "blocker" },
@@ -143,11 +145,12 @@ describe("a Windows-only step on another system is a SKIPPED row", () => {
     return { result, lines, ran: () => ran };
   };
 
-  it("prints SKIPPED, does not run the step, keeps KEPT for the rest and the closing line", async () => {
+  it("does not run the step, prints no SKIPPED, keeps KEPT for the rest and the closing line", async () => {
     const { result, lines, ran } = await go("linux");
-    expect(lines.some((l) => /^SKIPPED\s+voice files load and speak\s+Windows only/.test(l))).toBe(
+    expect(lines.some((l) => /^KEPT\s+voice files load and speak\s+Windows only/.test(l))).toBe(
       true,
     );
+    expect(lines.join("\n")).not.toMatch(/SKIPPED|skipped/);
     expect(lines.some((l) => /^KEPT\s+other/.test(l))).toBe(true);
     expect(ran()).toBe(1);
     expect(result.ok).toBe(true);

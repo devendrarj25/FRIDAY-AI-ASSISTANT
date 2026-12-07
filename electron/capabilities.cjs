@@ -32,6 +32,7 @@ const packShape = require("./pack-shape.cjs");
 const { boundedInit } = require("./net-fetch.cjs");
 const safeWrite = require("./safe-write.cjs");
 const builtinsSync = require("./builtins-sync.cjs");
+const idx = require("./capability-index.cjs");
 
 const RISKS = new Set(["safe", "write", "exec"]);
 const STATE_FILE = path.join("config", "capabilities.json");
@@ -42,6 +43,16 @@ function readJson(file) {
     return JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
   } catch {
     return null;
+  }
+}
+
+/** The parsed manifest and the hash of its bytes, read once. `value` is null when it does not parse. */
+function readJsonHashed(file) {
+  try {
+    const raw = fs.readFileSync(file, "utf8");
+    return { value: JSON.parse(raw.replace(/^\uFEFF/, "")), hash: idx.sha1(raw) };
+  } catch {
+    return { value: null, hash: null };
   }
 }
 
@@ -267,16 +278,32 @@ function packSchedule(m) {
   return "";
 }
 
-function normalize(tree, segment, id, target, manifestFile, manifest, origin, roots = []) {
+function normalize(
+  tree,
+  segment,
+  id,
+  target,
+  manifestFile,
+  manifest,
+  origin,
+  roots = [],
+  manifestHash = null,
+) {
   const m = manifest || {};
   const risk = String(m.risk || "safe");
   const state = health(tree, segment, target, manifest, manifestFile, roots);
+  const name = String(m.name || path.basename(target, path.extname(target)));
+  // A hook is a name, or { hook, when } (the filters are read by electron/plugins.cjs from the manifest file).
+  const hooks = Array.isArray(m.hooks)
+    ? m.hooks.map((h) => String(h && typeof h === "object" ? h.hook : h))
+    : [];
+  const schedule = packSchedule(m);
   return {
     id,
     tree,
     segment,
     origin, // "app" (shipped) or "workspace" (user-installed)
-    name: String(m.name || path.basename(target, path.extname(target))),
+    name,
     version: m.version == null ? null : String(m.version),
     summary: String(m.summary || m.description || ""),
     description: String(m.description || m.summary || ""),
@@ -292,9 +319,26 @@ function normalize(tree, segment, id, target, manifestFile, manifest, origin, ro
       : Array.isArray(m.capabilities)
         ? m.capabilities.map(String)
         : [],
-    hooks: Array.isArray(m.hooks) ? m.hooks.map(String) : [],
+    hooks,
     steps: packSteps(m),
-    schedule: packSchedule(m),
+    schedule,
+    // Registry facts (capability-index.cjs): the hash of the manifest bytes, what wakes the item,
+    // the tools and commands it declares, and what it costs while running. All of it is read from
+    // the manifest or derived from the kind, so no shipped manifest has to change.
+    manifestHash,
+    activates:
+      idx.normalizeActivates(m.activates) ||
+      idx.deriveActivates({
+        tree,
+        id,
+        name,
+        hooks,
+        schedule,
+        category: String(m.category || segment),
+      }),
+    tools: idx.normalizeNames(m.tools),
+    commands: idx.normalizeNames(m.commands),
+    cost: idx.deriveCost(tree, m),
     inputs: Array.isArray(m.inputs) ? m.inputs.map(String) : [],
     approvalPrompt: m.approvalPrompt == null ? "" : String(m.approvalPrompt),
     uiPage: m.ui && typeof m.ui === "object" && !Array.isArray(m.ui) ? String(m.ui.page || "") : "",
@@ -325,10 +369,10 @@ function normalize(tree, segment, id, target, manifestFile, manifest, origin, ro
 function readManifestIn(target, names) {
   for (const candidate of names) {
     const file = path.join(target, candidate);
-    const parsed = fs.existsSync(file) ? readJson(file) : null;
-    if (parsed) return { manifestFile: file, manifest: parsed };
+    const read = fs.existsSync(file) ? readJsonHashed(file) : { value: null, hash: null };
+    if (read.value) return { manifestFile: file, manifest: read.value, manifestHash: read.hash };
   }
-  return { manifestFile: null, manifest: null };
+  return { manifestFile: null, manifest: null, manifestHash: null };
 }
 
 const SKIP_SCAN = new Set(["node_modules", ".git", "__pycache__"]);
@@ -348,7 +392,7 @@ function scanSegment(root, origin, tree, segment, names, roots = [root]) {
       if (!entry.isDirectory() || SKIP_SCAN.has(entry.name)) continue;
       const target = path.join(base, entry.name);
       const rel = [...relParts, entry.name];
-      const { manifestFile, manifest } = readManifestIn(target, names);
+      const { manifestFile, manifest, manifestHash } = readManifestIn(target, names);
       if (manifest) {
         out.push(
           normalize(
@@ -360,6 +404,7 @@ function scanSegment(root, origin, tree, segment, names, roots = [root]) {
             manifest,
             origin,
             roots,
+            manifestHash,
           ),
         );
         continue;
@@ -439,10 +484,10 @@ function scanManifestFolder(root, origin, tree, roots = [root]) {
   );
   for (const file of jsonFiles) {
     const full = path.join(dir, file);
-    const manifest = readJson(full);
+    const { value: manifest, hash } = readJsonHashed(full);
     if (!manifest) continue;
     const id = flatManifestId(tree, file, manifest.id, fileIds);
-    out.push(normalize(tree, "manifests", id, full, full, manifest, origin, roots));
+    out.push(normalize(tree, "manifests", id, full, full, manifest, origin, roots, hash));
   }
   return out;
 }
@@ -467,7 +512,7 @@ function scanLooseModulePacks(root, origin, names, skipSegments, roots = [root])
   for (const entry of entries) {
     if (!entry.isDirectory() || skip.has(entry.name)) continue;
     const target = path.join(dir, entry.name);
-    const { manifestFile, manifest } = readManifestIn(target, names);
+    const { manifestFile, manifest, manifestHash } = readManifestIn(target, names);
     if (!manifest) continue;
     const segment = String(manifest.category || entry.name);
     out.push(
@@ -480,6 +525,7 @@ function scanLooseModulePacks(root, origin, names, skipSegments, roots = [root])
         manifest,
         origin,
         roots,
+        manifestHash,
       ),
     );
   }
@@ -517,18 +563,18 @@ function versionGreater(a, b) {
 }
 
 /**
- * Merged view of shipped + user-installed capabilities with persisted toggles.
+ * Merges the scan of the program folder and the scan of the workspace into one list.
  * Workspace entries win over app entries with the same id (user override),
  * unless the built-in is strictly newer.
  */
-function list({ appRoot, workspaceRoot, state }) {
-  const overrides = state || readOverrides(workspaceRoot);
+function mergeScans({ appRoot, workspaceRoot, appItems, workspaceItems, overrides }) {
   const forks = isPlain(overrides.forks) ? overrides.forks : {};
   const removed = isPlain(overrides.removedBuiltins) ? overrides.removedBuiltins : {};
   const shipped = builtinsSync.readBuiltins(appRoot);
   const merged = new Map();
-  // Dependencies may be satisfied by either root (shipped or user-installed).
-  const roots = [appRoot, workspaceRoot].filter(Boolean);
+  // Workspace copies that are byte-identical to a built-in: their identity depends on file
+  // content, so the index re-checks their stamp when it validates without a watcher.
+  const shadowed = [];
   // ONE deterministic precedence rule: packaged built-ins load first, a
   // user-installed copy with the same id replaces it, and the replaced built-in
   // is recorded on the winner so the UI can show what it shadows. One exception
@@ -539,13 +585,14 @@ function list({ appRoot, workspaceRoot, state }) {
   // exception is the owner's recorded fork (config/capabilities.json `forks`):
   // it always wins, and is `forked-stale` once the built-in it was cut from changed.
   // `status` says which of these an item is.
-  for (const entry of scanRoot(appRoot, "app", roots))
+  for (const entry of appItems)
     merged.set(entry.id, { ...entry, shadows: null, status: "builtin" });
-  for (const entry of scanRoot(workspaceRoot, "workspace", roots)) {
+  for (const entry of workspaceItems) {
     const builtIn = merged.get(entry.id);
     const key = entry.id.toLowerCase();
     const shippedItem = shipped.ok ? shipped.byId.get(key) : null;
     // shadowHash never throws (a locked file reads as "not identical") and caches per item.
+    if (builtIn && shippedItem) shadowed.push(entry.path);
     if (builtIn && shippedItem && builtinsSync.shadowHash(entry.path) === shippedItem.sha256) {
       merged.set(entry.id, {
         ...builtIn,
@@ -584,8 +631,223 @@ function list({ appRoot, workspaceRoot, state }) {
       status: builtIn ? "overridden" : own(removed, key) ? "removed" : "custom",
     });
   }
-  const items = [...merged.values()].map((entry) =>
-    overrides[entry.id] === undefined ? entry : { ...entry, enabled: Boolean(overrides[entry.id]) },
+  return { merged: [...merged.values()], shadowed };
+}
+
+/* ------------------------------------------------------------------ index */
+// ONE merged, cached view of every capability. `list()` used to rescan every tree on every
+// call (28 ms at 843 items, 195 ms at 10 843) and each plugin, tool, agent and module lookup
+// called it again. Now:
+//
+//   scans   the raw scan of both roots, valid while the generation is unchanged. With a live
+//           watcher the generation is bumped by the watcher (and by every writer in this file),
+//           so a hit costs a few stats. Without one, the scan is validated by a stat-only
+//           fingerprint of the trees (capability-index.cjs), so a file written behind our back
+//           is still seen at the next call.
+//   final   the merge with the owner's record (forks, tombstones, toggles), valid while the
+//           record and the shipped manifest are unchanged. It owns the by-id map, the rows and
+//           the memos other modules keep (`derived`).
+//   snapshot  `index.cache.json` in the app data folder: the scans plus their fingerprint, so a
+//           boot validates by stat and skips the scan. A damaged or stale file is ignored.
+const SNAPSHOT_DELAY_MS = 1500;
+const MAX_ENTRIES = 4;
+
+const index = {
+  generation: 1,
+  cacheDir: null,
+  entries: new Map(),
+  watches: new Map(),
+  facts: new Map(),
+  snapshotTried: new Set(),
+  snapshotTimer: null,
+  stats: {
+    scans: 0,
+    hits: 0,
+    validations: 0,
+    snapshotLoads: 0,
+    snapshotWrites: 0,
+    finals: 0,
+    derivedBuilds: 0,
+  },
+};
+
+const rootsKey = (appRoot, workspaceRoot) =>
+  `${appRoot ? path.resolve(appRoot) : ""}\u0000${workspaceRoot ? path.resolve(workspaceRoot) : ""}`;
+
+const fingerprintOf = (appRoot, workspaceRoot) => {
+  const ctx = { trees: TREES, skip: SKIP_SCAN };
+  return `${idx.fingerprintRoot(appRoot, ctx)}|${idx.fingerprintRoot(workspaceRoot, ctx)}`;
+};
+const treeSigOf = (appRoot, workspaceRoot) =>
+  `${idx.treeSignature(appRoot, TREES)}|${idx.treeSignature(workspaceRoot, TREES)}`;
+
+const isWatched = (key) => {
+  const set = index.watches.get(key);
+  if (!set) return false;
+  for (const handle of set) if (handle.ok) return true;
+  return false;
+};
+
+/**
+ * Point the index at the app data folder (`index.cache.json` lives there), or at none (no
+ * snapshot is read or written). Called once by the main process at start.
+ */
+function configureIndex({ cacheDir } = {}) {
+  index.cacheDir = cacheDir ? String(cacheDir) : null;
+  index.snapshotTried.clear();
+}
+
+/** Marks every cached scan stale. The writers in this file call it; so does the watcher. */
+function invalidate() {
+  index.generation += 1;
+}
+
+function shadowStampsOk(entry) {
+  for (const [file, hash] of entry.shadowHashes) {
+    if (builtinsSync.shadowHash(file) !== hash) return false;
+  }
+  return true;
+}
+
+function loadSnapshot(key, appRoot, workspaceRoot, fingerprint) {
+  if (!index.cacheDir || index.snapshotTried.has(key)) return null;
+  index.snapshotTried.add(key);
+  const snap = idx.readSnapshot(index.cacheDir, { appRoot, workspaceRoot });
+  if (!snap || snap.fingerprint !== fingerprint) return null;
+  const entry = {
+    generation: index.generation,
+    fingerprint,
+    treeSig: treeSigOf(appRoot, workspaceRoot),
+    app: snap.app,
+    workspace: snap.workspace,
+    shadowHashes: new Map(Array.isArray(snap.shadows) ? snap.shadows : []),
+    final: null,
+    fromSnapshot: true,
+  };
+  if (!shadowStampsOk(entry)) return null;
+  index.stats.snapshotLoads += 1;
+  return entry;
+}
+
+function scheduleSnapshot() {
+  if (!index.cacheDir || index.snapshotTimer) return;
+  index.snapshotTimer = setTimeout(() => {
+    index.snapshotTimer = null;
+    flushSnapshot();
+  }, SNAPSHOT_DELAY_MS);
+  if (typeof index.snapshotTimer.unref === "function") index.snapshotTimer.unref();
+}
+
+/** Writes the newest built entry to `index.cache.json` now. For quit and for tests. */
+function flushSnapshot() {
+  if (index.snapshotTimer) {
+    clearTimeout(index.snapshotTimer);
+    index.snapshotTimer = null;
+  }
+  if (!index.cacheDir) return false;
+  let newest = null;
+  for (const [key, entry] of index.entries) {
+    if (entry.dirty && entry.fingerprint) newest = { key, entry };
+  }
+  if (!newest) return false;
+  const [appRoot, workspaceRoot] = newest.key.split("\u0000");
+  const wrote = idx.writeSnapshot(index.cacheDir, {
+    appRoot: appRoot ? appRoot : null,
+    workspaceRoot: workspaceRoot ? workspaceRoot : null,
+    fingerprint: newest.entry.fingerprint,
+    app: newest.entry.app,
+    workspace: newest.entry.workspace,
+    shadows: [...newest.entry.shadowHashes],
+    savedAt: Date.now(),
+  });
+  if (wrote) {
+    newest.entry.dirty = false;
+    index.stats.snapshotWrites += 1;
+  }
+  return wrote;
+}
+
+function build(key, appRoot, workspaceRoot, watched) {
+  // The fingerprint is taken BEFORE the scan: a change made while scanning shows as a mismatch
+  // at the next validation instead of being baked in.
+  const fingerprint = !watched || index.cacheDir ? fingerprintOf(appRoot, workspaceRoot) : null;
+  const generation = index.generation;
+  const roots = [appRoot, workspaceRoot].filter(Boolean);
+  const entry = {
+    generation,
+    fingerprint,
+    treeSig: treeSigOf(appRoot, workspaceRoot),
+    app: scanRoot(appRoot, "app", roots),
+    workspace: scanRoot(workspaceRoot, "workspace", roots),
+    shadowHashes: new Map(),
+    final: null,
+    dirty: Boolean(index.cacheDir),
+  };
+  index.stats.scans += 1;
+  return entry;
+}
+
+function scansFor(appRoot, workspaceRoot) {
+  const key = rootsKey(appRoot, workspaceRoot);
+  const watched = isWatched(key);
+  let entry = index.entries.get(key);
+  if (entry && entry.generation === index.generation) {
+    if (watched) {
+      if (entry.treeSig === treeSigOf(appRoot, workspaceRoot)) {
+        index.stats.hits += 1;
+        return entry;
+      }
+    } else if (entry.fingerprint) {
+      index.stats.validations += 1;
+      if (entry.fingerprint === fingerprintOf(appRoot, workspaceRoot) && shadowStampsOk(entry)) {
+        index.stats.hits += 1;
+        return entry;
+      }
+    }
+  }
+  if (!entry) {
+    // First call for these roots: the persisted snapshot, validated by stat, replaces the scan.
+    const fingerprint = index.cacheDir ? fingerprintOf(appRoot, workspaceRoot) : null;
+    const loaded = fingerprint ? loadSnapshot(key, appRoot, workspaceRoot, fingerprint) : null;
+    if (loaded) {
+      index.entries.set(key, loaded);
+      return loaded;
+    }
+  }
+  entry = build(key, appRoot, workspaceRoot, watched);
+  index.entries.delete(key);
+  index.entries.set(key, entry);
+  while (index.entries.size > MAX_ENTRIES) index.entries.delete(index.entries.keys().next().value);
+  if (watched) for (const handle of index.watches.get(key)) handle.ensure();
+  if (index.cacheDir) scheduleSnapshot();
+  return entry;
+}
+
+/** What the merged view depends on besides the scans: the owner's record and the shipped manifest. */
+function stateToken(appRoot, workspaceRoot, state) {
+  const built = builtinsSync.readBuiltins(appRoot);
+  const shipped = built.ok ? built.sha256 : built.reason;
+  if (state) return `s:${shipped}:${JSON.stringify(state)}`;
+  if (!workspaceRoot) return `n:${shipped}`;
+  const file = overridesFile(workspaceRoot);
+  const main = idx.fileToken(file);
+  return `f:${shipped}:${main !== "-" ? main : `b${idx.fileToken(`${file}.bak`)}`}`;
+}
+
+function finalFor(entry, appRoot, workspaceRoot, state) {
+  const token = stateToken(appRoot, workspaceRoot, state);
+  if (entry.final && entry.final.token === token) return entry.final;
+  const overrides = state || readOverrides(workspaceRoot);
+  const { merged, shadowed } = mergeScans({
+    appRoot,
+    workspaceRoot,
+    appItems: entry.app,
+    workspaceItems: entry.workspace,
+    overrides,
+  });
+  entry.shadowHashes = new Map(shadowed.map((file) => [file, builtinsSync.shadowHash(file)]));
+  const items = merged.map((item) =>
+    overrides[item.id] === undefined ? item : { ...item, enabled: Boolean(overrides[item.id]) },
   );
   items.sort((a, b) => a.id.localeCompare(b.id));
   const counts = {};
@@ -594,13 +856,163 @@ function list({ appRoot, workspaceRoot, state }) {
     counts[item.tree].total += 1;
     if (item.enabled) counts[item.tree].enabled += 1;
   }
-  return {
-    items,
-    counts,
-    scannedAt: Date.now(),
-    appRoot: appRoot || null,
-    workspaceRoot: workspaceRoot || null,
+  Object.freeze(items);
+  index.stats.finals += 1;
+  entry.final = {
+    token,
+    result: {
+      items,
+      counts,
+      scannedAt: Date.now(),
+      appRoot: appRoot || null,
+      workspaceRoot: workspaceRoot || null,
+    },
+    byId: null,
+    rows: null,
+    derived: new Map(),
   };
+  return entry.final;
+}
+
+/**
+ * Merged view of shipped + user-installed capabilities with persisted toggles. Served from the
+ * index: `items` is one shared, frozen array, the object around it is a fresh copy per call.
+ */
+function list({ appRoot, workspaceRoot, state } = {}) {
+  const entry = scansFor(appRoot || null, workspaceRoot || null);
+  return { ...finalFor(entry, appRoot || null, workspaceRoot || null, state).result };
+}
+
+function currentFinal(roots) {
+  const { appRoot = null, workspaceRoot = null, state } = roots || {};
+  return finalFor(
+    scansFor(appRoot || null, workspaceRoot || null),
+    appRoot || null,
+    workspaceRoot || null,
+    state,
+  );
+}
+
+/** The item with exactly this id (case as written), or null. O(1) after the first call. */
+function getById(roots, id) {
+  const final = currentFinal(roots);
+  if (!final.byId) final.byId = new Map(final.result.items.map((item) => [item.id, item]));
+  return final.byId.get(String(id || "")) || null;
+}
+
+/**
+ * A value derived from the merged list, built once per index generation and shared: the
+ * runnable agents, the decorated modules. `build(result)` gets the `list()` result. An array is
+ * frozen. The memo goes with the list it came from, so it is never older than the manifests.
+ */
+function derived(roots, name, build) {
+  const final = currentFinal(roots);
+  if (final.derived.has(name)) return final.derived.get(name);
+  const value = build(final.result);
+  index.stats.derivedBuilds += 1;
+  if (Array.isArray(value)) Object.freeze(value);
+  final.derived.set(name, value);
+  return value;
+}
+
+const lookups = new WeakMap();
+
+/**
+ * One item of an array of items by id: the exact id first, else the first whose id ends with
+ * `/<wanted>`. The same answer `array.find` gave, in O(1) after the array's first lookup.
+ */
+function findIn(items, wanted) {
+  const key = String(wanted || "");
+  if (!key || !Array.isArray(items)) return null;
+  let table = lookups.get(items);
+  if (!table) {
+    table = { exact: new Map(), suffix: new Map() };
+    for (const item of items) {
+      if (!table.exact.has(item.id)) table.exact.set(item.id, item);
+      for (let at = item.id.indexOf("/"); at !== -1; at = item.id.indexOf("/", at + 1)) {
+        const tailId = item.id.slice(at + 1);
+        if (!table.suffix.has(tailId)) table.suffix.set(tailId, item);
+      }
+    }
+    lookups.set(items, table);
+  }
+  return table.exact.get(key) || table.suffix.get(key) || null;
+}
+
+/** Owners push the facts of what is not a manifest: models, MCP servers, voice engines. */
+function setFacts(kind, facts) {
+  if (!idx.FACT_KINDS.has(kind)) return { ok: false, error: "not a fact kind" };
+  const rows = new Map();
+  for (const fact of Array.isArray(facts) ? facts : []) {
+    const row = idx.factRow(kind, fact);
+    if (row && !rows.has(row.id)) rows.set(row.id, row);
+  }
+  index.facts.set(kind, [...rows.values()]);
+  return { ok: true, count: rows.size };
+}
+
+/**
+ * The registry rows: one per capability, plus the pushed facts. `kind` narrows the answer.
+ * Paid and unknown-cost cloud models are left out until `paidAccess` is true (billing firewall).
+ */
+function rows(roots, { kind, paidAccess = false } = {}) {
+  const final = currentFinal(roots);
+  if (!final.rows) final.rows = Object.freeze(final.result.items.map(idx.rowOfItem));
+  const manifestRows = kind && idx.FACT_KINDS.has(kind) ? [] : final.rows;
+  const factRows = [];
+  for (const [factKind, list] of index.facts) {
+    if (!kind || kind === factKind) factRows.push(...list);
+  }
+  const all = [...manifestRows, ...factRows].filter(
+    (row) => (!kind || row.kind === kind) && idx.billingVisible(row, paidAccess),
+  );
+  return all;
+}
+
+/** One row by id (any kind). */
+function getRow(roots, id, kind) {
+  const wanted = String(id || "");
+  return rows(roots, { kind, paidAccess: true }).find((row) => row.id === wanted) || null;
+}
+
+/**
+ * Full rescan against the snapshot or cache in memory; true when something changed. The
+ * scheduler calls it in the background after a snapshot boot.
+ */
+function revalidate({ appRoot, workspaceRoot } = {}) {
+  const key = rootsKey(appRoot || null, workspaceRoot || null);
+  const before = index.entries.get(key);
+  const fresh = build(key, appRoot || null, workspaceRoot || null, isWatched(key));
+  const same =
+    Boolean(before) &&
+    JSON.stringify(before.app.map((i) => [i.id, i.manifestHash, i.updatedAt])) ===
+      JSON.stringify(fresh.app.map((i) => [i.id, i.manifestHash, i.updatedAt])) &&
+    JSON.stringify(before.workspace.map((i) => [i.id, i.manifestHash, i.updatedAt])) ===
+      JSON.stringify(fresh.workspace.map((i) => [i.id, i.manifestHash, i.updatedAt]));
+  index.entries.delete(key);
+  index.entries.set(key, fresh);
+  if (!same) {
+    index.generation += 1;
+    fresh.generation = index.generation;
+  }
+  if (index.cacheDir) scheduleSnapshot();
+  return { ok: true, changed: !same };
+}
+
+/** Counters for tests and the health line: scans, hits, validations, snapshot loads. */
+function indexStats() {
+  return { ...index.stats, generation: index.generation, entries: index.entries.size };
+}
+
+/** Test seam and workspace switch: forget every cached entry and the snapshot attempts. */
+function resetIndex() {
+  index.entries.clear();
+  index.snapshotTried.clear();
+  index.generation += 1;
+  if (index.snapshotTimer) {
+    clearTimeout(index.snapshotTimer);
+    index.snapshotTimer = null;
+  }
 }
 
 const NOT_AN_ID = new Set(["__proto__", "constructor", "prototype"]);
@@ -623,12 +1035,21 @@ function setEnabled({ workspaceRoot }, id, enabled) {
 
 /**
  * Watches every capability tree folder in both roots and calls `onChange`
- * (debounced) when something is added, changed or removed. One watcher per
- * folder — never two for the same path.
+ * (debounced, one call per burst) when something is added, changed or removed. One watcher per
+ * folder, never two for the same path.
+ *
+ * The index generation moves at once on every relevant event, so a `list()` in the debounce
+ * window is already fresh. Noise (a plugin's data folder, temp, log and cache files) moves
+ * nothing and calls nobody. `options.handles === false` opens no watcher at all (the low-memory
+ * tier): the index then validates by stat at the next `list()` and `onChange` is never called.
  */
-function watch({ appRoot, workspaceRoot }, onChange) {
+function watch({ appRoot, workspaceRoot }, onChange, options = {}) {
+  if (options.handles === false) return () => {};
+  const key = rootsKey(appRoot || null, workspaceRoot || null);
   const watchers = new Map();
+  const handle = { ok: true, ensure: () => {} };
   let timer = null;
+  let stopped = false;
   const fire = (info) => {
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
@@ -640,34 +1061,69 @@ function watch({ appRoot, workspaceRoot }, onChange) {
       }
     }, 300);
   };
+  const drop = (dir) => {
+    try {
+      watchers.get(dir)?.close();
+    } catch {
+      /* already closed */
+    }
+    watchers.delete(dir);
+  };
 
-  for (const root of [appRoot, workspaceRoot]) {
-    if (!root || !fs.existsSync(root)) continue;
-    for (const tree of Object.keys(TREES)) {
-      const dir = path.join(root, tree);
-      if (!fs.existsSync(dir) || watchers.has(dir)) continue;
-      try {
-        const watcher = fs.watch(dir, { recursive: true }, (_event, file) =>
-          fire({ tree, file: file ? String(file) : null, root }),
-        );
-        watcher.on("error", () => {});
-        watchers.set(dir, watcher);
-      } catch {
-        /* watching is best-effort; discovery still works on demand */
+  const ensure = () => {
+    for (const root of [appRoot, workspaceRoot]) {
+      if (!root || !fs.existsSync(root)) continue;
+      for (const tree of Object.keys(TREES)) {
+        const dir = path.join(root, tree);
+        if (watchers.has(dir) && !fs.existsSync(dir)) drop(dir);
+        if (!fs.existsSync(dir) || watchers.has(dir)) continue;
+        try {
+          const watcher = fs.watch(dir, { recursive: true }, (event, file) => {
+            const rel = file ? String(file) : null;
+            if (rel && idx.isNoisePath(tree, rel, TREES[tree].names)) return;
+            // Windows reports a folder's own "change" when a file inside it is written (its modified time moved).
+            // That is the write the filter above already judged, not a folder that appeared or went (those are
+            // "rename" events), so an existing folder with a plain change event moves nothing.
+            if (rel && event === "change") {
+              try {
+                if (fs.statSync(path.join(dir, rel)).isDirectory()) return;
+              } catch {
+                /* gone: let it through */
+              }
+            }
+            index.generation += 1;
+            fire({ tree, file: rel, root });
+          });
+          // A watcher that failed is a watcher we cannot trust: fall back to stat validation.
+          watcher.on("error", () => {
+            handle.ok = false;
+            index.generation += 1;
+          });
+          watchers.set(dir, watcher);
+        } catch {
+          // Watching is best-effort; without it the index validates by stat on every list().
+          handle.ok = false;
+        }
       }
     }
-  }
+  };
+  handle.ensure = () => {
+    if (!stopped) ensure();
+  };
+  ensure();
+
+  const set = index.watches.get(key) || new Set();
+  set.add(handle);
+  index.watches.set(key, set);
+  index.generation += 1;
 
   return () => {
+    stopped = true;
     if (timer) clearTimeout(timer);
-    for (const watcher of watchers.values()) {
-      try {
-        watcher.close();
-      } catch {
-        /* already closed */
-      }
-    }
-    watchers.clear();
+    for (const dir of [...watchers.keys()]) drop(dir);
+    set.delete(handle);
+    if (!set.size) index.watches.delete(key);
+    index.generation += 1;
   };
 }
 
@@ -765,6 +1221,7 @@ function packDir(workspaceRoot, tree, segment, slug) {
 
 /** Writes one capability pack into the workspace. Returns { ok, id, path }. */
 function installPack({ workspaceRoot }, pack, hint, options = {}) {
+  invalidate(); // the tree changes in here; the index re-reads it at the next list()
   if (!workspaceRoot) return { ok: false, error: "No FRIDAY workspace is selected." };
   const gated = packShape.assertMatchesSection(pack, hint);
   if (!gated.ok) return { ok: false, error: gated.error };
@@ -1029,6 +1486,7 @@ function packPath(workspaceRoot, id) {
  * failed stays installed-but-disabled with its real error attached.
  */
 function markVerified({ workspaceRoot }, id, result) {
+  invalidate(); // the tree changes in here; the index re-reads it at the next list()
   if (RESERVED_KEYS.has(String(id)) || NOT_AN_ID.has(String(id)))
     return { ok: false, error: "not a capability id" };
   const dir = packPath(workspaceRoot, id);
@@ -1049,6 +1507,12 @@ function markVerified({ workspaceRoot }, id, result) {
   if (!manifest) return { ok: false, error: "The installed pack has no readable manifest." };
   const ok = Boolean(result?.ok);
   manifest.enabled = ok;
+  // What the smoke test found the pack to offer is written once, and never over what the
+  // manifest already declares: the registry then lists its tools without running it again.
+  for (const field of ["tools", "commands"]) {
+    const found = idx.normalizeNames(result?.[field]);
+    if (found.length && !Array.isArray(manifest[field])) manifest[field] = found;
+  }
   manifest.verification = {
     status: ok ? "verified" : result?.status || "failed",
     at: Date.now(),
@@ -1072,6 +1536,7 @@ function markVerified({ workspaceRoot }, id, result) {
 
 /** Removes an installed pack (workspace only — shipped capabilities stay). */
 function uninstallPack({ workspaceRoot }, id) {
+  invalidate(); // the tree changes in here; the index re-reads it at the next list()
   if (!workspaceRoot) return { ok: false, error: "No FRIDAY workspace is selected." };
   const parts = String(id || "").split("/");
   if (!TREES[parts[0]]) return { ok: false, error: "Unknown capability tree." };
@@ -1169,6 +1634,7 @@ function recordFork({ appRoot, workspaceRoot }, id, now = Date.now) {
 
 /** Copies a built-in into the workspace (never over an existing copy) and records the fork. */
 function forkBuiltin({ appRoot, workspaceRoot }, id, now = Date.now) {
+  invalidate(); // the tree changes in here; the index re-reads it at the next list()
   if (!workspaceRoot) return { ok: false, error: "No FRIDAY workspace is selected." };
   const builtIn = findItem(appRoot, "app", id);
   if (!builtIn) return { ok: false, error: "That is not a built-in capability." };
@@ -1193,6 +1659,7 @@ function forkBuiltin({ appRoot, workspaceRoot }, id, now = Date.now) {
  * copy removed. The built-in in the program folder is never touched.
  */
 function resetBuiltin({ appRoot, workspaceRoot }, id, { now = Date.now } = {}) {
+  invalidate(); // the tree changes in here; the index re-reads it at the next list()
   if (!workspaceRoot) return { ok: false, error: "No FRIDAY workspace is selected." };
   // The copy is resolved the way list() does: the exact id, and the last scanned one wins.
   if (!findExact(appRoot, "app", id))
@@ -1311,6 +1778,19 @@ module.exports = {
   watch,
   scanRoot,
   installPack,
+  configureIndex,
+  invalidate,
+  flushSnapshot,
+  revalidate,
+  resetIndex,
+  indexStats,
+  getById,
+  derived,
+  findIn,
+  rows,
+  getRow,
+  setFacts,
+  isWatched: (roots) => isWatched(rootsKey(roots?.appRoot || null, roots?.workspaceRoot || null)),
   resolveTree,
   detectPackShape: packShape.detectPackShape,
   assertMatchesSection: packShape.assertMatchesSection,

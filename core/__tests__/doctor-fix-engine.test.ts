@@ -99,6 +99,7 @@ const engine = require_("../../scripts/doctor-fix.cjs") as {
   alreadyRan: (id: string, ledger: Ledger | null, runId: string) => boolean;
   closingTable: (ledger: Ledger, o: { width: number }) => string;
   blockersLeft: (ledger: Ledger) => number;
+  isCircular: (line: string) => boolean;
 };
 
 const mkRow = (id: string, phase: string | null, extra: Partial<Row> = {}): Row => ({
@@ -188,10 +189,10 @@ const rowIds = (ledger: Ledger, state: string) =>
   ledger.rows.filter((r) => r.state === state).map((r) => r["id"]);
 
 describe("catalogue", () => {
-  it("has fifteen entries in setup's order", () => {
-    expect(engine.CATALOGUE).toHaveLength(15);
+  it("has sixteen entries in setup's order", () => {
+    expect(engine.CATALOGUE).toHaveLength(16);
     expect(engine.CATALOGUE.map((e) => e.order)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
     ]);
     expect(engine.CATALOGUE.map((e) => e.id)).toEqual([
       "precheck",
@@ -199,6 +200,7 @@ describe("catalogue", () => {
       "toolchain",
       "electron",
       "runtimes",
+      "gpu-libs",
       "engines",
       "service",
       "models",
@@ -227,6 +229,7 @@ describe("catalogue", () => {
     );
     expect(one("electron")[0]).toMatch(/ensure-electron\.cjs$/);
     expect(one("runtimes")[0]).toMatch(/setup-python\.cjs --phase runtimes$/);
+    expect(one("gpu-libs")[0]).toMatch(/setup-python\.cjs --phase gpu-libs$/);
     expect(one("engines")[0]).toMatch(/setup-python\.cjs --phase engines$/);
     expect(one("models", [mkRow("m", "ollama-models"), mkRow("l", "local-models")])[0]).toMatch(
       /setup-python\.cjs --phase ollama-models,local-models$/,
@@ -262,6 +265,7 @@ describe("catalogue", () => {
     for (const id of [
       "electron",
       "runtimes",
+      "gpu-libs",
       "engines",
       "service",
       "exe-packs",
@@ -309,6 +313,18 @@ describe("planFixes", () => {
     expect(plan.find((p) => p.entry?.id === "voice")?.rows.map((r) => r["id"])).toEqual([
       "voice:vad",
     ]);
+  });
+
+  it("repairs a GPU library row with the gpu-libs phase, after runtimes and before engines", () => {
+    const rows = [
+      mkRow("cuda-libs", "gpu-libs"),
+      mkRow("onnx-runtime", "gpu-libs"),
+      mkRow("python", "runtimes"),
+      mkRow("ollama", "engines"),
+    ];
+    const plan = engine.planFixes(rows, baseCtx({ repo }));
+    expect(plan.map((p) => p.entry?.id)).toEqual(["runtimes", "gpu-libs", "engines"]);
+    expect(plan[1]?.rows.map((r) => r.id)).toEqual(["cuda-libs", "onnx-runtime"]);
   });
 
   it("sends owner rows and the unfixable ids to the precheck, never to a command entry", () => {
@@ -485,7 +501,9 @@ describe("runFixes: outcomes", () => {
     );
     const row = ledger.rows[0] as LedgerRow;
     expect(row.why).toBe("found 3.9, want >= 3.12");
-    expect(row.next).toBe("node scripts/setup-python.cjs --phase runtimes");
+    // Doctor attempted it: the next action is never the command it just ran, nor setup or Doctor again.
+    expect(row.next).toMatch(/by hand from its official page/);
+    expect(row.next).not.toMatch(/setup-python|npm run (setup|doctor)/);
   });
 
   it("replaces a bare run-the-doctor fix by the entry's own command", async () => {
@@ -496,7 +514,9 @@ describe("runFixes: outcomes", () => {
       baseCtx({ repo }),
       h.deps,
     );
-    expect(ledger.rows[0]?.next).toBe("node scripts/ensure-electron.cjs");
+    expect(ledger.rows[0]?.next).toMatch(/by hand from its official page/);
+    expect(ledger.rows[0]?.next).not.toBe("node scripts/ensure-electron.cjs");
+    expect(engine.isCircular(String(ledger.rows[0]?.next))).toBe(false);
   });
 
   it("reports STILL BROKEN when the re-probe returns nothing", async () => {
@@ -758,8 +778,10 @@ describe("notices", () => {
     });
     expect(recorded.find((r) => r["id"] === "e")).toMatchObject({
       state: "failed",
-      repair: "node scripts/ensure-electron.cjs",
     });
+    expect(String(recorded.find((r) => r["id"] === "e")?.["repair"])).toMatch(
+      /by hand from its official page/,
+    );
   });
 });
 
@@ -890,15 +912,18 @@ describe("blockersLeft and the closing table", () => {
     const lines = text.split("\n");
     for (const line of lines) expect(line.length).toBeLessThanOrEqual(width - 1);
     expect(lines[0]).toMatch(/^STATE\s+ITEM\s+WHY\s+NEXT$|^STATE\s+ITEM\s+WHY/);
-    expect(lines.at(-1)).toBe("FIXED 1  STILL BROKEN 2  SKIPPED 1  NEEDS YOU 1");
-    for (const word of ["FIXED", "STILL BROKEN", "SKIPPED", "NEEDS YOU"])
+    expect(lines.at(-1)).toBe("FIXED 1  STILL BROKEN 2  NOTICE 0  NEEDS YOU 1");
+    for (const word of ["FIXED", "STILL BROKEN", "NOTICE", "NEEDS YOU"])
       expect(text).toContain(word);
+    // a SKIPPED ledger row is data of the ledger: no printed row and no count word
+    expect(text).not.toContain("SKIPPED");
+    expect(lines.filter((line) => /^SKIPPED\s/.test(line))).toHaveLength(0);
   });
 
   it("puts the open rows first and still shows the count line for an empty ledger", () => {
     const text = engine.closingTable(sample(), { width: 81 });
     expect(text.indexOf("STILL BROKEN")).toBeLessThan(text.indexOf("FIXED"));
     const empty = engine.closingTable({ ...sample(), rows: [] }, { width: 61 });
-    expect(empty.trim()).toBe("FIXED 0  STILL BROKEN 0  SKIPPED 0  NEEDS YOU 0");
+    expect(empty.trim()).toBe("FIXED 0  STILL BROKEN 0  NOTICE 0  NEEDS YOU 0");
   });
 });

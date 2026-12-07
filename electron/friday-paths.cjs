@@ -429,6 +429,51 @@ const isGarbledPath = (value) => /[\uFFFD?]/.test(String(value));
  * (in attempt order) is returned, and null when nothing was readable. Every attempt is bounded by `timeoutMs`
  * plus one second, so the whole read never waits longer than that, and it never rejects.
  */
+/**
+ * Setup records `PythonSetupPending=<reason>` when its Python repair could not finish. The app reads it so the reason is
+ * not lost with Setup's window, and clears it once the AI service is really up. Both are bounded and never throw.
+ */
+function setupPendingKey(profile) {
+  return String(profile || "production") === "test"
+    ? "HKCU\\Software\\FRIDAY Test"
+    : "HKCU\\Software\\FRIDAY";
+}
+
+function parseSetupPending(output) {
+  const match = /PythonSetupPending\s+REG_SZ\s+(.*)/i.exec(String(output || ""));
+  return match ? match[1].trim() : "";
+}
+
+function readSetupPending({ execFile, profile, timeoutMs = 4000 } = {}) {
+  return new Promise((resolve) => {
+    try {
+      execFile(
+        "reg",
+        ["query", setupPendingKey(profile), "/v", "PythonSetupPending"],
+        { windowsHide: true, timeout: timeoutMs },
+        (error, stdout) => resolve(error ? "" : parseSetupPending(stdout)),
+      );
+    } catch {
+      resolve("");
+    }
+  });
+}
+
+function clearSetupPending({ execFile, profile, timeoutMs = 4000 } = {}) {
+  return new Promise((resolve) => {
+    try {
+      execFile(
+        "reg",
+        ["delete", setupPendingKey(profile), "/v", "PythonSetupPending", "/f"],
+        { windowsHide: true, timeout: timeoutMs },
+        (error) => resolve(!error),
+      );
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
 function readRegistryWorkspace({ execFile, env = process.env, timeoutMs = 4000 } = {}) {
   const run = execFile || require("node:child_process").execFile;
   const attempts = workspaceRegistryAttempts(env);
@@ -817,11 +862,36 @@ async function copyVerified(source, target) {
   await fs.promises.cp(source, target, { recursive: true, force: false, errorOnExist: false });
   const sourceCount = countFiles(source);
   const targetCount = countFiles(target);
+  // A matching count is not proof: a file of the source that is absent from the target (while the target holds an
+  // extra file of its own) would pass it. Every source file must exist in the target.
+  const missing = missingFiles(source, target);
   return {
-    ok: targetCount >= sourceCount,
+    ok: targetCount >= sourceCount && missing.length === 0,
     sourceCount,
     targetCount,
+    missing: missing.length,
+    firstMissing: missing[0] || null,
   };
+}
+
+/** Source files (relative paths) that have no counterpart in the target. */
+function missingFiles(source, target) {
+  const out = [];
+  const walk = (relative) => {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(path.join(source, relative), { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const next = path.join(relative, entry.name);
+      if (entry.isDirectory()) walk(next);
+      else if (!fs.existsSync(path.join(target, next))) out.push(next);
+    }
+  };
+  walk("");
+  return out;
 }
 
 function countFiles(dir) {
@@ -953,6 +1023,10 @@ module.exports = {
   workspaceRegistryAttempts,
   workspaceFromOutput,
   readRegistryWorkspace,
+  readSetupPending,
+  clearSetupPending,
+  parseSetupPending,
+  setupPendingKey,
   isGarbledPath,
   countFiles,
   copyVerified,

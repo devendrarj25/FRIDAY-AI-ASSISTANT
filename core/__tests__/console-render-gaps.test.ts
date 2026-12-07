@@ -142,12 +142,12 @@ describe("the closing table keeps every command whole", () => {
           width: width - 1,
           notices: [
             {
-              id: "tool:packs",
-              kind: "tool",
+              id: "pack:doctor-packs-that-ship-inside-the-exe",
+              kind: "pack",
               label: "packs that ship inside the EXE",
               reason: "exit 9",
               repair: "node scripts/stage-toolchain.cjs",
-              stage: 5,
+              stage: 9,
             },
           ],
         })

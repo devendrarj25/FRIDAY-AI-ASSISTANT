@@ -21,7 +21,12 @@ const ensure = require_("../../scripts/ensure-electron.cjs") as {
   reportCachedArchive: (
     version: string,
     startedAt: number,
-    deps: { env: Record<string, string>; pinned: string | null; print: (row: Row) => void },
+    deps: {
+      env: Record<string, string>;
+      pinned: string | null;
+      unpacked?: number;
+      print: (row: Row) => void;
+    },
   ) => void;
   archiveBytesSince: (dir: string, since: number) => number;
   ensureInstallerTools: (o: Record<string, unknown>) => Promise<boolean>;
@@ -101,6 +106,21 @@ describe("the Electron zip's closing row", () => {
     });
     const line = board.renderRow(rows[0]!);
     expect(line).toContain("KEPT  3.0 MB  already on disk");
+    expect(line).not.toMatch(/MB\/s| in \d/);
+  });
+
+  it("a cached zip that this run only unpacked says unpacked with the unpacked size and no speed", () => {
+    const began = 1_700_000_000_000;
+    const { cache } = cacheWith("43.0.0", body, began - 86_400_000);
+    const rows: Row[] = [];
+    ensure.reportCachedArchive("43.0.0", began, {
+      env: { ELECTRON_CACHE: cache },
+      pinned: sha,
+      unpacked: 233_700_000,
+      print: (row) => void rows.push(row),
+    });
+    const line = board.renderRow(rows[0]!);
+    expect(line).toContain("unpacked to 233.7 MB");
     expect(line).not.toMatch(/MB\/s| in \d/);
   });
 });

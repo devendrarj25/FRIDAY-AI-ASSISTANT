@@ -44,7 +44,15 @@ function earsDoctorInput() {
 }
 
 export type DoctorStatus =
-  "Ready" | "Running" | "Missing" | "Outdated" | "Error" | "Warning" | "Repairing";
+  | "Ready"
+  | "Running"
+  | "Missing"
+  | "Outdated"
+  | "Error"
+  | "Warning"
+  | "Repairing"
+  /** A service that is coming up right now. Information only: never a problem, never a notice. */
+  | "Starting";
 
 export type RepairKind = "none-needed" | "auto-fixed" | "needs-owner";
 
@@ -135,13 +143,14 @@ type DoctorApi = {
 const api = (): DoctorApi | undefined =>
   typeof window !== "undefined" ? (window.friday as unknown as DoctorApi | undefined) : undefined;
 
-const clock = () =>
-  new Date().toLocaleTimeString("en-GB", {
-    hour12: false,
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
+const CLOCK_FORMAT = new Intl.DateTimeFormat("en-GB", {
+  hour12: false,
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+});
+
+const clock = () => CLOCK_FORMAT.format(new Date());
 
 let seq = 0;
 const uid = (p: string) => `${p}-${Date.now().toString(36)}-${(seq += 1).toString(36)}`;

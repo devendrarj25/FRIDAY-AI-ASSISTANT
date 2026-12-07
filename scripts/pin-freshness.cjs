@@ -32,13 +32,7 @@ const PINS = [
     pattern: /zricethezav\/gitleaks:v(\d+\.\d+\.\d+)@sha256/g,
     source: { github: "gitleaks/gitleaks" },
   },
-  {
-    name: "actionlint",
-    files: ["scripts/run-actionlint.cjs"],
-    pattern: /actionlint\/releases\/download\/v(\d+\.\d+\.\d+)\//g,
-    source: { github: "rhysd/actionlint" },
-  },
-  // zizmor, pip-audit and uv are not pinned: each run installs the newest release (python -m pip install --upgrade).
+  // actionlint, shellcheck, zizmor, pip-audit and uv are not pinned: each run installs the newest release (python -m pip install --upgrade).
 ];
 
 /** -1, 0 or 1 for two dotted numeric versions. */

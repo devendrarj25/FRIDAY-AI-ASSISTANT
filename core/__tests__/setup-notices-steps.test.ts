@@ -396,7 +396,7 @@ describe("the plan record for Doctor", () => {
     const record = prefetch.writePlanRecord(dir, { pc }, { now: "2026-01-02T03:04:05.000Z" });
     const file = JSON.parse(readFileSync(path.join(dir, "runtime", "setup-plan.json"), "utf8"));
     expect(file).toEqual(record);
-    expect(file).toMatchObject({ schema: 1, at: "2026-01-02T03:04:05.000Z", pc });
+    expect(file).toMatchObject({ schema: 2, at: "2026-01-02T03:04:05.000Z", pc });
     // The plan's own fingerprint when electron/setup-plan.cjs has one, else this script's hash of the PC.
     expect(file.fingerprint).toMatch(/^[0-9a-f]{16,32}$/);
     if (typeof plans.planFingerprint === "function")
@@ -453,7 +453,7 @@ describe("the plan record for Doctor", () => {
       download: async () => ({ ok: true, bytes: 1 }),
     });
     const file = JSON.parse(readFileSync(path.join(dir, "runtime", "setup-plan.json"), "utf8"));
-    expect(file.schema).toBe(1);
+    expect(file.schema).toBe(2);
     expect(file.fingerprint).toBeTruthy();
     expect(file.pc.ramGb).toBe(16);
   });

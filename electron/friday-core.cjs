@@ -224,7 +224,7 @@ function budgetOf(manifest, ramGb) {
  * the app (`memory.appReserveGb`) are counted before Core gets anything, and the KV cache for the served context is
  * part of each variant's need. `freeGb` (the RAM free now, null when unknown) never decides the pick: when it is known
  * and below the pick's need the answer carries `warn` (a run-time note: close other apps), nothing else. The default
- * order is the default variant, then the lite one; `opts.prefer` puts one variant first (the challenger A/B). When
+ * order is the default variant, then the lite one (a 12 to 16 GB PC that cannot hold the default; an 8 GB PC fits neither and gets the small chat tier); `opts.prefer` puts one variant first (the challenger A/B). When
  * nothing fits, the answer is the existing small chat tier from the manifest (by installed RAM), never an install that
  * would starve the PC.
  */
@@ -318,7 +318,7 @@ function pickPair(ramGb, opts = {}) {
 
 /**
  * The recall (memory embedder) variant for this PC, by INSTALLED RAM from the manifest's `recallTiers`
- * (`[{ minRamGb, variant, quant }]`, largest first): bge-m3 Q8_0 from 16 GB (15 GB reported), Q4_K_M below. A tier
+ * (`[{ minRamGb, variant, quant }]`, largest first): bge-m3 Q8_0 from 16 GB (15 GB reported), Q4_K_M (recall-lite) below, down to the 8 GB floor. A tier
  * whose variant is not in the manifest is passed over, so an older manifest keeps today's single `recall` variant.
  * `{ ok, variant, quant, fridayName, reason }`; never throws.
  */
@@ -442,6 +442,7 @@ function planAssets(root, variantId, deps = {}) {
       sizeHint: sizeOf(file),
       sha256: file.sha256 ?? null,
       resolved: isSha256(file.sha256) && Boolean(file.upstream.revision),
+      upstream: { repo: file.upstream.repo, file: file.upstream.file },
       licence: variant.licence?.id || "",
       sources: sourcesFor(manifest, file, deps),
       present: !!found && Number.isSafeInteger(file.bytes) && found.size === file.bytes,

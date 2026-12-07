@@ -490,6 +490,8 @@ function cueRegExp(pattern: string): RegExp {
   return rx;
 }
 
+const INTENSIFIERS_GLOBAL = new RegExp(INTENSIFIERS.source, "gi");
+
 /** Text-only read. Prosody is added by the caller and is not stored. */
 export function readFeeling(
   text: string,
@@ -502,7 +504,7 @@ export function readFeeling(
   for (const row of AFFECT_LEXICON) {
     const hit = cueRegExp(row.pattern).test(lower);
     if (!hit) continue;
-    const boost = (lower.match(new RegExp(INTENSIFIERS.source, "gi")) || []).length * 0.08;
+    const boost = (lower.match(INTENSIFIERS_GLOBAL) || []).length * 0.08;
     const caps = raw.length > 8 && raw === raw.toUpperCase() ? 0.1 : 0;
     const bangs = (raw.match(/!/g) || []).length > 1 ? 0.08 : 0;
     let confidence = Math.min(0.95, row.weight + boost + caps + bangs);

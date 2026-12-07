@@ -39,9 +39,9 @@ describe("the reason `small` is skipped", () => {
     expect(reason).toContain("low-end processor");
     expect(reason).not.toMatch(/needs about/);
   });
-  it("keeps the RAM wording when RAM really is the limit", () => {
-    const reason = blockedSmall(probe({ totalRamGb: 4, cpuClass: "high" })).reason as string;
-    expect(reason).toMatch(/needs about 0\.8 GB of RAM/);
+  it("never blames RAM on a PC at the 8 GB floor (a smaller PC stops at setup, so no RAM below it is planned)", () => {
+    expect(blockedSmall(probe({ totalRamGb: 16, cpuClass: "high" }))).toBeUndefined();
+    expect(blockedSmall(probe({ totalRamGb: 16, cpuClass: "mid" }))).toBeUndefined();
   });
 });
 
@@ -60,7 +60,8 @@ describe("--voice --dry-run", () => {
     expect(total).toBeGreaterThanOrEqual(plan.downloadBytes);
     expect(last).toContain("would be fetched");
     expect(last).toContain("streaming ear");
-    expect(last).toContain("optional");
+    expect(last).toContain("extra ears");
+    expect(last).not.toContain("optional");
   });
 });
 
@@ -103,7 +104,7 @@ describe("the bare setup:training command", () => {
     const src = readFileSync(path.join(root, "scripts/setup-training.cjs"), "utf8");
     expect(src).toContain("parseArgs(argv).root || defaultRoot()");
     expect(src.indexOf("parseArgs(argv).root || defaultRoot()")).toBeLessThan(
-      src.lastIndexOf("resolvePinnedPython(root"),
+      src.indexOf("deps.specs = await resolveMissingPythons("),
     );
   });
 });

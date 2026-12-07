@@ -60,7 +60,7 @@ function failedBuildLines(columns: number): string[] {
         { name: "tests", status: "failed", detail: "2 failed" },
         { name: "pack", status: "skipped", detail: "offline" },
       ],
-      notices: [{ id: "h", label: "Voice model: large ear", reason: "missing" }],
+      notices: [{ id: "h", label: "Voice model: large ear", reason: "missing", required: true }],
     },
     repo,
     { readdirSync: () => [], statSync: () => ({ size: 0 }), existsSync: () => false },
@@ -80,7 +80,6 @@ describe("the vocabulary itself", () => {
       "DONE",
       "KEPT",
       "UPDATED",
-      "SKIPPED",
       "FAILED",
       "NEEDS YOU",
       "FIXED",
@@ -102,7 +101,8 @@ describe("the state words of the tables are the vocabulary (the same spelling an
   it("setup: the stage table heads its counts with the states, the reasons table uses only states", () => {
     const lines = setupLines(80);
     const head = (lines.find((line) => /^STAGE\s/.test(line)) as string).split(/\s{2,}/).slice(1);
-    expect(head).toEqual(["DONE", "KEPT", "SKIPPED", "FAILED", "NEEDS YOU"]);
+    expect(head).toEqual(["DONE", "KEPT", "FAILED", "NEEDS YOU"]);
+    expect(STATES).not.toContain("SKIPPED");
     const states = firstColumn(lines, "STATE");
     expect(states.length).toBeGreaterThanOrEqual(3);
     for (const state of states) expect(STATES, `setup reason state ${state}`).toContain(state);
@@ -121,8 +121,9 @@ describe("the state words of the tables are the vocabulary (the same spelling an
         for (const word of words.filter(Boolean)) expect(STATES).toContain(word);
       }
       expect(firstColumn(broken, "STATE")).toEqual(
-        expect.arrayContaining(["STILL BROKEN", "KEPT", "SKIPPED"]),
+        expect.arrayContaining(["STILL BROKEN", "KEPT"]),
       );
+      expect(firstColumn(broken, "STATE")).not.toContain("SKIPPED");
       expect(firstColumn(fixed, "STATE")).toContain("FIXED");
     });
   });
@@ -141,7 +142,12 @@ describe("the state words of the tables are the vocabulary (the same spelling an
       { width: 81 },
     );
     for (const state of firstColumn(lines_(text), "STATE")) expect(STATES).toContain(state);
-    expect(firstColumn(lines_(text), "STATE")).toHaveLength(4);
+    // a SKIPPED ledger row is data: it is neither a printed row nor a counted word
+    expect(firstColumn(lines_(text), "STATE")).toHaveLength(3);
+    expect(text).not.toMatch(/SKIPPED/);
+    expect(text.trim().split("\n").at(-1)).toMatch(
+      /^FIXED \d+ {2}STILL BROKEN \d+ {2}NOTICE \d+ {2}NEEDS YOU \d+$/,
+    );
   });
 
   it("voice stack: the STATE column is states, however the rows are stored (PASS, FAIL, WARN, INFO)", () => {
@@ -152,14 +158,15 @@ describe("the state words of the tables are the vocabulary (the same spelling an
       detail: "detail",
     }));
     const states = firstColumn(voiceStack.stackLines(rows, { width: 81 }), "STATE");
-    expect(states.sort()).toEqual(["FAILED", "KEPT", "NOTICE", "SKIPPED"]);
+    // PASS and INFO both read as KEPT; INFO is no longer a "left out" word
+    expect(states.sort()).toEqual(["FAILED", "KEPT", "KEPT", "NOTICE"]);
   });
 
-  it("build: the READY table uses only the ready marks (PASS, NOTICE, SKIP) and FAIL for a failed phase", () => {
+  it("build: the READY table uses the ready marks (PASS, NOTICE, SKIP for a phase that never runs here) and FAIL for a failed phase", () => {
     const marks = firstColumn(failedBuildLines(80), "MARK");
-    expect(marks.length).toBeGreaterThanOrEqual(4);
+    expect(marks.length).toBeGreaterThanOrEqual(3);
     for (const mark of marks) expect(BUILD_MARKS, `build mark ${mark}`).toContain(mark);
-    expect(marks).toEqual(expect.arrayContaining(["PASS", "FAIL", "SKIP", "NOTICE"]));
+    expect(marks).toEqual(expect.arrayContaining(["PASS", "FAIL", "NOTICE"]));
   });
 
   it("check-environment --summary (spawned): the STATE column is states, a missing component is FAILED", () => {
@@ -169,7 +176,7 @@ describe("the state words of the tables are the vocabulary (the same spelling an
     for (const state of states) expect(STATES, `environment state ${state}`).toContain(state);
   }, 180000);
 
-  it("download rows and step lines say DONE, KEPT, UPDATED, SKIPPED or FAILED and no older word", () => {
+  it("download rows and step lines say DONE, KEPT, UPDATED or FAILED, a skipped row renders nothing, and no older word", () => {
     const MB = 1000 ** 2;
     const rows = [
       { state: "done", seconds: 4, sha: true, speed: 4.1 },
@@ -178,7 +185,9 @@ describe("the state words of the tables are the vocabulary (the same spelling an
       { state: "failed", note: "HTTP 503" },
     ].map((row) => board.renderRow({ id: "stt-medium", bytesTotal: 95 * MB, ...row }, 16, 81));
     const text = rows.join("\n");
-    for (const word of ["DONE", "KEPT", "SKIPPED", "FAILED"]) expect(text).toContain(word);
+    for (const word of ["DONE", "KEPT", "FAILED"]) expect(text).toContain(word);
+    expect(text).not.toContain("SKIPPED");
+    expect(rows[2]).toBe("");
     const steps = [
       { ok: true, state: "done" },
       { ok: true, state: "kept" },

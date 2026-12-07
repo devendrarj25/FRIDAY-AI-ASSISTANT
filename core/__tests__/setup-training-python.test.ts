@@ -166,6 +166,8 @@ describe("findPython: UV_PYTHON, FRIDAY's standalone, uv's own search, then the 
       uv: "uv",
       run: () => ({ status: 1, stdout: "" }),
       mkdir: () => {},
+      rename: () => {},
+      removeTree: () => {},
       exec: (label: string, args: string[]) => {
         steps.push({ label, args });
         if (/unpack/i.test(label)) unpacked = true;
@@ -202,6 +204,8 @@ describe("findPython: UV_PYTHON, FRIDAY's standalone, uv's own search, then the 
       uv: "uv",
       run: () => ({ status: 1, stdout: "" }),
       mkdir: () => {},
+      rename: () => {},
+      removeTree: () => {},
       exec: () => ({ status: 1 }),
       spec: {
         version: `${MINOR}.2`,
@@ -304,6 +308,8 @@ describe("findPython: UV_PYTHON, FRIDAY's standalone, uv's own search, then the 
       uv: "uv",
       run: () => ({ status: 1, stdout: "" }),
       mkdir: () => {},
+      rename: () => {},
+      removeTree: () => {},
       exec: (label: string, args: string[]) => {
         steps.push({ label, args });
         if (/unpack/i.test(label)) unpacked = true;
@@ -319,7 +325,7 @@ describe("findPython: UV_PYTHON, FRIDAY's standalone, uv's own search, then the 
     });
     expect(found).toEqual({ path: beside, via: `FRIDAY Python ${MINOR}.20 (downloaded)` });
     expect(steps.find((s) => /unpack/i.test(s.label))!.args).toContain(
-      path.join(rootDir, "runtime", `FRIDAY_Python${NODOT}`),
+      `${path.join(rootDir, "runtime", `FRIDAY_Python${NODOT}`)}.new`,
     );
   });
 
@@ -340,6 +346,8 @@ describe("findPython: UV_PYTHON, FRIDAY's standalone, uv's own search, then the 
         return { status: 1, stdout: "" };
       },
       mkdir: () => {},
+      rename: () => {},
+      removeTree: () => {},
       exec: (label: string, args: string[]) => {
         steps.push({ label, args });
         if (/unpack/i.test(label)) unpacked = true;
@@ -529,7 +537,7 @@ describe("the run: the interpreter reaches uv and a failed env is a recorded not
     expect(r.noticed[0]).toMatchObject({
       id: "tool:training-friday-train-lite",
       kind: "tool",
-      stage: 9,
+      stage: 10,
       repair: "npm run setup:training",
     });
     expect(r.noticed[0]!["reason"]).toContain(`Python ${MINOR}`);

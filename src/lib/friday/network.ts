@@ -10,6 +10,8 @@
  * same live sample instead of each running their own probe.
  */
 
+import { isUiVisible } from "./visibility-store";
+
 export type NetworkSample = {
   online: boolean;
   /** Round-trip latency in ms, -1 when unknown. */
@@ -143,10 +145,10 @@ class NetworkMeter {
     void this.probeLatency();
     void this.measureSpeed();
     this.latencyTimer = setInterval(() => {
-      if (!document.hidden) void this.probeLatency();
+      if (isUiVisible()) void this.probeLatency();
     }, LATENCY_EVERY);
     this.speedTimer = setInterval(() => {
-      if (!document.hidden) void this.measureSpeed();
+      if (isUiVisible()) void this.measureSpeed();
     }, SPEED_EVERY);
   }
 

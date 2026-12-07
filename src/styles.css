@@ -407,11 +407,11 @@
   0%,
   100% {
     transform: scale(1);
-    filter: brightness(1);
+    opacity: 0.86;
   }
   50% {
     transform: scale(1.045);
-    filter: brightness(1.18);
+    opacity: 1;
   }
 }
 @keyframes friday-spin {
@@ -447,17 +447,18 @@
   0%,
   100% {
     opacity: 1;
-    box-shadow: 0 0 0 0 color-mix(in oklab, currentColor 60%, transparent);
+    transform: scale(1);
   }
   50% {
     opacity: 0.55;
-    box-shadow: 0 0 0 4px color-mix(in oklab, currentColor 0%, transparent);
+    transform: scale(1.2);
   }
 }
 
 @utility orb-breathe {
   animation: friday-breathe 4.2s ease-in-out infinite;
   will-change: transform, opacity;
+  contain: layout style;
 }
 @utility orb-spin-slow {
   animation: friday-spin 24s linear infinite;
@@ -470,10 +471,12 @@
 @utility orb-halo {
   animation: friday-halo 4.2s ease-in-out infinite;
   will-change: transform, opacity;
+  contain: layout style;
 }
 @utility orb-sweep {
   animation: friday-sweep 3.4s linear infinite;
   will-change: transform, opacity;
+  contain: layout style;
 }
 /* The boot screen's bar while the plan has not arrived yet: one transformed element sliding across. */
 @keyframes friday-boot-slide {
@@ -1696,6 +1699,7 @@ html.friday-perf-balanced .orb-sweep,
 html.friday-perf-balanced .orb-spin-slow,
 html.friday-perf-balanced .orb-spin-rev {
   animation: none !important;
+  will-change: auto !important;
 }
 html.friday-perf-lean *:not(.animate-spin),
 html.friday-perf-lean *:not(.animate-spin)::before,
@@ -1803,10 +1807,11 @@ html[data-ui-style="glass"] .friday-nav-thumb {
 html[data-ui-style="glass"] .friday-nav-thumb[data-on="true"] {
   opacity: 1;
 }
+/* Every nav entry has the same width, so the pill only slides (transform) and fades; while the rail collapses its
+   width follows the link on every layout pass instead of easing behind it. */
 html[data-ui-style="glass"] .friday-nav-thumb[data-ready="true"] {
   transition:
     transform var(--friday-motion-mid) var(--friday-ease),
-    width var(--friday-motion-mid) var(--friday-ease),
     opacity var(--friday-motion-fast) var(--friday-ease);
 }
 html[data-ui-style="glass"] .friday-nav-link[aria-current="page"] {
@@ -2009,16 +2014,14 @@ html[data-ui-style="glass"] .friday-seg-thumb {
   bottom: 3px;
   left: 0;
   z-index: 0;
-  width: 0;
+  width: var(--friday-seg-w, 0px);
   border-radius: calc(var(--radius) * 0.6);
   background: color-mix(in oklab, var(--color-primary) 26%, transparent);
   box-shadow:
     inset 0 1px 0 var(--friday-glass-highlight),
     0 2px 10px -4px color-mix(in oklab, var(--color-primary) 60%, transparent);
   pointer-events: none;
-  transition:
-    transform var(--friday-motion-mid) var(--friday-ease),
-    width var(--friday-motion-mid) var(--friday-ease);
+  transition: transform var(--friday-motion-mid) var(--friday-ease);
 }
 html[data-ui-style="glass"] .friday-seg > [role="tab"],
 html[data-ui-style="glass"] .friday-seg > [role="radio"],
@@ -2202,14 +2205,26 @@ html[data-ui-style="glass"] .friday-chat aside {
    it still, no-glow drops the halo, reduced transparency makes it solid. */
 .bubble-user,
 .bubble-friday {
+  position: relative;
   border: 1px solid var(--friday-glass-border);
   border-radius: 1rem;
   box-shadow: 0 1px 0 0 var(--friday-glass-highlight) inset;
   transition:
     transform var(--friday-motion-fast, 160ms) var(--friday-ease, ease),
-    border-color var(--friday-motion-fast, 160ms) var(--friday-ease, ease),
-    box-shadow var(--friday-motion-fast, 160ms) var(--friday-ease, ease);
+    border-color var(--friday-motion-fast, 160ms) var(--friday-ease, ease);
   overflow-wrap: anywhere;
+}
+/* The hover halo lives on its own layer and only fades (opacity), so a hover never repaints the bubble. */
+.bubble-user::after,
+.bubble-friday::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  box-shadow: 0 8px 22px -12px color-mix(in oklab, var(--color-primary) 55%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--friday-motion-fast, 160ms) var(--friday-ease, ease);
 }
 .bubble-user {
   border-color: color-mix(in oklab, var(--color-primary) 42%, transparent);
@@ -2229,17 +2244,20 @@ html[data-ui-style="glass"] .friday-chat aside {
 .bubble-friday:hover {
   transform: translateY(-1px);
   border-color: color-mix(in oklab, var(--color-primary) 60%, transparent);
-  box-shadow:
-    0 1px 0 0 var(--friday-glass-highlight) inset,
-    0 8px 22px -12px color-mix(in oklab, var(--color-primary) 55%, transparent);
 }
-html.no-glow .bubble-user:hover,
-html.no-glow .bubble-friday:hover {
-  box-shadow: 0 1px 0 0 var(--friday-glass-highlight) inset;
+.bubble-user:hover::after,
+.bubble-friday:hover::after {
+  opacity: 1;
+}
+html.no-glow .bubble-user::after,
+html.no-glow .bubble-friday::after {
+  box-shadow: none;
 }
 @media (prefers-reduced-motion: reduce) {
   .bubble-user,
-  .bubble-friday {
+  .bubble-friday,
+  .bubble-user::after,
+  .bubble-friday::after {
     transition: none;
   }
   .bubble-user:hover,
@@ -2293,6 +2311,15 @@ html[data-ui-style="glass"] .bubble-friday {
 }
 html[data-ui-style="glass"] .bubble-col {
   max-width: 78%;
+}
+/* A long chat: the rows above the newest twelve are not laid out or painted while they are off screen
+   (content-visibility:auto, measured 2000 rows: re-layout on a width change 489 ms -> 73 ms over 20 passes). The newest
+   twelve stay exact, so following a streaming reply and "Jump to latest" never meet an estimated height; the clip margin
+   keeps a bubble's hover halo whole and the remembered size ("auto") replaces the 5rem guess once a row was seen. */
+.friday-chat-messages > div > :not(:nth-last-child(-n + 12)) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 5rem;
+  overflow-clip-margin: 2.5rem;
 }
 html[data-ui-style="glass"] .friday-chat-messages > div > * + * {
   margin-block: 0;
@@ -2442,16 +2469,22 @@ button[data-pending="true"] {
 
 /* Outside any layer so it beats the popup library's own stylesheet. */
 /* Corner popups read the app's colours, not the library's light default. */
-[data-sonner-toaster] [data-sonner-toast] {
+/* The :root prefix lifts these above the library's own `[data-sonner-toast][data-styled=true] [data-description]`
+   rules, which tied on specificity and won by being injected later (a measured 1.79:1 grey on the dark glass). */
+:root [data-sonner-toaster] [data-sonner-toast] {
   color: var(--popover-foreground);
 }
-[data-sonner-toaster] [data-sonner-toast] [data-title] {
+:root [data-sonner-toaster] [data-sonner-toast] [data-title] {
   color: var(--foreground);
 }
 /* The second line is the reason for the popup, so it reads like body text. The muted grey was nearly invisible on the
    dark glass ("capabilities.json" under "config reloaded"). */
-[data-sonner-toaster] [data-sonner-toast] [data-description] {
+:root [data-sonner-toaster] [data-sonner-toast] [data-description] {
   color: color-mix(in oklab, var(--foreground) 82%, transparent);
+}
+:root [data-sonner-toaster] [data-sonner-toast] [data-button][data-action] {
+  background: var(--primary);
+  color: var(--primary-foreground);
 }
 
 /* Dim text keeps a readable floor. A utility such as text-primary/70 fades its colour; on a light page, or with the

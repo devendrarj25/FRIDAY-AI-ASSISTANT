@@ -89,7 +89,7 @@ describe("npm run doctor checks, repairs and checks again", () => {
       /STILL BROKEN {2}c {5}exit 1: boom\. Next: node scripts\/doctor\.cjs --force/,
     );
     expect(text).toMatch(/KEPT {10}a {5}checked, nothing to repair/);
-    expect(text).toContain("DOCTOR FAIL - 2 step(s) did not finish: b, c");
+    expect(text).toContain("DOCTOR FAIL - 2 blockers still broken: b, c");
     expect(lines.every((line) => line.length <= 79)).toBe(true);
     const clean = await doctor.runDoctor(
       [{ name: "ok", run: () => ({ status: 0 }) }],
@@ -111,7 +111,7 @@ describe("npm run doctor checks, repairs and checks again", () => {
       "packs that ship inside the EXE",
       "main-process dependencies",
       "environment registry",
-      "pinned local runners against the newest release",
+      "local runners against the newest release",
     ]);
     const source = read("scripts/doctor.cjs");
     // The environment rows come from the check as data, and broken ones are repaired by the ONE fix engine.
@@ -121,12 +121,12 @@ describe("npm run doctor checks, repairs and checks again", () => {
     // The build's single pass is `--once`; the voice-stack confirming pass fits the console as a summary.
     expect(source).toContain('"--once"');
     expect(source).toContain('"--summary"');
-    expect(source).toContain('node("env-registry.cjs", ["repair"])');
+    expect(source).toContain('node("env-registry.cjs", ["repair"], ');
     // The models step is the same script the build runs, with the venv Python so Moonshine can be fetched.
     expect(source).toContain('"prefetch-models.cjs"');
     expect(source).toContain("FRIDAY_PYTHON");
     // The EXE's own packs come in setup and Doctor, so the build only reuses the .cache copy.
-    expect(source).toContain('node("stage-toolchain.cjs")');
+    expect(source).toContain('node("stage-toolchain.cjs", [], ');
     const setup = read("scripts/setup-windows.ps1");
     expect(setup.indexOf("scripts\\stage-toolchain.cjs")).toBeGreaterThan(
       setup.indexOf("scripts\\prefetch-toolkit.cjs"),
@@ -316,28 +316,22 @@ describe("the build starts with the PC and ends with a verdict", () => {
       ok: true,
       phases: [{ name: "manifest", status: "skipped", detail: "skipped: no manifest" }],
     };
-    expect(pipeline.readySummary(whole, skipped).join("\n")).toContain(
-      "Every check that applies passed",
-    );
+    const skippedText = pipeline.readySummary(whole, skipped).join("\n");
+    expect(skippedText).toContain("Every check passed.");
+    expect(skippedText).not.toMatch(/^SKIP\s/m);
+    expect(skippedText).not.toMatch(/optional|not run in this build|\d+ skipped/i);
   });
 
-  it("prints a long skip reason whole, wrapped under its column, never cut mid-sentence", () => {
+  it("lists no skipped phase row: the reason of a skip is not printed in the table", () => {
     const reason =
       "skipped: a local build stops at a verified, bootable installer (npm run verify:install, or FRIDAY_BUILD_READINESS=1, runs the install-and-chat check)";
     const lines = pipeline.readySummary(pipeline.parseArgs(["node", "x", "--caller", "cmd"]), {
       ok: true,
       phases: [{ name: "readiness", status: "skipped", detail: reason }],
     });
-    // The RESULT column: the row of the step and the lines that continue it under the same column.
-    const head = lines.find((line: string) => line.startsWith("MARK")) as string;
-    const column = head.indexOf("RESULT");
-    const first = lines.findIndex((line: string) => line.startsWith("SKIP "));
-    expect(first).toBeGreaterThan(-1);
-    const rows = [lines[first] as string];
-    for (let i = first + 1; (lines[i] as string).startsWith(" ".repeat(column)); i += 1) {
-      rows.push(lines[i] as string);
-    }
-    expect(rows.map((row) => row.slice(column).trim()).join(" ")).toBe(reason);
+    expect(lines.findIndex((line: string) => line.startsWith("SKIP "))).toBe(-1);
+    expect(lines.join("\n")).not.toContain(reason.slice(9, 60));
+    expect(lines.join("\n")).not.toContain("skipped:");
   });
 
   it("shows that summary for the CMD pack and npm, not for the release workflows", () => {
@@ -377,7 +371,8 @@ describe("winget output in the setup script", () => {
 
   it("goes through one filter that drops spinner and bar frames and keeps the exit code", () => {
     expect(setup).toContain("function Invoke-WingetQuiet");
-    expect(setup).toMatch(/Invoke-WingetQuiet @\('install'/);
+    expect(setup).toMatch(/\$installArgs = @\('install'/);
+    expect(setup).toContain("Invoke-WingetQuiet $installArgs");
     expect(setup).toMatch(/Invoke-WingetQuiet @\('upgrade'/);
     // No call to winget outside the filter prints a raw progress bar.
     expect(setup.match(/^\s*& winget /gm)?.length ?? 0).toBe(1); // the filter itself
@@ -435,7 +430,10 @@ describe("installer tools are fetched once, into the cache the build uses", () =
     const ensure = read("scripts/ensure-electron.cjs");
     const pipeline = read("scripts/build-pipeline.cjs");
     expect(ensure).toContain("fetching installer tools (NSIS) for electron-builder");
-    expect(pipeline).toContain('path.join(cache, "electron-builder")');
+    // One folder choice (ensure-electron builderCacheDir) serves setup, the build and a standalone pack.
+    expect(ensure).toContain('path.join(base, ".cache", "electron-builder")');
+    expect(pipeline).toContain("builderCacheDir({}, root)");
+    expect(read("scripts/electron-pack.cjs")).toContain("builderCacheDir(env)");
     // The build removes the winCodeSign cache before each package (its macOS symlinks fail on a normal account),
     // so fetching it earlier gains nothing and a second copy under AppData is a second download.
     expect(pipeline).toContain('path.join(process.env.ELECTRON_BUILDER_CACHE, "winCodeSign")');
@@ -477,8 +475,10 @@ describe("what a real setup run left unsaid", () => {
     // 26.5.1 stayed after setup promised 26.13.1 because only the LTS id was asked).
     expect(setup).toContain("foreach (`$wid in @('OpenJS.NodeJS.LTS', 'OpenJS.NodeJS'))");
     expect(setup).toContain(
-      "winget upgrade --id $wid --exact --include-unknown --silent --accept-package-agreements",
+      "winget upgrade --id $wid --exact @pin --include-unknown --silent --accept-package-agreements",
     );
+    // The newest LTS of the line this app is built on is asked for by number (the id alone takes any line).
+    expect(setup).toContain("@('--version', '$($item.Latest)')");
     expect(setup).toContain("if ($code -ne -1978335212) { break }");
     // Each tool's outcome is written, and the next run says whether it took effect.
     expect(setup).toContain("friday-running-tools-upgrade.result");
@@ -527,7 +527,7 @@ describe("what a real setup run left unsaid", () => {
     expect(check).toContain("components pass");
     // The summary still shows the whole table when something is wrong.
     expect(check).toMatch(
-      /summaryOnly =[\s\S]*?missing\.length === 0 &&\s*noticed\.length === 0 &&\s*warned\.length === 0/,
+      /summaryOnly =[\s\S]*?missing\.length === 0 &&\s*noticed\.length === 0 &&\s*!warned\.some\(\(c\) => !notThisPc\(c\)\)/,
     );
   });
 
@@ -712,7 +712,7 @@ describe("the build runs setup and doctor once inside prepare-environment", () =
   it("runs Doctor once as `doctor.cjs --once` with the run id in its environment, never a stop line", () => {
     const source = read("scripts/build-pipeline.cjs");
     expect(source).toContain('"scripts/doctor.cjs", ["--once"]');
-    expect(source).toContain("childEnv: { ...env }");
+    expect(source).toContain('childEnv: { ...env, FRIDAY_PLAN_READONLY: "1" }');
     expect(source).not.toContain("Doctor found a blocker");
     expect(source).not.toContain('childEnv: { ...env, FRIDAY_SETUP_RUN: "1" }');
     expect(source).toMatch(/SELF_DISPLAY = new Set\(\[[^\]]*"scripts\/doctor\.cjs"/s);
@@ -828,7 +828,7 @@ describe("the build runs setup and doctor once inside prepare-environment", () =
     ).toBe("printed");
     expect(seen[0]?.[0]).toMatch(/prefetch-models\.cjs$/);
     // Setup printed and recorded the plan: the build prints only the rows that changed since (the whole table when none).
-    expect(seen[0]?.slice(1)).toEqual(["--plan", "--delta"]);
+    expect(seen[0]?.slice(1)).toEqual(["--plan", "--delta", "--read-only"]);
     expect(env["FRIDAY_PLAN_PRINTED"]).toBe("1");
     expect(pipeline.printPcPlan("/repo", env, () => ({ status: 0 }))).toBe("already printed");
     const failed: Record<string, string> = {};
@@ -872,6 +872,7 @@ describe("the toolchain pass is not run twice and the headline stays honest", ()
       env: Record<string, string>,
       hits: Record<string, number>,
       present: string[] = tools,
+      extra: Record<string, unknown> = {},
     ) {
       const ran: string[][] = [];
       const logs: string[] = [];
@@ -885,6 +886,7 @@ describe("the toolchain pass is not run twice and the headline stays honest", ()
         readPath: () => "",
         exists: (file: string) => present.includes(file),
         log: (line: string) => logs.push(line),
+        ...extra,
         stamps: {
           verifiedMinutes: () => 360,
           fresh: (name: string, minutes: number) => {
@@ -923,6 +925,12 @@ describe("the toolchain pass is not run twice and the headline stays honest", ()
       // The pass wrote its own stamp a moment ago (fresh within a minute): it is not overwritten.
       expect(toolchain({}, { toolchain: 0 }, []).recorded).toEqual([]);
     });
+
+    it("writes no toolchain stamp when the pass left an open toolchain notice", () => {
+      const out = toolchain({}, {}, undefined, { openToolchainNotices: () => true });
+      expect(out.result).toBe("toolchain ready");
+      expect(out.recorded).toEqual([]);
+    });
   });
 
   it("the CMD file runs setup, checks node, then one doctor pass, and no longer runs a toolchain pass of its own", () => {
@@ -948,8 +956,8 @@ describe("the toolchain pass is not run twice and the headline stays honest", ()
     const whole = pipeline.parseArgs(["node", "x", "--caller", "cmd"]);
     const phases = [{ name: "prepare-environment", status: "ok", detail: "environment ready" }];
     const notices = [
-      { id: "model:a", label: "Chat model", reason: "download failed" },
-      { id: "voice:b", label: "Voice", reason: "offline" },
+      { id: "model:a", label: "Chat model", reason: "download failed", required: true },
+      { id: "voice:b", label: "Voice", reason: "offline", required: true },
     ];
     const lines: string[] = pipeline.readySummary(whole, { ok: true, phases, notices }, root, {
       readdirSync: () => ["FRIDAY-Setup-1.2.5.8.exe"],

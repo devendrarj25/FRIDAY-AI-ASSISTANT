@@ -56,6 +56,7 @@ export const KERNEL_METHODS = [
   "memory.status",
   "module.list",
   "module.toggle",
+  "module.sync",
   "runtime.list",
   "runtime.install",
   "project.detect",
@@ -258,6 +259,7 @@ export const kernelApi = {
     list: () => call<{ modules: Record<string, unknown>[] }>("module.list"),
     toggle: (name: string, enabled: boolean) =>
       call<Record<string, unknown>>("module.toggle", { name, enabled }),
+    sync: (enabled: string[]) => call<Record<string, unknown>>("module.sync", { enabled }),
   },
 
   runtimes: {

@@ -52,7 +52,7 @@ const rmrf = (fsApi, target) => {
 /** A size for one line: "24 MB" or "0.62 GB". */
 const mbText = (bytes) => {
   const n = Number(bytes) || 0;
-  return n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(2)} GB` : `${Math.round(n / 1024 ** 2)} MB`;
+  return n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : `${Math.round(n / 1e6)} MB`;
 };
 
 /* ------------------------------------------------------------ the engines */
@@ -174,8 +174,35 @@ function llamaFullPin() {
   return llamaPin();
 }
 
-/** The newest llama.cpp release with all of its Windows zips (digests from the release itself), or null. */
+/** The answers of `resolvedLlamaPin` of this process, keyed by run id (or by the minute when no run id exists). */
+const LLAMA_PIN_MEMO = new Map();
+
+/**
+ * The newest llama.cpp release with all of its Windows zips (digests from the release itself), or null. The release list is
+ * read from GitHub once per run (FRIDAY_RUN_ID, shared by setup, Doctor and the build): a later stage of the same run reuses
+ * that answer instead of asking again. A new run id asks again; a run without an id always asks. `deps.memo`, `deps.runId`
+ * and `deps.root` are injectable for tests.
+ */
 async function resolvedLlamaPin(deps = {}) {
+  const memo = deps.memo || LLAMA_PIN_MEMO;
+  const runId = String(deps.runId ?? process.env.FRIDAY_RUN_ID ?? "").trim();
+  // Without a run id nothing is remembered: the release list is read fresh, as before.
+  const key = runId ? `run-${runId}` : null;
+  if (key && memo.has(key)) return memo.get(key);
+  // A later stage of the same run (another process) reads the answer the first stage stored beside the resolver cache.
+  const runFile =
+    deps.root && runId ? nodePath.join(deps.root, "cache", "llama-pin-run.json") : null;
+  if (runFile) {
+    try {
+      const saved = JSON.parse(nodeFs.readFileSync(runFile, "utf8"));
+      if (saved?.runId === runId && saved.pin?.tag && Array.isArray(saved.pin.assets)) {
+        memo.set(key, saved.pin);
+        return saved.pin;
+      }
+    } catch {
+      /* no answer stored for this run: the release list is read once */
+    }
+  }
   try {
     const sources = ENGINES["llama.cpp"].sources;
     const got = await (deps.resolveLatest || vendor.resolveLatest)("llama.cpp", sources, {
@@ -185,7 +212,17 @@ async function resolvedLlamaPin(deps = {}) {
     if (!got?.ok || !got.tag) return null;
     const assets = (got.assets || []).filter((a) => a?.name && a.url && HEX64.test(a.sha256 || ""));
     if (!assets.length) return null;
-    return { kind: "pinned", version: String(got.version), tag: got.tag, assets };
+    const pin = { kind: "pinned", version: String(got.version), tag: got.tag, assets };
+    if (key) memo.set(key, pin);
+    if (runFile) {
+      try {
+        nodeFs.mkdirSync(nodePath.dirname(runFile), { recursive: true });
+        nodeFs.writeFileSync(runFile, JSON.stringify({ runId, pin }));
+      } catch {
+        /* the in-process answer still serves this stage */
+      }
+    }
+    return pin;
   } catch {
     return null;
   }
@@ -459,9 +496,25 @@ const NUMERIC_VERSION = /^\d[\d.]*$/;
  * Only the first chain step counts (a CUDA build is not "current" for a CPU request), a marker flagged unhealthy
  * never does, and non-numeric versions must match exactly. Returns the install result, or null to install.
  */
+/** The build number llama-server prints (`version: 9001 (abcdef0)`), or 0 when the output names none. */
+function parseBuildNumber(text) {
+  const m = /^version:\s*(\d+)\s*\(/im.exec(String(text || ""));
+  return m ? Number(m[1]) : 0;
+}
+
 async function reusable(root, spec, release, first, deps, fsApi) {
   const found = detectEngine(root, spec, fsApi);
   if (!found.installed || found.backend !== first.backend || found.healthy === false) return null;
+  // The same tag can hold another build for this PC now (a driver that fits CUDA 13 where the folder is the CUDA 12
+  // zip): the variant the plan picks today is compared with the one the marker recorded. Not named by the plan = kept.
+  if (found.variant && typeof spec.plan === "function") {
+    try {
+      const planned = await spec.plan(first, release.assets || [], { fetchText: deps.fetchText });
+      if (planned?.ok && planned.variant && planned.variant !== found.variant) return null;
+    } catch {
+      /* a plan that cannot be made keeps the build that starts */
+    }
+  }
   const have = String(found.version || "");
   const want = String(release.version || "");
   const current =
@@ -471,6 +524,11 @@ async function reusable(root, spec, release, first, deps, fsApi) {
   if (!current || typeof deps.health !== "function") return null;
   const health = await deps.health(found.path, spec.healthArgs);
   if (!health?.ok) return null;
+  // llama-server says which build it is: a binary swapped by hand, or a marker that names another tag, is not trusted.
+  if (spec.id === "llama.cpp") {
+    const said = parseBuildNumber(health.output);
+    if (said && NUMERIC_VERSION.test(have) && said !== Number(have.split(".")[0])) return null;
+  }
   return {
     ok: true,
     id: spec.id,
@@ -710,7 +768,7 @@ async function installEngine(root, spec, input, deps = {}) {
  */
 async function installPinnedLlama(root, input = {}, deps = {}) {
   const base = ENGINES["llama.cpp"];
-  const pin = input.pin || (await resolvedLlamaPin(deps)) || llamaFullPin();
+  const pin = input.pin || (await resolvedLlamaPin({ root, ...deps })) || llamaFullPin();
   if (!pin) return { ok: false, error: "no llama.cpp release could be resolved", attempts: [] };
   const built = llama.backendChain(input.facts, { computeCap: input.computeCap });
   let chain = built.chain;
@@ -1000,16 +1058,300 @@ for (const dist of WHEEL_DISTS)
   });
 Object.freeze(PINNED_WHEELS);
 
+/* ------------------------------------------------------------ run-time resolve and honest availability of a bundle */
+
+const AVAILABILITY_TTL_MS = 24 * 3600 * 1000;
+
+/** <root>/cache/wheel-availability.json: what the last run-time read said of a bundle that could not be resolved. */
+function availabilityFile(root) {
+  let base = root;
+  if (base === undefined) {
+    try {
+      base = require("./friday-paths.cjs").root();
+    } catch {
+      base = "";
+    }
+    base = base || process.env.FRIDAY_ROOT || "";
+  }
+  return base ? nodePath.join(String(base), "cache", "wheel-availability.json") : "";
+}
+
+function readAvailability(root) {
+  try {
+    const file = availabilityFile(root);
+    const doc = file ? JSON.parse(nodeFs.readFileSync(file, "utf8")) : null;
+    return doc && typeof doc === "object" && !Array.isArray(doc) ? doc : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Records (`entry`) or forgets (`null`) why a bundle has no wheel for this PC. Best effort, never throws. */
+function writeAvailability(root, bundleId, entry) {
+  try {
+    const file = availabilityFile(root);
+    if (!file) return;
+    const doc = readAvailability(root);
+    if (entry) doc[bundleId] = entry;
+    else delete doc[bundleId];
+    nodeFs.mkdirSync(nodePath.dirname(file), { recursive: true });
+    nodeFs.writeFileSync(file, `${JSON.stringify(doc, null, 2)}\n`);
+  } catch {
+    /* a courtesy record */
+  }
+}
+
+/**
+ * What is known of one PIP_BUNDLES entry without the network: `{ state: "resolved", bytes }` (every part has a stored
+ * answer with a SHA-256, and a Python-specific part matches `python` such as `cp314`; `bytes` is the sum of the real wheel
+ * sizes), `{ state: "unavailable", reason }` (the last read found no wheel for this PC, younger than a day), or
+ * `{ state: "unresolved", bytes: 0 }` (not read yet, or PyPI could not be reached).
+ */
+function bundleWheelStatus(bundleId, { root, python, now = Date.now() } = {}) {
+  const bundle = PIP_BUNDLES[bundleId];
+  if (!bundle) return { state: "unavailable", reason: `unknown bundle ${bundleId}`, bytes: 0 };
+  let bytes = 0;
+  let missing = false;
+  let otherPython = "";
+  for (const part of bundle.parts) {
+    const key = part.pin || part.dist;
+    const rec = root === undefined ? wheelRecord(key) : wheelRecord(key, { root });
+    const asset = rec.assets[0];
+    if (!asset || !HEX64.test(asset.sha256 || "")) missing = true;
+    else if (part.pythonSpecific && python && !String(asset.name).includes(`-${python}-`)) {
+      missing = true;
+      otherPython = python;
+    } else bytes += Number(asset.bytes) || 0;
+  }
+  if (!missing) return { state: "resolved", bytes };
+  const neg = readAvailability(root)[bundleId];
+  if (
+    neg?.reason &&
+    now - Number(neg.at || 0) < AVAILABILITY_TTL_MS &&
+    (!python || !neg.python || neg.python === python)
+  )
+    return { state: "unavailable", reason: String(neg.reason), bytes: 0 };
+  // `reason` tells apart "the stored answer is for another Python" from "nothing was read yet or the index was unreachable".
+  return {
+    state: "unresolved",
+    bytes: 0,
+    reason: otherPython
+      ? `the stored answer has no wheel for ${otherPython}`
+      : "the index could not be read, so no hashed wheel could be resolved",
+  };
+}
+
+/**
+ * Reads, at run time, the wheel of every part of `bundleIds` that has no stored answer yet (the resolver asks PyPI, or
+ * the CUDA 12 feed, for the newest final wheel of this platform and Python with the SHA-256 the index publishes, and
+ * stores it): the resolver is asked for every part (its TTL and run-id dedupe keep it to one read per run); a stored answer
+ * is only the fallback when the index cannot be read. A bundle whose wheel does not exist for this PC is recorded as
+ * unavailable with the reason; a PyPI that cannot be read records nothing (the bundle stays unresolved).
+ * Returns `{ bundles: { id: bundleWheelStatus } }`. `resolve` is injectable for tests. Never throws.
+ */
+async function resolveBundleWheels(
+  bundleIds,
+  { python, root, fetchImpl, offline, resolve = resolveRunner } = {},
+) {
+  const base = root === undefined ? {} : { root };
+  const wanted = new Map();
+  for (const id of bundleIds) {
+    const bundle = PIP_BUNDLES[id];
+    for (const part of bundle?.parts || []) wanted.set(part.pin || part.dist, part);
+  }
+  const problems = {};
+  await Promise.all(
+    [...wanted].map(async ([key, part]) => {
+      const rec = wheelRecord(key, base);
+      const asset = rec.assets[0];
+      const fits =
+        asset &&
+        HEX64.test(asset.sha256 || "") &&
+        (!part.pythonSpecific || !python || String(asset.name).includes(`-${python}-`));
+      // The newest wheel is asked for every part (the resolver applies its TTL, ETag and run-id dedupe, so one run reads
+      // the index once); a stored answer that fits is only the fallback when the index cannot be read.
+      try {
+        const answer = await resolve(`wheel:${key}`, {
+          ...base,
+          ...(part.pythonSpecific && python ? { python } : {}),
+          ...(fetchImpl ? { fetchImpl } : {}),
+          ...(offline ? { offline: true } : {}),
+        });
+        const stored = wheelRecord(key, base).assets[0];
+        const stillWrong =
+          stored && part.pythonSpecific && python && !String(stored.name).includes(`-${python}-`);
+        if (answer?.ok && !stillWrong) return;
+        if (fits && (!answer || answer.offline === true || answer.down === true)) return;
+        // A cached answer for another interpreter, an offline PC or an unreachable index is not "no wheel exists".
+        const unreachable = !answer || answer.offline === true || answer.down === true;
+        problems[key] = {
+          unreachable: unreachable || (stillWrong && answer.cached === true),
+          reason: stillWrong
+            ? `${part.dist} has no Windows wheel for ${python}`
+            : String(answer?.reason || "no wheel was found").slice(0, 200),
+        };
+      } catch (error) {
+        problems[key] = {
+          unreachable: true,
+          reason: String(error?.message || error).slice(0, 200),
+        };
+      }
+    }),
+  );
+  const bundles = {};
+  for (const id of bundleIds) {
+    let status = bundleWheelStatus(id, { ...base, ...(python ? { python } : {}) });
+    if (status.state === "resolved") writeAvailability(root, id, null);
+    else {
+      const bad = (PIP_BUNDLES[id]?.parts || [])
+        .map((part) => problems[part.pin || part.dist])
+        .find(Boolean);
+      if (bad && !bad.unreachable) {
+        writeAvailability(root, id, { reason: bad.reason, python: python || null, at: Date.now() });
+        status = bundleWheelStatus(id, { ...base, ...(python ? { python } : {}) });
+      }
+    }
+    bundles[id] = status;
+  }
+  return { bundles };
+}
+
+/**
+ * PEP 440 order of two version strings: epoch, release parts (a missing part is 0), then dev < pre (a, b, rc) < final < post.
+ * A local label (`+cu12`) is ignored. Returns a negative, zero or positive number. Never throws.
+ */
+function comparePep440(left, right) {
+  const parse = (value) => {
+    const text = String(value || "")
+      .trim()
+      .toLowerCase()
+      .replace(/^v/, "")
+      .replace(/\+.*$/, "");
+    const m =
+      /^(?:(\d+)!)?(\d+(?:\.\d+)*)(?:[-_.]?(a|alpha|b|beta|c|rc|pre|preview)[-_.]?(\d*))?(?:[-_.]?(?:post|rev|r)[-_.]?(\d*)|-(\d+))?(?:[-_.]?dev[-_.]?(\d*))?$/.exec(
+        text,
+      );
+    if (!m) return { epoch: 0, rel: [0], pre: null, post: null, dev: null };
+    const kind = m[3]
+      ? ({ alpha: "a", beta: "b", c: "rc", pre: "rc", preview: "rc" }[m[3]] ?? m[3])
+      : null;
+    const hasPost = m[5] !== undefined || m[6] !== undefined;
+    return {
+      epoch: Number(m[1] || 0),
+      rel: m[2].split(".").map(Number),
+      pre: kind ? [kind, Number(m[4] || 0)] : null,
+      post: hasPost ? Number(m[5] || m[6] || 0) : null,
+      dev: m[7] !== undefined ? Number(m[7] || 0) : null,
+    };
+  };
+  const a = parse(left);
+  const b = parse(right);
+  if (a.epoch !== b.epoch) return a.epoch - b.epoch;
+  for (let i = 0; i < Math.max(a.rel.length, b.rel.length); i += 1) {
+    const diff = (a.rel[i] || 0) - (b.rel[i] || 0);
+    if (diff) return diff;
+  }
+  // A dev release of a final sorts before its pre-releases; a pre-release before the final; post after.
+  const rank = (v) => {
+    const preRank = v.pre
+      ? { a: 1, b: 2, rc: 3 }[v.pre[0]]
+      : v.post === null && v.dev !== null
+        ? 0
+        : 4;
+    return [
+      preRank,
+      v.pre ? v.pre[1] : 0,
+      v.post === null ? -1 : v.post,
+      v.dev === null ? Infinity : v.dev,
+    ];
+  };
+  const x = rank(a);
+  const y = rank(b);
+  for (let i = 0; i < x.length; i += 1) {
+    if (x[i] === y[i]) continue;
+    return x[i] < y[i] ? -1 : 1;
+  }
+  return 0;
+}
+
+/** True when `version` is a pre-release or dev release (PEP 440), so it is never taken as the newest. */
+function isPrereleaseVersion(version) {
+  return /(?:^|[0-9.\-_])(?:a|alpha|b|beta|c|rc|pre|preview|dev)[-_.]?\d*(?:\+.*)?$/i.test(
+    String(version || "").trim(),
+  );
+}
+
+/**
+ * Is a GPU build of ONNX Runtime really usable in this venv: the `onnxruntime-gpu` distribution is installed AND the
+ * module reports CUDAExecutionProvider. `{ present, gpu, providers }`; a Python that cannot run reads as nothing.
+ */
+function onnxRuntimeBuild(python, { spawnSync, env } = {}) {
+  const none = { present: false, gpu: false, directml: false, versions: {}, providers: [] };
+  try {
+    if (!python) return none;
+    const run = spawnSync || require("node:child_process").spawnSync;
+    const code = [
+      "import importlib.metadata as m, json",
+      "names = []",
+      "for d in m.distributions():",
+      "    try:",
+      "        names.append(d.metadata['Name'].lower())",
+      "    except Exception:",
+      "        pass",
+      "dists = [n for n in ('onnxruntime', 'onnxruntime-gpu', 'onnxruntime-directml') if n in names]",
+      "providers = []",
+      "try:",
+      "    import onnxruntime as o",
+      "    providers = list(o.get_available_providers())",
+      "except Exception:",
+      "    pass",
+      "versions = {}",
+      "for n in dists:",
+      "    try:",
+      "        versions[n] = m.version(n)",
+      "    except Exception:",
+      "        pass",
+      "print(json.dumps({'dists': dists, 'providers': providers, 'versions': versions}))",
+    ].join("\n");
+    const out = run(python, ["-I", "-c", code], {
+      encoding: "utf8",
+      timeout: 20000,
+      windowsHide: true,
+      shell: false,
+      env: { ...(env || process.env), PYTHONIOENCODING: "utf-8" },
+    });
+    if (!out || out.error || out.status !== 0) return none;
+    const line = String(out.stdout || "")
+      .trim()
+      .split(/\r?\n/)
+      .pop();
+    const parsed = JSON.parse(line);
+    const providers = Array.isArray(parsed.providers) ? parsed.providers.map(String) : [];
+    return {
+      present: parsed.dists.length > 0,
+      gpu: parsed.dists.includes("onnxruntime-gpu") && providers.includes("CUDAExecutionProvider"),
+      // The DirectML wheel counts as present when the module imports and lists DmlExecutionProvider.
+      directml:
+        parsed.dists.includes("onnxruntime-directml") && providers.includes("DmlExecutionProvider"),
+      versions: parsed.versions && typeof parsed.versions === "object" ? parsed.versions : {},
+      providers,
+    };
+  } catch {
+    return none;
+  }
+}
+
 /** Driver floors (nvidia-smi `driver_version`, the major part): CUDA 13 libraries from 580, the CUDA 12.9 set from 576. */
-const CUDA13_DRIVER_FLOOR = 580;
-const CUDA12_DRIVER_FLOOR = 576;
+const CUDA13_DRIVER_FLOOR = Math.floor(Number(llama.DRIVER_FLOORS.cuda13));
+const CUDA12_DRIVER_FLOOR = Math.floor(Number(llama.DRIVER_FLOORS.cuda129));
 
 /**
  * Which GPU stack a driver can run: CUDA 13 libraries with the newest ONNX Runtime of PyPI (driver 580+), the CUDA 12.9 set with
  * the newest final CUDA 12 ONNX Runtime of its feed (576-579), DirectML below that or when the driver is unknown. `bundles` is the install order.
  */
 function gpuStackFor(driverVersion) {
-  const major = Number.parseFloat(String(driverVersion ?? ""));
+  // A Windows driver text (32.0.15.8088) is read as the number the vendor prints (580.88) before it is compared.
+  const major = Number.parseFloat(String(llama.nvidiaDriverNumber(driverVersion) ?? ""));
   if (Number.isFinite(major) && major >= CUDA13_DRIVER_FLOOR)
     return { tier: "cuda13", bundles: ["cuda13-libs", "ort-gpu"] };
   if (Number.isFinite(major) && major >= CUDA12_DRIVER_FLOOR)
@@ -1263,6 +1605,70 @@ async function fetchWheelsFromMirrors(plan, wheelDir, deps, fsApi, run, say) {
   return problems.length ? { ok: false, error: problems.join(" | ") } : { ok: true };
 }
 
+/**
+ * The hash-pinned requirement lines of one resolved pip run (`pip install --dry-run --report <file>`): every package pip
+ * would install, as `name==version --hash=sha256:<digest of the wheel file the index named>`. `unhashed` names what cannot be
+ * pinned (a source distribution, a direct URL or a file with no SHA-256), so the caller keeps the whole set off the
+ * hashed road instead of mixing pinned and unpinned files. Pure.
+ */
+function hashedLinesFromReport(report) {
+  const lines = [];
+  const unhashed = [];
+  for (const item of Array.isArray(report?.install) ? report.install : []) {
+    const name = String(item?.metadata?.name || "");
+    const version = String(item?.metadata?.version || "");
+    const info = item?.download_info?.archive_info || {};
+    const raw = info.hashes?.sha256 || (/^sha256=/.test(info.hash || "") ? info.hash.slice(7) : "");
+    const digest = String(raw).toLowerCase();
+    const wheel = /\.whl(?:[?#]|$)/i.test(String(item?.download_info?.url || ""));
+    if (!name || !version || item?.is_direct || !wheel || !/^[0-9a-f]{64}$/.test(digest)) {
+      unhashed.push(name || String(item?.download_info?.url || "unknown"));
+      continue;
+    }
+    lines.push(`${name}==${version} --hash=sha256:${digest}`);
+  }
+  return { lines, unhashed };
+}
+
+/**
+ * The wheels of one resolved pip run as download rows for `scripts/fetch-file.cjs --files`: `{ url, out, sha256, label }`
+ * for every https wheel with a SHA-256, each into `dir`. A row that is not an https wheel is left out (pip fetches it).
+ * Pure.
+ */
+function wheelRowsFromReport(report, dir) {
+  const rows = [];
+  for (const item of Array.isArray(report?.install) ? report.install : []) {
+    const info = item?.download_info?.archive_info || {};
+    const raw = info.hashes?.sha256 || (/^sha256=/.test(info.hash || "") ? info.hash.slice(7) : "");
+    const sha256 = String(raw).toLowerCase();
+    let url = null;
+    try {
+      url = new URL(String(item?.download_info?.url || ""));
+    } catch {
+      url = null;
+    }
+    if (!url || url.protocol !== "https:" || !/\.whl$/i.test(url.pathname)) continue;
+    if (!/^[0-9a-f]{64}$/.test(sha256)) continue;
+    const label = decodeURIComponent(url.pathname.split("/").pop() || "");
+    if (!label || /[\\/:]/.test(label)) continue;
+    rows.push({ url: url.href.replace(/#.*$/, ""), out: nodePath.join(dir, label), sha256, label });
+  }
+  return rows;
+}
+
+/** Removes what the plan no longer names from the wheel cache (`.whl` and `.part` files); never throws. */
+function pruneWheelCache(fsApi, wheelDir, plan) {
+  try {
+    const keep = new Set(plan.wheels.map((w) => w.name));
+    for (const name of fsApi.readdirSync(wheelDir)) {
+      const wheel = String(name).replace(/\.part(?:\.[a-z.]+)?(?:\.lock)?$/i, "");
+      if (!keep.has(wheel)) rmrf(fsApi, nodePath.join(wheelDir, name));
+    }
+  } catch {
+    /* a folder that cannot be listed is left as it is; pip checks every file by hash */
+  }
+}
+
 /** The production downloader of a wheel: the hosts allowlist and the SHA-256 check of model-download. */
 function defaultWheelDownload(url, dest, o) {
   return require("./model-download.cjs").downloadUrl(url, dest, {
@@ -1320,9 +1726,34 @@ async function installPinnedWheels(root, bundle, plan, python, deps = {}) {
   );
   const removable = bundle.conflicts.filter((name) => frozen.has(name));
 
+  // Installed == newest: every wheel of the plan is already in the venv at that version or newer (PEP 440), no conflicting
+  // build sits beside it, and a feed build is installed from its own feed. Nothing is downloaded or reinstalled.
+  if (!deps.force && !removable.length && plan.wheels.length) {
+    const current = plan.wheels.every((w) => {
+      const have = frozen.get(w.dist) ?? frozen.get(String(w.dist).toLowerCase());
+      return Boolean(have) && comparePep440(have, w.version) >= 0;
+    });
+    if (current) {
+      const feedOk = !feedKey || (await installedFromFeed(plan.wheels[0].dist));
+      if (feedOk) {
+        say("already installed and the newest; nothing to download");
+        return {
+          ok: true,
+          reused: true,
+          versions: Object.fromEntries(
+            plan.wheels.map((w) => [w.dist, frozen.get(w.dist) || w.version]),
+          ),
+          removed: [],
+        };
+      }
+    }
+  }
+
   try {
-    rmrf(fsApi, wheelDir);
+    // The wheel folder is the hashed cache: a wheel of this plan that is already there (and passes its SHA-256 below) is
+    // kept, a half-written `.part` is resumed, and only what the plan no longer names is removed.
     fsApi.mkdirSync(wheelDir, { recursive: true });
+    pruneWheelCache(fsApi, wheelDir, plan);
     fsApi.writeFileSync(reqFile, `${plan.lines.join("\n")}\n`);
   } catch (error) {
     return {
@@ -1347,7 +1778,15 @@ async function installPinnedWheels(root, bundle, plan, python, deps = {}) {
       "-d",
       wheelDir,
     );
-  let dl = await run("download", () => download(feedIndexes[0]));
+  // The cache step (the production caller sets `warm`): each wheel is fetched with the resumable, hash-checked downloader
+  // (files.pythonhosted.org, then the mirrors), reusing the verified file of an earlier run. When every wheel of the plan
+  // is in the folder and verified, pip has nothing left to download.
+  let dl = null;
+  if (deps.warm === true && plan.wheels.length && plan.wheels.every((w) => w.url)) {
+    const warmed = await fetchWheelsFromMirrors(plan, wheelDir, deps, fsApi, run, say);
+    if (warmed.ok) dl = { code: 0, output: "from the verified wheel cache" };
+  }
+  if (!dl) dl = await run("download", () => download(feedIndexes[0]));
   for (let i = 1; dl.code !== 0 && i < feedIndexes.length; i += 1) {
     const next = feedIndexes[i];
     dl = await run("download", () => download(next));
@@ -1695,6 +2134,15 @@ module.exports = {
   WHEEL_DISTS,
   WHEEL_FEEDS,
   wheelRecord,
+  bundleWheelStatus,
+  resolveBundleWheels,
+  onnxRuntimeBuild,
+  comparePep440,
+  isPrereleaseVersion,
+  hashedLinesFromReport,
+  wheelRowsFromReport,
+  pruneWheelCache,
+  parseBuildNumber,
   resolveRunner,
   resolvedLlamaPin,
   PIP_BUNDLES,

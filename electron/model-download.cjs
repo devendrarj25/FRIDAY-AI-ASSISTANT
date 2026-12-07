@@ -30,6 +30,7 @@ const localSources = require("./local-sources.cjs");
 const pinResolver = require("./pin-resolver.cjs");
 const { clipWords } = require("./vendor-sources.cjs");
 const safety = require("./download-safety.cjs");
+const netCause = require("./net-cause.cjs");
 const safeWrite = require("./safe-write.cjs");
 const { boundedInit, fetchCompat } = require("./net-fetch.cjs");
 const netProbe = require("./net-probe.cjs");
@@ -471,7 +472,15 @@ async function pipeInto(
   }
 }
 
-/** The read loop of `pipeInto` on its reader. */
+// Pieces of one connection are gathered into writes of this size (a socket hands out 16 to 64 KB at a time).
+const WRITE_BATCH_BYTES = 1024 * 1024;
+const WRITE_BATCH_MS = 500;
+
+/**
+ * The read loop of `pipeInto` on its reader. The next piece is read while the previous batch is being written (one
+ * write in flight), the pieces are gathered into ~1 MB writes, one stall timer is re-armed per read instead of a new
+ * one, and a piece that already is a Uint8Array view is not copied.
+ */
 async function pipeReader(
   reader,
   handle,
@@ -483,55 +492,100 @@ async function pipeReader(
   onWrite = null,
   stallMs = STALL_MS,
 ) {
-  /** One read that gives up when the connection goes quiet, instead of hanging for ever. */
+  // One timer for the whole loop: it counts only while a read is waiting.
+  let reading = false;
+  let rejectStall = null;
+  const stallTimer = setTimeout(() => {
+    if (!reading || !rejectStall) return;
+    reader.cancel().catch(() => {});
+    const error = new Error(`stalled: no data for ${Math.round(stallMs / 1000)}s`);
+    error.code = "STALL";
+    rejectStall(error);
+  }, stallMs);
   const readOnce = () =>
     new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        reader.cancel().catch(() => {});
-        const error = new Error(`stalled: no data for ${Math.round(stallMs / 1000)}s`);
-        error.code = "STALL";
-        reject(error);
-      }, stallMs);
+      rejectStall = reject;
+      reading = true;
+      stallTimer.refresh();
       reader.read().then(
         (value) => {
-          clearTimeout(timer);
+          reading = false;
           resolve(value);
         },
         (err) => {
-          clearTimeout(timer);
+          reading = false;
           reject(err);
         },
       );
     });
   let pos = position;
   let taken = 0;
-  for (;;) {
-    if (signal?.aborted) throw abortError(signal);
-    while (control?.paused) {
+  let gathered = [];
+  let gatheredBytes = 0;
+  let gatheredAt = pos;
+  let lastFlush = Date.now();
+  let inFlight = null;
+  /** Queue the gathered pieces as one write; the write before it must have finished first. */
+  const flush = async () => {
+    if (inFlight) await inFlight;
+    if (!gatheredBytes) return;
+    const buffer = gathered.length === 1 ? gathered[0] : Buffer.concat(gathered, gatheredBytes);
+    const at = gatheredAt;
+    gathered = [];
+    gatheredAt += gatheredBytes;
+    gatheredBytes = 0;
+    lastFlush = Date.now();
+    inFlight = handle.write(buffer, 0, buffer.length, at);
+    inFlight.catch(() => {}); // observed by the next await of it
+  };
+  try {
+    for (;;) {
       if (signal?.aborted) throw abortError(signal);
-      await sleep(30);
+      while (control?.paused) {
+        if (signal?.aborted) throw abortError(signal);
+        await sleep(30);
+      }
+      const { value, done } = await readOnce();
+      if (signal?.aborted) throw abortError(signal);
+      if (done) break;
+      let buf = Buffer.isBuffer(value)
+        ? value
+        : Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+      if (taken + buf.length > limit) buf = buf.subarray(0, limit - taken);
+      if (buf.length) {
+        gathered.push(buf);
+        gatheredBytes += buf.length;
+        pos += buf.length;
+        taken += buf.length;
+        report.add(buf.length);
+        onWrite?.(buf.length);
+        if (gatheredBytes >= WRITE_BATCH_BYTES || Date.now() - lastFlush >= WRITE_BATCH_MS)
+          await flush();
+      }
+      if (taken >= limit) {
+        await reader.cancel().catch(() => {});
+        break;
+      }
+      await safety.paceBulk(buf.length);
+      const rate = Number(control?.maxBytesPerSecond || 0);
+      if (rate > 0) {
+        const wait = Math.min(1000, Math.ceil((buf.length / rate) * 1000));
+        if (wait > 0) await sleep(wait);
+      }
     }
-    const { value, done } = await readOnce();
-    if (signal?.aborted) throw abortError(signal);
-    if (done) break;
-    let buf = Buffer.from(value);
-    if (taken + buf.length > limit) buf = buf.subarray(0, limit - taken);
-    if (buf.length) {
-      await handle.write(buf, 0, buf.length, pos);
-      pos += buf.length;
-      taken += buf.length;
-      report.add(buf.length);
-      onWrite?.(buf.length);
+    await flush();
+    if (inFlight) await inFlight;
+  } catch (error) {
+    // What was received is kept: a resume starts after it.
+    try {
+      await flush();
+      if (inFlight) await inFlight;
+    } catch {
+      /* the original error is the one reported */
     }
-    if (taken >= limit) {
-      await reader.cancel().catch(() => {});
-      break;
-    }
-    const rate = Number(control?.maxBytesPerSecond || 0);
-    if (rate > 0) {
-      const wait = Math.min(1000, Math.ceil((buf.length / rate) * 1000));
-      if (wait > 0) await sleep(wait);
-    }
+    throw error;
+  } finally {
+    clearTimeout(stallTimer);
   }
   return taken;
 }
@@ -734,13 +788,7 @@ async function fetchSegment(segment, ctx) {
       const gone = GONE.test(String(err?.message || ""));
       if (gone && failures >= urls.length) throw err;
       if (failures >= RETRIES) {
-        const message = String(err?.message || err);
-        const offline = /ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|network|fetch failed/i.test(
-          message,
-        );
-        throw new Error(
-          offline && !message.startsWith("offline:") ? `offline: ${message}` : message,
-        );
+        throw new Error(describeFailure(err));
       }
       // The next host of the list is asked at once when this one does not have the file.
       if (!gone) await sleep(800 * failures);
@@ -764,14 +812,8 @@ async function fetchUnknownLength(ctx) {
         failures >= RETRIES ||
         GONE.test(String(err?.message || ""))
       ) {
-        const message = String(err?.message || err);
-        const offline = /ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|network|fetch failed/i.test(
-          message,
-        );
         if (endsDownload(err, signal)) throw err;
-        throw new Error(
-          offline && !message.startsWith("offline:") ? `offline: ${message}` : message,
-        );
+        throw new Error(describeFailure(err));
       }
       await sleep(800 * failures);
     }
@@ -1070,30 +1112,47 @@ function classifyFailure(err, stalled = false) {
   if (stalled || err?.code === "STALL") return { kind: "stall", status: 0 };
   if (err?.code === "SHA_MISMATCH") return { kind: "hash", status: 0 };
   if (err?.code === "ENOSPC") return { kind: "disk", status: 0 };
-  const status =
-    Number(err?.status) || Number((/HTTP (\d{3})/.exec(String(err?.message || "")) || [])[1]) || 0;
-  if (status === 429) return { kind: "rate", status };
-  if (status === 403) return { kind: "forbidden", status };
-  if (status >= 500) return { kind: "server", status };
-  // A dual-stack connect (happy eyeballs) reports each address it tried inside an AggregateError.
-  const inner = [...(err?.errors || []), ...(err?.cause?.errors || [])]
-    .map((e) => `${e?.code || ""} ${e?.message || ""}`)
-    .join(" ");
-  const text = `${err?.code || ""} ${err?.cause?.code || ""} ${err?.message || ""} ${err?.cause?.message || ""} ${inner}`;
-  if (IPV6_FAILURE.test(text)) return { kind: "ipv6", status };
-  if (NETWORK_FAILURE.test(text)) return { kind: "network", status };
+  const got = netCause.classifyNetworkError(err);
+  const status = got.status;
+  if (got.kind === "rate") return { kind: "rate", status };
+  if (got.kind === "forbidden" || got.kind === "unauthorized") return { kind: "forbidden", status };
+  if (got.kind === "notfound") return { kind: "notfound", status };
+  if (got.kind === "server") return { kind: "server", status };
+  if (got.kind === "ipv6") return { kind: "ipv6", status };
+  if (["cert", "dns", "timeout", "reset", "refused", "tls", "proxy"].includes(got.kind)) {
+    return { kind: got.kind, status };
+  }
+  if (got.kind === "network" || NETWORK_FAILURE.test(String(err?.message || ""))) {
+    return { kind: "network", status };
+  }
   return { kind: "other", status };
 }
 
 const FAILURE_LABEL = {
   rate: "rate limited (429)",
   forbidden: "refused (403)",
+  notfound: "not found (404)",
+  server: "server error",
+  cert: "certificate not trusted",
+  dns: "DNS lookup failed",
+  timeout: "timed out",
+  reset: "connection reset",
+  refused: "connection refused",
+  proxy: "proxy refused the request",
+  tls: "TLS handshake failed",
   network: "network error",
-  ipv6: "network error",
+  ipv6: "IPv6 route unreachable",
   hash: "SHA-256 mismatch",
   size: "wrong size",
   other: "failed",
 };
+
+/** The final message of a download that ran out of retries: the true cause first, never a guess that the PC is offline. */
+function describeFailure(err) {
+  const message = String(err?.message || err);
+  const got = netCause.classifyNetworkError(err);
+  return got.network ? `${netCause.describeNetworkError(err)}` : message;
+}
 
 /** The wait a 429 asks for (Retry-After seconds or date, or a rate-limit reset), capped; a default when it names none. */
 function rateWaitMs(err, now = Date.now()) {
@@ -1135,6 +1194,18 @@ function fsyncFile(file, io = fs) {
   } finally {
     io.closeSync(fd);
   }
+}
+
+/** `fsyncFile` off the event loop (a real file system); an injected `io` keeps the synchronous call. */
+function fsyncFileAsync(file, io = fs) {
+  if (io !== fs) return Promise.resolve().then(() => fsyncFile(file, io));
+  return fsp.open(file, "r+").then(async (handle) => {
+    try {
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+  });
 }
 
 function findOnPath(name, env = process.env, exists = fs.existsSync, platform = process.platform) {
@@ -1719,17 +1790,23 @@ async function fetchFromSources(opts, deps, guard) {
 
       if (!failure) {
         emit(source, "verifying", sizeOf(part, io), expectBytes);
-        try {
-          (deps.fsync || fsyncFile)(part, io);
-        } catch {
-          /* a part that cannot be flushed is still checked below */
-        }
+        // The flush to the disk runs beside the hash (the hash reads the file from the cache while the disk writes), not
+        // before it: a multi-gigabyte file no longer waits for the one and then the other, and the flush no longer blocks
+        // the event loop. A part that cannot be flushed is still checked below.
+        const flushing = (
+          deps.fsync ? Promise.resolve().then(() => deps.fsync(part, io)) : fsyncFileAsync(part, io)
+        ).catch(() => {});
         const size = sizeOf(part, io);
+        let mismatch = false;
+        if (!(expectBytes && size !== expectBytes) && sha) {
+          const [have] = await Promise.all([hashOf(part), flushing]);
+          mismatch = have !== sha;
+        } else await flushing;
         if (expectBytes && size !== expectBytes) {
           failure = Object.assign(new Error(`got ${size} of ${expectBytes} bytes`), {
             code: "SIZE",
           });
-        } else if (sha && (await hashOf(part)) !== sha) {
+        } else if (mismatch) {
           failure = Object.assign(new Error(`checksum mismatch for ${fileName}`), {
             code: "SHA_MISMATCH",
           });
@@ -2105,11 +2182,27 @@ async function installResolvedHelper(ctx) {
       error: `${modelId}: cannot resolve ${name} (${clipWords(record.reason || "no answer", 220)})`,
     };
   }
-  if (!(Number(record.size) > 0)) {
+  // The public release pages print rounded sizes, so a GitHub answer may carry none: its digest and address still bind it.
+  if (!(Number(record.size) > 0) && !/^github-/.test(String(record.source || ""))) {
     if (have) return kept(`newest commit lacks ${name}`);
     return { ok: false, error: `${modelId}: the newest commit lists ${name} with no content` };
   }
   const official = /^[0-9a-f]{64}$/.test(String(record.sha256 || "")) ? record.sha256 : "";
+  // The install record vouches for this very file at this commit and digest, and the file is not newer than the
+  // record: it is reused with no new hash (the same file is not read again by every stage of every run).
+  if (
+    have &&
+    official &&
+    pinResolver.stampCovers(
+      source.resolveId,
+      dest,
+      { version: record.version, sha256: official, bytes: Number(record.size) },
+      { root: pinRoot },
+    )
+  ) {
+    onEvent?.({ status: "already on disk", progress: 100 });
+    return { ok: true, reused: true, path: dest, bytes: fs.statSync(dest).size, downloaded: 0 };
+  }
   if (have && official && hashFile(dest) === official) {
     pinResolver.recordInstall(
       source.resolveId,
@@ -2164,7 +2257,14 @@ async function installResolvedHelper(ctx) {
     },
     { root: pinRoot },
   );
-  return { ok: true, path: dest, bytes: size, downloaded: size, sha256: got.sha256 };
+  return {
+    ok: true,
+    path: dest,
+    bytes: size,
+    downloaded: size,
+    sha256: got.sha256,
+    ...(got.firstSeen ? { notice: `${modelId}: first-seen sha256 recorded` } : {}),
+  };
 }
 
 /**
@@ -2483,7 +2583,7 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
     localBundles:
       deps.localBundles !== undefined
         ? deps.localBundles
-        : localSources.discoverLocalBundles(installRoot, {
+        : await localSources.discoverLocalBundlesAsync(installRoot, {
             env: deps.env || process.env,
             ...(deps.readRegistry ? { readRegistry: deps.readRegistry } : {}),
             ...(deps.portableDir !== undefined ? { portableDir: deps.portableDir } : {}),
@@ -2613,8 +2713,14 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
             ? pinned
             : path.basename(new URL(fileUrl).pathname) || `${modelId}.bin`;
         const dest = path.join(root, modelId, name);
+        // A kept file is the pinned bytes: its SHA-256 when the source names one, else the size it names (a file of
+        // another length is fetched again, never accepted because it merely exists).
+        const sizeOk =
+          !(Number(source.bytes) > 0) ||
+          (fs.statSync(dest, { throwIfNoEntry: false })?.size ?? -1) === Number(source.bytes);
         if (
           fs.existsSync(dest) &&
+          sizeOk &&
           (!source.sha256 || hashFile(dest) === String(source.sha256).toLowerCase())
         ) {
           onEvent?.({ status: "already on disk", progress: 100 });
@@ -2658,49 +2764,119 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
         const file = pickGguf(listing.files, source.match || []);
         if (!file) throw new Error(`no GGUF file in ${source.repo}`);
         const dest = path.join(root, modelId, path.basename(file));
-        if (fs.existsSync(dest)) {
-          onEvent?.({ status: "already on disk", progress: 100 });
-          remember(root, job, {
-            status: "installed",
-            dest,
-            sourceUrl: `https://huggingface.co/${source.repo}`,
+        // The newest commit of this file, its official SHA-256 and exact size, asked once per run (the resolver keeps one
+        // answer per run id). Nothing answering leaves the listing's own digest and size as the judge.
+        const friday = require("./friday-core.cjs");
+        const fileId = friday.hfId(source.repo, file);
+        const engine = deps.resolver || pinResolver;
+        let newest = null;
+        try {
+          const got = await engine.resolve(friday.hfSpec(source.repo, file), {
+            root: pinRoot,
+            ...(deps.pinFetch ? { fetchImpl: deps.pinFetch } : {}),
+            ...(deps.offline !== undefined ? { offline: deps.offline } : {}),
           });
-          const already = await registerGguf(modelId, dest, onEvent, signal);
-          return {
-            ok: true,
-            via: "hf-gguf",
-            path: dest,
-            registered: already.ok,
-            source: label,
-            attempts,
-          };
+          if (got?.ok && /^[0-9a-f]{64}$/i.test(String(got.sha256 || "")) && got.version)
+            newest = got;
+        } catch {
+          newest = null;
+        }
+        const listed = listing.meta && listing.meta[file] ? listing.meta[file] : {};
+        const wantSha = String(newest?.sha256 || listed.sha256 || "").toLowerCase();
+        const wantSize = Number(newest?.size) || Number(listed.size) || 0;
+        const remember2 = (version) => {
+          if (!version) return;
+          try {
+            (deps.recordInstall || pinResolver.recordInstall)(
+              fileId,
+              {
+                version,
+                sha256: wantSha,
+                path: dest,
+                url: newest?.url || "",
+                digestSource: newest?.digestSource || "official",
+              },
+              { root: pinRoot },
+            );
+          } catch {
+            /* the record is a convenience */
+          }
+        };
+        if (fs.existsSync(dest)) {
+          // An existing file counts only at the newest size and digest (or, with no digest published, its size): the
+          // install record skips the hash when it already vouches for this very file at this commit.
+          let current = false;
+          try {
+            const size = fs.statSync(dest).size;
+            if (wantSize && size !== wantSize) current = false;
+            else if (
+              newest &&
+              pinResolver.stampCovers(
+                fileId,
+                dest,
+                { version: newest.version, sha256: wantSha, bytes: size },
+                { root: pinRoot },
+              )
+            )
+              current = true;
+            else if (wantSha) {
+              current = (deps.hashFile || hashFile)(dest).toLowerCase() === wantSha;
+              if (current && newest) remember2(newest.version);
+            } else current = wantSize > 0;
+          } catch {
+            current = false;
+          }
+          if (current) {
+            onEvent?.({ status: "already on disk", progress: 100 });
+            remember(root, job, {
+              status: "installed",
+              dest,
+              sourceUrl: `https://huggingface.co/${source.repo}`,
+            });
+            const already = await registerGguf(modelId, dest, onEvent, signal);
+            return {
+              ok: true,
+              via: "hf-gguf",
+              path: dest,
+              registered: already.ok,
+              source: label,
+              attempts,
+            };
+          }
+          onEvent?.({
+            status: `${path.basename(file)} on disk is not the newest published file; fetching it again`,
+          });
         }
 
         let bytes = 0;
         let lastError = null;
-        const digest = listing.meta && listing.meta[file] ? listing.meta[file] : {};
         active = {
           dest,
           sourceUrl: `https://huggingface.co/${source.repo}`,
-          sha256: digest.sha256 || "",
+          sha256: wantSha,
         };
         remember(root, job, { status: "downloading", ...active });
+        // The file at the commit the answer names, never the moving branch: the bytes are the ones whose digest was read.
+        const ref =
+          newest?.version && /^[0-9a-f]{40}$/i.test(String(newest.version))
+            ? newest.version
+            : "main";
         for (const host of HF_HOSTS) {
           try {
             bytes = await downloadUrl(
-              `${host}/${source.repo}/resolve/main/${encodeRepoPath(file)}?download=true`,
+              `${host}/${source.repo}/resolve/${ref}/${encodeRepoPath(file)}?download=true`,
               dest,
               {
                 alternates: HF_HOSTS.filter((other) => other !== host).map(
                   (other) =>
-                    `${other}/${source.repo}/resolve/main/${encodeRepoPath(file)}?download=true`,
+                    `${other}/${source.repo}/resolve/${ref}/${encodeRepoPath(file)}?download=true`,
                 ),
                 onEvent,
                 signal,
                 label: `downloading ${path.basename(file)}`,
                 control: job.control,
-                sha256: digest.sha256 || "",
-                needBytes: digest.size || 0,
+                sha256: wantSha,
+                needBytes: wantSize,
               },
             );
             lastError = null;
@@ -2711,6 +2887,7 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
           }
         }
         if (lastError) throw lastError;
+        if (newest) remember2(newest.version);
         remember(root, job, { status: "installed", dest, sourceUrl: active.sourceUrl, bytes });
         const registered = await registerGguf(modelId, dest, onEvent, signal);
         return {
@@ -2829,6 +3006,26 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
         // folder is certified exactly like a pinned Hugging Face folder.
         if (source.derived !== true || source.catalogId !== modelId)
           throw new Error(`${modelId} is not the ear this source is for`);
+        // The newest commit of the community conversion is asked once per run (the resolver keeps one answer per run id)
+        // before the pin is read, so a moved conversion is fetched and an unmoved one is reused. A source that cannot
+        // answer leaves the stored pin as it is (`unchecked` says so in the result).
+        let unchecked = "";
+        const community = voiceWeights.communityEarPlan(modelId, chainDeps)?.communityRepo;
+        // A caller that hands over its own pin (a test) is its own answer: nothing is asked unless it also hands a resolver.
+        if (community && (!deps.communityPinForRepo || deps.resolver)) {
+          const settled = await voiceWeights.resolvePinnedRepo(community, {
+            root: pinRoot,
+            folder: path.join(root, modelId),
+            modelId,
+            pinForRepo: voicePins.communityPinForRepo,
+            pinSpec: deps.pinSpec || voicePins.pinSpec,
+            ...(deps.resolver ? { resolver: deps.resolver } : {}),
+            ...(deps.pinFetch ? { fetchImpl: deps.pinFetch } : {}),
+            ...(deps.offline !== undefined ? { offline: deps.offline } : {}),
+          });
+          if (settled.state === "kept" || settled.state === "unresolved")
+            unchecked = settled.notice || settled.error || "the source did not answer";
+        }
         const pin = voiceWeights.communityEarPin(modelId, chainDeps);
         const plan = voiceWeights.communityEarPlan(modelId, chainDeps);
         if (!pin || !plan?.files?.length)
@@ -2837,7 +3034,8 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
         const present = (name) => fs.existsSync(path.join(dest, ...name.split("/")));
         const { keepPrevious } = beginPinnedSwap(dest, source.repo, pin, onEvent);
         try {
-          const audit = await voicePins.auditDir(dest, pin);
+          // Sizes first; when no record of this folder vouches for this commit, every file is held to its digest too.
+          const audit = await auditPinnedFolder(dest, pin, deps);
           const removed = voicePins.removeBad(dest, audit);
           if (removed.length) onEvent?.({ status: `repairing ${removed.length} damaged file(s)` });
           const todo = plan.files.filter((file) => !present(file.name));
@@ -2903,6 +3101,9 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
             servedFrom: voiceWeights.COMMUNITY_LABEL,
             engine: "own",
             attempts,
+            ...(unchecked && !todo.length
+              ? { kept: true, notice: `${modelId}: ${unchecked}` }
+              : {}),
           };
         } catch (err) {
           // A pause keeps the part files so the download carries on; anything else puts the working revision back.
@@ -3378,6 +3579,8 @@ async function removeDownloaded(modelId, io = {}) {
 }
 
 module.exports = {
+  pipeReader,
+  fsyncFileAsync,
   removeDownloaded,
   installResolvedHelper,
   certifyPinnedFolder,

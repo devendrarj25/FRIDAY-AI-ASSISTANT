@@ -17,7 +17,7 @@ import {
   packToDraft,
   sequentialEdges,
   stepsToFlow,
-} from "../../src/routes/workflow-visual";
+} from "../../src/lib/friday/workflow-visual-model";
 import {
   runWorkflowPack,
   saveWorkflowPack,
@@ -67,7 +67,9 @@ async function autoApprove(action: GovAction): Promise<GovItem> {
 
 describe("Workflow Visual Builder wiring", () => {
   const page = read("src/routes/workflows.tsx");
-  const visual = read("src/routes/workflow-visual.tsx");
+  const visual =
+    read("src/components/friday/WorkflowVisualBuilder.tsx") +
+    read("src/lib/friday/workflow-visual-model.ts");
 
   it("adds a Visual Builder tab on the existing Workflows page, not a sidebar item", () => {
     expect(page).toContain("Visual Builder");

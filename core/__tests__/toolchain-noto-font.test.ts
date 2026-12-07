@@ -15,7 +15,7 @@ const toolchain = require_(path.join(root, "electron/toolchain.cjs"));
 const manifest = require_(path.join(root, "config/agent-toolkit.json"));
 
 const record = () =>
-  manifest.optional.find((row: { id: string }) => row.id === "Noto Sans Devanagari").install;
+  manifest.prefetch.find((row: { id: string }) => row.id === "Noto Sans Devanagari").install;
 
 describe("the Noto Sans Devanagari row", () => {
   it("is a built-in tool with a font-copy post-install and the resolved source of the toolkit record", () => {
@@ -118,5 +118,62 @@ describe("userFontPresent", () => {
       }),
     ).toMatchObject({ installed: true });
     expect(toolchain.userFontPresent({ env, exists: () => false }).installed).toBe(false);
+  });
+});
+
+/** A minimal TrueType file whose name table holds one "Version" record (name id 5) as UTF-16BE. */
+function fontWithVersion(version: string): Buffer {
+  const text = Buffer.from(`Version ${version};GOOG`, "utf16le").swap16();
+  const name = Buffer.alloc(6 + 12 + text.length);
+  name.writeUInt16BE(0, 0);
+  name.writeUInt16BE(1, 2);
+  name.writeUInt16BE(18, 4);
+  name.writeUInt16BE(3, 6);
+  name.writeUInt16BE(1, 8);
+  name.writeUInt16BE(0x409, 10);
+  name.writeUInt16BE(5, 12);
+  name.writeUInt16BE(text.length, 14);
+  name.writeUInt16BE(0, 16);
+  text.copy(name, 18);
+  const head = Buffer.alloc(12 + 16);
+  head.writeUInt32BE(0x00010000, 0);
+  head.writeUInt16BE(1, 4);
+  head.write("name", 12, "latin1");
+  head.writeUInt32BE(28, 20);
+  head.writeUInt32BE(name.length, 24);
+  return Buffer.concat([head, name]);
+}
+
+describe("the installed font's real version", () => {
+  const env = { LOCALAPPDATA: "C:\\Users\\o\\AppData\\Local", SystemRoot: "C:\\Windows" };
+  const noto =
+    "C:\\Users\\o\\AppData\\Local\\Microsoft\\Windows\\Fonts\\NotoSansDevanagari-Regular.ttf";
+  it("is read from the file's name table, never a constant", () => {
+    for (const version of ["2.006", "2.007"]) {
+      const out = toolchain.userFontPresent({
+        env,
+        exists: (f: string) => f === noto,
+        read: () => fontWithVersion(version),
+      });
+      expect(out).toMatchObject({ installed: true, version });
+    }
+  });
+  it("is empty (unknown) when the file cannot be read as a font, and Nirmala has none", () => {
+    expect(
+      toolchain.userFontPresent({
+        env,
+        exists: (f: string) => f === noto,
+        read: () => Buffer.from("not a font"),
+      }).version,
+    ).toBe("");
+    expect(
+      toolchain.userFontPresent({
+        env,
+        exists: (f: string) => f === noto,
+        read: () => {
+          throw new Error("locked");
+        },
+      }).version,
+    ).toBe("");
   });
 });

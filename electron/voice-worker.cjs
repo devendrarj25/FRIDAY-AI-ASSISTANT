@@ -79,6 +79,8 @@ function childEnv(parent, extra) {
     PYTHONIOENCODING: "utf-8",
     PYTHONUTF8: "1",
     PYTHONUNBUFFERED: "1",
+    // An install folder must stay as the build wrote it: no __pycache__ beside the kernel and scripts.
+    PYTHONDONTWRITEBYTECODE: "1",
   };
 }
 

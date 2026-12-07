@@ -48,6 +48,63 @@ function dirSize(dir, { budgetMs = 1_500, maxFiles = 200_000, since = 0 } = {}) 
 }
 
 /**
+ * A reader of how much a step has WRITTEN into folders (the growth, not the folder size). Every file is remembered by path
+ * with the size it had when it was first seen; only growth after that counts, so a half-fetched file left by an earlier
+ * run (a `.part`, pip's cache) counts the bytes that arrive now, not the whole file. A file first seen after the start with
+ * a time before `since` is an old one and counts as nothing; one with a time from `since` on is new and counts whole.
+ * Returns `measure()`: the bytes grown so far (the largest folder under `combine: "max"`).
+ */
+function growthMeter(
+  dirs,
+  { combine = "sum", since = 0, budgetMs = 8_000, maxFiles = 2_000_000 } = {},
+) {
+  const seen = new Map();
+  const perDir = dirs.map(() => 0);
+  // The first reading is the start: whatever is on disk then (a resumed file included) is not this step's growth.
+  let baseline = true;
+  const walk = (dir, index) => {
+    const started = Date.now();
+    let files = 0;
+    let grown = 0;
+    const stack = [dir];
+    while (stack.length) {
+      if (Date.now() - started > budgetMs || files > maxFiles) break;
+      let entries = [];
+      const here = stack.pop();
+      try {
+        entries = fs.readdirSync(here, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        const full = path.join(here, entry.name);
+        if (entry.isDirectory()) {
+          stack.push(full);
+          continue;
+        }
+        if (!entry.isFile()) continue;
+        try {
+          const stat = fs.statSync(full);
+          files += 1;
+          if (!seen.has(full))
+            seen.set(full, baseline || (since && stat.mtimeMs < since) ? stat.size : 0);
+          grown += Math.max(0, stat.size - seen.get(full));
+        } catch {
+          /* a file that is being replaced */
+        }
+      }
+    }
+    // A walk cut short must not take the reading back down: a folder only ever reads higher.
+    perDir[index] = Math.max(perDir[index], grown);
+  };
+  return function measure() {
+    dirs.forEach(walk);
+    baseline = false;
+    return combine === "max" ? Math.max(0, ...perDir) : perDir.reduce((sum, n) => sum + n, 0);
+  };
+}
+
+/**
  * One number for several folders. `sum` adds them; `max` takes the largest, for a step whose bytes pass through
  * two folders (pip downloads a wheel into its cache and then unpacks it into site-packages, so adding both counts
  * every package twice). The largest of two growing folders still only grows.
@@ -59,15 +116,31 @@ function sizeOfAll(dirs, combine = "sum", since = 0) {
 
 function duration(ms) {
   const seconds = Math.max(0, Math.round(ms / 1000));
-  const minutes = Math.floor(seconds / 60);
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
   const rest = seconds % 60;
+  if (hours >= 1) return `${hours}h${String(minutes).padStart(2, "0")}m`;
   if (minutes < 1) return `${rest}s`;
   return `${minutes}m${String(rest).padStart(2, "0")}s`;
 }
 
-function megabytes(bytes) {
-  const value = Number(bytes) / 1024 ** 2;
-  return value < 10 ? value.toFixed(1) : String(Math.round(value));
+const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB"];
+
+/**
+ * One size text, decimal with one decimal (`104.9 MB`): the same as scripts/console-table.cjs `formatBytes` (electron never
+ * imports scripts/), so the live line, the download board and the closing row all print the same number.
+ */
+function sizeText(bytes) {
+  const value = Number(bytes);
+  if (!Number.isFinite(value) || value < 0) return "-";
+  if (value < 1000) return `${Math.round(value)} B`;
+  let unit = 1;
+  let scaled = value / 1000;
+  while (unit < BYTE_UNITS.length - 1 && Math.round(scaled * 10) / 10 >= 1000) {
+    scaled /= 1000;
+    unit += 1;
+  }
+  return `${scaled.toFixed(1)} ${BYTE_UNITS[unit]}`;
 }
 
 /**
@@ -76,12 +149,11 @@ function megabytes(bytes) {
  */
 function activityText({ elapsedMs, grownBytes = 0, recentBytes = 0, recentMs = 0 }) {
   const parts = [`still working`, duration(elapsedMs)];
-  if (grownBytes > 0) parts.push(`${megabytes(grownBytes)} MB so far`);
-  // Nothing moved in the window (an unpack or a compile step): no speed, rather than "0.0 MB/s".
-  if (recentBytes > 0 && recentMs > 0 && (recentBytes / recentMs) * 1000 >= 0.05 * 1024 ** 2) {
-    parts.push(`${megabytes((recentBytes / recentMs) * 1000)} MB/s`);
-  }
-  return parts.join(" · ");
+  if (grownBytes > 0) parts.push(`${sizeText(grownBytes)} so far`);
+  // Nothing moved in the window (an unpack or a compile step): no speed, rather than "0.0 MB/s". Any real speed is
+  // shown, `30.0 KB/s` on a slow link.
+  if (recentBytes > 0 && recentMs > 0) parts.push(`${sizeText((recentBytes / recentMs) * 1000)}/s`);
+  return parts.join(" \u00b7 ");
 }
 
 /** No growth for this long in the folders a step writes to: a virus scanner holding the files is the likely reason. */
@@ -101,7 +173,7 @@ function activityCause({
   watching = false,
   cpuBusy = false,
 } = {}) {
-  if (recentBytes > 0) return `disk +${megabytes(recentBytes)} MB`;
+  if (recentBytes > 0) return `disk +${sizeText(recentBytes)}`;
   if (sinceOutputMs !== null && sinceOutputMs <= quietMs) return "child output";
   if (watching && sinceGrowthMs >= ANTIVIRUS_AFTER_MS) {
     // A step that is using the CPU is computing, not waiting for a scanner: say only what is known.
@@ -116,26 +188,66 @@ function activityLine({ label, ...rest }) {
   return `[FRIDAY] ${String(label).padEnd(14)} ${activityText(rest)}`;
 }
 
-/** A file in the temp folder that a live board or bar touches while it draws; tickers read how old it is. */
+/**
+ * A file in the temp folder that a live board or bar touches while it draws; tickers read how old it is. One file per
+ * console: `FRIDAY_BOARD_ID` (set once by the console's owner, inherited by every child) is part of the name, so a second
+ * FRIDAY window never hides this window's spinner. Without an id (a bare run) the one machine-wide name is used.
+ */
 const BOARD_STAMP = path.join(os.tmpdir(), "friday-live-board.stamp");
+
+function stampPath(env = process.env) {
+  const id = String(env.FRIDAY_BOARD_ID || "").replace(/[^A-Za-z0-9_-]/g, "");
+  return id ? path.join(os.tmpdir(), `friday-live-board-${id}.stamp`) : BOARD_STAMP;
+}
+
+/** Make this process the owner of a console's stamp name: children started after this inherit it. */
+function ensureBoardId(env = process.env) {
+  if (!env.FRIDAY_BOARD_ID) env.FRIDAY_BOARD_ID = String(process.pid);
+  return env.FRIDAY_BOARD_ID;
+}
+
 let stamped = 0;
+let markedHere = 0;
+let statCache = { at: 0, mtime: 0, path: "" };
 
 /** Called by anything that redraws lines in place. Cheap: at most one write a second. */
 function markBoardActive(now = Date.now()) {
+  markedHere = now;
   if (now - stamped < 1_000) return;
   stamped = now;
   try {
-    fs.writeFileSync(BOARD_STAMP, String(now));
+    fs.writeFileSync(stampPath(), String(now));
   } catch {
     /* a board that cannot be marked only means a ticker line may share its console */
   }
 }
 
-/** True while a board or bar redrew this console in the last few seconds. */
-function boardIsActive(maxAgeMs = 4_000, now = Date.now()) {
+/** The board has stopped drawing: the flag goes at once, so the spinner is back on the next tick, not 1.5 s later. */
+function clearBoardActive() {
+  markedHere = 0;
+  stamped = 0;
+  statCache = { at: 0, mtime: 0, path: "" };
   try {
-    return now - fs.statSync(BOARD_STAMP).mtimeMs < maxAgeMs;
+    fs.unlinkSync(stampPath());
   } catch {
+    /* already gone */
+  }
+}
+
+/**
+ * True while a board or bar redrew this console in the last few seconds. The in-process mark is read first (no disk);
+ * the file serves boards in other processes of this console, and its age is read at most four times a second.
+ */
+function boardIsActive(maxAgeMs = 4_000, now = Date.now()) {
+  if (markedHere && now - markedHere < maxAgeMs) return true;
+  try {
+    const file = stampPath();
+    if (statCache.path !== file || now - statCache.at >= 250 || now < statCache.at) {
+      statCache = { at: now, mtime: fs.statSync(file).mtimeMs, path: file };
+    }
+    return now - statCache.mtime < maxAgeMs;
+  } catch {
+    statCache = { at: now, mtime: 0, path: stampPath() };
     return false;
   }
 }
@@ -265,11 +377,16 @@ function watchDirsFor(tool, env = process.env) {
 
 module.exports = {
   markBoardActive,
+  clearBoardActive,
+  ensureBoardId,
+  stampPath,
   boardIsActive,
   BOARD_STAMP,
   dirSize,
   sizeOfAll,
+  growthMeter,
   duration,
+  sizeText,
   activityText,
   activityLine,
   activityCause,

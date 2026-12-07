@@ -1,0 +1,237 @@
+/**
+ * The in-app uninstall entry (electron/app-uninstall.cjs): it starts the real uninstaller after FRIDAY exits, asks once in
+ * a native dialog, passes the path in the environment (never the command line), and says what each mode removes.
+ */
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { describe, expect, it, vi } from "vitest";
+
+const require = createRequire(import.meta.url);
+const uninstall = require("../../electron/app-uninstall.cjs") as {
+  describe: (deps: Record<string, unknown>) => any;
+  confirmation: (info: Record<string, unknown>, mode: string) => any;
+  launchPlan: (
+    info: Record<string, unknown>,
+    mode: string,
+    opts?: Record<string, unknown>,
+  ) => any | null;
+  run: (mode: string, deps: Record<string, unknown>) => Promise<any>;
+};
+
+const ROOT = "D:\\Work & Play\\FRIDAY";
+const EXE = `${ROOT}\\App\\FRIDAY.exe`;
+const UNINSTALLER = `${ROOT}\\App\\Uninstall FRIDAY.exe`;
+
+const deps = (over: Record<string, unknown> = {}) => ({
+  platform: "win32",
+  packaged: true,
+  portable: false,
+  execPath: EXE,
+  exists: (file: string) => file === UNINSTALLER,
+  readRegistry: (_key: string, name: string) =>
+    name === "WorkspacePath" || name === "OwnedRoot" ? ROOT : null,
+  ...over,
+});
+
+describe("what the in-app entry can do on this install", () => {
+  it("finds the installed uninstaller next to FRIDAY.exe and knows a folder FRIDAY made", () => {
+    const info = uninstall.describe(deps());
+    expect(info).toMatchObject({
+      supported: true,
+      product: "FRIDAY",
+      uninstaller: UNINSTALLER,
+      root: ROOT,
+      owned: true,
+      eraseAvailable: true,
+    });
+  });
+
+  it("an adopted folder (no OwnedRoot mark, or another folder) is not owned", () => {
+    expect(
+      uninstall.describe(
+        deps({ readRegistry: (_k: string, n: string) => (n === "WorkspacePath" ? ROOT : null) }),
+      ).owned,
+    ).toBe(false);
+    expect(
+      uninstall.describe(
+        deps({
+          readRegistry: (_k: string, n: string) => (n === "WorkspacePath" ? ROOT : "D:\\Other"),
+        }),
+      ).owned,
+    ).toBe(false);
+    // The same folder spelled differently still matches.
+    expect(
+      uninstall.describe(
+        deps({
+          readRegistry: (_k: string, n: string) =>
+            n === "OwnedRoot" ? `${ROOT.toLowerCase()}\\` : ROOT,
+        }),
+      ).owned,
+    ).toBe(true);
+  });
+
+  it("is unavailable, with a plain reason, for a portable run, a source checkout, another OS and a missing uninstaller", () => {
+    const portable = uninstall.describe(
+      deps({ portable: true, portableData: "E:\\FRIDAY-Portable-Data" }),
+    );
+    expect(portable).toMatchObject({
+      supported: false,
+      portable: true,
+      dataFolder: "E:\\FRIDAY-Portable-Data",
+    });
+    expect(portable.reason).toContain("no uninstaller");
+    expect(uninstall.describe(deps({ packaged: false })).supported).toBe(false);
+    expect(uninstall.describe(deps({ platform: "linux" })).supported).toBe(false);
+    expect(uninstall.describe(deps({ exists: () => false })).reason).toContain("Apps");
+    expect(uninstall.describe(deps({ execPath: "D:\\Tools\\FRIDAY.exe" })).supported).toBe(false);
+  });
+
+  it("FRIDAY Test uses its own uninstaller and never erases", () => {
+    const testExe = `${ROOT}\\TestApp\\FRIDAY.exe`;
+    const info = uninstall.describe(
+      deps({
+        execPath: testExe,
+        exists: (f: string) => f === `${ROOT}\\TestApp\\Uninstall FRIDAY Test.exe`,
+      }),
+    );
+    expect(info).toMatchObject({
+      supported: true,
+      product: "FRIDAY Test",
+      eraseAvailable: false,
+      owned: false,
+    });
+    expect(uninstall.launchPlan(info, "erase", { platform: "win32" })).toBeNull();
+  });
+});
+
+describe("the confirmation names exactly what the uninstaller will remove", () => {
+  it("erase on an owned folder names the whole folder; on an adopted one only the data folders", () => {
+    const owned = uninstall.confirmation(uninstall.describe(deps()), "erase");
+    expect(owned.detail).toContain(`The WHOLE folder ${ROOT} goes`);
+    expect(owned.detail).toContain("any file of yours inside it");
+    expect(owned.detail).toContain("cannot be undone");
+    const adopted = uninstall.confirmation(
+      uninstall.describe(deps({ readRegistry: () => null })),
+      "erase",
+    );
+    expect(adopted.detail).not.toContain("WHOLE");
+    expect(adopted.detail).toContain("your other files stay");
+    expect(owned.buttons).toEqual(["Erase all data and uninstall", "Cancel"]);
+  });
+
+  it("keep says the data, installations and downloads stay and a reinstall continues from them", () => {
+    const keep = uninstall.confirmation(uninstall.describe(deps()), "keep");
+    expect(keep.detail).toContain("Your data, installations and downloads");
+    expect(keep.detail).toContain("installing FRIDAY again continues from them");
+  });
+});
+
+describe("the launch", () => {
+  const info = uninstall.describe(deps());
+
+  it("waits for FRIDAY to exit and runs the uninstaller silently, with the path in the environment only", () => {
+    const keep = uninstall.launchPlan(info, "keep", {
+      pid: 4242,
+      systemRoot: "C:\\Windows",
+      platform: "win32",
+    })!;
+    expect(keep.command).toBe("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+    expect(keep.args.join(" ")).toContain("Wait-Process -Id");
+    expect(keep.args.join(" ")).not.toContain(ROOT);
+    expect(keep.options.env).toMatchObject({
+      FRIDAY_UNINSTALL_EXE: UNINSTALLER,
+      FRIDAY_UNINSTALL_ARGS: "/S",
+      FRIDAY_UNINSTALL_PID: "4242",
+    });
+    expect(keep.options).toMatchObject({ detached: true, windowsHide: true });
+    const erase = uninstall.launchPlan(info, "erase", { pid: 1, platform: "win32" })!;
+    expect(erase.options.env.FRIDAY_UNINSTALL_ARGS).toBe("/S /DELETEDATA");
+  });
+
+  it("refuses an unknown mode and a plan for something that is not installed", () => {
+    expect(uninstall.launchPlan(info, "everything", { platform: "win32" })).toBeNull();
+    expect(
+      uninstall.launchPlan({ ...info, supported: false }, "keep", { platform: "win32" }),
+    ).toBeNull();
+  });
+});
+
+describe("running it", () => {
+  it("asks first; a No starts nothing and does not close FRIDAY", async () => {
+    const spawn = vi.fn();
+    const shutdown = vi.fn();
+    const result = await uninstall.run("erase", {
+      ...deps(),
+      confirm: async () => false,
+      spawn,
+      shutdown,
+    });
+    expect(result).toMatchObject({ ok: false, declined: true });
+    expect(spawn).not.toHaveBeenCalled();
+    expect(shutdown).not.toHaveBeenCalled();
+  });
+
+  it("a Yes starts the hidden helper, then closes FRIDAY", async () => {
+    const child = { unref: vi.fn() };
+    const spawn = vi.fn(() => child);
+    const shutdown = vi.fn();
+    const confirm = vi.fn(async () => true);
+    const result = await uninstall.run("keep", { ...deps(), pid: 7, confirm, spawn, shutdown });
+    expect(result).toMatchObject({ ok: true, launched: true, mode: "keep", root: ROOT });
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(spawn).toHaveBeenCalledOnce();
+    expect(child.unref).toHaveBeenCalled();
+    expect(shutdown).toHaveBeenCalledOnce();
+  });
+
+  it("a helper that cannot start is an error and FRIDAY stays open", async () => {
+    const shutdown = vi.fn();
+    const result = await uninstall.run("keep", {
+      ...deps(),
+      confirm: async () => true,
+      spawn: () => {
+        throw new Error("EACCES");
+      },
+      shutdown,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("EACCES");
+    expect(shutdown).not.toHaveBeenCalled();
+  });
+
+  it("portable, an unknown mode and a missing uninstaller never reach the dialog", async () => {
+    const confirm = vi.fn(async () => true);
+    expect((await uninstall.run("keep", { ...deps({ portable: true }), confirm })).ok).toBe(false);
+    expect((await uninstall.run("wipe", { ...deps(), confirm })).ok).toBe(false);
+    expect((await uninstall.run("keep", { ...deps({ exists: () => false }), confirm })).ok).toBe(
+      false,
+    );
+    expect(confirm).not.toHaveBeenCalled();
+  });
+});
+
+describe("the wiring", () => {
+  const root = path.resolve(__dirname, "../..");
+  const read = (rel: string) => readFileSync(path.join(root, rel), "utf8");
+
+  it("is one handler pair in main, exposed by preload and the typed bridge, and mounted in Settings -> Updates", () => {
+    const main = read("electron/main.cjs");
+    expect(main).toContain('ipcMain.handle("app:uninstall-info"');
+    expect(main).toContain('ipcMain.handle("app:uninstall"');
+    expect(main).toContain('require("./app-uninstall.cjs")');
+    expect(read("electron/preload.cjs")).toContain('ipcRenderer.invoke("app:uninstall", { mode })');
+    expect(read("electron/ipc-budget-table.cjs")).toContain('"app:uninstall": "long-job"');
+    expect(read("src/lib/friday/desktop.ts")).toContain("export async function uninstallApp");
+    expect(read("src/routes/settings.tsx")).toContain("<RepairAndRemove />");
+  });
+
+  it("the page has loading, unavailable, error-with-Retry states and no path in its text", () => {
+    const ui = read("src/components/friday/settings/RepairAndRemove.tsx");
+    expect(ui).toContain("Checking how FRIDAY is installed...");
+    expect(ui).toContain("Retry");
+    expect(ui).toContain("Uninstall, keep my data");
+    expect(ui).toContain("Uninstall and erase all data");
+    expect(ui).not.toContain("Uninstall FRIDAY.exe");
+  });
+});

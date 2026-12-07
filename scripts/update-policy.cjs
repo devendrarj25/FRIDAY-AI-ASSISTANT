@@ -54,11 +54,26 @@ function due(topic, { env = process.env, root = ROOT, now = Date.now() } = {}) {
   return !Number.isFinite(last) || now - last >= DAY_MS || now < last;
 }
 
-/** Record that `topic` was looked at, so the next ask within a day is skipped. */
-function markChecked(topic, { root = ROOT, now = Date.now() } = {}) {
+/**
+ * Is `topic` to be looked at in THIS run? Every run looks (the newest release is the rule), but once per run id: setup,
+ * Doctor and the build share FRIDAY_RUN_ID, so the stage that already looked has recorded it and the others do not ask
+ * again. A run without an id looks every time. Switched off (CI, offline, FRIDAY_SETUP_UPDATE=0) never looks.
+ */
+function dueThisRun(topic, { env = process.env, root = ROOT } = {}) {
+  const how = mode(env);
+  if (how === "off") return false;
+  const runId = String(env.FRIDAY_RUN_ID || "").trim();
+  if (!runId) return true;
+  return String(readStamps(root)[`${topic}.runId`] || "") !== runId;
+}
+
+/** Record that `topic` was looked at (the day stamp, and the run id so the same run does not look again). */
+function markChecked(topic, { root = ROOT, now = Date.now(), env = process.env } = {}) {
   try {
     const stamps = readStamps(root);
     stamps[topic] = new Date(now).toISOString();
+    if (String(env.FRIDAY_RUN_ID || "").trim())
+      stamps[`${topic}.runId`] = String(env.FRIDAY_RUN_ID).trim();
     fs.mkdirSync(path.dirname(stampFile(root)), { recursive: true });
     fs.writeFileSync(stampFile(root), `${JSON.stringify(stamps, null, 2)}\n`);
   } catch {
@@ -66,4 +81,36 @@ function markChecked(topic, { root = ROOT, now = Date.now() } = {}) {
   }
 }
 
-module.exports = { DAY_MS, mode, due, markChecked, stampFile };
+/**
+ * The newest release `topic` saw at its last check: `{ <name>: <version> }` for what was still newer than the installed copy.
+ * Stored beside the day stamps under `<topic>.newest`, so a run with no check due can say "2.5.5 is out" with no network.
+ */
+function recordNewest(topic, versions, { root = ROOT, now = Date.now() } = {}) {
+  try {
+    const stamps = readStamps(root);
+    stamps[`${topic}.newest`] = { at: new Date(now).toISOString(), versions: { ...versions } };
+    fs.mkdirSync(path.dirname(stampFile(root)), { recursive: true });
+    fs.writeFileSync(stampFile(root), `${JSON.stringify(stamps, null, 2)}\n`);
+  } catch {
+    /* the line is a courtesy */
+  }
+}
+
+/** What recordNewest stored for `topic`, or {}. */
+function readNewest(topic, { root = ROOT } = {}) {
+  const row = readStamps(root)[`${topic}.newest`];
+  return row && typeof row === "object" && row.versions && typeof row.versions === "object"
+    ? row.versions
+    : {};
+}
+
+module.exports = {
+  DAY_MS,
+  mode,
+  due,
+  dueThisRun,
+  markChecked,
+  stampFile,
+  recordNewest,
+  readNewest,
+};

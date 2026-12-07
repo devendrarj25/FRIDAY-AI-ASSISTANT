@@ -15,20 +15,43 @@
  * download; it is exported here for scripts that already load this file.
  *
  * Exit 0 = the file is complete at --out; 1 = failed (a cut connection keeps the .part file for the next run, any other failure leaves nothing); 2 = bad arguments; 3 = this machine
- * reaches the network through a proxy, which this script does not use, so the caller uses its own transports.
+ * names a proxy this script cannot tunnel through (anything but an http:// address; an http:// proxy is used, through a
+ * CONNECT tunnel with TLS checked end to end), so the caller uses its own transports.
  * The row is written to stderr and stdout stays empty, so a PowerShell function that captures its output still shows
  * the bar. TLS stays fully on: only https is followed, redirects included.
  */
 "use strict";
 
+// libuv writes files on a pool of 4 threads; a 16-connection download needs more, or the disk queue caps the speed.
+// It must be set before the first file call, so it is the first thing this script does.
+if (!process.env.UV_THREADPOOL_SIZE) process.env.UV_THREADPOOL_SIZE = "16";
 const crypto = require("node:crypto");
 const fs = require("node:fs");
+const http = require("node:http");
 const https = require("node:https");
+const tls = require("node:tls");
 const path = require("node:path");
 
 const MAX_REDIRECTS = 10;
-const CONNECT_MS = 20_000;
+// A file is pulled as 8 MB ranges over up to 16 connections (a CDN that caps each connection leaves a fast line idle).
+const CHUNK_BYTES = 8 * 1024 ** 2;
+const POOL_CONNECTIONS = 16;
+// Writes are made in big pieces, never the 16 KB default of a write stream.
+const WRITE_BUFFER = 1024 ** 2;
+const SAVE_TABLE_MS = 1500;
+// The converter bundle is many small files: a few at once over the shared keep-alive agent, each asked again on a transient answer.
+const BUNDLE_CONNECTIONS = 6;
+const BUNDLE_TRIES = 4;
+// The wait for the response headers: a CDN that redirects cold (Hugging Face to its xet bridge, a GitHub release to a signed
+// objects address) can take longer than 20 s on a slow or high-latency line, and that is not a failed connection.
+const CONNECT_MS = 45_000;
+// A request that got no response at all (a connect timeout, a reset, a transient DNS answer) is made again this often.
+const FIRST_BYTE_RETRIES = 2;
 const IDLE_MS = 30_000;
+// A file this small (a script, one module) is done before a progress row could be read: only the closing row is printed.
+const SMALL_BYTES = 1024 ** 2;
+// The longest name a row shows whole (the board shortens the middle of a longer one, never the end).
+const NAME_WIDTH = 32;
 
 /** One argument value after its flag, or "". */
 function argValue(argv, flag) {
@@ -67,12 +90,166 @@ function interrupted(message) {
   return Object.assign(new Error(message), { keepPart: true });
 }
 
-/** One GET that follows redirects and hands the final 200 or 206 response to `onResponse`. */
-function request(url, headers, onResponse, redirects = 0, signal = null) {
+/** The proxy the environment names for this host: an http:// address, "" for none or when NO_PROXY lists the host. */
+function proxyFor(host, env = process.env) {
+  const raw = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
+    .map((name) => String(env[name] || "").trim())
+    .find(Boolean);
+  if (!raw) return "";
+  const skip = String(env.NO_PROXY || env.no_proxy || "")
+    .split(",")
+    .map((item) => item.trim().toLowerCase().replace(/^\./, ""))
+    .filter(Boolean);
+  const name = String(host || "").toLowerCase();
+  if (skip.some((item) => item === "*" || name === item || name.endsWith(`.${item}`))) return "";
+  return raw;
+}
+
+/** True when every proxy this environment names is one this script can tunnel through (http://host:port). */
+function proxyUsable(env = process.env) {
+  const named = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
+    .map((name) => String(env[name] || "").trim())
+    .filter(Boolean);
+  return named.every((raw) => {
+    try {
+      const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `http://${raw}`);
+      return url.protocol === "http:" && Boolean(url.hostname);
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** An https agent that reaches the server through an HTTP proxy's CONNECT tunnel, TLS verified end to end. */
+class TunnelAgent extends https.Agent {
+  constructor(proxy) {
+    super({ keepAlive: true, maxSockets: 2 * POOL_CONNECTIONS, ...trust() });
+    this.ca = trust().ca;
+    this.proxy = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(proxy) ? proxy : `http://${proxy}`);
+  }
+
+  createConnection(options, callback) {
+    const target = `${options.host || options.hostname}:${options.port || 443}`;
+    const headers = { Host: target };
+    if (this.proxy.username) {
+      const login = `${decodeURIComponent(this.proxy.username)}:${decodeURIComponent(this.proxy.password)}`;
+      headers["Proxy-Authorization"] = `Basic ${Buffer.from(login).toString("base64")}`;
+    }
+    const req = http.request({
+      host: this.proxy.hostname,
+      port: Number(this.proxy.port) || 80,
+      method: "CONNECT",
+      path: target,
+      headers,
+      timeout: CONNECT_MS,
+    });
+    req.once("connect", (res, socket) => {
+      if (res.statusCode !== 200) {
+        socket.destroy();
+        callback(new Error(`the proxy refused the tunnel (HTTP ${res.statusCode})`));
+        return;
+      }
+      const secure = tls.connect({
+        socket,
+        servername: options.servername || options.host || options.hostname,
+        ...(this.ca ? { ca: this.ca } : {}),
+      });
+      callback(null, secure);
+    });
+    req.once("timeout", () => req.destroy(new Error("the proxy did not answer")));
+    req.once("error", (error) => callback(error));
+    req.end();
+  }
+}
+
+/**
+ * The roots this process trusts: Node's own plus the operating system's store (a company proxy or an antivirus that
+ * inspects TLS has its root only there), read at run time with the same helper the app's own downloads use. `{}` keeps
+ * Node's default.
+ */
+function trust() {
+  try {
+    return require("./electron-module.cjs").load("net-fetch.cjs").trustOptions();
+  } catch {
+    return {};
+  }
+}
+
+// Connect options of every socket: 500 ms per address before the next is tried (IPv6 then IPv4, happy eyeballs).
+const CONNECT_OPTIONS = { autoSelectFamily: true, autoSelectFamilyAttemptTimeout: 500 };
+
+const agents = new Map();
+/** One keep-alive agent per route for the whole run, so the pool's chunks reuse their TLS connections. */
+function sharedAgent(url = "") {
+  if (typeof https.Agent !== "function") return undefined;
+  let host = "";
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    host = "";
+  }
+  const proxy = host ? proxyFor(host) : "";
+  const key = proxy || "direct";
+  if (!agents.has(key)) {
+    try {
+      agents.set(
+        key,
+        proxy
+          ? new TunnelAgent(proxy)
+          : new https.Agent({
+              keepAlive: true,
+              maxSockets: 2 * POOL_CONNECTIONS,
+              ...CONNECT_OPTIONS,
+              ...trust(),
+            }),
+      );
+    } catch {
+      return undefined;
+    }
+  }
+  return agents.get(key);
+}
+
+/**
+ * One GET that follows redirects and hands the final 200 or 206 response to `onResponse`. A try that failed before any
+ * response arrived is repeated (FIRST_BYTE_RETRIES times, with a growing pause), so a slow first byte is not a failure;
+ * once a response is being read the stall and resume logic of the caller takes over.
+ */
+async function request(url, headers, onResponse, redirects = 0, signal = null) {
+  for (let tries = 0; ; tries += 1) {
+    let responded = false;
+    try {
+      return await requestOnce(
+        url,
+        headers,
+        (res, finalUrl) => {
+          responded = true;
+          return onResponse(res, finalUrl);
+        },
+        redirects,
+        signal,
+      );
+    } catch (error) {
+      const kind = require("./electron-module.cjs")
+        .load("net-cause.cjs")
+        .classifyNetworkError(error).kind;
+      const early =
+        !responded && !error.status && ["timeout", "reset", "dns", "network"].includes(kind);
+      if (!early || tries >= FIRST_BYTE_RETRIES || signal?.aborted) throw error;
+      await new Promise((resume) => setTimeout(resume, 400 * (tries + 1)));
+    }
+  }
+}
+
+function requestOnce(url, headers, onResponse, redirects = 0, signal = null) {
   return new Promise((resolve, reject) => {
     const req = https.get(
       url,
-      { headers: { "User-Agent": "FRIDAY-Setup", ...headers }, timeout: CONNECT_MS },
+      {
+        headers: { "User-Agent": "FRIDAY-Setup", "Accept-Encoding": "identity", ...headers },
+        timeout: CONNECT_MS,
+        agent: sharedAgent(url),
+      },
       (res) => {
         const status = Number(res.statusCode || 0);
         if ([301, 302, 303, 307, 308].includes(status) && res.headers.location) {
@@ -80,14 +257,17 @@ function request(url, headers, onResponse, redirects = 0, signal = null) {
           const next = nextUrl(url, res.headers.location);
           if (!next) return reject(new Error(`redirect to a URL that is not https`));
           if (redirects >= MAX_REDIRECTS) return reject(new Error("too many redirects"));
-          return request(next, headers, onResponse, redirects + 1, signal).then(resolve, reject);
+          return requestOnce(next, headers, onResponse, redirects + 1, signal).then(
+            resolve,
+            reject,
+          );
         }
         if (status !== 200 && status !== 206) {
           res.resume();
           return reject(Object.assign(new Error(`HTTP ${status}`), { status }));
         }
         res.setTimeout(IDLE_MS, () => req.destroy(interrupted("the connection went quiet")));
-        return onResponse(res).then(resolve, reject);
+        return onResponse(res, url).then(resolve, reject);
       },
     );
     req.on("timeout", () => req.destroy(interrupted("connection timed out")));
@@ -115,50 +295,291 @@ function parseContentRange(value) {
 }
 
 /**
- * One try: continue after the `have` bytes already kept when there are any (a Range request), start over on a 200.
- * A 206 counts only when its range begins exactly at `have`; anything else asks for a clean restart.
+ * Write a 200 or 206 response into `part`: appended after the `have` bytes already kept on a 206 that begins exactly at
+ * `have`, from scratch on a 200. A 206 anywhere else asks for a clean restart.
  */
+function streamResponse(res, part, have, onProgress) {
+  return new Promise((resolve, reject) => {
+    const status = Number(res.statusCode || 0);
+    let done = 0;
+    let total = 0;
+    if (status === 206) {
+      const range = parseContentRange(res.headers["content-range"]);
+      if (have <= 0 || !range || range.start !== have) {
+        res.resume();
+        return reject(
+          Object.assign(new Error("the server sent the wrong range"), { restart: true }),
+        );
+      }
+      done = have;
+      total = range.total || have + Number(res.headers["content-length"] || 0);
+    } else {
+      total = Number(res.headers["content-length"] || 0);
+    }
+    const sink = fs.createWriteStream(part, {
+      flags: status === 206 ? "a" : "w",
+      highWaterMark: WRITE_BUFFER,
+    });
+    const cut = (error) => sink.end(() => reject(error));
+    res.on("data", (chunk) => {
+      done += chunk.length;
+      onProgress({ bytesDone: done, bytesTotal: total });
+    });
+    res.on("error", (error) => cut(Object.assign(error, { keepPart: true })));
+    res.on("aborted", () => cut(interrupted("the connection was cut")));
+    sink.on("error", reject);
+    sink.on("finish", () => {
+      if (total && done !== total) reject(new Error(`got ${done} of ${total} bytes`));
+      else resolve(done);
+    });
+    res.pipe(sink);
+  });
+}
+
+/** One try: continue after the `have` bytes already kept when there are any (a Range request), start over on a 200. */
 function attempt(url, part, have, onProgress, signal = null) {
   const headers = have > 0 ? { Range: `bytes=${have}-` } : {};
-  return request(
-    url,
-    headers,
-    (res) =>
-      new Promise((resolve, reject) => {
-        const status = Number(res.statusCode || 0);
-        let done = 0;
-        let total = 0;
-        if (status === 206) {
-          const range = parseContentRange(res.headers["content-range"]);
-          if (have <= 0 || !range || range.start !== have) {
-            res.resume();
-            return reject(
-              Object.assign(new Error("the server sent the wrong range"), { restart: true }),
-            );
-          }
-          done = have;
-          total = range.total || have + Number(res.headers["content-length"] || 0);
-        } else {
-          total = Number(res.headers["content-length"] || 0);
+  return request(url, headers, (res) => streamResponse(res, part, have, onProgress), 0, signal);
+}
+
+/** The range table a pool leaves beside its part (the same file the download engine clears with the part). */
+function readTable(file, total) {
+  try {
+    const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+    const rows = Array.isArray(saved && saved.segments) ? saved.segments : [];
+    const ok =
+      saved.total === total &&
+      rows.length > 0 &&
+      rows.every(
+        (r) =>
+          Number.isInteger(r.start) &&
+          Number.isInteger(r.end) &&
+          Number.isInteger(r.got) &&
+          r.start <= r.end &&
+          r.got >= 0 &&
+          r.got <= r.end - r.start + 1,
+      );
+    return ok ? rows.map((r) => ({ start: r.start, end: r.end, got: r.got })) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The file as chunks of CHUNK_BYTES; the first is the one the opening request asks for. */
+function planChunks(total) {
+  const rows = [];
+  for (let start = 0; start < total; start += CHUNK_BYTES) {
+    rows.push({ start, end: Math.min(total - 1, start + CHUNK_BYTES - 1), got: 0 });
+  }
+  return rows;
+}
+
+/**
+ * Write one ranged response into the part at its own offset (positional writes, so chunks need no order). The socket
+ * is paused while more than WRITE_BUFFER bytes wait for the disk, and read again when they are written. `want` is the
+ * number of bytes this response must carry; fewer is a cut connection.
+ */
+function pipeRange(res, fd, row, want, onBytes, clock = Date.now) {
+  return new Promise((resolve, reject) => {
+    let pending = 0;
+    let received = 0;
+    let writing = Promise.resolve();
+    let failed = false;
+    // The pieces of one socket are gathered into WRITE_BUFFER writes (a socket hands out 16 KB records: one write each
+    // would flood the disk threads). The row counter moves when a gathered piece is queued, so a retry asks only for
+    // what was really written; a cut connection still writes what it had gathered.
+    let gathered = [];
+    let gatheredBytes = 0;
+    let lastFlush = clock();
+    const fail = (error) => {
+      if (failed) return;
+      failed = true;
+      res.destroy();
+      reject(error);
+    };
+    const flush = () => {
+      if (!gatheredBytes) return;
+      const buffer = gathered.length === 1 ? gathered[0] : Buffer.concat(gathered, gatheredBytes);
+      gathered = [];
+      gatheredBytes = 0;
+      lastFlush = clock();
+      const at = row.start + row.got;
+      row.got += buffer.length;
+      onBytes(buffer.length);
+      writing = writing.then(
+        () =>
+          new Promise((done) => {
+            fs.write(fd, buffer, 0, buffer.length, at, (error) => {
+              pending -= buffer.length;
+              if (error) fail(error);
+              else if (pending <= WRITE_BUFFER) res.resume();
+              done();
+            });
+          }),
+      );
+    };
+    res.on("data", (chunk) => {
+      if (failed) return;
+      pending += chunk.length;
+      received += chunk.length;
+      gathered.push(chunk);
+      gatheredBytes += chunk.length;
+      // A full piece goes out at once; a slow line also flushes every 250 ms so its progress and disk stay current.
+      if (gatheredBytes >= WRITE_BUFFER || clock() - lastFlush >= 250) flush();
+      if (pending > WRITE_BUFFER * 4) res.pause();
+    });
+    // A cut connection first writes what it had gathered (the file closes right after the failure is reported).
+    const cutAfterWrites = (error) => {
+      flush();
+      writing.then(() => fail(error));
+    };
+    res.on("error", (error) => cutAfterWrites(Object.assign(error, { keepPart: true })));
+    res.on("aborted", () => cutAfterWrites(interrupted("the connection was cut")));
+    res.on("end", () => {
+      flush();
+      writing.then(() => {
+        if (failed) return;
+        if (want && received < want) fail(interrupted("the connection ended early"));
+        else resolve();
+      });
+    });
+  });
+}
+
+/** True while the chunk still misses bytes. */
+const open = (row) => row.got < row.end - row.start + 1;
+
+/**
+ * The parallel path. The first request asks for the first 8 MB with a Range header: a 200 answer means the server does
+ * not do ranges (its body is read as one stream); a 206 gives the total, and the chunks are then taken by up to
+ * `connections` workers at once, each writing at its own offset while the first chunk is still arriving. The range
+ * table (`<part>.json`) records what each chunk holds, so a cut run continues where it stopped.
+ * Resolves `{ mode: "plain" }` (read as one stream), `{ mode: "pool" }` (part complete) or `{ mode: "unranged" }`
+ * (the answer was not usable: the caller falls back to the single stream).
+ */
+async function pooled(url, part, onProgress, options) {
+  const table = `${part}.json`;
+  const link = new AbortController();
+  const stop = () => link.abort();
+  options.signal?.addEventListener("abort", stop, { once: true });
+  let fd = null;
+  let rows = null;
+  let total = 0;
+  let live = url;
+  let lastSave = 0;
+  const sum = () => rows.reduce((n, r) => n + r.got, 0);
+  const save = () => {
+    try {
+      fs.writeFileSync(table, JSON.stringify({ total, segments: rows }));
+    } catch {
+      /* the table only allows a later resume */
+    }
+  };
+  const bytes = () => {
+    onProgress({ bytesDone: sum(), bytesTotal: total });
+    const at = Date.now();
+    if (at - lastSave >= SAVE_TABLE_MS) {
+      lastSave = at;
+      save();
+    }
+  };
+  const jobs = [];
+  let covered = null; // the chunk the opening response is writing
+  let failure = null;
+  const note = (error) => {
+    failure = failure || error;
+    link.abort();
+  };
+  try {
+    const first = await request(
+      url,
+      { Range: `bytes=0-${CHUNK_BYTES - 1}` },
+      async (res, finalUrl) => {
+        if (Number(res.statusCode) !== 206) {
+          await streamResponse(res, part, 0, onProgress);
+          return "plain";
         }
-        const sink = fs.createWriteStream(part, { flags: status === 206 ? "a" : "w" });
-        const cut = (error) => sink.end(() => reject(error));
-        res.on("data", (chunk) => {
-          done += chunk.length;
-          onProgress({ bytesDone: done, bytesTotal: total });
-        });
-        res.on("error", (error) => cut(Object.assign(error, { keepPart: true })));
-        res.on("aborted", () => cut(interrupted("the connection was cut")));
-        sink.on("error", reject);
-        sink.on("finish", () => {
-          if (total && done !== total) reject(new Error(`got ${done} of ${total} bytes`));
-          else resolve(done);
-        });
-        res.pipe(sink);
-      }),
-    0,
-    signal,
-  );
+        const range = parseContentRange(res.headers["content-range"]);
+        if (!range || range.start !== 0 || !range.total) {
+          res.destroy();
+          return "unranged";
+        }
+        total = range.total;
+        live = finalUrl;
+        rows = readTable(table, total) || planChunks(total);
+        fs.mkdirSync(path.dirname(part), { recursive: true });
+        fd = fs.openSync(part, fs.existsSync(part) ? "r+" : "w+");
+        fs.ftruncateSync(fd, total);
+        const head = rows[0];
+        if (head.got === 0) {
+          const want = Number(res.headers["content-length"] || 0);
+          // The first answer is chunk 0 itself: it arrives while the workers already take the other chunks.
+          covered = head;
+          jobs.push(pipeRange(res, fd, head, want, bytes).catch(note));
+        } else res.destroy();
+        return "ranged";
+      },
+      0,
+      link.signal,
+    );
+    if (first !== "ranged") return first === "plain" ? "plain" : "unranged";
+    save();
+    // Chunk 0 is being written by the first response; it joins the queue again only if more of it is missing then.
+    const queue = rows.filter((r) => r !== covered && open(r));
+    const worker = async () => {
+      for (;;) {
+        const row = queue.shift();
+        if (!row || failure) return;
+        for (let tries = 0; ; tries += 1) {
+          try {
+            await request(
+              live,
+              { Range: `bytes=${row.start + row.got}-${row.end}` },
+              async (res) => {
+                const range = parseContentRange(res.headers["content-range"]);
+                if (
+                  Number(res.statusCode) !== 206 ||
+                  !range ||
+                  range.start !== row.start + row.got
+                ) {
+                  res.destroy();
+                  throw Object.assign(new Error("the server sent the wrong range"), {
+                    rangeless: true,
+                  });
+                }
+                await pipeRange(res, fd, row, row.end - row.start + 1 - row.got, bytes);
+              },
+              0,
+              link.signal,
+            );
+            break;
+          } catch (error) {
+            if (link.signal.aborted || error.rangeless) throw error;
+            const client = error.status >= 400 && error.status < 500 && error.status !== 429;
+            if (client && live !== url && tries === 0) {
+              live = url; // a signed address may have expired: ask the first one again
+              continue;
+            }
+            if (client || tries >= 3) throw error;
+            await new Promise((resume) => setTimeout(resume, 200 * (tries + 1)));
+          }
+        }
+      }
+    };
+    const count = Math.max(1, Math.min(options.connections || POOL_CONNECTIONS, queue.length || 1));
+    await Promise.all([...jobs, ...Array.from({ length: count }, () => worker().catch(note))]);
+    if (failure) {
+      if (options.signal?.aborted) throw interrupted("the download was stopped");
+      throw Object.assign(failure, { keepPart: !failure.rangeless });
+    }
+    onProgress({ bytesDone: total, bytesTotal: total });
+    return "pool";
+  } finally {
+    options.signal?.removeEventListener("abort", stop);
+    if (fd !== null) fs.closeSync(fd);
+    if (rows && sum() < total) save();
+    else if (rows) fs.rmSync(table, { force: true });
+  }
 }
 
 /**
@@ -169,10 +590,28 @@ function attempt(url, part, have, onProgress, signal = null) {
 async function fetchFile(url, out, onProgress = () => {}, options = {}) {
   const part = `${out}.part`;
   fs.mkdirSync(path.dirname(out), { recursive: true });
+  const table = `${part}.json`;
   let have = keptBytes(part);
-  if (have === 0) fs.rmSync(part, { force: true });
+  // A part with a range table belongs to the pool; a part without one continues as one stream (and the reverse).
+  const poolPart = fs.existsSync(table);
+  const usePool = options.parallel === true && !options.noRange && (have === 0 || poolPart);
+  if (have === 0 || (poolPart && !usePool)) {
+    fs.rmSync(part, { force: true });
+    fs.rmSync(table, { force: true });
+    have = 0;
+  }
   try {
-    for (let tries = 0; ; tries += 1) {
+    if (usePool) {
+      const mode = await pooled(url, part, onProgress, options);
+      if (mode === "unranged") options.onNoRange?.();
+      if (mode !== "unranged") have = -1;
+      else {
+        fs.rmSync(part, { force: true });
+        fs.rmSync(table, { force: true });
+        have = 0;
+      }
+    }
+    for (let tries = 0; have >= 0; tries += 1) {
       try {
         await attempt(url, part, have, onProgress, options.signal || null);
         break;
@@ -189,7 +628,10 @@ async function fetchFile(url, out, onProgress = () => {}, options = {}) {
     fs.renameSync(part, out);
     return fs.statSync(out).size;
   } catch (error) {
-    if (!(error && error.keepPart && keptBytes(part) > 0)) fs.rmSync(part, { force: true });
+    if (!(error && error.keepPart && keptBytes(part) > 0)) {
+      fs.rmSync(part, { force: true });
+      fs.rmSync(table, { force: true });
+    }
     throw error;
   }
 }
@@ -197,14 +639,17 @@ async function fetchFile(url, out, onProgress = () => {}, options = {}) {
 /**
  * The row printer: a redrawn coloured row on a console, a plain line every tenth in a log. Called with
  * `state = "done"` (and `{ sha: true }` when the file's SHA-256 was checked) it prints the closing row: the size,
- * the time it took, the average speed of the bytes fetched in this run and `sha256 ok`.
+ * the time it took, the average speed of the bytes fetched in this run and `sha256 ok`. A file under 1 MB (the pinned
+ * converter script is 23 KB) prints that closing row only, once, never a progress row per tenth.
  */
 function makeReporter(label, stream = process.stderr, env = process.env, now = Date.now) {
   const board = require("./download-board.cjs");
   const { rollingSpeed } = require("./live-console.cjs");
+  const { hideCursor, showCursor } = require("./console-probe.cjs");
+  const { consoleWidth, fit: fitText } = require("./console-table.cjs");
   const tty = Boolean(stream && stream.isTTY);
   const colour = board.colourWanted(stream, env);
-  const idWidth = Math.min(24, Math.max(8, label.length));
+  const idWidth = Math.min(NAME_WIDTH, Math.max(8, label.length));
   const samples = [];
   let began = null;
   let firstBytes = 0;
@@ -223,31 +668,37 @@ function makeReporter(label, stream = process.stderr, env = process.env, now = D
       const seconds = (at - began) / 1000;
       const bytes = progress.bytesTotal || progress.bytesDone;
       if (tty) stream.write("\r\x1b[K");
+      showCursor(stream);
       board.reportDownloadDone(
         {
-          id: label.slice(0, 24),
+          id: label.slice(0, NAME_WIDTH),
           state: "done",
           bytesTotal: bytes,
           seconds,
+          // Time and speed are of THIS run's bytes; a resumed file also says how much was already on disk.
           speed: board.averageSpeed(Math.max(0, progress.bytesDone - firstBytes), seconds),
+          ...(firstBytes > 0 ? { kept: firstBytes } : {}),
           sha: Boolean(extra.sha),
         },
         { stream, env, idWidth },
       );
       return;
     }
+    // A small file gets its closing row only: no 0%, 10% ... 100% lines for a few kilobytes, on a console or in a log.
+    if (progress.bytesTotal > 0 && progress.bytesTotal < SMALL_BYTES) return;
     if (tty && at - lastDraw < 200) return;
     if (!tty && Math.floor(percent / 10) === lastTenth) return;
     lastDraw = at;
     lastTenth = Math.floor(percent / 10);
-    const speed = rollingSpeed(samples, at) / 1024 ** 2;
+    // MB/s of 1,000,000 bytes, the unit of every size and of the closing row (a MiB divisor read 4.9% low).
+    const speed = rollingSpeed(samples, at) / 1e6;
     const left =
       speed > 0 && progress.bytesTotal > progress.bytesDone
-        ? (progress.bytesTotal - progress.bytesDone) / 1024 ** 2 / speed
+        ? (progress.bytesTotal - progress.bytesDone) / 1e6 / speed
         : 0;
     const row = board.renderRow(
       {
-        id: label.slice(0, 24),
+        id: label.slice(0, NAME_WIDTH),
         state: "running",
         percent,
         bytesDone: progress.bytesDone,
@@ -256,9 +707,16 @@ function makeReporter(label, stream = process.stderr, env = process.env, now = D
         eta: left,
       },
       idWidth,
+      // The live row is cut to the console: a row that wraps leaves a stale copy of its first half on every redraw.
+      tty ? consoleWidth(env, stream) : undefined,
     );
-    const shown = colour ? board.paint(row, "running") : row;
-    stream.write(tty ? `\r${shown}\x1b[K` : `${shown}\n`);
+    if (!tty) {
+      stream.write(`${colour ? board.paint(row, "running") : row}\n`);
+      return;
+    }
+    const cut = fitText(row.split("\n")[0], consoleWidth(env, stream) - 1, { ellipsis: "" });
+    hideCursor(stream, env);
+    stream.write(`\r${colour ? board.paint(cut, "running") : cut}\x1b[K`);
   };
 }
 
@@ -331,46 +789,94 @@ async function bundle(argv) {
     );
     return 2;
   }
-  if (proxyConfigured()) return 3;
+  if (proxyConfigured() && !proxyUsable()) return 3;
   const report = makeReporter(label);
-  let total = 0;
+  let finished = 0; // bytes of the files that are complete
   let fetched = 0;
-  for (const [rel, sha] of entries) {
+  let checked = 0;
+  const live = new Map(); // bytes of the files still arriving
+  const draw = () => {
+    let moving = 0;
+    for (const bytes of live.values()) moving += bytes;
+    report({ bytesDone: finished + moving, bytesTotal: 0 });
+  };
+  let failure = null;
+  const queue = entries.slice();
+  // A transient answer (429 from raw.githubusercontent.com after many quick requests, a 5xx, a reset) is asked again
+  // with a growing pause; a hash mismatch or a 404 is final at once.
+  const one = async ([rel, sha]) => {
     const out = path.resolve(outDir, ...rel.split("/"));
-    try {
-      if (fs.existsSync(out) && sha256File(out) === sha) {
-        total += fs.statSync(out).size;
-        continue;
-      }
-      fs.rmSync(out, { force: true });
-      const result = await fetchVia(
-        { url: `${base}/${rel}`, out, sha256: sha, id: `${label}/${rel}` },
-        { onNotice: (line) => process.stderr.write(`[FRIDAY] ${label}: ${line}\n`) },
-      );
-      if (!result.ok) {
-        fs.rmSync(out, { force: true });
-        process.stderr.write(
-          failureText(`[FRIDAY] ${label}: ${rel}: ${result.error || "download failed"}`),
-        );
-        return 1;
-      }
-      total += result.bytes;
-      fetched += 1;
-    } catch (error) {
-      fs.rmSync(out, { force: true });
-      process.stderr.write(
-        failureText(`[FRIDAY] ${label}: ${rel}: ${String((error && error.message) || error)}`),
-      );
-      return 1;
+    if (fs.existsSync(out) && sha256File(out) === sha) {
+      finished += fs.statSync(out).size;
+      checked += 1;
+      return;
     }
+    for (let tries = 0; ; tries += 1) {
+      fs.rmSync(out, { force: true });
+      const id = `${label}/${rel}`;
+      let result;
+      try {
+        result = await fetchVia(
+          { url: `${base}/${rel}`, out, sha256: sha, id },
+          {
+            onProgress: (event) => {
+              if (event.phase !== "downloading") return;
+              live.set(rel, event.done || 0);
+              draw();
+            },
+            onNotice: () => {},
+          },
+        );
+      } catch (error) {
+        result = { ok: false, error: String((error && error.message) || error), triedSources: [] };
+      }
+      live.delete(rel);
+      if (result.ok) {
+        finished += result.bytes;
+        fetched += 1;
+        checked += 1;
+        draw();
+        return;
+      }
+      fs.rmSync(out, { force: true });
+      const text = String(result.error || "download failed");
+      const kind = require("./electron-module.cjs")
+        .load("net-cause.cjs")
+        .classifyNetworkError(text).kind;
+      const transient = ["rate", "server", "timeout", "reset", "network", "dns"].includes(kind);
+      const hash = (result.triedSources || []).some((row) => row.outcome === "hash");
+      if (!transient || hash || tries >= BUNDLE_TRIES - 1) {
+        throw new Error(`${rel}: ${text}`);
+      }
+      await new Promise((resume) => setTimeout(resume, 500 * 2 ** tries));
+    }
+  };
+  const worker = async () => {
+    while (queue.length && !failure) {
+      try {
+        await one(queue.shift());
+      } catch (error) {
+        failure = failure || error;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(BUNDLE_CONNECTIONS, entries.length) }, worker));
+  if (failure) {
+    process.stderr.write(failureText(`[FRIDAY] ${label}: ${String(failure.message || failure)}`));
+    return 1;
   }
+  const total = finished;
   report({ bytesDone: total, bytesTotal: total }, "done", { sha: true });
-  process.stderr.write(`[FRIDAY] ${label}: ${entries.length} files checked, ${fetched} fetched\n`);
+  process.stderr.write(`[FRIDAY] ${label}: ${checked} files checked, ${fetched} fetched\n`);
   return 0;
 }
 
 async function main(argv) {
+  // A direct run has none of what setup-windows.ps1 exports: the Windows store's roots and the Windows proxy.
+  await require("./net-env.cjs").prepareNetworkEnv();
   if (argv.includes("--bundle")) return bundle(argv);
+  if (argv.includes("--files")) return files(argv);
+  if (argv.includes("--lock-wheels")) return lockWheels(argv);
   const url = argValue(argv, "--url");
   const out = argValue(argv, "--out");
   const label = argValue(argv, "--label") || path.basename(out || "download");
@@ -387,7 +893,7 @@ async function main(argv) {
     );
     return 2;
   }
-  if (proxyConfigured()) return 3;
+  if (proxyConfigured() && !proxyUsable()) return 3;
   const report = makeReporter(label);
   let last = { bytesDone: 0, bytesTotal: 0 };
   try {
@@ -426,6 +932,246 @@ async function main(argv) {
 }
 
 /**
+ * Several large files, each pulled through the parallel pool with its own live row: `--files <json>` where the JSON is
+ * `[{ "url": "<https url>", "out": "<file>", "sha256": "<hex>", "label": "<name>" }]`. A file that already matches its
+ * SHA-256 is skipped; every other file is fetched and checked. The first failure stops with exit 1. Used for the wheels
+ * of pinned installs (torch and CUDA wheels are single files of gigabytes: one pip or uv stream per wheel is slow).
+ */
+async function files(argv) {
+  let list = null;
+  try {
+    list = JSON.parse(fs.readFileSync(argValue(argv, "--files"), "utf8"));
+  } catch {
+    list = null;
+  }
+  const rows = Array.isArray(list) ? list : [];
+  if (
+    !rows.length ||
+    rows.some(
+      (row) =>
+        !row ||
+        !/^https:\/\//i.test(String(row.url || "")) ||
+        !row.out ||
+        !/^[0-9a-f]{64}$/.test(String(row.sha256 || "")),
+    )
+  ) {
+    process.stderr.write(
+      "usage: node scripts/fetch-file.cjs --files <json [{url, out, sha256, label}]>\n",
+    );
+    return 2;
+  }
+  if (proxyConfigured() && !proxyUsable()) return 3;
+  return fetchList(rows);
+}
+
+/** Each row `{ url, out, sha256, label }` fetched through the pool with its own live row, a matching file skipped. */
+async function fetchList(rows) {
+  for (const row of rows) {
+    const out = path.resolve(row.out);
+    const label = String(row.label || path.basename(out));
+    try {
+      if (fs.existsSync(out) && sha256File(out) === row.sha256) continue;
+      const report = makeReporter(label);
+      let last = { bytesDone: 0, bytesTotal: 0 };
+      const result = await fetchVia(
+        { url: row.url, out, sha256: row.sha256, id: label },
+        {
+          onProgress: (event) => {
+            if (event.phase !== "downloading") return;
+            last = { bytesDone: event.done, bytesTotal: event.total || 0 };
+            report(last);
+          },
+          onNotice: (line) => process.stderr.write(`[FRIDAY] ${label}: ${line}\n`),
+        },
+      );
+      if (!result.ok) {
+        fs.rmSync(out, { force: true });
+        process.stderr.write(
+          failureText(`[FRIDAY] ${label}: ${result.error || "download failed"}`),
+        );
+        return 1;
+      }
+      report({ bytesDone: last.bytesDone || result.bytes, bytesTotal: result.bytes }, "done", {
+        sha: result.sha256Ok,
+      });
+    } catch (error) {
+      process.stderr.write(
+        failureText(`[FRIDAY] ${label}: ${String((error && error.message) || error)}`),
+      );
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/** The pinned entries of a hash lock: `{ name, version, hashes }` (name lower-cased, `-` for `_` and `.`). */
+function lockEntries(text) {
+  const out = [];
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const m = /^([A-Za-z0-9._-]+)==([^\s\\;]+)/.exec(line);
+    if (m)
+      out.push({ name: m[1].toLowerCase().replace(/[-_.]+/g, "-"), version: m[2], hashes: [] });
+    const h = /^\s+--hash=sha256:([0-9a-f]{64})/.exec(line);
+    if (h && out.length) out[out.length - 1].hashes.push(h[1]);
+  }
+  return out;
+}
+
+/**
+ * How well a wheel file name (PEP 427: `name-version(-build)?-python-abi-platform.whl`) fits an environment, or 0 when it
+ * does not fit at all. `tags` is `{ python: "cp314", platform: "win_amd64", freeThreaded: false }`; a missing `python` or
+ * `platform` fits nothing (a fetch-ahead never guesses). Ranks: 3 the exact interpreter ABI (cp314-cp314), 2 the stable ABI
+ * (cp39-abi3, only up to the interpreter and never with the free-threaded build), 1 pure Python (py3-none-any) or the
+ * interpreter-free platform wheel (py3-none-win_amd64). The free-threaded build (`cp314t`) only takes its own `t` wheels;
+ * a lower or higher cpXY, another platform and a Linux wheel for a Windows env are 0.
+ */
+function wheelFitRank(fileName, tags = {}) {
+  const base = String(fileName || "")
+    .replace(/\.whl$/i, "")
+    .split("-");
+  if (base.length < 5) return 0;
+  const [pyTags, abiTags, platTags] = base.slice(-3).map((part) => part.split("."));
+  const want = /^cp(\d)(\d+)$/.exec(String(tags.python || ""));
+  const platform = String(tags.platform || "").toLowerCase();
+  if (!want || !platform) return 0;
+  const minor = Number(want[2]);
+  const ownAbi = `${tags.python}${tags.freeThreaded ? "t" : ""}`;
+  const platformFits = platTags.some((plat) => {
+    const p = plat.toLowerCase();
+    if (p === "any" || p === platform) return true;
+    // manylinux/musllinux wheels fit a Linux env of the same architecture only.
+    const arch = /^(?:linux|manylinux[\w]*|musllinux[\w]*?)_?(x86_64|aarch64)$/.exec(p);
+    return Boolean(arch) && /^linux_/.test(platform) && platform.endsWith(`_${arch[1]}`);
+  });
+  if (!platformFits) return 0;
+  if (pyTags.includes(ownAbi) && abiTags.includes(ownAbi)) return 3;
+  if (
+    !tags.freeThreaded &&
+    abiTags.includes("abi3") &&
+    pyTags.some((py) => {
+      const m = /^cp(\d)(\d+)$/.exec(py);
+      return m && m[1] === want[1] && Number(m[2]) <= minor;
+    })
+  )
+    return 2;
+  const purePy = pyTags.some((py) => /^py\d*$/.test(py));
+  return purePy && abiTags.includes("none") ? 1 : 0;
+}
+
+/**
+ * Wheel links of a PEP 503 index page whose `#sha256=` fragment is one of `hashes`: `[{ url, sha256 }]`. With `tags` (see
+ * wheelFitRank) only wheels the environment can install are kept, best fit first (the exact ABI before the stable ABI before
+ * a pure wheel), the index order breaking ties; without `tags` every hash match is listed in page order.
+ */
+function wheelLinks(html, pageUrl, hashes, tags) {
+  const found = [];
+  const want = new Set(hashes);
+  for (const m of String(html || "").matchAll(/href=["']([^"']+)["']/gi)) {
+    const link = m[1].replace(/&amp;/g, "&");
+    const sha = /#sha256=([0-9a-f]{64})$/i.exec(link);
+    if (!sha || !want.has(sha[1].toLowerCase())) continue;
+    const url = nextUrl(pageUrl, link.replace(/#.*$/, ""));
+    if (!url || !/\.whl$/i.test(new URL(url).pathname)) continue;
+    const rank = tags
+      ? wheelFitRank(decodeURIComponent(new URL(url).pathname.split("/").pop()), tags)
+      : 1;
+    if (rank) found.push({ url, sha256: sha[1].toLowerCase(), rank });
+  }
+  const ordered = tags
+    ? found
+        .map((hit, i) => ({ hit, i }))
+        .sort((a, b) => b.hit.rank - a.hit.rank || a.i - b.i)
+        .map(({ hit }) => hit)
+    : found;
+  return ordered.map(({ url, sha256 }) => ({ url, sha256 }));
+}
+
+/** The text of one https page. */
+function pageText(url) {
+  return request(url, { Accept: "text/html" }, (res) => {
+    return new Promise((resolve, reject) => {
+      const parts = [];
+      res.on("data", (chunk) => parts.push(chunk));
+      res.on("error", reject);
+      res.on("end", () => resolve(Buffer.concat(parts).toString("utf8")));
+    });
+  });
+}
+
+/**
+ * The big wheels of a hash lock (torch, torchvision, torchaudio, triton, nvidia-*) through the parallel pool:
+ * `--lock-wheels <lock file> --out-dir <dir> --python-tag cp314 --platform-tag win_amd64 [--free-threaded] --index <simple
+ * index url>...`. Each wheel is found on the index pages by its SHA-256 AND by the environment's tags (the lock's hash set
+ * covers every Python and platform, so the hash alone would pick the first, oldest wheel), fetched in ranges and checked, and `<dir>/prefetched.txt` lists the lock lines (with every hash) of the wheels
+ * that are now in the folder, for `uv pip install --no-index --find-links <dir> --require-hashes --no-deps -r`.
+ * uv itself pulls one wheel over one connection; this is what uses the whole line for a multi-gigabyte wheel.
+ */
+async function lockWheels(argv) {
+  const lock = argValue(argv, "--lock-wheels");
+  const outDir = argValue(argv, "--out-dir");
+  const indexes = argValues(argv, "--index").map((u) => u.replace(/\/+$/, ""));
+  let entries = null;
+  try {
+    entries = lockEntries(fs.readFileSync(lock, "utf8"));
+  } catch {
+    entries = null;
+  }
+  if (!entries || !outDir || !indexes.length || indexes.some((u) => !/^https:\/\//i.test(u))) {
+    process.stderr.write(
+      "usage: node scripts/fetch-file.cjs --lock-wheels <lock> --out-dir <dir> --python-tag cp314 --platform-tag win_amd64 [--free-threaded] --index <https simple index>...\n",
+    );
+    return 2;
+  }
+  // Without the environment's own interpreter tag and platform nothing is fetched ahead: a wheel the environment cannot
+  // install (another Python ABI, another platform, the free-threaded build) is never downloaded; uv fetches its own.
+  const tags = {
+    python: String(argValue(argv, "--python-tag") || "").toLowerCase(),
+    platform: String(argValue(argv, "--platform-tag") || "").toLowerCase(),
+    freeThreaded: argv.includes("--free-threaded"),
+  };
+  if (!/^cp\d{2,}$/.test(tags.python) || !tags.platform) {
+    process.stderr.write(
+      "[FRIDAY] large wheels: the environment's Python tag and platform are not known, so nothing is fetched ahead\n",
+    );
+    fs.mkdirSync(outDir, { recursive: true });
+    fs.writeFileSync(path.join(outDir, "prefetched.txt"), "");
+    return 0;
+  }
+  if (proxyConfigured() && !proxyUsable()) return 3;
+  const big = entries.filter((e) =>
+    /^(torch|torchvision|torchaudio|triton|nvidia-.+)$/.test(e.name),
+  );
+  const rows = [];
+  const kept = [];
+  for (const entry of big) {
+    let hit = null;
+    for (const base of indexes) {
+      try {
+        const page = `${base}/${entry.name}/`;
+        hit = wheelLinks(await pageText(page), page, entry.hashes, tags)[0] || null;
+      } catch {
+        hit = null; // this index does not answer or does not list it: the next one is asked
+      }
+      if (hit) break;
+    }
+    if (!hit) continue; // uv downloads this one itself
+    const file = decodeURIComponent(new URL(hit.url).pathname.split("/").pop());
+    rows.push({ url: hit.url, out: path.join(outDir, file), sha256: hit.sha256, label: file });
+    kept.push(entry);
+  }
+  fs.mkdirSync(outDir, { recursive: true });
+  const code = rows.length ? await fetchList(rows) : 0;
+  if (code !== 0) return code;
+  fs.writeFileSync(
+    path.join(outDir, "prefetched.txt"),
+    kept
+      .map((e) => `${e.name}==${e.version} ${e.hashes.map((h) => `--hash=sha256:${h}`).join(" ")}`)
+      .join("\n") + (kept.length ? "\n" : ""),
+  );
+  return 0;
+}
+
+/**
  * The file through the one download engine (electron/model-download.cjs `fetchWithFallback`) with this script's own
  * dependency-free https transport, so it works before the Node packages are installed. The URL setup-windows.ps1
  * chose is the official source (the ps1 picks it, so it is not held to the model allowlist); each `--alt` is a
@@ -453,12 +1199,18 @@ function fetchVia(
       onNotice,
     },
     {
-      // The transport checks a resumed range itself (a 206 must start at the kept byte), and the SHA-256 decides.
+      // The transport asks the server itself (its first request is a Range request, so one answer gives the size, the
+      // range support and the first bytes), checks a resumed range (a 206 must start at the kept byte), and the SHA-256
+      // decides. The parallel pool of up to 16 connections runs here: a CDN that caps each connection is not left idle.
       head: () => ({ ok: true, size: 0, etag: "", lastModified: "", selfValidating: true }),
       transfer: (ctx) =>
         fetchFile(ctx.url, ctx.dest, (p) => ctx.onBytes(p.bytesDone, p.bytesTotal), {
           keepPart: true,
           signal: ctx.signal,
+          parallel: true,
+          noRange: ctx.noRange,
+          connections: ctx.connections,
+          onNoRange: ctx.onNoRange,
         }),
     },
   );
@@ -466,11 +1218,20 @@ function fetchVia(
 
 module.exports = {
   fetchFile,
+  pipeRange,
   fetchVia,
   bundle,
+  files,
+  lockEntries,
+  wheelLinks,
+  wheelFitRank,
+  lockWheels,
   argValues,
   nextUrl,
   proxyConfigured,
+  proxyUsable,
+  proxyFor,
+  TunnelAgent,
   makeReporter,
   failureText,
   reportDownloadDone: (...args) => require("./download-board.cjs").reportDownloadDone(...args),

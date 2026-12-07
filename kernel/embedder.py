@@ -26,6 +26,7 @@ import os
 import re
 import sqlite3
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import httpx
@@ -36,6 +37,14 @@ _RETRY_AFTER = 60.0
 _failed_until = 0.0
 MAX_TEXTS = 40
 MAX_CHARS = 1500
+
+# The app's resource governor (electron/resource-governor.cjs) is the one authority on whether a model may load now.
+# ``lease_hook`` is set by the kernel's main module: an async ``(owner, wait_s) -> (state, release)`` that asks the
+# desktop through the kernel-to-main channel. State is ``granted`` (call ``release()`` after the request), ``none``
+# (no desktop is connected: go on as before) or ``refused`` (held back or no answer in time: the original order
+# stands). The wait is bounded, so a busy app never blocks a search.
+LEASE_WAIT_S = 5.0
+lease_hook: Callable[[str, float], Awaitable[tuple[str, Callable[[], None]]]] | None = None
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
@@ -49,10 +58,29 @@ def reset() -> None:
     global _failed_until
     _failed_until = 0.0
     _loaded.clear()
+    _used_at.clear()
 
 
 TUNED_SETTING = "brain.learn.embedder"
 _loaded: dict[str, object] = {}
+# When each tuned model was last used. A tuned sentence-embedding model holds hundreds of MB, so it is released after
+# ``capability_ttl.idle_seconds("embedder", 120)`` without a search and loaded again by the next one.
+_used_at: dict[str, float] = {}
+_EMBEDDER_IDLE_S = 120.0
+_clock = time.monotonic  # tests replace it
+
+
+def sweep_loaded(now: float | None = None) -> list[str]:
+    """Drop every tuned model idle past its time; the names released (the next use loads it again)."""
+    import capability_ttl  # lazy: stays out of the import path of a kernel that never tunes
+
+    limit = capability_ttl.idle_seconds("embedder", _EMBEDDER_IDLE_S)
+    moment = _clock() if now is None else now
+    gone = [key for key in list(_loaded) if moment - _used_at.get(key, moment) >= limit]
+    for key in gone:
+        _loaded.pop(key, None)
+        _used_at.pop(key, None)
+    return gone
 
 
 def _roots() -> list[Path]:
@@ -117,14 +145,42 @@ def find_tuned(wanted: str, root: Path | str | None = None) -> tuple[str, Path] 
 
 def _tuned_scores(folder: Path, batch: list[str]) -> list[float]:
     key = str(folder)
+    sweep_loaded()
     model = _loaded.get(key)
     if model is None:
         from sentence_transformers import SentenceTransformer
 
         model = _loaded[key] = SentenceTransformer(key)
+    _used_at[key] = _clock()
     vectors = model.encode(batch, convert_to_numpy=True, show_progress_bar=False)  # type: ignore[attr-defined]
     rows = [[float(x) for x in vec] for vec in vectors]
     return [round(_cosine(rows[0], vec), 6) for vec in rows[1:]]
+
+
+async def _take_lease() -> tuple[str, Callable[[], None]]:
+    """The governor's background lease for one embed request: ``(state, release)``. Never raises."""
+    hook = lease_hook
+    if hook is None:
+        return "none", _noop
+    try:
+        state, release = await asyncio.wait_for(hook("embeddings", LEASE_WAIT_S), timeout=LEASE_WAIT_S + 1.0)
+    except Exception:
+        return "refused", _noop
+    return (state, release) if state in {"granted", "none"} and callable(release) else ("refused", _noop)
+
+
+def _noop() -> None:
+    return None
+
+
+def _embed_keep_alive() -> str | int:
+    """The keep_alive sent with /api/embed: the router's one table (embed class), else two minutes."""
+    try:
+        import router  # lazy: the kernel has it loaded already, a bare import of this module does not need it
+
+        return router.embed_keep_alive()
+    except Exception:  # noqa: BLE001 — a missing router must never stop a search
+        return "2m"
 
 
 async def rank(query: str, texts: list[str], model: str = "", base: str = BASE) -> dict:
@@ -141,12 +197,30 @@ async def rank(query: str, texts: list[str], model: str = "", base: str = BASE) 
     tuned = find_tuned(wanted) if tuned_enabled() else None
     if tuned is not None:
         # A tuned model that cannot load (no sentence-transformers here, a broken folder) leaves the Ollama path as is.
-        with contextlib.suppress(Exception):
-            scores = await asyncio.to_thread(_tuned_scores, tuned[1], batch)
-            return {"ok": True, "model": wanted, "tuned": tuned[0], "scores": scores}
+        # Loading one is a model load like any other: the governor's lease is asked for first, and only a load that is
+        # really needed (the model is not resident) asks.
+        resident = str(tuned[1]) in _loaded
+        tuned_state, tuned_release = ("none", _noop) if resident else await _take_lease()
+        if tuned_state == "refused":
+            return {"ok": False, "reason": "the app is busy loading models; the original order stands"}
+        try:
+            with contextlib.suppress(Exception):
+                scores = await asyncio.to_thread(_tuned_scores, tuned[1], batch)
+                return {"ok": True, "model": wanted, "tuned": tuned[0], "scores": scores}
+        finally:
+            tuned_release()
+    state, release = await _take_lease()
+    if state == "refused":
+        # Not a model fault: nothing is remembered as failed, the next search asks the governor again.
+        return {"ok": False, "reason": "the app is busy loading models; the original order stands"}
     try:
         async with httpx.AsyncClient(timeout=20) as client:
-            resp = await client.post(f"{base}/api/embed", json={"model": wanted, "input": batch})
+            # keep_alive: the embedding model is used in bursts, so it leaves memory soon after (2 minutes by
+            # default, keepAliveByClass.embed in config/chat-tiers.json), not after Ollama's five or the chat window.
+            resp = await client.post(
+                f"{base}/api/embed",
+                json={"model": wanted, "input": batch, "keep_alive": _embed_keep_alive()},
+            )
         if resp.status_code != 200:
             raise RuntimeError(f"HTTP {resp.status_code}")
         vectors = resp.json().get("embeddings")
@@ -155,8 +229,46 @@ async def rank(query: str, texts: list[str], model: str = "", base: str = BASE) 
     except Exception as exc:
         _failed_until = time.monotonic() + _RETRY_AFTER
         return {"ok": False, "reason": f"embedding model {wanted} did not answer ({type(exc).__name__})"}
+    finally:
+        release()
     head, rest = vectors[0], vectors[1:]
     return {"ok": True, "model": wanted, "scores": [round(_cosine(head, vec), 6) for vec in rest]}
+
+
+# Eval-gated candidates (registered 2026-12-06). ``bge-m3`` stays the default and the fallback. A candidate never
+# replaces it by itself: stored vectors were made by the old model, so a switch needs every vector re-embedded,
+# and that is the owner's decision after ``evaluate_candidate`` says the candidate did not lose recall on his own pairs.
+# ``harrier-oss-v1-0.6b`` (MIT, registered 2026-12-06) is converted from the upstream weights by the owner and imported
+# under that tag; it is not in the Ollama library, so it is never pulled for him.
+CANDIDATE_MODELS = ("qwen3-embedding:0.6b", "harrier-oss-v1-0.6b")
+
+
+def is_candidate(model: str) -> bool:
+    """True for a registered candidate (a tag as Ollama names it, ``:latest`` ignored)."""
+    return (model or "").strip().lower().removesuffix(":latest") in CANDIDATE_MODELS
+
+
+def evaluate_candidate(encode_base, encode_candidate, rows: list[dict[str, str]], k: int = 3) -> dict:
+    """Held-out recall@k of the default and of a candidate on the same ``{"query", "positive"}`` rows.
+
+    The gate is the one the tuned embedder uses (``finetune_embed.gate``). The answer always carries ``switch: False``:
+    passing the gate makes the candidate eligible, it never changes the model or the stored vectors. ``encode_*`` are
+    ``texts -> vectors`` callables (a test injects them; no network is needed here)."""
+    import finetune_embed as gate_module  # lazy: keeps this module light
+
+    before = gate_module.recall_at_k(encode_base, rows, k)
+    after = gate_module.recall_at_k(encode_candidate, rows, k)
+    verdict = gate_module.gate(before, after, len(rows), k)
+    return {
+        "ok": bool(verdict["ok"]),
+        "reason": verdict["reason"],
+        "default": DEFAULT_MODEL,
+        "recall_default": before,
+        "recall_candidate": after,
+        "eligible": bool(verdict["ok"]),
+        "switch": False,
+        "needs_reembed": True,
+    }
 
 
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")

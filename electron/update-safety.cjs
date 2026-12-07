@@ -34,6 +34,7 @@ const MUST_PRESERVE = [...NEVER_DELETED];
 
 const stateFile = (root) => path.join(root, "updates", "pending-update.json");
 const stableFile = (root) => path.join(root, "updates", "stable.json");
+const resultFile = (root) => path.join(root, "updates", "last-update-result.json");
 
 /**
  * Two products share one FRIDAY root: FRIDAY (profile "production") and FRIDAY Test, whose data lives in
@@ -271,6 +272,27 @@ function planBackup({ root, version, freeSpace }) {
   return { dir, error: "" };
 }
 
+/**
+ * What a backup covers, so a caller never has to guess. `copied` is what was copied; `absent` is a backed-up folder that
+ * did not exist (nothing to lose); `keptInPlace` is owner data that exists but is too large to copy into every backup
+ * (models, voices, downloads ...): an update never touches it, and a rollback does not restore it, so it is not part of
+ * the safety copy. `complete` is true when every backed-up folder that exists was copied (a copy that fails is an error,
+ * never a partial result).
+ */
+function backupScope(root, copied) {
+  const present = (name) => fs.existsSync(path.join(root, name));
+  const done = new Set(copied);
+  const absent = PROTECTED.filter((name) => !present(name));
+  const keptInPlace = MUST_PRESERVE.filter(
+    (name) => !PROTECTED.includes(name) && present(name),
+  ).sort();
+  return {
+    absent,
+    keptInPlace,
+    complete: PROTECTED.every((name) => done.has(name) || !present(name)),
+  };
+}
+
 function backupState({ root, version, freeSpace = freeBytes, product }) {
   if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
   let dir = "";
@@ -286,12 +308,15 @@ function backupState({ root, version, freeSpace = freeBytes, product }) {
       fs.cpSync(source, path.join(dir, name), { recursive: true });
       copied.push(name);
     }
+    const scope = backupScope(root, copied);
     writeJson(path.join(dir, "backup.json"), {
       at: Date.now(),
       version: version || null,
       product: productId(product),
       copied,
+      ...scope,
     });
+    return { ok: true, backup: dir, copied, ...scope };
   } catch (error) {
     if (dir) {
       try {
@@ -302,7 +327,6 @@ function backupState({ root, version, freeSpace = freeBytes, product }) {
     }
     return { ok: false, error: `Backup failed: ${error.message}` };
   }
-  return { ok: true, backup: dir, copied };
 }
 
 /**
@@ -325,17 +349,19 @@ async function backupStateAsync({ root, version, freeSpace = freeBytes, product 
       await fs.promises.cp(source, path.join(dir, name), { recursive: true });
       copied.push(name);
     }
+    const scope = backupScope(root, copied);
     writeJson(path.join(dir, "backup.json"), {
       at: Date.now(),
       version: version || null,
       product: productId(product),
       copied,
+      ...scope,
     });
+    return { ok: true, backup: dir, copied, ...scope };
   } catch (error) {
     if (dir) await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
     return { ok: false, error: `Backup failed: ${error.message}` };
   }
-  return { ok: true, backup: dir, copied };
 }
 
 /**
@@ -387,12 +413,16 @@ function beginInstall({
   sha256: hash,
   signed = null,
   product,
+  channel = null,
 }) {
   try {
     return {
       ok: true,
       pending: writeJson(stateFile(root), {
         state: "installing",
+        // The update channel the owner chose for this install: applied only once the new version comes up healthy.
+        targetChannel: channel || null,
+        bootAttempts: 0,
         product: productId(product),
         startedAt: Date.now(),
         version,
@@ -408,6 +438,49 @@ function beginInstall({
     };
   } catch (error) {
     return { ok: false, error: `Update state could not be recorded: ${error.message}` };
+  }
+}
+
+/**
+ * How a Portable update ended, written into the same records a Setup update leaves, so the page shows the same
+ * "Update complete" notice or the same failed offer. `ok` true: the new file came up. `ok` false: the old file is
+ * running again. The failed record names no `from`, so the health check offers it instead of clearing it.
+ */
+function recordPortableOutcome({
+  root,
+  product,
+  ok,
+  from = "",
+  to = "",
+  backup = "",
+  now = Date.now,
+}) {
+  if (!root || !to) return { ok: false };
+  try {
+    if (ok) {
+      writeJson(resultFile(root), {
+        product: productId(product),
+        from: from || null,
+        to: String(to),
+        at: now(),
+        backup: backup ? path.basename(String(backup)) : null,
+        installer: null,
+        seen: false,
+      });
+    } else {
+      writeJson(stateFile(root), {
+        state: "failed",
+        product: productId(product),
+        version: String(to),
+        from: null,
+        backup: backup || null,
+        failedAt: now(),
+        offerShown: false,
+      });
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false };
   }
 }
 
@@ -476,6 +549,49 @@ async function approveInstall({
       title: "FRIDAY update",
       message,
       detail,
+    });
+    return answer === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Work an update would cut short: Setup closes FRIDAY, and a fine-tune has no checkpoint to resume from. `counts` is
+ * `{ finetune: boolean, downloads: number, installJobs: number }`. Returns the plain names of what is running.
+ */
+function runningWork(counts = {}) {
+  const names = [];
+  if (counts.finetune) names.push("a fine-tune");
+  if (counts.downloads > 0)
+    names.push(counts.downloads === 1 ? "a model download" : `${counts.downloads} model downloads`);
+  if (counts.installJobs > 0)
+    names.push(
+      counts.installJobs === 1
+        ? "an Install Manager job"
+        : `${counts.installJobs} Install Manager jobs`,
+    );
+  return names;
+}
+
+/**
+ * The owner's second yes when work is running, asked by main itself. Nothing running: true without asking. With work
+ * running and no way to ask (no window), the answer is no, so a silent path never cuts a fine-tune short.
+ */
+async function confirmWorkLoss({ work = [], ask } = {}) {
+  if (!work.length) return true;
+  if (typeof ask !== "function") return false;
+  try {
+    const answer = await ask({
+      type: "warning",
+      buttons: ["Install anyway", "Wait"],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+      title: "FRIDAY update",
+      message: `FRIDAY is busy with ${work.join(" and ")}.`,
+      detail:
+        "Installing now stops it. Downloads continue from where they stopped, but a fine-tune starts over. Install anyway?",
     });
     return answer === 0;
   } catch {
@@ -753,7 +869,7 @@ function pruneInstallers({ root, keep = 2, product } = {}) {
   // A half-finished download nobody resumed within a week is just disk space.
   try {
     for (const name of fs.readdirSync(dir)) {
-      if (!/\.(part|verified)$/i.test(name)) continue;
+      if (!/\.(part|verified)$|\.segments\.part\.json(\.tmp)?$/i.test(name)) continue;
       const file = path.join(dir, name);
       try {
         if (Date.now() - fs.statSync(file).mtimeMs > 7 * 86_400_000) {
@@ -774,6 +890,8 @@ function pruneInstallers({ root, keep = 2, product } = {}) {
       fs.rmSync(path.join(dir, `${row.name}.part`), { force: true });
       fs.rmSync(path.join(dir, `${row.name}.blockmap`), { force: true });
       fs.rmSync(path.join(dir, `${row.name}.diff.part`), { force: true });
+      fs.rmSync(path.join(dir, `${row.name}.segments.part`), { force: true });
+      fs.rmSync(path.join(dir, `${row.name}.segments.part.json`), { force: true });
       removed.push(row.name);
     } catch {
       /* a file the OS still holds is left for next time */
@@ -787,19 +905,62 @@ const stable = (root, product) => readFor(stableFile(root), product);
 
 const cleanVersion = (v) => String(v || "").replace(/^v/i, "");
 
-function markStable({ root, version, installer, product }) {
-  // A plain start of the same version keeps the installer recorded when that version was installed.
+function markStable({ root, version, installer, sha256: hash, product }) {
+  // A plain start of the same version keeps the installer (and the checksum) recorded when that version was installed.
   const previous = readFor(stableFile(root), product);
-  const kept =
-    previous && cleanVersion(previous.version) === cleanVersion(version)
-      ? previous.installer
-      : null;
+  const same = previous && cleanVersion(previous.version) === cleanVersion(version);
+  const kept = same ? previous.installer : null;
   return writeJson(stableFile(root), {
     product: productId(product),
     version,
     installer: installer || kept || null,
+    // The checksum travels with its installer: "run the previous installer" refuses a file it cannot verify.
+    sha256:
+      installer || kept ? hash || (same && !installer ? previous.sha256 : null) || null : null,
     at: Date.now(),
   });
+}
+
+/**
+ * The installer of the version that was running before an update, for the one-step "run the previous installer" after
+ * a rollback. It is the stable record's installer, and it is only offered when it is still inside FRIDAY's
+ * updates\\installers folder, is a .exe, and its SHA-256 equals the one recorded when that version was installed: a file
+ * that went missing, changed, or has no recorded checksum is not run, and the error names where it was kept.
+ */
+async function previousInstaller({ root, product, hash = sha256Async }) {
+  const record = root ? readFor(stableFile(root), product) : null;
+  const file = typeof record?.installer === "string" ? record.installer : "";
+  if (!file) return { ok: false, error: "FRIDAY has no record of the previous installer." };
+  const where = `The previous installer was kept at ${file}.`;
+  const real = (target) => {
+    try {
+      return fs.realpathSync(target);
+    } catch {
+      return "";
+    }
+  };
+  const dir = real(path.join(root, "updates", "installers"));
+  const actual = real(file);
+  if (!actual || !dir) return { ok: false, error: `${where} It is no longer there.` };
+  const rel = path.relative(dir, actual);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel) || /[\\/]/.test(rel))
+    return {
+      ok: false,
+      error: `${where} It is not in FRIDAY's updates folder, so it was not run.`,
+    };
+  if (!/\.exe$/i.test(actual))
+    return { ok: false, error: `${where} It is not a Windows installer.` };
+  if (!/^[0-9a-f]{64}$/i.test(String(record.sha256 || "")))
+    return { ok: false, error: `${where} No checksum was recorded for it, so it was not run.` };
+  let digest = "";
+  try {
+    digest = await hash(actual);
+  } catch {
+    return { ok: false, error: `${where} It could not be read.` };
+  }
+  if (String(digest).toLowerCase() !== String(record.sha256).toLowerCase())
+    return { ok: false, error: `${where} Its checksum no longer matches, so it was not run.` };
+  return { ok: true, file: actual, version: String(record.version || ""), sha256: record.sha256 };
 }
 
 /**
@@ -815,9 +976,11 @@ function setupNotRunMessage(running, exitCode) {
   const reason =
     exitCode === 2
       ? "Setup refused the folder or could not close FRIDAY"
-      : Number.isInteger(exitCode) && exitCode > 0
-        ? `Setup stopped with code ${exitCode}`
-        : "Setup did not run";
+      : exitCode === 3
+        ? "Setup could not write the new program completely, so it put the previous one back"
+        : Number.isInteger(exitCode) && exitCode > 0
+          ? `Setup stopped with code ${exitCode}`
+          : "Setup did not run";
   return `The update did not start: ${reason}. FRIDAY is still v${running}.`;
 }
 
@@ -854,6 +1017,8 @@ function failedHealth(pending, running) {
 
 /** The sentence that tells the owner a failed update did not come up. */
 function failedMessage(pending, running) {
+  if (pending.reason && cleanVersion(running) === cleanVersion(pending.version))
+    return `Update to v${cleanVersion(pending.version)} started, but ${pending.reason}.`;
   return `Update to v${cleanVersion(pending.version)} did not start — FRIDAY is running v${cleanVersion(running)}.`;
 }
 
@@ -889,7 +1054,54 @@ function markOfferShown({ root, product }) {
   }
 }
 
-function healthCheck({ root, version, installer, product, setupExit = null }) {
+/**
+ * Count a launch of the version a pending update installed. A new version that crashes before its health check ever
+ * runs leaves the record at "installing"; the second launch on the same record is the signal to offer the recovery
+ * from an early path (before any window). The health check clears the record, which resets the count.
+ */
+function noteBoot({ root, version, product }) {
+  if (!root) return { attempts: 0, stuck: false };
+  const pending = readFor(stateFile(root), product);
+  if (!pending || pending.state !== "installing") return { attempts: 0, stuck: false };
+  if (cleanVersion(pending.version) !== cleanVersion(version)) return { attempts: 0, stuck: false };
+  const attempts = Number(pending.bootAttempts || 0) + 1;
+  try {
+    writeJson(stateFile(root), { ...pending, bootAttempts: attempts });
+  } catch {
+    /* the count is a bonus */
+  }
+  return {
+    attempts,
+    stuck: attempts >= 2,
+    backup: pending.backup || null,
+    previousInstaller: pending.previousInstaller || null,
+    version: pending.version,
+  };
+}
+
+/**
+ * `proof` says whether the new version really works: `{ kernelReady, migrationError }`. A version that is up but whose
+ * kernel is not ready, or whose data migration failed, is not "healthy" yet: the record is kept (state "waiting")
+ * until `final` is true, then it becomes a failed update with the reason and the rollback is offered.
+ */
+/** The last completed update that the owner has not been told about yet (null once acknowledged). */
+function updateResult(root, product, { ack = false } = {}) {
+  if (!root) return null;
+  const record = readFor(resultFile(root), product);
+  if (!record || record.seen) return null;
+  if (ack) writeJson(resultFile(root), { ...record, seen: true, seenAt: Date.now() });
+  return record;
+}
+
+function healthCheck({
+  root,
+  version,
+  installer,
+  product,
+  setupExit = null,
+  proof = null,
+  final = false,
+}) {
   if (!root) return { ok: true, state: "no-root" };
   const pending = readFor(stateFile(root), product);
   const running = cleanVersion(version);
@@ -916,10 +1128,58 @@ function healthCheck({ root, version, installer, product, setupExit = null }) {
     markStable({ root, version, product });
     return { ok: true, state: "stable", version };
   }
+  const sameVersion = running && cleanVersion(pending.version) === running;
+  if (sameVersion && pending.state === "installing" && proof) {
+    const problem = proof.migrationError
+      ? "its data migration failed"
+      : proof.kernelReady === false
+        ? "its AI service did not start"
+        : "";
+    if (problem && !final)
+      return { ok: true, state: "waiting", version, expected: pending.version, reason: problem };
+    if (problem) {
+      const failed = { ...pending, state: "failed", reason: problem, failedAt: Date.now() };
+      writeJson(stateFile(root), failed);
+      return failedHealth(failed, running);
+    }
+  }
+  // A failed record that names a reason (the version ran but was not healthy) stays offered until the page showed it.
+  const failedButRunning =
+    sameVersion && pending.state === "failed" && pending.reason && !pending.offerShown;
+  if (failedButRunning) return failedHealth(pending, running);
   if (running && cleanVersion(pending.version) === running) {
     fs.rmSync(stateFile(root), { force: true });
-    markStable({ root, version, installer: installer || pending.installer, product });
-    return { ok: true, state: "updated", version, from: pending.from || null };
+    markStable({
+      root,
+      version,
+      installer: installer || pending.installer,
+      sha256: installer ? null : pending.sha256,
+      product,
+    });
+    // Saved before the record above is gone, so the "Update complete" notice survives a window that was not up yet.
+    try {
+      writeJson(resultFile(root), {
+        product: productId(product),
+        from: pending.from || null,
+        to: String(version || ""),
+        at: Date.now(),
+        backup: pending.backup ? path.basename(String(pending.backup)) : null,
+        installer:
+          installer || pending.installer
+            ? path.basename(String(installer || pending.installer))
+            : null,
+        seen: false,
+      });
+    } catch {
+      /* the notice is a courtesy; the update itself is already healthy */
+    }
+    return {
+      ok: true,
+      state: "updated",
+      version,
+      from: pending.from || null,
+      targetChannel: pending.targetChannel || null,
+    };
   }
   const fromRunning = Boolean(running) && cleanVersion(pending.from) === running;
   if (pending.state === "installing" && !fromRunning) {
@@ -963,33 +1223,86 @@ function ownBackup(root, named, product) {
   }
 }
 
+/** rename() that retries a few times when an antivirus or indexer holds the folder (EPERM/EBUSY/EACCES). */
+function renameRetry(from, to, tries = 6) {
+  for (let i = 0; ; i += 1) {
+    try {
+      return fs.renameSync(from, to);
+    } catch (error) {
+      if (i >= tries - 1 || !/^(EPERM|EBUSY|EACCES)$/.test(String(error?.code))) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150 * (i + 1));
+    }
+  }
+}
+
+/** What a rollback needs before it touches anything: the backup to read and the folder the replaced data moves into. */
+function rollbackPlan({ root, backup, product }) {
+  const pending = readFor(stateFile(root), product);
+  const named = backup || pending?.backup;
+  if (!named || !fs.existsSync(named)) return { error: "No backup is available to roll back to." };
+  // Only a backup FRIDAY made: a folder directly under <root>/backup/releases that holds its backup.json.
+  const source = ownBackup(root, named, product);
+  if (!source) return { error: "That folder is not one of FRIDAY's update backups." };
+  // What the rollback replaces is moved aside, never deleted: the data the owner made after the update stays on disk.
+  const aside = path.join(
+    root,
+    "backup",
+    "rolled-back",
+    new Date().toISOString().replace(/[:.]/g, "-"),
+  );
+  return { pending, source, aside };
+}
+
+function rollbackResult({ root, product, plan, restored }) {
+  fs.rmSync(stateFile(root), { force: true });
+  return {
+    ok: true,
+    restored,
+    backup: plan.source,
+    keptCurrent: fs.existsSync(plan.aside) ? plan.aside : null,
+    previousInstaller: plan.pending?.previousInstaller || stable(root, product)?.installer || null,
+  };
+}
+
 /**
  * Put the protected data back from a backup and report which installer can
  * reinstall the previous stable build. FRIDAY never runs it by herself.
+ * Synchronous: used before any window exists (boot recovery). The Updates page uses `rollbackAsync`.
  */
 function rollback({ root, backup, product }) {
-  const pending = readFor(stateFile(root), product);
-  const named = backup || pending?.backup;
-  if (!named || !fs.existsSync(named))
-    return { ok: false, error: "No backup is available to roll back to." };
-  // Only a backup FRIDAY made: a folder directly under <root>/backup/releases that holds its backup.json.
-  const source = ownBackup(root, named, product);
-  if (!source) return { ok: false, error: "That folder is not one of FRIDAY's update backups." };
+  const plan = rollbackPlan({ root, backup, product });
+  if (plan.error) return { ok: false, error: plan.error };
+  const { source, aside } = plan;
   const restored = [];
   try {
     for (const name of PROTECTED) {
       const from = path.join(source, name);
       if (!fs.existsSync(from)) continue;
       const to = path.join(root, name);
+      const staged = `${to}.restoring`;
+      // A '.restoring' folder left by an interrupted rollback: put it in place when the folder is gone, else drop it.
+      if (fs.existsSync(staged) && !fs.existsSync(to)) fs.renameSync(staged, to);
       // Copy beside the folder first and swap it in only once the copy is whole: a copy that fails halfway (disk
       // full, a locked file) leaves the current folder as it was instead of a half-restored one.
-      const staged = `${to}.restoring`;
+      let moved = "";
       try {
         fs.rmSync(staged, { recursive: true, force: true });
         fs.cpSync(from, staged, { recursive: true });
-        fs.rmSync(to, { recursive: true, force: true });
-        fs.renameSync(staged, to);
+        if (fs.existsSync(to)) {
+          moved = path.join(aside, name);
+          fs.mkdirSync(aside, { recursive: true });
+          renameRetry(to, moved);
+        }
+        renameRetry(staged, to);
       } catch (error) {
+        // Put the current folder back, so a failed swap never leaves the data folder missing.
+        if (moved && !fs.existsSync(to)) {
+          try {
+            fs.renameSync(moved, to);
+          } catch {
+            /* the folder still exists under backup/rolled-back */
+          }
+        }
         fs.rmSync(staged, { recursive: true, force: true });
         throw error;
       }
@@ -998,13 +1311,70 @@ function rollback({ root, backup, product }) {
   } catch (error) {
     return { ok: false, error: `Rollback failed: ${error.message}` };
   }
-  fs.rmSync(stateFile(root), { force: true });
-  return {
-    ok: true,
-    restored,
-    backup: source,
-    previousInstaller: pending?.previousInstaller || stable(root, product)?.installer || null,
-  };
+  return rollbackResult({ root, product, plan, restored });
+}
+
+const exists = (file) =>
+  fs.promises.access(file).then(
+    () => true,
+    () => false,
+  );
+
+/** rename() with the same retry, waiting on a timer instead of freezing the main thread. */
+async function renameRetryAsync(from, to, tries = 6) {
+  for (let i = 0; ; i += 1) {
+    try {
+      return await fs.promises.rename(from, to);
+    } catch (error) {
+      if (i >= tries - 1 || !/^(EPERM|EBUSY|EACCES)$/.test(String(error?.code))) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 150 * (i + 1)));
+    }
+  }
+}
+
+/**
+ * The same rollback with every copy and rename asynchronous: a data folder of several GB is restored while the
+ * window keeps drawing and answering. Same safety: copy beside, swap only when whole, current data moved aside.
+ */
+async function rollbackAsync({ root, backup, product }) {
+  const plan = rollbackPlan({ root, backup, product });
+  if (plan.error) return { ok: false, error: plan.error };
+  const { source, aside } = plan;
+  const restored = [];
+  try {
+    for (const name of PROTECTED) {
+      const from = path.join(source, name);
+      if (!(await exists(from))) continue;
+      const to = path.join(root, name);
+      const staged = `${to}.restoring`;
+      if ((await exists(staged)) && !(await exists(to))) await fs.promises.rename(staged, to);
+      let moved = "";
+      try {
+        await fs.promises.rm(staged, { recursive: true, force: true });
+        await fs.promises.cp(from, staged, { recursive: true });
+        if (await exists(to)) {
+          moved = path.join(aside, name);
+          await fs.promises.mkdir(aside, { recursive: true });
+          await renameRetryAsync(to, moved);
+        }
+        await renameRetryAsync(staged, to);
+      } catch (error) {
+        if (moved && !(await exists(to))) {
+          try {
+            await fs.promises.rename(moved, to);
+          } catch {
+            /* the folder still exists under backup/rolled-back */
+          }
+        }
+        await fs.promises.rm(staged, { recursive: true, force: true });
+        throw error;
+      }
+      restored.push(name);
+    }
+  } catch (error) {
+    return { ok: false, error: `Rollback failed: ${error.message}` };
+  }
+  return rollbackResult({ root, product, plan, restored });
 }
 
 /** Pending update record, for the Settings → Updates panel. */
@@ -1033,8 +1403,15 @@ module.exports = {
   backupState,
   backupStateAsync,
   beginInstall,
+  recordPortableOutcome,
   healthCheck,
+  updateResult,
+  noteBoot,
+  runningWork,
+  confirmWorkLoss,
   rollback,
+  rollbackAsync,
+  previousInstaller,
   markStable,
   stable,
   pendingUpdate,

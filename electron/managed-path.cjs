@@ -77,20 +77,23 @@ function machineToolDirs({
   exists = fs.existsSync,
   platform = process.platform,
   toolkit = null,
+  readdir = null,
 } = {}) {
   if (platform !== "win32") return [];
   // config/ sits beside the asar in the packed app, so it is read through the app's config loader.
   const entries =
     toolkit ||
     require("./resource-paths.cjs").readConfigJson("agent-toolkit.json", { prefetch: [] }).value;
-  const expand = (text) =>
-    String(text || "").replace(/%([^%]+)%/g, (_m, name) => env[name] ?? "\0");
   const home = env.USERPROFILE || "";
   const local = env.LOCALAPPDATA || (home ? path.join(home, "AppData", "Local") : "");
   const wanted = [
-    ...(entries.prefetch || []).flatMap((entry) => entry.probe?.dirs || []).map(expand),
+    ...(entries.prefetch || []).flatMap((entry) => toolkitProbeDirs(entry, env)),
     local ? path.join(local, "Microsoft", "WinGet", "Links") : "",
     path.join(env.CARGO_HOME || (home ? path.join(home, ".cargo") : ""), "bin"),
+    // The folder a winget package unpacked into (a zip package is not linked into Links, its own folder is the program).
+    ...(entries.prefetch || []).flatMap((entry) =>
+      wingetPackageFolders(entry?.install?.winget, local, readdir),
+    ),
   ];
   const out = [];
   for (const dir of wanted) {
@@ -98,6 +101,51 @@ function machineToolDirs({
     if (dir && !dir.includes("\0") && !out.some((d) => d.toLowerCase() === key) && exists(dir)) {
       out.push(dir);
     }
+  }
+  return out;
+}
+
+/** `%NAME%` filled from `env`; a variable that is not set leaves a NUL, so the folder is dropped, never read as a relative path. */
+function expandEnv(text, env = process.env) {
+  return String(text || "").replace(/%([^%]+)%/g, (_m, name) => env[name] ?? "\0");
+}
+
+/** The folders a toolkit entry's program can be in on this PC: its `probe.dirs`, expanded, unresolved variables dropped. */
+function toolkitProbeDirs(entry, env = process.env) {
+  return (entry?.probe?.dirs || [])
+    .map((dir) => expandEnv(dir, env))
+    .filter((dir) => dir && !dir.includes("\0"));
+}
+
+/**
+ * The folders of the winget package `id` under %LOCALAPPDATA%\Microsoft\WinGet\Packages (`<id>_<source>`), each with its
+ * first-level subfolders (a bin folder). Only folders that exist; `readdir` is injected by the tests.
+ */
+function wingetPackageFolders(id, local, readdir = null) {
+  const wanted = String(id || "").toLowerCase();
+  if (!wanted || !local) return [];
+  const list =
+    readdir ||
+    ((dir) =>
+      fs
+        .readdirSync(dir, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => d.name));
+  const out = [];
+  try {
+    const packages = path.join(local, "Microsoft", "WinGet", "Packages");
+    for (const name of list(packages)) {
+      if (!name.toLowerCase().startsWith(`${wanted}_`)) continue;
+      const top = path.join(packages, name);
+      out.push(top);
+      try {
+        for (const sub of list(top)) out.push(path.join(top, sub), path.join(top, sub, "bin"));
+      } catch {
+        /* a package folder with nothing below it */
+      }
+    }
+  } catch {
+    /* no winget packages folder on this PC */
   }
   return out;
 }
@@ -202,6 +250,9 @@ module.exports = {
   managedBinDirs,
   liveManagedDirs,
   machineToolDirs,
+  expandEnv,
+  toolkitProbeDirs,
+  wingetPackageFolders,
   withManagedPath,
   withFirstPath,
   readFirst,

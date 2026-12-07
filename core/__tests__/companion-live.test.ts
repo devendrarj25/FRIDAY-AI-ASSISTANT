@@ -223,10 +223,7 @@ describe("companion live snapshot", () => {
   });
 
   it("publishes live model cooldowns from the authoritative usage registry", () => {
-    const shell = readFileSync(
-      resolve(process.cwd(), "src/components/friday/AppShell.tsx"),
-      "utf8",
-    );
+    const shell = readFileSync(resolve(process.cwd(), "src/lib/friday/shell-services.ts"), "utf8");
     expect(shell).toContain("coolingModelIds: usage.models");
     expect(shell).toContain(".filter((model) => model.coolingDown)");
   });

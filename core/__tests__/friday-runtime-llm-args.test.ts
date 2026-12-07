@@ -152,11 +152,16 @@ describe("which FRIDAY Core model starts", () => {
     expect(plan.model).toBe(core.diskPath(dir, "friday-core-e4b.gguf"));
     expect(plan.mmproj).toBe(core.diskPath(dir, "friday-core-e4b-mmproj.gguf"));
   });
-  it("falls to the lite one when the default is not installed", () => {
+  it("falls to the lite one when the default is not installed, and refuses to start when neither is", () => {
     expect(llama.corePlan(dir, { stat: disk(["e2b"]) })).toMatchObject({
       ok: true,
       variant: "e2b",
     });
+    expect(manifest.variants.filter((v: { role: string }) => v.role === "default")).toHaveLength(1);
+    expect(manifest.variants.filter((v: { role: string }) => v.role === "lite")).toHaveLength(1);
+    const none = llama.corePlan(dir, { stat: disk([]) });
+    expect(none.ok).toBe(false);
+    expect(none.reason).toMatch(/no FRIDAY Core model is installed/);
   });
   it("starts a model without its projector as text only", () => {
     const plan = llama.corePlan(dir, { stat: disk(["e4b"], ["mmproj"]) });

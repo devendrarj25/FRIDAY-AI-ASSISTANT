@@ -24,6 +24,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { KeepLoadedButton, ResidencyStatus } from "@/components/friday/ModelResidencyControls";
 import { AppShell } from "@/components/friday/AppShell";
 import {
   DataTable,
@@ -1480,6 +1481,9 @@ function ModelsPage() {
                         {status === "Update available" ? "Update" : "Download"}
                       </Button>
                     ) : null}
+                    {m.kind === "local" && state.installed[m.id] ? (
+                      <KeepLoadedButton modelId={m.id} name={m.name} />
+                    ) : null}
                     {runtime ? (
                       <Button
                         size="sm"
@@ -1785,6 +1789,9 @@ function ModelsPage() {
         {/* ---------------------------------------------------------- runtime */}
         {tab === "runtime" && (
           <HudPanel title="Loaded models — live telemetry" hint={`${counts.running} running`}>
+            <div className="mb-3">
+              <ResidencyStatus />
+            </div>
             {Object.keys(state.runtimes).length === 0 ? (
               <p className="py-6 text-center text-sm text-muted-foreground">
                 No model loaded. Press <Play className="inline size-3.5" /> on any installed model

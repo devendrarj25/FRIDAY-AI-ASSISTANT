@@ -51,6 +51,7 @@ const PHASE_LIST = [
   "toolchain",
   "electron",
   "runtimes",
+  "gpu-libs",
   "engines",
   "service",
   "ollama-models",
@@ -182,7 +183,13 @@ describe("check-environment --json", () => {
   });
 
   it("records nothing: no notice, stamp or run file appears in the FRIDAY folder", () => {
-    expect(readdirSync(home)).toEqual([]);
+    // The plan child it asks measures this PC once, and that durable measurement is the only thing it may leave.
+    const left = readdirSync(home);
+    expect(left.every((name) => name === "runtime")).toBe(true);
+    if (left.length)
+      expect(
+        readdirSync(path.join(home, "runtime")).every((name) => name === "pc-measure.json"),
+      ).toBe(true);
   });
 
   it("is read-only in the source: no recording call runs before the --json branch ends", () => {
@@ -206,9 +213,11 @@ describe("check-environment --summary fits the console", () => {
         .reduce((n: number, line: string) => Math.max(n, table.displayWidth(line)), 0);
       expect(out.stdout.length).toBeGreaterThan(50);
       expect(widest).toBeLessThanOrEqual(limit);
-      expect(out.stdout).toMatch(/STATE\s+COMPONENT\s+FOUND\s+WANT/);
-      // the wanted version is never cut with an ellipsis
-      expect(out.stdout).not.toMatch(/WANT[^\n]*…/);
+      // the open rows are tables by category (STATE | COMPONENT | FOUND | NEXT), titled `Step N  <title>`
+      expect(out.stdout).toMatch(/^Step \d+ {2}\S/m);
+      expect(out.stdout).toMatch(/STATE\s+COMPONENT\s+FOUND\s+NEXT/);
+      // the command to run is never cut with an ellipsis
+      expect(out.stdout).not.toMatch(/NEXT[^\n]*…/);
     }, 120000);
   }
 
@@ -217,9 +226,13 @@ describe("check-environment --summary fits the console", () => {
     const skipped = out.split(/\r?\n/).filter((line: string) => /^skipped:/.test(line));
     const reasons = skipped.map((line: string) => line.replace(/\s+/g, " "));
     expect(new Set(reasons).size).toBe(reasons.length);
-    expect(
-      out.split(/\r?\n/).filter((line: string) => /^NEXT\b/.test(line)).length,
-    ).toBeGreaterThan(0);
+    // each category is printed once, in the order of the steps, and a row names its command in the NEXT column
+    const titles = out.split(/\r?\n/).filter((line: string) => /^Step \d+ {2}/.test(line));
+    expect(titles.length).toBeGreaterThan(0);
+    expect(new Set(titles).size).toBe(titles.length);
+    const numbers = titles.map((line: string) => Number(/^Step (\d+)/.exec(line)?.[1]));
+    expect(numbers).toEqual([...numbers].sort((a: number, b: number) => a - b));
+    expect(out.split(/\r?\n/).filter((line: string) => /^NEXT\b/.test(line))).toEqual([]);
   }, 120000);
 });
 
@@ -286,6 +299,18 @@ describe("the new rows the doctor could never fix", () => {
     expect(out.fix).toMatch(/close|stop/i);
     const unknown = probes.envRow(probes.portRow({ port: 8765, held: true }));
     expect(unknown.found).toMatch(/another program/i);
+    // FRIDAY's own running kernel on its port is the expected state, never a warning.
+    const own = probes.envRow(
+      probes.portRow({ port: 8765, held: true, holder: "python (pid 7)", own: true }),
+    );
+    expect(own).toMatchObject({ id: "port-kernel", ok: true });
+    expect(own.found).toMatch(/FRIDAY kernel running/);
+    // The identity probe needs ok, a data folder and a model list: a bare 200 from another program is not FRIDAY.
+    const ran: string[] = [];
+    const fake = (_cmd: string, args: string[]) => (ran.push(String(args[1])), { status: 1 });
+    expect(probes.fridayKernelAnswersSync(8765, { run: fake })).toBe(false);
+    expect(ran[0]).toContain("data_dir");
+    expect(ran[0]).toContain("/health");
   });
 
   it("disk: below the need is the owner's, with the exact action", () => {

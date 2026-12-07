@@ -257,6 +257,7 @@ async function ensureWorker() {
   });
   trackOwned("wake", child, py[0]);
   const session = attachWorker(child, generation);
+  session.lastUsedAt = Date.now();
   worker = session;
   return session;
 }
@@ -267,6 +268,7 @@ async function ensureWorker() {
  */
 async function workerCall(payload, timeoutMs = 30000) {
   const session = await ensureWorker();
+  session.lastUsedAt = Date.now();
   const result = await workerRequest(session, payload, timeoutMs);
   return { result, generation: session.generation };
 }
@@ -525,7 +527,20 @@ function shutdown() {
   setTimeout(() => killTree(child), 400);
 }
 
+/**
+ * The wake worker is only needed while Auto mode listens (Chat and Manual never open the microphone, and a muted
+ * microphone sends it nothing). The governor's idle sweep closes it once nothing asked it anything for `minIdleMs` and
+ * nothing is in flight; the next wake check starts it again. Returns whether it was closed.
+ */
+function releaseIdle(minIdleMs = 60_000, session = worker) {
+  if (!session?.alive || session.pending.size > 0) return false;
+  if (Date.now() - (session.lastUsedAt || 0) < minIdleMs) return false;
+  shutdown();
+  return true;
+}
+
 module.exports = {
+  releaseIdle,
   workerCall,
   status,
   install,

@@ -98,6 +98,9 @@ function limitArgs(timing = {}) {
     ...(timing.idleMs !== undefined ? ["--idle-ms", String(timing.idleMs)] : []),
     ...(timing.hardMs !== undefined ? ["--hard-ms", String(timing.hardMs)] : []),
     ...(timing.indeterminate ? ["--indeterminate"] : []),
+    ...(Number(timing.expectBytes) > 0
+      ? ["--expect-bytes", String(Math.round(timing.expectBytes))]
+      : []),
   ];
 }
 
@@ -146,7 +149,7 @@ function withActivityCommand(label, watch, cmd, args, spawnOptions = {}, timing 
     }
     const ok = !result.error && result.status === 0;
     process.stdout.write(
-      `${require("./live-console.cjs").summaryLine({ label, ok, ms, bytes, code: result.status, speed: bytes / Math.max(1, ms / 1000), plain: true })}\n`,
+      `${require("./live-console.cjs").summaryLine({ label, ok, ms, bytes, code: result.status, speed: 0, plain: true })}\n`,
     );
   }
   return result;

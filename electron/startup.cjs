@@ -25,8 +25,6 @@ const path = require("node:path");
  * vLLM need a model path; they join auto-start only when `engineStatus().canStart`
  * is true (exactly one matching weight on disk). An explicit services.json wins. */
 const AUTOSTART_DEFAULT = ["ollama", "lmstudio", "localai"];
-/** RAM below which llama.cpp is not started automatically with the default settings. */
-const LLAMACPP_MIN_RAM_GB = 8;
 const SERVICE_FILE = "config/services.json";
 const MAX_ATTEMPTS = 2;
 
@@ -132,32 +130,23 @@ function evaluateReadiness(report) {
 }
 
 /**
- * Run the whole flow once. Never throws: a stage that fails is reported and
- * the flow continues, because a broken probe must not stop FRIDAY from
- * starting.
+ * Run the whole flow once, in two parts. The essential part is what FRIDAY needs to be used: the FRIDAY folder, its saved
+ * state and a kernel that answers. As soon as it is verified the flow reports "FRIDAY ready" (the boot screen leaves) and
+ * hands the report to `ctx.onEssential`. The background part then carries on without holding anything: the capability
+ * scan (after `ctx.backgroundGate`, which resolves when the plugins have registered theirs), the local engines and the
+ * model check. Its result is the returned report. Never throws: a stage that fails is reported and the flow continues,
+ * because a broken probe must not stop FRIDAY from starting.
  */
 async function runStartupFlow(ctx) {
   const boot = ctx.boot || (() => {});
+  // Marks a stage as working before it reports, so the boot screen shows it live (absent in older callers and tests).
+  const begin = (label) => (typeof boot.begin === "function" ? boot.begin(label) : null);
   const log = ctx.log || (() => {});
   const started = Date.now();
   const workspaceRoot = ctx.workspaceRoot || null;
   const workspaceExists = Boolean(workspaceRoot && fs.existsSync(workspaceRoot));
 
-  // ---- 1. scan every registered + installed capability -------------------
-  let capabilities = { items: [], counts: {} };
-  try {
-    capabilities = (await ctx.listCapabilities()) || capabilities;
-  } catch (error) {
-    log(`startup: capability scan failed — ${error?.message || error}`);
-  }
-  const enabled = capabilities.items.filter((item) => item.enabled);
-  boot(
-    "Scanning capabilities",
-    capabilities.items.length ? "ok" : "warn",
-    `${enabled.length}/${capabilities.items.length} enabled · ${Object.keys(capabilities.counts || {}).length} trees`,
-  );
-
-  // ---- 2. persistent state ------------------------------------------------
+  // ---- 1. persistent state ------------------------------------------------
   const persisted = {
     settings: workspaceExists && fs.existsSync(path.join(workspaceRoot, "config")),
     memory: workspaceExists && fs.existsSync(path.join(workspaceRoot, "memory")),
@@ -172,7 +161,72 @@ async function runStartupFlow(ctx) {
     loaded.length ? loaded.join(", ") : "nothing to restore yet",
   );
 
-  // ---- 3/4. detect unhealthy services and start what is required ----------
+  // ---- 2. verify the kernel really answers --------------------------------
+  let kernelAlive = false;
+  begin("Verifying kernel");
+  try {
+    kernelAlive = Boolean(await ctx.kernelAlive());
+  } catch {
+    kernelAlive = false;
+  }
+  boot(
+    "Verifying kernel",
+    kernelAlive ? "ok" : "missing",
+    kernelAlive ? "health check passed" : "no /health response",
+  );
+
+  // ---- 3. essential readiness: usable now, the rest follows in the background ----
+  const essential = {
+    at: Date.now(),
+    ms: Date.now() - started,
+    workspaceRoot,
+    workspaceExists,
+    persisted,
+    capabilityCount: 0,
+    capabilityEnabled: 0,
+    counts: {},
+    services: [],
+    kernelAlive,
+    modelsAvailable: 0,
+  };
+  // What is not known yet is not a warning: the notes (no model, no capability) come with the final report.
+  const early = evaluateReadiness({ ...essential, modelsAvailable: true, capabilityCount: 1 });
+  boot(
+    "FRIDAY ready",
+    early.ready ? "ok" : "missing",
+    early.ready
+      ? "essential services verified · finishing in the background"
+      : early.blockers.join("; "),
+  );
+  try {
+    ctx.onEssential?.({ ...essential, ...early, phase: "essential", background: true });
+  } catch (error) {
+    log(`startup: essential report failed — ${error?.message || error}`);
+  }
+
+  // ---- background: capabilities, local engines, models ---------------------
+  if (ctx.backgroundGate) {
+    try {
+      await ctx.backgroundGate;
+    } catch {
+      /* a gate that failed (a plugin that did not load) never holds the rest */
+    }
+  }
+  begin("Scanning capabilities");
+  let capabilities = { items: [], counts: {} };
+  try {
+    capabilities = (await ctx.listCapabilities()) || capabilities;
+  } catch (error) {
+    log(`startup: capability scan failed — ${error?.message || error}`);
+  }
+  const enabled = capabilities.items.filter((item) => item.enabled);
+  boot(
+    "Scanning capabilities",
+    capabilities.items.length ? "ok" : "warn",
+    `${enabled.length}/${capabilities.items.length} enabled · ${Object.keys(capabilities.counts || {}).length} trees`,
+  );
+
+  // ---- detect unhealthy services and start what is required ----------------
   let engines = [];
   try {
     engines = (await ctx.engineStatus()) || [];
@@ -180,23 +234,23 @@ async function runStartupFlow(ctx) {
     log(`startup: engine status failed — ${error?.message || error}`);
   }
   const config = readServiceConfig(workspaceRoot);
-  // With no explicit owner config, every local engine this machine actually has
-  // installed and can start is brought up, so models are warm and selectable
-  // without the owner starting anything by hand.
-  // llama.cpp holds the chat model in memory while it runs, so on a small PC it is left for the owner to start.
-  const totalGb = ctx.totalGb ?? require("node:os").totalmem() / 1024 ** 3;
+  // With no explicit owner config only Ollama starts at boot (one cheap server that holds nothing until a model is
+  // asked for); every other engine (LM Studio, llama.cpp, LocalAI, ...) starts on the first turn that routes to it and
+  // stops again after its idle time (electron/model-residency.cjs bootEngines, electron/models.cjs ensureEngine). A
+  // small PC (8 GB or CPU only) starts no engine by itself: the first chat starts the one it needs, so the window,
+  // the kernel and the owner's first clicks keep the memory and the disk (electron/startup-scheduler.cjs).
+  const bootPlan = require("./model-residency.cjs").bootEngines(engines, {
+    autoStartEngines: ctx.autoStartEngines !== false,
+  });
   const wanted =
     config.source === "default"
-      ? engines
-          .filter(
-            (engine) =>
-              engine.canStart && !(engine.id === "llamacpp" && totalGb < LLAMACPP_MIN_RAM_GB),
-          )
-          .map((engine) => engine.id)
+      ? bootPlan.boot
       : config.autoStart.filter((id) => engines.some((e) => e.id === id));
+  const lazyEngines = config.source === "default" ? bootPlan.lazy : [];
 
   // The engines are separate processes, so they start together: a slow one (llama.cpp loading its model) does not
-  // hold the others, or the readiness check, behind it. The report keeps the order they were wanted in.
+  // hold the others, or the model check, behind it. The report keeps the order they were wanted in.
+  if (wanted.length) begin("Starting local services");
   const services = await Promise.all(
     wanted.map((id) => ensureService(id, { engines, startEngine: ctx.startEngine, log })),
   );
@@ -209,25 +263,13 @@ async function runStartupFlow(ctx) {
     );
   }
 
-  // ---- 5. verify the kernel really answers --------------------------------
-  let kernelAlive = false;
-  try {
-    kernelAlive = Boolean(await ctx.kernelAlive());
-  } catch {
-    kernelAlive = false;
-  }
-  boot(
-    "Verifying kernel",
-    kernelAlive ? "ok" : "missing",
-    kernelAlive ? "health check passed" : "no /health response",
-  );
-
-  // ---- 6. models actually routable right now ------------------------------
-  // A service that was started a moment ago (step 3/4) usually needs a few
+  // ---- models actually routable right now ------------------------------
+  // A service that was started a moment ago usually needs a few
   // seconds before it lists its models. Probing once would report "no models"
   // on every cold boot, so when a service was just brought up the probe is
   // retried a bounded number of times before FRIDAY calls the catalogue empty.
   let modelsAvailable = 0;
+  begin("Restoring models");
   const justStarted = services.some((s) => s.state === "started" || s.state === "repaired");
   const attempts = justStarted ? 4 : 1;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
@@ -245,33 +287,31 @@ async function runStartupFlow(ctx) {
     modelsAvailable ? `${modelsAvailable} routable` : "none routable yet",
   );
 
-  // ---- 7. final readiness -------------------------------------------------
+  // ---- the final report ---------------------------------------------------
   const report = {
+    ...essential,
     at: Date.now(),
     ms: Date.now() - started,
-    workspaceRoot,
-    workspaceExists,
-    persisted,
     capabilityCount: capabilities.items.length,
     capabilityEnabled: enabled.length,
     counts: capabilities.counts || {},
     services,
     serviceSource: config.source,
-    kernelAlive,
+    lazyEngines,
     modelsAvailable,
   };
   const readiness = evaluateReadiness({ ...report, modelsAvailable: modelsAvailable > 0 });
   boot(
-    "FRIDAY ready",
-    readiness.ready ? "ok" : "missing",
+    "Background start-up",
+    readiness.state === "ready" ? "ok" : readiness.ready ? "warn" : "missing",
     readiness.ready
       ? readiness.warnings.length
-        ? `active · ${readiness.warnings.length} note(s)`
+        ? `done · ${readiness.warnings.length} note(s)`
         : "all required subsystems verified"
       : readiness.blockers.join("; "),
   );
 
-  return { ...report, ...readiness };
+  return { ...report, ...readiness, phase: "complete", background: false };
 }
 
 module.exports = {

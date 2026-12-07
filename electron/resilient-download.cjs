@@ -233,6 +233,8 @@ async function downloadToFile(options = {}) {
     sleep = defaultSleep,
     phase = "Downloading",
     freeSpace = freeBytes,
+    estimatedBytes = 0,
+    segments = false,
   } = options;
   if (!url) return { ok: false, error: "There is nothing to download.", fatal: true, attempts: 0 };
   const auth = token ? { authorization: `Bearer ${token}` } : null;
@@ -241,7 +243,31 @@ async function downloadToFile(options = {}) {
   if (!part) return { ok: false, error: "No destination was given.", fatal: true, attempts: 0 };
   await fsp.mkdir(path.dirname(part), { recursive: true });
 
+  // A large file with a known size is fetched in parallel pieces when the server allows ranges. Anything the
+  // segmented path cannot do (no range support, a small file, a failed check) continues here as one stream.
+  if (segments && dest0 && resume) {
+    const parallel = await require("./segmented-download.cjs").downloadSegmented({
+      url,
+      dest: dest0,
+      headers,
+      token,
+      expectedBytes,
+      signal: outer,
+      onProgress,
+      fetchImpl,
+      sleep,
+      validate,
+      freeSpace,
+      phase,
+      ...(typeof segments === "object" ? segments : {}),
+    });
+    if (parallel.ok || parallel.cancelled || parallel.fatal) return parallel;
+    if (!parallel.fallback) return parallel;
+  }
+
   let knownTotal = Number(expectedBytes) || 0;
+  // A source archive has no Content-Length: the bar uses this guess (marked estimated) and grows it if the file is bigger.
+  let estimate = knownTotal ? 0 : Number(estimatedBytes) || 0;
   let lastError = "";
   let finalRes = null;
   let resumed = false;
@@ -252,6 +278,7 @@ async function downloadToFile(options = {}) {
     percent: 0,
     received: 0,
     total: 0,
+    totalEstimated: false,
     speedBps: 0,
     speedMbps: 0,
     etaSeconds: null,
@@ -318,6 +345,22 @@ async function downloadToFile(options = {}) {
             });
           }
         } else {
+          const limited =
+            res.status === 429 ||
+            (res.status === 403 &&
+              (res.headers?.get?.("x-ratelimit-remaining") === "0" ||
+                Boolean(res.headers?.get?.("retry-after"))));
+          if (limited) {
+            // A request limit is a wait, not a token problem: say when it resets and try again.
+            const reset = Number(res.headers?.get?.("x-ratelimit-reset")) * 1000 || 0;
+            const error = new DownloadError(
+              `GitHub's request limit is used up${reset ? ` until ${new Date(reset).toLocaleTimeString()}` : " for now"}. FRIDAY waits and tries again.`,
+              { status: res.status },
+            );
+            error.waitMs =
+              retryAfterMs(res) || (reset > Date.now() ? Math.min(reset - Date.now(), 60_000) : 0);
+            throw error;
+          }
           if (FATAL_STATUS.has(res.status)) {
             throw new DownloadError(statusMessage(res.status), { fatal: true, status: res.status });
           }
@@ -379,14 +422,20 @@ async function downloadToFile(options = {}) {
               if (done) break;
               arm();
               await handle.write(value);
+              await require("./download-safety.cjs").paceBulk(value.length);
               received += value.length;
               windowBytes += value.length;
               // The live figures follow every chunk, so a notice raised when the
               // connection drops is exact; only the report to the screen is throttled.
               progress.received = received;
-              progress.total = knownTotal;
-              progress.percent = knownTotal
-                ? Math.min(99, Math.round((received / knownTotal) * 100))
+              if (!knownTotal && estimate && received > estimate * 0.95) {
+                estimate = Math.ceil(received * 1.1);
+              }
+              const shownTotal = knownTotal || estimate;
+              progress.total = shownTotal;
+              progress.totalEstimated = !knownTotal && Boolean(estimate);
+              progress.percent = shownTotal
+                ? Math.min(99, Math.round((received / shownTotal) * 100))
                 : 0;
               const now = Date.now();
               // Four reports a second at most: smooth enough for a live bar and
@@ -401,14 +450,20 @@ async function downloadToFile(options = {}) {
                 progress.speedBps = Math.round(smoothed);
                 progress.speedMbps = Math.round((smoothed / 1048576) * 10) / 10;
                 progress.etaSeconds =
-                  knownTotal && smoothed > 0
-                    ? Math.max(0, Math.round((knownTotal - received) / smoothed))
+                  (knownTotal || estimate) && smoothed > 0
+                    ? Math.max(0, Math.round(((knownTotal || estimate) - received) / smoothed))
                     : null;
                 onProgress({ phase, ...progress, attempt, attempts, state: "DOWNLOADING" });
               }
             }
             // Whatever arrived after the last report still counts: end on the true figures.
             progress.etaSeconds = knownTotal ? 0 : null;
+            if (!knownTotal && estimate) {
+              // The archive ended: the true size replaces the guess.
+              progress.total = received;
+              progress.totalEstimated = false;
+              progress.percent = 100;
+            }
             onProgress({ phase, ...progress, attempt, attempts, state: "DOWNLOADING" });
           } else {
             const buffer = Buffer.from(await res.arrayBuffer());
@@ -514,7 +569,9 @@ async function downloadToFile(options = {}) {
       }
       lastError = stalled
         ? `No data arrived for ${Math.round(stallMs / 1000)} seconds.`
-        : `${error?.message || error}${error?.cause?.code ? ` (${error.cause.code})` : ""}`;
+        : error instanceof DownloadError
+          ? error.message
+          : `${require("./net-cause.cjs").describeNetworkError(error)}${error?.cause?.code ? ` (${error.cause.code})` : ""}`;
       if (attempt < attempts) {
         const wait = Math.max(
           error?.waitMs || 0,

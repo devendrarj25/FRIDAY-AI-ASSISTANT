@@ -79,6 +79,16 @@ function ErrorComponent({ error, reset }: ErrorComponentProps) {
   );
 }
 
+/**
+ * The Electron renderer bundle is client-only: it mounts into #root inside an
+ * existing index.html. Rendering a second <html>/<body> pair inside that div
+ * makes React resolve document-level events (selectionchange) against a
+ * container that is not its root, which spins forever and hard-locks the
+ * window. Desktop therefore renders the shell as a fragment; the web/SSR build
+ * keeps the real document shell.
+ */
+const DESKTOP_SHELL = import.meta.env["VITE_DESKTOP_SHELL"] === "1";
+
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   head: () => ({
     meta: [
@@ -94,10 +104,9 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { name: "twitter:card", content: "summary_large_image" },
     ],
     links: [
-      {
-        rel: "stylesheet",
-        href: appCss,
-      },
+      // The desktop bundle loads the stylesheet once, through src/renderer/main.tsx. A second render-blocking
+      // link to the same sheet doubled the CSS to parse and match on every style recalculation.
+      ...(DESKTOP_SHELL ? [] : [{ rel: "stylesheet", href: appCss }]),
       { rel: "icon", href: "/favicon.png", type: "image/png" },
     ],
   }),
@@ -106,16 +115,6 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
   notFoundComponent: NotFoundComponent,
   errorComponent: ErrorComponent,
 });
-
-/**
- * The Electron renderer bundle is client-only: it mounts into #root inside an
- * existing index.html. Rendering a second <html>/<body> pair inside that div
- * makes React resolve document-level events (selectionchange) against a
- * container that is not its root, which spins forever and hard-locks the
- * window. Desktop therefore renders the shell as a fragment; the web/SSR build
- * keeps the real document shell.
- */
-const DESKTOP_SHELL = import.meta.env["VITE_DESKTOP_SHELL"] === "1";
 
 function RootShell({ children }: { children: ReactNode }) {
   if (DESKTOP_SHELL) {

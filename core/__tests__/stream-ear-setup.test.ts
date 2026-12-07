@@ -166,24 +166,34 @@ describe("the voice plan carries the streaming ear only on a PC that can", () =>
     expect(plan.streamEarBytes).toBe(pinBytes());
     expect(plan.downloadBytes).toBe(plan.items.reduce((sum, item) => sum + item.bytes, 0));
     expect(plan.items.map((item) => item.id)).not.toContain(ID);
-    expect(plan.lines.join("\n")).toMatch(new RegExp(`${ID} will be fetched \\(\\d+ MB\\)`));
+    expect(plan.lines.join("\n")).toMatch(
+      new RegExp(`${ID} will be fetched \\(\\d+(\\.\\d+)? MB\\)`),
+    );
   });
 
-  it("never plans it on the lite profile, a low-end processor or a small RAM budget, and says why", () => {
-    const lite = weights.voiceInstallPlan(temp(), pc(6, 4), plenty);
+  it("never plans it on the lite profile or a low-end processor (every PC has the 8 GB floor), and says why", () => {
+    const lite = weights.voiceInstallPlan(temp(), pc(16, 10, { cpuClass: "low" }), plenty);
     expect(lite.budget.profile).toBe("lite");
     expect(lite.streamEar).toMatchObject({ id: ID, state: "skipped" });
     expect(lite.streamEar!.reason).toMatch(/lite voice profile/);
     expect(lite.streamEarBytes).toBe(0);
-    expect(lite.lines.join("\n")).toMatch(new RegExp(`${ID} skipped: the lite voice profile`));
+    // the decision is plan data with its reason; setup prints no line about it (prefetch drops such lines)
+    const record = lite as unknown as {
+      decisions?: { id: string; reason: string }[];
+      skipped?: { id: string; reason: string }[];
+    };
+    const decided = [...(record.decisions ?? []), ...(record.skipped ?? [])];
+    expect(decided.find((row) => row.id === ID)?.reason).toMatch(/lite voice profile/);
+    expect(lite.lines.join("\n")).not.toMatch(/\b(skipp?ed|optional|offered|on demand)\b/i);
 
     const weak = weights.voiceInstallPlan(temp(), pc(16, 10, { cpuClass: "low" }), plenty);
     expect(weak.streamEar).toMatchObject({ state: "skipped" });
     expect(weak.streamEar!.reason).toMatch(/lite voice profile|low-end processor/);
 
-    const tiny = weights.voiceInstallPlan(temp(), pc(3, 1.2), plenty);
-    expect(tiny.streamEar!.state).toBe("skipped");
-    expect(tiny.streamEarBytes).toBe(0);
+    // no PC under the floor is planned (setup stops with the one below-floor notice): the speech budget of the
+    // floor itself carries the ear, so RAM never is the reason here
+    const floor = weights.voiceInstallPlan(temp(), pc(16, 10), plenty);
+    expect(floor.streamEar!.state).toBe("download");
   });
 
   it("never plans it when the disk cannot hold it with headroom", () => {
@@ -283,7 +293,7 @@ describe("the setup plan and the Doctor read the same decision", () => {
     expect(json.skipped.map((row) => row.id)).not.toContain(ID);
   });
 
-  it("a metered line, a battery or a lite PC skips it with the reason, never as required", () => {
+  it("a metered line, a battery or a weak processor skips it with the reason, never as required", () => {
     const root = temp();
     for (const [extra, why] of [
       [{ network: { online: true, metered: true } }, /metered/],
@@ -294,9 +304,11 @@ describe("the setup plan and the Doctor read the same decision", () => {
       expect(json.required.map((row) => row.id)).not.toContain(ID);
       expect(json.skipped.find((row) => row.id === ID)?.reason).toMatch(why);
     }
-    const lite = plans.toJSON(plans.buildSetupPlan(facts(6, 4), deps(root)));
+    const lite = plans.toJSON(plans.buildSetupPlan(facts(16, 10, { cpuClass: "low" }), deps(root)));
     expect(lite.required.map((row) => row.id)).not.toContain(ID);
-    expect(lite.skipped.find((row) => row.id === ID)?.reason).toMatch(/lite voice profile/);
+    expect(lite.skipped.find((row) => row.id === ID)?.reason).toMatch(
+      /lite voice profile|low-end processor/,
+    );
   });
 
   it("the Doctor has a row for it: planned and absent is missing-optional with the fallback, plan-skipped is skipped", () => {
@@ -308,10 +320,10 @@ describe("the setup plan and the Doctor read the same decision", () => {
     // skipped rows are ok:true INFO rows with "skipped by the plan: <reason>" (probes.planSkippedFound).
     expect(src).toMatch(/required: planned && toolsRequired && !job\.optional/);
     expect(src).toMatch(
-      /planned && job\.optional && job\.fallback\s*\?\s*`missing \(optional; \$\{job\.fallback\} stay in use until it is fetched\)`/,
+      /planned && job\.optional && job\.fallback\s*\?\s*`missing; \$\{job\.fallback\} stay in use until it is fetched`/,
     );
     expect(src).toMatch(/found: probes\.planSkippedFound\(reason\)/);
-    expect(probesSrc).toMatch(/`skipped by the plan: \$\{reason\}`/);
+    expect(probesSrc).toMatch(/planSkippedFound = \(reason\) => String\(reason\)/);
     // MISSING is for a blocker only; a required row that is not a blocker is a NOTICE; a row that does not apply stays SKIPPED.
     expect(src).toMatch(
       /c\.ok\s*\?\s*c\.info\s*\?\s*"INFO"\s*:\s*c\.skipped\s*\?\s*"SKIPPED"\s*:\s*"PASS"\s*:\s*probes\.isIntentional\(c\)\s*\?\s*"SKIPPED"\s*:\s*c\.required\s*\?\s*c\.blocker === true\s*\?\s*"MISSING"\s*:\s*"NOTICE"\s*:\s*c\.warn\s*\?\s*"WARN"\s*:\s*"SKIPPED"/,

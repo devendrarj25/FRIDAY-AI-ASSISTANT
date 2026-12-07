@@ -31,6 +31,7 @@ OPENAI_COMPATIBLE = set(local_engines.openai_compatible_ids()) | {"online"}
 
 
 _DEFAULT_KEEP_ALIVE = "20m"
+_EMBED_KEEP_ALIVE = "2m"
 
 
 _KEEP_ALIVE_SECONDS = re.compile(r"-?[0-9]+", re.ASCII)
@@ -51,21 +52,53 @@ def _keep_alive_value(raw) -> str | int | None:
     return None
 
 
-def ollama_keep_alive() -> str | int:
-    """How long Ollama keeps a model loaded after a turn; 0 unloads at once.
+def _keep_alive_class(model) -> str:
+    """The residency class of a local chat model: the small voice model is ``fast``, every other chat model ``best``."""
+    return "fast" if model is not None and is_voice_fast_model(model) else "best"
 
-    FRIDAY_OLLAMA_KEEP_ALIVE wins, then ollamaSettings.keep_alive in config/chat-tiers.json (the plan the desktop
-    reads too), then 20 minutes when that plan cannot be read.
+
+def ollama_keep_alive(model=None) -> str | int:
+    """How long Ollama keeps a model loaded after a turn; 0 unloads at once, -1 keeps it.
+
+    One table with the desktop (``ollamaKeepAliveFor`` in electron/models.cjs): FRIDAY_OLLAMA_KEEP_ALIVE wins; a model
+    the owner pinned (``options.pinned``) stays (-1); then ``ollamaSettings.keepAliveByClass[class]`` in
+    config/chat-tiers.json (class ``fast`` for the voice model, ``best`` for the rest); then
+    ``ollamaSettings.keep_alive`` there; then 20 minutes when that plan cannot be read.
+    """
+    env = _keep_alive_value(os.environ.get("FRIDAY_OLLAMA_KEEP_ALIVE", ""))
+    if env is not None:
+        return env
+    options = getattr(model, "options", None)
+    if isinstance(options, dict) and options.get("pinned") is True:
+        return -1
+    try:
+        settings = json.loads(_CHAT_TIERS_PATH.read_text(encoding="utf-8"))["ollamaSettings"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return _DEFAULT_KEEP_ALIVE
+    by_class = settings.get("keepAliveByClass") if isinstance(settings, dict) else None
+    if isinstance(by_class, dict):
+        classed = _keep_alive_value(by_class.get(_keep_alive_class(model)))
+        if classed is not None:
+            return classed
+    planned = _keep_alive_value(settings.get("keep_alive")) if isinstance(settings, dict) else None
+    return _DEFAULT_KEEP_ALIVE if planned is None else planned
+
+
+def embed_keep_alive() -> str | int:
+    """keep_alive for the embedding model: ``keepAliveByClass.embed`` in config/chat-tiers.json, else two minutes.
+
+    FRIDAY_OLLAMA_KEEP_ALIVE wins here too. The embedder runs in short bursts, so it must not hold memory for the
+    chat model's window.
     """
     env = _keep_alive_value(os.environ.get("FRIDAY_OLLAMA_KEEP_ALIVE", ""))
     if env is not None:
         return env
     try:
-        data = json.loads(_CHAT_TIERS_PATH.read_text(encoding="utf-8"))
-        planned = _keep_alive_value(data["ollamaSettings"]["keep_alive"])
+        by_class = json.loads(_CHAT_TIERS_PATH.read_text(encoding="utf-8"))["ollamaSettings"]["keepAliveByClass"]
+        planned = _keep_alive_value(by_class["embed"])
     except (OSError, ValueError, KeyError, TypeError):
         planned = None
-    return _DEFAULT_KEEP_ALIVE if planned is None else planned
+    return _EMBED_KEEP_ALIVE if planned is None else planned
 
 
 def ollama_think_setting() -> bool | None:
@@ -1195,6 +1228,23 @@ async def close_client() -> None:
     _CLIENT = None
 
 
+async def _cancel_and_settle(tasks: list) -> None:
+    """Cancel every unfinished task and wait until each has ended, so no leg outlives the turn that started it.
+
+    Safe to call when everything already finished (a no-op) and when the caller itself is being cancelled: the wait is
+    shielded from that cancellation, which is re-raised afterwards.
+    """
+    for task in tasks:
+        if not task.done():
+            task.cancel()
+    pending = [task for task in tasks if not task.done()]
+    if pending:
+        await asyncio.shield(asyncio.gather(*pending, return_exceptions=True))
+    for task in tasks:
+        if task.done() and not task.cancelled():
+            task.exception()  # reads the outcome, so a failed leg never logs "exception was never retrieved"
+
+
 class ModelRouter:
     def __init__(self, storage) -> None:
         self.storage = storage
@@ -1568,7 +1618,11 @@ class ModelRouter:
             min(float(options.get("wins") or 0), 5.0),
         )
         if surface == "voice":
-            return (base[0], base[1], latency_score, reliability, base[4], base[5])
+            # A spoken turn is scored on time to first words (the desktop measures it), not on the whole duration:
+            # a model with a long answer must not lose its voice rank for talking long.
+            first_words = float(options.get("ttft_ms") or 0)
+            voice_score = (1.0 / first_words) if first_words > 0 else latency_score
+            return (base[0], base[1], voice_score, reliability, base[4], base[5])
         if surface == "chat":
             quality = float(options.get("quality") or 0.0)
             return (base[0], base[1], quality, reliability, latency_score, base[4], base[5])
@@ -1974,17 +2028,22 @@ class ModelRouter:
         remaining = len(tasks)
         produced_any = False
         errors: list[str] = []
-        while remaining:
-            item = await queue.get()
-            if item.get("done"):
-                remaining -= 1
-                continue
-            if item.get("delta"):
-                produced_any = True
-            if item.get("error"):
-                errors.append(item["error"])
-            yield item
-        await asyncio.gather(*tasks, return_exceptions=True)
+        try:
+            while remaining:
+                item = await queue.get()
+                if item.get("done"):
+                    remaining -= 1
+                    continue
+                if item.get("delta"):
+                    produced_any = True
+                if item.get("error"):
+                    errors.append(item["error"])
+                yield item
+        finally:
+            # The consumer closed the stream (owner pressed stop, window gone) or the turn was cancelled: no pump may
+            # keep a provider connection or a loaded local model busy. Cancelling runs each pump's own finally
+            # (the HTTP stream closes, the leg's slot is freed); a pump that already ended is left alone.
+            await _cancel_and_settle(tasks)
         if not produced_any:
             # Every selected model failed — try the rest before giving up.
             pending = list(fallbacks)
@@ -2443,7 +2502,7 @@ class ModelRouter:
                 "stream": True,
                 # Ollama unloads a model five minutes after its last use, so the next spoken question waited for it
                 # to load again. Keep it resident between turns; FRIDAY_OLLAMA_KEEP_ALIVE changes or turns this off.
-                "keep_alive": ollama_keep_alive(),
+                "keep_alive": ollama_keep_alive(model),
             }
             if tools:
                 body["tools"] = tools

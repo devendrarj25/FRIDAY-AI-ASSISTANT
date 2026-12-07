@@ -25,6 +25,8 @@ import { atlasNotices, newNoticeMemory } from "./atlas-notices";
 import { latestReliability, subscribeSelfAtlas } from "./self-atlas";
 import { githubUpdateState, onGithubUpdate, onGithubUpdateHealth } from "./github-updates";
 import { networkMeter } from "./network";
+import { noticeGate, startNoticeGate } from "./notification-gate";
+import { selfProblemRaises } from "./notification-policy";
 import { notifications } from "./notifications";
 import { autonomousCore } from "./self/autonomous-core";
 import { governance } from "./self/governance";
@@ -138,27 +140,69 @@ export function announceGraphs(
   }
 }
 
-/** Idempotent — safe to call from every mount. */
+/**
+ * The Doctor row a notice may come from. The Python kernel row raises one only when the fault is real and FRIDAY has
+ * already tried to heal it (`meta.notice`, set by the main process: boot over, kernel down for over 45 s, no recovery
+ * in flight, automatic restart failed or Setup still pending). A kernel that is merely starting raises nothing.
+ */
+export function doctorNotice(check: DoctorCheck): Notice | null {
+  if (check.status === "Starting") return null;
+  if (check.id === "kernel") {
+    if (check.meta?.["notice"] !== true) return null;
+    return {
+      id: `doctor:kernel:${check.status}`,
+      level: "error",
+      title: "Local AI service is not running",
+      detail:
+        "FRIDAY tried to restart it automatically and it did not come back. Repair Python in Setup & Doctor.",
+      source: "Doctor",
+      route: "/doctor",
+      hasAction: true,
+    };
+  }
+  if (!isProblemCheck(check) && !isWarning(check.status)) return null;
+  return {
+    id: `doctor:${check.id}:${check.status}`,
+    level: isProblem(check.status) ? "error" : "warn",
+    title: `${check.label} — ${check.status}`,
+    detail: check.detail || check.fix || "Open Setup & Doctor to repair.",
+    source: "Doctor",
+    route: "/doctor",
+  };
+}
+
+/**
+ * Idempotent — safe to call from every mount. Popups and the store are held from the first call; the sources below
+ * start only once the boot screen has gone and the start-up flow has finished, then one settle scan re-checks every
+ * condition and drops what is no longer true.
+ */
 export function wireNotifications(): void {
   if (wired || typeof window === "undefined") return;
   wired = true;
 
+  startNoticeGate();
   // Every corner popup is also recorded, so nothing is lost when it fades.
   installToastMirror();
+  noticeGate.whenOpen(startSources);
+}
 
+function startSources(): void {
   /* ------------------------------------------------------------- doctor */
   doctor.subscribe(() => {
     const checks: DoctorCheck[] = doctor.getSnapshot().checks ?? [];
     for (const check of checks) {
-      if (!isProblemCheck(check) && !isWarning(check.status)) continue;
-      notifications.push({
-        id: `doctor:${check.id}:${check.status}`,
-        level: isProblem(check.status) ? "error" : "warn",
-        title: `${check.label} — ${check.status}`,
-        detail: check.detail || check.fix || "Open Setup & Doctor to repair.",
-        source: "Doctor",
-        route: "/doctor",
-      });
+      const notice = doctorNotice(check);
+      if (notice) {
+        notifications.push(notice);
+        continue;
+      }
+      // Healthy or still starting: any earlier notice about this row, in any status, is over.
+      if (check.status === "Ready" || check.status === "Running") {
+        notifications.resolve(`doctor:${check.id}`);
+        notifications.resolve(`self:doctor:${check.id}`);
+      } else if (check.id === "kernel") {
+        notifications.resolve("doctor:kernel");
+      }
     }
   });
 
@@ -268,14 +312,14 @@ export function wireNotifications(): void {
         return;
       }
       if (!report.inspected) return;
+      let optional = 0;
       for (const problem of report.problems) {
+        if (!selfProblemRaises(problem)) {
+          if (!problem.id.startsWith("doctor:") || problem.severity === "info") optional += 1;
+          continue;
+        }
         const fix = problem.fix ?? problem.knowledge?.steps?.[0];
-        const level =
-          problem.severity === "critical"
-            ? "error"
-            : problem.severity === "warning"
-              ? "warn"
-              : "info";
+        const level = problem.severity === "critical" ? "error" : "warn";
         notifications.push({
           id: `self:${problem.id}:${problem.severity}`,
           level,
@@ -294,6 +338,20 @@ export function wireNotifications(): void {
               }
             : {}),
         });
+      }
+      // Optional packs, offline capabilities and information-only findings are one quiet summary row.
+      if (optional > 0) {
+        notifications.push({
+          id: "self:optional-summary",
+          level: "info",
+          title: `${optional} optional item${optional === 1 ? "" : "s"} available in Setup & Doctor`,
+          detail: "FRIDAY works without them. Open Setup & Doctor to add or review them.",
+          source: "FRIDAY",
+          route: "/doctor",
+          quiet: true,
+        });
+      } else {
+        notifications.resolve("self:optional-summary");
       }
     }, 1200);
   };
@@ -325,6 +383,18 @@ export function wireNotifications(): void {
   // A launch after an update that did not come up, or whose Setup never ran, reaches the owner even when the Updates
   // panel is closed. The text is the one main wrote; the rollback itself stays on Settings → Updates.
   onGithubUpdateHealth((health) => {
+    if (health.state === "updated" && health.version) {
+      notifications.push({
+        id: `update-health:updated:${health.version}`,
+        level: "success",
+        title: `FRIDAY updated to ${health.version}`,
+        detail:
+          "The new version started healthy. Your data, installs and downloads were left as they were.",
+        source: "Updates",
+        route: "/settings",
+      });
+      return;
+    }
     if ((health.state !== "failed" && health.state !== "setup-not-run") || !health.message) return;
     notifications.push({
       id: `update-health:${health.state}:${health.expected ?? health.version ?? "last"}`,
@@ -361,5 +431,12 @@ export function wireNotifications(): void {
       source: "Network",
       route: "/status",
     });
+  });
+
+  /* -------------------------------------------------------- settle scan */
+  // One fresh scan now that FRIDAY is up: it confirms what is still true and every row left over from the last
+  // session that it does not confirm is deleted.
+  void doctor.scan({ deep: false }).finally(() => {
+    notifications.sweepStale();
   });
 }

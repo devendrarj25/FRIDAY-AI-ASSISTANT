@@ -13,7 +13,7 @@
  * A row is PASS, FAIL (a gap in the wiring: something that must be connected is not), WARN (a model or package this PC's
  * plan carries is not here yet: a NOTICE, never a stop, finished by `npm run doctor` or FRIDAY > Install Manager / Models)
  * or INFO (a fact, not a verdict; it is folded into the count and listed only in the full table). The printed states are
- * the shared words: PASS is KEPT, FAIL is FAILED, WARN is NOTICE, INFO is SKIPPED. Doctor prints the same lines
+ * the shared words: PASS and INFO are KEPT, FAIL is FAILED, WARN is NOTICE. Doctor prints the same lines
  * (`stackLines`): one implementation.
  * What only a real PC can show (a microphone, a live account, a Windows run) is never reported here as PASS.
  */
@@ -23,6 +23,8 @@ if (require.main === module) require("./live-console.cjs").installColorConsole()
 const path = require("node:path");
 const { jobHosts, sourceHosts, sourcesLine, probeModules } = require("./doctor-probes.cjs");
 const consoleTable = require("./console-table.cjs");
+/** The exact command that fetches a missing planned voice file: never the `npm run doctor` that may be the one running. */
+const VOICE_MODELS_NEXT = "node scripts/setup-python.cjs --phase voice-models";
 
 const REPO = path.resolve(__dirname, "..");
 const read = (rel) => {
@@ -102,10 +104,11 @@ function unplannedEar(job, pins, deps) {
   const ear = (weights.DERIVED_EARS || []).find((row) => row.catalogId === job.id);
   if (!ear?.community) return null;
   if (!resolvable({ pinSpec: deps.pinSpec || pins.pinSpec }, ear.community)) return null;
+  // Installable from inside FRIDAY only: a later install, never a failure or a notice, and no command to run here.
   return {
-    ok: false,
-    notice: true,
-    how: `${job.id} not planned yet, the setup resolves it: run npm run doctor`,
+    ok: true,
+    later: true,
+    how: `${job.id}: install later from FRIDAY > Install Manager / Models`,
   };
 }
 
@@ -114,7 +117,7 @@ function unplannedEar(job, pins, deps) {
  * `PLAN_PINS`: a 40-hex revision and a SHA-256 for every file, and the job's own file rows equal to the pin) and a
  * `derived-ear` (the community conversion plan of a converted ear: a SHA-256 for every file). Anything else, a pin that
  * is missing, a file without a digest or a job row that differs from the pin, is not verified here (null). A derived
- * ear with no plan yet answers `{ ok: false, notice: true }` (see `unplannedEar`). `deps` is the injected pack and pins.
+ * ear with no plan yet answers `{ ok: true, later: true }` (see `unplannedEar`): installed later from FRIDAY > Install Manager / Models. `deps` is the injected pack and pins.
  */
 function verifiedByPlan(job, pins, deps = {}) {
   if (job.kind === "plan-pin") {
@@ -414,15 +417,19 @@ function languageRows({
     if (view.skipped.has(id))
       return {
         state: "skipped",
-        text: `${id} skipped on this PC: ${String(view.skipped.get(id)).slice(0, 110)}`,
+        plan: true,
+        text: `${id}: ${String(view.skipped.get(id)).slice(0, 110)}`,
       };
     if (view.planned.has(id))
-      return { state: "missing", text: `${id} MISSING: planned for this PC, run npm run doctor` };
+      return {
+        state: "missing",
+        text: `${id} MISSING: planned for this PC, run ${VOICE_MODELS_NEXT}`,
+      };
     if (!view.source)
       return { state: "unknown", text: `${id} not on disk (this PC's plan could not be read)` };
     return {
       state: "unplanned",
-      text: `${id} not planned for this PC (optional, the Models page installs it)`,
+      text: `${id} not on disk (the Models page installs it)`,
     };
   };
   const moonshinePart = () => {
@@ -430,16 +437,16 @@ function languageRows({
     if (switchedOff(env.FRIDAY_PREFETCH_MOONSHINE) || switchedOff(env.FRIDAY_PREFETCH))
       return {
         state: "skipped",
-        text: "moonshine-en skipped on this PC: its prefetch is switched off",
+        text: "moonshine-en: its prefetch is switched off",
       };
     if (!hasPython)
       return {
         state: "skipped",
-        text: "moonshine-en skipped on this PC: no Python runtime yet (npm run setup:python fetches it)",
+        text: "moonshine-en: no Python runtime yet (npm run setup:python fetches it)",
       };
     return {
       state: "missing",
-      text: "moonshine-en MISSING: setup fetches it on every PC, run npm run doctor",
+      text: "moonshine-en MISSING: setup fetches it on every PC, run node scripts/prefetch-models.cjs",
     };
   };
   const packagePart = (mod) => {
@@ -454,7 +461,7 @@ function languageRows({
     if (!mods) return { state: "unchecked", text: `package ${name} not checked (no venv python)` };
     return mods[mod] === true
       ? { state: "ok", text: `package ${name} present (fallback)` }
-      : { state: "ok", text: `own runner (optional fallback ${name} not installed)` };
+      : { state: "ok", text: `own runner (fallback ${name} not installed)` };
   };
   const add = (name, models, modules, optional = []) => {
     const parts = [...models.map((m) => (m === "moonshine-en" ? moonshinePart() : modelPart(m)))];
@@ -463,13 +470,18 @@ function languageRows({
     const extras = optional.map(optionalPart);
     let state = "INFO";
     let detail = null;
+    // A row whose models the plan left out (or that nothing requires here) only states what this PC does not get.
+    let decision = parts.length > 0 && parts.every((p) => p.state === "skipped" && p.plan === true);
     if (parts.some((p) => p.state === "missing")) state = "WARN";
     else if (needed && pkgs.some((p) => p.state === "absent"))
       state = packagesRequired ? "WARN" : "INFO";
     else if (!models.length && !modules.length && optional.length) {
       // Nothing is required here: PASS only when the optional package is really installed.
       if (extras.some((p) => p.state === "ok" && /present/.test(p.text))) state = "PASS";
-      else detail = mods ? "not installed (optional)" : null;
+      else {
+        detail = mods ? "not required here" : null;
+        decision = Boolean(mods);
+      }
     } else if (
       needed &&
       parts.every((p) => p.state === "ok") &&
@@ -480,6 +492,7 @@ function languageRows({
       layer: "language",
       name,
       state,
+      ...(state === "INFO" && decision ? { decision: true } : {}),
       detail: detail || [...parts, ...pkgs, ...extras].map((p) => p.text).join("; "),
     });
   };
@@ -520,7 +533,8 @@ function inventory({
   run,
 } = {}) {
   const rows = [];
-  const row = (layer, name, state, detail) => rows.push({ layer, name, state, detail });
+  const row = (layer, name, state, detail, extra = {}) =>
+    rows.push({ layer, name, state, detail, ...extra });
   const check = (layer, name, ok, good, bad) =>
     row(layer, name, ok ? "PASS" : "FAIL", ok ? good : bad);
 
@@ -683,7 +697,7 @@ function inventory({
     const verdict = verifiedBy(job);
     const sources = sourcesOf(job);
     const text = sources ? `${verdict.how}; ${sources}` : verdict.how;
-    if (verdict.notice) row("setup", `${job.id} is verified`, "WARN", text);
+    if (verdict.later) row("setup", `${job.id} is verified`, "INFO", text);
     else check("setup", `${job.id} is verified`, verdict.ok, text, text);
   }
   const bigStt = [...planned].filter((id) => /^stt-(medium|large-v3$)/.test(id));
@@ -720,6 +734,22 @@ function inventory({
         row("disk", job.id, "PASS", "Ollama is installed, so its installer was not needed");
         continue;
       }
+      // A download phase the environment switched off (FRIDAY_PREFETCH=0, FRIDAY_PREFETCH_OLLAMA=0 for the engines) planned
+      // nothing here: the item is not fetched on purpose, a later install from FRIDAY > Install Manager / Models.
+      const isEngine = job.kind === "installer" || job.phase === "engines";
+      const phaseOff =
+        String(env.FRIDAY_PREFETCH ?? "").trim() === "0" ||
+        (isEngine && String(env.FRIDAY_PREFETCH_OLLAMA ?? "").trim() === "0");
+      if (!here && phaseOff) {
+        row(
+          "disk",
+          job.id,
+          "INFO",
+          `not fetched on purpose (${isEngine && String(env.FRIDAY_PREFETCH_OLLAMA ?? "").trim() === "0" && String(env.FRIDAY_PREFETCH ?? "").trim() !== "0" ? "FRIDAY_PREFETCH_OLLAMA=0" : "FRIDAY_PREFETCH=0"}); later from FRIDAY > Install Manager / Models${sources(true)}`,
+          { left: true, decision: true },
+        );
+        continue;
+      }
       // Setup skips a size this PC has too little memory for, and an optional download may not have landed:
       // neither is a gap, so they are reported but never fail the check.
       const left = skipReasonOf(job);
@@ -729,24 +759,28 @@ function inventory({
           job.id,
           "INFO",
           `${require("./doctor-probes.cjs").planSkippedFound(left)}${sources(true)}`,
+          { left: true, decision: true },
         );
       } else if (!here && job.skipReason) {
-        row("disk", job.id, "INFO", `not fetched on this PC: ${job.skipReason}${sources(true)}`);
+        row("disk", job.id, "INFO", `${job.skipReason}${sources(true)}`, { decision: true });
       } else if (!here && job.minRamGb && ramGb < job.minRamGb) {
         row(
           "disk",
           job.id,
           "INFO",
-          `not fetched: needs ${job.minRamGb} GB, this PC has ${Math.floor(ramGb)}${sources(true)}`,
+          `needs ${job.minRamGb} GB, this PC has ${Math.floor(ramGb)}${sources(true)}`,
+          { decision: true },
         );
       } else if (!here && job.optional) {
-        row("disk", job.id, "INFO", `optional, not on disk${sources(true)}`);
+        row("disk", job.id, "INFO", `not planned for this PC, not on disk${sources(true)}`, {
+          decision: true,
+        });
       } else {
         row(
           "disk",
           job.id,
           here ? "PASS" : "WARN",
-          here ? `on disk${sources(false)}` : `missing — run npm run doctor${sources(true)}`,
+          here ? `on disk${sources(false)}` : `missing — run ${VOICE_MODELS_NEXT}${sources(true)}`,
         );
       }
     }
@@ -858,8 +892,8 @@ function inventory({
     ["kernel/language_segmenter.py", "script spans"],
     ["kernel/hindi_ear.py", "Hindi ear (IndicConformer int8)"],
     ["kernel/whisper_ears.py", "Hinglish ear and Hindi fallback (faster-whisper folders)"],
-    ["kernel/hindi_punct.py", "optional Hindi punctuation (sentencepiece)"],
-    ["kernel/tts_hindi_light.py", "optional light Hindi voice (speak-pcm engine hindi-light)"],
+    ["kernel/hindi_punct.py", "Hindi punctuation (sentencepiece)"],
+    ["kernel/tts_hindi_light.py", "light Hindi voice (speak-pcm engine hindi-light)"],
     ["kernel/router.py", "model router"],
     ["kernel/privacy.py", "privacy firewall"],
     ["kernel/billing.py", "billing firewall"],
@@ -1046,7 +1080,12 @@ function inventory({
 }
 
 /** The word a row state is printed as (the one vocabulary of console-table.cjs). */
-const STATE_WORD = Object.freeze({ PASS: "KEPT", FAIL: "FAILED", WARN: "NOTICE", INFO: "SKIPPED" });
+const STATE_WORD = Object.freeze({ PASS: "KEPT", FAIL: "FAILED", WARN: "NOTICE", INFO: "KEPT" });
+/**
+ * A row that only says what this PC does not get (a model the plan left out, a package nothing requires here) carries
+ * `decision: true` when it is built. It is a plan decision (data): never a printed row and never part of the count.
+ */
+const isDecision = (row) => Boolean(row && row.decision === true);
 
 /**
  * A long chain shown as its first three and `+N more`: `a > b > c > d > e` and `fallbacks a, b, c, d` and
@@ -1075,8 +1114,10 @@ function stackLines(rows, { summary = false, width = consoleTable.consoleWidth()
   const list = Array.isArray(rows) ? rows : [];
   const noise = list.some((r) => r.layer === "language" && /^noise suppression/.test(r.name));
   const unique = list.filter((r) => !(noise && r.layer === "engine" && r.name === "denoise"));
-  const count = (state) => unique.filter((r) => r.state === state).length;
-  const shown = summary ? unique.filter((r) => r.state === "WARN" || r.state === "FAIL") : unique;
+  // Only a row that was shown is counted: a decision row is data, and a fact (INFO) is noted, never called kept.
+  const counted = unique.filter((r) => !isDecision(r));
+  const count = (state) => counted.filter((r) => r.state === state).length;
+  const shown = summary ? counted.filter((r) => r.state === "WARN" || r.state === "FAIL") : counted;
   const lines = [];
   if (shown.length) {
     const table = [];
@@ -1110,14 +1151,14 @@ function stackLines(rows, { summary = false, width = consoleTable.consoleWidth()
   const warns = count("WARN");
   lines.push(
     ...consoleTable.wrap(
-      `${unique.length} rows: ${count("PASS")} kept, ${count("FAIL")} failed, ${warns} notice, ${count("INFO")} skipped`,
+      `${counted.length} rows: ${count("PASS")} kept, ${count("FAIL")} failed, ${warns} notice${count("INFO") ? `, ${count("INFO")} noted` : ""}`,
       width - 1,
     ),
   );
   if (warns)
     lines.push(
       ...consoleTable.wrap(
-        `${consoleTable.countText(warns, "notice")}: finish with npm run doctor or in FRIDAY > Install Manager / Models`,
+        `${consoleTable.countText(warns, "notice")}: finish with the command on each row or in FRIDAY > Install Manager / Models`,
         width - 1,
       ),
     );
@@ -1152,7 +1193,7 @@ function noticeEntries(rows) {
         kind: "voice",
         label: `Voice file: ${r.name}`,
         reason: String(r.detail).split(";")[0],
-        repair: "node scripts/setup-python.cjs --phase voice-models",
+        repair: VOICE_MODELS_NEXT,
       });
     else if (r.layer === "language" && /NOT installed in the venv/.test(r.detail))
       out.push({
@@ -1174,8 +1215,7 @@ function noticeEntries(rows) {
 function noticeClearIds(rows) {
   const out = [];
   for (const r of rows || []) {
-    const leftOut =
-      r.state === "INFO" && r.layer === "disk" && /^skipped by the plan/.test(r.detail);
+    const leftOut = r.state === "INFO" && r.layer === "disk" && r.left === true;
     if (r.state !== "PASS" && !leftOut) continue;
     // An engine row also settles the voice notice an earlier run recorded for it under the wrong step.
     if (r.layer === "disk")
@@ -1210,8 +1250,8 @@ if (require.main === module) {
   const probes = require("./doctor-probes.cjs");
   const rows = inventory({
     root,
-    // The same plan Setup and the environment check read, so the language rows say "skipped on this PC" or MISSING by it.
-    planData: root ? require("./prefetch-models.cjs").readPlanSync(process.env) : null,
+    // The same plan Setup and the environment check read, so the language rows follow it (MISSING only for what the plan carries).
+    planData: root ? require("./prefetch-models.cjs").readPlanSync(process.env, { root }) : null,
     record: root ? readPlanRecord(root) : null,
     python: root ? probes.venvPython(process.env) : "",
     reach: (hosts) => probes.reachSync(hosts),

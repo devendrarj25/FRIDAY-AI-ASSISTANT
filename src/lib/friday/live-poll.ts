@@ -7,7 +7,13 @@
  * that throws backs off (up to 8x its interval) and the timer is cleared as
  * soon as the last subscriber leaves. Nothing here touches `window` until a
  * subscription is made, so rendering on the server is safe.
+ *
+ * "Hidden" is the window's real visibility (visibility-store.ts: minimised, tray, covered, asleep), not only
+ * `document.hidden`, because the window runs without background throttling. These are UI refreshes: services never
+ * ride this poller.
  */
+
+import { isUiVisible, visibilityStore } from "./visibility-store";
 
 export type PollJob = () => void | Promise<void>;
 
@@ -152,12 +158,12 @@ const browserEnv = (): PollerEnv => ({
   now: () => Date.now(),
   setTimer: (fn, ms) => setTimeout(fn, ms),
   clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
-  hidden: () => typeof document !== "undefined" && document.hidden,
+  hidden: () => typeof document !== "undefined" && !isUiVisible(),
   onVisible: (fn) => {
-    document.addEventListener("visibilitychange", fn);
+    const off = visibilityStore.subscribe(fn);
     window.addEventListener("focus", fn);
     return () => {
-      document.removeEventListener("visibilitychange", fn);
+      off();
       window.removeEventListener("focus", fn);
     };
   },

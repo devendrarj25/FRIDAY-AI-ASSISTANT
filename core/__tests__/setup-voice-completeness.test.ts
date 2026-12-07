@@ -73,7 +73,7 @@ describe("setup and Doctor run the voice files for real, not only check that the
     // Downloads never wait for the voice packages: the call is guarded by win only.
     // The call sits in finishRun(), reached by every phase run, and is guarded by win only.
     expect(setup).toMatch(
-      /function finishRun\(\) \{\s*voiceRuntimesPhase\(\);\s*if \(win\) \{\s*fetchModelsAndProbe\(\);\s*\}/,
+      /function finishRun\(\) \{\s*voiceRuntimesPhase\(\);\s*gpuLibsPhase\(\);\s*if \(win\) \{\s*fetchModelsAndProbe\(\);\s*\}/,
     );
     expect(setup).not.toMatch(/if \(win && voiceImportable\(\)\) \{\s*fetchModelsAndProbe\(\)/);
     // Only the load probe and the smoke test wait for the packages, after the fetch, and the skip is a model notice.
@@ -132,10 +132,12 @@ describe("setup and Doctor run the voice files for real, not only check that the
 
   it("Doctor runs it too, and then the whole voice stack with the FRIDAY folder", () => {
     const doctor = read("scripts/doctor.cjs");
-    expect(doctor).toContain('node("voice-smoke.cjs")');
+    expect(doctor).toContain(
+      'node("voice-smoke.cjs", [], "checking that the voice files load and speak")',
+    );
     expect(doctor).toContain('"--root"');
     // After the models step, so the files it fetched are the ones that get run.
-    expect(doctor.indexOf('run: node("voice-smoke.cjs")')).toBeGreaterThan(
+    expect(doctor.indexOf('run: node("voice-smoke.cjs"')).toBeGreaterThan(
       doctor.indexOf("run: models"),
     );
   });

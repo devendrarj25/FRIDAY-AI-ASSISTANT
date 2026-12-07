@@ -8,7 +8,10 @@ const fs = require("fs");
 const path = require("path");
 
 const capabilities = require("./capabilities.cjs");
-const sandbox = require("./sandbox.cjs");
+const { lazyModule } = require("./lazy-module.cjs");
+
+// Loaded by the first workspace tool that needs the sandbox, not when this file is read.
+const sandbox = lazyModule(() => require("./sandbox.cjs"));
 
 function isRoots(value) {
   return Boolean(
@@ -26,22 +29,25 @@ function normalizeRoots(rootOrRoots) {
   return { appRoot: null, workspaceRoot: rootOrRoots || null };
 }
 
+/**
+ * The decorated items of this tree, built once per index generation (capabilities.derived) and
+ * shared: the runnable check and the id lookup are no longer repeated for every call.
+ */
+function decorated(roots) {
+  return capabilities.derived(roots, "tools:runnable", (report) =>
+    (report.items || []).filter((item) => item.tree === "tools").map(withRunnable),
+  );
+}
+
 function list(rootOrRoots) {
-  const roots = normalizeRoots(rootOrRoots);
-  const report = capabilities.list(roots);
-  const tools = (report.items || []).filter((item) => item.tree === "tools").map(withRunnable);
+  const tools = decorated(normalizeRoots(rootOrRoots));
   return { ok: true, tools };
 }
 
 function find(rootOrRoots, id) {
   const wanted = String(id || "");
   if (!wanted) return null;
-  const { tools } = list(rootOrRoots);
-  return (
-    tools.find((item) => item.id === wanted) ||
-    tools.find((item) => item.id.endsWith(`/${wanted}`)) ||
-    null
-  );
+  return capabilities.findIn(decorated(normalizeRoots(rootOrRoots)), wanted);
 }
 
 function entryFile(item) {

@@ -27,6 +27,7 @@ function pythonRow() {
 /** Install Manager tool id -> package name per manager. */
 const ALT = Object.freeze({
   ripgrep: { choco: "ripgrep", scoop: "ripgrep" },
+  SQLite: { choco: "sqlite", scoop: "sqlite" },
   "jq (JSON)": { choco: "jq", scoop: "jq" },
   "yq (YAML)": { choco: "yq", scoop: "yq" },
   Ninja: { choco: "ninja", scoop: "ninja" },
@@ -58,6 +59,14 @@ const ALT = Object.freeze({
   "Android Platform Tools (adb)": { choco: "adb", scoop: "adb" },
   "yt-dlp": { choco: "yt-dlp", scoop: "yt-dlp" },
   ExifTool: { choco: "exiftool", scoop: "exiftool" },
+  scrcpy: { choco: "scrcpy", scoop: "scrcpy" },
+  just: { choco: "just", scoop: "just" },
+  hyperfine: { choco: "hyperfine", scoop: "hyperfine" },
+  qpdf: { choco: "qpdf", scoop: "qpdf" },
+  Tectonic: { choco: "tectonic", scoop: "tectonic" },
+  delta: { choco: "delta", scoop: "delta" },
+  fzf: { choco: "fzf", scoop: "fzf" },
+  ImageMagick: { choco: "imagemagick", scoop: "imagemagick" },
   LibreOffice: { choco: "libreoffice-fresh" },
   "Vulkan SDK": { choco: "vulkan-sdk" },
   "Docker Desktop": { choco: "docker-desktop" },

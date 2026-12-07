@@ -827,7 +827,10 @@ describe("the renderer build does not depend on a shell-resolved PATH ('node' / 
     expect(check).toContain('group: "shell-path"');
     expect(check).toContain("where node && where npm");
     expect(check).toMatch(/name: "Shell PATH \(cmd\.exe\)",\s*required: false/);
-    expect(read("scripts/electron-pack.cjs")).toContain("cleanEnv(process.env)");
+    // The packager's child gets the cleaned environment (the core budget is layered under the process environment).
+    expect(read("scripts/electron-pack.cjs")).toMatch(
+      /cleanEnv\(\{\s*\.\.\.require\("\.\/core-env\.cjs"\)\.buildJobsEnv\(\),\s*\.\.\.process\.env,\s*\}\)/,
+    );
   });
 });
 
@@ -1519,7 +1522,7 @@ describe("signing: sign off means unsigned, the password stays off the command l
     expect(text).toContain("Get-AuthenticodeSignature");
     const loop = text.slice(text.indexOf("foreach ($exe in $targets)"));
     const check = loop.indexOf("Get-AuthenticodeSignature");
-    const sign = loop.indexOf("& $signtool @signArgs");
+    const sign = loop.indexOf("& $signtool sign @signKey");
     expect(check).toBeGreaterThan(-1);
     expect(check).toBeLessThan(sign);
     expect(loop).toMatch(/already signed/i);

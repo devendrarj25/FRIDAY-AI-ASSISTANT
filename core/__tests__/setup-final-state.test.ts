@@ -390,12 +390,9 @@ describe("G2: the venv is judged by the requirement ranges, never by the wheelho
 /* ----------------------------------------------------------------------------------------------------------- G3 */
 
 describe("G3 and G8: setup plans the chat models of this PC and no FRIDAY Core or recall weights", () => {
-  // A PC whose best chat model is the 9B (a 10 GB card holds it whole with its projector).
+  // A PC whose best chat model is the 9B: the owner's (a 6 GB card and 15.8 GB of RAM split it over the card and RAM).
   const ninePlan = () => {
     const f = owner();
-    f["vramGb"] = 10;
-    f["vramFreeGb"] = 9.2;
-    f["gpus"][0].vramGb = 10;
     return plan.buildSetupPlan(
       f,
       planDeps({
@@ -405,9 +402,9 @@ describe("G3 and G8: setup plans the chat models of this PC and no FRIDAY Core o
     );
   };
 
-  it("the owner PC's best chat model is the 4B, and the plan has no FRIDAY Core item, offer or stage", () => {
+  it("the owner PC's best chat model is the 9B split over the card and RAM, and the plan has no FRIDAY Core item, offer or stage", () => {
     const p = ownerPlan();
-    expect(p.chat.bestModel.tag).toBe("qwen3.5:4b");
+    expect(p.chat.bestModel.tag).toBe("qwen3.5:9b");
     expect(p.core).toBeUndefined();
     expect(JSON.stringify(p)).not.toMatch(/friday-core-pro/);
     expect(p.offered.some((x: { id: string }) => /friday-core/.test(x.id))).toBe(false);
@@ -444,7 +441,7 @@ const STAGE_NAMES = (notices.STAGES as { n: number; name: string; stamps: string
 const rowOf = (lines: string[], name: string) =>
   lines.find((l) => l.startsWith(name.slice(0, 30).trimEnd())) as string;
 /** `[done, kept, skipped, failed, needsYou]` of a table row: the five numbers at its end. */
-const cellsOf = (line: string) => line.trim().split(/\s+/).slice(-5);
+const cellsOf = (line: string) => line.trim().split(/\s+/).slice(-4);
 
 const RUN_STARTED = "2026-11-29T09:00:00.000Z";
 const NOW = Date.parse("2026-11-29T10:00:00.000Z");
@@ -456,6 +453,7 @@ const OWNER_TALLIES: Record<string, { installed: number; kept: number; skipped: 
   "node-deps": { installed: 1, kept: 0, skipped: 0 },
   "agent-tools": { installed: 4, kept: 28, skipped: 0 },
   runtimes: { installed: 3, kept: 2, skipped: 0 },
+  "gpu-libs": { installed: 1, kept: 2, skipped: 0 },
   engines: { installed: 2, kept: 0, skipped: 0 },
   "ollama-models": { installed: 3, kept: 1, skipped: 0 },
   "local-models": { installed: 4, kept: 0, skipped: 1 },
@@ -463,6 +461,7 @@ const OWNER_TALLIES: Record<string, { installed: number; kept: number; skipped: 
   "voice-packs": { installed: 2, kept: 3, skipped: 0 },
   "voice-models": { installed: 9, kept: 0, skipped: 3 },
   "exe-packs": { installed: 1, kept: 0, skipped: 0 },
+  "training-envs": { installed: 1, kept: 0, skipped: 0 },
   environment: { installed: 0, kept: 14, skipped: 0 },
 };
 
@@ -491,7 +490,7 @@ describe("G4: the closing table has eleven rows with the real counts of the run"
     const dir = temp();
     writeTallies(dir, Object.keys(OWNER_TALLIES));
     const lines = result(dir);
-    expect(lines[0]).toMatch(/^STAGE\s+DONE\s+KEPT\s+SKIPPED\s+FAILED\s+NEEDS YOU$/);
+    expect(lines[0]).toMatch(/^STAGE\s+DONE\s+KEPT\s+FAILED\s+NEEDS YOU$/);
     const rows = STAGE_NAMES.map((name) => rowOf(lines, name));
     expect(rows).toHaveLength(11);
     for (const row of rows) {
@@ -500,38 +499,32 @@ describe("G4: the closing table has eleven rows with the real counts of the run"
       // the three count cells are numbers: a stage that ran never prints a dash there
       expect(
         cellsOf(row)
-          .slice(0, 3)
+          .slice(0, 2)
           .every((c) => /^\d+$/.test(c)),
         row,
       ).toBe(true);
     }
-    expect(cellsOf(rowOf(lines, "Agent tools"))).toEqual(["4", "28", "0", "0", "0"]);
+    expect(cellsOf(rowOf(lines, "Agent tools"))).toEqual(["4", "28", "0", "0"]);
     // a stage that installed nothing says 0, not a dash
-    expect(cellsOf(rowOf(lines, "Final check (no downloads)"))).toEqual(["0", "14", "0", "0", "0"]);
+    expect(cellsOf(rowOf(lines, "Final check (no downloads)"))).toEqual(["0", "14", "0", "0"]);
     // two tallies of one stage add up (ollama-models + local-models are the chat models step)
-    expect(cellsOf(rowOf(lines, "Chat models (fast + best)"))).toEqual(["7", "1", "1", "0", "0"]);
-    // the voice steps are their own rows: the runners, the packs and tuning kit, the models
-    expect(cellsOf(rowOf(lines, "Voice runners and runtimes"))).toEqual(["1", "6", "2", "0", "0"]);
-    expect(cellsOf(rowOf(lines, "Voice packs, tools, libraries and tuning kit"))).toEqual([
-      "2",
-      "3",
-      "0",
-      "0",
-      "0",
-    ]);
-    expect(cellsOf(rowOf(lines, "Voice models"))).toEqual(["9", "0", "3", "0", "0"]);
+    expect(cellsOf(rowOf(lines, "Chat models (fast + best)"))).toEqual(["7", "1", "0", "0"]);
+    // the voice runtimes are part of the Python step, the GPU libraries are their own row, the voice packs and models are one row
+    expect(cellsOf(rowOf(lines, "Python packages and runtimes"))).toEqual(["4", "8", "0", "0"]);
+    expect(cellsOf(rowOf(lines, "GPU libraries"))).toEqual(["1", "2", "0", "0"]);
+    expect(cellsOf(rowOf(lines, "Voice packs and models"))).toEqual(["11", "3", "0", "0"]);
   });
 
-  it("a stage with no tally and no stamp is SKIPPED with its reason, and it is the only one", () => {
+  it("a stage with no tally and no stamp shows zeros and no word, and it is the only one", () => {
     const dir = temp();
     writeTallies(
       dir,
       Object.keys(OWNER_TALLIES).filter((n) => n !== "agent-tools"),
     );
     const lines = result(dir);
-    expect(cellsOf(rowOf(lines, "Agent tools"))).toEqual(["0", "0", "1", "0", "0"]);
-    const reasons = lines.filter((l) => /^SKIPPED\s+Agent tools/.test(l));
-    expect(reasons).toHaveLength(1);
+    expect(cellsOf(rowOf(lines, "Agent tools"))).toEqual(["0", "0", "0", "0"]);
+    expect(lines.filter((l) => /^SKIPPED\s/.test(l))).toHaveLength(0);
+    expect(lines.join("\n")).not.toMatch(/SKIPPED|no result was recorded/);
     expect(lines.join("\n")).not.toContain("not run");
     expect(
       lines.filter((l) => /^(SKIPPED|FAILED)\s+\S/.test(l)).filter((l) => /^FAILED/.test(l)),
@@ -672,7 +665,7 @@ describe("G6: one repair table and one compact Doctor line inside setup", () => 
     expect(lines).toContain("FRIDAY Doctor");
     expect(text.match(/FRIDAY Doctor/g)).toHaveLength(1);
     expect(text.replace(/\s+/g, " ")).toContain(
-      "DOCTOR PASS - FRIDAY is ready to build and run. 2 items can be finished later in FRIDAY > Install Manager / Models.",
+      "DOCTOR PASS - FRIDAY is ready to build and run: every required item is fine. 2 items install later from FRIDAY > Install Manager / Models.",
     );
     expect(lines.filter((l) => /^DOCTOR PASS/.test(l))).toHaveLength(1);
     // setup starts no Doctor: its own closing table says what failed
@@ -774,7 +767,10 @@ describe("G10: the Node upgrade says from which version to which, after SETUP PA
       "[FRIDAY] SETUP PASS",
       "Start-RunningToolUpgrades\n",
       "Write-FollowUps\n",
-    ].map((part) => stage9.indexOf(part));
+    ].map((part, at, all) =>
+      // the follow-up call is also made by the failing branch (a required item open): the last one ends the run
+      at === all.length - 1 ? stage9.lastIndexOf(part) : stage9.indexOf(part),
+    );
     expect(order.every((i) => i > 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     // SETUP PASS is the last status line: after it only the run-ended mark and the two follow-up calls, then the failure branch
@@ -782,7 +778,7 @@ describe("G10: the Node upgrade says from which version to which, after SETUP PA
     const upto = after.findIndex((l) => l.startsWith("} catch"));
     expect(after.slice(0, upto).map((l) => l.trim())).toEqual([
       "}",
-      "Set-RunState 'done' 0",
+      "Set-RunState 'done' 0 1 0 $laterCount",
       "$script:RunEnded = $true",
       "Start-RunningToolUpgrades",
       "Write-FollowUps",
@@ -824,10 +820,10 @@ describe("G11: the owner PC listens on the GPU with the turbo model, whatever th
       sttDevice: "cuda",
       sttCompute: "int8_float16",
     });
-    // two chat models, both whole on the card: fast 2b and best 4b (the 9b is a quality offer)
+    // two chat models: fast 2b whole on the card and best 9b split over the card and RAM
     const chat = plan.chatModelFor(owner());
     expect(chat.fastModel).toMatchObject({ tag: "qwen3.5:2b", device: "gpu" });
-    expect(chat.bestModel).toMatchObject({ tag: "qwen3.5:4b", device: "gpu" });
+    expect(chat.bestModel).toMatchObject({ tag: "qwen3.5:9b", device: "hybrid" });
     // the plan keeps no chat-share figure any more: the speech size follows the card's TOTAL video memory only
     expect(plan).not.toHaveProperty("chatVramGb");
     expect(plan).not.toHaveProperty("chatVramGbFor");
@@ -935,24 +931,31 @@ describe("the end state: table, skipped rows, needs-you rows and the verdict", (
     const lines = result(dir);
     const at = lines.findIndex((l) => /^NEEDS YOU\s+NVIDIA driver/.test(l));
     expect(at).toBeGreaterThan(0);
-    expect(lines.slice(-1)).toEqual(["NOT READY  1 item needs you (listed above)"]);
-    expect(cellsOf(rowOf(lines, "Python + GPU libraries"))[4]).toBe("1");
+    // a driver update of the Python step is REQUIRED: NOT READY FOR BUILD, never READY TO BUILD, with its fix last
+    expect(lines.slice(-2)).toEqual([
+      "NOT READY FOR BUILD  1 required item open (listed above)",
+      "Fix: NVIDIA driver: do it yourself, then run npm run setup",
+    ]);
+    expect(lines.join("\n")).not.toContain("READY TO BUILD");
+    expect(cellsOf(rowOf(lines, "Python packages and runtimes"))[3]).toBe("1");
     expect(lines.join("\n")).not.toContain("SETUP PASS");
   });
 
-  it("candidates (off) and the Full training kit with no GPU are SKIPPED rows with their reasons, never NEEDS YOU", async () => {
+  it("candidates (off) and the Full training kit with no GPU are recorded decisions that print nothing, never NEEDS YOU", async () => {
     const dir = temp();
     const logs: string[] = [];
-    // the real candidates phase with its switch off: one skipped row, no network, never a notice
+    // the real candidates phase with its switch off (R10): no row, no line, no network; the plan records one decision
     const rows = await prefetch.prefetchCandidates(dir, {
       env: {},
       log: (l: string) => logs.push(l),
     });
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ id: "candidates", ok: true, skipped: true });
-    expect(rows[0].item).toMatch(
-      /^Candidates \(about \d+(\.\d+)? GB; FRIDAY_SETUP_CANDIDATES=1\)$/,
-    );
+    expect(rows).toEqual([]);
+    expect(logs).toEqual([]);
+    const candidates = plan
+      .buildSetupPlan({}, { env: {} })
+      .decisions.find((d: { id: string }) => d.id === "candidates");
+    expect(candidates).toMatchObject({ role: "models" });
+    const decided = { item: "Candidates", reason: candidates.reason };
     // the training kit rows, as scripts/setup-training.cjs tallies them on a PC with no GPU (decision D-5): the Lite kit is
     // built, every Full env is a skipped row with its reason; setup-windows.ps1 starts the script on every PC
     const body = read("scripts/setup-windows.ps1");
@@ -960,7 +963,7 @@ describe("the end state: table, skipped rows, needs-you rows and the verdict", (
     const kit = "Training kit friday-train-brain";
     const kitReason = "no GPU available";
     writeTallies(dir, [...Object.keys(OWNER_TALLIES), "training-envs"], () => 0, {
-      "local-models": [{ item: rows[0].item, reason: rows[0].reason }],
+      "local-models": [{ item: decided.item, reason: decided.reason }],
       "training-envs": [{ item: kit, reason: kitReason }],
     });
     // the reasons table at 200 columns, so no item or reason wraps
@@ -970,12 +973,23 @@ describe("the end state: table, skipped rows, needs-you rows and the verdict", (
       now: NOW,
       width: 200,
     }) as string[];
-    const skippedAt = lines.findIndex((l) => l.startsWith("SKIPPED"));
-    expect(skippedAt).toBeGreaterThan(0);
-    const tail = lines.slice(skippedAt).join("\n");
-    expect(tail).toContain(rows[0].item);
-    expect(tail).toContain(kit);
-    expect(tail).toContain(kitReason);
+    // the decisions are data of the run record: in no printed line, but present in the model
+    const text = lines.join("\n");
+    expect(text).not.toMatch(/Offered|offered|skipped|optional/i);
+    expect(text).not.toContain(decided.item);
+    expect(text).not.toContain(kit);
+    const model = notices.resultModel({
+      tallies: stamp.readTally({ root: dir }),
+      notices: notices.readNotices(dir),
+      now: NOW,
+    });
+    const recorded = model.reasons
+      .filter((r: { state: string }) => r.state === "SKIPPED")
+      .map((r: { item: string; why: string }) => `${r.item}|${r.why}`)
+      .join("\n");
+    expect(recorded).toContain(decided.item);
+    expect(recorded).toContain(kit);
+    expect(recorded).toContain(kitReason);
     expect(lines.some((l) => l.startsWith("NEEDS YOU"))).toBe(false);
     expect(result(dir).slice(-1)).toEqual(["READY TO BUILD  npm run build:win"]);
   });

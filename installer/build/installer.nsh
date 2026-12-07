@@ -63,6 +63,13 @@
   !ifmacrodef FridayTestProfileAside
     !insertmacro FridayTestProfileAside
   !endif
+  ; Setup only, and only now that FRIDAY is closed and before the first change to the PC: the ownership mark is written
+  ; provisionally (a Setup cut off from here on is recognised by the next one), then the installed program is copied
+  ; aside (a Setup that cannot finish puts it back). Neither runs in the uninstaller's pass (the macros are not defined there).
+  !ifmacrodef FridayProvisionalMark
+    !insertmacro FridayProvisionalMark
+    Call FridayAppAside
+  !endif
 !macroend
 
 ; The first pass builds the uninstaller. Do not declare installer-only page
@@ -102,6 +109,8 @@
 ; NTFS tunnelling hands it the old creation time, so an old mark never passes to it; the stamp is only compared for
 ; equality. Opened without following a link (backup semantics + open reparse point) with FILE_READ_ATTRIBUTES (128), the
 ; access the file-information call needs (the documentation names GENERIC_READ; read-attributes is what the call reads).
+; Only values that adding or removing files and sub-folders never changes are read (not the last access, last write, attributes or
+; link count), so a root Setup made and the owner filled later with its own sub-folders keeps its stamp on NTFS, ReFS and FAT.
 ; In: VAR the folder. Out: VAR the stamp, or "" when Windows does not give it. $R0-$R6 are saved and restored.
 !macro FridayFolderStampBody VAR
   Push $R0
@@ -174,6 +183,9 @@ Var FridayNormOut
 
 ; ${DirState}: 0 for an empty folder, 1 for a folder that holds something, -1 for no folder (FileFunc).
 !insertmacro DirState
+!insertmacro GetTime
+; ${GetSize}: the size (in KB) and the number of files and folders under a folder, for the program folder's safety copy.
+!insertmacro GetSize
 
 ; ONE ROOT MODEL
 ; --------------
@@ -231,6 +243,10 @@ Var FridayNote
 Var FridayRootWhy
 ; Why a refusal of the folder gate happened, for FridayRootRefuse's note.
 Var FridayRefuseWhy
+; The root whose program-folder safety copy FridayAppSettle looks at, and "1" while FridayWriteOwnMarks writes the
+; provisional (first) ownership mark.
+Var FridayAppRoot
+Var FridayMarkPending
 Function FridayWriteNote
   Push $R0
   ClearErrors
@@ -438,6 +454,377 @@ Function FridayDropEmptyFolders
   Pop $R2
   Pop $R1
   Pop $R0
+FunctionEnd
+
+; FREE SPACE AND WRITE CHECK, before anything is removed or copied. electron-builder removes the old program folder
+; BEFORE it copies the new files, so a drive that is too full (or a folder the owner cannot write to) would leave no
+; working app at all. The nearest existing folder above the chosen root is probed: the free space of its drive must cover
+; the program and, on a first install, FRIDAY's Python environment (FRIDAY_NEED_FRESH_MB; an update of an install that
+; already has its environment needs FRIDAY_NEED_UPDATE_MB), and a probe file (a probe folder on a drive root, where
+; Windows allows folders but not files) must be created and removed. A call Windows cannot answer is no evidence: it is
+; noted and Setup goes on. Out: $FridayRootMsg and $FridayRootWhy when refused ("" when fine). In: $FridayRoot.
+!define FRIDAY_NEED_FRESH_MB 6144
+!define FRIDAY_NEED_FRESH_GB 6
+!define FRIDAY_NEED_UPDATE_MB 3072
+!define FRIDAY_NEED_UPDATE_GB 3
+Function FridayRootSpace
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  StrCpy $R0 "$FridayRoot"
+  friday_space_up:
+    ${If} ${FileExists} "$R0\*.*"
+      Goto friday_space_found
+    ${EndIf}
+    StrLen $R1 "$R0"
+    ; A bare drive ("D:"): an EMPTY drive root answers "no file" to the wildcard above, so it is asked for its attributes
+    ; instead. The drive itself is then probed below like any other folder.
+    ${If} $R1 == 2
+      StrCpy $R2 "-1"
+      System::Call 'Kernel32::GetFileAttributesW(w "$R0\")i .R2'
+      ${If} $R2 != "-1"
+        Goto friday_space_found
+      ${EndIf}
+    ${EndIf}
+    friday_space_cut:
+      IntOp $R1 $R1 - 1
+      ${If} $R1 <= 0
+        ; Nothing above the folder exists: its drive is not there (unplugged, a letter nobody uses). That is no evidence
+        ; to go on with: Setup would fail half way instead of saying why now.
+        StrCpy $FridayRootSoft "0"
+        StrCpy $FridayRootWhy "not writable: no drive or folder above $FridayRoot exists"
+        StrCpy $FridayRootMsg "The drive of this folder is not available:$\r$\n$FridayRoot$\r$\nChoose a folder on a drive that is connected, for example $PROFILE\FRIDAY or D:\FRIDAY. Nothing was changed."
+        Goto friday_space_done
+      ${EndIf}
+      StrCpy $R2 "$R0" 1 $R1
+      StrCmp $R2 "\" 0 friday_space_cut
+    StrCpy $R0 "$R0" $R1
+    Goto friday_space_up
+  friday_space_found:
+  ; Free space on that drive, in megabytes (a drive root is asked as "D:\", which GetDiskFreeSpaceExW takes).
+  StrCpy $R2 ""
+  StrCpy $R3 0
+  StrCpy $R1 "$R0\"
+  System::Call 'Kernel32::GetDiskFreeSpaceExW(w R1, *l .R2, *l, *l) i .R3'
+  ${If} $R3 == 0
+    !insertmacro FridaySetupNote "free-space: could not read the free space of $R0"
+  ${Else}
+    System::Int64Op $R2 / 1048576
+    Pop $R2
+    ${If} ${FileExists} "$FridayRoot\runtime\.venv\*.*"
+      StrCpy $R3 ${FRIDAY_NEED_UPDATE_MB}
+      StrCpy $R4 ${FRIDAY_NEED_UPDATE_GB}
+    ${Else}
+      StrCpy $R3 ${FRIDAY_NEED_FRESH_MB}
+      StrCpy $R4 ${FRIDAY_NEED_FRESH_GB}
+    ${EndIf}
+    ; An installed program is copied aside (FridayAppAside) before the old uninstaller removes it, so the copy's size is
+    ; needed too: the program folder's own size, in megabytes, is added to the floor.
+    StrCpy $R5 "0"
+    ${If} ${FileExists} "$FridayRoot\${FRIDAY_APP_DIR}\FRIDAY.exe"
+      ${GetSize} "$FridayRoot\${FRIDAY_APP_DIR}" "/S=0K" $R5 $R6 $R7
+      IntOp $R5 $R5 / 1024
+      IntOp $R5 $R5 + 1
+      IntOp $R3 $R3 + $R5
+      IntOp $R4 $R3 + 1023
+      IntOp $R4 $R4 / 1024
+    ${EndIf}
+    ${If} $R2 < $R3
+      StrCpy $FridayRootSoft "0"
+      StrCpy $FridayRootWhy "not enough free space: $R2 MB free, $R3 MB needed on the drive of $R0"
+      StrCpy $FridayRootMsg "FRIDAY needs about $R4 GB free on the drive of this folder, and only $R2 MB are free.$\r$\nFree some space or choose another folder. Nothing was changed."
+      ${If} $R5 != "0"
+        StrCpy $FridayRootMsg "$FridayRootMsg$\r$\n(That includes a safe copy of the installed program, about $R5 MB, kept until the update is done.)"
+      ${EndIf}
+      Goto friday_space_done
+    ${EndIf}
+  ${EndIf}
+  ; Can a file be created and removed there? On a drive root the file goes into a probe folder, as the program folder will
+  ; (Windows lets a user make a folder on a drive root but not always a file); anywhere else the file is made beside the
+  ; folder to be created.
+  StrLen $R1 "$R0"
+  ClearErrors
+  ${If} $R1 <= 2
+    CreateDirectory "$R0\friday-write-probe"
+    ${IfNot} ${FileExists} "$R0\friday-write-probe\*.*"
+      SetErrors
+    ${Else}
+      FileOpen $R2 "$R0\friday-write-probe\friday-write-probe.tmp" w
+      ${IfNot} ${Errors}
+        FileClose $R2
+        Delete "$R0\friday-write-probe\friday-write-probe.tmp"
+      ${EndIf}
+    ${EndIf}
+    RMDir "$R0\friday-write-probe"
+  ${Else}
+    FileOpen $R2 "$R0\friday-write-probe.tmp" w
+    ${IfNot} ${Errors}
+      FileClose $R2
+      Delete "$R0\friday-write-probe.tmp"
+    ${EndIf}
+  ${EndIf}
+  ${If} ${Errors}
+    StrCpy $FridayRootSoft "0"
+    StrCpy $FridayRootWhy "not writable: $R0"
+    StrCpy $FridayRootMsg "FRIDAY cannot write to this folder:$\r$\n$FridayRoot$\r$\nChoose a folder you can write to, for example $PROFILE\FRIDAY or D:\FRIDAY. Nothing was changed."
+  ${EndIf}
+  friday_space_done:
+  ClearErrors
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+FunctionEnd
+
+; THE INSTALL LOG. Setup keeps one durable line per install in <root>\logs\setup.log (FRIDAY's own logs folder, which
+; install, update, rollback and a normal uninstall never delete): when the Python runtime was verified or why it was not,
+; with the exit code and the first line of the reason repair-runtime.ps1 wrote to its status file. The %TEMP% status file
+; is deleted by the next run and by uninstall, so without this the reason is gone when Setup closes. In: $FridayNote.
+Function FridayInstallLog
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  ${GetTime} "" "L" $R0 $R1 $R2 $R3 $R4 $R5 $R6
+  ClearErrors
+  CreateDirectory "$FridayRoot\logs"
+  FileOpen $R7 "$FridayRoot\logs\setup.log" a
+  ${IfNot} ${Errors}
+    FileSeek $R7 0 END
+    FileWrite $R7 "$R2-$R1-$R0 $R4:$R5:$R6 ${PRODUCT_NAME} ${FRIDAY_DISPLAY_VERSION} $FridayNote$\r$\n"
+    FileClose $R7
+  ${EndIf}
+  ClearErrors
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+FunctionEnd
+
+; THE OWNERSHIP MARK. A folder Setup made (new or empty: FridayRootOwnership "1") is written down as OwnedRoot with its
+; folder stamp, so "Delete all FRIDAY data" later knows it is FRIDAY's own; a folder it adopted (other files in it) is
+; written down as AdoptedRoot with the data folders it already had. The marks belong to the official FRIDAY (FRIDAY Test
+; never writes them). Setup writes the OWNED mark twice: first, PROVISIONALLY ($FridayMarkPending "1": OwnedRootPending), at
+; the first moment it changes the PC (before the old program is removed or any file is copied), and again for good at the
+; end of the file copy (customInstall), which clears the pending flag. A Setup cut off in between leaves a pending mark that
+; FridayRootOwnership recognises (same folder stamp), so the next Setup takes the half-made folder as its own and finishes
+; it. Delete all then removes the WHOLE folder (RMDir /r), because the folder is FRIDAY's own and the owner confirmed it; only FRIDAY Test's files
+; (TestApp, a profile set aside) keep the named erase (un.FridayEraseOwnData).
+; In: $FridayRoot, $FridayRootOwned, $FridayRootPre, $FridayMarkPending.
+Function FridayWriteOwnMarks
+  ${If} "${PRODUCT_NAME}" != "FRIDAY Test"
+    ${If} $FridayRootOwned == "1"
+      WriteRegStr HKCU "Software\FRIDAY" "OwnedRoot" "$FridayRoot"
+      StrCpy $FridayRootStamp "$FridayRoot"
+      Call FridayFolderStamp
+      ${If} $FridayRootStamp != ""
+        WriteRegStr HKCU "Software\FRIDAY" "OwnedRootStamp" "$FridayRootStamp"
+      ${Else}
+        DeleteRegValue HKCU "Software\FRIDAY" "OwnedRootStamp"
+      ${EndIf}
+      ${If} $FridayMarkPending == "1"
+        WriteRegStr HKCU "Software\FRIDAY" "OwnedRootPending" "1"
+      ${Else}
+        DeleteRegValue HKCU "Software\FRIDAY" "OwnedRootPending"
+      ${EndIf}
+      DeleteRegValue HKCU "Software\FRIDAY" "AdoptedRoot"
+      DeleteRegValue HKCU "Software\FRIDAY" "AdoptedPreexisting"
+    ${EndIf}
+    ${If} $FridayRootOwned == "0"
+    ${AndIf} $FridayMarkPending != "1"
+      WriteRegStr HKCU "Software\FRIDAY" "AdoptedRoot" "$FridayRoot"
+      WriteRegStr HKCU "Software\FRIDAY" "AdoptedPreexisting" "$FridayRootPre"
+      DeleteRegValue HKCU "Software\FRIDAY" "OwnedRoot"
+      DeleteRegValue HKCU "Software\FRIDAY" "OwnedRootStamp"
+      DeleteRegValue HKCU "Software\FRIDAY" "OwnedRootPending"
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+; The provisional mark, written first (customCheckAppRunning, before the old uninstaller and before any file is copied).
+!macro FridayProvisionalMark
+  ${If} $FridayRoot != ""
+  ${AndIf} $FridayRootOwned == "1"
+    CreateDirectory "$FridayRoot"
+    StrCpy $FridayMarkPending "1"
+    Call FridayWriteOwnMarks
+    StrCpy $FridayMarkPending ""
+  ${EndIf}
+!macroend
+
+; THE PROGRAM FOLDER'S SAFETY COPY. electron-builder runs the old uninstaller (which removes <root>\App) and only then
+; unpacks and copies the new program, so a Setup that stops in between (a locked or unreadable file, a full disk, a
+; killed process, Cancel) would leave the PC with no program at all. Before the old uninstaller runs, a verified copy of the
+; installed program folder is made in <root>\backup\App.previous (TestApp.previous for FRIDAY Test): copied to ".partial",
+; its size and file count compared with the original, then renamed, so a copy that was cut off is never taken for a
+; whole one. Setup stops before anything is removed (exit code 2) when the copy cannot be made. customInstall writes
+; "App.previous.extracted" once the new program is whole; a successful Setup then deletes the copy and that file.
+; FridayAppSettle puts the copy back (or drops it) from every place a Setup can end: .onInstFailed, .onGUIEnd, the old
+; uninstaller's failure, an incomplete unpack, and the start of the NEXT Setup (customInit), which also covers a killed process.
+; In: $FridayRoot. A fresh install (no program folder) copies nothing.
+Function FridayAppAside
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  StrCpy $R0 "$FridayRoot\${FRIDAY_APP_DIR}"
+  StrCpy $R1 "$FridayRoot\backup\${FRIDAY_APP_DIR}.previous"
+  ${IfNot} ${FileExists} "$R0\FRIDAY.exe"
+    Goto friday_aside_done
+  ${EndIf}
+  ; Whatever an earlier Setup left here was settled by customInit; what is still here is scratch space.
+  RMDir /r "$R1.partial"
+  RMDir /r "$R1"
+  Delete "$R1.extracted"
+  CreateDirectory "$FridayRoot\backup"
+  DetailPrint "Keeping a safe copy of the installed program until"
+  DetailPrint "the update is done:"
+  DetailPrint "  $R1"
+  ClearErrors
+  CopyFiles /SILENT "$R0\*.*" "$R1.partial"
+  ${GetSize} "$R0" "/S=0K" $R2 $R3 $R4
+  ${GetSize} "$R1.partial" "/S=0K" $R5 $R6 $R7
+  ${IfNot} ${Errors}
+  ${AndIf} $R2 == $R5
+  ${AndIf} $R3 == $R6
+  ${AndIf} $R4 == $R7
+    ClearErrors
+    Rename "$R1.partial" "$R1"
+    ${IfNot} ${Errors}
+    ${AndIf} ${FileExists} "$R1\FRIDAY.exe"
+      Goto friday_aside_done
+    ${EndIf}
+  ${EndIf}
+  ; The copy could not be made whole: nothing has been removed yet, so Setup stops here and the program stays as it is.
+  RMDir /r "$R1.partial"
+  RMDir /r "$R1"
+  !insertmacro FridaySetupNote "app-copy: the safe copy of the installed program could not be made in $R1"
+  MessageBox MB_ICONSTOP "FRIDAY could not keep a safe copy of the installed program in:$\r$\n$R1$\r$\nSetup stopped before anything was removed: the installed FRIDAY is unchanged.$\r$\nFree some space on that drive, then run Setup again." /SD IDOK
+  SetErrorLevel 2
+  Quit
+  friday_aside_done:
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+FunctionEnd
+
+; Puts the safety copy of FridayAppAside back, or drops it. In: $FridayAppRoot. What decides:
+;   no whole copy                          scratch only (a ".partial" is removed): nothing else changes;
+;   "App.previous.extracted" and a program the new program is whole: the copy is dropped;
+;   the program folder is the same size and file count as the copy: the old uninstaller never ran, the copy is dropped;
+;   anything else (the old uninstaller ran and the new program is not whole): the program folder is removed, FRIDAY's own
+;     files only, never a data folder, and the copy is renamed into its place (copied there when a lock stops the rename).
+; Safe to call any number of times; it never touches a data folder.
+Function FridayAppSettle
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  StrCmp $FridayAppRoot "" friday_settle_done
+  StrCpy $R0 "$FridayAppRoot\${FRIDAY_APP_DIR}"
+  StrCpy $R1 "$FridayAppRoot\backup\${FRIDAY_APP_DIR}.previous"
+  ${If} ${FileExists} "$R1.partial\*.*"
+    RMDir /r "$R1.partial"
+  ${EndIf}
+  ${IfNot} ${FileExists} "$R1\FRIDAY.exe"
+    Delete "$R1.extracted"
+    Goto friday_settle_done
+  ${EndIf}
+  StrCpy $R2 "restore"
+  ${If} ${FileExists} "$R0\FRIDAY.exe"
+    ${If} ${FileExists} "$R1.extracted"
+      StrCpy $R2 "drop"
+    ${Else}
+      ${GetSize} "$R0" "/S=0K" $R3 $R4 $R5
+      ${GetSize} "$R1" "/S=0K" $R6 $R7 $R5
+      ${If} $R3 == $R6
+      ${AndIf} $R4 == $R7
+        StrCpy $R2 "drop"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ${If} $R2 == "drop"
+    RMDir /r "$R1"
+    Delete "$R1.extracted"
+    Goto friday_settle_done
+  ${EndIf}
+  DetailPrint "Putting the previous program back in:"
+  DetailPrint "  $R0"
+  RMDir /r "$R0"
+  ClearErrors
+  Rename "$R1" "$R0"
+  ${If} ${Errors}
+    ClearErrors
+    CopyFiles /SILENT "$R1\*.*" "$R0"
+  ${EndIf}
+  ${If} ${FileExists} "$R0\FRIDAY.exe"
+    RMDir /r "$R1"
+    Delete "$R1.extracted"
+    !insertmacro FridaySetupNote "app-restored: the previous program was put back in $R0"
+    ${If} "$FridayAppRoot" == "$FridayRoot"
+      Call FridayInstallLog
+    ${EndIf}
+  ${Else}
+    !insertmacro FridaySetupNote "app-restore-failed: the previous program is kept in $R1"
+    ${If} "$FridayAppRoot" == "$FridayRoot"
+      Call FridayInstallLog
+    ${EndIf}
+  ${EndIf}
+  friday_settle_done:
+  ClearErrors
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+FunctionEnd
+
+; Setup ended without finishing (an unpack that failed, Cancel after a failure): the program folder is settled.
+Function .onInstFailed
+  ${If} $FridayRoot != ""
+    StrCpy $FridayAppRoot "$FridayRoot"
+    Call FridayAppSettle
+  ${EndIf}
+FunctionEnd
+
+Function .onGUIEnd
+  ${If} $FridayRoot != ""
+    StrCpy $FridayAppRoot "$FridayRoot"
+    Call FridayAppSettle
+  ${EndIf}
 FunctionEnd
 
 ; A refused folder stops Setup. On the folder page the owner stays on the page; a silent Setup (nobody to answer) ends with
@@ -862,7 +1249,8 @@ FunctionEnd
   ${AndIfNot} ${FileExists} "$FridayRoot\*.*"
   ${AndIf} ${FileExists} "$0*.*"
     StrCpy $FridayRootStale "$FridayRoot"
-    DetailPrint "The folder FRIDAY used before is missing: $FridayRoot"
+    DetailPrint "The folder FRIDAY used before is missing:"
+    DetailPrint "  $FridayRoot"
     ${If} ${Silent}
       StrCpy $FridayRoot ""
     ${EndIf}
@@ -1018,6 +1406,9 @@ FunctionEnd
     !insertmacro FridayRootRefuse
   ${EndIf}
   Call FridayValidateRoot
+  ${If} $FridayRootMsg == ""
+    Call FridayRootSpace
+  ${EndIf}
   ${If} $FridayRootMsg != ""
     ${If} $FridayRootSoft == "1"
     ${AndIf} $FridayIsUpdate == "1"
@@ -1116,6 +1507,16 @@ FunctionEnd
     Call FridayDropEmptyFolders
     Abort
   ${EndIf}
+  ; A Setup that was cut off after its old uninstaller ran (a killed process, a power cut) left a safety copy of the program
+  ; folder: it is put back now, before anything else, in the folder this Setup uses and in the one the registry remembers.
+  StrCpy $FridayAppRoot "$FridayRoot"
+  Call FridayAppSettle
+  ReadRegStr $0 HKCU "Software\FRIDAY" "WorkspacePath"
+  ${If} $0 != ""
+  ${AndIf} $0 != "$FridayRoot"
+    StrCpy $FridayAppRoot "$0"
+    Call FridayAppSettle
+  ${EndIf}
   ; A silent Setup has no folder page: the same checks run here, with nobody to answer. A refusal ends Setup with exit
   ; code 2 and nothing has been written. On the wizard the folder page does the same when the owner presses Next.
   ${If} ${Silent}
@@ -1205,13 +1606,15 @@ Function FridayTestProfileAside
       ${If} ${Errors}
         DeleteRegValue HKCU "Software\FRIDAY Test" "PendingProfile"
         StrCpy $FridayTestKeep ""
-        DetailPrint "FRIDAY Test's profile could not be set aside for the update: $R0\profiles\test"
+        DetailPrint "FRIDAY Test's profile could not be set aside for the update:"
+        DetailPrint "  $R0\profiles\test"
         !insertmacro FridaySetupNote "test-profile: could not rename $R0\profiles\test aside"
         MessageBox MB_ICONSTOP "FRIDAY Test could not set its profile aside for the update:$\r$\n$R0\profiles\test$\r$\n$\r$\nSetup stopped and nothing was changed. Close every program that uses that folder, then run Setup again." /SD IDOK
         SetErrorLevel 2
         Quit
       ${EndIf}
-      DetailPrint "FRIDAY Test's profile is set aside for the update: $FridayTestKeep"
+      DetailPrint "FRIDAY Test's profile is set aside for the update:"
+      DetailPrint "  $FridayTestKeep"
     ${EndIf}
     ; The old program's runtime, out of the folder electron-builder moves file by file (never through a link).
     StrCpy $FridayTestRuntime ""
@@ -1238,9 +1641,12 @@ Function FridayTestProfileAside
         ${If} ${Errors}
           DeleteRegValue HKCU "Software\FRIDAY Test" "PendingRuntime"
           StrCpy $FridayTestRuntime ""
-          DetailPrint "The old Python runtime stays in $R0\runtime; the update moves it with the program."
+          DetailPrint "The old Python runtime stays in:"
+          DetailPrint "  $R0\runtime"
+          DetailPrint "The update moves it with the program."
         ${Else}
-          DetailPrint "The old Python runtime is set aside for the update: $FridayTestRuntime"
+          DetailPrint "The old Python runtime is set aside for the update:"
+          DetailPrint "  $FridayTestRuntime"
         ${EndIf}
       ${EndIf}
     ${EndIf}
@@ -1265,7 +1671,9 @@ Function FridayTestRuntimeDone
     StrLen $R2 "$R2"
     StrCpy $R1 "$R1" $R2
     ${If} $R1 != "${FRIDAY_APP_DIR}-runtime-old-"
-      DetailPrint "PendingRuntime does not name a runtime FRIDAY Test set aside; nothing is removed: $FridayTestRuntime"
+      DetailPrint "PendingRuntime does not name a runtime FRIDAY Test"
+      DetailPrint "set aside; nothing is removed:"
+      DetailPrint "  $FridayTestRuntime"
       DeleteRegValue HKCU "Software\FRIDAY Test" "PendingRuntime"
       StrCpy $FridayTestRuntime ""
     ${EndIf}
@@ -1292,11 +1700,13 @@ Function FridayTestRuntimeDone
             Rename "$FridayTestRuntime" "$R1"
             ${IfNot} ${Errors}
               DeleteRegValue HKCU "Software\FRIDAY Test" "PendingRuntime"
-              DetailPrint "The old Python runtime is back in $R1."
+              DetailPrint "The old Python runtime is back in:"
+              DetailPrint "  $R1"
             ${EndIf}
           ${EndIf}
         ${Else}
-          DetailPrint "Removing the old Python runtime: $FridayTestRuntime"
+          DetailPrint "Removing the old Python runtime:"
+          DetailPrint "  $FridayTestRuntime"
           RMDir /r "$FridayTestRuntime"
           DeleteRegValue HKCU "Software\FRIDAY Test" "PendingRuntime"
         ${EndIf}
@@ -1339,15 +1749,23 @@ Function FridayTestProfileBack
   ${If} $FridayTestKeep != ""
     ${If} ${FileExists} "$FridayTestKeep\*.*"
       ${If} ${FileExists} "$R1\test\*.*"
-        DetailPrint "FRIDAY Test has a profile in $R1\test and the one set aside for the update in $FridayTestKeep. Both are kept."
+        DetailPrint "FRIDAY Test has a profile in:"
+        DetailPrint "  $R1\test"
+        DetailPrint "and the one set aside for the update in:"
+        DetailPrint "  $FridayTestKeep"
+        DetailPrint "Both are kept."
         DeleteRegValue HKCU "Software\FRIDAY Test" "PendingProfile"
       ${Else}
         ClearErrors
         Rename "$FridayTestKeep" "$R1\test"
         ${If} ${Errors}
-          DetailPrint "FRIDAY Test's profile stays in $FridayTestKeep: it could not be renamed back to $R1\test."
+          DetailPrint "FRIDAY Test's profile stays in:"
+          DetailPrint "  $FridayTestKeep"
+          DetailPrint "It could not be renamed back to:"
+          DetailPrint "  $R1\test"
         ${Else}
-          DetailPrint "FRIDAY Test's profile is back in $R1\test."
+          DetailPrint "FRIDAY Test's profile is back in:"
+          DetailPrint "  $R1\test"
           DeleteRegValue HKCU "Software\FRIDAY Test" "PendingProfile"
         ${EndIf}
       ${EndIf}
@@ -1368,7 +1786,8 @@ FunctionEnd
 ; profile set aside goes back first. The two hooks that insert it are at the end of this file, after customUnInstall.
 !macro FridayOldUninstallCheck
   ${If} ${Errors}
-    DetailPrint "Uninstall was not successful. Not able to launch uninstaller!"
+    DetailPrint "Uninstall was not successful."
+    DetailPrint "Not able to launch uninstaller!"
   ${Else}
     ${If} $R0 != 0
       ${If} "${PRODUCT_NAME}" == "FRIDAY Test"
@@ -1376,8 +1795,12 @@ FunctionEnd
         StrCpy $FridayTestRuntimeMode "back"
         Call FridayTestRuntimeDone
       ${EndIf}
-      DetailPrint "Uninstall was not successful. Uninstaller error code: $R0."
+      DetailPrint "Uninstall was not successful."
+      DetailPrint "Uninstaller error code: $R0."
       !insertmacro FridaySetupNote "old-uninstaller: code $R0"
+      ; The old uninstaller may have removed part of the program: the safety copy puts it back before Setup ends.
+      StrCpy $FridayAppRoot "$FridayRoot"
+      Call FridayAppSettle
       MessageBox MB_OK|MB_ICONEXCLAMATION "The old ${PRODUCT_NAME} could not be removed (code $R0). ${PRODUCT_NAME} was not changed by this Setup." /SD IDOK
       SetErrorLevel 2
       Quit
@@ -1418,12 +1841,15 @@ or overwritten, and it survives a normal uninstall."
   ${NSD_CreateDirRequest} 0 38u 80% 12u "$FridayRoot"
   Pop $FridayRootText
 
-  ${NSD_CreateBrowseButton} 82% 38u 18% 12u "Browse..."
+  ${NSD_CreateBrowseButton} 82% 38u 17% 12u "Browse..."
   Pop $0
   ${NSD_OnClick} $0 FridayRootBrowse
 
-  ${NSD_CreateLabel} 0 56u 100% 24u ""
+  ${NSD_CreateLabel} 0 56u 100% 40u ""
   Pop $FridayDetectedText
+
+  ${NSD_CreateLabel} 0 98u 100% 12u "Free space needed on that drive: about ${FRIDAY_NEED_FRESH_GB} GB for a first install, ${FRIDAY_NEED_UPDATE_GB} GB for an update."
+  Pop $0
 
   Call FridayRootDetect
   nsDialogs::Show
@@ -1442,7 +1868,7 @@ FunctionEnd
 ; One line of the report: the folder (relative to the root) and the word shown for it.
 !macro FridayDetectFolder Folder Label
   ${If} ${FileExists} "$FridayRoot\${Folder}\*.*"
-    StrCpy $FridayDetected "$FridayDetected ${Label}, "
+    StrCpy $FridayDetected "$FridayDetected ${Label},"
   ${EndIf}
 !macroend
 
@@ -1453,28 +1879,28 @@ Function FridayRootScan
 
   ${If} ${FileExists} "$FridayRoot\database\friday.sqlite3"
   ${OrIf} ${FileExists} "$FridayRoot\database\friday.db"
-    StrCpy $FridayDetected "$FridayDetected database, "
+    StrCpy $FridayDetected "$FridayDetected database,"
   ${EndIf}
   ${If} ${FileExists} "$FridayRoot\config\*.*"
-    StrCpy $FridayDetected "$FridayDetected config, "
+    StrCpy $FridayDetected "$FridayDetected config,"
   ${EndIf}
   ${If} ${FileExists} "$FridayRoot\memory\*.*"
-    StrCpy $FridayDetected "$FridayDetected memory, "
+    StrCpy $FridayDetected "$FridayDetected memory,"
   ${EndIf}
   ${If} ${FileExists} "$FridayRoot\models\*.*"
-    StrCpy $FridayDetected "$FridayDetected models, "
+    StrCpy $FridayDetected "$FridayDetected models,"
   ${EndIf}
   ${If} ${FileExists} "$FridayRoot\agents\*.*"
-    StrCpy $FridayDetected "$FridayDetected agents, "
+    StrCpy $FridayDetected "$FridayDetected agents,"
   ${EndIf}
   ${If} ${FileExists} "$FridayRoot\skills\*.*"
-    StrCpy $FridayDetected "$FridayDetected skills, "
+    StrCpy $FridayDetected "$FridayDetected skills,"
   ${EndIf}
   ${If} ${FileExists} "$FridayRoot\plugins\*.*"
-    StrCpy $FridayDetected "$FridayDetected plugins, "
+    StrCpy $FridayDetected "$FridayDetected plugins,"
   ${EndIf}
   ${If} ${FileExists} "$FridayRoot\workflows\*.*"
-    StrCpy $FridayDetected "$FridayDetected workflows, "
+    StrCpy $FridayDetected "$FridayDetected workflows,"
   ${EndIf}
   ; A folder made by the CMD build (setup, doctor, build:win) holds the runtime, the caches and the installers it built,
   ; and the older spellings (aliases) of the storage contract: it is an existing FRIDAY folder, so it is reused as it
@@ -1491,7 +1917,7 @@ Function FridayRootScan
   !insertmacro FridayDetectFolder "resources\voices" "voices"
   ${If} ${FileExists} "$FridayRoot\scripts\build-windows.cmd"
   ${OrIf} ${FileExists} "$FridayRoot\installer\manifests\local-build.json"
-    StrCpy $FridayDetected "$FridayDetected CMD build, "
+    StrCpy $FridayDetected "$FridayDetected CMD build,"
   ${EndIf}
 FunctionEnd
 
@@ -1508,6 +1934,9 @@ Function FridayRootDetect
       ${NSD_SetText} $FridayDetectedText "New FRIDAY folder - the program goes to $FridayRoot\${FRIDAY_APP_DIR} and the full data structure is created beside it."
     ${EndIf}
   ${Else}
+    ; The scan builds " name," per folder: drop the leading space and the trailing comma so the list reads (database, memory).
+    StrCpy $FridayDetected $FridayDetected "" 1
+    StrCpy $FridayDetected $FridayDetected -1
     ${NSD_SetText} $FridayDetectedText "Existing FRIDAY folder detected ($FridayDetected) - it will be validated and reused, never overwritten. Only $FridayRoot\${FRIDAY_APP_DIR} is replaced."
   ${EndIf}
 FunctionEnd
@@ -1922,6 +2351,21 @@ Function FridayRootOwnership
           StrCpy $FridayRootOwned "1"
         ${EndIf}
       ${EndIf}
+      ; A Setup that was cut off before it finished (no program yet, no pointer) left its PROVISIONAL mark: the folder is the
+      ; one that Setup made, by its creation stamp, so the next Setup takes it as its own and finishes it. A folder deleted by
+      ; hand and made again (another stamp), or a mark with no stamp, is not recognised: adopted, as before.
+      ${If} $FridayRootOwned != "1"
+        ReadRegStr $R2 HKCU "Software\FRIDAY" "OwnedRootPending"
+        ${If} $R2 == "1"
+          ReadRegStr $R2 HKCU "Software\FRIDAY" "OwnedRootStamp"
+          StrCpy $FridayRootStamp "$FridayRoot"
+          Call FridayFolderStamp
+          ${If} $R2 != ""
+          ${AndIf} $R2 == "$FridayRootStamp"
+            StrCpy $FridayRootOwned "1"
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
     ${EndIf}
   ${EndIf}
   ; FILE_ATTRIBUTE_REPARSE_POINT (1024): a link is never FRIDAY's own, so Delete all never erases through it.
@@ -1972,9 +2416,19 @@ FunctionEnd
 !macro FridayRejectProtected Protected Label
   StrLen $1 "${Protected}"
   StrCpy $2 "$FridayRoot" $1
+  ; Only the folder itself or something inside it (the next character is a backslash or the end): "D:\Windows-backup"
+  ; is not inside "D:\Windows".
+  StrCpy $3 "$FridayRoot" 1 $1
   ; An empty name (Windows gave no such folder) is no evidence: nothing is compared.
+  StrCpy $4 "0"
   ${If} $1 > 0
   ${AndIf} $2 == "${Protected}"
+    ${If} $3 == "\"
+    ${OrIf} $3 == ""
+      StrCpy $4 "1"
+    ${EndIf}
+  ${EndIf}
+  ${If} $4 == "1"
     MessageBox MB_ICONSTOP "FRIDAY cannot live inside ${Label}.$\r$\nThat location needs administrator rights for every write, which blocks FRIDAY's self-repair.$\r$\nChoose a normal folder, for example $PROFILE\FRIDAY or D:\FRIDAY." /SD IDOK
     StrCpy $FridayRefuseWhy "root-validation: inside ${Label} (${Protected}): $FridayRoot"
     !insertmacro FridayRootRefuse
@@ -1993,8 +2447,16 @@ FunctionEnd
   ${Else}
     StrCpy $2 ""
   ${EndIf}
+  StrCpy $3 "$FridayRoot" 1 $1
+  StrCpy $4 "0"
   ${If} $2 != ""
   ${AndIf} $2 == "${Prefix}"
+    ${If} $3 == "\"
+    ${OrIf} $3 == ""
+      StrCpy $4 "1"
+    ${EndIf}
+  ${EndIf}
+  ${If} $4 == "1"
     StrCpy $FridayRootSynced "1"
     MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "This folder is inside ${Label}, which keeps it in sync.$\r$\nFRIDAY writes a database, thousands of small files and multi-gigabyte models there; syncing makes it slow and can lock files.$\r$\n$\r$\nUse it anyway? Choose No to pick a plain local folder such as $PROFILE\FRIDAY or D:\FRIDAY." IDYES +2
     Abort
@@ -2089,6 +2551,34 @@ FunctionEnd
       StrCpy $FridayRoot "$INSTDIR"
     ${EndIf}
   ${EndIf}
+  ; THE NEW PROGRAM MUST BE WHOLE before anything else is written. electron-builder's unpack ends without an error when a
+  ; locked file made its last-resort copy skip files (a silent Setup answers its Retry question itself), so the program
+  ; folder is checked: FRIDAY.exe and its application archive must be there. When they are not, the safety copy of the old
+  ; program is put back (FridayAppAside made it), FRIDAY Test's profile and runtime that were set aside come back, and Setup
+  ; ends with exit code 3 and nothing else changed. When they are, "App.previous.extracted" records it, so a Setup that is cut
+  ; off later never puts the old program over the new one.
+  ${If} ${FileExists} "$FridayRoot\backup\${FRIDAY_APP_DIR}.previous\FRIDAY.exe"
+    ${IfNot} ${FileExists} "$INSTDIR\FRIDAY.exe"
+    ${OrIfNot} ${FileExists} "$INSTDIR\resources\app.asar"
+      ${If} "${PRODUCT_NAME}" == "FRIDAY Test"
+        Call FridayTestProfileBack
+        StrCpy $FridayTestRuntimeMode "back"
+        Call FridayTestRuntimeDone
+      ${EndIf}
+      StrCpy $FridayAppRoot "$FridayRoot"
+      Call FridayAppSettle
+      !insertmacro FridaySetupNote "unpack-incomplete: the new program is not whole; the previous program was put back"
+      MessageBox MB_ICONSTOP "The new ${PRODUCT_NAME} program files could not be written completely (a file was locked or the drive is full).$\r$\nThe previous program was put back and your data was not touched.$\r$\nClose the programs that use the FRIDAY folder, then run Setup again." /SD IDOK
+      SetErrorLevel 3
+      Abort
+    ${EndIf}
+    ClearErrors
+    FileOpen $R8 "$FridayRoot\backup\${FRIDAY_APP_DIR}.previous.extracted" w
+    ${IfNot} ${Errors}
+      FileClose $R8
+    ${EndIf}
+    ClearErrors
+  ${EndIf}
   ; FRIDAY Test's profile, set aside before the old uninstaller ran (FridayTestProfileAside), goes back first.
   ${If} "${PRODUCT_NAME}" == "FRIDAY Test"
     Call FridayTestProfileBack
@@ -2097,34 +2587,15 @@ FunctionEnd
     Call FridayTestRuntimeDone
   ${EndIf}
 
-  ; The root is made here, after the check and after the owner pressed Install, never earlier. A folder that was new or empty
-  ; (FridayRootOwnership) is FRIDAY's own and is marked in the registry: "Delete all FRIDAY data" removes the whole folder only
-  ; while OwnedRoot names it. Any other folder is adopted: it is written down as AdoptedRoot, with the data folders it
-  ; already had, and a stale OwnedRoot goes, so an old mark never survives a re-adoption.
+  ; The root's ownership marks, written for good (the provisional mark of customCheckAppRunning is cleared): a folder that was
+  ; new or empty (FridayRootOwnership) is FRIDAY's own and is marked OwnedRoot, so "Delete all FRIDAY data" removes FRIDAY's own
+  ; data folders and program from it by name (never an unknown file or folder); any other folder is adopted: it is written
+  ; down as AdoptedRoot, with the data folders it already had, and a stale OwnedRoot goes, so an old mark never survives a
+  ; re-adoption. The marks belong to the official FRIDAY (FridayWriteOwnMarks): FRIDAY Test shares the folder but never writes,
+  ; moves or removes them.
   CreateDirectory "$FridayRoot"
-  ; The marks belong to the official FRIDAY: its uninstaller reads them to decide what "Delete all FRIDAY data" may erase.
-  ; FRIDAY Test shares the folder but has no Delete all, so it never writes, moves or removes them: a Test installation
-  ; must not strip the official FRIDAY's mark or point it at another folder.
-  ${If} "${PRODUCT_NAME}" != "FRIDAY Test"
-    ${If} $FridayRootOwned == "1"
-      WriteRegStr HKCU "Software\FRIDAY" "OwnedRoot" "$FridayRoot"
-      StrCpy $FridayRootStamp "$FridayRoot"
-      Call FridayFolderStamp
-      ${If} $FridayRootStamp != ""
-        WriteRegStr HKCU "Software\FRIDAY" "OwnedRootStamp" "$FridayRootStamp"
-      ${Else}
-        DeleteRegValue HKCU "Software\FRIDAY" "OwnedRootStamp"
-      ${EndIf}
-      DeleteRegValue HKCU "Software\FRIDAY" "AdoptedRoot"
-      DeleteRegValue HKCU "Software\FRIDAY" "AdoptedPreexisting"
-    ${EndIf}
-    ${If} $FridayRootOwned == "0"
-      WriteRegStr HKCU "Software\FRIDAY" "AdoptedRoot" "$FridayRoot"
-      WriteRegStr HKCU "Software\FRIDAY" "AdoptedPreexisting" "$FridayRootPre"
-      DeleteRegValue HKCU "Software\FRIDAY" "OwnedRoot"
-      DeleteRegValue HKCU "Software\FRIDAY" "OwnedRootStamp"
-    ${EndIf}
-  ${EndIf}
+  StrCpy $FridayMarkPending ""
+  Call FridayWriteOwnMarks
 
   ; FRIDAY Test never rewrites the pointer an installed FRIDAY uses (the folder checks already refused another folder).
   StrCpy $FridayProdRoot ""
@@ -2135,7 +2606,9 @@ FunctionEnd
   ${If} $FridayProdRoot != ""
   ${AndIf} $0 != ""
   ${AndIf} $0 != $FridayRoot
-    DetailPrint "FRIDAY is installed and uses $0: FRIDAY Test leaves that pointer as it is."
+    DetailPrint "FRIDAY is installed and uses:"
+    DetailPrint "  $0"
+    DetailPrint "FRIDAY Test leaves that pointer as it is."
   ${Else}
     WriteRegStr HKCU "Software\FRIDAY" "WorkspacePath" "$FridayRoot"
   ${EndIf}
@@ -2169,7 +2642,8 @@ FunctionEnd
     ReadRegStr $0 HKCU "Software\FRIDAY" "DataMoveFrom"
     ${If} $0 != ""
     ${AndIf} ${FileExists} "$0\*.*"
-      DetailPrint "The move note stays: $0 still holds FRIDAY data."
+      DetailPrint "The move note stays: this folder still holds FRIDAY data:"
+      DetailPrint "  $0"
     ${Else}
       DeleteRegValue HKCU "Software\FRIDAY" "DataMoveNote"
       DeleteRegValue HKCU "Software\FRIDAY" "DataMoveFrom"
@@ -2200,6 +2674,31 @@ FunctionEnd
   IfFileExists "$INSTDIR\resources\installer\build\repair-runtime.ps1" 0 runtime_helper_missing
   nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\resources\installer\build\repair-runtime.ps1" -InstallDir "$INSTDIR" -StatusFile "$TEMP\friday-runtime-status.txt"'
   Pop $0
+  ; The reason repair-runtime.ps1 wrote (its first line) goes to the durable install log with the exit code.
+  StrCpy $FridayNote "runtime repair exit code $0"
+  ClearErrors
+  Push $R8
+  Push $R9
+  FileOpen $R8 "$TEMP\friday-runtime-status.txt" r
+  ${IfNot} ${Errors}
+    FileRead $R8 $R9
+    FileClose $R8
+    StrCpy $R8 "$R9" 1 -1
+    ${If} $R8 == "$\n"
+      StrCpy $R9 "$R9" -1
+    ${EndIf}
+    StrCpy $R8 "$R9" 1 -1
+    ${If} $R8 == "$\r"
+      StrCpy $R9 "$R9" -1
+    ${EndIf}
+    ${If} $R9 != ""
+      StrCpy $FridayNote "$FridayNote: $R9"
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+  Pop $R9
+  Pop $R8
+  Call FridayInstallLog
   ${If} $0 == 0
     ${If} "${PRODUCT_NAME}" == "FRIDAY Test"
       DeleteRegValue HKCU "Software\FRIDAY Test" "PythonSetupPending"
@@ -2215,6 +2714,8 @@ FunctionEnd
 
   runtime_helper_missing:
   StrCpy $R5 "runtime-helper-missing"
+  StrCpy $FridayNote "runtime-helper-missing: repair-runtime.ps1 is not in the program folder"
+  Call FridayInstallLog
 
   runtime_pending:
   ${If} $R5 != ""
@@ -2224,7 +2725,8 @@ FunctionEnd
     ${Else}
       WriteRegStr HKCU "Software\FRIDAY" "PythonSetupPending" "$R5"
     ${EndIf}
-    DetailPrint "Runtime repair is pending ($R5). FRIDAY installation will still complete."
+    DetailPrint "Runtime repair is pending ($R5)."
+    DetailPrint "FRIDAY installation will still complete."
   ${EndIf}
   runtime_done:
   !ifdef UNINSTALL_REGISTRY_KEY
@@ -2232,6 +2734,16 @@ FunctionEnd
   !else
     !error "electron-builder no longer defines UNINSTALL_REGISTRY_KEY: customInstall writes FRIDAY's version there"
   !endif
+  ; The update is done: the safety copy of the old program is not needed any more.
+  RMDir /r "$FridayRoot\backup\${FRIDAY_APP_DIR}.previous"
+  Delete "$FridayRoot\backup\${FRIDAY_APP_DIR}.previous.extracted"
+  ; The safety-copy folder itself goes when nothing else is in it (RMDir without /r): FRIDAY's own backups stay.
+  RMDir "$FridayRoot\backup"
+  ; The Start-menu route to the uninstaller, next to FRIDAY's own shortcut: "Uninstall <name>" opens the real uninstaller (its
+  ; page asks keep or delete). electron-builder makes only the app shortcuts and the Apps & Features entry. The uninstaller
+  ; removes this link again (customUnInstall).
+  CreateDirectory "$SMPROGRAMS\${MENU_FILENAME}"
+  CreateShortCut "$SMPROGRAMS\${MENU_FILENAME}\Uninstall ${PRODUCT_NAME}.lnk" "$INSTDIR\${UNINSTALL_FILENAME}" "" "$INSTDIR\${UNINSTALL_FILENAME}" 0
 !macroend
 
 !endif
@@ -2273,6 +2785,13 @@ FunctionEnd
 !ifdef BUILD_UNINSTALLER
 Var FridayUnMode
 Var FridayUnRoot
+; The folders the detached sweeper may delete besides the program folder: the root only for a Delete all that owns it, "" otherwise.
+Var FridayUnSweep
+; The owned root the sweeper removes only when it is empty (kept for a root that still holds FRIDAY Test).
+Var FridayUnSweepEmpty
+; "1" when Delete all removed the WHOLE owned root (RMDir /r): FRIDAY made the folder and the owner confirmed that the folder
+; and everything in it goes. "0" for the named erase (FRIDAY Test is in the folder) and for every other folder.
+Var FridayUnWhole
 ; "1" when the FRIDAY folder is a checkout of FRIDAY's own source (it holds scripts\build-windows.cmd) (setup and build:win use the folder they run in
 ; as the FRIDAY folder), which a "Delete all FRIDAY data" uninstall must not wipe: it holds the owner's code.
 Var FridayUnSource
@@ -2282,6 +2801,8 @@ Var FridayUnWipeSource
 ; The path handed to un.FridayNormalizePath and the answer it gives back (a dedicated variable: the $R registers are
 ; scratch that electron-builder's own uninstaller code reuses, so customUnInstall never names one).
 Var FridayUnPath
+; The text un.FridayDetailWrap prints (the install-files list cannot wrap a line, so a long fact is cut into short ones).
+Var FridayUnWrap
 ; "1" when the FRIDAY folder is the one HKCU\Software\FRIDAY\OwnedRoot names, the mark Setup writes for a folder it made or
 ; found to be FRIDAY's own: only then may "Delete all FRIDAY data" remove the whole folder. "0" otherwise: only FRIDAY's own
 ; data folders go.
@@ -2440,6 +2961,83 @@ Function un.FridayNormalizePath
   Pop $R0
 FunctionEnd
 
+; The install-files list of the wizard is one line per entry and never wraps: a long line is cut at its right edge. In: $FridayUnWrap
+; (a sentence or a list item that is not a path). Prints it as lines of at most 56 characters, indented by two spaces, each cut
+; at the last space before that width; a word longer than the width (a path) stays whole on its own line. $0-$2 are saved.
+Function un.FridayDetailWrap
+  Push $0
+  Push $1
+  Push $2
+  StrCpy $0 "$FridayUnWrap"
+  friday_wrap_next:
+    StrCpy $2 "$0" 1 56
+    StrCmp $2 "" friday_wrap_last
+    StrCpy $1 56
+  friday_wrap_back:
+    StrCpy $2 "$0" 1 $1
+    StrCmp $2 " " friday_wrap_cut
+    StrCmp $1 0 friday_wrap_whole
+    IntOp $1 $1 - 1
+    Goto friday_wrap_back
+  friday_wrap_cut:
+    StrCpy $2 "$0" $1
+    DetailPrint "  $2"
+    IntOp $1 $1 + 1
+    StrCpy $0 "$0" "" $1
+    Goto friday_wrap_next
+  friday_wrap_whole:
+    DetailPrint "  $0"
+    Goto friday_wrap_done
+  friday_wrap_last:
+    StrCmp $0 "" friday_wrap_done
+    DetailPrint "  $0"
+  friday_wrap_done:
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+
+; Prints $FridayUnKept (" item, item (still in use), item") one item per line, each wrapped by un.FridayDetailWrap. $0-$2 are saved.
+Function un.FridayPrintKept
+  Push $0
+  Push $1
+  Push $2
+  StrCpy $0 "$FridayUnKept"
+  StrCpy $FridayUnWrap ""
+  StrCpy $1 0
+  friday_kept_next:
+    StrCpy $2 "$0" 1 $1
+    StrCmp $2 "" friday_kept_last
+    IntOp $1 $1 + 1
+    StrCmp $2 "," friday_kept_item
+    StrCpy $FridayUnWrap "$FridayUnWrap$2"
+    Goto friday_kept_next
+  friday_kept_item:
+    Call un.FridayKeptItem
+    StrCpy $FridayUnWrap ""
+    Goto friday_kept_next
+  friday_kept_last:
+    Call un.FridayKeptItem
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+
+; One item of the kept list: the leading spaces go, an empty item prints nothing, the rest is printed as "- item".
+Function un.FridayKeptItem
+  friday_item_trim:
+    StrCpy $2 "$FridayUnWrap" 1
+    StrCmp $2 " " friday_item_drop friday_item_trimmed
+  friday_item_drop:
+    StrCpy $FridayUnWrap "$FridayUnWrap" "" 1
+    Goto friday_item_trim
+  friday_item_trimmed:
+  StrCmp $FridayUnWrap "" friday_item_done
+  StrCpy $FridayUnWrap "- $FridayUnWrap"
+  Call un.FridayDetailWrap
+  friday_item_done:
+FunctionEnd
+
 ; In: $FridayUnPath the name of one of FRIDAY's own data folders under $FridayUnRoot (the folder as Windows spells it).
 ; Removes it only when Setup's adoption record names THIS folder (AdoptedRoot) and the name is not in the list of data folders
 ; that were already there when the folder was adopted (AdoptedPreexisting). The list always starts with a comma ("," when
@@ -2477,7 +3075,8 @@ Function un.FridayRemoveOwnFolder
     ${If} $FridayUnSource == "1"
       StrCpy $FridayUnList "$FridayUnList$FridayUnPath,"
     ${Else}
-      DetailPrint "Removing FRIDAY's own folder $FridayUnRoot\$FridayUnPath"
+      DetailPrint "Removing FRIDAY's own folder:"
+      DetailPrint "  $FridayUnRoot\$FridayUnPath"
       RMDir /r "$FridayUnRoot\$FridayUnPath"
       ${If} ${FileExists} "$FridayUnRoot\$FridayUnPath\*.*"
         StrCpy $FridayUnKept "$FridayUnKept $FridayUnPath,"
@@ -2530,7 +3129,10 @@ Function un.FridayMaySweep
     ${EndIf}
   ${EndIf}
   ${If} $R1 == "0"
-    DetailPrint "Not sweeping $R0: it is a link, is not there, or is or holds the FRIDAY folder."
+    DetailPrint "Not sweeping:"
+    DetailPrint "  $R0"
+    DetailPrint "It is a link, is not there, or is or holds"
+    DetailPrint "the FRIDAY folder."
   ${EndIf}
   StrCpy $FridayUnPath "$R1"
   Pop $R2
@@ -2593,42 +3195,142 @@ Function un.FridayHasDeleteAppData
   Pop $R0
 FunctionEnd
 
-; FRIDAY's Delete all of a folder it owns that FRIDAY Test also lives in: everything in it goes except FRIDAY Test's program
-; (TestApp) and the profiles folder that holds its own data. $R0-$R2 and $FridayUnPath are saved and restored.
-Function un.FridayEraseBesideTest
-  Push $R0
+; FRIDAY'S OWN TOP-LEVEL NAMES in a folder it owns: the data and program folders of electron/friday-contract.cjs (OWNERSHIP) and the
+; root files the app writes. "Delete all FRIDAY data" removes exactly these, by name, and nothing else: a file or a folder the
+; owner put in the folder is never touched, and the folder itself goes only when it is empty afterwards. The program folders
+; (App, TestApp) are not listed: the sweeper takes App once this uninstaller has exited, and TestApp belongs to FRIDAY Test.
+; "profiles" (FRIDAY Test's profile) is handled beside the list because FRIDAY Test may still be installed.
+!macro FridayUnNames Action
+  !insertmacro ${Action} "conversations"
+  !insertmacro ${Action} "brain-data"
+  !insertmacro ${Action} "backup"
+  !insertmacro ${Action} "core"
+  !insertmacro ${Action} "frontend"
+  !insertmacro ${Action} "backend"
+  !insertmacro ${Action} "ai"
+  !insertmacro ${Action} "models"
+  !insertmacro ${Action} "providers"
+  !insertmacro ${Action} "agents"
+  !insertmacro ${Action} "skills"
+  !insertmacro ${Action} "plugins"
+  !insertmacro ${Action} "modules"
+  !insertmacro ${Action} "workflows"
+  !insertmacro ${Action} "tools"
+  !insertmacro ${Action} "memory"
+  !insertmacro ${Action} "knowledge"
+  !insertmacro ${Action} "library"
+  !insertmacro ${Action} "database"
+  !insertmacro ${Action} "data"
+  !insertmacro ${Action} "state"
+  !insertmacro ${Action} "preferences"
+  !insertmacro ${Action} "tasks"
+  !insertmacro ${Action} "voices"
+  !insertmacro ${Action} "browser"
+  !insertmacro ${Action} "sandbox"
+  !insertmacro ${Action} "workspace"
+  !insertmacro ${Action} "projects"
+  !insertmacro ${Action} "downloads"
+  !insertmacro ${Action} "installer"
+  !insertmacro ${Action} "updates"
+  !insertmacro ${Action} "runtime"
+  !insertmacro ${Action} "logs"
+  !insertmacro ${Action} "cache"
+  !insertmacro ${Action} "temporary"
+  !insertmacro ${Action} "testing"
+  !insertmacro ${Action} "experimental"
+  !insertmacro ${Action} "backups"
+  !insertmacro ${Action} "assets"
+  !insertmacro ${Action} "config"
+  !insertmacro ${Action} "security"
+  !insertmacro ${Action} "docs"
+  !insertmacro ${Action} "resources"
+  !insertmacro ${Action} "system"
+  !insertmacro ${Action} "root.json"
+  !insertmacro ${Action} "permissions.json"
+  !insertmacro ${Action} "registry.json"
+  !insertmacro ${Action} "integrity.json"
+  !insertmacro ${Action} "boot.json"
+  !insertmacro ${Action} "inventory.json"
+  !insertmacro ${Action} "workspace.json"
+  !insertmacro ${Action} "version.json"
+  !insertmacro ${Action} "manifest.json"
+  !insertmacro ${Action} "friday.json"
+  !insertmacro ${Action} "storage.json"
+  !insertmacro ${Action} "transfers.json"
+  !insertmacro ${Action} ".friday-boot-probe"
+!macroend
+
+!macro FridayUnEraseName Name
+  StrCpy $FridayUnPath "${Name}"
+  Call un.FridayEraseOne
+!macroend
+
+!macro FridayUnIsName Name
+  ${If} $R1 == "${Name}"
+    StrCpy $R2 "1"
+  ${EndIf}
+!macroend
+
+; One entry of the root, by name. In: $FridayUnRoot, $FridayUnPath (the name). A junction or a link is never walked: RMDir /r
+; would delete what it points to, so only the link itself goes. Nothing there reads as -1 and is skipped.
+Function un.FridayEraseOne
+  Push $R2
+  Push $R3
+  StrCpy $R2 "-1"
+  System::Call 'Kernel32::GetFileAttributesW(w "$FridayUnRoot\$FridayUnPath")i .R2'
+  ${If} $R2 != "-1"
+    StrCpy $R3 "$R2"
+    IntOp $R3 $R3 & 1024
+    ${If} $R3 == 0
+      IntOp $R3 $R2 & 16
+      ${If} $R3 != 0
+        RMDir /r "$FridayUnRoot\$FridayUnPath"
+      ${Else}
+        Delete "$FridayUnRoot\$FridayUnPath"
+      ${EndIf}
+    ${Else}
+      RMDir "$FridayUnRoot\$FridayUnPath"
+      Delete "$FridayUnRoot\$FridayUnPath"
+      DetailPrint "Removed only the link:"
+      DetailPrint "  $FridayUnRoot\$FridayUnPath"
+      DetailPrint "The folder it points to was not touched."
+    ${EndIf}
+  ${EndIf}
+  Pop $R3
+  Pop $R2
+FunctionEnd
+
+; In: $FridayUnPath an entry name. Out: $FridayUnPath "1" when it is one of FRIDAY's own names (the list above, "profiles", App,
+; TestApp), "0" otherwise.
+Function un.FridayIsOwnName
   Push $R1
   Push $R2
-  Push $FridayUnPath
-  FindFirst $R0 $R1 "$FridayUnRoot\*.*"
-  friday_beside_next:
-    StrCmp $R1 "" friday_beside_done
-    ${If} $R1 != "."
-    ${AndIf} $R1 != ".."
-    ${AndIf} $R1 != "TestApp"
-    ${AndIf} $R1 != "profiles"
-      StrCpy $FridayUnPath "$R1"
-      ; A junction or a link is never walked: RMDir /r would delete what it points to. Only the link itself goes.
-      StrCpy $R2 "0"
-      System::Call 'Kernel32::GetFileAttributesW(w "$FridayUnRoot\$FridayUnPath")i .R2'
-      IntOp $R2 $R2 & 1024
-      ${If} $R2 == 0
-        RMDir /r "$FridayUnRoot\$FridayUnPath"
-        Delete "$FridayUnRoot\$FridayUnPath"
-      ${Else}
-        RMDir "$FridayUnRoot\$FridayUnPath"
-        Delete "$FridayUnRoot\$FridayUnPath"
-        DetailPrint "Removed only the link $FridayUnRoot\$FridayUnPath; the folder it points to was not touched."
-      ${EndIf}
-    ${EndIf}
-    FindNext $R0 $R1
-    Goto friday_beside_next
-  friday_beside_done:
-  FindClose $R0
-  Pop $FridayUnPath
+  StrCpy $R1 "$FridayUnPath"
+  StrCpy $R2 "0"
+  ${If} $R1 == "profiles"
+  ${OrIf} $R1 == "App"
+  ${OrIf} $R1 == "TestApp"
+    StrCpy $R2 "1"
+  ${EndIf}
+  !insertmacro FridayUnNames FridayUnIsName
+  StrCpy $FridayUnPath "$R2"
   Pop $R2
   Pop $R1
-  Pop $R0
+FunctionEnd
+
+; FRIDAY's Delete all of a folder it owns: its own data and program folders by name (FridayUnNames), and FRIDAY Test's profile
+; folder too unless FRIDAY Test is installed there (TestApp) or an update set its profile aside (profiles\.test-keep-*). Any
+; other entry stays. $FridayUnPath is saved and restored.
+Function un.FridayEraseOwnData
+  Push $FridayUnPath
+  !insertmacro FridayUnNames FridayUnEraseName
+  ${If} ${FileExists} "$FridayUnRoot\TestApp\FRIDAY.exe"
+  ${OrIf} $FridayUnTestKeep == "1"
+    ; FRIDAY Test's profiles stay.
+  ${Else}
+    !insertmacro FridayUnEraseName "profiles"
+  ${EndIf}
+  Pop $FridayUnPath
 FunctionEnd
 
 ; After an owned folder was deleted: whatever is still in it, except the program folders (the sweeper takes App once this
@@ -2668,15 +3370,28 @@ Function un.FridayRootLeftovers
       ${AndIf} $R1 != ".."
       ${AndIf} $R1 != "App"
       ${AndIf} $R1 != "TestApp"
-        StrCpy $FridayUnPath "1"
-        ${If} $R1 == "profiles"
-          ${If} ${FileExists} "$FridayUnRoot\TestApp\FRIDAY.exe"
-          ${OrIf} $FridayUnTestKeep == "1"
-            StrCpy $FridayUnPath "0"
-          ${EndIf}
-        ${EndIf}
+        StrCpy $FridayUnPath "$R1"
+        Call un.FridayIsOwnName
         ${If} $FridayUnPath == "1"
-          StrCpy $FridayUnKept "$FridayUnKept $R1 (still in use),"
+          ; One of FRIDAY's own names that is still there: FRIDAY Test's profile stays by design, anything else was held open.
+          StrCpy $FridayUnPath "1"
+          ${If} $R1 == "profiles"
+            ${If} ${FileExists} "$FridayUnRoot\TestApp\FRIDAY.exe"
+            ${OrIf} $FridayUnTestKeep == "1"
+              StrCpy $FridayUnPath "0"
+            ${EndIf}
+          ${EndIf}
+          ${If} $FridayUnPath == "1"
+            StrCpy $FridayUnKept "$FridayUnKept $R1 (still in use),"
+          ${EndIf}
+        ${Else}
+          ${If} $FridayUnWhole == "1"
+            ; The whole folder was removed: what is still here was held open by a program, never left on purpose.
+            StrCpy $FridayUnKept "$FridayUnKept $R1 (still in use),"
+          ${Else}
+            ; Not FRIDAY's: never deleted, always named.
+            StrCpy $FridayUnKept "$FridayUnKept $R1 (yours, not FRIDAY's),"
+          ${EndIf}
         ${EndIf}
       ${EndIf}
       FindNext $R0 $R1
@@ -2879,7 +3594,10 @@ Function un.FridayRefuseUnsafeRoot
                 StrCpy $FridayUnStamp "$R0"
                 Call un.FridayFolderStamp
                 ${If} $FridayUnStamp != "$R2"
-                  DetailPrint "The FRIDAY folder ($FridayUnRoot) is not the folder Setup marked (its creation stamp differs): it is never deleted as a whole."
+                  DetailPrint "The FRIDAY folder:"
+                  DetailPrint "  $FridayUnRoot"
+                  DetailPrint "is not the folder Setup marked (its creation stamp"
+                  DetailPrint "differs): it is never deleted as a whole."
                   StrCpy $FridayUnOwned "0"
                 ${EndIf}
               ${EndIf}
@@ -2903,7 +3621,10 @@ Function un.FridayRefuseUnsafeRoot
               Call un.FridayIsLink
               StrCpy $R2 "$R2$FridayUnPath"
               ${If} $R2 != "0000"
-                DetailPrint "The FRIDAY folder ($FridayUnRoot) is reached through a junction or a symbolic link: it is never deleted as a whole."
+                DetailPrint "The FRIDAY folder:"
+                DetailPrint "  $FridayUnRoot"
+                DetailPrint "is reached through a junction or a symbolic link:"
+                DetailPrint "it is never deleted as a whole."
                 StrCpy $FridayUnOwned "0"
               ${EndIf}
             ${EndIf}
@@ -2918,7 +3639,11 @@ Function un.FridayRefuseUnsafeRoot
       ${EndIf}
     ${EndIf}
     ${If} $R3 != ""
-      DetailPrint "The registered FRIDAY folder ($FridayUnRoot) is $R3: it is never deleted or released."
+      DetailPrint "The registered FRIDAY folder:"
+      DetailPrint "  $FridayUnRoot"
+      DetailPrint "It is never deleted or released, because it is:"
+      StrCpy $FridayUnWrap "$R3"
+      Call un.FridayDetailWrap
       ${If} $FridayUnMode == "delete"
         StrCpy $FridayUnRefused "1"
       ${EndIf}
@@ -2973,6 +3698,11 @@ FunctionEnd
   Call un.FridayRemoveOwnFolder
 !macroend
 
+; The footer of both wizards shows the four-part public version, as Apps & Features does (the stock line has the npm SemVer).
+!macro customHeader
+  BrandingText "${PRODUCT_NAME} ${FRIDAY_DISPLAY_VERSION}"
+!macroend
+
 !macro customUnInit
   ; THE PROGRAM FOLDER IS CHECKED FIRST. electron-builder removes "$INSTDIR" with RMDir /r, and this script removes
   ; "$INSTDIR\runtime" and "$INSTDIR\resources\app.asar.unpacked" before that. None of it runs for a folder that is not a
@@ -3008,9 +3738,12 @@ FunctionEnd
     ${If} $R2 == "1"
     ${AndIf} "${PRODUCT_NAME}" != "FRIDAY Test"
       StrCpy $FridayUnMode "delete"
-      DetailPrint "Silent uninstall with /DELETEDATA - deleting all FRIDAY data: $FridayUnRoot"
+      DetailPrint "Silent uninstall with /DELETEDATA - deleting all"
+      DetailPrint "FRIDAY data:"
+      DetailPrint "  $FridayUnRoot"
     ${Else}
-      DetailPrint "Silent uninstall - keeping the FRIDAY data folder: $FridayUnRoot"
+      DetailPrint "Silent uninstall - keeping the FRIDAY data folder:"
+      DetailPrint "  $FridayUnRoot"
     ${EndIf}
   ${EndIf}
 !macroend
@@ -3018,6 +3751,14 @@ FunctionEnd
 !macro customUnInstall
   ; $DOCUMENTS, $DESKTOP and $APPDATA below are the user's own, whatever mode the stock uninstaller left the shell in.
   SetShellVarContext current
+  ; electron-builder's uninstaller closes the app only in the wizard (a silent uninstall skips the check), so a silent
+  ; uninstall of a running FRIDAY removed what it could, then dropped the Apps & Features entry with files still in use. The
+  ; same check now runs first: FRIDAY is closed, or the uninstall ends with exit code 2 before anything is removed. An
+  ; update's old uninstaller is not asked: Setup closed FRIDAY before it started that uninstaller.
+  ${If} ${Silent}
+  ${AndIfNot} ${isUpdated}
+    Call un.checkAppRunning
+  ${EndIf}
   StrCpy $FridayUnOwned "0"
   StrCpy $FridayUnRefused "0"
   ; Re-read the pointer: a custom page may not have run (silent/upgrade path).
@@ -3040,7 +3781,9 @@ FunctionEnd
   ${If} $0 == 1
   ${OrIf} $0 == 2
   ${OrIf} $0 == 3
-    DetailPrint "The registered FRIDAY folder ($FridayUnRoot) is a whole drive: it is never deleted or released."
+    DetailPrint "The registered FRIDAY folder:"
+    DetailPrint "  $FridayUnRoot"
+    DetailPrint "is a whole drive: it is never deleted or released."
     ${If} $FridayUnMode == "delete"
       StrCpy $FridayUnRefused "1"
     ${EndIf}
@@ -3088,7 +3831,10 @@ FunctionEnd
       StrCpy $3 "$5" $2
       ${If} "$5" == "$6"
       ${OrIf} "$3" == "$6\"
-        DetailPrint "The registered FRIDAY folder ($FridayUnRoot) is inside the program folder: it is not deleted, its data is moved out and kept."
+        DetailPrint "The registered FRIDAY folder:"
+        DetailPrint "  $FridayUnRoot"
+        DetailPrint "is inside the program folder: it is not deleted,"
+        DetailPrint "its data is moved out and kept."
         StrCpy $FridayUnRefused "1"
         StrCpy $FridayUnMode "keep"
       ${EndIf}
@@ -3156,7 +3902,10 @@ FunctionEnd
       ${If} ${FileExists} "$4"
         WriteRegStr HKCU "Software\FRIDAY" "DataMoveFrom" "$FridayUnRoot"
         WriteRegStr HKCU "Software\FRIDAY" "DataMoveNote" "Uninstall stopped, nothing removed. Data: $FridayUnRoot (no free FRIDAY-preserved name in $PROFILE)"
-        DetailPrint "No free name for the data folder in $PROFILE (FRIDAY-preserved ... -9 are taken). The data stays in $FridayUnRoot."
+        DetailPrint "No free name for the data folder in:"
+        DetailPrint "  $PROFILE"
+        DetailPrint "(FRIDAY-preserved ... -9 are taken). The data stays in:"
+        DetailPrint "  $FridayUnRoot"
         MessageBox MB_OK|MB_ICONSTOP "FRIDAY could not move your data out of its program folder: every folder name FRIDAY-preserved ... FRIDAY-preserved-9 in $PROFILE is already taken, so the uninstall was stopped and nothing was removed.$\r$\n$\r$\nYour data is still in: $FridayUnRoot$\r$\n$\r$\nMove or rename one of those folders, then run the uninstaller again." /SD IDOK
         Abort
       ${EndIf}
@@ -3167,11 +3916,17 @@ FunctionEnd
       ; longer holds data, and a FRIDAY Test installation never drops it.
       WriteRegStr HKCU "Software\FRIDAY" "DataMoveFrom" "$FridayUnRoot"
       WriteRegStr HKCU "Software\FRIDAY" "DataMoveNote" "The FRIDAY data folder was being moved out of the program folder. Data: $FridayUnRoot. Moving to: $4"
-      DetailPrint "Moving the FRIDAY data folder out of the program folder to keep it: $4"
+      DetailPrint "Moving the FRIDAY data folder out of the program"
+      DetailPrint "folder to keep it:"
+      DetailPrint "  $4"
       ; The name was free when it was chosen. It is looked at once more right before the move, because a move into a
       ; folder that exists goes inside it: the data would be nested in whatever appeared in the meantime.
       ${If} ${FileExists} "$4"
-        DetailPrint "The folder $4 appeared while the uninstall was getting ready to move the data. The data stays in $FridayUnRoot."
+        DetailPrint "The data stays in:"
+        DetailPrint "  $FridayUnRoot"
+        DetailPrint "because this folder appeared while the uninstall was"
+        DetailPrint "getting ready to move the data:"
+        DetailPrint "  $4"
         MessageBox MB_OK|MB_ICONSTOP "FRIDAY could not move your data out of its program folder: the folder $4 appeared in the meantime, so the uninstall was stopped and nothing was removed.$\r$\n$\r$\nYour data is still in: $FridayUnRoot$\r$\n$\r$\nRun the uninstaller again." /SD IDOK
         Abort
       ${EndIf}
@@ -3197,7 +3952,13 @@ FunctionEnd
       ; so. /SD IDOK keeps a silent uninstall (the update path) from waiting for a click; it still stops, and the note
       ; written above stays in the registry.
       ${If} ${FileExists} "$FridayUnRoot\*.*"
-        DetailPrint "Could not move the FRIDAY data folder out of the program folder: $FridayUnRoot (any part already moved is in $4). Data is never copied to another drive: when the two folders are on different drives it stays where it is."
+        DetailPrint "Could not move the FRIDAY data folder out of the"
+        DetailPrint "program folder:"
+        DetailPrint "  $FridayUnRoot"
+        DetailPrint "Any part already moved is in:"
+        DetailPrint "  $4"
+        DetailPrint "Data is never copied to another drive: when the two"
+        DetailPrint "folders are on different drives it stays where it is."
         MessageBox MB_OK|MB_ICONSTOP "FRIDAY could not move your data out of its program folder, so the uninstall was stopped and nothing was removed.$\r$\n$\r$\nYour data is still in: $FridayUnRoot$\r$\nAny part that was already moved is in: $4$\r$\n$\r$\nClose FRIDAY and any program using that folder, then run the uninstaller again. Your data is never copied to another drive: if $4 is on a different drive than your data, the data stays where it is and nothing was changed." /SD IDOK
         Abort
       ${EndIf}
@@ -3206,7 +3967,9 @@ FunctionEnd
         WriteRegStr HKCU "Software\FRIDAY" "WorkspacePath" "$4"
         DeleteRegValue HKCU "Software\FRIDAY" "DataMoveNote"
         DeleteRegValue HKCU "Software\FRIDAY" "DataMoveFrom"
-        DetailPrint "FRIDAY data preserved at $4 - a new installation will reuse it."
+        DetailPrint "FRIDAY data preserved at:"
+        DetailPrint "  $4"
+        DetailPrint "A new installation will reuse it."
       ${EndIf}
     ${EndIf}
   ${EndIf}
@@ -3216,7 +3979,9 @@ FunctionEnd
   ; TEST is a separate installed product but deliberately shares the root's
   ; immutable resources. Removing TEST must never offer to erase production.
   ${If} "${PRODUCT_NAME}" == "FRIDAY Test"
-    DetailPrint "Keeping the shared FRIDAY data folder while removing FRIDAY Test: $FridayUnRoot"
+    DetailPrint "Keeping the shared FRIDAY data folder while removing"
+    DetailPrint "FRIDAY Test:"
+    DetailPrint "  $FridayUnRoot"
     ; FRIDAY Test's own profile follows the same keep or erase choice as FRIDAY: it goes only on "Delete all FRIDAY data"
     ; and never in the old uninstaller an in-place update runs first. FRIDAY Test has no erase choice today (no data page,
     ; and /DELETEDATA is ignored for it), so its profile stays; it goes with the folder (by hand, or FRIDAY's Delete all).
@@ -3249,10 +4014,13 @@ FunctionEnd
           ; own data and leave the code, Git history and build output where they are (installer/build/remove-source-root-data.ps1
           ; refuses anything else). Without that choice (a silent uninstall) the checkout is always kept. A checkout FRIDAY
           ; does not own never reaches this broad cleaner: it takes the named-folder way below, like any adopted folder.
-          DetailPrint "The FRIDAY folder is a source checkout - removing only FRIDAY's own data from $FridayUnRoot (explicitly requested)..."
+          DetailPrint "The FRIDAY folder is a source checkout - removing only"
+          DetailPrint "FRIDAY's own data (explicitly requested) from:"
+          DetailPrint "  $FridayUnRoot"
           nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\resources\installer\build\remove-source-root-data.ps1" -Root "$FridayUnRoot"'
           Pop $0
-          DetailPrint "Source checkout cleanup finished with code $0 (your source files were not touched)."
+          DetailPrint "Source checkout cleanup finished with code $0"
+          DetailPrint "(your source files were not touched)."
           ${If} $0 != 0
             StrCpy $FridayUnKept " FRIDAY's data (the clean-up helper stopped with code $0)"
           ${EndIf}
@@ -3262,7 +4030,8 @@ FunctionEnd
           ; answers "try again" even after every file is gone. Shells and editors of the owner are left alone.
           ; Reached for a normal FRIDAY folder, and for a source checkout only when the owner ticked "complete removal"
           ; and confirmed it: then the code, Git history and build output go with the folder.
-          DetailPrint "Stopping everything that uses $FridayUnRoot ..."
+          DetailPrint "Stopping everything that uses:"
+          DetailPrint "  $FridayUnRoot"
           ${If} ${FileExists} "$INSTDIR\resources\installer\build\close-friday.ps1"
             ${If} $FridayUnOwned == "1"
               nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\resources\installer\build\close-friday.ps1" -InstallDir "$INSTDIR" -ReleaseRoot "$FridayUnRoot"'
@@ -3271,32 +4040,50 @@ FunctionEnd
               nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\resources\installer\build\close-friday.ps1" -InstallDir "$INSTDIR"'
             ${EndIf}
             Pop $0
-            DetailPrint "Stopped the programs using the FRIDAY folder (code $0)."
+            DetailPrint "Stopped the programs using the FRIDAY folder"
+            DetailPrint "(code $0)."
           ${EndIf}
           ${If} $FridayUnOwned == "1"
-            DetailPrint "Deleting all FRIDAY data in $FridayUnRoot (explicitly requested)..."
-            ; FRIDAY Test installed in the same folder keeps its program (TestApp) and its own data (profiles): everything
-            ; else goes. Without it, the whole folder goes.
-            ; A FRIDAY Test profile an update set aside (profiles\.test-keep-*) is kept the same way.
+            DetailPrint "Deleting all FRIDAY data (explicitly requested) in:"
+            DetailPrint "  $FridayUnRoot"
+            ; A folder this uninstaller owns (FRIDAY made it, and the page said the whole folder goes) is removed WHOLE with
+            ; everything in it, after the one confirmation: RMDir /r here, the sweeper for what a program still held. The one
+            ; exception is FRIDAY Test installed in the same folder (TestApp) or a FRIDAY Test profile an update set aside
+            ; (profiles\.test-keep-*): then only FRIDAY's own names go (un.FridayEraseOwnData) and Test keeps its files.
+            ; Adopted folders and source checkouts never reach this branch's whole removal (see the Else below, and the
+            ; source branch above) except the twice-confirmed complete removal of a checkout.
+            StrCpy $FridayUnWhole "0"
             Call un.FridayHasTestKeep
+            ${If} $FridayUnSource == "1"
+            ${AndIf} $FridayUnWipeSource == "1"
+              RMDir /r "$FridayUnRoot"
+            ${Else}
+              ${If} ${FileExists} "$FridayUnRoot\TestApp\FRIDAY.exe"
+              ${OrIf} $FridayUnTestKeep == "1"
+                Call un.FridayEraseOwnData
+              ${Else}
+                StrCpy $FridayUnWhole "1"
+                ; /REBOOTOK: what a program (antivirus, the indexer) still holds is deleted by Windows at the next restart.
+                RMDir /r /REBOOTOK "$FridayUnRoot"
+              ${EndIf}
+            ${EndIf}
             ${If} ${FileExists} "$FridayUnRoot\TestApp\FRIDAY.exe"
-              Call un.FridayEraseBesideTest
               StrCpy $FridayUnKept "$FridayUnKept FRIDAY Test (TestApp and profiles\test),"
             ${Else}
               ${If} $FridayUnTestKeep == "1"
-                Call un.FridayEraseBesideTest
                 StrCpy $FridayUnKept "$FridayUnKept FRIDAY Test's profile an update set aside (profiles\.test-keep-*),"
-              ${Else}
-                RMDir /r "$FridayUnRoot"
               ${EndIf}
             ${EndIf}
-            ; What a program still held (a locked file) is named, and then the pointer and the key stay.
+            ; What a program still held (a locked file) and what is the owner's own is named, and then the pointer and the key stay.
             Call un.FridayRootLeftovers
           ${Else}
             ; Not this uninstaller's own folder (adopted, left by an older Setup, a pointer rewritten to a checkout or a
             ; project, or reached through a link), a source checkout too. Never RMDir /r the folder and never the broad
             ; cleaner: only FRIDAY's own data folders that Setup's adoption record shows were not there before go, one by one.
-            DetailPrint "The folder $FridayUnRoot is not FRIDAY's own - removing only FRIDAY's own data folders from it (explicitly requested)..."
+            DetailPrint "This folder is not FRIDAY's own:"
+            DetailPrint "  $FridayUnRoot"
+            DetailPrint "Removing only FRIDAY's own data folders from it"
+            DetailPrint "(explicitly requested)..."
             StrCpy $FridayUnList ""
             !insertmacro FridayUnOwnFolder "memory"
             !insertmacro FridayUnOwnFolder "conversations"
@@ -3309,12 +4096,22 @@ FunctionEnd
             ; A source checkout tracks every data folder as a .gitkeep skeleton: never RMDir /r there. The helper empties the
             ; listed folders, keeps the placeholders, and in models removes only downloaded weights (models holds source).
             ${If} $FridayUnList != ""
-              DetailPrint "The folder is a source checkout - emptying FRIDAY's own data folders $FridayUnList and keeping what Git tracks..."
+              DetailPrint "The folder is a source checkout - emptying FRIDAY's own"
+              DetailPrint "data folders and keeping what Git tracks:"
+              DetailPrint "  $FridayUnList"
               nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\resources\installer\build\remove-source-root-data.ps1" -Root "$FridayUnRoot" -Folders "$FridayUnList"'
               Pop $0
               ${If} $0 != 0
                 StrCpy $FridayUnKept "$FridayUnKept FRIDAY's data (the clean-up helper stopped with code $0),"
               ${EndIf}
+            ${EndIf}
+            ; FRIDAY's own install log (logs\setup.log, written only by Setup) and the empty safety-copy folder (backup) are
+            ; not data folders, so they would stay in the owner's folder after Delete all. The log file goes by name and its
+            ; folder goes only when empty (RMDir without /r), the backup folder likewise: the owner's other files are never touched.
+            ${If} $FridayUnSource != "1"
+              Delete "$FridayUnRoot\logs\setup.log"
+              RMDir "$FridayUnRoot\logs"
+              RMDir "$FridayUnRoot\backup"
             ${EndIf}
             ; The folder itself always stays, with the owner's files and FRIDAY's settings: what is in it is named below.
             StrCpy $FridayUnKept "$FridayUnKept your other files and FRIDAY's settings"
@@ -3386,7 +4183,9 @@ FunctionEnd
       ${EndIf}
       ${If} $FridayUnRefused == "1"
         ReadRegStr $0 HKCU "Software\FRIDAY" "WorkspacePath"
-        DetailPrint "The FRIDAY folder $0 was refused and not deleted; its pointer is kept."
+        DetailPrint "The FRIDAY folder was refused and not deleted;"
+        DetailPrint "its pointer is kept:"
+        DetailPrint "  $0"
         MessageBox MB_OK|MB_ICONEXCLAMATION "FRIDAY removed its program, but not its data folder:$\r$\n$0$\r$\n$\r$\nThat folder is a drive, a system or user folder, or one Windows cannot place, so FRIDAY will never delete it. Nothing in it was touched and FRIDAY's pointer to it was kept. Remove FRIDAY's data folders there by hand if you want them gone." /SD IDOK
       ${Else}
         ${If} $FridayUnKept != ""
@@ -3396,26 +4195,38 @@ FunctionEnd
           DeleteRegValue HKCU "Software\FRIDAY" "PythonSetupPending"
           DeleteRegValue HKCU "Software\FRIDAY" "LastInstallMode"
           DeleteRegValue HKCU "Software\FRIDAY" "InstallSourceDir"
-          DetailPrint "Kept in $FridayUnRoot:$FridayUnKept. FRIDAY's pointer to the folder was kept."
+          DetailPrint "Kept in:"
+          DetailPrint "  $FridayUnRoot"
+          Call un.FridayPrintKept
+          DetailPrint "FRIDAY's pointer to the folder was kept."
           ; An owned folder keeps only what FRIDAY Test needs or what a program still held; any other folder keeps what was
           ; not FRIDAY's own.
           StrCpy $FridayUnWhy "FRIDAY removes only what it is sure is its own from a folder it did not make."
           ${If} $FridayUnOwned == "1"
-            StrCpy $FridayUnWhy "What is listed belongs to FRIDAY Test or was still in use (a program held it open), so it stayed."
+            StrCpy $FridayUnWhy "What is listed is yours (FRIDAY Test is installed in this folder, so only FRIDAY's own folders and files went, by name), belongs to FRIDAY Test, or was still in use (a program held it open), so it stayed."
+            ${If} $FridayUnWhole == "1"
+              StrCpy $FridayUnWhy "What is listed was still in use (a program held it open), so it could not be deleted now. Windows removes it at the next restart where it can; or close that program and delete the folder by hand."
+            ${EndIf}
           ${EndIf}
           MessageBox MB_OK|MB_ICONEXCLAMATION "FRIDAY removed its program, but not everything in its folder:$\r$\n$FridayUnRoot$\r$\n$\r$\nKept in it:$FridayUnKept.$\r$\n$\r$\n$FridayUnWhy Its pointer to the folder was kept, so a new installation finds it; delete what you do not want there by hand." /SD IDOK
         ${Else}
           DeleteRegKey HKCU "Software\FRIDAY"
-          DetailPrint "FRIDAY was removed completely. Nothing of FRIDAY is left on this PC."
+          DetailPrint "FRIDAY was removed completely."
+          DetailPrint "Nothing of FRIDAY is left on this PC."
         ${EndIf}
       ${EndIf}
     ${Else}
-      DetailPrint "Keeping the FRIDAY data folder and its pointer: $FridayUnRoot"
+      DetailPrint "Keeping the FRIDAY data folder and its pointer:"
+      DetailPrint "  $FridayUnRoot"
       ; Explicitly preserved in this mode: $FridayUnRoot and
       ; HKCU\Software\FRIDAY\WorkspacePath, so a later install reuses it.
-      DeleteRegValue HKCU "Software\FRIDAY" "InstallPath"
-      DeleteRegValue HKCU "Software\FRIDAY" "PythonSetupPending"
-      DeleteRegValue HKCU "Software\FRIDAY" "LastInstallMode"
+      ; An update (the old uninstaller a new Setup runs first) keeps them: when that uninstaller fails, the program and its
+      ; Apps & Features entry stay, and the pointers to them must stay too. The new Setup rewrites all three.
+      ${IfNot} ${isUpdated}
+        DeleteRegValue HKCU "Software\FRIDAY" "InstallPath"
+        DeleteRegValue HKCU "Software\FRIDAY" "PythonSetupPending"
+        DeleteRegValue HKCU "Software\FRIDAY" "LastInstallMode"
+      ${EndIf}
       ; The stamp of the marked folder is written again now, while this program is still in it (the stock uninstaller
       ; removes it after this macro): the folder is provably FRIDAY's, so a mark an older Setup wrote (no stamp, or the
       ; creation time alone) gets the current stamp and the next install into this same folder keeps it FRIDAY's own.
@@ -3435,7 +4246,8 @@ FunctionEnd
       ReadRegStr $0 HKCU "Software\FRIDAY" "DataMoveFrom"
       ${If} $0 != ""
       ${AndIf} ${FileExists} "$0\*.*"
-        DetailPrint "The move note stays: $0 still holds FRIDAY data."
+        DetailPrint "The move note stays: this folder still holds FRIDAY data:"
+        DetailPrint "  $0"
       ${Else}
         DeleteRegValue HKCU "Software\FRIDAY" "DataMoveNote"
         DeleteRegValue HKCU "Software\FRIDAY" "DataMoveFrom"
@@ -3493,6 +4305,13 @@ FunctionEnd
     RMDir /r "$INSTDIR\resources\app.asar.unpacked"
     RMDir /r "$INSTDIR\runtime"
   ${EndIf}
+  ; The Start-menu "Uninstall" link customInstall made goes with the program (an update's old uninstaller leaves it: the new
+  ; Setup writes it again).
+  ${IfNot} ${isUpdated}
+    Delete "$SMPROGRAMS\${MENU_FILENAME}\Uninstall ${PRODUCT_NAME}.lnk"
+  ${EndIf}
+  StrCpy $FridayUnSweep ""
+  StrCpy $FridayUnSweepEmpty ""
   ${If} $FridayUnMode == "delete"
     ; The uninstaller is still running from "<root>\App", so the very last
     ; leftovers — the program folder AND the root that now contains only it —
@@ -3521,13 +4340,38 @@ FunctionEnd
     ${OrIf} $FridayUnKept != ""
       StrCpy $FridayUnRoot ""
     ${EndIf}
+    ; The whole folder goes recursively when Delete all removed an owned folder whole ($FridayUnWhole: the page said the
+    ; folder and everything in it goes) and for the twice-confirmed removal of a source checkout (WipeSource is set by that
+    ; confirmation alone; the checkout is gone by now, so it cannot be detected again). An owned folder that still holds
+    ; FRIDAY Test is removed only when it is empty once FRIDAY's own names and the program folder are gone.
+    ${If} $FridayUnWipeSource == "1"
+    ${OrIf} $FridayUnWhole == "1"
+      StrCpy $FridayUnSweep "$FridayUnRoot"
+    ${Else}
+      StrCpy $FridayUnSweepEmpty "$FridayUnRoot"
+    ${EndIf}
+  ${EndIf}
+  ; The same detached sweeper also runs after a normal (keep) uninstall, for the program folder only: the stock
+  ; RMDir /r has no retry, so a file Defender or the indexer still holds left a half-removed <root>\App with the
+  ; Apps & Features entry already gone. An update keeps its folder (the new files go into it). The data root is never
+  ; passed in keep mode.
+  ${If} $FridayUnMode != "delete"
+  ${AndIf} ${isUpdated}
+    ; (nothing: the new Setup puts its files into this program folder)
+  ${Else}
     ; The two folders travel in the environment of the helper, not in its command line: a folder name with an
     ; apostrophe, a percent sign or an ampersand would break the quoting and the sweep would silently do nothing.
     System::Call 'Kernel32::SetEnvironmentVariable(t "FRIDAY_SWEEP_APP", t "$INSTDIR")'
-    System::Call 'Kernel32::SetEnvironmentVariable(t "FRIDAY_SWEEP_ROOT", t "$FridayUnRoot")'
+    System::Call 'Kernel32::SetEnvironmentVariable(t "FRIDAY_SWEEP_ROOT", t "$FridayUnSweep")'
+    System::Call 'Kernel32::SetEnvironmentVariable(t "FRIDAY_SWEEP_EMPTY", t "$FridayUnSweepEmpty")'
     SetOutPath "$TEMP"
-    nsExec::Exec 'cmd.exe /c start "" /min "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command "Set-Location -LiteralPath $$env:TEMP; [Environment]::CurrentDirectory = $$env:TEMP; Start-Sleep -Seconds 6; $$t = @($$env:FRIDAY_SWEEP_APP, $$env:FRIDAY_SWEEP_ROOT) | Where-Object { $$_ }; for ($$n = 0; $$n -lt 45; $$n++) { foreach ($$p in $$t) { if (Test-Path -LiteralPath $$p) { try { [IO.Directory]::Delete($\'\\?\$\' + $$p, $$true) } catch { }; Remove-Item -LiteralPath $$p -Recurse -Force -ErrorAction SilentlyContinue } }; if (-not ($$t | Where-Object { Test-Path -LiteralPath $$_ })) { break }; Start-Sleep -Seconds 2 }"'
+    nsExec::Exec 'cmd.exe /c start "" /min "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command "Set-Location -LiteralPath $$env:TEMP; [Environment]::CurrentDirectory = $$env:TEMP; Start-Sleep -Seconds 6; $$t = @($$env:FRIDAY_SWEEP_APP, $$env:FRIDAY_SWEEP_ROOT) | Where-Object { $$_ }; for ($$n = 0; $$n -lt 45; $$n++) { $$k = Get-ItemProperty -LiteralPath $\'HKCU:\Software\${PRODUCT_NAME}$\' -Name InstallPath -ErrorAction SilentlyContinue; if ($$k -and $$k.InstallPath) { break }; foreach ($$p in $$t) { if (Test-Path -LiteralPath $$p) { try { [IO.Directory]::Delete($\'\\?\$\' + $$p, $$true) } catch { }; Remove-Item -LiteralPath $$p -Recurse -Force -ErrorAction SilentlyContinue } }; if ($$env:FRIDAY_SWEEP_EMPTY -and -not (Test-Path -LiteralPath $$env:FRIDAY_SWEEP_APP) -and (Test-Path -LiteralPath $$env:FRIDAY_SWEEP_EMPTY)) { try { [IO.Directory]::Delete($\'\\?\$\' + $$env:FRIDAY_SWEEP_EMPTY, $$false) } catch { } }; if (-not ($$t | Where-Object { Test-Path -LiteralPath $$_ })) { break }; Start-Sleep -Seconds 2 }"'
     Pop $0
+  ${EndIf}
+  ; A keep-uninstall leaves no empty safety-copy folder behind either (RMDir without /r: FRIDAY's own backups stay).
+  ${If} $FridayUnMode != "delete"
+  ${AndIf} $FridayUnRoot != ""
+    RMDir "$FridayUnRoot\backup"
   ${EndIf}
 
 !macroend
@@ -3590,20 +4434,28 @@ Function un.FridayDataPagePre
     ${If} $FridayUnOwned != "1"
       ; FRIDAY did not make this folder (or this program is not in it, or it is reached through a link): the box removes only
       ; FRIDAY's own data folders, and the folder stays.
-      ${NSD_CreateCheckbox} 0 56u 100% 12u "Delete FRIDAY's own data folders too - the folder and your other files stay (cannot be undone)"
+      ${NSD_CreateCheckbox} 0 56u 100% 28u "Delete FRIDAY's own data folders too - the folder and your other files stay (cannot be undone)"
       Pop $FridayUnDeleteData
       ${NSD_SetState} $FridayUnDeleteData ${BST_UNCHECKED}
     ${ElseIf} $FridayUnSource == "1"
       ; The folder is the Git checkout FRIDAY was built from. The box means complete removal, as everywhere else; the
       ; second box below it is the way to keep the code (it is only read when the first box is ticked).
-      ${NSD_CreateCheckbox} 0 56u 100% 12u "Delete all FRIDAY data too - complete removal of $FridayUnRoot (cannot be undone)"
+      ${NSD_CreateCheckbox} 0 56u 100% 28u "Delete all FRIDAY data too - complete removal of $FridayUnRoot (cannot be undone)"
       Pop $FridayUnDeleteData
       ${NSD_SetState} $FridayUnDeleteData ${BST_UNCHECKED}
-      ${NSD_CreateCheckbox} 12u 72u 96% 24u "...but keep my source code, Git history and build output in it (only FRIDAY's own data is removed)"
+      ${NSD_CreateCheckbox} 12u 88u 96% 24u "...but keep my source code, Git history and build output in it (only FRIDAY's own data is removed)"
       Pop $FridayUnKeepSource
       ${NSD_SetState} $FridayUnKeepSource ${BST_UNCHECKED}
     ${Else}
-      ${NSD_CreateCheckbox} 0 56u 100% 12u "Delete all FRIDAY data too - complete removal of $FridayUnRoot (cannot be undone)"
+      ; FRIDAY Test installed in the same folder (or a profile an update set aside) keeps its files: the box then says the
+      ; folder stays, exactly as the question after it does.
+      Call un.FridayHasTestKeep
+      ${If} ${FileExists} "$FridayUnRoot\TestApp\FRIDAY.exe"
+      ${OrIf} $FridayUnTestKeep == "1"
+        ${NSD_CreateCheckbox} 0 56u 100% 28u "Delete all FRIDAY data too - FRIDAY's own program and data folders in $FridayUnRoot; FRIDAY Test and your other files stay (cannot be undone)"
+      ${Else}
+        ${NSD_CreateCheckbox} 0 56u 100% 28u "Delete all FRIDAY data too - the whole folder $FridayUnRoot with everything in it (cannot be undone)"
+      ${EndIf}
       Pop $FridayUnDeleteData
       ${NSD_SetState} $FridayUnDeleteData ${BST_UNCHECKED}
     ${EndIf}
@@ -3632,7 +4484,7 @@ Function un.FridayDataPageLeave
       ; registered folder and the parent of this program folder are one folder, none of them through a link). Any other
       ; folder loses only FRIDAY's own data folders.
       StrCpy $FridayUnTestNote ""
-      StrCpy $FridayUnFolderLine "FRIDAY and every program running from that folder are stopped first, and the folder itself is removed."
+      StrCpy $FridayUnFolderLine "FRIDAY and every program running from that folder are stopped first, then the folder itself is removed. Close any command window or editor that is open inside it first."
       Call un.FridayHasTestKeep
       ${If} $FridayUnTestKeep == "1"
         StrCpy $FridayUnTestNote "$\r$\n(A FRIDAY Test profile an update set aside is here too: it stays.)"
@@ -3663,9 +4515,15 @@ Function un.FridayDataPageLeave
             /SD IDNO IDYES friday_confirm_wipe
         ${EndIf}
       ${Else}
-        MessageBox MB_YESNO|MB_ICONSTOP|MB_DEFBUTTON2 \
-          "This permanently deletes EVERYTHING in:$\r$\n$FridayUnRoot$FridayUnTestNote$\r$\n$\r$\nChats, memory, settings, credentials, models, runtimes and voices.$\r$\n$FridayUnFolderLine$\r$\nThis cannot be undone. Delete all FRIDAY data?" \
-          /SD IDNO IDYES friday_confirm_delete
+        ${If} $FridayUnTestNote != ""
+          MessageBox MB_YESNO|MB_ICONSTOP|MB_DEFBUTTON2 \
+            "This permanently deletes FRIDAY's own program and data folders in:$\r$\n$FridayUnRoot$FridayUnTestNote$\r$\n$\r$\nChats, memory, settings, credentials, models, runtimes and voices. Files and folders of yours in it that FRIDAY did not make stay.$\r$\n$FridayUnFolderLine$\r$\nThis cannot be undone. Delete all FRIDAY data?" \
+            /SD IDNO IDYES friday_confirm_delete
+        ${Else}
+          MessageBox MB_YESNO|MB_ICONSTOP|MB_DEFBUTTON2 \
+            "This permanently deletes the WHOLE folder:$\r$\n$FridayUnRoot$\r$\n$\r$\nEverything in it goes: chats, memory, settings, credentials, models, runtimes, voices, downloads and installations, and every other file and folder in it, including any of yours.$\r$\n$FridayUnFolderLine$\r$\nThis cannot be undone. Delete the whole folder?" \
+            /SD IDNO IDYES friday_confirm_delete
+        ${EndIf}
       ${EndIf}
       Abort
       friday_confirm_wipe:
@@ -3677,6 +4535,61 @@ Function un.FridayDataPageLeave
 FunctionEnd
 
 !endif
+
+; electron-builder's removal of the program folder, kept as it is and then checked. The stock section removes "$INSTDIR" with
+; RMDir /r (an update moves the files aside first, so a busy file puts the old program back) and reports success whatever is
+; left: a file an antivirus, the indexer or an unseen FRIDAY process still held left the program folder behind, the Apps &
+; Features entry gone and the uninstaller exiting 0. Now a program folder that is still there after the removal is retried
+; (Windows deletes it at the next restart where it can), written to the install log, shown to the owner and ends the uninstall
+; with exit code 2. The detached sweeper customUnInstall started keeps retrying for about a minute and a half on its own.
+!macro customRemoveFiles
+  ${If} ${isUpdated}
+    CreateDirectory "$PLUGINSDIR\old-install"
+
+    Push ""
+    Call un.atomicRMDir
+    Pop $R0
+
+    ${If} $R0 != 0
+      DetailPrint "File is busy, aborting: $R0"
+
+      ; Attempt to restore previous directory
+      Push ""
+      Call un.restoreFiles
+      Pop $R0
+
+      Abort `Can't rename "$INSTDIR" to "$PLUGINSDIR\old-install".`
+    ${EndIf}
+  ${EndIf}
+
+  ; Move out of $INSTDIR so it can be removed
+  SetOutPath $TEMP
+  ; Remove all files (or remaining shallow directories from the block above)
+  RMDir /r $INSTDIR
+  ${IfNot} ${isUpdated}
+  ${AndIf} ${FileExists} "$INSTDIR\FRIDAY.exe"
+    ; Still there: something holds it. Windows removes it at the next restart where it can.
+    RMDir /r /REBOOTOK $INSTDIR
+    ${If} ${FileExists} "$INSTDIR\FRIDAY.exe"
+      DetailPrint "The program folder could not be removed:"
+      DetailPrint "  $INSTDIR"
+      DetailPrint "A program still holds a file in it."
+      ${If} $FridayUnRoot != ""
+      ${AndIf} ${FileExists} "$FridayUnRoot\logs\*.*"
+        ClearErrors
+        FileOpen $R7 "$FridayUnRoot\logs\setup.log" a
+        ${IfNot} ${Errors}
+          FileSeek $R7 0 END
+          FileWrite $R7 "${PRODUCT_NAME} ${FRIDAY_DISPLAY_VERSION} uninstall: the program folder could not be removed, a program still holds a file in it.$\r$\n"
+          FileClose $R7
+        ${EndIf}
+        ClearErrors
+      ${EndIf}
+      MessageBox MB_OK|MB_ICONEXCLAMATION "FRIDAY could not remove its program folder:$\r$\n$INSTDIR$\r$\n$\r$\nA program (an antivirus, the indexer or a FRIDAY process) still holds a file in it. Close it, then delete the folder by hand; Windows also removes it at the next restart where it can." /SD IDOK
+      SetErrorLevel 2
+    ${EndIf}
+  ${EndIf}
+!macroend
 
 ; electron-builder's hooks for the old uninstaller's result (FridayOldUninstallCheck above), one for each key it checks; the
 ; CurrentUser one is for the all-users mode FRIDAY never uses (customInstallMode). Kept last, after customUnInstall, whose

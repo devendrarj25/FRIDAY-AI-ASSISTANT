@@ -15,6 +15,8 @@ import type { SystemPressure } from "./system-pressure";
 import type { SttProgressPayload } from "./voice-download";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
+import { visibleInterval } from "./visibility-store";
+import { isBlockingRestartReason, reasonsHash, restartNoticeDecision } from "./notification-policy";
 import type { ModelSource as ModelDownloadSource } from "./model-sources";
 
 /**
@@ -412,6 +414,45 @@ export type GovernorStatus = {
     { running: number; queued: number; cap: number; maxQueue: number; saturated: boolean }
   >;
   actions: Array<{ at: number; kind: string; detail: string }>;
+  /** Local models the governor holds in memory now (electron/resource-governor.cjs `status().resident`). */
+  resident?: Array<{
+    id: string;
+    role: string | null;
+    inUse: boolean;
+    pinned: boolean;
+    idleMs: number;
+    ttlMs: number | null;
+  }>;
+  /** Started plugins and MCP servers (electron/capability-wiring.cjs `status`); null before the host is built. */
+  capabilities?: {
+    built?: boolean;
+    live?: CapabilityLiveRow[];
+    byKind?: Record<string, Record<string, number>>;
+  } | null;
+  /** The route of the last chat or voice turn (electron/model-router.cjs `publicRoute`). */
+  route?: ChatRoute | null;
+};
+
+/** One started capability as the host reports it (electron/capability-host.cjs `status().live`). */
+export type CapabilityLiveRow = {
+  id: string;
+  kind: string;
+  state: string;
+  refs?: number;
+  pinned?: boolean;
+  idleForMs?: number | null;
+  expiresInMs?: number | null;
+  lastUsedAt?: number | null;
+  failures?: number;
+  lastError?: string | null;
+};
+
+/** How a turn was answered: the shape, the legs that ran and one plain line (no prompt, no key). */
+export type ChatRoute = {
+  strategy: string;
+  lane?: string | null;
+  legs: Array<{ modelId: string; role: string; outcome: string; ttftMs: number | null }>;
+  reason: string;
 };
 
 /** What this PC can carry for speech (electron/voice-weights.cjs `budgetForProbe`). */
@@ -426,6 +467,8 @@ export type VoiceBudget = {
   notes: string[];
   /** Present when an NVIDIA driver was found but the speech kernel did not confirm cuBLAS 12 and cuDNN 9. */
   gpuUpgrade?: { needs: "cuda-runtime"; vramGb: number; detail: string };
+  /** The same row under its newer name: the GPU row is planned and the CUDA libraries are installing. */
+  gpuDeferred?: { needs: "cuda-runtime"; vramGb: number; detail: string };
 };
 
 /** The speech worker's own account of what it holds (electron/stt.cjs `workerCacheOf`). */
@@ -519,11 +562,34 @@ export type UpdateInfo = {
 
 export type BootStep = {
   label: string;
-  status: "ok" | "warn" | "missing";
+  /** "running" announces a stage that has started; the report that follows finishes it. */
+  status: "ok" | "warn" | "missing" | "running";
   detail?: string;
   at: number;
   /** The boot-plan stage this step finishes (electron/boot-plan.cjs); a detail line has none. */
   stage?: string | null;
+  /** Report number (orders two reports of the same millisecond) and how long the step took. */
+  seq?: number;
+  ms?: number;
+};
+
+/** The weighted `boot:progress` event of the main process (electron/boot-plan.cjs `createTracker`). */
+export type BootProgressEvent = {
+  stage: string | null;
+  step: number;
+  label: string;
+  state: "running" | "ok" | "warn" | "missing";
+  doneSteps: number;
+  totalSteps: number;
+  weightDone: number;
+  weightTotal: number;
+  elapsedMs: number;
+  detail: string;
+  ms?: number;
+  /** The non-blocking stages that continue after FRIDAY is ready (electron/boot-plan.cjs). */
+  background?: boolean;
+  backgroundDone?: number;
+  backgroundTotal?: number;
 };
 
 export type DetectedModel = {
@@ -654,9 +720,18 @@ type DesktopApi = {
     portableHome?: string;
   }>;
 
+  /** Runs the start-up flow again (scan, services, verify, readiness). */
+  runStartup?: () => Promise<unknown>;
   getBootSteps?: () => Promise<BootStep[]>;
   getBootPlan?: () => Promise<BootPlan>;
+  getBootSnapshot?: () => Promise<{
+    plan: BootPlan;
+    steps: BootStep[];
+    startedAt: number;
+    now: number;
+  }>;
   onBootStep?: (cb: (s: BootStep) => void) => () => void;
+  onBootProgress?: (cb: (e: BootProgressEvent) => void) => () => void;
   scanWorkspace?: (force?: boolean) => Promise<WorkspaceScanResult | null>;
   pickFolder?: () => Promise<string | null>;
   realtimeOpen?: (id: string, url: string) => Promise<{ ok: boolean; error?: string }>;
@@ -751,6 +826,14 @@ type DesktopApi = {
   adoptLocalBuilds?: () => Promise<InstallerAdoptResult>;
   updateInstallerRow?: (request: InstallerUpdateRequest) => Promise<InstallerUpdateResult>;
   governorStatus?: () => Promise<GovernorStatus>;
+  /** Owner-pinned local models ("keep loaded") and the release-after-idle minutes (electron/main.cjs). */
+  keepLoadedModels?: () => Promise<{ ids: string[] }>;
+  setKeepLoadedModels?: (ids: string[]) => Promise<{ ids: string[] }>;
+  modelIdleMinutes?: () => Promise<{ minutes: number }>;
+  setModelIdleMinutes?: (minutes: number) => Promise<{ minutes: number }>;
+  /** Start, stop or retry one plugin or MCP server through the capability host. */
+  startCapability?: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  stopCapability?: (id: string) => Promise<{ ok: boolean; error?: string }>;
   onGovernorNotice?: (cb: (notice: { line: string }) => void) => () => void;
   checkUpdates?: () => Promise<{ checkedAt: number; updates: UpdateInfo[] }>;
   applyUpdate?: (update: UpdateInfo) => Promise<UpdateApplyResult>;
@@ -769,6 +852,8 @@ type DesktopApi = {
     auto?: boolean;
     agents?: number;
   }>;
+  uninstallInfo?: () => Promise<UninstallInfo>;
+  uninstallApp?: (mode: UninstallMode) => Promise<UninstallResult>;
   restartState?: () => Promise<RestartState>;
   onRestartRequired?: (cb: (state: RestartState) => void) => () => void;
   kernel?: <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>;
@@ -1058,7 +1143,7 @@ type DesktopApi = {
     skippedInstall?: boolean;
     updateAvailable?: boolean;
   }>;
-  restartKernel?: () => Promise<{ ok: boolean }>;
+  restartKernel?: (reason?: string) => Promise<{ ok: boolean }>;
   transcribe?: (payload: {
     audioBase64?: string;
     audioBytes?: Uint8Array;
@@ -1898,6 +1983,42 @@ export function onUpdateProgress(cb: (p: UpdateProgress) => void): () => void {
   return api()?.onUpdateProgress?.(cb) ?? (() => {});
 }
 
+/** What the in-app "Repair and remove" entry can do on this install (the uninstaller path itself never reaches the renderer). */
+export type UninstallInfo = {
+  supported: boolean;
+  reason?: string;
+  portable?: boolean;
+  dataFolder?: string;
+  product: string;
+  root: string;
+  appDir: string;
+  /** FRIDAY made the data folder: erase removes the whole folder. */
+  owned: boolean;
+  eraseAvailable: boolean;
+};
+export type UninstallMode = "keep" | "erase";
+export type UninstallResult = {
+  ok: boolean;
+  launched?: boolean;
+  declined?: boolean;
+  error?: string;
+  owned?: boolean;
+  root?: string;
+};
+
+export async function uninstallInfo(): Promise<UninstallInfo | null> {
+  return (await api()?.uninstallInfo?.()) ?? null;
+}
+
+export async function uninstallApp(mode: UninstallMode): Promise<UninstallResult> {
+  return (
+    (await api()?.uninstallApp?.(mode)) ?? {
+      ok: false,
+      error: "Uninstalling from inside FRIDAY is available in the desktop app.",
+    }
+  );
+}
+
 export async function restartApp(reason?: string): Promise<boolean> {
   return (await api()?.restartApp?.(reason)) ?? false;
 }
@@ -2147,10 +2268,10 @@ export function useSystemSensors(): SystemSensors | null {
     read();
     // Uptime/battery move slowly — one refresh a minute is enough and keeps
     // the UI thread free.
-    const timer = setInterval(read, 60_000);
+    const stopTimer = visibleInterval(read, 60_000);
     return () => {
       active = false;
-      clearInterval(timer);
+      stopTimer();
     };
   }, []);
 
@@ -2194,10 +2315,10 @@ export function useWindowsSecurity() {
         .catch(() => {});
     read();
     // Security posture changes rarely; a slow refresh keeps PowerShell idle.
-    const timer = setInterval(read, 300_000);
+    const stopTimer = visibleInterval(read, 300_000);
     return () => {
       active = false;
-      clearInterval(timer);
+      stopTimer();
     };
   }, []);
 
@@ -2220,7 +2341,16 @@ type BootSnapshot = {
   plan: BootPlan | null;
   progress: ReturnType<typeof computeBootProgress> | null;
   shownPercent: number;
+  /** Time on screen (the gates run on it). */
   elapsedMs: number;
+  /** The clock of this reading (the screen draws running times from it). */
+  nowMs: number;
+  /** Time since FRIDAY's process started, so the owner's whole wait is counted. */
+  sinceStartMs: number;
+  /** Time since the last report from the main process (the screen says it is still working when this grows). */
+  quietMs: number;
+  /** The owner pressed Retry on a blocked start and the new report has not arrived yet. */
+  retrying: boolean;
   gate: BootGate;
   done: boolean;
   leaving: boolean;
@@ -2237,9 +2367,20 @@ const bootStore = (() => {
   let stageKey = "";
   let stageAt = 0;
   let tick: ReturnType<typeof setInterval> | null = null;
+  // The bar never goes backwards: the highest value shown so far, and the weighted percent the main process sent.
+  let shownMax = 0;
+  let mainPercent = 0;
+  let lastReportAt = 0;
+  let retryAt = 0;
   let legacy: ReturnType<typeof setTimeout> | null = null;
   let off: (() => void) | null = null;
   const listeners = new Set<() => void>();
+
+  /** Where the bar is heading: what is finished (or what the main process says is), plus the easing inside the stage. */
+  const targetPercent = (progress: ReturnType<typeof computeBootProgress>, now: number) => {
+    const eased = creepPercent(progress, now - stageAt);
+    return progress.ready ? 100 : Math.min(99, Math.max(eased, mainPercent));
+  };
 
   const compute = (): BootSnapshot => {
     const now = Date.now();
@@ -2253,13 +2394,23 @@ const bootStore = (() => {
       if (progress.ready && !readyAt) readyAt = now;
     }
     const elapsedMs = shownAt ? Math.max(0, now - shownAt) : 0;
+    const readyReport = [...steps].reverse().find((step) => step.stage === "ready");
+    const retrying = Boolean(retryAt && progress?.ready && (readyReport?.at ?? 0) <= retryAt);
+    if (progress) shownMax = Math.max(shownMax, targetPercent(progress, now));
     return {
       steps,
       plan,
       progress,
-      shownPercent: progress ? creepPercent(progress, now - stageAt) : 0,
+      shownPercent: shownMax,
       elapsedMs,
-      gate: progress ? bootGate(progress, elapsedMs, readyAt ? now - readyAt : 0) : "wait",
+      nowMs: now,
+      sinceStartMs: plan?.startedAt ? Math.max(elapsedMs, now - plan.startedAt) : elapsedMs,
+      quietMs: lastReportAt ? Math.max(0, now - lastReportAt) : 0,
+      retrying,
+      // While a retry is running the old blocked report must not run out the clock that closes the screen.
+      gate: progress
+        ? bootGate(progress, elapsedMs, readyAt && !retrying ? now - readyAt : 0)
+        : "wait",
       done,
       leaving,
     };
@@ -2271,6 +2422,10 @@ const bootStore = (() => {
     progress: null,
     shownPercent: 0,
     elapsedMs: 0,
+    nowMs: 0,
+    sinceStartMs: 0,
+    quietMs: 0,
+    retrying: false,
     gate: "wait",
     done: true,
     leaving: false,
@@ -2328,26 +2483,64 @@ const bootStore = (() => {
       return;
     }
     if (!shownAt) shownAt = Date.now();
-    void desktop.getBootSteps?.().then((s) => {
-      if (s?.length) {
-        steps = s;
+    const add = (step: BootStep) => {
+      const known = steps.some((p) =>
+        step.seq !== undefined && p.seq !== undefined
+          ? p.seq === step.seq
+          : p.at === step.at && p.label === step.label && p.status === step.status,
+      );
+      if (known) return false;
+      steps = [...steps, step];
+      lastReportAt = Date.now();
+      return true;
+    };
+    const take = (list?: BootStep[]) => {
+      let added = false;
+      for (const step of list ?? []) added = add(step) || added;
+      return added;
+    };
+    if (desktop.getBootSnapshot) {
+      // One call: plan, every step so far and the process start, so the first paint already has all three.
+      void desktop.getBootSnapshot().then((snapshot) => {
+        if (snapshot?.plan?.stages?.length) {
+          plan = { ...snapshot.plan, startedAt: snapshot.plan.startedAt || snapshot.startedAt };
+        }
+        take(snapshot?.steps);
         emit();
-      }
-    });
-    void desktop.getBootPlan?.().then((p) => {
-      if (p?.stages?.length) {
-        plan = p;
-        emit();
-      }
-    });
-    off =
+      });
+    } else {
+      void desktop.getBootSteps?.().then((s) => {
+        if (take(s)) emit();
+      });
+      void desktop.getBootPlan?.().then((p) => {
+        if (p?.stages?.length) {
+          plan = p;
+          emit();
+        }
+      });
+    }
+    const offStep =
       desktop.onBootStep?.((step) => {
-        if (steps.some((p) => p.at === step.at)) return;
-        steps = [...steps, step];
+        if (add(step)) emit();
+      }) ?? null;
+    const offProgress =
+      desktop.onBootProgress?.((event) => {
+        if (event?.weightTotal > 0) {
+          mainPercent = Math.max(
+            mainPercent,
+            Math.min(99, (event.weightDone / event.weightTotal) * 100),
+          );
+        }
+        lastReportAt = Date.now();
         emit();
       }) ?? null;
-    // Four readings a second keep the elapsed time and the easing alive without a frame loop.
-    tick = setInterval(emit, 250);
+    off = () => {
+      offStep?.();
+      offProgress?.();
+    };
+    // One reading a second keeps the clocks and the gates alive. The bar itself is drawn by the screen's own frame
+    // loop (BootScreen), which asks `target()` for where to ease to, so nothing here runs per frame.
+    tick = setInterval(emit, 1000);
     // An older shell without a boot plan keeps the fixed hold it always had.
     legacy = setTimeout(() => {
       if (!plan) finish();
@@ -2366,8 +2559,25 @@ const bootStore = (() => {
     },
     get: read,
     finish,
+    /** Runs the start-up flow again after a blocked start; the screen waits for its new report. */
+    retry() {
+      retryAt = Date.now();
+      readyAt = 0;
+      void api()?.runStartup?.();
+      emit();
+    },
+    /** Where the bar should be right now (monotonic); cheap enough to ask every frame. */
+    target(): number {
+      const current = snap.progress;
+      if (!current) return 0;
+      shownMax = Math.max(shownMax, targetPercent(current, Date.now()));
+      return shownMax;
+    },
   };
 })();
+
+/** The bar's target, for the screen's frame loop. */
+export const bootTarget = () => bootStore.target();
 
 /**
  * True while the boot screen is up in the desktop app. Nothing may listen or speak behind it: FRIDAY started talking
@@ -2402,7 +2612,7 @@ export function whenBootDone(fn: () => void): () => void {
 
 export function useBootSequence() {
   const snapshot = useSyncExternalStore(bootStore.subscribe, bootStore.get, bootStore.get);
-  return { ...snapshot, dismiss: bootStore.finish };
+  return { ...snapshot, dismiss: bootStore.finish, retry: bootStore.retry };
 }
 
 /* -------------------------------------------------------- workspace store */
@@ -2453,6 +2663,27 @@ export function useWorkspaceScan(): WorkspaceScanResult | null {
   );
 }
 
+const APP_STARTED_AT = Date.now();
+const RESTART_ACK_KEY = "friday.restart-notice-ack";
+
+/** The owner closed the restart notice for exactly these reasons; it is not shown again for them. */
+function restartAcknowledged(hash: string): boolean {
+  try {
+    return window.localStorage.getItem(RESTART_ACK_KEY)?.split(",").includes(hash) ?? false;
+  } catch {
+    return false;
+  }
+}
+
+function acknowledgeRestart(hash: string): void {
+  try {
+    const known = window.localStorage.getItem(RESTART_ACK_KEY)?.split(",").filter(Boolean) ?? [];
+    window.localStorage.setItem(RESTART_ACK_KEY, [...known.slice(-9), hash].join(","));
+  } catch {
+    /* the notice may show again; that is harmless */
+  }
+}
+
 /** Live workspace state + hot-reload toasts. Mount once, in the app shell. */
 export function useDesktopRuntime() {
   const scan = useWorkspaceScan();
@@ -2470,18 +2701,36 @@ export function useDesktopRuntime() {
     // One persistent notice for restarts (id: "restart-required") instead of a
     // prompt per file event — the main process keeps the authoritative set of
     // reasons, so navigating away never loses or duplicates it.
+    let restartTimer: ReturnType<typeof setTimeout> | undefined;
     const showRestartNotice = (state: RestartState) => {
       if (!state?.required) return;
-      const first = state.reasons[0]?.reason ?? "a startup file changed";
+      const reasons = state.reasons.map((entry) => entry.reason);
+      const hash = reasonsHash(reasons);
+      const decision = restartNoticeDecision({
+        sinceAppStartMs: Date.now() - APP_STARTED_AT,
+        blocking: reasons.some(isBlockingRestartReason),
+        acknowledged: restartAcknowledged(hash),
+      });
+      if (decision.action === "skip") return;
+      if (decision.action === "later") {
+        // A fresh start never opens with a restart prompt: look again once FRIDAY has been up a while.
+        if (restartTimer) clearTimeout(restartTimer);
+        restartTimer = setTimeout(
+          () => void desktop.restartState?.().then(showRestartNotice),
+          decision.inMs,
+        );
+        return;
+      }
+      const first = reasons[0] ?? "a startup file changed";
       toast("Restart needed to finish applying changes", {
         id: "restart-required",
         duration: Infinity,
-        description:
-          state.reasons.length > 1 ? `${first} +${state.reasons.length - 1} more` : first,
+        description: reasons.length > 1 ? `${first} +${reasons.length - 1} more` : first,
         action: {
           label: "Restart now",
           onClick: () => void (desktop.restartApp ?? desktop.confirmRestart)?.(first),
         },
+        onDismiss: () => acknowledgeRestart(hash),
       });
     };
     void desktop.restartState?.().then(showRestartNotice);
@@ -2557,7 +2806,16 @@ export function useDesktopRuntime() {
             duration: 20000,
             description: guidance
               ? formatGuidance(guidance)
-              : `${event.message} Open Setup & Doctor to repair it.`,
+              : "FRIDAY tried to restart it automatically and it did not come back. Repair Python in Setup & Doctor.",
+            action: {
+              label: "Repair",
+              onClick: () => {
+                // The desktop shell navigates through an in-memory history, not the address bar.
+                void import("../../renderer/App").then((app) =>
+                  app.router.navigate({ to: "/doctor" }),
+                );
+              },
+            },
           });
         });
       }
@@ -2569,6 +2827,7 @@ export function useDesktopRuntime() {
       offMigrate?.();
       offRestart?.();
       offKernelRecover?.();
+      if (restartTimer) clearTimeout(restartTimer);
     };
   }, []);
 

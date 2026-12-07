@@ -232,7 +232,9 @@ describe("installer lifecycle smoke contract", () => {
   it("exits the packaged boot self-test even when the page probe never settles", () => {
     const main = fs.readFileSync(path.join(process.cwd(), "electron", "main.cjs"), "utf8");
     const python = fs.readFileSync(path.join(process.cwd(), "electron", "python.cjs"), "utf8");
-    expect(main).toContain("--friday-boot-selftest");
+    expect(
+      fs.readFileSync(path.join(process.cwd(), "electron", "pre-ready.cjs"), "utf8"),
+    ).toContain("--friday-boot-selftest");
     expect(main).toContain("armBootSelfTestWatchdog");
     expect(main).toContain("interface did not mount before the deadline");
     expect(main).toContain("boot self-test checks the window only");

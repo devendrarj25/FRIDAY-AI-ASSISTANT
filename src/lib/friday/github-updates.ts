@@ -109,6 +109,8 @@ export type GithubCheck = {
   appliedRef?: string | null;
   assets?: GithubAsset[];
   manifest?: ReleaseManifest | null;
+  /** ok, missing (the release publishes none: unverified), or unreadable (a fetch failure: try again). */
+  manifestStatus?: "ok" | "missing" | "unreadable";
   verified?: boolean;
   /** Every file this release offers, named for the guide. */
   files?: GithubFile[];
@@ -164,13 +166,16 @@ export type UpdateState = {
   stable?: { version: string; installer: string | null; at: number } | null;
   /** Main's sentence for a failed update. */
   message?: string;
+  /** The last finished update the owner has not been told about; read once with ack "result". */
+  justUpdated?: { from: string | null; to: string; at: number; backup: string | null } | null;
 };
 
 /** Result of the launch health check after an update was installed. */
 export type UpdateHealth = {
   ok: boolean;
-  state: "stable" | "updated" | "failed" | "setup-not-run" | "no-root";
+  state: "stable" | "updated" | "failed" | "setup-not-run" | "no-root" | "waiting";
   version?: string;
+  from?: string | null;
   expected?: string;
   running?: string;
   backup?: string | null;
@@ -222,6 +227,77 @@ export type InstallerBundle = {
   testBuild: boolean;
   updateChannel: UpdateChannel;
   installer: GithubAsset;
+};
+
+/** What a published file is, as github:list-releases names it. */
+export type ReleaseAssetKind =
+  | "setup"
+  | "portable"
+  | "test-setup"
+  | "test-portable"
+  | "source-zip"
+  | "update-manifest"
+  | "checksums"
+  | "changelog"
+  | "bundle"
+  | "other";
+
+export type ReleaseAssetRow = {
+  name: string;
+  kind: ReleaseAssetKind;
+  size: number;
+  /** The verified file is already on this PC. */
+  downloaded: boolean;
+};
+
+/** One published release in the browsable list (github:list-releases). */
+export type ReleaseRow = {
+  tag: string;
+  name: string;
+  prerelease: boolean;
+  /** "stable" or "test". */
+  channel: string;
+  publishedAt: string | number | null;
+  assets: ReleaseAssetRow[];
+};
+
+export type ReleaseListResult = {
+  ok: boolean;
+  releases?: ReleaseRow[];
+  error?: string;
+  offline?: boolean;
+  rateLimited?: boolean;
+  /** Set by main when it knows another page exists; otherwise a full page means there may be more. */
+  hasMore?: boolean;
+  /** The bridge of this build does not offer the call at all. */
+  unavailable?: boolean;
+};
+
+export type AssetDownloadResult = {
+  ok: boolean;
+  path?: string;
+  sha256?: string;
+  sha256Verified?: boolean;
+  error?: string;
+  cancelled?: boolean;
+  unavailable?: boolean;
+};
+
+export type SourceApplyResult = {
+  ok: boolean;
+  applied?: boolean;
+  needsSetup?: boolean;
+  backup?: string;
+  error?: string;
+  cancelled?: boolean;
+  unavailable?: boolean;
+};
+
+/** github:check-state: the saved update state plus why the last check failed and when the next try is. */
+export type CheckState = UpdateState & {
+  lastCheckError?: string | null;
+  lastFailedAt?: number | null;
+  nextRetryAt?: number | null;
 };
 
 export type ReleaseType = "auto" | "revision" | "patch" | "minor" | "major" | "extreme";
@@ -373,12 +449,20 @@ type Bridge = {
     staged?: boolean;
     verified?: boolean;
   }>;
-  githubUpdateState?: (ack?: boolean) => Promise<UpdateState>;
+  githubUpdateState?: (ack?: boolean | "result") => Promise<UpdateState>;
   githubRollback?: (backup?: string | null) => Promise<{
     ok: boolean;
     error?: string;
     restored?: string[];
+    /** Where the data the rollback replaced was kept. */
+    keptCurrent?: string | null;
     previousInstaller?: string | null;
+  }>;
+  githubRunPreviousInstaller?: () => Promise<{
+    ok: boolean;
+    error?: string;
+    launched?: string;
+    staged?: boolean;
   }>;
   githubSourceStatus?: () => Promise<SourceStatus>;
   githubSourceSync?: () => Promise<SourceSync>;
@@ -407,6 +491,14 @@ type Bridge = {
     releases?: GithubRelease[];
     latest?: GithubRelease | null;
   }>;
+  githubListReleases?: (query?: { page?: number; perPage?: number }) => Promise<ReleaseListResult>;
+  githubDownloadAsset?: (input: {
+    tag: string;
+    name: string;
+    then?: "open-folder" | "none";
+  }) => Promise<AssetDownloadResult>;
+  githubApplySourceZip?: (input: { tag: string }) => Promise<SourceApplyResult>;
+  githubCheckState?: () => Promise<CheckState>;
   githubInstallerBundles?: (override?: Record<string, unknown>) => Promise<{
     ok: boolean;
     error?: string;
@@ -643,18 +735,24 @@ export const githubInstallUpdate = async (input: {
    * version that is not strictly newer.
    */
   acceptChannelSwitch?: boolean | undefined;
+  /** The owner chose "Install this version" on a release older than the installed one and confirmed the question. */
+  acceptDowngrade?: boolean | undefined;
 }) => (await bridge()?.githubInstallUpdate?.(input)) ?? { ok: false, error: DESKTOP_ONLY };
 
 /**
  * The pending install (if any) and the last version that started up healthy. `ack` tells main the rollback offer of a
  * failed update was shown, so the next start may clear its record.
  */
-export const githubUpdateState = async (ack = false): Promise<UpdateState> =>
+export const githubUpdateState = async (ack: boolean | "result" = false): Promise<UpdateState> =>
   (await bridge()?.githubUpdateState?.(ack)) ?? { ok: false };
 
 /** Restore the pre-update backup and report the previous stable installer. */
 export const githubRollback = async (backup?: string | null) =>
   (await bridge()?.githubRollback?.(backup ?? null)) ?? { ok: false, error: DESKTOP_ONLY };
+
+/** Start the kept installer of the previous version (checksum-verified) after a rollback. */
+export const githubRunPreviousInstaller = async () =>
+  (await bridge()?.githubRunPreviousInstaller?.()) ?? { ok: false, error: DESKTOP_ONLY };
 
 /** Fires after a launch that followed an update — healthy or failed. */
 export const onGithubUpdateHealth = (fn: (health: UpdateHealth) => void) =>
@@ -673,9 +771,42 @@ export interface UpdateDownloadProgress {
   attempt?: number;
   attempts?: number;
   state?: string;
+  /** Install steps after the download (1 of 4 ...); main sets these while it verifies, backs up and hands over. */
+  step?: number;
+  steps?: number;
+  version?: string;
+  /** Per-file downloads and the source apply (github:download-asset, github:apply-source-zip). */
+  id?: string;
+  name?: string;
+  doneBytes?: number;
+  totalBytes?: number;
+  etaSec?: number | null;
 }
 
-const sizeText = (bytes: number): string => {
+/**
+ * One shape for every transfer event: per-file and apply events name their bytes doneBytes/totalBytes/etaSec, the
+ * installer download names them received/total/etaSeconds. Both land on the second form, with a percent when known.
+ */
+export function normalizeProgress(next: UpdateDownloadProgress): UpdateDownloadProgress {
+  const received = next.received ?? next.doneBytes;
+  const total = next.total ?? next.totalBytes;
+  const eta = next.etaSeconds !== undefined ? next.etaSeconds : next.etaSec;
+  const percent =
+    typeof next.percent === "number"
+      ? next.percent
+      : typeof received === "number" && typeof total === "number" && total > 0
+        ? Math.max(0, Math.min(100, Math.round((received / total) * 100)))
+        : undefined;
+  return {
+    ...next,
+    ...(received !== undefined ? { received } : {}),
+    ...(total !== undefined ? { total } : {}),
+    ...(eta !== undefined ? { etaSeconds: eta } : {}),
+    ...(percent !== undefined ? { percent } : {}),
+  };
+}
+
+export const sizeText = (bytes: number): string => {
   if (bytes < 1024) return `${Math.round(bytes)} B`;
   if (bytes < 1048576) return `${(bytes / 1024).toFixed(0)} KB`;
   if (bytes < 1073741824) return `${(bytes / 1048576).toFixed(bytes < 10485760 ? 1 : 0)} MB`;
@@ -692,6 +823,7 @@ const etaText = (seconds: number): string => {
 /** "42 MB of 180 MB · 3.2 MB/s · about 43 s left" — only the parts that are known. */
 export function describeTransfer(progress: UpdateDownloadProgress | null | undefined): string {
   if (!progress) return "";
+  progress = normalizeProgress(progress);
   const parts: string[] = [];
   const received = progress.received ?? 0;
   if (progress.total && progress.total > 0) {
@@ -749,6 +881,158 @@ export const githubReleases = async () =>
  */
 export const githubInstallerBundles = async (override?: { updateChannel?: UpdateChannel }) =>
   (await bridge()?.githubInstallerBundles?.(override)) ?? { ok: false, error: DESKTOP_ONLY };
+
+// ---- Every file of every release (github:list-releases / download-asset / apply-source-zip) ---------------------
+
+const NOT_OFFERED =
+  "This FRIDAY build cannot list or download single release files yet. Update FRIDAY first.";
+
+/** One page of published releases, newest first (main caches the pages by ETag). */
+export const githubListReleases = async (
+  query: { page?: number; perPage?: number } = {},
+): Promise<ReleaseListResult> => {
+  const call = bridge()?.githubListReleases;
+  if (!call) {
+    return { ok: false, unavailable: true, error: bridge() ? NOT_OFFERED : DESKTOP_ONLY };
+  }
+  return call(query);
+};
+
+/** Download one file of a release to this PC, checked against the published checksum. */
+export const githubDownloadAsset = async (input: {
+  tag: string;
+  name: string;
+  then?: "open-folder" | "none";
+}): Promise<AssetDownloadResult> => {
+  const call = bridge()?.githubDownloadAsset;
+  if (!call) {
+    return { ok: false, unavailable: true, error: bridge() ? NOT_OFFERED : DESKTOP_ONLY };
+  }
+  return call(input);
+};
+
+/** Download the source zip of a release, verify it, extract it safely and swap it in with a journal. */
+export const githubApplySourceZip = async (input: { tag: string }): Promise<SourceApplyResult> => {
+  const call = bridge()?.githubApplySourceZip;
+  if (!call) {
+    return { ok: false, unavailable: true, error: bridge() ? NOT_OFFERED : DESKTOP_ONLY };
+  }
+  return call(input);
+};
+
+/** The saved update state and the reason of the last failed check; falls back to the plain state. */
+export const githubCheckState = async (): Promise<CheckState> => {
+  const b = bridge();
+  if (b?.githubCheckState) return b.githubCheckState();
+  return (await b?.githubUpdateState?.(false)) ?? { ok: false };
+};
+
+const RELEASE_KIND_LABEL: Record<ReleaseAssetKind, string> = {
+  setup: "Setup",
+  portable: "Portable",
+  "test-setup": "TEST Setup",
+  "test-portable": "TEST Portable",
+  "source-zip": "Source zip",
+  "update-manifest": "Update manifest",
+  checksums: "Checksums",
+  changelog: "Changelog",
+  bundle: "Bundle",
+  other: "File",
+};
+
+export const releaseKindLabel = (kind: ReleaseAssetKind): string =>
+  RELEASE_KIND_LABEL[kind] ?? RELEASE_KIND_LABEL.other;
+
+/** The Windows program files a release can be installed from, best first. */
+export const installableAsset = (
+  release: Pick<ReleaseRow, "assets" | "channel" | "prerelease">,
+  portable: boolean,
+): ReleaseAssetRow | null => {
+  const test = release.channel === "test" || release.prerelease;
+  const order: ReleaseAssetKind[] = portable
+    ? test
+      ? ["test-portable", "portable"]
+      : ["portable"]
+    : test
+      ? ["test-setup", "setup"]
+      : ["setup"];
+  for (const kind of order) {
+    const hit = release.assets.find((asset) => asset.kind === kind);
+    if (hit) return hit;
+  }
+  return null;
+};
+
+const parseVersion = (text: string): { parts: number[]; pre: string } | null => {
+  const match = /^v?(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?/.exec(text.trim());
+  if (!match) return null;
+  return { parts: (match[1] ?? "").split(".").map(Number), pre: match[2] ?? "" };
+};
+
+/** Negative when a is older than b. A pre-release ("1.3.2-test.1") sits below its release ("1.3.2"). */
+export function compareReleaseVersions(a: string, b: string): number {
+  const left = parseVersion(a);
+  const right = parseVersion(b);
+  if (!left || !right) return 0;
+  const length = Math.max(left.parts.length, right.parts.length);
+  for (let i = 0; i < length; i++) {
+    const diff = (left.parts[i] ?? 0) - (right.parts[i] ?? 0);
+    if (diff !== 0) return diff < 0 ? -1 : 1;
+  }
+  if (left.pre === right.pre) return 0;
+  if (!left.pre) return 1;
+  if (!right.pre) return -1;
+  return left.pre.localeCompare(right.pre, undefined, { numeric: true });
+}
+
+/**
+ * Writes to the saved update settings, one after the other. A rapid second toggle or a token save never overtakes
+ * the first, a failed write rolls back only its own change, and the settings are read back from main once the queue
+ * is empty, so no older answer can overwrite a newer choice.
+ */
+export function createConfigWriter(io: {
+  write: (patch: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
+  read: () => Promise<GithubConfig>;
+}) {
+  let tail: Promise<unknown> = Promise.resolve();
+  let pending = 0;
+  return {
+    pending: () => pending,
+    submit(
+      patch: Record<string, unknown>,
+      hooks: {
+        optimistic?: () => void;
+        rollback?: () => void;
+        settle?: (fresh: GithubConfig) => void;
+      },
+    ): Promise<{ ok: boolean; error?: string }> {
+      pending += 1;
+      hooks.optimistic?.();
+      const done = tail.then(async () => {
+        try {
+          const result = await io.write(patch);
+          if (!result.ok) hooks.rollback?.();
+          return result;
+        } catch (error) {
+          hooks.rollback?.();
+          return { ok: false, error: String((error as Error)?.message || error) };
+        }
+      });
+      tail = done;
+      return done.then(async (result) => {
+        pending -= 1;
+        if (pending === 0) {
+          try {
+            hooks.settle?.(await io.read());
+          } catch {
+            // the optimistic state stays; the next read corrects it
+          }
+        }
+        return result;
+      });
+    },
+  };
+}
 
 /** Preview what a release would produce right now (version + What's New). */
 export const githubAnalyze = async (releaseType: ReleaseType = "auto"): Promise<ReleaseAnalysis> =>

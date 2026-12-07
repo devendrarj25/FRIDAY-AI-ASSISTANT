@@ -1,6 +1,7 @@
 /**
  * GPU gates of the toolkit plan: an AMD or Intel integrated GPU counts for the Vulkan SDK, and a PC with no matching
- * GPU says "no GPU available" (the CUDA row keeps its driver text only when the PC's GPUs were not measured).
+ * GPU says "no GPU available" (the CUDA row keeps its driver text only when the PC's GPUs were not measured). Both are
+ * Install Manager rows now (R10), so the generic gate is read from an entry handed to the plan.
  */
 import { describe, expect, it } from "vitest";
 import path from "node:path";
@@ -12,11 +13,11 @@ const toolkit = require_(path.join(root, "scripts/prefetch-toolkit.cjs"));
 const manifest = require_(path.join(root, "config/agent-toolkit.json"));
 
 const row = (id: string) =>
-  [...manifest.prefetch, ...manifest.optional].find((entry: { id: string }) => entry.id === id);
+  [...manifest.prefetch, ...manifest.onDemand].find((entry: { id: string }) => entry.id === id);
 const plan = (id: string, facts: unknown, detected: Record<string, unknown> = {}) =>
   toolkit.toolkitPlan({
-    entries: [row(id)],
-    optional: true,
+    // An Install Manager row carries the ON-DEMAND verdict; the gate itself is read as a plan entry would be.
+    entries: [{ ...row(id), verdict: "DEFAULT" }],
     facts,
     detected,
     known: () => true,

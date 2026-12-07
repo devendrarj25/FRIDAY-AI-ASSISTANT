@@ -17,6 +17,21 @@ const paths = require("./friday-paths.cjs");
 const { boundedInit } = require("./net-fetch.cjs");
 
 const KERNEL_TIMEOUT = 60000;
+
+/** The last lines the kernel process itself printed (its own log under the FRIDAY folder), for a kernel that never answered. */
+function kernelOutputNote(ctx) {
+  try {
+    const lines = typeof ctx.kernelOutput === "function" ? ctx.kernelOutput() : [];
+    const text = (Array.isArray(lines) ? lines : [])
+      .map((line) => String(line).trim())
+      .filter(Boolean)
+      .join(" | ")
+      .slice(-600);
+    return text ? ` [kernel output: ${text}]` : "";
+  } catch {
+    return "";
+  }
+}
 /** How long the interface may take to mount before BOOT is declared failed. */
 const MOUNT_TIMEOUT = 30000;
 
@@ -177,7 +192,7 @@ async function runReadiness(ctx) {
           typeof ctx.kernelFailure === "function" && ctx.kernelFailure()
             ? ` (${String(ctx.kernelFailure()).slice(0, 240)})`
             : ""
-        }`
+        }${kernelOutputNote(ctx)}`
     : "kernel not started — no usable FRIDAY root";
   let models = [];
   let kernelRooted = kernelOk;

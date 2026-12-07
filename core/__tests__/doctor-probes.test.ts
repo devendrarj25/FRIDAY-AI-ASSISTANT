@@ -117,6 +117,35 @@ describe("reachability: one cheap request per distinct host, never a failure", (
     expect(slow.state).toBe("down");
   });
 
+  it("asks a silent host once more with a longer limit, and only a second failure is down", async () => {
+    const limits: number[] = [];
+    let calls = 0;
+    const slowThenFine = async (_url: string, init: { signal: AbortSignal }) => {
+      calls += 1;
+      if (calls === 1) throw new Error("connect ETIMEDOUT");
+      limits.push(init.signal.aborted ? 0 : 1);
+      return { status: 200, body: null };
+    };
+    const got = await probes.probeHost("a.test", { fetchImpl: slowThenFine, timeoutMs: 100 });
+    expect(got.state).toBe("up");
+    expect(calls).toBe(2);
+    let tries = 0;
+    const silent = await probes.probeHost("a.test", {
+      timeoutMs: 10,
+      retryMs: 20,
+      fetchImpl: (_url: string, init: { signal: AbortSignal }) => {
+        tries += 1;
+        return new Promise((_resolve, reject) =>
+          init.signal.addEventListener("abort", () => reject(new Error("aborted"))),
+        );
+      },
+    });
+    expect(tries).toBe(2);
+    expect(silent).toMatchObject({ state: "down", timedOut: true });
+    // A 403 or 405 to HEAD is an answer: the host is up.
+    expect((await probes.probeHost("a.test", { fetchImpl: answer(405) })).state).toBe("up");
+  });
+
   it("asks with HEAD, over https, once per distinct host and all at the same time", async () => {
     const calls: { url: string; method: string }[] = [];
     let open = 0;

@@ -131,7 +131,7 @@ const ComponentBox = memo(function ComponentBox({
           : undefined
       }
       className={cn(
-        "gpu-layer pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 rounded-md border backdrop-blur-[1px] transition-[box-shadow,border-color] duration-300",
+        "gpu-layer pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 rounded-md border transition-[box-shadow,border-color] duration-300",
         large ? "w-[13.5rem] px-2.5 py-2" : "w-[8.6rem] px-2 py-1.5",
         onSelect && "cursor-pointer",
         active && "node-glow",
@@ -209,8 +209,11 @@ const ComponentBox = memo(function ComponentBox({
       {large && typeof node.progress === "number" ? (
         <span className="mt-1 block h-0.5 w-full overflow-hidden rounded-full bg-border">
           <span
-            className="block h-full rounded-full transition-[width] duration-200"
-            style={{ width: `${node.progress}%`, background: tone }}
+            className="block h-full w-full origin-left rounded-full transition-transform duration-200"
+            style={{
+              transform: `scaleX(${Math.max(0, Math.min(100, node.progress)) / 100})`,
+              background: tone,
+            }}
           />
         </span>
       ) : null}

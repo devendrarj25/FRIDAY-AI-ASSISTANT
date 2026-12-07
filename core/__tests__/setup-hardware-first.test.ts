@@ -124,32 +124,39 @@ async function run(
 
 describe("setup prints this PC's plan before it downloads", () => {
   it("the table comes first, then the first download", async () => {
-    const r = await run(facts(9, 6));
-    const first = r.lines.findIndex((l) => l.startsWith("This PC  RAM "));
+    const r = await run(facts(16, 12));
+    const first = r.lines.findIndex((l) => l === "This PC");
     const download = r.lines.findIndex((l) => /fetching |ok +smart-turn|ok +silero/.test(l));
     expect(first).toBeGreaterThanOrEqual(0);
     expect(download).toBeGreaterThan(first);
-    // One aligned table (ITEM, CHOICE, WHY), not a list of INFO lines.
-    expect(r.lines[first + 1]).toMatch(/^ITEM +CHOICE +WHY$/);
-    expect(r.lines[first + 2]).toMatch(/^-+$/);
-    expect(r.text).toMatch(/\nChat fast +pull qwen3\.5:0\.8b +/);
-    expect(r.text).toMatch(/\nChat best +pull qwen3\.5:4b +/);
-    expect(r.text).toMatch(/\nCUDA libraries +skip +/);
+    // "This PC", then one aligned table of what this PC gets (ROLE, PICK, WHERE, SIZE), not a list of INFO lines.
+    const gets = r.lines.indexOf("What this PC gets");
+    expect(gets).toBeGreaterThan(first);
+    expect(r.lines[gets + 1]).toMatch(/^ROLE +PICK +WHERE +SIZE$/);
+    expect(r.lines[gets + 2]).toMatch(/^-+$/);
+    expect(r.text).toMatch(/\nChat fast +qwen3\.5:\S+ +(GPU|CPU|GPU\+CPU) +/);
+    expect(r.text).toMatch(/\nChat best +\S+ +(GPU|CPU|GPU\+CPU) +/);
+    expect(r.text).toMatch(/\nPlan total +download /);
+    // a CPU-only PC gets no GPU row and no word about it
+    expect(r.text).not.toMatch(/CUDA libraries|\bskip(ped)?\b|optional|offered|on demand/i);
+    const end = r.lines.findIndex((l, at) => at > gets && l.startsWith("[FRIDAY]"));
+    for (const line of r.lines.slice(first, end)) expect(line.length).toBeLessThanOrEqual(79);
     expect(r.text).not.toContain("[FRIDAY] INFO     this PC:");
     expect(r.text).not.toMatch(/Step \d of 9/);
   });
 
   it("FRIDAY_VERBOSE=1 prints the long list of INFO lines as well", async () => {
-    const r = await run(facts(9, 6), [], { FRIDAY_VERBOSE: "1" });
-    expect(r.text).toContain("This PC  RAM ");
+    const r = await run(facts(16, 12), [], { FRIDAY_VERBOSE: "1" });
+    expect(r.text).toContain("This PC");
     expect(r.text).toContain("[FRIDAY] INFO     this PC:");
-    expect(r.text).toMatch(/chat model: pull qwen3\.5:4b/);
-    expect(r.text).toMatch(/CUDA libraries: skip/);
+    expect(r.text).toMatch(/chat model: pull qwen3\.5:\S+/);
+    // the long list names no GPU package this PC does not get either
+    expect(r.text).not.toMatch(/CUDA libraries: skip|skipped|offered, not installed/);
   });
 
   it("is not printed again when setup already printed it (FRIDAY_PLAN_PRINTED) or on a retry round", async () => {
-    const once = await run(facts(9, 6), [], { FRIDAY_PLAN_PRINTED: "1" });
-    expect(once.text).not.toContain("This PC  RAM ");
+    const once = await run(facts(16, 12), [], { FRIDAY_PLAN_PRINTED: "1" });
+    expect(once.text).not.toContain("What this PC gets");
     expect(once.text).toContain("voice profile"); // the voice detail lines still come
   });
 
@@ -162,8 +169,12 @@ describe("setup prints this PC's plan before it downloads", () => {
         timeout: 120000,
       },
     );
-    expect(text.stdout).toContain("This PC  RAM ");
-    expect(text.stdout).toMatch(/ITEM +CHOICE +WHY/);
+    expect(text.stdout).toContain("This PC");
+    expect(text.stdout).toContain("What this PC gets");
+    expect(text.stdout).toMatch(/ROLE +PICK +WHERE +SIZE/);
+    expect(text.stdout).not.toMatch(
+      /\b(skipp?ed|optional|offered|on demand|left out|turned off|unsupported|not in this PC)/i,
+    );
     expect(text.stdout).not.toContain("FRIDAY_SETUP_PLAN_JSON");
     const json = spawnSync(
       process.execPath,
@@ -193,39 +204,51 @@ describe("setup prints this PC's plan before it downloads", () => {
 
 describe("the chat model follows the plan, not a fixed model", () => {
   it("pulls the tier tag for this PC and never the fixed qwen3:4b", async () => {
-    const r = await run(facts(9, 6));
+    const r = await run(facts(16, 12));
     // The light and fast model first, then the best this PC carries (the plan's pair); never the fixed qwen3:4b.
-    expect(r.pulled).toEqual(["qwen3.5:0.8b", "qwen3.5:4b"]);
+    expect(r.pulled).toEqual(["qwen3.5:2b", "qwen3.5:9b"]);
     expect(r.pulled).not.toContain("qwen3:4b");
     expect(r.fetched).not.toContain("qwen3-4b");
     expect(prefetch.failureReport(r.rows)).toEqual([]);
     // The printed window is the one the plan table prints as "Chat context" (the plan's, not the config default).
-    const window = plans.buildSetupPlan(facts(9, 6), {}).chat.numCtx;
+    const window = plans.buildSetupPlan(facts(16, 12), {}).chat.numCtx;
     expect(window).toBeGreaterThan(0);
-    expect(r.text).toContain(`Ollama settings for qwen3.5:4b: context ${window},`);
+    expect(r.text).toContain(`Ollama settings for qwen3.5:9b: context ${window},`);
+  });
+
+  it("an 8 GB PC (7.7 reported) is at the floor: it pulls its small pair and nothing is refused", async () => {
+    const r = await run(facts(7.7, 5));
+    expect(r.pulled).toEqual(["qwen3.5:0.8b", "qwen3.5:2b-q4_K_M"]);
+    expect(r.text).not.toMatch(/below what FRIDAY needs/);
+    expect(prefetch.failureReport(r.rows)).toEqual([]);
   });
 
   it("a bigger PC pulls a bigger tier", async () => {
-    const small = await run(facts(9, 6));
+    const small = await run(facts(16, 12));
     const big = await run(facts(32, 24));
     expect(big.pulled).toHaveLength(2);
-    expect(big.pulled[0]).not.toBe(small.pulled[0]);
+    // the best model grows with the PC (the fast model is the same 2b from 12 GB)
     expect(big.pulled[1]).not.toBe(small.pulled[1]);
   });
 
   it("keeps an installed model that is at least as good: nothing is pulled and nothing is deleted", async () => {
-    const r = await run(facts(9, 6), ["qwen3.5:4b"]);
+    const r = await run(facts(16, 12), ["qwen3.5:9b"]);
     expect(r.pulled).toEqual([]);
-    expect(r.text).toMatch(/qwen3\.5:4b is already installed and stays the chat model/);
-    expect(r.text).toMatch(/nothing is pulled or deleted/);
+    expect(r.text).toMatch(/qwen3\.5:9b is already installed and stays the chat model/);
+    // The installed tag is the picked one: the registry is asked whether it moved (no answer here, so it is kept),
+    // and nothing is ever deleted.
+    expect(r.text).toMatch(/the registry decides whether its tag moved, and nothing is deleted/);
+    expect(r.text).toMatch(
+      /qwen3\.5:9b already in Ollama; the registry was not compared, not pulled again/,
+    );
     expect(prefetch.failureReport(r.rows)).toEqual([]);
   });
 
-  it("offers a better model without pulling it, and keeps the installed one in use", async () => {
-    const r = await run(facts(9, 6), ["qwen3:4b"]);
-    expect(r.pulled).toEqual([]);
-    expect(r.text).toMatch(/qwen3:4b is already installed and stays the chat model/);
-    expect(r.text).toMatch(/is a better fit for this PC; to use it run: ollama pull qwen3\.5:\d+b/);
+  it("pulls the better model that fits and keeps the installed one on disk (never deleted, never an offer)", async () => {
+    const r = await run(facts(16, 12), ["qwen3:4b"]);
+    expect(r.pulled).toEqual(["qwen3.5:2b", "qwen3.5:9b"]);
+    expect(r.text).toMatch(/qwen3:4b stays on disk \(never deleted\)/);
+    expect(r.text).not.toMatch(/to use it run: ollama pull|better fit for this PC/);
     expect(r.text).not.toMatch(/pull it from the Models page/);
     expect(prefetch.failureReport(r.rows)).toEqual([]);
   });
@@ -235,9 +258,9 @@ describe("the chat model follows the plan, not a fixed model", () => {
       { online: false, metered: false },
       { online: true, metered: true },
     ]) {
-      const r = await run(facts(9, 6, { network: net }));
+      const r = await run(facts(16, 12, { network: net }));
       expect(r.pulled).toEqual([]);
-      expect(r.text).toMatch(/chat model qwen3\.5:4b is not pulled now: /);
+      expect(r.text).toMatch(/chat model qwen3\.5:9b is not pulled now: /);
       expect(prefetch.failureReport(r.rows)).toEqual([]);
     }
   });
@@ -245,32 +268,30 @@ describe("the chat model follows the plan, not a fixed model", () => {
   it("a PC with no room for any model says so and fails nothing", async () => {
     const r = await run(facts(3, 2));
     expect(r.pulled).toEqual([]);
-    expect(r.text).toMatch(/no chat model is planned for this PC/);
-    expect(prefetch.failureReport(r.rows)).toEqual([]);
+    // Below the floor the run refuses with the one floor text (the same text setup prints) and downloads nothing.
+    expect(r.text).toMatch(/This PC is below what FRIDAY needs \(3 GB of RAM, the floor is 8 GB/);
+    expect(r.fetched).toEqual([]);
+    expect(prefetch.failureReport(r.rows).join("\n")).toMatch(
+      /ACTION REQUIRED\s+This PC is below what FRIDAY needs/,
+    );
   });
 
-  it("a 5 GB PC is planned the 0.8b and the 4-bit 2b, whatever is free right now; a 4 GB PC (the 2b with its projector does not fit) or a 3.5 GB PC only the 0.8b", async () => {
-    for (const free of [1.5, 3]) {
-      const r = await run(facts(5, free));
-      expect(r.pulled).toEqual(["qwen3.5:0.8b", "qwen3.5:2b-q4_K_M"]);
-      expect(prefetch.failureReport(r.rows)).toEqual([]);
-    }
-    for (const free of [1.5, 3]) {
-      const r = await run(facts(4, free));
-      expect(r.pulled).toEqual(["qwen3.5:0.8b"]);
-      expect(prefetch.failureReport(r.rows)).toEqual([]);
-    }
-    for (const free of [1.5, 3]) {
-      const r = await run(facts(3.5, free));
-      expect(r.pulled).toEqual(["qwen3.5:0.8b"]);
-      expect(prefetch.failureReport(r.rows)).toEqual([]);
-    }
+  it("a PC below the 8 GB floor (3.5, 4, 5, 7 GB) is planned no chat model whatever is free right now, and the run refuses with the floor text", async () => {
+    for (const ram of [3.5, 4, 5, 7])
+      for (const free of [1.5, 3]) {
+        const r = await run(facts(ram, free));
+        expect(r.pulled, `${ram} GB`).toEqual([]);
+        expect(r.fetched, `${ram} GB`).toEqual([]);
+        expect(prefetch.failureReport(r.rows).join("\n"), `${ram} GB`).toMatch(
+          /below what FRIDAY needs/,
+        );
+      }
   });
 
   it("a pull that fails is a real failure for the plan's tag: no other model is taken in its place (never Qwen3-4B)", async () => {
     for (const [ram, free] of [
       [32, 24],
-      [4, 3],
+      [16, 12],
     ] as const) {
       const r = await run(facts(ram, free), [], { FRIDAY_PREFETCH_CHAT: "1" }, () => ({
         ok: false,
@@ -280,11 +301,11 @@ describe("the chat model follows the plan, not a fixed model", () => {
       expect(r.rows.some((row: { id: string }) => row.id === "qwen3-4b")).toBe(false);
       expect(prefetch.failureReport(r.rows).join("\n")).toContain(": no route");
     }
-    const tight = await run(facts(4, 3), [], { FRIDAY_PREFETCH_CHAT: "1" }, () => ({
+    const floor = await run(facts(16, 12), [], { FRIDAY_PREFETCH_CHAT: "1" }, () => ({
       ok: false,
       error: "no route",
     }));
-    expect(prefetch.failureReport(tight.rows).join("\n")).toContain("qwen3.5:0.8b: no route");
+    expect(prefetch.failureReport(floor.rows).join("\n")).toContain("qwen3.5:2b: no route");
   });
 
   it("the fallback of a planned tier is its own pinned GGUF road inside the pull, whatever is free right now", async () => {
@@ -304,7 +325,7 @@ describe("the chat model follows the plan, not a fixed model", () => {
     const dir = temp();
     const pulled: string[] = [];
     const lines: string[] = [];
-    const f = facts(9, 6);
+    const f = facts(16, 12);
     const first = plans.buildSetupPlan(f, { root: dir, installedModels: [] });
     expect(first.chat.action).toBe("pull");
     const again = (list: unknown) =>
@@ -314,7 +335,7 @@ describe("the chat model follows the plan, not a fixed model", () => {
       deps: {
         chat: first.chat,
         rechat: again,
-        fetch: async () => ({ ok: true, json: async () => ({ models: [{ name: "qwen3.5:4b" }] }) }),
+        fetch: async () => ({ ok: true, json: async () => ({ models: [{ name: "qwen3.5:9b" }] }) }),
         pull: async (tag: string) => {
           pulled.push(tag);
           return { ok: true };
@@ -323,7 +344,7 @@ describe("the chat model follows the plan, not a fixed model", () => {
       },
     });
     expect(pulled).toEqual([]);
-    expect(lines.join("\n")).toMatch(/chat model: keep qwen3\.5:4b/);
+    expect(lines.join("\n")).toMatch(/chat model: keep qwen3\.5:9b/);
   });
 });
 
@@ -461,7 +482,9 @@ describe("speech sizes and packages come from the same plan the Doctor reads", (
     const at = src.indexOf("function installGpuSpeechLibraries()");
     const body = src.slice(at, src.indexOf("installGpuSpeechLibraries();", at));
     // The plan is read once (thisPcPlan memoises readPlanSync) and shared with the GPU ONNX Runtime step.
-    expect(src).toMatch(/function thisPcPlan\(\)[\s\S]{0,200}readPlanSync\(process\.env\)/);
+    expect(src).toMatch(
+      /function thisPcPlan\(\)[\s\S]{0,200}readPlanSync\(process\.env, \{ write: true \}\)/,
+    );
     expect(body).toMatch(/thisPcPlan\(\)/);
     expect(body).toMatch(/libs\?\.action !== "install" && libs\?\.action !== "defer"/);
     expect(body.indexOf("thisPcPlan()")).toBeGreaterThan(body.indexOf("nvidia-smi"));
@@ -470,7 +493,7 @@ describe("speech sizes and packages come from the same plan the Doctor reads", (
 });
 
 describe("the Doctor reads the same required set", () => {
-  it("shows what this PC's plan skipped as skipped, never missing, and names the plan's facts", () => {
+  it("prints no row for a speech size this PC's plan does not get (it is a decision), never missing", () => {
     const out = spawnSync(process.execPath, [path.join(root, "scripts/check-environment.cjs")], {
       encoding: "utf8",
       timeout: 170000,
@@ -484,15 +507,18 @@ describe("the Doctor reads the same required set", () => {
       },
     });
     const text = `${out.stdout}`;
-    expect(text).toMatch(/INFO\s+Speech model: medium \(accurate\)\s+skipped by the plan: /);
-    expect(text).toMatch(/INFO\s+Speech model: large-v3 \(most accurate\)\s+skipped by the plan: /);
+    // not an INFO or SKIPPED row, not a count and not a note: the plan's decision is data
+    expect(text).not.toMatch(/Speech model: medium \(accurate\)|Speech model: large-v3 \(most/);
+    expect(text).not.toMatch(/\b(skipp?ed|optional|offered|on demand|left out)\b/i);
     expect(text).not.toMatch(/MISSING\s+Speech model: medium/);
     expect(text).not.toMatch(/MISSING\s+Speech model: large-v3/);
   }, 180_000);
 
   it("is wired to the plan, the facts row and the required chat row in the source", () => {
     const src = read("scripts/check-environment.cjs");
-    expect(src).toMatch(/readPlanSync\(process\.env\)/);
+    expect(src).toMatch(
+      /readPlanSync\(\s*\{ \.\.\.process\.env, FRIDAY_PLAN_READONLY: "1" \},\s*\{ root: pickedRoot, write: true \},?\s*\)/,
+    );
     expect(src).toMatch(/probes\.planSkippedFound\(/);
     expect(read("scripts/doctor-probes.cjs")).toMatch(/skipped by the plan: /);
     expect(src).toMatch(/compute \$\{known\(card\.computeCap\)\}, driver/);
@@ -538,10 +564,10 @@ describe("setup-windows.ps1 keeps its shape and prints the plan first", () => {
     // The plan is measured and printed once, ahead of Step 1 (Show-PcPlan records it); Step 6 prints only what changed.
     expect(text.indexOf("\r\n  Show-PcPlan\r\n")).toBeLessThan(text.indexOf("Write-Stage 1 "));
     const delta = text.indexOf("scripts\\prefetch-models.cjs --plan --delta");
-    expect(delta).toBeGreaterThan(text.indexOf("Write-Stage 6 "));
+    expect(delta).toBeGreaterThan(text.indexOf("Write-Stage 5 "));
     expect(delta).toBeGreaterThan(text.indexOf("scripts\\setup-python.cjs --phase runtimes"));
     expect(delta).toBeLessThan(text.indexOf("scripts\\setup-python.cjs --phase engines"));
-    expect(text).toMatch(/--plan --record 2>&1/);
+    expect(text).toMatch(/--plan --record @scopeArgs 2>&1/);
     expect(text).not.toContain("Remove-Item Env:FRIDAY_PLAN_PRINTED");
   });
 });

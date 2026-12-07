@@ -35,7 +35,12 @@ import { autonomy } from "./autonomy";
 import { governance, type GovRisk } from "./governance";
 import { ledger } from "./task-ledger";
 import { selfBridgeAvailable, selfHealth } from "./maintenance-bridge";
-import { desktopAgentHost, reviewEnabledAgents, type AgentSchedulerHost } from "./agent-scheduler";
+import {
+  createAgentPlanCache,
+  desktopAgentHost,
+  reviewEnabledAgents,
+  type AgentSchedulerHost,
+} from "./agent-scheduler";
 import { dispatchPluginHook } from "../plugin-hooks";
 import { planStudy } from "./skill-loop";
 import { askVerified } from "../ask";
@@ -91,6 +96,8 @@ class AutonomousCore {
   private timer: ReturnType<typeof setInterval> | null = null;
   private busy = false;
   private agentHost: AgentSchedulerHost | null = null;
+  /** What the idle agent pass remembers: a quiet agent is not planned again until its time is up. */
+  private agentPlans = createAgentPlanCache();
 
   subscribe = (fn: () => void) => {
     this.listeners.add(fn);
@@ -144,12 +151,13 @@ class AutonomousCore {
     try {
       // Same timer in Manual idle and Auto Mode. Agents always plan; they never
       // apply without the existing governance approval path.
-      discovered += await this.checkAgents();
-      discovered += this.mineFailures();
       const power = idleWorkAllowed({
         battery: await batteryReading(),
         pauseOnBattery: shouldPauseOnBattery(),
       });
+      // Planning agents runs real work on this PC, so on battery (when the owner paused idle work there) it waits.
+      if (power.heavy) discovered += await this.checkAgents();
+      discovered += this.mineFailures();
       if (settings.autonomyEnabled && !power.heavy) powerNote = power.reason;
       if (settings.autonomyEnabled && power.heavy) {
         discovered += await this.checkHealth();
@@ -189,7 +197,12 @@ class AutonomousCore {
 
   /** Plan enabled agents on this idle tick; file actionable work for approval. */
   async checkAgents(): Promise<number> {
-    return reviewEnabledAgents(this.agentHost ?? desktopAgentHost());
+    // At most four agents are planned per pass (the rest follow on the next, in rotation), one after another.
+    return reviewEnabledAgents(this.agentHost ?? desktopAgentHost(), {
+      cache: this.agentPlans,
+      concurrency: 1,
+      maxPerPass: 4,
+    });
   }
 
   /* -------------------------------------------------------------- health */

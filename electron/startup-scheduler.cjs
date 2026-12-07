@@ -1,0 +1,334 @@
+/**
+ * The staged start of FRIDAY: what runs when, on which kind of PC, and never on top of the owner's first clicks.
+ *
+ * Everything the main process starts after the window exists used to run in one burst on the one thread that also
+ * serves the window's messages, so the window looked frozen for tens of seconds. The start is now four stages:
+ *
+ *   0  first paint        the first window (the preload popup) and the real window, nothing else
+ *   1  interactive        the folder, settings and the handlers the first screen needs
+ *   2  essential          the local AI service (kernel), its health check; the boot screen ends here
+ *   3  deferred           scans, probes, plugins, watchers, catalogue and update checks, local engines, warm-ups
+ *
+ * Stage 3 starts behind an idle gate: the owner has not touched the window for a moment, the event loop is not
+ * lagging (three quiet samples in a row), and the PC is not busy (battery saver, a game on screen, memory pressure).
+ * While the PC is busy the next task waits with an exponential delay (1 s, 2 s, 4 s ... 60 s). Each task declares a
+ * cost class (spawn, disk, gpu, net, cpu); a class never runs more tasks at once than its cap, and the caps and delays
+ * come from the PC's tier (8 GB and CPU only up to 32 to 64 GB with a big card): every tier keeps the same order, only
+ * the delays and the caps change. Pure: the clock, timers, the lag reader and the busy check are injected.
+ */
+"use strict";
+
+const GIB = 1024 ** 3;
+
+/** The tier a PC belongs to: T0 small or CPU only, T1 the common 16 GB PC with a modest card, T2 strong, T3 workstation. */
+function tierFor({ ramBytes = 0, ramGb = ramBytes / GIB, vramGb = 0, gpu = vramGb > 0 } = {}) {
+  const ram = Number(ramGb) || 0;
+  const vram = Number(vramGb) || 0;
+  if (ram > 0 && ram < 12) return "T0";
+  if (!gpu && ram < 16) return "T0";
+  if (ram >= 32 && vram >= 12) return "T3";
+  if (ram >= 16 && vram >= 8) return "T2";
+  return "T1";
+}
+
+/** The tier from a hardware probe result (electron/hardware.cjs): memory, the best card's video memory, the backend. */
+function tierFromHardware(hw) {
+  const ramGb = Number(hw && hw.memory && hw.memory.totalGb) || 0;
+  const card = hw && Array.isArray(hw.gpus) ? hw.gpus[0] : null;
+  const vramGb = card && Number(card.vramTotalMb) > 0 ? Number(card.vramTotalMb) / 1024 : 0;
+  const gpu = Boolean(hw && hw.plan && hw.plan.backend === "gpu") || vramGb >= 2;
+  return tierFor({ ramGb, vramGb, gpu });
+}
+
+/** What each tier allows. `idleMs` is how long the owner has been quiet before stage 3 starts. */
+const TIER_POLICY = {
+  T0: {
+    idleMs: 5000,
+    caps: { spawn: 1, disk: 1, gpu: 1, net: 1, cpu: 1 },
+    autoStartEngines: false,
+    warmModels: false,
+    pluginsLazy: true,
+    modelWarmIdleMs: Infinity,
+  },
+  T1: {
+    idleMs: 2500,
+    caps: { spawn: 2, disk: 1, gpu: 1, net: 2, cpu: 2 },
+    autoStartEngines: true,
+    warmModels: true,
+    pluginsLazy: false,
+    modelWarmIdleMs: 10_000,
+  },
+  T2: {
+    idleMs: 1500,
+    caps: { spawn: 3, disk: 2, gpu: 1, net: 2, cpu: 3 },
+    autoStartEngines: true,
+    warmModels: true,
+    pluginsLazy: false,
+    modelWarmIdleMs: 6000,
+  },
+  T3: {
+    idleMs: 1000,
+    caps: { spawn: 4, disk: 2, gpu: 2, net: 3, cpu: 4 },
+    autoStartEngines: true,
+    warmModels: true,
+    pluginsLazy: false,
+    modelWarmIdleMs: 3000,
+  },
+};
+
+/** The milestones every start records, in the order they happen (the owner's slow start can be read back later). */
+const MILESTONES = [
+  "bootstrap",
+  "splash-created",
+  "process-start",
+  "main-loaded",
+  "app-ready",
+  "secrets-ready",
+  "session-ready",
+  "root-resolved",
+  "folder-ready",
+  "data-steps-done",
+  "boot-sync-done",
+  "splash-shown",
+  "window-created",
+  "ready-to-show",
+  "window-shown",
+  "renderer-loaded",
+  "kernel-ready",
+  "interactive",
+  "deferred-start",
+  "deferred-done",
+];
+
+const BACKOFF_FIRST_MS = 1000;
+const BACKOFF_MAX_MS = 60_000;
+const QUIET_SAMPLES = 3;
+
+function createStartupScheduler({
+  now = Date.now,
+  setTimer = setTimeout,
+  readLag = () => ({ p99Ms: 0, maxMs: 0 }),
+  isBusy = () => false,
+  lastInputAt = () => 0,
+  tier = "T1",
+  lagBudgetMs = 50,
+  log = () => {},
+  startedAt = now(),
+} = {}) {
+  let currentTier = TIER_POLICY[tier] ? tier : "T1";
+  const timeline = [];
+  const tasks = [];
+  const running = new Map();
+  const finished = new Set();
+  let quiet = 0;
+  let deferredStarted = false;
+  let pumping = false;
+  let backoffMs = 0;
+
+  const policy = () => TIER_POLICY[currentTier];
+
+  // The gate reads the loop's lag from the scheduler's own timers: a timer armed for N ms that fires late by D ms says
+  // the loop was blocked for about D ms just now, which a 10 s histogram (electron/loop-lag.cjs) cannot say.
+  let driftMs = 0;
+  function arm(fn, ms) {
+    const expectedAt = now() + ms;
+    const timer = setTimer(() => {
+      driftMs = Math.max(0, now() - expectedAt);
+      fn();
+    }, ms);
+    if (timer && timer.unref) timer.unref();
+    return timer;
+  }
+
+  /** Records a milestone now, or at `at` (ms since the epoch) for one the bootstrap entry noted before this module ran. */
+  function milestone(name, extra, at) {
+    const when = Number.isFinite(at) ? at : now();
+    const row = { name: String(name), ms: Math.max(0, Math.round(when - startedAt)) };
+    if (extra && typeof extra === "object") row.extra = extra;
+    timeline.push(row);
+    if (Number.isFinite(at)) timeline.sort((a, b) => a.ms - b.ms);
+    return row;
+  }
+
+  /** One compact line for the log: `app-ready 312 · window-shown 1408 · ...`. */
+  function summaryLine() {
+    return timeline.map((row) => `${row.name} ${row.ms}`).join(" · ");
+  }
+
+  function setTier(next) {
+    if (TIER_POLICY[next]) currentTier = next;
+    return currentTier;
+  }
+
+  /** Whether the PC is calm enough for the next deferred task right now. */
+  function calm() {
+    if (isBusy()) return { ok: false, reason: "busy" };
+    const idleFor = now() - Number(lastInputAt() || 0);
+    if (idleFor < policy().idleMs) return { ok: false, reason: "input" };
+    if (driftMs > lagBudgetMs) {
+      driftMs = 0;
+      quiet = 0;
+      return { ok: false, reason: "lag" };
+    }
+    quiet += 1;
+    if (quiet < QUIET_SAMPLES) return { ok: false, reason: "sampling" };
+    return { ok: true, reason: "" };
+  }
+
+  /**
+   * Declares a deferred task: `{ id, label, cost, minTier, run }`. `cost` is one of spawn, disk, gpu, net, cpu.
+   * A task whose `minTier` is above this PC's tier is skipped (counted as done, never started).
+   */
+  function define(task) {
+    if (!task || !task.id || typeof task.run !== "function") {
+      throw new Error("a scheduled task needs an id and a run function");
+    }
+    tasks.push({
+      id: String(task.id),
+      label: String(task.label || task.id),
+      cost: policy().caps[task.cost] ? task.cost : "cpu",
+      minTier: TIER_POLICY[task.minTier] ? task.minTier : "T0",
+      run: task.run,
+      state: "queued",
+    });
+    return task.id;
+  }
+
+  const tierRank = (name) => Number(String(name).slice(1));
+
+  function runningOfClass(cost) {
+    let n = 0;
+    for (const task of running.values()) if (task.cost === cost) n += 1;
+    return n;
+  }
+
+  function status() {
+    const done = tasks.filter((task) => task.state === "done" || task.state === "skipped").length;
+    const current = [...running.values()][0];
+    return {
+      stage: deferredStarted ? 3 : 2,
+      tier: currentTier,
+      doneTasks: done,
+      totalTasks: tasks.length,
+      currentTask: current ? current.label : "",
+      backoffMs,
+      driftMs,
+      loopP99Ms: Number((readLag() || {}).p99Ms) || 0,
+    };
+  }
+
+  function pump() {
+    if (pumping) return;
+    pumping = true;
+    try {
+      step();
+    } finally {
+      pumping = false;
+    }
+  }
+
+  function wait(ms) {
+    return new Promise((resolve) => arm(resolve, ms));
+  }
+
+  /** Starts as many queued tasks as the calm check and the class caps allow, then re-arms itself. */
+  function step() {
+    const queued = tasks.filter((task) => task.state === "queued");
+    if (!queued.length && !running.size) {
+      if (deferredStarted && !finished.has("all")) {
+        finished.add("all");
+        milestone("deferred-done");
+        log(`startup: ${summaryLine()}`);
+      }
+      return;
+    }
+    if (!queued.length) return;
+    const gate = calm();
+    if (!gate.ok) {
+      // Quiet-sample counting and a recent keystroke are short waits; a lagging loop or a busy PC backs off.
+      const short = gate.reason === "sampling" || gate.reason === "input";
+      backoffMs = short ? 250 : Math.min(BACKOFF_MAX_MS, Math.max(BACKOFF_FIRST_MS, backoffMs * 2));
+      arm(pump, backoffMs);
+      return;
+    }
+    backoffMs = 0;
+    for (const task of queued) {
+      if (tierRank(currentTier) < tierRank(task.minTier)) {
+        task.state = "skipped";
+        continue;
+      }
+      if (runningOfClass(task.cost) >= policy().caps[task.cost]) continue;
+      task.state = "running";
+      running.set(task.id, task);
+      Promise.resolve()
+        .then(() => task.run())
+        .catch((error) =>
+          log(`startup task ${task.id} failed: ${(error && error.message) || error}`),
+        )
+        .finally(() => {
+          task.state = "done";
+          running.delete(task.id);
+          // One task at a time starts per calm sample, so the next one is judged on a fresh look at the loop.
+          quiet = 0;
+          arm(pump, 0);
+        });
+      // Only one task is started per sample: the next waits for the loop to prove it is still quiet.
+      quiet = 0;
+      break;
+    }
+    if (tasks.some((task) => task.state === "queued")) {
+      arm(pump, 250);
+    }
+  }
+
+  /** Stage 3 starts. Call once the window is interactive and the kernel is up. */
+  function startDeferred() {
+    if (deferredStarted) return;
+    deferredStarted = true;
+    milestone("deferred-start");
+    arm(pump, 0);
+  }
+
+  /**
+   * Resolves when the PC is calm (the same gate as a deferred task), or after `maxMs`. For work that is not a declared
+   * task (a fixed delay that used to be a setTimeout) and for the phase runner in electron/startup-tasks.cjs.
+   */
+  async function whenCalm({ maxMs = 30_000 } = {}) {
+    const deadline = now() + maxMs;
+    let delay = 250;
+    for (;;) {
+      if (calm().ok) {
+        // The next task needs one more calm sample, not three: the first look already proved the PC quiet.
+        quiet = QUIET_SAMPLES - 1;
+        return true;
+      }
+      if (now() >= deadline) return false;
+      await wait(delay);
+      delay = Math.min(BACKOFF_MAX_MS, delay * 2);
+    }
+  }
+
+  return {
+    milestone,
+    timeline: () => timeline.slice(),
+    summaryLine,
+    define,
+    startDeferred,
+    whenCalm,
+    status,
+    setTier,
+    tier: () => currentTier,
+    policy,
+  };
+}
+
+module.exports = {
+  createStartupScheduler,
+  tierFor,
+  tierFromHardware,
+  TIER_POLICY,
+  MILESTONES,
+  BACKOFF_FIRST_MS,
+  BACKOFF_MAX_MS,
+  QUIET_SAMPLES,
+};

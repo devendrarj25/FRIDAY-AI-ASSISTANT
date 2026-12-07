@@ -87,7 +87,65 @@ type Api = {
     values: Record<string, string>,
   ) => Promise<{ ok: boolean; error?: string; account?: string }>;
   onConnectorsChanged?: (cb: (info: unknown) => void) => () => void;
+  listMcpServers?: () => Promise<{ ok: boolean; servers: McpServer[] }>;
+  saveMcpServer?: (
+    server: Partial<McpServer> & { id: string },
+    secrets?: Record<string, string>,
+  ) => Promise<{ ok: boolean; error?: string; server?: McpServer }>;
+  removeMcpServer?: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  refreshMcpCatalog?: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  approveMcpTool?: (id: string, tool: string) => Promise<{ ok: boolean; error?: string }>;
+  mcpToolExposure?: (options?: McpExposureOptions) => Promise<McpExposure>;
 };
+
+/** One MCP server the owner added (or the old MCP connector, shown as the first). Secrets never appear here, only their names. */
+export interface McpServer {
+  id: string;
+  name: string;
+  transport: "stdio" | "http";
+  command: string;
+  args: string[];
+  cwd: string;
+  url: string;
+  envNames: string[];
+  envValues: string[];
+  stateful: boolean;
+  enabled: boolean;
+  autostart: false;
+  source: "custom" | "builtin" | "pack" | "connector";
+  startupTimeoutMs: number;
+  running: boolean;
+  /** The tool list read at the last start; served while the server is stopped. */
+  catalog: {
+    serverVersion: string;
+    catalogHash: string;
+    fetchedAt: number;
+    stale: boolean;
+    lastRefreshError: string;
+    toolCount: number;
+    blocked: number;
+  } | null;
+}
+
+export interface McpExposureOptions {
+  query?: string;
+  topK?: number;
+  contextTokens?: number;
+}
+
+/** What the model is shown of the servers: a line per server plus the full schema of only the best few tools. */
+export interface McpExposure {
+  ok: boolean;
+  mode: "inline" | "search";
+  servers: {
+    serverId: string;
+    name: string;
+    toolCount: number;
+    blocked: number;
+    tools: string[];
+  }[];
+  tools: { name: string; description: string; inputSchema: unknown; risk: ConnectorRisk }[];
+}
 
 const api = () => desktopApi() as unknown as Api | null;
 
@@ -321,4 +379,60 @@ export function useConnectors() {
   }, [refresh]);
 
   return { connectors, loading, supported: connectorsSupported(), refresh };
+}
+
+export const mcpServersSupported = () => isDesktopApp() && Boolean(api()?.listMcpServers);
+
+export async function listMcpServers(): Promise<McpServer[]> {
+  const result = await safeCall<{ servers: McpServer[] } | null>(
+    "connectors:mcp-servers",
+    () => api()?.listMcpServers?.() ?? null,
+    { fallback: null },
+  );
+  return result?.servers ?? [];
+}
+
+export async function saveMcpServer(
+  server: Partial<McpServer> & { id: string },
+  secrets?: Record<string, string>,
+) {
+  return safeCall<{ ok: boolean; error?: string; server?: McpServer } | null>(
+    `connectors:mcp-save:${server.id}`,
+    () => api()?.saveMcpServer?.(server, secrets) ?? null,
+    { fallback: null },
+  );
+}
+
+export async function removeMcpServer(id: string) {
+  return safeCall<{ ok: boolean; error?: string } | null>(
+    `connectors:mcp-remove:${id}`,
+    () => api()?.removeMcpServer?.(id) ?? null,
+    { fallback: null },
+  );
+}
+
+/** Read a server's tool list again (starts it if it is stopped; it stops again by itself when idle). */
+export async function refreshMcpCatalog(id: string) {
+  return safeCall<{ ok: boolean; error?: string } | null>(
+    `connectors:mcp-refresh:${id}`,
+    () => api()?.refreshMcpCatalog?.(id) ?? null,
+    { fallback: null, timeoutMs: 60_000 },
+  );
+}
+
+/** The owner approves the changed description of a tool, so it can be called again. */
+export async function approveMcpTool(id: string, tool: string) {
+  return safeCall<{ ok: boolean; error?: string } | null>(
+    `connectors:mcp-approve:${id}`,
+    () => api()?.approveMcpTool?.(id, tool) ?? null,
+    { fallback: null },
+  );
+}
+
+export async function mcpToolExposure(options?: McpExposureOptions) {
+  return safeCall<McpExposure | null>(
+    "connectors:mcp-exposure",
+    () => api()?.mcpToolExposure?.(options) ?? null,
+    { fallback: null },
+  );
 }

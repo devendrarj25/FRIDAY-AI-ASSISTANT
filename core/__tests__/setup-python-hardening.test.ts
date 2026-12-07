@@ -107,10 +107,15 @@ describe("a mirror method says what checks the files", () => {
 });
 
 describe("pip stopped at the 30 minute limit ends step 4 cleanly", () => {
-  const text = setup.slice(
+  // The two declarations sit above the phase switch (a run of only the later phases reads them); the functions stay here.
+  const declarations = setup.slice(
+    setup.indexOf("const PIP_HARD_STOP_TEXT"),
+    setup.indexOf("let pipHardStopped = false;") + "let pipHardStopped = false;".length,
+  );
+  const text = `${declarations}\n${setup.slice(
     setup.indexOf("// The step host (scripts/live-console.cjs)"),
     setup.indexOf("// A requirement line may end"),
-  );
+  )}`;
 
   function harness() {
     const calls: string[][] = [];
@@ -227,11 +232,11 @@ describe("the semantic-memory model download has a limit", () => {
   });
 });
 
-describe("the CUDA 12 libraries row repairs in the runtimes phase", () => {
-  it("repairPhaseOf places it", () => {
+describe("the CUDA 12 libraries row repairs in the gpu-libs phase", () => {
+  it("repairPhaseOf places it (the runtimes phase installs no GPU library)", () => {
     expect(
       probes.repairPhaseOf({ name: "CUDA 12 libraries (cuBLAS, cuDNN)", group: "local-models" }),
-    ).toBe("runtimes");
+    ).toBe("gpu-libs");
   });
 });
 
@@ -269,7 +274,63 @@ describe("the closing table counts what pip really downloaded", () => {
     expect(flat).toContain(
       "installedBytes = Math.max(installedBytes, runtime.bytesGrown(siteBytesBefore, siteBytes()))",
     );
-    expect(flat).toMatch(/skipped: done\.missing, bytes: installedBytes,/);
+    expect(flat).toMatch(/failed: done\.missing, bytes: installedBytes,/);
     expect(flat).toContain("bytes: runtime.bytesGrown(siteBefore, siteBytes())");
+  });
+});
+
+describe("setup log gap fixes (vendor check record, NVIDIA card read, Python floor notice)", () => {
+  const ps = read("scripts/setup-windows.ps1");
+  const fn = (name: string) => {
+    const start = ps.indexOf(`function ${name}`);
+    return ps.slice(start, ps.indexOf("\nfunction ", start + 10));
+  };
+
+  it("Write-VendorLatest names a tool as checked only after a comparison found nothing newer", () => {
+    const body = fn("Write-VendorLatest");
+    const named = body.indexOf("Set-ToolChecked");
+    // The compare is by number (a .windows.N revision counts) and an unreadable one is said, never kept silently.
+    expect(named).toBeGreaterThan(body.indexOf("Compare-ToolVersion $latest.Version $installed"));
+    expect(named).toBeGreaterThan(body.indexOf("if ($order -gt 0)"));
+    expect(body.match(/Set-ToolChecked/g)).toHaveLength(1);
+    expect(body).toContain("if ($null -eq $order)");
+    expect(body).toContain("cannot be compared with");
+    expect(body).not.toContain("[version]");
+    expect(body.indexOf("is the latest release")).toBeGreaterThan(
+      body.indexOf("if ($null -eq $order)"),
+    );
+  });
+
+  it("the Python floor notice names the true reason and is recorded after the floor installed", () => {
+    const body = fn("Install-PythonDirect");
+    expect(body).toContain("could not be read");
+    expect(body).toContain("named no usable release");
+    expect(body).toContain("failed");
+    const notice = body.indexOf("'runtime:python-floor'");
+    expect(notice).toBeGreaterThan(
+      body.indexOf("Install-Package $file", body.indexOf("$floor/python-")),
+    );
+  });
+
+  it("nvidiaCard accepts a recorded NVIDIA row without nvidia-smi memory and falls back to nvidia-smi -L", () => {
+    const body = setup.slice(
+      setup.indexOf("function nvidiaCard()"),
+      setup.indexOf("function nvidiaDriverVersion"),
+    );
+    expect(body).not.toContain("vramSource");
+    // the record's NVIDIA verdict (a card counts whatever its memory source) is final, present or absent (W3)
+    expect(body).toContain("recordedNvidiaVerdict(");
+    expect(body).toContain("present: verdict.present");
+    expect(body).toContain('capture("nvidia-smi", ["-L"])');
+    // the probe is reached only when there is no verdict (no record, or a failed NVIDIA group), and its answer is memoised
+    expect(body.indexOf("recordedNvidiaVerdict(")).toBeLessThan(
+      body.indexOf('capture("nvidia-smi"'),
+    );
+  });
+
+  it("the ps1 stays 7-bit ASCII with CRLF line ends", () => {
+    const bytes = readFileSync(path.join(root, "scripts/setup-windows.ps1"));
+    expect(bytes.some((b) => b > 127)).toBe(false);
+    expect(/(^|[^\r])\n/.test(bytes.toString("latin1"))).toBe(false);
   });
 });

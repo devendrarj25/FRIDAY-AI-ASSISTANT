@@ -4,6 +4,7 @@ import { ToggleRow } from "@/components/friday/ui";
 import { desktopApi } from "@/lib/friday/desktop";
 import { preferences } from "@/lib/friday/preferences";
 import { useBilling } from "@/lib/friday/use-billing";
+import { visibleInterval } from "@/lib/friday/visibility-store";
 import { usePreferences } from "@/lib/friday/use-preferences";
 import { useSystemSample } from "@/lib/friday/use-live-metrics";
 import { useAssistantMode } from "@/lib/friday/use-assistant-mode";
@@ -82,13 +83,13 @@ function RealtimeCloudSession({
 
   useEffect(() => {
     if (!running) return;
-    const timer = setInterval(() => {
+    // The stats line is only text on a settings page: it is not read while the window is off screen.
+    return visibleInterval(() => {
       const s = realtimeVoiceSession().voice.stats();
       setStats(
         `${Math.round(s.elapsedMs / 1000)} s · ${s.sentFrames} frames sent · ${s.droppedFrames} dropped · ${s.bargeIns} interruptions · speaker queue ${s.playback.queuedMs} ms · ${s.playback.underruns} gaps · echo ${s.echo ? `delay ${s.echo.delayMs} ms, ${s.echo.erleDb === null ? "not yet judged" : `${s.echo.erleDb} dB removed`}` : "off"}`,
       );
     }, 1000);
-    return () => clearInterval(timer);
   }, [running]);
 
   useEffect(

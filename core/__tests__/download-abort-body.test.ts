@@ -105,8 +105,9 @@ describe("an abort reaches the body", () => {
     expect(outcome.settled).toBe("resolved");
     expect(Date.now() - started).toBeLessThan(4000);
     if (outcome.settled === "resolved") {
-      const value = outcome.value as { hosts: Record<string, { ok: boolean }> };
-      expect(value.hosts["slow.example"]?.ok).toBe(false);
+      // The host answered 200/206 and then dripped: it works slowly, so it is recorded slow, not failed for hours.
+      const value = outcome.value as { hosts: Record<string, { ok: boolean; slow?: boolean }> };
+      expect(value.hosts["slow.example"]).toMatchObject({ ok: true, slow: true });
     }
   });
 

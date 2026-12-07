@@ -52,9 +52,11 @@ describe("the main process uses what it reads", () => {
   const main = read("electron/main.cjs");
 
   it("draws in software after repeated graphics crashes, decided before the app is ready", () => {
-    const guardAt = main.indexOf("gpuGuard.softwareMode()");
+    const preReady = read("electron/pre-ready.cjs");
+    const guardAt = preReady.indexOf("gpuGuard.softwareMode()");
     expect(guardAt).toBeGreaterThan(0);
-    expect(main.slice(guardAt, guardAt + 160)).toContain("app.disableHardwareAcceleration()");
+    expect(preReady.slice(guardAt, guardAt + 160)).toContain("app.disableHardwareAcceleration()");
+    expect(main).toContain("preReady.apply({ app })");
     expect(main).toMatch(/app\.on\("child-process-gone"/);
     expect(main).toContain('life.requestRestart("gpu-fallback")');
   });

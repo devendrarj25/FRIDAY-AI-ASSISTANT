@@ -114,12 +114,11 @@ describe("durations", () => {
 });
 
 describe("one state vocabulary", () => {
-  it("lists the nine states and the three ready marks", () => {
+  it("lists the eight states (none says skipped: what a PC does not get is not printed) and the three ready marks", () => {
     expect([...t.STATES]).toEqual([
       "DONE",
       "KEPT",
       "UPDATED",
-      "SKIPPED",
       "FAILED",
       "NEEDS YOU",
       "FIXED",
@@ -142,12 +141,12 @@ describe("one state vocabulary", () => {
       ["verified", "KEPT"],
       ["already", "KEPT"],
       ["updated", "UPDATED"],
-      ["skip", "SKIPPED"],
-      ["SKIP", "SKIPPED"],
-      ["skipped", "SKIPPED"],
-      ["left out", "SKIPPED"],
-      ["not needed", "SKIPPED"],
-      ["INFO", "SKIPPED"],
+      ["skip", "KEPT"],
+      ["SKIP", "KEPT"],
+      ["skipped", "KEPT"],
+      ["left out", "KEPT"],
+      ["not needed", "KEPT"],
+      ["INFO", "KEPT"],
       ["fail", "FAILED"],
       ["FAIL", "FAILED"],
       ["FAILED", "FAILED"],
@@ -162,6 +161,8 @@ describe("one state vocabulary", () => {
       ["  Still_Broken ", "STILL BROKEN"],
     ];
     for (const [legacy, want] of table) expect(t.normalizeState(legacy), legacy).toBe(want);
+    // no older word maps to a state called skipped
+    expect(t.STATES.some((state) => /skip/i.test(state))).toBe(false);
   });
 
   it("statusWord always returns one of the states, NOTICE when unknown", () => {

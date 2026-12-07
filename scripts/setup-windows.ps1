@@ -3,10 +3,11 @@ param(
   # Tesseract, the Visual C++ runtime). `npm run doctor` and the build use this to
   # repair the toolchain without repeating the whole setup.
   [switch]$ToolchainOnly,
-  # Switches of the setup plan. The environment variable of the same name does the same without the switch:
-  # -Candidates (FRIDAY_SETUP_CANDIDATES=1) also fetches the candidate models the plan lists as optional;
-  # -Training (FRIDAY_SETUP_TRAINING=1) forces the Full training kit (the last sub-step of step 9; without it the Lite kit
-  # is built on every PC and the Full kit on a PC that can train; FRIDAY_SETUP_TRAINING=0 turns the Full kit off).
+  # Owner switches of the setup plan (the plan itself follows this PC's checkup). The environment variable of the same
+  # name does the same without the switch:
+  # -Candidates (FRIDAY_SETUP_CANDIDATES=1) also fetches the evaluation weights that are not part of any PC's plan;
+  # -Training (FRIDAY_SETUP_TRAINING=1) forces the Full training kit (step 10; without it each environment is built on
+  # the PC that qualifies for it and the Lite kit everywhere; FRIDAY_SETUP_TRAINING=0 turns the Full kit off).
   [switch]$Candidates,
   [switch]$Training,
   # `-QuickEdit off` switches the text selection (QuickEdit) of THIS console off and `-QuickEdit restore` puts it back; no
@@ -362,7 +363,7 @@ function Merge-TessdataFolder([string[]]$Sources, [string]$Folder) {
   }
 }
 
-function Write-Notice([string]$Text, [string]$Finish = '', [string]$Id = '', [string]$Label = '', [string]$Install = '') {
+function Write-Notice([string]$Text, [string]$Finish = '', [string]$Id = '', [string]$Label = '', [string]$Install = '', [int]$Stage = 0) {
   $line = if ($Finish) { "$Text $Finish" } else { $Text }
   foreach ($part in (Format-Wrapped '[FRIDAY] NOTICE - ' $line (Get-LineWidth) 9)) { Write-Host $part -ForegroundColor Yellow }
   $script:NoticeCount++
@@ -370,16 +371,17 @@ function Write-Notice([string]$Text, [string]$Finish = '', [string]$Id = '', [st
   # notice nobody could record (no id, or no node.exe yet) is repeated by Write-FollowUps.
   $recorded = $false
   if ($Id) {
-    Record-Notice $Id $(if ($Label) { $Label } else { $Id }) $line $Install
+    # $Stage (1 to 11) says which step the item belongs to, so its place in the closing table never depends on the id text.
+    Record-Notice $Id $(if ($Label) { $Label } else { $Id }) $line $Install '' $Stage
     $recorded = $script:NoticeCliRan
   }
   if (-not $recorded) { Add-FollowUp $line }
 }
-function Stop-OrNotice([string]$Text, [string]$Finish = '', [string]$Id = '', [string]$Label = '', [string]$Install = '') {
+function Stop-OrNotice([string]$Text, [string]$Finish = '', [string]$Id = '', [string]$Label = '', [string]$Install = '', [int]$Stage = 0) {
   # A child that answered 130 was stopped with Ctrl+C: that ends setup, it is never turned into a notice.
   if ($global:LASTEXITCODE -eq 130) { throw 'stopped with Ctrl+C' }
   if ($script:SetupStrict) { throw $(if ($Finish) { "$Text $Finish" } else { $Text }) }
-  Write-Notice $Text $Finish $Id $Label $Install
+  Write-Notice $Text $Finish $Id $Label $Install $Stage
 }
 
 # A step of the notice tier (the engines, the chat models, the voice parts) whose script ends with an error is recorded as a
@@ -400,7 +402,7 @@ function Write-FollowUps {
   # Only what no notice record holds (the closing table of setup lists the recorded ones once).
   if ($script:FollowUps.Count -eq 0) { return }
   Write-Host ''
-  foreach ($part in (Format-Wrapped '[FRIDAY] ' 'Notices - setup passed; finish these when you can (FRIDAY > Install Manager / Models, or run npm run setup or npm run doctor again):' (Get-LineWidth))) { Write-Host $part -ForegroundColor Yellow }
+  foreach ($part in (Format-Wrapped '[FRIDAY] ' 'To do yourself (FRIDAY cannot finish these from here); then run npm run doctor once:' (Get-LineWidth))) { Write-Host $part -ForegroundColor Yellow }
   foreach ($line in $script:FollowUps) {
     foreach ($part in (Format-Wrapped '[FRIDAY]   - ' $line (Get-LineWidth))) { Write-Host $part -ForegroundColor Yellow }
   }
@@ -421,7 +423,7 @@ function Initialize-SetupRun {
 # The stages that leave a verified stamp, by stage number: a stage that failed or raised a notice drops its OLDER stamp, so
 # nothing prints "verified a short while ago" for work that did not finish clean (only a clean pass is stamped).
 $script:CurrentStage = 0
-$script:StampOfStage = @{ 1 = 'node-deps'; 2 = 'toolchain'; 5 = 'exe-packs' }
+$script:StampOfStage = @{ 1 = 'node-deps'; 2 = 'toolchain'; 9 = 'exe-packs' }
 function Clear-StageStamp([string]$Name) {
   $saved = $global:LASTEXITCODE
   try {
@@ -466,12 +468,18 @@ function Start-RunState {
   } catch { } finally { $global:LASTEXITCODE = $saved }
 }
 
-function Set-RunState([string]$State, [int]$Code) {
+# $Ready (1 or 0), $Blockers and $Later are the readiness verdict (scripts\setup-readiness.cjs), kept in the run record so Doctor
+# and the build can tell "setup done and ready" from "setup done with required items open".
+function Set-RunState([string]$State, [int]$Code, [int]$Ready = -1, [int]$Blockers = -1, [int]$Later = -1) {
   if ($ToolchainOnly -or -not $env:FRIDAY_RUN_ID) { return }
   $saved = $global:LASTEXITCODE
   try {
     if (-not (Get-Command node.exe -ErrorAction SilentlyContinue)) { return }
-    & node.exe scripts\run-state.cjs mark setup --state $State --exit $Code 2>&1 | Out-Null
+    $markArgs = @('scripts\run-state.cjs', 'mark', 'setup', '--state', $State, '--exit', "$Code")
+    if ($Ready -ge 0) { $markArgs += @('--ready', "$Ready") }
+    if ($Blockers -ge 0) { $markArgs += @('--blockers', "$Blockers") }
+    if ($Later -ge 0) { $markArgs += @('--later', "$Later") }
+    & node.exe @markArgs 2>&1 | Out-Null
   } catch { } finally { $global:LASTEXITCODE = $saved }
 }
 
@@ -495,7 +503,7 @@ function Save-StageStamp([string]$Name, [int]$NoticesBefore, [int]$Installed = -
 
 # The run tally of a stage (scripts\verified-stamp.cjs --tally): written whether the stage passed or not, so the closing table
 # shows what the stage really did. Unlike a stamp it is not a clean-pass mark. Best effort; $LASTEXITCODE is put back.
-function Write-StageTally([string]$Name, [int]$Installed, [int]$Kept, [int]$Skipped = 0, [long]$Bytes = -1, [string[]]$SkipRows = @()) {
+function Write-StageTally([string]$Name, [int]$Installed, [int]$Kept, [int]$Skipped = 0, [long]$Bytes = -1, [string[]]$SkipRows = @(), [int]$Failed = 0) {
   if ($ToolchainOnly) { return }
   $saved = $global:LASTEXITCODE
   try {
@@ -504,6 +512,7 @@ function Write-StageTally([string]$Name, [int]$Installed, [int]$Kept, [int]$Skip
     if (-not (Test-Path -LiteralPath $cli)) { return }
     $cliArgs = @('--tally', $Name, '--installed', "$Installed", '--kept', "$Kept", '--skipped', "$Skipped")
     if ($Bytes -ge 0) { $cliArgs += @('--bytes', "$Bytes") }
+    if ($Failed -gt 0) { $cliArgs += @('--failed', "$Failed") }
     foreach ($row in $SkipRows) { $cliArgs += @('--skip', "$row") }
     & node.exe $cli @cliArgs 2>&1 | Out-Null
   } catch { } finally { $global:LASTEXITCODE = $saved }
@@ -562,10 +571,43 @@ function Test-StageFresh([string]$Name, [string[]]$NeedFolders = @(), [switch]$P
 
 # The PC preflight: a quick look before Step 1 of 11 (it is not a numbered step; Node.js and npm are made ready right after it). A Windows too old for FRIDAY or its Node.js line stops
 # here; the rest is a yellow notice (a stop only with FRIDAY_SETUP_STRICT=1, and only for a nearly full disk).
+# The two disk lines (stop below the first, notice below the second) live in config\setup-thresholds.json, the file the
+# Doctor's disk row reads too; 8 and 25 GB are what this reads when that file cannot be.
+function Get-DiskThresholds {
+  $stop = 8; $low = 25
+  try {
+    $file = Join-Path $Root 'config\setup-thresholds.json'
+    if (Test-Path -LiteralPath $file) {
+      $json = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+      if ([double]$json.diskStopGb -gt 0) { $stop = [double]$json.diskStopGb }
+      if ([double]$json.diskLowGb -gt 0) { $low = [double]$json.diskLowGb }
+    }
+  } catch { }
+  return @{ Stop = $stop; Low = $low }
+}
+
+# The floor of FRIDAY, from config\setup-thresholds.json (the same file the plan, Doctor and the tests read):
+# Windows 11 (build 22000, every edition) and 8 GB of RAM; CPU-only is enough. A PC reports a little under its nominal
+# memory (7.7 GB for 8 GB), so the RAM test uses ramSlack like the plan.
+function Get-FloorThresholds {
+  $r = @{ OsBuild = 22000; RamGb = 8; Slack = 0.93 }
+  try {
+    $file = Join-Path $Root 'config\setup-thresholds.json'
+    if (Test-Path -LiteralPath $file) {
+      $json = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+      if ([double]$json.osMinBuild -gt 0) { $r.OsBuild = [int]$json.osMinBuild }
+      if ([double]$json.ramFloorGb -gt 0) { $r.RamGb = [double]$json.ramFloorGb }
+      if ([double]$json.ramSlack -gt 0) { $r.Slack = [double]$json.ramSlack }
+    }
+  } catch { }
+  return $r
+}
+
 function Get-DiskLevel([double]$FreeGb) {
+  $line = Get-DiskThresholds
   if ($FreeGb -lt 0) { return 'unknown' }
-  if ($FreeGb -lt 8) { return 'stop' }
-  if ($FreeGb -lt 25) { return 'low' }
+  if ($FreeGb -lt $line.Stop) { return 'stop' }
+  if ($FreeGb -lt $line.Low) { return 'low' }
   return 'ok'
 }
 
@@ -583,16 +625,37 @@ function Get-FreeGb([string]$Path) {
   } catch { return -1 }
 }
 
+function Get-RamGb {
+  try { return [math]::Round((Get-CimInstance -ClassName Win32_ComputerSystem).TotalPhysicalMemory / 1GB, 1) } catch { return -1 }
+}
+
 function Get-PcFacts {
   $admin = $false
   try { $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { }
   $reachable = $false
-  try { Invoke-WebRequest -Uri 'https://nodejs.org/' -Method Head -UseBasicParsing -TimeoutSec 10 | Out-Null; $reachable = $true } catch { }
+  $reachError = ''
+  # Any HTTP answer (403, 405, a challenge page) means the host answered; a first TLS handshake can take longer than 10 s,
+  # so a failed first try is made again with 20 s, and a real failure keeps the true exception text.
+  foreach ($limit in 10, 20) {
+    try { Invoke-WebRequest -Uri 'https://nodejs.org/' -Method Head -UseBasicParsing -TimeoutSec $limit | Out-Null; $reachable = $true; break }
+    catch {
+      if ($_.Exception.Response) { $reachable = $true; break }
+      $reachError = "$($_.Exception.Message)" -replace '[^\x20-\x7e]', '?'
+    }
+  }
+  # One blocked host is not an offline PC: the other hosts setup needs are asked before the PC is called offline.
+  if (-not $reachable) {
+    foreach ($other in 'https://github.com/', 'https://pypi.org/', 'https://registry.npmjs.org/') {
+      try { Invoke-WebRequest -Uri $other -Method Head -UseBasicParsing -TimeoutSec 10 | Out-Null; $reachable = $true; break }
+      catch { if ($_.Exception.Response) { $reachable = $true; break } }
+    }
+  }
   $temp = [IO.Path]::GetTempPath()
   $same = $false
   try { $same = [IO.Path]::GetPathRoot($temp) -eq [IO.Path]::GetPathRoot($Root) } catch { }
   return @{
     Build = [Environment]::OSVersion.Version.Build
+    RamGb = Get-RamGb
     Root = $Root
     RootFreeGb = Get-FreeGb $Root
     TempPath = $temp
@@ -600,21 +663,51 @@ function Get-PcFacts {
     SameDrive = $same
     IsAdmin = $admin
     NodeReachable = $reachable
+    NodeReachError = $reachError
   }
+}
+
+# What this quick look already knows about the PC (Windows build, free space of the FRIDAY drive, administrator) goes to
+# <FRIDAY_ROOT>\runtime\pc-seed.json (the data root the Node.js side reads, which is not always the checkout: FRIDAY_ROOT or the
+# saved workspace root can sit on another drive; the checkout is the fallback while Node.js is not installed yet), so the first
+# Node.js measurement (scripts\prefetch-models.cjs measureThisPc) merges it into pc-measure.json instead of asking again.
+# The free space in the seed is that data root's drive. Best effort; written whole, then renamed.
+function Write-PcSeed([hashtable]$Facts) {
+  try {
+    $dataRoot = ''
+    try { $dataRoot = "$(Get-FridayRootPath)".Trim() } catch { }
+    if (-not $dataRoot) { $dataRoot = "$Root" }
+    $free = [double]$Facts.RootFreeGb
+    if ($dataRoot -ne "$Root") { $free = [double](Get-FreeGb $dataRoot) }
+    $dir = Join-Path $dataRoot 'runtime'
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $seed = [ordered]@{ schema = 1; at = (Get-Date).ToUniversalTime().ToString('o'); osBuild = [int]$Facts.Build; rootFreeGb = $free; admin = [bool]$Facts.IsAdmin }
+    $tmp = Join-Path $dir ("pc-seed.$PID.tmp")
+    [IO.File]::WriteAllText($tmp, ($seed | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath $tmp -Destination (Join-Path $dir 'pc-seed.json') -Force
+  } catch { }
 }
 
 function Test-PcPreflight([hashtable]$Facts = $null) {
   if (-not $Facts) { $Facts = Get-PcFacts }
   $script:IsAdmin = [bool]$Facts.IsAdmin
-  if ([int]$Facts.Build -lt 17763) {
-    throw "This Windows is build $($Facts.Build); FRIDAY needs build 17763 (Windows 10 version 1809) or newer, and the newest Node.js line can need a newer Windows 10 or 11 (platform list: https://github.com/nodejs/node/blob/main/BUILDING.md#supported-platforms). Update Windows, then run npm run setup again."
+  Write-PcSeed $Facts
+  $floor = Get-FloorThresholds
+  $ram = -1.0
+  if ($Facts.ContainsKey('RamGb')) { $ram = [double]$Facts.RamGb }
+  $below = @()
+  if ([int]$Facts.Build -lt $floor.OsBuild) { $below += "Windows build $($Facts.Build), the floor is Windows 11 (build $($floor.OsBuild), any edition)" }
+  if ($ram -gt 0 -and $ram -lt ($floor.RamGb * $floor.Slack)) { $below += "$ram GB of RAM, the floor is $($floor.RamGb) GB (CPU-only is enough)" }
+  if ($below.Count -gt 0) {
+    throw "This PC is below what FRIDAY needs ($($below -join '; ')). Setup stops here. FRIDAY runs on Windows 11 (any edition) with $($floor.RamGb) GB of RAM or more, and the newest Node.js line can need a newer Windows (platform list: https://github.com/nodejs/node/blob/main/BUILDING.md#supported-platforms). Update Windows or use a bigger PC, then run npm run setup again."
   }
   $free = [double]$Facts.RootFreeGb
+  $line = Get-DiskThresholds
   $level = Get-DiskLevel $free
   if ($level -eq 'stop') {
-    Stop-OrNotice "Only $free GB is free on the drive of $($Facts.Root). The toolchain, the Python environment, the models and the EXE need about 25 GB." 'Free space or move FRIDAY to a bigger drive, then run npm run setup again.' (Get-NoticeId 'low disk') 'Low disk space'
+    Stop-OrNotice "Only $free GB is free on the drive of $($Facts.Root). The smallest setup (the toolchain, the Python environment and the EXE) needs about $($line.Stop) GB." 'Free space or move FRIDAY to a bigger drive, then run npm run setup again.' (Get-NoticeId 'low disk') 'Low disk space'
   } elseif ($level -eq 'low') {
-    Write-Notice "Only $free GB is free on the drive of $($Facts.Root); the full setup needs about 25 GB." 'Free some space, or the larger models will not fit.' (Get-NoticeId 'low disk') 'Low disk space'
+    Write-Notice "Only $free GB is free on the drive of $($Facts.Root); setup fits its downloads to the free space and the plan lists what it leaves out." 'Free some space to get the full plan.' (Get-NoticeId 'low disk') 'Low disk space'
   } elseif ($level -eq 'ok') {
     Clear-Notice (Get-NoticeId 'low disk')
   }
@@ -631,7 +724,8 @@ function Test-PcPreflight([hashtable]$Facts = $null) {
     foreach ($part in (Format-Wrapped '[FRIDAY] ' 'Running as administrator: tools are installed for every user and files FRIDAY creates belong to the elevated account. A normal (non-elevated) window is the usual way.' (Get-LineWidth))) { Write-Host $part -ForegroundColor Yellow }
   }
   if (-not $Facts.NodeReachable) {
-    Write-Notice 'nodejs.org did not answer.' 'Setup tries the mirrors listed in config\toolchain-manifest.json; if downloads fail, check the network, VPN or proxy.'
+    $why = if ($Facts.NodeReachError) { " ($($Facts.NodeReachError))" } else { '' }
+    Write-Notice "nodejs.org, github.com, pypi.org and registry.npmjs.org did not answer$why." 'Setup tries the mirrors listed in config\toolchain-manifest.json; if downloads fail, check the network, VPN or proxy.'
   }
   if (-not $ToolchainOnly) {
     Write-Step ("PC check: Windows build {0}, {1} GB free on the FRIDAY drive" -f $Facts.Build, $free)
@@ -639,8 +733,8 @@ function Test-PcPreflight([hashtable]$Facts = $null) {
 }
 
 # This PC's plan (chat model, speech sizes, llama.cpp, CUDA libraries) is printed ONCE, right after the preflight and
-# before any download, when Node.js is already here, and recorded (--record) so Step 6 can print only what changed once
-# the GPU libraries are in. On a fresh PC the same print comes at Step 4 (-Late), with the reason when it cannot be made.
+# before any download, when Node.js is already here, and recorded (--record) so Steps 5 to 8 can print only what changed once
+# the packages are in. On a fresh PC the same print comes at Step 4 (-Late), with the reason when it cannot be made.
 # It measures and prints only.
 function Show-PcPlan([switch]$Late) {
   if ($ToolchainOnly) { return }
@@ -651,16 +745,18 @@ function Show-PcPlan([switch]$Late) {
   $code = 1
   try {
     $ErrorActionPreference = 'Continue'
-    $lines = @(& node.exe (Join-Path $Root 'scripts\prefetch-models.cjs') --plan --record 2>&1 | ForEach-Object { "$_" })
+    # Step 4 (-Late) prints only the rows of the Python step (its scope); the GPU libraries (step 5), the runners (step 6) and the models (steps 7 and 8) print their own.
+    $scopeArgs = if ($Late) { @('--scope', 'runtimes') } else { @() }
+    $lines = @(& node.exe (Join-Path $Root 'scripts\prefetch-models.cjs') --plan --record @scopeArgs 2>&1 | ForEach-Object { "$_" })
     $code = $LASTEXITCODE
   } catch {
     $code = 1
   } finally {
     $ErrorActionPreference = $before
   }
-  # The plan starts with its one-line header (`This PC  RAM 15.8 GB total | RTX 2060 6 GB ...`). A plan that could not be
+  # The plan starts with its `This PC` block (`This PC`, then `What this PC gets`). A plan that could not be
   # made (no dependencies yet) prints nothing before Step 1; Step 4 asks again and then says why not.
-  if ($code -eq 0 -and ($lines | Where-Object { $_ -match '^This PC  RAM' })) {
+  if ($code -eq 0 -and ($lines | Where-Object { $_ -match '^This PC\b' })) {
     Write-Step 'Measuring this PC - the plan below decides what setup downloads'
     foreach ($line in $lines) { Write-Host $line }
     $env:FRIDAY_PLAN_PRINTED = '1'
@@ -668,6 +764,21 @@ function Show-PcPlan([switch]$Late) {
   } elseif ($Late) {
     foreach ($line in $lines) { Write-Host $line }
   }
+}
+
+# True when the setup plan record belongs to THIS run (its runId or runStarted is this run's) and to THIS PC (the identity
+# it was made from is the one runtime\pc-measure.json holds now). A record of an older run or another PC is never read.
+function Test-PlanRecordCurrent($record, [string]$root) {
+  try {
+    $mine = $false
+    if ($env:FRIDAY_RUN_ID -and $record.runId -and "$($record.runId)" -eq "$env:FRIDAY_RUN_ID") { $mine = $true }
+    if ($env:FRIDAY_RUN_STARTED -and $record.runStarted -and "$($record.runStarted)" -eq "$env:FRIDAY_RUN_STARTED") { $mine = $true }
+    if (-not $mine) { return $false }
+    $measure = Join-Path $root 'runtime\pc-measure.json'
+    if (-not (Test-Path -LiteralPath $measure)) { return $false }
+    $identity = "$((Get-Content -LiteralPath $measure -Raw | ConvertFrom-Json).fingerprint)"
+    return ($identity -and $record.pcIdentity -and "$($record.pcIdentity)" -eq $identity)
+  } catch { return $false }
 }
 
 # The size of everything the plan will download (download.totalBytes of <FRIDAY_ROOT>\runtime\setup-plan.json, which
@@ -681,7 +792,9 @@ function Set-PlanBytes {
     if (-not $planRoot) { return }
     $record = Join-Path $planRoot 'runtime\setup-plan.json'
     if (-not (Test-Path -LiteralPath $record)) { return }
-    $total = [double](Get-Content -LiteralPath $record -Raw | ConvertFrom-Json).download.totalBytes
+    $json = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
+    if (-not (Test-PlanRecordCurrent $json $planRoot)) { return }
+    $total = [double]$json.download.totalBytes
     if ($total -gt 0) { $env:FRIDAY_PLAN_BYTES = ([long]$total).ToString([Globalization.CultureInfo]::InvariantCulture) }
   } catch { }
 }
@@ -740,15 +853,36 @@ function Get-Version([string]$Command, [string[]]$Arguments) {
   try {
     $text = (& $Command @Arguments 2>&1 | Out-String)
     if ($LASTEXITCODE -ne 0) { return $null }
-    $match = [regex]::Match($text, '\d+\.\d+\.\d+')
+    # Git for Windows prints 2.56.1.windows.2: the revision after .windows. is part of the version.
+    $match = [regex]::Match($text, '\d+\.\d+\.\d+(?:\.windows\.\d+|\.\d+)?')
     if ($match.Success) { return $match.Value }
   } catch { return $null }
   return $null
 }
 
+# A version as text (3.14.1, 2.56.1.windows.2, v26.14.0, 5.5.0.20241111) as a [version] that compares by numbers: the
+# .windows.N revision of Git for Windows is the fourth number. $null when the text holds no version (never an equal).
+function ConvertTo-ComparableVersion([string]$Text) {
+  $match = [regex]::Match("$Text", '(\d+(?:\.\d+)+)(?:\.windows\.(\d+))?')
+  if (-not $match.Success) { return $null }
+  $parts = @($match.Groups[1].Value.Split('.'))
+  if ($match.Groups[2].Success) { $parts += $match.Groups[2].Value }
+  if ($parts.Count -gt 4) { $parts = @($parts[0..3]) }
+  try { return [version]($parts -join '.') } catch { return $null }
+}
+
+# 1 when A is newer, -1 when B is newer, 0 when equal, $null when either holds no version.
+function Compare-ToolVersion([string]$A, [string]$B) {
+  $left = ConvertTo-ComparableVersion $A
+  $right = ConvertTo-ComparableVersion $B
+  if (-not $left -or -not $right) { return $null }
+  return $left.CompareTo($right)
+}
+
 function Test-SupportedVersion([string]$Found, [string]$Minimum) {
   if (-not $Found) { return $false }
-  try { return ([version]$Found) -ge ([version]$Minimum) } catch { return $false }
+  $order = Compare-ToolVersion $Found $Minimum
+  return ($null -ne $order -and $order -ge 0)
 }
 
 function Get-DownloadFolder {
@@ -859,34 +993,163 @@ function Invoke-NodeDownload([string]$Url, [string]$Target, [string]$Label) {
   }
 }
 
-# One source, up to three transports in order: Node.js with the live row, curl.exe (Win10+, draws a live progress
-# bar), then Windows WebRequest. Returns the name of the transport that worked, or $null; each failure is added to
+# A large file from a server that does ranges, on a PC without Node.js (the Node.js and Python installers of a fresh PC are
+# fetched this way): eight curl.exe processes each fetch one range into its own piece at the same time, and the pieces are
+# joined. One connection often runs far below the line; the pieces need nothing but curl.exe (Windows 10 and newer). A live
+# row shows the size done of the total, the speed and the time left. Returns $true when $Target holds every byte (the caller
+# checks its SHA-256 or signature as for any download), $false when anything is missing, so the single-stream transports run
+# next; the pieces are removed either way.
+function Invoke-CurlRangeDownload([string]$Url, [string]$Target, [string]$Label) {
+  $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+  if (-not $curl) { return $false }
+  $pieces = New-Object System.Collections.Generic.List[string]
+  $procs = New-Object System.Collections.Generic.List[object]
+  $live = Test-LiveConsole
+  $hidden = $false
+  try {
+    $head = @(& curl.exe --silent --head --location --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 60 $Url 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $head.Count -eq 0) { return $false }
+    $length = [int64]0
+    $ranges = $false
+    foreach ($line in $head) {
+      $row = "$line".Trim()
+      if ($row -match '^HTTP/') { $length = [int64]0; $ranges = $false }
+      elseif ($row -match '^(?i)content-length:\s*(\d+)$') { $length = [int64]$Matches[1] }
+      elseif ($row -match '^(?i)accept-ranges:\s*bytes') { $ranges = $true }
+    }
+    if (-not $ranges -or $length -lt 33554432) { return $false }
+    $count = 8
+    $each = [int64][math]::Ceiling($length / $count)
+    for ($i = 0; $i -lt $count; $i++) {
+      $from = [int64]$i * $each
+      $to = [math]::Min($length - 1, $from + $each - 1)
+      if ($from -gt $to) { break }
+      $piece = "$Target.piece$i"
+      Remove-Item -LiteralPath $piece -Force -ErrorAction SilentlyContinue
+      $pieces.Add($piece)
+      $curlArgs = @('--fail', '--silent', '--show-error', '--location', '--proto', '=https', '--proto-redir', '=https', '--connect-timeout', '30', '--speed-limit', '1024', '--speed-time', '60', '--retry', '3', '--range', "$from-$to", '--output', ('"' + $piece + '"'), ('"' + $Url + '"'))
+      $child = Start-Process -FilePath 'curl.exe' -ArgumentList $curlArgs -NoNewWindow -PassThru
+      $null = $child.Handle  # keeps the exit code readable after the process ended
+      $procs.Add($child)
+    }
+    if ($live) { try { [Console]::CursorVisible = $false; $hidden = $true } catch { } }
+    $frames = [char[]]'|/-\'
+    $started = Get-Date
+    $moved = Get-Date
+    $last = [int64]0
+    $tick = 0
+    $lastBeat = 0
+    for (;;) {
+      $running = @($procs | Where-Object { -not $_.HasExited })
+      $done = [int64]0
+      foreach ($piece in $pieces) { if (Test-Path -LiteralPath $piece) { $done += (Get-Item -LiteralPath $piece).Length } }
+      if ($done -gt $last) { $last = $done; $moved = Get-Date }
+      $seconds = [math]::Max(0.1, ((Get-Date) - $started).TotalSeconds)
+      if ($running.Count -eq 0) { break }
+      if (((Get-Date) - $moved).TotalSeconds -gt 90) {
+        foreach ($proc in $running) { Stop-ProcessTree $proc.Id }
+        return $false
+      }
+      $speed = [double]$done / $seconds
+      $left = if ($speed -gt 0) { Format-Elapsed (([double]$length - $done) / $speed) } else { '-' }
+      $text = '{0}  {1} / {2}  {3:N1} MB/s  {4} left' -f $Label, (Format-Size $done), (Format-Size $length), ($speed / 1000000), $left
+      if ($live) {
+        $room = (Get-LineWidth) - 3
+        if ($text.Length -gt $room) { $text = $text.Substring(0, $room) }
+        Write-Host ("`r" + $frames[$tick % $frames.Count] + ' ' + $text + (' ' * [math]::Max(0, $room - $text.Length))) -NoNewline -ForegroundColor Cyan
+        $tick++
+        Start-Sleep -Milliseconds 250
+      } else {
+        if ($seconds - $lastBeat -ge 15) { Write-Host "[FRIDAY] $text"; $lastBeat = $seconds }
+        Start-Sleep -Milliseconds 500
+      }
+    }
+    if ($live) { Write-Host ("`r" + (' ' * ((Get-LineWidth) - 1)) + "`r") -NoNewline }
+    foreach ($proc in $procs) { if ($proc.ExitCode -ne 0) { return $false } }
+    $total = [int64]0
+    foreach ($piece in $pieces) { if (Test-Path -LiteralPath $piece) { $total += (Get-Item -LiteralPath $piece).Length } else { return $false } }
+    if ($total -ne $length) { return $false }
+    $out = [IO.File]::Open($Target, [IO.FileMode]::Create, [IO.FileAccess]::Write)
+    try {
+      foreach ($piece in $pieces) {
+        $in = [IO.File]::OpenRead($piece)
+        try { $in.CopyTo($out, 4194304) } finally { $in.Dispose() }
+      }
+    } finally { $out.Dispose() }
+    return ((Get-Item -LiteralPath $Target).Length -eq $length)
+  } catch {
+    return $false
+  } finally {
+    foreach ($proc in $procs) { try { if (-not $proc.HasExited) { Stop-ProcessTree $proc.Id } } catch { } }
+    foreach ($piece in $pieces) { Remove-Item -LiteralPath $piece -Force -ErrorAction SilentlyContinue }
+    if ($hidden) { try { [Console]::CursorVisible = $true } catch { } }
+  }
+}
+
+# One source, up to four transports in order: Node.js with the live row, parallel curl.exe ranges (no Node.js needed), one
+# curl.exe stream (Win10+, under the live row with the size and speed of its .part), then Windows WebRequest (same row). Returns the name of the transport that worked, or $null; each failure is added to
 # $Errors. TLS stays fully enabled; proxy settings are honoured from the system.
 function Receive-FromSource([string]$Url, [string]$FileName, [string]$Target, $Errors) {
   if (Invoke-NodeDownload $Url $Target $FileName) { return 'Node.js (fetch-file.cjs)' }
   if (Test-Path -LiteralPath $Target) { Remove-Item -LiteralPath $Target -Force }
+  # A part with a range table (<part>.json) was written by the parallel pool: it is a full-size file with holes. curl -C -
+  # would read that size as complete (416) and the holes would fail the SHA-256, so the part goes before any curl transport.
+  if (Test-Path -LiteralPath "$Target.part.json") {
+    Remove-Item -LiteralPath "$Target.part", "$Target.part.json" -Force -ErrorAction SilentlyContinue
+  }
+  if (Invoke-CurlRangeDownload $Url $Target $FileName) { return 'curl.exe (parallel ranges)' }
+  if (Test-Path -LiteralPath $Target) { Remove-Item -LiteralPath $Target -Force }
   $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
   if ($curl) {
+    # The bytes land in <file>.part, the file fetch-file.cjs keeps too: a dropped connection leaves the part, and curl -C -
+    # (here, or in the next run) asks only for the rest. The part becomes the file only when curl finished it.
+    $part = "$Target.part"
     try {
-      # -C - resumes the partial file after a dropped connection instead of starting over. A stream slower than 1 KB/s for
-      # 60 s is a stalled one (--speed-limit, --speed-time): curl stops it and the next transport runs.
-      & curl.exe --fail --location --proto '=https' --proto-redir '=https' --progress-bar --show-error --connect-timeout 30 --speed-limit 1024 --speed-time 60 --retry 5 --retry-delay 2 -C - --output $Target $Url
-      if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $Target) -and ((Get-Item -LiteralPath $Target).Length -gt 0)) { return 'curl.exe' }
+      # A stream slower than 1 KB/s for 60 s is a stalled one (--speed-limit, --speed-time): curl stops it and the next transport runs.
+      # curl runs as a process of this window with its own bar off (--silent), under the live row of Wait-InstallerProcess:
+      # a spinner, the time, the size of the .part and its speed, so the window never looks stuck and the numbers are real.
+      $curlErr = [IO.Path]::ChangeExtension($part, '.err')
+      $curlArgs = @('--fail', '--location', '--proto', '=https', '--proto-redir', '=https', '--silent', '--show-error', '--connect-timeout', '30', '--speed-limit', '1024', '--speed-time', '60', '--retry', '5', '--retry-delay', '2', '-C', '-', '--output', ('"' + $part + '"'), ('"' + $Url + '"'))
+      $curlProcess = Start-Process -FilePath 'curl.exe' -ArgumentList $curlArgs -NoNewWindow -PassThru -RedirectStandardError $curlErr -ErrorAction Stop
+      Wait-InstallerProcess $curlProcess "downloading $FileName" '' $part
+      $global:LASTEXITCODE = if ($script:InstallerTimedOut) { 124 } else { [int]$curlProcess.ExitCode }
+      $curlNote = ''
+      try { $curlNote = ((Get-Content -LiteralPath $curlErr -ErrorAction SilentlyContinue) -join ' ').Trim() } catch { }
+      Remove-Item -LiteralPath $curlErr -Force -ErrorAction SilentlyContinue
+      if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $part) -and ((Get-Item -LiteralPath $part).Length -gt 0)) {
+        Move-Item -LiteralPath $part -Destination $Target -Force
+        return 'curl.exe'
+      }
+      if ($curlNote) { $Errors.Add("curl.exe: $curlNote") | Out-Null }
       throw "curl.exe exit $LASTEXITCODE"
     } catch {
       $Errors.Add("curl.exe: $($_.Exception.Message)") | Out-Null
-      if (Test-Path -LiteralPath $Target) { Remove-Item -LiteralPath $Target -Force }
+      if ((Test-Path -LiteralPath $part) -and ((Get-Item -LiteralPath $part).Length -eq 0)) { Remove-Item -LiteralPath $part -Force }
     }
   }
   try {
-    Write-Step "downloading $FileName with Invoke-WebRequest (no progress bar, please wait)"
+    # Windows PowerShell 5.1 draws a progress UI for Invoke-WebRequest that slows a large download several times over: the call
+    # runs in its own powershell.exe with the progress UI off, under the live row (a spinner, the time, the size and the speed
+    # of the file as it grows), so the window never looks stuck and the bytes arrive at the speed of the line.
     # -TimeoutSec is the wait for an answer and for the next bytes, so a stalled connection ends and the next source runs.
-    Invoke-WebRequest -Uri $Url -OutFile $Target -UseBasicParsing -MaximumRedirection 10 -TimeoutSec 120
-    if ((Test-Path -LiteralPath $Target) -and ((Get-Item -LiteralPath $Target).Length -gt 0)) { return 'Invoke-WebRequest' }
-    throw "downloaded file is empty: $Url"
+    $env:FRIDAY_DL_URL = $Url
+    $env:FRIDAY_DL_OUT = $Target
+    $command = "`$ProgressPreference='SilentlyContinue'; `$ErrorActionPreference='Stop'; try { Invoke-WebRequest -Uri `$env:FRIDAY_DL_URL -OutFile `$env:FRIDAY_DL_OUT -UseBasicParsing -MaximumRedirection 10 -TimeoutSec 120 } catch { [Console]::Error.WriteLine(`$_.Exception.Message); exit 1 }"
+    $webErr = Join-Path ([IO.Path]::GetTempPath()) ('friday-web-{0}.err' -f [guid]::NewGuid().ToString('N'))
+    $webProcess = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ('"' + $command + '"')) -NoNewWindow -PassThru -RedirectStandardError $webErr -ErrorAction Stop
+    Wait-InstallerProcess $webProcess "downloading $FileName" '' $Target
+    $webCode = if ($script:InstallerTimedOut) { 124 } else { [int]$webProcess.ExitCode }
+    $webNote = ''
+    try { $webNote = ((Get-Content -LiteralPath $webErr -ErrorAction SilentlyContinue) -join ' ').Trim() } catch { }
+    Remove-Item -LiteralPath $webErr -Force -ErrorAction SilentlyContinue
+    if ($webCode -eq 0 -and (Test-Path -LiteralPath $Target) -and ((Get-Item -LiteralPath $Target).Length -gt 0)) { return 'Invoke-WebRequest' }
+    if ($webNote) { throw $webNote }
+    throw "downloaded file is empty or incomplete: $Url (exit $webCode)"
   } catch {
     $Errors.Add("Invoke-WebRequest: $($_.Exception.Message)") | Out-Null
     if (Test-Path -LiteralPath $Target) { Remove-Item -LiteralPath $Target -Force }
+  } finally {
+    Remove-Item Env:FRIDAY_DL_URL, Env:FRIDAY_DL_OUT -ErrorAction SilentlyContinue
   }
   return $null
 }
@@ -903,7 +1166,22 @@ function Invoke-OfficialDownload([string]$Url, [string]$FileName, [string[]]$Mir
   $script:DownloadSha256 = "$Sha256".Trim().ToLowerInvariant()
   if ($script:DownloadSha256 -notmatch '^[0-9a-f]{64}$') { $script:DownloadSha256 = '' }
   $target = Join-Path (Get-DownloadFolder) $FileName
-  if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force }
+  # A part nobody continued for two weeks is gone; a newer one is what the next transport resumes.
+  try {
+    Get-ChildItem -LiteralPath (Split-Path -Parent $target) -Filter '*.part' -File -ErrorAction SilentlyContinue |
+      Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-14) } | Remove-Item -Force -ErrorAction SilentlyContinue
+  } catch { }
+  if (Test-Path -LiteralPath $target) {
+    # A file of an earlier run whose SHA-256 is the published one is the download: nothing is fetched twice.
+    $kept = ''
+    if ($script:DownloadSha256) { try { $kept = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() } catch { } }
+    if ($kept -and $kept -eq $script:DownloadSha256) {
+      Write-Step "$FileName is already downloaded and its SHA-256 matches the published one"
+      $script:LastDownloadSource = $Url
+      return $target
+    }
+    Remove-Item -LiteralPath $target -Force
+  }
   Write-Step "downloading $FileName from $Url"
   $started = Get-Date
   $errors = New-Object System.Collections.Generic.List[string]
@@ -974,46 +1252,110 @@ function Assert-InstallerSignature([string]$File, [string[]]$Publishers = @(), [
 # says "try the next source" (a method failure, never a hard stop).
 $script:InstallerHardMinutes = 15
 $script:InstallerTimedOut = $false
+# True once Initialize-ConsoleOutput switched virtual terminal processing on (escape sequences such as ESC[K work).
+$script:ConsoleVt = $false
 function Stop-ProcessTree([int]$ProcessId) {
   try { & taskkill.exe /PID $ProcessId /T /F 2>&1 | Out-Null } catch { }
   try { Stop-Process -Id $ProcessId -Force -ErrorAction SilentlyContinue } catch { }
 }
-function Wait-InstallerProcess($Process, [string]$Label) {
+# What a folder has grown by since `$Baseline` (bytes), summed over its files. Never throws: a folder that is missing reads 0.
+function Get-FolderGrowth([string]$Folder, [long]$Baseline) {
+  try {
+    if (-not $Folder -or -not (Test-Path -LiteralPath $Folder)) { return 0 }
+    # A single file (a .part that grows) is measured by its length.
+    if (Test-Path -LiteralPath $Folder -PathType Leaf) { return [long][math]::Max(0, ((Get-Item -LiteralPath $Folder).Length) - $Baseline) }
+    $sum = (Get-ChildItem -LiteralPath $Folder -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+    return [long][math]::Max(0, ([long]$sum) - $Baseline)
+  } catch { return 0 }
+}
+
+function Wait-InstallerProcess($Process, [string]$Label, [string]$Detail = '', [string]$WatchFolder = '') {
   $null = $Process.Handle
   $script:InstallerTimedOut = $false
   $live = Test-LiveConsole
-  $braille = [bool]($env:WT_SESSION -or $env:TERM_PROGRAM -or ($env:ConEmuANSI -eq 'ON'))
-  $frames = if ($braille) { [char[]](0x280B, 0x2819, 0x2839, 0x2838, 0x283C, 0x2834, 0x2826, 0x2827, 0x2807, 0x280F) } else { [char[]]'|/-\' }
+  # The frames follow the rule of scripts\console-probe.cjs: the braille spinner on a console that shows it (Windows Terminal,
+  # code page 65001), the ASCII wheel anywhere else. Erasing uses ESC[K when the console has virtual terminal processing.
+  $unicode = [bool]($env:WT_SESSION -or $env:TERM_PROGRAM -or ($env:ConEmuANSI -eq 'ON') -or ("$env:FRIDAY_CODEPAGE" -eq '65001'))
+  if ("$env:FRIDAY_ASCII" -eq '1' -or $env:TERM -eq 'dumb') { $unicode = $false }
+  $frames = if ($unicode) { [char[]](0x280B, 0x2819, 0x2839, 0x2838, 0x283C, 0x2834, 0x2826, 0x2827, 0x2807, 0x280F) } else { [char[]]'|/-\' }
+  $erase = if ($script:ConsoleVt) { ([string][char]27) + '[K' } else { '' }
   $started = Get-Date
   $tick = 0
   $lastBeat = 0
   $hardSeconds = 60 * $script:InstallerHardMinutes
-  while (-not $Process.HasExited) {
-    $seconds = [int][math]::Floor(((Get-Date) - $started).TotalSeconds)
-    $clock = if ($seconds -ge 60) { '{0}m{1:00}s' -f [math]::Floor($seconds / 60), ($seconds % 60) } else { "${seconds}s" }
-    if ($seconds -ge $hardSeconds) {
-      $script:InstallerTimedOut = $true
-      Stop-ProcessTree $Process.Id
-      break
-    }
-    if ($live) {
-      Write-Host ("`r{0} {1} - {2}   " -f $frames[$tick % $frames.Count], $Label, $clock) -NoNewline -ForegroundColor Cyan
-      $tick++
-      Start-Sleep -Milliseconds 120
-    } else {
-      if ($seconds - $lastBeat -ge 15) {
-        Write-Host "[FRIDAY] $Label - still running, $clock"
-        $lastBeat = $seconds
-      }
-      Start-Sleep -Milliseconds 500
-    }
+  # The size and the speed of what the installer fetches are measured once a second (not on every 120 ms frame), and the console
+  # width is read once a second too: a RawUI query on every frame is the slowest part of the row.
+  $watchBase = 0
+  if ($WatchFolder -and (Test-Path -LiteralPath $WatchFolder -PathType Leaf)) {
+    try { $watchBase = [long](Get-Item -LiteralPath $WatchFolder).Length } catch { }
+  } elseif ($WatchFolder -and (Test-Path -LiteralPath $WatchFolder)) {
+    try { $watchBase = [long](Get-ChildItem -LiteralPath $WatchFolder -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum } catch { }
   }
-  if (-not $script:InstallerTimedOut) { $Process.WaitForExit() }
-  if ($live) {
-    # The line is erased as wide as this console, not a fixed 78 columns.
-    $erase = 78
-    try { $erase = [math]::Max(20, [math]::Min(300, [Console]::WindowWidth - 1)) } catch { }
-    Write-Host ("`r" + (' ' * $erase) + "`r") -NoNewline
+  $growth = [long]0
+  $growthNote = ''
+  $lastRead = -1
+  $room = 0
+  $samples = New-Object System.Collections.Generic.List[object]
+  # The hardware cursor would blink at the end of a row redrawn ten times a second: it is hidden while the row runs and
+  # shown again whatever happens (the finally below runs on Ctrl+C and on an error too).
+  $cursorHidden = $false
+  if ($live) { try { [Console]::CursorVisible = $false; $cursorHidden = $true } catch { } }
+  try {
+    while (-not $Process.HasExited) {
+      $seconds = [int][math]::Floor(((Get-Date) - $started).TotalSeconds)
+      $clock = if ($seconds -ge 60) { '{0}m{1:00}s' -f [math]::Floor($seconds / 60), ($seconds % 60) } else { "${seconds}s" }
+      if ($seconds -ge $hardSeconds) {
+        $script:InstallerTimedOut = $true
+        Stop-ProcessTree $Process.Id
+        break
+      }
+      if ($seconds -ne $lastRead) {
+        $lastRead = $seconds
+        $room = (Get-LineWidth) - 1
+        if ($WatchFolder) {
+          $growth = Get-FolderGrowth $WatchFolder $watchBase
+          $samples.Add(@($seconds, $growth))
+          while ($samples.Count -gt 6) { $samples.RemoveAt(0) }
+          $growthNote = ''
+          if ($growth -gt 0) {
+            $growthNote = (Format-Size $growth) + ' so far'
+            $first = $samples[0]
+            $span = $seconds - $first[0]
+            if ($span -ge 2 -and ($growth - $first[1]) -gt 0) { $growthNote += ' - ' + (Format-Size (($growth - $first[1]) / $span)) + '/s' }
+          }
+        }
+      }
+      if ($live) {
+        # The row is cut to the console (one column spare), so a narrow window never wraps it and leaves a stale copy.
+        $shownDetail = if ($growthNote) { $growthNote } else { $Detail }
+        $tail = if ($shownDetail) { " - $clock - $shownDetail" } else { " - $clock" }
+        $name = $Label
+        if (2 + $name.Length + $tail.Length -gt $room) {
+          if ($tail.Length + 5 -gt $room) { $tail = " - $clock" }
+          $keep = [math]::Max(1, $room - 2 - $tail.Length - 3)
+          if ($name.Length -gt $keep) { $name = $name.Substring(0, $keep) + '...' }
+        }
+        $row = ("{0} {1}{2}" -f $frames[$tick % $frames.Count], $name, $tail)
+        if ($row.Length -gt $room) { $row = $row.Substring(0, $room) }
+        Write-Host ("`r" + $row + $erase + $(if ($erase) { '' } else { ' ' * [math]::Max(0, $room - $row.Length) })) -NoNewline -ForegroundColor Cyan
+        $tick++
+        Start-Sleep -Milliseconds 120
+      } else {
+        if ($seconds - $lastBeat -ge 15) {
+          Write-Host $(if ($growthNote) { "[FRIDAY] $Label - still running, $clock, $growthNote" } else { "[FRIDAY] $Label - still running, $clock" })
+          $lastBeat = $seconds
+        }
+        Start-Sleep -Milliseconds 500
+      }
+    }
+    if (-not $script:InstallerTimedOut) { $Process.WaitForExit() }
+  } finally {
+    if ($live) {
+      # The row is wiped as wide as this console, never a fixed number of columns.
+      $wipe = (Get-LineWidth)
+      Write-Host ("`r" + $(if ($erase) { $erase } else { ' ' * $wipe + "`r" })) -NoNewline
+    }
+    if ($cursorHidden) { try { [Console]::CursorVisible = $true } catch { } }
   }
 }
 
@@ -1087,7 +1429,9 @@ function Install-Package([string]$File, [string[]]$SilentArgs, [string[]]$Publis
   } else {
     $process = Start-InstallerProcess $File $SilentArgs
   }
-  Wait-InstallerProcess $process "installing $(Split-Path -Leaf $File)"
+  $sizeNote = ''
+  try { $sizeNote = (Format-Size ((Get-Item -LiteralPath $File).Length)) + ' installer' } catch { }
+  Wait-InstallerProcess $process "installing $(Split-Path -Leaf $File)" $sizeNote
   if ($script:InstallerTimedOut) {
     throw "$(Split-Path -Leaf $File) did not finish within its time limit of $($script:InstallerHardMinutes) minutes and was stopped; trying the next source"
   }
@@ -1103,6 +1447,8 @@ function Install-Package([string]$File, [string[]]$SilentArgs, [string[]]$Publis
   if (-not $accepted) {
     throw "installer exited with code $($process.ExitCode)"
   }
+  # The installer ran and was accepted: its file has done its job and does not stay in temporary\downloads.
+  Remove-Item -LiteralPath $File -Force -ErrorAction SilentlyContinue
 }
 
 # winget redraws one progress line with a carriage return and prints spinner frames; read live in a console
@@ -1137,35 +1483,65 @@ function Invoke-WingetQuiet([string[]]$WingetArgs, [string]$Label = 'winget') {
   $readable = New-Object System.Collections.Generic.List[string]
   $before = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
-  # No Node.js yet (a fresh PC): a background watchdog stops a winget of this window that runs past the hard limit of
-  # a vendor installer, so the next source runs instead of a wait without end. It answers 'killed' when it had to act.
-  $guard = $null
+  # No Node.js yet (a fresh PC, exactly when winget installs it): winget runs as a process of this window with its output in
+  # two temporary files, under the same live row as an installer (a spinner, the name and the time), so the first and slowest
+  # step never looks hung; Wait-InstallerProcess stops it with its children after the hard limit (exit 124).
+  $process = $null
+  $outFile = Join-Path ([IO.Path]::GetTempPath()) ('friday-winget-{0}.out' -f [guid]::NewGuid().ToString('N'))
+  $errFile = [IO.Path]::ChangeExtension($outFile, '.err')
   try {
-    $guard = Start-Job -ArgumentList (60 * $script:InstallerHardMinutes), $PID -ScriptBlock {
-      param($seconds, $parent)
-      Start-Sleep -Seconds $seconds
-      foreach ($w in @(Get-CimInstance Win32_Process -Filter "Name='winget.exe' AND ParentProcessId=$parent" -ErrorAction SilentlyContinue)) {
-        & taskkill.exe /PID $w.ProcessId /T /F 2>&1 | Out-Null
-        'killed'
+    $quoted = @($WingetArgs | ForEach-Object { if ("$_" -eq '' -or "$_" -match '[\s"]') { '"' + ("$_" -replace '"', '\"') + '"' } else { "$_" } })
+    $process = Start-Process -FilePath 'winget.exe' -ArgumentList $quoted -NoNewWindow -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile -ErrorAction Stop
+  } catch { $process = $null }
+  if ($process) {
+    try {
+      Wait-InstallerProcess $process $Label '' $(if ($env:TEMP) { Join-Path $env:TEMP 'WinGet' } else { '' })
+    } finally { $ErrorActionPreference = $before }
+    $code = if ($script:InstallerTimedOut) { 124 } else { [int]$process.ExitCode }
+    $global:LASTEXITCODE = $code
+    foreach ($file in @($outFile, $errFile)) {
+      if (-not (Test-Path -LiteralPath $file)) { continue }
+      foreach ($raw in @(Get-Content -LiteralPath $file -ErrorAction SilentlyContinue)) {
+        $text = ("$raw" -replace '\x1b\[[0-9;?]*[A-Za-z]', '').Trim()
+        if ($text -and ($text -notmatch $script:WingetNoise) -and ($text -ne $script:WingetLast)) {
+          if ($verbose) { Write-Host $text }
+          $readable.Add($text)
+          $script:WingetLast = $text
+        }
       }
+      Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
     }
-  } catch { $guard = $null }
-  try {
-    & winget @WingetArgs 2>&1 | ForEach-Object {
-      $text = ("$_" -replace '\x1b\[[0-9;?]*[A-Za-z]', '').Trim()
-      if ($text -and ($text -notmatch $script:WingetNoise) -and ($text -ne $script:WingetLast)) {
-        if ($verbose) { Write-Host $text }
-        $readable.Add($text)
-        $script:WingetLast = $text
+  } else {
+    # No Node.js yet (a fresh PC): a background watchdog stops a winget of this window that runs past the hard limit of
+    # a vendor installer, so the next source runs instead of a wait without end. It answers 'killed' when it had to act.
+    $guard = $null
+    try {
+      $guard = Start-Job -ArgumentList (60 * $script:InstallerHardMinutes), $PID -ScriptBlock {
+        param($seconds, $parent)
+        Start-Sleep -Seconds $seconds
+        foreach ($w in @(Get-CimInstance Win32_Process -Filter "Name='winget.exe' AND ParentProcessId=$parent" -ErrorAction SilentlyContinue)) {
+          & taskkill.exe /PID $w.ProcessId /T /F 2>&1 | Out-Null
+          'killed'
+        }
       }
+    } catch { $guard = $null }
+    try {
+      & winget @WingetArgs 2>&1 | ForEach-Object {
+        $text = ("$_" -replace '\x1b\[[0-9;?]*[A-Za-z]', '').Trim()
+        if ($text -and ($text -notmatch $script:WingetNoise) -and ($text -ne $script:WingetLast)) {
+          if ($verbose) { Write-Host $text }
+          $readable.Add($text)
+          $script:WingetLast = $text
+        }
+      }
+    } finally { $ErrorActionPreference = $before }
+    $code = $LASTEXITCODE
+    if ($guard) {
+      $acted = @(Receive-Job $guard -ErrorAction SilentlyContinue) -contains 'killed'
+      Stop-Job $guard -ErrorAction SilentlyContinue
+      Remove-Job $guard -Force -ErrorAction SilentlyContinue
+      if ($acted) { $global:LASTEXITCODE = 124; $code = 124 }
     }
-  } finally { $ErrorActionPreference = $before }
-  $code = $LASTEXITCODE
-  if ($guard) {
-    $acted = @(Receive-Job $guard -ErrorAction SilentlyContinue) -contains 'killed'
-    Stop-Job $guard -ErrorAction SilentlyContinue
-    Remove-Job $guard -Force -ErrorAction SilentlyContinue
-    if ($acted) { $global:LASTEXITCODE = 124; $code = 124 }
   }
   if (-not $verbose -and $code -ne 0 -and $code -ne -1978335189 -and $code -ne -1978335212) {
     foreach ($row in @($readable | Select-Object -Last 8)) { Write-Host $row }
@@ -1195,14 +1571,17 @@ function Repair-Winget {
   return $true
 }
 
-function Install-WingetPackage([string]$PackageId) {
+function Install-WingetPackage([string]$PackageId, [string]$Version = '') {
   if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) {
     if (-not (Repair-Winget)) { throw 'winget (App Installer) is not available on this PC' }
   }
   Write-Step "winget install $PackageId"
   Write-ElevationNote 'A winget installer'
   $wingetStarted = Get-Date
-  Invoke-WingetQuiet @('install', '--id', $PackageId, '--exact', '--source', 'winget', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity') "winget install $PackageId"
+  $installArgs = @('install', '--id', $PackageId, '--exact', '--source', 'winget', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
+  # A version the caller chose (the newest of the line the app is built on) is asked for by number, never "whatever is newest".
+  if ($Version -match '^\d+(\.\d+)+$') { $installArgs += @('--version', $Version) }
+  Invoke-WingetQuiet $installArgs "winget install $PackageId"
   $code = $LASTEXITCODE
   $exitKind = Get-InstallerExitKind $code
   $wingetRow = "winget finished for $PackageId with exit code $code after $(Format-Elapsed (((Get-Date) - $wingetStarted).TotalSeconds))"
@@ -1298,20 +1677,54 @@ function Get-MirrorUrls([string]$PackId, [string]$FileName, [string]$ReleaseFold
   return $urls.ToArray()
 }
 
+# nodejs.org's version list and python.org's Windows index are read once per run: the later reader reuses the answer.
+$script:NodeIndexCache = $null
+$script:PythonIndexCache = $null
+function Get-NodeIndex([int]$TimeoutSec = 60) {
+  if ($script:NodeIndexCache) { return $script:NodeIndexCache }
+  $script:NodeIndexCache = Invoke-RestMethod -Uri 'https://nodejs.org/dist/index.json' -UseBasicParsing -TimeoutSec $TimeoutSec
+  return $script:NodeIndexCache
+}
+
+# The newest LTS release of the line the versions file names (nodeLine), as 26.14.0, or '' when nodejs.org cannot be read. Both
+# install methods use it, so winget and the direct MSI never install different majors.
+function Get-NodeTargetVersion {
+  try {
+    $index = Get-NodeIndex 30
+    $line = "$($Versions.nodeLine)".Trim()
+    $release = $index | Where-Object { $_.lts -and (-not $line -or "$($_.version)".StartsWith("v$line.")) } | Select-Object -First 1
+    if ($release -and "$($release.version)" -match '^v(\d+\.\d+\.\d+)$') { return $Matches[1] }
+  } catch { }
+  return ''
+}
+
+function Install-NodeWinget {
+  $target = Get-NodeTargetVersion
+  # winget alone would take the newest LTS of any line; without the line's version the next method (nodejs.org) runs.
+  if (-not $target) { throw 'the newest Node.js of the line this app is built on could not be read, so winget is not asked for an unversioned LTS' }
+  Install-WingetPackage 'OpenJS.NodeJS.LTS' $target
+  Refresh-Path
+  $now = Get-Version 'node.exe' @('--version')
+  $line = "$($Versions.nodeLine)".Trim()
+  if ($now -and $line -and -not $now.StartsWith("$line.")) { throw "winget left Node.js $now, outside the Node.js $line line this app is built on" }
+}
+
 function Install-NodeDirect {
   $index = $null
   try {
-    $index = Invoke-RestMethod -Uri 'https://nodejs.org/dist/index.json' -UseBasicParsing -TimeoutSec 60
+    $index = Get-NodeIndex 60
   } catch {
     # The version list is read from nodejs.org only: a mirror's list is never trusted to name the installer, so when
     # nodejs.org cannot be read the floor of the versions file is installed (a versioned address, the same file checks).
     try {
       $listing = Invoke-OfficialDownload 'https://nodejs.org/dist/index.json' 'node-dist-index.json'
       $index = Get-Content -LiteralPath $listing -Raw | ConvertFrom-Json
+      $script:NodeIndexCache = $index
     } catch {
       $why = $_.Exception.Message
       $floor = $Versions.nodeMinimum
       Write-Step "Node.js list unreadable: $why; installing v$floor"
+      Write-Notice "Node.js v$floor (the supported floor) is installed because the newest-release list of nodejs.org could not be read." 'Run npm run setup again online to update it to the newest LTS.' 'runtime:node-floor' 'Node.js floor'
       Install-NodeFloor
       return
     }
@@ -1366,9 +1779,15 @@ function Get-PythonSeries {
 function Install-PythonDirect {
   $series = @(Get-PythonSeries)
   $candidates = @()
+  $listRead = $false
+  $tried = 0
   try {
     # python.org's own Windows index lists every final release: the newest few of each wanted series are tried, newest first.
-    $index = Invoke-RestMethod -Uri 'https://www.python.org/ftp/python/index-windows.json' -UseBasicParsing -TimeoutSec 60
+    if (-not $script:PythonIndexCache) {
+      $script:PythonIndexCache = Invoke-RestMethod -Uri 'https://www.python.org/ftp/python/index-windows.json' -UseBasicParsing -TimeoutSec 60
+    }
+    $index = $script:PythonIndexCache
+    $listRead = $true
     $found = @($index.versions |
       Where-Object { "$($_.company)" -eq 'PythonCore' -and "$($_.id)" -like '*-64' -and "$($_.'sort-version')" -match '^\d+\.\d+\.\d+$' } |
       ForEach-Object { "$($_.'sort-version')" } |
@@ -1383,6 +1802,7 @@ function Install-PythonDirect {
   }
   foreach ($candidate in $candidates) {
     $url = "https://www.python.org/ftp/python/$candidate/python-$candidate-amd64.exe"
+    $tried++
     try {
       $file = Invoke-OfficialDownload $url "python-$candidate-amd64.exe" (Get-MirrorUrls 'python-embed' "python-$candidate-amd64.exe" $candidate)
     } catch { continue }
@@ -1390,13 +1810,29 @@ function Install-PythonDirect {
     return
   }
   $floor = $Versions.pythonMinimum
+  $reason = if (-not $listRead) { 'the newest-release list of python.org could not be read' }
+    elseif ($tried -eq 0) { 'the newest-release list of python.org named no usable release' }
+    else { "every download of the $tried newest releases failed" }
   $url = "https://www.python.org/ftp/python/$floor/python-$floor-amd64.exe"
   $file = Invoke-OfficialDownload $url "python-$floor-amd64.exe" (Get-MirrorUrls 'python-embed' "python-$floor-amd64.exe" $floor)
   Install-Package $file @('/quiet', 'InstallAllUsers=0', 'PrependPath=1', 'Include_pip=1', 'Include_test=0') @('Python Software Foundation')
+  # Recorded only now that the floor really installed (a throw above leaves no notice that says it was).
+  Write-Notice "Python $floor (the supported floor) is installed because $reason." 'Run npm run setup again online to update it.' 'runtime:python-floor' 'Python floor'
 }
 
 # The unauthenticated GitHub API allows 60 requests an hour per address, which a shared office network can
 # spend; a GITHUB_TOKEN in the environment lifts that, and a transient failure is retried before giving up.
+# The value of one response header, from either PowerShell edition (5.1 keeps a WebHeaderCollection, 7 an HttpResponseHeaders).
+function Get-ResponseHeader($Response, [string]$Name) {
+  try {
+    $headers = $Response.Headers
+    if ($headers -is [System.Net.WebHeaderCollection]) { return "$($headers[$Name])" }
+    $values = $null
+    if ($headers.TryGetValues($Name, [ref]$values)) { return "$(@($values)[0])" }
+  } catch { }
+  return ''
+}
+
 function Get-GitHubLatestRelease([string]$Repository) {
   $headers = @{ 'User-Agent' = 'FRIDAY-Setup'; 'Accept' = 'application/vnd.github+json' }
   if ($env:GITHUB_TOKEN) { $headers['Authorization'] = "Bearer $($env:GITHUB_TOKEN)" }
@@ -1406,7 +1842,24 @@ function Get-GitHubLatestRelease([string]$Repository) {
       return Invoke-RestMethod -Uri "https://api.github.com/repos/$Repository/releases/latest" -UseBasicParsing -TimeoutSec 60 -Headers $headers
     } catch {
       $last = $_
-      Start-Sleep -Seconds (2 * $attempt)
+      $status = 0
+      try { $status = [int]$_.Exception.Response.StatusCode } catch { }
+      if ($status -eq 403 -or $status -eq 429) {
+        # A limit is not a network failure and waiting 2, 4 and 6 s does not lift it: say what it is and when it ends.
+        $remaining = Get-ResponseHeader $_.Exception.Response 'X-RateLimit-Remaining'
+        $retryAfter = Get-ResponseHeader $_.Exception.Response 'Retry-After'
+        if ($status -eq 429 -and $retryAfter -match '^\d+$' -and [int]$retryAfter -le 10 -and $attempt -lt 3) { Start-Sleep -Seconds ([int]$retryAfter); continue }
+        if ($status -eq 429 -or $remaining -eq '0') {
+          $resetAt = ''
+          $reset = Get-ResponseHeader $_.Exception.Response 'X-RateLimit-Reset'
+          if ($reset -match '^\d+$') { try { $resetAt = ', resets at ' + [DateTimeOffset]::FromUnixTimeSeconds([long]$reset).LocalDateTime.ToString('HH:mm') } catch { } }
+          throw "GitHub API rate limit reached for $Repository (HTTP $status$resetAt); set GITHUB_TOKEN to lift the limit, or run setup again later"
+        }
+        throw "GitHub refused the release lookup for $Repository (HTTP $status): $($_.Exception.Message)"
+      }
+      # Any other 4xx answer is final; only a failed connection or a 5xx is asked again, and no wait follows the last try.
+      if ($status -ge 400 -and $status -lt 500) { break }
+      if ($attempt -lt 3) { Start-Sleep -Seconds $attempt }
     }
   }
   throw "GitHub release lookup for $Repository failed: $($last.Exception.Message)"
@@ -1693,9 +2146,9 @@ function Install-TesseractHindi {
     return
   }
   if ("$env:FRIDAY_OFFLINE".Trim() -eq '1') {
-    Write-Step 'Tesseract Hindi data (hin) missing - skipped offline'
-    Add-FollowUp 'Tesseract Hindi data (hin.traineddata) was skipped offline: screens are read in English until setup is run again online'
-    Record-Notice (Get-NoticeId 'Tesseract Hindi data') 'Tesseract Hindi data' 'hin.traineddata was skipped offline: screens are read in English until setup is run again online'
+    Write-Step 'Tesseract Hindi data (hin) not fetched while offline'
+    Add-FollowUp 'Tesseract Hindi data (hin.traineddata) was not fetched offline: screens are read in English until setup is run again online'
+    Record-Notice (Get-NoticeId 'Tesseract Hindi data') 'Tesseract Hindi data' 'hin.traineddata was not fetched offline: screens are read in English until setup is run again online'
     # An open notice: the stage is not verified clean (Save-StageStamp compares this count).
     $script:NoticeCount++
     return
@@ -1757,7 +2210,24 @@ function Install-TesseractHindi {
 
 # The RAM of this PC in GB (0 when it cannot be read). The Tesseract data of a 16 GB PC is the tessdata_best set; a smaller PC
 # keeps tessdata_fast. A "16 GB" PC reports about 15.8 GB, so the line is drawn at 15.
+function Get-PlanRamGb {
+  # The RAM the setup plan measured (<root>/runtime/setup-plan.json, pc.ramGb) is the one fact of this run: this script does not
+  # measure it a second time. A record of another run or another PC (Test-PlanRecordCurrent), or without a number, is ignored.
+  try {
+    $root = Get-FridayRootPath
+    if (-not $root) { return 0 }
+    $file = Join-Path $root 'runtime\setup-plan.json'
+    if (-not (Test-Path -LiteralPath $file)) { return 0 }
+    $record = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+    if (-not (Test-PlanRecordCurrent $record $root)) { return 0 }
+    $ram = [double]$record.pc.ramGb
+    if ($ram -gt 0) { return [math]::Round($ram, 1) }
+  } catch { }
+  return 0
+}
 function Get-TotalRamGb {
+  $planned = Get-PlanRamGb
+  if ($planned -gt 0) { return $planned }
   try { return [math]::Round((Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory / 1GB, 1) } catch { return 0 }
 }
 # The pin resolver's row of the tessdata_best file of one language ("Tesseract data best hin" or "... eng") on a PC with 15 GB of
@@ -1841,18 +2311,95 @@ function Set-UpdateChecked {
 
 $script:UpdateWanted = Test-UpdateDue
 
+# ---------------------------------------------------------------- the toolchain's one version check
+# scripts\toolchain-newest.cjs reads the newest stable of an item from its official source, compares it with the installed
+# version by number, and answers reuse (nothing is done or printed), update or install. It records the answer once in the setup
+# ledger (action, newest, checkedAt, runId) and the inventory (version, path), so a later step of this run, Doctor, or a run
+# in a new window reads the record and asks nobody again. The floors of config\toolchain-versions.json only say "cannot run".
+function Test-NewestWanted {
+  if ($env:CI -or $env:GITHUB_ACTIONS) { return $false }
+  if ("$env:FRIDAY_OFFLINE".Trim() -eq '1') { return $false }
+  $mode = "$env:FRIDAY_SETUP_UPDATE".Trim().ToLowerInvariant()
+  return -not ($mode -eq '0' -or $mode -eq 'off' -or $mode -eq 'false')
+}
+
+# One id per run for the ledger: the run's own (FRIDAY_RUN_ID) once it exists, else one made here for the first stages.
+function Get-ToolchainRunId {
+  if ($env:FRIDAY_RUN_ID) { return "$env:FRIDAY_RUN_ID" }
+  if (-not $env:FRIDAY_TOOLCHAIN_RUN) { $env:FRIDAY_TOOLCHAIN_RUN = ('setup-{0}-{1}' -f (Get-Date -Format 'yyyyMMddHHmmss'), $PID) }
+  return "$env:FRIDAY_TOOLCHAIN_RUN"
+}
+
+# The program that really answers for an item: its file, and for Python the interpreter itself (not the py launcher).
+function Get-ToolPath([string]$Item, [string]$Command) {
+  try {
+    if ($Item -eq 'python') {
+      $exe = (& $Command @('-3', '-c', 'import sys; print(sys.executable)') 2>$null | Out-String).Trim()
+      if ($exe -and (Test-Path -LiteralPath $exe)) { return $exe }
+    }
+    $found = Get-Command $Command -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($found -and $found.Source) { return "$($found.Source)" }
+  } catch { }
+  return ''
+}
+
+# The decision of the run for one installed item, as an object { action, newest, installed, note, cached, ... }, or $null when
+# no check is wanted (CI, offline, FRIDAY_SETUP_UPDATE=0) or node.exe is not there yet; the caller then keeps what it did before.
+function Get-ToolDecision([string]$Item, [string]$Installed, [string]$ExePath = '', [string]$Floor = '', [string]$Series = '') {
+  if (-not $Installed -or -not (Test-NewestWanted)) { return $null }
+  $saved = $global:LASTEXITCODE
+  try {
+    $cli = Join-Path $PSScriptRoot 'toolchain-newest.cjs'
+    $node = Get-Command node.exe -ErrorAction SilentlyContinue
+    if (-not $node -or -not (Test-Path -LiteralPath $cli)) { return $null }
+    $cliArgs = @($cli, 'decide', '--item', $Item, '--installed', $Installed, '--run-id', (Get-ToolchainRunId))
+    if ($ExePath) { $cliArgs += @('--path', $ExePath) }
+    if ($Floor) { $cliArgs += @('--floor', $Floor) }
+    if ($Series) { $cliArgs += @('--series', $Series) }
+    if ($Item -eq 'node') { $cliArgs += @('--line', "$($Versions.nodeLine)") }
+    if (-not $script:ToolchainRoot) { $script:ToolchainRoot = Get-FridayRootPath }
+    if ($script:ToolchainRoot) { $cliArgs += @('--root', $script:ToolchainRoot) }
+    if ("$env:FRIDAY_SETUP_UPDATE".Trim().ToLowerInvariant() -in @('1', 'force', 'true')) { $cliArgs += '--fresh' }
+    $answer = (& $node.Source @cliArgs 2>$null | Out-String).Trim()
+    if ($answer) { return ($answer | ConvertFrom-Json) }
+  } catch { } finally { $global:LASTEXITCODE = $saved }
+  return $null
+}
+
+# What a version that could not be read or compared is called: said once, never silently kept.
+function Write-ToolDecisionNote($Decision) {
+  if ($Decision -and "$($Decision.note)") { Write-Step "$($Decision.label): $($Decision.note)" }
+}
+
+# The version that answers after an install or an update, recorded as verified in the ledger and the inventory.
+function Confirm-ToolInstalled([string]$Item, [string]$Installed, [string]$ExePath = '') {
+  if (-not $Item -or -not $Installed -or -not (Test-NewestWanted)) { return }
+  $saved = $global:LASTEXITCODE
+  try {
+    $cli = Join-Path $PSScriptRoot 'toolchain-newest.cjs'
+    if (-not (Get-Command node.exe -ErrorAction SilentlyContinue) -or -not (Test-Path -LiteralPath $cli)) { return }
+    $cliArgs = @($cli, 'confirm', '--item', $Item, '--installed', $Installed)
+    if ($ExePath) { $cliArgs += @('--path', $ExePath) }
+    if ($script:ToolchainRoot) { $cliArgs += @('--root', $script:ToolchainRoot) }
+    & node.exe @cliArgs 2>&1 | Out-Null
+  } catch { } finally { $global:LASTEXITCODE = $saved }
+}
+
 # Where each tool's own release list is: Git for Windows and PowerShell publish on GitHub (the lookup below retries and
 # honours GITHUB_TOKEN), Node.js on nodejs.org (Show-NodeAndNpmLatest). Nothing is downloaded here; this only reads.
+$script:VendorLatestCache = @{}
 function Get-VendorLatest([string]$Label) {
+  # The answer is read once per run: a second reader gets the same one.
+  if ($script:VendorLatestCache.ContainsKey($Label)) { return $script:VendorLatestCache[$Label] }
   try {
     if ($Label -eq 'Git') {
       $release = Get-GitHubLatestRelease 'git-for-windows/git'
-      $match = [regex]::Match("$($release.tag_name)", '\d+\.\d+\.\d+')
-      if ($match.Success) { return @{ Version = $match.Value; Page = 'https://git-scm.com/download/win' } }
+      $match = [regex]::Match("$($release.tag_name)", '\d+\.\d+\.\d+(?:\.windows\.\d+)?')
+      if ($match.Success) { return ($script:VendorLatestCache[$Label] = @{ Version = $match.Value; Page = 'https://git-scm.com/download/win' }) }
     } elseif ($Label -eq 'PowerShell') {
       $release = Get-GitHubLatestRelease 'PowerShell/PowerShell'
       $match = [regex]::Match("$($release.tag_name)", '\d+\.\d+\.\d+')
-      if ($match.Success) { return @{ Version = $match.Value; Page = 'https://github.com/PowerShell/PowerShell/releases' } }
+      if ($match.Success) { return ($script:VendorLatestCache[$Label] = @{ Version = $match.Value; Page = 'https://github.com/PowerShell/PowerShell/releases' }) }
     }
   } catch { }
   return $null
@@ -1862,18 +2409,40 @@ function Write-VendorLatest([string]$Label, [string]$Command, [string[]]$Version
   $installed = if ($Command) { Get-Version $Command $VersionArguments } else { $null }
   $latest = Get-VendorLatest $Label
   if (-not $installed -or -not $latest) {
-    Write-Step "$Label - winget is missing, so no newer-release check; kept"
+    # Nothing was compared, so the tool is not named as checked: step 3 asks again.
+    $why = if (-not $installed) { 'the installed version could not be read' } else { 'the vendor release list could not be read' }
+    Write-Step "$Label - winget is missing and $why, so no newer-release check; kept"
     return
   }
-  $newer = $false
-  try { $newer = ([version]$latest.Version) -gt ([version]$installed) } catch { }
-  if ($newer) {
+  $order = Compare-ToolVersion $latest.Version $installed
+  if ($null -eq $order) {
+    Write-Step "$Label $installed cannot be compared with '$($latest.Version)'; kept"
+    return
+  }
+  if ($order -gt 0) {
     $newest = $latest.Version
     Write-Step "$Label $installed is supported; newest is $newest, winget is missing"
     Add-FollowUp "$Label $($latest.Version) is out (you have $installed). winget is not available here: download it from $($latest.Page)"
+    # A newer release exists: step 3 reads the list once more for its download, so it is not named as checked.
+    $known = @("$env:FRIDAY_TOOLCHAIN_CHECKED".Split(',') | Where-Object { $_ })
+    $name = if ($Label -eq 'PowerShell') { 'PowerShell 7' } else { $Label }
+    $env:FRIDAY_TOOLCHAIN_CHECKED = (@($known | Where-Object { $_ -ne $name })) -join ','
     return
   }
+  # Named as checked only now: the installed version was read and compared and nothing newer exists.
+  Set-ToolChecked $Label $false $true
   Write-Step "$Label $installed is the latest release (vendor release list)"
+}
+
+# What step 2 already checked or updated in this run is named once in FRIDAY_TOOLCHAIN_CHECKED (scripts\prefetch-toolkit.cjs
+# reads it in step 3 and does not ask again; step 3 alone has no such list and checks everything). Git and PowerShell are
+# named after an update, or after step 2 itself read the official release list (-ListRead) and found nothing newer. When
+# winget has nothing newer, the official release list is still asked once, in step 3 (winget can lag the vendor).
+function Set-ToolChecked([string]$Label, [bool]$Updated, [bool]$ListRead = $false) {
+  if (-not $Updated -and -not $ListRead -and ($Label -eq 'Git' -or $Label -eq 'PowerShell')) { return }
+  $name = if ($Label -eq 'PowerShell') { 'PowerShell 7' } else { $Label }
+  $known = @("$env:FRIDAY_TOOLCHAIN_CHECKED".Split(',') | Where-Object { $_ })
+  if ($known -notcontains $name) { $env:FRIDAY_TOOLCHAIN_CHECKED = (@($known) + $name) -join ',' }
 }
 
 function Update-IfNewer([string]$Label, [string[]]$Ids, [string]$Command = '', [string[]]$VersionArguments = @()) {
@@ -1905,6 +2474,7 @@ function Update-IfNewer([string]$Label, [string[]]$Ids, [string]$Command = '', [
       } else {
         Write-Step "$Label updated to the latest release ($id)"
       }
+      Set-ToolChecked $Label $true
       return
     }
     # 3010, 1641, 0x8A150109, 0x8A15010B: the newer release is installed and Windows must restart to finish it.
@@ -1912,11 +2482,13 @@ function Update-IfNewer([string]$Label, [string[]]$Ids, [string]$Command = '', [
       Refresh-Path
       Set-RestartWanted "the newer $Label" $code
       Write-Step "$Label updated ($id); Windows must restart to finish it"
+      Set-ToolChecked $Label $true
       return
     }
     # -1978335189 (0x8A15002B): no applicable update, so this is already the newest release.
     if ($code -eq -1978335189) {
-      Write-Step "$Label is already the latest release ($id)"
+      Write-Step "$Label - winget has nothing newer ($id)"
+      Set-ToolChecked $Label $false
       return
     }
     # -1978335212 (0x8A150014): winget holds no installed package of this id; the next id is tried.
@@ -1940,8 +2512,13 @@ $script:UpgradeResult = Join-Path $env:TEMP 'friday-running-tools-upgrade.result
 
 function Write-RunningToolNote([string]$Label, [string]$Installed, [string]$Latest, [string]$Command) {
   if (-not $Installed -or -not $Latest) { return }
+  $order = Compare-ToolVersion $Latest $Installed
+  if ($null -eq $order) {
+    Write-Step "$Label $Installed cannot be compared with '$Latest'; kept"
+    return
+  }
   try {
-    if ([version]$Latest -gt [version]$Installed) {
+    if ($order -gt 0) {
       if ($ToolchainOnly) {
         # The build runs on this Node.js and starts no background helper, so nothing is installed after it ends.
         Write-Step "$Label $Installed is supported; newest is $Latest (running this build)"
@@ -1951,8 +2528,6 @@ function Write-RunningToolNote([string]$Label, [string]$Installed, [string]$Late
       Write-Step "$Label $Installed is supported; newest is $Latest (running now)"
       Write-Step 'It is installed right after this setup ends'
       $script:RunningUpgrades.Add(@{ Label = $Label; Installed = $Installed; Latest = $Latest; Command = $Command }) | Out-Null
-    } else {
-      Write-Step "$Label $Installed is the latest release"
     }
   } catch { }
 }
@@ -2031,7 +2606,9 @@ function Start-RunningToolUpgrades {
           $body.Add('$code = -1')
           $body.Add("foreach (`$wid in @('OpenJS.NodeJS.LTS', 'OpenJS.NodeJS')) {")
           $body.Add('  Log (''winget upgrade --id '' + $wid)')
-          $body.Add('  & winget upgrade --id $wid --exact --include-unknown --silent --accept-package-agreements --accept-source-agreements --disable-interactivity --source winget *>> $log')
+          # The newest LTS of the line this app is built on is asked for by number: the id alone would take the newest LTS of any line.
+          $body.Add("  `$pin = if (`$wid -eq 'OpenJS.NodeJS.LTS') { @('--version', '$($item.Latest)') } else { @() }")
+          $body.Add('  & winget upgrade --id $wid --exact @pin --include-unknown --silent --accept-package-agreements --accept-source-agreements --disable-interactivity --source winget *>> $log')
           $body.Add('  $code = $LASTEXITCODE')
           $body.Add('  Log (''exit code '' + $code)')
           $body.Add('  if ($code -ne -1978335212) { break }')
@@ -2081,36 +2658,29 @@ function Start-RunningToolUpgrades {
 }
 
 function Show-NodeAndNpmLatest {
-  if (-not $script:UpdateWanted) { return }
-  try {
-    $index = Invoke-RestMethod -Uri 'https://nodejs.org/dist/index.json' -UseBasicParsing -TimeoutSec 20
-    $lts = $index | Where-Object { $_.lts } | Select-Object -First 1
-    if ($lts) {
-      Write-RunningToolNote 'Node.js' (Get-Version 'node.exe' @('--version')) ($lts.version -replace '^v', '') 'winget upgrade OpenJS.NodeJS.LTS'
+  # The newest Node.js (of the line this app is built on) and npm were read once in step 1 and recorded in the setup ledger; this
+  # reads that record (scripts\toolchain-newest.cjs asks nobody a second time in a run) and names only what is older.
+  foreach ($row in @(
+      @{ Item = 'node'; Label = 'Node.js'; Command = 'node.exe'; Upgrade = 'winget upgrade OpenJS.NodeJS.LTS' },
+      @{ Item = 'npm'; Label = 'npm'; Command = 'npm.cmd'; Upgrade = 'npm install --global npm@latest' }
+    )) {
+    $installed = Get-Version $row.Command @('--version')
+    $decision = Get-ToolDecision $row.Item $installed (Get-ToolPath $row.Item $row.Command) '' ''
+    if (-not $decision) { continue }
+    Write-ToolDecisionNote $decision
+    if ($decision.action -eq 'update' -and "$($decision.newest)" -match '^\d+(\.\d+){1,3}$') {
+      Write-RunningToolNote $row.Label $installed $decision.newest $row.Upgrade
     }
-  } catch { }
-  # npm view asks the registry once: 15 s per request and no retry, so a dead network ends it at once.
-  $savedTimeout = $env:npm_config_fetch_timeout
-  $savedRetries = $env:npm_config_fetch_retries
-  $env:npm_config_fetch_timeout = '15000'
-  $env:npm_config_fetch_retries = '0'
-  try {
-    $newest = ((& npm.cmd view npm version 2>$null | Out-String).Trim())
-    if ($newest -match '^\d+\.\d+\.\d+$') {
-      Write-RunningToolNote 'npm' (Get-Version 'npm.cmd' @('--version')) $newest 'npm install --global npm@latest'
-    }
-  } catch { } finally {
-    if ($null -eq $savedTimeout) { Remove-Item Env:npm_config_fetch_timeout -ErrorAction SilentlyContinue } else { $env:npm_config_fetch_timeout = $savedTimeout }
-    if ($null -eq $savedRetries) { Remove-Item Env:npm_config_fetch_retries -ErrorAction SilentlyContinue } else { $env:npm_config_fetch_retries = $savedRetries }
   }
 }
 
-# The training kit is the last sub-step of step 9, not a twelfth stage. scripts\setup-training.cjs decides what is built
-# (decision D-5): the Lite kit on every PC; the Full kit (the torch environments) when the PC can train (an NVIDIA card
-# with 6 GB or more video memory and 60 GB free disk); -Training or FRIDAY_SETUP_TRAINING=1 forces the Full kit and
-# FRIDAY_SETUP_TRAINING=0 turns it off. It builds under <FRIDAY_ROOT>\training\envs and writes its own run tally: one row
-# per environment, a skipped one with its reason (`no GPU available`, `not enough disk space: ...`). A failure is a notice
-# and setup carries on; a checkout without the script is one skipped row.
+# The training kit is step 10 (the last download, after everything the app needs to run). scripts\setup-training.cjs decides what is built
+# (R10, capability-driven): the Lite kit on every PC with 2.2 GB free; voice and memory (CPU torch) with 16 GB of memory and
+# 25 GB free; the brain environment on an NVIDIA card with 6 GB or more video memory and 60 GB free; LLaMA-Factory with 12 GB
+# of video memory and 80 GB free. -Training or FRIDAY_SETUP_TRAINING=1 forces the Full kit and FRIDAY_SETUP_TRAINING=0 turns it
+# off. It builds under <FRIDAY_ROOT>\training\envs and writes its own run tally: one row per environment it builds; one this
+# PC does not qualify for is not part of its plan and has no row. A failure is a notice and setup carries on; a checkout
+# without the script is one skipped row.
 function Get-FridayRootPath {
   if ($env:FRIDAY_ROOT) { return "$env:FRIDAY_ROOT" }
   try {
@@ -2128,15 +2698,15 @@ function Get-FridayRootPath {
 function Invoke-TrainingKit {
   $cli = Join-Path $PSScriptRoot 'setup-training.cjs'
   if (-not (Test-Path -LiteralPath $cli)) {
-    Write-Step 'Training kit: scripts\setup-training.cjs is not in this checkout: skipped'
+    Write-Step 'Training kit: scripts\setup-training.cjs is not in this checkout'
     Write-StageTally 'training-envs' 0 0 1 -Bytes 0 -SkipRows @('Training kit|scripts\setup-training.cjs is not in this checkout')
     return
   }
   $trainingSwitch = "$env:FRIDAY_SETUP_TRAINING".Trim()
-  $how = 'default: the Lite kit here, the Full kit when this PC can train'
-  if ($trainingSwitch -eq '0') { $how = 'FRIDAY_SETUP_TRAINING=0: the Full kit is off, the Lite kit is built' }
-  elseif ($trainingSwitch -eq '1') { $how = 'forced by -Training or FRIDAY_SETUP_TRAINING=1' }
-  Write-Step "Building the training kit ($how)"
+  $how = ''
+  if ($trainingSwitch -eq '0') { $how = ' (FRIDAY_SETUP_TRAINING=0: the Lite kit only)' }
+  elseif ($trainingSwitch -eq '1') { $how = ' (forced by -Training or FRIDAY_SETUP_TRAINING=1)' }
+  Write-Step "Building the training kit$how"
   $saved = $global:LASTEXITCODE
   $code = 1
   try {
@@ -2166,6 +2736,31 @@ function Get-VcRuntimeVersion([string]$Dll) {
   return $null
 }
 
+# winget is the App Installer package: it is not replaced from here (winget cannot update itself while it runs), but its version
+# is read and compared with the newest release once per run, and an older one is named once with where the update comes from.
+function Test-WingetFresh {
+  if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) { return }
+  $installed = Get-Version 'winget.exe' @('--version')
+  $decision = Get-ToolDecision 'winget' $installed (Get-ToolPath 'winget' 'winget.exe') '' ''
+  if (-not $decision) { return }
+  Write-ToolDecisionNote $decision
+  if ($decision.action -eq 'update' -and $decision.newest) {
+    Write-Step "winget $installed is older than $($decision.newest) - updating"
+    # winget updates its own package (Microsoft.AppInstaller) from the winget source; the answer of that one call is what is said.
+    $askedBefore = $script:UpdateWanted
+    $script:UpdateWanted = $true
+    try { Update-IfNewer 'winget' @('Microsoft.AppInstaller') 'winget.exe' @('--version') } finally { $script:UpdateWanted = $askedBefore }
+    Refresh-Path
+    $after = Get-Version 'winget.exe' @('--version')
+    if ($after -and $installed -and ((Compare-ToolVersion $after $installed) -gt 0)) {
+      Write-Step "winget $after installed and verified (was $installed)"
+      Confirm-ToolInstalled 'winget' $after (Get-ToolPath 'winget' 'winget.exe')
+    } else {
+      Add-FollowUp "winget $installed is older than the newest App Installer $($decision.newest), and updating it from here did not change it. Update App Installer in the Microsoft Store (or from https://github.com/microsoft/winget-cli/releases) so winget reads the current package sources."
+    }
+  }
+}
+
 # ---------------------------------------------------------------- generic ensure
 # True when a process that waits for this one (npm, the cmd.exe that runs the script) is a running node.exe.
 function Test-RunningUnderNode {
@@ -2185,17 +2780,50 @@ function Ensure-Tool(
   [string]$MinimumVersion,
   [System.Collections.IDictionary[]]$Methods,
   [string[]]$UpdateIds = @(),
-  [bool]$Blocking = $true
+  [bool]$Blocking = $true,
+  [string]$Item = '',
+  [string]$Series = ''
 ) {
   $found = Get-Version $Command $VersionArguments
+  # The run's one version check: the newest stable from the official source against what is installed (by number). The floor
+  # (MinimumVersion) only says "cannot run at all"; an installed copy above it is still updated when a newer release exists.
+  $decision = $null
+  if ($found -and $Item) { $decision = Get-ToolDecision $Item $found (Get-ToolPath $Item $Command) $MinimumVersion $Series }
+  $mustImprove = $false
   if (Test-SupportedVersion $found $MinimumVersion) {
-    Write-Step "$Label $found is supported (minimum $MinimumVersion) - detected, kept"
-    $script:ToolsKept++
-    Clear-Notice (Get-NoticeId $Label)
-    Update-IfNewer $Label $UpdateIds $Command $VersionArguments
-    return
-  }
-  if ($found) {
+    Write-ToolDecisionNote $decision
+    # Node.js and npm run this very setup: a newer release is named by Show-NodeAndNpmLatest and installed after it, not here.
+    if (-not $decision -or $decision.action -ne 'update' -or $Item -eq 'node' -or $Item -eq 'npm') {
+      Write-Step "$Label $found is supported (minimum $MinimumVersion) - detected, kept"
+      $script:ToolsKept++
+      Clear-Notice (Get-NoticeId $Label)
+      if ($decision) {
+        # Read and compared: step 3 does not ask again (the ledger holds the answer).
+        Set-ToolChecked $Label $false $true
+      } else {
+        Update-IfNewer $Label $UpdateIds $Command $VersionArguments
+      }
+      return
+    }
+    Write-Step "$Label $found is older than the newest $($decision.newest) - updating"
+    if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
+      $askedBefore = $script:UpdateWanted
+      $script:UpdateWanted = $true
+      try { Update-IfNewer $Label $UpdateIds $Command $VersionArguments } finally { $script:UpdateWanted = $askedBefore }
+    }
+    Refresh-Path
+    $after = Get-Version $Command $VersionArguments
+    if ($after -and ((Compare-ToolVersion $after $found) -gt 0)) {
+      Write-Step "$Label $after installed and verified (was $found)"
+      $script:ToolsInstalled++
+      Clear-Notice (Get-NoticeId $Label)
+      Set-ToolChecked $Label $true
+      Confirm-ToolInstalled $Item $after (Get-ToolPath $Item $Command)
+      return
+    }
+    $mustImprove = $true
+    Write-Step "$Label is still $found - trying the official downloads"
+  } elseif ($found) {
     Write-Step "$Label $found is below $MinimumVersion - installing the latest stable"
     if ($Command -eq 'node.exe' -and (Test-RunningUnderNode)) {
       # The npm command that started this setup is a running node.exe: the installer may be unable to replace it.
@@ -2211,16 +2839,25 @@ function Ensure-Tool(
       & $method.Action
       Refresh-Path
       $verified = Get-Version $Command $VersionArguments
-      if (Test-SupportedVersion $verified $MinimumVersion) {
+      # An update counts only when the version that answers is newer than the one it started from.
+      $improved = (-not $mustImprove) -or ($verified -and ((Compare-ToolVersion $verified $found) -gt 0))
+      if ((Test-SupportedVersion $verified $MinimumVersion) -and $improved) {
         Write-Step "$Label $verified installed and verified via $($method.Label)"
         $script:ToolsInstalled++
         Clear-Notice (Get-NoticeId $Label)
+        Confirm-ToolInstalled $Item $verified (Get-ToolPath $Item $Command)
         return
       }
-      Write-MethodFailure $method.Label "verification failed (found '$verified', minimum $MinimumVersion)"
+      $why = if ($mustImprove -and $verified -and (Test-SupportedVersion $verified $MinimumVersion)) { "the version that answers is still $verified" } else { "found '$verified', minimum $MinimumVersion" }
+      Write-MethodFailure $method.Label "verification failed ($why)"
     } catch {
       Write-MethodFailure $method.Label $_.Exception.Message
     }
+  }
+  # An update that no method could finish leaves the working copy in place: a notice, never a stop.
+  if ($mustImprove) {
+    Stop-OrNotice "$Label $found is installed, but the newest release $($decision.newest) could not be installed by any official method. Update it from the official source (see INSTALL.md) and run setup again." '' (Get-NoticeId $Label) $Label
+    return
   }
   # Node.js, npm and Python stop the setup (the build cannot run without them); the rest is a notice.
   $message = "$Label could not be installed by any official method. Install it manually from the official source (see INSTALL.md) and run setup again."
@@ -2348,7 +2985,8 @@ public static class FridayConsoleOutput {
 '@
     }
     $env:FRIDAY_CODEPAGE = [string][FridayConsoleOutput]::CodePage()
-    if ([FridayConsoleOutput]::EnableVt() -and "$env:FRIDAY_CODEPAGE" -ne '65001') {
+    $script:ConsoleVt = [bool][FridayConsoleOutput]::EnableVt()
+    if ($script:ConsoleVt -and "$env:FRIDAY_CODEPAGE" -ne '65001') {
       if ([FridayConsoleOutput]::Utf8()) { $env:FRIDAY_CODEPAGE = '65001' }
     }
     return $true
@@ -2358,6 +2996,13 @@ public static class FridayConsoleOutput {
 }
 
 function Restore-ConsoleOutput {
+  # A live host or a download board that was stopped with taskkill /F ran no exit hook: the cursor it hid and the colour it set
+  # are put back here, on every way out of setup. Harmless when nothing was hidden.
+  try {
+    if ($script:ConsoleVt) { [Console]::Out.Write(([string][char]27) + '[0m' + ([string][char]27) + '[?25h') }
+  } catch {
+    # A closed console has nothing to restore.
+  }
   try {
     if ('FridayConsoleOutput' -as [type]) { [FridayConsoleOutput]::Restore() }
   } catch {
@@ -2419,10 +3064,10 @@ function Initialize-NodeRuntime {
   $keptBefore = $script:ToolsKept
   $script:NodeRuntimeNoticeBase = $script:NoticeCount
   Ensure-Tool 'Node.js' 'node.exe' @('--version') $Versions.nodeMinimum @(
-    @{ Label = 'official winget package (OpenJS.NodeJS.LTS)'; Action = { Install-WingetPackage 'OpenJS.NodeJS.LTS' } },
+    @{ Label = 'official winget package (OpenJS.NodeJS.LTS)'; Action = { Install-NodeWinget } },
     @{ Label = 'official nodejs.org MSI download'; Action = { Install-NodeDirect } },
     @{ Label = 'official nodejs.org floor MSI (config/toolchain-versions.json)'; Action = { Install-NodeFloor } }
-  )
+  ) @() $true 'node'
   Ensure-Tool 'npm' 'npm.cmd' @('--version') $Versions.npmMinimum @(
     @{ Label = 'npm bundled with the installed Node.js'; Action = { Refresh-Path } },
     @{ Label = 'official npm registry (npm install -g npm@latest)'; Action = {
@@ -2430,12 +3075,41 @@ function Initialize-NodeRuntime {
         & node.exe (Join-Path $PSScriptRoot 'with-activity.cjs') --label 'npm install -g npm' --limit npm-ci -- npm.cmd install --global npm@latest --no-audit --no-fund
         if ($LASTEXITCODE -ne 0) { throw "npm exit code $LASTEXITCODE" }
       } }
-  )
+  ) @() $true 'npm'
   $script:NodeRuntimeInstalled = $script:ToolsInstalled - $installedBefore
   $script:NodeRuntimeKept = $script:ToolsKept - $keptBefore
   if (-not $ToolchainOnly) {
     $script:ToolsInstalled = $installedBefore
     $script:ToolsKept = $keptBefore
+  }
+}
+
+# The NVIDIA display driver (scripts\ensure-gpu-driver.cjs): installed only for an NVIDIA card whose driver is missing or below the
+# floor, on a PC that is not an OEM laptop, in an administrator window, on an open line. Everything else is one true notice with the
+# vendor page; a driver never stops setup (FRIDAY_SETUP_STRICT=1 does). Exit 10 = installed, Windows needs a restart; 20 = notice.
+function Install-GpuDriver {
+  if ($ToolchainOnly) { return }
+  if (-not (Get-Command node.exe -ErrorAction SilentlyContinue)) { return }
+  $resultFile = Join-Path ([IO.Path]::GetTempPath()) ("friday-gpu-driver.$PID.json")
+  try {
+    $admin = if (Test-Administrator) { '1' } else { '0' }
+    & node.exe scripts\ensure-gpu-driver.cjs --admin $admin --result $resultFile
+    $code = $LASTEXITCODE
+    $result = $null
+    if (Test-Path -LiteralPath $resultFile) { try { $result = Get-Content -LiteralPath $resultFile -Raw | ConvertFrom-Json } catch { } }
+    if ($code -eq 10) {
+      Set-RestartWanted 'the NVIDIA display driver' 3010
+      Clear-Notice 'runtime:gpu-driver'
+    } elseif ($code -eq 20 -and $result -and $result.line) {
+      Stop-OrNotice "$($result.line)" '' 'runtime:gpu-driver' 'NVIDIA display driver'
+    } else {
+      Clear-Notice 'runtime:gpu-driver'
+    }
+  } catch {
+    Write-Notice "The display-driver step could not run: $($_.Exception.Message)" '' 'runtime:gpu-driver' 'NVIDIA display driver'
+  } finally {
+    Remove-Item -LiteralPath $resultFile -Force -ErrorAction SilentlyContinue
+    $global:LASTEXITCODE = 0
   }
 }
 
@@ -2465,12 +3139,17 @@ try {
     $script:StageCounts = @{ Name = 'node-deps'; Installed = $depsInstalled; Kept = $depsKept; Skipped = 1 }
     $depsStarted = Get-Date
     Write-Step ('Node.js {0} and npm {1} are ready (found or installed above)' -f (Get-Version 'node.exe' @('--version')), (Get-Version 'npm.cmd' @('--version')))
+    # The newest-release check of Node.js and npm sits next to their detection (once a day; the build asks it in step 2).
+    Show-NodeAndNpmLatest
+    # The newest stable packages inside the ranges of package.json (electron, electron-builder, vite, ...) come into package-lock.json first;
+    # silent when the lockfile already holds them, once per run, and it never stops setup.
+    & node.exe scripts\npm-newest.cjs
     Write-Step 'Installing the exact Node dependency lockfile'
     # A folder whose node_modules already matches package-lock.json is not wiped and installed again (the same check
     # Doctor and the build use); FRIDAY_FORCE_NPM_CI=1 installs anyway.
     & node.exe scripts\node-modules-current.cjs
     if ($LASTEXITCODE -eq 0) {
-      Write-Step 'node_modules already matches package-lock.json; npm ci skipped'
+      Write-Step 'node_modules already matches package-lock.json; npm ci not needed'
       $depsKept++
     } else {
       # with-activity.cjs runs the same npm command and prints a "still working" line every few seconds, because npm
@@ -2524,71 +3203,112 @@ try {
 
   $toolchainNotices = if ($ToolchainOnly) { $script:NodeRuntimeNoticeBase } else { $script:NoticeCount }
   Clear-StaleFridayPython
+  Test-WingetFresh
   # winget names each Python series on its own (Python.Python.3.14), so the installed series decides the id.
+  # The newest allowed series (pythonPrefer of the versions file up to the python-fit answer) is asked first, and is the one the
+  # installed Python is measured against: an installed older series is not kept because it meets the floor.
+  $pythonSeries = @(Get-PythonSeries)
+  $pythonTarget = if ($pythonSeries.Count -gt 0) { "$($pythonSeries[0])" } else { '' }
   $pythonIds = @()
   $pythonNow = Get-Version 'py.exe' @('-3', '--version')
   if ($pythonNow) {
     $series = $pythonNow.Split('.')
-    $pythonIds = @("Python.Python.$($series[0]).$($series[1])")
+    # The same series is upgraded in place; an older series gets the newest allowed one installed beside it (py -3 then answers with it).
+    if (-not $pythonTarget -or "$($series[0]).$($series[1])" -eq $pythonTarget) { $pythonIds = @("Python.Python.$($series[0]).$($series[1])") }
   }
-  # The newest allowed series (pythonPrefer of the versions file up to the python-fit answer) is asked first.
   $pythonMethods = New-Object System.Collections.Generic.List[object]
-  foreach ($series in (Get-PythonSeries)) {
+  foreach ($series in $pythonSeries) {
     $wingetId = "Python.Python.$series"
     $pythonMethods.Add(@{ Label = "official winget package ($wingetId)"; Action = [scriptblock]::Create("Install-WingetPackage '$wingetId'") })
   }
   $pythonMethods.Add(@{ Label = 'official python.org installer download'; Action = { Install-PythonDirect } })
-  Ensure-Tool 'Python' 'py.exe' @('-3', '--version') $Versions.pythonMinimum $pythonMethods.ToArray() $pythonIds
+  Ensure-Tool 'Python' 'py.exe' @('-3', '--version') $Versions.pythonMinimum $pythonMethods.ToArray() $pythonIds $true 'python' $pythonTarget
 
   # The build does not run Git (only the optional runtime source builds clone with it), so a Git that cannot be
   # installed is a notice, like PowerShell 7 below.
   Ensure-Tool 'Git' 'git.exe' @('--version') $Versions.gitMinimum @(
     @{ Label = 'official winget package (Git.Git)'; Action = { Install-WingetPackage 'Git.Git' } },
     @{ Label = 'official Git for Windows release download'; Action = { Install-FromGitHubRelease 'git-for-windows/git' 'Git-*-64-bit.exe' @('/VERYSILENT', '/NORESTART', '/NOCANCEL', '/SP-') @('Johannes Schindelin') 'https://registry.npmmirror.com/-/binary/git-for-windows/{tag}/{asset}' } }
-  ) @('Git.Git') $false
+  ) @('Git.Git') $false 'git'
 
   Ensure-Tool 'PowerShell' 'pwsh.exe' @('-NoProfile', '-Command', '$PSVersionTable.PSVersion.ToString()') $Versions.powershellMinimum @(
     @{ Label = 'official winget package (Microsoft.PowerShell)'; Action = { Install-WingetPackage 'Microsoft.PowerShell' } },
     @{ Label = 'official PowerShell release MSI download'; Action = { Install-FromGitHubRelease 'PowerShell/PowerShell' '*win-x64.msi' @('/qn', '/norestart') @('Microsoft Corporation') } },
     @{ Label = 'official PowerShell release ZIP download (per-user)'; Action = { Install-PwshArchive } }
-  ) @('Microsoft.PowerShell') $false
+  ) @('Microsoft.PowerShell') $false 'powershell'
 
   function Ensure-RequiredCommand(
     [string]$Label,
     [string]$Command,
     [System.Collections.IDictionary[]]$Methods,
-    [string[]]$UpdateIds = @()
+    [string[]]$UpdateIds = @(),
+    [string]$Item = '',
+    [string[]]$VersionArguments = @()
   ) {
+    $presentText = ''
+    $where = ''
     if (Get-Command $Command -ErrorAction SilentlyContinue) {
-      Write-Step "$Label already on PATH - detected, kept"
-      $script:ToolsKept++
-      Clear-Notice (Get-NoticeId $Label)
-      Update-IfNewer $Label $UpdateIds
-      return
+      $presentText = 'already on PATH'
+      $where = Get-ToolPath $Item $Command
+    } elseif ($Command -eq 'tesseract.exe' -and (Test-TesseractPresent)) {
+      $presentText = 'present at a well-known install folder'
+      $where = "$(Get-TesseractExe)"
     }
-    if ($Command -eq 'tesseract.exe' -and (Test-TesseractPresent)) {
-      Write-Step "$Label present at a well-known install folder - detected, kept"
-      $script:ToolsKept++
-      Clear-Notice (Get-NoticeId $Label)
-      Update-IfNewer $Label $UpdateIds
-      return
+    $found = $null
+    $decision = $null
+    $mustImprove = $false
+    if ($presentText -and $Item -and $VersionArguments.Count -gt 0) {
+      # The real version (and path) of the copy that is there, against the newest from its official source.
+      $found = Get-Version $(if ($where) { $where } else { $Command }) $VersionArguments
+      if ($found) { $decision = Get-ToolDecision $Item $found $where '' '' }
     }
-    Write-Step "$Label not found - installing the latest stable release"
+    if ($presentText) {
+      Write-ToolDecisionNote $decision
+      if (-not $decision -or $decision.action -ne 'update') {
+        Write-Step "$Label $presentText - detected, kept"
+        $script:ToolsKept++
+        Clear-Notice (Get-NoticeId $Label)
+        if (-not $decision) { Update-IfNewer $Label $UpdateIds }
+        return
+      }
+      Write-Step "$Label $found is older than the newest $($decision.newest) - updating"
+      if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
+        $askedBefore = $script:UpdateWanted
+        $script:UpdateWanted = $true
+        try { Update-IfNewer $Label $UpdateIds $Command $VersionArguments } finally { $script:UpdateWanted = $askedBefore }
+      }
+      Refresh-Path
+      $after = Get-Version $(if ($where) { $where } else { $Command }) $VersionArguments
+      if ($after -and ((Compare-ToolVersion $after $found) -gt 0)) {
+        Write-Step "$Label $after installed and verified (was $found)"
+        $script:ToolsInstalled++
+        Clear-Notice (Get-NoticeId $Label)
+        Confirm-ToolInstalled $Item $after $where
+        return
+      }
+      $mustImprove = $true
+      Write-Step "$Label is still $found - trying the official downloads"
+    } else {
+      Write-Step "$Label not found - installing the latest stable release"
+    }
     foreach ($method in $Methods) {
       Write-Step "$Label - trying $($method.Label)"
       try {
         & $method.Action
         Refresh-Path
-        if (Get-Command $Command -ErrorAction SilentlyContinue) {
+        $nowPresent = [bool](Get-Command $Command -ErrorAction SilentlyContinue)
+        if (-not $nowPresent -and $Command -eq 'tesseract.exe') { $nowPresent = [bool](Test-TesseractPresent) }
+        if ($nowPresent) {
+          $nowWhere = if (Get-Command $Command -ErrorAction SilentlyContinue) { Get-ToolPath $Item $Command } else { "$(Get-TesseractExe)" }
+          $nowVersion = if ($Item -and $VersionArguments.Count -gt 0) { Get-Version $(if ($nowWhere) { $nowWhere } else { $Command }) $VersionArguments } else { $null }
+          if ($mustImprove -and -not ($nowVersion -and ((Compare-ToolVersion $nowVersion $found) -gt 0))) {
+            Write-MethodFailure $method.Label "the version that answers is still $nowVersion"
+            continue
+          }
           Write-Step "$Label installed and verified via $($method.Label)"
           $script:ToolsInstalled++
           Clear-Notice (Get-NoticeId $Label)
-          return
-        }
-        if ($Command -eq 'tesseract.exe' -and (Test-TesseractPresent)) {
-          Write-Step "$Label present at a well-known install folder after $($method.Label)"
-          $script:ToolsInstalled++
-          Clear-Notice (Get-NoticeId $Label)
+          Confirm-ToolInstalled $Item $nowVersion $nowWhere
           return
         }
         Write-MethodFailure $method.Label 'command still not on PATH'
@@ -2597,29 +3317,34 @@ try {
       }
     }
     # FFmpeg and Tesseract are not needed to build: a notice, and setup carries on (FRIDAY_SETUP_STRICT=1 stops).
-    Stop-OrNotice "$Label could not be installed by any official method. Install it manually from the official source (see INSTALL.md) and run setup again." '' (Get-NoticeId $Label) $Label
+    $failed = if ($mustImprove) { "$Label $found is installed, but the newest release $($decision.newest) could not be installed by any official method. Update it from the official source (see INSTALL.md) and run setup again." } else { "$Label could not be installed by any official method. Install it manually from the official source (see INSTALL.md) and run setup again." }
+    Stop-OrNotice $failed '' (Get-NoticeId $Label) $Label
   }
 
   Ensure-RequiredCommand 'FFmpeg' 'ffmpeg.exe' @(
     @{ Label = 'official winget package (Gyan.FFmpeg)'; Action = { Install-WingetPackage 'Gyan.FFmpeg' } },
     @{ Label = 'official winget package (Gyan.FFmpeg.Essentials)'; Action = { Install-WingetPackage 'Gyan.FFmpeg.Essentials' } },
     @{ Label = 'official Gyan.dev FFmpeg release archive (GitHub, per-user)'; Action = { Install-FfmpegArchive } }
-  ) @('Gyan.FFmpeg', 'Gyan.FFmpeg.Essentials')
+  ) @('Gyan.FFmpeg', 'Gyan.FFmpeg.Essentials') 'ffmpeg' @('-version')
 
   Ensure-RequiredCommand 'Tesseract OCR' 'tesseract.exe' @(
     @{ Label = 'official winget package (UB-Mannheim.TesseractOCR)'; Action = { Install-WingetPackage 'UB-Mannheim.TesseractOCR' } },
     @{ Label = 'official UB-Mannheim GitHub installer'; Action = { Install-FromGitHubRelease 'UB-Mannheim/tesseract' '*w64-setup*.exe' @('/S') @('Mannheim') 'https://digi.bib.uni-mannheim.de/tesseract/{asset}' } },
     @{ Label = 'official UB-Mannheim installer found by the pin resolver'; Action = { Install-ResolvedTesseract } }
-  ) @('UB-Mannheim.TesseractOCR')
+  ) @('UB-Mannheim.TesseractOCR') 'tesseract' @('--version')
   Install-TesseractHindi
 
   $vc = Join-Path $env:SystemRoot 'System32\vcruntime140.dll'
-  # vcRedistMinimum (config\toolchain-versions.json) is a floor: a runtime that is there and new enough is reused, one that
-  # is older is upgraded (winget, then the Microsoft installer), and a missing one is installed.
+  # vcRedistMinimum (config\toolchain-versions.json) is a floor (cannot run below it). The newest runtime is read from Microsoft's
+  # winget manifests once per run: a runtime that is the newest is reused, an older one is upgraded (winget, then the Microsoft
+  # installer), and a missing one is installed.
   $vcFloor = "$($Versions.vcRedistMinimum)"
   $vcPresent = Test-Path -LiteralPath $vc
   $vcNow = if ($vcPresent) { Get-VcRuntimeVersion $vc } else { $null }
-  $vcOld = [bool]($vcPresent -and $vcFloor -and $vcNow -and -not (Test-SupportedVersion $vcNow $vcFloor))
+  $vcBefore = $vcNow
+  $vcDecision = if ($vcNow) { Get-ToolDecision 'vcredist' $vcNow $vc $vcFloor '' } else { $null }
+  Write-ToolDecisionNote $vcDecision
+  $vcOld = [bool]($vcPresent -and $vcNow -and (($vcFloor -and -not (Test-SupportedVersion $vcNow $vcFloor)) -or ($vcDecision -and $vcDecision.action -eq 'update')))
   if ($vcPresent -and -not $vcOld) {
     $vcText = if ($vcNow) { "$vcNow, minimum $vcFloor" } else { 'version not read' }
     Write-Step "Visual C++ Redistributable present ($vcText) - reused, not modified"
@@ -2630,14 +3355,15 @@ try {
     # 3010 and 1641 of an installer or of winget (Set-RestartWanted) mean: installed, and Windows reads the new DLL only after a restart.
     $script:RestartWanted = $false
     if ($vcOld) {
-      Write-Step "Visual C++ Redistributable $vcNow is below $vcFloor - upgrading it"
+      $vcWhy = if ($vcFloor -and -not (Test-SupportedVersion $vcNow $vcFloor)) { "below $vcFloor" } else { "older than the newest $($vcDecision.newest)" }
+      Write-Step "Visual C++ Redistributable $vcNow is $vcWhy - upgrading it"
       # winget upgrades a copy it installed; the daily question of Update-IfNewer does not apply to a runtime below its floor.
       $askedBefore = $script:UpdateWanted
       $script:UpdateWanted = ("$env:FRIDAY_OFFLINE".Trim() -ne '1')
       try { Update-IfNewer 'Visual C++ Redistributable' @('Microsoft.VCRedist.2015+.x64') } finally { $script:UpdateWanted = $askedBefore }
       Refresh-Path
       $vcNow = Get-VcRuntimeVersion $vc
-      $vcInstalled = [bool]($vcNow -and (Test-SupportedVersion $vcNow $vcFloor))
+      $vcInstalled = [bool]($vcNow -and (Test-SupportedVersion $vcNow $vcFloor) -and (-not $vcDecision -or ((Compare-ToolVersion $vcNow $vcBefore) -gt 0) -or ((Compare-ToolVersion $vcNow $vcDecision.newest) -ge 0)))
     } else {
       Write-Step 'Visual C++ Redistributable not detected - installing the latest'
       try {
@@ -2650,8 +3376,9 @@ try {
     }
     if (-not $vcInstalled) {
       try {
-        # The second road is the pinned build of Microsoft's own download host; the installer needs the Microsoft signature from either.
-        $vcFile = Invoke-OfficialDownload 'https://aka.ms/vs/17/release/vc_redist.x64.exe' 'vc_redist.x64.exe' @('https://download.visualstudio.microsoft.com/download/pr/e9604e21-4b79-4096-a4b3-1b63d4b55b4d/CC0FF0EB1DC3F5188AE6300FAEF32BF5BEEBA4BDD6E8E445A9184072096B713B/VC_redist.x64.exe')
+        # aka.ms/vs/17/release is Microsoft's own address of the current build; no older build is pinned as a second road.
+        # Microsoft publishes no SHA-256 beside it, so the installer runs only with Microsoft's valid signature.
+        $vcFile = Invoke-OfficialDownload 'https://aka.ms/vs/17/release/vc_redist.x64.exe' 'vc_redist.x64.exe'
         Install-Package $vcFile @('/install', '/quiet', '/norestart') @('Microsoft Corporation')
         Write-Step 'Visual C++ Redistributable installed (vc_redist.x64.exe from aka.ms)'
         $vcInstalled = $true
@@ -2660,7 +3387,7 @@ try {
       }
     }
     $vcNow = if (Test-Path -LiteralPath $vc) { Get-VcRuntimeVersion $vc } else { $null }
-    $vcStillOld = [bool]($vcFloor -and $vcNow -and -not (Test-SupportedVersion $vcNow $vcFloor))
+    $vcStillOld = [bool]($vcNow -and (($vcFloor -and -not (Test-SupportedVersion $vcNow $vcFloor)) -or ($vcOld -and $vcDecision -and $vcDecision.action -eq 'update' -and ((Compare-ToolVersion $vcNow $vcBefore) -le 0) -and ((Compare-ToolVersion $vcNow $vcDecision.newest) -lt 0))))
     if ($vcStillOld -and $script:RestartWanted -and (Test-Path -LiteralPath $vc)) {
       # The upgrade finished and asked for a restart; the old DLL stays in use until then. That is said, not called a failure.
       Write-Notice 'The Visual C++ Redistributable was upgraded, but Windows reads the new runtime only after a restart' 'restart Windows, then run npm run setup again.' (Get-NoticeId 'Visual C++ Redistributable') 'Visual C++ Redistributable'
@@ -2672,17 +3399,23 @@ try {
     } else {
       Clear-Notice (Get-NoticeId 'Visual C++ Redistributable')
       $script:ToolsInstalled++
+      Confirm-ToolInstalled 'vcredist' $vcNow $vc
     }
   }
 
-  # Node.js and npm are running this setup: a newer release is named, not swapped under it.
-  Show-NodeAndNpmLatest
+  # Node.js and npm are running this setup: a newer release is named, not swapped under it. Setup asks in step 1, next to their
+  # detection; the build (-ToolchainOnly) has no step 1 and asks here.
+  if ($ToolchainOnly) { Show-NodeAndNpmLatest }
   if ($script:UpdateWanted) { Set-UpdateChecked }
   Write-StageTally 'toolchain' $script:ToolsInstalled $script:ToolsKept ($script:NoticeCount - $toolchainNotices) ([long]$script:DownloadedBytes)
   Save-StageStamp 'toolchain' $toolchainNotices $script:ToolsInstalled $script:ToolsKept
 
   if ($ToolchainOnly) {
-    foreach ($part in (Format-Wrapped '[FRIDAY] ' 'TOOLCHAIN PASS - Node.js, npm, Python, Git, PowerShell, FFmpeg, Tesseract and the Visual C++ runtime are ready.' (Get-LineWidth))) { Write-Host $part -ForegroundColor Green }
+    # The verdict comes from the stage tally: PASS only when no notice was raised in this stage, else the count that is open.
+    $toolchainOpen = $script:NoticeCount - $toolchainNotices
+    $toolchainText = if ($toolchainOpen -le 0) { "TOOLCHAIN PASS - $($script:ToolsInstalled + $script:ToolsKept) tools ready ($($script:ToolsInstalled) installed, $($script:ToolsKept) kept)." } else { "TOOLCHAIN NOTICE - $toolchainOpen item(s) open, listed above; the toolchain is not verified." }
+    $toolchainColor = if ($toolchainOpen -le 0) { 'Green' } else { 'Yellow' }
+    foreach ($part in (Format-Wrapped '[FRIDAY] ' $toolchainText (Get-LineWidth))) { Write-Host $part -ForegroundColor $toolchainColor } # TOOLCHAIN PASS
     Write-FollowUps
     $script:RunEnded = $true
     return
@@ -2695,14 +3428,16 @@ try {
   & node.exe scripts\prefetch-toolkit.cjs
   if ($LASTEXITCODE -ne 0) { Stop-OrNotice 'The agent toolkit is not complete (see ACTION REQUIRED above).' 'Fix it from FRIDAY > Install Manager, or run npm run doctor.' (Get-NoticeId 'agent toolkit') 'Agent toolkit' } else { Clear-Notice (Get-NoticeId 'agent toolkit') }
 
-  # From here on every stage is ONE phase of scripts\setup-python.cjs (--phase <csv>): the runtimes (step 4: Python, the
-  # packages, the GPU libraries), the engines (6), the chat models (7), the voice runtimes (8), the voice packs (9) and the
-  # voice models (10). A phase that was verified a short while ago prints one line instead of its work, and none of them runs
-  # a second time inside this setup.
-  Write-Stage 4 'Python + GPU libraries'
+  # From here on every stage is one or two phases of scripts\setup-python.cjs (--phase <csv>), in the order of what depends on what:
+  # the Python packages and the voice runtimes (step 4), the GPU libraries (5), the model runners (6), the chat models (7), the
+  # voice packs and the voice models (8); the build-only packs for the EXE (9) and the tuning kits (10) come last, after every
+  # download the app needs to run. A phase that was verified a short while ago prints one line instead of its work, and none of
+  # them runs a second time inside this setup.
+  Write-Stage 4 'Python packages and runtimes'
+  Install-GpuDriver
   # A fresh PC had no Node.js (or no dependencies) before Step 1: the plan that was not printed there is printed now.
   Show-PcPlan -Late
-  Write-Step 'Creating the isolated Python environment, the packages and the GPU libraries'
+  Write-Step 'Setting up Python, the packages and the voice runtimes'
   & node.exe scripts\setup-python.cjs --phase runtimes
   # A hard stop of the package install (pip made no progress within its time limit) ends setup here: steps 5 to 11 do not run on an
   # incomplete Python environment, and the next run continues at this step.
@@ -2711,28 +3446,16 @@ try {
   & node.exe scripts\init-runtime.cjs
   if ($LASTEXITCODE -ne 0) { throw 'FRIDAY runtime initialization failed.' }
 
-  Write-Stage 5 'Packs for the EXE'
-  if (Test-StageFresh 'exe-packs' @('.cache\wheelhouse') -PacksWhole) {
-    Write-Step 'The packs for the EXE are in .cache (checked a short while ago)'
-    Write-Step 'FRIDAY_FORCE=1 fetches them again'
-    Write-StageTally 'exe-packs' 0 1 0
-  } else {
-    Write-Step 'Fetching the packs for the EXE (kept in .cache; the build needs none)'
-    $packsStarted = Get-Date
-    & node.exe scripts\stage-toolchain.cjs
-    if ($LASTEXITCODE -ne 0) { Stop-OrNotice 'The packs for the EXE could not be downloaded.' 'The build fetches them again and stops if that fails too: check the network, then run npm run doctor.' (Get-NoticeId 'packs') 'Packs for the EXE' } else { Clear-Notice (Get-NoticeId 'packs') }
-    $packsBytes = Get-GrownBytes @((Join-Path $Root '.cache')) $packsStarted
-    if ($LASTEXITCODE -eq 0) {
-      # The counts are the ones stage-toolchain.cjs wrote (packs and wheels fetched, packs and wheels found whole); the fixed
-      # 1 0 0 is only the answer when that record cannot be read.
-      $packsCounts = Get-StageTallyCounts 'exe-packs'
-      if ($packsCounts) { Write-StageTally 'exe-packs' $packsCounts.installed $packsCounts.kept $packsCounts.skipped $packsBytes } else { Write-StageTally 'exe-packs' 1 0 0 $packsBytes }
-    } else { Write-StageTally 'exe-packs' 0 0 1 $packsBytes }
-  }
+  Write-Stage 5 'GPU libraries'
+  Write-Step 'The packages are in: only plan changes since the start print'
+  & node.exe scripts\prefetch-models.cjs --plan --delta --scope gpu
+  Write-Step 'Installing the CUDA and ONNX GPU libraries, then the GPU check'
+  & node.exe scripts\setup-python.cjs --phase gpu-libs
+  if ($LASTEXITCODE -ne 0) { Stop-OrFailed 'The GPU libraries could not be set up' 'runtime:gpu-libs' 'GPU libraries' } else { Clear-Notice 'runtime:gpu-libs' }
 
-  Write-Stage 6 'Ollama + llama.cpp + Hugging Face'
-  Write-Step 'The GPU libraries are in: only plan changes since the start print'
-  & node.exe scripts\prefetch-models.cjs --plan --delta
+  Write-Stage 6 'Model runners'
+  Write-Step 'The plan of the runners: only changes since the start print'
+  & node.exe scripts\prefetch-models.cjs --plan --delta --scope engines
   Write-Step 'Installing Ollama, llama.cpp and the Hugging Face tools that fetch models'
   & node.exe scripts\setup-python.cjs --phase engines
   if ($LASTEXITCODE -ne 0) { Stop-OrFailed 'Ollama and llama.cpp could not be set up' 'runtime:engines' 'Ollama + llama.cpp' } else { Clear-Notice 'runtime:engines' }
@@ -2740,40 +3463,58 @@ try {
   $env:FRIDAY_FOLDER_ANNOUNCED = '1'
 
   Write-Stage 7 'Chat models (fast + best)'
+  Write-Step 'The models plan: only changes since the start print'
+  & node.exe scripts\prefetch-models.cjs --plan --delta --scope models
   Write-Step 'Fetching the two chat models (fast and best) and the memory model'
   Write-Step 'A small fallback chat model comes only if one cannot be fetched'
   & node.exe scripts\setup-python.cjs --phase ollama-models,local-models
   if ($LASTEXITCODE -ne 0) { Stop-OrFailed 'The chat models could not be set up' 'model:chat-models' 'Chat models' } else { Clear-Notice 'model:chat-models' }
-  # The candidate models (opt-in: -Candidates or FRIDAY_SETUP_CANDIDATES=1) are not a phase of setup-python.cjs: they are
-  # handled here, last, by their own phase of prefetch-models.cjs, which is the one writer of the candidates tally: off, it
-  # logs one INFO line and records the SKIPPED row "Candidates (about X GB; FRIDAY_SETUP_CANDIDATES=1)" for the closing
-  # table; on, it fetches them. A failure is a notice and setup carries on.
+  # The candidate models are not part of any PC's plan (R10) and are not a phase of setup-python.cjs. Only the owner's
+  # override (-Candidates or FRIDAY_SETUP_CANDIDATES=1) fetches them here, last, through their own phase of
+  # prefetch-models.cjs (the one writer of the candidates tally); without it nothing runs, prints or is counted.
+  # A failure is a notice and setup carries on.
   if ("$env:FRIDAY_SETUP_CANDIDATES".Trim() -eq '1') {
-    Write-Step 'Fetching the candidate models (opt-in; they are never made active)'
+    Write-Step 'Fetching the candidate models (they are never made active)'
     & node.exe scripts\prefetch-models.cjs --phase candidates
     Assert-NotInterrupted
     if ($LASTEXITCODE -ne 0) { Write-Notice 'The candidate models could not all be fetched.' 'run npm run setup -- -Candidates again.' (Get-NoticeId 'candidate models') 'Candidate models' } else { Clear-Notice (Get-NoticeId 'candidate models') }
-  } else {
-    & node.exe scripts\prefetch-models.cjs --phase candidates
-    $global:LASTEXITCODE = 0
   }
 
-  Write-Stage 8 'Voice runners and runtimes'
-  Write-Step 'Checking the voice runners and runtimes the kernel imports'
-  Write-Step 'A missing one is installed when the requirement list names it'
-  & node.exe scripts\setup-python.cjs --phase voice-runtimes
-  if ($LASTEXITCODE -ne 0) { Stop-OrFailed 'The voice runners and runtimes could not be set up' 'runtime:voice-runtimes' 'Voice runners and runtimes' } else { Clear-Notice 'runtime:voice-runtimes' }
-
-  Write-Stage 9 'Voice packs, tools, libraries and tuning kit'
-  Write-Step 'Fetching the voice packs, tools and libraries, then the tuning kit'
+  Write-Stage 8 'Voice packs and models'
+  Write-Step 'The voice plan: only changes since the start print'
+  & node.exe scripts\prefetch-models.cjs --plan --delta --scope models
+  Write-Step 'Fetching the voice packs, tools and libraries first'
   & node.exe scripts\setup-python.cjs --phase voice-packs
   if ($LASTEXITCODE -ne 0) { Stop-OrFailed 'The voice packs could not be set up' 'voice:voice-packs' 'Voice packs' } else { Clear-Notice 'voice:voice-packs' }
-  Invoke-TrainingKit
-
-  Write-Stage 10 'Voice models'
-  Write-Step 'Fetching the voice models for English, Hindi and Hinglish'
+  Write-Step 'Fetching the voice models, then the GPU speech proof and voice smoke'
   & node.exe scripts\setup-python.cjs --phase voice-models
   if ($LASTEXITCODE -ne 0) { Stop-OrFailed 'The voice models could not be set up' 'voice:voice-models' 'Voice models' } else { Clear-Notice 'voice:voice-models' }
+
+  # The build-only packs and then the optional tuning kits: the last downloads, after everything the app needs to run. The packs
+  # are skipped by their own stamp (exe-packs); the kit has no stamp and always asks setup-training.cjs, which keeps every
+  # environment that is already built.
+  Write-Stage 9 'Packs for the EXE'
+  if (Test-StageFresh 'exe-packs' @('.cache\wheelhouse') -PacksWhole) {
+    Write-Step 'The packs for the EXE are in .cache (checked a short while ago)'
+    Write-Step 'FRIDAY_FORCE=1 fetches them again'
+    Write-StageTally 'exe-packs' 0 1 0
+  } else {
+    Write-Step 'Fetching the packs for the EXE into .cache'
+    Write-Step 'The build reuses them and does not download again'
+    $packsStarted = Get-Date
+    & node.exe scripts\stage-toolchain.cjs
+    if ($LASTEXITCODE -ne 0) { Stop-OrNotice 'The packs for the EXE could not be downloaded.' 'The build fetches them again and stops if that fails too: check the network, then run npm run doctor.' (Get-NoticeId 'packs') 'Packs for the EXE' '' 9 } else { Clear-Notice (Get-NoticeId 'packs') }
+    $packsBytes = Get-GrownBytes @((Join-Path $Root '.cache')) $packsStarted
+    if ($LASTEXITCODE -eq 0) {
+      # The counts are the ones stage-toolchain.cjs wrote (packs and wheels fetched, packs and wheels found whole); the fixed
+      # 1 0 0 is only the answer when that record cannot be read.
+      $packsCounts = Get-StageTallyCounts 'exe-packs'
+      if ($packsCounts) { Write-StageTally 'exe-packs' $packsCounts.installed $packsCounts.kept $packsCounts.skipped $packsBytes } else { Write-StageTally 'exe-packs' 1 0 0 $packsBytes }
+    } else { Write-StageTally 'exe-packs' 0 0 0 $packsBytes -Failed 1 }
+  }
+
+  Write-Stage 10 'Tuning kits'
+  Invoke-TrainingKit
 
   Write-Stage 11 'Final check (no downloads)'
   Write-Step 'This step downloads and installs nothing: it checks steps 1 to 10'
@@ -2789,8 +3530,13 @@ try {
   # Setup runs no Doctor: what failed is named there, and `npm run doctor` fixes it.
   Write-Host ''
   & node.exe scripts\setup-notices.cjs --result setup
-  $failedText = (& node.exe scripts\setup-notices.cjs --result setup --count failed 2>$null | Out-String).Trim()
-  $failedCount = if ($failedText -match '^\d+$') { [int]$failedText } else { 0 }
+  # The verdict comes from one place (scripts\setup-readiness.cjs): the number of REQUIRED items still open (the build or the app
+  # cannot work without them) and of items FRIDAY installs later from Install Manager / Models. The table above already printed
+  # READY TO BUILD or NOT READY FOR BUILD with the fix of each item; PASS is printed only when nothing required is open.
+  $requiredText = (& node.exe scripts\setup-notices.cjs --result setup --count required 2>$null | Out-String).Trim()
+  $requiredCount = if ($requiredText -match '^\d+$') { [int]$requiredText } else { 0 }
+  $laterText = (& node.exe scripts\setup-notices.cjs --result setup --count later 2>$null | Out-String).Trim()
+  $laterCount = if ($laterText -match '^\d+$') { [int]$laterText } else { 0 }
   $global:LASTEXITCODE = 0
   Write-Step ("versions - node {0}, npm {1}, python {2}, git {3}, pwsh {4}" -f `
     (Get-Version 'node.exe' @('--version')), `
@@ -2798,13 +3544,23 @@ try {
     (Get-Version 'py.exe' @('-3', '--version')), `
     (Get-Version 'git.exe' @('--version')), `
     (Get-Version 'pwsh.exe' @('-NoProfile', '-Command', '$PSVersionTable.PSVersion.ToString()')))
-  if ($failedCount -gt 0) {
-    $failedWords = if ($failedCount -eq 1) { '1 item failed' } else { "$failedCount items failed" }
-    foreach ($part in (Format-Wrapped '[FRIDAY] ' "SETUP PASS - $failedWords; npm run doctor fixes them." (Get-LineWidth))) { Write-Host $part -ForegroundColor Yellow }
+  if ($requiredCount -gt 0) {
+    # Never PASS and never READY while a required item is open: setup ends with a failing exit code, the build goes on to its
+    # one Doctor pass, and the table above lists the fix of each item.
+    $requiredWords = if ($requiredCount -eq 1) { '1 required item' } else { "$requiredCount required items" }
+    foreach ($part in (Format-Wrapped '[FRIDAY] ' "SETUP FAIL - NOT READY FOR BUILD: $requiredWords still open; the table above gives the fix of each." (Get-LineWidth))) { Write-Host $part -ForegroundColor Red }
+    Set-RunState 'failed' 1 0 $requiredCount $laterCount
+    $script:RunEnded = $true
+    Write-FollowUps
+    exit 1
+  }
+  if ($laterCount -gt 0) {
+    $laterWords = if ($laterCount -eq 1) { '1 item installs' } else { "$laterCount items install" }
+    foreach ($part in (Format-Wrapped '[FRIDAY] ' "SETUP PASS - FRIDAY is ready to build and run. $laterWords later from FRIDAY > Install Manager / Models." (Get-LineWidth))) { Write-Host $part -ForegroundColor Yellow }
   } else {
     Write-Host '[FRIDAY] SETUP PASS - FRIDAY is ready to test, build and run.' -ForegroundColor Green
   }
-  Set-RunState 'done' 0
+  Set-RunState 'done' 0 1 0 $laterCount
   $script:RunEnded = $true
   Start-RunningToolUpgrades
   Write-FollowUps

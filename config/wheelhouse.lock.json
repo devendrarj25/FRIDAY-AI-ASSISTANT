@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "checked": "2026-12-04",
+  "checked": "2026-12-06",
   "platform": "win_amd64",
   "index": "https://pypi.org/simple",
   "requirements": "kernel/requirements.txt",
@@ -178,12 +178,12 @@
     },
     {
       "name": "fastapi",
-      "version": "0.165.1",
-      "filename": "fastapi-0.165.1-py3-none-any.whl",
-      "url": "https://files.pythonhosted.org/packages/5f/f7/7b5ee0a6b83e48196f2b7c7f407c917dbaa5996f37e91aa29e4c0f258fe7/fastapi-0.165.1-py3-none-any.whl",
-      "sha256": "67064692e45839910709f7d39e1ebaafcc7af022e3b2e1d3a80eea6baceb3c8b",
-      "bytes": 159878,
-      "uploaded": "2026-12-03T13:11:38.202999Z",
+      "version": "0.165.2",
+      "filename": "fastapi-0.165.2-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/47/8b/384714796410f3b953ecd5487ba70d0df8ee5dd9021dd9165e598f962e16/fastapi-0.165.2-py3-none-any.whl",
+      "sha256": "152bb705f68001b485d84082cd542b33629515ec6c17038e4bc868581de8a8c1",
+      "bytes": 160295,
+      "uploaded": "2026-12-05T12:53:14.663843Z",
       "tags": ["cp312", "cp313", "cp314"]
     },
     {
@@ -198,12 +198,12 @@
     },
     {
       "name": "filelock",
-      "version": "4.3.2",
-      "filename": "filelock-4.3.2-py3-none-any.whl",
-      "url": "https://files.pythonhosted.org/packages/d7/4f/6429bb372197194e65bb33885cd112c7008c2b9cf7496285874aa274e506/filelock-4.3.2-py3-none-any.whl",
-      "sha256": "02a8801bc6b2a80921bf3d7895c63084d53bae2a3c86783adce5ae2b89a1825b",
-      "bytes": 244905,
-      "uploaded": "2026-11-27T22:58:31.010906Z",
+      "version": "4.3.3",
+      "filename": "filelock-4.3.3-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/89/27/26e0ff3ad56081f0b33527ca308ff7ca75bbb6783013f63ba4f1f6cfa894/filelock-4.3.3-py3-none-any.whl",
+      "sha256": "a03c1dac54ffe24bd0e8478b37aa19d8f89186a9ccc90e2acac88ad809deb3b3",
+      "bytes": 245561,
+      "uploaded": "2026-12-04T18:20:47.249748Z",
       "tags": ["cp312", "cp313", "cp314"]
     },
     {
@@ -458,12 +458,12 @@
     },
     {
       "name": "opentelemetry-api",
-      "version": "1.46.0",
-      "filename": "opentelemetry_api-1.46.0-py3-none-any.whl",
-      "url": "https://files.pythonhosted.org/packages/e3/e8/e4f24f2d146620190358fa7b06a853e0d13a466738e572dfcd8654399d33/opentelemetry_api-1.46.0-py3-none-any.whl",
-      "sha256": "1f9654bd32d1f7ec00966009ac5c40a8d800d961ab67d73fb835fccb3e206e21",
-      "bytes": 65381,
-      "uploaded": "2026-12-04T17:20:17.953809Z",
+      "version": "1.46.1",
+      "filename": "opentelemetry_api-1.46.1-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/f1/f0/20152aa78eaed1f3546b5ab5694084370244c562f930f74c4ad8a31170dd/opentelemetry_api-1.46.1-py3-none-any.whl",
+      "sha256": "d1250d198381c8e55dc42239e073a9c413cd4149281419971ab766f9e8e2e4b5",
+      "bytes": 65371,
+      "uploaded": "2026-12-04T21:25:41.640423Z",
       "tags": ["cp312", "cp313", "cp314"]
     },
     {

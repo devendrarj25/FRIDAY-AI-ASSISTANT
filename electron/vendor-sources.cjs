@@ -19,23 +19,118 @@ const UA = { "user-agent": "FRIDAY-InstallManager", accept: "application/json, t
 const cache = new Map(); // key -> { at, value }
 const failures = new Map(); // key -> why the last lookup gave nothing
 
-async function request(url, { timeout = 8000, fetchImpl = fetchCompat } = {}) {
+/**
+ * The persisted conditional-request cache of the small release answers (GitHub releases, vendor feed pages): per URL the
+ * ETag and the body that came with it, kept in `<root>/cache/vendor-etags.json`. A repeat asks with If-None-Match, a
+ * 304 costs no body and no GitHub quota, and the answer is served from here. Bodies are capped, the oldest entries drop.
+ */
+const ETAG_SCHEMA = 1;
+const ETAG_MAX_ENTRIES = 96;
+const ETAG_MAX_BODY = 256 * 1024;
+function createEtagCache({ file, fs: fsApi = require("node:fs"), now = Date.now } = {}) {
+  const path = require("node:path");
+  let data = null;
+  let dirty = false;
+  const load = () => {
+    if (data) return data;
+    data = { schema: ETAG_SCHEMA, urls: {} };
+    try {
+      const parsed = JSON.parse(fsApi.readFileSync(file, "utf8"));
+      if (parsed?.schema === ETAG_SCHEMA && parsed.urls && typeof parsed.urls === "object")
+        data = parsed;
+    } catch {
+      /* none yet, or damaged: start empty */
+    }
+    return data;
+  };
+  return {
+    file,
+    get: (url) => load().urls[url] || null,
+    put(url, etag, body) {
+      if (!etag || typeof body !== "string" || body.length > ETAG_MAX_BODY) return;
+      const urls = load().urls;
+      urls[url] = { etag, body, at: now() };
+      const keys = Object.keys(urls);
+      if (keys.length > ETAG_MAX_ENTRIES) {
+        keys
+          .sort((a, b) => (urls[a].at || 0) - (urls[b].at || 0))
+          .slice(0, keys.length - ETAG_MAX_ENTRIES)
+          .forEach((k) => delete urls[k]);
+      }
+      dirty = true;
+    },
+    flush() {
+      if (!dirty || !file) return false;
+      try {
+        fsApi.mkdirSync(path.dirname(file), { recursive: true });
+        const tmp = `${file}.tmp`;
+        fsApi.writeFileSync(tmp, JSON.stringify(load()));
+        fsApi.renameSync(tmp, file);
+        dirty = false;
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+const etagCaches = new Map();
+let defaultEtags = null;
+/** The one ETag cache of a data root; the readers below use it for every call that names no cache of its own. */
+function etagCacheFor(root, options = {}) {
+  const file = require("node:path").join(String(root), "cache", "vendor-etags.json");
+  if (options.fresh) etagCaches.delete(file);
+  if (!etagCaches.has(file)) etagCaches.set(file, createEtagCache({ file, fs: options.fs }));
+  return etagCaches.get(file);
+}
+/** Make the cache of `root` the default of the release readers (the desktop app calls it once the data root is known). */
+function useEtagRoot(root) {
+  defaultEtags = root ? etagCacheFor(root) : null;
+  return defaultEtags;
+}
+
+async function request(url, { timeout = 8000, fetchImpl = fetchCompat, headers = {} } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
   try {
-    return await fetchImpl(url, { headers: UA, signal: controller.signal, redirect: "follow" });
+    return await fetchImpl(url, {
+      headers: { ...UA, ...headers },
+      signal: controller.signal,
+      redirect: "follow",
+    });
   } finally {
     clearTimeout(timer);
   }
 }
 
+/** The body text of a GET, asked with the stored ETag; a 304 (or a fresh 200 that sent an ETag) goes through the cache. */
+async function bodyText(url, options = {}) {
+  const cache = options?.etagCache || defaultEtags;
+  const prior = cache ? cache.get(url) : null;
+  const res = await request(url, {
+    ...options,
+    headers: prior?.etag ? { "if-none-match": prior.etag } : {},
+  });
+  if (res.status === 304 && prior) return prior.body;
+  if (!res.ok) throw new Error(`${new URL(url).hostname} answered ${res.status}`);
+  const text = await res.text();
+  const etag = typeof res.headers?.get === "function" ? res.headers.get("etag") : null;
+  if (cache && etag) {
+    cache.put(url, etag, text);
+    cache.flush();
+  }
+  return text;
+}
+
 async function getJson(url, options) {
+  if (options?.etagCache || defaultEtags) return JSON.parse(await bodyText(url, options));
   const res = await request(url, options);
   if (!res.ok) throw new Error(`${new URL(url).hostname} answered ${res.status}`);
   return res.json();
 }
 
 async function getText(url, options) {
+  if (options?.etagCache || defaultEtags) return bodyText(url, options);
   const res = await request(url, options);
   if (!res.ok) throw new Error(`${new URL(url).hostname} answered ${res.status}`);
   return res.text();
@@ -66,9 +161,10 @@ function hashFromSums(text, filename) {
 /* ------------------------------------------------------------------ GitHub */
 
 /**
- * Newest GitHub release of a repo. The API gives assets and their digests; when
- * it is rate-limited or unreachable, the public /releases/latest redirect still
- * names the tag, so the version stays known (an install then needs the API).
+ * Newest GitHub release of a repo. The API gives assets and their digests; when it is rate-limited or unreachable,
+ * the public release pages answer the same question (`githubWebRelease`: the Atom feed or the /releases/latest
+ * redirect names the tag, the release's asset fragment lists the files and the digests GitHub prints). Only when
+ * the pages fail too is the answer the bare tag of the redirect, which names the version but no installer.
  */
 async function githubRelease(repo, options = {}) {
   try {
@@ -85,6 +181,15 @@ async function githubRelease(repo, options = {}) {
     };
   } catch {
     try {
+      const web = await githubWebRelease(
+        { repo, allowPrerelease: false },
+        { fetchImpl: options.fetchImpl, timeout: options.timeout },
+      );
+      return { tag: web.tag, assets: web.assets, viaApi: false };
+    } catch {
+      /* the pages failed too: the redirect alone still names the tag */
+    }
+    try {
       const res = await request(`https://github.com/${repo}/releases/latest`, options);
       const tag = decodeURIComponent(String(res.url || "").split("/tag/")[1] || "").split("?")[0];
       return tag ? { tag, assets: [], viaApi: false } : null;
@@ -94,14 +199,51 @@ async function githubRelease(repo, options = {}) {
   }
 }
 
+/**
+ * A GitHub feed that falls back to cmake.org: when the answer names a version but no installer (the release files and
+ * their digests could not be read), the zip and its `cmake-<version>-SHA-256.txt` list are read from
+ * cmake.org/files/v<major.minor>/. The digest is the vendor's own list for that exact file; with no list, no installer.
+ */
+function cmakeFeed(github) {
+  return async (options) => {
+    const out = await github(options);
+    if (!out?.version || out.url) return out;
+    const minor = /^(\d+\.\d+)/.exec(out.version)?.[1];
+    if (!minor) return out;
+    const name = `cmake-${out.version}-windows-x86_64.zip`;
+    const base = `https://cmake.org/files/v${minor}/`;
+    try {
+      const sha256 = hashFromSums(
+        await getText(`${base}cmake-${out.version}-SHA-256.txt`, options),
+        name,
+      );
+      if (!sha256) return out;
+      return {
+        ...out,
+        source: "cmake.org",
+        url: `${base}${name}`,
+        sha256,
+        bin: `${name.replace(/\.zip$/, "")}/bin/cmake.exe`,
+      };
+    } catch {
+      return out;
+    }
+  };
+}
+
 /** A feed for one asset of a GitHub release. */
-function githubFeed({ repo, asset, version, kind, installerArgs, bin, mirrors }) {
+function githubFeed({ repo, asset, version, kind, installerArgs, bin, mirrors, portable }) {
   return async (options) => {
     const release = await githubRelease(repo, options);
     if (!release?.tag) return null;
     const v = version ? version(release.tag) : release.tag.replace(/^v/, "");
     const hit = release.assets.find((a) => asset.test(a.name));
-    const out = { version: v, source: `github.com/${repo}`, kind };
+    const out = {
+      version: v,
+      source: `github.com/${repo}`,
+      kind,
+      ...(portable ? { portable: true } : {}),
+    };
     if (hit && isSha(hit.sha256)) {
       Object.assign(out, {
         url: hit.url,
@@ -181,8 +323,14 @@ function cudaFeed() {
       (m) => m[1],
     );
     const newest = [...new Set(versions)].sort(compareDotted).pop();
+    // nvcc reports only the release (`release 12.9`), so the feed answers in that major.minor form too; a patch
+    // release (12.9.1) is not told apart from 12.9 by anything the PC can read.
     return newest
-      ? { version: newest, source: "developer.download.nvidia.com", kind: "exe" }
+      ? {
+          version: newest.split(".").slice(0, 2).join("."),
+          source: "developer.download.nvidia.com",
+          kind: "exe",
+        }
       : null;
   };
 }
@@ -342,6 +490,120 @@ function adoptiumFeed({ feature = 21, kind }) {
   };
 }
 
+/* ------------------------------------------------------------------ vendor hosts with their own release feed */
+
+/** The newest plain `1.2.3` key of an object of releases (a pre-release key such as `1.2.3-rc1` or `master` never wins). */
+function newestStableKey(keys) {
+  return (
+    keys
+      .filter((key) => /^\d+(?:\.\d+)+$/.test(key))
+      .sort(compareDotted)
+      .pop() || null
+  );
+}
+
+/**
+ * A feed from a vendor's own host (not GitHub): `version` and the file come from the vendor's index, the SHA-256 from
+ * the checksum file or index the vendor publishes beside it. No digest, no install (the version is still reported).
+ */
+function terraformFeed() {
+  return async (options) => {
+    const index = await getJson("https://releases.hashicorp.com/terraform/index.json", options);
+    const version = newestStableKey(Object.keys(index?.versions || {}));
+    if (!version) return null;
+    const build = (index.versions[version].builds || []).find(
+      (b) => b.os === "windows" && b.arch === "amd64",
+    );
+    const out = { version, source: "releases.hashicorp.com", kind: "zip", bin: "terraform.exe" };
+    if (!build?.url) return out;
+    const sums = await getText(
+      `https://releases.hashicorp.com/terraform/${version}/terraform_${version}_SHA256SUMS`,
+      options,
+    );
+    const sha256 = hashFromSums(sums, build.filename);
+    return isSha(sha256) ? { ...out, url: build.url, sha256 } : out;
+  };
+}
+
+/** dl.k8s.io: `stable.txt` names the release, `kubectl.exe.sha256` holds the bare digest of the one file. */
+function kubectlFeed() {
+  return async (options) => {
+    const tag = String(await getText("https://dl.k8s.io/release/stable.txt", options)).trim();
+    const version = /^v(\d+\.\d+\.\d+)$/.exec(tag)?.[1];
+    if (!version) return null;
+    const url = `https://dl.k8s.io/release/${tag}/bin/windows/amd64/kubectl.exe`;
+    const out = { version, source: "dl.k8s.io", kind: "exe", portable: true, bin: "kubectl.exe" };
+    const sha256 = hashFromSums(await getText(`${url}.sha256`, options), "");
+    return isSha(sha256) ? { ...out, url, sha256 } : out;
+  };
+}
+
+/** get.helm.sh: `helm-latest-version` names the release, the zip has a `.sha256sum` file beside it. */
+function helmFeed() {
+  return async (options) => {
+    const tag = String(await getText("https://get.helm.sh/helm-latest-version", options)).trim();
+    const version = /^v(\d+\.\d+\.\d+)$/.exec(tag)?.[1];
+    if (!version) return null;
+    const file = `helm-${tag}-windows-amd64.zip`;
+    const url = `https://get.helm.sh/${file}`;
+    const out = { version, source: "get.helm.sh", kind: "zip", bin: "windows-amd64/helm.exe" };
+    const sha256 = hashFromSums(await getText(`${url}.sha256sum`, options), file);
+    return isSha(sha256) ? { ...out, url, sha256 } : out;
+  };
+}
+
+/** ziglang.org/download/index.json: each release lists `x86_64-windows` with its tarball address, size and shasum. */
+function zigFeed() {
+  return async (options) => {
+    const index = await getJson("https://ziglang.org/download/index.json", options);
+    const version = newestStableKey(Object.keys(index || {}));
+    if (!version) return null;
+    const entry = index[version]?.["x86_64-windows"];
+    const out = { version, source: "ziglang.org", kind: "zip" };
+    if (!entry?.tarball || !isSha(String(entry.shasum || "").toLowerCase())) return out;
+    const name = String(entry.tarball)
+      .split("/")
+      .pop()
+      .replace(/\.zip$/, "");
+    return {
+      ...out,
+      url: entry.tarball,
+      sha256: entry.shasum.toLowerCase(),
+      bytes: Number(entry.size) || 0,
+      bin: `${name}/zig.exe`,
+    };
+  };
+}
+
+/** julialang-s3 versions.json: stable releases with their Windows installer (an Inno Setup program), address and sha256. */
+function juliaFeed() {
+  return async (options) => {
+    const index = await getJson("https://julialang-s3.julialang.org/bin/versions.json", options);
+    const stable = Object.keys(index || {}).filter((v) => index[v]?.stable === true);
+    const version = newestStableKey(stable);
+    if (!version) return null;
+    const file = (index[version].files || []).find(
+      (f) => f.triplet === "x86_64-w64-mingw32" && f.kind === "installer" && f.extension === "exe",
+    );
+    const out = { version, source: "julialang.org", kind: "exe" };
+    if (!file?.url || !isSha(String(file.sha256 || ""))) return out;
+    return {
+      ...out,
+      url: file.url,
+      sha256: file.sha256.toLowerCase(),
+      bytes: Number(file.size) || 0,
+      // The switches winget passes for this Inno Setup installer (manifest Julialang.Julia, scope user: no UAC).
+      installerArgs: [
+        "/VERYSILENT",
+        "/SUPPRESSMSGBOXES",
+        "/NORESTART",
+        "/SP-",
+        "/MERGETASKS=addtopath",
+      ],
+    };
+  };
+}
+
 const gitVersion = (tag) => tag.replace(/^v/, "");
 
 /** Feeds by Install Manager tool id. */
@@ -409,6 +671,44 @@ const FEEDS = {
     kind: "zip",
     bin: (name) => `${name.replace(/\.zip$/, "")}/aria2c.exe`,
   }),
+  // Rows that winget lags behind (the newest is read from the project's release, never from winget). Asset names are
+  // the ones the winget-pkgs manifests of the same release list; each digest is the vendor's own (GitHub's API digest or the
+  // vendor host's checksum file). A bare program (`portable`) is placed under the FRIDAY folder, never run.
+  Bun: githubFeed({
+    repo: "oven-sh/bun",
+    asset: /^bun-windows-x64\.zip$/,
+    version: (tag) => tag.replace(/^bun-v/, ""),
+    kind: "zip",
+    bin: "bun-windows-x64/bun.exe",
+  }),
+  Deno: githubFeed({
+    repo: "denoland/deno",
+    asset: /^deno-x86_64-pc-windows-msvc\.zip$/,
+    version: gitVersion,
+    kind: "zip",
+    bin: "deno.exe",
+  }),
+  "jq (JSON)": githubFeed({
+    repo: "jqlang/jq",
+    asset: /^jq-windows-amd64\.exe$/,
+    version: (tag) => tag.replace(/^jq-/, ""),
+    kind: "exe",
+    portable: true,
+    bin: "jq.exe",
+  }),
+  "yq (YAML)": githubFeed({
+    repo: "mikefarah/yq",
+    asset: /^yq_windows_amd64\.exe$/,
+    version: gitVersion,
+    kind: "exe",
+    portable: true,
+    bin: "yq.exe",
+  }),
+  Zig: zigFeed(),
+  Julia: juliaFeed(),
+  Terraform: terraformFeed(),
+  kubectl: kubectlFeed(),
+  Helm: helmFeed(),
   KoboldCpp: githubFeed({
     repo: "LostRuins/koboldcpp",
     asset: /^koboldcpp\.exe$/,
@@ -430,22 +730,46 @@ const FEEDS = {
     kind: "zip",
     bin: "uv.exe",
   }),
-  CMake: githubFeed({
-    repo: "Kitware/CMake",
-    asset: /^cmake-[\d.]+-windows-x86_64\.zip$/,
-    kind: "zip",
-    bin: (name) => `${name.replace(/\.zip$/, "")}/bin/cmake.exe`,
-    // cmake.org/files/v4.5/ holds every release file (Kitware's own download page links there).
-    mirrors: (name, v) => {
-      const minor = /^(\d+\.\d+)/.exec(v);
-      return minor ? [`https://cmake.org/files/v${minor[1]}/${name}`] : [];
-    },
-  }),
+  // The GitHub release (API, then its public pages) first; Kitware's own site holds the same zip and a SHA-256 list for
+  // it, so with GitHub out of reach the installer still comes from cmake.org (Kitware's download page links there).
+  CMake: cmakeFeed(
+    githubFeed({
+      repo: "Kitware/CMake",
+      asset: /^cmake-[\d.]+-windows-x86_64\.zip$/,
+      kind: "zip",
+      bin: (name) => `${name.replace(/\.zip$/, "")}/bin/cmake.exe`,
+      // cmake.org/files/v4.5/ holds every release file.
+      mirrors: (name, v) => {
+        const minor = /^(\d+\.\d+)/.exec(v);
+        return minor ? [`https://cmake.org/files/v${minor[1]}/${name}`] : [];
+      },
+    }),
+  ),
   Ninja: githubFeed({
     repo: "ninja-build/ninja",
     asset: /^ninja-win\.zip$/,
     kind: "zip",
     bin: "ninja.exe",
+  }),
+  // sharkdp's fd and bat: winget lags the GitHub release by days, so the release zip (GitHub publishes its
+  // SHA-256) is the road that keeps them on the newest version. Asset names checked on the release pages 2026-12-06.
+  fd: githubFeed({
+    repo: "sharkdp/fd",
+    asset: /^fd-v[\d.]+-x86_64-pc-windows-msvc\.zip$/,
+    kind: "zip",
+    bin: (name) => `${name.replace(/\.zip$/, "")}/fd.exe`,
+  }),
+  bat: githubFeed({
+    repo: "sharkdp/bat",
+    asset: /^bat-v[\d.]+-x86_64-pc-windows-msvc\.zip$/,
+    kind: "zip",
+    bin: (name) => `${name.replace(/\.zip$/, "")}/bat.exe`,
+  }),
+  // The machine-wide GitHub CLI (winget cli.cli) is the same release as the portable one, as the MSI.
+  "GitHub CLI": githubFeed({
+    repo: "cli/cli",
+    asset: /^gh_[\d.]+_windows_amd64\.msi$/,
+    kind: "msi",
   }),
   "FRIDAY GitHub CLI": githubFeed({
     repo: "cli/cli",
@@ -554,7 +878,8 @@ const nodeCrypto = require("node:crypto");
 const DAY_MS = 24 * 60 * 60 * 1000;
 const FEED_FRESH_MS = DAY_MS;
 const MANUAL_MIN_MS = 60 * 1000;
-const SOURCE_TIMEOUT_MS = 6000;
+// DNS, the TLS handshake and a cold CDN each take seconds on a slow first request; 6 s read a good line as unreachable.
+const SOURCE_TIMEOUT_MS = 25_000;
 const STORE_SCHEMA = 1;
 /** The largest vendor page a reader accepts. A version page is a few kilobytes; anything near this is not one. */
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
@@ -577,12 +902,17 @@ function clipWords(text, max = 160) {
 
 const shortError = (error) => clipWords(error?.message || error || "failed", 160);
 
-/** True when no answer came back at all (DNS, connect, TLS, a timeout): the PC or the host is unreachable. */
+/**
+ * True when no answer came back at all (DNS, connect, a timeout, a reset): the PC or the host is unreachable. A
+ * certificate that is not trusted is NOT this (the host answered the handshake; the trust store is the problem), and
+ * neither is an HTTP status.
+ */
 function isNetworkFailure(error) {
   const text = `${error?.code || ""} ${error?.cause?.code || ""} ${error?.message || error || ""} ${error?.cause?.message || ""}`;
   if (/\banswered \d{3}\b|\bHTTP \d{3}\b|sent the request on|sent a (?:page|document)/i.test(text))
     return false;
-  return /fetch failed|timed out|ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|UND_ERR|socket|network|offline|unreachable|certificate|aborted/i.test(
+  if (require("./net-cause.cjs").classifyNetworkError(error).kind === "cert") return false;
+  return /fetch failed|timed out|ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|UND_ERR|socket|network|offline|unreachable|aborted/i.test(
     text,
   );
 }
@@ -604,6 +934,39 @@ function compareVersions(a, b) {
     if (d) return d;
   }
   return Number(y.pre) - Number(x.pre);
+}
+/**
+ * Is `latest` a newer release than `have`? The one comparator of the toolkit plan, the setup ledger and the install
+ * inventory: dotted numbers, a pre-release (3.0.0-rc1) older than its release, a packaging revision (3.4.13-1) the same
+ * release, a vendor build tail (2.56.0.windows.4) compared by its number. Text with no number is "not newer".
+ */
+function isNewerVersion(latest, have) {
+  const read = (value) => {
+    const text = String(value ?? "")
+      .trim()
+      .replace(/^v/i, "")
+      .replace(/^(\d+(?:\.\d+)+)-\d+$/, "$1");
+    const m = /(\d+(?:\.\d+)*)(.*)$/.exec(text);
+    if (!m) return null;
+    return {
+      numbers: m[1],
+      tail: m[2]
+        .split(/[^0-9]+/)
+        .filter(Boolean)
+        .map(Number),
+      pre: /^[-._]?(alpha|beta|rc|dev|pre|a|b|c)\d*(?:[-._]|$)/i.test(m[2]),
+    };
+  };
+  const a = read(latest);
+  const b = read(have);
+  if (!a || !b) return false;
+  const byNumber = compareVersions(a.numbers, b.numbers);
+  if (byNumber) return byNumber > 0;
+  if (a.pre !== b.pre) return b.pre;
+  for (let i = 0; i < Math.max(a.tail.length, b.tail.length); i += 1) {
+    if ((a.tail[i] || 0) !== (b.tail[i] || 0)) return (a.tail[i] || 0) > (b.tail[i] || 0);
+  }
+  return false;
 }
 const isPrerelease = (version) => /\d[-._]?(a|b|c|rc|alpha|beta|dev|pre)\d*/i.test(String(version));
 
@@ -659,7 +1022,11 @@ async function httpGet(
           url: res.url || url,
         };
         if (status === 304) return { ...meta, notModified: true, text: "" };
-        if (!res.ok) throw new Error(`${host} answered ${status}`);
+        if (!res.ok)
+          throw Object.assign(new Error(`${host} answered ${status}`), {
+            status,
+            retryAfterMs: retryAfterMs(header("retry-after")),
+          });
         if (bodyless) {
           try {
             await res.body?.cancel?.();
@@ -683,6 +1050,14 @@ async function httpGet(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** A `Retry-After` header (seconds or a date) as milliseconds, capped at one minute; 0 when absent or unreadable. */
+function retryAfterMs(value) {
+  const text = String(value ?? "").trim();
+  if (!text) return 0;
+  const seconds = /^\d+$/.test(text) ? Number(text) : (Date.parse(text) - Date.now()) / 1000;
+  return Number.isFinite(seconds) && seconds > 0 ? Math.min(60_000, Math.round(seconds * 1000)) : 0;
 }
 
 /** The body as text, counted while it streams: more than `maxBytes` aborts the request at once. */
@@ -1585,6 +1960,301 @@ function pickHfFile(json, s) {
 }
 
 const SAFE_PATH = /^[\w.@+-]+(?:\/[\w.@+-]+)*$/;
+
+/* ------------------------------------------------------------------ GitHub web pages (no API quota) */
+
+const ATOM_ACCEPT = "application/atom+xml, application/xml;q=0.9, */*;q=0.5";
+/** How many release pages one web answer may read before it gives up on finding the wanted file. */
+const WEB_RELEASE_PAGES = 5;
+/** One asset fragment may be large: a release with hundreds of files (python-build-standalone) prints several MiB. */
+const WEB_ASSET_PAGE_BYTES = 8 * 1024 * 1024;
+/** Extra `?page=N` fragments read when the first one links to a next page (a release with more files than one page holds). */
+const WEB_ASSET_EXTRA_PAGES = 4;
+
+/** The `?page=N` number of the next-page link of an asset fragment for `tag`, or 0 when it has none. */
+function nextAssetPage(html, repo, tag, current) {
+  const want = `/${repo}/releases/expanded_assets/${encodeURIComponent(tag)}`.toLowerCase();
+  let best = 0;
+  for (const m of String(html || "").matchAll(
+    /href="([^"]*expanded_assets\/[^"]*[?&]page=(\d+)[^"]*)"/gi,
+  )) {
+    let pathname;
+    try {
+      pathname = new URL(m[1].replace(/&amp;/g, "&"), "https://github.com").pathname;
+    } catch {
+      continue;
+    }
+    const page = Number(m[2]);
+    if (pathname.toLowerCase() === want && page === current + 1) best = page;
+  }
+  return best;
+}
+
+/** Every release tag of a releases.atom feed, newest first. */
+function atomTags(xml) {
+  return [
+    ...String(xml || "").matchAll(/<entry>[\s\S]*?href="[^"]*\/releases\/tag\/([^"]+)"/g),
+  ].map((m) => decodeURIComponent(m[1]));
+}
+
+/**
+ * The files of one release from its `releases/expanded_assets/<tag>` fragment: name, address (always this repository's
+ * own release-download path) and the `sha256:` digest GitHub prints beside a file. The page prints rounded sizes, so
+ * `bytes` stays 0 (a wrong size would fail a good download). Files of another repository are dropped.
+ */
+function parseExpandedAssets(html, repo, tag) {
+  const own = `/${repo}/releases/download/`.toLowerCase();
+  const out = [];
+  for (const block of String(html || "")
+    .split(/<li\b/i)
+    .slice(1)) {
+    const link = /href="([^"]*\/releases\/download\/[^"]+)"/i.exec(block);
+    if (!link) continue;
+    let pathname;
+    try {
+      pathname = new URL(link[1].replace(/&amp;/g, "&"), "https://github.com").pathname;
+    } catch {
+      continue;
+    }
+    if (!pathname.toLowerCase().startsWith(own)) continue;
+    const parts = pathname.slice(own.length).split("/");
+    if (parts.length !== 2 || !parts[1]) continue;
+    let name;
+    try {
+      if (decodeURIComponent(parts[0]) !== tag) continue;
+      name = decodeURIComponent(parts[1]);
+    } catch {
+      continue;
+    }
+    const digest = /sha256:([a-f0-9]{64})/i.exec(block);
+    out.push({
+      name,
+      url: `https://github.com/${repo}/releases/download/${parts[0]}/${parts[1]}`,
+      bytes: 0,
+      sha256: digest ? digest[1].toLowerCase() : "",
+      state: "uploaded",
+    });
+  }
+  return out;
+}
+
+/** Sidecar digest files a release may carry next to a file, in the order they are trusted. */
+function sidecarsOf(assets, name) {
+  const own = [".sha256", ".sha256sum", ".sha256.txt"].map((suffix) =>
+    `${name}${suffix}`.toLowerCase(),
+  );
+  const single = assets.filter((a) => own.includes(a.name.toLowerCase()));
+  const listName = /^(?:sha-?256sums?|checksums?)(?:\..+)?$|-sha-?256\.txt$|\.sha256sums?$/i;
+  const lists = assets.filter((a) => !own.includes(a.name.toLowerCase()) && listName.test(a.name));
+  return { single, lists };
+}
+
+/**
+ * The SHA-256 a release publishes for `asset` in a sidecar file of the same release (`<file>.sha256`, SHA256SUMS,
+ * checksums.txt, `<name>-SHA-256.txt`), read through the same page fetcher. A file that holds one bare hash counts only
+ * when it is named after the asset; a list must name the asset. "" when the release has none.
+ */
+async function releaseSidecarDigest(assets, asset, ctx) {
+  const { single, lists } = sidecarsOf(assets, asset.name);
+  const ask = (item) =>
+    httpGet(item.url, {
+      fetchImpl: ctx.fetchImpl,
+      timeout: ctx.timeout,
+      maxBytes: 1024 * 1024,
+      headers: { accept: "text/plain, */*;q=0.5" },
+    }).then((got) => got.text);
+  for (const item of single) {
+    try {
+      const text = await ask(item);
+      const hash = hashFromSums(text, asset.name) || hashFromSums(text, "");
+      if (hash) return hash;
+    } catch {
+      /* the next sidecar */
+    }
+  }
+  for (const item of lists.slice(0, 3)) {
+    try {
+      const hash = hashFromSums(await ask(item), asset.name);
+      if (hash) return hash;
+    } catch {
+      /* the next list */
+    }
+  }
+  return "";
+}
+
+/**
+ * The newest final release of a GitHub repo read from its public pages, as `pickGithubRelease` would answer from the
+ * API: the tags come from releases.atom (or, failing that, the /releases/latest redirect), a tag is taken when it fits
+ * `tagPattern`, `cap` and the pre-release rule, and the files and their digests from the release's asset fragment.
+ * A file with no printed digest is looked up in a sidecar of the same release; with none, it has no digest and the
+ * caller's own rules decide (nothing is installed unchecked).
+ */
+async function githubWebRelease(s, ctx = {}) {
+  if (!REPO_NAME.test(String(s.repo))) throw new Error("the repository name is not owner/name");
+  const base = { fetchImpl: ctx.fetchImpl, timeout: ctx.timeout };
+  let tags = [];
+  let failure = null;
+  try {
+    const feed = await httpGet(`https://github.com/${s.repo}/releases.atom`, {
+      ...base,
+      headers: { accept: ATOM_ACCEPT },
+    });
+    tags = atomTags(feed.text);
+  } catch (error) {
+    failure = error;
+  }
+  if (!tags.length) {
+    try {
+      const probe = await httpGet(`https://github.com/${s.repo}/releases/latest`, {
+        ...base,
+        bodyless: true,
+      });
+      const tag = decodeURIComponent(String(probe.url || "").split("/tag/")[1] || "").split("?")[0];
+      if (tag) tags = [tag];
+    } catch (error) {
+      failure = failure || error;
+    }
+  }
+  if (!tags.length) throw failure || new Error("the release feed lists no release");
+  const tagRe = s.tagPattern ? new RegExp(s.tagPattern) : null;
+  const candidates = [];
+  let newer = "";
+  for (const tag of tags) {
+    if (tagRe && !tagRe.test(tag)) continue;
+    let version;
+    try {
+      version = stripTag(tag, s.strip);
+    } catch {
+      continue;
+    }
+    if (!s.allowPrerelease && !isStableVersion(version)) continue;
+    if (s.cap && compareByKind(s.compare, version, s.cap) >= 0) {
+      if (!newer || compareByKind(s.compare, version, newer) > 0) newer = version;
+      continue;
+    }
+    candidates.push({ tag, version });
+  }
+  candidates.sort(
+    (a, b) =>
+      compareByKind(s.compare, b.version, a.version) ||
+      compareNumberLists(intRuns(b.tag), intRuns(a.tag)),
+  );
+  if (!candidates.length) throw noMatch(`no release of ${s.repo} is final and fits the rules`);
+  const wantsFile = Boolean(s.asset);
+  let lastPage = null;
+  for (const cand of candidates.slice(0, WEB_RELEASE_PAGES)) {
+    let assets = [];
+    try {
+      const fragment = `https://github.com/${s.repo}/releases/expanded_assets/${encodeURIComponent(cand.tag)}`;
+      let at = 1;
+      for (;;) {
+        const page = await httpGet(at > 1 ? `${fragment}?page=${at}` : fragment, {
+          ...base,
+          headers: { accept: "text/html, */*;q=0.5" },
+          maxBytes: WEB_ASSET_PAGE_BYTES,
+        });
+        assets = assets.concat(parseExpandedAssets(page.text, s.repo, cand.tag));
+        const next =
+          at <= WEB_ASSET_EXTRA_PAGES ? nextAssetPage(page.text, s.repo, cand.tag, at) : 0;
+        if (!next) break;
+        at = next;
+      }
+    } catch (error) {
+      lastPage = error;
+      if (wantsFile) continue;
+    }
+    let picked;
+    try {
+      picked = pickGithubRelease(
+        [
+          {
+            tag_name: cand.tag,
+            assets: assets.map((a) => ({
+              name: a.name,
+              browser_download_url: a.url,
+              size: a.bytes,
+              digest: a.sha256 ? `sha256:${a.sha256}` : null,
+              state: "uploaded",
+            })),
+          },
+        ],
+        { ...s, cap: undefined },
+      );
+    } catch (error) {
+      if (error?.policy) continue;
+      throw error;
+    }
+    if (picked.asset && !isSha(picked.asset.sha256)) {
+      const hash = await releaseSidecarDigest(picked.assets, picked.asset, base).catch(() => "");
+      if (hash) {
+        picked.asset = { ...picked.asset, sha256: hash };
+        picked.assets = picked.assets.map((a) => (a.name === picked.asset.name ? picked.asset : a));
+        picked.digestSource = "vendor-sums";
+      }
+    }
+    return { ...picked, ...(newer ? { newerMajor: newer } : {}) };
+  }
+  if (lastPage) throw lastPage;
+  throw noMatch(`no release of ${s.repo} is final and has the wanted file`);
+}
+
+/** Commit of the newest entry of a commits atom feed (the 40-hex sha), or "". */
+const atomCommit = (xml) => asHex40(/\/commit\/([a-f0-9]{40})/i.exec(String(xml || ""))?.[1]);
+
+/**
+ * One file of a GitHub repository at its newest commit, read from the public pages: the commit from the branch's
+ * commits.atom, the bytes from raw.githubusercontent.com at that commit. With no API there is no git blob id, so the
+ * file counts as checked only when `crossCheck` (the project's own site, another host) serves the very same bytes: the
+ * answer then carries their SHA-256 and the cross-check address as a second road. With no `crossCheck` the answer
+ * carries no digest and the caller's own first-seen rule decides.
+ */
+async function githubWebCommit(s, ctx = {}) {
+  const branch = String(s.branch || "main");
+  const path = String(s.path || "");
+  if (!REPO_NAME.test(String(s.repo)) || !SAFE_PATH.test(path) || path.split("/").includes(".."))
+    throw new Error("the repository or the file path is not plain");
+  const base = { fetchImpl: ctx.fetchImpl, timeout: ctx.timeout };
+  const feed = await httpGet(
+    `https://github.com/${s.repo}/commits/${encodeURIComponent(branch)}.atom`,
+    { ...base, headers: { accept: ATOM_ACCEPT } },
+  );
+  const commit = atomCommit(feed.text);
+  if (!commit) throw new Error("the branch feed names no commit");
+  const url = `https://raw.githubusercontent.com/${s.repo}/${commit}/${path}`;
+  const cross = (Array.isArray(s.crossCheck) ? s.crossCheck : []).map(httpsUrl).slice(0, 2);
+  let sha256 = "";
+  if (cross.length) {
+    const hashOf = async (address) => {
+      const got = await httpGet(address, { ...base, maxBytes: MAX_BODY_BYTES });
+      return nodeCrypto.createHash("sha256").update(Buffer.from(got.text, "utf8")).digest("hex");
+    };
+    const mine = await hashOf(url);
+    let same = false;
+    for (const address of cross) {
+      try {
+        if ((await hashOf(address)) === mine) {
+          same = true;
+          break;
+        }
+      } catch {
+        /* the next copy */
+      }
+    }
+    if (!same) throw new Error("the official copies of the file could not be matched");
+    sha256 = mine;
+  }
+  const asset = { name: path.split("/").pop(), url, bytes: 0, sha256, state: "uploaded" };
+  return {
+    version: commit,
+    tag: commit,
+    assets: [asset],
+    asset,
+    ...(cross.length ? { mirrors: cross } : {}),
+    digestSource: sha256 ? "vendor-sums" : "none",
+  };
+}
+
 const RESOLVER_READERS = {
   "github-releases": async (s, ctx) => {
     if (!REPO_NAME.test(String(s.repo))) throw new Error("the repository name is not owner/name");
@@ -1599,6 +2269,8 @@ const RESOLVER_READERS = {
     if (got.notModified) return got;
     return { ...got, value: pickGithubRelease(parseJson(got.text, "api.github.com"), s) };
   },
+  "github-web": async (s, ctx) => ({ value: await githubWebRelease(s, ctx) }),
+  "github-commit-web": async (s, ctx) => ({ value: await githubWebCommit(s, ctx) }),
   "github-commit": async (s, ctx) => {
     const branch = String(s.branch || "main");
     const path = String(s.path || "");
@@ -2136,6 +2808,8 @@ const SOURCE_FIELDS = {
   feed: ["id"],
   "github-releases": ["repo"],
   "github-commit": ["repo", "path"],
+  "github-web": ["repo"],
+  "github-commit-web": ["repo", "path"],
   "hf-file": ["repo", "file"],
   "pypi-wheel": ["name"],
   "pypi-index-json": ["url", "name"],
@@ -2168,6 +2842,7 @@ const KNOWN_ROW_FIELDS = new Set([
   "maxBytes",
   "licence",
   "onDemand",
+  "firstSeenOk",
 ]);
 
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -2304,6 +2979,8 @@ function rowProblem(row) {
   if (row.licence !== undefined && !isText(row.licence)) return `"licence" must be text`;
   if (row.onDemand !== undefined && typeof row.onDemand !== "boolean")
     return `"onDemand" must be true or false`;
+  if (row.firstSeenOk !== undefined && typeof row.firstSeenOk !== "boolean")
+    return `"firstSeenOk" must be true or false`;
   if (row.allowPrerelease !== undefined && typeof row.allowPrerelease !== "boolean")
     return `"allowPrerelease" must be true or false`;
   if (row.verify !== undefined) {
@@ -2955,6 +3632,9 @@ module.exports = {
   resolveFeed,
   clearFeedCache,
   githubRelease,
+  createEtagCache,
+  etagCacheFor,
+  useEtagRoot,
   feedFailure,
   hashFromSums,
   parseWingetUpgrade,
@@ -2965,6 +3645,7 @@ module.exports = {
   MANUAL_MIN_MS,
   SOURCE_TIMEOUT_MS,
   compareVersions,
+  isNewerVersion,
   createFeedStore,
   storeFor,
   MAX_BODY_BYTES,
@@ -2996,6 +3677,11 @@ module.exports = {
   parsePypiSimple,
   parseGithubRelease,
   parseAtomTag,
+  atomTags,
+  parseExpandedAssets,
+  githubWebRelease,
+  githubWebCommit,
+  retryAfterMs,
   parseGithubList,
   parseHfModel,
   // resolver building blocks (electron/pin-resolver.cjs)

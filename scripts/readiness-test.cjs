@@ -333,8 +333,11 @@ function launch(app, label, { select = true, launchNo = 0 } = {}) {
       settled = true;
       clearTimeout(timer);
       clearInterval(poll);
+      // The kernel's own stdout and stderr (the app writes them to <root>/logs/kernel-output.log), read before the
+      // next launch starts the file again.
+      const kernelLog = kernelBind.tailKernelOutput(FRIDAY_ROOT, KERNEL_LOG_LINES);
       launchHarness.killTree(child);
-      resolve(result);
+      resolve({ ...result, kernelLog });
     };
     const timer = setTimeout(() => {
       takeMarker();
@@ -417,20 +420,25 @@ function restartReportLine(second, first) {
     .join("; ");
   // The last lines that name the kernel, Python or an error say why a launch had no kernel; the final line alone
   // (an IPC handler message) did not.
-  const why = [second && second.output, first && first.output]
+  // The kernel's own last lines say the most (its error, a stack dump, how it ended); the app's lines are the fallback.
+  const ownLog = ((second && second.kernelLog) || (first && first.kernelLog) || []).filter(Boolean);
+  const appWhy = [second && second.output, first && first.output]
     .filter(Boolean)
     .join("\n")
     .split(/\r?\n/)
     .map((row) => row.trim())
     .filter((row) => /kernel|python|traceback|address already in use|database is locked/i.test(row))
-    .slice(-3)
+    .slice(-3);
+  const why = (ownLog.length ? ownLog.map((row) => row.trim()).slice(-4) : appWhy)
     .join(" | ")
     .slice(-500);
   const leak =
     second && second.leak && second.leak.ok === false
       ? `leak ${(second.leak.alive || []).join(",")}`
       : "leak none";
-  const tail = [second && second.output, first && first.output].filter(Boolean).join("\n");
+  const tail = [...ownLog, second && second.output, first && first.output]
+    .filter(Boolean)
+    .join("\n");
   const cause = kernelBind.classifyKernelExit({
     code: second && second.exitCode,
     text: `${details}\n${tail}`,
@@ -499,6 +507,9 @@ function seedChromaCache(rootDir, candidates) {
   return "";
 }
 
+/** Lines of the kernel's own output kept in the console group and in the report. */
+const KERNEL_LOG_LINES = 60;
+
 /** Plain console lines for a failed launch: exit code, an embedding note when the log names the model, last lines. */
 function launchFailureLines(label, result, tailCount = 60) {
   const text = String((result && result.output) || "");
@@ -510,6 +521,18 @@ function launchFailureLines(label, result, tailCount = 60) {
     out.push("memory-embed: the log names the embedding model (Chroma/ONNX); see the lines below");
   }
   out.push(...lines.slice(-tailCount));
+  // What the kernel process itself printed (stdout, stderr, its launcher lines and any stack dump), not the app's.
+  const own = Array.isArray(result && result.kernelLog) ? result.kernelLog : [];
+  if (own.length) {
+    out.push(
+      `--- kernel process output (${kernelBind.KERNEL_OUTPUT_FILE}, last ${own.length} lines) ---`,
+    );
+    out.push(...own.slice(-tailCount));
+  } else {
+    out.push(
+      `--- kernel process output: none (no ${kernelBind.KERNEL_OUTPUT_FILE} under the FRIDAY folder) ---`,
+    );
+  }
   out.push("::endgroup::");
   return out;
 }
@@ -755,6 +778,7 @@ async function runReadinessHarness() {
     stages,
     environment: env,
     output: (first.output || "").slice(-8000),
+    kernelLog: { first: first.kernelLog || [], second: (second && second.kernelLog) || [] },
     hang: first.hang || null,
     rootCause: firstHung ? (first.hang && first.hang.line) || first.error : "",
     restart: {

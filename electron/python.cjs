@@ -93,13 +93,21 @@ function launcherMinors(policy = runtimePolicy(), fit = "") {
  * interpreters plus the official per-user / machine-wide folders. Detection
  * only — an already installed supported Python is reused, never replaced.
  */
-function windowsInstalledPythons() {
+async function windowsInstalledPythons() {
   if (!WIN) return [];
   const found = [];
   try {
-    const { execFileSync } = require("child_process");
+    // Asynchronous: a slow registry or a virus scanner must never freeze the main process while the window loads.
+    const { execFile } = require("child_process");
     const read = (args) =>
-      execFileSync("reg", args, { encoding: "utf8", timeout: 8000, windowsHide: true });
+      new Promise((resolve, reject) => {
+        execFile(
+          "reg",
+          args,
+          { encoding: "utf8", timeout: 8000, windowsHide: true },
+          (error, stdout) => (error ? reject(error) : resolve(String(stdout))),
+        );
+      });
     for (const hive of ["HKCU", "HKLM"]) {
       for (const key of [
         `${hive}\\Software\\Python\\PythonCore`,
@@ -107,7 +115,7 @@ function windowsInstalledPythons() {
       ]) {
         let listing = "";
         try {
-          listing = read(["query", key]);
+          listing = await read(["query", key]);
         } catch {
           continue;
         }
@@ -115,7 +123,7 @@ function windowsInstalledPythons() {
           const version = line.trim().split("\\").pop();
           if (!/^\d+\.\d+/.test(version || "")) continue;
           try {
-            const value = read(["query", `${key}\\${version}\\InstallPath`, "/ve"]);
+            const value = await read(["query", `${key}\\${version}\\InstallPath`, "/ve"]);
             const match = value.match(/REG_SZ\s+(.+)/);
             if (match) found.push(path.join(match[1].trim(), "python.exe"));
           } catch {
@@ -473,10 +481,9 @@ async function resolvePython(projectRoot = null, force = false) {
       return found;
     }
   }
-  // Registry interpreters are last. Scanning them is synchronous, so a working
-  // venv must not wait on reg.exe during startup.
+  // Registry interpreters are last, so a working venv never waits on reg.exe during startup.
   if (WIN) {
-    for (const exe of windowsInstalledPythons()) {
+    for (const exe of await windowsInstalledPythons()) {
       const found = await probe({ exe, prefix: [] });
       if (found) {
         cached = found;

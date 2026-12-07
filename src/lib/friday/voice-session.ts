@@ -1369,6 +1369,9 @@ export function cloudSpeechAllowed(input: {
   return input.optedIn === true && input.sensitive !== true;
 }
 
+/** The share of the nominal memory a PC reports (`ramSlack` of config/setup-thresholds.json): an 8 GB PC reads about 7.7 GB. */
+const RAM_SLACK = 0.93;
+
 /**
  * Model size for the existing faster-whisper worker.
  * The live default stays the requested model unless auto tiering is on and
@@ -1386,19 +1389,33 @@ export function applySttTier(input: {
    * the caller did not say and the card counts as big enough; under 3 GB the CPU table stands.
    */
   cardVramGb?: number;
+  /** Physical cores and the measured real-time factor of large-v3-turbo int8 on this CPU (kernel/gpu_proof.py `run_cpu_bench`). */
+  cores?: number;
+  cpuBenchRtf?: number;
 }): string {
   const requested = input.requested?.trim() || "small";
   if (!input.auto || !(input.ramGb > 0)) return requested;
   // TOTAL RAM decides. A CPU-only PC listens with small from 8 GB up (medium and large-v3-turbo are never auto-loaded
-  // on the CPU); a GPU on a 16 GB PC (15 GB reported or more) with 3 GB of video memory or more on the card
-  // listens with large-v3-turbo (the same table as kernel/stt.py select_model); large-v3 is the owner's pick.
+  // on the CPU); a GPU PC with 3 GB of video memory or more on the card and 8 GB of RAM or more (15 GB when the
+  // card is unknown) listens with large-v3-turbo (the same table as kernel/stt.py select_model); large-v3 is the owner's pick.
   let tier = "small";
-  if (input.ramGb < 4) tier = "tiny";
-  else if (input.ramGb < 8) tier = "base";
-  else if (
+  if (
     input.gpu &&
-    input.ramGb >= 15 &&
-    (input.cardVramGb === undefined || input.cardVramGb >= 3)
+    // A known card needs 8 GB of RAM for turbo on the card (an 8 GB PC reports about 7.7 GB: the line is drawn with the
+    // slack of config/setup-thresholds.json); an unknown card keeps the 15 GB rule.
+    (input.cardVramGb === undefined
+      ? input.ramGb >= 15
+      : input.cardVramGb >= 3 && input.ramGb >= 8 * RAM_SLACK)
+  )
+    tier = "large-v3-turbo";
+  else if (
+    !input.gpu &&
+    // A CPU PC with 24 GB of RAM and 8 physical cores listens with turbo only when the measured bench is 0.5 of real
+    // time or faster (kernel/stt.py `cpu_promotion_ok`); no measurement is no promotion.
+    input.ramGb >= 24 &&
+    (input.cores ?? 0) >= 8 &&
+    (input.cpuBenchRtf ?? 0) > 0 &&
+    (input.cpuBenchRtf ?? 0) <= 0.5
   )
     tier = "large-v3-turbo";
   if (input.battery && tier === "large-v3-turbo") tier = "small";

@@ -11,8 +11,8 @@
  * carry what the stage did, for the closing table of `npm run setup` (scripts/setup-notices.cjs --result setup):
  * `counts: { installed, kept, skipped }` and `skipped: [{ item, reason }]`.
  *
- * The hardware fingerprint is the CPU, the memory, the system and the GPU (name and video memory), so a new graphics
- * card or a RAM change invalidates every stamp. A stage that also depends on its inputs (the configs it reads, its own
+ * The hardware fingerprint is the PC's stable identity (electron/pc-identity.cjs, read from pc-measure.json: CPU, cores,
+ * memory, graphics cards and driver, Windows build), so a RAM, processor or Windows build change invalidates every stamp at once, and a new NVIDIA card or driver does once the Doctor's short check, `--remeasure` or an install stage has refreshed the record. A stage that also depends on its inputs (the configs it reads, its own
  * script, the FRIDAY folder, the Python version) builds its own with fingerprintOf(...parts) and passes it to both
  * record and fresh.
  *
@@ -28,10 +28,10 @@
 "use strict";
 
 const crypto = require("node:crypto");
+const { updateJson, readJsonSafe } = require("./atomic-json.cjs");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { spawnSync } = require("node:child_process");
 const { PREFIX } = require("./console-table.cjs");
 
 const FILE_NAME = "verified-stamps.json";
@@ -45,50 +45,54 @@ function verifiedMinutes(env = process.env) {
   return Number.isFinite(value) && value > 0 ? value : STAGE_MINUTES;
 }
 
-let gpuCache = null;
-/**
- * The graphics card as `name|video memory MB` ("" when none is found): nvidia-smi first, then (Windows) the video
- * controller list. FRIDAY_GPU_FINGERPRINT overrides it (a test, or a machine where the probes are slow). Read once per
- * process; never throws.
- */
-function gpuIdentity() {
-  const given = process.env.FRIDAY_GPU_FINGERPRINT;
-  if (given !== undefined) return String(given);
-  if (gpuCache !== null) return gpuCache;
-  const ask = (command, args) => {
-    try {
-      const r = spawnSync(command, args, { encoding: "utf8", timeout: 6000, windowsHide: true });
-      return r.status === 0 ? String(r.stdout || "").trim() : "";
-    } catch {
-      return "";
-    }
-  };
-  let found = ask("nvidia-smi", ["--query-gpu=name,memory.total", "--format=csv,noheader,nounits"]);
-  if (!found && process.platform === "win32") {
-    found = ask("powershell", [
-      "-NoProfile",
-      "-Command",
-      "(Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }) -join ';'",
-    ]);
+const electronModule = require("./electron-module.cjs");
+
+/** The identity the PC measurement recorded (<root>/runtime/pc-measure.json), or null: no record, no identity. */
+function recordedIdentity(root) {
+  try {
+    // The one accessor of the PC identity (scripts/setup-ledger.cjs pcIdentity); "" means no usable record.
+    return require("./setup-ledger.cjs").pcIdentity(root || defaultRoot()) || null;
+  } catch {
+    return null;
   }
-  gpuCache = found.replace(/\s+/g, " ");
-  return gpuCache;
 }
 
 /**
- * The hardware of this PC as one short hash: CPU model and count, memory in whole GB, system, architecture and the GPU
- * (name and video memory). `gpu` is injectable for a test.
+ * The graphics card text of the fingerprint: FRIDAY_GPU_FINGERPRINT when it is set (a test, or a PC where the owner
+ * wants to pin it), else the cards the PC measurement recorded as `name|video memory GB` ("" when none). It never
+ * runs no vendor tool or shell: the PC is measured once (scripts/prefetch-models.cjs) and every stage reads that.
  */
-function hardwareFingerprint({ cpus = os.cpus(), totalmem = os.totalmem(), gpu } = {}) {
-  const first = Array.isArray(cpus) && cpus.length ? cpus[0] : {};
-  const text = [
-    String(first.model || "").trim(),
-    Array.isArray(cpus) ? cpus.length : 0,
-    Math.round(Number(totalmem) / 1024 ** 3),
-    process.platform,
-    process.arch,
-    String(gpu === undefined ? gpuIdentity() : gpu).trim(),
-  ].join("|");
+function gpuIdentity(root) {
+  const given = process.env.FRIDAY_GPU_FINGERPRINT;
+  if (given !== undefined) return String(given);
+  try {
+    const base = root || defaultRoot();
+    const record = base ? readJsonSafe(path.join(base, "runtime", "pc-measure.json"), null) : null;
+    const gpus = Array.isArray(record?.facts?.gpus) ? record.facts.gpus : [];
+    return gpus
+      .filter((g) => g && g.integrated !== true && g.name)
+      .map((g) => `${g.name}|${g.vramGb ?? ""}`)
+      .join(";");
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * The hardware of this PC as one short hash: the stable identity of the PC measurement (electron/pc-identity.cjs: CPU
+ * model, cores, memory, graphics cards and driver, Windows build, virtual-machine flag) read from the record, never
+ * measured again here. With no record yet, the processor, memory and architecture this process can see. An explicit `gpu`
+ * text (a test) or FRIDAY_GPU_FINGERPRINT replaces the recorded cards.
+ */
+function hardwareFingerprint({ cpus = os.cpus(), totalmem = os.totalmem(), gpu, root } = {}) {
+  const given = gpu !== undefined ? gpu : process.env.FRIDAY_GPU_FINGERPRINT;
+  if (given === undefined) {
+    const recorded = recordedIdentity(root);
+    if (recorded) return recorded.slice(0, 16);
+  }
+  const identity = electronModule.load("pc-identity.cjs");
+  const own = identity.identityOf(identity.fromOs({ cpus, totalmem, arch: process.arch })).hash;
+  const text = [own, process.platform, given === undefined ? "" : String(given).trim()].join("|");
   return crypto.createHash("sha256").update(text).digest("hex").slice(0, 16);
 }
 
@@ -99,6 +103,34 @@ function fingerprintOf(...parts) {
     ...parts.map((part) => String(part == null ? "" : part)),
   ].join("\n");
   return crypto.createHash("sha256").update(text).digest("hex").slice(0, 16);
+}
+
+/**
+ * The files whose text a stage's stamp depends on, besides the hardware: a changed lock file or pin file is a changed
+ * input, so the older proof no longer counts. A stage not listed here depends on the hardware only (it builds its own
+ * fingerprint with fingerprintOf).
+ */
+const STAGE_INPUTS = {
+  "node-deps": ["package-lock.json"],
+  toolchain: ["config/toolchain-versions.json", "config/version-caps.json"],
+  "exe-packs": ["config/toolchain-manifest.json", "config/toolchain-versions.json"],
+};
+
+/** The fingerprint a stamp of `name` carries: the hardware plus the text of its lock and pin files (see STAGE_INPUTS). */
+function stageFingerprint(name, { repo = path.join(__dirname, "..") } = {}) {
+  const files = STAGE_INPUTS[String(name || "").trim()];
+  if (!files) return hardwareFingerprint();
+  const texts = files.map((file) => {
+    try {
+      return crypto
+        .createHash("sha256")
+        .update(fs.readFileSync(path.join(repo, file)))
+        .digest("hex");
+    } catch {
+      return "absent";
+    }
+  });
+  return fingerprintOf(...texts);
 }
 
 function defaultRoot() {
@@ -115,12 +147,8 @@ function stampFile(root) {
 }
 
 function readAll(file) {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
-  } catch {
-    return {};
-  }
+  const parsed = readJsonSafe(file, null);
+  return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
 }
 
 const whole = (value) =>
@@ -151,31 +179,23 @@ function cleanSkipped(list) {
 }
 
 /** Stamp `name` as verified now. Returns true when the stamp was written. */
-function record(
-  name,
-  {
-    root,
-    by = "setup",
-    now = Date.now(),
-    fingerprint = hardwareFingerprint(),
-    counts,
-    skipped,
-  } = {},
-) {
+function record(name, { root, by = "setup", now = Date.now(), fingerprint, counts, skipped } = {}) {
   const file = stampFile(root);
   const key = String(name || "").trim();
   if (!file || !key) return false;
+  if (fingerprint === undefined) fingerprint = stageFingerprint(key);
   try {
-    const all = readAll(file);
-    all[key] = {
-      at: new Date(now).toISOString(),
-      by: String(by),
-      fingerprint,
-      ...(counts ? { counts: cleanCounts(counts) } : {}),
-      ...(Array.isArray(skipped) && skipped.length ? { skipped: cleanSkipped(skipped) } : {}),
-    };
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, `${JSON.stringify(all, null, 2)}\n`);
+    updateJson(file, (current) => {
+      const all = current && !Array.isArray(current) ? current : {};
+      all[key] = {
+        at: new Date(now).toISOString(),
+        by: String(by),
+        fingerprint,
+        ...(counts ? { counts: cleanCounts(counts) } : {}),
+        ...(Array.isArray(skipped) && skipped.length ? { skipped: cleanSkipped(skipped) } : {}),
+      };
+      return all;
+    });
     return true;
   } catch {
     return false;
@@ -187,11 +207,16 @@ function clear(name, { root } = {}) {
   const file = stampFile(root);
   if (!file) return false;
   try {
-    const all = readAll(file);
-    if (!(name in all)) return false;
-    delete all[name];
-    fs.writeFileSync(file, `${JSON.stringify(all, null, 2)}\n`);
-    return true;
+    let removed = false;
+    updateJson(file, (current) => {
+      const all = current && !Array.isArray(current) ? current : {};
+      if (name in all) {
+        delete all[name];
+        removed = true;
+      }
+      return all;
+    });
+    return removed;
   } catch {
     return false;
   }
@@ -216,23 +241,17 @@ function tally(name, counts = {}, { root, skippedRows, now = Date.now(), started
   const key = String(name || "").trim();
   if (!file || !key) return false;
   try {
-    let all = {};
-    try {
-      all = JSON.parse(fs.readFileSync(file, "utf8")) || {};
-    } catch {
-      all = {};
-    }
-    const stages = all.stages && typeof all.stages === "object" ? all.stages : {};
-    const rows = Array.isArray(skippedRows) ? cleanSkipped(skippedRows) : [];
-    stages[key] = {
-      at: new Date(now).toISOString(),
-      counts: { ...cleanCounts(counts), bytes: whole(counts.bytes), open: whole(counts.open) },
-      ...(rows.length ? { skipped: rows } : {}),
-    };
-    const begun = String(startedAt || process.env.FRIDAY_RUN_STARTED || "") || all.startedAt;
-    const out = { startedAt: begun || new Date(now).toISOString(), stages };
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, `${JSON.stringify(out, null, 2)}\n`);
+    updateJson(file, (all) => {
+      const stages = all.stages && typeof all.stages === "object" ? all.stages : {};
+      const rows = Array.isArray(skippedRows) ? cleanSkipped(skippedRows) : [];
+      stages[key] = {
+        at: new Date(now).toISOString(),
+        counts: { ...cleanCounts(counts), bytes: whole(counts.bytes), open: whole(counts.open) },
+        ...(rows.length ? { skipped: rows } : {}),
+      };
+      const begun = String(startedAt || process.env.FRIDAY_RUN_STARTED || "") || all.startedAt;
+      return { startedAt: begun || new Date(now).toISOString(), stages };
+    });
     return true;
   } catch {
     return false;
@@ -267,16 +286,36 @@ function readTally({ root, since = "" } = {}) {
 }
 
 /**
+ * The ms time this run began, from the run record (scripts/run-state.cjs, the record of the run id this process joined),
+ * else the run tally's `startedAt`, else FRIDAY_RUN_STARTED; 0 when none names one. A stage that wrote before it is not
+ * a stage of this run.
+ */
+function runStartedAt({ root, env = process.env } = {}) {
+  const parse = (value) => {
+    const ms = Date.parse(String(value || ""));
+    return Number.isFinite(ms) ? ms : 0;
+  };
+  try {
+    const run = require("./run-state.cjs").read({ root });
+    const id = String((env && env.FRIDAY_RUN_ID) || "");
+    const fromRun = run && (!id || run.runId === id) ? parse(run.startedAt) : 0;
+    if (fromRun) return fromRun;
+    const file = tallyFile(root);
+    const fromTally = file ? parse((readJsonSafe(file, null) || {}).startedAt) : 0;
+    return fromTally || parse(env && env.FRIDAY_RUN_STARTED);
+  } catch {
+    return 0;
+  }
+}
+
+/**
  * `{ minutes, by, at }` when `name` was verified at most `maxMinutes` ago on this same hardware, else null. A stamp from
  * the future (a clock moved back) is not fresh.
  */
-function fresh(
-  name,
-  maxMinutes = DEFAULT_MINUTES,
-  { root, now = Date.now(), fingerprint = hardwareFingerprint() } = {},
-) {
+function fresh(name, maxMinutes = DEFAULT_MINUTES, { root, now = Date.now(), fingerprint } = {}) {
   const file = stampFile(root);
   if (!file) return null;
+  if (fingerprint === undefined) fingerprint = stageFingerprint(name);
   const stamp = readAll(file)[String(name || "").trim()];
   if (!stamp || typeof stamp.at !== "string") return null;
   const then = Date.parse(stamp.at);
@@ -289,6 +328,9 @@ function fresh(
     by: String(stamp.by || "setup"),
     at: stamp.at,
     ...(stamp.counts ? { counts: cleanCounts(stamp.counts) } : {}),
+    ...(Array.isArray(stamp.skipped) && stamp.skipped.length
+      ? { skipped: cleanSkipped(stamp.skipped) }
+      : {}),
   };
 }
 
@@ -297,12 +339,7 @@ function fresh(
  * another PC (fingerprint differs), from the future or older than `since` (an ISO time, a number of ms or "") is left
  * out. The input of the closing table of `npm run setup`.
  */
-function readStamps({
-  root,
-  since = "",
-  now = Date.now(),
-  fingerprint = hardwareFingerprint(),
-} = {}) {
+function readStamps({ root, since = "", now = Date.now(), fingerprint } = {}) {
   const file = stampFile(root);
   if (!file) return {};
   const floor = since ? (Number.isFinite(Number(since)) ? Number(since) : Date.parse(since)) : 0;
@@ -311,7 +348,8 @@ function readStamps({
     if (!stamp || typeof stamp.at !== "string") continue;
     const then = Date.parse(stamp.at);
     if (!Number.isFinite(then) || then > now || (Number.isFinite(floor) && then < floor)) continue;
-    if (stamp.fingerprint && fingerprint && stamp.fingerprint !== fingerprint) continue;
+    const expected = fingerprint === undefined ? stageFingerprint(name) : fingerprint;
+    if (stamp.fingerprint && expected && stamp.fingerprint !== expected) continue;
     out[name] = {
       at: stamp.at,
       by: String(stamp.by || "setup"),
@@ -379,6 +417,10 @@ function runCli(argv = process.argv.slice(2), log = console.log, env = process.e
     );
   const root = flag("root");
   const fingerprint = flag("fingerprint");
+  if (command === "fingerprint") {
+    log(stageFingerprint(name));
+    return 0;
+  }
   if (command === "record") {
     const skipped = flagAll("skip").map((text) => {
       const cut = String(text).indexOf("|");
@@ -429,6 +471,9 @@ module.exports = {
   gpuIdentity,
   hardwareFingerprint,
   fingerprintOf,
+  stageFingerprint,
+  STAGE_INPUTS,
+  runStartedAt,
   readStamps,
   tally,
   readTally,

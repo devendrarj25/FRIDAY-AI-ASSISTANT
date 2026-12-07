@@ -370,10 +370,17 @@ describe("rows carry the reason and the state the closing table prints (A3-08, A
         return { ok: false, error: "empty answer" };
       },
     });
-    expect(probed).toEqual([tags.best]);
+    // both chat models (fast and best) are tested, each one named in its own line
+    expect(probed).toEqual([tags.fast, tags.best]);
     const row = r.rows.find((item: { id: string }) => item.id === "ollama-answers");
     expect(row).toMatchObject({ ok: false, error: "empty answer", optional: true });
-    expect(r.text).toMatch(/did not answer a test prompt/);
+    expect(r.text).toContain(
+      `${tags.fast} (fast chat model) is pulled but the test prompt failed: empty answer`,
+    );
+    expect(r.text).toContain(
+      `${tags.best} (best chat model) is pulled but the test prompt failed: empty answer`,
+    );
+    expect(r.text).not.toMatch(/did not answer a test prompt within/);
   });
 
   it("a 404 for a model Ollama does not hold is a skipped row, not a failure", async () => {
@@ -406,7 +413,7 @@ describe("no printed line promises what the code does not do (A3-05, A5-2, A5-3)
     expect(r.text).toMatch(/npm run doctor/);
   });
 
-  it("the upgrade offer is the plain ollama pull command", async () => {
+  it("an older installed model stays on disk and the better one is pulled, never offered as a command to run", async () => {
     const dir = temp();
     const logs: string[] = [];
     await prefetch.prefetch(dir, {
@@ -417,10 +424,13 @@ describe("no printed line promises what the code does not do (A3-05, A5-2, A5-3)
       thisPc: {
         plan: {
           chat: {
-            action: "offer-upgrade",
-            use: "qwen3:4b",
-            offer: "qwen3.5:9b",
+            action: "pull",
+            use: "qwen3.5:9b",
+            installed: "qwen3:4b",
             tag: "qwen3.5:9b",
+            fastModel: { tag: "qwen3.5:2b", sizeGb: 2.7 },
+            bestModel: { tag: "qwen3.5:9b", sizeGb: 6.6 },
+            needs: { downloadGb: 6.6 },
             reason: "r",
           },
           llama: null,
@@ -443,8 +453,8 @@ describe("no printed line promises what the code does not do (A3-05, A5-2, A5-3)
       latest: async () => null,
     });
     const text = logs.join("\n");
-    expect(text).toMatch(/ollama pull qwen3\.5:9b/);
-    expect(text).not.toMatch(/Models page/);
+    expect(text).toMatch(/qwen3:4b stays on disk \(never deleted\); qwen3\.5:9b is pulled/);
+    expect(text).not.toMatch(/ollama pull qwen3\.5:9b|to use it run|Models page/);
   });
 
   it("the plan row for the speed gate says it is measured after the pull, report only", () => {
@@ -565,25 +575,53 @@ describe("the installer, the speed report and the candidate gate behave as said"
     ]);
   });
 
-  it("a best model below the plan's speed floor is reported with the command, and nothing is changed", async () => {
-    const lines: string[] = [];
-    const rows = await prefetch.ensureOllama("C:/friday", null, {
-      log: (line: string) => lines.push(line),
-      deps: {
-        fetch: async () => ({ ok: true, json: async () => ({ models: [] }) }),
-        pull: async () => ({ ok: true }),
-        chat: {
-          ...pair(),
-          speedGate: { minTokPerS: 4, fallbackBest: tags.fast },
+  it("a best model below the plan's speed floor moves one step down when the plan names one, and says so when it does not", async () => {
+    const run = async (rechat?: (list: unknown[], measured: Record<string, number>) => unknown) => {
+      const lines: string[] = [];
+      const pulled: string[] = [];
+      const rows = await prefetch.ensureOllama("C:/friday", null, {
+        log: (line: string) => lines.push(line),
+        deps: {
+          fetch: async () => ({ ok: true, json: async () => ({ models: [] }) }),
+          pull: async (tag: string) => {
+            pulled.push(tag);
+            return { ok: true };
+          },
+          chat: {
+            ...pair(),
+            speedGate: { minTokPerS: 4, fallbackBest: tags.fast },
+          },
+          answers: async () => ({ ok: true }),
+          speed: async () => 2.5,
+          writeSpeed: () => true,
+          ...(rechat ? { rechat } : {}),
         },
-        answers: async () => ({ ok: true }),
-        speed: async () => 2.5,
-      },
+      });
+      return { rows, lines, pulled, text: lines.join("\n") };
+    };
+    // nothing to move to: the pick stays and the line says why, never a command for the owner to run
+    const stay = await run();
+    expect(stay.rows.every((row: { ok: boolean }) => row.ok)).toBe(true);
+    expect(stay.text).toMatch(/qwen3\.5:4b runs at 2\.5 tokens\/s, below the plan floor of 4/);
+    expect(stay.text).not.toMatch(/ollama pull/);
+    // the plan made again with the measurement names the 2b only: it is the step down, and the 4b stays on disk
+    const down = await run((_list, measured) => {
+      expect(measured["qwen3.5:4b"]).toBe(2.5);
+      return {
+        action: "pull",
+        tag: tags.fast,
+        use: tags.fast,
+        fastModel: { tag: tags.fast, sizeGb: 2.7 },
+        bestModel: { tag: tags.fast, sizeGb: 2.7 },
+        needs: { downloadGb: 2.7 },
+        memory: { usableGb: 4 },
+      };
     });
-    expect(rows.every((row: { ok: boolean }) => row.ok)).toBe(true);
-    const text = lines.join("\n");
-    expect(text).toMatch(/qwen3\.5:4b runs at 2\.5 tokens\/s, below the plan floor of 4/);
-    expect(text).toContain(`ollama pull ${tags.fast}`);
+    expect(down.text).toMatch(
+      /moves one step down to qwen3\.5:2b \(qwen3\.5:4b stays on disk, never deleted\)/,
+    );
+    expect(down.rows.some((row: { id: string }) => row.id === "qwen3.5:4b")).toBe(true);
+    expect(down.text).not.toMatch(/ollama pull/);
   });
 
   it("the candidates step stops with a named reason when the disk cannot hold them", async () => {
@@ -619,7 +657,7 @@ describe("the installer, the speed report and the candidate gate behave as said"
     expect(out).toHaveLength(1);
     expect(out[0]).toMatchObject({ id: "candidates", ok: true, skipped: true });
     expect(out[0].reason).toMatch(/not enough free disk space \(3\.0 GB free/);
-    expect(lines.join("\n")).toMatch(/Candidates skipped: not enough free disk space/);
+    expect(lines.join("\n")).toMatch(/Candidates not fetched: not enough free disk space/);
   });
 
   it("measureThisPc hands the plan the Ollama drive's free space (C4)", () => {

@@ -16,6 +16,8 @@ export function WorkspaceSetup({ onDone }: { onDone?: (root: string) => void }) 
   const [path, setPath] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The recorded FRIDAY folder that could not be reached (a disk not connected, a folder moved).
+  const [stale, setStale] = useState<string | null>(null);
 
   // Suggest a sensible default: the install-time folder when the desktop shell
   // knows one, otherwise the classic FRIDAY location.
@@ -23,13 +25,20 @@ export function WorkspaceSetup({ onDone }: { onDone?: (root: string) => void }) 
     let active = true;
     const desktop = (
       window as unknown as {
-        friday?: { paths?: () => Promise<{ workspace: string | null; userData: string }> };
+        friday?: {
+          paths?: () => Promise<{
+            workspace: string | null;
+            staleWorkspace?: string | null;
+            userData: string;
+          }>;
+        };
       }
     ).friday;
     void desktop
       ?.paths?.()
       .then((p) => {
         if (active && p?.workspace) setPath(p.workspace);
+        if (active && p?.staleWorkspace) setStale(p.staleWorkspace);
       })
       .catch(() => undefined);
     return () => {
@@ -47,9 +56,7 @@ export function WorkspaceSetup({ onDone }: { onDone?: (root: string) => void }) 
     }
   };
 
-  const confirm = async () => {
-    const value = path.trim();
-    if (!value) return;
+  const open = async (value: string) => {
     setBusy(true);
     setError(null);
     try {
@@ -60,6 +67,11 @@ export function WorkspaceSetup({ onDone }: { onDone?: (root: string) => void }) 
     } finally {
       setBusy(false);
     }
+  };
+
+  const confirm = async () => {
+    const value = path.trim();
+    if (value) await open(value);
   };
 
   return (
@@ -77,6 +89,27 @@ export function WorkspaceSetup({ onDone }: { onDone?: (root: string) => void }) 
               </p>
             </div>
           </div>
+
+          {stale ? (
+            <div
+              role="alert"
+              className="mt-4 flex items-start justify-between gap-3 rounded-md border border-destructive/40 p-3 text-xs"
+            >
+              <p>
+                The FRIDAY folder {stale} is not available (drive not connected?). Reconnect it and
+                press Retry, or choose another folder.
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                className="shrink-0"
+                disabled={busy}
+                onClick={() => open(stale)}
+              >
+                Retry
+              </Button>
+            </div>
+          ) : null}
 
           <label className="label-xs mt-6 block text-muted-foreground" htmlFor="root">
             Primary folder

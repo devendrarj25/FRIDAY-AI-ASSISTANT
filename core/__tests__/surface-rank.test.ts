@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ensembleAllowed,
   hedgeAllowed,
   rankForSurface,
   surfaceRank,
@@ -48,7 +49,12 @@ describe("surface rank", () => {
       "slow-strong",
       "fast-light",
     ]);
-    expect(hedgeAllowed("voice")).toBe(false);
+    // Voice may hedge too now: the policy only refuses where a leg would break a firewall.
+    expect(hedgeAllowed("voice")).toBe(true);
     expect(hedgeAllowed("chat")).toBe(true);
+    expect(hedgeAllowed("other")).toBe(false);
+    expect(ensembleAllowed("voice")).toBe(false);
+    expect(ensembleAllowed("chat")).toBe(true);
+    expect(ensembleAllowed("chat", { sensitive: true })).toBe(false);
   });
 });

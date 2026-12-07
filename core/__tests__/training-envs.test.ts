@@ -92,8 +92,9 @@ describe("training envs manifest", () => {
     expect(byName("friday-train-brain").requires).toEqual({
       gpu: "nvidia",
       minComputeCap: 7.5,
-      minDriver: "525.60",
+      minDriver: JSON.parse(read("config/gpu-driver-floors.json")).nvidia.unusableBelow,
     });
+    expect(byName("friday-train-brain").requires?.minDriver).toBe("527.41");
   });
 
   it("holds the headline packages, each at the version its lock file names", () => {
@@ -234,12 +235,23 @@ describe("the Lite kit", () => {
 
   it("the policy of the Full kit is data: 6 GB video memory, 60 GB free disk, three envs", () => {
     const policy = (manifest as unknown as { kitPolicy: Record<string, unknown> }).kitPolicy;
-    expect(policy).toEqual({
+    expect(policy).toMatchObject({
       fullKit: ["friday-train-brain", "friday-train-voice", "friday-train-memory"],
       minVramMb: 6000,
       minFreeDiskGb: 60,
+      // capability-driven (R10): the CPU envs need memory and disk, no card; LLaMA-Factory has its own floors
+      minRamGb: 16,
+      cpuEnvMinFreeDiskGb: 25,
+      trainerMinVramMb: 12000,
+      trainerMinFreeDiskGb: 80,
       switch: "FRIDAY_SETUP_TRAINING",
     });
+    for (const name of ["friday-train-voice", "friday-train-memory"]) {
+      const env = manifest.envs.find((e) => e.name === name) as unknown as {
+        requires: Record<string, unknown>;
+      };
+      expect(env.requires, name).toEqual({ minRamGb: 16, minFreeDiskGb: 25 });
+    }
   });
 });
 

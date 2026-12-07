@@ -518,8 +518,16 @@ describe("the specs work with the real pin resolver (fixtures stand in for the s
     const commit = "a".repeat(40);
     const blob = "b".repeat(40);
     const spec = pack.specFor(getPip as never, { policy }) as { sources: Array<Json> };
-    expect(spec.sources.map((source: Json) => source["kind"])).toEqual(["github-commit"]);
+    expect(spec.sources.map((source: Json) => source["kind"])).toEqual([
+      "github-commit",
+      "github-commit-web",
+    ]);
     expect(spec.sources[0]).toMatchObject({ repo: "pypa/get-pip", path: "public/get-pip.py" });
+    expect(spec.sources[1]).toMatchObject({
+      repo: "pypa/get-pip",
+      path: "public/get-pip.py",
+      crossCheck: ["https://bootstrap.pypa.io/get-pip.py"],
+    });
     const got = await resolver.resolve(spec, {
       root: temp(),
       fetchImpl: routes({
@@ -555,5 +563,67 @@ describe("the specs work with the real pin resolver (fixtures stand in for the s
       fetchImpl: routes({ "https://www.python.org/ftp/python/": '<a href="3.15.0/">3.15.0/</a>' }),
     });
     expect(only315["ok"]).toBe(false);
+  });
+});
+
+describe("a second pass for packs whose source was limited", () => {
+  it("asks only the limited pack again after a pause and stages it when the second answer fits", async () => {
+    const dir = temp();
+    const { resolver, calls } = makeResolver(world(), {});
+    let nodeAsked = 0;
+    const base = resolver.resolve as (spec: Json, o: Json) => Promise<Json>;
+    const limited = {
+      ...resolver,
+      resolve: async (spec: Json, o: Json) => {
+        if (spec["id"] === "FRIDAY Node" && (nodeAsked += 1) === 1)
+          return {
+            ok: false,
+            reason: "no official source gave an answer (api.github.com answered 403)",
+          };
+        return base(spec, o);
+      },
+    };
+    const logs: string[] = [];
+    const result = await stage.resolveAndStage({
+      manifest: fixtureManifest(),
+      root: dir,
+      runId: "build-2",
+      resolver: limited,
+      policy,
+      cacheDir: path.join(dir, ".cache"),
+      stageDir: path.join(dir, "resources"),
+      log: (line: string) => logs.push(line),
+      env: { FRIDAY_WHEELHOUSE: "0" },
+    });
+    expect(nodeAsked).toBe(2);
+    expect(calls.resolve.filter((c) => c.id === "FRIDAY Python embed")).toHaveLength(1);
+    expect(logs.join("\n")).toMatch(/FRIDAY Node|node-win: a source was limited/);
+    expect(result).toBeTruthy();
+  });
+
+  it("still stops with the reason when the second answer fails too", async () => {
+    const dir = temp();
+    const { resolver } = makeResolver(world(), {});
+    const base = resolver.resolve as (spec: Json, o: Json) => Promise<Json>;
+    const limited = {
+      ...resolver,
+      resolve: async (spec: Json, o: Json) =>
+        spec["id"] === "FRIDAY Node"
+          ? { ok: false, reason: "github-commit: api.github.com answered 403" }
+          : base(spec, o),
+    };
+    await expect(
+      stage.resolveAndStage({
+        manifest: fixtureManifest(),
+        root: dir,
+        runId: "build-3",
+        resolver: limited,
+        policy,
+        cacheDir: path.join(dir, ".cache"),
+        stageDir: path.join(dir, "resources"),
+        log: () => {},
+        env: { FRIDAY_WHEELHOUSE: "0" },
+      }),
+    ).rejects.toThrow(/FAILED node-win: .*403/);
   });
 });

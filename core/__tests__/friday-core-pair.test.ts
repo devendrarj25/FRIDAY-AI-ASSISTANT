@@ -61,15 +61,18 @@ describe("pickPair: fast and best by total RAM", () => {
     }
   });
 
-  it("an 8 GB PC keeps the small chat tier (the 0.8b) as fast and has no best; from 11 GB the 2b", () => {
-    const pair = core.pickPair(8);
-    expect(pair).toMatchObject({ ok: true, fast: null, best: null });
-    expect(pair.fallback).toMatchObject({ tag: "qwen3.5:0.8b" });
-    expect(core.pickPair(11).fallback).toMatchObject({ tag: "qwen3.5:2b" });
+  it("an 8 GB PC keeps the small chat tier (the 4-bit 2b) as fast and has no best; from 11 GB the 2b", () => {
+    for (const ram of [7.7, 8]) {
+      const pair = core.pickPair(ram);
+      expect(pair).toMatchObject({ ok: true, fast: null, best: null });
+      expect(pair.fallback).toMatchObject({ tier: "cpu-ram-8", tag: "qwen3.5:2b-q4_K_M" });
+    }
+    expect(core.pickPair(11).fallback).toMatchObject({ tier: "cpu-ram-12", tag: "qwen3.5:2b" });
   });
 
   it("a 12 GB PC gets the lite model fast and still no best", () => {
     expect(core.pickPair(12)).toMatchObject({ ok: true, fast: "e2b", best: null });
+    expect(variants.map((v: Variant) => v.id)).toContain("e2b");
   });
 
   it("a 32 GB PC keeps FRIDAY Core fast and FRIDAY Core Pro best", () => {
@@ -115,12 +118,18 @@ describe("pickPair: fast and best by total RAM", () => {
 
 describe("the recall tiers with the lite variant", () => {
   it("an 8 GB PC gets bge-m3 Q4_K_M and a 16 GB PC bge-m3 Q8_0 from the shipped manifest", () => {
+    expect(core.pickRecall(7.7)).toMatchObject({
+      ok: true,
+      variant: "recall-lite",
+      quant: "Q4_K_M",
+    });
     expect(core.pickRecall(8)).toMatchObject({ ok: true, variant: "recall-lite", quant: "Q4_K_M" });
     expect(core.pickRecall(14.9)).toMatchObject({ variant: "recall-lite" });
+    expect(core.pickRecall(15.8)).toMatchObject({ ok: true, variant: "recall", quant: "Q8_0" });
     expect(core.pickRecall(16)).toMatchObject({ ok: true, variant: "recall", quant: "Q8_0" });
   });
 
-  it("recall-lite is the same bge-m3 model pinned at the gpustack revision, never a brain", () => {
+  it("recall-lite is the same bge-m3 model pinned at the gpustack repository, never a brain", () => {
     const lite = manifest.variants.find((v: Variant) => v.id === "recall-lite");
     expect(lite.caps).toEqual(["embed"]);
     expect(lite.files[0]).toMatchObject({
@@ -137,7 +146,7 @@ describe("the recall tiers with the lite variant", () => {
     }
   });
 
-  it("the Install Manager recall state counts only the recall variant, not the lite one", () => {
+  it("the Install Manager recall state counts only the recall variant of this PC", () => {
     const catalog = req(path.join(root, "electron/installer-catalog.cjs"));
     const state = catalog.coreStateOf("/r", { ramGb: 16 }, { stat: () => undefined });
     expect(state.parts.map((p: { id: string }) => p.id)).toEqual(["e4b", "recall"]);

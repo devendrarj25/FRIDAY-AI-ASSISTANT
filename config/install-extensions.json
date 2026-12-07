@@ -1,5 +1,5 @@
 {
-  "$comment": "Tools added to Install Manager by data. One entry per tool; see electron/install-extensions.cjs for the allowed fields. The owner's own list is <FRIDAY folder>/config/install-extensions.user.json and an update never touches it. The tools here are the programs a FRIDAY feature runs that the built-in catalog does not install: the C and C++ compiler of the project runner (kernel/runner.py), the speech synthesiser of the offline voice fallback (kernel/stt.py). Also the tools of the agent kit that have no built-in row: fd and bat (default installs; adb already has a built-in row), and the optional yt-dlp, ExifTool, LibreOffice and Vulkan SDK (installed only when the owner asks). The Noto Sans Devanagari font has no command to detect, so it is a file probe in config/agent-toolkit.json only.",
+  "$comment": "Tools added to Install Manager by data. One entry per tool; see electron/install-extensions.cjs for the allowed fields. The owner's own list is <FRIDAY folder>/config/install-extensions.user.json and an update never touches it. The tools here are the programs a FRIDAY feature runs that the built-in catalog does not install: the C and C++ compiler of the project runner (kernel/runner.py), the speech synthesiser of the offline voice fallback (kernel/stt.py). Also the tools of the agent kit that have no built-in row: fd and bat (default installs; adb already has a built-in row), and the optional yt-dlp, ExifTool, LibreOffice, Vulkan SDK and scrcpy (installed only when the owner asks). The Noto Sans Devanagari font has no command to detect, so it is a file probe in config/agent-toolkit.json only.",
   "tools": [
     {
       "id": "GCC and G++ (WinLibs)",
@@ -21,11 +21,7 @@
       "args": ["--version"],
       "winget": "eSpeak-NG.eSpeak-NG",
       "url": "https://github.com/espeak-ng/espeak-ng",
-      "source": "github.com/espeak-ng",
-      "latest": {
-        "kind": "github",
-        "ref": "espeak-ng/espeak-ng"
-      }
+      "source": "github.com/espeak-ng"
     },
     {
       "id": "fd",
@@ -33,11 +29,7 @@
       "cmd": "fd",
       "args": ["--version"],
       "winget": "sharkdp.fd",
-      "url": "https://github.com/sharkdp/fd",
-      "latest": {
-        "kind": "github",
-        "ref": "sharkdp/fd"
-      }
+      "url": "https://github.com/sharkdp/fd"
     },
     {
       "id": "bat",
@@ -45,11 +37,7 @@
       "cmd": "bat",
       "args": ["--version"],
       "winget": "sharkdp.bat",
-      "url": "https://github.com/sharkdp/bat",
-      "latest": {
-        "kind": "github",
-        "ref": "sharkdp/bat"
-      }
+      "url": "https://github.com/sharkdp/bat"
     },
     {
       "id": "yt-dlp",
@@ -57,11 +45,7 @@
       "cmd": "yt-dlp",
       "args": ["--version"],
       "winget": "yt-dlp.yt-dlp",
-      "url": "https://github.com/yt-dlp/yt-dlp",
-      "latest": {
-        "kind": "github",
-        "ref": "yt-dlp/yt-dlp"
-      }
+      "url": "https://github.com/yt-dlp/yt-dlp"
     },
     {
       "id": "ExifTool",
@@ -86,6 +70,62 @@
       "args": ["--summary"],
       "winget": "KhronosGroup.VulkanSDK",
       "url": "https://vulkan.lunarg.com/sdk/home"
+    },
+    {
+      "id": "scrcpy",
+      "category": "Device Control",
+      "cmd": "scrcpy",
+      "args": ["--version"],
+      "winget": "Genymobile.scrcpy",
+      "url": "https://github.com/Genymobile/scrcpy"
+    },
+    {
+      "id": "just",
+      "category": "Developer Tools",
+      "cmd": "just",
+      "args": ["--version"],
+      "winget": "casey.just",
+      "url": "https://github.com/casey/just"
+    },
+    {
+      "id": "hyperfine",
+      "category": "Developer Tools",
+      "cmd": "hyperfine",
+      "args": ["--version"],
+      "winget": "sharkdp.hyperfine",
+      "url": "https://github.com/sharkdp/hyperfine"
+    },
+    {
+      "id": "qpdf",
+      "category": "Media Tools",
+      "cmd": "qpdf",
+      "args": ["--version"],
+      "winget": "QPDF.QPDF",
+      "url": "https://github.com/qpdf/qpdf"
+    },
+    {
+      "id": "Tectonic",
+      "category": "Developer Tools",
+      "cmd": "tectonic",
+      "args": ["--version"],
+      "manual": "Download the Windows zip from https://github.com/tectonic-typesetting/tectonic/releases and put tectonic.exe on PATH.",
+      "url": "https://github.com/tectonic-typesetting/tectonic"
+    },
+    {
+      "id": "delta",
+      "category": "Developer Tools",
+      "cmd": "delta",
+      "args": ["--version"],
+      "winget": "dandavison.delta",
+      "url": "https://github.com/dandavison/delta"
+    },
+    {
+      "id": "fzf",
+      "category": "Developer Tools",
+      "cmd": "fzf",
+      "args": ["--version"],
+      "winget": "junegunn.fzf",
+      "url": "https://github.com/junegunn/fzf"
     }
   ]
 }

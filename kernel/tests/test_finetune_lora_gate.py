@@ -17,6 +17,9 @@ sys.path.insert(0, str(KERNEL))
 
 import finetune_lora  # noqa: E402
 
+# The pinned converter record of the checkout (scripts/gguf-converter-lock.cjs rewrites it with the kernel constants).
+PINNED = json.loads((KERNEL.parent / "config" / "training-envs.json").read_text(encoding="utf-8"))["ggufConvert"]
+
 BASE_SHA = "a" * 64
 GOOD = {"heldout": 0.62, "safety": 0.98, "toolcall": 0.9, "language": 0.8}
 
@@ -202,7 +205,7 @@ def test_convert_runs_the_pinned_script_from_the_trainer_venv(convert_setup) -> 
     assert argv[1] == str(convert_setup["script"])
     assert argv[argv.index("--base") + 1] == convert_setup["base"]
     assert argv[-1] == str(convert_setup["adapter"])
-    assert finetune_lora.LLAMA_CPP_TAG == "b12230"
+    assert finetune_lora.LLAMA_CPP_TAG == PINNED["tag"]
 
 
 def test_convert_refuses_a_script_that_does_not_match_its_pin(convert_setup) -> None:
@@ -263,7 +266,9 @@ def make_script(tmp_path: Path, text: str = "print('x')\n") -> tuple[dict, str]:
 
 def test_the_real_convert_pin_is_a_sha256_in_code() -> None:
     assert re.fullmatch(r"[0-9a-f]{64}", finetune_lora.CONVERT_SCRIPT_SHA256 or "")
-    assert finetune_lora.LLAMA_CPP_TAG == "b12230"
+    assert finetune_lora.CONVERT_SCRIPT_SHA256 == PINNED["scriptSha256"]
+    assert finetune_lora.bundle_digest(PINNED["siblings"]) == PINNED["bundleSha256"]
+    assert finetune_lora.LLAMA_CPP_TAG == PINNED["tag"]
 
 
 def test_a_job_supplied_sha_never_overrides_the_code_pin(tmp_path: Path, monkeypatch) -> None:

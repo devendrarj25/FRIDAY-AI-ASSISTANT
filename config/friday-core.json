@@ -377,10 +377,10 @@
       "minFreeGb": 5
     },
     {
-      "tier": "cpu-ram-under-8",
-      "tag": "qwen3.5:0.8b",
+      "tier": "cpu-ram-8",
+      "tag": "qwen3.5:2b-q4_K_M",
       "minRamGb": 0,
-      "minFreeGb": 0
+      "minFreeGb": 3
     }
   ],
   "runtime": {

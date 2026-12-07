@@ -23,6 +23,23 @@
  * npm-latest-major-above (the npm `latest` tag is a stable release of a major above `major`),
  * python-fit-allows (scripts/python-fit.cjs, which reads PyPI for every kernel package, would choose that Python series;
  * the held answer names each package that blocks it), and `{ "all": [...] }` (every part must lift). An unknown kind or an unreachable registry is "unknown", never a throw.
+ *
+ * Pins of this repository itself (a hash, a tag, a date in a config file) end the same way. Their lift kinds read the
+ * pinned value from a JSON file of this repository (`file` + dotted `path`, an array is searched by the `name` of its
+ * items) and ask the official source whether the pin is stale:
+ *   github-tag-newer-than-config   the newest release tag of `repo` (b-tags such as llama.cpp's b12230) is newer than the pinned tag,
+ *   config-date-older-than         the pinned `YYYY-MM-DD` is more than `days` days old (a lock compiled, a wheelhouse checked),
+ *   python-fit-differs-from-config python-fit would now choose a newer Python series than the one pinned,
+ *   node-lts-newer-than-config     nodejs.org lists a newer LTS release (`compare` "version") or LTS major (`compare` "major"),
+ * and `{ "any": [...] }` (one part lifting is enough). Series held by a package id or a source URL (winget ids such as
+ * PostgreSQL.PostgreSQL.18, Microsoft.WindowsSDK.10.0.28000, aka.ms and Adoptium URLs with one major) end the same way:
+ *   winget-series-exists  microsoft/winget-pkgs lists a stable series folder above `series` under `path` (`p/PostgreSQL/PostgreSQL`;
+ *                         a dotted series such as 4.0 is read level by level), so a newer package id can be installed,
+ *   vendor-series-above   the official feed `feed` names a stable series above `series`: adoptium-lts (api.adoptium.net
+ *                         most_recent_lts), dotnet-lts (releases-index.json, an active LTS channel), visual-studio-channel (aka.ms/vs/<N+1>/stable/channel
+ *                         is a real channel manifest) or mariadb-stable
+ *                         (downloads.mariadb.org, a Stable major release), Lifted means: run the cap's `change` step (a generator script or a
+ * recompile), the owner's call, never a build step.
  */
 "use strict";
 
@@ -33,6 +50,7 @@ const { readCapped, DEFAULT_CAP_BYTES } = require("./capped-json.cjs");
 
 const ROOT = path.resolve(__dirname, "..");
 const CAPS_FILE = path.join(ROOT, "config", "version-caps.json");
+const NODE_INDEX = "https://nodejs.org/dist/index.json";
 const NPM = "https://registry.npmjs.org";
 const PYPI = "https://pypi.org/pypi";
 const TIMEOUT_MS = 20000;
@@ -48,6 +66,12 @@ const CAP_KINDS = Object.freeze([
   "npm-latest-newer-than",
   "npm-latest-major-above",
   "python-fit-allows",
+  "github-tag-newer-than-config",
+  "config-date-older-than",
+  "python-fit-differs-from-config",
+  "node-lts-newer-than-config",
+  "winget-series-exists",
+  "vendor-series-above",
 ]);
 
 /* ------------------------------------------------------------------ versions and ranges */
@@ -180,9 +204,124 @@ const npmManifest = (getJson, name, tag = "latest") =>
   getJson(`${NPM}/${npmName(name)}/${encodeURIComponent(tag)}`);
 const pypiPage = (getJson, name) => getJson(`${PYPI}/${encodeURIComponent(name)}/json`);
 
+/** One value of a JSON file of this repository: `file` relative to the root, `dotted` a path whose array steps match an item's `name`. */
+function configValue(file, dotted, root = ROOT) {
+  let node = JSON.parse(fs.readFileSync(path.join(root, ...String(file).split("/")), "utf8"));
+  for (const step of String(dotted).split(".")) {
+    node = Array.isArray(node) ? node.find((item) => item && item.name === step) : node?.[step];
+    if (node === undefined || node === null) throw new Error(`${file} has no ${dotted}`);
+  }
+  return node;
+}
+
+/** The newest release tag of a GitHub repository through the source chain (scripts/runners-status.cjs); null when unreadable. */
+function defaultReadTag(repo, fetchImpl = globalThis.fetch) {
+  return require("./runners-status.cjs").newestTag(repo, { fetchImpl });
+}
+
+/** python-fit asked once per registry reader, so several caps that compare against it read PyPI once. */
+const fitMemo = new WeakMap();
+function pythonFit(getJson) {
+  if (!fitMemo.has(getJson))
+    fitMemo.set(getJson, require("./python-fit.cjs").fit({ getJson, force: true }));
+  return fitMemo.get(getJson);
+}
+
 const held = (detail) => ({ state: "held", detail });
 const lifted = (detail) => ({ state: "lifted", detail });
 const unknown = (detail) => ({ state: "unknown", detail });
+
+/* ------------------------------------------------------------------ series pinned by a package id or a URL */
+
+const WINGET_PKGS_CONTENTS =
+  "https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests";
+
+/** The folder names of a `contents` listing of microsoft/winget-pkgs that are plain numbers (a series), as strings. */
+function seriesFolders(listing) {
+  return (Array.isArray(listing) ? listing : [])
+    .filter((entry) => entry && entry.type === "dir" && /^\d+$/.test(String(entry.name)))
+    .map((entry) => String(entry.name));
+}
+
+/**
+ * Whether a series above `series` (`16`, `4.0`, `8.6`, `28000`) exists under `path` of winget-pkgs. Each dotted part is
+ * one folder level: a folder with a larger number than the pinned part at that level lifts the cap; an equal one is
+ * opened and the next part compared; the answer names the first newer series found.
+ */
+async function wingetSeriesAbove(getJson, path, series) {
+  const want = String(series).split(".");
+  let base = String(path).replace(/^\/+|\/+$/g, "");
+  const found = [];
+  for (let level = 0; level < want.length; level += 1) {
+    const names = seriesFolders(await getJson(`${WINGET_PKGS_CONTENTS}/${base}`));
+    const above = names.filter((name) => Number(name) > Number(want[level]));
+    if (above.length) {
+      above.sort((a, b) => Number(b) - Number(a));
+      return [...found, above[0]].join(".");
+    }
+    if (!names.includes(want[level])) return null;
+    found.push(want[level]);
+    base = `${base}/${want[level]}`;
+  }
+  return null;
+}
+
+const FEEDS_ABOVE = {
+  async "adoptium-lts"(series, getJson) {
+    const data = await getJson("https://api.adoptium.net/v3/info/available_releases");
+    const lts = Number(data?.most_recent_lts);
+    if (!Number.isFinite(lts))
+      return { read: false, detail: "api.adoptium.net named no most_recent_lts" };
+    return lts > Number(series)
+      ? { above: String(lts), detail: `Adoptium most_recent_lts is ${lts}` }
+      : { detail: `Adoptium most_recent_lts is ${lts}` };
+  },
+  async "dotnet-lts"(series, getJson) {
+    const data = await getJson(
+      "https://builds.dotnet.microsoft.com/dotnet/release-metadata/releases-index.json",
+    );
+    const rows = Array.isArray(data?.["releases-index"]) ? data["releases-index"] : [];
+    const live = rows
+      .filter((r) => String(r["release-type"]).toLowerCase() === "lts")
+      .filter((r) => ["active", "maintenance"].includes(String(r["support-phase"]).toLowerCase()))
+      .map((r) => String(r["channel-version"]));
+    const above = live
+      .filter((v) => compare(v, series) > 0)
+      .sort(compare)
+      .pop();
+    return above
+      ? { above, detail: `the active .NET LTS channel ${above} is above ${series}` }
+      : {
+          detail: `no active .NET LTS channel above ${series} (live: ${live.join(", ") || "none"})`,
+        };
+  },
+  /** aka.ms/vs/<N>/stable/channel is the channel manifest of Visual Studio N; an unknown N lands on a search page with no channel id. */
+  async "visual-studio-channel"(series, getJson, getText) {
+    const next = Number(series) + 1;
+    const body = await getText(`https://aka.ms/vs/${next}/stable/channel`);
+    const text = typeof body === "string" ? body : JSON.stringify(body);
+    return text.includes(`VisualStudio.${next}.Release`)
+      ? {
+          above: String(next),
+          detail: `aka.ms/vs/${next}/stable/channel is the Visual Studio ${next} channel`,
+        }
+      : { detail: `aka.ms/vs/${next}/stable/channel is no Visual Studio channel yet` };
+  },
+  async "mariadb-stable"(series, getJson) {
+    const data = await getJson("https://downloads.mariadb.org/rest-api/mariadb/");
+    const rows = Array.isArray(data?.major_releases) ? data.major_releases : [];
+    const stable = rows
+      .filter((r) => String(r.release_status).toLowerCase() === "stable")
+      .map((r) => String(r.release_id));
+    const above = stable
+      .filter((v) => compare(v, series) > 0)
+      .sort(compare)
+      .pop();
+    return above
+      ? { above, detail: `MariaDB ${above} is a Stable major release, above ${series}` }
+      : { detail: `no Stable MariaDB major release above ${series}` };
+  },
+};
 
 /** `getText` reads a page as text (a package index); `getJson` reads a registry answer. */
 const CHECKS = {
@@ -246,14 +385,20 @@ const CHECKS = {
 
   async "index-wheel-newer-than"(lift, getJson, getText) {
     const page = await getText(lift.index);
-    const text = typeof page === "string" ? page : JSON.stringify(page);
+    const text = (typeof page === "string" ? page : JSON.stringify(page)).replace(/%2B/gi, "+");
     const stem = String(lift.package).replace(/[-.]+/g, "_");
     const names = [...text.matchAll(new RegExp(`${stem}-[0-9][^"'#<>\\s]*?\\.whl`, "gi"))].map(
       (m) => m[0],
     );
     const newest = names
       .filter((name) => wheelServes(name, lift.tag, lift.platform))
-      .map((name) => name.slice(stem.length + 1).split("-")[0])
+      .map(
+        (name) =>
+          name
+            .slice(stem.length + 1)
+            .split("-")[0]
+            .split("+")[0],
+      )
       .filter((version) => /^\d+(\.\d+)*$/.test(version))
       .sort(compare)
       .pop();
@@ -284,9 +429,74 @@ const CHECKS = {
         );
   },
 
+  /** The newest release tag comes from the one source chain (`readTag`, scripts/runners-status.cjs newestTag), never a raw call. */
+  async "github-tag-newer-than-config"(lift, getJson, getText, readTag) {
+    const pinned = String(configValue(lift.file, lift.path, lift.root));
+    const newest = String((await readTag(lift.repo)) || "");
+    if (!newest) return unknown(`${lift.repo} published no readable release tag`);
+    const tagValue = (tag) => tag.replace(/^[a-z]+/i, "");
+    return compare(tagValue(newest), tagValue(pinned)) > 0
+      ? lifted(`${lift.repo} ${newest} is newer than the pinned ${pinned}`)
+      : held(`${lift.repo} ${newest} is the newest and ${pinned} is pinned`);
+  },
+
+  async "config-date-older-than"(lift) {
+    const value = String(configValue(lift.file, lift.path, lift.root));
+    const at = Date.parse(`${value}T00:00:00Z`);
+    if (!Number.isFinite(at)) return unknown(`${lift.file} ${lift.path} is not a YYYY-MM-DD date`);
+    const age = Math.floor(((lift.now ?? Date.now()) - at) / 86_400_000);
+    return age > Number(lift.days)
+      ? lifted(`${lift.path} is ${value}, ${age} days old (limit ${lift.days})`)
+      : held(`${lift.path} is ${value}, ${age} days old (limit ${lift.days})`);
+  },
+
+  async "python-fit-differs-from-config"(lift, getJson) {
+    const fit = await pythonFit(getJson);
+    if (fit.source !== "network") return unknown(fit.notice || "python-fit could not read PyPI");
+    const pinned = String(configValue(lift.file, lift.path, lift.root));
+    return compare(fit.minor, pinned) > 0
+      ? lifted(`python-fit chooses ${fit.minor}, newer than the pinned ${pinned}`)
+      : held(`python-fit chooses ${fit.minor} and ${pinned} is pinned`);
+  },
+
+  async "node-lts-newer-than-config"(lift, getJson) {
+    const list = await getJson(NODE_INDEX);
+    const newest = (Array.isArray(list) ? list : []).find((entry) => entry && entry.lts);
+    if (!newest) return unknown("nodejs.org lists no LTS release");
+    const pinned = String(configValue(lift.file, lift.path, lift.root));
+    const newer =
+      lift.compare === "major"
+        ? parts(newest.version)[0] > parts(pinned)[0]
+        : compare(newest.version, pinned) > 0;
+    return newer
+      ? lifted(
+          `Node ${newest.version} (${newest.lts}) is the newest LTS, newer than the pinned ${pinned}`,
+        )
+      : held(`Node ${newest.version} (${newest.lts}) is the newest LTS and ${pinned} is pinned`);
+  },
+
+  async "winget-series-exists"(lift, getJson) {
+    const above = await wingetSeriesAbove(getJson, lift.path, lift.series);
+    return above
+      ? lifted(
+          `winget-pkgs lists series ${above} under ${lift.path}, above the held ${lift.series}`,
+        )
+      : held(`winget-pkgs lists no series above ${lift.series} under ${lift.path}`);
+  },
+
+  async "vendor-series-above"(lift, getJson, getText) {
+    const feed = FEEDS_ABOVE[lift.feed];
+    if (!feed) return unknown(`unknown series feed ${JSON.stringify(lift.feed)}`);
+    const got = await feed(lift.series, getJson, getText);
+    if (got.read === false) return unknown(got.detail);
+    return got.above
+      ? lifted(`${got.detail}; the held series is ${lift.series}`)
+      : held(`${got.detail}; the held series is ${lift.series}`);
+  },
+
   /** python-fit decides, from the same PyPI answers: no hand list of blockers lives in the cap. */
   async "python-fit-allows"(lift, getJson) {
-    const fit = await require("./python-fit.cjs").fit({ getJson, force: true });
+    const fit = await pythonFit(getJson);
     if (fit.source !== "network") return unknown(fit.notice || "python-fit could not read PyPI");
     const wanted = String(lift.python);
     if (compare(fit.minor, wanted) >= 0)
@@ -303,12 +513,22 @@ const CHECKS = {
   },
 };
 
-/** One lift condition (or `{ all: [...] }`) -> { state: "lifted" | "held" | "unknown", detail }. Never throws. */
-async function evaluateLift(lift, getJson, getText = getJson) {
+/** One lift condition (or `{ all: [...] }`, `{ any: [...] }`) -> { state: "lifted" | "held" | "unknown", detail }. Never throws. */
+async function evaluateLift(lift, getJson, getText = getJson, readTag = defaultReadTag) {
   try {
+    if (lift && Array.isArray(lift.any)) {
+      const results = await Promise.all(
+        lift.any.map((part) => evaluateLift(part, getJson, getText, readTag)),
+      );
+      const open = results.filter((r) => r.state === "lifted");
+      if (open.length) return lifted(open.map((r) => r.detail).join("; "));
+      const unread = results.filter((r) => r.state === "unknown");
+      if (unread.length) return unknown(unread.map((r) => r.detail).join("; "));
+      return held(results.map((r) => r.detail).join("; "));
+    }
     if (lift && Array.isArray(lift.all)) {
       const results = await Promise.all(
-        lift.all.map((part) => evaluateLift(part, getJson, getText)),
+        lift.all.map((part) => evaluateLift(part, getJson, getText, readTag)),
       );
       const blocking = results.filter((r) => r.state === "held");
       if (blocking.length) {
@@ -322,14 +542,14 @@ async function evaluateLift(lift, getJson, getText = getJson) {
     }
     const check = lift && CHECKS[lift.kind];
     if (!check) return unknown(`unknown lift kind ${JSON.stringify(lift && lift.kind)}`);
-    return await check(lift, getJson, getText);
+    return await check(lift, getJson, getText, readTag);
   } catch (error) {
     return unknown(`registry not reachable (${String((error && error.message) || error)})`);
   }
 }
 
 /** Every cap with its state; one registry answer is asked once even when two caps need it. */
-async function evaluateCaps(caps, getJson, getText = getJson) {
+async function evaluateCaps(caps, getJson, getText = getJson, readTag = defaultReadTag) {
   const memo = new Map();
   const once = (url) => {
     if (!memo.has(url))
@@ -356,7 +576,7 @@ async function evaluateCaps(caps, getJson, getText = getJson) {
         reason: cap.reason,
         change: cap.change,
         source: cap.source,
-        ...(await evaluateLift(cap.lift, once, onceText)),
+        ...(await evaluateLift(cap.lift, once, onceText, readTag)),
       }),
     ),
   );
@@ -478,7 +698,12 @@ async function run({
       );
     return 0;
   }
-  const results = await evaluateCaps(caps, makeGetJson(fetchFn), makeGetJson(fetchFn, "text"));
+  const results = await evaluateCaps(
+    caps,
+    makeGetJson(fetchFn),
+    makeGetJson(fetchFn, "text"),
+    (repo) => defaultReadTag(repo, fetchFn),
+  );
   if (json) {
     write(
       `${JSON.stringify(
@@ -499,12 +724,14 @@ async function run({
 }
 
 module.exports = {
+  wingetSeriesAbove,
   CAP_KINDS,
   satisfies,
   wheelServes,
   isPrerelease,
   evaluateLift,
   evaluateCaps,
+  configValue,
   reportLines,
   summaryOf,
   cleanText,

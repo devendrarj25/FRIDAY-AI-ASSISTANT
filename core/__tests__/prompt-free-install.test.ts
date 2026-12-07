@@ -151,8 +151,8 @@ describe("model downloads use several connections", () => {
 
   it("runs two lanes by default and can be turned down to one at a time", () => {
     expect(prefetch.prefetchParallelism({ FRIDAY_PREFETCH_PARALLEL: "1" })).toBe(1);
-    expect(prefetch.prefetchParallelism({})).toBe(2);
-    expect(prefetch.prefetchParallelism({ FRIDAY_PREFETCH_PARALLEL: "99" })).toBe(4);
-    expect(prefetch.prefetchParallelism({ FRIDAY_PREFETCH_PARALLEL: "nope" })).toBe(2);
+    expect(prefetch.prefetchParallelism({})).toBe(3);
+    expect(prefetch.prefetchParallelism({ FRIDAY_PREFETCH_PARALLEL: "99" })).toBe(6);
+    expect(prefetch.prefetchParallelism({ FRIDAY_PREFETCH_PARALLEL: "nope" })).toBe(3);
   });
 });

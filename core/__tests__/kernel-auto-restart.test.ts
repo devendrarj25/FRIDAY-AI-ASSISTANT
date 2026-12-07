@@ -372,7 +372,7 @@ describe("kernel auto-restart wiring", () => {
 
   it("hooks unexpected kernel.exit to the auto-restart controller", () => {
     expect(main).toContain('require("./kernel-auto-restart.cjs")');
-    expect(main).toContain("kernelAuto?.onProcessExit(code, { shutdownStarted })");
+    expect(main).toContain("kernelAuto?.onProcessExit(code, { shutdownStarted, signal })");
     expect(main).toContain('restartKernel({ reason: "auto" })');
     expect(main).toContain('send("kernel:recover"');
     expect(main).toContain('phase: "recovered"');
@@ -395,7 +395,8 @@ describe("kernel auto-restart wiring", () => {
     expect(desktop).toContain("onKernelRecover");
     expect(desktop).toContain('id: "kernel-recover"');
     expect(desktop).toContain("formatGuidance");
-    expect(desktop).toContain("Open Setup & Doctor to repair it.");
+    expect(desktop).toContain("Repair Python in Setup & Doctor.");
+    expect(desktop).toContain('label: "Repair"');
   });
 
   it("attaches doctor owner steps when auto-restart gives up", () => {

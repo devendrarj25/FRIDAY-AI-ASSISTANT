@@ -24,8 +24,9 @@
  *   node scripts/check-environment.cjs --strict report + fail on warnings
  *
  * Without --fix nothing is downloaded, installed or modified: this is what step 11 of `npm run setup` runs (report only),
- * and a broken row becomes a recorded notice plus the exact command that finishes it. `npm run doctor` and the build
- * run it with --fix; `npm run setup` installs the whole list in its own steps. While pip's 30 minute stop of step 4
+ * and a broken row becomes a recorded notice plus the exact command that finishes it. `npm run doctor` reads `--json` and
+ * repairs through scripts/doctor-fix.cjs (it never runs --fix); the build runs `--fix --summary`; `npm run setup`
+ * installs the whole list in its own steps. While pip's 30 minute stop of step 4
  * is open (notice package:pip-timeout), --fix leaves the Python repair alone and says `continue later`.
  */
 const { spawnSync } = require("node:child_process");
@@ -88,6 +89,19 @@ if (win) {
 }
 
 /** PATH first, then well-known install folders (winget often skips user PATH). */
+/** An NVIDIA card nvidia-smi lists: the run's PC record answers it (no second nvidia-smi), the probe only without one. */
+function nvidiaCardPresent() {
+  try {
+    const root = require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root;
+    // The record's NVIDIA verdict is final: a measured "no NVIDIA card" asks nvidia-smi nothing.
+    const verdict = require("./prefetch-models.cjs").recordedNvidiaVerdict(root, process.env);
+    if (verdict) return verdict.present;
+  } catch {
+    /* no record: the probe answers */
+  }
+  return !!capture("nvidia-smi", ["--query-gpu=name", "--format=csv,noheader"]);
+}
+
 function captureCommand(names, args, extraDirs = []) {
   for (const name of names) {
     const hit = capture(name, args);
@@ -199,16 +213,23 @@ const capabilitiesRequired =
   !process.env.GITHUB_ACTIONS &&
   !probes.envFlag(process.env.FRIDAY_OFFLINE) &&
   String(process.env.FRIDAY_PREFETCH_STRICT ?? "1").trim() !== "0";
-/** Windows Sandbox needs Pro, Enterprise or Education; Home can never install it. */
-const windowsEdition = () =>
-  win
-    ? capture("powershell", [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        "(Get-CimInstance Win32_OperatingSystem).Caption",
-      ]) || ""
-    : "";
+/**
+ * Windows Sandbox needs Pro, Enterprise or Education; Home can never install it. The edition is read from the PC record
+ * (the registry EditionID the one measurement stored); only a PC with no recorded edition is asked, once, by the registry.
+ */
+const windowsEdition = (recordedFacts = null) => {
+  if (!win) return "";
+  const recorded = String(recordedFacts?.os?.edition ?? "").trim();
+  if (recorded) return recorded;
+  return (
+    capture("powershell", [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion').EditionID",
+    ]) || ""
+  );
+};
 
 const checks = [];
 const add = (c) => checks.push(c);
@@ -344,6 +365,29 @@ if (win) {
     url: "https://www.python.org/downloads/windows/",
   });
 
+  // Every Python series FRIDAY uses (the kernel venv, the training environments, the ones it installed itself): series,
+  // patch, who uses it and the path. Information only: the rows above judge the kernel's own interpreter.
+  try {
+    const rows = runtime.pythonInventory();
+    if (rows.length)
+      add({
+        name: "Python in use (every series, newest patch)",
+        required: false,
+        group: "python-runtime",
+        intentional: true,
+        info: true,
+        ok: true,
+        found: rows
+          .map((r) => `${r.patch} ${r.usedBy.join(", ") || "available"} [${r.source}: ${r.path}]`)
+          .join("; "),
+        want: "the newest patch of each series FRIDAY needs, at FRIDAY's own paths",
+        fix: "npm run setup",
+        url: "https://www.python.org/downloads/windows/",
+      });
+  } catch {
+    /* the inventory is information only */
+  }
+
   // pip must actually run inside the isolated environment, not merely exist.
   const pipVersion = found
     ? firstVersion(capture(found.executable, ["-m", "pip", "--version"]))
@@ -455,6 +499,8 @@ if (win) {
       name: `Python package: ${pin.name}`,
       // A kernel package the build needs stops it; a voice or capability package is a notice.
       blocker: !voice && !capability,
+      // A voice-only package is installed later from FRIDAY > Install Manager / Models; the build does not need it.
+      ...(voice && !capability ? { buildRequired: false } : {}),
       required: capability ? capabilitiesRequired && pin.name !== "chromadb" : !voice || win,
       skip: capability
         ? pin.name === "chromadb"
@@ -489,14 +535,14 @@ if (win) {
       ? capture(found.executable, ["-c", "import pymupdf"], 15000) !== null
       : false;
     add({
-      name: "Python package: pymupdf (optional, on demand)",
+      name: "Python package: pymupdf",
       required: false,
       group: "python-packages",
       intentional: true,
       info: true,
       ok: true,
-      found: present ? "installed" : "not installed (optional, on demand)",
-      want: "optional, on demand: PDF merge, split and the scanned-page render; PDF reading works without it",
+      found: present ? "installed" : "not installed",
+      want: "PDF merge, split and the scanned-page render; PDF reading works without it",
       fix: "install it from FRIDAY > Install Manager when you need it",
       url: "https://pypi.org/project/pymupdf/",
     });
@@ -532,6 +578,31 @@ if (win) {
     } catch {
       /* no readable lock or pack: the requirement rows above stand */
     }
+  }
+
+  // The packs the EXE carries (Python embed, Node, the toolchain packs, the wheelhouse): judged by the files in
+  // .cache/toolchain and their recorded digests (`stage-toolchain.cjs --cache-complete` downloads nothing). Doctor repairs
+  // the row through the exe-packs ladder and checks it again, so a failed staging is a broken row, not only an exit code.
+  if (win) {
+    const staged =
+      process.env.FRIDAY_SKIP_TOOLCHAIN_STAGE === "1" ||
+      capture(
+        process.execPath,
+        [path.join(root, "scripts", "stage-toolchain.cjs"), "--cache-complete"],
+        60000,
+      ) !== null;
+    add({
+      id: "exe-packs",
+      name: "Packs that ship inside the EXE",
+      phase: "exe-packs",
+      required: true,
+      group: "toolchain",
+      ok: staged,
+      found: staged ? "every pack is staged and verified" : "one or more packs are not staged",
+      want: "every pack of config/toolchain-manifest.json whole in .cache/toolchain",
+      fix: "node scripts/stage-toolchain.cjs",
+      url: "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT",
+    });
   }
 
   // All core kernel imports must load together in one interpreter session:
@@ -687,6 +758,7 @@ if (win) {
       port: 8765,
       held,
       holder: held ? probes.portHolderSync(8765) : "",
+      own: held && probes.fridayKernelAnswersSync(8765),
     }),
   );
 }
@@ -775,7 +847,18 @@ if (win) {
   //    never disagree about the state of node_modules/electron/dist.
   let runnable = null;
   let runError = "";
-  if (electronSize > 0) {
+  // The ledger already vouches for the binary in this run (ensure-electron.cjs started it and recorded its version and path):
+  // it is checked at that recorded path and version, and not started again.
+  const recordedElectron = require("./doctor-ledger.cjs").vouched(["electron-binary"], {
+    root: require("./friday-root.cjs").workspaceRootOrDev(rootOptions).root,
+  });
+  if (
+    electronSize > 0 &&
+    recordedElectron &&
+    path.resolve(recordedElectron.path) === path.resolve(electronBinary)
+  ) {
+    runnable = recordedElectron.version;
+  } else if (electronSize > 0) {
     try {
       const probe = require(path.join(root, "scripts", "ensure-electron.cjs")).verifyBinary();
       runnable = probe.runnable ? probe.version : null;
@@ -839,7 +922,12 @@ if (win) {
   // 4) The installer tools electron-builder needs to make the NSIS installer. They are fetched with the
   //    Electron binary, so the build does not start its first big download in the middle of packaging.
   {
-    const tools = require(path.join(root, "scripts", "ensure-electron.cjs")).installerToolsReady();
+    const recordedTools = require("./doctor-ledger.cjs").vouched(["nsis-tools"], {
+      root: require("./friday-root.cjs").workspaceRootOrDev(rootOptions).root,
+    });
+    const tools = recordedTools
+      ? { wanted: true, ready: true, reason: "recorded this run" }
+      : require(path.join(root, "scripts", "ensure-electron.cjs")).installerToolsReady();
     add({
       name: "Installer tools (NSIS)",
       blocker: true,
@@ -854,6 +942,37 @@ if (win) {
       want: "NSIS and its plugins in electron-builder's cache, fetched before the build",
       fix: "npm run setup:electron",
       url: "https://github.com/electron-userland/electron-builder-binaries/releases",
+    });
+  }
+
+  // 5) The Windows SDK signtool: the newest installed one (numeric compare of the SDK folders) with its real version and
+  //    path, read from the ledger when this run already recorded it. It is a requirement only when a signing certificate
+  //    is configured; scripts/ensure-signtool.cjs updates or installs the SDK then.
+  if (win) {
+    const signing = require("./ensure-signtool.cjs");
+    const certificate = signing.certificateConfigured(process.env);
+    const recordedSign = require("./doctor-ledger.cjs").vouched([signing.LEDGER_ID], {
+      root: require("./friday-root.cjs").workspaceRootOrDev(rootOptions).root,
+    });
+    const sign = recordedSign
+      ? { version: recordedSign.version, path: recordedSign.path }
+      : signing.detect(process.env);
+    add({
+      name: "Windows SDK signtool",
+      required: certificate,
+      warn: !certificate,
+      group: "electron-binary",
+      ok: Boolean(sign) || !certificate,
+      found: sign
+        ? `v${sign.version} at ${sign.path}`
+        : certificate
+          ? "not installed"
+          : "not installed (no signing certificate is configured, so the build is not signed)",
+      want: certificate
+        ? "the newest Windows SDK signtool.exe, installed from winget for the configured signing certificate"
+        : "a signtool.exe of the Windows SDK once a signing certificate is configured",
+      fix: "node scripts/ensure-electron.cjs",
+      url: "https://learn.microsoft.com/windows/win32/seccrypto/signtool",
     });
   }
 }
@@ -933,7 +1052,13 @@ let setupPlanData = null;
     // ONE required set for this PC: the plan setup itself followed (electron/setup-plan.cjs through prefetch-models.cjs
     // --plan --json), so a model the plan skipped here is shown as skipped, never missing, and a required one that is
     // absent is a real failure. Without a readable plan the older fixed list below is checked as before.
-    const planData = prefetchModels.readPlanSync(process.env);
+    // The recorded plan is read, never planned again while this PC and what is installed are the ones it was made for. When
+    // this PC changed since setup it is planned once more through the same planner and recorded (plannedFor stays setup's).
+    // The check is a reader: read-only, so only a changed PC (the one replan) can write the record.
+    const planData = prefetchModels.readPlanSync(
+      { ...process.env, FRIDAY_PLAN_READONLY: "1" },
+      { root: pickedRoot, write: true },
+    );
     setupPlanData = planData;
     // What the plan left out on purpose is read from ONE place: the plan setup recorded (<root>/runtime/setup-plan.json),
     // then the live plan, then, when there is no record or no live plan, the live voice plan of this PC (the same
@@ -947,6 +1072,9 @@ let setupPlanData = null;
         return null;
       }
     })();
+    const recordedPlan = Boolean(
+      planRecord && (Array.isArray(planRecord.required) || Array.isArray(planRecord.table)),
+    );
     const liveVoicePlan =
       planRecord && planData
         ? null
@@ -954,7 +1082,14 @@ let setupPlanData = null;
             try {
               return require("../electron/voice-weights.cjs").voiceInstallPlan(
                 pickedRoot,
-                prefetchModels.setupProbe(process.env),
+                prefetchModels.setupProbe(process.env, {
+                  root: pickedRoot,
+                  hardwareFacts: () => {
+                    const facts = prefetchModels.readPcRecord(pickedRoot, process.env)?.facts;
+                    if (!facts) throw new Error("no PC record");
+                    return facts;
+                  },
+                }),
                 { exists: fs.existsSync },
               );
             } catch {
@@ -1030,7 +1165,7 @@ let setupPlanData = null;
             hosts: probes.jobHosts(job),
             ok: true,
             found: probes.planSkippedFound(reason),
-            want: "not part of this PC's plan; install it from the Models page if you want it",
+            want: "the Models page adds it",
             fix: "npm run doctor",
             url: probes.jobSourceUrl(job.id),
           });
@@ -1050,13 +1185,10 @@ let setupPlanData = null;
             : wrongSize
               ? wrongSizeFound(wrongSize)
               : planned && job.optional && job.fallback
-                ? `missing (optional; ${job.fallback} stay in use until it is fetched)`.slice(
-                    0,
-                    160,
-                  )
+                ? `missing; ${job.fallback} stay in use until it is fetched`.slice(0, 160)
                 : planned
                   ? "missing"
-                  : "not on disk (extra, not part of this PC's plan)",
+                  : "not on disk (the Models page adds it)",
           want:
             job.id === "llamacpp-runtime"
               ? probes.ENGINE_WANT
@@ -1076,21 +1208,36 @@ let setupPlanData = null;
           info: true,
           ok: true,
           found: probes.planSkippedFound(reason),
-          want: "not part of this PC's plan; install it from the Models page if you want it",
+          want: "the Models page adds it",
           fix: "npm run doctor",
           url: probes.jobSourceUrl(id),
         });
       }
+    } else if (recordedPlan) {
+      // A plan was recorded: the fixed list is never checked in its place (it would call a model the plan left out missing).
+      add({
+        name: "This PC's setup plan",
+        required: false,
+        group: "local-models",
+        ok: false,
+        warn: true,
+        found: "the recorded plan could not be read back; run npm run setup to plan this PC again",
+        want: "node scripts/prefetch-models.cjs --plan prints it",
+        fix: "npm run setup",
+        url: "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT",
+      });
     } else {
       add({
         name: "This PC's setup plan",
         required: false,
         group: "local-models",
         ok: false,
-        found: "could not be read; the fixed model list is checked instead",
+        warn: true,
+        found:
+          "no plan is recorded; run npm run setup first (the fixed model list is checked instead)",
         want: "node scripts/prefetch-models.cjs --plan prints it",
         skip: "the plan needs the hardware probe; the older fixed list below is checked as before",
-        fix: "npm run doctor",
+        fix: "npm run setup",
         url: "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT",
       });
       // llama.cpp serves the chat model from its GGUF file, so on Windows the file is needed as well as Ollama's copy.
@@ -1123,7 +1270,7 @@ let setupPlanData = null;
             ok: true,
             hosts: probes.jobHosts(job),
             found: probes.planSkippedFound(leftOut),
-            want: "not part of this PC's plan; install it from the Models page if you want it",
+            want: "the Models page adds it",
             fix: "npm run doctor",
             url: probes.jobSourceUrl(job.id),
           });
@@ -1167,7 +1314,7 @@ let setupPlanData = null;
       group: "local-models",
       hosts: ["download.moonshine.ai"],
       ok: english || !!moonshineWhy,
-      found: english ? "on disk" : moonshineWhy ? `skipped on this PC: ${moonshineWhy}` : "missing",
+      found: english ? "on disk" : moonshineWhy ? `not fetched here: ${moonshineWhy}` : "missing",
       want: "the fastest English listening, fetched by npm run setup",
       fix: "npm run doctor",
       url: "https://github.com/moonshine-ai/moonshine",
@@ -1242,7 +1389,11 @@ let setupPlanData = null;
         const record = JSON.parse(
           fs.readFileSync(path.join(pickedRoot, "runtime", "setup-plan.json"), "utf8"),
         );
-        return probes.setupChangedRow(record, fingerprint(setupPlanData), setupPlanData.pc);
+        // What setup planned for (`plannedFor`) is compared with this PC; a Doctor replan never replaces it.
+        const planned = record?.plannedFor?.fingerprint
+          ? { ...record, ...record.plannedFor }
+          : record;
+        return probes.setupChangedRow(planned, fingerprint(setupPlanData), setupPlanData.pc);
       } catch {
         return null;
       }
@@ -1345,6 +1496,34 @@ let setupPlanData = null;
     fix: toolsRequired ? "npm run doctor" : "winget install -e --id Gyan.FFmpeg",
     url: "https://ffmpeg.org/download.html",
   });
+  // ffprobe ships in the FFmpeg package: its row is the `probe.also` record of the FFmpeg entry and repairs through it.
+  for (const extra of (() => {
+    try {
+      return (
+        require(path.join(root, "config", "agent-toolkit.json")).prefetch.find(
+          (entry) => entry.id === "FFmpeg",
+        )?.probe?.also || []
+      );
+    } catch {
+      return [];
+    }
+  })()) {
+    const out = captureCommand(extra.cmd, extra.args || ["--version"]);
+    add({
+      name: extra.name,
+      noticeId: "FFmpeg",
+      required: toolsRequired,
+      group: "toolchain",
+      hosts: toolHostsOf("FFmpeg"),
+      ok: !!out,
+      found: out ? firstVersion(out) || "present" : "not installed",
+      want: toolsRequired
+        ? "installed by setup with FFmpeg — media length, codec and stream reader"
+        : "media length, codec and stream reader",
+      fix: toolsRequired ? "npm run doctor" : "winget install -e --id Gyan.FFmpeg",
+      url: "https://ffmpeg.org/download.html",
+    });
+  }
   const tesseract = captureCommand(
     ["tesseract", "tesseract.exe"],
     ["--version"],
@@ -1420,9 +1599,9 @@ let setupPlanData = null;
   }
 }
 if (win) {
-  const vc = fs.existsSync(
-    path.join(process.env.SystemRoot || "C:\\Windows", "System32", "vcruntime140.dll"),
-  );
+  const vcDll = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "vcruntime140.dll");
+  const vcReading = probes.vcRuntimeVersion(capture, { dll: vcDll });
+  const vc = !!vcReading || fs.existsSync(vcDll);
   add({
     name: "Visual C++ 2015-2022 Redistributable",
     required: toolsRequired,
@@ -1435,20 +1614,9 @@ if (win) {
     fix: toolsRequired ? "npm run doctor" : "winget install -e --id Microsoft.VCRedist.2015+.x64",
     url: "https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist",
   });
-  // The version of that runtime against the floor in config/toolchain-versions.json (no floor, no row).
-  const vcRow = vc
-    ? probes.vcRedistRow(
-        firstVersion(
-          capture("powershell", [
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            `(Get-Item '${path.join(process.env.SystemRoot || "C:\\Windows", "System32", "vcruntime140.dll")}').VersionInfo.ProductVersion`,
-          ]),
-        ),
-        versions.vcRedistMinimum,
-      )
-    : null;
+  // The version of that runtime (registry Version value, file version only when the key has none) against the floor in
+  // config/toolchain-versions.json `vcRedistMinimum` (no floor, no row).
+  const vcRow = vc ? probes.vcRedistRow(vcReading?.version, versions.vcRedistMinimum) : null;
   if (vcRow)
     add({
       name: "Visual C++ runtime version",
@@ -1461,7 +1629,20 @@ if (win) {
       fix: "winget install -e --id Microsoft.VCRedist.2015+.x64",
       url: "https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist",
     });
-  const cuda = !!capture("nvidia-smi", ["--query-gpu=name", "--format=csv,noheader"]);
+  // The floor (Windows 11 and the RAM of config/setup-thresholds.json): one required row with the same text setup prints,
+  // from the plan's own verdict.
+  if (setupPlanData && setupPlanData.supported === false) {
+    const floorLine = require("../electron/setup-thresholds.cjs").load();
+    add({
+      name: `PC floor (Windows 11, ${floorLine.ramFloorGb} GB)`,
+      required: true,
+      ok: false,
+      found: setupPlanData.floor?.text || "this PC is below the FRIDAY floor",
+      want: `Windows 11 (build ${floorLine.osMinBuild} or newer, any edition) and ${floorLine.ramFloorGb} GB of RAM or more; CPU-only is enough`,
+      fix: "Update Windows or use a bigger PC, then run npm run setup",
+    });
+  }
+  const cuda = nvidiaCardPresent();
   // Hardware, not software: no NVIDIA GPU means the CUDA libraries do not apply, so this row describes the PC and never
   // warns. With this PC's plan it names the measured facts (card, video memory, compute capability, driver, CUDA version).
   const pc = setupPlanData?.pc;
@@ -1483,6 +1664,107 @@ if (win) {
     fix: "Install the NVIDIA driver, then npm run doctor",
     url: "https://developer.nvidia.com/cuda-downloads",
   });
+  // The display driver, judged by the setup plan's own row (electron/plan-platform.cjs driverRow, which reads
+  // electron/gpu-driver.cjs): the same true notice line. Doctor only reports; the NVIDIA install is setup's (scripts/ensure-gpu-driver.cjs).
+  const driverPlan = Array.isArray(setupPlanData?.platform)
+    ? setupPlanData.platform.find((row) => row.id === "gpu-driver")
+    : null;
+  if (driverPlan && driverPlan.state && driverPlan.state !== "none") {
+    const driverOk = driverPlan.state === "ok";
+    add({
+      name: "Graphics driver (display)",
+      id: "gpu-driver",
+      required: false,
+      warn: true,
+      group: "toolchain",
+      ok: driverOk,
+      found: driverOk
+        ? `${driverPlan.installed ? `driver ${driverPlan.installed}: ` : ""}${driverPlan.reason}`
+        : driverPlan.reason,
+      want: driverPlan.line || "a display driver at or above the floor",
+      advice: driverPlan.advice || undefined,
+      fix:
+        driverPlan.vendor === "nvidia" && !driverPlan.oemProtected
+          ? "Run npm run setup in an administrator window (it installs the NVIDIA driver from nvidia.com), or install it from the NVIDIA page, then npm run doctor"
+          : "Update the video driver from the GPU maker (the PC maker's page on an OEM laptop), then npm run doctor",
+      url: driverPlan.url || "https://www.nvidia.com/Download/index.aspx",
+    });
+  }
+  // How the window is drawn: the app records it (<root>/runtime/gpu-status.json, electron/gpu-status.cjs) on every graphics
+  // update, and this row reads that record; before the app ever ran it lists the Windows adapters instead.
+  if (win) {
+    try {
+      const gpuRoot = require("./friday-root.cjs").workspaceRootOrDev(rootOptions).root;
+      const record = require("../electron/gpu-status.cjs").readStatus(gpuRoot);
+      add(
+        probes.graphicsRow({
+          record,
+          adapters: record ? null : probes.probeVideoController(),
+        }),
+      );
+    } catch {
+      /* a graphics row is a courtesy; it never stops the Doctor */
+    }
+  }
+  // Every plan row records where it lives (electron/plan-platform.cjs destinationOf): a FRIDAY item under <FRIDAY_ROOT>, a PC item
+  // at its system place. The FRIDAY ones are looked for at the recorded folder; a PC item keeps its own row above.
+  if (setupPlanData) {
+    const planned = [
+      ...(setupPlanData.required || []).filter((row) => row.status === "present"),
+      ...(setupPlanData.platform || []).filter((row) => row.status === "present"),
+      ...(setupPlanData.toolkit || []).filter((row) => row.state === "installed"),
+    ];
+    const where = probes.destinationRow(planned, {
+      root: require("./friday-root.cjs").workspaceRootOrDev(rootOptions).root,
+      exists: (target) => fs.existsSync(target),
+    });
+    if (where.checked)
+      add({
+        name: "Install destinations",
+        required: false,
+        warn: true,
+        group: "toolchain",
+        ok: where.ok,
+        found: where.found,
+        want: where.want,
+        fix: "npm run setup (it records and fills the places again)",
+      });
+  }
+  // The install inventory names an item that sits outside its recorded home (recorded place against actual place).
+  {
+    const misplaced = probes.wrongPlaceRow({
+      root: require("./friday-root.cjs").workspaceRootOrDev(rootOptions).root,
+    });
+    if (misplaced)
+      add({
+        name: "Install places (inventory)",
+        required: false,
+        warn: true,
+        group: "toolchain",
+        ok: false,
+        found: misplaced.found,
+        want: misplaced.want,
+        fix: "npm run setup (it moves or reinstalls each item to its recorded place)",
+      });
+  }
+  // A Python repair Setup could not finish: the reason and the install log, and no row at all when nothing is pending.
+  {
+    const pending = probes.setupPendingRow({
+      reason: probes.setupPendingValue(),
+      root: require("./friday-root.cjs").workspaceRootOrDev(rootOptions).root,
+    });
+    if (pending)
+      add({
+        name: "Python runtime repair (Setup)",
+        required: false,
+        warn: true,
+        group: "toolchain",
+        ok: false,
+        found: pending.found,
+        want: pending.want,
+        fix: "npm run setup (it finishes the Python runtime); the app clears this mark once the AI service is running",
+      });
+  }
   // Vulkan is the llama.cpp road for AMD and Intel video cards: a recommended row, never a blocker.
   if (pc?.gpu && pc.gpu.vendor !== "nvidia") {
     const vulkan = fs.existsSync(
@@ -1518,8 +1800,8 @@ if (win) {
     const have = python ? capture(python, ["-c", probe]) !== null : false;
     add({
       name: "CUDA 12 libraries (cuBLAS, cuDNN)",
-      // They are pip wheels of the venv: `--fix` repairs them in the runtimes phase, not in a run of every phase.
-      phase: "runtimes",
+      // They are pip wheels of the venv: `--fix` repairs them in the gpu-libs phase (step 5), not in a run of every phase.
+      phase: "gpu-libs",
       required: toolsRequired && libs.action !== "defer" && !!python,
       group: "local-models",
       hosts: probes.PYPI_HOSTS,
@@ -1535,6 +1817,17 @@ if (win) {
       fix: "npm run doctor",
       url: "https://developer.nvidia.com/cuda-downloads",
     });
+  }
+  // What setup proved on the card (runtime/gpu-smoke.json): a failed proof means the plan keeps speech on the CPU.
+  try {
+    const proofRow = require("./gpu-speech-proof.cjs").doctorRow(
+      require("./gpu-speech-proof.cjs").readRecord(
+        require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root,
+      ),
+    );
+    if (proofRow) add(proofRow);
+  } catch {
+    /* no record, no row */
   }
 }
 
@@ -1556,8 +1849,21 @@ if (win) {
         freeBytes: training.freeBytes(trainingRoot),
         gpus: envs.some((e) => e.kit !== "lite") ? training.readGpus() : [],
       };
+      // What setup recorded for each kit (scripts/setup-ledger.cjs, home friday-training): its real version and the
+      // newest it compared with, so this check names them and reads the one record instead of probing again.
+      let recorded = {};
+      try {
+        recorded = require("./setup-ledger.cjs").readLedger({ root: trainingRoot }).items || {};
+      } catch {
+        recorded = {};
+      }
       for (const row of training.planRows(manifest, envs, trainingRoot, facts, {}, mode)) {
         if (row.status === "skipped") continue;
+        const kept = recorded[`training:${row.env}`];
+        const detail =
+          row.status === "installed" && kept && kept.state === "verified" && kept.version
+            ? `built (${kept.version}${kept.newest && kept.newest !== kept.version ? `, newest ${kept.newest}` : ""})`
+            : "built";
         add({
           name: `Training kit ${row.env}`,
           phase: "training",
@@ -1565,7 +1871,7 @@ if (win) {
           group: "training",
           hosts: probes.PYPI_HOSTS,
           ok: row.status === "installed",
-          found: row.status === "installed" ? "built" : "not built",
+          found: row.status === "installed" ? detail : "not built",
           want: "built by npm run setup (Python " + row.python + ")",
           fix: "npm run setup:training",
         });
@@ -1585,21 +1891,67 @@ if (win) {
 // (FRIDAY_PREFETCH_TOOLKIT_ELEVATED=0) stay optional.
 if (win) {
   const toolkit = require(path.join(root, "config", "agent-toolkit.json"));
-  const expand = (text) =>
-    String(text || "").replace(/%([^%]+)%/g, (_m, name) => process.env[name] || "");
+  // One reading of %VAR% for every location (electron/managed-path.cjs): an unset variable drops the folder.
+  const managedPathApi = require("../electron/managed-path.cjs");
+  const expand = (text) => managedPathApi.expandEnv(text, process.env);
   let managedDirs = [];
+  let toolchainApi = null;
+  let toolRootDir = "";
   try {
     const picked = require("./friday-root.cjs").workspaceRootOrDev(rootOptions);
     // From the install markers as they are now: the recorded list was written before the toolkit step installed Maven and Gradle.
+    const toolchain = require("./electron-module.cjs").load("toolchain.cjs");
+    toolchainApi = toolchain;
+    toolRootDir = picked.root;
+    require("./prefetch-toolkit.cjs").bindRecordedFacts(toolchain, picked.root, process.env);
     managedDirs = require("../electron/managed-path.cjs").liveManagedDirs(
       picked.root,
-      require("./electron-module.cjs").load("toolchain.cjs").TOOLS,
+      toolchain.TOOLS,
     );
   } catch {
     managedDirs = [];
   }
-  const gpu = !!capture("nvidia-smi", ["--query-gpu=name", "--format=csv,noheader"]);
-  const edition = toolsRequired ? windowsEdition() : "";
+  const gpu = nvidiaCardPresent();
+  // The PC checkup comes first: an entry this PC does not fit is not part of its plan, so it is not a row here.
+  const toolkitFit = require("./prefetch-toolkit.cjs");
+  let fitFacts = null;
+  let recordedFacts = null;
+  try {
+    recordedFacts =
+      require("./prefetch-models.cjs").readPcRecord(
+        require("./friday-root.cjs").workspaceRootOrDev(rootOptions).root,
+        process.env,
+      )?.facts ?? null;
+    fitFacts = toolkitFit.gateFactsOf(recordedFacts);
+  } catch {
+    fitFacts = null;
+  }
+  const edition = toolsRequired ? windowsEdition(recordedFacts) : "";
+  // What the toolkit step decided this PC does not carry (<root>/runtime/toolkit-decisions.json): the same answer, read back.
+  // Bound to this PC (scripts/setup-ledger.cjs): decisions made on another PC, or before this one changed, are ignored.
+  let declined = new Set();
+  try {
+    declined = new Set(
+      require("./setup-ledger.cjs")
+        .readDecisions(require("./friday-root.cjs").workspaceRootOrDev(rootOptions).root)
+        .map((row) => String(row.id)),
+    );
+  } catch {
+    declined = new Set();
+  }
+  // THE plan's toolkit rows (read, never planned again while this PC is the one it was made for) say which entries this PC
+  // carries; only a PC with no readable plan falls back to the decisions file and the same gate on the facts.
+  let planRows = null;
+  try {
+    const planned = require("./prefetch-models.cjs").readPlanSync(
+      { ...process.env, FRIDAY_PLAN_READONLY: "1" },
+      { root: require("./friday-root.cjs").workspaceRootOrDev(rootOptions).root },
+    );
+    if (Array.isArray(planned?.toolkit))
+      planRows = new Map(planned.toolkit.map((row) => [row.id, row]));
+  } catch {
+    planRows = null;
+  }
   for (const entry of toolkit.prefetch) {
     if (entry.requires === "nvidia-gpu" && !gpu) continue;
     // FFmpeg and Tesseract have their own rows above.
@@ -1609,10 +1961,29 @@ if (win) {
     if (probe.file) {
       found = fs.existsSync(expand(probe.file)) ? "present" : null;
     } else if (probe.cmd) {
-      const dirs = [...(probe.dirs || []).map(expand), ...managedDirs];
-      const out = captureCommand(probe.cmd, probe.args || ["--version"], dirs);
+      const dirs = [...managedPathApi.toolkitProbeDirs(entry, process.env), ...managedDirs];
+      let out = captureCommand(probe.cmd, probe.args || ["--version"], dirs);
+      // The same locator the Install Manager uses (marker, the record's folders, WinGet Links and Packages): a program
+      // that exists is installed even when this process's PATH does not list its folder or --version prints nothing.
+      if (!out) {
+        let where = null;
+        try {
+          where = toolchainApi?.findToolkitProgram?.(entry, {
+            root: toolRootDir,
+            env: process.env,
+          });
+        } catch {
+          where = null;
+        }
+        if (where) out = capture(where, probe.args || ["--version"]) || "present";
+      }
       found = out ? firstVersion(out) || "present" : null;
     }
+    const plannedRow = planRows?.get(entry.id);
+    const notCarried = plannedRow
+      ? plannedRow.state === "skipped-by-plan"
+      : declined.has(entry.id) || toolkitFit.fitReason(entry, fitFacts);
+    if (!found && notCarried) continue;
     const sandboxMissing = entry.id.startsWith("Sandbox runner") && !found;
     const notApplicable = sandboxMissing && edition && !/pro|enterprise|education/i.test(edition);
     const mustHave = entry.elevated ? elevatedRequired : toolsRequired;
@@ -1622,7 +1993,7 @@ if (win) {
       group: "agent-toolkit",
       hosts: toolHostsOf(entry.id),
       elevated: Boolean(entry.elevated),
-      required: mustHave && !notApplicable && !entry.optional,
+      required: mustHave && !notApplicable,
       ok: !!found || notApplicable,
       found: found
         ? found
@@ -1649,6 +2020,33 @@ const envDocumentOf = () =>
     win,
     skipReason: (c) => notRequiredBecause(c.elevated),
   });
+// The confirming pass of a setup run (--in-setup, no --fix) leaves its rows for the Doctor that follows in the SAME run
+// (FRIDAY_RUN_ID): scripts/doctor.cjs reads <root>/runtime/env-check.json once instead of checking the whole PC again.
+if (inSetup && !process.argv.includes("--fix") && !jsonMode) {
+  try {
+    const runId = require("./run-state.cjs").currentRunId(process.env);
+    if (runId) {
+      const file = path.join(
+        require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root,
+        "runtime",
+        "env-check.json",
+      );
+      require("./atomic-json.cjs").atomicWriteJson(
+        file,
+        {
+          schema: 1,
+          runId,
+          pc: require("./setup-ledger.cjs").currentPc(),
+          at: new Date().toISOString(),
+          rows: envDocumentOf().rows,
+        },
+        { space: 0, newline: false },
+      );
+    }
+  } catch {
+    /* Doctor then checks the PC itself */
+  }
+}
 // --json: the rows as data for the fix engine. One document, no table, nothing recorded, exit 0 (2 when this crashes).
 if (jsonMode) {
   try {
@@ -1779,6 +2177,16 @@ const installManagerIdOf = (c) =>
  * `<kind>:<id>` (doctor-probes noticeIdOf), the one the download steps record, so this pass clears what they recorded;
  * the bare id an older run recorded is cleared with it.
  */
+/** True when an earlier step recorded this item as a real failure (it was announced as open; its word stays FAILED). */
+function recordedFailure(id) {
+  try {
+    return setupNotices
+      .readNotices()
+      .some((n) => n.id === id && n.state !== "notice" && setupNotices.isRealFailure(n));
+  } catch {
+    return false;
+  }
+}
 function recordRowNotices() {
   const modelNoticeId = (job) => require("./prefetch-models.cjs").noticeOf({ id: job }).id;
   for (const c of checks) {
@@ -1794,10 +2202,17 @@ function recordRowNotices() {
           label: c.name,
           reason: `${c.found}; wanted ${shortPath(c.want).replace(BOILERPLATE, "")}`.slice(0, 280),
           installManagerId: installManagerIdOf(c),
+          // the category (step) of the row, decided once by scripts/setup-categories.cjs: the closing table lists it there
+          stage: require("./setup-categories.cjs").categoryOf(c),
           // A planned skip is listed as SKIPPED in the closing table, never as a NOTICE or an open item.
           ...(probes.isIntentional(c) ? { intentional: true } : {}),
+          // The table above says NOTICE for this row, so the record says it too: without the word the closing table read the
+          // reason ("skipped on this PC ...") and listed the same item as SKIPPED. A download that really failed (announced as open) keeps FAILED.
+          ...(probes.isIntentional(c) ? {} : { state: recordedFailure(id) ? "failed" : "notice" }),
           // the exact command or owner action of the row (probes.exactFix), never the circular "npm run doctor"
           repair: String(c.fix || "").split(" (")[0],
+          // A row that says whether the build needs it (a voice-only package does not) decides its class itself.
+          ...(typeof c.buildRequired === "boolean" ? { required: c.buildRequired } : {}),
         },
         { print: false },
       );
@@ -1811,15 +2226,18 @@ const reachOf = (list) => probes.reachSync([...new Set(list.flatMap((c) => c.hos
 // --summary (the confirming pass inside `npm run setup` and the build): a count when all is well, and when something is not
 // the table holds only the rows that need a look. FRIDAY_VERBOSE=1 prints the whole table; `npm run doctor` on its own
 // and `npm run check:env` run without --summary and print it too.
+// A row for something this PC does not get (a plan decision, an informational or not-asked row) is data in the plan record
+// and in `--json`; it is never a printed row, a count or a note.
+const notThisPc = (c) =>
+  probes.isIntentional(c) || (c.ok ? Boolean(c.info || c.skipped) : !c.required && !c.warn);
 const summaryMode =
   process.argv.includes("--summary") && !probes.envFlag(process.env.FRIDAY_VERBOSE);
 const summaryOnly =
-  summaryMode && missing.length === 0 && noticed.length === 0 && warned.length === 0;
+  summaryMode && missing.length === 0 && noticed.length === 0 && !warned.some((c) => !notThisPc(c));
 const needsLook = (c) => !c.ok && !probes.isIntentional(c);
-const rowsShown = summaryOnly ? [] : summaryMode ? checks.filter(needsLook) : checks;
+const printable = checks.filter((c) => !notThisPc(c));
+const rowsShown = summaryOnly ? [] : summaryMode ? printable.filter(needsLook) : printable;
 const envCounts = probes.environmentCounts(checks);
-const quiet = checks.filter((c) => c.ok && (c.info || c.skipped)).length;
-const quietNote = quiet ? ` (${quiet} informational or skipped here)` : "";
 // --summary fits the console: every line is wrapped to the line width (60..80, FRIDAY_COLUMNS or the console), and the
 // rows that need a look are one table (STATE | COMPONENT | FOUND | WANT) with the shared notes printed once below it.
 // The full report (npm run check:env, FRIDAY_VERBOSE=1) keeps its wide table.
@@ -1844,6 +2262,34 @@ const stateOf = (c) =>
         : c.warn
           ? "WARN"
           : "SKIPPED";
+// The open rows (what needs a look) of each category as `Step N  <title>` and a small table. A category with none is not printed.
+const categoryTables = (open) => {
+  const categories = require("./setup-categories.cjs");
+  const blocks = [];
+  for (const { n } of categories.CATEGORIES) {
+    const mine = (list) => list.filter((c) => categories.categoryOf(c) === n);
+    const rows = mine(open).filter((c) => !notThisPc(c));
+    const lines = categories.categoryBlock({
+      n,
+      width: lineW,
+      columns: [
+        { key: "state", title: "STATE", min: 7, cut: "never" },
+        { key: "component", title: "COMPONENT", wrap: true, max: 26 },
+        { key: "found", title: "FOUND", wrap: true, max: 30 },
+        { key: "next", title: "NEXT", wrap: true, hold: true },
+      ],
+      rows: rows.map((c) => ({
+        // the one state vocabulary of setup, Doctor and the build (MISSING is FAILED, WARN is NOTICE)
+        state: consoleTable.statusWord(stateOf(c)),
+        component: shortPath(c.name),
+        found: probes.clipWords(shortPath(c.found).replace(BOILERPLATE, ""), 60),
+        next: String(c.fix || "").split(" (")[0],
+      })),
+    });
+    if (lines.length) blocks.push(`${blocks.length ? "\n" : ""}${lines.join("\n")}`);
+  }
+  return blocks;
+};
 // Step 11 of setup and Doctor's repair: nothing was broken, so nothing ran (one line, however many phases were verified).
 if (wantsFix && !missing.length) {
   try {
@@ -1861,7 +2307,7 @@ if (summaryOnly) {
       ? sentence(
           `${PREFIX} environment check: ${probes.environmentPassLine(envCounts, checks.length)}`,
         )
-      : sentence(`${PREFIX} environment check: all ${checks.length} components pass${quietNote}`),
+      : sentence(`${PREFIX} environment check: all ${checks.length} components pass`),
   );
 } else {
   console.log("");
@@ -1869,31 +2315,16 @@ if (summaryOnly) {
 if (!summaryOnly) {
   console.log("FRIDAY — environment check");
   if (summaryMode) {
-    // the open rows as one table that fits the console; the whole text of a cell wraps, nothing ends in an ellipsis
-    const tableW = consoleTable.consoleWidth();
-    // A row that is only left out here keeps its want only when it is short (the shared `skipped:` note says why below).
-    const wantOf = (c) => {
-      const want = shortPath(c.want).replace(BOILERPLATE, "");
-      return stateOf(c) === "SKIPPED" && consoleTable.displayWidth(want) > 34 ? "-" : want;
-    };
-    console.log(
-      consoleTable.renderTable(
-        rowsShown.map((c) => ({
-          // the one state vocabulary of setup, Doctor and the build (MISSING is FAILED, WARN is NOTICE, INFO is SKIPPED)
-          state: consoleTable.statusWord(stateOf(c)),
-          component: shortPath(c.name),
-          found: probes.clipWords(shortPath(c.found).replace(BOILERPLATE, ""), 44),
-          want: wantOf(c),
-        })),
-        [
-          { key: "state", title: "STATE", min: 7, cut: "never" },
-          { key: "component", title: "COMPONENT", wrap: true, max: 26 },
-          { key: "found", title: "FOUND", wrap: true, max: 26 },
-          { key: "want", title: "WANT", wrap: true, min: Math.min(24, Math.floor(tableW / 3)) },
-        ],
-        { width: tableW },
-      ),
-    );
+    // The open rows by category, in the order of the steps: one small table per category that has something to say
+    // (scripts/setup-categories.cjs); a category that fully passes is not printed. Inside setup the notices recorded below
+    // are listed by the closing tables of step 11, so only a blocker (which stops setup) is printed here.
+    if (inSetup && !missing.length) {
+      emit(
+        `${PREFIX} environment check: ${envCounts.ready} ready, ${rowsShown.length} open; the open items are listed by step in the tables below`,
+      );
+    } else {
+      for (const block of categoryTables(inSetup ? missing : rowsShown)) console.log(block);
+    }
   } else {
     console.log(
       consoleTable.say(
@@ -1922,8 +2353,6 @@ for (const c of summaryMode ? [] : rowsShown) {
     console.log(`          ${sourcesOf(c)}`);
   if (!c.ok) {
     if (shortPath(c.found).length > foundW - 1) console.log(`          found:  ${c.found}`);
-    if ((!c.required && !c.warn) || probes.isIntentional(c))
-      console.log(`          skipped: ${c.skip || notRequiredBecause(c.elevated)}`);
     if (c.required && c.blocker !== true && !probes.isIntentional(c))
       console.log(
         `          notice:  not a stop; finish it later in ${setupNotices.WHERE}, or run the fix below`,
@@ -1933,19 +2362,8 @@ for (const c of summaryMode ? [] : rowsShown) {
     console.log(`          source: ${c.url}`);
   }
 }
-// --summary: one NEXT line per open row (the exact action), then each shared note once (never once per row).
-if (summaryMode && !summaryOnly) {
-  for (const c of rowsShown.filter((row) => !row.ok && (row.required || row.warn))) {
-    console.log(
-      consoleTable.say(`${shortPath(c.name)}: ${c.fix}`, { prefix: "NEXT", width: lineW }),
-    );
-  }
-  const skippedBy = new Map();
-  for (const c of rowsShown.filter((row) => !row.ok && !row.required && !row.warn)) {
-    const why = c.skip || notRequiredBecause(c.elevated);
-    skippedBy.set(why, (skippedBy.get(why) || 0) + 1);
-  }
-  for (const [why, n] of skippedBy) emit(`skipped: ${n} ${n === 1 ? "row" : "rows"}: ${why}`);
+// --summary: each shared source note once (never once per row); the NEXT command of a row is in its category table.
+if (summaryMode && !summaryOnly && !(inSetup && !missing.length)) {
   const noted = new Set(
     rowsShown
       .filter((c) => c.hosts && c.hosts.length && (!c.ok || !SHARED_SOURCES[c.group]))
@@ -1954,9 +2372,9 @@ if (summaryMode && !summaryOnly) {
   for (const line of noted) emit(line);
 }
 if (!summaryOnly && !summaryMode) console.log("-".repeat(tableWidth));
-if (!summaryOnly && summaryMode) {
+if (!summaryOnly && summaryMode && !(inSetup && !missing.length)) {
   emit(
-    `${checks.length - rowsShown.length} of ${checks.length} components pass and are not listed (FRIDAY_VERBOSE=1 prints them)`,
+    `${checks.filter((c) => c.ok).length} of ${checks.length} components pass and are not listed (FRIDAY_VERBOSE=1 prints them)`,
   );
 }
 if (!summaryOnly && !summaryMode) {
@@ -2087,9 +2505,14 @@ if (!summaryOnly) {
       `NOTICE: ${noticed.length} item(s) could not be finished here. This does not stop the build; finish them in ${setupNotices.WHERE} or run npm run doctor: ${noticed.map((c) => c.name).join(", ")}`,
     );
   }
-  say(
-    warned.length
-      ? `Ready to build (${warned.length} row(s) skipped, warned or not applicable on this run; see the rows above: ${warned.map((c) => c.name).join(", ")}).`
-      : "Ready to build.",
-  );
+  // The verdict is the closing table's (scripts/setup-readiness.cjs prints READY TO BUILD or NOT READY FOR BUILD, last): inside
+  // setup this check says nothing about readiness, and a plain `npm run check:env` only says whether a required item is open.
+  if (!inSetup) {
+    const readiness = require("./setup-readiness.cjs").assessNotices(setupNotices.readNotices());
+    say(
+      readiness.blockers.length
+        ? `Required items open: ${readiness.blockers.map((row) => row.label).join(", ")}. Run npm run doctor.`
+        : "No required component is missing.",
+    );
+  }
 }

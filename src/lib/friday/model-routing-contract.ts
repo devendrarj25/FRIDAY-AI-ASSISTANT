@@ -68,7 +68,9 @@ export const ROUTE_STRATEGIES = [
   "fallback",
   "parallel",
   "race",
+  "hedge",
   "cascade",
+  "cascade-down",
   "pipeline",
   "primary-critic",
   "primary-verifier",
@@ -76,6 +78,52 @@ export const ROUTE_STRATEGIES = [
 ] as const;
 
 export type RouteStrategy = (typeof ROUTE_STRATEGIES)[number];
+
+/**
+ * HOW a turn is answered once the route has picked the candidates (chat and voice share these). The mirror in
+ * electron/model-router.cjs lists the same shapes in the same order; core/__tests__/routing-contract-parity.test.ts
+ * pins both lists and the policy functions below.
+ */
+export const ROUTE_SHAPES = [
+  "single",
+  "fallback",
+  "cascade-up",
+  "cascade-down",
+  "hedge",
+  "race",
+  "ensemble",
+] as const;
+
+export type RouteShape = (typeof ROUTE_SHAPES)[number];
+
+/** A strategy that names a shape; `auto` names none (the task policy decides). */
+export function shapeForStrategy(
+  strategy: unknown,
+  opts: { cloudFirst?: boolean } = {},
+): RouteShape | null {
+  switch (normaliseStrategy(strategy)) {
+    case "single":
+      return "single";
+    case "fallback":
+      return "fallback";
+    case "cascade":
+      return opts.cloudFirst ? "cascade-down" : "cascade-up";
+    case "cascade-down":
+      return "cascade-down";
+    case "hedge":
+      return "hedge";
+    case "race":
+      return "race";
+    case "parallel":
+    case "pipeline":
+    case "primary-critic":
+    case "primary-verifier":
+    case "candidate-judge":
+      return "ensemble";
+    default:
+      return null;
+  }
+}
 
 export interface RoutingRequirements {
   streaming?: boolean;
@@ -204,9 +252,61 @@ export function surfaceRank(surface: "voice" | "chat" | "manual" | string): Surf
   return surface === "voice" ? "latency-first" : "quality-first";
 }
 
-/** A spoken turn stays on one model. A hedged chat still goes through the billing firewall. */
-export function hedgeAllowed(surface: "voice" | "chat" | string): boolean {
-  return surface !== "voice";
+/** What the hedge policy needs to know about a candidate leg. */
+export interface HedgeLeg {
+  cloud: boolean;
+  cost?: "local" | "free" | "paid" | "unknown" | string;
+  resident?: boolean;
+}
+
+export interface HedgeContext {
+  mode?: string;
+  sensitive?: boolean;
+  offline?: boolean;
+  paidOnly?: boolean;
+  /** Paid access, the billing firewall and the budget all allow a paid leg. */
+  paidOpen?: boolean;
+  /** The owner pinned exactly this many models. */
+  pinnedCount?: number;
+  /** The candidate legs, best first. Without them the answer is only whether the turn may hedge at all. */
+  legs?: readonly HedgeLeg[];
+}
+
+/**
+ * May a second leg run beside the first for this turn? Chat and voice both may. A spoken turn is never hedged to
+ * the cloud when the prompt is SENSITIVE, the owner chose local-only, or the PC is offline; no turn is hedged to a
+ * paid or unknown-cost leg unless paid access is open (the billing firewall still checks it); and a local leg B
+ * must already be loaded: a hedge never starts a cold model load. Pinned to `hedgeAllowed` in
+ * electron/model-router.cjs.
+ */
+export function hedgeAllowed(surface: "voice" | "chat" | string, ctx: HedgeContext = {}): boolean {
+  if (surface !== "voice" && surface !== "chat") return false;
+  const mode = normaliseRouteMode(ctx.mode);
+  if (mode === "manual" && ctx.pinnedCount === 1) return false;
+  const cloudOk =
+    ctx.sensitive !== true &&
+    ctx.offline !== true &&
+    mode !== "local-only" &&
+    ctx.paidOnly !== true;
+  if (!Array.isArray(ctx.legs)) return true;
+  const legs = (ctx.legs as readonly HedgeLeg[]).filter((leg) =>
+    leg ? (leg.cloud ? cloudOk : !(mode === "cloud-only" && cloudOk)) : false,
+  );
+  if (legs.length < 2) return false;
+  return legs.slice(1).some((leg) => {
+    if (!leg.cloud) return leg.resident === true;
+    if (leg.cost === "free") return true;
+    return ctx.paidOpen === true;
+  });
+}
+
+/** A second opinion across 2 to 3 models. A spoken turn never waits for one. */
+export function ensembleAllowed(
+  surface: "voice" | "chat" | string,
+  ctx: { sensitive?: boolean; cloudLegs?: boolean } = {},
+): boolean {
+  if (surface === "voice") return false;
+  return ctx.sensitive !== true || ctx.cloudLegs === false;
 }
 
 const RESTART_OR_SHUTDOWN = /\b(restart|shut\s*down|shutdown)\b/i;

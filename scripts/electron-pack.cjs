@@ -73,7 +73,9 @@ function parseBuilderDownload(line) {
 function builderCacheFolders(env = process.env) {
   const local = env.LOCALAPPDATA;
   return [
-    env.ELECTRON_BUILDER_CACHE || (local && path.join(local, "electron-builder", "Cache")),
+    env.ELECTRON_BUILDER_CACHE ||
+      require("./ensure-electron.cjs").builderCacheDir(env) ||
+      (local && path.join(local, "electron-builder", "Cache")),
     env.ELECTRON_CACHE || (local && path.join(local, "electron", "Cache")),
     path.join(ROOT, ".cache", "electron-builder"),
   ].filter(Boolean);
@@ -170,6 +172,16 @@ function lineForwarder(write, relay = null) {
   return push;
 }
 
+/**
+ * The environment the child electron-builder runs with: ELECTRON_BUILDER_CACHE is the one folder setup
+ * (ensure-electron.cjs) and the build (build-pipeline.cjs applyBuildCache) already use, so a pack that runs on its own
+ * (preflight, a hand run) finds the verified NSIS tools there and does not download them a second time.
+ */
+function packCacheEnv(env = process.env) {
+  const { builderCacheDir } = require("./ensure-electron.cjs");
+  return { ...env, ELECTRON_BUILDER_CACHE: builderCacheDir(env) };
+}
+
 function main() {
   const identity = engine.readCanonicalIdentity({ root: ROOT });
   if (!identity) {
@@ -200,12 +212,17 @@ function main() {
   ];
 
   // A clean environment (one "Path" key, each folder once): electron-builder itself starts npm and node by name.
+  const env = require("./win-spawn.cjs").cleanEnv({
+    ...require("./core-env.cjs").buildJobsEnv(),
+    ...process.env,
+  });
+  // The folder setup fetched and verified NSIS into: a standalone pack reads it instead of downloading again.
   const child = spawn(process.execPath, args, {
     cwd: ROOT,
     stdio: ["inherit", "pipe", "pipe"],
-    env: require("./win-spawn.cjs").cleanEnv(process.env),
+    env: packCacheEnv(env),
   });
-  const relay = createDownloadRelay();
+  const relay = createDownloadRelay({ env });
   const out = lineForwarder((t) => process.stdout.write(t), relay);
   const err = lineForwarder((t) => process.stderr.write(t), relay);
   child.stdout.setEncoding("utf8").on("data", out);
@@ -233,6 +250,8 @@ module.exports = {
   lineForwarder,
   parseBuilderDownload,
   createDownloadRelay,
+  builderCacheFolders,
+  packCacheEnv,
 };
 
 if (require.main === module) main();

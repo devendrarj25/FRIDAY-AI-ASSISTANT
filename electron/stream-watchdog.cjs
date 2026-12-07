@@ -42,6 +42,32 @@ function firstDeltaDeadlineMs({ surface, model, coldLoad = false } = {}) {
   return coldLoad ? FIRST_DELTA_COLD_MS : FIRST_DELTA_WARM_MS;
 }
 
+/** A hedge never starts sooner than this: a normal first answer is not a reason to pay for a second leg. */
+const HEDGE_FLOOR_MS = 1200;
+/** With no measured first-word time yet, how long a hedged leg A gets before the backup leg starts. */
+const HEDGE_DEFAULT_CLOUD_MS = 2000;
+const HEDGE_DEFAULT_LOCAL_MS = 3000;
+/** The longest a hedge waits, for any surface that has no first-words deadline (typed chat). */
+const HEDGE_CEILING_MS = 10000;
+
+/**
+ * How long a hedged leg A may stay silent before leg B starts: about its measured p95 time to first words, never
+ * under the floor, and always well under that turn's first-words deadline (a spoken turn's 15, 20 or 60 s above), so the
+ * backup has a real head start before leg A would be let go. 0 means this turn must not hedge on a cold local load:
+ * a hedge never begins by waiting for a model to load.
+ * @param {{surface?: string, model?: {type?: string}, coldLoad?: boolean, p95Ms?: number|null, policyMs?: number|null}} input
+ */
+function hedgeDelayMs({ surface, model, coldLoad = false, p95Ms = null, policyMs = null } = {}) {
+  const local = model?.type === "local";
+  if (local && coldLoad) return 0;
+  const fallback = local ? HEDGE_DEFAULT_LOCAL_MS : HEDGE_DEFAULT_CLOUD_MS;
+  const measured =
+    Number(p95Ms) > 0 ? Number(p95Ms) : Number(policyMs) > 0 ? Number(policyMs) : fallback;
+  const deadline = firstDeltaDeadlineMs({ surface, model, coldLoad });
+  const ceiling = deadline > 0 ? Math.floor(deadline * 0.4) : HEDGE_CEILING_MS;
+  return Math.max(HEDGE_FLOOR_MS, Math.min(measured, ceiling));
+}
+
 /**
  * @param {(reason: {kind: "first-byte"|"first-delta"|"idle", ms: number, message: string}) => void} onStall
  * @param {{firstByteMs?: number, idleMs?: number, firstDeltaMs?: number, setTimer?: Function, clearTimer?: Function}} [options]
@@ -118,6 +144,8 @@ function createStallWatchdog(onStall, options = {}) {
 module.exports = {
   createStallWatchdog,
   firstDeltaDeadlineMs,
+  hedgeDelayMs,
+  HEDGE_FLOOR_MS,
   FIRST_BYTE_MS,
   IDLE_MS,
   FIRST_DELTA_CLOUD_MS,

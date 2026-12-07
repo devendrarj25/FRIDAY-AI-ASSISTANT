@@ -232,8 +232,17 @@ function specFor(pack, opts = {}) {
   } else if (pack.id === "get-pip") {
     // The bootstrap script is a file of the pypa/get-pip repository, not a pip wheel (the row's PyPI sources tell the
     // newest pip version only). The commit is the version; the git blob id of the file is checked after the download.
+    // The GitHub API answers first (and gives the git blob id); the public pages of the same repository answer when the
+    // API is limited, and then count as checked only because the project's own site serves the same bytes.
     sources = [
       { kind: "github-commit", repo: "pypa/get-pip", branch: "main", path: "public/get-pip.py" },
+      {
+        kind: "github-commit-web",
+        repo: "pypa/get-pip",
+        branch: "main",
+        path: "public/get-pip.py",
+        crossCheck: ["https://bootstrap.pypa.io/get-pip.py"],
+      },
     ];
   } else if (pack.id === "python-embed") {
     sources = [

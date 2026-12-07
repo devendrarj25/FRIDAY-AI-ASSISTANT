@@ -38,10 +38,16 @@ const BUSY_CODES = new Set(["EBUSY", "EPERM"]);
 const isCi = (env) => Boolean(env && (env.CI || env.GITHUB_ACTIONS));
 
 /** Why a build is not placed, or "" when it may be. Pure. */
+const INTENDED_SKIPS = [
+  "placing the build in the FRIDAY folder is for the CMD build only",
+  "CI build: nothing is placed in a FRIDAY folder",
+  "FRIDAY_PLACE_BUILD=0",
+];
+
 function skipReason({ caller, env = process.env } = {}) {
-  if (caller !== "cmd") return "placing the build in the FRIDAY folder is for the CMD build only";
-  if (isCi(env)) return "CI build: nothing is placed in a FRIDAY folder";
-  if (String(env.FRIDAY_PLACE_BUILD || "") === "0") return "FRIDAY_PLACE_BUILD=0";
+  if (caller !== "cmd") return INTENDED_SKIPS[0];
+  if (isCi(env)) return INTENDED_SKIPS[1];
+  if (String(env.FRIDAY_PLACE_BUILD || "") === "0") return INTENDED_SKIPS[2];
   return "";
 }
 
@@ -274,7 +280,12 @@ function writePointer({ fs, root, bundle, dir }) {
   }
 }
 
-/** The `placed` row of the FRIDAY BUILD READY table, in the shape of a phase. A failure is a SKIP: the build is green. */
+/**
+ * The `placed` row of the FRIDAY BUILD READY table, in the shape of a phase. A placement that did not happen for a
+ * reason the owner did not choose (a failed copy, a stale or missing bundle) carries `notice: true`: the build stays
+ * green, and the table lists it as a NOTICE with the command that repeats it. An intended skip (CI, another caller,
+ * FRIDAY_PLACE_BUILD=0) is no row of CHECKS AND TESTS.
+ */
 function rowFor(result) {
   if (result && result.status === "placed") {
     return {
@@ -284,11 +295,15 @@ function rowFor(result) {
     };
   }
   const reason = result && result.reason ? result.reason : "nothing was placed";
-  const text = result && result.status === "failed" ? `not placed (${reason})` : reason;
-  return { name: "placed", status: "skipped", detail: `skipped: ${text}` };
+  if (result && result.status === "skipped" && INTENDED_SKIPS.includes(reason)) {
+    return { name: "placed", status: "skipped", detail: `skipped: ${reason}` };
+  }
+  return { name: "placed", status: "skipped", notice: true, detail: `not placed (${reason})` };
 }
 
 module.exports = {
+  INTENDED_SKIPS,
+  sha256OfFile,
   skipReason,
   plannedFiles,
   placeBuild,

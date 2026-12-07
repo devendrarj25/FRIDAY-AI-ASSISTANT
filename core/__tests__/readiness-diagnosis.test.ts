@@ -70,6 +70,8 @@ describe("readiness diagnosis and chroma cache", () => {
     expect(lines[lines.length - 1]).toBe("::endgroup::");
     expect(lines).toContain("downloading onnx.tar.gz");
     expect(lines.some((l) => l.startsWith("memory-embed:"))).toBe(true);
-    expect(lines.length).toBe(1 + 1 + 1 + 60 + 1);
+    // header, error note, embed note, 60 app lines, the kernel-process line (none was recorded), end of group
+    expect(lines.length).toBe(1 + 1 + 1 + 60 + 1 + 1);
+    expect(lines.some((l) => l.startsWith("--- kernel process output: none"))).toBe(true);
   });
 });

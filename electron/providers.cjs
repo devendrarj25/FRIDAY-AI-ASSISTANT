@@ -85,6 +85,41 @@ const COMPONENTS = [
   { id: "docker", name: "Docker", category: "OPTIONAL", cmd: "docker", args: ["--version"] },
 ];
 
+const WEBVIEW2_CLIENT = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
+
+/**
+ * The WebView2 runtime row. FRIDAY's window is Electron (Chromium), which does not use WebView2, so the row is never
+ * required: a PC without it is not a fault and must not raise the boot "Detecting runtimes" warning. Edge Update
+ * registers it per machine (64-bit or 32-bit view) or per user, so all three keys are read (one key reported a healthy
+ * runtime as missing). `exec` is injectable for tests.
+ */
+async function detectWebView2Component(exec = run) {
+  const keys = [
+    `HKLM\\SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\${WEBVIEW2_CLIENT}`,
+    `HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\${WEBVIEW2_CLIENT}`,
+    `HKCU\\SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\${WEBVIEW2_CLIENT}`,
+  ];
+  let version = null;
+  for (const key of keys) {
+    const out = await exec("reg", ["query", key, "/v", "pv"]);
+    const pv = out ? /pv\s+REG_SZ\s+(\S+)/i.exec(out)?.[1] || null : null;
+    if (pv && pv !== "0.0.0.0") {
+      version = pv;
+      break;
+    }
+  }
+  return {
+    id: "webview2",
+    name: "WebView2 Runtime",
+    category: "CORE",
+    required: false,
+    installed: Boolean(version),
+    path: null,
+    version,
+    status: version ? "ok" : "missing",
+  };
+}
+
 const firstLine = (s) => (s ? s.split(/\r?\n/)[0].trim() : null);
 
 async function detectComponents() {
@@ -114,29 +149,16 @@ async function detectComponents() {
       id: "vcredist",
       name: "Visual C++ Runtime",
       category: "CORE",
-      required: true,
+      // Not required, like WebView2: Electron carries its own VC++ runtime next to the app and the packaged Python its
+      // own, so a PC without the system copy is not a fault and must not raise the boot "Detecting runtimes" warning.
+      // The row stays as a notice; the Python wheels that want the system copy are covered by Doctor's own version row.
+      required: false,
       installed: vc,
       path: null,
       version: null,
       status: vc ? "ok" : "missing",
     });
-    const webview =
-      (await run("reg", [
-        "query",
-        "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
-        "/v",
-        "pv",
-      ])) || null;
-    results.push({
-      id: "webview2",
-      name: "WebView2 Runtime",
-      category: "CORE",
-      required: true,
-      installed: Boolean(webview),
-      path: null,
-      version: webview ? /pv\s+REG_SZ\s+(.+)/i.exec(webview)?.[1] || null : null,
-      status: webview ? "ok" : "missing",
-    });
+    results.push(await detectWebView2Component());
   }
 
   return results;
@@ -272,6 +294,7 @@ async function listOllamaModels() {
 
 module.exports = {
   COMPONENTS,
+  detectWebView2Component,
   detectComponents,
   detectProviders,
   detectCloudProviders,

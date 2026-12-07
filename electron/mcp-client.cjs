@@ -13,6 +13,74 @@ const privacy = require("./privacy-firewall.cjs");
 
 const PROTOCOL = proto.CURRENT_VERSION;
 const pins = new Map();
+/** Where pins live. In memory by default; the connector layer installs a store that writes them to disk. */
+let pinStore = null;
+
+function setPinStore(store) {
+  pinStore =
+    store && typeof store.get === "function" && typeof store.set === "function" ? store : null;
+}
+
+function coded(code, message, extra = {}) {
+  return Object.assign(new Error(message), { code }, extra);
+}
+
+/**
+ * The only environment a server child gets: what a program needs to start and find its way, the proxy and locale
+ * settings, and what the owner declared for that server. FRIDAY's own variables and every other secret stay out.
+ */
+const ENV_ALLOW = new Set([
+  "PATH",
+  "PATHEXT",
+  "SYSTEMROOT",
+  "SYSTEMDRIVE",
+  "WINDIR",
+  "COMSPEC",
+  "TEMP",
+  "TMP",
+  "TMPDIR",
+  "HOME",
+  "USERPROFILE",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "PROGRAMDATA",
+  "PROGRAMFILES",
+  "PROGRAMFILES(X86)",
+  "PROGRAMW6432",
+  "COMMONPROGRAMFILES",
+  "USERNAME",
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "LANG",
+  "LANGUAGE",
+  "TZ",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "ALL_PROXY",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "NODE_EXTRA_CA_CERTS",
+  "REQUESTS_CA_BUNDLE",
+]);
+
+function childEnv(declared = {}, base = process.env) {
+  const out = {};
+  for (const [key, value] of Object.entries(base || {})) {
+    const upper = key.toUpperCase();
+    if (value === undefined) continue;
+    if (ENV_ALLOW.has(upper) || upper.startsWith("LC_")) out[key] = String(value);
+  }
+  out.NO_COLOR = "1";
+  for (const [key, value] of Object.entries(declared || {})) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+    out[key] = String(value ?? "");
+  }
+  return out;
+}
 
 function parseCommand(line) {
   const raw = String(line || "").trim();
@@ -51,9 +119,10 @@ function rpcError(payload) {
 }
 
 function rememberPins(key, tools) {
-  const previous = pins.get(key);
+  const previous = pinStore ? pinStore.get(key) : pins.get(key);
   const next = proto.pinTools(tools, previous);
-  pins.set(key, next.pins);
+  if (pinStore) pinStore.set(key, next.pins);
+  else pins.set(key, next.pins);
   return next.changes;
 }
 
@@ -69,28 +138,115 @@ function namespaceTools(serverId, tools) {
 
 /* ------------------------------------------------------------------ stdio */
 
-function openStdio(commandLine, { cwd, timeoutMs = 20_000, onServerRequest } = {}) {
-  const parts = parseCommand(commandLine);
+const CLOSE_GRACE_MS = 2000;
+const MAX_FRAME_BUFFER = 8 * 1024 * 1024;
+
+/**
+ * Open a stdio server. `commandLine` is one line (quotes allowed) or, with `argv`, only the program. The child gets an
+ * allow-listed environment (plus the declared `env`), is tracked by the app lifecycle so Stop everything and app quit
+ * end it (the whole tree on Windows), and every pending request is rejected the moment it exits. A request that arrives
+ * from the server is always answered (`onServerRequest`, default: refuse what FRIDAY does not do).
+ */
+function openStdio(
+  commandLine,
+  {
+    cwd,
+    timeoutMs = 60_000,
+    env,
+    argv,
+    onServerRequest,
+    onNotification,
+    onExit,
+    track = true,
+    detach = false,
+    spawnImpl = spawn,
+  } = {},
+) {
+  const parts = Array.isArray(argv) && argv.length ? argv.map(String) : parseCommand(commandLine);
   if (!parts) throw new Error("Give a launch command for the MCP server.");
-  const child = spawn(parts[0], parts.slice(1), {
+  const child = spawnImpl(parts[0], parts.slice(1), {
     cwd: cwd || process.cwd(),
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
-    env: { ...process.env, NO_COLOR: "1" },
+    env: childEnv(env),
   });
+  if (track) {
+    try {
+      require("./app-lifecycle.cjs").trackOwned("mcp", child, parts.join(" "));
+    } catch {
+      /* tracking is a safety net; a server still runs without it */
+    }
+  }
+  if (detach) {
+    // A warm session never keeps the app alive on its own; the pid registry and Stop everything end it.
+    try {
+      child.unref?.();
+      child.stdin?.unref?.();
+      child.stdout?.unref?.();
+      child.stderr?.unref?.();
+    } catch {
+      /* a test double has no handles to release */
+    }
+  }
   let buf = "";
   const pending = new Map();
   let seq = 0;
   let stderr = "";
+  let exited = false;
+  let closing = false;
+  let exitInfo = null;
   const progress = [];
   const inputs = [];
+  const responder = onServerRequest || ((msg, reply) => answerServer(msg, reply, false, undefined));
+
   child.stderr?.on("data", (chunk) => {
     stderr = (stderr + String(chunk)).slice(-2000);
   });
   // A server that exits mid-write must not take FRIDAY down with its EPIPE.
   child.stdin?.on("error", () => {});
+
+  const tail = () => (stderr ? ` ${stderr.slice(-200).trim()}` : "");
+  const failAll = (error) => {
+    for (const [id, entry] of [...pending]) {
+      pending.delete(id);
+      clearTimeout(entry.timer);
+      entry.reject(error);
+    }
+  };
+  const arm = (id, entry) => {
+    clearTimeout(entry.timer);
+    entry.timer = setTimeout(() => {
+      if (pending.get(id) !== entry) return;
+      pending.delete(id);
+      try {
+        notify("notifications/cancelled", { requestId: id });
+      } catch {
+        /* the server is already gone */
+      }
+      entry.reject(coded("MCP_TIMEOUT", `MCP ${entry.method} timed out.${tail()}`));
+    }, entry.timeoutMs);
+    if (entry.timer.unref) entry.timer.unref();
+  };
+
+  function respond(id, result, error) {
+    const payload = error
+      ? proto.jsonRpcError(id, error.code || proto.ERROR.INTERNAL, error.message)
+      : proto.jsonRpcResult(id, result);
+    try {
+      if (!exited) child.stdin.write(proto.encodeLine(payload));
+    } catch {
+      /* the server is gone */
+    }
+  }
+
   const consume = (chunk) => {
     buf += String(chunk);
+    if (buf.length > MAX_FRAME_BUFFER) {
+      buf = "";
+      failAll(coded("MCP_PROTOCOL", "MCP server sent a frame that was too large."));
+      kill();
+      return;
+    }
     const split = proto.splitFrames(buf);
     buf = split.rest;
     for (const raw of split.messages) {
@@ -102,70 +258,166 @@ function openStdio(commandLine, { cwd, timeoutMs = 20_000, onServerRequest } = {
       }
       if (msg?.method === "notifications/progress") {
         progress.push(msg.params || {});
+        if (progress.length > 200) progress.splice(0, progress.length - 200);
+        // Progress means the call is alive: its idle time starts again.
+        for (const [id, entry] of pending) arm(id, entry);
         continue;
       }
       if (msg && msg.method && msg.id != null && !pending.has(msg.id)) {
-        if (onServerRequest) onServerRequest(msg, respond);
-        else inputs.push(msg);
+        try {
+          responder(msg, respond);
+        } catch {
+          respond(msg.id, null, {
+            code: proto.ERROR.INTERNAL,
+            message: "FRIDAY could not answer.",
+          });
+        }
+        continue;
+      }
+      if (msg && msg.method && msg.id == null) {
+        if (typeof onNotification === "function") {
+          try {
+            onNotification(msg);
+          } catch {
+            /* a listener never stops the stream */
+          }
+        }
         continue;
       }
       if (msg && msg.id != null && pending.has(msg.id)) {
-        const wait = pending.get(msg.id);
+        const entry = pending.get(msg.id);
         pending.delete(msg.id);
-        wait(msg);
+        clearTimeout(entry.timer);
+        const err = rpcError(msg);
+        if (err) entry.reject(coded("MCP_RPC", err, { rpc: msg.error }));
+        else entry.resolve(msg.result);
       }
     }
   };
-  function respond(id, result, error) {
-    const payload = error
-      ? proto.jsonRpcError(id, error.code || proto.ERROR.INTERNAL, error.message)
-      : proto.jsonRpcResult(id, result);
-    child.stdin.write(proto.encodeLine(payload));
-  }
   child.stdout?.on("data", consume);
+
   const closed = new Promise((resolve) => {
-    child.on("close", (code) => resolve(code));
+    const done = (code, why) => {
+      if (exited) return;
+      exited = true;
+      exitInfo = { code, why };
+      const reason = closing ? "closed" : why || `exited with code ${code}`;
+      failAll(
+        coded("MCP_CLOSED", `MCP server ${closing ? "was closed" : reason}.${tail()}`, {
+          sent: true,
+        }),
+      );
+      if (!closing && typeof onExit === "function") {
+        try {
+          onExit(`${reason}${tail()}`.slice(0, 300));
+        } catch {
+          /* a listener never stops the close */
+        }
+      }
+      resolve(code);
+    };
+    child.on("close", (code) => done(code));
+    child.on("error", (error) => done(null, `could not run: ${error?.message || error}`));
   });
 
-  function request(method, params) {
+  function request(method, params, options = {}) {
     const id = ++seq;
-    child.stdin.write(proto.encodeLine({ jsonrpc: "2.0", id, method, params: params || {} }));
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      if (exited || !child.stdin || child.stdin.destroyed || closing) {
+        reject(coded("MCP_CLOSED", `MCP server is not running.${tail()}`, { sent: false }));
+        return;
+      }
+      const entry = {
+        method,
+        resolve,
+        reject,
+        timer: null,
+        timeoutMs: Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : timeoutMs,
+      };
+      pending.set(id, entry);
+      arm(id, entry);
+      try {
+        child.stdin.write(proto.encodeLine({ jsonrpc: "2.0", id, method, params: params || {} }));
+      } catch (error) {
         pending.delete(id);
-        reject(new Error(`MCP ${method} timed out.${stderr ? ` ${stderr.slice(-200)}` : ""}`));
-      }, timeoutMs);
-      pending.set(id, (msg) => {
-        clearTimeout(timer);
-        const err = rpcError(msg);
-        if (err) reject(new Error(err));
-        else resolve(msg.result);
-      });
+        clearTimeout(entry.timer);
+        reject(coded("MCP_CLOSED", String(error?.message || error), { sent: false }));
+      }
     });
   }
 
   function notify(method, params) {
-    child.stdin.write(proto.encodeLine({ jsonrpc: "2.0", method, params: params || {} }));
+    if (exited) return;
+    try {
+      child.stdin.write(proto.encodeLine({ jsonrpc: "2.0", method, params: params || {} }));
+    } catch {
+      /* the server is gone */
+    }
   }
 
   function cancel(requestId) {
     notify("notifications/cancelled", { requestId });
   }
 
-  function close() {
+  /** End the child now (the whole tree on Windows). */
+  function kill() {
+    closing = true;
     try {
       child.stdin.end();
     } catch {
       /* already gone */
     }
     try {
-      stopChild(child, "SIGTERM");
+      if (!exited) stopChild(child, "SIGTERM");
     } catch {
       /* already gone */
     }
+    return closed;
   }
 
-  return { request, notify, cancel, close, closed, progress, inputs, protocol: PROTOCOL };
+  /** Ask the server to leave by closing its input, and end it after a short grace. */
+  function close({ graceMs = 0 } = {}) {
+    if (graceMs <= 0) return kill();
+    closing = true;
+    try {
+      child.stdin.end();
+    } catch {
+      /* already gone */
+    }
+    if (exited) return closed;
+    const timer = setTimeout(() => {
+      try {
+        if (!exited) stopChild(child, "SIGTERM");
+      } catch {
+        /* already gone */
+      }
+    }, graceMs);
+    if (timer.unref) timer.unref();
+    return closed.then((code) => {
+      clearTimeout(timer);
+      return code;
+    });
+  }
+
+  return {
+    request,
+    notify,
+    cancel,
+    close,
+    kill,
+    closed,
+    progress,
+    inputs,
+    protocol: PROTOCOL,
+    pid: child.pid,
+    get exited() {
+      return exited;
+    },
+    get exitInfo() {
+      return exitInfo;
+    },
+    stderrTail: () => stderr,
+  };
 }
 
 /* ------------------------------------------------------------------- http */
@@ -203,16 +455,23 @@ function openHttp(url, bearer, fetchImpl = fetchCompat, timeoutMs = 20_000) {
   let seq = 0;
   const progress = [];
   const inputs = [];
-  async function request(method, params) {
+  async function request(method, params, options = {}) {
     const id = ++seq;
     const payload = { jsonrpc: "2.0", id, method, params: params || {} };
-    const timer = new Promise((_, reject) => {
-      setTimeout(() => reject(new Error(`MCP ${method} timed out.`)), timeoutMs);
+    const limit = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : timeoutMs;
+    let timer = null;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(coded("MCP_TIMEOUT", `MCP ${method} timed out.`)), limit);
+      if (timer.unref) timer.unref();
     });
-    const msg = await Promise.race([httpRpc(url, bearer, payload, fetchImpl), timer]);
-    const err = rpcError(msg);
-    if (err) throw new Error(err);
-    return msg.result;
+    try {
+      const msg = await Promise.race([httpRpc(url, bearer, payload, fetchImpl), timeout]);
+      const err = rpcError(msg);
+      if (err) throw coded("MCP_RPC", err, { rpc: msg.error });
+      return msg.result;
+    } finally {
+      clearTimeout(timer);
+    }
   }
   async function notify(method, params) {
     await httpRpc(url, bearer, { jsonrpc: "2.0", method, params: params || {} }, fetchImpl).catch(
@@ -223,7 +482,8 @@ function openHttp(url, bearer, fetchImpl = fetchCompat, timeoutMs = 20_000) {
     request,
     notify,
     cancel: () => {},
-    close: () => {},
+    close: () => Promise.resolve(),
+    kill: () => Promise.resolve(),
     progress,
     inputs,
     protocol: PROTOCOL,
@@ -232,21 +492,28 @@ function openHttp(url, bearer, fetchImpl = fetchCompat, timeoutMs = 20_000) {
 
 /* ---------------------------------------------------------------- session */
 
-async function handshake(session) {
+async function handshake(session, { timeoutMs } = {}) {
+  const opts = timeoutMs ? { timeoutMs } : undefined;
   try {
-    const init = await session.request("initialize", {
-      protocolVersion: proto.CURRENT_VERSION,
-      capabilities: { tools: { listChanged: true }, resources: {}, prompts: {}, elicitation: {} },
-      clientInfo: proto.clientInfo(),
-    });
+    const init = await session.request(
+      "initialize",
+      {
+        protocolVersion: proto.CURRENT_VERSION,
+        capabilities: { tools: { listChanged: true }, resources: {}, prompts: {}, elicitation: {} },
+        clientInfo: proto.clientInfo(),
+      },
+      opts,
+    );
     session.notify("notifications/initialized", {});
     session.protocol = proto.negotiate(init?.protocolVersion) || proto.LEGACY_VERSION;
     return init || {};
   } catch (error) {
     if (!/method not found|-32601/i.test(String(error?.message || error))) throw error;
-    const discovered = await session.request("server/discover", {
-      _meta: proto.requestMeta(proto.CURRENT_VERSION, { tools: {}, elicitation: {} }),
-    });
+    const discovered = await session.request(
+      "server/discover",
+      { _meta: proto.requestMeta(proto.CURRENT_VERSION, { tools: {}, elicitation: {} }) },
+      opts,
+    );
     session.protocol = proto.CURRENT_VERSION;
     const info = discovered?._meta?.[proto.META_SERVER_INFO] || {
       name: "MCP server",
@@ -316,11 +583,12 @@ async function getPrompt(session, name, args) {
   return session.request("prompts/get", { name, arguments: args || {} });
 }
 
-async function callTool(session, name, args) {
-  const result = await session.request("tools/call", {
-    name,
-    arguments: args && typeof args === "object" ? args : {},
-  });
+async function callTool(session, name, args, options) {
+  const result = await session.request(
+    "tools/call",
+    { name, arguments: args && typeof args === "object" ? args : {} },
+    options,
+  );
   if (result?.resultType === "input_required") {
     session.inputs?.push(result);
   }
@@ -523,38 +791,59 @@ async function callFromConfig(config, name, args) {
   return { ok: false, error: "Give an MCP server URL or a launch command." };
 }
 
+/**
+ * The answer to a request a server makes of FRIDAY. Every request gets an answer, so a server never waits on a silence:
+ * `ping` and `roots/list` are answered, sampling and elicitation are refused until the owner allows them (and sampling
+ * goes through the completion the caller gives, after the privacy check), anything else is "method not found".
+ */
 function answerServer(message, respond, samplingAllowed, complete) {
+  const method = String(message?.method || "");
+  if (method === "ping") {
+    respond(message.id, {});
+    return;
+  }
+  if (method === "roots/list") {
+    respond(message.id, { roots: [] });
+    return;
+  }
+  if (method !== "sampling/createMessage" && method !== "elicitation/create") {
+    respond(message.id, null, { code: proto.ERROR.METHOD_NOT_FOUND, message: "Method not found." });
+    return;
+  }
   const text = JSON.stringify(message?.params || {});
   if (privacy.classify(text).level === "sensitive") {
     respond(message.id, null, { message: "Sensitive text is not sent to a model." });
     return;
   }
-  if (message.method === "sampling/createMessage" || message.method === "elicitation/create") {
-    if (!samplingAllowed) {
-      respond(message.id, null, {
-        message: "FRIDAY does not answer that request until the owner allows it.",
-      });
-      return;
-    }
-    if (message.method === "sampling/createMessage" && typeof complete === "function") {
-      Promise.resolve()
-        .then(() => complete(text))
-        .then((answer) => {
-          respond(message.id, {
-            role: "assistant",
-            content: { type: "text", text: String(answer ?? "") },
-            model: "friday",
-          });
-        })
-        .catch(() => {
-          respond(message.id, null, { message: "FRIDAY could not complete that request." });
-        });
-      return;
-    }
+  if (!samplingAllowed) {
     respond(message.id, null, {
-      message: "Show this request in FRIDAY. It is not answered automatically.",
+      message: "FRIDAY does not answer that request until the owner allows it.",
     });
+    return;
   }
+  if (method === "sampling/createMessage" && typeof complete === "function") {
+    Promise.resolve()
+      .then(() => complete(text))
+      .then((answer) => {
+        respond(message.id, {
+          role: "assistant",
+          content: { type: "text", text: String(answer ?? "") },
+          model: "friday",
+        });
+      })
+      .catch(() => {
+        respond(message.id, null, { message: "FRIDAY could not complete that request." });
+      });
+    return;
+  }
+  respond(message.id, null, {
+    message: "Show this request in FRIDAY. It is not answered automatically.",
+  });
+}
+
+/** A responder bound to one server's policy, for `openStdio({ onServerRequest })`. */
+function makeResponder({ samplingAllowed = false, complete } = {}) {
+  return (message, respond) => answerServer(message, respond, samplingAllowed, complete);
 }
 
 async function resourcesFromConfig(config) {
@@ -664,6 +953,10 @@ module.exports = {
   promptsFromConfig,
   openStdio,
   openHttp,
+  childEnv,
+  setPinStore,
+  answerServer,
+  makeResponder,
   handshake,
   listTools,
   listResources,

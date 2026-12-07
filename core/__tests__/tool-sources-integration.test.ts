@@ -559,9 +559,24 @@ describe("the shipped data files obey the same rules", () => {
     expect(got.errors).toEqual([]);
     expect(got.warnings.join()).toMatch(/no digest source/);
     vendor.clearToolSources();
-    for (const id of ["Python", ".NET SDK", "AWS CLI", "VC++ Redistributable", "Lua", "PHP"]) {
+    for (const id of ["Python", ".NET SDK", "AWS CLI", "VC++ Redistributable", "Lua"]) {
       expect(vendor.downloadReadiness(vendor.rowSpec(id)).installable, id).toBe(false);
     }
+  });
+
+  it("PHP reads the SHA-256 windows.php.net publishes beside its zips, so its download is installable", async () => {
+    vendor.clearToolSources();
+    const spec = vendor.rowSpec("PHP");
+    expect(vendor.downloadReadiness(spec).installable).toBe(true);
+    const sums = `${"a".repeat(64)} *php-8.5.9-nts-Win32-vs18-x64.zip\n${"b".repeat(64)} *php-8.6.0-nts-Win32-vs18-x64.zip\n`;
+    const calls: string[] = [];
+    const fetchImpl = async (url: string) => {
+      calls.push(url);
+      return { ok: true, status: 200, url, headers: new Headers(), text: async () => sums };
+    };
+    const got = await vendor.resolveDownloadDigest(spec.download, "8.6.0", { fetchImpl });
+    expect(got).toMatchObject({ ok: true, sha256: "b".repeat(64) });
+    expect(calls).toEqual(["https://windows.php.net/downloads/releases/sha256sum.txt"]);
   });
 
   it("every {placeholder} a shipped download or silent text uses is one expandTemplate fills", () => {

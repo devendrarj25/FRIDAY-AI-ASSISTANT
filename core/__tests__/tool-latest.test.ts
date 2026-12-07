@@ -50,11 +50,20 @@ const tool = (id: string) => toolchain.TOOLS.find((t: { id: string }) => t.id ==
 const fresh = (base: string, suffix: string) => ({ ...tool(base), id: `${base}#${suffix}` });
 
 describe("latest version sources", () => {
-  it("npm falls through to the second official registry", async () => {
-    routes = { "https://registry.npmmirror.com/": { version: "11.6.0" } };
+  it("npm reads its one official registry and never a third-party mirror", async () => {
+    routes = {
+      "https://registry.npmjs.org/": { version: "11.6.0" },
+      "https://registry.npmmirror.com/": { version: "99.0.0" },
+    };
     expect(await toolchain.latestFor(fresh("npm", "a"))).toBe("11.6.0");
-    expect(hits[0]).toContain("registry.npmjs.org");
-    expect(hits.at(-1)).toContain("registry.npmmirror.com");
+    expect(hits.some((url) => url.includes("registry.npmjs.org"))).toBe(true);
+    expect(hits.some((url) => url.includes("npmmirror"))).toBe(false);
+  });
+
+  it("npm has no answer (not a mirror's older one) while the official registry is down", async () => {
+    routes = { "https://registry.npmmirror.com/": { version: "11.6.0" } };
+    expect(await toolchain.latestFor(fresh("npm", "a2"))).toBeNull();
+    expect(hits.every((url) => !url.includes("npmmirror"))).toBe(true);
   });
 
   it("GitHub keeps the version through the redirect when the API is rate-limited", async () => {

@@ -158,6 +158,50 @@ function needsOf(req) {
   };
 }
 
+/**
+ * The ONE answer to "which adapter does FRIDAY compute on?". A discrete card always beats integrated graphics on a hybrid
+ * PC (the integrated part is used only when it is the only GPU); among discrete cards NVIDIA, then AMD, then the most
+ * video memory. A part that shares system memory is flagged `unified` (its "video memory" is RAM). Pure; never throws.
+ * @returns `{ gpu, integratedOnly, hybrid, unified, vramGb, reason }` (`gpu` null when no GPU is known)
+ */
+function selectComputeGpu(facts) {
+  const list = (Array.isArray(facts?.gpus) ? facts.gpus : []).filter(isRecord);
+  if (!list.length)
+    return {
+      gpu: null,
+      integratedOnly: false,
+      hybrid: false,
+      unified: false,
+      vramGb: null,
+      reason: "no GPU measured",
+    };
+  const discrete = list.filter((g) => g.integrated !== true);
+  const pool = discrete.length ? discrete : list;
+  const rank = (g) => (g.vendor === "nvidia" ? 2 : g.vendor === "amd" ? 1 : 0);
+  // Several cards of one maker (an AMD dual-card PC): the most video memory, then the newest architecture.
+  const gpu = [...pool].sort(
+    (a, b) =>
+      rank(b) - rank(a) ||
+      (num(b.vramGb) ?? 0) - (num(a.vramGb) ?? 0) ||
+      amdArchRank(b) - amdArchRank(a),
+  )[0];
+  const integratedOnly = discrete.length === 0;
+  const hybrid = discrete.length > 0 && discrete.length < list.length;
+  const unified = gpu.unifiedMemory === true || gpu.integrated === true;
+  return {
+    gpu,
+    integratedOnly,
+    hybrid,
+    unified,
+    vramGb: num(gpu.vramGb),
+    reason: integratedOnly
+      ? "the integrated graphics is the only GPU"
+      : hybrid
+        ? "the discrete card is used; the integrated graphics is left to the desktop"
+        : "the discrete card",
+  };
+}
+
 /** What the facts say about the GPUs, without guessing: `known` is false until some probe answered. */
 function gpuView(f) {
   const list = (Array.isArray(f.gpus) ? f.gpus : []).filter(isRecord);
@@ -165,6 +209,19 @@ function gpuView(f) {
   const known = list.length > 0 || probed;
   const nvidia = list.find((g) => g.vendor === "nvidia") || null;
   return { list, known, nvidia, any: list.length > 0 };
+}
+
+/**
+ * How new an AMD card's architecture is, from the model number in its name: RX 9000 (RDNA 4) 5, RX 7000 4, RX 6000 3,
+ * RX 5000 2, Vega, Polaris (RX 400/500) and older 1; 0 for a card that is not AMD or has no readable number. It only
+ * breaks a tie between two cards with the same video memory. Pure.
+ */
+function amdArchRank(gpu) {
+  if (!isRecord(gpu) || gpu.vendor !== "amd") return 0;
+  const name = String(gpu.name ?? "");
+  const four = /\b(?:rx|pro\s+w)\s*(\d)\d{3}/i.exec(name);
+  if (four) return { 9: 5, 7: 4, 6: 3, 5: 2 }[four[1]] ?? 1;
+  return /\b(?:rx\s*\d{3}|vega|polaris|radeon\s+vii)\b/i.test(name) ? 1 : 0;
 }
 
 /**
@@ -277,8 +334,7 @@ function check(req, f, installed, add) {
     if (!gpu.known) add("limit", "gpu-unknown", "The graphics card has not been detected yet.");
     else if (!gpu.any)
       add("block", "no-gpu", "Needs a graphics card with DirectX 12; none was found.");
-    else if (positive(os.build) !== null && positive(os.build) < 18362)
-      add("block", "os-too-old", "DirectML needs Windows 10 version 1903 or newer.");
+    // DirectML needs Windows 10 1903; the floor (Windows 11, build 22000, setup-thresholds.json) is far above it.
   } else if (req.vramGb !== null) {
     // An optional GPU path (voice models, GGUF files): the CPU runs it unless the row says it cannot.
     const vram = positive(gpu.nvidia?.vramGb ?? f.vramGb);
@@ -414,7 +470,10 @@ function nvidiaChecks(req, f, gpu, cuda, add) {
   if (req.cudaLibs) {
     // The wording follows the driver: from 580 the CUDA 13 libraries are the ones to install, and the CUDA 12 files
     // the PC may hold do not count for them (the probe has not looked for the CUDA 13 files unless it says so).
-    const major = versionParts(card.driver ?? f.driverVersion)?.[0] ?? null;
+    const major =
+      versionParts(
+        require("./pc-identity.cjs").nvidiaDriverNumber(card.driver ?? f.driverVersion),
+      )?.[0] ?? null;
     if (major !== null && major >= CUDA13_DRIVER_MAJOR) {
       if (cuda.cuda13LibsFound === true) return;
       add(
@@ -461,6 +520,8 @@ module.exports = {
   BIG_DOWNLOAD_BYTES,
   CUDA_DRIVER_MIN,
   classify,
+  selectComputeGpu,
+  amdArchRank,
   requirementsOf,
   needsOf,
   driverMinFor,

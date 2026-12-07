@@ -114,27 +114,29 @@ describe("the optional planned set follows the PC", () => {
     weights.budgetFor(total, free, 0, {}, { cpuThreads: 8 }).optionalInstall as string[];
 
   it("every profile, the lite one too, plans the Roman Hinglish ear", () => {
-    expect(weights.budgetFor(4, 3, 0).profile).toBe("lite");
+    expect(weights.budgetFor(4, 3, 0).profile).toBe("balanced");
     expect(optional(4, 3)).toEqual(["hinglish-ear"]);
     expect(optional(3, 2)).toContain("hinglish-ear");
     expect(optional(16, 10)).toContain("hinglish-ear");
   });
 
-  it("the Hindi Whisper backup needs the speech budget, the light Hindi voice needs 8 GB, the denoisers need a non-lite profile", () => {
-    // 16 GB CPU-only: the language models, the denoisers, and large-v3-turbo last as the optional final decoder.
+  it("the Hindi Whisper backup needs the speech budget, the light Hindi voice needs 8 GB, no denoiser is planned", () => {
+    // 16 GB CPU-only: the language models and the best ears of its tier. No denoisers (nothing in the live capture reads
+    // them) and no turbo (a 16 GB CPU PC never benches it).
     expect(optional(16, 10)).toEqual([
       "hinglish-ear",
       "hindi-fallback-ear",
       "hindi-light-tts",
-      "denoise-gtcrn",
-      "denoise-dpdfnet",
-      "faster-whisper-large-v3-turbo",
       // the best ears of the T16 speech plan (electron/voice-weights.cjs speechTierPlan), each carried by the speech budget
       "parakeet-ear",
       // the derived Roman Hinglish best ear: a prefetch job now exists for it (the Install Manager route)
       "hinglish-ear-pro",
       "hinglish-ear-trelis",
     ]);
+    for (const total of [4, 8, 16, 32]) {
+      expect(optional(total, 5)).not.toContain("denoise-gtcrn");
+      expect(optional(total, 5)).not.toContain("denoise-dpdfnet");
+    }
     // 6 GB: base on the lite profile, a 1 GB speech budget carries the 0.8 GB backup, no light voice, no denoisers.
     expect(optional(6, 4)).toEqual(["hinglish-ear", "hindi-fallback-ear"]);
     // 8 GB: the TOTAL decides, so little free memory plans exactly what plenty plans (backup and light voice both).
@@ -191,19 +193,27 @@ describe("the voice plan carries them as optional items with a fallback", () => 
     );
     for (const item of plan.optionalItems) {
       expect(item.optional).toBe(true);
-      expect(item.state).toBe("download");
+      // a derived ear with no pinned conversion is never planned as a download that fails on every PC: it is a skipped
+      // row, installed later from FRIDAY > Install Manager / Models (no job, no failed board row, no notice)
+      if (item.id === "hinglish-ear-pro") {
+        expect(item.state).toBe("skipped");
+        expect(item.reason).toContain("FRIDAY > Install Manager / Models");
+        expect(item.reason).not.toMatch(/offered|optional|skipped|on demand/i);
+      } else expect(item.state).toBe("download");
       expect(item.fallback).not.toBe("");
       expect(plan.items.some((row: { id: string }) => row.id === item.id)).toBe(false);
     }
-    const bytes = plan.optionalItems.reduce(
-      (sum: number, item: { bytes: number }) => sum + item.bytes,
-      0,
-    );
+    const bytes = plan.optionalItems
+      .filter((item: { state: string }) => item.state === "download")
+      .reduce((sum: number, item: { bytes: number }) => sum + item.bytes, 0);
     expect(plan.optionalBytes).toBe(bytes);
     expect(plan.downloadBytes).toBe(
       plan.items.reduce((sum: number, item: { bytes: number }) => sum + item.bytes, 0),
     );
-    expect(plan.lines.join("\n")).toMatch(/hinglish-ear \(optional\) will be fetched/);
+    // the voice extras are in the plan total and are plain rows (no "optional" wording)
+    expect(plan.totalBytes).toBe(plan.downloadBytes + plan.streamEarBytes + plan.optionalBytes);
+    expect(plan.lines.join("\n")).toMatch(/hinglish-ear will be fetched/);
+    expect(plan.lines.join("\n")).not.toMatch(/optional/i);
   });
 
   it("the lite PC keeps only the 78 MB Hinglish ear, the backup does not fit a full disk and says why", () => {

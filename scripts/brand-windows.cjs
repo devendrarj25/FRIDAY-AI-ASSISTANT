@@ -150,8 +150,14 @@ async function brandWindows(context) {
   // "1.0.0-test.1" / FILEVERSION 1.0.0.1 (test build run 33901573538).
   await stampExecutable(executable, { icon, fileVersion, versionString });
 
-  console.log(`[FRIDAY] branded ${executable} without winCodeSign`);
+  // The hook runs twice (afterPack and afterSign) and stamps twice; the line is printed once per executable.
+  if (!announced.has(executable)) {
+    announced.add(executable);
+    console.log(`[FRIDAY] branded ${executable} without winCodeSign`);
+  }
 }
+
+const announced = new Set();
 
 module.exports = brandWindows;
 module.exports.stampExecutable = stampExecutable;

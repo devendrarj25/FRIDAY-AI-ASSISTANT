@@ -1,0 +1,144 @@
+#!/usr/bin/env node
+"use strict";
+/**
+ * What the build must do before it builds: read the RECORDED readiness of this PC (runtime/readiness.json, written by setup
+ * and by Doctor with scripts/setup-readiness.cjs) and decide, once, which of the two earlier parts still have to run.
+ *
+ *   ready   (exit 0)   setup or Doctor already left this PC with no required item open: neither runs, the build starts.
+ *   doctor  (exit 10)  setup ran, but a required item is still open (or the dependency files changed): Doctor runs ONCE.
+ *                      Setup never runs again for that.
+ *   setup   (exit 20)  nothing is recorded for this PC (a first run, another PC, or the PC changed): setup, then Doctor.
+ *   notReady (exit 30) Doctor itself already ran on this PC and left a required item open: Doctor does not run a second
+ *                      time for the same state; the build stops with NOT READY FOR BUILD and the fix of each item.
+ *
+ * An item FRIDAY installs later from Install Manager / Models is never required, so it never blocks and never re-triggers.
+ * `--final` is the check AFTER Doctor: exit 30 and the NOT READY FOR BUILD lines with the fix of each item when a required
+ * item is still open, else exit 0. build-windows.cmd and prepareEnvironment of scripts/build-pipeline.cjs use it.
+ * Stdlib only, never throws. Windows behaviour is unverified (Linux unit tests only).
+ */
+const fs = require("node:fs");
+const path = require("node:path");
+
+const PREFIX = "[FRIDAY]";
+const CODES = Object.freeze({ ready: 0, doctor: 10, setup: 20, notReady: 30 });
+
+const defaultRoot = () => {
+  try {
+    return require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root || "";
+  } catch {
+    return "";
+  }
+};
+
+/**
+ * `{ state: "ready"|"doctor"|"setup"|"notReady", reason, record }` for the PC `root` (the FRIDAY data folder) and the project folder
+ * `project` (package.json). FRIDAY_REDO_SETUP=1 asks for the full setup again. deps (tests): readiness, ledger, exists.
+ */
+function decide({ root, project, env = process.env, ...deps } = {}) {
+  const home = root || defaultRoot();
+  const repo = project || path.resolve(__dirname, "..");
+  if (String(env.FRIDAY_REDO_SETUP || "").trim() === "1")
+    return {
+      state: "setup",
+      reason: "setup was asked for again (FRIDAY_REDO_SETUP=1)",
+      record: null,
+    };
+  if (!home) return { state: "setup", reason: "no FRIDAY folder is recorded yet", record: null };
+  try {
+    const readiness = deps.readiness || require("./setup-readiness.cjs");
+    const ledger = deps.ledger || require("./setup-ledger.cjs");
+    const exists = deps.exists || ((file) => fs.existsSync(file));
+    const record = readiness.readRecord({ root: home });
+    const known = ledger.readLedger({ root: home });
+    const ledgerFile = path.join(home, "runtime", "setup-ledger.json");
+    if (!record) {
+      if (known.stale)
+        return { state: "setup", reason: "this PC changed since the last setup", record: null };
+      if (exists(ledgerFile) || Object.keys(known.items || {}).length)
+        return {
+          state: "doctor",
+          reason: "setup ran here but left no verdict; Doctor checks this PC once",
+          record: null,
+        };
+      return { state: "setup", reason: "no setup is recorded for this PC", record: null };
+    }
+    if (record.ready !== true || (record.blockers || []).length) {
+      const unchanged = !record.pkg || require("./npm-newest.cjs").fingerprint(repo) === record.pkg;
+      if (record.by === "doctor" && unchanged && exists(path.join(repo, "node_modules")))
+        return {
+          state: "notReady",
+          reason: `Doctor already ran on this PC and a required item is still open; it does not run a second time (fix the item, then run npm run doctor)`,
+          record,
+        };
+      const names = (record.blockers || []).map((row) => row.label || row.id).filter(Boolean);
+      return {
+        state: "doctor",
+        reason: `${names.length || "a"} required item${names.length === 1 ? " is" : "s are"} open${names.length ? ` (${names.slice(0, 4).join(", ")})` : ""}; Doctor runs once`,
+        record,
+      };
+    }
+    if (record.pkg) {
+      const now = require("./npm-newest.cjs").fingerprint(repo);
+      if (now !== record.pkg)
+        return {
+          state: "doctor",
+          reason:
+            "package.json or package-lock.json changed since the last verdict; Doctor runs once",
+          record,
+        };
+    }
+    if (!exists(path.join(repo, "node_modules")))
+      return { state: "doctor", reason: "node_modules is missing; Doctor runs once", record };
+    return {
+      state: "ready",
+      reason: `${record.by === "doctor" ? "Doctor" : "setup"} already verified this PC (${String(
+        record.at || "",
+      )
+        .slice(0, 16)
+        .replace("T", " ")}); neither runs again`,
+      record,
+    };
+  } catch {
+    return { state: "setup", reason: "the recorded readiness could not be read", record: null };
+  }
+}
+
+/**
+ * The check after Doctor: `{ ok, lines }`. ok is false only when the record of this PC says a required item is open; lines
+ * are the printed `Later:`, `NOT READY FOR BUILD` and `Fix:` lines. No record at all is ok (the build's own check decides).
+ */
+function finalCheck({ root, ...deps } = {}) {
+  try {
+    const readiness = deps.readiness || require("./setup-readiness.cjs");
+    const record = readiness.readRecord({ root: root || defaultRoot() });
+    if (!record || record.ready === true) return { ok: true, lines: [] };
+    const lines = readiness.verdictLines({
+      state: readiness.STATES.NOT_READY,
+      ready: false,
+      stoppedAt: Number(record.stoppedAt) || 0,
+      blockers: (record.blockers || []).map((row) => ({ ...row, unreached: false })),
+      later: Number(record.later) || 0,
+    });
+    return { ok: false, lines };
+  } catch {
+    return { ok: true, lines: [] };
+  }
+}
+
+function cli(argv, env = process.env) {
+  const at = argv.indexOf("--root");
+  const root = at >= 0 && argv[at + 1] ? path.resolve(argv[at + 1]) : "";
+  if (argv.includes("--final")) {
+    const result = finalCheck({ root });
+    for (const line of result.lines)
+      console.log(line.startsWith(PREFIX) ? line : `${PREFIX} ${line}`);
+    return result.ok ? CODES.ready : CODES.notReady;
+  }
+  const verdict = decide({ root, env });
+  console.log(`${PREFIX} ${verdict.reason}`);
+  return CODES[verdict.state];
+}
+
+module.exports = { CODES, decide, finalCheck, cli };
+
+if (require.main === module) process.exitCode = cli(process.argv.slice(2));

@@ -32,6 +32,13 @@ declare global {
       closeWindow?: () => void;
       toggleMaximizeWindow?: () => void;
       openWindowSystemMenu?: () => void;
+      /** The window's visibility from the main process: minimise, hide, restore, show, cover, sleep, lock. */
+      onAppVisibility?: (
+        cb: (
+          payload:
+            boolean | { active?: boolean; visible?: boolean; reason?: string; window?: string },
+        ) => void,
+      ) => () => void;
       getWindowState?: () => Promise<{
         maximized: boolean;
         minimized: boolean;
@@ -108,6 +115,9 @@ declare global {
         task?: string;
         system?: string;
         history?: { role: "user" | "friday"; text: string; sensitive?: boolean }[];
+        /** The same owner-brought text a single turn sends, so every leg's cloud gate screens the same words. */
+        ownerText?: string;
+        routeMode?: string;
         count?: number;
         reason?: string;
         qualityTarget?: string;
@@ -153,6 +163,13 @@ declare global {
             providerName?: string;
             chain?: { display: string; reason: string }[];
             parts?: string[];
+          };
+          /** How the turn was answered (shape, legs, one plain line); absent on an older main process. */
+          route?: {
+            strategy: string;
+            lane?: string | null;
+            legs: Array<{ modelId: string; role: string; outcome: string; ttftMs: number | null }>;
+            reason: string;
           };
         }) => void,
       ) => () => void;

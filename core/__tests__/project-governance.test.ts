@@ -213,9 +213,32 @@ describe("dependency policy", () => {
       "xformers-below-0-0-36":
         "a uv lock under config/training-envs, outside the Dependabot folders",
       "training-python-friday-train-memory": "a uv lock under config/training-envs",
+      "moonshine-english-model-set":
+        "a model folder pinned in electron/voice-weights.cjs; the package floor stays open",
       "electron-builder-latest-tag-lag":
         "Dependabot reads the npm latest tag, below the committed floor",
       "electron-below-46": "46 is published only as an alpha, which Dependabot does not propose",
+      // The pins of this repository itself (hash-locked files and config floors): no package manifest holds them.
+      "gguf-converter-llama-tag":
+        "a hash-pinned llama.cpp tag in config/training-envs.json, not a dependency manifest",
+      "training-lock-friday-train-brain": "a uv lock under config/training-envs",
+      "training-lock-friday-train-voice": "a uv lock under config/training-envs",
+      "training-lock-friday-train-memory": "a uv lock under config/training-envs",
+      "training-lock-friday-train-lite": "a uv lock under config/training-envs",
+      "brain-torch-cu126": "a uv lock under config/training-envs from the PyTorch index",
+      "wheelhouse-lock-age": "config/wheelhouse.lock.json is a generated cache",
+      "python-fallback-3-14": "an interpreter series in config/toolchain-versions.json",
+      "node-lts-line": "the Node line of config/toolchain-versions.json, not a package",
+      "node-lts-floors": "the Node and npm floors of config/toolchain-versions.json",
+      // Series held by a winget package id or a vendor URL: no package manifest of this repository holds them.
+      "winget-postgresql-18": "a winget package id in electron/toolchain.cjs",
+      "winget-ruby-4-0": "a winget package id in electron/toolchain.cjs",
+      "winget-php-8-6": "a winget package id in electron/toolchain.cjs",
+      "winget-windows-sdk-28000": "a winget package id in electron/toolchain.cjs",
+      "temurin-lts-25": "a winget id and vendor URLs of the Install Manager rows",
+      "dotnet-lts-10": "a winget id and vendor URLs of the Install Manager rows",
+      "mariadb-series-13-1": "a series in a tool-sources download address",
+      "visual-studio-18": "a channel number in tool-sources download addresses",
     };
     for (const cap of caps) {
       const listed = (cap.dependabot ?? []).length > 0;

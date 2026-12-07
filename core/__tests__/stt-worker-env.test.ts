@@ -15,7 +15,7 @@ const stt = req("../../electron/stt.cjs");
 const paths = req("../../electron/friday-paths.cjs");
 const weights = req("../../electron/voice-weights.cjs");
 const PROBE = JSON.stringify({ ok: true, dependency: "ready", available: true, model: "small" });
-const GPU_KEYS = ["FRIDAY_GPU", "FRIDAY_STT_VRAM_GB", "FRIDAY_STT_CUDA"];
+const GPU_KEYS = ["FRIDAY_GPU", "FRIDAY_STT_VRAM_GB", "FRIDAY_STT_CUDA", "FRIDAY_STT_GPU_CC"];
 
 let root = "";
 beforeEach(() => {
@@ -89,6 +89,15 @@ describe("speech worker GPU environment follows the last budget", () => {
       expect(env["FRIDAY_STT_VRAM_GB"]).toBe(left);
       expect(env["FRIDAY_STT_CUDA"]).toBeUndefined();
     }
+  });
+
+  it("hands the worker the card's compute capability (FRIDAY_STT_GPU_CC) only when speech runs on CUDA", async () => {
+    const env = await startedEnv(budget(16, 6, 0), { cardVramGb: 6, computeCap: 6.1 });
+    expect(env["FRIDAY_STT_GPU_CC"]).toBe("6.1");
+    const unknown = await startedEnv(budget(16, 6, 0), { cardVramGb: 6 });
+    expect(unknown["FRIDAY_STT_GPU_CC"]).toBeUndefined();
+    const cpu = await startedEnv(budget(16, 0, 0), { cardVramGb: 0, computeCap: 8.6 });
+    expect(cpu["FRIDAY_STT_GPU_CC"]).toBeUndefined();
   });
 
   it("takes the card total from the probe: the budget carries no video figure of its own", async () => {

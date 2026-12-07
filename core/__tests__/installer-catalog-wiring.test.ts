@@ -37,9 +37,9 @@ describe("installer catalogue wiring", () => {
     for (const channel of ["installer:catalog", "installer:refresh", "installer:update"]) {
       expect(main).toContain(`ipcMain.handle("${channel}"`);
     }
-    expect(main).toMatch(/toolchain\.setFactsProvider\(\(\) => routingHardwareFacts\(\)\)/);
+    expect(main).toMatch(/loaded\.setFactsProvider\(\(\) => routingHardwareFacts\(\)\)/);
     expect(main).toMatch(
-      /toolchain\.setJobRunner\(\(kind, fn, signal\) => cappedJob\(kind, fn, signal\)\)/,
+      /loaded\.setJobRunner\(\(kind, fn, signal\) => cappedJob\(kind, fn, signal\)\)/,
     );
     // the daily pass is the catalogue refresh that already runs, not a new interval
     const refresh = main.slice(

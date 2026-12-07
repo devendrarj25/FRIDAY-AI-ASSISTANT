@@ -46,17 +46,19 @@ describe("what stops the setup and what is a notice", () => {
       ps1.indexOf("$script:NodeRuntimeInstalled = $script:ToolsInstalled"),
     );
     expect(node).not.toContain("$false");
+    // Python is a stop too (no -Blocking $false); it carries its item key and the series the newest-release check measures.
     expect(ps1).toMatch(
-      /Ensure-Tool 'Python'[^\r\n]*\$pythonMethods\.ToArray\(\) \$pythonIds\r?\n/,
+      /Ensure-Tool 'Python'[^\r\n]*\$pythonMethods\.ToArray\(\) \$pythonIds \$true 'python' \$pythonTarget\r?\n/,
     );
   });
 
   it("turns Git, PowerShell, FFmpeg, Tesseract, the Visual C++ runtime, the toolkit and the packs into notices", () => {
-    expect(ps1).toMatch(/\) @\('Git\.Git'\) \$false/);
-    expect(ps1).toMatch(/\) @\('Microsoft\.PowerShell'\) \$false/);
+    expect(ps1).toMatch(/\) @\('Git\.Git'\) \$false 'git'/);
+    expect(ps1).toMatch(/\) @\('Microsoft\.PowerShell'\) \$false 'powershell'/);
     const required = fn("Ensure-RequiredCommand");
     expect(required).not.toMatch(/\bthrow\b/);
-    expect(ps1).toMatch(/Stop-OrNotice "\$Label could not be installed by any official method/);
+    expect(ps1).toContain("Stop-OrNotice $failed '' (Get-NoticeId $Label) $Label");
+    expect(ps1).toContain('"$Label could not be installed by any official method.');
     expect(ps1).toContain("Write-Notice 'The Visual C++ Redistributable could not be installed");
     expect(ps1).toMatch(/Stop-OrNotice 'The agent toolkit is not complete/);
     expect(ps1).toMatch(/Stop-OrNotice 'The packs for the EXE could not be downloaded\./);
@@ -144,11 +146,15 @@ describe("official downloads with mirrors", () => {
   it("shows the live row for direct downloads through scripts/fetch-file.cjs, then curl.exe, then Invoke-WebRequest", () => {
     const transports = fn("Receive-FromSource");
     expect(transports.indexOf("Invoke-NodeDownload")).toBeGreaterThan(-1);
-    expect(transports.indexOf("Invoke-NodeDownload")).toBeLessThan(
-      transports.indexOf("& curl.exe"),
+    // the parallel range pool comes before the single stream, which comes before Invoke-WebRequest
+    expect(transports.indexOf("Invoke-CurlRangeDownload")).toBeLessThan(
+      transports.indexOf("Start-Process -FilePath 'curl.exe'"),
     );
-    expect(transports.indexOf("& curl.exe")).toBeLessThan(
-      transports.indexOf("Invoke-WebRequest -Uri $Url"),
+    expect(transports.indexOf("Start-Process -FilePath 'curl.exe'")).toBeLessThan(
+      transports.indexOf("Invoke-WebRequest -Uri"),
+    );
+    expect(transports.indexOf("Invoke-NodeDownload")).toBeLessThan(
+      transports.indexOf("Invoke-CurlRangeDownload"),
     );
     expect(fn("Invoke-NodeDownload")).toContain("fetch-file.cjs");
     expect(existsSync(path.join(root, "scripts", "fetch-file.cjs"))).toBe(true);
@@ -157,7 +163,12 @@ describe("official downloads with mirrors", () => {
 
 describe("setup-windows.ps1 download and strict hardening (source pins)", () => {
   it("lets curl.exe speak https only, also across redirects", () => {
-    expect(fn("Receive-FromSource")).toContain("--proto '=https' --proto-redir '=https'");
+    // every curl call: the single stream, the range probe and each range piece
+    const proto = "'--proto', '=https', '--proto-redir', '=https'";
+    expect(fn("Receive-FromSource")).toContain(proto);
+    const ranges = fn("Invoke-CurlRangeDownload");
+    expect(ranges).toContain("--proto '=https' --proto-redir '=https'");
+    expect(ranges).toContain(proto);
   });
 
   it("honours the same three strict switches as scripts/setup-notices.cjs", () => {
@@ -189,7 +200,9 @@ describe("the Visual C++ runtime floor and the Python series", () => {
     expect(ps1).toContain(
       "Update-IfNewer 'Visual C++ Redistributable' @('Microsoft.VCRedist.2015+.x64')",
     );
-    expect(ps1).toContain("is below $vcFloor - upgrading it");
+    expect(ps1).toContain("is $vcWhy - upgrading it");
+    expect(ps1).toContain("below $vcFloor");
+    expect(ps1).toContain("older than the newest $($vcDecision.newest)");
     expect(ps1).toContain("1638");
   });
 
@@ -202,7 +215,8 @@ describe("the Visual C++ runtime floor and the Python series", () => {
     expect(fn("Get-PythonFitSeries")).toContain("python-fit.cjs");
     // a versions file without the two keys keeps the older order: the proven series, then 3.13 and 3.12
     expect(series).toContain("@(\"$($Versions.pythonWheelProven)\", '3.13', '3.12')");
-    expect(ps1).toContain("foreach ($series in (Get-PythonSeries)) {");
+    expect(ps1).toContain("foreach ($series in $pythonSeries) {");
+    expect(ps1).toContain("$pythonSeries = @(Get-PythonSeries)");
     expect(ps1).toContain("Install-WingetPackage '$wingetId'");
     expect(String(versions["pythonWheelProven"])).toMatch(/^3\.\d+$/);
     expect(versions["pythonPrefer"]).toEqual(["3.15", "3.14", "3.13", "3.12"]);
@@ -474,9 +488,12 @@ describe("every notice setup prints is also recorded for FRIDAY, and cleared whe
   it("passes an id at every notice site and clears it where the tool is found OK", () => {
     // Ensure-Tool and Ensure-RequiredCommand: the failure records, the detected and installed paths clear.
     expect(fn("Ensure-Tool")).toContain("Stop-OrNotice $message '' (Get-NoticeId $Label) $Label");
-    expect(fn("Ensure-Tool").match(/Clear-Notice \(Get-NoticeId \$Label\)/g)).toHaveLength(2);
-    expect(ps1).toMatch(
-      /Stop-OrNotice "\$Label could not be installed by any official method[^\r\n]*' \(Get-NoticeId \$Label\) \$Label/,
+    // kept, updated in place, installed by a method (an update no method could finish raises its own notice)
+    expect(fn("Ensure-Tool").match(/Clear-Notice \(Get-NoticeId \$Label\)/g)).toHaveLength(3);
+    expect(ps1).toContain("Stop-OrNotice $failed '' (Get-NoticeId $Label) $Label");
+    expect(ps1).toContain("$failed = if ($mustImprove) {");
+    expect(ps1).toContain(
+      '"$Label could not be installed by any official method. Install it manually',
     );
     expect(ps1.match(/Clear-Notice \(Get-NoticeId \$Label\)/g)?.length).toBeGreaterThanOrEqual(6);
     expect(ps1).toContain(
@@ -488,7 +505,9 @@ describe("every notice setup prints is also recorded for FRIDAY, and cleared whe
     expect(ps1).toContain("(Get-NoticeId 'low disk') 'Low disk space'");
     expect(ps1).toContain("Clear-Notice (Get-NoticeId 'low disk')");
     expect(ps1).toMatch(/\(Get-NoticeId 'agent toolkit'\) 'Agent toolkit' \} else \{ Clear-Notice/);
-    expect(ps1).toMatch(/\(Get-NoticeId 'packs'\) 'Packs for the EXE' \} else \{ Clear-Notice/);
+    expect(ps1).toMatch(
+      /\(Get-NoticeId 'packs'\) 'Packs for the EXE' '' 9 \} else \{ Clear-Notice/,
+    );
   });
 
   it("stays 7-bit ASCII with CRLF line ends", () => {

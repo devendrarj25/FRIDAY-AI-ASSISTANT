@@ -315,7 +315,7 @@ function buildRegistry(root = ROOT) {
   routes.sort((a, b) => a.path.localeCompare(b.path) || a.file.localeCompare(b.file));
 
   const adapters = read("src/lib/friday/flow-adapters.ts");
-  const features = featureMap(adapters);
+  const features = featureMap(read("src/lib/friday/flow-page-features.ts"));
   const exempt = exemptions(adapters);
   const exemptPaths = new Set(exempt.map((item) => item.path));
   const missingRoutes = routes

@@ -1,6 +1,6 @@
 /**
  * scripts/setup-windows.ps1: the switches (-Candidates opt-in, -Training forces the Full kit), the run tally of the stages the script owns, the
- * training sub-step of step 9, the plan size handed to the closing line, and the shape the CMD chain must keep (eleven
+ * training kit (step 10), the plan size handed to the closing line, and the shape the CMD chain must keep (eleven
  * stages, 7-bit ASCII, CRLF). Source-pinned: Windows PowerShell 5.1 itself runs only on the owner's PC.
  */
 import { readFileSync } from "node:fs";
@@ -54,7 +54,7 @@ describe("the -Candidates and -Training switches", () => {
   });
 });
 
-describe("the training sub-step of step 9", () => {
+describe("the training kit, step 10", () => {
   const body = fn("Invoke-TrainingKit");
 
   it("runs by default on every PC: the script is started whatever the switch says, never gated on it being 1", () => {
@@ -63,8 +63,12 @@ describe("the training sub-step of step 9", () => {
     expect(ps1).not.toContain("Get-TrainingKitBytes");
     // the decision (Lite kit everywhere, Full kit on a PC that can train, 0 off, 1 forced) is the script's own
     expect(body.indexOf("& node.exe $cli")).toBeGreaterThan(body.indexOf("Write-Step"));
-    expect(body).toContain("default: the Lite kit here, the Full kit when this PC can train");
-    expect(body).toContain("FRIDAY_SETUP_TRAINING=0: the Full kit is off, the Lite kit is built");
+    // The default prints nothing about a kit that is "on" or "off": the plain step line; only the owner's switches add a note.
+    expect(body).toContain('Write-Step "Building the training kit$how"');
+    expect(body).not.toMatch(
+      /default: the Lite kit|Full kit when this PC can train|skipped|optional/i,
+    );
+    expect(body).toContain("FRIDAY_SETUP_TRAINING=0: the Lite kit only");
     expect(body).toContain("forced by -Training or FRIDAY_SETUP_TRAINING=1");
   });
 
@@ -79,12 +83,15 @@ describe("the training sub-step of step 9", () => {
     );
   });
 
-  it("is the last sub-step of step 9 (after the voice packs), not a twelfth stage", () => {
-    const nine = stage(9);
-    expect(nine).toContain("Invoke-TrainingKit");
-    expect(nine.indexOf("--phase voice-packs")).toBeLessThan(nine.indexOf("Invoke-TrainingKit"));
-    expect(nine.trimEnd().endsWith("Invoke-TrainingKit")).toBe(true);
-    expect(stage(4)).not.toContain("Invoke-TrainingKit");
+  it("is step 10, the last download (after the packs for the EXE and everything the app needs), not a twelfth stage", () => {
+    const ten = stage(10);
+    expect(ten).toContain("Write-Stage 10 'Tuning kits'");
+    expect(ten).toContain("Invoke-TrainingKit");
+    expect(ten).not.toContain("Test-StageFresh");
+    expect(ps1.indexOf("Test-StageFresh 'exe-packs'")).toBeLessThan(
+      ps1.indexOf("Write-Stage 10 'Tuning kits'"),
+    );
+    for (const n of [4, 5, 6, 7, 8, 9]) expect(stage(n)).not.toContain("Invoke-TrainingKit");
     expect(ps1).not.toMatch(/Write-Stage 12\b/);
     expect(ps1).not.toContain("Write-Stage 5 'Training");
   });
@@ -119,16 +126,18 @@ describe("the run tally written by the stages this script owns", () => {
     expect(helper).toContain("$global:LASTEXITCODE = $saved");
   });
 
-  it("is written by node + Electron (1), the toolchain (2) and the EXE packs (5) with the counters the script tracks", () => {
+  it("is written by node + Electron (1), the toolchain (2) and the EXE packs (9) with the counters the script tracks", () => {
     expect(ps1).toContain(
       "Write-StageTally 'toolchain' $script:ToolsInstalled $script:ToolsKept ($script:NoticeCount - $toolchainNotices)",
     );
     expect(ps1).toContain(
       "Write-StageTally 'node-deps' $depsInstalled $depsKept ($script:NoticeCount - $depsNotices)",
     );
-    expect(stage(5)).toContain("Write-StageTally 'exe-packs' 0 1 0");
-    expect(stage(5)).toContain("Write-StageTally 'exe-packs' 1 0 0");
-    expect(stage(5)).toContain("Write-StageTally 'exe-packs' 0 0 1");
+    expect(stage(9)).toContain("Write-StageTally 'exe-packs' 0 1 0");
+    expect(stage(9)).toContain("Write-StageTally 'exe-packs' 1 0 0");
+    // a failed pack stage is a FAILED tally (never a skip), so the Step 9 row reads FAILED 1
+    expect(stage(9)).toContain("Write-StageTally 'exe-packs' 0 0 0 $packsBytes -Failed 1");
+    expect(fn("Write-StageTally")).toContain("'--failed'");
     // the tally comes before the clean-pass stamp, so a stage with a notice still has its counts
     expect(ps1.indexOf("Write-StageTally 'toolchain'")).toBeLessThan(
       ps1.indexOf("Save-StageStamp 'toolchain' $toolchainNotices"),
@@ -188,11 +197,11 @@ describe("the run tally written by the stages this script owns", () => {
     );
     // a kept node_modules wrote nothing: no walk, 0 bytes
     expect(deps).toContain("if ($depsInstalled -gt 0) {");
-    const packs = stage(5);
+    const packs = stage(9);
     expect(packs).toContain("$packsStarted = Get-Date");
     expect(packs).toContain("Get-GrownBytes @((Join-Path $Root '.cache')) $packsStarted");
     expect(packs).toContain("Write-StageTally 'exe-packs' 1 0 0 $packsBytes");
-    expect(packs).toContain("Write-StageTally 'exe-packs' 0 0 1 $packsBytes");
+    expect(packs).toContain("Write-StageTally 'exe-packs' 0 0 0 $packsBytes -Failed 1");
     // the winget installs are not measured: no byte count is invented for them
     expect(fn("Install-WingetPackage")).not.toContain("DownloadedBytes");
   });

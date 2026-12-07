@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "note": "Which setup items the build and the running app need (required) and which FRIDAY installs later from FRIDAY > Install Manager / Models (later). Read by scripts/setup-categories.cjs requirementOf; the first rule whose pattern matches the item's id (or its slug) and whose cat (when given) is the item's category wins, else the category default applies. An item may also carry its own required flag.",
+  "byCategory": {
+    "1": "required",
+    "2": "required",
+    "3": "later",
+    "4": "required",
+    "5": "later",
+    "6": "later",
+    "7": "later",
+    "8": "later",
+    "9": "required",
+    "10": "later",
+    "11": "later"
+  },
+  "unnamedFailures": {
+    "1": "required",
+    "2": "required",
+    "3": "later",
+    "4": "required",
+    "5": "required",
+    "6": "required",
+    "7": "later",
+    "8": "later",
+    "9": "required",
+    "10": "later",
+    "11": "later"
+  },
+  "rules": [
+    {
+      "class": "later",
+      "match": "^(?:package|runtime|python):(?:python-package-)?onnxruntime-gpu$"
+    },
+    { "class": "later", "match": "^(?:tool:)?signtool$" },
+    {
+      "class": "later",
+      "match": "^runtime:doctor-(?:environment-registry|local-runners-against-the-newest-release)$"
+    },
+    {
+      "class": "later",
+      "match": "^(?:tool:)?(?:tesseract.*|winget|long-paths|shell-path|folder-location|port-.*)$",
+      "cat": [2]
+    },
+    {
+      "class": "later",
+      "match": "^(?:package:(?:python-package-)?(?:aec-.*|voice-.*)|runtime:voice-.*-optional)$",
+      "cat": [4]
+    },
+    {
+      "class": "later",
+      "match": "^(?:runtime:)?(?:ollama-update|ollama-answers|llamacpp-gpu|vulkan.*)$"
+    },
+    {
+      "class": "required",
+      "match": "^(?:[a-z]+:)?(?:cuda-libs|gpu-libs|cuda-12-libraries.*)$",
+      "cat": [5]
+    },
+    {
+      "class": "required",
+      "match": "^(?:ollama|ollama-running|llama-backend|llamacpp-runtime|runtime:(?:ollama|ollama-setup|llamacpp-runtime|engines))$",
+      "cat": [6]
+    }
+  ]
+}

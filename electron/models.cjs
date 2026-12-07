@@ -1090,7 +1090,15 @@ async function measureChatFacts(options) {
   if (typeof options.detect === "function") return options.detect();
   const hardware = require("./hardware.cjs");
   const detected = await hardware.detectHardware({ root: paths.root() || null });
-  return hardware.hardwareFacts(detected, { freeRamGb: os.freemem() / 1024 ** 3 });
+  return hardware.hardwareFacts(detected);
+}
+
+/**
+ * Planning uses total capacity only. Free RAM and free video memory are a live guard (electron/resource-governor.cjs),
+ * so the plan is identical at 2 GB and at 20 GB free: the live figures are dropped from the facts here.
+ */
+function planningFacts(facts) {
+  return { ...facts, ramFreeGb: null, vramFreeGb: null };
 }
 
 function writeChatCtxRecord(record, root) {
@@ -1110,7 +1118,10 @@ function writeChatCtxRecord(record, root) {
 async function computeChatPlan(options) {
   const now = typeof options.now === "function" ? options.now() : Date.now();
   try {
-    const facts = { ...(options.facts ?? (await measureChatFacts(options))), diskFreeGb: null };
+    const facts = {
+      ...planningFacts(options.facts ?? (await measureChatFacts(options))),
+      diskFreeGb: null,
+    };
     const plan = setupPlan.buildSetupPlan(facts, options.tiers ? { tiers: options.tiers } : {});
     const picked = plan?.chat;
     const chat =
@@ -1119,6 +1130,11 @@ async function computeChatPlan(options) {
             tag: picked.tag,
             numCtx: picked.numCtx,
             contextK: picked.contextK ?? null,
+            // How this PC runs the model (key-value cache, flash attention, --fit-target, expert placement): the one
+            // plan Ollama's variables, FRIDAY Core's launch and the kernel read (electron/setup-plan.cjs `runtime`).
+            ...(picked.runtime && typeof picked.runtime === "object"
+              ? { runtime: picked.runtime, device: picked.device ?? null }
+              : {}),
             voice: picked.voice?.tag
               ? { tag: picked.voice.tag, ctx: picked.voice.ctx ?? null }
               : null,
@@ -1170,18 +1186,52 @@ function keepAliveValue(raw) {
   return /^[0-9]+(ms|s|m|h)$/.test(text) ? text : null;
 }
 
+/** The plan record (config/chat-tiers.json) unless a caller hands one in; null when it cannot be read. */
+function chatTiersPlan(tiers) {
+  if (tiers !== undefined) return tiers;
+  try {
+    return require("./resource-paths.cjs").readConfigJson("chat-tiers.json", null)?.value;
+  } catch {
+    return null;
+  }
+}
+
 function ollamaKeepAlive({ env = process.env, tiers = undefined } = {}) {
   const fromEnv = keepAliveValue(env.FRIDAY_OLLAMA_KEEP_ALIVE);
   if (fromEnv !== null) return fromEnv;
-  let plan = tiers;
-  if (plan === undefined) {
-    try {
-      plan = require("./resource-paths.cjs").readConfigJson("chat-tiers.json", null)?.value;
-    } catch {
-      plan = null;
-    }
-  }
+  const plan = chatTiersPlan(tiers);
   return keepAliveValue(plan?.ollamaSettings?.keep_alive) ?? KEEP_ALIVE_DEFAULT;
+}
+
+const KEEP_ALIVE_EVICTABLE = "5m";
+
+/**
+ * keep_alive for one model: a pinned model (a live voice session's fast model, or one the owner keeps loaded) stays
+ * resident (-1). Otherwise the row of `ollamaSettings.keepAliveByClass` for the model's class (`cls`: fast, best, embed,
+ * vision, other or background; `best` when the caller names none) is the ceiling, the same table the kernel sends from
+ * (kernel/router.py); FRIDAY's own idle sweep unloads sooner on a smaller PC. With no such row (an older plan record) a
+ * model is evictable and is held for at most KEEP_ALIVE_EVICTABLE, or less when the configured window is shorter, so a
+ * larger chat model on demand can take its place. FRIDAY_OLLAMA_KEEP_ALIVE still wins for all of it.
+ */
+function ollamaKeepAliveFor(
+  model,
+  { pinned = [], env = process.env, tiers = undefined, cls = undefined } = {},
+) {
+  const fromEnv = keepAliveValue(env.FRIDAY_OLLAMA_KEEP_ALIVE);
+  if (fromEnv !== null) return fromEnv;
+  const set = pinned instanceof Set ? pinned : new Set(pinned ?? []);
+  if (model && set.has(model)) return -1;
+  const byClass = chatTiersPlan(tiers)?.ollamaSettings?.keepAliveByClass;
+  const classed =
+    byClass && typeof byClass === "object" ? keepAliveValue(byClass[cls ?? "best"]) : null;
+  if (classed !== null) return classed;
+  const configured = ollamaKeepAlive({ env, tiers });
+  const seconds = (v) => {
+    if (typeof v === "number") return v < 0 ? Infinity : v;
+    const m = /^([0-9]+)(ms|s|m|h)$/.exec(String(v));
+    return m ? Number(m[1]) * { ms: 0.001, s: 1, m: 60, h: 3600 }[m[2]] : Infinity;
+  };
+  return seconds(configured) <= 300 ? configured : KEEP_ALIVE_EVICTABLE;
 }
 
 /** The warm-up request: an empty prompt loads the model; the window is the chat's, so the chat does not reload it. */
@@ -1201,8 +1251,9 @@ function ollamaWarmBody(model, keepAlive = undefined, options = {}) {
  * Load a model into memory now and keep it there, so the first spoken question after a quiet spell does not wait
  * for it to load. An empty prompt loads without generating anything. Best effort: no Ollama, no harm.
  */
-async function ollamaWarm(model, keepAlive = ollamaKeepAlive()) {
+async function ollamaWarm(model, keepAlive = undefined, options = {}) {
   if (!model) return { ok: false, error: "no model" };
+  if (keepAlive === undefined) keepAlive = ollamaKeepAliveFor(model, options);
   await refreshChatPlan();
   const res = await request(`${OLLAMA}/api/generate`, {
     method: "POST",
@@ -2187,8 +2238,18 @@ if (process.platform === "darwin") {
 }
 
 const engineJobs = new Set(); // one start/stop per engine at a time
+const startingEngines = new Map(); // engine id -> the child it is bringing up (stopped when its load overruns)
 /** Engines FRIDAY started herself and so may stop again: id -> process id. */
 const managedEngines = new Map();
+/**
+ * The idle stop of an engine FRIDAY started for a model (not Ollama, which stays up as the one cheap server): a start
+ * records it, every routed turn touches it, and the governor's sweep stops it after its idle time
+ * (`engineLifecycle.sweep({ engineTtlMs })`). An engine the owner started is never recorded and never stopped.
+ */
+const engineLifecycle = require("./model-residency.cjs").createEngineLifecycle({
+  ttlMsOf: (_id, extra) => (Number(extra?.engineTtlMs) >= 0 ? Number(extra.engineTtlMs) : Infinity),
+  stop: (id) => stopEngine(id),
+});
 
 /** Stop a process FRIDAY started (the whole tree on Windows). True when the endpoint went down. */
 async function killManaged(id) {
@@ -2336,7 +2397,53 @@ function coreStartError(reason) {
  * `options`: `variant`, `prefer` (auto, own or official), plus injections for tests (`launch`, `spawn`, `probe`,
  * `timeoutMs`, `stepMs`, `root`, `engine` for the engine start path).
  */
+/**
+ * The one sequential model-load lane (electron/load-lease.cjs `runLoad`, wired by main.cjs): Core's start and the
+ * Ollama server's start wait their turn behind every other model load. `lane(run, { waitMs, deadlineMs, onTimeout })`
+ * resolves `{ ran, value, reason }`; with no lane (a test, a failed governor) the start runs exactly as before.
+ */
+let loadLane = null;
+const LANE_WAIT_MS = 120_000;
+function setLoadLane(lane) {
+  loadLane = typeof lane === "function" ? lane : null;
+}
+async function inLoadLane(run, options = {}) {
+  if (!loadLane) return run();
+  const slot = await loadLane(run, { waitMs: LANE_WAIT_MS, ...options });
+  if (slot.ran) return slot.value;
+  // Stop everything is on: nothing starts. A start that ran over its deadline was stopped: it is a failure, never run
+  // again outside the slot. Any other miss (waited too long, queue full) must never block the start.
+  if (slot.reason === "halted")
+    return { ok: false, running: false, error: "everything is stopped" };
+  if (slot.reason === "deadline") {
+    return {
+      ok: false,
+      running: false,
+      error: "the model load ran over its time limit and was stopped",
+    };
+  }
+  return run();
+}
+
+let coreStartSeq = 0;
 async function startCore(options = {}) {
+  if (coreServer)
+    return { ok: true, running: true, endpoint: coreEndpoint(), detail: "already running" };
+  if (coreJob) return { ok: false, error: "a start/stop job is already running" };
+  const ticket = (coreStartSeq += 1);
+  return inLoadLane(
+    async () => {
+      // Stopped while it waited for its turn: nothing was started, so nothing needs undoing.
+      if (ticket !== coreStartSeq)
+        return { ok: false, running: false, error: "FRIDAY Core was stopped while loading" };
+      return startCoreNow(options);
+    },
+    // A load that ran over its deadline: its child is stopped and the slot freed (the governor reports one line).
+    { onTimeout: () => stopCore() },
+  );
+}
+
+async function startCoreNow(options = {}) {
   if (coreServer)
     return { ok: true, running: true, endpoint: coreEndpoint(), detail: "already running" };
   if (coreJob) return { ok: false, error: "a start/stop job is already running" };
@@ -2455,6 +2562,8 @@ function killChild(child) {
 
 /** Stop the Core FRIDAY started. True when none is left running. */
 async function stopCore() {
+  // A start still waiting for its turn in the load lane is cancelled too.
+  coreStartSeq += 1;
   if (coreJob) {
     // Stopped mid-load: end the runtime now; the start in flight sees the flag and returns without a Core.
     coreCancelled = true;
@@ -2490,13 +2599,58 @@ const runCommand = (cmd, args, timeout = 20000) =>
  * `spawn()` reports a missing executable asynchronously through `error`, so a
  * try/catch around spawn is not enough on Windows. Probe PATH first and return
  * an ordinary unavailable result instead. */
-const commandAvailable = (cmd) =>
+const COMMAND_CACHE_MS = 60_000;
+const commandCache = new Map();
+
+/** Look for `cmd` on PATH in this process (fs.stat per candidate, PATHEXT on Windows): no `which`/`where` process. */
+function findOnPath(cmd, env = process.env, platform = process.platform) {
+  const name = String(cmd || "");
+  if (!name) return false;
+  const win = platform === "win32";
+  // The delimiter is the injected platform's, not this host's: a Windows host answering for "linux" splits on ':'.
+  const sep = win ? ";" : ":";
+  const exts = win
+    ? [
+        "",
+        ...String(env.PATHEXT || ".COM;.EXE;.BAT;.CMD")
+          .split(";")
+          .filter(Boolean),
+      ]
+    : [""];
+  const dirs = String(env.PATH || env.Path || "")
+    .split(sep)
+    .map((dir) => dir.replace(/^"|"$/g, ""))
+    .filter(Boolean);
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      try {
+        if (fs.statSync(path.join(dir, name + ext)).isFile()) return true;
+      } catch (error) {
+        // A Windows app-execution alias cannot always be stat-ed; `where` lists it, so anything but "not there" is found.
+        const code = error && error.code;
+        if (win && code && code !== "ENOENT" && code !== "ENOTDIR") return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** Optional local engines must never be allowed to crash FRIDAY's main process. A missing executable is an ordinary
+ * unavailable result. The PATH is scanned in this process and the answer is kept for a minute: engineStatus asks for
+ * every engine on every poll, and a `which` process each time cost the main thread seconds in the first minute. A
+ * start request passes `fresh` so it never acts on an answer that is a minute old. */
+const commandAvailable = (cmd, { fresh = false } = {}) =>
   new Promise((resolve) => {
     // A full path (FRIDAY's own llama-server) is available when the file is there; no PATH lookup needed.
     if (path.isAbsolute(String(cmd))) return resolve(fs.existsSync(cmd));
-    const finder = process.platform === "win32" ? "where" : "which";
-    execFile(finder, [cmd], { timeout: 4000, windowsHide: true }, (err, stdout) => {
-      resolve(!err && Boolean(String(stdout || "").trim()));
+    const key = String(cmd);
+    const hit = commandCache.get(key);
+    if (!fresh && hit && Date.now() - hit.at < COMMAND_CACHE_MS) return resolve(hit.ok);
+    // Deferred one turn so a burst of lookups never runs inside one long synchronous block.
+    setImmediate(() => {
+      const ok = findOnPath(key);
+      commandCache.set(key, { ok, at: Date.now() });
+      resolve(ok);
     });
   });
 
@@ -2622,8 +2776,24 @@ function exactSelectedWeight(id, selection, candidates, inventory) {
   return matches.length === 1 ? matches[0] : null;
 }
 
-/** Start a local engine for real and only report success once it answers. */
+/** Start a local engine for real and only report success once it answers. Ollama's start takes its turn in the load lane. */
 async function startEngine(id, options = {}) {
+  if (id !== "ollama" || !loadLane) return startEngineNow(id, options);
+  // Already running (or unknown) answers at once, without waiting behind a model load.
+  if (await ENGINE_CONTROL.ollama?.probe?.()) return startEngineNow(id, options);
+  return inLoadLane(() => startEngineNow(id, options), {
+    onTimeout: () => killStartingEngine(id),
+  });
+}
+
+/** A start that ran over its deadline: the engine process it spawned is stopped. */
+function killStartingEngine(id) {
+  const child = startingEngines.get(id);
+  startingEngines.delete(id);
+  killChild(child);
+}
+
+async function startEngineNow(id, options = {}) {
   const spec = ENGINE_CONTROL[id];
   if (!spec) return { ok: false, id, error: `unknown engine "${id}"` };
   if (await spec.probe())
@@ -2631,6 +2801,7 @@ async function startEngine(id, options = {}) {
       ok: true,
       id,
       running: true,
+      ...(id === "ollama" ? { planEnvApplied: false } : {}),
       detail:
         id === "ollama"
           ? "already running (its own settings stand; FRIDAY's plan applies only when FRIDAY starts it)"
@@ -2654,7 +2825,7 @@ async function startEngine(id, options = {}) {
     const installed =
       id === "ollama" ? require("./local-library.cjs").findInstalledOllama()?.exe : null;
     const cmd = installed || named;
-    if (!(await commandAvailable(cmd))) {
+    if (!(await commandAvailable(cmd, { fresh: true }))) {
       return {
         ok: false,
         id,
@@ -2703,15 +2874,46 @@ async function startEngine(id, options = {}) {
         error: `${cmd} could not be started — ${launched.error}`,
       };
     }
+    // The engine steps aside for the window (below-normal, Windows only, best effort).
+    try {
+      require("./process-priority.cjs")
+        .createPriorityManager()
+        .lowerChild(child.pid, `${id} engine`);
+    } catch {
+      /* a refused priority change never stops the engine */
+    }
+    startingEngines.set(id, child);
     child.unref();
     if (spec.modelStart?.managed && child.pid) managedEngines.set(id, child.pid);
     const up = await waitUntil(spec.probe, resolved.timeoutMs || 20000);
+    if (up && id !== "ollama") engineLifecycle.noteStarted(id);
     return up
       ? { ok: true, id, running: true, detail: `${cmd} ${args.join(" ")} is answering` }
       : { ok: false, id, running: false, error: `${cmd} started but the endpoint never answered` };
   } finally {
+    startingEngines.delete(id);
     engineJobs.delete(id);
   }
+}
+
+/**
+ * A turn routes to this engine: start it when it is down (the lazy start that replaced the boot start), and count the
+ * turn as use so an engine FRIDAY started stays up while it is used. A failed start is an answer, never a throw.
+ */
+async function ensureEngine(id, options = {}) {
+  const spec = ENGINE_CONTROL[id];
+  if (!spec) return { ok: false, id, error: `unknown engine "${id}"` };
+  try {
+    if (await spec.probe()) {
+      engineLifecycle.touch(id);
+      return { ok: true, id, running: true, started: false };
+    }
+  } catch {
+    /* a probe that fails is a down engine */
+  }
+  const started = await startEngine(id, options);
+  if (started?.ok) engineLifecycle.touch(id);
+  return { ...started, started: Boolean(started?.ok) };
 }
 
 /** Stop a local engine for real, when the engine exposes a documented stop. */
@@ -3552,6 +3754,8 @@ async function aiModelSuggestions({ userData = null, system = null, query = "" }
 }
 
 module.exports = {
+  findOnPath,
+  commandAvailable,
   followPages,
   OLLAMA,
   request,
@@ -3582,6 +3786,8 @@ module.exports = {
   ollamaWarm,
   ollamaWarmBody,
   ollamaKeepAlive,
+  ollamaKeepAliveFor,
+  planningFacts,
   ollamaNumCtx,
   refreshChatPlan,
   resetChatPlan,
@@ -3606,7 +3812,10 @@ module.exports = {
   startEngine,
   stopEngine,
   stopManagedEngines,
+  ensureEngine,
+  engineLifecycle,
   startCore,
+  setLoadLane,
   stopCore,
   coreEndpoint,
   onCoreChange,

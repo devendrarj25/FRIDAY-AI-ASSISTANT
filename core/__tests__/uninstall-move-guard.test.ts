@@ -176,6 +176,8 @@ function runGuard(world: World, text?: string): void {
       if (line === "Abort") throw new UninstallAborted();
       const call = /^Call\s+(un\.\w+)$/.exec(line);
       if (call) {
+        // Only prints the refusal reason to the install-files list (in lines that fit it), like DetailPrint, which is skipped above.
+        if (call[1] === "un.FridayDetailWrap") continue;
         run(shippedBody("Function", call[1]!));
         continue;
       }

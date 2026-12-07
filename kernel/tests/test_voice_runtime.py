@@ -109,13 +109,16 @@ class VoiceRuntimeTests(unittest.TestCase):
         self.assertEqual(stt.select_model(0, True, False, True, "small"), "small")
         self.assertEqual(stt.select_model(32, True, False, True, "small"), "large-v3-turbo")
         self.assertEqual(stt.select_model(15.8, True, False, True, "small"), "large-v3-turbo")
-        # CPU only: small is the live ear from 8 GB up; medium and turbo are never auto-loaded on the CPU
+        # CPU only: small is the live ear from the 8 GB floor up (no tiny or base tier by RAM);
+        # medium and turbo are never auto-loaded on the CPU
         self.assertEqual(stt.select_model(32, False, False, True, "small"), "small")
         self.assertEqual(stt.select_model(15.8, False, False, True, "small"), "small")
         self.assertEqual(stt.select_model(8, True, False, True, "small"), "small")
         self.assertEqual(stt.select_model(32, True, True, True, "small"), "small")
-        self.assertEqual(stt.select_model(6, False, False, True, "small"), "base")
-        self.assertEqual(stt.select_model(2, False, False, True, "small"), "tiny")
+        # setup stops under the floor, so the kernel has no smaller tier: a reading under 8 GB still gets small
+        self.assertEqual(stt.select_model(6, False, False, True, "small"), "small")
+        self.assertEqual(stt.select_model(2, False, False, True, "small"), "small")
+        self.assertEqual(stt.select_model(16, False, False, True, "small"), "small")
         self.assertEqual(stt.owner_model("medium", "small"), "medium")
         self.assertEqual(stt.owner_model("nope", "base"), stt.resolve_model_name("base"))
 

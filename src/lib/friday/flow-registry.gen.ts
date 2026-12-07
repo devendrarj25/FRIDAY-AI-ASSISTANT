@@ -416,7 +416,19 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "app:uninstall",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "app:uninstall-info",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "app:version",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "app:visibility",
       file: "electron/main.cjs",
     },
     {
@@ -441,6 +453,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "boot:plan",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "boot:snapshot",
       file: "electron/main.cjs",
     },
     {
@@ -717,6 +733,14 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "capabilities:set-enabled",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "capabilities:start",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "capabilities:stop",
       file: "electron/main.cjs",
     },
     {
@@ -1108,11 +1132,19 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "github:apply-source-zip",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "github:cancel-download",
       file: "electron/main.cjs",
     },
     {
       channel: "github:check",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "github:check-state",
       file: "electron/main.cjs",
     },
     {
@@ -1133,6 +1165,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "github:dispatch-test-build",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "github:download-asset",
       file: "electron/main.cjs",
     },
     {
@@ -1180,6 +1216,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "github:list-releases",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "github:package-push",
       file: "electron/main.cjs",
     },
@@ -1216,6 +1256,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "github:run-previous-installer",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "github:set-config",
       file: "electron/main.cjs",
     },
@@ -1237,6 +1281,14 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "governor:status",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "gpu:retry",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "gpu:status",
       file: "electron/main.cjs",
     },
     {
@@ -1460,11 +1512,19 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "models:idle-minutes",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "models:import",
       file: "electron/main.cjs",
     },
     {
       channel: "models:inventory",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "models:keep-loaded",
       file: "electron/main.cjs",
     },
     {
@@ -1493,6 +1553,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "models:preview-route",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "models:prewarm",
       file: "electron/main.cjs",
     },
     {
@@ -1557,6 +1621,14 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "models:set-endpoint",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "models:set-idle-minutes",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "models:set-keep-loaded",
       file: "electron/main.cjs",
     },
     {
@@ -2012,7 +2084,15 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "startup:timeline",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "state:get",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "state:getMany",
       file: "electron/main.cjs",
     },
     {
@@ -4503,6 +4583,12 @@ export const FLOW_REGISTRY = {
       file: "src/lib/friday/model-catalog.ts",
     },
     {
+      id: "embeddinggemma-2",
+      kind: "model",
+      name: "EmbeddingGemma 2 (multimodal only)",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
       id: "embeddinggemma-300m",
       kind: "model",
       name: "EmbeddingGemma 300M",
@@ -4605,6 +4691,12 @@ export const FLOW_REGISTRY = {
       file: "src/lib/friday/model-catalog.ts",
     },
     {
+      id: "glm-ocr",
+      kind: "model",
+      name: "GLM-OCR (OCR role)",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
       id: "glm4-9b",
       kind: "model",
       name: "GLM-4 9B Chat",
@@ -4662,6 +4754,12 @@ export const FLOW_REGISTRY = {
       id: "groq-llama-70b",
       kind: "model",
       name: "Llama 3.3 70B (Groq)",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
+      id: "harrier-oss-v1-0.6b",
+      kind: "model",
+      name: "Harrier OSS v1 0.6B (eval-gated, converted from upstream)",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
@@ -6297,15 +6395,33 @@ export const FLOW_REGISTRY = {
       file: "src/lib/friday/model-catalog.ts",
     },
     {
+      id: "qwen3-reranker-0.6b",
+      kind: "model",
+      name: "Qwen3 Reranker 0.6B",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
+      id: "qwen3-reranker-4b",
+      kind: "model",
+      name: "Qwen3 Reranker 4B",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
       id: "qwen3-vl-2b",
       kind: "model",
-      name: "Qwen3-VL 2B",
+      name: "Qwen3-VL 2B (superseded by multimodal Qwen3.5)",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
       id: "qwen3-vl-4b",
       kind: "model",
-      name: "Qwen3-VL 4B",
+      name: "Qwen3-VL 4B (superseded by multimodal Qwen3.5)",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
+      id: "qwen3.8-27b",
+      kind: "model",
+      name: "Qwen3.8 27B",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
@@ -9843,12 +9959,12 @@ export const FLOW_REGISTRY = {
       total: 180,
     },
     capabilities: {
-      mapped: 1124,
-      total: 1124,
+      mapped: 1130,
+      total: 1130,
     },
     ipc: {
-      mapped: 526,
-      total: 526,
+      mapped: 546,
+      total: 546,
     },
     kernel: {
       mapped: 14,

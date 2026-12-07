@@ -64,14 +64,12 @@ describe("the ten steps, in the order of the owner's flow", () => {
       "packs that ship inside the EXE",
       "main-process dependencies",
       "environment registry",
-      "pinned local runners against the newest release",
+      "local runners against the newest release",
     ]);
   });
 
   it("the runner step is one informational line and never fails the run", () => {
-    const step = doctor.STEPS.find((s: { name: string }) =>
-      s.name.startsWith("pinned local runners"),
-    );
+    const step = doctor.STEPS.find((s: { name: string }) => s.name.startsWith("local runners"));
     expect(step.tier).toBe("notice");
   });
 });
@@ -92,12 +90,15 @@ describe("the table", () => {
     expect(result.rows.map((r: { state: string }) => r.state)).toEqual([
       "KEPT",
       "NOTICE",
-      "SKIPPED",
+      "KEPT",
       "STILL BROKEN",
     ]);
+    // a step with nothing to do on this system is skipped data, never a printed SKIPPED
+    expect(result.rows[2].skipped).toBe(true);
     expect(rowLine(lines, "KEPT", "alpha")).toBeDefined();
     expect(lines.some((l) => /^NOTICE\s+beta\s+exit 1/.test(l))).toBe(true);
-    expect(lines.some((l) => /^SKIPPED\s+gamma\s+Windows only/.test(l))).toBe(true);
+    expect(lines.some((l) => /^KEPT\s+gamma\s+Windows only/.test(l))).toBe(true);
+    expect(lines.join("\n")).not.toMatch(/SKIPPED|skipped/);
     expect(lines.some((l) => /^STILL BROKEN\s+delta\s+exit 1/.test(l))).toBe(true);
     expect(lines.some((l) => /^STATE\s+STEP\s+WHAT HAPPENED$/.test(l))).toBe(true);
   });
@@ -154,23 +155,24 @@ describe("B4: a NOTICE only for an item that is open and not intentional", () =>
   const leftOut = [
     entry("friday-core-e4b-model", "missing"),
     entry("model:x", "did not finish", "model", { intentional: true }),
-    entry("voice:y", "optional, not on disk", "voice"),
+    entry("voice:y", "not on disk", "voice", { optional: true }),
   ];
 
-  it("only planned skips left: the row is KEPT and says how many were left out on purpose", async () => {
+  it("only planned decisions left: the row is KEPT, says nothing was left out and prints no count of them", async () => {
     const { lines, result } = await run(models, leftOut);
     expect(result.rows[0].notice).toBeUndefined();
     expect(result.rows[0]).toMatchObject({
       state: "KEPT",
-      what: "3 optional items skipped on purpose",
+      what: "checked, nothing to repair",
     });
+    expect(lines.join("\n")).not.toMatch(/optional|skipped|left out|on purpose/i);
     expect(lines.some((l) => /^KEPT\s+speech, voice and chat/.test(l))).toBe(true);
     expect(lines.join("\n")).not.toContain("NOTICE  speech");
   });
 
-  it("a real open item beats the count: no 'skipped on purpose' count for that row", async () => {
+  it("a real open item is the only thing the row says: no count of decisions", async () => {
     const { lines } = await run(models, [...leftOut, entry("model:real", "HTTP 404")]);
-    expect(lines.join("\n")).not.toContain("optional items skipped on purpose");
+    expect(lines.join("\n")).not.toMatch(/optional item|skipped on purpose/i);
   });
 
   it("an intentional entry is never a real failure", () => {
@@ -178,22 +180,33 @@ describe("B4: a NOTICE only for an item that is open and not intentional", () =>
     expect(n.isRealFailure(entry("model:x", "HTTP 404", "model", { intentional: true }))).toBe(
       false,
     );
-    expect(n.isRealFailure(entry("model:x", "the plan chose another size"))).toBe(false);
+    expect(n.isRealFailure(entry("model:x", "x", "model", { state: "skipped" }))).toBe(false);
+    // The words of a reason decide nothing.
+    expect(n.isRealFailure(entry("model:x", "the plan chose another size"))).toBe(true);
   });
 });
 
 describe("one owner prints the closing list", () => {
-  it("run by the build or setup, Doctor prints one line; on its own it prints the list", async () => {
+  it("run by the build or setup, Doctor prints no list; on its own it prints the later list", async () => {
     const open = [entry("model:real", "HTTP 404")];
     const alone = await run([{ name: "alpha", run: ok, tier: "blocker" }], open, {});
-    expect(alone.lines.join("\n")).toMatch(/1 item(\(s\))? could not be finished here/);
+    const aloneText = alone.lines.join("\n");
+    // A later item is no notice: no count of notices, no failure reason, the Install Manager hint instead.
+    expect(aloneText).not.toMatch(/\d+ notices? open/);
+    expect(aloneText).toContain("[FRIDAY] Later, in FRIDAY > Install Manager / Models:");
+    expect(aloneText).toMatch(/\[FRIDAY\] {3}- .*\(real\)/);
+    expect(aloneText).not.toContain("HTTP 404");
+    expect(aloneText.replace(/\s+/g, " ")).toContain(
+      "DOCTOR PASS - FRIDAY is ready to build and run: every required item is fine. 1 item installs later from FRIDAY > Install Manager / Models.",
+    );
     const inSetup = await run([{ name: "alpha", run: ok, tier: "blocker" }], open, {
       FRIDAY_SUMMARY_OWNER: "setup",
     });
-    expect(inSetup.lines.join("\n")).not.toContain("could not be finished here");
-    expect(inSetup.lines.join("\n")).toMatch(/\[FRIDAY\] 1 item\(s\) open, listed at the end/);
-    expect(inSetup.lines.join("\n")).toContain(
-      "DOCTOR PASS - FRIDAY is ready to build and run. 1 item can be finished later",
+    const setupText = inSetup.lines.join("\n");
+    expect(setupText).not.toContain("Later, in FRIDAY");
+    expect(setupText).not.toMatch(/notices? open/);
+    expect(setupText.replace(/\s+/g, " ")).toContain(
+      "DOCTOR PASS - FRIDAY is ready to build and run: every required item is fine. 1 item installs later from FRIDAY > Install Manager / Models.",
     );
   });
 

@@ -141,26 +141,29 @@ describe("voice:budget and voice:verify forward the kernel verdict", () => {
     expect(file).toMatch(/cudaRuntimeReady: true/);
     // The setup plan reads the very probe that carries the kernel verdict, built from the same measured facts.
     expect(file).toMatch(
-      /voiceProbe: options\.probe \|\| setupProbe\(env, \{ hardwareFacts: \(\) => facts \}\)/,
+      /voiceProbe: options\.probe \|\| setupProbe\(env, \{ hardwareFacts: \(\) => facts, root \}\)/,
     );
     expect(file).toMatch(/\.\.\.\(probe \? \{ probe \} : \{\}\)/);
     // the dry run plans from the same measured facts as the real run
     expect(file).toMatch(
-      /voiceInstallPlan\(\s*root,\s*setupProbe\(deps\.env \|\| process\.env, \{ hardwareFacts: \(\) => facts \}\)/,
+      /voiceInstallPlan\(\s*root,\s*setupProbe\(deps\.env \|\| process\.env, \{ hardwareFacts: \(\) => facts, root \}\)/,
     );
   });
 
-  it("verdict true picks the GPU size; false (or absent) is the CPU default plus the upgrade offer", () => {
+  it("verdict true picks the GPU size; false (or absent) with the driver ready keeps the same GPU row, deferred until the libraries load", () => {
     const gpu = budgetWith(true);
     expect(gpu.sttDevice).toBe("cuda");
     expect(gpu.sttSize).toBe("large-v3-turbo");
     expect(gpu).not.toHaveProperty("gpuUpgrade");
+    expect(gpu).not.toHaveProperty("gpuDeferred");
     for (const verdict of [false, undefined]) {
-      const cpu = budgetWith(verdict);
-      expect(cpu.sttDevice).not.toBe("cuda");
-      expect(cpu.sttSize).not.toBe("large-v3-turbo");
-      expect(cpu.gpuUpgrade).toMatchObject({ needs: "cuda-runtime" });
-      expect(cpu.gpuUpgrade?.detail).toContain("cuBLAS 12, cuDNN 9");
+      const deferred = budgetWith(verdict);
+      // the planned row does not drop to the CPU table: it says the libraries are installing
+      expect(deferred).toMatchObject({ sttDevice: "cuda", sttSize: "large-v3-turbo" });
+      expect(deferred.gpuDeferred).toMatchObject({ needs: "cuda-runtime" });
+      expect(deferred.gpuUpgrade).toEqual(deferred.gpuDeferred);
+      expect(deferred.gpuUpgrade?.detail).toContain("installing the CUDA runtime libraries");
+      expect(deferred.gpuUpgrade?.detail).toContain("cuBLAS 12, cuDNN 9");
     }
   });
 });
@@ -173,7 +176,7 @@ describe("Voice Diagnostics rows for the GPU verdict", () => {
   it("shows the upgrade detail, and that a driver alone is never called working, when gpuUpgrade is set", () => {
     const row = gpuRow(rows(budgetWith(false)));
     expect(row?.value).toContain(
-      "found; install the CUDA runtime libraries (cuBLAS 12, cuDNN 9) to use it for speech",
+      "found; installing the CUDA runtime libraries (cuBLAS 12, cuDNN 9); large-v3-turbo float16 on the GPU applies when they load",
     );
     expect(row?.value).toMatch(/never calls CUDA working from the driver alone/);
   });

@@ -13,6 +13,23 @@ const MANIFEST_NAMES = ["manifest.json", "plugin.json"];
 
 // id -> { manifest, module, tools:Map, commands:Map, disposers:[] }
 const loaded = new Map();
+// id -> what boot registered from the manifest alone (no code ran, no process started)
+const registered = new Map();
+// id -> the one activation in flight (a start is shared by every caller)
+const activating = new Map();
+// id -> the tool and command names the plugin showed the last time it ran; kept after its worker stopped
+const discovered = new Map();
+
+/** What can be wired from outside: the capability host that owns idle stops, the worker pool, the hook gate. */
+const runtime = {
+  host: null,
+  roots: null,
+  services: null,
+  pool: null,
+  poolMax: null,
+  hookGate: null,
+  managed: false,
+};
 
 const readJson = (file) => {
   try {
@@ -87,6 +104,23 @@ function manifestPath(dir) {
   return null;
 }
 
+/** Tool or command names from a manifest list (strings or { name }) or, failing that, from the last run. */
+function knownNames(id, field, declared) {
+  const names = [];
+  for (const entry of Array.isArray(declared) ? declared : []) {
+    const name = typeof entry === "string" ? entry : entry && entry.name;
+    if (typeof name === "string" && name.trim()) names.push(name.trim());
+  }
+  if (names.length) return names;
+  return [...(discovered.get(id)?.[field] || [])];
+}
+
+/** inactive (registered, nothing running) | active | failed. The capability host reports idle time and the worker. */
+function stateOf(id, live) {
+  if (live) return live.error ? "failed" : "active";
+  return activating.has(id) ? "activating" : "inactive";
+}
+
 function describeOne(dir) {
   const file = manifestPath(dir);
   const manifest = file ? readJson(file) : null;
@@ -102,8 +136,9 @@ function describeOne(dir) {
     hooks: manifest?.hooks || [],
     enabled: manifest?.enabled !== false,
     loaded: Boolean(live),
-    tools: live ? [...live.tools.keys()] : [],
-    commands: live ? [...live.commands.keys()] : [],
+    state: stateOf(id, live),
+    tools: live ? [...live.tools.keys()] : knownNames(id, "tools", manifest?.tools),
+    commands: live ? [...live.commands.keys()] : knownNames(id, "commands", manifest?.commands),
     error: live?.error || null,
     path: dir,
     manifestFile: file,
@@ -157,8 +192,11 @@ function list(rootOrRoots) {
           hooks: declaredHooks(item),
           enabled: Boolean(item.enabled),
           loaded: Boolean(live),
-          tools: live ? [...live.tools.keys()] : [],
-          commands: live ? [...live.commands.keys()] : [],
+          state: stateOf(item.id, live),
+          tools: live ? [...live.tools.keys()] : knownNames(item.id, "tools", item.tools),
+          commands: live
+            ? [...live.commands.keys()]
+            : knownNames(item.id, "commands", item.commands),
           error: live?.error || null,
           path: item.path,
           manifestFile: item.manifestFile || null,
@@ -565,9 +603,7 @@ function walkWorkspace(root, rel, options) {
  * lifecycle hook is called on the same isolated entry (export name matches
  * the hook, kebab-case or camelCase).
  */
-function harness(entryFile, dir, id, command, args, extra = {}) {
-  const hook = extra.hook || null;
-  const hookPayload = extra.payload && typeof extra.payload === "object" ? extra.payload : {};
+function harnessPrelude(entryFile, dir, id, extra = {}) {
   const workspaceRoot = extra.workspaceRoot || null;
   const permissions = Array.isArray(extra.permissions) ? extra.permissions.map(String) : [];
   return `import { createRequire } from "node:module";
@@ -698,7 +734,14 @@ function pickHook(mod, hookName) {
   if (typeof mod[camel] === "function") return mod[camel];
   return null;
 }
-let payload = { ok: false, error: "plugin harness did not run" };
+`;
+}
+
+/** The one-shot run: register, then (a hook | a command | a listing) once, write result.json, exit. */
+function harness(entryFile, dir, id, command, args, extra = {}) {
+  const hook = extra.hook || null;
+  const hookPayload = extra.payload && typeof extra.payload === "object" ? extra.payload : {};
+  return `${harnessPrelude(entryFile, dir, id, extra)}let payload = { ok: false, error: "plugin harness did not run" };
 try {
   const mod = require(${JSON.stringify(entryFile)});
   if (typeof mod.register === "function") await mod.register(ctx);
@@ -768,6 +811,141 @@ async function runSandboxed(dir, manifest, id, services, command, args, extra = 
   return { ok: true, ...payload, output: run.output };
 }
 
+/** The long-lived worker: register once, then answer commands and hooks as messages until the host stops it. */
+function workerScript(entryFile, dir, id, extra = {}) {
+  return `${harnessPrelude(entryFile, dir, id, extra)}let mod = null;
+const reply = (message) => { try { process.send(message); } catch { process.exit(1); } };
+try {
+  mod = require(${JSON.stringify(entryFile)});
+  if (typeof mod.register === "function") await mod.register(ctx);
+  reply({ type: "ready", tools: [...tools.keys()], commands: [...commands.keys()] });
+} catch (error) {
+  reply({ type: "failed", error: String((error && error.message) || error) });
+  process.exit(1);
+}
+const drain = () => events.splice(0, events.length);
+process.on("message", async (msg) => {
+  if (!msg || typeof msg !== "object") return;
+  try {
+    if (msg.op === "stop") process.exit(0);
+    if (msg.op === "hook") {
+      const fn = pickHook(mod, msg.hook);
+      if (!fn) throw new Error("Plugin " + ${JSON.stringify(JSON.stringify(id))} + " has no hook " + JSON.stringify(msg.hook) + ".");
+      const value = await fn(msg.payload || {}, ctx);
+      reply({ id: msg.id, ok: true, result: value ?? null, events: drain(), hook: msg.hook });
+    } else {
+      const handler = commands.get(msg.command) || tools.get(msg.command)?.handler;
+      if (!handler) throw new Error("Plugin " + ${JSON.stringify(JSON.stringify(id))} + " has no command " + JSON.stringify(msg.command) + ".");
+      const value = await handler(msg.args ?? {});
+      reply({ id: msg.id, ok: true, result: value ?? null, events: drain() });
+    }
+  } catch (error) {
+    reply({ id: msg.id, ok: false, error: String((error && error.message) || error) });
+  }
+});
+process.on("disconnect", () => process.exit(0));
+`;
+}
+
+/* ------------------------------------------------------- warm worker pool */
+// Only a pack that was checked (its manifest says verification.status "verified") runs in a warm worker. Everything
+// else, and every owner-approved host plugin, keeps its own path: one isolated run per call, or the main process.
+
+function getPool() {
+  if (!runtime.pool) {
+    const { createPluginPool } = require("./plugin-pool.cjs");
+    runtime.pool = createPluginPool({
+      maxWorkers: () => (Number.isFinite(runtime.poolMax) ? runtime.poolMax : 2),
+    });
+  }
+  return runtime.pool;
+}
+
+/** A warm worker is for verified packs only, and only where the owner has not turned the pool off. */
+function poolEligible(manifest) {
+  if (process.env.FRIDAY_PLUGIN_POOL === "0") return false;
+  if (wantsHostAccess(manifest)) return false;
+  return manifest?.verification?.status === "verified";
+}
+
+const poolKey = (id) => `plugin:${id}`;
+
+/** What the pool needs to start and reach the worker of one plugin (the script file is written once per content). */
+function poolSpec(dir, manifest, id, services, workspaceRoot) {
+  const entryFile = path.join(dir, manifest.entry || "index.cjs");
+  const root =
+    workspaceRoot ||
+    (typeof services?.workspaceRoot === "function" ? services.workspaceRoot() : null) ||
+    path.resolve(dir, "..", "..");
+  const script = workerScript(entryFile, dir, id, {
+    workspaceRoot: root,
+    dataDir: dataDirFor(dir, id, root),
+    permissions: Array.isArray(manifest.permissions) ? manifest.permissions : [],
+  });
+  const hash = require("crypto").createHash("sha256").update(script).digest("hex").slice(0, 16);
+  const folder = path.join(root, "temporary", "processing", "plugin-workers");
+  const scriptFile = path.join(folder, `${pluginSlug(id)}-${hash}.mjs`);
+  if (!fs.existsSync(scriptFile)) {
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(scriptFile, script, "utf8");
+  }
+  const allowNetwork =
+    Array.isArray(manifest.permissions) && manifest.permissions.includes("network");
+  return {
+    key: poolKey(id),
+    scriptFile,
+    cwd: folder,
+    env: {
+      ...process.env,
+      CI: "1",
+      FORCE_COLOR: "0",
+      FRIDAY_SANDBOX: "1",
+      FRIDAY_PLUGIN_WORKER: "1",
+      ...(allowNetwork
+        ? {}
+        : { HTTP_PROXY: "http://127.0.0.1:9", HTTPS_PROXY: "http://127.0.0.1:9", NO_PROXY: "" }),
+    },
+    onExit: (why, { closing }) => {
+      if (closing) return;
+      // The worker died by itself: the host counts it (1 s, 2 s, 4 s before the next try), the next call starts a new one.
+      try {
+        runtime.host?.reportExit?.(id, why);
+      } catch {
+        /* the host never breaks the pool */
+      }
+    },
+  };
+}
+
+/** One message to the worker of a plugin, answered in the envelope runSandboxed gives; POOL_FULL falls back by the caller. */
+async function runPooled(spec, message, manifest, id, services) {
+  const reply = await getPool().request(spec, message, {
+    timeoutMs: Number(manifest.timeoutMs) || 30000,
+  });
+  for (const entry of reply.events || []) {
+    try {
+      services?.emit?.(`plugin:${id}:${entry.event}`, entry.payload);
+    } catch {
+      /* a listener must never break the plugin host */
+    }
+  }
+  if (reply.ok === false) return { ok: false, error: reply.error, output: "" };
+  return { ok: true, result: reply.result ?? null, events: reply.events || [], output: "" };
+}
+
+/** A promise that gives up after `ms`: a plugin that runs in the main process can never hang FRIDAY. */
+function watchdog(work, ms, label) {
+  let timer = null;
+  const limit = Number.isFinite(ms) && ms > 0 ? ms : 30000;
+  return Promise.race([
+    Promise.resolve().then(work),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} did not finish in ${limit} ms`)), limit);
+      if (timer.unref) timer.unref();
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
 async function load(root, id, services) {
   const dir = findDir(root, id);
   if (!dir) return { ok: false, error: `Plugin "${id}" was not found.` };
@@ -787,6 +965,7 @@ async function load(root, id, services) {
 
   await unload(id);
   const state = {
+    dir,
     manifest,
     tools: new Map(),
     commands: new Map(),
@@ -821,8 +1000,13 @@ async function load(root, id, services) {
       const mod = require(entryFile);
       state.module = mod;
       if (typeof mod.register === "function") {
-        await mod.register(buildContext(id, dir, manifest, services, state));
+        await watchdog(
+          () => mod.register(buildContext(id, dir, manifest, services, state)),
+          Number(manifest.timeoutMs) || 30000,
+          `plugin ${id} register`,
+        );
       }
+      discovered.set(id, { tools: [...state.tools.keys()], commands: [...state.commands.keys()] });
       loaded.set(id, state);
       services.log(
         `[plugin:${id}] loaded v${manifest.version || "0"} (owner-approved host access)`,
@@ -836,25 +1020,69 @@ async function load(root, id, services) {
     }
   }
 
-  const run = await runSandboxed(dir, manifest, id, services, null, null);
+  // A checked pack gets a warm worker (one process for every command and hook while it is in use); a full pool, or
+  // a pack that was not checked, runs one isolated child per call as before.
+  let spec = null;
+  let run = null;
+  if (poolEligible(manifest)) {
+    try {
+      spec = poolSpec(dir, manifest, id, services, workspaceRootOf(root, services));
+      const info = await getPool().start(spec);
+      run = { ok: true, tools: info.tools, commands: info.commands };
+      state.pooled = true;
+    } catch (error) {
+      spec = null;
+      if (error?.code === "START_FAILED" || error?.code === "START_TIMEOUT")
+        run = { ok: false, error: String(error.message) };
+      // POOL_FULL or a worker that would not spawn: one isolated run instead.
+    }
+  }
+  if (!run) run = await runSandboxed(dir, manifest, id, services, null, null);
   if (!run.ok) {
     state.error = run.error;
     loaded.set(id, state);
     services?.log?.(`[plugin:${id}] failed to load: ${state.error}`);
     return { ok: false, error: state.error, sandboxed: true };
   }
-  // Registered names are real; each invocation re-runs the plugin in its own
-  // isolated child, so no plugin code ever lives in the main process.
-  for (const name of run.commands || [])
-    state.commands.set(name, (args) => runSandboxed(dir, manifest, id, services, name, args));
+  const call = (name, args) =>
+    spec
+      ? runPooled(
+          spec,
+          { op: "invoke", command: name, args: args ?? {} },
+          manifest,
+          id,
+          services,
+        ).catch((error) =>
+          error?.code === "POOL_FULL"
+            ? runSandboxed(dir, manifest, id, services, name, args)
+            : { ok: false, error: String(error?.message || error) },
+        )
+      : runSandboxed(dir, manifest, id, services, name, args);
+  state.spec = spec;
+  // Registered names are real; a pooled plugin answers from its warm worker, any other invocation re-runs the plugin
+  // in its own isolated child, so no plugin code ever lives in the main process.
+  for (const name of run.commands || []) state.commands.set(name, (args) => call(name, args));
   for (const name of run.tools || [])
     state.tools.set(name, {
       meta: { sandboxed: true },
-      handler: (args) => runSandboxed(dir, manifest, id, services, name, args),
+      handler: (args) => call(name, args),
     });
+  discovered.set(id, { tools: [...state.tools.keys()], commands: [...state.commands.keys()] });
   loaded.set(id, state);
-  services?.log?.(`[plugin:${id}] loaded v${manifest.version || "0"} (sandboxed)`);
+  services?.log?.(
+    `[plugin:${id}] loaded v${manifest.version || "0"} (${state.pooled ? "sandboxed, warm worker" : "sandboxed"})`,
+  );
   return { ok: true, plugin: describeOne(dir), sandboxed: true };
+}
+
+/** The workspace folder a plugin's data lives under: the services' own, else the roots'. */
+function workspaceRootOf(rootOrRoots, services) {
+  const roots = normalizeRoots(rootOrRoots);
+  return (
+    roots.workspaceRoot ||
+    (typeof services?.workspaceRoot === "function" ? services.workspaceRoot() : null) ||
+    null
+  );
 }
 
 async function unload(id) {
@@ -868,10 +1096,13 @@ async function unload(id) {
     }
   }
   try {
-    if (typeof state.module?.deactivate === "function") await state.module.deactivate();
+    if (typeof state.module?.deactivate === "function")
+      await watchdog(() => state.module.deactivate(), 5000, `plugin ${id} deactivate`);
   } catch {
     /* deactivate failures are logged by the caller */
   }
+  if (state.pooled && runtime.pool) runtime.pool.close(poolKey(id), "unloaded");
+  if (state.trusted && state.dir) clearRequireCache(state.dir);
   loaded.delete(id);
   return { ok: true };
 }
@@ -956,37 +1187,87 @@ function install(root, sourceDir) {
   return { ok: true, plugin: describeOne(target) };
 }
 
-async function invoke(root, id, command, args, services) {
-  let state = loaded.get(id);
-  if (!state) {
-    const result = await load(root, id, services);
-    if (!result.ok) return result;
-    state = loaded.get(id);
-  }
-  const handler = state?.commands.get(command) || state?.tools.get(command)?.handler;
-  if (!handler) return { ok: false, error: `Plugin "${id}" has no command "${command}".` };
-  try {
-    const value = await handler(args || {});
-    // A sandboxed handler already answers with the isolated run's envelope;
-    // a trusted (owner-approved) handler returns its raw value.
-    if (!state.trusted && value && typeof value === "object" && "ok" in value) {
-      return value.ok
-        ? { ok: true, result: value.result ?? null, sandboxed: true }
-        : { ok: false, error: value.error, sandboxed: true };
-    }
-    return { ok: true, result: value };
-  } catch (error) {
-    return { ok: false, error: String(error?.message || error) };
-  }
+/** Start the plugin once, however many callers ask at the same time, and reuse it while it is up. */
+function activate(root, id, services) {
+  const live = loaded.get(id);
+  if (live && !live.error) return Promise.resolve({ ok: true, reused: true });
+  const running = activating.get(id);
+  if (running) return running;
+  const start = load(root, id, services)
+    .catch((error) => ({ ok: false, error: String((error && error.message) || error) }))
+    .finally(() => activating.delete(id));
+  activating.set(id, start);
+  return start;
 }
 
-/** Every tool contributed by loaded plugins, for the Brain's tool registry. */
+const bound = (value) => (typeof value === "function" ? value() : value);
+
+/**
+ * Run `work` while the plugin is up. With a capability host bound, the host starts it (a governor job, one start per
+ * plugin, a cap on live workers), counts the call as a lease and stops the plugin after its idle time; without one the
+ * plugin is started on first use and stays up until it is unloaded.
+ */
+async function withActive(root, id, services, { reason, priority = "app" } = {}, work) {
+  if (runtime.host) {
+    let lease;
+    try {
+      lease = await runtime.host.ensure(id, { reason, priority });
+    } catch (error) {
+      return { ok: false, error: String(error?.message || error), code: error?.code };
+    }
+    try {
+      return await work();
+    } finally {
+      lease.release();
+    }
+  }
+  const started = await activate(root, id, services);
+  if (!started.ok) return started;
+  return work();
+}
+
+async function invoke(root, id, command, args, services) {
+  const gate = await withActive(
+    root,
+    id,
+    services,
+    { reason: `onCommand:${command}`, priority: "app" },
+    async () => {
+      const state = loaded.get(id);
+      const handler = state?.commands.get(command) || state?.tools.get(command)?.handler;
+      if (!handler) return { ok: false, error: `Plugin "${id}" has no command "${command}".` };
+      try {
+        const limit = Number(state.manifest?.timeoutMs) || 30000;
+        const value = state.trusted
+          ? await watchdog(() => handler(args || {}), limit, `plugin ${id} ${command}`)
+          : await handler(args || {});
+        // A sandboxed handler already answers with the isolated run's envelope;
+        // a trusted (owner-approved) handler returns its raw value.
+        if (!state.trusted && value && typeof value === "object" && "ok" in value) {
+          return value.ok
+            ? { ok: true, result: value.result ?? null, sandboxed: true }
+            : { ok: false, error: value.error, sandboxed: true };
+        }
+        return { ok: true, result: value };
+      } catch (error) {
+        return { ok: false, error: String(error?.message || error) };
+      }
+    },
+  );
+  return gate;
+}
+
+/** Every tool contributed by plugins, for the Brain's tool registry: the running ones, and the names the rest declared. */
 function tools() {
   const out = [];
   for (const [id, state] of loaded) {
     for (const [name, tool] of state.tools) {
       out.push({ plugin: id, name, ...tool.meta });
     }
+  }
+  for (const [id, entry] of registered) {
+    if (loaded.has(id)) continue;
+    for (const name of entry.tools) out.push({ plugin: id, name, lazy: true });
   }
   return out;
 }
@@ -995,8 +1276,51 @@ function tools() {
  * PC with twenty plugins loading for several seconds before FRIDAY called itself ready. */
 const LOAD_CONCURRENCY = 4;
 
-/** Load every enabled plugin once, at boot or after a workspace change. Results keep the plugin order. */
-async function loadEnabled(rootOrRoots, services) {
+/**
+ * Register what the manifest says, cheaply: the folder exists, the entry file exists. No plugin code is read or run and
+ * no process starts; the plugin is started by its first command, tool or hook (activate) or by the capability host.
+ */
+function register(rootOrRoots, plugin) {
+  const dir = plugin.path || findDir(rootOrRoots, plugin.id);
+  if (!dir) return { ok: false, error: `Plugin "${plugin.id}" was not found.` };
+  const file = manifestPath(dir);
+  const manifest = file ? readJson(file) : null;
+  if (!manifest) return { ok: false, error: `Plugin "${plugin.id}" has no readable manifest.` };
+  const entryName = manifest.entry || "index.cjs";
+  if (!fs.existsSync(path.join(dir, entryName))) {
+    return { ok: false, error: `Plugin "${plugin.id}" entry is missing (${entryName}).` };
+  }
+  registered.set(plugin.id, {
+    dir,
+    trusted: wantsHostAccess(manifest),
+    tools: knownNames(plugin.id, "tools", manifest.tools ?? plugin.tools),
+    commands: knownNames(plugin.id, "commands", manifest.commands ?? plugin.commands),
+    at: Date.now(),
+  });
+  return { ok: true, registered: true, lazy: true };
+}
+
+/** What a plugin asks for at start-up: only `onStartupFinished` is allowed to start anything at boot. */
+const wantsStartup = (plugin) =>
+  Array.isArray(plugin.activates) && plugin.activates.includes("onStartupFinished");
+
+/**
+ * Boot options from the start-up scheduler's tier policy: `pluginsLazy` (T0) means nothing starts at boot, otherwise
+ * only the plugins that declared `onStartupFinished` start, at most `caps.spawn` at once.
+ */
+function bootOptions(policy = {}) {
+  return {
+    lazy: policy.pluginsLazy !== false,
+    concurrency: Number(policy.caps?.spawn) > 0 ? Number(policy.caps.spawn) : LOAD_CONCURRENCY,
+  };
+}
+
+/**
+ * Register every enabled plugin at boot or after a workspace change. Registration reads manifests only (no code, no
+ * process), so 10 or 1000 plugins cost the same few milliseconds each; `lazy: false` also starts the ones that
+ * declared `onStartupFinished`. Results keep the plugin order.
+ */
+async function loadEnabled(rootOrRoots, services, options = {}) {
   const roots = normalizeRoots(rootOrRoots);
   const seen = new Set();
   const packs = roots.appRoot
@@ -1014,6 +1338,8 @@ async function loadEnabled(rootOrRoots, services) {
     if (slug) seen.add(slug);
     wanted.push(plugin);
   }
+  const eager = options.lazy === false;
+  const limit = Math.max(1, Math.floor(Number(options.concurrency)) || LOAD_CONCURRENCY);
   const results = new Array(wanted.length);
   let next = 0;
   const worker = async () => {
@@ -1023,16 +1349,21 @@ async function loadEnabled(rootOrRoots, services) {
       const plugin = wanted[at];
       let outcome;
       try {
-        outcome = await load(roots.appRoot ? roots : roots.workspaceRoot, plugin.id, services);
+        outcome = register(roots.appRoot ? roots : roots.workspaceRoot, plugin);
+        if (outcome.ok && eager && wantsStartup(plugin)) {
+          outcome = await activate(
+            roots.appRoot ? roots : roots.workspaceRoot,
+            plugin.id,
+            services,
+          );
+        }
       } catch (error) {
         outcome = { ok: false, error: String((error && error.message) || error) };
       }
       results[at] = { id: plugin.id, ...outcome };
     }
   };
-  await Promise.all(
-    Array.from({ length: Math.min(LOAD_CONCURRENCY, wanted.length) }, () => worker()),
-  );
+  await Promise.all(Array.from({ length: Math.min(limit, wanted.length) }, () => worker()));
   return results;
 }
 
@@ -1076,7 +1407,52 @@ function hookCamel(hook) {
 
 function declaredHooks(source) {
   const raw = Array.isArray(source?.hooks) ? source.hooks : [];
-  return [...new Set(raw.map(canonicalHook).filter(Boolean))];
+  return [
+    ...new Set(
+      raw
+        .map((entry) => canonicalHook(entry && typeof entry === "object" ? entry.hook : entry))
+        .filter(Boolean),
+    ),
+  ];
+}
+
+/**
+ * Optional filters of one hook of one plugin, from the manifest file: `hooks: [{ hook, when: { minIntervalMs,
+ * pathGlob, onlyOnError } }]`. Read for the few plugins a dispatch is about to start, never for the whole library.
+ */
+function hookFilter(item, hook) {
+  const manifest = readManifestFile(item.path);
+  for (const entry of Array.isArray(manifest?.hooks) ? manifest.hooks : []) {
+    if (entry && typeof entry === "object" && canonicalHook(entry.hook) === hook) {
+      return entry.when && typeof entry.when === "object" ? entry.when : {};
+    }
+  }
+  return {};
+}
+
+const lastRunAt = new Map();
+
+/** Does this payload pass the plugin's own filters for the hook? (An unfiltered hook always passes.) */
+function passesHookFilter(item, hook, payload, at) {
+  const when = hookFilter(item, hook);
+  if (when.onlyOnError && hook !== "on-error" && !(payload && payload.error)) return false;
+  if (typeof when.pathGlob === "string" && when.pathGlob) {
+    const file = String((payload && (payload.path || payload.file)) || "");
+    if (file) {
+      const escaped = when.pathGlob
+        .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+        .replace(/\*\*/g, "\u0000")
+        .replace(/\*/g, "[^/\\\\]*")
+        .replace(/\u0000/g, ".*");
+      if (!new RegExp(`^${escaped}$`, "i").test(file.replace(/\\/g, "/"))) return false;
+    }
+  }
+  if (Number(when.minIntervalMs) > 0) {
+    const key = `${item.id}:${hook}`;
+    if (at - (lastRunAt.get(key) || 0) < Number(when.minIntervalMs)) return false;
+    lastRunAt.set(key, at);
+  }
+  return true;
 }
 
 function inferHookRisk(item) {
@@ -1251,16 +1627,54 @@ async function fireOneHook(item, hook, payload, services, roots, testRun = false
     entry: item.entry || "index.cjs",
     permissions: item.permissions || [],
   };
-  const state = loaded.get(item.id) || loaded.get(path.basename(item.path));
+  let state = loaded.get(item.id) || loaded.get(path.basename(item.path));
   if (state?.trusted && state.module) {
     const fn = pickHookFn(state.module, hook);
     if (!fn) return { ok: false, id: item.id, error: `Plugin "${item.id}" has no hook "${hook}".` };
     try {
-      const value = await fn(payload || {}, buildHookContext(item, services));
+      const value = await watchdog(
+        () => fn(payload || {}, buildHookContext(item, services)),
+        Number(manifest.timeoutMs) || 30000,
+        `plugin ${item.id} ${hook}`,
+      );
       return { ok: true, id: item.id, result: value ?? null, trusted: true };
     } catch (error) {
       return { ok: false, id: item.id, error: String(error?.message || error) };
     }
+  }
+  // A checked pack answers a hook from its warm worker (started by the capability host when one is bound).
+  if (!testRun && poolEligible(manifest)) {
+    const piece = await withActive(
+      roots.appRoot ? roots : roots.workspaceRoot,
+      item.id,
+      services,
+      { reason: `onHook:${hook}`, priority: "background" },
+      async () => {
+        state = loaded.get(item.id);
+        if (!state?.spec) return null;
+        try {
+          const run = await runPooled(
+            state.spec,
+            { op: "hook", hook, payload: payload || {} },
+            manifest,
+            item.id,
+            services,
+          );
+          return run.ok
+            ? { ok: true, id: item.id, result: run.result ?? null, sandboxed: true }
+            : { ok: false, id: item.id, error: run.error, sandboxed: true };
+        } catch (error) {
+          // POOL_FULL and the like: the isolated run below answers instead.
+          return error?.code === "TIMEOUT"
+            ? { ok: false, id: item.id, error: String(error.message), sandboxed: true }
+            : null;
+        }
+      },
+    );
+    if (piece && piece.id) return piece;
+    if (piece && piece.ok === false)
+      return { ok: false, id: item.id, error: piece.error, sandboxed: true };
+    // null: the pool was full or had no worker for it, so one isolated run answers below.
   }
   const workspaceRoot = roots.workspaceRoot || roots.appRoot;
   // A test run keeps its files in a sub-folder, so pressing Test never changes a plugin's real counters.
@@ -1283,16 +1697,7 @@ async function fireOneHook(item, hook, payload, services, roots, testRun = false
  * hooks must pass services.authorizeHook — the same tool-authority gate tools
  * and modules use. A plugin is not a bypass.
  */
-async function dispatch(rootOrRoots, hook, payload, options = {}) {
-  const wanted = canonicalHook(hook);
-  if (!wanted) {
-    return {
-      ok: false,
-      error: `Unknown plugin hook "${hook}".`,
-      hook: String(hook || ""),
-      fired: [],
-    };
-  }
+async function dispatchNow(rootOrRoots, wanted, payload, options = {}) {
   const roots = normalizeRoots(rootOrRoots);
   const services = options.services || {
     workspaceRoot: () => roots.workspaceRoot,
@@ -1306,7 +1711,26 @@ async function dispatch(rootOrRoots, hook, payload, options = {}) {
   }
   const allowDisabled = Boolean(options.allowDisabled);
   const pluginId = String(options.pluginId || options.id || "").trim();
-  const targets = pluginsForHook(roots, wanted, allowDisabled, pluginId);
+  const subscribersList = pluginsForHook(roots, wanted, allowDisabled, pluginId);
+  const subscribers = subscribersList.length;
+  let targets = subscribersList;
+  const policy = hookPolicy(wanted);
+  if (runtime.managed && policy.droppable && !pluginId && !options.test) {
+    // A hook that fires often reaches a window of the subscribers each time, not all of them: with a hundred
+    // subscribers every turn would otherwise start a hundred workers.
+    const rt = hookRuntime(wanted);
+    const cap = Math.max(1, Number(options.fanOutCap) || policy.fanOutCap);
+    if (targets.length > cap) {
+      targets = [...targets].sort((a, b) => String(a.id).localeCompare(String(b.id)));
+      const from = rt.cursor % targets.length;
+      rt.cursor = (from + cap) % targets.length;
+      targets = [...targets, ...targets].slice(from, from + cap);
+    }
+    const at = Date.now();
+    const before = targets.length;
+    targets = targets.filter((item) => passesHookFilter(item, wanted, payload || {}, at));
+    rt.stats.filtered += before - targets.length;
+  }
   if (pluginId && !targets.length) {
     return {
       ok: false,
@@ -1378,13 +1802,161 @@ async function dispatch(rootOrRoots, hook, payload, options = {}) {
       fired[index] = await fireTarget(targets[index]);
     }
   };
-  await Promise.all(Array.from({ length: Math.min(HOOK_CONCURRENCY, targets.length) }, worker));
+  const width = Math.max(1, Number(options.concurrency) || policy.concurrency || HOOK_CONCURRENCY);
+  await Promise.all(Array.from({ length: Math.min(width, targets.length) }, worker));
+  hookRuntime(wanted).stats.fired += fired.length;
   return {
     ok: fired.every((row) => row.ok || row.denied),
     hook: wanted,
     fired,
-    skipped: targets.length - fired.length,
+    skipped: Math.max(0, subscribers - fired.length),
   };
+}
+
+/* ------------------------------------------------------- hook scheduler */
+// A hook that fires often (a turn, an error, a file change) must not start a process per subscriber every time.
+// Each hook has a policy: `coalesceMs` (calls inside the window join one trailing call with the payloads as a batch),
+// `minGapMs` (calls closer than this are dropped), `maxConcurrent` (dispatches of this hook at once), `droppable`
+// (may be skipped or merged: a turn event yes, app start and quit no) and `fanOutCap` (how many subscribers one
+// dispatch reaches, a rotating window). A droppable hook also waits while the PC is busy (the gate: loop lag, memory
+// pressure, a voice turn or a generation running). A named plugin (the Test button) and a non-droppable hook run at once.
+
+const HOOK_POLICY = {
+  "on-app-start": { droppable: false },
+  "on-app-quit": { droppable: false },
+  "on-turn-start": { droppable: true, coalesceMs: 250, minGapMs: 0, maxConcurrent: 1 },
+  "on-turn-complete": { droppable: true, coalesceMs: 250, minGapMs: 0, maxConcurrent: 1 },
+  "on-error": { droppable: true, coalesceMs: 1000, minGapMs: 0, maxConcurrent: 1 },
+  "on-idle": { droppable: true, coalesceMs: 0, minGapMs: 30_000, maxConcurrent: 1 },
+  "on-skill-run": { droppable: true, coalesceMs: 250, minGapMs: 0, maxConcurrent: 1 },
+  "on-file-change": { droppable: true, coalesceMs: 1000, minGapMs: 0, maxConcurrent: 1 },
+};
+const DEFAULT_FAN_OUT = 8;
+const MAX_BATCH = 50;
+const hookStates = new Map();
+let hookPolicyOverride = {};
+
+function hookPolicy(hook) {
+  const base = HOOK_POLICY[hook] || { droppable: false };
+  const own = hookPolicyOverride[hook] || {};
+  return {
+    droppable: false,
+    coalesceMs: 0,
+    minGapMs: 0,
+    maxConcurrent: HOOK_CONCURRENCY,
+    fanOutCap: DEFAULT_FAN_OUT,
+    concurrency: null,
+    ...base,
+    ...own,
+  };
+}
+
+function hookRuntime(hook) {
+  let rt = hookStates.get(hook);
+  if (!rt) {
+    rt = {
+      lastAt: 0,
+      inFlight: 0,
+      cursor: 0,
+      pending: [],
+      timer: null,
+      last: null,
+      stats: { fired: 0, dropped: 0, coalesced: 0, deferred: 0, filtered: 0 },
+    };
+    hookStates.set(hook, rt);
+  }
+  return rt;
+}
+
+/** Why a droppable hook should wait right now, or null. */
+function hookDeferral(options) {
+  try {
+    const gate = options?.defer || runtime.hookGate;
+    const why = typeof gate === "function" ? gate() : null;
+    return why ? String(why === true ? "busy" : why) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function dispatch(rootOrRoots, hook, payload, options = {}) {
+  const wanted = canonicalHook(hook);
+  if (!wanted) {
+    return {
+      ok: false,
+      error: `Unknown plugin hook "${hook}".`,
+      hook: String(hook || ""),
+      fired: [],
+    };
+  }
+  const policy = hookPolicy(wanted);
+  const direct =
+    !runtime.managed ||
+    !policy.droppable ||
+    options.test ||
+    options.pluginId ||
+    options.id ||
+    options.force;
+  if (direct) return dispatchNow(rootOrRoots, wanted, payload, options);
+
+  const rt = hookRuntime(wanted);
+  const now = Date.now();
+  const reason = hookDeferral(options);
+  if (reason) {
+    rt.stats.deferred += 1;
+    return { ok: true, hook: wanted, fired: [], skipped: 0, deferred: reason };
+  }
+  if (rt.inFlight >= policy.maxConcurrent) {
+    rt.stats.dropped += 1;
+    return { ok: true, hook: wanted, fired: [], skipped: 0, dropped: true };
+  }
+  const windowMs = Math.max(policy.coalesceMs, policy.minGapMs);
+  if (windowMs > 0 && rt.lastAt && now - rt.lastAt < windowMs) {
+    if (policy.coalesceMs > 0) {
+      rt.stats.coalesced += 1;
+      if (rt.pending.length < MAX_BATCH) rt.pending.push(payload || {});
+      rt.last = { rootOrRoots, options };
+      if (!rt.timer) {
+        rt.timer = setTimeout(
+          () => {
+            rt.timer = null;
+            const batch = rt.pending.splice(0, rt.pending.length);
+            const ctx = rt.last;
+            if (!batch.length || !ctx || hookDeferral(ctx.options)) return;
+            void dispatch(
+              ctx.rootOrRoots,
+              wanted,
+              {
+                ...batch[batch.length - 1],
+                batch,
+                count: batch.length,
+              },
+              ctx.options,
+            ).catch(() => undefined);
+          },
+          Math.max(1, windowMs - (now - rt.lastAt)),
+        );
+        if (rt.timer.unref) rt.timer.unref();
+      }
+      return { ok: true, hook: wanted, fired: [], skipped: 0, coalesced: true };
+    }
+    rt.stats.dropped += 1;
+    return { ok: true, hook: wanted, fired: [], skipped: 0, dropped: true };
+  }
+  rt.lastAt = now;
+  rt.inFlight += 1;
+  try {
+    return await dispatchNow(rootOrRoots, wanted, payload, options);
+  } finally {
+    rt.inFlight -= 1;
+  }
+}
+
+/** What the hook scheduler did: for the status line and the tests. */
+function hookStats() {
+  const out = {};
+  for (const [hook, rt] of hookStates) out[hook] = { ...rt.stats, pending: rt.pending.length };
+  return out;
 }
 
 /**
@@ -1426,6 +1998,112 @@ function insights(rootOrRoots) {
   return out.sort((a, b) => rank[a.level] - rank[b.level] || b.at - a.at);
 }
 
+/* ------------------------------------------------------- capability host */
+
+/** The registry record the capability host reads for one plugin (manifest facts; the host keeps the runtime state). */
+function hostRecord(id) {
+  const roots = bound(runtime.roots) || {};
+  const dir = findDir(roots, id);
+  if (!dir) return null;
+  const manifest = readManifestFile(dir);
+  if (!manifest) return null;
+  const live = loaded.get(id);
+  return {
+    id,
+    kind: "plugin",
+    enabled: catalogEnabled(roots, id, manifest.enabled !== false),
+    runnable: Boolean(fs.existsSync(path.join(dir, manifest.entry || "index.cjs"))),
+    trusted: live ? Boolean(live.trusted) : wantsHostAccess(manifest),
+    startupTimeoutMs: Number(manifest.startupTimeoutMs) || undefined,
+  };
+}
+
+/** How the host starts and stops a plugin: start is the one activation, stop is unload (and the worker closes with it). */
+const hostDriver = {
+  async start(rec) {
+    const started = await activate(bound(runtime.roots), rec.id, runtime.services);
+    if (!started.ok) throw new Error(started.error || `plugin ${rec.id} did not start`);
+    return rec.id;
+  },
+  async stop(rec) {
+    await unload(rec.id);
+  },
+  async abort(rec) {
+    if (runtime.pool) runtime.pool.close(poolKey(rec.id), "startup-timeout");
+    await unload(rec.id);
+  },
+};
+
+/**
+ * Wire the capability host (electron/capability-host.cjs): `host` owns idle stops, caps and the kill switch,
+ * `roots` and `services` are what a start needs (roots may be a function), `poolMax` bounds the warm workers,
+ * `hookGate()` returns a reason while background work must wait (loop lag, memory pressure, a voice turn).
+ * The host's registry is `hostRegistry`, its driver for kind "plugin" is `hostDriver`.
+ */
+function bindHost({ host, roots, services, poolMax, hookGate } = {}) {
+  runtime.managed = true;
+  runtime.host = host || null;
+  runtime.roots = roots ?? runtime.roots;
+  runtime.services = services ?? runtime.services;
+  if (Number.isFinite(poolMax)) runtime.poolMax = poolMax;
+  if (hookGate !== undefined) runtime.hookGate = hookGate;
+}
+
+const hostRegistry = { get: (id) => hostRecord(String(id || "")) };
+
+/** The kill switch and quit: hook timers cleared, every plugin stopped, every worker killed. */
+async function stopAll(why = "stop-everything") {
+  for (const rt of hookStates.values()) {
+    if (rt.timer) clearTimeout(rt.timer);
+    rt.timer = null;
+    rt.pending.length = 0;
+  }
+  if (runtime.pool) runtime.pool.closeAll(why);
+  await Promise.all([...loaded.keys()].map((id) => unload(id)));
+  if (runtime.pool && typeof runtime.pool.whenStopped === "function")
+    await runtime.pool.whenStopped();
+  return { ok: true };
+}
+
+/** Close pooled workers idle past `idleMs` when no capability host is bound (with one, the host stops them). */
+function sweepIdle(now = Date.now(), idleMs = 60_000) {
+  return runtime.pool && !runtime.host ? runtime.pool.sweep(now, idleMs) : [];
+}
+
+/** What is registered and what is running, for governor:status and the tests. */
+function status() {
+  return {
+    registered: registered.size,
+    active: [...loaded.keys()],
+    activating: [...activating.keys()],
+    pool: runtime.pool ? runtime.pool.stats() : { live: 0, cap: runtime.poolMax ?? 2 },
+    hooks: hookStats(),
+  };
+}
+
+/** Forget runtime state (tests and a workspace switch). Running plugins are not touched: use stopAll for that. */
+function resetRuntime() {
+  registered.clear();
+  discovered.clear();
+  lastRunAt.clear();
+  for (const rt of hookStates.values()) if (rt.timer) clearTimeout(rt.timer);
+  hookStates.clear();
+  hookPolicyOverride = {};
+  runtime.host = null;
+  runtime.roots = null;
+  runtime.services = null;
+  runtime.pool = null;
+  runtime.poolMax = null;
+  runtime.hookGate = null;
+  runtime.managed = false;
+}
+
+/** Tests: replace the worker pool (a fake) or a hook's policy. */
+function configureForTests({ pool, hookPolicies } = {}) {
+  if (pool) runtime.pool = pool;
+  if (hookPolicies) hookPolicyOverride = hookPolicies;
+}
+
 module.exports = {
   insights,
   HOOKS,
@@ -1442,6 +2120,19 @@ module.exports = {
   invoke,
   tools,
   loadEnabled,
+  activate,
+  register,
+  bootOptions,
+  bindHost,
+  hostRegistry,
+  hostDriver,
+  stopAll,
+  sweepIdle,
+  status,
+  hookStats,
+  hookPolicy,
+  resetRuntime,
+  configureForTests,
   pluginsDir,
   dispatch,
   pluginsForHook,

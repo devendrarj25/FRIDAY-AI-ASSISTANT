@@ -14,6 +14,8 @@ export type BootStage = {
   weight: number;
   /** Skipped when the owner has not chosen a FRIDAY folder yet. */
   needsWorkspace?: boolean;
+  /** What the stage says while it works, before it has a detail of its own. */
+  running?: string;
 };
 
 export type BootPlan = {
@@ -21,19 +23,34 @@ export type BootPlan = {
   title: string;
   detail: string;
   stages: BootStage[];
+  /** When the process started (ms since the epoch); the screen counts the owner's whole wait from it. */
+  startedAt?: number;
 };
 
 export type BootStepLike = {
   label: string;
-  status: "ok" | "warn" | "missing";
+  /** "running" announces that the stage has started; the report that follows finishes it. */
+  status: "ok" | "warn" | "missing" | "running";
   detail?: string;
   at: number;
   stage?: string | null;
+  /** Report number from the main process: orders two reports that share a millisecond. */
+  seq?: number;
+  /** How long the step itself took. */
+  ms?: number;
 };
 
 export type StageState = "done" | "warn" | "missing" | "active" | "waiting" | "skipped";
 
-export type StageRow = { id: string; label: string; state: StageState; detail?: string };
+export type StageRow = {
+  id: string;
+  label: string;
+  state: StageState;
+  detail?: string;
+  /** Finished stages: how long they took. Working stages: when they started (ms since the epoch). */
+  ms?: number;
+  startedAt?: number;
+};
 
 export type BootProgress = {
   /** What is really finished, 0 to 100. */
@@ -50,10 +67,27 @@ export type BootProgress = {
   blockers: string;
   /** The share of the bar (in percent points) the active stage may still add while it works. */
   headroom: number;
+  /** How many stages are working at the same time (the runtimes, providers and acceleration run together). */
+  concurrent: number;
+  /** When the current stage began (ms since the epoch), or 0 when it never announced a start. */
+  currentStartedAt: number;
 };
 
 const toState = (status: BootStepLike["status"]): StageState =>
-  status === "ok" ? "done" : status === "warn" ? "warn" : "missing";
+  status === "ok"
+    ? "done"
+    : status === "warn"
+      ? "warn"
+      : status === "running"
+        ? "active"
+        : "missing";
+
+/** A report replaces the one it follows: the later one wins, and a finish beats a start that shares its moment. */
+const newer = (next: BootStepLike, seen: BootStepLike): boolean => {
+  if (next.seq !== undefined && seen.seq !== undefined) return next.seq >= seen.seq;
+  if (next.at !== seen.at) return next.at > seen.at;
+  return next.status !== "running" || seen.status === "running";
+};
 
 export function computeBootProgress(plan: BootPlan, steps: BootStepLike[]): BootProgress {
   // The latest step of each stage wins (a restart of the kernel reports "Starting services" again).
@@ -61,7 +95,7 @@ export function computeBootProgress(plan: BootPlan, steps: BootStepLike[]): Boot
   for (const step of steps) {
     if (!step.stage) continue;
     const seen = latest.get(step.stage);
-    if (!seen || step.at >= seen.at) latest.set(step.stage, step);
+    if (!seen || newer(step, seen)) latest.set(step.stage, step);
   }
   const workspaceMissing = latest.get("workspace")?.status === "missing";
   const readyStep = latest.get("ready");
@@ -70,12 +104,23 @@ export function computeBootProgress(plan: BootPlan, steps: BootStepLike[]): Boot
   const considered = plan.stages.filter((stage) => !(stage.needsWorkspace && workspaceMissing));
   const total = considered.reduce((sum, stage) => sum + stage.weight, 0) || 1;
   let finished = 0;
-  let active: BootStage | null = null;
+  let firstWaiting = null as BootStage | null;
+  const working: Array<{ stage: BootStage; step: BootStepLike }> = [];
   const rows: StageRow[] = plan.stages.map((stage) => {
     if (stage.needsWorkspace && workspaceMissing) {
       return { id: stage.id, label: stage.label, state: "skipped" as const };
     }
     const step = latest.get(stage.id);
+    if (step && step.status === "running") {
+      working.push({ stage, step });
+      return {
+        id: stage.id,
+        label: stage.label,
+        state: "active" as const,
+        startedAt: step.at,
+        ...(step.detail ? { detail: step.detail } : {}),
+      };
+    }
     if (step) {
       finished += stage.weight;
       return {
@@ -83,32 +128,41 @@ export function computeBootProgress(plan: BootPlan, steps: BootStepLike[]): Boot
         label: stage.label,
         state: toState(step.status),
         ...(step.detail ? { detail: step.detail } : {}),
+        ...(step.ms !== undefined ? { ms: step.ms } : {}),
       };
     }
     // Everything the startup flow needs is behind "FRIDAY ready": a stage that never reported is not waited for.
     if (ready) return { id: stage.id, label: stage.label, state: "skipped" as const };
-    if (!active) {
-      active = stage;
-      return { id: stage.id, label: stage.label, state: "active" as const };
-    }
+    if (!firstWaiting) firstWaiting = stage;
     return { id: stage.id, label: stage.label, state: "waiting" as const };
   });
 
+  // The stage being worked on is the one that announced itself last; with no announcement it is the first that has
+  // not reported (older reports, and stages that only report when they finish).
+  const newest = working.length ? working.reduce((a, b) => (b.step.at >= a.step.at ? b : a)) : null;
+  const guess = !ready && !newest ? firstWaiting : null;
+  if (guess) {
+    const row = rows.find((candidate) => candidate.id === guess.id);
+    if (row) row.state = "active";
+  }
+  const headStage = newest?.stage ?? guess;
+  const workingWeight = working.reduce((sum, w) => sum + w.stage.weight, 0) || (guess?.weight ?? 0);
   const percent = ready ? 100 : Math.min(99, Math.round((finished / total) * 100));
-  const activeStage = active as BootStage | null;
-  const activeShare = activeStage ? (activeStage.weight / total) * 100 : 0;
   const lastDone = [...rows].reverse().find((row) => row.state === "done" || row.state === "warn");
+  const currentDetail = ready
+    ? String(readyStep?.detail || "")
+    : String(newest?.step.detail || headStage?.running || lastDone?.detail || "").slice(0, 120);
   return {
     percent,
     stages: rows,
-    currentLabel: ready ? "Ready" : (activeStage?.label ?? "Finishing"),
-    currentDetail: ready
-      ? String(readyStep?.detail || "")
-      : String(lastDone?.detail || "").slice(0, 120),
+    currentLabel: ready ? "Ready" : (headStage?.label ?? "Finishing"),
+    currentDetail,
     ready,
     readyOk: ready && readyStep?.status !== "missing",
     blockers: ready && readyStep?.status === "missing" ? String(readyStep.detail || "") : "",
-    headroom: ready ? 0 : activeShare,
+    headroom: ready ? 0 : (workingWeight / total) * 100,
+    concurrent: ready ? 0 : working.length,
+    currentStartedAt: ready ? 0 : (newest?.step.at ?? 0),
   };
 }
 

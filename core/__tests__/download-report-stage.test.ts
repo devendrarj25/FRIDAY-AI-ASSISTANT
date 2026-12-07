@@ -22,6 +22,7 @@ const stage = require_("../../scripts/stage-toolchain.cjs") as {
     end: () => void;
   };
   stageBundledPacks: (o: Record<string, unknown>) => Promise<unknown>;
+  versionLabel: (pack: Event, answer: Event) => string;
 };
 const wheelhouse = require_("../../scripts/wheelhouse.cjs") as {
   stageWheelhouse: (o: Record<string, unknown>) => Promise<unknown>;
@@ -86,7 +87,11 @@ describe("the stage reporter", () => {
   it("prints one finished row per pack, with its size, time, speed and sha256 ok", () => {
     const out = sink();
     const reporter = stage.createStageReporter({ stream: out, env: {} });
-    const onEvent = reporter.download({ id: "python-embed" });
+    const onEvent = reporter.download({
+      id: "python-embed",
+      sha256: "a".repeat(64),
+      digestSource: "vendor",
+    });
     onEvent({ progress: 10, bytesDone: 1 * MB, bytesTotal: 10 * MB, speedMbps: 2 });
     onEvent({ progress: 50, bytesDone: 5 * MB, bytesTotal: 10 * MB, speedMbps: 2 });
     onEvent({ progress: 100, verified: true, bytes: 10 * MB, seconds: 5, speed: 2 });
@@ -94,6 +99,24 @@ describe("the stage reporter", () => {
     expect(lines.at(-1)).toContain("python-embed");
     expect(lines.at(-1)).toContain("DONE  10.0 MB in 5s  2.0 MB/s  sha256 ok");
     expect(lines.filter((line) => line.includes("sha256 ok"))).toHaveLength(1);
+  });
+
+  it("a pack whose source published no digest says so and never prints sha256 ok", () => {
+    const out = sink();
+    const reporter = stage.createStageReporter({ stream: out, env: {} });
+    const onEvent = reporter.download({ id: "get-pip", sha256: null, digestSource: "none" });
+    onEvent({ progress: 100, verified: true, bytes: 2 * MB, seconds: 1, speed: 2 });
+    const line = lineOf(out).at(-1) ?? "";
+    expect(line).toContain("no vendor digest");
+    expect(line).not.toContain("sha256 ok");
+  });
+
+  it("a header names a hash-only version by its file name, never by the hash", () => {
+    const hash = "60ed5bc3dd14" + "a".repeat(52);
+    expect(stage.versionLabel({ id: "ggml-base", file: "ggml-base.bin" }, { version: hash })).toBe(
+      "ggml-base.bin",
+    );
+    expect(stage.versionLabel({ id: "node-win" }, { version: "24.1.0" })).toBe("24.1.0");
   });
 
   it("a pack already in the staging cache is one `ready  <size>  already on disk` row, no speed", () => {
@@ -145,7 +168,7 @@ describe("the stage reporter", () => {
     expect(lines.filter((line) => line.includes("sha256 ok"))).toHaveLength(1);
   });
 
-  it("wheels that all came from the cache close as `ready ... already on disk`, with no speed", () => {
+  it("wheels that all came from the cache close as ONE row `copied from cache` (no 0%..100% lines in a log), with no speed", () => {
     const out = sink();
     const reporter = stage.createStageReporter({ stream: out, env: {} });
     reporter.progress({ kind: "plan", count: 3, bytes: 15 * MB });
@@ -166,8 +189,11 @@ describe("the stage reporter", () => {
       downloadedBytes: 0,
       seconds: 1,
     });
-    const last = lineOf(out).at(-1)!;
-    expect(last).toContain("3 wheels  15.0 MB  already on disk");
+    const all = lineOf(out);
+    expect(all).toHaveLength(1);
+    const last = all.at(-1)!;
+    expect(last).toContain("3 wheels  15.0 MB  copied from cache");
+    expect(last).not.toContain("already on disk");
     expect(last).not.toContain("MB/s");
   });
 

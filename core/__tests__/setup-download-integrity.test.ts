@@ -26,7 +26,7 @@ describe("setup-windows.ps1 download safety", () => {
   });
 
   it("resumes a dropped curl download and retries more than three times", () => {
-    expect(ps1).toMatch(/--retry 5[^\r\n]*-C -/);
+    expect(ps1).toMatch(/'--retry', '5'[^\r\n]*'-C', '-'/);
   });
 
   it("checks the publisher signature before running a downloaded installer", () => {
@@ -265,10 +265,12 @@ describe("setup-windows.ps1 second sources: every mirror goes through the same h
     expect(hindi.indexOf("Resolve-DataRow $row")).toBeLessThan(
       hindi.indexOf("Receive-DataRow $row"),
     );
+    // Microsoft's own address of the current build is the one road: no older build is pinned as a second source.
     expect(ps1).toMatch(
-      /Invoke-OfficialDownload 'https:\/\/aka\.ms\/vs\/17\/release\/vc_redist\.x64\.exe' 'vc_redist\.x64\.exe' @\('https:\/\/download\.visualstudio\.microsoft\.com\/download\/pr\/[0-9a-f-]+\/[0-9A-F]{64}\/VC_redist\.x64\.exe'\)/,
+      /Invoke-OfficialDownload 'https:\/\/aka\.ms\/vs\/17\/release\/vc_redist\.x64\.exe' 'vc_redist\.x64\.exe'\r?\n/,
     );
-    // The VC++ installer still needs the Microsoft signature whichever host served it.
+    expect(ps1).not.toContain("download.visualstudio.microsoft.com");
+    // The VC++ installer still needs the Microsoft signature (Microsoft publishes no SHA-256 beside it).
     expect(ps1).toMatch(
       /Install-Package \$vcFile @\('\/install', '\/quiet', '\/norestart'\) @\('Microsoft Corporation'\)/,
     );
@@ -295,14 +297,11 @@ describe("setup-windows.ps1 second sources: every mirror goes through the same h
     const hosts = new Set(
       [...ps1.matchAll(/https:\/\/([a-z0-9.-]+)\//g)].map((m) => m[1] as string),
     );
-    for (const host of [
-      "registry.npmmirror.com",
-      "www.gyan.dev",
-      "digi.bib.uni-mannheim.de",
-      "download.visualstudio.microsoft.com",
-    ]) {
+    for (const host of ["registry.npmmirror.com", "www.gyan.dev", "digi.bib.uni-mannheim.de"]) {
       expect(hosts.has(host), host).toBe(true);
     }
+    // The pinned VC++ build of a fixed download path is gone: the build is the one aka.ms names today.
+    expect(hosts.has("download.visualstudio.microsoft.com")).toBe(false);
   });
 });
 

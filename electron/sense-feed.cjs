@@ -37,6 +37,45 @@ function readForegroundTitle(run = defaultRun, platform = process.platform) {
   }
 }
 
+/** The same read without blocking the main process: the PowerShell start-up (a few hundred ms) runs beside it. */
+function defaultRunAsync(script) {
+  return new Promise((resolve, reject) => {
+    require("node:child_process").execFile(
+      "powershell.exe",
+      ["-NoProfile", "-Command", script],
+      { timeout: 1500, windowsHide: true, encoding: "utf8" },
+      (error, stdout) => (error ? reject(error) : resolve(String(stdout))),
+    );
+  });
+}
+
+let titleRead = null;
+let titleReadAt = 0;
+/**
+ * The caption of the window in front, read without a synchronous spawn. The foreground poll and the clipboard poll share
+ * one read: a read that is under a second old, or still running, answers both. Off Windows, or on any error, it is "".
+ */
+async function readForegroundTitleAsync(runAsync = defaultRunAsync, platform = process.platform) {
+  if (platform !== "win32") return "";
+  const shared = runAsync === defaultRunAsync;
+  if (shared && titleRead && Date.now() - titleReadAt < 1000) return titleRead;
+  const read = (async () => {
+    try {
+      return String((await runAsync(FOREGROUND_TITLE_SCRIPT)) || "")
+        .replace(/[\r\n]+/g, " ")
+        .trim()
+        .slice(0, 120);
+    } catch {
+      return "";
+    }
+  })();
+  if (shared) {
+    titleRead = read;
+    titleReadAt = Date.now();
+  }
+  return read;
+}
+
 function splitFolders(field) {
   return String(field || "")
     .split(/[\n,;]+/)
@@ -128,11 +167,11 @@ function createSenseFeed(deps = {}) {
       listen("on-ac", () => emit({ sense: "power", at: now(), text: "ac" }));
     }
     if (on("senseForeground")) {
-      arm(deps.foregroundMs || 5000, () => {
+      arm(deps.foregroundMs || 5000, async () => {
         let title = "";
         try {
-          const reader = deps.foregroundTitle || readForegroundTitle;
-          title = String(reader() || "");
+          const reader = deps.foregroundTitle || readForegroundTitleAsync;
+          title = String((await reader()) || "");
         } catch {
           title = "";
         }
@@ -173,11 +212,11 @@ function createSenseFeed(deps = {}) {
       });
     }
     if (on("senseClipboard")) {
-      arm(deps.clipboardMs || 15000, () => {
+      arm(deps.clipboardMs || 15000, async () => {
         let title = "";
         try {
-          const reader = deps.foregroundTitle || readForegroundTitle;
-          title = String(reader() || "");
+          const reader = deps.foregroundTitle || readForegroundTitleAsync;
+          title = String((await reader()) || "");
         } catch {
           title = "";
         }
@@ -240,6 +279,7 @@ function createSenseFeed(deps = {}) {
 module.exports = {
   createSenseFeed,
   readForegroundTitle,
+  readForegroundTitleAsync,
   FOREGROUND_TITLE_SCRIPT,
   splitFolders,
 };

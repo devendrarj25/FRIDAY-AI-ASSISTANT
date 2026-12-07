@@ -21,6 +21,7 @@ type Notice = {
   reason: string;
   optional?: boolean;
   intentional?: boolean;
+  required?: boolean;
 };
 const whole = pipeline.parseArgs(["node", "x", "--caller", "cmd"]);
 const phases = [{ name: "prepare-environment", status: "ok", detail: "environment ready" }];
@@ -42,7 +43,12 @@ const summary = (
 ): string[] =>
   pipeline.readySummary(
     whole,
-    { ok: extra.ok ?? true, phases: extra.phases ?? phases, notices },
+    {
+      ok: extra.ok ?? true,
+      phases: extra.phases ?? phases,
+      // These tests pin the table of items the build still needs; an item FRIDAY installs later has its own tests below.
+      notices: notices.map((notice) => ({ required: true, ...notice })),
+    },
     root,
     fsImpl,
     deps(extra.columns),
@@ -121,7 +127,7 @@ describe("open items are listed once", () => {
     expect(flat(lines)).toContain("2 items left, listed below");
   });
 
-  it("folds planned and optional skips into ONE SKIP row, never a NOTICE row", () => {
+  it("lists no SKIP row for planned and optional skips, and no NOTICE row for them either", () => {
     const lines = summary([
       { id: "hinglish-ear", label: "Voice model: Hinglish ear", reason: "download did not finish" },
       { id: "friday-core-vision", label: "FRIDAY Core vision file", reason: "missing" },
@@ -133,14 +139,15 @@ describe("open items are listed once", () => {
       },
       { id: "tts-hindi", label: "Hindi voice", reason: "optional on this PC", optional: true },
     ]);
-    const skips = lines.filter((line) => /^SKIP\s+Optional items/.test(line));
-    expect(skips).toHaveLength(1);
-    expect(flat(skips)).toContain("3 left out on purpose (FRIDAY > Models)");
+    expect(lines.filter((line) => /^SKIP\s/.test(line))).toHaveLength(0);
+    expect(lines.join("\n")).not.toContain("left out on purpose");
     expect(lines.filter((line) => /^NOTICE\s/.test(line))).toHaveLength(1);
     const text = lines.join("\n");
     expect(text).not.toContain("FRIDAY Core vision file");
     expect(text).not.toContain("Speech: turbo");
     expect(flat(lines)).toContain("1 item left to finish later");
+    // The decisions about this PC (planned, optional, left out) are data: the whole summary says none of it.
+    expect(text).not.toMatch(/skipp|optional|not run in this build|left out/i);
   });
 
   it("with only skipped-on-purpose items the build is clean: no NOTICE row and nothing left", () => {
@@ -155,8 +162,10 @@ describe("open items are listed once", () => {
     const text = lines.join("\n");
     expect(lines.filter((line) => /^NOTICE\s/.test(line))).toHaveLength(0);
     expect(text).not.toContain("left to finish later");
-    expect(text).toMatch(/SKIP\s+Optional items\s+1 left out on purpose \(FRIDAY > Models\)/);
-    expect(text).toContain("Every check that applies passed");
+    expect(text).not.toMatch(/^SKIP\s/m);
+    expect(text).not.toContain("Optional items");
+    expect(text).toContain("Every check passed.");
+    expect(text).not.toMatch(/skipp|optional|not run in this build|left out/i);
     expect(noticesBlock(lines).join(" ")).toContain("none");
   });
 
@@ -188,8 +197,44 @@ describe("open items are listed once", () => {
   });
 });
 
+describe("items FRIDAY installs later are no notice of the build", () => {
+  const laterItems: Notice[] = [
+    {
+      id: "hinglish-ear-pro",
+      label: "Hinglish Pro ear",
+      reason: "no pinned conversion",
+      required: false,
+    },
+    { id: "wake-embed", label: "Wake word model", reason: "HTTP 403", required: false },
+  ];
+  it("have no NOTICE row and no row of NOTICES LEFT, and are listed once under LATER with their hint", () => {
+    const lines = summary(laterItems);
+    const text = lines.join("\n");
+    expect(lines.filter((line) => /^NOTICE\s/.test(line))).toHaveLength(0);
+    expect(noticesBlock(lines).join(" ")).toContain("none");
+    const at = lines.findIndex((line) => line === "LATER, IN FRIDAY > Install Manager / Models");
+    expect(at).toBeGreaterThan(lines.findIndex((line) => line === "NOTICES LEFT"));
+    const block = lines.slice(at, lines.indexOf("", at)).join("\n");
+    expect(block).toContain("- Hinglish Pro ear (hinglish-ear-pro)");
+    expect(block).toContain("- Wake word model (wake-embed)");
+    expect(block).not.toMatch(/HTTP 403|no pinned|FAILED|NOTICE|npm run/);
+    expect(flat(lines)).toContain(
+      "Every check passed. 2 items install later from FRIDAY > Install Manager / Models.",
+    );
+    expect(text).not.toMatch(/left to finish later|skipp|optional|offered/i);
+  });
+
+  it("with a required item open, only the required item is a notice and the later one stays apart", () => {
+    const lines = summary([{ id: "x", label: "Agent toolkit", reason: "exit 1" }, ...laterItems]);
+    expect(lines.filter((line) => /^NOTICE\s/.test(line))).toHaveLength(1);
+    expect(flat(lines)).toContain("1 item left to finish later");
+    expect(noticesBlock(lines).join(" ")).not.toContain("Wake word model");
+    expect(lines.join("\n")).toContain("- Wake word model (wake-embed)");
+  });
+});
+
 describe("the phase rows use the one table", () => {
-  it("shows a human title and wraps a long detail whole under the RESULT column", () => {
+  it("shows a human title, lists only the phases that ran, and counts a phase that never runs out of the total", () => {
     const detail =
       "a local build stops at a verified, bootable installer (npm run verify:install, or FRIDAY_BUILD_READINESS=1, runs the install-and-chat check)";
     const lines = summary([], {
@@ -198,15 +243,12 @@ describe("the phase rows use the one table", () => {
         { name: "verify-boot", status: "ok", detail: "booted" },
       ],
     });
-    const head = lines.find((line) => line.startsWith("MARK")) as string;
-    const column = head.indexOf("RESULT");
-    const at = lines.findIndex((line) => /^SKIP\s+Install and chat check/.test(line));
-    expect(at).toBeGreaterThan(-1);
-    const rows = [lines[at] as string];
-    for (let i = at + 1; (lines[i] as string).startsWith(" ".repeat(column)); i += 1) {
-      rows.push(lines[i] as string);
-    }
-    expect(rows.map((row) => row.slice(column).trim()).join(" ")).toBe(`skipped: ${detail}`);
+    const text = lines.join("\n");
+    // The never-run phase is no row, says nothing of itself, and is not part of "N of M".
+    expect(lines.filter((line) => /^SKIP\s/.test(line))).toHaveLength(0);
+    expect(text).not.toContain("a local build stops at a verified");
+    expect(flat(lines)).toMatch(/Phases passed 1 of 12 \(0 failed\)/);
+    expect(text).not.toMatch(/skipp|optional|not run in this build/i);
     expect(lines.some((line) => /^PASS\s+Boot of the packed app\s+booted$/.test(line))).toBe(true);
     expect(lines.join("\n")).not.toContain("verify-boot");
   });
@@ -280,7 +322,10 @@ describe("the hints under the table", () => {
     const columns = new Set(hints.map((line: string) => line.indexOf(":")));
     expect(columns.size).toBe(1);
     for (const key of ["Install", "Portable", "Check", "Repair"]) {
-      expect(lines.filter((line: string) => line.trim().startsWith(`${key}`)).length).toBe(1);
+      // A long path wraps the hint, and a continuation line may begin with the word "Install)"; only a label line counts.
+      expect(lines.filter((line: string) => new RegExp(`^ {2}${key} *:`).test(line)).length).toBe(
+        1,
+      );
     }
     expect(lines.join("\n")).toContain("FRIDAY-Setup-1.2.5.8.exe");
   });

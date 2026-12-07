@@ -52,46 +52,46 @@
         /* block + auto margins: the app's stylesheet (Tailwind preflight) makes every image a block once it loads */
         display: block;
         margin: 0 auto;
-        width: 132px;
-        height: 132px;
+        width: 120px;
+        height: 120px;
         object-fit: contain;
         animation: fs-breathe 3.2s ease-in-out infinite;
       }
       #friday-splash .fs-word {
-        margin: 20px 0 0;
-        font: 700 36px "FridaySplashDisplay", "Segoe UI", sans-serif;
+        margin: 18px 0 0;
+        font: 700 34px "FridaySplashDisplay", "Segoe UI", sans-serif;
         letter-spacing: 0.3em;
         padding-left: 0.3em;
         color: #00d4ff;
         text-shadow: 0 0 18px rgba(0, 212, 255, 0.45);
       }
       #friday-splash .fs-line {
-        margin: 12px 0 0;
-        font-size: 14px;
+        margin: 10px 0 0;
+        font-size: 15px;
         font-weight: 500;
       }
       #friday-splash .fs-bar {
-        margin: 24px auto 0;
-        width: min(28rem, calc(100vw - 3rem));
-        height: 6px;
+        margin: 20px auto 0;
+        width: min(300px, calc(100vw - 3rem));
+        height: 5px;
         border-radius: 999px;
         overflow: hidden;
         background: rgba(255, 255, 255, 0.1);
       }
+      /* No sweep: a sweeping bar reads as progress this page cannot know. The bar breathes (opacity only, on the
+         compositor) until the boot screen, which shows the real, weighted progress, replaces this page. */
       #friday-splash .fs-bar i {
         display: block;
-        width: 34%;
+        width: 100%;
         height: 100%;
         border-radius: 999px;
         background: #00d4ff;
-        animation: fs-slide 1.4s ease-in-out infinite;
+        opacity: 0.25;
+        animation: fs-pulse 1.6s ease-in-out infinite alternate;
       }
-      @keyframes fs-slide {
-        from {
-          transform: translateX(-110%);
-        }
+      @keyframes fs-pulse {
         to {
-          transform: translateX(300%);
+          opacity: 0.8;
         }
       }
       @keyframes fs-breathe {
@@ -104,13 +104,16 @@
         #friday-splash .fs-bar i {
           animation: none;
         }
+        #friday-splash .fs-bar i {
+          opacity: 0.5;
+        }
       }
     </style>
   </head>
   <body>
     <div id="friday-splash" role="status" aria-label="Starting FRIDAY">
       <div>
-        <img class="fs-logo" src="./splash-logo.png" width="132" height="132" alt="" />
+        <img class="fs-logo" src="./splash-logo.png" width="120" height="120" alt="" />
         <p class="fs-word">FRIDAY</p>
         <p class="fs-line">Starting FRIDAY</p>
         <div class="fs-bar"><i></i></div>

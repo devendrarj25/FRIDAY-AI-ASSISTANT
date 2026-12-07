@@ -281,9 +281,7 @@ describe("the order of work", () => {
       platform: "linux",
       env: { FRIDAY_PREFETCH_CHAT: "1", FRIDAY_PREFETCH_OLLAMA: "0" },
     });
-    expect(r.text).toMatch(
-      /ok +qwen3-4b verified on disk; not downloaded again \(ready, 5\.2 MB\)/,
-    );
+    expect(r.text).toMatch(/ok +qwen3-4b found on disk; not downloaded again \(ready, 5\.2 MB\)/);
     expect(r.events.filter((event) => event.startsWith("download"))).toEqual([]);
   });
 });
@@ -311,13 +309,13 @@ describe("a phase verified a short while ago is one line", () => {
     const dir = temp();
     put(dir);
     const first = await phaseRun(dir, { now: t0 });
-    expect(first.text).toContain("verified on disk");
+    expect(first.text).toContain("found on disk");
     expect(
       stamp.fresh("local-models", 360, { root: dir, now: t0 + 1000, fingerprint: undefined }),
     ).toBeDefined();
     const again = await phaseRun(dir, { now: t0 + 14 * 60_000 });
     expect(again.text).toContain("[FRIDAY] ok  local-models  verified 14 min ago (1 present)");
-    expect(again.text).not.toContain("verified on disk");
+    expect(again.text).not.toContain("found on disk");
     expect(again.rows).toEqual([]);
   });
 
@@ -326,12 +324,12 @@ describe("a phase verified a short while ago is one line", () => {
     put(dir);
     await phaseRun(dir, { now: t0 });
     const forced = await phaseRun(dir, { now: t0 + 60_000, force: true });
-    expect(forced.text).toContain("verified on disk");
+    expect(forced.text).toContain("found on disk");
     const env = await phaseRun(dir, { now: t0 + 60_000 }, { FRIDAY_FORCE: "1" });
-    expect(env.text).toContain("verified on disk");
+    expect(env.text).toContain("found on disk");
     // older than FRIDAY_VERIFIED_MINUTES (default 360)
     const stale = await phaseRun(dir, { now: t0 + 362 * 60_000 });
-    expect(stale.text).toContain("verified on disk");
+    expect(stale.text).toContain("found on disk");
     const short = await phaseRun(
       dir,
       { now: t0 + 362 * 60_000 + 61 * 60_000 },
@@ -339,7 +337,7 @@ describe("a phase verified a short while ago is one line", () => {
         FRIDAY_VERIFIED_MINUTES: "30",
       },
     );
-    expect(short.text).toContain("verified on disk");
+    expect(short.text).toContain("found on disk");
     // a file that disappeared is noticed by the stat check even with a fresh stamp
     await phaseRun(dir, { now: t0 });
     rmSync(ggufDir(dir), { recursive: true, force: true });
@@ -496,7 +494,10 @@ describe("the plan is one aligned table, printed once", () => {
   };
 
   it("has the one-line header of this PC and ITEM, CHOICE, WHY rows within 100 columns", () => {
-    const lines = prefetch.planTable(plan, { root: temp(), width: 100 });
+    const lines = [
+      prefetch.planHeader(plan),
+      ...prefetch.formatItems(prefetch.planItems(plan, { root: temp() }), { width: 100 }),
+    ];
     // the machine in plain words (compute and driver, not cc and drv ids), on one line when the console is wide enough
     expect(lines[0]).toBe(
       "This PC  RAM 15.8 GB total | RTX 2060 6 GB (compute 7.5, driver 610) | AVX2 | no Vulkan",
@@ -512,7 +513,8 @@ describe("the plan is one aligned table, printed once", () => {
     // no voice twin row, even when an older plan still carries one: the tier, the offer and the speed gate have rows
     expect(lines.some((line: string) => line.startsWith("Voice twin"))).toBe(false);
     expect(cell("Chat tier")).toBe("a 6 GB card tier");
-    expect(cell("Chat upgrade")).toBe("offer qwen3.5:9b");
+    // an upgrade offer is a plan decision (data): no row of it
+    expect(lines.some((line: string) => line.startsWith("Chat upgrade"))).toBe(false);
     expect(cell("Speed gate")).toBe("4 tokens/s on the CPU");
     expect(cell("Download now")).toBe("9.7 GB");
     // a long reason wraps under the WHY column and is never cut
@@ -520,10 +522,55 @@ describe("the plan is one aligned table, printed once", () => {
     expect(lines[at + 1]).toMatch(/^ {20,}\S/);
     expect(lines.join(" ").replace(/\s+/g, " ")).toContain("when its health check fails");
     // at the console's own width (80 at most) the header wraps and no line passes it
-    const narrow = prefetch.planTable(plan, { root: temp(), env: { FRIDAY_COLUMNS: "80" } });
+    const narrow = prefetch.planTable(plan, {
+      root: temp(),
+      env: { FRIDAY_COLUMNS: "80" },
+      scope: "engines",
+    });
     expect(narrow[0]).toMatch(/^This PC RAM 15\.8 GB total/);
     for (const line of narrow) expect(line.length, line).toBeLessThanOrEqual(79);
     expect(lines.join("\n")).not.toContain("…");
+  });
+
+  it("the whole plan prints as 'This PC' and one 'What this PC gets' table within 79 columns, naming nothing it does not get", () => {
+    const withPicks = {
+      ...plan,
+      voice: {
+        planned: true,
+        profile: "balanced",
+        sttSize: "small",
+        sttCompute: "int8",
+        sttDevice: "cuda",
+        speechBudgetGb: 4,
+        install: ["supertonic-3"],
+        onDisk: [],
+        skipped: [{ id: "stt-large-v3", reason: "needs more memory" }],
+        optional: ["x"],
+        downloadBytes: 1,
+      },
+      offered: [{ id: "qwen3.5:9b", reason: "a better model" }],
+    };
+    const lines: string[] = prefetch.planTable(withPicks, {
+      root: temp(),
+      env: { FRIDAY_COLUMNS: "80" },
+    });
+    expect(lines[0]).toBe("This PC");
+    expect(lines).toContain("What this PC gets");
+    const at = lines.indexOf("What this PC gets");
+    expect(lines[at + 1]).toMatch(/^ROLE\s+PICK\s+WHERE\s+SIZE$/);
+    for (const role of ["Chat fast", "Chat best", "Runner", "Listening", "Speaking", "Plan total"])
+      expect(
+        lines.some((line) => line.startsWith(role)),
+        role,
+      ).toBe(true);
+    for (const line of lines) expect(line.length, line).toBeLessThanOrEqual(79);
+    expect(lines.join("\n")).not.toMatch(
+      /\b(skipp?ed|optional|offered|on demand|left out|turned off|unsupported|not in this PC)/i,
+    );
+    expect(lines.join("\n")).not.toContain("stt-large-v3");
+    expect(prefetch.decisionsOf(withPicks).map((d: { id: string }) => d.id)).toEqual(
+      expect.arrayContaining(["stt-large-v3", "qwen3.5:9b"]),
+    );
   });
 
   it("a PC with no card says so in the header", () => {
@@ -570,6 +617,74 @@ describe("the plan is one aligned table, printed once", () => {
     expect(prefetch.planDelta(plan, null, { root: temp() })).toEqual(
       prefetch.planTable(plan, { root: temp() }),
     );
+  });
+
+  it("a scoped table prints only the rows of its step, and each later delta prints the rest once", () => {
+    const own = { root: temp() };
+    const text = (scope: string) => prefetch.planTable(plan, { ...own, scope }).join("\n");
+    // step 4: the Python rows ride with the disk, line and total rows; the GPU rows are step 5
+    const runtimes = text("runtimes");
+    expect(runtimes).toContain("Download now");
+    expect(runtimes).not.toContain("CUDA libraries");
+    expect(runtimes).not.toContain("ONNX Runtime");
+    expect(runtimes).not.toContain("Chat fast");
+    // step 5: the CUDA libraries and the ONNX Runtime row, nothing else
+    const gpu = text("gpu");
+    expect(gpu).toContain("CUDA libraries");
+    expect(gpu).toContain("ONNX Runtime");
+    expect(gpu).not.toContain("llama.cpp");
+    expect(gpu).not.toContain("Chat fast");
+    // step 6: llama.cpp
+    const engines = text("engines");
+    expect(engines).toContain("llama.cpp");
+    expect(engines).not.toContain("CUDA libraries");
+    // step 7: the chat rows; step 8: the voice rows (a speech size this PC does not get is in no row)
+    const chat = text("models");
+    expect(chat).toContain("Chat fast");
+    expect(chat).not.toContain("stt-large-v3");
+    expect(chat).not.toContain("CUDA libraries");
+    expect(text("voice")).not.toContain("stt-large-v3");
+    expect(text("voice")).not.toContain("Chat fast");
+    // what each step printed is recorded as printed: the next table shows the rest, never a row twice
+    const items = prefetch.planItems(plan, own) as { item: string; choice: string }[];
+    const printed = (pattern: RegExp) => items.filter((row) => pattern.test(row.item));
+    const afterStep4 = { table: items, printed: printed(/Disk|Download now/) };
+    const step5 = prefetch.planDelta(plan, afterStep4, { ...own, scope: "gpu", quiet: true });
+    expect(step5.join("\n")).toContain("CUDA libraries");
+    expect(step5.join("\n")).not.toContain("Chat fast");
+    const afterStep6 = { table: items, printed: printed(/Disk|Download now|CUDA|ONNX|llama/) };
+    const step7 = prefetch
+      .planDelta(plan, afterStep6, { ...own, scope: "models", quiet: true })
+      .join("\n");
+    expect(step7).toContain("Chat fast");
+    expect(step7).not.toContain("CUDA libraries");
+    expect(step7).not.toContain("stt-large-v3");
+    const afterStep7 = { table: items, printed: [...afterStep6.printed, ...printed(/^Chat/)] };
+    const step8 = prefetch
+      .planDelta(plan, afterStep7, { ...own, scope: "models", quiet: true })
+      .join("\n");
+    expect(step8).not.toContain("stt-large-v3");
+    expect(step8).not.toContain("Chat fast");
+  });
+
+  it("a quiet delta of an unchanged plan prints nothing (step 7 never prints the table again)", () => {
+    const record = { table: prefetch.planItems(plan, { root: temp() }) };
+    expect(prefetch.planDelta(plan, record, { root: temp(), quiet: true })).toEqual([]);
+  });
+
+  it("has no Chat upgrade row: an offered upgrade is a plan decision, never a printed line", () => {
+    const said = {
+      ...plan,
+      chat: {
+        ...plan.chat,
+        upgrade: { tag: "qwen3.5:9b", note: "quality mode and never the default" },
+      },
+    };
+    for (const shown of [said, plan]) {
+      const rows = prefetch.planItems(shown, { root: temp() }) as { item: string; why: string }[];
+      expect(rows.some((item) => item.item === "Chat upgrade")).toBe(false);
+      expect(JSON.stringify(rows)).not.toMatch(/never the default|offer/i);
+    }
   });
 
   it("the CLI has --quiet-plan, --delta, --record, --phase and --force wired in the main block", () => {
@@ -656,9 +771,11 @@ describe("free memory never decides a download here", () => {
     expect(source).toContain("friday.pickRecall(");
   });
 
-  it("free memory is read in two places only and each feeds a warning field", () => {
+  it("free memory is read in three places only and each feeds a warning field", () => {
     const reads = source.split("\n").filter((line) => /os\.freemem\(\)/.test(line));
-    expect(reads).toHaveLength(2);
+    expect(reads).toHaveLength(3);
+    // the third refreshes the record's volatile `ramFreeGb` on every read; it decides nothing either
+    expect(reads.join("\n")).toMatch(/deps\.freemem \? deps\.freemem\(\) : os\.freemem\(\)/);
     expect(reads.join("\n")).toMatch(/ramFreeGb: os\.freemem\(\) \/ GIB/);
     expect(reads.join("\n")).toMatch(/freeRamGb: os\.freemem\(\) \/ 1024 \*\* 3/);
     // the Core pick reads installed memory first; free memory is its `warn`
@@ -736,7 +853,7 @@ describe("a model the plan leaves out is a skipped-by-plan row", () => {
     ).toEqual([]);
   });
 
-  it("the voice step returns the turbo row and prints its reason once (a 2 GB card is below the 3 GB turbo needs)", async () => {
+  it("the voice step returns the turbo row as data and prints no line about it (a 2 GB card is below the 3 GB turbo needs)", async () => {
     const dir = temp();
     const lines: string[] = [];
     const downloads: string[] = [];
@@ -772,7 +889,10 @@ describe("a model the plan leaves out is a skipped-by-plan row", () => {
     expect(turbo).toMatchObject({ ok: true, skipped: true, state: "skipped-by-plan" });
     expect(String(turbo.reason)).toMatch(/3 GB of video memory/);
     expect(downloads).not.toContain("large-v3-turbo");
-    expect(lines.filter((line) => /large-v3-turbo skipped/.test(line))).toHaveLength(1);
+    expect(lines.filter((line) => /large-v3-turbo/.test(line) && /skipp/i.test(line))).toHaveLength(
+      0,
+    );
+    expect(lines.join("\n")).not.toMatch(/\b(skipp?ed|optional|offered|on demand|left out)\b/i);
     // a planned skip is a decision: never a failure line, and the run tally explains it
     expect(prefetch.failureReport(rows)).toEqual([]);
     expect(prefetch.tallyOfRows(rows).skippedRows).toEqual(
@@ -780,14 +900,18 @@ describe("a model the plan leaves out is a skipped-by-plan row", () => {
     );
   });
 
-  it("setup-plan.json keeps the plan's Skipped rows, the turbo size among them", () => {
+  it("setup-plan.json keeps the plan's decisions (the turbo size among them) and prints no Skipped row", () => {
     const dir = temp();
     const skipped = [{ id: "large-v3-turbo", reason }];
     const record = prefetch.writePlanRecord(dir, { ...planFixture(), skipped }, { env: {} });
     const onDisk = JSON.parse(readFileSync(path.join(dir, "runtime", "setup-plan.json"), "utf8"));
     expect(onDisk.table).toEqual(record.table);
-    expect(onDisk.table).toEqual(
-      expect.arrayContaining([{ item: "Skipped", choice: "large-v3-turbo", why: reason }]),
+    expect(onDisk.decisions).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: "large-v3-turbo", reason })]),
+    );
+    expect(onDisk.table.some((row: { item: string }) => row.item === "Skipped")).toBe(false);
+    expect(readFileSync(path.join(dir, "runtime", "setup-decisions.log"), "utf8")).toContain(
+      "large-v3-turbo",
     );
   });
 });
@@ -820,6 +944,38 @@ describe("the download total is written once per setup run", () => {
     expect(record.table.find((row: { item: string }) => row.item === "Download now").choice).toBe(
       "24.7 GB",
     );
+  });
+
+  it("with no run id a scoped record keeps the rows a standalone step printed before (no clock), and a run of its own does not inherit them", () => {
+    const dir = temp();
+    const at = "2026-12-06T10:00:00.000Z";
+    prefetch.writePlanRecord(dir, planFixture(), { env: {}, scope: "runtimes", now: at });
+    const first = read(dir).printed.length;
+    prefetch.writePlanRecord(dir, planFixture(), {
+      env: {},
+      scope: "engines",
+      now: "2026-12-06T10:02:00.000Z",
+    });
+    const merged = read(dir).printed;
+    expect(first).toBeGreaterThan(0);
+    const alone = temp();
+    prefetch.writePlanRecord(alone, planFixture(), { env: {}, scope: "engines", now: at });
+    const enginesOnly = read(alone).printed.length;
+    expect(merged.length).toBe(first + enginesOnly);
+    // Hours later, still no run id: nothing is dropped by age.
+    prefetch.writePlanRecord(dir, planFixture(), {
+      env: {},
+      scope: "engines",
+      now: "2026-12-06T12:00:00.000Z",
+    });
+    expect(read(dir).printed.length).toBe(first + enginesOnly);
+    // A setup run has its own run id: it starts from its own printed rows.
+    prefetch.writePlanRecord(dir, planFixture(), {
+      env: { FRIDAY_RUN_STARTED: "2026-12-06T13:00:00.000Z" },
+      scope: "engines",
+      now: "2026-12-06T13:00:01.000Z",
+    });
+    expect(read(dir).printed.length).toBe(enginesOnly);
   });
 
   it("another run, or a command with no run id, writes its own total", () => {
