@@ -7,13 +7,17 @@
  * and why this launch is a launch (the first one, a restart the owner asked for, a start at sign-in, or a normal
  * start, which also covers the first open after the PC was shut down). It is pure so a test can read it.
  *
- * "FRIDAY ready" is the last step the startup flow reports (electron/startup.cjs): the boot screen leaves when it
- * arrives, not after a fixed number of seconds.
+ * "FRIDAY ready" is reported by the startup flow (electron/startup.cjs) as soon as the essential services are up: the
+ * storage, the workspace, the local AI service and its health check. The boot screen leaves when it arrives, not after a
+ * fixed number of seconds. The stages marked `background` (the folder scan, capabilities, runtimes, providers,
+ * acceleration, plugins, local engines, models) carry on after that without holding the screen: they are not part of the
+ * bar's weight, their events carry `background: true` and the running `backgroundDone / backgroundTotal`, and the screen
+ * shows them as one small line.
  */
 "use strict";
 
 /** Stage ids, in the order they usually finish. `weight` shares the progress bar; `needsWorkspace` stages are
- *  skipped when the owner has not chosen a FRIDAY folder yet. */
+ *  skipped when the owner has not chosen a FRIDAY folder yet; `background` stages carry on after "FRIDAY ready". */
 const STAGES = [
   { id: "install", label: "Detecting installation", weight: 1, match: /^Detecting installation/ },
   {
@@ -36,6 +40,7 @@ const STAGES = [
   },
   {
     id: "scan",
+    background: true,
     label: "Scanning folders",
     weight: 2,
     needsWorkspace: true,
@@ -43,21 +48,36 @@ const STAGES = [
   },
   {
     id: "capabilities",
+    background: true,
     label: "Loading capabilities",
     weight: 3,
     needsWorkspace: true,
     match: /^(Loading workflows|Scanning capabilities)/,
   },
-  { id: "runtimes", label: "Detecting runtimes", weight: 2, match: /^Detecting runtimes/ },
-  { id: "providers", label: "Detecting AI providers", weight: 2, match: /^Detecting AI providers/ },
+  {
+    id: "runtimes",
+    background: true,
+    label: "Detecting runtimes",
+    weight: 2,
+    match: /^Detecting runtimes/,
+  },
+  {
+    id: "providers",
+    background: true,
+    label: "Detecting AI providers",
+    weight: 2,
+    match: /^Detecting AI providers/,
+  },
   {
     id: "acceleration",
+    background: true,
     label: "Checking acceleration",
     weight: 2,
     match: /^Checking acceleration/,
   },
   {
     id: "plugins",
+    background: true,
     label: "Activating plugins",
     weight: 4,
     needsWorkspace: true,
@@ -65,13 +85,20 @@ const STAGES = [
   },
   {
     id: "engines",
+    background: true,
     label: "Starting local engines",
     weight: 3,
     match: /^Starting local services/,
   },
   { id: "state", label: "Restoring your state", weight: 2, match: /^Loading persistent state/ },
   { id: "verify", label: "Verifying the AI service", weight: 2, match: /^Verifying kernel/ },
-  { id: "models", label: "Restoring models", weight: 2, match: /^Restoring models/ },
+  {
+    id: "models",
+    background: true,
+    label: "Restoring models",
+    weight: 2,
+    match: /^Restoring models/,
+  },
   { id: "ready", label: "Getting FRIDAY ready", weight: 3, match: /^FRIDAY ready/ },
 ];
 
@@ -130,12 +157,13 @@ function planFor(mode, { startedAt = 0 } = {}) {
     detail: text.detail,
     /** When the process started (ms since the epoch), so the screen counts the owner's whole wait. */
     startedAt,
-    stages: STAGES.map(({ id, label, weight, needsWorkspace }) => ({
+    stages: STAGES.map(({ id, label, weight, needsWorkspace, background }) => ({
       id,
       label,
       weight,
       running: RUNNING_TEXT[id] || label,
       ...(needsWorkspace ? { needsWorkspace: true } : {}),
+      ...(background ? { background: true } : {}),
     })),
   };
 }
@@ -145,7 +173,8 @@ function planFor(mode, { startedAt = 0 } = {}) {
  * each returns the `boot:progress` event {stage, step, label, state, doneSteps, totalSteps, weightDone, weightTotal,
  * elapsedMs, detail, ms}. `elapsedMs` counts from the process start, `ms` is how long that step itself took (from its
  * `begin`, or from the previous report when it never announced a start). The weights are the plan's, so
- * `weightDone / weightTotal` is the bar. Pure: the clock is injected.
+ * `weightDone / weightTotal` is the bar (essential stages only; `background` stages report `background: true` and
+ * `backgroundDone / backgroundTotal`). Pure: the clock is injected.
  */
 function createTracker({ now = Date.now, startedAt = now(), stages = STAGES } = {}) {
   const finished = new Map();
@@ -155,7 +184,11 @@ function createTracker({ now = Date.now, startedAt = now(), stages = STAGES } = 
   let workspaceMissing = false;
   const considered = () => stages.filter((stage) => !(stage.needsWorkspace && workspaceMissing));
   const event = (stageId, label, state, detail, ms) => {
-    const list = considered();
+    // The bar and the counts are the essential stages; the background ones are counted apart.
+    const all = considered();
+    const list = all.filter((stage) => !stage.background);
+    const behind = all.filter((stage) => stage.background);
+    const backgroundDone = behind.filter((stage) => finished.has(stage.id)).length;
     const weightTotal = list.reduce((sum, stage) => sum + stage.weight, 0) || 1;
     let weightDone = 0;
     let doneSteps = 0;
@@ -177,6 +210,9 @@ function createTracker({ now = Date.now, startedAt = now(), stages = STAGES } = 
       elapsedMs: Math.max(0, now() - startedAt),
       detail: String(detail || ""),
       ms,
+      background: Boolean(stages.find((stage) => stage.id === stageId)?.background),
+      backgroundDone,
+      backgroundTotal: behind.length,
     };
   };
   return {

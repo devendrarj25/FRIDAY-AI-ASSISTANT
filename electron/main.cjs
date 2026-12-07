@@ -3,48 +3,10 @@
 // providers, spawns the local Python kernel, then loads the React UI and keeps
 // watching the workspace for changes.
 
-// Installer smoke passes these on the command line as well as the environment.
-// A GUI process started with redirected standard handles does not always see
-// the parent's environment. The arguments still arrive. Apply them before any
-// other startup work so a headless failure can see the mode, and so the
-// software compositor is selected before Chromium creates a renderer.
-function applyLaunchArgs() {
-  for (const arg of process.argv) {
-    if (arg === "--friday-boot-selftest" || arg === "friday-boot-selftest") {
-      process.env.FRIDAY_BOOT_SELFTEST = "1";
-    }
-    if (arg === "--friday-readiness" || arg === "friday-readiness") {
-      process.env.FRIDAY_READINESS = "1";
-    }
-    const workspaceArg = arg.startsWith("--friday-workspace=")
-      ? arg.slice("--friday-workspace=".length)
-      : arg.startsWith("friday-workspace=")
-        ? arg.slice("friday-workspace=".length)
-        : "";
-    if (workspaceArg) {
-      process.env.FRIDAY_WORKSPACE_ROOT = workspaceArg.replace(/^["']|["']$/g, "");
-    }
-    const pythonArg = arg.startsWith("--friday-python=")
-      ? arg.slice("--friday-python=".length)
-      : arg.startsWith("friday-python=")
-        ? arg.slice("friday-python=".length)
-        : "";
-    if (pythonArg) {
-      process.env.FRIDAY_PYTHON = pythonArg.replace(/^["']|["']$/g, "");
-    }
-    const progressArg = arg.startsWith("--friday-progress=")
-      ? arg.slice("--friday-progress=".length)
-      : "";
-    if (progressArg) {
-      process.env.FRIDAY_READINESS_PROGRESS = progressArg.replace(/^["']|["']$/g, "");
-    }
-    const portArg = arg.startsWith("--friday-kernel-port=")
-      ? arg.slice("--friday-kernel-port=".length)
-      : "";
-    if (portArg) process.env.FRIDAY_KERNEL_PORT = portArg.replace(/^["']|["']$/g, "");
-  }
-}
-applyLaunchArgs();
+// Installer smoke passes these on the command line as well as the environment. A GUI process started with redirected
+// standard handles does not always see the parent's environment. The arguments still arrive. Apply them before any
+// other startup work so a headless failure can see the mode (electron/pre-ready.cjs).
+require("./pre-ready.cjs").applyLaunchArgs();
 
 function headlessFatalMode() {
   return (
@@ -205,7 +167,11 @@ const {
 const portableData = require("./portable-data.cjs");
 const { lazyModule } = require("./lazy-module.cjs");
 const localEngines = lazyModule(() => require("./local-engines.cjs"));
-const portableMode = portableData.prepare(app, process.env);
+// The portable folders, the graphics fallback and the Chromium switches are decided before the app is ready, in
+// electron/pre-ready.cjs (the bootstrap entry runs it first; here it is a no-op the second time).
+const preReady = require("./pre-ready.cjs");
+const preReadyState = preReady.apply({ app });
+const { portableMode, gpuGuard } = preReadyState;
 const PORTABLE_RUN = portableMode.portable;
 
 // The shortcut starts FRIDAY with the program folder as its current directory, and every program FRIDAY starts and
@@ -234,6 +200,9 @@ try {
 // The first window: a small splash that appears the moment Electron is ready, before the folder, the settings and the
 // real window are worked on (electron/early-splash.cjs). The real window replaces it in `reveal`.
 const earlySplash = (() => {
+  // The bootstrap entry (electron/bootstrap.cjs) already put the splash on screen before this module loaded.
+  const early = globalThis.__fridayBootstrap && globalThis.__fridayBootstrap.splash;
+  if (early) return early;
   try {
     return require("./early-splash.cjs").create({
       app,
@@ -320,22 +289,8 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 
-// A graphics driver that crashed repeatedly last time: this start draws in software, which every PC can do.
-// The marker expires after a week; FRIDAY_FORCE_GPU=1 ignores it. See electron/system-health.cjs.
 const systemHealth = require("./system-health.cjs");
 const safeWrite = require("./safe-write.cjs");
-const gpuGuard = systemHealth.createGpuGuard({
-  fs,
-  file: path.join(app.getPath("userData"), "gpu-fallback.json"),
-  log: (message) => log(message),
-});
-if (
-  !process.env.FRIDAY_BOOT_SELFTEST &&
-  process.env.FRIDAY_READINESS !== "1" &&
-  gpuGuard.softwareMode()
-) {
-  app.disableHardwareAcceleration();
-}
 const readinessTrace = require("./readiness-trace.cjs");
 const appLifecycle = require("./app-lifecycle.cjs");
 const loginItem = require("./login-item.cjs");
@@ -387,6 +342,11 @@ appLifecycle.onTrackedSpawn((role, child) => {
     priority.lowerChild(child.pid, role);
   }
 });
+for (const [name, at] of Object.entries(
+  (globalThis.__fridayBootstrap && globalThis.__fridayBootstrap.marks) || {},
+)) {
+  scheduler.milestone(name, undefined, at);
+}
 scheduler.milestone("process-start");
 scheduler.milestone("main-loaded");
 let firstPaintResolve = () => {};
@@ -934,29 +894,6 @@ if (!singleInstance) {
   appLifecycle.writeOwnerPid(lifecyclePidFile(), process.pid);
 }
 
-// Native spellchecking can block Chromium's UI thread while Windows language
-// services initialise. Keep only the browser spellchecker disabled. Do not
-// disable TSFImeSupport: Chromium needs its Text Services Framework path for
-// reliable keyboard focus, composition and typing across Windows layouts. When
-// it is disabled, every editable control can stop accepting input together.
-const chromiumSwitches = require("./chromium-switches.cjs");
-app.commandLine.appendSwitch("disable-features", chromiumSwitches.disableFeaturesValue());
-for (const [name, value] of chromiumSwitches.gpuSwitches({
-  env: process.env,
-  softwareMode: gpuGuard.softwareMode(),
-})) {
-  if (value === undefined) app.commandLine.appendSwitch(name);
-  else app.commandLine.appendSwitch(name, value);
-}
-
-// FRIDAY listens, speaks and works for the owner while her window is hidden in the tray, minimized or behind another
-// window. Chromium lowers the priority of such a window's renderer and slows its timers; the page already opts out of
-// throttling (`backgroundThrottling: false`), and these switches opt the whole renderer out, so wake word, voice
-// activity, streaming speech and the live task view keep their pace. The harness runs keep the defaults.
-if (!process.env.FRIDAY_BOOT_SELFTEST && process.env.FRIDAY_READINESS !== "1") {
-  for (const [name] of chromiumSwitches.backgroundSwitches()) app.commandLine.appendSwitch(name);
-}
-
 // Windows groups the taskbar icon and the installed shortcut by this id — with
 // the default id the app is filed under "Electron" instead of FRIDAY.
 app.setAppUserModelId(portableData.appUserModelId("dev.friday.desk"));
@@ -1001,6 +938,8 @@ function log(message, level = "info") {
     logRaw(message);
   }
 }
+
+preReadyState.attachLog((message) => log(message));
 
 const KERNEL_HOST = "127.0.0.1";
 const kernelBind = require("./kernel-bind.cjs");
@@ -1675,6 +1614,15 @@ function send(channel, payload) {
     logRaw(`renderer event dropped (${channel}): ${error?.message || error}`);
   }
 }
+
+// Whether the window is shown and the PC awake and unlocked (electron/app-visibility.cjs). The page pauses only what is
+// for the eye while it is false; the services never listen to it.
+const appVisibility = require("./app-visibility.cjs");
+const visibility = appVisibility.createAppVisibility({
+  send: (channel, payload) => send(channel, payload),
+  log: (message) => log(message),
+});
+ipcMain.handle("app:visibility", () => visibility.get());
 
 // One canonical live telemetry sampler for the whole app (CPU/RAM/GPU/disk).
 systemMonitor.init(send);
@@ -4977,6 +4925,9 @@ function createWindow() {
   };
   win.on("restore", wake);
   win.on("show", wake);
+  // The page follows `app:visibility`: it pauses what is for the eye while the window is hidden and resumes the instant
+  // the window is back, with one repaint so the first frame after a restore is not a stale one.
+  visibility.attachWindow(win, { onVisible: () => repaintWindow("shown") });
   const noteInput = () => {
     lastInputAtMs = Date.now();
   };
@@ -5357,7 +5308,7 @@ function isFailurePage(url) {
 /**
  * The interface did not load and its retries are used up (electron/interface-recovery.cjs). A graphics card that
  * cannot draw the window is a common cause, so the first time FRIDAY restarts once drawing in software (the same marker
- * a crashed graphics driver writes; it expires after a week and `FRIDAY_FORCE_GPU=1` turns this off). Only when that
+ * a crashed graphics driver writes; the next start tries the card again, a strike expires after a day and `FRIDAY_FORCE_GPU=1` turns this off). Only when that
  * is not possible or already tried does the owner see the failure page with its buttons.
  */
 function failInterface(detail, info = {}) {
@@ -5524,6 +5475,50 @@ function showFridayWindow() {
     /* window went away between the check and the call */
   }
   return true;
+}
+
+/** Ask the compositor for a fresh frame (after a restore, a wake from sleep or a display change). Never throws. */
+function repaintWindow(reason) {
+  try {
+    const target = liveWin();
+    if (target && !target.webContents.isDestroyed() && !target.webContents.isLoading()) {
+      target.webContents.invalidate();
+    }
+  } catch (error) {
+    log(`repaint after ${reason} skipped: ${error?.message || error}`);
+  }
+}
+
+/** A window left on a display that is gone (unplugged, new resolution) is brought back to the middle of the screen. */
+function keepWindowOnScreen() {
+  try {
+    const target = liveWin();
+    if (!target || target.isMinimized() || target.isMaximized() || target.isFullScreen()) return;
+    if (!appVisibility.boundsVisibleOn(screen.getAllDisplays(), target.getBounds())) {
+      target.center();
+      log("the window was off every screen after a display change: centred");
+    }
+  } catch {
+    /* a window that went away between the check and the call */
+  }
+}
+
+/** After sleep or a screen unlock the GPU process may have lost its context: repaint, and reload a page that died. */
+function recoverAfterWake(reason) {
+  setTimeout(() => {
+    try {
+      const target = liveWin();
+      if (!target || app.__fridayQuitting) return;
+      if (target.webContents.isCrashed()) {
+        log(`the page was gone after ${reason}: recovering`);
+        interfaceRecovery?.rendererGone?.("crashed-after-sleep");
+        return;
+      }
+      repaintWindow(reason);
+    } catch (error) {
+      log(`wake recovery skipped: ${error?.message || error}`);
+    }
+  }, 1200).unref?.();
 }
 
 /** Close-to-tray: the renderer keeps running (wake word, timers, background). */
@@ -6726,7 +6721,7 @@ let senseFeed = null;
 
 function ensureSenses() {
   if (senseFeed) return senseFeed;
-  const { createSenseFeed, readForegroundTitle } = require("./sense-feed.cjs");
+  const { createSenseFeed, readForegroundTitleAsync } = require("./sense-feed.cjs");
   const clips = require("./clipboard-history.cjs");
   let power = null;
   try {
@@ -6737,7 +6732,7 @@ function ensureSenses() {
   senseFeed = createSenseFeed({
     powerMonitor: power,
     now: () => Date.now(),
-    foregroundTitle: () => readForegroundTitle(),
+    foregroundTitle: () => readForegroundTitleAsync(),
     readClipboard: () => {
       try {
         const { clipboard } = require("electron");
@@ -7010,7 +7005,7 @@ ipcMain.handle("state:identity", () => {
   }
 });
 
-ipcMain.handle("state:get", async (_e, namespace) => {
+async function readStateNamespace(namespace) {
   try {
     const file = stateFile(namespace);
     // A save of this file that is still on its way lands first, so a read never sees an older body.
@@ -7019,6 +7014,25 @@ ipcMain.handle("state:get", async (_e, namespace) => {
   } catch {
     return null;
   }
+}
+
+ipcMain.handle("state:get", (_e, namespace) => readStateNamespace(namespace));
+
+/**
+ * Several namespaces in one round trip: the page used to ask for each one on its own at start-up, one IPC call (and one
+ * wait on the main process) per store. Answers `{ [namespace]: body | null }`; a bad name or an unreadable file reads
+ * as null, exactly like `state:get`. At most 32 names.
+ */
+ipcMain.handle("state:getMany", async (_e, namespaces) => {
+  const names = (Array.isArray(namespaces) ? namespaces : [])
+    .map((name) => String(name))
+    .slice(0, 32);
+  const bodies = await Promise.all(names.map((name) => readStateNamespace(name)));
+  const out = {};
+  names.forEach((name, index) => {
+    out[name] = bodies[index];
+  });
+  return out;
 });
 
 ipcMain.handle("state:set", async (_e, namespace, value) => {
@@ -8196,6 +8210,7 @@ async function gpuReport() {
     return gpuStatus.describeGpu(app.getGPUFeatureStatus(), info, {
       softwareMode: gpuGuard.softwareMode(),
       preference: process.platform === "win32" ? gpuPreferenceNote() : "",
+      fallback: gpuGuard.status(),
     });
   } catch (error) {
     return {
@@ -8211,6 +8226,57 @@ function gpuPreferenceNote() {
     : "";
 }
 ipcMain.handle("gpu:status", () => gpuReport());
+// "Try the graphics card again": the remembered strikes are forgotten at once. A start that draws in software restarts
+// (Chromium picks software or the card before the app is ready); a start that already uses the card changes nothing.
+function retryGpuNow() {
+  const before = gpuGuard.status();
+  const cleared = gpuGuard.reset();
+  const restarting = before.mode === "software" && !app.__fridayQuitting;
+  log(`graphics: strikes cleared by the owner (${before.mode}${restarting ? ", restarting" : ""})`);
+  if (restarting) setTimeout(() => void life.requestRestart("gpu-retry"), 600);
+  return {
+    ok: true,
+    cleared,
+    restarting,
+    was: before.mode,
+    log: [
+      restarting
+        ? "Graphics strikes cleared; FRIDAY restarts to try the card"
+        : "Graphics strikes cleared",
+    ],
+  };
+}
+ipcMain.handle("gpu:retry", () => retryGpuNow());
+// The Doctor row for the window's graphics: the one gpu:status line, with "Try the graphics card again" as its fix.
+async function graphicsDoctorRow() {
+  const report = await gpuReport();
+  const fb = report.fallback || null;
+  const onCard = report.accelerated === true;
+  const faulted = Boolean(fb && (fb.mode === "software" || fb.held || (fb.strikes || 0) > 0));
+  return {
+    id: "graphics",
+    label: "Window graphics",
+    group: "Hardware",
+    status:
+      onCard && !faulted ? "Ready" : report.accelerated === null && !faulted ? "Ready" : "Warning",
+    detail: report.text,
+    cause: faulted
+      ? "The graphics driver faulted earlier, so FRIDAY drew in software to stay stable."
+      : null,
+    fix: faulted
+      ? "Try the graphics card again: FRIDAY forgets the fault and re-tests the card."
+      : null,
+    fixable: faulted,
+  };
+}
+// A start that drew on the card for a few minutes without a graphics crash clears the strike an earlier crash left.
+{
+  const clean = setTimeout(() => {
+    if (gpuGuard.markHealthy())
+      log("graphics: a clean session on the card, the earlier strike is cleared");
+  }, systemHealth.GPU_CLEAN_MS);
+  clean.unref?.();
+}
 // The staged start's milestones and what is still waiting (diagnostics and the boot screen's details).
 ipcMain.handle("startup:timeline", () => ({
   timeline: scheduler.timeline(),
@@ -8694,7 +8760,7 @@ ipcMain.handle("doctor:run", async (_e, options) => {
   if (diagnosticsInflight) return diagnosticsInflight;
   diagnosticsInflight = diagnostics
     .runDiagnostics(diagnosticsContext(), { deep })
-    .then((result) => {
+    .then(async (result) => {
       const checks = Array.isArray(result?.checks) ? result.checks.slice() : [];
       checks.push(require("./csp.cjs").doctorCheck());
       checks.push(require("./watchdog.cjs").doctorCheck());
@@ -8703,6 +8769,11 @@ ipcMain.handle("doctor:run", async (_e, options) => {
           path.join(paths.dir("cache"), "model-catalogue"),
         ),
       );
+      try {
+        checks.push(await graphicsDoctorRow());
+      } catch (error) {
+        log(`doctor: graphics row skipped: ${error?.message || error}`, "warn");
+      }
       try {
         const modelRow = modelCheckDoctorRow();
         if (modelRow) checks.push(modelRow);
@@ -8733,7 +8804,10 @@ ipcMain.handle("doctor:csp", () => ({
 
 ipcMain.handle("doctor:fix", async (_e, id) => {
   send("doctor:fix-progress", { id, phase: "Repairing" });
-  const result = await diagnostics.applyFix(diagnosticsContext(), String(id), { restartKernel });
+  const result =
+    String(id) === "graphics"
+      ? retryGpuNow()
+      : await diagnostics.applyFix(diagnosticsContext(), String(id), { restartKernel });
   send("doctor:fix-progress", { id, phase: result.ok ? "Done" : "Failed", ...result });
   return result;
 });
@@ -12058,9 +12132,18 @@ ipcMain.handle("mcp:desk", async (_e, payload) => {
 let lastStartup = null;
 let startupJob = null;
 
+/** Resolves when the plugins have registered their capabilities: the background part of the startup flow waits for it. */
+let startupGate = Promise.resolve();
+
 function startupContext() {
   return {
     workspaceRoot: getWorkspaceRoot(),
+    backgroundGate: startupGate,
+    // "FRIDAY ready" does not wait for the plugins or the engines: the essential report goes out as soon as it is known.
+    onEssential: (report) => {
+      lastStartup = report;
+      send("startup:state", report);
+    },
     autoStartEngines: scheduler.policy().autoStartEngines,
     boot,
     log,
@@ -12633,13 +12716,18 @@ app
     }
     if (!fridayInstanceLockHeld) return;
     readinessTrace.trace("app-ready");
-    scheduler.milestone("app-ready");
+    // The bootstrap entry noted both (the real ready, the splash) before this module was loaded.
+    const noted = (globalThis.__fridayBootstrap && globalThis.__fridayBootstrap.marks) || {};
+    if (!noted["app-ready"]) scheduler.milestone("app-ready");
     seedHardwareFromDisk();
-    if (earlySplash.shown) scheduler.milestone("splash-shown");
+    if (earlySplash.shown && !noted["splash-shown"]) scheduler.milestone("splash-shown");
     if (process.env.FRIDAY_BOOT_SELFTEST) armBootSelfTestWatchdog();
     ownerPidRegistry();
     // Secrets are opened now that the app is ready (never earlier: see lazy-electron.cjs).
-    await primeSecretStores();
+    // Opening the stored keys asks the OS keystore, which can take a moment: it starts right after the window is
+    // created (the page loads in its own process meanwhile) and is awaited before the kernel starts, so the window no
+    // longer waits for it.
+    let secretsPrimed = Promise.resolve();
     log(`FRIDAY ${productVersion()} starting · packaged=${app.isPackaged}`);
     // Voice needs the microphone. Electron denies every permission request by
     // default when no handler is installed, which is what made the renderer's
@@ -12674,6 +12762,9 @@ app
         };
         powerMonitor.on("resume", wakeSession);
         powerMonitor.on("unlock-screen", wakeSession);
+        visibility.attachPower(powerMonitor);
+        powerMonitor.on("resume", () => recoverAfterWake("sleep"));
+        powerMonitor.on("unlock-screen", () => recoverAfterWake("unlock"));
         startPressureMonitor(powerMonitor);
         // Going to sleep: send what is still waiting on a save delay now, because nothing says the page
         // is hiding when the lid closes. The pressure timer stops while the PC sleeps.
@@ -12689,13 +12780,22 @@ app
         powerMonitor.on("shutdown", () => {
           void life.onSessionEnd("os-shutdown");
         });
-        screen.on("display-added", () => pushWindowState());
-        screen.on("display-removed", () => pushWindowState());
+        // A display plugged in or out, or a new resolution or scale: the window state is sent again, a window left off
+        // every screen is centred and the page repaints at the new scale.
+        const displayChanged = () => {
+          pushWindowState();
+          keepWindowOnScreen();
+          repaintWindow("display change");
+        };
+        screen.on("display-added", displayChanged);
+        screen.on("display-removed", displayChanged);
+        screen.on("display-metrics-changed", displayChanged);
       }
     } catch (err) {
       log(`permission handler install failed: ${String(err?.message || err)}`);
     }
 
+    scheduler.milestone("session-ready");
     const bootStartedAt = Date.now();
     loopLag.start();
     systemMonitor.setLoopLagReader(() => loopLag.read());
@@ -12716,6 +12816,7 @@ app
     // registry lookup is still in flight, and first-run.json can land in the
     // userData fallback.
     const root = await resolveWorkspaceRoot();
+    scheduler.milestone("root-resolved");
     readinessTrace.trace("root-selected", { selected: Boolean(root) });
     // A new version that crashes before its health check ever runs would leave no rollback anywhere: the second launch
     // on the same update record asks, before any window, whether to put the pre-update data back.
@@ -12772,9 +12873,12 @@ app
       );
       // Stored data is brought to this build's shape, then the built-in capabilities are reconciled
       // with the owner's record, both before the kernel reads anything. Neither step can stop boot.
+      scheduler.milestone("folder-ready");
       runDataBootSteps(root);
+      scheduler.milestone("data-steps-done");
     }
     // Screen-vision state follows the chosen folder like everything else.
+    scheduler.milestone("boot-sync-done");
     screenVision.setRoot(root);
     camera.setRoot(root);
     healStaleBootState(root);
@@ -12809,6 +12913,7 @@ app
     }
     readinessTrace.trace("window-created");
     scheduler.milestone("window-created");
+    secretsPrimed = primeSecretStores().then(() => scheduler.milestone("secrets-ready"));
 
     // The smoke test only needs a mounted window. Python extraction and the
     // kernel spawn used to run first and block this process until the 240s
@@ -12892,6 +12997,7 @@ app
     // A PC with no saved plan (the first start) learns its hardware before the kernel is spawned, so even that first
     // spawn has its thread and memory budget; a saved plan makes this a no-op and the probe runs later.
     if (!lastHardware && !hardwareBoot) hardwareBoot = detectHardwareCached().catch(() => null);
+    await secretsPrimed;
     await startKernel(root);
     // startKernel already recorded a warn when spawn/config failed. Do not
     // overwrite that with "ok" — the boot list is what the owner sees.
@@ -13165,11 +13271,11 @@ function startAfterKernel(root, bootStartedAt) {
   });
   scheduler.startDeferred();
 
-  // The full startup flow runs after the window is interactive and after
-  // plugins have registered their capabilities: scan → persistent state →
-  // auto-start services → verify → readiness. It never blocks first paint,
-  // and its result is broadcast to every screen.
-  void pluginsLoaded.finally(() => setTimeout(() => void runStartup(), 400));
+  // The startup flow runs in two parts (electron/startup.cjs): the essential part (saved state, a kernel that answers)
+  // reports "FRIDAY ready" at once; the background part (capability scan, local engines, models) waits for the plugins
+  // to register theirs and never holds the window. Both results are broadcast to every screen.
+  startupGate = pluginsLoaded;
+  void runStartup();
 }
 
 function startPressureMonitor(powerMonitor) {
@@ -13222,7 +13328,7 @@ app.on("child-process-gone", (_event, details) => {
     title: "FRIDAY graphics",
     message: "The graphics driver stopped working twice.",
     detail:
-      "FRIDAY will restart now and draw in software mode so it stays stable. Your files, memory and settings are not touched. FRIDAY tries the graphics card again in a week.",
+      "FRIDAY will restart now and draw in software mode so it stays stable. Your files, memory and settings are not touched. FRIDAY tries the graphics card again at the next start.",
     buttons: ["Restart now"],
     defaultId: 0,
     noLink: true,

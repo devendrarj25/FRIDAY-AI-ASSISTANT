@@ -11,6 +11,10 @@ const feedApi = require("../../electron/sense-feed.cjs") as {
   };
   FOREGROUND_TITLE_SCRIPT: string;
   readForegroundTitle: (run?: (script: string) => string, platform?: string) => string;
+  readForegroundTitleAsync: (
+    run?: (script: string) => Promise<string>,
+    platform?: string,
+  ) => Promise<string>;
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const clips = require("../../electron/clipboard-history.cjs") as {
@@ -125,7 +129,7 @@ describe("sense feed", () => {
   });
 
   it("does not read the clipboard while a password manager is in front", () => {
-    const ticks: Array<() => void> = [];
+    const ticks: Array<() => unknown> = [];
     let reads = 0;
     const events: { text: string }[] = [];
     const notes: string[] = [];
@@ -138,7 +142,7 @@ describe("sense feed", () => {
       },
       noteClip: (text: string) => notes.push(text),
       watchFolders: () => undefined,
-      schedule: (_ms: number, fn: () => void) => ticks.push(fn),
+      schedule: (_ms: number, fn: () => unknown) => ticks.push(fn),
       emit: (raw: { text: string }) => events.push(raw),
     });
     feed.apply({ senseClipboard: true }, {});
@@ -150,7 +154,7 @@ describe("sense feed", () => {
     expect(clips.peek({ text: "hunter2", sourceApp: "Bitwarden" })).toBeNull();
   });
 
-  it("emits a redacted clipboard line and a title with no screen contents", () => {
+  it("emits a redacted clipboard line and a title with no screen contents", async () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), "friday-sense-"));
     const ticks: Array<() => void> = [];
     const events: { sense: string; text: string }[] = [];
@@ -170,7 +174,7 @@ describe("sense feed", () => {
         senseFolders: "notes, Desk",
       },
     );
-    for (const tick of ticks) tick();
+    await Promise.all(ticks.map((tick) => tick()));
     const clip = events.find((event) => event.sense === "clipboard");
     const title = events.find((event) => event.sense === "foreground");
     expect(clip?.text).toBe("[redacted] lunch");
@@ -181,5 +185,24 @@ describe("sense feed", () => {
     const stored = clips.load(root);
     expect(stored[0]?.text).toBe("[redacted] lunch");
     expect(stored[0]?.text).not.toContain("hunter2");
+  });
+
+  it("reads the foreground title without a synchronous spawn, and never throws", async () => {
+    const source = fs.readFileSync(path.join(process.cwd(), "electron", "sense-feed.cjs"), "utf8");
+    expect(source).toContain("execFile(");
+    expect(source).toContain("readForegroundTitleAsync");
+    expect(await feedApi.readForegroundTitleAsync(async () => "Notes\r\nbody", "win32")).toBe(
+      "Notes body",
+    );
+    expect(
+      await feedApi.readForegroundTitleAsync(async () => {
+        throw new Error("powershell missing");
+      }, "win32"),
+    ).toBe("");
+    expect(await feedApi.readForegroundTitleAsync(async () => "x", "linux")).toBe("");
+    // The main process hands the feed the asynchronous reader.
+    expect(fs.readFileSync(path.join(process.cwd(), "electron", "main.cjs"), "utf8")).toContain(
+      "foregroundTitle: () => readForegroundTitleAsync()",
+    );
   });
 });

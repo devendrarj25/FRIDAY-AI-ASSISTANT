@@ -315,7 +315,10 @@ describe("graphics state and loop delay", () => {
     const soft = gpu.summarizeGpu({ gpu_compositing: "disabled_software" });
     expect(soft.accelerated).toBe(false);
     expect(soft.text).toContain("software");
-    expect(gpu.summarizeGpu({}, { softwareMode: true }).text).toContain("FRIDAY_FORCE_GPU=1");
+    const held = gpu.summarizeGpu({}, { softwareMode: true });
+    expect(held.accelerated).toBe(false);
+    expect(held.text).toContain("software drawing");
+    expect(held.text).toContain("tries the card again");
     expect(gpu.summarizeGpu(null).accelerated).toBeNull();
     expect(read("electron/main.cjs")).toContain("gpuStatus.describeGpu(app.getGPUFeatureStatus()");
   });

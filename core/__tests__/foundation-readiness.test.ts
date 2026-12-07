@@ -195,7 +195,7 @@ describe("build and packaging chain", () => {
     expect(driver).toContain("readiness-result.json");
     expect(driver).toContain("first.exitCode === expected");
     const main = read("electron/main.cjs");
-    expect(main).toContain("--friday-readiness");
+    expect(read("electron/pre-ready.cjs")).toContain("--friday-readiness");
     expect(main).toContain("readiness-result.json");
     expect(main).toContain("function finishReadiness");
     expect(main).toContain("FRIDAY_READINESS_RESULT");

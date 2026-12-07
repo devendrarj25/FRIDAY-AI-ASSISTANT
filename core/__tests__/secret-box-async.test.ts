@@ -381,7 +381,15 @@ describe("application startup before storage is ready", () => {
   it("main.cjs primes after ready, bounded, and never reads safeStorage at load", () => {
     const main = fs.readFileSync(path.join(process.cwd(), "electron/main.cjs"), "utf8");
     expect(main).toContain("async function primeSecretStores");
-    expect(main).toMatch(/await primeSecretStores\(\);/);
+    // Started beside the folder and window work, and awaited before the kernel starts (the window does not wait for it).
+    expect(main).toMatch(/secretsPrimed = primeSecretStores\(\)/);
+    expect(main.indexOf("await secretsPrimed;")).toBeGreaterThan(-1);
+    expect(main.indexOf("await secretsPrimed;")).toBeLessThan(
+      main.indexOf("await startKernel(root);"),
+    );
+    expect(main.indexOf("await secretsPrimed;")).toBeGreaterThan(
+      main.indexOf("secretsPrimed = primeSecretStores()"),
+    );
     expect(main).toMatch(/await primeSecretStores\(resolvedRoot\)/);
     expect(main).toMatch(/setTimeout\(resolve, 5000\)/);
     expect(fs.readFileSync(path.join(process.cwd(), "electron/secret-box.cjs"), "utf8")).toContain(

@@ -32,6 +32,13 @@ declare global {
       closeWindow?: () => void;
       toggleMaximizeWindow?: () => void;
       openWindowSystemMenu?: () => void;
+      /** The window's visibility from the main process: minimise, hide, restore, show, cover, sleep, lock. */
+      onAppVisibility?: (
+        cb: (
+          payload:
+            boolean | { active?: boolean; visible?: boolean; reason?: string; window?: string },
+        ) => void,
+      ) => () => void;
       getWindowState?: () => Promise<{
         maximized: boolean;
         minimized: boolean;

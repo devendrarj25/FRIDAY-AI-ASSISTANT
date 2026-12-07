@@ -78,20 +78,20 @@
         overflow: hidden;
         background: rgba(255, 255, 255, 0.1);
       }
+      /* No sweep: a sweeping bar reads as progress this page cannot know. The bar breathes (opacity only, on the
+         compositor) until the boot screen, which shows the real, weighted progress, replaces this page. */
       #friday-splash .fs-bar i {
         display: block;
-        width: 34%;
+        width: 100%;
         height: 100%;
         border-radius: 999px;
         background: #00d4ff;
-        animation: fs-slide 1.4s ease-in-out infinite;
+        opacity: 0.25;
+        animation: fs-pulse 1.6s ease-in-out infinite alternate;
       }
-      @keyframes fs-slide {
-        from {
-          transform: translateX(-110%);
-        }
+      @keyframes fs-pulse {
         to {
-          transform: translateX(300%);
+          opacity: 0.8;
         }
       }
       @keyframes fs-breathe {
@@ -103,6 +103,9 @@
         #friday-splash .fs-logo,
         #friday-splash .fs-bar i {
           animation: none;
+        }
+        #friday-splash .fs-bar i {
+          opacity: 0.5;
         }
       }
     </style>

@@ -428,6 +428,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "app:visibility",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "autonomy:halt-sync",
       file: "electron/main.cjs",
     },
@@ -1272,6 +1276,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "gpu:retry",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "gpu:status",
       file: "electron/main.cjs",
     },
@@ -2053,6 +2061,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "state:get",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "state:getMany",
       file: "electron/main.cjs",
     },
     {
@@ -9923,8 +9935,8 @@ export const FLOW_REGISTRY = {
       total: 1130,
     },
     ipc: {
-      mapped: 536,
-      total: 536,
+      mapped: 539,
+      total: 539,
     },
     kernel: {
       mapped: 14,

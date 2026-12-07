@@ -61,7 +61,7 @@ describe("phone live parity", () => {
   });
 
   it("publishes every installable capability type through the one companion publish call", () => {
-    const shell = fs.readFileSync(path.join(root, "src/components/friday/AppShell.tsx"), "utf8");
+    const shell = fs.readFileSync(path.join(root, "src/lib/friday/shell-services.ts"), "utf8");
     const runtime = fs.readFileSync(path.join(root, "src/lib/friday/runtime.ts"), "utf8");
     const publish = shell.slice(
       shell.indexOf("const publish = () => {"),
@@ -125,7 +125,7 @@ describe("phone live parity", () => {
   });
 
   it("publishes the existing Tailscale probe on the same live snapshot", () => {
-    const shell = fs.readFileSync(path.join(root, "src/components/friday/AppShell.tsx"), "utf8");
+    const shell = fs.readFileSync(path.join(root, "src/lib/friday/shell-services.ts"), "utf8");
     expect(shell).toContain("companionRemote");
     expect(shell).toContain("remote: remoteCache");
     expect(companion).toContain("live.remote");

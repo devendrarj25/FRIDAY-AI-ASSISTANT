@@ -4,6 +4,10 @@ import { createRoot } from "react-dom/client";
 import App from "./App";
 import "@/lib/friday/fonts";
 import "@/styles.css";
+import { isUiVisible } from "@/lib/friday/visibility-store";
+
+// Start listening to the window's visibility before anything animates, so no loop begins on a hidden window.
+isUiVisible();
 
 window.addEventListener("securitypolicyviolation", (event) => {
   void window.friday?.reportCspViolation?.({

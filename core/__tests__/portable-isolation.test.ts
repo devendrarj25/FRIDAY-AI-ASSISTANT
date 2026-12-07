@@ -244,7 +244,9 @@ describe("main.cjs keeps the two apart", () => {
   const main = read("electron/main.cjs");
 
   it("sets the portable data folder before anything reads userData or asks for the lock", () => {
-    const prepare = main.indexOf("portableData.prepare(app, process.env)");
+    // The folders are prepared by electron/pre-ready.cjs, which main.cjs (and the bootstrap entry before it) applies first.
+    expect(read("electron/pre-ready.cjs")).toContain("prepare(app, env)");
+    const prepare = main.indexOf("preReady.apply({ app })");
     expect(prepare).toBeGreaterThan(-1);
     expect(prepare).toBeLessThan(main.indexOf("enableCompileCache"));
     expect(prepare).toBeLessThan(main.indexOf("app.requestSingleInstanceLock()"));

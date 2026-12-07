@@ -2628,7 +2628,10 @@ async function openWhisperServer(found) {
     port: whisperApi.WHISPER_PORT,
     spawn: (argv) => {
       const { spawn } = require("child_process");
-      return spawn(argv[0], argv.slice(1), { windowsHide: true, stdio: "ignore" });
+      const child = spawn(argv[0], argv.slice(1), { windowsHide: true, stdio: "ignore" });
+      // Tracked like the speech worker, so a quit or a crash of FRIDAY never leaves the whisper server behind.
+      trackOwned("stt", child, argv[0]);
+      return child;
     },
     health: async () => {
       try {

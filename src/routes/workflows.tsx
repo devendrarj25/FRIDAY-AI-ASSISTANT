@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useMemo, useState, useDeferredValue } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, useDeferredValue } from "react";
 import { Loader2, Play, Plus, RefreshCw, Search, Workflow as WorkflowIcon } from "lucide-react";
 import { AppShell } from "@/components/friday/AppShell";
 import { Button } from "@/components/ui/button";
@@ -9,12 +9,12 @@ import {
   DataTable,
   FilterTabs,
   HudPanel,
+  LoadingState,
   StatTile,
   StatusPill,
   toneForStatus,
 } from "@/components/friday/ui";
 import { WorkflowEditor, WorkflowFlow } from "@/components/friday/WorkflowFlow";
-import { WorkflowVisualBuilder } from "@/routes/workflow-visual";
 import {
   useCapabilities,
   type CapabilityItem,
@@ -36,6 +36,14 @@ import {
   type WorkflowStepCatalogEntry,
 } from "@/lib/friday/brain/workflow-forge";
 import { toast } from "sonner";
+
+// The visual builder (a flow canvas, the workflow forge and the capability lists) loads when its tab opens, so the
+// first bundle does not carry it.
+const WorkflowVisualBuilder = lazy(() =>
+  import("@/components/friday/WorkflowVisualBuilder").then((m) => ({
+    default: m.WorkflowVisualBuilder,
+  })),
+);
 
 export const Route = createFileRoute("/workflows")({
   head: () => ({
@@ -422,16 +430,18 @@ function WorkflowsPage() {
         />
 
         {pageView === "visual" ? (
-          <WorkflowVisualBuilder
-            packs={listed}
-            catalog={catalog}
-            selectedId={openId}
-            onSelect={setOpenId}
-            onSaved={async (id) => {
-              if (id) setOpenId(id);
-              await refreshWorkflows();
-            }}
-          />
+          <Suspense fallback={<LoadingState label="Opening the visual builder…" rows={3} />}>
+            <WorkflowVisualBuilder
+              packs={listed}
+              catalog={catalog}
+              selectedId={openId}
+              onSelect={setOpenId}
+              onSaved={async (id) => {
+                if (id) setOpenId(id);
+                await refreshWorkflows();
+              }}
+            />
+          </Suspense>
         ) : null}
 
         {pageView === "catalog" ? (

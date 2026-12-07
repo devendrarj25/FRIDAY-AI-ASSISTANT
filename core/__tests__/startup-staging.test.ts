@@ -418,7 +418,7 @@ describe("the hardware plan survives to the next start", () => {
     expect(env).toContain("...systemHealth.threadEnv(currentPlan().threads)");
     // A PC with no saved plan (the first start ever) probes before the spawn instead of after it.
     expect(main).toMatch(
-      /if \(!lastHardware && !hardwareBoot\) hardwareBoot = detectHardwareCached\(\)[^;]*;\s*await startKernel\(root\);/,
+      /if \(!lastHardware && !hardwareBoot\) hardwareBoot = detectHardwareCached\(\)[^;]*;\s*await secretsPrimed;\s*await startKernel\(root\);/,
     );
   });
 });
@@ -519,7 +519,7 @@ describe("the window comes back at once", () => {
     expect(
       sw.gpuSwitches({ env: { FRIDAY_GPU_IGNORE_BLOCKLIST: "1" }, softwareMode: true }),
     ).toEqual([]);
-    expect(main).toContain(
+    expect(read("electron/pre-ready.cjs")).toContain(
       'app.commandLine.appendSwitch("disable-features", chromiumSwitches.disableFeaturesValue())',
     );
   });

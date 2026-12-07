@@ -39,8 +39,8 @@ function Meter({ level }: { level: number }) {
   return (
     <div className="h-1.5 w-24 overflow-hidden rounded bg-border" aria-hidden>
       <div
-        className="h-full bg-primary transition-[width] duration-100"
-        style={{ width: `${Math.round(Math.min(1, level) * 100)}%` }}
+        className="h-full w-full origin-left bg-primary transition-transform duration-100"
+        style={{ transform: `scaleX(${Math.max(0, Math.min(1, level))})` }}
       />
     </div>
   );

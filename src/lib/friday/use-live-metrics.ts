@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { isUiVisible, onUiVisibility, visibleInterval } from "./visibility-store";
 
 /**
  * Live system telemetry for the main window.
@@ -155,7 +156,7 @@ export function useLiveMetrics(): LiveMetrics {
     // Browser preview: no bridge, no measurements. Keep an obviously-simulated
     // signal so the HUD still animates, flagged with live: false.
     if (!api?.onSystemMetrics) {
-      const id = setInterval(() => {
+      return visibleInterval(() => {
         setState((prev) => ({
           ...prev,
           cpu: { ...prev.cpu, value: drift(prev.cpu.value) },
@@ -168,21 +169,32 @@ export function useLiveMetrics(): LiveMetrics {
           },
         }));
       }, 2000);
-      return () => clearInterval(id);
     }
 
     let active = true;
+    // The last sample that arrived while the window was off screen: the HUD takes it on the first visible moment
+    // instead of re-rendering a screen nobody sees. The raw sample (`publishSample`) is kept either way.
+    let waiting: SystemSample | null = null;
     const apply = (sample: SystemSample | null) => {
       if (!active || !sample) return;
       publishSample(sample);
+      if (!isUiVisible()) {
+        waiting = sample;
+        return;
+      }
+      waiting = null;
       setState((prev) => toMetrics(sample, prev));
     };
+    const offVisible = onUiVisibility((visible) => {
+      if (visible && waiting) apply(waiting);
+    });
 
     const off = api.onSystemMetrics(apply);
     void api.subscribeSystemMetrics?.().then(apply);
 
     return () => {
       active = false;
+      offVisible();
       off?.();
       void api.unsubscribeSystemMetrics?.();
     };

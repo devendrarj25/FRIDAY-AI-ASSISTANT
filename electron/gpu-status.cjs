@@ -18,7 +18,7 @@ function summarizeGpu(status, { softwareMode = false } = {}) {
   if (softwareMode) {
     return {
       accelerated: false,
-      text: "Graphics: software drawing (the graphics driver crashed before; FRIDAY_FORCE_GPU=1 tries the card again)",
+      text: "Graphics: software drawing for this start (the graphics driver crashed before; the next start tries the card again)",
     };
   }
   if (!status || typeof status !== "object") {
@@ -53,7 +53,11 @@ const stateOf = (status, key) => String((status && status[key]) || "unknown");
  * The full graphics report: which card Chromium chose, how it draws (ANGLE backend), what is on the card and what is in
  * software, and the one-line text. `info` is `await app.getGPUInfo("basic")`. Pure; never throws.
  */
-function describeGpu(status, info, { softwareMode = false, preference = "" } = {}) {
+function describeGpu(
+  status,
+  info,
+  { softwareMode = false, preference = "", fallback = null } = {},
+) {
   const short = summarizeGpu(status, { softwareMode });
   const devices = info && Array.isArray(info.gpuDevice) ? info.gpuDevice : [];
   const active = devices.find((device) => device && device.active) || devices[0] || null;
@@ -96,6 +100,8 @@ function describeGpu(status, info, { softwareMode = false, preference = "" } = {
     hybrid ? "switchable graphics" : "",
     preference ? `Windows preference: ${preference}` : "",
     software.length ? `in software: ${software.join(", ")}` : "",
+    fallback && fallback.mode === "probing" ? "card tried again after an earlier driver fault" : "",
+    fallback && fallback.held ? "held in software today (Try the graphics card again)" : "",
   ].filter(Boolean);
   return {
     accelerated: short.accelerated,
@@ -106,6 +112,8 @@ function describeGpu(status, info, { softwareMode = false, preference = "" } = {
     softwareReason,
     hybrid,
     guardSoftwareMode: Boolean(softwareMode),
+    /** The graphics-fallback state: mode (hardware, probing, software), why, strikes and whether it is held. */
+    fallback: fallback && typeof fallback === "object" ? fallback : null,
     preference,
     text: detail.length ? `${short.text} · ${detail.join(" · ")}` : short.text,
   };

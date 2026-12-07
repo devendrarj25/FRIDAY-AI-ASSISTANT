@@ -78,9 +78,17 @@ const TIER_POLICY = {
 
 /** The milestones every start records, in the order they happen (the owner's slow start can be read back later). */
 const MILESTONES = [
+  "bootstrap",
+  "splash-created",
   "process-start",
   "main-loaded",
   "app-ready",
+  "secrets-ready",
+  "session-ready",
+  "root-resolved",
+  "folder-ready",
+  "data-steps-done",
+  "boot-sync-done",
   "splash-shown",
   "window-created",
   "ready-to-show",
@@ -132,10 +140,13 @@ function createStartupScheduler({
     return timer;
   }
 
-  function milestone(name, extra) {
-    const row = { name: String(name), ms: Math.max(0, Math.round(now() - startedAt)) };
+  /** Records a milestone now, or at `at` (ms since the epoch) for one the bootstrap entry noted before this module ran. */
+  function milestone(name, extra, at) {
+    const when = Number.isFinite(at) ? at : now();
+    const row = { name: String(name), ms: Math.max(0, Math.round(when - startedAt)) };
     if (extra && typeof extra === "object") row.extra = extra;
     timeline.push(row);
+    if (Number.isFinite(at)) timeline.sort((a, b) => a.ms - b.ms);
     return row;
   }
 

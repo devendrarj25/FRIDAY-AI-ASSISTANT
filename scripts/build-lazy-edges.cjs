@@ -36,9 +36,11 @@ const LAZY_EDGE_MODULES = [
  * source scan in the test knows them; they are not filtered from the build log.
  */
 const QUIET_BOTH_WAYS_MODULES = [
+  "src/components/friday/WorkflowVisualBuilder.tsx",
   "src/lib/friday/brain/cognitive-baseline.ts",
   "src/lib/friday/flow-diagram.ts",
   "src/lib/friday/github-updates.ts",
+  "src/lib/friday/voice-library.ts",
   "src/lib/friday/voice-tone.ts",
 ];
 

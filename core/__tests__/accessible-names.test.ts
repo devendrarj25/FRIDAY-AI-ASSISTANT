@@ -96,7 +96,7 @@ describe("the shared fields name themselves", () => {
       "watchControlNames(document.body)",
     );
     const util = read("src/lib/friday/accessible-name.ts");
-    expect(util).toContain("document.hidden");
+    expect(util).toContain("isUiVisible()");
     expect(util).toContain("requestIdleCallback");
   });
 

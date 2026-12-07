@@ -17,7 +17,7 @@ const require_ = createRequire(import.meta.url);
 const root = path.resolve(__dirname, "..", "..");
 const read = (file: string) => fs.readFileSync(path.join(root, file), "utf8");
 const bootPlan = require_("../../electron/boot-plan.cjs") as {
-  STAGES: Array<{ id: string; weight: number; needsWorkspace?: boolean }>;
+  STAGES: Array<{ id: string; weight: number; needsWorkspace?: boolean; background?: boolean }>;
   createTracker: (o: { now: () => number; startedAt: number }) => {
     begin: (label: string, detail?: string) => { event: Event; at: number; id: string } | null;
     finish: (label: string, status?: string, detail?: string) => { event: Event; at: number };
@@ -35,6 +35,9 @@ type Event = {
   elapsedMs: number;
   ms: number;
   detail: string;
+  background: boolean;
+  backgroundDone: number;
+  backgroundTotal: number;
 };
 
 function clocked(startedAt = 1_000) {
@@ -58,8 +61,63 @@ describe("boot:progress from the main process", () => {
     expect(seen[0]!.elapsedMs).toBe(120);
     expect(seen[1]).toMatchObject({ state: "running", stage: "plugins" });
     expect(seen[2]).toMatchObject({ state: "ok", ms: 5_000, detail: "20/20 loaded" });
-    expect(seen[2]!.weightTotal).toBe(bootPlan.STAGES.reduce((s, x) => s + x.weight, 0));
-    expect(seen[2]!.doneSteps).toBe(2);
+    // The bar is the essential stages only; plugins are a background stage and are counted apart.
+    expect(seen[2]!.weightTotal).toBe(
+      bootPlan.STAGES.filter((s) => !s.background).reduce((s, x) => s + x.weight, 0),
+    );
+    expect(seen[2]!.doneSteps).toBe(1);
+    expect(seen[2]).toMatchObject({ background: true, backgroundDone: 1 });
+    expect(seen[0]).toMatchObject({ background: false, backgroundDone: 0 });
+  });
+
+  it("reaches the whole bar on the essential stages: FRIDAY ready does not wait for plugins or engines", () => {
+    const { tracker, tick } = clocked();
+    const essential = bootPlan.STAGES.filter((s) => !s.background && !s.needsWorkspace);
+    expect(essential.map((s) => s.id)).toEqual(
+      expect.arrayContaining([
+        "install",
+        "storage",
+        "services",
+        "workspace",
+        "state",
+        "verify",
+        "ready",
+      ]),
+    );
+    for (const stage of bootPlan.STAGES.filter((s) => s.background)) {
+      expect([
+        "scan",
+        "capabilities",
+        "runtimes",
+        "providers",
+        "acceleration",
+        "plugins",
+        "engines",
+        "models",
+      ]).toContain(stage.id);
+    }
+    const labels = [
+      "Detecting installation",
+      "Checking storage",
+      "Starting services",
+      "Detecting workspace",
+      "Loading persistent state",
+      "Verifying kernel",
+      "FRIDAY ready",
+    ];
+    let last: Event | null = null;
+    for (const label of labels) {
+      tick(100);
+      last = tracker.finish(label).event;
+    }
+    expect(last!.weightDone).toBe(last!.weightTotal);
+    expect(last!.backgroundDone).toBe(0);
+    expect(last!.backgroundTotal).toBeGreaterThan(0);
+    // A background stage that finishes afterwards moves the small line, never the bar.
+    tick(5_000);
+    const after = tracker.finish("Activating plugins", "ok", "3/3 loaded").event;
+    expect(after.weightDone).toBe(last!.weightDone);
+    expect(after).toMatchObject({ background: true, backgroundDone: 1 });
   });
 
   it("times a step from its start, and from the previous report when it never announced one", () => {
@@ -78,9 +136,10 @@ describe("boot:progress from the main process", () => {
     const event = tracker.finish("Detecting workspace", "missing").event;
     const skipped = bootPlan.STAGES.filter((s) => s.needsWorkspace);
     expect(skipped.length).toBeGreaterThan(0);
-    expect(event.totalSteps).toBe(bootPlan.STAGES.length - skipped.length);
+    const essential = bootPlan.STAGES.filter((s) => !s.background);
+    expect(event.totalSteps).toBe(essential.filter((s) => !s.needsWorkspace).length);
     expect(event.weightTotal).toBe(
-      bootPlan.STAGES.filter((s) => !s.needsWorkspace).reduce((sum, s) => sum + s.weight, 0),
+      essential.filter((s) => !s.needsWorkspace).reduce((sum, s) => sum + s.weight, 0),
     );
   });
 
@@ -104,6 +163,7 @@ describe("boot:progress from the main process", () => {
       "Loading agents",
       "Loading skills",
       "Watching for changes",
+      "Background start-up",
     ]);
     const unmapped = [...new Set(labels)].filter(
       (label) => !bootPlan.stageFor(label) && !details.has(label),
@@ -259,8 +319,8 @@ describe("the first window shows the same bar", () => {
 describe("the renderer adds no poller at mount", () => {
   it("draws the bar from one frame loop, ticks the clocks once a second, and plays the backlog out", () => {
     const screen = read("src/components/friday/BootScreen.tsx");
-    expect(screen).toContain("requestAnimationFrame");
-    expect(screen).toContain("cancelAnimationFrame");
+    expect(screen).toContain("onVisibleFrame(tick)");
+    expect(screen).not.toContain("requestAnimationFrame");
     expect(screen).not.toMatch(/setInterval\(/);
     expect(screen).toContain("Math.max(eased, shown +");
     expect(screen).not.toContain("transition-transform");

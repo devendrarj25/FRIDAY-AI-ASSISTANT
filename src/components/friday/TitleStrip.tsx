@@ -1,12 +1,12 @@
 import { onVisibleSecond, startFpsSampler } from "@/lib/friday/frame-clock";
-import { useEffect, useState } from "react";
-import { Minus, Mic, MicOff, Wifi, WifiOff, X } from "lucide-react";
+import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
+import { getPerfStatus, subscribePerfStatus } from "@/lib/friday/perf-governor";
+import { Minus, Wifi, WifiOff, X } from "lucide-react";
 // Pulls in the `window.friday` global type declaration.
 import "@/lib/friday/bridge";
 import { FridayOrb } from "@/components/friday/FridayOrb";
 import { NotificationCenter } from "@/components/friday/NotificationCenter";
-import { assistantMode } from "@/lib/friday/assistant-mode";
-import { useAssistantSlice } from "@/lib/friday/use-assistant-mode";
+import { ModeSwitchView } from "@/components/friday/mode-switch-view";
 import { useNetwork } from "@/lib/friday/use-network";
 import { cn } from "@/lib/utils";
 
@@ -19,24 +19,31 @@ import { cn } from "@/lib/utils";
  * clock interval and event-driven network status. Nothing polls the system.
  */
 
+// The switch is driven by the voice engine, which is a large module: it loads right after the first paint, and the
+// switch is drawn meanwhile (a click during that moment loads the engine and then toggles).
+const TitleModeSwitch = lazy(() => import("@/components/friday/TitleModeSwitch"));
+
+function ModeSwitchPending() {
+  return (
+    <ModeSwitchView
+      auto={false}
+      listening={false}
+      error=""
+      status=""
+      heard=""
+      pending
+      onToggle={() =>
+        void import("@/lib/friday/assistant-mode").then((m) => m.assistantMode.toggle())
+      }
+    />
+  );
+}
+
 export function TitleStrip() {
   const [fps, setFps] = useState(60);
+  const effects = useSyncExternalStore(subscribePerfStatus, getPerfStatus, getPerfStatus);
   const net = useNetwork();
   const [now, setNow] = useState<Date | null>(null);
-  const strip = useAssistantSlice((state) =>
-    [state.mode, state.error ?? "", state.status, state.heard, state.listening ? "1" : "0"].join(
-      "\u001f",
-    ),
-  );
-  const [modeName, error, status, heard, listeningFlag] = strip.split("\u001f");
-  const mode = {
-    mode: modeName,
-    error,
-    status,
-    heard,
-    listening: listeningFlag === "1",
-  };
-
   // Live FPS: one short measurement window every few seconds, on the shared frame clock, so a quiet page is not
   // kept drawing just to count frames. The chip holds the last reading between windows.
   useEffect(() => startFpsSampler(setFps), []);
@@ -67,7 +74,6 @@ export function TitleStrip() {
   };
 
   const fpsTone = fps >= 50 ? "text-accent" : fps >= 30 ? "text-warning" : "text-destructive";
-  const auto = mode.mode === "auto";
 
   return (
     <header
@@ -87,58 +93,14 @@ export function TitleStrip() {
         className="flex min-w-0 shrink items-center gap-2 overflow-hidden text-meta text-muted-foreground"
         style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
       >
-        <button
-          type="button"
-          onClick={() => assistantMode.toggle()}
-          role="switch"
-          aria-checked={auto}
-          aria-label={auto ? "Auto mode — switch to manual" : "Manual mode — switch to auto"}
-          title={
-            mode.error
-              ? `Auto mode: ${mode.error}`
-              : auto
-                ? `${mode.status}${mode.heard ? ` · heard: ${mode.heard}` : ""}`
-                : "Manual mode — FRIDAY only acts on what you type"
-          }
-          className={cn(
-            "relative flex h-6 items-center rounded-full border px-0.5 transition-colors duration-300",
-            auto
-              ? "border-accent/60 bg-accent/10 shadow-[0_0_14px_-4px_var(--color-accent)]"
-              : "border-primary/30 bg-primary/5 hover:border-primary/60",
-          )}
-        >
-          {/* sliding neon pill */}
-          <span
-            className={cn(
-              "absolute left-0.5 top-0.5 h-5 w-[4.6rem] rounded-full transition-[transform,background-color,box-shadow] duration-300 ease-out",
-              auto
-                ? "translate-x-[4.4rem] bg-accent/25 shadow-[0_0_12px_-2px_var(--color-accent)]"
-                : "translate-x-0 bg-primary/20 shadow-[0_0_12px_-2px_var(--color-primary)]",
-            )}
-          />
-          <span
-            className={cn(
-              "relative z-10 flex w-[4.6rem] items-center justify-center gap-1 text-note-sm tracking-[0.12em] transition-colors duration-300",
-              auto ? "text-muted-foreground" : "text-primary",
-            )}
-          >
-            <MicOff className="size-3" />
-            MANUAL
-          </span>
-          <span
-            className={cn(
-              "relative z-10 flex w-[4.6rem] items-center justify-center gap-1 text-note-sm tracking-[0.12em] transition-colors duration-300",
-              auto ? "text-accent" : "text-muted-foreground",
-            )}
-          >
-            <Mic className={auto && mode.listening ? "size-3 pulse-dot" : "size-3"} />
-            AUTO
-          </span>
-        </button>
+        <Suspense fallback={<ModeSwitchPending />}>
+          <TitleModeSwitch />
+        </Suspense>
         <span className="hidden text-primary/25 @min-[40rem]:inline">|</span>
         <span
           className={`title-chip hidden rounded-ctl px-1.5 @min-[40rem]:inline ${fpsTone}`}
-          title="Live frames per second"
+          aria-label="Live frames per second"
+          title={`Live frames per second. ${effects.text}`}
         >
           {fps} FPS
         </span>

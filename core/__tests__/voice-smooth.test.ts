@@ -280,10 +280,12 @@ describe("voice screen render budget", () => {
 
   it("keeps the shell subscription off the voice screen", () => {
     const shell = readFileSync("src/components/friday/AppShell.tsx", "utf8");
-    const calls = shell.match(/useCharacterLink\(/g) ?? [];
-    expect(calls).toHaveLength(1);
-    const host = shell.slice(shell.indexOf("function CharacterLinkHost"));
-    expect(host).toContain("useCharacterLink()");
+    // The link is its own lazy component, mounted after the boot screen, and nothing else in the shell calls the hook.
+    expect(shell.match(/useCharacterLink\(/g) ?? []).toHaveLength(0);
+    expect(shell).toContain('lazy(() => import("@/components/friday/CharacterLinkHost"))');
+    const hostFile = readFileSync("src/components/friday/CharacterLinkHost.tsx", "utf8");
+    expect(hostFile.match(/useCharacterLink\(/g) ?? []).toHaveLength(1);
+    expect(hostFile).toContain("useCharacterLink()");
     const route = readFileSync("src/routes/index.tsx", "utf8");
     expect(route).toContain("useAssistantSlice");
     expect(route).not.toContain("useAssistantMode");

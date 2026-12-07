@@ -18,6 +18,7 @@ import { chatEvents, chatTurnGraph, rememberRun } from "@/lib/friday/flow-modes"
 import { flowStudio } from "@/lib/friday/flow-studio-store";
 import { modelRegistry } from "@/lib/friday/model-registry";
 import { preferences } from "@/lib/friday/preferences";
+import { visibleInterval } from "@/lib/friday/visibility-store";
 import { cn } from "@/lib/utils";
 
 export function TurnTrace({ runId }: { runId: string }) {
@@ -36,8 +37,7 @@ export function TurnTrace({ runId }: { runId: string }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!isRunning) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
+    return visibleInterval(() => setNow(Date.now()), 1000);
   }, [isRunning]);
 
   if (!lanes.length && !isRunning) return null;

@@ -52,8 +52,8 @@ export function VoiceDownloadBar({ download }: { download: VoiceDownload | null 
           className="h-1 w-20 shrink-0 overflow-hidden rounded-full bg-primary/15"
         >
           <span
-            className="block h-full rounded-full bg-primary transition-[width] duration-300"
-            style={{ width: `${download.percent}%` }}
+            className="block h-full w-full origin-left rounded-full bg-primary transition-transform duration-300"
+            style={{ transform: `scaleX(${Math.max(0, Math.min(100, download.percent)) / 100})` }}
           />
         </span>
       ) : null}

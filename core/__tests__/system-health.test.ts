@@ -24,6 +24,9 @@ const health = require_("../../electron/system-health.cjs") as {
     softwareMode: () => boolean;
     recordChildGone: (d: unknown) => { action: string; count?: number };
     requestSoftware: (reason: string) => boolean;
+    status: () => Record<string, unknown>;
+    markHealthy: () => boolean;
+    reset: () => boolean;
   };
   createPressureMonitor: (o: Record<string, unknown>) => {
     sample: () => Snap;
@@ -58,8 +61,9 @@ function memFs() {
   };
 }
 
-describe("a graphics driver that keeps crashing gets software drawing", () => {
+describe("a graphics driver that keeps crashing gets software drawing, and the card is tried again", () => {
   const gpu = { type: "GPU", reason: "crashed", exitCode: 101 };
+  const DAY = 24 * 60 * 60 * 1000;
 
   it("leaves one crash alone and falls back on the second inside ten minutes", () => {
     const fs = memFs();
@@ -69,7 +73,9 @@ describe("a graphics driver that keeps crashing gets software drawing", () => {
     expect(guard.recordChildGone(gpu).action).toBe("noted");
     t += 60_000;
     expect(guard.recordChildGone(gpu).action).toBe("fallback");
-    expect(guard.softwareMode()).toBe(true);
+    // This run keeps what it started with (Chromium decides before ready); the restart draws in software once.
+    expect(guard.softwareMode()).toBe(false);
+    expect(health.createGpuGuard({ fs, file: "gpu.json", now: () => t }).softwareMode()).toBe(true);
   });
 
   it("does not count crashes that are far apart, other processes, or clean exits", () => {
@@ -84,17 +90,65 @@ describe("a graphics driver that keeps crashing gets software drawing", () => {
     expect(guard.softwareMode()).toBe(false);
   });
 
-  it("gives the GPU back after a week, or at once with FRIDAY_FORCE_GPU=1", () => {
+  it("draws in software only for the restart, then tries the card again on every start", () => {
     const fs = memFs();
-    let t = 5_000_000;
+    const t = 5_000_000;
     const make = (env: Record<string, string> = {}) =>
       health.createGpuGuard({ fs, file: "gpu.json", now: () => t, env });
-    const guard = make();
-    guard.recordChildGone(gpu);
-    guard.recordChildGone(gpu);
-    expect(make().softwareMode()).toBe(true);
+    const crashed = make();
+    crashed.recordChildGone(gpu);
+    crashed.recordChildGone(gpu);
+    const restart = make();
+    expect(restart.softwareMode()).toBe(true);
+    expect(restart.status()).toMatchObject({ mode: "software", strikes: 1, held: false });
+    // The start after that re-probes the card; FRIDAY_FORCE_GPU=1 skips even the one software start.
+    const probe = make();
+    expect(probe.softwareMode()).toBe(false);
+    expect(probe.status()).toMatchObject({ mode: "probing", strikes: 1 });
+    expect(fs.files.has("gpu.json")).toBe(true);
     expect(make({ FRIDAY_FORCE_GPU: "1" }).softwareMode()).toBe(false);
-    t += 8 * 24 * 60 * 60 * 1000;
+  });
+
+  it("clears the strike after a clean session on the card, and on Try again", () => {
+    const fs = memFs();
+    const t = 9_000_000;
+    const make = () => health.createGpuGuard({ fs, file: "gpu.json", now: () => t });
+    const crashed = make();
+    crashed.recordChildGone(gpu);
+    crashed.recordChildGone(gpu);
+    expect(make().softwareMode()).toBe(true); // the software restart
+    const probe = make();
+    expect(probe.softwareMode()).toBe(false);
+    expect(probe.markHealthy()).toBe(true);
+    expect(fs.files.has("gpu.json")).toBe(false);
+    // A start that was not probing has nothing to clear.
+    expect(make().markHealthy()).toBe(false);
+    // Try again forgets a held fallback at once.
+    const again = make();
+    again.requestSoftware("no page");
+    expect(again.reset()).toBe(true);
+    expect(make().softwareMode()).toBe(false);
+  });
+
+  it("holds software drawing only after three strikes inside a day, and forgets them after the day", () => {
+    const fs = memFs();
+    let t = 20_000_000;
+    const make = () => health.createGpuGuard({ fs, file: "gpu.json", now: () => t });
+    for (let strike = 1; strike <= 3; strike += 1) {
+      const guard = make();
+      guard.recordChildGone(gpu);
+      guard.recordChildGone(gpu);
+      t += 60 * 60 * 1000;
+      if (strike < 3) {
+        make().softwareMode(); // the one software start
+        expect(make().softwareMode()).toBe(false); // then the card is tried again
+      }
+    }
+    const held = make();
+    expect(held.softwareMode()).toBe(true);
+    expect(make().softwareMode()).toBe(true); // every start while held
+    expect(held.status()).toMatchObject({ mode: "software", held: true, strikes: 3 });
+    t += DAY;
     expect(make().softwareMode()).toBe(false);
     expect(fs.files.has("gpu.json")).toBe(false);
   });
@@ -109,10 +163,11 @@ describe("a graphics driver that keeps crashing gets software drawing", () => {
     expect(fs.files.has("gpu.json")).toBe(false);
     // First request writes the marker, so the next start draws in software.
     expect(make().requestSoftware("no page")).toBe(true);
-    expect(make().softwareMode()).toBe(true);
     expect(JSON.parse(fs.files.get("gpu.json") as string).reason).toBe("no page");
     // A start that already draws in software is not asked to restart again (no restart loop).
-    expect(make().requestSoftware("no page")).toBe(false);
+    const software = make();
+    expect(software.softwareMode()).toBe(true);
+    expect(software.requestSoftware("no page")).toBe(false);
   });
 
   it("reports false when the software marker cannot be saved, so no pointless restart follows", () => {

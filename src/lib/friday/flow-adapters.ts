@@ -5,6 +5,7 @@
  */
 
 import { inferBinding } from "./flow-bind";
+import { FLOW_PAGE_FEATURES, featureForPath } from "./flow-page-features";
 import { FLOW_CHART, flowNodes, type FlowNode } from "./flow-chart";
 import {
   explainGraph,
@@ -248,46 +249,8 @@ export function unresolvedNodes(
     .map((node) => node.id);
 }
 
-export const FLOW_PAGE_FEATURES: Record<string, string> = {
-  "/": "master",
-  "/memory": "memory",
-  "/library": "memory",
-  "/system": "status",
-  "/browser": "browser",
-  "/devices": "devices",
-  "/skills": "skills",
-  "/tools": "tools",
-  "/agents": "agents",
-  "/modules": "modules",
-  "/plugins": "plugins",
-  "/connectors": "connectors",
-  "/workflows": "workflows",
-  "/workflow-visual": "workflows",
-  "/n8n": "n8n",
-  "/brain": "brain",
-  "/logs": "logs",
-  "/status": "status",
-  "/tasks": "tasks",
-  "/models": "models",
-  "/install-manager": "install",
-  "/doctor": "doctor",
-  "/settings": "settings",
-  "/self-management": "governance",
-  "/character": "voice",
-  "/hub": "hub",
-  "/import": "import",
-  "/projects": "projects",
-  "/workspace": "workspace",
-  "/sandbox": "sandbox",
-  "/terminal": "terminal",
-};
-
 /** A route may omit a Flow view only with a reason. None are exempt. */
 export const ROUTE_FLOW_EXEMPTIONS: { path: string; reason: string }[] = [];
-
-export function featureForPath(pathname: string): string {
-  return FLOW_PAGE_FEATURES[pathname] || "master";
-}
 
 export function answerFlowCommand(
   text: string,
@@ -309,3 +272,5 @@ export function answerFlowCommand(
 export function chartNode(id: string): FlowNode | undefined {
   return flowNodes().find((node) => node.id === id);
 }
+
+export { FLOW_PAGE_FEATURES, featureForPath };

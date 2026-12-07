@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { FridayOrb } from "@/components/friday/FridayOrb";
 import { bootTarget, useBootSequence } from "@/lib/friday/desktop";
+import { onVisibleFrame } from "@/lib/friday/frame-clock";
 import type { StageState } from "@/lib/friday/boot-progress";
 import { cn } from "@/lib/utils";
 
@@ -63,7 +64,6 @@ function useSmoothBar(active: boolean) {
     const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
     let shown = 0;
     let last = performance.now();
-    let frame = 0;
     const tick = (now: number) => {
       const dt = Math.min(250, now - last);
       last = now;
@@ -79,10 +79,10 @@ function useSmoothBar(active: boolean) {
         label.current.textContent = `${whole}%`;
         track.current?.setAttribute("aria-valuenow", String(whole));
       }
-      frame = requestAnimationFrame(tick);
     };
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
+    // The shared frame clock: nothing is drawn while the window is minimised or covered, and the bar catches up on
+    // the first visible frame.
+    return onVisibleFrame(tick);
   }, [active]);
   return { bar, label, track };
 }

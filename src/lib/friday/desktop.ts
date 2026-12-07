@@ -15,6 +15,7 @@ import type { SystemPressure } from "./system-pressure";
 import type { SttProgressPayload } from "./voice-download";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
+import { visibleInterval } from "./visibility-store";
 import type { ModelSource as ModelDownloadSource } from "./model-sources";
 
 /**
@@ -545,6 +546,10 @@ export type BootProgressEvent = {
   elapsedMs: number;
   detail: string;
   ms?: number;
+  /** The non-blocking stages that continue after FRIDAY is ready (electron/boot-plan.cjs). */
+  background?: boolean;
+  backgroundDone?: number;
+  backgroundTotal?: number;
 };
 
 export type DetectedModel = {
@@ -2215,10 +2220,10 @@ export function useSystemSensors(): SystemSensors | null {
     read();
     // Uptime/battery move slowly — one refresh a minute is enough and keeps
     // the UI thread free.
-    const timer = setInterval(read, 60_000);
+    const stopTimer = visibleInterval(read, 60_000);
     return () => {
       active = false;
-      clearInterval(timer);
+      stopTimer();
     };
   }, []);
 
@@ -2262,10 +2267,10 @@ export function useWindowsSecurity() {
         .catch(() => {});
     read();
     // Security posture changes rarely; a slow refresh keeps PowerShell idle.
-    const timer = setInterval(read, 300_000);
+    const stopTimer = visibleInterval(read, 300_000);
     return () => {
       active = false;
-      clearInterval(timer);
+      stopTimer();
     };
   }, []);
 

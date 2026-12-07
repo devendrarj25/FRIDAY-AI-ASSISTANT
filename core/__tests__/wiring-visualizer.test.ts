@@ -127,10 +127,7 @@ describe("cross-surface capability registry", () => {
   });
 
   it("publishes the per-resource runnable flag from the one registry, not a phone allowlist", () => {
-    const shell = readFileSync(
-      resolve(process.cwd(), "src/components/friday/AppShell.tsx"),
-      "utf8",
-    );
+    const shell = readFileSync(resolve(process.cwd(), "src/lib/friday/shell-services.ts"), "utf8");
     expect(shell).toContain("capabilityRegistry.getSnapshot()");
     expect(shell).toContain("resourceRunnable(r)");
     expect(shell).not.toContain("const RUNNABLE");

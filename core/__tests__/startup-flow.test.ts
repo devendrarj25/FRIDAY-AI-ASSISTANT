@@ -146,13 +146,15 @@ describe("runStartupFlow", () => {
       kernelAlive: async () => false,
       routableModels: async () => 0,
     });
+    // The essential part first (FRIDAY ready), then the background part.
     expect(steps).toEqual([
-      "Scanning capabilities",
       "Loading persistent state",
-      "Starting local services",
       "Verifying kernel",
-      "Restoring models",
       "FRIDAY ready",
+      "Scanning capabilities",
+      "Starting local services",
+      "Restoring models",
+      "Background start-up",
     ]);
     expect(report.ready).toBe(false);
     expect(report.blockers).toContain("no FRIDAY folder selected");
@@ -257,5 +259,77 @@ describe("runStartupFlow", () => {
     });
     expect(started).toEqual(["ollama"]);
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe("runStartupFlow: ready comes before the background work", () => {
+  const engines2 = [{ id: "ollama", name: "Ollama", running: false, canStart: true, hint: null }];
+
+  it("reports FRIDAY ready and the essential state before the plugins gate opens, then finishes in the background", async () => {
+    const order: string[] = [];
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    const essential: Array<{ phase: string; ready: boolean; state: string; warnings: string[] }> =
+      [];
+    const run = startup.runStartupFlow({
+      workspaceRoot: null,
+      totalGb: 16,
+      boot: (label: string) => order.push(label),
+      backgroundGate: gate,
+      onEssential: (report: { phase: string; ready: boolean; state: string; warnings: string[] }) =>
+        essential.push(report),
+      listCapabilities: async () => ({ items: [{ enabled: true }], counts: { skills: {} } }),
+      engineStatus: async () => engines2,
+      startEngine: async () => ({ ok: true, detail: "verified" }),
+      kernelAlive: async () => true,
+      routableModels: async () => 2,
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    // Held at the gate: ready was reported, nothing of the background part ran yet.
+    expect(order).toEqual(["Loading persistent state", "Verifying kernel", "FRIDAY ready"]);
+    expect(essential).toHaveLength(1);
+    expect(essential[0]).toMatchObject({ phase: "essential", background: true });
+    // The notes about what is not known yet are not warnings of the early report.
+    expect(essential[0]!.warnings).toEqual([]);
+    open();
+    const report = await run;
+    expect(order.slice(3)).toEqual([
+      "Scanning capabilities",
+      "Starting local services",
+      "Restoring models",
+      "Background start-up",
+    ]);
+    expect(report).toMatchObject({ phase: "complete", background: false, modelsAvailable: 2 });
+  });
+
+  it("still reports ready (blocked) when the kernel is down, and still finishes the rest", async () => {
+    const essential: Array<{ ready: boolean; blockers: string[] }> = [];
+    const report = await startup.runStartupFlow({
+      workspaceRoot: null,
+      boot: () => {},
+      onEssential: (r: { ready: boolean; blockers: string[] }) => essential.push(r),
+      listCapabilities: async () => ({ items: [], counts: {} }),
+      engineStatus: async () => [],
+      startEngine: async () => ({ ok: false }),
+      kernelAlive: async () => false,
+      routableModels: async () => 0,
+    });
+    expect(essential[0]!.ready).toBe(false);
+    expect(essential[0]!.blockers).toContain("kernel is not responding");
+    expect(report.phase).toBe("complete");
+  });
+
+  it("a gate that rejects never holds the background part", async () => {
+    const report = await startup.runStartupFlow({
+      workspaceRoot: null,
+      boot: () => {},
+      backgroundGate: Promise.reject(new Error("plugin failed")),
+      listCapabilities: async () => ({ items: [], counts: {} }),
+      engineStatus: async () => [],
+      startEngine: async () => ({ ok: false }),
+      kernelAlive: async () => true,
+      routableModels: async () => 0,
+    });
+    expect(report.phase).toBe("complete");
   });
 });

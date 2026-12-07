@@ -7,7 +7,7 @@
     "name": "Devendra Singh Meena",
     "url": "https://github.com/devendrarj25"
   },
-  "main": "electron/main.cjs",
+  "main": "electron/bootstrap.cjs",
   "private": true,
   "sideEffects": [
     "**/*.css",

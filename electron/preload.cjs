@@ -150,6 +150,8 @@ contextBridge.exposeInMainWorld("friday", {
   // discard a browser cache that belongs to a different or deleted root.
   storageIdentity: storageIdentity(),
   getState: (namespace) => ipcRenderer.invoke("state:get", namespace),
+  // Several namespaces in one round trip: { [namespace]: body | null }.
+  getStateMany: (namespaces) => ipcRenderer.invoke("state:getMany", namespaces),
   // Re-validate every component against disk and rewrite the root's registry,
   // integrity and boot records.
   rebuildRootRegistry: () => ipcRenderer.invoke("root:registry"),
@@ -175,6 +177,11 @@ contextBridge.exposeInMainWorld("friday", {
   detectComponents: () => ipcRenderer.invoke("components:detect"),
   detectHardware: () => ipcRenderer.invoke("hardware:detect"),
   gpuStatus: () => ipcRenderer.invoke("gpu:status"),
+  // "Try the graphics card again": forgets the remembered driver strikes (a start that draws in software restarts).
+  retryGpu: () => ipcRenderer.invoke("gpu:retry"),
+  // Whether the window is shown and the PC awake and unlocked: { state, window, suspended, locked, active, seq, at }.
+  getVisibility: () => ipcRenderer.invoke("app:visibility"),
+  onVisibility: on("app:visibility"),
   startupTimeline: () => ipcRenderer.invoke("startup:timeline"),
   hardwareFacts: (force) => ipcRenderer.invoke("hardware:facts", force === true),
   // The resource governor (electron/resource-governor.cjs): a read-only status and its one-line notices.

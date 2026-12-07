@@ -15,10 +15,12 @@ import {
 import { FlowStudioLazyHost } from "@/components/friday/FlowStudioLazy";
 import { preloadFlowStudio } from "@/components/friday/flow-studio-preload";
 import { ShellPresenceContext } from "@/components/friday/shell-presence";
-import { featureForPath } from "@/lib/friday/flow-adapters";
+import { featureForPath } from "@/lib/friday/flow-page-features";
 import { flowStudio } from "@/lib/friday/flow-studio-store";
 import {
   createContext,
+  lazy,
+  Suspense,
   useContext,
   useEffect,
   type ComponentProps,
@@ -35,7 +37,7 @@ import {
   desktopApi,
   useDesktopRuntime,
   useWorkspaceRootState,
-  type CompanionRemoteState,
+  whenBootDone,
 } from "@/lib/friday/desktop";
 import { useNavThumb } from "@/components/friday/nav-thumb";
 import { LiveBadge, OfflineBanner } from "@/components/friday/PageStates";
@@ -50,7 +52,6 @@ import { watchControlNames } from "@/lib/friday/accessible-name";
 import { startSystemPressure } from "@/lib/friday/system-pressure";
 import { useAppearance } from "@/lib/friday/appearance";
 import { useFinetuneDue } from "@/lib/friday/use-finetune-due";
-import { useCharacterLink } from "@/lib/friday/character/link";
 import {
   NAV_GROUPS,
   ALL_NAV_ITEMS,
@@ -60,26 +61,8 @@ import {
   importTargetLabel,
   resolveLandingPath,
 } from "@/lib/friday/navigation";
-import { capabilityRegistry, resourceRunnable } from "@/lib/friday/brain/capability-registry";
-import { modelRegistry } from "@/lib/friday/brain/model-registry";
-import { modelRegistry as usageRegistry } from "@/lib/friday/model-registry";
-import { assistantMode } from "@/lib/friday/assistant-mode";
-import { doctor, isProblem, isWarning } from "@/lib/friday/doctor-engine";
-import { knownConnectors } from "@/lib/friday/connectors";
-import { buildCompanionLive } from "@/lib/friday/companion-live";
-import { brain } from "@/lib/friday/brain-engine";
-import { observeBrain } from "@/lib/friday/brain/observe";
 import { usePreferences } from "@/lib/friday/use-preferences";
-import { memory } from "@/lib/friday/self/memory-engine";
-import { prefOn } from "@/lib/friday/settings-runtime";
-import { githubCheck } from "@/lib/friday/github-updates";
-import { taskGraph } from "@/lib/friday/self/task-graph";
-import { library } from "@/lib/friday/library-engine";
-import { projectWorkspaces } from "@/lib/friday/project-workspace-engine";
-import { formatOwnerDeskLine, hydrateOwnerDesk } from "@/lib/friday/owner-desk-hydrate";
-import { publishBrowserSession } from "@/lib/friday/browser-awareness";
-import { liveBrowserAvailable, loadSettings, loadTabs } from "@/lib/friday/live-browser";
-import { WiringVisualizerHost } from "@/components/friday/WiringVisualizer";
+import { WiringVisualizerLazy } from "@/components/friday/WiringVisualizerLazy";
 import { SessionLock } from "@/components/friday/settings/SessionLock";
 import { cn } from "@/lib/utils";
 
@@ -236,9 +219,15 @@ function HeaderChip({
   );
 }
 
-function CharacterLinkHost() {
-  useCharacterLink();
-  return null;
+// The overlay link reads the brain and the voice, so it loads after the first screen (a lazy chunk, mounted once the
+// boot screen has gone) instead of in the first bundle.
+const CharacterLinkHost = lazy(() => import("@/components/friday/CharacterLinkHost"));
+const BackgroundStartupNote = lazy(() => import("@/components/friday/BackgroundStartupNote"));
+
+function AfterBoot({ children }: { children: ReactNode }) {
+  const [done, setDone] = useState(false);
+  useEffect(() => whenBootDone(() => setDone(true)), []);
+  return done ? <Suspense fallback={null}>{children}</Suspense> : null;
 }
 
 export function AppShell(props: AppShellProps) {
@@ -246,7 +235,10 @@ export function AppShell(props: AppShellProps) {
   if (inShell) return <AppShellPage {...props} />;
   return (
     <>
-      <CharacterLinkHost />
+      <AfterBoot>
+        <CharacterLinkHost />
+        <BackgroundStartupNote />
+      </AfterBoot>
       <AppShellChrome>{props.children}</AppShellChrome>
     </>
   );
@@ -326,197 +318,21 @@ function AppShellChrome({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [navigate]);
 
+  // Services the first screen does not need (busy report, update check, companion publishing, owner desk) start once
+  // the boot screen has gone, in a module that is fetched then, so the engines they read are not in the first bundle.
   useEffect(() => {
-    const api = desktopApi() as { reportBusy?: (busy: boolean) => void } | null;
-    const send = () => api?.reportBusy?.(taskGraph.busy());
-    send();
-    const unsub = taskGraph.subscribe(send);
-    return () => {
-      unsub();
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!prefOn("updateCheck", false)) return;
-    void githubCheck().catch(() => undefined);
-  }, []);
-
-  useEffect(() => {
-    const onBye = () => {
-      if (prefOn("clearWorkingOnQuit", false)) memory.clearTier("working");
-    };
-    window.addEventListener("beforeunload", onBye);
-    return () => window.removeEventListener("beforeunload", onBye);
-  }, []);
-
-  useEffect(() => {
-    void hydrateOwnerDesk();
-    void (async () => {
-      const [saved, settings] = await Promise.all([loadTabs(), loadSettings()]);
-      publishBrowserSession({
-        desktop: liveBrowserAvailable(),
-        mounted: false,
-        tabs: (saved.tabs ?? []).map((tab) => ({
-          id: tab.id,
-          url: tab.url,
-          title: tab.title || tab.url,
-        })),
-        activeId: saved.activeId,
-        engine: settings.searchEngine,
-        proxyMode: settings.proxyMode,
+    let stop: (() => void) | null = null;
+    let cancelled = false;
+    const off = whenBootDone(() => {
+      void import("@/lib/friday/shell-services").then((m) => {
+        if (cancelled) return;
+        stop = m.startShellServices();
       });
-    })();
-  }, []);
-
-  // Single source of truth for the phone: the sections here AND the one
-  // capability registry the brain routes with (models, tools, skills, agents,
-  // modules, plugins, workflows) are published to the companion. A capability
-  // added anywhere shows up on the phone with no companion-specific wiring.
-  // Coarse live facts (voice state, doctor totals, connectors, cloud health)
-  // ride in the same file so a desktop change reaches an already-open phone
-  // without a refresh or restart.
-  useEffect(() => {
-    // The registry notifies on every live health tick, and most ticks carry an
-    // identical list. Publishing each one rewrote the companion file and made
-    // the "config reloaded" toast reappear, so an unchanged snapshot is simply
-    // not published.
-    let lastPublished = "";
-    let remoteCache: CompanionRemoteState | null = null;
-    const publish = () => {
-      const snapshot = capabilityRegistry.getSnapshot();
-      const doc = doctor.getSnapshot();
-      const voice = assistantMode.getSnapshot();
-      const cloud = (() => {
-        try {
-          return [
-            ...new Set(
-              modelRegistry
-                .list()
-                .filter((model) => model.kind === "cloud" && model.available)
-                .map((model) => model.provider),
-            ),
-          ];
-        } catch {
-          return [] as string[];
-        }
-      })();
-      const usage = (() => {
-        try {
-          return usageRegistry.getSnapshot();
-        } catch {
-          return {
-            routeMode: "auto",
-            qualityTarget: "balanced",
-            policy: "free-preferred",
-            selected: [] as string[],
-            models: [] as Array<{ id: string; coolingDown: boolean }>,
-          };
-        }
-      })();
-      const observed = observeBrain();
-      const brainSnap = brain.getSnapshot();
-      const activeRun = brainSnap.runs.find((run) => run.id === brainSnap.activeRunId);
-      const runningStage = activeRun?.stages.find((stage) => stage.state === "running");
-      const inFlight = Boolean(activeRun);
-      const payload = {
-        features: companionFeatures(),
-        capabilities: snapshot.resources.map((r) => ({
-          id: r.id,
-          type: r.type,
-          name: r.name,
-          ref: r.ref,
-          available: r.available,
-          health: r.health,
-          detail: r.detail,
-          runnable: resourceRunnable(r),
-        })),
-        live: buildCompanionLive({
-          voice: voice.voiceState,
-          listening: voice.listening,
-          error: Boolean(voice.error),
-          mode: voice.mode,
-          doctorProblems: doc.checks.filter((c) => isProblem(c.status)).length,
-          doctorWarnings: doc.checks.filter((c) => isWarning(c.status)).length,
-          doctorScanning: doc.scanning,
-          connectors: knownConnectors().map((c) => ({
-            id: c.id,
-            name: c.name,
-            connected: c.connected,
-          })),
-          cloud,
-          routeMode: usage.routeMode,
-          qualityTarget: usage.qualityTarget,
-          policy: usage.policy,
-          selected: usage.selected,
-          coolingModelIds: usage.models
-            .filter((model) => model.coolingDown)
-            .map((model) => model.id),
-          workGoal: inFlight ? observed.goal : null,
-          workStep: inFlight ? runningStage?.label || observed.intent?.label || null : null,
-          workStatus: inFlight ? activeRun?.state || null : null,
-          workTool: inFlight ? observed.tool : null,
-          remote: remoteCache,
-          ...(formatOwnerDeskLine() ? { desk: formatOwnerDeskLine() } : {}),
-        }),
-      };
-      const signature = JSON.stringify(payload);
-      if (signature === lastPublished) return;
-      lastPublished = signature;
-      void desktopApi()?.publishCompanionFeatures?.(payload);
-    };
-    const refreshRemote = () => {
-      const api = desktopApi();
-      if (!api?.companionRemote) {
-        remoteCache = null;
-        publish();
-        return;
-      }
-      void api
-        .companionRemote()
-        .then((state) => {
-          remoteCache = state ?? null;
-          publish();
-        })
-        .catch(() => {
-          remoteCache = null;
-          publish();
-        });
-    };
-    // Seven stores notify this on their own schedules (a streaming run, a health tick, a voice level). Building and
-    // comparing the whole snapshot for each notification was a steady cost; a burst is published once.
-    let publishTimer: ReturnType<typeof setTimeout> | null = null;
-    const schedulePublish = () => {
-      publishTimer ??= setTimeout(() => {
-        publishTimer = null;
-        publish();
-      }, 250);
-    };
-    publish();
-    refreshRemote();
-    const offRemote = livePoller().subscribe(
-      "shell.companion-remote",
-      refreshRemote,
-      15000,
-      undefined,
-      false,
-    );
-    const offCap = capabilityRegistry.subscribe(schedulePublish);
-    const offDoc = doctor.subscribe(schedulePublish);
-    const offVoice = assistantMode.subscribe(schedulePublish);
-    const offUsage = usageRegistry.subscribe(schedulePublish);
-    const offBrain = brain.subscribe(schedulePublish);
-    const offLibrary = library.subscribe(schedulePublish);
-    const offProjects = projectWorkspaces.subscribe(schedulePublish);
+    });
     return () => {
-      if (publishTimer) clearTimeout(publishTimer);
-      offRemote();
-      offCap();
-      offDoc();
-      offVoice();
-      offUsage();
-      offBrain();
-      offLibrary();
-      offProjects();
+      cancelled = true;
+      off();
+      stop?.();
     };
   }, []);
 
@@ -730,7 +546,7 @@ function AppShellChrome({ children }: { children: ReactNode }) {
             {children}
           </div>
         </div>
-        <WiringVisualizerHost />
+        <WiringVisualizerLazy />
         <SessionLock />
         <Dialog
           open={lifeMode !== null}

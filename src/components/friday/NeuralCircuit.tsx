@@ -209,8 +209,11 @@ const ComponentBox = memo(function ComponentBox({
       {large && typeof node.progress === "number" ? (
         <span className="mt-1 block h-0.5 w-full overflow-hidden rounded-full bg-border">
           <span
-            className="block h-full rounded-full transition-[width] duration-200"
-            style={{ width: `${node.progress}%`, background: tone }}
+            className="block h-full w-full origin-left rounded-full transition-transform duration-200"
+            style={{
+              transform: `scaleX(${Math.max(0, Math.min(100, node.progress)) / 100})`,
+              background: tone,
+            }}
           />
         </span>
       ) : null}

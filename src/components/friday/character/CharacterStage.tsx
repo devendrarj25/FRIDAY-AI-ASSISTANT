@@ -85,6 +85,22 @@ export function CharacterStage() {
     };
   }, [bridge]);
 
+  // The graphics context can be lost (the PC slept, the driver reset, the GPU process restarted). The browser then
+  // restores the same canvas; the renderer is built again from the artwork when it does.
+  const [glEpoch, setGlEpoch] = useState(0);
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const lost = (event: Event) => event.preventDefault();
+    const restored = () => setGlEpoch((n) => n + 1);
+    canvas.addEventListener("webglcontextlost", lost);
+    canvas.addEventListener("webglcontextrestored", restored);
+    return () => {
+      canvas.removeEventListener("webglcontextlost", lost);
+      canvas.removeEventListener("webglcontextrestored", restored);
+    };
+  }, [rig, textureSrc]);
+
   /* ------------------------------------------------------------- renderer */
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -138,7 +154,7 @@ export function CharacterStage() {
       renderer?.dispose();
       rendererRef.current = null;
     };
-  }, [bridge, rig, textureSrc]);
+  }, [bridge, rig, textureSrc, glEpoch]);
 
   /* ------------------------------------------------------------ pose feed */
   useEffect(() => {

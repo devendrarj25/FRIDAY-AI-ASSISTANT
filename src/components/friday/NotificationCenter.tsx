@@ -17,7 +17,6 @@ import {
 import { askVerified, canAsk } from "@/lib/friday/ask";
 import { notifications, type Notification } from "@/lib/friday/notifications";
 import { stage } from "@/lib/friday/stage";
-import { wireNotifications } from "@/lib/friday/notification-wiring";
 import { useNotifications } from "@/lib/friday/use-notifications";
 import { cn } from "@/lib/utils";
 
@@ -62,8 +61,16 @@ export function NotificationCenter() {
   // Where the list opens: under the bell, measured when it opens and when the window is resized.
   const [anchor, setAnchor] = useState<{ top: number; right: number } | null>(null);
 
+  // The wiring reads the doctor, the task graph and the autonomy core: it loads right after the first paint, not in
+  // the first bundle.
   useEffect(() => {
-    wireNotifications();
+    let live = true;
+    void import("@/lib/friday/notification-wiring").then((m) => {
+      if (live) m.wireNotifications();
+    });
+    return () => {
+      live = false;
+    };
   }, []);
 
   useEffect(() => {

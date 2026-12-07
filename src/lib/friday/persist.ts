@@ -10,8 +10,11 @@
  * Nothing here changes what an engine stores — only where it durably lands.
  */
 
+import { onUiVisibility } from "./visibility-store";
+
 type StateApi = {
   getState?: (namespace: string) => Promise<unknown>;
+  getStateMany?: (namespaces: string[]) => Promise<Record<string, unknown>>;
   setState?: (namespace: string, value: unknown) => Promise<boolean>;
   signalHalted?: (halted: boolean) => boolean;
   storageIdentity?: { id: string; root: string | null } | null;
@@ -89,16 +92,53 @@ export function readLocalState<T>(namespace: string): T | null {
   }
 }
 
-/** Reads the durable desktop copy. Resolves to null in the browser preview. */
-export async function readDiskState<T>(namespace: string): Promise<T | null> {
+let diskBatch: Map<string, Array<(value: unknown) => void>> | null = null;
+
+/** The reads asked in one tick leave as one `state:getMany` round trip (older shells answer them one by one). */
+function flushDiskBatch() {
+  const batch = diskBatch;
+  diskBatch = null;
+  if (!batch) return;
   const bridge = api();
-  if (!bridge?.getState) return null;
-  try {
-    const value = await bridge.getState(namespace);
-    return (value ?? null) as T | null;
-  } catch {
-    return null;
+  const names = [...batch.keys()];
+  const settle = (name: string, value: unknown) =>
+    batch.get(name)?.forEach((resolve) => resolve(value ?? null));
+  const single = () =>
+    names.forEach((name) =>
+      Promise.resolve(bridge?.getState?.(name))
+        .then((value) => settle(name, value))
+        .catch(() => settle(name, null)),
+    );
+  if (!bridge?.getStateMany || names.length === 1) return single();
+  // The main process answers at most 32 names per call.
+  for (let i = 0; i < names.length; i += 32) {
+    const part = names.slice(i, i + 32);
+    bridge
+      .getStateMany(part)
+      .then((all) => part.forEach((name) => settle(name, all?.[name])))
+      .catch(() =>
+        part.forEach((name) =>
+          Promise.resolve(bridge.getState?.(name))
+            .then((value) => settle(name, value))
+            .catch(() => settle(name, null)),
+        ),
+      );
   }
+}
+
+/** Reads the durable desktop copy. Resolves to null in the browser preview. */
+export function readDiskState<T>(namespace: string): Promise<T | null> {
+  const bridge = api();
+  if (!bridge?.getState) return Promise.resolve(null);
+  return new Promise<T | null>((resolve) => {
+    if (!diskBatch) {
+      diskBatch = new Map();
+      queueMicrotask(flushDiskBatch);
+    }
+    const list = diskBatch.get(namespace) ?? [];
+    list.push(resolve as (value: unknown) => void);
+    diskBatch.set(namespace, list);
+  });
 }
 
 const pending = new Map<string, ReturnType<typeof setTimeout>>();
@@ -194,6 +234,11 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
   if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "hidden") flushPendingState();
+    });
+    // A minimised or tray-hidden window keeps `visibilityState` visible (no background throttling), so the
+    // window's own visibility flushes what is waiting before the PC can end the process.
+    onUiVisibility((visible) => {
+      if (!visible) flushPendingState();
     });
   }
 }

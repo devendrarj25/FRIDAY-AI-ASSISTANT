@@ -43,7 +43,7 @@ import {
   type WorkflowPackManifest,
   type WorkflowStep,
 } from "../../src/lib/friday/brain/workflow-forge";
-import { branchEdges, sequentialEdges } from "../../src/routes/workflow-visual";
+import { branchEdges, sequentialEdges } from "../../src/lib/friday/workflow-visual-model";
 
 const root = path.resolve(__dirname, "../..");
 const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");

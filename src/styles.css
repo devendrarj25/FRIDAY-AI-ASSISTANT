@@ -407,11 +407,11 @@
   0%,
   100% {
     transform: scale(1);
-    filter: brightness(1);
+    opacity: 0.86;
   }
   50% {
     transform: scale(1.045);
-    filter: brightness(1.18);
+    opacity: 1;
   }
 }
 @keyframes friday-spin {
@@ -447,17 +447,18 @@
   0%,
   100% {
     opacity: 1;
-    box-shadow: 0 0 0 0 color-mix(in oklab, currentColor 60%, transparent);
+    transform: scale(1);
   }
   50% {
     opacity: 0.55;
-    box-shadow: 0 0 0 4px color-mix(in oklab, currentColor 0%, transparent);
+    transform: scale(1.2);
   }
 }
 
 @utility orb-breathe {
   animation: friday-breathe 4.2s ease-in-out infinite;
   will-change: transform, opacity;
+  contain: layout style;
 }
 @utility orb-spin-slow {
   animation: friday-spin 24s linear infinite;
@@ -470,10 +471,12 @@
 @utility orb-halo {
   animation: friday-halo 4.2s ease-in-out infinite;
   will-change: transform, opacity;
+  contain: layout style;
 }
 @utility orb-sweep {
   animation: friday-sweep 3.4s linear infinite;
   will-change: transform, opacity;
+  contain: layout style;
 }
 /* The boot screen's bar while the plan has not arrived yet: one transformed element sliding across. */
 @keyframes friday-boot-slide {
@@ -1696,6 +1699,7 @@ html.friday-perf-balanced .orb-sweep,
 html.friday-perf-balanced .orb-spin-slow,
 html.friday-perf-balanced .orb-spin-rev {
   animation: none !important;
+  will-change: auto !important;
 }
 html.friday-perf-lean *:not(.animate-spin),
 html.friday-perf-lean *:not(.animate-spin)::before,

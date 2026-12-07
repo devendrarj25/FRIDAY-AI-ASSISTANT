@@ -20,7 +20,6 @@ import {
   prefOn,
   showDesktopToast,
 } from "./settings-runtime";
-import { activeVoiceSettings, speakSample } from "./voice-library";
 
 const NAMESPACE = "friday.notifications";
 const MAX_ITEMS = 120;
@@ -147,11 +146,12 @@ class Notifications {
       prefOn("speakAlerts", false) &&
       (item.level === "error" || item.level === "action" || item.level === "warn")
     ) {
-      try {
-        speakSample(item.title, activeVoiceSettings());
-      } catch {
-        /* speech is best-effort */
-      }
+      // The voice library is a large module: it loads when the first alert is spoken, not with the first screen.
+      void import("./voice-library")
+        .then((library) => library.speakSample(item.title, library.activeVoiceSettings()))
+        .catch(() => {
+          /* speech is best-effort */
+        });
     }
     showDesktopToast(item.title, item.detail);
   }
