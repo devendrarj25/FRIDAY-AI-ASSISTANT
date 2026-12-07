@@ -114,6 +114,7 @@ import { copyText } from "@/lib/friday/clipboard";
 import { readLocalState, writeState } from "@/lib/friday/persist";
 import { usePreferences } from "@/lib/friday/use-preferences";
 import { resolveUiStyle } from "@/lib/friday/appearance";
+import { isNotableRoute } from "@/lib/friday/capability-runtime";
 /**
  * Conversation + chat, docked directly under the FRIDAY graphic.
  *
@@ -349,6 +350,10 @@ export function ChatDock() {
   });
   const stripRunId = state.activeRunId || liveRun?.id || "";
   const stripBadge = showUsed ? liveRun?.answeredBy?.badge : "";
+  // The route line rides in the answered-by slot: always as the hover text, and in the strip when two models ran or
+  // one stood in for another.
+  const stripRoute = showUsed ? liveRun?.answeredBy?.route : undefined;
+  const stripRouteLine = stripRoute && isNotableRoute(stripRoute) ? stripRoute.reason : "";
   // Installed / reachable models only by default — the same rule the /models
   // page's "Installed" tab applies. "Show every catalog model" opens it up.
   const [modelQuery, setModelQuery] = useState("");
@@ -935,10 +940,12 @@ export function ChatDock() {
             role="status"
             aria-live="polite"
             className="truncate text-meta-sm text-muted-foreground"
+            title={stripRoute?.reason || undefined}
           >
             {statusLabel}
             {engineLabel ? ` · ${engineLabel}` : ""}
             {stripBadge ? ` · ${stripBadge}` : ""}
+            {stripRouteLine ? ` · ${stripRouteLine}` : ""}
           </span>
           {stripRunId ? <TurnTrace runId={stripRunId} /> : null}
         </div>

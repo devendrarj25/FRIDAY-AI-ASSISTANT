@@ -1186,32 +1186,45 @@ function keepAliveValue(raw) {
   return /^[0-9]+(ms|s|m|h)$/.test(text) ? text : null;
 }
 
+/** The plan record (config/chat-tiers.json) unless a caller hands one in; null when it cannot be read. */
+function chatTiersPlan(tiers) {
+  if (tiers !== undefined) return tiers;
+  try {
+    return require("./resource-paths.cjs").readConfigJson("chat-tiers.json", null)?.value;
+  } catch {
+    return null;
+  }
+}
+
 function ollamaKeepAlive({ env = process.env, tiers = undefined } = {}) {
   const fromEnv = keepAliveValue(env.FRIDAY_OLLAMA_KEEP_ALIVE);
   if (fromEnv !== null) return fromEnv;
-  let plan = tiers;
-  if (plan === undefined) {
-    try {
-      plan = require("./resource-paths.cjs").readConfigJson("chat-tiers.json", null)?.value;
-    } catch {
-      plan = null;
-    }
-  }
+  const plan = chatTiersPlan(tiers);
   return keepAliveValue(plan?.ollamaSettings?.keep_alive) ?? KEEP_ALIVE_DEFAULT;
 }
 
 const KEEP_ALIVE_EVICTABLE = "5m";
 
 /**
- * keep_alive for one model: a pinned model (the fast voice/UI model) stays resident (-1); any other model is
- * evictable and is held for at most KEEP_ALIVE_EVICTABLE, or less when the configured window is shorter, so a
- * larger chat model on demand can take its place. FRIDAY_OLLAMA_KEEP_ALIVE still wins for both.
+ * keep_alive for one model: a pinned model (a live voice session's fast model, or one the owner keeps loaded) stays
+ * resident (-1). Otherwise the row of `ollamaSettings.keepAliveByClass` for the model's class (`cls`: fast, best, embed,
+ * vision, other or background; `best` when the caller names none) is the ceiling, the same table the kernel sends from
+ * (kernel/router.py); FRIDAY's own idle sweep unloads sooner on a smaller PC. With no such row (an older plan record) a
+ * model is evictable and is held for at most KEEP_ALIVE_EVICTABLE, or less when the configured window is shorter, so a
+ * larger chat model on demand can take its place. FRIDAY_OLLAMA_KEEP_ALIVE still wins for all of it.
  */
-function ollamaKeepAliveFor(model, { pinned = [], env = process.env, tiers = undefined } = {}) {
+function ollamaKeepAliveFor(
+  model,
+  { pinned = [], env = process.env, tiers = undefined, cls = undefined } = {},
+) {
   const fromEnv = keepAliveValue(env.FRIDAY_OLLAMA_KEEP_ALIVE);
   if (fromEnv !== null) return fromEnv;
   const set = pinned instanceof Set ? pinned : new Set(pinned ?? []);
   if (model && set.has(model)) return -1;
+  const byClass = chatTiersPlan(tiers)?.ollamaSettings?.keepAliveByClass;
+  const classed =
+    byClass && typeof byClass === "object" ? keepAliveValue(byClass[cls ?? "best"]) : null;
+  if (classed !== null) return classed;
   const configured = ollamaKeepAlive({ env, tiers });
   const seconds = (v) => {
     if (typeof v === "number") return v < 0 ? Infinity : v;
@@ -2228,6 +2241,15 @@ const engineJobs = new Set(); // one start/stop per engine at a time
 const startingEngines = new Map(); // engine id -> the child it is bringing up (stopped when its load overruns)
 /** Engines FRIDAY started herself and so may stop again: id -> process id. */
 const managedEngines = new Map();
+/**
+ * The idle stop of an engine FRIDAY started for a model (not Ollama, which stays up as the one cheap server): a start
+ * records it, every routed turn touches it, and the governor's sweep stops it after its idle time
+ * (`engineLifecycle.sweep({ engineTtlMs })`). An engine the owner started is never recorded and never stopped.
+ */
+const engineLifecycle = require("./model-residency.cjs").createEngineLifecycle({
+  ttlMsOf: (_id, extra) => (Number(extra?.engineTtlMs) >= 0 ? Number(extra.engineTtlMs) : Infinity),
+  stop: (id) => stopEngine(id),
+});
 
 /** Stop a process FRIDAY started (the whole tree on Windows). True when the endpoint went down. */
 async function killManaged(id) {
@@ -2819,6 +2841,7 @@ async function startEngineNow(id, options = {}) {
     child.unref();
     if (spec.modelStart?.managed && child.pid) managedEngines.set(id, child.pid);
     const up = await waitUntil(spec.probe, resolved.timeoutMs || 20000);
+    if (up && id !== "ollama") engineLifecycle.noteStarted(id);
     return up
       ? { ok: true, id, running: true, detail: `${cmd} ${args.join(" ")} is answering` }
       : { ok: false, id, running: false, error: `${cmd} started but the endpoint never answered` };
@@ -2826,6 +2849,26 @@ async function startEngineNow(id, options = {}) {
     startingEngines.delete(id);
     engineJobs.delete(id);
   }
+}
+
+/**
+ * A turn routes to this engine: start it when it is down (the lazy start that replaced the boot start), and count the
+ * turn as use so an engine FRIDAY started stays up while it is used. A failed start is an answer, never a throw.
+ */
+async function ensureEngine(id, options = {}) {
+  const spec = ENGINE_CONTROL[id];
+  if (!spec) return { ok: false, id, error: `unknown engine "${id}"` };
+  try {
+    if (await spec.probe()) {
+      engineLifecycle.touch(id);
+      return { ok: true, id, running: true, started: false };
+    }
+  } catch {
+    /* a probe that fails is a down engine */
+  }
+  const started = await startEngine(id, options);
+  if (started?.ok) engineLifecycle.touch(id);
+  return { ...started, started: Boolean(started?.ok) };
 }
 
 /** Stop a local engine for real, when the engine exposes a documented stop. */
@@ -3722,6 +3765,8 @@ module.exports = {
   startEngine,
   stopEngine,
   stopManagedEngines,
+  ensureEngine,
+  engineLifecycle,
   startCore,
   setLoadLane,
   stopCore,

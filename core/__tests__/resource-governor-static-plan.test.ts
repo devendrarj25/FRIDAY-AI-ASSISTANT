@@ -255,10 +255,12 @@ describe("load lease and wiring", () => {
   it("main wires local chat as fixed with a spec and the stop-everything signal to haltAll", async () => {
     const { readFileSync } = await import("node:fs");
     const text = readFileSync(new URL("../../electron/main.cjs", import.meta.url), "utf8");
-    expect(text).toMatch(/fixed: true,\s*spec: \{/);
+    expect(text).toMatch(/fixed: true,[\s\S]{0,400}spec: residency\.specForChat\(\{/);
     expect(text).not.toMatch(/\{ ramGb: fit\.needGb, hint: "cpu" \}/);
     expect(text).toContain('governor.haltAll("stop-everything")');
     expect(text).toContain("governor.resumeAll()");
-    expect(text).toContain("evictModel: (spec) => modelsApi.ollamaUnload(spec.id)");
+    // The eviction goes through the residency evictor: a tag leaves through Ollama, the speech worker by closing.
+    expect(text).toContain("evictModel: modelResidency.createEvictor({");
+    expect(text).toContain("ollamaUnload: (id) => modelsApi.ollamaUnload(id)");
   });
 });

@@ -736,6 +736,14 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "capabilities:start",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "capabilities:stop",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "capabilities:uninstall",
       file: "electron/main.cjs",
     },
@@ -1504,11 +1512,19 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "models:idle-minutes",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "models:import",
       file: "electron/main.cjs",
     },
     {
       channel: "models:inventory",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "models:keep-loaded",
       file: "electron/main.cjs",
     },
     {
@@ -1537,6 +1553,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "models:preview-route",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "models:prewarm",
       file: "electron/main.cjs",
     },
     {
@@ -1601,6 +1621,14 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "models:set-endpoint",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "models:set-idle-minutes",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "models:set-keep-loaded",
       file: "electron/main.cjs",
     },
     {
@@ -9935,8 +9963,8 @@ export const FLOW_REGISTRY = {
       total: 1130,
     },
     ipc: {
-      mapped: 539,
-      total: 539,
+      mapped: 546,
+      total: 546,
     },
     kernel: {
       mapped: 14,

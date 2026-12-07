@@ -120,7 +120,9 @@ const ROUTE_STRATEGIES = [
   "fallback",
   "parallel",
   "race",
+  "hedge",
   "cascade",
+  "cascade-down",
   "pipeline",
   "primary-critic",
   "primary-verifier",
@@ -790,6 +792,38 @@ class ProviderHealthManager {
     return this.state.get(modelId);
   }
 
+  /**
+   * Time to the first words of an answer, per surface. A spoken turn is scored on this, not on the whole duration,
+   * so a long answer never lowers a model's voice score. Also keeps the tokens per second of the last answers.
+   */
+  noteTtft(modelId, surface, ttftMs, tokensPerSecond = null) {
+    if (typeof ttftMs !== "number" || !Number.isFinite(ttftMs) || ttftMs < 0)
+      return this.get(modelId);
+    const entry = this.get(modelId);
+    const key = surface === "voice" ? "voice" : "chat";
+    const ttft = { ...(entry.ttft || {}) };
+    const rows = [...(ttft[key] || []), Math.round(ttftMs)];
+    if (rows.length > 20) rows.shift();
+    ttft[key] = rows;
+    const tps = [...(entry.tpsSamples || [])];
+    if (
+      typeof tokensPerSecond === "number" &&
+      Number.isFinite(tokensPerSecond) &&
+      tokensPerSecond > 0
+    ) {
+      tps.push(Math.round(tokensPerSecond * 10) / 10);
+      if (tps.length > 20) tps.shift();
+    }
+    this.state.set(modelId, { ...entry, modelId, ttft, tpsSamples: tps });
+    return this.state.get(modelId);
+  }
+
+  /** p50 and p95 time to first words for a model on one surface, or nulls when none was measured. */
+  ttftStats(modelId, surface) {
+    const rows = this.get(modelId).ttft?.[surface === "voice" ? "voice" : "chat"] || [];
+    return { count: rows.length, p50Ms: percentile(rows, 50), p95Ms: percentile(rows, 95) };
+  }
+
   /** Stamp a zero-spend probe without changing a cooldown the probe did not open. */
   noteProbe(modelId, now = Date.now()) {
     const entry = this.get(modelId);
@@ -908,6 +942,8 @@ class ProviderHealthManager {
         lastOkAt: entry.lastOkAt || 0,
         latencyMs: entry.latencyMs,
         latencySamples: entry.latencySamples || [],
+        ttft: entry.ttft || {},
+        tpsSamples: entry.tpsSamples || [],
         recoveryProbe: entry.recoveryProbe || null,
         breaker: entry.breaker || "CLOSED",
         nextStep: entry.nextStep || "",
@@ -941,6 +977,8 @@ class ProviderHealthManager {
         latencyMs: entry.latencyMs,
         p50Ms: percentile(entry.latencySamples, 50),
         p95Ms: percentile(entry.latencySamples, 95),
+        ttftVoiceP50Ms: percentile(entry.ttft?.voice, 50),
+        ttftChatP50Ms: percentile(entry.ttft?.chat, 50),
         evidence: entry.evidence || null,
       })),
     };
@@ -990,7 +1028,8 @@ function describe(model, health, now = Date.now()) {
   const caps = capabilitiesOf(model);
   const qualityProfile = modelCapabilities.resolveQualityProfile
     ? modelCapabilities.resolveQualityProfile(model, caps, {
-        latencyMs: state?.latencyMs,
+        // Speed is time to first words once a spoken turn measured it: a long answer is not a slow model.
+        latencyMs: percentile(state?.ttft?.voice, 50) ?? state?.latencyMs,
         failures: state?.failures,
       })
     : null;
@@ -1038,6 +1077,8 @@ function describe(model, health, now = Date.now()) {
     failures: state?.failures || 0,
     lastFailureAt: state?.lastFailureAt || 0,
     latencyMs: state?.latencyMs ?? model.latencyMs ?? null,
+    // Measured time to first words (spoken turns are scored on it, not on the whole duration).
+    ttftMs: percentile(state?.ttft?.voice, 50) ?? model.ttftMs ?? null,
     available: !(state && state.cooldownUntil > now),
     spendCapUsd: Number(model.spendCapUsd ?? model.meta?.spendCapUsd) || 0,
   };
@@ -1313,9 +1354,12 @@ function scoreModel(
 
   // Proven behaviour & Latency
   if (model.health === "available") score += 1.2;
-  if (model.latencyMs) score += Math.max(-1, 1 - model.latencyMs / 2000);
+  // A spoken turn is scored on time to first words, not on the whole duration: a long answer must not cost a model
+  // its voice score. Typed chat keeps the duration.
+  const speedMs = surface === "voice" && model.ttftMs ? model.ttftMs : model.latencyMs;
+  if (speedMs) score += Math.max(-1, 1 - speedMs / 2000);
   if (surface === "voice") {
-    if (model.latencyMs) score += Math.max(-1, 1 - model.latencyMs / 2000) * 2;
+    if (speedMs) score += Math.max(-1, 1 - speedMs / 2000) * 2;
     score += (qp.speedScore || 0) * 4;
     if (role === "fast") score += 2;
     // Two local brains: a quick spoken side line goes to the fast model, the real answer to the main one.
@@ -1330,7 +1374,7 @@ function scoreModel(
     score += (qp.chatScore || qp.reasoningScore || 0.5) * 2;
     if ((qp.chatScore || 0) >= 0.8) score += 1;
   }
-  if (requirements.maxLatencyMs && model.latencyMs && model.latencyMs > requirements.maxLatencyMs) {
+  if (requirements.maxLatencyMs && speedMs && speedMs > requirements.maxLatencyMs) {
     score -= 3;
   }
   if (requirements.contextK && model.contextK && model.contextK >= requirements.contextK) {
@@ -3659,7 +3703,519 @@ function fanoutLanes(models, hardware = {}) {
   };
 }
 
+// ------------------------------------------------------- execution shapes ---
+/**
+ * HOW a turn is answered once the candidates are known. The route (mode, privacy, billing, ranking) decides WHICH
+ * models may answer; the shape decides how those models are run. The shapes are the same for chat and voice, and
+ * the pure `executionPlan` below picks one; `executeRoute` (route-executor.cjs) runs it.
+ *   single        the first candidate only.
+ *   fallback      one after another, the next only when the one before failed (today's behaviour, the default).
+ *   cascade-up    local (cheap) first, escalate to cloud on a failure, a time-out, or (when asked) a weak answer.
+ *   cascade-down  cloud first, local on a failure, a time-out, or no network.
+ *   hedge         leg B starts only when leg A has said nothing for the hedge delay; the first words win.
+ *   race          legs start together; the first valid words win; the others are cancelled.
+ *   ensemble      explicit only: legs run together, the first accepted answer streams, a judge may replace it.
+ * The contract copy in src/lib/friday/model-routing-contract.ts lists the same shapes in the same order.
+ */
+const ROUTE_SHAPES = [
+  "single",
+  "fallback",
+  "cascade-up",
+  "cascade-down",
+  "hedge",
+  "race",
+  "ensemble",
+];
+
+/** The strategies whose roles (critic, verifier, judge, pipeline stages) the collaboration path already runs. */
+const ROLE_STRATEGIES = new Set([
+  "pipeline",
+  "primary-critic",
+  "primary-verifier",
+  "candidate-judge",
+]);
+
+/**
+ * Per task policy, keyed by task class. `shape` is what auto uses; an explicit strategy or a per task override wins
+ * over it. `legCap` is the most legs the shape may use (2 by default, 3 at most). `hedgeDelayMs` null means "from
+ * measured first-word times". Defaults keep today's order: only the full spoken answer hedges, and only when a safe
+ * second leg exists. The numbers are proposals to tune on a real PC, not measurements.
+ */
+const ROUTE_POLICY = Object.freeze({
+  chat: Object.freeze({ shape: "fallback", legCap: 2, localFirst: false, hedgeDelayMs: null }),
+  code: Object.freeze({ shape: "fallback", legCap: 2, localFirst: false, hedgeDelayMs: null }),
+  reasoning: Object.freeze({ shape: "fallback", legCap: 2, localFirst: false, hedgeDelayMs: null }),
+  vision: Object.freeze({ shape: "fallback", legCap: 2, localFirst: false, hedgeDelayMs: null }),
+  tools: Object.freeze({ shape: "fallback", legCap: 2, localFirst: false, hedgeDelayMs: null }),
+  "speech-quick": Object.freeze({
+    shape: "fallback",
+    legCap: 2,
+    localFirst: true,
+    hedgeDelayMs: null,
+  }),
+  "speech-full": Object.freeze({
+    shape: "hedge",
+    legCap: 2,
+    localFirst: false,
+    hedgeDelayMs: null,
+  }),
+});
+const ROUTE_POLICY_TASKS = Object.freeze(Object.keys(ROUTE_POLICY));
+const HARD_LEG_CAP = 3;
+
+/** The policy row a turn falls under: a spoken turn by its lane, a typed turn by its task. */
+function policyClassOf(task, surface, lane) {
+  if (surface === "voice") return normaliseLane(lane) === "quick" ? "speech-quick" : "speech-full";
+  const t = normaliseRoutingTask(task);
+  if (t === "coding") return "code";
+  if (t === "vision") return "vision";
+  if (t === "tools") return "tools";
+  if (t === "reasoning" || t === "research") return "reasoning";
+  return "chat";
+}
+
+function isLocalLeg(model) {
+  return model?.type === "local" || model?.kind === "local" || modelAccess.isLocalModel(model);
+}
+
+/** A local model counts as ready (no load to wait for) only when the engine says it is resident. */
+function isResidentModel(model, input = {}) {
+  if (!isLocalLeg(model)) return true;
+  if (typeof input.isResident === "function") return input.isResident(model) === true;
+  return model?.meta?.resident === true;
+}
+
+function legOf(model, input, role) {
+  const local = isLocalLeg(model);
+  const resident = isResidentModel(model, input);
+  return {
+    id: model.id,
+    model,
+    role,
+    cloud: !local,
+    local,
+    cost: local ? "local" : classifyAccess(model),
+    resident,
+    cold: local && !resident,
+    label: model.displayName || model.label || model.id,
+    // How this leg is started: "first" runs as the walk reaches it; "together" starts with the group; "hedge" starts
+    // after the hedge delay; "queued" waits until the legs before it have failed.
+    start: "first",
+  };
+}
+
+/**
+ * HEDGE POLICY. May a second leg run beside the first for this turn, and which kinds of leg are acceptable? The
+ * answer never depends on the surface alone: a spoken turn may hedge too, but never to the cloud when the prompt is
+ * SENSITIVE, the owner chose local-only, or the PC is offline. Pass `legs` (the candidate legs) to ask whether a
+ * safe second leg exists; without them the answer is whether the turn may hedge at all.
+ * The renderer mirror is `hedgeAllowed` in src/lib/friday/model-routing-contract.ts and is pinned equal to this.
+ */
+function hedgeAllowed(surface, ctx = {}) {
+  if (surface !== "voice" && surface !== "chat") return false;
+  const mode = normaliseRouteMode(ctx.mode);
+  if (mode === "manual" && ctx.pinnedCount === 1) return false;
+  const cloudOk =
+    ctx.sensitive !== true &&
+    ctx.offline !== true &&
+    mode !== "local-only" &&
+    ctx.paidOnly !== true;
+  if (!Array.isArray(ctx.legs)) return true;
+  const legs = ctx.legs.filter(
+    (leg) => leg && (leg.cloud ? cloudOk : !(mode === "cloud-only" && cloudOk)),
+  );
+  if (legs.length < 2) return false;
+  // The second leg: free or local, or paid only when paid access is open; a local one only when already resident.
+  return legs.slice(1).some((leg) => {
+    if (!leg.cloud) return leg.resident === true;
+    if (leg.cost === "free") return true;
+    return ctx.paidOpen === true;
+  });
+}
+
+/** Whether a collaboration (second opinion across 2 to 3 models) may run; a spoken turn never waits for one. */
+function ensembleAllowed(surface, ctx = {}) {
+  if (surface === "voice") return false;
+  return ctx.sensitive !== true || ctx.cloudLegs === false;
+}
+
+function shapeForStrategy(strategy, { cloudFirst = false } = {}) {
+  const s = normaliseStrategy(strategy);
+  if (s === "single") return "single";
+  if (s === "fallback") return "fallback";
+  if (s === "cascade") return cloudFirst ? "cascade-down" : "cascade-up";
+  if (s === "cascade-down") return "cascade-down";
+  if (s === "hedge") return "hedge";
+  if (s === "race") return "race";
+  if (s === "parallel" || ROLE_STRATEGIES.has(s)) return "ensemble";
+  return null; // auto
+}
+
+/** Rounds the hedge delay from this turn's measured first-word times; the watchdog owns the floor and ceiling. */
+function hedgeDelayFor(leg, surface, health, policyMs) {
+  const p95 = health?.ttftStats ? health.ttftStats(leg.id, surface).p95Ms : null;
+  return require("./stream-watchdog.cjs").hedgeDelayMs({
+    surface,
+    model: leg.model,
+    coldLoad: leg.cold,
+    p95Ms: p95,
+    policyMs,
+  });
+}
+
+/**
+ * The pure plan for one turn: which shape, which legs in which order, and the limits. Candidates are models the
+ * route already passed through both firewalls; this function only ever removes legs, never adds a model, and it
+ * removes every cloud leg for a SENSITIVE or private turn, an offline PC, and local-only mode, in every shape.
+ *
+ * input: { models, mode, strategy, surface, task, lane, sensitive, offline, requirements, qualityTarget,
+ *          cloudFirst, pinned, taskShapes, isResident, health, hardware, canRunTogether,
+ *          paid: { policy, costPolicy, paidEnabled, firewallAllowsPaid, budgetAllows } }
+ */
+function executionPlan(input = {}) {
+  const surface = input.surface === "voice" ? "voice" : "chat";
+  const mode = normaliseRouteMode(input.mode || input.routeMode);
+  const requirements = normalizeRoutingRequirements(input.requirements || {});
+  const sensitive =
+    input.sensitive === true ||
+    !modelAccess.cloudAllowed(requirements.privacy) ||
+    input.qualityTarget === "private";
+  const offline = input.offline === true;
+  const cloudAllowed = !sensitive && !offline && mode !== "local-only";
+  const refused = [];
+  const refuse = (model, why) => refused.push({ id: model?.id || null, reason: why });
+  const paidOpen = paidLaneOpen(input.paid || {});
+  const pinned = Array.isArray(input.pinned) ? input.pinned.filter(Boolean) : [];
+
+  // 1. Locality: nothing a firewall removed comes back, and a private or offline turn has no cloud leg at all.
+  const pool = [];
+  for (const model of input.models || []) {
+    if (!model || !model.id) continue;
+    if (!isLocalLeg(model) && !cloudAllowed) {
+      refuse(
+        model,
+        sensitive
+          ? "private turn: no cloud leg"
+          : offline
+            ? "offline: no cloud leg"
+            : "local-only mode",
+      );
+      continue;
+    }
+    if (isLocalLeg(model) && mode === "cloud-only" && cloudAllowed) {
+      refuse(model, "cloud-only mode");
+      continue;
+    }
+    pool.push(model);
+  }
+  const legsAll = pool.map((model) => legOf(model, input, "answer"));
+  const cloudFirst = input.cloudFirst === true || input.cloudFirstMode === true;
+
+  // 2. Shape: the owner's explicit strategy, then a per task override, then the task policy.
+  const policyClass = policyClassOf(input.task, surface, input.lane);
+  const policy = ROUTE_POLICY[policyClass];
+  const asked = shapeForStrategy(input.strategy, { cloudFirst });
+  const override = input.taskShapes && input.taskShapes[policyClass];
+  let shape = asked || (ROUTE_SHAPES.includes(override) ? override : null);
+  let weakEscalation = false;
+  if (!shape) {
+    if (mode === "hybrid") {
+      shape = cloudFirst ? "cascade-down" : "cascade-up";
+    } else if (mode === "multi" && legsAll.length >= 2) {
+      shape = "race";
+    } else if (mode === "manual" && pinned.length === 1) {
+      shape = "single";
+    } else {
+      shape = policy.shape;
+    }
+  }
+  if (normaliseStrategy(input.strategy) === "cascade") weakEscalation = true;
+  const viaCollaboration = ROLE_STRATEGIES.has(normaliseStrategy(input.strategy));
+  let degradedFrom = null;
+  const degrade = (to, why) => {
+    degradedFrom = degradedFrom || shape;
+    shape = to;
+    refuse(null, `${degradedFrom}: ${why}`);
+  };
+  // A spoken turn never waits for a second opinion across models.
+  if (surface === "voice" && shape === "ensemble")
+    degrade("hedge", "a spoken turn does not run an ensemble");
+  const cap = Math.max(1, Math.min(Number(input.legCap) || policy.legCap || 2, HARD_LEG_CAP));
+
+  // 3. Order. A spoken turn never waits for a cold load while another leg can answer: a cold local leg goes last.
+  let ordered = legsAll;
+  if (shape === "cascade-up")
+    ordered = [...legsAll.filter((l) => l.local), ...legsAll.filter((l) => l.cloud)];
+  else if (shape === "cascade-down")
+    ordered = [...legsAll.filter((l) => l.cloud), ...legsAll.filter((l) => l.local)];
+  else if (policy.localFirst && shape !== "single")
+    ordered = [...legsAll.filter((l) => l.local), ...legsAll.filter((l) => l.cloud)];
+  if (surface === "voice") {
+    ordered = [...ordered.filter((l) => !l.cold), ...ordered.filter((l) => l.cold)];
+  }
+  if (!ordered.length) {
+    return {
+      shape: "single",
+      legs: [],
+      hedgeDelayMs: 0,
+      budget: { maxLegs: 0 },
+      reason: "no model can answer this turn",
+      refused,
+      sensitive,
+      cloudAllowed,
+      offline,
+      surface,
+      policyClass,
+      degradedFrom: null,
+      weakEscalation: false,
+      viaCollaboration,
+      paidOpen,
+    };
+  }
+
+  // 4. Legs by shape. Extra concurrent legs must be free or local, or pass the paid gate; never a cold local load.
+  const extraOk = (leg) => leg.local || leg.cost === "free" || paidOpen;
+  let legs;
+  let hedgeDelay = 0;
+  if (shape === "single") {
+    legs = ordered.slice(0, 1);
+  } else if (shape === "fallback") {
+    legs = ordered;
+  } else if (shape === "cascade-up" || shape === "cascade-down") {
+    // A paid tier stays in the walk (it is the route's own order after a failure); the executor refuses it as a
+    // speculative escalation when paid access is off or the budget is spent.
+    legs = ordered;
+    for (const leg of ordered.slice(1)) {
+      if (!extraOk(leg))
+        refuse(leg.model, "paid escalation leg: paid access is off or the budget is spent");
+    }
+  } else if (shape === "hedge") {
+    const a = ordered[0];
+    const b = ordered.slice(1).find((leg) => {
+      if (!extraOk(leg)) {
+        refuse(leg.model, "hedge leg: paid access is off or the budget is spent");
+        return false;
+      }
+      if (leg.local && !leg.resident) {
+        refuse(leg.model, "hedge leg: a hedge never starts a cold model load");
+        return false;
+      }
+      return true;
+    });
+    if (!b) {
+      legs = ordered;
+      degrade("fallback", "no safe second leg for a hedge");
+    } else {
+      const rest = ordered.filter((leg) => leg !== a && leg !== b);
+      legs = [
+        { ...a, start: "first" },
+        { ...b, role: "hedge", start: "hedge" },
+        ...rest.map((l) => ({ ...l, start: "queued" })),
+      ];
+      hedgeDelay = hedgeDelayFor(
+        a,
+        surface,
+        input.health,
+        input.hedgeDelayMs ?? policy.hedgeDelayMs,
+      );
+      if (hedgeDelay === 0) {
+        // Leg A itself is a cold local load: do not hedge on it; B answers first when A is slow to load.
+        degrade("fallback", "the first leg is a cold local load");
+        legs = ordered;
+      }
+    }
+  } else {
+    // race and ensemble: the legs that may start together, the rest queue behind them.
+    const together = [];
+    const queued = [];
+    let coldStarted = 0;
+    const locals = [];
+    for (const leg of ordered) {
+      if (together.length >= cap) {
+        queued.push(leg);
+        continue;
+      }
+      if (together.length > 0 && !extraOk(leg)) {
+        // Not started beside another leg; it still waits behind them as a plain fallback.
+        refuse(leg.model, `${shape} leg: paid access is off or the budget is spent`);
+        queued.push(leg);
+        continue;
+      }
+      if (leg.local) {
+        if (surface === "voice" && leg.cold && together.length > 0) {
+          queued.push(leg);
+          continue;
+        }
+        if (leg.cold && coldStarted >= 1) {
+          queued.push(leg);
+          continue;
+        }
+        if (locals.length >= 1) {
+          const fits =
+            typeof input.canRunTogether === "function"
+              ? input.canRunTogether([...locals.map((l) => l.model), leg.model]) === true
+              : fanoutLanes([...locals.map((l) => l.model), leg.model], input.hardware).sequential
+                  .length === 0;
+          if (!fits) {
+            queued.push(leg);
+            continue;
+          }
+        }
+        if (leg.cold) coldStarted += 1;
+        locals.push(leg);
+      }
+      together.push(leg);
+    }
+    if (together.length < 2) {
+      legs = [...together, ...queued];
+      degrade("fallback", `${shape} needs two legs that can run together`);
+    } else {
+      legs = [
+        ...together.map((leg, i) => ({
+          ...leg,
+          start: "together",
+          role: shape === "race" ? "racer" : "peer",
+          slot: i,
+        })),
+        ...queued.map((leg) => ({ ...leg, start: "queued" })),
+      ];
+    }
+  }
+  // 5. Limits.
+  const legCountTogether = legs.filter((l) => l.start === "together").length;
+  const concurrent =
+    shape === "race" || shape === "ensemble" ? legCountTogether : shape === "hedge" ? 2 : 1;
+  const firstWordsMs =
+    shape === "cascade-up" || shape === "cascade-down"
+      ? Math.max(
+          2 * require("./stream-watchdog.cjs").HEDGE_FLOOR_MS,
+          surface === "voice" ? 6000 : 15000,
+        )
+      : 0;
+  const names = legs.map((l) => l.label);
+  return {
+    shape,
+    legs,
+    hedgeDelayMs: hedgeDelay,
+    budget: {
+      maxLegs: legs.length,
+      concurrent,
+      // The most speculative (not needed for a turn that works) legs one turn may start.
+      extraLegs: shape === "hedge" ? 1 : Math.max(0, legCountTogether - 1),
+      firstWordsMs,
+      perLegMs: shape === "ensemble" ? 120000 : 0,
+      overallMs: shape === "ensemble" ? 180000 : 0,
+    },
+    reason: publicDecision(
+      shape === "hedge"
+        ? `hedge: ${names[0]} first; ${names[1]} starts if no words in ${(hedgeDelay / 1000).toFixed(1)} s`
+        : `${shape}: ${names.slice(0, HARD_LEG_CAP).join(", ")}`,
+    ),
+    refused,
+    sensitive,
+    cloudAllowed,
+    offline,
+    surface,
+    policyClass,
+    degradedFrom,
+    weakEscalation,
+    viaCollaboration,
+    paidOpen,
+  };
+}
+
+/** The plain line shown in the "answered by" slot after a turn: what ran and why. Never carries a key or a prompt. */
+function routeLine(summary = {}) {
+  const legs = Array.isArray(summary.legs) ? summary.legs : [];
+  const label = (leg) => leg?.label || leg?.modelId || "a model";
+  const winner = legs.find((leg) => leg.outcome === "won");
+  const first = legs[0];
+  const failed = legs.filter((leg) => leg.outcome === "failed" || leg.outcome === "timeout");
+  const stopped = legs.filter((leg) => leg.outcome === "lost");
+  let line = "";
+  if (!winner) line = "";
+  else if (summary.shape === "hedge" && stopped.length) {
+    line = `${label(first)} was slow to start, so ${label(winner)} answered first.`;
+  } else if (summary.shape === "hedge" && legs.length > 1 && winner === first) {
+    line = `${label(winner)} answered before the backup was needed.`;
+  } else if (summary.shape === "race" && stopped.length) {
+    line = `Race: ${label(winner)} answered first; ${stopped.map(label).join(", ")} stopped.`;
+  } else if (summary.shape === "ensemble") {
+    const answered = legs.filter((leg) => leg.outcome === "won" || leg.outcome === "answered");
+    line = `Ensemble: ${answered.length} models answered; ${label(winner)} first.`;
+  } else if (
+    (summary.shape === "cascade-up" || summary.shape === "cascade-down") &&
+    winner !== first
+  ) {
+    line = failed.length
+      ? `${label(first)} was not available, so ${label(winner)} answered.`
+      : `${label(first)} first, then ${label(winner)} for a fuller answer.`;
+  } else if (failed.length) {
+    line = `${failed.map(label).join(", ")} failed, so ${label(winner)} answered.`;
+  } else {
+    line = `${label(winner)} answered.`;
+  }
+  if (summary.sensitive) line += " Stayed on this PC.";
+  else if (summary.offline) line += " Offline, so only models on this PC were used.";
+  return publicDecision(line);
+}
+
+/** The public route record carried by chat:done: no prompt, no key, no hidden reasoning. */
+function publicRoute(summary = {}) {
+  return {
+    strategy: summary.shape || "fallback",
+    lane: summary.lane || null,
+    legs: (summary.legs || []).map((leg) => ({
+      modelId: leg.modelId,
+      role: leg.role || "answer",
+      outcome: leg.outcome,
+      ttftMs: typeof leg.ttftMs === "number" ? leg.ttftMs : null,
+    })),
+    reason: routeLine(summary),
+  };
+}
+
+/**
+ * Measured signals for the kernel's own ranking: what syncKernelModels adds to each model's options so the kernel
+ * rank_key sees real numbers (it read none before). Voice reads time to first words, chat reads throughput.
+ */
+function kernelSignalsFor(modelId, health) {
+  if (!health || typeof health.get !== "function") return {};
+  const state = health.get(modelId);
+  const out = {};
+  const voice = percentile(state?.ttft?.voice, 50);
+  const chat = percentile(state?.ttft?.chat, 50);
+  if (voice != null) out.ttft_ms = voice;
+  const avg = state?.latencySamples?.length
+    ? Math.round(state.latencySamples.reduce((a, b) => a + b, 0) / state.latencySamples.length)
+    : state?.latencyMs;
+  if (typeof avg === "number" && avg > 0) out.avg_ms = avg;
+  if (chat != null) out.chat_ttft_ms = chat;
+  const attempts = (state?.latencySamples?.length || 0) + (state?.failures || 0);
+  if (attempts >= 3) {
+    out.reliability = Math.round(((state.latencySamples?.length || 0) / attempts) * 100) / 100;
+  }
+  return out;
+}
+
+/** Run a planned route: see route-executor.cjs. Loaded on first use so the router stays light. */
+function executeRoute(options) {
+  return require("./route-executor.cjs").executeRoute(options);
+}
+
 module.exports = {
+  ROUTE_SHAPES,
+  ROUTE_POLICY,
+  ROUTE_POLICY_TASKS,
+  policyClassOf,
+  executionPlan,
+  executeRoute,
+  hedgeAllowed,
+  ensembleAllowed,
+  shapeForStrategy,
+  routeLine,
+  publicRoute,
+  kernelSignalsFor,
   blipRetry,
   cleanReplyCap,
   smallerReplyCap,

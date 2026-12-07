@@ -368,6 +368,8 @@ You need **at least one**: a local model, or a cloud key from [section 9](#9-con
   4. Search a model by name in the search box (Enter or **Search online** also looks in the Hugging Face index) or **Import & Connect** to add your own `.gguf` file.
 - **Local engines FRIDAY finds by herself** once they are running: Ollama (port 11434), LM Studio (1234, with a model loaded), llama.cpp (8080), vLLM (8000), LocalAI (8081), Jan, KoboldCpp (5001), GPT4All (4891, with its Local API Server turned on). Their models appear when the engine answers.
 
+**Installed is not loaded.** FRIDAY loads a model only when a turn needs it, keeps it while you use it and lets it go after an idle time that depends on your PC (an 8 GB PC without a graphics card keeps one chat model for a short time, a large PC keeps more for longer). The same holds for plugins, tools and MCP servers: they start when their work needs them and stop when idle, and Stop everything ends all of them. On the **Models** page, **Keep loaded** keeps one model in memory and **Release after idle** (Short, Normal, Long) sets how long the others stay; in **Settings**, the routing mode and shape (local only, cloud only, local then cloud, cloud then local, together, best by task) apply to chat and voice alike. These were tested on Linux with fakes; real load times on your Windows PC are unverified.
+
 **What you should see:** in **Friday (Main Window)** the model picker lists the model. Pick it, type "hello", press send, and an answer streams in.
 
 ### 8.2 The voice packages (hearing and speaking)

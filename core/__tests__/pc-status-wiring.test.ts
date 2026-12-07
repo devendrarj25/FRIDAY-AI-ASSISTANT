@@ -83,16 +83,26 @@ describe("main process: leases at the heavy load sites", () => {
 
   it("moves to the next model on a refusal without marking the model unhealthy", () => {
     const at = main.indexOf("if (result.resourceRefused) {");
-    const health = main.indexOf("providerHealth.noteFailure(model.id, {", at);
+    // The failure bookkeeping (noteChatLegFailure) is the one place that marks a model unhealthy; the refusal is handled
+    // before it is reached, in the walk and, for a planned route, by the executor (skipped-refused, no failure noted).
+    const health = main.indexOf(
+      "noteChatLegFailure({ requestId, model, result, candidates, failures })",
+      at,
+    );
     expect(at).toBeGreaterThan(0);
     expect(health).toBeGreaterThan(at);
     expect(main.slice(at, health)).toContain("index += 1;\n        continue;");
+    expect(read("electron/route-executor.cjs")).toContain('st.row.outcome = "skipped-refused";');
     expect(main).toContain("else if (!result.cancelled && !result.resourceRefused) {");
   });
 
   it("warms the fast chat model only through the prefetch slot", () => {
+    // The warm is a prewarm request; the prewarm's own `warm` goes through the prefetch slot and never waits on a real load.
     expect(main).toMatch(
-      /return loadLeases\.runLoad\("prefetch", \(\) => modelsApi\.ollamaWarm\(tag\)\);[\s\S]{0,80}\.catch\(\(\) => \{/,
+      /warm: \(\{ tag \}\) => \{[\s\S]{0,200}loadLeases\s*\.runLoad\("prefetch", \(\) => modelsApi\.ollamaWarm\(tag\)\)/,
+    );
+    expect(main).toMatch(
+      /void localChatTag\(\)\s*\.then\(\(tag\) => \{\s*if \(tag\) modelPrewarm\.request\(\{ trigger: "voice-mode"[\s\S]{0,120}\.catch\(\(\) => \{/,
     );
     // The prefetch slot is the only fire-and-forget warm; the one other call is the lease's own load, which
     // uses the shared plan keep_alive, never a hard-coded duration.

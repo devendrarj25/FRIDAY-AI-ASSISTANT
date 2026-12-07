@@ -291,7 +291,10 @@ describe("main process wiring (source pins)", () => {
     );
     expect(main).toContain('governor?.note("render-process-gone"');
     expect(main).toMatch(/governor\?\.note\(\s*"child-process-gone"/);
-    expect(main).toMatch(/if \(governor && !governor\.allowsPrefetch\(\)\) return;/);
+    // A prewarm is a speed-up, never worth memory: the governor must allow a prefetch and Stop everything must be off.
+    expect(main).toContain(
+      "allowed: () => !governor || (governor.allowsPrefetch() && !governor.status().halted)",
+    );
   });
 
   it("shares the video memory reading and the speech release instead of probing again", () => {

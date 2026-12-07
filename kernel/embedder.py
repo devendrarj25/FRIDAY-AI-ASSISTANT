@@ -58,10 +58,29 @@ def reset() -> None:
     global _failed_until
     _failed_until = 0.0
     _loaded.clear()
+    _used_at.clear()
 
 
 TUNED_SETTING = "brain.learn.embedder"
 _loaded: dict[str, object] = {}
+# When each tuned model was last used. A tuned sentence-embedding model holds hundreds of MB, so it is released after
+# ``capability_ttl.idle_seconds("embedder", 120)`` without a search and loaded again by the next one.
+_used_at: dict[str, float] = {}
+_EMBEDDER_IDLE_S = 120.0
+_clock = time.monotonic  # tests replace it
+
+
+def sweep_loaded(now: float | None = None) -> list[str]:
+    """Drop every tuned model idle past its time; the names released (the next use loads it again)."""
+    import capability_ttl  # lazy: stays out of the import path of a kernel that never tunes
+
+    limit = capability_ttl.idle_seconds("embedder", _EMBEDDER_IDLE_S)
+    moment = _clock() if now is None else now
+    gone = [key for key in list(_loaded) if moment - _used_at.get(key, moment) >= limit]
+    for key in gone:
+        _loaded.pop(key, None)
+        _used_at.pop(key, None)
+    return gone
 
 
 def _roots() -> list[Path]:
@@ -126,11 +145,13 @@ def find_tuned(wanted: str, root: Path | str | None = None) -> tuple[str, Path] 
 
 def _tuned_scores(folder: Path, batch: list[str]) -> list[float]:
     key = str(folder)
+    sweep_loaded()
     model = _loaded.get(key)
     if model is None:
         from sentence_transformers import SentenceTransformer
 
         model = _loaded[key] = SentenceTransformer(key)
+    _used_at[key] = _clock()
     vectors = model.encode(batch, convert_to_numpy=True, show_progress_bar=False)  # type: ignore[attr-defined]
     rows = [[float(x) for x in vec] for vec in vectors]
     return [round(_cosine(rows[0], vec), 6) for vec in rows[1:]]
@@ -152,6 +173,16 @@ def _noop() -> None:
     return None
 
 
+def _embed_keep_alive() -> str | int:
+    """The keep_alive sent with /api/embed: the router's one table (embed class), else two minutes."""
+    try:
+        import router  # lazy: the kernel has it loaded already, a bare import of this module does not need it
+
+        return router.embed_keep_alive()
+    except Exception:  # noqa: BLE001 — a missing router must never stop a search
+        return "2m"
+
+
 async def rank(query: str, texts: list[str], model: str = "", base: str = BASE) -> dict:
     """Similarity of each text to the query, in the order given, or ``{"ok": False, "reason": ...}``."""
     global _failed_until
@@ -166,16 +197,30 @@ async def rank(query: str, texts: list[str], model: str = "", base: str = BASE) 
     tuned = find_tuned(wanted) if tuned_enabled() else None
     if tuned is not None:
         # A tuned model that cannot load (no sentence-transformers here, a broken folder) leaves the Ollama path as is.
-        with contextlib.suppress(Exception):
-            scores = await asyncio.to_thread(_tuned_scores, tuned[1], batch)
-            return {"ok": True, "model": wanted, "tuned": tuned[0], "scores": scores}
+        # Loading one is a model load like any other: the governor's lease is asked for first, and only a load that is
+        # really needed (the model is not resident) asks.
+        resident = str(tuned[1]) in _loaded
+        tuned_state, tuned_release = ("none", _noop) if resident else await _take_lease()
+        if tuned_state == "refused":
+            return {"ok": False, "reason": "the app is busy loading models; the original order stands"}
+        try:
+            with contextlib.suppress(Exception):
+                scores = await asyncio.to_thread(_tuned_scores, tuned[1], batch)
+                return {"ok": True, "model": wanted, "tuned": tuned[0], "scores": scores}
+        finally:
+            tuned_release()
     state, release = await _take_lease()
     if state == "refused":
         # Not a model fault: nothing is remembered as failed, the next search asks the governor again.
         return {"ok": False, "reason": "the app is busy loading models; the original order stands"}
     try:
         async with httpx.AsyncClient(timeout=20) as client:
-            resp = await client.post(f"{base}/api/embed", json={"model": wanted, "input": batch})
+            # keep_alive: the embedding model is used in bursts, so it leaves memory soon after (2 minutes by
+            # default, keepAliveByClass.embed in config/chat-tiers.json), not after Ollama's five or the chat window.
+            resp = await client.post(
+                f"{base}/api/embed",
+                json={"model": wanted, "input": batch, "keep_alive": _embed_keep_alive()},
+            )
         if resp.status_code != 200:
             raise RuntimeError(f"HTTP {resp.status_code}")
         vectors = resp.json().get("embeddings")

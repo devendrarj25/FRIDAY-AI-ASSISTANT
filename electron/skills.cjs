@@ -12,11 +12,15 @@
 const fs = require("fs");
 const path = require("path");
 
-const browser = require("./browser.cjs");
-const sandbox = require("./sandbox.cjs");
-const documents = require("./document-extract.cjs");
-const tenderExtract = require("./tender-extract.cjs");
-const live = require("./browser-live.cjs");
+const { lazyModule } = require("./lazy-module.cjs");
+
+// These load the first time a skill that needs them runs, not when this file is read: the browser, the sandbox and the
+// document readers cost 60 to 90 ms each to compile, and most sessions never use most of them.
+const browser = lazyModule(() => require("./browser.cjs"));
+const sandbox = lazyModule(() => require("./sandbox.cjs"));
+const documents = lazyModule(() => require("./document-extract.cjs"));
+const tenderExtract = lazyModule(() => require("./tender-extract.cjs"));
+const live = lazyModule(() => require("./browser-live.cjs"));
 
 function speakableBuiltinError(value) {
   if (typeof value === "string" && value.trim()) return value.trim();

@@ -107,7 +107,8 @@ describe("speed on a real PC: GPU speech, a model that stays loaded", () => {
 
   it("Ollama keeps the model loaded between turns and Auto mode warms it", () => {
     const router = read("kernel/router.py");
-    expect(router).toContain('"keep_alive": ollama_keep_alive()');
+    // The turn's keep_alive is the class row of the one table for the model it calls (keepAliveByClass, pins -1).
+    expect(router).toContain('"keep_alive": ollama_keep_alive(model)');
     expect(router).toContain("FRIDAY_OLLAMA_KEEP_ALIVE");
     const main = read("electron/main.cjs");
     expect(main).toContain("function warmFastChatModel()");

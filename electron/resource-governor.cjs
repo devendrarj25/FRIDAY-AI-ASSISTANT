@@ -32,6 +32,16 @@
  *  9. Apps        Child apps (ComfyUI, MCP servers, sandbox engines) start and stop in the `app` lane and picture,
  *                 video and music jobs in the `generation` lane: same caps, queues, holds, deadlines and stop-everything.
  *
+ * 10. Residency Idle models leave memory by class, not only under pressure: every tick (rate limited to `sweepEveryMs`)
+ *                 a resident model nothing holds a lease on, that is not pinned, is evicted once it has been idle for
+ *                 its class's time (`ttlMsFor`, config/capability-ttl.json by PC tier; 0 under high or critical
+ *                 pressure), through the same `evictModel` action; `actions.unloadIdleByClass` does the same for models
+ *                 an engine holds that no lease booked, and `actions.idleSweep` lets the engines and workers the owner
+ *                 of each kind started (a managed engine, the wake worker) stop on their own idle time. The tier's soft
+ *                 goals (a memory margin, a cap on resident chat models: `getResidency`) make `planLoad` evict more idle
+ *                 models, never refuse one that fits. A pinned model (`isPinned`) is never swept. `onHalt` hooks (and `onResume` ones)
+ *                 run on Stop everything (and when it lifts).
+ *
  * Pure apart from the injected readers, actions and clock, so every rule is tested without Electron. It owns no
  * timer: main.cjs calls `tick()` and `onLag()` from the timers that already run (loop-lag windows).
  */
@@ -142,6 +152,16 @@ function vramLevel(freeMb, totalMb) {
   return "ok";
 }
 
+/** Two model tags are the same model when they differ only by case or a trailing `:latest`. */
+const sameTag = (a, b) => {
+  const n = (v) =>
+    String(v ?? "")
+      .trim()
+      .toLowerCase()
+      .replace(/:latest$/, "");
+  return n(a) !== "" && n(a) === n(b);
+};
+
 const worse = (a, b) => (LEVEL_ORDER[a] >= LEVEL_ORDER[b] ? a : b);
 
 /**
@@ -171,6 +191,11 @@ function createIdleTracker({ now = () => Date.now(), minIdleMs = 45_000 } = {}) 
       for (const id of [...seen.keys()]) if (!present.has(id)) seen.delete(id);
       return idle;
     },
+    /** How long a model has gone unused as far as this tracker has seen (0 when it was not seen or just moved). */
+    idleMs(id) {
+      const entry = seen.get(String(id));
+      return entry ? Math.max(0, now() - entry.since) : 0;
+    },
   };
 }
 
@@ -199,6 +224,42 @@ async function unloadIdleOllama({ ollamaRunning, ollamaUnload, tracker, busyOwne
   const idle = tracker.observe(running.models.filter((m) => !busy.has(m.id)));
   for (const id of idle) await ollamaUnload(id);
   return idle.length > 0 ? true : "pending";
+}
+
+/**
+ * Unload the Ollama models whose idle time (by class and PC tier) is over, whatever the memory pressure. The idle time
+ * is measured by the tracker (the engine's own "expires at" stamp has not moved since it was first seen, so any use
+ * resets it). `specOf(tag)` names the planned row of a model (its role gives the class), `ttlMsFor(spec)` the idle time
+ * of that class on this PC, `isPinned(spec)` keeps the voice model of a live voice session and the owner's keep-loaded
+ * models. A model a chat turn holds is never touched. Resolves true when something was unloaded, "pending" when models
+ * are resident but none has outlived its time yet, false when Ollama is not answering or nothing is resident.
+ */
+async function unloadIdleOllamaByClass({
+  ollamaRunning,
+  ollamaUnload,
+  tracker,
+  busyOwners = [],
+  ttlMsFor,
+  isPinned = () => false,
+  specOf = () => null,
+}) {
+  const running = await ollamaRunning();
+  if (!running?.ok || !running.models?.length) return false;
+  const busy = busyModelTags(busyOwners);
+  const mine = running.models.filter((m) => !busy.has(m.id));
+  tracker.observe(mine);
+  let freed = false;
+  for (const m of mine) {
+    const spec = specOf(m.id) || { id: m.id, role: "other" };
+    if (isPinned(spec) === true) continue;
+    const ttl = Number(ttlMsFor(spec));
+    if (!Number.isFinite(ttl) || ttl < 0) continue;
+    if (tracker.idleMs(m.id) >= ttl) {
+      await ollamaUnload(m.id);
+      freed = true;
+    }
+  }
+  return freed ? true : "pending";
 }
 
 /** One cancellation token: a signal for fetch and workers plus a flag. */
@@ -261,6 +322,14 @@ function createResourceGovernor({
   reserveBytes = undefined,
   displayReserve = displayReserveMb,
   getNetwork = () => null,
+  // Residency (electron/model-residency.cjs governorOptions): the idle time of a spec by class and tier, the pin rule
+  // and the tier's soft goals. Without `ttlMsFor` no class sweep runs and the governor behaves as before.
+  ttlMsFor = null,
+  isPinned = (spec) => spec?.pinned === true,
+  getResidency = () => null,
+  sweepEveryMs = 15_000,
+  onHalt = null,
+  onResume = null,
   netBusyTtlMs = INTERACTIVE_TTL_MS,
   bulkShare = BULK_SHARE_BUSY,
   bulkFloorBps = BULK_FLOOR_BPS,
@@ -291,6 +360,8 @@ function createResourceGovernor({
   // Slow pressure work (the video-memory probe, unloading models) runs outside `serial`, each action once at a time.
   let probing = false;
   let unloading = false;
+  let sweeping = false;
+  let lastSweepAt = -Infinity;
   const actionRunning = new Set();
 
   let lag = { p99Ms: 0, maxMs: 0, paused: false, calm: 0 };
@@ -413,7 +484,14 @@ function createResourceGovernor({
 
   /** The planned capacity: this PC's totals less the video memory the display keeps. Never changes a model's size. */
   function planCapacity() {
-    const capacity = loadManager.capacityFromFacts(safeFacts(), { reserveBytes });
+    const base = loadManager.capacityFromFacts(safeFacts(), { reserveBytes });
+    let extras = null;
+    try {
+      extras = base ? getResidency() : null;
+    } catch {
+      extras = null;
+    }
+    const capacity = base && extras && typeof extras === "object" ? { ...base, ...extras } : base;
     if (!capacity || !(capacity.vramTotalBytes > 0)) return capacity;
     const reserve = Math.max(
       0,
@@ -592,7 +670,9 @@ function createResourceGovernor({
   const plannedSpecOf = (id) => {
     try {
       const rows = getPlannedSpecs();
-      return (Array.isArray(rows) ? rows : []).find((r) => r && r.id === id) || {};
+      const list = Array.isArray(rows) ? rows : [];
+      // An exact id first, then the tag as Ollama spells it (case and `:latest` do not matter).
+      return list.find((r) => r && r.id === id) || list.find((r) => r && sameTag(r.id, id)) || {};
     } catch {
       return {};
     }
@@ -627,12 +707,15 @@ function createResourceGovernor({
     const list = [];
     for (const l of held) {
       // A lease of the same or better rank, or one that cannot be paused, is in use and is never evicted.
-      const pinned = l.spec.pinned === true || !allowPreempt || l.rank <= rank || !preemptable(l);
+      const pinned =
+        isPinned(l.spec) === true || !allowPreempt || l.rank <= rank || !preemptable(l);
       list.push(specFor(l.spec, l.rank, { pinned, lastUsed: l.beatAt }));
       byLease.set(l.spec.id, l);
     }
     for (const r of standing) {
-      list.push(specFor(r.spec, r.rank, { pinned: r.spec.pinned === true, lastUsed: r.lastUsed }));
+      list.push(
+        specFor(r.spec, r.rank, { pinned: isPinned(r.spec) === true, lastUsed: r.lastUsed }),
+      );
       byResident.set(r.spec.id, r);
     }
     const plan = loadManager.planLoad(spec, list, capacity);
@@ -655,6 +738,25 @@ function createResourceGovernor({
     residents.delete(lease.spec.id);
     residents.set(lease.spec.id, { spec: lease.spec, rank: lease.rank, lastUsed: now() });
     while (residents.size > RESIDENT_MAX) residents.delete(residents.keys().next().value);
+  }
+
+  /**
+   * Book a model that is resident without a lease of its own (the recall embedder, a model another process loaded):
+   * evictable, never pinned by this call, and swept after its class's idle time like any resident. A spec already
+   * booked is only touched.
+   */
+  function noteResident(spec, priority = "background") {
+    if (!spec || typeof spec !== "object" || !spec.id) return false;
+    const rank = Object.hasOwn(RANK, priority) ? RANK[priority] : RANK.background;
+    const id = String(spec.id);
+    const entry = residents.get(id);
+    if (entry) {
+      entry.lastUsed = now();
+      return true;
+    }
+    residents.set(id, { spec: { ...spec, id }, rank, lastUsed: now() });
+    while (residents.size > RESIDENT_MAX) residents.delete(residents.keys().next().value);
+    return true;
   }
 
   /** The model is being used now: it becomes the most recently used resident. */
@@ -723,6 +825,17 @@ function createResourceGovernor({
     };
   }
 
+  /** A spec booked beside a free-memory placement: its weight and place are the option that was granted. */
+  function bookedSpec(req, chosen) {
+    const bytes = (chosen.option.vramMb + chosen.option.ramMb) * 1024 * 1024;
+    return {
+      ...req.bookSpec,
+      id: String(req.bookSpec.id ?? req.owner),
+      weightBytes: bytes > 0 ? bytes : req.bookSpec.weightBytes,
+      placement: { kind: chosen.option.vramMb > 0 ? "gpu" : "cpu" },
+    };
+  }
+
   function grant(req, rank, chosen) {
     const id = `lease-${(seq += 1)}`;
     const t = now();
@@ -747,7 +860,9 @@ function createResourceGovernor({
       spec:
         req.spec && typeof req.spec === "object"
           ? { ...req.spec, id: String(req.spec.id ?? req.owner) }
-          : null,
+          : req.bookSpec && typeof req.bookSpec === "object"
+            ? bookedSpec(req, chosen)
+            : null,
       resident: req.resident === true,
       preempt: req.preempt === "cancel" ? "cancel" : "pause",
       handle: null,
@@ -1159,6 +1274,10 @@ function createResourceGovernor({
         await safely(lease.onPause, "halt");
       }
     }
+    // Everything that lives beside the governor (extension workers, MCP children, prewarm timers, race legs) stops too.
+    for (const hook of Array.isArray(onHalt) ? onHalt : onHalt ? [onHalt] : []) {
+      await safely(hook, reason);
+    }
   }
 
   /** Stop everything is over: holds lift, paused leases resume and waiting work moves again. */
@@ -1166,6 +1285,9 @@ function createResourceGovernor({
     if (!halted) return serial(async () => undefined);
     halted = false;
     record("resume-all", "stop everything lifted");
+    for (const hook of Array.isArray(onResume) ? onResume : onResume ? [onResume] : []) {
+      void safely(hook);
+    }
     return serial(async () => {
       await applyHolds();
       await drain();
@@ -1253,6 +1375,70 @@ function createResourceGovernor({
     record("unload-idle", `${why}; ${parts.join(" ") || "nothing to free"}`);
   }
 
+  /**
+   * The class idle sweep. Runs on the tick whatever the pressure level (rate limited to `sweepEveryMs`): a resident model
+   * nobody holds a lease on, that is not pinned, is evicted once it has been idle for its class's time. Models an engine
+   * holds that no lease booked go through `actions.unloadIdleByClass`, and engines or workers the owner of each kind
+   * started through `actions.idleSweep`. Nothing runs without `ttlMsFor`, and a sweep never overlaps itself.
+   */
+  async function sweepIdle() {
+    if (typeof ttlMsFor !== "function" || halted || sweeping) return;
+    if (now() - lastSweepAt < sweepEveryMs) return;
+    sweeping = true;
+    lastSweepAt = now();
+    try {
+      const held = [...leases.values()].filter((l) => l.state !== "cancelled");
+      const inUse = new Set(held.filter((l) => l.spec).map((l) => l.spec.id));
+      const busy = {
+        busyOwners: held.map((l) => l.owner),
+        busyKinds: [...new Set(held.map((l) => l.kind))],
+        level,
+        ttlMsFor: (spec) => ttlMsFor(spec, { level }),
+        isPinned,
+      };
+      const freed = [];
+      for (const [id, entry] of [...residents]) {
+        if (inUse.has(id) || isPinned(entry.spec) === true) continue;
+        let ttl;
+        try {
+          ttl = Number(ttlMsFor(entry.spec, { level }));
+        } catch {
+          continue;
+        }
+        if (!Number.isFinite(ttl) || ttl < 0 || now() - entry.lastUsed < ttl) continue;
+        residents.delete(id);
+        const run = Promise.resolve(safely(actions.evictModel, entry.spec));
+        if (!(await within(run, actionTimeoutMs)))
+          record("unload-slow", `${id} did not unload in time`);
+        freed.push(id);
+        record(
+          "model-idle-unload",
+          `${id} (idle ${Math.round((now() - entry.lastUsed) / 1000)} s, ${level})`,
+        );
+      }
+      for (const [name, fn] of [
+        ["models", actions.unloadIdleByClass],
+        ["engines", actions.idleSweep],
+      ]) {
+        if (typeof fn !== "function" || actionRunning.has(`sweep:${name}`)) continue;
+        actionRunning.add(`sweep:${name}`);
+        const run = Promise.resolve()
+          .then(() => fn(busy))
+          .then(
+            (value) => {
+              if (value === true || (Array.isArray(value) && value.length)) freed.push(name);
+            },
+            (error) => record("unload-failed", `${name}: ${String(error?.message || error)}`),
+          )
+          .finally(() => actionRunning.delete(`sweep:${name}`));
+        if (!(await within(run, actionTimeoutMs))) record("unload-slow", `${name} sweep is slow`);
+      }
+      if (freed.length) record("idle-sweep", `${level}; freed ${freed.join(", ")}`);
+    } finally {
+      sweeping = false;
+    }
+  }
+
   /** Read the card again, bounded and one at a time; a probe that hangs only means the old reading is used. */
   async function probeVram() {
     if (probing || typeof refreshVram !== "function") return;
@@ -1319,6 +1505,7 @@ function createResourceGovernor({
         unloading = false;
       }
     }
+    await sweepIdle();
     await serial(async () => {
       await applyHolds();
       await drain();
@@ -1357,6 +1544,17 @@ function createResourceGovernor({
   }
 
   // ---------------------------------------------------------------- status
+  /** The idle time of a spec in ms for the status (null = never, or no class table). */
+  function idleLimitOf(spec) {
+    if (typeof ttlMsFor !== "function") return null;
+    try {
+      const v = Number(ttlMsFor(spec, { level }));
+      return Number.isFinite(v) ? v : null;
+    } catch {
+      return null;
+    }
+  }
+
   function status() {
     const t = now();
     const { ram, vram } = readings();
@@ -1426,6 +1624,9 @@ function createResourceGovernor({
           inUse: r.inUse,
           lastUsed: r.lastUsed,
           bytes: loadManager.totalBytesOf(r.spec),
+          pinned: isPinned(r.spec) === true,
+          idleMs: r.inUse ? 0 : Math.max(0, t - r.lastUsed),
+          ttlMs: idleLimitOf(r.spec),
           tokensPerSecond: speed === null ? null : Math.round(speed * 10) / 10,
         };
       }),
@@ -1471,6 +1672,8 @@ function createResourceGovernor({
     haltAll,
     resumeAll,
     touch: touchResident,
+    noteResident,
+    sweepIdle,
     status,
     level: () => level,
     allowsPrefetch: () =>
@@ -1485,6 +1688,8 @@ module.exports = {
   createIdleTracker,
   busyModelTags,
   unloadIdleOllama,
+  unloadIdleOllamaByClass,
+  sameTag,
   memoryLevel,
   vramLevel,
   vramHeadroomMb,

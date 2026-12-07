@@ -28,12 +28,29 @@ import {
   ROUTE_MODE_HINTS,
   ROUTE_STRATEGIES,
   ROUTE_STRATEGY_LABELS,
+  type RouteStrategy,
 } from "@/lib/friday/model-registry";
 import { useModelRegistry } from "@/lib/friday/use-model-registry";
 import { modelById, type RoutingTask } from "@/lib/friday/model-catalog";
 import { Field, EditField, SelectField } from "@/components/friday/settings/fields";
 import { shouldRememberChats } from "@/lib/friday/settings-runtime";
 import { toast } from "sonner";
+
+/** One plain line per shape: what runs, and in what order, for a chat or a spoken turn. */
+const ROUTE_STRATEGY_HINTS: Record<RouteStrategy, string> = {
+  auto: "FRIDAY picks the shape for the task.",
+  single: "One model answers.",
+  fallback: "The best model answers; the next one steps in if it fails.",
+  parallel: "Picked models answer together, one result is kept.",
+  race: "Picked models start together and the first good answer wins.",
+  hedge: "A backup starts only if the first model is slow to begin.",
+  cascade: "A quick local model first, a stronger or cloud one if the answer is weak.",
+  "cascade-down": "Cloud first, a local model if the cloud is slow, offline or fails.",
+  pipeline: "One model drafts, the next refines.",
+  "primary-critic": "One model answers, another reviews it.",
+  "primary-verifier": "One model answers, another verifies it.",
+  "candidate-judge": "Several answer, one model judges.",
+};
 
 /**
  * AI settings — extracted from src/routes/settings.tsx without changing the
@@ -372,6 +389,8 @@ export function AISettings() {
               size="sm"
               variant={registry.strategy === strategy ? "default" : "outline"}
               className="h-7 px-3 text-xs"
+              title={ROUTE_STRATEGY_HINTS[strategy]}
+              aria-pressed={registry.strategy === strategy}
               onClick={() => modelRegistry.setStrategy(strategy)}
             >
               {ROUTE_STRATEGY_LABELS[strategy]}
@@ -380,7 +399,8 @@ export function AISettings() {
         </div>
         <p className="mt-2 text-note text-muted-foreground">
           Auto keeps one answer, and a second-opinion run stays parallel until you pick another
-          shape.
+          shape. Chat and voice follow the same mode and shape.{" "}
+          {ROUTE_STRATEGY_HINTS[registry.strategy]}
         </p>
       </div>
 

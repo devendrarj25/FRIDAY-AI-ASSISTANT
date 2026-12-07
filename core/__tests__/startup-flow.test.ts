@@ -161,9 +161,9 @@ describe("runStartupFlow", () => {
     expect(report.blockers).toContain("kernel is not responding");
   });
 
-  it("with no services.json, starts every engine that canStart", async () => {
+  it("with no services.json, starts only Ollama at boot and leaves the other engines to their first turn", async () => {
     const started: string[] = [];
-    await startup.runStartupFlow({
+    const report = await startup.runStartupFlow({
       totalGb: 16,
       workspaceRoot: null,
       boot: () => {},
@@ -171,6 +171,7 @@ describe("runStartupFlow", () => {
       engineStatus: async () => [
         { id: "ollama", name: "Ollama", running: false, canStart: true, hint: null },
         { id: "llamacpp", name: "llama.cpp", running: false, canStart: true, hint: null },
+        { id: "lmstudio", name: "LM Studio", running: false, canStart: true, hint: null },
         { id: "jan", name: "Jan", running: false, canStart: false, hint: "manual" },
       ],
       startEngine: async (id: string) => {
@@ -180,16 +181,25 @@ describe("runStartupFlow", () => {
       kernelAlive: async () => true,
       routableModels: async () => 1,
     });
-    expect(started).toEqual(["ollama", "llamacpp"]);
+    // Installed engines are never the same as running engines: llama.cpp and LM Studio start on the first turn that
+    // routes to them (models.cjs ensureEngine) and stop after their idle time; the report names them.
+    expect(started).toEqual(["ollama"]);
+    expect(report.lazyEngines).toEqual(["llamacpp", "lmstudio"]);
   });
 
-  it("starts the engines together, so a slow one does not hold the others", async () => {
+  it("starts the engines the owner listed together, so a slow one does not hold the others", async () => {
     const order: string[] = [];
     let releaseSlow: () => void = () => undefined;
     const slow = new Promise<void>((resolve) => (releaseSlow = resolve));
+    const listed = fs.mkdtempSync(path.join(os.tmpdir(), "friday-startup-parallel-"));
+    fs.mkdirSync(path.join(listed, "config"), { recursive: true });
+    fs.writeFileSync(
+      path.join(listed, "config", "services.json"),
+      JSON.stringify({ autoStart: ["ollama", "llamacpp"] }),
+    );
     const run = startup.runStartupFlow({
       totalGb: 16,
-      workspaceRoot: null,
+      workspaceRoot: listed,
       boot: () => {},
       listCapabilities: async () => ({ items: [], counts: {} }),
       engineStatus: async () => [

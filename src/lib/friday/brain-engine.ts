@@ -62,7 +62,7 @@ import { taskPreference } from "./brain/task-routing";
 import { modelRegistry as usageRegistry } from "./model-registry";
 import {
   createRoutingContract,
-  hedgeAllowed,
+  ensembleAllowed,
   normaliseCostPolicy,
   NO_LIVE_MODEL,
   noLiveModelLine,
@@ -584,6 +584,8 @@ export type AnsweredBy = {
   badge?: string;
   auto?: boolean;
   chain?: { modelId?: string; display: string; reason: string }[];
+  /** How the turn was routed: the shape and one plain line (no prompt, no key). Absent for a plain single answer. */
+  route?: { strategy: string; reason: string };
   line: string;
   parts?: string[];
 };
@@ -1511,8 +1513,12 @@ class BrainStore {
       run.stages.forEach((stage) => {
         if (stage.state !== "skipped") stage.state = "done";
       });
-      if (event.answeredBy?.line) this.noteAnsweredBy(run, event.answeredBy);
-      else if (event.modelId) this.noteRealModel(run, event.modelId);
+      if (event.answeredBy?.line) {
+        const route = event.route?.reason
+          ? { strategy: event.route.strategy, reason: event.route.reason }
+          : undefined;
+        this.noteAnsweredBy(run, route ? { ...event.answeredBy, route } : event.answeredBy);
+      } else if (event.modelId) this.noteRealModel(run, event.modelId);
       this.reconcileRun(run);
 
       // VERIFY → REPAIR. A rejected answer is not handed to the owner as the
@@ -2868,7 +2874,7 @@ class BrainStore {
     this.finishTurnStep(run, "done");
     if (
       collaboration.warranted &&
-      hedgeAllowed(surface) &&
+      ensembleAllowed(surface, { sensitive: turnSensitive }) &&
       desktop.parallelChat &&
       !turnSensitive
     ) {
@@ -2878,6 +2884,8 @@ class BrainStore {
         system: cognition.system,
         modelIds,
         cognition,
+        ...(ownerText ? { ownerText } : {}),
+        ...(options.routeMode ? { routeMode: options.routeMode } : {}),
       });
       if (handled) return;
     }
@@ -3094,7 +3102,15 @@ class BrainStore {
     requestId: string,
     desktop: NonNullable<typeof window.friday>,
     decision: CollaborationDecision,
-    dispatch: { task: string; system: string; modelIds: string[]; cognition: Cognition },
+    dispatch: {
+      task: string;
+      system: string;
+      modelIds: string[];
+      cognition: Cognition;
+      /** What the owner brought into the turn: every leg's egress check must see what a single turn would. */
+      ownerText?: string;
+      routeMode?: string;
+    },
   ): Promise<boolean> {
     this.push(
       "info",
@@ -3110,6 +3126,9 @@ class BrainStore {
         task: dispatch.task,
         system: dispatch.system,
         history: this.historyForModel(run.id),
+        // The same words a single turn sends for the cloud gate, so each leg is screened exactly like one turn.
+        ...(dispatch.ownerText ? { ownerText: dispatch.ownerText } : {}),
+        ...(dispatch.routeMode ? { routeMode: dispatch.routeMode } : {}),
         count: decision.count,
         reason: decision.reason,
         qualityTarget: usageRegistry.getSnapshot().qualityTarget,

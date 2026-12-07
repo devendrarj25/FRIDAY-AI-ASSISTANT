@@ -335,6 +335,45 @@ const scheduler = startupScheduler.createStartupScheduler({
   },
   log: (message) => log(message),
 });
+// Model residency (electron/model-residency.cjs): which local models stay loaded, for how long and what pins them, by
+// class and by this PC's tier. One table (config/capability-ttl.json and config/chat-tiers.json) for the governor, the
+// engines and the kernel; nothing here loads a model.
+const modelResidency = require("./model-residency.cjs");
+const residency = modelResidency.createResidency({
+  // The PC's total memory and video memory from the last hardware probe (the tier is set from the same probe).
+  getFacts: () => {
+    try {
+      const card = lastHardware && Array.isArray(lastHardware.gpus) ? lastHardware.gpus[0] : null;
+      const ramGb = Number(lastHardware?.memory?.totalGb) || 0;
+      return ramGb > 0
+        ? {
+            ramGb,
+            vramGb: card && Number(card.vramTotalMb) > 0 ? Number(card.vramTotalMb) / 1024 : 0,
+          }
+        : null;
+    } catch {
+      return null;
+    }
+  },
+  getPower: () => {
+    try {
+      const snapshot = typeof pressureMonitor !== "undefined" && pressureMonitor?.snapshot();
+      return snapshot ? { onBattery: Boolean(snapshot.onBattery), saver: false } : null;
+    } catch {
+      return null;
+    }
+  },
+  log: (line) => log(line),
+});
+/** Tell the scheduler and the residency policy the PC's tier at the same moment. */
+function applyPcTier(tier) {
+  scheduler.setTier(tier);
+  try {
+    residency.setTier(tier);
+  } catch {
+    /* the residency policy reads the tier from the PC's facts instead */
+  }
+}
 // Every helper FRIDAY starts and tracks (speech worker, wake word, sandbox and plugin runs, model servers) runs at
 // below-normal priority from its first instruction, so none of them competes with the window while it loads.
 appLifecycle.onTrackedSpawn((role, child) => {
@@ -544,6 +583,12 @@ const LAZY_MODULES = new Set([
   "install-inventory",
   "local-sources",
   "voice-pins",
+  // Skills, tools, modules and agents load their runner (sandbox, browser, document extractors) on first use, so these
+  // four are read only when a skill, tool, module or agent is asked for (electron/lazy-module.cjs).
+  "skills",
+  "tools",
+  "modules",
+  "agents",
 ]);
 function loadNamed(name, load) {
   if (LAZY_MODULES.has(name) && process.env.FRIDAY_READINESS !== "1") {
@@ -1026,7 +1071,7 @@ function adoptHardware(hw) {
   exportCoreBudget(hw);
   offerGpuToSpeech(hw);
   try {
-    scheduler.setTier(startupScheduler.tierFromHardware(hw));
+    applyPcTier(startupScheduler.tierFromHardware(hw));
   } catch {
     /* the tier stays */
   }
@@ -1041,7 +1086,7 @@ function seedHardwareFromDisk() {
   hardwareAt = 0;
   exportCoreBudget(saved);
   try {
-    scheduler.setTier(startupScheduler.tierFromHardware(saved));
+    applyPcTier(startupScheduler.tierFromHardware(saved));
   } catch {
     /* the tier stays */
   }
@@ -2364,6 +2409,8 @@ async function waitForKernel(timeoutMs = 20000) {
             coreWiring.onKernelReady();
             // The kernel starts locked down; hand it the owner's real policy.
             void pushBillingToKernel();
+            // The desktop's enabled-module set becomes the kernel's: nothing is imported there until a module is called.
+            void syncKernelModules();
             serviceHealth.invalidate();
           }
           return true;
@@ -2375,6 +2422,39 @@ async function waitForKernel(timeoutMs = 20000) {
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
   return false;
+}
+
+/**
+ * Send the kernel the modules the owner has enabled (config/capabilities.json is the one store; the kernel's own manifest
+ * flags are only a default). The kernel imports nothing now: a module loads on its first call and leaves after its idle
+ * time. A failure only means the kernel keeps its own default until the next start.
+ */
+async function syncKernelModules() {
+  try {
+    const roots = capabilityRoots();
+    const items = (capabilityIndex.list(roots).items || []).filter(
+      (item) => item.tree === "modules" && item.enabled,
+    );
+    const names = [
+      ...new Set(
+        items
+          .map((item) =>
+            String(
+              item.name ||
+                String(item.id || "")
+                  .split("/")
+                  .filter(Boolean)
+                  .pop(),
+            ),
+          )
+          .filter(Boolean),
+      ),
+    ];
+    return await kernelRequest("module.sync", { enabled: names }, 8000);
+  } catch (error) {
+    log(`module.sync failed: ${error?.message || error}`);
+    return null;
+  }
 }
 
 /**
@@ -2617,14 +2697,20 @@ function stopOwnedProcesses() {
 }
 
 function stopChat(requestId) {
-  const socket = activeChats.get(requestId);
-  if (!socket) return;
-  socket.__fridayCancelled = true;
-  activeChats.delete(requestId);
-  try {
-    socket.close(1000, "cancelled");
-  } catch {
-    // The socket may already be closing.
+  // A turn that runs more than one model at once (hedge, race, ensemble) has one socket per leg, named
+  // `<requestId>-h<n>` (electron/route-executor.cjs legIdFor): Stop reaches all of them.
+  const legPrefix = `${requestId}-h`;
+  for (const id of [...activeChats.keys()]) {
+    if (id !== requestId && !(typeof id === "string" && id.startsWith(legPrefix))) continue;
+    const socket = activeChats.get(id);
+    if (!socket) continue;
+    socket.__fridayCancelled = true;
+    activeChats.delete(id);
+    try {
+      socket.close(1000, "cancelled");
+    } catch {
+      // The socket may already be closing.
+    }
   }
 }
 
@@ -3168,6 +3254,63 @@ function setModelSelection(ids) {
   const next = Array.isArray(ids) ? ids.map((id) => String(id || "").trim()).filter(Boolean) : [];
   writeSettings({ ...readSettings(), modelSelection: next });
   send("models:selection", { ids: next });
+  // Picking another model is the surest sign it is needed next: it loads ahead of the first turn (tier permitting).
+  prewarmModelFor("model-switch", next);
+  return { ids: next };
+}
+
+/** The Ollama tag of a routable local model (by its id or its tag); null for a cloud model or one not listed. */
+function ollamaTagOfModel(id) {
+  const want = String(id || "").trim();
+  if (!want) return null;
+  const row = (routableCache.models || []).find(
+    (m) => m && (m.id === want || m.meta?.modelName === want),
+  );
+  if (row && row.type === "local" && row.meta?.providerId === "ollama")
+    return row.meta.modelName || null;
+  return row ? null : want.includes(":") && !want.includes("/") ? want : null;
+}
+
+/** Ask the prewarm to load the first selected local model for a trigger. Never throws, never blocks. */
+function prewarmModelFor(trigger, ids, idleForMs = Infinity) {
+  try {
+    const tag = (Array.isArray(ids) ? ids : []).map(ollamaTagOfModel).find(Boolean);
+    if (!tag || !modelPrewarm) return { status: "skipped", reason: "no-local-model" };
+    return modelPrewarm.request({ trigger, tag, role: "best", idleForMs });
+  } catch {
+    return { status: "skipped", reason: "error" };
+  }
+}
+
+/** The models the owner asked to keep loaded (the per-model "keep loaded" toggle); nothing is pinned by default. */
+function ownerKeepLoaded() {
+  const raw = readSettings().modelKeepLoaded;
+  return Array.isArray(raw) ? raw.map((id) => String(id || "").trim()).filter(Boolean) : [];
+}
+/** The owner's "release after idle" minutes (1..60, Normal 10). Scales every idle time of the residency table. */
+function ownerIdleMinutes() {
+  const n = Number(readSettings().modelIdleMinutes);
+  return Number.isFinite(n) ? Math.min(60, Math.max(1, Math.round(n))) : 10;
+}
+function setOwnerIdleMinutes(minutes) {
+  const next = residency.setIdleMinutes(minutes);
+  writeSettings({ ...readSettings(), modelIdleMinutes: next });
+  return { minutes: next };
+}
+function applyKeepLoaded() {
+  residency.setIdleMinutes(ownerIdleMinutes());
+  const ids = ownerKeepLoaded();
+  residency.setOwnerPins([...ids, ...ids.map(ollamaTagOfModel).filter(Boolean)]);
+  return ids;
+}
+function setKeepLoaded(ids) {
+  const next = [
+    ...new Set(
+      (Array.isArray(ids) ? ids : []).map((id) => String(id || "").trim()).filter(Boolean),
+    ),
+  ].slice(0, 16);
+  writeSettings({ ...readSettings(), modelKeepLoaded: next });
+  applyKeepLoaded();
   return { ids: next };
 }
 
@@ -3703,6 +3846,8 @@ async function leaseLocalModel({ model, request, hardwareOffload, requestId }) {
     const { placement, option } = loadLeases.placementOf(fit);
     const priority = request?.routingSurface === "voice" ? "voice" : "chat";
     const ollamaTag = model.meta?.providerId === "ollama" ? model.meta?.modelName : null;
+    // A real turn needs this model: a prewarm of it was a hit, and prewarms of other models no longer matter.
+    if (ollamaTag) modelPrewarm?.noteUse(ollamaTag);
     const taken = await loadLeases.acquire({
       // `chat:<Ollama tag>` for an Ollama model: the idle unload compares it with the tag Ollama reports.
       owner: `chat:${model.meta?.providerId === "ollama" && model.meta?.modelName ? model.meta.modelName : model.id}`,
@@ -3714,16 +3859,16 @@ async function leaseLocalModel({ model, request, hardwareOffload, requestId }) {
       // The planned size and placement are kept: the governor plans from this PC's total memory (the model load
       // manager) and free memory only holds or refuses; the model is never moved to the CPU to squeeze in.
       fixed: true,
-      spec: {
-        id: ollamaTag || model.id,
+      // The planned row of this model (its real weights, cache and window, matched by tag) when the setup plan has
+      // one, else this PC's fit; pinned only while a voice session is live or the owner asked to keep it loaded.
+      spec: residency.specForChat({
+        tag: ollamaTag || model.id,
         role: "chat",
-        weightBytes: fit.needGb * 1024 ** 3,
-        kvFixedBytes: 0,
-        kvBytesPerToken: 0,
-        ctx: 0,
+        fit,
         placement,
-        pinned: false,
-      },
+        rows: plannedSpecRows(),
+        engine: ollamaTag ? "ollama" : model.meta?.providerId,
+      }),
       resident: Boolean(ollamaTag),
       options: [option],
     });
@@ -3734,7 +3879,11 @@ async function leaseLocalModel({ model, request, hardwareOffload, requestId }) {
     // a different placement would only make the engine load it twice.
     const tag = model.meta?.providerId === "ollama" ? model.meta?.modelName : null;
     if (tag && !taken.shrunk) {
+      const loadStartedAt = Date.now();
       const warmed = await loadLeases.runLoad(priority, () => modelsApi.ollamaWarm(tag));
+      // The measured seconds of a cold load (a rolling median per model): the next turn's progressive answer and the
+      // prewarm read it, never an invented number.
+      if (warmed.ran) coldLoadStats.record(tag, Date.now() - loadStartedAt);
       if (!warmed.ran) {
         taken.lease?.release();
         const line = `${model.displayName || model.label || model.id} was not loaded: other models are still loading.`;
@@ -3749,6 +3898,16 @@ async function leaseLocalModel({ model, request, hardwareOffload, requestId }) {
   } catch (error) {
     log(`chat ${requestId}: the load lease failed (${error?.message || error}); loading as before`);
     return nothing;
+  }
+}
+
+/** The ModelSpec rows the setup plan recorded for this PC (empty when none, or the file cannot be read). */
+function plannedSpecRows() {
+  try {
+    const rows = require("./ollama-env.cjs").recordedSpecs(paths.root());
+    return Array.isArray(rows) ? rows : [];
+  } catch {
+    return [];
   }
 }
 
@@ -3805,6 +3964,9 @@ async function streamOnceRaw({
   collect = false,
   hardwareOffload = null,
   coldLoad = false,
+  // A leg of a planned route (electron/route-executor.cjs): its words and tool notices go to the executor, which
+  // decides when they reach the owner. Without one the pieces are sent to the window as before.
+  sink = null,
 }) {
   // BILLING FIREWALL — the last gate before a CHAT request leaves this
   // machine. Every caller of a chat turn (chat, agents, tools, workflows,
@@ -3990,14 +4152,18 @@ async function streamOnceRaw({
             }
           }
           if (message.data?.tool) watchdog.progress();
-          if (message.data?.tool && !collect) {
+          if (message.data?.tool && (sink || !collect)) {
             const name = String(message.data.tool).slice(0, 120);
             if (name) {
-              send("chat:tool", {
-                requestId,
-                modelId: message.data.modelId || model.id,
-                name,
-              });
+              if (sink) {
+                sink.tool(name);
+              } else {
+                send("chat:tool", {
+                  requestId,
+                  modelId: message.data.modelId || model.id,
+                  name,
+                });
+              }
             }
           }
           if (message.data?.delta) {
@@ -4012,7 +4178,10 @@ async function streamOnceRaw({
                 received = true;
                 watchdog.progress();
               }
-              if (collect) {
+              if (sink) {
+                collected += text;
+                sink.delta(text, { modelId: message.data.modelId || model.id });
+              } else if (collect) {
                 collected += text;
               } else {
                 send("chat:delta", {
@@ -4062,6 +4231,508 @@ async function streamOnceRaw({
 }
 
 /**
+ * Record one failed leg of a chat turn: the model's health and cooldown, its access record, the catalogue when it was
+ * removed, and the owner-facing failure row. Shared by the one-after-another walk and the planned route (hedge, race,
+ * cascade, ensemble), so a failure is judged the same way however the turn was run. Returns the health verdict.
+ */
+function noteChatLegFailure({ requestId, model, result, candidates, failures }) {
+  const noted = providerHealth.noteFailure(model.id, {
+    message: result.error,
+    modelId: model.id,
+    provider: model.providerId || model.meta?.providerId || "",
+    kind: model.type === "local" ? "local" : "cloud",
+    elapsedMs: result.latencyMs,
+    path: "/chat",
+  });
+  providerHealth.noteDecision({
+    modelId: model.id,
+    why: noted.nextStep || noted.category,
+    outcome: noted.category,
+    latencyMs: result.latencyMs,
+  });
+  // OpenRouter's free-model daily cap belongs to the account, not to one
+  // model: the others on it would fail the same way, so they rest too and the
+  // turn goes to another provider at once instead of trying each in turn.
+  if (noted.category === "daily_limit" && /free-models-per-day/i.test(String(result.error))) {
+    for (const sibling of candidates) {
+      if (
+        sibling.id !== model.id &&
+        sibling.providerId === model.providerId &&
+        sibling.access === "free"
+      ) {
+        providerHealth.noteFailure(sibling.id, {
+          message: result.error,
+          modelId: sibling.id,
+          provider: sibling.providerId || "",
+          kind: "cloud",
+          path: "/chat",
+        });
+      }
+    }
+  }
+  if (noted.delist) {
+    model.status = "unavailable";
+    if (model.meta) model.meta.loaded = false;
+    routableCache = {
+      ...routableCache,
+      models: (routableCache.models || []).map((row) =>
+        row.id === model.id
+          ? { ...row, status: "unavailable", meta: { ...(row.meta || {}), loaded: false } }
+          : row,
+      ),
+    };
+  }
+  persistRouterHealth();
+  const failed = modelAccess.applyProbe(model.accessRecord || model.meta?.accessRecord, {
+    ok: false,
+    status: Number(noted.status || /http (\d{3})/i.exec(String(result.error || ""))?.[1] || 0),
+    error: result.error,
+    headers: {},
+  });
+  if (model.meta) model.meta.accessRecord = failed;
+  if (model.options) model.options.accessRecord = failed;
+  model.accessRecord = failed;
+  failures.push({
+    modelId: model.id,
+    label: model.label,
+    display: model.displayName || model.label,
+    category: noted.category,
+    nextStep: noted.nextStep,
+    facts: noted.facts || null,
+  });
+  const removed = require("./provider-federation.cjs").noteRemovedId(
+    noted.category,
+    model.meta?.modelName || model.id,
+  );
+  if (removed.line) log(`chat ${requestId}: ${removed.line}`);
+  log(
+    `chat ${requestId}: ${model.id} failed (${noted.category}) — cooldown ${Math.round(
+      noted.cooldownMs / 1000,
+    )}s`,
+  );
+  send("models:health-changed", {
+    modelId: model.id,
+    status: noted.category,
+    cooldownUntil: noted.cooldownUntil,
+    kind: modelRouter.lifecycleKindFromHealth(noted.category),
+  });
+  return noted;
+}
+
+/** Record one answered leg: health, the access record the answer verified, and the log line. Shared by every route shape. */
+function noteChatLegSuccess({ requestId, model, result }) {
+  providerHealth.noteSuccess(model.id, result.latencyMs);
+  providerHealth.noteDecision({
+    modelId: model.id,
+    why: "answered",
+    outcome: "ok",
+    latencyMs: result.latencyMs,
+  });
+  persistRouterHealth();
+  const verified = modelAccess.applyProbe(model.accessRecord || model.meta?.accessRecord, {
+    ok: true,
+    response: result.text || "ok",
+    status: 200,
+    headers: {},
+  });
+  if (model.meta) model.meta.accessRecord = verified;
+  if (model.options) model.options.accessRecord = verified;
+  model.accessRecord = verified;
+  log(`chat ${requestId}: answered by ${model.id} in ${result.latencyMs}ms`);
+  send("models:health-changed", {
+    modelId: model.id,
+    status: "available",
+    kind: "MODEL_VERIFIED",
+  });
+}
+
+/**
+ * Progressive answering (electron/model-prewarm.cjs chooseProgressive): when the model the route chose is not loaded and
+ * a faster local model is, a quick typed turn or a spoken one starts on the loaded model instead of waiting for the cold
+ * load, and a model the owner picked by hand is never replaced. A hard task keeps its model. Either way the window gets
+ * `chat:model-loading` as data (no new text) so it can show that a model is loading. Never throws.
+ */
+function settleColdStart({ candidates, request, task, wanted, prompt }) {
+  try {
+    const first = candidates[0];
+    const tag = first?.meta?.providerId === "ollama" ? first.meta.modelName : null;
+    if (!tag || residentModelTag(tag)) return candidates;
+    const loaded = candidates.filter(
+      (m) =>
+        m !== first &&
+        m.type === "local" &&
+        m.meta?.providerId === "ollama" &&
+        residentModelTag(m.meta.modelName),
+    );
+    const manual = wanted.length > 0 || modelSelection().length > 0;
+    const hard =
+      ["coding", "reasoning", "research", "vision", "tools"].includes(String(task)) ||
+      String(prompt || "").length > 1500;
+    const voice = request?.routingSurface === "voice";
+    const choice = require("./model-prewarm.cjs").chooseProgressive({
+      selected: {
+        id: first.id,
+        resident: false,
+        coldLoadMs: coldLoadStats.median(tag),
+        role: "best",
+      },
+      resident: loaded.map((m) => ({ id: m.id, role: "fast" })),
+      mode: manual ? "manual" : "auto",
+      hard,
+      voice,
+      coldLoadMsOfResident: coldLoadStats.median(loaded[0]?.meta?.modelName),
+    });
+    if (choice.loading) {
+      send("chat:model-loading", { requestId: request.requestId, ...choice.loading });
+    }
+    if (choice.model && choice.model !== first.id && (!hard || voice)) {
+      const swap = candidates.find((m) => m.id === choice.model);
+      if (swap) return [swap, ...candidates.filter((m) => m !== swap)];
+    }
+  } catch {
+    /* the route's own order stands */
+  }
+  return candidates;
+}
+
+/** The shapes that run more than one model, or a model and its escalation, and so need the route executor. */
+const EXECUTOR_SHAPES = new Set(["cascade-up", "cascade-down", "hedge", "race", "ensemble"]);
+
+/** The route record the window shows beside the answer when only the one-after-another walk ran. */
+function walkRoute({ shape = "fallback", routingOptions, model, failures, result, offline }) {
+  const legs = [
+    ...failures.map((f) => ({
+      modelId: f.modelId,
+      label: f.display || f.label,
+      role: "answer",
+      outcome: "failed",
+      ttftMs: null,
+    })),
+    {
+      modelId: model.id,
+      label: model.displayName || model.label || model.id,
+      role: "answer",
+      outcome: "won",
+      ttftMs: null,
+    },
+  ];
+  return modelRouter.publicRoute({
+    shape,
+    lane: routingOptions?.lane || null,
+    legs,
+    offline,
+    latencyMs: result?.latencyMs,
+  });
+}
+
+/**
+ * The plan for one turn: which shape and which legs (electron/model-router.cjs executionPlan). The candidates already
+ * passed both firewalls; the plan only removes legs, and removes every cloud leg for a SENSITIVE or private turn, an
+ * offline PC and local-only mode, in every shape. Never throws: a plan that cannot be built means the plain walk.
+ */
+function planChatRoute({ request, prompt, candidates, wanted, routeMode, routingOptions, task }) {
+  try {
+    const ownerText = privacyFirewall.cleanOwnerText(request?.ownerText);
+    const sensitive =
+      privacyFirewall.classify(privacyFirewall.egressContent(prompt, ownerText)).level ===
+      "sensitive";
+    const settings = readSettings();
+    const allowlist = modelRouter.normaliseAllowlist(settings.modelAllowlist);
+    const billing = billingState();
+    const unlocked = billingPolicy.paidUnlocked(billing);
+    const legacyPaid =
+      allowlist == null && unlocked.allowed === true && billing.autoPaidUsage === true;
+    return modelRouter.executionPlan({
+      models: candidates,
+      mode: routeMode,
+      strategy: routingOptions.strategy,
+      surface: request.routingSurface === "voice" ? "voice" : "chat",
+      task,
+      lane: routingOptions.lane,
+      sensitive,
+      offline: netStatus.isOffline(),
+      requirements: routingOptions.requirements,
+      qualityTarget: routingOptions.qualityTarget,
+      cloudFirst: request.cloudFirst === true || settings.modelCloudFirst === true,
+      pinned: wanted,
+      taskShapes: settings.modelTaskShapes,
+      isResident: (model) =>
+        model?.meta?.providerId === "ollama" && model?.meta?.modelName
+          ? residentModelTag(model.meta.modelName)
+          : model?.meta?.resident === true,
+      health: providerHealth,
+      hardware: routingHardwareFacts(),
+      paid: {
+        policy: effectiveUsagePolicy(),
+        costPolicy: routingOptions.costPolicy,
+        paidEnabled: allowlist ? allowlist.paidEnabled === true : legacyPaid,
+        firewallAllowsPaid: unlocked.allowed === true,
+        budgetAllows: modelBudget().allows,
+      },
+    });
+  } catch (error) {
+    log(`route plan failed (${error?.message || error}); the models are tried one after another`);
+    return null;
+  }
+}
+
+/**
+ * Run a planned turn (a hedge, race, cascade or ensemble) through the route executor (electron/route-executor.cjs).
+ * Every leg is one `streamOnce`, so the privacy gate, the billing gate, the load lease and the stall watchdog apply to
+ * each leg exactly as to a single turn, and every leg has its own request id so a loser is closed alone. The failure
+ * and success bookkeeping is the same as the walk's. Resolves `{ done: true }` when the window was already answered
+ * (an answer, a Stop, an error) and `{ done: false, failures, candidates }` when no model could answer.
+ */
+async function runPlannedChat(ctx) {
+  const { request, requestId, prompt, task, routeMode, routingOptions, wanted, hardwareOffload } =
+    ctx;
+  const ownerPicked = (model) =>
+    wanted.includes(model?.id) || wanted.includes(model?.meta?.modelName);
+  const failures = ctx.failures;
+  let candidates = ctx.candidates;
+  let plan = ctx.plan;
+  let kernelHealTried = false;
+  for (let pass = 0; pass < 2; pass += 1) {
+    failures.length = 0;
+    log(`chat ${requestId}: route ${plan.shape}: ${plan.reason}`);
+    const result = await modelRouter.executeRoute({
+      plan,
+      requestId,
+      health: providerHealth,
+      halted: () => Boolean(governor?.status?.().halted),
+      cancelLeg: (legId) => stopChat(legId),
+      budgetAllows: () => modelBudget().allows !== false,
+      isResident: (model) =>
+        model?.meta?.providerId === "ollama" && model?.meta?.modelName
+          ? residentModelTag(model.meta.modelName)
+          : false,
+      waitForLane: () => new Promise((resolve) => setTimeout(resolve, 400)),
+      emit: (event) => {
+        if (event.type === "tool") {
+          send("chat:tool", { requestId, modelId: event.modelId, name: event.name });
+        } else {
+          send("chat:delta", {
+            requestId,
+            modelId: event.modelId,
+            text: event.text,
+            ...(event.replace ? { replace: true } : {}),
+          });
+        }
+      },
+      runLeg: async ({ model, legId, sink, collect }) => {
+        // A call to a cloud model is interactive traffic: bulk downloads are paced while it streams.
+        const chatNet = model.type === "local" ? null : governor?.netBegin("chat");
+        try {
+          return await streamOnce({
+            requestId: legId,
+            request,
+            prompt,
+            model,
+            explicitPaid: ownerPicked(model),
+            hardwareOffload,
+            collect,
+            sink,
+          });
+        } finally {
+          chatNet?.end();
+        }
+      },
+      onSuccess: ({ leg, result: leg_result }) =>
+        noteChatLegSuccess({ requestId, model: leg.model, result: leg_result }),
+      onFailure: async ({ leg, result: leg_result, midStream }) => {
+        const model = leg.model;
+        if (
+          leg_result.code === "IPC_BUDGET" ||
+          /ipc budget expired/i.test(String(leg_result.error || ""))
+        ) {
+          return {
+            action: "abort",
+            error: String(leg_result.error || "ipc budget expired"),
+            code: "IPC_BUDGET",
+          };
+        }
+        const noted = noteChatLegFailure({
+          requestId,
+          model,
+          result: leg_result,
+          candidates,
+          failures,
+        });
+        if (midStream || leg_result.received) {
+          const streamPlan = modelRouter.midStreamFallback(noted.category);
+          if (!streamPlan.resume) {
+            return {
+              action: "abort",
+              error: `${model.label} stopped mid-answer.`,
+              code: "MID_STREAM",
+            };
+          }
+        }
+        const blip = modelRouter.blipRetry({
+          category: noted.category,
+          status: noted.status,
+          online: !netStatus.isOffline() && (await netStatus.check(true)).online !== false,
+          alreadyRetried: model.blipRetried === true,
+          received: Boolean(leg_result.received),
+        });
+        if (blip.retry) {
+          model.blipRetried = true;
+          log(
+            `chat ${requestId}: ${model.id} dropped (${noted.category}), one retry in ${blip.waitMs}ms`,
+          );
+          return { action: "retry", waitMs: blip.waitMs };
+        }
+        if (
+          noted.category === "timeout" &&
+          modelRouter.timeoutRetry({
+            firstDeltaMiss: leg_result.firstDeltaMiss === true,
+            alreadyRetried: model.timeoutRetried === true,
+          }).retrySmaller
+        ) {
+          model.timeoutRetried = true;
+          request.maxTokens = modelRouter.smallerReplyCap(request.maxTokens);
+          return { action: "retry", waitMs: 0 };
+        }
+        if (noted.category === "kernel_down" && !kernelHealTried) {
+          kernelHealTried = true;
+          log(`chat ${requestId}: restarting the local AI service once`);
+          try {
+            await restartKernel({ reason: "chat" });
+          } catch (error) {
+            log(`chat ${requestId}: kernel restart failed: ${error && error.message}`);
+          }
+          return { action: "retry", waitMs: 0 };
+        }
+        if (
+          !modelRouter.fallbackAdvances(noted.category, { compacted: request.compacted === true })
+        ) {
+          return { action: "abort", error: String(leg_result.error || "request failed") };
+        }
+        return { action: "next" };
+      },
+    });
+    if (result.cancelled || result.halted) {
+      lastChatRoute = result.route || null;
+      send("chat:done", { requestId, cancelled: true });
+      return { done: true };
+    }
+    if (result.ok) {
+      lastChatRoute = result.route || null;
+      const answeredBy = modelRouter.formatAnsweredBy({
+        winner: result.model,
+        failures,
+        auto: wanted.length === 0 && modelSelection().length === 0,
+      });
+      log(
+        `chat ${requestId}: trace ${JSON.stringify(
+          modelRouter.modelExecutionTrace({
+            task,
+            mode: routeMode,
+            candidates: candidates.map((row) => row.id),
+            rejected: failures.map((row) => ({ id: row.modelId, reason: row.category })),
+            selected: result.modelId,
+            planType: plan.shape,
+            startedAt: ctx.chatStarted,
+            endedAt: Date.now(),
+            ttftMs: result.ttftMs ?? result.latencyMs,
+            fallbacks: failures.length,
+            validation: "passed",
+          }),
+        )}`,
+      );
+      send("chat:done", {
+        requestId,
+        modelId: result.modelId,
+        answeredBy,
+        route: result.route,
+      });
+      return { done: true };
+    }
+    if (result.code === "IPC_BUDGET" || result.code === "MID_STREAM") {
+      send("chat:error", { requestId, error: String(result.error || "the answer stopped") });
+      return { done: true };
+    }
+    const rotated =
+      !candidates.length ||
+      failures.every((f) => f.category === "model_unavailable" || f.category === "unknown");
+    if (pass === 0 && rotated) {
+      log(`chat ${requestId}: refreshing the live model catalogue before giving up`);
+      await refreshRoutable(true, "after-failure");
+      await syncKernelModels();
+      candidates = await resolveChatModels(wanted, task, ctx.requestedMode, routingOptions);
+      ctx.candidates = candidates;
+      plan = planChatRoute({ ...ctx, candidates });
+      if (plan && plan.legs.length) continue;
+    }
+    break;
+  }
+  return { done: false, failures, candidates };
+}
+
+/** Nothing could answer: the plain reason (what was checked, what failed, what to do), once, to the window. */
+function reportNoModel({
+  requestId,
+  task,
+  routeMode,
+  policy,
+  wanted,
+  selectedProviderIds,
+  candidates,
+  failures,
+  routingOptions,
+  chatStarted,
+}) {
+  const checked = candidates.length
+    ? [
+        ...new Set(
+          candidates.map((m) => (m.type === "local" ? "Local models" : "Connected cloud models")),
+        ),
+      ]
+    : ["Local models", "Connected free cloud models"];
+  const preferred = wanted.length ? wanted : modelSelection();
+  const unlocked = billingPolicy.paidUnlocked(billingState()).allowed;
+  const detail = modelRouter.explainUnavailable({
+    mode: routeMode,
+    policy,
+    preferred,
+    providers: selectedProviderIds,
+    unlocked,
+    checked,
+    failures: failures.length
+      ? failures
+      : providerHealth
+          .snapshot()
+          .filter((entry) => entry.coolingDown)
+          .map((entry) => ({ modelId: entry.modelId, category: entry.category })),
+    offline: netStatus.isOffline(),
+  });
+  log(`chat ${requestId}: no model could answer (policy=${policy})`);
+  log(
+    `chat ${requestId}: trace ${JSON.stringify(
+      modelRouter.modelExecutionTrace({
+        task,
+        mode: routeMode,
+        candidates: candidates.map((row) => row.id),
+        rejected: failures.map((row) => ({ id: row.modelId, reason: row.category })),
+        planType: routingOptions.strategy || "auto",
+        startedAt: chatStarted,
+        endedAt: Date.now(),
+        fallbacks: failures.length,
+        category: failures[failures.length - 1]?.category || null,
+        validation: "failed",
+      }),
+    )}`,
+  );
+  const reason = modelRouter.blockedSummary({
+    detail,
+    failures,
+    offline: netStatus.isOffline(),
+    checked,
+  });
+  send("chat:error", { requestId, error: honestHandoff(detail, reason) });
+}
+
+/**
  * Main-process chat broker.
  *
  * Resolves the eligible models (free first, paid blocked unless the owner
@@ -4069,6 +4740,11 @@ async function streamOnceRaw({
  * A 429/quota failure is never shown as a chat failure while another eligible
  * model can still answer.
  */
+/** The route record of the last chat turn (governor:status shows it; no prompt, no key). */
+let lastChatRoute = null;
+/** When the last chat turn started (the chat-focus prewarm waits for a quiet spell after it). */
+let lastChatTurnAt = 0;
+
 async function startChat(request) {
   const requestId = request?.requestId;
   const prompt = typeof request?.prompt === "string" ? request.prompt.trim() : "";
@@ -4148,6 +4824,9 @@ async function startChat(request) {
     ...(request.lane === "quick" || request.lane === "full" ? { lane: request.lane } : {}),
   };
   let candidates = await resolveChatModels(wanted, task, requestedMode, routingOptions);
+  lastChatTurnAt = Date.now();
+  lastChatRoute = null;
+  candidates = settleColdStart({ candidates, request, task, wanted, prompt });
 
   // Only the exact model the OWNER named for this turn counts as an explicit
   // paid choice; a fallback candidate the router picked never does.
@@ -4156,10 +4835,41 @@ async function startChat(request) {
   let failures = [];
   let kernelHealTried = false;
 
+  // The plan says HOW the turn is answered. A hedge, race, cascade or ensemble runs through the route executor; the
+  // default shapes (single, fallback) keep the one-after-another walk below, exactly as before.
+  let routeShape = "fallback";
+  let walkCandidates = true;
+  const plan = candidates.length
+    ? planChatRoute({ request, prompt, candidates, wanted, routeMode, routingOptions, task })
+    : null;
+  if (plan) {
+    routeShape = plan.shape;
+    if (EXECUTOR_SHAPES.has(plan.shape) && plan.legs.length >= 2) {
+      const planned = await runPlannedChat({
+        request,
+        requestId,
+        prompt,
+        task,
+        routeMode,
+        requestedMode,
+        routingOptions,
+        wanted,
+        hardwareOffload,
+        failures,
+        candidates,
+        plan,
+        chatStarted,
+      });
+      if (planned.done) return;
+      candidates = planned.candidates;
+      walkCandidates = false;
+    }
+  }
+
   // Two passes at most: free-tier catalogues (OpenRouter especially) rotate
   // their available models often, so a stale list is re-fetched live once
   // before FRIDAY gives up.
-  for (let pass = 0; pass < 2; pass += 1) {
+  for (let pass = 0; pass < (walkCandidates ? 2 : 0); pass += 1) {
     failures = [];
     let index = 0;
     while (index < candidates.length) {
@@ -4193,29 +4903,7 @@ async function startChat(request) {
         return;
       }
       if (result.ok) {
-        providerHealth.noteSuccess(model.id, result.latencyMs);
-        providerHealth.noteDecision({
-          modelId: model.id,
-          why: "answered",
-          outcome: "ok",
-          latencyMs: result.latencyMs,
-        });
-        persistRouterHealth();
-        const verified = modelAccess.applyProbe(model.accessRecord || model.meta?.accessRecord, {
-          ok: true,
-          response: result.text || "ok",
-          status: 200,
-          headers: {},
-        });
-        if (model.meta) model.meta.accessRecord = verified;
-        if (model.options) model.options.accessRecord = verified;
-        model.accessRecord = verified;
-        log(`chat ${requestId}: answered by ${model.id} in ${result.latencyMs}ms`);
-        send("models:health-changed", {
-          modelId: model.id,
-          status: "available",
-          kind: "MODEL_VERIFIED",
-        });
+        noteChatLegSuccess({ requestId, model, result });
         const answeredBy = modelRouter.formatAnsweredBy({
           winner: model,
           failures,
@@ -4238,7 +4926,16 @@ async function startChat(request) {
             }),
           )}`,
         );
-        send("chat:done", { requestId, modelId: model.id, answeredBy });
+        const route = walkRoute({
+          shape: routeShape,
+          routingOptions,
+          model,
+          failures,
+          result,
+          offline: netStatus.isOffline(),
+        });
+        lastChatRoute = route;
+        send("chat:done", { requestId, modelId: model.id, answeredBy, route });
         return;
       }
       // The governor held this model back for lack of memory: nothing is wrong with the model, so it is not marked
@@ -4255,86 +4952,7 @@ async function startChat(request) {
         });
         return;
       }
-      const noted = providerHealth.noteFailure(model.id, {
-        message: result.error,
-        modelId: model.id,
-        provider: model.providerId || model.meta?.providerId || "",
-        kind: model.type === "local" ? "local" : "cloud",
-        elapsedMs: result.latencyMs,
-        path: "/chat",
-      });
-      providerHealth.noteDecision({
-        modelId: model.id,
-        why: noted.nextStep || noted.category,
-        outcome: noted.category,
-        latencyMs: result.latencyMs,
-      });
-      // OpenRouter's free-model daily cap belongs to the account, not to one
-      // model: the others on it would fail the same way, so they rest too and the
-      // turn goes to another provider at once instead of trying each in turn.
-      if (noted.category === "daily_limit" && /free-models-per-day/i.test(String(result.error))) {
-        for (const sibling of candidates) {
-          if (
-            sibling.id !== model.id &&
-            sibling.providerId === model.providerId &&
-            sibling.access === "free"
-          ) {
-            providerHealth.noteFailure(sibling.id, {
-              message: result.error,
-              modelId: sibling.id,
-              provider: sibling.providerId || "",
-              kind: "cloud",
-              path: "/chat",
-            });
-          }
-        }
-      }
-      if (noted.delist) {
-        model.status = "unavailable";
-        if (model.meta) model.meta.loaded = false;
-        routableCache = {
-          ...routableCache,
-          models: (routableCache.models || []).map((row) =>
-            row.id === model.id
-              ? { ...row, status: "unavailable", meta: { ...(row.meta || {}), loaded: false } }
-              : row,
-          ),
-        };
-      }
-      persistRouterHealth();
-      const failed = modelAccess.applyProbe(model.accessRecord || model.meta?.accessRecord, {
-        ok: false,
-        status: Number(noted.status || /http (\d{3})/i.exec(String(result.error || ""))?.[1] || 0),
-        error: result.error,
-        headers: {},
-      });
-      if (model.meta) model.meta.accessRecord = failed;
-      if (model.options) model.options.accessRecord = failed;
-      model.accessRecord = failed;
-      failures.push({
-        modelId: model.id,
-        label: model.label,
-        display: model.displayName || model.label,
-        category: noted.category,
-        nextStep: noted.nextStep,
-        facts: noted.facts || null,
-      });
-      const removed = require("./provider-federation.cjs").noteRemovedId(
-        noted.category,
-        model.meta?.modelName || model.id,
-      );
-      if (removed.line) log(`chat ${requestId}: ${removed.line}`);
-      log(
-        `chat ${requestId}: ${model.id} failed (${noted.category}) — cooldown ${Math.round(
-          noted.cooldownMs / 1000,
-        )}s`,
-      );
-      send("models:health-changed", {
-        modelId: model.id,
-        status: noted.category,
-        cooldownUntil: noted.cooldownUntil,
-        kind: modelRouter.lifecycleKindFromHealth(noted.category),
-      });
+      const noted = noteChatLegFailure({ requestId, model, result, candidates, failures });
       if (result.received) {
         const streamPlan = modelRouter.midStreamFallback(noted.category);
         if (!streamPlan.resume) {
@@ -4413,54 +5031,18 @@ async function startChat(request) {
     break;
   }
 
-  const checked = candidates.length
-    ? [
-        ...new Set(
-          candidates.map((m) => (m.type === "local" ? "Local models" : "Connected cloud models")),
-        ),
-      ]
-    : ["Local models", "Connected free cloud models"];
-  const preferred = wanted.length ? wanted : modelSelection();
-  const unlocked = billingPolicy.paidUnlocked(billingState()).allowed;
-  const detail = modelRouter.explainUnavailable({
-    mode: routeMode,
+  reportNoModel({
+    requestId,
+    task,
+    routeMode,
     policy,
-    preferred,
-    providers: selectedProviderIds,
-    unlocked,
-    checked,
-    failures: failures.length
-      ? failures
-      : providerHealth
-          .snapshot()
-          .filter((entry) => entry.coolingDown)
-          .map((entry) => ({ modelId: entry.modelId, category: entry.category })),
-    offline: netStatus.isOffline(),
-  });
-  log(`chat ${requestId}: no model could answer (policy=${policy})`);
-  log(
-    `chat ${requestId}: trace ${JSON.stringify(
-      modelRouter.modelExecutionTrace({
-        task,
-        mode: routeMode,
-        candidates: candidates.map((row) => row.id),
-        rejected: failures.map((row) => ({ id: row.modelId, reason: row.category })),
-        planType: routingOptions.strategy || "auto",
-        startedAt: chatStarted,
-        endedAt: Date.now(),
-        fallbacks: failures.length,
-        category: failures[failures.length - 1]?.category || null,
-        validation: "failed",
-      }),
-    )}`,
-  );
-  const reason = modelRouter.blockedSummary({
-    detail,
+    wanted,
+    selectedProviderIds,
+    candidates,
     failures,
-    offline: netStatus.isOffline(),
-    checked,
+    routingOptions,
+    chatStarted,
   });
-  send("chat:error", { requestId, error: honestHandoff(detail, reason) });
 }
 
 /**
@@ -5694,15 +6276,19 @@ lifeSteps.runner = () => {
   stopModelRegistryRefresh();
 };
 lifeSteps.plugins = () => {
+  // Plugins hear that the app is quitting first; then every plugin worker and MCP child ends and any waiting prewarm is
+  // cancelled (the kill switch does the same). Children are also tracked by the app lifecycle, so quit ends any left.
+  const stopCapabilities = () =>
+    capabilityWiringNow()
+      .stopAll("quit")
+      .catch(() => undefined);
   try {
-    void plugins.dispatch(
-      capabilityRoots(),
-      "on-app-quit",
-      { at: Date.now() },
-      { services: pluginServices },
-    );
+    void plugins
+      .dispatch(capabilityRoots(), "on-app-quit", { at: Date.now() }, { services: pluginServices })
+      .then(stopCapabilities, stopCapabilities);
   } catch {
     /* quitting must not wait on a plugin */
+    void stopCapabilities();
   }
 };
 lifeSteps.browser = async () => {
@@ -5817,6 +6403,12 @@ ipcMain.handle("app:quit", () => {
 // really stops recognition there (assistant-mode.ts).
 ipcMain.on("voice:state", (_e, state) => {
   if (state?.paused || state?.muted) stt.onMute(true);
+  // Auto mode with the microphone on is the one live voice session: it pins the fast model and the speech worker, and
+  // switching to it warms the fast model ahead of the first spoken turn (electron/model-residency.cjs).
+  const wasAuto = residency.status().voiceMode === "auto";
+  residency.setVoiceMode(state?.mode);
+  residency.setMuted(Boolean(state?.paused || state?.muted));
+  if (!wasAuto && state?.mode === "auto") warmFastChatModel();
   tray.setState({
     mode: state?.mode === "auto" ? "auto" : "manual",
     listening: Boolean(state?.listening),
@@ -5911,6 +6503,37 @@ app.whenReady().then(() => {
       }, 5000);
     },
   });
+  // The fast chat model loads in the background once the PC has been calm for this tier's quiet time, and only for an
+  // owner who has used a chat model before or picked one (electron/model-prewarm.cjs bootWarmDecision). A T0 PC never.
+  startupTasks.register({
+    id: "warm-chat-model",
+    phase: "idle",
+    timeoutMs: 1000,
+    readiness: false,
+    run() {
+      const attempt = (left) => {
+        try {
+          const used = Object.keys(readSettings().modelUsage || {}).length > 0;
+          const decision = require("./model-prewarm.cjs").bootWarmDecision({
+            tier: scheduler.tier(),
+            idleMs: Date.now() - lastInputAtMs,
+            hasIntent: used || modelSelection().length > 0,
+          });
+          if (decision.warm) warmFastChatModel();
+          else if (decision.reason === "not-quiet" && left > 0) {
+            const timer = setTimeout(
+              () => attempt(left - 1),
+              Math.min(decision.waitMs + 500, 60_000),
+            );
+            timer.unref?.();
+          }
+        } catch (error) {
+          log(`warm chat model: ${String(error?.message || error)}`);
+        }
+      };
+      attempt(3);
+    },
+  });
   void startupTasks.runPhase("idle");
 });
 
@@ -5994,18 +6617,12 @@ ipcMain.handle("voice-privacy:delete-all", () => voicePrivacy.deleteAll());
 // Real on-device transcription. Auto Mode sets localOnly so neither status
 // discovery nor transcription can select a cloud provider.
 /** Auto mode and dictation are starting: load the light chat model too, so the first answer is not a cold start. */
-let fastChatWarmedAt = 0;
 function warmFastChatModel() {
-  if (Date.now() - fastChatWarmedAt < 10 * 60 * 1000) return;
-  // A speed-up, never worth memory: not under pressure, on battery or while the app is lagging.
-  if (governor && !governor.allowsPrefetch()) return;
-  fastChatWarmedAt = Date.now();
-  // The chat model this PC really holds (setup picks it by memory, not always qwen3:4b), never a single hard-coded tag.
+  // A speed-up, never worth memory: the prewarm policy of this PC's tier decides whether it runs at all, debounces it
+  // (10 minutes per model), and skips it under pressure, on battery, while the app is lagging or after Stop everything.
   void localChatTag()
     .then((tag) => {
-      // Through the model-load slot at prefetch priority: it never waits behind a real load, it just does not happen.
-      if (tag) return loadLeases.runLoad("prefetch", () => modelsApi.ollamaWarm(tag));
-      return undefined;
+      if (tag) modelPrewarm.request({ trigger: "voice-mode", tag, role: "fast" });
     })
     .catch(() => {
       /* warming is a speed-up, never a requirement */
@@ -7486,6 +8103,16 @@ ipcMain.handle("models:set-route-mode", (_e, mode) => setModelRouteMode(mode));
 ipcMain.handle("models:set-quality-target", (_e, value) => setModelQualityTarget(value));
 ipcMain.handle("models:set-route-strategy", (_e, value) => setModelRouteStrategy(value));
 ipcMain.handle("models:set-selection", (_e, ids) => setModelSelection(ids));
+// The owner's per-model "keep loaded" choice (pins the model, never a default) and the chat box asking for a warm-up.
+ipcMain.handle("models:keep-loaded", () => ({ ids: ownerKeepLoaded() }));
+ipcMain.handle("models:set-keep-loaded", (_e, ids) => setKeepLoaded(ids));
+ipcMain.handle("models:idle-minutes", () => ({ minutes: ownerIdleMinutes() }));
+ipcMain.handle("models:set-idle-minutes", (_e, minutes) => setOwnerIdleMinutes(minutes));
+ipcMain.handle("models:prewarm", (_e, payload) => {
+  const trigger = payload?.trigger === "chat-focus" ? "chat-focus" : "model-switch";
+  const ids = Array.isArray(payload?.ids) && payload.ids.length ? payload.ids : modelSelection();
+  return prewarmModelFor(trigger, ids, Math.max(0, Date.now() - lastChatTurnAt));
+});
 ipcMain.handle("models:set-allowlist", (_e, value) => setModelAllowlist(value));
 ipcMain.handle("models:set-budget", (_e, value) => setModelBudget(value));
 ipcMain.handle("models:record-spend", (_e, event) => {
@@ -8319,6 +8946,12 @@ ipcMain.handle("hardware:facts", async (_e, force) => {
 const DOWNLOAD_CONCURRENCY_MAX = 4;
 const governorApi = require("./resource-governor.cjs");
 const idleLocalModels = governorApi.createIdleTracker({ minIdleMs: 45_000 });
+// Everything that lives beside the governor and stops with it (plugin workers, MCP children, prewarm timers): built on
+// first use further down (electron/capability-wiring.cjs), reached through these late bindings so Stop everything
+// always finds it, whenever it was built.
+let capabilityWiring = null;
+let modelPrewarm = null;
+const governorHalt = { hook: null, resume: null };
 const governor = (() => {
   try {
     const osApi = require("node:os");
@@ -8335,6 +8968,11 @@ const governor = (() => {
       getNetwork: () => ({ metered: routingHardwareFacts()?.network?.metered === true }),
       // The planned ModelSpec rows (weights, cache, window, placement) the setup plan recorded for this PC.
       getPlannedSpecs: () => require("./ollama-env.cjs").recordedSpecs(paths.root()),
+      // Idle times by class and tier, the pin rule and the tier's memory margin and resident chat cap.
+      ...residency.governorOptions(),
+      // Stop everything also ends the capability workers, the MCP children and the waiting prewarms.
+      onHalt: [(reason) => governorHalt.hook?.(reason)],
+      onResume: [() => governorHalt.resume?.()],
       getFacts: () => {
         try {
           return routingHardwareFacts();
@@ -8362,8 +9000,29 @@ const governor = (() => {
         // The speech worker holds its lease for as long as it lives, so a held lease says nothing about a turn: the
         // worker itself knows (nothing in flight, not asked anything for a minute) and closes only then.
         unloadSpeech: async () => stt.releaseIdle(60_000),
-        // The least recently used resident the load manager chose to make room for a bigger model.
-        evictModel: (spec) => modelsApi.ollamaUnload(spec.id),
+        // The least recently used resident the load manager chose to make room for a bigger model, or one whose idle
+        // time is over: each kind leaves memory its own way (a tag through Ollama, the speech worker by closing).
+        evictModel: modelResidency.createEvictor({
+          ollamaUnload: (id) => modelsApi.ollamaUnload(id),
+          releaseSpeech: () => stt.releaseIdle(0),
+          stopCore: () => modelsApi.stopCore?.(),
+        }),
+        // Models Ollama holds that no lease booked leave after their class's idle time, whatever the pressure.
+        unloadIdleByClass: modelResidency.createClassUnload({
+          residency,
+          ollamaRunning: () => modelsApi.ollamaRunning(),
+          ollamaUnload: (id) => modelsApi.ollamaUnload(id),
+          tracker: idleLocalModels,
+          getRows: () => require("./ollama-env.cjs").recordedSpecs(paths.root()),
+        }),
+        // The wake and speech workers close outside Auto mode or while muted, and after their idle time inside it; an
+        // engine FRIDAY started (not Ollama) stops after the chat class time.
+        idleSweep: modelResidency.createIdleSweep({
+          residency,
+          releaseWake: (ms) => wakeEngine.releaseIdle(ms),
+          releaseSpeech: (ms) => stt.releaseIdle(ms),
+          engineSweep: (extra) => modelsApi.engineLifecycle.sweep(extra),
+        }),
       },
       notify: (line) => send("governor:notice", { line }),
     });
@@ -8392,6 +9051,75 @@ modelsApi.setLoadLane?.(async (run, options) => {
   return !slot.ran && halted() ? { ran: false, reason: "halted" } : slot;
 });
 
+// The speech worker books its own spec (and the planned size) with the governor, so it is a resident the idle sweep sees.
+stt.setResidency?.(residency);
+
+// ------------------------------------------------ capability manager ---
+// Prewarm (electron/model-prewarm.cjs): one model is loaded ahead of the turn that is about to need it, through the
+// governor's prefetch rate, never under pressure or on battery, never on a PC tier that does not run that trigger.
+const coldLoadStats = require("./model-prewarm.cjs").createColdLoadStats({
+  read: () => {
+    try {
+      return readSettings().modelColdLoadMs || {};
+    } catch {
+      return {};
+    }
+  },
+  write: (table) => writeSettings({ ...readSettings(), modelColdLoadMs: table }),
+});
+modelPrewarm = require("./model-prewarm.cjs").createPrewarm({
+  tier: () => scheduler.tier(),
+  warm: ({ tag }) => {
+    const startedAt = Date.now();
+    return loadLeases
+      .runLoad("prefetch", () => modelsApi.ollamaWarm(tag))
+      .then((slot) => {
+        if (slot?.ran) coldLoadStats.record(tag, Date.now() - startedAt);
+        return { ok: Boolean(slot?.ran) };
+      });
+  },
+  allowed: () => !governor || (governor.allowsPrefetch() && !governor.status().halted),
+  isResident: (tag) => residentModelTag(tag),
+  log: (line) => log(line),
+});
+/** True when the governor sees this Ollama tag resident (loaded now, or held by a lease). */
+function residentModelTag(tag) {
+  try {
+    const want = modelResidency.normalizeTag(tag);
+    return Boolean(
+      want &&
+      governor?.status().resident.some((row) => modelResidency.normalizeTag(row.id) === want),
+    );
+  } catch {
+    return false;
+  }
+}
+/** The capability host, the plugin and MCP bindings and the idle sweep: built on first use, never at boot. */
+function capabilityWiringNow() {
+  capabilityWiring ||= require("./capability-wiring.cjs").createCapabilityWiring({
+    plugins,
+    connectors,
+    getRoot: () => paths.root() || getWorkspaceRoot(),
+    getRoots: () => capabilityRoots(),
+    services: pluginServices,
+    governor,
+    tier: () => scheduler.tier(),
+    battery: () => {
+      try {
+        return Boolean(pressureMonitor?.snapshot()?.onBattery);
+      } catch {
+        return false;
+      }
+    },
+    prewarm: modelPrewarm,
+    log: (line) => log(line),
+  });
+  return capabilityWiring;
+}
+// Stop everything and the app quit reach the workers and MCP children even when nothing had started them.
+governorHalt.hook = (reason) => capabilityWiringNow().stopAll(reason || "stop-everything");
+governorHalt.resume = () => capabilityWiringNow().resume();
+
 // Every download loop yields the line to interactive traffic through the governor's one share rule.
 require("./download-safety.cjs").setBulkPacer((bytes) => (governor ? governor.netPace(bytes) : 0));
 
@@ -8401,6 +9129,8 @@ function governorWindow(window) {
   void governor
     .onLag(window)
     .then(() => governor.tick())
+    // The capability host stops what has been idle past its class time (one sweep on the governor's own tick).
+    .then(() => capabilityWiring?.sweep())
     // The same window carries the GPU load the shared monitor last read: a saturated GPU holds heavy GPU work.
     .then(() => governor.onFrames({ gpuPct: systemMonitor.cachedGpuLoad()?.percent ?? 0 }))
     .then(() => learnScheduleTick())
@@ -8431,9 +9161,59 @@ function notifyWindowStuck(autoMs) {
   }
 }
 
-ipcMain.handle("governor:status", () =>
-  governor ? governor.status() : { ok: false, error: "resource governor is not running" },
-);
+/** The governor's own status plus what the capability manager keeps loaded and how the last turn was routed. */
+function governorStatusNow() {
+  if (!governor) return { ok: false, error: "resource governor is not running" };
+  const base = governor.status();
+  let capabilities = null;
+  try {
+    capabilities = capabilityWiring ? capabilityWiring.status() : { built: false };
+  } catch {
+    capabilities = null;
+  }
+  let mcp = null;
+  try {
+    mcp = capabilityWiring?.host?.status()?.byKind?.mcp || null;
+  } catch {
+    mcp = null;
+  }
+  return {
+    ...base,
+    capabilities: capabilities ? { ...capabilities, mcp } : null,
+    residency: residency.status(),
+    prewarm: modelPrewarm ? modelPrewarm.status() : null,
+    route: lastChatRoute,
+  };
+}
+ipcMain.handle("governor:status", () => governorStatusNow());
+
+/**
+ * Owner Start and Stop on a plugin or MCP server row. Start loads it through the capability host (the same lane,
+ * caps and backoff as a real use) and lets it idle out by its class time; Stop ends it now. Never throws.
+ */
+ipcMain.handle("capabilities:start", async (_e, id) => {
+  const text = String(id || "");
+  if (!text) return { ok: false, error: "no item named" };
+  try {
+    const host = capabilityWiringNow().ensureHost();
+    host.retry(text);
+    const lease = await host.ensure(text, { reason: "owner-start", priority: "app" });
+    host.release(lease);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  }
+});
+ipcMain.handle("capabilities:stop", async (_e, id) => {
+  const text = String(id || "");
+  if (!text) return { ok: false, error: "no item named" };
+  try {
+    await capabilityWiringNow().ensureHost().forget(text, "owner-stop");
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  }
+});
 
 // Live measured telemetry. The renderer subscribes once; the main process
 // samples on a single interval and broadcasts to every screen.
@@ -13083,6 +13863,12 @@ function startAfterKernel(root, bootStartedAt) {
   // Stage 3 of the staged start (electron/startup-scheduler.cjs): each piece is a task with a cost class. A task starts
   // only when the PC is calm and its class has room (per tier), so the scans, probes and plugin processes no longer
   // run on top of each other and of the owner's first clicks. The order is the order of importance.
+  // The owner's "keep loaded" models are known before any model is touched.
+  try {
+    applyKeepLoaded();
+  } catch {
+    /* nothing is pinned by default */
+  }
   let pluginsDone = () => {};
   const pluginsLoaded = new Promise((resolve) => {
     pluginsDone = resolve;
@@ -13232,9 +14018,12 @@ function startAfterKernel(root, bootStartedAt) {
     run: () => {
       // The boot screen shows this stage working (with its clock) from the moment it really starts.
       if (root) bootBegin("Activating plugins");
+      // Registration reads manifests only; a plugin starts on its first use (or at boot only when it declared
+      // onStartupFinished, within this tier's spawn cap), and the capability host owns its idle stop.
+      if (root) capabilityWiringNow().ensureHost();
       const loading = root
         ? plugins
-            .loadEnabled(capabilityRoots(), pluginServices)
+            .loadEnabled(capabilityRoots(), pluginServices, plugins.bootOptions(scheduler.policy()))
             .then((results) => {
               const failed = results.filter((r) => !r.ok);
               boot(

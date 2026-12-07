@@ -413,6 +413,45 @@ export type GovernorStatus = {
     { running: number; queued: number; cap: number; maxQueue: number; saturated: boolean }
   >;
   actions: Array<{ at: number; kind: string; detail: string }>;
+  /** Local models the governor holds in memory now (electron/resource-governor.cjs `status().resident`). */
+  resident?: Array<{
+    id: string;
+    role: string | null;
+    inUse: boolean;
+    pinned: boolean;
+    idleMs: number;
+    ttlMs: number | null;
+  }>;
+  /** Started plugins and MCP servers (electron/capability-wiring.cjs `status`); null before the host is built. */
+  capabilities?: {
+    built?: boolean;
+    live?: CapabilityLiveRow[];
+    byKind?: Record<string, Record<string, number>>;
+  } | null;
+  /** The route of the last chat or voice turn (electron/model-router.cjs `publicRoute`). */
+  route?: ChatRoute | null;
+};
+
+/** One started capability as the host reports it (electron/capability-host.cjs `status().live`). */
+export type CapabilityLiveRow = {
+  id: string;
+  kind: string;
+  state: string;
+  refs?: number;
+  pinned?: boolean;
+  idleForMs?: number | null;
+  expiresInMs?: number | null;
+  lastUsedAt?: number | null;
+  failures?: number;
+  lastError?: string | null;
+};
+
+/** How a turn was answered: the shape, the legs that ran and one plain line (no prompt, no key). */
+export type ChatRoute = {
+  strategy: string;
+  lane?: string | null;
+  legs: Array<{ modelId: string; role: string; outcome: string; ttftMs: number | null }>;
+  reason: string;
 };
 
 /** What this PC can carry for speech (electron/voice-weights.cjs `budgetForProbe`). */
@@ -786,6 +825,14 @@ type DesktopApi = {
   adoptLocalBuilds?: () => Promise<InstallerAdoptResult>;
   updateInstallerRow?: (request: InstallerUpdateRequest) => Promise<InstallerUpdateResult>;
   governorStatus?: () => Promise<GovernorStatus>;
+  /** Owner-pinned local models ("keep loaded") and the release-after-idle minutes (electron/main.cjs). */
+  keepLoadedModels?: () => Promise<{ ids: string[] }>;
+  setKeepLoadedModels?: (ids: string[]) => Promise<{ ids: string[] }>;
+  modelIdleMinutes?: () => Promise<{ minutes: number }>;
+  setModelIdleMinutes?: (minutes: number) => Promise<{ minutes: number }>;
+  /** Start, stop or retry one plugin or MCP server through the capability host. */
+  startCapability?: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  stopCapability?: (id: string) => Promise<{ ok: boolean; error?: string }>;
   onGovernorNotice?: (cb: (notice: { line: string }) => void) => () => void;
   checkUpdates?: () => Promise<{ checkedAt: number; updates: UpdateInfo[] }>;
   applyUpdate?: (update: UpdateInfo) => Promise<UpdateApplyResult>;

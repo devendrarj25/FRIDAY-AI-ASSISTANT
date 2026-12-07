@@ -712,7 +712,12 @@ describe("setup plan: voice, output, never throws", () => {
     expect(tiersFile.ollamaSettings.env.OLLAMA_FLASH_ATTENTION).toBeUndefined();
     expect(small.env.OLLAMA_MAX_LOADED_MODELS).toBe("1");
     const big = plan.buildSetupPlan(nvidia(24, 23.2), deps()).chat.settings;
-    expect(big.env.OLLAMA_MAX_LOADED_MODELS).toBeUndefined();
+    // A card above the small-card limit takes its tier's resident cap (the chat models it may hold together plus the
+    // recall embedder), from the one table in config/chat-tiers.json; it is never left to Ollama's own default.
+    const caps = tiersFile.ollamaSettings.residency.maxChatModels;
+    expect(Object.values(caps).map((n) => String(Number(n) + 1))).toContain(
+      big.env.OLLAMA_MAX_LOADED_MODELS,
+    );
   });
 
   it("the plan itself carries think:false, so prefetch reads it from the plan and not only from the tiers file", () => {

@@ -32,6 +32,7 @@ const OWNED_ROLES = new Set([
   "sandbox",
   "terminal",
   "runner",
+  "mcp",
   "tray",
   "windows",
 ]);

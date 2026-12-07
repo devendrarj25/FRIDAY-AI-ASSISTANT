@@ -617,8 +617,14 @@ describe("the boot path", () => {
 
   it("a small PC starts no engine by itself, and the tier comes from the real hardware", () => {
     expect(main).toContain("autoStartEngines: scheduler.policy().autoStartEngines");
-    expect(read("electron/startup.cjs")).toContain("ctx.autoStartEngines === false");
-    expect(main).toContain("scheduler.setTier(startupScheduler.tierFromHardware(hw))");
+    // The flow hands the tier's switch to the one boot-engine rule (model-residency.cjs bootEngines: none on a T0 PC,
+    // only Ollama otherwise), tested against the real function in model-residency.test.ts.
+    expect(read("electron/startup.cjs")).toContain(
+      "autoStartEngines: ctx.autoStartEngines !== false",
+    );
+    expect(read("electron/startup.cjs")).toContain("bootEngines(engines");
+    expect(main).toContain("applyPcTier(startupScheduler.tierFromHardware(hw))");
+    expect(main).toMatch(/function applyPcTier\(tier\) \{\s*scheduler\.setTier\(tier\);/);
   });
 
   it("records every milestone for every launch, not only in debug runs", () => {

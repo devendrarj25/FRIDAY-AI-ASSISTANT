@@ -17,6 +17,7 @@
  * Capacity:  { ramTotalBytes, vramTotalBytes, gpuBandwidthGBs|null, ramBandwidthGBs|null, commitLimitBytes|null,
  *              reserveBytes }
  * A hybrid placement may carry `gpuLayers` and `totalLayers`, or a `gpuShare` (0..1); with neither it counts as all CPU.
+ * Optional soft goals on a capacity (planLoad): `marginBytes: { cpu, gpu }` and `maxChatModels` (a whole number).
  * Higher `priority` is admitted first. `pinned` specs are never evictable. `lastUsed` (a number) orders eviction.
  */
 
@@ -191,9 +192,38 @@ function admit(specs, capacity) {
   return { resident, evictable, queued, reasons };
 }
 
+/** Roles that are not a chat model: they never count toward the chat-model cap (the embedder and the speech worker are small). */
+const NOT_CHAT_ROLES = new Set(["speech", "embed", "vision", "core"]);
+
+/** True for a spec that counts as one resident chat model (not a companion projector, not speech, embedder or Core). */
+function isChatSpec(spec) {
+  return Boolean(spec) && !spec.companionOf && !NOT_CHAT_ROLES.has(String(spec.role || ""));
+}
+
+/**
+ * The soft residency goals of a PC tier, read from the capacity: `capacity.marginBytes` ({ cpu, gpu }, the memory kept
+ * free beside other resident models) and `capacity.maxChatModels` (how many chat models may be resident together).
+ * Both are absent unless the caller sets them, and both are SOFT: they only make `planLoad` evict more idle models
+ * than the memory needs. They never refuse a model that fits this PC's total memory, so nothing is ever stuck.
+ */
+function goalsOf(capacity) {
+  const m = capacity.marginBytes || {};
+  const cap = Number(capacity.maxChatModels);
+  return {
+    gpu: finite(m.gpu),
+    cpu: finite(m.cpu),
+    maxChat: Number.isFinite(cap) && cap >= 1 ? Math.floor(cap) : null,
+  };
+}
+
 /**
  * Load one queued spec on demand: evict the least recently used evictable residents (never pinned, never a spec of
  * higher priority than the one asked for) until it fits. ok is false when it cannot fit even then.
+ *
+ * On top of the memory fit, two soft goals of the PC tier (see `goalsOf`) evict further idle models when that can
+ * reach them: a memory margin left free beside other residents, and a cap on resident chat models. When the goals
+ * cannot be reached even by evicting every evictable model, only what the memory needs is evicted, so a model that
+ * fits is never refused for them and a pinned or in-use model is never touched.
  * @returns {{ok: boolean, load: object|null, evict: object[], reason: string}}
  */
 function planLoad(spec, residentSpecs, capacity) {
@@ -202,28 +232,57 @@ function planLoad(spec, residentSpecs, capacity) {
   if (need.gpu > budget.gpu || need.cpu > budget.cpu) {
     return { ok: false, load: null, evict: [], reason: "exceeds-capacity" };
   }
-  let gpu = budget.gpu;
-  let cpu = budget.cpu;
-  for (const r of residentSpecs) {
-    const f = footprintOf(r);
-    gpu -= f.gpu;
-    cpu -= f.cpu;
-  }
+  const goals = goalsOf(capacity);
   const candidates = residentSpecs
     .filter((r) => !r.pinned && finite(r.priority) <= finite(spec.priority))
     .sort(
       (a, b) => finite(a.lastUsed) - finite(b.lastUsed) || finite(a.priority) - finite(b.priority),
     );
-  const evict = [];
-  for (const c of candidates) {
-    if (need.gpu <= gpu && need.cpu <= cpu) break;
-    const f = footprintOf(c);
-    gpu += f.gpu;
-    cpu += f.cpu;
-    evict.push(c);
+  const newIsChat = isChatSpec(spec);
+  const stateAfter = (evicted) => {
+    const gone = new Set(evicted);
+    const left = residentSpecs.filter((r) => !gone.has(r));
+    let gpu = budget.gpu;
+    let cpu = budget.cpu;
+    for (const r of left) {
+      const f = footprintOf(r);
+      gpu -= f.gpu;
+      cpu -= f.cpu;
+    }
+    const hard = need.gpu <= gpu && need.cpu <= cpu;
+    const alone = left.every((r) => r.companionOf);
+    // A margin counts only in a pool the new model draws on (a CPU model on a PC with a card keeps no card margin).
+    const margin =
+      alone ||
+      ((need.gpu === 0 || need.gpu + goals.gpu <= gpu) &&
+        (need.cpu === 0 || need.cpu + goals.cpu <= cpu));
+    const chat = left.filter(isChatSpec).length;
+    const cap = goals.maxChat === null || !newIsChat || chat < goals.maxChat;
+    return { hard, margin, cap };
+  };
+  const walk = (soft) => {
+    const evict = [];
+    let remaining = candidates.slice();
+    for (;;) {
+      const st = stateAfter(evict);
+      if (st.hard && (!soft || (st.margin && st.cap))) return { evict, st };
+      // Memory (the fit or the margin) is freed by the least recently used; the cap only by a chat model.
+      const next = !st.hard || (soft && !st.margin) ? remaining[0] : remaining.find(isChatSpec);
+      if (!next) return { evict, st };
+      evict.push(next);
+      remaining = remaining.filter((r) => r !== next);
+    }
+  };
+  let result = walk(true);
+  if (!(result.st.hard && result.st.margin && result.st.cap)) result = walk(false);
+  if (result.st.hard) {
+    return {
+      ok: true,
+      load: spec,
+      evict: result.evict,
+      reason: result.evict.length ? "evicts-lru" : "fits",
+    };
   }
-  if (need.gpu <= gpu && need.cpu <= cpu)
-    return { ok: true, load: spec, evict, reason: evict.length ? "evicts-lru" : "fits" };
   return { ok: false, load: null, evict: [], reason: "blocked-by-pinned" };
 }
 
@@ -251,6 +310,8 @@ function estimateTokensPerSecond(spec, capacity, usedTokens = 0) {
 module.exports = {
   admit,
   planLoad,
+  isChatSpec,
+  goalsOf,
   estimateTokensPerSecond,
   footprintOf,
   totalBytesOf,

@@ -1672,8 +1672,18 @@ function voiceModelTags(options = {}) {
  * They follow the plan of this PC: the window it carries (`numCtx`), flash attention explicit on CUDA, ROCm and the CPU,
  * and one key-value cache rule (q8_0 above 16k or on a tight card, else f16; `runtime` of `chatModelFor`).
  */
-function ollamaSettingsFor(pick, cfg) {
+function ollamaSettingsFor(pick, cfg, facts = null) {
   const s = cfg?.ollamaSettings || {};
+  // One resident-model rule for every PC: the chat models its tier may hold together (config/chat-tiers.json
+  // `ollamaSettings.residency.maxChatModels`) plus the recall embedder. A PC whose facts are unknown records none.
+  const tierCap = (() => {
+    const ramGb = num(facts?.ramGb);
+    if (ramGb === null || ramGb <= 0) return null;
+    const vramGb = num(facts?.vramGb) ?? 0;
+    const tier = require("./startup-scheduler.cjs").tierFor({ ramGb, vramGb, gpu: vramGb > 0 });
+    const chat = num(s.residency?.maxChatModels?.[tier]);
+    return chat !== null && Number.isInteger(chat) && chat >= 1 ? Math.min(8, chat + 1) : null;
+  })();
   const run = isRecord(pick?.runtime) ? pick.runtime : null;
   // A card of 8 GB or less cannot hold the fast and the best model together: one model stays loaded at a time.
   const cardGb =
@@ -1690,7 +1700,9 @@ function ollamaSettingsFor(pick, cfg) {
     ...(kv ? { OLLAMA_KV_CACHE_TYPE: String(kv) } : {}),
     ...(smallGpu && s.env?.OLLAMA_MAX_LOADED_MODELS_SMALL_GPU
       ? { OLLAMA_MAX_LOADED_MODELS: String(s.env.OLLAMA_MAX_LOADED_MODELS_SMALL_GPU) }
-      : {}),
+      : tierCap !== null
+        ? { OLLAMA_MAX_LOADED_MODELS: String(tierCap) }
+        : {}),
   };
   return {
     forced: false,
@@ -1732,7 +1744,7 @@ function planChat(f, deps, ctx) {
   const base = {
     runner: "ollama",
     ...pick,
-    settings: ollamaSettingsFor(pick, cfg),
+    settings: ollamaSettingsFor(pick, cfg, f),
     installed: null,
     use: null,
   };

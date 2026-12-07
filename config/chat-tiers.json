@@ -127,6 +127,30 @@
       "num_ctx": 8192
     },
     "keep_alive": "30m",
+    "keepAliveByClass": {
+      "fast": "20m",
+      "best": "20m",
+      "embed": "2m",
+      "vision": "3m",
+      "other": "3m",
+      "background": 0
+    },
+    "residency": {
+      "note": "How much of this PC the local models may hold at once. `keepAliveByClass` is the ceiling Ollama keeps a model after its last use (the desktop in electron/models.cjs and the kernel in kernel/router.py read this one table; -1 = stay, 0 = unload at once); FRIDAY's own idle sweep (electron/resource-governor.cjs, the class idle times of config/capability-ttl.json scaled by PC tier) unloads sooner on a smaller PC, and the owner's pin or a live voice session keeps the fast model. `prewarm` lists the triggers (electron/model-prewarm.cjs) a PC tier may run to load the one model the owner is about to need; a T0 PC runs none. `maxChatModels` is how many chat models may be resident at once by PC tier (the embedder and the speech worker are not counted); OLLAMA_MAX_LOADED_MODELS is that number plus one for the embedder. `marginGb` is the memory kept free when a second model is loaded beside another one: a model that fits alone is never refused for it. Proposals to tune on the owner's PC, unverified there.",
+      "maxChatModels": { "T0": 1, "T1": 2, "T2": 2, "T3": 3 },
+      "prewarm": {
+        "T0": [],
+        "T1": ["voice-mode"],
+        "T2": ["voice-mode", "chat-focus", "model-switch"],
+        "T3": ["voice-mode", "chat-focus", "model-switch", "workflow-due"]
+      },
+      "marginGb": {
+        "T0": { "ram": 1.5, "vram": 0.5 },
+        "T1": { "ram": 2, "vram": 0.5 },
+        "T2": { "ram": 3, "vram": 1 },
+        "T3": { "ram": 4, "vram": 1 }
+      }
+    },
     "env": {
       "OLLAMA_KV_CACHE_TYPE": "f16",
       "OLLAMA_MAX_LOADED_MODELS_SMALL_GPU": "1"

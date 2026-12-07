@@ -162,6 +162,9 @@ function createLoadLeases({
         queue: waitMs > 0,
         ...(spec.fixed === true ? { fixed: true } : {}),
         ...(spec.spec && typeof spec.spec === "object" ? { spec: spec.spec } : {}),
+        // Bookkeeping only: the lease is placed as before (free memory, smaller options) and carries this spec so the
+        // governor's plan sees what is held (a speech worker whose size is chosen by the placement).
+        ...(spec.bookSpec && typeof spec.bookSpec === "object" ? { bookSpec: spec.bookSpec } : {}),
         ...(spec.resident === true ? { resident: true } : {}),
         ttlMs: Number(spec.ttlMs) > 0 ? Number(spec.ttlMs) : RESIDENT_TTL_MS,
         ...(typeof spec.alive === "function" ? { alive: spec.alive } : {}),

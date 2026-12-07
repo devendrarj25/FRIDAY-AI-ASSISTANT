@@ -265,3 +265,80 @@ def test_a_hook_that_never_answers_is_bounded(monkeypatch):
 def test_no_hook_or_no_desktop_goes_on_as_before(monkeypatch):
     monkeypatch.setattr(embedder, "lease_hook", None)
     assert asyncio.run(embedder._take_lease())[0] == "none"
+
+
+def test_embed_request_carries_a_short_keep_alive_and_the_lease_is_released(monkeypatch):
+    embedder.reset()
+    seen: dict = {}
+    released: list[bool] = []
+
+    class _Echo(_Fake):
+        def do_POST(self):
+            seen.update(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            data = json.dumps({"embeddings": [[1.0, 0.0], [0.0, 1.0]]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = HTTPServer(("127.0.0.1", 0), _Echo)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    async def hook(_owner, _wait):
+        return "granted", lambda: released.append(True)
+
+    monkeypatch.delenv("FRIDAY_OLLAMA_KEEP_ALIVE", raising=False)
+    monkeypatch.setattr(embedder, "lease_hook", hook)
+    try:
+        out = asyncio.run(embedder.rank("q", ["a"], "fake", base=f"http://127.0.0.1:{server.server_address[1]}"))
+    finally:
+        server.shutdown()
+    assert out["ok"] and seen["keep_alive"] == "2m"
+    assert released == [True]
+
+
+def test_tuned_models_are_released_after_their_idle_time(monkeypatch):
+    embedder.reset()
+    now = [100.0]
+    monkeypatch.setattr(embedder, "_clock", lambda: now[0])
+    monkeypatch.setattr(__import__("capability_ttl"), "_PATH", Path("/nonexistent/ttl.json"), raising=False)
+    embedder._loaded["a"] = object()
+    embedder._used_at["a"] = 100.0
+    embedder._loaded["b"] = object()
+    embedder._used_at["b"] = 210.0
+    now[0] = 230.0  # a idle 130 s, b idle 20 s
+    assert embedder.sweep_loaded() == ["a"]
+    assert list(embedder._loaded) == ["b"]
+    now[0] = 400.0
+    assert embedder.sweep_loaded() == ["b"]
+    assert embedder._loaded == {} and embedder._used_at == {}
+    embedder.reset()
+
+
+def test_a_tuned_model_load_asks_the_governor_and_a_resident_one_does_not(monkeypatch, tmp_path):
+    embedder.reset()
+    asked: list[str] = []
+    released: list[bool] = []
+    state = {"grant": "refused"}
+
+    async def hook(owner, _wait):
+        asked.append(owner)
+        return state["grant"], lambda: released.append(True)
+
+    monkeypatch.setattr(embedder, "lease_hook", hook)
+    monkeypatch.setattr(embedder, "tuned_enabled", lambda: True)
+    monkeypatch.setattr(embedder, "find_tuned", lambda _wanted, root=None: ("t1", tmp_path))
+    monkeypatch.setattr(embedder, "_tuned_scores", lambda _folder, batch: [0.5] * (len(batch) - 1))
+
+    busy = asyncio.run(embedder.rank("q", ["a"], "fake"))
+    assert busy["ok"] is False and "busy loading" in busy["reason"] and asked == ["embeddings"]
+
+    state["grant"] = "granted"
+    done = asyncio.run(embedder.rank("q", ["a"], "fake"))
+    assert done["ok"] and done["tuned"] == "t1" and released == [True]
+
+    embedder._loaded[str(tmp_path)] = object()
+    asked.clear()
+    again = asyncio.run(embedder.rank("q", ["a"], "fake"))
+    assert again["ok"] and asked == []
+    embedder.reset()

@@ -1,0 +1,92 @@
+{
+  "schema": 1,
+  "note": "The one table behind electron/capability-host.cjs: how long a started capability (a plugin or tool worker, an MCP server, a local model, a voice engine) may sit idle before FRIDAY stops it, how many may be live at once on each PC tier, and how long a local model stays loaded (keep_alive). Nothing is loaded until it is used; a big PC gets longer idle times, never a longer list. Numbers are proposals to tune on the owner's PC and are UNVERIFIED there. `ttlSeconds` is the idle time by TTL class (null = never stopped by idle time: the item is data or per run). `tierMultiplier` scales it by PC tier (T0 8 GB CPU-only, T3 up to 64 GB and a big GPU), `ttlOverrides` replaces the scaled value for one class and tier, `batteryMultiplier` applies on battery, and under high or critical memory pressure every idle item that is not pinned and not in use gets 0. `kinds` maps a registry kind to its TTL class and `lanes` to the governor job lane that runs its start (null = the owner of that kind starts it through its own lease). `groups` and `residentCaps` bound the live items per group and tier (least recently used idle item goes first, never a pinned or in-use one). `backoff` is the crash rule: wait 1 s, 2 s, 4 s, 4 s before the next start, and after `maxTries` failures in a row the item stays `failed` until the owner retries. `kernel` holds the idle seconds the Python kernel reads for its own loaded items (kernel/capability_ttl.py). `keepAlive` is the Ollama keep_alive by model class (a string such as \"10m\", -1 = stay loaded, 0 = unload at once); the first matching rule wins and `facts` are ramGb, vramGb and voiceAuto.",
+  "tierMultiplier": { "T0": 0.5, "T1": 1, "T2": 1.5, "T3": 2 },
+  "batteryMultiplier": 0.5,
+  "ttlSeconds": {
+    "default": 60,
+    "skill": 60,
+    "tool": 60,
+    "plugin": 60,
+    "plugin-trusted": 600,
+    "agent": 60,
+    "module": null,
+    "workflow": null,
+    "mcp-stdio": 90,
+    "mcp-stateful": 300,
+    "mcp-http": 30,
+    "model-fast": 600,
+    "model-chat": 600,
+    "model-embed": 120,
+    "model-vision": 180,
+    "model-other": 90,
+    "model-background": 0,
+    "model-cloud": null,
+    "voice-stt": 600,
+    "voice-wake": 60
+  },
+  "ttlOverrides": {
+    "mcp-stdio": { "T0": 20 }
+  },
+  "kinds": {
+    "skill": { "ttlClass": "skill", "group": "worker", "lane": "app" },
+    "tool": { "ttlClass": "tool", "group": "worker", "lane": "app" },
+    "module": { "ttlClass": "module", "group": "worker", "lane": "app" },
+    "plugin": { "ttlClass": "plugin", "group": "worker", "lane": "app" },
+    "workflow": { "ttlClass": "workflow", "group": null, "lane": null },
+    "agent": { "ttlClass": "agent", "group": "worker", "lane": "app" },
+    "mcp": { "ttlClass": "mcp-stdio", "group": "mcp", "lane": "app" },
+    "model-local": { "ttlClass": "model-other", "group": "model", "lane": null },
+    "model-cloud": { "ttlClass": "model-cloud", "group": null, "lane": null },
+    "voice-engine": { "ttlClass": "voice-stt", "group": "voice", "lane": null }
+  },
+  "roleClasses": {
+    "model-local": {
+      "fast": "model-fast",
+      "voice": "model-fast",
+      "best": "model-chat",
+      "chat": "model-chat",
+      "embed": "model-embed",
+      "vision": "model-vision",
+      "ocr": "model-vision",
+      "background": "model-background"
+    },
+    "voice-engine": {
+      "speech": "voice-stt",
+      "stt": "voice-stt",
+      "wake": "voice-wake"
+    }
+  },
+  "residentCaps": {
+    "T0": { "mcp": 1, "worker": 1, "model": 2, "voice": 2 },
+    "T1": { "mcp": 2, "worker": 2, "model": 2, "voice": 2 },
+    "T2": { "mcp": 3, "worker": 4, "model": 2, "voice": 2 },
+    "T3": { "mcp": 5, "worker": 8, "model": 3, "voice": 2 }
+  },
+  "startupTimeoutMs": {
+    "default": 30000,
+    "mcp": 30000,
+    "model-local": 600000,
+    "voice-engine": 120000
+  },
+  "kernel": { "embedderIdleSec": 120, "moduleIdleSec": 120 },
+  "stopTimeoutMs": 5000,
+  "backoff": {
+    "stepsMs": [1000, 2000, 4000],
+    "maxTries": 5,
+    "stableMs": 30000
+  },
+  "keepAlive": {
+    "model-fast": [{ "when": { "voiceAuto": true }, "value": -1 }, { "value": "10m" }],
+    "model-chat": [
+      { "when": { "minVramGb": 24 }, "value": "20m" },
+      { "when": { "minRamGb": 64 }, "value": "20m" },
+      { "when": { "minRamGb": 16 }, "value": "10m" },
+      { "value": "5m" }
+    ],
+    "model-embed": [{ "value": "2m" }],
+    "model-vision": [{ "value": "3m" }],
+    "model-other": [{ "value": "90s" }],
+    "model-background": [{ "value": 0 }]
+  }
+}

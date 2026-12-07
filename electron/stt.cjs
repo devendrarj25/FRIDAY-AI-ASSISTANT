@@ -453,6 +453,13 @@ function workerCacheOf(ping) {
 function noteWorkerCache(ping) {
   const cache = workerCacheOf(ping);
   if (cache) lastWorkerCache = cache;
+  // The worker's own idle timer unloaded its models: the process is only a baseline now, so the memory the lease
+  // booked goes back to the governor. The next turn books it again (ensureWorker) before the worker reloads.
+  if (cache && cache.loadedModels.length === 0 && worker?.alive && worker.loaded && speechHeld) {
+    speechHeld.release();
+    speechHeld = null;
+    worker.leasedFor = null;
+  }
 }
 
 /** What the worker last said about the optional large Hinglish ear: its files are ready, and why a request for it was skipped. */
@@ -881,6 +888,11 @@ const SPEECH_LEASE_BOUND_MS = 400;
 function setLoadLeases(api) {
   loadLeases = api && typeof api.acquire === "function" ? api : null;
 }
+/** Model residency (electron/model-residency.cjs): builds the speech worker's ModelSpec; absent, the lease carries none. */
+let residency = null;
+function setResidency(api) {
+  residency = api && typeof api.specForSpeech === "function" ? api : null;
+}
 
 /** Speech sizes the PC could load for `wanted`: itself first, then smaller installed ones, each with its weight memory. */
 function speechLoadOptions(wanted) {
@@ -921,6 +933,15 @@ async function leaseSpeechLoad(wanted) {
       priority: "voice",
       label: "The speech model",
       options: rows.map((row) => row.option),
+      // The worker is a resident of this PC's plan: carried as a spec, pinned while a voice session is live.
+      ...(residency
+        ? {
+            bookSpec: residency.specForSpeech({
+              needGb: Number(rows[0].option.ramGb ?? rows[0].option.vramGb) || 0,
+              onGpu: rows[0].option.vramGb !== undefined,
+            }),
+          }
+        : {}),
       alive: () => holder.loading || Boolean(worker?.alive),
     });
     // Voice never waits long for the governor: past the bound the worker loads as before, and a lease that lands
@@ -985,7 +1006,9 @@ async function ensureWorker(model, onEvent, options = {}) {
   const wanted = MODELS.includes(model) ? model : DEFAULT_MODEL;
   const resident =
     worker?.alive && worker.loaded && (worker.modelName === wanted || worker.leasedFor === wanted);
-  if (!loadLeases || options.load === false || resident) return loadWorker(model, onEvent, options);
+  if (!loadLeases || options.load === false) return loadWorker(model, onEvent, options);
+  // A resident worker that still holds its lease just answers; one whose models were unloaded books its memory again.
+  if (resident && speechHeld) return loadWorker(model, onEvent, options);
   // One lease per resident worker: the one it holds is replaced, never stacked.
   speechHeld?.fail();
   const held = await leaseSpeechLoad(wanted);
@@ -2741,6 +2764,7 @@ module.exports = {
   install,
   setProgressSink,
   setLoadLeases,
+  setResidency,
   speechLoadOptions,
   leaseSpeechLoad,
   transcribe,

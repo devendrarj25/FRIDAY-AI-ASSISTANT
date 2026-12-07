@@ -1191,6 +1191,10 @@ async def dispatch(method: str, params: dict, send) -> dict:
         return {"modules": modules.describe()}
     if method == "module.toggle":
         return modules.toggle(params["name"], params["enabled"])
+    if method == "module.sync":
+        # The desktop owns the enabled set (capabilities.json) and sends it once the kernel is up and after a change.
+        # Nothing is imported here: a module loads on its first call.
+        return modules.sync(params.get("enabled", params.get("names")))
     if method == "runtime.list":
         return {"runtimes": await asyncio.to_thread(runtimes.describe)}
     if method == "runtime.install":
@@ -1486,15 +1490,35 @@ def quiet_routine_connections() -> None:
             logger.addFilter(routine)
 
 
+IDLE_SWEEP_S = 30.0
+
+
+async def _sweep_idle_capabilities() -> None:
+    """Release what the kernel loaded on demand and nobody has used for its idle time (modules, the tuned embedder).
+
+    One timer for all of them; each owner decides from its own last-used stamp, so a busy one is never touched.
+    """
+    while True:
+        await asyncio.sleep(IDLE_SWEEP_S)
+        try:
+            modules.sweep()
+            embedder.sweep_loaded()
+        except Exception as exc:  # noqa: BLE001 — one failed sweep must not end the next
+            print(f"[kernel] idle sweep: {exc}")
+
+
 @asynccontextmanager
 async def _kernel_lifespan(_app: FastAPI):
     """One startup and shutdown path. Replaces the deprecated on_event hooks."""
     quiet_routine_connections()
     await _watch_companion_registry()
     await on_startup()
+    sweeper = asyncio.create_task(_sweep_idle_capabilities())
     try:
         yield
     finally:
+        sweeper.cancel()
+        await asyncio.gather(sweeper, return_exceptions=True)
         # A normal stop leaves the clean mark that lets the next boot skip the full scan of a large database.
         await asyncio.to_thread(storage.mark_clean)
 

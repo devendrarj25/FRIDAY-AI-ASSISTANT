@@ -25,8 +25,6 @@ const path = require("node:path");
  * vLLM need a model path; they join auto-start only when `engineStatus().canStart`
  * is true (exactly one matching weight on disk). An explicit services.json wins. */
 const AUTOSTART_DEFAULT = ["ollama", "lmstudio", "localai"];
-/** RAM below which llama.cpp is not started automatically with the default settings. */
-const LLAMACPP_MIN_RAM_GB = 8;
 const SERVICE_FILE = "config/services.json";
 const MAX_ATTEMPTS = 2;
 
@@ -236,24 +234,19 @@ async function runStartupFlow(ctx) {
     log(`startup: engine status failed — ${error?.message || error}`);
   }
   const config = readServiceConfig(workspaceRoot);
-  // With no explicit owner config, every local engine this machine actually has
-  // installed and can start is brought up, so models are warm and selectable
-  // without the owner starting anything by hand.
-  // llama.cpp holds the chat model in memory while it runs, so on a small PC it is left for the owner to start.
-  const totalGb = ctx.totalGb ?? require("node:os").totalmem() / 1024 ** 3;
+  // With no explicit owner config only Ollama starts at boot (one cheap server that holds nothing until a model is
+  // asked for); every other engine (LM Studio, llama.cpp, LocalAI, ...) starts on the first turn that routes to it and
+  // stops again after its idle time (electron/model-residency.cjs bootEngines, electron/models.cjs ensureEngine). A
+  // small PC (8 GB or CPU only) starts no engine by itself: the first chat starts the one it needs, so the window,
+  // the kernel and the owner's first clicks keep the memory and the disk (electron/startup-scheduler.cjs).
+  const bootPlan = require("./model-residency.cjs").bootEngines(engines, {
+    autoStartEngines: ctx.autoStartEngines !== false,
+  });
   const wanted =
     config.source === "default"
-      ? // A small PC (8 GB or CPU only) starts no engine by itself: the first chat starts the one it needs, so the
-        // window, the kernel and the owner's first clicks keep the memory and the disk (electron/startup-scheduler.cjs).
-        ctx.autoStartEngines === false
-        ? []
-        : engines
-            .filter(
-              (engine) =>
-                engine.canStart && !(engine.id === "llamacpp" && totalGb < LLAMACPP_MIN_RAM_GB),
-            )
-            .map((engine) => engine.id)
+      ? bootPlan.boot
       : config.autoStart.filter((id) => engines.some((e) => e.id === id));
+  const lazyEngines = config.source === "default" ? bootPlan.lazy : [];
 
   // The engines are separate processes, so they start together: a slow one (llama.cpp loading its model) does not
   // hold the others, or the model check, behind it. The report keeps the order they were wanted in.
@@ -304,6 +297,7 @@ async function runStartupFlow(ctx) {
     counts: capabilities.counts || {},
     services,
     serviceSource: config.source,
+    lazyEngines,
     modelsAvailable,
   };
   const readiness = evaluateReadiness({ ...report, modelsAvailable: modelsAvailable > 0 });

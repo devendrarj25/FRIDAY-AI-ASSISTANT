@@ -154,7 +154,17 @@ describe("Auto mode warm-up is wired to the discovery", () => {
   it("goes through the prefetch-priority load slot and the governor", () => {
     const warm = main.slice(main.indexOf("function warmFastChatModel()"));
     const body = warm.slice(0, warm.indexOf("async function localChatTag()"));
-    expect(body).toContain("governor.allowsPrefetch()");
-    expect(body).toContain('loadLeases.runLoad("prefetch", () => modelsApi.ollamaWarm(tag))');
+    // The warm is a prewarm request (debounced, tier-gated, cancelled by Stop everything); the prewarm itself loads through
+    // the prefetch slot and asks the governor first (electron/model-prewarm.cjs, tested in model-prewarm.test.ts).
+    expect(body).toContain('modelPrewarm.request({ trigger: "voice-mode", tag, role: "fast" })');
+    const prewarm = main.slice(main.indexOf("modelPrewarm = require"));
+    const built = prewarm.slice(
+      0,
+      prewarm.indexOf("/** True when the governor sees this Ollama tag"),
+    );
+    expect(built).toContain("governor.allowsPrefetch()");
+    expect(built).toMatch(
+      /loadLeases\s*\.runLoad\("prefetch", \(\) => modelsApi\.ollamaWarm\(tag\)\)/,
+    );
   });
 });
