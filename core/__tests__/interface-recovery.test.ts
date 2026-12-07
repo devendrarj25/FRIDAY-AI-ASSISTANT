@@ -281,8 +281,11 @@ describe("how the main process uses it", () => {
       main.indexOf("lifeSteps.reload = () => {"),
       main.indexOf("lifeSteps.lock = () => {"),
     );
-    expect(step).toMatch(/win\.webContents\.isLoading\(\)/);
-    expect(step).toMatch(/reload skipped: the interface is still loading/);
+    // The "still loading" rule lives in electron/renderer-recovery.cjs, which lifeSteps.reload calls.
+    const recovery = read("electron/renderer-recovery.cjs");
+    expect(step).toMatch(/rendererRecovery\.request\(win\.webContents/);
+    expect(recovery).toMatch(/contents\.isLoading\(\)/);
+    expect(recovery).toMatch(/reload skipped: the interface is still loading/);
     expect(step).toMatch(/interfaceFailed \|\| !interfaceLoaded/);
     expect(step).toMatch(/interfaceRecovery\.manualRetry\("window recovery"\)/);
   });

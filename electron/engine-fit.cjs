@@ -178,8 +178,12 @@ function selectComputeGpu(facts) {
   const discrete = list.filter((g) => g.integrated !== true);
   const pool = discrete.length ? discrete : list;
   const rank = (g) => (g.vendor === "nvidia" ? 2 : g.vendor === "amd" ? 1 : 0);
+  // Several cards of one maker (an AMD dual-card PC): the most video memory, then the newest architecture.
   const gpu = [...pool].sort(
-    (a, b) => rank(b) - rank(a) || (num(b.vramGb) ?? 0) - (num(a.vramGb) ?? 0),
+    (a, b) =>
+      rank(b) - rank(a) ||
+      (num(b.vramGb) ?? 0) - (num(a.vramGb) ?? 0) ||
+      amdArchRank(b) - amdArchRank(a),
   )[0];
   const integratedOnly = discrete.length === 0;
   const hybrid = discrete.length > 0 && discrete.length < list.length;
@@ -205,6 +209,19 @@ function gpuView(f) {
   const known = list.length > 0 || probed;
   const nvidia = list.find((g) => g.vendor === "nvidia") || null;
   return { list, known, nvidia, any: list.length > 0 };
+}
+
+/**
+ * How new an AMD card's architecture is, from the model number in its name: RX 9000 (RDNA 4) 5, RX 7000 4, RX 6000 3,
+ * RX 5000 2, Vega, Polaris (RX 400/500) and older 1; 0 for a card that is not AMD or has no readable number. It only
+ * breaks a tie between two cards with the same video memory. Pure.
+ */
+function amdArchRank(gpu) {
+  if (!isRecord(gpu) || gpu.vendor !== "amd") return 0;
+  const name = String(gpu.name ?? "");
+  const four = /\b(?:rx|pro\s+w)\s*(\d)\d{3}/i.exec(name);
+  if (four) return { 9: 5, 7: 4, 6: 3, 5: 2 }[four[1]] ?? 1;
+  return /\b(?:rx\s*\d{3}|vega|polaris|radeon\s+vii)\b/i.test(name) ? 1 : 0;
 }
 
 /**
@@ -504,6 +521,7 @@ module.exports = {
   CUDA_DRIVER_MIN,
   classify,
   selectComputeGpu,
+  amdArchRank,
   requirementsOf,
   needsOf,
   driverMinFor,

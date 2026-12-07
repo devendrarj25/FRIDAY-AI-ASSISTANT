@@ -947,6 +947,15 @@ function parseListDevices(text) {
   return out;
 }
 
+/** The device-name prefixes `--list-devices` prints for each build (a ROCm/HIP build says ROCm). */
+const DEVICE_BACKENDS = {
+  cuda: ["cuda"],
+  rocm: ["rocm", "hip"],
+  vulkan: ["vulkan"],
+  sycl: ["sycl"],
+  opencl: ["opencl"],
+};
+
 const deviceWords = (name) =>
   String(name ?? "")
     .toLowerCase()
@@ -975,14 +984,22 @@ const deviceWords = (name) =>
 /**
  * Which listed device FRIDAY computes on (`--device`), for a PC with two or more of them (a hybrid laptop, a second
  * card). The adapter is the one `selectComputeGpu` picks (the discrete card; the integrated part only when it is the
- * only GPU), matched to the list by the model words of its name (RTX 4060, RX 7600M), else, for a discrete pick, the
- * device with the most memory that is not the integrated part. Returns `{ id, reason }` or null (one device or nothing
+ * only GPU; two cards of one maker: the most video memory, then the newest architecture), matched to the list by the
+ * model words of its name (RTX 4060, RX 7600M), else, for a discrete pick, the device with the most memory that is not
+ * the integrated part. `opts.backend` limits the list to the devices of the running build (CUDA0, ROCm0, Vulkan0).
+ * The id is a `--device` value, so a ROCm build needs no `HIP_VISIBLE_DEVICES` (which would renumber the ids it chose). Returns `{ id, reason }` or null (one device or nothing
  * certain: no flag, the build's own default stands). Pure.
  */
-function chooseDevice(devices, facts) {
-  const list = (Array.isArray(devices) ? devices : []).filter(
+function chooseDevice(devices, facts, opts = {}) {
+  const valid = (Array.isArray(devices) ? devices : []).filter(
     (d) => d && DEVICE_ID.test(String(d.id)),
   );
+  // A build that lists one card under two backends (CUDA0 and Vulkan0) is read through the backend it runs on.
+  const prefixes = DEVICE_BACKENDS[opts?.backend] ?? null;
+  const ofBackend = prefixes
+    ? valid.filter((d) => prefixes.includes(String(d.backend).toLowerCase()))
+    : [];
+  const list = ofBackend.length ? ofBackend : valid;
   if (list.length < 2) return null;
   const pick = require("./engine-fit.cjs").selectComputeGpu(facts);
   if (!pick.gpu) return null;
@@ -1105,12 +1122,19 @@ function coreArgs({
   if (gpu && typeof tuning?.device === "string" && DEVICE_ID.test(tuning.device))
     args.push("--device", tuning.device);
   if (gpu) args.push("-ngl", "auto");
-  if (gpu && Number.isFinite(tuning?.fitTargetMb) && tuning.fitTargetMb > 0)
+  // Expert placement: --cpu-moe / --n-cpu-moe set tensor overrides, and --fit only adjusts arguments the owner left
+  // unset (it stands down once overrides exist), so a margin for it would be dead text. One placement rule per
+  // launch: explicit experts on the CPU with every other layer on the card, or --fit with its margin; never both.
+  const moeFlag =
+    gpu && tuning?.nCpuMoe === "all"
+      ? ["--cpu-moe"]
+      : gpu && Number.isInteger(tuning?.nCpuMoe) && tuning.nCpuMoe > 0
+        ? ["--n-cpu-moe", String(tuning.nCpuMoe)]
+        : [];
+  if (!moeFlag.length && gpu && Number.isFinite(tuning?.fitTargetMb) && tuning.fitTargetMb > 0)
     args.push("--fit-target", String(Math.round(tuning.fitTargetMb)));
   if (tuning?.speculative === SPEC_CANDIDATE) args.push("--spec-type", SPEC_CANDIDATE);
-  if (gpu && tuning?.nCpuMoe === "all") args.push("--cpu-moe");
-  else if (gpu && Number.isInteger(tuning?.nCpuMoe) && tuning.nCpuMoe > 0)
-    args.push("--n-cpu-moe", String(tuning.nCpuMoe));
+  args.push(...moeFlag);
   args.push(...loraArgs(adapters, loraMode));
   return args;
 }
@@ -1474,6 +1498,11 @@ function readChatPlan(root, deps = {}) {
           ? { efficiencyCores: r.efficiencyCores }
           : {}),
         kvCache: r.kvCache === "q8_0" ? "q8_0" : "f16",
+        // The experts of a mixture of experts the plan keeps in RAM ("all", or a layer count).
+        ...(r.nCpuMoe === "all" ||
+        (Number.isInteger(r.nCpuMoe) && r.nCpuMoe > 0 && r.nCpuMoe <= 4096)
+          ? { nCpuMoe: r.nCpuMoe }
+          : {}),
       },
     };
   } catch {
@@ -1511,6 +1540,27 @@ async function coreLaunch(root, deps = {}) {
   const chatPlan = deps.chatPlan !== undefined ? deps.chatPlan : readChatPlan(root, deps);
   const ctx = chatPlan?.numCtx > 0 ? chatPlan.numCtx : plan.ctx;
   const speedSwitch = String((deps.env ?? process.env).FRIDAY_LLAMA_SPEED ?? "").trim();
+  // The devices the build itself lists (`--list-devices`, one short async probe, cached per binary): a PC with two
+  // or more GPUs gets `--device` only when the choice is certain. A caller's own `deps.devices` skips the probe.
+  const wantsTuning =
+    deps.tuning === undefined &&
+    speedSwitch !== "0" &&
+    (speedSwitch === "1" || chatPlan?.runtime?.tuning === true);
+  const devices = Array.isArray(deps.devices)
+    ? deps.devices
+    : typeof deps.devices === "string"
+      ? parseListDevices(deps.devices)
+      : wantsTuning &&
+          isGpuBackend(backend) &&
+          deps.probeDevices !== false &&
+          (deps.facts?.gpus?.length ?? 0) >= 2
+        ? await require("./llama-devices.cjs").probeDevices(bin, {
+            // never deps.spawn: that one is the engine's own and tracks the Core child
+            spawn: deps.probeSpawn,
+            stat: deps.probeStat,
+            timeoutMs: deps.probeTimeoutMs,
+          })
+        : [];
   const tuning =
     deps.tuning !== undefined
       ? deps.tuning
@@ -1520,13 +1570,11 @@ async function coreLaunch(root, deps = {}) {
           ? launchTuning(deps.facts ?? null, {
               backend,
               cpus,
-              moe: deps.moe === true,
+              moe: deps.moe === true || chatPlan?.runtime?.nCpuMoe !== undefined,
+              nCpuMoe: chatPlan?.runtime?.nCpuMoe,
               modelGb: deps.modelGb,
               fullPower: String((deps.env ?? process.env).FRIDAY_FULL_POWER ?? "").trim() === "1",
-              device: chooseDevice(
-                Array.isArray(deps.devices) ? deps.devices : parseListDevices(deps.devices),
-                deps.facts ?? null,
-              )?.id,
+              device: chooseDevice(devices, deps.facts ?? null, { backend })?.id,
               ctx,
               fitTargetMb: chatPlan?.runtime?.fitTargetMb,
               physicalCores: chatPlan?.runtime?.physicalCores,

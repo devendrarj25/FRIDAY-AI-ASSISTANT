@@ -591,6 +591,8 @@ export type AssistantModeState = {
   };
 };
 
+/** The shortest wait before the speech or microphone retry: a missing microphone is not hammered. */
+const MIN_VOICE_RETRY_MS = 2_000;
 /** How many pipeline steps the Auto Mode screen keeps. */
 const MAX_VOICE_LOG = 30;
 /** How long the ear's needs-a-wake-word tag stays valid for its turn (ms). */
@@ -3466,8 +3468,8 @@ class AssistantModeStore {
           return;
         }
         this.stopWakeOnly();
-        this.resetVoiceRecovery();
-        this.markHealFixed();
+        // The recovery counter resets only when the microphone really opened (dictation.start below): resetting here
+        // made a missing microphone retry at the first back-off step forever.
         this.state.supported = true;
         this.startDesktopDictation();
         // The microphone may have opened before the engine was known ready; say it now if so.
@@ -4135,9 +4137,13 @@ class AssistantModeStore {
     if (!this.wantRunning) return;
     const plan = this.applyVoiceHeal(healFault(reason || "stt-engine-crash"), false, false);
     if (!plan.retry) return;
-    const delay = plan.delayMs === 0 ? recoveryDelayMs(0) : plan.delayMs;
+    // One pending retry is enough: a second failure report while it waits must not stack timers or restart the back-off.
+    if (this.sttRecoveryTimer !== null) return;
+    const delay = Math.max(
+      MIN_VOICE_RETRY_MS,
+      plan.delayMs === 0 ? recoveryDelayMs(this.sttRecoveryAttempt) : plan.delayMs,
+    );
     this.sttRecoveryAttempt += 1;
-    this.cancelVoiceRecoveryTimer();
     this.sttRecoveryTimer = window.setTimeout(() => {
       this.sttRecoveryTimer = null;
       if (this.wantRunning && !this.state.paused && this.state.mode === "auto") {
@@ -4451,6 +4457,7 @@ class AssistantModeStore {
         );
       } else {
         this.resetVoiceRecovery();
+        this.markHealFixed();
       }
     });
   }

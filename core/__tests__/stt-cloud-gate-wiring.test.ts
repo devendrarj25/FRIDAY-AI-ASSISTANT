@@ -36,7 +36,9 @@ function mainGate(
   paidAccess = true,
 ) {
   const source = read("electron/main.cjs");
-  const statement = source.match(/stt\.setCloudGate\([\s\S]*?\);\n/)?.[0];
+  const statement = source.match(
+    /loadHooks\.afterLoad\("stt",[^\n]*\n\s*engine\.setCloudGate\([\s\S]*?\n\);\n/,
+  )?.[0];
   expect(statement, "main.cjs wires stt.setCloudGate").toBeTruthy();
   const voiceCloudApi = voiceCloud.createVoiceCloud({
     fetchImpl: vi.fn(),
@@ -45,8 +47,10 @@ function mainGate(
     paidUnlocked: () => paidAccess,
   });
   let wired: ((provider: string) => unknown) | null = null;
-  new Function("stt", "voiceCloudApi", statement as string)(
-    { setCloudGate: (gate: (provider: string) => unknown) => (wired = gate) },
+  // The wiring runs when the speech engine loads (electron/lazy-hooks.cjs): the hook is run at once with a stand-in.
+  const engine = { setCloudGate: (gate: (provider: string) => unknown) => (wired = gate) };
+  new Function("loadHooks", "voiceCloudApi", statement as string)(
+    { afterLoad: (_name: string, run: (loaded: typeof engine) => void) => run(engine) },
     voiceCloudApi,
   );
   expect(typeof wired).toBe("function");

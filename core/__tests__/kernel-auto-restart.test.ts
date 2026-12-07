@@ -372,7 +372,7 @@ describe("kernel auto-restart wiring", () => {
 
   it("hooks unexpected kernel.exit to the auto-restart controller", () => {
     expect(main).toContain('require("./kernel-auto-restart.cjs")');
-    expect(main).toContain("kernelAuto?.onProcessExit(code, { shutdownStarted })");
+    expect(main).toContain("kernelAuto?.onProcessExit(code, { shutdownStarted, signal })");
     expect(main).toContain('restartKernel({ reason: "auto" })');
     expect(main).toContain('send("kernel:recover"');
     expect(main).toContain('phase: "recovered"');

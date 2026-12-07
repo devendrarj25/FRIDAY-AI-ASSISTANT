@@ -57,7 +57,9 @@ describe("main process: leases at the heavy load sites", () => {
     expect(main).toMatch(
       /const loadLeases = require\("\.\/load-lease\.cjs"\)\.createLoadLeases\(\{\s*governor,/,
     );
-    expect(main).toContain("stt.setLoadLeases(loadLeases);");
+    expect(main).toContain(
+      'loadHooks.afterLoad("stt", (engine) => engine.setLoadLeases(loadLeases));',
+    );
     expect(main.match(/require\("\.\/load-lease\.cjs"\)/g)?.length).toBe(1);
   });
 

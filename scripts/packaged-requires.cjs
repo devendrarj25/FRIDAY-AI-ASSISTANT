@@ -17,7 +17,9 @@ const ROOT = path.resolve(__dirname, "..");
 /**
  * Relative requires that are allowed to miss app.asar.
  * Each entry must be lazy (inside a function) and guarded (try/catch).
- * scripts/release-engine.cjs is inside the asar, so it is not listed here.
+ * scripts/release-engine.cjs is listed in `files`, but electron-builder drops it from app.asar because the `scripts`
+ * extraResource already copies it to resources/scripts; electron/release-engine-loader.cjs tries the archive first,
+ * then resources/scripts, so it is reachable either way and is not listed here.
  */
 const LAZY_GUARDED = [];
 

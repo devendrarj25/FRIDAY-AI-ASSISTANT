@@ -34,6 +34,6 @@ describe("events from an older kernel", () => {
     expect(block).toContain("if (kernel === thisKernel)");
     expect(block.match(/if \(kernel === thisKernel\)/g)?.length).toBe(2);
     expect(block).toContain('thisKernel.on("exit"');
-    expect(block).toContain("kernelAuto?.onProcessExit(code, { shutdownStarted })");
+    expect(block).toContain("kernelAuto?.onProcessExit(code, { shutdownStarted, signal })");
   });
 });

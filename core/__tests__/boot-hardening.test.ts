@@ -16,7 +16,7 @@ const main = readFileSync(join(root, "electron/main.cjs"), "utf8");
 describe("silent, deterministic EXE boot", () => {
   it("never lets a FRIDAY-owned child process open a console window", () => {
     const spawnAt = main.indexOf("kernel = spawn(");
-    const kernelSpawn = main.slice(spawnAt, spawnAt + 2600);
+    const kernelSpawn = main.slice(spawnAt, spawnAt + 3200);
     expect(kernelSpawn).toContain("windowsHide: true");
     const regCalls = main.match(/execFile\(\s*"reg"[\s\S]{0,400}?\)/g) || [];
     expect(regCalls.length).toBeGreaterThan(0);

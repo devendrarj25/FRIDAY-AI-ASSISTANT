@@ -434,6 +434,17 @@ describe("iOS segmented control, switch and chips", () => {
     expect(section).toContain("friday-seg-thumb");
   });
 
+  it("the segmented thumb is sized by a variable and slides by transform only (no width animation)", () => {
+    const css = read("src/styles.css");
+    const rule = css.match(/html\[data-ui-style="glass"\] \.friday-seg-thumb \{[^}]*\}/)?.[0] ?? "";
+    expect(rule).toContain("width: var(--friday-seg-w, 0px)");
+    expect(rule).toMatch(/transition: transform var\(--friday-motion-mid\) var\(--friday-ease\);/);
+    expect(rule).not.toMatch(/transition[^;]*width/);
+    expect(read("src/components/friday/ui.tsx")).toContain(
+      'thumb.style.setProperty("--friday-seg-w"',
+    );
+  });
+
   it("SegmentedControl is a named group of pressed buttons", () => {
     const control = html(
       createElement(SegmentedControl, {

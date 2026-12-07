@@ -2599,13 +2599,57 @@ const runCommand = (cmd, args, timeout = 20000) =>
  * `spawn()` reports a missing executable asynchronously through `error`, so a
  * try/catch around spawn is not enough on Windows. Probe PATH first and return
  * an ordinary unavailable result instead. */
-const commandAvailable = (cmd) =>
+const COMMAND_CACHE_MS = 60_000;
+const commandCache = new Map();
+
+/** Look for `cmd` on PATH in this process (fs.stat per candidate, PATHEXT on Windows): no `which`/`where` process. */
+function findOnPath(cmd, env = process.env, platform = process.platform) {
+  const name = String(cmd || "");
+  if (!name) return false;
+  const win = platform === "win32";
+  const sep = win ? ";" : ":";
+  const exts = win
+    ? [
+        "",
+        ...String(env.PATHEXT || ".COM;.EXE;.BAT;.CMD")
+          .split(";")
+          .filter(Boolean),
+      ]
+    : [""];
+  const dirs = String(env.PATH || env.Path || "")
+    .split(sep)
+    .map((dir) => dir.replace(/^"|"$/g, ""))
+    .filter(Boolean);
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      try {
+        if (fs.statSync(path.join(dir, name + ext)).isFile()) return true;
+      } catch (error) {
+        // A Windows app-execution alias cannot always be stat-ed; `where` lists it, so anything but "not there" is found.
+        const code = error && error.code;
+        if (win && code && code !== "ENOENT" && code !== "ENOTDIR") return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** Optional local engines must never be allowed to crash FRIDAY's main process. A missing executable is an ordinary
+ * unavailable result. The PATH is scanned in this process and the answer is kept for a minute: engineStatus asks for
+ * every engine on every poll, and a `which` process each time cost the main thread seconds in the first minute. A
+ * start request passes `fresh` so it never acts on an answer that is a minute old. */
+const commandAvailable = (cmd, { fresh = false } = {}) =>
   new Promise((resolve) => {
     // A full path (FRIDAY's own llama-server) is available when the file is there; no PATH lookup needed.
     if (path.isAbsolute(String(cmd))) return resolve(fs.existsSync(cmd));
-    const finder = process.platform === "win32" ? "where" : "which";
-    execFile(finder, [cmd], { timeout: 4000, windowsHide: true }, (err, stdout) => {
-      resolve(!err && Boolean(String(stdout || "").trim()));
+    const key = String(cmd);
+    const hit = commandCache.get(key);
+    if (!fresh && hit && Date.now() - hit.at < COMMAND_CACHE_MS) return resolve(hit.ok);
+    // Deferred one turn so a burst of lookups never runs inside one long synchronous block.
+    setImmediate(() => {
+      const ok = findOnPath(key);
+      commandCache.set(key, { ok, at: Date.now() });
+      resolve(ok);
     });
   });
 
@@ -2780,7 +2824,7 @@ async function startEngineNow(id, options = {}) {
     const installed =
       id === "ollama" ? require("./local-library.cjs").findInstalledOllama()?.exe : null;
     const cmd = installed || named;
-    if (!(await commandAvailable(cmd))) {
+    if (!(await commandAvailable(cmd, { fresh: true }))) {
       return {
         ok: false,
         id,
@@ -3709,6 +3753,8 @@ async function aiModelSuggestions({ userData = null, system = null, query = "" }
 }
 
 module.exports = {
+  findOnPath,
+  commandAvailable,
   followPages,
   OLLAMA,
   request,

@@ -1688,9 +1688,9 @@ jobs:
           tag='${{ steps.plan.outputs.tag }}'
           names=$(gh release view "$tag" --json assets --jq '.assets[].name')
           echo "$names"
-          echo "$names" | grep -q "FRIDAY-Setup-${{ steps.plan.outputs.version }}.exe" \
+          echo "$names" | grep -qxF "FRIDAY-Setup-${{ steps.plan.outputs.version }}.exe" \
             || { echo "::error::installer was not uploaded — release incomplete."; exit 1; }
-          echo "$names" | grep -q "FRIDAY-Portable-${{ steps.plan.outputs.version }}.exe" \
+          echo "$names" | grep -qxF "FRIDAY-Portable-${{ steps.plan.outputs.version }}.exe" \
             || { echo "::error::portable EXE was not uploaded — release incomplete."; exit 1; }
 
           echo "$names" | grep -q "friday-update.json" \

@@ -299,6 +299,18 @@ describe("the new rows the doctor could never fix", () => {
     expect(out.fix).toMatch(/close|stop/i);
     const unknown = probes.envRow(probes.portRow({ port: 8765, held: true }));
     expect(unknown.found).toMatch(/another program/i);
+    // FRIDAY's own running kernel on its port is the expected state, never a warning.
+    const own = probes.envRow(
+      probes.portRow({ port: 8765, held: true, holder: "python (pid 7)", own: true }),
+    );
+    expect(own).toMatchObject({ id: "port-kernel", ok: true });
+    expect(own.found).toMatch(/FRIDAY kernel running/);
+    // The identity probe needs ok, a data folder and a model list: a bare 200 from another program is not FRIDAY.
+    const ran: string[] = [];
+    const fake = (_cmd: string, args: string[]) => (ran.push(String(args[1])), { status: 1 });
+    expect(probes.fridayKernelAnswersSync(8765, { run: fake })).toBe(false);
+    expect(ran[0]).toContain("data_dir");
+    expect(ran[0]).toContain("/health");
   });
 
   it("disk: below the need is the owner's, with the exact action", () => {

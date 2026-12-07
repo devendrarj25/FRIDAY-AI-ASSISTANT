@@ -220,14 +220,15 @@ export function useSlidingThumb(active: string | number) {
         '[aria-selected="true"], [aria-pressed="true"], [aria-checked="true"]',
       );
       if (!el) {
-        thumb.style.width = "0px";
+        thumb.style.setProperty("--friday-seg-w", "0px");
         return;
       }
       // Width and height follow the selected item, and the thumb moves on
       // both axes so a wrapped tab list (FilterTabs wrap) works too.
       // Read every size first, then write: a read after a write made the browser lay the page out again for each one.
       const { offsetWidth, offsetHeight, offsetLeft, offsetTop } = el;
-      thumb.style.width = `${offsetWidth}px`;
+      // The width is a variable the stylesheet reads, so the pill only ever animates by transform.
+      thumb.style.setProperty("--friday-seg-w", `${offsetWidth}px`);
       thumb.style.height = `${offsetHeight}px`;
       thumb.style.top = "0px";
       thumb.style.bottom = "auto";

@@ -25,6 +25,7 @@ import embedder
 import folder_access
 import folder_watch
 import glossary_learn
+import parent_watch
 import privacy
 import run_trace
 import stt_bench
@@ -1527,6 +1528,8 @@ app.router.lifespan_context = _kernel_lifespan
 
 
 def main() -> None:
+    # Ends the kernel when the desktop app that started it dies without a clean quit (no-op without FRIDAY_PARENT_PID).
+    parent_watch.start()
     modules.load_all()
     asyncio.run(memory.open())
     # Loopback by default. The phone companion is the only LAN bind, and only

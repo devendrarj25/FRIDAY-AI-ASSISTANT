@@ -197,7 +197,7 @@ function scanAll() {
 }
 
 const ALLOW: Record<string, number> = {
-  // one-shot hover/focus ring on one small control
+  // The default ease for any control with no transition of its own; select is a replaced element (see .friday-field below).
   'src/styles.css|transition of box-shadow in a, button, select, summary, [role="tab"], [role="switch"]': 1,
   // one animated layer per loop, dropped to auto by the balanced and lean tiers
   "src/styles.css|will-change in @utility orb-breathe": 1,
@@ -251,10 +251,10 @@ const ALLOW: Record<string, number> = {
   'src/styles.css|backdrop-filter in html[data-ui-style="glass"] .friday-titlestrip': 1,
   // one animated layer per loop, dropped to auto by the balanced and lean tiers
   'src/styles.css|will-change in html[data-ui-style="glass"] .friday-nav-thumb': 1,
-  // one-shot hover/focus ring on one small control
+  // Cannot move to a pseudo-element layer: an <input> or <select> is a replaced element with no ::before/::after, so the
+  // ring has no compositor layer to fade. It repaints only that control's own box (no layout), one-shot per focus; the
+  // segmented thumb width, the layout-cost animation, is gone (pixel-identical at rest, end and focus, both styles).
   'src/styles.css|transition of box-shadow in html[data-ui-style="glass"] .friday-field': 1,
-  // one-shot thumb slide on a nav or segmented control
-  'src/styles.css|transition of width in html[data-ui-style="glass"] .friday-seg-thumb': 1,
   // Glass theme chrome; large static surfaces only, removed by the lean tier and the no-gpu class
   'src/styles.css|backdrop-filter in html[data-ui-style="glass"] .friday-chat-full .friday-composer': 1,
 };

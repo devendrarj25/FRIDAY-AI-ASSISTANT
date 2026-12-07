@@ -329,9 +329,23 @@ describe("lazy modules", () => {
         main.indexOf("const LAZY_MODULES"),
         main.indexOf("function loadNamed"),
       );
-      if (name === "stt") expect(inSet).not.toContain(`"${name}"`);
-      else expect(inSet).toContain(`"${name}"`);
+      expect(inSet).toContain(`"${name}"`);
     }
+    // The speech engine, the model router and the version identity no longer force a load at the top of main.cjs:
+    // their setters run from load hooks (electron/lazy-hooks.cjs) and the health manager is made on first use.
+    expect(main).toContain(
+      'const fridayVersion = lazyModule(() => require("./friday-version.cjs"))',
+    );
+    expect(main).toContain('const modelRouter = lazyModule(() => require("./model-router.cjs")');
+    expect(main).toContain(
+      "const providerHealth = lazyModule(() => new modelRouter.ProviderHealthManager())",
+    );
+    for (const setter of ["setProgressSink", "setLoadLeases", "setResidency", "setCloudGate"]) {
+      expect(main).not.toMatch(new RegExp(`^stt\\.${setter}\\b`, "m"));
+      expect(main).toContain(`.${setter}`);
+    }
+    expect(main).toContain('loadHooks.afterLoad("stt"');
+    expect(main).toContain("loadHooks.loaded(name,");
     for (const line of [
       'const toolchain = lazyModule(() => {\n  const loaded = require("./toolchain.cjs");',
       'const diagnostics = lazyModule(() => require("./diagnostics.cjs"))',
@@ -343,6 +357,50 @@ describe("lazy modules", () => {
     }
     // The readiness run still loads every module in order, so its trace names the one a hang is in.
     expect(main).toContain('LAZY_MODULES.has(name) && process.env.FRIDAY_READINESS !== "1"');
+  });
+
+  it("load hooks run once on the first load, in order, and at once for a late registration", () => {
+    const { createLoadHooks } = require_("../../electron/lazy-hooks.cjs") as {
+      createLoadHooks: (o?: { log?: (l: string) => void }) => {
+        afterLoad: (n: string, f: (m: any) => void) => void;
+        loaded: (n: string, m: unknown) => unknown;
+        isLoaded: (n: string) => boolean;
+        pendingCount: (n: string) => number;
+      };
+    };
+    const lines: string[] = [];
+    const hooks = createLoadHooks({ log: (l) => lines.push(l) });
+    const seen: string[] = [];
+    hooks.afterLoad("stt", () => seen.push("first"));
+    hooks.afterLoad("stt", () => {
+      throw new Error("bad hook");
+    });
+    hooks.afterLoad("stt", (m) => seen.push(`third ${m.id}`));
+    expect(hooks.pendingCount("stt")).toBe(3);
+    expect(seen).toEqual([]);
+    const exportsOfStt = { id: 7 };
+    expect(hooks.loaded("stt", exportsOfStt)).toBe(exportsOfStt);
+    expect(seen).toEqual(["first", "third 7"]);
+    expect(lines.join("\n")).toContain("lazy hook for stt failed: bad hook");
+    // A second load report runs nothing again; a hook registered afterwards runs at once with the same exports.
+    hooks.loaded("stt", { id: 9 });
+    hooks.afterLoad("stt", (m) => seen.push(`late ${m.id}`));
+    expect(seen).toEqual(["first", "third 7", "late 7"]);
+    expect(hooks.isLoaded("stt")).toBe(true);
+    expect(hooks.isLoaded("other")).toBe(false);
+  });
+
+  it("the version identity reads the release engine on first use, not when the file loads", () => {
+    const source = fs.readFileSync(
+      path.resolve(__dirname, "../../electron/friday-version.cjs"),
+      "utf8",
+    );
+    expect(source).not.toMatch(/^const engine = require\(/m);
+    expect(source).toContain("const engine = () => require(");
+    const version = require_("../../electron/friday-version.cjs") as {
+      displayVersion: () => string;
+    };
+    expect(version.displayVersion()).toMatch(/^\d+\.\d+\.\d+\.\d+$/);
   });
 
   const loadNetFetch = (insideElectron: boolean) => {

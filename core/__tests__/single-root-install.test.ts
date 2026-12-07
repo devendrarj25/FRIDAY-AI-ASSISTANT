@@ -296,7 +296,11 @@ function runNsis(body: string, env: Env): void {
       if (rmdir[1] && link && existsSync(target))
         for (const name of readdirSync(target)) removeAround(join(target, name), env.locked ?? []);
       if (link) rmSync(target, { force: true });
-      else if (existsSync(target)) removeAround(target, env.locked ?? []);
+      else if (!rmdir[1]) {
+        // Without /r a folder goes only when it is empty, as in Windows: a folder with anything in it stays.
+        if (existsSync(target) && readdirSync(target).length === 0)
+          rmSync(target, { recursive: true, force: true });
+      } else if (existsSync(target)) removeAround(target, env.locked ?? []);
       continue;
     }
     // FindFirst / FindNext / FindClose on the real folder tree: ".", "..", then the names in it, then "".
@@ -1680,8 +1684,12 @@ describe("no RMDir reaches above the program folder or into a folder the owner c
       expect(t, t).not.toContain("..");
       expect(t, t).not.toMatch(/^"\$INSTDIR"$/);
       // Setup removes nothing of the FRIDAY folder by name but its own safety copy of the program (backup\App.previous).
+      // The empty safety-copy folder (plain RMDir, so only when nothing is in it) goes after a successful install.
       if (/^"\$FridayRoot/.test(t))
-        expect(t, t).toBe('"$FridayRoot\\backup\\${FRIDAY_APP_DIR}.previous"');
+        expect([
+          "$FridayRoot\\backup\\${FRIDAY_APP_DIR}.previous",
+          "$FridayRoot\\backup",
+        ]).toContain(t.replace(/"/g, ""));
     }
     // The program folder's own safety copy and its restore: every other RMDir on a register path sits in those two functions.
     for (const name of ["FridayAppAside", "FridayAppSettle"]) {
@@ -1713,6 +1721,9 @@ describe("no RMDir reaches above the program folder or into a folder the owner c
     expect([...new Set(root)].sort()).toEqual([
       '"$FridayUnRoot"',
       '"$FridayUnRoot\\$FridayUnPath"',
+      // FRIDAY's own leftovers, plain RMDir (empty only): the safety-copy folder and the log folder.
+      '"$FridayUnRoot\\backup"',
+      '"$FridayUnRoot\\logs"',
       '"$FridayUnRoot\\profiles\\test"',
     ]);
     // That named folder comes only from the macro, which is called with FRIDAY's own data folders and nothing else.
@@ -1741,7 +1752,13 @@ describe("no RMDir reaches above the program folder or into a folder the owner c
     expect(plain).toEqual([
       'RMDir "$R1"',
       'RMDir "$R0\\friday-write-probe"',
+      'RMDir "$FridayRoot\\backup"',
       'RMDir "$FridayUnRoot\\$FridayUnPath"',
+      // Empty-only removals of FRIDAY's own leftovers, in file order: the safety-copy folder after Setup, the log folder and the
+      // safety-copy folder after Delete all in a folder FRIDAY did not make, and the safety-copy folder after a keep-uninstall.
+      'RMDir "$FridayUnRoot\\logs"',
+      'RMDir "$FridayUnRoot\\backup"',
+      'RMDir "$FridayUnRoot\\backup"',
     ]);
     expect(functionBody("FridayDropEmptyFolders")).toContain('RMDir "$R1"');
     const besideBody = functionBody("un.FridayEraseOne");

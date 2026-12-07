@@ -73,6 +73,9 @@ function apply({
   path = require("node:path"),
 } = {}) {
   if (applied) return applied;
+  // Every Python process FRIDAY starts (the kernel, the voice workers, the probes) inherits this: an install folder
+  // is never written to with __pycache__ at import time, so it comes out exactly as the build wrote it.
+  if (!env.PYTHONDONTWRITEBYTECODE) env.PYTHONDONTWRITEBYTECODE = "1";
   const portableMode = require("./portable-data.cjs").prepare(app, env);
   let sink = null;
   const pending = [];

@@ -960,6 +960,8 @@ describe("keep-mode uninstall never loses data to a failed move", () => {
       if (rest !== undefined) {
         // Only FRIDAY Test's own profile may be removed beneath the root, and only by a real uninstall: the old
         // uninstaller an in-place update runs first (${isUpdated}) keeps it.
+        // Two plain RMDirs (empty only, never /r) remove FRIDAY's own leftovers: the safety-copy folder and the log folder.
+        if (/^RMDir\s+"/.test(line) && ["backup", "logs"].includes(rest.toLowerCase())) continue;
         expect(rest.toLowerCase(), line).toBe("profiles\\test");
         const before = macro().slice(0, macro().indexOf(line));
         // And only on the owner's "Delete all FRIDAY data" choice: a keep-data uninstall keeps it.

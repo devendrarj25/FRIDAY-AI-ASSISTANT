@@ -2737,6 +2737,8 @@ FunctionEnd
   ; The update is done: the safety copy of the old program is not needed any more.
   RMDir /r "$FridayRoot\backup\${FRIDAY_APP_DIR}.previous"
   Delete "$FridayRoot\backup\${FRIDAY_APP_DIR}.previous.extracted"
+  ; The safety-copy folder itself goes when nothing else is in it (RMDir without /r): FRIDAY's own backups stay.
+  RMDir "$FridayRoot\backup"
   ; The Start-menu route to the uninstaller, next to FRIDAY's own shortcut: "Uninstall <name>" opens the real uninstaller (its
   ; page asks keep or delete). electron-builder makes only the app shortcuts and the Apps & Features entry. The uninstaller
   ; removes this link again (customUnInstall).
@@ -4103,6 +4105,14 @@ FunctionEnd
                 StrCpy $FridayUnKept "$FridayUnKept FRIDAY's data (the clean-up helper stopped with code $0),"
               ${EndIf}
             ${EndIf}
+            ; FRIDAY's own install log (logs\setup.log, written only by Setup) and the empty safety-copy folder (backup) are
+            ; not data folders, so they would stay in the owner's folder after Delete all. The log file goes by name and its
+            ; folder goes only when empty (RMDir without /r), the backup folder likewise: the owner's other files are never touched.
+            ${If} $FridayUnSource != "1"
+              Delete "$FridayUnRoot\logs\setup.log"
+              RMDir "$FridayUnRoot\logs"
+              RMDir "$FridayUnRoot\backup"
+            ${EndIf}
             ; The folder itself always stays, with the owner's files and FRIDAY's settings: what is in it is named below.
             StrCpy $FridayUnKept "$FridayUnKept your other files and FRIDAY's settings"
           ${EndIf}
@@ -4358,6 +4368,11 @@ FunctionEnd
     nsExec::Exec 'cmd.exe /c start "" /min "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command "Set-Location -LiteralPath $$env:TEMP; [Environment]::CurrentDirectory = $$env:TEMP; Start-Sleep -Seconds 6; $$t = @($$env:FRIDAY_SWEEP_APP, $$env:FRIDAY_SWEEP_ROOT) | Where-Object { $$_ }; for ($$n = 0; $$n -lt 45; $$n++) { $$k = Get-ItemProperty -LiteralPath $\'HKCU:\Software\${PRODUCT_NAME}$\' -Name InstallPath -ErrorAction SilentlyContinue; if ($$k -and $$k.InstallPath) { break }; foreach ($$p in $$t) { if (Test-Path -LiteralPath $$p) { try { [IO.Directory]::Delete($\'\\?\$\' + $$p, $$true) } catch { }; Remove-Item -LiteralPath $$p -Recurse -Force -ErrorAction SilentlyContinue } }; if ($$env:FRIDAY_SWEEP_EMPTY -and -not (Test-Path -LiteralPath $$env:FRIDAY_SWEEP_APP) -and (Test-Path -LiteralPath $$env:FRIDAY_SWEEP_EMPTY)) { try { [IO.Directory]::Delete($\'\\?\$\' + $$env:FRIDAY_SWEEP_EMPTY, $$false) } catch { } }; if (-not ($$t | Where-Object { Test-Path -LiteralPath $$_ })) { break }; Start-Sleep -Seconds 2 }"'
     Pop $0
   ${EndIf}
+  ; A keep-uninstall leaves no empty safety-copy folder behind either (RMDir without /r: FRIDAY's own backups stay).
+  ${If} $FridayUnMode != "delete"
+  ${AndIf} $FridayUnRoot != ""
+    RMDir "$FridayUnRoot\backup"
+  ${EndIf}
 
 !macroend
 
@@ -4520,6 +4535,61 @@ Function un.FridayDataPageLeave
 FunctionEnd
 
 !endif
+
+; electron-builder's removal of the program folder, kept as it is and then checked. The stock section removes "$INSTDIR" with
+; RMDir /r (an update moves the files aside first, so a busy file puts the old program back) and reports success whatever is
+; left: a file an antivirus, the indexer or an unseen FRIDAY process still held left the program folder behind, the Apps &
+; Features entry gone and the uninstaller exiting 0. Now a program folder that is still there after the removal is retried
+; (Windows deletes it at the next restart where it can), written to the install log, shown to the owner and ends the uninstall
+; with exit code 2. The detached sweeper customUnInstall started keeps retrying for about a minute and a half on its own.
+!macro customRemoveFiles
+  ${If} ${isUpdated}
+    CreateDirectory "$PLUGINSDIR\old-install"
+
+    Push ""
+    Call un.atomicRMDir
+    Pop $R0
+
+    ${If} $R0 != 0
+      DetailPrint "File is busy, aborting: $R0"
+
+      ; Attempt to restore previous directory
+      Push ""
+      Call un.restoreFiles
+      Pop $R0
+
+      Abort `Can't rename "$INSTDIR" to "$PLUGINSDIR\old-install".`
+    ${EndIf}
+  ${EndIf}
+
+  ; Move out of $INSTDIR so it can be removed
+  SetOutPath $TEMP
+  ; Remove all files (or remaining shallow directories from the block above)
+  RMDir /r $INSTDIR
+  ${IfNot} ${isUpdated}
+  ${AndIf} ${FileExists} "$INSTDIR\FRIDAY.exe"
+    ; Still there: something holds it. Windows removes it at the next restart where it can.
+    RMDir /r /REBOOTOK $INSTDIR
+    ${If} ${FileExists} "$INSTDIR\FRIDAY.exe"
+      DetailPrint "The program folder could not be removed:"
+      DetailPrint "  $INSTDIR"
+      DetailPrint "A program still holds a file in it."
+      ${If} $FridayUnRoot != ""
+      ${AndIf} ${FileExists} "$FridayUnRoot\logs\*.*"
+        ClearErrors
+        FileOpen $R7 "$FridayUnRoot\logs\setup.log" a
+        ${IfNot} ${Errors}
+          FileSeek $R7 0 END
+          FileWrite $R7 "${PRODUCT_NAME} ${FRIDAY_DISPLAY_VERSION} uninstall: the program folder could not be removed, a program still holds a file in it.$\r$\n"
+          FileClose $R7
+        ${EndIf}
+        ClearErrors
+      ${EndIf}
+      MessageBox MB_OK|MB_ICONEXCLAMATION "FRIDAY could not remove its program folder:$\r$\n$INSTDIR$\r$\n$\r$\nA program (an antivirus, the indexer or a FRIDAY process) still holds a file in it. Close it, then delete the folder by hand; Windows also removes it at the next restart where it can." /SD IDOK
+      SetErrorLevel 2
+    ${EndIf}
+  ${EndIf}
+!macroend
 
 ; electron-builder's hooks for the old uninstaller's result (FridayOldUninstallCheck above), one for each key it checks; the
 ; CurrentUser one is for the all-users mode FRIDAY never uses (customInstallMode). Kept last, after customUnInstall, whose

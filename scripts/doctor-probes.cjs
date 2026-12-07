@@ -1838,8 +1838,23 @@ function ollamaServiceRow({ installed = false, answers = false, required = true 
 }
 
 /** The row "a port FRIDAY needs is free": held by `holder` (a program name) or by one nobody can name. Pure. */
-function portRow({ port, held = false, holder = "", name = "kernel" } = {}) {
+function portRow({ port, held = false, holder = "", name = "kernel", own = false } = {}) {
   const who = String(holder || "").trim();
+  // FRIDAY's own running kernel on its port is the expected state of a PC where the app is open, never a warning.
+  if (held && own) {
+    return {
+      id: `port-${name}`,
+      name: `Port ${port} (FRIDAY ${name})`,
+      required: false,
+      warn: true,
+      owner: true,
+      group: "toolchain",
+      ok: true,
+      found: `FRIDAY ${name} running`,
+      want: `${port} free for the FRIDAY ${name}`,
+      url: "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT",
+    };
+  }
   return {
     id: `port-${name}`,
     name: `Port ${port} (FRIDAY ${name})`,
@@ -1870,6 +1885,22 @@ function localAnswersSync(port, { host = "127.0.0.1", urlPath = "", run = spawnS
         FRIDAY_PROBE_PORT: String(port),
         FRIDAY_PROBE_PATH: urlPath,
       },
+    });
+    return r.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+/** True when the program on host:port is FRIDAY's own kernel: its /health answers ok with the data folder and the model list. */
+function fridayKernelAnswersSync(port, { host = "127.0.0.1", run = spawnSync } = {}) {
+  const code =
+    'const r=require("node:http").get({host:process.env.FRIDAY_PROBE_HOST,port:+process.env.FRIDAY_PROBE_PORT,path:"/health",timeout:1500},(x)=>{let b="";x.setEncoding("utf8");x.on("data",(c)=>{if(b.length<65536)b+=c});x.on("end",()=>{try{const j=JSON.parse(b);process.exit(x.statusCode===200&&j.ok===true&&typeof j.data_dir==="string"&&Array.isArray(j.models)?0:1)}catch{process.exit(1)}})});r.on("error",()=>process.exit(1));r.on("timeout",()=>process.exit(1))';
+  try {
+    const r = run(process.execPath, ["-e", code], {
+      timeout: 4000,
+      windowsHide: true,
+      env: { ...process.env, FRIDAY_PROBE_HOST: host, FRIDAY_PROBE_PORT: String(port) },
     });
     return r.status === 0;
   } catch {
@@ -2107,6 +2138,7 @@ module.exports = {
   GRAPHICS_RETRY_HINT,
   portRow,
   localAnswersSync,
+  fridayKernelAnswersSync,
   portHolderSync,
   fixThroughEngine,
   modelRepair,

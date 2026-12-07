@@ -33,6 +33,8 @@ const OWNED_ROLES = new Set([
   "terminal",
   "runner",
   "mcp",
+  "tool",
+  "plugin-worker",
   "tray",
   "windows",
 ]);
@@ -682,6 +684,13 @@ function createLifecycle(options = {}) {
     if (exited) return false;
     exited = true;
     setState("EXITED");
+    // The last synchronous sweep: a quit cut short by its deadline (or a forced exit) must not leave a process
+    // FRIDAY started holding the FRIDAY folder, so the identity-checked registry sweep runs on every path.
+    try {
+      if (typeof steps.final === "function") steps.final(code);
+    } catch (error) {
+      note(`final sweep failed: ${error && error.message ? error.message : error}`);
+    }
     try {
       if (typeof app.releaseSingleInstanceLock === "function") app.releaseSingleInstanceLock();
     } catch {

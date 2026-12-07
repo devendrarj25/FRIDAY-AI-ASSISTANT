@@ -59,11 +59,44 @@ const run = (cmd, args, timeout = 6000) => {
     });
 };
 
-const which = async (cmd) => {
-  const out = await run(WIN ? "where" : "which", [cmd], 4000);
-  if (!out) return null;
-  const first = out.split(/\r?\n/).find((l) => l.trim() && !/^INFO:/i.test(l));
-  return first ? first.trim() : null;
+/** First match of `cmd` on PATH (PATHEXT on Windows), found in this process: no `which`/`where` process per probe. */
+const which = async (cmd, env = process.env, platformIsWin = WIN) => {
+  const name = String(cmd || "").trim();
+  if (!name) return null;
+  // A full path is the answer when the file is there (what `which`/`where` did for one).
+  if (path.isAbsolute(name)) {
+    try {
+      return (await fs.promises.stat(name)).isFile() ? name : null;
+    } catch {
+      return null;
+    }
+  }
+  const exts = platformIsWin
+    ? [
+        "",
+        ...String(env.PATHEXT || ".COM;.EXE;.BAT;.CMD")
+          .split(";")
+          .filter(Boolean),
+      ]
+    : [""];
+  const dirs = String(env.PATH || env.Path || "")
+    .split(platformIsWin ? ";" : ":")
+    .map((dir) => dir.trim().replace(/^"|"$/g, ""))
+    .filter(Boolean);
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const candidate = path.join(dir, name + ext);
+      try {
+        if ((await fs.promises.stat(candidate)).isFile()) return candidate;
+      } catch (error) {
+        // A Windows app-execution alias (winget.exe under WindowsApps) cannot always be stat-ed: `where` lists it,
+        // so a failure other than "not there" counts as found.
+        const code = error && error.code;
+        if (platformIsWin && code && code !== "ENOENT" && code !== "ENOTDIR") return candidate;
+      }
+    }
+  }
+  return null;
 };
 
 /**

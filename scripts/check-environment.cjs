@@ -708,6 +708,7 @@ if (win) {
       port: 8765,
       held,
       holder: held ? probes.portHolderSync(8765) : "",
+      own: held && probes.fridayKernelAnswersSync(8765),
     }),
   );
 }

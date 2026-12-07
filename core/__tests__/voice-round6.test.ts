@@ -79,7 +79,8 @@ describe("speech sizes on disk are used before anything is fetched", () => {
 
   it("sends every speech download through one progress sink that the window listens to", () => {
     const main = read("electron/main.cjs");
-    expect(main).toContain("stt.setProgressSink(");
+    expect(main).toContain('loadHooks.afterLoad("stt", (engine) =>');
+    expect(main).toContain("engine.setProgressSink(");
     expect(main).toContain('send("voice:stt-progress"');
     expect(read("electron/preload.cjs")).toContain(
       'ipcRenderer.invoke("voice:stt-install", options)',

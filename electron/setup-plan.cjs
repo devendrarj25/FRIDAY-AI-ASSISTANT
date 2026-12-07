@@ -124,6 +124,18 @@ const positive = (value) => {
 const round1 = (n) => (n === null || n === undefined ? null : Math.round(n * 10) / 10);
 const isRecord = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const text = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
+
+/** The adapter a plan computes on: `{ name, vendor, vramGb }` of `selectComputeGpu` (engine-fit.cjs), or null when no card is named. */
+function computeGpuOf(facts) {
+  const gpu = require("./engine-fit.cjs").selectComputeGpu(facts).gpu;
+  return gpu && text(gpu.name)
+    ? {
+        name: text(gpu.name),
+        vendor: text(gpu.vendor),
+        vramGb: positive(gpu.vramGb),
+      }
+    : null;
+}
 const gb = (bytes) => `${round1(bytes / GIB)} GB`;
 const mb = (bytes) => `${Math.round(bytes / MIB)} MB`;
 
@@ -1520,6 +1532,9 @@ function chatModelFor(facts, options = {}) {
     nCpuMoe:
       kind === "hybrid" && (main.moe === true || activeFractionOf(main) !== null) ? "all" : null,
     mmprojOffload: at.projectorOn !== "cpu" || kind === "cpu",
+    // The one adapter the plan computes on (the discrete card, else the best of one maker); the kernel's DirectML
+    // session and the llama.cpp --device choice read the same card by its name.
+    computeGpu: kind === "cpu" ? null : computeGpuOf(f),
     cardGb: kind === "cpu" ? null : mem.gpu.totalGb,
     physicalCores: positive(f.cpu?.physicalCores),
     // the hybrid split, so the launch applies the one thread rule with the P and E cores (only when measured)
