@@ -4,8 +4,10 @@
  * A normal launch stays on 8765 unless that port belongs to something else.
  * Readiness always receives a free port. A busy FRIDAY is left alone.
  */
+const fs = require("node:fs");
 const http = require("node:http");
 const net = require("node:net");
+const path = require("node:path");
 
 const DEFAULT_KERNEL_PORT = 8765;
 // The portable EXE has its own default, so it can run beside an installed FRIDAY (which keeps 8765).
@@ -58,6 +60,61 @@ function classifyKernelExit({ code, text } = {}) {
   return { class: kind, detail, lines };
 }
 
+/**
+ * The kernel's own stdout and stderr, kept under <FRIDAY folder>/logs so a kernel that never listens can be read back
+ * (the readiness run prints no kernel text on the app's console, and a hosted runner has no other view of it). One
+ * file per kernel start: each spawn writes a header line and starts the file again; the file is capped.
+ */
+const KERNEL_OUTPUT_FILE = "kernel-output.log";
+const KERNEL_OUTPUT_MAX_BYTES = 256 * 1024;
+
+function kernelOutputFile(root) {
+  return root ? path.join(String(root), "logs", KERNEL_OUTPUT_FILE) : "";
+}
+
+/** Starts the log of one kernel start with a header (interpreter, entry, pid, port). Never throws. */
+function startKernelOutput(root, header, io = fs) {
+  const file = kernelOutputFile(root);
+  if (!file) return "";
+  try {
+    io.mkdirSync(path.dirname(file), { recursive: true });
+    io.writeFileSync(file, `${redact(String(header || ""))}\n`);
+  } catch {
+    return "";
+  }
+  return file;
+}
+
+/** Adds kernel text (or a launcher note) to the log; past the cap the oldest half is dropped. Never throws. */
+function appendKernelOutput(root, text, io = fs) {
+  const file = kernelOutputFile(root);
+  if (!file || !text) return;
+  try {
+    io.appendFileSync(file, redact(String(text)));
+    if (io.statSync(file).size > KERNEL_OUTPUT_MAX_BYTES) {
+      const kept = io.readFileSync(file, "utf8").slice(-Math.floor(KERNEL_OUTPUT_MAX_BYTES / 2));
+      io.writeFileSync(file, kept);
+    }
+  } catch {
+    /* a log that cannot be written never stops the kernel */
+  }
+}
+
+/** The last `count` non-empty lines of the kernel log; "" lines dropped, [] when there is none. Never throws. */
+function tailKernelOutput(root, count = 60, io = fs) {
+  const file = kernelOutputFile(root);
+  if (!file) return [];
+  try {
+    return io
+      .readFileSync(file, "utf8")
+      .split(/\r?\n/)
+      .filter((line) => line.trim() !== "")
+      .slice(-count);
+  } catch {
+    return [];
+  }
+}
+
 function probeFriday(port, timeoutMs = 400) {
   return new Promise((resolve) => {
     const request = http.get(
@@ -85,6 +142,12 @@ module.exports = {
   initialPort,
   pickFreePort,
   classifyKernelExit,
+  KERNEL_OUTPUT_FILE,
+  KERNEL_OUTPUT_MAX_BYTES,
+  kernelOutputFile,
+  startKernelOutput,
+  appendKernelOutput,
+  tailKernelOutput,
   probeFriday,
   redact,
 };

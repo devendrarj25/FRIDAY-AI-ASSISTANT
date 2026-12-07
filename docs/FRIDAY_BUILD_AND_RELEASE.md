@@ -62,7 +62,7 @@ rmdir /s /q %TEMP%\friday-readiness-clean
 node scripts\readiness-test.cjs --pack --no-repair --root %TEMP%\friday-readiness-clean --app release\win-unpacked\FRIDAY.exe
 ```
 
-A hang prints `hung after <milestone>`; the reports are `debug\reports\readiness-*.json` and `%TEMP%\friday-readiness-clean\logs\readiness-progress.jsonl`. Shutdown from the sidebar does not change start-at-login. A normal double-click keeps the GPU.
+The kernel's own stdout and stderr (with a launcher line for the start and the exit) go to `<FRIDAY folder>\logs\kernel-output.log`, one file per kernel start, 256 KB at most; a readiness run also sets `FRIDAY_KERNEL_HANG_DUMP=40`, so a kernel that has not started listening after 40 s prints every thread's stack there (`kernel/boot_hang_dump.py`). A failed launch prints the last 60 lines of that file under `kernel process output` in its console group, the KERNEL stage detail carries the last lines, and `debug\reports\readiness-*.json` has them under `kernelLog`. A hang prints `hung after <milestone>`; the reports are `debug\reports\readiness-*.json` and `%TEMP%\friday-readiness-clean\logs\readiness-progress.jsonl`. Shutdown from the sidebar does not change start-at-login. A normal double-click keeps the GPU.
 
 `auditPackageIdentity` checks the stamp for all six package kinds, and the identity test runs it on every machine. On Windows, `scripts\build-windows.cmd` reaches the same publisher through `scripts/verify-build.cjs` (product name, company name, file version from the EXE resources). A check on Linux does not replace that Windows resource read.
 

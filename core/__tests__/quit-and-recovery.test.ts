@@ -86,8 +86,9 @@ describe("quit sweep", () => {
   it("starts the kernel with a stdin pipe and its parent pid, and answers kernel:rpc before a folder exists", () => {
     const main = read("electron/main.cjs");
     expect(main).toContain("FRIDAY_PARENT_PID: String(process.pid)");
+    // Windows keeps stdin as the null device (the kernel watches the pid there); elsewhere it is the pipe.
     expect(main).toMatch(
-      /stdio: \["pipe", "pipe", "pipe"\],\s*\/\/ Without this Windows opens a console/,
+      /stdio: \[process\.platform === "win32" \? "ignore" : "pipe", "pipe", "pipe"\],\s*\/\/ Without this Windows opens a console/,
     );
     expect(main).toContain('reason: "no-root"');
     expect(main).toContain("kernelAuto?.onProcessExit(code, { shutdownStarted, signal })");

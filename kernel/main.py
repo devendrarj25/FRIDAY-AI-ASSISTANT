@@ -20,6 +20,7 @@ from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 
+import boot_hang_dump  # arms the start-up hang dump (FRIDAY_KERNEL_HANG_DUMP) before the heavy imports
 import devices_network
 import embedder
 import folder_access
@@ -1514,6 +1515,7 @@ async def _kernel_lifespan(_app: FastAPI):
     quiet_routine_connections()
     await _watch_companion_registry()
     await on_startup()
+    boot_hang_dump.disarm()
     sweeper = asyncio.create_task(_sweep_idle_capabilities())
     try:
         yield

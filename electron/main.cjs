@@ -2124,6 +2124,12 @@ async function startKernelNow(root) {
   } catch {
     /* the kernel then starts with the PATH it already has */
   }
+  // Everything the kernel prints, and how it ended, goes to <root>/logs/kernel-output.log (one file per start), so a
+  // kernel that never listens can be read back: the readiness run prints no kernel text on its console.
+  kernelBind.startKernelOutput(
+    root,
+    `[launcher] ${new Date().toISOString()} start: ${python} ${[...pythonPrefix, entry].join(" ")} (port ${KERNEL_PORT}, app pid ${process.pid}, ${process.platform} ${process.arch}, packaged ${app.isPackaged})`,
+  );
   try {
     kernel = spawn(python, [...pythonPrefix, entry], {
       env: {
@@ -2143,6 +2149,12 @@ async function startKernelNow(root) {
         ...(kernelConfigDir ? { FRIDAY_CONFIG_DIR: kernelConfigDir } : {}),
         // A read-only install folder must never be written to at import time.
         PYTHONDONTWRITEBYTECODE: "1",
+        // A kernel that hangs or dies shows why in <root>/logs/kernel-output.log: output reaches the pipe line by
+        // line, a native crash prints its stack, and a readiness run asks for every thread's stack when the kernel
+        // has not started listening after 40 s.
+        PYTHONUNBUFFERED: "1",
+        PYTHONFAULTHANDLER: "1",
+        ...(process.env.FRIDAY_READINESS === "1" ? { FRIDAY_KERNEL_HANG_DUMP: "40" } : {}),
         // The kernel re-scans this root on every launch and then watches it.
         FRIDAY_WORKSPACE_ROOT: root || "",
         // The resolved FRIDAY folder and the Chroma model cache setup filled (see kernelRootEnv).
@@ -2168,13 +2180,17 @@ async function startKernelNow(root) {
             }
           : {}),
       },
-      stdio: ["pipe", "pipe", "pipe"],
+      // The stdin pipe is the kernel's parent-death signal on macOS and Linux. On Windows the kernel watches the pid
+      // alone (kernel/parent_watch.py) and its own children must not inherit an open pipe, so stdin is the null device.
+      stdio: [process.platform === "win32" ? "ignore" : "pipe", "pipe", "pipe"],
       // Without this Windows opens a console window for the Python kernel on
       // every launch and restart — the "popup" the owner sees at boot.
       windowsHide: true,
     });
     ownerPidRegistry().track("kernel", kernel, python);
+    kernelBind.appendKernelOutput(root, `[launcher] spawned pid ${kernel.pid || "none"}\n`);
   } catch (error) {
+    kernelBind.appendKernelOutput(root, `[launcher] spawn failed: ${error?.stack || error}\n`);
     kernel = null;
     kernelFailure = `Python could not be started (${python}). Install Python 3 and reopen FRIDAY.`;
     log(`kernel spawn failed: ${error?.stack || error}`);
@@ -2187,6 +2203,7 @@ async function startKernelNow(root) {
   const forward = (level) => (chunk) => {
     const text = chunk.toString();
     if (level === "error") kernelStderr = `${kernelStderr}${text}`.slice(-2000);
+    kernelBind.appendKernelOutput(root, text);
     send("kernel:log", { level, text });
     for (const line of String(text).split(/\r?\n/)) {
       // uvicorn writes INFO lines to stderr; each line keeps its own level.
@@ -2203,6 +2220,7 @@ async function startKernelNow(root) {
   // An event from an older kernel that arrives after a newer one started must not mark the new one as down.
   const thisKernel = kernel;
   kernel.on("error", (err) => {
+    kernelBind.appendKernelOutput(root, `[launcher] process error: ${err?.stack || err}\n`);
     if (kernel === thisKernel) {
       kernelReady = false;
       kernel = null;
@@ -2218,6 +2236,10 @@ async function startKernelNow(root) {
     serviceHealth.invalidate();
   });
   thisKernel.on("exit", (code, signal) => {
+    kernelBind.appendKernelOutput(
+      root,
+      `[launcher] ${new Date().toISOString()} kernel exited: code ${code ?? "none"}, signal ${signal || "none"}\n`,
+    );
     if (kernel === thisKernel) {
       kernelReady = false;
       kernel = null;
@@ -5906,6 +5928,7 @@ function createWindow() {
         getWorkspaceRoot,
         kernelInstanceId: () => kernelInstanceId,
         kernelFailure: () => kernelFailure,
+        kernelOutput: () => kernelBind.tailKernelOutput(paths.root(), 6),
         kernelFacts: () => ({
           pid: kernel && kernel.pid ? kernel.pid : null,
           port: KERNEL_PORT,
@@ -13735,6 +13758,7 @@ ipcMain.handle("env:readiness", () =>
     getWorkspaceRoot,
     kernelInstanceId: () => kernelInstanceId,
     kernelFailure: () => kernelFailure,
+    kernelOutput: () => kernelBind.tailKernelOutput(paths.root(), 6),
     kernelFacts: () => ({
       pid: kernel && kernel.pid ? kernel.pid : null,
       port: KERNEL_PORT,
