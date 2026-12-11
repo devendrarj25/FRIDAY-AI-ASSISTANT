@@ -535,7 +535,7 @@ const CATALOGUE = Object.freeze([
           env: require("./electron-module.cjs")
             .load("ollama-env.cjs")
             .ollamaServeEnv({
-              root: ctx.env && ctx.env.FRIDAY_ROOT,
+              root: text(ctx.env && ctx.env.FRIDAY_ROOT) || ctx.root,
               env: ctx.env || {},
             }),
           detached: true,
@@ -1084,10 +1084,16 @@ function failureKind(message) {
     )
   )
     return "uac";
+  // A file held by a running FRIDAY (or its unpacked build) is cured by closing FRIDAY, not by a scanner exclusion.
   if (
-    /EBUSY|EPERM|EACCES|being used by another process|access is denied|quarantin|virus/i.test(line)
+    /EBUSY|EPERM|EACCES|being used by another process|access is denied/i.test(line) &&
+    /win-unpacked|FRIDAY\.exe/i.test(line)
   )
+    return "busy";
+  if (/EBUSY|being used by another process|access is denied|quarantin|virus/i.test(line))
     return "av";
+  // A plain permission error (a read-only or admin-owned folder) is not a scan: the ladder goes on with the next way.
+  if (/EPERM|EACCES/i.test(line)) return "perm";
   return "";
 }
 
@@ -1181,9 +1187,13 @@ function afterAttemptNext(def, ctx, rows, row, tried = []) {
   }
   const advice = text(row && row.advice);
   if (advice && !isCircular(advice)) return advice;
-  return requiredRow(row)
-    ? "install it by hand from its official page (the source is named in the WHY), restart Windows, then start the build"
-    : `finish it later in ${WHERE}`;
+  if (!requiredRow(row)) return `finish it later in ${WHERE}`;
+  const page = /^https?:\/\//i.test(text(row && row.url)) ? text(row.url) : "";
+  const restart = (ctx && ctx.platform ? ctx.platform : process.platform) === "win32";
+  return (
+    `install it by hand from its official page (${page || "the source is named in the WHY"})` +
+    `${restart ? ", restart Windows" : ""}, then start the build`
+  );
 }
 
 function interrupted(ledger) {
@@ -1199,8 +1209,33 @@ function interrupted(ledger) {
  * `rows`: EnvRow[] from check-environment --json (null: probed here). Rejects with `exitCode: 130` on Ctrl+C after
  * writing the ledger, so the doctor can exit 130 with the attempt on record.
  */
+/** The hosts every ladder ends up at; when all of them are down the PC has no connection. */
+const REACH_HOSTS = Object.freeze([
+  "github.com",
+  "pypi.org",
+  "registry.npmjs.org",
+  "huggingface.co",
+]);
+
+/** True only when every probed host is "down" (an unchecked host is never read as offline). */
+function allHostsDown(reach, hosts = REACH_HOSTS) {
+  if (typeof reach !== "function") return false;
+  try {
+    const answer = reach([...hosts]) || {};
+    return hosts.every((host) => answer[host] && answer[host].state === "down");
+  } catch {
+    return false;
+  }
+}
+
 async function runFixes(rows, ctxInput, depsInput) {
   const ctx = normalizeCtx(ctxInput);
+  if (!ctx.offline && depsInput && allHostsDown(depsInput.reach)) {
+    ctx.offline = true;
+    (depsInput.log || ((line) => console.log(line)))(
+      "no connection: downloads wait, local repairs still run",
+    );
+  }
   const deps = normalizeDeps(depsInput, ctx);
   const started = deps.now();
   const maxMs = ctx.maxMinutes * MIN;
@@ -1522,7 +1557,7 @@ async function runFixes(rows, ctxInput, depsInput) {
           : probeCrash || (outcome && outcome.ok === false ? text(outcome.reason) : "still not ok"),
       });
       if (done) break;
-      if (outcome && (outcome.kind === "uac" || outcome.kind === "av")) break;
+      if (outcome && ["uac", "av", "busy"].includes(outcome.kind)) break;
       if (deps.isInterrupted()) break;
       if (deps.now() - started >= maxMs) break;
     }
@@ -1551,6 +1586,15 @@ async function runFixes(rows, ctxInput, depsInput) {
             ownerState(row),
             "the Windows permission prompt was declined",
             `accept the Windows prompt when it appears, then start the build (Doctor tried: ${tried.join("; ")})`,
+          ),
+        );
+      } else if (failed && outcome.kind === "busy") {
+        states.push(
+          setRow(
+            row,
+            "STILL BROKEN",
+            text(outcome.reason),
+            "close FRIDAY (and any Explorer window on its folder), then start the build",
           ),
         );
       } else {
@@ -1681,4 +1725,6 @@ module.exports = {
   closingTable,
   blockersLeft,
   isCtrlC,
+  allHostsDown,
+  failureKind,
 };

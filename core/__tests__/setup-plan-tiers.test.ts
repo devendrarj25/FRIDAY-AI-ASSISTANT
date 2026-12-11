@@ -354,7 +354,9 @@ describe("CPU caps: no AVX2 and ARM64 Windows", () => {
     expect(p.chat.tag).toBe("qwen3.5:2b-q4_K_M");
     expect(p.chat.notes.join(" ")).toMatch(/x64 emulation, slow/);
     expect(p.pc.arch).toBe("arm64");
-    const viaOs = plan.chatModelFor(noGpu(16, { arch: undefined, os: { arch: "arm64" } }));
+    const viaOs = plan.chatModelFor(noGpu(16, { arch: undefined, os: { arch: "arm64" } }), {
+      llamaPin: PIN,
+    });
     expect(viaOs.tag).toBe("qwen3.5:2b-q4_K_M");
   });
 

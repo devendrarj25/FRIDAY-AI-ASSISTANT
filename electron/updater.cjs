@@ -2,7 +2,33 @@
 // Nothing is ever installed without an explicit user answer.
 const fs = require("fs");
 const path = require("path");
+const crypto = require("crypto");
 const { compareBuilds } = require("./release-engine-loader.cjs").releaseEngine();
+
+const SHA256_RE = /^[a-f0-9]{64}$/i;
+
+/** https only. Plain http is accepted for this PC's own loopback feed, nothing else. */
+function downloadUrlAllowed(value) {
+  try {
+    const u = new URL(String(value));
+    if (u.protocol === "https:") return true;
+    return (
+      u.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]", "::1"].includes(u.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function sha256OfFile(file) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash("sha256");
+    const stream = fs.createReadStream(file);
+    stream.on("data", (chunk) => hash.update(chunk));
+    stream.on("error", reject);
+    stream.on("end", () => resolve(hash.digest("hex")));
+  });
+}
 
 const readJson = (p) => {
   try {
@@ -29,7 +55,16 @@ async function checkManifestUpdates(items, kind) {
         });
         if (!res.ok) return null;
         const remote = await res.json();
-        if (remote?.version && remote.version !== item.version) {
+        // Only a NEWER version is offered (a rolled-back feed is never a
+        // downgrade), and only with a SHA-256 and an https download: an entry
+        // that cannot be verified is not offered, the same rule the
+        // application path has.
+        const newer =
+          remote?.version &&
+          (item.version ? compareBuilds(String(remote.version), String(item.version)) > 0 : true);
+        const verifiable =
+          SHA256_RE.test(String(remote?.sha256 || "")) && downloadUrlAllowed(remote?.download);
+        if (newer && verifiable) {
           return {
             kind,
             id: item.id,
@@ -37,7 +72,8 @@ async function checkManifestUpdates(items, kind) {
             current: item.version,
             available: remote.version,
             notes: remote.notes || "",
-            download: remote.download || null,
+            download: remote.download,
+            sha256: String(remote.sha256).toLowerCase(),
           };
         }
       } catch {
@@ -59,37 +95,55 @@ async function checkManifestUpdates(items, kind) {
  * application alongside plugins, modules, workflows and themes.
  */
 async function checkAppUpdate(currentVersion, appUpdate) {
-  if (typeof appUpdate !== "function") return null;
+  if (typeof appUpdate !== "function") return { update: null, error: null };
   try {
     const found = await appUpdate(currentVersion);
-    if (!found?.available) return null;
+    // A failed check (offline, 401, 403, 404, rate limit) is reported as a
+    // failure, never folded into "nothing newer".
+    if (found?.error) {
+      return {
+        update: null,
+        error: {
+          message: String(found.error),
+          status: Number(found.status) || 0,
+          resetAt: Number(found.resetAt) || 0,
+        },
+      };
+    }
+    if (!found?.available) return { update: null, error: null };
     // Public four-part identity (1.0.0.0) equals the npm encoding (1.0.0).
     // String equality would offer a fake update across that pair, or miss a
     // real 1.0.0.1. github-sync already uses compareBuilds; this guard must too.
-    if (compareBuilds(found.available, currentVersion) <= 0) return null;
+    if (compareBuilds(found.available, currentVersion) <= 0) return { update: null, error: null };
     return {
-      kind: "application",
-      id: "friday",
-      name: "FRIDAY",
-      current: currentVersion,
-      available: found.available,
-      channel: found.channel || "stable",
-      testBuild: Boolean(found.testBuild),
-      notes: found.notes || "",
-      // Application installs are handled by the release channel, not by the
-      // generic download/extract path below.
-      download: null,
-      managedByReleaseChannel: true,
+      update: {
+        kind: "application",
+        id: "friday",
+        name: "FRIDAY",
+        current: currentVersion,
+        available: found.available,
+        channel: found.channel || "stable",
+        testBuild: Boolean(found.testBuild),
+        notes: found.notes || "",
+        // Application installs are handled by the release channel, not by the
+        // generic download/extract path below.
+        download: null,
+        managedByReleaseChannel: true,
+      },
+      error: null,
     };
-  } catch {
-    return null;
+  } catch (error) {
+    return {
+      update: null,
+      error: { message: String(error?.message || error), status: 0, resetAt: 0 },
+    };
   }
 }
 
 /** Collect every pending update. The renderer decides what happens next. */
 async function checkAllUpdates({ version, scan, appUpdate }) {
   const results = [];
-  const app = await checkAppUpdate(version, appUpdate);
+  const { update: app, error: checkError } = await checkAppUpdate(version, appUpdate);
   if (app) results.push(app);
   results.push(
     ...(await checkManifestUpdates(scan?.plugins || [], "plugin")),
@@ -109,7 +163,7 @@ async function checkAllUpdates({ version, scan, appUpdate }) {
       }));
     results.push(...(await checkManifestUpdates(themes, "theme")));
   }
-  return { checkedAt: Date.now(), updates: results };
+  return { checkedAt: Date.now(), updates: results, ...(checkError ? { checkError } : {}) };
 }
 
 // --------------------------------------------------------------- applying ---
@@ -130,7 +184,7 @@ function folderFor(root, kind, id) {
   return folder ? path.join(root, folder, id) : null;
 }
 
-async function download(url, target, onProgress = () => {}) {
+async function download(url, target, onProgress = () => {}, sha256 = "") {
   const resilient = require("./resilient-download.cjs");
   const got = await resilient.downloadToFile({
     url,
@@ -139,7 +193,14 @@ async function download(url, target, onProgress = () => {}) {
     onProgress,
     phase: "Downloading",
     headers: { accept: "*/*" },
-    validate: async (file) => resilient.archiveProblem(file),
+    validate: async (file) => {
+      const problem = resilient.archiveProblem(file);
+      if (problem) return problem;
+      const digest = await sha256OfFile(file);
+      return digest === String(sha256).toLowerCase()
+        ? null
+        : "The download does not match its SHA-256, so it was not installed.";
+    },
   });
   if (!got.ok) throw new Error(got.error || "Download failed");
   return { file: got.file, bytes: got.bytes };
@@ -181,6 +242,19 @@ async function applyUpdate({ root, update, onProgress = () => {}, installApp = n
     return { ok: false, error: "This update does not publish a download URL." };
   }
 
+  if (!SHA256_RE.test(String(update.sha256 || ""))) {
+    return {
+      ok: false,
+      error: "This update publishes no SHA-256, so it cannot be verified and was not installed.",
+    };
+  }
+  if (!downloadUrlAllowed(update.download)) {
+    return {
+      ok: false,
+      error: "This update must be downloaded over https, so it was not installed.",
+    };
+  }
+
   const stamp = Date.now();
   const updatesDir = path.join(root, "updates");
   const backupsDir = path.join(root, "backups");
@@ -190,7 +264,12 @@ async function applyUpdate({ root, update, onProgress = () => {}, installApp = n
   onProgress({ id: update.id, phase: "Downloading" });
   let downloaded;
   try {
-    downloaded = await download(update.download, file, (p) => onProgress({ id: update.id, ...p }));
+    downloaded = await download(
+      update.download,
+      file,
+      (p) => onProgress({ id: update.id, ...p }),
+      update.sha256,
+    );
   } catch (error) {
     return { ok: false, error: String(error.message || error) };
   }

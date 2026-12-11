@@ -46,6 +46,8 @@ async function exclusive(root, work) {
       error: "A source update is already running. Wait for it to finish.",
     };
   }
+  const gitBlock = gitCheckoutBlock(root);
+  if (gitBlock) return gitBlock;
   activeRun = true;
   let lock = null;
   try {
@@ -63,6 +65,18 @@ async function exclusive(root, work) {
         sourceCommit: state.commit,
         branch: state.branch,
         localChanges: state.changed,
+        // The packages and the build are older than this tree until the CMD chain runs: keep that fact (the build clears it).
+        ...(result.needsSetup
+          ? {
+              pendingSetup: [
+                ...new Set(
+                  (result.dependencyChanges || [])
+                    .map((d) => d.command)
+                    .concat("npm run build:win"),
+                ),
+              ],
+            }
+          : {}),
       });
     }
     return result;
@@ -70,6 +84,27 @@ async function exclusive(root, work) {
     if (lock) lock.release();
     activeRun = false;
   }
+}
+
+/**
+ * A Git checkout is updated by `npm run update:root` (Git is its record of what is installed). A source archive laid
+ * over it would leave a dirty tree that the next update:root refuses, so it is blocked here with the same pointer.
+ * Returns the blocked result, or null when this folder is not a Git checkout.
+ */
+function gitCheckoutBlock(root) {
+  try {
+    if (!root || !fs.existsSync(path.join(root, ".git"))) return null;
+  } catch {
+    return null;
+  }
+  return {
+    ok: false,
+    applied: false,
+    needsSetup: false,
+    sourceUpdateBlocked: true,
+    error:
+      "This FRIDAY folder is a Git checkout. Update it with npm run update:root (npm run update:root:build also rebuilds it): a source archive would overwrite your Git tree.",
+  };
 }
 
 const journalFile = (root) => path.join(root, "updates", "source-apply.journal.json");
@@ -620,6 +655,7 @@ function pruneUpdates({
 }
 
 module.exports = {
+  gitCheckoutBlock,
   STEPS,
   DEFAULT_LIMITS,
   journalFile,

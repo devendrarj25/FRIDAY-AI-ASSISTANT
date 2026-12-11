@@ -80,8 +80,8 @@ const DOCUMENTS = [
     section: "start",
     audience: "owner",
     answers:
-      "From-zero steps: install the published Setup or build the EXE with CMD, open FRIDAY, install models, connect a provider API key, check it works, then update, reinstall and uninstall; plus every owner-facing CMD/npm command, toolchain download fallbacks and the isolated runtime layout",
-    topic: "Install, local CMD pack, first-launch, upgrade, uninstall",
+      "From-zero steps: install the published Setup or build the EXE with CMD (setup, doctor, build, per-PC GPU and CPU plans), open FRIDAY, install models, connect a provider API key, check it works, then update (CMD root update and in-app update for public and private repositories), reinstall and uninstall; plus every owner-facing CMD/npm command, troubleshooting, toolchain download fallbacks and the isolated runtime layout",
+    topic: "Install, CMD setup, doctor and build, first-launch, CMD and in-app update, uninstall",
   },
   {
     file: "docs/FRIDAY_USER_GUIDE.md",

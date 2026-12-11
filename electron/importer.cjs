@@ -1059,7 +1059,7 @@ async function applyImport({
     for (const file of files) {
       const target = path.join(root, file.dest);
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.copyFileSync(file.full, target);
+      require("./safe-write.cjs").copyFileWithRetry(file.full, target);
       if (/\.json$/i.test(target)) scrubForgedMark(target);
       if (file.extract) extractDocumentBeside(target, file.full);
       touched.add(file.area);
@@ -1073,7 +1073,17 @@ async function applyImport({
   } catch (error) {
     // Put everything back exactly as it was before this import started.
     transaction.restoreBackup({ root, backup });
-    return { ok: false, error: `Import failed and was rolled back: ${error.message}` };
+    // On Windows a path past 260 characters fails like a missing file: say the real cause.
+    const tooLong =
+      process.platform === "win32" && String(error && error.path ? error.path : "").length >= 260;
+    return {
+      ok: false,
+      error: `Import failed and was rolled back: ${error.message}${
+        tooLong
+          ? " (a path here is longer than Windows allows: move the FRIDAY folder somewhere shorter, for example C:\\FRIDAY, or turn on long paths)"
+          : ""
+      }`,
+    };
   }
 
   const restartRequired = [...touched].some((area) => !HOT_AREAS.has(area));

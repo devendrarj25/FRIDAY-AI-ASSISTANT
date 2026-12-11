@@ -134,7 +134,7 @@ describe("the plan rows tell the truth about the wheels", () => {
     {
       expect(pk.cudaLibs.action).toBe("install");
       expect(pk.cudaLibs.bytes).toBe(1_251_482_000);
-      expect(pk.cudaLibs.reason).toMatch(/1\.2 GB\) are installed with pinned hashes/);
+      expect(pk.cudaLibs.reason).toMatch(/1\.3 GB\) are installed with pinned hashes/);
     }
   });
 

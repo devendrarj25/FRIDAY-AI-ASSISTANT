@@ -1,0 +1,343 @@
+/**
+ * The update paths for a public and a private repository: a failed check says why (404 with and without a token,
+ * 401, rate limit, offline), a Git checkout is never overwritten by a source archive, an update that names packages
+ * keeps that fact until the next build, pack updates need a SHA-256 and a newer version, and the CMD update tells a
+ * missing credential from a network blip. Fetch is injected; nothing touches the network.
+ */
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const require_ = createRequire(import.meta.url);
+type Any = any;
+const sync = require_("../../electron/github-sync.cjs") as Any;
+const updater = require_("../../electron/updater.cjs") as Any;
+const sourceUpdate = require_("../../electron/source-update.cjs") as Any;
+const record = require_("../../electron/update-record.cjs") as Any;
+const updateRoot = require_("../../scripts/update-root.cjs") as Any;
+
+let root = "";
+beforeEach(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), "friday-update-final-"));
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+function reply(status: number, body: unknown, headers: Record<string, string> = {}) {
+  const text = typeof body === "string" ? body : JSON.stringify(body);
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    url: "",
+    headers: { get: (n: string) => headers[n.toLowerCase()] ?? null },
+    text: async () => text,
+    json: async () => (typeof body === "string" ? JSON.parse(body) : body),
+    body: null,
+  };
+}
+
+describe("a failed check says why", () => {
+  // The wording of these messages is the app's own text (Settings, Updates): it stays as it was, the status is what is pinned.
+  it("404 without a token says the repository was not found and to add a token if it is private", async () => {
+    vi.stubGlobal("fetch", async () => reply(404, { message: "Not Found" }));
+    const out = await sync.testUpdateSource(root, { repo: "o/r-nf-a" });
+    expect(out.ok).toBe(false);
+    expect(out.status).toBe(404);
+    expect(out.error).toMatch(/Repository not found/i);
+    expect(out.error).toMatch(/add a token if it is private/i);
+  });
+
+  it("404 with a token keeps the repository-not-found message and the 404 status", async () => {
+    vi.stubGlobal("fetch", async () => reply(404, { message: "Not Found" }));
+    const out = await sync.testUpdateSource(root, { repo: "o/r-nf-b", updateToken: "ghp_x" });
+    expect(out.ok).toBe(false);
+    expect(out.status).toBe(404);
+    expect(out.error).toMatch(/Repository not found/i);
+  });
+
+  it("401 with a token reports GitHub's own message and the 401 status", async () => {
+    vi.stubGlobal("fetch", async () => reply(401, { message: "Bad credentials" }));
+    const out = await sync.testUpdateSource(root, { repo: "o/r-401", updateToken: "ghp_x" });
+    expect(out.ok).toBe(false);
+    expect(out.status).toBe(401);
+    expect(out.error).toMatch(/Bad credentials/i);
+  });
+
+  it("offline is reported as unreachable with status 0", async () => {
+    vi.stubGlobal("fetch", async () => {
+      throw new Error("getaddrinfo ENOTFOUND api.github.com");
+    });
+    const out = await sync.checkUpdate(root, { repo: "o/r-off", channel: "release" });
+    expect(out.ok).toBe(false);
+    expect(out.status).toBe(0);
+    expect(out.error).toMatch(/unreachable/i);
+  });
+
+  it("reads the token expiry header", async () => {
+    vi.stubGlobal("fetch", async (url: string) =>
+      String(url).includes("/releases")
+        ? reply(200, [])
+        : reply(
+            200,
+            { full_name: "o/r-exp", private: true, permissions: { pull: true } },
+            { "github-authentication-token-expiration": "2030-01-02 03:04:05 UTC" },
+          ),
+    );
+    const out = await sync.testUpdateSource(root, { repo: "o/r-exp", updateToken: "github_pat_x" });
+    expect(out.ok).toBe(true);
+    expect(out.tokenExpiresAt).toBe(Date.parse("2030-01-02 03:04:05 UTC"));
+  });
+});
+
+describe("the Updates panel does not hide a failed check", () => {
+  it("returns checkError beside an empty list, and clears it when the check works", async () => {
+    const failed = await updater.checkAllUpdates({
+      version: "1.0.0.0",
+      scan: { root, plugins: [] },
+      appUpdate: async () => ({ error: "Repository answers 404 without a token.", status: 404 }),
+    });
+    expect(failed.updates).toEqual([]);
+    expect(failed.checkError).toMatchObject({ status: 404 });
+    const thrown = await updater.checkAllUpdates({
+      version: "1.0.0.0",
+      scan: { root, plugins: [] },
+      appUpdate: async () => {
+        throw new Error("boom");
+      },
+    });
+    expect(thrown.checkError.message).toMatch(/boom/);
+    const fine = await updater.checkAllUpdates({
+      version: "1.0.0.0",
+      scan: { root, plugins: [] },
+      appUpdate: async () => null,
+    });
+    expect(fine.checkError).toBeUndefined();
+  });
+
+  it("main asks the test channel for a TEST build and records the failure in the existing place", () => {
+    const main = fs.readFileSync(path.resolve(__dirname, "../../electron/main.cjs"), "utf8");
+    expect(main).toMatch(/BUILD_CHANNEL\.isTest \? \{ updateChannel: "test" \}/);
+    expect(main).toMatch(/found\.checkError/);
+    expect(main).toMatch(/permanent/);
+  });
+});
+
+describe("a Git checkout is updated by npm run update:root only", () => {
+  it("blocks a source archive over a folder that has .git", () => {
+    expect(sourceUpdate.gitCheckoutBlock(root)).toBeNull();
+    fs.mkdirSync(path.join(root, ".git"));
+    const blocked = sourceUpdate.gitCheckoutBlock(root);
+    expect(blocked).toMatchObject({ ok: false, applied: false, sourceUpdateBlocked: true });
+    expect(blocked.error).toMatch(/npm run update:root/);
+  });
+
+  it("applyStaged refuses before it touches anything", async () => {
+    fs.mkdirSync(path.join(root, ".git"));
+    const out = await sourceUpdate.applyStaged({ root, importer: {}, scan: {}, tag: "v1" });
+    expect(out.sourceUpdateBlocked).toBe(true);
+    expect(fs.existsSync(path.join(root, "updates"))).toBe(false);
+  });
+
+  it("the branch check treats Git HEAD as installed, so a CMD update clears 'available'", async () => {
+    const sha = "a".repeat(40);
+    fs.mkdirSync(path.join(root, ".git"));
+    fs.writeFileSync(path.join(root, ".git", "HEAD"), `${sha}\n`);
+    vi.stubGlobal("fetch", async (url: string) =>
+      String(url).includes("/commits/")
+        ? reply(200, { sha, commit: { message: "m", committer: { date: "2030-01-01T00:00:00Z" } } })
+        : reply(404, {}),
+    );
+    const out = await sync.checkUpdate(root, {
+      repo: "o/r-git",
+      channel: "branch",
+      branch: "main",
+      appliedRef: "b".repeat(40),
+    });
+    expect(out.ok).toBe(true);
+    expect(out.updateAvailable).toBe(false);
+    expect(out.appliedRef).toBe(sha);
+  });
+});
+
+describe("an update that changed packages keeps the stale-build fact", () => {
+  it("is stale until a build clears pendingSetup", () => {
+    fs.mkdirSync(path.join(root, "system"), { recursive: true });
+    record.recordUpdate(root, {
+      updatedBy: "in-app",
+      pendingSetup: ["npm ci", "npm run build:win"],
+    });
+    expect(record.readRecord(root).pendingSetup).toEqual(["npm ci", "npm run build:win"]);
+    expect(record.staleBuild({ root }).state).toBe("stale");
+    expect(record.staleLine({ root })).toBe(record.STALE_LINE);
+    record.recordUpdate(root, { updatedBy: "build", pendingSetup: [] });
+    expect(record.staleBuild({ root }).state).not.toBe("stale");
+  });
+
+  it("the build writer clears it", () => {
+    const src = fs.readFileSync(
+      path.resolve(__dirname, "../../scripts/build-pipeline.cjs"),
+      "utf8",
+    );
+    expect(src).toMatch(/pendingSetup: \[\]/);
+  });
+});
+
+describe("pack updates need a digest, a newer version and https", () => {
+  const sha = createHash("sha256").update("x").digest("hex");
+  async function feed(remote: Any, item = "1.0.0") {
+    const http = await import("node:http");
+    const server = http.createServer((_q, r) => {
+      r.writeHead(200, { "content-type": "application/json" });
+      r.end(JSON.stringify(remote));
+    });
+    await new Promise<void>((ok) => server.listen(0, "127.0.0.1", () => ok()));
+    const port = (server.address() as { port: number }).port;
+    const dir = path.join(root, "plugins", "p");
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, "manifest.json");
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ id: "p", version: item, updateUrl: `http://127.0.0.1:${port}/f` }),
+    );
+    try {
+      return await updater.checkAllUpdates({
+        version: "1.0.0.0",
+        scan: { root, plugins: [{ id: "p", name: "p", version: item, manifestFile: file }] },
+        appUpdate: async () => null,
+      });
+    } finally {
+      await new Promise<void>((ok) => server.close(() => ok()));
+    }
+  }
+
+  it("offers a newer, digested, https download", async () => {
+    const out = await feed({
+      version: "2.0.0",
+      sha256: sha,
+      download: "https://example.test/p.tar",
+    });
+    expect(out.updates).toHaveLength(1);
+    expect(out.updates[0].sha256).toBe(sha);
+  });
+  it("does not offer: no digest, a downgrade, the same version, or plain http", async () => {
+    expect(
+      (await feed({ version: "2.0.0", download: "https://example.test/p.tar" })).updates,
+    ).toHaveLength(0);
+    expect(
+      (await feed({ version: "0.9.0", sha256: sha, download: "https://example.test/p.tar" }))
+        .updates,
+    ).toHaveLength(0);
+    expect(
+      (await feed({ version: "1.0.0", sha256: sha, download: "https://example.test/p.tar" }))
+        .updates,
+    ).toHaveLength(0);
+    expect(
+      (await feed({ version: "2.0.0", sha256: sha, download: "http://example.test/p.tar" }))
+        .updates,
+    ).toHaveLength(0);
+  });
+  it("applyUpdate refuses an entry with no digest or an http address", async () => {
+    const a = await updater.applyUpdate({
+      root,
+      update: { kind: "plugin", id: "p", available: "2", download: "https://e.test/p.tar" },
+    });
+    expect(a.ok).toBe(false);
+    expect(a.error).toMatch(/SHA-256/);
+    const b = await updater.applyUpdate({
+      root,
+      update: {
+        kind: "plugin",
+        id: "p",
+        available: "2",
+        sha256: sha,
+        download: "http://e.test/p.tar",
+      },
+    });
+    expect(b.ok).toBe(false);
+    expect(b.error).toMatch(/https/);
+  });
+});
+
+describe("update:root tells a missing credential from a network blip", () => {
+  it("classifies Git's stderr", () => {
+    const f = updateRoot.fetchFailureAdvice as (s: string, b: string) => string;
+    expect(
+      f(
+        "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+        "main",
+      ),
+    ).toMatch(/private|credential/i);
+    expect(f("remote: Repository not found.\nfatal: Authentication failed", "main")).toMatch(
+      /never reads or stores a token/,
+    );
+    expect(f("fatal: couldn't find remote ref refs/heads/zzz", "zzz")).toMatch(
+      /no branch named zzz/,
+    );
+    expect(f("schannel: SEC_E_UNTRUSTED_ROOT", "main")).toMatch(/certificate/i);
+    expect(f("error: RPC failed; HTTP 429 rate limit", "main")).toMatch(/rate limit/i);
+    expect(f("fatal: unable to access: Could not resolve host: github.com", "main")).toBe("");
+  });
+});
+
+// Last: a used-up limit closes the shared request gate for this process.
+describe("a used-up request limit", () => {
+  it("a used-up limit is a rate limit with a time, not a bad token", async () => {
+    vi.stubGlobal("fetch", async () =>
+      reply(
+        403,
+        { message: "API rate limit exceeded" },
+        {
+          "x-ratelimit-remaining": "0",
+          "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 600),
+        },
+      ),
+    );
+    const out = await sync.checkUpdate(root, { repo: "o/r-rl", channel: "release" });
+    expect(out.ok).toBe(false);
+    expect(out.rateLimited).toBe(true);
+    expect(out.error).toMatch(/rate limit/i);
+  });
+});
+
+describe("a file held for a moment by a virus scan does not fail the source swap", () => {
+  const safe = require_("../../electron/safe-write.cjs") as Any;
+  it("retries EBUSY twice and then copies", () => {
+    let calls = 0;
+    const waits: number[] = [];
+    safe.copyFileWithRetry("a", "b", {
+      fsApi: {
+        copyFileSync: () => {
+          calls += 1;
+          if (calls <= 2) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+        },
+      },
+      wait: (ms: number) => waits.push(ms),
+    });
+    expect(calls).toBe(3);
+    expect(waits.length).toBe(2);
+  });
+  it("throws a real error at once for anything that is not a lock", () => {
+    let calls = 0;
+    expect(() =>
+      safe.copyFileWithRetry("a", "b", {
+        fsApi: {
+          copyFileSync: () => {
+            calls += 1;
+            throw Object.assign(new Error("gone"), { code: "ENOENT" });
+          },
+        },
+        wait: () => {},
+      }),
+    ).toThrow(/gone/);
+    expect(calls).toBe(1);
+  });
+  it("the importer copies through the retrying helper", () => {
+    const src = fs.readFileSync(path.resolve(__dirname, "../../electron/importer.cjs"), "utf8");
+    expect(src).toContain("copyFileWithRetry(file.full, target)");
+  });
+});

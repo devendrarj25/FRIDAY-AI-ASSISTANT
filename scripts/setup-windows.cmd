@@ -11,7 +11,21 @@ REM   scripts\setup-windows.cmd              the full setup
 REM   scripts\setup-windows.cmd -Candidates  every switch of npm run setup is passed through
 REM The execution policy is relaxed for this one PowerShell process only; the PC's own policy is not changed.
 
-pushd "%~dp0.." || (echo [FRIDAY] project folder could not be opened & pause & exit /b 1)
+REM A double-click (Explorer starts "cmd /c" with this file) would close the window at once, and the result with it.
+REM It starts again in a window that stays open (cmd /k) with every line kept, so no key press is needed and every exit
+REM path stays readable. Not from an open CMD (its command line has no /c), not on CI, not under npm run or a program that starts it (cmd /d /s /c), not with FRIDAY_NO_PAUSE.
+if defined FRIDAY_RELAUNCHED goto :friday_setup_begin
+if defined CI goto :friday_setup_begin
+if defined FRIDAY_NO_PAUSE goto :friday_setup_begin
+if defined npm_lifecycle_event goto :friday_setup_begin
+echo %CMDCMDLINE% | find /i " /s " >nul && goto :friday_setup_begin
+echo %CMDCMDLINE% | find /i "/c" | find /i "%~nx0" >nul || goto :friday_setup_begin
+set "FRIDAY_RELAUNCHED=1"
+start "FRIDAY setup" cmd /k call "%~f0" %*
+exit /b 0
+:friday_setup_begin
+
+pushd "%~dp0.." || (echo [FRIDAY] project folder could not be opened & exit /b 1)
 
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0setup-windows.ps1" %*
 set "FRIDAY_SETUP_CODE=%ERRORLEVEL%"
@@ -30,10 +44,5 @@ echo [FRIDAY] Setup finished. Next: npm run doctor, then scripts\build-windows.c
 
 :friday_setup_end
 popd
-REM A double-click (Explorer starts "cmd /c" with this file) would close the window at once, and the result with it: wait for a key
-REM then. Not from an open CMD (its command line has no /c), not on CI, and not when the caller sets FRIDAY_NO_PAUSE.
-if defined CI goto :friday_setup_leave
-if defined FRIDAY_NO_PAUSE goto :friday_setup_leave
-echo %CMDCMDLINE% | find /i "/c" | find /i "%~nx0" >nul && pause
-:friday_setup_leave
+REM No key press is waited for: a double-clicked window was started again with cmd /k at the top and stays readable.
 exit /b %FRIDAY_SETUP_CODE%

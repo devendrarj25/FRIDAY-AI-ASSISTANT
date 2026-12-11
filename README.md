@@ -121,7 +121,7 @@ Each topic has exactly one document. Open it for the detail and follow its links
 | Topic | Document |
 | --- | --- |
 | Full documentation index (every document, what it answers) | [docs/README.md](docs/README.md) |
-| Install, local CMD pack, first-launch, upgrade, uninstall | [INSTALL.md](INSTALL.md) |
+| Install, CMD setup, doctor and build, first-launch, CMD and in-app update, uninstall | [INSTALL.md](INSTALL.md) |
 | Using Chat, Voice, Models, and every sidebar section | [docs/FRIDAY_USER_GUIDE.md](docs/FRIDAY_USER_GUIDE.md) |
 | Feature catalog with implementation and test map | [docs/FRIDAY_FEATURES.md](docs/FRIDAY_FEATURES.md) |
 | Complete skill and agent list, routing and management | [docs/FRIDAY_SKILLS.md](docs/FRIDAY_SKILLS.md) |

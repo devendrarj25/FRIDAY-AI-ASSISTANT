@@ -280,7 +280,10 @@ function responseMeta(res) {
   const limit = Number(get("x-ratelimit-limit"));
   const remaining = Number(get("x-ratelimit-remaining"));
   const reset = Number(get("x-ratelimit-reset"));
+  const expires = get("github-authentication-token-expiration");
+  const expiresAt = expires ? Date.parse(String(expires)) : NaN;
   return {
+    ...(Number.isFinite(expiresAt) ? { tokenExpiresAt: expiresAt } : {}),
     ...(raw !== null && raw !== undefined
       ? {
           scopes: String(raw)
@@ -649,6 +652,7 @@ async function testUpdateSource(root, override = {}) {
     tokenScopes: scopeReport.scopes,
     tokenScopeSufficient: scopeReport.sufficient,
     ...(repo.rate ? { rateLimit: repo.rate } : {}),
+    ...(repo.tokenExpiresAt ? { tokenExpiresAt: repo.tokenExpiresAt } : {}),
     readOnly: tokenScope !== "write-capable",
     latestOfficial: summary(official),
     latestTest: summary(test),
@@ -986,12 +990,16 @@ async function readReleaseManifest(cfgIn, assets = []) {
 
 async function readReleaseManifestUncached(cfg, assets = []) {
   const asset = assets.find((a) => /friday-update\.json$/i.test(a.name || ""));
-  const sums = await readChecksumFile(cfg, assets);
+  const read = await readChecksumFile(cfg, assets);
+  // A checksum list that exists but could not be read is a failure to report (denied, rate-limited, unreadable),
+  // never silently "no checksum".
+  const sums = read instanceof Map ? read : null;
+  const sumsFailure = read && !(read instanceof Map) ? read.failure : "";
   // No manifest asset: the release really publishes none, which is the only case that is "unverified"
   // (unless SHA256SUMS.txt names the files, which then verifies them on its own).
-  if (!asset) return sumsOnly(sums);
+  if (!asset) return sumsOnly(sums, sumsFailure || "missing");
   const url = assetDownloadUrl(asset, cfg.repo, cfg.token || "");
-  if (!url) return sumsOnly(sums);
+  if (!url) return sumsOnly(sums, sumsFailure || "missing");
   // A network blip is not a missing manifest: one retry, then the answer is "unreadable" (try again), never "missing".
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
@@ -1002,7 +1010,11 @@ async function readReleaseManifestUncached(cfg, assets = []) {
       });
       if (!res.ok) {
         await cancelBody(res);
-        if (res.status === 404 || res.status === 410) return sumsOnly(sums);
+        if (res.status === 404 || res.status === 410)
+          return sumsOnly(sums, sumsFailure || "missing");
+        const denied = httpFailure(res);
+        // A refused token or a used-up limit does not change on a second try.
+        if (denied) return sumsOnly(sums, denied);
         continue;
       }
       const body = await res.json();
@@ -1016,6 +1028,15 @@ async function readReleaseManifestUncached(cfg, assets = []) {
   return sumsOnly(sums, "unreadable");
 }
 
+/** "denied" (401/403: the token cannot read assets), "rate-limited" (429, or 403 with no requests left), else "". */
+function httpFailure(res) {
+  if (res.status === 429) return "rate-limited";
+  if (res.status === 403 && res.headers?.get?.("x-ratelimit-remaining") === "0")
+    return "rate-limited";
+  if (res.status === 401 || res.status === 403) return "denied";
+  return "";
+}
+
 /** SHA256SUMS.txt lines ("<sha256>  <name>") as a name -> digest map. */
 function parseChecksumFile(text) {
   const map = new Map();
@@ -1026,7 +1047,10 @@ function parseChecksumFile(text) {
   return map;
 }
 
-/** The release's SHA256SUMS.txt as a map, or null when it is absent or unreadable (small, one try). */
+/**
+ * The release's SHA256SUMS.txt as a map; null when the release publishes none (or it holds no digest);
+ * { failure } ("denied" | "rate-limited" | "unreadable") when it exists but could not be read (small, one try).
+ */
 async function readChecksumFile(cfg, assets = []) {
   const asset = assets.find((a) => /^SHA256SUMS(\.txt)?$/i.test(a.name || ""));
   if (!asset) return null;
@@ -1040,12 +1064,13 @@ async function readChecksumFile(cfg, assets = []) {
     });
     if (!res.ok) {
       await cancelBody(res);
-      return null;
+      if (res.status === 404 || res.status === 410) return null;
+      return { failure: httpFailure(res) || "unreadable" };
     }
     const map = parseChecksumFile(await res.text());
     return map.size ? map : null;
   } catch {
-    return null;
+    return { failure: "unreadable" };
   }
 }
 
@@ -1132,7 +1157,16 @@ async function checkUpdate(root, override = {}) {
     // official release as if it were a test build.
     const list = await api(cfg, `/repos/${cfg.repo}/releases?per_page=100`);
     if (!list.ok) return list;
-    const published = (list.body || []).filter((r) => !r.draft);
+    let rows = Array.isArray(list.body) ? list.body : [];
+    // Many TEST prereleases can push every release of this channel off page 1 (100 rows): read the next pages
+    // (ETag-cached, a 304 costs no request budget) until this channel shows one, at most three pages in all.
+    for (let page = 2; page <= 3 && rows.length >= (page - 1) * 100; page += 1) {
+      if (rows.some((r) => !r.draft && isTestRelease(r) === wantTest)) break;
+      const more = await api(cfg, `/repos/${cfg.repo}/releases?per_page=100&page=${page}`);
+      if (!more.ok || !Array.isArray(more.body) || !more.body.length) break;
+      rows = rows.concat(more.body);
+    }
+    const published = rows.filter((r) => !r.draft);
     // "Newest" is a BUILD ordering, not a publish date: 1.3.1 < 1.3.2-test.1 <
     // 1.3.2-test.2 < 1.3.2. Re-publishing an older iteration later can never
     // make it the offered update. The date only breaks exact ties.
@@ -1260,11 +1294,15 @@ async function checkUpdate(root, override = {}) {
   const head = await api(cfg, `/repos/${cfg.repo}/commits/${encodeURIComponent(branch)}`);
   if (!head.ok) return head;
   const ref = head.body.sha;
+  // A Git checkout is updated by `npm run update:root`, and Git HEAD is the truth about what is installed:
+  // a CMD update therefore clears "update available" here, with no second record to keep in step.
+  const gitHead = gitCheckoutHead(root);
+  const installedRef = gitHead || cfg.appliedRef;
   let changedFiles = [];
-  if (cfg.appliedRef && cfg.appliedRef !== ref) {
+  if (installedRef && installedRef !== ref) {
     const diff = await api(
       cfg,
-      `/repos/${cfg.repo}/compare/${encodeURIComponent(cfg.appliedRef)}...${encodeURIComponent(ref)}`,
+      `/repos/${cfg.repo}/compare/${encodeURIComponent(installedRef)}...${encodeURIComponent(ref)}`,
     );
     if (diff.ok) {
       changedFiles = (diff.body.files || []).map((f) => ({
@@ -1287,9 +1325,20 @@ async function checkUpdate(root, override = {}) {
     zipUrl: `${API}/repos/${cfg.repo}/zipball/${encodeURIComponent(ref)}`,
     assets: [],
     changedFiles,
-    updateAvailable: ref !== cfg.appliedRef,
-    appliedRef: cfg.appliedRef,
+    updateAvailable: ref !== installedRef,
+    appliedRef: installedRef,
+    ...(gitHead ? { gitCheckout: true } : {}),
   };
+}
+
+/** The commit a Git checkout is on, or "" when this folder is not one. */
+function gitCheckoutHead(root) {
+  try {
+    if (!root || !fs.existsSync(path.join(root, ".git"))) return "";
+    return String(require("./update-record.cjs").readHead(root).commit || "");
+  } catch {
+    return "";
+  }
 }
 
 /**

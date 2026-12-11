@@ -90,7 +90,10 @@ const STATUS_WORD = [
   [/^(ok)(\s)/i, (w) => green(w)],
   [/^(PASS)\b/, (w) => boldGreen(w)],
   [/^(FAIL(?:ED)?|MISSING|ACTION REQUIRED|RESTART WINDOWS)\b/, (w) => boldRed(w)],
-  [/^(INFO|NOTE|SKIP(?:PED)?|later|OPTIONAL|WARN)\b/i, (w) => yellow(w)],
+  [/^(INFO|NOTE|NOTICE|SKIP(?:PED)?|later|OPTIONAL|WARN)\b/i, (w) => yellow(w)],
+  // The closing of a build: the first error in red, the next step in cyan.
+  [/^(First error:)/, (w) => boldRed(w)],
+  [/^(Next:)/, (w) => boldCyan(w)],
   [/^(fetching|updating|installing|downloading|pulling|running|checking)\b/i, (w) => cyan(w)],
 ];
 
@@ -115,12 +118,30 @@ function colorize(line) {
     return `${dim(stageTag)} ${boldCyan(`${name} ${n}/${total}`)} ${bar} ${bold(title)}`;
   }
   // Banners: the verdict of a whole step.
-  if (/\b(SETUP PASS|DOCTOR PASS|TOOLCHAIN PASS|BUILD READY|ready to build)\b/i.test(text)) {
+  if (
+    /\b(SETUP PASS|DOCTOR PASS|TOOLCHAIN PASS|BUILD READY|READY TO INSTALL FRIDAY|ready to build)\b/i.test(
+      text,
+    )
+  ) {
     return boldGreen(text);
   }
-  if (/\b(SETUP FAIL|DOCTOR FAIL|BUILD FAILED|FAILED)\b/.test(text) && !/^\s*PASS\b/.test(text)) {
+  if (
+    /\b(SETUP FAIL|DOCTOR FAIL|BUILD FAILED|NOT READY FOR BUILD|FAILED)\b/.test(text) &&
+    !/^\s*PASS\b/.test(text)
+  ) {
     return boldRed(text);
   }
+  if (/^FRIDAY BUILD PARTIAL\b/.test(text)) return yellow(text);
+  // The headings of the closing table and the install guide.
+  if (/^(WHAT WAS BUILT|CHECKS AND TESTS|NOTICES LEFT|INSTALL GUIDE|LATER, IN .+)\s*$/.test(text)) {
+    return boldCyan(text);
+  }
+  // The names of the install guide lines (`  Install : ...`): cyan name, the text as it is.
+  const guide =
+    /^(\s{2})(Built|Kept|Install|Portable|Check|Repair|Update|Data|Later|Step \d)(\s*:)(.*)$/.exec(
+      text,
+    );
+  if (guide) return `${guide[1]}${cyan(guide[2])}${guide[3]}${guide[4]}`;
   if (/^[-=]{10,}\s*$/.test(text)) return dim(text);
   const tagged = /^(\[FRIDAY\])(\s*)(.*)$/s.exec(text);
   if (tagged) {
@@ -141,12 +162,12 @@ function colorBody(text) {
     return `${closing[1]}${closing[2]}${green(closing[3])}${purple(closing[4] ?? "")}`;
   }
   // Table rows: PASS / FAIL / MISSING / SKIPPED in the first column.
-  const row = /^(PASS|FAIL|MISSING|SKIPPED|SKIP|WARN)(\s+)(\S.*)$/.exec(text);
+  const row = /^(PASS|FAIL|MISSING|SKIPPED|SKIP|WARN|NOTICE)(\s+)(\S.*)$/.exec(text);
   if (row) {
     const word =
       row[1] === "PASS"
         ? boldGreen(row[1])
-        : /^SKIP/.test(row[1]) || row[1] === "WARN"
+        : /^SKIP/.test(row[1]) || row[1] === "WARN" || row[1] === "NOTICE"
           ? yellow(row[1])
           : boldRed(row[1]);
     return `${word}${row[2]}${row[3]}`;

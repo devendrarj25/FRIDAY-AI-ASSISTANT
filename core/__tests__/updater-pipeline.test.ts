@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 
@@ -82,6 +83,7 @@ describe("checkAllUpdates", () => {
           JSON.stringify({
             version: "2.0.0",
             notes: "plugin notes",
+            sha256: "b".repeat(64),
             download: `${url}/pack.tar`,
           }),
         );
@@ -194,6 +196,7 @@ describe("applyUpdate download → backup → swap → rollback", () => {
         id: "demo",
         available: "2.0.0",
         download: `${url}/pack.tar`,
+        sha256: createHash("sha256").update(fs.readFileSync(archive)).digest("hex"),
       },
       onProgress: (p) => phases.push(p.phase),
     });
@@ -211,6 +214,30 @@ describe("applyUpdate download → backup → swap → rollback", () => {
       target: String(applied.target),
     });
     expect(rolled, JSON.stringify(rolled)).toMatchObject({ ok: true });
+    expect(fs.readFileSync(path.join(pluginDir, "marker.txt"), "utf8")).toBe("old");
+  });
+
+  it("refuses an archive whose bytes do not match the published SHA-256 and leaves the plugin alone", async () => {
+    const pluginDir = path.join(root, "plugins", "demo");
+    fs.mkdirSync(pluginDir, { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, "marker.txt"), "old");
+    const { server, url } = await listen((_req, res) => {
+      const buf = Buffer.from("not the published archive");
+      res.writeHead(200, { "content-length": buf.length });
+      res.end(buf);
+    });
+    const applied = await applyUpdate({
+      root,
+      update: {
+        kind: "plugin",
+        id: "demo",
+        available: "2.0.0",
+        download: `${url}/pack.tar`,
+        sha256: "c".repeat(64),
+      },
+    });
+    await closeServer(server);
+    expect(applied.ok).toBe(false);
     expect(fs.readFileSync(path.join(pluginDir, "marker.txt"), "utf8")).toBe("old");
   });
 

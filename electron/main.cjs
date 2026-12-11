@@ -9543,9 +9543,18 @@ async function releaseChannelAppUpdate(currentVersion) {
   if (!root) return null;
   const check = await githubSync.checkUpdate(root, {
     channel: "release",
+    // A TEST build asks the test channel, exactly as Settings does.
+    ...(BUILD_CHANNEL.isTest ? { updateChannel: "test" } : {}),
     currentVersion,
   });
-  if (!check?.ok || !check.updateAvailable) return null;
+  if (!check?.ok) {
+    return {
+      error: check?.error || "The update check failed.",
+      status: check?.status,
+      resetAt: check?.resetAt,
+    };
+  }
+  if (!check.updateAvailable) return null;
   return {
     available: check.version,
     channel: check.updateChannel,
@@ -9554,13 +9563,30 @@ async function releaseChannelAppUpdate(currentVersion) {
   };
 }
 
-ipcMain.handle("updates:check", () =>
-  checkAllUpdates({
+ipcMain.handle("updates:check", async () => {
+  const found = await checkAllUpdates({
     version: productVersion(),
     scan: lastScan,
     appUpdate: releaseChannelAppUpdate,
-  }),
-);
+  });
+  // A failed check is shown in the place that already shows it (the stored last failure), not hidden as "no update".
+  const root = getWorkspaceRoot();
+  if (root) {
+    try {
+      if (found.checkError) {
+        githubSync.writeStoredConfig(root, {
+          lastCheckError: String(found.checkError.message).slice(0, 300),
+          lastFailedAt: Date.now(),
+        });
+      } else if (githubSync.readConfig(root).lastCheckError) {
+        githubSync.writeStoredConfig(root, { lastCheckError: "", lastFailedAt: 0, nextRetryAt: 0 });
+      }
+    } catch {
+      /* the list is still returned */
+    }
+  }
+  return found;
+});
 
 ipcMain.handle("updates:apply", (_e, update) =>
   applyUpdate({
@@ -10357,6 +10383,8 @@ ipcMain.handle("github:pull", async (_e, ref, options = {}) => {
         "An installed FRIDAY installs new versions from the release installer. Use Update content to merge new skills, agents, plugins, modules and workflows, or Import & Build for source packages.",
     };
   }
+  const gitBlock = sourceUpdate.gitCheckoutBlock(getWorkspaceRoot());
+  if (gitBlock && options?.contentOnly !== true) return gitBlock;
   const scan = await githubSync.pullUpdate({
     root: getWorkspaceRoot(),
     importer,
@@ -10550,6 +10578,16 @@ async function stageInstaller({ root, check, payload = {}, onProgress, signal })
       ok: false,
       manifestUnreadable: true,
       error: "Could not read the release checksum list. Check the connection and try again.",
+    };
+  }
+  if (release?.manifestStatus === "denied" || release?.manifestStatus === "rate-limited") {
+    return {
+      ok: false,
+      manifestUnreadable: true,
+      error:
+        release.manifestStatus === "denied"
+          ? "GitHub did not let this token read the release files. Check that the token is still valid and can read this repository (Contents: Read-only), then try again."
+          : "GitHub's rate limit is used up for now, so the release checksum list could not be read. Try again in a little while.",
     };
   }
   const expected = githubSync.expectedChecksum(release?.manifest, asset.name);
@@ -11350,8 +11388,17 @@ function noteGithubCheckFailure(root, result) {
   } catch {
     /* the retry below still runs */
   }
-  const minutes = GITHUB_RETRY_MIN[Math.min(githubRetryStep, GITHUB_RETRY_MIN.length - 1)];
-  githubRetryStep += 1;
+  // A refused token or a repository that answers 404 does not heal by itself: wait the normal interval
+  // (saving a token reschedules at once) instead of asking again every 15 minutes.
+  const permanent = !result?.rateLimited && [401, 403, 404].includes(Number(result?.status));
+  let minutes = GITHUB_RETRY_MIN[Math.min(githubRetryStep, GITHUB_RETRY_MIN.length - 1)];
+  if (permanent) {
+    githubRetryStep = 0;
+    const hours = Number(githubSync.readConfig(root).intervalHours);
+    minutes = Math.max(1, Number.isFinite(hours) && hours > 0 ? hours : 6) * 60;
+  } else {
+    githubRetryStep += 1;
+  }
   const wait =
     result?.resetAt > Date.now()
       ? Math.min(result.resetAt - Date.now(), 3600_000)
@@ -11395,6 +11442,8 @@ async function runGithubCheck() {
     // The TEST channel is never silent: a test build is only ever installed
     // by an explicit action in Settings → Updates.
     if (githubSync.normalizeUpdateChannel(live.updateChannel) === "test") return;
+    // A Git checkout is updated by `npm run update:root`, never by a source archive laid over it.
+    if (sourceUpdate.gitCheckoutBlock(root)) return;
     // Development source channel: FRIDAY may apply it herself, with a backup.
     if (live.autoApply) {
       const scan = await githubSync.pullUpdate({ root, importer, ref: result.ref });

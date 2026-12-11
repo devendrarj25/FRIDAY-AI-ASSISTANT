@@ -67,6 +67,8 @@ function normalizeEntry(raw) {
     installerSha256: text(r.installerSha256),
     installerPath: text(r.installerPath),
     localChanges: list(r.localChanges),
+    /** Commands an applied update still needs (npm ci, npm run setup:python); the next build clears them. */
+    pendingSetup: list(r.pendingSetup),
   };
 }
 
@@ -519,6 +521,9 @@ function staleBuild({ root, head, installed, built, record } = {}) {
     dirtyBuild: Boolean(info && info.dirty),
     reason,
   });
+  if (list(rec.pendingSetup).length) {
+    return out("stale", `an update changed the packages: ${list(rec.pendingSetup).join(", ")}`);
+  }
   if (!builtCommit) return out("unknown", "no build is recorded for this folder");
   if (!headCommit) return out("unknown", "the folder's commit is not known");
   if (same(builtCommit, headCommit)) return out("current", "the build is from this commit");

@@ -929,6 +929,7 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
         : now.rows;
     },
     isInterrupted: interrupted,
+    reach: (hosts) => probes.reachSync(hosts),
     ...(deps.engineDeps || {}),
   };
   let ledger = null;
@@ -1493,6 +1494,24 @@ async function runCommand(argv = process.argv.slice(2), env = process.env, deps 
     });
   } catch (error) {
     runState.mark("doctor", { state: "failed", mode: once ? "once" : "full", exit: 1 }, stateArg);
+    // A crash must never leave an earlier "ready" record for the build to read.
+    readiness.persist(
+      {
+        state: readiness.STATES.NOT_READY,
+        ready: false,
+        stoppedAt: 0,
+        later: [],
+        blockers: [
+          {
+            id: "doctor",
+            label: "Doctor",
+            next: "run npm run doctor again",
+            stage: `Doctor stopped: ${String((error && error.message) || error)}`,
+          },
+        ],
+      },
+      { ...rootArg, by: "doctor" },
+    );
     throw error;
   }
   const exitCode = result.interrupted ? 130 : once ? 0 : result.ok ? 0 : 1;

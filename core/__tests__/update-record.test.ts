@@ -576,23 +576,26 @@ describe("the in-app source apply takes the shared lock and writes the record", 
     expect(fs.existsSync(path.join(root, "system", "update.lock"))).toBe(false);
   });
 
-  it("lists the files the apply changed when the folder is a checkout", async () => {
+  it("never lays a source archive over a Git checkout: it points at npm run update:root and changes nothing", async () => {
     const root = checkout();
+    let applied = false;
+    const before = git(root, "rev-parse", "HEAD");
     const result = await su.applyStaged({
       root,
       importer: {
         applyImport: async () => {
-          fs.writeFileSync(path.join(root, "a.txt"), "changed by the apply\n");
+          applied = true;
           return { ok: true, applied: 1, areas: [], backup: "", preserved: 0 };
         },
       },
       scan: scan(root),
       tag,
     });
-    expect(result.ok).toBe(true);
-    const now = rec.readRecord(root);
-    expect(now.sourceCommit).toBe(git(root, "rev-parse", "HEAD"));
-    expect(now.localChanges).toEqual(["a.txt"]);
+    expect(result).toMatchObject({ ok: false, applied: false, sourceUpdateBlocked: true });
+    expect(result.error).toContain("npm run update:root");
+    expect(applied).toBe(false);
+    expect(git(root, "rev-parse", "HEAD")).toBe(before);
+    expect(fs.existsSync(path.join(root, "system", "update.lock"))).toBe(false);
   });
 
   it("a failed apply writes no record and still frees the lock", async () => {

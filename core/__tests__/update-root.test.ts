@@ -385,6 +385,10 @@ describe("update-root: verification, dependencies, wrapper", () => {
     expect(text).toMatch(/node "%~dp0update-root\.cjs" %\*/);
     expect(text).toMatch(/FRIDAY_NO_PAUSE/);
     expect(text).toMatch(/if defined CI/);
+    // no key press is waited for: a double-click is relaunched in a window that stays open
+    expect(text).not.toMatch(/\bpause\b/i);
+    expect(text).toMatch(/start "FRIDAY update" cmd \/k call "%~f0" %\*/);
+    expect(text).toMatch(/exit \/b %RC%/);
   });
 
   it("package.json has both npm scripts", () => {

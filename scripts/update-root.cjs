@@ -601,16 +601,13 @@ async function runUpdate(options, depsIn, ctl) {
     refspec,
   ];
   let fetched = await runGitAsync(root, fetchArgs, { timeout: FETCH_TIMEOUT_MS });
-  if (fetched.status !== 0 && !/couldn't find remote ref/i.test(fetched.stderr)) {
+  // A missing branch or a missing credential does not change on a second try; a network blip may.
+  if (fetched.status !== 0 && !fetchFailureAdvice(fetched.stderr, branch)) {
     fetched = await runGitAsync(root, fetchArgs, { timeout: FETCH_TIMEOUT_MS });
   }
   if (fetched.status !== 0) {
-    if (/couldn't find remote ref/i.test(fetched.stderr)) {
-      return finish(
-        EXIT.FAILED,
-        `GitHub has no branch named ${branch} (a tag or a missing name does not work here), so nothing was changed. Pass --branch with the real branch name.`,
-      );
-    }
+    const advice = fetchFailureAdvice(fetched.stderr, branch);
+    if (advice) return finish(EXIT.FAILED, advice);
     const cause = fetched.stderr.trim().split(/\r?\n/).filter(Boolean).slice(-4).join(" | ");
     return finish(
       EXIT.FAILED,
@@ -980,6 +977,31 @@ async function updateRoot(options = {}, depsIn = {}) {
   }
 }
 
+/**
+ * What Git's stderr says about a failed fetch, as one plain sentence, or "" when it looks like a network blip.
+ * This script never reads, stores or sends a token: a private repository is reached through the credential Git already holds.
+ */
+function fetchFailureAdvice(stderr, branch) {
+  const text = String(stderr || "");
+  if (/couldn't find remote ref/i.test(text)) {
+    return `GitHub has no branch named ${branch} (a tag or a missing name does not work here), so nothing was changed. Pass --branch with the real branch name.`;
+  }
+  if (
+    /could not read (Username|Password)|Authentication failed|terminal prompts disabled|Repository not found|HTTP (401|403)|returned error: (401|403)|Permission denied \(publickey\)/i.test(
+      text,
+    )
+  ) {
+    return "This repository is private or Git has no credential for it, so nothing was changed. Sign in once in a normal terminal (git fetch origin, with Git Credential Manager, or gh auth login), then run this again. This script never reads or stores a token.";
+  }
+  if (/schannel|SSL certificate|unable to get local issuer|certificate verify failed/i.test(text)) {
+    return "Git could not verify GitHub's certificate (a proxy or antivirus may be inspecting the connection), so nothing was changed. Try: git config --global http.sslBackend schannel, or install the company root certificate in Windows, then run this again.";
+  }
+  if (/rate limit|\b429\b/i.test(text)) {
+    return "GitHub's rate limit is used up for now, so nothing was changed. Wait a little while, or sign in with Git Credential Manager, then run this again.";
+  }
+  return "";
+}
+
 function parseArgs(argv) {
   const options = {};
   const list = [...argv];
@@ -1035,6 +1057,7 @@ module.exports = {
   PROTECTED_AREAS,
   SNAPSHOT_PREFIX,
   normalizeRemote,
+  fetchFailureAdvice,
   inventory,
   parseArgs,
   publicVersion,

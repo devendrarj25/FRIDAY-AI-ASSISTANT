@@ -361,8 +361,54 @@ describe("build-windows.cmd is one clear flow", () => {
       "where node >nul 2>nul || (echo [FRIDAY] Node.js at the engines floor of package.json is still missing after setup",
     );
     expect(cmd).toContain("exit /b 1)");
-    expect(cmd).toContain("The build stopped with exit code");
+    expect(cmd).toContain("[FRIDAY] FAILED - exit code %FRIDAY_BUILD_CODE%.");
+    expect(cmd).toContain("release\\BUILD-RESULT.txt and runtime\\last-build-result.txt");
     expect(cmd).toContain("endlocal & exit /b %FRIDAY_BUILD_CODE%");
+  });
+});
+
+describe("the CMD wrappers never wait for a key", () => {
+  const wrappers = ["build-windows.cmd", "setup-windows.cmd", "update-root.cmd"];
+  for (const name of wrappers) {
+    it(`${name}: no pause, a double-click is relaunched with cmd /k before any exit, CRLF and ASCII`, () => {
+      const raw = readFileSync(path.join(root, "scripts", name));
+      expect([...raw].every((b) => b < 128)).toBe(true);
+      const text = raw.toString("latin1");
+      expect(text.replace(/\r\n/g, "")).not.toMatch(/[\r\n]/);
+      const lines = text.split("\r\n");
+      expect(lines.filter((l) => !/^\s*REM\b/i.test(l)).join("\n")).not.toMatch(/\bpause\b/i);
+      expect(text).not.toMatch(/Press any key/i);
+      const relaunch = lines.findIndex((l) =>
+        /^start "FRIDAY \w+" cmd \/k call "%~f0" %\*$/.test(l),
+      );
+      expect(relaunch).toBeGreaterThan(-1);
+      for (const guard of ["FRIDAY_RELAUNCHED", "CI", "FRIDAY_NO_PAUSE", "npm_lifecycle_event"]) {
+        const at = lines.findIndex((l) => l.startsWith(`if defined ${guard} goto :`));
+        expect(at, guard).toBeGreaterThan(-1);
+        expect(at).toBeLessThan(relaunch);
+      }
+      // npm run and a program that starts it (cmd /d /s /c) are never relaunched: the exit code must reach the caller
+      const sGuard = lines.findIndex((l) =>
+        /^echo %CMDCMDLINE% \| find \/i " \/s " >nul && goto :/.test(l),
+      );
+      expect(sGuard).toBeGreaterThan(-1);
+      expect(sGuard).toBeLessThan(relaunch);
+      // the first line that can leave the file comes after the relaunch block
+      const firstExit = lines.findIndex((l, at) => at > relaunch + 1 && /exit \/b/.test(l));
+      expect(firstExit).toBeGreaterThan(relaunch + 1);
+      expect(
+        lines.slice(0, relaunch).some((l) => /pushd|exit \/b/.test(l) && !/^REM/.test(l)),
+      ).toBe(false);
+    });
+  }
+
+  it("build-windows.cmd still returns the build's exit code after the failure line", () => {
+    const lines = read("scripts/build-windows.cmd").split("\n");
+    const fail = lines.findIndex((l) => l.includes("[FRIDAY] FAILED - exit code"));
+    expect(fail).toBeGreaterThan(-1);
+    expect(lines.slice(fail).map((l) => l.trim())).toContain(
+      "endlocal & exit /b %FRIDAY_BUILD_CODE%",
+    );
   });
 });
 

@@ -63,16 +63,28 @@ describe("scripts\\setup-windows.cmd", () => {
     expect(body.indexOf("Result 'Node.js'")).toBeGreaterThan(repair);
   });
 
-  it("pauses only when Explorer started it (cmd /c in the command line), never on CI or with FRIDAY_NO_PAUSE", () => {
+  it("never waits for a key: a double-clicked start is relaunched in a window that stays open (cmd /k)", () => {
+    expect(code).not.toMatch(/\bpause\b/i);
     const lines = code.split("\n");
-    const pause = lines.findIndex((l) => /\|\s*find \/i "%~nx0" >nul && pause$/.test(l));
-    expect(pause).toBeGreaterThan(-1);
-    expect(lines[pause]).toContain('find /i "/c"');
-    expect(lines[pause]).toContain("%CMDCMDLINE%");
-    expect(lines.slice(0, pause)).toContain("if defined CI goto :friday_setup_leave");
-    expect(lines.slice(0, pause)).toContain("if defined FRIDAY_NO_PAUSE goto :friday_setup_leave");
-    // the exit code is read after the pause and the pause is not inside a one-line block
-    expect(lines.indexOf("exit /b %FRIDAY_SETUP_CODE%")).toBeGreaterThan(pause);
-    expect(lines[pause]).not.toMatch(/[()]/);
+    const relaunch = lines.findIndex((l) =>
+      /^start "FRIDAY setup" cmd \/k call "%~f0" %\*$/.test(l),
+    );
+    expect(relaunch).toBeGreaterThan(-1);
+    const guard = lines.findIndex((l) =>
+      /^echo %CMDCMDLINE% \| find \/i "\/c" \| find \/i "%~nx0" >nul \|\| goto :/.test(l),
+    );
+    expect(guard).toBeGreaterThan(-1);
+    expect(guard).toBeLessThan(relaunch);
+    // not on a second start, not on CI, not with FRIDAY_NO_PAUSE
+    for (const name of ["FRIDAY_RELAUNCHED", "CI", "FRIDAY_NO_PAUSE", "npm_lifecycle_event"]) {
+      const at = lines.findIndex((l) => l.startsWith(`if defined ${name} goto :`));
+      expect(at, name).toBeGreaterThan(-1);
+      expect(at).toBeLessThan(relaunch);
+    }
+    expect(lines[relaunch - 1]).toBe('set "FRIDAY_RELAUNCHED=1"');
+    expect(lines[relaunch + 1]).toBe("exit /b 0");
+    // every exit path comes after the relaunch, and the exit code is still returned
+    expect(lines.findIndex((l) => l.includes("exit /b 1"))).toBeGreaterThan(relaunch);
+    expect(lines).toContain("exit /b %FRIDAY_SETUP_CODE%");
   });
 });

@@ -46,6 +46,25 @@ function renameWithRetry(from, to, { fsApi = fs, wait = pause } = {}) {
   throw lastError;
 }
 
+/**
+ * copyFileSync that waits out a file another program holds for a moment (EPERM, EBUSY, EACCES: a virus scan of a
+ * freshly written file). Same waits as renameWithRetry; the last error is thrown when the file stays held.
+ */
+function copyFileWithRetry(from, to, { fsApi = fs, wait = pause } = {}) {
+  let lastError = null;
+  for (let attempt = 0; attempt <= WAITS_MS.length; attempt += 1) {
+    try {
+      fsApi.copyFileSync(from, to);
+      return;
+    } catch (error) {
+      lastError = error;
+      if (!error || !TRANSIENT.has(error.code) || attempt === WAITS_MS.length) break;
+      wait(WAITS_MS[attempt]);
+    }
+  }
+  throw lastError;
+}
+
 /** Largest JSON body read back to check it parses before it is backed up. */
 const MAX_PARSE_CHECK = 8 * 1024 * 1024;
 const parses = (body) => {
@@ -240,6 +259,7 @@ module.exports = {
   renameWithRetryAsync,
   readJsonSafe,
   renameWithRetry,
+  copyFileWithRetry,
   TRANSIENT,
   WAITS_MS,
 };

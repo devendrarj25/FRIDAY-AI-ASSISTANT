@@ -136,8 +136,22 @@ function computeGpuOf(facts) {
       }
     : null;
 }
-const gb = (bytes) => `${round1(bytes / GIB)} GB`;
-const mb = (bytes) => `${Math.round(bytes / MIB)} MB`;
+/**
+ * One download size text: decimal, one decimal (`29.6 GB`, `24.3 MB`), the same text scripts/console-table.cjs
+ * `formatBytes` prints in the tables (electron never imports scripts/), so a plan line and the table under it agree.
+ * Memory fit figures (chat model "in memory", RAM, VRAM) stay in GiB through GIB; only download amounts come here.
+ */
+function sizeText(bytes) {
+  const value = Number(bytes);
+  if (!Number.isFinite(value) || value <= 0) return "0 GB";
+  if (value < 1e6) return `${Math.max(1, Math.round(value / 1e3))} KB`;
+  if (value < 1e9) return `${(value / 1e6).toFixed(1)} MB`;
+  return `${(value / 1e9).toFixed(1)} GB`;
+}
+/** A download size, or the honest words when it was not read yet (0 or no figure). */
+const sizeOrUnread = (bytes) => (Number(bytes) > 0 ? sizeText(bytes) : "size read at install time");
+const gb = sizeText;
+const mb = sizeText;
 
 /* ------------------------------------------------------------------ config */
 
@@ -200,6 +214,24 @@ const ARM64_CPU_ZIP = /-bin-win-cpu-arm64\.zip$/i;
 const X64_CPU_ZIP = /-bin-win-cpu-x64\.zip$/i;
 const hasNativeArm = (pin) =>
   Array.isArray(pin?.assets) && pin.assets.some((a) => ARM64_CPU_ZIP.test(String(a?.name ?? "")));
+
+/**
+ * True when the installer itself runs the native ARM64 CPU build on this PC. `llama-runtime.backendChain` owns that
+ * answer (its first step on Windows on ARM is the `cpu-arm64` asset, read from the release API at install time), so the
+ * plan does not look for the zip in the stored pin, which holds only the one x64 CPU asset. A caller that hands in its
+ * own `deps.llamaPin` is planning on that pin: there the zip must be in it.
+ */
+function arm64NativeOf(f, deps = {}) {
+  if (!/^arm/i.test(archOf(f))) return false;
+  if (hasNativeArm(pinOf(deps))) return true;
+  if (deps.llamaPin !== undefined) return false;
+  try {
+    const first = require("./llama-runtime.cjs").backendChain({ ...f, gpus: [] }).chain[0];
+    return first?.assetId === "cpu-arm64";
+  } catch {
+    return false;
+  }
+}
 
 /* ------------------------------------------------------------------- facts */
 
@@ -1184,7 +1216,7 @@ function chatModelFor(facts, options = {}) {
   const rules = cfg.rules || {};
   const view = gpuView(f);
   const mem = memoryFor(f, cfg, view, options);
-  const arm64Native = options.arm64Native ?? hasNativeArm(pinOf(options));
+  const arm64Native = options.arm64Native ?? arm64NativeOf(f, options);
   const cap = cpuCapFor(f, rules, arm64Native);
   const diskFactor = num(rules.diskFactor) ?? 1.3;
   // Ollama writes its models to its own store (OLLAMA_MODELS or the user profile), often another drive than the
@@ -1884,12 +1916,16 @@ function planLlama(f, deps, lean = false) {
   const assets = Array.isArray(pin?.assets) ? pin.assets : [];
   const arm = /^arm/i.test(archOf(f));
   const nativeArm = arm ? assets.find((a) => ARM64_CPU_ZIP.test(String(a?.name ?? ""))) : null;
-  const pinned =
-    nativeArm || assets.find((a) => X64_CPU_ZIP.test(String(a?.name ?? ""))) || assets[0] || null;
+  // Native by the installer's chain while the stored pin holds only the x64 zip: the native zip is read at install time.
+  const nativeByChain = arm && !nativeArm && arm64NativeOf(f, deps);
+  const native = Boolean(nativeArm) || nativeByChain;
+  const pinned = nativeByChain
+    ? null
+    : nativeArm || assets.find((a) => X64_CPU_ZIP.test(String(a?.name ?? ""))) || assets[0] || null;
   const pinnedStep = {
     backend: "cpu",
-    variant: nativeArm ? "cpu-arm64" : "cpu",
-    assetId: nativeArm ? "cpu-arm64" : "cpu-x64",
+    variant: native ? "cpu-arm64" : "cpu",
+    assetId: native ? "cpu-arm64" : "cpu-x64",
     source: pinned ? "pinned" : "release-api",
     digest: pinned ? "pinned-sha256" : "release-api-sha256",
     ...(pinned
@@ -1902,8 +1938,8 @@ function planLlama(f, deps, lean = false) {
     LLAMA_GPU_APPROX_BYTES[st.backend] ||
     0;
   let first = chain[0];
-  const emulated = arm && !nativeArm;
-  const cpuVariant = nativeArm ? "cpu-arm64" : chain[chain.length - 1]?.variant || "cpu";
+  const emulated = arm && !native;
+  const cpuVariant = native ? "cpu-arm64" : chain[chain.length - 1]?.variant || "cpu";
   const out = { chain: chain.map((s) => s.backend), cpuVariant, skipped: [...skipped] };
   // The lean plan (a tight disk): a big GPU build gives way to the next small GPU build of the chain (Vulkan), else to the
   // pinned CPU build, so a card never costs this PC a better chat model than the same PC without one would get.
@@ -1914,7 +1950,15 @@ function planLlama(f, deps, lean = false) {
     });
     first = chain.slice(1).find((st) => st.backend !== "cpu" && approxOf(st) <= LEAN_LLAMA_BYTES);
   }
-  if (arm && !nativeArm)
+  // An NVIDIA card whose driver did not report CUDA 12 (smi silent, no CUDA level) cannot run the chat model on the GPU
+  // (planChat gates on `cudaReady`), so the large CUDA build waits for a working driver; the next small GPU build of the
+  // chain (Vulkan), else the CPU build, is the runner meanwhile. The check after the driver fix installs the CUDA build.
+  if (first?.backend === "cuda" && view.nvidia && f.cudaReady !== true) {
+    const why = `the CUDA build waits for a working NVIDIA driver: ${cudaDriverWhy(view.nvidia, f)}`;
+    out.skipped.push({ backend: "cuda", reason: why });
+    first = chain.slice(1).find((st) => st.backend !== "cpu" && approxOf(st) <= LEAN_LLAMA_BYTES);
+  }
+  if (emulated)
     out.skipped.push({
       backend: "cpu",
       reason: "no native ARM64 llama.cpp build is pinned: the x64 build runs by x64 emulation",
@@ -1925,7 +1969,9 @@ function planLlama(f, deps, lean = false) {
   let step = pinnedStep;
   let why = pinned
     ? `the pinned CPU build ${pinned.name} (SHA-256 pinned)`
-    : "the CPU build, digest read from the official release API";
+    : nativeByChain
+      ? "the native ARM64 CPU build, digest read from the official release API at install time"
+      : "the CPU build, digest read from the official release API";
   if (emulated) why += "; this ARM64 PC runs the x64 build by x64 emulation";
   if (first && first.backend !== "cpu") {
     const approx =
@@ -2047,7 +2093,7 @@ function planPackages(f, deps, tight = false) {
         action: "defer",
         deferReason: wait,
         bytes: libsBytes,
-        reason: `the CUDA libraries (${gb(libsBytes)}) wait: ${wait}`,
+        reason: `the CUDA libraries (${sizeOrUnread(libsBytes)}) wait: ${wait}`,
       };
     else if (tight)
       cudaLibs = {
@@ -2124,7 +2170,7 @@ function planPackages(f, deps, tight = false) {
         ...base,
         action: "defer",
         deferReason: wait,
-        reason: `the ${ortLibsLabel} runtime libraries (${gb(ortLibsBytes)}) wait: ${wait}`,
+        reason: `the ${ortLibsLabel} runtime libraries (${sizeOrUnread(ortLibsBytes)}) wait: ${wait}`,
       };
     else if (tight)
       ortLibs = {
@@ -3508,6 +3554,11 @@ const placeOf = (device) =>
 
 /** Package and engine actions that mean this PC gets nothing of it: no line (the plan's `decisions` hold the reason). */
 const GOT_NOTHING = new Set(["skip", "none"]);
+/** The printed name of an ONNX Runtime library row (the row id is data for the Doctor, never the label). */
+const ORT_LIBS_LABEL = Object.freeze({
+  "cuda12-ort-libs": "CUDA 12 libraries for ONNX Runtime",
+  "cuda13-libs": "CUDA 13 libraries for ONNX Runtime",
+});
 
 /** The lines setup prints in its "this PC" block. */
 function describePlan(plan) {
@@ -3582,7 +3633,9 @@ function describePlan(plan) {
     if (!GOT_NOTHING.has(pk.cudaLibs.action))
       add(`CUDA libraries: ${pk.cudaLibs.action} - ${pk.cudaLibs.reason}`);
     if (pk.ortLibs?.id && !GOT_NOTHING.has(pk.ortLibs.action))
-      add(`${pk.ortLibs.id}: ${pk.ortLibs.action} - ${pk.ortLibs.reason}`);
+      add(
+        `${ORT_LIBS_LABEL[pk.ortLibs.id] || pk.ortLibs.id}: ${pk.ortLibs.action} - ${pk.ortLibs.reason}`,
+      );
     add(`ONNX Runtime: ${pk.ort.action} ${pk.ort.installNow} - ${pk.ort.reason}`);
   }
   const v = p.voice;

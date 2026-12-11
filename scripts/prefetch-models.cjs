@@ -4817,7 +4817,7 @@ function decisionsOf(plan) {
   ];
 }
 
-const WHERE_OF = { gpu: "GPU", split: "GPU+CPU", cpu: "CPU", cuda: "GPU" };
+const WHERE_OF = { gpu: "GPU", split: "GPU+CPU", hybrid: "GPU+CPU", cpu: "CPU", cuda: "GPU" };
 const whereOf = (device) => WHERE_OF[String(device || "cpu").toLowerCase()] || "CPU";
 
 /** The printed ROLE of a `chosen` entry: the plan names the chat pair `fast` and `best`, the rest its own word. */
@@ -4893,10 +4893,23 @@ function derivedChosen(p) {
     );
   const v = p.voice;
   if (v?.planned) {
-    add("Listening", `${v.sttSize} ${v.sttCompute}`, v.sttDevice === "cuda" ? "GPU" : "CPU");
+    // The voice plan sizes its own two picks (`voice.chosen`: the live ear and the voice), so the rows carry their bytes.
+    const sized = (role) =>
+      (Array.isArray(v.chosen) ? v.chosen : []).find((c) => c?.role === role)?.sizeBytes || 0;
+    add(
+      "Listening",
+      `${v.sttSize} ${v.sttCompute}`,
+      v.sttDevice === "cuda" ? "GPU" : "CPU",
+      sized("live ear"),
+    );
     const ids = [...(v.install || []), ...(v.onDisk || [])].map(String);
     const voices = ids.filter((id) => /tts|supertonic|piper|kokoro|voice/i.test(id));
-    add("Speaking", voices.length ? voices.join(", ") : `profile ${v.profile}`, "CPU");
+    add(
+      "Speaking",
+      voices.length ? voices.join(", ") : `profile ${v.profile}`,
+      "CPU",
+      sized("voice"),
+    );
   }
   for (const g of Array.isArray(p.optional) ? p.optional : []) {
     if (g.id !== "training-kit") continue;
@@ -5018,6 +5031,16 @@ function getsLines(plan, { width, env = process.env } = {}) {
   }));
   // Offline nothing is read or fetched: the total says so instead of printing a size of zero, and names what waits.
   const offline = plan?.pc?.online === false && download === 0;
+  // Bytes the total carries that no pick row names (the app packs, the toolkit, the Python wheels): one row, so the
+  // rows add up to the total.
+  const unnamed = download - sum;
+  if (!offline && unnamed >= 1e6)
+    rows.push({
+      role: "Packs and tools",
+      pick: "app packs, toolkit and runtime libraries",
+      where: "CPU",
+      size: gbOf(unnamed),
+    });
   const waiting = Number(plan?.deferredBytes) || 0;
   rows.push({
     role: "Plan total",

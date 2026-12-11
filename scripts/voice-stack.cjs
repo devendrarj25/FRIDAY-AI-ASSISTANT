@@ -26,6 +26,14 @@ const consoleTable = require("./console-table.cjs");
 /** The exact command that fetches a missing planned voice file: never the `npm run doctor` that may be the one running. */
 const VOICE_MODELS_NEXT = "node scripts/setup-python.cjs --phase voice-models";
 
+/** Why a voice item is not in the setup plan: an offline PC or an empty plan is a wait, not a missing item. */
+function planWhyMissing(plan, why) {
+  const empty = !Array.isArray(plan) || plan.length === 0;
+  if (empty || String(process.env.FRIDAY_OFFLINE || "") === "1")
+    return `${why} is not planned now (this PC is offline or the plan could not be built); it is planned once the PC is online`;
+  return `${why} is NOT in the setup plan`;
+}
+
 const REPO = path.resolve(__dirname, "..");
 const read = (rel) => {
   try {
@@ -688,7 +696,7 @@ function inventory({
       id,
       planned.has(id),
       `${why} is downloaded by npm run setup`,
-      `${why} is NOT in the setup plan`,
+      planWhyMissing(plan, why),
     );
   // Every source of every download, in the order setup tries them, and which of them answers now.
   const reachMap = reach ? reach([...new Set(plan.flatMap((job) => jobHosts(job)))]) : {};
