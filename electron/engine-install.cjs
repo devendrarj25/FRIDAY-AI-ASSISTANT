@@ -1202,7 +1202,7 @@ async function resolveBundleWheels(
         problems[key] = {
           unreachable: true,
           reason: HEX64.test(answer.sha256 || "")
-            ? `${part.dist}: the answer could not be saved in the resolver cache${root === undefined ? "" : ` (${nodePath.join(String(root), "cache")})`}`
+            ? `${part.dist}: the answer could not be saved in the resolver cache${root === undefined ? " (the FRIDAY folder is not known to this step: FRIDAY_ROOT is not set)" : ` (${nodePath.join(String(root), "cache")})`}`
             : `${part.dist}: no SHA-256 was published for ${answer.assetName || part.dist}`,
         };
         return;

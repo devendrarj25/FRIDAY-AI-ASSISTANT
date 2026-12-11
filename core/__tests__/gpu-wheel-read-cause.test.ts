@@ -294,3 +294,31 @@ describe("setup-python.cjs does not call an unresolved bundle 'the newest wheels
     expect(src).toContain("resolverChildTimeoutMs(),");
   });
 });
+
+describe("a step that does not know the FRIDAY folder (the owner's 2026-12-07 log)", () => {
+  it("names the missing folder instead of a generic unreadable index", async () => {
+    const saved = process.env["FRIDAY_ROOT"];
+    delete process.env["FRIDAY_ROOT"];
+    try {
+      // PyPI answered ok, but with no folder to store it in nothing can be read back.
+      const resolve = async () => ({ ok: true, sha256: sha(1), assetName: "x.whl" });
+      const out = await engines.resolveBundleWheels(["cuda-libs"], { python: "cp314", resolve });
+      const status = out.bundles["cuda-libs"];
+      expect(status.state).toBe("unresolved");
+      expect(String(status.reason)).toContain("FRIDAY folder is not known");
+    } finally {
+      if (saved !== undefined) process.env["FRIDAY_ROOT"] = saved;
+    }
+  });
+
+  it("setup-python exports the folder it found, before the first resolve", () => {
+    const text = fs.readFileSync(
+      path.join(import.meta.dirname, "../../scripts/setup-python.cjs"),
+      "utf8",
+    );
+    const exported = text.indexOf("process.env.FRIDAY_ROOT = found");
+    const firstRun = text.search(/^\s{2}finishRun\(\);$/m);
+    expect(exported).toBeGreaterThan(-1);
+    expect(firstRun).toBeGreaterThan(exported);
+  });
+});

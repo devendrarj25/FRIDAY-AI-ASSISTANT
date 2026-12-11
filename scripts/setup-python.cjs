@@ -176,6 +176,18 @@ const modelPhases = phaseArgs.phases.filter((name) => runtime.MODEL_PHASES.inclu
 let ranRuntimes = false;
 // Declared before the first top-level call: finishRun() runs at load time and reaches nvidiaCard() before later lines execute.
 let cardMemo;
+// The resolver, the wheel store and the resolver's audit log find the FRIDAY folder through FRIDAY_ROOT (or the app's own
+// paths). A CMD run finds the folder in the registry and does not export it, so the PyPI answers of the GPU wheels were read
+// but never stored ("the index could not be read ...") and no resolve line reached logs/pin-resolver.jsonl. Export what this
+// script already found, before anything resolves; its child processes inherit it.
+if (win && !process.env.FRIDAY_ROOT) {
+  try {
+    const found = require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root;
+    if (found) process.env.FRIDAY_ROOT = found;
+  } catch {
+    /* no recorded folder yet: the steps that need it say so */
+  }
+}
 /** The venv's pip versions before this run's installs (one `pip list`), for the per-package record. Declared here for the same reason. */
 let pipBefore = null;
 let pyVersionMemo = "";
