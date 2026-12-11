@@ -4,7 +4,16 @@
  * (electron/update-record.cjs) and never spawns a process synchronously.
  */
 const { spawnSync } = require("node:child_process");
-const updateRecord = require("../electron/update-record.cjs");
+const updateRecord = (() => {
+  try {
+    return require("../electron/update-record.cjs");
+  } catch (first) {
+    if (!process.resourcesPath) throw first;
+    return require(
+      require("node:path").join(process.resourcesPath, "app.asar", "electron", "update-record.cjs"),
+    );
+  }
+})();
 
 /** Tracked paths that differ from HEAD (at most 500); [] when git fails. */
 function gitChangedSync(root, timeout = 15000) {

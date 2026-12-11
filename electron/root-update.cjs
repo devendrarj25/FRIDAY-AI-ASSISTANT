@@ -1,0 +1,202 @@
+"use strict";
+/**
+ * FRIDAY - the whole-folder update from GitHub, for the app (Settings > Updates > Update the whole folder).
+ *
+ * ONE engine does the work: scripts/update-root.cjs (the same code `npm run update:root` runs). This file runs it off the
+ * main loop, in a worker thread, because its inventory, hashing and copying are synchronous and would freeze the window,
+ * and the worker's own timers keep the shared update lock's heartbeat alive. The worker is this same file.
+ *
+ * What travels where:
+ *  - The owner's own token (Settings > Updates, Electron safeStorage) goes to the worker once, in workerData, and from there
+ *    only into the environment of the git child (GIT_CONFIG_*). Never argv, a file, .git/config, the remote URL, an event
+ *    or a result: every string that leaves the worker is scrubbed of it. No gh login, no GITHUB_TOKEN is ever read.
+ *  - Progress is a stream of plain events ({ type: "step" | "row" | "fetch" | "log" | "done", ... }); the result of a job is
+ *    the engine's own ({ code, rows, snapshot, from, to, changedFiles, ... }), with the exit codes 0..6 of update-root.
+ *  - The shared record (system/update-record.json) and lock (system/update.lock) are the engine's: the app and
+ *    `npm run update:root` never run together, and a held lock is reported with who holds it.
+ *
+ * One job at a time. Cancel is honoured until the sources start to change (the merge is the last, atomic step).
+ */
+const path = require("node:path");
+const { Worker, isMainThread, parentPort, workerData } = require("node:worker_threads");
+
+/** A script of scripts/: beside this file in a checkout, in resources/scripts of an installed app. */
+function loadScript(name) {
+  return require("./release-engine-loader.cjs").load({
+    inArchive: path.resolve(__dirname, "..", "scripts", name),
+    beside: () => require("./resource-paths.cjs").resolveResourceFile(`scripts/${name}`),
+  });
+}
+const loadEngine = () => loadScript("update-root.cjs");
+
+const OPS = Object.freeze([
+  "status",
+  "check",
+  "apply",
+  "undo",
+  "snapshots",
+  "remove-snapshot",
+  "retry-setup",
+  "trust-folder",
+]);
+
+/* ------------------------------------------------------------------------- the worker side -- */
+
+async function runJob({ op, args = {}, token = "", cancelFlag, resourcesDir = "" }) {
+  const engine = loadEngine();
+  const snapshots = loadScript("update-root-snapshots.cjs");
+  const flag = cancelFlag ? new Int32Array(cancelFlag) : null;
+  const post = (event) => parentPort.postMessage({ kind: "event", event });
+  // Git for Windows reads the system proxy from the environment; the app's own network stack is not used by git.
+  try {
+    await loadScript("net-env.cjs").exportSystemProxy();
+  } catch {
+    /* a missing proxy reading never stops an update */
+  }
+  const root = path.resolve(String(args.root || ""));
+  const common = {
+    root,
+    by: "in-app",
+    fromApp: true,
+    token,
+    onEvent: post,
+    isCancelled: () => Boolean(flag && Atomics.load(flag, 0) === 1),
+  };
+  const quietDeps = {
+    // The app is running by definition; the panel itself says when a build needs it closed.
+    isRunning: () => false,
+    out: (line) => post({ type: "log", line: String(line).slice(0, 400), at: Date.now() }),
+  };
+  switch (op) {
+    case "status":
+      return engine.rootStatus(root, { resourcesDir });
+    case "check":
+    case "apply":
+      return engine.updateRoot(
+        {
+          ...common,
+          check: op === "check",
+          branch: args.branch || undefined,
+          remote: args.remote || undefined,
+          keepLocal: args.keepLocal === true,
+          discardLocal: args.discardLocal === true,
+          switchBranch: args.switchBranch === true,
+          build: op === "apply" && args.build === true,
+        },
+        quietDeps,
+      );
+    case "undo":
+      return snapshots.undoUpdate({ ...common, snapshot: String(args.snapshot || "") }, quietDeps);
+    case "retry-setup":
+      return engine.retrySetup(common, quietDeps);
+    case "snapshots":
+      return { ok: true, snapshots: snapshots.listSnapshots(root) };
+    case "remove-snapshot":
+      return snapshots.removeSnapshot(root, String(args.name || ""));
+    case "trust-folder":
+      return engine.trustFolder(root);
+    default:
+      return { ok: false, error: `Unknown job ${op}.` };
+  }
+}
+
+if (!isMainThread && workerData && workerData.rootUpdateJob) {
+  runJob(workerData.rootUpdateJob).then(
+    (result) => parentPort.postMessage({ kind: "result", result }),
+    (error) =>
+      parentPort.postMessage({
+        kind: "error",
+        error: loadEngine().scrub(String((error && error.message) || error)),
+      }),
+  );
+}
+
+/* ---------------------------------------------------------------------------- the main side -- */
+
+/**
+ * @param {{ getRoot: () => string, getToken: (root: string) => string, send: (channel: string, payload: unknown) => void,
+ *           resourcesDir?: string, worker?: (job: object) => Worker }} deps
+ */
+function create({ getRoot, getToken, send, resourcesDir = "", worker }) {
+  let current = null; // { op, worker, flag, startedAt }
+
+  const idle = () => !current;
+
+  function start(op, args = {}) {
+    if (!OPS.includes(op)) return Promise.resolve({ ok: false, error: `Unknown job ${op}.` });
+    const root = getRoot();
+    if (!root) return Promise.resolve({ ok: false, error: "No FRIDAY workspace is selected." });
+    if (current) {
+      return Promise.resolve({
+        ok: false,
+        busy: true,
+        error: `The folder update is already running (${current.op}). Wait for it to finish.`,
+      });
+    }
+    const needsToken = op === "check" || op === "apply";
+    const flag = new SharedArrayBuffer(4);
+    const job = {
+      op,
+      args: { ...args, root },
+      token: needsToken ? String(getToken(root) || "") : "",
+      cancelFlag: flag,
+      resourcesDir,
+    };
+    const instance = worker
+      ? worker(job)
+      : new Worker(__filename, { workerData: { rootUpdateJob: job } });
+    current = { op, worker: instance, flag, startedAt: Date.now() };
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (value) => {
+        if (settled) return;
+        settled = true;
+        current = null;
+        const result =
+          value && typeof value === "object" ? value : { ok: false, error: "No answer." };
+        send("root-update:progress", { type: "end", op, at: Date.now(), code: result.code });
+        resolve(result);
+      };
+      instance.on("message", (message) => {
+        if (message.kind === "event") send("root-update:progress", { ...message.event, op });
+        else if (message.kind === "result") done(message.result);
+        else if (message.kind === "error") {
+          done({ ok: false, code: 1, error: message.error || "The update stopped unexpectedly." });
+        }
+      });
+      instance.on("error", (error) =>
+        done({ ok: false, code: 1, error: String((error && error.message) || error) }),
+      );
+      instance.on("exit", (code) => {
+        if (!settled) {
+          done({
+            ok: false,
+            code: 1,
+            error: `The update process ended unexpectedly (${code}). Nothing is half-applied unless the sources were already updated: press Check to see.`,
+          });
+        }
+      });
+    });
+  }
+
+  return {
+    idle,
+    running: () => (current ? { op: current.op, startedAt: current.startedAt } : null),
+    status: () => start("status"),
+    check: (args) => start("check", args),
+    apply: (args) => start("apply", args),
+    undo: (args) => start("undo", args),
+    retrySetup: () => start("retry-setup"),
+    snapshots: () => start("snapshots"),
+    removeSnapshot: (name) => start("remove-snapshot", { name }),
+    trustFolder: () => start("trust-folder"),
+    /** Asks the running job to stop at its next safe point (before the sources change). */
+    cancel() {
+      if (!current) return { ok: false, error: "Nothing is running." };
+      Atomics.store(new Int32Array(current.flag), 0, 1);
+      return { ok: true };
+    },
+  };
+}
+
+module.exports = { create, OPS, loadEngine };

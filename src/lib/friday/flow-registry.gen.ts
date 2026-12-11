@@ -1280,6 +1280,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "github:token-test",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "github:update-state",
       file: "electron/main.cjs",
     },
@@ -1893,6 +1897,42 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "reminders:pull",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "root-update:apply",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "root-update:cancel",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "root-update:check",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "root-update:remove-snapshot",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "root-update:retry-setup",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "root-update:snapshots",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "root-update:status",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "root-update:trust-folder",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "root-update:undo",
       file: "electron/main.cjs",
     },
     {
@@ -9999,8 +10039,8 @@ export const FLOW_REGISTRY = {
       total: 1130,
     },
     ipc: {
-      mapped: 555,
-      total: 555,
+      mapped: 565,
+      total: 565,
     },
     kernel: {
       mapped: 14,

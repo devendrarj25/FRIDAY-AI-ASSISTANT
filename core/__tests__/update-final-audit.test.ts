@@ -52,12 +52,15 @@ describe("a failed check says why", () => {
     expect(out.error).toMatch(/add a token if it is private/i);
   });
 
-  it("404 with a token keeps the repository-not-found message and the 404 status", async () => {
+  it("404 with a token says no repository is visible to THAT token (not 'add a token'), and keeps the 404 status", async () => {
     vi.stubGlobal("fetch", async () => reply(404, { message: "Not Found" }));
     const out = await sync.testUpdateSource(root, { repo: "o/r-nf-b", updateToken: "ghp_x" });
     expect(out.ok).toBe(false);
     expect(out.status).toBe(404);
-    expect(out.error).toMatch(/Repository not found/i);
+    expect(out.error).toMatch(/no repository with this name to this token/i);
+    expect(out.error).toMatch(/Contents: Read-only/);
+    expect(out.error).not.toMatch(/add a token/i);
+    expect(out.error).not.toContain("ghp_x");
   });
 
   it("401 with a token reports GitHub's own message and the 401 status", async () => {

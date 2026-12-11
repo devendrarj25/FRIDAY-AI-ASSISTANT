@@ -30,6 +30,7 @@ import {
   settleCapabilityList,
   type CapabilityIndex,
 } from "../../src/lib/friday/capability-trees";
+import { updatesSource } from "./helpers/updates-source";
 
 const read = (file: string) =>
   readFileSync(path.join(import.meta.dirname, "..", "..", file), "utf8").replace(/\r\n/g, "\n");
@@ -282,7 +283,7 @@ describe("tools passes the toggle-busy flag to the reset button", () => {
 });
 
 describe("Update content clears a stale report", () => {
-  const source = read("src/components/friday/settings/GithubUpdates.tsx");
+  const source = updatesSource();
 
   it("a changed checked ref and a reload both clear it", () => {
     expect(source).toMatch(

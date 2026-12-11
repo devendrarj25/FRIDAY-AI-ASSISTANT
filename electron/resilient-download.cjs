@@ -53,6 +53,24 @@ const hostOf = (url) => {
   }
 };
 
+const protoOf = (url) => {
+  try {
+    return new URL(url).protocol.toLowerCase();
+  } catch {
+    return "";
+  }
+};
+
+/**
+ * May a credential travel to `hop` when the request began at `origin`? Only to the same host over the same scheme:
+ * an https address that is sent on to plain http (a downgrade) never gets it, and neither does any other host.
+ */
+const authAllowed = (origin, hop) =>
+  Boolean(hostOf(origin)) &&
+  hostOf(origin) === hostOf(hop) &&
+  protoOf(origin) === protoOf(hop) &&
+  ["https:", "http:"].includes(protoOf(hop));
+
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Loaded with this module on purpose: net-fetch notes the global fetch as it was
@@ -73,11 +91,13 @@ async function followRedirects(
   { fetchImpl, headers = {}, auth = null, signal, maxHops = 12, track = null } = {},
 ) {
   const doFetch = fetchImpl || defaultFetch();
-  const origin = hostOf(url);
   let current = url;
+  // The credential leaves for good at the first hop that is not the same host over the same scheme.
+  let authLive = Boolean(auth);
   for (let hop = 0; hop < maxHops; hop += 1) {
     const sendHeaders = { ...headers };
-    if (auth && hostOf(current) === origin) Object.assign(sendHeaders, auth);
+    if (authLive && !authAllowed(url, current)) authLive = false;
+    if (authLive) Object.assign(sendHeaders, auth);
     const res = await doFetch(current, {
       method: "GET",
       headers: sendHeaders,
@@ -215,7 +235,7 @@ function archiveProblem(file) {
  * that returns one). Returns { ok, file, bytes, attempts, resumed } or
  * { ok:false, error, cancelled?, fatal?, attempts, resumable }.
  */
-async function downloadToFile(options = {}) {
+async function downloadOne(options = {}) {
   const {
     url,
     headers = {},
@@ -294,6 +314,14 @@ async function downloadToFile(options = {}) {
     } catch {
       existing = 0;
     }
+    let savedEtag = "";
+    if (existing) {
+      try {
+        savedEtag = String(await fsp.readFile(`${part}.etag`, "utf8")).trim();
+      } catch {
+        savedEtag = "";
+      }
+    }
     if (!resume) await fsp.rm(part, { force: true });
     if (knownTotal && existing > knownTotal) {
       await fsp.rm(part, { force: true });
@@ -326,11 +354,20 @@ async function downloadToFile(options = {}) {
             "accept-encoding": "identity",
             ...headers,
             ...(existing ? { range: `bytes=${existing}-` } : {}),
+            // Resume only the very same file: if the asset was re-uploaded the server sends it whole instead.
+            ...(existing && savedEtag ? { "if-range": savedEtag } : {}),
           },
           auth,
           signal: controller.signal,
         });
         finalRes = res;
+        {
+          const tag = String(res.headers?.get?.("etag") || "");
+          if (tag && !tag.startsWith("W/") && res.status !== 416) {
+            savedEtag = tag;
+            await fsp.writeFile(`${part}.etag`, tag).catch(() => {});
+          }
+        }
         if (res.status === 416) {
           // The server says our offset is past its end: either we are complete or the part is bad.
           try {
@@ -359,6 +396,11 @@ async function downloadToFile(options = {}) {
             );
             error.waitMs =
               retryAfterMs(res) || (reset > Date.now() ? Math.min(reset - Date.now(), 60_000) : 0);
+            // Another official source is waiting: go there at once instead of waiting here.
+            if (options.fastSwitch) {
+              error.fatal = true;
+              error.code = "LIMITED";
+            }
             throw error;
           }
           if (FATAL_STATUS.has(res.status)) {
@@ -398,8 +440,9 @@ async function downloadToFile(options = {}) {
           if (!knownTotal && length) knownTotal = append ? existing + length : length;
           // Fail early and plainly when the drive cannot hold the rest, instead of
           // retrying a write that will keep failing halfway.
-          if (knownTotal) {
-            const need = knownTotal - (append ? existing : 0) + 64 * 1048576;
+          const planned = knownTotal || estimate;
+          if (planned) {
+            const need = planned - (append ? existing : 0) + 64 * 1048576;
             const free = await freeSpace(path.dirname(part));
             if (free !== null && free < need) {
               await res.body?.cancel?.().catch?.(() => {});
@@ -512,6 +555,7 @@ async function downloadToFile(options = {}) {
       if (!dest) throw new DownloadError("No destination was given.", { fatal: true });
       await fsp.mkdir(path.dirname(dest), { recursive: true });
       await commitFile(part, dest, { sleep });
+      await fsp.rm(`${part}.etag`, { force: true }).catch(() => {});
       return {
         ok: true,
         file: dest,
@@ -539,6 +583,19 @@ async function downloadToFile(options = {}) {
           resumable: true,
         };
       }
+      // Another official source is waiting: any failure that is not a full disk hands over at once, with no retry or wait here.
+      if (options.fastSwitch && !error?.fatal && !["ENOSPC", "EDQUOT"].includes(error?.code)) {
+        return {
+          ok: false,
+          error:
+            error instanceof DownloadError
+              ? error.message
+              : require("./net-cause.cjs").describeNetworkError(error),
+          status: error?.status,
+          fatal: true,
+          attempts: attempt,
+        };
+      }
       if (error?.fatal) {
         // A full disk is the owner's to fix; what already arrived stays for Retry.
         if (error.code !== "ENOSPC") await fsp.rm(part, { force: true });
@@ -548,6 +605,7 @@ async function downloadToFile(options = {}) {
           status: error.status,
           fatal: true,
           attempts: attempt,
+          ...(error.code ? { code: error.code } : {}),
         };
       }
       if (error?.code === "INVALID") {
@@ -563,6 +621,7 @@ async function downloadToFile(options = {}) {
           error:
             "The drive ran out of free space while downloading. Free some space and press Retry.",
           fatal: true,
+          code: "ENOSPC",
           attempts: attempt,
           resumable: true,
         };
@@ -608,7 +667,112 @@ async function downloadToFile(options = {}) {
   };
 }
 
+/** The host a download came from, for the live "source" line ("github.com", "api.github.com", ...). */
+const sourceLabel = (url) => hostOf(url) || "";
+
+/**
+ * The commit a GitHub source archive was built from: git writes the full commit id into the zip's end-of-central-directory
+ * comment. "" when the file has none (not a GitHub archive).
+ */
+function archiveCommit(file) {
+  let fd;
+  try {
+    fd = fs.openSync(file, "r");
+    const size = fs.fstatSync(fd).size;
+    const length = Math.min(size, 65_557);
+    const buf = Buffer.alloc(length);
+    fs.readSync(fd, buf, 0, length, size - length);
+    for (let i = length - 22; i >= 0; i -= 1) {
+      if (buf.readUInt32LE(i) === 0x06054b50) {
+        const n = buf.readUInt16LE(i + 20);
+        const comment = buf.subarray(i + 22, i + 22 + n).toString("latin1");
+        return /\b([a-f0-9]{40})\b/i.exec(comment)?.[1].toLowerCase() || "";
+      }
+    }
+    return "";
+  } catch {
+    return "";
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+/** "" when the archive is the commit that was checked (or names none), else the plain reason it is not. */
+function archiveCommitProblem(file, expected) {
+  const want = String(expected || "").toLowerCase();
+  if (!/^[a-f0-9]{40}$/.test(want)) return "";
+  const got = archiveCommit(file);
+  return !got || got === want
+    ? ""
+    : "The archive is not the commit that was checked (GitHub served a different version). Press Retry.";
+}
+
+/**
+ * Download `url`, and when it fails for a reason another address may not share (a used-up limit, a refusal, a
+ * server or network failure, a checksum mismatch), continue AT ONCE with the next entry of `alternates`
+ * ([{ url, token }], in order) with no wait. A cancel or a full disk never switches. Every progress event and the result
+ * carry `source`; `sourcesTried` lists the hosts used. Without alternates this is the single-source download.
+ */
+async function downloadToFile(options = {}) {
+  const alternates = (Array.isArray(options.alternates) ? options.alternates : []).filter(
+    (a) => a && a.url,
+  );
+  const chain = [{ url: options.url, token: options.token || "" }, ...alternates];
+  const tried = [];
+  let last = null;
+  let firstFail = null;
+  for (let i = 0; i < chain.length; i += 1) {
+    const src = chain[i];
+    const more = i < chain.length - 1;
+    const source = sourceLabel(src.url);
+    tried.push(source);
+    const got = await downloadOne({
+      ...options,
+      url: src.url,
+      token: src.token || "",
+      alternates: undefined,
+      fastSwitch: more,
+      attempts: more
+        ? Math.min(Number(options.attempts) || DEFAULTS.attempts, 2)
+        : options.attempts,
+      onProgress: (info) =>
+        options.onProgress?.({
+          ...info,
+          source,
+          ...(i ? { switchedFrom: sourceLabel(options.url) } : {}),
+        }),
+      segments:
+        options.segments && more
+          ? { ...(typeof options.segments === "object" ? options.segments : {}), failFast: true }
+          : options.segments,
+    });
+    last = { ...got, source, sourcesTried: [...tried] };
+    if (!got.ok && !firstFail) firstFail = last;
+    if (got.ok || got.cancelled || got.code === "ENOSPC") return last;
+    // Every source failed: the first one's cause is the one to show (a refused token, a limit), with all hosts named.
+    if (!more)
+      return firstFail ? { ...firstFail, sourcesTried: [...tried], alsoFailed: last.error } : last;
+    // Resume only when the size is proven to be the same file; otherwise the next source starts clean.
+    if (!(Number(options.expectedBytes) > 0)) {
+      const part = options.part || (typeof options.dest === "string" ? `${options.dest}.part` : "");
+      if (part) await fsp.rm(part, { force: true }).catch(() => {});
+    }
+    options.onProgress?.({
+      phase: `${options.phase || "Downloading"} - switching to ${sourceLabel(chain[i + 1].url)}`,
+      state: "RETRYING",
+      source: sourceLabel(chain[i + 1].url),
+      detail: got.error || "",
+      speedBps: 0,
+      speedMbps: 0,
+      etaSeconds: null,
+    });
+  }
+  return last;
+}
+
 module.exports = {
+  authAllowed,
+  protoOf,
   DEFAULTS,
   DownloadError,
   downloadToFile,
@@ -618,5 +782,7 @@ module.exports = {
   looksLikeHtml,
   zipLooksComplete,
   archiveProblem,
+  archiveCommit,
+  archiveCommitProblem,
   hostOf,
 };

@@ -12,6 +12,7 @@ import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { actionNeedsApproval } from "../../src/lib/friday/brain/action-risk";
+import { updatesSource } from "./helpers/updates-source";
 
 const ROOT = path.resolve(__dirname, "..", "..");
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), "utf8");
@@ -101,11 +102,12 @@ describe("skill forge destination choice", () => {
 });
 
 describe("updates panel reports current and latest version", () => {
-  const panel = read("src/components/friday/settings/GithubUpdates.tsx");
+  const panel = updatesSource();
 
   it("shows installed version, latest version, channel, changelog and manual check", () => {
-    expect(panel).toContain("Installed version:");
-    expect(panel).toContain("Latest on this channel:");
+    expect(panel).toContain('<Fact label="Installed">');
+    expect(panel).toContain('<Fact label="Newest found">');
+    expect(panel).toContain('<Fact label="Channel">');
     expect(panel).toContain("APP_VERSION_LABEL");
     expect(panel).toContain("Update channel");
     expect(panel).toContain("What's new");

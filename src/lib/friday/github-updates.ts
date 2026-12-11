@@ -126,6 +126,18 @@ export type GithubCheck = {
   /** The installer was already downloaded and verified in the background. */
   staged?: boolean;
   stagedFile?: string;
+  /** Which road answered: the GitHub API or the github.com pages (used at once when the API refuses or is limited). */
+  source?: "github-api" | "github-web";
+  viaWeb?: boolean;
+  /** When the API limit is used up, the time (ms) it comes back; the web road answers meanwhile. */
+  rateLimitedUntil?: number;
+  /** A stored token was set aside for a public repository (stale or limited); the check ran without it. */
+  tokenIgnored?: boolean;
+  tokenWarning?: string;
+  rate?: { remaining?: number; limit?: number; resetAt?: number };
+  /** A failed check says whether Retry can work (a limit or a network blip) or the input must change. */
+  retryable?: boolean;
+  status?: number;
 };
 
 /**
@@ -374,6 +386,24 @@ export type GithubTest = {
   latestTest?: GithubReleaseSummary | null;
   releasesChecked?: number;
   notes?: string[];
+  status?: number;
+  viaWeb?: boolean;
+  rateLimit?: { remaining?: number; limit?: number; resetAt?: number };
+  rateLimitedUntil?: number;
+  tokenIgnored?: boolean;
+  tokenExpiresAt?: number | string;
+};
+
+/** The saved update token judged by GitHub (GET /rate_limit, never counted); the token itself is never returned. */
+export type GithubTokenTest = {
+  ok: boolean;
+  valid?: boolean | null;
+  kind?: string;
+  scopes?: string[];
+  tokenExpiresAt?: number | string;
+  rate?: { remaining?: number; limit?: number; resetAt?: number };
+  message?: string;
+  error?: string;
 };
 
 export type GithubReleaseSummary = {
@@ -572,6 +602,15 @@ export const githubSetConfig = async (
 
 export const githubTest = async (override?: Record<string, unknown>): Promise<GithubTest> =>
   (await bridge()?.githubTest?.(override)) ?? { ok: false, error: DESKTOP_ONLY };
+
+export const githubTokenTest = async (
+  override?: Record<string, unknown>,
+): Promise<GithubTokenTest> =>
+  (await (
+    bridge() as unknown as {
+      githubTokenTest?: (o?: Record<string, unknown>) => Promise<GithubTokenTest>;
+    }
+  )?.githubTokenTest?.(override)) ?? { ok: false, error: DESKTOP_ONLY };
 
 export const githubCheck = async (override?: Record<string, unknown>): Promise<GithubCheck> =>
   (await bridge()?.githubCheck?.(override)) ?? { ok: false, error: DESKTOP_ONLY };
@@ -781,6 +820,12 @@ export interface UpdateDownloadProgress {
   doneBytes?: number;
   totalBytes?: number;
   etaSec?: number | null;
+  /** The host the bytes come from, how many pieces and connections run, and the host it switched away from. */
+  source?: string;
+  switchedFrom?: string;
+  segments?: number;
+  connections?: number;
+  detail?: string;
 }
 
 /**

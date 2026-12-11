@@ -34,6 +34,8 @@ const HEARTBEAT_STALE_MS = 10 * 60 * 1000;
 const HEARTBEAT_EVERY_MS = 30 * 1000;
 /** A lock file that exists but cannot be read is a crash between create and write only after this long. */
 const UNREADABLE_GRACE_MS = 5 * 1000;
+/** A lock handed to Setup stays held while the launcher lives, and at most this long. */
+const HANDOFF_MAX_MS = 15 * 60 * 1000;
 const BUILD_INFO_NAME = "build-info.json";
 
 const recordFile = (root) => path.join(root, "system", "update-record.json");
@@ -125,6 +127,12 @@ function recordUpdate(root, patch = {}, { now = () => new Date() } = {}) {
 
 const held = new Map(); // root -> token, so a nested call in this process is refused, not deadlocked
 
+/** One key per folder however it is spelled: a differently cased or slashed path on Windows is the same lock. */
+const heldKey = (root) =>
+  process.platform === "win32"
+    ? path.resolve(String(root)).toLowerCase()
+    : path.resolve(String(root));
+
 function pidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
@@ -155,6 +163,14 @@ function staleReason(holder, file, { now, alive }) {
   }
   // A pid means something only on the PC that wrote it: a folder shared or synced from another PC is judged by its heartbeat.
   const local = !holder.host || holder.host === os.hostname();
+  // The app that took the lock quit on purpose so Setup can replace it: the lock now belongs to the launcher that runs
+  // Setup, and is held while that process lives (for at most fifteen minutes), whatever the app's own pid says.
+  const handoff = holder.handoff;
+  if (handoff && Number.isInteger(handoff.pid)) {
+    const within = now() - (Number(handoff.startedAt) || 0) < HANDOFF_MAX_MS;
+    const live = local ? alive(handoff.pid) : true;
+    return within && live ? "" : "the hand-over to Setup finished or expired";
+  }
   if (local && !alive(holder.pid)) return "its process is gone";
   const beat = Number(holder.heartbeatAt) || Number(holder.startedAt) || 0;
   if (now() - beat > HEARTBEAT_STALE_MS) return "no heartbeat for ten minutes";
@@ -243,7 +259,7 @@ function acquireUpdateLock(
   { now = Date.now, alive = pidAlive, heartbeat = true, open = fs.openSync } = {},
 ) {
   const file = lockFile(root);
-  if (held.has(root)) {
+  if (held.has(heldKey(root))) {
     const holder = readLock(file);
     return {
       ok: false,
@@ -317,7 +333,7 @@ function acquireUpdateLock(
   }
 
   function makeHandle(mine) {
-    held.set(root, mine);
+    held.set(heldKey(root), mine);
     const touch = () => {
       const current = readLock(file);
       if (!current || current.token !== mine) return false;
@@ -336,13 +352,35 @@ function acquireUpdateLock(
       unlocked: false,
       token: mine,
       touch,
-      /** `keep` leaves the file to its dead-pid takeover (the app quits for an installer right after this). */
-      release({ keep = false } = {}) {
+      /**
+       * `keep` leaves the file in place (the app quits for an installer right after this). With `handoff`
+       * ({ pid, file }) the lock is rewritten to belong to that launcher process, so a second updater stays out for
+       * the whole Setup run and not only until this app exits.
+       */
+      release({ keep = false, handoff = null } = {}) {
         if (released) return;
         released = true;
         if (timer) clearInterval(timer);
-        held.delete(root);
-        if (keep) return;
+        held.delete(heldKey(root));
+        if (keep) {
+          if (handoff && Number.isInteger(handoff.pid)) {
+            try {
+              const current = readLock(file) || {};
+              atomic().atomicWriteText(
+                file,
+                `${JSON.stringify({
+                  ...current,
+                  token: mine,
+                  heartbeatAt: now(),
+                  handoff: { pid: handoff.pid, file: text(handoff.file), startedAt: now() },
+                })}\n`,
+              );
+            } catch {
+              /* the lock stays as it was: it is then judged by the app's own pid, as before */
+            }
+          }
+          return;
+        }
         const current = readLock(file);
         if (current && current.token !== mine) return; // never remove another holder's lock
         try {
@@ -353,6 +391,39 @@ function acquireUpdateLock(
       },
     };
   }
+}
+
+/**
+ * Ends the hand-over of a lock once the new version came up (or Setup was refused): removes the lock only when it is a
+ * hand-over lock, never one a live updater holds. Returns true when a lock was removed.
+ */
+function clearHandoff(root) {
+  const file = lockFile(root);
+  const holder = readLock(file);
+  if (!holder || !holder.handoff) return false;
+  try {
+    fs.rmSync(file, { force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** What the lock says right now, for the status panel: { held, who, pid, since, handoff } (never throws). */
+function lockStatus(root, { now = Date.now, alive = pidAlive } = {}) {
+  const file = lockFile(root);
+  const holder = readLock(file);
+  if (!holder) return { held: false };
+  const stale = staleReason(holder, file, { now, alive });
+  return stale
+    ? { held: false, stale, who: text(holder.who) }
+    : {
+        held: true,
+        who: text(holder.who) || "another update",
+        pid: holder.pid,
+        since: Number(holder.startedAt) || 0,
+        handoff: Boolean(holder.handoff),
+      };
 }
 
 /**
@@ -367,7 +438,8 @@ async function withUpdateLock(root, who, fn, options = {}) {
     result = await fn(lock);
     return result;
   } finally {
-    lock.release({ keep: Boolean(options.keepWhen && options.keepWhen(result)) });
+    const keep = Boolean(options.keepWhen && options.keepWhen(result));
+    lock.release({ keep, handoff: keep && options.handoffOf ? options.handoffOf(result) : null });
   }
 }
 
@@ -612,6 +684,9 @@ module.exports = {
   recordUpdate,
   acquireUpdateLock,
   withUpdateLock,
+  clearHandoff,
+  lockStatus,
+  HANDOFF_MAX_MS,
   readHead,
   gitChangedAsync,
   gitStateAsync,

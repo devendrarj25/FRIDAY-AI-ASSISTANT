@@ -11,6 +11,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { updatesSource } from "./helpers/updates-source";
 
 const root = process.cwd();
 const read = (rel: string) => fs.readFileSync(path.resolve(root, rel), "utf8");
@@ -64,7 +65,7 @@ describe("packaged update path", () => {
   });
 
   it("hides the source Download & apply action in a packaged app", () => {
-    const ui = read("src/components/friday/settings/GithubUpdates.tsx");
+    const ui = updatesSource();
     expect(ui).toContain("check?.packaged ? (");
     expect(ui).toContain("contentOnly: true");
     expect(ui).toContain("Download & apply");

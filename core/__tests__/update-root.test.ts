@@ -295,11 +295,12 @@ describe("update-root: refusals leave everything as it was", () => {
 });
 
 describe("update-root: verification, dependencies, wrapper", () => {
-  it("restores a protected file that changed during the update (exit 5)", async () => {
+  it("puts back a protected file that went MISSING or was TRUNCATED during the update (exit 5)", async () => {
     owned(w.root);
     w.push(() => write(w.pusher, "package.json", '{"name":"x","version":"1.0.3"}\n'));
     const damage = () => {
-      fs.writeFileSync(path.join(w.root, "conversations/active/chat1.json"), "damaged");
+      fs.rmSync(path.join(w.root, "conversations/active/chat1.json"));
+      fs.writeFileSync(path.join(w.root, "brain-data/goals/goal.md"), "");
       return 0;
     };
     const r = await run(w.root, {}, { runNpm: damage });
@@ -308,6 +309,28 @@ describe("update-root: verification, dependencies, wrapper", () => {
     expect(fs.readFileSync(path.join(w.root, "conversations/active/chat1.json"), "utf8")).toBe(
       '{"m":"hello"}\n',
     );
+    expect(fs.readFileSync(path.join(w.root, "brain-data/goals/goal.md"), "utf8")).toBe(
+      "my goal\n",
+    );
+  });
+
+  it("never overwrites NEWER live data with the older snapshot copy (the app keeps writing while the update runs)", async () => {
+    owned(w.root);
+    w.push(() => write(w.pusher, "package.json", '{"name":"x","version":"1.0.3"}\n'));
+    const liveWrite = () => {
+      fs.writeFileSync(
+        path.join(w.root, "conversations/active/chat1.json"),
+        '{"m":"NEWER LIVE WRITE"}\n',
+      );
+      return 0;
+    };
+    const r = await run(w.root, {}, { runNpm: liveWrite });
+    expect(r.code).toBe(0);
+    expect(fs.readFileSync(path.join(w.root, "conversations/active/chat1.json"), "utf8")).toBe(
+      '{"m":"NEWER LIVE WRITE"}\n',
+    );
+    expect(r.liveChanged).toEqual(["conversations/active/chat1.json"]);
+    expect(r.text).toMatch(/changed while the update ran/);
   });
 
   it("runs npm ci through the injected runner only when the package files changed", async () => {
@@ -456,15 +479,56 @@ describe("update-root: adversarial cases", () => {
     expect(git(w.root, "status", "--short")).toBe("A  staged_new.txt");
   });
 
-  it("--keep-local with an upstream change to the same file refuses and changes nothing more", async () => {
+  it("--keep-local merges your edit into a file the update also changes, when the lines do not collide", async () => {
+    write(w.pusher, "src/app.txt", "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n");
+    w.push(() => undefined, "docs: more lines");
+    git(w.root, "pull", "--ff-only");
+    fs.writeFileSync(
+      path.join(w.root, "src/app.txt"),
+      "one\ntwo\nthree\nfour\nfive\nsix\nseven\nMY EIGHT\n",
+    );
+    w.push(() =>
+      write(w.pusher, "src/app.txt", "ONE\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n"),
+    );
+    const r = await run(w.root, { keepLocal: true });
+    expect(r.code).toBe(0);
+    expect(r.overlap).toEqual(["src/app.txt"]);
+    expect(fs.readFileSync(path.join(w.root, "src/app.txt"), "utf8")).toBe(
+      "ONE\ntwo\nthree\nfour\nfive\nsix\nseven\nMY EIGHT\n",
+    );
+    expect(r.needsYou).toBeUndefined();
+  });
+
+  it("--keep-local on the same lines takes the update, keeps your version in the snapshot and says NEEDS YOU (exit 0)", async () => {
     write(w.root, "src/app.txt", "mine\n");
     w.push(() => write(w.pusher, "src/app.txt", "theirs\n"));
-    const head = git(w.root, "rev-parse", "HEAD");
     const r = await run(w.root, { keepLocal: true });
-    expect(r.code).toBe(2);
-    expect(git(w.root, "rev-parse", "HEAD")).toBe(head);
-    expect(fs.readFileSync(path.join(w.root, "src/app.txt"), "utf8")).toBe("mine\n");
+    expect(r.code).toBe(0);
+    expect(r.needsYou).toEqual(["src/app.txt"]);
+    expect(fs.readFileSync(path.join(w.root, "src/app.txt"), "utf8")).toBe("theirs\n");
+    expect(fs.readFileSync(path.join(r.snapshot, "local-files", "src", "app.txt"), "utf8")).toBe(
+      "mine\n",
+    );
     expect(fs.readFileSync(path.join(r.snapshot, "local-changes.patch"), "utf8")).toMatch(/\+mine/);
+    expect(r.text).toMatch(/NEEDS YOU/);
+  });
+
+  it("a refused run leaves no snapshot behind when none of your edits are involved", async () => {
+    w.push(() => write(w.pusher, "src/new.txt", "x\n"));
+    const blockMerge = (root: string) => {
+      // a file Git cannot replace: the merge is refused after the snapshot was taken
+      write(root, ".git/index.lock", "");
+    };
+    void blockMerge;
+    const before = fs.existsSync(path.join(w.root, "backup"))
+      ? fs.readdirSync(path.join(w.root, "backup")).length
+      : 0;
+    const r = await run(w.root, { isCancelled: () => true });
+    expect(r.code).toBe(6);
+    const after = fs.existsSync(path.join(w.root, "backup"))
+      ? fs.readdirSync(path.join(w.root, "backup")).length
+      : 0;
+    expect(after).toBe(before);
   });
 
   it("a process killed between the snapshot and the merge keeps the snapshot, and the next run says so", () => {
@@ -627,7 +691,21 @@ cp.spawnSync = function (cmd, args, ...rest) {
       expect(code).not.toMatch(bad);
     }
     const checkout = [...code.matchAll(/git\(\["checkout"[^\]]*\]/g)].map((m) => m[0]);
-    expect(checkout).toEqual(['git(["checkout", "HEAD", "--", ...localChanged]']);
+    // Each checkout restores exactly one named list of tracked files: the ones you chose to discard, the ones set aside
+    // for the three-way merge (both listed in the snapshot first), and the half-applied ones of an update that was killed.
+    expect(checkout).toEqual([
+      'git(["checkout", "HEAD", "--", ...partialApply]',
+      'git(["checkout", "HEAD", "--", ...localChanged]',
+      'git(["checkout", "HEAD", "--", ...heldBack]',
+    ]);
+    // Deleting anything (the snapshot housekeeping, Undo) lives in its own file, confined to backup/update-<UTC>/.
+    const housekeeping = fs.readFileSync(
+      path.resolve(REPO, "scripts/update-root-snapshots.cjs"),
+      "utf8",
+    );
+    expect(housekeeping).toMatch(/rmSync/);
+    expect(housekeeping).not.toMatch(/--hard|"clean"|"stash"|"checkout"/);
+    expect(housekeeping).toMatch(/"reset", "--keep"/);
   });
 });
 
@@ -651,6 +729,7 @@ describe("update-root: the shared record, the lock and the stale-build line", ()
       localChanges: ["src/app.txt"],
     });
     expect(record.history).toHaveLength(1);
+    expect(record.pendingSetup).toEqual([]);
     expect(fs.existsSync(lockFile(w.root))).toBe(false);
   });
 

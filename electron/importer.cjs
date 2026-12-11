@@ -345,6 +345,8 @@ async function downloadArchive({
   downloader,
   estimatedBytes = 0,
   id = "",
+  alternates = [],
+  expectedCommit = "",
 }) {
   if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
   try {
@@ -356,6 +358,7 @@ async function downloadArchive({
     const got = await (downloader || resilient.downloadToFile)({
       url,
       token: token || "",
+      alternates,
       // One part file per download, so two downloads (or two windows) never write the same file.
       part: path.join(dir, `.download-${String(id || uid()).replace(/[^\w-]+/g, "")}.part`),
       estimatedBytes,
@@ -366,7 +369,8 @@ async function downloadArchive({
       onProgress,
       phase: "Downloading from GitHub",
       headers: { accept: "*/*" },
-      validate: async (file) => resilient.archiveProblem(file),
+      validate: async (file) =>
+        resilient.archiveProblem(file) || resilient.archiveCommitProblem(file, expectedCommit),
     });
     if (!got.ok)
       return {
@@ -374,7 +378,13 @@ async function downloadArchive({
         error: got.error || "The download failed.",
         ...(got.cancelled ? { cancelled: true } : {}),
       };
-    return { ok: true, file: got.file, bytes: got.bytes, attempts: got.attempts };
+    return {
+      ok: true,
+      file: got.file,
+      bytes: got.bytes,
+      attempts: got.attempts,
+      ...(got.source ? { source: got.source } : {}),
+    };
   } catch (error) {
     return { ok: false, error: String(error.message || error) };
   }

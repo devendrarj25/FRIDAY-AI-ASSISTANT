@@ -9,6 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { updatesSource } from "./helpers/updates-source";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -229,10 +230,7 @@ describe("what a release contains is recognised", () => {
 });
 
 describe("the panel", () => {
-  const panel = fs.readFileSync(
-    path.join(root, "src/components/friday/settings/GithubUpdates.tsx"),
-    "utf8",
-  );
+  const panel = updatesSource();
   const guide = fs.readFileSync(
     path.join(root, "src/components/friday/settings/UpdateGuide.tsx"),
     "utf8",
@@ -323,7 +321,8 @@ describe("installing a downloaded update", () => {
     expect(install.match(/payload\.file/g)).toHaveLength(1);
     // An unpublished checksum still needs the owner's confirmation.
     expect(install).toContain("!verified.verified && payload.acceptUnverified !== true");
-    expect(install).toMatch(/installerLaunch\(\{[^}]*root,/s);
+    // /D= is the folder that really holds the running program, never blindly the workspace root.
+    expect(install).toMatch(/installerLaunch\(\{[^}]*root: updateSafety\.installFolderFor\(/s);
     const record = main.slice(
       main.indexOf("async function stageInstaller"),
       main.indexOf('ipcMain.handle("github:download-installer"'),
@@ -426,11 +425,15 @@ describe("installing a downloaded update", () => {
       main.indexOf('ipcMain.handle("github:install-update"'),
       main.indexOf('ipcMain.handle("github:update-state"'),
     );
-    expect(install.match(/updateSafety\.approveInstall\(/g)).toHaveLength(2);
-    for (const kind of ['crossing ? "channel" : "test"', 'kind: "unverified"']) {
+    expect(install.match(/updateSafety\.approveInstall\(/g)).toHaveLength(3);
+    for (const kind of [
+      'crossing ? "channel" : "test"',
+      'kind: "unverified"',
+      'kind: "downgrade"',
+    ]) {
       expect(install, kind).toContain(kind);
     }
-    expect(install.match(/ask: nativeUpdateAsk\(\)/g)).toHaveLength(2);
+    expect(install.match(/ask: nativeUpdateAsk\(\)/g)).toHaveLength(3);
     // No window, readiness or self-test: there is nothing to ask with, and the answer is no.
     const ask = main.slice(
       main.indexOf("function nativeUpdateAsk"),

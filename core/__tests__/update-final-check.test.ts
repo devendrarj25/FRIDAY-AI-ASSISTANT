@@ -11,6 +11,7 @@ import crypto from "node:crypto";
 import { createRequire } from "node:module";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { overallPercent, updateStore } from "../../src/lib/friday/update-store";
+import { updatesSource } from "./helpers/updates-source";
 
 const require = createRequire(import.meta.url);
 const cwd = process.cwd();
@@ -120,7 +121,7 @@ describe("the dialog's bar and steps only move forward", () => {
   });
 
   it("shows the restart dialog only for an application update", () => {
-    const page = read("src/components/friday/settings/GithubUpdates.tsx");
+    const page = updatesSource();
     expect(page).toContain('updateStore.begin(update.available, update.kind === "application")');
   });
 

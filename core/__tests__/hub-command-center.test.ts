@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { updatesSource } from "./helpers/updates-source";
 
 const require_ = createRequire(import.meta.url);
 const sync = require_(path.resolve(process.cwd(), "electron/github-sync.cjs"));
@@ -478,7 +479,7 @@ describe("Hub de-duplication", () => {
     expect(read("src/lib/friday/hub-chat.ts")).not.toContain("githubCheck");
     expect(read("src/lib/friday/hub-chat.ts")).not.toContain("checkForUpdates");
     expect(read("src/components/friday/hub/HubChat.tsx")).not.toContain("githubCheck");
-    expect(read("src/components/friday/settings/GithubUpdates.tsx")).toContain("githubCheck()");
+    expect(updatesSource()).toContain("githubCheck()");
     const main = read("electron/main.cjs");
     const push = main.slice(
       main.indexOf('ipcMain.handle("github:push-source"'),

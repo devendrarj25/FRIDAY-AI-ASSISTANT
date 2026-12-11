@@ -37,7 +37,7 @@ const DEFAULT_LIMITS = Object.freeze({
 // electron/update-record.cjs keeps this apply, `npm run update:root` and the assistant's own change from running together.
 // A finished apply is written to the shared update record. Neither the result nor the messages change.
 let activeRun = false;
-async function exclusive(root, work) {
+async function exclusive(root, work, hint = "") {
   if (activeRun) {
     return {
       ok: false,
@@ -60,10 +60,13 @@ async function exclusive(root, work) {
     const result = await work();
     if (root && result?.ok && result.applied) {
       const state = await shared.gitStateAsync(root);
+      // A folder without .git has no head to read: the commit this update installed (the branch channel passes it as the
+      // ref) is the record, and an empty value never replaces a commit that was known.
+      const commit = state.commit || (/^[0-9a-f]{40}$/i.test(String(hint)) ? String(hint) : "");
       shared.recordUpdate(root, {
         updatedBy: "in-app",
-        sourceCommit: state.commit,
-        branch: state.branch,
+        ...(commit ? { sourceCommit: commit } : {}),
+        ...(state.branch ? { branch: state.branch } : {}),
         localChanges: state.changed,
         // The packages and the build are older than this tree until the CMD chain runs: keep that fact (the build clears it).
         ...(result.needsSetup
@@ -103,7 +106,7 @@ function gitCheckoutBlock(root) {
     needsSetup: false,
     sourceUpdateBlocked: true,
     error:
-      "This FRIDAY folder is a Git checkout. Update it with npm run update:root (npm run update:root:build also rebuilds it): a source archive would overwrite your Git tree.",
+      "This FRIDAY folder is a Git checkout. Update it from Settings > Updates > Update the whole folder, or with npm run update:root (npm run update:root:build also rebuilds it): a source archive would overwrite your Git tree.",
   };
 }
 
@@ -277,7 +280,7 @@ function detectDependencyChanges({ root, contentRoot }) {
  * lists one. `record(result)` stores the installed ref.
  */
 async function applySourceZip(options) {
-  return exclusive(options && options.root, () => runSourceZip(options));
+  return exclusive(options && options.root, () => runSourceZip(options), options && options.tag);
 }
 
 async function runSourceZip({
@@ -372,7 +375,7 @@ async function runSourceZip({
  * { ok:true, applied:false, needsSetup:true, blocked:true } and the staged tree is removed.
  */
 async function applyStaged(options) {
-  return exclusive(options && options.root, () => runStaged(options));
+  return exclusive(options && options.root, () => runStaged(options), options && options.tag);
 }
 
 async function runStaged({

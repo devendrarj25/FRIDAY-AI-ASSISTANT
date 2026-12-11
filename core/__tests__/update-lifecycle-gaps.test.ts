@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { updatesSource } from "./helpers/updates-source";
 
 const require = createRequire(import.meta.url);
 const safety = require("../../electron/update-safety.cjs");
@@ -347,10 +348,7 @@ describe("running the previous installer after a rollback", () => {
     expect(JSON.parse(fs.readFileSync(stableFile, "utf8")).sha256).toBeNull();
     expect(main).toMatch(/ipcMain\.handle\("github:run-previous-installer"/);
     expect(main).toMatch(/spawn\(found\.file, \[\], \{/);
-    const ui = fs.readFileSync(
-      path.join(__dirname, "../../src/components/friday/settings/GithubUpdates.tsx"),
-      "utf8",
-    );
+    const ui = updatesSource();
     expect(ui).toContain("Run the previous installer");
   });
 });

@@ -15,6 +15,7 @@ import {
   startUpdateStore,
   updateStore,
 } from "../../src/lib/friday/update-store";
+import { updatesSource } from "./helpers/updates-source";
 
 const read = (file: string) =>
   readFileSync(path.join(import.meta.dirname, "..", "..", file), "utf8").replace(/\r\n/g, "\n");
@@ -162,7 +163,7 @@ describe("update dialog bodies", () => {
 describe("wiring", () => {
   const shell = read("src/components/friday/AppShell.tsx");
   const dialogs = read("src/components/friday/UpdateDialogs.tsx");
-  const panel = read("src/components/friday/settings/GithubUpdates.tsx");
+  const panel = updatesSource();
   const main = read("electron/main.cjs");
   const safety = read("electron/update-safety.cjs");
 

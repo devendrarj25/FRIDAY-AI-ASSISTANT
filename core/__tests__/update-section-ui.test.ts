@@ -6,16 +6,16 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
+import { updatesSource } from "./helpers/updates-source";
 
 const ROOT = path.resolve(__dirname, "..", "..");
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), "utf8");
 
-const PANEL = "src/components/friday/settings/GithubUpdates.tsx";
 const HUB = "src/routes/hub.tsx";
 const RELEASE = "src/components/friday/settings/ReleaseControls.tsx";
 
 describe("Settings → Updates stays read-only toward GitHub", () => {
-  const panel = read(PANEL);
+  const panel = updatesSource();
 
   it("calls the real connect, check, apply, rollback and restart bridges", () => {
     expect(panel).toContain("persistSource");
@@ -125,7 +125,7 @@ describe("Updates persist and private EXE download identity", () => {
 });
 
 describe("a failed update's rollback offer reaches the owner and is acknowledged", () => {
-  const panel = read(PANEL);
+  const panel = updatesSource();
   const wiring = read("src/lib/friday/notification-wiring.ts");
   const client = read("src/lib/friday/github-updates.ts");
   const preload = read("electron/preload.cjs");

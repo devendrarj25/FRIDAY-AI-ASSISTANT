@@ -37,6 +37,7 @@ import {
   updateStore,
   type UpdateStoreState,
 } from "../../src/lib/friday/update-store";
+import { updatesSource } from "./helpers/updates-source";
 
 const read = (file: string) =>
   readFileSync(path.join(import.meta.dirname, "..", "..", file), "utf8").replace(/\r\n/g, "\n");
@@ -562,14 +563,17 @@ describe("the whole page, rendered with a stubbed bridge", () => {
     delete (globalThis as { window?: unknown }).window;
     updateStore.reset();
   });
-  const renderPage = async (bridge: Record<string, unknown> | null) => {
+  const TABS = ["overview", "check", "install", "root", "repository", "history"] as const;
+  const renderPage = async (bridge: Record<string, unknown> | null, tab: (typeof TABS)[number]) => {
     (globalThis as { window?: unknown }).window = bridge ? { friday: bridge } : {};
     const { GithubUpdates } = await import("../../src/components/friday/settings/GithubUpdates");
-    return renderToStaticMarkup(createElement(GithubUpdates));
+    return renderToStaticMarkup(createElement(GithubUpdates, { initialTab: tab }));
   };
+  const renderAll = async (bridge: Record<string, unknown> | null) =>
+    (await Promise.all(TABS.map((tab) => renderPage(bridge, tab)))).join("\n");
 
   it("opens on the desktop with every panel, the first-load states and the Releases list reading", async () => {
-    const out = await renderPage({
+    const out = await renderAll({
       githubCheck: vi.fn(),
       githubConfig: vi.fn(),
       paths: vi.fn(),
@@ -588,12 +592,24 @@ describe("the whole page, rendered with a stubbed bridge", () => {
     // the Stable / Test / All filter is a named group and each button reports its state
     expect(out).toContain('aria-label="Release channel"');
     expect(out).toContain('aria-pressed="true"');
+    // six tabs, each one a named tab of one tablist, and the folder update is one of them
+    expect(out).toContain('role="tablist"');
+    for (const label of [
+      "Overview",
+      "Check",
+      "Download and install",
+      "Update the folder",
+      "Repository and token",
+      "History and safety",
+    ])
+      expect(out).toContain(label);
   });
 
   it("outside the desktop app the page and the Releases list say so instead of showing dead buttons", async () => {
-    const out = await renderPage(null);
+    const out = await renderAll(null);
     expect(out).toContain("Releases are listed in the FRIDAY desktop app");
     expect(out).toContain("desktop only");
+    expect(out).toContain("Updating the folder runs in the installed FRIDAY desktop app");
   });
 });
 
@@ -616,7 +632,7 @@ describe("wiring", () => {
   });
 
   it("the page serialises its saves, rolls back, hands over through one path and never voids a Button promise", () => {
-    const page = read("src/components/friday/settings/GithubUpdates.tsx");
+    const page = updatesSource();
     expect(page).toContain("createConfigWriter(");
     expect(page).toContain("writer.submit(");
     expect(page).toContain("const handOver = async");

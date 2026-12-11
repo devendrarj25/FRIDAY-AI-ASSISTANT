@@ -28,6 +28,7 @@ const {
   followRedirects,
   DownloadError,
   hostOf,
+  authAllowed,
   commitFile,
   looksLikeHtml,
   freeBytes,
@@ -175,7 +176,6 @@ async function downloadSegmented(options = {}) {
     "accept-encoding": "identity",
     ...headers,
   };
-  const originHost = hostOf(url);
   if (outer?.aborted) return { ok: false, cancelled: true, error: "Cancelled.", resumable: true };
 
   // A file announced as small never needs the extra request of a probe.
@@ -414,11 +414,10 @@ async function downloadSegmented(options = {}) {
 
   // One ranged request bound to the per-attempt stall guard; renews an expired signed address once.
   async function followRequest(from, to, guardSignal) {
-    const host = hostOf(link.url);
     const res = await followRedirects(link.url, {
       fetchImpl,
       headers: { ...baseHeaders, range: `bytes=${from}-${to}` },
-      auth: host === originHost ? auth : null,
+      auth: authAllowed(url, link.url) ? auth : null,
       signal: guardSignal,
     });
     const limited =
@@ -430,6 +429,8 @@ async function downloadSegmented(options = {}) {
         status: res.status,
       });
       error.waitMs = Math.min(Number(res.headers?.get?.("retry-after")) || 5, 60) * 1000;
+      // Another official source is waiting: report the limit at once instead of waiting here.
+      if (options.failFast) error.fatal = true;
       throw error;
     }
     if ([400, 401, 403].includes(res.status)) {
@@ -438,7 +439,7 @@ async function downloadSegmented(options = {}) {
       const again = await followRedirects(link.url, {
         fetchImpl,
         headers: { ...baseHeaders, range: `bytes=${from}-${to}` },
-        auth: hostOf(link.url) === originHost ? auth : null,
+        auth: authAllowed(url, link.url) ? auth : null,
         signal: guardSignal,
       });
       return again;
