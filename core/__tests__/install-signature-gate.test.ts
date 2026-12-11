@@ -61,7 +61,7 @@ describe("a data-file download is named from its row and checked as what it is",
     ).toBe("OpenJDK_Temurin_-25.0.1+9.msi");
   });
 
-  it("keeps path characters out of the name", () => {
+  it("keeps path characters out of the name", async () => {
     const name = toolchain.dataFileInstallerName(
       { id: "..\\evil/tool" },
       { version: "1/../../2", archive: "../exe" },
@@ -77,7 +77,7 @@ describe("a data-file download is named from its row and checked as what it is",
     const status = stubStatus(VALID);
     const alt = { version: "1.99.0", archive: spec.download.archive };
     const file = path.join(dir, toolchain.dataFileInstallerName({ id: "Visual Studio Code" }, alt));
-    const gate = toolchain.signatureGate(file, { id: "Visual Studio Code" }, alt, {
+    const gate = await toolchain.signatureGate(file, { id: "Visual Studio Code" }, alt, {
       win: true,
       authenticodeStatus: status.fn,
     });
@@ -85,7 +85,7 @@ describe("a data-file download is named from its row and checked as what it is",
     expect(gate).toMatchObject({ checked: true, ok: true });
   });
 
-  it("every shipped exe, msi or msix row is checked, however its address ends", () => {
+  it("every shipped exe, msi or msix row is checked, however its address ends", async () => {
     vendor.clearToolSources();
     const rows = vendor.loadToolSources().rows as Record<
       string,
@@ -98,7 +98,10 @@ describe("a data-file download is named from its row and checked as what it is",
       const status = stubStatus(VALID);
       const alt = { version: "1.0.0", archive };
       const file = path.join(dir, toolchain.dataFileInstallerName({ id }, alt));
-      toolchain.signatureGate(file, { id }, alt, { win: true, authenticodeStatus: status.fn });
+      await toolchain.signatureGate(file, { id }, alt, {
+        win: true,
+        authenticodeStatus: status.fn,
+      });
       expect(status.calls, id).toHaveLength(1);
       expect(path.extname(file)).toBe(`.${archive}`);
       checked.push(id);
@@ -130,9 +133,9 @@ describe("a data-file installer is always verified", () => {
     ...extra,
   });
 
-  it("NotSigned is refused: the file is not kept and nothing runs", () => {
+  it("NotSigned is refused: the file is not kept and nothing runs", async () => {
     const status = stubStatus(NOT_SIGNED);
-    const gate = toolchain.signatureGate("/d/x.exe", { id: "x", sha256: H("a") }, alt(), {
+    const gate = await toolchain.signatureGate("/d/x.exe", { id: "x", sha256: H("a") }, alt(), {
       win: true,
       authenticodeStatus: status.fn,
     });
@@ -140,9 +143,9 @@ describe("a data-file installer is always verified", () => {
     expect(gate.line).toMatch(/NotSigned/);
   });
 
-  it("a bad or untrusted signature is refused, also for a row that allows unsigned", () => {
+  it("a bad or untrusted signature is refused, also for a row that allows unsigned", async () => {
     for (const reason of ["HashMismatch", "NotTrusted", "UnknownError"]) {
-      const gate = toolchain.signatureGate(
+      const gate = await toolchain.signatureGate(
         "/d/x.exe",
         { id: "x", sha256: H("a"), allowUnsigned: true },
         alt({ allowUnsigned: true }),
@@ -152,21 +155,21 @@ describe("a data-file installer is always verified", () => {
     }
   });
 
-  it("only a row marked allowUnsigned, with a digest, may pass NotSigned", () => {
-    const run = (tool: Record<string, unknown>) =>
+  it("only a row marked allowUnsigned, with a digest, may pass NotSigned", async () => {
+    const run = async (tool: Record<string, unknown>) =>
       toolchain.signatureGate("/d/x.exe", { id: "x", ...tool }, alt(), {
         win: true,
         authenticodeStatus: stubStatus(NOT_SIGNED).fn,
       });
-    expect(run({ allowUnsigned: true, sha256: H("a") }).ok).toBe(true);
-    expect(run({ allowUnsigned: true, sha256: "" }).ok).toBe(false);
-    expect(run({ sha256: H("a") }).ok).toBe(false);
+    expect((await run({ allowUnsigned: true, sha256: H("a") })).ok).toBe(true);
+    expect((await run({ allowUnsigned: true, sha256: "" })).ok).toBe(false);
+    expect((await run({ sha256: H("a") })).ok).toBe(false);
   });
 
-  it("where the signature cannot be read (not Windows) an exe, msi or msix is refused", () => {
+  it("where the signature cannot be read (not Windows) an exe, msi or msix is refused", async () => {
     for (const archive of ["exe", "msi", "msix"]) {
       const status = stubStatus(VALID);
-      const gate = toolchain.signatureGate("/d/x", { id: "x" }, alt({ archive }), {
+      const gate = await toolchain.signatureGate("/d/x", { id: "x" }, alt({ archive }), {
         win: false,
         authenticodeStatus: status.fn,
       });
@@ -175,10 +178,10 @@ describe("a data-file installer is always verified", () => {
     }
   });
 
-  it("a zip or tar.gz is not an installer program and is not signature-checked", () => {
+  it("a zip or tar.gz is not an installer program and is not signature-checked", async () => {
     for (const archive of ["zip", "tar.gz"]) {
       const status = stubStatus(NOT_SIGNED);
-      const gate = toolchain.signatureGate("/d/x", { id: "x" }, alt({ archive }), {
+      const gate = await toolchain.signatureGate("/d/x", { id: "x" }, alt({ archive }), {
         win: true,
         authenticodeStatus: status.fn,
       });
@@ -219,16 +222,16 @@ describe("the signature must be the publisher the row names", () => {
   const sigOut = (status: string, subject: string, thumb = "A".repeat(40)) =>
     `${status}|${subject}|${thumb}\n`;
 
-  it("a valid signature from the named publisher passes", () => {
-    const got = safety.authenticodeStatus("C:/d/x.exe", {
+  it("a valid signature from the named publisher passes", async () => {
+    const got = await safety.authenticodeStatus("C:/d/x.exe", {
       signer: "Microsoft Corporation",
       exec: () => sigOut("Valid", "CN=Microsoft Corporation, O=Microsoft Corporation, C=US"),
     });
     expect(got).toMatchObject({ ok: true, reason: "Valid" });
   });
 
-  it("a valid signature from another publisher is refused", () => {
-    const got = safety.authenticodeStatus("C:/d/x.exe", {
+  it("a valid signature from another publisher is refused", async () => {
+    const got = await safety.authenticodeStatus("C:/d/x.exe", {
       signer: "Microsoft Corporation",
       exec: () => sigOut("Valid", 'CN="Evil Ltd", O=Microsoft Corporation, C=US'),
     });
@@ -257,11 +260,13 @@ describe("the signature must be the publisher the row names", () => {
     );
   });
 
-  it("no signer named accepts any valid publisher; a status other than Valid never passes", () => {
-    const valid = safety.authenticodeStatus("x", { exec: () => sigOut("Valid", "CN=Anyone") });
+  it("no signer named accepts any valid publisher; a status other than Valid never passes", async () => {
+    const valid = await safety.authenticodeStatus("x", {
+      exec: () => sigOut("Valid", "CN=Anyone"),
+    });
     expect(valid.ok).toBe(true);
     for (const status of ["NotSigned", "HashMismatch", "NotTrusted"]) {
-      const got = safety.authenticodeStatus("x", {
+      const got = await safety.authenticodeStatus("x", {
         signer: "Anyone",
         exec: () => sigOut(status, "CN=Anyone"),
       });
@@ -269,23 +274,23 @@ describe("the signature must be the publisher the row names", () => {
     }
   });
 
-  it("a PowerShell failure is a refusal, and the file name is quoted in the script", () => {
-    const failed = safety.authenticodeStatus("x", {
+  it("a PowerShell failure is a refusal, and the file name is quoted in the script", async () => {
+    const failed = await safety.authenticodeStatus("x", {
       exec: () => {
         throw new Error("powershell missing");
       },
     });
     expect(failed.ok).toBe(false);
     let script = "";
-    safety.authenticodeStatus("C:/it's/x.exe", {
+    await safety.authenticodeStatus("C:/it's/x.exe", {
       exec: (s: string) => ((script = s), sigOut("Valid", "CN=a")),
     });
     expect(script).toContain("'C:/it''s/x.exe'");
   });
 
-  it("the gate hands the row's signer to the check, and a wrong publisher refuses the file", () => {
+  it("the gate hands the row's signer to the check, and a wrong publisher refuses the file", async () => {
     const status = stubStatus({ ok: false, reason: "WrongSigner: signed by Evil, expected Acme" });
-    const gate = toolchain.signatureGate(
+    const gate = await toolchain.signatureGate(
       "/d/x.msi",
       { id: "x" },
       { version: "1", archive: "msi", signer: "Acme" },
@@ -341,7 +346,7 @@ describe("the signature must be the publisher the row names", () => {
       fetchImpl,
     });
     expect(named).toMatchObject({ ok: true, needsSignature: true, signer: "Acme Ltd" });
-    const gate = toolchain.signatureGate(
+    const gate = await toolchain.signatureGate(
       "/d/t.msi",
       { id: "T" },
       { version: "1.0.0", archive: "msi", needsSignature: true },
@@ -373,7 +378,7 @@ describe("the signature must be the publisher the row names", () => {
     expect(community).toBe(0);
   });
 
-  it("a community-only digest still makes a row not installable until it names its signer", () => {
+  it("a community-only digest still makes a row not installable until it names its signer", async () => {
     const row = (extra: Record<string, unknown>) => ({
       download: {
         urlTemplate: "https://example.com/{version}/t-{version}.msi",
@@ -471,7 +476,7 @@ describe("redirect-regex checks its final address; a stored version is a floor o
     expect(older).toMatchObject({ version: "5.0.0", stale: true });
   });
 
-  it("the verified mark survives a save and reload, and a different version is not covered by it", () => {
+  it("the verified mark survives a save and reload, and a different version is not covered by it", async () => {
     const file = path.join(dir, "feeds.json");
     const a = vendor.createFeedStore({ file });
     a.putRow("x", { value: { version: "5.0.0" }, source: "html-regex", checkedAt: 1 });
@@ -569,7 +574,7 @@ describe("a managed program is reused only while it has the hash recorded at ins
     expect(managed.hashFile(path.join(dir, "missing.bin"))).toBe("");
   });
 
-  it("the data-file step asks verifyBin before it counts the installed version", () => {
+  it("the data-file step asks verifyBin before it counts the installed version", async () => {
     const at = toolchainSource.indexOf("tryDataFileInstaller = async");
     const body = toolchainSource.slice(at, at + 3000);
     expect(body).toContain('require("./managed-install.cjs").verifyBin(root, tool)');
@@ -689,7 +694,7 @@ describe("hosts that serve anyone's files are pinned to the paths the data files
     refused("https://jb.gg/android-studio-releases-list.json/../x");
   });
 
-  it("a host with no entry is unchanged", () => {
+  it("a host with no entry is unchanged", async () => {
     ok("https://nodejs.org/dist/v24.0.0/node-v24.0.0-x64.msi");
     ok("https://github.com/any/repo/releases/download/v1/x.zip");
   });
@@ -708,7 +713,7 @@ describe("hosts that serve anyone's files are pinned to the paths the data files
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("the file is well formed and every shipped data-file address passes it", () => {
+  it("the file is well formed and every shipped data-file address passes it", async () => {
     const policy = safety.hostPolicy();
     for (const [host, list] of Object.entries(policy.pathPrefixes as Record<string, string[]>)) {
       expect(
@@ -827,7 +832,7 @@ describe("the catalogue row carries via and installable", () => {
     }
   });
 
-  it("a row that only has its pin reads pinned", () => {
+  it("a row that only has its pin reads pinned", async () => {
     const snap = build(async () => {
       throw new Error("down");
     }).snapshot();

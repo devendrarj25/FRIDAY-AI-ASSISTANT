@@ -62,6 +62,37 @@ function adapterOf(device) {
   };
 }
 
+/**
+ * Hybrid laptops: which adapter draws the window, and whether a faster card sits unused. Pure; reads only the adapter
+ * list. Intel (or an AMD iGPU beside an NVIDIA card) drawing while a discrete card is present is "integrated active".
+ * It only describes; the one reversible fix (the per-app Windows graphics preference) stays the owner's Doctor press.
+ */
+function hybridVerdict(adapters, active) {
+  const list = Array.isArray(adapters) ? adapters.filter(Boolean) : [];
+  const now = active && typeof active === "object" ? active : list.find((a) => a.active) || null;
+  if (!now || list.length < 2)
+    return { hybrid: list.length > 1, integratedActive: false, discrete: "", note: "" };
+  const others = list.filter(
+    (a) => a !== now && a.device !== now.device && a.vendor !== "Microsoft",
+  );
+  const discrete =
+    others.find((a) => a.vendor === "NVIDIA") ||
+    (now.vendor === "Intel" ? others.find((a) => a.vendor === "AMD") : null) ||
+    null;
+  const integratedActive =
+    Boolean(discrete) &&
+    (now.vendor === "Intel" || (now.vendor === "AMD" && discrete.vendor === "NVIDIA"));
+  const label = (a) => `${a.vendor} ${a.device}`.trim();
+  return {
+    hybrid: true,
+    integratedActive,
+    discrete: discrete ? label(discrete) : "",
+    note: integratedActive
+      ? `drawing on ${label(now)} (integrated); ${label(discrete)} is present but not used for the window`
+      : `drawing on ${label(now)}`,
+  };
+}
+
 const stateOf = (status, key) => String((status && status[key]) || "unknown");
 
 /**
@@ -112,9 +143,11 @@ function describeGpu(
       ? "the driver is blocked or unavailable, so Chromium draws in software"
       : `compositing is ${features.compositing}`;
   }
+  const verdict = hybridVerdict(adapters, adapter ? { ...adapter } : null);
   const hybrid = aux.optimus === true || aux.amdSwitchable === true;
   const detail = [
     adapter ? `${adapter.vendor} ${adapter.device}`.trim() : "",
+    verdict.integratedActive ? verdict.note : "",
     angle ? `ANGLE ${angle}` : "",
     hybrid ? "switchable graphics" : "",
     preference ? `Windows preference: ${preference}` : "",
@@ -131,6 +164,8 @@ function describeGpu(
     softwareFeatures: software,
     softwareReason,
     hybrid,
+    integratedActive: verdict.integratedActive,
+    discreteAvailable: verdict.discrete,
     guardSoftwareMode: Boolean(softwareMode),
     /** The graphics-fallback state: mode (hardware, probing, software), why, strikes and whether it is held. */
     fallback: fallback && typeof fallback === "object" ? fallback : null,
@@ -213,6 +248,7 @@ function writeStatus(root, report, deps = {}) {
 }
 
 module.exports = {
+  hybridVerdict,
   summarizeGpu,
   describeGpu,
   statusRecord,

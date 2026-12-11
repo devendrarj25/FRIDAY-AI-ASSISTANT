@@ -350,6 +350,22 @@ async function inspectProcessAsync(pid, options = {}) {
   }
 }
 
+/** The Get-Process rows `pid|image|start` as a Map pid -> identity | null (not listed) | undefined (unreadable row). */
+function parseWindowsTable(out, ids) {
+  const result = new Map();
+  for (const id of ids) result.set(id, null);
+  for (const line of String(out).split(/\r?\n/)) {
+    const first = line.indexOf("|");
+    const last = line.lastIndexOf("|");
+    const id = Number(line.slice(0, first));
+    if (first <= 0 || !result.has(id)) continue;
+    const image = line.slice(first + 1, last).trim();
+    const startTime = line.slice(last + 1).trim();
+    result.set(id, last > first && image && startTime ? { image, startTime } : undefined);
+  }
+  return result;
+}
+
 /**
  * Read the identity of several pids in ONE call (Windows: one Get-Process; others: one ps, or one /proc pass).
  * Returns a Map pid -> { image, startTime } | null (no such process) | undefined (this pid cannot be read), or
@@ -370,22 +386,56 @@ function inspectProcesses(pids, options = {}) {
     const run = options.execFile || execFileSync;
     if (platform === "win32") {
       const script = `Get-Process -Id ${ids.join(",")} -ErrorAction SilentlyContinue | ForEach-Object { ${WIN_PROBE_FIELDS} }`;
-      const out = String(run("powershell.exe", WIN_ARGS(script), RUN_OPTIONS));
-      for (const id of ids) result.set(id, null);
-      for (const line of out.split(/\r?\n/)) {
-        const first = line.indexOf("|");
-        const last = line.lastIndexOf("|");
-        const id = Number(line.slice(0, first));
-        if (first <= 0 || !result.has(id)) continue;
-        const image = line.slice(first + 1, last).trim();
-        const startTime = line.slice(last + 1).trim();
-        result.set(id, last > first && image && startTime ? { image, startTime } : undefined);
-      }
-      return result;
+      return parseWindowsTable(String(run("powershell.exe", WIN_ARGS(script), RUN_OPTIONS)), ids);
     }
     let out = "";
     try {
       out = String(run("ps", ["-o", "pid=,lstart=,comm=", "-p", ids.join(",")], PS_OPTIONS));
+    } catch (error) {
+      if (missingOrUnreadable(error) !== null) return undefined;
+    }
+    for (const id of ids) result.set(id, null);
+    for (const line of out.split(/\r?\n/)) {
+      const match = /^\s*(\d+)\s+(.+)$/.exec(line);
+      if (!match || !result.has(Number(match[1]))) continue;
+      result.set(Number(match[1]), parsePsIdentity(match[2]));
+    }
+    return result;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The same read as inspectProcesses without blocking the caller: the process table is read through an asynchronous
+ * execFile (same arguments and timeout), so a cold PowerShell start never stops the message pump of the main process.
+ * Stale-process recovery at start and every kernel restart use it.
+ */
+async function inspectProcessesAsync(pids, options = {}) {
+  const ids = [...new Set((Array.isArray(pids) ? pids : []).map(Number))].filter(
+    (id) => Number.isInteger(id) && id > 0,
+  );
+  const result = new Map();
+  if (!ids.length) return result;
+  const platform = options.platform || process.platform;
+  if (platform === "linux") {
+    for (const id of ids) result.set(id, await inspectProcessAsync(id, options));
+    return result;
+  }
+  const run =
+    options.execFileAsync ||
+    ((cmd, args, opts) =>
+      new Promise((resolve, reject) => {
+        execFile(cmd, args, opts, (error, stdout) => (error ? reject(error) : resolve(stdout)));
+      }));
+  try {
+    if (platform === "win32") {
+      const script = `Get-Process -Id ${ids.join(",")} -ErrorAction SilentlyContinue | ForEach-Object { ${WIN_PROBE_FIELDS} }`;
+      return parseWindowsTable(await run("powershell.exe", WIN_ARGS(script), RUN_OPTIONS), ids);
+    }
+    let out = "";
+    try {
+      out = String(await run("ps", ["-o", "pid=,lstart=,comm=", "-p", ids.join(",")], PS_OPTIONS));
     } catch (error) {
       if (missingOrUnreadable(error) !== null) return undefined;
     }
@@ -434,6 +484,7 @@ function createPidRegistry({
   inspectProcess: inspectOne,
   inspectProcessAsync: inspectAsyncOption,
   inspectProcesses: inspectManyOption,
+  inspectProcessesAsync: inspectManyAsyncOption,
 } = {}) {
   const rows = new Map();
   const pending = new Set();
@@ -442,9 +493,56 @@ function createPidRegistry({
   const inspectMany =
     inspectManyOption ||
     (inspectOne ? (pids) => new Map(pids.map((pid) => [pid, inspectOne(pid)])) : inspectProcesses);
+  const inspectManyAsync =
+    inspectManyAsyncOption ||
+    (inspectOne || inspectManyOption
+      ? async (pids) => inspectMany(pids)
+      : (pids) => inspectProcessesAsync(pids));
+
+  let generation = 0;
+  let saveTimer = null;
+  const SAVE_SOON_MS = 250;
+
+  /**
+   * track() writes the table twice per spawn (the row, then its identity). On Windows the rename of a freshly written
+   * file is scanned by the virus scanner and blocked the message loop for up to 290 ms each time, so those two writes
+   * are coalesced into one asynchronous write. Anything that stops or forgets a process still saves synchronously, and
+   * a synchronous save cancels a write still in flight (the generation changes), so the file never goes backwards.
+   * A file system without promises (the in-memory one of the tests) saves at once.
+   */
+  function saveSoon() {
+    if (!file) return;
+    if (!fsImpl.promises) {
+      save();
+      return;
+    }
+    if (saveTimer) return;
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      const mine = generation;
+      const text = JSON.stringify({ pids: [...rows.values()] });
+      const tmp = `${file}.tmp`;
+      void fsImpl.promises
+        .mkdir(path.dirname(file), { recursive: true })
+        .then(() => fsImpl.promises.writeFile(tmp, text))
+        .then(() => {
+          if (mine === generation) return fsImpl.promises.rename(tmp, file);
+          return undefined;
+        })
+        .catch(() => {
+          /* the registry is best-effort and must not block shutdown */
+        });
+    }, SAVE_SOON_MS);
+    saveTimer.unref?.();
+  }
 
   function save() {
     if (!file) return;
+    generation += 1;
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
     try {
       fsImpl.mkdirSync(path.dirname(file), { recursive: true });
       const tmp = `${file}.tmp`;
@@ -478,7 +576,7 @@ function createPidRegistry({
     const row = { role: String(role || ""), command: String(command || ""), pid };
     if (isOwnerRuntime(row.command)) return false;
     rows.set(pid, row);
-    save();
+    saveSoon();
     // The identity is read in the background: track() never waits on the process table, and the row is
     // completed (and the file rewritten) when the read returns. A row stopped before that has no identity.
     const read = Promise.resolve()
@@ -487,7 +585,7 @@ function createPidRegistry({
         if (rows.get(pid) !== row || !identity || !identity.image || !identity.startTime) return;
         row.image = String(identity.image);
         row.startTime = String(identity.startTime);
-        save();
+        saveSoon();
       })
       .catch(() => {
         /* an unreadable table leaves the row without identity; stop treats it as unreadable */
@@ -526,6 +624,15 @@ function createPidRegistry({
     return !!want && normalizeImage(live.image) === want;
   }
 
+  function applyStop(targets, table, kill) {
+    for (const row of targets) {
+      const live = table && typeof table.get === "function" ? table.get(row.pid) : undefined;
+      if (isRecordedProcess(row, live)) kill(row.pid, { command: row.command });
+      rows.delete(row.pid);
+    }
+    save();
+  }
+
   function stopMatching(predicate, kill = killProcessTree) {
     const targets = list().filter((row) => shouldStop(row) && predicate(row));
     if (!targets.length) return;
@@ -535,16 +642,28 @@ function createPidRegistry({
     } catch {
       table = undefined;
     }
-    for (const row of targets) {
-      const live = table && typeof table.get === "function" ? table.get(row.pid) : undefined;
-      if (isRecordedProcess(row, live)) kill(row.pid, { command: row.command });
-      rows.delete(row.pid);
+    applyStop(targets, table, kill);
+  }
+
+  /** The same stop with the process table read asynchronously: the start path never blocks on a PowerShell. */
+  async function stopMatchingAsync(predicate, kill = killProcessTree) {
+    const targets = list().filter((row) => shouldStop(row) && predicate(row));
+    if (!targets.length) return;
+    let table;
+    try {
+      table = await inspectManyAsync(targets.map((row) => row.pid));
+    } catch {
+      table = undefined;
     }
-    save();
+    applyStop(targets, table, kill);
   }
 
   function stopAll(kill = killProcessTree) {
     stopMatching(() => true, kill);
+  }
+
+  function stopAllAsync(kill = killProcessTree) {
+    return stopMatchingAsync(() => true, kill);
   }
 
   function stopRole(role, kill = killProcessTree) {
@@ -556,7 +675,7 @@ function createPidRegistry({
     while (pending.size) await Promise.all([...pending]);
   }
 
-  return { track, forget, list, stopAll, stopRole, settled, load, file };
+  return { track, forget, list, stopAll, stopAllAsync, stopRole, settled, load, file };
 }
 
 let activeRegistry = null;
@@ -634,6 +753,38 @@ function waitForPreviousInstance({
     if (!pid || !alive(pid)) return { waited, released: true };
     waited = true;
     sleep(stepMs);
+  }
+  return { waited: true, released: false };
+}
+
+/**
+ * The same wait without blocking the thread: the message pump keeps running (and the splash keeps painting) while the
+ * previous FRIDAY closes. The bootstrap entry awaits it before main.cjs loads, so the synchronous call there finds the
+ * previous process gone and returns at once.
+ */
+async function waitForPreviousInstanceAsync({
+  file,
+  budgetMs = RESTART_WAIT_MS,
+  stepMs = 200,
+  alive = pidAlive,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  read = null,
+  now = Date.now,
+} = {}) {
+  const started = now();
+  let waited = false;
+  const readFile = read || ((target) => fs.promises.readFile(target, "utf8"));
+  while (now() - started < budgetMs) {
+    let recorded = null;
+    try {
+      recorded = JSON.parse(await readFile(file));
+    } catch {
+      return { waited, released: true };
+    }
+    const pid = Number(recorded && recorded.pid);
+    if (!pid || !alive(pid)) return { waited, released: true };
+    waited = true;
+    await sleep(stepMs);
   }
   return { waited: true, released: false };
 }
@@ -911,5 +1062,7 @@ module.exports = {
   writeOwnerPid,
   clearOwnerPid,
   waitForPreviousInstance,
+  waitForPreviousInstanceAsync,
+  inspectProcessesAsync,
   createLifecycle,
 };

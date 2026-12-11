@@ -4486,7 +4486,7 @@ function dataFileInstallerName(tool, alt) {
  * Windows) the file is refused. Returns `{ checked, ok, line, reason }`; `line` is the console text.
  * deps: { win, authenticodeStatus }
  */
-function signatureGate(file, tool, alt, deps = {}) {
+async function signatureGate(file, tool, alt, deps = {}) {
   const win = deps.win ?? WIN;
   const status = deps.authenticodeStatus || require("./download-safety.cjs").authenticodeStatus;
   const required = alt
@@ -4507,7 +4507,7 @@ function signatureGate(file, tool, alt, deps = {}) {
       reason: "signature (cannot be checked here)",
       line: "the Windows signature cannot be checked on this system; nothing was run",
     };
-  const signed = status(file, { signer: alt?.signer || "" });
+  const signed = await status(file, { signer: alt?.signer || "" });
   // A vendor that publishes no signature (rustup-init.exe) is accepted on its SHA-256 from
   // the vendor's own HTTPS site; a signature that is present but not valid never is.
   const unsignedOk = Boolean(
@@ -6338,7 +6338,7 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
       }
       // The installer's own Windows signature is the second witness (see signatureGate).
       if (file) {
-        const gate = signatureGate(file, tool, alt);
+        const gate = await signatureGate(file, tool, alt);
         if (gate.checked) {
           emit({ id, action, phase: "Verifying", line: gate.line });
           if (!gate.ok) {

@@ -118,10 +118,13 @@ describe("the fast graphics card", () => {
     expect(none.calls).toHaveLength(0);
   });
 
-  it("is registered at start, removed by the uninstaller, and the renderer is not slowed behind the tray", () => {
+  it("is offered in the Doctor and written only by its Fix, removed by the uninstaller, and the renderer is not slowed behind the tray", () => {
     const main = read("electron/main.cjs");
-    expect(main).toContain('id: "gpu-preference"');
-    expect(main).toContain("ensureHighPerformance({");
+    // Never a start-up task any more: Windows' setting changes only when the owner presses the Fix.
+    expect(main).not.toContain('id: "gpu-preference",\n    phase');
+    expect(main).toContain('String(id) === "gpu-preference"');
+    expect(main).toContain("ensureHighPerformance(gpuPreferenceArgs())");
+    expect(main).toContain("gpuPreferenceDoctorRow()");
     for (const sw of [
       "disable-renderer-backgrounding",
       "disable-background-timer-throttling",

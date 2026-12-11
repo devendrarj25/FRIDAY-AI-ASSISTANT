@@ -8,10 +8,12 @@
  * `HKCU\Software\Microsoft\DirectX\UserGpuPreferences` (`GpuPreference=2;` is "High performance"). Chromium picks the
  * adapter Windows lists first, so this one value is the whole fix. It takes effect from the next start of FRIDAY.
  *
- * The owner's own choice is never changed: a value that already exists for this program stays as it is (including
- * "Power saving" set on purpose). A PC with one graphics chip ignores it. The uninstaller removes the value. The
- * portable EXE runs from a different temporary folder each time, so it writes nothing. `FRIDAY_GPU_PREFERENCE=default`
- * turns it off.
+ * FRIDAY never writes it on its own: the Doctor row "Graphics card preference" reports what Windows has (`inspect`, a
+ * read-only query) and offers "Use the fast graphics card for FRIDAY" as its fix, which runs `ensureHighPerformance` only
+ * when the owner presses it. The owner's own choice is never changed: a value that already exists for this program stays
+ * as it is (including "Power saving" set on purpose). A PC with one graphics chip has nothing to choose. The uninstaller
+ * removes the value. The portable EXE runs from a different temporary folder each time, so it writes nothing.
+ * `FRIDAY_GPU_PREFERENCE=default` turns it off.
  */
 "use strict";
 
@@ -41,8 +43,60 @@ function runReg(execFile, args) {
 }
 
 /**
- * Sets "High performance" for the program when Windows has no preference for it yet.
- * Resolves { changed, reason }; never throws.
+ * What Windows has for this program, by a read-only query: `{ state: "set", value }`, `{ state: "not-set" }` or
+ * `{ state: "na", reason }` (not Windows, portable, switched off, no path). Never writes, never throws.
+ */
+async function inspect({ exe, execFile, ...rest } = {}) {
+  if (!wanted(rest)) return { state: "na", reason: "not wanted here" };
+  if (!exe || !execFile) return { state: "na", reason: "no program path" };
+  const existing = await runReg(execFile, ["query", KEY, "/v", exe]);
+  if (existing.code === 0 && existing.out.includes(exe)) {
+    const value = /GpuPreference=(\d)/.exec(existing.out);
+    return { state: "set", value: value ? value[1] : "" };
+  }
+  return { state: "not-set" };
+}
+
+/**
+ * The Doctor row. `adapters` is how many graphics chips Chromium reports: with one there is nothing to choose, with two
+ * or more (a laptop with a discrete card) the fix is offered while Windows has no preference for FRIDAY.
+ */
+function doctorRow(found, adapters = 0) {
+  const base = {
+    id: "gpu-preference",
+    label: "Graphics card preference",
+    group: "Hardware",
+    fixable: false,
+  };
+  if (!found || found.state === "na") return null;
+  if (found.state === "set") {
+    const text = { 1: "Power saving", 2: "High performance" }[found.value] || "set by you";
+    return {
+      ...base,
+      status: "Ready",
+      detail: `Windows has a graphics preference for FRIDAY: ${text}.`,
+    };
+  }
+  if (adapters < 2) {
+    return {
+      ...base,
+      status: "Ready",
+      detail: "This PC has one graphics chip: there is nothing to choose.",
+    };
+  }
+  return {
+    ...base,
+    status: "Warning",
+    detail: `This PC has ${adapters} graphics chips and Windows has no preference for FRIDAY, so it may draw on the weaker one.`,
+    cause: "FRIDAY never changes a Windows setting by itself.",
+    fix: "Use the fast graphics card for FRIDAY: sets this one per-user value (Settings, System, Display, Graphics). It applies from the next start and you can undo it there.",
+    fixable: true,
+  };
+}
+
+/**
+ * Sets "High performance" for the program when Windows has no preference for it yet. Called only from the Doctor fix
+ * the owner presses. Resolves { changed, reason }; never throws.
  */
 async function ensureHighPerformance({ exe, execFile, log = () => {}, ...rest } = {}) {
   if (!wanted(rest)) return { changed: false, reason: "not wanted here" };
@@ -70,4 +124,4 @@ async function ensureHighPerformance({ exe, execFile, log = () => {}, ...rest } 
   return { changed: true, reason: "set to High performance" };
 }
 
-module.exports = { KEY, HIGH_PERFORMANCE, wanted, ensureHighPerformance };
+module.exports = { KEY, HIGH_PERFORMANCE, wanted, inspect, doctorRow, ensureHighPerformance };

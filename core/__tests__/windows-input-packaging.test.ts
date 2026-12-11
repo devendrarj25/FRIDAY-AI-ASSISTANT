@@ -73,8 +73,11 @@ describe("Windows input-safe packaging", () => {
 
   it("allows session media on a normal launch and disables GPU for boot and readiness", () => {
     const main = read("electron/main.cjs");
-    expect(main).toMatch(/if \(permission === "media"\)/);
-    expect(main).toContain("callback(false)");
+    // Session media is decided by one function: only "media", only for FRIDAY's own pages (friday://app when packaged).
+    expect(main).toContain("setPermissionRequestHandler((wc, permission, callback, details) => {");
+    expect(main).toContain("voiceIpc.mediaPermissionDecision({ permission, url, devUrl");
+    expect(main).toContain("setPermissionCheckHandler(");
+    expect(read("electron/voice-ipc.cjs")).toContain('if (permission !== "media") return false;');
     expect(main).toMatch(
       /if \(process\.env\.FRIDAY_BOOT_SELFTEST\) \{[\s\S]*disableHardwareAcceleration/,
     );

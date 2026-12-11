@@ -317,7 +317,7 @@ async function loadDocument(input) {
     }
   }
 
-  return documents.extract({ filename, text, bytes });
+  return documents.extractAsync({ filename, text, bytes });
 }
 
 async function runBuiltin(id, input, ctx) {

@@ -110,8 +110,8 @@ describe("Logs stream", () => {
     expect(main).toContain(', "kernel", line)');
     expect(main).toContain('telemetry.recordLog("info", "plugin", message)');
     expect(main).not.toMatch(/log\(message\);\s*\n\s*telemetry\.recordLog\("info", "plugin"/);
-    expect(read("electron/telemetry.cjs")).toContain('sendToRenderer("telemetry:log"');
-    expect(read("electron/telemetry.cjs")).toContain('sendToRenderer("telemetry:ipc"');
+    expect(read("electron/telemetry.cjs")).toContain('sendToRenderer("telemetry:log-batch"');
+    expect(read("electron/telemetry.cjs")).toContain('sendToRenderer("telemetry:ipc-batch"');
     expect(read("electron/telemetry.cjs")).toContain('sendToRenderer("telemetry:cleared"');
   });
 });

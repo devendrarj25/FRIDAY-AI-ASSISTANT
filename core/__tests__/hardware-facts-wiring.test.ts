@@ -102,9 +102,11 @@ describe("voice:budget and voice:verify receive the shared facts", () => {
     const main = read("electron/main.cjs");
     const handler = /ipcMain\.handle\("voice:budget"[\s\S]*?\n\}\);/.exec(main)?.[0] ?? "";
     expect(handler).toContain("const facts = await currentHardwareFacts();");
-    expect(handler).toContain(
-      "weights.probeHardware({ gpuInfo, hardwareFacts: () => facts, cudaRuntimeReady })",
-    );
+    expect(handler).toContain("weights.probeHardware({");
+    expect(handler).toContain("hardwareFacts: () => facts,");
+    // nvidia-smi is read asynchronously and remembered: the handler never starts it synchronously.
+    expect(handler).toContain("await weights.refreshNvidiaSmi();");
+    expect(handler).toContain("nvidiaSmi: weights.cachedNvidiaSmi,");
     // No chat-share input any more: the budget is the probe alone, and the helpers that measured the share are gone.
     expect(handler).toContain("weights.budgetForProbe(probe);");
     expect(handler).not.toContain("llmResidentVramGb");
@@ -117,7 +119,7 @@ describe("voice:budget and voice:verify receive the shared facts", () => {
     const main = read("electron/main.cjs");
     const handler = /ipcMain\.handle\("voice:verify"[\s\S]*?\n\}\);/.exec(main)?.[0] ?? "";
     expect(handler).toMatch(
-      /\.\.\.\(payload \|\| \{\}\),\s*hardwareFacts: \(\) => facts,\s*cudaRuntimeReady,/,
+      /\.\.\.\(payload \|\| \{\}\),\s*hardwareFacts: \(\) => facts,\s*nvidiaSmi: weights\.cachedNvidiaSmi,\s*cudaRuntimeReady,/,
     );
     // The same total-memory-only decision as voice:budget, so Voice Diagnostics and setup agree.
     expect(handler).not.toContain("llmResidentVramGb");
@@ -126,6 +128,9 @@ describe("voice:budget and voice:verify receive the shared facts", () => {
       /\.\.\.\(typeof hardwareFacts === "function" \? \{ hardwareFacts \} : \{\}\)/,
     );
     expect(verify).toMatch(/cudaRuntimeReady === true \? \{ cudaRuntimeReady: true \} : \{\}/);
+    // The driver's card list reaches the probe from the asynchronous, remembered read, never from a blocking nvidia-smi.
+    expect(verify).toMatch(/typeof nvidiaSmi === "function" \? \{ nvidiaSmi \} : \{\}/);
+    expect(handler).toContain("await weights.refreshNvidiaSmi();");
   });
 
   it("voice:budget hands the last budget and the card size to the speech worker env", () => {

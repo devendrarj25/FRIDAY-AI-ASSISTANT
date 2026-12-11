@@ -75,4 +75,40 @@ async function openMicPrivacySettings({ shell } = {}, url) {
   }
 }
 
-module.exports = { MIC_PRIVACY_LINK, restartTts, micAccessStatus, openMicPrivacySettings };
+/**
+ * Whether a page may use the microphone or camera. Only FRIDAY's own pages do: the packaged UI (file:), the app's own
+ * scheme (friday://app, where the packaged interface is served), a generated page (data:) and, in a dev run, the dev server's origin. Any other page that was ever loaded into
+ * this session (a link followed by mistake, an embedded frame) gets nothing. Other permissions are always refused.
+ * @param {{ permission: string, url?: string, devUrl?: string }} input
+ */
+function mediaPermissionDecision({ permission, url, devUrl } = {}) {
+  if (permission !== "media") return false;
+  const text = String(url || "");
+  if (!text) return false;
+  let parsed;
+  try {
+    parsed = new URL(text);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol === "file:" || parsed.protocol === "app:" || parsed.protocol === "data:")
+    return true;
+  // The packaged interface is served from friday://app (electron/renderer.cjs): without this the microphone is denied.
+  if (parsed.protocol === "friday:" && parsed.hostname === "app") return true;
+  if (devUrl) {
+    try {
+      return parsed.origin === new URL(String(devUrl)).origin;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+module.exports = {
+  MIC_PRIVACY_LINK,
+  restartTts,
+  micAccessStatus,
+  openMicPrivacySettings,
+  mediaPermissionDecision,
+};

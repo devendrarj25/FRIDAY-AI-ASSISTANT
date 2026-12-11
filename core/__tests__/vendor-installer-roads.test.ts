@@ -341,6 +341,10 @@ describe("the persisted ETag cache of the release readers", () => {
       "jq-1.8.2",
     );
     expect(first.calls[0]!.headers["if-none-match"]).toBeUndefined();
+    // The write is deferred and asynchronous (no blocking rename on the message loop): it lands shortly after the answer
+    // and a second flush has nothing left to write.
+    expect(existsSync(path.join(root, "cache", "vendor-etags.json"))).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 700));
     expect(cache.flush()).toBe(false); // already flushed after the first answer
     expect(existsSync(path.join(root, "cache", "vendor-etags.json"))).toBe(true);
 

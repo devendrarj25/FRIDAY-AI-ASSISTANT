@@ -85,7 +85,8 @@ describe("push-to-talk wiring", () => {
 
   it("registers the global toggle only on request and releases it on quit", () => {
     expect(main).toContain('ipcMain.handle("voice:ptt-shortcut"');
-    expect(main).toContain('app.on("will-quit", () => setPttShortcut(false))');
+    // The shortcut is released first in the quit handler (the handler also flushes the buffered log).
+    expect(main).toMatch(/app\.on\("will-quit", \(\) => \{\s*setPttShortcut\(false\);/);
     expect(main).not.toMatch(/globalShortcut\.register\([^)]*\)[^;]*;\s*\n\s*\/\/ always/);
     const prefs = readFileSync("src/lib/friday/preferences.ts", "utf8");
     expect(prefs).toContain('listenStyle: "always"');

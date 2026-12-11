@@ -245,6 +245,8 @@ let lastLocalLayers = initialLayers();
 /** The first status ping of a run (a cold Python, its imports, an antivirus scan) gets 90 s; every later one 30 s. */
 const INIT_FIRST_MS = 90_000;
 const INIT_MS = 30_000;
+/** One shared warm-up with a soft deadline (electron/stt-warm.cjs): a status asked to warm never waits minutes. */
+const warmTracker = require("./stt-warm.cjs").createWarmTracker();
 /** True once a start of this run answered its ping; useForTests clears it. */
 let everReady = false;
 
@@ -614,6 +616,7 @@ async function initWorker(send, info) {
   const session = makeSession(info.generation);
   worker = session;
   lastLocalLayers.worker = "ready";
+  warmTracker.setStage("engine");
   // The first ping of a run may wait out an antivirus scan of a cold Python and its imports; later ones are warm.
   const ping = await send(
     { op: "status", ...idleUnloadField() },
@@ -644,6 +647,7 @@ async function initWorker(send, info) {
   }
   if (!plan.loadModel) return;
   lastLocalLayers.dependency = "ready";
+  warmTracker.setStage("model");
   const loaded = await guardedLoad(
     () => send({ op: "load", model: plan.wanted, model_path: plan.modelPath }, { hardMs: 180000 }),
     plan.wanted,
@@ -1750,6 +1754,9 @@ function snapshotStatus({ localOnly, py, probeReason, pythonPath }) {
       reason: layers.reason || probeReason || "The FRIDAY Ear speech engine is not installed yet.",
     };
   }
+  // Still starting after the soft deadline: the stage and seconds, so the caller polls instead of waiting blind.
+  const loading = warmTracker.view();
+  if (loading && !value.ready) value.loading = loading;
   value.moonshineReady = Boolean(layers.moonshineReady);
   value.windowsSpeech = Boolean(layers.windowsSpeech);
   value.cudaRuntimeReady = Boolean(layers.cudaRuntimeReady);
@@ -1888,21 +1895,24 @@ async function status(force = false, options = {}) {
   }
 
   if (warm) {
-    try {
-      const voiceInstall = require("./voice-install.cjs");
-      const boot = voiceInstall.bootModel({ requested: "auto", ...cachedSizes() });
-      await ensureWorker(boot.model);
-    } catch (error) {
-      const voiceInstall = require("./voice-install.cjs");
-      lastLocalLayers.reason = scrubPaths(
-        voiceInstall.classifyDownloadError(String(error?.message || error)).line,
-      );
-      if (lastLocalLayers.dependency !== "ready") lastLocalLayers.dependency = "missing";
-      if (lastLocalLayers.inference !== "verified") lastLocalLayers.inference = "failed";
-    }
+    // The run itself records a failure in the layers; the caller waits at most the soft deadline and then polls.
+    await warmTracker.run(async () => {
+      try {
+        const voiceInstall = require("./voice-install.cjs");
+        const boot = voiceInstall.bootModel({ requested: "auto", ...cachedSizes() });
+        await ensureWorker(boot.model);
+      } catch (error) {
+        const voiceInstall = require("./voice-install.cjs");
+        lastLocalLayers.reason = scrubPaths(
+          voiceInstall.classifyDownloadError(String(error?.message || error)).line,
+        );
+        if (lastLocalLayers.dependency !== "ready") lastLocalLayers.dependency = "missing";
+        if (lastLocalLayers.inference !== "verified") lastLocalLayers.inference = "failed";
+      }
+    });
   } else if (worker?.alive) {
     await refreshFromWorker();
-  } else if (getVoiceWorker().status().state === "starting") {
+  } else if (getVoiceWorker().status().state === "starting" || warmTracker.active()) {
     // Loading: the layers are what the start leaves behind. No probe process and no ping queued behind the load.
   } else {
     const probe = await run(py[0], [...py[1], scriptPath(), "--probe"], 30000);

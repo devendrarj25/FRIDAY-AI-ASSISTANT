@@ -21,7 +21,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { FridayOrb } from "@/components/friday/FridayOrb";
-import { bootTarget, useBootSequence } from "@/lib/friday/desktop";
+import { bootTarget, desktopApi, useBootSequence } from "@/lib/friday/desktop";
 import { onVisibleFrame } from "@/lib/friday/frame-clock";
 import type { StageState } from "@/lib/friday/boot-progress";
 import { cn } from "@/lib/utils";
@@ -262,6 +262,17 @@ export function BootScreen() {
                 Retry
               </button>
             ) : null}
+            <button
+              type="button"
+              onClick={() =>
+                void (
+                  desktopApi() as unknown as { openBootLogs?: () => Promise<unknown> } | undefined
+                )?.openBootLogs?.()
+              }
+              className="rounded-md border border-border px-3 py-1.5 text-meta text-foreground hover:bg-muted"
+            >
+              Open logs
+            </button>
             <button
               type="button"
               onClick={dismiss}

@@ -1507,11 +1507,13 @@ async function verifyAuthenticode(file, { publisher = "", platform = process.pla
   const exec =
     run ||
     ((script, env) =>
-      require("node:child_process").execFileSync("powershell", ["-NoProfile", "-Command", script], {
-        encoding: "utf8",
-        timeout: 60_000,
-        windowsHide: true,
-        env,
+      new Promise((resolve, reject) => {
+        require("node:child_process").execFile(
+          "powershell",
+          ["-NoProfile", "-NonInteractive", "-Command", script],
+          { encoding: "utf8", timeout: 60_000, windowsHide: true, env },
+          (error, stdout) => (error ? reject(error) : resolve(stdout)),
+        );
       }));
   try {
     const out = await exec(

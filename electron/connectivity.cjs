@@ -13,8 +13,13 @@
 // Any link that is missing on one side is reported as an issue, which is what
 // keeps FRIDAY connected as the project grows: the same scan runs in the
 // desktop app (IPC + watcher refresh) and in the test suite (drift guard).
+//
+// The scan reads the whole source tree (about 220 ms on a fast PC, seconds on a slow one with a virus scanner), so the
+// desktop app never runs it on the message loop: `connectivityAsync` builds the graph in a worker thread (this same
+// file, started with `workerData`) and writes the cache with promises. `connectivity` stays synchronous for the tests.
 const fs = require("fs");
 const path = require("path");
+const { isMainThread, Worker, parentPort, workerData } = require("worker_threads");
 
 const SCHEMA = 1;
 const CACHE_FILE = path.join("database", "connectivity-graph.json");
@@ -339,6 +344,61 @@ function connectivity(root, { refresh = false } = {}) {
   return cached;
 }
 
+let inflight = null;
+
+/**
+ * The same answer as `connectivity`, built off the message loop. Calls that arrive while a scan runs share it. A
+ * worker that cannot start or fails falls back to the in-place scan, so the answer is always a graph.
+ */
+function connectivityAsync(root, { refresh = false, WorkerClass = Worker } = {}) {
+  if (!refresh && cached && cached.root === norm(root) && Date.now() - cached.at < 60_000) {
+    return Promise.resolve(cached);
+  }
+  if (inflight) return inflight;
+  const scanned = new Promise((resolve) => {
+    let settled = false;
+    const finish = (graph) => {
+      if (settled) return;
+      settled = true;
+      resolve(graph);
+    };
+    try {
+      const worker = new WorkerClass(__filename, {
+        workerData: { fridayConnectivityRoot: String(root) },
+      });
+      worker.once("message", (graph) => finish(graph));
+      worker.once("error", () => finish(null));
+      worker.once("exit", () => finish(null));
+    } catch {
+      finish(null);
+    }
+  }).then(async (graph) => {
+    if (!graph) return connectivity(root, { refresh: true });
+    cached = graph;
+    try {
+      await fs.promises.mkdir(path.dirname(graphFile(root)), { recursive: true });
+      await fs.promises.writeFile(graphFile(root), `${JSON.stringify(graph, null, 2)}\n`, "utf8");
+    } catch {
+      /* the graph is still valid in memory even if the cache cannot be written */
+    }
+    return graph;
+  });
+  inflight = scanned.finally(() => {
+    inflight = null;
+  });
+  return inflight;
+}
+
+if (!isMainThread && workerData && workerData.fridayConnectivityRoot) {
+  let graph = null;
+  try {
+    graph = buildGraph(workerData.fridayConnectivityRoot);
+  } catch {
+    graph = null;
+  }
+  parentPort.postMessage(graph);
+}
+
 function invalidate() {
   cached = null;
 }
@@ -347,6 +407,7 @@ module.exports = {
   SCHEMA,
   buildGraph,
   connectivity,
+  connectivityAsync,
   invalidate,
   scanIpc,
   scanKernel,

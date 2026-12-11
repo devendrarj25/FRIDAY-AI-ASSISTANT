@@ -2,12 +2,15 @@
  * The frame budget: p95 frame time and dropped-frame ratio on the shared frame clock, the GPU-aware starting tier,
  * hysteresis in the governor, and the reason line the title strip shows.
  */
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   DROPPED_RATIO_BAD,
   MIN_FRAMES,
   RESUME_GAP_MS,
   frameStats,
+  hitchLineMs,
   judgeFrames,
   sampleFrameGaps,
   startPlanFromGpu,
@@ -18,6 +21,8 @@ import {
   createGovernor,
   getPerfStatus,
   installPerfGovernor,
+  isSevereSample,
+  judgeSample,
   perfStatusText,
   subscribePerfStatus,
 } from "../../src/lib/friday/perf-governor";
@@ -146,5 +151,96 @@ describe("the reason line", () => {
     expect(f.classes.has("friday-perf-lean")).toBe(false);
     expect(getPerfStatus().text).toMatch(/^Visual effects: full \(graphics card in use/);
     stop();
+  });
+});
+
+describe("the governor sees the worst slowdowns (steady windows, freezes, relative hitch line)", () => {
+  it("judges a visible window with too few frames as bad, and a window that may have been hidden as idle", () => {
+    const slow = Array.from({ length: 20 }, () => 100);
+    expect(judgeFrames(frameStats(slow, { steady: true }), { steady: true, windowMs: 2000 })).toBe(
+      "bad",
+    );
+    expect(judgeFrames(frameStats(slow))).toBe("idle");
+    expect(judgeFrames(frameStats([]), { steady: true, windowMs: 2000 })).toBe("idle");
+  });
+
+  it("keeps a 1-5 s freeze as a stall on a steady window and still drops it as a resume otherwise", () => {
+    const gaps = [...smooth(100), 3000];
+    expect(frameStats(gaps).stalls).toBe(0);
+    expect(frameStats(gaps).maxMs).toBeLessThan(RESUME_GAP_MS);
+    const steady = frameStats(gaps, { steady: true });
+    expect(steady.stalls).toBe(1);
+    expect(steady.maxMs).toBe(3000);
+    expect(judgeFrames(steady, { steady: true, windowMs: 2000 })).toBe("bad");
+    expect(judgeFrames(frameStats(gaps))).toBe("good");
+  });
+
+  it("uses a relative hitch line: 30 fps frames are a hitch on a fast display but the 40 ms line stays at 60 Hz", () => {
+    expect(hitchLineMs(4.2)).toBe(33);
+    expect(hitchLineMs(16.7)).toBe(40);
+    const dips = [
+      ...Array.from({ length: 100 }, () => 4.2),
+      ...Array.from({ length: 20 }, () => 36),
+    ];
+    expect(judgeFrames(frameStats(dips, { steady: true }), { steady: true, windowMs: 2000 })).toBe(
+      "bad",
+    );
+    expect(judgeFrames(frameStats(dips))).toBe("good");
+  });
+
+  it("calls 240 Hz dropping to 40 fps bad against the rate this display has shown", () => {
+    const forty = Array.from({ length: 80 }, () => 25);
+    const stats = frameStats(forty, { steady: true });
+    expect(judgeFrames(stats, { steady: true, windowMs: 2000 })).toBe("good");
+    expect(judgeFrames(stats, { steady: true, windowMs: 2000, refMedianMs: 4.2 })).toBe("bad");
+    expect(
+      judgeFrames(frameStats(smooth(), { steady: true }), {
+        steady: true,
+        windowMs: 2000,
+        refMedianMs: 16.7,
+      }),
+    ).toBe("good");
+  });
+
+  it("steps down at once on a severe window and judges a long task of 250 ms as severe", () => {
+    const g = createGovernor();
+    expect(g.push("bad", true)).toBe("balanced");
+    expect(g.push("bad", true)).toBe("lean");
+    const h = createGovernor();
+    expect(h.push("bad")).toBe("full");
+    expect(isSevereSample({ frameMs: smooth(), longTaskMs: [260] })).toBe(true);
+    expect(isSevereSample({ frameMs: smooth(), longTaskMs: [200] })).toBe(false);
+    expect(isSevereSample({ frameMs: [...smooth(), 800], longTaskMs: [], steady: true })).toBe(
+      true,
+    );
+    expect(isSevereSample({ frameMs: [...smooth(), 800], longTaskMs: [] })).toBe(false);
+    expect(judgeSample({ frameMs: [], longTaskMs: [500], steady: true })).toBe("bad");
+  });
+});
+
+describe("the start plan uses the PC, not only the graphics card", () => {
+  it("starts lean on two cores, balanced on four cores, little memory or battery saver, full otherwise", () => {
+    expect(startPlanFromGpu(null, { cores: 2 }).tier).toBe("lean");
+    expect(startPlanFromGpu(null, { cores: 4 })).toMatchObject({ tier: "balanced", floor: "full" });
+    expect(startPlanFromGpu(null, { memoryGb: 4 }).tier).toBe("balanced");
+    expect(startPlanFromGpu(null, { powerSaver: true }).tier).toBe("balanced");
+    expect(startPlanFromGpu(null, { cores: 12, memoryGb: 16 }).tier).toBe("full");
+    expect(startPlanFromGpu({ accelerated: false }, { cores: 16 }).floor).toBe("lean");
+    expect(startPlanFromGpu({ accelerated: true }, { cores: 2 }).tier).toBe("lean");
+  });
+
+  it("the decorative loops stop in the balanced tier, not only in lean", () => {
+    const css = fs.readFileSync(path.join(__dirname, "..", "..", "src", "styles.css"), "utf8");
+    const block = css.slice(
+      css.indexOf("html.friday-perf-balanced body::before"),
+      css.indexOf("html.friday-perf-lean"),
+    );
+    for (const name of [
+      ".circuit-flow",
+      ".circuit-flicker",
+      ".node-glow",
+      ".react-flow__edge.animated",
+    ])
+      expect(block).toContain(name);
   });
 });

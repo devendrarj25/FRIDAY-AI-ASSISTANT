@@ -104,6 +104,8 @@ export interface SttStatus {
   hinglishEarTrelisReady?: boolean;
   /** Why the last request for the Trelis ear fell back to the usual one. */
   hinglishEarSkipped?: string;
+  /** The engine is still starting after the soft deadline: the stage (engine, model) and the seconds so far. Poll again. */
+  loading?: { stage: string; elapsedMs: number };
 }
 
 const OFFLINE: SttStatus = {
@@ -286,6 +288,12 @@ export async function sttStatus(
     ) {
       value.inference = raw.inference;
     }
+    if (raw?.loading && typeof raw.loading === "object") {
+      value.loading = {
+        stage: String(raw.loading.stage || ""),
+        elapsedMs: Number(raw.loading.elapsedMs) || 0,
+      };
+    }
     if (typeof raw?.loadCount === "number") value.loadCount = raw.loadCount;
     if (typeof raw?.moonshineReady === "boolean") value.moonshineReady = raw.moonshineReady;
     if (typeof raw?.windowsSpeech === "boolean") value.windowsSpeech = raw.windowsSpeech;
@@ -302,6 +310,51 @@ export async function sttStatus(
     else cached = { at: Date.now(), value };
     return value;
   }
+}
+
+/** How long a warm-up may keep the caller polling before it counts as failed (the worker's own limits are 90 s + 180 s). */
+export const STT_WARM_MAX_MS = 300_000;
+export const STT_WARM_POLL_MS = 2_000;
+
+/**
+ * A warm status that came back "still loading" is followed by light polls until the engine is ready, fails (the status
+ * then carries the cause) or the cap is reached, which is reported as a cause too. Never blocks the interface: each wait
+ * is a timer. `onTick` sees the stage and the seconds.
+ */
+export async function awaitSttWarm(
+  first: SttStatus,
+  options: {
+    poll?: () => Promise<SttStatus>;
+    sleep?: (ms: number) => Promise<void>;
+    now?: () => number;
+    maxMs?: number;
+    pollMs?: number;
+    onTick?: (loading: { stage: string; elapsedMs: number }) => void;
+    stillWanted?: () => boolean;
+  } = {},
+): Promise<SttStatus> {
+  const poll = options.poll ?? (() => sttStatus(true, true, false));
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const now = options.now ?? Date.now;
+  const maxMs = options.maxMs ?? STT_WARM_MAX_MS;
+  const pollMs = options.pollMs ?? STT_WARM_POLL_MS;
+  const started = now();
+  let state = first;
+  while (state.loading && !state.ready) {
+    if (options.stillWanted && !options.stillWanted()) return state;
+    options.onTick?.(state.loading);
+    if (now() - started >= maxMs) {
+      const { loading, ...rest } = state;
+      return {
+        ...rest,
+        ready: false,
+        reason: `The speech engine is still starting after ${Math.round(maxMs / 1000)} s (${loading.stage || "engine"}). Open Install Manager > Models to check it, or use Fix voice.`,
+      };
+    }
+    await sleep(pollMs);
+    state = await poll();
+  }
+  return state;
 }
 
 export function cachedSttStatus(): SttStatus | null {

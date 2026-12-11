@@ -53,6 +53,11 @@ def _skip_dir(name: str) -> bool:
 # FRIDAY's own stores. The kernel database changes on every chat turn, so walking these makes the index
 # rewrite itself. They are skipped only at the top of FRIDAY's own folder (it holds database/ and memory/):
 # a folder called models or library in the owner's own project is still his.
+SCAN_YIELD_EVERY = 500
+SCAN_YIELD_SECONDS = 0.001
+SCAN_FILES_PER_SECOND_OF_INTERVAL = 2000
+SCAN_MAX_INTERVAL = 300.0
+
 FRIDAY_STORE_DIRS_LOWER = {"database", "memory", "state", "backup", "models", "library"}
 
 
@@ -188,6 +193,10 @@ class Workspace:
                 except OSError:
                     continue
                 total_files += 1
+                if total_files % SCAN_YIELD_EVERY == 0:
+                    # A huge folder must not keep the GIL from the event loop (chat, /health) or take a whole core
+                    # from the window on a small PC: hand the processor back for a moment every few hundred files.
+                    time.sleep(SCAN_YIELD_SECONDS)
 
             if kind != "other" or dirpath == str(self.root):
                 detected.append(
@@ -211,6 +220,11 @@ class Workspace:
         self.scanned_at = time.time()
         return self.describe()
 
+    def next_interval(self, base: float) -> float:
+        """The wait before the next scan. A folder with many files is walked less often (about 100k files: every
+        50 s, never slower than 5 min), so the poll itself does not become the load."""
+        return min(SCAN_MAX_INTERVAL, max(base, self.files / SCAN_FILES_PER_SECOND_OF_INTERVAL))
+
     async def start(self, interval: float = 20.0) -> None:
         """Scan once on launch, then poll for changes while the app runs."""
         if not self.root:
@@ -223,7 +237,7 @@ class Workspace:
 
         async def loop() -> None:
             while True:
-                await asyncio.sleep(interval)
+                await asyncio.sleep(self.next_interval(interval))
                 await asyncio.to_thread(self.scan)
 
         self._task = asyncio.create_task(loop())

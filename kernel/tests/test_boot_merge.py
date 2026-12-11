@@ -180,7 +180,10 @@ def test_a_forgotten_memory_leaves_the_local_log_even_if_the_fold_never_runs(tmp
 
 def test_startup_folds_through_the_guarded_path_not_a_bare_task():
     source = MAIN.read_text(encoding="utf-8")
-    start = source.index("async def on_startup")
-    body = source[start : source.index("\nasync def ", start + 10)]
+    start = source.index("async def _warm_after_listen")
+    body = source[start : source.index("\nclass ", start)]
+    assert "await memory.open()" in body
     assert "memory.start_merge()" in body
     assert "merge_fallback" not in body
+    startup = source[source.index("async def on_startup") : source.index("\n_BOOT_PHASE")]
+    assert "_spawn_boot_task(_warm_after_listen()" in startup

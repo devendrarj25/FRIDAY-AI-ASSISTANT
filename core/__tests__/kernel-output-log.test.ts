@@ -90,7 +90,10 @@ describe("the kernel's own output is kept and shown", () => {
   it("the app writes the log, arms the stack dump in a readiness run, and the stage carries the tail", () => {
     const main = read("electron/main.cjs");
     expect(main).toContain("kernelBind.startKernelOutput(");
-    expect(main).toContain("kernelBind.appendKernelOutput(root, text)");
+    // Kernel text reaches the file through the buffer (one asynchronous append per flush), launcher notes through it too.
+    expect(main).toContain("kernelBind.createKernelOutputBuffer({");
+    expect(main).toContain("kernelOut.push(level, text)");
+    expect(main).toContain("noteLauncher(");
     expect(main).toContain("kernel exited: code");
     expect(main).toContain('PYTHONUNBUFFERED: "1"');
     expect(main).toContain('PYTHONFAULTHANDLER: "1"');

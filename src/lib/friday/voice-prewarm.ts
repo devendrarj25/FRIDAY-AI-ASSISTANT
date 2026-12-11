@@ -12,7 +12,7 @@ import { preferences } from "./preferences";
 import { readFridayVoiceStatus } from "./voice-diagnostics-rows";
 import { getSystemPressureSnapshot } from "./system-pressure";
 import { activeLocalStyle, activeVoiceSettings } from "./voice-library";
-import { sttStatus, whisperLanguageArg } from "./voice-stt";
+import { awaitSttWarm, sttStatus, whisperLanguageArg } from "./voice-stt";
 import {
   AckMemory,
   Prewarm,
@@ -148,7 +148,7 @@ export function createPrewarmIO(alive: () => boolean = () => true): PrewarmIO {
       const api = bridge();
       if (!api) return NO_BRIDGE;
       // The same worker load the recognition start asks for; the status call is idempotent.
-      const state = await sttStatus(false, true, true);
+      const state = await awaitSttWarm(await sttStatus(false, true, true));
       if (!state.ready)
         return { ok: false, reason: state.reason || "the speech engine is not ready" };
       const voice = preferences.getSnapshot().voice;

@@ -204,7 +204,9 @@ describe("the semantic-memory model lives in the FRIDAY folder", () => {
     const open = memory.indexOf("async def open(self)");
     const called = memory.indexOf("_point_chroma_model_cache()\n        try:", open);
     expect(called).toBeGreaterThan(open);
-    expect(called).toBeLessThan(memory.indexOf("chromadb.PersistentClient(", open));
+    // The store itself is opened by _open_collection (in a worker thread, so /health keeps answering).
+    expect(memory).toContain("PersistentClient(path=str(path))");
+    expect(called).toBeLessThan(memory.indexOf("_open_collection, chromadb", open));
   });
 });
 

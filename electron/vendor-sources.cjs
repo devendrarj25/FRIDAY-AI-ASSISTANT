@@ -20,6 +20,63 @@ const cache = new Map(); // key -> { at, value }
 const failures = new Map(); // key -> why the last lookup gave nothing
 
 /**
+ * The two small stores below (ETags, release feeds) are written after every network answer. A synchronous write plus
+ * rename of a fresh file is scanned by the virus scanner and blocked the message loop for up to 300 ms, about eight
+ * times per catalogue refresh. `flushSoon()` coalesces them: one asynchronous write (promises, same temp file and
+ * rename) about 400 ms after the last change, and one synchronous flush when the process exits.
+ */
+const deferredStores = new Set();
+let deferredExitHooked = false;
+const FLUSH_SOON_MS = 400;
+async function writeAtomicAsync(fsApi, file, text) {
+  const nodePathLocal = require("node:path");
+  const promises = fsApi.promises;
+  if (!promises) {
+    fsApi.mkdirSync(nodePathLocal.dirname(file), { recursive: true });
+    const tmp = `${file}.tmp`;
+    fsApi.writeFileSync(tmp, text);
+    fsApi.renameSync(tmp, file);
+    return;
+  }
+  await promises.mkdir(nodePathLocal.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp`;
+  await promises.writeFile(tmp, text);
+  await promises.rename(tmp, file);
+}
+/** Adds `flushSoon()` and `flushAsync()` to a store that has `flush()`, `file`, a JSON `snapshot()` and a dirty hook. */
+function addDeferredFlush(store, { fsApi, snapshot, isDirty, setDirty }) {
+  let timer = null;
+  store.flushAsync = async () => {
+    if (!isDirty() || !store.file) return false;
+    setDirty(false);
+    try {
+      await writeAtomicAsync(fsApi, store.file, JSON.stringify(snapshot()));
+      return true;
+    } catch {
+      setDirty(true);
+      return false;
+    }
+  };
+  store.flushSoon = () => {
+    if (timer || !isDirty() || !store.file) return;
+    deferredStores.add(store);
+    if (!deferredExitHooked) {
+      deferredExitHooked = true;
+      process.once("exit", () => {
+        for (const pending of deferredStores) pending.flush();
+      });
+    }
+    timer = setTimeout(() => {
+      timer = null;
+      deferredStores.delete(store);
+      void store.flushAsync();
+    }, FLUSH_SOON_MS);
+    timer.unref?.();
+  };
+  return store;
+}
+
+/**
  * The persisted conditional-request cache of the small release answers (GitHub releases, vendor feed pages): per URL the
  * ETag and the body that came with it, kept in `<root>/cache/vendor-etags.json`. A repeat asks with If-None-Match, a
  * 304 costs no body and no GitHub quota, and the answer is served from here. Bodies are capped, the oldest entries drop.
@@ -43,7 +100,7 @@ function createEtagCache({ file, fs: fsApi = require("node:fs"), now = Date.now 
     }
     return data;
   };
-  return {
+  const store = {
     file,
     get: (url) => load().urls[url] || null,
     put(url, etag, body) {
@@ -73,6 +130,12 @@ function createEtagCache({ file, fs: fsApi = require("node:fs"), now = Date.now 
       }
     },
   };
+  return addDeferredFlush(store, {
+    fsApi,
+    snapshot: load,
+    isDirty: () => dirty,
+    setDirty: (value) => (dirty = value),
+  });
 }
 const etagCaches = new Map();
 let defaultEtags = null;
@@ -129,7 +192,7 @@ async function bodyText(url, options = {}) {
   const etag = typeof res.headers?.get === "function" ? res.headers.get("etag") : null;
   if (cache && etag) {
     cache.put(url, etag, text);
-    cache.flush();
+    (cache.flushSoon || cache.flush).call(cache);
   }
   return text;
 }
@@ -2923,7 +2986,7 @@ function createFeedStore({ file, fs: fsApi = nodeFs } = {}) {
     return data;
   };
   const slot = (id) => (load().rows[id] ||= { row: null, sources: {} });
-  return {
+  const store = {
     file,
     getRow: (id) => load().rows[id]?.row ?? null,
     putRow(id, row) {
@@ -2974,6 +3037,12 @@ function createFeedStore({ file, fs: fsApi = nodeFs } = {}) {
       }
     },
   };
+  return addDeferredFlush(store, {
+    fsApi,
+    snapshot: load,
+    isDirty: () => dirty,
+    setDirty: (value) => (dirty = value),
+  });
 }
 
 const pinOf = (list) => list.find((s) => s?.kind === "pinned" && s.version) || null;
@@ -3093,7 +3162,7 @@ async function resolveLatest(rowId, sources, options = {}) {
         checkedAt: at,
         via: attempts.length ? "fallback" : "primary",
       });
-      store?.flush();
+      if (store) (store.flushSoon || store.flush).call(store);
       return {
         ok: true,
         ...value,

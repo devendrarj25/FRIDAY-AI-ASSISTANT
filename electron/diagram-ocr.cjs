@@ -11,7 +11,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { spawnSync } = require("child_process");
+const { execFile } = require("child_process");
 
 const HINDI_FILE = "hin.traineddata";
 const SIBLINGS = ["eng.traineddata", "osd.traineddata"];
@@ -79,19 +79,39 @@ function parseLangList(text) {
   return out;
 }
 
-const defaultLister = (bin, env) => {
-  const run = spawnSync(bin, ["--list-langs"], {
-    timeout: 8000,
-    windowsHide: true,
-    encoding: "utf8",
-    ...(env ? { env } : {}),
+/**
+ * Runs a program without blocking the message loop (a cold Tesseract or Python start under a virus scanner takes
+ * seconds): resolves `{ error, stdout, stderr, status }` and never rejects.
+ */
+function runAsync(bin, args, options = {}) {
+  return new Promise((resolve) => {
+    try {
+      execFile(
+        bin,
+        args,
+        { windowsHide: true, encoding: "utf8", ...options },
+        (error, stdout, stderr) =>
+          resolve({
+            error: error || null,
+            stdout: String(stdout || ""),
+            stderr: String(stderr || ""),
+            status: error ? (typeof error.code === "number" ? error.code : 1) : 0,
+          }),
+      );
+    } catch (error) {
+      resolve({ error, stdout: "", stderr: "", status: 1 });
+    }
   });
+}
+
+const defaultLister = async (bin, env) => {
+  const run = await runAsync(bin, ["--list-langs"], { timeout: 8000, ...(env ? { env } : {}) });
   if (run.error) return [];
-  return parseLangList(`${run.stdout || ""}\n${run.stderr || ""}`);
+  return parseLangList(`${run.stdout}\n${run.stderr}`);
 };
 
 /** `hin+eng` when both are installed, `hin` alone, else `eng`; `env` is set when the per-user data folder is used. */
-function chooseLanguages(
+async function chooseLanguages(
   bin,
   {
     env = process.env,
@@ -102,24 +122,24 @@ function chooseLanguages(
 ) {
   const pick = (langs) =>
     langs.includes("hin") ? (langs.includes("eng") ? "hin+eng" : "hin") : "";
-  const own = pick(listLangs(bin, env));
+  const own = pick(await listLangs(bin, env));
   if (own) return { lang: own, env: null };
   const folder = userTessdataDir(env, platform);
   if (folder && exists(flavour(platform).join(folder, HINDI_FILE))) {
     const withFolder = { ...env, TESSDATA_PREFIX: folder };
-    const there = pick(listLangs(bin, withFolder));
+    const there = pick(await listLangs(bin, withFolder));
     if (there) return { lang: there, env: withFolder };
   }
   return { lang: "eng", env: null };
 }
 
 const langCache = new Map();
-function cachedLanguages(bin, options = {}) {
+async function cachedLanguages(bin, options = {}) {
   const now = (options.now || Date.now)();
   const key = `${bin}|${(options.env || process.env).TESSDATA_PREFIX || ""}`;
   const hit = langCache.get(key);
   if (hit && now - hit.at < LANG_CACHE_MS) return hit.value;
-  const value = chooseLanguages(bin, options);
+  const value = await chooseLanguages(bin, options);
   langCache.set(key, { at: now, value });
   return value;
 }
@@ -146,7 +166,7 @@ async function ensureHindiData({
 } = {}) {
   if (!bin) return { ok: false, skipped: "engine-missing" };
   const p = flavour(platform);
-  if (listLangs(bin, env).includes("hin")) return { ok: true, skipped: "present" };
+  if ((await listLangs(bin, env)).includes("hin")) return { ok: true, skipped: "present" };
   if (String(env.FRIDAY_OFFLINE || "").trim() === "1") {
     say("Hindi OCR data skipped: offline");
     return { ok: false, skipped: "offline" };
@@ -210,26 +230,24 @@ async function ensureHindiData({
     childEnv = { ...env, TESSDATA_PREFIX: user };
   }
   langCache.clear();
-  if (!listLangs(bin, childEnv).includes("hin")) {
+  if (!(await listLangs(bin, childEnv)).includes("hin")) {
     return { ok: false, folder, reason: "Tesseract still does not list the Hindi data" };
   }
   say(`Hindi OCR data added to ${folder}`);
   return { ok: true, folder };
 }
 
-function recognize(bytes, options = {}) {
+async function recognize(bytes, options = {}) {
   if (!bytes || !bytes.length) return { ok: false, error: "no image" };
   const found = findTesseract(options);
   const bin = found || exeName(process.platform);
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-ocr-"));
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "friday-ocr-"));
   const file = path.join(dir, "page.png");
   try {
-    fs.writeFileSync(file, bytes);
-    const choice = found ? cachedLanguages(found, options) : { lang: "eng", env: null };
-    const run = spawnSync(bin, [file, "stdout", "-l", choice.lang, "--psm", "6", "tsv"], {
+    await fs.promises.writeFile(file, bytes);
+    const choice = found ? await cachedLanguages(found, options) : { lang: "eng", env: null };
+    const run = await runAsync(bin, [file, "stdout", "-l", choice.lang, "--psm", "6", "tsv"], {
       timeout: 20000,
-      windowsHide: true,
-      encoding: "utf8",
       maxBuffer: 8 * 1024 * 1024,
       ...(choice.env ? { env: choice.env } : {}),
     });
@@ -242,11 +260,11 @@ function recognize(bytes, options = {}) {
     }
     return { ok: true, tsv: run.stdout || "", lang: choice.lang };
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 
-function recognizeDataUrl(dataUrl, options = {}) {
+async function recognizeDataUrl(dataUrl, options = {}) {
   const text = String(dataUrl || "");
   const comma = text.indexOf(",");
   if (comma < 0) return { ok: false, error: "no image" };
@@ -256,7 +274,7 @@ function recognizeDataUrl(dataUrl, options = {}) {
   } catch {
     return { ok: false, error: "no image" };
   }
-  return recognize(bytes, options);
+  return await recognize(bytes, options);
 }
 
 module.exports = {

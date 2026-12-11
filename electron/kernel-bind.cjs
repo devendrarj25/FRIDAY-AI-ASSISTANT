@@ -100,6 +100,83 @@ function appendKernelOutput(root, text, io = fs) {
   }
 }
 
+/** The same append without blocking the thread that pumps the window's messages. Never rejects. */
+async function appendKernelOutputAsync(root, text, io = fs.promises) {
+  const file = kernelOutputFile(root);
+  if (!file || !text) return;
+  try {
+    await io.appendFile(file, redact(String(text)));
+    if ((await io.stat(file)).size > KERNEL_OUTPUT_MAX_BYTES) {
+      const kept = (await io.readFile(file, "utf8")).slice(
+        -Math.floor(KERNEL_OUTPUT_MAX_BYTES / 2),
+      );
+      await io.writeFile(file, kept);
+    }
+  } catch {
+    /* a log that cannot be written never stops the kernel */
+  }
+}
+
+/**
+ * Kernel text arrives one chunk per line while it starts (hundreds of small chunks). Each chunk used to cost a
+ * synchronous file append, an IPC message, a telemetry call and a console write on the main thread. This collects the
+ * chunks and handles them together on one timer: a single asynchronous append, and one `onFlush` with the text grouped
+ * by level, so the IPC, the telemetry and the console get a few calls instead of hundreds. Pure: the timer and the
+ * writer are injected.
+ */
+function createKernelOutputBuffer({
+  root,
+  onFlush = () => undefined,
+  flushMs = 250,
+  write = (text) => appendKernelOutputAsync(root, text),
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
+} = {}) {
+  let pending = [];
+  let timer = null;
+  let chain = Promise.resolve();
+
+  function flush() {
+    if (timer) {
+      clearTimer(timer);
+      timer = null;
+    }
+    if (!pending.length) return chain;
+    const taken = pending;
+    pending = [];
+    const groups = [];
+    for (const item of taken) {
+      const last = groups[groups.length - 1];
+      if (last && last.level === item.level) last.text += item.text;
+      else groups.push({ level: item.level, text: item.text });
+    }
+    const all = taken.map((item) => item.text).join("");
+    chain = chain.then(() => write(all)).catch(() => undefined);
+    try {
+      onFlush(groups);
+    } catch {
+      /* a failing consumer never loses the log */
+    }
+    return chain;
+  }
+
+  return {
+    /** Adds kernel text; the timer starts at the first chunk of a batch. */
+    push(level, text) {
+      if (!text) return;
+      pending.push({ level, text: String(text) });
+      if (!timer) {
+        timer = setTimer(flush, flushMs);
+        timer.unref?.();
+      }
+    },
+    flush,
+    /** Resolves when everything flushed so far has been written. */
+    drain: () => flush().then(() => chain),
+    pendingChunks: () => pending.length,
+  };
+}
+
 /** The last `count` non-empty lines of the kernel log; "" lines dropped, [] when there is none. Never throws. */
 function tailKernelOutput(root, count = 60, io = fs) {
   const file = kernelOutputFile(root);
@@ -147,6 +224,8 @@ module.exports = {
   kernelOutputFile,
   startKernelOutput,
   appendKernelOutput,
+  appendKernelOutputAsync,
+  createKernelOutputBuffer,
   tailKernelOutput,
   probeFriday,
   redact,

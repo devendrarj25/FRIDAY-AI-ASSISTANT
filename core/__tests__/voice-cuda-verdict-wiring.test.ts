@@ -122,15 +122,18 @@ describe("voice:budget and voice:verify forward the kernel verdict", () => {
     const main = read("electron/main.cjs");
     const budget = /ipcMain\.handle\("voice:budget"[\s\S]*?\n\}\);/.exec(main)?.[0] ?? "";
     expect(budget).toMatch(/const cudaRuntimeReady = await stt\.cudaRuntimeVerdict\(\)/);
+    expect(budget).toMatch(/await weights\.refreshNvidiaSmi\(\)/);
     expect(budget).toMatch(
-      /probeHardware\(\{ gpuInfo, hardwareFacts: \(\) => facts, cudaRuntimeReady \}\)/,
+      /probeHardware\(\{\s*gpuInfo,\s*hardwareFacts: \(\) => facts,\s*nvidiaSmi: weights\.cachedNvidiaSmi,\s*cudaRuntimeReady,\s*\}\)/,
     );
     const verify = /ipcMain\.handle\("voice:verify"[\s\S]*?\n\}\);/.exec(main)?.[0] ?? "";
     expect(verify).toMatch(/const cudaRuntimeReady = await stt\.cudaRuntimeVerdict\(\)/);
-    expect(verify).toMatch(/hardwareFacts: \(\) => facts,\s*cudaRuntimeReady,/);
+    expect(verify).toMatch(
+      /hardwareFacts: \(\) => facts,\s*nvidiaSmi: weights\.cachedNvidiaSmi,\s*cudaRuntimeReady,/,
+    );
     expect(verify).not.toContain("llmResidentVramGb");
     const file = read("electron/voice-verify.cjs");
-    expect(file).toMatch(/hardwareFacts,\s*cudaRuntimeReady,\s*\} = \{\}/);
+    expect(file).toMatch(/hardwareFacts,\s*nvidiaSmi,\s*cudaRuntimeReady,\s*\} = \{\}/);
     expect(file).not.toContain("llmResidentVramGb");
     expect(file).toMatch(/cudaRuntimeReady === true \? \{ cudaRuntimeReady: true \} : \{\}/);
   });

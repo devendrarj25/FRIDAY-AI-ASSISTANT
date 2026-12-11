@@ -14,6 +14,48 @@ export function deferEffect(work: () => void): () => void {
   };
 }
 
+/**
+ * Run several heavy reads one after another, `gapMs` apart, the first after the next paint, so four IPC-heavy
+ * refreshes and four re-renders never land in one frame. A read whose data is younger than `freshMs` is skipped.
+ * `schedule` is injectable for tests. The returned function cancels what has not started.
+ */
+export type StaggerStep = { run: () => unknown; lastAt?: () => number };
+export function staggerEffects(
+  steps: readonly StaggerStep[],
+  opts: {
+    gapMs?: number;
+    freshMs?: number;
+    now?: () => number;
+    schedule?: (fn: () => void, ms: number) => unknown;
+    cancel?: (handle: unknown) => void;
+  } = {},
+): () => void {
+  const gap = opts.gapMs ?? 150;
+  const fresh = opts.freshMs ?? 5000;
+  const now = opts.now ?? (() => Date.now());
+  const schedule = opts.schedule ?? ((fn, ms) => setTimeout(fn, ms));
+  const cancel = opts.cancel ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
+  let cancelled = false;
+  const handles: unknown[] = [];
+  steps.forEach((step, index) => {
+    handles.push(
+      schedule(
+        () => {
+          if (cancelled) return;
+          const at = step.lastAt?.() ?? 0;
+          if (at > 0 && now() - at < fresh) return;
+          void step.run();
+        },
+        gap * (index + 1),
+      ),
+    );
+  });
+  return () => {
+    cancelled = true;
+    for (const h of handles) cancel(h);
+  };
+}
+
 /** Skeleton bar width in the 50–90% band. Stable for one id, no clock or random. */
 export function skeletonWidth(seed: string): string {
   let hash = 0;

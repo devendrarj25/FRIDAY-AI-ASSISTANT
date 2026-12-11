@@ -96,6 +96,7 @@
     "setup:python:venv": "node scripts/setup-python.cjs",
     "init:runtime": "node scripts/init-runtime.cjs",
     "doctor": "node scripts/doctor.cjs",
+    "doctor:permissions": "node electron/windows-permissions.cjs",
     "check:env": "node scripts/check-environment.cjs",
     "check:provenance": "node scripts/check-provenance.cjs origin/main",
     "check:env:fix": "node scripts/check-environment.cjs --fix",

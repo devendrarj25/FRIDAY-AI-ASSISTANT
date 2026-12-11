@@ -104,6 +104,7 @@ function onFatal(kind, error) {
   }
   try {
     log(`${kind}: ${text}`, "error");
+    require("./telemetry.cjs").flushLogsSync();
   } catch {
     /* log is not ready during the first requires */
   }
@@ -217,6 +218,8 @@ const earlySplash = (() => {
       shown: false,
       status() {},
       progress() {},
+      note() {},
+      fail() {},
       close() {},
       whenPainted: () => Promise.resolve(),
     };
@@ -326,6 +329,8 @@ const priority = processPriority.createPriorityManager({
 // for the first paint or the first click waits for the first paint and then for a calm PC.
 const startupScheduler = require("./startup-scheduler.cjs");
 const hardwarePlanStore = require("./hardware-plan-store.cjs");
+// Armed by electron/bootstrap.cjs (never in the harness runs); main.cjs only names phases and the log folder.
+const stallJournal = require("./stall-journal.cjs");
 let lastInputAtMs = Date.now();
 const scheduler = startupScheduler.createStartupScheduler({
   startedAt: Date.now() - process.uptime() * 1000,
@@ -341,6 +346,7 @@ const scheduler = startupScheduler.createStartupScheduler({
     }
   },
   log: (message) => log(message),
+  onMilestone: (name) => stallJournal.setPhase(name),
 });
 // Model residency (electron/model-residency.cjs): which local models stay loaded, for how long and what pins them, by
 // class and by this PC's tier. One table (config/capability-ttl.json and config/chat-tiers.json) for the governor, the
@@ -758,6 +764,8 @@ const kernelWait = require("./kernel-wait.cjs");
 const { runReadiness } = loadNamed("readiness", () => require("./readiness.cjs"));
 // Single owner of "what already exists in this root and what may be deleted".
 const storageManager = loadNamed("storage", () => require("./storage-manager.cjs"));
+/** The start-time storage report, measured in full by the idle task "storage-measure". */
+let pendingStorageReport = null;
 const stagedAssets = loadNamed("staged-assets", () => require("./staged-assets.cjs"));
 const installInventory = loadNamed("install-inventory", () => require("./install-inventory.cjs"));
 const localSources = loadNamed("local-sources", () => require("./local-sources.cjs"));
@@ -1025,6 +1033,7 @@ const REGISTRY_KEY = "HKCU\\Software\\FRIDAY";
 
 let kernel = null;
 let win = null;
+let backgroundThrottle = null;
 fatalUiReady = true;
 let powerResumeBound = false;
 let watcher = null;
@@ -1721,6 +1730,39 @@ ipcMain.handle("app:visibility", () => visibility.get());
 // One canonical live telemetry sampler for the whole app (CPU/RAM/GPU/disk).
 systemMonitor.init(send);
 telemetry.init(send);
+// The Logs page asks to be fed rows (ref-counted per page); nobody listening means nothing is sent to the page.
+{
+  // sender id -> how many listeners that page has; a page counts once toward telemetry.watch however many it has.
+  const watching = new Map();
+  const hooked = new Set();
+  const release = (id) => {
+    if (watching.delete(id)) telemetry.watch(-1);
+  };
+  ipcMain.on("telemetry:watch", (event, delta) => {
+    const sender = event.sender;
+    const id = sender.id;
+    const before = watching.get(id) || 0;
+    const next = Math.max(0, before + (delta < 0 ? -1 : 1));
+    if (next === 0) return release(id);
+    watching.set(id, next);
+    if (before > 0) return undefined;
+    telemetry.watch(1);
+    if (!hooked.has(id)) {
+      hooked.add(id);
+      sender.once("destroyed", () => {
+        hooked.delete(id);
+        release(id);
+      });
+      // A page that reloads or navigates drops its listeners without saying so: its count starts again from zero.
+      sender.on("did-start-navigation", (details, _url, isInPlace, isMainFrame) => {
+        const main = details?.isMainFrame ?? isMainFrame;
+        const inPlace = details?.isSameDocument ?? isInPlace;
+        if (main && !inPlace) release(id);
+      });
+    }
+    return undefined;
+  });
+}
 // One canonical live prober for FRIDAY's own services (kernel/db/engines).
 serviceHealth.init(send, {
   kernelUrl: `http://${KERNEL_HOST}:${KERNEL_PORT}`,
@@ -1731,6 +1773,8 @@ serviceHealth.init(send, {
 const bootTracker = bootPlan.createTracker({ startedAt: Date.now() - process.uptime() * 1000 });
 let bootSeq = 0;
 
+const SPLASH_BLOCKER_STEPS = new Set(["Verifying kernel", "FRIDAY ready", "Background start-up"]);
+
 /** One report to the boot screen and the first window: the step itself and the weighted `boot:progress` event. */
 function bootEmit(step, progress) {
   bootSteps.push(step);
@@ -1739,6 +1783,12 @@ function bootEmit(step, progress) {
   if (earlySplash.shown) {
     const percent = Math.min(99, Math.round((progress.weightDone / progress.weightTotal) * 100));
     earlySplash.progress(percent, progress.detail || progress.label);
+    // A step that cannot go on is named on the splash with its cause, and the line clears when it passes. Only these
+    // three: "missing" also means "nothing to restore yet" on a first start, which is not a problem.
+    if (step && SPLASH_BLOCKER_STEPS.has(step.label)) {
+      if (step.status === "missing" && step.detail) earlySplash.fail(step.detail);
+      else if (step.status === "ok" || step.status === "warn") earlySplash.note("", "");
+    }
   }
 }
 
@@ -1818,15 +1868,15 @@ function scheduleConnectivityRefresh(delay = 2000) {
   if (connectivityTimer) return;
   connectivityTimer = setTimeout(() => {
     connectivityTimer = null;
-    try {
-      const graph = connectivityGraph.connectivity(
-        projectPaths.resolveProjectRoot({ appPath: app.getAppPath() }),
-        { refresh: true },
-      );
-      send("connectivity:changed", { at: graph.at, ok: graph.ok, summary: graph.summary });
-    } catch (error) {
-      log(`connectivity refresh failed: ${error.message}`);
-    }
+    // The scan reads the whole source tree: it runs in a worker thread, never on the message loop.
+    connectivityGraph
+      .connectivityAsync(projectPaths.resolveProjectRoot({ appPath: app.getAppPath() }), {
+        refresh: true,
+      })
+      .then((graph) => {
+        send("connectivity:changed", { at: graph.at, ok: graph.ok, summary: graph.summary });
+      })
+      .catch((error) => log(`connectivity refresh failed: ${error.message}`));
   }, delay);
 }
 
@@ -1981,7 +2031,7 @@ async function recoverStaleOwned() {
   }
   // Rows survive a crash or a reboot, so a pid may now belong to an unrelated program. The registry stops a row only
   // while the live process still has the image and start time that were recorded, and drops every other row.
-  registry.stopAll();
+  await registry.stopAllAsync();
   if (recovered) {
     const deadline = Date.now() + 8000;
     while (Date.now() < deadline && (await portBusy(KERNEL_PORT))) {
@@ -2188,6 +2238,9 @@ async function startKernelNow(root) {
       windowsHide: true,
     });
     ownerPidRegistry().track("kernel", kernel, python);
+    // The AI service steps aside for the window from its first instruction, not after it answers: its imports are the
+    // heaviest part of the boot, and on a two-core PC they would otherwise take a core from the window while it paints.
+    if (kernel.pid) priority.lowerKernel(kernel.pid);
     kernelBind.appendKernelOutput(root, `[launcher] spawned pid ${kernel.pid || "none"}\n`);
   } catch (error) {
     kernelBind.appendKernelOutput(root, `[launcher] spawn failed: ${error?.stack || error}\n`);
@@ -2200,19 +2253,36 @@ async function startKernelNow(root) {
 
   // The last lines of kernel output make an unavailable kernel diagnosable.
   const { kernelLogLevel } = require("./diagnostics.cjs");
+  // Kernel text is collected and handled on one timer (see kernel-bind.cjs): a boot sends hundreds of one-line chunks,
+  // and a synchronous file append, IPC message, telemetry call and console write for each would stall the thread that
+  // pumps the window's messages (the "Not Responding" ghost window).
+  const kernelOut = kernelBind.createKernelOutputBuffer({
+    root,
+    onFlush(groups) {
+      for (const { level, text } of groups) {
+        if (level === "launcher") continue;
+        send("kernel:log", { level, text });
+        for (const line of String(text).split(/\r?\n/)) {
+          // uvicorn writes INFO lines to stderr; each line keeps its own level.
+          const lineLevel = kernelLogLevel(line, level === "error" ? "stderr" : "stdout");
+          if (line.trim()) telemetry.recordLog(lineLevel, "kernel", line);
+        }
+        // Readiness owns one result file, and a packaged app has no console: kernel text on a pipe is synchronous on
+        // Windows and can block the main thread.
+        if (process.env.FRIDAY_READINESS !== "1" && !app.isPackaged) {
+          process.stdout.write(`[kernel:${level}] ${text}`);
+        }
+      }
+    },
+  });
+  const noteLauncher = (text) => {
+    kernelOut.push("launcher", text);
+    void kernelOut.flush();
+  };
   const forward = (level) => (chunk) => {
     const text = chunk.toString();
     if (level === "error") kernelStderr = `${kernelStderr}${text}`.slice(-2000);
-    kernelBind.appendKernelOutput(root, text);
-    send("kernel:log", { level, text });
-    for (const line of String(text).split(/\r?\n/)) {
-      // uvicorn writes INFO lines to stderr; each line keeps its own level.
-      const lineLevel = kernelLogLevel(line, level === "error" ? "stderr" : "stdout");
-      if (line.trim()) telemetry.recordLog(lineLevel, "kernel", line);
-    }
-    // Readiness owns one result file. Kernel text on this pipe can block the
-    // main thread for the whole 5 minute budget.
-    if (process.env.FRIDAY_READINESS !== "1") process.stdout.write(`[kernel:${level}] ${text}`);
+    kernelOut.push(level, text);
   };
 
   kernel.stdout.on("data", forward("info"));
@@ -2220,7 +2290,7 @@ async function startKernelNow(root) {
   // An event from an older kernel that arrives after a newer one started must not mark the new one as down.
   const thisKernel = kernel;
   kernel.on("error", (err) => {
-    kernelBind.appendKernelOutput(root, `[launcher] process error: ${err?.stack || err}\n`);
+    noteLauncher(`[launcher] process error: ${err?.stack || err}\n`);
     if (kernel === thisKernel) {
       kernelReady = false;
       kernel = null;
@@ -2236,8 +2306,7 @@ async function startKernelNow(root) {
     serviceHealth.invalidate();
   });
   thisKernel.on("exit", (code, signal) => {
-    kernelBind.appendKernelOutput(
-      root,
+    noteLauncher(
       `[launcher] ${new Date().toISOString()} kernel exited: code ${code ?? "none"}, signal ${signal || "none"}\n`,
     );
     if (kernel === thisKernel) {
@@ -2266,6 +2335,75 @@ async function startKernelNow(root) {
   kernelStartPromise = waitForKernel().finally(() => {
     kernelStartPromise = null;
   });
+  followKernel(thisKernel, kernelStartPromise, root, kernelOut);
+}
+
+/**
+ * The follower for one spawned kernel (electron/kernel-wait.cjs): keeps asking /health after the first wait gave up, so a
+ * slow PC connects by itself; reports starting, slow, ready, stuck and unresponsive with the cause from the kernel's own
+ * log (event kernel:starting and the Doctor row); restarts a stuck or unresponsive kernel once, then stops and says why.
+ * It never blocks: every wait is asynchronous.
+ */
+let kernelFollowerRestarts = 0;
+let kernelHealthPhase = "";
+let kernelStartState = { state: "idle", elapsedMs: 0, phase: "", cause: "" };
+
+function followKernel(thisKernel, firstWait, root, kernelOut) {
+  const report = (state, extra = {}) => {
+    const tail = kernelBind.tailKernelOutput(root, 3);
+    kernelStartState = {
+      state,
+      elapsedMs: extra.elapsedMs || 0,
+      phase: kernelHealthPhase,
+      cause: state === "stuck" || state === "unresponsive" ? tail.join(" ").slice(-300) : "",
+    };
+    send("kernel:starting", { ...kernelStartState, tail });
+    return tail;
+  };
+  const restartOnce = async (why, state, extra) => {
+    // The log is flushed first, so the cause the owner reads is the kernel's last words, not the 250 ms before.
+    await kernelOut.drain().catch(() => undefined);
+    const tail = report(state, extra);
+    const cause = tail.join(" ").slice(-300);
+    log(`kernel ${why} (${Math.round((extra.elapsedMs || 0) / 1000)} s): ${cause || "no output"}`);
+    if (kernelFollowerRestarts < 1 && !shutdownStarted && !app.__fridayQuitting) {
+      kernelFollowerRestarts += 1;
+      kernelBind.appendKernelOutput(root, `[launcher] ${why}: restarting once\n`);
+      await restartKernel({ reason: "auto" }).catch((error) =>
+        log(`kernel restart failed: ${error?.message || error}`),
+      );
+      return;
+    }
+    kernelFailure = `The local AI service ${why}.${cause ? ` ${cause}` : ""}`;
+    send("kernel:recover", {
+      phase: "failed",
+      attempts: kernelFollowerRestarts,
+      maxAttempts: 1,
+      code: null,
+      message: kernelFailure,
+      steps: require("./diagnostics.cjs").kernelOwnerSteps(),
+    });
+    serviceHealth.invalidate();
+  };
+  const follower = kernelWait.createKernelFollower({
+    probe: () => waitForKernel(900),
+    // A ready kernel that is busy (a first scan, a model load on one core) answers slowly, not never: the watch waits
+    // 3 s for each answer, so only a kernel that stays silent for about a minute is restarted.
+    watchProbe: () => waitForKernel(3300, { fetchMs: 3000 }),
+    isCurrent: () => kernel === thisKernel && !app.__fridayQuitting,
+    first: firstWait,
+    budgetMs: kernelWait.startBudgetMs(scheduler.tier()),
+    onStatus: ({ state, elapsedMs }) => report(state, { elapsedMs }),
+    onReady: ({ elapsedMs }) => void report("ready", { elapsedMs }),
+    onStuck: ({ elapsedMs }) => void restartOnce("did not answer in time", "stuck", { elapsedMs }),
+    onUnresponsive: ({ elapsedMs, readyForMs }) => {
+      // A kernel that ran well for a minute earns a fresh restart allowance.
+      if (readyForMs > 60_000) kernelFollowerRestarts = 0;
+      void restartOnce("stopped answering", "unresponsive", { elapsedMs });
+    },
+  });
+  void follower.run();
+  thisKernel.once("exit", () => follower.stop());
 }
 
 /* ------------------------------------------------- shared session listener */
@@ -2428,7 +2566,8 @@ let kernelHealthyAt = 0;
 /** The kernel instance whose ready side effects already ran (so a repeat caller does not run them again). */
 let kernelReadyEffects = "";
 
-async function waitForKernel(timeoutMs = 20000) {
+/** `fetchMs` is how long one /health answer is waited for (the start wait polls fast; the watch of a ready kernel is patient). */
+async function waitForKernel(timeoutMs = 20000, { fetchMs = 800 } = {}) {
   // A known spawn/configuration failure cannot heal by polling an unopened
   // port. Return immediately so chat and diagnostics stay responsive.
   const waitState = () => ({
@@ -2461,11 +2600,12 @@ async function waitForKernel(timeoutMs = 20000) {
     }
     try {
       const response = await fetch(`http://${KERNEL_HOST}:${KERNEL_PORT}/health`, {
-        signal: AbortSignal.timeout(800),
+        signal: AbortSignal.timeout(fetchMs),
       });
       if (response.ok) {
         const body = await response.json().catch(() => null);
         const identity = require("./readiness.cjs").kernelIdentityOk(body, kernelInstanceId);
+        kernelHealthPhase = String(body?.phase || "");
         if (identity) {
           kernelReady = true;
           kernelDownSince = 0;
@@ -2477,7 +2617,7 @@ async function waitForKernel(timeoutMs = 20000) {
             void settleSetupPending();
             readinessTrace.trace("kernel-ready");
             noteStartup("kernel-ready");
-            // The AI service also steps aside for the window from its spawn (below normal); this is the same call
+            // The AI service already stepped aside from its spawn (startKernelNow); this is the same, idempotent call
             // for a kernel adopted rather than spawned here.
             if (kernel && kernel.pid) priority.lowerKernel(kernel.pid);
             if (process.env.FRIDAY_READINESS !== "1") connectSessionStream();
@@ -5588,6 +5728,23 @@ function createWindow() {
   // The page follows `app:visibility`: it pauses what is for the eye while the window is hidden and resumes the instant
   // the window is back, with one repaint so the first frame after a restore is not a stale one.
   visibility.attachWindow(win, { onVisible: () => repaintWindow("shown") });
+  // A hidden window with no voice session stops costing CPU; anything that needs the page awake lifts it at once.
+  backgroundThrottle = require("./background-throttle.cjs").createBackgroundThrottle({
+    apply: (on) => {
+      if (win && !win.isDestroyed()) win.webContents.setBackgroundThrottling(on);
+    },
+    log: (message) => log(message),
+  });
+  const followShown = () => {
+    try {
+      backgroundThrottle.setShown(
+        Boolean(win && !win.isDestroyed() && win.isVisible() && !win.isMinimized()),
+      );
+    } catch {
+      /* the window is going away */
+    }
+  };
+  for (const event of ["show", "hide", "minimize", "restore"]) win.on(event, followShown);
   const noteInput = () => {
     lastInputAtMs = Date.now();
   };
@@ -6506,6 +6663,7 @@ ipcMain.handle("app:quit", () => {
 // listening state the tray shows. Pausing from the tray is forwarded back and
 // really stops recognition there (assistant-mode.ts).
 ipcMain.on("voice:state", (_e, state) => {
+  backgroundThrottle?.setKeepAwake(require("./background-throttle.cjs").voiceNeedsAwake(state));
   if (state?.paused || state?.muted) stt.onMute(true);
   // Auto mode with the microphone on is the one live voice session: it pins the fast model and the speech worker, and
   // switching to it warms the fast model ahead of the first spoken turn (electron/model-residency.cjs).
@@ -6653,6 +6811,68 @@ ipcMain.handle("voice:restart-tts", () =>
   voiceIpc.restartTts({ neuralVoice, scrubPaths: stt.scrubPaths }),
 );
 ipcMain.handle("voice:mic-access", () => voiceIpc.micAccessStatus({ systemPreferences }));
+
+// ---- Permissions guide: reads Windows states, opens the exact Settings page, remembers "Not now". Never grants. ----
+let permissionGuideShared = null;
+function permissionGuide() {
+  if (permissionGuideShared) return permissionGuideShared;
+  const guideApi = require("./permission-guide.cjs");
+  permissionGuideShared = guideApi.createGuide({
+    file: path.join(app.getPath("userData"), guideApi.FILE_NAME),
+    shell,
+    systemPreferences,
+    app,
+    startupEnabled: () => loginItem.isEnabled(app),
+    portable: PORTABLE_RUN,
+    notificationSupported: require("electron").Notification?.isSupported?.(),
+    speechReady: guideApi.createSpeechProbe({
+      read: () => stt.status(false, { localOnly: true }),
+    }),
+    // With one graphics chip there is nothing to choose, so "no preference" is not a problem there (the Doctor row says the same).
+    graphicsPreference: async () => {
+      const found = await require("./gpu-preference.cjs").inspect(gpuPreferenceArgs());
+      if (found?.state !== "not-set") return found;
+      return (await graphicsAdapterCount()) >= 2 ? found : { state: "na" };
+    },
+  });
+  return permissionGuideShared;
+}
+let windowsPermissionReport = null;
+function windowsPermissions() {
+  const api = require("./windows-permissions.cjs");
+  windowsPermissionReport ||= api.createReport({
+    execFile: require("node:child_process").execFile,
+    exe: PORTABLE_RUN ? "" : process.execPath,
+    root: app.getPath("userData"),
+  });
+  return { api, report: windowsPermissionReport };
+}
+ipcMain.handle("permissions:report", async (_e, options) => {
+  const { api, report } = windowsPermissions();
+  const rows = await report.get({ refresh: Boolean(options?.refresh) });
+  return {
+    rows: rows.map((row) => ({ ...row, canOpen: Boolean(api.settingsPage(row.settingsId)) })),
+  };
+});
+// Opens one Windows Settings page by catalog id; a renderer string is never handed to the shell.
+ipcMain.handle("permissions:open-page", async (_e, id) => {
+  if (process.platform !== "win32") return { ok: false, error: "not-windows" };
+  const page = windowsPermissions().api.settingsPage(String(id || ""));
+  if (!page) return { ok: false, error: "unknown-page" };
+  try {
+    await shell.openExternal(page);
+    return { ok: true, page };
+  } catch {
+    return { ok: false, error: "open-failed", page };
+  }
+});
+ipcMain.handle("permissions:list", () => permissionGuide().list());
+ipcMain.handle("permissions:needs", (_e, id) => permissionGuide().needs(String(id || "")));
+ipcMain.handle("permissions:open", (_e, id) => permissionGuide().open(String(id || "")));
+ipcMain.handle("permissions:not-now", (_e, id) => permissionGuide().notNow(String(id || "")));
+ipcMain.handle("permissions:clear-not-now", (_e, id) =>
+  permissionGuide().clearNotNow(String(id || "")),
+);
 ipcMain.handle("voice:open-mic-privacy", (_e, url) =>
   voiceIpc.openMicPrivacySettings({ shell }, url),
 );
@@ -6688,7 +6908,10 @@ function setPttShortcut(on) {
   return { ok: true, registered: pttShortcutOn, accelerator: PTT_TOGGLE_ACCELERATOR, reason: "" };
 }
 ipcMain.handle("voice:ptt-shortcut", (_e, on) => setPttShortcut(on === true));
-app.on("will-quit", () => setPttShortcut(false));
+app.on("will-quit", () => {
+  setPttShortcut(false);
+  telemetry.flushLogsSync();
+});
 ipcMain.handle("voice:duck", (_e, payload) => {
   const on = Boolean(payload && payload.on);
   return audioDuck.apply(on);
@@ -6819,9 +7042,13 @@ ipcMain.handle("voice:verify", async (_e, payload) => {
   const facts = await currentHardwareFacts();
   // The speech kernel's own CUDA verdict (cuBLAS 12 and cuDNN 9 found); the driver alone never picks a GPU size.
   const cudaRuntimeReady = await stt.cudaRuntimeVerdict();
+  const weights = require("./voice-weights.cjs");
+  // The driver's card list is read asynchronously and remembered for a minute: never a blocking nvidia-smi here.
+  await weights.refreshNvidiaSmi();
   return voiceVerify.verifyVoiceRuntime({
     ...(payload || {}),
     hardwareFacts: () => facts,
+    nvidiaSmi: weights.cachedNvidiaSmi,
     cudaRuntimeReady,
   });
 });
@@ -6838,7 +7065,13 @@ ipcMain.handle("voice:budget", async () => {
   }
   const facts = await currentHardwareFacts();
   const cudaRuntimeReady = await stt.cudaRuntimeVerdict();
-  const probe = weights.probeHardware({ gpuInfo, hardwareFacts: () => facts, cudaRuntimeReady });
+  await weights.refreshNvidiaSmi();
+  const probe = weights.probeHardware({
+    gpuInfo,
+    hardwareFacts: () => facts,
+    nvidiaSmi: weights.cachedNvidiaSmi,
+    cudaRuntimeReady,
+  });
   const budget = weights.budgetForProbe(probe);
   // The profile's idle unload reaches both workers (the speech ear and the speaker).
   void stt.setSpeechProfile(budget, {
@@ -7414,6 +7647,13 @@ let bootPlanState = null;
 const currentBootPlan = () =>
   bootPlanState || bootPlan.planFor("start", { startedAt: bootTracker.startedAt });
 ipcMain.handle("boot:plan", currentBootPlan);
+// The boot screen's "Open logs": the start-up log folder only, opened in Explorer.
+ipcMain.handle("boot:open-logs", async () => {
+  const file = startupLogFile();
+  if (!file) return { ok: false };
+  const error = await shell.openPath(path.dirname(file));
+  return { ok: !error };
+});
 
 // The desktop declares the open conversation so a phone turn joins it.
 ipcMain.handle("session:set-active", async (_e, sessionId) => {
@@ -9750,6 +9990,8 @@ function kernelStateNow() {
     downForMs: kernelReady ? 0 : Math.max(0, Math.round(Date.now() - since)),
     autoRestartFailed: Boolean(auto?.givenUp),
     setupPending: Boolean(setupPendingReason),
+    // The follower's last word (electron/kernel-wait.cjs): starting, slow, ready, stuck or unresponsive, with the cause.
+    start: kernelStartState,
   };
 }
 
@@ -9790,6 +10032,18 @@ ipcMain.handle("doctor:run", async (_e, options) => {
       const checks = Array.isArray(result?.checks) ? result.checks.slice() : [];
       checks.push(require("./csp.cjs").doctorCheck());
       checks.push(require("./watchdog.cjs").doctorCheck());
+      checks.push(stallJournal.doctorRow(stallJournal.shared.summary()));
+      try {
+        checks.push(require("./permission-guide.cjs").doctorRow(await permissionGuide().list()));
+      } catch (error) {
+        log(`doctor: permissions row skipped: ${error?.message || error}`, "warn");
+      }
+      try {
+        const { api, report } = windowsPermissions();
+        checks.push(...api.appRows(await report.get()));
+      } catch (error) {
+        log(`doctor: windows permission rows skipped: ${error?.message || error}`, "warn");
+      }
       checks.push(
         require("./model-catalogue-store.cjs").doctorCheck(
           path.join(paths.dir("cache"), "model-catalogue"),
@@ -9804,6 +10058,12 @@ ipcMain.handle("doctor:run", async (_e, options) => {
         checks.push(await graphicsDoctorRow());
       } catch (error) {
         log(`doctor: graphics row skipped: ${error?.message || error}`, "warn");
+      }
+      try {
+        const preferenceRow = await gpuPreferenceDoctorRow();
+        if (preferenceRow) checks.push(preferenceRow);
+      } catch (error) {
+        log(`doctor: graphics preference row skipped: ${error?.message || error}`, "warn");
       }
       try {
         const modelRow = modelCheckDoctorRow();
@@ -9833,12 +10093,44 @@ ipcMain.handle("doctor:csp", () => ({
   violations: require("./csp.cjs").listViolations(),
 }));
 
+// Windows' per-app graphics preference for FRIDAY.exe: reported read-only, written only by the owner's own Fix press.
+/** How many graphics chips Chromium reports (0 when it cannot say). */
+async function graphicsAdapterCount() {
+  try {
+    const info = await app.getGPUInfo("basic");
+    return Array.isArray(info?.gpuDevice) ? info.gpuDevice.length : 0;
+  } catch {
+    return 0;
+  }
+}
+function gpuPreferenceArgs() {
+  return { exe: app.getPath("exe"), execFile, portable: PORTABLE_RUN, log };
+}
+async function gpuPreferenceDoctorRow() {
+  if (!app.isPackaged) return null;
+  const preference = require("./gpu-preference.cjs");
+  const found = await preference.inspect(gpuPreferenceArgs());
+  return preference.doctorRow(found, await graphicsAdapterCount());
+}
+async function applyGpuPreference() {
+  const out = await require("./gpu-preference.cjs").ensureHighPerformance(gpuPreferenceArgs());
+  log(`graphics preference: ${out.reason} (the owner pressed the fix)`);
+  return {
+    ok: out.changed || /already has/.test(out.reason),
+    message: out.changed
+      ? "Windows will list the fast graphics card for FRIDAY from the next start."
+      : out.reason,
+  };
+}
+
 ipcMain.handle("doctor:fix", async (_e, id) => {
   send("doctor:fix-progress", { id, phase: "Repairing" });
   const result =
     String(id) === "graphics"
       ? retryGpuNow()
-      : await diagnostics.applyFix(diagnosticsContext(), String(id), { restartKernel });
+      : String(id) === "gpu-preference"
+        ? await applyGpuPreference()
+        : await diagnostics.applyFix(diagnosticsContext(), String(id), { restartKernel });
   send("doctor:fix-progress", { id, phase: result.ok ? "Done" : "Failed", ...result });
   return result;
 });
@@ -11827,23 +12119,14 @@ app.whenReady().then(() => {
     },
   });
   startupTasks.register({
-    id: "gpu-preference",
+    id: "storage-measure",
     phase: "idle",
     timeoutMs: 1000,
     readiness: false,
     run() {
-      // Two graphics chips (a laptop): Windows lists the fast one first for FRIDAY from the next start on.
-      if (!app.isPackaged) return;
-      setTimeout(() => {
-        void require("./gpu-preference.cjs")
-          .ensureHighPerformance({
-            exe: app.getPath("exe"),
-            execFile,
-            portable: PORTABLE_RUN,
-            log,
-          })
-          .catch(() => undefined);
-      }, 6000);
+      const report = pendingStorageReport;
+      pendingStorageReport = null;
+      if (report) void storageManager.measureReport(report).catch(() => undefined);
     },
   });
   startupTasks.register({
@@ -12430,10 +12713,12 @@ ipcMain.handle("self:search-source", (_e, query, options) =>
 // capability trees ↔ discovery. Recomputed whenever the project changes, so a
 // feature added later shows up without anyone maintaining a list.
 ipcMain.handle("connectivity:graph", () =>
-  connectivityGraph.connectivity(projectPaths.resolveProjectRoot({ appPath: app.getAppPath() })),
+  connectivityGraph.connectivityAsync(
+    projectPaths.resolveProjectRoot({ appPath: app.getAppPath() }),
+  ),
 );
-ipcMain.handle("connectivity:refresh", () => {
-  const graph = connectivityGraph.connectivity(
+ipcMain.handle("connectivity:refresh", async () => {
+  const graph = await connectivityGraph.connectivityAsync(
     projectPaths.resolveProjectRoot({ appPath: app.getAppPath() }),
     { refresh: true },
   );
@@ -12456,10 +12741,20 @@ ipcMain.handle("browser:history", (_e, limit) => fridayBrowser.recent(Number(lim
 ipcMain.handle("browser:interact", (_e, payload) => fridayBrowser.interact(payload || {}));
 ipcMain.handle("documents:extract", (_e, payload) => {
   const documents = require("./document-extract.cjs");
-  return documents.extract(payload || {});
+  return documents.extractAsync(payload || {});
 });
 ipcMain.handle("library:list", () => fridayLibrary.list());
-ipcMain.handle("library:ingest", (_e, payload) => fridayLibrary.ingest(payload || {}));
+ipcMain.handle("library:ingest", async (_e, payload) => {
+  const input = payload || {};
+  // A PDF may wait on OCR for up to a minute: it is read in a worker first, and the library keeps the text it is given.
+  if (!input.extract && input.bytes && /\.pdf$/i.test(String(input.name || input.filename || ""))) {
+    input.extract = await require("./document-extract.cjs").extractAsync({
+      filename: String(input.name || input.filename),
+      bytes: input.bytes,
+    });
+  }
+  return fridayLibrary.ingest(input);
+});
 ipcMain.handle("library:get", (_e, id) => fridayLibrary.get(id));
 ipcMain.handle("library:delete", (_e, id) => fridayLibrary.remove(id));
 ipcMain.handle("library:reveal", (_e, id) => fridayLibrary.reveal(id));
@@ -12544,7 +12839,9 @@ ipcMain.handle("browser:reveal-download", (_e, file) => {
 });
 ipcMain.handle("browser:open-external", (_e, url) => {
   const target = String(url || "");
-  if (!/^https?:\/\//i.test(target))
+  // A Windows Settings page opens only when it is one of the pages in the permission guide's catalog.
+  const settingsPage = require("./permission-guide.cjs").isAllowedPage(target);
+  if (!settingsPage && !/^https?:\/\//i.test(target))
     return { ok: false, error: "Only http(s) URLs can be opened." };
   void shell.openExternal(target);
   return { ok: true };
@@ -13894,19 +14191,40 @@ app
     // "display-capture" deliberately stays denied. FRIDAY's embedded browser
     // keeps its own stricter handler on its own session (browser-live.cjs).
     try {
-      session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
-        if (permission === "media") {
-          callback(true);
-          return;
+      // Only FRIDAY's own pages may use them (voice-ipc.cjs mediaPermissionDecision); anything else a session ever
+      // loads gets nothing.
+      session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
+        let url = details?.requestingUrl || "";
+        if (!url) {
+          try {
+            url = wc?.getURL?.() || "";
+          } catch {
+            url = "";
+          }
         }
-        callback(false);
+        callback(
+          voiceIpc.mediaPermissionDecision({ permission, url, devUrl: process.env.FRIDAY_DEV_URL }),
+        );
       });
-      session.defaultSession.setPermissionCheckHandler((_wc, permission) => permission === "media");
+      session.defaultSession.setPermissionCheckHandler(
+        (wc, permission, requestingOrigin, details) =>
+          voiceIpc.mediaPermissionDecision({
+            permission,
+            url: details?.requestingUrl || requestingOrigin || wc?.getURL?.() || "",
+            devUrl: process.env.FRIDAY_DEV_URL,
+          }),
+      );
       log("session permissions: microphone/camera allowed, everything else denied");
       const { powerMonitor } = require("electron");
       if (powerMonitor && !powerResumeBound) {
         powerResumeBound = true;
         const wakeSession = () => {
+          // A PC that woke may have a different graphics card awake (a laptop, a dock): ask nvidia-smi again.
+          try {
+            require("./voice-weights.cjs").resetNvidiaSmiCache();
+          } catch {
+            /* the next voice check reads it anyway */
+          }
           for (const open of BrowserWindow.getAllWindows()) {
             if (!open.isDestroyed()) open.webContents.send("system:resume");
           }
@@ -13974,6 +14292,7 @@ app
     // userData fallback.
     const root = await resolveWorkspaceRoot();
     scheduler.milestone("root-resolved");
+    if (root) stallJournal.shared.useDir(path.join(root, "logs"));
     readinessTrace.trace("root-selected", { selected: Boolean(root) });
     // A new version that crashes before its health check ever runs would leave no rollback anywhere: the second launch
     // on the same update record asks, before any window, whether to put the pre-update data back.
@@ -13989,7 +14308,10 @@ app
     // data step on an empty profile.
     if (root) paths.restoreTestProfile(root, { log: (m) => log(m) });
     if (root) {
-      const storage = storageManager.prepare(root, { version: productVersion() });
+      // Only a bounded look at each folder here (does it hold a file?): the full count of up to 20000 files in each
+      // of ten folders runs after the first window, off the message loop (the "storage-measure" idle task below).
+      const storage = storageManager.prepare(root, { version: productVersion(), measure: false });
+      pendingStorageReport = storage;
       if (storage) {
         boot(
           "Checking storage",
