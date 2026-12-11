@@ -195,7 +195,7 @@
     "dlcdn.apache.org": ["/maven/"],
     "dotnetcli.azureedge.net": ["/dotnet/Sdk/"],
     "dotnetcli.blob.core.windows.net": ["/dotnet/Sdk/"],
-    "downloads.sourceforge.net": ["/project/nsis/", "/project/luabinaries/"],
+    "downloads.sourceforge.net": ["/project/nsis/", "/project/luabinaries/", "/project/exiftool/"],
     "files.pythonhosted.org": ["/packages/"],
     "gitlab.com": ["/api/v4/projects/4207231/", "/api/v4/projects/graphviz%2Fgraphviz/"],
     "go.microsoft.com": ["/fwlink/"],
@@ -225,7 +225,7 @@
     "npmmirror.com": ["/mirrors/"],
     "cdn.npmmirror.com": ["/binaries/"],
     "download.pytorch.org": ["/whl/"],
-    "sourceforge.net": ["/projects/nsis/", "/projects/luabinaries/"],
+    "sourceforge.net": ["/projects/nsis/", "/projects/luabinaries/", "/projects/exiftool/"],
     "win.rustup.rs": ["/x86_64"]
   },
   "optInHosts": ["hf-mirror.com"],

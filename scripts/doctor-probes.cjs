@@ -2048,6 +2048,20 @@ function environmentCounts(checks) {
   };
 }
 
+/**
+ * The count line of step 11 (`check-environment --summary --in-setup`). The number of open items is the number of rows the
+ * closing tables list: a required row that is not fine and not left out on purpose (a NOTICE, or a blocker that stops setup),
+ * the same rows `classifyChecks` calls blockers and notices and `recordRowNotices` records. A row that only warns (differs
+ * from the plan, does not apply on this run) is not an open item and is not counted. Pure.
+ */
+function environmentSetupLine(counts) {
+  const ready = Number(counts && counts.ready) || 0;
+  const open = Number(counts && counts.open) || 0;
+  return open > 0
+    ? `environment check: ${ready} ready, ${open} open; the open items are listed by step in the tables below`
+    : `environment check: ${ready} ready, none open`;
+}
+
 /** The passing line of the environment check: "N ready" once a row is not part of this PC, else "all N components pass". */
 function environmentPassLine(counts, total) {
   return counts && counts.skipped ? `${counts.ready} ready` : `all ${total} components pass`;
@@ -2715,6 +2729,7 @@ module.exports = {
   setupPendingRow,
   STEP_OF_PHASE,
   environmentCounts,
+  environmentSetupLine,
   environmentPassLine,
   optionalGroupOf,
   withoutOptionalGroups,

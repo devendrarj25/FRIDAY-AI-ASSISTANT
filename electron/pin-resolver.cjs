@@ -569,6 +569,7 @@ async function toBody(spec, src, value, o) {
     const got = await vendor.resolveDownloadDigest(spec.download, version, {
       fetchImpl: o.fetchImpl,
       timeout: o.timeout,
+      hosts: spec.hosts || [],
       ...(tag ? { tag } : {}),
     });
     if (got.ok && isSha(got.sha256) && !got.community) {

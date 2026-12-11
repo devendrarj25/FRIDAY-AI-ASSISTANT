@@ -159,6 +159,17 @@ function retryPause(deps = {}, env = process.env) {
   return raw !== undefined && Number.isFinite(Number(raw)) ? Math.max(0, Number(raw)) : 5000;
 }
 
+/** The entry's own version line pattern (`probe.versionPattern`), or null. */
+function patternOf(entry) {
+  const text = entry?.probe?.versionPattern;
+  if (typeof text !== "string" || !text) return null;
+  try {
+    return new RegExp(text, "i");
+  } catch {
+    return null;
+  }
+}
+
 /** The version number a copy of a tool answers with, or "" when it cannot be run. */
 function versionIn(dir, entry, deps = {}) {
   const exists = deps.exists || fs.existsSync;
@@ -171,11 +182,15 @@ function versionIn(dir, entry, deps = {}) {
         windowsHide: true,
         stdio: ["ignore", "pipe", "ignore"],
       }));
-  for (const name of entry?.probe?.cmd || []) {
+  for (const name of deps.only ? [deps.only] : entry?.probe?.cmd || []) {
     const exe = path.join(dir, name);
     if (!exists(exe)) continue;
     try {
-      const found = /\d+(?:\.\d+)+/.exec(String(run(exe, entry.probe.args || ["--version"])));
+      const text = String(run(exe, entry.probe.args || ["--version"]));
+      // The line that carries the package version (adb prints its protocol version, 1.0.41, first).
+      const named = patternOf(entry)?.exec(text)?.[1];
+      if (named) return named;
+      const found = /\d+(?:\.\d+)+/.exec(text);
       if (found) return found[0];
     } catch {
       /* a copy that does not run is not a candidate */
@@ -303,11 +318,28 @@ function preferNewestCopy(root, entry, tool, deps = {}) {
 }
 
 /**
+ * The copy that really answers first on PATH, asked for its own version (a PATH read again from the registry first, so
+ * a folder an install created a moment ago counts). `{ file, version }`, or null when no copy answers. Never throws.
+ * A tool is "shadowed" only when this copy is older than the release that was installed; the older number the
+ * Install Manager read before (a copy FRIDAY unpacked itself, a probe from before the update) says nothing about PATH.
+ */
+function frontCopy(entry, deps = {}) {
+  try {
+    const file = firstCopyOnPath(entry, deps);
+    if (!file) return null;
+    const version = versionIn(path.dirname(file), entry, { ...deps, only: path.basename(file) });
+    return version ? { file, version } : { file, version: "" };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Where the older copy that wins on PATH lives and the one step that fixes it (FRIDAY never deletes or reorders the
  * user's own PATH): " (C:\\...\\adb.exe; remove that copy or move its folder after the newer one in Environment Variables)".
  */
-function shadowWhere(entry, deps = {}) {
-  const winner = firstCopyOnPath(entry, deps);
+function shadowWhere(entry, deps = {}, front = null) {
+  const winner = front?.file || firstCopyOnPath(entry, deps);
   return winner
     ? ` (${winner}; remove that copy, or move its folder below the newer one in the PATH list of Environment Variables)`
     : "";
@@ -1726,8 +1758,15 @@ async function prefetchToolkit(root, deps = {}) {
       } catch {
         seen = "";
       }
+      let frontSeen = null;
       if (result?.ok && seen && newer(row.to, seen)) {
         const entry = entries.find((candidate) => candidate.id === row.id);
+        // PATH is read again from the registry first: a folder the update created a moment ago is in it now.
+        try {
+          await toolchain.refreshProcessPath?.(root);
+        } catch {
+          /* the PATH of this process stays as it was */
+        }
         const front = preferNewestCopy(root, entry, toolchain.toolById?.(row.id), deps);
         if (front) {
           try {
@@ -1744,6 +1783,12 @@ async function prefetchToolkit(root, deps = {}) {
           log(
             `${PREFIX} ok       ${row.id} ${front.version} is used first from now on (${front.dir}; the older copy stays installed)`,
           );
+        }
+        // What was read before may come from another copy (one FRIDAY unpacked, a probe from before the update). The
+        // copy PATH really finds first answers for itself: only an older answer from that file is a shadow.
+        if (newer(row.to, seen)) {
+          frontSeen = frontCopy(entry, deps);
+          if (frontSeen?.version) seen = frontSeen.version;
         }
       }
       const outcome = updateOutcome(
@@ -1762,6 +1807,7 @@ async function prefetchToolkit(root, deps = {}) {
           note: `${row.to} is installed, but ${seen} is found first on PATH${shadowWhere(
             entries.find((candidate) => candidate.id === row.id),
             deps,
+            frontSeen,
           )}; it is not downloaded again`,
         });
       }
@@ -2014,6 +2060,7 @@ module.exports = {
   wingetPackageDirs,
   firstCopyOnPath,
   shadowWhere,
+  frontCopy,
   versionIn,
   resolveToolkit,
   specOfEntry,

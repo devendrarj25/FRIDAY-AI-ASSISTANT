@@ -297,7 +297,7 @@ describe("a PC without a usable GPU skips every GPU item with the plan's text", 
       expect(row).toMatchObject({ role: "not-planned", reason: "no GPU available" });
   });
 
-  it("Kokoro, its eSpeak NG data and the two denoisers are recorded as not planned, with a reason, on every PC", () => {
+  it("Kokoro, its eSpeak NG data and the smaller denoiser are recorded as not planned, with a reason, on every PC", () => {
     for (const [ram, vram] of [
       [8, 0],
       [15.8, 0],
@@ -306,12 +306,17 @@ describe("a PC without a usable GPU skips every GPU item with the plan's text", 
     ] as const) {
       const budget = weights.budgetForProbe(gpuProbe(ram, vram));
       const byId = new Map(budget.decisions.map((row: { id: string }) => [row.id, row]));
-      for (const id of ["kokoro-82m", "espeak-ng-data", "denoise-gtcrn", "denoise-dpdfnet"]) {
+      for (const id of ["kokoro-82m", "espeak-ng-data", "denoise-gtcrn"]) {
         expect(byId.get(id), `${id} ${ram}/${vram}`).toMatchObject({ role: "not-planned" });
         expect((byId.get(id) as { reason: string }).reason.length).toBeGreaterThan(20);
       }
       const planned = [...budget.install, ...budget.optionalInstall].join(" ");
-      expect(planned).not.toMatch(/kokoro|espeak|denoise/);
+      expect(planned).not.toMatch(/kokoro|espeak-ng|denoise-gtcrn/);
+      // FRIDAY Denoise and FRIDAY Speaker are planned instead: the voice check reads both.
+      expect(budget.optionalInstall).toEqual(
+        expect.arrayContaining(["denoise-dpdfnet", "speaker-wespeaker"]),
+      );
+      expect(byId.get("denoise-dpdfnet")).toBeUndefined();
     }
   });
 

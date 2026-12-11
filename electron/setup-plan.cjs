@@ -2439,6 +2439,7 @@ function pcOf(f, view) {
       ? {
           name: text(f.os.name),
           edition: text(f.os.edition),
+          channel: text(f.os.channel),
           build: text(f.os.buildFull) ?? (f.os.build == null ? null : String(f.os.build)),
         }
       : null,

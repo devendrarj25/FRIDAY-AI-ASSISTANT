@@ -259,6 +259,18 @@ describe("cores are first-class facts: P/E split, sockets, SMT and instruction s
     });
     expect(flat[0].text).toBe("Test, 1 core, 2 threads, x64, AVX2");
   });
+
+  it("the 'This PC' Windows row names the release channel, and the Line row says online or offline", () => {
+    const rowOf = (pc: Record<string, unknown>, label: string) =>
+      models.thisPcRows({ pc }).find((row: { label: string }) => row.label === label)?.text;
+    const os = { name: "Windows 11 Pro", edition: "Pro", build: "26300.1", channel: "Canary" };
+    expect(rowOf({ os }, "Windows")).toBe("Windows 11 Pro, Pro, build 26300.1, Canary channel");
+    expect(rowOf({ os: { ...os, channel: null } }, "Windows")).toBe(
+      "Windows 11 Pro, Pro, build 26300.1",
+    );
+    expect(rowOf({ online: true }, "Line")).toBe("online");
+    expect(rowOf({ online: false }, "Line")).toBe("offline");
+  });
 });
 
 describe("the core budget of the children (one thread rule)", () => {

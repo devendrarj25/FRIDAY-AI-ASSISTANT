@@ -6,6 +6,8 @@
  */
 import { describe, expect, it } from "vitest";
 import path from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 
 const require_ = createRequire(import.meta.url);
@@ -119,6 +121,53 @@ describe("withToolkitPin", () => {
     expect(row.sha256).toBe(sha256);
     expect(row.archiveBin).toBe("scrcpy-win64-v5.0.1/scrcpy.exe");
     expect(row.resolvedPin.ownDownload).toBe(false);
+  });
+
+  it("installs ExifTool from the author's zip: SourceForge address, exiftool.org digest list, program renamed", () => {
+    const source = record("ExifTool").source as {
+      download: { urlTemplate: string; digestUrl: string };
+      hosts: string[];
+    };
+    expect(source.download.urlTemplate).toBe(
+      "https://sourceforge.net/projects/exiftool/files/exiftool-{version}_64.zip/download",
+    );
+    expect(source.download.digestUrl).toBe("https://exiftool.org/checksums.txt");
+    expect(source.hosts).toEqual(["exiftool.org"]);
+    const sha256 = "5a8826d52ecbf52147ad97326b00b35e00168b83fa068931f11be3984295b7bf";
+    const row = toolchain.withToolkitPin(toolchain.toolById("ExifTool"), {
+      ok: true,
+      url: "https://sourceforge.net/projects/exiftool/files/exiftool-13.68_64.zip/download",
+      version: "13.68",
+      sha256,
+      digestSource: "vendor-sums",
+    });
+    expect(row.sha256).toBe(sha256);
+    expect(row.archiveBin).toBe("exiftool-13.68_64/exiftool.exe");
+    // The zip is saved under its real name, so it is unpacked as a zip (the address ends in "download").
+    expect(row.installerFileName).toBe("exiftool-13.68_64.zip");
+    expect(row.archiveRename).toEqual({
+      "exiftool-13.68_64/exiftool(-k).exe": "exiftool-13.68_64/exiftool.exe",
+    });
+  });
+
+  it("renames the unpacked program inside the folder only", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "friday-rename-"));
+    try {
+      mkdirSync(path.join(dir, "exiftool-13.68_64"), { recursive: true });
+      writeFileSync(path.join(dir, "exiftool-13.68_64", "exiftool(-k).exe"), "x");
+      writeFileSync(path.join(dir, "outside.txt"), "keep");
+      toolchain.renameUnpacked(dir, {
+        "exiftool-13.68_64/exiftool(-k).exe": "exiftool-13.68_64/exiftool.exe",
+        "../outside.txt": "gone.txt",
+        "missing.exe": "other.exe",
+      });
+      expect(existsSync(path.join(dir, "exiftool-13.68_64", "exiftool.exe"))).toBe(true);
+      expect(existsSync(path.join(dir, "exiftool-13.68_64", "exiftool(-k).exe"))).toBe(false);
+      expect(existsSync(path.join(dir, "outside.txt"))).toBe(true);
+      expect(existsSync(path.join(dir, "gone.txt"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("leaves a row that already has its own pin untouched", () => {

@@ -3130,6 +3130,27 @@ function archiveInstallCommand(file, root, tool) {
   };
 }
 
+/**
+ * After an unpack, the files a row renames (`archiveRename`: from -> to, both inside the unpacked folder). A name that
+ * leaves the folder is ignored; a missing source is left alone (the program check says what is wrong).
+ */
+function renameUnpacked(dest, renames) {
+  if (!renames || typeof renames !== "object") return;
+  const base = path.resolve(dest);
+  const inside = (rel) => {
+    const target = path.resolve(base, String(rel));
+    const fromRoot = path.relative(base, target);
+    return fromRoot && !fromRoot.startsWith("..") && !path.isAbsolute(fromRoot) ? target : null;
+  };
+  for (const [from, to] of Object.entries(renames)) {
+    const source = inside(from);
+    const target = inside(to);
+    if (!source || !target || !fs.existsSync(source)) continue;
+    fs.rmSync(target, { force: true });
+    fs.renameSync(source, target);
+  }
+}
+
 /** Most one unpacked file may hold, and most a whole archive may unpack to (generous, but finite). */
 const ZIP_ENTRY_MAX_BYTES = 2 * 1024 ** 3;
 const ZIP_TOTAL_MAX_BYTES = 8 * 1024 ** 3;
@@ -4753,6 +4774,15 @@ function toolkitLocations(
   }
   const out = { programRequired: true };
   if (names.length) out.probeNames = names;
+  // Which line of the tool's version output carries the package version (adb prints its protocol version first).
+  const pattern = entry.probe?.versionPattern;
+  if (typeof pattern === "string" && pattern) {
+    try {
+      out.versionPattern = new RegExp(pattern, "i");
+    } catch {
+      /* an unreadable pattern leaves the first version number */
+    }
+  }
   const dirs = managedPath.toolkitProbeDirs(entry, env);
   const bins = [];
   for (const dir of dirs) for (const name of names) bins.push(path.win32.join(dir, name));
@@ -4900,6 +4930,19 @@ function withToolkitPin(tool, resolved = null) {
     releaseTag: resolved.version,
     pinVersion: resolved.version,
     ...(bin ? { archiveBin: fillLayout(bin, resolved) } : {}),
+    // An address such as SourceForge's `.../<file>/download` is saved under the real file name, so it unpacks as a zip.
+    ...(archive === "zip" ? { installerFileName: vendorSources.fileNameOfUrl(resolved.url) } : {}),
+    // A program the archive names differently (exiftool(-k).exe) is renamed after unpacking.
+    ...(record.archiveRename && typeof record.archiveRename === "object"
+      ? {
+          archiveRename: Object.fromEntries(
+            Object.entries(record.archiveRename).map(([from, to]) => [
+              fillLayout(from, resolved),
+              fillLayout(to, resolved),
+            ]),
+          ),
+        }
+      : {}),
     ...(archive === "file" ? { storeOnly: true } : {}),
     ...(Array.isArray(record.silentArgs) ? { installerArgs: record.silentArgs } : {}),
     // A machine-wide installer (Program Files) asks for administrator rights itself, once, the way winget does.
@@ -5140,6 +5183,7 @@ function installerCommand(file, tool, root) {
     const plan = archiveInstallCommand(file, root, tool);
     fs.mkdirSync(plan.dest, { recursive: true });
     extractZip(file, plan.dest);
+    renameUnpacked(plan.dest, tool.archiveRename);
     if (tool.embedPth) require("./toolchain-pack.cjs").writeEmbedPth(plan.dest);
     return plan.command;
   }
@@ -6168,7 +6212,7 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
       let file = null;
       let usedUrl = direct.url;
       // A data-file download is named from its row, not from the address.
-      const savedAs = alt ? dataFileInstallerName(tool, alt) : "";
+      const savedAs = alt ? dataFileInstallerName(tool, alt) : tool.installerFileName || "";
       // Cancel must stop a download too, not only a running installer (the download has no child process).
       const abort = new AbortController();
       downloadAborts.set(key, abort);
@@ -6884,6 +6928,7 @@ module.exports = {
   fileSha256,
   archiveInstallCommand,
   extractZip,
+  renameUnpacked,
   signatureGate,
   dataFileInstallerName,
   rustupInitCandidates,
