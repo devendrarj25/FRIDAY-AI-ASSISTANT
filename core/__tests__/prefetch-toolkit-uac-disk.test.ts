@@ -124,7 +124,7 @@ describe("the UAC banner", () => {
     const { lines, jobs } = await run(["Git", "7-Zip", "ripgrep"]);
     const banner = lines.filter((line) => /administrator prompt/i.test(line));
     expect(banner).toHaveLength(1);
-    expect(banner[0]).toMatch(/\b2\b/);
+    expect(banner[0]).toMatch(/Git, 7-Zip may each show/);
     expect(banner[0]).toMatch(/administrator window/i);
     expect(jobs).toContain("Git");
     expect(lines.indexOf(banner[0]!)).toBeLessThan(

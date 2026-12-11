@@ -930,6 +930,12 @@ async function runUpdate(options, depsIn, ctl) {
     });
     info.partialApply = partialApply;
   }
+  // package-lock.json is written by FRIDAY's own setup (scripts/npm-newest.cjs refreshes it to the newest stable versions), so a
+  // modified one is not an edit of the owner: it is saved in the patch like the rest, then put back to the commit, never
+  // merged, never refused for, and `npm ci` rebuilds from the new commit's file.
+  const lockGenerated = localChanged.filter((rel) => rel === "package-lock.json");
+  localChanged = localChanged.filter((rel) => rel !== "package-lock.json");
+  info.lockRefreshed = lockGenerated.length > 0;
   const nameSet = new Set(names);
   // Your edits to files the update ALSO changes: kept by a three-way merge after the update (never by stash or reset).
   const overlap = localChanged.filter((name) => nameSet.has(name));
@@ -1062,7 +1068,7 @@ async function runUpdate(options, depsIn, ctl) {
       manifest.files.push(item);
     }
   }
-  if (localChanged.length) {
+  if (localChanged.length || lockGenerated.length) {
     // The patch is a byte-exact record; the files themselves are copied too, so --discard-local loses nothing.
     const patch = git(["diff", "--binary", "HEAD"], { raw: true });
     if (patch.status !== 0) {
@@ -1072,7 +1078,7 @@ async function runUpdate(options, depsIn, ctl) {
       );
     }
     fs.writeFileSync(path.join(snapshot, "local-changes.patch"), patch.stdout);
-    for (const rel of localChanged) {
+    for (const rel of [...localChanged, ...lockGenerated]) {
       try {
         const dest = path.join(snapshot, "local-files", ...rel.split("/"));
         fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -1106,6 +1112,20 @@ async function runUpdate(options, depsIn, ctl) {
   }
   // 6. Apply.
   step(6, `Updating to ${short(upstream)}`);
+  if (lockGenerated.length) {
+    const lockBack = git(["checkout", "HEAD", "--", ...lockGenerated]);
+    if (lockBack.status !== 0) {
+      return finish(
+        EXIT.FAILED,
+        `package-lock.json could not be put back (${lockBack.stderr.trim()}). Nothing else was changed; your copy is in ${posix(path.relative(root, snapshot))}.`,
+      );
+    }
+    rows.push({
+      state: "DONE",
+      what: "package-lock.json",
+      detail: "refreshed by setup, restored to the new commit (the copy is in the snapshot)",
+    });
+  }
   if (localChanged.length && options.discardLocal && !options.keepLocal) {
     const restored = git(["checkout", "HEAD", "--", ...localChanged]);
     if (restored.status !== 0) {

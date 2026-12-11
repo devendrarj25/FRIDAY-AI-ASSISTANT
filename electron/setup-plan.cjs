@@ -2052,6 +2052,7 @@ function planPackages(f, deps, tight = false) {
   const cudaWheels = wheelInfo("cuda-libs", deps);
   const noGpu = noGpuText(f, view, deps);
   const libsPresent =
+    deps.installed?.["cuda-libs"] === true ||
     cuda.runtimeFilesFound === true ||
     f.cudaRuntimeFilesFound === true ||
     (cuda.cublas12 === true && cuda.cudnn9 === true);
@@ -3469,7 +3470,14 @@ function buildSetupPlan(facts, deps = {}) {
       ort: packages.ort,
     },
     voice,
-    chosen: [...(chat.chosen || []), ...optionalGroups.chosen],
+    chosen: [
+      // `fetchBytes` is what the pick still downloads (0 for a model Ollama holds); `sizeBytes` stays the size on disk.
+      ...(chat.chosen || []).map((row) => ({
+        ...row,
+        fetchBytes: chat.action === "pull" && !held.has(row.pick) ? row.sizeBytes : 0,
+      })),
+      ...optionalGroups.chosen,
+    ],
     decisions: [
       ...notMeasured.map((n) => ({ id: n.id, role: "pc", reason: n.reason })),
       ...decisions,

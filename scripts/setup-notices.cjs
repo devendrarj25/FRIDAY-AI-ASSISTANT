@@ -758,7 +758,8 @@ function resultModel({
       // Verified before this run started: setup did not run the stage again, and says how long ago it was checked.
       const oldest = Math.max(...before.map((stamp) => minutesSince(stamp.at, now)));
       const present = before.reduce(
-        (n, stamp) => n + ((stamp.counts && stamp.counts.installed + stamp.counts.kept) || 0),
+        (n, stamp) =>
+          n + (Number(stamp.counts?.installed) || 0) + (Number(stamp.counts?.kept) || 0),
         0,
       );
       // Only a recorded number counts: a stamp that counted nothing present keeps 0.
@@ -991,11 +992,16 @@ function readRun({ root, since = "", env = process.env, now = Date.now() } = {})
   // This run began when the run record says so; only a PC with no run record at all falls back to the verified window.
   const floor =
     since || stamps.runStartedAt({ root, env }) || now - stamps.verifiedMinutes(env) * 60000;
-  const thisRun = stamps.readStamps({ root, since: floor, now });
+  const thisRun = stamps.readStamps({ root, since: floor, now, trustFingerprint: true });
   // Stamps inside the window that this run did not write: the stage was verified before it and was not run again.
   const earlier = Object.fromEntries(
     Object.entries(
-      stamps.readStamps({ root, since: now - stamps.verifiedMinutes(env) * 60000, now }),
+      stamps.readStamps({
+        root,
+        since: now - stamps.verifiedMinutes(env) * 60000,
+        now,
+        trustFingerprint: true,
+      }),
     ).filter(([name]) => !thisRun[name]),
   );
   return {
@@ -1049,6 +1055,7 @@ function resultLines({
             0,
           ),
           planned: planBytes(env, root || defaultRoot()),
+          earlierBytes: earlierRunBytes({ root, env, since: since || "" }),
           width,
           env,
         })
@@ -1062,6 +1069,26 @@ function resultLines({
     ];
   } catch {
     return [];
+  }
+}
+
+/**
+ * The bytes the interrupted run before this one fetched: the tallies written since that run began and before this one
+ * began. 0 when the run record names no earlier unfinished run.
+ */
+function earlierRunBytes({ root, env = process.env, since = "" } = {}) {
+  try {
+    const stamps = require("./verified-stamp.cjs");
+    const prev = require("./run-state.cjs").read({ root })?.previous;
+    const from = Date.parse(String(prev?.startedAt || ""));
+    const to = since ? Date.parse(since) || Number(since) : stamps.runStartedAt({ root, env });
+    if (!Number.isFinite(from) || !(to > from)) return 0;
+    return Object.values(stamps.readTally({ root, since: from })).reduce(
+      (n, t) => n + (Date.parse(t.at) < to ? (t.counts && t.counts.bytes) || 0 : 0),
+      0,
+    );
+  } catch {
+    return 0;
   }
 }
 
@@ -1185,6 +1212,8 @@ if (require.main === module) {
 
 module.exports = {
   FILE_NAME,
+  readRun,
+  earlierRunBytes,
   KINDS,
   WHERE,
   isStrict,

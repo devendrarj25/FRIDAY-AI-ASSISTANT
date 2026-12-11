@@ -819,10 +819,8 @@ function deferredList() {
 
 /** The tool's row of the download board (scripts/download-board.cjs), coloured on a real console, plain in a log. */
 function boardRow(row, idWidth, state) {
-  // A name longer than the column is cut with a tilde so every row of the step lines up.
-  const id = String(row.id);
-  const shown = id.length > idWidth ? `${id.slice(0, idWidth - 1)}~` : id;
-  const plain = require("./download-board.cjs").renderRow({ ...row, id: shown }, idWidth);
+  // A name longer than the column is cut by the board's one rule (console-table shortId), so every row of the step lines up.
+  const plain = require("./download-board.cjs").renderRow(row, idWidth);
   if (!require("./live-console.cjs").colorWanted(process.stdout)) return plain;
   const { paint } = require("./download-board.cjs");
   return plain
@@ -1393,7 +1391,7 @@ async function prefetchToolkit(root, deps = {}) {
   const rows = [];
   // Skips, updates left for later and the kinds the Install Manager keeps: one aligned table at the end.
   const notes = [];
-  const idWidth = Math.min(24, Math.max(16, ...plan.map((row) => row.id.length)));
+  const idWidth = Math.min(28, Math.max(16, ...plan.map((row) => row.id.length)));
   const total = plan.filter((row) => row.action === "install" || row.action === "update");
   // A tool step that finished clean a few minutes ago and finds every tool still here prints one line, not 32 rows.
   const stamps = deps.stamps || (fs.existsSync(root) ? require("./verified-stamp.cjs") : null);
@@ -1463,7 +1461,7 @@ async function prefetchToolkit(root, deps = {}) {
       }
     if (!admin)
       log(
-        `${PREFIX} ${prompting.length} of these tools may show a Windows administrator prompt (UAC): accept each one when it appears, or run setup from an administrator window to avoid them`,
+        `${PREFIX} ${prompting.map((row) => row.id).join(", ")} ${prompting.length === 1 ? "may" : "may each"} show a Windows administrator prompt (UAC): accept ${prompting.length === 1 ? "it" : "each one"} when it appears, or run setup from an administrator window to avoid ${prompting.length === 1 ? "it" : "them"}`,
       );
   }
   // One check of the rows' sizes against the free space of the drive each row lands on: PC tools on the system drive,
@@ -1744,6 +1742,9 @@ async function prefetchToolkit(root, deps = {}) {
       log(
         `${PREFIX} ${row.older ? "NOTE    " : strict(env) ? "FAIL    " : "NOTE    "} ${row.id}: ${String(result.error).slice(0, 200)}`,
       );
+    // What a second look found after an update; the closing sentence is judged against it, not against the plan alone.
+    let seenAfter = "";
+    let frontLogged = false;
     if (row.action === "update") {
       // Look again, so a release that is installed but hidden behind an older copy is remembered as such.
       let seen = "";
@@ -1783,6 +1784,7 @@ async function prefetchToolkit(root, deps = {}) {
           log(
             `${PREFIX} ok       ${row.id} ${front.version} is used first from now on (${front.dir}; the older copy stays installed)`,
           );
+          frontLogged = true;
         }
         // What was read before may come from another copy (one FRIDAY unpacked, a probe from before the update). The
         // copy PATH really finds first answers for itself: only an older answer from that file is a shadow.
@@ -1791,6 +1793,7 @@ async function prefetchToolkit(root, deps = {}) {
           if (frontSeen?.version) seen = frontSeen.version;
         }
       }
+      seenAfter = seen;
       const outcome = updateOutcome(
         result,
         row.to,
@@ -1824,12 +1827,27 @@ async function prefetchToolkit(root, deps = {}) {
         log(
           `${PREFIX} ok       ${row.id} ${row.from} stays installed; ${row.to} is out but its official installer did not finish (${String(result.vendorUpdateFailed).slice(0, 120)}); run npm run doctor to try again`,
         );
+      } else if (
+        row.action === "update" &&
+        result.upToDate &&
+        seenAfter &&
+        !newer(row.to, seenAfter)
+      ) {
+        // winget said "nothing newer" because the newest official copy is already here (put first on PATH above):
+        // the closing line says that, not what the row held before the update.
+        if (!frontLogged)
+          log(
+            `${PREFIX} ok       ${row.id} ${shortVersion(seenAfter)} is the newest official version and is installed`,
+          );
       } else if (row.action === "update" && result.upToDate) {
         // winget carries the newest release it knows; a vendor release can be ahead of it.
+        const feedWhy = String(feedFailureOf(row.id) || "");
         log(
           wingetOnlyReason(row.id)
             ? `${PREFIX} ok       ${row.id} ${row.from} is the newest version winget offers; ${row.to} is out, but ${wingetOnlyReason(row.id)}, so nothing was changed`
-            : `${PREFIX} ok       ${row.id} ${row.from} is the newest version winget offers; ${row.to} is not in winget yet and no official release feed gave an installer, so nothing was changed`,
+            : feedWhy
+              ? `${PREFIX} ok       ${row.id} ${row.from} stays installed; ${row.to} is the newest official release, but its installer could not be resolved (${feedWhy.slice(0, 120)}); setup tries again on the next run, npm run doctor retries now`
+              : `${PREFIX} ok       ${row.id} ${row.from} is the newest version winget offers; ${row.to} is not in winget yet and no official release feed gave an installer, so nothing was changed`,
         );
       } else if (row.action !== "update" && result.upToDate) {
         // winget answered "nothing to do": the tool was already here and current.
@@ -1950,7 +1968,18 @@ async function prefetchToolkit(root, deps = {}) {
         // A tool this PC does not fit is not part of its plan: no skipped row, only the plan decisions.
         { root },
       );
-    if (stamps && !failed.length) stamps.record("agent-tools", { root, by });
+    if (stamps && !failed.length)
+      // The stamp carries what is present, so a later run that verifies it again reports them KEPT with the real number.
+      stamps.record("agent-tools", {
+        root,
+        by,
+        counts: {
+          installed: 0,
+          kept: rows.filter((row) => row.ok && !row.skipped).length,
+          skipped: 0,
+          failed: 0,
+        },
+      });
     else stamps?.clear("agent-tools", { root });
   } catch {
     /* the stamp is best effort */

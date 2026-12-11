@@ -236,7 +236,9 @@ const runInstaller = (deps = {}) => {
     (process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "electron", "Cache") : "");
   // A zip that is already in the cache is only unpacked: the live row would call the unpacked files a download and give them a
   // speed, so that run goes without the live row (same hard limit) and its closing row says "unpacked" (reportCachedArchive).
-  const watched = [cache, path.join(electronDir, "dist")].filter(Boolean);
+  // Only the cache is watched: the zip in it is the download. The unpacked files in `dist` are the same bytes again (the two
+  // added gave 309.7 MB for a 158.5 MB zip), and unpacking is not a transfer.
+  const watched = [cache].filter(Boolean);
   const limit = { limit: "electron" };
   const unpackOnly = Boolean(deps.cachedBefore);
   const withActivityCommand =

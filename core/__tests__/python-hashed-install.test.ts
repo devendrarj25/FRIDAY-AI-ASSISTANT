@@ -96,6 +96,8 @@ describe("hashedKernelInstall and installWithMethods in setup-python", () => {
     report?: unknown;
     dryStatus?: number;
     installStatus?: number;
+    dry?: (args: string[]) => { status: number; stderr?: string };
+    files?: Record<string, string>;
     onnx?: { gpu: { name: string; version: string }[]; plain: boolean };
   }) => {
     const dir = tmp();
@@ -105,7 +107,8 @@ describe("hashedKernelInstall and installWithMethods in setup-python", () => {
     const fs = {
       mkdirSync: () => undefined,
       rmSync: () => undefined,
-      readFileSync: () => {
+      readFileSync: (file: string) => {
+        if (opts.files && file in opts.files) return opts.files[file];
         if (opts.report === undefined) throw new Error("no report");
         return JSON.stringify(opts.report);
       },
@@ -137,7 +140,10 @@ describe("hashedKernelInstall and installWithMethods in setup-python", () => {
     );
     const made = make(
       () => engines,
-      (_e: string, args: string[]) => (calls.push(args), { status: opts.dryStatus ?? 0 }),
+      (_e: string, args: string[]) => (
+        calls.push(args),
+        opts.dry ? opts.dry(args) : { status: opts.dryStatus ?? 0 }
+      ),
       (_e: string, args: string[]) => (calls.push(args), { status: opts.installStatus ?? 0 }),
       (l: string) => logs.push(l),
       fs,
@@ -225,6 +231,95 @@ describe("hashedKernelInstall and installWithMethods in setup-python", () => {
     });
     expect(harness({}).hashedKernelInstall(["-r", "r"], {})).toMatchObject({ done: false });
   });
+  const pinTail = (call: string[]) => call[call.indexOf("-r") + 1] ?? "";
+  const pyAutoGuiError =
+    "ERROR: Could not find a version that satisfies the requirement PyAutoGUI>=0.9.54 (from versions: none)";
+
+  it("one source-only package no longer drops the whole list: the rest stays SHA-256 pinned and the package is left to pip", () => {
+    const h = harness({
+      report: { install: [item("fastapi", "0.165.1", "a".repeat(64))] },
+      files: { "req.txt": "fastapi>=0.1\nPyAutoGUI>=0.9.54\nrequests\n" },
+      dry: (args) =>
+        args.some((a) => a === "req.txt") ? { status: 1, stderr: pyAutoGuiError } : { status: 0 },
+    });
+    const out = h.hashedKernelInstall(["-r", "req.txt"], { what: "capability packages" }) as Out & {
+      leftover?: string[];
+    };
+    expect(out).toMatchObject({ done: true, count: 1, leftover: ["PyAutoGUI>=0.9.54"] });
+    // The resolution was repeated without the requirement pip named, and the install stays --require-hashes --no-deps.
+    const resolves = h.calls.filter((c: string[]) => c.includes("--dry-run"));
+    expect(resolves).toHaveLength(2);
+    expect(h.written["kernel-resolvable.txt"]).toBe("fastapi>=0.1\nrequests\n");
+    expect(h.calls.at(-1)).toEqual(expect.arrayContaining(["--require-hashes", "--no-deps"]));
+    expect(pinTail(h.calls.at(-1)!)).toMatch(/kernel-pinned\.txt$/);
+    expect(h.written["kernel-pinned.txt"]).toBe(
+      `fastapi==0.165.1 --hash=sha256:${"a".repeat(64)}\n`,
+    );
+    const said = h.logs.join("\n");
+    expect(said).toMatch(/NOTE 1 of 3 capability packages has no wheel on PyPI \(PyAutoGUI\)/);
+    expect(said).toMatch(/not hash-checked; the other 1 wheels are SHA-256 checked/);
+  });
+
+  it("a requirement that fails only through a dependency is found by resolving the roots one at a time", () => {
+    // eslint-disable-next-line prefer-const
+    let h: ReturnType<typeof harness>;
+    const dry = (args: string[]) => {
+      if (args.includes("req.txt"))
+        return { status: 1, stderr: "ERROR: No matching distribution found for pytweening" };
+      // The one-root check fails for the root that needs pytweening; the final resolution passes.
+      if (args.some((a) => /kernel-root-check/.test(a)))
+        return { status: /toolkit-a/.test(h.written["kernel-root-check.txt"] ?? "") ? 1 : 0 };
+      return { status: 0 };
+    };
+    h = harness({
+      report: { install: [item("fastapi", "0.165.1", "a".repeat(64))] },
+      files: { "req.txt": "fastapi\ntoolkit-a\n" },
+      dry,
+    });
+    expect(h.hashedKernelInstall(["-r", "req.txt"], {})).toMatchObject({
+      done: true,
+      leftover: ["toolkit-a"],
+    });
+    expect(h.written["kernel-resolvable.txt"]).toBe("fastapi\n");
+  });
+
+  it("when every requirement fails, or the list is not a plain -r file, the old 'cannot be pinned' answer stays and says what pip said", () => {
+    const all = harness({
+      files: { "req.txt": "PyAutoGUI>=0.9.54\n" },
+      dry: () => ({ status: 1, stderr: pyAutoGuiError }),
+    });
+    expect(all.hashedKernelInstall(["-r", "req.txt"], {})).toMatchObject({
+      done: false,
+      reason: expect.stringMatching(
+        /could not resolve a wheel for every package \(Could not find a version that satisfies the requirement PyAutoGUI/,
+      ),
+    });
+    const spec = harness({ dry: () => ({ status: 1, stderr: pyAutoGuiError }) });
+    expect(spec.hashedKernelInstall(["PyAutoGUI>=0.9.54"], {})).toMatchObject({ done: false });
+  });
+
+  it("a hash-free package inside a resolved closure is left to pip too, never the whole closure", () => {
+    const sdist = item(
+      "legacy",
+      "1",
+      "a".repeat(64),
+      "https://files.pythonhosted.org/legacy-1.tar.gz",
+    );
+    const h = harness({ report: { install: [item("fastapi", "0.165.1", "a".repeat(64)), sdist] } });
+    expect(h.hashedKernelInstall(["-r", "r"], { what: "kernel requirements" })).toMatchObject({
+      done: true,
+      leftover: ["legacy"],
+    });
+  });
+
+  it("installWithMethods hands the leftover to plain pip after the pinned install, and a mismatch is still never retried unpinned", () => {
+    expect(installer).toMatch(/pinned\.leftover\?\.length/);
+    expect(installer).toMatch(/unhashed: true/);
+    expect(installer.indexOf("if (pinned.failed) return false;")).toBeLessThan(
+      installer.indexOf("pinned.leftover"),
+    );
+  });
+
   it("a pinned install that fails stays failed: it is never retried without the hashes", () => {
     const h = harness({
       report: { install: [item("fastapi", "0.165.1", "a".repeat(64))] },

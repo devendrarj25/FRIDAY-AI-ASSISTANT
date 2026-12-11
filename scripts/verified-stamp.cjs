@@ -337,9 +337,16 @@ function fresh(name, maxMinutes = DEFAULT_MINUTES, { root, now = Date.now(), fin
 /**
  * Every stamp of this PC as `{ name: { at, by, counts?, skipped? } }`, newest rules of `fresh` applied: a stamp from
  * another PC (fingerprint differs), from the future or older than `since` (an ISO time, a number of ms or "") is left
- * out. The input of the closing table of `npm run setup`.
+ * out. The input of the closing table of `npm run setup`. `trustFingerprint` reads only (the closing table reports; the
+ * producers judged freshness with their own fingerprint, which a stage with its own inputs never shares with the hardware one).
  */
-function readStamps({ root, since = "", now = Date.now(), fingerprint } = {}) {
+function readStamps({
+  root,
+  since = "",
+  now = Date.now(),
+  fingerprint,
+  trustFingerprint = false,
+} = {}) {
   const file = stampFile(root);
   if (!file) return {};
   const floor = since ? (Number.isFinite(Number(since)) ? Number(since) : Date.parse(since)) : 0;
@@ -349,7 +356,8 @@ function readStamps({ root, since = "", now = Date.now(), fingerprint } = {}) {
     const then = Date.parse(stamp.at);
     if (!Number.isFinite(then) || then > now || (Number.isFinite(floor) && then < floor)) continue;
     const expected = fingerprint === undefined ? stageFingerprint(name) : fingerprint;
-    if (stamp.fingerprint && expected && stamp.fingerprint !== expected) continue;
+    if (!trustFingerprint && stamp.fingerprint && expected && stamp.fingerprint !== expected)
+      continue;
     out[name] = {
       at: stamp.at,
       by: String(stamp.by || "setup"),

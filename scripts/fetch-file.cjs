@@ -652,7 +652,7 @@ function makeReporter(
   const board = require("./download-board.cjs");
   const { rollingSpeed } = require("./live-console.cjs");
   const { hideCursor, showCursor } = require("./console-probe.cjs");
-  const { consoleWidth, fit: fitText } = require("./console-table.cjs");
+  const { consoleWidth, fit: fitText, shortId } = require("./console-table.cjs");
   const tty = Boolean(stream && stream.isTTY);
   const colour = board.colourWanted(stream, env);
   const idWidth = Math.min(NAME_WIDTH, Math.max(8, label.length));
@@ -683,7 +683,7 @@ function makeReporter(
       showCursor(stream);
       board.reportDownloadDone(
         {
-          id: label.slice(0, NAME_WIDTH),
+          id: shortId(label, NAME_WIDTH),
           state: "done",
           bytesTotal: bytes,
           seconds,
@@ -713,7 +713,7 @@ function makeReporter(
         : 0;
     const row = board.renderRow(
       {
-        id: label.slice(0, NAME_WIDTH),
+        id: shortId(label, NAME_WIDTH),
         state: "running",
         percent,
         bytesDone: progress.bytesDone,

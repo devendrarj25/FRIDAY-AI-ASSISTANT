@@ -643,9 +643,10 @@ function summaryLine({
   plain = false,
   state = "done",
   width = 0,
+  sizeWord = "",
 }) {
   const took = clock(ms);
-  const size = sizeText(bytes);
+  const size = `${sizeWord}${sizeText(bytes)}`;
   const rate = Number(speed) > 0 ? ` · ${formatBytes(speed)}/s` : "";
   const word = state === "kept" ? "KEPT" : state === "updated" ? "UPDATED" : "DONE";
   const detail = `  ${word} in ${took}${size ? ` · ${size}` : ""}${size ? rate : ""}${sha ? " · sha256 ok" : ""}`;
@@ -679,6 +680,23 @@ function summaryLine({
 const MINUTE = 60_000;
 /** The growth of a step is a download speed only when it was measured over at least this long. */
 const MIN_SPEED_SPAN_MS = 2000;
+/** ...and only when that growth spans most of the step: resolving, unpacking and compiling around a short burst of disk writes is not download time. */
+const MIN_SPEED_SHARE = 0.6;
+/** No line this PC has reaches this rate over the network; a reading above it is a disk burst, not a speed. */
+const MAX_PLAUSIBLE_BPS = 120e6;
+/** Steps that unpack or install what they fetched: the folder growth is the installed size, never a download rate. */
+const INSTALL_KINDS = new Set(["pip", "npm-ci", "winget", "vendor-installer", "ollama-install"]);
+/**
+ * The closing speed of a step from the growth of its watched folders, in bytes per second; 0 when it cannot be told. Only a
+ * transfer step has one, only when the growth spans most of the step's time, and never above what a line can carry.
+ */
+function growthSpeed({ ms, bytes, first, last, kind }) {
+  if (INSTALL_KINDS.has(kind) || !first || !last) return 0;
+  const span = last - first.at;
+  if (span < MIN_SPEED_SPAN_MS || span < ms * MIN_SPEED_SHARE) return 0;
+  const speed = (bytes - first.bytes) / (span / 1000);
+  return speed > 0 && speed <= MAX_PLAUSIBLE_BPS ? speed : 0;
+}
 /**
  * The limits of a step, in one table. `idleMs`: no output, no growth in the watched folders and no CPU for this long
  * ends the step (the caller then tries the next source). `hardMs`: the longest the step may run at all. A model
@@ -1333,8 +1351,13 @@ function runLive({
           live.write(tint(line), kind === "err" ? process.stderr : stream);
       }
       // A step that finished at once and moved nothing needs no summary; one that moved bytes always has its closing row.
-      const span = growth.first && growth.last ? growth.last - growth.first.at : 0;
-      const speed = span >= MIN_SPEED_SPAN_MS ? (bytes - growth.first.bytes) / (span / 1000) : 0;
+      const speed = growthSpeed({
+        ms,
+        bytes,
+        first: growth.first,
+        last: growth.last,
+        kind: limit,
+      });
       live.stop(
         ms > 1500 || !ok || bytes > 0
           ? summaryLine({
@@ -1345,6 +1368,7 @@ function runLive({
               code: status,
               speed,
               plain: logMode,
+              ...(INSTALL_KINDS.has(limit) && bytes > 0 ? { sizeWord: "installed " } : {}),
             })
           : "",
       );
@@ -1526,6 +1550,8 @@ module.exports = {
   LogLine,
   Watchdog,
   STEP_LIMITS,
+  growthSpeed,
+  INSTALL_KINDS,
   limitsFor,
   tripMessage,
   killTree,

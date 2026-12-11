@@ -712,10 +712,21 @@ if (!wantsPhase("runtimes")) {
   finishRun();
   return;
 }
+/** A stage that verified as present in this run counts KEPT with the number its stamp recorded, never as nothing (and never DONE). */
+function tallyVerified(name, hit) {
+  const present = (Number(hit?.counts?.installed) || 0) + (Number(hit?.counts?.kept) || 0);
+  if (present > 0)
+    verifiedStamp.tally(
+      name,
+      { installed: 0, kept: present, skipped: 0, bytes: 0 },
+      { root: noticeRoot() },
+    );
+}
 const stillVerified = runtimesStillVerified();
 if (stillVerified.reuse) {
   python = venvPython;
   console.log(verifiedStamp.stageLine("runtimes", stillVerified.hit));
+  tallyVerified("runtimes", stillVerified.hit);
   onnxBefore = installedOnnxRuntimes();
   finishRun();
   return;
@@ -1188,6 +1199,19 @@ function exitIfPipStopped() {
 function installWithMethods(extra, options = {}) {
   // pip already hit its limit in this run: no further pip call starts (each would spend another half hour).
   if (pipHardStopped) return false;
+  // A pinned bundle (`options.bundle`): its wheels come first through the parallel pool, pip installs them from there.
+  if (options.bundle && !options.wheelhouse) {
+    const house = prefetchBundleWheels([options.bundle]);
+    try {
+      return installWithMethods(extra, {
+        ...options,
+        bundle: undefined,
+        ...(house ? { wheelhouse: house.dir } : {}),
+      });
+    } finally {
+      dropBundleWheels(house);
+    }
+  }
   // `options.satisfied`: the packages of this list that the venv already holds. Nothing is left to install, so pip is not
   // run at all (it would put the CPU `onnxruntime` wheel beside the GPU one that chromadb and faster-whisper do not see).
   if (options.satisfied) {
@@ -1205,7 +1229,17 @@ function installWithMethods(extra, options = {}) {
     !extra.some((a) => /^--(require-hashes|force-reinstall|no-deps)$/.test(a))
   ) {
     const pinned = hashedKernelInstall(extra, options);
-    if (pinned.done) return !pinned.failed;
+    if (pinned.done) {
+      if (pinned.failed) return false;
+      // The packages that publish no wheel were left out of the pinned list on purpose: pip installs them now (their
+      // dependencies that have wheels are already in place), and the log has said that they are not hash-checked.
+      if (pinned.leftover?.length)
+        return installWithMethods(pinned.leftover, {
+          what: `${options.what || "packages"} without a wheel`,
+          unhashed: true,
+        });
+      return true;
+    }
     log(
       `NOTE ${options.what || "these packages"} cannot be pinned by SHA-256 (${pinned.reason}); pip resolves them itself and their files are not hash-checked by FRIDAY`,
     );
@@ -1213,6 +1247,21 @@ function installWithMethods(extra, options = {}) {
   const methods = options.preferBinaryFirst
     ? pipMethods(extra).filter((method) => !method.args.includes("--only-binary=:all:"))
     : pipMethods(extra);
+  // Pinned wheels already fetched in parallel (scripts/fetch-file.cjs, each SHA-256 checked) install from that folder
+  // first; pip's own methods below stay the fallback.
+  if (options.wheelhouse) {
+    methods.unshift({
+      label: "wheels fetched in parallel (SHA-256 checked)",
+      args: [
+        ...base,
+        "--no-index",
+        "--find-links",
+        options.wheelhouse,
+        "--only-binary=:all:",
+        ...extra,
+      ],
+    });
+  }
   if (upgradeDue && !options.noUpgrade) {
     methods.unshift({
       label: "newest releases from PyPI (checked once per run)",
@@ -1426,23 +1475,39 @@ function hashedKernelInstall(extra, options = {}) {
   } catch {
     /* the report is written by pip below */
   }
-  const dry = capture(
-    python,
-    [
-      ...base.slice(0, 4),
-      ...(upgrading ? ["--upgrade"] : []),
-      ...base.slice(4),
-      "--only-binary=:all:",
-      "--dry-run",
-      "--quiet",
-      "--report",
-      reportFile,
-      ...extra,
-    ],
-    { timeout: 600_000, env: { ...process.env, ...quietPip } },
-  );
-  if (dry.status !== 0)
-    return { done: false, reason: "pip could not resolve a wheel for every package" };
+  const dryRun = (list) =>
+    capture(
+      python,
+      [
+        ...base.slice(0, 4),
+        ...(upgrading ? ["--upgrade"] : []),
+        ...base.slice(4),
+        "--only-binary=:all:",
+        "--dry-run",
+        "--quiet",
+        "--report",
+        reportFile,
+        ...list,
+      ],
+      { timeout: 600_000, env: { ...process.env, ...quietPip } },
+    );
+  let dry = dryRun(extra);
+  // Packages left out of the pinned list because they publish no wheel (PyAutoGUI and its helpers are source-only): the
+  // rest is still hash-pinned, and these are installed by pip afterwards.
+  let leftover = [];
+  let leftoverTotal = 0;
+  if (dry.status !== 0) {
+    const part = partialHashPlan(extra, dry, dryRun, { fs, path, dir });
+    if (!part)
+      return {
+        done: false,
+        reason: `pip could not resolve a wheel for every package${
+          lastPipError(dry) ? ` (${lastPipError(dry)})` : ""
+        }`,
+      };
+    leftover = part.left;
+    leftoverTotal = part.total;
+  }
   let report = null;
   try {
     report = JSON.parse(fs.readFileSync(reportFile, "utf8"));
@@ -1452,12 +1517,23 @@ function hashedKernelInstall(extra, options = {}) {
   // The CPU onnxruntime wheel never goes over a GPU or DirectML build: it is left out of the resolved closure.
   report = runtime.withoutPlainOnnxRuntime(report, onnxBefore);
   const { lines, unhashed } = tables.hashedLinesFromReport(report);
-  if (unhashed.length)
-    return { done: false, reason: `no pinned wheel for ${unhashed.slice(0, 3).join(", ")}` };
+  // A package of the closure that has no pinnable file (a source archive, a direct URL) is left to pip, as a root.
+  if (unhashed.length) {
+    if (!lines.length)
+      return { done: false, reason: `no pinned wheel for ${unhashed.slice(0, 3).join(", ")}` };
+    leftover = [...leftover, ...unhashed];
+  }
+  if (leftover.length) {
+    const names = leftover.map((spec) => (/^[A-Za-z0-9][A-Za-z0-9._-]*/.exec(spec) || [spec])[0]);
+    log(
+      `NOTE ${leftoverTotal ? `${leftover.length} of ${leftoverTotal}` : leftover.length} ${options.what || "packages"} ${leftover.length === 1 ? "has" : "have"} no wheel on PyPI (${names.slice(0, 6).join(", ")}${names.length > 6 ? ", ..." : ""}): pip installs ${leftover.length === 1 ? "it" : "them"} and ${leftover.length === 1 ? "it is" : "they are"} not hash-checked; the other ${lines.length} wheels are SHA-256 checked`,
+    );
+  }
+  const left = leftover.length ? { leftover } : {};
   if (!lines.length) {
     // Everything is in place at the newest release the index lists: that is a finished check.
     if (upgrading) upgradeTried = true;
-    return { done: true, nothing: true };
+    return { done: true, nothing: true, ...left };
   }
   const file = path.join(dir, `${options.pinnedName || "kernel"}-pinned.txt`);
   fs.writeFileSync(file, `${lines.join("\n")}\n`);
@@ -1469,7 +1545,7 @@ function hashedKernelInstall(extra, options = {}) {
   // uv downloads the wheels in parallel (pip fetches one at a time over one connection) and checks the same hashes, so it
   // goes first when this PC has it; any failure goes on to pip's methods below with the same pinned list.
   const viaUv = uvPinnedInstall(file, options);
-  if (viaUv) return { done: true, count: lines.length };
+  if (viaUv) return { done: true, count: lines.length, ...left };
   // pip fetches one wheel at a time over one connection: the wheels come first through the parallel pool of
   // scripts/fetch-file.cjs (each checked against its SHA-256), and pip installs them from that folder. Any failure here
   // leaves pip's own methods below, unchanged.
@@ -1495,7 +1571,7 @@ function hashedKernelInstall(extra, options = {}) {
     log(`method: ${method.label}`);
     const startedAt = Date.now();
     const result = run(python, method.args);
-    if (result.status === 0) return { done: true, count: lines.length };
+    if (result.status === 0) return { done: true, count: lines.length, ...left };
     console.error(`[FRIDAY] method failed: ${method.label} (pip exit code ${result.status})`);
     if (pipHitHardLimit(result, startedAt)) {
       pipHardStopped = true;
@@ -1510,6 +1586,86 @@ function hashedKernelInstall(extra, options = {}) {
     }
   }
   return { done: true, failed: true };
+}
+
+/** pip's last `ERROR:` line of a failed run (what pip really said), shortened; "" when there is none. Pure. */
+function lastPipError(result) {
+  const lines = `${result?.stderr || ""}\n${result?.stdout || ""}`
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => /^ERROR:/.test(line))
+    .map((line) => line.replace(/^ERROR\s*:\s*/, ""));
+  return String(lines[lines.length - 1] || "").slice(0, 160);
+}
+
+/** The package pip names as the one it cannot resolve to a wheel, or "". Pure. */
+function pipFailureName(result) {
+  const text = `${result?.stderr || ""}\n${result?.stdout || ""}`;
+  const hit =
+    /Could not find a version that satisfies the requirement ([A-Za-z0-9][A-Za-z0-9._-]*)/i.exec(
+      text,
+    ) || /No matching distribution found for ([A-Za-z0-9][A-Za-z0-9._-]*)/i.exec(text);
+  return hit ? hit[1] : "";
+}
+
+/**
+ * The hash plan when pip cannot resolve a wheel for every requirement of a `-r file` list: the requirements it names are
+ * moved to a leftover set (installed by pip, not hash-checked) and the others are resolved again, until pip answers. A
+ * package that only a root needs (a source-only dependency) is found by resolving the roots one at a time. At most 8
+ * requirements are set aside; null when the list is not a plain `-r file`, nothing named can be found, or nothing would
+ * stay pinned. Returns `{ extra, left, total }`: the arguments for the pinned resolution, the lines set aside, the count.
+ */
+function partialHashPlan(extra, failed, dryRun, { fs, path, dir }) {
+  const at = extra.indexOf("-r");
+  if (at < 0 || !extra[at + 1]) return null;
+  let roots = [];
+  try {
+    roots = String(fs.readFileSync(extra[at + 1], "utf8"))
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith("#"));
+  } catch {
+    return null;
+  }
+  if (!roots.length || roots.some((line) => line.startsWith("-"))) return null;
+  const nameOf = (line) =>
+    ((/^[A-Za-z0-9][A-Za-z0-9._-]*/.exec(line) || [""])[0] || "")
+      .toLowerCase()
+      .replace(/[-_.]+/g, "-");
+  const withRoots = (lines, file) => {
+    fs.writeFileSync(file, `${lines.join("\n")}\n`);
+    return [...extra.slice(0, at + 1), file, ...extra.slice(at + 2)];
+  };
+  let kept = roots.slice();
+  const left = [];
+  let result = failed;
+  let probes = 0;
+  for (let round = 0; round < 8; round += 1) {
+    const bad = pipFailureName(result)
+      .toLowerCase()
+      .replace(/[-_.]+/g, "-");
+    if (!bad) return null;
+    let victims = kept.filter((line) => nameOf(line) === bad);
+    if (!victims.length) {
+      // A dependency of a requirement has no wheel: the requirement that needs it is the one that fails alone.
+      for (const line of kept) {
+        if (probes >= 40) break;
+        probes += 1;
+        if (dryRun(withRoots([line], path.join(dir, "kernel-root-check.txt"))).status !== 0) {
+          victims = [line];
+          break;
+        }
+      }
+    }
+    if (!victims.length) return null;
+    kept = kept.filter((line) => !victims.includes(line));
+    left.push(...victims);
+    if (!kept.length) return null;
+    const next = withRoots(kept, path.join(dir, "kernel-resolvable.txt"));
+    result = dryRun(next);
+    if (result.status === 0) return { extra: next, left, total: roots.length };
+  }
+  return null;
 }
 
 const voiceNames = new Set(runtime.VOICE_PACKAGES);
@@ -2354,7 +2510,7 @@ function gpuSmokeCheck() {
 }
 
 /** The pinned `name==version --hash=sha256:...` lines of one PIP_BUNDLES entry for Windows x64, or null when no pin fits. */
-function pinnedBundleLines(name) {
+function pinnedBundleLines(name, want = "lines") {
   if (!win || process.arch !== "x64") return null;
   try {
     const { PIP_BUNDLES, PINNED_WHEELS, planWheels } =
@@ -2371,10 +2527,66 @@ function pinnedBundleLines(name) {
       }),
     );
     const plan = planWheels(bundle, resolved);
-    return plan.ok ? plan.lines : null;
+    // `want` "plan": the whole plan (`lines` and `wheels` with name, SHA-256, size and address) for the parallel fetch.
+    return plan.ok ? (want === "plan" ? plan : plan.lines) : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * The wheels of pinned bundles fetched through the parallel pool of scripts/fetch-file.cjs (16 connections, resumable,
+ * each file checked against its SHA-256) into temporary/downloads/wheelhouse, so the pip install that follows only
+ * unpacks them. pip alone fetches one wheel at a time over one connection (1.3 GB took 3m16s). Returns the folder, or
+ * null when nothing was fetched or the pool did not finish (pip then downloads the wheels itself, as before).
+ */
+function prefetchBundleWheels(names, deps = {}) {
+  if (String((deps.env || process.env).FRIDAY_PIP_ONLY || "") === "1") return null;
+  const house = path.join(root, "temporary", "downloads", "wheelhouse");
+  const rows = [];
+  for (const name of names) {
+    for (const wheel of (deps.planOf || ((id) => pinnedBundleLines(id, "plan")))(name)?.wheels ||
+      []) {
+      if (
+        !/^https:\/\//i.test(String(wheel.url || "")) ||
+        !/^[a-f0-9]{64}$/.test(wheel.sha256 || "")
+      )
+        continue;
+      if (!/^[\w.+-]+\.whl$/i.test(String(wheel.name || ""))) continue;
+      rows.push({
+        url: wheel.url,
+        out: path.join(house, wheel.name),
+        sha256: wheel.sha256,
+        label: wheel.name,
+      });
+    }
+  }
+  if (!rows.length) return null;
+  const list = path.join(root, "temporary", "downloads", "bundle-wheels.json");
+  try {
+    fs.mkdirSync(house, { recursive: true });
+    fs.writeFileSync(list, JSON.stringify(rows));
+    const result = (deps.spawn || spawnSync)(
+      process.execPath,
+      [path.join(__dirname, "fetch-file.cjs"), "--files", list],
+      { stdio: "inherit", shell: false, cwd: root, env: process.env },
+    );
+    fs.rmSync(list, { force: true });
+    if (!result || result.error || result.status !== 0) {
+      console.error(
+        "[FRIDAY] the parallel wheel download did not finish; pip downloads the wheels itself",
+      );
+      return null;
+    }
+    return { dir: house, files: rows.map((row) => row.out) };
+  } catch {
+    return null;
+  }
+}
+
+/** Removes the wheels a bundle install used from the wheelhouse (they are scratch; pip's own cache keeps what it needs). */
+function dropBundleWheels(house) {
+  for (const file of house?.files || []) fs.rmSync(file, { force: true });
 }
 
 /** The pinned lines of the CUDA 12 speech libraries (ctranslate2 keeps CUDA 12 on every NVIDIA tier). */
@@ -2492,6 +2704,7 @@ function installGpuSpeechLibraries() {
     ok = installWithMethods(["--require-hashes", "--no-deps", "-r", file], {
       preferBinaryFirst: true,
       noUpgrade: true,
+      bundle: "cuda-libs",
     });
   } else {
     log(
@@ -2606,6 +2819,7 @@ function installTierLibraries(stack, { force = false } = {}) {
       !installWithMethods(["--require-hashes", "--no-deps", "-r", file], {
         preferBinaryFirst: true,
         noUpgrade: true,
+        bundle: name,
       })
     )
       return { ok: false, reason: `the ${bundle.id} did not install` };
@@ -3212,6 +3426,7 @@ function gpuLibsPhase() {
   });
   if (verdict.reuse) {
     console.log(verifiedStamp.stageLine(GPU_LIBS, hit));
+    tallyVerified(GPU_LIBS, hit);
     return;
   }
   verifiedStamp.clear(GPU_LIBS, { root: noticeRoot() });

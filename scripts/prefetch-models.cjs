@@ -1666,49 +1666,106 @@ async function ollamaSpeed(tag, fetchImpl, timeoutMs = 120000) {
  */
 const PULL_IDLE_MS = Math.max(15, Number(process.env.FRIDAY_OLLAMA_PULL_IDLE_S) || 60) * 1000;
 
+/** The speed of a pull is read over this long a window of the bytes that really arrived, so a stall reads 0 and a crawl reads its true rate. */
+const PULL_SPEED_WINDOW_MS = 25_000;
+/** Below this rate (bytes per second) no time left is promised; above 99 hours none is either. */
+const PULL_MIN_ETA_BPS = 10_000;
+const PULL_MAX_ETA_S = 99 * 3600;
+
 /**
  * Totals across the layers of one pull. Ollama reports each layer (the weights, the template, the licence) with its
  * own `digest`, `total` and `completed`; the bar needs the whole model: bytes done and total, speed, time left.
- * `now` is injectable so the speed is testable.
+ * The bar keeps the highest `completed` of each layer (it never steps back when Ollama retries a part), but the speed
+ * comes from what `completed` is now, over a sliding window, and starts from the first event (so bytes already on disk
+ * from an earlier run are never counted as just arrived). A window with no net growth reads 0 and promises no time left.
+ * The total grows as layers appear, so every event says `totalGrows`. `now` is injectable so the speed is testable.
  */
 function pullMeter(now = Date.now) {
   const layers = new Map();
-  const started = now();
-  let lastAt = started;
-  let lastBytes = 0;
-  let speed = 0; // bytes per second, smoothed
+  const samples = [];
+  let speed = 0; // bytes per second over the window
+  let measured = false;
   let held = 0; // bytes that were already there when each layer first appeared
   return (row) => {
     const key = String(row.digest || "layer");
-    const prev = layers.get(key) || { total: 0, completed: 0 };
+    const prev = layers.get(key) || { total: 0, completed: 0, latest: 0 };
+    const completed = Math.max(0, Number(row.completed) || 0);
     // What a layer already held when it was first seen is not this run's download (a resumed pull, a shared layer).
-    if (!layers.has(key)) held += Math.min(Number(row.completed) || 0, Number(row.total) || 0);
+    if (!layers.has(key)) held += Math.min(completed, Number(row.total) || 0);
     layers.set(key, {
       total: Math.max(prev.total, Number(row.total) || 0),
-      completed: Math.max(prev.completed, Number(row.completed) || 0),
+      completed: Math.max(prev.completed, completed),
+      latest: completed,
     });
     let total = 0;
     let done = 0;
+    let latestDone = 0;
     for (const layer of layers.values()) {
       total += layer.total;
       done += Math.min(layer.completed, layer.total || layer.completed);
+      latestDone += Math.min(layer.latest, layer.total || layer.latest);
     }
     const at = now();
-    if (at - lastAt >= 500 && done >= lastBytes) {
-      const instant = ((done - lastBytes) / (at - lastAt)) * 1000;
-      speed = speed > 0 ? speed * 0.7 + instant * 0.3 : instant;
-      lastAt = at;
-      lastBytes = done;
+    const fetched = Math.max(0, latestDone - held);
+    if (!samples.length || at - samples[samples.length - 1].at >= 250)
+      samples.push({ at, fetched });
+    while (samples.length > 1 && samples[1].at <= at - PULL_SPEED_WINDOW_MS) samples.shift();
+    const span = at - samples[0].at;
+    if (span >= 500) {
+      measured = true;
+      speed = Math.max(0, (fetched - samples[0].fetched) / (span / 1000));
     }
-    const left = speed > 0 && total > done ? Math.round((total - done) / speed) : 0;
+    const left = speed >= PULL_MIN_ETA_BPS && total > done ? Math.round((total - done) / speed) : 0;
     return {
       progress: total > 0 ? (done / total) * 100 : 0,
       bytesDone: done,
       bytesTotal: total,
       bytesFetched: Math.max(0, done - held),
-      ...(speed > 0 ? { speedMbps: Number((speed / 1e6).toFixed(1)) } : {}),
-      ...(left > 0 ? { etaSeconds: left } : {}),
+      totalGrows: true,
+      ...(measured ? { speedMbps: Number((speed / 1e6).toFixed(4)) } : {}),
+      ...(left > 0 && left <= PULL_MAX_ETA_S ? { etaSeconds: left } : {}),
     };
+  };
+}
+
+/**
+ * Watches the rate of a pull and says, once, when it crawls: under 1 MB/s for 3 minutes with more than 20 minutes still to
+ * go. A calm note, never a failure; said again no sooner than 10 minutes later. Fed every meter event; `now` and `say` are
+ * injectable. The rate is the meter's (bytes fetched in this run), so a resumed pull is judged on what it fetched.
+ */
+function slowPullWatch({
+  tag,
+  say,
+  now = Date.now,
+  floorBps = 1e6,
+  afterMs = 180_000,
+  minLeftS = 1200,
+  repeatMs = 600_000,
+}) {
+  let slowSince = null;
+  let saidAt = null;
+  return (event) => {
+    if (typeof event?.speedMbps !== "number") return;
+    const bps = event.speedMbps * 1e6;
+    const at = now();
+    if (!(bps < floorBps)) {
+      slowSince = null;
+      return;
+    }
+    if (slowSince === null) slowSince = at;
+    if (at - slowSince < afterMs || (saidAt !== null && at - saidAt < repeatMs)) return;
+    const rest = Math.max(0, Number(event.bytesTotal) - Number(event.bytesDone));
+    const leftS = bps > 0 ? rest / bps : Infinity;
+    if (!(leftS > minLeftS)) return;
+    saidAt = at;
+    const rate = bps > 0 ? `${(bps / 1e6).toFixed(1)} MB/s` : "no new bytes";
+    const time =
+      Number.isFinite(leftS) && leftS <= PULL_MAX_ETA_S
+        ? ` would take about ${elapsedText(leftS)}`
+        : " has no time estimate yet";
+    say(
+      `[FRIDAY] INFO     ${tag} is arriving at ${rate}; the rest (${sizeLabel(rest)})${time}. A slow line to the registry is the usual cause (VPN, proxy, Wi-Fi, a busy disk or antivirus scanning). The pull goes on and keeps what is on disk; press Ctrl+C and run npm run setup again to continue it, or pull it later from Models.`,
+    );
   };
 }
 
@@ -2537,6 +2594,11 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
     let pulledBytes = 0;
     let metered = false;
     const pullStart = Date.now();
+    const slowNote = slowPullWatch({
+      tag: model.tag,
+      now: deps.now || Date.now,
+      say: (line) => (typeof deps.board?.say === "function" ? deps.board.say(line) : log(line)),
+    });
     try {
       result = await pullChatModel(model, {
         root,
@@ -2548,6 +2610,7 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
             metered = true;
             pulledBytes = Number(event.bytesFetched ?? event.bytesTotal);
           }
+          slowNote(event);
           progress(event);
         },
         onPayload: (payload) =>
@@ -4779,7 +4842,13 @@ function requiredBytesOf(plan) {
   return Math.max(0, planTotalBytes(plan) - own);
 }
 
-const placeOf = (device) => (device === "gpu" ? "GPU" : device === "split" ? "GPU+CPU" : "CPU");
+/** The words for where a model runs, one map for the plan WHY and the Speed gate row; the WHERE column (`whereOf`) reads the same device values. */
+const placeWords = (device) => {
+  const d = String(device || "cpu").toLowerCase();
+  if (d === "gpu" || d === "cuda") return "the GPU";
+  if (d === "split" || d === "hybrid") return "the GPU and CPU";
+  return "the CPU";
+};
 /** Actions of a plan package that mean this PC does not get it: the row is plan data (`decisions`), never printed. */
 const NOT_GOT = new Set(["skip", "none", "offer", "offer-upgrade"]);
 /** One byte text for the plan, the delta and the closing line: decimal, one decimal (`1.4 GB`, `820.0 MB`). */
@@ -5061,7 +5130,9 @@ function getsLines(plan, { width, env = process.env } = {}) {
   const offline = plan?.pc?.online === false && download === 0;
   // Bytes the total carries that no pick row names (the app packs, the toolkit, the Python wheels): one row, so the
   // rows add up to the total.
-  const unnamed = download - sum;
+  // Both sides are what still downloads: a pick that is already held (fetchBytes 0) is not taken off the total again.
+  const fetched = chosen.reduce((n, row) => n + (Number(row.fetchBytes ?? row.sizeBytes) || 0), 0);
+  const unnamed = download - fetched;
   if (!offline && unnamed >= 1e6)
     rows.push({
       role: "Packs and tools",
@@ -5141,7 +5212,7 @@ function planItems(plan, opts = {}) {
           there.has(String(model.tag).toLowerCase())
             ? `present ${model.tag}`
             : `${verb} ${verb === "pull" ? model.tag : chat.use || model.tag}`,
-          `${model.sizeGb} GB${model.quant ? ` ${model.quant}` : ""} on the ${placeOf(model.device)}`,
+          `${model.sizeGb} GB${model.quant ? ` ${model.quant}` : ""} on ${placeWords(model.device)}`,
         );
       row("Chat fast", chat.fastModel);
       row("Chat best", chat.bestModel);
@@ -5154,7 +5225,7 @@ function planItems(plan, opts = {}) {
     if (chat.speedGate && Number(chat.speedGate.minTokPerS) > 0)
       add(
         "Speed gate",
-        `${chat.speedGate.minTokPerS} tokens/s ${chat.device === "gpu" ? "on the GPU" : chat.device === "hybrid" ? "on the GPU and CPU" : "on the CPU"}`,
+        `${chat.speedGate.minTokPerS} tokens/s on ${placeWords(chat.device)}`,
         `measured after the pull; below it the chat model moves one step down${chat.speedGate.fallbackBest ? ` to ${chat.speedGate.fallbackBest}` : ""} and the slower one stays on disk`,
       );
     if (chat.tag && chat.numCtx)
@@ -6894,6 +6965,7 @@ module.exports = {
   ensureOllama,
   ollamaPull,
   pullMeter,
+  slowPullWatch,
   ollamaAnswers,
   firstGguf,
   findOllama,
@@ -7978,6 +8050,14 @@ async function thisPcPlan(root, options = {}) {
   // An Ollama update planned for this run is a download too: it counts in the same one number (0 when none is planned).
   const ollamaBytes = await ollamaUpdateBytes(root, env, options);
   const runtimes = platformRuntimes(root, env, options);
+  // One source for "already installed": the ledger says verified and the path it recorded is still there (the same read steps 5, 6 and 7 use).
+  const ledgerHas = (id) => {
+    try {
+      return require("./setup-ledger.cjs").isVerified(`package:${id}`, { root });
+    } catch {
+      return false;
+    }
+  };
   const deps = (installedModels, llamaHeld = llamaHere) => ({
     root,
     env,
@@ -7986,6 +8066,9 @@ async function thisPcPlan(root, options = {}) {
       onnxruntime: onnxruntimeInstalled(env, { spawnSync: options.spawnSync }),
       onnxruntimeGpu: onnxruntimeGpuReady(env, { spawnSync: options.spawnSync }),
       llama: llamaHeld,
+      "cuda-libs": ledgerHas("cuda-libs"),
+      "cuda13-libs": ledgerHas("cuda13-libs"),
+      "cuda12-ort-libs": ledgerHas("cuda12-ort-libs"),
     },
     exists: options.exists || fs.existsSync,
     runtimes,

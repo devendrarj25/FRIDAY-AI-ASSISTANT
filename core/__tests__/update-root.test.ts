@@ -695,6 +695,7 @@ cp.spawnSync = function (cmd, args, ...rest) {
     // for the three-way merge (both listed in the snapshot first), and the half-applied ones of an update that was killed.
     expect(checkout).toEqual([
       'git(["checkout", "HEAD", "--", ...partialApply]',
+      'git(["checkout", "HEAD", "--", ...lockGenerated]',
       'git(["checkout", "HEAD", "--", ...localChanged]',
       'git(["checkout", "HEAD", "--", ...heldBack]',
     ]);
@@ -886,5 +887,49 @@ describe("npm runs through the shared Windows spawn helper", () => {
   it("runNpm resolves the exit code of the real npm, and 1 when it cannot start", async () => {
     expect(await upd.runNpm(["--version"], os.tmpdir())).toBe(0);
     expect(await upd.runNpm(["--version"], path.join(sandbox, "no-such-folder"))).toBe(1);
+  });
+});
+
+describe("update-root: package-lock.json written by setup is not an edit of the owner", () => {
+  const LOCK = "package-lock.json";
+  const trackLock = () => {
+    w.push(() => write(w.pusher, LOCK, '{"lockfileVersion":3,"n":1}\n'), "chore: lock");
+    git(w.root, "pull", "--ff-only");
+  };
+  it("a lockfile-only change does not refuse, and the file equals the new commit afterwards", async () => {
+    trackLock();
+    write(w.root, LOCK, '{"lockfileVersion":3,"n":"setup refreshed"}\n');
+    w.push(() => write(w.pusher, "src/app.txt", "two\n"));
+    const r = await run(w.root);
+    expect(r.code).toBe(0);
+    expect(fs.readFileSync(path.join(w.root, LOCK), "utf8")).toBe('{"lockfileVersion":3,"n":1}\n');
+    expect(fs.readFileSync(path.join(w.root, "src/app.txt"), "utf8")).toBe("two\n");
+    expect(fs.readFileSync(path.join(r.snapshot, "local-changes.patch"), "utf8")).toMatch(
+      /setup refreshed/,
+    );
+    expect(
+      r.rows.some(
+        (row: { what: string; state: string }) => row.what === LOCK && row.state === "DONE",
+      ),
+    ).toBe(true);
+  });
+  it("the lockfile changed upstream too is taken from the new commit, never merged or flagged NEEDS YOU", async () => {
+    trackLock();
+    write(w.root, LOCK, '{"lockfileVersion":3,"n":"mine"}\n');
+    w.push(() => write(w.pusher, LOCK, '{"lockfileVersion":3,"n":2}\n'));
+    const r = await run(w.root);
+    expect(r.code).toBe(0);
+    expect(fs.readFileSync(path.join(w.root, LOCK), "utf8")).toBe('{"lockfileVersion":3,"n":2}\n');
+    expect(r.rows.some((row: { state: string }) => row.state === "NEEDS YOU")).toBe(false);
+  });
+  it("a lockfile plus another edited file still refuses without a flag", async () => {
+    trackLock();
+    write(w.root, LOCK, '{"lockfileVersion":3,"n":"setup refreshed"}\n');
+    write(w.root, "src/app.txt", "mine\n");
+    w.push(() => write(w.pusher, "package.json", '{"name":"x","version":"1.0.1"}\n'));
+    const r = await run(w.root);
+    expect(r.code).toBe(2);
+    expect(r.text).not.toMatch(/package-lock\.json[^\n]*tracked/);
+    expect(fs.readFileSync(path.join(w.root, "src/app.txt"), "utf8")).toBe("mine\n");
   });
 });

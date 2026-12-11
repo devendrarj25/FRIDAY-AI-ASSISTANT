@@ -114,6 +114,11 @@ describe("refreshing package-lock.json", () => {
       ["update", "--package-lock-only", "--no-audit", "--no-fund", "electron", "electron-builder"],
     ]);
     expect(lines).toHaveLength(1);
+    // The line says how to keep the changed lockfile and how to undo it.
+    expect(lines[0]).toMatch(/update:root saves a copy in its snapshot/);
+    expect(lines[0]).toMatch(/git checkout -- package-lock\.json/);
+    expect(lines[0]).toMatch(/git checkout -- package-lock\.json/);
+    expect(lines[0]).toMatch(/npm run update:root/);
     expect(ledger.items[mod.LEDGER_ID]).toMatchObject({
       state: "verified",
       action: "update",
