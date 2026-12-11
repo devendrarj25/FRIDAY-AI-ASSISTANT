@@ -31,6 +31,7 @@ import {
   type ReactNode,
 } from "react";
 import { BootScreen } from "@/components/friday/BootScreen";
+import { PermissionsFirstRun } from "@/components/friday/PermissionsPanel";
 import { ImportBar } from "@/components/friday/ImportBar";
 import { TitleStrip } from "@/components/friday/TitleStrip";
 import {
@@ -238,6 +239,7 @@ export function AppShell(props: AppShellProps) {
       <AfterBoot>
         <CharacterLinkHost />
         <BackgroundStartupNote />
+        <PermissionsFirstRun />
       </AfterBoot>
       <AppShellChrome>{props.children}</AppShellChrome>
     </>

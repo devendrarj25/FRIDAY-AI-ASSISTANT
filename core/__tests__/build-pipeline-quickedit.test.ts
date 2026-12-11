@@ -126,7 +126,11 @@ describe("build-windows.cmd switches QuickEdit off for the build and restores it
   });
 
   it("restores the console on every way out, and a failed switch never stops the build", () => {
-    const exits = cmd.split(/\r?\n/).filter((line) => /\bexit \/b\b/.test(line));
+    // the relaunch of a double-clicked start leaves before anything was switched: only exits after the switch matter
+    const all = cmd.split(/\r?\n/);
+    const switched = all.findIndex((line) => line.includes("-QuickEdit off"));
+    const exits = all.filter((line, at) => at > switched && /\bexit \/b\b/.test(line));
+    expect(switched).toBeGreaterThan(-1);
     for (const line of exits) {
       // an exit that follows the switch has to put the console back first (a subroutine call or the switch itself)
       if (line.includes("%FRIDAY_BUILD_CODE%") || line.includes("could not be opened")) continue;

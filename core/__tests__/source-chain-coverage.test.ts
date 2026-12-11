@@ -93,8 +93,12 @@ const KNOWN_GAPS = {
     reason:
       "scripts/setup-windows.ps1 (PowerShell, CMD chain) reads FRIDAY's own repos with a direct releases/latest call; the other JS sites were routed through resolveLatest and left this list",
     files: {
-      // The setup script (PowerShell, no access to the JS chain) reads FRIDAY's own two repos. Owner's call.
-      "scripts/setup-windows.ps1": 1,
+      // The setup script (PowerShell, no access to the JS chain) reads FRIDAY's own two repos. Owner's call. Two reads: the
+      // API once, and the github.com redirect (Get-GitHubLatestReleaseFromPages) the same lookup falls back to at once.
+      "scripts/setup-windows.ps1": 2,
+      // The in-app update check (electron/github-sync.cjs checkUpdate) of FRIDAY's own public repository, no token: when
+      // many TEST prereleases fill the release pages, one GitHub "latest release" read finds the newest stable build. One read.
+      "electron/github-sync.cjs": 1,
     } as Record<string, number>,
   },
 };

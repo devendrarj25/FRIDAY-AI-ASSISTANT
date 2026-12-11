@@ -1,0 +1,346 @@
+/**
+ * The stall journal (electron/stall-journal.cjs): every moment the main thread stopped pumping messages is recorded with
+ * what held it, in a bounded file, without arguments, environment or paths below the home folder. The clocks, timers and
+ * the file system are injected, so these tests need no Electron and no real wait.
+ */
+import { createRequire } from "node:module";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { TEMP_RM_OPTIONS } from "./helpers/temp-dir";
+
+const require_ = createRequire(import.meta.url);
+type Row = { t: string; kind: string; ms: number; phase: string; label?: string; where?: string };
+type Journal = {
+  arm: (o?: Record<string, unknown>) => boolean;
+  useDir: (dir: string) => void;
+  setPhase: (name: string) => void;
+  record: (entry: Record<string, unknown>) => void;
+  timeIpc: <T>(channel: string, work: () => T) => T;
+  flush: () => Promise<boolean>;
+  flushSync: () => boolean;
+  summary: () => {
+    armed: boolean;
+    count: number;
+    worstMs: number;
+    top: { label: string; ms: number } | null;
+    file: string;
+  };
+  disarm: () => void;
+  sample: () => void;
+};
+const mod = require_("../../electron/stall-journal.cjs") as {
+  createStallJournal: (o?: Record<string, unknown>) => Journal;
+  spawnLabel: (fn: string, args: unknown[]) => string;
+  fsLabel: (fn: string, args: unknown[]) => string;
+  whereFromStack: (stack: string) => string;
+  doctorRow: (summary: unknown) => { id: string; status: string; detail: string; fixable: boolean };
+  FILE_NAME: string;
+  ROTATED_NAME: string;
+  THRESHOLD_MS: number;
+};
+
+const made: string[] = [];
+const temp = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-stall-"));
+  made.push(dir);
+  return dir;
+};
+afterEach(() => {
+  while (made.length) fs.rmSync(made.pop()!, TEMP_RM_OPTIONS);
+});
+
+/** A clock the test moves by hand, and timers that never fire on their own. */
+function clock() {
+  let now = 0;
+  const timers: Array<{ fn: () => void; ms: number }> = [];
+  return {
+    hrtime: () => now,
+    wallClock: () => 1_700_000_000_000 + now,
+    advance: (ms: number) => (now += ms),
+    timers,
+    setIntervalImpl: (fn: () => void, ms: number) => {
+      timers.push({ fn, ms });
+      return { unref() {} };
+    },
+    setTimeoutImpl: (fn: () => void, ms: number) => {
+      timers.push({ fn, ms });
+      return { unref() {} };
+    },
+    clearIntervalImpl: () => undefined,
+    clearTimeoutImpl: () => undefined,
+  };
+}
+const rowsOf = (file: string): Row[] =>
+  fs
+    .readFileSync(file, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+
+describe("what is recorded", () => {
+  it("records a late sampler tick as loop-lag with the phase, and ignores a normal one", () => {
+    const c = clock();
+    const journal = mod.createStallJournal({ ...c });
+    expect(journal.arm({ fallbackDir: temp(), env: {} })).toBe(true);
+    journal.setPhase("loading-main");
+    c.advance(100);
+    journal.sample();
+    expect(journal.summary().count).toBe(0);
+    c.advance(100 + 900);
+    journal.sample();
+    const summary = journal.summary();
+    expect(summary.count).toBe(1);
+    expect(summary.worstMs).toBe(900);
+    journal.disarm();
+  });
+
+  it("times a synchronous call from its two clock reads: fast ones leave no row, slow ones name the program only", () => {
+    const c = clock();
+    const fakeChild = {
+      execFileSync: (_cmd: string, _args: string[]) => {
+        c.advance(40);
+        return "ok";
+      },
+      spawnSync: (_cmd: string) => {
+        c.advance(2400);
+        return { status: 0 };
+      },
+    };
+    const journal = mod.createStallJournal({ ...c });
+    journal.arm({ fallbackDir: temp(), childProcess: fakeChild, env: {} });
+    expect(
+      fakeChild.execFileSync("C:\\Windows\\System32\\powershell.exe", ["-Command", "secret"]),
+    ).toBe("ok");
+    expect(journal.summary().count).toBe(0);
+    fakeChild.spawnSync("C:\\Users\\someone\\tools\\nvidia-smi.exe --token=abc");
+    const summary = journal.summary();
+    expect(summary.count).toBe(1);
+    expect(summary.worstMs).toBe(2400);
+    expect(summary.top?.label).toBe("nvidia-smi");
+    journal.disarm();
+    // disarm puts the real functions back
+    expect(fakeChild.execFileSync.name).toBeDefined();
+  });
+
+  it("labels carry the program and at most one plain word, never a path, a URL or an argument value", () => {
+    expect(
+      mod.spawnLabel("execFileSync", [
+        "C:\\Windows\\System32\\powershell.exe",
+        ["-NoProfile", "-Command", "x"],
+      ]),
+    ).toBe("powershell -NoProfile");
+    expect(mod.spawnLabel("execFileSync", ["nvidia-smi", ["--query-gpu=name,memory.total"]])).toBe(
+      "nvidia-smi",
+    );
+    expect(mod.spawnLabel("execFileSync", ["tar", ["C:\\Users\\a\\b.zip"]])).toBe("tar");
+    expect(mod.spawnLabel("execFileSync", ["curl", ["https://example.com/?key=1"]])).toBe("curl");
+    expect(mod.spawnLabel("execSync", ["taskkill /pid 4 /F"])).toBe("taskkill");
+    // a file call keeps only the FILE NAME of its path
+    expect(
+      mod.fsLabel("readFileSync", ["C:\\Users\\someone\\AppData\\FRIDAY\\owned-pids.json"]),
+    ).toBe("readFileSync:owned-pids.json");
+    expect(mod.fsLabel("statSync", [12])).toBe("statSync");
+  });
+
+  it("names the first stack frame inside electron/ and nothing below the home folder", () => {
+    const stack = [
+      "Error",
+      "    at timedCall (C:\\Users\\someone\\AppData\\Local\\Programs\\FRIDAY\\resources\\app.asar\\electron\\stall-journal.cjs:200:9)",
+      "    at execFileSync (node:child_process:900:1)",
+      "    at inspectProcesses (C:\\Users\\someone\\AppData\\Local\\Programs\\FRIDAY\\resources\\app.asar\\electron\\app-lifecycle.cjs:386:20)",
+      "    at C:\\Users\\someone\\AppData\\Local\\Programs\\FRIDAY\\resources\\app.asar\\electron\\main.cjs:1984:3",
+    ].join("\n");
+    expect(mod.whereFromStack(stack)).toBe("electron/app-lifecycle.cjs:386");
+    expect(mod.whereFromStack("Error\n    at f (/home/someone/project/other.js:7:1)")).toBe(
+      "other.js:7",
+    );
+    expect(mod.whereFromStack("")).toBe("");
+  });
+
+  it("times the synchronous part of an IPC handler and passes the result through", () => {
+    const c = clock();
+    const journal = mod.createStallJournal({ ...c });
+    journal.arm({ fallbackDir: temp(), env: {} });
+    expect(journal.timeIpc("voice:budget", () => 7)).toBe(7);
+    expect(journal.summary().count).toBe(0);
+    expect(
+      journal.timeIpc("diagram:ocr", () => {
+        c.advance(600);
+        return "x";
+      }),
+    ).toBe("x");
+    expect(journal.summary()).toMatchObject({ count: 1, worstMs: 600 });
+    expect(() =>
+      journal.timeIpc("boom", () => {
+        throw new Error("handler failed");
+      }),
+    ).toThrow("handler failed");
+    journal.disarm();
+  });
+});
+
+describe("where it is written", () => {
+  it("buffers until the FRIDAY folder is known, then appends to <root>/logs/main-stalls.jsonl", async () => {
+    const c = clock();
+    const root = temp();
+    const fallback = temp();
+    const journal = mod.createStallJournal({ ...c });
+    journal.arm({ fallbackDir: path.join(fallback, "logs"), env: {} });
+    journal.record({ kind: "loop-lag", ms: 400 });
+    expect(await journal.flush()).toBe(false);
+    expect(fs.existsSync(path.join(fallback, "logs"))).toBe(false);
+    journal.useDir(path.join(root, "logs"));
+    expect(await journal.flush()).toBe(true);
+    const rows = rowsOf(path.join(root, "logs", mod.FILE_NAME));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ kind: "loop-lag", ms: 400 });
+    expect(Object.keys(rows[0]!).sort()).toEqual(["kind", "ms", "phase", "t"]);
+    journal.disarm();
+  });
+
+  it("falls back to the user-data logs folder when the root never resolves", async () => {
+    const c = clock();
+    const fallback = temp();
+    const journal = mod.createStallJournal({ ...c });
+    journal.arm({ fallbackDir: path.join(fallback, "logs"), env: {} });
+    journal.record({ kind: "loop-lag", ms: 300 });
+    c.advance(16_000);
+    expect(await journal.flush()).toBe(true);
+    expect(rowsOf(path.join(fallback, "logs", mod.FILE_NAME))).toHaveLength(1);
+    journal.disarm();
+  });
+
+  it("keeps at most 200 rows in memory and drops the oldest", () => {
+    const c = clock();
+    const journal = mod.createStallJournal({ ...c });
+    journal.arm({ fallbackDir: temp(), env: {} });
+    for (let i = 0; i < 260; i += 1) journal.record({ kind: "loop-lag", ms: 200 + i });
+    expect(journal.summary().count).toBe(260);
+    const dir = temp();
+    journal.useDir(dir);
+    expect(journal.flushSync()).toBe(true);
+    const rows = rowsOf(path.join(dir, mod.FILE_NAME));
+    expect(rows).toHaveLength(200);
+    expect(rows[0]!.ms).toBe(260);
+    journal.disarm();
+  });
+
+  it("keeps the label table for the Doctor summary bounded: further labels are counted together as other", () => {
+    const c = clock();
+    const journal = mod.createStallJournal({ ...c });
+    journal.arm({ fallbackDir: temp(), env: {} });
+    for (let i = 0; i < 400; i += 1)
+      journal.record({ kind: "sync-fs", ms: 200, label: `readFileSync:f${i}` });
+    const summary = journal.summary();
+    expect(summary.count).toBe(400);
+    // 100 distinct labels, then everything else under one: the biggest "label" is the pile of the rest.
+    expect(summary.top?.label).toBe("other");
+    expect(summary.top?.ms).toBe(300 * 200);
+    journal.disarm();
+  });
+
+  it("is capped at 256 KB: the old rows rotate once to main-stalls.1.jsonl", async () => {
+    const c = clock();
+    const dir = temp();
+    const journal = mod.createStallJournal({ ...c, maxBytes: 2000 });
+    journal.arm({ fallbackDir: dir, env: {} });
+    journal.useDir(dir);
+    for (let round = 0; round < 3; round += 1) {
+      for (let i = 0; i < 12; i += 1)
+        journal.record({ kind: "loop-lag", ms: 500, label: "x".repeat(40) });
+      await journal.flush();
+    }
+    expect(fs.existsSync(path.join(dir, mod.ROTATED_NAME))).toBe(true);
+    expect(fs.statSync(path.join(dir, mod.FILE_NAME)).size).toBeLessThanOrEqual(2000 + 1500);
+    expect(fs.readdirSync(dir).sort()).toEqual([mod.FILE_NAME, mod.ROTATED_NAME].sort());
+    journal.disarm();
+  });
+
+  it("writes in one batched timer, not per row, and a failing disk never throws", async () => {
+    const c = clock();
+    const journal = mod.createStallJournal({
+      ...c,
+      fs: {
+        ...fs,
+        promises: { ...fs.promises, mkdir: () => Promise.reject(new Error("read-only")) },
+      },
+    });
+    journal.arm({ fallbackDir: temp(), env: {} });
+    journal.useDir(path.join(temp(), "logs"));
+    journal.record({ kind: "loop-lag", ms: 200 });
+    journal.record({ kind: "loop-lag", ms: 210 });
+    expect(c.timers.filter((t) => t.ms === 2000)).toHaveLength(1);
+    await expect(journal.flush()).resolves.toBe(false);
+    journal.disarm();
+  });
+});
+
+describe("when it is off", () => {
+  it("stays off for the harness runs and when switched off, and costs nothing then", () => {
+    for (const env of [
+      { FRIDAY_BOOT_SELFTEST: "1" },
+      { FRIDAY_READINESS: "1" },
+      { FRIDAY_STALL_JOURNAL: "0" },
+    ]) {
+      const c = clock();
+      const journal = mod.createStallJournal({ ...c });
+      expect(journal.arm({ fallbackDir: temp(), env })).toBe(false);
+      expect(c.timers).toHaveLength(0);
+      expect(journal.timeIpc("x", () => 1)).toBe(1);
+    }
+  });
+
+  it("wraps and restores the real file functions only while armed", () => {
+    const c = clock();
+    const target = { readFileSync: () => "a", statSync: () => ({ size: 1 }) };
+    const probe = mod.createStallJournal({ ...c, fs: { ...fs, ...target, promises: fs.promises } });
+    probe.arm({ fallbackDir: temp(), env: {} });
+    probe.disarm();
+    expect(probe.summary().armed).toBe(false);
+  });
+});
+
+describe("the Doctor row", () => {
+  it("is informational, says where the journal is, and reports the count, the worst and the top label", () => {
+    const off = mod.doctorRow({ armed: false, count: 0, file: "" });
+    expect(off).toMatchObject({ id: "main-thread-stalls", status: "Ready", fixable: false });
+    expect(off.detail).toContain("main-stalls.jsonl");
+    const calm = mod.doctorRow({
+      armed: true,
+      count: 0,
+      file: "C:\\FRIDAY\\logs\\main-stalls.jsonl",
+    });
+    expect(calm.detail).toContain("no main-thread stall");
+    expect(calm.detail).toContain("C:\\FRIDAY\\logs\\main-stalls.jsonl");
+    const busy = mod.doctorRow({
+      armed: true,
+      count: 3,
+      worstMs: 2400,
+      top: { label: "powershell", ms: 3000 },
+      file: "C:\\FRIDAY\\logs\\main-stalls.jsonl",
+    });
+    expect(busy.status).toBe("Ready");
+    expect(busy.detail).toMatch(/3 main-thread stalls/);
+    expect(busy.detail).toContain("worst 2400 ms");
+    expect(busy.detail).toContain("powershell");
+  });
+});
+
+describe("how the app uses it", () => {
+  const read = (file: string) => fs.readFileSync(path.join(__dirname, "..", "..", file), "utf8");
+  it("is armed by the bootstrap before main.cjs, gets the root's logs folder, times IPC handlers and shows in the Doctor", () => {
+    const boot = read("electron/bootstrap.cjs");
+    expect(boot.indexOf("armStallJournal(app, env);")).toBeLessThan(boot.indexOf("early.create("));
+    expect(boot).toContain("journal.flushSync()");
+    const main = read("electron/main.cjs");
+    expect(main).toContain('stallJournal.shared.useDir(path.join(root, "logs"))');
+    expect(main).toContain("onMilestone: (name) => stallJournal.setPhase(name)");
+    expect(main).toContain("stallJournal.doctorRow(stallJournal.shared.summary())");
+    expect(read("electron/ipc-timeout.cjs")).toContain(
+      "stallJournal.timeIpc(budget.channel, work)",
+    );
+    expect(mod.THRESHOLD_MS).toBe(150);
+  });
+});

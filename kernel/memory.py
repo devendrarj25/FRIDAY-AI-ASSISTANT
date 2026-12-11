@@ -207,6 +207,17 @@ def _repair_chroma_model_cache() -> None:
         _CACHE_LOCK.release()
 
 
+def _import_chromadb():
+    import chromadb
+
+    return chromadb
+
+
+def _open_collection(chromadb, path: Path):
+    """Opens (or creates) the store and its collection. Blocking: always called through a worker thread."""
+    return chromadb.PersistentClient(path=str(path)).get_or_create_collection("friday")
+
+
 def _must_propagate(exc: BaseException) -> bool:
     """A native Chroma failure can derive from BaseException (a Rust panic does); stopping, Ctrl+C and cancellation
     must still pass through."""
@@ -646,15 +657,19 @@ class VectorMemory:
     async def open(self) -> None:
         """Open the vector store. Missing/broken Chroma degrades to the local
         numpy index instead of stopping recall or the kernel from starting."""
+        # Opened after the socket is listening: until Chroma answers, the local index takes any record written, and
+        # the fold below brings those back in. Recall and remember never wait for the import.
+        if self.fallback is None:
+            self._open_fallback()
         try:
-            import chromadb
+            # The import takes seconds on a slow PC and holds the interpreter: on the event loop it would freeze
+            # /health and every request for as long, which is the wait this late open exists to avoid.
+            chromadb = await asyncio.to_thread(_import_chromadb)
         except ImportError:
             log.info("chromadb not installed - using local vector index")
-            self._open_fallback()
             return
         except Exception as exc:  # a broken install (missing DLL, wrong binary): memory stays available
             log.warning("chromadb could not be loaded (%s) - using local vector index", exc)
-            self._open_fallback()
             return
         _point_chroma_model_cache()
         try:
@@ -668,16 +683,18 @@ class VectorMemory:
         except Exception as exc:  # the check is a courtesy, never a reason to stop
             log.warning("embedding model cache not checked (%s)", exc)
         try:
-            client = chromadb.PersistentClient(path=str(self.path))
-            self.collection = client.get_or_create_collection("friday")
+            self.collection = await asyncio.to_thread(_open_collection, chromadb, self.path)
         except BaseException as exc:  # corrupt store, locked file, a native panic ...
             if _must_propagate(exc):
                 raise
             log.warning("vector store unavailable (%s) - using local vector index", exc)
             self.collection = None
-            self._open_fallback()
+            if self.fallback is None:
+                self._open_fallback()
             return
-        # Records written to the local index while Chroma was down go back into Chroma on the first live turn.
+        # Records written to the local index while Chroma was down (or still opening) go back into Chroma on the
+        # first live turn. The index is closed again: the fold reads its file, and a later failure reopens it.
+        self.fallback = None
         self._merge_needed = self._fallback_file().exists() and self._fallback_file().stat().st_size > 0
         # Load the embedding model now, on a daemon thread: the first spoken turn must not pay for it, and the
         # short-lived loop this runs on must not wait for it either.

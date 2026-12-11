@@ -21,7 +21,7 @@ import { nodeOf, type FlowGraph } from "../../src/lib/friday/flow-graph";
 
 const require_ = createRequire(import.meta.url);
 const diagramOcr = require_("../../electron/diagram-ocr.cjs") as {
-  recognize: (bytes: Buffer) => { ok: boolean; error?: string; tsv?: string };
+  recognize: (bytes: Buffer) => Promise<{ ok: boolean; error?: string; tsv?: string }>;
 };
 
 function stack(): Uint8Array {
@@ -123,9 +123,9 @@ function unreadGraph(): FlowGraph {
 }
 
 describe("diagram OCR host", () => {
-  it("says when Tesseract is not installed and never throws", () => {
-    expect(diagramOcr.recognize(Buffer.alloc(0))).toEqual({ ok: false, error: "no image" });
-    const result = diagramOcr.recognize(Buffer.from(stack()));
+  it("says when Tesseract is not installed and never throws", async () => {
+    expect(await diagramOcr.recognize(Buffer.alloc(0))).toEqual({ ok: false, error: "no image" });
+    const result = await diagramOcr.recognize(Buffer.from(stack()));
     if (!hasCommand("tesseract")) {
       expect(result).toEqual({ ok: false, error: "Tesseract OCR is not installed" });
       return;

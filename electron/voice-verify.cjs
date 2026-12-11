@@ -418,6 +418,7 @@ async function verifyVoiceRuntime({
   loadModel = true,
   model = "",
   hardwareFacts,
+  nvidiaSmi,
   cudaRuntimeReady,
 } = {}) {
   let size = STT_SIZES.includes(model) ? model : liveAutoSize();
@@ -457,6 +458,7 @@ async function verifyVoiceRuntime({
       paths.root() || "",
       weightsApi.probeHardware({
         ...(typeof hardwareFacts === "function" ? { hardwareFacts } : {}),
+        ...(typeof nvidiaSmi === "function" ? { nvidiaSmi } : {}),
         ...(cudaRuntimeReady === true ? { cudaRuntimeReady: true } : {}),
       }),
       {

@@ -376,7 +376,7 @@ describe("an atom answer is a version, never a download (requireDigest)", () => 
 });
 
 describe("a second full pass after a pause", () => {
-  it("asks the whole chain again when every source was limited, and takes the answer of the second pass", async () => {
+  it("asks the whole chain again when every source was out of reach (5xx), and takes the answer of the second pass", async () => {
     const seen: string[] = [];
     const got = await pr.resolve(spec, {
       root: fresh(),
@@ -385,7 +385,7 @@ describe("a second full pass after a pause", () => {
         {
           [API]: (n) =>
             n === 1
-              ? { status: 403 }
+              ? { status: 503 }
               : {
                   body: JSON.stringify([
                     {

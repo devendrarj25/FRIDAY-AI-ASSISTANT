@@ -18,7 +18,7 @@ type Listing = (bin: string, env?: Env) => string[];
 const ocr = require("../../electron/diagram-ocr.cjs") as {
   parseLangList: (text: string) => string[];
   findTesseract: (o: object) => string | null;
-  chooseLanguages: (bin: string, o: object) => { lang: string; env: Env | null };
+  chooseLanguages: (bin: string, o: object) => Promise<{ lang: string; env: Env | null }>;
   ensureHindiData: (o: object) => Promise<{
     ok: boolean;
     skipped?: string;
@@ -52,10 +52,10 @@ describe("chooseLanguages", () => {
     (_bin, env) =>
       map[env?.["TESSDATA_PREFIX"] ?? ""] ?? [];
 
-  it("uses hin+eng when both are installed, eng alone otherwise", () => {
+  it("uses hin+eng when both are installed, eng alone otherwise", async () => {
     const env = { LOCALAPPDATA: "C:\\Users\\a\\AppData\\Local" };
     expect(
-      ocr.chooseLanguages(bin, {
+      await ocr.chooseLanguages(bin, {
         env,
         platform: "win32",
         listLangs: lister({ "": ["eng", "hin", "osd"] }),
@@ -63,7 +63,7 @@ describe("chooseLanguages", () => {
       }),
     ).toEqual({ lang: "hin+eng", env: null });
     expect(
-      ocr.chooseLanguages(bin, {
+      await ocr.chooseLanguages(bin, {
         env,
         platform: "win32",
         listLangs: lister({ "": ["eng", "osd"] }),
@@ -71,24 +71,32 @@ describe("chooseLanguages", () => {
       }),
     ).toEqual({ lang: "eng", env: null });
     expect(
-      ocr.chooseLanguages(bin, {
-        env,
-        platform: "win32",
-        listLangs: lister({ "": ["hin"] }),
-        exists: () => false,
-      }).lang,
+      (
+        await ocr.chooseLanguages(bin, {
+          env,
+          platform: "win32",
+          listLangs: lister({ "": ["hin"] }),
+          exists: () => false,
+        })
+      ).lang,
     ).toBe("hin");
     expect(
-      ocr.chooseLanguages(bin, { env, platform: "win32", listLangs: () => [], exists: () => false })
-        .lang,
+      (
+        await ocr.chooseLanguages(bin, {
+          env,
+          platform: "win32",
+          listLangs: () => [],
+          exists: () => false,
+        })
+      ).lang,
     ).toBe("eng");
   });
 
-  it("finds the per-user data folder when the engine's own folder has no Hindi", () => {
+  it("finds the per-user data folder when the engine's own folder has no Hindi", async () => {
     const local = "C:\\Users\\a\\AppData\\Local";
     const folder = `${local}\\FRIDAY\\tools\\tessdata`;
     expect(ocr.userTessdataDir({ LOCALAPPDATA: local }, "win32")).toBe(folder);
-    const picked = ocr.chooseLanguages(bin, {
+    const picked = await ocr.chooseLanguages(bin, {
       env: { LOCALAPPDATA: local },
       platform: "win32",
       listLangs: lister({ "": ["eng"], [folder]: ["eng", "hin", "osd"] }),

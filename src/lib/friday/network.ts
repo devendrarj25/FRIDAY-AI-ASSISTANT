@@ -46,8 +46,29 @@ const LATENCY_URLS = [
 const SPEED_URL = "https://speed.cloudflare.com/__down?bytes=";
 const SPEED_BYTES = 300_000;
 
-const LATENCY_EVERY = 5_000;
-const SPEED_EVERY = 60_000;
+/** The latency probe backs off while nothing changes: 5 s, 10 s, 20 s, 40 s, then once a minute. */
+export const LATENCY_STEPS_MS = [5_000, 10_000, 20_000, 40_000, 60_000] as const;
+/** The 300 KB speed test runs once an hour (and when the owner asks), never every minute. */
+export const SPEED_EVERY = 3_600_000;
+
+/** True when the browser or Windows asks apps to save data (a metered or data-saver connection). */
+export function dataSaverOn(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return (
+    (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData === true
+  );
+}
+
+/**
+ * The wait before the next latency probe. `unchanged` counts probes in a row that found the same online state: each
+ * one waits longer, up to a minute; a change (or a return from offline) starts again at 5 s. A data-saver connection
+ * always waits the longest.
+ */
+export function nextLatencyDelay(unchanged: number, saveData = false): number {
+  if (saveData) return LATENCY_STEPS_MS[LATENCY_STEPS_MS.length - 1]!;
+  const at = Math.min(LATENCY_STEPS_MS.length - 1, Math.max(0, Math.floor(unchanged)));
+  return LATENCY_STEPS_MS[at]!;
+}
 /** Rolling window used to turn FRIDAY's own transfers into a live rate. */
 const APP_WINDOW_MS = 4_000;
 const APP_TICK = 1_000;
@@ -93,8 +114,10 @@ function label(sample: Omit<NetworkSample, "label">): string {
 class NetworkMeter {
   private listeners = new Set<() => void>();
   private state: NetworkSample = EMPTY;
-  private latencyTimer: ReturnType<typeof setInterval> | null = null;
+  private latencyTimer: ReturnType<typeof setTimeout> | null = null;
   private speedTimer: ReturnType<typeof setInterval> | null = null;
+  private unchanged = 0;
+  private lastOnline: boolean | null = null;
   private teardown: (() => void) | null = null;
   private probing = false;
   private measuring = false;
@@ -143,13 +166,29 @@ class NetworkMeter {
       stopReachability();
     };
     void this.probeLatency();
-    void this.measureSpeed();
-    this.latencyTimer = setInterval(() => {
-      if (isUiVisible()) void this.probeLatency();
-    }, LATENCY_EVERY);
+    if (!dataSaverOn()) void this.measureSpeed();
+    const schedule = () => {
+      this.latencyTimer = setTimeout(
+        () => {
+          const next = () => {
+            if (this.teardown) schedule();
+          };
+          if (isUiVisible() && !dataSaverOn()) void this.probeLatency().finally(next);
+          else next();
+        },
+        nextLatencyDelay(this.unchanged, dataSaverOn()),
+      );
+    };
+    schedule();
     this.speedTimer = setInterval(() => {
-      if (isUiVisible()) void this.measureSpeed();
+      if (isUiVisible() && !dataSaverOn()) void this.measureSpeed();
     }, SPEED_EVERY);
+  }
+
+  /** Counts probes that saw the same online state, so the next wait grows; a change starts over at 5 s. */
+  private noteOnline(online: boolean) {
+    this.unchanged = this.lastOnline === online ? this.unchanged + 1 : 0;
+    this.lastOnline = online;
   }
 
   /**
@@ -271,7 +310,9 @@ class NetworkMeter {
   private stop() {
     this.teardown?.();
     this.teardown = null;
-    if (this.latencyTimer) clearInterval(this.latencyTimer);
+    if (this.latencyTimer) clearTimeout(this.latencyTimer);
+    this.unchanged = 0;
+    this.lastOnline = null;
     if (this.speedTimer) clearInterval(this.speedTimer);
     this.latencyTimer = null;
     this.speedTimer = null;
@@ -283,6 +324,7 @@ class NetworkMeter {
     this.probing = true;
     try {
       if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        this.noteOnline(false);
         if (!this.desktopReachability) {
           this.set({
             online: false,
@@ -305,6 +347,7 @@ class NetworkMeter {
             signal: controller.signal,
           });
           clearTimeout(abort);
+          this.noteOnline(true);
           this.set({
             ...(!this.desktopReachability
               ? { online: true, source: "measured" as const, detail: "internet reachable" }
@@ -320,6 +363,7 @@ class NetworkMeter {
       // claiming offline on a single blocked endpoint.
       const downlink = navigatorDownlink();
       const online = typeof navigator === "undefined" ? true : navigator.onLine;
+      this.noteOnline(false);
       this.set({
         ...(!this.desktopReachability
           ? {

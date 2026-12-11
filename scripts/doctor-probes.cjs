@@ -118,8 +118,9 @@ function proxyVar(env = process.env) {
 function unchecked(env) {
   if (envFlag(env.FRIDAY_OFFLINE)) return "offline";
   if (!reachEnabled(env)) return "probe off";
-  const proxy = proxyVar(env);
-  return proxy ? `a proxy is set (${proxy}), so hosts are not probed directly` : "probe off";
+  // The probe goes through the app's own network stack (net-fetch: the Windows proxy and certificate store), so a proxy
+  // never makes it "not checked"; only a probe that throws does.
+  return "probe off";
 }
 
 /**
@@ -1353,6 +1354,9 @@ const PHASES = Object.freeze([
   "registry",
   "stamps",
   "training",
+  "places",
+  "cleanup",
+  "gpu-driver",
   "owner",
 ]);
 
@@ -1509,6 +1513,8 @@ const STEP_OF_PHASE = Object.freeze({
   "voice-models": 8,
   "exe-packs": 9,
   training: 10,
+  places: 4,
+  "gpu-driver": 5,
 });
 
 /** The stable id of a row whose name is fixed. */
@@ -1551,6 +1557,9 @@ const ROW_IDS = Object.freeze({
   "Vulkan runtime (vulkan-1.dll)": "vulkan",
   "CUDA 12 libraries (cuBLAS, cuDNN)": "cuda-libs",
   "GPU speech proof (speech model on CUDA)": "gpu-speech-proof",
+  "Install destinations": "install-destinations",
+  "Install places (inventory)": "install-places",
+  "Python runtime repair (Setup)": "python-repair-pending",
 });
 
 const idSlug = (text) =>
@@ -1596,6 +1605,10 @@ function envPhaseOf(check) {
   if (rid === "onnx-runtime" || rid === "cuda-libs") return "gpu-libs";
   if (rid === "wheelhouse") return "exe-packs";
   if (rid === "electron-package") return "deps";
+  // These rows belong to no setup-windows tool (the group fallback sent them to the toolchain installer): each goes to the
+  // entry that really changes it.
+  if (/^(install-destinations|install-places|python-repair-pending|llama-backend)$/.test(rid))
+    return planRowPhase(rid);
   if (/^(setup-changed|gpu-cuda|vulkan)$/.test(rid)) return "owner";
   const placed = repairPhaseOf(withId);
   if (placed) return placed;
@@ -1634,6 +1647,12 @@ function phaseCommand(phase, { win = process.platform === "win32" } = {}) {
       return "node scripts/prefetch-toolkit.cjs --no-update";
     case "runners":
       return "node scripts/runners-status.cjs --update";
+    case "places":
+      return pyPhase("runtimes,engines");
+    case "cleanup":
+      return "node scripts/doctor.cjs (its cleanup removes only what FRIDAY itself left)";
+    case "gpu-driver":
+      return "node scripts/ensure-gpu-driver.cjs --admin 1";
     case "init-runtime":
       return "node scripts/init-runtime.cjs";
     case "registry":
@@ -2073,7 +2092,625 @@ function withoutOptionalGroups(entries, env = process.env) {
   });
 }
 
+/* ------------------------------------------------------------------------------- Windows state (restart, admin, installer, CFA) */
+
+/**
+ * The registry keys of a pending restart. Windows Installer's own codes are documented on Microsoft Learn (1618 another
+ * installation is running, 3010 a restart is required, 1638 another version is installed: win32/msi/error-codes; the
+ * `_MSIExecute` mutex: win32/msi/-msiexecute-mutex; Controlled folder access modes 0 to 4 and `Get-MpPreference`:
+ * defender-endpoint/controlled-folder-access-configure). The three registry locations below are the widely used ones and
+ * have no Microsoft Learn page that lists them: unverified on Windows here, and a PendingFileRenameOperations value is
+ * only a hint (many programs leave one), never a reason to stop.
+ */
+const RESTART_KEYS = Object.freeze({
+  servicing:
+    "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending",
+  update:
+    "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update\\RebootRequired",
+  rename: "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager",
+});
+const CFA_MODES = Object.freeze({
+  0: "off",
+  1: "on",
+  2: "audit",
+  3: "on (disk changes only)",
+  4: "audit (disk changes only)",
+});
+
+/** What the Windows window and the system say, each answer null when it could not be read. `run` is spawnSync (tests inject). */
+function windowsState({ run = spawnSync, platform = process.platform } = {}) {
+  const none = {
+    admin: null,
+    restartPending: null,
+    restartHint: null,
+    installerBusy: null,
+    cfa: null,
+  };
+  if (platform !== "win32") return none;
+  const ask = (cmd, args) => {
+    try {
+      const out = run(cmd, args, {
+        encoding: "utf8",
+        timeout: 15000,
+        windowsHide: true,
+        shell: false,
+      });
+      return out && !out.error ? out : null;
+    } catch {
+      return null;
+    }
+  };
+  const has = (key, value) => {
+    const out = ask("reg", ["query", key, ...(value ? ["/v", value] : [])]);
+    return out ? out.status === 0 : null;
+  };
+  const groups = ask("whoami", ["/groups"]);
+  // S-1-16-12288 is the High mandatory level: the group an elevated (administrator) window carries.
+  const admin = groups && groups.status === 0 ? /S-1-16-12288/.test(String(groups.stdout)) : null;
+  const servicing = has(RESTART_KEYS.servicing);
+  const update = has(RESTART_KEYS.update);
+  const restartPending =
+    servicing === null && update === null ? null : servicing === true || update === true;
+  const restartHint = has(RESTART_KEYS.rename, "PendingFileRenameOperations");
+  const mutex = ask("powershell", [
+    "-NoProfile",
+    "-Command",
+    "$m=$null; if ([System.Threading.Mutex]::TryOpenExisting('Global\\_MSIExecute',[ref]$m)) { $m.Dispose(); 'busy' } else { 'free' }",
+  ]);
+  const installerBusy = mutex && mutex.status === 0 ? /busy/.test(String(mutex.stdout)) : null;
+  const mp = ask("powershell", [
+    "-NoProfile",
+    "-Command",
+    "try { [int](Get-MpPreference -ErrorAction Stop).EnableControlledFolderAccess } catch { 'none' }",
+  ]);
+  const cfaNumber =
+    mp && mp.status === 0 ? Number.parseInt(String(mp.stdout).trim(), 10) : Number.NaN;
+  return {
+    admin,
+    restartPending,
+    restartHint,
+    installerBusy,
+    cfa: Number.isInteger(cfaNumber) ? cfaNumber : null,
+  };
+}
+
+/** The information rows of those answers (a row only when it says something). Pure. */
+function windowsStateRows(state) {
+  const s = state || {};
+  const rows = [];
+  if (s.admin !== null && s.admin !== undefined)
+    rows.push({
+      name: "Windows window (administrator or standard)",
+      id: "admin-window",
+      required: false,
+      warn: true,
+      group: "toolchain",
+      phase: "owner",
+      ok: true,
+      found: s.admin ? "an administrator window" : "a standard window",
+      want: "an administrator window only for the Windows installers (toolchain, GPU driver); Windows asks once when it is needed",
+      fix: "open the Windows Terminal with Run as administrator when a repair says it needs one",
+    });
+  if (s.restartPending === true)
+    rows.push({
+      name: "Windows restart pending",
+      id: "restart-pending",
+      required: false,
+      warn: true,
+      group: "toolchain",
+      phase: "owner",
+      ok: false,
+      found: "Windows is waiting for a restart (an update or installer asked for it)",
+      want: "no restart waiting, so the next installer is not refused",
+      fix: "restart Windows, then start the build",
+    });
+  else if (s.restartHint === true)
+    rows.push({
+      name: "Windows file moves waiting for a restart",
+      id: "restart-hint",
+      required: false,
+      warn: true,
+      group: "toolchain",
+      phase: "owner",
+      ok: true,
+      info: true,
+      found: "a PendingFileRenameOperations value exists (a hint only: many programs leave one)",
+      want: "nothing to do unless an installer reports exit code 3010",
+    });
+  if (s.installerBusy === true)
+    rows.push({
+      name: "Windows Installer busy",
+      id: "installer-busy",
+      required: false,
+      warn: true,
+      group: "toolchain",
+      phase: "owner",
+      ok: false,
+      found: "another installation is running (Windows Installer exit code 1618)",
+      want: "no other installer running",
+      fix: "wait for the other installation (or Windows Update) to finish, then start the build",
+    });
+  if (s.cfa === 1 || s.cfa === 3)
+    rows.push({
+      name: "Windows Controlled folder access",
+      id: "controlled-folder-access",
+      required: false,
+      warn: true,
+      group: "toolchain",
+      phase: "owner",
+      ok: true,
+      info: true,
+      found: `controlled folder access is ${CFA_MODES[s.cfa]}: it can refuse writes into protected folders`,
+      want: "the FRIDAY folder outside Documents, Pictures, Desktop and the other protected folders",
+      fix: "keep FRIDAY outside the protected folders, or allow node.exe and python.exe in Windows Security > Ransomware protection",
+    });
+  return rows;
+}
+
+/* ------------------------------------------------------------------------------------------- the drives (D09) */
+
+/**
+ * One disk check per drive of the plan's budgets (`setup-plan.json` `budgets`: system, FRIDAY, Ollama model drive) plus the
+ * TEMP folder: found and needed come from the plan (what is still to fetch plus its headroom). `freeOf(drive)` gives the
+ * free GB of a budget's drive (null: not measured); `tempFreeBytes` the free bytes of TEMP. Pure.
+ */
+function driveChecks(budgets, { freeOf = () => null, tempFreeBytes = null, tempNeedGb = 2 } = {}) {
+  const rows = [];
+  for (const b of Array.isArray(budgets) ? budgets : []) {
+    if (!b || !b.drive) continue;
+    const free = freeOf(b.drive, b);
+    const freeGb = Number.isFinite(Number(free)) && free !== null ? Number(free) : Number(b.freeGb);
+    const need = Number(b.needGb);
+    if (!Number.isFinite(freeGb) || !Number.isFinite(need)) continue;
+    rows.push({
+      id: `disk:${b.drive}`,
+      name: `Free disk space: ${b.role || b.drive}`,
+      freeGb,
+      needGb: need,
+      ok: freeGb >= need,
+      found: `${freeGb.toFixed(1)} GB free on ${b.role || b.drive}`,
+      want: `${need.toFixed(1)} GB for what is still to fetch (with ${Math.round(((Number(b.headroom) || 1.3) - 1) * 100)} percent headroom)`,
+    });
+  }
+  if (typeof tempFreeBytes === "number" && Number.isFinite(tempFreeBytes)) {
+    const freeGb = tempFreeBytes / 1024 ** 3;
+    rows.push({
+      id: "disk:temp",
+      name: "Free disk space: the TEMP folder",
+      freeGb,
+      needGb: tempNeedGb,
+      ok: freeGb >= tempNeedGb,
+      found: `${freeGb.toFixed(1)} GB free in TEMP`,
+      want: `${tempNeedGb} GB for unpacking installers`,
+    });
+  }
+  return rows;
+}
+
+/* ------------------------------------------------------------------------ what FRIDAY itself left behind (D09, D17) */
+
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+function sizeOfTree(target, fsApi = fs) {
+  let total = 0;
+  try {
+    const stat = fsApi.lstatSync(target);
+    if (!stat.isDirectory()) return stat.size;
+    for (const name of fsApi.readdirSync(target))
+      total += sizeOfTree(path.join(target, name), fsApi);
+  } catch {
+    /* an unreadable entry adds nothing */
+  }
+  return total;
+}
+
+/**
+ * FRIDAY's own leftovers: the broken virtual environments it set aside (`.venv.old-*`), and `.part` files of an abandoned
+ * download older than 7 days (under `.cache` and `runtime`). Never user data. `{ venvs, parts, bytes }`. `fsApi` for tests.
+ */
+function scanLeftovers(
+  root,
+  { now = Date.now(), fsApi = fs, maxDepth = 6, maxEntries = 60000 } = {},
+) {
+  const out = { venvs: [], parts: [], bytes: 0 };
+  if (!root) return out;
+  try {
+    for (const name of fsApi.readdirSync(root))
+      if (/^\.venv\.old-/.test(name)) out.venvs.push(path.join(root, name));
+  } catch {
+    /* no folder, no leftovers */
+  }
+  // The walk stops after `maxEntries` entries: a very large cache never makes every environment check slow.
+  let seen = 0;
+  const walk = (dir, depth) => {
+    if (depth > maxDepth || seen > maxEntries) return;
+    let names = [];
+    try {
+      names = fsApi.readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      if (++seen > maxEntries) return;
+      const file = path.join(dir, name);
+      try {
+        const stat = fsApi.lstatSync(file);
+        if (stat.isDirectory()) walk(file, depth + 1);
+        else if (/\.part$/i.test(name) && now - Number(stat.mtimeMs) > WEEK_MS)
+          out.parts.push(file);
+      } catch {
+        /* skip */
+      }
+    }
+  };
+  for (const sub of [".cache", "runtime"]) walk(path.join(root, sub), 0);
+  out.bytes =
+    out.venvs.reduce((n, p) => n + sizeOfTree(p, fsApi), 0) +
+    out.parts.reduce((n, p) => n + sizeOfTree(p, fsApi), 0);
+  return out;
+}
+
+/** The row of those leftovers: size shown first. Null when there are none. Pure. */
+function leftoversRow(scan) {
+  if (!scan || (!scan.venvs.length && !scan.parts.length)) return null;
+  return {
+    id: "leftovers",
+    name: "Files FRIDAY left behind",
+    phase: "cleanup",
+    required: false,
+    warn: true,
+    group: "toolchain",
+    ok: false,
+    found: `${scan.venvs.length} set-aside Python folder(s) and ${scan.parts.length} abandoned download(s), ${require("./console-table.cjs").formatBytes(scan.bytes)}`,
+    want: "none: FRIDAY's own leftovers are removed (never your data)",
+    fix: "node scripts/doctor.cjs (the cleanup removes only the .venv.old-* folders and .part files older than 7 days)",
+  };
+}
+
+/** Removes exactly what `scan` listed (FRIDAY's own leftovers). Returns `{ removed, bytes }`. `fsApi` for tests. */
+function cleanLeftovers(scan, { fsApi = fs } = {}) {
+  let removed = 0;
+  let bytes = 0;
+  for (const target of [...(scan?.venvs || []), ...(scan?.parts || [])]) {
+    if (!/(^|[\\/])\.venv\.old-[^\\/]*$|\.part$/i.test(target)) continue;
+    const size = sizeOfTree(target, fsApi);
+    try {
+      fsApi.rmSync(target, { recursive: true, force: true });
+      removed += 1;
+      bytes += size;
+    } catch {
+      /* a locked one stays; the next run tries again */
+    }
+  }
+  return { removed, bytes };
+}
+
+/**
+ * `.git/index.lock` of the repository: only reported (with the exact path) when no git process is running; deleting it is
+ * the owner's call. `gitRunning()` answers true/false/null. Pure with injected facts.
+ */
+function indexLockRow({ repo, exists = (p) => fs.existsSync(p), gitRunning = () => null } = {}) {
+  const lock = path.join(String(repo || ""), ".git", "index.lock");
+  if (!repo || !exists(lock)) return null;
+  const running = gitRunning();
+  if (running === true) return null;
+  return {
+    id: "git-index-lock",
+    name: "Git index lock",
+    phase: "owner",
+    required: false,
+    warn: true,
+    group: "toolchain",
+    owner: true,
+    ok: false,
+    found: `${lock} exists and no git process is running`,
+    want: "no stale lock, so git and the update can write",
+    fix: `delete ${lock} (no git program is running)`,
+  };
+}
+
+/** `python -m pip check` of the venv: a consistent set of packages. Null when python is not given. */
+function pipCheckRow(python, { run = spawnSync } = {}) {
+  if (!python) return null;
+  let out = null;
+  try {
+    out = run(python, ["-m", "pip", "check"], {
+      encoding: "utf8",
+      timeout: 120000,
+      windowsHide: true,
+      shell: false,
+    });
+  } catch {
+    return null;
+  }
+  if (!out || out.error) return null;
+  const said = String(out.stdout || "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const invalid = String(`${out.stdout || ""}${out.stderr || ""}`).match(/~[A-Za-z0-9_.-]+/g) || [];
+  // pip does not know that onnxruntime-gpu or onnxruntime-directml provides `onnxruntime`: a package that lists it (chromadb,
+  // faster-whisper, magika, rapidocr) is then reported "requires onnxruntime, which is not installed" on every NVIDIA and
+  // DirectML PC. That line is expected there (setup-python keeps the CPU wheel out on purpose), so it is not a conflict.
+  const conflicts = said.filter(
+    (line) => !/\brequires onnxruntime, which is not installed/i.test(line),
+  );
+  const ok = !invalid.length && (out.status === 0 || (said.length > 0 && conflicts.length === 0));
+  return {
+    id: "pip-check",
+    name: "Python packages consistent (pip check)",
+    phase: "runtimes",
+    required: false,
+    warn: true,
+    group: "python-packages",
+    ok,
+    found: ok
+      ? "no broken requirements"
+      : invalid.length
+        ? `a half-removed package folder (${invalid[0]})`
+        : (conflicts[0] || "pip check reported a conflict").slice(0, 160),
+    want: "every installed package satisfies the requirements of the others",
+    fix: "node scripts/setup-python.cjs --phase runtimes --force",
+  };
+}
+
+/** A `python` earlier on PATH that is the Windows Store stub (it opens the Store, never runs). Null when fine. Pure. */
+function pathPythonRow(firstOnPath) {
+  const first = String(firstOnPath || "").trim();
+  if (!first || !/[\\/]WindowsApps[\\/]/i.test(first)) return null;
+  return {
+    id: "path-python",
+    name: "python on PATH",
+    phase: "owner",
+    required: false,
+    warn: true,
+    group: "python-runtime",
+    owner: true,
+    ok: false,
+    found: `the first python on PATH is the Windows Store stub (${first})`,
+    want: "FRIDAY uses its own .venv; the stub only gets in the way of other tools",
+    fix: "Windows Settings > Apps > Advanced app settings > App execution aliases: turn off python.exe and python3.exe",
+  };
+}
+
+/* ---------------------------------------------------------------------------- model files, structure only (D13) */
+
+const GGUF_MAGIC = "GGUF";
+
+/**
+ * A cheap structural check of one model file: `.gguf` starts with the bytes GGUF, and a file with a recorded size must have
+ * exactly that size. Returns "" when it looks whole, else the problem in words. `fsApi` for tests.
+ */
+function modelFileProblem(file, { bytes = 0, fsApi = fs } = {}) {
+  let stat;
+  try {
+    stat = fsApi.statSync(file);
+  } catch {
+    return "the file is not readable";
+  }
+  if (!stat.isFile()) return "";
+  if (stat.size === 0) return "the file is empty";
+  if (Number(bytes) > 0 && stat.size !== Number(bytes))
+    return `the size is ${stat.size} bytes, expected ${bytes}`;
+  if (/\.gguf$/i.test(file)) {
+    let fd = null;
+    try {
+      fd = fsApi.openSync(file, "r");
+      const head = Buffer.alloc(4);
+      fsApi.readSync(fd, head, 0, 4, 0);
+      if (head.toString("latin1") !== GGUF_MAGIC) return "it does not start with the GGUF header";
+    } catch {
+      return "the header could not be read";
+    } finally {
+      if (fd !== null)
+        try {
+          fsApi.closeSync(fd);
+        } catch {
+          /* closed */
+        }
+    }
+  }
+  return "";
+}
+
+/** The `.gguf` files under `dir` (two levels), with their problem: `[{ file, problem }]` for the broken ones only. */
+function brokenModelFiles(dir, { fsApi = fs, sizes = {} } = {}) {
+  const out = [];
+  const walk = (current, depth) => {
+    let names = [];
+    try {
+      names = fsApi.readdirSync(current);
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      const file = path.join(current, name);
+      let stat;
+      try {
+        stat = fsApi.statSync(file);
+      } catch {
+        continue;
+      }
+      if (stat.isDirectory()) {
+        if (depth < 2) walk(file, depth + 1);
+      } else if (/\.gguf$/i.test(name)) {
+        const problem = modelFileProblem(file, { bytes: sizes[name] || 0, fsApi });
+        if (problem) out.push({ file, problem });
+      }
+    }
+  };
+  walk(dir, 0);
+  return out;
+}
+
+/** The row of broken model files (phase local-models). Null when there is none. Pure. */
+function modelFilesRow(broken) {
+  if (!Array.isArray(broken) || !broken.length) return null;
+  return {
+    id: "model-files",
+    name: "Model files whole (structure check)",
+    phase: "local-models",
+    required: false,
+    warn: true,
+    group: "local-models",
+    ok: false,
+    found: broken
+      .slice(0, 3)
+      .map((b) => `${path.basename(b.file)}: ${b.problem}`)
+      .join("; "),
+    want: "every model file has its header and its recorded size",
+    fix: "node scripts/setup-python.cjs --phase local-models",
+  };
+}
+
+/** Moves a broken file aside to `<name>.bad-<time>` (never deletes) so the next fetch starts clean. Returns the new path or "". */
+function moveBadAside(file, { fsApi = fs, now = Date.now } = {}) {
+  const target = `${file}.bad-${now()}`;
+  try {
+    fsApi.renameSync(file, target);
+    return target;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * `ollama show <tag>` reads the manifest and fails on a missing blob: a model Ollama lists but cannot open. Returns ""
+ * when it opens, else the first error line; null when ollama could not be asked.
+ */
+function ollamaShowProblem(tag, { run = spawnSync } = {}) {
+  try {
+    const out = run("ollama", ["show", String(tag)], {
+      encoding: "utf8",
+      timeout: 30000,
+      windowsHide: true,
+      shell: false,
+    });
+    if (!out || out.error) return null;
+    if (out.status === 0) return "";
+    return (
+      String(out.stderr || out.stdout || "")
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find(Boolean) || "ollama show failed"
+    ).slice(0, 160);
+  } catch {
+    return null;
+  }
+}
+
+/* ---------------------------------------------------------------------------- GPU library bundles (D03) */
+
+/**
+ * The DLL a CUDA bundle must carry in the venv, per bundle id: [module, file]. cuda13: the CUDA 13 runtime wheels put their
+ * DLLs under nvidia/cu13/bin (cudart64_13.dll); the CUDA 12 set (cuda12-ort-libs) under nvidia/cuda_runtime/bin
+ * (cudart64_12.dll). File names are unverified on Windows here; the session proof (`GPU_HEALTH_PROBE`) is the real check.
+ */
+const GPU_BUNDLE_FILES = Object.freeze({
+  "cuda13-libs": Object.freeze({
+    major: 13,
+    pattern: "cudart64_13*.dll",
+    label: "CUDA 13 libraries (ONNX Runtime)",
+  }),
+  "cuda12-ort-libs": Object.freeze({
+    major: 12,
+    pattern: "cudart64_12*.dll",
+    label: "CUDA 12 libraries for ONNX Runtime",
+  }),
+});
+
+/** The python probe source for a bundle: exit 0 when a matching DLL exists below any `nvidia` package folder. */
+function gpuBundleProbeSource(bundleId) {
+  const meta = GPU_BUNDLE_FILES[bundleId];
+  if (!meta) return "";
+  return [
+    "import importlib.util as u, pathlib",
+    "s = u.find_spec('nvidia')",
+    "roots = list(s.submodule_search_locations) if s and s.submodule_search_locations else []",
+    `found = any(True for r in roots for _ in pathlib.Path(r).rglob(${JSON.stringify(meta.pattern)}))`,
+    "raise SystemExit(0 if found else 1)",
+  ].join("\n");
+}
+
+/** The row of one planned CUDA bundle. `have`: true/false/null (null: no Python to ask). Pure. */
+function gpuBundleRow(bundleId, planRow, have) {
+  const meta = GPU_BUNDLE_FILES[bundleId];
+  if (!meta || !planRow) return null;
+  const defer = planRow.action === "defer";
+  return {
+    name: `${meta.label}`,
+    id: bundleId,
+    phase: "gpu-libs",
+    required: planRow.action !== "defer" && have !== null,
+    group: "local-models",
+    ok: have === true || defer,
+    found:
+      have === true
+        ? "present"
+        : defer
+          ? "waiting for a better moment (offline, metered line or battery)"
+          : have === false
+            ? `not installed: ONNX Runtime would fall back to the CPU`
+            : "cannot be checked (no Python runtime yet)",
+    want: `installed by npm run setup:python on this PC's driver tier (CUDA ${meta.major})`,
+    fix: "node scripts/setup-python.cjs --phase gpu-libs",
+    url: "https://developer.nvidia.com/cuda-downloads",
+  };
+}
+
+/* ----------------------------------------------------------------------- the phase of every plan row (D04, D05) */
+
+/**
+ * The repair phase of a plan row id, so each row is repaired by the entry that really changes it (never the group's guess).
+ * `pcGpu`: "nvidia" for an NVIDIA PC. Pure.
+ */
+function planRowPhase(id, { pcGpu = "" } = {}) {
+  switch (String(id)) {
+    case "cuda-libs":
+    case "cuda13-libs":
+    case "cuda12-ort-libs":
+    case "gpu-speech-proof":
+      return "gpu-libs";
+    case "onnxruntime":
+      return pcGpu === "nvidia" ? "gpu-libs" : "runtimes";
+    case "llama.cpp":
+    case "llamacpp-runtime":
+    case "llama-backend":
+    case "ollama":
+      return "engines";
+    case "install-destinations":
+    case "install-places":
+      return "places";
+    case "python-repair-pending":
+      return "runtimes";
+    case "gpu-driver":
+      return pcGpu === "nvidia" ? "gpu-driver" : "owner";
+    default:
+      return "";
+  }
+}
+
 module.exports = {
+  RESTART_KEYS,
+  CFA_MODES,
+  windowsState,
+  windowsStateRows,
+  driveChecks,
+  scanLeftovers,
+  leftoversRow,
+  cleanLeftovers,
+  indexLockRow,
+  pipCheckRow,
+  pathPythonRow,
+  modelFileProblem,
+  brokenModelFiles,
+  modelFilesRow,
+  moveBadAside,
+  ollamaShowProblem,
+  GPU_BUNDLE_FILES,
+  gpuBundleProbeSource,
+  gpuBundleRow,
+  planRowPhase,
   setupPendingValue,
   setupPendingRow,
   STEP_OF_PHASE,

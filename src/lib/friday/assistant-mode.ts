@@ -361,7 +361,7 @@ import {
 import { noteArc } from "./conversation-arc";
 import { voiceBudgets } from "./failure-guard";
 import { applySession, faultLanguage, plainFaultLine, savedInputPlan } from "./mic-session";
-import { MIC_PRIVACY_LINK } from "./mic-faults";
+import { MIC_PRIVACY_LINK, accessFault } from "./mic-faults";
 import { noteStyleCorrection } from "./response-policy";
 import {
   cachedOutputSinkId,
@@ -389,6 +389,7 @@ import {
   sttHotwords,
   sttInitialPrompt,
   sttStatus,
+  awaitSttWarm,
   type ListeningPause,
 } from "./voice-stt";
 import {
@@ -581,6 +582,8 @@ export type AssistantModeState = {
     lastTranscript: string;
     lastError: string | null;
     lastLatencyMs: number | null;
+    /** The engine is still starting after the soft deadline (stage and seconds); unset or null otherwise. */
+    loading?: { stage: string; elapsedMs: number } | null;
   };
   /** Which engine actually produced the last spoken line. */
   tts: {
@@ -3134,7 +3137,18 @@ class AssistantModeStore {
         return;
       }
       if (!opened) {
-        const failed = voiceGate.lastCaptureFailure();
+        let failed = voiceGate.lastCaptureFailure();
+        if (
+          failed &&
+          (failed.state === "permission-denied" || failed.state === "permission-required")
+        ) {
+          // Windows' own privacy answer names the switch to turn on; the browser's error only says "not allowed".
+          const access = await desktopApi()
+            ?.micAccessStatus?.()
+            .then((answer) => accessFault(answer?.status))
+            .catch(() => null);
+          if (access) failed = { ...failed, reason: access.line.replace(/\.$/, "") };
+        }
         if (failed) {
           this.state.mic = {
             ...EMPTY_MIC_STATUS,
@@ -3438,8 +3452,18 @@ class AssistantModeStore {
       engine: this.state.stt.engine || ladder.engine,
     };
     void sttStatus(false, true, true)
+      .then((first) =>
+        awaitSttWarm(first, {
+          stillWanted: () => this.wantRunning && this.micAllowed(),
+          onTick: (loading) => {
+            // Data only: the stage and the seconds reach the Doctor and the diagnostics, the status line is unchanged.
+            this.state.stt = { ...this.state.stt, loading };
+          },
+        }),
+      )
       .then((state) => {
         if (!this.wantRunning || !this.micAllowed()) return;
+        if (this.state.stt.loading) this.state.stt = { ...this.state.stt, loading: null };
         const lang = preferences.getSnapshot().voice.recognitionLang || "hi-IN";
         const live = liveSttFromStatus(
           state,

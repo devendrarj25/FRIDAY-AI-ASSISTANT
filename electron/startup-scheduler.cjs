@@ -114,6 +114,7 @@ function createStartupScheduler({
   lagBudgetMs = 50,
   log = () => {},
   startedAt = now(),
+  onMilestone = null,
 } = {}) {
   let currentTier = TIER_POLICY[tier] ? tier : "T1";
   const timeline = [];
@@ -147,6 +148,14 @@ function createStartupScheduler({
     if (extra && typeof extra === "object") row.extra = extra;
     timeline.push(row);
     if (Number.isFinite(at)) timeline.sort((a, b) => a.ms - b.ms);
+    // The stall journal names the phase a stall happened in by the last milestone.
+    if (typeof onMilestone === "function") {
+      try {
+        onMilestone(row.name);
+      } catch {
+        /* a hook never stops a milestone */
+      }
+    }
     return row;
   }
 

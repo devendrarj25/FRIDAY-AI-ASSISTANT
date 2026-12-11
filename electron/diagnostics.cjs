@@ -71,6 +71,17 @@ function kernelBridgeCheck({ port, portOpen, running, state }) {
     });
   }
   const known = state && typeof state === "object" ? state : null;
+  // What the kernel follower last saw (electron/kernel-wait.cjs): how long the start has run, and the kernel's own last
+  // words when it did not answer in time.
+  const start = known && known.start && typeof known.start === "object" ? known.start : null;
+  const startNote =
+    start && start.elapsedMs > 0 && (start.state === "starting" || start.state === "slow")
+      ? ` · ${Math.round(start.elapsedMs / 1000)} s${start.phase ? `, ${start.phase}` : ""}`
+      : "";
+  const startCause =
+    start && (start.state === "stuck" || start.state === "unresponsive") && start.cause
+      ? `The kernel did not answer (${start.state}). Its last output: ${start.cause}`
+      : null;
   const down = known && Number.isFinite(known.downForMs) ? known.downForMs : null;
   const inFlight = Boolean(known && (known.bootPending || known.recovering));
   const failed = Boolean(known && known.autoRestartFailed);
@@ -81,7 +92,7 @@ function kernelBridgeCheck({ port, portOpen, running, state }) {
     return check({
       ...base,
       status: "Starting",
-      detail: `127.0.0.1:${port} · starting`,
+      detail: `127.0.0.1:${port} · starting${startNote}`,
       cause: null,
       fix: null,
       fixable: false,
@@ -100,7 +111,7 @@ function kernelBridgeCheck({ port, portOpen, running, state }) {
     ...base,
     status: running ? "Warning" : "Missing",
     detail: `127.0.0.1:${port} · closed`,
-    cause: "The kernel process is not listening.",
+    cause: startCause || "The kernel process is not listening.",
     fix: "Restart the kernel (safe fix) or start it manually.",
     fixable: true,
     steps: kernelOwnerSteps(),

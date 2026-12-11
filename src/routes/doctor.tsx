@@ -35,6 +35,7 @@ import {
   type DoctorCheck,
   type DoctorStatus,
 } from "@/lib/friday/doctor-engine";
+import { PermissionsPanel } from "@/components/friday/PermissionsPanel";
 import { useDoctor } from "@/lib/friday/use-doctor";
 import { copyText } from "@/lib/friday/clipboard";
 import { brain } from "@/lib/friday/brain-engine";
@@ -463,6 +464,7 @@ function DoctorPage() {
 
       <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
         <div className="space-y-4">
+          <PermissionsPanel />
           {groups.map(([group, items]) => (
             <HudPanel key={group} title={group} hint={`${items.length} checks`}>
               <ul className="space-y-2">

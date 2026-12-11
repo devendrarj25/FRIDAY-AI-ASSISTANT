@@ -2547,6 +2547,47 @@ function defaultNvidiaSmi() {
   );
 }
 
+let smiCache = null;
+const SMI_CACHE_MS = 60_000;
+
+/**
+ * The driver's card list without blocking the message loop. The first call (and one after 60 s) starts nvidia-smi
+ * through an asynchronous execFile (on a laptop whose NVIDIA chip is asleep, the start can take seconds); the answer,
+ * or its absence, is remembered. `cachedNvidiaSmi` is then the synchronous reader `probeHardware` takes in the main
+ * process. `run(cmd, args, options, done)` is injectable for tests.
+ */
+function refreshNvidiaSmi({ run, now = Date.now } = {}) {
+  if (smiCache && now() - smiCache.at < SMI_CACHE_MS) return Promise.resolve(smiCache.text);
+  const exec = run || require("child_process").execFile;
+  return new Promise((resolve) => {
+    const done = (text) => {
+      smiCache = { at: now(), text };
+      resolve(text);
+    };
+    try {
+      exec(
+        "nvidia-smi",
+        ["--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+        { timeout: 4000, windowsHide: true, encoding: "utf8" },
+        (error, stdout) => done(error ? "" : String(stdout || "")),
+      );
+    } catch {
+      done("");
+    }
+  });
+}
+
+/** The last answer of `refreshNvidiaSmi`; throws (no NVIDIA driver, as far as is known) when there is none. */
+function cachedNvidiaSmi() {
+  if (!smiCache || !smiCache.text) throw new Error("nvidia-smi has no answer");
+  return smiCache.text;
+}
+
+/** Test hook: forget the remembered answer. */
+function resetNvidiaSmiCache() {
+  smiCache = null;
+}
+
 /** The most video memory a card may claim when its reading came only from `AdapterRAM`: a 32-bit number that wraps or clips. */
 const ADAPTER_RAM_CAP_GB = 4;
 
@@ -3488,6 +3529,9 @@ module.exports = {
   voiceInstallPlan,
   probeHardware,
   defaultNvidiaSmi,
+  refreshNvidiaSmi,
+  cachedNvidiaSmi,
+  resetNvidiaSmiCache,
   gpuProofBlock,
   readGpuSmoke,
   TTS_REPO,

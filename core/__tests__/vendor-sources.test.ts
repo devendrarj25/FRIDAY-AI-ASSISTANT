@@ -33,7 +33,10 @@ function network(routes: Routes) {
   return { fetchImpl, calls };
 }
 
-beforeEach(() => vendor.clearFeedCache());
+beforeEach(() => {
+  vendor.clearFeedCache();
+  vendor.resetGithubGates();
+});
 
 describe("vendor feeds", () => {
   it("Node.js LTS: newest LTS and the digest from SHASUMS256.txt, with mirrors", async () => {

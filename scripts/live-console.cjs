@@ -90,7 +90,10 @@ const STATUS_WORD = [
   [/^(ok)(\s)/i, (w) => green(w)],
   [/^(PASS)\b/, (w) => boldGreen(w)],
   [/^(FAIL(?:ED)?|MISSING|ACTION REQUIRED|RESTART WINDOWS)\b/, (w) => boldRed(w)],
-  [/^(INFO|NOTE|SKIP(?:PED)?|later|OPTIONAL|WARN)\b/i, (w) => yellow(w)],
+  [/^(INFO|NOTE|NOTICE|SKIP(?:PED)?|later|OPTIONAL|WARN)\b/i, (w) => yellow(w)],
+  // The closing of a build: the first error in red, the next step in cyan.
+  [/^(First error:)/, (w) => boldRed(w)],
+  [/^(Next:)/, (w) => boldCyan(w)],
   [/^(fetching|updating|installing|downloading|pulling|running|checking)\b/i, (w) => cyan(w)],
 ];
 
@@ -115,12 +118,30 @@ function colorize(line) {
     return `${dim(stageTag)} ${boldCyan(`${name} ${n}/${total}`)} ${bar} ${bold(title)}`;
   }
   // Banners: the verdict of a whole step.
-  if (/\b(SETUP PASS|DOCTOR PASS|TOOLCHAIN PASS|BUILD READY|ready to build)\b/i.test(text)) {
+  if (
+    /\b(SETUP PASS|DOCTOR PASS|TOOLCHAIN PASS|BUILD READY|READY TO INSTALL FRIDAY|ready to build)\b/i.test(
+      text,
+    )
+  ) {
     return boldGreen(text);
   }
-  if (/\b(SETUP FAIL|DOCTOR FAIL|BUILD FAILED|FAILED)\b/.test(text) && !/^\s*PASS\b/.test(text)) {
+  if (
+    /\b(SETUP FAIL|DOCTOR FAIL|BUILD FAILED|NOT READY FOR BUILD|FAILED)\b/.test(text) &&
+    !/^\s*PASS\b/.test(text)
+  ) {
     return boldRed(text);
   }
+  if (/^FRIDAY BUILD PARTIAL\b/.test(text)) return yellow(text);
+  // The headings of the closing table and the install guide.
+  if (/^(WHAT WAS BUILT|CHECKS AND TESTS|NOTICES LEFT|INSTALL GUIDE|LATER, IN .+)\s*$/.test(text)) {
+    return boldCyan(text);
+  }
+  // The names of the install guide lines (`  Install : ...`): cyan name, the text as it is.
+  const guide =
+    /^(\s{2})(Built|Kept|Install|Portable|Check|Repair|Update|Data|Later|Step \d)(\s*:)(.*)$/.exec(
+      text,
+    );
+  if (guide) return `${guide[1]}${cyan(guide[2])}${guide[3]}${guide[4]}`;
   if (/^[-=]{10,}\s*$/.test(text)) return dim(text);
   const tagged = /^(\[FRIDAY\])(\s*)(.*)$/s.exec(text);
   if (tagged) {
@@ -141,12 +162,12 @@ function colorBody(text) {
     return `${closing[1]}${closing[2]}${green(closing[3])}${purple(closing[4] ?? "")}`;
   }
   // Table rows: PASS / FAIL / MISSING / SKIPPED in the first column.
-  const row = /^(PASS|FAIL|MISSING|SKIPPED|SKIP|WARN)(\s+)(\S.*)$/.exec(text);
+  const row = /^(PASS|FAIL|MISSING|SKIPPED|SKIP|WARN|NOTICE)(\s+)(\S.*)$/.exec(text);
   if (row) {
     const word =
       row[1] === "PASS"
         ? boldGreen(row[1])
-        : /^SKIP/.test(row[1]) || row[1] === "WARN"
+        : /^SKIP/.test(row[1]) || row[1] === "WARN" || row[1] === "NOTICE"
           ? yellow(row[1])
           : boldRed(row[1]);
     return `${word}${row[2]}${row[3]}`;
@@ -241,6 +262,9 @@ const clock = (ms) => {
   return total < 60 ? `${total}s` : formatDuration(total * 1000);
 };
 
+/** A piped step prints at most one line this often. */
+const PIPED_EVERY_MS = 15_000;
+
 class LiveLine {
   constructor({
     stream = process.stdout,
@@ -265,6 +289,12 @@ class LiveLine {
     this.paused = false;
     this.started = 0;
     this.env = env;
+    // Output that is not a console (a pipe, a file, CI) is never redrawn: a spinner there would write a new frame ten times a
+    // second into the log. `piped` lines stand in for it: the label once, then a plain line every 15 s (see start and draw).
+    this.piped = Boolean(stream) && stream.isTTY !== true;
+    this.lastFrame = "";
+    this.lastPlain = "";
+    this.lastPlainAt = 0;
     // Run on exit, a crash or Ctrl+C while a row is drawn: the frozen frame is wiped (console-probe restoreConsole).
     this.wipe = () => this.erase();
   }
@@ -277,6 +307,16 @@ class LiveLine {
     this.label = label;
     this.started = this.now();
     this.paused = false;
+    if (this.piped) {
+      if (!this.timer) {
+        // One quiet timer: a plain line every 15 s while the step runs, never a spinner frame.
+        this.timer = setInterval(() => this.draw(), PIPED_EVERY_MS);
+        this.timer.unref?.();
+      }
+      this.lastPlainAt = this.now();
+      this.stream.write(`${this.label}\n`);
+      return;
+    }
     if (!this.timer) {
       // A visible cursor blinks at the end of a row that redraws ten times a second.
       hideCursor(this.stream, this.env, { erase: this.wipe });
@@ -324,17 +364,32 @@ class LiveLine {
   erase() {
     if (this.drawn) this.stream.write("\r\x1b[K");
     this.drawn = false;
+    this.lastFrame = "";
   }
 
   draw() {
     if (!this.active) return;
+    if (this.piped) {
+      // A plain line only when the words changed or 15 s passed; the same line is never written twice in a row.
+      const at = this.now();
+      const text = `${this.label}${this.detail ? ` · ${this.detail}` : ` · ${clock(at - this.started)}`}`;
+      if (at - this.lastPlainAt < PIPED_EVERY_MS - 1000) return;
+      this.lastPlainAt = at;
+      if (text !== this.lastPlain) this.stream.write(`${text}\n`);
+      this.lastPlain = text;
+      return;
+    }
     this.tick += 1;
     // A live download bar or board owns the bottom row right now.
     if (this.paused || this.boardActive()) {
       this.erase();
       return;
     }
-    this.stream.write(synchronized(`\r\x1b[K${this.fitted()}`, this.env));
+    const frame = this.fitted();
+    // The same frame as the one on screen (a frozen label on an ASCII console) is not written again: no flicker.
+    if (this.drawn && frame === this.lastFrame) return;
+    this.lastFrame = frame;
+    this.stream.write(synchronized(`\r\x1b[K${frame}`, this.env));
     this.drawn = true;
   }
 
@@ -375,7 +430,14 @@ class LiveLine {
   write(text, stream = this.stream) {
     // A message for stderr on the same console as the row is built like any other: one buffer, one write.
     const sameConsole = stream === this.stream || Boolean(stream.isTTY && this.stream.isTTY);
-    if (!sameConsole || !this.drawn || !this.active || this.paused || this.boardActive()) {
+    if (
+      this.piped ||
+      !sameConsole ||
+      !this.drawn ||
+      !this.active ||
+      this.paused ||
+      this.boardActive()
+    ) {
       this.erase();
       stream.write(`${text}\n`);
       if (this.active) this.draw();
@@ -388,6 +450,7 @@ class LiveLine {
   /** Output that moves the cursor on its own (a child's own bar): the line steps aside until `resume`. */
   raw(chunk) {
     // The row's erase and the child's chunk go out together, so the row is never seen blank before the chunk lands.
+    if (this.piped) return void this.stream.write(chunk);
     const erase = this.drawn ? "\r\x1b[K" : "";
     this.drawn = false;
     this.paused = true;

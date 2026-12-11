@@ -32,9 +32,9 @@
  *   7. EXE packs       the packs the EXE carries, from the .cache when already fetched
  *   8. main process    scripts/verify-deps.cjs: every module the app requires ships
  *   9. registry        scripts/env-registry.cjs repair: the persistent component list
- *  10. local runners   Ollama and llama.cpp against the newest official release: one information line (runners-status.cjs);
- *                      the environment check has no runners rows, so this step repairs nothing and updating a runner is
- *                      `node scripts/runners-status.cjs --update` or the Install Manager
+ *  10. local runners   Ollama and llama.cpp against the newest official release: the build (`--once`) prints one information
+ *                      line (runners-status.cjs); a full run updates an installed runner that is behind
+ *                      (`runners-status.cjs --update`: health check, rollback), on AC power and an unmetered line only
  *
  * A step with a broken row is never shown as "verified": the engine clears its stamp first. A step that setup or an earlier
  * Doctor verified clean at most 15 minutes ago on this same PC (scripts/verified-stamp.cjs) and has nothing broken prints
@@ -118,19 +118,46 @@ function verifiedByLabel(env = process.env) {
  * (the voice check, the runner update) never looks stuck. The script's own output is passed through unchanged and its
  * exit code is the step's. No idle limit: these steps have their own timeouts, and a silent voice model load is normal.
  */
-function node(script, args = [], label = "", { reason = true } = {}) {
+const HARD_LIMITS = Object.freeze({
+  "init-runtime.cjs": 10 * 60_000,
+  "voice-smoke.cjs": 60 * 60_000,
+  "stage-toolchain.cjs": 60 * 60_000,
+  "verify-deps.cjs": 10 * 60_000,
+  "env-registry.cjs": 20 * 60_000,
+});
+
+function node(script, args = [], label = "", { reason = true, hardMs = 0 } = {}) {
+  const limit = hardMs || HARD_LIMITS[script] || 0;
   return () => {
+    const began = Date.now();
     const result = reasonRun(
       (extraEnv) =>
         require("./with-activity.cjs").withActivityCommand(
           label || script.replace(/\.cjs$/, "").replace(/-/g, " "),
           [],
           process.execPath,
-          [path.join(ROOT, "scripts", script), ...args],
+          [path.resolve(ROOT, "scripts", script), ...args],
           { cwd: ROOT, ...(reason ? { env: { ...process.env, ...extraEnv } } : {}) },
+          limit > 0 ? { hardMs: limit } : {},
         ),
       reason,
     );
+    // A step that ran into its hard time limit says so (the host stopped its whole process tree). `hardMs` is a generous
+    // limit per step (the registry 20 min, the runtime folders 10 min, the voice check 60 min).
+    if (
+      limit > 0 &&
+      result &&
+      result.status !== 0 &&
+      (result.status === 124 || Date.now() - began >= limit * 0.98)
+    )
+      return {
+        ...result,
+        error:
+          `stopped after ${limit >= 60_000 ? `${Math.round(limit / 60000)} min` : `${Math.max(1, Math.round(limit / 1000))} s`} (the time limit of this step); ${String((result.error && result.error.message) || result.error || "no output was left")}`.slice(
+            0,
+            300,
+          ),
+      };
     return result;
   };
 }
@@ -393,6 +420,41 @@ async function voiceStack(env = process.env) {
   );
 }
 
+/**
+ * Whether a runner update may start now: AC power and a line that is not metered, read from the plan record of this PC
+ * (<root>/runtime/setup-plan.json). An unreadable record allows it (the update itself keeps a rollback).
+ */
+function runnerUpdateAllowed(root, read = (file) => fs.readFileSync(file, "utf8")) {
+  try {
+    const pc = JSON.parse(read(path.join(root, "runtime", "setup-plan.json"))).pc || {};
+    const onBattery = pc.power && pc.power.batteryPresent === true && pc.power.onAc === false;
+    const metered = !!(pc.network && (pc.network.metered === true || pc.network.roaming === true));
+    if (onBattery) return { ok: false, why: "the PC is on battery" };
+    if (metered) return { ok: false, why: "the connection is metered" };
+  } catch {
+    /* no record: the rollback of the update itself protects the installed runner */
+  }
+  return { ok: true, why: "" };
+}
+
+/**
+ * The runners step: a build (`--once`) only reports one line; a full Doctor run updates an installed runner that is behind
+ * (`runners-status.cjs --update`: newest release, health check, rollback on a failed check; it prints UPDATED, KEPT or
+ * FAILED per runner), only on AC power and an unmetered line.
+ */
+function runners(deps = {}) {
+  const env = deps.env || process.env;
+  const once = deps.once === undefined ? onceMode(env, []) : !!deps.once;
+  const run = deps.run || ((args) => node("runners-status.cjs", args, RUNNERS_LABEL)());
+  if (once) return run(detailRows(env) ? [] : ["--line"]);
+  const allowed = (deps.allowed || runnerUpdateAllowed)(deps.root || env.FRIDAY_ROOT || ROOT);
+  if (!allowed.ok) {
+    (deps.log || console.log)(`${PREFIX} runner update waits: ${allowed.why}`);
+    return run(["--line"]);
+  }
+  return run(["--update"]);
+}
+
 /*
  * The ten steps. `phases` is the slice of environment rows a step repairs (a row's `phase`, scripts/check-environment.cjs
  * --json); `rest` takes the rows no other step names. `run` is the step's own check: a `verifier` runs after a repair
@@ -428,6 +490,7 @@ const STEPS = [
   {
     name: "runtime folders and database",
     run: node("init-runtime.cjs", [], "preparing the runtime folders and database"),
+    needs: ["runtimes"],
     tier: "blocker",
     stamp: "doctor-runtime",
     phases: ["init-runtime"],
@@ -438,6 +501,7 @@ const STEPS = [
   {
     name: "speech, voice and chat models",
     run: models,
+    needs: ["runtimes"],
     stamp: "models",
     needsPrefetch: true,
     tier: "notice",
@@ -447,6 +511,7 @@ const STEPS = [
   {
     name: "voice files load and speak",
     run: node("voice-smoke.cjs", [], "checking that the voice files load and speak"),
+    needs: ["runtimes"],
     stamp: "voice-files",
     windowsOnly: true,
     tier: "notice",
@@ -457,6 +522,7 @@ const STEPS = [
   {
     name: "voice stack: runners, models, packages and connections",
     run: voiceStack,
+    needs: ["runtimes"],
     stamp: "voice-stack",
     tier: "notice",
     verifier: true,
@@ -495,7 +561,7 @@ const STEPS = [
   {
     name: "local runners against the newest release",
     // One informational line; the per-runner detail is FRIDAY_VERBOSE=1 (or `node scripts/runners-status.cjs`).
-    run: () => node("runners-status.cjs", detailRows() ? [] : ["--line"], RUNNERS_LABEL)(),
+    run: () => runners(),
     tier: "notice",
     phases: ["runners"],
     next: "node scripts/runners-status.cjs --update",
@@ -910,6 +976,18 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
       return (step.phases || []).includes(phase) || (step.rest && !claimed.has(phase));
     });
 
+  // What the Windows window and system say (administrator or standard, a restart waiting): read once, on Windows only.
+  let winFacts = null;
+  const windowsFacts = () => {
+    if (!winFacts) {
+      try {
+        winFacts = (deps.windowsState || probes.windowsState)({ platform });
+      } catch {
+        winFacts = {};
+      }
+    }
+    return winFacts;
+  };
   const engineCtx = {
     runId,
     mode: once ? "once" : "full",
@@ -917,6 +995,16 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
     env,
     strict,
     ...(root ? { root } : {}),
+    ...(platform === "win32"
+      ? {
+          ...(windowsFacts().admin === null || windowsFacts().admin === undefined
+            ? {}
+            : { admin: windowsFacts().admin }),
+          ...(windowsFacts().restartPending === null || windowsFacts().restartPending === undefined
+            ? {}
+            : { restartPending: windowsFacts().restartPending }),
+        }
+      : {}),
   };
   const engineDeps = {
     log: (line) => out(String(line), 2),
@@ -929,11 +1017,14 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
         : now.rows;
     },
     isInterrupted: interrupted,
+    reach: (hosts) => probes.reachSync(hosts),
     ...(deps.engineDeps || {}),
   };
   let ledger = null;
 
   const rows = [];
+  // The environment rows each repaired step looked at (a step row is settled when every one of them is fine at the end).
+  const sliceIdsByRow = new Map();
   let stop = false;
   for (let index = 0; index < steps.length && !stop; index += 1) {
     const step = steps[index];
@@ -953,6 +1044,40 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
     // not reported as passed: FRIDAY_VOICE_SMOKE=1 forces it, as it does in the check itself.
     const bodySkipped =
       !!step.windowsOnly && platform !== "win32" && env.FRIDAY_VOICE_SMOKE !== "1";
+
+    // 0. A step that needs another phase (the folders and the database, the models and the voice files need the isolated
+    // Python) does not run while that phase is still broken: it waits and names the real blocker's next action.
+    if (step.needs && step.needs.length) {
+      const seen = await rowsNow();
+      // Only a row the build needs (required or a blocker) holds a later step back: a notice of that phase (a pip check
+      // note, a pending-repair mark the app clears itself, a build that differs from the plan) never turns the next
+      // step into a failure.
+      const blocking = seen.ok
+        ? seen.rows.filter(
+            (row) =>
+              isBrokenRow(row) &&
+              (row.required === true || row.blocker === true) &&
+              step.needs.includes(String(row.phase || "")),
+          )
+        : [];
+      if (blocking.length) {
+        const first = blocking[0];
+        const why = `waits for ${first.name || first.id}: ${String(first.found || "it is not fixed yet")}`;
+        const nextWords = String(first.fix || "").trim();
+        const waits = {
+          ...base,
+          ok: false,
+          status: 1,
+          waiting: true,
+          error: `${why}${nextWords ? `. Next: ${nextWords}` : ""}`.slice(0, 300),
+          what: `waits for ${first.name || first.id}${nextWords ? `. Next: ${nextWords}` : ""}`,
+          ...(step.tier === "notice" && !strict ? { notice: true } : {}),
+        };
+        say(waits.what);
+        rows.push(waits);
+        continue;
+      }
+    }
 
     // 1. The slice of this step: probed now, repaired once through the engine.
     let slice = [];
@@ -1097,6 +1222,11 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
       };
     }
     rows.push(row);
+    if (repaired)
+      sliceIdsByRow.set(
+        row,
+        slice.map((item) => item.id),
+      );
     if (outcome && outcome.state === "SKIPPED" && row.ok && !row.reused) row.skipped = true;
 
     // 4. The stamp (only a clean pass is stamped), and the notice of an item that did not finish.
@@ -1131,6 +1261,47 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
     }
   }
   const interruptedRun = stop;
+
+  // The FINAL look at the PC, before anything is told: a row an earlier step recorded as open that a later step (or the owner)
+  // repaired is settled here, so the closing table, the notices and the verdict never list what is fine now.
+  if (!stop && ledger && typeof engine.reconcileLedger === "function") {
+    try {
+      const last = await rowsNow();
+      if (last.ok) {
+        const { settled } = engine.reconcileLedger(ledger, last.rows);
+        if (settled.length) {
+          if (typeof engine.writeLedger === "function")
+            engine.writeLedger(ledger, root ? { root } : {});
+          for (const row of rows) {
+            const ids = sliceIdsByRow.get(row);
+            if (
+              ids &&
+              !row.ok &&
+              !row.skipped &&
+              ids.every(
+                (id) =>
+                  settled.includes(id) ||
+                  last.rows.some(
+                    (r) => r.id === id && (r.ok === true || r.intentional === true || r.skipped),
+                  ),
+              )
+            ) {
+              Object.assign(row, {
+                ok: true,
+                status: 0,
+                notice: false,
+                state: "FIXED",
+                error: "",
+                what: "repaired (fine at the final check)",
+              });
+            }
+          }
+        }
+      }
+    } catch {
+      /* the ledger stays as the engine wrote it */
+    }
+  }
 
   // What the engine settled: a repaired item clears its notice; one that is still open is recorded with its exact next
   // action when the engine did not already (the engine's own record keeps its kind).
@@ -1324,7 +1495,7 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
             [row.found && `found ${row.found}`, row.want && `want ${row.want}`]
               .filter(Boolean)
               .join(", ") || "still not ok",
-          repair: doctorFix.afterAttemptNext(null, {}, [], row),
+          repair: doctorFix.afterAttemptNext(null, engineCtx, [], row),
           state: row.owner === true ? "needs-you" : "failed",
           ...(Number.isInteger(row.setupStep) ? { stage: row.setupStep } : {}),
         },
@@ -1370,6 +1541,15 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
   if (setupNotices.ownsSummary("doctor", env))
     for (const line of setupNotices.laterLines(laterItems, { env })) log(line);
   for (const note of noteLines) log(`${PREFIX} Note: ${note.reason}`);
+  // One information line, never a row, a notice or a blocker: it changes no verdict and no exit code.
+  try {
+    const older = require("../electron/update-record.cjs").staleLine({
+      root: path.resolve(__dirname, ".."),
+    });
+    if (older) log(`${PREFIX} Info: ${older}`);
+  } catch {
+    /* an unreadable record is no reason to say anything */
+  }
   const blockers = typeof engine.blockersLeft === "function" ? engine.blockersLeft(ledger) : 0;
   const summary = (text) => {
     const [first = "", ...rest] = wrapLine(text, width, 2);
@@ -1378,9 +1558,13 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
   };
   // A blocker that is still broken fails the run, even when every step row passed: PASS and STILL BROKEN never coexist.
   if (failed.length || blockers || blockerList.length) {
-    summary(
-      `DOCTOR FAIL - ${header || "nothing finished"}: ${blockerList.map((item) => item.label).join(", ") || failed.map((r) => r.name).join(", ")}`,
-    );
+    // A short verdict: the count, the first three blockers and the first three things left; the full list is the table above.
+    const names = blockerList.length
+      ? blockerList.map((item) => item.label)
+      : failed.map((r) => r.name);
+    const more = (list, shown) =>
+      list.length > shown ? ` (+${list.length - shown} more; the full list is above)` : "";
+    summary(`DOCTOR FAIL - ${header || "nothing finished"}: ${firstFew(names).join(", ")}`);
     // What Doctor tried (every way of every entry it ran) and what is left for the owner: never "run Doctor or setup again".
     const tried = [
       ...new Set(
@@ -1391,10 +1575,10 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
     ];
     const left = (blockerList.length ? blockerList : []).map((item) => {
       const what = String(item.repair || item.next || "").trim();
-      return `${item.label}${item.reason ? ` (${String(item.reason).slice(0, 120)})` : ""}${what ? ` -> ${what}` : ""}`;
+      return `${item.label}${item.reason ? ` (${String(item.reason).slice(0, 80)})` : ""}${what ? ` -> ${what}` : ""}`;
     });
     summary(
-      `DOCTOR: NOT READY FOR BUILD: Doctor tried: ${tried.length ? tried.join("; ") : "nothing that could change it here"}. What is left needs you: ${left.length ? left.join("; ") : failed.map((r) => r.name).join(", ")}.${once ? " The build stops before it packages anything." : ""}`,
+      `DOCTOR: NOT READY FOR BUILD: Doctor tried: ${tried.length ? `${tried.slice(0, 4).join("; ")}${more(tried, 4)}` : "nothing that could change it here"}. What is left needs you: ${left.length ? `${left.slice(0, MORE_ROWS).join("; ")}${more(left, MORE_ROWS)}` : failed.map((r) => r.name).join(", ")}.${once ? " The build stops before it packages anything." : ""}`,
     );
   } else if (leftItems) {
     summary(
@@ -1434,6 +1618,16 @@ async function runCommand(argv = process.argv.slice(2), env = process.env, deps 
   const once = onceMode(env, argv);
   if (once) env.FRIDAY_DOCTOR_ONCE = "1";
   const root = deps.root;
+  // The FRIDAY folder for every child the steps and the repairs start (the Ollama server Doctor starts reads its plan settings
+  // from it); prefetch-models and prefetch-toolkit export it the same way.
+  if (!root && env === process.env && !String(env.FRIDAY_ROOT || "").trim()) {
+    try {
+      const found = require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root;
+      if (found) env.FRIDAY_ROOT = found;
+    } catch {
+      /* the children find their own folder */
+    }
+  }
   const rootArg = root ? { root } : {};
   const begun = runState.begin({ by: "doctor", ...rootArg, env });
   const stateArg = { ...rootArg, runId: begun.runId };
@@ -1484,6 +1678,24 @@ async function runCommand(argv = process.argv.slice(2), env = process.env, deps 
     });
   } catch (error) {
     runState.mark("doctor", { state: "failed", mode: once ? "once" : "full", exit: 1 }, stateArg);
+    // A crash must never leave an earlier "ready" record for the build to read.
+    readiness.persist(
+      {
+        state: readiness.STATES.NOT_READY,
+        ready: false,
+        stoppedAt: 0,
+        later: [],
+        blockers: [
+          {
+            id: "doctor",
+            label: "Doctor",
+            next: "run npm run doctor again",
+            stage: `Doctor stopped: ${String((error && error.message) || error)}`,
+          },
+        ],
+      },
+      { ...rootArg, by: "doctor" },
+    );
     throw error;
   }
   const exitCode = result.interrupted ? 130 : once ? 0 : result.ok ? 0 : 1;
@@ -1554,6 +1766,8 @@ module.exports = {
   startedBy,
   verifiedByLabel,
   dependencies,
+  runners,
+  runnerUpdateAllowed,
   quickEditConsole,
   voiceStackLines,
   probeEnvironment,

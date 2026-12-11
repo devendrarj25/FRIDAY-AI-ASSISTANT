@@ -634,6 +634,10 @@ describe("the plan decides the extra speech sizes and English streaming speech",
         env: quiet,
         facts,
         installedModels: [],
+        // Nothing is measured on the machine that runs the test: no toolchain scan, no Ollama call, no venv read.
+        toolkitBytes: 0,
+        ollamaUpdateBytes: 0,
+        runtimes: {},
         probe: probe(16, 10),
         spawnSync: () => ({ status: 1, stdout: "", stderr: "" }),
       });
@@ -714,6 +718,9 @@ describe("the plan row for ONNX Runtime says present or install from what the ve
           env,
           facts,
           installedModels: [],
+          toolkitBytes: 0,
+          ollamaUpdateBytes: 0,
+          runtimes: {},
           spawnSync: spawn(out),
           probe: {
             totalRamGb: 16,

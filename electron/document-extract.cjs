@@ -6,11 +6,16 @@
  * or fully compressed PDF that yields no text tries PyMuPDF + Tesseract OCR
  * (Install Manager packages, kernel/document_ocr.py) and only then fails
  * honestly instead of inventing clauses.
+ *
+ * `extract` is synchronous and a scanned PDF waits for Python OCR for up to a minute, so the main process never calls it
+ * for a PDF: `extractAsync` runs it in a worker thread (this same file, started with `workerData`), and the message loop
+ * keeps pumping while the OCR runs.
  */
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const zlib = require("node:zlib");
+const { isMainThread, Worker, parentPort, workerData } = require("node:worker_threads");
 const { execFileSync } = require("node:child_process");
 const { resolveManagedPython } = require("./python.cjs");
 const fridayPaths = require("./friday-paths.cjs");
@@ -705,7 +710,77 @@ function extract({ filename = "", text = "", bytes = null } = {}) {
   };
 }
 
+/** The longest a worker may run: the OCR script itself times out at 60 s. */
+const WORKER_LIMIT_MS = 90_000;
+
+/**
+ * The same answer as `extract`, without blocking the caller: a PDF (the only kind that can wait on OCR) is extracted in
+ * a worker thread, everything else is cheap and runs in place. Never rejects: a failed worker is an error result.
+ */
+function extractAsync(payload = {}, { WorkerClass = Worker, limitMs = WORKER_LIMIT_MS } = {}) {
+  const name = String((payload && payload.filename) || "").toLowerCase();
+  if (!name.endsWith(".pdf") || !payload.bytes) {
+    try {
+      return Promise.resolve(extract(payload || {}));
+    } catch (error) {
+      return Promise.resolve({
+        kind: "unknown",
+        text: "",
+        rows: [],
+        error: String(error.message || error),
+      });
+    }
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    let worker = null;
+    let timer = null;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      try {
+        void worker?.terminate();
+      } catch {
+        /* already gone */
+      }
+      resolve(result);
+    };
+    const failed = (detail) =>
+      finish({
+        kind: "pdf",
+        ...refusePdf(`This PDF has no extractable text and OCR failed (${detail})`),
+      });
+    try {
+      worker = new WorkerClass(__filename, {
+        workerData: { fridayDocumentExtract: true, payload },
+        env: { ...process.env, FRIDAY_PYTHON: pythonExecutable() },
+      });
+      worker.once("message", (result) => finish(result));
+      worker.once("error", (error) =>
+        failed(String((error && error.message) || error).slice(0, 240)),
+      );
+      worker.once("exit", (code) => failed(`worker exited with ${code}`));
+      timer = setTimeout(() => failed("timed out"), limitMs);
+      timer.unref?.();
+    } catch (error) {
+      failed(String((error && error.message) || error).slice(0, 240));
+    }
+  });
+}
+
+if (!isMainThread && workerData && workerData.fridayDocumentExtract) {
+  let result;
+  try {
+    result = extract(workerData.payload || {});
+  } catch (error) {
+    result = { kind: "unknown", text: "", rows: [], error: String(error.message || error) };
+  }
+  parentPort.postMessage(result);
+}
+
 module.exports = {
+  extractAsync,
   unzip,
   packZip,
   parseTar,

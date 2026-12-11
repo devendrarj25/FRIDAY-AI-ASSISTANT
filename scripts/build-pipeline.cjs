@@ -448,6 +448,51 @@ function writeBuiltins({ root = ROOT, outFile, version } = {}) {
 }
 
 /**
+ * What this build is made from (electron/update-record.cjs): resources/build-info.json before packing, so the installer
+ * and the portable EXE carry it, and release/build-info.json after packing, with the Setup installer's SHA-256 (the
+ * packaged copy cannot hold the hash of the file it is inside). The same facts go to the shared update record, except on
+ * hosted CI. The version number is never changed: two builds of one version differ by their build id. Never throws.
+ */
+function writeBuildInfoBefore({ root = ROOT, version } = {}) {
+  const shared = require("../electron/update-record.cjs");
+  const info = require("./update-git.cjs").makeBuildInfo({ root, version });
+  try {
+    shared.writeBuildInfo(path.join(root, "resources", shared.BUILD_INFO_NAME), info);
+  } catch (error) {
+    console.warn(`${PREFIX} build-info.json was not written: ${error && error.message}`);
+  }
+  return info;
+}
+
+function writeBuildInfoAfter({ root = ROOT, info, version, env = process.env } = {}) {
+  const shared = require("../electron/update-record.cjs");
+  try {
+    const found = releaseArtifacts(path.join(root, "release"), version || info.version);
+    const installer = found.setup ? path.join(root, "release", found.setup) : "";
+    const finalInfo = { ...info, installerSha256: installer ? fileSha256(installer) : null };
+    shared.writeBuildInfo(path.join(root, "release", shared.BUILD_INFO_NAME), finalInfo);
+    if (!env.CI && !env.GITHUB_ACTIONS) {
+      shared.recordUpdate(root, {
+        updatedBy: "build",
+        sourceCommit: finalInfo.commit,
+        branch: finalInfo.branch,
+        builtCommit: finalInfo.commit,
+        buildId: finalInfo.buildId,
+        version: finalInfo.version,
+        installerSha256: finalInfo.installerSha256 || "",
+        installerPath: installer,
+        pendingSetup: [],
+        localChanges: require("./update-git.cjs").gitStateSync(root).changed,
+      });
+    }
+    return finalInfo;
+  } catch (error) {
+    console.warn(`${PREFIX} release/build-info.json was not written: ${error && error.message}`);
+    return info;
+  }
+}
+
+/**
  * The built-in items (the ones builtins.json lists, so the ones the EXE carries) that git does not track: an item the
  * owner made in skills/, tools/, plugins/, agents/ or workflows/ of this build folder. The installer's filters are
  * deny-lists of the seeded starter ids only, so such an item is packed. Returns their paths; [] when the folder is not
@@ -2134,7 +2179,10 @@ function runPhase(phase, options, root) {
     const written = writeBuiltins({ root, version: options.version });
     const builtinCount = Object.values(written.trees).reduce((sum, list) => sum + list.length, 0);
     checkCustomItems({ root, trees: written.trees });
+    const buildVersion = artifactVersion(root, options);
+    const info = writeBuildInfoBefore({ root, version: buildVersion });
     runNode("scripts/electron-pack.cjs", packArgs, root, { childEnv: builderChildEnv(options) });
+    writeBuildInfoAfter({ root, info, version: buildVersion });
     return `packaged ${packArgs.join(" ")}; builtins.json lists ${builtinCount} built-ins`;
   }
   if (phase === "packaged-requires") {
@@ -2525,9 +2573,30 @@ const stepTitle = (name) => STEP_TITLES[name] || String(name);
 
 /** The honest next step of a phase that failed, printed under its first error. */
 const FAILED_NEXT = {
+  "prepare-environment":
+    "the message above names the missing tool or folder; run npm run doctor, then npm run build:win",
+  "verify-versions":
+    "a version in the repository disagrees with config/friday-version.json; run npm run verify:version and fix the file it names",
   "stage-toolchain":
     "a pack named above has no working official source right now; check the network, then run npm run build:win (every source is tried again)",
-  package: "the packaging error above names the file or tool; fix that, then run npm run build:win",
+  "build-renderer":
+    "read the build error above (the file and line), run npm run typecheck, then npm run build:win",
+  package:
+    "the packaging error above names the file or tool; close FRIDAY if it runs from release\\win-unpacked, add an antivirus exclusion for the FRIDAY folder, fix that, then run npm run build:win",
+  "packaged-requires":
+    "a file the app needs is missing from the package; the line above names it, run npm run build:win again",
+  "sign-hook":
+    "check the signing certificate path and password in the environment named above, or clear them for an unsigned build, then npm run build:win",
+  manifest:
+    "the update manifest could not be written; the line above names the file, then run npm run build:win",
+  "verify-artifacts":
+    "the build check named above failed; fix what it names, then run npm run build:win",
+  "verify-boot": "the packed app did not start; run npm run doctor, then npm run verify:install",
+  readiness: "the install-and-chat check failed; run npm run doctor, then npm run verify:install",
+  "packaged-self-check":
+    "the packed app failed its own check; run npm run doctor, then npm run verify:install",
+  "installer-smoke":
+    "close FRIDAY if it runs, then set FRIDAY_BUILD_INSTALLER_SMOKE=1 and run npm run build:win again",
 };
 
 /**
@@ -2713,8 +2782,17 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
         : "FRIDAY BUILD FAILED - see the first error above",
     );
     if (first) {
-      const cause = detail.split(/\r?\n/).find((line) => line.trim()) || "no message";
-      lines.push(...say(`First error: ${stepTitle(first.name)}: ${cause.slice(0, 300)}`));
+      const causes = detail.split(/\r?\n/).filter((line) => line.trim());
+      lines.push(
+        ...say(
+          `First error: ${stepTitle(first.name)}: ${(causes[0] || "no message").slice(0, 300)}`,
+        ),
+      );
+      // A check that lists several problems shows the next two as well; the whole text is in BUILD-RESULT.txt.
+      for (const more of causes.slice(1, 3))
+        lines.push(...say(`  also: ${more.trim().slice(0, 300)}`));
+      if (causes.length > 3)
+        lines.push(...say(`  and ${causes.length - 3} more in BUILD-RESULT.txt`));
       if (FAILED_NEXT[first.name]) lines.push(...say(`Next: ${FAILED_NEXT[first.name]}`));
     }
   }
@@ -2810,11 +2888,12 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
   const steps = phases.filter((phase) => PHASES.includes(phase.name));
   const count = (state) => steps.filter((phase) => phase.status === state).length;
   const notRun = count("skipped");
-  const total = (report?.ok && whole ? PHASES.length : steps.length) - notRun;
+  // The total is the 'build N/13' count, so the line reconciles with the header; a phase a local build leaves out is named.
+  const total = report?.ok && whole ? PHASES.length : steps.length;
   const tally = checkCounts(phases);
   lines.push(
     ...say(
-      `Phases passed ${count("ok")} of ${total} (${count("failed")} failed).` +
+      `Phases passed ${count("ok")} of ${total} (${count("failed")} failed${notRun ? `, ${notRun} left to run on request` : ""}).` +
         (tally ? ` Build checks: ${tally.passed} passed.` : ""),
     ),
   );
@@ -2847,6 +2926,30 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
     consoleTable
       .wrap(text, Math.max(10, limit - 12))
       .map((part, at) => (at === 0 ? `  ${name.padEnd(8)}: ${part}` : `${" ".repeat(12)}${part}`));
+  // A file path is never cut in the middle of a name: it breaks only after a folder separator, and sits on its own lines.
+  const pathLines = (file) => {
+    const room = Math.max(10, limit - 12);
+    const out = [];
+    let row = "";
+    for (const part of String(file).match(/[^\\/]*[\\/]?/g) || []) {
+      if (!part) continue;
+      if (row && consoleTable.displayWidth(row + part) > room) {
+        out.push(row);
+        row = "";
+      }
+      row += part;
+    }
+    if (row) out.push(row);
+    return out.map((part) => `${" ".repeat(12)}${part}`);
+  };
+  // `  Name   : text`, then the path alone, then the closing text.
+  const pathHint = (name, before, file, after) => [
+    ...hint(name, before),
+    ...pathLines(file),
+    ...(after
+      ? consoleTable.wrap(after, Math.max(10, limit - 12)).map((part) => `${" ".repeat(12)}${part}`)
+      : []),
+  ];
   if (report?.ok) {
     let files = [];
     try {
@@ -2863,15 +2966,40 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
       );
       return name ? path.resolve(release, name) : "";
     };
+    const placedOk = phases.find((phase) => phase.name === "placed" && phase.status === "ok");
+    const keptDir = placedOk
+      ? String(placedOk.detail || "").replace(/\s*\(already there, unchanged\)\s*$/, "")
+      : "";
+    lines.push("INSTALL GUIDE");
+    if (setup || portable || files.length)
+      lines.push(...pathHint("Built", "the files are in", release, ""));
+    if (keptDir) {
+      lines.push(...pathHint("Kept", "a copy that the next build keeps:", keptDir, ""));
+    } else {
+      lines.push(
+        ...hint("Kept", "release\\ is cleared by the next build: copy the file you keep."),
+      );
+    }
     if (setup) {
       lines.push(
-        ...hint(
+        ...pathHint(
           "Install",
-          `run ${where("Setup")} (Next, choose a folder, Install). Your data stays in your FRIDAY folder.`,
+          "close FRIDAY if it runs, then run",
+          where("Setup"),
+          "(Next, choose a folder, Install). Your data stays in your FRIDAY folder.",
         ),
       );
     }
-    if (portable) lines.push(...hint("Portable", `run ${where("Portable")}; no install needed.`));
+    if (portable) {
+      lines.push(
+        ...pathHint(
+          "Portable",
+          "close FRIDAY if it runs, then run",
+          where("Portable"),
+          "No install needed. Your data stays in your FRIDAY folder.",
+        ),
+      );
+    }
     if (
       !setup &&
       !portable &&
@@ -2890,6 +3018,35 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
       );
     }
     lines.push(...hint("Repair", "npm run doctor checks and fixes this PC at any time."));
+    lines.push(
+      ...hint(
+        "Update",
+        "npm run update:root:build (CMD: newest code and a new build), or Settings > Updates in the app.",
+      ),
+    );
+    // The two checks a local build leaves to run on request, each with the one line that runs it.
+    const left = (name) =>
+      phases.some((phase) => phase.name === name && phase.status === "skipped");
+    if (left("readiness") || left("installer-smoke")) {
+      lines.push(
+        ...hint(
+          "Later",
+          `run the rest on request: set ${left("readiness") ? "FRIDAY_BUILD_READINESS=1" : ""}${left("readiness") && left("installer-smoke") ? " and " : ""}${left("installer-smoke") ? "FRIDAY_BUILD_INSTALLER_SMOKE=1 (installs and removes a test copy)" : ""}, then npm run build:win.`,
+        ),
+      );
+    }
+    try {
+      const info = JSON.parse(fsImpl.readFileSync(path.join(release, "build-info.json"), "utf8"));
+      if (info && info.buildId) {
+        lines.push(
+          ...say(
+            `Build id ${info.buildId} from commit ${String(info.commit || "").slice(0, 7) || "unknown"}`,
+          ),
+        );
+      }
+    } catch {
+      /* an older or partial build has no build-info: the closing simply has no such line */
+    }
   } else {
     // Doctor already tried what it can before the build started: the fix is the item's own NEXT step, never another Doctor run.
     const notReady = phases.some(
@@ -3019,9 +3176,64 @@ async function main() {
   closeRunState(options, report, process.env, runStateLib, placed);
   if (options.caller === "cmd" || options.caller === "npm") {
     if (placed) report.phases.push(placed);
-    for (const line of readySummary(options, report)) console.log(line);
+    const closing = readySummary(options, report);
+    for (const line of closing) console.log(line);
+    const saved = writeBuildResult(closing, report);
+    if (saved.length) console.log(`${PREFIX} result saved to ${saved.join(" and ")}`);
   }
   if (!report.ok) require("./leave.cjs").leave(1);
+}
+
+/**
+ * Keeps the closing table as plain text, so a window that closed or scrolled away loses nothing: release\BUILD-RESULT.txt
+ * after a green build (the next build clears release\), and <FRIDAY folder>\runtime\last-build-result.txt after every
+ * build. The full text of every failed phase follows the table. A write that fails is never a reason to fail the build.
+ * Returns the paths that were written.
+ */
+function writeBuildResult(closing, report, root = ROOT, deps = {}) {
+  const fsImpl = deps.fs || fs;
+  const plain = (text) => String(text).replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+  const body = [
+    ...closing.map(plain),
+    ...(report?.phases || [])
+      .filter((phase) => phase.status === "failed")
+      .flatMap((phase) => [
+        "",
+        `${stepTitle(phase.name)} (${phase.name}):`,
+        String(phase.detail || "no message"),
+      ]),
+    "",
+  ].join("\n");
+  const targets = [];
+  if (report?.ok) targets.push(path.join(root, "release", "BUILD-RESULT.txt"));
+  try {
+    const home =
+      deps.home || require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root;
+    if (home) targets.push(path.join(home, "runtime", "last-build-result.txt"));
+  } catch {
+    /* no FRIDAY folder known: only the release copy is written */
+  }
+  const written = [];
+  for (const file of targets) {
+    try {
+      fsImpl.mkdirSync(path.dirname(file), { recursive: true });
+      fsImpl.writeFileSync(file, body, "utf8");
+      written.push(file);
+    } catch {
+      /* a read-only or missing folder: the console already printed the same text */
+    }
+  }
+  return written;
+}
+
+/** The closing of a run that threw before any table could be built: the same red banner, the error and the exit code. */
+function crashSummary(error) {
+  const message = String(error && error.message ? error.message : error || "unknown error");
+  return [
+    "FRIDAY BUILD FAILED - see the first error above",
+    `First error: ${message.split(/\r?\n/).find((line) => line.trim()) || "no message"}`,
+    "Next: npm run doctor, then npm run build:win (exit code 1)",
+  ];
 }
 
 module.exports = {
@@ -3039,6 +3251,9 @@ module.exports = {
   assertNotSkipped,
   ensureToolchain,
   readySummary,
+  writeBuildResult,
+  crashSummary,
+  FAILED_NEXT,
   runNode,
   NOTICE_TIER,
   placedRow,
@@ -3060,6 +3275,8 @@ module.exports = {
   doctorSkip,
   printPcPlan,
   writeBuiltins,
+  writeBuildInfoBefore,
+  writeBuildInfoAfter,
   untrackedBuiltins,
   checkCustomItems,
   assertBuiltins,
@@ -3102,7 +3319,7 @@ module.exports = {
 require("./live-console.cjs").installColorConsole();
 if (require.main === module) {
   main().catch((error) => {
-    console.error(error && error.message ? error.message : error);
+    for (const line of crashSummary(error)) console.error(line);
     require("./leave.cjs").leave(1);
   });
 }

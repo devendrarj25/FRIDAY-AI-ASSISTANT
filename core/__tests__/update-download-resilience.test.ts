@@ -403,7 +403,14 @@ describe("pack update checks", () => {
     const http = await import("node:http");
     const server = http.createServer((_req, res) => {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ version: "2.0.0", notes: "n" }));
+      res.end(
+        JSON.stringify({
+          version: "2.0.0",
+          notes: "n",
+          sha256: "a".repeat(64),
+          download: "https://example.test/pack.tar",
+        }),
+      );
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
     const live = (server.address() as { port: number }).port;

@@ -260,7 +260,7 @@ function nodeDispatcher() {
         })
       : new Agent({
           keepAliveTimeout: 30_000,
-          connections: 8,
+          connections: 16,
           connect,
         });
     dispatcherSignature = signature;
@@ -364,7 +364,7 @@ function dispatcherFor(answer) {
     if (!directAgent) {
       directAgent = new Agent({
         keepAliveTimeout: 30_000,
-        connections: 8,
+        connections: 16,
         connect: {
           timeout: 30_000,
           autoSelectFamily: true,

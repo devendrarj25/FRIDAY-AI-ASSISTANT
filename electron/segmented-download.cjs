@@ -34,6 +34,8 @@ const {
 } = require("./resilient-download.cjs");
 
 const MB = 1048576;
+// Network chunks are gathered into writes of about this size (no artificial 64 KB writes).
+const WRITE_BATCH = MB;
 
 const DEFAULTS = Object.freeze({
   minTotalBytes: 16 * MB,
@@ -343,23 +345,46 @@ async function downloadSegmented(options = {}) {
         }
         const reader = res.body.getReader();
         let position = from;
+        // Network chunks are small (16 to 64 KB): they are gathered and written in pieces of WRITE_BATCH bytes (one
+        // positional write each), so the disk is asked a few times a second instead of thousands. Only written bytes count
+        // toward the piece, so a cut connection resumes from what is really on disk.
+        let pending = [];
+        let pendingBytes = 0;
+        let flushedAt = now();
+        const flush = async () => {
+          if (!pendingBytes) return;
+          flushedAt = now();
+          const block = pending.length === 1 ? pending[0] : Buffer.concat(pending, pendingBytes);
+          pending = [];
+          pendingBytes = 0;
+          await handle.write(block, 0, block.length, position);
+          await pace(block.length);
+          position += block.length;
+          piece.done += block.length;
+          received += block.length;
+          windowBytes += block.length;
+          emit();
+          void saveTable();
+        };
         for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
           arm();
-          const room = piece.end + 1 - position;
+          const room = piece.end + 1 - position - pendingBytes;
           const chunk = value.length > room ? value.subarray(0, room) : value;
           if (!chunk.length) break;
-          await handle.write(chunk, 0, chunk.length, position);
-          await pace(chunk.length);
-          position += chunk.length;
-          piece.done += chunk.length;
-          received += chunk.length;
-          windowBytes += chunk.length;
-          emit();
-          void saveTable();
+          pending.push(chunk);
+          pendingBytes += chunk.length;
+          // A slow connection still reports its bytes: a write is made at the latest every 250 ms.
+          if (
+            pendingBytes >= WRITE_BATCH ||
+            position + pendingBytes > piece.end ||
+            now() - flushedAt >= 250
+          )
+            await flush();
           if (position > piece.end) break;
         }
+        await flush();
         try {
           await reader.cancel();
         } catch {

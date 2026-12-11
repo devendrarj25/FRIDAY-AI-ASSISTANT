@@ -8,6 +8,22 @@ const on = (channel) => (cb) => {
   return () => ipcRenderer.removeListener(channel, handler);
 };
 
+/**
+ * Telemetry rows arrive in batches (one message per 250 ms) and only while a page listens: the first listener tells the
+ * main process to start feeding, the last one to stop. Each row still reaches the callback on its own.
+ */
+const watched = (channel) => (cb) => {
+  const handler = (_e, rows) => {
+    for (const row of Array.isArray(rows) ? rows : [rows]) cb(row);
+  };
+  ipcRenderer.on(channel, handler);
+  ipcRenderer.send("telemetry:watch", 1);
+  return () => {
+    ipcRenderer.removeListener(channel, handler);
+    ipcRenderer.send("telemetry:watch", -1);
+  };
+};
+
 let chatSequence = 0;
 
 /** Store identity of the selected FRIDAY folder; null before one is chosen. */
@@ -55,6 +71,7 @@ contextBridge.exposeInMainWorld("friday", {
   // Boot sequence.
   getBootSteps: () => ipcRenderer.invoke("boot:steps"),
   getBootPlan: () => ipcRenderer.invoke("boot:plan"),
+  openBootLogs: () => ipcRenderer.invoke("boot:open-logs"),
   getBootSnapshot: () => ipcRenderer.invoke("boot:snapshot"),
   onBootStep: on("boot:step"),
   onBootProgress: on("boot:progress"),
@@ -117,6 +134,13 @@ contextBridge.exposeInMainWorld("friday", {
   echoShadow: (payload) => ipcRenderer.invoke("voice:echo-shadow", payload),
   restartTts: () => ipcRenderer.invoke("voice:restart-tts"),
   micAccessStatus: () => ipcRenderer.invoke("voice:mic-access"),
+  permissionsReport: (options) => ipcRenderer.invoke("permissions:report", options),
+  permissionsOpenPage: (id) => ipcRenderer.invoke("permissions:open-page", id),
+  permissionsList: () => ipcRenderer.invoke("permissions:list"),
+  permissionsNeeds: (id) => ipcRenderer.invoke("permissions:needs", id),
+  permissionsOpen: (id) => ipcRenderer.invoke("permissions:open", id),
+  permissionsNotNow: (id) => ipcRenderer.invoke("permissions:not-now", id),
+  permissionsClearNotNow: (id) => ipcRenderer.invoke("permissions:clear-not-now", id),
   openMicPrivacySettings: () => ipcRenderer.invoke("voice:open-mic-privacy"),
   duckAudio: (payload) => ipcRenderer.invoke("voice:duck", payload || {}),
   meetingStatus: () => ipcRenderer.invoke("voice:meeting"),
@@ -805,11 +829,12 @@ contextBridge.exposeInMainWorld("friday", {
   reportBusy: (busy) => ipcRenderer.send("window:busy", busy),
 
   onKernelLog: on("kernel:log"),
-  onTelemetryLog: on("telemetry:log"),
-  onTelemetryIpc: on("telemetry:ipc"),
+  onTelemetryLog: watched("telemetry:log-batch"),
+  onTelemetryIpc: watched("telemetry:ipc-batch"),
   onTelemetryCleared: on("telemetry:cleared"),
   onKernelExit: on("kernel:exit"),
   onKernelRecover: on("kernel:recover"),
+  onKernelStarting: on("kernel:starting"),
   onWorkspaceChange: on("workspace:changed"),
   onSenseEvent: on("senses:event"),
   onWorkspaceScan: on("workspace:scanned"),

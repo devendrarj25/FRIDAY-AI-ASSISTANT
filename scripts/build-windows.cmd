@@ -32,6 +32,20 @@ REM   scripts\build-windows.cmd nsis       installer only
 REM   scripts\build-windows.cmd portable   portable only
 REM   scripts\build-windows.cmd dir        unpacked folder only
 
+REM A double-click (Explorer starts "cmd /c" with this file) would close the window at once, and the result with it.
+REM It starts again in a window that stays open (cmd /k) with every line kept, so no key press is needed and every exit
+REM path stays readable. Not from an open CMD (its command line has no /c), not on CI, not under npm run or a program that starts it (cmd /d /s /c), not with FRIDAY_NO_PAUSE.
+if defined FRIDAY_RELAUNCHED goto :friday_build_begin
+if defined CI goto :friday_build_begin
+if defined FRIDAY_NO_PAUSE goto :friday_build_begin
+if defined npm_lifecycle_event goto :friday_build_begin
+echo %CMDCMDLINE% | find /i " /s " >nul && goto :friday_build_begin
+echo %CMDCMDLINE% | find /i "/c" | find /i "%~nx0" >nul || goto :friday_build_begin
+set "FRIDAY_RELAUNCHED=1"
+start "FRIDAY build" cmd /k call "%~f0" %*
+exit /b 0
+:friday_build_begin
+
 pushd "%~dp0.." || (echo [FRIDAY] project folder could not be opened & exit /b 1)
 
 REM A click inside this window turns on text selection (QuickEdit) and freezes the output until a key is pressed.
@@ -95,13 +109,9 @@ echo [FRIDAY] Part 3 of 3 - build
 node "%CD%\scripts\build-pipeline.cjs" --channel production --caller cmd %*
 set "FRIDAY_BUILD_CODE=%ERRORLEVEL%"
 call :friday_quickedit_restore
-if not "%FRIDAY_BUILD_CODE%"=="0" echo [FRIDAY] The build stopped with exit code %FRIDAY_BUILD_CODE%. The first error and the fix are in the closing table above; Doctor already tried what it can, so follow the fix named there.
+if not "%FRIDAY_BUILD_CODE%"=="0" echo [FRIDAY] FAILED - exit code %FRIDAY_BUILD_CODE%. First error and fix: closing table above; saved to release\BUILD-RESULT.txt and runtime\last-build-result.txt.
 popd
-REM A double-clicked window would close at once and hide the result: it waits for a key (never in CI, never from an open CMD).
-if defined CI goto :friday_build_leave
-if defined FRIDAY_NO_PAUSE goto :friday_build_leave
-echo %CMDCMDLINE% | find /i "/c" | find /i "%~nx0" >nul && pause
-:friday_build_leave
+REM No key press is waited for: the result stays on screen (a double-clicked window was started again with cmd /k at the top).
 endlocal & exit /b %FRIDAY_BUILD_CODE%
 
 :friday_quickedit_restore

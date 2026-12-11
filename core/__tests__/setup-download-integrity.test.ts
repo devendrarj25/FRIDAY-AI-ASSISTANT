@@ -136,10 +136,12 @@ describe("setup-windows.ps1 download safety", () => {
     expect(direct.indexOf("Assert-NodeChecksum")).toBeLessThan(direct.indexOf("Install-Package"));
   });
 
-  it("retries the GitHub release lookup and honours GITHUB_TOKEN", () => {
+  it("asks the GitHub release API once, reads no token or login, and falls back to the github.com pages", () => {
     expect(ps1).toContain("function Get-GitHubLatestRelease");
-    expect(ps1).toContain("GITHUB_TOKEN");
+    expect(ps1).not.toMatch(/GITHUB_TOKEN|GH_TOKEN|Bearer/);
     expect(ps1.match(/Invoke-RestMethod -Uri "https:\/\/api\.github\.com/g)?.length).toBe(1);
+    expect(ps1).toContain("releases/expanded_assets/");
+    expect(ps1).toContain('"https://github.com/$Repository/releases/latest"');
   });
 
   it("stays 7-bit ASCII with CRLF line ends (Windows PowerShell 5.1 reads it as ANSI)", () => {

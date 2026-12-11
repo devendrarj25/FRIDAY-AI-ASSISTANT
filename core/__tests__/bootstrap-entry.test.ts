@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { TEMP_RM_OPTIONS } from "./helpers/temp-dir";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(__dirname, "..", "..");
@@ -126,7 +127,7 @@ describe("pre-ready", () => {
       expect(harness.switches.map((s) => s[0])).not.toContain("disable-renderer-backgrounding");
     } finally {
       preReady.reset();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, TEMP_RM_OPTIONS);
     }
   });
 
@@ -145,16 +146,38 @@ describe("bootstrap.cjs", () => {
     expect(source).toContain("preReady.apply({ app })");
     expect(source).toContain("early.shouldShow(");
     expect(source).toContain("!preReady.isHarness(env)");
-    expect(source).toContain("await splash.whenPainted(350)");
+    // The first frame is waited for (not only the page load), with a cap, before the big synchronous load.
+    expect(source).toContain("await splash.whenPainted(PAINT_CAP_MS)");
+    expect(source).toContain("const PAINT_CAP_MS = 1500;");
     // main.cjs is required in the harness / no-splash branch right away and in the splash branch after ready.
     const straight = source.indexOf('require("./main.cjs")');
-    const deferred = source.lastIndexOf('require("./main.cjs")');
+    const deferred = source.lastIndexOf("loadMain(splash);");
     expect(straight).toBeGreaterThan(-1);
     expect(deferred).toBeGreaterThan(source.indexOf("app.whenReady()"));
-    expect(straight).toBeLessThan(source.indexOf("early.create("));
+    expect(deferred).toBeGreaterThan(source.indexOf("await splash.whenPainted("));
+    expect(source.lastIndexOf('require("./main.cjs");')).toBeLessThan(
+      source.indexOf("early.create("),
+    );
     // A load failure is shown and exits instead of leaving a splash on screen.
     expect(source).toContain("splash.close()");
-    expect(source).toContain('showErrorBox(\n          "FRIDAY failed to start"');
+    expect(source).toContain('showErrorBox(\n        "FRIDAY failed to start"');
+  });
+
+  it("turns the compile cache on before main.cjs loads, arms the stall journal, and waits for a previous FRIDAY without blocking", () => {
+    // main.cjs (the biggest compile of the start) and everything it requires load from V8's code cache.
+    expect(source).toContain("enableCompileCache?.(");
+    expect(source).toContain('"compile-cache"');
+    const cache = source.indexOf("enableCompileCache(app, env);");
+    const arm = source.indexOf("armStallJournal(app, env);");
+    expect(cache).toBeGreaterThan(source.indexOf("preReady.apply({ app })"));
+    expect(arm).toBeGreaterThan(cache);
+    expect(arm).toBeLessThan(source.indexOf("early.create("));
+    // A relaunch waits with a timer on the paint-then-load path, not with a blocking sleep.
+    expect(source).toContain("waitForPreviousInstanceAsync");
+    expect(source.indexOf("await waitForPreviousFriday(app, splash);")).toBeLessThan(
+      source.lastIndexOf("loadMain(splash);"),
+    );
+    expect(source).not.toMatch(/Atomics\.wait/);
   });
 
   it("main.cjs takes the splash the bootstrap made and notes its marks in the timeline", () => {
@@ -187,7 +210,7 @@ describe("bootstrap.cjs", () => {
       fs.writeFileSync(file, "{not json");
       expect(anotherInstanceRunning(file, [])).toBe(false);
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, TEMP_RM_OPTIONS);
     }
   });
 });

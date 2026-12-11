@@ -7,7 +7,8 @@ import { createRequire } from "node:module";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { TEMP_RM_OPTIONS } from "./helpers/temp-dir";
 
 const require_ = createRequire(import.meta.url);
 const ROOT = path.resolve(import.meta.dirname, "../..");
@@ -280,7 +281,7 @@ describe("vendor hosts: version and digest from the vendor's own files", () => {
 
 describe("a bare program is placed under the FRIDAY folder, never run", () => {
   const dirs: string[] = [];
-  afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
+  afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, TEMP_RM_OPTIONS)));
 
   it("installerCommand copies the .exe of a portable row and runs only the no-op", () => {
     const root = mkdtempSync(path.join(tmpdir(), "friday-portable-"));
@@ -313,7 +314,7 @@ describe("the persisted ETag cache of the release readers", () => {
   const dirs: string[] = [];
   afterEach(() => {
     vendor.useEtagRoot(null);
-    dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true }));
+    dirs.splice(0).forEach((d) => rmSync(d, TEMP_RM_OPTIONS));
   });
   const tmp = () => {
     const d = mkdtempSync(path.join(tmpdir(), "friday-etag-"));
@@ -341,6 +342,13 @@ describe("the persisted ETag cache of the release readers", () => {
       "jq-1.8.2",
     );
     expect(first.calls[0]!.headers["if-none-match"]).toBeUndefined();
+    // The write is deferred and asynchronous (no blocking rename on the message loop): it lands shortly after the answer
+    // and a second flush has nothing left to write.
+    expect(existsSync(path.join(root, "cache", "vendor-etags.json"))).toBe(false);
+    await vi.waitFor(
+      () => expect(existsSync(path.join(root, "cache", "vendor-etags.json"))).toBe(true),
+      { timeout: 10_000, interval: 25 },
+    );
     expect(cache.flush()).toBe(false); // already flushed after the first answer
     expect(existsSync(path.join(root, "cache", "vendor-etags.json"))).toBe(true);
 

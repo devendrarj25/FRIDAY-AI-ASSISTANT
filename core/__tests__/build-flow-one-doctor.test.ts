@@ -479,7 +479,7 @@ describe("the FRIDAY BUILD READY table", () => {
 
   it("counts the phases that ran (13 phases in the recipe, 2 not run) and the build's own check counts", () => {
     const text = render("80").join("\n").replace(/\s+/g, " ");
-    expect(text).toMatch(/Phases passed 11 of 11 \(0 failed\)/);
+    expect(text).toMatch(/Phases passed 11 of 13 \(0 failed, 2 left to run on request\)/);
     // The two phases that never run in a local build are no row and no sentence: the table lists what ran.
     expect(text).not.toMatch(/SKIP|Install and chat check|Installer smoke test/);
     expect(text).not.toMatch(/not run in this build|optional/i);

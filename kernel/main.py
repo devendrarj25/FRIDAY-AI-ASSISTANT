@@ -778,6 +778,7 @@ async def health() -> HealthBody:
         data_dir=str(DATA_DIR),
         models=[m.public() for m in router.models()],
         instance_id=os.environ.get("FRIDAY_INSTANCE_ID", ""),
+        phase=boot_phase(),
     )
 
 
@@ -1446,20 +1447,60 @@ async def on_startup() -> None:
         task.add_done_callback(reports.discard)
 
     router.on_billing_spent = _report_spend
-    # Fold any records written while the vector store was down into it, off the boot path.
-    memory.start_merge()
     router.on_privacy_ask = ask_desktop_privacy
     embedder.lease_hook = ask_desktop_lease
-    # Tasks that were mid-flight when the kernel died become resumable instead
-    # of staying stuck in 'running'.
-    try:
-        recovered = await asyncio.to_thread(planner.recover)
-        if recovered:
-            print(f"[friday] recovered {len(recovered)} interrupted task(s)", flush=True)
-    except Exception as exc:  # never block startup on recovery
-        print(f"[friday] task recovery failed: {exc}", flush=True)
+    # Everything that is not needed to answer /health (the vector store, task recovery, the first folder scan)
+    # warms after the socket is listening, in stages, so the desktop sees the kernel as soon as it can talk.
+    _spawn_boot_task(_warm_after_listen(), "warm")
 
-    await workspace.start()
+
+# What /health reports while the kernel warms up after it started listening: "indexing", then "ready".
+_BOOT_PHASE = "indexing"
+_BOOT_TASKS: set[asyncio.Task] = set()
+
+
+def boot_phase() -> str:
+    return _BOOT_PHASE
+
+
+def _spawn_boot_task(coro, name: str) -> asyncio.Task:
+    """Keep a reference (the loop holds tasks weakly) and log a failure instead of losing it."""
+    task = asyncio.get_running_loop().create_task(coro, name=f"boot-{name}")
+    _BOOT_TASKS.add(task)
+
+    def _done(finished: asyncio.Task) -> None:
+        _BOOT_TASKS.discard(finished)
+        if not finished.cancelled() and finished.exception() is not None:
+            print(f"[friday] boot step {name} failed: {finished.exception()}", flush=True)
+
+    task.add_done_callback(_done)
+    return task
+
+
+async def _warm_after_listen() -> None:
+    global _BOOT_PHASE
+    _BOOT_PHASE = "indexing"
+    try:
+        try:
+            await memory.open()
+            # Fold any records written while the vector store was down into it, off the boot path.
+            memory.start_merge()
+        except Exception as exc:  # memory degrades on its own; a failed open must not end the other warm-ups
+            print(f"[friday] vector store open failed: {exc}", flush=True)
+        # Tasks that were mid-flight when the kernel died become resumable instead
+        # of staying stuck in 'running'.
+        try:
+            recovered = await asyncio.to_thread(planner.recover)
+            if recovered:
+                print(f"[friday] recovered {len(recovered)} interrupted task(s)", flush=True)
+        except Exception as exc:  # never block startup on recovery
+            print(f"[friday] task recovery failed: {exc}", flush=True)
+        try:
+            await workspace.start()
+        except Exception as exc:
+            print(f"[friday] folder scan failed: {exc}", flush=True)
+    finally:
+        _BOOT_PHASE = "ready"
 
 
 class _RoutineConnectionFilter(logging.Filter):
@@ -1533,7 +1574,6 @@ def main() -> None:
     # Ends the kernel when the desktop app that started it dies without a clean quit (no-op without FRIDAY_PARENT_PID).
     parent_watch.start()
     modules.load_all()
-    asyncio.run(memory.open())
     # Loopback by default. The phone companion is the only LAN bind, and only
     # when the desktop app explicitly turned it on.
     bind = "0.0.0.0" if COMPANION_ENABLED else HOST  # noqa: S104

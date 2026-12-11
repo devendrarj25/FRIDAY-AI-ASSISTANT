@@ -1364,7 +1364,9 @@ function openItemsLines(
 ) {
   if (!String((env && env.FRIDAY_SUMMARY_OWNER) || "").trim())
     return setupNotices.summaryLinesOnce(notices, { env });
-  const open = setupNotices.dedupeNotices(notices).filter(setupNotices.isRealFailure).length;
+  const open = setupNotices
+    .dedupeNotices(setupNotices.countableNow(notices, env))
+    .filter(setupNotices.isRealFailure).length;
   // Through the shared memo (setup-notices childSummaryLines): the same count is never printed twice in one command.
   return setupNotices.childSummaryLines(open, { env });
 }

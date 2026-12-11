@@ -238,11 +238,11 @@ describe("the main loop is not blocked by a synchronous spawn", () => {
   const ALLOWED: Record<string, { max: number; why: string }> = {
     "app-lifecycle.cjs": { max: 4, why: "taskkill of owned children while shutting down" },
     "bundled-runtime.cjs": { max: 2, why: "runtime extraction on first use" },
-    "diagram-ocr.cjs": { max: 3, why: "an OCR the owner asked for" },
-    "document-extract.cjs": { max: 3, why: "an OCR the owner asked for" },
-    "download-safety.cjs": { max: 1, why: "mark-of-the-web check of a finished download" },
+    "document-extract.cjs": {
+      max: 3,
+      why: "the OCR the owner asked for; it runs only inside the worker thread of extractAsync",
+    },
     "engine-install.cjs": { max: 3, why: "installer probe the owner started" },
-    "pin-resolver.cjs": { max: 1, why: "hash of a download that was just fetched" },
     "sense-feed.cjs": {
       max: 2,
       why: "the synchronous reader kept for tests; the feed uses the async one",
@@ -301,5 +301,28 @@ describe("the main loop is not blocked by a synchronous spawn", () => {
     ])
       expect(read(`electron/${file}`)).not.toMatch(/\b(execFileSync|spawnSync|execSync)\b/);
     expect(read("electron/kernel-tool-run.cjs")).toContain("stopProcessTree(child)");
+    // The Windows signature check (a certificate chain and revocation lookup, up to a minute offline), the diagram OCR and
+    // the Authenticode check of the pin resolver no longer hold the message loop.
+    for (const file of ["download-safety.cjs", "pin-resolver.cjs", "diagram-ocr.cjs"]) {
+      expect(read(`electron/${file}`), file).not.toMatch(/\b(execFileSync|spawnSync|execSync)\b/);
+    }
+    expect(read("electron/stall-journal.cjs")).not.toMatch(/\b(execFileSync|spawnSync|execSync)\b/);
+  });
+
+  it("nothing on the start path sleeps the thread: a relaunch waits with a timer, the stale-process recovery reads asynchronously", () => {
+    // main.cjs keeps one synchronous wait only as the fallback for a start that skipped the bootstrap (it returns at
+    // once because the bootstrap already waited); the bootstrap, the splash and the journal never block.
+    for (const file of [
+      "bootstrap.cjs",
+      "early-splash.cjs",
+      "pre-ready.cjs",
+      "stall-journal.cjs",
+    ]) {
+      expect(read(`electron/${file}`), file).not.toMatch(/Atomics\.wait\(/);
+    }
+    const main = read("electron/main.cjs");
+    const recover = main.slice(main.indexOf("async function recoverStaleOwned()"));
+    expect(recover.slice(0, 1400)).toContain("await registry.stopAllAsync();");
+    expect(recover.slice(0, 1400)).not.toContain("registry.stopAll();");
   });
 });

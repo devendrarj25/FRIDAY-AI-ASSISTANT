@@ -56,7 +56,9 @@ describe("silent, deterministic EXE boot", () => {
       main.indexOf("async function waitForKernel"),
       main.indexOf("function portBusy"),
     );
-    expect(wait).toContain("AbortSignal.timeout(800)");
+    // One /health answer is waited for 0.8 s by default (the start wait); the watch of a ready kernel is more patient.
+    expect(wait).toContain("{ fetchMs = 800 } = {}");
+    expect(wait).toContain("AbortSignal.timeout(fetchMs)");
     // A kernel that died stops the wait; a kernel not yet spawned does not (kernel-wait.test.ts pins the rule).
     expect(wait).toContain("if (kernelWait.shouldStopWaiting(waitState())) return false");
     expect(wait).toContain("serviceHealth.invalidate()");

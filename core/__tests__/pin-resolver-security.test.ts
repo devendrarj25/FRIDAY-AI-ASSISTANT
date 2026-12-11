@@ -800,7 +800,7 @@ describe("the token and the audit trail (M7)", () => {
     sources: [{ kind: "github-releases", repo: "o/r", asset: "^tool-{tag}\\.zip$" }],
   };
 
-  it("GITHUB_TOKEN goes to api.github.com only, and is never written to the cache, the stamps or the audit log", async () => {
+  it("no GITHUB_TOKEN is ever read or sent: every request is anonymous and nothing secret reaches a file", async () => {
     const root = fresh();
     const seen: Seen = [];
     const fetchImpl = async (url: string, init: { headers?: Record<string, string> } = {}) => {
@@ -825,11 +825,14 @@ describe("the token and the audit trail (M7)", () => {
       env: { GITHUB_TOKEN: token },
       fetchImpl: files({ [got.url as string]: { body: BYTES } }, seen),
     });
-    const api = seen.filter((r) => r.url.startsWith("https://api.github.com/"));
-    expect(api.length).toBeGreaterThan(0);
-    expect(api.every((r) => String(r.headers["authorization"] || "").includes(token))).toBe(true);
-    for (const r of seen.filter((x) => !x.url.startsWith("https://api.github.com/")))
+    expect(seen.some((r) => r.url.startsWith("https://api.github.com/"))).toBe(true);
+    for (const r of seen) {
       expect(JSON.stringify(r.headers), r.url).not.toContain(token);
+      expect(
+        Object.keys(r.headers).map((k) => k.toLowerCase()),
+        r.url,
+      ).not.toContain("authorization");
+    }
     for (const rel of ["cache/resolved.json", "cache/pin-stamps.json", "logs/pin-resolver.jsonl"]) {
       const file = join(root, ...rel.split("/"));
       expect(existsSync(file), rel).toBe(true);

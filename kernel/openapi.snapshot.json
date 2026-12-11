@@ -41,6 +41,11 @@
               "type": "string",
               "title": "Instance Id",
               "default": ""
+            },
+            "phase": {
+              "type": "string",
+              "title": "Phase",
+              "default": "ready"
             }
           },
           "type": "object",

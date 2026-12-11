@@ -100,3 +100,16 @@ describe("the bounded request", () => {
     }
   });
 });
+
+describe("the network meter probes calmly", () => {
+  it("backs off from 5 s to a minute while nothing changes, restarts on a change, and waits longest on data saver", async () => {
+    const { nextLatencyDelay, SPEED_EVERY, LATENCY_STEPS_MS } =
+      await import("../../src/lib/friday/network");
+    expect([0, 1, 2, 3, 4, 9].map((n) => nextLatencyDelay(n))).toEqual([
+      5000, 10000, 20000, 40000, 60000, 60000,
+    ]);
+    expect(nextLatencyDelay(0, true)).toBe(60000);
+    expect(LATENCY_STEPS_MS[0]).toBe(5000);
+    expect(SPEED_EVERY).toBe(3_600_000);
+  });
+});

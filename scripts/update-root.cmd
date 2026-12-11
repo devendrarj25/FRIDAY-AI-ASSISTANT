@@ -1,0 +1,39 @@
+@echo off
+setlocal EnableExtensions
+title FRIDAY - Update the whole folder from GitHub
+
+REM FRIDAY - Personal AI Assistant
+REM Publisher: Devendra Singh Meena (devendrarj25)
+REM
+REM Thin wrapper. Run it from the FRIDAY folder: scripts\update-root.cmd [--check] [--keep-local] [--discard-local] [--build]
+REM It fast-forwards this Git checkout to the newest commit of the repository branch (default main) and protects your data;
+REM the logic lives in scripts\update-root.cjs. Add --build (or run npm run update:root:build) to build the EXE right after.
+
+REM A double-click (Explorer starts "cmd /c" with this file) would close the window at once, and the result with it.
+REM It starts again in a window that stays open (cmd /k) with every line kept, so no key press is needed and every exit
+REM path stays readable. Not from an open CMD (its command line has no /c), not on CI, not under npm run or a program that starts it (cmd /d /s /c), not with FRIDAY_NO_PAUSE.
+if defined FRIDAY_RELAUNCHED goto :friday_update_begin
+if defined CI goto :friday_update_begin
+if defined FRIDAY_NO_PAUSE goto :friday_update_begin
+if defined npm_lifecycle_event goto :friday_update_begin
+echo %CMDCMDLINE% | find /i " /s " >nul && goto :friday_update_begin
+echo %CMDCMDLINE% | find /i "/c" | find /i "%~nx0" >nul || goto :friday_update_begin
+set "FRIDAY_RELAUNCHED=1"
+start "FRIDAY update" cmd /k call "%~f0" %*
+exit /b 0
+:friday_update_begin
+
+set "RC=0"
+where node >nul 2>nul
+if errorlevel 1 goto :nonode
+
+node "%~dp0update-root.cjs" %*
+set "RC=%ERRORLEVEL%"
+goto :done
+
+:nonode
+echo [FRIDAY] Node.js was not found on this PC. Run scripts\setup-windows.cmd first, or install it with: winget install --id OpenJS.NodeJS.LTS -e
+set "RC=1"
+
+:done
+exit /b %RC%

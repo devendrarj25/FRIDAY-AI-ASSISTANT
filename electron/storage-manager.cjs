@@ -122,6 +122,62 @@ function measure(target, limit = 20000) {
   return { files, bytes };
 }
 
+/** Entries read at most while asking "does this folder hold at least one file?": a bounded look, never a full count. */
+const PROBE_BUDGET = 200;
+
+/**
+ * Whether a folder holds at least one file, with a bounded breadth-first look (one readdir per folder, at most
+ * PROBE_BUDGET entries seen). The start uses this instead of a full count: the count walks up to 20000 files in each
+ * of ten folders, which on a PC with a virus scanner kept the window thread busy for seconds before the first window.
+ */
+function hasFile(target, budget = PROBE_BUDGET) {
+  const queue = [target];
+  let seen = 0;
+  while (queue.length && seen < budget) {
+    const current = queue.shift();
+    for (const entry of listSafe(current)) {
+      seen += 1;
+      if (!entry.isDirectory()) return true;
+      queue.push(path.join(current, entry.name));
+      if (seen >= budget) break;
+    }
+  }
+  return false;
+}
+
+/** The same recursive count as `measure`, without blocking the thread: promises, and a turn of the loop every 200 entries. */
+async function measureAsync(target, limit = 20000) {
+  let files = 0;
+  let bytes = 0;
+  let work = 0;
+  const stack = [target];
+  while (stack.length && files < limit) {
+    const current = stack.pop();
+    let entries = [];
+    try {
+      entries = await fs.promises.readdir(current, { withFileTypes: true });
+    } catch {
+      entries = [];
+    }
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(full);
+        continue;
+      }
+      try {
+        bytes += (await fs.promises.stat(full)).size;
+        files += 1;
+      } catch {
+        continue;
+      }
+      if (++work % 200 === 0) await new Promise((resolve) => setImmediate(resolve));
+      if (files >= limit) break;
+    }
+  }
+  return { files, bytes };
+}
+
 /**
  * The one location a resource kind may be written to. An existing legacy copy
  * wins so a reinstall keeps using what is already on disk instead of creating
@@ -141,13 +197,17 @@ function resourcePath(root, kind) {
  * What already exists in this root. Callers (installer, model downloader,
  * runtime repair, character runtime) use `reusable` to skip work.
  */
-function inventory(root) {
+function inventory(root, { measure: full = true } = {}) {
   const at = new Date().toISOString();
   const resources = {};
   for (const [kind, spec] of Object.entries(RESOURCES)) {
     const target = resourcePath(root, kind);
     const exists = Boolean(statSafe(target)?.isDirectory());
-    const measured = exists ? measure(target) : { files: 0, bytes: 0 };
+    const measured = !exists
+      ? { files: 0, bytes: 0 }
+      : full
+        ? measure(target)
+        : { files: hasFile(target) ? 1 : 0, bytes: 0 };
     const seen = new Set([locationKey(target)]);
     const duplicates = [spec.canonical, ...spec.legacy]
       .map((rel) => resolveIn(root, rel))
@@ -166,6 +226,7 @@ function inventory(root) {
       exists,
       files: measured.files,
       bytes: measured.bytes,
+      measured: full,
       reusable: exists && measured.files > 0,
       duplicates,
     };
@@ -175,6 +236,7 @@ function inventory(root) {
     root,
     profile: paths.profile(),
     at,
+    measured: full,
     resources,
     reusable: Object.values(resources)
       .filter((r) => r.reusable)
@@ -256,12 +318,15 @@ function cleanTemporary(root, { now = Date.now() } = {}) {
  * Startup pass: make sure the root is structurally sound, record what already
  * exists and clean leftovers. Returns the report written to <root>/storage.json.
  */
-function prepare(root, { version = "0.0.0", clean = true, now = Date.now() } = {}) {
+function prepare(
+  root,
+  { version = "0.0.0", clean = true, now = Date.now(), measure: full = true } = {},
+) {
   if (!root) return null;
   const structure = paths.ensureStructure(root);
   const cleaned = clean ? cleanTemporary(root, { now }) : { removed: [], kept: [], bytes: 0 };
   const report = {
-    ...inventory(root),
+    ...inventory(root, { measure: full }),
     version: String(version),
     structure: { created: structure.created.length, migrated: structure.migrated },
     cleaned: { removed: cleaned.removed, bytes: cleaned.bytes },
@@ -277,7 +342,36 @@ function prepare(root, { version = "0.0.0", clean = true, now = Date.now() } = {
   return report;
 }
 
+/**
+ * The full file and byte counts, filled in after the first window is up: the start only asks whether each folder holds
+ * a file (`prepare(root, { measure: false })`). Reads without blocking the thread and rewrites storage.json when done.
+ */
+async function measureReport(report) {
+  if (!report || !report.root || report.measured === true) return report;
+  for (const resource of Object.values(report.resources || {})) {
+    if (!resource.exists) continue;
+    const counted = await measureAsync(resource.path);
+    resource.files = counted.files;
+    resource.bytes = counted.bytes;
+    resource.measured = true;
+  }
+  report.measured = true;
+  try {
+    const file = path.join(report.root, "storage.json");
+    const tmp = `${file}.tmp`;
+    await fs.promises.writeFile(tmp, `${JSON.stringify(report, null, 2)}\n`);
+    await fs.promises.rename(tmp, file);
+  } catch {
+    /* an unwritable root is reported by paths.verifyRoot() */
+  }
+  return report;
+}
+
 module.exports = {
+  PROBE_BUDGET,
+  hasFile,
+  measureAsync,
+  measureReport,
   RESOURCES,
   TEMPORARY_AREAS,
   PROTECTED_AREAS,

@@ -167,6 +167,44 @@ describe("installing it in the page", () => {
     off();
   });
 
+  it("starts lean on a two-core PC and balanced on a four-core PC, before any card report", () => {
+    const two = fakeEnv();
+    const offTwo = installPerfGovernor({ ...two.env, hardware: () => ({ cores: 2 }) });
+    expect(two.classes.has("friday-perf-lean")).toBe(true);
+    offTwo();
+    const four = fakeEnv();
+    const offFour = installPerfGovernor({ ...four.env, hardware: () => ({ cores: 4 }) });
+    expect(four.classes.has("friday-perf-balanced")).toBe(true);
+    offFour();
+  });
+
+  it("steps down on the first freeze of a visible window, not after two", async () => {
+    const f = fakeEnv();
+    const off = installPerfGovernor(f.env);
+    f.setSample([...smooth(), 1800]);
+    await f.tick();
+    expect(f.classes.has("friday-perf-balanced")).toBe(true);
+    off();
+  });
+
+  it("samples every 4 s in the first minute and every 10 s after", async () => {
+    const delays: number[] = [];
+    let clock = 0;
+    const f = fakeEnv();
+    const off = installPerfGovernor({
+      ...f.env,
+      now: () => clock,
+      setTimer: (fn: () => void, ms: number) => {
+        delays.push(ms);
+        void fn;
+        return 1;
+      },
+    });
+    expect(delays[0]).toBe(4000);
+    clock = 61_000;
+    off();
+  });
+
   it("does not measure a window nobody is looking at", async () => {
     const f = fakeEnv();
     installPerfGovernor(f.env);
@@ -283,8 +321,12 @@ describe("process priority", () => {
   it("is wired: kernel lowered after it starts, window focus raises it, nothing else is touched", () => {
     const main = read("electron/main.cjs");
     expect(main).toContain("priority.lowerKernel(kernel.pid)");
-    // Only after the kernel answered /health: while it starts it needs all the CPU and the boot screen waits for it.
-    expect(main.indexOf("priority.lowerKernel(kernel.pid)")).toBeGreaterThan(
+    // From the spawn, before any /health answer: its imports are the heaviest part of the boot and must not take a core
+    // from the window; an adopted kernel gets the same idempotent call once it answers.
+    expect(main.indexOf("priority.lowerKernel(kernel.pid)")).toBeLessThan(
+      main.indexOf('noteStartup("kernel-ready")'),
+    );
+    expect(main.lastIndexOf("priority.lowerKernel(kernel.pid)")).toBeGreaterThan(
       main.indexOf('noteStartup("kernel-ready")'),
     );
     expect(main).toContain('win.on("focus", () => priority.setUiFocus(true))');
@@ -337,5 +379,53 @@ describe("graphics state and loop delay", () => {
     expect(l.read()).toEqual({ p99Ms: 180, maxMs: 400 });
     l.stop();
     expect(read("electron/system-monitor.cjs")).toContain("loopLagP99Ms");
+  });
+});
+
+describe("hybrid graphics: the adapter in use is reported and a sleeping discrete card is named", () => {
+  const gpu = require_("../../electron/gpu-status.cjs") as {
+    hybridVerdict: (a: unknown[], active?: unknown) => { integratedActive: boolean; note: string };
+    describeGpu: (
+      s: unknown,
+      i: unknown,
+      o?: unknown,
+    ) => { integratedActive: boolean; discreteAvailable: string; text: string };
+  };
+  const intel = { vendor: "Intel", device: "UHD Graphics 630", active: true };
+  const nvidia = { vendor: "NVIDIA", device: "GeForce RTX 3060", active: false };
+
+  it("flags integrated graphics drawing while a discrete NVIDIA card is present", () => {
+    const v = gpu.hybridVerdict([intel, nvidia]);
+    expect(v.integratedActive).toBe(true);
+    expect(String(v.note)).toContain("NVIDIA GeForce RTX 3060");
+    expect(
+      gpu.hybridVerdict([
+        { ...nvidia, active: true },
+        { ...intel, active: false },
+      ]).integratedActive,
+    ).toBe(false);
+    expect(gpu.hybridVerdict([intel]).integratedActive).toBe(false);
+    expect(
+      gpu.hybridVerdict([intel, { vendor: "Microsoft", device: "Basic Render Driver" }])
+        .integratedActive,
+    ).toBe(false);
+  });
+
+  it("the Window graphics report carries it, and says nothing new on a single-card PC", () => {
+    const status = { gpu_compositing: "enabled" };
+    const two = gpu.describeGpu(status, {
+      gpuDevice: [
+        { vendorId: 32902, deviceString: "UHD Graphics 630", active: true },
+        { vendorId: 4318, deviceString: "GeForce RTX 3060" },
+      ],
+    });
+    expect(two.integratedActive).toBe(true);
+    expect(two.discreteAvailable).toBe("NVIDIA GeForce RTX 3060");
+    expect(String(two.text)).toContain("not used for the window");
+    const one = gpu.describeGpu(status, {
+      gpuDevice: [{ vendorId: 4318, deviceString: "RTX", active: true }],
+    });
+    expect(one.integratedActive).toBe(false);
+    expect(String(one.text)).not.toContain("not used for the window");
   });
 });

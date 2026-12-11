@@ -23,6 +23,7 @@ import { RuntimePanel, SubsystemPanel } from "@/components/friday/SystemOverview
 import { systemMap } from "@/lib/friday/system-map";
 import { ConnectivityPanel } from "@/components/friday/ConnectivityPanel";
 import { doctor } from "@/lib/friday/doctor-engine";
+import { staggerEffects } from "@/lib/friday/defer-effect";
 import { refreshEnvironment } from "@/lib/friday/environment";
 import {
   brainCoreStatus,
@@ -88,12 +89,18 @@ function StatusPage() {
 
   // Opening the board is an explicit "show me now": every owner re-reads its
   // source once. The live samplers keep it current from there.
-  useEffect(() => {
-    void refreshCaps();
-    void refreshEnvironment();
-    void doctor.scan({ deep: false });
-    void systemMap.refresh();
-  }, [refreshCaps]);
+  // They run one after another, 150 ms apart, after the first paint: four IPC-heavy reads and four re-renders of a
+  // large page in one frame was a 0.7 to 1.2 s stall on a two-core PC.
+  useEffect(
+    () =>
+      staggerEffects([
+        { run: () => refreshCaps() },
+        { run: () => refreshEnvironment() },
+        { run: () => systemMap.refresh() },
+        { run: () => doctor.scan({ deep: false }) },
+      ]),
+    [refreshCaps],
+  );
 
   const enabled = (tree: string) => caps.counts[tree]?.enabled ?? 0;
   const installedModels = useMemo(

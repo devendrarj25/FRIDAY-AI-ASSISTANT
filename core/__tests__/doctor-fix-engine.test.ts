@@ -189,17 +189,20 @@ const rowIds = (ledger: Ledger, state: string) =>
   ledger.rows.filter((r) => r.state === state).map((r) => r["id"]);
 
 describe("catalogue", () => {
-  it("has sixteen entries in setup's order", () => {
-    expect(engine.CATALOGUE).toHaveLength(16);
+  it("has nineteen entries in setup's order", () => {
+    expect(engine.CATALOGUE).toHaveLength(19);
     expect(engine.CATALOGUE.map((e) => e.order)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
     ]);
     expect(engine.CATALOGUE.map((e) => e.id)).toEqual([
       "precheck",
+      "cleanup",
       "deps",
       "toolchain",
       "electron",
       "runtimes",
+      "places",
+      "gpu-driver",
       "gpu-libs",
       "engines",
       "service",
@@ -385,8 +388,11 @@ describe("runFixes: one attempt per entry per run", () => {
     const h = harness({ after: () => ({ ok: false, found: "missing" }) });
     const rows = [mkRow("node-deps", "deps", { blocker: true, found: "missing", fix: "npm ci" })];
     await engine.runFixes(rows, baseCtx({ repo }), h.deps);
+    // every way of npm ci (three) was used by the first pass; the second pass starts nothing
+    const used = h.calls.length;
+    expect(used).toBeGreaterThanOrEqual(3);
     const again = await engine.runFixes(rows, baseCtx({ repo }), h.deps);
-    expect(h.calls).toHaveLength(1);
+    expect(h.calls).toHaveLength(used);
     expect(rowIds(again, "STILL BROKEN")).toEqual(["node-deps"]);
   });
 
@@ -758,7 +764,9 @@ describe("the voice entry", () => {
       baseCtx({ repo, hfDown: false }),
       h.deps,
     );
-    expect(h.calls).toHaveLength(1);
+    // two ways (the second re-verifies with --force); neither uses the mirror while Hugging Face answers
+    expect(h.calls).toHaveLength(2);
+    for (const call of h.calls) expect(call.opts["env"]).not.toHaveProperty("FRIDAY_HF_MIRROR");
   });
 });
 

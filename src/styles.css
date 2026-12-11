@@ -1697,7 +1697,11 @@ html.friday-perf-balanced body::before,
 html.friday-perf-balanced .orb-halo,
 html.friday-perf-balanced .orb-sweep,
 html.friday-perf-balanced .orb-spin-slow,
-html.friday-perf-balanced .orb-spin-rev {
+html.friday-perf-balanced .orb-spin-rev,
+html.friday-perf-balanced .circuit-flow,
+html.friday-perf-balanced .circuit-flicker,
+html.friday-perf-balanced .node-glow,
+html.friday-perf-balanced .flow-stage .react-flow__edge.animated .react-flow__edge-path {
   animation: none !important;
   will-change: auto !important;
 }

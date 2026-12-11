@@ -33,9 +33,11 @@ const DEFAULT_LIMITS = Object.freeze({
   maxMemberBytes: 256 * 1024 * 1024,
 });
 
-// One source update at a time in this process; a journal left by another (dead) process is recovered, never this one's.
+// One source update at a time in this process, and one update at a time on the folder: the shared lock of
+// electron/update-record.cjs keeps this apply, `npm run update:root` and the assistant's own change from running together.
+// A finished apply is written to the shared update record. Neither the result nor the messages change.
 let activeRun = false;
-async function exclusive(work) {
+async function exclusive(root, work) {
   if (activeRun) {
     return {
       ok: false,
@@ -44,12 +46,65 @@ async function exclusive(work) {
       error: "A source update is already running. Wait for it to finish.",
     };
   }
+  const gitBlock = gitCheckoutBlock(root);
+  if (gitBlock) return gitBlock;
   activeRun = true;
+  let lock = null;
   try {
-    return await work();
+    const shared = require("./update-record.cjs");
+    const taken = root ? shared.acquireUpdateLock(root, "in-app") : null;
+    if (taken && !taken.ok) {
+      return { ok: false, applied: false, needsSetup: false, error: taken.message };
+    }
+    lock = taken;
+    const result = await work();
+    if (root && result?.ok && result.applied) {
+      const state = await shared.gitStateAsync(root);
+      shared.recordUpdate(root, {
+        updatedBy: "in-app",
+        sourceCommit: state.commit,
+        branch: state.branch,
+        localChanges: state.changed,
+        // The packages and the build are older than this tree until the CMD chain runs: keep that fact (the build clears it).
+        ...(result.needsSetup
+          ? {
+              pendingSetup: [
+                ...new Set(
+                  (result.dependencyChanges || [])
+                    .map((d) => d.command)
+                    .concat("npm run build:win"),
+                ),
+              ],
+            }
+          : {}),
+      });
+    }
+    return result;
   } finally {
+    if (lock) lock.release();
     activeRun = false;
   }
+}
+
+/**
+ * A Git checkout is updated by `npm run update:root` (Git is its record of what is installed). A source archive laid
+ * over it would leave a dirty tree that the next update:root refuses, so it is blocked here with the same pointer.
+ * Returns the blocked result, or null when this folder is not a Git checkout.
+ */
+function gitCheckoutBlock(root) {
+  try {
+    if (!root || !fs.existsSync(path.join(root, ".git"))) return null;
+  } catch {
+    return null;
+  }
+  return {
+    ok: false,
+    applied: false,
+    needsSetup: false,
+    sourceUpdateBlocked: true,
+    error:
+      "This FRIDAY folder is a Git checkout. Update it with npm run update:root (npm run update:root:build also rebuilds it): a source archive would overwrite your Git tree.",
+  };
 }
 
 const journalFile = (root) => path.join(root, "updates", "source-apply.journal.json");
@@ -133,6 +188,7 @@ function auditTree(dir, limits = {}, fsImpl = fs) {
   const base = path.resolve(dir);
   let entries = 0;
   let bytes = 0;
+  let longest = 0;
   const stack = [base];
   while (stack.length) {
     const current = stack.pop();
@@ -158,6 +214,7 @@ function auditTree(dir, limits = {}, fsImpl = fs) {
         return { ok: false, entries, bytes, problem: `unsafe archive entry (link): ${rel}` };
       }
       entries += 1;
+      longest = Math.max(longest, rel.length);
       if (entries > cap.maxEntries) {
         return {
           ok: false,
@@ -179,7 +236,7 @@ function auditTree(dir, limits = {}, fsImpl = fs) {
       }
     }
   }
-  return { ok: true, entries, bytes, problem: "" };
+  return { ok: true, entries, bytes, longest, problem: "" };
 }
 
 const hashFileSync = (file) =>
@@ -220,7 +277,7 @@ function detectDependencyChanges({ root, contentRoot }) {
  * lists one. `record(result)` stores the installed ref.
  */
 async function applySourceZip(options) {
-  return exclusive(() => runSourceZip(options));
+  return exclusive(options && options.root, () => runSourceZip(options));
 }
 
 async function runSourceZip({
@@ -235,6 +292,7 @@ async function runSourceZip({
   now = Date.now,
   limits = {},
   blockOnDependencies = false,
+  longPaths = {},
   archiveProblem = (file) => require("./resilient-download.cjs").archiveProblem(file),
 }) {
   if (!root)
@@ -303,6 +361,7 @@ async function runSourceZip({
     blockOnDependencies,
     digest,
     verified: Boolean(expectedSha256),
+    longPaths,
   });
 }
 
@@ -313,7 +372,7 @@ async function runSourceZip({
  * { ok:true, applied:false, needsSetup:true, blocked:true } and the staged tree is removed.
  */
 async function applyStaged(options) {
-  return exclusive(() => runStaged(options));
+  return exclusive(options && options.root, () => runStaged(options));
 }
 
 async function runStaged({
@@ -330,6 +389,7 @@ async function runStaged({
   blockOnDependencies = false,
   digest = "",
   verified = false,
+  longPaths = {},
 }) {
   let journal = given || startJournal(root, { tag, repo, now });
   if (!given) {
@@ -375,6 +435,18 @@ async function runStaged({
       dependencyChanges,
       backup: null,
     };
+  }
+
+  // Windows without long paths: a file that would land past the limit stops the apply before anything is backed up.
+  const prefix = scan.contentRoot ? path.relative(scan.staging, scan.contentRoot) : "";
+  const pathsProblem = await require("./windows-path-limit.cjs").longPathProblem({
+    root,
+    longest: Math.max(0, (audit.longest || 0) - (prefix ? prefix.length + 1 : 0)),
+    ...longPaths,
+  });
+  if (pathsProblem) {
+    fs.rmSync(scan.staging, { recursive: true, force: true });
+    return fail(pathsProblem);
   }
 
   step("Backing up and applying", 55);
@@ -600,6 +672,7 @@ function pruneUpdates({
 }
 
 module.exports = {
+  gitCheckoutBlock,
   STEPS,
   DEFAULT_LIMITS,
   journalFile,

@@ -642,7 +642,13 @@ async function fetchFile(url, out, onProgress = () => {}, options = {}) {
  * the time it took, the average speed of the bytes fetched in this run and `sha256 ok`. A file under 1 MB (the pinned
  * converter script is 23 KB) prints that closing row only, once, never a progress row per tenth.
  */
-function makeReporter(label, stream = process.stderr, env = process.env, now = Date.now) {
+function makeReporter(
+  label,
+  stream = process.stderr,
+  env = process.env,
+  now = Date.now,
+  kept = null,
+) {
   const board = require("./download-board.cjs");
   const { rollingSpeed } = require("./live-console.cjs");
   const { hideCursor, showCursor } = require("./console-probe.cjs");
@@ -655,14 +661,20 @@ function makeReporter(label, stream = process.stderr, env = process.env, now = D
   let firstBytes = 0;
   let lastDraw = 0;
   let lastTenth = -1;
+  let shownSpeed = 0;
+  let lastText = "";
   return (progress, state = "running", extra = {}) => {
     const at = now();
     if (began === null) {
       began = at;
-      firstBytes = progress.bytesDone;
+      // The bytes of an earlier run are the part's size at the start (a fresh file has none, however fast the first event);
+      // a caller that cannot tell takes the first event's count.
+      firstBytes = kept === null ? progress.bytesDone : kept;
     }
     samples.push({ at, bytes: progress.bytesDone });
-    while (samples.length > 40) samples.shift();
+    // Samples are kept by time (about six seconds), not by count: a fast download reports many times a second.
+    while (samples.length > 600 || (samples.length > 2 && at - samples[0].at > 6000))
+      samples.shift();
     const percent = progress.bytesTotal > 0 ? (100 * progress.bytesDone) / progress.bytesTotal : 0;
     if (state === "done") {
       const seconds = (at - began) / 1000;
@@ -686,12 +698,15 @@ function makeReporter(label, stream = process.stderr, env = process.env, now = D
     }
     // A small file gets its closing row only: no 0%, 10% ... 100% lines for a few kilobytes, on a console or in a log.
     if (progress.bytesTotal > 0 && progress.bytesTotal < SMALL_BYTES) return;
+    // A log gets a row per ten percent up to 90: the closing row is the only one at 100% (no bar twice at 100%).
+    const tenth = Math.min(9, Math.floor(percent / 10));
     if (tty && at - lastDraw < 200) return;
-    if (!tty && Math.floor(percent / 10) === lastTenth) return;
+    if (!tty && (percent >= 100 || tenth === lastTenth)) return;
     lastDraw = at;
-    lastTenth = Math.floor(percent / 10);
-    // MB/s of 1,000,000 bytes, the unit of every size and of the closing row (a MiB divisor read 4.9% low).
-    const speed = rollingSpeed(samples, at) / 1e6;
+    lastTenth = tenth;
+    // MB/s of 1,000,000 bytes, the unit of every size and of the closing row (a MiB divisor read 4.9% low), smoothed.
+    shownSpeed = board.smoothSpeed(shownSpeed, rollingSpeed(samples, at) / 1e6);
+    const speed = shownSpeed;
     const left =
       speed > 0 && progress.bytesTotal > progress.bytesDone
         ? (progress.bytesTotal - progress.bytesDone) / 1e6 / speed
@@ -711,6 +726,8 @@ function makeReporter(label, stream = process.stderr, env = process.env, now = D
       tty ? consoleWidth(env, stream) : undefined,
     );
     if (!tty) {
+      if (row === lastText) return;
+      lastText = row;
       stream.write(`${colour ? board.paint(row, "running") : row}\n`);
       return;
     }
@@ -894,7 +911,15 @@ async function main(argv) {
     return 2;
   }
   if (proxyConfigured() && !proxyUsable()) return 3;
-  const report = makeReporter(label);
+  // A plain part is the bytes already on disk; a pool part (it has a range table) is sparse, so its first report says.
+  const partFile = `${path.resolve(out)}.part`;
+  const report = makeReporter(
+    label,
+    process.stderr,
+    process.env,
+    Date.now,
+    fs.existsSync(`${partFile}.json`) ? null : keptBytes(partFile),
+  );
   let last = { bytesDone: 0, bytesTotal: 0 };
   try {
     const result = await fetchVia(
@@ -964,44 +989,122 @@ async function files(argv) {
   return fetchList(rows);
 }
 
-/** Each row `{ url, out, sha256, label }` fetched through the pool with its own live row, a matching file skipped. */
-async function fetchList(rows) {
-  for (const row of rows) {
-    const out = path.resolve(row.out);
-    const label = String(row.label || path.basename(out));
-    try {
-      if (fs.existsSync(out) && sha256File(out) === row.sha256) continue;
-      const report = makeReporter(label);
-      let last = { bytesDone: 0, bytesTotal: 0 };
-      const result = await fetchVia(
-        { url: row.url, out, sha256: row.sha256, id: label },
-        {
-          onProgress: (event) => {
-            if (event.phase !== "downloading") return;
-            last = { bytesDone: event.done, bytesTotal: event.total || 0 };
-            report(last);
-          },
-          onNotice: (line) => process.stderr.write(`[FRIDAY] ${label}: ${line}\n`),
+/**
+ * How many files are fetched at once, from this PC: a 4-core PC with 6 GB takes two, an 8-core PC with 12 GB three, a smaller
+ * one a single file (each file already runs over up to 16 connections). `FRIDAY_DOWNLOAD_FILES` (1 to 6) sets it by hand.
+ */
+function downloadSlots(
+  env = process.env,
+  hw = { cpus: require("node:os").cpus().length, memGb: require("node:os").totalmem() / 1024 ** 3 },
+) {
+  const asked = Number(env.FRIDAY_DOWNLOAD_FILES);
+  if (Number.isInteger(asked) && asked >= 1) return Math.min(6, asked);
+  if (hw.cpus >= 8 && hw.memGb >= 12) return 3;
+  if (hw.cpus >= 4 && hw.memGb >= 6) return 2;
+  return 1;
+}
+
+/** Notices already said in this run: the same one is never printed twice. */
+const noticed = new Set();
+
+/**
+ * One file of a list through the pool. Returns 0 when it is on disk and checked, else 1 after the failure was reported.
+ * `report(progress, state, extra)` is the row of one file alone; `board` (several files at once) takes its place.
+ */
+async function fetchRow(row, { board = null } = {}) {
+  const out = path.resolve(row.out);
+  const label = String(row.label || path.basename(out));
+  const samples = [];
+  let shown = 0;
+  try {
+    if (fs.existsSync(out) && sha256File(out) === row.sha256) {
+      board?.finish(label, { ok: true, present: true, bytes: fs.statSync(out).size });
+      return 0;
+    }
+    const report = board ? null : makeReporter(label);
+    let last = { bytesDone: 0, bytesTotal: 0 };
+    const result = await fetchVia(
+      { url: row.url, out, sha256: row.sha256, id: label },
+      {
+        onProgress: (event) => {
+          if (event.phase !== "downloading") return;
+          last = { bytesDone: event.done, bytesTotal: event.total || 0 };
+          if (!board) return report(last);
+          const at = Date.now();
+          samples.push({ at, bytes: event.done });
+          while (samples.length > 2 && at - samples[0].at > 6000) samples.shift();
+          const { rollingSpeed } = require("./live-console.cjs");
+          shown = require("./download-board.cjs").smoothSpeed(
+            shown,
+            rollingSpeed(samples, at) / 1e6,
+          );
+          board.update(label, { ...event, speedBps: shown * 1e6 });
         },
-      );
-      if (!result.ok) {
-        fs.rmSync(out, { force: true });
-        process.stderr.write(
-          failureText(`[FRIDAY] ${label}: ${result.error || "download failed"}`),
-        );
-        return 1;
-      }
+        onNotice: (line) => {
+          const text = `[FRIDAY] ${label}: ${line}`;
+          // The same notice is said once, whatever file or source asked.
+          if (noticed.has(text)) return;
+          noticed.add(text);
+          if (board) board.say(text);
+          else process.stderr.write(`${text}\n`);
+        },
+      },
+    );
+    if (!result.ok) {
+      fs.rmSync(out, { force: true });
+      const why = result.error || "download failed";
+      if (board) board.finish(label, { ok: false, note: why });
+      else process.stderr.write(failureText(`[FRIDAY] ${label}: ${why}`));
+      return 1;
+    }
+    if (board) board.finish(label, { ok: true, bytes: result.bytes, sha: result.sha256Ok });
+    else
       report({ bytesDone: last.bytesDone || result.bytes, bytesTotal: result.bytes }, "done", {
         sha: result.sha256Ok,
       });
-    } catch (error) {
-      process.stderr.write(
-        failureText(`[FRIDAY] ${label}: ${String((error && error.message) || error)}`),
-      );
-      return 1;
-    }
+    return 0;
+  } catch (error) {
+    const why = String((error && error.message) || error);
+    if (board) board.finish(label, { ok: false, note: why });
+    else process.stderr.write(failureText(`[FRIDAY] ${label}: ${why}`));
+    return 1;
   }
-  return 0;
+}
+
+/**
+ * Each row `{ url, out, sha256, label }` fetched through the pool, a matching file skipped. A single file (or a PC that
+ * takes one at a time) gets its own live row as always; several files run side by side (downloadSlots) under one board:
+ * a row per file and one `ALL` line with the whole size, speed and time left. A failed file stops new ones from starting
+ * (the others that run finish and keep their part files for the next run); the exit code is then 1.
+ */
+async function fetchList(
+  rows,
+  { slots = downloadSlots(), stream = process.stderr, run = fetchRow } = {},
+) {
+  const width = Math.max(1, Math.min(slots, rows.length));
+  if (width === 1) {
+    for (const row of rows) if ((await run(row)) !== 0) return 1;
+    return 0;
+  }
+  const { DownloadBoard } = require("./download-board.cjs");
+  const board = new DownloadBoard({ stream });
+  board.start(
+    rows.map((row) => ({ id: String(row.label || path.basename(path.resolve(row.out))) })),
+  );
+  let next = 0;
+  let failed = false;
+  const worker = async () => {
+    while (!failed && next < rows.length) {
+      const row = rows[next++];
+      if ((await run(row, { board })) !== 0) failed = true;
+    }
+  };
+  try {
+    await Promise.all(Array.from({ length: width }, worker));
+  } finally {
+    board.stop();
+  }
+  return failed ? 1 : 0;
 }
 
 /** The pinned entries of a hash lock: `{ name, version, hashes }` (name lower-cased, `-` for `_` and `.`). */
@@ -1118,7 +1221,7 @@ async function lockWheels(argv) {
   }
   if (!entries || !outDir || !indexes.length || indexes.some((u) => !/^https:\/\//i.test(u))) {
     process.stderr.write(
-      "usage: node scripts/fetch-file.cjs --lock-wheels <lock> --out-dir <dir> --python-tag cp314 --platform-tag win_amd64 [--free-threaded] --index <https simple index>...\n",
+      "usage: node scripts/fetch-file.cjs --lock-wheels <lock> --out-dir <dir> --python-tag cp314 --platform-tag win_amd64 [--free-threaded] --index <https simple index>... [--list <file>]\n",
     );
     return 2;
   }
@@ -1133,8 +1236,9 @@ async function lockWheels(argv) {
     process.stderr.write(
       "[FRIDAY] large wheels: the environment's Python tag and platform are not known, so nothing is fetched ahead\n",
     );
-    fs.mkdirSync(outDir, { recursive: true });
-    fs.writeFileSync(path.join(outDir, "prefetched.txt"), "");
+    const emptyList = argValue(argv, "--list") || path.join(outDir, "prefetched.txt");
+    fs.mkdirSync(path.dirname(emptyList), { recursive: true });
+    fs.writeFileSync(emptyList, "");
     return 0;
   }
   if (proxyConfigured() && !proxyUsable()) return 3;
@@ -1162,8 +1266,10 @@ async function lockWheels(argv) {
   fs.mkdirSync(outDir, { recursive: true });
   const code = rows.length ? await fetchList(rows) : 0;
   if (code !== 0) return code;
+  const listFile = argValue(argv, "--list") || path.join(outDir, "prefetched.txt");
+  fs.mkdirSync(path.dirname(listFile), { recursive: true });
   fs.writeFileSync(
-    path.join(outDir, "prefetched.txt"),
+    listFile,
     kept
       .map((e) => `${e.name}==${e.version} ${e.hashes.map((h) => `--hash=sha256:${h}`).join(" ")}`)
       .join("\n") + (kept.length ? "\n" : ""),
@@ -1226,6 +1332,8 @@ module.exports = {
   wheelLinks,
   wheelFitRank,
   lockWheels,
+  fetchList,
+  downloadSlots,
   argValues,
   nextUrl,
   proxyConfigured,

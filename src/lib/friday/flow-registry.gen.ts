@@ -452,6 +452,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "boot:open-logs",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "boot:plan",
       file: "electron/main.cjs",
     },
@@ -1700,6 +1704,34 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "permissions:clear-not-now",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "permissions:list",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "permissions:needs",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "permissions:not-now",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "permissions:open",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "permissions:open-page",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "permissions:report",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "permissions:set-tool-policy",
       file: "electron/main.cjs",
     },
@@ -2165,6 +2197,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "telemetry:snapshot",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "telemetry:watch",
       file: "electron/main.cjs",
     },
     {
@@ -9963,8 +9999,8 @@ export const FLOW_REGISTRY = {
       total: 1130,
     },
     ipc: {
-      mapped: 546,
-      total: 546,
+      mapped: 555,
+      total: 555,
     },
     kernel: {
       mapped: 14,

@@ -3,6 +3,7 @@
  * A budget expiry rejects the invoke. It does not abort the work.
  */
 const { budgetFor, QUICK_MS, STREAM_IDLE_MS } = require("./ipc-budget-table.cjs");
+const stallJournal = require("./stall-journal.cjs");
 
 const inflight = new Set();
 
@@ -61,7 +62,10 @@ function runWithBudget(channel, args, work, options = {}) {
     controls.beat = () => {
       if (budget.class === "stream" && override == null) arm();
     };
-    const job = Promise.resolve().then(() => (typeof work === "function" ? work() : work));
+    // The synchronous part of a handler holds the message loop: the stall journal records it when it is slow.
+    const job = Promise.resolve().then(() =>
+      typeof work === "function" ? stallJournal.timeIpc(budget.channel, work) : work,
+    );
     job.then(
       (value) => {
         if (settled) return;

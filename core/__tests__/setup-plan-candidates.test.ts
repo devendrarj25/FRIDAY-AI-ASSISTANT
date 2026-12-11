@@ -210,7 +210,7 @@ describe("Training kit", () => {
     expect(p.decisions.filter((d: any) => d.role === "training-kit")).toEqual([]);
     expect(stage(p, "training").bytes).toBe(LITE + 14 * GIB);
     expect(plan.describePlan(p).join("\n")).toMatch(
-      /Training kit: 14\.1 GB in the download total \(lite, brain, voice, memory\)/,
+      /Training kit: 15\.2 GB in the download total \(lite, brain, voice, memory\)/,
     );
   });
 

@@ -21,8 +21,8 @@ def test_chat_stream_recalls_with_the_voice_budget_on_the_voice_surface():
 
 def test_startup_starts_the_fallback_merge_without_awaiting_it():
     source = MAIN.read_text(encoding="utf-8")
-    start = source.index("async def on_startup")
-    body = source[start : source.index("\nasync def ", start + 10)]
+    start = source.index("async def _warm_after_listen")
+    body = source[start : source.index("\nclass ", start)]
     assert "memory.start_merge()" in body
     assert "await memory.merge_fallback" not in body
     assert "await memory.start_merge" not in body

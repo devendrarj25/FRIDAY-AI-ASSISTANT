@@ -66,6 +66,9 @@ const PHASE_LIST = [
   "registry",
   "stamps",
   "training",
+  "places",
+  "cleanup",
+  "gpu-driver",
   "owner",
 ];
 

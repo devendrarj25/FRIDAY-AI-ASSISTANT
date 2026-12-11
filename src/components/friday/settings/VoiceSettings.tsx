@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { PermissionPrompt } from "@/components/friday/PermissionsPanel";
 import { useRouter } from "@tanstack/react-router";
 import { toast } from "sonner";
 import {
@@ -599,6 +600,7 @@ export function VoiceSettings() {
             </select>
           </label>
           <div className="block sm:col-span-2">
+            <PermissionPrompt id="microphone" />
             <p className="label-xs text-muted-foreground">Voice check</p>
             <p className="mt-1 text-meta text-muted-foreground">
               {voiceSelfTestPlan().join(" → ")}. This page does not open the microphone. The live

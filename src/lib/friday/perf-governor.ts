@@ -23,19 +23,21 @@
 import {
   MIN_FRAMES,
   SLOW_FRAME_MS,
+  STALL_MS,
   frameStats,
   judgeFrames,
   sampleFrameGaps,
   startPlanFromGpu,
   type FrameStats,
   type GpuReport,
+  type HardwareHint,
   type PerfTier,
   type StartPlan,
   type Verdict,
 } from "./frame-budget";
 
 export type { PerfTier, Verdict };
-export { MIN_FRAMES, SLOW_FRAME_MS };
+export { MIN_FRAMES, SLOW_FRAME_MS, STALL_MS };
 
 export const TIER_CLASS: Record<Exclude<PerfTier, "full">, string> = {
   balanced: "friday-perf-balanced",
@@ -46,15 +48,41 @@ export const UNFOCUSED_CLASS = "friday-unfocused";
 /** A task this long (ms) blocks input and animation. */
 export const LONG_TASK_MS = 120;
 
-export type Sample = { frameMs: number[]; longTaskMs: number[] };
+/** A single task this long (ms) steps the tier down at once, without waiting for a second bad window. */
+export const SEVERE_TASK_MS = 250;
 
-/** Turns one sample window into a verdict (frame budget plus blocking tasks). Too few frames says nothing. */
+export type Sample = {
+  frameMs: number[];
+  longTaskMs: number[];
+  /** The window stayed visible and focused from start to end (no wake from hidden inside it). */
+  steady?: boolean;
+  windowMs?: number;
+  /** The best median frame gap this page has shown: the display's own rate. */
+  refMedianMs?: number | undefined;
+};
+
+const statsOf = (sample: Sample) => frameStats(sample.frameMs, { steady: sample.steady });
+
+/**
+ * Turns one sample window into a verdict (frame budget plus blocking tasks). A window that was not steady and has
+ * too few frames says nothing; a steady one with too few frames is a slow page, and a freeze is kept, not dropped.
+ */
 export function judgeSample(sample: Sample): Verdict {
-  const frames = judgeFrames(frameStats(sample.frameMs));
-  if (frames === "idle") return "idle";
+  const frames = judgeFrames(statsOf(sample), {
+    steady: sample.steady,
+    windowMs: sample.windowMs,
+    refMedianMs: sample.refMedianMs,
+  });
   const blocking = sample.longTaskMs.filter((ms) => ms >= LONG_TASK_MS).length;
   const huge = sample.longTaskMs.some((ms) => ms >= 400);
+  if (frames === "idle") return huge && sample.steady ? "bad" : "idle";
   return frames === "bad" || blocking >= 3 || huge ? "bad" : "good";
+}
+
+/** A freeze: one long task of SEVERE_TASK_MS or a kept stall of STALL_MS. The governor steps down at once. */
+export function isSevereSample(sample: Sample): boolean {
+  if (sample.longTaskMs.some((ms) => ms >= SEVERE_TASK_MS)) return true;
+  return Boolean(sample.steady) && statsOf(sample).stalls > 0;
 }
 
 const ORDER: PerfTier[] = ["full", "balanced", "lean"];
@@ -85,13 +113,16 @@ export function createGovernor(start: PerfTier = "full", floor: PerfTier = "full
       tier = clamp(next);
       return tier;
     },
-    /** Feed one verdict; returns the tier to use now. "idle" changes nothing. */
-    push(verdict: Verdict): PerfTier {
+    /**
+     * Feed one verdict; returns the tier to use now. "idle" changes nothing. A severe bad window (a freeze) steps down
+     * one tier at once instead of waiting for a second one.
+     */
+    push(verdict: Verdict, severe = false): PerfTier {
       if (verdict === "idle") return tier;
       if (verdict === "bad") {
         good = 0;
         bad += 1;
-        if (bad >= BAD_TO_STEP_DOWN) {
+        if (bad >= BAD_TO_STEP_DOWN || severe) {
           bad = 0;
           tier = ORDER[Math.min(ORDER.length - 1, index(tier) + 1)] ?? tier;
         }
@@ -142,6 +173,9 @@ type Env = {
   sampleFrames: (ms: number) => Promise<number[]>;
   /** What `gpu:status` says about the card; absent in the browser preview and in tests that do not need it. */
   probeGpu?: () => Promise<GpuReport>;
+  /** Cores, memory and the data-saver flag of this PC; absent in tests that do not need it. */
+  hardware?: () => HardwareHint;
+  now?: () => number;
   setTimer: (fn: () => void, ms: number) => unknown;
   clearTimer: (h: unknown) => void;
 };
@@ -174,6 +208,18 @@ function pageEnv(): Env | null {
       }
     },
     sampleFrames: (ms) => sampleFrameGaps(ms),
+    now: () => performance.now(),
+    hardware: () => {
+      const nav = navigator as Navigator & {
+        deviceMemory?: number;
+        connection?: { saveData?: boolean };
+      };
+      return {
+        cores: nav.hardwareConcurrency,
+        memoryGb: nav.deviceMemory,
+        saveData: nav.connection?.saveData,
+      };
+    },
     probeGpu: async () => {
       const bridge = (window as unknown as { friday?: { gpuStatus?: () => Promise<GpuReport> } })
         .friday;
@@ -186,6 +232,9 @@ function pageEnv(): Env | null {
 
 const SAMPLE_MS = 2000;
 const EVERY_MS = 10_000;
+/** The first minute after the window opens is sampled faster: that is where a slow PC shows itself. */
+export const EARLY_EVERY_MS = 4000;
+export const EARLY_WINDOW_MS = 60_000;
 /**
  * The first seconds after the window opens are the heaviest (scripts evaluate, stores hydrate, the shell renders
  * for the first time) and the governor has measured nothing yet. The page therefore opens in the balanced tier
@@ -206,10 +255,18 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
   let settling = false;
   let plan: StartPlan = startPlanFromGpu(null);
   let lastStats: FrameStats | null = null;
+  let disturbed = false;
+  let refMedianMs = 0;
+  const startedAt = e.now ? e.now() : 0;
+  const hint: HardwareHint = e.hardware ? e.hardware() : {};
+  plan = startPlanFromGpu(null, hint);
+  if (plan.tier !== "full") governor.force(plan.tier);
 
   const reasonNow = (): string => {
     if (settling) return "starting up";
     if (plan.floor === "lean" && applied === "lean") return plan.reason;
+    if (applied === plan.tier && applied !== "full" && plan.reason !== "measured")
+      return plan.reason;
     if (applied === "full")
       return plan.reason === "measured" ? "frames smooth" : `${plan.reason}, frames smooth`;
     return lastStats
@@ -228,6 +285,7 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
 
   // 1. Not the window in use: the decorative loops hold still.
   const syncFocus = () => {
+    disturbed = true;
     if (e.focused() && e.visible()) e.root.classList.remove(UNFOCUSED_CLASS);
     else e.root.classList.add(UNFOCUSED_CLASS);
   };
@@ -241,7 +299,7 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
       settling = false;
       if (!stopped) applyTier(governor.tier());
     }, settle);
-  }
+  } else if (governor.tier() !== "full") applyTier(governor.tier());
   const offFocus = e.onFocusChange(syncFocus);
   const offLong = e.onLongTask((ms) => {
     longTasks.push(ms);
@@ -254,9 +312,10 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
       .probeGpu()
       .then((report) => {
         if (stopped) return;
-        plan = startPlanFromGpu(report ?? null);
+        plan = startPlanFromGpu(report ?? null, hint);
         governor.setFloor(plan.floor);
-        if (plan.tier === "lean") governor.force("lean");
+        if (plan.tier === "lean" || (plan.tier === "balanced" && governor.tier() === "full"))
+          governor.force(plan.tier);
         if (!settling) applyTier(governor.tier());
         else publishStatus(applied, reasonNow());
       })
@@ -269,16 +328,29 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
     if (stopped) return;
     if (e.focused() && e.visible()) {
       longTasks = [];
+      disturbed = false;
       const frameMs = await e.sampleFrames(SAMPLE_MS);
       if (stopped) return;
-      lastStats = frameStats(frameMs);
-      const verdict = judgeSample({ frameMs, longTaskMs: longTasks });
-      const next = governor.push(verdict);
+      const steady = !disturbed && e.focused() && e.visible();
+      const sample: Sample = {
+        frameMs,
+        longTaskMs: longTasks,
+        steady,
+        windowMs: SAMPLE_MS,
+        refMedianMs: refMedianMs || undefined,
+      };
+      lastStats = frameStats(frameMs, { steady });
+      const verdict = judgeSample(sample);
+      if (verdict === "good" && lastStats.frames >= MIN_FRAMES && lastStats.medianMs > 0)
+        refMedianMs = refMedianMs ? Math.min(refMedianMs, lastStats.medianMs) : lastStats.medianMs;
+      const next = governor.push(verdict, verdict === "bad" && isSevereSample(sample));
       if (!settling) applyTier(next);
     }
-    if (!stopped) handle = e.setTimer(() => void round(), EVERY_MS);
+    if (!stopped) handle = e.setTimer(() => void round(), nextDelay());
   };
-  handle = e.setTimer(() => void round(), EVERY_MS);
+  const nextDelay = () =>
+    e.now && e.now() - startedAt < EARLY_WINDOW_MS ? EARLY_EVERY_MS : EVERY_MS;
+  handle = e.setTimer(() => void round(), nextDelay());
 
   return () => {
     stopped = true;

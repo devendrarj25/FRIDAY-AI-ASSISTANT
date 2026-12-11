@@ -62,6 +62,7 @@ let dir = "";
 beforeEach(() => {
   dir = mkdtempSync(path.join(tmpdir(), "friday-feeds-"));
   vendor.clearFeedCache();
+  vendor.resetGithubGates();
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 

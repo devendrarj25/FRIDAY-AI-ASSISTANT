@@ -44,8 +44,59 @@ let ipcSeq = 0;
 let hydrating = false;
 let emit = () => {};
 
+/** How often queued rows go to the page, and how many rows one message may carry. */
+const BATCH_MS = 250;
+const BATCH_MAX = 200;
+/** A log writer flushes at most this often, or sooner past this many bytes. */
+const WRITE_MS = 250;
+const WRITE_BYTES = 64 * 1024;
+
+let watchers = 0;
+let queuedLogs = [];
+let queuedIpc = [];
+let batchTimer = null;
+
 function init(send) {
   emit = typeof send === "function" ? send : () => {};
+  watchers = 0;
+  queuedLogs = [];
+  queuedIpc = [];
+  if (batchTimer) clearTimeout(batchTimer);
+  batchTimer = null;
+}
+
+/**
+ * The Logs page asks to be fed (+1) and stops (-1). With nobody watching, no row is sent to the page at all: the
+ * rings keep every row, the page reads them when it opens. This keeps diagnostics off the thread Windows watches.
+ */
+function watch(delta) {
+  watchers = Math.max(0, watchers + (delta < 0 ? -1 : 1));
+  if (watchers === 0) {
+    queuedLogs = [];
+    queuedIpc = [];
+  }
+  return watchers;
+}
+
+/** Sends what is queued, one message per kind, at most BATCH_MAX rows each. */
+function flush() {
+  if (batchTimer) clearTimeout(batchTimer);
+  batchTimer = null;
+  const logsOut = queuedLogs.slice(-BATCH_MAX);
+  const ipcOut = queuedIpc.slice(-BATCH_MAX);
+  queuedLogs = [];
+  queuedIpc = [];
+  if (logsOut.length) sendToRenderer("telemetry:log-batch", logsOut);
+  if (ipcOut.length) sendToRenderer("telemetry:ipc-batch", ipcOut);
+}
+
+function enqueue(kind, row) {
+  if (watchers <= 0) return;
+  (kind === "log" ? queuedLogs : queuedIpc).push(row);
+  if (!batchTimer) {
+    batchTimer = setTimeout(flush, BATCH_MS);
+    if (typeof batchTimer.unref === "function") batchTimer.unref();
+  }
 }
 
 function asLevel(value) {
@@ -98,15 +149,91 @@ function parseLogLine(line) {
   return { at: Date.now(), level: "info", source: "main", message: text };
 }
 
+/**
+ * A buffered log writer: lines wait in memory and go out in one append every WRITE_MS (or past WRITE_BYTES), never one
+ * synchronous append per line on the main thread. `flushSync` is for quitting and for a crash.
+ */
+function createLogWriter(deps = {}) {
+  const fsApi = deps.fs || fs;
+  const setTimer = deps.setTimer || ((fn, ms) => setTimeout(fn, ms));
+  const clearTimer = deps.clearTimer || ((h) => clearTimeout(h));
+  let pending = [];
+  let bytes = 0;
+  let handle = null;
+  let target = null;
+  let busy = null;
+  const take = () => {
+    const text = pending.join("");
+    pending = [];
+    bytes = 0;
+    return text;
+  };
+  const writeAsync = () => {
+    handle = null;
+    if (busy) {
+      handle = setTimer(writeAsync, WRITE_MS);
+      return busy;
+    }
+    const text = take();
+    if (!text || !target) return Promise.resolve();
+    const file = target;
+    busy = fsApi.promises
+      .mkdir(path.dirname(file), { recursive: true })
+      .then(() => fsApi.promises.appendFile(file, text, "utf8"))
+      .catch(() => {
+        /* logging must never take the app down */
+      })
+      .then(() => {
+        busy = null;
+      });
+    return busy;
+  };
+  return {
+    push(file, line) {
+      if (target && target !== file) writeAsync();
+      target = file;
+      pending.push(line);
+      bytes += line.length;
+      if (bytes >= WRITE_BYTES) {
+        if (handle) clearTimer(handle);
+        void writeAsync();
+      } else if (!handle) handle = setTimer(writeAsync, WRITE_MS);
+    },
+    flush: writeAsync,
+    flushSync() {
+      if (handle) clearTimer(handle);
+      handle = null;
+      const text = take();
+      if (!text || !target) return;
+      try {
+        fsApi.mkdirSync(path.dirname(target), { recursive: true });
+        fsApi.appendFileSync(target, text, "utf8");
+      } catch {
+        /* nothing left to do while quitting */
+      }
+    },
+    get queued() {
+      return pending.length;
+    },
+  };
+}
+
+const writer = createLogWriter();
+
+function printsToConsole() {
+  // A packaged GUI process has no reader on stdout; a blocked pipe write freezes the thread that owns the window.
+  return Boolean(process.stdout && process.stdout.isTTY) || process.env.FRIDAY_DEBUG === "1";
+}
+
 function persist(entry) {
   if (hydrating) return;
   if (process.env.VITEST) return;
-  // Kernel stdout is already forwarded by main.cjs; everything else still
-  // prints so a packaged run without the Logs page open is diagnosable.
+  // Kernel stdout is already forwarded by main.cjs; everything else prints when someone can read it.
   // Boot self-test and readiness redirect stdout. A blocking write there
   // freezes the main thread before the window mounts. Marker files carry
   // those results. A normal launch still prints.
   if (
+    printsToConsole() &&
     entry.source !== "kernel" &&
     !process.env.FRIDAY_BOOT_SELFTEST &&
     process.env.FRIDAY_READINESS !== "1"
@@ -119,12 +246,7 @@ function persist(entry) {
   }
   const file = logPath();
   if (!file) return;
-  try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.appendFileSync(file, `${formatLogLine(entry)}\n`, "utf8");
-  } catch {
-    /* logging must never take the app down */
-  }
+  writer.push(file, `${formatLogLine(entry)}\n`);
 }
 
 function sendToRenderer(channel, payload) {
@@ -145,7 +267,7 @@ function recordLog(level, source, message) {
   };
   logs.push(entry);
   persist(entry);
-  sendToRenderer("telemetry:log", entry);
+  enqueue("log", entry);
   return entry;
 }
 
@@ -154,16 +276,49 @@ function recordIpc(entry) {
   ipcSeq += 1;
   const row = { id: `ipc-${ipcSeq}`, at: Date.now(), ...entry };
   ipc.push(row);
-  sendToRenderer("telemetry:ipc", row);
+  enqueue("ipc", row);
   return row;
 }
 
+/** A reply this big is never serialised just to be counted. */
+const SIZE_NODE_BUDGET = 400;
+
+/**
+ * An approximate byte size of a reply for the Logs page. Strings and buffers are exact; an object is a bounded walk
+ * (a lower bound once it is large), never a JSON.stringify on the UI thread. -1 means it cannot be counted.
+ */
 function sizeOf(value) {
-  try {
-    return value === undefined ? 0 : JSON.stringify(value).length;
-  } catch {
-    return -1; // non-serialisable payload (handles, buffers)
+  if (value === undefined || value === null) return 0;
+  if (typeof value === "string") return value.length;
+  if (typeof value !== "object") return String(value).length;
+  if (Buffer.isBuffer(value) || ArrayBuffer.isView(value)) return value.byteLength;
+  let nodes = 0;
+  let total = 0;
+  const stack = [value];
+  const seen = new Set();
+  while (stack.length && nodes < SIZE_NODE_BUDGET) {
+    const item = stack.pop();
+    nodes += 1;
+    if (typeof item === "string") total += item.length;
+    else if (typeof item === "number" || typeof item === "boolean") total += 8;
+    else if (item && typeof item === "object") {
+      if (seen.has(item)) continue;
+      seen.add(item);
+      if (Buffer.isBuffer(item) || ArrayBuffer.isView(item)) {
+        total += item.byteLength;
+        continue;
+      }
+      if (typeof item.then === "function" || typeof item === "function") return -1;
+      const keys = Array.isArray(item) ? null : Object.keys(item);
+      if (keys) {
+        for (const key of keys) {
+          total += key.length;
+          stack.push(item[key]);
+        }
+      } else for (const entry of item) stack.push(entry);
+    }
   }
+  return total;
 }
 
 function samplePerformance(extra = {}) {
@@ -317,7 +472,13 @@ function snapshot() {
 
 module.exports = {
   LIMIT,
+  BATCH_MS,
+  WRITE_MS,
   init,
+  watch,
+  flush,
+  createLogWriter,
+  flushLogsSync: () => writer.flushSync(),
   recordLog,
   recordIpc,
   samplePerformance,

@@ -20,6 +20,63 @@ const cache = new Map(); // key -> { at, value }
 const failures = new Map(); // key -> why the last lookup gave nothing
 
 /**
+ * The two small stores below (ETags, release feeds) are written after every network answer. A synchronous write plus
+ * rename of a fresh file is scanned by the virus scanner and blocked the message loop for up to 300 ms, about eight
+ * times per catalogue refresh. `flushSoon()` coalesces them: one asynchronous write (promises, same temp file and
+ * rename) about 400 ms after the last change, and one synchronous flush when the process exits.
+ */
+const deferredStores = new Set();
+let deferredExitHooked = false;
+const FLUSH_SOON_MS = 400;
+async function writeAtomicAsync(fsApi, file, text) {
+  const nodePathLocal = require("node:path");
+  const promises = fsApi.promises;
+  if (!promises) {
+    fsApi.mkdirSync(nodePathLocal.dirname(file), { recursive: true });
+    const tmp = `${file}.tmp`;
+    fsApi.writeFileSync(tmp, text);
+    fsApi.renameSync(tmp, file);
+    return;
+  }
+  await promises.mkdir(nodePathLocal.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp`;
+  await promises.writeFile(tmp, text);
+  await promises.rename(tmp, file);
+}
+/** Adds `flushSoon()` and `flushAsync()` to a store that has `flush()`, `file`, a JSON `snapshot()` and a dirty hook. */
+function addDeferredFlush(store, { fsApi, snapshot, isDirty, setDirty }) {
+  let timer = null;
+  store.flushAsync = async () => {
+    if (!isDirty() || !store.file) return false;
+    setDirty(false);
+    try {
+      await writeAtomicAsync(fsApi, store.file, JSON.stringify(snapshot()));
+      return true;
+    } catch {
+      setDirty(true);
+      return false;
+    }
+  };
+  store.flushSoon = () => {
+    if (timer || !isDirty() || !store.file) return;
+    deferredStores.add(store);
+    if (!deferredExitHooked) {
+      deferredExitHooked = true;
+      process.once("exit", () => {
+        for (const pending of deferredStores) pending.flush();
+      });
+    }
+    timer = setTimeout(() => {
+      timer = null;
+      deferredStores.delete(store);
+      void store.flushAsync();
+    }, FLUSH_SOON_MS);
+    timer.unref?.();
+  };
+  return store;
+}
+
+/**
  * The persisted conditional-request cache of the small release answers (GitHub releases, vendor feed pages): per URL the
  * ETag and the body that came with it, kept in `<root>/cache/vendor-etags.json`. A repeat asks with If-None-Match, a
  * 304 costs no body and no GitHub quota, and the answer is served from here. Bodies are capped, the oldest entries drop.
@@ -43,7 +100,7 @@ function createEtagCache({ file, fs: fsApi = require("node:fs"), now = Date.now 
     }
     return data;
   };
-  return {
+  const store = {
     file,
     get: (url) => load().urls[url] || null,
     put(url, etag, body) {
@@ -73,6 +130,12 @@ function createEtagCache({ file, fs: fsApi = require("node:fs"), now = Date.now 
       }
     },
   };
+  return addDeferredFlush(store, {
+    fsApi,
+    snapshot: load,
+    isDirty: () => dirty,
+    setDirty: (value) => (dirty = value),
+  });
 }
 const etagCaches = new Map();
 let defaultEtags = null;
@@ -103,6 +166,18 @@ async function request(url, { timeout = 8000, fetchImpl = fetchCompat, headers =
   }
 }
 
+/** The error of a refused request, with the status and the limit headers a gate needs. */
+function statusError(url, res) {
+  const header = (name) =>
+    (typeof res.headers?.get === "function" ? res.headers.get(name) : null) || null;
+  const reset = Number(header("x-ratelimit-reset"));
+  return Object.assign(new Error(`${new URL(url).hostname} answered ${res.status}`), {
+    status: Number(res.status) || 0,
+    ...(Number.isFinite(reset) && reset > 0 ? { rateResetMs: reset * 1000 } : {}),
+    retryAfterRawMs: retryAfterMs(header("retry-after"), Infinity),
+  });
+}
+
 /** The body text of a GET, asked with the stored ETag; a 304 (or a fresh 200 that sent an ETag) goes through the cache. */
 async function bodyText(url, options = {}) {
   const cache = options?.etagCache || defaultEtags;
@@ -112,12 +187,12 @@ async function bodyText(url, options = {}) {
     headers: prior?.etag ? { "if-none-match": prior.etag } : {},
   });
   if (res.status === 304 && prior) return prior.body;
-  if (!res.ok) throw new Error(`${new URL(url).hostname} answered ${res.status}`);
+  if (!res.ok) throw statusError(url, res);
   const text = await res.text();
   const etag = typeof res.headers?.get === "function" ? res.headers.get("etag") : null;
   if (cache && etag) {
     cache.put(url, etag, text);
-    cache.flush();
+    (cache.flushSoon || cache.flush).call(cache);
   }
   return text;
 }
@@ -125,14 +200,14 @@ async function bodyText(url, options = {}) {
 async function getJson(url, options) {
   if (options?.etagCache || defaultEtags) return JSON.parse(await bodyText(url, options));
   const res = await request(url, options);
-  if (!res.ok) throw new Error(`${new URL(url).hostname} answered ${res.status}`);
+  if (!res.ok) throw statusError(url, res);
   return res.json();
 }
 
 async function getText(url, options) {
   if (options?.etagCache || defaultEtags) return bodyText(url, options);
   const res = await request(url, options);
-  if (!res.ok) throw new Error(`${new URL(url).hostname} answered ${res.status}`);
+  if (!res.ok) throw statusError(url, res);
   return res.text();
 }
 
@@ -167,8 +242,22 @@ function hashFromSums(text, filename) {
  * the pages fail too is the answer the bare tag of the redirect, which names the version but no installer.
  */
 async function githubRelease(repo, options = {}) {
+  const gate = options.githubGate || defaultGithubGate();
   try {
-    const json = await getJson(`https://api.github.com/repos/${repo}/releases/latest`, options);
+    if (gate.limitedUntil())
+      throw new Error("api.github.com is limited; the github.com pages answer");
+    let json;
+    try {
+      json = await getJson(`https://api.github.com/repos/${repo}/releases/latest`, options);
+    } catch (error) {
+      if (error?.status === 403 || error?.status === 429)
+        gate.note({
+          resetMs: error.rateResetMs,
+          retryAfterMs: error.retryAfterRawMs,
+          status: error.status,
+        });
+      throw error;
+    }
     return {
       tag: String(json.tag_name || ""),
       assets: (json.assets || []).map((a) => ({
@@ -1015,17 +1104,28 @@ async function httpGet(
         const status = Number(res.status) || 0;
         const header = (name) =>
           (typeof res.headers?.get === "function" ? res.headers.get(name) : null) || null;
+        const remaining = header("x-ratelimit-remaining");
+        const reset = Number(header("x-ratelimit-reset"));
+        const rate = {
+          ...(remaining !== null && Number.isFinite(Number(remaining))
+            ? { rateRemaining: Number(remaining) }
+            : {}),
+          ...(Number.isFinite(reset) && reset > 0 ? { rateResetMs: reset * 1000 } : {}),
+        };
         const meta = {
           status,
           etag: header("etag"),
           lastModified: header("last-modified"),
           url: res.url || url,
+          ...rate,
         };
         if (status === 304) return { ...meta, notModified: true, text: "" };
         if (!res.ok)
           throw Object.assign(new Error(`${host} answered ${status}`), {
             status,
             retryAfterMs: retryAfterMs(header("retry-after")),
+            retryAfterRawMs: retryAfterMs(header("retry-after"), Infinity),
+            ...rate,
           });
         if (bodyless) {
           try {
@@ -1053,11 +1153,11 @@ async function httpGet(
 }
 
 /** A `Retry-After` header (seconds or a date) as milliseconds, capped at one minute; 0 when absent or unreadable. */
-function retryAfterMs(value) {
+function retryAfterMs(value, cap = 60_000) {
   const text = String(value ?? "").trim();
   if (!text) return 0;
   const seconds = /^\d+$/.test(text) ? Number(text) : (Date.parse(text) - Date.now()) / 1000;
-  return Number.isFinite(seconds) && seconds > 0 ? Math.min(60_000, Math.round(seconds * 1000)) : 0;
+  return Number.isFinite(seconds) && seconds > 0 ? Math.min(cap, Math.round(seconds * 1000)) : 0;
 }
 
 /** The body as text, counted while it streams: more than `maxBytes` aborts the request at once. */
@@ -1588,11 +1688,10 @@ function assetRegex(pattern, tag, version) {
     .replace(/\{version\}/g, regexEscape(version));
   return new RegExp(text, "i");
 }
-const githubHeaders = (ctx) => ({
+// Always anonymous: no token or login is read, stored or sent (the 60-an-hour limit is handled by the limit gate).
+const githubHeaders = () => ({
   accept: "application/vnd.github+json",
   "x-github-api-version": "2022-11-28",
-  // The one place a token is sent: this reader asks api.github.com and no other host.
-  ...(ctx?.token ? { authorization: `Bearer ${ctx.token}` } : {}),
 });
 const mapAsset = (a) => ({
   name: String(a?.name || ""),
@@ -1737,7 +1836,14 @@ function indexFileUrl(raw, filename, indexUrl) {
     const base = new URL(String(indexUrl));
     const family = safety.familyFor(base.hostname.toLowerCase().replace(/\.$/, ""));
     if (!family) return "";
-    const checked = safety.assertAllowedUrl(new URL(text, base).href, [], family);
+    const target = new URL(text, base);
+    // pypi.org lists its files on files.pythonhosted.org (its own official file host, a family of its own).
+    const fileFamily =
+      base.hostname.toLowerCase() === "pypi.org" &&
+      target.hostname.toLowerCase() === "files.pythonhosted.org"
+        ? safety.familyFor("files.pythonhosted.org")
+        : family;
+    const checked = safety.assertAllowedUrl(target.href, [], fileFamily || family);
     if (checked.hash || decodeURIComponent(checked.pathname.split("/").pop() || "") !== filename)
       return "";
     return checked.href;
@@ -2199,6 +2305,113 @@ async function githubWebRelease(s, ctx = {}) {
   throw noMatch(`no release of ${s.repo} is final and has the wanted file`);
 }
 
+/** Readable text of an Atom `<content type="html">` body (release notes): entities decoded, tags dropped. */
+function atomText(html) {
+  const decode = (t) =>
+    String(t || "")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;|&apos;/g, "'")
+      .replace(/&amp;/g, "&");
+  return decode(decode(html))
+    .replace(/<li[^>]*>/gi, "- ")
+    .replace(/<(?:br|\/p|\/li|\/h\d)[^>]*>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/** The entries of a releases.atom feed: tag, title, updated time and notes text, newest first. */
+function atomReleaseEntries(xml) {
+  const out = [];
+  for (const m of String(xml || "").matchAll(/<entry>([\s\S]*?)<\/entry>/g)) {
+    const tag = /href="[^"]*\/releases\/tag\/([^"]+)"/.exec(m[1]);
+    if (!tag) continue;
+    const pick = (name) => new RegExp(`<${name}[^>]*>([\\s\\S]*?)</${name}>`).exec(m[1])?.[1] ?? "";
+    out.push({
+      tag: decodeURIComponent(tag[1]),
+      title: atomText(pick("title")),
+      updated: atomText(pick("updated")),
+      notes: atomText(pick("content")),
+    });
+  }
+  return out;
+}
+
+/**
+ * The releases of a public GitHub repository read from github.com instead of the API, in the shape of the API's
+ * answer (`tag_name`, `name`, `published_at`, `body`, `assets[{ name, browser_download_url, size:0, state }]`): the
+ * tags from releases.atom (the newest ten), the files from each release's expanded_assets fragment. `tag` reads that
+ * one release (as `/releases/tags/<tag>` does); `assetsFor` limits how many releases get their files read (the rest
+ * list none). No token, no API quota. A release page that does not answer lists no files for that release; no feed at
+ * all throws, so the caller can say both roads failed. Sizes stay 0 here (the page prints rounded ones).
+ */
+async function githubWebReleases(repo, { tag = "", assetsFor = 10, fetchImpl, timeout } = {}) {
+  if (!REPO_NAME.test(String(repo))) throw new Error("the repository name is not owner/name");
+  const base = { fetchImpl, timeout };
+  let entries = [];
+  let failure = null;
+  if (!tag) {
+    try {
+      const feed = await httpGet(`https://github.com/${repo}/releases.atom`, {
+        ...base,
+        headers: { accept: ATOM_ACCEPT },
+      });
+      entries = atomReleaseEntries(feed.text);
+    } catch (error) {
+      failure = error;
+    }
+    if (!entries.length) throw failure || new Error("the release feed lists no release");
+  } else {
+    entries = [{ tag, title: tag, updated: "", notes: "" }];
+  }
+  const filesOf = async (entry) => {
+    const fragment = `https://github.com/${repo}/releases/expanded_assets/${encodeURIComponent(entry.tag)}`;
+    let assets = [];
+    let at = 1;
+    for (;;) {
+      const page = await httpGet(at > 1 ? `${fragment}?page=${at}` : fragment, {
+        ...base,
+        headers: { accept: "text/html, */*;q=0.5" },
+        maxBytes: WEB_ASSET_PAGE_BYTES,
+      });
+      assets = assets.concat(parseExpandedAssets(page.text, repo, entry.tag));
+      const next = at <= WEB_ASSET_EXTRA_PAGES ? nextAssetPage(page.text, repo, entry.tag, at) : 0;
+      if (!next) break;
+      at = next;
+    }
+    return assets;
+  };
+  const releases = [];
+  for (const [i, entry] of entries.entries()) {
+    let assets = [];
+    if (i < assetsFor) {
+      try {
+        assets = await filesOf(entry);
+      } catch (error) {
+        // A named release whose page cannot be read is a failure; in a list it just shows no files.
+        if (tag) throw error;
+      }
+    }
+    releases.push({
+      tag_name: entry.tag,
+      name: entry.title || entry.tag,
+      draft: false,
+      prerelease: false,
+      published_at: entry.updated || null,
+      body: entry.notes,
+      assets: assets.map((a) => ({
+        name: a.name,
+        browser_download_url: a.url,
+        size: a.bytes,
+        state: "uploaded",
+      })),
+    });
+  }
+  return releases;
+}
+
 /** Commit of the newest entry of a commits atom feed (the 40-hex sha), or "". */
 const atomCommit = (xml) => asHex40(/\/commit\/([a-f0-9]{40})/i.exec(String(xml || ""))?.[1]);
 
@@ -2255,16 +2468,229 @@ async function githubWebCommit(s, ctx = {}) {
   };
 }
 
+/* ------------------------------------------------------------------ the GitHub API limit gate */
+
+/**
+ * api.github.com answers an anonymous caller 60 requests an hour. FRIDAY reads no token and no login, so the limit is
+ * handled instead of fought: the first 403/429 (or `x-ratelimit-remaining: 0`) is recorded as "limited until <reset>"
+ * in `<root>/cache/github-limit.json` (every process of the run reads it), and until then no GitHub source asks the API:
+ * the github.com pages (Atom feed, redirect, expanded assets) and the item's other official sources answer at once,
+ * with no pause and no retry. One line says so, once per run. A 200 answer is remembered per URL for a few minutes so
+ * the same repository is never asked twice in a run, and a 304 (the stored ETag still matches) costs no quota at all.
+ */
+const GITHUB_LIMIT_SCHEMA = 1;
+const GITHUB_LIMIT_FALLBACK_MS = 15 * 60 * 1000;
+const GITHUB_LIMIT_MAX_MS = 2 * 60 * 60 * 1000;
+const GITHUB_MEMO_MS = 10 * 60 * 1000;
+const githubStates = new Map(); // limit file -> state
+const githubLooseStates = new WeakMap(); // scope object -> state (no data root)
+let githubMemoryState = null;
+let githubAnnouncer = null;
+
+const newGithubState = () => ({
+  until: 0,
+  cause: 0,
+  announced: false,
+  fileRun: "",
+  memo: new Map(),
+});
+function githubStateOf(file, scope) {
+  if (file) {
+    if (!githubStates.has(file)) githubStates.set(file, newGithubState());
+    return githubStates.get(file);
+  }
+  if (scope && (typeof scope === "object" || typeof scope === "function")) {
+    if (!githubLooseStates.has(scope)) githubLooseStates.set(scope, newGithubState());
+    return githubLooseStates.get(scope);
+  }
+  githubMemoryState = githubMemoryState || newGithubState();
+  return githubMemoryState;
+}
+const clockText = (ms) => {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
+/** The one line that says the API is limited (printed once per run). */
+const githubLimitLine = (until) =>
+  `GitHub API limit reached until ${clockText(until)}; using github.com pages`;
+/** Where the console flows print that line (`setGithubLimitAnnouncer`), else stdout outside the desktop app. */
+function defaultGithubAnnounce(line) {
+  if (process.versions?.electron) return;
+  // A console shows it on stdout; a captured stdout (a parent reading JSON from it) is never touched: stderr instead.
+  if (process.stdout?.isTTY) process.stdout.write(`${line}\n`);
+  else if (process.env.FRIDAY_RUN_ID) process.stderr.write(`${line}\n`);
+}
+function setGithubLimitAnnouncer(fn) {
+  githubAnnouncer = typeof fn === "function" ? fn : null;
+}
+
+/**
+ * The limit gate of one data root (`file` is `<root>/cache/github-limit.json`; no file keeps it in this process, or per
+ * `scope` object). `now` and `announce` are injectable. Never throws.
+ */
+function githubGateFor(file, { now = Date.now, announce, scope } = {}) {
+  const st = githubStateOf(file, scope);
+  const runId = () => String(process.env.FRIDAY_RUN_ID || "");
+  const readFile = () => {
+    if (!file) return;
+    try {
+      const doc = JSON.parse(require("node:fs").readFileSync(file, "utf8"));
+      if (doc?.schema === GITHUB_LIMIT_SCHEMA && Number(doc.until) > now()) {
+        st.until = Number(doc.until);
+        st.fileRun = String(doc.announcedBy || "");
+      }
+    } catch {
+      /* no record, or damaged: not limited */
+    }
+  };
+  const writeFile = () => {
+    if (!file) return;
+    try {
+      const path = require("node:path");
+      const fsApi = require("node:fs");
+      fsApi.mkdirSync(path.dirname(file), { recursive: true });
+      const tmp = `${file}.${process.pid}.tmp`;
+      fsApi.writeFileSync(
+        tmp,
+        JSON.stringify({ schema: GITHUB_LIMIT_SCHEMA, until: st.until, announcedBy: st.fileRun }),
+      );
+      fsApi.renameSync(tmp, file);
+    } catch {
+      /* the limit is still kept in this process */
+    }
+  };
+  const announceOnce = () => {
+    if (st.announced) return;
+    const run = runId();
+    if (run && st.fileRun === run) {
+      st.announced = true;
+      return;
+    }
+    let shown;
+    try {
+      shown = (announce || githubAnnouncer || defaultGithubAnnounce)(githubLimitLine(st.until));
+    } catch {
+      /* a console that cannot print must not stop a lookup */
+    }
+    // An announcer that returns false printed nothing (a command whose stdout is read by a parent): the run's line stays open.
+    if (shown === false) return;
+    st.announced = true;
+    st.fileRun = run;
+    writeFile();
+  };
+  const gate = {
+    /** The time (ms) the API is limited until, or 0 when it may be asked. */
+    limitedUntil() {
+      if (!st.until || st.until <= now()) {
+        st.until = 0;
+        st.announced = false;
+        readFile();
+      }
+      if (!st.until || st.until <= now()) {
+        st.until = 0;
+        return 0;
+      }
+      announceOnce();
+      return st.until;
+    },
+    /** Record a limit answered by the API: until the reset header, else Retry-After, else a quarter of an hour. */
+    note({ resetMs = 0, retryAfterMs: after = 0, status = 403 } = {}) {
+      st.cause = Number(status) || 403;
+      const t = now();
+      let until = Math.max(Number(resetMs) || 0, after > 0 ? t + after : 0);
+      if (!(until > t)) until = t + GITHUB_LIMIT_FALLBACK_MS;
+      st.until = Math.min(Math.max(st.until, until), t + GITHUB_LIMIT_MAX_MS);
+      st.announced = false;
+      writeFile();
+      announceOnce();
+      return st.until;
+    },
+    limitedError(until) {
+      return Object.assign(
+        new Error(
+          `api.github.com is limited until ${clockText(until)} (${st.cause || 403}); github.com pages are used`,
+        ),
+        { githubLimited: true, retryAfterMs: 0 },
+      );
+    },
+    /** A stored answer of this URL: a full (200) one serves any caller, a 304 only the caller with the same validators. */
+    recall(url, cond, run, row = "") {
+      const hit = st.memo.get(url);
+      if (!run || !hit || hit.run !== run || now() - hit.at > GITHUB_MEMO_MS) return null;
+      // The row that read it wants the network when it asks again (its stored answer was not usable).
+      if (row && hit.row === row) return null;
+      if (!hit.got.notModified) return hit.got;
+      return hit.key === `${cond?.etag || ""}|${cond?.lastModified || ""}` ? hit.got : null;
+    },
+    remember(url, cond, got, run, row = "") {
+      if (!run) return;
+      st.memo.set(url, {
+        at: now(),
+        run,
+        row,
+        key: `${cond?.etag || ""}|${cond?.lastModified || ""}`,
+        got,
+      });
+    },
+  };
+  return gate;
+}
+/** Forget every limit and memo kept in this process (tests). */
+function resetGithubGates() {
+  githubStates.clear();
+  githubMemoryState = null;
+  githubAnnouncer = null;
+}
+/** The gate of the default data root: the one `useEtagRoot` set, else `FRIDAY_ROOT`, else this process only. */
+function defaultGithubGate(opts = {}) {
+  const root = defaultEtags?.file
+    ? require("node:path").dirname(defaultEtags.file)
+    : process.env.FRIDAY_ROOT
+      ? require("node:path").join(process.env.FRIDAY_ROOT, "cache")
+      : "";
+  return githubGateFor(root ? require("node:path").join(root, "github-limit.json") : "", opts);
+}
+
+/**
+ * One request to api.github.com through the gate: skipped at once while the API is limited, answered from this run's
+ * memo when the same URL was read already, and a 403/429 or an empty quota is recorded for every later source.
+ */
+async function githubApiGet(url, ctx = {}, extra = {}) {
+  const gate = ctx.githubGate || defaultGithubGate();
+  const until = gate.limitedUntil();
+  if (until) throw gate.limitedError(until);
+  const cond = extra.cond !== undefined ? extra.cond : ctx.cond;
+  // One answer per URL per run (the run id of the caller, else FRIDAY_RUN_ID); a refresh asks again.
+  const run = ctx.refresh ? "" : String(ctx.runId || process.env.FRIDAY_RUN_ID || "");
+  const row = String(ctx.rowId || "");
+  const hit = gate.recall(url, cond, run, row);
+  if (hit) return hit;
+  let got;
+  try {
+    got = await httpGet(url, { ...ctx, ...extra });
+  } catch (error) {
+    if (error?.status === 403 || error?.status === 429) {
+      gate.note({
+        resetMs: error.rateResetMs,
+        retryAfterMs: error.retryAfterRawMs,
+        status: error.status,
+      });
+      // Waiting here would only delay the github.com pages and the other sources that answer now.
+      error.retryAfterMs = 0;
+    }
+    throw error;
+  }
+  if (got.rateRemaining === 0) gate.note({ resetMs: got.rateResetMs });
+  gate.remember(url, cond, got, run, row);
+  return got;
+}
+
 const RESOLVER_READERS = {
   "github-releases": async (s, ctx) => {
     if (!REPO_NAME.test(String(s.repo))) throw new Error("the repository name is not owner/name");
-    const got = await httpGet(
+    const got = await githubApiGet(
       `https://api.github.com/repos/${s.repo}/releases?per_page=${Number(s.perPage) || 30}`,
-      {
-        ...ctx,
-        pathPrefix: `/repos/${s.repo}/`,
-        headers: githubHeaders(ctx),
-      },
+      { ...ctx, pathPrefix: `/repos/${s.repo}/`, headers: githubHeaders() },
     );
     if (got.notModified) return got;
     return { ...got, value: pickGithubRelease(parseJson(got.text, "api.github.com"), s) };
@@ -2276,9 +2702,9 @@ const RESOLVER_READERS = {
     const path = String(s.path || "");
     if (!REPO_NAME.test(String(s.repo)) || !SAFE_PATH.test(path) || path.split("/").includes(".."))
       throw new Error("the repository or the file path is not plain");
-    const got = await httpGet(
+    const got = await githubApiGet(
       `https://api.github.com/repos/${s.repo}/commits/${encodeURIComponent(branch)}`,
-      { ...ctx, pathPrefix: `/repos/${s.repo}/`, headers: githubHeaders(ctx) },
+      { ...ctx, pathPrefix: `/repos/${s.repo}/`, headers: githubHeaders() },
     );
     if (got.notModified) return got;
     const commit = asHex40(parseJson(got.text, "api.github.com")?.sha);
@@ -2286,9 +2712,9 @@ const RESOLVER_READERS = {
     let gitBlob = "";
     let bytes = 0;
     try {
-      const meta = await httpGet(
+      const meta = await githubApiGet(
         `https://api.github.com/repos/${s.repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${commit}`,
-        { ...ctx, cond: null, headers: githubHeaders(ctx) },
+        { ...ctx, cond: null, headers: githubHeaders() },
       );
       const doc = parseJson(meta.text, "api.github.com");
       gitBlob = asHex40(doc?.sha);
@@ -2450,7 +2876,7 @@ const SOURCE_READERS = {
     throw new Error("the pinned version is not a live source");
   },
   "github-api": async (s, ctx) => {
-    const got = await httpGet(`https://api.github.com/repos/${s.repo}/releases/latest`, {
+    const got = await githubApiGet(`https://api.github.com/repos/${s.repo}/releases/latest`, {
       ...ctx,
       headers: { accept: "application/vnd.github+json" },
     });
@@ -2466,7 +2892,7 @@ const SOURCE_READERS = {
     return { ...got, value: parseAtomTag(got.text, s.strip, s.tagPattern) };
   },
   "github-list": async (s, ctx) => {
-    const got = await httpGet(`https://api.github.com/repos/${s.repo}/releases?per_page=15`, {
+    const got = await githubApiGet(`https://api.github.com/repos/${s.repo}/releases?per_page=15`, {
       ...ctx,
       headers: { accept: "application/vnd.github+json" },
     });
@@ -2560,7 +2986,7 @@ function createFeedStore({ file, fs: fsApi = nodeFs } = {}) {
     return data;
   };
   const slot = (id) => (load().rows[id] ||= { row: null, sources: {} });
-  return {
+  const store = {
     file,
     getRow: (id) => load().rows[id]?.row ?? null,
     putRow(id, row) {
@@ -2611,6 +3037,12 @@ function createFeedStore({ file, fs: fsApi = nodeFs } = {}) {
       }
     },
   };
+  return addDeferredFlush(store, {
+    fsApi,
+    snapshot: load,
+    isDirty: () => dirty,
+    setDirty: (value) => (dirty = value),
+  });
 }
 
 const pinOf = (list) => list.find((s) => s?.kind === "pinned" && s.version) || null;
@@ -2671,6 +3103,7 @@ async function resolveLatest(rowId, sources, options = {}) {
     offline = false,
   } = options;
   const list = (Array.isArray(sources) ? sources : []).filter((s) => s && typeof s === "object");
+  const gate = options.githubGate || defaultGithubGate({ now, scope: fetchImpl });
   const attempts = [];
   const record = (entry) => attempts.push(entry);
   // Offline asks nobody: the stored answer, then the pin.
@@ -2686,6 +3119,7 @@ async function resolveLatest(rowId, sources, options = {}) {
     try {
       const got = await reader(spec, {
         fetchImpl,
+        githubGate: gate,
         timeout: spec.timeoutMs ?? timeoutMs,
         cond:
           prior && !options.force ? { etag: prior.etag, lastModified: prior.lastModified } : null,
@@ -2728,7 +3162,7 @@ async function resolveLatest(rowId, sources, options = {}) {
         checkedAt: at,
         via: attempts.length ? "fallback" : "primary",
       });
-      store?.flush();
+      if (store) (store.flushSoon || store.flush).call(store);
       return {
         ok: true,
         ...value,
@@ -3680,8 +4114,16 @@ module.exports = {
   atomTags,
   parseExpandedAssets,
   githubWebRelease,
+  githubWebReleases,
+  atomReleaseEntries,
+  defaultGithubGate,
   githubWebCommit,
   retryAfterMs,
+  githubGateFor,
+  githubApiGet,
+  resetGithubGates,
+  setGithubLimitAnnouncer,
+  githubLimitLine,
   parseGithubList,
   parseHfModel,
   // resolver building blocks (electron/pin-resolver.cjs)

@@ -23,6 +23,8 @@ class HealthBody(BaseModel):
     data_dir: str
     models: list[dict[str, Any]]
     instance_id: str = ""
+    # What the kernel still warms after it listens: indexing (memory, tasks, the folder scan), then ready.
+    phase: str = "ready"
 
 
 class VersionBody(BaseModel):

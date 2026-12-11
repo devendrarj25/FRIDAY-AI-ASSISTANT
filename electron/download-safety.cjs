@@ -397,18 +397,23 @@ function parseSignatureLine(out) {
  * certificate must be that publisher's: a valid signature from anybody else is refused.
  * `exec` is the one place PowerShell is started (replaceable in tests).
  */
-function authenticodeStatus(file, { signer = "", exec } = {}) {
+async function authenticodeStatus(file, { signer = "", exec } = {}) {
+  // Asynchronous on purpose: Get-AuthenticodeSignature checks the certificate chain and revocation over the network
+  // and can take up to a minute offline or behind a proxy. A synchronous call here froze the whole window for that long.
   const run =
     exec ||
     ((script) =>
-      require("node:child_process").execFileSync("powershell", ["-NoProfile", "-Command", script], {
-        encoding: "utf8",
-        timeout: 60_000,
-        windowsHide: true,
+      new Promise((resolve, reject) => {
+        require("node:child_process").execFile(
+          "powershell",
+          ["-NoProfile", "-NonInteractive", "-Command", script],
+          { encoding: "utf8", timeout: 60_000, windowsHide: true },
+          (error, stdout) => (error ? reject(error) : resolve(stdout)),
+        );
       }));
   try {
     const sig = parseSignatureLine(
-      run(
+      await run(
         `$s = Get-AuthenticodeSignature -LiteralPath '${String(file).replace(/'/g, "''")}'; ` +
           `"$($s.Status)|$($s.SignerCertificate.Subject)|$($s.SignerCertificate.Thumbprint)"`,
       ),

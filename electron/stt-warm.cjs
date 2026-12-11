@@ -1,0 +1,62 @@
+/**
+ * The speech warm-up (start the Python worker, import the engine, load the model) as one shared run with a soft
+ * deadline. A caller that asked for a warm status used to wait for the whole run: a cold Python, an antivirus scan and
+ * a model load can take minutes on a small PC, and the voice line stayed on "preparing" with no stage and no end. Now
+ * the first caller waits a bounded time, gets the status with a `loading` view (stage and seconds), and polls the light
+ * status; the run goes on, a second caller joins it instead of starting another, and a failure still lands in the layers
+ * where the poll reads it as a cause.
+ *
+ * Pure: the clock is injected.
+ */
+"use strict";
+
+const SOFT_MS = 20_000;
+
+function createWarmTracker({ now = Date.now, softMs = SOFT_MS } = {}) {
+  let inflight = null;
+  let stage = "";
+  let since = 0;
+
+  function setStage(next) {
+    if (inflight) stage = String(next || "");
+  }
+
+  /**
+   * @param {() => Promise<unknown>} start  never rejects (it records its own failure)
+   * @returns {Promise<{ settled: boolean }>}
+   */
+  async function run(start) {
+    if (!inflight) {
+      since = now();
+      stage = "engine";
+      inflight = Promise.resolve()
+        .then(start)
+        .catch(() => undefined)
+        .finally(() => {
+          inflight = null;
+          stage = "";
+        });
+    }
+    const current = inflight;
+    let timer = null;
+    const soft = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(false), softMs);
+      timer.unref?.();
+    });
+    try {
+      const settled = await Promise.race([current.then(() => true), soft]);
+      return { settled };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  /** What a status carries while the run goes on; null when nothing is loading. */
+  function view() {
+    return inflight ? { stage, elapsedMs: Math.max(0, now() - since) } : null;
+  }
+
+  return { run, view, setStage, active: () => Boolean(inflight) };
+}
+
+module.exports = { createWarmTracker, SOFT_MS };

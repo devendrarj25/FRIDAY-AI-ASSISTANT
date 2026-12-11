@@ -71,7 +71,9 @@ describe("quit sweep", () => {
       main.indexOf("async function recoverStaleOwned"),
       main.indexOf("function healStaleBootState"),
     );
-    expect(recover).toContain("registry.stopAll()");
+    // The stop reads the process table asynchronously, so the thread keeps pumping while it waits.
+    expect(recover).toContain("await registry.stopAllAsync()");
+    expect(recover).not.toContain("registry.stopAll()");
     expect(recover).not.toContain("appLifecycle.killProcessTree");
     const plugins = main.slice(
       main.indexOf("lifeSteps.plugins = "),

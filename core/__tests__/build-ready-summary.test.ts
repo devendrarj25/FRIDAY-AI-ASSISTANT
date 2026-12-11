@@ -244,10 +244,10 @@ describe("the phase rows use the one table", () => {
       ],
     });
     const text = lines.join("\n");
-    // The never-run phase is no row, says nothing of itself, and is not part of "N of M".
+    // The never-run phase is no row, says nothing of itself, and is counted in "N of M".
     expect(lines.filter((line) => /^SKIP\s/.test(line))).toHaveLength(0);
     expect(text).not.toContain("a local build stops at a verified");
-    expect(flat(lines)).toMatch(/Phases passed 1 of 12 \(0 failed\)/);
+    expect(flat(lines)).toMatch(/Phases passed 1 of 13 \(0 failed, 1 left to run on request\)/);
     expect(text).not.toMatch(/skipp|optional|not run in this build/i);
     expect(lines.some((line) => /^PASS\s+Boot of the packed app\s+booted$/.test(line))).toBe(true);
     expect(lines.join("\n")).not.toContain("verify-boot");
@@ -366,5 +366,170 @@ describe("the rule and the width", () => {
       }
     }
     expect(setupNotices.WHERE).toBe("FRIDAY > Install Manager / Models");
+  });
+});
+
+describe("the closing: colours, install guide, saved result, every failure has a next step", () => {
+  const consoleLib = require_(path.join(root, "scripts/live-console.cjs"));
+  const strip = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
+  const green = [...Array(1)].map(() => summary([], {}, withFiles))[0];
+
+  it("colours the verdicts, headings, marks and guide names, and changes no word", () => {
+    const ok = summary(
+      [],
+      { phases: [...phases, { name: "readiness", status: "skipped", detail: "s" }] },
+      withFiles,
+    );
+    for (const line of ok) expect(strip(consoleLib.colorize(line))).toBe(line);
+    const coloured = (text: string) => consoleLib.colorize(text) !== text;
+    for (const word of ["READY TO INSTALL FRIDAY", "FRIDAY BUILD READY - ready to install"])
+      expect(consoleLib.colorize(word)).toContain("\x1b[1;32m");
+    for (const word of [
+      "NOT READY FOR BUILD - a required item is open",
+      "FRIDAY BUILD FAILED - see the first error above",
+    ])
+      expect(consoleLib.colorize(word)).toContain("\x1b[1;31m");
+    expect(consoleLib.colorize("First error: Packaging: boom")).toContain("\x1b[1;31m");
+    expect(consoleLib.colorize("FRIDAY BUILD PARTIAL - phases a .. b passed")).toContain(
+      "\x1b[33m",
+    );
+    expect(consoleLib.colorize("NOTICE  Open items  2 left")).toContain("\x1b[33m");
+    for (const heading of [
+      "WHAT WAS BUILT",
+      "CHECKS AND TESTS",
+      "NOTICES LEFT",
+      "INSTALL GUIDE",
+      "LATER, IN FRIDAY > Install Manager / Models",
+    ])
+      expect(consoleLib.colorize(heading), heading).toContain("\x1b[1;36m");
+    for (const name of [
+      "Built",
+      "Kept",
+      "Install",
+      "Portable",
+      "Check",
+      "Repair",
+      "Update",
+      "Later",
+    ])
+      expect(coloured(`  ${name.padEnd(8)}: x`), name).toBe(true);
+    // no colour stream: the closing is byte-identical (colorize is only installed on a real console)
+    expect(ok.join("\n")).not.toContain("\x1b");
+  });
+
+  it("prints a full install guide with the kept folder, update and the two checks left to run", () => {
+    const lines = summary(
+      [],
+      {
+        phases: [
+          ...phases,
+          { name: "readiness", status: "skipped", detail: "skipped: local" },
+          { name: "installer-smoke", status: "skipped", detail: "skipped: local" },
+          { name: "placed", status: "ok", detail: "C:\\FRIDAY\\installer\\installers\\1.2.5.8" },
+        ],
+      },
+      withFiles,
+    );
+    const text = lines.join("\n");
+    expect(lines).toContain("INSTALL GUIDE");
+    for (const key of [
+      "Built",
+      "Kept",
+      "Install",
+      "Portable",
+      "Check",
+      "Repair",
+      "Update",
+      "Later",
+    ])
+      expect(
+        lines.filter((line: string) => new RegExp(`^ {2}${key} *:`).test(line)),
+        key,
+      ).toHaveLength(1);
+    expect(text).toContain("close FRIDAY if it runs");
+    expect(text).toContain("npm run update:root:build");
+    expect(text).toContain("Settings > Updates");
+    expect(flat(lines)).toContain("FRIDAY_BUILD_READINESS=1 and FRIDAY_BUILD_INSTALLER_SMOKE=1");
+    expect(text).toContain("C:\\FRIDAY\\installer\\installers\\1.2.5.8");
+    expect(text).not.toMatch(/Press any key/i);
+  });
+
+  it("without a placed folder it says release\\ is cleared by the next build", () => {
+    expect(flat(green ?? [])).toContain("release\\ is cleared by the next build");
+  });
+
+  it("never breaks a file name across lines at 60 to 80 columns", () => {
+    for (const columns of ["60", "70", "80"]) {
+      const lines = summary([], { columns }, withFiles);
+      const text = lines.join("\n");
+      expect(text, columns).toContain("FRIDAY-Setup-1.2.5.8.exe");
+      expect(text, columns).toContain("FRIDAY-Portable-1.2.5.8.exe");
+    }
+  });
+
+  it("a failed check lists up to three lines of its error, the rest is in the saved result", () => {
+    const lines = summary([], {
+      ok: false,
+      phases: [
+        { name: "verify-artifacts", status: "failed", detail: "one\ntwo\nthree\nfour\nfive" },
+      ],
+    });
+    const text = flat(lines);
+    expect(text).toContain("First error: Build checks: one");
+    expect(text).toContain("also: two");
+    expect(text).toContain("also: three");
+    expect(text).toContain("and 2 more in BUILD-RESULT.txt");
+    expect(text).toContain("Next: the build check named above failed");
+  });
+
+  it("every build phase has its own next step", () => {
+    for (const name of pipeline.PHASES) expect(pipeline.FAILED_NEXT[name], name).toMatch(/\S{3,}/);
+  });
+
+  it("writes the plain result: release after a green build, the FRIDAY folder after every build, never fails", () => {
+    const written: Record<string, string> = {};
+    const fsImpl = {
+      mkdirSync: () => undefined,
+      writeFileSync: (file: string, body: string) => {
+        written[file] = body;
+      },
+    };
+    const report = { ok: true, phases: [] };
+    const paths = pipeline.writeBuildResult(["\x1b[1;32mREADY\x1b[0m", "line"], report, "/r", {
+      fs: fsImpl,
+      home: "/h",
+    });
+    expect(paths.map((p: string) => p.replace(/\\/g, "/"))).toEqual([
+      "/r/release/BUILD-RESULT.txt",
+      "/h/runtime/last-build-result.txt",
+    ]);
+    expect(Object.values(written)[0]).toBe("READY\nline\n");
+    const failed = pipeline.writeBuildResult(
+      ["x"],
+      { ok: false, phases: [{ name: "package", status: "failed", detail: "full\ntext" }] },
+      "/r",
+      { fs: fsImpl, home: "/h" },
+    );
+    expect(failed.map((p: string) => p.replace(/\\/g, "/"))).toEqual([
+      "/h/runtime/last-build-result.txt",
+    ]);
+    expect(
+      written["/h/runtime/last-build-result.txt".replace(/\//g, path.sep)] ??
+        Object.values(written).pop(),
+    ).toContain("full\ntext");
+    const broken = {
+      mkdirSync: () => {
+        throw new Error("ro");
+      },
+      writeFileSync: () => undefined,
+    };
+    expect(pipeline.writeBuildResult(["x"], report, "/r", { fs: broken, home: "/h" })).toEqual([]);
+  });
+
+  it("an early crash still prints the red banner, the error, and the exit code", () => {
+    const lines = pipeline.crashSummary(new Error("boom\nmore"));
+    expect(lines[0]).toBe("FRIDAY BUILD FAILED - see the first error above");
+    expect(lines[1]).toBe("First error: boom");
+    expect(lines[2]).toContain("exit code 1");
   });
 });

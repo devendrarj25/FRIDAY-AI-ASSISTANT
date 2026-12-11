@@ -260,6 +260,10 @@ describe("optional kernel packages are audited too", () => {
       "PYSEC-2026-3813",
       "PYSEC-2026-3814",
       "PYSEC-2026-3815",
+      "PYSEC-2026-4403",
+      "PYSEC-2026-4404",
+      "PYSEC-2026-4405",
+      "PYSEC-2026-4406",
     ]);
     for (const entry of doc.entries) {
       expect(Number.isFinite(Date.parse(entry.expires)), entry.id).toBe(true);
@@ -271,11 +275,17 @@ describe("optional kernel packages are audited too", () => {
       expect(entry.reason).toMatch(/Chroma server/);
       expect(entry.reason).toMatch(/PersistentClient/);
     }
+    // the four orjson findings: newest release is the last affected one, reached only through chromadb
+    for (const entry of doc.entries.filter((e) => /^PYSEC-2026-440[3-6]$/.test(e.id))) {
+      expect(entry.reason).toMatch(/orjson/);
+      expect(entry.reason).toMatch(/no fixed version/);
+      expect(entry.reason).toMatch(/chromadb/);
+    }
     // node-tar is not listed any more: the override `tar@>=7.0.0 <8.0.2` moves electron-builder and node-gyp to tar 8
     expect(doc.entries.some((entry) => entry.id.startsWith("GHSA-"))).toBe(false);
   });
 
-  it("with the real allow list and a fixed clock, the four chromadb findings do not block and an unlisted one does", () => {
+  it("with the real allow list and a fixed clock, the chromadb and orjson findings do not block and an unlisted one does", () => {
     const allow = audit.loadAllow(path.join(root, "config", "advisory-allow.json"), nowMs);
     const chroma = (id: string) => ({
       name: "chromadb",
@@ -296,6 +306,20 @@ describe("optional kernel packages are audited too", () => {
       nowMs,
     });
     expect(ok.blocking).toEqual([]);
+    const orjson = audit.evaluate({
+      npm: { vulnerabilities: {} },
+      pip: {
+        dependencies: [
+          "PYSEC-2026-4403",
+          "PYSEC-2026-4404",
+          "PYSEC-2026-4405",
+          "PYSEC-2026-4406",
+        ].map((id) => ({ name: "orjson", version: "3.13.0", vulns: [{ id, aliases: [] }] })),
+      },
+      allow,
+      nowMs,
+    });
+    expect(orjson.blocking).toEqual([]);
     const bad = audit.evaluate({
       npm: { vulnerabilities: {} },
       pip: { dependencies: [chroma("PYSEC-2026-9999")] },

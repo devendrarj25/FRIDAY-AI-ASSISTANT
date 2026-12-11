@@ -78,8 +78,12 @@ describe("Electron window hardening", () => {
     expect(main).toContain("webPreferences.nodeIntegration = false");
     expect(main).toContain("webPreferences.contextIsolation = true");
     expect(main).toContain("webPreferences.sandbox = true");
-    expect(main).toContain('permission === "media"');
-    expect(main).toContain("callback(false)");
+    // Every session permission goes through one decision: only "media", only for FRIDAY's own pages, never anything else.
+    expect(main).toContain("voiceIpc.mediaPermissionDecision({ permission, url, devUrl");
+    expect(main).toContain("setPermissionCheckHandler(");
+    const decision = read("electron/voice-ipc.cjs");
+    expect(decision).toContain('if (permission !== "media") return false;');
+    expect(decision).toContain("if (!text) return false;");
     expect(read("electron/models.cjs")).toContain("safeStorage");
     expect(read("electron/renderer.cjs")).toContain("withinBundle");
     expect(read("electron/renderer.cjs")).toContain("will-navigate");
