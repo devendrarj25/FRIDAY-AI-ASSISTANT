@@ -260,6 +260,7 @@ function commonSkip(def, ctx, rows) {
     return {
       why: `this repair only runs on Windows (this PC is ${ctx.platform})`,
       next: "run it on the Windows PC",
+      planned: true,
     };
   }
   if (def.usesPip && ctx.pipStopOpen) {
@@ -288,6 +289,7 @@ function commonSkip(def, ctx, rows) {
           ? "offline: nothing was downloaded; this item is still missing"
           : "offline: nothing was downloaded; the installed copy stays",
         next: "connect to the internet, then run the repair again",
+        planned: !missing,
       };
     }
   }
@@ -1676,8 +1678,23 @@ const MANUAL_ACTIONS = Object.freeze({
       return `repair pip with: ${venvPython} -m ensurepip --upgrade, then start the build`;
     if (text(row && row.group) === "python-packages")
       return `install the kernel packages with: ${venvPython} -m pip install -r kernel\\requirements.txt, then start the build`;
+    // A broken FRIDAY venv is made again by setup:python, never by a python.org download.
+    if (/\.venv/i.test(text(row && row.name)))
+      return "delete runtime\\.venv and run: node scripts/setup-python.cjs, then start the build";
     return `install it by hand from its official page (https://www.python.org/downloads/windows/, tick Add python.exe to PATH)${restartWords(ctx)}, then start the build`;
   },
+  // The CUDA libraries are pip wheels of the FRIDAY venv (the probe imports nvidia.cublas and nvidia.cudnn): the CUDA
+  // toolkit page does not satisfy it.
+  "gpu-libs": () =>
+    "the libraries are pip wheels of the FRIDAY venv: run runtime\\.venv\\Scripts\\python.exe -m pip install --upgrade <the nvidia-* wheel names in the WHY, for example nvidia-cublas-cu12 nvidia-cudnn-cu12>, then start the build",
+  engines: (ctx, row) => {
+    const page = /^https?:\/\//i.test(text(row && row.url))
+      ? text(row.url)
+      : "https://ollama.com/download";
+    return `start the engine, or reinstall it from its official page (${page})${restartWords(ctx)}, then start the build`;
+  },
+  "exe-packs": () =>
+    "delete the pack named in the WHY from .cache\\toolchain and run: node scripts/stage-toolchain.cjs, then start the build",
   deps: () =>
     "install it by hand from its official page (https://registry.npmjs.org through npm): run npm ci --prefer-online in the FRIDAY folder (a company proxy: set npm config proxy), then start the build",
   toolchain: (ctx, row) => {
@@ -1995,11 +2012,13 @@ async function runFixes(rows, ctxInput, depsInput) {
       };
     }
     if (skip) {
-      // A skipped repair of a row the build cannot go on without is still broken, never a quiet SKIPPED.
+      // Only a planned decision (the wrong platform, an installed copy that stays offline) is a SKIPPED row. A repair that
+      // could not start (offline, a low drive, pip's stop, the time limit) leaves its item broken: a required one stays a
+      // blocker and any other one stays on the Later list, each with this skip's own reason and next step.
       for (const row of runnable)
         setRow(
           row,
-          rowBlocks(row) ? "STILL BROKEN" : "SKIPPED",
+          skip.planned ? "SKIPPED" : "STILL BROKEN",
           skip.why,
           skip.next || nextOf(def, run, runnable, row),
         );

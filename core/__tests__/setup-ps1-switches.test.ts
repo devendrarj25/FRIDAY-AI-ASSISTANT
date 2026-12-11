@@ -219,7 +219,7 @@ describe("the run tally written by the stages this script owns", () => {
 describe("the candidate models (-Candidates)", () => {
   it("are fetched by their own phase right after the chat models of step 7, only when opted in, and a failure is a notice", () => {
     const six = stage(7);
-    const at = six.indexOf("scripts\\setup-python.cjs --phase ollama-models,local-models");
+    const at = six.indexOf("scripts\\setup-python.cjs --phase 'ollama-models,local-models'");
     expect(at).toBeGreaterThan(-1);
     const after = six.slice(at);
     expect(after).toContain(`if ("$env:FRIDAY_SETUP_CANDIDATES".Trim() -eq '1') {`);

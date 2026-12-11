@@ -152,6 +152,48 @@ describe("D01 final look and real manual actions", () => {
   });
 });
 
+describe("manual actions of the GPU libraries, engines, packs and the venv", () => {
+  const win = { platform: "win32" };
+  const next = (row: Row) => engine.afterAttemptNext(null, win, [], row);
+  it("tells the GPU libraries as pip wheels of the venv, never as the CUDA toolkit page", () => {
+    const row = mkRow("cuda-libs", "gpu-libs", {
+      setupStep: 5,
+      blocker: true,
+      url: "https://developer.nvidia.com/cuda-downloads",
+    });
+    const text = next(row);
+    expect(text).toContain("pip install --upgrade");
+    expect(text).toContain("nvidia-cublas-cu12");
+    expect(text).not.toContain("developer.nvidia.com/cuda-downloads");
+  });
+  it("names the engine start or its vendor page and the pack staging command", () => {
+    expect(next(mkRow("ollama", "engines", { blocker: true }))).toContain(
+      "https://ollama.com/download",
+    );
+    expect(
+      next(
+        mkRow("llamacpp-runtime", "engines", {
+          blocker: true,
+          url: "https://github.com/ggml-org/llama.cpp/releases",
+        }),
+      ),
+    ).toContain("github.com/ggml-org/llama.cpp");
+    const packs = next(mkRow("exe-packs", "exe-packs", { blocker: true }));
+    expect(packs).toContain("node scripts/stage-toolchain.cjs");
+    expect(packs).toContain(".cache\\toolchain");
+  });
+  it("sends a broken FRIDAY venv to setup:python, not to python.org", () => {
+    const venv = next(
+      mkRow("venv", "runtimes", { blocker: true, name: "Python .venv (FRIDAY runtime)" }),
+    );
+    expect(venv).toContain("node scripts/setup-python.cjs");
+    expect(venv).not.toContain("python.org");
+    expect(next(mkRow("python", "runtimes", { blocker: true, name: "Python" }))).toContain(
+      "python.org",
+    );
+  });
+});
+
 describe("D03 the CUDA bundle rows", () => {
   it("builds one row per planned bundle in the gpu-libs phase, with a DLL probe per major", () => {
     const planRow = { id: "cuda13-libs", action: "install" };

@@ -121,7 +121,7 @@ describe("run tally (D3)", () => {
     });
     expect(open[0]).toBe("Downloaded this run 4.2 GB");
     // the owner item has no stage: the final check owns it, a LATER item, so the verdict stays READY with one Later line
-    expect(open[1]).toBe("Later: 1 item installs from FRIDAY > Install Manager / Models");
+    expect(open[1]).toBe("Later: 1 item waits for you (listed above)");
     expect(open[2]).toBe("READY TO BUILD  npm run build:win");
     // an owner item of a required stage (the toolchain) is NOT READY FOR BUILD with its fix
     const required = notices.closingLines({

@@ -119,6 +119,7 @@ function finalCheck({ root, ...deps } = {}) {
         stoppedAt: Number(record.stoppedAt) || 0,
         blockers: (record.blockers || []).map((row) => ({ ...row, unreached: false })),
         later: Number(record.later) || 0,
+        laterOwner: Number(record.laterOwner) || 0,
       },
       { listedAbove: false },
     );

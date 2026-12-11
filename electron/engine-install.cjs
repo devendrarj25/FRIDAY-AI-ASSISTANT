@@ -1778,9 +1778,14 @@ function isPrereleaseVersion(version) {
   );
 }
 
+/** The same limit as the other long Python probes of setup (pip check, the voice imports): a cold Windows import is slow. */
+const ONNX_PROBE_TIMEOUT_MS = 180000;
+
 /**
  * Is a GPU build of ONNX Runtime really usable in this venv: the `onnxruntime-gpu` distribution is installed AND the
  * module reports CUDAExecutionProvider. `{ present, gpu, providers }`; a Python that cannot run reads as nothing.
+ * `unreadable: true` means the answer did not come in time (the first import after a wheel install is slow on Windows:
+ * the DLLs are scanned and the disk is cold): it is not "not installed", and a caller keeps what is there.
  */
 function onnxRuntimeBuild(python, { spawnSync, env } = {}) {
   const none = { present: false, gpu: false, directml: false, versions: {}, providers: [] };
@@ -1812,11 +1817,12 @@ function onnxRuntimeBuild(python, { spawnSync, env } = {}) {
     ].join("\n");
     const out = run(python, ["-I", "-c", code], {
       encoding: "utf8",
-      timeout: 20000,
+      timeout: ONNX_PROBE_TIMEOUT_MS,
       windowsHide: true,
       shell: false,
       env: { ...(env || process.env), PYTHONIOENCODING: "utf-8" },
     });
+    if (out && out.error && out.error.code === "ETIMEDOUT") return { ...none, unreadable: true };
     if (!out || out.error || out.status !== 0) return none;
     const line = String(out.stdout || "")
       .trim()

@@ -501,7 +501,7 @@ function probeKernel() {
       // The kernel file exists and ships with FRIDAY; the compile check itself
       // could not run (interpreter busy, timeout, sandboxed temp dir). That is
       // not a broken kernel, so it must not block the environment.
-      detail = `compile check skipped — ${result?.error?.message || output || `exit ${result?.status}`}`;
+      detail = `compile check did not run — ${result?.error?.message || output || `exit ${result?.status}`}`;
     }
   }
 

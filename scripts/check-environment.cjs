@@ -2345,17 +2345,17 @@ const stateOf = (c) =>
     ? c.info
       ? "INFO"
       : c.skipped
-        ? "SKIPPED"
+        ? "KEPT"
         : "PASS"
     : probes.isIntentional(c)
-      ? "SKIPPED"
+      ? "KEPT"
       : c.required
         ? c.blocker === true
           ? "MISSING"
           : "NOTICE"
         : c.warn
           ? "WARN"
-          : "SKIPPED";
+          : "KEPT";
 // The open rows (what needs a look) of each category as `Step N  <title>` and a small table. A category with none is not printed.
 const categoryTables = (open) => {
   const categories = require("./setup-categories.cjs");

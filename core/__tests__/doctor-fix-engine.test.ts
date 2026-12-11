@@ -557,7 +557,9 @@ describe("runFixes: outcomes", () => {
       h.deps,
     );
     expect(h.calls.length).toBe(2);
-    expect(rowIds(ledger, "SKIPPED")).toEqual(["voice:vad"]);
+    // The limit is no planned skip: the item it left is still broken (a Later item), with the limit as its reason.
+    expect(rowIds(ledger, "SKIPPED")).toEqual([]);
+    expect(rowIds(ledger, "STILL BROKEN")).toContain("voice:vad");
     expect(ledger.rows.find((r) => r.id === "voice:vad")?.why).toMatch(/100 min/);
   });
 
@@ -613,6 +615,20 @@ describe("runFixes: pre-checks", () => {
     expect(ledger.actions["runtimes"]?.attempted).toBe(false);
   });
 
+  it("offline: a missing item the build needs stays STILL BROKEN, a blocker, with the connect-to-the-internet next step", async () => {
+    const h = harness();
+    const ledger = await engine.runFixes(
+      [mkRow("cuda-libs", "gpu-libs", { found: "missing" }), mkRow("python", "runtimes")],
+      baseCtx({ repo, offline: true }),
+      h.deps,
+    );
+    const cuda = ledger.rows.find((r) => r.id === "cuda-libs") as LedgerRow;
+    expect(cuda.state).toBe("STILL BROKEN");
+    expect(cuda.why).toMatch(/offline/);
+    expect(cuda.next).toMatch(/connect to the internet/);
+    expect(rowIds(ledger, "SKIPPED")).not.toContain("cuda-libs");
+  });
+
   it("disk low: a NEEDS YOU row with the sizes, and the downloads wait", async () => {
     const h = harness();
     const rows = [
@@ -625,8 +641,9 @@ describe("runFixes: pre-checks", () => {
     expect(disk.state).toBe("NEEDS YOU");
     expect(disk.why).toBe("12.3 GB free, need 25 GB");
     expect(disk.next).toMatch(/free space or move FRIDAY/);
-    expect(ledger.rows.find((r) => r.id === "python")?.state).toBe("SKIPPED");
+    expect(ledger.rows.find((r) => r.id === "python")?.state).toBe("STILL BROKEN");
     expect(ledger.rows.find((r) => r.id === "python")?.why).toMatch(/12\.3 GB free, need 25 GB/);
+    expect(ledger.rows.find((r) => r.id === "python")?.next).toMatch(/free space or move FRIDAY/);
   });
 
   it("pip stopped at its limit: the Python entries are skipped with the continue-later words", async () => {
@@ -634,7 +651,7 @@ describe("runFixes: pre-checks", () => {
     const rows = [mkRow("python", "runtimes"), mkRow("runtime-folders", "init-runtime")];
     const ledger = await engine.runFixes(rows, baseCtx({ repo, pipStopOpen: true }), h.deps);
     const py = ledger.rows.find((r) => r.id === "python") as LedgerRow;
-    expect(py.state).toBe("SKIPPED");
+    expect(py.state).toBe("STILL BROKEN");
     expect(py.why).toMatch(/pip stopped after 30 min/);
     expect(py.next).toMatch(/npm run setup/);
     expect(h.calls).toHaveLength(1);

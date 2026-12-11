@@ -411,7 +411,10 @@ describe("--result setup prints ONE table", () => {
     // only later items are open (WSL, a model): READY TO BUILD, with one Later line before it
     const later = notices.resultLines({ root: open, env: {} });
     expect(later.at(-1)).toBe("READY TO BUILD  npm run build:win");
-    expect(later.at(-2)).toBe("Later: 2 items install from FRIDAY > Install Manager / Models");
+    // WSL is an item only the owner can finish, so the line says so (the same words Doctor uses)
+    expect(later.at(-2)).toBe(
+      "Later: 2 items wait for you or install from FRIDAY > Install Manager / Models",
+    );
     expect(later.at(-3)).toBe("Downloaded this run 0 B");
     // a REQUIRED item open (a toolchain owner item) is NOT READY FOR BUILD with its fix, and the verdict is persisted
     notices.recordNotice(

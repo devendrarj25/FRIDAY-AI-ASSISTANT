@@ -610,8 +610,18 @@ async function detectHardware({
   allowNetwork = false,
   capabilityOptions = null,
   capabilityGraceMs = CAPABILITY_GRACE_MS,
+  // Injectable readers for the facts that are not capability probes ({nvidia, cpuTopology, cpuDetail, windowsGpus,
+  // drives, nvcc, runProbe}); each defaults to the real reader. Tests inject them so only the capability probe can take time.
+  probes = {},
 } = {}) {
   const cpus = os.cpus() || [];
+  const readNvidia = probes.nvidia || detectNvidia;
+  const readCpuTopology = probes.cpuTopology || detectCpuTopology;
+  const readCpuDetail = probes.cpuDetail || detectCpuDetail;
+  const readWindowsGpus = probes.windowsGpus || detectWindowsGpus;
+  const readDrives = probes.drives || detectDrives;
+  const findNvcc = probes.nvcc || nvccPath;
+  const probeCommand = probes.runProbe || runProbe;
   // The wider capability probes (OS build, runtimes, CPU flags, memory pressure, media type, Vulkan, CUDA files,
   // network, power) start now and run beside the probes below. They never hold this answer back for long: when they
   // are not done a moment after the others, the facts leave them null and the next call finds them cached.
@@ -624,24 +634,24 @@ async function detectHardware({
   // On Windows the processor rows come once, from the capability script (one Win32_Processor query); its own query is
   // only the fallback when that script gave no core count. Elsewhere the topology is read from /proc or sysctl.
   const [nvidiaProbe, early, cpuDetail] = await Promise.all([
-    detectNvidia(),
-    process.platform === "win32" ? Promise.resolve(null) : detectCpuTopology(),
-    detectCpuDetail(),
+    readNvidia(),
+    process.platform === "win32" ? Promise.resolve(null) : readCpuTopology(),
+    readCpuDetail(),
   ]);
   const nvidia = nvidiaProbe.gpus;
   // On Windows every card is listed, not only NVIDIA: a laptop with an Intel chip and an NVIDIA card showed
   // only the NVIDIA one. nvidia-smi is the better source for NVIDIA (live memory, load, temperature), so its
   // cards win and only the CIM entries for other vendors are added.
-  const cim = process.platform === "win32" ? await detectWindowsGpus() : [];
+  const cim = process.platform === "win32" ? await readWindowsGpus() : [];
   const found = [...nvidia, ...cim.filter((gpu) => nvidia.length === 0 || gpu.vendor !== "nvidia")];
   const gpus = bestGpuFirst(found);
-  const drives = await detectDrives(root);
+  const drives = await readDrives(root);
   // `nvcc` is resolved through CUDA_PATH and the versioned toolkit folders as
   // well as PATH — an elevated process started before a re-login never sees
   // the user PATH entry the CUDA installer adds.
-  const nvcc = nvccPath();
+  const nvcc = findNvcc();
   const cudaResult = nvcc
-    ? await runProbe(nvcc, ["--version"], 8000)
+    ? await probeCommand(nvcc, ["--version"], 8000)
     : {
         ok: false,
         stdout: null,
@@ -660,7 +670,7 @@ async function detectHardware({
     topology =
       known?.physicalCores > 0
         ? { physical: known.physicalCores, logical: known.logicalCores ?? null }
-        : await detectCpuTopology();
+        : await readCpuTopology();
   }
   const totalMemGb = toGb(os.totalmem());
   const hardware = {

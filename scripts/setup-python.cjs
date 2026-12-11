@@ -671,6 +671,11 @@ function cudaLibsCurrent() {
 
 /** This PC's plan, read once (thisPcPlan). */
 let planMemo;
+/**
+ * The ONNX Runtime wheels the venv held when this run began. Set on every road that touches packages, including the
+ * early roads below (the pip check, the model phases), so a GPU build is never replaced by the CPU wheel on any of them.
+ */
+let onnxBefore = null;
 
 // `--pip-check [--method index|declared]`: only the consistency check and its repair (what Doctor runs for a pip check row).
 // Exit 0: consistent; 1: still inconsistent; 3: this method has nothing it can install for what pip check reported.
@@ -682,9 +687,11 @@ if (process.argv.includes("--pip-check")) {
     process.exit(1);
   }
   python = venvPython;
+  onnxBefore = installedOnnxRuntimes();
   const at = process.argv.indexOf("--method");
   const method = at >= 0 && process.argv[at + 1] === "declared" ? "declared" : "index";
   const done = pipConsistencyStep({ method });
+  restoreGpuOnnxRuntime();
   if (done.state === "cannot") console.error(`[FRIDAY] ${done.reason}`);
   else if (done.state === "broken") console.error(`[FRIDAY] ${done.reason}`);
   leave(
@@ -701,6 +708,7 @@ if (!wantsPhase("runtimes")) {
     process.exit(1);
   }
   python = venvPython;
+  onnxBefore = installedOnnxRuntimes();
   finishRun();
   return;
 }
@@ -708,6 +716,7 @@ const stillVerified = runtimesStillVerified();
 if (stillVerified.reuse) {
   python = venvPython;
   console.log(verifiedStamp.stageLine("runtimes", stillVerified.hit));
+  onnxBefore = installedOnnxRuntimes();
   finishRun();
   return;
 }
@@ -1092,7 +1101,7 @@ function siteBytes() {
   const bytes = Number(String(answer.stdout || "").trim());
   return Number.isFinite(bytes) ? bytes : 0;
 }
-const onnxBefore = installedOnnxRuntimes();
+onnxBefore = installedOnnxRuntimes();
 if (onnxBefore.gpu.length) {
   log(
     `ONNX Runtime ${onnxBefore.gpu.map((row) => `${row.name} ${row.version}`).join(", ")} is installed; the plain CPU wheel is not installed over it`,
@@ -1904,7 +1913,7 @@ if (fs.existsSync(capReq)) {
  * wheel is removed and the GPU build is put back from the same release, so the venv ends as the Install Manager left it.
  */
 function restoreGpuOnnxRuntime() {
-  if (!onnxBefore.gpu.length) return;
+  if (!onnxBefore || !onnxBefore.gpu.length) return;
   const now = installedOnnxRuntimes();
   if (!now.plain) return;
   const gpu = onnxBefore.gpu[0];
@@ -2732,6 +2741,8 @@ function checkedAction(id) {
  */
 function installedOrtGpu() {
   const build = engineTables()?.onnxRuntimeBuild?.(python);
+  // A probe that timed out is "could not be read", never "not installed": the build there is kept.
+  if (build?.unreadable) return { usable: true, dist: "", version: "", tier: "", unreadable: true };
   if (build?.gpu)
     return {
       usable: true,
@@ -2781,6 +2792,10 @@ function installGpuOnnxRuntime() {
   // The same check the plan makes (the distribution AND its provider), now also against the NEWEST wheel: a working build
   // that is older than the newest release is swapped for the newest one; one that is current is reused with no download.
   const have = installedOrtGpu();
+  if (have.unreadable) {
+    log("ONNX Runtime could not be read in time; the build that is installed stays as it is");
+    return;
+  }
   // A stage that already found it current in this run (the ledger) says nothing and asks nobody again.
   if (have.usable && checkedAction("package:onnxruntime-gpu") === "reuse") return;
   if (have.usable && ortIsCurrent(have)) {
@@ -3443,6 +3458,8 @@ function finishRun() {
   gpuLibsPhase();
   // The closing consistency check of the Python environment (what the GPU libraries and the kernel packages left behind).
   if (wantsPhase("runtimes") || wantsPhase(GPU_LIBS)) pipConsistencyStep();
+  // Every road ends here: a CPU onnxruntime wheel a repair put beside a GPU build is replaced by the GPU build again.
+  restoreGpuOnnxRuntime();
   if (win) {
     fetchModelsAndProbe();
   } else if (phaseArgs.phases.some((name) => name !== GPU_LIBS)) {

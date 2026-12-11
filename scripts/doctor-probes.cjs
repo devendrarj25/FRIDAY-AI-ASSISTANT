@@ -615,7 +615,7 @@ function ortRow(probe, planRow) {
   if (probe.wheels.length > 1)
     note = `${probe.wheels.length} onnxruntime wheels are installed together (${probe.wheels.join(", ")}); keep only one`;
   else if (planRow && recommended && probe.flavour !== recommended)
-    note = `the ${recommended} build is recommended for this PC; it is offered in the Install Manager (a swap with a hash check and a rollback)`;
+    note = `the ${recommended} build is recommended for this PC; it installs from the Install Manager (a swap with a hash check and a rollback)`;
   else if (planRow) note = "matches this PC's recommendation";
   return { found, want, note };
 }

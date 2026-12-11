@@ -3534,7 +3534,7 @@ try {
   & node.exe scripts\prefetch-models.cjs --plan --delta --scope models
   Write-Step 'Fetching the two chat models (fast and best) and the memory model'
   Write-Step 'A small fallback chat model comes only if one cannot be fetched'
-  & node.exe scripts\setup-python.cjs --phase ollama-models,local-models
+  & node.exe scripts\setup-python.cjs --phase 'ollama-models,local-models'
   if ($LASTEXITCODE -ne 0) { Stop-OrFailed 'The chat models could not be set up' 'model:chat-models' 'Chat models' } else { Clear-Notice 'model:chat-models' }
   # The candidate models are not part of any PC's plan (R10) and are not a phase of setup-python.cjs. Only the owner's
   # override (-Candidates or FRIDAY_SETUP_CANDIDATES=1) fetches them here, last, through their own phase of

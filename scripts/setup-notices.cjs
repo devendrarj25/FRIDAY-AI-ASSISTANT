@@ -395,6 +395,32 @@ function laterHintOf(entry) {
   return id.includes(":") ? id.slice(id.indexOf(":") + 1) : id;
 }
 
+/** Item ids only the owner can finish (never an Install Manager row): a restart, free disk, a busy port, long paths, winget. */
+const OWNER_ONLY_ID = /^(?:restart-pending|disk(?::[\w-]+)?|port-[\w-]+|long-paths|winget)$/i;
+
+/** True for an owner-only id, with or without a `kind:` prefix. */
+const ownerIdOf = (id) =>
+  OWNER_ONLY_ID.test(id) || OWNER_ONLY_ID.test(String(id).replace(/^[a-z]+:/i, ""));
+
+/** True when only the owner can finish the item, so the later list names the action and not an Install Manager id. */
+function isOwnerOnly(entry) {
+  const item = normalise(entry, "");
+  if (!item) return false;
+  return (
+    ownerIdOf(item.id) ||
+    item.state === "needs-you" ||
+    (item.owner === true && !item.installManagerId && !["model", "voice"].includes(item.kind))
+  );
+}
+
+/** What the owner does for an owner-only item: its own repair when it has one, a restart in words, else the reason. */
+function ownerActionOf(item) {
+  if (/(?:^|:)restart-pending$/i.test(item.id)) return "restart Windows, then start the build";
+  const own = String(item.repair || "").trim();
+  if (own && own !== "npm run doctor") return own;
+  return item.reason;
+}
+
 /**
  * The short list of what FRIDAY installs later: a heading and one line per item (its label and the Install Manager id),
  * with no reason and no command. [] when there is none. Never part of any NOTICE or STILL BROKEN count.
@@ -404,8 +430,15 @@ function laterLines(list, { env = process.env } = {}) {
   if (!items.length) return [];
   const width = consoleTable.lineWidth(env);
   return [
-    `${PREFIX} Later, in ${WHERE}:`,
+    `${PREFIX} ${items.every(isOwnerOnly) ? "Waiting for you" : `Later, in ${WHERE}`}:`,
     ...items.flatMap((item) => {
+      // An item only the owner can finish names the action, never an Install Manager id.
+      if (isOwnerOnly(item))
+        return wrap(
+          `${PREFIX}   - ${item.label}: ${ownerActionOf(item)}`,
+          width,
+          `${PREFIX}     `.length,
+        );
       const hint = laterHintOf(item);
       return wrap(
         `${PREFIX}   - ${item.label}${hint && hint !== item.label ? ` (${hint})` : ""}`,
@@ -584,6 +617,9 @@ function nextFor(item, state, stage) {
   const repair = String(item.repair || "").trim();
   // An item with its own retry command (the ONNX Runtime GPU build) keeps it; every other later item is installed by FRIDAY.
   if (NOTICE_ONLY[String(item.id || "").toLowerCase()]) return NOTICE_ONLY[item.id.toLowerCase()];
+  // A later item only the owner can finish (a restart, free disk) names the action, never the Install Manager.
+  if (state === "NOTICE" && isOwnerOnly(item) && !categories.blocksBuild(item))
+    return ownerActionOf(item);
   if (state !== "NEEDS YOU" && state !== "SKIPPED" && item.id && !categories.blocksBuild(item))
     return LATER_NEXT;
   // The bare `npm run doctor` and `npm run setup` are not a repair of one item: the stage's own command is named instead.
@@ -611,6 +647,7 @@ function reasonOfNotice(entry) {
     next: nextFor(item, state, at),
     at,
     cls: categories.requirementOf(item),
+    ...(isOwnerOnly(item) ? { owner: true } : {}),
   };
 }
 
@@ -697,6 +734,7 @@ function resultModel({
         next: nextFor(item, state, stage.n),
         at: stage.n,
         cls: categories.requirementOf(item),
+        ...(isOwnerOnly(item) ? { owner: true } : {}),
       });
     }
     // Failures the stage counted that no notice names: one row for the rest, so the number is never unexplained.
@@ -1168,6 +1206,7 @@ module.exports = {
   summaryLines,
   summaryLinesOnce,
   laterLines,
+  isOwnerOnly,
   laterHintOf,
   itemState,
   resultModel,

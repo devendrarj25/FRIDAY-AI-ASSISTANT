@@ -362,7 +362,8 @@ describe("build-windows.cmd is one clear flow", () => {
     );
     expect(cmd).toContain("exit /b 1)");
     expect(cmd).toContain("[FRIDAY] FAILED - exit code %FRIDAY_BUILD_CODE%.");
-    expect(cmd).toContain("release\\BUILD-RESULT.txt and runtime\\last-build-result.txt");
+    expect(cmd).toContain("saved to runtime\\last-build-result.txt in the FRIDAY folder");
+    expect(cmd).toContain("release\\BUILD-RESULT.txt too after a green build");
     expect(cmd).toContain("endlocal & exit /b %FRIDAY_BUILD_CODE%");
   });
 });

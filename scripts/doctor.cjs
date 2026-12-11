@@ -674,21 +674,36 @@ function sliceOutcome(rows, { strict }) {
   const open = broken.length + needs.length;
   const say = (row) => `${row.name}: ${row.state === "FIXED" ? row.why || "repaired" : row.why}`;
   const failedRun = blockerLeft || (strict && open > 0);
+  // A slice whose only open rows are items the build does not need (a pending restart, a model) is no NOTICE: the closing
+  // tally counts them as later items, so the step row says KEPT with what is left instead of a count that is not there.
+  const onlyLater =
+    !failedRun &&
+    open > 0 &&
+    [...broken, ...needs].every(
+      (row) =>
+        row.blocker !== true &&
+        !categories.blocksBuild({
+          id: row.id,
+          ...(Number.isInteger(row.stage) ? { stage: row.stage } : {}),
+        }),
+    );
   // An optional item that is still open and blocks nothing is a NOTICE (the build goes on), never STILL BROKEN.
-  const state = broken.length
-    ? failedRun
-      ? "STILL BROKEN"
-      : "NOTICE"
-    : needs.length
-      ? "NOTICE"
-      : fixed.length
-        ? "FIXED"
-        : "SKIPPED";
+  const state = onlyLater
+    ? "SKIPPED"
+    : broken.length
+      ? failedRun
+        ? "STILL BROKEN"
+        : "NOTICE"
+      : needs.length
+        ? "NOTICE"
+        : fixed.length
+          ? "FIXED"
+          : "SKIPPED";
   const lead = {
     "STILL BROKEN": broken,
     NOTICE: [...broken, ...needs],
     FIXED: fixed,
-    SKIPPED: skipped,
+    SKIPPED: onlyLater ? [...broken, ...needs] : skipped,
   }[state];
   const parts = firstFew(lead.map(say));
   const rest = [fixed.length && state !== "FIXED" ? `${fixed.length} fixed` : ""].filter(Boolean);
@@ -696,8 +711,8 @@ function sliceOutcome(rows, { strict }) {
   return {
     state,
     what,
-    ok: !failedRun && open === 0,
-    notice: !failedRun && open > 0,
+    ok: !failedRun && (open === 0 || onlyLater),
+    notice: !failedRun && open > 0 && !onlyLater,
     open,
     fixed: fixed.length,
   };
@@ -1584,8 +1599,15 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
       `DOCTOR: NOT READY FOR BUILD: Doctor tried: ${tried.length ? `${tried.slice(0, 4).join("; ")}${more(tried, 4)}` : "nothing that could change it here"}. What is left needs you: ${left.length ? `${left.slice(0, MORE_ROWS).join("; ")}${more(left, MORE_ROWS)}` : failed.map((r) => r.name).join(", ")}.${once ? " The build stops before it packages anything." : ""}`,
     );
   } else if (leftItems) {
+    const laterWords = (list, count) => {
+      const owner = list.filter((item) => setupNotices.isOwnerOnly(item)).length;
+      if (!owner)
+        return `${count === 1 ? "installs" : "install"} later from ${setupNotices.WHERE}.`;
+      if (owner === count) return `${count === 1 ? "waits" : "wait"} for you (listed above).`;
+      return `${count === 1 ? "waits" : "wait"} for you or ${count === 1 ? "installs" : "install"} later (listed above).`;
+    };
     summary(
-      `DOCTOR PASS - FRIDAY is ready to build and run: every required item is fine. ${consoleTable.countText(leftItems)} ${leftItems === 1 ? "installs" : "install"} later from ${setupNotices.WHERE}.`,
+      `DOCTOR PASS - FRIDAY is ready to build and run: every required item is fine. ${consoleTable.countText(leftItems)} ${laterWords(laterItems, leftItems)}`,
     );
   } else {
     summary("DOCTOR PASS - FRIDAY is ready to test, build and run.");

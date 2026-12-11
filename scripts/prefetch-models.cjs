@@ -7262,6 +7262,8 @@ function onnxruntimeGpuReady(env = process.env, deps = {}) {
     // The CUDA build (CUDAExecutionProvider) or the DirectML build (DmlExecutionProvider) is "the GPU build present": a
     // healthy DirectML wheel on a PC below driver 576 is not replaced on every run.
     const build = engineInstall.onnxRuntimeBuild(python, { ...deps, env });
+    // Not read in time is unknown (null), never "no GPU build": the plan does not install over what it could not read.
+    if (build.unreadable) return null;
     return build.gpu || build.directml === true;
   } catch {
     return null;

@@ -1023,6 +1023,17 @@ describe("detectCapabilities with fake probes", () => {
   });
 });
 
+// Every reader that is not a capability probe is injected, so the only thing that can take time is the capability
+// probe under test and not a real nvidia-smi, PowerShell or CIM spawn on the machine running the suite.
+const noRealProbes = {
+  nvidia: async () => ({ gpus: [], cudaDriverVersion: null }),
+  cpuTopology: async () => null,
+  cpuDetail: async () => null,
+  windowsGpus: async () => [],
+  drives: async () => [],
+  nvcc: () => null,
+};
+
 describe("detectHardware does not wait for the capability probes", () => {
   it("returns on time with capabilities null while a probe is still hanging, and keeps the existing facts", async () => {
     const shell = fakeShell({ static: "hang", dynamic: "hang" });
@@ -1031,8 +1042,9 @@ describe("detectHardware does not wait for the capability probes", () => {
       root: null,
       capabilityGraceMs: 30,
       capabilityOptions: winOptions(shell, fakeFs([])),
+      probes: noRealProbes,
     });
-    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(Date.now() - started).toBeLessThan(2_000);
     expect(result["capabilities"]).toBeNull();
     expect(result).toHaveProperty("cpu");
     expect(result).toHaveProperty("plan");
@@ -1045,6 +1057,7 @@ describe("detectHardware does not wait for the capability probes", () => {
       root: null,
       capabilityGraceMs: 5_000,
       capabilityOptions: winOptions(shell, fakeFs([])),
+      probes: noRealProbes,
     });
     expect(result["capabilities"]).not.toBeNull();
     const facts = hw.hardwareFacts(result);

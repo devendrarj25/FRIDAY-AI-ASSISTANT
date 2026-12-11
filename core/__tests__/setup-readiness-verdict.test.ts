@@ -155,6 +155,24 @@ describe("itemState and NEXT follow the class", () => {
 });
 
 describe("the verdict: ready, ready with later items, NOT READY FOR BUILD", () => {
+  it("a later item only the owner can finish is worded as waiting, never as an install", () => {
+    const restart = {
+      id: "restart-pending",
+      label: "Windows restart pending",
+      state: "later",
+      reason: "a restart is pending",
+    };
+    const only = readiness.assessNotices([restart]);
+    expect(only).toMatchObject({ ready: true, later: 1, laterOwner: 1 });
+    expect(readiness.verdictLines(only)[0]).toBe("Later: 1 item waits for you (listed above)");
+    const mixed = readiness.assessNotices([restart, failed("model:qwen3-30b", { label: "Qwen" })]);
+    expect(readiness.verdictLines(mixed)[0]).toBe(
+      "Later: 2 items wait for you or install from FRIDAY > Install Manager / Models",
+    );
+    const row = notices.reasonOfNotice(restart);
+    expect(row.next).toBe("restart Windows, then start the build");
+  });
+
   it("nothing open is READY TO BUILD with no Later line", () => {
     const a = readiness.assessNotices([]);
     expect(a).toMatchObject({ state: "ready", ready: true, later: 0, blockers: [] });
