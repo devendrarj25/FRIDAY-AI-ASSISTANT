@@ -14,8 +14,8 @@ const engine = require_("../../scripts/doctor-fix.cjs");
 
 describe("D01 by-hand advice", () => {
   const row = {
-    id: "cuda-libs",
-    phase: "gpu-libs",
+    id: "ollama-running",
+    phase: "services",
     blocker: true,
     ok: false,
     url: "https://www.electronjs.org/docs",

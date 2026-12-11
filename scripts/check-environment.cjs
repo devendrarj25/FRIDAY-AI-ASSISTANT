@@ -2345,17 +2345,17 @@ const stateOf = (c) =>
     ? c.info
       ? "INFO"
       : c.skipped
-        ? "SKIPPED"
+        ? "KEPT"
         : "PASS"
     : probes.isIntentional(c)
-      ? "SKIPPED"
+      ? "KEPT"
       : c.required
         ? c.blocker === true
           ? "MISSING"
           : "NOTICE"
         : c.warn
           ? "WARN"
-          : "SKIPPED";
+          : "KEPT";
 // The open rows (what needs a look) of each category as `Step N  <title>` and a small table. A category with none is not printed.
 const categoryTables = (open) => {
   const categories = require("./setup-categories.cjs");
@@ -2413,9 +2413,7 @@ if (!summaryOnly) {
     // (scripts/setup-categories.cjs); a category that fully passes is not printed. Inside setup the notices recorded below
     // are listed by the closing tables of step 11, so only a blocker (which stops setup) is printed here.
     if (inSetup && !missing.length) {
-      emit(
-        `${PREFIX} environment check: ${envCounts.ready} ready, ${rowsShown.length} open; the open items are listed by step in the tables below`,
-      );
+      emit(`${PREFIX} ${probes.environmentSetupLine(envCounts)}`);
     } else {
       for (const block of categoryTables(inSetup ? missing : rowsShown)) console.log(block);
     }

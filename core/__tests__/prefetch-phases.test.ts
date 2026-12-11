@@ -719,7 +719,11 @@ describe("the open-items list is printed by the command that owns it", () => {
     expect(own).toContain("could not be finished here");
     expect(own).toContain("stt-small");
     const child = await end({ FRIDAY_SUMMARY_OWNER: "setup" });
-    expect(child).toContain("1 item(s) open, listed at the end");
+    // A model weight is installed later from Install Manager / Models: it is counted under its own heading, not as open.
+    expect(child).toContain(
+      "1 item(s) for later in FRIDAY > Install Manager / Models, listed at the end",
+    );
+    expect(child).not.toContain("item(s) open");
     expect(child).not.toContain("could not be finished here");
   });
 });

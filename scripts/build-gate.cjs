@@ -112,13 +112,17 @@ function finalCheck({ root, ...deps } = {}) {
     const readiness = deps.readiness || require("./setup-readiness.cjs");
     const record = readiness.readRecord({ root: root || defaultRoot() });
     if (!record || record.ready === true) return { ok: true, lines: [] };
-    const lines = readiness.verdictLines({
-      state: readiness.STATES.NOT_READY,
-      ready: false,
-      stoppedAt: Number(record.stoppedAt) || 0,
-      blockers: (record.blockers || []).map((row) => ({ ...row, unreached: false })),
-      later: Number(record.later) || 0,
-    });
+    const lines = readiness.verdictLines(
+      {
+        state: readiness.STATES.NOT_READY,
+        ready: false,
+        stoppedAt: Number(record.stoppedAt) || 0,
+        blockers: (record.blockers || []).map((row) => ({ ...row, unreached: false })),
+        later: Number(record.later) || 0,
+        laterOwner: Number(record.laterOwner) || 0,
+      },
+      { listedAbove: false },
+    );
     return { ok: false, lines };
   } catch {
     return { ok: true, lines: [] };

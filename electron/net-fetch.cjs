@@ -32,23 +32,27 @@ const LOAD_TIME_FETCH = globalThis.fetch;
 // first network call, which is long after the first window. The original `fetch` is therefore recorded the first time
 // undici is read, here or in `fetchCompat`, whichever comes first.
 let LOAD_TIME_UNDICI_FETCH;
+// undici is a package of node_modules. A script that runs BEFORE `npm ci` (the newest-version check of setup step 1)
+// finds none, so it is read through one guarded loader: a missing package is "not here", never a crash, and the
+// requests then go through `fallbackFetch` below (node:https, the same proxy, trust, redirect and time rules).
+let undiciModule;
+function loadUndici() {
+  if (undiciModule === undefined) {
+    try {
+      undiciModule = require("undici");
+    } catch {
+      undiciModule = null;
+    }
+  }
+  return undiciModule;
+}
 // Outside Electron (the test runner, the build scripts) the cost does not matter and a test double may replace
 // `undici.fetch` before the first request, so the original is recorded now, as before.
 if (!(process.versions && process.versions.electron)) {
-  try {
-    LOAD_TIME_UNDICI_FETCH = require("undici").fetch;
-  } catch {
-    LOAD_TIME_UNDICI_FETCH = null;
-  }
+  LOAD_TIME_UNDICI_FETCH = loadUndici()?.fetch ?? null;
 }
 function loadTimeUndiciFetch() {
-  if (LOAD_TIME_UNDICI_FETCH === undefined) {
-    try {
-      LOAD_TIME_UNDICI_FETCH = require("undici").fetch;
-    } catch {
-      LOAD_TIME_UNDICI_FETCH = null;
-    }
-  }
+  if (LOAD_TIME_UNDICI_FETCH === undefined) LOAD_TIME_UNDICI_FETCH = loadUndici()?.fetch ?? null;
   return LOAD_TIME_UNDICI_FETCH;
 }
 
@@ -235,9 +239,11 @@ function trustOptions(tlsImpl = require("node:tls")) {
  * Agent it always was.
  */
 function nodeDispatcher() {
+  const undici = loadUndici();
+  if (!undici) return null;
   const signature = proxySignature();
   if (!dispatcher || dispatcherSignature !== signature) {
-    const { Agent, EnvHttpProxyAgent } = require("undici");
+    const { Agent, EnvHttpProxyAgent } = undici;
     const proxied = signature.replace(/\|/g, "") !== "" && typeof EnvHttpProxyAgent === "function";
     const trust = trustOptions();
     // Connect budget: 30 s for DNS + TCP + TLS (undici's 10 s reads a slow first handshake as a failure), and 500 ms per
@@ -344,7 +350,9 @@ function resetElectronProxy() {
 
 /** An undici dispatcher for the proxy Chromium chose (cached per proxy), or the plain direct one. */
 function dispatcherFor(answer) {
-  const { Agent, ProxyAgent } = require("undici");
+  const undici = loadUndici();
+  if (!undici) return null;
+  const { Agent, ProxyAgent } = undici;
   const trust = trustOptions();
   if (answer?.via === "proxy" && typeof ProxyAgent === "function") {
     if (!proxyAgents.has(answer.url)) {
@@ -407,21 +415,266 @@ async function fetchCompat(url, init = {}) {
   // Windows' own proxy settings, read once and never in the way of a request that has none to read.
   await primeSystemProxy();
   const original = loadTimeUndiciFetch();
-  const undici = require("undici");
+  const undici = loadUndici();
   const globalReplaced =
     typeof globalThis.fetch === "function" && globalThis.fetch !== LOAD_TIME_FETCH;
-  const undiciFetch =
-    undici.fetch !== original ? undici.fetch : globalReplaced ? globalThis.fetch : undici.fetch;
+  // No undici (before `npm ci`): a replaced global fetch still wins, otherwise node:https answers.
+  if (!undici && !globalReplaced) {
+    try {
+      return await fallbackFetch(String(url), init);
+    } catch (error) {
+      throw combinedNetworkError(chromiumError, error);
+    }
+  }
+  const undiciFetch = !undici
+    ? globalThis.fetch
+    : undici.fetch !== original
+      ? undici.fetch
+      : globalReplaced
+        ? globalThis.fetch
+        : undici.fetch;
   try {
     // Manual-redirect requests (the GitHub downloads) land here even inside Electron: ask Chromium which proxy its
     // own rules (PAC, WPAD, system settings) would pick, so a corporate PC works on this path too.
     const chosen = init.dispatcher ? null : dispatcherFor(await electronProxyFor(String(url)));
     return await undiciFetch(String(url), {
       ...init,
-      dispatcher: init.dispatcher || chosen || nodeDispatcher(),
+      ...((init.dispatcher || chosen || nodeDispatcher()) && {
+        dispatcher: init.dispatcher || chosen || nodeDispatcher(),
+      }),
     });
   } catch (error) {
     throw combinedNetworkError(chromiumError, error);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// fetch without undici. Before `npm ci` there is no node_modules, so the newest-version check of setup step 1 (and
+// every other pre-install read) cannot load undici. This is the same request over node:http(s), which ships with Node:
+// the proxy (a proxy variable, else the Windows one), NO_PROXY, the operating system's trusted roots, a 30 s connect
+// and idle limit, the caller's AbortSignal, `redirect: "manual" | "follow" | "error"` and gzip/deflate/br bodies.
+// It answers with a standard Response (streamed), so callers do not know which stack served them.
+
+const FALLBACK_IDLE_MS = 30_000;
+const FALLBACK_MAX_REDIRECTS = 20;
+
+/** The proxy URL for this target ("" for none): proxy variables first, else the Windows proxy; NO_PROXY and loopback skip it. */
+function fallbackProxyFor(target, env = process.env) {
+  const secure = target.protocol === "https:";
+  const pick = (...names) =>
+    names.map((name) => String(env[name] || "").trim()).find(Boolean) || "";
+  let proxy = secure
+    ? pick("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy")
+    : pick("HTTP_PROXY", "http_proxy");
+  if (!proxy && !envProxySet(env) && systemProxy) proxy = systemProxy.url;
+  if (!proxy) return "";
+  const host = target.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  for (const raw of noProxyList(env).split(",")) {
+    const entry = raw
+      .trim()
+      .toLowerCase()
+      .replace(/:\d+$/, "")
+      .replace(/^\*?\./, "");
+    if (!entry) continue;
+    if (entry === "*" || host === entry || host.endsWith(`.${entry}`)) return "";
+  }
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(proxy) ? proxy : `http://${proxy}`;
+}
+
+/** One request, one response (no redirect handling): resolves { status, statusText, headers, stream }. */
+function fallbackRequest(target, method, headers, body, init) {
+  const http = require("node:http");
+  const https = require("node:https");
+  const tls = require("node:tls");
+  const zlib = require("node:zlib");
+  const trust = trustOptions();
+  const secure = target.protocol === "https:";
+  const proxyText = fallbackProxyFor(target);
+  return new Promise((resolve, reject) => {
+    let request = null;
+    let settled = false;
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+    const signal = init.signal;
+    const onAbort = () => {
+      const reason =
+        signal.reason instanceof Error ? signal.reason : new Error("This operation was aborted");
+      if (!(signal.reason instanceof Error)) reason.name = "AbortError";
+      request?.destroy(reason);
+      fail(reason);
+    };
+    if (signal?.aborted) return onAbort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const idle = () => {
+      const error = new Error(`no answer for ${FALLBACK_IDLE_MS / 1000}s`);
+      error.code = "ETIMEDOUT";
+      request?.destroy(error);
+      fail(error);
+    };
+    const answer = (res) => {
+      if (settled) return res.destroy();
+      settled = true;
+      let stream = res;
+      const encoding = String(res.headers["content-encoding"] || "").toLowerCase();
+      const outHeaders = new Headers();
+      for (const [key, value] of Object.entries(res.headers)) {
+        if (value === undefined) continue;
+        if (encoding && /^content-(encoding|length)$/i.test(key)) continue;
+        for (const one of Array.isArray(value) ? value : [value]) outHeaders.append(key, one);
+      }
+      if (encoding === "gzip" || encoding === "x-gzip") stream = res.pipe(zlib.createGunzip());
+      else if (encoding === "deflate") stream = res.pipe(zlib.createInflate());
+      else if (encoding === "br") stream = res.pipe(zlib.createBrotliDecompress());
+      res.on("error", (error) => stream.destroy(error));
+      resolve({
+        status: res.statusCode,
+        statusText: res.statusMessage || "",
+        headers: outHeaders,
+        stream,
+        request,
+      });
+    };
+    const send = (agentOptions) => {
+      const mod = agentOptions.secure ? https : http;
+      request = mod.request(agentOptions.options, answer);
+      request.setTimeout(FALLBACK_IDLE_MS, idle);
+      request.on("error", fail);
+      if (body != null) request.write(body);
+      request.end();
+    };
+    const base = { method, headers, ...(secure ? trust : {}) };
+    try {
+      if (!proxyText) {
+        send({
+          secure,
+          options: {
+            ...base,
+            protocol: target.protocol,
+            hostname: target.hostname.replace(/^\[|\]$/g, ""),
+            port: target.port || undefined,
+            path: `${target.pathname}${target.search}`,
+          },
+        });
+        return;
+      }
+      const proxy = new URL(proxyText);
+      const proxyAuth =
+        proxy.username || proxy.password
+          ? `Basic ${Buffer.from(`${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`).toString("base64")}`
+          : "";
+      const proxyMod = proxy.protocol === "https:" ? https : http;
+      const proxyPort = proxy.port || (proxy.protocol === "https:" ? 443 : 80);
+      if (!secure) {
+        send({
+          secure: proxy.protocol === "https:",
+          options: {
+            method,
+            headers: { ...headers, ...(proxyAuth ? { "proxy-authorization": proxyAuth } : {}) },
+            protocol: proxy.protocol,
+            hostname: proxy.hostname.replace(/^\[|\]$/g, ""),
+            port: proxyPort,
+            path: target.href,
+          },
+        });
+        return;
+      }
+      // https through a proxy: CONNECT, then TLS to the real host over that tunnel.
+      const authority = `${target.hostname}:${target.port || 443}`;
+      const connect = proxyMod.request({
+        method: "CONNECT",
+        protocol: proxy.protocol,
+        hostname: proxy.hostname.replace(/^\[|\]$/g, ""),
+        port: proxyPort,
+        path: authority,
+        headers: { host: authority, ...(proxyAuth ? { "proxy-authorization": proxyAuth } : {}) },
+      });
+      connect.setTimeout(FALLBACK_IDLE_MS, () => {
+        const error = new Error(`the proxy did not answer in ${FALLBACK_IDLE_MS / 1000}s`);
+        error.code = "ETIMEDOUT";
+        connect.destroy(error);
+      });
+      connect.on("error", fail);
+      connect.on("connect", (res, socket) => {
+        if (res.statusCode !== 200) {
+          socket.destroy();
+          fail(new Error(`the proxy refused the tunnel (${res.statusCode})`));
+          return;
+        }
+        const secureSocket = tls.connect({ socket, servername: target.hostname, ...trust });
+        secureSocket.on("error", fail);
+        send({
+          secure: true,
+          options: {
+            ...base,
+            hostname: target.hostname,
+            path: `${target.pathname}${target.search}`,
+            agent: false,
+            createConnection: () => secureSocket,
+          },
+        });
+      });
+      connect.end();
+    } catch (error) {
+      fail(error);
+    }
+  });
+}
+
+/** `fetch(url, init)` over node:http(s) alone. Body: string, Buffer, Uint8Array or URLSearchParams. */
+async function fallbackFetch(url, init = {}) {
+  const { Readable } = require("node:stream");
+  let target = new URL(url);
+  if (!/^https?:$/.test(target.protocol))
+    throw new TypeError(`unsupported protocol ${target.protocol}`);
+  let method = String(init.method || "GET").toUpperCase();
+  const headers = Object.fromEntries(new Headers(init.headers || {}).entries());
+  if (!headers["accept-encoding"]) headers["accept-encoding"] = "gzip, deflate, br";
+  let body = init.body ?? null;
+  if (body instanceof URLSearchParams) {
+    body = body.toString();
+    if (!headers["content-type"])
+      headers["content-type"] = "application/x-www-form-urlencoded;charset=UTF-8";
+  }
+  if (body != null && typeof body !== "string" && !(body instanceof Uint8Array))
+    throw new TypeError("this request body type needs undici (run npm ci first)");
+  if (body != null && !headers["content-length"])
+    headers["content-length"] = String(Buffer.byteLength(body));
+  const redirect = init.redirect || "follow";
+  for (let hops = 0; ; hops += 1) {
+    const got = await fallbackRequest(target, method, headers, body, init);
+    const location = got.headers.get("location");
+    const isRedirect = [301, 302, 303, 307, 308].includes(got.status) && location;
+    if (isRedirect && redirect !== "manual") {
+      got.stream.destroy();
+      if (redirect === "error") throw new TypeError(`unexpected redirect from ${target.href}`);
+      if (hops >= FALLBACK_MAX_REDIRECTS) throw new TypeError("too many redirects");
+      const next = new URL(location, target);
+      if (next.origin !== target.origin) {
+        delete headers.authorization;
+        delete headers.cookie;
+        delete headers.host;
+      }
+      if (got.status === 303 || ((got.status === 301 || got.status === 302) && method === "POST")) {
+        if (method !== "HEAD") method = "GET";
+        body = null;
+        delete headers["content-length"];
+        delete headers["content-type"];
+      }
+      target = next;
+      continue;
+    }
+    const empty = method === "HEAD" || [101, 204, 205, 304].includes(got.status);
+    if (empty) got.stream.destroy();
+    const response = new Response(empty ? null : Readable.toWeb(got.stream), {
+      status: got.status,
+      statusText: got.statusText,
+      headers: got.headers,
+    });
+    Object.defineProperty(response, "url", { value: target.href });
+    return response;
   }
 }
 
@@ -483,6 +736,9 @@ module.exports = {
   primeSystemProxy,
   resetSystemProxy,
   fetchCompat,
+  fallbackFetch,
+  fallbackProxyFor,
+  loadUndici,
   combinedNetworkError,
   chromiumReady,
   nodeDispatcher,

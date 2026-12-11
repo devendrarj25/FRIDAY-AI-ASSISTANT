@@ -189,16 +189,27 @@ describe("setup prints this PC's plan before it downloads", () => {
 
   it("readPlanSync returns the data, and null for a failed, garbled or unmarked answer", () => {
     const good = `noise\n${prefetch.PLAN_JSON}${JSON.stringify({ required: [{ id: "x" }], skipped: [] })}\n`;
-    const spawn =
-      (out: string, status = 0) =>
-      () => ({ status, stdout: out });
-    expect(prefetch.readPlanSync({}, { spawnSync: spawn(good) }).required[0].id).toBe("x");
-    expect(prefetch.readPlanSync({}, { spawnSync: spawn(good, 1) })).toBeNull();
-    expect(prefetch.readPlanSync({}, { spawnSync: spawn("no marker") })).toBeNull();
-    expect(
-      prefetch.readPlanSync({}, { spawnSync: spawn(`${prefetch.PLAN_JSON}{oops`) }),
-    ).toBeNull();
-    expect(prefetch.readPlanSync({}, { spawnSync: () => ({ error: new Error("x") }) })).toBeNull();
+    // An empty folder as the FRIDAY folder: a plan recorded on this machine (runtime/setup-plan.json of the dev root, or of
+    // the real install after setup) must never answer instead of the injected command.
+    const empty = mkdtempSync(path.join(tmpdir(), "friday-plan-empty-"));
+    try {
+      const spawn =
+        (out: string, status = 0) =>
+        () => ({ status, stdout: out });
+      const deps = (run: unknown) => ({ root: empty, spawnSync: run });
+      expect(prefetch.readPlanSync({}, deps(spawn(good))).required[0].id).toBe("x");
+      expect(prefetch.readPlanSync({}, deps(spawn(good, 1)))).toBeNull();
+      expect(prefetch.readPlanSync({}, deps(spawn("no marker")))).toBeNull();
+      expect(prefetch.readPlanSync({}, deps(spawn(`${prefetch.PLAN_JSON}{oops`)))).toBeNull();
+      expect(
+        prefetch.readPlanSync(
+          {},
+          deps(() => ({ error: new Error("x") })),
+        ),
+      ).toBeNull();
+    } finally {
+      rmSync(empty, { recursive: true, force: true });
+    }
   });
 });
 

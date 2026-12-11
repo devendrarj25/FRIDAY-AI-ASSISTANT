@@ -51,6 +51,7 @@ const hw = require_("../../electron/hardware.cjs") as {
   findCudaRuntimeFiles: (options: Rec) => Promise<Rec>;
   withDeadline: (work: unknown, ms: number, fallback?: unknown) => Promise<unknown>;
   parseOsInfo: (input: Rec) => Rec;
+  parseWindowsChannel: (registry: unknown) => string | null;
   parseWebView2: (value: unknown) => boolean | null;
   parseVcRuntime: (value: unknown) => boolean | null;
   parseCpuInfo: (cpu: unknown, arch?: string) => Rec;
@@ -260,6 +261,32 @@ describe("1. Windows build, 64-bit, WebView2 and the C++ runtime", () => {
       windows11: true,
       is64Bit: true,
     });
+  });
+
+  it("reads the release channel of an Insider build from WindowsSelfHost, and Release for a normal Windows", () => {
+    const base = { ProductName: "Windows 11 Pro", CurrentBuildNumber: "26300", UBR: 1 };
+    const channel = (extra: Rec) => hw.parseWindowsChannel({ ...base, ...extra });
+    expect(
+      channel({ BranchName: "CanaryChannel", Ring: "External", ContentType: "Mainline" }),
+    ).toBe("Canary");
+    expect(channel({ BranchName: "Dev", Ring: "External" })).toBe("Dev");
+    expect(channel({ BranchName: "Beta", Ring: "External" })).toBe("Beta");
+    expect(channel({ BranchName: "ReleasePreview", Ring: "External" })).toBe("Release Preview");
+    expect(channel({ BranchName: "ge_prerelease", Ring: "WIF" })).toBe("Insider (ge_prerelease)");
+    expect(channel({ BranchName: "", Ring: "", ContentType: "" })).toBe("Release");
+    // The registry could not be read at all: no channel is guessed.
+    expect(hw.parseWindowsChannel(null)).toBeNull();
+    expect(hw.parseWindowsChannel({})).toBeNull();
+    const os_ = hw.parseOsInfo({
+      platform: "win32",
+      release: "10.0.26300",
+      arch: "x64",
+      registry: { ...base, BranchName: "CanaryChannel" },
+    });
+    expect(os_).toMatchObject({ build: 26300, channel: "Canary" });
+    expect(
+      hw.parseOsInfo({ platform: "linux", release: "6.8.0", arch: "x64" })["channel"],
+    ).toBeNull();
   });
 
   it("reads Windows 10 22H2, and a 32-bit process on a 64-bit Windows is still a 64-bit OS", () => {
@@ -996,6 +1023,17 @@ describe("detectCapabilities with fake probes", () => {
   });
 });
 
+// Every reader that is not a capability probe is injected, so the only thing that can take time is the capability
+// probe under test and not a real nvidia-smi, PowerShell or CIM spawn on the machine running the suite.
+const noRealProbes = {
+  nvidia: async () => ({ gpus: [], cudaDriverVersion: null }),
+  cpuTopology: async () => null,
+  cpuDetail: async () => null,
+  windowsGpus: async () => [],
+  drives: async () => [],
+  nvcc: () => null,
+};
+
 describe("detectHardware does not wait for the capability probes", () => {
   it("returns on time with capabilities null while a probe is still hanging, and keeps the existing facts", async () => {
     const shell = fakeShell({ static: "hang", dynamic: "hang" });
@@ -1004,8 +1042,9 @@ describe("detectHardware does not wait for the capability probes", () => {
       root: null,
       capabilityGraceMs: 30,
       capabilityOptions: winOptions(shell, fakeFs([])),
+      probes: noRealProbes,
     });
-    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(Date.now() - started).toBeLessThan(2_000);
     expect(result["capabilities"]).toBeNull();
     expect(result).toHaveProperty("cpu");
     expect(result).toHaveProperty("plan");
@@ -1018,6 +1057,7 @@ describe("detectHardware does not wait for the capability probes", () => {
       root: null,
       capabilityGraceMs: 5_000,
       capabilityOptions: winOptions(shell, fakeFs([])),
+      probes: noRealProbes,
     });
     expect(result["capabilities"]).not.toBeNull();
     const facts = hw.hardwareFacts(result);

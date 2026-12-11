@@ -189,6 +189,25 @@ describe("onnxRuntimeBuild asks the venv for CUDAExecutionProvider", () => {
     );
   });
 
+  it("a timeout is unreadable, not absent, and the probe waits as long as the other long Python probes", () => {
+    let seen: { timeout?: number } = {};
+    const slow = (_py: string, _args: string[], options: { timeout?: number }) => {
+      seen = options;
+      return { error: Object.assign(new Error("spawnSync py ETIMEDOUT"), { code: "ETIMEDOUT" }) };
+    };
+    const build = engines.onnxRuntimeBuild("py", { spawnSync: slow });
+    expect(build).toMatchObject({ unreadable: true, present: false, gpu: false });
+    expect(seen.timeout).toBeGreaterThanOrEqual(120000);
+    // any other failure is still the plain "nothing" with no unreadable flag
+    expect(engines.onnxRuntimeBuild("py", { spawnSync: () => ({ status: 1 }) }).unreadable).toBe(
+      undefined,
+    );
+    // the callers keep what is there: the plan reads it as unknown (null), setup does not reinstall over it
+    const read = (file: string) => fs.readFileSync(path.join(__dirname, "../..", file), "utf8");
+    expect(read("scripts/prefetch-models.cjs")).toMatch(/if \(build\.unreadable\) return null;/);
+    expect(read("scripts/setup-python.cjs")).toMatch(/if \(have\.unreadable\) \{[^}]*return;/);
+  });
+
   it("a dist-info without a Name is skipped, not a crash that reports the build absent", () => {
     const site = path.join(root, "site");
     fs.mkdirSync(path.join(site, "broken-1.0.dist-info"), { recursive: true });

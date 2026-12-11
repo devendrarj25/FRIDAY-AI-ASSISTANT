@@ -73,6 +73,46 @@ describe("a re-run while FRIDAY from release is still open", () => {
     ).toThrow("boom");
   });
 
+  it("waits longer for a scanner to let go before it reports a locked folder", () => {
+    const busy = Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" });
+    const lines: string[] = [];
+    let calls = 0;
+    const removed: string[] = [];
+    pipeline.cleanOutputs("/r", {
+      platform: "linux",
+      log: (line: string) => lines.push(line),
+      remove: (dir: string) => {
+        calls += 1;
+        // the first removal of release\ fails, the second (the longer wait) succeeds; dist-desktop is clear at once
+        if (calls === 1) throw busy;
+        removed.push(path.basename(dir));
+      },
+    });
+    expect(removed).toEqual(["release", "dist-desktop"]);
+    expect(
+      lines.filter((l) => l.includes("waiting up to 15 s for antivirus or Explorer")),
+    ).toHaveLength(1);
+    // the real remover's longer budget is about 15 s of linear back-off, and the short one is untouched
+    const budget = pipeline.REMOVE_PATIENT_OPTIONS;
+    expect(
+      budget.retryDelay * ((budget.maxRetries * (budget.maxRetries + 1)) / 2),
+    ).toBeGreaterThanOrEqual(15000);
+    expect(pipeline.REMOVE_OPTIONS.maxRetries).toBe(5);
+    // a failure that stays locked after the long wait still names what to close
+    expect(() =>
+      pipeline.cleanOutputs("/r", {
+        platform: "linux",
+        log: () => undefined,
+        remove: () => {
+          throw busy;
+        },
+        removePatiently: () => {
+          throw busy;
+        },
+      }),
+    ).toThrow(/Close FRIDAY/);
+  });
+
   it("clears release and dist-desktop when nothing is locked", () => {
     const removed: string[] = [];
     pipeline.cleanOutputs("/r", {

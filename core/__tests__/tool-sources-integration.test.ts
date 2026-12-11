@@ -579,6 +579,69 @@ describe("the shipped data files obey the same rules", () => {
     expect(calls).toEqual(["https://windows.php.net/downloads/releases/sha256sum.txt"]);
   });
 
+  it("PHP: windows.php.net may send the digest list on to downloads.php.net, and to no other host", async () => {
+    vendor.clearToolSources();
+    const spec = vendor.rowSpec("PHP");
+    expect(spec.hosts).toEqual(["downloads.php.net"]);
+    const sums = `${"b".repeat(64)} *php-8.6.0-nts-Win32-vs18-x64.zip\n`;
+    const sentTo = (host: string) => async (url: string) => ({
+      ok: true,
+      status: 200,
+      url: `https://${host}/~windows/releases/sha256sum.txt`,
+      headers: new Headers(),
+      text: async () => sums,
+      _from: url,
+    });
+    const named = await vendor.resolveDownloadDigest(spec.download, "8.6.0", {
+      fetchImpl: sentTo("downloads.php.net"),
+      hosts: spec.hosts,
+    });
+    expect(named).toMatchObject({ ok: true, sha256: "b".repeat(64) });
+    // Without the row's own host list the same redirect is still refused, and an unknown host always is.
+    const bare = await vendor.resolveDownloadDigest(spec.download, "8.6.0", {
+      fetchImpl: sentTo("downloads.php.net"),
+    });
+    expect(bare.ok).toBe(false);
+    expect(bare.error).toMatch(/not an allowed host/);
+    const other = await vendor.resolveDownloadDigest(spec.download, "8.6.0", {
+      fetchImpl: sentTo("evil.example"),
+      hosts: spec.hosts,
+    });
+    expect(other.ok).toBe(false);
+    expect(other.error).toMatch(/evil\.example/);
+  });
+
+  it("the planned PHP download passes the row's hosts on and checks the digest it read", async () => {
+    vendor.clearToolSources();
+    const sums = `${"c".repeat(64)} *php-8.6.0-nts-Win32-vs18-x64.zip\n`;
+    const fetchImpl = async (url: string) => {
+      if (url.includes("windows.php.net/download/"))
+        return reply("php-8.6.0-nts-Win32-vs18-x64.zip", { url });
+      return reply(sums, { url: "https://downloads.php.net/~windows/releases/sha256sum.txt" });
+    };
+    const plan = await vendor.planRowDownload("PHP", { fetchImpl });
+    expect(plan).toMatchObject({ ok: true, version: "8.6.0", sha256: "c".repeat(64) });
+  });
+
+  it("reads a BSD-style digest list (exiftool.org) for the named file only", () => {
+    const list = [
+      `SHA2-256(Image-ExifTool-13.68.tar.gz)= ${"1".repeat(64)}`,
+      `SHA2-256(exiftool-13.68_32.zip)= ${"2".repeat(64)}`,
+      `SHA2-256(exiftool-13.68_64.zip)= ${"3".repeat(64)}`,
+      `SHA1(exiftool-13.68_64.zip)= ${"4".repeat(40)}`,
+      `MD5 (exiftool-13.68_64.zip) = ${"5".repeat(32)}`,
+    ].join("\n");
+    expect(vendor.digestFromText(list, "exiftool-13.68_64.zip", 64)).toBe("3".repeat(64));
+    // A file the list does not name is never answered with the first hash of another file.
+    expect(vendor.digestFromText(list, "exiftool-13.69_64.zip", 64)).toBe("");
+    expect(
+      vendor.fileNameOfUrl(
+        "https://sourceforge.net/projects/exiftool/files/exiftool-13.68_64.zip/download",
+      ),
+    ).toBe("exiftool-13.68_64.zip");
+    expect(vendor.fileNameOfUrl("https://x.example/a/b%20c.zip?x=1")).toBe("b c.zip");
+  });
+
   it("every {placeholder} a shipped download or silent text uses is one expandTemplate fills", () => {
     vendor.clearToolSources();
     const rows = vendor.loadToolSources({ dir: path.join(root, "config/tool-sources") }).rows;

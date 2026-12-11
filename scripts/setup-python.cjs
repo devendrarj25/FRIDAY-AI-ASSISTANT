@@ -101,12 +101,17 @@ const VOICE_IMPORTS_NOT_INSTALLED_BY_SETUP = {
 };
 
 if (process.argv.slice(2).some((arg) => arg === "--help" || arg === "-h")) {
-  console.log("usage: node scripts/setup-python.cjs [--phase <csv>] [--force] [--help]");
+  console.log(
+    "usage: node scripts/setup-python.cjs [--phase <csv>] [--force] [--pip-check [--method index|declared]] [--help]",
+  );
   console.log("");
   console.log("phases (the setup step that runs each):");
   for (const [name, step] of PHASE_STEPS) console.log(`  ${name.padEnd(15)} ${step}`);
   console.log("");
   console.log("no --phase runs every phase; --force runs verified phases again.");
+  console.log(
+    "--pip-check runs only the consistency check (pip check) and its repair; exit 0, 1, or 3 (nothing it can install).",
+  );
   process.exit(0);
 }
 // Colour that means something (ok green, FAIL red, a note yellow) on a real console; plain text everywhere else.
@@ -666,7 +671,34 @@ function cudaLibsCurrent() {
 
 /** This PC's plan, read once (thisPcPlan). */
 let planMemo;
+/**
+ * The ONNX Runtime wheels the venv held when this run began. Set on every road that touches packages, including the
+ * early roads below (the pip check, the model phases), so a GPU build is never replaced by the CPU wheel on any of them.
+ */
+let onnxBefore = null;
 
+// `--pip-check [--method index|declared]`: only the consistency check and its repair (what Doctor runs for a pip check row).
+// Exit 0: consistent; 1: still inconsistent; 3: this method has nothing it can install for what pip check reported.
+if (process.argv.includes("--pip-check")) {
+  if (!fs.existsSync(venvPython)) {
+    console.error(
+      "[FRIDAY] the isolated Python environment is not there yet: run npm run setup:python first.",
+    );
+    process.exit(1);
+  }
+  python = venvPython;
+  onnxBefore = installedOnnxRuntimes();
+  const at = process.argv.indexOf("--method");
+  const method = at >= 0 && process.argv[at + 1] === "declared" ? "declared" : "index";
+  const done = pipConsistencyStep({ method });
+  restoreGpuOnnxRuntime();
+  if (done.state === "cannot") console.error(`[FRIDAY] ${done.reason}`);
+  else if (done.state === "broken") console.error(`[FRIDAY] ${done.reason}`);
+  leave(
+    done.state === "consistent" || done.state === "repaired" ? 0 : done.state === "cannot" ? 3 : 1,
+  );
+  return;
+}
 if (!wantsPhase("runtimes")) {
   // Model phases only: they run in the venv the runtimes phase made.
   if (!fs.existsSync(venvPython)) {
@@ -676,6 +708,7 @@ if (!wantsPhase("runtimes")) {
     process.exit(1);
   }
   python = venvPython;
+  onnxBefore = installedOnnxRuntimes();
   finishRun();
   return;
 }
@@ -683,6 +716,7 @@ const stillVerified = runtimesStillVerified();
 if (stillVerified.reuse) {
   python = venvPython;
   console.log(verifiedStamp.stageLine("runtimes", stillVerified.hit));
+  onnxBefore = installedOnnxRuntimes();
   finishRun();
   return;
 }
@@ -1067,7 +1101,7 @@ function siteBytes() {
   const bytes = Number(String(answer.stdout || "").trim());
   return Number.isFinite(bytes) ? bytes : 0;
 }
-const onnxBefore = installedOnnxRuntimes();
+onnxBefore = installedOnnxRuntimes();
 if (onnxBefore.gpu.length) {
   log(
     `ONNX Runtime ${onnxBefore.gpu.map((row) => `${row.name} ${row.version}`).join(", ")} is installed; the plain CPU wheel is not installed over it`,
@@ -1415,6 +1449,8 @@ function hashedKernelInstall(extra, options = {}) {
   } catch {
     return { done: false, reason: "pip wrote no resolution report (an older pip)" };
   }
+  // The CPU onnxruntime wheel never goes over a GPU or DirectML build: it is left out of the resolved closure.
+  report = runtime.withoutPlainOnnxRuntime(report, onnxBefore);
   const { lines, unhashed } = tables.hashedLinesFromReport(report);
   if (unhashed.length)
     return { done: false, reason: `no pinned wheel for ${unhashed.slice(0, 3).join(", ")}` };
@@ -1877,7 +1913,7 @@ if (fs.existsSync(capReq)) {
  * wheel is removed and the GPU build is put back from the same release, so the venv ends as the Install Manager left it.
  */
 function restoreGpuOnnxRuntime() {
-  if (!onnxBefore.gpu.length) return;
+  if (!onnxBefore || !onnxBefore.gpu.length) return;
   const now = installedOnnxRuntimes();
   if (!now.plain) return;
   const gpu = onnxBefore.gpu[0];
@@ -2545,11 +2581,16 @@ function nvidiaDriverVersion() {
  * (`--require-hashes --no-deps`, never retried unpinned). The CUDA 12 pair is skipped when its DLLs are already there.
  * `{ ok: true }`, or `{ ok: false, reason }` for the first bundle that did not install.
  */
-function installTierLibraries(stack) {
+function installTierLibraries(stack, { force = false } = {}) {
   for (const name of stack.bundles) {
     const bundle = PIP_BUNDLES[name];
     if (!bundle || bundle.conflicts.length) continue;
-    if (name === "cuda-libs" && capture(python, CUDA_LIBS_PROBE).status === 0 && cudaLibsCurrent())
+    if (
+      !force &&
+      name === "cuda-libs" &&
+      capture(python, CUDA_LIBS_PROBE).status === 0 &&
+      cudaLibsCurrent()
+    )
       continue;
     const lines = pinnedBundleLines(name);
     if (!lines)
@@ -2700,6 +2741,8 @@ function checkedAction(id) {
  */
 function installedOrtGpu() {
   const build = engineTables()?.onnxRuntimeBuild?.(python);
+  // A probe that timed out is "could not be read", never "not installed": the build there is kept.
+  if (build?.unreadable) return { usable: true, dist: "", version: "", tier: "", unreadable: true };
   if (build?.gpu)
     return {
       usable: true,
@@ -2749,6 +2792,10 @@ function installGpuOnnxRuntime() {
   // The same check the plan makes (the distribution AND its provider), now also against the NEWEST wheel: a working build
   // that is older than the newest release is swapped for the newest one; one that is current is reused with no download.
   const have = installedOrtGpu();
+  if (have.unreadable) {
+    log("ONNX Runtime could not be read in time; the build that is installed stays as it is");
+    return;
+  }
   // A stage that already found it current in this run (the ledger) says nothing and asks nobody again.
   if (have.usable && checkedAction("package:onnxruntime-gpu") === "reuse") return;
   if (have.usable && ortIsCurrent(have)) {
@@ -3207,6 +3254,200 @@ function gpuLibsPhase() {
   }
 }
 
+/* ------------------------------------------------------------------------------------------ pip check */
+
+/** `pip check` of the venv: `{ status, issues }`, the issues parsed (scripts/doctor-probes.cjs parsePipCheck). */
+function pipCheckNow() {
+  const out = capture(python, ["-m", "pip", "check"], { timeout: 180000 });
+  const issues = require("./doctor-probes.cjs").parsePipCheck(
+    `${out.stdout || ""}\n${out.stderr || ""}`,
+  );
+  const said = String(out.stdout || "").trim().length > 0;
+  return { status: out.status, issues, said };
+}
+
+/** Removes the half-removed `~name` folders pip left in a site-packages folder (an interrupted uninstall); returns how many. */
+function removeHalfRemoved(issues) {
+  let removed = 0;
+  for (const issue of issues.filter((i) => i.kind === "invalid" && i.dir)) {
+    if (path.basename(issue.dir).toLowerCase() !== "site-packages" || !issue.folder.startsWith("~"))
+      continue;
+    try {
+      for (const entry of fs.readdirSync(issue.dir)) {
+        if (!entry.startsWith("~")) continue;
+        fs.rmSync(path.join(issue.dir, entry), { recursive: true, force: true });
+        removed += 1;
+      }
+    } catch {
+      /* a folder that cannot be removed stays an issue the check reports again */
+    }
+  }
+  return removed;
+}
+
+/** The names of the declared sets that own a package: the Install Manager bundles (by their parts), else the kernel requirements. */
+function owningSets(names) {
+  const keys = new Set(names.map((n) => runtime.pipName(n)));
+  const bundles = [];
+  try {
+    const { PIP_BUNDLES } = engineTables();
+    for (const [id, bundle] of Object.entries(PIP_BUNDLES))
+      if (bundle.parts.some((part) => keys.has(runtime.pipName(part.dist)))) bundles.push(id);
+  } catch {
+    /* no engine tables: only the kernel requirements can own it */
+  }
+  let kernel = false;
+  for (const file of [req, path.join(kernelDir, "requirements-capabilities.txt")]) {
+    try {
+      const listed = fs
+        .readFileSync(file, "utf8")
+        .split(/\r?\n/)
+        .map((line) => /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)/.exec(line)?.[1])
+        .filter(Boolean)
+        .map((n) => runtime.pipName(n));
+      if (listed.some((n) => keys.has(n))) kernel = true;
+    } catch {
+      /* the file is not in this layout */
+    }
+  }
+  return { bundles, kernel };
+}
+
+/**
+ * Settles what `pip check` reported. Method "index": exactly the missing or too-old requirements are resolved against the
+ * official index (newest final wheel that meets the specifier, closed under its own dependencies, the SHA-256 from PyPI) and
+ * installed with --require-hashes --no-deps. Method "declared": the declared set that owns the package is installed again
+ * (the Install Manager bundle, else kernel/requirements*.txt). Returns `{ done, cannot, reason }`: `cannot` is true when this
+ * method has nothing it can install for what was reported (so the next way is not tried either).
+ */
+function repairPipIssues(issues, method) {
+  const wanted = issues.filter((i) => i.kind === "missing" || i.kind === "conflict");
+  if (removeHalfRemoved(issues) && !wanted.length) return { done: true };
+  if (!wanted.length)
+    return {
+      cannot: true,
+      reason: `pip check says something no install can settle: ${(issues[0]?.line || issues[0]?.folder || "see pip check").slice(0, 160)}`,
+    };
+  if (method === "declared") {
+    const owner = owningSets([...wanted.map((i) => i.name), ...wanted.map((i) => i.package)]);
+    if (owner.bundles.length) {
+      resolveBundlesSync(owner.bundles);
+      const stack = { bundles: owner.bundles };
+      const result = installTierLibraries(stack, { force: true });
+      return result.ok
+        ? { done: true }
+        : { done: false, reason: result.reason || "the declared set did not install" };
+    }
+    if (owner.kernel) {
+      const ok = installWithMethods(["-r", req], { what: "kernel requirements", noUpgrade: true });
+      return ok
+        ? { done: true }
+        : { done: false, reason: "the kernel requirements did not install" };
+    }
+    return {
+      cannot: true,
+      reason: `no engine step and no requirements file declares ${[...new Set(wanted.map((i) => i.name))].join(", ")}`,
+    };
+  }
+  const requirements = [...new Set(wanted.map((i) => i.requirement))];
+  if (win && process.arch === "x64") {
+    const have = Object.fromEntries(
+      Object.entries(installedVersions()).map(([name, version]) => [
+        runtime.pipName(name),
+        version,
+      ]),
+    );
+    const tag = venvPyTag();
+    const read = runResolver(
+      "reading the missing requirements from PyPI",
+      `requirementWheels(${JSON.stringify(requirements)},{python:${JSON.stringify(tag)},installed:${JSON.stringify(have)}})`,
+      resolverChildTimeoutMs(),
+    );
+    const answer = read.answer;
+    if (!answer || !answer.ok) {
+      const reason = (answer?.problems || [read.why || "PyPI could not be read"])
+        .join("; ")
+        .slice(0, 400);
+      return answer?.unsatisfiable ? { cannot: true, reason } : { done: false, reason };
+    }
+    const file = path.join(root, "temporary", "downloads", "pip-check-pinned.txt");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${answer.lines.join("\n")}\n`);
+    log(
+      `installing what pip check named (${answer.wheels.map((w) => `${w.dist} ${w.version}`).join(", ")}) with SHA-256 checks`,
+    );
+    const ok = installWithMethods(["--require-hashes", "--no-deps", "-r", file], {
+      preferBinaryFirst: true,
+      noUpgrade: true,
+    });
+    return ok ? { done: true } : { done: false, reason: "pip could not install them" };
+  }
+  log(
+    "NOTE this PC has no hashed wheel plan for the requirements; they are installed from PyPI without a hash check",
+  );
+  const ok = installWithMethods(requirements, {
+    preferBinaryFirst: true,
+    noUpgrade: true,
+    unhashed: true,
+  });
+  return ok ? { done: true } : { done: false, reason: "pip could not install them" };
+}
+
+/**
+ * The closing consistency check of the Python environment: `pip check`, one repair of what it names, `pip check` again, and the
+ * honest result. A set that is still inconsistent is a notice: a conflict that touches a package the kernel needs is
+ * `package:pip-check` (a required item of step 4, the build waits for it), a conflict among the optional engine packages only
+ * is `package:pip-check-optional` (FRIDAY installs those later). Returns `{ state: "consistent" | "repaired" | "broken" |
+ * "cannot", issues, reason }`.
+ */
+function pipConsistencyStep({ method = "index", repair = true } = {}) {
+  if (!python || !fs.existsSync(python)) return { state: "consistent", issues: [] };
+  const probes = require("./doctor-probes.cjs");
+  const before = pipCheckNow();
+  if (!before.issues.length) {
+    log("Python packages consistent (pip check: no broken requirements)");
+    noticeCleared("package:pip-check");
+    noticeCleared("package:pip-check-optional");
+    return { state: "consistent", issues: [] };
+  }
+  const shown = (issue) =>
+    issue.kind === "missing"
+      ? `${issue.package} ${issue.version} requires ${issue.requirement}, which is not installed`
+      : issue.kind === "conflict"
+        ? `${issue.package} ${issue.version} has requirement ${issue.requirement}, but ${issue.name} ${issue.have} is installed`
+        : issue.kind === "invalid"
+          ? `a half-removed package folder (${issue.folder})`
+          : issue.line;
+  log(
+    `pip check found ${before.issues.length} problem${before.issues.length === 1 ? "" : "s"}: ${before.issues.map(shown).join("; ").slice(0, 300)}`,
+  );
+  let outcome = { done: false, reason: "" };
+  if (repair) outcome = repairPipIssues(before.issues, method);
+  const after = outcome.done ? pipCheckNow() : before;
+  if (!after.issues.length) {
+    log("pip check passes now: the packages are consistent");
+    noticeCleared("package:pip-check");
+    noticeCleared("package:pip-check-optional");
+    return { state: "repaired", issues: [] };
+  }
+  const scope = probes.pipIssueScope(after.issues);
+  const reason = `${after.issues.map(shown).join("; ").slice(0, 300)}${outcome.reason ? ` (${outcome.reason.slice(0, 200)})` : ""}`;
+  noticeCleared(scope === "optional" ? "package:pip-check" : "package:pip-check-optional");
+  notice({
+    id: scope === "optional" ? "package:pip-check-optional" : "package:pip-check",
+    stage: 4,
+    kind: "package",
+    label: "Python packages consistent (pip check)",
+    reason,
+    repair: probes.pipFixCommand(after.issues, python, { why: false }),
+  });
+  return {
+    state: outcome.cannot ? "cannot" : "broken",
+    issues: after.issues,
+    reason: outcome.reason || reason,
+  };
+}
+
 /**
  * The model phases of this run (every weight download runs on Windows whether or not the voice packages import; the venv
  * exists here, a missing one is a blocker above; only the load probe and the voice smoke test wait for voiceImportable()),
@@ -3215,6 +3456,10 @@ function gpuLibsPhase() {
 function finishRun() {
   voiceRuntimesPhase();
   gpuLibsPhase();
+  // The closing consistency check of the Python environment (what the GPU libraries and the kernel packages left behind).
+  if (wantsPhase("runtimes") || wantsPhase(GPU_LIBS)) pipConsistencyStep();
+  // Every road ends here: a CPU onnxruntime wheel a repair put beside a GPU build is replaced by the GPU build again.
+  restoreGpuOnnxRuntime();
   if (win) {
     fetchModelsAndProbe();
   } else if (phaseArgs.phases.some((name) => name !== GPU_LIBS)) {

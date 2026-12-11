@@ -69,6 +69,8 @@ function assess({ reasons = [], stoppedAt = 0, failure = "" } = {}) {
     failure: String(failure || ""),
     blockers,
     later: later.length,
+    // How many of them only the owner can finish (a restart, free disk): the closing words them as waiting, not as installs.
+    laterOwner: later.filter((row) => row.owner === true).length,
     laterLabels: later.map((row) => String(row.item || row.id || "")),
   };
 }
@@ -93,12 +95,17 @@ const countText = (n, one, many) => `${n} ${n === 1 ? one : many}`;
  * The lines a closing prints for a verdict, in this order: `Later: ...` (only when later items are open), the verdict line,
  * then `Fix: <item>: <command>` for every blocker. `READY TO BUILD` is only ever printed for a ready verdict.
  */
-function verdictLines(assessment, { buildCommand = "npm run build:win" } = {}) {
+function verdictLines(assessment, { buildCommand = "npm run build:win", listedAbove = true } = {}) {
   const a = assessment || assess();
   const lines = [];
+  const owner = Math.min(Number(a.laterOwner) || 0, a.later);
   if (a.later > 0)
     lines.push(
-      `Later: ${countText(a.later, "item installs", "items install")} from ${LATER_WHERE}`,
+      owner === 0
+        ? `Later: ${countText(a.later, "item installs", "items install")} from ${LATER_WHERE}`
+        : owner === a.later
+          ? `Later: ${countText(a.later, "item waits", "items wait")} for you (listed above)`
+          : `Later: ${countText(a.later, "item waits", "items wait")} for you or install from ${LATER_WHERE}`,
     );
   if (a.stoppedAt) {
     lines.push(
@@ -106,7 +113,7 @@ function verdictLines(assessment, { buildCommand = "npm run build:win" } = {}) {
     );
   } else if (a.blockers.length) {
     lines.push(
-      `NOT READY FOR BUILD  ${countText(a.blockers.length, "required item", "required items")} open (listed above)`,
+      `NOT READY FOR BUILD  ${countText(a.blockers.length, "required item", "required items")} open (${listedAbove ? "listed above" : "each with its fix below"})`,
     );
   } else {
     lines.push(`READY TO BUILD  ${buildCommand}`);
@@ -387,6 +394,7 @@ function persist(assessment, { root, by = "setup", now = Date.now(), runId } = {
       // package.json and package-lock.json at the time of the verdict: a changed dependency set is not "ready" any more.
       pkg: require("./npm-newest.cjs").fingerprint(path.resolve(__dirname, "..")),
       later: assessment.later,
+      laterOwner: assessment.laterOwner || 0,
       blockers: assessment.blockers.map(({ id, label, next, stage }) => ({
         id,
         label,

@@ -113,7 +113,9 @@ function withActivityCommand(label, watch, cmd, args, spawnOptions = {}, timing 
   const win = require("./win-spawn.cjs");
   // A step with a limit always runs under the host, on a console or in a log: only the host can stop its whole tree.
   const limited = !off() && Boolean(timing.limit || timing.idleMs || timing.hardMs);
-  if (liveWanted() || limited) {
+  // A command that draws its own live board (the wheel downloads) owns the console: its output is not piped through the
+  // host, so the board sees a real console and redraws its rows in place, and its own speed and sizes stay the only ones.
+  if (!timing.board && (liveWanted() || limited)) {
     const hostArgs = [
       path.join(__dirname, "live-console.cjs"),
       "--label",

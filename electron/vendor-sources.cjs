@@ -1075,6 +1075,7 @@ async function httpGet(
     bodyless = false,
     maxBytes = MAX_BODY_BYTES,
     pathPrefix = "",
+    redirectHosts = [],
   } = {},
 ) {
   const host = new URL(url).hostname;
@@ -1134,12 +1135,12 @@ async function httpGet(
             /* the body was never wanted */
           }
           // The address a redirect probe led to is the answer: it must be a place downloads may come from.
-          checkFinalUrl(url, meta.url, pathPrefix);
+          checkFinalUrl(url, meta.url, pathPrefix, redirectHosts);
           return { ...meta, notModified: false, text: "" };
         }
         // A page the request was sent on to must still be a place downloads may come from, and for the
         // community registries the path stays inside its own project.
-        checkFinalUrl(url, meta.url, pathPrefix);
+        checkFinalUrl(url, meta.url, pathPrefix, redirectHosts);
         if (Number(header("content-length")) > maxBytes)
           throw new Error(`${host} sent a page that is too large (over ${maxBytes} bytes)`);
         const text = await readCapped(res, maxBytes, host, () => controller.abort());
@@ -1194,9 +1195,10 @@ async function readCapped(res, maxBytes, host, abort) {
 /**
  * A version page that the network sent on to another host is read only when that host is on the download
  * allowlist (`config/download-hosts.json`); `pathPrefix` pins the path of a registry page (Scoop) so a redirect
- * cannot swap in another project's manifest.
+ * cannot swap in another project's manifest. `redirectHosts` are the official hosts a data row names itself (`hosts`):
+ * the vendor's own download host a page is sent on to (windows.php.net -> downloads.php.net); any other host is refused.
  */
-function checkFinalUrl(requested, finalUrl, pathPrefix = "") {
+function checkFinalUrl(requested, finalUrl, pathPrefix = "", redirectHosts = []) {
   if (!finalUrl || finalUrl === requested) return;
   const from = new URL(requested);
   let to;
@@ -1207,7 +1209,10 @@ function checkFinalUrl(requested, finalUrl, pathPrefix = "") {
   }
   if (to.protocol !== "https:")
     throw new Error(`${from.hostname} sent the request on to a non-https address`);
-  if (to.hostname !== from.hostname) {
+  const named = (Array.isArray(redirectHosts) ? redirectHosts : []).map((h) =>
+    String(h).toLowerCase(),
+  );
+  if (to.hostname !== from.hostname && !named.includes(to.hostname.toLowerCase())) {
     try {
       require("./download-safety.cjs").assertAllowedUrl(finalUrl, []);
     } catch {
@@ -3591,6 +3596,7 @@ function rowSpec(id, options = {}) {
     allowUnsigned: row.allowUnsigned === true,
     allowUnsignedReason: row.allowUnsignedReason || "",
     sources: row.sources,
+    hosts: Array.isArray(row.hosts) ? row.hosts.map(String) : [],
   };
 }
 
@@ -3643,8 +3649,15 @@ const bareDigest = (value) =>
 /** The hash of `file` in a `hash  filename` list, else the first hex token of the right length in a plain text. */
 function digestFromText(text, file, length) {
   const token = new RegExp(`^([a-f0-9]{${length}})(?:\\s+\\*?(.+?))?\\s*$`, "i");
+  // BSD style (`SHA2-256(file)= hex`, exiftool.org): a line that names its file counts only for that file.
+  const bsd = new RegExp(`^SHA-?(?:2-)?\\d*\\s*\\((.+)\\)\\s*=\\s*([a-f0-9]{${length}})\\s*$`, "i");
   let first = "";
   for (const line of String(text || "").split(/\r?\n/)) {
+    const named = bsd.exec(line.trim());
+    if (named) {
+      if (file && named[1] === file) return named[2].toLowerCase();
+      continue;
+    }
     const m = token.exec(line.trim());
     if (m && file && m[2] === file) return m[1].toLowerCase();
     const loose = new RegExp(`(?:^|[^a-f0-9])([a-f0-9]{${length}})(?![a-f0-9])`, "i").exec(line);
@@ -3685,6 +3698,24 @@ function assertScoopManifest(doc, version, url) {
 }
 
 /**
+ * The file an address names: its last path segment, or the one before it when that is `download` (SourceForge's
+ * `.../files/<file>/download`), so a digest list is searched for the real file name.
+ */
+function fileNameOfUrl(raw) {
+  const parts = String(raw || "")
+    .split(/[?#]/)[0]
+    .split("/")
+    .filter(Boolean);
+  const last = parts.pop() || "";
+  const name = /^download$/i.test(last) && parts.length > 1 ? parts.pop() || last : last;
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name;
+  }
+}
+
+/**
  * The file URL and its digest for one version of a row's `download`. The digest comes from `digestUrl`: a JSON
  * document read with `digestPath` (an API, a scoop manifest), a `hash  filename` list, or a plain text whose first hex
  * token of the right length is the digest. `digestAlgo` is sha256 (default) or sha512. With no digest source, or no
@@ -3694,6 +3725,9 @@ function assertScoopManifest(doc, version, url) {
  */
 async function resolveDownloadDigest(download, version, options = {}) {
   const { fetchImpl = fetchCompat, timeout = SOURCE_TIMEOUT_MS } = options;
+  const redirectHosts = [options.hosts, download?.hosts]
+    .flat()
+    .filter((h) => typeof h === "string");
   try {
     const v = sanitizeVersion(version);
     if (!download?.urlTemplate) throw new Error("the row has no download address");
@@ -3721,9 +3755,14 @@ async function resolveDownloadDigest(download, version, options = {}) {
     const algo = download.digestAlgo || "sha256";
     const length = DIGEST_LENGTH[algo];
     if (!length) throw new Error(`the digest kind "${algo}" is not supported`);
-    const file = decodeURIComponent(url.split("?")[0].split("/").pop() || "");
+    const file = fileNameOfUrl(url);
     const digestUrl = httpsUrl(expandTemplate(download.digestUrl, v, { file, ...tagVars }));
-    const got = await httpGet(digestUrl, { fetchImpl, timeout, headers: PAGE_HEADERS });
+    const got = await httpGet(digestUrl, {
+      fetchImpl,
+      timeout,
+      headers: PAGE_HEADERS,
+      redirectHosts,
+    });
     const community = isCommunityUrl(digestUrl);
     let doc = null;
     if (download.digestPath || isScoopUrl(digestUrl)) doc = parseJson(got.text, hostOf(digestUrl));
@@ -3864,6 +3903,7 @@ async function planRowDownload(rowId, options = {}) {
   }
   const got = await resolveDownloadDigest(spec.download, version, {
     fetchImpl: options.fetchImpl,
+    hosts: spec.hosts,
     ...(answer.tag ? { tag: String(answer.tag) } : {}),
   });
   if (!got.ok) return { ok: false, version, notifyOnly: true, error: got.error };
@@ -4095,6 +4135,8 @@ module.exports = {
   validateToolSourceFile,
   authorisesInstall,
   resolveDownloadDigest,
+  fileNameOfUrl,
+  digestFromText,
   planRowDownload,
   downloadReadiness,
   silentArgv,
@@ -4135,6 +4177,7 @@ module.exports = {
   clipWords,
   isNetworkFailure,
   isStableVersion,
+  wheelFits,
   compareByKind,
   noMatch,
   COMPARE_KINDS,

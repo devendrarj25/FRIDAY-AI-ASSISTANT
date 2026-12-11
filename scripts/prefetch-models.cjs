@@ -2927,15 +2927,38 @@ async function updateOllama({ root, newest, current, fetchModel, log, deps = {} 
   return { ok: true, bytes: fetchedBytes };
 }
 
-/** Is an Ollama already on this PC? Running, on PATH, or in a standard folder. */
-async function detectOllama({ fetchImpl = fetch, find = findOllama } = {}) {
+/** The version a running Ollama server reports (`GET /api/version`), or null. Bounded; never throws. */
+async function ollamaApiVersion(fetchImpl) {
+  try {
+    const res = await fetchImpl(`${OLLAMA_API}/api/version`, { signal: AbortSignal.timeout(2500) });
+    if (!res.ok) return null;
+    const body = await res.json();
+    const text = String(body?.version ?? "").trim();
+    return /^\d+(?:\.\d+)+/.test(text) ? text.replace(/^v/, "") : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Is an Ollama already on this PC? Running, on PATH, or in a standard folder. Its real version is read here, never left
+ * unknown: `ollama --version` (bounded, 8 s) first, then what the running server reports at /api/version.
+ */
+async function detectOllama({
+  fetchImpl = fetch,
+  find = findOllama,
+  readVersion = localLibrary.readOllamaVersion,
+} = {}) {
   const running = Boolean(await ollamaUp(fetchImpl));
   const local = find();
+  let version = local?.version || null;
+  if (!version && local?.exe) version = (await readVersion(local.exe)) || null;
+  if (!version && running) version = await ollamaApiVersion(fetchImpl);
   return {
     installed: running || Boolean(local),
     running,
     exe: local?.exe || "",
-    version: local?.version || null,
+    version,
   };
 }
 
@@ -4973,7 +4996,12 @@ function thisPcRows(plan) {
     arm ? "" : pc.avx512 ? "AVX-512" : pc.avx2 ? "AVX2" : "no AVX2",
   ].filter(Boolean);
   const os = pc.os
-    ? [pc.os.name, pc.os.edition, pc.os.build ? `build ${pc.os.build}` : ""].filter(Boolean)
+    ? [
+        pc.os.name,
+        pc.os.edition,
+        pc.os.build ? `build ${pc.os.build}` : "",
+        pc.os.channel ? `${pc.os.channel} channel` : "",
+      ].filter(Boolean)
     : [];
   return [
     { label: "CPU", text: cpu.join(", ") },
@@ -5042,13 +5070,17 @@ function getsLines(plan, { width, env = process.env } = {}) {
       size: gbOf(unnamed),
     });
   const waiting = Number(plan?.deferredBytes) || 0;
+  // The two numbers say what they are: what downloads now, out of what the picks take on disk in all.
+  const all = Math.max(download, sum);
   rows.push({
     role: "Plan total",
     pick: offline
       ? `size not read (offline)${waiting > 0 ? `; ${gbOf(waiting)} waits for a network` : ""}`
-      : `download ${gbOf(download)}`,
+      : all - download >= 1e6
+        ? `download ${gbOf(download)} of ${gbOf(all)}; the rest is already on this PC`
+        : `download ${gbOf(download)}`,
     where: "",
-    size: offline ? "-" : gbOf(Math.max(download, sum)),
+    size: offline ? "-" : gbOf(all),
   });
   return [
     "What this PC gets",
@@ -7230,6 +7262,8 @@ function onnxruntimeGpuReady(env = process.env, deps = {}) {
     // The CUDA build (CUDAExecutionProvider) or the DirectML build (DmlExecutionProvider) is "the GPU build present": a
     // healthy DirectML wheel on a PC below driver 576 is not replaced on every run.
     const build = engineInstall.onnxRuntimeBuild(python, { ...deps, env });
+    // Not read in time is unknown (null), never "no GPU build": the plan does not install over what it could not read.
+    if (build.unreadable) return null;
     return build.gpu || build.directml === true;
   } catch {
     return null;
@@ -7773,7 +7807,7 @@ async function retryProbeGroups(root, env, record, options = {}) {
 async function measureThisPc(root, options = {}) {
   const env = options.env || process.env;
   const fresh = options.measure || measureThisPcFresh;
-  if (options.record === false) return fresh(root);
+  if (options.record === false) return confirmLine(await fresh(root), options);
   const remeasure = options.remeasure === true || String(env.FRIDAY_REMEASURE ?? "") === "1";
   if (remeasure) {
     // Asked once: the switch is spent for this process and for every process it starts.
@@ -7787,7 +7821,8 @@ async function measureThisPc(root, options = {}) {
     process.env.FRIDAY_CHECK_GPU = "0";
     if (await nvidiaMovedUnderRecord(recorded, options)) recorded = null;
   }
-  if (recorded) return (await retryProbeGroups(root, env, recorded, options)).facts;
+  if (recorded)
+    return confirmLine((await retryProbeGroups(root, env, recorded, options)).facts, options);
   // A measurement that just failed is not repeated by every reader: it waits out the cool-down.
   if (!remeasure) {
     try {
@@ -7814,13 +7849,39 @@ async function measureThisPc(root, options = {}) {
   } else {
     writePcRecord(root, env, { facts }, options);
   }
+  // The same confirmation as a recorded run: the measurement alone can leave the connection unknown (a Doctor run).
+  return confirmLine(facts, options);
+}
+
+/**
+ * The "Line" of the This PC block is the connection state. A record written before it was known keeps `online: null`,
+ * which printed "unknown" on every run after: the setup hosts are asked now (HTTPS through the system proxy and trust
+ * store) and the answer is put on the facts of this run. A measurement a caller supplied (tests) is left as it is.
+ */
+async function confirmLine(facts, options = {}) {
+  if (!facts || facts.probeFailed || options.measure) return facts;
+  if ((facts.network?.online ?? null) !== null) return facts;
+  try {
+    const seen = await electronModule.load("net-status.cjs").probeSetupHosts();
+    facts.network = {
+      ...(facts.network || {}),
+      online: seen.online,
+      ...(seen.online ? {} : { unreachable: seen.failed }),
+    };
+  } catch {
+    /* the line stays unknown only when the probe itself could not run */
+  }
   return facts;
 }
 
 async function measureThisPcFresh(root) {
   try {
     const hardware = electronModule.load("hardware.cjs");
-    const detected = await hardware.detectHardware({ root, capabilityGraceMs: 15000 });
+    const detected = await hardware.detectHardware({
+      root,
+      capabilityGraceMs: 15000,
+      capabilityOptions: { confirmUnknown: true },
+    });
     const facts = hardware.hardwareFacts(detected, { freeRamGb: os.freemem() / 1024 ** 3 });
     // The newest CUDA the display driver supports ("13.2"): kept with the record so setup-training asks nvidia-smi no more.
     const driverCuda = String(detected?.cuda?.driverCudaVersion ?? "");

@@ -340,8 +340,8 @@ const minRam = (id: string) => voiceModelFacts[id]?.minRamGb ?? 0;
 /**
  * The voice extras a fresh setup plans (the same table as `optionalPlanFor` in electron/voice-weights.cjs): the Roman
  * Hinglish ear on every profile, the Hindi Whisper backup when the speech budget carries it, the light Hindi voice from
- * 8 GB of RAM, and the large-v3-turbo weights a CPU PC benches before it may promote them. The two small denoisers are
- * not planned: nothing in the live capture reads them.
+ * 8 GB of RAM, FRIDAY Denoise and FRIDAY Speaker (17 MB together) on every profile, and the large-v3-turbo weights a CPU
+ * PC benches before it may promote them. The smaller Denoise Lite stays on demand.
  */
 function optionalPlanFor(
   total: number,
@@ -353,6 +353,7 @@ function optionalPlanFor(
   if (speechBudgetGb >= (voiceModelFacts["hindi-fallback-ear"]?.minRamGb ?? Infinity))
     ids.push("hindi-fallback-ear");
   if (total >= nominalGb(8)) ids.push("hindi-light-tts");
+  ids.push("denoise-dpdfnet", "speaker-wespeaker");
   if (benchCandidate)
     ids.push(STT_SIZE_MODEL[CPU_PROMOTION_SIZE] ?? "faster-whisper-large-v3-turbo");
   for (const id of tierIds) {
@@ -539,11 +540,13 @@ function planDecisions(input: {
   total: number;
 }): VoiceBudget["decisions"] {
   const { device, size, promotion, speechTier, total } = input;
-  const noLiveCapture =
-    "no live capture reads it (kernel/denoise_onnx.py is an A/B tool), so planning it would claim noise cleanup that does not run";
   const rows: VoiceBudget["decisions"] = [
-    { id: "denoise-gtcrn", role: "not-planned", reason: noLiveCapture },
-    { id: "denoise-dpdfnet", role: "not-planned", reason: noLiveCapture },
+    {
+      id: "denoise-gtcrn",
+      role: "not-planned",
+      reason:
+        "FRIDAY Denoise (DPDFNet) is the denoiser setup installs; this smaller one is the second choice and stays on demand",
+    },
     {
       id: "kokoro-82m",
       role: "not-planned",

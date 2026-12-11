@@ -114,7 +114,7 @@ describe("the owner of the closing blocks", () => {
     expect(notices.ownsSummary("setup", {})).toBe(true);
     expect(notices.ownsSummary("doctor", { FRIDAY_SUMMARY_OWNER: "setup" })).toBe(false);
     expect(notices.ownsSummary("setup", { FRIDAY_SUMMARY_OWNER: "setup" })).toBe(true);
-    const open = [{ id: "model:a", kind: "model", label: "a", reason: "HTTP 404" }];
+    const open = [{ id: "model:a", kind: "model", label: "a", reason: "HTTP 404", required: true }];
     const env = { FRIDAY_SUMMARY_OWNER: "setup" };
     expect(notices.summaryLines(open, { env })).toEqual([
       "[FRIDAY] 1 item(s) open, listed at the end",
@@ -411,7 +411,10 @@ describe("--result setup prints ONE table", () => {
     // only later items are open (WSL, a model): READY TO BUILD, with one Later line before it
     const later = notices.resultLines({ root: open, env: {} });
     expect(later.at(-1)).toBe("READY TO BUILD  npm run build:win");
-    expect(later.at(-2)).toBe("Later: 2 items install from FRIDAY > Install Manager / Models");
+    // WSL is an item only the owner can finish, so the line says so (the same words Doctor uses)
+    expect(later.at(-2)).toBe(
+      "Later: 2 items wait for you or install from FRIDAY > Install Manager / Models",
+    );
     expect(later.at(-3)).toBe("Downloaded this run 0 B");
     // a REQUIRED item open (a toolchain owner item) is NOT READY FOR BUILD with its fix, and the verdict is persisted
     notices.recordNotice(

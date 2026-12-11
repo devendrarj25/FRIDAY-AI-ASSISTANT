@@ -89,6 +89,17 @@ function captureLive(exe, args, opts = {}) {
 const OPTIONAL_ROW = /^OPTIONAL\s+/;
 
 /**
+ * One row of the runtime check as console text: the kernel's own row word (OPTIONAL) and its "optional - " lead are
+ * kernel vocabulary and never reach the console. A part that is not on this PC is a NOTICE line that names what stays in use.
+ */
+function plainRow(line) {
+  return String(line)
+    .replace(OPTIONAL_ROW, "NOTICE ")
+    .replace(/^(\S+\s+\S+\s+)optional - /i, "$1")
+    .replace(/\boptional - /gi, "");
+}
+
+/**
  * Lines of `voice_runtime.py --check` that mean a real problem right after setup fetched the files.
  * Every FAIL is one (but a disk reading, which can be unmeasurable on a locked-down PC), and so is the offline voice
  * (Supertonic) reported as not installed: it was just downloaded and the voice cannot speak offline without it.
@@ -100,7 +111,7 @@ function problemsIn(lines) {
   for (const line of lines) {
     const noVoice = /^OPTIONAL\s+local-tts\b/.test(line);
     if ((/^FAIL\s/.test(line) && !/^FAIL\s+disk/.test(line)) || noVoice) {
-      problems.push(`voice runtime: ${line.replace(/^(FAIL|OPTIONAL)\s+/, "")}`);
+      problems.push(`voice runtime: ${plainRow(line).replace(/^(FAIL|NOTICE)\s+/, "")}`);
     }
   }
   return problems;
@@ -110,7 +121,7 @@ function problemsIn(lines) {
 function notesIn(lines) {
   return lines
     .filter((line) => OPTIONAL_ROW.test(line) && !/^OPTIONAL\s+local-tts\b/.test(line))
-    .map((line) => line.replace(OPTIONAL_ROW, ""));
+    .map((line) => plainRow(line).replace(/^NOTICE\s+/, ""));
 }
 
 /**
@@ -140,7 +151,7 @@ function voiceSmoke({
     log("voice runtime check did not run");
     problems.push("the voice runtime check did not run");
   }
-  for (const line of lines) log(`voice runtime: ${line}`);
+  for (const line of lines) log(`voice runtime: ${plainRow(line)}`);
   problems.push(...problemsIn(lines));
   const notes = notesIn(lines);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-voice-"));
@@ -246,6 +257,7 @@ module.exports = {
   captureLive,
   problemsIn,
   notesIn,
+  plainRow,
   languageRowsOn,
   LANGUAGE_LINES,
 };

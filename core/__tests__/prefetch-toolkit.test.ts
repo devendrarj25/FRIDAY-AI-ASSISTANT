@@ -479,6 +479,45 @@ describe("toolkit run", () => {
     expect(src).toContain("if (strict()) for (const line of lines) console.error(line)");
   });
 
+  it("an update is shadowed only when the file PATH finds first answers older than the release", async () => {
+    const all = Object.fromEntries(
+      manifest.prefetch.map((row: { id: string }) => [
+        row.id,
+        row.id === ".NET SDK" ? "10.0.100" : "1.0.0",
+      ]),
+    );
+    all["SQLite"] = "3.53.4";
+    const wingetCopyDir = path.join(tmpdir(), "winget", "SQLite.SQLite_x");
+    const sqliteFile = path.join(wingetCopyDir, "sqlite3.exe");
+    const pathAnswer = (version: string) => ({
+      env: { ...win.env, PATH: wingetCopyDir },
+      exists: (file: string) => file === sqliteFile,
+      run: () => version + " 2026-12-01 abcdef",
+    });
+    const stub = fakeToolchain(all, { SQLite: "3.55.0" });
+    const lines: string[] = [];
+    async function once(version: string) {
+      lines.length = 0;
+      await toolkit.prefetchToolkit(path.join(tmpdir(), "friday-shadow"), {
+        ...win,
+        ...pathAnswer(version),
+        ledger: toolkit.memoryLedger(),
+        toolchain: stub,
+        progressLine,
+        log: (l: string) => lines.push(l),
+      });
+      return lines.join("\n").replace(/\n\s+/g, " ");
+    }
+    // The probe still says 3.53.4 (another copy), but the file PATH finds first is 3.55.0: not shadowed.
+    expect(await once("3.55.0")).not.toMatch(/shadowed/);
+    // The first file really is older: shadowed, and the message names that file and its version.
+    const text = await once("3.53.4");
+    expect(text).toMatch(
+      /shadowed +SQLite +3\.53\.4 +3\.55\.0 is installed, but 3\.53\.4 is found first on PATH/,
+    );
+    expect(text).toContain(sqliteFile);
+  });
+
   it("tries a newer release once: a shadowed or finished update is not downloaded on the next run", async () => {
     const all = Object.fromEntries(
       manifest.prefetch.map((row: { id: string }) => [
@@ -869,6 +908,26 @@ describe("a newer managed copy is used first", () => {
     const best = toolkit.preferNewestCopy("/friday", adb, null, deps);
     expect(best).toMatchObject({ dir: fresh, version: "37.0.3" });
     expect(env["PATH"]?.split(path.delimiter)[0]).toBe(fresh);
+  });
+
+  it("reads adb's package version line, not its protocol version (1.0.41)", () => {
+    const adb = manifest.prefetch.find(
+      (row: { id: string }) => row.id === "Android Platform Tools (adb)",
+    );
+    expect(adb.probe.versionPattern).toBeTruthy();
+    const pkgDir = path.join(tmpdir(), "adb-package", "platform-tools");
+    const run = () =>
+      "Android Debug Bridge version 1.0.41\nVersion 37.0.4-14304537\nInstalled as C:\\x\\adb.exe\n";
+    const deps = { exists: (exe: string) => exe === path.join(pkgDir, "adb.exe"), run };
+    expect(toolkit.versionIn(pkgDir, adb, deps)).toBe("37.0.4");
+    // An entry with no pattern keeps the first version number.
+    expect(toolkit.versionIn(pkgDir, { probe: { cmd: ["adb.exe"] } }, deps)).toBe("1.0.41");
+    const adbFront = toolkit.frontCopy(adb, {
+      env: { PATH: pkgDir },
+      exists: deps.exists,
+      run,
+    });
+    expect(adbFront).toEqual({ file: path.join(pkgDir, "adb.exe"), version: "37.0.4" });
   });
 
   it("names the older copy that wins on PATH and the step that fixes it", () => {

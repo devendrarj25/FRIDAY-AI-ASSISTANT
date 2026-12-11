@@ -297,3 +297,20 @@ describe("the sources print sizes and durations through the one helper", () => {
     expect(DURATION.test("`\\x1b[${code}m${text}\\x1b[0m`")).toBe(false);
   });
 });
+
+describe("words the console never prints", () => {
+  const source = (file: string) => readFileSync(path.join(repo, file), "utf8");
+  it("check:env prints KEPT for a planned row, never SKIPPED, and no row note says offered or skipped", () => {
+    const check = source("scripts/check-environment.cjs");
+    const stateOf = check.slice(
+      check.indexOf("const stateOf = (c) =>"),
+      check.indexOf("// The open rows"),
+    );
+    expect(stateOf).toContain('"KEPT"');
+    expect(stateOf).not.toContain("SKIPPED");
+    expect(source("scripts/doctor-probes.cjs")).not.toContain(
+      "it is offered in the Install Manager",
+    );
+    expect(source("scripts/env-registry.cjs")).not.toContain("compile check skipped");
+  });
+});

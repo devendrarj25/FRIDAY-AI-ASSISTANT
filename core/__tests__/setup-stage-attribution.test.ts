@@ -247,12 +247,12 @@ describe("the final check footer and the repeated count line", () => {
       FRIDAY_NOTICE_LIST_FILE: path.join(dir, "list.json"),
       FRIDAY_SUMMARY_OWNER: "setup",
     };
-    const two = [item("model:a"), item("model:b")];
+    const two = [item("model:a", { required: true }), item("model:b", { required: true })];
     const line = "[FRIDAY] 2 item(s) open, listed at the end";
     expect(notices.summaryLinesOnce(two, { env, owner: "" })).toEqual([line]);
     expect(notices.summaryLinesOnce(two, { env, owner: "" })).toEqual([]);
-    expect(notices.summaryLinesOnce([...two, item("model:c")], { env, owner: "" })).toEqual([
-      "[FRIDAY] 3 item(s) open, listed at the end",
-    ]);
+    expect(
+      notices.summaryLinesOnce([...two, item("model:c", { required: true })], { env, owner: "" }),
+    ).toEqual(["[FRIDAY] 3 item(s) open, listed at the end"]);
   });
 });

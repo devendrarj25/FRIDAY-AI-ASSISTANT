@@ -56,6 +56,41 @@ describe("setup-notices laterLines", () => {
   });
 });
 
+describe("a pending Windows restart is a later item the owner finishes", () => {
+  const restart = {
+    id: "restart-pending",
+    kind: "other",
+    label: "Windows restart pending",
+    reason: "Windows is waiting for a restart",
+    state: "needs-you",
+    owner: true,
+  };
+  it("names the action, not an Install Manager id", () => {
+    const lines: string[] = notices.laterLines([restart], { env: { FRIDAY_COLUMNS: "100" } });
+    expect(lines[0]).toBe("[FRIDAY] Waiting for you:");
+    expect(lines[1]).toBe(
+      "[FRIDAY]   - Windows restart pending: restart Windows, then start the build",
+    );
+    expect(lines.join("\n")).not.toContain("Install Manager");
+    const mixed: string[] = notices.laterLines([
+      restart,
+      later("voice:wake-embed", "Wake word model"),
+    ]);
+    expect(mixed[0]).toBe(`[FRIDAY] Later, in ${WHERE}:`);
+    expect(mixed.join("\n")).toContain("- Wake word model (wake-embed)");
+    expect(notices.isOwnerOnly(later("model:a", "A", { owner: true }))).toBe(false);
+  });
+  it("Doctor passes and says it waits for the owner, with no NOTICE row for a slice of later items only", async () => {
+    const { text, flat, result } = await run([restart]);
+    expect(text).toContain("restart Windows, then start the build");
+    expect(flat).toContain(
+      "DOCTOR PASS - FRIDAY is ready to build and run: every required item is fine. 1 item waits for you (listed above).",
+    );
+    expect(flat).not.toContain("installs later");
+    expect(result.ok).toBe(true);
+  });
+});
+
 describe("Doctor with later items only", () => {
   it("prints the later list, counts no notice, and says the required items are fine", async () => {
     const { text, flat, result } = await run([

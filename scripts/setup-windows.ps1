@@ -1584,6 +1584,11 @@ function Install-WingetPackage([string]$PackageId, [string]$Version = '') {
   Invoke-WingetQuiet $installArgs "winget install $PackageId"
   $code = $LASTEXITCODE
   $exitKind = Get-InstallerExitKind $code
+  # An update (Ensure-Tool asked for a newer version than the installed one): 0x8A15002B (no applicable update) and 0x8A150061
+  # (already installed) both say winget has nothing newer. That is no install result: the next official method runs at once.
+  if ($script:ToolMustImprove -and ($code -eq -1978335189 -or $code -eq -1978335135)) {
+    throw "winget has nothing newer for $PackageId (exit code $code)"
+  }
   $wingetRow = "winget finished for $PackageId with exit code $code after $(Format-Elapsed (((Get-Date) - $wingetStarted).TotalSeconds))"
   if ($code -eq 0) { Write-DoneRow "$wingetRow (installed)" }
   elseif ($code -eq -1978335189 -or $code -eq -1978335135) { Write-DoneRow "$wingetRow (already installed)" }
@@ -1777,7 +1782,8 @@ function Get-PythonSeries {
 }
 
 function Install-PythonDirect {
-  $series = @(Get-PythonSeries)
+  # An update of the installed series (Ensure-Tool sets ToolUpdateSeries) asks python.org for that series only.
+  $series = if ($script:ToolUpdateSeries) { @($script:ToolUpdateSeries) } else { @(Get-PythonSeries) }
   $candidates = @()
   $listRead = $false
   $tried = 0
@@ -1809,6 +1815,10 @@ function Install-PythonDirect {
     Install-Package $file @('/quiet', 'InstallAllUsers=0', 'PrependPath=1', 'Include_pip=1', 'Include_test=0') @('Python Software Foundation')
     return
   }
+  # The supported floor is an install of a missing Python, never a way to update an installed series.
+  if ($script:ToolUpdateSeries) {
+    throw "python.org has no newer $($script:ToolUpdateSeries) release that could be installed ($(if ($listRead) { "$tried downloads failed" } else { 'its release list could not be read' }))"
+  }
   $floor = $Versions.pythonMinimum
   $reason = if (-not $listRead) { 'the newest-release list of python.org could not be read' }
     elseif ($tried -eq 0) { 'the newest-release list of python.org named no usable release' }
@@ -1837,6 +1847,10 @@ function Get-ResponseHeader($Response, [string]$Name) {
 }
 
 $script:GitHubApiLimited = $false
+# Set by Ensure-Tool while its methods run an update of an installed copy: ToolMustImprove = only a newer version counts,
+# ToolUpdateSeries = the series (3.14) of that copy, the only series a Python update may use.
+$script:ToolMustImprove = $false
+$script:ToolUpdateSeries = ''
 
 # The newest release of a public repository read from github.com instead of the API: the 'latest' redirect names the tag, and
 # the release's file list (expanded_assets, up to 4 pages) names each file and, where the page shows it, its SHA-256. The
@@ -2876,7 +2890,13 @@ function Ensure-Tool(
   } else {
     Write-Step "$Label not found - installing the latest stable release"
   }
+  # An update of the installed series: only methods that can produce a newer release of that series run. A method of
+  # another series (a Series key on the method) can never satisfy it and is not run.
+  $updateSeries = if ($mustImprove -and $found -match '^(\d+\.\d+)\.') { $Matches[1] } else { '' }
+  $script:ToolMustImprove = [bool]$mustImprove
+  $script:ToolUpdateSeries = if ($Item -eq 'python') { $updateSeries } else { '' }
   foreach ($method in $Methods) {
+    if ($updateSeries -and $method.Series -and "$($method.Series)" -ne $updateSeries) { continue }
     Write-Step "$Label - trying $($method.Label)"
     try {
       & $method.Action
@@ -2885,6 +2905,8 @@ function Ensure-Tool(
       # An update counts only when the version that answers is newer than the one it started from.
       $improved = (-not $mustImprove) -or ($verified -and ((Compare-ToolVersion $verified $found) -gt 0))
       if ((Test-SupportedVersion $verified $MinimumVersion) -and $improved) {
+        $script:ToolMustImprove = $false
+        $script:ToolUpdateSeries = ''
         Write-Step "$Label $verified installed and verified via $($method.Label)"
         $script:ToolsInstalled++
         Clear-Notice (Get-NoticeId $Label)
@@ -2897,6 +2919,8 @@ function Ensure-Tool(
       Write-MethodFailure $method.Label $_.Exception.Message
     }
   }
+  $script:ToolMustImprove = $false
+  $script:ToolUpdateSeries = ''
   # An update that no method could finish leaves the working copy in place: a notice, never a stop.
   if ($mustImprove) {
     Stop-OrNotice "$Label $found is installed, but the newest release $($decision.newest) could not be installed by any official method. Update it from the official source (see INSTALL.md) and run setup again." '' (Get-NoticeId $Label) $Label
@@ -3262,7 +3286,7 @@ try {
   $pythonMethods = New-Object System.Collections.Generic.List[object]
   foreach ($series in $pythonSeries) {
     $wingetId = "Python.Python.$series"
-    $pythonMethods.Add(@{ Label = "official winget package ($wingetId)"; Action = [scriptblock]::Create("Install-WingetPackage '$wingetId'") })
+    $pythonMethods.Add(@{ Label = "official winget package ($wingetId)"; Series = "$series"; Action = [scriptblock]::Create("Install-WingetPackage '$wingetId'") })
   }
   $pythonMethods.Add(@{ Label = 'official python.org installer download'; Action = { Install-PythonDirect } })
   Ensure-Tool 'Python' 'py.exe' @('-3', '--version') $Versions.pythonMinimum $pythonMethods.ToArray() $pythonIds $true 'python' $pythonTarget
@@ -3510,7 +3534,7 @@ try {
   & node.exe scripts\prefetch-models.cjs --plan --delta --scope models
   Write-Step 'Fetching the two chat models (fast and best) and the memory model'
   Write-Step 'A small fallback chat model comes only if one cannot be fetched'
-  & node.exe scripts\setup-python.cjs --phase ollama-models,local-models
+  & node.exe scripts\setup-python.cjs --phase 'ollama-models,local-models'
   if ($LASTEXITCODE -ne 0) { Stop-OrFailed 'The chat models could not be set up' 'model:chat-models' 'Chat models' } else { Clear-Notice 'model:chat-models' }
   # The candidate models are not part of any PC's plan (R10) and are not a phase of setup-python.cjs. Only the owner's
   # override (-Candidates or FRIDAY_SETUP_CANDIDATES=1) fetches them here, last, through their own phase of

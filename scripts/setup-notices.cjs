@@ -82,7 +82,7 @@ function normalise(entry, now) {
     // The Install Manager or Models row that finishes it, when there is one.
     installManagerId: cleanText(entry.installManagerId || "", 120),
     // The command that repairs it from a terminal.
-    repair: cleanText(entry.repair || "npm run doctor", 120),
+    repair: cleanText(entry.repair || "npm run doctor", 300),
     at: cleanText(entry.at || now, 40),
     // An item the owner never needed (off by default, optional): kept out of the failure count and the NOTICE rows.
     ...(entry.optional === true ? { optional: true } : {}),
@@ -271,16 +271,37 @@ function childSummaryLine(count) {
   return `${PREFIX} ${count} item(s) open, listed at the end`;
 }
 
+/** The line for what FRIDAY installs later: informational, never part of the open count; it has its own heading at the end. */
+function childLaterLine(count) {
+  return `${PREFIX} ${count} item(s) for later in ${WHERE}, listed at the end`;
+}
+
+/**
+ * The two counts a child prints, split the way the closing lists split them: `open` is every real failure the build or the
+ * running app needs (the blocker and notice rows listed under "open"), `later` the real failures FRIDAY installs later (the
+ * "Later" list). An item is counted once; one that is not a fault is in neither. Pure.
+ */
+function openAndLater(notices, env = process.env) {
+  const real = dedupeNotices(countableNow(notices, env)).filter(isRealFailure);
+  const open = real.filter((item) => categories.blocksBuild(item, env)).length;
+  return { open, later: real.length - open };
+}
+
 /**
  * The child line of a step, printed only when the open count CHANGED since the last child line of this command: every step
  * of a setup run would otherwise repeat "9 item(s) open" after each of its lines. The last count is kept next to the
  * command's shared list file (FRIDAY_NOTICE_LIST_FILE, `<file>.open`); without that file (a step run alone) it always
  * prints. A count of 0 prints nothing. Best effort.
  */
-function childSummaryLines(count, { env = process.env } = {}) {
-  if (!(count > 0)) return [];
+function childSummaryLines(count, { env = process.env, later = 0 } = {}) {
+  const laterCount = later > 0 ? later : 0;
+  const shown = (counted) => [
+    ...(counted > 0 ? [childSummaryLine(counted)] : []),
+    ...(laterCount > 0 ? [childLaterLine(laterCount)] : []),
+  ];
+  if (!(count > 0) && !(laterCount > 0)) return [];
   const file = String((env && env.FRIDAY_NOTICE_LIST_FILE) || "");
-  if (!file) return [childSummaryLine(count)];
+  if (!file) return shown(count);
   const memo = `${file}.open`;
   // The memo belongs to one run: it names the list file's creation time, so a later run that reuses the same process id
   // (and file name) never inherits an older count; a memo whose list file is gone is removed.
@@ -290,7 +311,7 @@ function childSummaryLines(count, { env = process.env } = {}) {
   } catch {
     /* no list file yet */
   }
-  const stamp = `${count}@${born}`;
+  const stamp = `${count}+${laterCount}@${born}`;
   try {
     if (fs.readFileSync(memo, "utf8") === stamp) return [];
   } catch {
@@ -311,7 +332,7 @@ function childSummaryLines(count, { env = process.env } = {}) {
   } catch {
     /* the memo is best effort: the line may then repeat */
   }
-  return [childSummaryLine(count)];
+  return shown(count);
 }
 
 /**
@@ -325,8 +346,8 @@ function summaryLines(
   const list = (notices || []).map((entry) => normalise(entry, "")).filter(Boolean);
   if (!list.length) return [];
   if (!ownsSummary(owner, env)) {
-    const open = dedupeNotices(countableNow(list, env)).filter(isRealFailure).length;
-    return childSummaryLines(open, { env });
+    const { open, later } = openAndLater(list, env);
+    return childSummaryLines(open, { env, later });
   }
   const lineOf = (item) =>
     `${PREFIX}   - ${item.label}: ${item.reason}${item.installManagerId ? ` (${item.installManagerId})` : ""}`;
@@ -374,6 +395,32 @@ function laterHintOf(entry) {
   return id.includes(":") ? id.slice(id.indexOf(":") + 1) : id;
 }
 
+/** Item ids only the owner can finish (never an Install Manager row): a restart, free disk, a busy port, long paths, winget. */
+const OWNER_ONLY_ID = /^(?:restart-pending|disk(?::[\w-]+)?|port-[\w-]+|long-paths|winget)$/i;
+
+/** True for an owner-only id, with or without a `kind:` prefix. */
+const ownerIdOf = (id) =>
+  OWNER_ONLY_ID.test(id) || OWNER_ONLY_ID.test(String(id).replace(/^[a-z]+:/i, ""));
+
+/** True when only the owner can finish the item, so the later list names the action and not an Install Manager id. */
+function isOwnerOnly(entry) {
+  const item = normalise(entry, "");
+  if (!item) return false;
+  return (
+    ownerIdOf(item.id) ||
+    item.state === "needs-you" ||
+    (item.owner === true && !item.installManagerId && !["model", "voice"].includes(item.kind))
+  );
+}
+
+/** What the owner does for an owner-only item: its own repair when it has one, a restart in words, else the reason. */
+function ownerActionOf(item) {
+  if (/(?:^|:)restart-pending$/i.test(item.id)) return "restart Windows, then start the build";
+  const own = String(item.repair || "").trim();
+  if (own && own !== "npm run doctor") return own;
+  return item.reason;
+}
+
 /**
  * The short list of what FRIDAY installs later: a heading and one line per item (its label and the Install Manager id),
  * with no reason and no command. [] when there is none. Never part of any NOTICE or STILL BROKEN count.
@@ -383,8 +430,15 @@ function laterLines(list, { env = process.env } = {}) {
   if (!items.length) return [];
   const width = consoleTable.lineWidth(env);
   return [
-    `${PREFIX} Later, in ${WHERE}:`,
+    `${PREFIX} ${items.every(isOwnerOnly) ? "Waiting for you" : `Later, in ${WHERE}`}:`,
     ...items.flatMap((item) => {
+      // An item only the owner can finish names the action, never an Install Manager id.
+      if (isOwnerOnly(item))
+        return wrap(
+          `${PREFIX}   - ${item.label}: ${ownerActionOf(item)}`,
+          width,
+          `${PREFIX}     `.length,
+        );
       const hint = laterHintOf(item);
       return wrap(
         `${PREFIX}   - ${item.label}${hint && hint !== item.label ? ` (${hint})` : ""}`,
@@ -446,11 +500,8 @@ function summaryLinesOnce(
   const real = items.filter(isRealFailure);
   const lines = [];
   if (real.length && !ownsSummary(owner, env)) {
-    lines.push(
-      ...childSummaryLines(dedupeNotices(countableNow(real, env)).filter(isRealFailure).length, {
-        env,
-      }),
-    );
+    const { open, later } = openAndLater(real, env);
+    lines.push(...childSummaryLines(open, { env, later }));
   } else if (real.length) {
     const shared = listedByCommand(env);
     if (real.every((item) => listedHere.has(item.id) || shared.ids.has(item.id))) {
@@ -566,6 +617,9 @@ function nextFor(item, state, stage) {
   const repair = String(item.repair || "").trim();
   // An item with its own retry command (the ONNX Runtime GPU build) keeps it; every other later item is installed by FRIDAY.
   if (NOTICE_ONLY[String(item.id || "").toLowerCase()]) return NOTICE_ONLY[item.id.toLowerCase()];
+  // A later item only the owner can finish (a restart, free disk) names the action, never the Install Manager.
+  if (state === "NOTICE" && isOwnerOnly(item) && !categories.blocksBuild(item))
+    return ownerActionOf(item);
   if (state !== "NEEDS YOU" && state !== "SKIPPED" && item.id && !categories.blocksBuild(item))
     return LATER_NEXT;
   // The bare `npm run doctor` and `npm run setup` are not a repair of one item: the stage's own command is named instead.
@@ -593,6 +647,7 @@ function reasonOfNotice(entry) {
     next: nextFor(item, state, at),
     at,
     cls: categories.requirementOf(item),
+    ...(isOwnerOnly(item) ? { owner: true } : {}),
   };
 }
 
@@ -679,6 +734,7 @@ function resultModel({
         next: nextFor(item, state, stage.n),
         at: stage.n,
         cls: categories.requirementOf(item),
+        ...(isOwnerOnly(item) ? { owner: true } : {}),
       });
     }
     // Failures the stage counted that no notice names: one row for the rest, so the number is never unexplained.
@@ -1144,10 +1200,13 @@ module.exports = {
   childSummaryLine,
   countableNow,
   childSummaryLines,
+  childLaterLine,
+  openAndLater,
   stageOf,
   summaryLines,
   summaryLinesOnce,
   laterLines,
+  isOwnerOnly,
   laterHintOf,
   itemState,
   resultModel,

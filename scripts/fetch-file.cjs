@@ -894,6 +894,7 @@ async function main(argv) {
   if (argv.includes("--bundle")) return bundle(argv);
   if (argv.includes("--files")) return files(argv);
   if (argv.includes("--lock-wheels")) return lockWheels(argv);
+  if (argv.includes("--wheel-plan")) return wheelPlan(argv);
   const url = argValue(argv, "--url");
   const out = argValue(argv, "--out");
   const label = argValue(argv, "--label") || path.basename(out || "download");
@@ -1213,46 +1214,88 @@ async function lockWheels(argv) {
   const lock = argValue(argv, "--lock-wheels");
   const outDir = argValue(argv, "--out-dir");
   const indexes = argValues(argv, "--index").map((u) => u.replace(/\/+$/, ""));
-  let entries = null;
+  let text = null;
   try {
-    entries = lockEntries(fs.readFileSync(lock, "utf8"));
+    text = fs.readFileSync(lock, "utf8");
   } catch {
-    entries = null;
+    text = null;
   }
-  if (!entries || !outDir || !indexes.length || indexes.some((u) => !/^https:\/\//i.test(u))) {
+  if (text === null || !outDir || !indexes.length || indexes.some((u) => !/^https:\/\//i.test(u))) {
     process.stderr.write(
       "usage: node scripts/fetch-file.cjs --lock-wheels <lock> --out-dir <dir> --python-tag cp314 --platform-tag win_amd64 [--free-threaded] --index <https simple index>... [--list <file>]\n",
     );
     return 2;
   }
-  // Without the environment's own interpreter tag and platform nothing is fetched ahead: a wheel the environment cannot
-  // install (another Python ABI, another platform, the free-threaded build) is never downloaded; uv fetches its own.
-  const tags = {
-    python: String(argValue(argv, "--python-tag") || "").toLowerCase(),
-    platform: String(argValue(argv, "--platform-tag") || "").toLowerCase(),
-    freeThreaded: argv.includes("--free-threaded"),
-  };
-  if (!/^cp\d{2,}$/.test(tags.python) || !tags.platform) {
-    process.stderr.write(
-      "[FRIDAY] large wheels: the environment's Python tag and platform are not known, so nothing is fetched ahead\n",
-    );
-    const emptyList = argValue(argv, "--list") || path.join(outDir, "prefetched.txt");
-    fs.mkdirSync(path.dirname(emptyList), { recursive: true });
-    fs.writeFileSync(emptyList, "");
-    return 0;
-  }
-  if (proxyConfigured() && !proxyUsable()) return 3;
-  const big = entries.filter((e) =>
-    /^(torch|torchvision|torchaudio|triton|nvidia-.+)$/.test(e.name),
+  return fetchWheelGroups(
+    [
+      {
+        lockText: text,
+        python: String(argValue(argv, "--python-tag") || "").toLowerCase(),
+        platform: String(argValue(argv, "--platform-tag") || "").toLowerCase(),
+        freeThreaded: argv.includes("--free-threaded"),
+        indexes,
+        list: argValue(argv, "--list") || path.join(outDir, "prefetched.txt"),
+      },
+    ],
+    outDir,
   );
+}
+
+/**
+ * The one download plan of every training kit: `--wheel-plan <plan.json>` where the file holds
+ * `{ outDir, groups: [{ lock, python, platform, freeThreaded, indexes, list }] }`, one group per wheel set (a kit's lock, or
+ * the CUDA torch of a kit). Every distinct large wheel (by file name, so the cp314 and the cp313 torch are two files and the
+ * same torch two kits use is one) is fetched ahead together, side by side, under one board into the shared folder; each
+ * group's list then names the lock lines of its own wheels.
+ */
+async function wheelPlan(argv) {
+  let plan = null;
+  try {
+    plan = JSON.parse(fs.readFileSync(argValue(argv, "--wheel-plan"), "utf8"));
+  } catch {
+    plan = null;
+  }
+  const groups = Array.isArray(plan?.groups) ? plan.groups : [];
+  if (!plan || !plan.outDir || !groups.length) {
+    process.stderr.write("usage: node scripts/fetch-file.cjs --wheel-plan <plan.json>\n");
+    return 2;
+  }
+  const loaded = groups.map((g) => {
+    let lockText = "";
+    try {
+      lockText = fs.readFileSync(g.lock, "utf8");
+    } catch {
+      lockText = "";
+    }
+    return {
+      lockText,
+      python: String(g.python || "").toLowerCase(),
+      platform: String(g.platform || "").toLowerCase(),
+      freeThreaded: Boolean(g.freeThreaded),
+      indexes: (g.indexes || []).map((u) => String(u).replace(/\/+$/, "")),
+      list: g.list,
+    };
+  });
+  return fetchWheelGroups(loaded, plan.outDir);
+}
+
+/** The lock entries that are large wheels (the torch family, triton, nvidia-*). */
+const isLargeWheel = (name) => /^(torch|torchvision|torchaudio|triton|nvidia-.+)$/.test(name);
+
+/**
+ * The wheels one group needs, found on its indexes by SHA-256 and the group's tags: `{ rows, kept }` (`kept` the lock
+ * entries that have a wheel, for the group's list). `page(url)` reads an index page (cached by the caller).
+ */
+async function resolveGroupWheels(group, outDir, page) {
+  const tags = { python: group.python, platform: group.platform, freeThreaded: group.freeThreaded };
   const rows = [];
   const kept = [];
-  for (const entry of big) {
+  for (const entry of lockEntries(group.lockText).filter((e) => isLargeWheel(e.name))) {
     let hit = null;
-    for (const base of indexes) {
+    for (const base of group.indexes) {
       try {
-        const page = `${base}/${entry.name}/`;
-        hit = wheelLinks(await pageText(page), page, entry.hashes, tags)[0] || null;
+        const url = `${base}/${entry.name}/`;
+        hit = wheelLinks(await page(url), url, entry.hashes, tags)[0] || null;
       } catch {
         hit = null; // this index does not answer or does not list it: the next one is asked
       }
@@ -1263,17 +1306,49 @@ async function lockWheels(argv) {
     rows.push({ url: hit.url, out: path.join(outDir, file), sha256: hit.sha256, label: file });
     kept.push(entry);
   }
+  return { rows, kept };
+}
+
+/**
+ * Groups of wheels fetched ahead in ONE run: the distinct files of all groups go through the pool together (a file two
+ * groups need once), then each group's list is written. Without a group's interpreter tag and platform nothing is fetched
+ * for it (a wheel the environment cannot install is never downloaded; uv fetches its own) and its list is empty.
+ */
+async function fetchWheelGroups(groups, outDir, { page = pageText, fetch = fetchList } = {}) {
+  const pages = new Map();
+  const cached = (url) => {
+    if (!pages.has(url)) pages.set(url, page(url));
+    return pages.get(url);
+  };
+  const known = groups.filter((g) => /^cp\d{2,}$/.test(g.python) && g.platform);
+  if (known.length < groups.length) {
+    process.stderr.write(
+      "[FRIDAY] large wheels: the environment's Python tag and platform are not known, so nothing is fetched ahead\n",
+    );
+  }
+  if (known.length && proxyConfigured() && !proxyUsable()) return 3;
+  const wanted = new Map();
+  const found = new Map();
+  for (const group of known) {
+    const { rows, kept } = await resolveGroupWheels(group, outDir, cached);
+    for (const row of rows) if (!wanted.has(row.out)) wanted.set(row.out, row);
+    found.set(group, kept);
+  }
   fs.mkdirSync(outDir, { recursive: true });
-  const code = rows.length ? await fetchList(rows) : 0;
+  const code = wanted.size ? await fetch([...wanted.values()]) : 0;
   if (code !== 0) return code;
-  const listFile = argValue(argv, "--list") || path.join(outDir, "prefetched.txt");
-  fs.mkdirSync(path.dirname(listFile), { recursive: true });
-  fs.writeFileSync(
-    listFile,
-    kept
-      .map((e) => `${e.name}==${e.version} ${e.hashes.map((h) => `--hash=sha256:${h}`).join(" ")}`)
-      .join("\n") + (kept.length ? "\n" : ""),
-  );
+  for (const group of groups) {
+    const kept = found.get(group) || [];
+    fs.mkdirSync(path.dirname(group.list), { recursive: true });
+    fs.writeFileSync(
+      group.list,
+      kept
+        .map(
+          (e) => `${e.name}==${e.version} ${e.hashes.map((h) => `--hash=sha256:${h}`).join(" ")}`,
+        )
+        .join("\n") + (kept.length ? "\n" : ""),
+    );
+  }
   return 0;
 }
 
@@ -1332,6 +1407,8 @@ module.exports = {
   wheelLinks,
   wheelFitRank,
   lockWheels,
+  wheelPlan,
+  fetchWheelGroups,
   fetchList,
   downloadSlots,
   argValues,

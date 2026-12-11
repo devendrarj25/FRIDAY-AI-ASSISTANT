@@ -120,7 +120,10 @@ describe("the closing table has eleven rows", () => {
     expect(cell("Voice packs and models")).toBe("1");
     expect(cell("Agent tools")).toBe("1");
     // only FFmpeg (the toolchain) is required: NOT READY FOR BUILD with its fix; WSL and the voice item install later
-    expect(lines.at(-3)).toBe("Later: 2 items install from FRIDAY > Install Manager / Models");
+    // WSL is the owner's to enable, the voice item installs from the Install Manager: the line says both
+    expect(lines.at(-3)).toBe(
+      "Later: 2 items wait for you or install from FRIDAY > Install Manager / Models",
+    );
     expect(lines.at(-2)).toBe("NOT READY FOR BUILD  1 required item open (listed above)");
     expect(lines.at(-1)).toMatch(/^Fix: FFmpeg: /);
   });

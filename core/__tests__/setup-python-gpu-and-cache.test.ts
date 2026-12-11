@@ -81,8 +81,36 @@ describe("an installed GPU ONNX Runtime is kept", () => {
     }
   });
 
+  it("leaves the CPU wheel out of a resolved closure beside a GPU or DirectML build only", () => {
+    const report = {
+      version: "1",
+      install: [
+        { metadata: { name: "onnxruntime", version: "1.32.0" } },
+        { metadata: { name: "coloredlogs", version: "15.0.1" } },
+        { metadata: { name: "onnxruntime-extensions", version: "0.1" } },
+      ],
+    };
+    for (const wheel of ["onnxruntime-gpu", "onnxruntime-directml"]) {
+      const held = runtime.onnxRuntimesIn([{ name: wheel, version: "1.32.0" }]);
+      const out = runtime.withoutPlainOnnxRuntime(report, held);
+      expect(out.install.map((i: any) => i.metadata.name)).toEqual([
+        "coloredlogs",
+        "onnxruntime-extensions",
+      ]);
+      expect(report.install).toHaveLength(3);
+    }
+    // No GPU build (CPU only, or nothing): the plain wheel is the one to install.
+    for (const none of [
+      runtime.onnxRuntimesIn([]),
+      runtime.onnxRuntimesIn([{ name: "onnxruntime", version: "1.31.1" }]),
+    ]) {
+      expect(runtime.withoutPlainOnnxRuntime(report, none)).toBe(report);
+    }
+    expect(setup).toContain("runtime.withoutPlainOnnxRuntime(report, onnxBefore)");
+  });
+
   it("is wired in setup-python: detected before the first install, filtered, restored after", () => {
-    const before = setup.indexOf("const onnxBefore = installedOnnxRuntimes();");
+    const before = setup.indexOf("\nonnxBefore = installedOnnxRuntimes();");
     expect(before).toBeGreaterThan(-1);
     expect(before).toBeLessThan(setup.indexOf("let installed = installWithMethods"));
     expect(setup).toContain('"--format=json"');
@@ -91,7 +119,7 @@ describe("an installed GPU ONNX Runtime is kept", () => {
     // The one-by-one fallback skips the plain wheel too.
     expect(setup).toContain("for (const pin of capInstall)");
     const restore = fn(setup, "function restoreGpuOnnxRuntime()");
-    expect(restore).toContain("if (!onnxBefore.gpu.length) return;");
+    expect(restore).toContain("if (!onnxBefore || !onnxBefore.gpu.length) return;");
     expect(restore).toContain('"uninstall"');
     expect(restore).toContain('"--force-reinstall", "--no-deps"');
     // It runs after the capability list (runtimes phase), and before the chroma model is fetched (local-models phase).
@@ -99,6 +127,32 @@ describe("an installed GPU ONNX Runtime is kept", () => {
     expect(call).toBeGreaterThan(setup.indexOf("capInstall"));
     expect(call).toBeLessThan(setup.indexOf("function fetchMemoryModel()"));
     expect(call).toBeLessThan(setup.indexOf("function finishRun()"));
+  });
+
+  it("is set before the first pip action of every road, so the --pip-check and model-phase roads never read it unset", () => {
+    // `let onnxBefore` is declared before the --pip-check branch: a const set at line ~1100 was in its temporal dead zone there.
+    const declared = setup.indexOf("let onnxBefore = null;");
+    expect(declared).toBeGreaterThan(-1);
+    expect(declared).toBeLessThan(setup.indexOf('process.argv.includes("--pip-check")'));
+    expect(setup).not.toContain("const onnxBefore");
+    const pipCheck = setup.slice(
+      setup.indexOf('process.argv.includes("--pip-check")'),
+      setup.indexOf('if (!wantsPhase("runtimes")) {'),
+    );
+    expect(pipCheck.indexOf("onnxBefore = installedOnnxRuntimes();")).toBeGreaterThan(-1);
+    expect(pipCheck.indexOf("onnxBefore = installedOnnxRuntimes();")).toBeLessThan(
+      pipCheck.indexOf("pipConsistencyStep("),
+    );
+    expect(pipCheck.indexOf("restoreGpuOnnxRuntime();")).toBeGreaterThan(
+      pipCheck.indexOf("pipConsistencyStep("),
+    );
+    // The model-phase and the verified-stamp roads set it before finishRun(), which restores the GPU build before it returns.
+    const early = setup.slice(
+      setup.indexOf('if (!wantsPhase("runtimes")) {'),
+      setup.indexOf("const stillVerified"),
+    );
+    expect(early).toContain("onnxBefore = installedOnnxRuntimes();");
+    expect(fn(setup, "function finishRun()")).toContain("restoreGpuOnnxRuntime();");
   });
 });
 

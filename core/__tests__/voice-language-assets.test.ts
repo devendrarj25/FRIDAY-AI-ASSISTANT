@@ -115,18 +115,20 @@ describe("the optional planned set follows the PC", () => {
 
   it("every profile, the lite one too, plans the Roman Hinglish ear", () => {
     expect(weights.budgetFor(4, 3, 0).profile).toBe("balanced");
-    expect(optional(4, 3)).toEqual(["hinglish-ear"]);
+    expect(optional(4, 3)).toEqual(["hinglish-ear", "denoise-dpdfnet", "speaker-wespeaker"]);
     expect(optional(3, 2)).toContain("hinglish-ear");
     expect(optional(16, 10)).toContain("hinglish-ear");
   });
 
-  it("the Hindi Whisper backup needs the speech budget, the light Hindi voice needs 8 GB, no denoiser is planned", () => {
-    // 16 GB CPU-only: the language models and the best ears of its tier. No denoisers (nothing in the live capture reads
-    // them) and no turbo (a 16 GB CPU PC never benches it).
+  it("the Hindi Whisper backup needs the speech budget, the light Hindi voice needs 8 GB, FRIDAY Denoise and FRIDAY Speaker go on every PC, Denoise Lite stays on demand", () => {
+    // 16 GB CPU-only: the language models and the best ears of its tier. FRIDAY Denoise and FRIDAY Speaker (the two helpers
+    // the voice check reads), not Denoise Lite, and no turbo (a 16 GB CPU PC never benches it).
     expect(optional(16, 10)).toEqual([
       "hinglish-ear",
       "hindi-fallback-ear",
       "hindi-light-tts",
+      "denoise-dpdfnet",
+      "speaker-wespeaker",
       // the best ears of the T16 speech plan (electron/voice-weights.cjs speechTierPlan), each carried by the speech budget
       "parakeet-ear",
       // the derived Roman Hinglish best ear: a prefetch job now exists for it (the Install Manager route)
@@ -135,10 +137,16 @@ describe("the optional planned set follows the PC", () => {
     ]);
     for (const total of [4, 8, 16, 32]) {
       expect(optional(total, 5)).not.toContain("denoise-gtcrn");
-      expect(optional(total, 5)).not.toContain("denoise-dpdfnet");
+      expect(optional(total, 5)).toContain("denoise-dpdfnet");
+      expect(optional(total, 5)).toContain("speaker-wespeaker");
     }
-    // 6 GB: base on the lite profile, a 1 GB speech budget carries the 0.8 GB backup, no light voice, no denoisers.
-    expect(optional(6, 4)).toEqual(["hinglish-ear", "hindi-fallback-ear"]);
+    // 6 GB: base on the lite profile, a 1 GB speech budget carries the 0.8 GB backup, no light voice, the two helpers.
+    expect(optional(6, 4)).toEqual([
+      "hinglish-ear",
+      "hindi-fallback-ear",
+      "denoise-dpdfnet",
+      "speaker-wespeaker",
+    ]);
     // 8 GB: the TOTAL decides, so little free memory plans exactly what plenty plans (backup and light voice both).
     expect(weights.budgetFor(8, 1.5, 0).speechBudgetGb).toBe(
       weights.budgetFor(8, 5, 0).speechBudgetGb,
@@ -216,9 +224,13 @@ describe("the voice plan carries them as optional items with a fallback", () => 
     expect(plan.lines.join("\n")).not.toMatch(/optional/i);
   });
 
-  it("the lite PC keeps only the 78 MB Hinglish ear, the backup does not fit a full disk and says why", () => {
+  it("the lite PC keeps the 78 MB Hinglish ear and the two small helpers, the backup does not fit a full disk and says why", () => {
     const lite = weights.voiceInstallPlan(temp(), pc(4, 3), plenty);
-    expect(lite.optionalItems.map((item: { id: string }) => item.id)).toEqual(["hinglish-ear"]);
+    expect(lite.optionalItems.map((item: { id: string }) => item.id)).toEqual([
+      "hinglish-ear",
+      "denoise-dpdfnet",
+      "speaker-wespeaker",
+    ]);
     expect(lite.optionalItems[0].bytes).toBe(81398368);
     const tight = weights.voiceInstallPlan(temp(), pc(16, 10), {
       ...plenty,
@@ -263,10 +275,12 @@ describe("the voice plan carries them as optional items with a fallback", () => 
     expect(weights.isPlanOptional("stream-ear-nemotron")).toBe(true);
   });
 
-  it("does not claim the denoisers are live", () => {
-    for (const id of ["denoise-gtcrn", "denoise-dpdfnet"]) {
-      expect(weights.planFallback(id)).toMatch(/not wired to the live stream/);
-    }
+  it("names what stays in use for the denoisers and the speaker model, and claims nothing live they do not do", () => {
+    expect(weights.planFallback("denoise-dpdfnet")).toMatch(/energy gate/);
+    expect(weights.planFallback("denoise-gtcrn")).toMatch(/FRIDAY Denoise/);
+    expect(weights.planFallback("speaker-wespeaker")).toMatch(/no speaker check/);
+    for (const id of ["denoise-dpdfnet", "speaker-wespeaker"])
+      expect(weights.isPlanOptional(id)).toBe(true);
   });
 });
 

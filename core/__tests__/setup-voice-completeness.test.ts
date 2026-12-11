@@ -73,7 +73,7 @@ describe("setup and Doctor run the voice files for real, not only check that the
     // Downloads never wait for the voice packages: the call is guarded by win only.
     // The call sits in finishRun(), reached by every phase run, and is guarded by win only.
     expect(setup).toMatch(
-      /function finishRun\(\) \{\s*voiceRuntimesPhase\(\);\s*gpuLibsPhase\(\);\s*if \(win\) \{\s*fetchModelsAndProbe\(\);\s*\}/,
+      /function finishRun\(\) \{\s*voiceRuntimesPhase\(\);\s*gpuLibsPhase\(\);\s*(?:\/\/[^\n]*\n\s*)?(?:if \(wantsPhase\("runtimes"\) \|\| wantsPhase\(GPU_LIBS\)\) pipConsistencyStep\(\);\s*)?(?:\/\/[^\n]*\n\s*)?(?:restoreGpuOnnxRuntime\(\);\s*)?if \(win\) \{\s*fetchModelsAndProbe\(\);\s*\}/,
     );
     expect(setup).not.toMatch(/if \(win && voiceImportable\(\)\) \{\s*fetchModelsAndProbe\(\)/);
     // Only the load probe and the smoke test wait for the packages, after the fetch, and the skip is a model notice.
@@ -174,14 +174,14 @@ describe("the voice smoke test reads what the voice runtime says", () => {
     ];
     expect(smoke.problemsIn(lines)).toEqual([
       "voice runtime: kernel-probe the voice probe crashed",
-      "voice runtime: local-tts optional - not installed",
+      "voice runtime: local-tts not installed",
     ]);
     expect(smoke.notesIn(lines)).toEqual([
-      "rnnoise optional - FRIDAY Denoise weights and the pyrnnoise fallback are both absent",
-      "vad-silero optional - not installed",
-      "smart-turn optional - not installed",
-      "speaker optional - not installed",
-      "echo-canceller optional - pyaec is not installed",
+      "rnnoise FRIDAY Denoise weights and the pyrnnoise fallback are both absent",
+      "vad-silero not installed",
+      "smart-turn not installed",
+      "speaker not installed",
+      "echo-canceller pyaec is not installed",
     ]);
   });
 
@@ -203,11 +203,11 @@ describe("the voice smoke test reads what the voice runtime says", () => {
     });
     expect(result.ok).toBe(true);
     expect(result.problems).toEqual([]);
-    expect(result.notes).toEqual([
-      "vad-silero optional - not installed",
-      "smart-turn optional - not installed",
-    ]);
+    expect(result.notes).toEqual(["vad-silero not installed", "smart-turn not installed"]);
     expect(seen.join("\n")).not.toMatch(/problem|ACTION REQUIRED|FAIL/);
+    // The kernel's row word and its "optional - " lead never reach the console: a part that is absent is a NOTICE row.
+    expect(seen.join("\n")).not.toMatch(/optional/i);
+    expect(seen).toContain("voice runtime: NOTICE vad-silero not installed");
   });
 
   it("still fails when the voice runtime does not boot or when it prints no lines", () => {

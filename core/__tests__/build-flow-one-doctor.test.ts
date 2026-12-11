@@ -165,6 +165,32 @@ describe("build-windows.cmd is three parts", () => {
     expect(cmd).toMatch(/if not "%FRIDAY_SETUP_CODE%"=="0" echo \[FRIDAY\] NOTICE setup/);
   });
 
+  it("waits for the Node.js update of the last setup before any node.exe starts (unverified on Windows)", () => {
+    const wait = "call :friday_wait_upgrade";
+    // before the gate (the first node.exe of a run) and before the Doctor pass of Part 2
+    expect(cmd.indexOf(wait)).toBeGreaterThan(
+      cmd.indexOf("where node >nul 2>nul || goto :friday_part1"),
+    );
+    expect(cmd.indexOf(wait)).toBeLessThan(
+      cmd.indexOf('node "%CD%\\scripts\\build-gate.cjs"\r\nset "FRIDAY_GATE_CODE'),
+    );
+    const second = cmd.indexOf(wait, cmd.indexOf(wait) + 1);
+    expect(second).toBeGreaterThan(cmd.indexOf(":friday_part2_only"));
+    expect(second).toBeLessThan(cmd.indexOf('doctor.cjs" --once'));
+    // the label waits in PowerShell for a live powershell pid of the lock, up to 15 minutes, only when the lock exists
+    const label = cmd.slice(cmd.indexOf("\r\n:friday_wait_upgrade"));
+    expect(label).toContain('if not exist "%TEMP%\\friday-running-tools-upgrade.lock" exit /b 0');
+    expect(label).toContain("-match 'powershell'");
+    expect(label).toContain("Wait-Process -Id $p -Timeout 900");
+  });
+
+  it("names only files a failed build really leaves in the failure line", () => {
+    const line = cmd.split(/\r?\n/).find((l) => l.includes("[FRIDAY] FAILED - exit code")) ?? "";
+    expect(line).toContain("saved to runtime\\last-build-result.txt");
+    expect(line).toContain("release\\BUILD-RESULT.txt too after a green build");
+    expect(line).not.toContain("saved to release\\BUILD-RESULT.txt and");
+  });
+
   it("stays ASCII with CRLF line ends", () => {
     const raw = fs.readFileSync(path.join(root, "scripts/build-windows.cmd"));
     for (const byte of raw) expect(byte).toBeLessThan(128);

@@ -55,6 +55,12 @@ const ALLOW: Allow[] = [
     reason: "Asserts the shared stub writes a shebang only in the POSIX file.",
   },
   {
+    file: "core/__tests__/pip-check-consistency.test.ts",
+    rule: "shebang-stub",
+    reason:
+      "The stand-in venv python is a bash script for the pip check repair run, inside describe.skipIf(win32); Windows skips the block.",
+  },
+  {
     file: "core/__tests__/wheelhouse.test.ts",
     rule: "shebang-stub",
     reason:

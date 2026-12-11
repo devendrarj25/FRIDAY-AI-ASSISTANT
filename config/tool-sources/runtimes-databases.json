@@ -258,7 +258,7 @@
       "checked": "2026-11-27"
     },
     "PHP": {
-      "singleSourceReason": "windows.php.net is the only publisher of the zip and of its sha256sum.txt list; downloads.php.net is the same server behind a redirect.",
+      "singleSourceReason": "windows.php.net is the only publisher of the zip and of its sha256sum.txt list; downloads.php.net is the same server behind a redirect, so it is the one host a request may be sent on to (`hosts`).",
       "home": "friday-root",
       "homeReason": "The non-thread-safe zip is portable: copy php.ini-development to php.ini and run, no installer and no UAC.",
       "sources": [
@@ -281,7 +281,8 @@
         "archive": "zip",
         "digestUrl": "https://windows.php.net/downloads/releases/sha256sum.txt"
       },
-      "checked": "2026-11-27"
+      "hosts": ["downloads.php.net"],
+      "checked": "2026-12-11"
     },
     "Perl": {
       "home": "friday-root",

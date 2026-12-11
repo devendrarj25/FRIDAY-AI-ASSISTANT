@@ -65,6 +65,8 @@ if not defined FRIDAY_RUN_BY set "FRIDAY_RUN_BY=build"
 REM The recorded readiness of this PC decides which part runs (0 ready, 10 doctor once, 20 setup then doctor).
 set "FRIDAY_GATE_CODE=20"
 where node >nul 2>nul || goto :friday_part1
+REM The Node.js update the last setup left running replaces node.exe: wait here, in CMD, which holds no node.exe.
+call :friday_wait_upgrade
 node "%CD%\scripts\build-gate.cjs"
 set "FRIDAY_GATE_CODE=%ERRORLEVEL%"
 if "%FRIDAY_GATE_CODE%"=="0" goto :friday_gate_ready
@@ -86,6 +88,7 @@ REM Setup that ended ready (no required item open) leaves Doctor nothing to repa
 
 :friday_part2_only
 echo [FRIDAY] Part 2 of 3 - doctor (one pass)
+call :friday_wait_upgrade
 node "%CD%\scripts\doctor.cjs" --once
 set "FRIDAY_DOCTOR_CODE=%ERRORLEVEL%"
 if "%FRIDAY_DOCTOR_CODE%"=="130" (call :friday_quickedit_restore & popd & exit /b 130)
@@ -109,10 +112,17 @@ echo [FRIDAY] Part 3 of 3 - build
 node "%CD%\scripts\build-pipeline.cjs" --channel production --caller cmd %*
 set "FRIDAY_BUILD_CODE=%ERRORLEVEL%"
 call :friday_quickedit_restore
-if not "%FRIDAY_BUILD_CODE%"=="0" echo [FRIDAY] FAILED - exit code %FRIDAY_BUILD_CODE%. First error and fix: closing table above; saved to release\BUILD-RESULT.txt and runtime\last-build-result.txt.
+if not "%FRIDAY_BUILD_CODE%"=="0" echo [FRIDAY] FAILED - exit code %FRIDAY_BUILD_CODE%. First error and fix: closing table above; saved to runtime\last-build-result.txt in the FRIDAY folder, and to release\BUILD-RESULT.txt too after a green build.
 popd
 REM No key press is waited for: the result stays on screen (a double-clicked window was started again with cmd /k at the top).
 endlocal & exit /b %FRIDAY_BUILD_CODE%
 
 :friday_quickedit_restore
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0setup-windows.ps1" -QuickEdit restore >nul 2>nul & exit /b 0
+
+REM The hidden Node.js / npm update that setup starts as it ends runs winget on node.exe. It waits only for node.exe parents, never for this
+REM window, so every node.exe started here (gate, Doctor, build) would race it. This waits for it, up to 15 minutes, with no node.exe running.
+:friday_wait_upgrade
+if not exist "%TEMP%\friday-running-tools-upgrade.lock" exit /b 0
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$p = 0; try { $p = [int](Get-Content -LiteralPath (Join-Path $env:TEMP 'friday-running-tools-upgrade.lock') -Raw).Trim() } catch { }; $q = $null; if ($p -gt 0) { $q = Get-Process -Id $p -ErrorAction SilentlyContinue }; if ($q -and $q.ProcessName -match 'powershell') { Write-Host '[FRIDAY] the Node.js / npm update from the last setup is still running; waiting up to 15 min'; try { Wait-Process -Id $p -Timeout 900 -ErrorAction SilentlyContinue } catch { } }; Remove-Item -LiteralPath (Join-Path $env:TEMP 'friday-running-tools-upgrade.lock') -Force -ErrorAction SilentlyContinue" 2>nul
+exit /b 0

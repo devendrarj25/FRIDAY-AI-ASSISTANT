@@ -317,3 +317,35 @@ describe("a record Doctor itself wrote with a required item open", () => {
     ).toBe("doctor");
   });
 });
+
+describe("the closing the build prints when it refuses without a listing above", () => {
+  it("says each fix is below, never 'listed above', and keeps one Fix line per blocker with its command", () => {
+    const gate = require("../../scripts/build-gate.cjs") as {
+      finalCheck: (o: Record<string, unknown>) => { ok: boolean; lines: string[] };
+    };
+    const record = {
+      ready: false,
+      by: "doctor",
+      blockers: [
+        {
+          id: "pip-check",
+          label: "Python packages consistent (pip check)",
+          next: "python -m pip install nvidia-cuda-nvrtc-cu12",
+        },
+      ],
+    };
+    const out = gate.finalCheck({
+      root: "/r",
+      readiness: { ...require("../../scripts/setup-readiness.cjs"), readRecord: () => record },
+    });
+    expect(out.ok).toBe(false);
+    const verdict = out.lines.find((line) => line.startsWith("NOT READY FOR BUILD")) || "";
+    expect(verdict).toContain("1 required item open (each with its fix below)");
+    expect(verdict).not.toContain("listed above");
+    expect(
+      out.lines.some((line) =>
+        line.startsWith("Fix: Python packages consistent (pip check): python -m pip install"),
+      ),
+    ).toBe(true);
+  });
+});

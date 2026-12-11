@@ -157,7 +157,9 @@ describe("the eleven stages, in the owner's order", () => {
 
   it("step 7: the two chat models and the chat fallback; FRIDAY Core is not fetched, and the candidates phase runs only for the owner's override (the one writer of its tally)", () => {
     const body = stage(7);
-    expect(body).toContain("scripts\\setup-python.cjs --phase ollama-models,local-models");
+    expect(body).toContain("scripts\\setup-python.cjs --phase 'ollama-models,local-models'");
+    // A bare a,b is the PowerShell array operator: it would reach node as two arguments.
+    expect(body).not.toMatch(/--phase [a-z-]+,[a-z-]/);
     expect(body).not.toMatch(/Write-Step '[^']*FRIDAY Core when/);
     // setup never names, fetches, assembles or checks FRIDAY weight packs: no --core, no weights phase, no Core line at all
     expect(ps1).not.toMatch(/prefetch-models\.cjs[^\r\n]*--core\b/);
@@ -223,7 +225,7 @@ describe("the eleven stages, in the owner's order", () => {
       "--phase gpu-libs\r\n",
       "--plan --delta --scope engines",
       "--phase engines\r\n",
-      "--phase ollama-models,local-models",
+      "--phase 'ollama-models,local-models'",
       "--phase voice-packs\r\n",
       "--phase voice-models",
       "scripts\\stage-toolchain.cjs",

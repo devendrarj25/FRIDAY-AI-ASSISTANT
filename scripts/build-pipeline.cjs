@@ -100,6 +100,16 @@ function removeTree(target) {
   fs.rmSync(target, REMOVE_OPTIONS);
 }
 
+/**
+ * The longer budget of the two output folders (about 15 s of linear back-off: 200 ms x 1..12 = 15.6 s): an antivirus scan
+ * or Explorer holds the freshly written installers of the last build for several seconds, which is no reason to stop.
+ */
+const REMOVE_PATIENT_OPTIONS = { recursive: true, force: true, maxRetries: 12, retryDelay: 200 };
+
+function removeTreePatiently(target) {
+  fs.rmSync(target, REMOVE_PATIENT_OPTIONS);
+}
+
 /** The package targets electron-pack understands: the NSIS installer, the portable EXE, or the unpacked folder only. */
 const PACKAGE_TARGETS = ["nsis", "portable", "dir"];
 
@@ -1431,6 +1441,8 @@ function lockedOutputMessage(dir, error) {
 function cleanOutputs(root, deps = {}) {
   const log = deps.log || console.log;
   const remove = deps.remove || removeTree;
+  // An injected remover is the only one there is: the same function is tried again, the real one gets the longer budget.
+  const removePatiently = deps.removePatiently || (deps.remove ? remove : removeTreePatiently);
   const release = path.join(root, "release");
   const stopped = stopProcessesUnder(release, deps);
   if (stopped.length) {
@@ -1439,13 +1451,20 @@ function cleanOutputs(root, deps = {}) {
     );
   }
   for (const dir of [release, path.join(root, "dist-desktop")]) {
+    const locked = (error) => error && /^(EBUSY|EPERM|ENOTEMPTY|EACCES)$/.test(String(error.code));
     try {
       remove(dir);
-    } catch (error) {
-      if (error && /^(EBUSY|EPERM|ENOTEMPTY|EACCES)$/.test(String(error.code))) {
-        throw new Error(lockedOutputMessage(dir, error));
+    } catch (first) {
+      if (!locked(first)) throw first;
+      log(
+        `${PREFIX} clearing ${path.basename(dir)}\\ (waiting up to 15 s for antivirus or Explorer to let go)`,
+      );
+      try {
+        removePatiently(dir);
+      } catch (error) {
+        if (locked(error)) throw new Error(lockedOutputMessage(dir, error));
+        throw error;
       }
-      throw error;
     }
   }
 }
@@ -3307,6 +3326,7 @@ module.exports = {
   npmCiAttempt,
   npmCiFallbacks,
   REMOVE_OPTIONS,
+  REMOVE_PATIENT_OPTIONS,
   removeTree,
   processesUnder,
   stopProcessesUnder,

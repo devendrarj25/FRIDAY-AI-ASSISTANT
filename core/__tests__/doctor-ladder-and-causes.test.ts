@@ -365,11 +365,11 @@ describe("what is left for the owner (DR-6)", () => {
   });
 
   it("after an attempt the next action is the row's own manual step or the plain manual or later words", () => {
-    const required = mkRow("cuda-libs", "gpu-libs", { fix: "npm run setup" });
+    const required = mkRow("ollama-running", "services", { fix: "npm run setup" });
     expect(engine.afterAttemptNext(null, {}, [], required)).toMatch(
       /by hand from its official page/,
     );
-    const own = mkRow("cuda-libs", "gpu-libs", {
+    const own = mkRow("ollama-running", "services", {
       fix: "install CUDA 12 from https://developer.nvidia.com/cuda-12",
     });
     expect(engine.afterAttemptNext(null, {}, [], own)).toBe(

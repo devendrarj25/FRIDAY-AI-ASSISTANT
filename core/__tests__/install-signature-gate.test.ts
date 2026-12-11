@@ -670,7 +670,10 @@ describe("hosts that serve anyone's files are pinned to the paths the data files
     refused("https://gitlab.com/api/v4/projects/999/packages/generic/g/1/x.zip");
   });
 
-  it("sourceforge: the NSIS and Lua projects only", () => {
+  it("sourceforge: the NSIS, Lua and ExifTool projects only", () => {
+    ok("https://sourceforge.net/projects/exiftool/files/exiftool-13.68_64.zip/download");
+    ok("https://downloads.sourceforge.net/project/exiftool/exiftool-13.68_64.zip");
+    refused("https://sourceforge.net/projects/exiftool-evil/files/x.zip/download");
     ok("https://sourceforge.net/projects/nsis/best_release.json");
     ok("https://downloads.sourceforge.net/project/nsis/NSIS%203/3.11/nsis-3.11-setup.exe");
     refused("https://sourceforge.net/projects/evil/best_release.json");
