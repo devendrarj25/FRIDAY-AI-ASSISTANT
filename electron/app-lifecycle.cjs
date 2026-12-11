@@ -521,13 +521,15 @@ function createPidRegistry({
       saveTimer = null;
       const mine = generation;
       const text = JSON.stringify({ pids: [...rows.values()] });
-      const tmp = `${file}.tmp`;
+      // Its own temp name per generation: a synchronous save (which renames "${file}.tmp") can never publish this
+      // older text, even when the slow write below is still open on a scanned Windows disk.
+      const tmp = `${file}.${mine}.tmp`;
       void fsImpl.promises
         .mkdir(path.dirname(file), { recursive: true })
         .then(() => fsImpl.promises.writeFile(tmp, text))
         .then(() => {
           if (mine === generation) return fsImpl.promises.rename(tmp, file);
-          return undefined;
+          return fsImpl.promises.unlink(tmp);
         })
         .catch(() => {
           /* the registry is best-effort and must not block shutdown */

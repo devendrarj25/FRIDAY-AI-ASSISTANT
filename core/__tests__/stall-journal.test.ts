@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { TEMP_RM_OPTIONS } from "./helpers/temp-dir";
 
 const require_ = createRequire(import.meta.url);
 type Row = { t: string; kind: string; ms: number; phase: string; label?: string; where?: string };
@@ -47,7 +48,7 @@ const temp = () => {
   return dir;
 };
 afterEach(() => {
-  while (made.length) fs.rmSync(made.pop()!, { recursive: true, force: true });
+  while (made.length) fs.rmSync(made.pop()!, TEMP_RM_OPTIONS);
 });
 
 /** A clock the test moves by hand, and timers that never fire on their own. */

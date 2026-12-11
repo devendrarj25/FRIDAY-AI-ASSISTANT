@@ -105,16 +105,45 @@ runs:
         dest="$RUNNER_TEMP/friday-node"
         rm -rf "$dest"
         mkdir -p "$dest"
+        # The hosted Windows image dropped unzip from Git Bash (2026-12-07), so the zip is unpacked by whichever
+        # extractor exists, each proved with command -v first: PowerShell, then bsdtar from System32, then unzip.
+        # Paths reach the extractors as environment variables, in the Windows form the native tools read.
+        winpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s' "$1"; fi; }
+        extract_zip() {
+          export FRIDAY_ZIP FRIDAY_DEST
+          FRIDAY_ZIP=$(winpath "$1")
+          FRIDAY_DEST=$(winpath "$2")
+          local ps sys
+          for ps in powershell.exe pwsh.exe pwsh; do
+            if command -v "$ps" >/dev/null 2>&1; then
+              if "$ps" -NoProfile -NonInteractive -Command '$ProgressPreference = "SilentlyContinue"; Expand-Archive -LiteralPath $env:FRIDAY_ZIP -DestinationPath $env:FRIDAY_DEST -Force'; then return 0; fi
+              echo "::warning::$ps could not expand the archive"
+            fi
+          done
+          sys="${SYSTEMROOT:-C:\\Windows}"
+          if command -v cygpath >/dev/null 2>&1; then sys=$(cygpath -u "$sys"); fi
+          if [ -x "$sys/System32/tar.exe" ]; then
+            if "$sys/System32/tar.exe" -xf "$FRIDAY_ZIP" -C "$FRIDAY_DEST"; then return 0; fi
+            echo "::warning::System32 tar.exe could not expand the archive"
+          fi
+          if command -v unzip >/dev/null 2>&1; then
+            if unzip -q "$1" -d "$2"; then return 0; fi
+          fi
+          echo "::error::no zip extractor could unpack the Node archive (PowerShell, System32 tar.exe, unzip)"
+          return 1
+        }
         if [ "$ext" = "zip" ]; then
-          unzip -q "$RUNNER_TEMP/$file" -d "$dest"
+          extract_zip "$RUNNER_TEMP/$file" "$dest"
         else
           tar -xzf "$RUNNER_TEMP/$file" -C "$dest"
         fi
         extracted=$(echo "$dest"/*)
         if [ -d "$extracted/bin" ]; then
+          [ -f "$extracted/bin/node" ] || { echo "::error::the Node archive did not unpack bin/node"; exit 1; }
           echo "$extracted/bin" >> "$GITHUB_PATH"
         else
-          echo "$extracted" >> "$GITHUB_PATH"
+          [ -f "$extracted/node.exe" ] || { echo "::error::the Node archive did not unpack node.exe"; exit 1; }
+          winpath "$extracted" >> "$GITHUB_PATH"
         fi
 
     # The runner image preinstalls its own Node, often an older line.

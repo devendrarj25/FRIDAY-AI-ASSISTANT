@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { TEMP_RM_OPTIONS } from "./helpers/temp-dir";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(__dirname, "..", "..");
@@ -22,7 +23,7 @@ const temp = () => {
 };
 afterEach(() => {
   vi.restoreAllMocks();
-  while (made.length) fs.rmSync(made.pop()!, { recursive: true, force: true });
+  while (made.length) fs.rmSync(made.pop()!, TEMP_RM_OPTIONS);
 });
 
 describe("the storage report at start is a bounded look, the full count comes later", () => {
@@ -123,6 +124,8 @@ describe("a relaunch and the stale-process recovery never block the thread", () 
       track: (role: string, child: { pid: number }, command: string) => boolean;
       stopAllAsync: (kill?: (pid: number) => void) => Promise<void>;
       list: () => Array<{ pid: number }>;
+      forget: (pid: number) => void;
+      settled: () => Promise<void>;
     };
   };
 
@@ -219,9 +222,63 @@ describe("a relaunch and the stale-process recovery never block the thread", () 
     registry.track("kernel", { pid: process.pid }, "python kernel.py");
     // Not on disk yet (written ~250 ms later, off the loop), then on disk once.
     expect(fs.existsSync(file)).toBe(false);
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    expect(JSON.parse(fs.readFileSync(file, "utf8")).pids).toHaveLength(1);
-    expect(JSON.parse(fs.readFileSync(file, "utf8")).pids[0].image).toBe("python");
+    await vi.waitFor(
+      () => {
+        const pids = JSON.parse(fs.readFileSync(file, "utf8")).pids;
+        expect(pids).toHaveLength(1);
+        expect(pids[0].image).toBe("python");
+      },
+      { timeout: 10_000, interval: 25 },
+    );
+    await registry.settled();
+  });
+
+  it("a synchronous save is not overwritten by an older asynchronous write still in flight", async () => {
+    const file = path.join(temp(), "owned.json");
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let writing!: () => void;
+    const started = new Promise<void>((resolve) => {
+      writing = resolve;
+    });
+    const real = fs.promises;
+    const fsImpl = {
+      ...fs,
+      promises: {
+        ...real,
+        mkdir: real.mkdir,
+        rename: real.rename,
+        unlink: real.unlink,
+        writeFile: async (target: string, text: string) => {
+          writing();
+          await held;
+          await real.writeFile(target, text);
+        },
+      },
+    };
+    const registry = lifecycle.createPidRegistry({
+      file,
+      fsImpl,
+      inspectProcess: () => ({ image: "python", startTime: "t" }),
+    });
+    registry.track("kernel", { pid: process.pid }, "python kernel.py");
+    registry.track("stt", { pid: process.pid + 1 }, "python stt.py");
+    await started; // the older asynchronous write (two rows) is now held open
+    registry.forget(process.pid + 1); // the synchronous save: one row
+    release();
+    await vi.waitFor(
+      () => {
+        const dir = fs.readdirSync(path.dirname(file));
+        expect(dir.filter((name) => name.endsWith(".tmp"))).toEqual([]);
+      },
+      { timeout: 10_000, interval: 25 },
+    );
+    const pids = JSON.parse(fs.readFileSync(file, "utf8")).pids;
+    expect(pids).toHaveLength(1);
+    expect(pids[0].pid).toBe(process.pid);
+    await registry.settled();
   });
 });
 

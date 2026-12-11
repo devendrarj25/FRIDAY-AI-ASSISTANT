@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { TEMP_RM_OPTIONS } from "./helpers/temp-dir";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(__dirname, "..", "..");
@@ -14,7 +15,7 @@ const read = (file: string) => fs.readFileSync(path.join(root, file), "utf8");
 const guideApi = require_("../../electron/permission-guide.cjs");
 const made: string[] = [];
 afterEach(() => {
-  while (made.length) fs.rmSync(made.pop()!, { recursive: true, force: true });
+  while (made.length) fs.rmSync(made.pop()!, TEMP_RM_OPTIONS);
 });
 const tmpFile = () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-perm-"));

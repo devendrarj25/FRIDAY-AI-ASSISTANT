@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { TEMP_RM_OPTIONS } from "./helpers/temp-dir";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(__dirname, "..", "..");
@@ -126,7 +127,7 @@ describe("pre-ready", () => {
       expect(harness.switches.map((s) => s[0])).not.toContain("disable-renderer-backgrounding");
     } finally {
       preReady.reset();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, TEMP_RM_OPTIONS);
     }
   });
 
@@ -209,7 +210,7 @@ describe("bootstrap.cjs", () => {
       fs.writeFileSync(file, "{not json");
       expect(anotherInstanceRunning(file, [])).toBe(false);
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, TEMP_RM_OPTIONS);
     }
   });
 });

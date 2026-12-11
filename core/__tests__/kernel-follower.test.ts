@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { removeTemp } from "./helpers/temp-dir";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(__dirname, "../..");
@@ -267,14 +268,18 @@ describe("the kernel output buffer", () => {
 
   it("the asynchronous append keeps the cap and the redaction of the synchronous one", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-kernel-async-"));
-    bind.startKernelOutput(dir, "header");
-    const chunk = `${"x".repeat(1000)}\n`;
-    for (let i = 0; i < 400; i += 1) await bind.appendKernelOutputAsync(dir, chunk);
-    await bind.appendKernelOutputAsync(dir, "last api_key=abc123\n");
-    expect(fs.statSync(bind.kernelOutputFile(dir)).size).toBeLessThanOrEqual(
-      bind.KERNEL_OUTPUT_MAX_BYTES + 2000,
-    );
-    expect(bind.tailKernelOutput(dir, 1)).toEqual(["last api_key=[redacted]"]);
+    try {
+      bind.startKernelOutput(dir, "header");
+      const chunk = `${"x".repeat(1000)}\n`;
+      for (let i = 0; i < 400; i += 1) await bind.appendKernelOutputAsync(dir, chunk);
+      await bind.appendKernelOutputAsync(dir, "last api_key=abc123\n");
+      expect(fs.statSync(bind.kernelOutputFile(dir)).size).toBeLessThanOrEqual(
+        bind.KERNEL_OUTPUT_MAX_BYTES + 2000,
+      );
+      expect(bind.tailKernelOutput(dir, 1)).toEqual(["last api_key=[redacted]"]);
+    } finally {
+      removeTemp(dir);
+    }
     await expect(bind.appendKernelOutputAsync("", "text")).resolves.toBeUndefined();
   });
 });

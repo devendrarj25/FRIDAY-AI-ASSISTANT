@@ -431,6 +431,31 @@ describe("workflow inventory", () => {
     expect(action).not.toMatch(/node-version:\s*['"]?\d+/);
   });
 
+  it("friday-node unpacks the Windows zip without relying on unzip, after the checksum, and puts the verified folder on PATH", () => {
+    const action = fs.readFileSync(path.resolve(DIR, "../actions/friday-node/action.yml"), "utf8");
+    const checksum = action.indexOf('[ "$got" = "$want" ]');
+    const extract = action.indexOf('extract_zip "$RUNNER_TEMP/$file" "$dest"');
+    const pathWrite = action.indexOf("$GITHUB_PATH");
+    expect(checksum).toBeGreaterThan(-1);
+    expect(extract).toBeGreaterThan(checksum);
+    expect(pathWrite).toBeGreaterThan(extract);
+    // the hosted Windows image has no unzip: PowerShell and System32 tar.exe come first, unzip is the last, guarded way
+    const fn = action.slice(action.indexOf("extract_zip() {"), extract);
+    expect(fn).toContain("Expand-Archive -LiteralPath $env:FRIDAY_ZIP");
+    expect(fn).toContain("System32/tar.exe");
+    expect(fn).toContain("command -v unzip");
+    expect(fn.indexOf("Expand-Archive")).toBeLessThan(fn.indexOf("System32/tar.exe"));
+    expect(fn.indexOf("System32/tar.exe")).toBeLessThan(fn.indexOf("command -v unzip"));
+    expect(fn).toContain("::error::no zip extractor");
+    expect(action).not.toMatch(/^\s*unzip -q "\$RUNNER_TEMP/m);
+    // a silent empty extract fails here, and the Windows runner gets a Windows-form path
+    expect(action).toContain("$extracted/node.exe");
+    expect(action).toContain("$extracted/bin/node");
+    expect(action).toContain('winpath "$extracted"');
+    // Linux and macOS keep tar
+    expect(action).toContain('tar -xzf "$RUNNER_TEMP/$file" -C "$dest"');
+  });
+
   it("package.json still declares the engine floor CI relies on", () => {
     const pkg = JSON.parse(fs.readFileSync(path.resolve(DIR, "../../package.json"), "utf8"));
     expect(pkg.engines.node).toMatch(/^>=\d+\.\d+\.\d+$/);
