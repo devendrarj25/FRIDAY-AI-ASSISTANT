@@ -26,6 +26,19 @@ const consoleTable = require("./console-table.cjs");
 /** The exact command that fetches a missing planned voice file: never the `npm run doctor` that may be the one running. */
 const VOICE_MODELS_NEXT = "node scripts/setup-python.cjs --phase voice-models";
 
+/**
+ * The exact repair of a download job, from the phase table (doctor-probes phaseCommand): an engine job (the Ollama installer)
+ * is the engines phase, a voice job its own setup-python phase, else the voice models. Never one constant for every row.
+ */
+function repairFor(job) {
+  const probes = require("./doctor-probes.cjs");
+  const phase = String((job && job.phase) || "");
+  if (job && (job.kind === "installer" || phase === "engines"))
+    return probes.phaseCommand("engines");
+  if (phase && probes.REPAIR_PHASES.includes(phase)) return probes.phaseCommand(phase);
+  return VOICE_MODELS_NEXT;
+}
+
 /** Why a voice item is not in the setup plan: an offline PC or an empty plan is a wait, not a missing item. */
 function planWhyMissing(plan, why) {
   const empty = !Array.isArray(plan) || plan.length === 0;
@@ -690,14 +703,25 @@ function inventory({
     ["stt-small", "Hindi and Hinglish listening"],
     ["supertonic-3", "offline voice"],
     ["ollama-setup", "Ollama"],
-  ])
-    check(
-      "setup",
-      id,
-      planned.has(id),
-      `${why} is downloaded by npm run setup`,
-      planWhyMissing(plan, why),
-    );
+  ]) {
+    // An offline PC, a plan that could not be built or a deferred job is a wait (NOTICE), never a failure of the stack.
+    const waiting =
+      !planned.has(id) &&
+      (!Array.isArray(plan) ||
+        plan.length === 0 ||
+        String(process.env.FRIDAY_OFFLINE || "") === "1" ||
+        (planData && planData.pc && planData.pc.network && planData.pc.network.online === false) ||
+        (planData && Array.isArray(planData.deferred) && planData.deferred.length > 0));
+    if (waiting) row("setup", id, "WARN", planWhyMissing(plan, why));
+    else
+      check(
+        "setup",
+        id,
+        planned.has(id),
+        `${why} is downloaded by npm run setup`,
+        planWhyMissing(plan, why),
+      );
+  }
   // Every source of every download, in the order setup tries them, and which of them answers now.
   const reachMap = reach ? reach([...new Set(plan.flatMap((job) => jobHosts(job)))]) : {};
   const sourcesOf = (job, missing = false) => sourcesLine(jobHosts(job), reachMap, { missing });
@@ -788,7 +812,8 @@ function inventory({
           "disk",
           job.id,
           here ? "PASS" : "WARN",
-          here ? `on disk${sources(false)}` : `missing — run ${VOICE_MODELS_NEXT}${sources(true)}`,
+          here ? `on disk${sources(false)}` : `missing — run ${repairFor(job)}${sources(true)}`,
+          { repair: repairFor(job) },
         );
       }
     }
@@ -1131,9 +1156,12 @@ function stackLines(rows, { summary = false, width = consoleTable.consoleWidth()
     const table = [];
     let layer = "";
     for (const r of shown) {
-      if (r.layer !== layer) {
-        layer = r.layer;
-        table.push({ section: `[${layer}]` });
+      // The heading names what the rows are: files on disk, and the engine installers under their own heading.
+      const heading =
+        r.layer === "disk" ? (r.engine ? "engine installers" : "files on disk") : r.layer;
+      if (heading !== layer) {
+        layer = heading;
+        table.push({ section: `[${heading}]` });
       }
       table.push({
         state: STATE_WORD[r.state] || "NOTICE",
@@ -1193,7 +1221,7 @@ function noticeEntries(rows) {
         kind: "runtime",
         label: `Engine installer: ${r.name}`,
         reason: String(r.detail).split(";")[0],
-        repair: "node scripts/setup-python.cjs --phase engines",
+        repair: r.repair || "node scripts/setup-python.cjs --phase engines",
       });
     else if (r.layer === "disk")
       out.push({
@@ -1201,7 +1229,7 @@ function noticeEntries(rows) {
         kind: "voice",
         label: `Voice file: ${r.name}`,
         reason: String(r.detail).split(";")[0],
-        repair: VOICE_MODELS_NEXT,
+        repair: r.repair || VOICE_MODELS_NEXT,
       });
     else if (r.layer === "language" && /NOT installed in the venv/.test(r.detail))
       out.push({
@@ -1234,6 +1262,7 @@ function noticeClearIds(rows) {
 }
 
 module.exports = {
+  repairFor,
   inventory,
   print,
   stackLines,

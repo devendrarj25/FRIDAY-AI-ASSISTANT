@@ -1326,6 +1326,10 @@ let setupPlanData = null;
     const ortOff = probes.ortMismatch(ortProbe, ortPlanRow);
     add({
       name: "ONNX Runtime build (cpu, gpu, directml)",
+      // An NVIDIA PC installs its build in the gpu-libs phase, every other PC in the runtimes phase.
+      phase: probes.planRowPhase("onnxruntime", {
+        pcGpu: setupPlanData?.pc?.gpu?.vendor === "nvidia" ? "nvidia" : "",
+      }),
       required: false,
       warn: true,
       group: "local-models",
@@ -1425,6 +1429,21 @@ let setupPlanData = null;
           models.unshift({ id: fastTag, fast: true });
         for (const model of models) {
           const has = holds(model.id);
+          // `ollama show` reads the manifest and fails on a missing blob: a model that is listed but cannot be opened.
+          const opens = has ? probes.ollamaShowProblem(model.id) : "";
+          if (has && opens)
+            add({
+              name: `Chat model opens in Ollama: ${model.id}`,
+              id: `model-open:${model.id}`,
+              phase: "ollama-models",
+              required: toolsRequired,
+              group: "local-models",
+              ok: false,
+              found: `listed, but ollama cannot open it (${opens})`,
+              want: "every layer of the model on disk",
+              fix: `ollama pull ${model.id}`,
+              url: "https://ollama.com/library",
+            });
           const fallback = !has && chat.action === "pull" && light && holds(light);
           const waiting = !has && !fallback && chat.action === "defer";
           add({
@@ -1683,10 +1702,17 @@ if (win) {
         : driverPlan.reason,
       want: driverPlan.line || "a display driver at or above the floor",
       advice: driverPlan.advice || undefined,
+      // An NVIDIA card that is not an OEM laptop is repaired by scripts/ensure-gpu-driver.cjs (the gpu-driver entry); AMD,
+      // Intel and an OEM laptop stay with the maker's page.
+      phase: probes.planRowPhase("gpu-driver", {
+        pcGpu: driverPlan.vendor === "nvidia" && !driverPlan.oemProtected ? "nvidia" : "",
+      }),
       fix:
         driverPlan.vendor === "nvidia" && !driverPlan.oemProtected
-          ? "Run npm run setup in an administrator window (it installs the NVIDIA driver from nvidia.com), or install it from the NVIDIA page, then npm run doctor"
-          : "Update the video driver from the GPU maker (the PC maker's page on an OEM laptop), then npm run doctor",
+          ? "node scripts/ensure-gpu-driver.cjs --admin 1 (an administrator window), or install it from the NVIDIA page"
+          : driverPlan.vendor === "nvidia"
+            ? "Install the driver from the PC maker's support page (an OEM laptop), then start the build"
+            : "Install the maker's driver: AMD Software auto-detect (amd.com/support), Intel Driver & Support Assistant (intel.com/support), or the PC maker's page on a laptop",
       url: driverPlan.url || "https://www.nvidia.com/Download/index.aspx",
     });
   }
@@ -1765,6 +1791,59 @@ if (win) {
         fix: "npm run setup (it finishes the Python runtime); the app clears this mark once the AI service is running",
       });
   }
+  // The Windows window and system: restart pending, the installer busy, administrator or standard, controlled folder access.
+  if (win) for (const row of probes.windowsStateRows(probes.windowsState())) add(row);
+  // One disk row per drive of the plan's budgets plus TEMP (what is still to fetch, with headroom), each against the plan.
+  {
+    const leftovers = probes.leftoversRow(
+      probes.scanLeftovers(require("./friday-root.cjs").workspaceRootOrDev(rootOptions).root),
+    );
+    const freeSpacePhase = leftovers ? "cleanup" : "owner";
+    for (const drive of probes.driveChecks(setupPlanData?.budgets, {
+      tempFreeBytes: probes.freeBytesSync(require("node:os").tmpdir()),
+    }))
+      add({
+        name: drive.name,
+        id: drive.id,
+        phase: freeSpacePhase,
+        required: false,
+        warn: true,
+        group: "toolchain",
+        ok: drive.ok,
+        found: drive.found,
+        want: drive.want,
+        fix: "Free space or move FRIDAY to a bigger drive, then start the build",
+        url: "https://support.microsoft.com/windows/free-up-drive-space-in-windows-85529ccb-c365-490d-b548-831022bc9b32",
+      });
+    if (leftovers) add(leftovers);
+  }
+  // Present but broken: inconsistent packages (pip check), a stale git lock, a Store stub python first on PATH, model files cut short.
+  {
+    const pipRow = probes.pipCheckRow(pythonExecutable);
+    if (pipRow) add(pipRow);
+    const lock = probes.indexLockRow({
+      repo: path.resolve(__dirname, ".."),
+      gitRunning: () => {
+        const out = capture(
+          win ? "tasklist" : "pgrep",
+          win ? ["/FI", "IMAGENAME eq git.exe", "/NH"] : ["-x", "git"],
+        );
+        return out === null ? null : win ? /git\.exe/i.test(out) : out.trim().length > 0;
+      },
+    });
+    if (lock) add(lock);
+    if (win) {
+      const where = capture("where", ["python"]);
+      const stub = probes.pathPythonRow(String(where || "").split(/\r?\n/)[0]);
+      if (stub) add(stub);
+    }
+    const modelRoot = path.join(
+      require("./friday-root.cjs").workspaceRootOrDev(rootOptions).root,
+      "models",
+    );
+    const broken = probes.modelFilesRow(probes.brokenModelFiles(modelRoot));
+    if (broken) add(broken);
+  }
   // Vulkan is the llama.cpp road for AMD and Intel video cards: a recommended row, never a blocker.
   if (pc?.gpu && pc.gpu.vendor !== "nvidia") {
     const vulkan = fs.existsSync(
@@ -1817,6 +1896,21 @@ if (win) {
       fix: "npm run doctor",
       url: "https://developer.nvidia.com/cuda-downloads",
     });
+  }
+  // The CUDA 13 and CUDA 12 libraries of the ONNX Runtime GPU build (the driver tier's bundle): without their DLLs ONNX
+  // Runtime silently falls back to the CPU while the onnxruntime-gpu wheel itself is installed.
+  for (const bundleId of Object.keys(probes.GPU_BUNDLE_FILES)) {
+    const planned = setupPlanData?.required.find((row) => row.id === bundleId);
+    if (!planned || planned.action === "skip") continue;
+    const python =
+      require("./explicit-python.cjs").explicitPython(process.env.FRIDAY_PYTHON) ||
+      pythonExecutable ||
+      "";
+    const have = python
+      ? capture(python, ["-c", probes.gpuBundleProbeSource(bundleId)]) !== null
+      : null;
+    const row = probes.gpuBundleRow(bundleId, planned, have);
+    if (row) add({ ...row, required: row.required && toolsRequired, hosts: probes.PYPI_HOSTS });
   }
   // What setup proved on the card (runtime/gpu-smoke.json): a failed proof means the plan keeps speech on the CPU.
   try {

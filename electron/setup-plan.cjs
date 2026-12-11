@@ -2792,6 +2792,10 @@ function planTraining(f, deps, view, mode) {
       const found = `${text(top.name) || "a card"}, ${num(top.vramGb) ? `${round1(top.vramGb)} GB, ` : ""}capability ${num(top.computeCap) ?? "unknown"}, driver ${text(top.driver ?? f.driverVersion) || "not installed"}`;
       return `needs an NVIDIA card with ${floorVramMb ? `${round1(floorVramMb / 1024)} GB video memory, ` : ""}compute capability ${env.minCc} or newer and driver ${env.minDriver} or newer (found ${found})`;
     }
+    // The same gate as the CUDA llama.cpp build and the CUDA libraries: a card whose driver did not report CUDA 12 gets no
+    // large GPU download ahead of the driver fix (the next run plans the kit). `FRIDAY_SETUP_TRAINING=1` still forces it.
+    if (mode === "auto" && f.cudaReady !== true)
+      return `waits for a working NVIDIA driver: ${cudaDriverWhy(good, f)}`;
     return mode === "auto" &&
       /\+cu126$/.test(env.torch) &&
       good.computeCap >= TRAINING_CU126_MAX_CAP

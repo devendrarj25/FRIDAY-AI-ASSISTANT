@@ -218,7 +218,9 @@ describe("the step reason preload (DR-10)", () => {
   it("is wired into every Doctor step and into the packs step", () => {
     const src = readFileSync(path.resolve(__dirname, "../../scripts/doctor.cjs"), "utf8");
     expect(src).toContain("function reasonRun(");
-    expect(src).toMatch(/function node\(script, args = \[\], label = "", \{ reason = true \}/);
+    expect(src).toMatch(
+      /function node\(script, args = \[\], label = "", \{ reason = true, hardMs = 0 \}/,
+    );
   });
 });
 

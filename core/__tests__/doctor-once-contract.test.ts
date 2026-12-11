@@ -129,7 +129,8 @@ describe("doctor --once is the build's single pass", () => {
     expect(text).not.toMatch(/stays? (open|as a notice)/);
     expect(h.recorded).toHaveLength(1);
     expect(h.recorded[0]).toMatchObject({ id: "node-modules", repair: "npm ci" });
-    expect(h.spawn).toHaveBeenCalledTimes(1);
+    // npm ci has three different ways (the pipeline's own sources, a cleaned cache, a fresh folder): each was tried once.
+    expect(h.spawn).toHaveBeenCalledTimes(3);
   });
 
   it("a second --once in the same run id runs nothing and says so, with the ledger table", async () => {

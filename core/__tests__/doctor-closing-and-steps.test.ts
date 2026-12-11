@@ -62,7 +62,9 @@ describe("the steps", () => {
   it("the runner step is named for what it is: information, no pinned runner, and the header says so", () => {
     const names = doctor.STEPS.map((s: { name: string }) => s.name);
     expect(names.at(-1)).toBe("local runners against the newest release");
-    expect(read("scripts/doctor.cjs")).toContain("this step repairs nothing");
+    // the build only reports one line; a full run updates a runner that is behind (health check and rollback)
+    expect(read("scripts/doctor.cjs")).toContain("prints one information");
+    expect(read("scripts/doctor.cjs")).toContain("runners-status.cjs --update");
   });
   it("the pack step is Windows only and reports its real reason through the reason file", () => {
     const step = doctor.STEPS.find((s: { name: string }) => s.name.startsWith("packs that ship"));

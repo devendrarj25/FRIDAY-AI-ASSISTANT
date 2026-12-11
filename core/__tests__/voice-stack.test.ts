@@ -79,11 +79,16 @@ describe("the voice stack is complete and connected (scripts/voice-stack.cjs)", 
     for (const name of ["stt-small", "supertonic-3", "hindi-ear", "hindi-punct", "ollama-setup"]) {
       expect(failing).toContain(name);
     }
-    expect(
-      disk
-        .filter((r) => r.state === "WARN")
-        .every((r) => /setup-python\.cjs --phase voice-models/.test(r.detail)),
-    ).toBe(true);
+    // The repair of each row comes from the phase table: the Ollama installer is the engines phase, every other row names
+    // its own voice phase (never one constant for rows of different phases).
+    for (const r of disk.filter((row) => row.state === "WARN")) {
+      if (r.name === "ollama-setup") {
+        expect(r.detail, r.name).toMatch(/setup-python\.cjs --phase engines/);
+        expect(r.detail, r.name).not.toMatch(/--phase voice-models/);
+      } else {
+        expect(r.detail, r.name).toMatch(/setup-python\.cjs --phase voice-(models|packs|runtimes)/);
+      }
+    }
     // Optional helpers have a fallback (energy VAD, silence timer), so a missing file is information only.
     for (const name of ["silero-vad", "smart-turn"]) {
       expect(disk.find((r) => r.name === name)?.state).toBe("INFO");

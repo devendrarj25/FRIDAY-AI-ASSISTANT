@@ -25,6 +25,7 @@ const REPO = path.resolve(__dirname, "..");
 const LEDGER_FILE = "doctor-run.json";
 const MIN = 60_000;
 const DEFAULT_MAX_MINUTES = 120;
+const LOCK_RETRY_MS = 15_000;
 const OLLAMA_PORT = 11434;
 const OLLAMA_WAIT_MS = 30_000;
 const WHERE = "FRIDAY > Install Manager / Models";
@@ -135,7 +136,10 @@ const UNFIXABLE = Object.freeze([
   },
   {
     id: "gpu-driver",
-    test: (row) => idIs(row, /^(gpu-driver|nvidia-driver|video-driver|vulkan-driver)$/i),
+    // An NVIDIA card that is not an OEM laptop has its own entry (gpu-driver: scripts/ensure-gpu-driver.cjs).
+    test: (row) =>
+      idIs(row, /^(gpu-driver|nvidia-driver|video-driver|vulkan-driver)$/i) &&
+      phaseOf(row) !== "gpu-driver",
     // The plan's driver row (electron/plan-platform.cjs driverRow) names the floor and the vendor page; setup never
     // installs a display driver, so this is the manual step.
     why: (row) =>
@@ -153,7 +157,7 @@ const UNFIXABLE = Object.freeze([
   },
   {
     id: "disk-low",
-    test: (row) => idIs(row, /^disk$/i),
+    test: (row) => idIs(row, /^disk(:[\w-]+)?$/i) && phaseOf(row) !== "cleanup",
     why: (row, ctx) => diskWords(diskOf(ctx, [row])) || "the FRIDAY drive is almost full",
     next: () => "free space or move FRIDAY to a larger drive, then run the repair again",
   },
@@ -175,6 +179,18 @@ const UNFIXABLE = Object.freeze([
       return `port ${port || "?"} is used by ${text(row.found) || "another program"}`;
     },
     next: (row) => `close ${text(row.found) || "that program"}, then run the repair again`,
+  },
+  {
+    id: "installer-busy",
+    test: (row) => idIs(row, /^(installer-busy|msi-busy)$/i),
+    why: () => "another Windows installation is running (Windows Installer exit code 1618)",
+    next: () => "wait for the other installation or Windows Update to finish, then start the build",
+  },
+  {
+    id: "git-index-lock",
+    test: (row) => idIs(row, /^git-index-lock$/i),
+    why: (row) => text(row.found) || "a stale git lock",
+    next: (row) => text(row.fix) || "delete the stale .git/index.lock (no git program is running)",
   },
   {
     id: "antivirus-lock",
@@ -211,7 +227,7 @@ function diskOf(ctx, rows) {
     ...(Array.isArray(rows) ? rows : []),
     ...(Array.isArray(ctx.broken) ? ctx.broken : []),
   ];
-  const row = pool.find((r) => idIs(r, /^disk$/i) && isBroken(r));
+  const row = pool.find((r) => idIs(r, /^disk(:[\w-]+)?$/i) && isBroken(r));
   if (!row) return null;
   const a = gbOf(row.found);
   const b = gbOf(row.want);
@@ -376,6 +392,156 @@ const GPU_READ_ROADS = Object.freeze({
   }),
 });
 
+/** `npm <args>` as a node command (npm is npm.cmd on Windows: scripts/win-spawn.cjs starts it the way the build does). */
+const npmStep = (ctx, args) => ({
+  cmd: process.execPath,
+  args: [
+    "-e",
+    "const r = require(process.argv[1]).spawnNpm(JSON.parse(process.argv[2]), { stdio: 'inherit' }); process.exit(r && r.status ? r.status : 0)",
+    script(ctx, "win-spawn.cjs"),
+    JSON.stringify(args),
+  ],
+});
+
+/** Moves node_modules aside (renamed, never deleted: a locked folder fails the step, the files stay) before a fresh install. */
+const asideStep = () => ({
+  cmd: process.execPath,
+  args: [
+    "-e",
+    "const fs = require('node:fs'); if (fs.existsSync('node_modules')) fs.renameSync('node_modules', 'node_modules.old-' + Date.now())",
+  ],
+});
+
+/** The winget ids of the toolchain rows a second, different install route can install (electron/toolchain.cjs TOOLS). */
+const WINGET_IDS = Object.freeze({
+  node: "OpenJS.NodeJS.LTS",
+  git: "Git.Git",
+  powershell: "Microsoft.PowerShell",
+  "vc-redist": "Microsoft.VCRedist.2015+.x64",
+  ffmpeg: "Gyan.FFmpeg",
+  tesseract: "UB-Mannheim.TesseractOCR",
+});
+
+const wingetSteps = (rows) =>
+  (rows || [])
+    .map((row) => WINGET_IDS[text(row.id).replace(/^tool:/, "")])
+    .filter(Boolean)
+    .map((id) => ({
+      cmd: "winget",
+      args: [
+        "install",
+        "--id",
+        id,
+        "-e",
+        "--silent",
+        "--accept-package-agreements",
+        "--accept-source-agreements",
+      ],
+    }));
+
+/** The last lines of a log file (the cause of a server that did not come up), or "". */
+function logTail(file, lines = 4) {
+  try {
+    return fs
+      .readFileSync(file, "utf8")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .slice(-lines)
+      .join(" | ")
+      .slice(0, 300);
+  } catch {
+    return "";
+  }
+}
+
+const serviceLog = (ctx) =>
+  ctx.root ? path.join(ctx.root, "runtime", "logs", "ollama-serve.log") : "";
+
+async function startOllama(ctx, deps, mode) {
+  const local = text(ctx.env && ctx.env.LOCALAPPDATA);
+  const win = ctx.platform === "win32" && local;
+  const list =
+    mode === "app"
+      ? win
+        ? [{ exe: path.join(local, "Programs", "Ollama", "ollama app.exe"), args: [] }]
+        : []
+      : [
+          { exe: "ollama", args: ["serve"] },
+          ...(win
+            ? [{ exe: path.join(local, "Programs", "Ollama", "ollama.exe"), args: ["serve"] }]
+            : []),
+        ];
+  if (!list.length) return { ok: false, reason: "the Ollama app exists only on Windows" };
+  const logFile = serviceLog(ctx);
+  let started = false;
+  let reason = mode === "app" ? "the Ollama app was not found" : "ollama was not found on this PC";
+  for (const item of list) {
+    const result = await deps.spawn(item.exe, item.args, {
+      cwd: ctx.repo,
+      // The plan's OLLAMA_* settings for the server Doctor starts; the owner's own variables win.
+      env: require("./electron-module.cjs")
+        .load("ollama-env.cjs")
+        .ollamaServeEnv({
+          root: text(ctx.env && ctx.env.FRIDAY_ROOT) || ctx.root,
+          env: ctx.env || {},
+        }),
+      detached: true,
+      stdio: "ignore",
+      ...(logFile ? { logFile } : {}),
+    });
+    const missing =
+      !!result && (result.notFound === true || (result.error && result.error.code === "ENOENT"));
+    if (missing) continue;
+    started = !result || result.status === 0 || result.status === undefined;
+    if (!started)
+      reason = firstCause(result.stderrTail) || `ollama serve exited with code ${result.status}`;
+    break;
+  }
+  if (!started) return { ok: false, reason: `could not start ollama: ${reason}` };
+  const up = await deps.poll({ host: "127.0.0.1", port: OLLAMA_PORT, timeoutMs: OLLAMA_WAIT_MS });
+  if (up) return { ok: true, reason: "" };
+  const said = logTail(logFile);
+  return {
+    ok: false,
+    reason: `ollama did not answer on 127.0.0.1:${OLLAMA_PORT} within 30 s${said ? `: ${said}` : ""}`,
+  };
+}
+
+async function reportPortHolder(ctx, deps) {
+  let holder = "";
+  try {
+    holder =
+      typeof deps.portHolder === "function"
+        ? deps.portHolder(OLLAMA_PORT)
+        : require("./doctor-probes.cjs").portHolderSync(OLLAMA_PORT, { platform: ctx.platform });
+  } catch {
+    holder = "";
+  }
+  if (!holder) {
+    const up = await deps.poll({ host: "127.0.0.1", port: OLLAMA_PORT, timeoutMs: 10_000 });
+    return up
+      ? { ok: true, reason: "" }
+      : {
+          ok: false,
+          reason: `nothing listens on 127.0.0.1:${OLLAMA_PORT} and ollama did not start`,
+        };
+  }
+  return {
+    ok: false,
+    reason: `port ${OLLAMA_PORT} is held by ${holder}, and it does not answer as Ollama`,
+  };
+}
+
+/** The signature of a rung: its commands and environment. No two rungs of one entry may share it (tests pin this). */
+function rungSignature(rung) {
+  return JSON.stringify([
+    (rung.steps || []).map((step) => [step.cmd, step.args, step.env || null]),
+    rung.run ? text(rung.label) : null,
+    rung.env || null,
+  ]);
+}
+
 const CATALOGUE = Object.freeze([
   entry({
     id: "precheck",
@@ -384,13 +550,37 @@ const CATALOGUE = Object.freeze([
     phase: "owner",
     timeoutMs: 10 * MIN,
     matches: (row) =>
-      !!row && (row.owner === true || phaseOf(row) === "owner" || !!unfixableRule(row)),
+      !!row &&
+      !["cleanup", "gpu-driver", "places"].includes(phaseOf(row)) &&
+      (row.owner === true || phaseOf(row) === "owner" || !!unfixableRule(row)),
     unfixable: (ctx, rows) => (rows && rows[0] ? ownerWords(rows[0], ctx) : null),
     next: () => "do the step named in the NEXT column",
   }),
   entry({
-    id: "deps",
+    id: "cleanup",
     order: 2,
+    title: "Clean what FRIDAY itself left behind",
+    phase: "cleanup",
+    timeoutMs: 10 * MIN,
+    matches: (row) => phaseOf(row) === "cleanup",
+    next: () => "delete the .venv.old-* folders and the old .part files under the FRIDAY folder",
+    // The size is shown first; only FRIDAY's own leftovers (set-aside Python folders, abandoned .part files) are removed.
+    run: async (ctx, rows, deps) => {
+      const scan = deps.scanLeftovers(ctx.root);
+      const mb = Math.round(scan.bytes / 1024 ** 2);
+      if (!scan.venvs.length && !scan.parts.length) return { ok: true, reason: "" };
+      deps.log(
+        `${PREFIX} cleaning what FRIDAY left: ${scan.venvs.length} set-aside Python folder(s), ${scan.parts.length} old .part file(s), ${mb} MB`,
+      );
+      const done = deps.cleanLeftovers(scan);
+      return done.removed > 0 || !scan.bytes
+        ? { ok: true, reason: "" }
+        : { ok: false, reason: "the leftovers are in use and could not be removed" };
+    },
+  }),
+  entry({
+    id: "deps",
+    order: 3,
     title: "Node dependencies (npm ci)",
     phase: "deps",
     blocker: true,
@@ -408,10 +598,29 @@ const CATALOGUE = Object.freeze([
       ],
     }),
     next: () => "npm ci",
+    // Three different roads: (1) npm ci with the pipeline's own sources (npmjs, then npmmirror); (2) the npm cache cleaned and
+    // the registry asked again (a damaged cache entry cannot be reused); (3) node_modules moved aside (never deleted) and a
+    // fresh install into an empty folder.
+    rungs: (ctx) => {
+      const ci = CATALOGUE_BY_ID.deps.steps(ctx, []);
+      return [
+        { label: "npm ci (npmjs, then npmmirror)", steps: ci },
+        {
+          label: "npm cache clean, then npm ci asking the registry again (--prefer-online)",
+          steps: [npmStep(ctx, ["cache", "clean", "--force"]), ...ci],
+          env: { npm_config_prefer_online: "true" },
+        },
+        {
+          label: "node_modules moved aside, then a fresh npm ci",
+          steps: [asideStep(), ...ci],
+          env: { npm_config_prefer_online: "true", npm_config_fetch_retries: "5" },
+        },
+      ];
+    },
   }),
   entry({
     id: "toolchain",
-    order: 3,
+    order: 4,
     title: "Toolchain (Git, PowerShell, FFmpeg, Tesseract, VC++)",
     phase: "toolchain",
     timeoutMs: 30 * MIN,
@@ -425,9 +634,19 @@ const CATALOGUE = Object.freeze([
         label: "setup-windows.ps1 -ToolchainOnly",
         steps: CATALOGUE_BY_ID.toolchain.steps(ctx, rows),
       },
+      // A different method: winget installs each missing tool itself (the setup script mostly downloads installers directly).
+      ...(wingetSteps(rows).length
+        ? [
+            {
+              label:
+                "winget install of each missing tool (a different method from the setup script)",
+              steps: wingetSteps(rows),
+            },
+          ]
+        : []),
       {
         label:
-          "the same installers again with a fresh PATH, every pin re-verified and a longer wait between sources",
+          "setup-windows.ps1 -ToolchainOnly again with a fresh PATH (what winget installed is seen), every pin re-verified and a longer wait between sources",
         steps: CATALOGUE_BY_ID.toolchain.steps(ctx, rows),
         env: { FRIDAY_FORCE: "1", FRIDAY_RETRY_PAUSE_MS: "20000" },
       },
@@ -447,7 +666,7 @@ const CATALOGUE = Object.freeze([
   }),
   entry({
     id: "electron",
-    order: 4,
+    order: 5,
     title: "Electron binary",
     phase: "electron",
     blocker: true,
@@ -474,7 +693,7 @@ const CATALOGUE = Object.freeze([
   }),
   entry({
     id: "runtimes",
-    order: 5,
+    order: 6,
     title: "Python environment and packages",
     phase: "runtimes",
     blocker: true,
@@ -487,8 +706,86 @@ const CATALOGUE = Object.freeze([
     rungs: (ctx) => pipLadder(ctx, "runtimes"),
   }),
   entry({
+    id: "places",
+    order: 7,
+    title: "Install places (items at their recorded home)",
+    phase: "places",
+    timeoutMs: 10 * MIN,
+    needsNetwork: true,
+    usesPip: true,
+    stamps: ["runtimes"],
+    matches: (row) => phaseOf(row) === "places",
+    command: (ctx) => node(ctx, "setup-python.cjs", "--phase", "runtimes,engines"),
+    rungs: (ctx) => [
+      {
+        label: "setup-python.cjs --phase runtimes,engines",
+        steps: [node(ctx, "setup-python.cjs", "--phase", "runtimes,engines")],
+      },
+      {
+        label:
+          "setup-python.cjs --phase runtimes,engines --force, every item re-placed and re-verified",
+        steps: [node(ctx, "setup-python.cjs", "--phase", "runtimes,engines", "--force")],
+        env: { FRIDAY_FORCE: "1", PIP_NO_CACHE_DIR: "1" },
+      },
+    ],
+  }),
+  entry({
+    id: "gpu-driver",
+    order: 8,
+    title: "NVIDIA display driver",
+    phase: "gpu-driver",
+    timeoutMs: 30 * MIN,
+    needsNetwork: true,
+    needsAdmin: true,
+    platforms: ["win32"],
+    matches: (row) => phaseOf(row) === "gpu-driver",
+    next: () => "node scripts/ensure-gpu-driver.cjs --admin 1 (an administrator window)",
+    // Setup's own installer of the NVIDIA driver (non-OEM card, restore point, Authenticode check). Exit 10: installed, a
+    // restart is needed (told to the owner, never forced). A standard window cannot install a driver: NEEDS YOU with the page.
+    // UNVERIFIED on Windows.
+    unfixable: (ctx, rows) => {
+      if (ctx.admin !== false || ctx.platform !== "win32") return null;
+      const page =
+        text(rows[0] && (rows[0].advice || rows[0].url)) ||
+        "https://www.nvidia.com/Download/index.aspx";
+      return {
+        why: "installing a display driver needs an administrator window",
+        next: `open the Windows Terminal with Run as administrator and run node scripts/ensure-gpu-driver.cjs --admin 1, or install it from ${page}`,
+      };
+    },
+    rungs: (ctx) => [
+      {
+        label: "ensure-gpu-driver.cjs --admin 1",
+        run: async (c, r, deps, limit) => {
+          const step = node(c, "ensure-gpu-driver.cjs", "--admin", "1");
+          const result = await deps.spawn(step.cmd, step.args, {
+            cwd: c.repo,
+            env: { ...(c.env || {}), FRIDAY_RUN_ID: c.runId },
+            timeoutMs: limit.timeoutMs,
+            stdio: "inherit",
+          });
+          const status = result ? result.status : 1;
+          if (isCtrlC(result)) return { ok: false, interrupted: true, reason: "interrupted" };
+          // Exit 10: the driver is installed and Windows needs a restart (never forced); the row then waits on the owner.
+          if (status === 10)
+            return {
+              ok: false,
+              kind: "restart",
+              reason: "the driver was installed; Windows needs a restart to load it",
+            };
+          return status === 0
+            ? { ok: true, reason: "" }
+            : {
+                ok: false,
+                reason: firstCause(result && result.stderrTail) || `exit code ${status}`,
+              };
+        },
+      },
+    ],
+  }),
+  entry({
     id: "gpu-libs",
-    order: 6,
+    order: 9,
     title: "GPU libraries (CUDA 12 and 13, GPU ONNX Runtime)",
     phase: "gpu-libs",
     timeoutMs: 10 * MIN,
@@ -497,11 +794,26 @@ const CATALOGUE = Object.freeze([
     stamps: ["gpu-libs"],
     matches: (row) => phaseOf(row) === "gpu-libs",
     command: (ctx) => node(ctx, "setup-python.cjs", "--phase", "gpu-libs"),
-    rungs: (ctx) => pipLadder(ctx, "gpu-libs", GPU_READ_ROADS),
+    // The fourth way re-installs the ONNX Runtime build of this PC's plan next to the libraries (hash-checked wheels; pip sets
+    // the old build aside and rolls back on a failed install): the "upgrade to the recommended build" of the Install Manager.
+    rungs: (ctx, rows) => [
+      ...pipLadder(ctx, "gpu-libs", GPU_READ_ROADS),
+      // Only for the ONNX Runtime build row ("planned X, installed Y").
+      ...((rows || []).some((row) => idIs(row, /^onnx-runtime$/i))
+        ? [
+            {
+              label:
+                "ONNX Runtime build of this PC's plan re-installed with its libraries (setup-python.cjs --phase runtimes,gpu-libs --force)",
+              steps: [node(ctx, "setup-python.cjs", "--phase", "runtimes,gpu-libs", "--force")],
+              env: { FRIDAY_FORCE: "1", PIP_NO_CACHE_DIR: "1", FRIDAY_RETRY_PAUSE_MS: "30000" },
+            },
+          ]
+        : []),
+    ],
   }),
   entry({
     id: "engines",
-    order: 7,
+    order: 10,
     title: "Ollama and llama.cpp",
     phase: "engines",
     timeoutMs: 10 * MIN,
@@ -510,64 +822,54 @@ const CATALOGUE = Object.freeze([
     stamps: ["engines"],
     matches: (row) => phaseOf(row) === "engines",
     command: (ctx) => node(ctx, "setup-python.cjs", "--phase", "engines"),
-    rungs: (ctx) => pipLadder(ctx, "engines"),
+    // The fourth way updates the installed runner itself (newest release, health check, rollback on a failure): a runner that is
+    // behind or the wrong llama.cpp build is changed by the installer that owns it.
+    rungs: (ctx, rows) => [
+      ...pipLadder(ctx, "engines"),
+      // Only for a runner row (the llama.cpp build "planned X, installed Y", an Ollama that is behind).
+      ...((rows || []).some((row) =>
+        idIs(row, /^(llama-backend|llamacpp-runtime|ollama|ollama-update)$/i),
+      )
+        ? [
+            {
+              label:
+                "runners-status.cjs --update (newest official release, health check, rollback)",
+              steps: [node(ctx, "runners-status.cjs", "--update")],
+            },
+          ]
+        : []),
+    ],
   }),
   entry({
     id: "service",
-    order: 8,
+    order: 11,
     title: "Ollama service",
+    startsProgram: true,
     phase: "service",
     timeoutMs: 10 * MIN,
     matches: (row) => phaseOf(row) === "service" || idIs(row, /^ollama-running$/i),
     next: () => "ollama serve",
-    // Started detached (it keeps running after the doctor ends), then 127.0.0.1:11434 is polled for 30 s.
-    run: async (ctx, rows, deps) => {
-      const exes = ["ollama"];
-      const local = text(ctx.env && ctx.env.LOCALAPPDATA);
-      if (ctx.platform === "win32" && local)
-        exes.push(path.join(local, "Programs", "Ollama", "ollama.exe"));
-      let started = false;
-      let reason = "ollama was not found on this PC";
-      for (const exe of exes) {
-        const result = await deps.spawn(exe, ["serve"], {
-          cwd: ctx.repo,
-          // The plan's OLLAMA_* settings for the server Doctor starts; the owner's own variables win.
-          env: require("./electron-module.cjs")
-            .load("ollama-env.cjs")
-            .ollamaServeEnv({
-              root: text(ctx.env && ctx.env.FRIDAY_ROOT) || ctx.root,
-              env: ctx.env || {},
-            }),
-          detached: true,
-          stdio: "ignore",
-        });
-        const missing =
-          !!result &&
-          (result.notFound === true || (result.error && result.error.code === "ENOENT"));
-        if (missing) continue;
-        started = !result || result.status === 0 || result.status === undefined;
-        if (!started)
-          reason =
-            firstCause(result.stderrTail) || `ollama serve exited with code ${result.status}`;
-        break;
-      }
-      if (!started) return { ok: false, reason: `could not start ollama: ${reason}` };
-      const up = await deps.poll({
-        host: "127.0.0.1",
-        port: OLLAMA_PORT,
-        timeoutMs: OLLAMA_WAIT_MS,
-      });
-      return up
-        ? { ok: true, reason: "" }
-        : {
-            ok: false,
-            reason: `ollama serve did not answer on 127.0.0.1:${OLLAMA_PORT} within 30 s`,
-          };
-    },
+    // Three ways: `ollama serve` (the plan's OLLAMA_* settings, output kept in a log), the tray app of the Windows installer,
+    // and a report of what holds port 11434. The server is started detached (it keeps running after Doctor ends).
+    rungs: () => [
+      {
+        label:
+          "ollama serve with the plan's settings (output kept in runtime/logs/ollama-serve.log)",
+        run: (ctx, rows, deps) => startOllama(ctx, deps, "serve"),
+      },
+      {
+        label: "the Ollama app of the Windows installer (ollama app.exe)",
+        run: (ctx, rows, deps) => startOllama(ctx, deps, "app"),
+      },
+      {
+        label: "report what holds port 11434",
+        run: (ctx, rows, deps) => reportPortHolder(ctx, deps),
+      },
+    ],
   }),
   entry({
     id: "models",
-    order: 9,
+    order: 12,
     title: "Chat models and recall",
     phase: "ollama-models",
     timeoutMs: 60 * MIN,
@@ -575,14 +877,57 @@ const CATALOGUE = Object.freeze([
     usesPip: true,
     stamps: ["ollama-models", "local-models"],
     matches: (row) => ["ollama-models", "local-models"].includes(phaseOf(row)),
+    // A model file whose structure check failed is moved aside first (`.bad-<time>`, never deleted); a model Ollama lists but
+    // cannot open is pulled again; then the phases of setup-python.
     command: (ctx, rows) => {
       const phases = phasesOf(rows || [], ["ollama-models", "local-models"]);
-      return [node(ctx, "setup-python.cjs", "--phase", phases.join(","))];
+      const pulls = (rows || [])
+        .filter((row) => /^model-open:/.test(text(row.id)))
+        .map((row) => ({
+          cmd: "ollama",
+          args: ["pull", text(row.id).slice("model-open:".length)],
+        }));
+      const aside = (rows || []).some((row) => text(row.id) === "model-files")
+        ? [
+            {
+              cmd: process.execPath,
+              args: [
+                "-e",
+                "const p = require(process.argv[1]); for (const b of p.brokenModelFiles(process.argv[2])) p.moveBadAside(b.file)",
+                script(ctx, "doctor-probes.cjs"),
+                path.join(ctx.root || "", "models"),
+              ],
+            },
+          ]
+        : [];
+      return [...aside, ...pulls, node(ctx, "setup-python.cjs", "--phase", phases.join(","))];
+    },
+    rungs: (ctx, rows) => {
+      const steps = CATALOGUE_BY_ID.models.steps(ctx, rows);
+      const phases = phasesOf(rows || [], ["ollama-models", "local-models"]).join(",");
+      return [
+        { label: `setup-python.cjs --phase ${phases}`, steps },
+        {
+          label: "the same through the opt-in Hugging Face mirror (FRIDAY_HF_MIRROR=1)",
+          steps,
+          env: { FRIDAY_HF_MIRROR: "1" },
+        },
+        {
+          label:
+            "every file re-verified (--force), fast-transfer off, a 20 s wait between source passes",
+          steps: [node(ctx, "setup-python.cjs", "--phase", phases, "--force")],
+          env: {
+            FRIDAY_FORCE: "1",
+            HF_HUB_ENABLE_HF_TRANSFER: "0",
+            FRIDAY_RETRY_PAUSE_MS: "20000",
+          },
+        },
+      ];
     },
   }),
   entry({
     id: "voice",
-    order: 10,
+    order: 13,
     title: "Voice runtimes, packs and models",
     phase: "voice-packs",
     timeoutMs: 60 * MIN,
@@ -598,6 +943,38 @@ const CATALOGUE = Object.freeze([
         "--phase",
         phasesOf(rows, ["voice-runtimes", "voice-packs", "voice-models"]).join(","),
       ),
+    rungs: (ctx, rows) => [
+      {
+        label: "setup-python.cjs voice phases, then the opt-in mirror when Hugging Face is down",
+        run: CATALOGUE_BY_ID.voice.run,
+      },
+      {
+        label:
+          "every voice file re-verified (--force), fast-transfer off, the opt-in mirror when Hugging Face is down",
+        run: async (c, r, deps, limit) => {
+          const down = typeof c.hfDown === "function" ? await c.hfDown() : c.hfDown;
+          return runSteps(
+            deps,
+            c,
+            [
+              node(
+                c,
+                "setup-python.cjs",
+                "--phase",
+                phasesOf(r, ["voice-runtimes", "voice-packs", "voice-models"]).join(","),
+                "--force",
+              ),
+            ],
+            limit,
+            {
+              FRIDAY_FORCE: "1",
+              HF_HUB_ENABLE_HF_TRANSFER: "0",
+              ...(down === true ? { FRIDAY_HF_MIRROR: "1" } : {}),
+            },
+          );
+        },
+      },
+    ],
     // One retry with the opt-in Hugging Face mirror, only when huggingface.co does not answer (as the doctor did).
     run: async (ctx, rows, deps, limit) => {
       const steps = CATALOGUE_BY_ID.voice.steps(ctx, rows);
@@ -620,7 +997,7 @@ const CATALOGUE = Object.freeze([
   }),
   entry({
     id: "exe-packs",
-    order: 11,
+    order: 14,
     title: "Packs that ship inside the EXE",
     phase: "exe-packs",
     timeoutMs: 10 * MIN,
@@ -648,7 +1025,7 @@ const CATALOGUE = Object.freeze([
   }),
   entry({
     id: "toolkit",
-    order: 12,
+    order: 15,
     title: "Agent toolkit",
     phase: "toolkit",
     timeoutMs: 10 * MIN,
@@ -672,35 +1049,63 @@ const CATALOGUE = Object.freeze([
   }),
   entry({
     id: "runners",
-    order: 13,
+    order: 16,
     title: "Local runners (Ollama, llama.cpp)",
     phase: "runners",
     timeoutMs: 10 * MIN,
     needsNetwork: true,
     matches: (row) => phaseOf(row) === "runners",
     command: (ctx) => node(ctx, "runners-status.cjs", "--update"),
+    rungs: (ctx) => [
+      {
+        label: "runners-status.cjs --update",
+        steps: [node(ctx, "runners-status.cjs", "--update")],
+      },
+      {
+        label: "setup-python.cjs --phase engines (the engine installer itself)",
+        steps: [node(ctx, "setup-python.cjs", "--phase", "engines")],
+      },
+    ],
   }),
   entry({
     id: "init-runtime",
-    order: 14,
+    order: 17,
     title: "Runtime folders and database",
     phase: "init-runtime",
     timeoutMs: 10 * MIN,
     matches: (row) => phaseOf(row) === "init-runtime",
     command: (ctx) => node(ctx, "init-runtime.cjs"),
+    // The folders and the database need the isolated Python: the second way makes sure it is there first.
+    rungs: (ctx) => [
+      { label: "init-runtime.cjs", steps: [node(ctx, "init-runtime.cjs")] },
+      {
+        label: "setup-python.cjs --phase runtimes, then init-runtime.cjs",
+        steps: [
+          node(ctx, "setup-python.cjs", "--phase", "runtimes"),
+          node(ctx, "init-runtime.cjs"),
+        ],
+      },
+    ],
   }),
   entry({
     id: "registry",
-    order: 15,
+    order: 18,
     title: "Component registry (last)",
     phase: "registry",
     timeoutMs: 10 * MIN,
     matches: (row) => phaseOf(row) === "registry",
     command: (ctx) => node(ctx, "env-registry.cjs", "repair"),
+    rungs: (ctx) => [
+      { label: "env-registry.cjs repair", steps: [node(ctx, "env-registry.cjs", "repair")] },
+      {
+        label: "env-registry.cjs repair --with-renderer (the renderer entries too)",
+        steps: [node(ctx, "env-registry.cjs", "repair", "--with-renderer")],
+      },
+    ],
   }),
   entry({
     id: "training",
-    order: 16,
+    order: 19,
     title: "Training kit (fine-tuning environments)",
     phase: "training",
     timeoutMs: 60 * MIN,
@@ -709,6 +1114,14 @@ const CATALOGUE = Object.freeze([
     stamps: [],
     matches: (row) => phaseOf(row) === "training",
     command: (ctx) => node(ctx, "setup-training.cjs", "--root", ctx.root),
+    rungs: (ctx) => [
+      { label: "setup-training.cjs", steps: [node(ctx, "setup-training.cjs", "--root", ctx.root)] },
+      {
+        label: "setup-training.cjs again, no cache, every pin re-verified, a 30 s wait",
+        steps: [node(ctx, "setup-training.cjs", "--root", ctx.root)],
+        env: { FRIDAY_FORCE: "1", PIP_NO_CACHE_DIR: "1", FRIDAY_RETRY_PAUSE_MS: "30000" },
+      },
+    ],
   }),
 ]);
 
@@ -810,11 +1223,25 @@ function defaultSpawn(cmd, args, opts = {}) {
   return new Promise((resolve) => {
     const detached = opts.detached === true;
     let child;
+    // A detached server keeps its output in a log file (its cause of failure), not nowhere.
+    let logFd = null;
+    if (detached && opts.logFile) {
+      try {
+        fs.mkdirSync(path.dirname(opts.logFile), { recursive: true });
+        logFd = fs.openSync(opts.logFile, "a");
+      } catch {
+        logFd = null;
+      }
+    }
     try {
       child = childProcess.spawn(cmd, args, {
         cwd: opts.cwd,
         env: { ...process.env, ...(opts.env || {}) },
-        stdio: detached ? "ignore" : ["inherit", "inherit", "pipe"],
+        stdio: detached
+          ? logFd === null
+            ? "ignore"
+            : ["ignore", logFd, logFd]
+          : ["inherit", "inherit", "pipe"],
         detached,
         windowsHide: detached,
       });
@@ -836,6 +1263,13 @@ function defaultSpawn(cmd, args, opts = {}) {
       if (done) return;
       done = true;
       if (timer) clearTimeout(timer);
+      if (logFd !== null) {
+        try {
+          fs.closeSync(logFd);
+        } catch {
+          /* closed */
+        }
+      }
       resolve(result);
     };
     if (child.stderr) {
@@ -1051,6 +1485,13 @@ function normalizeCtx(input = {}) {
     strict: !!input.strict,
     maxMinutes: wanted > 0 ? wanted : DEFAULT_MAX_MINUTES,
     pipStopOpen: input.pipStopOpen === undefined ? readPipStop(root) : !!input.pipStopOpen,
+    // A lock error (a scan holds a file for a moment) is tried once more after this wait; 0 under the test runner.
+    lockRetryMs:
+      input.lockRetryMs !== undefined
+        ? Number(input.lockRetryMs) || 0
+        : process.env.VITEST
+          ? 0
+          : LOCK_RETRY_MS,
   };
 }
 
@@ -1070,12 +1511,23 @@ function normalizeDeps(input = {}, ctx) {
     runStartedAt: input.runStartedAt || (() => defaultRunStartedAt(ctx)),
     // Re-reads the Windows PATH after an attempt (a tool an installer just added is on it now); true when it changed.
     refreshPath: input.refreshPath || (() => defaultRefreshPath(ctx)),
+    sleep: input.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+    scanLeftovers:
+      input.scanLeftovers || ((root) => require("./doctor-probes.cjs").scanLeftovers(root)),
+    cleanLeftovers:
+      input.cleanLeftovers || ((scan) => require("./doctor-probes.cjs").cleanLeftovers(scan)),
+    ...(input.portHolder ? { portHolder: input.portHolder } : {}),
   };
 }
 
 /* ------------------------------------------------------------------------------------------------ running */
 
-/** What a failed command's last words say about the cause: a declined prompt, a locked file, or neither. */
+/**
+ * What a failed command's last words say about the cause. Kinds: `uac` (a declined prompt), `busy` (a running FRIDAY holds a
+ * file), `sync` (OneDrive, Dropbox or Google Drive holds it), `cfa` (Controlled folder access refused the write), `av` (a lock
+ * that may be a scan: tried once more after a wait, then the scanner exclusion), `elevated` (a folder that an administrator
+ * run owns: Program Files, ProgramData, Windows) and `perm` (a plain permission error: the ladder goes on).
+ */
 function failureKind(message) {
   const line = text(message);
   if (
@@ -1084,16 +1536,18 @@ function failureKind(message) {
     )
   )
     return "uac";
+  const locked = /EBUSY|EPERM|EACCES|being used by another process|access is denied/i.test(line);
   // A file held by a running FRIDAY (or its unpacked build) is cured by closing FRIDAY, not by a scanner exclusion.
-  if (
-    /EBUSY|EPERM|EACCES|being used by another process|access is denied/i.test(line) &&
-    /win-unpacked|FRIDAY\.exe/i.test(line)
-  )
-    return "busy";
+  if (locked && /win-unpacked|FRIDAY\.exe/i.test(line)) return "busy";
+  if (locked && /OneDrive|Dropbox|Google ?Drive/i.test(line)) return "sync";
+  if (/controlled folder access|ransomware protection/i.test(line)) return "cfa";
   if (/EBUSY|being used by another process|access is denied|quarantin|virus/i.test(line))
     return "av";
   // A plain permission error (a read-only or admin-owned folder) is not a scan: the ladder goes on with the next way.
-  if (/EPERM|EACCES/i.test(line)) return "perm";
+  if (/EPERM|EACCES/i.test(line))
+    return /Program Files|ProgramData|[\\/]Windows[\\/]|run as administrator/i.test(line)
+      ? "elevated"
+      : "perm";
   return "";
 }
 
@@ -1167,6 +1621,34 @@ function requiredRow(row) {
 }
 
 /**
+ * The real manual action of the rows whose failure stops the build (D01): the vendor page and the exact command, per phase.
+ * A restart is named only after an installer asked for one (`ctx.restartPending === true`).
+ */
+const MANUAL_ACTIONS = Object.freeze({
+  electron: (ctx) =>
+    `install it by hand from its official page (https://github.com/electron/electron/releases), or run: npm install electron --force${restartWords(ctx)}, then start the build`,
+  runtimes: (ctx) =>
+    `install it by hand from its official page (https://www.python.org/downloads/windows/, tick Add python.exe to PATH)${restartWords(ctx)}, then start the build`,
+  deps: () =>
+    "install it by hand from its official page (https://registry.npmjs.org through npm): run npm ci --prefer-online in the FRIDAY folder (a company proxy: set npm config proxy), then start the build",
+  toolchain: (ctx, row) => {
+    const page = /^https?:\/\//i.test(text(row && row.url))
+      ? text(row.url)
+      : "https://learn.microsoft.com/windows/package-manager/winget/";
+    return `install ${text(row && row.name) || "it"} by hand from its official page (${page}), or with winget install <id>${restartWords(ctx)}, then start the build`;
+  },
+});
+
+function restartWords(ctx) {
+  return ctx && ctx.restartPending === true ? ", restart Windows" : "";
+}
+
+function manualAction(row, ctx) {
+  const make = MANUAL_ACTIONS[phaseOf(row)];
+  return make ? make(ctx || {}, row) : "";
+}
+
+/**
  * What the owner can still do for an item Doctor ATTEMPTED: never a command of the ladder, never setup or Doctor again. The
  * row's own manual action when it has one (a vendor page, a restart, free disk), else the plain manual step for a required
  * item, else "finish it later in Install Manager / Models".
@@ -1181,15 +1663,20 @@ function afterAttemptNext(def, ctx, rows, row, tried = []) {
   const own = text(row && row.fix);
   if (own && !isCircular(own) && !ladder.has(own) && !shown.includes(own)) return own;
   // An entry that starts a program of its own (the Ollama service) names the manual way to start it.
-  if (def && def.run && def.ownsNext) {
+  if (def && (def.run || def.startsProgram) && def.ownsNext) {
     const manual = text(def.next(ctx, rows));
     if (manual && !isCircular(manual)) return manual;
   }
   const advice = text(row && row.advice);
   if (advice && !isCircular(advice)) return advice;
   if (!requiredRow(row)) return `finish it later in ${WHERE}`;
+  const manual = manualAction(row, ctx);
+  if (manual) return manual;
   const page = /^https?:\/\//i.test(text(row && row.url)) ? text(row.url) : "";
-  const restart = (ctx && ctx.platform ? ctx.platform : process.platform) === "win32";
+  // "restart Windows" only on Windows, and not once the probe said no restart is waiting (ctx.restartPending === false).
+  const restart =
+    (ctx && ctx.platform ? ctx.platform : process.platform) === "win32" &&
+    !(ctx && ctx.restartPending === false);
   return (
     `install it by hand from its official page (${page || "the source is named in the WHY"})` +
     `${restart ? ", restart Windows" : ""}, then start the build`
@@ -1512,15 +1999,38 @@ async function runFixes(rows, ctxInput, depsInput) {
       const limit = {
         timeoutMs: Math.min(def.timeoutMs, Math.max(MIN, maxMs - (deps.now() - started))),
       };
-      try {
-        outcome = rung.run
-          ? await rung.run(run, runnable, deps, limit)
-          : await runSteps(deps, run, rung.steps || [], limit, rung.env || {});
-      } catch (error) {
-        outcome = {
-          ok: false,
-          reason: firstCause(error && error.message) || "the repair could not start",
-        };
+      if (def.needsAdmin && ctx.admin === false && ctx.platform === "win32" && k === startAt) {
+        deps.log(
+          `${PREFIX} this repair needs an administrator window; Windows will ask for permission once`,
+        );
+      }
+      const attempt = async () => {
+        try {
+          return rung.run
+            ? await rung.run(run, runnable, deps, limit)
+            : await runSteps(deps, run, rung.steps || [], limit, rung.env || {});
+        } catch (error) {
+          return {
+            ok: false,
+            reason: firstCause(error && error.message) || "the repair could not start",
+          };
+        }
+      };
+      outcome = await attempt();
+      // A lock that may be a scan (a file held for a moment) is tried once more after a short wait before the ladder stops.
+      if (
+        outcome &&
+        outcome.ok === false &&
+        outcome.kind === "av" &&
+        Number(ctx.lockRetryMs) > 0 &&
+        !deps.isInterrupted()
+      ) {
+        deps.log(
+          `${PREFIX} a file is locked (maybe a scan): trying the same way once more in ${Math.round(ctx.lockRetryMs / 1000)} s`,
+        );
+        await deps.sleep(ctx.lockRetryMs);
+        outcome = await attempt();
+        if (outcome && outcome.ok === false) outcome = { ...outcome, retried: true };
       }
       if (outcome && outcome.interrupted) {
         ledger.actions[def.id] = { ...ledger.actions[def.id], ms: deps.now() - at };
@@ -1557,7 +2067,12 @@ async function runFixes(rows, ctxInput, depsInput) {
           : probeCrash || (outcome && outcome.ok === false ? text(outcome.reason) : "still not ok"),
       });
       if (done) break;
-      if (outcome && ["uac", "av", "busy"].includes(outcome.kind)) break;
+      if (outcome && outcome.kind === "restart") run.restartPending = true;
+      if (
+        outcome &&
+        ["uac", "av", "busy", "sync", "cfa", "elevated", "restart"].includes(outcome.kind)
+      )
+        break;
       if (deps.isInterrupted()) break;
       if (deps.now() - started >= maxMs) break;
     }
@@ -1586,6 +2101,42 @@ async function runFixes(rows, ctxInput, depsInput) {
             ownerState(row),
             "the Windows permission prompt was declined",
             `accept the Windows prompt when it appears, then start the build (Doctor tried: ${tried.join("; ")})`,
+          ),
+        );
+      } else if (failed && outcome.kind === "restart") {
+        states.push(
+          setRow(
+            row,
+            ownerState(row),
+            text(outcome.reason),
+            "restart Windows, then start the build",
+          ),
+        );
+      } else if (failed && outcome.kind === "sync") {
+        states.push(
+          setRow(
+            row,
+            "STILL BROKEN",
+            text(outcome.reason),
+            "the FRIDAY folder is inside a synced folder (OneDrive, Dropbox, Google Drive): move it to a plain local folder such as C:\\FRIDAY, then start the build",
+          ),
+        );
+      } else if (failed && outcome.kind === "cfa") {
+        states.push(
+          setRow(
+            row,
+            "STILL BROKEN",
+            text(outcome.reason),
+            "Controlled folder access refused the write: allow node.exe and python.exe in Windows Security > Ransomware protection, or keep FRIDAY outside Documents, Pictures and Desktop",
+          ),
+        );
+      } else if (failed && outcome.kind === "elevated") {
+        states.push(
+          setRow(
+            row,
+            "STILL BROKEN",
+            text(outcome.reason),
+            "an earlier administrator run owns that folder: run the repair once from an administrator window, or take ownership of the folder (Properties > Security)",
           ),
         );
       } else if (failed && outcome.kind === "busy") {
@@ -1630,6 +2181,34 @@ async function runFixes(rows, ctxInput, depsInput) {
   ledger.endedAt = isoOf(deps.now());
   save();
   return ledger;
+}
+
+/**
+ * The ledger judged against a FINAL look at the PC: a row that Doctor recorded as open but that is fine now (a later step
+ * repaired it, or the owner did) becomes FIXED ("settled by a later step"); rows that are still open stay. The rows of
+ * `final` are check-environment rows. Returns the ledger (changed in place) and the ids it settled.
+ */
+function reconcileLedger(ledger, final) {
+  const settled = [];
+  if (!ledger || !Array.isArray(ledger.rows) || !Array.isArray(final)) return { ledger, settled };
+  for (const item of ledger.rows) {
+    if (item.state === "FIXED" || item.state === "SKIPPED") continue;
+    const now = final.find((row) => row && row.id === item.id);
+    if (now && (now.ok === true || now.intentional === true || now.skipped)) {
+      item.state = "FIXED";
+      item.blocker = false;
+      item.why = "fine at the final check (settled by a later step)";
+      item.next = "";
+      settled.push(item.id);
+    }
+  }
+  if (settled.length && ledger.actions) {
+    for (const action of Object.values(ledger.actions)) {
+      if (action && Array.isArray(action.rows) && action.rows.every((id) => settled.includes(id)))
+        Object.assign(action, { result: "fixed", why: "", next: "" });
+    }
+  }
+  return { ledger, settled };
 }
 
 /* ------------------------------------------------------------------------------------------ closing table */
@@ -1727,4 +2306,9 @@ module.exports = {
   isCtrlC,
   allHostsDown,
   failureKind,
+  reconcileLedger,
+  rungSignature,
+  manualAction,
+  MANUAL_ACTIONS,
+  WINGET_IDS,
 };

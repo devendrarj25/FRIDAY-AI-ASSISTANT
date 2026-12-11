@@ -17,8 +17,12 @@ describe("Doctor steps are never silent", () => {
 
   it("every script step runs through the live line with a label of its own", () => {
     expect(doctor).toMatch(
-      /function node\(script, args = \[\], label = "", \{ reason = true \} = \{\}\)/,
+      /function node\(script, args = \[\], label = "", \{ reason = true, hardMs = 0 \} = \{\}\)/,
     );
+    // Every step carries a time limit (its own or the table's) and the live line gets it as `hardMs`.
+    expect(doctor).toContain("const limit = hardMs || HARD_LIMITS[script] || 0;");
+    expect(doctor).toContain("limit > 0 ? { hardMs: limit } : {}");
+    expect(doctor).toMatch(/label \|\| script\.replace/);
     expect(doctor).toContain('require("./with-activity.cjs").withActivityCommand');
     expect(doctor).not.toMatch(
       /spawnSync\(process\.execPath, \[path\.join\(ROOT, "scripts", script\)/,

@@ -96,6 +96,9 @@ const KNOWN_GAPS = {
       // The setup script (PowerShell, no access to the JS chain) reads FRIDAY's own two repos. Owner's call. Two reads: the
       // API once, and the github.com redirect (Get-GitHubLatestReleaseFromPages) the same lookup falls back to at once.
       "scripts/setup-windows.ps1": 2,
+      // The in-app update check (electron/github-sync.cjs checkUpdate) of FRIDAY's own public repository, no token: when
+      // many TEST prereleases fill the release pages, one GitHub "latest release" read finds the newest stable build. One read.
+      "electron/github-sync.cjs": 1,
     } as Record<string, number>,
   },
 };

@@ -962,6 +962,7 @@ function resultLines({
   now = Date.now(),
   stoppedAt = 0,
   failure = "",
+  details = false,
 } = {}) {
   try {
     const run = readRun({ root, since, env, now });
@@ -979,9 +980,27 @@ function resultLines({
     const model = resultModel({ ...run, now, stoppedAt, failure });
     // The verdict is kept for later commands (Doctor and the build read it for this PC): written once, at the end.
     require("./setup-readiness.cjs").persist(model.readiness, { root, by: "setup", now });
+    // `details` (the setup command): this PC, what it got, the download against the plan, the later items and the next command,
+    // between the tables and the closing lines. The closing lines stay last, whatever is added above them.
+    const readiness = require("./setup-readiness.cjs");
+    const detail = details
+      ? readiness.detailLines({
+          record: readiness.readPlanRecord({ root }),
+          reasons: model.reasons,
+          assessment: model.readiness,
+          bytes: Object.values(run.tallies).reduce(
+            (n, t) => n + ((t.counts && t.counts.bytes) || 0),
+            0,
+          ),
+          planned: planBytes(env, root || defaultRoot()),
+          width,
+          env,
+        })
+      : [];
     return [
       ...resultTable({ ...run, now, width, stoppedAt, failure }),
       ...(pythons.length ? ["", ...pythons] : []),
+      ...(detail.length ? ["", ...detail] : []),
       "",
       ...closingLines({ ...run, env, root, stoppedAt, failure, width, model, now }),
     ];
@@ -1012,6 +1031,17 @@ function resultTotals({
       required: 0,
       later: 0,
     };
+  }
+}
+
+/** The closing in colour on a real console (the palette of scripts/live-console.cjs), plain everywhere else. */
+function readinessPaint(lines, env = process.env) {
+  try {
+    const live = require("./live-console.cjs");
+    const wanted = live.colorWanted(process.stdout, env);
+    return require("./setup-readiness.cjs").paintClosing(lines, { wanted });
+  } catch {
+    return lines;
   }
 }
 
@@ -1061,7 +1091,7 @@ function runCli(argv = process.argv.slice(2), { log = console.log, env = process
         log(String(key ? resultTotals(options)[key] : 0));
         return "count";
       }
-      for (const text of resultLines(options)) log(text);
+      for (const text of readinessPaint(resultLines({ ...options, details: true }), env)) log(text);
       return "result";
     }
     const id = cleanText(flags.id, 120);

@@ -1166,6 +1166,14 @@ async function checkUpdate(root, override = {}) {
       if (!more.ok || !Array.isArray(more.body) || !more.body.length) break;
       rows = rows.concat(more.body);
     }
+    // Stable channel, no stable release in the pages read: GitHub's own "latest release" answer is the newest
+    // non-prerelease, non-draft one, a single cheap read that no pile of test builds can push out of view.
+    if (!wantTest && !rows.some((r) => !r.draft && isTestRelease(r) === false)) {
+      const latest = await api(cfg, `/repos/${cfg.repo}/releases/latest`);
+      if (latest.ok && latest.body && latest.body.tag_name && !latest.body.draft) {
+        rows = rows.concat([latest.body]);
+      }
+    }
     const published = rows.filter((r) => !r.draft);
     // "Newest" is a BUILD ordering, not a publish date: 1.3.1 < 1.3.2-test.1 <
     // 1.3.2-test.2 < 1.3.2. Re-publishing an older iteration later can never

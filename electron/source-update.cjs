@@ -188,6 +188,7 @@ function auditTree(dir, limits = {}, fsImpl = fs) {
   const base = path.resolve(dir);
   let entries = 0;
   let bytes = 0;
+  let longest = 0;
   const stack = [base];
   while (stack.length) {
     const current = stack.pop();
@@ -213,6 +214,7 @@ function auditTree(dir, limits = {}, fsImpl = fs) {
         return { ok: false, entries, bytes, problem: `unsafe archive entry (link): ${rel}` };
       }
       entries += 1;
+      longest = Math.max(longest, rel.length);
       if (entries > cap.maxEntries) {
         return {
           ok: false,
@@ -234,7 +236,7 @@ function auditTree(dir, limits = {}, fsImpl = fs) {
       }
     }
   }
-  return { ok: true, entries, bytes, problem: "" };
+  return { ok: true, entries, bytes, longest, problem: "" };
 }
 
 const hashFileSync = (file) =>
@@ -290,6 +292,7 @@ async function runSourceZip({
   now = Date.now,
   limits = {},
   blockOnDependencies = false,
+  longPaths = {},
   archiveProblem = (file) => require("./resilient-download.cjs").archiveProblem(file),
 }) {
   if (!root)
@@ -358,6 +361,7 @@ async function runSourceZip({
     blockOnDependencies,
     digest,
     verified: Boolean(expectedSha256),
+    longPaths,
   });
 }
 
@@ -385,6 +389,7 @@ async function runStaged({
   blockOnDependencies = false,
   digest = "",
   verified = false,
+  longPaths = {},
 }) {
   let journal = given || startJournal(root, { tag, repo, now });
   if (!given) {
@@ -430,6 +435,18 @@ async function runStaged({
       dependencyChanges,
       backup: null,
     };
+  }
+
+  // Windows without long paths: a file that would land past the limit stops the apply before anything is backed up.
+  const prefix = scan.contentRoot ? path.relative(scan.staging, scan.contentRoot) : "";
+  const pathsProblem = await require("./windows-path-limit.cjs").longPathProblem({
+    root,
+    longest: Math.max(0, (audit.longest || 0) - (prefix ? prefix.length + 1 : 0)),
+    ...longPaths,
+  });
+  if (pathsProblem) {
+    fs.rmSync(scan.staging, { recursive: true, force: true });
+    return fail(pathsProblem);
   }
 
   step("Backing up and applying", 55);

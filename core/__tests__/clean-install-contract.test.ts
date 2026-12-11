@@ -739,7 +739,11 @@ describe("environment check is actionable", () => {
     // installed is never one (the toolchain rows are required or notice-tier, never `warn`). The offline wheelhouse
     // row compares the staged pack.bin of the Setup EXE with config/wheelhouse.lock.json: a packaging plan, not a tool.
     expect(
-      [...script.matchAll(/name: "([^"]+)",\s*required: false,\s*warn: true/g)].map((m) => m[1]),
+      [
+        ...script.matchAll(
+          /name: "([^"]+)",\s*(?:\/\/[^\n]*\n\s*)*(?:phase: probes\.planRowPhase\([\s\S]*?\}\),\s*)?required: false,\s*warn: true/g,
+        ),
+      ].map((m) => m[1]),
     ).toEqual([
       "Offline wheelhouse in the Setup EXE",
       "FRIDAY folder location",
@@ -754,7 +758,8 @@ describe("environment check is actionable", () => {
       "Python runtime repair (Setup)",
       "Vulkan runtime (vulkan-1.dll)",
     ]);
-    expect(script.match(/warn: true/g)).toHaveLength(17);
+    // 17 named rows above plus the per-drive disk rows, built in one loop (D09).
+    expect(script.match(/warn: true/g)).toHaveLength(18);
     expect(script).toContain("SKIPPED");
     expect(script).toContain("const notRequiredBecause");
   });
