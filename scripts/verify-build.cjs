@@ -702,6 +702,63 @@ if (expectedVersion && expectedVersion !== publicVersion) {
   }
 }
 
+// What the build was made from (electron/update-record.cjs): the packaged copy must be whole and be the same build as the
+// one beside the installer (same build id and commit; only the installer's SHA-256 is on the outer copy alone, and when
+// both name it the hash has to match the real file). A build without either file (an older pipeline) is a note.
+{
+  const unpacked = path.join(release, "win-unpacked", "resources", "build-info.json");
+  const outer = path.join(release, "build-info.json");
+  if (fs.existsSync(unpacked) || fs.existsSync(outer)) {
+    const read = (file) => {
+      try {
+        return JSON.parse(fs.readFileSync(file, "utf8"));
+      } catch {
+        return null;
+      }
+    };
+    const inner = fs.existsSync(unpacked) ? read(unpacked) : null;
+    const outside = fs.existsSync(outer) ? read(outer) : null;
+    const whole = (info) =>
+      info && typeof info.buildId === "string" && info.buildId && typeof info.version === "string";
+    const problems = [];
+    if (!whole(inner)) problems.push("the packaged build-info.json is missing or unreadable");
+    if (!whole(outside)) problems.push("release/build-info.json is missing or unreadable");
+    if (whole(inner) && whole(outside)) {
+      if (inner.buildId !== outside.buildId || inner.commit !== outside.commit) {
+        problems.push("the packaged build-info.json is not the build beside the installer");
+      }
+      if (outside.version !== publicVersion) {
+        problems.push(`build-info.json names ${outside.version}, expected ${publicVersion}`);
+      }
+      if (outside.installerSha256 && installerFile) {
+        const hash = require("node:crypto").createHash("sha256");
+        const fd = fs.openSync(installerFile, "r");
+        try {
+          const chunk = Buffer.allocUnsafe(1024 * 1024);
+          for (let n = fs.readSync(fd, chunk, 0, chunk.length, null); n > 0;) {
+            hash.update(chunk.subarray(0, n));
+            n = fs.readSync(fd, chunk, 0, chunk.length, null);
+          }
+        } finally {
+          fs.closeSync(fd);
+        }
+        const actual = hash.digest("hex");
+        if (actual !== outside.installerSha256) {
+          problems.push("build-info.json holds a different installer SHA-256 than the installer");
+        }
+      }
+    }
+    if (problems.length) {
+      for (const problem of problems) printError(`[FRIDAY] BUILD-INFO  ${problem}`);
+      failed++;
+    } else {
+      pass(`[FRIDAY] ok       Build id ${outside.buildId} (packaged copy matches)`);
+    }
+  } else {
+    skip("[FRIDAY] build-info check skipped: this build wrote no build-info.json");
+  }
+}
+
 // The update path on the real installer: its block map, the manifest and
 // checksums the app will read, and a differential download of a changed copy.
 // PR Validation, FRIDAY Release and the CMD build all run this same step.

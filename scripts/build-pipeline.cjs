@@ -448,6 +448,50 @@ function writeBuiltins({ root = ROOT, outFile, version } = {}) {
 }
 
 /**
+ * What this build is made from (electron/update-record.cjs): resources/build-info.json before packing, so the installer
+ * and the portable EXE carry it, and release/build-info.json after packing, with the Setup installer's SHA-256 (the
+ * packaged copy cannot hold the hash of the file it is inside). The same facts go to the shared update record, except on
+ * hosted CI. The version number is never changed: two builds of one version differ by their build id. Never throws.
+ */
+function writeBuildInfoBefore({ root = ROOT, version } = {}) {
+  const shared = require("../electron/update-record.cjs");
+  const info = require("./update-git.cjs").makeBuildInfo({ root, version });
+  try {
+    shared.writeBuildInfo(path.join(root, "resources", shared.BUILD_INFO_NAME), info);
+  } catch (error) {
+    console.warn(`${PREFIX} build-info.json was not written: ${error && error.message}`);
+  }
+  return info;
+}
+
+function writeBuildInfoAfter({ root = ROOT, info, version, env = process.env } = {}) {
+  const shared = require("../electron/update-record.cjs");
+  try {
+    const found = releaseArtifacts(path.join(root, "release"), version || info.version);
+    const installer = found.setup ? path.join(root, "release", found.setup) : "";
+    const finalInfo = { ...info, installerSha256: installer ? fileSha256(installer) : null };
+    shared.writeBuildInfo(path.join(root, "release", shared.BUILD_INFO_NAME), finalInfo);
+    if (!env.CI && !env.GITHUB_ACTIONS) {
+      shared.recordUpdate(root, {
+        updatedBy: "build",
+        sourceCommit: finalInfo.commit,
+        branch: finalInfo.branch,
+        builtCommit: finalInfo.commit,
+        buildId: finalInfo.buildId,
+        version: finalInfo.version,
+        installerSha256: finalInfo.installerSha256 || "",
+        installerPath: installer,
+        localChanges: require("./update-git.cjs").gitStateSync(root).changed,
+      });
+    }
+    return finalInfo;
+  } catch (error) {
+    console.warn(`${PREFIX} release/build-info.json was not written: ${error && error.message}`);
+    return info;
+  }
+}
+
+/**
  * The built-in items (the ones builtins.json lists, so the ones the EXE carries) that git does not track: an item the
  * owner made in skills/, tools/, plugins/, agents/ or workflows/ of this build folder. The installer's filters are
  * deny-lists of the seeded starter ids only, so such an item is packed. Returns their paths; [] when the folder is not
@@ -2134,7 +2178,10 @@ function runPhase(phase, options, root) {
     const written = writeBuiltins({ root, version: options.version });
     const builtinCount = Object.values(written.trees).reduce((sum, list) => sum + list.length, 0);
     checkCustomItems({ root, trees: written.trees });
+    const buildVersion = artifactVersion(root, options);
+    const info = writeBuildInfoBefore({ root, version: buildVersion });
     runNode("scripts/electron-pack.cjs", packArgs, root, { childEnv: builderChildEnv(options) });
+    writeBuildInfoAfter({ root, info, version: buildVersion });
     return `packaged ${packArgs.join(" ")}; builtins.json lists ${builtinCount} built-ins`;
   }
   if (phase === "packaged-requires") {
@@ -2891,6 +2938,18 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
       );
     }
     lines.push(...hint("Repair", "npm run doctor checks and fixes this PC at any time."));
+    try {
+      const info = JSON.parse(fsImpl.readFileSync(path.join(release, "build-info.json"), "utf8"));
+      if (info && info.buildId) {
+        lines.push(
+          ...say(
+            `Build id ${info.buildId} from commit ${String(info.commit || "").slice(0, 7) || "unknown"}`,
+          ),
+        );
+      }
+    } catch {
+      /* an older or partial build has no build-info: the closing simply has no such line */
+    }
   } else {
     // Doctor already tried what it can before the build started: the fix is the item's own NEXT step, never another Doctor run.
     const notReady = phases.some(
@@ -3061,6 +3120,8 @@ module.exports = {
   doctorSkip,
   printPcPlan,
   writeBuiltins,
+  writeBuildInfoBefore,
+  writeBuildInfoAfter,
   untrackedBuiltins,
   checkCustomItems,
   assertBuiltins,

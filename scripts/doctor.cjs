@@ -1370,6 +1370,15 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
   if (setupNotices.ownsSummary("doctor", env))
     for (const line of setupNotices.laterLines(laterItems, { env })) log(line);
   for (const note of noteLines) log(`${PREFIX} Note: ${note.reason}`);
+  // One information line, never a row, a notice or a blocker: it changes no verdict and no exit code.
+  try {
+    const older = require("../electron/update-record.cjs").staleLine({
+      root: path.resolve(__dirname, ".."),
+    });
+    if (older) log(`${PREFIX} Info: ${older}`);
+  } catch {
+    /* an unreadable record is no reason to say anything */
+  }
   const blockers = typeof engine.blockersLeft === "function" ? engine.blockersLeft(ledger) : 0;
   const summary = (text) => {
     const [first = "", ...rest] = wrapLine(text, width, 2);

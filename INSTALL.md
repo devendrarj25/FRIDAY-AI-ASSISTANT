@@ -482,6 +482,53 @@ npm run build:win
 
 Then run the new `release\FRIDAY-Setup-1.2.5.7.exe` (the file name carries the version of the code you pulled). If `git pull` reports local changes, stop and ask before overwriting anything.
 
+### 12.5 Update the whole FRIDAY folder from GitHub (no in-app update, no release needed)
+
+Use this when a fix is on GitHub but no release was published, or when the app cannot update itself. It updates the sources, scripts and documents of your FRIDAY folder to the newest commit of the repository branch (`main`), keeps your data, and leaves the build and the install to you.
+
+```cmd
+cd /d C:\FRIDAY
+scripts\update-root.cmd
+npm run build:win
+```
+
+Or in one go: `npm run update:root:build`. Then run `release\FRIDAY-Setup-<version>.exe` (the closing table prints the exact name) over the old install, in the same FRIDAY folder. The build gate runs Doctor once only when the dependency files changed or its record is stale; it never repeats setup.
+
+If your folder does not have `scripts\update-root.cmd` yet, run once: `git fetch origin main` then `git merge --ff-only origin/main`.
+
+What it does, in eight steps (`update N/8`): checks the folder (Git installed, a checkout of the official repository, on `main`, no merge or rebase running; it warns when FRIDAY.exe is running and stops nothing), maps your data, fetches the branch, checks local changes and files the update would overwrite, saves a snapshot, fast-forwards, runs `npm ci` only when `package.json` or `package-lock.json` changed, and verifies your data again.
+
+| Option            | Meaning                                                                                                     |
+| ----------------- | ----------------------------------------------------------------------------------------------------------- |
+| `--check`         | Show what would change; change nothing                                                                      |
+| `--keep-local`    | You changed tracked files: keep them (the patch is saved first)                                             |
+| `--discard-local` | Restore exactly those tracked files after the patch is saved (never `git clean`, `reset --hard` or `stash`) |
+| `--branch <name>` | Another branch than `main`                                                                                  |
+| `--remote <url>`  | Accept this `origin` instead of the official repository                                                     |
+| `--build`         | Run `npm run build:win` after a successful update                                                           |
+
+Exit codes: 0 done or already current; 1 GitHub or Git failed before any change; 2 refused (not a checkout of the official repository, another branch or a detached commit, no commit yet, a merge in progress or a busy `.git\index.lock`, changed tracked files); 3 your history and GitHub diverged (three safe choices are printed); 4 the update would overwrite one of your files, ignored ones too (it names it); 5 a protected file changed and was put back from the snapshot. A folder without `.git` is refused with a clear message and nothing changed. No token or login is read, stored or sent; a private repository uses your own Git credentials.
+
+Your conversations, brain data, memory, database, projects, downloads, installations, models, settings and every file Git does not track (also an ignored or only staged one) stay where they are; a file you only staged is yours, not source. It always works on the FRIDAY folder that holds the script, so a double-click works too. The fetch gives up after ten minutes with nothing changed. If a run is killed after the snapshot and before the update, the snapshot stays and the next run names it (`An earlier update did not finish`) before it takes a fresh one; a leftover `.git\index.lock` is reported, never deleted. Small ones are copied to `backup\update-<UTC time>\` with a `manifest.json` (path, size, SHA-256) before anything changes; large stores (models, downloads, installations, caches) are counted and checked, not copied. UNVERIFIED on Windows: tested on Linux with real Git in throwaway repositories; run it once on your PC to verify it there.
+
+### 12.6 Three ways to update, in any order (UNVERIFIED on Windows; tested on Linux)
+
+You can update FRIDAY by any of these, in any order, and your brain data, conversations, progress, downloads, installations, projects and settings stay where they are.
+
+| Way                                                                    | Use it when                                | What it updates                                                                                                                        | What it protects                                                                           |
+| ---------------------------------------------------------------------- | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| 1. In the app: Settings, Updates                                       | A release was published                    | The program from the release installer (or the sources of a source checkout); a backup of your data is taken first                     | Your data is never replaced; the update is verified, health-checked and can be rolled back |
+| 2. CMD: `npm run update:root`, or `npm run update:root:build`          | A fix is on GitHub but there is no release | The sources, scripts and documents of the FRIDAY folder to GitHub's newest commit (section 12.5); with `:build` it also builds the EXE | Every file Git does not track; a snapshot is saved and checked before and after            |
+| 3. You ask FRIDAY to change her own folder, then rebuild and reinstall | You want a change made to FRIDAY herself   | The files she changes (after your approval, in her own checked sandbox), then the Setup EXE you build                                  | A backup of the folders she touches; the change is undone when its health check fails      |
+
+Which one to use: for a published release use way 1. For a fix that is only on GitHub use way 2. For your own changes use way 3. After way 2 or way 3 run `npm run build:win`, close FRIDAY, then run `release\FRIDAY-Setup-<version>.exe` over the old install in the same FRIDAY folder. Close FRIDAY before installing: Windows cannot replace a running program, and a Setup started over a running FRIDAY waits or fails.
+
+How they cooperate. All three write one record, `<FRIDAY folder>\system\update-record.json` (the commit of the folder, the commit and build id of the last build, the version, the installer's SHA-256 and path, who updated last (`in-app`, `cmd`, `self`, `build`), the files changed locally, and the last ten entries), and all three take one lock, `system\update.lock`, so two of them never run at once: the second one says which update is running and changes nothing. The lock clears itself when its process is gone or silent for ten minutes. A missing or damaged record is rebuilt and never stops an update. Both files are your state, not source: install and uninstall (keep data) never delete them.
+
+When the installed FRIDAY is older than the folder. The build writes a build id (the commit and the UTC time) into the build and next to the installer. `npm run update:root` ends with `Your installed FRIDAY is older than this folder: run npm run build:win, then the Setup EXE` when the folder has a newer commit than the last build; Doctor prints the same as an information line (it never changes Doctor's verdict) and the app writes one line to its log at start. If you changed tracked files yourself, `npm run update:root -- --keep-local` keeps them (the patch and byte copies are saved first); FRIDAY never commits anything by herself.
+
+The same version, a new build. Rebuilding the same version number does not change the number; builds are told apart by their build id. Install such a build by running the local Setup EXE. The in-app updater only moves to a higher release version: it never reinstalls an equal version and never goes back to a lower one.
+
 ## 13. Reinstall FRIDAY
 
 Reinstalling keeps your data when you do it right.
@@ -817,17 +864,18 @@ Run from the project root in `cmd.exe`.
 
 #### 16.4.1 Pack and run
 
-| Command                              | What it actually runs                                  | Use it when                                                                                  |
-| ------------------------------------ | ------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
-| `npm ci`                             | Lockfile install (`package-lock.json`)                 | After a clone, if you are not using `npm run setup`                                          |
-| `scripts\setup-windows.cmd`          | `scripts\setup-windows.ps1` (no Node.js or npm needed) | First time on any Windows PC: the same as `npm run setup`, started without npm               |
-| `npm run setup`                      | `scripts\setup-windows.ps1`                            | First time on a Windows PC: toolchain + lockfile + Electron + Python venv + runtime + Doctor |
-| `npm run build:win`                  | `scripts\build-windows.cmd`                            | Pack Setup **and** Portable into `release\`                                                  |
-| `npm run build:win:dir`              | `scripts\build-windows.cmd dir`                        | Unpacked `release\win-unpacked\` only                                                        |
-| `scripts\build-windows.cmd nsis`     | Same `.cmd` with `nsis`                                | Setup EXE only                                                                               |
-| `scripts\build-windows.cmd portable` | Same `.cmd` with `portable`                            | Portable EXE only                                                                            |
-| `npm run desktop:start`              | `electron electron/main.cjs`                           | Run the desktop app from this checkout (not a pack)                                          |
-| `npm run desktop:dev`                | `electron electron/dev.cjs`                            | Dev desktop from this checkout                                                               |
+| Command                              | What it actually runs                                                  | Use it when                                                                                  |
+| ------------------------------------ | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `npm ci`                             | Lockfile install (`package-lock.json`)                                 | After a clone, if you are not using `npm run setup`                                          |
+| `scripts\setup-windows.cmd`          | `scripts\setup-windows.ps1` (no Node.js or npm needed)                 | First time on any Windows PC: the same as `npm run setup`, started without npm               |
+| `npm run setup`                      | `scripts\setup-windows.ps1`                                            | First time on a Windows PC: toolchain + lockfile + Electron + Python venv + runtime + Doctor |
+| `npm run build:win`                  | `scripts\build-windows.cmd`                                            | Pack Setup **and** Portable into `release\`                                                  |
+| `scripts\update-root.cmd`            | `scripts\update-root.cjs` (`npm run update:root`, `update:root:build`) | Update the whole folder from GitHub's branch, data kept (section 12.5)                       |
+| `npm run build:win:dir`              | `scripts\build-windows.cmd dir`                                        | Unpacked `release\win-unpacked\` only                                                        |
+| `scripts\build-windows.cmd nsis`     | Same `.cmd` with `nsis`                                                | Setup EXE only                                                                               |
+| `scripts\build-windows.cmd portable` | Same `.cmd` with `portable`                                            | Portable EXE only                                                                            |
+| `npm run desktop:start`              | `electron electron/main.cjs`                                           | Run the desktop app from this checkout (not a pack)                                          |
+| `npm run desktop:dev`                | `electron electron/dev.cjs`                                            | Dev desktop from this checkout                                                               |
 
 #### 16.4.2 Repair one piece
 

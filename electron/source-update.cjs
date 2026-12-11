@@ -33,9 +33,11 @@ const DEFAULT_LIMITS = Object.freeze({
   maxMemberBytes: 256 * 1024 * 1024,
 });
 
-// One source update at a time in this process; a journal left by another (dead) process is recovered, never this one's.
+// One source update at a time in this process, and one update at a time on the folder: the shared lock of
+// electron/update-record.cjs keeps this apply, `npm run update:root` and the assistant's own change from running together.
+// A finished apply is written to the shared update record. Neither the result nor the messages change.
 let activeRun = false;
-async function exclusive(work) {
+async function exclusive(root, work) {
   if (activeRun) {
     return {
       ok: false,
@@ -45,9 +47,27 @@ async function exclusive(work) {
     };
   }
   activeRun = true;
+  let lock = null;
   try {
-    return await work();
+    const shared = require("./update-record.cjs");
+    const taken = root ? shared.acquireUpdateLock(root, "in-app") : null;
+    if (taken && !taken.ok) {
+      return { ok: false, applied: false, needsSetup: false, error: taken.message };
+    }
+    lock = taken;
+    const result = await work();
+    if (root && result?.ok && result.applied) {
+      const state = await shared.gitStateAsync(root);
+      shared.recordUpdate(root, {
+        updatedBy: "in-app",
+        sourceCommit: state.commit,
+        branch: state.branch,
+        localChanges: state.changed,
+      });
+    }
+    return result;
   } finally {
+    if (lock) lock.release();
     activeRun = false;
   }
 }
@@ -220,7 +240,7 @@ function detectDependencyChanges({ root, contentRoot }) {
  * lists one. `record(result)` stores the installed ref.
  */
 async function applySourceZip(options) {
-  return exclusive(() => runSourceZip(options));
+  return exclusive(options && options.root, () => runSourceZip(options));
 }
 
 async function runSourceZip({
@@ -313,7 +333,7 @@ async function runSourceZip({
  * { ok:true, applied:false, needsSetup:true, blocked:true } and the staged tree is removed.
  */
 async function applyStaged(options) {
-  return exclusive(() => runStaged(options));
+  return exclusive(options && options.root, () => runStaged(options));
 }
 
 async function runStaged({

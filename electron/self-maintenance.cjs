@@ -343,6 +343,13 @@ async function apply({ id, mode = "manual", onProgress = () => {} } = {}) {
   const root = ctx.root;
   if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
 
+  // One update at a time on the folder (electron/update-record.cjs): an in-app update or `npm run update:root` running now
+  // refuses this change instead of racing it.
+  const shared = require("./update-record.cjs");
+  const lock = shared.acquireUpdateLock(root, "self");
+  if (!lock.ok) return { ok: false, error: lock.message };
+  let installerLaunched = false;
+
   busy = true;
   const step = (stage, status, detail) => {
     const payload = { id, stage, status, detail, at: Date.now() };
@@ -439,6 +446,7 @@ async function apply({ id, mode = "manual", onProgress = () => {} } = {}) {
         return { ok: false, error: installed.error, artifact, backup };
       }
       step("install", "done", "Installer launched — FRIDAY restarts when it finishes");
+      installerLaunched = true;
       restartRequired = true;
     }
 
@@ -467,6 +475,12 @@ async function apply({ id, mode = "manual", onProgress = () => {} } = {}) {
     entry.state = "applied";
     entry.backup = backup;
     pending.delete(id);
+    // The one place the assistant's own changes to its files take effect: the files it changed go into the shared record.
+    shared.recordUpdate(root, {
+      updatedBy: "self",
+      localChanges: entry.files.map((file) => String(file.path || "")).filter(Boolean),
+      ...(artifact ? { installerPath: artifact } : {}),
+    });
     record({
       id,
       kind: "apply",
@@ -492,6 +506,8 @@ async function apply({ id, mode = "manual", onProgress = () => {} } = {}) {
     return { ok: false, error: message };
   } finally {
     busy = false;
+    // An installer that was started replaces this process next: its lock is left to the dead-process takeover.
+    lock.release({ keep: installerLaunched });
   }
 }
 

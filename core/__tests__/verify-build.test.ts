@@ -290,3 +290,85 @@ describe("verify-build names the runtime files the installed app reads from reso
     },
   );
 });
+
+describe("verify-build checks what the build was made from", () => {
+  const flat = (text: string) => text.replace(/\s+/g, " ");
+  const info = (extra: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      schemaVersion: 1,
+      commit: "a".repeat(40),
+      buildId: "aaaaaaaaaaaa-20261211T100000Z",
+      version: VERSION,
+      installerSha256: null,
+      ...extra,
+    });
+  const put = (dir: string, inner: string | null, outer: string | null) => {
+    if (inner !== null) {
+      const resources = path.join(dir, "release", "win-unpacked", "resources");
+      fs.mkdirSync(resources, { recursive: true });
+      fs.writeFileSync(path.join(resources, "build-info.json"), inner);
+    }
+    if (outer !== null) fs.writeFileSync(path.join(dir, "release", "build-info.json"), outer);
+  };
+
+  it.runIf(linkable)("passes a packaged copy that is the build beside the installer", () => {
+    const dir = miniCheckout();
+    try {
+      put(dir, info(), info());
+      expect(flat(verify(dir, "portable").text)).toContain(
+        "ok Build id aaaaaaaaaaaa-20261211T100000Z (packaged copy matches)",
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(linkable)(
+    "fails a packaged copy of another build, a missing copy and a wrong version",
+    () => {
+      const dir = miniCheckout();
+      try {
+        put(dir, info({ buildId: "bbbbbbbbbbbb-20261211T110000Z" }), info());
+        expect(flat(verify(dir, "portable").text)).toContain("not the build beside the installer");
+        put(dir, null, info());
+        fs.rmSync(path.join(dir, "release", "win-unpacked"), { recursive: true, force: true });
+        expect(flat(verify(dir, "portable").text)).toContain(
+          "the packaged build-info.json is missing",
+        );
+        put(dir, info({ version: "0.0.1" }), info({ version: "0.0.1" }));
+        expect(flat(verify(dir, "portable").text)).toContain("expected " + VERSION);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.runIf(linkable)(
+    "fails a build-info that names a different installer hash than the file",
+    () => {
+      const dir = miniCheckout();
+      try {
+        fs.writeFileSync(path.join(dir, "release", `FRIDAY-Setup-${VERSION}.exe`), "installer");
+        const both = info({ installerSha256: "0".repeat(64) });
+        put(dir, info(), both);
+        expect(flat(verify(dir, "nsis").text)).toContain("a different installer SHA-256");
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.runIf(linkable)(
+    "a build with no build-info at all is a note, not a failure of its own",
+    () => {
+      const dir = miniCheckout();
+      try {
+        const out = flat(verify(dir, "portable").text);
+        expect(out).toContain("build-info check skipped");
+        expect(out).not.toContain("BUILD-INFO");
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+});

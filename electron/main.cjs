@@ -10782,6 +10782,23 @@ ipcMain.handle("github:apply-source-zip", async (_e, payload = {}) => {
 ipcMain.handle("github:install-update", async (_e, payload = {}) => {
   const root = getWorkspaceRoot();
   if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
+  // One update at a time on the folder, whichever way it runs (electron/update-record.cjs). The lock of a hand-over to
+  // Setup stays on disk: this process quits right after it and a dead process's lock is taken over.
+  const outcome = await require("./update-record.cjs").withUpdateLock(
+    root,
+    "in-app",
+    () => installDownloadedUpdate(root, payload),
+    { keepWhen: (result) => Boolean(result && result.ok && result.launched) },
+  );
+  return outcome && outcome.busy ? { ok: false, error: outcome.message } : outcome;
+});
+
+/** The shared update record (electron/update-record.cjs) gets one entry for an update this app handed over. */
+function noteInAppUpdate(root, patch) {
+  require("./update-record.cjs").recordUpdate(root, { updatedBy: "in-app", ...patch });
+}
+
+async function installDownloadedUpdate(root, payload = {}) {
   // The file, its digest and its version come from FRIDAY's own record of the last download, never from the request:
   // a digest the renderer hands back is only the file's own hash, not a published one.
   const home = updateHome(root);
@@ -11001,10 +11018,15 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
     await resumeKernel("kernel resume after installer launch failure");
     return { ok: false, error: String(error.message || error) };
   }
+  noteInAppUpdate(root, {
+    version: String(staged.version || ""),
+    installerPath: file,
+    installerSha256: String(verified.sha256 || ""),
+  });
   sendApplyStep(4, "Closing FRIDAY to install the update", staged.version);
   void life.requestShutdown("installer", { delayMs: 1200 });
   return { ok: true, launched: file, backup: backup.backup, verified: verified.verified };
-});
+}
 
 /**
  * Portable update: the verified Portable file is copied next to the running one (never over it), the data is backed up
@@ -11107,6 +11129,11 @@ async function installPortableUpdate({
     return { ok: false, error: String(error?.message || error) };
   }
   if (crossing) githubSync.writeStoredConfig(root, { updateChannel: targetChannel });
+  noteInAppUpdate(root, {
+    version: String(version || ""),
+    installerPath: target,
+    installerSha256: String(sha256 || ""),
+  });
   sendApplyStep(4, "Closing FRIDAY to start the new file", version);
   void life.requestShutdown("portable-update", { delayMs: 1200 });
   return {
@@ -11515,6 +11542,13 @@ let bootMigrationError = null;
 function checkUpdateHealth(attempt = 0) {
   const root = getWorkspaceRoot();
   if (!root) return null;
+  if (attempt === 0) {
+    // One log line, no UI: which build this is and whether the FRIDAY folder moved on since (electron/update-record.cjs).
+    void require("./update-record.cjs")
+      .startupNote({ root, resourcesDir: process.resourcesPath })
+      .then((note) => note && log(note))
+      .catch(() => {});
+  }
   try {
     const home = updateHome(root);
     const product = updateProduct();

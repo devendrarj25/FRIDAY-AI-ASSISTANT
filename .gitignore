@@ -239,6 +239,11 @@ __pycache__/
 # never committed (a committed marker would make a production EXE run as test).
 resources/build-channel.json
 resources/builtins.json
+# What a build was made from (scripts/build-pipeline.cjs) and the shared update record and lock (electron/update-record.cjs):
+# state of this PC, never source.
+resources/build-info.json
+/system/update-record.json*
+/system/update.lock*
 
 # FRIDAY runtime artifacts (produced by in-app builds, updates and diagnostics).
 # The folders themselves stay in the repository through their .gitkeep files.
