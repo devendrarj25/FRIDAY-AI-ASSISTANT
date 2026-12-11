@@ -535,7 +535,8 @@
       "approxBytes": 8188601,
       "probe": {
         "cmd": ["adb", "adb.exe"],
-        "args": ["version"]
+        "args": ["version"],
+        "versionPattern": "(?:^|\\n)Version\\s+(\\d+(?:\\.\\d+)+)"
       },
       "install": {
         "winget": "Google.PlatformTools",
@@ -751,16 +752,20 @@
             }
           ],
           "download": {
-            "urlTemplate": "https://exiftool.org/exiftool-{version}_64.zip",
+            "urlTemplate": "https://sourceforge.net/projects/exiftool/files/exiftool-{version}_64.zip/download",
             "archive": "zip",
-            "digestUrl": "https://exiftool.org/checksums-{version}.txt"
+            "digestUrl": "https://exiftool.org/checksums.txt"
           },
           "hosts": ["exiftool.org"],
-          "singleSourceReason": "The author publishes the version, the zip and the checksum list on his own site.",
-          "checked": "2026-12-04"
+          "singleSourceReason": "The author publishes the version and the SHA-256 list on exiftool.org and the Windows zip on his SourceForge project (the address exiftool.org links to).",
+          "checked": "2026-12-11"
+        },
+        "archiveBin": "exiftool-{version}_64/exiftool.exe",
+        "archiveRename": {
+          "exiftool-{version}_64/exiftool(-k).exe": "exiftool-{version}_64/exiftool.exe"
         },
         "sizeHint": 11300000,
-        "digest": "checksums list on exiftool.org"
+        "digest": "SHA-256 list on exiftool.org (checksums.txt)"
       }
     },
     {

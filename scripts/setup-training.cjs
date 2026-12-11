@@ -2162,7 +2162,7 @@ function preloadLargeWheels(ctx) {
       ...(tags.freeThreaded ? ["--free-threaded"] : []),
       ...listed.flatMap((u) => ["--index", u]),
     ],
-    { ...uvStep(sharedDir, uvEnv), watch: [sharedDir] },
+    boardStep(uvEnv),
   );
   const fetched = Boolean(got && !got.error && got.status === 0);
   const text = fetched && exists(list) ? String(readFile(list, "utf8")) : "";
@@ -2212,6 +2212,110 @@ function installListedWheels(ctx) {
 }
 
 /**
+ * The hash lock of the CUDA torch packages of one Python minor on the index of `tag` (`uv pip compile --generate-hashes`,
+ * nothing is installed): the text, or "" when uv could not list it. `run(args, input)` returns `{ status, stdout }`.
+ */
+function compileOverlayLock({ uv, minor, platform, tag, packages, policy, run }) {
+  const uvPlatform = uvPlatformOf(platform);
+  if (!uvPlatform || !minor || typeof run !== "function") return "";
+  const resolved = run(
+    [
+      uv,
+      "pip",
+      "compile",
+      "--no-config",
+      "--quiet",
+      "--generate-hashes",
+      "--python-version",
+      minor,
+      "--python-platform",
+      uvPlatform,
+      "--only-binary",
+      ":all:",
+      ...torchIndexArgs(tag, policy),
+      "--no-header",
+      "-",
+    ],
+    `${packages.join("\n")}\n`,
+  );
+  return resolved && resolved.status === 0 && String(resolved.stdout || "").includes("--hash=")
+    ? String(resolved.stdout)
+    : "";
+}
+
+/**
+ * The ONE download plan of the training kits: every wheel set that will be installed, as groups for the pool of
+ * scripts/fetch-file.cjs (`--wheel-plan`). A kit is `{ name, tags, indexes, lockText, overlay }`: `tags` the interpreter's
+ * `{ python, platform, freeThreaded }`, `lockText` the hash lock the kit installs its packages from (the CUDA torch taken out
+ * of it when `overlay` is set), `overlay` `{ lockText, indexes }` the CUDA torch the kit gets instead. A group holds the lock
+ * text, the tags and the indexes of one wheel set; a set with no large wheel is left out and two kits with the same set
+ * (the same lock text, ABI and indexes) are one group. The pool then names every distinct file by its exact file name, ABI
+ * tag included, so the cp314 and the cp313 torch are two files and the torch two kits share is one.
+ */
+function wheelPlanGroups(kits) {
+  const { lockEntries } = require("./fetch-file.cjs");
+  const large = (text) =>
+    lockEntries(text).some((e) => /^(torch|torchvision|torchaudio|triton|nvidia-.+)$/.test(e.name));
+  const groups = [];
+  const seen = new Set();
+  const add = (kit, kind, lockText, indexes) => {
+    if (!kit.tags || !lockText || !large(lockText)) return;
+    const key = JSON.stringify([lockText, kit.tags, indexes]);
+    if (seen.has(key)) return;
+    seen.add(key);
+    groups.push({
+      kit: kit.name,
+      kind,
+      lockText,
+      python: kit.tags.python,
+      platform: kit.tags.platform,
+      freeThreaded: Boolean(kit.tags.freeThreaded),
+      indexes,
+    });
+  };
+  for (const kit of kits) {
+    add(kit, "lock", kit.lockText, kit.indexes);
+    if (kit.overlay) add(kit, "cuda", kit.overlay.lockText, kit.overlay.indexes);
+  }
+  return groups;
+}
+
+/**
+ * Fetches the wheel plan ahead through the shared folder, every distinct large wheel of every kit once and side by side
+ * (one board). The plan file and the lock texts are written under `<root>/cache/wheels/_plan`. Returns true when the pool
+ * ran clean; the per-kit steps then find every file in the folder, and a failure only leaves them to fetch their own.
+ */
+function fetchWheelPlan({ root, groups, exec, uvEnv, log, write = fs.writeFileSync }) {
+  if (!groups.length) return false;
+  const dir = path.join(root, "cache", "wheels", "_plan");
+  const shared = sharedWheelDir(root);
+  fs.mkdirSync(dir, { recursive: true });
+  const plan = { outDir: shared, groups: [] };
+  groups.forEach((g, i) => {
+    const lock = path.join(dir, `${i + 1}-${g.kit}-${g.kind}.lock.txt`);
+    write(lock, g.lockText);
+    plan.groups.push({
+      lock,
+      python: g.python,
+      platform: g.platform,
+      freeThreaded: g.freeThreaded,
+      indexes: g.indexes,
+      list: path.join(dir, `${i + 1}-${g.kit}-${g.kind}.list.txt`),
+    });
+  });
+  const planFile = path.join(dir, "plan.json");
+  write(planFile, JSON.stringify(plan, null, 2));
+  const got = exec(
+    "large wheels download",
+    [process.execPath, path.join(__dirname, "fetch-file.cjs"), "--wheel-plan", planFile],
+    boardStep(uvEnv),
+  );
+  const ok = Boolean(got && !got.error && got.status === 0);
+  if (!ok) log("NOTE the wheel plan was not fetched ahead (each kit fetches its own large wheels)");
+  return ok;
+}
+
+/**
  * The CUDA torch overlay through the same shared folder: the exact wheels uv would take (`uv pip compile --generate-hashes`
  * on the CUDA index, the hashes come from the index) are fetched once by the parallel pool and installed from the folder,
  * so brain and voice (the same Python and CUDA tag) download torch once. Returns the number of wheels put in; 0 on any
@@ -2238,27 +2342,16 @@ function preloadOverlayWheels(ctx) {
   const minor = minorOf(env.python);
   const tags = interpreterTags(python, { env, platform: ctx.platform, probe: ctx.probeTags });
   if (!uvPlatform || !minor || !tags || typeof run !== "function") return 0;
-  const resolved = run(
-    [
-      uv,
-      "pip",
-      "compile",
-      "--no-config",
-      "--quiet",
-      "--generate-hashes",
-      "--python-version",
-      minor,
-      "--python-platform",
-      uvPlatform,
-      "--only-binary",
-      ":all:",
-      ...torchIndexArgs(tag, policy),
-      "--no-header",
-      "-",
-    ],
-    `${packages.join("\n")}\n`,
-  );
-  if (!resolved || resolved.status !== 0 || !String(resolved.stdout || "").includes("--hash=")) {
+  const resolved = compileOverlayLock({
+    uv,
+    minor,
+    platform: ctx.platform,
+    tag,
+    packages,
+    policy,
+    run,
+  });
+  if (!resolved) {
     log(
       `NOTE ${env.name}: the CUDA torch wheels could not be listed ahead (uv downloads them itself)`,
     );
@@ -2270,7 +2363,7 @@ function preloadOverlayWheels(ctx) {
   const list = path.join(wheelDir, "prefetched.txt");
   try {
     fs.mkdirSync(wheelDir, { recursive: true });
-    fs.writeFileSync(lockFile, String(resolved.stdout));
+    fs.writeFileSync(lockFile, resolved);
   } catch {
     return 0;
   }
@@ -2295,7 +2388,7 @@ function preloadOverlayWheels(ctx) {
       "--index",
       policy.defaultIndex,
     ],
-    { ...uvStep(sharedDir, uvEnv), watch: [sharedDir] },
+    boardStep(uvEnv),
   );
   const text =
     got && !got.error && got.status === 0 && exists(list) ? String(readFile(list, "utf8")) : "";
@@ -2308,7 +2401,7 @@ function preloadOverlayWheels(ctx) {
 }
 
 /** The default command runner: the live activity line on a console, plain output elsewhere. `env` is the child environment. */
-function defaultExec(label, args, { watch = [], env, combine, limit } = {}) {
+function defaultExec(label, args, { watch = [], env, combine, limit, board } = {}) {
   const { withActivityCommand } = require("./with-activity.cjs");
   const [cmd, ...rest] = args;
   return withActivityCommand(
@@ -2317,7 +2410,12 @@ function defaultExec(label, args, { watch = [], env, combine, limit } = {}) {
     cmd,
     rest,
     { env: env || uvChildEnv() },
-    { summary: true, ...(combine ? { combine } : {}), ...(limit ? { limit } : {}) },
+    {
+      summary: true,
+      ...(combine ? { combine } : {}),
+      ...(limit ? { limit } : {}),
+      ...(board ? { board: true } : {}),
+    },
   );
 }
 
@@ -2330,6 +2428,15 @@ function defaultExec(label, args, { watch = [], env, combine, limit } = {}) {
 function uvStep(dir, env) {
   const cache = env && env.UV_CACHE_DIR ? [env.UV_CACHE_DIR] : [];
   return { watch: [...cache, dir], env, combine: "max", limit: "pip" };
+}
+
+/**
+ * The exec options of a step that draws its own download board (the wheel fetch of scripts/fetch-file.cjs): it runs on the
+ * real console, not behind the live line, so its rows are redrawn in place and the sizes and speeds shown are the board's
+ * own. (A watched folder is no measure here: the pool reserves a wheel's full size on disk before its bytes arrive.)
+ */
+function boardStep(env) {
+  return { env, board: true };
 }
 
 /**
@@ -2824,6 +2931,100 @@ function main(argv = process.argv.slice(2), deps = {}) {
     );
   };
 
+  // The closure of today for one kit, compiled once per run (the plan below and the install share it): `{ fresh, installEnv }`.
+  const closures = new Map();
+  const freshClosureOf = (env, committedText) => {
+    if (closures.has(env.name)) return closures.get(env.name);
+    const compile = deps.compileLock || compileFreshLock;
+    const own = indexTagOf((env.indexUrl || [])[0]);
+    const wantTag = own ? pcTagOf() : null;
+    const tagged =
+      wantTag && wantTag !== own ? { ...env, indexUrl: [`${policy.indexBase}/${wantTag}`] } : env;
+    let fresh = compile({ uv, env: tagged, lockText: committedText, platform, run: probe });
+    let installEnv = env;
+    if (fresh.ok) installEnv = tagged;
+    else if (tagged !== env) {
+      log(
+        `NOTE ${env.name}: the closure for ${wantTag} was not compiled (${fresh.reason}); the lock's own ${own} is tried`,
+      );
+      fresh = compile({ uv, env, lockText: committedText, platform, run: probe });
+    }
+    const made = { fresh, installEnv };
+    closures.set(env.name, made);
+    return made;
+  };
+  // The CUDA torch a kit gets instead of its lock's CPU torch (the same rule the install below follows), or null.
+  const gpuOf = (env, lockText) => {
+    if (env.gpuTorch !== "runtime" || !card || !uv) return null;
+    const names = torchPackagesOf(lockText, policy.packages);
+    const pick = names.length ? torchTagFor(minorOf(env.python), names) : { none: true };
+    return pick.tag ? { ...pick, names } : null;
+  };
+  // One download plan for the whole run, before the first kit: every distinct large wheel of every kit that will be
+  // installed (by exact file name, the Python ABI in it), fetched together into the shared folder. No kit then downloads a
+  // large wheel by itself, and a wheel two kits share (the same torch for the same Python) is fetched once.
+  if (probe && uv && (!deps.exec || deps.largeWheels)) {
+    try {
+      const kits = [];
+      for (const row of rows) {
+        const env = envs.find((e) => e.name === row.env);
+        if (!env || env.kit === "trainer" || row.status === "skipped" || row.status === "installed")
+          continue;
+        let committedText = "";
+        try {
+          committedText = String(readFile(path.join(repoRoot, env.lock), "utf8"));
+        } catch {
+          continue;
+        }
+        if (checkedBefore(`training:${env.name}`)) continue;
+        const dir = envDirOf(root, env);
+        const { fresh, installEnv } = freshClosureOf(env, committedText);
+        const lockText = fresh.ok ? fresh.text : committedText;
+        const tags = interpreterTags(pythonOf(dir, platform), {
+          env,
+          platform,
+          probe: deps.probeTags,
+        });
+        const listed = [...(installEnv.indexUrl || []), ...(installEnv.extraIndexUrls || [])];
+        const gpu = gpuOf(env, lockText);
+        const kit = {
+          name: env.name,
+          tags,
+          indexes: listed.length ? listed : ["https://pypi.org/simple"],
+          lockText: gpu ? lockWithout(lockText, gpu.names) : lockText,
+          overlay: null,
+        };
+        if (gpu) {
+          const overlayLock = compileOverlayLock({
+            uv,
+            minor: minorOf(env.python),
+            platform,
+            tag: gpu.tag,
+            packages: gpu.names,
+            policy,
+            run: probe,
+          });
+          if (overlayLock)
+            kit.overlay = {
+              lockText: overlayLock,
+              indexes: [`${policy.indexBase}/${gpu.tag}`, policy.defaultIndex],
+            };
+        }
+        kits.push(kit);
+      }
+      fetchWheelPlan({
+        root,
+        groups: wheelPlanGroups(kits),
+        exec,
+        uvEnv,
+        log,
+        write: deps.writeFile || fs.writeFileSync,
+      });
+    } catch (error) {
+      log(`NOTE the wheel plan could not be made (${error.message}); each kit fetches its own`);
+    }
+  }
+
   for (const row of rows) {
     const env = envs.find((e) => e.name === row.env);
     if (!env) continue;
@@ -2852,19 +3053,9 @@ function main(argv = process.argv.slice(2), deps = {}) {
     // CUDA tag, so brain, voice and memory share one stack. The committed lock keeps its own tag as the fallback.
     let installEnv = env;
     if (probe && uv && committedText && !checkedBefore(id)) {
-      const compile = deps.compileLock || compileFreshLock;
-      const own = indexTagOf((env.indexUrl || [])[0]);
-      const wantTag = own ? pcTagOf() : null;
-      const tagged =
-        wantTag && wantTag !== own ? { ...env, indexUrl: [`${policy.indexBase}/${wantTag}`] } : env;
-      fresh = compile({ uv, env: tagged, lockText: committedText, platform, run: probe });
-      if (fresh.ok) installEnv = tagged;
-      else if (tagged !== env) {
-        log(
-          `NOTE ${env.name}: the closure for ${wantTag} was not compiled (${fresh.reason}); the lock's own ${own} is tried`,
-        );
-        fresh = compile({ uv, env, lockText: committedText, platform, run: probe });
-      }
+      const made = freshClosureOf(env, committedText);
+      fresh = made.fresh;
+      installEnv = made.installEnv;
       if (!fresh.ok)
         log(
           `NOTE ${env.name}: the newest closure was not compiled (${fresh.reason}); ${row.status === "installed" ? "the installed one is kept" : `the lock of ${env.lockCompiled} is used`}`,
@@ -2942,12 +3133,7 @@ function main(argv = process.argv.slice(2), deps = {}) {
     const rebuild = (deps.exists || fs.existsSync)(pythonOf(dir, platform));
     // On a PC with an NVIDIA card the CUDA torch is resolved first and installed instead of the lock's CPU torch, so the
     // CPU wheels are never downloaded and thrown away.
-    let gpu = null;
-    if (env.gpuTorch === "runtime" && card && uv) {
-      const names = torchPackagesOf(lockText, policy.packages);
-      const pick = names.length ? torchTagFor(minor, names) : { none: true };
-      if (pick.tag) gpu = { ...pick, names };
-    }
+    const gpu = gpuOf(env, lockText);
     let tempLock = "";
     let compiledUsed = compiledNow;
     let installLock = lockFile;
@@ -3030,6 +3216,27 @@ function main(argv = process.argv.slice(2), deps = {}) {
       }
       let gpuDone = false;
       if (!bad && gpu) {
+        // The CUDA torch comes through the shared wheel folder like every other large wheel (the lock above has no torch
+        // left in it, so the packages step fetched none): files the plan already put there are only checked.
+        if (probe && (!deps.exec || deps.largeWheels))
+          preloadOverlayWheels({
+            uv,
+            env,
+            dir,
+            python: pythonOf(dir, platform),
+            platform,
+            root,
+            exec,
+            uvEnv,
+            log,
+            exists: deps.exists || fs.existsSync,
+            readFile: readFile || fs.readFileSync,
+            run: probe,
+            probeTags: deps.probeTags,
+            packages: gpu.names,
+            tag: gpu.tag,
+            policy,
+          });
         const r = runUv(
           `${env.name} torch ${gpu.tag}`,
           torchOverlayArgs(uv, pythonOf(dir, platform), gpu.tag, gpu.names, policy, true),
@@ -3317,6 +3524,10 @@ if (require.main === module) {
 module.exports = {
   preloadLargeWheels,
   preloadOverlayWheels,
+  compileOverlayLock,
+  wheelPlanGroups,
+  fetchWheelPlan,
+  boardStep,
   sharedWheelDir,
   interpreterTags,
   parseArgs,

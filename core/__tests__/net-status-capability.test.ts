@@ -304,6 +304,26 @@ describe("networkFacts", () => {
     });
   });
 
+  it("an unchecked state is asked of the setup hosts when the caller opts in (the Line of the This PC block)", async () => {
+    const connection = net.parseConnection(JSON.parse(WIFI_METERED).net);
+    const up = async () => ({ online: true, answered: ["github.com"], failed: [] });
+    const down = async () => ({ online: false, answered: [], failed: ["github.com"] });
+    expect(
+      await net.networkFacts({ connection, confirmUnknown: true, probeHosts: up }),
+    ).toMatchObject({ online: true, type: "wifi" });
+    expect(
+      await net.networkFacts({ connection, confirmUnknown: true, probeHosts: down }),
+    ).toMatchObject({ online: false, unreachable: ["github.com"] });
+    // Not asked for: it stays null and no host is contacted.
+    let asked = 0;
+    const spy = async () => {
+      asked += 1;
+      return up();
+    };
+    expect((await net.networkFacts({ connection, probeHosts: spy }))["online"]).toBeNull();
+    expect(asked).toBe(0);
+  });
+
   it("a disconnected profile says offline even before the first reachability check", async () => {
     const connection = net.parseConnection({ none: true });
     const none = async () => ({

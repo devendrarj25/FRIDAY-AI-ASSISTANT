@@ -72,6 +72,11 @@ const RAMP_MS = 1500; // how often the pool checks whether more connections stil
 const STALL_MS = 20_000; // no byte for this long ends the connection and asks again
 const HEADERS_MS = 20_000; // no response headers for this long ends the request
 const PARALLEL_FILES = 3; // files of one repo fetched at the same time
+// A connection that moves but crawls: after SLOW_AFTER_MS it is below SLOW_BPS and another official host is unmeasured
+// or three times faster, so the chunk is asked again from that host at once (the bytes already written are kept).
+const SLOW_BPS = 256 * 1024;
+const SLOW_AFTER_MS = 8_000;
+const EXPLORE_EVERY = 8; // one chunk in eight is given to the second best host, so a host that recovered is noticed
 let liveConnections = 0;
 const RETRIES = 3;
 
@@ -643,6 +648,43 @@ function readSegments(file, total) {
   }
 }
 
+/**
+ * The official hosts of one file with what each has measured: bytes per second of its latest connection (`rate`, null
+ * until it carried a chunk). With one host nothing changes. With several, a host nobody has asked yet gets the next
+ * chunk (so every host is measured within the first connections), then the fastest host does, and one chunk in
+ * `EXPLORE_EVERY` goes to the runner-up. Pure: no clock, no network.
+ */
+function hostBoard(urls) {
+  const hosts = urls.map((url) => ({ url, rate: null, asked: 0 }));
+  let picks = 0;
+  return {
+    hosts,
+    pick() {
+      if (hosts.length === 1) return 0;
+      picks += 1;
+      const fresh = hosts.findIndex((host) => host.asked === 0);
+      const order = hosts
+        .map((host, at) => ({ at, rate: host.rate ?? 0 }))
+        .sort((a, b) => b.rate - a.rate || a.at - b.at);
+      let at = fresh !== -1 ? fresh : order[0].at;
+      if (fresh === -1 && picks % EXPLORE_EVERY === 0 && order[1]) {
+        const best = order[0].rate;
+        if (order[1].rate >= best * 0.25) at = order[1].at;
+      }
+      hosts[at].asked += 1;
+      return at;
+    },
+    /** The host after `at` in the listed order (a failure moves on at once). */
+    next: (at) => (at + 1) % hosts.length,
+    /** Is a faster host known (or an unmeasured one that may be) than a connection crawling at `rate`? */
+    betterThan(at, rate) {
+      return hosts.some(
+        (host, i) => i !== at && (host.rate === null || host.rate > Math.max(rate, 1) * 3),
+      );
+    },
+  };
+}
+
 /** One request that gives up when the server sends no headers, and still honours pause and cancel. */
 async function requestWithin(url, init, ctx) {
   const { signal, extraHosts, headersMs = HEADERS_MS } = ctx;
@@ -742,18 +784,26 @@ async function runSegments(segments, ctx, maxConnections, startConnections = STA
  * but 206 cannot be resumed or split, so that is reported, not written.
  */
 async function fetchSegment(segment, ctx) {
-  const { urls, handle, report, signal, control, extraHosts, canRange, single, save } = ctx;
+  const { board, handle, report, signal, control, canRange, single, save } = ctx;
   const length = segment.end - segment.start + 1;
+  const slowAfterMs = ctx.slowAfterMs ?? SLOW_AFTER_MS;
+  const slowBps = ctx.slowBps ?? SLOW_BPS;
   let failures = 0;
+  let slowMoves = 0;
+  let at = board.pick();
   while (segment.got < length) {
     const from = segment.start + segment.got;
-    // The first try uses the preferred source; each failure moves on to the next one in the list.
-    const url = urls[failures % urls.length];
+    // The first try uses the best host measured so far; each failure moves on to the next one in the list.
+    const host = board.hosts[at];
+    const attempt = new AbortController();
+    const joined = AbortSignal.any([signal, attempt.signal]);
+    const started = Date.now();
+    let moved = 0;
     try {
       const { res } = await requestWithin(
-        url,
+        host.url,
         { headers: canRange ? { Range: `bytes=${from}-${segment.end}` } : {} },
-        ctx,
+        { ...ctx, signal: joined },
       );
       if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
       if (canRange && res.status !== 206 && !(single && from === 0)) {
@@ -766,18 +816,40 @@ async function fetchSegment(segment, ctx) {
         res,
         from,
         report,
-        signal,
+        joined,
         control,
         length - segment.got,
         (bytes) => {
           segment.got += bytes;
+          moved += bytes;
           save(false);
+          const ms = Date.now() - started;
+          if (ms < 1000) return;
+          host.rate = (moved * 1000) / ms;
+          // Crawling, with another official host to try and bytes still to fetch: ask that host for the rest at once.
+          if (
+            ms >= slowAfterMs &&
+            host.rate < slowBps &&
+            length - segment.got > 64 * 1024 &&
+            slowMoves < board.hosts.length * 2 &&
+            board.betterThan(at, host.rate)
+          ) {
+            attempt.abort(new Error("slow"));
+          }
         },
         ctx.stallMs,
       );
-      if (wrote > 0) failures = 0;
+      if (wrote > 0) {
+        failures = 0;
+        host.rate = (moved * 1000) / Math.max(1, Date.now() - started);
+      }
       if (segment.got < length) throw new Error("the connection closed before the range ended");
     } catch (err) {
+      if (attempt.signal.aborted && !signal?.aborted) {
+        slowMoves += 1;
+        at = board.next(at);
+        continue;
+      }
       if (endsDownload(err, signal)) throw err;
       // Without Range support there is nothing to resume from: start the file again, and the count with it.
       if (!canRange) {
@@ -786,12 +858,13 @@ async function fetchSegment(segment, ctx) {
       }
       failures += 1;
       const gone = GONE.test(String(err?.message || ""));
-      if (gone && failures >= urls.length) throw err;
+      if (gone && failures >= board.hosts.length) throw err;
       if (failures >= RETRIES) {
         throw new Error(describeFailure(err));
       }
-      // The next host of the list is asked at once when this one does not have the file.
-      if (!gone) await sleep(800 * failures);
+      at = board.next(at);
+      // The next official host is asked at once; only a full round of failed hosts waits before the next round.
+      if (!gone && failures % board.hosts.length === 0) await sleep(800 * failures);
     }
   }
 }
@@ -899,6 +972,9 @@ async function downloadOnce(url, dest, options) {
     const ctx = {
       url,
       urls,
+      board: hostBoard(urls),
+      slowAfterMs: options.slowAfterMs,
+      slowBps: options.slowBps,
       handle,
       report,
       stats,
@@ -3620,6 +3696,7 @@ module.exports = {
   mapPool,
   combinedProgress,
   planSegments,
+  hostBoard,
   CHUNK_BYTES,
   SEGMENT_THRESHOLD,
   MAX_SEGMENTS,

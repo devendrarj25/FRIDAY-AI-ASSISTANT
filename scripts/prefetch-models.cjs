@@ -2927,15 +2927,38 @@ async function updateOllama({ root, newest, current, fetchModel, log, deps = {} 
   return { ok: true, bytes: fetchedBytes };
 }
 
-/** Is an Ollama already on this PC? Running, on PATH, or in a standard folder. */
-async function detectOllama({ fetchImpl = fetch, find = findOllama } = {}) {
+/** The version a running Ollama server reports (`GET /api/version`), or null. Bounded; never throws. */
+async function ollamaApiVersion(fetchImpl) {
+  try {
+    const res = await fetchImpl(`${OLLAMA_API}/api/version`, { signal: AbortSignal.timeout(2500) });
+    if (!res.ok) return null;
+    const body = await res.json();
+    const text = String(body?.version ?? "").trim();
+    return /^\d+(?:\.\d+)+/.test(text) ? text.replace(/^v/, "") : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Is an Ollama already on this PC? Running, on PATH, or in a standard folder. Its real version is read here, never left
+ * unknown: `ollama --version` (bounded, 8 s) first, then what the running server reports at /api/version.
+ */
+async function detectOllama({
+  fetchImpl = fetch,
+  find = findOllama,
+  readVersion = localLibrary.readOllamaVersion,
+} = {}) {
   const running = Boolean(await ollamaUp(fetchImpl));
   const local = find();
+  let version = local?.version || null;
+  if (!version && local?.exe) version = (await readVersion(local.exe)) || null;
+  if (!version && running) version = await ollamaApiVersion(fetchImpl);
   return {
     installed: running || Boolean(local),
     running,
     exe: local?.exe || "",
-    version: local?.version || null,
+    version,
   };
 }
 
@@ -4973,7 +4996,12 @@ function thisPcRows(plan) {
     arm ? "" : pc.avx512 ? "AVX-512" : pc.avx2 ? "AVX2" : "no AVX2",
   ].filter(Boolean);
   const os = pc.os
-    ? [pc.os.name, pc.os.edition, pc.os.build ? `build ${pc.os.build}` : ""].filter(Boolean)
+    ? [
+        pc.os.name,
+        pc.os.edition,
+        pc.os.build ? `build ${pc.os.build}` : "",
+        pc.os.channel ? `${pc.os.channel} channel` : "",
+      ].filter(Boolean)
     : [];
   return [
     { label: "CPU", text: cpu.join(", ") },
@@ -7787,7 +7815,8 @@ async function measureThisPc(root, options = {}) {
     process.env.FRIDAY_CHECK_GPU = "0";
     if (await nvidiaMovedUnderRecord(recorded, options)) recorded = null;
   }
-  if (recorded) return (await retryProbeGroups(root, env, recorded, options)).facts;
+  if (recorded)
+    return confirmLine((await retryProbeGroups(root, env, recorded, options)).facts, options);
   // A measurement that just failed is not repeated by every reader: it waits out the cool-down.
   if (!remeasure) {
     try {
@@ -7817,10 +7846,35 @@ async function measureThisPc(root, options = {}) {
   return facts;
 }
 
+/**
+ * The "Line" of the This PC block is the connection state. A record written before it was known keeps `online: null`,
+ * which printed "unknown" on every run after: the setup hosts are asked now (HTTPS through the system proxy and trust
+ * store) and the answer is put on the facts of this run. A measurement a caller supplied (tests) is left as it is.
+ */
+async function confirmLine(facts, options = {}) {
+  if (!facts || facts.probeFailed || options.measure) return facts;
+  if ((facts.network?.online ?? null) !== null) return facts;
+  try {
+    const seen = await electronModule.load("net-status.cjs").probeSetupHosts();
+    facts.network = {
+      ...(facts.network || {}),
+      online: seen.online,
+      ...(seen.online ? {} : { unreachable: seen.failed }),
+    };
+  } catch {
+    /* the line stays unknown only when the probe itself could not run */
+  }
+  return facts;
+}
+
 async function measureThisPcFresh(root) {
   try {
     const hardware = electronModule.load("hardware.cjs");
-    const detected = await hardware.detectHardware({ root, capabilityGraceMs: 15000 });
+    const detected = await hardware.detectHardware({
+      root,
+      capabilityGraceMs: 15000,
+      capabilityOptions: { confirmUnknown: true },
+    });
     const facts = hardware.hardwareFacts(detected, { freeRamGb: os.freemem() / 1024 ** 3 });
     // The newest CUDA the display driver supports ("13.2"): kept with the record so setup-training asks nvidia-smi no more.
     const driverCuda = String(detected?.cuda?.driverCudaVersion ?? "");

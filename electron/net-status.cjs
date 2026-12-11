@@ -248,7 +248,8 @@ async function detectConnection({
 /**
  * The network facts the router and the Doctor read, from what is already known: the cached reachability, the
  * connection (measured elsewhere or passed in) and, only when the owner allows network use, one timed round trip.
- * Not measured is null, never a guess; `online` stays null until the first reachability check has run.
+ * Not measured is null, never a guess; `online` stays null until the first reachability check has run, unless
+ * `confirmUnknown` asks the setup hosts right now (setup does).
  */
 async function networkFacts({
   connection = null,
@@ -256,6 +257,7 @@ async function networkFacts({
   now = Date.now(),
   timed = probeTimed,
   confirmOffline = true,
+  confirmUnknown = false,
   probeHosts = probeSetupHosts,
 } = {}) {
   const view = snapshot();
@@ -270,11 +272,16 @@ async function networkFacts({
     view.checkedAt > 0 ? view.online === true : conn && conn.connected === false ? false : null;
   let unreachable = null;
   // Windows saying "no Internet" (or a state never checked) is a hint, not proof: HTTPS to the hosts setup uses decides.
-  if (online === false && confirmOffline) {
+  // A state nobody has checked yet (setup runs before the app's own reachability check) is asked the same way, so the
+  // "Line" of the This PC block says online or offline instead of unknown. Only when the caller opts in.
+  if ((online === false && confirmOffline) || (online === null && confirmUnknown)) {
     try {
       const seen = await probeHosts();
       if (seen.online) online = true;
-      else unreachable = seen.failed;
+      else {
+        online = false;
+        unreachable = seen.failed;
+      }
     } catch {
       /* the hint stands */
     }

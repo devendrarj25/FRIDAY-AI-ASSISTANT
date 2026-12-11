@@ -2608,3 +2608,43 @@ describe("the run tally counts the bytes that arrived", () => {
     expect(out).toMatchObject({ ok: true, bytes: 1200 });
   });
 });
+
+describe("detectOllama reads the real version of an installed Ollama", () => {
+  const down = async () => ({ ok: false, json: async () => ({}) });
+  it("asks the program itself when the library knows no version yet", async () => {
+    const got = await prefetch.detectOllama({
+      fetchImpl: down,
+      find: () => ({ exe: "C:\\Ollama\\ollama.exe", version: null }),
+      readVersion: async (exe: string) => (exe.endsWith("ollama.exe") ? "0.40.16" : null),
+    });
+    expect(got).toMatchObject({ installed: true, running: false, version: "0.40.16" });
+  });
+
+  it("falls back to /api/version of the running server when the program says nothing", async () => {
+    const urls: string[] = [];
+    const fetchImpl = async (url: string) => {
+      urls.push(url);
+      return url.endsWith("/api/version")
+        ? { ok: true, json: async () => ({ version: "0.40.17" }) }
+        : { ok: true, json: async () => ({ models: [] }) };
+    };
+    const got = await prefetch.detectOllama({
+      fetchImpl,
+      find: () => ({ exe: "C:\\Ollama\\ollama.exe", version: null }),
+      readVersion: async () => null,
+    });
+    expect(got.version).toBe("0.40.17");
+    expect(urls.some((url) => url.endsWith("/api/version"))).toBe(true);
+  });
+
+  it("keeps a version the finder already has and reads nothing more", async () => {
+    let asked = 0;
+    const got = await prefetch.detectOllama({
+      fetchImpl: down,
+      find: () => ({ exe: "x", version: "0.9.0" }),
+      readVersion: async () => (asked++, "0.1.0"),
+    });
+    expect(got.version).toBe("0.9.0");
+    expect(asked).toBe(0);
+  });
+});
