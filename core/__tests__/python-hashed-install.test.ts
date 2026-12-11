@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it } from "vitest";
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
 const engines = require_(path.join(root, "electron/engine-install.cjs"));
+const pythonRuntime = require_(path.join(root, "scripts/python-runtime.cjs"));
 const setup = readFileSync(path.join(root, "scripts/setup-python.cjs"), "utf8");
 const sha = (t: string) => createHash("sha256").update(t).digest("hex");
 
@@ -91,7 +92,12 @@ describe("hashedKernelInstall and installWithMethods in setup-python", () => {
     reason?: string;
     count?: number;
   };
-  const harness = (opts: { report?: unknown; dryStatus?: number; installStatus?: number }) => {
+  const harness = (opts: {
+    report?: unknown;
+    dryStatus?: number;
+    installStatus?: number;
+    onnx?: { gpu: { name: string; version: string }[]; plain: boolean };
+  }) => {
     const dir = tmp();
     const calls: string[][] = [];
     const logs: string[] = [];
@@ -125,6 +131,8 @@ describe("hashedKernelInstall and installWithMethods in setup-python", () => {
       "console",
       "uvPinnedInstall",
       "prefetchWheelhouse",
+      "runtime",
+      "onnxBefore",
       `let upgradeTried = false; let pipHardStopped = false;\n${text}\nreturn { hashedKernelInstall, tried: () => upgradeTried };`,
     );
     const made = make(
@@ -154,9 +162,30 @@ describe("hashedKernelInstall and installWithMethods in setup-python", () => {
       { error: () => undefined },
       () => false, // uv is not on this PC: pip's methods run
       () => null, // no parallel wheel fetch in this harness
+      pythonRuntime,
+      opts.onnx ?? { gpu: [], plain: false }, // default: a CPU-only PC, the closure is pinned as it is
     );
     return { ...made, calls, logs, written };
   };
+
+  it("never pins the CPU onnxruntime wheel over a GPU or DirectML build; a CPU-only PC still gets it", () => {
+    const report = {
+      install: [
+        item("onnxruntime", "1.30.0", "b".repeat(64)),
+        item("fastapi", "0.165.1", "a".repeat(64)),
+      ],
+    };
+    for (const name of ["onnxruntime-gpu", "onnxruntime-directml"]) {
+      const h = harness({ report, onnx: { gpu: [{ name, version: "1.32.0" }], plain: false } });
+      h.hashedKernelInstall(["-r", "req.txt"], { what: "kernel requirements" });
+      expect(h.written["kernel-pinned.txt"]).toBe(
+        `fastapi==0.165.1 --hash=sha256:${"a".repeat(64)}\n`,
+      );
+    }
+    const cpu = harness({ report });
+    cpu.hashedKernelInstall(["-r", "req.txt"], { what: "kernel requirements" });
+    expect(cpu.written["kernel-pinned.txt"]).toContain("onnxruntime==1.30.0");
+  });
 
   it("resolves once without installing, then installs the pinned list with --require-hashes --no-deps", () => {
     const h = harness({ report: { install: [item("fastapi", "0.165.1", "a".repeat(64))] } });

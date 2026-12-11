@@ -2136,6 +2136,7 @@ function windowsState({ run = spawnSync, platform = process.platform } = {}) {
   const none = {
     admin: null,
     restartPending: null,
+    restartReasons: [],
     restartHint: null,
     installerBusy: null,
     cfa: null,
@@ -2165,6 +2166,11 @@ function windowsState({ run = spawnSync, platform = process.platform } = {}) {
   const update = has(RESTART_KEYS.update);
   const restartPending =
     servicing === null && update === null ? null : servicing === true || update === true;
+  // Which key says so: the restart itself is the fix for each, and the line names it.
+  const restartReasons = [
+    ...(servicing === true ? ["Windows servicing (CBS RebootPending)"] : []),
+    ...(update === true ? ["Windows Update (RebootRequired)"] : []),
+  ];
   const restartHint = has(RESTART_KEYS.rename, "PendingFileRenameOperations");
   const mutex = ask("powershell", [
     "-NoProfile",
@@ -2182,6 +2188,7 @@ function windowsState({ run = spawnSync, platform = process.platform } = {}) {
   return {
     admin,
     restartPending,
+    restartReasons,
     restartHint,
     installerBusy,
     cfa: Number.isInteger(cfaNumber) ? cfaNumber : null,
@@ -2214,9 +2221,13 @@ function windowsStateRows(state) {
       group: "toolchain",
       phase: "owner",
       ok: false,
-      found: "Windows is waiting for a restart (an update or installer asked for it)",
+      found: `Windows is waiting for a restart: ${
+        Array.isArray(s.restartReasons) && s.restartReasons.length
+          ? s.restartReasons.join(" and ")
+          : "an installer asked for it (exit code 3010)"
+      }`,
       want: "no restart waiting, so the next installer is not refused",
-      fix: "restart Windows, then start the build",
+      fix: "restart Windows (it finishes what is waiting), then start the build",
     });
   else if (s.restartHint === true)
     rows.push({
@@ -2423,8 +2434,145 @@ function indexLockRow({ repo, exists = (p) => fs.existsSync(p), gitRunning = () 
   };
 }
 
-/** `python -m pip check` of the venv: a consistent set of packages. Null when python is not given. */
-function pipCheckRow(python, { run = spawnSync } = {}) {
+/** A package name in pip's one spelling (case, `-`, `_` and `.` are the same). */
+const pipKey = (name) =>
+  String(name || "")
+    .toLowerCase()
+    .replace(/[-_.]+/g, "-");
+
+/**
+ * The issues in `pip check` output, one object each:
+ *   missing   `a 1.0 requires b>=2, which is not installed.`        { kind, package, version, requirement, name }
+ *   conflict  `a 1.0 has requirement b>=2, but you have b 1.0.`     { kind, package, version, requirement, name, have }
+ *   invalid   `WARNING: Ignoring invalid distribution ~umpy (dir)`  { kind, folder, dir }  (a half-removed package folder)
+ *   other     any other line pip printed                            { kind, line }
+ * pip does not know that onnxruntime-gpu or onnxruntime-directml provides `onnxruntime`: a package that lists it (chromadb,
+ * faster-whisper, magika, rapidocr) is then reported "requires onnxruntime, which is not installed" on every NVIDIA and
+ * DirectML PC. That line is expected there (setup-python keeps the CPU wheel out on purpose), so it is not an issue. Pure.
+ */
+function parsePipCheck(output) {
+  const issues = [];
+  const seen = new Set();
+  for (const raw of String(output || "").split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || /^no broken requirements found\.?$/i.test(line)) continue;
+    let issue = null;
+    let m;
+    if ((m = /^(\S+) (\S+) requires (.+?), which is not installed\.?$/i.exec(line))) {
+      issue = {
+        kind: "missing",
+        package: m[1],
+        version: m[2],
+        requirement: m[3],
+        name: /^[A-Za-z0-9][A-Za-z0-9._-]*/.exec(m[3])?.[0] || m[3],
+      };
+    } else if (
+      (m = /^(\S+) (\S+) has requirement (.+?), but you have (\S+) (\S+?)\.?$/i.exec(line))
+    ) {
+      issue = {
+        kind: "conflict",
+        package: m[1],
+        version: m[2],
+        requirement: m[3],
+        name: m[4],
+        have: m[5],
+      };
+    } else if ((m = /Ignoring invalid distribution (~\S*)(?: \((.*)\))?/i.exec(line))) {
+      issue = { kind: "invalid", folder: m[1], dir: m[2] || "" };
+    } else if (/^WARNING:/i.test(line)) {
+      continue;
+    } else {
+      issue = { kind: "other", line };
+    }
+    if (issue.kind === "missing" && pipKey(issue.name) === "onnxruntime") continue;
+    const key = JSON.stringify(issue);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    issues.push(issue);
+  }
+  return issues;
+}
+
+/**
+ * The packages FRIDAY installs only for an optional engine (the NVIDIA CUDA libraries, ONNX Runtime builds, the wheels of the
+ * Install Manager bundles, the on-demand requirements): a conflict among only these never stops the build. Everything else in
+ * the environment is a package the kernel needs, or one a kernel package needs, and stays a blocker.
+ */
+function optionalPackageNames({ repo = path.resolve(__dirname, "..") } = {}) {
+  const names = new Set();
+  try {
+    const bundles = require("./electron-module.cjs").load("engine-install.cjs").PIP_BUNDLES;
+    for (const bundle of Object.values(bundles))
+      for (const part of bundle.parts) names.add(pipKey(part.dist));
+  } catch {
+    /* the prefix rules below still cover the CUDA and ONNX Runtime wheels */
+  }
+  try {
+    for (const line of fs
+      .readFileSync(path.join(repo, "kernel", "requirements-ondemand.txt"), "utf8")
+      .split(/\r?\n/)) {
+      const m = /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)/.exec(line);
+      if (m && !line.trim().startsWith("#")) names.add(pipKey(m[1]));
+    }
+  } catch {
+    /* no on-demand file in this layout */
+  }
+  return names;
+}
+
+const isOptionalPackage = (name, optional) => {
+  const key = pipKey(name);
+  return /^nvidia-/.test(key) || /^onnxruntime(?:-|$)/.test(key) || optional.has(key);
+};
+
+/**
+ * "optional" when every issue sits wholly inside the optional engine packages (both the package that declares the
+ * requirement and the one it names), else "kernel": an issue that touches any other package, an unreadable line and a
+ * half-removed folder are never guessed to be harmless. Pure; `optional` is the set of `optionalPackageNames`.
+ */
+function pipIssueScope(issues, optional = optionalPackageNames()) {
+  if (!issues.length) return "kernel";
+  const inside = (issue) =>
+    (issue.kind === "missing" || issue.kind === "conflict") &&
+    isOptionalPackage(issue.package, optional) &&
+    isOptionalPackage(issue.name, optional);
+  return issues.every(inside) ? "optional" : "kernel";
+}
+
+/**
+ * The exact command (and why) that settles the issues by hand, from the venv's own pip: install what is missing or too old,
+ * or delete the half-removed folder. Never a command that re-runs setup. Pure.
+ */
+function pipFixCommand(issues, python, { why: withWhy = true } = {}) {
+  const py = String(python || "python");
+  const quoted = /\s/.test(py) ? `"${py}"` : py;
+  const wants = new Map();
+  const why = [];
+  for (const issue of issues) {
+    if (issue.kind !== "missing" && issue.kind !== "conflict") continue;
+    if (!wants.has(pipKey(issue.requirement))) {
+      wants.set(pipKey(issue.requirement), issue.requirement);
+      why.push(
+        issue.kind === "missing"
+          ? `${issue.package} ${issue.version} declares ${issue.requirement} and it is not installed`
+          : `${issue.package} ${issue.version} needs ${issue.requirement} and ${issue.name} ${issue.have} is installed`,
+      );
+    }
+  }
+  if (wants.size)
+    return `${quoted} -m pip install ${[...wants.values()].map((r) => `"${r}"`).join(" ")}${withWhy ? ` (${why.join("; ")})` : ""}`;
+  const half = issues.find((issue) => issue.kind === "invalid");
+  if (half)
+    return `delete the leftover folders that start with ${half.folder} in ${half.dir || "the venv's site-packages folder"} (pip left them after an interrupted uninstall), then ${quoted} -m pip check`;
+  return `${quoted} -m pip check, then read the lines it prints`;
+}
+
+/**
+ * `python -m pip check` of the venv: a consistent set of packages. Null when python is not given. A conflict inside the
+ * optional engine packages only is its own row (`pip-check-optional`, never a blocker); one that touches any other package
+ * is `pip-check`, which blocks the build until fixed. The row carries the parsed `issues` and the exact `fix` command.
+ */
+function pipCheckRow(python, { run = spawnSync, optional } = {}) {
   if (!python) return null;
   let out = null;
   try {
@@ -2442,29 +2590,35 @@ function pipCheckRow(python, { run = spawnSync } = {}) {
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
-  const invalid = String(`${out.stdout || ""}${out.stderr || ""}`).match(/~[A-Za-z0-9_.-]+/g) || [];
-  // pip does not know that onnxruntime-gpu or onnxruntime-directml provides `onnxruntime`: a package that lists it (chromadb,
-  // faster-whisper, magika, rapidocr) is then reported "requires onnxruntime, which is not installed" on every NVIDIA and
-  // DirectML PC. That line is expected there (setup-python keeps the CPU wheel out on purpose), so it is not a conflict.
-  const conflicts = said.filter(
-    (line) => !/\brequires onnxruntime, which is not installed/i.test(line),
-  );
-  const ok = !invalid.length && (out.status === 0 || (said.length > 0 && conflicts.length === 0));
+  const issues = parsePipCheck(`${out.stdout || ""}\n${out.stderr || ""}`);
+  const ok = !issues.length && (out.status === 0 || said.length > 0);
+  const first = issues[0];
+  const scope = ok ? "kernel" : pipIssueScope(issues, optional);
+  const found = ok
+    ? "no broken requirements"
+    : first?.kind === "invalid"
+      ? `a half-removed package folder (${first.folder})`
+      : (first?.requirement
+          ? `${first.package} ${first.version} ${first.kind === "missing" ? "requires" : "has requirement"} ${first.requirement}${first.kind === "missing" ? ", which is not installed" : `, but ${first.name} ${first.have} is installed`}`
+          : first?.line || "pip check reported a conflict"
+        ).slice(0, 160);
   return {
-    id: "pip-check",
+    id: scope === "optional" ? "pip-check-optional" : "pip-check",
     name: "Python packages consistent (pip check)",
     phase: "runtimes",
-    required: false,
+    required: scope !== "optional",
+    // A conflict that touches a package the kernel needs stops the build until it is fixed; an optional one never does.
+    ...(scope !== "optional" ? { blocker: true } : {}),
     warn: true,
+    // The notice of this row is the one setup records (scripts/setup-python.cjs pipConsistencyStep): one item, one id.
+    noticeId: scope === "optional" ? "pip-check-optional" : "pip-check",
     group: "python-packages",
     ok,
-    found: ok
-      ? "no broken requirements"
-      : invalid.length
-        ? `a half-removed package folder (${invalid[0]})`
-        : (conflicts[0] || "pip check reported a conflict").slice(0, 160),
+    found,
     want: "every installed package satisfies the requirements of the others",
-    fix: "node scripts/setup-python.cjs --phase runtimes --force",
+    issues,
+    scope,
+    fix: ok ? "" : pipFixCommand(issues, python),
   };
 }
 
@@ -2715,6 +2869,10 @@ module.exports = {
   cleanLeftovers,
   indexLockRow,
   pipCheckRow,
+  parsePipCheck,
+  pipIssueScope,
+  optionalPackageNames,
+  pipFixCommand,
   pathPythonRow,
   modelFileProblem,
   brokenModelFiles,

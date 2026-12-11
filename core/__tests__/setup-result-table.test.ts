@@ -114,7 +114,7 @@ describe("the owner of the closing blocks", () => {
     expect(notices.ownsSummary("setup", {})).toBe(true);
     expect(notices.ownsSummary("doctor", { FRIDAY_SUMMARY_OWNER: "setup" })).toBe(false);
     expect(notices.ownsSummary("setup", { FRIDAY_SUMMARY_OWNER: "setup" })).toBe(true);
-    const open = [{ id: "model:a", kind: "model", label: "a", reason: "HTTP 404" }];
+    const open = [{ id: "model:a", kind: "model", label: "a", reason: "HTTP 404", required: true }];
     const env = { FRIDAY_SUMMARY_OWNER: "setup" };
     expect(notices.summaryLines(open, { env })).toEqual([
       "[FRIDAY] 1 item(s) open, listed at the end",

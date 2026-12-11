@@ -169,6 +169,22 @@ function keepGpuOnnxRuntime(lines, installed) {
   return { lines: kept, dropped };
 }
 
+/**
+ * A pip resolution report (`--dry-run --report`) without the plain `onnxruntime` wheel when a GPU or DirectML build is
+ * installed. pip does not know that `onnxruntime-gpu` provides `onnxruntime`, so a capability package that lists it
+ * (rapidocr, supertonic, faster-whisper) makes the closure carry the CPU wheel, and installing that closure puts it over
+ * the GPU files. The rest of the closure (its own dependencies) stays. Pure; the input is not changed.
+ */
+function withoutPlainOnnxRuntime(report, installed) {
+  if (!installed?.gpu?.length || !Array.isArray(report?.install)) return report;
+  return {
+    ...report,
+    install: report.install.filter(
+      (item) => pipName(String(item?.metadata?.name || "")) !== "onnxruntime",
+    ),
+  };
+}
+
 /** Selected FRIDAY folder `runtime` directory, or null when none is chosen. */
 function selectedRuntimeParent() {
   try {
@@ -1586,6 +1602,7 @@ module.exports = {
   pipName,
   onnxRuntimesIn,
   keepGpuOnnxRuntime,
+  withoutPlainOnnxRuntime,
   compare,
   isSupported,
   isWheelProven,

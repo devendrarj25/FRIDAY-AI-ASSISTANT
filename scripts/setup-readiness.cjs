@@ -93,7 +93,7 @@ const countText = (n, one, many) => `${n} ${n === 1 ? one : many}`;
  * The lines a closing prints for a verdict, in this order: `Later: ...` (only when later items are open), the verdict line,
  * then `Fix: <item>: <command>` for every blocker. `READY TO BUILD` is only ever printed for a ready verdict.
  */
-function verdictLines(assessment, { buildCommand = "npm run build:win" } = {}) {
+function verdictLines(assessment, { buildCommand = "npm run build:win", listedAbove = true } = {}) {
   const a = assessment || assess();
   const lines = [];
   if (a.later > 0)
@@ -106,7 +106,7 @@ function verdictLines(assessment, { buildCommand = "npm run build:win" } = {}) {
     );
   } else if (a.blockers.length) {
     lines.push(
-      `NOT READY FOR BUILD  ${countText(a.blockers.length, "required item", "required items")} open (listed above)`,
+      `NOT READY FOR BUILD  ${countText(a.blockers.length, "required item", "required items")} open (${listedAbove ? "listed above" : "each with its fix below"})`,
     );
   } else {
     lines.push(`READY TO BUILD  ${buildCommand}`);

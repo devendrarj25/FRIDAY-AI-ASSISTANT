@@ -32,6 +32,7 @@
       "class": "later",
       "match": "^(?:package|runtime|python):(?:python-package-)?onnxruntime-gpu$"
     },
+    { "class": "later", "match": "^(?:[a-z]+:)?pip-check-optional$", "cat": [4] },
     { "class": "later", "match": "^(?:tool:)?signtool$" },
     {
       "class": "later",

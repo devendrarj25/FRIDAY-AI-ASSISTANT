@@ -1036,7 +1036,8 @@ function wheelRecord(dist, { root } = {}) {
   const none = { version: null, assets: [] };
   try {
     const rec = pinResolver.readResolved(`wheel:${dist}`, root === undefined ? {} : { root });
-    if (!rec?.ok || !rec.version || !HEX64.test(rec.sha256 || "")) return none;
+    if (!rec?.ok || !rec.version || !HEX64.test(rec.sha256 || ""))
+      return closureRecord(dist, root) || none;
     return {
       version: rec.version,
       assets: [{ name: rec.assetName || "", bytes: Number(rec.size) || 0, sha256: rec.sha256 }],
@@ -1057,6 +1058,427 @@ for (const dist of WHEEL_DISTS)
         : wheelRecord(dist),
   });
 Object.freeze(PINNED_WHEELS);
+/** The pins by name, plus a dependency the closure read (`wheelClosure`) that no list names: its stored answer, or undefined. */
+const PINNED_WHEELS_VIEW = new Proxy(PINNED_WHEELS, {
+  get(target, key, receiver) {
+    if (typeof key === "string" && !Object.hasOwn(target, key)) {
+      const rec = wheelRecord(key);
+      return rec.version ? rec : undefined;
+    }
+    return Reflect.get(target, key, receiver);
+  },
+});
+
+/* ------------------------------------------------------------ the declared dependencies of a wheel set */
+
+/**
+ * A wheel set installed with `--no-deps` must carry, by itself, everything its wheels declare (`Requires-Dist`): a set that
+ * leaves one out installs "fine" and then fails `pip check` ("nvidia-cublas-cu12 requires nvidia-cuda-nvrtc-cu12, which is
+ * not installed"). The closure is read at run time from PyPI's own metadata (the `requires_dist` of each pinned version) and
+ * every missing dependency is resolved to the newest final wheel that satisfies its specifier, with the SHA-256 PyPI
+ * publishes. Nothing about the dependencies is written down in this file.
+ */
+
+const normDist = (name) =>
+  String(name || "")
+    .toLowerCase()
+    .replace(/[-_.]+/g, "-");
+
+/** The environment a requirement marker is judged in: Windows x64, CPython, the Python of `pyTag` (`cp314`). */
+function markerEnv(pyTag) {
+  const m = /^cp(\d)(\d+)$/.exec(String(pyTag || ""));
+  const version = m ? `${m[1]}.${m[2]}` : "";
+  return {
+    sys_platform: "win32",
+    platform_system: "Windows",
+    os_name: "nt",
+    platform_machine: "AMD64",
+    implementation_name: "cpython",
+    platform_python_implementation: "CPython",
+    ...(version ? { python_version: version, python_full_version: `${version}.0` } : {}),
+  };
+}
+
+/** Whether a PEP 508 environment marker holds in `env`. An unknown variable or syntax holds (a dependency is never dropped by a guess). */
+function markerHolds(marker, env) {
+  const text = String(marker || "").trim();
+  if (!text) return true;
+  const clause = (raw) => {
+    const m =
+      /^\(*\s*(["'][^"']*["']|[A-Za-z_.]+)\s*(===|==|!=|<=|>=|<|>|~=|not in|in)\s*(["'][^"']*["']|[A-Za-z_.]+)\s*\)*$/.exec(
+        raw.trim(),
+      );
+    if (!m) return true;
+    const quoted = (t) => /^["']/.test(t);
+    const value = (t) => (quoted(t) ? t.slice(1, -1) : env[t]);
+    const [, lt, op, rt] = m;
+    if (lt === "extra" || rt === "extra") return false;
+    const a = value(lt);
+    const b = value(rt);
+    if (a === undefined || b === undefined) return true;
+    const version = /version/.test(lt) || /version/.test(rt);
+    const cmp = version ? comparePep440(a, b) : a === b ? 0 : a < b ? -1 : 1;
+    switch (op) {
+      case "==":
+      case "===":
+        return cmp === 0;
+      case "!=":
+        return cmp !== 0;
+      case "<":
+        return cmp < 0;
+      case "<=":
+        return cmp <= 0;
+      case ">":
+        return cmp > 0;
+      case ">=":
+        return cmp >= 0;
+      case "~=":
+        return cmp >= 0;
+      case "in":
+        return String(b).includes(String(a));
+      case "not in":
+        return !String(b).includes(String(a));
+      default:
+        return true;
+    }
+  };
+  return text.split(/\s+or\s+/i).some((alt) => alt.split(/\s+and\s+/i).every(clause));
+}
+
+/** One `Requires-Dist` line as `{ name, spec: [{ op, version }], marker }`, or null for a direct URL or an unreadable line. */
+function parseRequirement(line) {
+  const m =
+    /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*(?:\(([^)]*)\)|([<>=!~][^;]*))?\s*(?:;\s*(.*))?$/.exec(
+      String(line || ""),
+    );
+  if (!m) return null;
+  const spec = [];
+  for (const part of String(m[2] ?? m[3] ?? "")
+    .split(",")
+    .map((p) => p.trim())
+    .filter(Boolean)) {
+    const one = /^(===|==|~=|!=|<=|>=|<|>)\s*([A-Za-z0-9.*+!_-]+)$/.exec(part);
+    if (!one) return null;
+    spec.push({ op: one[1], version: one[2] });
+  }
+  return { name: m[1], spec, marker: String(m[4] || "").trim() };
+}
+
+/** Whether `version` meets every clause of a parsed specifier (PEP 440). */
+function meetsSpec(version, spec) {
+  return (spec || []).every(({ op, version: want }) => {
+    if ((op === "==" || op === "!=") && want.endsWith(".*")) {
+      const prefix = want.slice(0, -2);
+      const hit =
+        String(version) === prefix ||
+        String(version).startsWith(`${prefix}.`) ||
+        comparePep440(version, prefix) === 0;
+      return op === "==" ? hit : !hit;
+    }
+    const c = comparePep440(version, want);
+    switch (op) {
+      case "==":
+      case "===":
+        return c === 0;
+      case "!=":
+        return c !== 0;
+      case ">=":
+        return c >= 0;
+      case "<=":
+        return c <= 0;
+      case ">":
+        return c > 0;
+      case "<":
+        return c < 0;
+      case "~=": {
+        // Compatible release: at least `want`, and the same leading parts (~=1.4.2 is >=1.4.2 and 1.4.*).
+        const release = want.split(".");
+        const lead = release.length > 1 ? release.slice(0, -1) : release;
+        return (
+          c >= 0 && String(version).split(".").slice(0, lead.length).join(".") === lead.join(".")
+        );
+      }
+      default:
+        return true;
+    }
+  });
+}
+
+const PYPI_PROJECT_URL = (name) => `https://pypi.org/pypi/${encodeURIComponent(name)}/json`;
+const PYPI_VERSION_URL = (name, version) =>
+  `https://pypi.org/pypi/${encodeURIComponent(name)}/${encodeURIComponent(version)}/json`;
+
+/** The production reader of a PyPI JSON page: the allowed-hosts check and the size cap of the resolver's own reader. */
+async function defaultFetchJson(url) {
+  const got = await vendor.httpGet(url, {});
+  return JSON.parse(got.text);
+}
+
+/**
+ * The newest final, non-yanked wheel of `name` that meets `spec` and fits Windows x64 (and `python`), with the SHA-256 PyPI
+ * publishes. A CUDA library named `-cuNN` must be of that major series (nvidia-cuda-nvrtc-cu12 never answers with a 13).
+ * Returns `{ version, file }` or `{ error }`. Pure over the page.
+ */
+function pickWheelMeeting(json, name, spec, { python } = {}) {
+  const releases = json?.releases && typeof json.releases === "object" ? { ...json.releases } : {};
+  const info = String(json?.info?.version || "");
+  if (info && !releases[info] && Array.isArray(json.urls)) releases[info] = json.urls;
+  const series = /-cu(\d+)$/.exec(normDist(name))?.[1] || "";
+  const versions = Object.keys(releases)
+    .filter((v) => !isPrereleaseVersion(v) && meetsSpec(v, spec))
+    .filter((v) => !series || String(v).split(".")[0] === series)
+    .sort((a, b) => comparePep440(b, a));
+  for (const version of versions) {
+    const fit = (Array.isArray(releases[version]) ? releases[version] : [])
+      .filter((f) => f && f.yanked !== true && HEX64.test(String(f.digests?.sha256 || "")))
+      .map((f) => ({ f, rank: vendor.wheelFits(f.filename, { platform: "win_amd64", python }) }))
+      .filter((x) => x.rank > 0)
+      .sort((a, b) => b.rank - a.rank);
+    if (fit.length) return { version, file: fit[0].f };
+  }
+  return {
+    error: `no final Windows wheel of ${name} meets ${spec.map((c) => `${c.op}${c.version}`).join(",") || "any version"}${series ? ` in the CUDA ${series} series` : ""}`,
+  };
+}
+
+/**
+ * Closes a wheel set under its own declared dependencies. `seeds` are the pinned wheels `[{ dist, version }]`;
+ * `installed` maps a normalised name to the version already in the environment (a dependency it satisfies is left out).
+ * Returns `{ ok, wheels: [{ dist, version, name, bytes, sha256, url, via }], problems: [string] }`: the wheels are the
+ * dependencies to add (the seeds are not repeated). A dependency with no wheel that meets its specifier, or a pinned wheel
+ * that breaks another one's specifier, is a problem (`ok` false): the set is never reported as closed on a guess.
+ * `fetchJson(url)` reads one PyPI JSON page (injectable).
+ */
+async function wheelClosure(
+  seeds,
+  { fetchJson = defaultFetchJson, python, installed = {}, maxWheels = 40 } = {},
+) {
+  const env = markerEnv(python);
+  const known = new Map();
+  const queue = [];
+  for (const seed of seeds) {
+    known.set(normDist(seed.dist), String(seed.version));
+    queue.push({ dist: seed.dist, version: String(seed.version) });
+  }
+  const added = [];
+  const problems = [];
+  const pages = new Map();
+  const page = async (url) => {
+    if (!pages.has(url)) pages.set(url, fetchJson(url));
+    return pages.get(url);
+  };
+  for (let i = 0; i < queue.length; i += 1) {
+    const parent = queue[i];
+    let requires = [];
+    try {
+      const doc = await page(PYPI_VERSION_URL(parent.dist, parent.version));
+      requires = Array.isArray(doc?.info?.requires_dist) ? doc.info.requires_dist : [];
+    } catch (error) {
+      problems.push(
+        `${parent.dist} ${parent.version}: ${String(error?.message || error).slice(0, 160)}`,
+      );
+      continue;
+    }
+    for (const line of requires) {
+      const req = parseRequirement(line);
+      if (!req || !markerHolds(req.marker, env)) continue;
+      const key = normDist(req.name);
+      if (known.has(key)) {
+        if (!meetsSpec(known.get(key), req.spec))
+          problems.push(
+            `${parent.dist} ${parent.version} needs ${req.name}${req.spec.map((c) => `${c.op}${c.version}`).join(",")}, the set has ${known.get(key)}`,
+          );
+        continue;
+      }
+      if (installed[key] && meetsSpec(installed[key], req.spec)) continue;
+      if (added.length >= maxWheels) {
+        problems.push(`more than ${maxWheels} dependencies were needed; the set was not closed`);
+        return { ok: false, wheels: added, problems };
+      }
+      try {
+        const pick = pickWheelMeeting(await page(PYPI_PROJECT_URL(req.name)), req.name, req.spec, {
+          python,
+        });
+        if (pick.error) {
+          problems.push(`${parent.dist} ${parent.version} needs ${req.name}: ${pick.error}`);
+          continue;
+        }
+        known.set(key, pick.version);
+        added.push({
+          dist: req.name,
+          version: pick.version,
+          name: String(pick.file.filename),
+          bytes: Number(pick.file.size) || 0,
+          sha256: String(pick.file.digests.sha256).toLowerCase(),
+          url: String(pick.file.url || ""),
+          via: parent.dist,
+        });
+        queue.push({ dist: req.name, version: pick.version });
+      } catch (error) {
+        problems.push(`${req.name}: ${String(error?.message || error).slice(0, 160)}`);
+      }
+    }
+  }
+  return { ok: problems.length === 0, wheels: added, problems };
+}
+
+/**
+ * The hashed wheels that settle a list of requirements (`pip check` said they are missing or too old): each requirement is
+ * resolved to the newest final Windows wheel that meets its specifier, then closed under its own declared dependencies (a
+ * dependency the environment already satisfies, `installed`, is left out). Every line carries the SHA-256 PyPI publishes, so
+ * the install is `pip install --require-hashes --no-deps`. `{ ok, lines, wheels, problems, unsatisfiable }`; `unsatisfiable`
+ * is true when no wheel of the index meets a specifier (nothing installed from the index can settle that).
+ */
+async function requirementWheels(
+  requirements,
+  { fetchJson = defaultFetchJson, python, installed = {} } = {},
+) {
+  const problems = [];
+  let unsatisfiable = false;
+  const seeds = [];
+  for (const text of requirements) {
+    const req = parseRequirement(text);
+    if (!req) {
+      problems.push(`${text}: not a requirement pip can install`);
+      continue;
+    }
+    try {
+      const pick = pickWheelMeeting(
+        await fetchJson(PYPI_PROJECT_URL(req.name)),
+        req.name,
+        req.spec,
+        {
+          python,
+        },
+      );
+      if (pick.error) {
+        problems.push(pick.error);
+        unsatisfiable = true;
+        continue;
+      }
+      seeds.push({ req, pick });
+    } catch (error) {
+      problems.push(`${req.name}: ${String(error?.message || error).slice(0, 160)}`);
+    }
+  }
+  const closed = seeds.length
+    ? await wheelClosure(
+        seeds.map(({ req, pick }) => ({ dist: req.name, version: pick.version })),
+        { fetchJson, python, installed },
+      )
+    : { ok: true, wheels: [], problems: [] };
+  for (const text of closed.problems) {
+    problems.push(text);
+    if (/no final Windows wheel/.test(text)) unsatisfiable = true;
+  }
+  const wheels = [
+    ...seeds.map(({ req, pick }) => ({
+      dist: req.name,
+      version: pick.version,
+      name: String(pick.file.filename),
+      bytes: Number(pick.file.size) || 0,
+      sha256: String(pick.file.digests.sha256).toLowerCase(),
+      url: String(pick.file.url || ""),
+    })),
+    ...closed.wheels,
+  ];
+  return {
+    ok: problems.length === 0 && wheels.length > 0,
+    wheels,
+    lines: wheels.map((w) => `${w.dist}==${w.version} --hash=sha256:${w.sha256}`),
+    problems,
+    unsatisfiable,
+  };
+}
+
+/** <root>/cache/wheel-closure.json: the dependencies each wheel bundle needs beyond its own parts, as last read from PyPI. */
+function closureFile(root) {
+  const file = availabilityFile(root);
+  return file ? nodePath.join(nodePath.dirname(file), "wheel-closure.json") : "";
+}
+
+function readClosure(root) {
+  try {
+    const file = closureFile(root);
+    const doc = file ? JSON.parse(nodeFs.readFileSync(file, "utf8")) : null;
+    return doc && typeof doc === "object" && !Array.isArray(doc) ? doc : {};
+  } catch {
+    return {};
+  }
+}
+
+/** The stored answer of a closure dependency in the shape of `wheelRecord`, or null. */
+function closureRecord(dist, root) {
+  const want = normDist(dist);
+  for (const entry of Object.values(readClosure(root))) {
+    const hit = (Array.isArray(entry?.wheels) ? entry.wheels : []).find(
+      (w) => normDist(w?.dist) === want && HEX64.test(String(w?.sha256 || "")),
+    );
+    if (hit)
+      return {
+        version: String(hit.version),
+        assets: [
+          {
+            name: String(hit.name || ""),
+            bytes: Number(hit.bytes) || 0,
+            sha256: hit.sha256,
+            url: hit.url,
+          },
+        ],
+      };
+  }
+  return null;
+}
+
+/** The parts of a bundle: the ones it names, then the stored dependencies its wheels declare that it does not name. */
+function bundleParts(bundleId, root) {
+  const base = PIP_BUNDLE_DEFS[bundleId]?.parts || [];
+  const named = new Set(base.map((part) => normDist(part.dist)));
+  const extra = (readClosure(root)[bundleId]?.wheels || [])
+    .filter((w) => w?.dist && !named.has(normDist(w.dist)))
+    .map((w) => ({ dist: String(w.dist), pythonSpecific: false, closure: true }));
+  return extra.length ? [...base, ...extra] : base;
+}
+
+/**
+ * Reads, and stores, the declared dependencies of a resolved bundle (the parts of `withDeps: false` bundles only: pip resolves
+ * the rest itself). A closure already stored for the same pinned versions is reused without the network. Returns
+ * `{ ok, added: [dist], problems }`; a read that fails keeps the stored closure when it is complete for these versions.
+ */
+async function closeBundle(bundleId, { root, python, fetchJson, installed } = {}) {
+  const def = PIP_BUNDLE_DEFS[bundleId];
+  if (!def || def.withDeps) return { ok: true, added: [], problems: [] };
+  const seeds = [];
+  for (const part of def.parts) {
+    const rec = wheelRecord(part.pin || part.dist, root === undefined ? {} : { root });
+    if (!rec.version) return { ok: false, added: [], problems: [`${part.dist} is not resolved`] };
+    seeds.push({ dist: part.dist, version: rec.version });
+  }
+  const stamp = seeds.map((s) => `${normDist(s.dist)}==${s.version}`).join(",");
+  const stored = readClosure(root)[bundleId];
+  if (stored?.complete === true && stored.seeds === stamp && (!python || stored.python === python))
+    return { ok: true, added: stored.wheels.map((w) => w.dist), problems: [], reused: true };
+  const got = await wheelClosure(seeds, { ...(fetchJson ? { fetchJson } : {}), python, installed });
+  try {
+    const file = closureFile(root);
+    if (file) {
+      const doc = readClosure(root);
+      doc[bundleId] = {
+        at: Date.now(),
+        seeds: stamp,
+        python: python || null,
+        complete: got.ok,
+        wheels: got.ok ? got.wheels : [],
+        ...(got.ok ? {} : { problems: got.problems }),
+      };
+      nodeFs.mkdirSync(nodePath.dirname(file), { recursive: true });
+      nodeFs.writeFileSync(file, `${JSON.stringify(doc, null, 2)}\n`);
+    }
+  } catch {
+    /* a courtesy record: the answer below still stands */
+  }
+  return { ok: got.ok, added: got.wheels.map((w) => w.dist), problems: got.problems };
+}
 
 /* ------------------------------------------------------------ run-time resolve and honest availability of a bundle */
 
@@ -1113,7 +1535,7 @@ function bundleWheelStatus(bundleId, { root, python, now = Date.now() } = {}) {
   let bytes = 0;
   let missing = false;
   let otherPython = "";
-  for (const part of bundle.parts) {
+  for (const part of bundleParts(bundleId, root)) {
     const key = part.pin || part.dist;
     const rec = root === undefined ? wheelRecord(key) : wheelRecord(key, { root });
     const asset = rec.assets[0];
@@ -1151,7 +1573,19 @@ function bundleWheelStatus(bundleId, { root, python, now = Date.now() } = {}) {
  */
 async function resolveBundleWheels(
   bundleIds,
-  { python, root, fetchImpl, offline, resolve = resolveRunner, serial, reader, timeout, env } = {},
+  {
+    python,
+    root,
+    fetchImpl,
+    offline,
+    resolve = resolveRunner,
+    serial,
+    reader,
+    timeout,
+    env,
+    closure,
+    fetchJson,
+  } = {},
 ) {
   const base = root === undefined ? {} : { root };
   const environ = env && typeof env === "object" ? env : process.env;
@@ -1167,8 +1601,7 @@ async function resolveBundleWheels(
       : undefined;
   const wanted = new Map();
   for (const id of bundleIds) {
-    const bundle = PIP_BUNDLES[id];
-    for (const part of bundle?.parts || []) wanted.set(part.pin || part.dist, part);
+    for (const part of PIP_BUNDLE_DEFS[id]?.parts || []) wanted.set(part.pin || part.dist, part);
   }
   const problems = {};
   // Asks the resolver for one part; records `problems[key]` (with the true cause) when no usable answer is stored.
@@ -1243,7 +1676,7 @@ async function resolveBundleWheels(
     let status = bundleWheelStatus(id, { ...base, ...(python ? { python } : {}) });
     if (status.state === "resolved") writeAvailability(root, id, null);
     else {
-      const bad = (PIP_BUNDLES[id]?.parts || [])
+      const bad = (PIP_BUNDLE_DEFS[id]?.parts || [])
         .map((part) => problems[part.pin || part.dist])
         .find(Boolean);
       if (bad && !bad.unreachable) {
@@ -1252,6 +1685,27 @@ async function resolveBundleWheels(
       } else if (bad && status.state === "unresolved") {
         // The true cause rides on the status (the generic sentence stays as its prefix).
         status = { ...status, reason: `${status.reason} (${bad.reason})`, cause: bad.reason };
+      }
+    }
+    // A resolved bundle installed with --no-deps carries what its wheels declare: the dependencies are read now (PyPI's own
+    // metadata) so a set that would fail `pip check` is never reported ready. A caller that injects its own resolver or its
+    // own network (tests) reaches the real PyPI here only when it asks (`closure: true`, with its own `fetchJson`).
+    if (status.state === "resolved" && (closure ?? (resolve === resolveRunner && !fetchImpl))) {
+      const closed = await closeBundle(id, {
+        ...base,
+        ...(python ? { python } : {}),
+        ...(fetchJson ? { fetchJson } : {}),
+      });
+      if (!closed.ok) {
+        const cause = `its declared dependencies could not be resolved (${closed.problems.join("; ").slice(0, 300)})`;
+        status = {
+          state: "unresolved",
+          bytes: 0,
+          reason: `the index could not be read, so no complete hashed wheel set could be resolved: ${cause}`,
+          cause,
+        };
+      } else if (closed.added.length) {
+        status = bundleWheelStatus(id, { ...base, ...(python ? { python } : {}) });
       }
     }
     bundles[id] = status;
@@ -1422,7 +1876,7 @@ const GPU_HEALTH_PROBE = [
  * Bundles of wheels that install together. `pythonSpecific` wheels carry a `cpXY` tag; `conflicts` share a module with
  * the bundle and are removed (after the new wheels downloaded and verified) so two never sit together.
  */
-const PIP_BUNDLES = Object.freeze({
+const PIP_BUNDLE_DEFS = Object.freeze({
   "cuda-libs": {
     id: "CUDA runtime libraries",
     parts: [
@@ -1499,6 +1953,20 @@ const PIP_BUNDLES = Object.freeze({
 });
 
 /**
+ * The bundles as everyone reads them: `parts` is what the bundle names plus the dependencies those wheels declare that it
+ * does not name (`closeBundle`, stored after the run-time read), so a `--no-deps` install of a bundle is closed by itself.
+ */
+const PIP_BUNDLES = Object.freeze(
+  Object.fromEntries(
+    Object.entries(PIP_BUNDLE_DEFS).map(([id, def]) => {
+      const view = { ...def };
+      Object.defineProperty(view, "parts", { enumerable: true, get: () => bundleParts(id) });
+      return [id, Object.freeze(view)];
+    }),
+  ),
+);
+
+/**
  * The sources of one wheel for `vendor.resolveLatest`: PyPI's wheel list, then PyPI Simple. A feed wheel (WHEEL_FEEDS) reads
  * its own official indexes instead, newest final wheel only; `python` (`cp313`) narrows it to one interpreter.
  */
@@ -1530,11 +1998,11 @@ function planWheels(bundle, resolved, { pyTag = null } = {}) {
     const answer = resolved?.[key];
     if (!answer?.ok || !answer.version)
       return { ok: false, error: `no version of ${part.dist} could be read` };
-    const hits = (answer.assets || []).filter(
-      (a) =>
-        /win_amd64\.whl$/i.test(a.name) &&
-        (!part.pythonSpecific || (pyTag && a.name.includes(`-${pyTag}-`))),
-    );
+    const fits = (a) => !part.pythonSpecific || (pyTag && a.name.includes(`-${pyTag}-`));
+    let hits = (answer.assets || []).filter((a) => /win_amd64\.whl$/i.test(a.name) && fits(a));
+    // A dependency of a wheel may be a pure-Python wheel (`py3-none-any`): it is taken when no Windows wheel exists.
+    if (!hits.length && part.closure)
+      hits = (answer.assets || []).filter((a) => /-any\.whl$/i.test(a.name));
     const wheel = hits[0];
     if (!wheel) {
       return {
@@ -1546,7 +2014,7 @@ function planWheels(bundle, resolved, { pyTag = null } = {}) {
     }
     if (!/^[a-f0-9]{64}$/.test(wheel.sha256 || ""))
       return { ok: false, error: `no SHA-256 was published for ${wheel.name}` };
-    const pin = PINNED_WHEELS[key];
+    const pin = PINNED_WHEELS_VIEW[key];
     const pinHit = pin?.assets.find((a) => a.name === wheel.name);
     const clash = pinHit
       ? vendor.agreeOnDigest(
@@ -2200,12 +2668,19 @@ async function resolveRunner(id, opts = {}) {
 module.exports = {
   MARKER,
   ENGINES,
-  PINNED_WHEELS,
+  PINNED_WHEELS: PINNED_WHEELS_VIEW,
   WHEEL_DISTS,
   WHEEL_FEEDS,
   wheelRecord,
   bundleWheelStatus,
   resolveBundleWheels,
+  closeBundle,
+  wheelClosure,
+  requirementWheels,
+  parseRequirement,
+  markerHolds,
+  meetsSpec,
+  bundleParts,
   onnxRuntimeBuild,
   comparePep440,
   isPrereleaseVersion,

@@ -19,6 +19,7 @@ const entry = (id: string, stage: number, at: string) => ({
   label: id,
   reason: "not resolved",
   state: "notice",
+  required: true,
   stage,
   at,
 });

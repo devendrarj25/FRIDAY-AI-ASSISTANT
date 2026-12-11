@@ -5419,6 +5419,15 @@ async function runEngineJob({ tool, action, root }, emit, hooks = {}) {
         "import sys;print('cp%d%d' % sys.version_info[:2])",
       ])
     ).output.trim();
+    // The dependencies the bundle's wheels declare are read first (PyPI's own metadata) and become parts of the bundle, so
+    // the --no-deps install below is closed by itself. A reader the caller replaced (tests) keeps its own answers.
+    if (!hooks.resolveLatest)
+      await engineInstall
+        .resolveBundleWheels([tool.pipBundle], {
+          root,
+          ...(/^cp\d+$/.test(tag) ? { python: tag } : {}),
+        })
+        .catch(() => null);
     const resolved = await resolveWheelAnswers(bundle, {
       tag,
       store: feeds,

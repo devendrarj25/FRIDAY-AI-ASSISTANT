@@ -1003,6 +1003,9 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
           ...(windowsFacts().restartPending === null || windowsFacts().restartPending === undefined
             ? {}
             : { restartPending: windowsFacts().restartPending }),
+          ...(windowsFacts().restartReasons?.length
+            ? { restartReasons: windowsFacts().restartReasons }
+            : {}),
         }
       : {}),
   };

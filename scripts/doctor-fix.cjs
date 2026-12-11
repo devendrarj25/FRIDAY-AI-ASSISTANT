@@ -152,7 +152,10 @@ const UNFIXABLE = Object.freeze([
   {
     id: "restart-pending",
     test: (row) => idIs(row, /^(restart-pending|pending-restart)$/i),
-    why: () => "Windows is waiting for a restart",
+    why: (row, ctx) =>
+      Array.isArray(ctx?.restartReasons) && ctx.restartReasons.length
+        ? `Windows is waiting for a restart: ${ctx.restartReasons.join(" and ")}`
+        : "Windows is waiting for a restart",
     next: () => "restart Windows, then run the repair again",
   },
   {
@@ -370,6 +373,35 @@ function pipLadder(ctx, phase, roads = {}) {
         FRIDAY_RETRY_PAUSE_MS: "20000",
         ...(roads.third || {}),
       },
+    },
+  ];
+}
+
+/** The `pip check` rows (`pip-check`, `pip-check-optional`). */
+const isPipCheckRow = (row) => /^pip-check(?:-optional)?$/.test(text(row && row.id));
+
+/**
+ * The ways to settle a `pip check` row. Re-running the package installs cannot: the packages are installed, one of them
+ * declares something that is not. (1) exactly what pip check names is resolved against the official index (newest final wheel
+ * that meets the specifier, its own dependencies, SHA-256 from PyPI) and installed hashed; (2) the declared set that owns
+ * the package (its Install Manager bundle, else kernel/requirements*.txt) is installed again. A way that has nothing it can
+ * install for what was reported ends with status 3, and the ladder stops there (the other way would find the same).
+ */
+function pipCheckLadder(ctx) {
+  const stop = (...args) => ({
+    ...node(ctx, "setup-python.cjs", "--pip-check", ...args),
+    stopStatus: 3,
+  });
+  return [
+    {
+      label:
+        "install exactly what pip check names from the official index, SHA-256 from PyPI, then pip check again",
+      steps: [stop()],
+    },
+    {
+      label:
+        "install the declared set that owns the package (its engine bundle or kernel/requirements), then pip check again",
+      steps: [stop("--method", "declared")],
     },
   ];
 }
@@ -703,7 +735,14 @@ const CATALOGUE = Object.freeze([
     stamps: ["runtimes"],
     matches: (row) => phaseOf(row) === "runtimes",
     command: (ctx) => node(ctx, "setup-python.cjs", "--phase", "runtimes"),
-    rungs: (ctx) => pipLadder(ctx, "runtimes"),
+    // A `pip check` row is not cured by installing the kernel packages again: it has its own ways (pipCheckLadder).
+    rungs: (ctx, rows) => {
+      const pip = (rows || []).filter(isPipCheckRow);
+      if (pip.length && pip.length === (rows || []).length) return pipCheckLadder(ctx);
+      return pip.length
+        ? [...pipLadder(ctx, "runtimes"), ...pipCheckLadder(ctx)]
+        : pipLadder(ctx, "runtimes");
+    },
   }),
   entry({
     id: "places",
@@ -1577,6 +1616,9 @@ async function runSteps(deps, ctx, steps, limit, extraEnv = {}) {
       const reason =
         firstCause(r.stderrTail) ||
         `exit code ${r.status === null || r.status === undefined ? "none" : r.status}`;
+      // A step that says "nothing here can settle this" (its stopStatus): the ladder does not go on with another way.
+      if (step.stopStatus !== undefined && r.status === step.stopStatus)
+        return { ok: false, reason, kind: "cannot" };
       return { ok: false, reason, kind: failureKind(reason) };
     }
   }
@@ -1627,8 +1669,15 @@ function requiredRow(row) {
 const MANUAL_ACTIONS = Object.freeze({
   electron: (ctx) =>
     `install it by hand from its official page (https://github.com/electron/electron/releases), or run: npm install electron --force${restartWords(ctx)}, then start the build`,
-  runtimes: (ctx) =>
-    `install it by hand from its official page (https://www.python.org/downloads/windows/, tick Add python.exe to PATH)${restartWords(ctx)}, then start the build`,
+  // The Python interpreter itself is a page; the packages of the venv and pip are a pip command, never a Python download.
+  runtimes: (ctx, row) => {
+    const venvPython = "runtime\\.venv\\Scripts\\python.exe";
+    if (text(row && row.id) === "pip")
+      return `repair pip with: ${venvPython} -m ensurepip --upgrade, then start the build`;
+    if (text(row && row.group) === "python-packages")
+      return `install the kernel packages with: ${venvPython} -m pip install -r kernel\\requirements.txt, then start the build`;
+    return `install it by hand from its official page (https://www.python.org/downloads/windows/, tick Add python.exe to PATH)${restartWords(ctx)}, then start the build`;
+  },
   deps: () =>
     "install it by hand from its official page (https://registry.npmjs.org through npm): run npm ci --prefer-online in the FRIDAY folder (a company proxy: set npm config proxy), then start the build",
   toolchain: (ctx, row) => {
@@ -2070,7 +2119,7 @@ async function runFixes(rows, ctxInput, depsInput) {
       if (outcome && outcome.kind === "restart") run.restartPending = true;
       if (
         outcome &&
-        ["uac", "av", "busy", "sync", "cfa", "elevated", "restart"].includes(outcome.kind)
+        ["uac", "av", "busy", "sync", "cfa", "elevated", "restart", "cannot"].includes(outcome.kind)
       )
         break;
       if (deps.isInterrupted()) break;

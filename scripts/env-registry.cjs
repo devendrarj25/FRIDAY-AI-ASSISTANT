@@ -875,7 +875,7 @@ module.exports = {
 
 /**
  * The printed rows of the registry. Every component, or (compact) only those that are not ready followed by one count line:
- * `[FRIDAY] 14 components ready, 1 optional for later`. Pure.
+ * `[FRIDAY] 14 components ready, 1 for later, installed on request in Install Manager`. Pure.
  */
 function registryLines(registry, { compact = false } = {}) {
   const lines = [];
@@ -895,7 +895,7 @@ function registryLines(registry, { compact = false } = {}) {
   }
   if (compact)
     lines.push(
-      `[FRIDAY] ${ready.length} components ready${later.length ? `, ${later.length} optional for later (listed above)` : ""}`,
+      `[FRIDAY] ${ready.length} components ready${later.length ? `, ${later.length} for later, installed on request in Install Manager (listed above)` : ""}`,
     );
   return lines;
 }

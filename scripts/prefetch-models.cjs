@@ -5070,13 +5070,17 @@ function getsLines(plan, { width, env = process.env } = {}) {
       size: gbOf(unnamed),
     });
   const waiting = Number(plan?.deferredBytes) || 0;
+  // The two numbers say what they are: what downloads now, out of what the picks take on disk in all.
+  const all = Math.max(download, sum);
   rows.push({
     role: "Plan total",
     pick: offline
       ? `size not read (offline)${waiting > 0 ? `; ${gbOf(waiting)} waits for a network` : ""}`
-      : `download ${gbOf(download)}`,
+      : all - download >= 1e6
+        ? `download ${gbOf(download)} of ${gbOf(all)}; the rest is already on this PC`
+        : `download ${gbOf(download)}`,
     where: "",
-    size: offline ? "-" : gbOf(Math.max(download, sum)),
+    size: offline ? "-" : gbOf(all),
   });
   return [
     "What this PC gets",
@@ -7801,7 +7805,7 @@ async function retryProbeGroups(root, env, record, options = {}) {
 async function measureThisPc(root, options = {}) {
   const env = options.env || process.env;
   const fresh = options.measure || measureThisPcFresh;
-  if (options.record === false) return fresh(root);
+  if (options.record === false) return confirmLine(await fresh(root), options);
   const remeasure = options.remeasure === true || String(env.FRIDAY_REMEASURE ?? "") === "1";
   if (remeasure) {
     // Asked once: the switch is spent for this process and for every process it starts.
@@ -7843,7 +7847,8 @@ async function measureThisPc(root, options = {}) {
   } else {
     writePcRecord(root, env, { facts }, options);
   }
-  return facts;
+  // The same confirmation as a recorded run: the measurement alone can leave the connection unknown (a Doctor run).
+  return confirmLine(facts, options);
 }
 
 /**

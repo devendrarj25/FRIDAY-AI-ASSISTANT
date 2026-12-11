@@ -4177,6 +4177,7 @@ module.exports = {
   clipWords,
   isNetworkFailure,
   isStableVersion,
+  wheelFits,
   compareByKind,
   noMatch,
   COMPARE_KINDS,
