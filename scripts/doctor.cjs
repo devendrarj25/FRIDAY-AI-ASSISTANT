@@ -136,7 +136,7 @@ function node(script, args = [], label = "", { reason = true, hardMs = 0 } = {})
           label || script.replace(/\.cjs$/, "").replace(/-/g, " "),
           [],
           process.execPath,
-          [path.join(ROOT, "scripts", script), ...args],
+          [path.resolve(ROOT, "scripts", script), ...args],
           { cwd: ROOT, ...(reason ? { env: { ...process.env, ...extraEnv } } : {}) },
           limit > 0 ? { hardMs: limit } : {},
         ),
@@ -144,11 +144,16 @@ function node(script, args = [], label = "", { reason = true, hardMs = 0 } = {})
     );
     // A step that ran into its hard time limit says so (the host stopped its whole process tree). `hardMs` is a generous
     // limit per step (the registry 20 min, the runtime folders 10 min, the voice check 60 min).
-    if (limit > 0 && result && result.status !== 0 && Date.now() - began >= limit * 0.98)
+    if (
+      limit > 0 &&
+      result &&
+      result.status !== 0 &&
+      (result.status === 124 || Date.now() - began >= limit * 0.98)
+    )
       return {
         ...result,
         error:
-          `stopped after ${Math.round(limit / 60000)} min (the time limit of this step); ${String((result.error && result.error.message) || result.error || "no output was left")}`.slice(
+          `stopped after ${limit >= 60_000 ? `${Math.round(limit / 60000)} min` : `${Math.max(1, Math.round(limit / 1000))} s`} (the time limit of this step); ${String((result.error && result.error.message) || result.error || "no output was left")}`.slice(
             0,
             300,
           ),

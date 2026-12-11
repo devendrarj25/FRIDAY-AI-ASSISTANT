@@ -49,9 +49,11 @@ function world(name = "FRIDAY") {
   const base = path.join(sandbox, `w${(n += 1)}`);
   const origin = path.join(base, "origin.git");
   fs.mkdirSync(base, { recursive: true });
+  // The runner's default is core.autocrlf=true (Windows): a clone made with it would check files out as CRLF.
+  // Every repo here keeps the bytes the test wrote; the CRLF case sets it on purpose and says so.
   git(base, "init", "--bare", "-b", "main", origin);
   const seed = path.join(base, "seed");
-  git(base, "clone", origin, seed);
+  git(base, "clone", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false", origin, seed);
   git(seed, "checkout", "-b", "main");
   write(seed, "package.json", '{"name":"x","version":"1.0.0"}\n');
   write(seed, "src/app.txt", "one\n");
@@ -71,7 +73,7 @@ function world(name = "FRIDAY") {
   git(seed, "commit", "-m", "chore: seed");
   git(seed, "push", "origin", "main");
   const root = path.join(base, name);
-  git(base, "clone", origin, root);
+  git(base, "clone", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false", origin, root);
   const pusher = seed;
   const push = (fn: () => void, message = "fix: upstream") => {
     fn();
@@ -98,6 +100,9 @@ function owned(root: string) {
     "config/friday-settings.json",
   ];
 }
+
+const recordFile = (root: string) =>
+  JSON.parse(fs.readFileSync(path.join(root, "system", "update-record.json"), "utf8"));
 
 const run = (
   root: string,
@@ -574,6 +579,24 @@ cp.spawnSync = function (cmd, args, ...rest) {
     w.push(() => write(w.pusher, "src/other.txt", "x\n"));
     const r = await run(w.root);
     expect(r.code).toBe(0);
+  });
+
+  it("a CRLF checkout (core.autocrlf=true) keeps your data byte for byte and reports no local change", async () => {
+    git(w.root, "config", "core.autocrlf", "true");
+    fs.rmSync(path.join(w.root, "src/app.txt"));
+    git(w.root, "checkout", "--", "src/app.txt");
+    expect(fs.readFileSync(path.join(w.root, "src/app.txt"), "utf8")).toBe("one\r\n");
+    const files = owned(w.root);
+    write(w.root, "conversations/active/crlf.json", '{"a":1}\r\n{"b":2}\r\n');
+    files.push("conversations/active/crlf.json");
+    const before = files.map((f) => sha(path.join(w.root, f)));
+    w.push(() => write(w.pusher, "src/other.txt", "x\n"));
+    const r = await run(w.root);
+    expect(r.code).toBe(0);
+    expect(r.text).not.toMatch(/NEEDS YOU/);
+    expect(files.map((f) => sha(path.join(w.root, f)))).toEqual(before);
+    expect(recordFile(w.root).localChanges).toEqual([]);
+    expect(git(w.root, "status", "--porcelain", "--untracked-files=no")).toBe("");
   });
 
   it("read-only data files and a path with spaces are kept byte for byte", async () => {

@@ -45,6 +45,7 @@ const git = (cwd: string, ...args: string[]) => {
 function checkout() {
   const dir = folder();
   git(dir, "init", "-b", "main");
+  git(dir, "config", "core.autocrlf", "false");
   fs.writeFileSync(path.join(dir, "a.txt"), "one\n");
   git(dir, "add", "-A");
   git(dir, "commit", "-m", "chore: seed");
@@ -254,6 +255,29 @@ console.log(JSON.stringify({ got, clash }));
     expect(totals.got).toBeGreaterThan(0);
     expect(totals.clash).toBe(0);
   }, 60_000);
+
+  it("treats a Windows delete-pending refusal (EPERM) of the lock file as contention, never as a free lock", () => {
+    const root = folder();
+    let tries = 0;
+    const flaky = (file: string, flags: string) => {
+      tries += 1;
+      if (tries <= 3)
+        throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+      return fs.openSync(file, flags);
+    };
+    const lock = rec.acquireUpdateLock(root, "cmd", { heartbeat: false, open: flaky });
+    expect(lock.ok).toBe(true);
+    expect(lock.unlocked).toBe(false); // the lock was really taken once the file was free again
+    expect(fs.existsSync(lockPath(root))).toBe(true);
+    lock.release();
+
+    const stuck = () => {
+      throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
+    };
+    const refused = rec.acquireUpdateLock(root, "cmd", { heartbeat: false, open: stuck });
+    expect(refused.ok).toBe(false); // writable folder, lock never obtainable: refuse, do not run unlocked
+    expect(refused.reason).toBe("contended");
+  });
 
   it("never removes a lock somebody else made fresh while a stale one was being taken over", () => {
     const root = folder();

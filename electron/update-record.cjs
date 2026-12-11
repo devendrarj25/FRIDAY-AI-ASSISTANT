@@ -203,6 +203,24 @@ function takeOver(file, judged) {
   return true;
 }
 
+/** Open errors that mean "busy right now" on Windows, not "this folder cannot hold a lock". */
+const TRANSIENT_OPEN = new Set(["EPERM", "EACCES", "EBUSY"]);
+
+/** True when a throwaway file can be made in `dir`: the folder is writable, so a refused lock open was contention. */
+function folderWritable(dir) {
+  const probe = path.join(
+    dir,
+    `.update-probe-${process.pid}-${crypto.randomBytes(4).toString("hex")}`,
+  );
+  try {
+    fs.closeSync(fs.openSync(probe, "wx"));
+    fs.rmSync(probe, { force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** A few milliseconds of rest between two tries while another takeover is busy. */
 function rest(ms) {
   try {
@@ -219,7 +237,11 @@ function rest(ms) {
  * `release()` is idempotent and removes only a lock this call made; `touch()` refreshes the heartbeat (a timer does it
  * every 30 s while the process is free; a long blocking call should touch before and after it).
  */
-function acquireUpdateLock(root, who, { now = Date.now, alive = pidAlive, heartbeat = true } = {}) {
+function acquireUpdateLock(
+  root,
+  who,
+  { now = Date.now, alive = pidAlive, heartbeat = true, open = fs.openSync } = {},
+) {
   const file = lockFile(root);
   if (held.has(root)) {
     const holder = readLock(file);
@@ -239,11 +261,20 @@ function acquireUpdateLock(root, who, { now = Date.now, alive = pidAlive, heartb
   } catch {
     return unlockedHandle();
   }
+  let lastTransient = false;
   for (let attempt = 0; attempt < 40; attempt += 1) {
     let fd;
     try {
-      fd = fs.openSync(file, "wx");
+      fd = open(file, "wx");
     } catch (error) {
+      if (error && TRANSIENT_OPEN.has(error.code)) {
+        /* Windows answers EPERM/EACCES/EBUSY while a lock that was just removed is still open in another process
+           (delete pending), and while antivirus or an indexer holds it. That is a lock in flux, never a free one. */
+        lastTransient = true;
+        rest(15);
+        continue;
+      }
+      lastTransient = false;
       if (!error || error.code !== "EEXIST") return unlockedHandle(); // cannot lock here: as before
       const holder = readLock(file);
       const reason = staleReason(holder, file, { now, alive });
@@ -265,6 +296,15 @@ function acquireUpdateLock(root, who, { now = Date.now, alive = pidAlive, heartb
     }
     return makeHandle(token);
   }
+  if (lastTransient && folderWritable(path.dirname(file))) {
+    return {
+      ok: false,
+      holder: readLock(file),
+      reason: "contended",
+      message: "Another FRIDAY update just started. Wait for it to finish.",
+    };
+  }
+  if (lastTransient) return unlockedHandle(); // a folder nobody can write to holds no lock, as before
   return {
     ok: false,
     holder: readLock(file),
