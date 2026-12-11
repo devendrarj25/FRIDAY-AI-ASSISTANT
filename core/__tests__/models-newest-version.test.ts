@@ -122,6 +122,36 @@ describe("M1: a pinned voice folder that is here is judged against the newest co
     expect(typeof row["checkedAt"]).toBe("string");
   });
 
+  it("a reused file reports its size in place but downloaded 0: no download is claimed", async () => {
+    const dir = tmp();
+    put(dir);
+    const got = await run(dir, { ok: true, reused: true, bytes: 2327524, downloaded: 0 } as never, {
+      newestCheck: true,
+    });
+    expect(got.lines).toContain("stt-base newest checked, not downloaded again");
+    expect(got.lines).not.toMatch(/stt-base[^\n]* in \d+s/);
+    expect(got.rows.find((r) => r["id"] === "stt-base")).toMatchObject({
+      ok: true,
+      downloaded: false,
+      action: "reuse",
+    });
+  });
+
+  it("a kept copy with its size in place keeps the not re-checked note", async () => {
+    const dir = tmp();
+    put(dir);
+    const got = await run(
+      dir,
+      { ok: true, kept: true, bytes: 2327524, notice: "offline; kept" } as never,
+      { newestCheck: true },
+    );
+    expect(got.lines).toContain("newest not re-checked");
+    expect(got.rows.find((r) => r["id"] === "stt-base")).toMatchObject({
+      downloaded: false,
+      newest: "",
+    });
+  });
+
   it("a moved commit that the downloader swapped in is an update, with the new bytes counted", async () => {
     const dir = tmp();
     put(dir);

@@ -335,27 +335,46 @@ function entry(def) {
  * The ways to repair a pip phase of setup-python.cjs: (1) as setup runs it (uv for the pinned wheels, pip next); (2) pip only
  * with pip's cache switched off (a damaged cached wheel cannot be reused); (3) every pin re-verified, no cache, a long wait.
  */
-function pipLadder(ctx, phase) {
+function pipLadder(ctx, phase, roads = {}) {
   const steps = () => [node(ctx, "setup-python.cjs", "--phase", phase)];
   return [
     { label: `setup-python.cjs --phase ${phase}`, steps: steps() },
     {
-      label: "pip only, without pip's download cache",
+      label: `pip only, without pip's download cache${roads.second ? ", the PEP 691 index alone, one wheel at a time" : ""}`,
       steps: steps(),
-      env: { FRIDAY_PIP_ONLY: "1", PIP_NO_CACHE_DIR: "1" },
+      env: { FRIDAY_PIP_ONLY: "1", PIP_NO_CACHE_DIR: "1", ...(roads.second || {}) },
     },
     {
-      label: "every pin re-verified, no cache, a 20 s wait between source passes",
+      label: `every pin re-verified, no cache, a 20 s wait between source passes${roads.third ? ", PyPI's JSON page alone, one wheel at a time" : ""}`,
       steps: [node(ctx, "setup-python.cjs", "--phase", phase, "--force")],
       env: {
         FRIDAY_FORCE: "1",
         FRIDAY_PIP_ONLY: "1",
         PIP_NO_CACHE_DIR: "1",
         FRIDAY_RETRY_PAUSE_MS: "20000",
+        ...(roads.third || {}),
       },
     },
   ];
 }
+
+/**
+ * The index roads of the GPU wheel read (electron/engine-install.cjs resolveBundleWheels): way 1 asks PyPI's JSON page and
+ * the PEP 691 index with the parts in parallel; way 2 reads only the PEP 691 index (a smaller document), one part at a time,
+ * 40 s a request; way 3 reads only PyPI's JSON page, one part at a time, 60 s a request. The hash still comes from the index.
+ */
+const GPU_READ_ROADS = Object.freeze({
+  second: Object.freeze({
+    FRIDAY_RESOLVE_READER: "simple",
+    FRIDAY_RESOLVE_SERIAL: "1",
+    FRIDAY_RESOLVE_TIMEOUT_MS: "40000",
+  }),
+  third: Object.freeze({
+    FRIDAY_RESOLVE_READER: "json",
+    FRIDAY_RESOLVE_SERIAL: "1",
+    FRIDAY_RESOLVE_TIMEOUT_MS: "60000",
+  }),
+});
 
 const CATALOGUE = Object.freeze([
   entry({
@@ -478,7 +497,7 @@ const CATALOGUE = Object.freeze([
     stamps: ["gpu-libs"],
     matches: (row) => phaseOf(row) === "gpu-libs",
     command: (ctx) => node(ctx, "setup-python.cjs", "--phase", "gpu-libs"),
-    rungs: (ctx) => pipLadder(ctx, "gpu-libs"),
+    rungs: (ctx) => pipLadder(ctx, "gpu-libs", GPU_READ_ROADS),
   }),
   entry({
     id: "engines",

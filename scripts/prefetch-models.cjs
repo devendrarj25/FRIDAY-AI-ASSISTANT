@@ -3739,7 +3739,12 @@ async function prefetch(
       result = await retryViaMirror(row, result, { fetchModel, progress, env, say });
     progress.end();
     const seconds = Math.max(1, (Date.now() - startedAt) / 1000);
-    if (viaDownloader && result && result.ok && !(Number(result.bytes) > 0)) {
+    // A reused or kept helper reports the size of the file in place as bytes, but downloaded 0: bytes alone is not a download.
+    const nothingMoved =
+      result?.reused === true ||
+      result?.kept === true ||
+      !(Number(result?.downloaded ?? result?.bytes) > 0);
+    if (viaDownloader && result && result.ok && nothingMoved) {
       // The newest commit was asked and nothing moved (or the source could not answer and the copy here is kept): no
       // file arrived, so nothing is said about a download.
       const note = result.kept
@@ -4276,10 +4281,14 @@ async function prefetch(
     if (JOB_ONLY_PHASES.has(name) && !jobs.some((row) => row.phase === name)) continue;
     if (stampers) {
       const hit = await stampers.fresh(name);
-      if (hit) {
+      // The stamp says this PC was verified minutes ago, not that the release feed has stood still: a newer official
+      // llama.cpp build than the one here runs the phase (its own update path keeps the old build until the new one starts).
+      const behind = hit && name === "engines" ? llamaCppBehind(root, pins, env) : "";
+      if (hit && !behind) {
         log(hit);
         continue;
       }
+      if (behind) log(`[FRIDAY] ok       engines  ${behind}, updating`);
     }
     const before = rows.length;
     await runPhase[name]();
@@ -4288,6 +4297,23 @@ async function prefetch(
   if (candidatesWanted) await runCandidates();
   if (board && sharedStarted) board.stop();
   return rows;
+}
+
+/**
+ * The words naming a newer official llama.cpp build than the one installed, or "" when it is current, the release was not
+ * read (offline, resolver down) or updates are switched off. The build number is compared as a number.
+ */
+function llamaCppBehind(root, pins, env = process.env) {
+  try {
+    if (updatePolicy.mode(env) === "off" || pins?.llamacpp?.ok !== true) return "";
+    const installed = llamaRuntime.readBackend(root)?.version;
+    const have = Number(String(installed || "").split(".")[0]);
+    const newest = Number(String(pins.llamacpp.version || "").split(".")[0]);
+    if (!(have > 0) || !(newest > have)) return "";
+    return `llama.cpp ${String(installed)} is older than the newest release ${String(pins.llamacpp.tag || pins.llamacpp.version)}`;
+  } catch {
+    return "";
+  }
 }
 
 /** Does a model that cannot be fetched fail the step? Off by default: it is a notice (opt in with FRIDAY_SETUP_STRICT=1). */
@@ -6735,6 +6761,7 @@ async function prefetchCore(root, opts = {}) {
 }
 
 module.exports = {
+  llamaCppBehind,
   formatItems,
   thisPcRows,
   runnerRelease,

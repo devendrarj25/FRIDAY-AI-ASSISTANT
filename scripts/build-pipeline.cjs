@@ -2810,11 +2810,12 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
   const steps = phases.filter((phase) => PHASES.includes(phase.name));
   const count = (state) => steps.filter((phase) => phase.status === state).length;
   const notRun = count("skipped");
-  const total = (report?.ok && whole ? PHASES.length : steps.length) - notRun;
+  // The total is the 'build N/13' count, so the line reconciles with the header; a phase a local build leaves out is named.
+  const total = report?.ok && whole ? PHASES.length : steps.length;
   const tally = checkCounts(phases);
   lines.push(
     ...say(
-      `Phases passed ${count("ok")} of ${total} (${count("failed")} failed).` +
+      `Phases passed ${count("ok")} of ${total} (${count("failed")} failed${notRun ? `, ${notRun} left to run on request` : ""}).` +
         (tally ? ` Build checks: ${tally.passed} passed.` : ""),
     ),
   );

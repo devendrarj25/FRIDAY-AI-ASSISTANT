@@ -2695,6 +2695,7 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
           via: source.kind,
           path: got.path,
           bytes: got.bytes,
+          ...(got.downloaded !== undefined ? { downloaded: got.downloaded } : {}),
           source: label,
           attempts,
           ...(got.kept ? { kept: true } : {}),

@@ -49,6 +49,18 @@ const {
 
 const BAR = 24;
 const HEARTBEAT_MS = 15_000;
+// A file this small is over before a speed means anything (connect and first byte are most of its time): its closing row
+// keeps the size and the time and says no MB/s, so a 2 MB script never reads `0.1 MB/s`.
+const SPEED_MIN_BYTES = 1_000_000;
+// One reading in three comes from the newest sample: the speed and the time left move gently, they do not jump.
+const SPEED_ALPHA = 0.3;
+/** The speed shown next, from the one shown now and the newest reading (both MB/s). The first reading is used as it is; a stop reads 0. */
+function smoothSpeed(previous, next, alpha = SPEED_ALPHA) {
+  const now = Number(next) || 0;
+  const before = Number(previous) || 0;
+  if (!(now > 0)) return 0;
+  return before > 0 ? before * (1 - alpha) + now * alpha : now;
+}
 /** A size as the owner reads it everywhere: decimal, one decimal (`820.0 MB`); nothing known is `0 B`. */
 const mb = (bytes) => formatBytes(Number(bytes) || 0);
 /** Seconds as `14s`, `6m52s`, `1h03m` (a minute and more is console-table formatDuration). */
@@ -179,10 +191,11 @@ function doneDetail(row, drop = 0) {
     // An older caller words the speed itself (`8.0 MB/s average`): it is shown once, as it wrote it.
     if (/MB\/s/.test(note)) parts.push(note);
     else {
-      if (arrived && speed > 0) parts.push(speedText(speed));
+      if (arrived && speed > 0 && row.bytesTotal >= SPEED_MIN_BYTES) parts.push(speedText(speed));
       parts.push(note);
     }
-  } else if (arrived && speed > 0) parts.push(speedText(speed));
+  } else if (arrived && speed > 0 && row.bytesTotal >= SPEED_MIN_BYTES)
+    parts.push(speedText(speed));
   if (row.sha) parts.push("sha256 ok");
   else if (row.noDigest) parts.push("no vendor digest");
   return `${items}${parts.join("  ")}`;
@@ -266,7 +279,8 @@ function buildRow(row, { id: idWidth, cells, drop, room }) {
     const rate = row.speed > 0 ? `  ${speedText(row.speed)}` : "";
     return `${lead}${barOf(bounce(row.tick || 0, cells))}     ${row.phase && row.phase !== "downloading" ? row.phase : "..."}${soFar}${rate}${via}`;
   }
-  const percent = Math.max(0, Math.min(100, Math.round(row.percent || 0)));
+  // A row that is still running never reads 100%: the bar ends at exactly 100% on DONE, after the file was checked.
+  const percent = Math.max(0, Math.min(99, Math.round(row.percent || 0)));
   const items = row.items && drop < 2 ? `  ${row.items}` : "";
   const size = row.bytesTotal > 0 && drop < 3 ? `  ${mb(row.bytesDone)}/${mb(row.bytesTotal)}` : "";
   const speed = row.speed > 0 ? `  ${speedText(row.speed)}` : "";
@@ -310,16 +324,22 @@ function renderOverall(total, width) {
   // A board with a failed file is never drawn as 100%: the share stops at 99 until the file is fetched again.
   const share = total.bytesTotal > 0 ? total.bytesDone / total.bytesTotal : 0;
   const own = Number.isFinite(total.percent) ? total.percent : share;
-  const percent = failed > 0 ? Math.min(own, 0.99) : own;
+  const settled = failed === 0 && total.count > 0 && total.done >= total.count;
+  const percent = failed > 0 ? Math.min(own, 0.99) : settled ? 1 : Math.min(own, 0.99);
   const leftOf =
     total.speed > 0 && total.bytesTotal > total.bytesDone
       ? `  ${leftText((total.bytesTotal - total.bytesDone) / 1e6 / total.speed)}`
       : "";
   // Everything has arrived: one size (`19/19 ready  7.3 GB`), not `7.3 GB/7.3 GB`.
+  // No size is known yet (the plan had none and nothing has arrived): no `0 B/0 B`.
   const sizeOf =
     total.bytesTotal > 0 && total.bytesDone >= total.bytesTotal
       ? mb(total.bytesTotal)
-      : `${mb(total.bytesDone)}/${mb(total.bytesTotal)}`;
+      : total.bytesTotal > 0
+        ? `${mb(total.bytesDone)}/${mb(total.bytesTotal)}`
+        : total.bytesDone > 0
+          ? mb(total.bytesDone)
+          : "";
   const build = ({ id, cells, drop }) => {
     if (total.indeterminate) {
       // No size is known: bytes so far and the speed, and a bar that moves, but no percent and no total that is not there.
@@ -331,7 +351,7 @@ function renderOverall(total, width) {
     }
     const bars = cells > 0 ? `[${bar(percent, cells)}] ` : "";
     const speed = total.speed > 0 && drop < 3 ? `  ${speedText(total.speed)}` : "";
-    const sizes = drop < 2 ? `  ${sizeOf}` : "";
+    const sizes = drop < 2 && sizeOf ? `  ${sizeOf}` : "";
     const elapsedText = drop < 1 ? `  elapsed ${clock(total.elapsed)}` : "";
     return `${"ALL".padEnd(id)} ${bars}${String(Math.round(percent * 100)).padStart(3)}%  ${total.done}/${total.count} ready${failed ? `, ${failed} failed` : ""}${sizes}${speed}${leftOf}${elapsedText}`;
   };
@@ -373,7 +393,24 @@ class DownloadBoard {
     this.color = color ?? (this.tty && colourWanted(stream, env || process.env));
     this.now = now;
     this.intervalMs = intervalMs;
-    this.log = log || ((line) => stream.write(`${line}\n`));
+    const write = log || ((line) => stream.write(`${line}\n`));
+    // A log never gets the same line twice in a row: the same row text, or the same `ALL` state, is printed once.
+    this.lastLine = new Map();
+    this.lastOverall = "";
+    this.log = (line) => write(line);
+    this.logOnce = (key, line) => {
+      if (this.lastLine.get(key) === line) return;
+      this.lastLine.set(key, line);
+      write(line);
+    };
+    this.logOverall = () => {
+      const total = this.total();
+      const state = `${total.done}/${total.count}/${total.failed}/${Math.round(total.percent * 100)}/${total.bytesDone}`;
+      if (state === this.lastOverall) return;
+      this.lastOverall = state;
+      write(renderOverall(total, this.width()));
+    };
+    this.lastFrame = "";
     this.rows = new Map();
     this.order = [];
     this.started = now();
@@ -415,7 +452,10 @@ class DownloadBoard {
       this.log(
         say(
           `download plan (${this.order.length}): ${this.order
-            .map((id) => `${id} ${mb(this.rows.get(id).approx)}`)
+            .map((id) => {
+              const approx = this.rows.get(id).approx;
+              return approx > 0 ? `${id} ${mb(approx)}` : id;
+            })
             .join(", ")}`,
           { width: this.width() - 1, prefix: PREFIX },
         ),
@@ -505,14 +545,17 @@ class DownloadBoard {
     row.percent = event.progress == null ? row.percent : Number(event.progress);
     row.bytesDone = typeof event.bytesDone === "number" ? event.bytesDone : row.bytesDone;
     row.bytesTotal = Number(event.bytesTotal) || row.bytesTotal;
-    row.speed = Number(event.speedMbps) || 0;
-    // A source with no time left of its own gets one from the speed and what remains (never a made-up total).
-    row.eta = Number(event.etaSeconds) || 0;
-    if (!(row.eta > 0) && row.speed > 0 && row.bytesTotal > row.bytesDone)
+    // The speed is smoothed (one reading in three is the newest), so the line and the time left move gently.
+    row.speed = smoothSpeed(row.speed, Number(event.speedMbps) || 0);
+    // The time left follows the smoothed speed and what remains; a source with no speed gives its own estimate.
+    row.eta = 0;
+    if (row.speed > 0 && row.bytesTotal > row.bytesDone)
       row.eta = (row.bytesTotal - row.bytesDone) / (row.speed * 1e6);
+    else row.eta = Number(event.etaSeconds) || 0;
     row.connections = Number(event.connections) || 0;
     if (!this.tty) {
-      const bucket = Math.floor(Math.max(0, Math.min(100, row.percent)) / 10);
+      // Ten percent steps up to 90: the last line of a file is its DONE row, never a second row at 100%.
+      const bucket = Math.floor(Math.max(0, Math.min(99, row.percent)) / 10);
       const at = this.now();
       // A line per ten percent, and at least one every 15 s while the file is still arriving (a log has no moving bar).
       if (
@@ -521,7 +564,7 @@ class DownloadBoard {
       ) {
         this.lastBucket.set(id, Math.max(bucket, this.lastBucket.get(id) ?? -1));
         row.lastLogAt = at;
-        this.log(renderRow(row, 16, this.width()));
+        this.logOnce(id, renderRow(row, 16, this.width()));
       }
     }
   }
@@ -570,8 +613,8 @@ class DownloadBoard {
     if (row.sha || row.present || row.state !== "done") row.noDigest = false;
     if (!this.tty) {
       const text = renderRow(row, 16, this.width());
-      if (text) this.log(text);
-      this.log(renderOverall(this.total(), this.width()));
+      if (text) this.logOnce(id, text);
+      this.logOverall();
     } else {
       this.draw(true);
     }
@@ -587,6 +630,7 @@ class DownloadBoard {
     this.lastDraw = this.now();
     this.drawn = lines.length;
     this.drawnWidths = lines.map(plainWidth);
+    this.lastFrame = lines.join("\n");
     markBoardActive();
     this.stream.write(synchronized(out, this.env));
   }
@@ -663,6 +707,10 @@ class DownloadBoard {
     if (!force && at - this.lastDraw < this.intervalMs) return;
     this.lastDraw = at;
     const lines = this.frame();
+    // Nothing changed since the last draw (and the window is the same): no write, so nothing can flicker.
+    const same = lines.join("\n");
+    if (!force && this.drawn > 0 && same === this.lastFrame && this.rowsUp() === this.drawn) return;
+    this.lastFrame = same;
     const up = this.rowsUp();
     let out = this.drawn > 0 ? `\x1b[${up}A` : "";
     out += lines.map((line) => `${line}\x1b[K`).join("\n") + "\n";
@@ -681,7 +729,7 @@ class DownloadBoard {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     if (this.tty) this.draw(true);
-    else this.log(renderOverall(this.total(), this.width()));
+    else this.logOverall();
     this.stopped = true;
     // The spinner of the step may come back at once: the flag that held it away goes with the board.
     clearBoardActive();
@@ -719,6 +767,7 @@ module.exports = {
   mb,
   clock,
   speedText,
+  smoothSpeed,
   paint,
   colourWanted,
 };

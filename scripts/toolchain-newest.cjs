@@ -99,11 +99,26 @@ const newestOf = (versions) =>
     .filter((row) => row.p && !row.p.pre)
     .sort((a, b) => compareVersions(b.p, a.p))[0]?.v || "";
 
+/** The error of a refused answer: the status and the limit headers a GitHub gate needs (no token is ever sent). */
+function refusal(res) {
+  const header = (name) => (res.headers && res.headers.get ? res.headers.get(name) : null);
+  const reset = Number(header("x-ratelimit-reset"));
+  const after = Number(header("retry-after"));
+  return Object.assign(new Error(`HTTP ${res.status}`), {
+    status: Number(res.status) || 0,
+    ...(Number.isFinite(reset) && reset > 0 ? { rateResetMs: reset * 1000 } : {}),
+    ...(Number.isFinite(after) && after > 0 ? { retryAfterRawMs: after * 1000 } : {}),
+  });
+}
+
+/**
+ * One GET of an official source. Anonymous: no token or login is read. An answer that refuses (any 4xx) is final and a
+ * GitHub address is asked once, so the item's next source answers at once; only another host's 5xx or lost connection is
+ * asked again (1 s, then 2 s), and no wait follows the last try.
+ */
 function defaultFetch(url, { headers = {}, text = false } = {}) {
   const extra = { "user-agent": "FRIDAY-Setup", ...headers };
-  if (/^https:\/\/api\.github\.com\//.test(url) && process.env.GITHUB_TOKEN) {
-    extra.authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-  }
+  const once = /^https:\/\/(?:api\.)?github\.com\//.test(url);
   return (async () => {
     let last = null;
     for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -112,10 +127,12 @@ function defaultFetch(url, { headers = {}, text = false } = {}) {
           headers: extra,
           signal: AbortSignal.timeout(TIMEOUT_MS),
         });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (!res.ok) throw refusal(res);
         return text ? await res.text() : await res.json();
       } catch (error) {
         last = error;
+        const refused = Number(error && error.status) >= 400 && Number(error.status) < 500;
+        if (once || refused || attempt === 2) break;
         await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
       }
     }
@@ -123,13 +140,15 @@ function defaultFetch(url, { headers = {}, text = false } = {}) {
   })();
 }
 
+const vendorSources = () => require("./electron-module.cjs").load("vendor-sources.cjs");
+
 /**
  * The newest release of a GitHub repository through the one source chain (electron/vendor-sources.cjs): the releases
  * API first, the releases feed when the API is limited. `ctx.json` / `ctx.text` answer the reads, so a test needs no network.
  * The raw tag is the version (Git for Windows keeps its `.windows.N` revision).
  */
 async function githubNewest(ctx, repo) {
-  const vendor = require("./electron-module.cjs").load("vendor-sources.cjs");
+  const vendor = vendorSources();
   let firstError = null;
   const fetchImpl = async (url, options) => {
     const api = url.startsWith("https://api.github.com/");
@@ -143,7 +162,13 @@ async function githubNewest(ctx, repo) {
       return { ok: true, status: 200, url, headers: new Headers(), text: async () => text };
     } catch (error) {
       firstError = firstError || error;
-      return { ok: false, status: 503, url, headers: new Headers() };
+      // The real status and limit headers reach the resolver, so a 403/429 is recorded once and never asked again.
+      const headers = new Headers();
+      if (error && error.rateResetMs)
+        headers.set("x-ratelimit-reset", String(Math.round(error.rateResetMs / 1000)));
+      if (error && error.retryAfterRawMs)
+        headers.set("retry-after", String(Math.ceil(error.retryAfterRawMs / 1000)));
+      return { ok: false, status: Number(error && error.status) || 503, url, headers };
     }
   };
   const got = await vendor.resolveLatest(
@@ -152,7 +177,7 @@ async function githubNewest(ctx, repo) {
       { kind: "github-api", repo },
       { kind: "github-atom", repo },
     ],
-    { fetchImpl },
+    { fetchImpl, githubGate: vendor.defaultGithubGate() },
   );
   if (!got?.ok)
     throw firstError || new Error(`${repo} releases: ${got?.error || "no source answered"}`);
@@ -230,10 +255,27 @@ const ITEMS = {
       // Microsoft's own winget manifests of the runtime: one folder per published version.
       const url =
         "https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests/m/Microsoft/VCRedist/2015%2B/x64";
-      const rows = await ctx.json(url);
-      const version = newestOf(
-        (Array.isArray(rows) ? rows : []).filter((r) => r && r.type === "dir").map((r) => r.name),
-      );
+      let names;
+      try {
+        const rows = await ctx.githubApi(url);
+        names = (Array.isArray(rows) ? rows : [])
+          .filter((r) => r && r.type === "dir")
+          .map((r) => r.name);
+      } catch (error) {
+        // The API is limited or unreachable: the same folder listing from the github.com page, at once.
+        if (ctx.injected && !ctx.ownText) throw error;
+        const page = await ctx
+          .text(
+            "https://github.com/microsoft/winget-pkgs/tree/master/manifests/m/Microsoft/VCRedist/2015%2B/x64",
+          )
+          .catch(() => {
+            throw error;
+          });
+        names = [...String(page).matchAll(/VCRedist\/2015(?:\+|%2B)\/x64\/(\d+(?:\.\d+)+)/g)].map(
+          (m) => m[1],
+        );
+      }
+      const version = newestOf(names);
       if (!version)
         throw new Error("the winget manifests list no Visual C++ Redistributable version");
       return { version, source: "microsoft/winget-pkgs Microsoft.VCRedist.2015+.x64" };
@@ -296,6 +338,23 @@ async function resolveNewest(item, input = {}, deps = {}) {
   ctx.injected = Boolean(deps.json);
   ctx.ownText = Boolean(deps.text);
   ctx.github = (repo) => githubNewest(ctx, repo);
+  // A read of api.github.com that the one limit gate knows: skipped at once while limited, a 403/429 recorded for every source.
+  ctx.githubApi = async (url, o) => {
+    const gate = vendorSources().defaultGithubGate();
+    const until = gate.limitedUntil();
+    if (until) throw gate.limitedError(until);
+    try {
+      return await ctx.json(url, o);
+    } catch (error) {
+      if (error && (error.status === 403 || error.status === 429))
+        gate.note({
+          resetMs: error.rateResetMs,
+          retryAfterMs: error.retryAfterRawMs,
+          status: error.status,
+        });
+      throw error;
+    }
+  };
   const found = await spec.newest(ctx);
   if (!parseVersion(found.version))
     throw new Error(`${spec.label}: the official source named no usable version`);
@@ -457,6 +516,8 @@ if (require.main === module) {
     return at >= 0 && args[at + 1] !== undefined ? args[at + 1] : "";
   };
   const item = get("item").toLowerCase();
+  // The JSON answer is read from this command's output: the GitHub limit line is left for a flow that shows it.
+  vendorSources().setGithubLimitAnnouncer(() => false);
   const input = {
     installed: get("installed"),
     path: get("path"),

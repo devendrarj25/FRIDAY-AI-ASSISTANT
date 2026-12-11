@@ -195,7 +195,9 @@ describe("build run log fixes (2026-11-11)", () => {
     const frames = written.filter((t) => t.startsWith("\r"));
     expect(frames).toHaveLength(4); // 0, 3, 40, 100: a repeat of 3 is not redrawn
     expect(frames[2]).toContain("[##########--------------]  40%");
-    expect(frames[3]).toContain("100%");
+    // A running row never reads 100% (the closing row is the only one that does): the last frame holds at 99%.
+    expect(frames[3]).toContain("99%");
+    expect(frames[3]).not.toContain("100%");
     expect(written.filter((t) => t === "\n")).toHaveLength(1); // the bar is closed before the next message
     // A sentence line carries the shared `[FRIDAY]` tag of scripts/console-table.cjs.
     expect(lines).toEqual(["[FRIDAY] cmake          installed"]);

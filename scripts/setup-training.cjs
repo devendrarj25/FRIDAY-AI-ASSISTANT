@@ -2097,15 +2097,38 @@ function dropWheelsThatDoNotFit(wheelDir, tags) {
   }
 }
 
+/** The one wheel folder of the PC: a wheel's file name carries its Python ABI, platform and CUDA tag, so two environments with the same tag share one file and a cp313 and a cp314 wheel sit side by side. */
+function sharedWheelDir(root) {
+  return path.join(root, "cache", "wheels", "_shared");
+}
+
+/** Hard-links the wheels an earlier run left in an environment's own folder into the shared one (no second copy on disk, no second download). Never throws. */
+function adoptEnvWheels(envDir, sharedDir, tags) {
+  try {
+    const fit = require("./fetch-file.cjs").wheelFitRank;
+    fs.mkdirSync(sharedDir, { recursive: true });
+    for (const name of fs.readdirSync(envDir)) {
+      if (!/\.whl$/i.test(name) || !fit(name, tags)) continue;
+      const target = path.join(sharedDir, name);
+      if (!fs.existsSync(target)) fs.linkSync(path.join(envDir, name), target);
+    }
+  } catch {
+    /* no folder yet, or no hard links here: the wheel is fetched once */
+  }
+}
+
 /**
  * The big wheels of a lock (torch, torchvision, torchaudio, triton, nvidia-*) are fetched before uv runs, through the
- * parallel pool of scripts/fetch-file.cjs (uv pulls one wheel over one connection), and installed from that folder with the
- * lock's own hashes. Anything that does not work here is a note and uv downloads the wheels itself, as before. Returns
- * the number of wheels put in.
+ * parallel pool of scripts/fetch-file.cjs (uv pulls one wheel over one connection), into ONE shared folder of the PC
+ * (sharedWheelDir), so a second environment with the same Python tag and CUDA tag finds the file there (the pool checks its
+ * SHA-256 and skips it) and a wheel of another ABI is a separate file. Each environment keeps only its own list
+ * (`prefetched.txt`, the lock lines with every hash) and installs from the shared folder with the lock's own hashes. Anything
+ * that does not work here is a note and uv downloads the wheels itself, as before. Returns the number of wheels put in.
  */
 function preloadLargeWheels(ctx) {
   const { uv, env, dir, lockFile, python, root, exec, uvEnv, log, exists, readFile } = ctx;
   const wheelDir = path.join(root, "cache", "wheels", env.name);
+  const sharedDir = sharedWheelDir(root);
   const indexes = [...(env.indexUrl || []), ...(env.extraIndexUrls || [])];
   const listed = indexes.length ? indexes : ["https://pypi.org/simple"];
   // The lock's hash set covers every Python and platform, so the environment's own interpreter decides which wheel fits.
@@ -2116,7 +2139,11 @@ function preloadLargeWheels(ctx) {
     );
     return 0;
   }
+  // The environment's own folder only keeps its list now; wheels left there by an earlier run are linked into the shared
+  // folder, and those this environment cannot install are removed.
+  adoptEnvWheels(wheelDir, sharedDir, tags);
   dropWheelsThatDoNotFit(wheelDir, tags);
+  const list = path.join(wheelDir, "prefetched.txt");
   const got = exec(
     `${env.name} large wheels download`,
     [
@@ -2125,7 +2152,9 @@ function preloadLargeWheels(ctx) {
       "--lock-wheels",
       lockFile,
       "--out-dir",
-      wheelDir,
+      sharedDir,
+      "--list",
+      list,
       "--python-tag",
       tags.python,
       "--platform-tag",
@@ -2133,16 +2162,25 @@ function preloadLargeWheels(ctx) {
       ...(tags.freeThreaded ? ["--free-threaded"] : []),
       ...listed.flatMap((u) => ["--index", u]),
     ],
-    { ...uvStep(wheelDir, uvEnv), watch: [wheelDir] },
+    { ...uvStep(sharedDir, uvEnv), watch: [sharedDir] },
   );
-  const list = path.join(wheelDir, "prefetched.txt");
-  const text =
-    got && !got.error && got.status === 0 && exists(list) ? String(readFile(list, "utf8")) : "";
+  const fetched = Boolean(got && !got.error && got.status === 0);
+  const text = fetched && exists(list) ? String(readFile(list, "utf8")) : "";
   const count = text.split("\n").filter(Boolean).length;
   if (!count) {
-    log(`NOTE ${env.name}: no wheel was fetched ahead (uv downloads them one by one)`);
+    log(
+      fetched && exists(list)
+        ? `ok ${env.name}: nothing in its lock is large enough to fetch ahead`
+        : `NOTE ${env.name}: no wheel was fetched ahead (uv downloads them one by one)`,
+    );
     return 0;
   }
+  return installListedWheels({ ...ctx, sharedDir, list, count });
+}
+
+/** Installs the wheels of one list from the shared folder, with their hashes, no index and no dependencies. Returns the count, 0 when uv refused (the caller lets uv download). */
+function installListedWheels(ctx) {
+  const { uv, env, dir, python, exec, uvEnv, log, sharedDir, list, count, reinstall = [] } = ctx;
   const put = exec(
     `${env.name} large wheels`,
     [
@@ -2155,11 +2193,12 @@ function preloadLargeWheels(ctx) {
       python,
       "--no-index",
       "--find-links",
-      wheelDir,
+      sharedDir,
       "--require-hashes",
       "--no-deps",
       "--only-binary",
       ":all:",
+      ...reinstall.flatMap((p) => ["--reinstall-package", p]),
       "-r",
       list,
     ],
@@ -2170,6 +2209,102 @@ function preloadLargeWheels(ctx) {
     return 0;
   }
   return count;
+}
+
+/**
+ * The CUDA torch overlay through the same shared folder: the exact wheels uv would take (`uv pip compile --generate-hashes`
+ * on the CUDA index, the hashes come from the index) are fetched once by the parallel pool and installed from the folder,
+ * so brain and voice (the same Python and CUDA tag) download torch once. Returns the number of wheels put in; 0 on any
+ * failure, and the caller then runs the plain overlay (uv downloads them itself), as before.
+ */
+function preloadOverlayWheels(ctx) {
+  const {
+    uv,
+    env,
+    dir,
+    python,
+    root,
+    exec,
+    uvEnv,
+    log,
+    exists,
+    readFile,
+    run,
+    packages,
+    tag,
+    policy,
+  } = ctx;
+  const uvPlatform = uvPlatformOf(ctx.platform);
+  const minor = minorOf(env.python);
+  const tags = interpreterTags(python, { env, platform: ctx.platform, probe: ctx.probeTags });
+  if (!uvPlatform || !minor || !tags || typeof run !== "function") return 0;
+  const resolved = run(
+    [
+      uv,
+      "pip",
+      "compile",
+      "--no-config",
+      "--quiet",
+      "--generate-hashes",
+      "--python-version",
+      minor,
+      "--python-platform",
+      uvPlatform,
+      "--only-binary",
+      ":all:",
+      ...torchIndexArgs(tag, policy),
+      "--no-header",
+      "-",
+    ],
+    `${packages.join("\n")}\n`,
+  );
+  if (!resolved || resolved.status !== 0 || !String(resolved.stdout || "").includes("--hash=")) {
+    log(
+      `NOTE ${env.name}: the CUDA torch wheels could not be listed ahead (uv downloads them itself)`,
+    );
+    return 0;
+  }
+  const sharedDir = sharedWheelDir(root);
+  const wheelDir = path.join(root, "cache", "wheels", env.name);
+  const lockFile = path.join(wheelDir, "overlay.lock.txt");
+  const list = path.join(wheelDir, "prefetched.txt");
+  try {
+    fs.mkdirSync(wheelDir, { recursive: true });
+    fs.writeFileSync(lockFile, String(resolved.stdout));
+  } catch {
+    return 0;
+  }
+  const got = exec(
+    `${env.name} CUDA torch download`,
+    [
+      process.execPath,
+      path.join(__dirname, "fetch-file.cjs"),
+      "--lock-wheels",
+      lockFile,
+      "--out-dir",
+      sharedDir,
+      "--list",
+      list,
+      "--python-tag",
+      tags.python,
+      "--platform-tag",
+      tags.platform,
+      ...(tags.freeThreaded ? ["--free-threaded"] : []),
+      "--index",
+      `${policy.indexBase}/${tag}`,
+      "--index",
+      policy.defaultIndex,
+    ],
+    { ...uvStep(sharedDir, uvEnv), watch: [sharedDir] },
+  );
+  const text =
+    got && !got.error && got.status === 0 && exists(list) ? String(readFile(list, "utf8")) : "";
+  const count = text.split("\n").filter(Boolean).length;
+  if (!count) {
+    log(`NOTE ${env.name}: no CUDA torch wheel was fetched ahead (uv downloads them one by one)`);
+    return 0;
+  }
+  return installListedWheels({ ...ctx, sharedDir, list, count, reinstall: packages });
 }
 
 /** The default command runner: the live activity line on a console, plain output elsewhere. `env` is the child environment. */
@@ -2648,9 +2783,32 @@ function main(argv = process.argv.slice(2), deps = {}) {
       clear(GPU_TORCH_NOTICE(env.name));
       return;
     }
+    // The big wheels come ahead through the shared folder (a real run, or a test that asks for it); the overlay below then
+    // only fills in what is still missing, and does not reinstall what the folder put in.
+    const ahead =
+      probe && (!deps.exec || deps.largeWheels)
+        ? preloadOverlayWheels({
+            uv,
+            env,
+            dir,
+            python,
+            platform,
+            root,
+            exec,
+            uvEnv,
+            log,
+            exists: deps.exists || fs.existsSync,
+            readFile: readFile || fs.readFileSync,
+            run: probe,
+            probeTags: deps.probeTags,
+            packages,
+            tag: pick.tag,
+            policy,
+          })
+        : 0;
     const r = runUv(
       `${env.name} torch ${pick.tag}`,
-      torchOverlayArgs(uv, python, pick.tag, packages, policy),
+      torchOverlayArgs(uv, python, pick.tag, packages, policy, ahead > 0),
       dir,
     );
     if (!r || r.error || r.status !== 0) {
@@ -3158,6 +3316,8 @@ if (require.main === module) {
 
 module.exports = {
   preloadLargeWheels,
+  preloadOverlayWheels,
+  sharedWheelDir,
   interpreterTags,
   parseArgs,
   defaultRoot,

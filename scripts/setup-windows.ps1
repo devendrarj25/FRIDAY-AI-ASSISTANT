@@ -1820,8 +1820,11 @@ function Install-PythonDirect {
   Write-Notice "Python $floor (the supported floor) is installed because $reason." 'Run npm run setup again online to update it.' 'runtime:python-floor' 'Python floor'
 }
 
-# The unauthenticated GitHub API allows 60 requests an hour per address, which a shared office network can
-# spend; a GITHUB_TOKEN in the environment lifts that, and a transient failure is retried before giving up.
+# The unauthenticated GitHub API allows 60 requests an hour per address, which a shared office network can spend. FRIDAY reads
+# no token and no login: the API is asked once, and when it refuses (403 or 429, the limit) or does not answer, the release is
+# read at once from the github.com pages, in the shape of the API's answer. A refusal is remembered for the run, so no later
+# lookup asks the API again, and nothing waits.
+
 # The value of one response header, from either PowerShell edition (5.1 keeps a WebHeaderCollection, 7 an HttpResponseHeaders).
 function Get-ResponseHeader($Response, [string]$Name) {
   try {
@@ -1833,36 +1836,76 @@ function Get-ResponseHeader($Response, [string]$Name) {
   return ''
 }
 
+$script:GitHubApiLimited = $false
+
+# The newest release of a public repository read from github.com instead of the API: the 'latest' redirect names the tag, and
+# the release's file list (expanded_assets, up to 4 pages) names each file and, where the page shows it, its SHA-256. The
+# answer has the fields the callers read: tag_name and assets[] with name, browser_download_url and digest.
+function Get-GitHubLatestReleaseFromPages([string]$Repository) {
+  $headers = @{ 'User-Agent' = 'FRIDAY-Setup' }
+  $latest = Invoke-WebRequest -Uri "https://github.com/$Repository/releases/latest" -UseBasicParsing -TimeoutSec 60 -Headers $headers
+  $final = ''
+  try { $final = "$($latest.BaseResponse.ResponseUri.AbsoluteUri)" } catch { }
+  if (-not $final) { try { $final = "$($latest.BaseResponse.RequestMessage.RequestUri.AbsoluteUri)" } catch { } }
+  $named = [regex]::Match($final, '/releases/tag/([^/?#]+)')
+  if (-not $named.Success) { throw "github.com names no latest release for $Repository" }
+  $tag = [uri]::UnescapeDataString($named.Groups[1].Value)
+  if ($tag -notmatch '^[A-Za-z0-9._+-]+$') { throw "github.com names an unusable release tag for $Repository" }
+  $assets = @()
+  $known = @{}
+  $own = "/$Repository/releases/download/".ToLowerInvariant()
+  foreach ($number in 1..4) {
+    $url = "https://github.com/$Repository/releases/expanded_assets/$([uri]::EscapeDataString($tag))"
+    if ($number -gt 1) { $url += "?page=$number" }
+    $html = "$((Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 60 -Headers $headers).Content)"
+    foreach ($block in @($html -split '(?i)<li\b' | Select-Object -Skip 1)) {
+      $link = [regex]::Match($block, '(?i)href="([^"]*/releases/download/[^"]+)"')
+      if (-not $link.Success) { continue }
+      $path = ($link.Groups[1].Value -replace '&amp;', '&') -replace '^https://github\.com', ''
+      if (-not $path.ToLowerInvariant().StartsWith($own)) { continue }
+      $parts = @($path.Substring($own.Length).Split('/'))
+      if ($parts.Count -ne 2 -or -not $parts[1]) { continue }
+      if ([uri]::UnescapeDataString($parts[0]) -ne $tag) { continue }
+      $name = [uri]::UnescapeDataString($parts[1])
+      if ($known.ContainsKey($name)) { continue }
+      $known[$name] = $true
+      $digest = [regex]::Match($block, '(?i)sha256:[0-9a-f]{64}').Value
+      $assets += [pscustomobject]@{ name = $name; browser_download_url = "https://github.com/$Repository/releases/download/$($parts[0])/$($parts[1])"; digest = $digest }
+    }
+    if ($html -notmatch ('(?i)expanded_assets/[^"]*[?&]page=' + ($number + 1))) { break }
+  }
+  if (-not $assets.Count) { throw "github.com lists no files for release $tag of $Repository" }
+  return [pscustomobject]@{ tag_name = $tag; assets = $assets }
+}
+
 function Get-GitHubLatestRelease([string]$Repository) {
-  $headers = @{ 'User-Agent' = 'FRIDAY-Setup'; 'Accept' = 'application/vnd.github+json' }
-  if ($env:GITHUB_TOKEN) { $headers['Authorization'] = "Bearer $($env:GITHUB_TOKEN)" }
-  $last = $null
-  foreach ($attempt in 1..3) {
+  $failure = $null
+  $status = 0
+  if (-not $script:GitHubApiLimited) {
     try {
-      return Invoke-RestMethod -Uri "https://api.github.com/repos/$Repository/releases/latest" -UseBasicParsing -TimeoutSec 60 -Headers $headers
+      return Invoke-RestMethod -Uri "https://api.github.com/repos/$Repository/releases/latest" -UseBasicParsing -TimeoutSec 60 -Headers @{ 'User-Agent' = 'FRIDAY-Setup'; 'Accept' = 'application/vnd.github+json' }
     } catch {
-      $last = $_
-      $status = 0
-      try { $status = [int]$_.Exception.Response.StatusCode } catch { }
-      if ($status -eq 403 -or $status -eq 429) {
-        # A limit is not a network failure and waiting 2, 4 and 6 s does not lift it: say what it is and when it ends.
-        $remaining = Get-ResponseHeader $_.Exception.Response 'X-RateLimit-Remaining'
-        $retryAfter = Get-ResponseHeader $_.Exception.Response 'Retry-After'
-        if ($status -eq 429 -and $retryAfter -match '^\d+$' -and [int]$retryAfter -le 10 -and $attempt -lt 3) { Start-Sleep -Seconds ([int]$retryAfter); continue }
-        if ($status -eq 429 -or $remaining -eq '0') {
-          $resetAt = ''
-          $reset = Get-ResponseHeader $_.Exception.Response 'X-RateLimit-Reset'
-          if ($reset -match '^\d+$') { try { $resetAt = ', resets at ' + [DateTimeOffset]::FromUnixTimeSeconds([long]$reset).LocalDateTime.ToString('HH:mm') } catch { } }
-          throw "GitHub API rate limit reached for $Repository (HTTP $status$resetAt); set GITHUB_TOKEN to lift the limit, or run setup again later"
-        }
-        throw "GitHub refused the release lookup for $Repository (HTTP $status): $($_.Exception.Message)"
-      }
-      # Any other 4xx answer is final; only a failed connection or a 5xx is asked again, and no wait follows the last try.
-      if ($status -ge 400 -and $status -lt 500) { break }
-      if ($attempt -lt 3) { Start-Sleep -Seconds $attempt }
+      $failure = $_
+    }
+    try { $status = [int]$failure.Exception.Response.StatusCode } catch { }
+    if ($status -eq 403 -or $status -eq 429) { $script:GitHubApiLimited = $true }
+  }
+  try {
+    return Get-GitHubLatestReleaseFromPages $Repository
+  } catch {
+    $pages = $_
+  }
+  $why = 'the API limit was reached earlier in this run'
+  if ($failure) {
+    $why = "$($failure.Exception.Message)"
+    if ($status -eq 403 -or $status -eq 429) {
+      $resetAt = ''
+      $reset = Get-ResponseHeader $failure.Exception.Response 'X-RateLimit-Reset'
+      if ($reset -match '^\d+$') { try { $resetAt = ', the limit resets at ' + [DateTimeOffset]::FromUnixTimeSeconds([long]$reset).LocalDateTime.ToString('HH:mm') } catch { } }
+      $why = "the API limit was reached (HTTP $status$resetAt)"
     }
   }
-  throw "GitHub release lookup for $Repository failed: $($last.Exception.Message)"
+  throw "GitHub release lookup for $Repository failed: $why, and github.com answered: $($pages.Exception.Message)"
 }
 
 # A checksum a vendor publishes at a URL (a '.sha256' sidecar or a checksum page) is read over TLS and compared with
@@ -2385,8 +2428,8 @@ function Confirm-ToolInstalled([string]$Item, [string]$Installed, [string]$ExePa
   } catch { } finally { $global:LASTEXITCODE = $saved }
 }
 
-# Where each tool's own release list is: Git for Windows and PowerShell publish on GitHub (the lookup below retries and
-# honours GITHUB_TOKEN), Node.js on nodejs.org (Show-NodeAndNpmLatest). Nothing is downloaded here; this only reads.
+# Where each tool's own release list is: Git for Windows and PowerShell publish on GitHub (the lookup below asks the API
+# once and then github.com), Node.js on nodejs.org (Show-NodeAndNpmLatest). Nothing is downloaded here; this only reads.
 $script:VendorLatestCache = @{}
 function Get-VendorLatest([string]$Label) {
   # The answer is read once per run: a second reader gets the same one.

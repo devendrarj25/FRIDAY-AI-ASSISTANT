@@ -329,10 +329,14 @@ describe("waits that were flat are short at first", () => {
     expect(source).toContain("deps.sha256 || pinnedSha256(version) || null");
   });
 
-  it("the GitHub release lookup does not sleep after its last attempt", () => {
-    expect(read("scripts", "setup-windows.ps1")).toContain(
-      "if ($attempt -lt 3) { Start-Sleep -Seconds $attempt }",
+  it("the GitHub release lookup never sleeps: the API is asked once and a refusal goes straight to the github.com pages", () => {
+    const ps1 = read("scripts", "setup-windows.ps1");
+    const lookup = ps1.slice(
+      ps1.indexOf("function Get-GitHubLatestRelease("),
+      ps1.indexOf("# A checksum a vendor publishes at a URL"),
     );
+    expect(lookup).toContain("Get-GitHubLatestReleaseFromPages $Repository");
+    expect(lookup).not.toContain("Start-Sleep");
   });
 });
 

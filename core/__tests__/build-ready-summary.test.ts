@@ -244,10 +244,10 @@ describe("the phase rows use the one table", () => {
       ],
     });
     const text = lines.join("\n");
-    // The never-run phase is no row, says nothing of itself, and is not part of "N of M".
+    // The never-run phase is no row, says nothing of itself, and is counted in "N of M".
     expect(lines.filter((line) => /^SKIP\s/.test(line))).toHaveLength(0);
     expect(text).not.toContain("a local build stops at a verified");
-    expect(flat(lines)).toMatch(/Phases passed 1 of 12 \(0 failed\)/);
+    expect(flat(lines)).toMatch(/Phases passed 1 of 13 \(0 failed, 1 left to run on request\)/);
     expect(text).not.toMatch(/skipp|optional|not run in this build/i);
     expect(lines.some((line) => /^PASS\s+Boot of the packed app\s+booted$/.test(line))).toBe(true);
     expect(lines.join("\n")).not.toContain("verify-boot");

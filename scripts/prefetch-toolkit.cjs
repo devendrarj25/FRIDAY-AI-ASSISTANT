@@ -1974,7 +1974,9 @@ function recordToolNotices(rows, { root, log = console.log, print = true } = {})
 function openItemLines(notices, env = process.env) {
   const owner = String(env.FRIDAY_SUMMARY_OWNER || "").trim();
   if (!owner) return setupNotices.summaryLinesOnce(notices, { env });
-  const open = setupNotices.dedupeNotices(notices).filter(setupNotices.isRealFailure).length;
+  const open = setupNotices
+    .dedupeNotices(setupNotices.countableNow(notices, env))
+    .filter(setupNotices.isRealFailure).length;
   return open ? [`${PREFIX} ${countText(open, "item")} open, listed at the end`] : [];
 }
 

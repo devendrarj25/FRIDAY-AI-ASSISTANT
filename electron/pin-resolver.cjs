@@ -18,7 +18,11 @@
  *    (a spec with `allowPrerelease` keeps llama.cpp's build tags, which that project publishes as pre-releases);
  *  - an installer that must be signed is kept only with a valid Authenticode signature of the expected publisher;
  *    off Windows nothing is run and the answer says "unverified on this OS";
- *  - `GITHUB_TOKEN` is read from the environment, sent to api.github.com only, and never stored or logged;
+ *  - no token or login is read, stored or sent: GitHub is used the way it works without one. The newest release is
+ *    asked from api.github.com first (one request per repository per run, conditional with the stored ETag so an
+ *    unchanged answer costs no quota); a 403/429 or an empty quota is recorded once as "limited until <reset>"
+ *    (`<root>/cache/github-limit.json`, read by every process of the run) and every later GitHub source goes straight
+ *    to the github.com pages and the item's other official sources, with no pause and no second ask;
  *  - every resolve and every download leaves one line in `<root>/logs/pin-resolver.jsonl`.
  *
  * Files under the data root: `cache/resolved.json` (the answers, with their ETag, one resolve per tool per run),
@@ -54,7 +58,7 @@ const COMMIT_KINDS = new Set([
 const OFFLINE_NOTICE = "version not re-checked (offline)";
 /** The notice for a source that could not be asked, by its true cause; "offline" only when nothing answered at all. */
 const NOTICE_BY_CAUSE = {
-  rate: "version not re-checked (rate limited by the host; a GITHUB_TOKEN raises the limit)",
+  rate: "version not re-checked (the host's request limit was reached; asked again after its reset time)",
   cert: "version not re-checked (certificate not trusted by Node; NODE_USE_SYSTEM_CA=1 uses the Windows store)",
   timeout: "version not re-checked (the host did not answer in time)",
 };
@@ -115,17 +119,22 @@ function settings(opts = {}) {
       : Number.isFinite(opts.now)
         ? () => opts.now
         : () => Date.now();
+  const root = opts.root !== undefined ? opts.root : defaultRoot(env);
+  const fetchImpl = typeof opts.fetchImpl === "function" ? opts.fetchImpl : fetchCompat;
   return {
     env,
-    root: opts.root !== undefined ? opts.root : defaultRoot(env),
-    fetchImpl: typeof opts.fetchImpl === "function" ? opts.fetchImpl : fetchCompat,
+    root,
+    fetchImpl,
+    githubGate: vendor.githubGateFor(
+      root ? nodePath.join(String(root), "cache", "github-limit.json") : "",
+      { now, scope: fetchImpl },
+    ),
     now,
     ttlMs: Number.isFinite(opts.ttlMs) ? opts.ttlMs : DEFAULT_TTL_MS,
     offline: opts.offline !== undefined ? Boolean(opts.offline) : env.FRIDAY_OFFLINE === "1",
     refresh:
       opts.refresh !== undefined ? Boolean(opts.refresh) : env.FRIDAY_RESOLVE_REFRESH === "1",
     runId: opts.runId !== undefined ? opts.runId : env.FRIDAY_RUN_ID || null,
-    token: String(env.GITHUB_TOKEN || ""),
     timeout: Number.isFinite(opts.timeout) ? opts.timeout : vendor.SOURCE_TIMEOUT_MS,
     retryPauseMs: Number.isFinite(opts.retryPauseMs) ? opts.retryPauseMs : undefined,
     passPauses: passPausesOf(opts, env),
@@ -267,6 +276,7 @@ function audit(event, opts = {}) {
   const file = logFile(root);
   if (!file) return false;
   const env = isObject(opts.env) ? opts.env : process.env;
+  // A token is never read by FRIDAY; one that sits in the environment is still scrubbed from anything written.
   const secrets = [env.GITHUB_TOKEN].filter((s) => typeof s === "string" && s.length >= 8);
   try {
     nodeFs.mkdirSync(nodePath.dirname(file), { recursive: true });
@@ -655,7 +665,10 @@ async function readOne(spec, o, src, index, cond, extra, entry, retried = false)
     fetchImpl: o.fetchImpl,
     timeout: src.timeoutMs ?? o.timeout,
     cond,
-    token: o.token,
+    githubGate: o.githubGate,
+    runId: o.runId,
+    refresh: o.refresh,
+    rowId: spec.id,
     ...extra,
   });
   if (got.notModified) {
@@ -742,7 +755,11 @@ async function readChain(spec, o, entry, installed) {
       errors.push(`${list[i].kind}: ${shortError(error)}`);
       causes.push(netCause.classifyNetworkError(error).kind);
       if (vendor.isNetworkFailure(error)) unreachable += 1;
-      else if (/\banswered (?:403|429)\b/.test(String(error?.message || ""))) limited += 1;
+      else if (
+        error?.githubLimited ||
+        /\banswered (?:403|429)\b/.test(String(error?.message || ""))
+      )
+        limited += 1;
       else if (/\banswered 5\d\d\b/.test(String(error?.message || ""))) transient += 1;
       // The public-page twin of an API source only adds a road: when it answers nothing useful (a 404, no match) it
       // neither changes how the failure of the API is read nor flags a policy refusal.

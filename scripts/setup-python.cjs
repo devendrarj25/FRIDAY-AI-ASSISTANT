@@ -607,6 +607,8 @@ let pipHardStopped = false;
 
 // Wheels already asked of the resolver in this run (resolveBundlesSync).
 const bundleReads = new Map();
+/** The true cause the resolver gave for a bundle it could not resolve (bundle id to text), for the log and the notices. */
+const bundleCauses = new Map();
 // GPU smoke check and the GPU speech proof module (gpuSmokeCheck, gpuSpeechProofStep).
 const GPU_SMOKE_CODE = [
   "import ctypes, importlib.util as u, json, os, pathlib",
@@ -2071,6 +2073,11 @@ function runResolver(label, call, timeout) {
   return { answer, why: done.status === 0 ? "" : why };
 }
 
+/** The child resolver's budget: 4 minutes for the parallel read and its retry; a one-part-at-a-time read (the Doctor's later ways) asks each part for its own long wait, so it gets 10. */
+function resolverChildTimeoutMs(env = process.env) {
+  return String(env.FRIDAY_RESOLVE_SERIAL || "") === "1" ? 600_000 : 240_000;
+}
+
 /**
  * Reads, once per run, the wheels of `bundleIds` from the official source (PyPI JSON: the exact wheel file of this
  * platform and Python with the SHA-256 PyPI publishes, or the CUDA 12 feed) and stores them with the resolver, BEFORE
@@ -2089,13 +2096,18 @@ function resolveBundlesSync(bundleIds) {
     const read = runResolver(
       "reading the newest wheels from PyPI",
       `resolveBundleWheels(${JSON.stringify(todo)},{python:${JSON.stringify(tag)}})`,
-      120_000,
+      resolverChildTimeoutMs(),
     );
-    if (read.why) log(`could not read PyPI for the GPU wheels: ${read.why}`);
+    if (read.why) {
+      log(`could not read PyPI for the GPU wheels: ${read.why}`);
+      for (const id of todo) bundleCauses.set(id, read.why);
+    }
     for (const id of todo) {
       const status = read.answer?.bundles?.[id];
-      if (status && status.state === "unresolved" && status.reason)
-        log(`${id}: not resolved (${String(status.reason).slice(0, 160)})`);
+      if (status && status.state === "unresolved" && status.reason) {
+        if (status.cause) bundleCauses.set(id, String(status.cause));
+        log(`${id}: not resolved (${String(status.reason).slice(0, 400)})`);
+      }
     }
   }
   for (const id of todo) bundleReads.set(id, true);
@@ -2112,11 +2124,15 @@ function ortReportsCuda() {
 /** Why a bundle cannot be installed hashed, as a clause: "not available for this PC: ..." or the resolver's own reason. */
 function bundleWhy(name) {
   const engines = engineTables();
+  if (win && process.arch !== "x64")
+    return "not available for this PC: Windows on ARM has no hashed GPU wheel";
   const status = engines?.bundleWheelStatus?.(name, { python: venvPyTag() });
   if (status?.state === "unavailable") return `not available for this PC: ${status.reason}`;
-  return String(
+  const generic = String(
     status?.reason || "the index could not be read, so no hashed wheel could be resolved",
   );
+  const cause = bundleCauses.get(name);
+  return cause && !generic.includes(cause) ? `${generic} (${cause})` : generic;
 }
 
 /**
@@ -2377,15 +2393,34 @@ function installGpuSpeechLibraries() {
     return;
   }
   if (capture(python, CUDA_LIBS_PROBE).status === 0 && cudaLibsCurrent()) {
-    log("GPU speech libraries ok (cuBLAS 12, cuDNN 9, the newest wheels)");
-    const libsNow = (pinnedCudaLibsLines() || [])
-      .map((line) => String(line).split(/\s/)[0])
-      .join(", ");
-    recordItem(
-      "package:cuda-libs",
-      { version: libsNow, newest: libsNow, action: "reuse" },
-      "nvidia",
-    );
+    const pins = pinnedCudaLibsLines();
+    if (pins) {
+      log("GPU speech libraries ok (cuBLAS 12, cuDNN 9, the newest wheels)");
+      const libsNow = pins.map((line) => String(line).split(/\s/)[0]).join(", ");
+      recordItem(
+        "package:cuda-libs",
+        { version: libsNow, newest: libsNow, action: "reuse" },
+        "nvidia",
+      );
+    } else {
+      // The wheels were not resolved: the DLLs load, but nothing proves they are the newest, so the line says so.
+      log(
+        `GPU speech libraries ok (cuBLAS 12, cuDNN 9 load; the newest wheel was not re-checked: ${bundleWhy("cuda-libs")})`,
+      );
+      const have = installedVersions();
+      const libsNow = ["nvidia-cublas-cu12", "nvidia-cudnn-cu12"]
+        .map((name) => {
+          const version = have[name] || have[name.replace(/-/g, "_")];
+          return version ? `${name}==${version}` : "";
+        })
+        .filter(Boolean)
+        .join(", ");
+      recordItem(
+        "package:cuda-libs",
+        { version: libsNow || "installed", newest: "", action: "reuse" },
+        "nvidia",
+      );
+    }
     noticeCleared("package:cuda-libs");
     if (gpuSmokeStale()) gpuSmokeCheck();
     return;

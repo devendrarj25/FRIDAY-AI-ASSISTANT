@@ -1459,7 +1459,9 @@ describe("prefetch resilience and the English streaming speech", () => {
       expect(text).toMatch(
         /moonshine-en\s+\[[^\]]*\]\s+\d+%\s+\d+(\.\d+)? MB\/\d+(\.\d+)? MB\s+5\.0 MB\/s/,
       );
-      expect(text).toMatch(/moonshine-en\s+\[[^\]]*\] 100%/);
+      // The file's last row is its DONE row with a full bar: a running row never reads 100% (no bar twice at 100%).
+      expect(text).toMatch(/moonshine-en\s+\[#+\] DONE/);
+      expect(text).not.toMatch(/moonshine-en\s+\[[^\]]*\] 100%/);
       expect(text).toMatch(/ALL\s+\[[^\]]*\] 100%\s+1\/1 ready/);
     } finally {
       rmSync(dir, { recursive: true, force: true });

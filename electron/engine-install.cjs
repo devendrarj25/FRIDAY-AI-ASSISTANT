@@ -1151,53 +1151,93 @@ function bundleWheelStatus(bundleId, { root, python, now = Date.now() } = {}) {
  */
 async function resolveBundleWheels(
   bundleIds,
-  { python, root, fetchImpl, offline, resolve = resolveRunner } = {},
+  { python, root, fetchImpl, offline, resolve = resolveRunner, serial, reader, timeout, env } = {},
 ) {
   const base = root === undefined ? {} : { root };
+  const environ = env && typeof env === "object" ? env : process.env;
+  // `serial` asks one part at a time (a PC whose line drops parallel requests), `reader` picks the index road:
+  // "json" (PyPI's JSON page only), "simple" (the PEP 691 index only) or "" (JSON first, the index second).
+  const oneAtATime = serial !== undefined ? Boolean(serial) : environ.FRIDAY_RESOLVE_SERIAL === "1";
+  const road = ["json", "simple"].includes(reader) ? reader : environ.FRIDAY_RESOLVE_READER || "";
+  const roadOpt = ["json", "simple"].includes(road) ? { reader: road } : {};
+  const timeoutMs = Number.isFinite(timeout)
+    ? timeout
+    : Number(environ.FRIDAY_RESOLVE_TIMEOUT_MS) > 0
+      ? Number(environ.FRIDAY_RESOLVE_TIMEOUT_MS)
+      : undefined;
   const wanted = new Map();
   for (const id of bundleIds) {
     const bundle = PIP_BUNDLES[id];
     for (const part of bundle?.parts || []) wanted.set(part.pin || part.dist, part);
   }
   const problems = {};
-  await Promise.all(
-    [...wanted].map(async ([key, part]) => {
-      const rec = wheelRecord(key, base);
-      const asset = rec.assets[0];
-      const fits =
-        asset &&
-        HEX64.test(asset.sha256 || "") &&
-        (!part.pythonSpecific || !python || String(asset.name).includes(`-${python}-`));
-      // The newest wheel is asked for every part (the resolver applies its TTL, ETag and run-id dedupe, so one run reads
-      // the index once); a stored answer that fits is only the fallback when the index cannot be read.
-      try {
-        const answer = await resolve(`wheel:${key}`, {
-          ...base,
-          ...(part.pythonSpecific && python ? { python } : {}),
-          ...(fetchImpl ? { fetchImpl } : {}),
-          ...(offline ? { offline: true } : {}),
-        });
-        const stored = wheelRecord(key, base).assets[0];
-        const stillWrong =
-          stored && part.pythonSpecific && python && !String(stored.name).includes(`-${python}-`);
-        if (answer?.ok && !stillWrong) return;
-        if (fits && (!answer || answer.offline === true || answer.down === true)) return;
-        // A cached answer for another interpreter, an offline PC or an unreachable index is not "no wheel exists".
-        const unreachable = !answer || answer.offline === true || answer.down === true;
-        problems[key] = {
-          unreachable: unreachable || (stillWrong && answer.cached === true),
-          reason: stillWrong
-            ? `${part.dist} has no Windows wheel for ${python}`
-            : String(answer?.reason || "no wheel was found").slice(0, 200),
-        };
-      } catch (error) {
+  // Asks the resolver for one part; records `problems[key]` (with the true cause) when no usable answer is stored.
+  const ask = async ([key, part], again = false) => {
+    delete problems[key];
+    const rec = wheelRecord(key, base);
+    const asset = rec.assets[0];
+    const fits =
+      asset &&
+      HEX64.test(asset.sha256 || "") &&
+      (!part.pythonSpecific || !python || String(asset.name).includes(`-${python}-`));
+    // The newest wheel is asked for every part (the resolver applies its TTL, ETag and run-id dedupe, so one run reads
+    // the index once); a stored answer that fits is only the fallback when the index cannot be read.
+    try {
+      const answer = await resolve(`wheel:${key}`, {
+        ...base,
+        ...(part.pythonSpecific && python ? { python } : {}),
+        ...(fetchImpl ? { fetchImpl } : {}),
+        ...(offline ? { offline: true } : {}),
+        ...(again ? { refresh: true } : {}),
+        ...(timeoutMs ? { timeout: timeoutMs } : {}),
+        ...roadOpt,
+      });
+      const stored = wheelRecord(key, base).assets[0];
+      const stillWrong =
+        stored && part.pythonSpecific && python && !String(stored.name).includes(`-${python}-`);
+      if (answer?.ok && !stillWrong && stored) return;
+      if (fits && (!answer || answer.offline === true || answer.down === true)) return;
+      if (answer?.ok && !stillWrong) {
+        // PyPI answered, but nothing readable was stored: say why instead of a silent "not resolved".
         problems[key] = {
           unreachable: true,
-          reason: String(error?.message || error).slice(0, 200),
+          reason: HEX64.test(answer.sha256 || "")
+            ? `${part.dist}: the answer could not be saved in the resolver cache${root === undefined ? "" : ` (${nodePath.join(String(root), "cache")})`}`
+            : `${part.dist}: no SHA-256 was published for ${answer.assetName || part.dist}`,
         };
+        return;
       }
-    }),
-  );
+      // A cached answer for another interpreter, an offline PC or an unreachable index is not "no wheel exists".
+      const unreachable = !answer || answer.offline === true || answer.down === true;
+      problems[key] = {
+        unreachable: unreachable || (stillWrong && answer.cached === true),
+        dropped: answer?.down === true,
+        reason: stillWrong
+          ? `${part.dist} has no Windows wheel for ${python}`
+          : `${part.dist}: ${String(answer?.reason || "no wheel was found").slice(0, 300)}`,
+      };
+    } catch (error) {
+      problems[key] = {
+        unreachable: true,
+        dropped: true,
+        reason: `${part.dist}: ${String(error?.message || error).slice(0, 300)}`,
+      };
+    }
+  };
+  // At most `limit` parts at a time, in order.
+  const pool = async (items, limit, run) => {
+    let next = 0;
+    const lanes = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
+      while (next < items.length) await run(items[next++]);
+    });
+    await Promise.all(lanes);
+  };
+  const entries = [...wanted];
+  await pool(entries, oneAtATime ? 1 : entries.length, (item) => ask(item));
+  // A part the line dropped (a reset, a timeout) is asked once more, three at a time, with no cached validators: the
+  // hash still comes from the index metadata, only the number of parallel requests changes.
+  const dropped = entries.filter(([key]) => problems[key]?.dropped && !offline);
+  if (dropped.length && !oneAtATime) await pool(dropped, 3, (item) => ask(item, true));
   const bundles = {};
   for (const id of bundleIds) {
     let status = bundleWheelStatus(id, { ...base, ...(python ? { python } : {}) });
@@ -1209,6 +1249,9 @@ async function resolveBundleWheels(
       if (bad && !bad.unreachable) {
         writeAvailability(root, id, { reason: bad.reason, python: python || null, at: Date.now() });
         status = bundleWheelStatus(id, { ...base, ...(python ? { python } : {}) });
+      } else if (bad && status.state === "unresolved") {
+        // The true cause rides on the status (the generic sentence stays as its prefix).
+        status = { ...status, reason: `${status.reason} (${bad.reason})`, cause: bad.reason };
       }
     }
     bundles[id] = status;
@@ -2051,6 +2094,26 @@ const tail = (text) =>
 
 const plainVersion = (v) => String(v ?? "").replace(/^[vb](?=\d)/i, "");
 
+/**
+ * The ways a PyPI wheel is read for `resolveBundleWheels`: PyPI's JSON page and the PEP 691 index of the same project
+ * (a different document and a smaller one), each with the SHA-256 PyPI publishes. `opts.reader` "json" or "simple" asks
+ * one road only; the default asks the JSON page first and the index second.
+ */
+function pypiRoads(dist, opts = {}) {
+  const python = opts.python ? { python: String(opts.python) } : {};
+  const json = { ...wheelSources(dist)[0], ...python };
+  const simple = {
+    kind: "pypi-index-json",
+    url: `https://pypi.org/simple/${dist}/`,
+    name: dist,
+    platform: "win_amd64",
+    ...python,
+  };
+  if (opts.reader === "simple") return [simple];
+  if (opts.reader === "json") return [json];
+  return [json, simple];
+}
+
 /** The spec `pin-resolver.resolve` takes for a runner id of `config/local-runners.json` or `wheel:<dist>`, or null. */
 function specFor(id, opts) {
   const key = String(id ?? "");
@@ -2062,7 +2125,7 @@ function specFor(id, opts) {
       compare: "semver",
       sources: WHEEL_FEEDS[dist]
         ? wheelSources(dist, { python: opts.python })
-        : [{ ...wheelSources(dist)[0], ...(opts.python ? { python: String(opts.python) } : {}) }],
+        : pypiRoads(dist, opts),
     };
   }
   const spec = llama.runnerSpec(key);
@@ -2104,7 +2167,14 @@ async function resolveRunner(id, opts = {}) {
       notice: null,
       reason: `unknown runner "${String(id ?? "")}"`,
     };
-  const { backend: _backend, arch: _arch, python: _python, installed, ...rest } = opts;
+  const {
+    backend: _backend,
+    arch: _arch,
+    python: _python,
+    reader: _reader,
+    installed,
+    ...rest
+  } = opts;
   let known = installed;
   if (known === undefined) {
     const stamp = pinResolver.stampOf(spec.id, rest.root === undefined ? {} : { root: rest.root });

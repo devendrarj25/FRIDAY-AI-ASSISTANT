@@ -249,6 +249,23 @@ function wrap(text, width = 78, indent = 0) {
   return lines.length ? lines : [""];
 }
 
+/**
+ * The notices a step may count while setup is still running. setup names its step (FRIDAY_STEP) and the run's start
+ * (FRIDAY_RUN_STARTED): an item recorded by an EARLIER run for a LATER step has not been looked at again yet, so the count
+ * of Steps 3 and 4 does not include it; the closing list still does. Without both facts every notice counts, as before.
+ */
+function countableNow(notices, env = process.env) {
+  const step = Number(env && env.FRIDAY_STEP);
+  const started = Date.parse(String((env && env.FRIDAY_RUN_STARTED) || ""));
+  if (!Number.isInteger(step) || step < 1 || !Number.isFinite(started)) return notices || [];
+  return (notices || []).filter((entry) => {
+    const stage = Number(entry && entry.stage);
+    if (!Number.isInteger(stage) || stage <= step) return true;
+    const at = Date.parse(String((entry && entry.at) || ""));
+    return Number.isFinite(at) && at >= started;
+  });
+}
+
 /** The line a child of a command prints instead of the list: the owner prints the list at the end. */
 function childSummaryLine(count) {
   return `${PREFIX} ${count} item(s) open, listed at the end`;
@@ -308,7 +325,7 @@ function summaryLines(
   const list = (notices || []).map((entry) => normalise(entry, "")).filter(Boolean);
   if (!list.length) return [];
   if (!ownsSummary(owner, env)) {
-    const open = dedupeNotices(list).filter(isRealFailure).length;
+    const open = dedupeNotices(countableNow(list, env)).filter(isRealFailure).length;
     return childSummaryLines(open, { env });
   }
   const lineOf = (item) =>
@@ -429,7 +446,11 @@ function summaryLinesOnce(
   const real = items.filter(isRealFailure);
   const lines = [];
   if (real.length && !ownsSummary(owner, env)) {
-    lines.push(...childSummaryLines(real.length, { env }));
+    lines.push(
+      ...childSummaryLines(dedupeNotices(countableNow(real, env)).filter(isRealFailure).length, {
+        env,
+      }),
+    );
   } else if (real.length) {
     const shared = listedByCommand(env);
     if (real.every((item) => listedHere.has(item.id) || shared.ids.has(item.id))) {
@@ -1091,6 +1112,7 @@ module.exports = {
   ownsSummary,
   wrap,
   childSummaryLine,
+  countableNow,
   childSummaryLines,
   stageOf,
   summaryLines,

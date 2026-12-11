@@ -320,7 +320,101 @@ function tokenScopeReport({ token, scopes, repoPrivate }) {
   };
 }
 
-async function api(cfg, endpoint, { method = "GET", body } = {}) {
+/**
+ * The release reads that github.com answers too, for a public repository read without a token: the list and one
+ * tag. Returns { repo, tag } or null (anything else has no web twin).
+ */
+function webRoute(cfg, endpoint, method) {
+  if (cfg.token || String(method).toUpperCase() !== "GET") return null;
+  const hit = /^\/repos\/([\w.-]+\/[\w.-]+)\/releases(?:\/tags\/([^/?#]+)|\?[^#]*)?$/.exec(
+    endpoint,
+  );
+  if (!hit) return null;
+  return {
+    repo: hit[1],
+    tag: hit[2] ? decodeURIComponent(hit[2]) : "",
+    page: /[?&]page=(\d+)/.exec(endpoint)?.[1],
+  };
+}
+
+/** The size of a release file, read from the answer to a one-byte range request (0 when unknown). */
+async function probeAssetBytes(url) {
+  try {
+    const res = await fetchCompat(url, {
+      headers: { "user-agent": "FRIDAY", range: "bytes=0-0" },
+      redirect: "follow",
+      signal: AbortSignal.timeout(10_000),
+    });
+    const total = /\/(\d+)\s*$/.exec(String(res.headers?.get?.("content-range") || ""))?.[1];
+    const length = res.status === 200 ? Number(res.headers?.get?.("content-length")) : 0;
+    await res.body?.cancel?.().catch?.(() => {});
+    return Number(total) || length || 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** Sizes for the files the page does not print exactly (setup, portable, archives): they drive segments, progress and ETA. */
+async function sizeWebAssets(releases, count) {
+  const wanted = /\.(?:exe|zip|7z|msi|blockmap)$/i;
+  const jobs = [];
+  for (const release of releases.slice(0, count)) {
+    for (const asset of release.assets || []) {
+      if (!asset.size && wanted.test(asset.name || "") && asset.browser_download_url)
+        jobs.push(async () => {
+          asset.size = await probeAssetBytes(asset.browser_download_url);
+        });
+    }
+  }
+  await Promise.all(jobs.slice(0, 12).map((run) => run()));
+}
+
+/**
+ * A GitHub read: the API first. A public repository without a token that the API cannot answer (limit used up,
+ * 403, a server error, no route) is answered at once from the github.com pages instead, with no wait and no second
+ * ask, and while the shared limit gate holds the API is not asked at all. Both roads failing gives one clear error.
+ */
+async function api(cfg, endpoint, opts = {}) {
+  const route = webRoute(cfg, endpoint, opts.method || "GET");
+  if (!route) return apiDirect(cfg, endpoint, opts);
+  const sources = require("./vendor-sources.cjs");
+  const gate = sources.defaultGithubGate();
+  const until = gate.limitedUntil();
+  let first;
+  if (until) {
+    first = {
+      ok: false,
+      status: 403,
+      rateLimited: true,
+      resetAt: until,
+      error: `GitHub's API limit is used up until ${clockTime(until)}.`,
+    };
+  } else {
+    first = await apiDirect(cfg, endpoint, { ...opts, fast: true });
+    if (first.ok || first.status === 404 || first.status === 401) return first;
+    if (first.rateLimited) gate.note({ resetMs: first.resetAt, status: first.status });
+  }
+  try {
+    const releases =
+      route.page && Number(route.page) > 1
+        ? []
+        : await sources.githubWebReleases(route.repo, {
+            tag: route.tag,
+            assetsFor: route.tag ? 1 : 3,
+          });
+    await sizeWebAssets(releases, route.tag ? 1 : 2);
+    return { ok: true, status: 200, body: route.tag ? releases[0] : releases, viaWeb: true };
+  } catch (error) {
+    return {
+      ...first,
+      webTried: true,
+      retryable: true,
+      error: `${first.error} The github.com pages did not answer either (${String(error?.message || error).slice(0, 120)}). Press Retry.`,
+    };
+  }
+}
+
+async function apiDirect(cfg, endpoint, { method = "GET", body, fast = false } = {}) {
   // The update path only reads. A write that reaches it is a bug, so it stops here.
   if (cfg.readOnly && String(method).toUpperCase() !== "GET") {
     return { ok: false, status: 0, error: "The update connection is read-only." };
@@ -346,7 +440,7 @@ async function api(cfg, endpoint, { method = "GET", body } = {}) {
         signal: AbortSignal.timeout(15_000),
       });
       // A rate limit or a server hiccup on a read is worth one more try.
-      if (isRead && attempt === 1 && (res.status === 429 || res.status >= 502)) {
+      if (!fast && isRead && attempt === 1 && (res.status === 429 || res.status >= 502)) {
         const wait = Math.min(Number(res.headers?.get?.("retry-after")) || 1, 5) * 1000;
         await res.body?.cancel?.().catch?.(() => {});
         await new Promise((resolve) => setTimeout(resolve, wait));
@@ -354,7 +448,7 @@ async function api(cfg, endpoint, { method = "GET", body } = {}) {
       }
       break;
     } catch (error) {
-      if (isRead && attempt === 1) {
+      if (!fast && isRead && attempt === 1) {
         await new Promise((resolve) => setTimeout(resolve, 800));
         continue;
       }
@@ -870,7 +964,7 @@ function manifestCacheKey(cfg, assets) {
   const manifest = pick(/friday-update\.json$/i);
   const sums = pick(/^SHA256SUMS(\.txt)?$/i);
   if (!manifest && !sums) return "";
-  const id = (a) => (a ? `${a.id ?? a.name}:${a.bytes ?? 0}` : "-");
+  const id = (a) => (a ? `${a.id ?? a.url ?? a.name}:${a.bytes ?? 0}` : "-");
   return `${cfg.repo}|${id(manifest)}|${id(sums)}`;
 }
 

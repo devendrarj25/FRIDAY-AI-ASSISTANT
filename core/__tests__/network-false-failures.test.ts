@@ -299,11 +299,17 @@ describe("the three PowerShell lookups", () => {
     expect(ps1).toContain("NodeReachError");
   });
 
-  it("a GitHub 403 or 429 says rate limit with the reset time and GITHUB_TOKEN, and waits on no other 4xx", () => {
-    expect(ps1).toContain("GitHub API rate limit reached for");
+  it("a GitHub 403 or 429 is remembered for the run and read at once from the github.com pages, with no token and no wait", () => {
+    expect(ps1).toContain("$script:GitHubApiLimited = $true");
+    expect(ps1).toContain("if (-not $script:GitHubApiLimited)");
+    expect(ps1).toContain("function Get-GitHubLatestReleaseFromPages");
+    expect(ps1).toContain("the API limit was reached (HTTP $status$resetAt)");
     expect(ps1).toContain("X-RateLimit-Reset");
-    expect(ps1).toContain("set GITHUB_TOKEN to lift the limit");
-    expect(ps1).toMatch(/\$status -ge 400 -and \$status -lt 500\) \{ break \}/);
+    const lookup = ps1.slice(
+      ps1.indexOf("function Get-GitHubLatestRelease("),
+      ps1.indexOf("# A checksum a vendor publishes at a URL"),
+    );
+    expect(lookup).not.toMatch(/Start-Sleep|GITHUB_TOKEN|Authorization|foreach \(\$attempt/);
   });
 
   it("a part the pool left (with its range table) is removed before any curl transport", () => {
