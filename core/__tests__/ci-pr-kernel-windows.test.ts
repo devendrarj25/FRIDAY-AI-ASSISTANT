@@ -85,6 +85,13 @@ describe("kernel-windows job", () => {
     expect(env?.["TMP"]).toBe("${{ runner.temp }}");
   });
 
+  it("keeps the Windows vitest shards' temp folder on the runner temp, which Defender excludes", () => {
+    const run = (doc.jobs["tests-windows"]?.steps ?? []).find((s) => s.name === "Run tests") as
+      { env?: Record<string, string> } | undefined;
+    expect(run?.env?.["TEMP"]).toBe("${{ runner.temp }}");
+    expect(run?.env?.["TMP"]).toBe("${{ runner.temp }}");
+  });
+
   it("explains a failure under its own name", () => {
     const explain = (windows?.steps ?? []).find((s) => s.name === "Explain a failed check");
     expect(explain?.if).toBe("failure()");

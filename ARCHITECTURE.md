@@ -56,7 +56,7 @@ The MCP desk server (`electron/mcp-server.cjs`) uses the existing `mcp:desk` cha
 
 ## 4. Intelligence
 
-Conversation goes through `src/lib/friday/brain-engine.ts` → `src/lib/friday/brain/core-brain.ts`. Retrieval: `src/lib/friday/brain/retrieval.ts`. Orchestration: `src/lib/friday/brain/orchestrator.ts`. Spec-only graphs under `core/brain/` are tests/contracts, not a second runtime brain.
+Conversation goes through `src/lib/friday/brain-engine.ts` → `src/lib/friday/brain/core-brain.ts`. Retrieval: `src/lib/friday/brain/retrieval.ts`. Orchestration: `src/lib/friday/brain/orchestrator.ts`. Spec-only graphs under `core/brain/` are tests/contracts, not a second runtime brain. `src/lib/friday/brain/lexicon.ts` is the one shared Hinglish, English and Devanagari table behind the intent engine and the routers ([docs/FRIDAY_MASTER_FLOW.md](docs/FRIDAY_MASTER_FLOW.md)).
 
 **Local brain.** FRIDAY Core is the local model FRIDAY runs on this PC, described by `config/friday-core.json` and read by `electron/friday-core.cjs`. FRIDAY Runtime LLM (`electron/llama-runtime.cjs`, started and stopped through `electron/models.cjs`, the one lifecycle owner) serves it on a free loopback port. `kernel/router.py` `escalate()` keeps a turn on Core or sends it to a heavier local model or the cloud after both firewalls; SENSITIVE and private-mode work never reaches the cloud and a model of unknown cost is never taken automatically. FRIDAY makes, hosts and releases no weights: Core, voice and recall models are downloaded on demand from their own upstream (Hugging Face, then ModelScope and hf-mirror; Ollama for pulled models) and checked against the pinned size and SHA-256. Detail: [docs/FRIDAY_PROVIDERS_AND_SECRETS.md](docs/FRIDAY_PROVIDERS_AND_SECRETS.md) section 6 and [docs/FRIDAY_FEATURES.md](docs/FRIDAY_FEATURES.md). One locality rule decides what is local: a model is local only on a loopback endpoint or an engine host the owner set in the environment (`kernel/privacy.py`, `electron/model-access.cjs`), and the renderer cannot add, sync or remove the Core row. The Brain panel in Settings reads Core's state through the read-only `brain:core-status` channel, which never carries the key, port or address. In the speech worker the own final-pass ears (Ear English, Ear Quick, Ear Swift) sit in front of faster-whisper when their pinned folders are installed (`kernel/stt.py`; routing in [docs/FRIDAY_VOICE_ENGINE.md](docs/FRIDAY_VOICE_ENGINE.md)). Linux tests only; Windows, GPU, a real model start and the on-demand download are unverified; Core default off until the A/B gate. The own ears were checked on Linux only; Windows and a real microphone are unverified.
 
@@ -113,7 +113,7 @@ FRIDAY-AI-ASSISTANT/
 ├── memory/ database/ brain-data/ conversations/ backup/     local store layout (.gitkeep only)
 ├── models/ system/ resources/ public/                        model assets, system files, icons, wake word
 ├── testing/ debug/ temporary/ releases/                      fixtures, scratch layout, published notes
-└── .github/                     eleven workflows, three composite actions, CODEOWNERS, templates
+└── .github/                     eleven workflows, four composite actions, CODEOWNERS, templates
 ```
 
 The same folders are declared in `config/project-structure.json` (generated from `electron/friday-contract.cjs` `SOURCE_LAYOUT`) and checked by `npm run arrange:check`. Build output (`dist-desktop/`, `release/`, `.cache/`) and the local environments (`node_modules/`, `.venv/`) are ignored by Git.

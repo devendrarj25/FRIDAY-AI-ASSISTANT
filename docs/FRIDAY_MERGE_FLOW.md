@@ -78,6 +78,8 @@ It removes:
 - official app releases beyond the newest 3 (a release that is not an app release is never counted or deleted)
 - workflow runs beyond the newest 15 per workflow
 
+A release deleted here takes its tag with it (`--cleanup-tag`). If GitHub immutable releases are switched on, a published release's tag cannot be deleted, so each such delete is a warning (best effort, never a failed run, hosted behaviour unverified).
+
 It always keeps `main`, `master`, `develop`, `development`, `release`, `recovery/*`, any branch that is not merged, and any branch pinned by an open pull request.
 
 A leftover `dev/…` tip after a squash merge is not a second upgrade to merge. Delete it after you confirm `main` already contains that pull request.

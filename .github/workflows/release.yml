@@ -595,6 +595,9 @@ jobs:
       - name: Run tests
         if: steps.pending.outputs.complete != 'true' && steps.pending.outputs.mode == 'create'
         shell: bash
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: |
           set +e
           mkdir -p test-results
@@ -607,8 +610,8 @@ jobs:
         if: steps.pending.outputs.complete != 'true' && steps.pending.outputs.mode == 'create'
         shell: cmd
         run: |
-          node scripts/arrange-project.cjs
-          node scripts/verify-deps.cjs
+          node scripts/arrange-project.cjs || exit /b 1
+          node scripts/verify-deps.cjs || exit /b 1
 
       - name: Clean-architecture audit
         if: steps.pending.outputs.complete != 'true' && steps.pending.outputs.mode == 'create'
@@ -1132,6 +1135,8 @@ jobs:
       contents: write
       pull-requests: read
       actions: read
+      checks: read
+      statuses: read
     runs-on: windows-latest
     timeout-minutes: 120
     # The same flow as the CMD build on the owner's PC: setup, then ONE doctor, then the build, sharing one run id
@@ -1142,6 +1147,24 @@ jobs:
       FRIDAY_RUN_ID: ci-${{ github.run_id }}-${{ github.run_attempt }}
 
     steps:
+      - name: Only the owner and the two GitHub bots may run this
+        shell: bash
+        env:
+          OWNER: ${{ github.repository_owner }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          # Allowed actors: the repository owner, github-actions[bot] and
+          # dependabot[bot]. Anyone else (a fork contributor, a stranger who
+          # opens a pull request) stops here before any work or secret is used.
+          for who in "$ACTOR" "$TRIGGERING_ACTOR"; do
+            case "$who" in
+              "$OWNER"|"github-actions[bot]"|"dependabot[bot]") ;;
+              *)
+                echo "::error::'$who' may not run FRIDAY workflows. Allowed: $OWNER, github-actions[bot], dependabot[bot]."
+                exit 1 ;;
+            esac
+          done
       - name: Refuse to release from anything but main
         # A stable release may only ever be cut from main. Running this stage
         # from a branch would publish an EXE that is not on main.
@@ -1434,9 +1457,9 @@ jobs:
       - name: Documentation and version in sync
         shell: cmd
         run: |
-          npm run docs:check
-          node scripts/arrange-project.cjs
-          node scripts/verify-deps.cjs
+          call npm run docs:check || exit /b 1
+          node scripts/arrange-project.cjs || exit /b 1
+          node scripts/verify-deps.cjs || exit /b 1
 
       - name: Clean-architecture audit
         shell: cmd
@@ -1693,9 +1716,9 @@ jobs:
           grep -qxF "FRIDAY-Portable-${{ steps.plan.outputs.version }}.exe" <<<"$names" \
             || { echo "::error::portable EXE was not uploaded — release incomplete."; exit 1; }
 
-          grep -q "friday-update.json" <<<"$names" \
+          grep -qxF "friday-update.json" <<<"$names" \
             || { echo "::error::update manifest was not uploaded — release incomplete."; exit 1; }
-          grep -q "friday-bundle.json" <<<"$names" \
+          grep -qxF "friday-bundle.json" <<<"$names" \
             || { echo "::error::build record (friday-bundle.json) was not uploaded — release incomplete."; exit 1; }
           for required in latest.yml "FRIDAY-Setup-${{ steps.plan.outputs.version }}.exe.blockmap" SHA256SUMS.txt CHANGELOG.md; do
             grep -qxF "$required" <<<"$names" \

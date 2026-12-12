@@ -1360,7 +1360,16 @@ describe("safe merge flow", () => {
     // The Node toolchain it needs is installed for that action too.
     const node =
       doc.jobs.control.steps[names.indexOf("Node toolchain (from config/toolchain-versions.json)")];
-    expect(node.if).toContain("inputs.action == 'merge-pr' && inputs.delete_branch_after_merge");
+    expect(node.if).toContain("inputs.action == 'merge-pr'");
+    expect(node.if).toContain("inputs.action == 'revert-commit'");
+    expect(node.if).toContain("inputs.action == 'restore-commit'");
+    // The merge step runs scripts/check-contract.cjs, so Node is installed before the first step that needs it.
+    expect(names.indexOf("Node toolchain (from config/toolchain-versions.json)")).toBeLessThan(
+      names.indexOf("CREATE PR"),
+    );
+    expect(names.indexOf("Node toolchain (from config/toolchain-versions.json)")).toBeLessThan(
+      names.indexOf("MERGE PR"),
+    );
   });
 
   it("Security Scan retries the scanner image pull and pins its audit tool like PR Validation", () => {
@@ -1504,6 +1513,47 @@ describe("safe merge flow", () => {
       "maintenance.yml",
     ]) {
       expect(read(file), file).toContain("scripts/ci-delete-branch.sh");
+    }
+  });
+
+  it("guards publish (which runs alone for stage=publish) with the same actor check as plan", () => {
+    const publish = load("release.yml").jobs.publish;
+    const first = publish.steps[0];
+    expect(first.name).toBe("Only the owner and the two GitHub bots may run this");
+    expect(first.env.ACTOR).toBe("${{ github.actor }}");
+    expect(first.env.TRIGGERING_ACTOR).toBe("${{ github.triggering_actor }}");
+    expect(first.run).toContain('"$OWNER"|"github-actions[bot]"|"dependabot[bot]") ;;');
+    expect(publish.permissions.checks).toBe("read");
+    expect(publish.permissions.statuses).toBe("read");
+  });
+
+  it("makes every multi-line cmd step fail on its first failing command", () => {
+    for (const file of ["release.yml", "test-build.yml"]) {
+      for (const [name, job] of Object.entries<any>(load(file).jobs)) {
+        for (const step of job.steps ?? []) {
+          if (step.shell !== "cmd" || typeof step.run !== "string") continue;
+          const lines = step.run
+            .split("\n")
+            .map((l: string) => l.trim())
+            .filter(Boolean);
+          if (lines.length < 2) continue;
+          for (const line of lines.slice(0, -1)) {
+            expect(line, `${file} ${name} ${step.name}`).toMatch(/\|\| exit \/b 1$/);
+          }
+        }
+      }
+    }
+  });
+
+  it("keeps the Vitest steps of Test Build and Release on the runner temp folder", () => {
+    for (const file of ["release.yml", "test-build.yml"]) {
+      for (const job of Object.values<any>(load(file).jobs)) {
+        for (const step of job.steps ?? []) {
+          if (step.name !== "Run tests") continue;
+          expect(step.env?.TEMP, file).toBe("${{ runner.temp }}");
+          expect(step.env?.TMP, file).toBe("${{ runner.temp }}");
+        }
+      }
     }
   });
 
@@ -2108,7 +2158,7 @@ describe("build record in the publishing workflows", () => {
 
   it("confirms the bundle asset, and that no asset passes 2 GiB", () => {
     const confirm = stepText(release, "Confirm the release and its assets");
-    expect(confirm).toContain('grep -q "friday-bundle.json"');
+    expect(confirm).toContain('grep -qxF "friday-bundle.json"');
     expect(confirm).not.toContain("pack-tags");
     expect(confirm).not.toContain('gh release view "$ptag"');
     expect(confirm).toContain("2147483648");

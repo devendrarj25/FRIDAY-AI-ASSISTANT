@@ -69,7 +69,7 @@ A paired client with the `read` scope can read what FRIDAY knows about herself a
 | `friday://catalog` | Names of agents, skills, tools, modules and workflows (folder names, two levels, capped) | `read` |
 | `friday://doctor` | The Doctor rows when the desktop is connected, scrubbed; otherwise it says it was not checked | `read` |
 
-The tool `friday.awareness` with `topic` set to `self`, `capabilities`, `pc`, `models` or `catalog` answers the same bodies. A part that is not wired or fails answers `not read` and never a guess.
+The tool `friday.awareness` with `topic` set to `self`, `capabilities`, `pc`, `models` or `catalog` answers the same bodies (`friday://doctor` is a resource only, not a topic). A part that is not wired or fails answers `not read` and never a guess.
 
 The desk server is built from the desktop's own owners: the kernel gate (`authorizeToolCall` then `tool.exec`), Doctor diagnostics, the browser search and page reader, the isolated sandbox, and the model board. It stays off until the owner turns it on. Turning it on opens one listener on `127.0.0.1` with an OS-chosen port and puts the port and install secret into the launcher environment (`FRIDAY_MCP_PORT`, `FRIDAY_MCP_INSTALL`); turning it off, panic and quitting FRIDAY close it. The model-asking tool `friday.ask` is not connected, because the chat brain runs in the page and not in the main process.
 

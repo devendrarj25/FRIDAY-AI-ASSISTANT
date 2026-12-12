@@ -262,6 +262,9 @@ jobs:
       - name: Run tests
         if: steps.evidence.outputs.reuse != 'true'
         shell: bash
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: |
           set +e
           mkdir -p test-results
@@ -273,8 +276,8 @@ jobs:
       - name: Verify FRIDAY layout and dependencies
         shell: cmd
         run: |
-          node scripts/arrange-project.cjs
-          node scripts/verify-deps.cjs
+          node scripts/arrange-project.cjs || exit /b 1
+          node scripts/verify-deps.cjs || exit /b 1
 
       - name: Determine the TEST prerelease version
         env:
@@ -518,12 +521,16 @@ jobs:
           done
           ls -l release/*.exe || true
 
-      - name: Upload test EXE artifact (never a stable release)
+      - name: List the test build files (no Actions artifact is available, never a stable release)
         shell: bash
         env:
           RUN_NUMBER: ${{ github.run_number }}
+          PUBLISHED: ${{ inputs.publish }}
         run: |
           set -euo pipefail
           echo "artifact friday-test-build-$RUN_NUMBER"
+          if [ "$PUBLISHED" != 'true' ]; then
+            echo "### Not published: this run leaves no downloadable file. Run again with publish on to get the TEST prerelease." >> "$GITHUB_STEP_SUMMARY"
+          fi
           ls -l release/*.exe release/*.yml release/friday-update.json 2>/dev/null || true
           echo "::warning title=test artifact::The Actions artifact action is not allowed in this repository. A published test build still uploads its EXE to the TEST prerelease."
