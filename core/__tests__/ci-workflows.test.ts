@@ -1545,18 +1545,6 @@ describe("safe merge flow", () => {
     }
   });
 
-  it("keeps the Vitest steps of Test Build and Release on the runner temp folder", () => {
-    for (const file of ["release.yml", "test-build.yml"]) {
-      for (const job of Object.values<any>(load(file).jobs)) {
-        for (const step of job.steps ?? []) {
-          if (step.name !== "Run tests") continue;
-          expect(step.env?.TEMP, file).toBe("${{ runner.temp }}");
-          expect(step.env?.TMP, file).toBe("${{ runner.temp }}");
-        }
-      }
-    }
-  });
-
   it("lets only the owner, github-actions[bot] and dependabot[bot] start any workflow", () => {
     for (const file of fs.readdirSync(DIR)) {
       const doc = load(file);

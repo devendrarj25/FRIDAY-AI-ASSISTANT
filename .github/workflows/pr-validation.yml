@@ -642,11 +642,6 @@ jobs:
 
       - name: Run tests
         shell: bash
-        # The tests write to the temp folder; Defender excludes only the workspace and the runner temp, so the
-        # system temp folder is scanned while a test removes it (EPERM). Same move as kernel-windows.
-        env:
-          TEMP: ${{ runner.temp }}
-          TMP: ${{ runner.temp }}
         run: |
           set +e
           mkdir -p test-results

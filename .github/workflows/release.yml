@@ -595,9 +595,6 @@ jobs:
       - name: Run tests
         if: steps.pending.outputs.complete != 'true' && steps.pending.outputs.mode == 'create'
         shell: bash
-        env:
-          TEMP: ${{ runner.temp }}
-          TMP: ${{ runner.temp }}
         run: |
           set +e
           mkdir -p test-results

@@ -262,9 +262,6 @@ jobs:
       - name: Run tests
         if: steps.evidence.outputs.reuse != 'true'
         shell: bash
-        env:
-          TEMP: ${{ runner.temp }}
-          TMP: ${{ runner.temp }}
         run: |
           set +e
           mkdir -p test-results
