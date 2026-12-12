@@ -193,7 +193,7 @@ describe("the run tally written by the stages this script owns", () => {
     expect(deps).toContain("$depsStarted = Get-Date");
     expect(deps).toContain("Get-GrownBytes @((Join-Path $Root 'node_modules')) $depsStarted");
     expect(deps).toContain(
-      "Write-StageTally 'node-deps' $depsInstalled $depsKept ($script:NoticeCount - $depsNotices) $depsBytes",
+      "Write-StageTally 'node-deps' $depsInstalled $depsKept ($script:NoticeCount - $depsNotices) -Unpacked $depsBytes",
     );
     // a kept node_modules wrote nothing: no walk, 0 bytes
     expect(deps).toContain("if ($depsInstalled -gt 0) {");

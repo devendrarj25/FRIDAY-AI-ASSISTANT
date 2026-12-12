@@ -199,6 +199,11 @@ export function OverviewTab() {
             {root.status?.stale && root.status.stale.state === "stale" ? (
               <Fact label="Build">Older than the folder: {root.status.stale.reason}</Fact>
             ) : null}
+            {record.pendingVersion ? (
+              <Fact label="Handed to Setup">
+                {record.pendingVersion} · confirmed at the next start
+              </Fact>
+            ) : null}
             {record.pendingSetup.length ? (
               <Fact label="Still to do">{record.pendingSetup.join(", ")}</Fact>
             ) : null}

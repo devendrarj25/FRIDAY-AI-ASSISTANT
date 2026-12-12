@@ -2,6 +2,7 @@
  * The install paths of Settings > Updates: download, verify, back up, hand over to Setup (or the portable swap).
  * Moved verbatim out of the page; every refusal ends in a message with a Retry.
  */
+import { useState } from "react";
 import { toast } from "sonner";
 import { updateStore } from "@/lib/friday/update-store";
 import {
@@ -47,6 +48,14 @@ export type InstallContext = {
   note: (line: string) => void;
 };
 
+export type UnverifiedInstall = {
+  file: string;
+  version?: string | undefined;
+  testBuild: boolean;
+  channelSwitch: boolean;
+  downgrade?: boolean;
+};
+
 export function useUpdateInstalls(ctx: InstallContext) {
   const {
     shadow,
@@ -60,6 +69,8 @@ export function useUpdateInstalls(ctx: InstallContext) {
     setPackRollback,
     note,
   } = ctx;
+  // A release with no published checksum waits here for the owner's explicit "Install anyway".
+  const [unverified, setUnverified] = useState<UnverifiedInstall | null>(null);
 
   const completeAppInstall = (
     started: Awaited<ReturnType<typeof githubInstallUpdate>>,
@@ -154,13 +165,15 @@ export function useUpdateInstalls(ctx: InstallContext) {
       downgrade?: boolean;
     },
     fail: (message: string, description?: string) => void,
+    acceptUnverified = false,
   ) => {
     setPipeline("installing");
+    setUnverified(null);
     const started = await githubInstallUpdate({
       file,
       version: meta.version,
       sha256: meta.sha256,
-      acceptUnverified: false,
+      acceptUnverified,
       testBuild: meta.testBuild,
       acceptTest: meta.testBuild,
       acceptChannelSwitch: meta.channelSwitch,
@@ -171,9 +184,19 @@ export function useUpdateInstalls(ctx: InstallContext) {
       return;
     }
     if (!started.ok && started.unverified) {
+      // Declined in the native question: nothing more to offer. Otherwise "Install anyway" asks it (main asks its own yes).
+      if (!started.declined) {
+        setUnverified({
+          file,
+          version: meta.version,
+          testBuild: meta.testBuild,
+          channelSwitch: meta.channelSwitch,
+          ...(meta.downgrade ? { downgrade: true } : {}),
+        });
+      }
       fail(
         "This release publishes no checksum — it was not installed.",
-        "Re-run Build & Release from Friday Hub so the update manifest is published.",
+        "Install anyway asks for your confirmation. Or re-run Build & Release from Friday Hub so the update manifest is published.",
       );
       return;
     }
@@ -296,5 +319,42 @@ export function useUpdateInstalls(ctx: InstallContext) {
     setPipeline("idle");
     toast.success(`Updated ${update.name} to ${update.available}.`);
   };
-  return { completeAppInstall, installBuild, handOver, installRelease, applyUnified };
+  /** "Install anyway" for a release with no checksum: main shows its own native confirmation before anything runs. */
+  const installUnverified = async (waiting: UnverifiedInstall) => {
+    updateStore.begin(waiting.version);
+    note(`install without a published checksum ${waiting.version ?? "?"}`);
+    setInstallError(null);
+    const fail = (message: string, description?: string) => {
+      note(`failed: ${message}`);
+      updateStore.end();
+      setPipeline("failed");
+      setInstallError(message);
+      setProgress(null);
+      toast.error(message, description ? { description } : undefined);
+    };
+    await handOver(
+      waiting.file,
+      {
+        version: waiting.version,
+        sha256: null,
+        testBuild: waiting.testBuild,
+        channelSwitch: waiting.channelSwitch,
+        ...(waiting.downgrade ? { downgrade: true } : {}),
+      },
+      fail,
+      true,
+    );
+  };
+  const installAnyway = () => {
+    if (unverified) void installUnverified(unverified);
+  };
+  return {
+    completeAppInstall,
+    installBuild,
+    handOver,
+    installRelease,
+    applyUnified,
+    unverified,
+    installAnyway,
+  };
 }

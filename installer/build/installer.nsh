@@ -1449,6 +1449,74 @@ FunctionEnd
   ${EndIf}
 !macroend
 
+; THE SHARED UPDATE LOCK (<root>\system\update.lock, electron/update-record.cjs). While another update holds it (npm run update:root,
+; the app's source update) a wizard Setup would replace the program under it, so Setup stops with exit code 2 and changes
+; nothing. Three cases go on: no lock; a lock whose last write is older than ten minutes (a heartbeat stopped, the holder
+; is gone); and a lock that carries the "handoff" mark (the app or npm run update:app gave it to this very Setup). A silent
+; --updated Setup is only ever started by the updater that holds the lock, so it goes on too. Nothing is deleted here.
+Function FridayUpdateLockGate
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  StrCpy $R3 "$FridayRoot\system\update.lock"
+  ${IfNot} ${FileExists} "$R3"
+    Goto friday_ul_done
+  ${EndIf}
+  ${If} $FridayIsUpdate == "1"
+    Goto friday_ul_done
+  ${EndIf}
+  ; The lock is one line of JSON; a hand-over to Setup is the only part of it with an object inside (":{").
+  StrCpy $R0 ""
+  ClearErrors
+  FileOpen $R1 "$R3" r
+  ${IfNot} ${Errors}
+    FileRead $R1 $R0 1024
+    FileClose $R1
+  ${EndIf}
+  StrCpy $R2 "0"
+  System::Call 'Shlwapi::StrStrIW(w R0, w ":{")i .R2'
+  ${If} $R2 != 0
+    Goto friday_ul_done
+  ${EndIf}
+  ; Last write of the lock against now (100 ns steps): older than ten minutes is a lock nobody keeps alive.
+  StrCpy $R4 "-1"
+  System::Call 'Kernel32::CreateFileW(w R3, i 128, i 7, i 0, i 3, i 128, i 0)i .R4'
+  ${If} $R4 != "-1"
+  ${AndIf} $R4 != 0
+  ${AndIf} $R4 != "4294967295"
+    StrCpy $R5 ""
+    StrCpy $R2 "0"
+    System::Call 'Kernel32::GetFileTime(i R4, i 0, i 0, *l .R5)i .R2'
+    System::Call 'Kernel32::CloseHandle(i R4)'
+    ${If} $R2 != 0
+    ${AndIf} $R5 != ""
+      System::Call 'Kernel32::GetSystemTimeAsFileTime(*l .R3)'
+      System::Int64Op $R3 - $R5
+      Pop $R3
+      System::Int64Op $R3 > 6000000000
+      Pop $R3
+      ${If} $R3 == 1
+        Goto friday_ul_done
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  MessageBox MB_ICONSTOP "Another FRIDAY update is running in this folder (system\update.lock).$\r$\nWait for it to finish, then run Setup again. Nothing was changed." /SD IDOK
+  !insertmacro FridaySetupNote "update-lock: held by another update"
+  SetErrorLevel 2
+  Call FridayDropEmptyFolders
+  Abort
+  friday_ul_done:
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+FunctionEnd
+
 !macro customInit
   StrCpy $FridayIsUpdate "0"
   StrCpy $FridayRootStale ""
@@ -1525,6 +1593,7 @@ FunctionEnd
     !insertmacro FridayRejectProtected "$WINDIR" "the Windows folder"
     !insertmacro FridayRootGate
   ${EndIf}
+  Call FridayUpdateLockGate
   StrCpy $INSTDIR "$FridayRoot\${FRIDAY_APP_DIR}"
 !macroend
 

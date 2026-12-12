@@ -596,6 +596,8 @@ describe("the IPC surface", () => {
     "root-update:snapshots",
     "root-update:remove-snapshot",
     "root-update:trust-folder",
+    "root-update:pick-zip",
+    "root-update:build",
     "github:token-test",
   ];
   it("every channel is handled in main, exposed in preload and classed in the budget table", () => {
@@ -622,8 +624,10 @@ describe("the IPC surface", () => {
     expect(source).toContain('["github", "local"].includes(args.source)');
     expect(source).toContain('zip: typeof args.zip === "string"');
     expect(source).toContain("canAsk: () => false");
-    expect(MAIN).toContain('payload.source === "github" || payload.source === "local"');
-    expect(MAIN).toContain('zip: typeof payload.zip === "string"');
+    // main resolves the zip from an opaque id it holds; a path string from the page is never read.
+    expect(MAIN).toContain('payload.source === "local"');
+    expect(MAIN).toContain("rootZip.resolve(String(payload.zipId");
+    expect(MAIN).not.toMatch(/payload\.zip\b/);
   });
 
   it("the token reaches the worker only for a check or an apply, and never any renderer-bound payload", () => {
@@ -637,5 +641,109 @@ describe("the IPC surface", () => {
     expect(
       fs.readFileSync(path.resolve(process.cwd(), "scripts/update-root.cjs"), "utf8"),
     ).not.toMatch(/process\.env\.(GITHUB_TOKEN|GH_TOKEN)/);
+  });
+});
+
+describe("the zip the owner picks in the native dialog", () => {
+  const dialogOf =
+    (filePaths: string[], canceled = false) =>
+    async () => ({ canceled, filePaths });
+  const make = (name: string, bytes = 3) => {
+    const file = path.join(sandbox, `zip${(n += 1)}`, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, Buffer.alloc(bytes));
+    return file;
+  };
+
+  it("hands the page only an opaque id, the name and the size, never the path", async () => {
+    const file = make("FRIDAY-AI-ASSISTANT-main.zip", 7);
+    const picker = rootUpdate.createZipPicker({ showOpenDialog: dialogOf([file]) });
+    const out = await picker.pick();
+    expect(out).toMatchObject({ ok: true, name: "FRIDAY-AI-ASSISTANT-main.zip", bytes: 7 });
+    expect(JSON.stringify(out)).not.toContain(path.dirname(file));
+    expect(picker.resolve(out.id)).toBe(file);
+  });
+
+  it("a path (or any string) sent by the page resolves to nothing; only the held id does", async () => {
+    const file = make("a.zip");
+    const picker = rootUpdate.createZipPicker({ showOpenDialog: dialogOf([file]) });
+    expect(picker.resolve(file)).toBe("");
+    const out = await picker.pick();
+    expect(picker.resolve(file)).toBe("");
+    expect(picker.resolve("../../etc/passwd")).toBe("");
+    expect(picker.resolve(undefined as never)).toBe("");
+    expect(picker.resolve(out.id)).toBe(file);
+  });
+
+  it("a cancelled dialog is 'declined', a non-zip and a missing file are refused", async () => {
+    const cancelled = rootUpdate.createZipPicker({ showOpenDialog: dialogOf([], true) });
+    expect(await cancelled.pick()).toMatchObject({ ok: false, declined: true });
+    const notZip = rootUpdate.createZipPicker({ showOpenDialog: dialogOf([make("a.txt")]) });
+    expect(await notZip.pick()).toMatchObject({ ok: false, error: "Choose a .zip file." });
+    const gone = rootUpdate.createZipPicker({
+      showOpenDialog: dialogOf([path.join(sandbox, "missing.zip")]),
+    });
+    expect((await gone.pick()).ok).toBe(false);
+  });
+
+  it("a new pick replaces the old id, and forget() ends it after a finished update", async () => {
+    const first = make("one.zip");
+    const second = make("two.zip");
+    const queue = [[first], [second]];
+    const picker = rootUpdate.createZipPicker({
+      showOpenDialog: async () => ({ canceled: false, filePaths: queue.shift()! }),
+    });
+    const a = await picker.pick();
+    const b = await picker.pick();
+    expect(picker.resolve(a.id)).toBe("");
+    expect(picker.resolve(b.id)).toBe(second);
+    picker.forget();
+    expect(picker.resolve(b.id)).toBe("");
+  });
+});
+
+describe("the app's wiring of the folder update (source, packaged, build, restart)", () => {
+  const WORKER = fs.readFileSync(path.resolve(process.cwd(), "electron/root-update.cjs"), "utf8");
+
+  it("main resolves the zip from its own id, opens the native dialog, and tells the engine whether the app is installed", () => {
+    expect(MAIN).toContain('ipcMain.handle("root-update:pick-zip"');
+    expect(MAIN).toContain("dialog.showOpenDialog(liveWin()");
+    expect(MAIN).toContain('extensions: ["zip"]');
+    expect(MAIN).toContain("packaged: app.isPackaged");
+    expect(MAIN).toContain("...rootUpdateContext()");
+    expect(WORKER).toContain("packaged: args.packaged === true");
+    expect(WORKER).toContain('case "build"');
+  });
+
+  it("switching the branch and building each need the owner's own native yes", () => {
+    const apply = MAIN.slice(MAIN.indexOf('ipcMain.handle("root-update:apply"'));
+    expect(apply.slice(0, 1800)).toContain("Switch this folder to another branch?");
+    const build = MAIN.slice(MAIN.indexOf('ipcMain.handle("root-update:build"'));
+    expect(build.slice(0, 700)).toContain("askOwner(");
+  });
+
+  it("the build job runs through the same worker and reports its own outcome", async () => {
+    const root = fs.mkdtempSync(path.join(sandbox, "bw-"));
+    const updater = rootUpdate.create({
+      getRoot: () => root,
+      getToken: () => "",
+      send: () => {},
+    });
+    // No package.json here, so the engine's own refusal comes back through the worker for a packaged app.
+    const out = await updater.build({ packaged: true });
+    expect(out).toMatchObject({ code: 2, packagedInstall: true });
+    expect(out.message).toMatch(/Install new EXE/);
+    expect(fs.readdirSync(root)).toEqual([]);
+    const running = await updater.build({ runningInside: true });
+    expect(running.code).toBe(2);
+  }, 30_000);
+
+  it("the page restarts through the one existing confirmed restart, not a second relaunch path", () => {
+    const lib = fs.readFileSync(
+      path.resolve(process.cwd(), "src/lib/friday/root-update.ts"),
+      "utf8",
+    );
+    expect(lib).toContain("confirmRestart");
+    expect(PRELOAD).toContain('"app:confirm-restart"');
   });
 });

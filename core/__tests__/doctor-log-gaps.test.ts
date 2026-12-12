@@ -226,10 +226,21 @@ describe("D4 one unit and only what is fetched", () => {
     );
     expect(lines[0]).not.toMatch(/smart-turn|silero/);
     b.stop?.();
+    // On disk but still asked about a newer version (hindi-punct on the owner's PC): checked, never planned as a download.
+    const checked = logBoard();
+    checked.b.start([
+      { id: "hindi-punct", approxBytes: 234_173_340, onDisk: true },
+      { id: "denoise-dpdfnet", approxBytes: 10_000_000, onDisk: true },
+      { id: "lekhani-hi", approxBytes: 899_789 },
+    ]);
+    expect(plain(checked.lines[0] ?? "")).toContain(
+      "download plan (1): lekhani-hi 899.8 KB; 2 more already on disk",
+    );
+    expect(checked.lines[0]).not.toMatch(/hindi-punct|denoise/);
     const all = logBoard();
     all.b.start([{ id: "a", approxBytes: 9e6, present: true }]);
     expect(plain(all.lines[0] ?? "")).toContain(
-      "download plan (0): nothing to fetch, 1 file already on disk",
+      "download plan (0): nothing to download, 1 file already on disk",
     );
   });
 });

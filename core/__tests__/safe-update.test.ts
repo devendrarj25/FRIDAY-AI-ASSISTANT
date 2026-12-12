@@ -775,35 +775,59 @@ describe("rollback only restores a backup FRIDAY made", () => {
 });
 
 describe("update launch and health", () => {
-  it("passes /D=<root> as the very last installer argument, unquoted, so a lost registry pointer cannot move the data", () => {
+  it("passes /D=<root> as the very last installer argument, unquoted, from the batch launcher, and records Setup's exit code", () => {
+    const written: Array<{ file: string; text: string }> = [];
     const launch = safety.installerLaunch({
       file: "C:\\Users\\Dev\\Setup.exe",
       appExe: "D:\\My FRIDAY\\App\\FRIDAY.exe",
       root: "D:\\My FRIDAY",
       platform: "win32",
+      writeScript: (file: string, text: string) => written.push({ file, text }),
     });
-    const line = launch.args[3] as string;
-    expect(line).toContain("/S --updated --force-run /D=D:\\My FRIDAY||");
-    expect(line).toContain('|| start "" "D:\\My FRIDAY\\App\\FRIDAY.exe"');
-    // Nothing follows /D= before the cmd operator: NSIS reads the rest of the line as the folder.
-    expect(line.indexOf("/D=")).toBeGreaterThan(line.indexOf("--force-run"));
+    expect(launch.args).toEqual(["/d", "/c", ".\\run-update.cmd"]);
+    const text = written[0]!.text;
+    expect(text).toContain("/S --updated --force-run /D=D:\\My FRIDAY\r\n");
+    // The exit code is written for every launch, and the old app reopens on any non-zero code.
+    expect(text).toContain('>"last-setup-exit.txt" echo %FRIDAY_SETUP_EXIT%');
+    expect(text).toContain(
+      'if not "%FRIDAY_SETUP_EXIT%"=="0" start "" "D:\\My FRIDAY\\App\\FRIDAY.exe"',
+    );
+    // Nothing follows /D= on its line: NSIS reads the rest of the line as the folder.
+    expect(text.indexOf("/D=")).toBeGreaterThan(text.indexOf("--force-run"));
+    // The inline one-line form (which recorded no exit code) is gone.
+    expect(launch.args.join(" ")).not.toContain("start");
   });
 
-  it("still starts the installer when no root is known, and never drops /D= text cmd could reinterpret", () => {
-    const plain = safety.installerLaunch({ file: "C:\\a\\Setup.exe", platform: "win32" });
-    expect(plain.args[3]).not.toContain("/D=");
-    for (const root of ["D:\\100%", "D:\\a^b", "relative\\dir", "D:\\a\\", "\\\\srv\\share\\F"]) {
-      const launch = safety.installerLaunch({
+  it("without a root Setup still starts from the batch launcher (no /D=), and never drops /D= text cmd could reinterpret", () => {
+    const written: string[] = [];
+    const plain = safety.installerLaunch({
+      file: "C:\\a\\Setup.exe",
+      scriptDir: "C:\\f\\updates",
+      platform: "win32",
+      writeScript: (_f: string, text: string) => written.push(text),
+    });
+    expect(plain.args).toEqual(["/d", "/c", ".\\run-update.cmd"]);
+    expect(written[0]).not.toContain("/D=");
+    const lineFor = (root: string) => {
+      const texts: string[] = [];
+      safety.installerLaunch({
         file: "C:\\a\\Setup.exe",
         root,
         platform: "win32",
-        writeScript: () => {},
+        writeScript: (_f: string, text: string) => texts.push(text),
       });
-      expect(String(launch?.args[3] ?? ""), root).not.toContain("/D=" + root);
+      return String(texts[0] ?? "");
+    };
+    // A folder cmd could reinterpret is escaped, never written raw.
+    expect(lineFor("D:\\100%")).toContain("/D=D:\\100%%\r\n");
+    expect(lineFor("D:\\a^b")).toContain("/D=D:\\a^^b\r\n");
+    // A folder that is not an absolute drive path is dropped: Setup uses the folder it registered.
+    for (const root of ["relative\\dir", "\\\\srv\\share\\F"]) {
+      expect(lineFor(root), root).not.toContain("/D=");
     }
   });
 
-  it("a path the one-line command cannot carry runs from a small batch file, written out here by hand", () => {
+  it("every path runs from a small batch file, written out here by hand, with spaces, unicode, percent and operators", () => {
     const expectedFor = (root: string, rootInBatch: string, dInBatch: string) =>
       [
         "@echo off",
@@ -822,6 +846,7 @@ describe("update launch and health", () => {
         "D:\\\u092b\u094d\u0930\u093e\u0907\u0921\u0947 50%% ^(x^)",
       ],
       ["D:\\100% FRIDAY", "D:\\100%% FRIDAY", "D:\\100%% FRIDAY"],
+      ["D:\\My FRIDAY (x86)", "D:\\My FRIDAY (x86)", "D:\\My FRIDAY ^(x86^)"],
       ["D:\\A&B", "D:\\A&B", "D:\\A^&B"],
     ];
     for (const [root, inBatch, dValue] of cases) {
@@ -877,6 +902,7 @@ describe("update launch and health", () => {
     expect(failing).toBeNull();
     // No folder to keep the file in: refused too, never a direct start.
     expect(safety.installerLaunch({ file: "C:\\100%.exe", platform: "win32" })).toBeNull();
+    expect(safety.installerLaunch({ file: "C:\\a\\Setup.exe", platform: "win32" })).toBeNull();
     expect(safety.installerLaunch({ file: 'C:\\a"b.exe', root, platform: "win32" })).toBeNull();
   });
 

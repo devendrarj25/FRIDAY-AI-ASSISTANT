@@ -225,7 +225,8 @@ describe("per-model breaker and score", () => {
     const ignore = readFileSync(path.resolve(__dirname, "../../.gitleaksignore"), "utf8").trim();
     // Exactly the known history hits are ignored, nothing else: four fake fixtures, and two public SHA-256 pins of
     // files whose name holds `token` (`tokenizer.bin` in electron/voice-weights.cjs, `conversion/wavtokenizer.py` in
-    // config/training-envs.json) that the scanner's key-value rule read as a key.
+    // config/training-envs.json) that the scanner's key-value rule read as a key, and four decoy `GITHUB_TOKEN` values in the update tests of
+    // commit 37c590c (the tests now build the decoy from parts; the pushed commit cannot be rewritten).
     expect(ignore.split("\n")).toEqual([
       "1fc8c6073be152b1f676ac56d813a1b676e35c02:core/__tests__/model-router-max.test.ts:generic-api-key:178",
       "9be8ad49459946516ffff49efa683067b52f28ab:core/__tests__/voice-turn-brain.test.ts:generic-api-key:558",
@@ -233,6 +234,10 @@ describe("per-model breaker and score", () => {
       "fc8da975f0dc631ce379d865fc7d70b1fa88e18c:core/__tests__/finetune-gate.test.ts:generic-api-key:353",
       "9a155f7b7d7897e88eb3b24a48f71d8c69745518:electron/voice-weights.cjs:generic-api-key:2025",
       "70bd614f364e39c2f84e884491ab03cfbf59caee:config/training-envs.json:generic-api-key:2863",
+      "37c590ca1cfa70c5826d2a45d406470edeb86d85:core/__tests__/update-app-cli.test.ts:generic-api-key:322",
+      "37c590ca1cfa70c5826d2a45d406470edeb86d85:core/__tests__/update-root.test.ts:generic-api-key:1410",
+      "37c590ca1cfa70c5826d2a45d406470edeb86d85:core/__tests__/update-methods-matrix.test.ts:generic-api-key:349",
+      "37c590ca1cfa70c5826d2a45d406470edeb86d85:core/__tests__/update-methods-matrix.test.ts:generic-api-key:1104",
     ]);
   });
 

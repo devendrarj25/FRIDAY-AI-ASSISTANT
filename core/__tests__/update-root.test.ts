@@ -4,6 +4,7 @@
  */
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -118,6 +119,7 @@ const run = (
         isRunning: () => false,
         runNpm: () => 0,
         width: () => 79,
+        sleep: async () => {},
         ...deps,
       },
     )
@@ -126,6 +128,7 @@ const run = (
         code: number;
         snapshot: string;
         rows: { state: string; what: string; detail: string }[];
+        [key: string]: any;
       }) => ({ ...r, text: lines.join("\n") }),
     );
 };
@@ -134,6 +137,9 @@ let w: ReturnType<typeof world>;
 beforeEach(() => {
   w = world();
 });
+
+// Built from parts so the secret scan does not read a decoy as a real key.
+const ENV_DECOY = ["ghp", "from", "the", "environment", "0123456789"].join("_");
 
 describe("update-root: the update", () => {
   it("fast-forwards the sources and leaves your data byte-identical", async () => {
@@ -312,8 +318,14 @@ describe("update-root: refusals leave everything as it was", () => {
     fs.mkdirSync(bare, { recursive: true });
     const r = await run(bare, { fromApp: true });
     expect(r.code).toBe(2);
-    expect(r.text).toMatch(/not a Git checkout/);
-    expect(r.text).toContain(`${identity.REPOSITORY}.git`);
+    // The app names its own buttons, not CLI flags, and says the source has to be chosen.
+    expect(r.text).toMatch(/downloaded copy \(no \.git\)/);
+    expect(r.text.replace(/\n\s+/g, " ")).toMatch(
+      /Choose where the newest FRIDAY comes from: GitHub, or a zip you downloaded/,
+    );
+    expect(r.text).not.toMatch(/ --[a-z]/);
+    expect(r.needsSource).toBe(true);
+    expect(r.notCheckout).toBe(true);
     expect(fs.readdirSync(bare)).toEqual([]);
   });
 });
@@ -541,6 +553,10 @@ describe("update-root: adversarial cases", () => {
     );
     expect(fs.readFileSync(path.join(r.snapshot, "local-changes.patch"), "utf8")).toMatch(/\+mine/);
     expect(r.text).toMatch(/NEEDS YOU/);
+    // The sources updated (exit 0), and the closing line says the edits still need the owner.
+    expect(r.text.replace(/\n\s+/g, " ")).toMatch(
+      /Update finished, but 1 of your edits need you: src\/app\.txt/,
+    );
   });
 
   it("a refused run leaves no snapshot behind when none of your edits are involved", async () => {
@@ -712,7 +728,6 @@ cp.spawnSync = function (cmd, args, ...rest) {
       /"reset"/,
       /"stash"/,
       /"rm"/,
-      /"--abort"/,
       /--hard/,
       /"checkout",\s*"\."/,
       /"checkout",\s*"--",\s*"\."/,
@@ -720,6 +735,10 @@ cp.spawnSync = function (cmd, args, ...rest) {
     ]) {
       expect(code).not.toMatch(bad);
     }
+    // The only abort is git's own way back from a merge or a rebase that hit a conflict: git([joinMode, "--abort"]).
+    expect([...code.matchAll(/"--abort"/g)]).toHaveLength(1);
+    expect(code).toContain('git([joinMode, "--abort"])');
+    expect(code).toMatch(/joinMode = options\.rebase \? "rebase" : options\.merge \? "merge" : ""/);
     const checkout = [...code.matchAll(/git\(\["checkout"[^\]]*\]/g)].map((m) => m[0]);
     // Each checkout restores exactly one named list of tracked files: the ones you chose to discard, the ones set aside
     // for the three-way merge (both listed in the snapshot first), and the half-applied ones of an update that was killed.
@@ -728,6 +747,7 @@ cp.spawnSync = function (cmd, args, ...rest) {
       'git(["checkout", "HEAD", "--", ...lockGenerated]',
       'git(["checkout", "HEAD", "--", ...localChanged]',
       'git(["checkout", "HEAD", "--", ...heldBack]',
+      'git(["checkout", "HEAD", "--", ...half]',
     ]);
     // Deleting anything (the snapshot housekeeping, Undo) lives in its own file, confined to backup/update-<UTC>/.
     const housekeeping = fs.readFileSync(
@@ -961,5 +981,463 @@ describe("update-root: package-lock.json written by setup is not an edit of the 
     expect(r.code).toBe(2);
     expect(r.text).not.toMatch(/package-lock\.json[^\n]*tracked/);
     expect(fs.readFileSync(path.join(w.root, "src/app.txt"), "utf8")).toBe("mine\n");
+  });
+});
+
+/* ---------------------------------------------------------------- diverged, remotes, tokens, setup -- */
+
+const IDENTITY = {
+  GIT_AUTHOR_NAME: "owner",
+  GIT_AUTHOR_EMAIL: "owner@users.noreply.github.com",
+  GIT_COMMITTER_NAME: "owner",
+  GIT_COMMITTER_EMAIL: "owner@users.noreply.github.com",
+  GIT_CONFIG_NOSYSTEM: "1",
+};
+/** Runs `fn` with these variables set in this process (git inherits them), then puts every one back. */
+async function withEnv<T = any>(
+  vars: Record<string, string | undefined>,
+  fn: () => Promise<T> | T,
+): Promise<T> {
+  const old: Record<string, string | undefined> = {};
+  for (const [k, v] of Object.entries(vars)) {
+    old[k] = process.env[k];
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  try {
+    return await fn();
+  } finally {
+    for (const [k, v] of Object.entries(old)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+}
+const flat = (text: string) => text.replace(/\n\s+/g, " ");
+const localCommit = (root: string, rel: string, text: string) => {
+  write(root, rel, text);
+  git(root, "add", "-A");
+  git(root, "commit", "-m", "feat: mine");
+};
+const treeState = (root: string) => git(root, "status", "--porcelain");
+
+describe("update-root: your commits and GitHub's both moved", () => {
+  it("is refused by default (exit 3), names --merge and --rebase, and changes nothing", async () => {
+    owned(w.root);
+    localCommit(w.root, "src/local.txt", "mine\n");
+    w.push(() => write(w.pusher, "src/app.txt", "two\n"));
+    const head = git(w.root, "rev-parse", "HEAD");
+    const r = await run(w.root);
+    expect(r.code).toBe(3);
+    expect(r.text).toMatch(/--merge/);
+    expect(r.text).toMatch(/--rebase/);
+    expect(git(w.root, "rev-parse", "HEAD")).toBe(head);
+    expect(fs.existsSync(path.join(w.root, "backup"))).toBe(false);
+  });
+
+  it("--merge joins GitHub into your branch, keeps your commit and your data, and names a safety ref", async () => {
+    const files = owned(w.root);
+    const before = files.map((f) => sha(path.join(w.root, f)));
+    localCommit(w.root, "src/local.txt", "mine\n");
+    const mine = git(w.root, "rev-parse", "HEAD");
+    w.push(() => write(w.pusher, "src/app.txt", "two\n"));
+    const r = await withEnv(IDENTITY, () => run(w.root, { merge: true }));
+    expect(r.code, r.text).toBe(0);
+    expect(git(w.root, "rev-list", "--parents", "-n", "1", "HEAD").split(" ").length).toBe(3);
+    expect(fs.readFileSync(path.join(w.root, "src/app.txt"), "utf8")).toBe("two\n");
+    expect(fs.readFileSync(path.join(w.root, "src/local.txt"), "utf8")).toBe("mine\n");
+    expect(git(w.root, "rev-parse", r.safetyRef)).toBe(mine);
+    expect(files.map((f) => sha(path.join(w.root, f)))).toEqual(before);
+    expect(treeState(w.root)).toBe("");
+    expect(recordFile(w.root).sourceCommit).toBe(git(w.root, "rev-parse", "HEAD"));
+  });
+
+  it("--rebase replays your commit on top of GitHub", async () => {
+    owned(w.root);
+    localCommit(w.root, "src/local.txt", "mine\n");
+    w.push(() => write(w.pusher, "src/app.txt", "two\n"));
+    const upstream = git(w.pusher, "rev-parse", "HEAD");
+    const r = await withEnv(IDENTITY, () => run(w.root, { rebase: true }));
+    expect(r.code, r.text).toBe(0);
+    expect(git(w.root, "rev-parse", "HEAD~1")).toBe(upstream);
+    expect(fs.readFileSync(path.join(w.root, "src/local.txt"), "utf8")).toBe("mine\n");
+    expect(git(w.root, "rev-parse", r.safetyRef)).not.toBe(git(w.root, "rev-parse", "HEAD"));
+  });
+
+  for (const mode of ["merge", "rebase"] as const) {
+    it(`a ${mode} conflict is aborted by git: HEAD, the tree and your data stay byte-identical (exit 3)`, async () => {
+      const files = owned(w.root);
+      const before = files.map((f) => sha(path.join(w.root, f)));
+      localCommit(w.root, "src/app.txt", "local\n");
+      w.push(() => write(w.pusher, "src/app.txt", "upstream\n"));
+      const head = git(w.root, "rev-parse", "HEAD");
+      const r = await withEnv(IDENTITY, () => run(w.root, { [mode]: true }));
+      expect(r.code, r.text).toBe(3);
+      expect(flat(r.text)).toMatch(new RegExp(`${mode} stopped`));
+      expect(flat(r.text)).toMatch(/refs\/friday\/pre-update-/);
+      expect(git(w.root, "rev-parse", "HEAD")).toBe(head);
+      expect(fs.readFileSync(path.join(w.root, "src/app.txt"), "utf8")).toBe("local\n");
+      expect(treeState(w.root)).toBe("");
+      for (const busy of ["MERGE_HEAD", "rebase-merge", "rebase-apply"]) {
+        expect(fs.existsSync(path.join(w.root, ".git", busy)), busy).toBe(false);
+      }
+      expect(git(w.root, "rev-parse", r.safetyRef)).toBe(head);
+      expect(files.map((f) => sha(path.join(w.root, f)))).toEqual(before);
+    });
+  }
+
+  it("never invents an identity: with no user.name and user.email a merge is refused before anything changes", async () => {
+    localCommit(w.root, "src/local.txt", "mine\n");
+    w.push(() => write(w.pusher, "src/app.txt", "two\n"));
+    const head = git(w.root, "rev-parse", "HEAD");
+    const empty = path.join(w.base, "empty.gitconfig");
+    fs.writeFileSync(empty, "");
+    const r = await withEnv(
+      {
+        GIT_CONFIG_GLOBAL: empty,
+        GIT_CONFIG_NOSYSTEM: "1",
+        EMAIL: undefined,
+        GIT_AUTHOR_NAME: undefined,
+        GIT_AUTHOR_EMAIL: undefined,
+        GIT_COMMITTER_NAME: undefined,
+        GIT_COMMITTER_EMAIL: undefined,
+      },
+      () => run(w.root, { merge: true }),
+    );
+    expect(r.code).toBe(2);
+    expect(flat(r.text)).toMatch(/no user\.name and user\.email/);
+    expect(git(w.root, "rev-parse", "HEAD")).toBe(head);
+    expect(fs.existsSync(path.join(w.root, "backup"))).toBe(false);
+  });
+
+  it("a rebase refuses tracked edits unless --discard-local; a merge refuses edits in the way", async () => {
+    localCommit(w.root, "src/local.txt", "mine\n");
+    w.push(() => write(w.pusher, "src/app.txt", "two\n"));
+    write(w.root, "src/app.txt", "my edit\n");
+    const r = await withEnv(IDENTITY, () => run(w.root, { rebase: true, keepLocal: true }));
+    expect(r.code).toBe(2);
+    expect(fs.readFileSync(path.join(w.root, "src/app.txt"), "utf8")).toBe("my edit\n");
+    const m = await withEnv(IDENTITY, () => run(w.root, { merge: true, keepLocal: true }));
+    expect(m.code).toBe(2);
+    const ok = await withEnv(IDENTITY, () => run(w.root, { merge: true, discardLocal: true }));
+    expect(ok.code, ok.text).toBe(0);
+    expect(fs.readFileSync(path.join(w.root, "src/app.txt"), "utf8")).toBe("two\n");
+    expect(fs.readFileSync(path.join(ok.snapshot, "local-files", "src", "app.txt"), "utf8")).toBe(
+      "my edit\n",
+    );
+  });
+
+  it("the console asks which way when neither flag is given, and 3 stops", async () => {
+    localCommit(w.root, "src/local.txt", "mine\n");
+    w.push(() => write(w.pusher, "src/app.txt", "two\n"));
+    const head = git(w.root, "rev-parse", "HEAD");
+    const stop = await run(w.root, {}, { canAsk: () => true, ask: async () => "3" });
+    expect(stop.code).toBe(3);
+    expect(git(w.root, "rev-parse", "HEAD")).toBe(head);
+    const merge = await withEnv(IDENTITY, () =>
+      run(w.root, {}, { canAsk: () => true, ask: async () => "1" }),
+    );
+    expect(merge.code, merge.text).toBe(0);
+    expect(merge.join).toBe("merge");
+  });
+
+  it("the app panel never gets the question (no --merge from there): it is refused with the options", async () => {
+    localCommit(w.root, "src/local.txt", "mine\n");
+    w.push(() => write(w.pusher, "src/app.txt", "two\n"));
+    const r = await run(w.root, { fromApp: true }, { canAsk: () => true, ask: async () => "1" });
+    expect(r.code).toBe(3);
+  });
+});
+
+describe("update-root: the remote is chosen by what it points at", () => {
+  it("a renamed remote is the same repository and is fast-forwarded", async () => {
+    git(w.root, "remote", "rename", "origin", "upstream");
+    w.push(() => write(w.pusher, "src/app.txt", "two\n"));
+    const r = await run(w.root);
+    expect(r.code, r.text).toBe(0);
+    expect(r.remoteName).toBe("upstream");
+    expect(fs.readFileSync(path.join(w.root, "src/app.txt"), "utf8")).toBe("two\n");
+  });
+
+  it("with a fork as origin and the official repository as upstream, upstream is used", async () => {
+    const fork = path.join(w.base, "fork.git");
+    git(w.base, "clone", "--bare", w.origin, fork);
+    git(w.root, "remote", "rename", "origin", "upstream");
+    git(w.root, "remote", "add", "origin", fork);
+    w.push(() => write(w.pusher, "src/app.txt", "official\n"));
+    const r = await run(w.root);
+    expect(r.code, r.text).toBe(0);
+    expect(r.remoteName).toBe("upstream");
+    expect(fs.readFileSync(path.join(w.root, "src/app.txt"), "utf8")).toBe("official\n");
+  });
+
+  it("none matching: every remote is named and --remote / --remote-name is offered; --remote-name picks one", async () => {
+    const other = path.join(w.base, "other.git");
+    git(w.base, "clone", "--bare", w.origin, other);
+    git(w.root, "remote", "set-url", "origin", other);
+    const r = await run(w.root);
+    expect(r.code).toBe(2);
+    expect(r.remoteMismatch).toBeTruthy();
+    const two = path.join(w.base, "two.git");
+    git(w.base, "clone", "--bare", w.origin, two);
+    git(w.root, "remote", "add", "extra", two);
+    const named = await run(w.root);
+    expect(named.code).toBe(2);
+    expect(flat(named.text)).toMatch(/None of this folder's remotes/);
+    expect(flat(named.text)).toMatch(/--remote-name/);
+    const picked = await run(w.root, { remoteName: "extra", remote: two });
+    expect(picked.code, picked.text).toBe(0);
+    const missing = await run(w.root, { remoteName: "nope" });
+    expect(missing.code).toBe(2);
+    expect(flat(missing.text)).toMatch(/no remote named nope/);
+  });
+
+  it("pure: parseRemotes, selectRemote and the fetch plan (no git, runs everywhere)", () => {
+    const remotes = upd.parseRemotes(
+      "origin\thttps://github.com/me/fork.git (fetch)\norigin\thttps://github.com/me/fork.git (push)\nupstream\tgit@github.com:devendrarj25/FRIDAY-AI-ASSISTANT.git (fetch)\nupstream\tgit@github.com:devendrarj25/FRIDAY-AI-ASSISTANT.git (push)\n",
+    );
+    expect(remotes.map((r: { name: string }) => r.name)).toEqual(["origin", "upstream"]);
+    expect(upd.selectRemote(remotes, identity.REPOSITORY).name).toBe("upstream");
+    expect(upd.selectRemote(remotes, "https://github.com/me/fork").name).toBe("origin");
+    expect(upd.selectRemote(remotes, "https://github.com/x/y")).toBeNull();
+    expect(upd.selectRemote(remotes, "x", "origin").name).toBe("origin");
+    const ssh = { name: "origin", url: "git@github.com:o/r.git" };
+    // a token cannot travel over ssh: the explicit https URL of the same repository is fetched instead
+    expect(upd.fetchPlan(ssh, "ghp_token_value")).toMatchObject({
+      from: "https://github.com/o/r.git",
+      viaUrl: true,
+    });
+    expect(upd.fetchPlan(ssh, "")).toMatchObject({ from: "origin", viaUrl: false, ssh: true });
+    expect(upd.fetchPlan({ name: "origin", url: "https://github.com/o/r.git" }, "t")).toMatchObject(
+      { from: "origin", viaUrl: false },
+    );
+    expect(upd.fetchPlan({ name: "origin", url: "/tmp/o.git" }, "t")).toMatchObject({
+      from: "origin",
+    });
+    expect(upd.githubRepoOf("ssh://git@github.com/o/r/")).toBe("o/r");
+    expect(upd.githubRepoOf("https://gitlab.com/o/r")).toBe("");
+  });
+
+  it("pure: a failed apply puts back only files that are not your edits", () => {
+    expect(upd.halfApplied(["a", "b", "c"], ["b"])).toEqual(["a", "c"]);
+    expect(upd.halfApplied([], ["b"])).toEqual([]);
+  });
+});
+
+describe("update-root: the saved Settings source, the token and the events", () => {
+  it("reads only the non-secret keys of the saved Settings source", () => {
+    write(
+      w.root,
+      "config/github.json",
+      JSON.stringify({
+        repo: "me/fork",
+        branch: "dev",
+        token: "ghp_SHOULD_NOT_BE_READ",
+        autoCheck: true,
+      }),
+    );
+    const saved = upd.readSavedSource(w.root);
+    expect(saved).toMatchObject({ repo: "me/fork", branch: "dev", autoCheck: true });
+    expect(JSON.stringify(saved)).not.toContain("ghp_");
+    expect(Object.keys(saved).sort()).toEqual(
+      ["autoCheck", "autoDownload", "branch", "channel", "metered", "repo"].sort(),
+    );
+    expect(upd.readSavedSource(path.join(w.base, "nothing-here")).repo).toBe("");
+  });
+
+  it("a saved fork steers a run that names no remote: the official origin is then the mismatch", async () => {
+    write(w.root, "config/github.json", JSON.stringify({ repo: "me/fork" }));
+    const r = await upd.updateRoot(
+      { root: w.root },
+      {
+        out: () => {},
+        isRunning: () => false,
+        runNpm: () => 0,
+        width: () => 79,
+        sleep: async () => {},
+      },
+    );
+    expect(r.code).toBe(2);
+    expect(r.remoteMismatch.expected).toBe("https://github.com/me/fork");
+  });
+
+  it("a private repository from a console: a hidden token is asked, kept in memory, sent only in the scoped header", async () => {
+    const TOKEN = "github_pat_ONLYFORTHISTEST0123456789";
+    const basic = Buffer.from(`x-access-token:${TOKEN}`).toString("base64");
+    const seenAuth: string[] = [];
+    const server = http.createServer((req, res) => {
+      const a = req.headers.authorization;
+      if (!a) {
+        res.writeHead(401, { "www-authenticate": 'Basic realm="x"' });
+        res.end();
+        return;
+      }
+      seenAuth.push(a);
+      res.writeHead(404);
+      res.end("not found");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const url = `${base}/o/r.git`;
+    git(w.root, "remote", "set-url", "origin", url);
+    const asked: string[] = [];
+    try {
+      const r = await withEnv(
+        {
+          GIT_CONFIG_COUNT: "1",
+          GIT_CONFIG_KEY_0: "credential.helper",
+          GIT_CONFIG_VALUE_0: "",
+          GCM_INTERACTIVE: "never",
+        },
+        () =>
+          run(
+            w.root,
+            { remote: url },
+            {
+              canAsk: () => true,
+              askHidden: async (q: string) => {
+                asked.push(q);
+                return TOKEN;
+              },
+              hosts: { web: base, api: base },
+              fetch: async () => ({ status: 200, headers: { get: () => null } }),
+            },
+          ),
+      );
+      expect(asked.length).toBe(1);
+      // git sent the header the environment carried (Basic x-access-token:<token>), only to this host
+      expect(seenAuth.length).toBeGreaterThan(0);
+      expect(seenAuth.every((a) => a === `Basic ${basic}`)).toBe(true);
+      expect(r.code).toBe(1);
+      for (const form of [TOKEN, basic]) {
+        expect(r.text.includes(form)).toBe(false);
+        expect(fs.readFileSync(path.join(w.root, ".git", "config"), "utf8").includes(form)).toBe(
+          false,
+        );
+        const sys = path.join(w.root, "system");
+        if (fs.existsSync(sys)) {
+          for (const f of fs.readdirSync(sys, { withFileTypes: true })) {
+            if (f.isFile()) {
+              expect(fs.readFileSync(path.join(sys, f.name), "utf8").includes(form)).toBe(false);
+            }
+          }
+        }
+      }
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it("the advice without a console names the console and never a token; the auth test is exact", () => {
+    const advice = upd.fetchFailureAdvice(
+      "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+      "main",
+    );
+    expect(advice).toMatch(/asks for a read-only token/);
+    expect(advice).toMatch(/never reads or stores a token and never uses GITHUB_TOKEN/);
+    expect(upd.authFailure("fatal: Authentication failed for 'x'")).toBe(true);
+    expect(upd.authFailure("connection reset")).toBe(false);
+  });
+
+  it("failure wording: 5xx, repository not found, 403 SSO and the ssh key each have their own sentence", () => {
+    const five = upd.fetchFailureAdvice(
+      "fatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 503",
+      "main",
+    );
+    expect(five).toMatch(/server error \(5xx\)/);
+    expect(five).toMatch(/few minutes/);
+    expect(
+      upd.fetchFailureAdvice("fatal: repository 'https://github.com/o/r/' not found", "main"),
+    ).toMatch(/no repository at this address/);
+    const sso = upd.fetchFailureAdvice(
+      "fatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 403",
+      "main",
+    );
+    expect(sso).toMatch(/SSO/);
+    expect(sso).toMatch(/repo scope/);
+    expect(
+      upd.fetchFailureAdvice("git@github.com: Permission denied (publickey).", "main", {
+        ssh: true,
+      }),
+    ).toMatch(/ssh key/);
+    for (const text of [five, sso]) expect(text).not.toMatch(/skipped|optional|offered/i);
+  });
+
+  it("--check with your tracked edits previews instead of refusing, and says which flag the real run needs", async () => {
+    write(w.root, "src/app.txt", "my edit\n");
+    w.push(() => write(w.pusher, "src/app.txt", "two\n"));
+    const r = await run(w.root, { check: true });
+    expect(r.code, r.text).toBe(0);
+    expect(flat(r.text)).toMatch(/1 of them also change upstream/);
+    expect(flat(r.text)).toMatch(/--keep-local/);
+    expect(fs.readFileSync(path.join(w.root, "src/app.txt"), "utf8")).toBe("my edit\n");
+    const real = await run(w.root);
+    expect(real.code).toBe(2);
+  });
+
+  it("--build with a failed npm ci does not build, ends with code 7, names the setup command and no installer row", async () => {
+    w.push(() => write(w.pusher, "package.json", '{"name":"x","version":"1.0.1"}\n'));
+    const calls: string[][] = [];
+    const r = await run(
+      w.root,
+      { build: true },
+      {
+        runNpm: async (args: string[]) => {
+          calls.push(args);
+          return args[0] === "ci" ? 1 : 0;
+        },
+      },
+    );
+    expect(calls).toEqual([["ci"]]);
+    expect(r.code).toBe(7);
+    expect(r.pendingSetup).toContain("npm ci");
+    expect(flat(r.text)).toMatch(/build was not started because npm ci failed/);
+    expect(flat(r.text)).toMatch(/npm run setup, then npm run update:root:build/);
+    expect(r.text).not.toMatch(/then\s+run release/);
+    expect(recordFile(w.root).pendingSetup).toContain("npm ci");
+  });
+
+  it("changed Python requirements: the next row names npm run setup:python and the closing line says what is still to do", async () => {
+    w.push(() => write(w.pusher, "kernel/requirements.txt", "fastapi\n"));
+    const r = await run(w.root);
+    expect(r.code).toBe(0);
+    expect(flat(r.text)).toMatch(
+      /npm run setup:python \(or npm run build:win, which runs setup first\)/,
+    );
+    expect(flat(r.text)).toMatch(/Still to do: npm run setup:python/);
+  });
+
+  it("--json-events prints one JSON object per line, ends with the result, and holds no secret and no outside path", () => {
+    w.push(() => write(w.pusher, "src/app.txt", "two\n"));
+    const r = cli(w.root, ["--json-events", "--check"], {
+      GITHUB_TOKEN: ENV_DECOY,
+    });
+    expect(r.status, r.stderr).toBe(0);
+    const lines = r.stdout.split(/\r?\n/).filter(Boolean);
+    expect(lines.length).toBeGreaterThan(3);
+    const events = lines.map((l: string) => JSON.parse(l));
+    expect(events.some((e: { type: string }) => e.type === "step")).toBe(true);
+    expect(events.some((e: { type: string }) => e.type === "row")).toBe(true);
+    expect(events[events.length - 1]).toMatchObject({ type: "result", code: 0 });
+    expect(r.stdout).not.toContain("ghp_from_the_environment");
+    expect(r.stdout).not.toContain(w.root);
+    expect(r.stdout).not.toContain("[FRIDAY]");
+  });
+
+  it("a fetch that fails is tried once more after a short wait", async () => {
+    const gone = path.join(w.base, "gone.git");
+    git(w.root, "remote", "set-url", "origin", gone);
+    const waits: number[] = [];
+    const r = await run(
+      w.root,
+      { remote: gone },
+      {
+        sleep: async (ms: number) => {
+          waits.push(ms);
+        },
+      },
+    );
+    expect(r.code).toBe(1);
+    expect(waits).toEqual([2000]);
   });
 });

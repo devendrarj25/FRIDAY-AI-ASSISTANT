@@ -12,7 +12,13 @@ import {
   stageOf,
   type AccessKind,
 } from "../../src/components/friday/settings/updates/shared";
-import { describeRootResult, lockHolderText } from "../../src/lib/friday/root-update";
+import {
+  describeRootResult,
+  lockHolderText,
+  restartNeeded,
+  editGroups,
+  policyChoice,
+} from "../../src/lib/friday/root-update";
 import { UpdateProgress } from "../../src/components/friday/settings/updates/UpdateProgress";
 import { UpdatesProvider } from "../../src/components/friday/settings/updates/UpdatesContext";
 import { RootTab } from "../../src/components/friday/settings/updates/RootTab";
@@ -323,25 +329,294 @@ describe("the folder tab and the alerts, rendered with a fake controller", () =>
     expect(out).not.toMatch(/disabled=""[^>]*>[^<]*<svg[^>]*><\/svg> Update the folder</);
   });
 
-  it("a folder with no Git checkout says why, and the update buttons stay visible but off", () => {
+  const rootOf = (status: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
+    available: true,
+    status,
+    load: "ready",
+    error: null,
+    run: null,
+    result: null,
+    running: false,
+    cancelling: false,
+    zip: null,
+    refresh: () => undefined,
+    ...extra,
+  });
+  const resultOf = (result: Record<string, unknown>, check = false, text = "done") => ({
+    result,
+    check,
+    text,
+    log: [],
+    op: check ? "check" : "apply",
+  });
+  const buttons = (html: string) =>
+    [...html.matchAll(/<button\b[^>]*>[\s\S]*?<\/button>/g)].map((m) => m[0]);
+  const isOff = (b: string) => /\sdisabled=""/.test(b);
+  const button = (html: string, label: string) => buttons(html).find((b) => b.includes(label));
+
+  it("an installed app explains itself, points to Install new EXE, and keeps every folder button visible but off", () => {
     const out = render(
       fake({
-        root: {
-          available: true,
-          status: { root: "C:/Program Files/FRIDAY", isCheckout: false },
-          load: "ready",
-          error: null,
-          run: null,
-          result: null,
-          running: false,
-          refresh: () => undefined,
-        },
+        root: rootOf({ root: "C:/FRIDAY", isCheckout: false, packaged: true, sourceFolder: false }),
+      }),
+      "root",
+    );
+    expect(out).toContain("installed app");
+    expect(out).toContain("This is an installed FRIDAY.");
+    expect(out).toContain("Install new EXE");
+    expect(out).toContain("release installer");
+    for (const label of ["Check the folder", "Update the folder", "Update the folder and build"]) {
+      const b = buttons(out).find((x) => x.endsWith(`${label}</button>`));
+      expect(b, label).toBeDefined();
+      expect(isOff(b!), label).toBe(true);
+      expect(b!, label).toContain('aria-describedby="root-update-reason"');
+    }
+    expect(out).toContain('id="root-update-reason"');
+    // No source chooser: the folder route has nothing to unpack here.
+    expect(out).not.toContain("A zip I downloaded");
+  });
+
+  it("a downloaded source folder offers GitHub or a zip, keeps its buttons on, and a Git checkout shows its fixed source", () => {
+    const out = render(
+      fake({
+        root: rootOf({ root: "C:/FRIDAY", isCheckout: false, packaged: false, sourceFolder: true }),
       }),
       "root",
     );
     expect(out).toContain("no Git checkout");
-    expect(out).toContain("Install new EXE");
-    expect(out).toContain("disabled");
+    expect(out).toContain("Where the newest FRIDAY comes from");
+    expect(out).toContain('role="radiogroup"');
+    expect(out).toContain('aria-labelledby="root-source-label"');
+    expect(out).toContain("GitHub");
+    expect(out).toContain("A zip I downloaded");
+    expect(isOff(button(out, "Check the folder")!)).toBe(false);
+    const update = buttons(out).filter((b) => b.includes("Update the folder"));
+    expect(update.length).toBe(2);
+    expect(update.every((b) => !isOff(b))).toBe(true);
+    const checkout = render(fake({}), "root");
+    expect(checkout).toContain("Git (this checkout)");
+    expect(checkout).not.toContain("A zip I downloaded");
+  });
+
+  it("choosing the zip needs the native file dialog first, and shows the file by name only", () => {
+    const local = rootOf(
+      { root: "C:/FRIDAY", isCheckout: false, sourceFolder: true },
+      {
+        zip: { ok: true, id: "abc", name: "FRIDAY-AI-ASSISTANT-main.zip", bytes: 5 * 1024 * 1024 },
+      },
+    );
+    // The chosen source is state inside the tab; a zip already held shows its name and a second button.
+    const out = render(fake({ root: local }), "root");
+    expect(out).toContain("Where the newest FRIDAY comes from");
+    expect(out).not.toContain("abc");
+  });
+
+  it("a Git checkout offers the three outcomes for the owner's edits, a branch list, and the access row with no token shown", () => {
+    const out = render(
+      fake({
+        config: { hasUpdateToken: true },
+        tokenTest: { ok: true, valid: true, message: "The token is accepted." },
+        root: rootOf({
+          root: "C:/FRIDAY",
+          isCheckout: true,
+          branch: "main",
+          branches: ["main", "next"],
+          head: "abcdef1234567890",
+          remote: "https://github.com/someone/fork",
+          remoteOfficial: false,
+          connected: { repo: "devendrarj25/FRIDAY-AI-ASSISTANT", branch: "main" },
+          dirtyFiles: [],
+        }),
+      }),
+      "root",
+    );
+    for (const label of [
+      "Merge my edits in",
+      "Stop if my edits clash",
+      "Replace my edits with GitHub&#x27;s",
+    ]) {
+      expect(out, label).toContain(label);
+    }
+    expect(out).toContain('aria-labelledby="root-policy-label"');
+    expect(out).toContain('id="root-branch"');
+    expect(out).toContain("<option");
+    expect(out).toContain("Update from this repository");
+    expect(out).toContain("token saved, encrypted");
+    expect(out).toContain("The token is accepted.");
+    expect(out).toContain("Test the token");
+    expect(out).toContain("Open Repository and token");
+    expect(out).toContain("Build the EXE");
+  });
+
+  it("a check shows what will change, which edits stay and which overlap, and the policy that applies", () => {
+    const out = render(
+      fake({
+        root: rootOf(
+          { root: "C:/FRIDAY", isCheckout: true, branch: "main", head: "abc", dirtyFiles: [] },
+          {
+            result: resultOf(
+              {
+                code: 0,
+                changedFiles: [
+                  { path: "src/a.ts", state: "M" },
+                  { path: "electron/main.cjs", state: "M" },
+                ],
+                localChanged: ["src/a.ts", "notes.md"],
+                overlap: ["src/a.ts"],
+              },
+              true,
+              "2 new commit(s) are on GitHub and 2 file(s) would change. Nothing was changed yet.",
+            ),
+          },
+        ),
+      }),
+      "root",
+    );
+    expect(out).toContain("Will change (2)");
+    expect(out).toContain("Your edits that stay untouched (1)");
+    expect(out).toContain("Your edits that overlap (1)");
+    expect(out).toContain("notes.md");
+    expect(out).toContain("Merge: your edits are merged in");
+    expect(out).toContain('aria-label="Your edits that overlap"');
+    expect(out).toContain('tabindex="0"');
+  });
+
+  it("after an update that changed the program, the next steps say restart and build, and offer both buttons", () => {
+    const out = render(
+      fake({
+        root: rootOf(
+          { root: "C:/FRIDAY", isCheckout: true, branch: "main", head: "abc", dirtyFiles: [] },
+          {
+            result: resultOf({
+              code: 0,
+              snapshot: "backup/update-1",
+              changedFiles: [{ path: "electron/main.cjs", state: "M" }],
+              pendingSetup: ["npm ci"],
+            }),
+          },
+        ),
+      }),
+      "root",
+    );
+    expect(out).toContain("Next steps");
+    expect(out).toContain("Restart FRIDAY: the program files changed");
+    expect(out).toContain("Restart FRIDAY now");
+    expect(out).toContain("Build the EXE");
+    expect(out).toContain("Run the missing setup");
+    expect(out).toContain("Take this update back");
+    const content = render(
+      fake({
+        root: rootOf(
+          { root: "C:/FRIDAY", isCheckout: true, branch: "main", head: "abc", dirtyFiles: [] },
+          {
+            result: resultOf({
+              code: 0,
+              snapshot: "s",
+              changedFiles: [{ path: "skills/x.md", state: "A" }],
+            }),
+          },
+        ),
+      }),
+      "root",
+    );
+    expect(content).toContain("No restart is needed");
+    expect(content).not.toContain("Restart FRIDAY now");
+  });
+
+  it("a failed build keeps the output, a Copy button and a Build again path; a token problem jumps to the Repository tab", () => {
+    const failed = render(
+      fake({
+        root: rootOf(
+          { root: "C:/FRIDAY", isCheckout: true, branch: "main", head: "abc", dirtyFiles: [] },
+          {
+            result: {
+              ...resultOf(
+                {
+                  code: 1,
+                  built: false,
+                  buildCode: 1,
+                  phase: "sources-updated-build-failed",
+                  buildLogTail: ["error: no vite"],
+                },
+                false,
+                "The folder was updated, but the build failed (exit 1).",
+              ),
+              log: ["error: no vite"],
+            },
+          },
+        ),
+      }),
+      "root",
+    );
+    expect(failed).toContain("Build output");
+    expect(failed).toContain("error: no vite");
+    expect(failed).toContain("Copy");
+    expect(failed).toContain('aria-live="off"');
+    expect(failed).toContain("Retry");
+    const token = render(
+      fake({
+        root: rootOf(
+          { root: "C:/FRIDAY", isCheckout: false, sourceFolder: true },
+          { result: resultOf({ code: 2, needsToken: true }, true, "needs a token") },
+        ),
+      }),
+      "root",
+    );
+    expect(token).toContain("Save a token");
+    expect(token).toContain("This repository needs a read-only token");
+  });
+
+  it("while running, Cancel shows a cancelling state and the steps are announced politely", () => {
+    const out = render(
+      fake({
+        root: rootOf(
+          { root: "C:/FRIDAY", isCheckout: true, branch: "main", head: "abc", dirtyFiles: [] },
+          {
+            running: true,
+            cancelling: true,
+            run: {
+              op: "apply",
+              step: 3,
+              steps: 8,
+              text: "Downloading",
+              stepTexts: { 3: "Downloading" },
+              rows: [],
+              fetch: { phase: "Downloading", percent: 40 },
+              log: [],
+            },
+          },
+        ),
+      }),
+      "root",
+    );
+    expect(out).toContain("Cancelling… the last step cannot be stopped");
+    expect(out).toContain('role="progressbar"');
+    expect(out).toContain('aria-valuenow="40"');
+    expect(out).toContain("Step 3 of 8: Downloading");
+    expect(out).toContain('aria-live="polite"');
+  });
+
+  it("describeRootResult never turns an unknown head into zero counts, and says a failed build is not 'nothing changed'", () => {
+    expect(describeRootResult({ code: 0, unknownHead: true }, true)).toMatch(/unknown/);
+    expect(describeRootResult({ code: 0, unknownHead: true }, true)).not.toMatch(/\b0\b/);
+    expect(
+      describeRootResult({ code: 0, newestCommit: "a".repeat(40), currentCommit: "" }, true),
+    ).toMatch(/newer commit exists \(aaaaaaaaaaaa\).*unknown commit.*Nothing was changed yet/);
+    expect(describeRootResult({ code: 0, commitsAhead: 2, changedCount: 5 }, true)).toBe(
+      "2 new commit(s) are on GitHub and 5 file(s) would change. Nothing was changed yet.",
+    );
+    expect(describeRootResult({ code: 2, needsToken: true }, true)).toMatch(
+      /Save a read-only token in Settings/,
+    );
+    expect(describeRootResult({ code: 2, packagedInstall: true }, false)).toMatch(
+      /Install new EXE/,
+    );
+    const failed = describeRootResult(
+      { code: 1, built: false, buildCode: 3, phase: "sources-updated-build-failed" },
+      false,
+    );
+    expect(failed).toMatch(/updated, but the build failed \(exit 3\)/);
+    expect(failed).not.toMatch(/Nothing was changed/);
   });
 
   it("another update holding the lock shows a banner and names the holder", () => {
@@ -369,5 +644,67 @@ describe("the folder tab and the alerts, rendered with a fake controller", () =>
     expect(out).toContain("this PC looks offline");
     expect(out).toContain("HTTP 403");
     expect(out).toContain("Retry");
+  });
+});
+
+describe("the folder update's pure helpers", () => {
+  it("restart is needed only when the program's own folders changed", () => {
+    expect(restartNeeded({ changedFiles: [{ path: "electron/main.cjs", state: "M" }] })).toBe(true);
+    expect(restartNeeded({ changedFiles: [{ path: "kernel/router.py", state: "M" }] })).toBe(true);
+    expect(restartNeeded({ changedFiles: [{ path: "skills/a.md", state: "A" }] })).toBe(false);
+    expect(restartNeeded({})).toBe(false);
+  });
+  it("the three outcomes for the owner's edits map to the engine's flags", () => {
+    expect(policyChoice("merge")).toEqual({ keepLocal: true, discardLocal: false });
+    expect(policyChoice("stop")).toEqual({ keepLocal: false, discardLocal: false });
+    expect(policyChoice("replace")).toEqual({ keepLocal: false, discardLocal: true });
+    expect(editGroups({ localChanged: ["a", "b"], overlap: ["b"] })).toEqual({
+      untouched: ["a"],
+      overlap: ["b"],
+    });
+  });
+});
+
+describe("the folder tab's source contract", () => {
+  const tab = read("src/components/friday/settings/updates/RootTab.tsx");
+  const hook = read("src/components/friday/settings/updates/useRootUpdate.ts");
+  it("uses only the shared components and tokens, no window.confirm, and re-reads the status on focus without a timer", () => {
+    expect(tab).not.toMatch(/window\.confirm/);
+    expect(tab).toContain("<AlertDialog");
+    expect(tab).toContain('addEventListener("focus"');
+    expect(tab).not.toMatch(/setInterval|setTimeout/);
+    expect(tab).toContain("aria-describedby");
+    expect(read("src/components/friday/settings/updates/RootSource.tsx")).toContain("RadioGroup");
+  });
+  it("the page never holds a zip path: it keeps an opaque id and sends zipId, never zip", () => {
+    expect(hook).toContain("rootUpdatePickZip");
+    expect(tab).toContain("zipId: root.zip?.id");
+    expect(tab).not.toMatch(/\bzip:\s/);
+    expect(read("src/lib/friday/root-update.ts")).not.toMatch(/\bzip\?:\s*string/);
+  });
+  it("Cancel has a cancelling state that clears when the job ends, and a build is a job of its own", () => {
+    expect(hook).toContain("setCancelling(true)");
+    expect(hook).toContain("setCancelling(false)");
+    expect(hook).toContain('job("build"');
+  });
+});
+
+describe("a release with no checksum can be installed only by an explicit Install anyway", () => {
+  const read = (rel: string) => readFileSync(resolve(import.meta.dirname, "../..", rel), "utf8");
+
+  it("the hook keeps the file, offers the control, and sends acceptUnverified only from it", () => {
+    const hook = read("src/components/friday/settings/updates/useUpdateInstalls.ts");
+    expect(hook).toContain("acceptUnverified = false");
+    expect(hook).toContain("acceptUnverified,");
+    expect(hook).toContain("setUnverified({");
+    // The ordinary paths never send true.
+    expect(hook.match(/acceptUnverified: false/g)?.length).toBeGreaterThanOrEqual(1);
+    const tab = read("src/components/friday/settings/updates/InstallTab.tsx");
+    expect(tab).toContain("Install anyway");
+    expect(tab).toContain("c.installAnyway()");
+    expect(tab).toContain("Checked by SHA-256");
+    // The native question stays main's: the page's flag alone installs nothing.
+    const main = read("electron/main.cjs");
+    expect(main).toContain('kind: "unverified"');
   });
 });

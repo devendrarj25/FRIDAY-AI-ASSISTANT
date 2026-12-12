@@ -65,6 +65,29 @@ function copyFileWithRetry(from, to, { fsApi = fs, wait = pause } = {}) {
   throw lastError;
 }
 
+/**
+ * Runs one synchronous file operation and retries it when Windows reports the file held for a moment (EPERM, EBUSY,
+ * EACCES: a scanner, the indexer, a sync client). Any other error, and the last transient one, is thrown unchanged.
+ */
+function retrySync(operation, { wait = pause } = {}) {
+  let lastError = null;
+  for (let attempt = 0; attempt <= WAITS_MS.length; attempt += 1) {
+    try {
+      return operation();
+    } catch (error) {
+      lastError = error;
+      if (!error || !TRANSIENT.has(error.code) || attempt === WAITS_MS.length) break;
+      wait(WAITS_MS[attempt]);
+    }
+  }
+  throw lastError;
+}
+
+/** rmSync (recursive, force) that waits out a held file the same way. */
+function rmWithRetry(target, { fsApi = fs, wait = pause, recursive = false } = {}) {
+  retrySync(() => fsApi.rmSync(target, { recursive, force: true }), { wait });
+}
+
 /** Largest JSON body read back to check it parses before it is backed up. */
 const MAX_PARSE_CHECK = 8 * 1024 * 1024;
 const parses = (body) => {
@@ -260,6 +283,8 @@ module.exports = {
   readJsonSafe,
   renameWithRetry,
   copyFileWithRetry,
+  retrySync,
+  rmWithRetry,
   TRANSIENT,
   WAITS_MS,
 };

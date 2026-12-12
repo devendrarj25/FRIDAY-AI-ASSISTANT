@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { EmptyState, HudPanel, LoadingState } from "@/components/friday/ui";
 import { ErrorState } from "@/components/friday/PageStates";
 import { RepairAndRemove } from "@/components/friday/settings/RepairAndRemove";
+import { PortableCopies } from "./PortableCopies";
 import { KEPT_FOLDERS, when } from "./shared";
 import { useUpdates } from "./UpdatesContext";
 
@@ -18,6 +19,12 @@ export function HistoryTab() {
   const locked = c.blocked;
   const history = root.status?.record?.history ?? [];
   const snapshots = root.status?.snapshots ?? [];
+  // Release and source-update copies; folder snapshots already have their own rows (Take back) below.
+  const savedCopies = (root.status?.backups ?? []).filter((copy) => copy.kind !== "root-snapshot");
+  const kindLabel: Record<string, string> = {
+    "release-backup": "Release update",
+    "import-backup": "Source update",
+  };
   return (
     <div className="space-y-4">
       <HudPanel title="Update history" hint="Every applied update keeps a backup for rollback.">
@@ -129,6 +136,68 @@ export function HistoryTab() {
           />
         )}
       </HudPanel>
+
+      <HudPanel
+        title="Saved copies"
+        hint="Every kind of copy an update leaves, with the command that restores it from CMD (close FRIDAY first)."
+      >
+        {!root.available ? (
+          <EmptyState title="Desktop only" hint="The copies are listed by the FRIDAY desktop app." />
+        ) : root.load === "error" && !root.status ? (
+          <ErrorState
+            title="The saved copies could not be listed"
+            error={root.error}
+            onRetry={() => void root.refresh()}
+          />
+        ) : savedCopies.length || snapshots.length ? (
+          <ul className="space-y-2 text-xs">
+            {snapshots.map((snap) => (
+              <li key={snap.name} className="rounded-surface border border-border/60 p-3">
+                <p className="break-all text-foreground">backup/{snap.name}</p>
+                <p className="text-muted-foreground">Folder update · restored with Take back above</p>
+                <p className="mt-1 break-all font-mono text-muted-foreground">
+                  npm run update:backups -- --restore "backup/{snap.name}"
+                </p>
+              </li>
+            ))}
+            {savedCopies.map((copy) => (
+              <li key={copy.id} className="rounded-surface border border-border/60 p-3">
+                <p className="break-all text-foreground">{copy.id}</p>
+                <p className="text-muted-foreground">
+                  {kindLabel[copy.kind] ?? copy.kind} · {copy.created ? when(Date.parse(copy.created)) : "date unknown"} · {copy.summary}
+                </p>
+                {copy.restorable ? (
+                  <p className="mt-1 break-all font-mono text-muted-foreground">{copy.command}</p>
+                ) : null}
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!desktop || locked || !copy.restorable}
+                    onClick={() => c.restoreBackup(`${root.status?.root ?? ""}/${copy.id}`)}
+                  >
+                    <RotateCcw className="size-4" /> Restore data from this copy
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => navigator.clipboard?.writeText(copy.command)}
+                  >
+                    <Copy className="size-4" /> Copy command
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <EmptyState
+            title="No saved copies yet"
+            hint="An update saves a copy before it changes anything; it is listed here with the command that restores it."
+          />
+        )}
+      </HudPanel>
+
+      {c.portable ? <PortableCopies busy={locked} /> : null}
 
       <HudPanel
         title="Data safety"

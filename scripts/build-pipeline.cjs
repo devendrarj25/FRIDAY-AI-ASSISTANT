@@ -474,6 +474,28 @@ function writeBuildInfoBefore({ root = ROOT, version } = {}) {
   return info;
 }
 
+/**
+ * The build honours system/update.lock: while another update holds the lock (npm run update:root, the app's update, a
+ * hand-over to Setup) the build would read a folder that is being replaced, so it stops before it starts. The build an
+ * update itself runs (update:root:build) is told its holder through FRIDAY_UPDATE_LOCK_PID and goes on.
+ * Returns { ok:true } or { ok:false, message }.
+ */
+function updateLockGate(root = ROOT, env = process.env) {
+  try {
+    const status = require("../electron/update-record.cjs").lockStatus(root);
+    if (!status.held) return { ok: true };
+    if (status.pid && String(status.pid) === String(env.FRIDAY_UPDATE_LOCK_PID || "")) {
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      message: `Another FRIDAY update is running (${status.who}, process ${status.pid}). Wait for it to finish, then run the build again. Nothing was changed.`,
+    };
+  } catch {
+    return { ok: true };
+  }
+}
+
 function writeBuildInfoAfter({ root = ROOT, info, version, env = process.env } = {}) {
   const shared = require("../electron/update-record.cjs");
   try {
@@ -492,6 +514,7 @@ function writeBuildInfoAfter({ root = ROOT, info, version, env = process.env } =
         installerSha256: finalInfo.installerSha256 || "",
         installerPath: installer,
         pendingSetup: [],
+        pendingVersion: "",
         localChanges: require("./update-git.cjs").gitStateSync(root).changed,
       });
     }
@@ -3213,6 +3236,12 @@ async function main() {
     );
     return;
   }
+  const gate = updateLockGate();
+  if (!gate.ok) {
+    console.error(`${PREFIX} ${gate.message}`);
+    require("./leave.cjs").leave(2);
+    return;
+  }
   const report = await runPipeline(options);
   dropNoticeListFile();
   // The copy into the FRIDAY folder runs first, so the run record says how the whole build ended.
@@ -3325,6 +3354,7 @@ module.exports = {
   writeBuiltins,
   writeBuildInfoBefore,
   writeBuildInfoAfter,
+  updateLockGate,
   untrackedBuiltins,
   checkCustomItems,
   assertBuiltins,

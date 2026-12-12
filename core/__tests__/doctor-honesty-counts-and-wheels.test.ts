@@ -93,6 +93,25 @@ describe("the plan total names its two numbers", () => {
     expect(all).toMatch(/Plan total +download 26\.2 GB/);
     expect(all).not.toMatch(/already on this PC/);
   });
+  it("names the stages the download is made of, so the total can be traced", () => {
+    const withStages = {
+      ...plan(14.6e9, 26.3e9),
+      download: {
+        totalBytes: 14.6e9,
+        byStage: [
+          { stage: "training", bytes: 9.1e9 },
+          { stage: "exe-packs", bytes: 3.0e9 },
+          { stage: "chat", bytes: 2.5e9 },
+          { stage: "voice", bytes: 1e6 },
+        ],
+      },
+    };
+    const text = prefetch.getsLines(withStages, { width: 160 }).join("\n").replace(/\s+/g, " ");
+    expect(text).toMatch(
+      /download 14\.6 GB of 26\.3 GB \(training 9\.1 GB, exe-packs 3\.0 GB, chat 2\.5 GB\); the rest is already on this PC/,
+    );
+    expect(text).not.toMatch(/voice 0/);
+  });
 });
 
 describe("the line of the This PC block is confirmed on every path", () => {

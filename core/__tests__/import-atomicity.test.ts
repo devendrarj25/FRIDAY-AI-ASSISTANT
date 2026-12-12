@@ -60,3 +60,106 @@ describe("import transactions", () => {
 function otherPath(root: string) {
   return path.join(path.dirname(root), "outside-import");
 }
+
+describe("per-file import backup", () => {
+  it("restores only the replaced files, removes what the import created, and never removes a live top folder", () => {
+    const root = temp();
+    fs.mkdirSync(path.join(root, "config"), { recursive: true });
+    fs.writeFileSync(path.join(root, "config", "a.json"), "before");
+    fs.writeFileSync(path.join(root, "config", "owner.txt"), "owner file");
+    const saved = transaction.createFileBackup({
+      root,
+      prefix: "import",
+      files: ["config/a.json", "config/new/b.json", "../escape.txt"],
+    });
+    expect(saved.entries.map((e: { rel: string }) => e.rel)).toEqual([
+      "config/a.json",
+      "config/new/b.json",
+    ]);
+    fs.writeFileSync(path.join(root, "config", "a.json"), "after");
+    fs.mkdirSync(path.join(root, "config", "new"), { recursive: true });
+    fs.writeFileSync(path.join(root, "config", "new", "b.json"), "created");
+    // A file the owner added during the apply is not the import's and stays.
+    fs.writeFileSync(path.join(root, "config", "later.txt"), "later");
+
+    expect(transaction.restoreBackup({ root, backup: saved.backup }).ok).toBe(true);
+    expect(fs.readFileSync(path.join(root, "config", "a.json"), "utf8")).toBe("before");
+    expect(fs.existsSync(path.join(root, "config", "new"))).toBe(false);
+    expect(fs.readFileSync(path.join(root, "config", "owner.txt"), "utf8")).toBe("owner file");
+    expect(fs.readFileSync(path.join(root, "config", "later.txt"), "utf8")).toBe("later");
+  });
+
+  it("keeps a created folder that is no longer empty", () => {
+    const root = temp();
+    const saved = transaction.createFileBackup({ root, prefix: "import", files: ["pkg/x.txt"] });
+    fs.mkdirSync(path.join(root, "pkg"));
+    fs.writeFileSync(path.join(root, "pkg", "x.txt"), "x");
+    fs.writeFileSync(path.join(root, "pkg", "mine.txt"), "mine");
+    expect(transaction.restoreBackup({ root, backup: saved.backup }).ok).toBe(true);
+    expect(fs.existsSync(path.join(root, "pkg", "x.txt"))).toBe(false);
+    expect(fs.readFileSync(path.join(root, "pkg", "mine.txt"), "utf8")).toBe("mine");
+  });
+
+  it("stops before anything is copied when the free space is too small, and passes when it cannot be read", () => {
+    const root = temp();
+    const small = transaction.freeSpaceProblem({
+      root,
+      replaceBytes: 40 * 1048576,
+      incomingBytes: 40 * 1048576,
+      statfs: () => ({ bavail: 100, bsize: 1048576 }),
+    });
+    expect(small.ok).toBe(true);
+    const tight = transaction.freeSpaceProblem({
+      root,
+      replaceBytes: 90 * 1048576,
+      incomingBytes: 20 * 1048576,
+      statfs: () => ({ bavail: 100, bsize: 1048576 }),
+    });
+    expect(tight.ok).toBe(false);
+    expect(tight.error).toMatch(/free disk space/);
+    const unknown = transaction.freeSpaceProblem({
+      root,
+      replaceBytes: 1e15,
+      statfs: () => {
+        throw new Error("unsupported");
+      },
+    });
+    expect(unknown.ok).toBe(true);
+  });
+
+  it("applyImport rolls back per file, and stops on low space before a backup folder is made", async () => {
+    const root = temp();
+    const stage = temp();
+    fs.mkdirSync(path.join(root, "kernel"), { recursive: true });
+    fs.writeFileSync(path.join(root, "kernel", "keep.py"), "keep");
+    fs.writeFileSync(path.join(root, "kernel", "a.py"), "old");
+    fs.mkdirSync(path.join(stage, "kernel"), { recursive: true });
+    fs.writeFileSync(path.join(stage, "kernel", "a.py"), "new");
+    fs.writeFileSync(path.join(stage, "kernel", "b.py"), "added");
+    const scan = { id: "t", mode: "loose", contentRoot: stage, layout: "repo", githubRef: "v1" };
+    const applied = await importer.applyImport({ root, scan, builtins: null });
+    expect(applied.ok).toBe(true);
+    expect(fs.readFileSync(path.join(root, "kernel", "a.py"), "utf8")).toBe("new");
+    expect(importer.rollbackImport({ root, backup: applied.backup }).ok).toBe(true);
+    expect(fs.readFileSync(path.join(root, "kernel", "a.py"), "utf8")).toBe("old");
+    expect(fs.readFileSync(path.join(root, "kernel", "keep.py"), "utf8")).toBe("keep");
+    expect(fs.existsSync(path.join(root, "kernel", "b.py"))).toBe(false);
+
+    const real = transaction.freeSpaceProblem;
+    transaction.freeSpaceProblem = () => ({
+      ok: false,
+      error: "Not enough free disk space",
+      requiredBytes: 9,
+    });
+    try {
+      const before = fs.readdirSync(path.join(root, "backups")).length;
+      const stopped = await importer.applyImport({ root, scan, builtins: null });
+      expect(stopped.ok).toBe(false);
+      expect(stopped.error).toMatch(/free disk space/);
+      expect(fs.readdirSync(path.join(root, "backups")).length).toBe(before);
+      expect(fs.readFileSync(path.join(root, "kernel", "a.py"), "utf8")).toBe("old");
+    } finally {
+      transaction.freeSpaceProblem = real;
+    }
+  });
+});

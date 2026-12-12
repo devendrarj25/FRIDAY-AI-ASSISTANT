@@ -23,6 +23,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { isNeverPlaced } = require("./friday-contract.cjs");
 
 const JOURNAL_VERSION = 1;
 const STEPS = Object.freeze(["download", "verify", "extract", "scan", "backup", "swap", "record"]);
@@ -169,8 +170,23 @@ const PROTECTED_LOCAL = [
   /^\.git(\/|$)/,
   /^node_modules\//,
 ];
+/** Renames system/update-archive.json (and its .bak) to .stale: a baseline that no longer matches the files. */
+function setBaselineAside(root) {
+  for (const name of ["update-archive.json", "update-archive.json.bak"]) {
+    const file = path.join(root, "system", name);
+    try {
+      if (fs.existsSync(file)) fs.renameSync(file, `${file}.stale`);
+    } catch {
+      /* a locked file stays; the archive route then compares by hash and saves every replaced file */
+    }
+  }
+}
+
+// One definition of the owner's data (electron/friday-contract.cjs): the same names the importer, the archive route and the
+// CMD update protect. A release archive never places a file there, whether or not a file of that name exists yet.
 const isProtectedLocal = (dest) =>
-  PROTECTED_LOCAL.some((pattern) => pattern.test(String(dest).replace(/\\/g, "/")));
+  PROTECTED_LOCAL.some((pattern) => pattern.test(String(dest).replace(/\\/g, "/"))) ||
+  isNeverPlaced(dest);
 
 const sha256File = (file) =>
   new Promise((resolve, reject) => {
@@ -244,6 +260,40 @@ function auditTree(dir, limits = {}, fsImpl = fs) {
 
 const hashFileSync = (file) =>
   crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+
+const readJson = (file) => {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Whether node_modules was installed from the lockfile that is in the folder now. npm writes
+ * node_modules/.package-lock.json at every install; each package it names must be the lockfile's version, and every
+ * package the lockfile names must be there unless it is optional or for another OS or CPU. Returns
+ * "missing" (no node_modules or no package.json: npm ci is due), "match" (nothing to install), "mismatch" (npm ci is due)
+ * or "unknown" (no record of what was installed: only a changed package file decides).
+ */
+function npmInstallState(root) {
+  if (!fs.existsSync(path.join(root, "package.json"))) return "match";
+  const modules = path.join(root, "node_modules");
+  if (!fs.existsSync(modules)) return "missing";
+  const installed = readJson(path.join(modules, ".package-lock.json"));
+  const lock = readJson(path.join(root, "package-lock.json"));
+  if (!installed || !installed.packages || !lock || !lock.packages) return "unknown";
+  for (const [name, entry] of Object.entries(installed.packages)) {
+    const want = lock.packages[name];
+    if (!want || want.version !== entry.version) return "mismatch";
+  }
+  for (const [name, entry] of Object.entries(lock.packages)) {
+    if (!name || installed.packages[name]) continue;
+    if (entry.optional || entry.devOptional || entry.os || entry.cpu || entry.link) continue;
+    return "mismatch";
+  }
+  return "match";
+}
 
 /**
  * Which dependency files the incoming tree changes: package.json, package-lock.json
@@ -394,6 +444,7 @@ async function runStaged({
   verified = false,
   longPaths = {},
   keep = null,
+  writesBaseline = false,
 }) {
   let journal = given || startJournal(root, { tag, repo, now });
   if (!given) {
@@ -497,6 +548,10 @@ async function runStaged({
     });
   }
   journal = markStep(root, journal, "swap", "done", {}, now);
+  // The archive route of `npm run update:root` writes its own baseline of what it laid down. Any other apply (the app's
+  // source update) leaves that baseline older than the files: it is put aside, so the next archive run takes the safe
+  // "no baseline" path (everything it replaces is saved first) instead of reading the new files as the owner's edits.
+  if (!writesBaseline) setBaselineAside(root);
 
   journal = markStep(root, journal, "record", "running", {}, now);
   try {
@@ -687,7 +742,9 @@ module.exports = {
   recoverSourceApply,
   auditTree,
   detectDependencyChanges,
+  npmInstallState,
   isProtectedLocal,
+  setBaselineAside,
   pruneUpdates,
   sha256File,
 };

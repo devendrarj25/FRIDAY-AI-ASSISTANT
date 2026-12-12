@@ -263,24 +263,45 @@ describe("installing a downloaded update", () => {
 
   it("runs the installer silently in place and always ends with FRIDAY open", () => {
     expect(safety.SILENT_UPDATE_ARGS).toEqual(["/S", "--updated", "--force-run"]);
+    const written: string[] = [];
     const launch = safety.installerLaunch({
       file: "C:\\Users\\Dev One\\FRIDAY-Setup-1.1.4.0.exe",
       appExe: "D:\\FRIDAY\\App\\FRIDAY.exe",
+      scriptDir: "D:\\FRIDAY\\updates",
       platform: "win32",
+      writeScript: (_f: string, text: string) => written.push(text),
     });
     expect(launch.command).toBe("cmd.exe");
-    const line = launch.args[3] as string;
-    expect(line).toContain(
+    const text = written[0] as string;
+    expect(text).toContain(
       'start "" /wait "C:\\Users\\Dev One\\FRIDAY-Setup-1.1.4.0.exe" /S --updated --force-run',
     );
     // A failed installer reopens the app that is still installed.
-    expect(line).toContain('|| start "" "D:\\FRIDAY\\App\\FRIDAY.exe"');
+    expect(text).toContain('start "" "D:\\FRIDAY\\App\\FRIDAY.exe"');
     expect(launch.options).toMatchObject({ detached: true, windowsVerbatimArguments: true });
+  });
+
+  it("an installed FRIDAY never stages or runs the Portable file as Setup", () => {
+    const stage = main.slice(main.indexOf("async function stageInstaller"));
+    expect(stage.slice(0, 1400)).toContain(
+      "PORTABLE_RUN ? portableData.isPortableAsset(a.name) : !portableData.isPortableAsset(a.name)",
+    );
+    const install = main.slice(main.indexOf("async function installDownloadedUpdate"));
+    const guard = install.indexOf(
+      "!PORTABLE_RUN && portableData.isPortableAsset(path.basename(file))",
+    );
+    expect(guard).toBeGreaterThan(0);
+    // The refusal comes before the file is verified, backed up or launched.
+    expect(guard).toBeLessThan(install.indexOf("updateSafety.installerLaunch("));
+    expect(guard).toBeLessThan(install.indexOf("updateSafety.beginInstall("));
+    expect(install.slice(guard, guard + 400)).toContain("Setup installer; download that one");
   });
 
   it("refuses to start Setup directly when no launcher can be built, and never launches off Windows", () => {
     for (const bad of ['C:\\a"b.exe', "C:\\100%.exe"]) {
       expect(safety.installerLaunch({ file: bad, platform: "win32" })).toBeNull();
+      // No folder to keep the batch launcher in: refused, never a direct start.
+      expect(safety.installerLaunch({ file: "C:\\a\\Setup.exe", platform: "win32" })).toBeNull();
     }
     expect(safety.installerLaunch({ file: "x.exe", platform: "linux" })).toBeNull();
     // A refused Setup under a direct start would leave FRIDAY closed: main refuses the update instead.

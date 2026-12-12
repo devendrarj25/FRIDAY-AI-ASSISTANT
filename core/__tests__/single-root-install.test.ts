@@ -1868,6 +1868,9 @@ type Disk = {
   freeBytes?: string;
   /** True when a file cannot be created in the nearest existing folder above the chosen one. */
   unwritable?: boolean;
+  /** The update lock's last write and the clock, as 100 ns file times (see FridayUpdateLockGate). */
+  lockWrite?: string;
+  now?: string;
   /** True when CopyFiles stops half way (a locked or unreadable file). */
   copyFails?: boolean;
   /** Folder sizes ${GetSize} answers in KB, by lower-case path (default: the number of entries under it). */
@@ -2284,6 +2287,51 @@ function runNsh(disk: Disk, text: string): void {
       m = /^System::Call\s+'Kernel32::GetTickCount\(\)i \.(\w+)'$/.exec(line);
       if (m) {
         disk.vars[m[1]!] = disk.tick ?? "4242";
+        continue;
+      }
+      // The update lock (FridayUpdateLockGate): its text is the "written" entry of the lock's path, its last write is
+      // "lockWrite" and the clock "now" (both 100 ns file times), so a test can make it fresh, stale or a hand-over.
+      m = /^FileOpen\s+\$(\w+)\s+("[^"]*")\s+r$/.exec(line);
+      if (m) {
+        const file = arg(m[2]!);
+        disk.errors = !exists(disk, file);
+        disk.vars[m[1]!] = file;
+        continue;
+      }
+      m = /^FileRead\s+\$(\w+)\s+\$(\w+)\s+(\d+)$/.exec(line);
+      if (m) {
+        const text = disk.written[disk.vars[m[1]!]!] ?? "";
+        disk.vars[m[2]!] = (text.split("\n")[0] ?? "").slice(0, Number(m[3]));
+        continue;
+      }
+      m = /^System::Call\s+'Shlwapi::StrStrIW\(w (\w+), w "(.*)"\)i \.(\w+)'$/.exec(line);
+      if (m) {
+        const hay = lc(disk.vars[m[1]!] ?? "");
+        disk.vars[m[3]!] = hay.includes(lc(m[2]!)) ? "1" : "0";
+        continue;
+      }
+      m =
+        /^System::Call\s+'Kernel32::GetFileTime\(i (\w+), i 0, i 0, \*l \.(\w+)\)i \.(\w+)'$/.exec(
+          line,
+        );
+      if (m) {
+        disk.vars[m[2]!] = disk.lockWrite ?? "";
+        disk.vars[m[3]!] = disk.lockWrite === undefined ? "0" : "1";
+        continue;
+      }
+      m = /^System::Call\s+'Kernel32::GetSystemTimeAsFileTime\(\*l \.(\w+)\)'$/.exec(line);
+      if (m) {
+        disk.vars[m[1]!] = disk.now ?? "0";
+        continue;
+      }
+      m = /^System::Int64Op\s+\$(\w+)\s+-\s+\$(\w+)$/.exec(line);
+      if (m) {
+        disk.stack.push(String(BigInt(disk.vars[m[1]!] || "0") - BigInt(disk.vars[m[2]!] || "0")));
+        continue;
+      }
+      m = /^System::Int64Op\s+\$(\w+)\s+>\s+(\d+)$/.exec(line);
+      if (m) {
+        disk.stack.push(BigInt(disk.vars[m[1]!] || "0") > BigInt(m[2]!) ? "1" : "0");
         continue;
       }
       m = /^Call\s+([\w.]+)$/.exec(line);
@@ -4035,8 +4083,9 @@ describe("Setup is per user, and a hidden update that cannot close FRIDAY stops 
     // The app's updater reads that code (electron/update-safety.cjs): a non-zero exit is its signal to fall back.
     const updater = readFileSync(join(projectRoot, "electron/update-safety.cjs"), "utf8");
     expect(updater).toContain('start "" /wait');
-    // "|| start" runs only when Setup ended with a non-zero code (with a /D= folder last, no space may follow it).
-    expect(updater).toMatch(/\|\| start "" "\$\{appExe\}"/);
+    // The old app is reopened only when Setup ended with a non-zero code, which the batch launcher also records.
+    expect(updater).toContain('if not "%FRIDAY_SETUP_EXIT%"=="0" start "" "');
+    expect(updater).toContain("last-setup-exit.txt");
   });
 });
 
@@ -6907,5 +6956,55 @@ describe("Delete all removes FRIDAY's own names in an owned folder, never anythi
     expect(nsh).not.toContain(
       "This permanently deletes EVERYTHING in:$\\r$\\n$FridayUnRoot$FridayUnTestNote$\\r$\\n$\\r$\\nChats, memory, settings, credentials, models, runtimes and voices.$\\r$\\n$FridayUnFolderLine",
     );
+  });
+});
+
+describe("Setup honours the shared update lock (system\\update.lock)", () => {
+  const LOCK = "D:\\FRIDAY\\system\\update.lock";
+  const NOW = "133000000000000000";
+  const ago = (ms: number) => String(BigInt(NOW) - BigInt(ms) * 10000n);
+  const gate = (opts: { text?: string; age?: number; updated?: boolean; noLock?: boolean }) => {
+    const disk = newDisk({ now: NOW, lockWrite: ago(opts.age ?? 1000) });
+    disk.vars["FridayRoot"] = "D:\\FRIDAY";
+    disk.vars["FridayIsUpdate"] = opts.updated ? "1" : "0";
+    addPath(disk, "D:\\FRIDAY");
+    if (!opts.noLock) {
+      addPath(disk, LOCK);
+      disk.written[LOCK] = `${opts.text ?? '{"pid":4242,"who":"cmd","token":"t","host":"PC"}'}\n`;
+    }
+    const aborted = runFunction(disk, "FridayUpdateLockGate");
+    return { aborted, disk };
+  };
+
+  it("goes on when no update holds a lock", () => {
+    expect(gate({ noLock: true }).aborted).toBe(false);
+  });
+
+  it("stops a wizard Setup with exit code 2, a message and no change while another update holds a fresh lock", () => {
+    const { aborted, disk } = gate({});
+    expect(aborted).toBe(true);
+    expect(disk.exit).toBe(2);
+    expect(disk.boxes.map((b) => b.text).join("\n")).toMatch(
+      /Another FRIDAY update is running[\s\S]*Nothing was changed/,
+    );
+    expect(exists(disk, LOCK)).toBe(true); // the lock is read, never removed
+  });
+
+  it("goes on for a lock handed over to this Setup, a stale lock and the silent --updated run", () => {
+    const handoff =
+      '{"pid":4242,"who":"in-app","token":"t","handoff":{"pid":77,"file":"x.exe","startedAt":1}}';
+    expect(gate({ text: handoff }).aborted).toBe(false);
+    expect(gate({ age: 11 * 60 * 1000 }).aborted).toBe(false);
+    expect(gate({ age: 9 * 60 * 1000 }).aborted).toBe(true);
+    expect(gate({ updated: true }).aborted).toBe(false);
+  });
+
+  it("treats a lock whose time cannot be read as held", () => {
+    const disk = newDisk({ now: NOW });
+    disk.vars["FridayRoot"] = "D:\\FRIDAY";
+    disk.vars["FridayIsUpdate"] = "0";
+    addPath(disk, LOCK);
+    disk.written[LOCK] = '{"pid":1}\n';
+    expect(runFunction(disk, "FridayUpdateLockGate")).toBe(true);
   });
 });

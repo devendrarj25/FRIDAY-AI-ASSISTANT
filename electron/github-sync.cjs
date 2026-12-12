@@ -1115,9 +1115,15 @@ function assetDownloadUrl(asset, repo, token) {
   return asset.url || "";
 }
 
-function isGithubApiUrl(url) {
+function isGithubApiUrl(url, testApiBase = "") {
   try {
     const u = new URL(url);
+    if (testApiBase) {
+      // Test-only: a loopback server stands in for the API host. Only code that passes the base itself can use it;
+      // no setting, environment variable or IPC field reaches it.
+      const base = new URL(testApiBase);
+      return u.origin === base.origin;
+    }
     return u.hostname.toLowerCase() === "api.github.com" && u.protocol === "https:";
   } catch {
     return false;
@@ -1125,20 +1131,22 @@ function isGithubApiUrl(url) {
 }
 
 /** The token a download of `url` may carry: only https://api.github.com ever gets it, any other address gets none. */
-const tokenForUrl = (url, token) => (token && isGithubApiUrl(url) ? token : "");
+const tokenForUrl = (url, token, testApiBase = "") =>
+  token && isGithubApiUrl(url, testApiBase) ? token : "";
 
 /**
  * The ordered official sources of one release file: a private repository (a token is saved) reads the API asset URL
  * with the token first; a public one reads github.com first (no API quota) and the API asset URL without a token
  * second. The first that fails (limit, refusal, server error, checksum mismatch) hands over to the next at once.
  */
-function assetSources(asset, repo, token) {
+function assetSources(asset, repo, token, testApiBase = "") {
   const browser = /^https:\/\/github\.com\//i.test(String(asset?.url || "")) ? asset.url : "";
   const apiUrl =
     asset?.apiUrl || (asset?.id && repo ? `${API}/repos/${repo}/releases/assets/${asset.id}` : "");
   const list = [];
   if (token) {
-    if (apiUrl) list.push({ url: apiUrl, token });
+    // The token rides only with an address on the API host, whatever the release data says.
+    if (apiUrl) list.push({ url: apiUrl, token: tokenForUrl(apiUrl, token, testApiBase) });
     // A saved token that has gone stale must not stop a public repository: the browser address needs none.
     if (browser) list.push({ url: browser, token: "" });
   } else {
@@ -1821,7 +1829,8 @@ function installerAsset(assets = [], { portable = false } = {}) {
     const n = String(name).toLowerCase();
     if (!n.endsWith(".exe")) return 0;
     if (n.includes("setup")) return portable ? 0 : 3;
-    if (n.includes("portable")) return portable ? 3 : 2;
+    // An installed FRIDAY never takes the Portable file: it is not an installer and nothing would be installed.
+    if (n.includes("portable")) return portable ? 3 : 0;
     return portable ? 0 : 1;
   };
   return (
@@ -2000,11 +2009,20 @@ async function downloadInstaller({
   blockmap = null,
   differential,
   updatesRoot = "",
+  // The owner's own read-only token typed into a console (never saved): used in memory, for api.github.com only.
+  token = "",
+  // Test-only: a loopback origin that stands in for api.github.com. No caller in the app passes it.
+  testApiBase = "",
 } = {}) {
   if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
-  const cfg = updateCfg(readConfig(root));
+  const cfg = updateCfg({ ...readConfig(root), ...(token ? { updateToken: String(token) } : {}) });
   const sourceAsset = { url, apiUrl, id: assetId, name, bytes: expectedBytes };
-  const sources = assetSources(sourceAsset, normalizeRepo(repo || cfg.repo), cfg.token || "");
+  const sources = assetSources(
+    sourceAsset,
+    normalizeRepo(repo || cfg.repo),
+    cfg.token || "",
+    testApiBase,
+  );
   const downloadUrl =
     sources[0]?.url ||
     assetDownloadUrl(sourceAsset, normalizeRepo(repo || cfg.repo), cfg.token || "");
@@ -2099,7 +2117,7 @@ async function downloadInstaller({
     const got = await run({
       url: downloadUrl,
       dest: file,
-      token: sources[0] ? sources[0].token : tokenForUrl(downloadUrl, cfg.token || ""),
+      token: sources[0] ? sources[0].token : tokenForUrl(downloadUrl, cfg.token || "", testApiBase),
       alternates: sources.slice(1),
       expectedBytes: Number(expectedBytes) || 0,
       // Four to eight ranged connections when the storage host allows ranges; one stream otherwise.

@@ -38,6 +38,7 @@ const OPS = Object.freeze([
   "remove-snapshot",
   "retry-setup",
   "trust-folder",
+  "build",
 ]);
 
 /* ------------------------------------------------------------------------- the worker side -- */
@@ -65,8 +66,9 @@ async function runJob({ op, args = {}, token = "", cancelFlag, resourcesDir = ""
   const quietDeps = {
     // Never a prompt in the app: the token comes from Settings (safeStorage) or the run says it needs one.
     canAsk: () => false,
-    // The app is running by definition; the panel itself says when a build needs it closed.
-    isRunning: () => false,
+    // The app is running by definition. It matters only when it runs from inside this folder (an EXE under release/):
+    // main says so in args.runningInside, and the engine then tells the owner to close FRIDAY before a build.
+    isRunning: () => args.runningInside === true,
     out: (line) => post({ type: "log", line: String(line).slice(0, 400), at: Date.now() }),
   };
   switch (op) {
@@ -83,12 +85,22 @@ async function runJob({ op, args = {}, token = "", cancelFlag, resourcesDir = ""
           keepLocal: args.keepLocal === true,
           discardLocal: args.discardLocal === true,
           switchBranch: args.switchBranch === true,
+          // A diverged checkout is joined only when the owner picked how; the engine never picks for them.
+          merge: args.join === "merge",
+          rebase: args.join === "rebase",
           build: op === "apply" && args.build === true,
           // A folder without .git: where the newest sources come from ("github", or "local" with the zip's path).
           // The panel has no console, so nothing is asked: a private repository uses the token saved in Settings.
           source: ["github", "local"].includes(args.source) ? args.source : undefined,
+          // An installed (packaged) FRIDAY has no sources: the engine refuses to unpack a repository into its data folder.
+          packaged: args.packaged === true,
           zip: typeof args.zip === "string" && args.zip ? args.zip : undefined,
         },
+        quietDeps,
+      );
+    case "build":
+      return engine.buildOnly(
+        { ...common, packaged: args.packaged === true, runningInside: args.runningInside === true },
         quietDeps,
       );
     case "undo":
@@ -196,6 +208,7 @@ function create({ getRoot, getToken, send, resourcesDir = "", worker }) {
     snapshots: () => start("snapshots"),
     removeSnapshot: (name) => start("remove-snapshot", { name }),
     trustFolder: () => start("trust-folder"),
+    build: (args) => start("build", args),
     /** Asks the running job to stop at its next safe point (before the sources change). */
     cancel() {
       if (!current) return { ok: false, error: "Nothing is running." };
@@ -205,4 +218,45 @@ function create({ getRoot, getToken, send, resourcesDir = "", worker }) {
   };
 }
 
-module.exports = { create, OPS, loadEngine };
+/**
+ * The zip the owner picked in the native file dialog. The page never holds a path: main keeps the chosen path here under
+ * an opaque id and hands the page only { id, name, bytes }. Check and apply send the id back; a path string from the page
+ * is never used. One pick at a time: a new pick replaces the old one, and a finished apply forgets it.
+ * @param {{ showOpenDialog: () => Promise<{ canceled: boolean, filePaths: string[] }>, statSync?: (p: string) => { size: number, isFile: () => boolean } }} deps
+ */
+function createZipPicker({ showOpenDialog, statSync = require("node:fs").statSync, randomId }) {
+  let held = null; // { id, path, name, bytes }
+  const makeId = randomId || (() => require("node:crypto").randomBytes(12).toString("hex"));
+  return {
+    async pick() {
+      let chosen;
+      try {
+        chosen = await showOpenDialog();
+      } catch (error) {
+        return { ok: false, error: String((error && error.message) || error) };
+      }
+      if (!chosen || chosen.canceled || !chosen.filePaths || !chosen.filePaths[0]) {
+        return { ok: false, declined: true, error: "No zip was chosen. Nothing was changed." };
+      }
+      const file = String(chosen.filePaths[0]);
+      let stat;
+      try {
+        stat = statSync(file);
+      } catch {
+        return { ok: false, error: "That file could not be read." };
+      }
+      if (!stat.isFile() || !/\.zip$/i.test(file)) {
+        return { ok: false, error: "Choose a .zip file." };
+      }
+      held = { id: makeId(), path: file, name: path.basename(file), bytes: stat.size };
+      return { ok: true, id: held.id, name: held.name, bytes: held.bytes };
+    },
+    /** The path behind an id, or "" for an id that is not the one held. */
+    resolve: (id) => (held && typeof id === "string" && id === held.id ? held.path : ""),
+    forget: () => {
+      held = null;
+    },
+  };
+}
+
+module.exports = { create, createZipPicker, OPS, loadEngine };

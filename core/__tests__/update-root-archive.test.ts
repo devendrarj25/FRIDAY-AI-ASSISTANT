@@ -113,6 +113,8 @@ type State = {
   private: boolean;
   apiLimited: boolean;
   badToken: boolean;
+  /** The commit lookups answer 404 without the bearer token (a private repository reads like that). */
+  privateHead?: boolean;
 };
 
 async function fakeGithub(initial: State): Promise<Fake> {
@@ -147,6 +149,7 @@ async function fakeGithub(initial: State): Promise<Fake> {
       res.writeHead(code, headers);
       res.end(body);
     };
+    if (state.privateHead && !bearer && url.includes("/commits/")) return send(404, "not found");
     if (url === `/repos/${REPO}/commits/heads/main`) {
       if (state.apiLimited) return send(403, "rate limit", { "x-ratelimit-remaining": "0" });
       return send(200, state.sha);
@@ -450,7 +453,7 @@ describe("update:root on a folder with no .git, from GitHub", () => {
     fs.mkdirSync(path.join(same, "node_modules"));
     const r2 = await run(same, { build: true });
     expect(r2.calls).toEqual([["run", "build:win"]]);
-    expect(r2.text).toMatch(/package files did not change/);
+    expect(r2.text).toMatch(/lockfile unchanged/);
   });
 
   it("one update at a time: a held lock refuses", async () => {
@@ -633,6 +636,9 @@ describe("what an archive update leaves, saves and moves", () => {
     const snap = snaps[snaps.length - 1];
     expect(read(root, `backup/${snap}/local-files/src/app.txt`)).toBe("MY EDIT\n");
     expect(r.text).toMatch(/you edited/);
+    expect(r.text.replace(/\n\s+/g, " ")).toMatch(
+      /Update finished, but 1 of your edits need you: src\/app\.txt/,
+    );
     expect(exists(root, "src/old.txt")).toBe(false);
     expect(read(root, `backup/${snap}/removed/src/old.txt`)).toBe("old source\n");
     expect(JSON.parse(read(root, "system/update-archive.json")).commit).toBe(SHA2);
@@ -828,5 +834,722 @@ describe("undo of an archive update", () => {
     expect(read(root, "src/old.txt")).toBe("o\n");
     expect(JSON.parse(read(root, "system/update-archive.json")).commit).toBe(first.commit);
     expect(JSON.parse(read(root, "system/update-record.json")).sourceCommit).toBe(SHA1);
+  });
+});
+
+describe("an older archive, a release asset, a private --check, the limits", () => {
+  const flat = (text: string) => text.replace(/\n\s+/g, " ");
+  const stage = (buf: Buffer, name = "a.zip") => {
+    const file = path.join(sandbox, `d${(n += 1)}`, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, buf);
+    return file;
+  };
+  const version = (root: string, revision: number) =>
+    write(
+      root,
+      "config/friday-version.json",
+      `{"major":1,"minor":2,"patch":5,"fourPart":true,"revision":${revision}}\n`,
+    );
+
+  it("refuses an archive older than this folder, and --force goes back on purpose", async () => {
+    const root = newRoot();
+    version(root, 9);
+    write(root, "src/app.txt", "newer app\n");
+    const file = stage(zipOf("1.0.0", SHA1)); // FRIDAY 1.2.5.7
+    const r = await run(root, { source: undefined, zip: file });
+    expect(r.code).toBe(2);
+    expect(r.text).toMatch(/FRIDAY 1\.2\.5\.7, older than this folder \(1\.2\.5\.9\)/);
+    expect(flat(r.text)).toMatch(/Use --force/);
+    expect(read(root, "src/app.txt")).toBe("newer app\n");
+    const forced = await run(root, { source: undefined, zip: file, force: true });
+    expect(forced.code, forced.text).toBe(0);
+    expect(read(root, "src/app.txt")).toBe("app 1.0.0\n");
+    expect(flat(forced.text)).toMatch(/because of --force/);
+  });
+
+  it("an equal version with another commit and a newer version are applied; a zip is said to be used as it is", async () => {
+    const root = newRoot();
+    version(root, 7);
+    const equal = await run(root, { source: undefined, zip: stage(zipOf("1.0.0", SHA1)) });
+    expect(equal.code, equal.text).toBe(0);
+    expect(flat(equal.text)).toMatch(/A zip you chose is used as it is/);
+    expect(equal.text).toMatch(new RegExp(SHA1.slice(0, 12)));
+    const again = await run(root, { source: undefined, zip: stage(zipOf("1.0.0", SHA2)) });
+    expect(again.code, again.text).toBe(0);
+    expect(flat(again.text)).toMatch(
+      /same version \(1\.2\.5\.7\) as this folder but another commit/,
+    );
+    const newer = await run(root, { source: undefined, zip: stage(zipOf("1.0.1", SHA2)) });
+    expect(newer.code, newer.text).toBe(0);
+    expect(read(root, "src/app.txt")).toBe("app 1.0.1\n");
+  });
+
+  it("compares four-part versions numerically and says when one side has none", () => {
+    expect(arc.compareVersions("1.2.5.7", "1.2.5.8")).toBe(-1);
+    expect(arc.compareVersions("1.2.5.10", "1.2.5.9")).toBe(1);
+    expect(arc.compareVersions("1.2.5", "1.2.5.0")).toBe(0);
+    expect(arc.compareVersions("", "1.2.5.0")).toBeNull();
+  });
+
+  it("a built release (installer, portable app) says to download the source", async () => {
+    const root = newRoot();
+    write(root, "memory/a.txt", "a");
+    const file = stage(
+      makeZip([
+        { name: "FRIDAY-win/FRIDAY.exe", data: "x".repeat(3000) },
+        { name: "FRIDAY-win/resources/app.asar", data: "y".repeat(3000) },
+      ]),
+    );
+    const r = await run(root, { source: undefined, zip: file });
+    expect(r.code).toBe(2);
+    expect(r.text).toMatch(/looks like a built release/);
+    expect(flat(r.text)).toMatch(/Download ZIP on github\.com\/devendrarj25\/FRIDAY-AI-ASSISTANT/);
+  });
+
+  it("--check on a private repository asks for a token once, uses it for the one lookup, and keeps it off the screen", async () => {
+    gh.set({ private: true, privateHead: true });
+    const root = newRoot();
+    const r = await run(
+      root,
+      { check: true },
+      {
+        canAsk: () => true,
+        askHidden: async () => TOKEN,
+        ask: async () => "",
+      },
+    );
+    expect(r.code, r.text).toBe(0);
+    expect(r.text).toMatch(new RegExp(`main is on ${SHA1.slice(0, 12)}`));
+    expect(r.text.includes(TOKEN)).toBe(false);
+    const withAuth = gh.seen.filter((s) => s.authorization === `Bearer ${TOKEN}`);
+    expect(withAuth.length).toBeGreaterThan(0);
+    expect(withAuth.every((s) => s.url.startsWith("/repos/"))).toBe(true);
+  });
+
+  it("a 403 with Retry-After is a wait, not a verdict on the token; a plain 403 names SSO, the repo scope and the minute", async () => {
+    const reply = (status: number, headers: Record<string, string>) => async () => ({
+      status,
+      headers: { get: (k: string) => headers[k.toLowerCase()] ?? null },
+    });
+    const waited = await arc.probeToken({
+      repo: REPO,
+      token: TOKEN,
+      fetchImpl: reply(403, { "retry-after": "30" }),
+    });
+    expect(waited.ok).toBe(false);
+    expect(waited.message).toMatch(/wait 30 seconds/);
+    expect(waited.message).not.toMatch(/refused this token/);
+    const capped = await arc.probeToken({
+      repo: REPO,
+      token: TOKEN,
+      fetchImpl: reply(429, { "retry-after": "999999" }),
+    });
+    expect(capped.message).toMatch(/wait 3600 seconds/);
+    const used = await arc.probeToken({
+      repo: REPO,
+      token: TOKEN,
+      fetchImpl: reply(403, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1900000000" }),
+    });
+    expect(used.message).toMatch(/limit is used up/);
+    const plain = await arc.probeToken({ repo: REPO, token: TOKEN, fetchImpl: reply(403, {}) });
+    expect(plain.message).toMatch(/SSO/);
+    expect(plain.message).toMatch(/repo scope/);
+    expect(plain.message).toMatch(/wait a minute/);
+    for (const m of [waited, capped, used, plain]) expect(m.message.includes(TOKEN)).toBe(false);
+  });
+
+  it("owner data is one definition: security, browser and the recorded voices are protected by the archive guard too", () => {
+    for (const rel of [
+      "security/store.json",
+      "browser/profile/x",
+      "resources/voices/me.wav",
+      "Voices/a",
+    ]) {
+      expect(arc.isOwnerPath(rel), rel).toBe(true);
+    }
+    expect(arc.isOwnerPath("resources/app.ico")).toBe(false);
+  });
+
+  it("an in-app source update puts the stale baseline aside, so the next archive run takes the safe path", async () => {
+    const root = newRoot();
+    expect((await run(root, {})).code).toBe(0);
+    expect(arc.readBaseline(root)).not.toBeNull();
+    const sourceUpdate = require_(path.resolve(process.cwd(), "electron/source-update.cjs"));
+    sourceUpdate.setBaselineAside(root);
+    expect(arc.readBaseline(root)).toBeNull();
+    expect(exists(root, "system/update-archive.json.stale")).toBe(true);
+    // The next run has no baseline: every replaced file is saved first and nothing is removed.
+    write(root, "src/app.txt", "edited by hand\n");
+    const next = await run(root, { force: true });
+    expect(next.code, next.text).toBe(0);
+    expect(next.text).toMatch(/No earlier archive is recorded/);
+    const snaps = fs
+      .readdirSync(path.join(root, "backup"))
+      .filter((d) => d.startsWith("update-"))
+      .sort();
+    expect(read(root, `backup/${snaps[snaps.length - 1]}/replaced/src/app.txt`)).toBe(
+      "edited by hand\n",
+    );
+  });
+
+  it("--build with a failed npm ci does not build and ends with code 7 on the archive route too", async () => {
+    const root = newRoot();
+    const calls: string[][] = [];
+    const r = await run(
+      root,
+      { build: true },
+      {
+        runNpm: async (args: string[]) => {
+          calls.push(args);
+          return args[0] === "ci" ? 1 : 0;
+        },
+      },
+    );
+    expect(calls).toEqual([["ci"]]);
+    expect(r.code).toBe(7);
+    expect(flat(r.text)).toMatch(/build was not started because npm ci failed/);
+    expect(r.text).not.toMatch(/then\s+run release/);
+    expect(JSON.parse(read(root, "system/update-record.json")).pendingSetup).toContain("npm ci");
+  });
+});
+
+describe("every owner folder of the contract survives an archive update byte for byte", () => {
+  it("a zip that carries a different file at the same path never replaces one; shared files are saved before they are replaced", async () => {
+    const contract = require_(path.resolve(process.cwd(), "electron/friday-contract.cjs"));
+    const importer = require_(path.resolve(process.cwd(), "electron/importer.cjs"));
+    const root = newRoot();
+    const owner = [
+      ...(contract.OWNERSHIP.data as string[]).map((d) => `${d}/p.txt`),
+      "resources/voices/me.wav",
+    ];
+    for (const rel of owner) write(root, rel, `MINE ${rel}`);
+    write(root, "config/kernel.yaml", "version: old\n");
+    const theirs: Record<string, string> = {};
+    for (const rel of owner) theirs[rel] = `THEIRS ${rel}`;
+    const before = Object.fromEntries(owner.map((r) => [r, sha(path.join(root, ...r.split("/")))]));
+    const file = path.join(sandbox, `p${(n += 1)}`, "a.zip");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, zipOf("1.0.0", SHA1, theirs));
+    const r = await run(root, { source: undefined, zip: file });
+    expect(r.code, r.text).toBe(0);
+    for (const rel of owner) {
+      expect(sha(path.join(root, ...rel.split("/"))), rel).toBe(before[rel]);
+      expect(importer.isUserData(rel), rel).toBe(true);
+    }
+    // A shared file is replaced, and the old one is in the snapshot first.
+    expect(read(root, "config/kernel.yaml")).toBe("version: 1.0.0\n");
+    const snap = fs.readdirSync(path.join(root, "backup")).find((d) => d.startsWith("update-"))!;
+    expect(read(root, `backup/${snap}/replaced/config/kernel.yaml`)).toBe("version: old\n");
+  });
+});
+
+/* ------------------------------------------------------------- the app's own route (Settings) -- */
+
+describe("the folder update as the app runs it (fromApp, no console)", () => {
+  const app = { fromApp: true, by: "in-app" };
+  const flat = (text: string) => text.replace(/\n\s+/g, " ");
+  const walk = (dir: string): string[] =>
+    fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+      const full = path.join(dir, e.name);
+      return e.isDirectory() ? walk(full) : [full];
+    });
+
+  it("--check names the newest commit, whether it differs from the folder's, and speaks in buttons, not flags", async () => {
+    const root = newRoot();
+    const r = await run(root, { ...app, check: true });
+    expect(r.code, r.text).toBe(0);
+    expect(r.newestCommit).toBe(SHA1);
+    expect(r.upToDate).toBe(false);
+    expect(r.text).toMatch(/Press Update the folder to download it/);
+    expect(r.text).not.toMatch(/npm run|--[a-z]/);
+    expect(fs.readdirSync(root)).toEqual([]);
+  });
+
+  it("--check on a private repository uses the saved token for the one lookup, on the API host only", async () => {
+    gh.set({ private: true, privateHead: true });
+    const root = newRoot();
+    const r = await run(root, { ...app, check: true, token: TOKEN });
+    expect(r.code, r.text).toBe(0);
+    expect(r.newestCommit).toBe(SHA1);
+    const auth = gh.seen.filter((s) => s.authorization);
+    expect(auth.length).toBeGreaterThan(0);
+    expect(auth.every((s) => s.host !== "other" && s.url.startsWith("/repos/"))).toBe(true);
+    expect(r.text.includes(TOKEN)).toBe(false);
+  });
+
+  it("--check on a private repository with no token says a token is needed instead of zero counts", async () => {
+    gh.set({ private: true, privateHead: true });
+    const r = await run(newRoot(), { ...app, check: true });
+    expect(r.code).toBe(2);
+    expect(r.needsToken).toBe(true);
+    expect(r.unknownHead).toBe(true);
+    expect(flat(r.text)).toMatch(
+      /Save a read-only token in Settings, Updates, Repository and token, then press Retry/,
+    );
+    expect(r.text).not.toMatch(/--[a-z]|typed into this window/);
+  });
+
+  it("an unreadable head is 'unknown', never zero commits or zero files", async () => {
+    const r = await run(
+      newRoot(),
+      { ...app, check: true },
+      { hosts: { web: dead, codeload: dead, api: dead } },
+    );
+    expect(r.code).toBe(0);
+    expect(r.unknownHead).toBe(true);
+    expect(r.newestCommit).toBeUndefined();
+    expect(r.commitsAhead).toBeUndefined();
+    expect(r.changedCount).toBeUndefined();
+    expect(r.text).toMatch(/newest commit of main is unknown/);
+  });
+
+  it("an installed (packaged) app with no sources is refused before anything is read or written", async () => {
+    const root = newRoot();
+    write(root, "memory/a.txt", "mine");
+    const before = gh.seen.length;
+    for (const check of [true, false]) {
+      const r = await run(root, { ...app, packaged: true, check });
+      expect(r.code).toBe(2);
+      expect(r.packagedInstall).toBe(true);
+      expect(flat(r.text)).toMatch(
+        /installed FRIDAY: its program updates from the release installer\. Open Install new EXE/,
+      );
+    }
+    expect(gh.seen.length).toBe(before);
+    expect(fs.readdirSync(root)).toEqual(["memory"]);
+    expect(arc.isSourceFolder(root)).toBe(false);
+  });
+
+  it("a downloaded source folder is allowed even when the app is packaged, and so is an unpackaged folder", async () => {
+    const root = newRoot();
+    write(root, "package.json", '{"name":"friday","version":"0.9.0"}\n');
+    write(
+      root,
+      "config/friday-version.json",
+      '{"major":1,"minor":2,"patch":5,"fourPart":true,"revision":6}\n',
+    );
+    expect(arc.isSourceFolder(root)).toBe(true);
+    const r = await run(root, { ...app, packaged: true });
+    expect(r.code, r.text).toBe(0);
+    expect(r.packagedInstall).toBeUndefined();
+    expect(read(root, "src/app.txt")).toBe("app 1.0.0\n");
+    const bare = newRoot();
+    expect((await run(bare, { ...app, packaged: false })).code).toBe(0);
+  });
+
+  it("the lock is taken as in-app (not cmd) and a held lock names its holder", async () => {
+    const root = newRoot();
+    let who = "";
+    const r = await run(root, app, {
+      isRunning: () => {
+        who = upd.updateRecord.lockStatus(root).who;
+        return false;
+      },
+    });
+    expect(r.code, r.text).toBe(0);
+    expect(who).toBe("in-app");
+    const held = upd.updateRecord.acquireUpdateLock(root, "cmd");
+    const busy = await run(newRoot(), app);
+    const clash = await run(root, { ...app, force: true });
+    held.release();
+    expect(busy.code).toBe(0);
+    expect(clash.code).toBe(2);
+    expect(clash.text).toMatch(/cmd/);
+  });
+
+  it("a failed build is told as 'sources updated, build failed', with the build output kept", async () => {
+    const root = newRoot();
+    const r = await run(
+      root,
+      { ...app, build: true },
+      {
+        runNpm: async (args: string[], _cwd: string, onLine?: (l: string) => void) => {
+          if (args[0] === "run") {
+            onLine?.("error: Cannot find module vite");
+            return 1;
+          }
+          return 0;
+        },
+      },
+    );
+    expect(r.code).toBe(1);
+    expect(r.built).toBe(false);
+    expect(r.buildCode).toBe(1);
+    expect(r.phase).toBe("sources-updated-build-failed");
+    expect(r.buildLogTail).toContain("error: Cannot find module vite");
+    expect(read(root, "src/app.txt")).toBe("app 1.0.0\n");
+    const ts = await import("../../src/lib/friday/root-update");
+    expect(ts.describeRootResult(r as never, false)).toMatch(
+      /The folder was updated, but the build failed \(exit 1\)\. The sources are new and your data is unchanged/,
+    );
+  });
+
+  it("the build is passed the cancel flag, so Cancel can stop the npm child", async () => {
+    const root = newRoot();
+    let seenExtra: Record<string, unknown> = {};
+    await run(
+      root,
+      { ...app, build: true, isCancelled: () => false },
+      {
+        runNpm: async (args: string[], _c: string, _l: unknown, extra: Record<string, unknown>) => {
+          if (args[0] === "run") seenExtra = extra;
+          return 0;
+        },
+      },
+    );
+    expect(typeof seenExtra["isCancelled"]).toBe("function");
+  });
+
+  it("runNpm stops a running child when the cancel flag turns on", async () => {
+    const dir = newRoot("npmjob");
+    write(
+      dir,
+      "package.json",
+      JSON.stringify({
+        name: "j",
+        scripts: { "build:win": 'node -e "setTimeout(function(){},60000)"' },
+      }),
+    );
+    let stop = false;
+    setTimeout(() => (stop = true), 800);
+    const started = Date.now();
+    const code = await upd.runNpm(["run", "build:win"], dir, () => undefined, {
+      isCancelled: () => stop,
+    });
+    expect(code).not.toBe(0);
+    expect(Date.now() - started).toBeLessThan(30000);
+  }, 40000);
+
+  it("a zip picked in the app is applied as chosen, with the saved token never in an event, a result or a file", async () => {
+    gh.set({ private: true });
+    const root = newRoot();
+    const events: unknown[] = [];
+    const zip = path.join(sandbox, `z${(n += 1)}`, "a.zip");
+    fs.mkdirSync(path.dirname(zip), { recursive: true });
+    fs.writeFileSync(zip, zipOf("1.0.0", SHA1));
+    const local = await run(root, {
+      ...app,
+      source: "local",
+      zip,
+      token: TOKEN,
+      onEvent: (e: unknown) => events.push(e),
+    });
+    expect(local.code, local.text).toBe(0);
+    const other = newRoot();
+    const hub = await run(other, { ...app, token: TOKEN, onEvent: (e: unknown) => events.push(e) });
+    expect(hub.code, hub.text).toBe(0);
+    const blob = JSON.stringify([events, local, hub]);
+    expect(blob.includes(TOKEN)).toBe(false);
+    for (const dir of [root, other]) {
+      for (const file of walk(dir)) {
+        expect(fs.readFileSync(file).includes(TOKEN), file).toBe(false);
+      }
+    }
+    expect(gh.seen.filter((s) => s.host === "other").every((s) => !s.authorization)).toBe(true);
+  });
+});
+
+describe("Build the EXE without an update (buildOnly)", () => {
+  const buildRoot = (script = true) => {
+    const root = newRoot();
+    write(
+      root,
+      "package.json",
+      JSON.stringify({ name: "friday", scripts: script ? { "build:win": "x" } : {} }),
+    );
+    write(
+      root,
+      "config/friday-version.json",
+      '{"major":1,"minor":2,"patch":5,"fourPart":true,"revision":7}\n',
+    );
+    return root;
+  };
+  const tools = { tools: () => ({ ok: true, missing: [] as string[] }) };
+
+  it("builds with the same npm run build:win, reports success and keeps the output", async () => {
+    const root = buildRoot();
+    const events: { type: string }[] = [];
+    const r = await upd.buildOnly(
+      { root, by: "in-app", fromApp: true, onEvent: (e: { type: string }) => events.push(e) },
+      {
+        ...tools,
+        runNpm: async (_a: string[], _c: string, onLine: (l: string) => void) => (
+          onLine("built ok"),
+          0
+        ),
+      },
+    );
+    expect(r.code).toBe(0);
+    expect(r.built).toBe(true);
+    expect(r.buildLogTail).toEqual(["built ok"]);
+    expect(r.message).toMatch(/FRIDAY-Setup-1\.2\.5\.7\.exe/);
+    expect(events.filter((e) => e.type === "step").length).toBe(2);
+    expect(upd.updateRecord.lockStatus(root).held).toBe(false);
+  });
+
+  it("a failed build is exit 1 with the output and no claim that nothing happened", async () => {
+    const r = await upd.buildOnly(
+      { root: buildRoot() },
+      {
+        ...tools,
+        runNpm: async (_a: string[], _c: string, onLine: (l: string) => void) => (
+          onLine("boom"),
+          2
+        ),
+      },
+    );
+    expect(r.code).toBe(1);
+    expect(r).toMatchObject({ built: false, buildCode: 2, buildLogTail: ["boom"] });
+    expect(r.message).toMatch(/build failed \(exit 2\)\. Your data is unchanged/);
+  });
+
+  it("refuses an installed app, a folder with no build script, a missing npm and a running EXE inside the folder", async () => {
+    let called = 0;
+    const deps = { ...tools, runNpm: async () => ((called += 1), 0) };
+    const noScript = await upd.buildOnly({ root: buildRoot(false) }, deps);
+    expect(noScript.code).toBe(2);
+    const installed = await upd.buildOnly({ root: buildRoot(false), packaged: true }, deps);
+    expect(installed.packagedInstall).toBe(true);
+    expect(installed.message).toMatch(/Install new EXE/);
+    const inside = await upd.buildOnly({ root: buildRoot(), runningInside: true }, deps);
+    expect(inside.code).toBe(2);
+    expect(inside.runningInside).toBe(true);
+    expect(inside.message).toMatch(/build-windows\.cmd/);
+    const noNpm = await upd.buildOnly(
+      { root: buildRoot() },
+      { ...deps, tools: () => ({ ok: false, missing: ["npm"] }) },
+    );
+    expect(noNpm.code).toBe(2);
+    expect(noNpm.missingTools).toEqual(["npm"]);
+    expect(called).toBe(0);
+  });
+
+  it("another update holding the lock refuses with its holder", async () => {
+    const root = buildRoot();
+    const held = upd.updateRecord.acquireUpdateLock(root, "cmd");
+    const r = await upd.buildOnly({ root, by: "in-app" }, { ...tools, runNpm: async () => 0 });
+    held.release();
+    expect(r.code).toBe(2);
+    expect(r.busy).toBe(true);
+    expect(r.message).toMatch(/cmd/);
+  });
+
+  it("insideFolder is true only below the folder", () => {
+    expect(upd.insideFolder("/a/b", "/a/b/release/win-unpacked/FRIDAY.exe")).toBe(true);
+    expect(upd.insideFolder("/a/b", "/a/c/FRIDAY.exe")).toBe(false);
+    expect(upd.insideFolder("/a/b", "/a/b")).toBe(false);
+  });
+});
+
+/* ------------------------------------------------------- never placed, packages, live notices -- */
+
+describe("update:root archive route: owner folders get nothing, packages and notices are exact", () => {
+  const contract = require_(path.resolve(process.cwd(), "electron/friday-contract.cjs"));
+  const sourceUpdate = require_(path.resolve(process.cwd(), "electron/source-update.cjs"));
+  const zipAt = (buf: Buffer) => {
+    const file = path.join(sandbox, `h${(n += 1)}`, "FRIDAY-AI-ASSISTANT-main.zip");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, buf);
+    return file;
+  };
+  const offline = { hosts: { web: dead, codeload: dead, api: dead } };
+  const lockOf = (version: string) =>
+    JSON.stringify({
+      lockfileVersion: 3,
+      packages: { "": { name: "friday" }, "node_modules/foo": { version } },
+    });
+  const installedLock = (root: string, version: string) =>
+    write(
+      root,
+      "node_modules/.package-lock.json",
+      JSON.stringify({ packages: { "node_modules/foo": { version } } }),
+    );
+
+  // A new file under every protected folder, plus the shared models folder (weights) and the update's own state.
+  const hostile = () => {
+    const names = [
+      ...contract.OWNERSHIP.data,
+      "resources/voices",
+      "installer/installers",
+      "installer/logs",
+      "App",
+      "profiles",
+      "engines",
+      "training",
+      "debug",
+      ".cache",
+      "models/local",
+      "models/downloaded",
+    ].map((dir) => `${dir}/hostile-new.gguf`);
+    names.push("models/hostile-new.bin", "system/update-record.json", "inventory.json");
+    return names;
+  };
+
+  it("an archive file is never written under an owner-data folder, new or existing", async () => {
+    const names = hostile();
+    const extra = Object.fromEntries(names.map((name) => [name, "HOSTILE"]));
+    const root = newRoot();
+    seedOwned(root);
+    const before = snapshotOwned(root);
+    // An existing file of the same name as an archive file is kept too.
+    write(root, "memory/permanent/clash.txt", "mine");
+    const r = await run(
+      root,
+      {
+        source: undefined,
+        zip: zipAt(zipOf("1.0.0", SHA1, { ...extra, "memory/permanent/clash.txt": "THEIRS" })),
+      },
+      offline,
+    );
+    expect(r.code, r.text).toBe(0);
+    for (const name of names) {
+      if (name === "system/update-record.json" || name === "inventory.json") continue;
+      expect(exists(root, name), `${name} must not be written`).toBe(false);
+    }
+    expect(exists(root, "inventory.json")).toBe(false);
+    expect(read(root, "system/update-record.json")).not.toContain("HOSTILE");
+    expect(read(root, "memory/permanent/clash.txt")).toBe("mine");
+    expect(snapshotOwned(root)).toEqual(before);
+    // The program files of the same archive still land.
+    expect(read(root, "src/app.txt")).toBe("app 1.0.0\n");
+    const baseline = JSON.parse(read(root, "system/update-archive.json"));
+    expect(Object.keys(baseline.files).filter((f) => f.includes("hostile"))).toEqual([]);
+  });
+
+  it("one definition: the in-app source update and the archive route refuse the same paths", () => {
+    for (const name of hostile()) {
+      expect(contract.isNeverPlaced(name), name).toBe(true);
+      expect(sourceUpdate.isProtectedLocal(name), name).toBe(true);
+      expect(arc.isOwnerPath(name), name).toBe(true);
+    }
+    for (const source of [
+      "models/index.ts",
+      "models/local/index.ts",
+      "src/app.txt",
+      "installer/build/icon.ico",
+      "config/kernel.yaml",
+    ]) {
+      expect(contract.isNeverPlaced(source), source).toBe(false);
+    }
+  });
+
+  it("the in-app source update writes no new file under a data folder", async () => {
+    const importer = require_(path.resolve(process.cwd(), "electron/importer.cjs"));
+    const root = newRoot();
+    seedOwned(root);
+    const before = snapshotOwned(root);
+    const staging = path.join(root, "updates", "stage-hostile");
+    for (const name of hostile()) write(staging, name, "HOSTILE");
+    write(staging, "src/app.txt", "app\n");
+    write(staging, "package.json", '{"name":"friday"}\n');
+    const result = await importer.applyImport({
+      root,
+      scan: {
+        staging,
+        contentRoot: staging,
+        githubRef: "main",
+        layout: "repo",
+        files: importer.walk(staging).map((f: { path: string; full: string }) => ({
+          ...f,
+          dest: f.path,
+        })),
+      },
+      keep: (dest: string) => sourceUpdate.isProtectedLocal(dest),
+    });
+    expect(result.ok).toBe(true);
+    for (const name of hostile()) {
+      if (name === "system/update-record.json" || name === "inventory.json") continue;
+      expect(exists(root, name), name).toBe(false);
+    }
+    expect(snapshotOwned(root)).toEqual(before);
+  });
+
+  it("npm ci is skipped when node_modules already matches the lockfile, and runs when it does not", async () => {
+    const same = newRoot();
+    installedLock(same, "1.0.0");
+    const zip = zipAt(zipOf("1.0.0", SHA1, { "package-lock.json": lockOf("1.0.0") }));
+    const r = await run(same, { source: undefined, zip }, offline);
+    expect(r.code, r.text).toBe(0);
+    expect(r.calls).toEqual([]);
+    expect(r.text).toMatch(/KEPT\s+npm packages\s+lockfile unchanged/);
+    expect(JSON.parse(read(same, "system/update-record.json")).pendingSetup || []).not.toContain(
+      "npm ci",
+    );
+
+    const stale = newRoot();
+    installedLock(stale, "0.9.0");
+    const r2 = await run(stale, { source: undefined, zip }, offline);
+    expect(r2.calls).toEqual([["ci"]]);
+
+    const none = newRoot();
+    const r3 = await run(none, { source: undefined, zip }, offline);
+    expect(r3.calls).toEqual([["ci"]]);
+    expect(r3.text).toMatch(/node_modules was missing/);
+  });
+
+  it("a lockfile you changed locally (setup's newest packages) is kept, saved, and does not trigger npm ci", async () => {
+    const root = newRoot();
+    installedLock(root, "1.0.0");
+    const zip = zipAt(zipOf("1.0.0", SHA1, { "package-lock.json": lockOf("1.0.0") }));
+    expect((await run(root, { source: undefined, zip }, offline)).code).toBe(0);
+    // setup upgrades the packages: the lockfile and node_modules move together.
+    write(root, "package-lock.json", lockOf("1.1.0"));
+    installedLock(root, "1.1.0");
+    lines = [];
+    const r = await run(root, { source: undefined, zip }, offline);
+    expect(r.code, r.text).toBe(0);
+    expect(r.calls).toEqual([]);
+    expect(read(root, "package-lock.json")).toBe(lockOf("1.1.0"));
+    const snap = fs
+      .readdirSync(path.join(root, "backup"))
+      .filter((d) => d.startsWith("update-"))
+      .sort()
+      .pop() as string;
+    expect(exists(root, `backup/${snap}/local-files/package-lock.json`)).toBe(true);
+    // The baseline is written after a successful run.
+    expect(JSON.parse(read(root, "system/update-archive.json")).commit).toBe(SHA1);
+  });
+
+  it("the update's own files and its own logs are never reported as live writes or live stores", async () => {
+    const root = newRoot();
+    write(root, "system/update-record.json", "{}");
+    write(root, "logs/old.log", "old");
+    write(root, "downloads/keep.bin", "d");
+    const zip = zipAt(zipOf("1.0.0", SHA1));
+    const r = await run(
+      root,
+      { source: undefined, zip },
+      {
+        ...offline,
+        runNpm: () => {
+          write(root, "logs/npm.log", "npm wrote this");
+          write(root, "downloads/new.bin", "new");
+          return 0;
+        },
+      },
+    );
+    expect(r.code, r.text).toBe(0);
+    expect(r.text).not.toMatch(/live writes/);
+    expect(r.text).not.toMatch(/live stores/);
+  });
+
+  it("a live store is reported only when a file that was there changed", async () => {
+    const root = newRoot();
+    write(root, "logs/old.log", "old");
+    const zip = zipAt(zipOf("1.0.0", SHA1));
+    const r = await run(
+      root,
+      { source: undefined, zip },
+      {
+        ...offline,
+        runNpm: () => {
+          write(root, "logs/old.log", "rewritten by someone else");
+          return 0;
+        },
+      },
+    );
+    expect(r.code, r.text).toBe(0);
+    expect(r.text).toMatch(/live stores/);
   });
 });

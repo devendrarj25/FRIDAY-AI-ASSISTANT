@@ -369,7 +369,7 @@ describe("build-windows.cmd is one clear flow", () => {
 });
 
 describe("the CMD wrappers never wait for a key", () => {
-  const wrappers = ["build-windows.cmd", "setup-windows.cmd", "update-root.cmd"];
+  const wrappers = ["build-windows.cmd", "setup-windows.cmd", "update-root.cmd", "update-app.cmd"];
   for (const name of wrappers) {
     it(`${name}: no pause, a double-click is relaunched with cmd /k before any exit, CRLF and ASCII`, () => {
       const raw = readFileSync(path.join(root, "scripts", name));

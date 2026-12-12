@@ -797,10 +797,6 @@ async function checkSignature({
  */
 const SILENT_UPDATE_ARGS = ["/S", "--updated", "--force-run"];
 
-const unsafeForCmd = (value) => /["%^&|<>\r\n]/.test(String(value));
-// A path written inside double quotes: `& | < > ^` are literal there, `"` ends the quote and `%` is still expanded.
-const unquotable = (value) => /["%\r\n]/.test(String(value));
-
 const escapePercent = (value) => String(value).replace(/%/g, "%%");
 // Outside quotes a batch file also needs the operators of cmd made literal.
 const escapeUnquoted = (value) => escapePercent(value).replace(/([\^&|<>()])/g, "^$1");
@@ -815,11 +811,12 @@ function writeScriptFile(file, text) {
  * makes cmd wait for the installer; if it exits with an error the still-installed app is opened instead, so a failed
  * update never leaves FRIDAY closed. `root` adds /D=<root>, the last and unquoted argument NSIS reads.
  *
- * Inside the quotes of a one-line command only a quote, a percent sign or a line break can be misread by cmd. A path with
- * a percent sign, or a root holding a cmd operator, runs from <root>\updates\run-update.cmd instead (rewritten every
- * time, with only those three paths in it). Returns null off Windows, for a path that holds a quote or a line break
- * (which Windows never allows), and when that batch file cannot be written: the caller refuses the update and never
- * starts Setup directly, because a refused Setup would then leave FRIDAY closed.
+ * Setup always runs from <updates>\run-update.cmd (rewritten every time, with only these paths in it): it records
+ * Setup's exit code in last-setup-exit.txt so a refused update is explained by its real reason (2 = folder refused or
+ * FRIDAY could not be closed, 3 = new program not written, previous restored), reopens the app on a non-zero code,
+ * switches to UTF-8 and doubles percent signs. Returns null off Windows, for a path that holds a quote or a line break
+ * (which Windows never allows), and when that batch file cannot be written or no folder is known to keep it in: the
+ * caller refuses the update and never starts Setup directly, because a refused Setup would then leave FRIDAY closed.
  */
 function installerLaunch({
   file,
@@ -843,12 +840,6 @@ function installerLaunch({
     windowsHide: true,
     windowsVerbatimArguments: true,
   };
-  if (!unquotable(file) && !unquotable(appExe) && !(folder && unsafeForCmd(folder))) {
-    // No space between the folder and the cmd operator: it would become part of the folder NSIS reads.
-    const setup = `start "" /wait "${file}" ${args}${folder ? ` /D=${folder}` : ""}`;
-    const reopen = appExe ? `${folder ? "" : " "}|| start "" "${appExe}"` : "";
-    return { command: "cmd.exe", args: ["/d", "/s", "/c", `"${setup}${reopen}"`], options };
-  }
   const dir = scriptDir || (root ? path.join(root, "updates") : "");
   if (!dir) return null;
   const script = path.join(dir, "run-update.cmd");

@@ -153,7 +153,7 @@ export function useUpdatesController() {
     setPackRollback,
     note,
   });
-  const { installBuild, installRelease, applyUnified } = installs;
+  const { installBuild, installRelease, applyUnified, unverified, installAnyway } = installs;
   const [reportRef, setReportRef] = useState(check?.ref);
   if (check?.ref !== reportRef) {
     setReportRef(check?.ref);
@@ -503,7 +503,7 @@ export function useUpdatesController() {
     desktop, config, configReady, token, setToken, changingToken, setChangingToken, stored, check, setCheck,
     checkError, offerBackup, setOfferBackup, unified, unifiedAt, unifiedLoad, unifiedError, bundles, bundleLoad,
     bundleError, connection, session, offline, busy, contentReport, setContentReport, portable, pipeline,
-    setPipeline, packRollback, setPackRollback, progress, installError, setInstallError, lastAction, lastBuild,
+    setPipeline, packRollback, setPackRollback, unverified, installAnyway, progress, installError, setInstallError, lastAction, lastBuild,
     shadow, access, showTokenField, sessionTone, locked, blocked, lockHolder, root, savedInstaller,
     reload, refreshSession, loadUnified, loadBundles, restoreBackup, runPreviousInstaller, edit, patch, flip,
     persistSource, checkNow, run, installBuild, installRelease, applyUnified, downloadBundle, copyLog,

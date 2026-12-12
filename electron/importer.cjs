@@ -15,7 +15,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { execFile } = require("child_process");
-const { OWNERSHIP } = require("./friday-contract.cjs");
+const { OWNERSHIP, isOwnerData } = require("./friday-contract.cjs");
 const {
   AREAS,
   HOT_AREAS,
@@ -59,7 +59,7 @@ const STACK_HINTS = [
  * but never replaces a file that is already there.
  */
 const USER_DATA_DIRS = new Set(OWNERSHIP.data);
-const isUserData = (dest) => USER_DATA_DIRS.has(String(dest).split("/")[0]);
+const isUserData = (dest) => USER_DATA_DIRS.has(String(dest).split("/")[0]) || isOwnerData(dest);
 
 /** Files whose change means a source checkout needs its packages refreshed. */
 const DEPENDENCY_FILES = [
@@ -1052,12 +1052,33 @@ async function applyImport({
     };
   }
 
+  // Per-file backup: the files this import replaces, the document text it writes beside them and the release marks it
+  // sets are copied; a rollback restores exactly those and removes what the import created, never a live top folder.
+  const backupFiles = files.flatMap((f) =>
+    f.extract ? [f.dest, `${f.dest}.extracted.txt`] : [f.dest],
+  );
+  for (const item of plan ? plan.landing : []) {
+    if (!item.manifestFile) continue;
+    const rel = path.relative(root, item.manifestFile).replace(/\\/g, "/");
+    if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) backupFiles.push(rel);
+  }
+  let replaceBytes = 0;
+  let incomingBytes = 0;
+  for (const f of files) {
+    try {
+      replaceBytes += fs.statSync(path.join(root, f.dest)).size;
+    } catch {
+      /* a new file: nothing to copy */
+    }
+    incomingBytes += Number(f.size) || 0;
+  }
+  const room = transaction.freeSpaceProblem({ root, replaceBytes, incomingBytes });
+  if (!room.ok) return { ok: false, error: room.error, needsSpace: room.requiredBytes };
   onProgress({ id: scan.id, phase: "Backing up" });
-  const tops = new Set(files.map((f) => f.dest.split("/")[0]));
-  const { backup, stamp } = transaction.createBackup({
+  const { backup, stamp } = transaction.createFileBackup({
     root,
     prefix: "import",
-    tops: [...tops],
+    files: backupFiles,
     details: { mode: scan.mode, files: files.map((f) => f.dest) },
   });
   // The caller journals the backup before the first file is copied, so a crash from here on can roll back.
@@ -1069,9 +1090,11 @@ async function applyImport({
   let applied = 0;
   try {
     for (const file of files) {
-      const target = path.join(root, file.dest);
+      // A path past 259 characters on Windows is written in its \\?\ form; a held file is waited for, not failed.
+      const { extendedPath } = require("./windows-path-limit.cjs");
+      const target = extendedPath(path.join(root, file.dest));
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      require("./safe-write.cjs").copyFileWithRetry(file.full, target);
+      require("./safe-write.cjs").copyFileWithRetry(extendedPath(file.full), target);
       if (/\.json$/i.test(target)) scrubForgedMark(target);
       if (file.extract) extractDocumentBeside(target, file.full);
       touched.add(file.area);

@@ -155,20 +155,23 @@ async function timedFetch(fetchImpl, url, init = {}, ms = SHA_TIMEOUT_MS) {
  * The newest commit of the branch: the API (one call, sha media type), and at once the github.com web twin (the branch's
  * commit feed) when the API is limited or refuses. Never throws; { sha: "" } when neither answers. Anonymous reads only.
  */
-async function resolveHead({ repo, branch, hosts = {}, fetchImpl = globalThis.fetch }) {
+async function resolveHead({ repo, branch, hosts = {}, fetchImpl = globalThis.fetch, token = "" }) {
   const api = hosts.api || "https://api.github.com";
   const web = hosts.web || "https://github.com";
   const ref = branch.split("/").map(encodeURIComponent).join("/");
   const out = { sha: "", via: "", limited: false };
   try {
     const res = await timedFetch(fetchImpl, `${api}/repos/${repo}/commits/heads/${ref}`, {
-      headers: { ...gitHeaders(""), accept: "application/vnd.github.sha" },
+      headers: { ...gitHeaders(token), accept: "application/vnd.github.sha" },
     });
     if (res.status === 200) {
       const sha = String(await res.text()).trim();
       if (SHA.test(sha)) return { ...out, sha: sha.toLowerCase(), via: "api" };
     }
-    if (res.status === 403 || res.status === 429) out.limited = true;
+    if (res.status === 403 || res.status === 429) {
+      out.limited = true;
+      out.waitSeconds = waitSeconds(res);
+    }
     out.status = res.status;
   } catch {
     /* the web twin answers next */
@@ -188,6 +191,12 @@ async function resolveHead({ repo, branch, hosts = {}, fetchImpl = globalThis.fe
   return out;
 }
 
+/** The seconds GitHub asks to wait (Retry-After, at most an hour), or 0. */
+function waitSeconds(res) {
+  const raw = Number(res?.headers?.get?.("retry-after"));
+  return Number.isFinite(raw) && raw > 0 ? Math.min(Math.ceil(raw), 3600) : 0;
+}
+
 /** Can this token read the repository? { ok:true } or { ok:false, message } in plain words (never echoes the token). */
 async function probeToken({ repo, token, hosts = {}, fetchImpl = globalThis.fetch }) {
   const api = hosts.api || "https://api.github.com";
@@ -202,22 +211,32 @@ async function probeToken({ repo, token, hosts = {}, fetchImpl = globalThis.fetc
     if (res.status === 404) {
       return {
         ok: false,
-        message: `This token cannot see ${repo}. A fine-grained token must select this repository with Contents: Read-only (github.com/settings/personal-access-tokens/new); for an organization, authorize the token for SSO. Check the name ${repo} too.`,
+        message: `This token cannot see ${repo}. A fine-grained token must select this repository with Contents: Read-only (github.com/settings/personal-access-tokens/new), a classic token needs the repo scope; for an organization, authorize the token for SSO. Check the name ${repo} too.`,
       };
     }
     if (res.status === 403 || res.status === 429) {
+      const wait = waitSeconds(res);
+      if (wait) {
+        // The secondary limit: not a verdict on the token. Waiting is the only fix; asking again at once makes it worse.
+        return {
+          ok: false,
+          limited: true,
+          message: `GitHub asks to wait ${wait} seconds before the next request (its rate limit), which says nothing about this token. Wait, then run this again.`,
+        };
+      }
       const remaining = res.headers?.get?.("x-ratelimit-remaining");
       const reset = Number(res.headers?.get?.("x-ratelimit-reset"));
       if (remaining === "0") {
         return {
           ok: false,
+          limited: true,
           message: `GitHub's limit is used up${reset ? ` until ${new Date(reset * 1000).toISOString().replace("T", " ").slice(0, 16)} UTC` : " for now"}. Try again then.`,
         };
       }
       return {
         ok: false,
         message:
-          "GitHub refused this token for the repository (403). For an organization that uses SSO, authorize the token for the organization; a fine-grained token needs Contents: Read-only.",
+          "GitHub refused this token for the repository (403): for an organization that uses SSO, authorize the token for the organization; a fine-grained token needs Contents: Read-only, a classic token needs the repo scope. GitHub's per-minute limit gives the same answer: wait a minute and try again.",
       };
     }
     return { ok: false, message: `GitHub answered ${res.status} to the token check.` };
@@ -230,6 +249,18 @@ async function probeToken({ repo, token, hosts = {}, fetchImpl = globalThis.fetc
 }
 
 /* ----------------------------------------------------------------------------------- baseline -- */
+
+/** A FRIDAY source tree: package.json and the version identity file. The data folder of an installed app has neither. */
+function isSourceFolder(root) {
+  try {
+    return (
+      fs.existsSync(path.join(root, "package.json")) &&
+      fs.existsSync(path.join(root, "config", "friday-version.json"))
+    );
+  } catch {
+    return false;
+  }
+}
 
 function readBaseline(root) {
   const file = path.join(root, ...BASELINE_FILE.split("/"));
@@ -264,9 +295,19 @@ function writeBaseline(root, { commit, branch, files, zipBytes = 0, at }) {
 /* --------------------------------------------------------------------------------- the checks -- */
 
 /** "" when `dir` is a FRIDAY source tree, else the plain reason it is not. */
-function foreignProblem(dir) {
+function foreignProblem(dir, repo = "") {
   const missing = MARKERS.filter((rel) => !fs.existsSync(path.join(dir, ...rel.split("/"))));
   if (missing.length) {
+    let names = [];
+    try {
+      names = fs.readdirSync(dir);
+    } catch {
+      names = [];
+    }
+    if (names.some((n) => /\.exe$/i.test(n) || n === "app.asar" || n === "resources")) {
+      const from = repo || repoName(identity.REPOSITORY);
+      return `This looks like a built release (an installer, a portable app or an app folder), not the source. Download the source: Code, Download ZIP on github.com/${from} (branch main), or run npm run update:root -- --github.`;
+    }
     return `This is not a FRIDAY source archive (${missing.slice(0, 2).join(", ")} ${missing.length > 2 ? "and more " : ""}not found in it).`;
   }
   const pkg = readJson(path.join(dir, "package.json"));
@@ -285,6 +326,25 @@ function archiveVersion(dir) {
     return parts.join(".");
   }
   return String(readJson(path.join(dir, "package.json"))?.version || "");
+}
+
+/** Numeric parts of "1.2.5.8" (a three-part version is padded with 0). */
+const versionParts = (text) =>
+  String(text || "")
+    .split(".")
+    .slice(0, 4)
+    .map((n) => (Number.parseInt(n, 10) > 0 ? Number.parseInt(n, 10) : 0));
+
+/** -1 when `a` is older than `b`, 0 when equal, 1 when newer; null when either has no version to compare. */
+function compareVersions(a, b) {
+  if (!/\d/.test(String(a || "")) || !/\d/.test(String(b || ""))) return null;
+  const x = versionParts(a);
+  const y = versionParts(b);
+  for (let i = 0; i < 4; i += 1) {
+    const d = (x[i] || 0) - (y[i] || 0);
+    if (d) return d < 0 ? -1 : 1;
+  }
+  return 0;
 }
 
 /** The list of FRIDAY*.zip files in the Downloads folder, newest first (what Enter lists at the Local prompt). */
@@ -335,11 +395,14 @@ function inspectLocal(text) {
 
 /**
  * The owner's paths: PROTECTED_AREAS (the one list) except the settings area, whose config/ files are source that an
- * update replaces after a copy. A file here that is not named in the baseline is the owner's and is never replaced.
+ * update replaces after a copy. No archive file is ever placed here: not over a file that exists and not as a new file
+ * (the in-app source update reads the same definition through isNeverPlaced).
  */
 function isOwnerPath(rel) {
   const E = engine();
   const name = posix(rel).replace(/^\/+/, "").toLowerCase();
+  // One definition: OWNERSHIP.data and DATA_SUBPATHS of the folder contract, plus the areas of PROTECTED_AREAS.
+  if (E.electronModule("friday-contract.cjs").isNeverPlaced(name)) return true;
   return E.PROTECTED_AREAS.some(
     (area) =>
       area.name !== "settings" &&
@@ -370,9 +433,13 @@ async function run(h) {
   E.electronModule("safe-write.cjs");
   E.snapshotsModule();
 
+  const saved = E.readSavedSource(root);
   const repo = options.repo
     ? repoName(options.repo)
-    : repoName(options.remote) || repoName(identity.REPOSITORY);
+    : repoName(options.remote) || saved.repo || repoName(identity.REPOSITORY);
+  if (!options.repo && !options.remote && saved.repo) {
+    out(`Following ${saved.repo} branch ${branch} as connected in Settings, Updates.`);
+  }
   if (!repo) {
     return finish(
       EXIT.REFUSED,
@@ -390,6 +457,17 @@ async function run(h) {
   }
   const record = E.updateRecord.readRecord(root);
   const baseline = readBaseline(root);
+
+  /* ---- an installed FRIDAY is not a source folder ---- */
+  // The data folder of an installed app holds no sources. Unpacking a whole repository into it would bury the owner's data
+  // under program files, so the folder route only runs where there is a FRIDAY source tree (or none at all is said).
+  if (options.packaged && !isSourceFolder(root)) {
+    info.packagedInstall = true;
+    return finish(
+      EXIT.REFUSED,
+      "This is an installed FRIDAY: its program updates from the release installer. Open Install new EXE. The folder update is for a source checkout or a downloaded source folder. Nothing was changed.",
+    );
+  }
 
   /* ---- which source ---- */
   let choice = null;
@@ -409,10 +487,10 @@ async function run(h) {
     if (!choice) return finish(EXIT.REFUSED, "No source was chosen. Nothing was changed.");
   } else if (options.fromApp) {
     info.notCheckout = true;
+    info.needsSource = true;
     return finish(
       EXIT.REFUSED,
-      "This FRIDAY folder is not a Git checkout (it was installed or copied, not cloned), so it cannot be updated as a whole folder from here, and nothing was changed. New versions of the installed app arrive through the installer under Settings, Updates; to follow GitHub, clone the repository into a new folder: git clone " +
-        `${identity.REPOSITORY}.git`,
+      "This FRIDAY folder is a downloaded copy (no .git). Choose where the newest FRIDAY comes from: GitHub, or a zip you downloaded. Nothing was changed.",
     );
   } else {
     // No console to ask on (a script, a pipe): the newest branch from GitHub is the default; a private one needs a console.
@@ -457,12 +535,55 @@ async function run(h) {
   if (options.check) {
     if (choice.kind === "github") {
       step(2, `Asking GitHub for the newest ${branch}`);
-      const head = await resolveHead({ repo, branch, hosts, fetchImpl });
+      // The saved token (the app passes it) goes to api.github.com only: resolveHead never sends it to the web twin.
+      if (options.token) E.registerSecret(options.token);
+      let head = await resolveHead({ repo, branch, hosts, fetchImpl, token: options.token || "" });
       const have = record.sourceCommit;
+      // A private repository answers 404 to an anonymous read: the owner's own token, typed hidden, for this one lookup.
+      if (!head.sha && !head.limited && !options.fromApp && (canAsk || options.token)) {
+        let token = options.token || "";
+        if (token) E.registerSecret(token);
+        for (let tries = 0; tries < TOKEN_TRIES && !head.sha; tries += 1) {
+          if (!token) {
+            if (tries === 0) {
+              out(
+                `GitHub shows no commit of ${repo} without a sign-in (it is private, or the name is wrong).`,
+              );
+            }
+            const typed = await askSecret(
+              "Paste a read-only token for this repository (hidden, used in memory only, never saved) or press Enter to skip the lookup:",
+            );
+            if (!typed) break;
+            E.registerSecret(typed);
+            const probe = await probeToken({ repo, token: typed, hosts, fetchImpl });
+            if (!probe.ok) {
+              out(probe.message);
+              continue;
+            }
+            token = typed;
+          }
+          head = await resolveHead({ repo, branch, hosts, fetchImpl, token });
+          token = "";
+        }
+      }
       if (!head.sha) {
+        info.unknownHead = true;
+        const authNeeded = !head.limited && [401, 403, 404].includes(head.status);
+        if (authNeeded && !options.token) info.needsToken = true;
+        const wait = head.limited
+          ? ` GitHub's request limit is used up for now${head.waitSeconds ? `; it asks to wait ${head.waitSeconds} seconds` : ""}.`
+          : "";
+        if (options.fromApp) {
+          return finish(
+            info.needsToken ? EXIT.REFUSED : EXIT.OK,
+            info.needsToken
+              ? `GitHub shows no commit of ${repo} without a sign-in (it is private, or the name is wrong). Save a read-only token in Settings, Updates, Repository and token, then press Retry. Nothing was changed.`
+              : `The newest commit of ${branch} is unknown: GitHub did not say.${wait}${options.token ? " The saved token was tried." : ""} Nothing was changed.`,
+          );
+        }
         return finish(
           EXIT.OK,
-          `GitHub did not say which commit ${branch} is on${head.limited ? " (its limit is used up for now)" : ""}; a repository that needs a sign-in cannot be read without a token. Run this without --check to download it. Nothing was changed.`,
+          `GitHub did not say which commit ${branch} is on${head.limited ? ` (its limit is used up for now${head.waitSeconds ? `; it asks to wait ${head.waitSeconds} seconds` : ""})` : ""}; a repository that needs a sign-in cannot be read without a token. Run this without --check to download it. Nothing was changed.`,
         );
       }
       rows.push({
@@ -471,11 +592,16 @@ async function run(h) {
         detail: `${branch} is on ${head.sha.slice(0, 12)}; this folder was last updated to ${have ? have.slice(0, 12) : "an unknown commit"}`,
       });
       info.upstream = head.sha;
+      info.newestCommit = head.sha;
+      info.currentCommit = have || "";
+      info.upToDate = Boolean(have && have === head.sha);
       return finish(
         EXIT.OK,
         have && have === head.sha
           ? "This folder already has the newest sources. Nothing was changed."
-          : "A newer commit exists. Run npm run update:root to take it. Nothing was changed.",
+          : options.fromApp
+            ? `A newer commit exists (${head.sha.slice(0, 12)}). Press Update the folder to download it. Nothing was changed.`
+            : "A newer commit exists. Run npm run update:root to take it. Nothing was changed.",
       );
     }
     step(2, `Reading ${local.path}`);
@@ -493,7 +619,7 @@ async function run(h) {
   }
 
   /* ---- one update at a time ---- */
-  const lock = E.updateRecord.acquireUpdateLock(root, "cmd");
+  const lock = E.updateRecord.acquireUpdateLock(root, options.by === "in-app" ? "in-app" : "cmd");
   if (!lock.ok) return finish(EXIT.REFUSED, `${lock.message} Nothing was changed.`);
   ctl.lock = lock;
   const interrupted = E.unfinishedSnapshots(root);
@@ -540,8 +666,28 @@ async function run(h) {
       info.upToDate = true;
       if (options.build) {
         out("Starting the build (npm run build:win).");
-        const code = await deps.runNpm(["run", "build:win"], root);
-        return { ...finish(EXIT.OK, "Already up to date."), code: code === 0 ? EXIT.OK : code };
+        const tail = [];
+        const code = await deps.runNpm(
+          ["run", "build:win"],
+          root,
+          (line) => {
+            tail.push(String(line).slice(0, 300));
+            if (tail.length > 40) tail.shift();
+          },
+          { isCancelled: options.isCancelled },
+        );
+        info.built = code === 0;
+        info.buildCode = code;
+        info.buildLogTail = tail.slice(-20);
+        return {
+          ...finish(
+            EXIT.OK,
+            code === 0
+              ? "Already up to date. The build finished."
+              : "Already up to date. The build failed.",
+          ),
+          code: code === 0 ? EXIT.OK : code,
+        };
       }
       return finish(
         EXIT.OK,
@@ -601,6 +747,12 @@ async function run(h) {
       }
       if (!canAsk) {
         info.needsToken = true;
+        if (options.fromApp) {
+          return finish(
+            EXIT.REFUSED,
+            `GitHub shows no repository ${repo} without a sign-in (it is private, or the name is wrong), and no token worked. Save a read-only token in Settings, Updates, Repository and token, then press Retry. Nothing was changed.`,
+          );
+        }
         return finish(
           EXIT.REFUSED,
           "A private repository needs a read-only token, typed into this window (it is never taken from an argument or the environment). Run this in a normal console, or make the repository public. Nothing was changed.",
@@ -713,12 +865,45 @@ async function run(h) {
       /* the next run prunes it */
     }
   };
-  const foreign = foreignProblem(scan.contentRoot);
+  const foreign = foreignProblem(scan.contentRoot, repo);
   if (foreign) {
     cleanStaging();
     return finish(EXIT.REFUSED, `${foreign} Nothing was changed.`);
   }
   const incomingVersion = archiveVersion(scan.contentRoot);
+  const folderVersion = E.publicVersion(root);
+  // No downgrade by accident: an older archive (an old download, another branch, a fork) replaces newer files only on purpose.
+  const order = compareVersions(incomingVersion, folderVersion);
+  if (order === -1 && !options.force) {
+    cleanStaging();
+    return finish(
+      EXIT.REFUSED,
+      `This archive is FRIDAY ${incomingVersion}, older than this folder (${folderVersion}). Nothing was changed. Use --force to go back on purpose (the snapshot covers rollback).`,
+    );
+  }
+  if (order === -1) {
+    rows.push({
+      state: "NOTICE",
+      what: "older archive",
+      detail: `FRIDAY ${incomingVersion} replaces ${folderVersion} because of --force; the snapshot has what is replaced`,
+    });
+  } else if (order === null) {
+    rows.push({
+      state: "NOTICE",
+      what: "version",
+      detail:
+        "the archive or this folder names no version to compare, so the age of the archive is not checked",
+    });
+  } else if (order === 0 && commit && record.sourceCommit && commit !== record.sourceCommit) {
+    out(
+      `The archive is the same version (${incomingVersion}) as this folder but another commit (${commit.slice(0, 12)}, this folder has ${record.sourceCommit.slice(0, 12)}); it is applied.`,
+    );
+  }
+  if (choice.kind === "local") {
+    out(
+      `A zip you chose is used as it is, whichever repository or branch it came from: it carries FRIDAY ${incomingVersion || "(no version)"}${commit ? `, commit ${commit.slice(0, 12)}` : ", no commit"}.`,
+    );
+  }
   const items = importer.walk(scan.contentRoot);
   out(
     `${table.countText(items.length, "file")} in the archive${incomingVersion ? `, FRIDAY ${incomingVersion}` : ""}${commit ? `, commit ${commit.slice(0, 12)}` : ""}.`,
@@ -749,6 +934,8 @@ async function run(h) {
   const editedReplaced = [];
   const editedKept = [];
   const ownerKept = [];
+  const ownerSkipped = [];
+  const yoursOnly = [];
   const keepSet = new Set();
   const incomingHash = new Map();
   for (const f of items) {
@@ -757,7 +944,14 @@ async function run(h) {
     const newHash = sha256(f.full);
     incomingHash.set(dest, newHash);
     if (sourceUpdate.isProtectedLocal(dest)) continue;
-    if (!fs.existsSync(mine)) {
+    // The owner's folders get nothing from an archive: a new file there is not written, whatever its name.
+    if (isOwnerPath(dest)) {
+      keepSet.add(dest);
+      if (!fs.existsSync(mine)) {
+        ownerSkipped.push(dest);
+        continue;
+      }
+    } else if (!fs.existsSync(mine)) {
       added.push(dest);
       continue;
     }
@@ -773,8 +967,11 @@ async function run(h) {
     }
     changed.push(dest);
     const base = baseline?.files[dest];
-    if (isOwnerPath(dest) && !base) {
+    if (isOwnerPath(dest)) {
       ownerKept.push(dest);
+    } else if (base && newHash === base && nowHash !== base) {
+      // Upstream did not touch this file since the last archive and you did: your version stays, nothing to merge.
+      yoursOnly.push(dest);
       keepSet.add(dest);
     } else if (base && nowHash !== base) {
       if (options.keepLocal && !options.discardLocal) {
@@ -822,6 +1019,11 @@ async function run(h) {
   }
   // After the archive's own audit a long path would fail the extraction on a plain Windows PC: say so before any change.
   info.upstream = commit;
+  // Cancel is honoured until the sources start to change: a download that finished before the owner pressed it still stops here.
+  if (typeof options.isCancelled === "function" && options.isCancelled()) {
+    cleanStaging();
+    return finish(EXIT.CANCELLED, "Cancelled before anything changed. Nothing was changed.");
+  }
 
   /* ---- 5: snapshot ---- */
   step(5, "Saving a snapshot of your data");
@@ -856,7 +1058,7 @@ async function run(h) {
     }
   };
   copyInto("replaced", replacing, (rel) => path.join(root, ...rel.split("/")));
-  copyInto("local-files", [...editedReplaced, ...editedKept], (rel) =>
+  copyInto("local-files", [...editedReplaced, ...editedKept, ...yoursOnly], (rel) =>
     path.join(root, ...rel.split("/")),
   );
   copyInto("incoming", [...ownerKept, ...editedKept], (rel) =>
@@ -890,6 +1092,7 @@ async function run(h) {
     repo,
     keep: (dest) => keepSet.has(posix(dest)),
     onProgress: () => ctl.lock?.touch(),
+    writesBaseline: true,
   });
   if (!result.ok) {
     cleanStaging();
@@ -900,6 +1103,7 @@ async function run(h) {
     );
   }
   info.phase = "applied";
+  if (editedReplaced.length) info.needsYou = editedReplaced.slice(0, 200);
   ctl.localChanged = editedReplaced.slice(0, 200);
   ctl.archive = { commit, branch };
   rows.push({
@@ -912,6 +1116,20 @@ async function run(h) {
       state: "NOTICE",
       what: "kept yours",
       detail: `${table.countText(ownerKept.length, "file")} in your own folders differ from the archive and were kept; the new versions are in ${posix(path.relative(root, path.join(snapshot, "incoming")))}`,
+    });
+  }
+  if (ownerSkipped.length) {
+    rows.push({
+      state: "KEPT",
+      what: "your folders",
+      detail: `${table.countText(ownerSkipped.length, "archive file")} aimed at your own data folders (${[...new Set(ownerSkipped.map((n) => n.split("/")[0]))].slice(0, 4).join(", ")}) were not written`,
+    });
+  }
+  if (yoursOnly.length) {
+    rows.push({
+      state: "KEPT",
+      what: "your edits",
+      detail: `${table.countText(yoursOnly.length, "file")} you edited ${yoursOnly.length === 1 ? "is" : "are"} unchanged upstream and stay yours (copies in ${posix(path.relative(root, path.join(snapshot, "local-files")))})`,
     });
   }
   if (editedReplaced.length) {
@@ -934,7 +1152,7 @@ async function run(h) {
     try {
       const dest = path.join(snapshot, "removed", ...rel.split("/"));
       fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.renameSync(path.join(root, ...rel.split("/")), dest);
+      E.electronModule("safe-write.cjs").renameWithRetry(path.join(root, ...rel.split("/")), dest);
       movedAway.push(rel);
     } catch {
       /* a locked file stays where it is */
@@ -950,7 +1168,12 @@ async function run(h) {
   // The baseline: what this archive laid down, so the next run can tell edits from age.
   const files = {};
   for (const [dest, hash] of incomingHash) {
-    if (sourceUpdate.isProtectedLocal(dest) || ownerKept.includes(dest)) continue;
+    if (
+      sourceUpdate.isProtectedLocal(dest) ||
+      ownerKept.includes(dest) ||
+      ownerSkipped.includes(dest)
+    )
+      continue;
     files[dest] = hash;
   }
   try {
@@ -1005,8 +1228,11 @@ module.exports = {
   resolveHead,
   probeToken,
   readBaseline,
+  isSourceFolder,
   writeBaseline,
   foreignProblem,
+  compareVersions,
+  waitSeconds,
   inspectLocal,
   downloadedZips,
   isOwnerPath,

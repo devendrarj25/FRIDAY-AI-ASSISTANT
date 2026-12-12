@@ -17,7 +17,15 @@
  * the remote URL) and never from GITHUB_TOKEN or a gh login.
  *
  * Exit codes: 0 done or already current, 1 failed before any change, 2 refused (folder, remote, branch, local change),
- * 3 histories diverged, 4 the update would overwrite one of your files, 5 a protected file changed and was restored.
+ * 3 histories diverged (and --merge or --rebase was not chosen, or it hit a conflict and was aborted), 4 the update would
+ * overwrite one of your files, 5 a protected file changed and was restored, 6 cancelled, 7 the sources are updated but the
+ * packages are not installed (npm ci failed), so a requested build did not start: run npm run setup, then build.
+ *
+ * A diverged branch (your own commits and GitHub's both moved) is refused by default. --merge or --rebase (or the console
+ * question) joins them with git itself: a safety ref refs/friday/pre-update-<time> keeps your commits, a conflict is
+ * aborted with git merge --abort / git rebase --abort (never reset, clean or stash), and Git needs your own user.name and
+ * user.email (none is invented). --remote-name <name> picks the remote when none points at the official repository.
+ * --json-events prints one JSON object per line (step, row, fetch, log, result) instead of the table.
  *
  * Steps (`update N/8`): 1 check the folder, 2 map your data, 3 fetch and compare, 4 local changes and collisions,
  * 5 snapshot, 6 apply, 7 dependencies, 8 verify your data.
@@ -57,11 +65,15 @@ const EXIT = Object.freeze({
   COLLISION: 4,
   DATA_CHANGED: 5,
   CANCELLED: 6,
+  SETUP_PENDING: 7,
 });
 /** A file at most this big is hashed; a file at most COPY_CAP_BYTES big in a copied area is copied into the snapshot. */
 /** A fetch that hangs (dead proxy, sleeping network) ends after this long; nothing has changed by then. */
 const FETCH_TIMEOUT_MS = 10 * 60 * 1000;
 const HASH_CAP_BYTES = 8 * 1024 * 1024;
+/** A second fetch attempt waits this long, so a blip or a short server error can pass. */
+const RETRY_WAIT_MS = 2000;
+const TOKEN_TRIES = 3;
 const COPY_CAP_BYTES = 64 * 1024 * 1024;
 const SNAPSHOT_BUDGET_BYTES = 2 * 1024 * 1024 * 1024;
 const SNAPSHOT_PREFIX = "backup/update-";
@@ -74,7 +86,10 @@ const REPORTED_MARK = "reported-unfinished.txt";
 
 /**
  * Every place under the FRIDAY folder that holds the owner's data, by the folder contract
- * (electron/friday-contract.cjs, docs/FRIDAY_STORAGE_CONTRACT.md). A file counts as the owner's only when Git does not
+ * (electron/friday-contract.cjs, docs/FRIDAY_STORAGE_CONTRACT.md). It is the same set as OWNERSHIP.data plus
+ * OWNERSHIP.backedUp plus the documented UPDATE_EXTRAS of that contract; core/__tests__/ownership-contract.test.ts fails
+ * when a folder is missing from either side, and the archive route's write guard (isOwnerPath) and the importer's
+ * isUserData read the same names. A file counts as the owner's only when Git does not
  * track it (tracked files are source and are what the update replaces); `copy` areas are small and are copied into the
  * snapshot, the others (models, downloads, installations, caches, logs) are counted and verified but never copied.
  */
@@ -84,6 +99,10 @@ const PROTECTED_AREAS = Object.freeze([
   { name: "memory", copy: true, paths: ["memory"] },
   { name: "database", copy: true, paths: ["database"] },
   { name: "projects", copy: true, paths: ["projects", "workspace", "sandbox"] },
+  // The credential store and the recorded voices: owner data by OWNERSHIP.data (electron/friday-contract.cjs).
+  { name: "security", copy: true, paths: ["security"] },
+  { name: "voices", copy: true, paths: ["voices", "resources/voices"] },
+  { name: "browser", copy: false, paths: ["browser"] },
   {
     name: "preferences",
     copy: true,
@@ -134,10 +153,18 @@ const PROTECTED_AREAS = Object.freeze([
     ],
   },
   { name: "models", copy: false, paths: ["models"] },
-  { name: "caches", copy: false, paths: ["cache", ".cache", "temporary", "voices", "training"] },
+  { name: "caches", copy: false, paths: ["cache", ".cache", "temporary", "training"] },
   { name: "logs", copy: false, paths: ["logs", "debug", "backup", "backups"] },
 ]);
 const UNTRACKED_AREA = "untracked";
+
+/**
+ * Files this update itself writes or prunes: the shared record, its lock, the archive baseline and their copies, the
+ * working area (staging, journal, downloaded archives) and the backups it makes and retires. Never a "live write".
+ */
+const ENGINE_OWNED =
+  /^(?:system\/update[-.][^/]*|updates\/.*|backups?\/(?:update|import|source|releases)[^/]*\/.*|temporary\/downloads\/.*)$/i;
+const isEngineOwned = (rel) => ENGINE_OWNED.test(posix(rel));
 
 const SKIP_DIRS = new Set(["node_modules", ".git"]);
 
@@ -152,6 +179,76 @@ function normalizeRemote(url) {
     .replace(/\.git$/i, "")
     .replace(/\/+$/, "")
     .toLowerCase();
+}
+
+/** `git remote -v` -> [{ name, url }] (fetch URLs only, in git's order). */
+function parseRemotes(text) {
+  const seen = new Set();
+  const out = [];
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const hit = /^(\S+)\t(.*) \(fetch\)$/.exec(line.trim() ? line : "");
+    if (hit && !seen.has(hit[1])) {
+      seen.add(hit[1]);
+      out.push({ name: hit[1], url: hit[2].trim() });
+    }
+  }
+  return out;
+}
+
+/**
+ * The remote that points at `expected`: `wanted` (--remote-name) when named, else origin first, then the others in git's
+ * order. null when none matches. A renamed remote (upstream, github) is the official clone all the same.
+ */
+function selectRemote(remotes, expected, wanted = "") {
+  const want = normalizeRemote(expected);
+  const list = [...remotes].sort((a, b) => (b.name === "origin") - (a.name === "origin"));
+  if (wanted) return remotes.find((r) => r.name === wanted) || null;
+  return list.find((r) => normalizeRemote(r.url) === want) || null;
+}
+
+/** `owner/name` of a github.com remote URL (https or ssh), or "" for any other host. */
+function githubRepoOf(url) {
+  const hit = /^github\.com\/([^/]+\/[^/]+)$/.exec(normalizeRemote(url));
+  return hit ? hit[1] : "";
+}
+
+/**
+ * What `git fetch` is given. With a token and a remote that is not https (ssh), the token cannot travel on ssh: the fetch
+ * goes to the explicit https URL of the same repository (nothing is written to .git/config). Without a token an ssh remote
+ * is fetched as it is, with the owner's own key. The destination ref is always refs/remotes/<name>/<branch>.
+ */
+function fetchPlan(remote, token) {
+  const repo = githubRepoOf(remote.url);
+  const https = /^https:\/\//i.test(remote.url);
+  if (token && repo && !https)
+    return { from: `https://github.com/${repo}.git`, viaUrl: true, ssh: true };
+  return {
+    from: remote.name,
+    viaUrl: false,
+    ssh: !https && /^(ssh:\/\/|[^/\s]+@[^/\s]+:)/i.test(remote.url),
+  };
+}
+
+/**
+ * The repository, branch and update preferences the owner connected in Settings, Updates (config/github.json). Only
+ * these non-secret keys are read; the token lives in Electron safeStorage and is never in that file or read here.
+ */
+function readSavedSource(root) {
+  const file = path.join(root, "config", "github.json");
+  const parsed = readJson(file) || readJson(`${file}.bak`) || {};
+  const repo = /^[\w.-]+\/[\w.-]+$/.test(String(parsed.repo || "")) ? String(parsed.repo) : "";
+  const branch =
+    /^[\w][\w./-]*$/.test(String(parsed.branch || "")) && !String(parsed.branch).includes("..")
+      ? String(parsed.branch)
+      : "";
+  return {
+    repo,
+    branch,
+    channel: typeof parsed.updateChannel === "string" ? parsed.updateChannel : "",
+    autoCheck: parsed.autoCheck === true,
+    autoDownload: parsed.autoDownload === true,
+    metered: parsed.metered === true,
+  };
 }
 
 /** Secrets of this process (the saved token and its encodings): they never reach the screen, a log or an event. */
@@ -178,7 +275,7 @@ const scrub = (text) => {
  * or the process list, the header is URL-scoped to https://github.com/ (no other host sees it), and the credential
  * helper is emptied so no helper, gh login or GITHUB_TOKEN is consulted. No token: an empty object (public repository).
  */
-function gitAuthEnv(token, baseEnv = process.env) {
+function gitAuthEnv(token, baseEnv = process.env, scope = "https://github.com/") {
   const value = String(token || "").trim();
   if (!value) return {};
   const basic = Buffer.from(`x-access-token:${value}`).toString("base64");
@@ -186,7 +283,7 @@ function gitAuthEnv(token, baseEnv = process.env) {
   const at = Math.max(0, Number.parseInt(baseEnv.GIT_CONFIG_COUNT ?? "0", 10) || 0);
   return {
     GIT_CONFIG_COUNT: String(at + 2),
-    [`GIT_CONFIG_KEY_${at}`]: "http.https://github.com/.extraheader",
+    [`GIT_CONFIG_KEY_${at}`]: `http.${scope}.extraheader`,
     [`GIT_CONFIG_VALUE_${at}`]: `Authorization: Basic ${basic}`,
     [`GIT_CONFIG_KEY_${at + 1}`]: "credential.helper",
     [`GIT_CONFIG_VALUE_${at + 1}`]: "",
@@ -202,6 +299,11 @@ const gitSupportsConfigEnv = (text) => {
   const v = gitVersionOf(text);
   return Boolean(v) && (v[0] > 2 || (v[0] === 2 && v[1] >= 31));
 };
+
+/** Git's words for a file held by another program (Windows sharing violations, a lock), and the waits before each retry. */
+const GIT_BUSY =
+  /Permission denied|Device or resource busy|being used by another process|unable to unlink|unable to create file|Unlink of file .* failed|cannot lock|Unable to create .*\.lock/i;
+const GIT_BUSY_WAITS_MS = [500, 1500, 3000];
 
 function runGit(root, args, { env = {}, input, timeout, raw = false } = {}) {
   const result = spawnSync(
@@ -432,6 +534,15 @@ function changedStatus(root, from, to, limit = 500) {
   return rows.slice(0, limit);
 }
 
+/**
+ * After a git apply that failed in the middle: the files that differ from the commit and are NOT edits of the owner's
+ * (those were put back by the update itself and are yours). Pure, so it is tested on every OS.
+ */
+function halfApplied(dirty, ownerEdits) {
+  const mine = new Set(ownerEdits || []);
+  return (dirty || []).filter((name) => !mine.has(name));
+}
+
 /** True when `rel` (or a folder-turned-file on its way) already exists on disk, whatever Git thinks of it. */
 function occupies(root, rel) {
   const parts = rel.split("/");
@@ -512,7 +623,7 @@ function defaultDeps() {
     out: (text) => process.stdout.write(`${text}\n`),
     now: () => new Date(),
     isRunning: (root) => appIsRunning(root),
-    runNpm: (args, cwd, onLine) => runNpm(args, cwd, onLine),
+    runNpm: (args, cwd, onLine, extra) => runNpm(args, cwd, onLine, extra),
     longPath: (input) => electronModule("windows-path-limit.cjs").longPathProblem(input),
     width: () => table.lineWidth(process.env, process.stdout),
   };
@@ -534,14 +645,24 @@ function appIsRunning() {
   );
 }
 
-/** Async so the update lock's heartbeat keeps ticking during a long `npm ci` or build. npm runs through win-spawn (no shell, no .cmd). */
-function runNpm(args, cwd, onLine) {
+/**
+ * Async so the update lock's heartbeat keeps ticking during a long `npm ci` or build. npm runs through win-spawn (no shell,
+ * no .cmd). `extra.isCancelled` is polled: when it turns true the npm child and its tree are stopped (taskkill /T on Windows).
+ */
+function runNpm(args, cwd, onLine, extra = {}) {
   return new Promise((resolve) => {
+    let timer = null;
+    const finishWith = (code) => {
+      if (timer) clearInterval(timer);
+      resolve(code);
+    };
     try {
       // With a listener the output is captured line by line (the app's panel shows it live); from CMD it stays inherited.
       const child = winSpawn.spawnChild("npm", args, {
         cwd,
         stdio: onLine ? ["ignore", "pipe", "pipe"] : "inherit",
+        // The build that follows an update runs under this update's lock: it names the holder so it is not refused.
+        env: { ...process.env, FRIDAY_UPDATE_LOCK_PID: String(process.pid) },
       });
       if (onLine) {
         for (const stream of [child.stdout, child.stderr]) {
@@ -550,12 +671,38 @@ function runNpm(args, cwd, onLine) {
           });
         }
       }
-      child.on("error", () => resolve(1));
-      child.on("close", (code) => resolve(code ?? 1));
+      if (typeof extra.isCancelled === "function") {
+        timer = setInterval(() => {
+          if (!extra.isCancelled()) return;
+          clearInterval(timer);
+          timer = null;
+          stopTree(child);
+          // A grandchild that keeps the pipes open would hold 'close' back: after a short grace the build is over for us.
+          setTimeout(() => {
+            for (const stream of [child.stdout, child.stderr]) stream?.destroy();
+            finishWith(1);
+          }, 2000).unref?.();
+        }, 400);
+      }
+      child.on("error", () => finishWith(1));
+      child.on("close", (code) => finishWith(code ?? 1));
     } catch {
-      resolve(1);
+      finishWith(1);
     }
   });
+}
+
+/** Stops a child and everything it started: taskkill /T /F on Windows, a plain signal elsewhere. */
+function stopTree(child) {
+  try {
+    if (process.platform === "win32" && child.pid) {
+      spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true });
+    } else {
+      child.kill("SIGTERM");
+    }
+  } catch {
+    /* already gone */
+  }
 }
 
 function readJson(file) {
@@ -597,10 +744,17 @@ const STATE_ROWS = [
 async function runUpdate(options, depsIn, ctl) {
   const deps = { ...defaultDeps(), ...depsIn };
   const root = path.resolve(options.root || process.cwd());
-  const branch = options.branch || "main";
-  const expected = options.remote || identity.REPOSITORY;
+  // The repository and branch the owner connected in Settings, Updates steer the CMD run too (one folder, one source).
+  const saved = readSavedSource(root);
+  const branch = options.branch || saved.branch || "main";
+  const expected =
+    options.remote || (saved.repo ? `https://github.com/${saved.repo}` : identity.REPOSITORY);
+  const followsSettings = !options.branch && !options.remote && Boolean(saved.repo || saved.branch);
   registerSecret(options.token);
-  const authEnv = gitAuthEnv(options.token);
+  // The header is scoped to github.com; a test points deps.hosts.web at a loopback server and the scope follows it.
+  const authScope =
+    deps.hosts && deps.hosts.web ? `${String(deps.hosts.web).replace(/\/+$/, "")}/` : undefined;
+  let authEnv = gitAuthEnv(options.token, process.env, authScope);
   // Every event the app's panel shows live: steps, rows as they are decided, fetch progress, the final result.
   const emit = (event) => {
     try {
@@ -645,7 +799,7 @@ async function runUpdate(options, depsIn, ctl) {
    * A refusal after the snapshot was taken but before anything in the folder changed: your edited files go back exactly
    * as they were (from the saved copies) and the snapshot nobody needs is removed, so a refused run leaves nothing behind.
    */
-  const refuseAndClean = (message) => {
+  const refuseAndClean = (message, code = EXIT.REFUSED) => {
     for (const rel of info.overlap || []) {
       try {
         const mine = path.join(snapshot, "local-files", ...rel.split("/"));
@@ -660,10 +814,10 @@ async function runUpdate(options, depsIn, ctl) {
     if (snapshot && !holdsYourEdits) {
       snapshots().removeTree(root, snapshot);
       snapshot = "";
-      return finish(EXIT.REFUSED, `${message} Nothing was changed.`);
+      return finish(code, `${message} Nothing was changed.`);
     }
     return finish(
-      EXIT.REFUSED,
+      code,
       `${message} Your edits are back as they were; a copy is in ${snapshot ? posix(path.relative(root, snapshot)) : "the snapshot"}.`,
     );
   };
@@ -677,6 +831,12 @@ async function runUpdate(options, depsIn, ctl) {
     return finish(EXIT.CANCELLED, "Cancelled before anything changed. Nothing was changed.");
   };
   const git = (args, extra) => runGit(root, args, { env: authEnv, ...extra });
+  const canAsk =
+    !options.fromApp &&
+    !options.jsonEvents &&
+    (typeof deps.canAsk === "function"
+      ? deps.canAsk()
+      : Boolean(process.stdin.isTTY && process.stdout.isTTY));
 
   /**
    * Step 7, shared by the Git route and the archive route (scripts/update-root-archive.cjs): `npm ci` when the package
@@ -684,7 +844,15 @@ async function runUpdate(options, depsIn, ctl) {
    */
   const stepDependencies = async (pendingSetup) => {
     step(7, "Checking dependencies");
-    const npmChanged = pendingSetup.includes("npm ci");
+    // npm ci runs when a package file changed and node_modules was not installed from the lockfile that is in the folder
+    // now (or has no record of it). A lockfile the installed packages already match is KEPT. The archive route adds
+    // "npm ci" itself when node_modules is missing.
+    const installState = electronModule("source-update.cjs").npmInstallState(root);
+    const packageFilesChanged = pendingSetup.includes("npm ci");
+    const npmChanged = packageFilesChanged && installState !== "match";
+    if (packageFilesChanged && !npmChanged) {
+      ctl.pendingSetup = (ctl.pendingSetup || []).filter((c) => c !== "npm ci");
+    }
     const pythonChanged = pendingSetup.includes("npm run setup:python");
     const tail = [];
     const logFile = path.join(snapshot, "dependencies.log");
@@ -708,13 +876,21 @@ async function runUpdate(options, depsIn, ctl) {
         what: "npm packages",
         detail:
           code === 0
-            ? "installed from the lockfile (npm ci)"
+            ? installState === "missing"
+              ? "installed from the lockfile (npm ci): node_modules was missing"
+              : "installed from the lockfile (npm ci)"
             : `sources updated, packages not installed: npm ci ended with ${code}${tail.length ? ` (${tail[tail.length - 1].slice(0, 120)})` : ""}; run npm run setup, then build again`,
       });
       if (code !== 0) info.dependencyFailed = { command: "npm ci", code, tail: tail.slice(-20) };
       else ctl.pendingSetup = ctl.pendingSetup.filter((c) => c !== "npm ci");
     } else {
-      rows.push({ state: "KEPT", what: "npm packages", detail: "package files did not change" });
+      rows.push({
+        state: "KEPT",
+        what: "npm packages",
+        detail: packageFilesChanged
+          ? "lockfile unchanged for the installed packages (node_modules already matches it)"
+          : "lockfile unchanged",
+      });
     }
     rows.push({
       state: pythonChanged ? "NOTICE" : "KEPT",
@@ -752,11 +928,13 @@ async function runUpdate(options, depsIn, ctl) {
     const liveChanged = [];
     for (const item of manifest.files) {
       const now = after.areas[item.area]?.files.get(item.path);
+      // The update's own record, lock, baseline and working files are written by this run, never a live write.
+      const own = isEngineOwned(item.path);
       const missing = !now;
       const truncated = Boolean(now) && item.size > 0 && now.size === 0;
       if (!missing && !truncated) {
         const same = now.size === item.size && (item.sha256 ? now.sha256 === item.sha256 : true);
-        if (!same) liveChanged.push(item.path);
+        if (!same && !own) liveChanged.push(item.path);
         continue;
       }
       bad.push(item.path);
@@ -778,10 +956,17 @@ async function runUpdate(options, depsIn, ctl) {
       }
     }
     info.liveChanged = liveChanged;
-    const afterCounts = countsOf(after);
-    const drift = Object.keys(beforeCounts).filter(
-      (a) => !before.areas[a].copy && afterCounts[a] !== beforeCounts[a],
-    );
+    // A live store (downloads, logs, caches, models, installations) is reported only for a file that was there before and
+    // changed or went missing without this update writing it. New files (npm, a download, the engine's own log) are not.
+    const drift = Object.keys(beforeCounts).filter((a) => {
+      if (before.areas[a].copy) return false;
+      for (const [rel, was] of before.areas[a].files) {
+        if (isEngineOwned(rel)) continue;
+        const now = after.areas[a]?.files.get(rel);
+        if (!now || now.size !== was.size || (was.sha256 && now.sha256 !== was.sha256)) return true;
+      }
+      return false;
+    });
     if (bad.length) {
       rows.push({
         state: "FAILED",
@@ -821,26 +1006,105 @@ async function runUpdate(options, depsIn, ctl) {
     }
 
     const exe = `release\\FRIDAY-Setup-${publicVersion(root)}.exe`;
+    const setupFailed = Boolean(info.dependencyFailed);
+    const left = Array.isArray(ctl.pendingSetup) ? ctl.pendingSetup : [];
+    const pythonLeft = left.includes("npm run setup:python");
     rows.push({
-      state: "DONE",
+      state: setupFailed ? "NOTICE" : "DONE",
       what: "next",
-      detail: options.build ? "building now with npm run build:win" : "npm run build:win",
+      detail: setupFailed
+        ? "npm run setup (the packages did not install), then npm run build:win"
+        : options.build
+          ? "building now with npm run build:win"
+          : pythonLeft
+            ? "npm run setup:python (or npm run build:win, which runs setup first)"
+            : "npm run build:win",
     });
-    rows.push({
-      state: "DONE",
-      what: "then",
-      detail: `run ${exe} over your old install, in the same FRIDAY folder (your data stays)`,
-    });
+    // With the packages missing there is no build to run, so no installer row is promised.
+    if (!setupFailed) {
+      rows.push({
+        state: "DONE",
+        what: "then",
+        detail: `run ${exe} over your old install, in the same FRIDAY folder (your data stays)`,
+      });
+    }
+    const needs = Array.isArray(info.needsYou) ? info.needsYou : [];
     // An installed FRIDAY that is older than this folder is said once; the build that follows makes it current.
     const older = options.build ? "" : updateRecord.staleLine({ root });
-    const result = finish(EXIT.OK, older ? `Update finished. ${older}.` : "Update finished.");
+    const todo = left.length ? ` Still to do: ${left.join(", ")}.` : "";
+    const closing = needs.length
+      ? `Update finished, but ${needs.length} of your edits need you: ${needs.slice(0, 6).join(", ")}${needs.length > 6 ? ", ..." : ""}.`
+      : "Update finished.";
+    const result = finish(EXIT.OK, `${closing}${older ? ` ${older}.` : ""}${todo}`);
+    if (options.build && setupFailed) {
+      // A build on top of missing packages fails later and louder: it is not started, and the code says why.
+      say(
+        "The build was not started because npm ci failed. Run npm run setup, then npm run update:root:build (or npm run build:win).",
+      );
+      return { ...result, code: EXIT.SETUP_PENDING };
+    }
     if (options.build) {
       ctl.record();
       say("Starting the build (npm run build:win).");
-      const code = await deps.runNpm(["run", "build:win"], root, onLine);
-      return { ...result, code: code === 0 ? EXIT.OK : code };
+      const buildTail = [];
+      const code = await deps.runNpm(
+        ["run", "build:win"],
+        root,
+        (line) => {
+          buildTail.push(String(line).slice(0, 300));
+          if (buildTail.length > 40) buildTail.shift();
+          if (onLine) onLine(line);
+        },
+        { isCancelled: options.isCancelled },
+      );
+      // The sources are new whatever the build did: say so structurally, so no one reads a failed build as "nothing changed".
+      Object.assign(info, {
+        built: code === 0,
+        buildCode: code,
+        buildLogTail: buildTail.slice(-20),
+        phase: code === 0 ? info.phase : "sources-updated-build-failed",
+      });
+      return { ...result, ...info, code: code === 0 ? EXIT.OK : code };
     }
     return result;
+  };
+
+  /**
+   * Parts of a checkout that a plain fast-forward does not carry: submodules are brought to the new commit, a large-file
+   * (LFS) tree is named, a sparse checkout is said. All are notices; none stops the update.
+   */
+  const sideTrees = async (touched) => {
+    if (fs.existsSync(path.join(root, ".gitmodules"))) {
+      const sub = await runGitAsync(root, ["submodule", "update", "--init", "--recursive"], {
+        timeout: FETCH_TIMEOUT_MS,
+        env: authEnv,
+      });
+      rows.push({
+        state: sub.status === 0 ? "DONE" : "NOTICE",
+        what: "submodules",
+        detail:
+          sub.status === 0
+            ? "brought to the commits this update names"
+            : `not updated (${sub.stderr.trim().split(/\r?\n/)[0] || "git failed"}); run git submodule update --init --recursive`,
+      });
+    }
+    const attributes = fs.existsSync(path.join(root, ".gitattributes"))
+      ? fs.readFileSync(path.join(root, ".gitattributes"), "utf8")
+      : "";
+    if (/filter=lfs/.test(attributes)) {
+      rows.push({
+        state: "NOTICE",
+        what: "large files",
+        detail: "this repository uses Git LFS; run git lfs pull to fetch its large files",
+      });
+    }
+    if (git(["config", "--get", "core.sparseCheckout"]).stdout.trim() === "true") {
+      rows.push({
+        state: "NOTICE",
+        what: "sparse checkout",
+        detail: `this folder is a sparse checkout; ${table.countText(touched.length, "changed file")} outside it are not written (git sparse-checkout list shows what is in)`,
+      });
+    }
   };
 
   // 1. The folder.
@@ -895,31 +1159,50 @@ async function runUpdate(options, depsIn, ctl) {
   if (git(["check-ref-format", "--branch", branch]).status !== 0) {
     return finish(EXIT.REFUSED, `${branch} is not a branch name. Nothing was changed.`);
   }
-  const origin = git(["remote", "get-url", "origin"]);
-  if (origin.status !== 0) {
-    if (DUBIOUS.test(origin.stderr)) {
+  const remoteList = git(["remote", "-v"]);
+  if (remoteList.status !== 0) {
+    if (DUBIOUS.test(remoteList.stderr)) {
       info.needsTrust = true;
       return finish(EXIT.REFUSED, dubiousAdvice(root, options.fromApp));
     }
-    // Only git's "no such remote" (exit 2) means there is none; any other failure is reported as git says it.
-    if (origin.status === 2 || /No such remote/i.test(origin.stderr)) {
+    return finish(
+      EXIT.REFUSED,
+      `Git could not read this folder's remote, so nothing was changed. Git says: ${remoteList.stderr.trim().split(/\r?\n/).slice(0, 3).join(" | ") || "no message"}.`,
+    );
+  }
+  const remotes = parseRemotes(remoteList.stdout);
+  if (!remotes.length) {
+    return finish(
+      EXIT.REFUSED,
+      "This checkout has no remote named origin, so nothing was changed.",
+    );
+  }
+  if (options.remoteName && !remotes.some((r) => r.name === options.remoteName)) {
+    return finish(
+      EXIT.REFUSED,
+      `This checkout has no remote named ${options.remoteName} (it has ${remotes.map((r) => r.name).join(", ")}), so nothing was changed.`,
+    );
+  }
+  // The remote is chosen by what it points at, not by its name: a renamed clone (upstream, github) is the same repository.
+  const remote = selectRemote(remotes, expected, options.remoteName);
+  if (!remote) {
+    const first = remotes.find((r) => r.name === "origin") || remotes[0];
+    info.remoteMismatch = { origin: scrub(first.url.trim()), expected };
+    if (remotes.length === 1 && first.name === "origin") {
       return finish(
         EXIT.REFUSED,
-        "This checkout has no remote named origin, so nothing was changed.",
+        `origin is ${scrub(first.url.trim())}, not ${expected}. Nothing was changed. Use --remote <url> only when this fork is the one you mean.`,
       );
     }
     return finish(
       EXIT.REFUSED,
-      `Git could not read this folder's remote, so nothing was changed. Git says: ${origin.stderr.trim().split(/\r?\n/).slice(0, 3).join(" | ") || "no message"}.`,
+      `None of this folder's remotes points at ${expected} (${remotes.map((r) => `${r.name}: ${scrub(r.url.trim())}`).join("; ")}). Nothing was changed. Use --remote <url> when one of them is the repository you mean, or --remote-name <name> to pick it.`,
     );
   }
-  info.remote = normalizeRemote(origin.stdout);
-  if (normalizeRemote(origin.stdout) !== normalizeRemote(expected)) {
-    info.remoteMismatch = { origin: scrub(origin.stdout.trim()), expected };
-    return finish(
-      EXIT.REFUSED,
-      `origin is ${scrub(origin.stdout.trim())}, not ${expected}. Nothing was changed. Use --remote <url> only when this fork is the one you mean.`,
-    );
+  info.remote = normalizeRemote(remote.url);
+  info.remoteName = remote.name;
+  if (followsSettings) {
+    say(`Following ${saved.repo || expected} branch ${branch} as connected in Settings, Updates.`);
   }
   const gitDirOut = git(["rev-parse", "--absolute-git-dir"]);
   const gitDir = gitDirOut.status === 0 ? gitDirOut.stdout.trim() : path.join(root, ".git");
@@ -989,7 +1272,7 @@ async function runUpdate(options, depsIn, ctl) {
   // One update at a time on this folder, whichever way it runs (this script, the app, the assistant's own change). A check
   // changes nothing, so it never waits for the lock.
   if (!options.check) {
-    const lock = updateRecord.acquireUpdateLock(root, "cmd");
+    const lock = updateRecord.acquireUpdateLock(root, options.by === "in-app" ? "in-app" : "cmd");
     if (!lock.ok) return finish(EXIT.REFUSED, `${lock.message} Nothing was changed.`);
     ctl.lock = lock;
   }
@@ -1017,22 +1300,43 @@ async function runUpdate(options, depsIn, ctl) {
 
   // 3. Fetch and compare.
   step(3, `Fetching ${branch} from GitHub`);
-  const refspec = `+refs/heads/${branch}:refs/remotes/origin/${branch}`;
-  const fetchArgs = [
-    "-c",
-    "http.lowSpeedLimit=1000",
-    "-c",
-    "http.lowSpeedTime=60",
-    "fetch",
-    "--no-tags",
-    "--progress",
-    "origin",
-    refspec,
-  ];
-  const adviceOptions = { app: Boolean(options.fromApp), hadToken: Boolean(options.token), root };
+  const remoteName = remote.name;
+  // owner/name for the token check: github.com, or the host a test points deps.hosts.web at.
+  const tokenRepo = (() => {
+    const hit = githubRepoOf(remote.url);
+    if (hit) return hit;
+    if (!(deps.hosts && deps.hosts.web)) return "";
+    const web = normalizeRemote(deps.hosts.web);
+    const mine = normalizeRemote(remote.url);
+    return mine.startsWith(`${web}/`) ? mine.split("/").slice(-2).join("/") : "";
+  })();
+  const refspec = `+refs/heads/${branch}:refs/remotes/${remoteName}/${branch}`;
+  let tokenNow = String(options.token || "");
+  const fetchArgsFor = () => {
+    const plan = fetchPlan(remote, tokenNow);
+    return {
+      plan,
+      args: [
+        "-c",
+        "http.lowSpeedLimit=1000",
+        "-c",
+        "http.lowSpeedTime=60",
+        "fetch",
+        "--no-tags",
+        "--progress",
+        plan.from,
+        refspec,
+      ],
+    };
+  };
+  const adviceOptions = () => ({
+    app: Boolean(options.fromApp),
+    hadToken: Boolean(tokenNow),
+    root,
+    ssh: fetchArgsFor().plan.ssh && !tokenNow,
+  });
   const fetchOptions = {
     timeout: FETCH_TIMEOUT_MS,
-    env: authEnv,
     abort: cancelled,
     onLine: (line) => {
       const hit =
@@ -1043,14 +1347,69 @@ async function runUpdate(options, depsIn, ctl) {
       if (ctl.lock) ctl.lock.touch();
     },
   };
-  let fetched = await runGitAsync(root, fetchArgs, fetchOptions);
-  // A missing branch or a missing credential does not change on a second try; a network blip may.
-  if (fetched.status !== 0 && !fetchFailureAdvice(fetched.stderr, branch, adviceOptions)) {
-    fetched = await runGitAsync(root, fetchArgs, fetchOptions);
+  const doFetch = () => runGitAsync(root, fetchArgsFor().args, { ...fetchOptions, env: authEnv });
+  let fetched = await doFetch();
+  // A missing branch or a missing credential does not change on a second try; a network blip may (after a short wait).
+  if (fetched.status !== 0 && !fetchFailureAdvice(fetched.stderr, branch, adviceOptions())) {
+    await (deps.sleep || ((ms) => new Promise((done) => setTimeout(done, ms))))(RETRY_WAIT_MS);
+    fetched = await doFetch();
+  }
+  // A private repository from a console: the owner's own read-only token, typed hidden, kept in memory for this run only.
+  if (
+    fetched.status !== 0 &&
+    !cancelled() &&
+    authFailure(fetched.stderr) &&
+    canAsk &&
+    !options.token &&
+    tokenRepo &&
+    gitSupportsConfigEnv(version.stdout)
+  ) {
+    const archive = require("./update-root-archive.cjs");
+    const askSecret = deps.askHidden || archive.askHidden;
+    const repo = tokenRepo;
+    const note = (text) => deps.out(scrub(text));
+    note(
+      fetchArgsFor().plan.ssh
+        ? `GitHub did not accept the ssh key of this computer for ${repo}. A read-only token can be used instead (https, in memory only).`
+        : `GitHub shows no access to ${repo} without a sign-in (it is private, or the name is wrong).`,
+    );
+    note(
+      "         Create one at https://github.com/settings/personal-access-tokens/new : this repository only, Contents: Read-only (a classic token needs the repo scope).",
+    );
+    for (let tries = 0; tries < TOKEN_TRIES && fetched.status !== 0; tries += 1) {
+      const typed = await askSecret(
+        "Paste a read-only token for this repository (hidden, used in memory only, never saved) or press Enter to stop:",
+      );
+      if (typed === null) return finish(EXIT.CANCELLED, "Stopped. Nothing was changed.");
+      if (!typed) return finish(EXIT.CANCELLED, "No token was given. Nothing was changed.");
+      registerSecret(typed);
+      const probe = await archive.probeToken({
+        repo,
+        token: typed,
+        hosts: deps.hosts || {},
+        fetchImpl: deps.fetch || globalThis.fetch,
+      });
+      if (!probe.ok) {
+        note(probe.message);
+        continue;
+      }
+      tokenNow = typed;
+      authEnv = gitAuthEnv(typed, process.env, authScope);
+      fetched = await doFetch();
+      if (fetched.status !== 0 && !authFailure(fetched.stderr)) break;
+      if (fetched.status !== 0) {
+        note(`GitHub did not accept that token for the fetch of ${repo}.`);
+        tokenNow = "";
+        authEnv = gitAuthEnv(options.token, process.env, authScope);
+      }
+    }
+    if (fetched.status !== 0 && authFailure(fetched.stderr)) {
+      return finish(EXIT.FAILED, "The token was not accepted three times. Nothing was changed.");
+    }
   }
   if (fetched.status !== 0 && cancelled()) return stopIfCancelled();
   if (fetched.status !== 0) {
-    const advice = fetchFailureAdvice(fetched.stderr, branch, adviceOptions);
+    const advice = fetchFailureAdvice(fetched.stderr, branch, adviceOptions());
     if (advice) {
       if (DUBIOUS.test(fetched.stderr)) info.needsTrust = true;
       return finish(EXIT.FAILED, advice);
@@ -1065,20 +1424,51 @@ async function runUpdate(options, depsIn, ctl) {
     const stop = stopIfCancelled();
     if (stop) return stop;
   }
-  const target = `refs/remotes/origin/${branch}`;
+  const target = `refs/remotes/${remoteName}/${branch}`;
   const head = git(["rev-parse", "HEAD"]).stdout.trim();
   const upstream = git(["rev-parse", target]).stdout.trim();
   const short = (sha) => sha.slice(0, 8);
   info.branch = branch;
   info.from = head;
   info.to = upstream;
+  /**
+   * Already on the newest commit: nothing changes. With --build the EXE is still built, and the outcome is structured the
+   * same way as after a real update (built, buildCode, buildLogTail), so no one reads a failed build as "up to date, fine".
+   */
+  const upToDate = async () => {
+    const closing =
+      `Already up to date. Nothing was changed.${options.build ? "" : ` ${updateRecord.staleLine({ root })}`}`.trim();
+    if (!options.build || options.check) return finish(EXIT.OK, closing);
+    say("Starting the build (npm run build:win).");
+    const tail = [];
+    const code = await deps.runNpm(
+      ["run", "build:win"],
+      root,
+      (line) => {
+        tail.push(String(line).slice(0, 300));
+        if (tail.length > 40) tail.shift();
+        if (ctl.lock) ctl.lock.touch();
+      },
+      { isCancelled: options.isCancelled },
+    );
+    Object.assign(info, { built: code === 0, buildCode: code, buildLogTail: tail.slice(-20) });
+    rows.push({
+      state: code === 0 ? "DONE" : "FAILED",
+      what: "build",
+      detail: code === 0 ? "npm run build:win finished" : `npm run build:win ended with ${code}`,
+    });
+    const result = finish(
+      EXIT.OK,
+      code === 0
+        ? "Already up to date. The build finished."
+        : `Already up to date. The build failed (exit ${code}); the sources were not changed.`,
+    );
+    return { ...result, code: code === 0 ? EXIT.OK : code };
+  };
   if (head === upstream) {
     info.upToDate = true;
     rows.push({ state: "KEPT", what: "sources", detail: `already up to date at ${short(head)}` });
-    return finish(
-      EXIT.OK,
-      `Already up to date. Nothing was changed.${options.build ? "" : ` ${updateRecord.staleLine({ root })}`}`.trim(),
-    );
+    return upToDate();
   }
   const upstreamKnown = git(["merge-base", "--is-ancestor", upstream, "HEAD"]).status === 0;
   if (upstreamKnown) {
@@ -1088,29 +1478,76 @@ async function runUpdate(options, depsIn, ctl) {
       what: "sources",
       detail: `already contains ${short(upstream)} (your commits are ahead)`,
     });
-    return finish(
-      EXIT.OK,
-      `Already up to date. Nothing was changed.${options.build ? "" : ` ${updateRecord.staleLine({ root })}`}`.trim(),
-    );
+    return upToDate();
   }
   const fastForward = git(["merge-base", "--is-ancestor", "HEAD", upstream]).status === 0;
+  // Both sides moved: refused by default; --merge or --rebase (or the console question) joins them with git itself.
+  let joinMode = "";
+  let divergedMessage = "";
+  let compareFrom = "HEAD";
   if (!fastForward) {
-    rows.push({
-      state: "NEEDS YOU",
-      what: "history",
-      detail: `local ${short(head)} and GitHub ${short(upstream)} diverged`,
-    });
-    return finish(
-      EXIT.DIVERGED,
-      [
+    const base = git(["merge-base", "HEAD", upstream]);
+    compareFrom = base.status === 0 && base.stdout.trim() ? base.stdout.trim() : "";
+    joinMode = options.rebase ? "rebase" : options.merge ? "merge" : "";
+    if (!joinMode && canAsk && !options.check && compareFrom) {
+      const archive = require("./update-root-archive.cjs");
+      const ask = deps.ask || archive.askLine;
+      deps.out(
+        scrub(
+          `${table.PREFIX} Your commits and GitHub's both moved (local ${short(head)}, GitHub ${short(upstream)}).`,
+        ),
+      );
+      deps.out(
+        "         1  Merge GitHub into this branch (a merge commit; your commits stay as they are)",
+      );
+      deps.out("         2  Rebase your commits on top of GitHub");
+      deps.out("         3  Stop, change nothing");
+      for (let tries = 0; tries < 3 && !joinMode; tries += 1) {
+        const answer = String((await ask("Choose 1, 2 or 3:")) || "")
+          .trim()
+          .toLowerCase();
+        if (["1", "m", "merge"].includes(answer)) joinMode = "merge";
+        else if (["2", "r", "rebase"].includes(answer)) joinMode = "rebase";
+        else if (["3", "s", "stop", ""].includes(answer)) break;
+      }
+    }
+    // What each side holds that the other lacks, for the panel's choice (read-only, no choice is made for the owner).
+    const count = (range) => Number(git(["rev-list", "--count", range]).stdout.trim()) || 0;
+    info.diverged = { local: count(`${upstream}..HEAD`), remote: count(`HEAD..${upstream}`) };
+    if (!joinMode || !compareFrom) {
+      const message = [
         "Your commits and GitHub's both moved, so a safe fast-forward is not possible. Nothing was changed. Choose one:",
-        `  1. Keep your commits on their own branch first (git branch my-work), then merge GitHub into this branch yourself (git merge origin/${branch}).`,
-        `  2. Rebase your commits on top of GitHub yourself (git rebase origin/${branch}).`,
+        "  1. Run again with --merge: GitHub is merged into this branch, your commits stay (a safety copy of them is kept under refs/friday/).",
+        "  2. Run again with --rebase: your commits are replayed on top of GitHub.",
         `  3. Clone ${identity.REPOSITORY}.git into a new folder, copy conversations, brain-data, memory and database from this one into it, and use the new folder.`,
-      ].join("\n"),
-    );
+        "A conflict is aborted by git itself and leaves the folder as it was.",
+      ].join("\n");
+      rows.push({
+        state: "NEEDS YOU",
+        what: "history",
+        detail: `local ${short(head)} and GitHub ${short(upstream)} diverged`,
+      });
+      if (!(options.check && compareFrom)) return finish(EXIT.DIVERGED, message);
+      // A preview goes on read-only, so the answer carries what a merge or a rebase would change and which edits overlap.
+      divergedMessage = message;
+    } else {
+      // Git needs YOUR identity to write the merge or the rebased commits; none is invented.
+      const who = git(["-c", "user.useConfigOnly=true", "var", "GIT_COMMITTER_IDENT"]);
+      if (who.status !== 0) {
+        return finish(
+          EXIT.REFUSED,
+          `Git has no user.name and user.email for this folder, so it cannot write a ${joinMode}. Set them (git config --global user.name "Your Name", git config --global user.email "you@example.com"), then run this again. Nothing was changed.`,
+        );
+      }
+      info.join = joinMode;
+      rows.push({
+        state: "NOTICE",
+        what: "history",
+        detail: `local ${short(head)} and GitHub ${short(upstream)} diverged; they will be joined by a ${joinMode}`,
+      });
+    }
   }
-  const names = changedNames(root, "HEAD", target);
+  const names = changedNames(root, compareFrom, target);
   if (!names) {
     return finish(
       EXIT.FAILED,
@@ -1119,7 +1556,7 @@ async function runUpdate(options, depsIn, ctl) {
   }
   const ahead = git(["rev-list", "--count", `HEAD..${target}`]).stdout.trim();
   info.commitsAhead = Number(ahead) || 0;
-  info.changedFiles = changedStatus(root, "HEAD", target);
+  info.changedFiles = changedStatus(root, compareFrom, target);
   info.changedCount = names.length;
   say(
     `${table.countText(Number(ahead), "new commit")} on GitHub, ${table.countText(names.length, "file")} change.`,
@@ -1220,7 +1657,33 @@ async function runUpdate(options, depsIn, ctl) {
       "You deleted a tracked file that the update also changes, so nothing was changed. Restore it (git checkout -- <file>), or run again with --discard-local.",
     );
   }
-  if (localChanged.length && !options.keepLocal && !options.discardLocal) {
+  // A merge or a rebase is done by git on a tree it can trust: edits to files the update also changes (merge), or any edit
+  // (rebase), go back to the commit first (--discard-local, the patch is saved), never into a three-way guess.
+  if (
+    joinMode &&
+    !options.check &&
+    !options.discardLocal &&
+    ((joinMode === "rebase" && localChanged.length) || (joinMode === "merge" && overlap.length))
+  ) {
+    const which = joinMode === "rebase" ? localChanged : overlap;
+    rows.push({
+      state: "NEEDS YOU",
+      what: "local changes",
+      detail: `${which.length} tracked file(s) in the way of the ${joinMode}: ${which.slice(0, 6).join(", ")}`,
+    });
+    return finish(
+      EXIT.REFUSED,
+      `You edited tracked files that a ${joinMode} cannot carry over, so nothing was changed. Commit them (git commit), or run again with --discard-local (restores exactly those files after the patch is saved).`,
+    );
+  }
+  if (options.check && localChanged.length && !options.keepLocal && !options.discardLocal) {
+    // A preview never refuses for your edits: it says what would happen and which flag the real run needs.
+    rows.push({
+      state: "NOTICE",
+      what: "local changes",
+      detail: `${localChanged.length} tracked file(s) edited by you, ${overlap.length} of them also change upstream (${(overlap.length ? overlap : localChanged).slice(0, 4).join(", ")}); the real run needs --keep-local (keeps them) or --discard-local (restores them, the patch is saved first)`,
+    });
+  } else if (localChanged.length && !options.keepLocal && !options.discardLocal) {
     rows.push({
       state: "NEEDS YOU",
       what: "local changes",
@@ -1235,13 +1698,14 @@ async function runUpdate(options, depsIn, ctl) {
     rows.push({
       state: "DONE",
       what: "check",
-      detail: `${short(head)} -> ${short(upstream)}, ${names.length} file(s) would change; nothing was changed`,
+      detail: `${short(head)} -> ${short(upstream)}${joinMode ? ` by a ${joinMode}` : ""}, ${names.length} file(s) would change; nothing was changed`,
     });
     rows.push({
       state: "KEPT",
       what: "your data",
       detail: `${table.countText(protectedCount, "file")} would stay as they are`,
     });
+    if (divergedMessage) return finish(EXIT.DIVERGED, divergedMessage);
     return finish(EXIT.OK, "Check only: nothing was changed.");
   }
 
@@ -1287,6 +1751,19 @@ async function runUpdate(options, depsIn, ctl) {
         /* a locally deleted file has nothing to copy; the patch records it */
       }
     }
+  }
+  // Before a merge or a rebase your commits get a name of their own, so nothing git does can lose them.
+  if (joinMode) {
+    info.safetyRef = `refs/friday/pre-update-${stamp(deps.now())}`;
+    const made = git(["update-ref", info.safetyRef, head]);
+    if (made.status !== 0) {
+      return finish(
+        EXIT.FAILED,
+        `A safety reference for your commits could not be written (${made.stderr.trim().split(/\r?\n/)[0] || "no message"}), so nothing was changed.`,
+      );
+    }
+    manifest.safetyRef = info.safetyRef;
+    manifest.join = joinMode;
   }
   fs.writeFileSync(path.join(snapshot, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   rows.push({
@@ -1348,7 +1825,7 @@ async function runUpdate(options, depsIn, ctl) {
   }
   // Files the update changes that you also edited: they are put back to the commit for the merge (a ff-merge refuses to
   // overwrite an edited file) and your edit is merged back in afterwards, three-way, file by file.
-  const heldBack = options.keepLocal && !options.discardLocal ? overlap : [];
+  const heldBack = options.keepLocal && !options.discardLocal && !joinMode ? overlap : [];
   if (heldBack.length) {
     const back = git(["checkout", "HEAD", "--", ...heldBack]);
     if (back.status !== 0) {
@@ -1357,27 +1834,74 @@ async function runUpdate(options, depsIn, ctl) {
       );
     }
   }
-  const merged = git(["merge", "--ff-only", target]);
+  const applyArgs = !joinMode
+    ? ["merge", "--ff-only", target]
+    : joinMode === "merge"
+      ? ["-c", "user.useConfigOnly=true", "merge", "--no-edit", target]
+      : ["-c", "user.useConfigOnly=true", "rebase", target];
+  // A file held open (FRIDAY.exe, an editor, antivirus) can stop git in the middle of the checkout: what it had already
+  // changed and is not an edit of yours goes back to the commit, with git itself.
+  const putBackHalf = () => {
+    const half = halfApplied(
+      splitZ(git(["diff", "--name-only", "--no-renames", "-z", "HEAD"]).stdout),
+      localChanged,
+    );
+    let putBack = 0;
+    if (half.length) {
+      putBack = git(["checkout", "HEAD", "--", ...half]).status === 0 ? half.length : 0;
+    }
+    return { half, putBack };
+  };
+  let merged = git(applyArgs);
+  // A file another program holds for a moment (a scanner, the indexer, an editor) is waited for: for the plain
+  // fast-forward what git had changed goes back to the commit, and the step is tried again after a short wait. A merge or a
+  // rebase is never retried: git's own --abort below is its way back.
+  for (const wait of joinMode ? [] : GIT_BUSY_WAITS_MS) {
+    if (merged.status === 0 || !GIT_BUSY.test(merged.stderr)) break;
+    const { half, putBack } = putBackHalf();
+    if (half.length && !putBack) break;
+    await (deps.sleep || ((ms) => new Promise((done) => setTimeout(done, ms))))(wait);
+    merged = git(applyArgs);
+  }
   if (merged.status !== 0) {
     rows.push({ state: "FAILED", what: "sources", detail: "the update was not applied" });
+    const first = merged.stderr.trim().split(/\r?\n/).slice(0, 4).join(" | ");
+    if (joinMode) {
+      // git's own way back: nothing but --abort (never reset, clean or stash).
+      git([joinMode, "--abort"]);
+      const back = git(["rev-parse", "HEAD"]).stdout.trim();
+      info.aborted = true;
+      const clean = back === head;
+      return refuseAndClean(
+        `The ${joinMode} stopped (${first || "a conflict"}) and was aborted${clean ? ", so the folder is as it was" : `; HEAD is ${short(back)}, not ${short(head)}: check git status`}. Your commits are also kept as ${info.safetyRef}. Use --${joinMode === "merge" ? "rebase" : "merge"}, or resolve it by hand.`,
+        EXIT.DIVERGED,
+      );
+    }
+    const { half, putBack } = putBackHalf();
+    info.restoredAfterFailure = half.slice(0, 50);
     return refuseAndClean(
-      `Git could not apply the update and left the folder as it was: ${merged.stderr.trim().split(/\r?\n/).slice(0, 4).join(" | ")}. Run with --discard-local, or merge by hand.`,
+      `Git could not apply the update${putBack ? ` and stopped part-way; ${putBack} file(s) it had already changed were put back to the commit` : " and left the folder as it was"}: ${first}. If a file is open in another program, close FRIDAY from the tray and any editor, then run this again; or run with --discard-local, or merge by hand.`,
     );
   }
   info.phase = "applied";
   ctl.localChanged = localChanged;
+  const after = joinMode ? git(["rev-parse", "HEAD"]).stdout.trim() : upstream;
+  const touched = joinMode ? changedNames(root, head, "HEAD") || names : names;
   rows.push({
     state: "UPDATED",
     what: "sources",
-    detail: `${short(head)} -> ${short(upstream)}, ${table.countText(names.length, "file")} changed`,
+    detail: `${short(head)} -> ${short(after)}${joinMode ? ` (${joinMode})` : ""}, ${table.countText(touched.length, "file")} changed`,
   });
   // The shared record is written the moment the sources moved, whatever the later steps end with.
   const pendingSetup = [
-    ...(names.some((n) => n === "package.json" || n === "package-lock.json") ? ["npm ci"] : []),
-    ...(names.some((n) => /(^|\/)requirements[^/]*\.txt$/.test(n)) ? ["npm run setup:python"] : []),
+    ...(touched.some((n) => n === "package.json" || n === "package-lock.json") ? ["npm ci"] : []),
+    ...(touched.some((n) => /(^|\/)requirements[^/]*\.txt$/.test(n))
+      ? ["npm run setup:python"]
+      : []),
   ];
   ctl.pendingSetup = pendingSetup;
   ctl.record();
+  await sideTrees(touched);
   // Your edits, merged back into the new versions.
   const needsYou = [];
   for (const rel of heldBack) {
@@ -1483,12 +2007,22 @@ async function updateRoot(options = {}, depsIn = {}) {
   }
 }
 
+/** True when git's stderr says the credential is missing or refused (the cases a token can fix). */
+const authFailure = (stderr) =>
+  /could not read (Username|Password)|Authentication failed|terminal prompts disabled|Repository not found|HTTP (401|403)|returned error: (401|403)|Permission denied \(publickey\)/i.test(
+    String(stderr || ""),
+  );
+
 /**
  * What Git's stderr says about a failed fetch, as one plain sentence, or "" when it looks like a network blip.
  * From the CMD window this script never reads or stores a token: a private repository is reached through the credential Git
  * already holds. Started by the app the owner's own token (Settings, Updates) is the way, and the advice says so.
  */
-function fetchFailureAdvice(stderr, branch, { app = false, hadToken = false, root = "" } = {}) {
+function fetchFailureAdvice(
+  stderr,
+  branch,
+  { app = false, hadToken = false, root = "", ssh = false } = {},
+) {
   const text = String(stderr || "");
   if (DUBIOUS.test(text)) return dubiousAdvice(root || ".", app);
   if (/index\.lock|Unable to create .*\.lock/i.test(text)) {
@@ -1497,17 +2031,33 @@ function fetchFailureAdvice(stderr, branch, { app = false, hadToken = false, roo
   if (/couldn't find remote ref/i.test(text)) {
     return `GitHub has no branch named ${branch} (a tag or a missing name does not work here), so nothing was changed. Pass --branch with the real branch name.`;
   }
+  if (!app && /HTTP 403|error: 403|SAML|SSO/i.test(text) && !/Repository not found/i.test(text)) {
+    return `GitHub refused (403) the access to this repository, so nothing was changed. For an organization that uses SSO, authorize your token or credential for the organization (github.com/settings/tokens, Configure SSO); a fine-grained token needs Contents: Read-only; a classic token needs the repo scope. Then run this again.`;
+  }
   if (
     /could not read (Username|Password)|Authentication failed|terminal prompts disabled|Repository not found|HTTP (401|403)|returned error: (401|403)|Permission denied \(publickey\)/i.test(
       text,
     )
   ) {
+    if (ssh && !hadToken) {
+      return "GitHub did not accept the ssh key of this computer for this repository (or the repository is private or the name is wrong), so nothing was changed. Check that your ssh key is added to your GitHub account and can read the repository (ssh -T git@github.com), then run this again.";
+    }
     if (app) {
       return hadToken
         ? "GitHub did not accept the token saved in Settings, Updates for this repository. Check that it is not expired and can read this repository (Contents: Read-only; for an organization, authorize the token for SSO), or that the repository name is right. Nothing was changed."
         : "This repository is private (or the name is wrong). Save a read-only token in Settings, Updates (Contents: Read-only), or make the repository public, then try again. Nothing was changed.";
     }
-    return "This repository is private or Git has no credential for it, so nothing was changed. Sign in once in a normal terminal (git fetch origin, with Git Credential Manager), then run this again. This script never reads or stores a token.";
+    return "This repository is private or Git has no credential for it, so nothing was changed. Run this in a normal console and it asks for a read-only token (typed hidden, used in memory only), or sign in once with Git Credential Manager (git fetch), then run this again. This script never reads or stores a token and never uses GITHUB_TOKEN or a gh login.";
+  }
+  if (/repository ['"][^\n]*['"] not found/i.test(text)) {
+    return "GitHub has no repository at this address, or it is private and the name is wrong, so nothing was changed. Check the name of the remote (git remote -v), or pass --remote <url> of the repository you mean.";
+  }
+  if (
+    /(error|status|HTTP\/\S+)[: ]+5\d\d\b|returned error: 5\d\d|The requested URL returned error: 5\d\d/i.test(
+      text,
+    )
+  ) {
+    return "GitHub answered with a server error (5xx): the problem is on its side, so nothing was changed. Try again in a few minutes.";
   }
   if (/schannel|SSL certificate|unable to get local issuer|certificate verify failed/i.test(text)) {
     return "Git could not verify GitHub's certificate (a proxy or antivirus may be inspecting the connection), so nothing was changed. Try: git config --global http.sslBackend schannel, or install the company root certificate in Windows, then run this again.";
@@ -1527,6 +2077,114 @@ const snapshots = () => require("./update-root-snapshots.cjs");
  * Runs the commands an update left pending (npm ci, npm run setup:python), under the update lock, and takes each off the
  * shared record when it worked. This is the "Retry" of a dependency step that failed.
  */
+/** Is `child` inside `parent`? (case-insensitive on Windows paths) */
+function insideFolder(parent, child) {
+  const rel = path.relative(path.resolve(parent), path.resolve(child));
+  return Boolean(rel) && !rel.startsWith("..") && !path.isAbsolute(rel);
+}
+
+/** Node, npm and git as the build needs them: { ok, missing: [names] } (git only noted, the build does not need it). */
+function buildTools() {
+  const missing = [];
+  for (const [name, args] of [
+    ["npm", ["--version"]],
+    ["git", ["--version"]],
+  ]) {
+    const seen = winSpawn.spawnCaptured(name, args, { timeout: 15000, windowsHide: true });
+    if (!seen || seen.status !== 0) missing.push(name);
+  }
+  return { ok: !missing.includes("npm"), missing };
+}
+
+/**
+ * Build the EXE of this source folder without updating it (the app's "Build the EXE"): the same `npm run build:win` the
+ * update's --build runs. Refused when this folder has no build script, when npm is missing, or when the running app is the
+ * EXE of this very folder (the build replaces release/, and Windows will not replace a running program). Cancel stops the
+ * npm child. Resolves { code, built, buildCode, buildLogTail, message, rows }.
+ */
+async function buildOnly(options = {}, depsIn = {}) {
+  const deps = { ...defaultDeps(), tools: buildTools, ...depsIn };
+  const root = path.resolve(options.root || process.cwd());
+  const rows = [];
+  const emit = (event) => {
+    try {
+      if (typeof options.onEvent === "function") options.onEvent({ at: Date.now(), ...event });
+    } catch {
+      /* listeners never stop a build */
+    }
+  };
+  const done = (code, message, extra = {}) => ({ code, rows: [...rows], message, ...extra });
+  emit({ type: "step", step: 1, steps: 2, text: "Checking the folder, Node and npm" });
+  const pkg = readJson(path.join(root, "package.json"));
+  if (!pkg || !pkg.scripts || !pkg.scripts["build:win"]) {
+    return done(
+      EXIT.REFUSED,
+      options.packaged
+        ? "This is an installed FRIDAY: it has no sources to build. Its program updates from the release installer. Open Install new EXE. Nothing was changed."
+        : "This folder has no build script (npm run build:win), so there is nothing to build. Nothing was changed.",
+      { packagedInstall: Boolean(options.packaged) },
+    );
+  }
+  if (options.runningInside || (options.runningExe && insideFolder(root, options.runningExe))) {
+    return done(
+      EXIT.REFUSED,
+      "FRIDAY is running from inside this folder, and the build replaces release/ (Windows will not replace a running program). Close FRIDAY and build from CMD: scripts\\build-windows.cmd. Nothing was changed.",
+      { runningInside: true },
+    );
+  }
+  const tools = deps.tools();
+  if (!tools.ok) {
+    return done(
+      EXIT.REFUSED,
+      `${tools.missing.join(" and ")} could not be started, so the build cannot run. Install Node.js (it brings npm) from nodejs.org, open a new window, then press Build again. Nothing was changed.`,
+      { missingTools: tools.missing },
+    );
+  }
+  const lock = updateRecord.acquireUpdateLock(root, options.by === "in-app" ? "in-app" : "cmd");
+  if (!lock.ok) return done(EXIT.REFUSED, lock.message, { busy: true });
+  const tail = [];
+  try {
+    emit({ type: "step", step: 2, steps: 2, text: "Building the EXE (npm run build:win)" });
+    const code = await deps.runNpm(
+      ["run", "build:win"],
+      root,
+      (line) => {
+        tail.push(String(line).slice(0, 300));
+        if (tail.length > 40) tail.shift();
+        emit({ type: "log", line: String(line).slice(0, 400), scope: "npm" });
+        lock.touch();
+      },
+      { isCancelled: options.isCancelled },
+    );
+    const cancelled = typeof options.isCancelled === "function" && options.isCancelled();
+    rows.push({
+      state: code === 0 ? "DONE" : "FAILED",
+      what: "build",
+      detail: code === 0 ? "npm run build:win finished" : `npm run build:win ended with ${code}`,
+    });
+    if (cancelled && code !== 0) {
+      return done(
+        EXIT.CANCELLED,
+        "The build was stopped. The sources are as they were; no data was touched.",
+        {
+          built: false,
+          buildCode: code,
+          buildLogTail: tail.slice(-20),
+        },
+      );
+    }
+    return done(
+      code === 0 ? EXIT.OK : EXIT.FAILED,
+      code === 0
+        ? `The build finished. Run release\\FRIDAY-Setup-${publicVersion(root)}.exe over your old install, in the same FRIDAY folder (your data stays).`
+        : `The build failed (exit ${code}). Your data is unchanged. Read the build output, fix it, then press Build again.`,
+      { built: code === 0, buildCode: code, buildLogTail: tail.slice(-20) },
+    );
+  } finally {
+    lock.release();
+  }
+}
+
 async function retrySetup(options = {}, depsIn = {}) {
   const deps = { ...defaultDeps(), ...depsIn };
   const root = path.resolve(options.root || process.cwd());
@@ -1600,7 +2258,11 @@ async function rootStatus(root, { resourcesDir = "" } = {}) {
   out.record = record;
   out.lock = updateRecord.lockStatus(folder);
   out.snapshots = snapshots().listSnapshots(folder);
+  // All three kinds of saved copy (folder snapshots, release backups, source-update backups) with their restore command.
+  out.backups = require("./update-backups.cjs").listAllBackups(folder);
   out.pendingSetup = record.pendingSetup;
+  // A FRIDAY source tree (package.json and the version file): the data folder of an installed app is not one.
+  out.sourceFolder = require("./update-root-archive.cjs").isSourceFolder(folder);
   if (!out.isCheckout) {
     out.stale = updateRecord.staleBuild({ root: folder, installed, record });
     return out;
@@ -1610,20 +2272,34 @@ async function rootStatus(root, { resourcesDir = "" } = {}) {
   out.branch = head.branch;
   out.detached = !head.branch;
   const git = (args) => runGit(folder, args);
-  const remote = git(["remote", "get-url", "origin"]);
-  if (remote.status !== 0 && DUBIOUS.test(remote.stderr)) out.needsTrust = true;
-  out.remote = remote.status === 0 ? normalizeRemote(remote.stdout) : "";
+  const remoteList = git(["remote", "-v"]);
+  if (remoteList.status !== 0 && DUBIOUS.test(remoteList.stderr)) out.needsTrust = true;
+  const savedSource = readSavedSource(folder);
+  const wantedRemote = savedSource.repo
+    ? `https://github.com/${savedSource.repo}`
+    : identity.REPOSITORY;
+  const remotes = remoteList.status === 0 ? parseRemotes(remoteList.stdout) : [];
+  const chosen =
+    selectRemote(remotes, wantedRemote) || remotes.find((r) => r.name === "origin") || remotes[0];
+  out.remote = chosen ? normalizeRemote(chosen.url) : "";
+  out.remoteName = chosen ? chosen.name : "";
   out.remoteOfficial = out.remote ? out.remote === normalizeRemote(identity.REPOSITORY) : false;
+  out.savedRepo = savedSource.repo;
+  out.savedBranch = savedSource.branch;
   const dirty = git(["diff", "--name-only", "-z", "HEAD"]);
   out.dirtyFiles = dirty.status === 0 ? splitZ(dirty.stdout).slice(0, 200) : [];
   out.shallow = git(["rev-parse", "--is-shallow-repository"]).stdout.trim() === "true";
-  const branches = git(["for-each-ref", "--format=%(refname:short)", "refs/remotes/origin"]);
+  const branches = git([
+    "for-each-ref",
+    "--format=%(refname:short)",
+    `refs/remotes/${out.remoteName || "origin"}`,
+  ]);
   out.branches =
     branches.status === 0
       ? branches.stdout
           .split(/\r?\n/)
-          .map((b) => b.trim().replace(/^origin\//, ""))
-          .filter((b) => b && b !== "origin" && b !== "HEAD")
+          .map((b) => b.trim().replace(`${out.remoteName || "origin"}/`, ""))
+          .filter((b) => b && b !== (out.remoteName || "origin") && b !== "HEAD")
       : [];
   out.stale = updateRecord.staleBuild({ root: folder, head: head.commit, installed, record });
   return out;
@@ -1671,6 +2347,9 @@ function parseArgs(argv) {
     else if (flag === "--branch") options.branch = value();
     else if (flag === "--remote") options.remote = value();
     else if (flag === "--switch-branch") options.switchBranch = true;
+    else if (flag === "--merge") options.merge = true;
+    else if (flag === "--rebase") options.rebase = true;
+    else if (flag === "--remote-name") options.remoteName = value();
     else if (flag === "--json-events") options.jsonEvents = true;
     else if (flag === "--help" || flag === "-h") options.help = true;
     else options.unknown = arg;
@@ -1685,7 +2364,14 @@ const HELP = `FRIDAY update-root: update this whole FRIDAY folder from GitHub (n
   --discard-local   replace those files (a copy or patch is saved first)
   --build           run npm run build:win after a successful update
   --root <folder>   the FRIDAY folder (default: the current folder)
-  --remote <url>    accept this origin instead of the official repository
+  --remote <url>    accept this remote instead of the official repository
+  --remote-name <n> use the remote with this name (default: the one that points at the repository, origin first)
+  --merge           when your commits and GitHub's both moved: merge GitHub into this branch (a safety ref keeps your commits)
+  --rebase          the same, but replay your commits on top of GitHub (a conflict is aborted, nothing is lost)
+  --switch-branch   switch to --branch first (only without tracked edits)
+  --json-events     print one JSON object per line (step, row, fetch, log, result) instead of the table
+  Exit codes: 0 done, 1 failed, 2 refused, 3 diverged or a merge conflict, 4 would overwrite your file, 5 data changed,
+              6 stopped, 7 sources updated but npm ci failed (run npm run setup, then build)
 A folder with no .git (a downloaded copy) is updated from a source archive, no Git needed:
   --github          download the newest branch from GitHub (a private repository asks for a read-only token, hidden)
   --zip <file>      use a zip you already downloaded (or --source local to be asked for its path)
@@ -1698,9 +2384,13 @@ async function cli(argv = process.argv.slice(2)) {
     process.stdout.write(`${HELP}\n`);
     return EXIT.OK;
   }
-  if (options.unknown || (options.keepLocal && options.discardLocal)) {
+  if (
+    options.unknown ||
+    (options.keepLocal && options.discardLocal) ||
+    (options.merge && options.rebase)
+  ) {
     process.stderr.write(
-      `${table.PREFIX} ${options.unknown ? `Unknown option ${options.unknown}.` : "Use --keep-local or --discard-local, not both."}\n${HELP}\n`,
+      `${table.PREFIX} ${options.unknown ? `Unknown option ${options.unknown}.` : options.merge && options.rebase ? "Use --merge or --rebase, not both." : "Use --keep-local or --discard-local, not both."}\n${HELP}\n`,
     );
     return EXIT.REFUSED;
   }
@@ -1710,7 +2400,34 @@ async function cli(argv = process.argv.slice(2)) {
     /* a missing proxy reading never stops the update */
   }
   // The folder above scripts/ is the FRIDAY folder, so a double-click (which starts in scripts\) works too.
-  return (await updateRoot({ root: path.resolve(__dirname, ".."), ...options })).code;
+  const root = path.resolve(__dirname, "..");
+  if (!options.jsonEvents) return (await updateRoot({ root, ...options })).code;
+  // --json-events: the same events the app's panel gets, one JSON object per line; nothing else on stdout.
+  const folder = path.resolve(options.root || root);
+  const line = (event) => {
+    let text = JSON.stringify(event);
+    if (folder.length > 1) text = text.split(JSON.stringify(folder).slice(1, -1)).join("<root>");
+    process.stdout.write(`${scrub(text)}\n`);
+  };
+  const result = await updateRoot(
+    { root, ...options, onEvent: line },
+    {
+      out: () => {},
+      canAsk: () => false,
+      runNpm: (args, cwd, onLine) =>
+        runNpm(args, cwd, onLine || ((text) => line({ type: "log", line: text, scope: "npm" }))),
+    },
+  );
+  line({
+    type: "result",
+    code: result.code,
+    message: result.message || "",
+    pendingSetup: result.pendingSetup || [],
+    upToDate: Boolean(result.upToDate),
+    from: result.from || "",
+    to: result.to || "",
+  });
+  return result.code;
 }
 
 module.exports = {
@@ -1721,6 +2438,15 @@ module.exports = {
   fetchFailureAdvice,
   inventory,
   parseArgs,
+  parseRemotes,
+  selectRemote,
+  githubRepoOf,
+  fetchPlan,
+  readSavedSource,
+  halfApplied,
+  GIT_BUSY,
+  GIT_BUSY_WAITS_MS,
+  authFailure,
   publicVersion,
   updateRoot,
   runNpm,
@@ -1732,6 +2458,8 @@ module.exports = {
   dubiousAdvice,
   trustFolder,
   retrySetup,
+  buildOnly,
+  insideFolder,
   updateRecord,
   runGit,
   readJson,

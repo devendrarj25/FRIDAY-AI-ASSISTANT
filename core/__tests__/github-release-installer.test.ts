@@ -7,7 +7,10 @@ const require = createRequire(import.meta.url);
 const { installerAsset, mapReleaseAsset } = require(
   path.resolve(process.cwd(), "electron/github-sync.cjs"),
 ) as {
-  installerAsset: (assets: { name: string; url: string }[]) => { name: string; url: string } | null;
+  installerAsset: (
+    assets: { name: string; url: string }[],
+    o?: { portable?: boolean },
+  ) => { name: string; url: string } | null;
   mapReleaseAsset: (asset: Record<string, unknown>) => {
     name: string;
     url: string;
@@ -27,8 +30,20 @@ describe("github release installer", () => {
     expect(picked?.url).toBe("s");
   });
 
-  it("falls back to the portable executable when no setup is published", () => {
-    expect(installerAsset([{ name: "FRIDAY-Portable-1.2.0.exe", url: "p" }])?.url).toBe("p");
+  it("never hands the Portable file to an installed FRIDAY as if it were Setup", () => {
+    expect(installerAsset([{ name: "FRIDAY-Portable-1.2.0.exe", url: "p" }])).toBeNull();
+    expect(
+      installerAsset([{ name: "FRIDAY-Portable-1.2.0.exe", url: "p" }], { portable: true })?.url,
+    ).toBe("p");
+    expect(
+      installerAsset(
+        [
+          { name: "FRIDAY-Portable-1.2.0.exe", url: "p" },
+          { name: "FRIDAY-Setup-1.2.0.exe", url: "s" },
+        ],
+        { portable: true },
+      )?.url,
+    ).toBe("p");
   });
 
   it("returns nothing when a release publishes no Windows executable", () => {

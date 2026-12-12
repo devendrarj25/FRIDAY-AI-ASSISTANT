@@ -4,3 +4,7 @@
 fc8da975f0dc631ce379d865fc7d70b1fa88e18c:core/__tests__/finetune-gate.test.ts:generic-api-key:353
 9a155f7b7d7897e88eb3b24a48f71d8c69745518:electron/voice-weights.cjs:generic-api-key:2025
 70bd614f364e39c2f84e884491ab03cfbf59caee:config/training-envs.json:generic-api-key:2863
+37c590ca1cfa70c5826d2a45d406470edeb86d85:core/__tests__/update-app-cli.test.ts:generic-api-key:322
+37c590ca1cfa70c5826d2a45d406470edeb86d85:core/__tests__/update-root.test.ts:generic-api-key:1410
+37c590ca1cfa70c5826d2a45d406470edeb86d85:core/__tests__/update-methods-matrix.test.ts:generic-api-key:349
+37c590ca1cfa70c5826d2a45d406470edeb86d85:core/__tests__/update-methods-matrix.test.ts:generic-api-key:1104

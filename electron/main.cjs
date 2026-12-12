@@ -10712,7 +10712,9 @@ ipcMain.handle("github:releases", (_e, override) =>
 );
 
 ipcMain.handle("github:installer-bundles", (_e, override) =>
-  githubRelease.listInstallerBundles(getWorkspaceRoot(), override || {}),
+  githubRelease.listInstallerBundles(getWorkspaceRoot(), override || {}, {
+    portable: PORTABLE_RUN,
+  }),
 );
 
 ipcMain.handle("github:analyze", (_e, override) =>
@@ -10856,8 +10858,10 @@ async function stageInstaller({ root, check, payload = {}, onProgress, signal })
   }
   const pool = [...(check?.assets || []), ...(check?.otherChannel?.assets || [])];
   const listed = githubSync.installerAsset(check?.assets || [], { portable: PORTABLE_RUN });
-  // The portable EXE only ever takes a Portable file: a Setup installer named by the page is ignored, never run.
-  const wanted = (a) => !PORTABLE_RUN || portableData.isPortableAsset(a.name);
+  // The portable EXE only ever takes a Portable file and the installed FRIDAY only a Setup installer: the other kind
+  // named by the page is ignored, never run.
+  const wanted = (a) =>
+    PORTABLE_RUN ? portableData.isPortableAsset(a.name) : !portableData.isPortableAsset(a.name);
   // The page may only NAME one of the assets of the release list read here; its url, id and size are never used.
   const wantedName = String(payload?.name || "");
   const matched = wantedName
@@ -11177,6 +11181,14 @@ async function installDownloadedUpdate(root, payload = {}) {
   });
   if (!staged.ok) return staged;
   const file = staged.file;
+  // The installed FRIDAY runs Setup only: the Portable file is no installer, so nothing would be installed.
+  if (!PORTABLE_RUN && portableData.isPortableAsset(path.basename(file))) {
+    return {
+      ok: false,
+      error:
+        "This is the Portable file. The installed FRIDAY updates with the Setup installer; download that one instead.",
+    };
+  }
   // Setup replaces the installed program. A source checkout started with `npm start` is not that program: it updates
   // as a whole folder from GitHub (Settings > Updates > Update the whole folder).
   if (!app.isPackaged && process.env.FRIDAY_ALLOW_UNPACKAGED_INSTALL !== "1") {
@@ -11429,7 +11441,7 @@ async function installDownloadedUpdate(root, payload = {}) {
     return { ok: false, error: String(error.message || error) };
   }
   noteInAppUpdate(root, {
-    version: String(staged.version || ""),
+    pendingVersion: String(staged.version || ""),
     installerPath: file,
     installerSha256: String(verified.sha256 || ""),
   });
@@ -11560,7 +11572,7 @@ async function installPortableUpdate({
     return { ok: false, error: String(error?.message || error) };
   }
   noteInAppUpdate(root, {
-    version: String(version || ""),
+    pendingVersion: String(version || ""),
     installerPath: target,
     installerSha256: String(sha256 || ""),
   });
@@ -11613,6 +11625,44 @@ ipcMain.handle("github:check-state", (_e, ack) => {
         }
       : {}),
   };
+});
+
+/**
+ * Older Portable copies (F7). Offered only after the running Portable file came up healthy, listed for the owner, and
+ * removed only after a native yes that names every file. Nothing here runs by itself.
+ */
+function portableCopyScope() {
+  const root = getWorkspaceRoot();
+  const running = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+  if (!PORTABLE_RUN || !root) return null;
+  const home = updateHome(root);
+  return { home, running, dirs: [path.dirname(running), path.join(home, "updates", "installers")] };
+}
+
+ipcMain.handle("github:portable-copies", () => {
+  const scope = portableCopyScope();
+  if (!scope) return { ok: true, portable: PORTABLE_RUN, copies: [] };
+  return { ok: true, portable: true, copies: require("./portable-update.cjs").olderCopies(scope) };
+});
+
+ipcMain.handle("github:portable-prune", async (_e, payload = {}) => {
+  const scope = portableCopyScope();
+  if (!scope) return { ok: false, error: "This is not the Portable FRIDAY." };
+  const portableUpdate = require("./portable-update.cjs");
+  const wanted = Array.isArray(payload.files) ? payload.files.map(String) : [];
+  const shown = portableUpdate
+    .olderCopies(scope)
+    .filter((c) =>
+      wanted.some((w) => path.resolve(w).toLowerCase() === path.resolve(c.file).toLowerCase()),
+    );
+  if (!shown.length) return { ok: false, error: "There are no older Portable copies to remove." };
+  const yes = await askOwner({
+    message: `Remove ${shown.length} older Portable cop${shown.length === 1 ? "y" : "ies"}?`,
+    detail: `${shown.map((c) => `${c.file} (${Math.ceil(c.bytes / 1048576)} MB)`).join("\n")}\n\nThe running file, the file that is kept to go back to, and your data are not touched.`,
+    yes: "Remove",
+  });
+  if (!yes) return { ok: false, declined: true, error: "Nothing was removed." };
+  return portableUpdate.pruneCopies({ ...scope, files: shown.map((c) => c.file) });
 });
 
 function updateStateSnapshot(ack) {
@@ -11717,14 +11767,94 @@ async function rootUpdateTarget(payload = {}) {
   return target;
 }
 
+/** The zip picked in the native dialog (the page only ever holds its opaque id, never a path). */
+const rootZip = require("./root-update.cjs").createZipPicker({
+  showOpenDialog: () =>
+    dialog.showOpenDialog(liveWin(), {
+      title: "Choose the FRIDAY source zip you downloaded",
+      properties: ["openFile"],
+      filters: [{ name: "Zip archive", extensions: ["zip"] }],
+    }),
+});
+ipcMain.handle("root-update:pick-zip", () => rootZip.pick());
+
+/** What the engine needs to know about this app: installed or not, and whether it runs from inside the folder. */
+function rootUpdateContext() {
+  const root = getWorkspaceRoot();
+  const exe = process.execPath || "";
+  const rel = root && exe ? path.relative(path.resolve(root), path.resolve(exe)) : "..";
+  return {
+    packaged: app.isPackaged,
+    runningInside: Boolean(app.isPackaged && rel && !rel.startsWith("..") && !path.isAbsolute(rel)),
+  };
+}
+
+/** The source of a folder update: GitHub (the default), or the zip picked by id. Anything else is ignored. */
+function rootUpdateSource(payload = {}) {
+  if (payload.source === "local") {
+    const zip = rootZip.resolve(String(payload.zipId || ""));
+    return zip ? { source: "local", zip } : { missingZip: true };
+  }
+  if (payload.source === "github") return { source: "github" };
+  return {};
+}
+
+/** "merge" or "rebase" when the owner chose how to join a diverged checkout; anything else means no choice. */
+const rootJoinOf = (payload = {}) =>
+  payload.join === "merge" || payload.join === "rebase" ? payload.join : "";
+
 ipcMain.handle("root-update:check", async (_e, payload = {}) => {
   const target = await rootUpdateTarget(payload);
   if (target.declined) return { ok: false, declined: true, error: "Nothing was changed." };
-  return rootUpdater.check(target);
+  const source = rootUpdateSource(payload);
+  if (source.missingZip) {
+    return {
+      ok: false,
+      code: 2,
+      error: "Choose the zip again (press Choose a zip). Nothing was changed.",
+    };
+  }
+  return rootUpdater.check({
+    ...target,
+    ...source,
+    ...rootUpdateContext(),
+    keepLocal: payload.keepLocal === true,
+    discardLocal: payload.discardLocal === true && payload.keepLocal !== true,
+    join: rootJoinOf(payload),
+  });
 });
 ipcMain.handle("root-update:apply", async (_e, payload = {}) => {
   const target = await rootUpdateTarget(payload);
   if (target.declined) return { ok: false, declined: true, error: "Nothing was changed." };
+  const source = rootUpdateSource(payload);
+  if (source.missingZip) {
+    return {
+      ok: false,
+      code: 2,
+      error: "Choose the zip again (press Choose a zip). Nothing was changed.",
+    };
+  }
+  if (payload.switchBranch === true) {
+    const yes = await askOwner({
+      message: "Switch this folder to another branch?",
+      detail: `This folder is on ${String(payload.currentBranch || "another branch")}. Switch it to ${target.branch || "the connected branch"} and update? Your own edits are kept or saved first.`,
+      yes: "Switch and update",
+    });
+    if (!yes) return { ok: false, declined: true, error: "Nothing was changed." };
+  }
+  const join = rootJoinOf(payload);
+  if (join) {
+    const yes = await askOwner({
+      message:
+        join === "merge" ? "Merge GitHub into this branch?" : "Rebase your commits on GitHub?",
+      detail:
+        join === "merge"
+          ? "Your commits and GitHub's both moved. Git merges GitHub into this branch (a merge commit); your commits stay as they are. A copy of them is kept under refs/friday/. A conflict is aborted by Git and leaves the folder as it was."
+          : "Your commits and GitHub's both moved. Git replays your commits on top of GitHub. A copy of the originals is kept under refs/friday/. A conflict is aborted by Git and leaves the folder as it was.",
+      yes: join === "merge" ? "Merge" : "Rebase",
+    });
+    if (!yes) return { ok: false, declined: true, error: "Nothing was changed." };
+  }
   if (payload.build === true) {
     const yes = await askOwner({
       message: "Update the folder and then build the EXE?",
@@ -11741,15 +11871,27 @@ ipcMain.handle("root-update:apply", async (_e, payload = {}) => {
   }
   const result = await rootUpdater.apply({
     ...target,
+    ...source,
+    ...rootUpdateContext(),
     keepLocal: payload.keepLocal === true,
     discardLocal: payload.discardLocal === true && payload.keepLocal !== true,
     switchBranch: payload.switchBranch === true,
+    join,
     build: payload.build === true,
-    source: payload.source === "github" || payload.source === "local" ? payload.source : undefined,
-    zip: typeof payload.zip === "string" ? payload.zip : undefined,
   });
+  if (source.zip && result && result.code === 0) rootZip.forget();
   if (result && result.code === 0 && !result.upToDate) scheduleRescan(getWorkspaceRoot(), 300);
   return result;
+});
+ipcMain.handle("root-update:build", async () => {
+  const yes = await askOwner({
+    message: "Build the EXE of this folder?",
+    detail:
+      "FRIDAY runs npm run build:win in the FRIDAY folder. It takes several minutes and uses a lot of the CPU, and it replaces files in release/. Your data is not touched.",
+    yes: "Build the EXE",
+  });
+  if (!yes) return { ok: false, declined: true, error: "Nothing was changed." };
+  return rootUpdater.build({ ...rootUpdateContext() });
 });
 ipcMain.handle("root-update:cancel", () => rootUpdater.cancel());
 ipcMain.handle("root-update:undo", async (_e, payload = {}) => {
@@ -11790,11 +11932,15 @@ ipcMain.handle("github:rollback", async (_e, backup) => {
     await resumeKernel("kernel resume after kernel did not stop");
     return { ok: false, error: KERNEL_NOT_STOPPED };
   }
-  const result = await updateSafety.rollbackAsync({
-    root: updateHome(getWorkspaceRoot()),
-    product: updateProduct(),
-    backup: backup || null,
-  });
+  // A source update's backup (backups/import-<stamp>) puts back only the files that update replaced.
+  const importBackup = typeof backup === "string" && /[\\/]backups[\\/]import-\d+$/.test(backup);
+  const result = importBackup
+    ? importer.rollbackImport({ root: getWorkspaceRoot(), backup })
+    : await updateSafety.rollbackAsync({
+        root: updateHome(getWorkspaceRoot()),
+        product: updateProduct(),
+        backup: backup || null,
+      });
   await resumeKernel("kernel resume after rollback");
   return result;
 });
@@ -12150,7 +12296,13 @@ function checkUpdateHealth(attempt = 0) {
     }
     // The hand-over of the update lock ends here: the new version came up, or Setup was refused, or it failed.
     if (["updated", "failed", "setup-not-run", "stable"].includes(health.state)) {
-      require("./update-record.cjs").clearHandoff(root);
+      const sharedRecord = require("./update-record.cjs");
+      sharedRecord.clearHandoff(root);
+      // The handed-over version is settled in the shared record, so the CLI, this app and the EXE read one truth.
+      sharedRecord.settlePending(root, {
+        installed: health.state === "updated" ? true : health.state === "stable" ? "auto" : false,
+        version: productVersion(),
+      });
     }
     // A failure caused only by a slow start is re-judged when the AI service comes up later (see the kernel-ready hook).
     lateHealthWatch =
@@ -12160,6 +12312,16 @@ function checkUpdateHealth(attempt = 0) {
       githubSync.writeStoredConfig(root, { updateChannel: health.targetChannel });
     }
     if (health.legacy) log(health.message);
+    if (PORTABLE_RUN && ["updated", "stable"].includes(health.state)) {
+      try {
+        require("./portable-update.cjs").markHealthy({
+          home,
+          running: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath,
+        });
+      } catch {
+        /* the offer simply stays hidden */
+      }
+    }
     if (health.state === "updated") {
       updateSafety.pruneInstallers({ root: home, product, keep: 2 });
       updateSafety.pruneBackups({ root: home, product, keep: 2 });

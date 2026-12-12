@@ -105,6 +105,37 @@ describe("prefetchBundleWheels", () => {
   });
 });
 
+describe("a wheel with no address (the CUDA 12 'from versions: none' failure)", () => {
+  it("fetches the others, reports the folder as incomplete, and a full plan reports complete", () => {
+    const part = harness({
+      "cuda-libs": {
+        wheels: [
+          wheel("nvidia_nvrtc_cu12-12.9-py3-none-win_amd64.whl"),
+          wheel("nvidia_cublas_cu12-12.9-py3-none-win_amd64.whl", { url: "" }),
+        ],
+      },
+    });
+    const out = part.fn(["cuda-libs"], { spawn: part.spawn, planOf: part.planOf, env: {} });
+    expect(out.complete).toBe(false);
+    expect(part.spawned[0]!.list as unknown[]).toHaveLength(1);
+    const full = harness({ "cuda-libs": { wheels: [wheel("a.whl"), wheel("b.whl")] } });
+    expect(
+      full.fn(["cuda-libs"], { spawn: full.spawn, planOf: full.planOf, env: {} }).complete,
+    ).toBe(true);
+  });
+
+  it("the offline method runs only for a complete folder, and every pip method reuses the folder (no second download)", () => {
+    const installer = source.slice(
+      source.indexOf("function installWithMethods("),
+      source.indexOf("// A requirement line may end"),
+    );
+    expect(installer).toMatch(/options\.wheelhouseComplete !== false/);
+    expect(installer).toMatch(
+      /method\.args = \[\.\.\.method\.args, "--find-links", options\.wheelhouse\]/,
+    );
+  });
+});
+
 describe("the installers use the wheelhouse first and keep pip as the fallback", () => {
   it("installWithMethods puts a --no-index --find-links method in front of pip's own, with the same pinned arguments", () => {
     const installer = source.slice(
@@ -122,7 +153,9 @@ describe("the installers use the wheelhouse first and keep pip as the fallback",
     expect(source).toMatch(/bundle: name,/);
     expect(source).toMatch(/prefetchBundleWheels\(\[options\.bundle\]\)/);
     expect(source).toMatch(/finally \{\s*dropBundleWheels\(house\);/);
-    expect(source).toMatch(/\.\.\.\(house \? \{ wheelhouse: house\.dir \} : \{\}\)/);
+    expect(source).toMatch(
+      /\.\.\.\(house \? \{ wheelhouse: house\.dir, wheelhouseComplete: house\.complete \} : \{\}\)/,
+    );
     // Never unpinned: the hash arguments of both installs are unchanged.
     expect(
       source.match(/\["--require-hashes", "--no-deps", "-r", file\]/g)?.length,

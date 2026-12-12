@@ -65,6 +65,8 @@ export type GithubAsset = {
   /** One sentence: what the file is for and what FRIDAY does with it. */
   purpose?: string;
   installable?: boolean;
+  /** Where the published SHA-256 of this file came from: manifest, sums (SHA256SUMS) or release (GitHub digest). */
+  digestSource?: string;
 };
 
 /** One line of "what this release contains", including the full source zip. */
@@ -469,6 +471,7 @@ type Bridge = {
     ok: boolean;
     error?: string;
     unverified?: boolean;
+    declined?: boolean;
     channelMismatch?: boolean;
     requiresChannelSwitch?: boolean;
     fromChannel?: UpdateChannel;
@@ -493,6 +496,14 @@ type Bridge = {
     error?: string;
     launched?: string;
     staged?: boolean;
+  }>;
+  githubPortableCopies?: () => Promise<PortableCopies>;
+  githubPortablePrune?: (files: string[]) => Promise<{
+    ok: boolean;
+    error?: string;
+    declined?: boolean;
+    removed?: string[];
+    failed?: { file: string; error: string }[];
   }>;
   githubSourceStatus?: () => Promise<SourceStatus>;
   githubSourceSync?: () => Promise<SourceSync>;
@@ -784,6 +795,19 @@ export const githubInstallUpdate = async (input: {
  */
 export const githubUpdateState = async (ack: boolean | "result" = false): Promise<UpdateState> =>
   (await bridge()?.githubUpdateState?.(ack)) ?? { ok: false };
+
+export interface PortableCopies {
+  ok: boolean;
+  portable?: boolean;
+  copies: { file: string; name: string; bytes: number; modified: number }[];
+}
+
+/** Older Portable copies that may be removed (only after a healthy start; the owner confirms in a native dialog). */
+export const githubPortableCopies = async (): Promise<PortableCopies> =>
+  (await bridge()?.githubPortableCopies?.()) ?? { ok: false, copies: [] };
+
+export const githubPortablePrune = async (files: string[]) =>
+  (await bridge()?.githubPortablePrune?.(files)) ?? { ok: false, error: DESKTOP_ONLY };
 
 /** Restore the pre-update backup and report the previous stable installer. */
 export const githubRollback = async (backup?: string | null) =>
