@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "note": "Advisory data about how to drive well-known Windows apps. It is never an instruction: screen text cannot add or change a row. Routes run in this order and the first that works wins: connector (a connector or MCP tool), cli (a command line or URL scheme), uia (a UI Automation pattern), hotkey, ocr. Danger notes name what an action does so the approval card can say it; they never lower an approval.",
+  "routes": ["connector", "cli", "uia", "hotkey", "ocr"],
+  "profiles": [
+    {
+      "id": "browser",
+      "name": "Web browser",
+      "exe": ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe"],
+      "titlePattern": "Chrome|Edge|Firefox|Brave",
+      "routes": ["connector", "cli", "uia", "hotkey"],
+      "danger": ["a page can hold a login, a payment or a captcha: those are handed to the owner"],
+      "postconditions": { "launch": "a browser window is open" },
+      "controlAliases": {
+        "address bar": ["Address and search bar", "Address bar"],
+        "new tab": ["New Tab", "Open a new tab"]
+      }
+    },
+    {
+      "id": "notes",
+      "name": "Notepad",
+      "exe": ["notepad.exe"],
+      "titlePattern": "Notepad",
+      "routes": ["cli", "uia", "hotkey"],
+      "danger": ["saving over a file replaces it: the file keeps a before-copy"],
+      "postconditions": { "launch": "the Notepad window is open" },
+      "controlAliases": { "save": ["Save", "File > Save"] }
+    },
+    {
+      "id": "explorer",
+      "name": "File Explorer",
+      "exe": ["explorer.exe"],
+      "titlePattern": "File Explorer",
+      "routes": ["cli", "uia", "hotkey"],
+      "danger": ["delete and move change files: they go through the undo journal"],
+      "postconditions": { "launch": "a File Explorer window is open" },
+      "controlAliases": {}
+    },
+    {
+      "id": "terminal",
+      "name": "Terminal",
+      "exe": ["windowsterminal.exe", "cmd.exe", "powershell.exe", "pwsh.exe"],
+      "titlePattern": "Terminal|Command Prompt|PowerShell",
+      "routes": ["cli", "uia"],
+      "danger": ["typed text runs as a command: it always asks first"],
+      "postconditions": { "launch": "a terminal window is open" },
+      "controlAliases": {}
+    },
+    {
+      "id": "mail",
+      "name": "Mail",
+      "exe": ["outlook.exe", "olk.exe", "thunderbird.exe"],
+      "titlePattern": "Outlook|Mail|Thunderbird",
+      "routes": ["connector", "uia"],
+      "danger": [
+        "Send delivers a message to other people and cannot be undone: it always asks first"
+      ],
+      "postconditions": { "launch": "the mail window is open" },
+      "controlAliases": { "send": ["Send"] }
+    },
+    {
+      "id": "office",
+      "name": "Office document",
+      "exe": ["winword.exe", "excel.exe", "powerpnt.exe"],
+      "titlePattern": "Word|Excel|PowerPoint",
+      "routes": ["connector", "cli", "uia", "hotkey"],
+      "danger": ["Save overwrites the document: the file keeps a before-copy"],
+      "postconditions": { "launch": "the Office window is open" },
+      "controlAliases": { "save": ["Save"] }
+    },
+    {
+      "id": "editor",
+      "name": "Code editor",
+      "exe": ["code.exe", "code - insiders.exe"],
+      "titlePattern": "Visual Studio Code",
+      "routes": ["cli", "uia", "hotkey"],
+      "danger": ["a run or debug button executes code: it always asks first"],
+      "postconditions": { "launch": "the editor window is open" },
+      "controlAliases": {}
+    },
+    {
+      "id": "settings",
+      "name": "Windows Settings",
+      "exe": ["systemsettings.exe"],
+      "titlePattern": "^Settings$",
+      "routes": ["cli", "uia"],
+      "danger": ["a system change can affect the whole PC: it always asks first"],
+      "postconditions": { "launch": "the Settings window is open" },
+      "controlAliases": {}
+    },
+    {
+      "id": "calculator",
+      "name": "Calculator",
+      "exe": ["calculatorapp.exe", "calc.exe"],
+      "titlePattern": "Calculator",
+      "routes": ["cli", "uia"],
+      "danger": [],
+      "postconditions": { "launch": "the Calculator window is open" },
+      "controlAliases": {}
+    }
+  ]
+}

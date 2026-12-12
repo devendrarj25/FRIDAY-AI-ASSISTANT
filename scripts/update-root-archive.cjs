@@ -421,8 +421,11 @@ async function run(h) {
   const hosts = deps.hosts || {};
   const fetchImpl = deps.fetch || globalThis.fetch;
   const canAsk = typeof deps.canAsk === "function" ? deps.canAsk() : consoleCanAsk();
-  const ask = deps.ask || askLine;
-  const askSecret = deps.askHidden || askHidden;
+  // A question is never drawn over by the live spinner of a real console.
+  const ui = deps.ui || null;
+  const quiet = (fn) => (ui ? ui.quiet(fn) : fn());
+  const ask = (...args) => quiet(() => (deps.ask || askLine)(...args));
+  const askSecret = (...args) => quiet(() => (deps.askHidden || askHidden)(...args));
   const tell = (line) => deps.out(E.scrub(line));
   // Every module the apply replaces files of (this script's own folder included) is loaded before it starts.
   const importer = E.electronModule("importer.cjs");
@@ -699,10 +702,13 @@ async function run(h) {
     let secrets = 0;
     let got = null;
     let lastPercent = -1;
+    let dl = null;
     const onProgress = (p) => {
       if (typeof p?.percent !== "number") return;
       h.emit({ type: "fetch", phase: "Downloading", percent: p.percent });
       if (ctl.lock) ctl.lock.touch();
+      // A real console shows the coloured bar with percent, size and rate; a log keeps the line every 20 %.
+      if (dl) return dl.progress(p);
       const mark = Math.floor(p.percent / 20) * 20;
       if (mark > lastPercent && p.received) {
         lastPercent = mark;
@@ -714,6 +720,10 @@ async function run(h) {
     for (;;) {
       const sources = sync.sourceArchiveSources({ repo, token }, branch, { branch: true, hosts });
       lastPercent = -1;
+      const archiveName = `github-${repo.replace("/", "-")}-${branch}.zip`;
+      dl = ui
+        ? ui.download({ id: archiveName, approxBytes: baseline?.zipBytes || 18 * 1024 * 1024 })
+        : null;
       got = await importer.downloadArchive({
         root,
         url: sources[0].url,
@@ -725,6 +735,15 @@ async function run(h) {
         signal: options.signal,
         downloader: deps.downloader,
       });
+      if (dl) {
+        dl.finish({
+          ok: Boolean(got.ok),
+          bytes: got.bytes || got.size || 0,
+          sha: got.verified === true,
+          note: got.ok ? "" : String(got.error || got.status || "failed").slice(0, 80),
+        });
+        dl = null;
+      }
       if (got.ok || got.cancelled) break;
       const private404 = [401, 403, 404].includes(got.status);
       if (!private404) break;
@@ -938,12 +957,22 @@ async function run(h) {
   const yoursOnly = [];
   const keepSet = new Set();
   const incomingHash = new Map();
+  let protectedSkipped = 0;
+  let hashed = 0;
   for (const f of items) {
+    // The hashing is synchronous: now and then the loop lets the spinner tick and the update lock beat.
+    if (ui && ++hashed % 400 === 0) {
+      ctl.lock?.touch();
+      await new Promise((resolve) => setImmediate(resolve));
+    }
     const dest = f.path;
     const mine = path.join(root, ...dest.split("/"));
     const newHash = sha256(f.full);
     incomingHash.set(dest, newHash);
-    if (sourceUpdate.isProtectedLocal(dest)) continue;
+    if (sourceUpdate.isProtectedLocal(dest)) {
+      protectedSkipped += 1;
+      continue;
+    }
     // The owner's folders get nothing from an archive: a new file there is not written, whatever its name.
     if (isOwnerPath(dest)) {
       keepSet.add(dest);
@@ -998,7 +1027,7 @@ async function run(h) {
   }
   const replacing = changed.filter((d) => !keepSet.has(d));
   out(
-    `${added.length} new, ${replacing.length} to replace, ${same.length} already the same${removedUpstream.length ? `, ${removedUpstream.length} gone upstream` : ""}.`,
+    `${added.length} new, ${replacing.length} to replace, ${same.length} already the same${yoursOnly.length + editedKept.length ? `, ${yoursOnly.length + editedKept.length} kept as yours` : ""}${ownerKept.length + ownerSkipped.length ? `, ${ownerKept.length + ownerSkipped.length} in your own folders left alone` : ""}${protectedSkipped ? `, ${protectedSkipped} protected` : ""}${removedUpstream.length ? `, ${removedUpstream.length} gone upstream` : ""}.`,
   );
   if (!baseline) {
     out(

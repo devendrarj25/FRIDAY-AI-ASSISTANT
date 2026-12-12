@@ -7,6 +7,7 @@
  * tool-authority (invoke still asks); this router never auto-picks those.
  */
 
+import { routable } from "./lexicon";
 import {
   invokeModulePack,
   listModulePacks,
@@ -129,6 +130,7 @@ export function candidateModules(
   prompt: string,
   modules: ModulePackManifest[],
 ): ModulePackManifest[] {
+  prompt = routable(prompt);
   const index = moduleIndex(modules);
   const hits = new Set<number>();
   for (const token of words(prompt)) {
@@ -140,6 +142,7 @@ export function candidateModules(
 }
 
 export function scoreModule(prompt: string, item: ModulePackManifest): number {
+  prompt = routable(prompt);
   const text = prompt.toLowerCase();
   const name = item.name.toLowerCase().trim();
   if (name.length >= 4 && text.includes(name)) return 1;
@@ -187,6 +190,7 @@ export function chooseModules(
   modules: ModulePackManifest[],
   options: { limit?: number } = {},
 ): ModulePackManifest[] {
+  prompt = routable(prompt);
   const limit = Math.max(1, options.limit ?? MAX_SEQUENCE);
   const scored = scoredMatches(prompt, modules);
   if (!scored.length) return [];

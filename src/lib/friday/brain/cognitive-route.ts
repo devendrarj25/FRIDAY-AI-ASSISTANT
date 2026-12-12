@@ -12,7 +12,8 @@
  *   REPEATED      → reuse-result
  */
 
-import { isConsequential } from "./action-risk";
+import { isConsequentialAnyScript } from "./consequential-script";
+import { opensWithQuestion } from "./lexicon";
 import { estimateConfidence } from "./confidence";
 import { findRecentSubTask } from "../self/task-ledger";
 import { looksLikeCorrection } from "./intent-engine";
@@ -50,11 +51,22 @@ export function classifyCognitiveRoute(input: {
   kind: string;
   ambiguous?: boolean;
   understandingConfidence?: number;
+  /** How many steps the one decomposer found in the request. Three or more is a plan, not a single ask. */
+  goalCount?: number;
+  /** How many tools, skills or agents the routers shortlisted for it. Two or more means the answer is assembled. */
+  toolCount?: number;
+  /** True when a step would change the PC, send something out or spend money (the decomposer's governed hint). */
+  governed?: boolean;
 }): CognitiveRoute {
   const prompt = String(input.prompt || "").trim();
   const confidence = estimateConfidence(prompt);
 
-  if (isConsequential(prompt) && input.kind !== "chat" && !ASKS_ABOUT.test(prompt)) {
+  const asksAbout = ASKS_ABOUT.test(prompt) || opensWithQuestion(prompt);
+  if (
+    (isConsequentialAnyScript(prompt) || input.governed === true) &&
+    input.kind !== "chat" &&
+    !asksAbout
+  ) {
     return {
       klass: "high-stakes",
       action: "multi-verify",
@@ -104,6 +116,17 @@ export function classifyCognitiveRoute(input: {
       klass: "complex",
       action: "deep-reasoning",
       reason: "kind or understanding needs the deep fabric",
+    };
+  }
+
+  if ((input.goalCount ?? 1) >= 3 || (input.toolCount ?? 0) >= 2) {
+    return {
+      klass: "complex",
+      action: "deep-reasoning",
+      reason:
+        (input.goalCount ?? 1) >= 3
+          ? `${input.goalCount} steps in one request — plan them, do not answer in one pass`
+          : `${input.toolCount} tools fit this request — the answer is assembled from several`,
     };
   }
 

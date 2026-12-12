@@ -12,12 +12,14 @@ const privacy = require("./privacy-firewall.cjs");
 const billing = require("./billing-firewall.cjs");
 const catalog = require("./mcp-catalog.cjs");
 const proto = require("./mcp-protocol.cjs");
+const awareness = require("./mcp-awareness.cjs");
 
 const PAIR_TTL_MS = 5 * 60 * 1000;
 const APPROVAL_TTL_MS = 2 * 60 * 1000;
 const RATE_LIMIT = 30;
 const RATE_WINDOW_MS = 10_000;
 const BODY_CAP = 1_000_000;
+const LIST_TTL_MS = 60_000;
 const PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 function nowOf(server) {
@@ -657,6 +659,17 @@ async function fridayTool(server, client, name, args, ctx) {
           };
     return textResult(ctx.version, report, "Doctor report.");
   }
+  if (name === "friday.awareness") {
+    const topic = String(args.topic || "");
+    if (!awareness.TOPICS.includes(topic)) {
+      return errorResult(ctx.version, `Ask for one of: ${awareness.TOPICS.join(", ")}.`);
+    }
+    if (!awareness.scopesFor(topic).every((scope) => client.scopes.includes(scope))) {
+      return errorResult(ctx.version, "This client does not have that scope.");
+    }
+    const body = await awareness.describe(server, topic, nowOf(server));
+    return textResult(ctx.version, body, JSON.stringify(body));
+  }
   if (name === "friday.models") {
     if (typeof server.deps.models !== "function") {
       return errorResult(ctx.version, "The model board is not loaded. Open FRIDAY and try again.");
@@ -833,6 +846,8 @@ function undoLast(server) {
 }
 
 function resourceAllowed(client, uri) {
+  const topic = awareness.topicOf(uri);
+  if (topic) return awareness.scopesFor(topic).every((scope) => client.scopes.includes(scope));
   if (uri.startsWith("friday://memory/") || uri === "friday://memory")
     return client.scopes.includes("memory");
   if (uri.startsWith("friday://workspace/")) return client.scopes.includes("files");
@@ -846,6 +861,7 @@ function resourceList(server) {
     { uri: "friday://activity", name: "activity", mimeType: "application/json" },
     { uri: "friday://thread/recent", name: "thread", mimeType: "application/json" },
     { uri: "friday://tasks", name: "tasks", mimeType: "application/json" },
+    ...awareness.resourceRows(),
   ];
   for (const row of server.memory) {
     if (row.sensitive) continue;
@@ -866,17 +882,32 @@ function resourceList(server) {
   return rows;
 }
 
-function readResource(server, uri) {
+async function readResource(server, uri) {
+  if (awareness.topicOf(uri)) return awareness.readAwareness(server, uri);
   if (uri === "friday://status")
     return {
       text: JSON.stringify({ enabled: server.enabled, halted: server.halted }),
       mimeType: "application/json",
     };
-  if (uri === "friday://doctor")
+  if (uri === "friday://doctor") {
+    if (typeof server.deps.doctor === "function") {
+      try {
+        const report = await server.deps.doctor();
+        return {
+          text: JSON.stringify(
+            awareness.scrubValue({ provenance: "friday-local", instruction: false, ...report }),
+          ),
+          mimeType: "application/json",
+        };
+      } catch {
+        return { text: "Doctor could not be read just now.", mimeType: "text/plain" };
+      }
+    }
     return {
       text: "Doctor is local. A Windows install was not checked from this process.",
       mimeType: "text/plain",
     };
+  }
   if (uri === "friday://activity")
     return { text: JSON.stringify(server.activity), mimeType: "application/json" };
   if (uri === "friday://thread/recent")
@@ -1014,7 +1045,12 @@ async function handleMessage(server, message, ctx = {}) {
       delete copy._friday;
       return copy;
     });
-    const result = proto.listCache(version, { tools, ...(nextCursor ? { nextCursor } : {}) });
+    // The list is built from a fixed, sorted catalog, so a 2026 client may keep it for a minute.
+    const result = proto.listCache(version, {
+      tools,
+      ...(nextCursor ? { nextCursor } : {}),
+      ...(version === proto.CURRENT_VERSION ? { ttlMs: LIST_TTL_MS } : {}),
+    });
     return proto.jsonRpcResult(message.id, result);
   }
   if (message.method === "tools/call") {
@@ -1053,7 +1089,7 @@ async function handleMessage(server, message, ctx = {}) {
         "This client does not have that scope.",
       );
     }
-    const body = readResource(server, uri);
+    const body = await readResource(server, uri);
     if (!body) {
       return proto.jsonRpcError(
         message.id,
@@ -1384,18 +1420,53 @@ function listen(server, port = 0) {
 }
 
 let shared = null;
+/** The loopback listener exists only while the owner has the server on. */
+let live = { listener: null, port: 0 };
+
 function deskServer() {
   if (!shared) shared = createServer();
   return shared;
 }
 
 function resetDesk() {
+  stopDesk();
   shared = null;
+}
+
+/** Close the loopback listener (server turned off, panic, or the app quitting). */
+function stopDesk() {
+  const listener = live.listener;
+  live = { listener: null, port: 0 };
+  if (listener) {
+    try {
+      listener.closeAllConnections?.();
+      listener.close();
+    } catch {
+      /* already closed */
+    }
+  }
+}
+
+/** What a client launcher needs to find the running server. Empty while the server is off. */
+function deskLauncherEnv() {
+  const server = deskServer();
+  if (!server.enabled || !live.port || !server.installSecret) return {};
+  return { FRIDAY_MCP_PORT: String(live.port), FRIDAY_MCP_INSTALL: server.installSecret };
+}
+
+async function startDeskListener(server, ctx) {
+  if (live.listener || ctx.listen === false) return;
+  const listener = await (ctx.listenImpl || listen)(server, 0);
+  const addr = listener.address?.();
+  live = { listener, port: addr && typeof addr === "object" ? addr.port : 0 };
 }
 
 async function handleDesk(payload = {}, ctx = {}) {
   const server = deskServer();
   if (ctx.workspace && !server.workspace) server.workspace = ctx.workspace;
+  // The desktop's own owners (kernel, doctor, search, browser, sandbox, models, awareness) are wired in once.
+  if (ctx.deps && typeof ctx.deps === "object") server.deps = ctx.deps;
+  if (typeof ctx.paidAccess === "boolean") server.paidAccess = ctx.paidAccess;
   const action = String(payload.action || "status");
   if (action === "status") {
     return {
@@ -1410,14 +1481,31 @@ async function handleDesk(payload = {}, ctx = {}) {
       })),
       approvals: [...server.approvals.values()].filter((row) => row.status === "pending"),
       startMinimized: server.startMinimized,
+      listening: Boolean(live.listener),
+      port: live.port,
     };
   }
-  if (action === "enable") return enable(server);
-  if (action === "disable") return disable(server);
+  if (action === "enable") {
+    const done = enable(server);
+    try {
+      await startDeskListener(server, ctx);
+    } catch {
+      disable(server);
+      return { ok: false, error: "The MCP server could not open its loopback port." };
+    }
+    return { ...done, port: live.port };
+  }
+  if (action === "disable") {
+    stopDesk();
+    return disable(server);
+  }
   if (action === "pair") return issuePairCode(server);
   if (action === "approve") return approvePair(server, payload.code, payload.scopes);
   if (action === "revoke") return revoke(server, String(payload.clientId || ""));
-  if (action === "panic") return panic(server);
+  if (action === "panic") {
+    stopDesk();
+    return panic(server);
+  }
   if (action === "halt") return halt(server);
   if (action === "resume") return resume(server);
   if (action === "autonomy") {
@@ -1436,6 +1524,14 @@ async function handleDesk(payload = {}, ctx = {}) {
   if (action === "always")
     return alwaysAllow(server, String(payload.clientId || ""), String(payload.tool || ""));
   if (action === "undo") return undoLast(server);
+  if (action === "registry-search") {
+    // Read-only discovery as data. Only when the owner asks; nothing here adds or starts a server.
+    return require("./mcp-servers.cjs").discoverRegistry({
+      query: payload.query,
+      cursor: payload.cursor,
+      fetchImpl: ctx.fetchImpl,
+    });
+  }
   if (action === "start-minimized") {
     server.startMinimized = payload.on === true;
     return { ok: true, startMinimized: server.startMinimized };
@@ -1465,6 +1561,8 @@ module.exports = {
   agentCard,
   handleDesk,
   deskServer,
+  deskLauncherEnv,
+  stopDesk,
   resetDesk,
   clientFromToken,
   undoLast,

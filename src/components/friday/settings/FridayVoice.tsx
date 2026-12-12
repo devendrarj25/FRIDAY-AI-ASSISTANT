@@ -3,7 +3,6 @@ import { Mic, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { HudPanel } from "@/components/friday/ui";
 import { TuneRow } from "@/components/friday/settings/fields";
-import { assistantMode } from "@/lib/friday/assistant-mode";
 import { preferences } from "@/lib/friday/preferences";
 import { usePreferences } from "@/lib/friday/use-preferences";
 import {
@@ -11,6 +10,7 @@ import {
   resetToBestVoice,
   setVoiceDelivery,
   speakSample,
+  speechBlockedReason,
 } from "@/lib/friday/voice-library";
 import {
   DEFAULT_ENGLISH_VOICE,
@@ -51,8 +51,9 @@ export function FridayVoice() {
   };
 
   const preview = (line: string, lang: string, name: string) => {
-    if (assistantMode.getSnapshot().mode !== "auto") {
-      toast.error("FRIDAY speaks only in Auto mode");
+    const blocked = speechBlockedReason();
+    if (blocked) {
+      toast.error(blocked);
       return;
     }
     const ok = speakSample(line, {

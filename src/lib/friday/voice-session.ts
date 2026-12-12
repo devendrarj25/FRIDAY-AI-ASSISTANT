@@ -2069,7 +2069,7 @@ export function voiceEval(input?: {
   ];
 }
 
-type VoiceSurfaceRead = { mode: VoiceSurface; muted: boolean };
+type VoiceSurfaceRead = { mode: VoiceSurface; muted: boolean; paused?: boolean };
 
 let readSurface: () => VoiceSurfaceRead = () => ({ mode: "manual", muted: false });
 

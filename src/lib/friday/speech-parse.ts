@@ -206,6 +206,202 @@ export function parseWhen(text: string): WhenPhrase | null {
   };
 }
 
+/* ------------------------------------------------------------ one due-date reading */
+
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+
+/** Monday-first words to JS getDay() (Sunday is 0). Hindi and English share one table. */
+const WEEKDAY_INDEX: Record<string, number> = {
+  somvar: 1,
+  mangalvar: 2,
+  budhvar: 3,
+  guruvar: 4,
+  shukravar: 5,
+  shanivar: 6,
+  ravivar: 0,
+  monday: 1,
+  tuesday: 2,
+  wednesday: 3,
+  thursday: 4,
+  friday: 5,
+  saturday: 6,
+  sunday: 0,
+};
+
+const WEEKDAY_WORDS = Object.keys(WEEKDAY_INDEX).join("|");
+
+/** The hour of day (0 to 23) a clock reading means, from its words; a bare 1 to 12 takes the likelier half. */
+function clockHour(phrase: WhenPhrase, now: number, onToday: boolean): number {
+  const base = phrase.hour ?? 9;
+  if (phrase.meridiem === "am") return base % 12;
+  if (phrase.meridiem === "pm") return (base % 12) + 12;
+  if (base === 0 || base > 12) return base % 24;
+  if (onToday) {
+    // Today: the next occurrence of that clock reading, morning half first.
+    const nowHour = new Date(now).getHours();
+    const nowMinute = new Date(now).getMinutes();
+    const minute = phrase.minute ?? 0;
+    const morning = base % 12;
+    if (morning > nowHour || (morning === nowHour && minute > nowMinute)) return morning;
+    return morning + 12;
+  }
+  if (base === 12) return 12;
+  return base >= 7 ? base : base + 12;
+}
+
+/**
+ * The moment a reading points at, in local time, or null when it names no day or time. A time without a
+ * day means the next time that clock reading comes round. A day without a time takes `defaultHour`
+ * (9, or 21 for "tonight"). Nothing here reads the clock: `now` is always passed in.
+ */
+export function resolveWhen(
+  phrase: WhenPhrase,
+  now: number,
+  options: { defaultHour?: number } = {},
+): number | null {
+  if (typeof phrase.inMinutes === "number") return now + phrase.inMinutes * 60_000;
+  const start = new Date(now);
+  start.setHours(0, 0, 0, 0);
+  const minute = phrase.minute ?? 0;
+  const tonight = /tonight/.test(phrase.label);
+  let dayOffset = phrase.dayOffset;
+  if (dayOffset === null && phrase.weekday) {
+    const want = WEEKDAY_INDEX[phrase.weekday.replace(/^agle\s+/, "")];
+    if (want !== undefined) {
+      const ahead = (want - start.getDay() + 7) % 7;
+      dayOffset = ahead === 0 ? 7 : ahead;
+    }
+  }
+  const hasHour = phrase.hour !== null;
+  if (dayOffset === null && !hasHour) return null;
+  const explicitDay = dayOffset !== null;
+  const day = new Date(start.getTime());
+  day.setDate(day.getDate() + (dayOffset ?? 0));
+  const hour = hasHour
+    ? clockHour(phrase, now, !explicitDay || dayOffset === 0)
+    : tonight
+      ? 21
+      : (options.defaultHour ?? 9);
+  day.setHours(hour, hasHour ? minute : 0, 0, 0);
+  let at = day.getTime();
+  if (!explicitDay && at <= now) at += DAY_MS;
+  return at;
+}
+
+/** Free text to one due moment: the Hindi, Hinglish and English shapes `parseWhen` reads, and "kal" as tomorrow. */
+export function dueFromText(
+  text: string,
+  now: number,
+  options: { defaultHour?: number } = {},
+): number | null {
+  const raw = String(text || "").toLowerCase();
+  let phrase = parseWhen(raw);
+  if (!phrase && /\bkal\b/.test(raw)) {
+    phrase = { label: "kal", dayOffset: 1, weekday: null, hour: null, minute: null };
+  } else if (phrase && phrase.dayOffset === null && !phrase.weekday && /\bkal\b/.test(raw)) {
+    phrase = { ...phrase, dayOffset: 1 };
+  }
+  return phrase ? resolveWhen(phrase, now, options) : null;
+}
+
+export type Recurrence = {
+  every: "hour" | "day" | "week" | "month";
+  /** JS getDay() values for a weekly rule (Sunday is 0). */
+  weekdays?: number[];
+  dayOfMonth?: number;
+  hour: number;
+  minute: number;
+};
+
+/** "daily 9am", "every monday", "har somvar subah 8 baje", "monthly on the 5th", "weekdays at 7pm". Otherwise null. */
+export function parseRecurrence(text: string): Recurrence | null {
+  const raw = String(text || "")
+    .toLowerCase()
+    .trim();
+  if (!raw || /^(on demand|manual|manually|event|webhook|none|never)$/.test(raw)) return null;
+  const phrase = parseWhen(raw);
+  let hour = 9;
+  let minute = 0;
+  if (phrase && phrase.hour !== null) {
+    hour = clockHour(phrase, 0, false);
+    minute = phrase.minute ?? 0;
+  } else if (/\b(subah|morning)\b/.test(raw)) hour = 8;
+  else if (/\b(shaam|sham|evening)\b/.test(raw)) hour = 18;
+  else if (/\b(raat|night)\b/.test(raw)) hour = 21;
+  const at = { hour, minute };
+
+  if (/\b(hourly|every\s+hour|har\s+ghante)\b/.test(raw)) return { every: "hour", ...at };
+  if (/\b(weekdays?|working days)\b/.test(raw) && !/\bweekday of\b/.test(raw)) {
+    return { every: "week", weekdays: [1, 2, 3, 4, 5], ...at };
+  }
+  const named = [...raw.matchAll(new RegExp(`\\b(${WEEKDAY_WORDS})\\b`, "g"))]
+    .map((m) => WEEKDAY_INDEX[m[1] ?? ""])
+    .filter((n): n is number => n !== undefined);
+  if (named.length && /\b(every|each|har|weekly|hafte)\b/.test(raw)) {
+    return { every: "week", weekdays: [...new Set(named)].sort(), ...at };
+  }
+  if (/\b(monthly|every\s+month|each\s+month|har\s+mah?ine?a?|har\s+mahina)\b/.test(raw)) {
+    const date =
+      raw.match(/\bon\s+the\s+(\d{1,2})(?:st|nd|rd|th)?\b/) ??
+      raw.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(?:every|each|the)\s+month\b/) ??
+      raw.match(/\b(\d{1,2})\s*tarikh\b/);
+    const dayOfMonth = Math.min(28, Math.max(1, Number(date?.[1] ?? 1)));
+    return { every: "month", dayOfMonth, ...at };
+  }
+  if (/\b(weekly|every\s+week|har\s+hafta|har\s+hafte)\b/.test(raw)) {
+    return { every: "week", weekdays: [1], ...at };
+  }
+  if (/\b(daily|every\s*day|everyday|har\s+roz|har\s+din|roz|rozana|nightly)\b/.test(raw)) {
+    return { every: "day", ...at };
+  }
+  return null;
+}
+
+function matchesDay(rule: Recurrence, day: Date): boolean {
+  if (rule.every === "week") return (rule.weekdays ?? [1]).includes(day.getDay());
+  if (rule.every === "month") return day.getDate() === (rule.dayOfMonth ?? 1);
+  return true;
+}
+
+/** The latest scheduled moment at or before `now`, looking back at most 400 days; null when none. */
+export function lastOccurrence(rule: Recurrence, now: number): number | null {
+  if (rule.every === "hour") {
+    const d = new Date(now);
+    d.setMinutes(rule.minute, 0, 0);
+    return d.getTime() > now ? d.getTime() - HOUR_MS : d.getTime();
+  }
+  const day = new Date(now);
+  day.setHours(0, 0, 0, 0);
+  for (let back = 0; back < 400; back += 1) {
+    const d = new Date(day.getTime());
+    d.setDate(d.getDate() - back);
+    if (!matchesDay(rule, d)) continue;
+    d.setHours(rule.hour, rule.minute, 0, 0);
+    if (d.getTime() <= now) return d.getTime();
+  }
+  return null;
+}
+
+/** The first scheduled moment after `after`, looking ahead at most 400 days; null when none. */
+export function nextOccurrence(rule: Recurrence, after: number): number | null {
+  if (rule.every === "hour") {
+    const d = new Date(after);
+    d.setMinutes(rule.minute, 0, 0);
+    return d.getTime() <= after ? d.getTime() + HOUR_MS : d.getTime();
+  }
+  const day = new Date(after);
+  day.setHours(0, 0, 0, 0);
+  for (let ahead = 0; ahead < 400; ahead += 1) {
+    const d = new Date(day.getTime());
+    d.setDate(d.getDate() + ahead);
+    if (!matchesDay(rule, d)) continue;
+    d.setHours(rule.hour, rule.minute, 0, 0);
+    if (d.getTime() > after) return d.getTime();
+  }
+  return null;
+}
+
 function editDistance(left: string, right: string): number {
   const row = Array.from({ length: right.length + 1 }, (_, index) => index);
   for (let i = 1; i <= left.length; i += 1) {

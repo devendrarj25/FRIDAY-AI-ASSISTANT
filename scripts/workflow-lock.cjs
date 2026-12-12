@@ -2,10 +2,10 @@
 /**
  * FRIDAY - the optional content lock on the GitHub workflow files and the Windows CMD chain.
  *
- * The lock records the SHA-256 of each file (line endings normalised). It is DORMANT by owner policy:
- * `config/workflow-lock.json` and `config/cmd-chain-lock.json` both carry `"enforced": false`, so editing a
- * workflow, a composite action or a CMD chain file fails nothing while it is off. The mechanism stays
- * available. To switch it on later, refresh the hashes and then set `enforced` to true:
+ * The lock records the SHA-256 of each file (line endings normalised). Each record has its own `enforced` switch:
+ * `config/workflow-lock.json` is dormant by owner policy (`"enforced": false`), so editing a workflow or a
+ * composite action fails nothing; `config/cmd-chain-lock.json` and `config/update-flow-lock.json` fail on any
+ * change once the owner sets `enforced` to true. To switch one on, refresh the hashes and then set `enforced`:
  *
  *   node scripts/workflow-lock.cjs --write                  record the workflow files
  *   node scripts/workflow-lock.cjs --cmd-chain --write      record the CMD chain files
@@ -17,6 +17,15 @@
  *
  * The CMD chain list is the one AGENTS.md names in its "The Windows CMD chain" section. Every command takes an
  * optional `--root <dir>` to work on another checkout (the tests use a temporary copy).
+ *
+ * The update flow (npm run update:root, npm run update:app) has its own record and its own switch,
+ * `config/update-flow-lock.json`, with an explicit file list in this script (UPDATE_FLOW_FILES) and one virtual key per
+ * package.json command (`package.json#scripts.<name>`):
+ *
+ *   node scripts/workflow-lock.cjs --update-flow            check the update flow (exit 1 on any difference)
+ *   node scripts/workflow-lock.cjs --update-flow --write    record it after a deliberate change
+ *
+ * The workflow lock stays dormant. The CMD chain and update flow locks are on once their `enforced` is true.
  *
  * The third lock is NOT dormant: `config/agents-lock.json` records AGENTS.md and is always on (no switch). The hash
  * ignores line endings and the two version numbers the release engine rewrites ("current public line **FRIDAY x**"
@@ -33,12 +42,64 @@ const root = path.resolve(__dirname, "..");
 const LOCK_FILE = path.join(root, "config", "workflow-lock.json");
 const CHAIN_LOCK_FILE = path.join(root, "config", "cmd-chain-lock.json");
 const AGENTS_LOCK_FILE = path.join(root, "config", "agents-lock.json");
+const UPDATE_FLOW_LOCK_FILE = path.join(root, "config", "update-flow-lock.json");
 
 const KINDS = {
   workflows: { name: "workflow-lock.json", label: "workflow lock", flag: "" },
   "cmd-chain": { name: "cmd-chain-lock.json", label: "CMD chain lock", flag: " --cmd-chain" },
   agents: { name: "agents-lock.json", label: "AGENTS.md lock", flag: " --agents" },
+  "update-flow": {
+    name: "update-flow-lock.json",
+    label: "update flow lock",
+    flag: " --update-flow",
+  },
 };
+
+/**
+ * The update flow (npm run update:root, npm run update:app): the files each command runs directly, the shared helper
+ * they print through, the two runtime safety modules, this lock script, and the tests that pin them. The list is
+ * explicit (AGENTS.md is locked and its CMD chain list stays at 15 files), so adding or removing a file is caught by
+ * the lock itself. Only the direct files are listed, never the files the app loads lazily from them.
+ */
+const UPDATE_FLOW_FILES = [
+  "scripts/update-root.cjs",
+  "scripts/update-root-archive.cjs",
+  "scripts/update-root-snapshots.cjs",
+  "scripts/update-backups.cjs",
+  "scripts/update-app.cjs",
+  "scripts/update-git.cjs",
+  "scripts/update-policy.cjs",
+  "scripts/update-console.cjs",
+  "scripts/update-root.cmd",
+  "scripts/update-app.cmd",
+  "scripts/console-table.cjs",
+  "scripts/win-spawn.cjs",
+  "scripts/workflow-lock.cjs",
+  "electron/update-record.cjs",
+  "electron/update-safety.cjs",
+  "core/__tests__/update-console.test.ts",
+  "core/__tests__/update-flow-lock.test.ts",
+  "core/__tests__/update-root.test.ts",
+  "core/__tests__/update-root-archive.test.ts",
+  "core/__tests__/update-app-cli.test.ts",
+  "core/__tests__/root-update-engine.test.ts",
+  "core/__tests__/cmd-chain-lock.test.ts",
+];
+
+/** The package.json commands the owner types. Hashed one by one, so a dependency edit never trips the lock. */
+const PACKAGE_SCRIPT_KEYS = [
+  "setup",
+  "doctor",
+  "build:win",
+  "build:win:dir",
+  "update:root",
+  "update:root:build",
+  "update:root:github",
+  "update:root:local",
+  "update:app",
+  "update:app:check",
+];
+const PACKAGE_PREFIX = "package.json#scripts.";
 
 const NOTES = {
   workflows:
@@ -47,6 +108,8 @@ const NOTES = {
     "SHA-256 of every file of the Windows CMD chain (npm run setup, doctor, build:win), line endings normalised. The list is the one AGENTS.md names in its Windows CMD chain section. Dormant by owner policy: enforced is false, so nothing is checked. To re-lock, run: node scripts/workflow-lock.cjs --cmd-chain --write, then set enforced to true.",
   agents:
     "SHA-256 of AGENTS.md, line endings normalised and the two version numbers the release engine rewrites ignored. Always on: there is no switch. Only the owner asks for a change to AGENTS.md; after it, record the file with: node scripts/workflow-lock.cjs --agents --write.",
+  "update-flow":
+    "SHA-256 of the update flow (npm run update:root, npm run update:app): its scripts, the shared console table and process helpers, the update record and safety modules, this lock script and the tests that pin them, plus the command string of ten package.json scripts (package.json#scripts.<name>). Own switch: enforced true means any later edit fails npm test. To re-lock after a deliberate change, run: node scripts/workflow-lock.cjs --update-flow --write.",
 };
 
 function lockPath(kind, base = root) {
@@ -83,6 +146,12 @@ function lockedFiles(base = root) {
 }
 
 function digest(file, base = root) {
+  if (file.startsWith(PACKAGE_PREFIX)) {
+    const name = file.slice(PACKAGE_PREFIX.length);
+    const pkg = JSON.parse(fs.readFileSync(path.join(base, "package.json"), "utf8"));
+    const command = pkg.scripts && typeof pkg.scripts[name] === "string" ? pkg.scripts[name] : "";
+    return crypto.createHash("sha256").update(command).digest("hex");
+  }
   const text = fs.readFileSync(path.join(base, file), "utf8").replace(/\r\n/g, "\n");
   return crypto.createHash("sha256").update(text).digest("hex");
 }
@@ -159,6 +228,38 @@ function writeChainLock(base = root) {
   writeKind("cmd-chain", files, base);
 }
 
+/** The update flow keys: the files above and one virtual key per package.json script. */
+function updateFlowFiles() {
+  return [...UPDATE_FLOW_FILES, ...PACKAGE_SCRIPT_KEYS.map((n) => `${PACKAGE_PREFIX}${n}`)].sort();
+}
+
+/** A missing file or a missing script reads as an empty digest, so the lock reports it instead of throwing. */
+function currentUpdateFlow(base = root) {
+  const files = {};
+  for (const file of updateFlowFiles()) {
+    try {
+      files[file] = digest(file, base);
+    } catch {
+      files[file] = "missing";
+    }
+  }
+  return files;
+}
+
+function readUpdateFlowLock(base = root) {
+  return (readBody("update-flow", base) || {}).files || {};
+}
+
+/** Records the update flow files. Keeps the existing `enforced` value (false when there is none). */
+function writeUpdateFlowLock(base = root) {
+  const files = currentUpdateFlow(base);
+  const missing = Object.keys(files).filter((file) => files[file] === "missing");
+  if (missing.length) {
+    throw new Error(`update flow files are missing, lock not written: ${missing.join(", ")}`);
+  }
+  writeKind("update-flow", files, base);
+}
+
 const AGENTS_VERSION_SENTENCES = [
   /(current public line\s*\*\*FRIDAY\s+)\d+\.\d+\.\d+(?:\.\d+)?(\*\*)/g,
   /(Next public revision is\s*\*\*)\d+\.\d+\.\d+(?:\.\d+)?(\*\*)/g,
@@ -199,6 +300,9 @@ function verify(kind, base = root) {
     }
     return { enforced: true, problems: compare(readAgentsLock(base), currentAgents(base)) };
   }
+  if (kind === "update-flow") {
+    return { enforced: true, problems: compare(readUpdateFlowLock(base), currentUpdateFlow(base)) };
+  }
   const recorded = kind === "cmd-chain" ? readChainLock(base) : readLock(base);
   const actual = kind === "cmd-chain" ? currentChain(base) : current(base);
   return { enforced: true, problems: compare(recorded, actual) };
@@ -224,6 +328,13 @@ module.exports = {
   readAgentsLock,
   writeAgentsLock,
   AGENTS_LOCK_FILE,
+  UPDATE_FLOW_FILES,
+  PACKAGE_SCRIPT_KEYS,
+  updateFlowFiles,
+  currentUpdateFlow,
+  readUpdateFlowLock,
+  writeUpdateFlowLock,
+  UPDATE_FLOW_LOCK_FILE,
 };
 
 function main(argv) {
@@ -231,23 +342,28 @@ function main(argv) {
   const base = at >= 0 && argv[at + 1] ? path.resolve(argv[at + 1]) : root;
   const kind = argv.includes("--agents")
     ? "agents"
-    : argv.includes("--cmd-chain")
-      ? "cmd-chain"
-      : "workflows";
+    : argv.includes("--update-flow")
+      ? "update-flow"
+      : argv.includes("--cmd-chain")
+        ? "cmd-chain"
+        : "workflows";
   const { label, flag } = KINDS[kind];
   const lockName = `config/${KINDS[kind].name}`;
   const count = () =>
     Object.keys(
       kind === "agents"
         ? currentAgents(base)
-        : kind === "cmd-chain"
-          ? currentChain(base)
-          : current(base),
+        : kind === "update-flow"
+          ? currentUpdateFlow(base)
+          : kind === "cmd-chain"
+            ? currentChain(base)
+            : current(base),
     ).length;
   try {
     if (argv.includes("--write")) {
       if (kind === "agents") writeAgentsLock(base);
       else if (kind === "cmd-chain") writeChainLock(base);
+      else if (kind === "update-flow") writeUpdateFlowLock(base);
       else writeLock(base);
       console.log(`${label} written for ${count()} files (enforced: ${isEnforced(kind, base)})`);
       return 0;
@@ -259,7 +375,7 @@ function main(argv) {
     const { problems } = verify(kind, base);
     if (problems.length) {
       console.error(
-        `${kind === "agents" ? "AGENTS.md" : kind === "cmd-chain" ? "CMD chain" : "workflow"} files differ from the lock:`,
+        `${{ agents: "AGENTS.md", "cmd-chain": "CMD chain", "update-flow": "update flow" }[kind] || "workflow"} files differ from the lock:`,
       );
       for (const line of problems) console.error(`  - ${line}`);
       console.error(

@@ -227,6 +227,22 @@ describe("the board and its finish()", () => {
     expect(text).toContain("2/2 ready  100.0 MB");
   });
 
+  it("kept rows print one ALL line when the board is whole, not one after each kept row", () => {
+    const lines: string[] = [];
+    clockAt.set(0);
+    const ui = plainBoard(lines);
+    ui.start([
+      { id: "a", approxBytes: 100 * MB },
+      { id: "b", approxBytes: 100 * MB },
+      { id: "c", approxBytes: 100 * MB },
+    ]);
+    for (const id of ["a", "b", "c"]) ui.finish(id, { ok: true, present: true, bytes: 100 * MB });
+    const all = lines.filter((line) => /ALL .*ready/.test(line));
+    expect(all).toHaveLength(1);
+    expect(all[0]).toContain("3/3 ready");
+    expect(lines.filter((line) => line.includes("KEPT"))).toHaveLength(3);
+  });
+
   it("a failed row takes more than one terminal line and the redraw counts every one of them, a skipped row none", () => {
     let out = "";
     const stream = { isTTY: true, columns: 60, rows: 40, write: (t: string) => void (out += t) };

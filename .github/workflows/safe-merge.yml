@@ -158,7 +158,7 @@ jobs:
           # computed it instead of treating a still-computing pull request as
           # "nothing to merge".
           for attempt in $(seq 1 12); do
-            gh pr list --state open --base main --limit 50 \
+            gh pr list --state open --base main --limit 200 \
               --json number,title,url,headRefName,baseRefName,state,isDraft,mergeable,mergeStateStatus,headRefOid,headRepositoryOwner,statusCheckRollup \
               > prs.json
             unknown=$(jq '[.[] | select((.mergeable // "") | ascii_upcase == "UNKNOWN")] | length' prs.json)

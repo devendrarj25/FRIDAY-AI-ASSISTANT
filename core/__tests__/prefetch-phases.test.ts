@@ -286,6 +286,17 @@ describe("the order of work", () => {
   });
 });
 
+describe("a runner already held is kept, not zero", () => {
+  it("a phase with no row still tallies the items verified present as kept", () => {
+    const dir = temp();
+    prefetch.tallyPhase(dir, "engines", [], { held: 2 });
+    prefetch.tallyPhase(dir, "ollama-models", [], {});
+    const tally = stamp.readTally({ root: dir }) as Record<string, { counts: { kept: number } }>;
+    expect(tally["engines"]?.counts.kept).toBe(2);
+    expect(tally["ollama-models"]?.counts.kept).toBe(0);
+  });
+});
+
 describe("a phase verified a short while ago is one line", () => {
   const phaseRun = (dir: string, stamps: Record<string, unknown>, env = {}, ok = true) =>
     runAll({

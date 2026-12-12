@@ -21,6 +21,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { FridayOrb } from "@/components/friday/FridayOrb";
+import { WindowHitAreas } from "@/components/friday/WindowHitAreas";
 import { bootTarget, desktopApi, useBootSequence } from "@/lib/friday/desktop";
 import { onVisibleFrame } from "@/lib/friday/frame-clock";
 import type { StageState } from "@/lib/friday/boot-progress";
@@ -135,6 +136,8 @@ export function BootScreen() {
       aria-live="polite"
       aria-busy={!progress?.ready}
     >
+      {/* Nothing to see: the strip is hidden under this screen, so its drag and its two buttons are kept here. */}
+      <WindowHitAreas />
       <div className="w-full max-w-md px-6 text-center">
         <FridayOrb size={120} live className="mx-auto" />
         <p className="mt-[18px] font-display text-[2.125rem] font-bold tracking-[0.3em] text-primary glow-text">

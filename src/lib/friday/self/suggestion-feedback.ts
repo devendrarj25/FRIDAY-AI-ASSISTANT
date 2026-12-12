@@ -9,7 +9,7 @@
 
 import { readLocalState, writeState } from "../persist";
 
-export type Family = "routine" | "dream" | "practice";
+export type Family = "routine" | "dream" | "practice" | "capability";
 
 type Row = { dismissed: number; mutedUntil: number };
 
@@ -33,6 +33,7 @@ export function familyOf(id: string, title = ""): Family | null {
   if (id.startsWith("routine-")) return "routine";
   if (id.startsWith("dream-")) return "dream";
   if (/^Practise:/i.test(title)) return "practice";
+  if (id.startsWith("capability-")) return "capability";
   return null;
 }
 

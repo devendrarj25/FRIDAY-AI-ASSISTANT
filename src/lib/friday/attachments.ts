@@ -258,6 +258,37 @@ export async function readAttachment(file: File): Promise<Attachment> {
   }
 }
 
+/** Files attached to one turn at most. */
+export const MAX_FILES = 8;
+
+/**
+ * Adds the picked files up to the room that is left. `dropped` is how many did not fit (the dock says so),
+ * and `picked` is what is worth reading at all.
+ */
+export function fitAttachments(
+  currentCount: number,
+  pickedCount: number,
+  max = MAX_FILES,
+): { take: number; dropped: number } {
+  const room = Math.max(0, max - currentCount);
+  const take = Math.min(pickedCount, room, LIBRARY_UPLOAD_CAP);
+  return { take, dropped: pickedCount - take };
+}
+
+export function droppedNotice(dropped: number, max = MAX_FILES): string | null {
+  if (dropped <= 0) return null;
+  return `Only ${max} files go with one message: ${dropped} ${dropped === 1 ? "file was" : "files were"} not added.`;
+}
+
+/** The hover text of a file chip. A picture is read by the local diagram reader only; its pixels reach no model. */
+export function attachmentHint(item: Attachment): string {
+  if (item.error) return `${item.name} — ${item.error}`;
+  const base = `${item.name} · ${formatBytes(item.size)}`;
+  return item.kind === "image"
+    ? `${base} — name and size go to the model; the picture is read by the local diagram reader only`
+    : base;
+}
+
 export async function readAttachments(files: File[]): Promise<Attachment[]> {
   return Promise.all(files.slice(0, LIBRARY_UPLOAD_CAP).map((file) => readAttachment(file)));
 }

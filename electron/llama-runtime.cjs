@@ -1278,7 +1278,8 @@ function resolveAdapters(root, deps = {}) {
         continue;
       }
       const realDir = fsApi.realpathSync ? safeReal(fsApi, dir) : dir;
-      if (path.relative(realDir, real).startsWith("..")) {
+      const fromDir = path.relative(realDir, real);
+      if (fromDir.startsWith("..") || path.isAbsolute(fromDir)) {
         skip(w.id, "adapter path is outside the adapters folder");
         continue;
       }

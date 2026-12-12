@@ -215,7 +215,8 @@ describe("bundled sandbox runtime", () => {
       expect(String(probe.detail || "")).toContain(file);
       expect(String(probe.detail || probe.version || "")).toContain(token);
     } finally {
-      fs.rmSync(root, { recursive: true, force: true });
+      // Windows can still hold the probed interpreter for a moment after it exits.
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   });
 });

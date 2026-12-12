@@ -2192,6 +2192,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "system:apps",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "system:health",
       file: "electron/main.cjs",
     },
@@ -2224,6 +2228,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "system:peripherals",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "system:pressure",
       file: "electron/main.cjs",
     },
@@ -2237,6 +2245,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "system:sensors",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "system:software",
       file: "electron/main.cjs",
     },
     {
@@ -10055,8 +10067,8 @@ export const FLOW_REGISTRY = {
       total: 1130,
     },
     ipc: {
-      mapped: 569,
-      total: 569,
+      mapped: 572,
+      total: 572,
     },
     kernel: {
       mapped: 14,

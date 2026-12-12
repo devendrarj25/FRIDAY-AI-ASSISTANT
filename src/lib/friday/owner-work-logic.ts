@@ -7,6 +7,8 @@
  * numbers and quotes can never be invented.
  */
 
+import { dueFromText } from "./speech-parse";
+
 export const LEDGER_MARK = "FRIDAY_LEDGER";
 export const NOTE_TAG = "owner-note";
 export const TASK_TAG = "owner-task";
@@ -634,8 +636,6 @@ export function formatAdvice(frame: AdviceFrame): string {
 
 export function parseDueAt(text: string, now = Date.now()): number | null {
   const raw = String(text || "");
-  if (/\btomorrow\b/i.test(raw)) return startOfDay(now) + 36 * 3600_000;
-  if (/\btonight\b/i.test(raw)) return startOfDay(now) + 21 * 3600_000;
   const inHours = /\bin\s+(\d+)\s+hours?\b/i.exec(raw);
   if (inHours) return now + Number(inHours[1]) * 3600_000;
   const inDays = /\bin\s+(\d+)\s+days?\b/i.exec(raw);
@@ -653,13 +653,9 @@ export function parseDueAt(text: string, now = Date.now()): number | null {
     );
     return Number.isNaN(stamp) ? null : stamp;
   }
-  return null;
-}
-
-function startOfDay(now: number): number {
-  const d = new Date(now);
-  d.setHours(0, 0, 0, 0);
-  return d.getTime();
+  // Everything else is the one shared reading in speech-parse: kal, parso, weekdays, "5pm", "shaam 5 baje".
+  // A day with no time keeps this desk's old noon default for tomorrow.
+  return dueFromText(raw, now, { defaultHour: 12 });
 }
 
 export type SiteStatus = {

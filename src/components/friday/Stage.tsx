@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { ChevronLeft, ChevronRight, Trash2, X } from "lucide-react";
 import { stage, type StageItem } from "@/lib/friday/stage";
 import { useStage } from "@/lib/friday/use-stage";
@@ -111,11 +112,32 @@ function Body({ item }: { item: StageItem }) {
 export function Stage() {
   const state = useStage();
   const item = state.items.find((i) => i.id === state.activeId);
+  const shown = state.open && Boolean(item);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  // Keyboard: focus moves in when the stage opens, Escape closes it, and focus goes back to where it was.
+  useEffect(() => {
+    if (!shown) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") stage.close();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      if (opener?.isConnected) opener.focus();
+    };
+  }, [shown]);
   if (!state.open || !item) return null;
+  const single = state.items.length < 2;
 
   return (
     <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center p-4">
-      <div className="hud-panel pointer-events-auto flex max-h-full w-full max-w-3xl flex-col rounded-lg border border-primary/30 bg-sidebar/95 shadow-[0_10px_60px_-10px_var(--color-primary)]">
+      <div
+        role="dialog"
+        aria-label={item.title}
+        className="hud-panel pointer-events-auto flex max-h-full w-full max-w-3xl flex-col rounded-lg border border-primary/30 bg-sidebar/95 shadow-[0_10px_60px_-10px_var(--color-primary)]"
+      >
         <div className="flex items-center justify-between gap-2 border-b border-primary/15 px-3 py-2">
           <div className="min-w-0">
             <p className="truncate text-xs font-medium text-primary">{item.title}</p>
@@ -127,6 +149,7 @@ export function Stage() {
             <button
               type="button"
               aria-label="Previous"
+              disabled={single}
               onClick={() => stage.step(-1)}
               className="grid size-6 place-items-center rounded-sm text-muted-foreground hover:text-primary"
             >
@@ -135,6 +158,7 @@ export function Stage() {
             <button
               type="button"
               aria-label="Next"
+              disabled={single}
               onClick={() => stage.step(1)}
               className="grid size-6 place-items-center rounded-sm text-muted-foreground hover:text-primary"
             >
@@ -150,6 +174,7 @@ export function Stage() {
             </button>
             <button
               type="button"
+              ref={closeRef}
               aria-label="Close"
               onClick={() => stage.close()}
               className="grid size-6 place-items-center rounded-sm text-muted-foreground hover:text-primary"

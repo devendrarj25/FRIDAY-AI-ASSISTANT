@@ -49,3 +49,47 @@ export function failureText(
   });
   return `${sentence} ${NEXT[choice.kind]}`.trim();
 }
+
+/** One plain line, with a next step, for each failure the chat meets most often (the raw error stays in the log). */
+const KNOWN: Array<[RegExp, string]> = [
+  [
+    /\b(offline|no internet|network (?:is )?unreachable|enotfound|econnreset|etimedout)\b/i,
+    "FRIDAY cannot reach the network right now. Local models still answer; cloud ones return when it is back. Send again then.",
+  ],
+  [
+    /\b(privacy firewall|billing firewall|blocked by (?:the )?(?:privacy|billing)|kept on this pc)\b/i,
+    "This turn stayed on this PC: it is private or would cost money, so no cloud model was used. Pick a local model, or allow it in Models.",
+  ],
+  [
+    /\b(model not found|no such model|not installed|model is missing|model missing)\b/i,
+    "That model is not installed. Pick another one in Models, or install it there, then send again.",
+  ],
+  [
+    /\b(timed? ?out|took too long|ipc budget)\b/i,
+    "The model took too long to answer. Send it again, or pick a faster model in Models.",
+  ],
+  [
+    /\b(connection failed|disconnected|stopped responding|kernel (?:is )?(?:not running|down|restarting)|ai service)\b/i,
+    "FRIDAY's local AI service dropped out. It restarts on its own; send your message again in a moment.",
+  ],
+  [
+    /\bstopped mid-answer\b/i,
+    "The model stopped in the middle of its answer. Regenerate to try again.",
+  ],
+];
+
+/**
+ * What the chat shows for a failed turn. A stop the owner asked for and an honest "no model" handoff are already
+ * plain and stay as they are; everything else becomes one sentence with a next step. The caller keeps the raw
+ * error in the brain log.
+ */
+export function plainFailure(
+  error: string,
+  options: { attempts?: number; dangerous?: boolean } = {},
+): string {
+  const raw = String(error || "").trim();
+  if (!raw || /^stopped by you\.?$/i.test(raw)) return raw || "Stopped.";
+  if (/Want me to help you (?:connect a model|connect one)/i.test(raw)) return raw;
+  for (const [pattern, line] of KNOWN) if (pattern.test(raw)) return line;
+  return failureText(raw, options);
+}

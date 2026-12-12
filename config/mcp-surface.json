@@ -23,6 +23,19 @@
       }
     },
     {
+      "name": "friday.awareness",
+      "risk": "safe",
+      "scopes": [
+        "read"
+      ],
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
       "name": "friday.browser.act",
       "risk": "exec",
       "scopes": [
@@ -1141,6 +1154,11 @@
     "friday://activity",
     "friday://thread/recent",
     "friday://tasks",
+    "friday://self",
+    "friday://capabilities",
+    "friday://pc",
+    "friday://models",
+    "friday://catalog",
     "friday://memory/{id}",
     "friday://workspace/{path}",
     "friday://docs/{name}"

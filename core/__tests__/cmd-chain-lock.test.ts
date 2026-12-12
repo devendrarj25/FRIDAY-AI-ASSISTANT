@@ -89,7 +89,7 @@ describe("the rulebook and the install guide match the chain", () => {
   });
 });
 
-describe("the chain's content lock (dormant by owner policy, available when switched on)", () => {
+describe("the chain's content lock (record in config/cmd-chain-lock.json, switched by its enforced flag)", () => {
   type Kind = "workflows" | "cmd-chain";
   const lock = require_("../../scripts/workflow-lock.cjs") as {
     chainFiles: (base?: string) => string[];
@@ -108,14 +108,20 @@ describe("the chain's content lock (dormant by owner policy, available when swit
     expect(listed).toHaveLength(15);
     expect(listed).toContain("scripts/setup-windows.ps1");
     expect(listed).toContain("scripts/build-windows.cmd");
-    expect(lock.verify("cmd-chain").problems).toEqual([]);
+    expect(
+      lock.verify("cmd-chain").problems,
+      "re-lock after a deliberate change: node scripts/workflow-lock.cjs --cmd-chain --write",
+    ).toEqual([]);
     expect(typeof lock.verify("cmd-chain").enforced).toBe("boolean");
   });
 
-  it("the live lock file is switched off by owner policy", () => {
+  it("the live lock file carries its own switch, and the CLI check agrees with it", () => {
+    // The owner switches it on with enforced true after `node scripts/workflow-lock.cjs --cmd-chain --write`;
+    // while it is on, verify() above must find no difference.
     const body = JSON.parse(read(lockRel)) as { enforced?: unknown };
-    expect(body.enforced).toBe(false);
-    expect(lock.isEnforced("cmd-chain")).toBe(false);
+    expect(lock.isEnforced("cmd-chain")).toBe(body.enforced === true);
+    const run = spawnSync(process.execPath, [script, "--cmd-chain"], { encoding: "utf8" });
+    expect(run.status, `${run.stdout}${run.stderr}`).toBe(0);
   });
 
   it("names a changed, an added and a removed file", () => {

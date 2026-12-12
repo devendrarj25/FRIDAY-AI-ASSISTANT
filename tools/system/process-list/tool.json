@@ -3,9 +3,9 @@
   "entry": "index.cjs",
   "enabled": false,
   "name": "Process list",
-  "description": "List running processes via tasklist (Windows) or ps (Linux/macOS). Read-only; does not kill processes.",
+  "description": "List running programs by name with a count and memory (tasklist on Windows, ps elsewhere), or answer whether one named program is running. Read-only; no user, PID, command line or folder is returned; does not kill processes.",
   "category": "system",
-  "inputs": [],
+  "inputs": ["running"],
   "permissions": ["fs.read"],
   "risk": "safe",
   "approvalPrompt": "FRIDAY wants to LIST running processes on this PC (read-only). Allow this?"

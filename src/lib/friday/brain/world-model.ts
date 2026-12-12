@@ -31,6 +31,8 @@ import {
   latestReliability,
   reliabilityWorldLine,
 } from "../self-atlas";
+import { pcWorldLine } from "./pc-awareness";
+import { ALL_NAV_ITEMS } from "../navigation";
 
 export type WorldDomain =
   | "owner"
@@ -302,6 +304,20 @@ export function readWorldState(now = Date.now()): WorldSnapshot {
       atlas ? atlas.readAt : now,
     ),
   );
+  {
+    // Counts only: the self-model keeps no list here, it names how many parts it can read.
+    const known = capabilityRegistry.getSnapshot();
+    facts.push(
+      fact(
+        "self",
+        "model",
+        `${ALL_NAV_ITEMS.length} pages, ${known.resources.length} known capabilities (${known.availableCount} on)`,
+        "brain/self-model.ts (navigation.ts, capability-registry.ts)",
+        known.resources.length ? "verified" : "unknown",
+        known.refreshedAt || now,
+      ),
+    );
+  }
   const reliability = latestReliability();
   facts.push(
     fact(
@@ -311,6 +327,18 @@ export function readWorldState(now = Date.now()): WorldSnapshot {
       "self-atlas.ts (electron/hardware.cjs reliability probes)",
       reliability && reliability.supported ? "verified" : "unknown",
       reliability ? reliability.detectedAt : now,
+    ),
+  );
+
+  const pcCounts = pcWorldLine();
+  facts.push(
+    fact(
+      "pc",
+      "inventory",
+      pcCounts ? pcCounts.value : "not read yet",
+      "brain/pc-awareness.ts (electron/pc-inventory.cjs, electron/hardware.cjs)",
+      pcCounts ? "verified" : "unknown",
+      pcCounts ? pcCounts.at : now,
     ),
   );
 

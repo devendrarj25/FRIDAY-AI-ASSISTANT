@@ -8,7 +8,9 @@
  * the microphone closes.
  */
 import { encodeWav, preRollFrom, subscribeCaptureFrames } from "./pcm-capture";
+import { autonomy } from "./self/autonomy";
 import { voiceGate } from "./voice-audio";
+import { readVoiceSurface } from "./voice-session";
 
 const HOLDER = "voice-enrollment";
 /** Longest sample. The kernel refuses longer ones, and a sentence is never this long. */
@@ -30,6 +32,15 @@ export type EnrollRecorder = {
 
 export type StartResult = { ok: true; recorder: EnrollRecorder } | { ok: false; error: string };
 
+/** Why the microphone is closed on purpose right now (Mute, the tray pause, Stop everything), or null. */
+export function enrollMicClosedReason(): string | null {
+  const surface = readVoiceSurface();
+  const closed =
+    autonomy.getSnapshot().halted === true ||
+    (surface.mode === "auto" && (surface.muted || surface.paused === true));
+  return closed ? "Unmute or Resume first; the microphone is closed on purpose." : null;
+}
+
 export async function startEnrollRecording(options: {
   deviceId?: string | null;
   /** Called about ten times a second with the current level (0..1). */
@@ -39,6 +50,8 @@ export async function startEnrollRecording(options: {
   now?: () => number;
 }): Promise<StartResult> {
   const now = options.now ?? (() => performance.now());
+  const closedOnPurpose = enrollMicClosedReason();
+  if (closedOnPurpose) return { ok: false, error: closedOnPurpose };
   const opened = await voiceGate.acquire(HOLDER, options.deviceId ?? undefined);
   if (!opened) {
     const failure = voiceGate.lastCaptureFailure();

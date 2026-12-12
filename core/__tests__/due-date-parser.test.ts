@@ -1,0 +1,126 @@
+import { createRequire } from "node:module";
+import { describe, expect, it } from "vitest";
+import { parseDueAt } from "../../src/lib/friday/owner-work-logic";
+import {
+  dueFromText,
+  lastOccurrence,
+  nextOccurrence,
+  parseRecurrence,
+} from "../../src/lib/friday/speech-parse";
+
+const require = createRequire(import.meta.url);
+const reminder = require("../../electron/reminder-engine.cjs") as {
+  dueFromText: (text: string, now: number, defaultHour: number) => number | null;
+  parseDue: (value: unknown, now?: number) => number | null;
+};
+
+// Saturday 12 December 2026, 10:00 local time. Every check below is relative to this clock.
+const NOW = new Date(2026, 11, 12, 10, 0, 0).getTime();
+const at = (y: number, m: number, d: number, h = 0, min = 0) =>
+  new Date(y, m - 1, d, h, min).getTime();
+
+describe("one due-date reading", () => {
+  it.each([
+    ["kal 5 baje", at(2026, 12, 13, 17)],
+    ["kal subah 8 baje", at(2026, 12, 13, 8)],
+    ["parso shaam 6 baje", at(2026, 12, 14, 18)],
+    ["aaj shaam 5 baje", at(2026, 12, 12, 17)],
+    ["tomorrow 5pm", at(2026, 12, 13, 17)],
+    ["tomorrow at 9:30am", at(2026, 12, 13, 9, 30)],
+    ["day after tomorrow 7pm", at(2026, 12, 14, 19)],
+    ["tonight", at(2026, 12, 12, 21)],
+    ["tomorrow", at(2026, 12, 13, 9)],
+    ["in 90 minutes", NOW + 90 * 60_000],
+    ["in 2 hours", NOW + 2 * 3_600_000],
+    ["agle somvar 8 baje", at(2026, 12, 14, 8)],
+    ["on friday 6pm", at(2026, 12, 18, 18)],
+    ["saade chaar baje kal", at(2026, 12, 13, 16, 30)],
+    ["paune teen baje parso", at(2026, 12, 14, 14, 45)],
+  ])("%s", (text, want) => {
+    expect(dueFromText(text, NOW)).toBe(want);
+  });
+
+  it("a bare clock reading means the next time it comes round", () => {
+    expect(dueFromText("5pm", NOW)).toBe(at(2026, 12, 12, 17));
+    expect(dueFromText("9am", NOW)).toBe(at(2026, 12, 13, 9));
+  });
+
+  it("returns null when the words name no day or time", () => {
+    expect(dueFromText("call the accountant", NOW)).toBeNull();
+    expect(dueFromText("", NOW)).toBeNull();
+  });
+
+  it("the desk parser delegates, keeping its older answers", () => {
+    expect(parseDueAt("call him tomorrow", NOW)).toBe(at(2026, 12, 13, 12));
+    expect(parseDueAt("pay rent tonight", NOW)).toBe(at(2026, 12, 12, 21));
+    expect(parseDueAt("x in 3 days", NOW)).toBe(NOW + 3 * 86_400_000);
+    expect(parseDueAt("x on 2027-01-05 10:30", NOW)).toBe(Date.parse("2027-01-05T10:30:00"));
+    expect(parseDueAt("kal 5 baje meeting", NOW)).toBe(at(2026, 12, 13, 17));
+    expect(parseDueAt("nothing to say", NOW)).toBeNull();
+  });
+});
+
+describe("main-process twin agrees with the renderer reading", () => {
+  const phrases = [
+    "kal 5 baje",
+    "kal subah 8 baje",
+    "parso shaam 6 baje",
+    "aaj shaam 5 baje",
+    "tomorrow 5pm",
+    "tomorrow at 9:30am",
+    "day after tomorrow 7pm",
+    "tonight",
+    "in 90 minutes",
+    "in 2 hours",
+    "5pm",
+    "9am",
+    "teen baje kal",
+  ];
+  it.each(phrases)("%s", (text) => {
+    expect(reminder.dueFromText(text, NOW, 9)).toBe(dueFromText(text, NOW));
+  });
+
+  it("parseDue keeps numbers, ISO text and days, and reads the shared shapes", () => {
+    expect(reminder.parseDue(12345, NOW)).toBe(12345);
+    expect(reminder.parseDue("in 2 days", NOW)).toBe(NOW + 2 * 86_400_000);
+    expect(reminder.parseDue("kal 5 baje", NOW)).toBe(at(2026, 12, 13, 17));
+    expect(reminder.parseDue("no time here", NOW)).toBeNull();
+  });
+});
+
+describe("recurrence", () => {
+  it.each([
+    ["daily 9am", { every: "day", hour: 9, minute: 0 }],
+    ["har roz shaam 6 baje", { every: "day", hour: 18, minute: 0 }],
+    ["every monday at 8:30am", { every: "week", weekdays: [1], hour: 8, minute: 30 }],
+    ["har somvar subah 8 baje", { every: "week", weekdays: [1], hour: 8, minute: 0 }],
+    ["weekdays at 7pm", { every: "week", weekdays: [1, 2, 3, 4, 5], hour: 19, minute: 0 }],
+    ["monthly on the 5th at 10am", { every: "month", dayOfMonth: 5, hour: 10, minute: 0 }],
+    ["har mahine 3 tarikh", { every: "month", dayOfMonth: 3, hour: 9, minute: 0 }],
+    ["weekly", { every: "week", weekdays: [1], hour: 9, minute: 0 }],
+    ["hourly", { every: "hour", hour: 9, minute: 0 }],
+  ])("%s", (text, want) => {
+    expect(parseRecurrence(text)).toEqual(want);
+  });
+
+  it("on demand and unknown words are not schedules", () => {
+    for (const text of ["on demand", "manual", "", "when I say so", "webhook"]) {
+      expect(parseRecurrence(text)).toBeNull();
+    }
+  });
+
+  it("finds the last and next moment from a fixed clock", () => {
+    const daily = parseRecurrence("daily 9am")!;
+    expect(lastOccurrence(daily, NOW)).toBe(at(2026, 12, 12, 9));
+    expect(nextOccurrence(daily, NOW)).toBe(at(2026, 12, 13, 9));
+    const monday = parseRecurrence("every monday 8am")!;
+    expect(lastOccurrence(monday, NOW)).toBe(at(2026, 12, 7, 8));
+    expect(nextOccurrence(monday, NOW)).toBe(at(2026, 12, 14, 8));
+    const month = parseRecurrence("monthly on the 5th at 10am")!;
+    expect(lastOccurrence(month, NOW)).toBe(at(2026, 12, 5, 10));
+    expect(nextOccurrence(month, NOW)).toBe(at(2027, 1, 5, 10));
+    const hourly = parseRecurrence("hourly")!;
+    expect(lastOccurrence(hourly, NOW)).toBe(at(2026, 12, 12, 10));
+    expect(nextOccurrence(hourly, NOW)).toBe(at(2026, 12, 12, 11));
+  });
+});

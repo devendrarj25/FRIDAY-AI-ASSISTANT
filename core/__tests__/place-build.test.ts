@@ -312,7 +312,10 @@ describe("the CMD chain keeps its shape", () => {
 
   it("the CMD chain lock holds when it is switched on", () => {
     const lock = req("../../scripts/workflow-lock.cjs");
-    expect(lock.verify("cmd-chain").problems).toEqual([]);
+    expect(
+      lock.verify("cmd-chain").problems,
+      "re-lock after a deliberate change: node scripts/workflow-lock.cjs --cmd-chain --write",
+    ).toEqual([]);
   });
 
   it("place-build.cjs places the EXEs only: no pack builder is exported or spawned", () => {

@@ -29,6 +29,7 @@ const failure = (error) => ({ ok: false, error: String(error?.message || error).
  * @param {{ready:()=>boolean|Promise<boolean>}} [deps.kernel]  the kernel bridge: is the Python kernel answering
  * @param {{releaseIdle:(ms:number)=>any, status?:()=>any}} [deps.speech]  electron/stt.cjs (the Whisper worker)
  * @param {{ping:()=>boolean|Promise<boolean>, start?:()=>any, stop?:()=>any}} [deps.whisperCpp]  electron/whisper-cpp.cjs server
+ * @param {()=>(string|null)} [deps.userData]  where the owner's own engine addresses are stored (for the loaded-model read)
  * @param {(id:string)=>boolean} [deps.installed]  true when a runner of the Install Manager is on disk
  */
 function createRunnerAdapters({
@@ -37,6 +38,7 @@ function createRunnerAdapters({
   kernel = null,
   speech = null,
   whisperCpp = null,
+  userData = () => null,
   installed = () => true,
 } = {}) {
   const control = models?.ENGINE_CONTROL || {};
@@ -93,7 +95,20 @@ function createRunnerAdapters({
                 : [];
             },
           }
-        : {}),
+        : {
+            // The other servers hold a model per their own report (LM Studio loaded instances, llama.cpp's one model).
+            // Read-only: the engine's model list, kept to the models it says are loaded.
+            loaded: async () => {
+              const row = await models.localEngine?.(id, userData());
+              if (!row?.online) return [];
+              return (row.models || [])
+                .filter((m) => m && m.loaded !== false && !m.notice)
+                .map((m) => ({
+                  id: String(m.id),
+                  sizeMb: m.sizeGb ? Math.round(m.sizeGb * 1024) : null,
+                }));
+            },
+          }),
     };
   }
 

@@ -27,6 +27,17 @@ export function ImportChat() {
     try {
       const reply = await handleImportIntent(text, imports.list());
       setLines((prev) => [...prev, { role: "friday", text: reply.text }]);
+    } catch (error) {
+      // A failed command is said plainly and the typed line comes back, so the owner can send it again.
+      const why = error instanceof Error && error.message ? ` (${error.message})` : "";
+      setLines((prev) => [
+        ...prev,
+        {
+          role: "friday",
+          text: `That command did not run${why}. Your message is back in the box - send it again.`,
+        },
+      ]);
+      setDraft(text);
     } finally {
       setBusy(false);
     }

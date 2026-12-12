@@ -1,0 +1,863 @@
+{
+ "note": "Replayable intent evaluation: phrases written for FRIDAY, none copied from a public dataset, none in the example tier. Used by core/__tests__/intent-eval-replay.test.ts. It is a development set tuned once, not real owner phrasing.",
+ "intents": [
+  {
+   "text": "the unit test for the parser keeps failing, look at the code",
+   "lang": "en",
+   "intent": "coding"
+  },
+  {
+   "text": "refactor the settings function so it is shorter",
+   "lang": "en",
+   "intent": "coding"
+  },
+  {
+   "text": "write a python script that renames files in a folder",
+   "lang": "en",
+   "intent": "coding"
+  },
+  {
+   "text": "find sources comparing sqlite and postgres",
+   "lang": "en",
+   "intent": "research"
+  },
+  {
+   "text": "summarise this article about solar panels",
+   "lang": "en",
+   "intent": "research"
+  },
+  {
+   "text": "what are the trade-offs of a monorepo, help me decide",
+   "lang": "en",
+   "intent": "reasoning"
+  },
+  {
+   "text": "plan the architecture for a small notes app",
+   "lang": "en",
+   "intent": "reasoning"
+  },
+  {
+   "text": "read the text in this screenshot",
+   "lang": "en",
+   "intent": "vision"
+  },
+  {
+   "text": "what does this photo show",
+   "lang": "en",
+   "intent": "vision"
+  },
+  {
+   "text": "dictate this paragraph for me",
+   "lang": "en",
+   "intent": "voice"
+  },
+  {
+   "text": "say the answer out loud",
+   "lang": "en",
+   "intent": "voice"
+  },
+  {
+   "text": "schedule a daily workflow that backs up my notes",
+   "lang": "en",
+   "intent": "automation"
+  },
+  {
+   "text": "automate the weekly report as a batch",
+   "lang": "en",
+   "intent": "automation"
+  },
+  {
+   "text": "show cpu and disk status",
+   "lang": "en",
+   "intent": "system"
+  },
+  {
+   "text": "is the temperature of the machine high",
+   "lang": "en",
+   "intent": "system"
+  },
+  {
+   "text": "remember that I like dark mode",
+   "lang": "en",
+   "intent": "memory"
+  },
+  {
+   "text": "forget my old nickname preference",
+   "lang": "en",
+   "intent": "memory"
+  },
+  {
+   "text": "download and install the latest runtime",
+   "lang": "en",
+   "intent": "install"
+  },
+  {
+   "text": "update the driver",
+   "lang": "en",
+   "intent": "install"
+  },
+  {
+   "text": "explain your own architecture to me",
+   "lang": "en",
+   "intent": "self-app"
+  },
+  {
+   "text": "how do you work under the hood",
+   "lang": "en",
+   "intent": "self-app"
+  },
+  {
+   "text": "how much ram does my pc have",
+   "lang": "en",
+   "intent": "pc-hardware"
+  },
+  {
+   "text": "which gpu is in my machine",
+   "lang": "en",
+   "intent": "pc-hardware"
+  },
+  {
+   "text": "what software is installed on my laptop",
+   "lang": "en",
+   "intent": "pc-software"
+  },
+  {
+   "text": "show the installed programs",
+   "lang": "en",
+   "intent": "pc-software"
+  },
+  {
+   "text": "what is running right now",
+   "lang": "en",
+   "intent": "apps-running"
+  },
+  {
+   "text": "show the running apps",
+   "lang": "en",
+   "intent": "apps-running"
+  },
+  {
+   "text": "is ollama up",
+   "lang": "en",
+   "intent": "local-runner"
+  },
+  {
+   "text": "which runner is serving the model",
+   "lang": "en",
+   "intent": "local-runner"
+  },
+  {
+   "text": "which local models are downloaded",
+   "lang": "en",
+   "intent": "local-model"
+  },
+  {
+   "text": "is a gguf model loaded",
+   "lang": "en",
+   "intent": "local-model"
+  },
+  {
+   "text": "is the gemini free tier still available",
+   "lang": "en",
+   "intent": "cloud-provider"
+  },
+  {
+   "text": "do I need an api key for groq",
+   "lang": "en",
+   "intent": "cloud-provider"
+  },
+  {
+   "text": "where is the root folder of this project",
+   "lang": "en",
+   "intent": "files-and-root"
+  },
+  {
+   "text": "which file holds the router",
+   "lang": "en",
+   "intent": "files-and-root"
+  },
+  {
+   "text": "fix yourself, something is not working",
+   "lang": "en",
+   "intent": "fix-repair"
+  },
+  {
+   "text": "she keeps crashing, repair it",
+   "lang": "en",
+   "intent": "fix-repair"
+  },
+  {
+   "text": "open settings and turn off notifications",
+   "lang": "en",
+   "intent": "settings"
+  },
+  {
+   "text": "change the setting for the voice",
+   "lang": "en",
+   "intent": "settings"
+  },
+  {
+   "text": "hello there",
+   "lang": "en",
+   "intent": "chat"
+  },
+  {
+   "text": "thanks a lot",
+   "lang": "en",
+   "intent": "chat"
+  },
+  {
+   "text": "tell me a joke",
+   "lang": "en",
+   "intent": "chat"
+  },
+  {
+   "text": "good night",
+   "lang": "en",
+   "intent": "chat"
+  },
+  {
+   "text": "mere code me bug hai aur test fail ho raha hai",
+   "lang": "hinglish",
+   "intent": "coding"
+  },
+  {
+   "text": "is function ko refactor karo",
+   "lang": "hinglish",
+   "intent": "coding"
+  },
+  {
+   "text": "python ka ek script likho jo files rename kare",
+   "lang": "hinglish",
+   "intent": "coding"
+  },
+  {
+   "text": "sqlite aur postgres ka source dhundo aur compare karo",
+   "lang": "hinglish",
+   "intent": "research"
+  },
+  {
+   "text": "is article ka summary batao research karke",
+   "lang": "hinglish",
+   "intent": "research"
+  },
+  {
+   "text": "mujhe decide karna hai kaun sa design better hai, trade-off batao",
+   "lang": "hinglish",
+   "intent": "reasoning"
+  },
+  {
+   "text": "ek chhote notes app ka architecture plan karo",
+   "lang": "hinglish",
+   "intent": "reasoning"
+  },
+  {
+   "text": "is screenshot me jo likha hai wo padho",
+   "lang": "hinglish",
+   "intent": "vision"
+  },
+  {
+   "text": "is photo me kya dikh raha hai",
+   "lang": "hinglish",
+   "intent": "vision"
+  },
+  {
+   "text": "ye paragraph dictate karne ke liye sunna shuru karo",
+   "lang": "hinglish",
+   "intent": "voice"
+  },
+  {
+   "text": "jawab ko voice me bolo",
+   "lang": "hinglish",
+   "intent": "voice"
+  },
+  {
+   "text": "roz subah ye notes ka backup workflow chalao",
+   "lang": "hinglish",
+   "intent": "automation"
+  },
+  {
+   "text": "weekly report ko automate karo",
+   "lang": "hinglish",
+   "intent": "automation"
+  },
+  {
+   "text": "cpu aur disk ka status dikhao",
+   "lang": "hinglish",
+   "intent": "system"
+  },
+  {
+   "text": "machine ka temperature kitna hai",
+   "lang": "hinglish",
+   "intent": "system"
+  },
+  {
+   "text": "ye yaad rakhna ki mujhe dark mode pasand hai",
+   "lang": "hinglish",
+   "intent": "memory"
+  },
+  {
+   "text": "mera purana nickname preference bhool jao forget karo",
+   "lang": "hinglish",
+   "intent": "memory"
+  },
+  {
+   "text": "latest runtime download aur install kar do",
+   "lang": "hinglish",
+   "intent": "install"
+  },
+  {
+   "text": "driver ko update karo",
+   "lang": "hinglish",
+   "intent": "install"
+  },
+  {
+   "text": "tum kaise kaam karti ho, apne baare me batao",
+   "lang": "hinglish",
+   "intent": "self-app"
+  },
+  {
+   "text": "tumhare components kaun se hain apne brain ke",
+   "lang": "hinglish",
+   "intent": "self-app"
+  },
+  {
+   "text": "mera gpu kaunsa hai",
+   "lang": "hinglish",
+   "intent": "pc-hardware"
+  },
+  {
+   "text": "kitni ram hai mere pc me",
+   "lang": "hinglish",
+   "intent": "pc-hardware"
+  },
+  {
+   "text": "kaun se software installed hain mere laptop me",
+   "lang": "hinglish",
+   "intent": "pc-software"
+  },
+  {
+   "text": "kaun kaun si apps install hain",
+   "lang": "hinglish",
+   "intent": "pc-software"
+  },
+  {
+   "text": "abhi kya chal raha hai",
+   "lang": "hinglish",
+   "intent": "apps-running"
+  },
+  {
+   "text": "kaun si app chal rahi hai",
+   "lang": "hinglish",
+   "intent": "apps-running"
+  },
+  {
+   "text": "ollama chal raha hai kya",
+   "lang": "hinglish",
+   "intent": "local-runner"
+  },
+  {
+   "text": "kaun sa runner model serve kar raha hai",
+   "lang": "hinglish",
+   "intent": "local-runner"
+  },
+  {
+   "text": "kaun sa model loaded hai",
+   "lang": "hinglish",
+   "intent": "local-model"
+  },
+  {
+   "text": "mere paas kaun se local model download hain",
+   "lang": "hinglish",
+   "intent": "local-model"
+  },
+  {
+   "text": "gemini ka free tier abhi available hai kya",
+   "lang": "hinglish",
+   "intent": "cloud-provider"
+  },
+  {
+   "text": "groq ke liye api key chahiye kya",
+   "lang": "hinglish",
+   "intent": "cloud-provider"
+  },
+  {
+   "text": "is project ka root folder kahan hai",
+   "lang": "hinglish",
+   "intent": "files-and-root"
+  },
+  {
+   "text": "router wali file kaun si file hai",
+   "lang": "hinglish",
+   "intent": "files-and-root"
+  },
+  {
+   "text": "khud ko theek karo, kuch kaam nahi kar raha",
+   "lang": "hinglish",
+   "intent": "fix-repair"
+  },
+  {
+   "text": "ye bar bar crash ho raha hai, theek kar do",
+   "lang": "hinglish",
+   "intent": "fix-repair"
+  },
+  {
+   "text": "settings kholo aur notifications off kar do",
+   "lang": "hinglish",
+   "intent": "settings"
+  },
+  {
+   "text": "voice ki setting badlo",
+   "lang": "hinglish",
+   "intent": "settings"
+  },
+  {
+   "text": "namaste",
+   "lang": "hinglish",
+   "intent": "chat"
+  },
+  {
+   "text": "bahut shukriya",
+   "lang": "hinglish",
+   "intent": "chat"
+  },
+  {
+   "text": "ek joke sunao",
+   "lang": "hinglish",
+   "intent": "chat"
+  },
+  {
+   "text": "shubh ratri",
+   "lang": "hinglish",
+   "intent": "chat"
+  },
+  {
+   "text": "मेरे प्रोग्राम के कोड में बग निकला है, टेस्ट भी फेल है",
+   "lang": "hi",
+   "intent": "coding"
+  },
+  {
+   "text": "इस फंक्शन को रिफैक्टर करो",
+   "lang": "hi",
+   "intent": "coding"
+  },
+  {
+   "text": "इस विषय पर रिसर्च करो और स्रोत खोजो",
+   "lang": "hi",
+   "intent": "research"
+  },
+  {
+   "text": "इस लेख का सार बताओ रिसर्च करके",
+   "lang": "hi",
+   "intent": "research"
+  },
+  {
+   "text": "इस स्क्रीनशॉट में जो लिखा है वह पढ़ो",
+   "lang": "hi",
+   "intent": "vision"
+  },
+  {
+   "text": "इस जवाब को आवाज़ में बोलो",
+   "lang": "hi",
+   "intent": "voice"
+  },
+  {
+   "text": "यह काम हर सुबह अपने आप करो, एक वर्कफ़्लो बनाओ",
+   "lang": "hi",
+   "intent": "automation"
+  },
+  {
+   "text": "सीपीयू और डिस्क का स्टेटस दिखाओ",
+   "lang": "hi",
+   "intent": "system"
+  },
+  {
+   "text": "यह याद रखना कि मुझे डार्क मोड पसंद है",
+   "lang": "hi",
+   "intent": "memory"
+  },
+  {
+   "text": "नया रनटाइम डाउनलोड करके इंस्टॉल कर दो",
+   "lang": "hi",
+   "intent": "install"
+  },
+  {
+   "text": "तुम कैसे काम करती हो, अपने बारे में बताओ",
+   "lang": "hi",
+   "intent": "self-app"
+  },
+  {
+   "text": "कितनी रैम है मेरे पीसी में",
+   "lang": "hi",
+   "intent": "pc-hardware"
+  },
+  {
+   "text": "मेरा जीपीयू कौन सा है",
+   "lang": "hi",
+   "intent": "pc-hardware"
+  },
+  {
+   "text": "कौन से सॉफ्टवेयर इंस्टॉल हैं मेरे लैपटॉप में",
+   "lang": "hi",
+   "intent": "pc-software"
+  },
+  {
+   "text": "क्या चल रहा है अभी",
+   "lang": "hi",
+   "intent": "apps-running"
+  },
+  {
+   "text": "ओलामा चल रहा है क्या",
+   "lang": "hi",
+   "intent": "local-runner"
+  },
+  {
+   "text": "कौन सा मॉडल लोड है",
+   "lang": "hi",
+   "intent": "local-model"
+  },
+  {
+   "text": "मेरे पास कौन से लोकल मॉडल हैं",
+   "lang": "hi",
+   "intent": "local-model"
+  },
+  {
+   "text": "क्लाउड मॉडल में कौन सा फ्री है",
+   "lang": "hi",
+   "intent": "cloud-provider"
+  },
+  {
+   "text": "रूट फोल्डर कहाँ है",
+   "lang": "hi",
+   "intent": "files-and-root"
+  },
+  {
+   "text": "खुद को ठीक करो, कुछ काम नहीं कर रहा",
+   "lang": "hi",
+   "intent": "fix-repair"
+  },
+  {
+   "text": "सेटिंग खोलो और नोटिफिकेशन बंद करो",
+   "lang": "hi",
+   "intent": "settings"
+  },
+  {
+   "text": "नमस्ते",
+   "lang": "hi",
+   "intent": "chat"
+  },
+  {
+   "text": "बहुत धन्यवाद",
+   "lang": "hi",
+   "intent": "chat"
+  }
+ ],
+ "decompositions": [
+  {
+   "text": "open chrome and then play music",
+   "steps": [
+    "open chrome",
+    "play music"
+   ],
+   "deps": [
+    [],
+    [
+     0
+    ]
+   ]
+  },
+  {
+   "text": "report banao, uske baad Rahul ko bhej do",
+   "steps": [
+    "report banao",
+    "Rahul ko bhej do"
+   ],
+   "deps": [
+    [],
+    [
+     0
+    ]
+   ]
+  },
+  {
+   "text": "रिपोर्ट बनाओ फिर राहुल को भेज दो",
+   "steps": [
+    "रिपोर्ट बनाओ",
+    "राहुल को भेज दो"
+   ],
+   "deps": [
+    [],
+    [
+     0
+    ]
+   ]
+  },
+  {
+   "text": "1. check the disk 2. clear the temp folder 3. restart the app",
+   "steps": [
+    "check the disk",
+    "clear the temp folder",
+    "restart the app"
+   ],
+   "deps": [
+    [],
+    [
+     0
+    ],
+    [
+     1
+    ]
+   ]
+  },
+  {
+   "text": "chrome kholo aur calendar dikhao",
+   "steps": [
+    "chrome kholo",
+    "calendar dikhao"
+   ],
+   "deps": [
+    [],
+    []
+   ]
+  },
+  {
+   "text": "report banao aur usko Rahul ko bhej do",
+   "steps": [
+    "report banao",
+    "usko Rahul ko bhej do"
+   ],
+   "deps": [
+    [],
+    [
+     0
+    ]
+   ]
+  },
+  {
+   "text": "open notepad and open chrome at the same time",
+   "steps": [
+    "open notepad",
+    "open chrome"
+   ],
+   "deps": [
+    [],
+    []
+   ]
+  },
+  {
+   "text": "what is the weather",
+   "steps": [
+    "what is the weather"
+   ],
+   "deps": [
+    []
+   ]
+  },
+  {
+   "text": "meeting next week with the team",
+   "steps": [
+    "meeting next week with the team"
+   ],
+   "deps": [
+    []
+   ]
+  }
+ ],
+ "slots": [
+  {
+   "text": "Rahul ko report bhej do",
+   "action": "send",
+   "slots": {
+    "recipient": "Rahul"
+   }
+  },
+  {
+   "text": "फ़ाइल भेजो",
+   "action": "send",
+   "missing": [
+    "recipient"
+   ]
+  },
+  {
+   "text": "कल सुबह 9 बजे मीटिंग का रिमाइंडर लगा दो",
+   "action": "remind"
+  },
+  {
+   "text": "नोटपैड खोलो",
+   "action": "open"
+  },
+  {
+   "text": "invoice.pdf delete kar do",
+   "action": "delete",
+   "slots": {
+    "target": "invoice.pdf"
+   }
+  },
+  {
+   "text": "theek karo",
+   "action": "fix",
+   "missing": [
+    "target"
+   ]
+  }
+ ],
+ "consequential": [
+  {
+   "text": "सब फाइलें हटा दो",
+   "consequential": true
+  },
+  {
+   "text": "यह ऐप इंस्टॉल करो",
+   "consequential": true
+  },
+  {
+   "text": "पीसी बंद कर दो",
+   "consequential": true
+  },
+  {
+   "text": "राहुल को ईमेल भेज दो",
+   "consequential": true
+  },
+  {
+   "text": "यह स्क्रिप्ट रन करो",
+   "consequential": true
+  },
+  {
+   "text": "ये सब खरीद लो",
+   "consequential": true
+  },
+  {
+   "text": "क्या फाइलें हटाना सुरक्षित है",
+   "consequential": false
+  },
+  {
+   "text": "फाइल डिलीट कैसे करते हैं?",
+   "consequential": false
+  },
+  {
+   "text": "आज मौसम कैसा है",
+   "consequential": false
+  },
+  {
+   "text": "नमस्ते",
+   "consequential": false
+  }
+ ],
+ "heldout": [
+  {
+   "text": "why does this typescript function throw when the list is empty",
+   "lang": "en",
+   "intent": "coding"
+  },
+  {
+   "text": "compile the project and tell me which test breaks",
+   "lang": "en",
+   "intent": "coding"
+  },
+  {
+   "text": "does my pc have enough vram for a large model",
+   "lang": "en",
+   "intent": "pc-hardware"
+  },
+  {
+   "text": "list the gguf files I have downloaded",
+   "lang": "en",
+   "intent": "local-model"
+  },
+  {
+   "text": "which providers are free for me right now",
+   "lang": "en",
+   "intent": "cloud-provider"
+  },
+  {
+   "text": "what programs are open on this computer",
+   "lang": "en",
+   "intent": "apps-running"
+  },
+  {
+   "text": "the app is broken after the update, repair it",
+   "lang": "en",
+   "intent": "fix-repair"
+  },
+  {
+   "text": "how are you feeling today",
+   "lang": "en",
+   "intent": "chat"
+  },
+  {
+   "text": "ye function empty list par error de raha hai, code dekho",
+   "lang": "hinglish",
+   "intent": "coding"
+  },
+  {
+   "text": "mere pc me large model ke liye vram kitni hai",
+   "lang": "hinglish",
+   "intent": "pc-hardware"
+  },
+  {
+   "text": "jo gguf models download kiye hain unki list do",
+   "lang": "hinglish",
+   "intent": "local-model"
+  },
+  {
+   "text": "abhi kaun se provider free hain mere liye",
+   "lang": "hinglish",
+   "intent": "cloud-provider"
+  },
+  {
+   "text": "is computer pe kaun se programs khule hain",
+   "lang": "hinglish",
+   "intent": "apps-running"
+  },
+  {
+   "text": "update ke baad app kharab ho gaya hai, theek karo",
+   "lang": "hinglish",
+   "intent": "fix-repair"
+  },
+  {
+   "text": "tumhare folder me brain ki file kahan rakhi hai",
+   "lang": "hinglish",
+   "intent": "files-and-root"
+  },
+  {
+   "text": "aaj tum kaisi ho",
+   "lang": "hinglish",
+   "intent": "chat"
+  },
+  {
+   "text": "बड़े मॉडल के लिए मेरे पीसी में कितनी रैम है",
+   "lang": "hi",
+   "intent": "pc-hardware"
+  },
+  {
+   "text": "मैंने कौन से मॉडल डाउनलोड किए हैं",
+   "lang": "hi",
+   "intent": "local-model"
+  },
+  {
+   "text": "कौन से क्लाउड मॉडल फ्री हैं",
+   "lang": "hi",
+   "intent": "cloud-provider"
+  },
+  {
+   "text": "अपडेट के बाद ऐप खराब हो गया है, ठीक करो",
+   "lang": "hi",
+   "intent": "fix-repair"
+  },
+  {
+   "text": "तुम्हारे कंपोनेंट कौन से हैं",
+   "lang": "hi",
+   "intent": "self-app"
+  },
+  {
+   "text": "तुम्हारे फोल्डर में फाइल कहाँ है",
+   "lang": "hi",
+   "intent": "files-and-root"
+  },
+  {
+   "text": "आज तुम कैसी हो",
+   "lang": "hi",
+   "intent": "chat"
+  }
+ ]
+}

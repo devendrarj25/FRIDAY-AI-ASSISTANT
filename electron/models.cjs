@@ -824,6 +824,68 @@ async function ollamaModels(base = OLLAMA) {
   };
 }
 
+/** Ollama names the window "<architecture>.context_length"; "general.context_length" is not a real key. */
+function contextLengthOf(info) {
+  if (!info || typeof info !== "object") return null;
+  for (const [key, value] of Object.entries(info)) {
+    if (!key.endsWith(".context_length")) continue;
+    const tokens = Number(value);
+    if (tokens > 0) return tokens;
+  }
+  return Number(info["general.context_length"]) > 0 ? Number(info["general.context_length"]) : null;
+}
+
+/**
+ * What a running Ollama says about a model it holds (window, abilities), read through /api/show.
+ * Cached per model and rate limited: a fresh answer lives 10 minutes, a failed one 2 minutes, and a routing refresh
+ * reads at most `budget` new models, so an owner with 40 models never gets 40 requests at once. Read-only.
+ */
+const SHOW_TTL_MS = 10 * 60 * 1000;
+const SHOW_FAIL_TTL_MS = 2 * 60 * 1000;
+const SHOW_BUDGET = 6;
+const showCache = new Map();
+
+async function ollamaFacts(
+  ids,
+  { show = ollamaShow, now = Date.now(), budget = SHOW_BUDGET } = {},
+) {
+  const out = new Map();
+  const todo = [];
+  for (const id of ids) {
+    const hit = showCache.get(id);
+    if (hit && now - hit.at < (hit.facts ? SHOW_TTL_MS : SHOW_FAIL_TTL_MS)) {
+      if (hit.facts) out.set(id, hit.facts);
+    } else todo.push(id);
+  }
+  await Promise.all(
+    todo.slice(0, budget).map(async (id) => {
+      let facts = null;
+      try {
+        const res = await show(id);
+        if (res?.ok) facts = { contextLength: res.contextLength, capabilities: res.capabilities };
+      } catch {
+        /* an engine that does not answer simply has no facts */
+      }
+      showCache.set(id, { at: now, facts });
+      if (facts) out.set(id, facts);
+    }),
+  );
+  return out;
+}
+
+/** The catalogue row with what the engine said folded in as source-declared evidence (window and abilities). */
+function withEngineFacts(catalogue, facts) {
+  if (!facts) return catalogue;
+  const base = catalogue && typeof catalogue === "object" ? catalogue : {};
+  return {
+    ...base,
+    ...(facts.contextLength
+      ? { model_info: { ...(base.model_info || {}), "engine.context_length": facts.contextLength } }
+      : {}),
+    ...(facts.capabilities ? { capabilities: facts.capabilities } : {}),
+  };
+}
+
 async function ollamaShow(model) {
   const res = await request(`${OLLAMA}/api/show`, {
     method: "POST",
@@ -837,7 +899,10 @@ async function ollamaShow(model) {
     parameters: res.body?.details?.parameter_size || null,
     quantization: res.body?.details?.quantization_level || null,
     family: res.body?.details?.family || null,
-    contextLength: res.body?.model_info?.["general.context_length"] ?? null,
+    contextLength: contextLengthOf(res.body?.model_info),
+    capabilities: Array.isArray(res.body?.capabilities)
+      ? res.body.capabilities.map((c) => String(c).toLowerCase()).slice(0, 16)
+      : null,
     license: res.body?.license ? String(res.body.license).slice(0, 400) : null,
     template: res.body?.template || null,
   };
@@ -3000,6 +3065,13 @@ const contextKFor = (name = "") => {
 async function routable(ctx = {}) {
   const inv = await inventory(ctx);
   const resident = new Set(inv.running.map((m) => m.id));
+  const ollamaProvider = inv.providers.find((p) => p.id === "ollama" && p.online);
+  const engineFacts = ollamaProvider
+    ? await ollamaFacts(
+        (ollamaProvider.models || []).filter((m) => m.loaded !== false).map((m) => m.id),
+        { show: ctx.ollamaShow || ollamaShow },
+      )
+    : new Map();
   const tiers = readAccessTiers(ctx.userData);
   const declarations = readOwnerDeclarations(ctx.userData);
   const out = [];
@@ -3045,15 +3117,21 @@ async function routable(ctx = {}) {
           customEndpoint: Boolean(urls?.custom),
           endpoint,
         });
+      const catalogue = withEngineFacts(
+        model.catalogue || model,
+        provider.id === "ollama" ? engineFacts.get(model.id) : null,
+      );
       const capabilities = modelCapabilities.resolveCapabilities({
         id: model.id,
         contextK: contextKFor(model.id),
-        catalogue: model.catalogue || model,
+        catalogue,
         meta: {
           modelName: model.id,
-          catalogue: model.catalogue || model,
+          catalogue,
         },
       });
+      // The window the engine or provider reported is real; the name guess is the last resort and says so.
+      const reportedWindow = capabilities.sources?.longContext === "measured";
       const registryId = `${provider.id}:${model.id}`;
       const providerModelId = model.id;
       const modelTitle = model.name && model.name !== model.id ? model.name : model.id;
@@ -3089,7 +3167,8 @@ async function routable(ctx = {}) {
         role: inferRole(model.id),
         api_key: key,
         params: model.parameters || "",
-        contextK: contextKFor(model.id),
+        contextK: reportedWindow ? capabilities.contextK : contextKFor(model.id),
+        contextSource: reportedWindow ? "declared" : "inferred",
         accessRecord,
         supportsStreaming: capabilities.streaming,
         supportsTools: capabilities.tools,
@@ -3775,9 +3854,12 @@ module.exports = {
   openaiChatUrl,
   acceptEndpoint,
   inventory,
+  localEngine,
   testProvider,
   ollamaModels,
   ollamaShow,
+  ollamaFacts,
+  withEngineFacts,
   ollamaPull,
   ollamaDelete,
   ollamaProbeRun,

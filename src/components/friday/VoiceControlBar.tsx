@@ -58,12 +58,15 @@ export function HudButton({
   title,
   active = false,
   flips = false,
+  stableLabel,
   onClick,
   className,
   ...pointer
 }: {
   icon: LucideIcon;
   label: string;
+  /** A fixed accessible name for a control whose visible text is live status; it then keeps aria-pressed. */
+  stableLabel?: string;
   title?: string;
   active?: boolean;
   /** The visible label itself flips with the state (Pause, Resume), so aria-pressed is left off: never both. */
@@ -78,8 +81,8 @@ export function HudButton({
     <button
       type="button"
       title={title ?? label}
-      aria-label={label}
-      {...(flips ? {} : { "aria-pressed": active })}
+      aria-label={stableLabel ?? label}
+      {...(flips && !stableLabel ? {} : { "aria-pressed": active })}
       data-label={label}
       onClick={onClick}
       {...pointer}

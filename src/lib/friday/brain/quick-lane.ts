@@ -7,7 +7,7 @@
  * or memory. Anything that looks like an order, mentions an attachment, or could be sensitive waits as before.
  */
 
-import { isConsequential } from "./action-risk";
+import { isConsequentialAnyScript } from "./consequential-script";
 import { looksSensitive } from "./memory-policy";
 
 export const QUICK_MAX_CHARS = 160;
@@ -41,7 +41,7 @@ export function quickLaneEligible(input: { text: string; busy: boolean; hasExtra
     ORDER_WORD.test(text) ||
     ORDER_WORD_HINDI.test(text) ||
     ORDER_WORD_ROMAN.test(text) ||
-    isConsequential(text)
+    isConsequentialAnyScript(text)
   )
     return { ok: false, reason: "looks like an order" };
   if (looksSensitive(text) || /https?:\/\/|```/.test(text))

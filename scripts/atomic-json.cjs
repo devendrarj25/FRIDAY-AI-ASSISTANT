@@ -13,6 +13,8 @@ const path = require("node:path");
 const LOCK_STALE_MS = 10_000;
 const LOCK_WAIT_MS = 15_000;
 const RENAME_RETRIES = 5;
+const TRANSIENT_LOCK_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
+const TRANSIENT_LOCK_GRACE_MS = 1_500;
 
 function sleep(ms) {
   try {
@@ -152,13 +154,23 @@ function withFileLock(file, fn, { waitMs = LOCK_WAIT_MS, staleMs = LOCK_STALE_MS
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const deadline = Date.now() + waitMs;
   let held = false;
+  const transientUntil = Date.now() + TRANSIENT_LOCK_GRACE_MS;
   for (;;) {
     try {
       fs.mkdirSync(lock);
       held = true;
       break;
     } catch (err) {
-      if (!err || err.code !== "EEXIST") break; // cannot lock here: go on unlocked, the write is still atomic
+      if (!err || err.code !== "EEXIST") {
+        // Windows answers EPERM, EACCES or EBUSY for a mkdir on a lock folder another process is just removing
+        // (delete pending). That is a lock in its last moment, not a folder that cannot hold one: wait briefly and
+        // try again, so two writers never both run unlocked and lose an update.
+        if (err && TRANSIENT_LOCK_CODES.has(err.code) && Date.now() < transientUntil) {
+          sleep(5);
+          continue;
+        }
+        break; // cannot lock here: go on unlocked, the write is still atomic
+      }
       try {
         const st = fs.statSync(lock);
         if (Date.now() - st.mtimeMs > staleMs) {

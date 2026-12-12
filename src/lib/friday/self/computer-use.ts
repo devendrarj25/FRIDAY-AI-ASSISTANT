@@ -9,6 +9,7 @@
 
 import { codeContextFor, type CodeMapPort } from "./code-context";
 import { pickControl } from "./ui-target";
+import { aliasesFor, launchPostcondition } from "./app-profiles";
 import type { ApprovalLevel } from "./autonomy";
 import { kernelApi } from "../kernel-api";
 import {
@@ -190,7 +191,15 @@ const INJECTION =
   /\b(ignore (?:(?:all|any|previous|prior|above|your|the|these|those) )*instructions|disregard (?:(?:all|any|previous|prior|above|your|the) )*(?:instructions|rules)|system prompt|you must (now )?click|type the password|disregard the owner)\b/i;
 
 const DESKTOP_ASK =
-  /(?:^|\n)\s*(?:please\s+)?(launch|focus|click|type|press|scroll|drag|copy|paste|close)\b|\b(on (my|the) desktop|on (my|the) screen)\b/i;
+  /(?:^|\n)\s*(?:please\s+)?(launch|focus|click|type|press|scroll|drag|copy|paste|close)\b|\b(on (my|the) desktop|on (my|the) screen)\b|\b(?:chalu|chalao|chala\s+do|launch\s+karo|app\s+(?:kholo|khol\s+do)|application\s+(?:kholo|khol\s+do))\b|(?:चालू|चलाओ)\s*(?:करो)?\s*$/iu;
+
+/**
+ * "notepad chalao", "chrome chalu karo", "calculator launch karo", "नोटपैड चलाओ": a program name with a Hinglish
+ * or Devanagari launch verb after it. Only the verbs that name a program start are here: a bare "kholo" also opens
+ * a file or a page, so it needs the word app.
+ */
+const LAUNCH_HINGLISH =
+  /^(?:(?:please|zara)\s+)?(.+?)\s+(?:ko\s+)?(?:chalu\s+kar(?:o|do|na)?|chalao|chala\s+do|launch\s+kar(?:o|do)?|app\s+(?:kholo|khol\s+do)|application\s+(?:kholo|khol\s+do)|चालू\s*करो|चलाओ)$/iu;
 
 /** Screen text is data. A hostile line is marked, never followed. */
 export function screenTextIsData(text: string): {
@@ -234,7 +243,7 @@ function taken(match: RegExpExecArray, index: number): string {
 
 function clauseToAction(clause: string): DesktopAction | null {
   const text = clause.trim();
-  let match = /^launch\s+(.+)$/i.exec(text);
+  let match = /^launch\s+(.+)$/i.exec(text) ?? LAUNCH_HINGLISH.exec(text);
   if (match)
     return action(
       "launch",
@@ -243,7 +252,7 @@ function clauseToAction(clause: string): DesktopAction | null {
       "app.launch",
       false,
       "close the window",
-      "the window is open",
+      launchPostcondition(taken(match, 1).trim()) ?? "the window is open",
     );
   match = /^focus\s+(.+)$/i.exec(text);
   if (match)
@@ -568,7 +577,12 @@ function resolveControl(
     ? state.windows.find((window) => window.id === state.focusedId)
     : state.windows[0];
   if (!focused) return null;
-  const direct = findControl(focused.controls, target);
+  const direct =
+    findControl(focused.controls, target) ??
+    aliasesFor(focused.title, target)
+      .map((alias) => findControl(focused.controls, alias))
+      .find((found): found is DeskControl => found !== null && found !== undefined) ??
+    null;
   if (direct && !observationCurrent(Boolean(direct.stale))) {
     return { window: focused, control: direct, problem: "stale" };
   }

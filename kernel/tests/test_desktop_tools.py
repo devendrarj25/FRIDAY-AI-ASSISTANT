@@ -94,3 +94,170 @@ def test_windows_launch_uses_an_argument_vector(monkeypatch):
     assert cmd[:4] == ["cmd", "/c", "start", ""]
     assert cmd[4:] == ["Notepad", "note.txt"]
     assert isinstance(cmd, list)
+
+
+# ----------------------------------------------------------- PC awareness helpers
+
+
+def test_scrub_text_hides_paths_mail_numbers_and_keys():
+    mail = "@".join(["owner", "mail.example"])
+    key = "-".join(["sk", "A1b2C3d4E5f6G7h8I9j0K1l2"])
+    path = "\\".join(["C:", "Users", "SomeOwner", "Doc.txt"])
+    out = control.scrub_text(f"{path} {mail} +91 98765 43210 {key} password=hunter2")
+    for leaked in ("SomeOwner", mail, "98765", key, "hunter2"):
+        assert leaked not in out
+    assert control.scrub_text("Notes - Editor") == "Notes - Editor"
+
+
+def test_list_windows_adds_exe_name_and_a_scrubbed_title(monkeypatch):
+    class Gui:
+        @staticmethod
+        def IsWindowVisible(_h):
+            return True
+
+        @staticmethod
+        def GetWindowText(_h):
+            return "Inbox - " + "@".join(["owner", "mail.example"])
+
+        @staticmethod
+        def EnumWindows(visit, ctx):
+            visit(11, ctx)
+
+    class Proc:
+        @staticmethod
+        def GetWindowThreadProcessId(_h):
+            return (1, 4242)
+
+    monkeypatch.setattr(control, "_win32", lambda: (Gui, Proc))
+    monkeypatch.setattr(control, "_exe_name", lambda pid: "mail.exe" if pid == 4242 else None)
+    result = control.list_windows()
+    row = result["windows"][0]
+    assert row["exe"] == "mail.exe"
+    assert row["title"] == "Inbox - <email>"
+    assert row["pid"] == 4242
+
+
+def test_exe_name_is_none_off_windows():
+    assert control._exe_name(1) is None or control.WINDOWS
+
+
+def test_resolve_app_never_guesses():
+    names = ["Google Chrome", "Microsoft Word", "WordPad", "Visual Studio Code", "Code - Insiders", "Notepad"]
+    assert control.resolve_app("notepad", names)["status"] == "exact"
+    assert control.resolve_app("chrome", names)["match"] == "Google Chrome"
+    assert control.resolve_app("word", names)["match"] == "Microsoft Word"
+    code = control.resolve_app("code", names)
+    assert code["status"] == "ambiguous" and code["match"] is None
+    assert code["candidates"] == ["Visual Studio Code", "Code - Insiders"]
+    assert control.resolve_app("quantum", names)["status"] == "none"
+    assert control.resolve_app("", names)["status"] == "none"
+
+
+def test_launch_stops_on_an_ambiguous_start_menu_name(monkeypatch):
+    monkeypatch.setattr(control, "WINDOWS", True)
+    monkeypatch.setattr(control.os.path, "exists", lambda _path: False)
+    monkeypatch.setattr(control.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(
+        control,
+        "_start_menu_entries",
+        lambda: {"Visual Studio Code": "a.lnk", "Code - Insiders": "b.lnk"},
+    )
+    started = []
+    monkeypatch.setattr(control.subprocess, "Popen", lambda *a, **k: started.append(a))
+    with pytest.raises(control.ControlError, match="more than one app"):
+        control.launch_app("code")
+    assert started == []
+
+
+def test_launch_uses_the_one_start_menu_match(monkeypatch):
+    calls = []
+
+    class Proc:
+        pid = 9
+
+    monkeypatch.setattr(control, "WINDOWS", True)
+    monkeypatch.setattr(control.os.path, "exists", lambda path: str(path).endswith(".lnk"))
+    monkeypatch.setattr(control.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(control, "_start_menu_entries", lambda: {"Google Chrome": "chrome.lnk", "Notepad": "np.lnk"})
+    monkeypatch.setattr(control.subprocess, "Popen", lambda cmd, **k: (calls.append(cmd), Proc())[1])
+    monkeypatch.setattr(control.time, "sleep", lambda _s: None)
+    result = control.launch_app("chrome")
+    assert result["app"] == "Google Chrome"
+    assert calls[0][:4] == ["cmd", "/c", "start", ""]
+    assert calls[0][4] == "chrome.lnk"
+
+
+def test_prior_clipboard_is_kept_only_when_plain():
+    assert control._prior_clipboard("hello", False) == {"previous": "hello"}
+    assert control._prior_clipboard("", False) == {"previous": ""}
+    assert "previous" not in control._prior_clipboard("hello", True)
+    assert "previous" not in control._prior_clipboard("x" * 5000, False)
+    secret = "password=" + "hunter2"
+    withheld = control._prior_clipboard(secret, False)
+    assert "previous" not in withheld and "hunter2" not in str(withheld)
+
+
+def test_clipboard_write_returns_the_prior_text(monkeypatch):
+    state = {"text": "before"}
+
+    class Ctypes:
+        @staticmethod
+        def wstring_at(_p):
+            return state["text"]
+
+        @staticmethod
+        def memmove(_d, _s, _n):
+            return None
+
+        @staticmethod
+        def create_unicode_buffer(_t):
+            return object()
+
+    class User32:
+        excluded = False
+
+        def OpenClipboard(self, _h):
+            return True
+
+        def CloseClipboard(self):
+            return True
+
+        def GetClipboardData(self, _f):
+            return 1
+
+        def EmptyClipboard(self):
+            return True
+
+        def SetClipboardData(self, _f, _h):
+            return True
+
+        def RegisterClipboardFormatW(self, _n):
+            return 77
+
+        def IsClipboardFormatAvailable(self, _f):
+            return self.excluded
+
+    class Kernel32:
+        def GlobalLock(self, _h):
+            return 1
+
+        def GlobalUnlock(self, _h):
+            return True
+
+        def GlobalAlloc(self, _f, _s):
+            return 1
+
+    user32 = User32()
+    monkeypatch.setattr(control, "WINDOWS", True)
+    monkeypatch.setattr(control, "_windows_clipboard", lambda: (Ctypes, user32, Kernel32()))
+    result = control.clipboard_write("after")
+    assert result["ok"] is True and result["previous"] == "before"
+    user32.excluded = True
+    assert "previous" not in control.clipboard_write("after")
+
+
+def test_scrub_text_drops_jwt_and_aws_shaped_text():
+    jwt = "eyJ" + "hbGciOiJIUzI1NiJ9" + "." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0" + "." + "abcDEF123456abcDEF123456"
+    aws = "AK" + "IA" + "ABCDEFGHIJKLMNOP"
+    out = control.scrub_text(f"a {jwt} b {aws}")
+    assert "eyJzdWIi" not in out and "ABCDEFGHIJKLMNOP" not in out

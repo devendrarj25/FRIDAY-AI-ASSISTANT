@@ -180,6 +180,7 @@ describe("source pins", () => {
     expect(bar).toMatch(/focus-visible:ring-1/);
   });
   it("a toggle keeps a stable label with aria-pressed, never both flipping", () => {
-    expect(bar).toMatch(/\.\.\.\(flips \? \{\} : \{ "aria-pressed": active \}\)/);
+    expect(bar).toMatch(/\.\.\.\(flips && !stableLabel \? \{\} : \{ "aria-pressed": active \}\)/);
+    expect(bar).toContain("aria-label={stableLabel ?? label}");
   });
 });

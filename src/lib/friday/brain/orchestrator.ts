@@ -36,6 +36,8 @@ import {
 } from "../self/task-ledger";
 
 import { modelRegistry, type ModelCapabilityRecord, type ModelRole } from "./model-registry";
+import type { RoutingTask } from "../model-catalog";
+import { models as modelsStore } from "../models-engine";
 
 export type TaskShape = {
   /** What the owner asked for, verbatim. */
@@ -154,9 +156,13 @@ export function planPipeline(task: TaskShape): Pipeline {
     // An empty alternate pool retries the original candidate honestly — never
     // invents a model that is not there.
     const ranked = withoutFailed.length ? withoutFailed : pool;
-    const policyOrdered = localOnly
-      ? orderByPolicy(ranked, policy, free)
-      : orderCandidatesForRole(ranked, confidence, policy, free);
+    const policyOrdered = applyRolePreference(
+      localOnly
+        ? orderByPolicy(ranked, policy, free)
+        : orderCandidatesForRole(ranked, confidence, policy, free),
+      rolePreference(role),
+      free,
+    );
     const preferredId = task.kind && !localOnly ? experiences.preferredModelFor(task.kind) : null;
     const preferredOk =
       preferredId && ranked.some((record) => record.id === preferredId) ? preferredId : null;
@@ -245,6 +251,43 @@ export function orderCandidatesForRole(
   return choice
     ? orderByConfidence(pool, effective, policy, free, choice)
     : orderByConfidence(pool, effective, policy, free);
+}
+
+/** The Models page job each pipeline role belongs to, so one stored preference serves chat, voice and the pipeline. */
+export const ROLE_TASK: Record<ModelRole, RoutingTask> = {
+  planner: "brain",
+  coder: "coding",
+  reviewer: "reasoning",
+  tester: "coding",
+  reasoner: "reasoning",
+  fast: "fast",
+  vision: "vision",
+  audio: "brain",
+};
+
+/**
+ * Move the model the owner assigned to this role's job to the front, when it is in the pool the firewalls and the
+ * cost policy already produced. Only a local model or a free provider is ever promoted, so a stored preference can
+ * never spend money or reach a model the pool did not already contain. No preference leaves the order untouched.
+ */
+export function applyRolePreference(
+  ordered: ModelCapabilityRecord[],
+  preferredId: string | null | undefined,
+  free: Set<string> = freeProviders(),
+): ModelCapabilityRecord[] {
+  if (!preferredId) return ordered;
+  const pick = ordered.find((record) => record.id === preferredId);
+  if (!pick || !pick.available) return ordered;
+  if (pick.kind !== "local" && !free.has(pick.provider)) return ordered;
+  return [pick, ...ordered.filter((record) => record !== pick)];
+}
+
+function rolePreference(role: ModelRole): string | null {
+  try {
+    return modelsStore.getSnapshot().routing[ROLE_TASK[role]] ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function explain(record: ModelCapabilityRecord, role: ModelRole, anyLocal: boolean): string {

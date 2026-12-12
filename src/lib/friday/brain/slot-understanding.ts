@@ -19,14 +19,30 @@
 
 import { parseWhen } from "../speech-parse";
 import { registerOf, type Register } from "../response-policy";
+import { hasPointer, lexFindWord, lexHas, type LexGroupId } from "./lexicon";
 
 export type ActionId =
-  "send" | "remind" | "call" | "open" | "delete" | "schedule" | "play" | "search" | "note";
+  | "send"
+  | "remind"
+  | "call"
+  | "open"
+  | "delete"
+  | "schedule"
+  | "play"
+  | "search"
+  | "note"
+  | "use"
+  | "fix";
 export type SlotName = "recipient" | "item" | "when" | "what" | "target";
 
 type ActionSpec = {
   id: ActionId;
   verbs: RegExp;
+  /**
+   * The lexicon group that carries the same verb in Devanagari (and any Roman spelling the regex lacks). The regex
+   * is the fast, exact English and Hinglish reading; the group is read as well, so a spoken Hindi turn finds its action.
+   */
+  group?: LexGroupId;
   required: SlotName[];
   /** What the question says for each missing piece, per language. */
   ask: Record<SlotName, Record<Register, string>>;
@@ -53,6 +69,7 @@ const asks = (given: Partial<Record<SlotName, Record<Register, string>>>): Actio
 const ACTIONS: ActionSpec[] = [
   {
     id: "send",
+    group: "send",
     verbs:
       /\b(?:bhej\s*do|bhejo|bhej\s*dena|bhej\s*de|send|forward|share\s*kar(?:o|\s*do)?|mail\s*kar(?:o|\s*do)?|email\s*kar(?:o|\s*do)?|msg\s*kar(?:o|\s*do)?|message\s*kar(?:o|\s*do)?|text\s*kar(?:o|\s*do)?|whatsapp(?:\s*kar(?:o|\s*do)?)?)\b/i,
     required: ["recipient"],
@@ -66,6 +83,7 @@ const ACTIONS: ActionSpec[] = [
   },
   {
     id: "remind",
+    group: "remind",
     verbs: /\b(?:remind(?:er)?|yaad\s*dila(?:na|o|do)?|alarm)\b/i,
     required: ["when", "what"],
     ask: {
@@ -82,6 +100,7 @@ const ACTIONS: ActionSpec[] = [
   },
   {
     id: "call",
+    group: "call",
     verbs:
       /\b(?:call\s+(?:kar(?:o|\s*do)?|laga(?:o|\s*do)?)|call\s+(?!the\b|a\b|an\b|api\b|function\b|method\b|me\b|it\b)\S+|phone\s+kar(?:o|\s*do)?|dial)\b/i,
     required: ["recipient"],
@@ -95,6 +114,7 @@ const ACTIONS: ActionSpec[] = [
   },
   {
     id: "play",
+    group: "play",
     verbs:
       /\b(?:play|bajao|baja\s*do|(?:gaana|gana|song|music|video)\s*(?:chalao|chala\s*do|laga\s*do|lagao))\b/i,
     required: ["target"],
@@ -102,6 +122,7 @@ const ACTIONS: ActionSpec[] = [
   },
   {
     id: "open",
+    group: "open",
     verbs: /\b(?:open|launch|khol(?:o|\s*do|\s*dena)|chalao|chala\s*do)\b/i,
     required: ["target"],
     ask: {
@@ -114,6 +135,7 @@ const ACTIONS: ActionSpec[] = [
   },
   {
     id: "delete",
+    group: "delete",
     verbs: /\b(?:delete|remove|erase|hata\s*do|hatao|mita\s*do|mitao|saaf\s*kar(?:o|\s*do)?)\b/i,
     required: ["target"],
     ask: {
@@ -126,6 +148,7 @@ const ACTIONS: ActionSpec[] = [
   },
   {
     id: "schedule",
+    group: "schedule",
     verbs: /\b(?:schedule|calendar\s*(?:me|mein)|meeting\s*(?:set|fix|rakh)\w*)\b/i,
     required: ["when", "what"],
     ask: {
@@ -138,22 +161,59 @@ const ACTIONS: ActionSpec[] = [
   },
   {
     id: "search",
+    group: "search",
     verbs: /\b(?:search|google|look\s*up|dhundo|dhoondo|dhoondh|khojo|dhund\s*do|find)\b/i,
     required: ["target"],
     ask: asks({ target: Q("What should I look for?", "क्या ढूँढूँ?", "Kya dhundun?") }),
   },
   {
     id: "note",
+    group: "note",
     verbs:
       /\b(?:note\s*(?:kar(?:o|\s*do|\s*lo)?|down)|yaad\s*rakh(?:o|na)?|likh\s*lo|save\s*this|remember\s*this)\b/i,
     required: ["what"],
     ask: asks({ what: Q("What should I note down?", "क्या नोट करूँ?", "Kya note karun?") }),
   },
+  {
+    id: "use",
+    group: "use",
+    verbs:
+      /\b(?:use(?=\s+(?:the\s+)?(?:\S+\s+)?(?:model|runner|provider|engine)\b)|(?:use|select|assign)(?=\s+\S+\s+for\s+\w+)|(?:use|istemal)\s*kar(?:o|\s*do)?)\b/i,
+    required: ["target"],
+    ask: asks({
+      target: Q("Which one should I use?", "कौन सा इस्तेमाल करूँ?", "Kaun sa use karun?"),
+    }),
+  },
+  {
+    id: "fix",
+    group: "fix",
+    verbs:
+      /\b(?:fix|repair|troubleshoot|theek\s*kar(?:o|\s*do)?|thik\s*kar(?:o|\s*do)?|sahi\s*kar(?:o|\s*do)?)\b/i,
+    required: ["target"],
+    ask: asks({
+      target: Q("What should I fix?", "क्या ठीक करूँ?", "Kya theek karun?"),
+    }),
+  },
 ];
+
+/** True when the request names this action: the exact regex, or the lexicon group for the scripts it does not cover. */
+function names(spec: ActionSpec, text: string): boolean {
+  return spec.verbs.test(text) || Boolean(spec.group && lexHas(spec.group, text, ["hi"]));
+}
 
 /** A time in the words, found without the speech parser, which only knows some shapes ("tomorrow at 5pm" is not one). */
 const TIME_WORDS =
   /\b(?:tomorrow|today|tonight|kal|aaj|parso|subah|shaam|raat|dopahar|(?:\d{1,2}(?::\d{2})?\s*(?:am|pm|baje))|at\s+\d{1,2}(?::\d{2})?|in\s+\d+\s*(?:min|mins|minutes?|hours?|ghante|din|days?)|next\s+(?:week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|(?:mon|tues|wednes|thurs|fri|satur|sun)day|every\s+\w+|roz|har\s+\w+)\b/gi;
+
+/** The same times of day in Devanagari, with a letter-and-mark guard where \\b does not work. */
+const TIME_WORDS_HI =
+  /(?<![\p{L}\p{M}\p{N}])(?:कल|आज|परसों|सुबह|शाम|रात|दोपहर|\d{1,2}(?::\d{2})?\s*बजे)(?![\p{L}\p{M}\p{N}])/gu;
+
+/** Every time word in the text, in either script, or null when there is none. */
+function timeWordsOf(text: string): string[] | null {
+  const found = [...(text.match(TIME_WORDS) ?? []), ...(text.match(TIME_WORDS_HI) ?? [])];
+  return found.length ? found : null;
+}
 
 const POINTER =
   /\b(?:usko|isko|unko|usse|isse|uska|iska|uski|iski|uske|iske|usme|isme|usmein|ismein|wahi|yahi|ye\s*wala|wo\s*wala|woh\s*wala|that|it|this|them)\b/i;
@@ -181,7 +241,7 @@ const GENERIC = new Set(
   "email mail message msg file document doc text it thing cheez kuch".split(" "),
 );
 const STOP = new Set(
-  "laga lagao set dalo daalo daal rakh rakho likh likho dikhao batao chalao bana banao please plz ek ka ki ke ko se me mein par pe aur and the a an to for of ya hai ho hu hun kar karo do dena de jao bhi too also abhi ab phir fir zara thoda mujhe mereko meri mera mere hamara apna apni".split(
+  "laga lagao set dalo daalo daal rakh rakho likh likho dikhao batao chalao bana banao please plz ek ka ki ke ko se me mein par pe aur and the a an to for of ya hai ho hu hun kar karo do dena de jao bhi too लगा लगाओ दो दे देना कर करो का की के को से में पर और भी मुझे मेरा मेरी मेरे बजे कल आज परसों सुबह शाम रात दोपहर हैं है also abhi ab phir fir zara thoda mujhe mereko meri mera mere hamara apna apni".split(
     " ",
   ),
 );
@@ -199,7 +259,7 @@ export type SlotRead = {
 const words = (text: string) =>
   text
     .toLowerCase()
-    .split(/[^\p{L}\p{N}._@-]+/u)
+    .split(/[^\p{L}\p{M}\p{N}._@-]+/u)
     .filter(Boolean);
 
 function recipientOf(text: string): string | undefined {
@@ -217,15 +277,18 @@ function recipientOf(text: string): string | undefined {
 /** Pull the action and its pieces out of one request. Nothing is guessed: a piece not in the words is not filled. */
 export function readSlots(text: string, hasContextReferent = false): SlotRead {
   const value = String(text || "").trim();
-  const spec = ACTIONS.find((row) => row.verbs.test(value));
+  const spec = ACTIONS.find((row) => names(row, value));
   if (!spec) return { action: null, verb: "", slots: {}, missing: [], referent: false };
-  const verb = value.match(spec.verbs)?.[0] ?? "";
-  const referent = POINTER.test(value) || hasContextReferent;
+  const verb =
+    value.match(spec.verbs)?.[0] ??
+    (spec.group ? lexFindWord(spec.group, value, ["hi"]) : null) ??
+    "";
+  const referent = POINTER.test(value) || hasPointer(value) || hasContextReferent;
   const slots: Slots = {};
   const recipient = recipientOf(value);
   if (recipient) slots.recipient = recipient;
   const when = parseWhen(value);
-  const timeWords = value.match(TIME_WORDS);
+  const timeWords = timeWordsOf(value);
   if (when) slots.when = when.label;
   else if (timeWords) slots.when = timeWords.join(" ");
   const file = value.match(FILE);
@@ -246,14 +309,15 @@ export function readSlots(text: string, hasContextReferent = false): SlotRead {
   );
   const remaining = rest.filter(
     (word) =>
-      !/^(baje|subah|shaam|raat|kal|aaj|parso|tomorrow|today|am|pm|minute|min|ghante|din)$/.test(
+      !/^(baje|subah|shaam|raat|kal|aaj|parso|tomorrow|today|am|pm|minute|min|ghante|din|बजे|सुबह|शाम|रात|कल|आज|परसों)$/u.test(
         word,
       ),
   );
   const meaningful = remaining.filter((word) => !GENERIC.has(word));
   if (meaningful.length) {
     const phrase = meaningful.slice(0, 4).join(" ");
-    if (["open", "delete", "play", "search"].includes(spec.id)) slots.target = file?.[0] ?? phrase;
+    if (["open", "delete", "play", "search", "use", "fix"].includes(spec.id))
+      slots.target = file?.[0] ?? phrase;
     else if (["remind", "schedule", "note"].includes(spec.id)) slots.what = phrase;
     else if (spec.id === "send" && !slots.item) slots.item = phrase;
   }
@@ -316,7 +380,7 @@ export function pendingQuestion(): { action: ActionId; missing: SlotName[] } | n
 /** A message that is a request or a question of its own is never taken as the answer to a pending question. */
 function looksLikeNewRequest(text: string): boolean {
   return (
-    ACTIONS.some((row) => row.verbs.test(text)) ||
+    ACTIONS.some((row) => names(row, text)) ||
     DO_VERB.test(text) ||
     /\b(?:banao|bana\s*do|create|make|write|prepare|draft|generate|tell|explain|likho)\b/i.test(
       text,
@@ -340,7 +404,7 @@ function ellipsisObject(text: string): string | null {
   const core = t.replace(ELLIPSIS_LEAD, "").replace(ELLIPSIS_TAIL, "").trim();
   const count = core.split(/\s+/).filter(Boolean).length;
   if (!core || count > 4) return null;
-  if (ACTIONS.some((row) => row.verbs.test(core))) return null;
+  if (ACTIONS.some((row) => names(row, core))) return null;
   return core;
 }
 
@@ -408,7 +472,7 @@ function fillPiece(open: Pending, text: string): string | null {
     return word && !STOP.has(word.toLowerCase()) && !PRONOUN.has(word.toLowerCase()) ? word : null;
   }
   if (need === "when")
-    return parseWhen(text) || text.match(TIME_WORDS) ? text.replace(/[.!]+$/, "") : null;
+    return parseWhen(text) || timeWordsOf(text) ? text.replace(/[.!]+$/, "") : null;
   if (need === "target" || need === "item") {
     const file = text.match(FILE);
     if (file) return file[0];
@@ -459,7 +523,7 @@ export function splitByAction(text: string): string[] | null {
   const MAKE = /\b(?:banao|bana\s*do|create|make|likho|write|prepare|draft|generate)\b/i;
   const acts = parts.filter(
     (part) =>
-      ACTIONS.some((row) => row.verbs.test(part)) ||
+      ACTIONS.some((row) => names(row, part)) ||
       MAKE.test(part) ||
       /\bdaal\s*do|\bdaalo|\badd\b/i.test(part) ||
       DO_VERB.test(part),
@@ -487,5 +551,71 @@ export function impliedRequest(text: string): { kind: string; offer: string } | 
   if (SPACE.test(value)) return { kind: "free-space", offer: "find what is taking the space" };
   if (PROBLEM.test(value)) return { kind: "troubleshoot", offer: "look into what is wrong" };
   if (DEADLINE.test(value)) return { kind: "remind", offer: "set a reminder before it" };
+  return null;
+}
+
+/* ------------------------------------------------- typed awareness slots */
+
+/** What a target can be resolved against: the apps on this PC, her models, her runners, the folders of her root. */
+export type TypedSlotKind = "app" | "model" | "runner" | "folder";
+export type SlotResolvers = Partial<Record<TypedSlotKind, () => string[]>>;
+
+let resolvers: SlotResolvers = {};
+
+/** The registries the typed slots are resolved against. They are read when a turn is understood, never cached here. */
+export function setSlotResolvers(next: SlotResolvers): void {
+  resolvers = next;
+}
+
+export type ResolvedSlot = {
+  slot: SlotName;
+  kind: TypedSlotKind;
+  /** The one registry entry the words name, or null when none or more than one fits. Never a guess. */
+  value: string | null;
+  /** Every entry that fits, when it is more than one (the clarifying question offers these). */
+  candidates: string[];
+};
+
+const KIND_ORDER: Record<string, TypedSlotKind[]> = {
+  open: ["app", "folder"],
+  use: ["model", "runner"],
+  delete: ["folder"],
+  fix: ["app", "runner", "model"],
+};
+
+/** Words that say what kind of thing it is, not which one ("the qwen model"): they do not narrow a registry entry. */
+const KIND_WORDS = new Set(
+  "model models runner runners provider engine app application folder directory".split(" "),
+);
+
+const tokens = (text: string): string[] =>
+  text
+    .toLowerCase()
+    .split(/[^\p{L}\p{M}\p{N}.+#-]+/u)
+    .filter((word) => word.length > 1 && !STOP.has(word));
+
+/**
+ * Match a target against one registry: an exact name first, then the entries that hold every word of the target. One
+ * hit is the answer; several are candidates; none is nothing. The first kind of the action that finds something wins.
+ */
+export function resolveTypedSlot(read: SlotRead): ResolvedSlot | null {
+  const target = read.slots.target;
+  if (!read.action || !target) return null;
+  const want = tokens(target).filter((word) => !KIND_WORDS.has(word));
+  if (!want.length) return null;
+  for (const kind of KIND_ORDER[read.action] ?? []) {
+    const names = resolvers[kind]?.() ?? [];
+    const exact = names.filter((name) => name.toLowerCase() === target.toLowerCase());
+    const found = exact.length
+      ? exact
+      : names.filter((name) => {
+          const have = new Set(tokens(name));
+          return want.every((word) => have.has(word));
+        });
+    if (found.length === 1)
+      return { slot: "target", kind, value: found[0] ?? null, candidates: [] };
+    if (found.length > 1)
+      return { slot: "target", kind, value: null, candidates: found.slice(0, 5) };
+  }
   return null;
 }

@@ -161,9 +161,14 @@ describe("Manual chat levels: Compact, Expanded, Full chat", () => {
 
   it("uses the existing saved-chat store and actions for the Full chat rail", () => {
     expect(dock).toContain('aria-label="Saved chats"');
-    expect(dock).toContain("chatSwitchHold(brain.loadConversation(s.messages))");
-    expect(dock).toContain("persist(sessions.filter((x) => x.id !== id))");
-    expect(dock.match(/const SESSION_KEY = /g)).toHaveLength(1);
+    // One switch path: the open chat is saved first, a running reply holds the switch, a delete asks first.
+    expect(dock).toContain("chatSwitchHold(idle)");
+    expect(dock).toContain("history.switchTo(id)");
+    const controller = source("src/lib/friday/chat-history-controller.ts");
+    expect(controller).toContain("storeSessions(view.sessions.filter((s) => s.id !== id))");
+    expect(controller).toContain("deps.confirm(");
+    expect(source("src/lib/friday/chat-history.ts").match(/const SESSION_KEY = /g)).toHaveLength(1);
+    expect(dock).not.toContain("SESSION_KEY");
     expect(dock).toContain("library.subscribe(");
     expect(dock).toContain("projectWorkspaces.subscribe(");
   });
@@ -173,10 +178,15 @@ describe("Manual chat controls: labels, cursor, glass", () => {
   const dock = source("src/components/friday/ChatDock.tsx");
   const css = source("src/styles.css");
 
+  it("names the history control, in the dock's menu file", () => {
+    const menus = source("src/components/friday/ChatHistoryMenus.tsx");
+    expect(menus).toContain('label="Chat history"');
+    expect(dock).toContain("<HistoryMenu");
+  });
+
   it("names every icon-only control and keeps the chat mic off", () => {
     for (const label of [
       'label={searching ? "Close search" : "Search conversation"}',
-      'label="Chat history"',
       'label="New chat"',
       'label="Regenerate last answer"',
       'label="Copy transcript"',

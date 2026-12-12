@@ -843,6 +843,9 @@ export class DesktopDictation {
   private heartbeatTimer: number | null = null;
   private readonly onPageHide = () => this.stop();
 
+  /** Bumped by stop(): a start() that was still awaiting when stop() ran sees the change and gives everything back. */
+  private startGen = 0;
+
   constructor(private readonly options: DictationOptions) {}
 
   get active(): boolean {
@@ -877,6 +880,15 @@ export class DesktopDictation {
       return false;
     }
     this.leaseToken = claim.token;
+    const gen = this.startGen;
+    const abandoned = () => {
+      if (gen === this.startGen) return false;
+      // stop() ran while start() awaited: nothing is left open and nothing listens.
+      voiceGate.release("dictation");
+      this.stream = null;
+      this.releaseLease();
+      return true;
+    };
     if (!navigator?.mediaDevices?.getUserMedia) {
       this.releaseLease();
       this.options.onError?.("audio capture is unavailable in this runtime");
@@ -887,6 +899,7 @@ export class DesktopDictation {
     // AudioContext as suspended, VAD reads silence, and the dock still shows
     // listening with no transcripts.
     const opened = await voiceGate.acquire("dictation", this.options.deviceId ?? undefined);
+    if (abandoned()) return false;
     this.stream = voiceGate.micStream();
     if (!opened || !this.stream) {
       voiceGate.release("dictation");
@@ -904,6 +917,7 @@ export class DesktopDictation {
       return false;
     }
     const state = await sttStatus(true, Boolean(this.options.localOnly), true);
+    if (abandoned()) return false;
     const fasterOk =
       state.engine === "faster-whisper" &&
       state.available &&
@@ -972,6 +986,7 @@ export class DesktopDictation {
   }
 
   stop() {
+    this.startGen += 1;
     this.running = false;
     this.speaking = false;
     this.releaseLease();

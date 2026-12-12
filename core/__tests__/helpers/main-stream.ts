@@ -97,6 +97,7 @@ export type StreamArgs = {
 
 export function streamHarness(options: { allowed?: boolean } = {}) {
   FakeSocket.all = [];
+  const chatAborts = require_("./chat-abort.cjs").createChatAbortRegistry();
   const authorised: { content: string; label: string }[] = [];
   const sent: { channel: string; payload: Record<string, unknown> }[] = [];
   const deps: Record<string, unknown> = {
@@ -112,6 +113,8 @@ export function streamHarness(options: { allowed?: boolean } = {}) {
     KERNEL_PORT: 8765,
     BRIDGE_TOKEN: "token-for-tests",
     activeChats: new Map<string, unknown>(),
+    chatAborts,
+    STOPPED_BEFORE_SOCKET: { ok: false, received: false, cancelled: true },
     createStallWatchdog: require_("./stream-watchdog.cjs").createStallWatchdog,
     firstDeltaDeadlineMs: require_("./stream-watchdog.cjs").firstDeltaDeadlineMs,
     privacyFirewall: require_("./privacy-firewall.cjs"),
@@ -130,6 +133,7 @@ export function streamHarness(options: { allowed?: boolean } = {}) {
   ) => Promise<StreamResult>;
   return {
     run,
+    chatAborts,
     authorised,
     sent,
     sockets: () => FakeSocket.all,

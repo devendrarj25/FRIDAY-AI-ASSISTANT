@@ -43,7 +43,10 @@ describe("asking for the one missing piece, and only when the action needs it", 
   it("asks in the language it was spoken in", () => {
     expect(talk("send the file").resolvedIntent.ask).toBe("Who should I send it to?");
     resetSlotMemory();
-    expect(talk("फ़ाइल भेजो").resolvedIntent.needsClarification).toBe(false);
+    // The Devanagari verb is read through the shared lexicon, so the missing recipient is asked about, in Hindi.
+    const hindi = talk("फ़ाइल भेजो").resolvedIntent;
+    expect(hindi.action).toBe("send");
+    expect(hindi.ask).toBe("किसे भेजना है?");
   });
 
   it("does not ask when the request already has what it needs", () => {

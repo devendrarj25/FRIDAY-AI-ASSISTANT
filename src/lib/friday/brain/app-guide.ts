@@ -21,6 +21,10 @@ import { capabilityMatrix } from "../self/capability-matrix";
 import { systemMap } from "../system-map";
 import { capabilityRegistry } from "./capability-registry";
 import { modelRegistry } from "./model-registry";
+import { modelRegistry as usageRegistry } from "../model-registry";
+import { models as modelsStore } from "../models-engine";
+import { runtimeSnapshot } from "../capability-runtime";
+import { buildFleetSnapshot, describeLoaded } from "./fleet-snapshot";
 import { looksLikeWiringQuestion } from "../wiring-ask";
 import { governance } from "../self/governance";
 import { memory } from "../self/memory-engine";
@@ -279,6 +283,21 @@ function describeLiveSkills(): string {
   ].join("\n");
 }
 
+/** What each runner holds right now, from the shared fleet snapshot. Empty when no runner has reported. */
+function describeFleetLoaded(): string {
+  try {
+    const fleet = buildFleetSnapshot({
+      registry: usageRegistry.getSnapshot(),
+      system: modelsStore.getSnapshot().system,
+      runners: runtimeSnapshot().status,
+      now: Date.now(),
+    });
+    return fleet.runners.length ? `Loaded now: ${describeLoaded(fleet)}` : "";
+  } catch {
+    return "";
+  }
+}
+
 function describeLiveModels(): string {
   try {
     const ready = modelRegistry.available();
@@ -290,9 +309,16 @@ function describeLiveModels(): string {
         record.reliability === null
           ? "unmeasured (installed or connected, no runs recorded)"
           : `${Math.round(record.reliability * 100)}% measured over ${record.performance?.runs ?? 0} runs`;
-      return `• ${record.name} (${record.kind}, ${record.provider}) — ${measured}`;
+      const cooling = record.coolingDown ? " · cooling down" : "";
+      const cost = record.cost === "free" ? "free" : "metered";
+      return `• ${record.name} (${record.kind}, ${record.provider}, ${cost}) — ${measured}${cooling}`;
     });
-    return ["Installed / connected models (live model registry):", ...lines].join("\n");
+    const loaded = describeFleetLoaded();
+    return [
+      "Installed / connected models (live model registry):",
+      ...lines,
+      ...(loaded ? [loaded] : []),
+    ].join("\n");
   } catch {
     return "Installed / connected models: the model registry could not be read just now.";
   }

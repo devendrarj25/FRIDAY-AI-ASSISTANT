@@ -414,13 +414,34 @@ function createMcpSessions({
     return joined ? joined.split("\n") : [];
   }
 
-  function finish(result) {
+  /** The `outputSchema` a server declared for one of its tools, from the catalog on disk (null when it declared none). */
+  function outputSchemaOf(serverId, rawName) {
+    try {
+      const row = registryStore
+        .readCatalog(rootNow(), serverId)
+        ?.tools?.find((tool) => tool.rawName === rawName);
+      return row?.outputSchema || null;
+    } catch {
+      return null;
+    }
+  }
+
+  function finish(result, outputSchema = null) {
     const output = client.isolateToolOutput(result);
     const lines = linesOf(result);
     if (result?.resultType === "input_required") {
       return { ok: true, inputRequired: true, untrusted: true, output, lines };
     }
-    return { ok: true, untrusted: true, output, lines, isError: result?.isError === true };
+    // A result that does not match what the server promised is still data, but it is marked so the caller can say so.
+    const checked = client.checkOutput(outputSchema, result);
+    return {
+      ok: true,
+      untrusted: true,
+      output,
+      lines,
+      isError: result?.isError === true,
+      ...(checked.ok ? {} : { schemaMismatch: checked.reason }),
+    };
   }
 
   async function callHttp(server, rawName, args, callTimeoutMs) {
@@ -431,7 +452,10 @@ function createMcpSessions({
     );
     try {
       await client.handshake(session, { timeoutMs: server.startupTimeoutMs });
-      return finish(await client.callTool(session, rawName, args, { timeoutMs: callTimeoutMs }));
+      return finish(
+        await client.callTool(session, rawName, args, { timeoutMs: callTimeoutMs }),
+        outputSchemaOf(server.id, rawName),
+      );
     } catch (error) {
       return fail(error);
     } finally {
@@ -484,7 +508,7 @@ function createMcpSessions({
             timeoutMs: callTimeoutMs,
           });
           hostNow().touch(recordId(server.id));
-          return finish(result);
+          return finish(result, outputSchemaOf(server.id, rawName));
         } catch (error) {
           if (error?.code === "MCP_CLOSED" && error.sent === false && attempt === 0) continue;
           return fail(error, { code: error?.code });

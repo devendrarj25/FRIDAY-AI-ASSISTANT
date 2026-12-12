@@ -4370,12 +4370,26 @@ async function prefetch(
     if (name === "engines" && list.some((row) => row.kind === "archive")) {
       ok = ok && llamaRuntime.installed(root);
     }
+    if (name === "engines") {
+      // A runner already held has no job, so it is counted here: a stage that verified two runners is not "0 kept".
+      const held =
+        (existing.installed ? 1 : 0) +
+        (llamaCppWanted(env, platform, plan?.llama) && llamaRuntime.installed(root) ? 1 : 0);
+      count = Math.max(count, held);
+    }
     if (name === "ollama-models" || name === "local-models") {
       const held = ollamaOn() ? await ollamaUp(ollama?.fetch || fetch) : null;
       if (name === "ollama-models") {
         const tags = chatPullPlan(plan?.chat).map((model) => model.tag);
         ok = tags.every((tag) => held && held.has(tag));
         count = tags.length;
+        if (!tags.length && plan?.chat?.action === "keep") {
+          // Nothing to pull: the chat models this PC keeps, and that Ollama holds, are the ones verified.
+          const kept = new Set(
+            [plan.chat.fastModel?.tag, plan.chat.bestModel?.tag, plan.chat.tag].filter(Boolean),
+          );
+          count = [...kept].filter((tag) => held && held.has(tag)).length;
+        }
       }
     }
     return { ok, count };
@@ -4422,7 +4436,11 @@ async function prefetch(
     }
     const before = rows.length;
     await runPhase[name]();
-    if (stampers) stampers.settle(name, rows.slice(before));
+    if (stampers) {
+      const fresh = rows.slice(before);
+      const held = fresh.length ? null : await presence(name);
+      stampers.settle(name, fresh, held?.ok ? held.count : 0);
+    }
   }
   if (candidatesWanted) await runCandidates();
   if (board && sharedStarted) board.stop();
@@ -5536,9 +5554,11 @@ function sameRunTally(root, name, env = process.env) {
 }
 
 /** Write the run tally of one phase, pass or fail. Never throws. */
-function tallyPhase(root, name, rows, { now, env = process.env } = {}) {
+function tallyPhase(root, name, rows, { now, env = process.env, held = 0 } = {}) {
   try {
     const { counts, skippedRows } = tallyOfRows(rows);
+    // Items verified present that needed no job (no row) are kept, not zero.
+    counts.kept = Math.max(counts.kept || 0, Number(held) || 0);
     const earlier = sameRunTally(root, name, env);
     if (earlier) {
       counts.installed += earlier.counts.installed || 0;
@@ -5717,12 +5737,12 @@ function phaseStamps(
       });
     },
     /** Record the stamp when every row is ok, delete it when one is not. Returns true when it was recorded. */
-    settle(name, newRows) {
+    settle(name, newRows, held = 0) {
       const list = Array.isArray(newRows) ? newRows : [];
       // A phase that produced no row verified nothing: it records no stamp and never overwrites a tally another stage
       // (setup-python's runners, an earlier pass) wrote for the same name.
       if (!list.length) {
-        if (!sameRunTally(root, name, env)) tallyPhase(root, name, list, { now, env });
+        if (!sameRunTally(root, name, env)) tallyPhase(root, name, list, { now, env, held });
         return false;
       }
       // The run tally is written for every phase, pass or fail (the closing table of `npm run setup` reads it).

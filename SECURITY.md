@@ -96,6 +96,12 @@ ASI04, ASI05, ASI07 and ASI08 are given from memory and were not re-read, so che
 | ASI09 Human-agent trust exploitation     | She never claims to be human, labels what is verified and what is not, and reports a result only when a check passed                                                                                                       | `core/__tests__/benchmark-bank.test.ts`, `core/__tests__/docs-honesty.test.ts`                                      |
 | ASI10 Rogue agents                       | Governance gates every self-change; the files that decide whether she may act are protected from self-development; changes are undoable                                                                                    | `core/__tests__/governance-gate.test.ts`, `core/__tests__/project-governance.test.ts`                               |
 
+## Awareness, MCP and self-write (2026-12-12; Linux fixtures only, unverified on Windows)
+
+- The MCP server is off until the owner turns it on and is loopback only. The awareness resources (`friday://self`, `friday://capabilities`, `friday://pc`, `friday://models`, `friday://catalog`, `friday://doctor`) are read-only, tagged SENSITIVE and `instruction: false`, and scrubbed of user paths, e-mail addresses, phone numbers and token-shaped text. Program names are never exposed on `friday://pc`. Table and scopes: [docs/FRIDAY_MCP.md](docs/FRIDAY_MCP.md); layers: [ARCHITECTURE.md](ARCHITECTURE.md).
+- The self-write set refuses the protected policy files, tests, the evaluator, lock records, the rulebook and the version file after the path is reduced to its canonical form, at every autonomy dial (`src/lib/friday/self/governance.ts`).
+- Tests: `core/__tests__/mcp-awareness-resources.test.ts`, `core/__tests__/pc-awareness-scrub-adversarial.test.ts`, `core/__tests__/protected-files-writable-set.test.ts`, `core/__tests__/self-write-escape.test.ts`. Not run on a real Windows PC or against a live MCP client.
+
 ## GitHub Secrets
 
 | Name                                   | Use                                                      |

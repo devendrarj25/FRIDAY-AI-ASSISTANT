@@ -214,6 +214,9 @@ contextBridge.exposeInMainWorld("friday", {
   detectSensors: () => ipcRenderer.invoke("system:sensors"),
   detectSecurity: () => ipcRenderer.invoke("system:security"),
   detectReliability: () => ipcRenderer.invoke("system:reliability"),
+  pcSoftware: (force) => ipcRenderer.invoke("system:software", force === true),
+  pcApps: (force) => ipcRenderer.invoke("system:apps", force === true),
+  pcPeripherals: (force) => ipcRenderer.invoke("system:peripherals", force === true),
   selfAtlas: () => ipcRenderer.invoke("self:atlas"),
   openWindowsSecurity: () => ipcRenderer.invoke("system:open-security"),
 
@@ -243,7 +246,8 @@ contextBridge.exposeInMainWorld("friday", {
     ipcRenderer.invoke("models:test-provider", id, apiKey || null, options || null),
   syncModelKnowledge: () => ipcRenderer.invoke("models:sync-catalog"),
   healModelProviders: () => ipcRenderer.invoke("models:heal"),
-  previewModelRoute: (prompt) => ipcRenderer.invoke("models:preview-route", prompt || ""),
+  previewModelRoute: (prompt, intentHint) =>
+    ipcRenderer.invoke("models:preview-route", prompt || "", intentHint || ""),
   setProviderKey: (id, apiKey) => ipcRenderer.invoke("models:set-key", id, apiKey || null),
   setProviderEndpoint: (id, endpoint) =>
     ipcRenderer.invoke("models:set-endpoint", id, endpoint || null),

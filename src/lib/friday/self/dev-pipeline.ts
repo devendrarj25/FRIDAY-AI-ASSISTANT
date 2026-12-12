@@ -24,6 +24,7 @@ import {
   ciReport,
   devCheckAllows,
   devCheckRequest,
+  buildFixAction,
   pathsOfDiff,
   proposeDiff,
   registerSkill,
@@ -721,57 +722,82 @@ class DevPipeline {
     onVerification?: (report: ApplyResult["verification"]) => void,
   ) {
     let backup: unknown;
-    return governance.submit({
-      kind: "code-change",
-      title: `Self-development — ${request.slice(0, 70)}`,
-      rationale: impact.summary || explainVerdict(impact.verdict),
-      risk: riskForVerdict(impact.verdict),
-      evidence: [
-        ...impact.files.slice(0, 12).map((f) => `${f.state} · ${f.path}`),
-        ...impact.reasons.slice(0, 4),
-      ],
-      dryRun: async () => ({
-        ok: impact.blockers.length === 0,
-        detail: impact.blockers.length
-          ? `${impact.blockers.length} unresolved reference(s)`
-          : `${impact.files.length} file(s), verdict ${impact.verdict}`,
-      }),
-      apply: async () => {
-        const proposal = acceptSelfChange({
-          proposal_id: impact.id || runId,
-          scope: request.slice(0, 120) || "self-change",
-          files: impact.files.map((file) => file.path).filter((file) => file.trim()),
-          tests: ["core/__tests__/development-contracts.test.ts"],
-          rollback: "restore the backup taken before apply",
-          risk: riskForVerdict(impact.verdict) || "review",
-          status: "sandboxed",
-        });
-        if (!proposal.ok) return { ok: false, detail: proposal.reason };
-        const result = await selfApply(impact.id, "manual");
-        backup = result.backup;
-        if (result.backup) {
-          this.patch(runId, { backup: result.backup });
-          self.rememberApplyBackup(result.backup);
-        }
-        onVerification?.(result.verification);
-        return {
-          ok: result.ok,
-          detail: result.ok
-            ? `${impact.verdict}${result.restartRequired ? " · restart required" : ""}`
-            : (result.error ?? "apply failed"),
-          ...(result.backup ? { checkpoint: `run:${runId}` } : {}),
-        };
-      },
-      verify: async () => {
-        const health = await selfHealth();
-        return { ok: Boolean(health?.ok), detail: health?.detail ?? "no health report" };
-      },
-      rollback: async () => {
-        if (!backup) return { ok: false, detail: "no backup reference to restore" };
-        const undone = await selfRollback(backup);
-        return { ok: Boolean(undone?.ok), detail: undone?.error ?? "previous files restored" };
-      },
-    });
+    const paths = impact.files.map((file) => file.path).filter((file) => file.trim());
+    // The one fix loop (own-work.buildFixAction): the writable set, the check, then apply, verify and rollback.
+    // Below Full the owner's yes at the gate is the approval. At Full the run spends one bounded, expiring
+    // grant for this goal, step by step, and Stop everything is read at each step.
+    return governance.submit(
+      buildFixAction(
+        {
+          goal: request,
+          title: `Self-development — ${request.slice(0, 70)}`,
+          rationale: impact.summary || explainVerdict(impact.verdict),
+          risk: riskForVerdict(impact.verdict),
+          evidence: [
+            ...impact.files.slice(0, 12).map((f) => `${f.state} · ${f.path}`),
+            ...impact.reasons.slice(0, 4),
+          ],
+          paths,
+          // What the grant is bound to: this scan's change and its files, not free text.
+          diff: `${impact.id}|${paths.join(",")}`,
+          level: () => autonomy.getSnapshot().approvalLevel,
+          halted: () => autonomy.getSnapshot().halted,
+          now: () => Date.now(),
+        },
+        {
+          // A dev.check result recorded for this run counts first; otherwise the sandbox reference analysis does.
+          checkOnCopy: async () => {
+            const trial = this.get(runId)?.trial;
+            if (trial) return trial;
+            return impact.blockers.length === 0
+              ? { ok: true, verdict: "passes" }
+              : {
+                  ok: true,
+                  verdict: "fails",
+                  error: `${impact.blockers.length} unresolved reference(s)`,
+                };
+          },
+          apply: async () => {
+            const proposal = acceptSelfChange({
+              proposal_id: impact.id || runId,
+              scope: request.slice(0, 120) || "self-change",
+              files: paths,
+              tests: ["core/__tests__/development-contracts.test.ts"],
+              rollback: "restore the backup taken before apply",
+              risk: riskForVerdict(impact.verdict) || "review",
+              status: "sandboxed",
+            });
+            if (!proposal.ok) return { ok: false, detail: proposal.reason };
+            const result = await selfApply(impact.id, "manual");
+            backup = result.backup;
+            if (result.backup) {
+              this.patch(runId, { backup: result.backup });
+              self.rememberApplyBackup(result.backup);
+            }
+            onVerification?.(result.verification);
+            return {
+              ok: result.ok,
+              detail: result.ok
+                ? `${impact.verdict}${result.restartRequired ? " · restart required" : ""}`
+                : (result.error ?? "apply failed"),
+              ...(result.backup ? { backup: `run:${runId}` } : {}),
+            };
+          },
+          verify: async () => {
+            const health = await selfHealth();
+            return { ok: Boolean(health?.ok), detail: health?.detail ?? "no health report" };
+          },
+          rollback: async () => {
+            if (!backup) return { ok: false, detail: "no backup reference to restore" };
+            const undone = await selfRollback(backup);
+            return {
+              ok: Boolean(undone?.ok),
+              detail: undone?.error ?? "previous files restored",
+            };
+          },
+        },
+      ),
+    );
   }
 
   /** Owner decision from the console. */

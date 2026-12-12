@@ -166,6 +166,21 @@ describe("silent self-maintenance install", () => {
     expect(started.at(-1).command).toBe("cmd.exe");
   });
 
+  it.skipIf(process.platform !== "win32")(
+    "refuses an installer on another drive than the FRIDAY folder",
+    async () => {
+      const drive = path.parse(installer()).root[0]!.toUpperCase();
+      const other = drive === "Z" ? "Y" : "Z";
+      const out = await selfMaintenance.installSilently(installer(), {
+        platform: "win32",
+        root: `${other}:\\Friday`,
+        spawn: () => ({ on() {}, unref() {} }),
+      });
+      expect(out.ok).toBe(false);
+      expect(String(out.error)).toMatch(/outside the FRIDAY folder/);
+    },
+  );
+
   it("does not run a missing, tiny, moved or non-Windows installer", async () => {
     const win = { platform: "win32", root: root() };
     expect(

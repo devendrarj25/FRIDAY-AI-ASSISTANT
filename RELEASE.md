@@ -51,7 +51,7 @@ A patch of `1.0.1.2` is `1.0.1.3`. A minor is `1.0.2.2`. A major is `1.1.1.2`. A
 ## After a successful publish
 
 - [ ] The GitHub Release tag matches `config/friday-version.json`.
-- [ ] Assets include Setup, Portable, `friday-update.json`, and `SHA256SUMS.txt`.
+- [ ] All eight assets are there: Setup, Portable, `Setup.exe.blockmap`, `latest.yml`, `friday-update.json`, `friday-bundle.json`, `SHA256SUMS.txt` and `CHANGELOG.md` (the update path needs `latest.yml` and the blockmap).
 - [ ] Settings → Updates on an installed copy sees the new Stable build.
 - [ ] What's New for that version reads by area, with no internal notes.
 
@@ -63,7 +63,7 @@ Run this on the Windows PC after the pull request is merged, or run step 1 on th
 
 1. Actions → **FRIDAY Test Build** on the pull request ref. Download the artifact and install the test EXE.
 2. After that pull request is on `main`, Actions → **FRIDAY Release** with `stage` left at `all`. `stage=prepare` only opens the release pull request. `stage=publish` packs the version already on `main`.
-3. Confirm Setup and Portable are each at least 70 percent of the bundled pin sum (143561656 bytes on this manifest) and strictly under 2 GiB.
+3. Confirm Setup and Portable are each at least 70 percent of the bundled pin sum (the sum is read from the manifest at run time) and strictly under 2 GiB.
 4. First launch, then Doctor. Voice rows may stay Warning until a live check.
 5. One Chat turn and one Auto turn. Both must offer the same free pool. Chat stays quiet. Auto is the only microphone and speech session.
 6. One web search. The result names the provider. Keyless HTML may say it can be blocked.

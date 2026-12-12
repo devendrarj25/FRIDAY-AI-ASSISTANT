@@ -155,7 +155,11 @@ describe("chat runs the planned route", () => {
     );
     expect(main).toContain("route: result.route,");
     const stop = between("function stopChat(requestId)", "// -----");
-    expect(stop).toContain("`${requestId}-h`");
+    expect(stop).toContain("chatAborts.abort(requestId)");
+    expect(stop).toContain("legOf(requestId, id)");
+    const abort = readFileSync(new URL("../../electron/chat-abort.cjs", import.meta.url), "utf8");
+    expect(abort).toContain("`${rootId}-h`");
+    expect(abort).toContain("`${rootId}-multi-`");
   });
 
   it("a leg streams to the executor's sink instead of the window", () => {

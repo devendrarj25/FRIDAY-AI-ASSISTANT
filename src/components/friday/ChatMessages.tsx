@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowDown, Check, Copy, RotateCcw } from "lucide-react";
+import { ArrowDown, Check, Copy, Pencil, RotateCcw } from "lucide-react";
 import type { Message } from "@/lib/friday/brain-engine";
 import { brain } from "@/lib/friday/brain-engine";
 import { splitChatBlocks } from "@/lib/friday/chat-blocks";
@@ -121,6 +121,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   full,
   answerSize,
   canRegenerate,
+  onEdit,
 }: {
   message: Message;
   userBubbleClass: string;
@@ -129,10 +130,23 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   answerSize: "text-xs" | "text-sm";
   /** Only the last FRIDAY answer, and only while no turn is running. */
   canRegenerate: boolean;
+  /** Only the owner's newest typed message, and only while no turn is running. */
+  onEdit?: ((message: Message) => void) | undefined;
 }) {
   if (message.role === "user") {
     return (
       <div className="bubble-enter group flex items-start justify-end gap-1">
+        {onEdit ? (
+          <button
+            type="button"
+            aria-label="Edit and resend this message"
+            title="Edit and resend this message"
+            onClick={() => onEdit(message)}
+            className="chat-row-action chat-row-keep mt-0.5 inline-flex size-4 items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-primary/10 hover:text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+          >
+            <Pencil className="size-3" />
+          </button>
+        ) : null}
         <CopyButton text={message.text} label="Copy message" className="mt-0.5" />
         {/* The width cap lives on this column only, so a short line never wraps early. */}
         <div className="bubble-col flex min-w-0 max-w-[85%] flex-col items-end">
@@ -210,6 +224,7 @@ export function ChatTranscript({
   userBubbleClass,
   empty,
   className,
+  onEditLast,
 }: {
   /** What this level shows (Compact: the newest few; a search: the matches). */
   messages: Message[];
@@ -222,6 +237,8 @@ export function ChatTranscript({
   userBubbleClass: string;
   empty: string;
   className: string;
+  /** Puts the owner's last message back in the composer to change and send again. */
+  onEditLast?: (message: Message) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
@@ -232,6 +249,9 @@ export function ChatTranscript({
   // message of the whole conversation, never on a filtered search result.
   const newest = conversation[conversation.length - 1];
   const regenerateId = newest?.role === "friday" ? newest.id : undefined;
+  // Edit-and-resend is for the owner's newest typed message while the chat is quiet.
+  const lastOwn = [...conversation].reverse().find((m) => m.role === "user");
+  const editId = !busy && lastOwn && !lastOwn.via && onEditLast ? lastOwn.id : undefined;
   const seen = useRef<TranscriptMark>({});
 
   const toBottom = useCallback(() => {
@@ -299,6 +319,7 @@ export function ChatTranscript({
               full={full}
               answerSize={answerSize}
               canRegenerate={!busy && m.id === regenerateId}
+              onEdit={m.id === editId ? onEditLast : undefined}
             />
           ))}
           {busy && (!newest || newest.role === "user" || !newest.text) ? <TypingDots /> : null}

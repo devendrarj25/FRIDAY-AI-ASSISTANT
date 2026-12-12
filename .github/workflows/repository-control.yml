@@ -121,6 +121,16 @@ jobs:
           git config user.name "devendrarj25"
           git config user.email "311363093+devendrarj25@users.noreply.github.com"
 
+      # Merge runs scripts/check-contract.cjs and the branch scripts; revert/restore install dependencies and run
+      # typecheck + tests. All of them need the Node floor, so this step comes before the first of them.
+      # `.npmrc` is engine-strict and package.json requires the Node floor of
+      # config/toolchain-versions.json (nodeMinimum); the runner's preinstalled
+      # Node is often below that floor. Same
+      # composite every other Node-using workflow already calls.
+      - name: Node toolchain (from config/toolchain-versions.json)
+        if: inputs.action == 'merge-pr' || inputs.action == 'revert-commit' || inputs.action == 'restore-commit'
+        uses: ./.github/actions/friday-node
+
       # ---------------------------------------------------------------- 1 ---
       - name: CREATE PR
         if: inputs.action == 'create-pr'
@@ -232,15 +242,6 @@ jobs:
                 echo "branch $head kept (delete not requested)"
               fi ;;
           esac
-
-      # Revert/restore install dependencies and run typecheck + tests.
-      # `.npmrc` is engine-strict and package.json requires the Node floor of
-      # config/toolchain-versions.json (nodeMinimum); the runner's preinstalled
-      # Node is often below that floor. Same
-      # composite every other Node-using workflow already calls.
-      - name: Node toolchain (from config/toolchain-versions.json)
-        if: inputs.action == 'revert-commit' || inputs.action == 'restore-commit' || (inputs.action == 'merge-pr' && inputs.delete_branch_after_merge)
-        uses: ./.github/actions/friday-node
 
       # A merge here is made with the workflow token, which does not start Branch Cleanup, so every other branch
       # whose work is already in main is swept with the same script (never a failed merge: it warns and ends 0).

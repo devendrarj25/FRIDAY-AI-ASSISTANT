@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const require = createRequire(import.meta.url);
 const helper = require("../../scripts/atomic-json.cjs");
@@ -106,4 +106,30 @@ for(let i=0;i<15;i++) s.tally(process.argv[2]+i,{installed:1},{root:process.argv
     expect(leftovers(path.join(dir, "runtime"))).toEqual([]);
     expect(fs.existsSync(`${file}.lock`)).toBe(false);
   }, 60000);
+  it("a Windows delete-pending lock (EPERM, EACCES, EBUSY on mkdir) is waited out, never run unlocked", () => {
+    const file = path.join(dir, "runtime", "r.json");
+    const lock = `${file}.lock`;
+    const real = fs.mkdirSync;
+    let refused = 0;
+    const spy = vi.spyOn(fs, "mkdirSync").mockImplementation(((p: fs.PathLike, o?: unknown) => {
+      if (String(p) === lock && refused < 3) {
+        refused += 1;
+        throw Object.assign(new Error("delete pending"), {
+          code: ["EPERM", "EACCES", "EBUSY"][refused - 1],
+        });
+      }
+      return real(p, o as fs.MakeDirectoryOptions);
+    }) as typeof fs.mkdirSync);
+    try {
+      let lockedInside = false;
+      helper.withFileLock(file, () => {
+        lockedInside = fs.existsSync(lock);
+      });
+      expect(refused).toBe(3);
+      expect(lockedInside).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fs.existsSync(lock)).toBe(false);
+  });
 });

@@ -1890,6 +1890,20 @@ function prepareRoute(models, options = {}) {
     if (reason) rejected.push({ id: model.id, reason });
     else eligible.push(model);
   }
+  // A context need is a preference for a bigger window, never a reason to answer nothing: when no model meets it,
+  // the models it alone rejected come back (every other rule still applies to them).
+  if (!eligible.length && typeof requirements.contextK === "number") {
+    const relaxed = { ...ctx, requirements: { ...requirements } };
+    delete relaxed.requirements.contextK;
+    for (let i = rejected.length - 1; i >= 0; i -= 1) {
+      if (rejected[i].reason !== "context") continue;
+      const model = pool.find((m) => m.id === rejected[i].id);
+      if (model && !hardReject(model, relaxed)) {
+        eligible.push(model);
+        rejected.splice(i, 1);
+      }
+    }
+  }
 
   const pinned = [];
   for (const id of preferred) {
@@ -2548,7 +2562,37 @@ const TASK_PRESETS = Object.freeze({
 });
 
 /** Rules only. This is not a local model classifier. */
-function classifyTask(text) {
+/** Tasks the brain may hand over as its already-understood intent. */
+const HINTED_TASKS = new Set(["chat", "coding", "reasoning", "vision", "research", "tools"]);
+
+/** Hindi (Devanagari) and Roman Hinglish words for the same jobs. A letter lookaround, since \b skips Devanagari. */
+const HINDI_TASK_RULES = [
+  [
+    "coding",
+    /(?<!\p{L})(?:कोड|प्रोग्राम|स्क्रिप्ट|फंक्शन|बग|code\s+(?:likh\w*|banao)|program\s+banao)(?!\p{L})/iu,
+  ],
+  [
+    "reasoning",
+    /(?<!\p{L})(?:तुलना|विश्लेषण|योजना|समझाओ|samjha\w*|tulna|vishleshan|compare\s+karo)(?!\p{L})/iu,
+  ],
+  ["vision", /(?<!\p{L})(?:तस्वीर|फोटो|फ़ोटो|tasv[ie]+r|photo\s+(?:dekh\w*|padh\w*))(?!\p{L})/iu],
+];
+
+/**
+ * The cheap rules for what a prompt is. The brain's own understanding (`hint`) is the primary reading when it
+ * names a task; the rules only fill in when it does not. Devanagari and Hinglish have their own rules.
+ */
+function classifyTask(text, hint) {
+  const hinted = typeof hint === "string" ? hint.trim().toLowerCase() : "";
+  if (HINTED_TASKS.has(hinted) && hinted !== "chat") {
+    const judged = classifyTask(text);
+    return {
+      ...judged,
+      task: hinted,
+      source: "intent",
+      confidence: Math.max(judged.confidence, 0.7),
+    };
+  }
   const value = String(text || "");
   const lower = value.toLowerCase();
   const hindi = /[\u0900-\u097F]/.test(value);
@@ -2579,6 +2623,9 @@ function classifyTask(text) {
   }
   if (/\btools\b/.test(lower)) {
     return finish({ task: "tools", source: "rules", confidence: 0.45 });
+  }
+  for (const [task, rule] of HINDI_TASK_RULES) {
+    if (rule.test(value)) return finish({ task, source: "rules", confidence: 0.5 });
   }
   return finish({ task: "chat", source: "rules", confidence: 0.3 });
 }
@@ -2633,7 +2680,7 @@ function hedgeFree(models, options = {}) {
 }
 
 function previewRoute(models, prompt, options = {}) {
-  const judged = classifyTask(prompt);
+  const judged = classifyTask(prompt, options.intentHint);
   const preset = TASK_PRESETS[judged.preset || judged.task] || TASK_PRESETS.chat;
   return {
     judged,

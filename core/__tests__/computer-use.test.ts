@@ -437,3 +437,27 @@ describe("desktop loop on a fake desktop", () => {
     ).toBe(true);
   });
 });
+
+describe("Hinglish and Devanagari launch verbs", () => {
+  it("plans a launch from a name followed by a launch verb", async () => {
+    const { desktopAsk, planDesktop } = await import("../../src/lib/friday/self/computer-use");
+    for (const line of [
+      "notepad chalao",
+      "chrome chalu karo",
+      "calculator launch karo",
+      "नोटपैड चलाओ",
+    ]) {
+      expect(desktopAsk(line), line).toBe(true);
+      const plan = planDesktop(line);
+      expect(plan.actions[0]?.kind, line).toBe("launch");
+      expect(plan.actions[0]?.tool).toBe("app.launch");
+    }
+    expect(planDesktop("notepad chalao").actions[0]?.target).toBe("notepad");
+  });
+
+  it("does not take a bare open-a-file line for a program launch", async () => {
+    const { desktopAsk } = await import("../../src/lib/friday/self/computer-use");
+    expect(desktopAsk("ye file kholo")).toBe(false);
+    expect(desktopAsk("what is the weather")).toBe(false);
+  });
+});

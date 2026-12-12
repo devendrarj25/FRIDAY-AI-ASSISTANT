@@ -577,8 +577,10 @@ describe("the run tally of every phase (settle)", () => {
 
   it("every phase of a real run settles through it (source pin)", () => {
     const source = readFileSync(path.join(repo, "scripts/prefetch-models.cjs"), "utf8");
-    expect(source).toMatch(/settle\(name, newRows\) \{[\s\S]{0,400}tallyPhase\(root, name, list/);
-    expect(source).toMatch(/stampers\.settle\(name, rows\.slice\(before\)\)/);
+    expect(source).toMatch(
+      /settle\(name, newRows, held = 0\) \{[\s\S]{0,400}tallyPhase\(root, name, list/,
+    );
+    expect(source).toMatch(/stampers\.settle\(name, fresh, held\?\.ok \? held\.count : 0\)/);
   });
 });
 
