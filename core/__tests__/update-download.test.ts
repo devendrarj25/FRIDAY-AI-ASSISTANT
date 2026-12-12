@@ -203,7 +203,7 @@ describe("checksum source", () => {
     expect(MAIN).toContain('updateChannel: wantTest ? "test" : "stable"');
     // the release that owns the asset decides the manifest: this check, else the other channel
     expect(MAIN).toMatch(/:\s*check\?\.otherChannel;/);
-    expect(MAIN).toContain("githubSync.expectedChecksum(release?.manifest, asset.name)");
+    expect(MAIN).toContain("githubSync.checksumInfo(release?.manifest, asset.name, asset)");
     expect(MAIN).toContain("github:download-progress");
     expect(MAIN).toContain("apiUrl: asset.apiUrl");
     expect(MAIN).toContain("assetId: asset.id");

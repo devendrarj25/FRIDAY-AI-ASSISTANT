@@ -295,7 +295,7 @@ const ALLOW_TSX: Record<string, number> = {
   // one-shot focus or measurement after render, not a loop (voice-audio is the level meter loop)
   "src/components/friday/nav-thumb.ts|own requestAnimationFrame": 1,
   // one-shot layout transition on one panel (user action), never a loop
-  "src/components/friday/settings/GithubUpdates.tsx|class transition-all": 1,
+  "src/components/friday/settings/updates/UpdateProgress.tsx|class transition-all": 1,
   // one-shot layout transition on one panel (user action), never a loop
   "src/components/friday/settings/ReleaseBrowser.tsx|class transition-all": 1,
   // one-shot layout transition on one panel (user action), never a loop

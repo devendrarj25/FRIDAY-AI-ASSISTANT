@@ -317,7 +317,7 @@ async function refreshLock(root, { env = process.env, ...deps } = {}) {
     return { action: "behind", readOnly: true, behind };
   }
   log(
-    `${PREFIX} updating package-lock.json to the newest stable versions: ${shown.join(", ")}${more} (git will show package-lock.json as changed)`,
+    `${PREFIX} updating package-lock.json to the newest stable versions: ${shown.join(", ")}${more} (git will show package-lock.json as changed; that is expected: npm run update:root saves a copy in its snapshot and restores the committed file before it updates, and git checkout -- package-lock.json undoes it by hand)`,
   );
   const run = deps.run || require("./win-spawn.cjs").spawnDirect;
   const result = run(

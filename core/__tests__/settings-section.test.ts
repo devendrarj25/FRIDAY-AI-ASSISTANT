@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { updatesSource } from "./helpers/updates-source";
 
 const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), "utf8");
 
@@ -60,7 +61,7 @@ describe("Settings section upgrade", () => {
 
   it("keeps the GitHub token on the credential store", () => {
     const general = read("src/components/friday/settings/GeneralSettings.tsx");
-    const updates = read("src/components/friday/settings/GithubUpdates.tsx");
+    const updates = updatesSource();
     expect(general).toContain("githubSetConfig");
     expect(updates).toContain("githubSetConfig");
   });

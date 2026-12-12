@@ -196,6 +196,7 @@ function detailLines({
   assessment = null,
   bytes = 0,
   planned = 0,
+  earlierBytes = 0,
   width = 80,
   env = process.env,
 } = {}) {
@@ -219,11 +220,16 @@ function detailLines({
   }
   if (planned > 0) {
     const diff = Math.abs(planned - bytes);
+    // A run that continues an interrupted one: what that run fetched is named apart, and only the rest is "already here".
+    const earlier = Math.max(0, Math.min(Number(earlierBytes) || 0, planned - bytes));
+    const rest = planned - bytes - earlier;
     const note =
       diff < 50e6
         ? "this run fetched what the plan said"
         : bytes < planned
-          ? `${consoleTable.formatBytes(diff)} of the plan was already on this PC or waits for later`
+          ? earlier >= 50e6
+            ? `${consoleTable.formatBytes(earlier)} was fetched by the interrupted run before this one, ${consoleTable.formatBytes(Math.max(0, rest))} was already on this PC or waits for later`
+            : `${consoleTable.formatBytes(diff)} of the plan was already on this PC or waits for later`
           : `${consoleTable.formatBytes(diff)} more than the plan (retries and newer files)`;
     lines.push("", ...hang("", `Download vs plan ${note}`, width, "  "));
   }

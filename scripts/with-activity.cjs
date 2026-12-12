@@ -141,7 +141,9 @@ function withActivityCommand(label, watch, cmd, args, spawnOptions = {}, timing 
       : win.spawnDirect(cmd, args, { stdio: "inherit", ...spawnOptions });
   const began = Date.now();
   const result = withActivity(label, watch, run, timing);
-  if (timing.summary && !off()) {
+  // A step that draws its own board (`timing.board`) has its sizes and speeds in the board's rows: a folder-growth summary
+  // after it would print a second, different size (a 23.3 KB file read as 112 B).
+  if (timing.summary && !off() && !timing.board) {
     const ms = Date.now() - began;
     let bytes = 0;
     try {

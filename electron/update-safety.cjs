@@ -256,17 +256,20 @@ const mb = (bytes) => `${Math.ceil(bytes / 1048576)} MB`;
  * anything is touched, with a plain message), and a copy that fails halfway is
  * removed instead of being left behind.
  */
-function planBackup({ root, version, freeSpace }) {
+function planBackup({ root, version, freeSpace, extraBytes = 0 }) {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const dir = path.join(root, "backup", "releases", `${version || "update"}-${stamp}`);
   const need = PROTECTED.reduce((sum, name) => sum + treeBytes(path.join(root, name)), 0);
+  // Setup also keeps the old program aside (App.previous) and writes the new one: both live on this drive.
+  const program = treeBytes(path.join(root, "App")) + Math.max(0, Number(extraBytes) || 0);
   fs.mkdirSync(path.join(root, "backup", "releases"), { recursive: true });
   const free = freeSpace(path.join(root, "backup", "releases"));
-  const required = Math.ceil(need * 1.1) + 256 * 1048576;
+  const required = Math.ceil(need * 1.1) + program + 256 * 1048576;
   if (free !== null && free < required) {
+    const drive = path.parse(path.resolve(root)).root || "this drive";
     return {
       dir,
-      error: `Not enough free disk space for the safety backup: about ${mb(required)} are needed and ${mb(free)} are free. Free some space (or remove old folders under backup\\releases) and try again — nothing was changed.`,
+      error: `Not enough free disk space for the safety backup and the new program on ${drive}: about ${mb(required)} are needed and ${mb(free)} are free. Free some space (or remove old folders under backup\\releases) and try again — nothing was changed.`,
     };
   }
   return { dir, error: "" };
@@ -334,12 +337,12 @@ function backupState({ root, version, freeSpace = freeBytes, product }) {
  * API, so a large database or memory store does not make FRIDAY "Not responding"
  * while the safety copy is taken. The installer path uses this one.
  */
-async function backupStateAsync({ root, version, freeSpace = freeBytes, product }) {
+async function backupStateAsync({ root, version, freeSpace = freeBytes, product, extraBytes = 0 }) {
   if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
   let dir = "";
   const copied = [];
   try {
-    const plan = planBackup({ root, version, freeSpace });
+    const plan = planBackup({ root, version, freeSpace, extraBytes });
     dir = plan.dir;
     if (plan.error) return { ok: false, error: plan.error };
     await fs.promises.mkdir(dir, { recursive: true });
@@ -380,11 +383,35 @@ function pruneBackups({ root, keep = 2, product } = {}) {
   }
   const pending = readFor(stateFile(root), product);
   const inUse = pending?.backup ? path.resolve(pending.backup) : "";
-  const rows = names
+  const all = names
     .map((e) => ({ name: e.name, full: path.join(base, e.name) }))
     .map((row) => ({ ...row, at: fs.statSync(row.full).mtimeMs }))
-    .sort((a, b) => b.at - a.at);
+    .map((row) => ({
+      ...row,
+      // Cut short = something was copied but backup.json (written last) never was.
+      whole:
+        fs.existsSync(path.join(row.full, "backup.json")) ||
+        (() => {
+          try {
+            return fs.readdirSync(row.full).length === 0;
+          } catch {
+            return true;
+          }
+        })(),
+    }));
+  // A copy that was cut short (power loss) has no backup.json: it never counts toward the ones kept, and it is removed
+  // once it is old enough not to be a copy in progress.
+  const rows = all.filter((row) => row.whole).sort((a, b) => b.at - a.at);
   const removed = [];
+  for (const row of all.filter((r) => !r.whole && Date.now() - r.at > 10 * 60 * 1000)) {
+    if (inUse && path.resolve(row.full) === inUse) continue;
+    try {
+      fs.rmSync(row.full, { recursive: true, force: true });
+      removed.push(row.name);
+    } catch {
+      /* next time */
+    }
+  }
   for (const row of rows.slice(Math.max(1, keep))) {
     if (inUse && path.resolve(row.full) === inUse) continue;
     try {
@@ -513,17 +540,21 @@ async function approveInstall({
   if (typeof ask !== "function") return false;
   const test = kind === "test" || (kind === "channel" && toChannel === "test");
   const message =
-    kind === "unverified"
-      ? "This release has no checksum. Install anyway?"
-      : kind === "channel"
-        ? `Switch to the ${toChannel === "test" ? "test" : "stable"} channel?`
-        : "Install this TEST build?";
+    kind === "downgrade"
+      ? `Go back to an older version (v${staged.version || "?"})?`
+      : kind === "unverified"
+        ? "This release has no checksum. Install anyway?"
+        : kind === "channel"
+          ? `Switch to the ${toChannel === "test" ? "test" : "stable"} channel?`
+          : "Install this TEST build?";
   const yes =
-    kind === "unverified"
-      ? "Install anyway"
-      : kind === "channel"
-        ? "Switch and install"
-        : "Install test build";
+    kind === "downgrade"
+      ? "Install older version"
+      : kind === "unverified"
+        ? "Install anyway"
+        : kind === "channel"
+          ? "Switch and install"
+          : "Install test build";
   const detail = [
     `FRIDAY v${staged.version || "?"}${staged.source ? ` (${staged.source})` : ""}, checksum ${String(staged.sha256 || "").slice(0, 12)}.`,
     kind === "channel"
@@ -534,6 +565,9 @@ async function approveInstall({
       : "",
     kind === "unverified"
       ? "The release publishes no checksum list, so FRIDAY cannot prove this file is the published one."
+      : "",
+    kind === "downgrade"
+      ? `This FRIDAY is v${staged.currentVersion || "newer"}. The newer version may have changed your data in ways the older one does not understand. A backup of your data is taken first and stays available to restore.`
       : "",
     "Your data is backed up first.",
   ]
@@ -571,6 +605,18 @@ function runningWork(counts = {}) {
         ? "an Install Manager job"
         : `${counts.installJobs} Install Manager jobs`,
     );
+  if (counts.assetDownloads > 0)
+    names.push(
+      counts.assetDownloads === 1
+        ? "a release download"
+        : `${counts.assetDownloads} release downloads`,
+    );
+  if (counts.agents > 0)
+    names.push(counts.agents === 1 ? "an agent run" : `${counts.agents} agent runs`);
+  if (counts.tasks > 0)
+    names.push(counts.tasks === 1 ? "a chat or task" : `${counts.tasks} chats or tasks`);
+  if (counts.auto) names.push("an Auto mode session");
+  else if (counts.listening) names.push("a voice session");
   return names;
 }
 
@@ -828,6 +874,21 @@ function installerLaunch({
     args: ["/d", "/c", ".\\run-update.cmd"],
     options: { ...options, cwd: dir },
   };
+}
+
+/**
+ * The folder Setup is told to install into (/D=), or "" to let Setup use the folder it registered. Only the folder
+ * that really holds the running program counts: <root>/App/FRIDAY.exe (or TestApp). After "Change FRIDAY folder"
+ * the workspace root can differ from it, and forcing it would install a second program there.
+ */
+function installFolderFor({ execPath = "", root = "", platform = process.platform } = {}) {
+  if (platform !== "win32" || !execPath || !root) return "";
+  const win = path.win32;
+  const appDir = win.dirname(win.normalize(String(execPath)));
+  if (!/^(?:App|TestApp)$/i.test(win.basename(appDir))) return "";
+  const parent = win.dirname(appDir).replace(/\\+$/, "");
+  const workspace = win.normalize(String(root)).replace(/\\+$/, "");
+  return parent.toLowerCase() === workspace.toLowerCase() ? workspace : "";
 }
 
 /**
@@ -1144,8 +1205,19 @@ function healthCheck({
     }
   }
   // A failed record that names a reason (the version ran but was not healthy) stays offered until the page showed it.
+  // A record that failed only because the AI service was slow to start is settled as updated when the service is up now.
+  const lateRecovered =
+    sameVersion &&
+    pending.state === "failed" &&
+    /AI service did not start/i.test(String(pending.reason || "")) &&
+    proof?.kernelReady === true &&
+    !proof?.migrationError;
   const failedButRunning =
-    sameVersion && pending.state === "failed" && pending.reason && !pending.offerShown;
+    !lateRecovered &&
+    sameVersion &&
+    pending.state === "failed" &&
+    pending.reason &&
+    !pending.offerShown;
   if (failedButRunning) return failedHealth(pending, running);
   if (running && cleanVersion(pending.version) === running) {
     fs.rmSync(stateFile(root), { force: true });
@@ -1387,6 +1459,7 @@ module.exports = {
   pruneInstallers,
   pruneBackups,
   installerLaunch,
+  installFolderFor,
   verifyArtifact,
   verifyArtifactAsync,
   productRoot,

@@ -4,7 +4,16 @@
  * (electron/update-record.cjs) and never spawns a process synchronously.
  */
 const { spawnSync } = require("node:child_process");
-const updateRecord = require("../electron/update-record.cjs");
+const updateRecord = (() => {
+  try {
+    return require("../electron/update-record.cjs");
+  } catch (first) {
+    if (!process.resourcesPath) throw first;
+    return require(
+      require("node:path").join(process.resourcesPath, "app.asar", "electron", "update-record.cjs"),
+    );
+  }
+})();
 
 /** Tracked paths that differ from HEAD (at most 500); [] when git fails. */
 function gitChangedSync(root, timeout = 15000) {
@@ -36,11 +45,19 @@ function gitChangedSync(root, timeout = 15000) {
     .slice(0, 500);
 }
 
-/** { commit, branch, changed }; all empty when there is no checkout. */
+/**
+ * { commit, branch, changed }. A Git checkout is measured with git. A folder without .git (updated from a downloaded
+ * archive by scripts/update-root-archive.cjs) has the commit its last archive carried on the shared record, so a build
+ * names it `<12 hex>-<UTC>` instead of `nogit-...`; with no record everything stays empty.
+ */
 function gitStateSync(root) {
   const head = updateRecord.readHead(root);
-  if (!head.commit) return { commit: "", branch: "", changed: [] };
-  return { ...head, changed: gitChangedSync(root) };
+  if (head.commit) return { ...head, changed: gitChangedSync(root) };
+  const record = updateRecord.readRecord(root);
+  if (/^[0-9a-f]{40}$/i.test(record.sourceCommit)) {
+    return { commit: record.sourceCommit, branch: record.branch, changed: [] };
+  }
+  return { commit: "", branch: "", changed: [] };
 }
 
 /** updateRecord.makeBuildInfo with the changed list measured by git. */

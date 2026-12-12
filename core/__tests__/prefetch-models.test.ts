@@ -2221,7 +2221,7 @@ describe("the Core disk gate and the one plan total", () => {
       const roomy = coreLinesOf(planWith(100), dir);
       expect(roomy).not.toMatch(/not enough free disk space/);
       const tight = coreLinesOf(planWith(12), dir);
-      expect(tight).toMatch(/not enough free disk space for FRIDAY Core \(7\.0 GB left after/);
+      expect(tight).toMatch(/not enough free disk space for FRIDAY Core \(6\.6 GB left after/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

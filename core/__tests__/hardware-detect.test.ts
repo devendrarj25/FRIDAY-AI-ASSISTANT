@@ -31,7 +31,9 @@ const { threadEnv } = require_("../../electron/system-health.cjs") as {
   threadEnv: (threads: unknown, env?: Record<string, string>) => Record<string, string>;
 };
 
+// Disk sizes are decimal GB (1e9 bytes), as every printed size says it; the memory rows below stay in GiB.
 const GB = 1024 ** 3;
+const DISK_GB = 1e9;
 
 describe("graphics cards on Windows", () => {
   it("prefers the driver's 64-bit memory figure over the 32-bit AdapterRAM, which caps at 4 GB", () => {
@@ -87,15 +89,15 @@ describe("drives and CPU cores", () => {
       JSON.stringify([
         {
           DeviceID: "C:",
-          Size: 500 * GB,
-          FreeSpace: 125 * GB,
+          Size: 500 * DISK_GB,
+          FreeSpace: 125 * DISK_GB,
           VolumeName: "System",
           FileSystem: "NTFS",
         },
         {
           DeviceID: "D:",
-          Size: 2000 * GB,
-          FreeSpace: 1900 * GB,
+          Size: 2000 * DISK_GB,
+          FreeSpace: 1900 * DISK_GB,
           VolumeName: "",
           FileSystem: "NTFS",
         },

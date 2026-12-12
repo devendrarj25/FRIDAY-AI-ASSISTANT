@@ -93,6 +93,14 @@ class VoiceRuntimeTests(unittest.TestCase):
         self.assertFalse(room["ok"])
         self.assertEqual(room["reason"], "disk full")
 
+    def test_free_disk_is_told_in_the_one_decimal_gb_every_console_uses(self):
+        # 237476007936 bytes is 237.5 GB (1e9 bytes), never raw bytes and never 221.2 (GiB).
+        self.assertEqual(voice_runtime._gb_text(237476007936), "237.5 GB")
+        self.assertEqual(voice_runtime._gb_text(None), "unknown")
+        source = (KERNEL / "voice_runtime.py").read_text(encoding="utf-8")
+        self.assertIn("free={_gb_text(room['free'])}", source)
+        self.assertNotIn("free={room['free']}", source)
+
     def test_kernel_does_not_import_the_voice_runtime_at_startup(self):
         source = (KERNEL / "main.py").read_text(encoding="utf-8")
         tree = ast.parse(source)

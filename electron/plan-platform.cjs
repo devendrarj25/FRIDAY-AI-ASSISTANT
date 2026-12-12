@@ -183,7 +183,8 @@ function gateFactsOf(source) {
 
 /* ------------------------------------------------------------ platform rows */
 
-const GIB = 1024 ** 3;
+// One GB of disk is 1e9 bytes: the unit of free space and of every printed size (the free figures of the plan facts are decimal GB).
+const GIB = 1e9;
 const isRecord = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const text = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
 const positive = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : null);

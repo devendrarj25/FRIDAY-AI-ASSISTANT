@@ -96,6 +96,8 @@ const DEFAULTS = {
   // Fetch and verify the new installer in the background (download only; the
   // install always waits for the owner). Never for a TEST build.
   autoDownload: true,
+  // A metered connection holds the background download (the check itself is a few kilobytes and still runs).
+  respectMetered: true,
   intervalHours: 6,
   autoApply: false, // when false FRIDAY asks before applying
   // FRIDAY never pushes source on her own. A push happens only when the owner
@@ -324,20 +326,34 @@ function tokenScopeReport({ token, scopes, repoPrivate }) {
 }
 
 /**
- * The release reads that github.com answers too, for a public repository read without a token: the list and one
- * tag. Returns { repo, tag } or null (anything else has no web twin).
+ * The reads that github.com answers too, for a public repository: the release list, one tag, the latest release,
+ * the repository itself, the newest commit of a branch, the tags and a compare (which has no web twin and reads as
+ * "no file list"). Returns { kind, repo, ... } or null (anything else has no web twin). A write never has one.
  */
-function webRoute(cfg, endpoint, method) {
-  if (cfg.token || String(method).toUpperCase() !== "GET") return null;
-  const hit = /^\/repos\/([\w.-]+\/[\w.-]+)\/releases(?:\/tags\/([^/?#]+)|\?[^#]*)?$/.exec(
-    endpoint,
-  );
+function webRoute(endpoint, method) {
+  if (String(method).toUpperCase() !== "GET") return null;
+  const hit = /^\/repos\/([\w.-]+\/[\w.-]+)(\/[^?#]*)?(\?[^#]*)?$/.exec(endpoint);
   if (!hit) return null;
-  return {
-    repo: hit[1],
-    tag: hit[2] ? decodeURIComponent(hit[2]) : "",
-    page: /[?&]page=(\d+)/.exec(endpoint)?.[1],
+  const [, repo, rest = "", query = ""] = hit;
+  const decode = (value) => {
+    try {
+      return decodeURIComponent(value);
+    } catch {
+      return value;
+    }
   };
+  if (!rest) return { kind: "repo", repo };
+  if (rest === "/releases") {
+    return { kind: "releases", repo, tag: "", page: /[?&]page=(\d+)/.exec(query)?.[1] };
+  }
+  let m = /^\/releases\/tags\/([^/]+)$/.exec(rest);
+  if (m) return { kind: "releases", repo, tag: decode(m[1]), page: undefined };
+  if (rest === "/releases/" + "latest") return { kind: "latest", repo };
+  m = /^\/commits\/([^/]+)$/.exec(rest);
+  if (m) return { kind: "commit", repo, branch: decode(m[1]) };
+  if (rest === "/tags") return { kind: "tags", repo };
+  if (/^\/compare\/.+/.test(rest)) return { kind: "compare", repo };
+  return null;
 }
 
 /** The size of a release file, read from the answer to a one-byte range request (0 when unknown). */
@@ -373,13 +389,96 @@ async function sizeWebAssets(releases, count) {
 }
 
 /**
- * A GitHub read: the API first. A public repository without a token that the API cannot answer (limit used up,
- * 403, a server error, no route) is answered at once from the github.com pages instead, with no wait and no second
- * ask, and while the shared limit gate holds the API is not asked at all. Both roads failing gives one clear error.
+ * What github.com pages answer for one read, in the shape of the API's answer. Never throws: a failure is the
+ * returned { ok:false } with the real cause (a 404 is private or misspelled, never "limited").
  */
-async function api(cfg, endpoint, opts = {}) {
-  const route = webRoute(cfg, endpoint, opts.method || "GET");
-  if (!route) return apiDirect(cfg, endpoint, opts);
+async function webRead(route, sources) {
+  try {
+    if (route.kind === "repo") {
+      const body = await sources.githubWebRepo(route.repo);
+      return { ok: true, status: 200, body, viaWeb: true };
+    }
+    if (route.kind === "commit") {
+      const c = await sources.githubWebCommitInfo(route.repo, route.branch);
+      return {
+        ok: true,
+        status: 200,
+        viaWeb: true,
+        body: {
+          sha: c.sha,
+          commit: {
+            message: c.message,
+            author: { name: c.author },
+            committer: { date: c.date },
+          },
+          author: { login: "" },
+        },
+      };
+    }
+    if (route.kind === "tags") {
+      return { ok: true, status: 200, viaWeb: true, body: await sources.githubWebTags(route.repo) };
+    }
+    if (route.kind === "compare") {
+      return { ok: true, status: 200, viaWeb: true, partial: true, body: { files: [] } };
+    }
+    if (route.kind === "latest") {
+      const tag = await sources.githubWebLatestTag(route.repo);
+      if (!tag) {
+        return {
+          ok: false,
+          status: 404,
+          viaWeb: true,
+          error: "No official release has been published.",
+        };
+      }
+      const [release] = await sources.githubWebReleases(route.repo, { tag, assetsFor: 1 });
+      await sizeWebAssets([release], 1);
+      return { ok: true, status: 200, viaWeb: true, body: release };
+    }
+    const releases =
+      route.page && Number(route.page) > 1
+        ? []
+        : await sources.githubWebReleases(route.repo, {
+            tag: route.tag,
+            assetsFor: route.tag ? 1 : 3,
+          });
+    await sizeWebAssets(releases, route.tag ? 1 : 2);
+    if (route.tag) return { ok: true, status: 200, body: releases[0], viaWeb: true };
+    // The feed lists pre-releases too. GitHub's own "latest" is the newest final one: anything newer than it is a
+    // pre-release, and when it cannot be read the rows say so (they are never offered as official on a guess).
+    let latestTag = "";
+    try {
+      latestTag = await sources.githubWebLatestTag(route.repo);
+    } catch {
+      latestTag = "";
+    }
+    for (const release of releases) {
+      if (!latestTag) release.prereleaseUnknown = true;
+      else if (compareBuilds(release.tag_name, latestTag) > 0) release.prerelease = true;
+    }
+    return { ok: true, status: 200, body: releases, viaWeb: true, latestTag };
+  } catch (error) {
+    if (error?.status === 404) {
+      return {
+        ok: false,
+        status: 404,
+        webTried: true,
+        error:
+          "Repository not found on github.com. Check the name; if it is private, save a token in Settings > Updates.",
+      };
+    }
+    return {
+      ok: false,
+      status: 0,
+      webTried: true,
+      retryable: true,
+      error: `The github.com pages did not answer (${String(error?.message || error).slice(0, 120)}).`,
+    };
+  }
+}
+
+/** The anonymous road for one read: the API through the shared limit gate, then github.com at once. */
+async function apiAnonymous(cfg, endpoint, opts, route) {
   const sources = require("./vendor-sources.cjs");
   const gate = sources.defaultGithubGate();
   const until = gate.limitedUntil();
@@ -394,27 +493,117 @@ async function api(cfg, endpoint, opts = {}) {
     };
   } else {
     first = await apiDirect(cfg, endpoint, { ...opts, fast: true });
+    if (first.offline) {
+      // A network hiccup is worth one more try of the API before the pages are asked.
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      first = await apiDirect(cfg, endpoint, { ...opts, fast: true });
+    }
     if (first.ok || first.status === 404 || first.status === 401) return first;
-    if (first.rateLimited) gate.note({ resetMs: first.resetAt, status: first.status });
+    if (first.rateLimited) {
+      gate.note({
+        // A secondary limit says "wait this long"; its primary reset header can be an hour away.
+        resetMs: first.secondary ? 0 : first.resetAt,
+        retryAfterMs: first.secondary ? first.retryAfterMs || 60_000 : first.retryAfterMs || 0,
+        status: first.status,
+      });
+    }
   }
-  try {
-    const releases =
-      route.page && Number(route.page) > 1
-        ? []
-        : await sources.githubWebReleases(route.repo, {
-            tag: route.tag,
-            assetsFor: route.tag ? 1 : 3,
-          });
-    await sizeWebAssets(releases, route.tag ? 1 : 2);
-    return { ok: true, status: 200, body: route.tag ? releases[0] : releases, viaWeb: true };
-  } catch (error) {
+  const web = await webRead(route, sources);
+  const limitedUntil = gate.limitedUntil();
+  if (web.ok) return { ...web, ...(limitedUntil ? { rateLimitedUntil: limitedUntil } : {}) };
+  if (web.status === 404)
+    return { ...web, ...(limitedUntil ? { rateLimitedUntil: limitedUntil } : {}) };
+  return {
+    ...first,
+    webTried: true,
+    retryable: true,
+    ...(limitedUntil ? { rateLimitedUntil: limitedUntil } : {}),
+    error: `${first.error} ${web.error} Press Retry.`,
+  };
+}
+
+/**
+ * A GitHub read: the API first, with the stored token when there is one. A read the API cannot answer (limit used
+ * up, 403, a server error, no route) is answered at once from the github.com pages with no wait, and while the shared
+ * limit gate holds the API is not asked at all. A stored token that GitHub rejects or has limited is never the end of
+ * a PUBLIC repository: the read is repeated without it and the answer says tokenIgnored (the token is kept, not
+ * cleared). A 404 stays 404 (private, or a token that cannot see it). Both roads failing gives one clear error.
+ */
+async function api(cfg, endpoint, opts = {}) {
+  const route = webRoute(endpoint, opts.method || "GET");
+  if (!route) return apiDirect(cfg, endpoint, opts);
+  if (!cfg.token) return apiAnonymous(cfg, endpoint, opts, route);
+  const first = await apiDirect(cfg, endpoint, opts);
+  if (first.ok || first.offline || ![401, 403, 429].includes(first.status)) return first;
+  const anon = await apiAnonymous({ ...cfg, token: "" }, endpoint, opts, route);
+  if (!anon.ok) return first;
+  return {
+    ...anon,
+    tokenIgnored: true,
+    tokenWarning: first.rateLimited
+      ? "The stored token's request limit is used up, so this was read without it."
+      : "The stored token was rejected (expired?). The public repository works without it.",
+  };
+}
+
+/**
+ * The answer for a refused read, with the real cause: a used-up limit (primary or secondary, with when it ends),
+ * an organization that has not authorized the token (SSO), a fine-grained token that lacks the repository or the
+ * permission, a rejected token, or a repository that does not exist. Never contains the token.
+ */
+function failureAnswer(res, parsed, cfg) {
+  const get = (name) => res.headers?.get?.(name);
+  const message = String(parsed?.message || "");
+  const remaining = get("x-ratelimit-remaining");
+  const retryAfterRaw = Number(get("retry-after"));
+  const retryAfterMs =
+    Number.isFinite(retryAfterRaw) && retryAfterRaw > 0 ? Math.min(retryAfterRaw, 3600) * 1000 : 0;
+  const secondary = /secondary rate limit|abuse detection/i.test(message);
+  if (
+    res.status === 429 ||
+    (res.status === 403 && (remaining === "0" || /rate limit/i.test(message) || secondary))
+  ) {
+    const resetAt = Number(get("x-ratelimit-reset")) * 1000 || 0;
+    const until = secondary && retryAfterMs ? Date.now() + retryAfterMs : resetAt;
     return {
-      ...first,
-      webTried: true,
-      retryable: true,
-      error: `${first.error} The github.com pages did not answer either (${String(error?.message || error).slice(0, 120)}). Press Retry.`,
+      ok: false,
+      status: res.status,
+      rateLimited: true,
+      secondary,
+      resetAt,
+      retryAfterMs,
+      ...(responseMeta(res).rate ? { rate: responseMeta(res).rate } : {}),
+      error: `GitHub's ${secondary ? "secondary rate" : "rate"} limit is used up${until ? ` until ${clockTime(until)}` : " for now"}. ${
+        cfg.token
+          ? "Try again after that."
+          : "A read-only token raises the limit from 60 to 5,000 requests an hour."
+      }`,
     };
   }
+  const sso = get("x-github-sso") || /saml enforcement|sso/i.test(message);
+  let reason;
+  if (sso) {
+    reason =
+      "The organization that owns this repository has not authorized the token. On GitHub open the token, choose Configure SSO and authorize it for the organization, then test again.";
+  } else if (/resource not accessible by (personal access token|integration)/i.test(message)) {
+    reason =
+      "GitHub says the token cannot reach this repository or permission. Edit the fine-grained token: select this repository and set Contents to Read-only (a classic token needs the repo scope).";
+  } else if (res.status === 404) {
+    reason = cfg.token
+      ? "GitHub shows no repository with this name to this token. Check owner/name; a fine-grained token must list this repository with Contents: Read-only, and a classic token needs the repo scope."
+      : "Repository not found — check the name, and add a token if it is private.";
+  } else if (res.status === 401 || res.status === 403) {
+    reason = message
+      ? cfg.readOnly
+        ? `${message} The update token needs Contents: Read-only on this repository.`
+        : message
+      : cfg.readOnly
+        ? "GitHub rejected the token. The update token needs Contents: Read-only on this repository."
+        : "GitHub rejected the token. A FRIDAY token needs fine-grained permissions Contents: Read and write, Actions: Read and write on this repository.";
+  } else {
+    reason = message || `GitHub error ${res.status}`;
+  }
+  return { ok: false, status: res.status, error: reason, ...(sso ? { sso: true } : {}) };
 }
 
 async function apiDirect(cfg, endpoint, { method = "GET", body, fast = false } = {}) {
@@ -486,41 +675,7 @@ async function apiDirect(cfg, endpoint, { method = "GET", body, fast = false } =
   } catch {
     parsed = null;
   }
-  if (!res.ok) {
-    // GitHub reports an exhausted request limit as 403 (or 429), which is not a
-    // bad token: say so, and say when it resets, instead of asking for a new one.
-    const remaining = res.headers?.get?.("x-ratelimit-remaining");
-    if (
-      res.status === 429 ||
-      (res.status === 403 && (remaining === "0" || /rate limit/i.test(parsed?.message || "")))
-    ) {
-      const resetAt = Number(res.headers?.get?.("x-ratelimit-reset")) * 1000 || 0;
-      return {
-        ok: false,
-        status: res.status,
-        rateLimited: true,
-        resetAt,
-        error: `GitHub's rate limit is used up${resetAt ? ` until ${clockTime(resetAt)}` : " for now"}. ${
-          cfg.token
-            ? "Try again after that."
-            : "A read-only token raises the limit from 60 to 5,000 requests an hour."
-        }`,
-      };
-    }
-    const reason =
-      res.status === 404
-        ? "Repository not found — check the name, and add a token if it is private."
-        : res.status === 401 || res.status === 403
-          ? parsed?.message
-            ? cfg.readOnly
-              ? `${parsed.message} The update token needs Contents: Read-only on this repository.`
-              : parsed.message
-            : cfg.readOnly
-              ? "GitHub rejected the token. The update token needs Contents: Read-only on this repository."
-              : "GitHub rejected the token. A FRIDAY token needs fine-grained permissions Contents: Read and write, Actions: Read and write on this repository."
-          : parsed?.message || `GitHub error ${res.status}`;
-    return { ok: false, status: res.status, error: reason };
-  }
+  if (!res.ok) return failureAnswer(res, parsed, cfg);
 
   const etag = isRead ? res.headers?.get?.("etag") : "";
   const meta = responseMeta(res);
@@ -572,6 +727,53 @@ async function testConnection(root, override = {}) {
 }
 
 /**
+ * Is the saved token alive, what can it read and how much budget is left? GET /rate_limit does not count against the
+ * budget. Returns { ok, valid, kind, scopes, tokenExpiresAt, rate, message }; `valid:false` only when GitHub rejects the
+ * token (401); a network failure is { ok:false, offline:true } and never judges the token.
+ */
+async function probeToken(cfg) {
+  if (!cfg.token) return { ok: true, valid: null, kind: "none", message: "" };
+  const got = await apiDirect(cfg, "/rate_limit", { fast: true });
+  if (got.offline) return { ok: false, offline: true, valid: null, message: got.error };
+  if (got.status === 401) {
+    return {
+      ok: true,
+      valid: false,
+      kind: "rejected",
+      message:
+        "GitHub rejected the saved token (revoked, expired or mistyped). Public repositories still work without it; save a new token for a private one.",
+    };
+  }
+  if (!got.ok && !got.rateLimited) return { ok: false, valid: null, message: got.error };
+  const core = got.body?.resources?.core;
+  const rate =
+    got.rate ||
+    (core
+      ? {
+          limit: Number(core.limit),
+          remaining: Number(core.remaining),
+          resetAt: Number(core.reset) * 1000 || 0,
+        }
+      : undefined);
+  const report = tokenScopeReport({ token: cfg.token, scopes: got.scopes, repoPrivate: false });
+  return {
+    ok: true,
+    valid: true,
+    kind: report.kind,
+    scopes: report.scopes,
+    ...(got.tokenExpiresAt ? { tokenExpiresAt: got.tokenExpiresAt } : {}),
+    ...(rate ? { rate } : {}),
+    message: report.message,
+  };
+}
+
+/** Settings > Updates "Test token": the saved update token judged by GitHub, never returned to the renderer. */
+async function checkToken(root, override = {}) {
+  const cfg = updateCfg(loadConfig(root, override));
+  return probeToken(cfg);
+}
+
+/**
  * Settings → Updates "Test connection": can FRIDAY read this repository, and
  * what would she find there? Read-only from end to end. It reports the scope of
  * the token it used, so the owner can tell a safe read-only token from one that
@@ -593,6 +795,8 @@ async function testUpdateSource(root, override = {}) {
   }
   const perms = repo.body.permissions || {};
   const canWrite = Boolean(perms.push || perms.admin || perms.maintain);
+  // GET /rate_limit never counts against the budget: it is the cheap check of a saved token (scopes, expiry, budget).
+  const probe = cfg.token ? await probeToken(cfg) : null;
   const list = await api(cfg, `/repos/${cfg.repo}/releases?per_page=30`);
   const published = list.ok && Array.isArray(list.body) ? list.body.filter((r) => !r.draft) : [];
   const newest = (rows) =>
@@ -611,11 +815,20 @@ async function testUpdateSource(root, override = {}) {
   const tokenScope = !cfg.token ? "none" : canWrite ? "write-capable" : "read-only";
   const scopeReport = tokenScopeReport({
     token: cfg.token,
-    scopes: repo.scopes,
+    scopes: repo.scopes || probe?.scopes,
     repoPrivate: repo.body.private === true,
   });
   const notes = [];
+  if (repo.tokenWarning) notes.push(repo.tokenWarning);
+  if (probe && probe.valid === false) notes.push(probe.message);
   if (scopeReport.message) notes.push(scopeReport.message);
+  if (repo.viaWeb || list.viaWeb) {
+    notes.push(
+      repo.rateLimitedUntil || list.rateLimitedUntil
+        ? `GitHub's API limit is used up until ${clockTime(repo.rateLimitedUntil || list.rateLimitedUntil)}; this was read from the github.com pages.`
+        : "The API did not answer; this was read from the github.com pages.",
+    );
+  }
   if (!cfg.token && repo.body.private !== true) {
     notes.push("Public repository: no token is needed. Add one only if GitHub rate-limits you.");
   }
@@ -651,8 +864,16 @@ async function testUpdateSource(root, override = {}) {
     tokenType: scopeReport.kind,
     tokenScopes: scopeReport.scopes,
     tokenScopeSufficient: scopeReport.sufficient,
-    ...(repo.rate ? { rateLimit: repo.rate } : {}),
-    ...(repo.tokenExpiresAt ? { tokenExpiresAt: repo.tokenExpiresAt } : {}),
+    ...(repo.rate || probe?.rate ? { rateLimit: repo.rate || probe.rate } : {}),
+    ...(repo.tokenExpiresAt || probe?.tokenExpiresAt
+      ? { tokenExpiresAt: repo.tokenExpiresAt || probe.tokenExpiresAt }
+      : {}),
+    ...(probe ? { tokenValid: probe.valid } : {}),
+    ...(repo.viaWeb || list.viaWeb ? { viaWeb: true } : {}),
+    ...(repo.tokenIgnored ? { tokenIgnored: true } : {}),
+    ...(repo.rateLimitedUntil || list.rateLimitedUntil
+      ? { rateLimitedUntil: repo.rateLimitedUntil || list.rateLimitedUntil }
+      : {}),
     readOnly: tokenScope !== "write-capable",
     latestOfficial: summary(official),
     latestTest: summary(test),
@@ -857,6 +1078,14 @@ function classifyAsset(name = "") {
   };
 }
 
+/** The 64-hex SHA-256 in a release asset's `digest` ("sha256:..."), or "" when it carries none. */
+function releaseDigestOf(a = {}) {
+  const hit = /^(?:sha256:)?([a-f0-9]{64})$/i.exec(
+    String(a.digest || a.releaseDigest || "").trim(),
+  );
+  return hit ? hit[1].toLowerCase() : "";
+}
+
 function mapReleaseAsset(a = {}) {
   const apiMatch = String(a.apiUrl || a.url || "").match(API_ASSET_URL);
   const apiUrl = a.apiUrl || (apiMatch ? apiMatch[0] : null);
@@ -869,6 +1098,8 @@ function mapReleaseAsset(a = {}) {
     apiUrl: apiUrl || null,
     id: Number.isFinite(idNum) ? idNum : null,
     bytes: Number(a.size ?? a.bytes ?? 0) || 0,
+    // The "sha256:..." GitHub itself publishes for an uploaded file (API `digest`, or the page's printed hash).
+    releaseDigest: releaseDigestOf(a),
     ...classifyAsset(a.name),
   };
 }
@@ -886,10 +1117,37 @@ function assetDownloadUrl(asset, repo, token) {
 
 function isGithubApiUrl(url) {
   try {
-    return new URL(url).hostname.toLowerCase() === "api.github.com";
+    const u = new URL(url);
+    return u.hostname.toLowerCase() === "api.github.com" && u.protocol === "https:";
   } catch {
     return false;
   }
+}
+
+/** The token a download of `url` may carry: only https://api.github.com ever gets it, any other address gets none. */
+const tokenForUrl = (url, token) => (token && isGithubApiUrl(url) ? token : "");
+
+/**
+ * The ordered official sources of one release file: a private repository (a token is saved) reads the API asset URL
+ * with the token first; a public one reads github.com first (no API quota) and the API asset URL without a token
+ * second. The first that fails (limit, refusal, server error, checksum mismatch) hands over to the next at once.
+ */
+function assetSources(asset, repo, token) {
+  const browser = /^https:\/\/github\.com\//i.test(String(asset?.url || "")) ? asset.url : "";
+  const apiUrl =
+    asset?.apiUrl || (asset?.id && repo ? `${API}/repos/${repo}/releases/assets/${asset.id}` : "");
+  const list = [];
+  if (token) {
+    if (apiUrl) list.push({ url: apiUrl, token });
+    // A saved token that has gone stale must not stop a public repository: the browser address needs none.
+    if (browser) list.push({ url: browser, token: "" });
+  } else {
+    if (browser) list.push({ url: browser, token: "" });
+    if (apiUrl) list.push({ url: apiUrl, token: "" });
+  }
+  if (!list.length && asset?.url)
+    list.push({ url: asset.url, token: tokenForUrl(asset.url, token) });
+  return list;
 }
 
 /**
@@ -1005,7 +1263,7 @@ async function readReleaseManifestUncached(cfg, assets = []) {
     try {
       const res = await require("./resilient-download.cjs").followRedirects(url, {
         headers: { "user-agent": "FRIDAY", accept: "application/octet-stream" },
-        auth: cfg.token ? { authorization: `Bearer ${cfg.token}` } : null,
+        auth: tokenForUrl(url, cfg.token) ? { authorization: `Bearer ${cfg.token}` } : null,
         signal: AbortSignal.timeout(20_000),
       });
       if (!res.ok) {
@@ -1059,7 +1317,7 @@ async function readChecksumFile(cfg, assets = []) {
   try {
     const res = await require("./resilient-download.cjs").followRedirects(url, {
       headers: { "user-agent": "FRIDAY", accept: "application/octet-stream" },
-      auth: cfg.token ? { authorization: `Bearer ${cfg.token}` } : null,
+      auth: tokenForUrl(url, cfg.token) ? { authorization: `Bearer ${cfg.token}` } : null,
       signal: AbortSignal.timeout(20_000),
     });
     if (!res.ok) {
@@ -1128,12 +1386,39 @@ function describeFiles(assets = [], zipUrl = "") {
   return files;
 }
 
-/** The published SHA-256 for one asset name, when the release carries one. */
-const expectedChecksum = (manifest, name) => {
+/**
+ * The published SHA-256 for one asset name and where it came from: the manifest (friday-update.json), the checksum
+ * list (SHA256SUMS), or the digest GitHub prints for the uploaded file ("release"). Sources are tried in that order
+ * and every pair that is present must agree: any disagreement is a conflict and nothing is trusted (the file then
+ * counts as unverified and is never installed unchecked).
+ */
+function checksumInfo(manifest, name, asset = null) {
   const row = (manifest?.assets || []).find((a) => a.name === name);
-  // The manifest and SHA256SUMS.txt disagree: no digest is trusted, so the file counts as unverified.
-  return row && !row.checksumConflict ? row.sha256 || null : null;
-};
+  const found = [];
+  const rowSha = row?.sha256 ? String(row.sha256).toLowerCase() : "";
+  if (rowSha)
+    found.push({ source: row.kind === "checksum-file" ? "sums" : "manifest", sha256: rowSha });
+  const release = asset ? releaseDigestOf(asset) : "";
+  if (release) found.push({ source: "release", sha256: release });
+  const conflict =
+    Boolean(row?.checksumConflict) || found.some((f) => f.sha256 !== (found[0] || {}).sha256);
+  if (conflict) return { sha256: null, source: "", conflict: true };
+  return found[0]
+    ? { ...found[0], conflict: false }
+    : { sha256: null, source: "", conflict: false };
+}
+
+/** The published SHA-256 for one asset name, when the release carries one (see checksumInfo). */
+const expectedChecksum = (manifest, name, asset = null) =>
+  checksumInfo(manifest, name, asset).sha256;
+
+/** A tag as URL path segments: a "/" inside the tag stays a separator, every other character is encoded. */
+const tagPath = (tag) => String(tag).split("/").map(encodeURIComponent).join("/");
+
+/** Does this look like a FRIDAY build identifier (four-part, SemVer or a test iteration)? */
+function fridayVersionParses(value) {
+  return /^v?\d+(?:\.\d+){1,3}(?:[-+][0-9A-Za-z.-]+)?$/.test(String(value).trim());
+}
 
 /** Which remote ref is current, and is it different from what is installed? */
 /** A check that reached GitHub clears every trace of an earlier failure: the page then never says "last check failed". */
@@ -1158,23 +1443,65 @@ async function checkUpdate(root, override = {}) {
     const list = await api(cfg, `/repos/${cfg.repo}/releases?per_page=100`);
     if (!list.ok) return list;
     let rows = Array.isArray(list.body) ? list.body : [];
+    // What this check was read from, for the panel: the API or the github.com pages, and the limit it met.
+    const reads = [list];
+    // A page that could not be read leaves the answer incomplete: never "nothing is published" on a guess.
+    let incomplete = false;
     // Many TEST prereleases can push every release of this channel off page 1 (100 rows): read the next pages
     // (ETag-cached, a 304 costs no request budget) until this channel shows one, at most three pages in all.
     for (let page = 2; page <= 3 && rows.length >= (page - 1) * 100; page += 1) {
       if (rows.some((r) => !r.draft && isTestRelease(r) === wantTest)) break;
       const more = await api(cfg, `/repos/${cfg.repo}/releases?per_page=100&page=${page}`);
-      if (!more.ok || !Array.isArray(more.body) || !more.body.length) break;
+      if (!more.ok) {
+        incomplete = true;
+        break;
+      }
+      if (!Array.isArray(more.body) || !more.body.length) break;
+      reads.push(more);
       rows = rows.concat(more.body);
     }
-    // Stable channel, no stable release in the pages read: GitHub's own "latest release" answer is the newest
-    // non-prerelease, non-draft one, a single cheap read that no pile of test builds can push out of view.
-    if (!wantTest && !rows.some((r) => !r.draft && isTestRelease(r) === false)) {
+    // A feed row whose pre-release state could not be confirmed is never offered as an official release.
+    const confirmed = (r) => !r.prereleaseUnknown;
+    // Stable channel, no confirmed stable release in the rows read: GitHub's own "latest release" answer is the
+    // newest non-prerelease, non-draft one, a single cheap read that no pile of test builds can push out of view
+    // (it has a github.com twin, so it answers under the API limit too).
+    if (!wantTest && !rows.some((r) => !r.draft && confirmed(r) && isTestRelease(r) === false)) {
       const latest = await api(cfg, `/repos/${cfg.repo}/releases/latest`);
       if (latest.ok && latest.body && latest.body.tag_name && !latest.body.draft) {
-        rows = rows.concat([latest.body]);
+        reads.push(latest);
+        rows = rows
+          .filter((r) => r.tag_name !== latest.body.tag_name)
+          .concat([{ ...latest.body, prerelease: false }]);
+      } else if (latest.status !== 404) {
+        // Neither road could say which release is the newest official one: a failure with Retry, not "none".
+        return {
+          ok: false,
+          retryable: true,
+          status: latest.status || 0,
+          error: `Could not confirm the newest official release (${String(latest.error || "no answer").slice(0, 160)}). Press Retry.`,
+        };
+      } else if (incomplete || rows.some((r) => !r.draft && r.prereleaseUnknown)) {
+        return {
+          ok: false,
+          retryable: true,
+          status: 0,
+          error:
+            "Could not confirm the newest official release (GitHub pages answered only in part). Press Retry.",
+        };
       }
     }
-    const published = rows.filter((r) => !r.draft);
+    const readInfo = {
+      source: reads.some((r) => r.viaWeb) ? "github-web" : "github-api",
+      ...(reads.some((r) => r.viaWeb) ? { viaWeb: true } : {}),
+      ...(reads.find((r) => r.rateLimitedUntil)
+        ? { rateLimitedUntil: reads.find((r) => r.rateLimitedUntil).rateLimitedUntil }
+        : {}),
+      ...(reads.find((r) => r.tokenIgnored)
+        ? { tokenIgnored: true, tokenWarning: reads.find((r) => r.tokenIgnored).tokenWarning }
+        : {}),
+      ...(list.rate ? { rate: list.rate } : {}),
+    };
+    const published = rows.filter((r) => !r.draft && (confirmed(r) || isTestRelease(r)));
     // "Newest" is a BUILD ordering, not a publish date: 1.3.1 < 1.3.2-test.1 <
     // 1.3.2-test.2 < 1.3.2. Re-publishing an older iteration later can never
     // make it the offered update. The date only breaks exact ties.
@@ -1216,7 +1543,7 @@ async function checkUpdate(root, override = {}) {
         manifest,
         manifestStatus,
         verified: Boolean(manifest),
-        files: describeFiles(assets, `${API}/repos/${cfg.repo}/zipball/${encodeURIComponent(ref)}`),
+        files: describeFiles(assets, `${API}/repos/${cfg.repo}/zipball/${tagPath(ref)}`),
         requiresChannelSwitch: true,
       };
     };
@@ -1244,6 +1571,7 @@ async function checkUpdate(root, override = {}) {
           : "No official release has been published yet.",
         notes: "",
         otherChannel,
+        ...readInfo,
       };
     }
     const ref = body.tag_name;
@@ -1258,7 +1586,11 @@ async function checkUpdate(root, override = {}) {
     // TEST → newer TEST, TEST → the official build of the same line and
     // OFFICIAL → newer OFFICIAL are all upgrades; the same build, an older
     // iteration or an older line never is.
-    const current = String(cfg.currentVersion || "").trim();
+    const currentRaw = String(cfg.currentVersion || "").trim();
+    // A running version that is not a FRIDAY version (unreadable) cannot be ordered against a release: the
+    // installed-ref rule decides and the answer says so, instead of announcing every release as newer forever.
+    const currentReadable = Boolean(currentRaw) && fridayVersionParses(currentRaw);
+    const current = currentReadable ? currentRaw : "";
     const compared = current ? compareBuilds(ref, current) : 1;
     const newer = current ? compared > 0 : ref !== appliedRef;
 
@@ -1280,16 +1612,25 @@ async function checkUpdate(root, override = {}) {
       shortRef: ref,
       version: String(ref || "").replace(/^v/i, ""),
       currentVersion: current || null,
+      ...(currentRaw && !currentReadable ? { currentVersionUnreadable: true } : {}),
+      ...readInfo,
       title: body.name || ref,
       notes: body.body || "",
       at: Date.parse(body.published_at || "") || Date.now(),
       author: body.author?.login || "",
-      zipUrl: `${API}/repos/${cfg.repo}/zipball/${encodeURIComponent(ref)}`,
-      assets,
+      zipUrl: `${API}/repos/${cfg.repo}/zipball/${tagPath(ref)}`,
+      assets: assets.map((a) => {
+        const info = checksumInfo(manifest, a.name, a);
+        return {
+          ...a,
+          digestSource: info.source,
+          ...(info.conflict ? { checksumConflict: true } : {}),
+        };
+      }),
       manifest,
       manifestStatus: mainManifest.status,
-      verified: Boolean(manifest),
-      files: describeFiles(assets, `${API}/repos/${cfg.repo}/zipball/${encodeURIComponent(ref)}`),
+      verified: Boolean(manifest) || assets.some((a) => a.releaseDigest),
+      files: describeFiles(assets, `${API}/repos/${cfg.repo}/zipball/${tagPath(ref)}`),
       updateAvailable: newer && ref !== appliedRef,
       appliedRef,
       otherChannel,
@@ -1336,7 +1677,43 @@ async function checkUpdate(root, override = {}) {
     updateAvailable: ref !== installedRef,
     appliedRef: installedRef,
     ...(gitHead ? { gitCheckout: true } : {}),
+    source: head.viaWeb ? "github-web" : "github-api",
+    ...(head.viaWeb ? { viaWeb: true } : {}),
+    ...(head.rateLimitedUntil ? { rateLimitedUntil: head.rateLimitedUntil } : {}),
+    ...(head.tokenIgnored ? { tokenIgnored: true, tokenWarning: head.tokenWarning } : {}),
+    ...(head.rate ? { rate: head.rate } : {}),
   };
+}
+
+/**
+ * The ordered official addresses of a source archive of a tag or commit: a saved token reads the API zipball first,
+ * then github.com and codeload without it; no token reads github.com, codeload (no API quota), then the API.
+ */
+function sourceArchiveSources(cfg, ref, opts = {}) {
+  const repo = cfg.repo;
+  const isCommit = /^[a-f0-9]{40}$/i.test(ref);
+  // A branch name (scripts/update-root.cjs, a folder without .git) lives under refs/heads/; a tag under refs/tags/.
+  const kind = isCommit ? "" : opts.branch ? "refs/heads/" : "refs/tags/";
+  const hosts = {
+    web: "https://github.com",
+    codeload: "https://codeload.github.com",
+    api: API,
+    ...(opts.hosts || {}),
+  };
+  const ghUrl = `${hosts.web}/${repo}/archive/${kind}${tagPath(ref)}.zip`;
+  const codeload = `${hosts.codeload}/${repo}/zip/${kind}${tagPath(ref)}`;
+  const apiZip = `${hosts.api}/repos/${repo}/zipball/${tagPath(ref)}`;
+  return cfg.token
+    ? [
+        { url: apiZip, token: cfg.token },
+        { url: ghUrl, token: "" },
+        { url: codeload, token: "" },
+      ]
+    : [
+        { url: ghUrl, token: "" },
+        { url: codeload, token: "" },
+        { url: apiZip, token: "" },
+      ];
 }
 
 /** The commit a Git checkout is on, or "" when this folder is not one. */
@@ -1361,14 +1738,16 @@ async function pullUpdate({ root, importer, ref, onProgress = () => {} }) {
 
   onProgress({ phase: "Downloading from GitHub" });
   // A public repository read without a token goes through github.com, which does not use the 60-an-hour API budget.
-  const url = cfg.token
-    ? `${API}/repos/${cfg.repo}/zipball/${encodeURIComponent(target)}`
-    : `https://github.com/${cfg.repo}/archive/${encodeURIComponent(target)}.zip`;
+  // A saved token reads the API zipball first (the only one a private repository serves); a stale token or a
+  // limit hands over at once to the token-free archive addresses.
+  const sources = sourceArchiveSources(cfg, target);
   const download = await importer.downloadArchive({
     root,
-    url,
+    url: sources[0].url,
+    alternates: sources.slice(1),
+    expectedCommit: /^[a-f0-9]{40}$/i.test(String(target)) ? String(target) : "",
     name: `github-${cfg.repo.replace("/", "-")}-${String(target).slice(0, 12)}`,
-    token: cfg.token || undefined,
+    token: sources[0].token || undefined,
     // The archive has no Content-Length: the last one's size makes the bar honest (marked estimated).
     estimatedBytes: Number(cfg.sourceZipBytes) || 0,
     onProgress,
@@ -1624,11 +2003,11 @@ async function downloadInstaller({
 } = {}) {
   if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
   const cfg = updateCfg(readConfig(root));
-  const downloadUrl = assetDownloadUrl(
-    { url, apiUrl, id: assetId, name, bytes: expectedBytes },
-    normalizeRepo(repo || cfg.repo),
-    cfg.token || "",
-  );
+  const sourceAsset = { url, apiUrl, id: assetId, name, bytes: expectedBytes };
+  const sources = assetSources(sourceAsset, normalizeRepo(repo || cfg.repo), cfg.token || "");
+  const downloadUrl =
+    sources[0]?.url ||
+    assetDownloadUrl(sourceAsset, normalizeRepo(repo || cfg.repo), cfg.token || "");
   if (!downloadUrl) return { ok: false, error: "This release does not publish an installer." };
 
   // FRIDAY Test keeps its installers in its own profile folder: `updatesRoot` is that product folder.
@@ -1651,7 +2030,17 @@ async function downloadInstaller({
       const sizeOk = !expectedBytes || size === Number(expectedBytes);
       if (sizeOk && size >= 1024 && !looksLikeHtmlFile(file)) {
         const digest = await sha256FileAsync(file);
-        if (!expected || digest.toLowerCase() === String(expected).toLowerCase()) {
+        // Reuse only what is proven: the published digest, or the digest recorded when this very file was verified.
+        let remembered = "";
+        try {
+          remembered = fs.readFileSync(`${file}.sha256`, "utf8").trim().toLowerCase();
+        } catch {
+          remembered = "";
+        }
+        const proven = expected
+          ? digest.toLowerCase() === String(expected).toLowerCase()
+          : Boolean(remembered) && digest.toLowerCase() === remembered;
+        if (proven) {
           onProgress({ phase: "Installer ready", percent: 100, state: "STAGED" });
           return {
             ok: true,
@@ -1710,7 +2099,8 @@ async function downloadInstaller({
     const got = await run({
       url: downloadUrl,
       dest: file,
-      token: cfg.token || "",
+      token: sources[0] ? sources[0].token : tokenForUrl(downloadUrl, cfg.token || ""),
+      alternates: sources.slice(1),
       expectedBytes: Number(expectedBytes) || 0,
       // Four to eight ranged connections when the storage host allows ranges; one stream otherwise.
       segments: true,
@@ -1733,9 +2123,15 @@ async function downloadInstaller({
         ...(got.status ? { status: got.status } : {}),
         ...(got.cancelled ? { cancelled: true } : {}),
         ...(got.resumable ? { resumable: true } : {}),
+        ...(got.sourcesTried ? { sourcesTried: got.sourcesTried } : {}),
       };
     }
     const digest = validatedDigest || (await sha256FileAsync(got.file));
+    try {
+      fs.writeFileSync(`${got.file}.sha256`, digest);
+    } catch {
+      /* the file is simply downloaded again next time */
+    }
     // Remember this installer's block map: the next release can then be fetched
     // as a difference against it.
     if (nextMap) saveBlockMapSidecar(got.file, nextMap.raw);
@@ -1748,6 +2144,7 @@ async function downloadInstaller({
       verified: Boolean(expected) && digest.toLowerCase() === String(expected).toLowerCase(),
       attempts: got.attempts,
       resumed: Boolean(got.resumed),
+      ...(got.source ? { source: got.source, sourcesTried: got.sourcesTried } : {}),
     };
   } catch (error) {
     return { ok: false, error: String(error.message || error) };
@@ -1978,6 +2375,11 @@ module.exports = {
   manifestCache,
   looksLikeHtmlFile,
   assetDownloadUrl,
+  assetSources,
+  tokenForUrl,
+  tagPath,
+  sourceArchiveSources,
+  isGithubApiUrl,
   downloadHeaders,
   installerAsset,
   downloadInstaller,
@@ -1991,6 +2393,8 @@ module.exports = {
   publicConfig,
   testConnection,
   testUpdateSource,
+  checkToken,
+  probeToken,
   classifyAsset,
   describeFiles,
   updateCfg,
@@ -2014,6 +2418,8 @@ module.exports = {
   readReleaseManifest,
   parseChecksumFile,
   expectedChecksum,
+  checksumInfo,
+  releaseDigestOf,
   isTestRelease,
   normalizeUpdateChannel,
   configFile,

@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { createRequire } from "node:module";
+import { updatesSource } from "./helpers/updates-source";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -389,10 +390,7 @@ describe("the installed app merges content only", () => {
       'githubCancelDownload: () => ipcRenderer.invoke("github:cancel-download")',
     );
     expect(BRIDGE).toContain("export const githubCancelDownload");
-    const panel = fs.readFileSync(
-      path.join(root, "src/components/friday/settings/GithubUpdates.tsx"),
-      "utf8",
-    );
+    const panel = updatesSource();
     expect(panel).toContain("githubCancelDownload()");
   });
 });

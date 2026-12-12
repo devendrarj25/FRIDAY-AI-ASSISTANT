@@ -141,7 +141,7 @@ describe("verify-build does not pass vacuously", () => {
       source.indexOf("The product name, publisher and version of the EXE"),
     );
     const head = catchBlock.slice(0, catchBlock.indexOf("const buffer = fs.readFileSync(exe)"));
-    expect(head).toMatch(/if \(strict\)[\s\S]*failed\+\+;[\s\S]*else[\s\S]*identity check skipped/);
+    expect(head).toMatch(/if \(strict\)[\s\S]*failed\+\+;[\s\S]*else[\s\S]*identity check not run/);
     // the pipeline hands --strict down from its own flag
     const pipeline = fs.readFileSync(path.join(ROOT, "scripts/build-pipeline.cjs"), "utf8");
     expect(pipeline).toMatch(/if \(options\.strict\) verifyArgs\.push\("--strict"\)/);
@@ -364,7 +364,7 @@ describe("verify-build checks what the build was made from", () => {
       const dir = miniCheckout();
       try {
         const out = flat(verify(dir, "portable").text);
-        expect(out).toContain("build-info check skipped");
+        expect(out).toContain("build-info check not run");
         expect(out).not.toContain("BUILD-INFO");
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });

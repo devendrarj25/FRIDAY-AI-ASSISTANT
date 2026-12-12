@@ -640,7 +640,12 @@ function probeInstalledApp() {
     capability: ["windows-exe"],
     optional: true,
     health: exe ? "ready" : "missing",
-    detail: win ? null : "Windows only — not applicable on this platform",
+    // The installer is made by the build, not fetched by the Install Manager: the row names its own command.
+    detail: win
+      ? exe
+        ? null
+        : "run npm run build:win, then install the FRIDAY-Setup.exe it makes"
+      : "Windows only — not applicable on this platform",
   });
 }
 
@@ -875,7 +880,7 @@ module.exports = {
 
 /**
  * The printed rows of the registry. Every component, or (compact) only those that are not ready followed by one count line:
- * `[FRIDAY] 14 components ready, 1 for later, installed on request in Install Manager`. Pure.
+ * `[FRIDAY] 14 components ready, 1 for later (the command for each is on its row above)`. Pure.
  */
 function registryLines(registry, { compact = false } = {}) {
   const lines = [];
@@ -889,13 +894,20 @@ function registryLines(registry, { compact = false } = {}) {
         : c.optional
           ? "later   "
           : c.health.toUpperCase().padEnd(8);
+    // Each later item says how it is made: its own command when it has one (the interface bundle and the installer come from
+    // the build), the Install Manager only for the rest.
+    const own = c.detail && /\b(?:run|npm|node)\b/i.test(c.detail);
+    const how =
+      compact && c.health !== "ready" && c.optional && !own
+        ? `${c.detail ? "; " : " — "}install it in FRIDAY > Install Manager`
+        : "";
     lines.push(
-      `[FRIDAY] ${mark} ${c.label}${c.version ? ` ${c.version}` : ""}${c.detail ? ` — ${c.detail}` : ""}`,
+      `[FRIDAY] ${mark} ${c.label}${c.version ? ` ${c.version}` : ""}${c.detail ? ` — ${c.detail}` : ""}${how}`,
     );
   }
   if (compact)
     lines.push(
-      `[FRIDAY] ${ready.length} components ready${later.length ? `, ${later.length} for later, installed on request in Install Manager (listed above)` : ""}`,
+      `[FRIDAY] ${ready.length} components ready${later.length ? `, ${later.length} for later (the command for each is on its row above)` : ""}`,
     );
   return lines;
 }
@@ -907,10 +919,21 @@ if (require.main === module) {
   // Vite build on a bundle that the pack step rebuilds. Pass --with-renderer
   // when Doctor/Install Manager should compile the interface now.
   const skipRenderer = command === "repair" && !process.argv.includes("--with-renderer");
-  const registry =
-    command === "repair"
-      ? repairAll({ skip: skipRenderer ? ["renderer"] : [] }).registry
-      : refreshRegistry();
+  let repaired = null;
+  if (command === "repair") repaired = repairAll({ skip: skipRenderer ? ["renderer"] : [] });
+  const registry = repaired ? repaired.registry : refreshRegistry();
+  // What the repair really did, for Doctor's table (a step that repaired nothing is KEPT, one that did is DONE).
+  if (repaired) {
+    try {
+      require("./verified-stamp.cjs").tally("registry", {
+        installed: repaired.results.filter((item) => item.ok).length,
+        kept: registry.components.filter((item) => item.health === "ready").length,
+        failed: repaired.results.filter((item) => !item.ok).length,
+      });
+    } catch {
+      /* the tally is a courtesy */
+    }
+  }
   // Doctor's step 9 prints what needs a look and one count; every row is FRIDAY_VERBOSE=1, --verbose, or `report`.
   const compact =
     command === "repair" &&

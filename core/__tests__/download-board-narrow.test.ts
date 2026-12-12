@@ -133,9 +133,7 @@ describe("the ALL line and the rows of one console width", () => {
 
   it("an id longer than its column is cut in the middle, never at the end", () => {
     const text = board.renderRow({ id: "hinglish-ear-large-v3-extra", state: "queued" }, 16, 80);
-    expect(text.split("[")[0]).toMatch(
-      /^hinglis….*xtra\s*$|^hingli….*extra\s*$|^hinglish….*xtra\s*$/,
-    );
+    expect(text.split("[")[0]).toMatch(/^hinglish-?….*extra\s*$/);
     expect(text).toContain("…");
   });
 

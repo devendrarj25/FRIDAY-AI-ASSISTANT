@@ -21,6 +21,8 @@ const probeErrors = { nvidiaSmi: null, cuda: null, videoController: null };
 
 const GB = 1024 * 1024 * 1024;
 const toGb = (bytes) => Math.round((bytes / GB) * 10) / 10;
+/** Disk sizes are decimal GB (1e9 bytes), the one unit every printed size and every floor uses; memory stays in GiB through toGb. */
+const toDiskGb = (bytes) => Math.round((bytes / 1e9) * 10) / 10;
 const MIB = 1024 * 1024;
 
 // Win32_VideoController.AdapterRAM is a 32-bit number: any card with 4 GB or more reports 4 GB (or a wrapped,
@@ -205,8 +207,8 @@ function parseLogicalDisks(text) {
         letter: String(row.DeviceID),
         label: row.VolumeName ? String(row.VolumeName) : "",
         fileSystem: row.FileSystem ? String(row.FileSystem) : "",
-        totalGb: toGb(total),
-        freeGb: toGb(Number.isFinite(free) ? free : 0),
+        totalGb: toDiskGb(total),
+        freeGb: toDiskGb(Number.isFinite(free) ? free : 0),
         usedPercent: Math.round(((total - (Number.isFinite(free) ? free : 0)) / total) * 100),
       };
     })
@@ -530,8 +532,8 @@ function diskFor(root) {
     const stat = fs.statfsSync(target);
     return {
       path: target,
-      freeGb: toGb(Number(stat.bavail) * Number(stat.bsize)),
-      totalGb: toGb(Number(stat.blocks) * Number(stat.bsize)),
+      freeGb: toDiskGb(Number(stat.bavail) * Number(stat.bsize)),
+      totalGb: toDiskGb(Number(stat.blocks) * Number(stat.bsize)),
     };
   } catch {
     return null;

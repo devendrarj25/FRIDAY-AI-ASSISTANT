@@ -171,6 +171,62 @@ function fitMiddle(text, width, { ellipsis = "…" } = {}) {
   return `${head}${mark}${tail}`;
 }
 
+/** A wheel's file name without `.whl` and its python/abi/platform tags (`torch-2.11.0+cu130`); any other id as it is. */
+function compactId(id) {
+  const value = String(id ?? "");
+  return /\.whl$/i.test(value)
+    ? value.replace(/\.whl$/i, "").replace(/-(?:cp|py|pp)\d[\w.]*-[^-]+-[^-]+$/i, "")
+    : value;
+}
+
+/**
+ * An id (a model, a file, a wheel) cut to `width` columns so the part that tells it from its neighbours stays: a wheel
+ * name loses `.whl` and its python/abi/platform tags (`torch-2.11.0+cu130-cp314-cp314-win_amd64.whl` is
+ * `torch-2.11.0+cu130`); any other name keeps about 60% from its start (the family) and 40% from its end (the quant or
+ * variant) around one `…`. `headShare` moves that split (0..1); `shortIds` uses it to keep a board's ids apart.
+ */
+function shortId(id, width, { headShare = 0.6 } = {}) {
+  let value = String(id ?? "");
+  if (displayWidth(value) <= width) return value;
+  value = compactId(value);
+  if (displayWidth(value) <= width) return value;
+  if (width < 2) return [...value].slice(0, Math.max(0, width)).join("");
+  const room = width - 1;
+  const chars = [...value];
+  const takeFrom = (list, budget) => {
+    const out = [];
+    let used = 0;
+    for (const char of list) {
+      const w = charWidth(char);
+      if (used + w > budget && w > 0) break;
+      out.push(char);
+      used += w;
+    }
+    return out;
+  };
+  const headRoom = Math.max(1, Math.min(room - 1, Math.round(room * headShare)));
+  const head = takeFrom(chars, headRoom).join("");
+  const tail = takeFrom(chars.slice().reverse(), room - displayWidth(head))
+    .reverse()
+    .join("");
+  return `${head}…${tail}`;
+}
+
+/** `id -> short` for every id of one board at `width`: ids that would print the same are re-cut with another split until they differ. */
+function shortIds(ids, width) {
+  const list = [...new Set(ids.map((id) => String(id ?? "")))];
+  const out = new Map(list.map((id) => [id, shortId(id, width)]));
+  for (const share of [0.5, 0.4, 0.3, 0.7, 0.8]) {
+    const seen = new Map();
+    for (const [id, text] of out) seen.set(text, [...(seen.get(text) || []), id]);
+    const clashes = [...seen.values()].filter((group) => group.length > 1);
+    if (!clashes.length) break;
+    for (const group of clashes)
+      for (const id of group) out.set(id, shortId(id, width, { headShare: share }));
+  }
+  return out;
+}
+
 const pad = (text, width, align) => {
   const gap = Math.max(0, width - displayWidth(text));
   return align === "right" ? `${" ".repeat(gap)}${text}` : `${text}${" ".repeat(gap)}`;
@@ -550,6 +606,9 @@ module.exports = {
   charWidth,
   fit,
   fitMiddle,
+  shortId,
+  shortIds,
+  compactId,
   wrap,
   wrapLines,
   cellText,

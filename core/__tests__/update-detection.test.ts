@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { describeTransfer } from "../../src/lib/friday/github-updates";
+import { updatesSource } from "./helpers/updates-source";
 
 const require_ = createRequire(import.meta.url);
 const src = (rel: string) =>
@@ -64,7 +65,7 @@ describe("the repository stays connected across a restart", () => {
   });
 
   it("asks GitHub itself when the panel opens before the start-up reconnect finished", () => {
-    const panel = src("src/components/friday/settings/GithubUpdates.tsx");
+    const panel = updatesSource();
     expect(panel).toContain('snapshot.state === "unknown"');
   });
 
@@ -189,7 +190,7 @@ describe("the download shows size, speed and time left", () => {
   });
 
   it("draws it under the bar for the installer, the source zip and packs", () => {
-    const panel = src("src/components/friday/settings/GithubUpdates.tsx");
+    const panel = updatesSource();
     expect(panel).toContain("describeTransfer(progress)");
     // Speed and ETA are drawn by describeTransfer (speedBps, etaSeconds) in the page bar and the global dialog.
     expect(src("src/lib/friday/github-updates.ts")).toContain("progress.speedBps");
@@ -211,7 +212,7 @@ describe("the new installer is fetched ahead of time, and only fetched", () => {
     expect(sync.readConfig(root).autoDownload).toBe(true);
     await sync.writeConfig(root, { repo: "o/r", autoDownload: false });
     expect(sync.readConfig(root).autoDownload).toBe(false);
-    const panel = src("src/components/friday/settings/GithubUpdates.tsx");
+    const panel = updatesSource();
     expect(panel).toContain("Download new versions in the background");
     // The switch flips the newest saved value through the ordered writer (a quick second press still counts).
     expect(panel).toContain('flip("autoDownload")');
@@ -242,8 +243,6 @@ describe("the new installer is fetched ahead of time, and only fetched", () => {
     expect(src("src/lib/friday/notification-wiring.ts")).toContain(
       "Downloaded and checked in the background",
     );
-    expect(src("src/components/friday/settings/GithubUpdates.tsx")).toContain(
-      "The installer is already downloaded and checked",
-    );
+    expect(updatesSource()).toContain("The installer is already downloaded and checked");
   });
 });

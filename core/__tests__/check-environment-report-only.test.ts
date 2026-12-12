@@ -19,7 +19,7 @@ const probes = require_(path.join(root, "scripts/doctor-probes.cjs")) as {
 describe("the report-only line", () => {
   it("names the command that finishes the open items, once, and says nothing was installed", () => {
     const line = probes.reportOnlyLine({ open: 3, fix: false });
-    expect(line).toContain("3 open item(s)");
+    expect(line).toContain("3 open items");
     expect(line).toContain("npm run doctor");
     expect(line).toMatch(/nothing was (downloaded|installed)/i);
     expect(line.split("\n")).toHaveLength(1);

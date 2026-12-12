@@ -338,7 +338,7 @@ export function ReleaseListView(props: ReleaseListViewProps) {
               ? "No official release is published"
               : "No release is published yet"
         }
-        hint="Releases appear here as soon as the repository publishes one. Check the repository address and, for a private repository, the read-only token above."
+        hint="Releases appear here as soon as the repository publishes one. Check the repository address and, for a private repository, the read-only token (Repository and token tab)."
         action={
           <Button variant="outline" size="sm" disabled={props.busy} onClick={props.onRetry}>
             Refresh the list

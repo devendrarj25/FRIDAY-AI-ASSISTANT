@@ -110,9 +110,10 @@ function colorize(line) {
   const stage = /^(\[FRIDAY\]) (doctor|build) (\d+)\/(\d+): (.*)$/.exec(text);
   if (stage) {
     const [, stageTag, name, n, total, title] = stage;
-    // The same bar as the setup head (setup-windows.ps1 Write-Stage): up to 24 cells, what the line has left after the words.
-    const words = `${stageTag} ${name} ${n}/${total}  ${title}`;
-    const cells = Math.min(24, lineWidth() - displayWidth(words));
+    // The same bar as the setup head (setup-windows.ps1 Write-Stage): 24 cells for every step, fewer only when the console
+    // is too narrow for the words in front of it. The length of the title never shortens it: a long title wraps instead.
+    const words = `${stageTag} ${name} ${n}/${total}  `;
+    const cells = Math.min(24, lineWidth() - displayWidth(words) - 1);
     if (cells < 4) return `${dim(stageTag)} ${boldCyan(`${name} ${n}/${total}`)} ${bold(title)}`;
     const bar = solidBarOf(Number(n) / Math.max(1, Number(total)), cells, "running");
     return `${dim(stageTag)} ${boldCyan(`${name} ${n}/${total}`)} ${bar} ${bold(title)}`;
@@ -643,9 +644,10 @@ function summaryLine({
   plain = false,
   state = "done",
   width = 0,
+  sizeWord = "",
 }) {
   const took = clock(ms);
-  const size = sizeText(bytes);
+  const size = `${sizeWord}${sizeText(bytes)}`;
   const rate = Number(speed) > 0 ? ` · ${formatBytes(speed)}/s` : "";
   const word = state === "kept" ? "KEPT" : state === "updated" ? "UPDATED" : "DONE";
   const detail = `  ${word} in ${took}${size ? ` · ${size}` : ""}${size ? rate : ""}${sha ? " · sha256 ok" : ""}`;
@@ -679,6 +681,23 @@ function summaryLine({
 const MINUTE = 60_000;
 /** The growth of a step is a download speed only when it was measured over at least this long. */
 const MIN_SPEED_SPAN_MS = 2000;
+/** ...and only when that growth spans most of the step: resolving, unpacking and compiling around a short burst of disk writes is not download time. */
+const MIN_SPEED_SHARE = 0.6;
+/** No line this PC has reaches this rate over the network; a reading above it is a disk burst, not a speed. */
+const MAX_PLAUSIBLE_BPS = 120e6;
+/** Steps that unpack or install what they fetched: the folder growth is the installed size, never a download rate. */
+const INSTALL_KINDS = new Set(["pip", "npm-ci", "winget", "vendor-installer", "ollama-install"]);
+/**
+ * The closing speed of a step from the growth of its watched folders, in bytes per second; 0 when it cannot be told. Only a
+ * transfer step has one, only when the growth spans most of the step's time, and never above what a line can carry.
+ */
+function growthSpeed({ ms, bytes, first, last, kind }) {
+  if (INSTALL_KINDS.has(kind) || !first || !last) return 0;
+  const span = last - first.at;
+  if (span < MIN_SPEED_SPAN_MS || span < ms * MIN_SPEED_SHARE) return 0;
+  const speed = (bytes - first.bytes) / (span / 1000);
+  return speed > 0 && speed <= MAX_PLAUSIBLE_BPS ? speed : 0;
+}
 /**
  * The limits of a step, in one table. `idleMs`: no output, no growth in the watched folders and no CPU for this long
  * ends the step (the caller then tries the next source). `hardMs`: the longest the step may run at all. A model
@@ -908,6 +927,11 @@ const LIVE_CHILDREN = new Set();
  * upgrade removes the old Node.js and never installs the new one, and then `npm` is gone from the PC. */
 const PROTECTED_CHILDREN = new Set();
 const SHOW_CURSOR = `${ESC}?25h`;
+/** What a Ctrl+C keeps, said after the line that says where to continue. The cmd layer's own `Terminate batch job (Y/N)?` comes first or after; Y is the answer. */
+const STOP_KEPT_SETUP =
+  "Kept on this PC: finished steps and downloads. A partial download of an Ollama model, a wheel or a file continues from where it stopped. If Windows asks Terminate batch job (Y/N)?, answer Y.";
+const STOP_KEPT_OTHER =
+  "Kept on this PC: finished steps and downloads. A partial download continues from where it stopped when you run the same command again. If Windows asks Terminate batch job (Y/N)?, answer Y.";
 
 /**
  * Ctrl+C (and a closed console) end a step cleanly: the children are killed with their trees, the cursor is shown again,
@@ -955,11 +979,18 @@ function installTrapHandlers(
     const text = step
       ? `Ctrl+C: stopped safely, run npm run setup again, it continues at step ${step} (npm not found? powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\setup-windows.ps1)`
       : "Ctrl+C: stopped safely, nothing is left running";
+    const kept = step ? STOP_KEPT_SETUP : STOP_KEPT_OTHER;
     // The spinner row is erased and the cursor shown first: a frozen frame must not stay above the line.
     restoreConsole();
-    stream.write(
-      `${SHOW_CURSOR}\r${stream.isTTY ? "\x1b[K" : ""}\n${stream.isTTY ? yellow(text) : text}\n`,
-    );
+    const show = (line) => (stream.isTTY ? yellow(line) : line);
+    stream.write(`${SHOW_CURSOR}\r${stream.isTTY ? "\x1b[K" : ""}\n${show(text)}\n${show(kept)}\n`);
+    // Setup's own Ctrl+C line stays quiet when this one was printed: it reads this file.
+    try {
+      const mark = proc.env && proc.env.FRIDAY_STOP_NOTE_FILE;
+      if (mark) require("node:fs").writeFileSync(mark, "said\n");
+    } catch {
+      /* the mark only keeps the line from printing twice */
+    }
     exit(130);
   };
   const signals = [
@@ -1333,8 +1364,13 @@ function runLive({
           live.write(tint(line), kind === "err" ? process.stderr : stream);
       }
       // A step that finished at once and moved nothing needs no summary; one that moved bytes always has its closing row.
-      const span = growth.first && growth.last ? growth.last - growth.first.at : 0;
-      const speed = span >= MIN_SPEED_SPAN_MS ? (bytes - growth.first.bytes) / (span / 1000) : 0;
+      const speed = growthSpeed({
+        ms,
+        bytes,
+        first: growth.first,
+        last: growth.last,
+        kind: limit,
+      });
       live.stop(
         ms > 1500 || !ok || bytes > 0
           ? summaryLine({
@@ -1345,6 +1381,7 @@ function runLive({
               code: status,
               speed,
               plain: logMode,
+              ...(INSTALL_KINDS.has(limit) && bytes > 0 ? { sizeWord: "installed " } : {}),
             })
           : "",
       );
@@ -1526,6 +1563,8 @@ module.exports = {
   LogLine,
   Watchdog,
   STEP_LIMITS,
+  growthSpeed,
+  INSTALL_KINDS,
   limitsFor,
   tripMessage,
   killTree,

@@ -1195,6 +1195,8 @@ function hardwareProbeOptions() {
 const bootSteps = [];
 const activeChats = new Map();
 let kernelReady = false;
+// True while an update's health record failed only for a slow AI service start: the kernel-ready hook re-judges it.
+let lateHealthWatch = false;
 let kernelStartPromise = null;
 // Why the kernel is unavailable, so chat can say something actionable.
 let kernelFailure = "";
@@ -2608,6 +2610,10 @@ async function waitForKernel(timeoutMs = 20000, { fetchMs = 800 } = {}) {
         kernelHealthPhase = String(body?.phase || "");
         if (identity) {
           kernelReady = true;
+          if (lateHealthWatch) {
+            lateHealthWatch = false;
+            setTimeout(() => checkUpdateHealth(UPDATE_HEALTH_RETRIES + 1), 1000);
+          }
           kernelDownSince = 0;
           kernelHealthyAt = Date.now();
           kernelFailure = "";
@@ -10785,7 +10791,23 @@ async function confirmUpdateWorkLoss() {
   } catch {
     installJobs = 0;
   }
-  const work = updateSafety.runningWork({ finetune, downloads: modelJobs.size, installJobs });
+  let live = {};
+  try {
+    live = lifecyclePreview();
+  } catch {
+    live = {};
+  }
+  const work = updateSafety.runningWork({
+    finetune,
+    downloads: modelJobs.size,
+    installJobs,
+    assetDownloads: assetDownloads.size,
+    agents: live.agents || 0,
+    // chats and terminal runs are counted by the preview; downloads are already named above
+    tasks: live.tasks || 0,
+    auto: Boolean(live.auto && live.listening),
+    listening: Boolean(live.listening),
+  });
   if (await updateSafety.confirmWorkLoss({ work, ask: nativeUpdateAsk() })) return null;
   return {
     ok: false,
@@ -10882,7 +10904,8 @@ async function stageInstaller({ root, check, payload = {}, onProgress, signal })
           : "GitHub's rate limit is used up for now, so the release checksum list could not be read. Try again in a little while.",
     };
   }
-  const expected = githubSync.expectedChecksum(release?.manifest, asset.name);
+  const checksum = githubSync.checksumInfo(release?.manifest, asset.name, asset);
+  const expected = checksum.sha256;
   // electron-builder publishes <installer>.blockmap next to the installer.
   const blockmap = pool.find((a) => a.name === `${asset.name}.blockmap`) || null;
   const staged = await githubSync.downloadInstaller({
@@ -10910,7 +10933,9 @@ async function stageInstaller({ root, check, payload = {}, onProgress, signal })
       at: Date.now(),
     };
   }
-  return staged;
+  return staged?.ok
+    ? { ...staged, digestSource: checksum.source, checksumConflict: checksum.conflict }
+    : staged;
 }
 
 ipcMain.handle("github:download-installer", async (_e, payload) => {
@@ -11118,9 +11143,21 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
     root,
     "in-app",
     () => installDownloadedUpdate(root, payload),
-    { keepWhen: (result) => Boolean(result && result.ok && result.launched) },
+    {
+      keepWhen: (result) => Boolean(result && result.ok && result.launched),
+      // The lock now belongs to the launcher that runs Setup, so no second updater starts while Setup replaces the program.
+      handoffOf: (result) =>
+        result && Number.isInteger(result.handoffPid)
+          ? { pid: result.handoffPid, file: String(result.launched || "") }
+          : null,
+    },
   );
-  return outcome && outcome.busy ? { ok: false, error: outcome.message } : outcome;
+  if (outcome && outcome.busy) return { ok: false, error: outcome.message };
+  if (outcome && "handoffPid" in outcome) {
+    const { handoffPid: _pid, ...rest } = outcome;
+    return rest;
+  }
+  return outcome;
 });
 
 /** The shared update record (electron/update-record.cjs) gets one entry for an update this app handed over. */
@@ -11140,6 +11177,16 @@ async function installDownloadedUpdate(root, payload = {}) {
   });
   if (!staged.ok) return staged;
   const file = staged.file;
+  // Setup replaces the installed program. A source checkout started with `npm start` is not that program: it updates
+  // as a whole folder from GitHub (Settings > Updates > Update the whole folder).
+  if (!app.isPackaged && process.env.FRIDAY_ALLOW_UNPACKAGED_INSTALL !== "1") {
+    return {
+      ok: false,
+      unpackaged: true,
+      error:
+        "This FRIDAY runs from a source folder, not from an installed program, so Setup would not replace it. Use Settings > Updates > Update the whole folder instead.",
+    };
+  }
   // The record is spent only when the hand-over starts (below). A "Wait", a declined confirmation or a kernel or backup
   // failure leaves the file and its record, so the next Install does not download and hash it all again.
 
@@ -11189,6 +11236,29 @@ async function installDownloadedUpdate(root, payload = {}) {
     }
   }
 
+  // An older version over data a newer one changed is the owner's decision, asked by main itself: a flag the page sends
+  // is not a yes (the Setup guard against downgrades is switched off for this silent run).
+  const { compareBuilds: compareVersions } = require("./release-engine-loader.cjs").releaseEngine();
+  const isDowngrade =
+    !crossing &&
+    payload.acceptDowngrade === true &&
+    compareVersions(staged.version, productVersion()) <= 0;
+  if (isDowngrade) {
+    const approved = await updateSafety.approveInstall({
+      kind: "downgrade",
+      staged: { ...staged, currentVersion: productVersion() },
+      fromChannel: channel,
+      toChannel: targetChannel,
+      ask: nativeUpdateAsk(),
+    });
+    if (!approved) {
+      return {
+        ok: false,
+        declined: true,
+        error: "The older version was not confirmed, so nothing was changed.",
+      };
+    }
+  }
   sendApplyStep(1, "Verifying the installer", staged.version);
   const verified = await updateSafety.verifyArtifactAsync({
     file,
@@ -11200,7 +11270,7 @@ async function installDownloadedUpdate(root, payload = {}) {
     // newer (TEST 1.3.2-test.1 → Stable 1.3.2, or back); every other path
     // still refuses a downgrade.
     // The owner's explicit "Install this version" on an older release (acceptDowngrade) is the same deliberate act.
-    channelSwitch: crossing || payload.acceptDowngrade === true,
+    channelSwitch: crossing || isDowngrade,
   });
   if (!verified.ok) {
     stagedInstallerRecord = null; // a file that failed its checks is never offered again without a new download
@@ -11272,6 +11342,13 @@ async function installDownloadedUpdate(root, payload = {}) {
     root: home,
     version: staged.version,
     product,
+    extraBytes: (() => {
+      try {
+        return fs.statSync(file).size;
+      } catch {
+        return 0;
+      }
+    })(),
   });
   if (!backup.ok) {
     await resumeKernel("kernel resume after failed update backup");
@@ -11310,13 +11387,15 @@ async function installDownloadedUpdate(root, payload = {}) {
     await resumeKernel("kernel resume after the installer changed");
     return { ok: false, error: "The installer changed after it was checked, so it was not run." };
   }
+  let handoffChild = null;
   try {
     // Silent in-place update: no wizard, the data folder is reused, FRIDAY
     // reopens on the new version, and a failed install reopens the old one.
     const launch = updateSafety.installerLaunch({
       file,
       appExe: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath,
-      root,
+      // /D= only when the workspace root really holds the running program; otherwise Setup uses its registered folder.
+      root: updateSafety.installFolderFor({ execPath: process.execPath, root }),
       scriptDir: path.join(home, "updates"),
     });
     // Setup is never started directly: a refused Setup would then leave FRIDAY closed. No launcher, no update.
@@ -11342,6 +11421,7 @@ async function installDownloadedUpdate(root, payload = {}) {
         error: `The update could not be started (${started.error}). FRIDAY stays open and nothing was changed.`,
       };
     }
+    handoffChild = child;
     child.unref();
   } catch (error) {
     updateSafety.cancelInstall({ root: home });
@@ -11355,7 +11435,13 @@ async function installDownloadedUpdate(root, payload = {}) {
   });
   sendApplyStep(4, "Closing FRIDAY to install the update", staged.version);
   void life.requestShutdown("installer", { delayMs: 1200 });
-  return { ok: true, launched: file, backup: backup.backup, verified: verified.verified };
+  return {
+    ok: true,
+    launched: file,
+    backup: backup.backup,
+    verified: verified.verified,
+    handoffPid: handoffChild?.pid,
+  };
 }
 
 /**
@@ -11433,6 +11519,20 @@ async function installPortableUpdate({
         "The copied Portable file does not match the download, so it was not started.",
       );
     }
+    // The same health record a Setup update leaves: the new file counts as updated only when its AI service came up and
+    // its data migrations ran clean; a channel switch is applied by that check, not here.
+    const pendingRecord = updateSafety.beginInstall({
+      root: home,
+      product: updateProduct(),
+      version,
+      currentVersion: productVersion(),
+      installer: target,
+      backup: backup.backup,
+      sha256,
+      signed: verified?.signed ?? null,
+      channel: crossing ? targetChannel : null,
+    });
+    if (!pendingRecord.ok) throw new Error(pendingRecord.error);
     portableUpdate.beginUpdate({
       home,
       from: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath,
@@ -11454,11 +11554,11 @@ async function installPortableUpdate({
     if (!started.ok) throw new Error(`The new file could not be started (${started.error}).`);
     child.unref();
   } catch (error) {
+    updateSafety.cancelInstall({ root: home });
     portableUpdate.failUpdate({ home, reason: String(error?.message || error) });
     await resumeKernel("kernel resume after portable update launch failure");
     return { ok: false, error: String(error?.message || error) };
   }
-  if (crossing) githubSync.writeStoredConfig(root, { updateChannel: targetChannel });
   noteInAppUpdate(root, {
     version: String(version || ""),
     installerPath: target,
@@ -11548,6 +11648,140 @@ function updateStateSnapshot(ack) {
       : {}),
   };
 }
+
+/* ------------------------------------------------------------------ whole-folder update (root-update) --
+ * Settings > Updates > "Update the whole folder": the engine of `npm run update:root` run in a worker thread
+ * (electron/root-update.cjs). The owner's saved update token goes to that worker only, never to the renderer.
+ * Channels: root-update:status | check | apply | cancel | undo | retry-setup | snapshots | remove-snapshot |
+ * trust-folder, and the event stream root-update:progress. */
+const rootUpdater = require("./root-update.cjs").create({
+  getRoot: () => getWorkspaceRoot(),
+  getToken: (root) => githubSync.updateCfg(githubSync.readConfig(root)).token || "",
+  send: (channel, payload) => send(channel, payload),
+  resourcesDir: process.resourcesPath || "",
+});
+
+/** The owner's own yes, asked by main (a flag the page sends is not a yes). With no window the answer is no. */
+async function askOwner({ message, detail, yes }) {
+  const ask = nativeUpdateAsk();
+  if (!ask) return false;
+  try {
+    return (
+      (await ask({
+        type: "warning",
+        buttons: [yes, "Cancel"],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+        title: "FRIDAY update",
+        message,
+        detail,
+      })) === 0
+    );
+  } catch {
+    return false;
+  }
+}
+
+ipcMain.handle("root-update:status", async () => {
+  const status = await rootUpdater.status();
+  const cfg = getWorkspaceRoot() ? githubSync.readConfig(getWorkspaceRoot()) : {};
+  return {
+    ...status,
+    running: rootUpdater.running(),
+    packaged: app.isPackaged,
+    connected: { repo: String(cfg.repo || ""), branch: String(cfg.branch || "main") },
+  };
+});
+/**
+ * The repository and branch a folder update follows: the ones connected in Settings (a fork works the same), or the
+ * branch the owner picked. A remote the folder really has but that is not the connected one needs the owner's own yes.
+ */
+async function rootUpdateTarget(payload = {}) {
+  const root = getWorkspaceRoot();
+  const cfg = root ? githubSync.readConfig(root) : {};
+  const target = {
+    branch: String(payload.branch || "") || String(cfg.branch || "") || undefined,
+    remote: cfg.repo ? `https://github.com/${cfg.repo}` : undefined,
+  };
+  const other = String(payload.remote || "").trim();
+  if (other) {
+    const yes = await askOwner({
+      message: "Update from a different repository?",
+      detail: `This folder's origin is ${other}, not the repository connected in Settings (${cfg.repo || "none"}). Update from ${other}?`,
+      yes: "Use this repository",
+    });
+    if (!yes) return { declined: true };
+    target.remote = other;
+  }
+  return target;
+}
+
+ipcMain.handle("root-update:check", async (_e, payload = {}) => {
+  const target = await rootUpdateTarget(payload);
+  if (target.declined) return { ok: false, declined: true, error: "Nothing was changed." };
+  return rootUpdater.check(target);
+});
+ipcMain.handle("root-update:apply", async (_e, payload = {}) => {
+  const target = await rootUpdateTarget(payload);
+  if (target.declined) return { ok: false, declined: true, error: "Nothing was changed." };
+  if (payload.build === true) {
+    const yes = await askOwner({
+      message: "Update the folder and then build the EXE?",
+      detail:
+        "After the update FRIDAY runs npm run build:win in the FRIDAY folder. It takes several minutes and uses a lot of the CPU. Your data is not touched.",
+      yes: "Update and build",
+    });
+    if (!yes)
+      return {
+        ok: false,
+        declined: true,
+        error: "The build was not confirmed, so nothing was changed.",
+      };
+  }
+  const result = await rootUpdater.apply({
+    ...target,
+    keepLocal: payload.keepLocal === true,
+    discardLocal: payload.discardLocal === true && payload.keepLocal !== true,
+    switchBranch: payload.switchBranch === true,
+    build: payload.build === true,
+    source: payload.source === "github" || payload.source === "local" ? payload.source : undefined,
+    zip: typeof payload.zip === "string" ? payload.zip : undefined,
+  });
+  if (result && result.code === 0 && !result.upToDate) scheduleRescan(getWorkspaceRoot(), 300);
+  return result;
+});
+ipcMain.handle("root-update:cancel", () => rootUpdater.cancel());
+ipcMain.handle("root-update:undo", async (_e, payload = {}) => {
+  const yes = await askOwner({
+    message: "Take the last folder update back?",
+    detail:
+      "The sources go back to the commit they were at before the update. Your own files are kept: Git refuses to overwrite a changed file, and a data file that went missing is restored from the snapshot.",
+    yes: "Take it back",
+  });
+  if (!yes) return { ok: false, declined: true, error: "Nothing was changed." };
+  return rootUpdater.undo({ snapshot: String(payload.snapshot || "") });
+});
+ipcMain.handle("root-update:retry-setup", () => rootUpdater.retrySetup());
+ipcMain.handle("root-update:snapshots", () => rootUpdater.snapshots());
+ipcMain.handle("root-update:remove-snapshot", (_e, payload = {}) =>
+  rootUpdater.removeSnapshot(String(payload.name || "")),
+);
+ipcMain.handle("root-update:trust-folder", async () => {
+  const root = getWorkspaceRoot();
+  const yes = await askOwner({
+    message: "Let Git trust the FRIDAY folder?",
+    detail: `This runs git config --global --add safe.directory for this one folder:\n${root}\n\nIt changes your global Git settings (one line).`,
+    yes: "Trust this folder",
+  });
+  if (!yes) return { ok: false, declined: true, error: "Nothing was changed." };
+  return rootUpdater.trustFolder();
+});
+
+/** The token the owner saved for updates, judged by GitHub (scopes, expiry, requests left); never returns the token. */
+ipcMain.handle("github:token-test", (_e, override) =>
+  githubSync.checkToken(getWorkspaceRoot(), override || {}),
+);
 
 ipcMain.handle("github:rollback", async (_e, backup) => {
   // The kernel holds database/friday.sqlite3; restoring PROTECTED folders
@@ -11649,6 +11883,8 @@ async function stageInBackground(root, result) {
   try {
     const live = githubSync.readConfig(root);
     if (live.autoDownload === false) return;
+    // A metered or roaming line holds the big background download: the owner is told, and Download stays a button.
+    if (live.respectMetered !== false && routingHardwareFacts()?.network?.metered === true) return;
     if (result.testBuild || githubSync.normalizeUpdateChannel(live.updateChannel) === "test")
       return;
     if (installerDownload) return;
@@ -11871,7 +12107,8 @@ async function offerBootRecovery(root) {
   }
 }
 
-const UPDATE_HEALTH_RETRIES = 8;
+// The budget follows the AI service's own start budget plus a first-boot margin (runtime unpack, antivirus scan).
+const UPDATE_HEALTH_RETRIES = 12;
 const UPDATE_HEALTH_RETRY_MS = 15_000;
 let bootMigrationError = null;
 
@@ -11911,6 +12148,13 @@ function checkUpdateHealth(attempt = 0) {
       setTimeout(() => checkUpdateHealth(attempt + 1), UPDATE_HEALTH_RETRY_MS);
       return health;
     }
+    // The hand-over of the update lock ends here: the new version came up, or Setup was refused, or it failed.
+    if (["updated", "failed", "setup-not-run", "stable"].includes(health.state)) {
+      require("./update-record.cjs").clearHandoff(root);
+    }
+    // A failure caused only by a slow start is re-judged when the AI service comes up later (see the kernel-ready hook).
+    lateHealthWatch =
+      health.state === "failed" && /AI service did not start/i.test(health.message || "");
     if (health.state === "updated" && health.targetChannel) {
       // The channel the owner switched to is applied only now that the new version proved itself.
       githubSync.writeStoredConfig(root, { updateChannel: health.targetChannel });
@@ -12060,15 +12304,21 @@ app.whenReady().then(() => {
           // The owner hears how it ended, exactly as after a Setup update: "Update complete", or a failed offer.
           const done = settled.settled === "done";
           const home = updateHome(root);
-          updateSafety.recordPortableOutcome({
-            root: home,
-            product: updateProduct(),
-            ok: done,
-            from: settled.fromVersion,
-            to: settled.version,
-            backup: settled.backup,
-          });
-          if (done) {
+          // A pending health record means the health check decides "updated" (AI service up, migrations clean): the
+          // portable settle then only decides which file runs. Without one (an older record) it reports as before.
+          const healthDecides =
+            done && updateSafety.pendingUpdate(home, updateProduct())?.state === "installing";
+          if (!healthDecides) {
+            updateSafety.recordPortableOutcome({
+              root: home,
+              product: updateProduct(),
+              ok: done,
+              from: settled.fromVersion,
+              to: settled.version,
+              backup: settled.backup,
+            });
+          }
+          if (done && !healthDecides) {
             send("github:update-health", {
               ok: true,
               state: "updated",

@@ -461,6 +461,18 @@ contextBridge.exposeInMainWorld("friday", {
     ),
   githubRollback: (backup) => ipcRenderer.invoke("github:rollback", backup),
   githubRunPreviousInstaller: () => ipcRenderer.invoke("github:run-previous-installer"),
+  githubTokenTest: (override) => ipcRenderer.invoke("github:token-test", override),
+  // Update the whole FRIDAY folder from GitHub (the engine of `npm run update:root`, in a worker).
+  rootUpdateStatus: () => ipcRenderer.invoke("root-update:status"),
+  rootUpdateCheck: (payload) => ipcRenderer.invoke("root-update:check", payload),
+  rootUpdateApply: (payload) => ipcRenderer.invoke("root-update:apply", payload),
+  rootUpdateCancel: () => ipcRenderer.invoke("root-update:cancel"),
+  rootUpdateUndo: (payload) => ipcRenderer.invoke("root-update:undo", payload),
+  rootUpdateRetrySetup: () => ipcRenderer.invoke("root-update:retry-setup"),
+  rootUpdateSnapshots: () => ipcRenderer.invoke("root-update:snapshots"),
+  rootUpdateRemoveSnapshot: (payload) => ipcRenderer.invoke("root-update:remove-snapshot", payload),
+  rootUpdateTrustFolder: () => ipcRenderer.invoke("root-update:trust-folder"),
+  onRootUpdateProgress: on("root-update:progress"),
   // Source push — development only, and only when the owner asks for it.
   githubSourceStatus: () => ipcRenderer.invoke("github:source-status"),
   githubSourceSync: () => ipcRenderer.invoke("github:source-sync"),

@@ -5966,6 +5966,20 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
       const freeze = await loadPipFreeze(true);
       let probe = await probeTool(tool, freeze, await loadWingetList(true), root);
       let ok = jobSucceeded(code, action, probe);
+      // winget answered "already installed / nothing newer" but the probe finds no program: its link or package folder
+      // may only have appeared on PATH now. PATH is read once more (registry, WinGet Links and Packages) and the tool
+      // is probed again before a download is considered.
+      if (!ok && action !== "uninstall" && WINGET_BENIGN_CODES.has(code) && !probe.installed) {
+        emit({
+          id,
+          action,
+          phase: "Running",
+          line: `[${label}] ${exitCodeText(code)}, but ${tool.name || id} was not found; looking for it once more`,
+        });
+        await refreshProcessPath(root);
+        probe = await probeTool(tool, await loadPipFreeze(true), await loadWingetList(true), root);
+        ok = jobSucceeded(code, action, probe);
+      }
       // A tool just unpacked under <root>\runtime is on PATH from now on, for
       // FRIDAY's own terminal, agents and the kernel, without a restart.
       if (ok && action !== "uninstall") {
@@ -6115,9 +6129,10 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
       };
       // A copy winget does not manage (answered "not managed") is updated from the row's official download when the
       // data file has one; the installed copy stays if that cannot finish.
+      // The same when winget only says "nothing newer": its catalog lags the row's own official download (ExifTool).
       if (
         action === "update" &&
-        last.outsideWinget &&
+        (last.outsideWinget || last.upToDate) &&
         vendorSources.rowSpec(tool.id)?.download &&
         !vendorFeeds.hasFeed(tool.id)
       ) {
@@ -6215,7 +6230,11 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
         phase: "Running",
         line:
           pmCmd && !vendorFirst && !keptCurrent
-            ? `${pmMethodLabel(tool)} failed — falling back to the vendor installer at ${direct.url}`
+            ? `${pmMethodLabel(tool)} did not install it (${
+                last && WINGET_BENIGN_CODES.has(last.code) && !last.probe?.installed
+                  ? `${exitCodeText(last.code)}, but ${tool.name || id} was not found on this PC`
+                  : exitLabel(last)
+              }) — falling back to the vendor installer at ${direct.url}`
             : `downloading the vendor installer${tool.releaseTag ? ` ${tool.releaseTag}` : ""} from ${new URL(sources[0]).hostname}${sources.length > 1 ? ` (${sources.length - 1} more official source${sources.length > 2 ? "s" : ""} ready if it fails)` : ""}: ${sources[0]}`,
       });
       let file = null;

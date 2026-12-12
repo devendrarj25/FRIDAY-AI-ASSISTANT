@@ -288,7 +288,11 @@ describe("a PC without a usable GPU skips every GPU item with the plan's text", 
     const lines = result.lines.join("\n");
     expect(lines).not.toContain("hindi-vaani-ear");
     expect(lines).not.toMatch(/skipped|optional|offered|on demand/i);
-    expect(lines).toContain("speech tier T16: supertonic-3 -> windows-sapi");
+    // The voice is said in plain words: which voice speaks, what takes over, and what in this PC set the tier. No tier code.
+    expect(lines).toContain(
+      "speaking voice: supertonic-3 (FRIDAY Voice); windows-sapi (the Windows voice) takes over only if it cannot speak. This PC has 15 to 30 GB of memory, which sets the listening models, not the voice",
+    );
+    expect(lines).not.toMatch(/speech tier|\bT16\b|\bG6\b/);
     const gone = result.decisions.filter((row: { id: string }) =>
       ["indicf5", "indic-parler-tts", "gpu-speech-large"].includes(row.id),
     );

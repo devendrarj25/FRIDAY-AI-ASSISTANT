@@ -247,8 +247,8 @@ describe("build run log fixes (2026-11-11)", () => {
     const { readinessSkip } = require_(path.join(ROOT, "scripts/build-pipeline.cjs")) as {
       readinessSkip: (o: { caller: string }, env?: Record<string, string>) => string;
     };
-    expect(readinessSkip({ caller: "cmd" }, {})).toMatch(/^skipped:/);
-    expect(readinessSkip({ caller: "npm" }, {})).toMatch(/^skipped:/);
+    expect(readinessSkip({ caller: "cmd" }, {})).toMatch(/^not run:/);
+    expect(readinessSkip({ caller: "npm" }, {})).toMatch(/^not run:/);
     expect(readinessSkip({ caller: "cmd" }, { FRIDAY_BUILD_READINESS: "1" })).toBe("");
     for (const caller of ["pr-validation", "friday-release", "node", "ci"]) {
       expect(readinessSkip({ caller }, {})).toBe("");
@@ -351,8 +351,8 @@ describe("build run log fixes (2026-11-11)", () => {
     const { installerSmokeSkip } = require_(path.join(ROOT, "scripts/build-pipeline.cjs")) as {
       installerSmokeSkip: (o: { caller: string }, env?: Record<string, string>) => string;
     };
-    expect(installerSmokeSkip({ caller: "cmd" }, {})).toMatch(/^skipped:/);
-    expect(installerSmokeSkip({ caller: "npm" }, {})).toMatch(/^skipped:/);
+    expect(installerSmokeSkip({ caller: "cmd" }, {})).toMatch(/^not run:/);
+    expect(installerSmokeSkip({ caller: "npm" }, {})).toMatch(/^not run:/);
     expect(installerSmokeSkip({ caller: "cmd" }, { FRIDAY_BUILD_INSTALLER_SMOKE: "1" })).toBe("");
     for (const caller of ["pr-validation", "friday-release", "friday-test-build", "node"]) {
       expect(installerSmokeSkip({ caller }, {})).toBe("");

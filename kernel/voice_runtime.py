@@ -77,6 +77,14 @@ def find_named(name: str) -> Path | None:
     return None
 
 
+def _gb_text(size) -> str:
+    """Bytes as the one size text every FRIDAY console uses: decimal GB (1e9 bytes), one decimal."""
+    try:
+        return f"{float(size) / 1e9:.1f} GB"
+    except (TypeError, ValueError):
+        return "unknown"
+
+
 def disk_room(path: Path, need_bytes: int) -> dict:
     """True when the volume can hold ``need_bytes``. Unmeasured is not a pass."""
     try:
@@ -1594,9 +1602,9 @@ def check_lines() -> list[str]:
         lines.append("OPTIONAL memory unmeasured on this system")
     room = disk_room(voice_root(), SILERO_BYTES)
     if room["measured"] and room["ok"]:
-        lines.append(f"PASS disk free={room['free']}")
+        lines.append(f"PASS disk free={_gb_text(room['free'])}")
     elif room["measured"]:
-        lines.append(f"FAIL disk {room['reason']} free={room['free']}")
+        lines.append(f"FAIL disk {room['reason']} free={_gb_text(room['free'])}")
     else:
         lines.append("FAIL disk unmeasured")
     return lines

@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { updatesSource } from "./helpers/updates-source";
 
 const require = createRequire(import.meta.url);
 const credentials = require("../../electron/credentials.cjs");
@@ -67,16 +68,13 @@ describe("GitHub credential storage", () => {
       path.join(process.cwd(), "src/components/friday/settings/GeneralSettings.tsx"),
       "utf8",
     );
-    const updates = fs.readFileSync(
-      path.join(process.cwd(), "src/components/friday/settings/GithubUpdates.tsx"),
-      "utf8",
-    );
+    const updates = updatesSource();
     expect(general).toContain("githubSetConfig");
     expect(general).not.toContain('setField("githubToken")');
     expect(updates).toContain("githubSetConfig");
     // Settings → Updates has its own read-only credential; the plain token is Friday Hub's.
-    expect(updates).toContain("patch({ updateToken: token }");
-    expect(updates).toContain("patch({ updateToken: null }");
+    expect(updates).toMatch(/patch\(\{ updateToken: (c\.)?token \}/);
+    expect(updates).toMatch(/patch\(\{ updateToken: null \}/);
     expect(updates).not.toContain("patch({ token");
     expect(updates).not.toMatch(/next\.token\s*=/);
   });

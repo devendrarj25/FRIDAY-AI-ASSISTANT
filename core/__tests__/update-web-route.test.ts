@@ -35,10 +35,15 @@ function net(
   opts: { api?: number; web?: boolean; sums?: string | undefined } = {},
   seen: Seen = [],
 ) {
-  const reply = (status: number, body = "", headers: Record<string, string> = {}) => ({
+  const reply = (
+    status: number,
+    body = "",
+    headers: Record<string, string> = {},
+    finalUrl = "",
+  ) => ({
     ok: status >= 200 && status < 300,
     status,
-    url: "",
+    url: finalUrl,
     headers: { get: (n: string) => headers[n.toLowerCase()] ?? null },
     text: async () => body,
     json: async () => JSON.parse(body),
@@ -61,6 +66,8 @@ function net(
       throw new Error("fetch failed");
     }
     if (!opts.web) return reply(503);
+    if (url.endsWith("/releases/latest"))
+      return reply(200, "", {}, `https://github.com/${REPO}/releases/tag/v1.2.5.8`);
     if (url.endsWith("/releases.atom")) return reply(200, atom);
     if (url.includes("/expanded_assets/"))
       return reply(200, fragment(decodeURIComponent(url.split("/").pop()!)));
@@ -143,17 +150,52 @@ describe("the latest release of FRIDAY", () => {
     expect(got.error).toMatch(/Retry/);
   });
 
-  it("never uses the web route with a stored token (private repositories)", async () => {
+  it("never serves a private repository from the web: a stored token that GitHub limits stays an error", async () => {
     const seen: Seen = [];
-    const impl = net({ api: 403, web: true }, seen);
+    const auth: string[] = [];
+    const reply404 = (status: number, headers: Record<string, string> = {}) => ({
+      ok: false,
+      status,
+      url: "",
+      headers: { get: (n: string) => headers[n.toLowerCase()] ?? null },
+      text: async () => "{}",
+      json: async () => ({}),
+      body: null,
+    });
     vi.stubGlobal("fetch", async (u: string, i: any) => {
-      const { authorization, ...rest } = i?.headers || {};
-      void authorization;
-      return impl(u, { ...i, headers: rest });
+      seen.push(u);
+      if (i?.headers?.authorization) auth.push(u);
+      if (u.startsWith("https://api.github.com/"))
+        return reply404(403, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "9999999999" });
+      return reply404(404); // github.com shows a private repository to nobody
     });
     const got = await sync.api({ repo: REPO, token: "t" }, LIST);
     expect(got.ok).toBe(false);
-    expect(seen.some((u) => u.startsWith("https://github.com/"))).toBe(false);
+    expect(got.tokenIgnored).toBeUndefined();
+    // The token only ever went to the API host, never to github.com.
+    expect(auth.every((u) => u.startsWith("https://api.github.com/"))).toBe(true);
+  });
+
+  it("reads a PUBLIC repository without a stale stored token and says so (token kept, flagged)", async () => {
+    const seen: Seen = [];
+    const impl = net({ api: 200, web: true }, seen);
+    vi.stubGlobal("fetch", async (u: string, i: any) => {
+      if (i?.headers?.authorization && u.startsWith("https://api.github.com/")) {
+        return {
+          ok: false,
+          status: 401,
+          url: "",
+          headers: { get: () => null },
+          text: async () => JSON.stringify({ message: "Bad credentials" }),
+          json: async () => ({ message: "Bad credentials" }),
+          body: null,
+        };
+      }
+      return impl(u, i);
+    });
+    const got = await sync.api({ repo: REPO, token: "expired" }, LIST);
+    expect(got).toMatchObject({ ok: true, tokenIgnored: true });
+    expect(got.tokenWarning).toMatch(/rejected/);
   });
 });
 

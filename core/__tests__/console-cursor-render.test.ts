@@ -164,7 +164,7 @@ describe("the download board", () => {
     b.stop();
   });
 
-  it("the ALL percent never moves back when a real size replaces a guess, and is not 100% before every file is ready", () => {
+  it("the ALL percent follows the true share when a real size replaces a guess, only moves forward while the total holds, and is not 100% before every file is ready", () => {
     const { b, tick } = make();
     b.start([
       { id: "a", approxBytes: 100e6 },
@@ -173,9 +173,17 @@ describe("the download board", () => {
     tick(1000);
     b.update("a", { bytesDone: 50e6, bytesTotal: 0, progress: 50, speedMbps: 5 });
     const first = b.total().percent;
-    // The real size is far bigger than the guess: the share of this file falls, the bar of the step does not.
+    // The real size is far bigger than the guess: the step is further from done than the guess said, and the bar says so
+    // (the old high-water mark would have kept 25%; the true share is 50 of 500 MB).
+    expect(first).toBeCloseTo(0.25, 5);
     b.update("a", { bytesDone: 50e6, bytesTotal: 400e6, progress: 12.5, speedMbps: 5 });
-    expect(b.total().percent).toBeGreaterThanOrEqual(first);
+    expect(b.total().percent).toBeCloseTo(50e6 / 500e6, 5);
+    // While the total holds still the bar only moves forward, and a reading that steps back does not pull it back.
+    b.update("a", { bytesDone: 100e6, bytesTotal: 400e6, progress: 25, speedMbps: 5 });
+    const ahead = b.total().percent;
+    expect(ahead).toBeCloseTo(100e6 / 500e6, 5);
+    b.update("a", { bytesDone: 90e6, bytesTotal: 400e6, progress: 22.5, speedMbps: 5 });
+    expect(b.total().percent).toBeGreaterThanOrEqual(ahead);
     // A guess that was too small is not 100% while the file still arrives.
     const small = make();
     small.b.start([{ id: "x", approxBytes: 10e6 }]);

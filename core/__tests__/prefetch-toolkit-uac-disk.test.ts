@@ -124,7 +124,7 @@ describe("the UAC banner", () => {
     const { lines, jobs } = await run(["Git", "7-Zip", "ripgrep"]);
     const banner = lines.filter((line) => /administrator prompt/i.test(line));
     expect(banner).toHaveLength(1);
-    expect(banner[0]).toMatch(/\b2\b/);
+    expect(banner[0]).toMatch(/Git, 7-Zip may each show/);
     expect(banner[0]).toMatch(/administrator window/i);
     expect(jobs).toContain("Git");
     expect(lines.indexOf(banner[0]!)).toBeLessThan(
@@ -139,7 +139,7 @@ describe("the UAC banner", () => {
 
 describe("the disk check before the rows", () => {
   it("names the reason and fails the rows that no longer fit, without running them", async () => {
-    const { rows, text, jobs } = await run(["Git", "CMake", "Go"], { freeBytes: 1.2e9 });
+    const { rows, text, jobs } = await run(["Git", "CMake", "Go"], { freeBytes: 1.1e9 });
     expect(text).toMatch(/not enough disk space: needs [\d.]+ GB, [\d.]+ GB free/);
     const failed = rows.filter((row: { ok: boolean }) => !row.ok);
     expect(failed.length).toBeGreaterThan(0);

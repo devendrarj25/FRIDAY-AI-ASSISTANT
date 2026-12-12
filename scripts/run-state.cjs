@@ -88,12 +88,18 @@ function begin({ by = "run", runId, root, env = process.env, now } = {}) {
     if (!file) return { runId: id, fresh: true };
     const existing = read({ root });
     if (existing && existing.runId === id) return { runId: id, fresh: false };
+    // A run that never ended (Ctrl+C, a closed window) is remembered, so the closing can say what it fetched before this one.
+    const previous =
+      existing && existing.runId && existing.endedAt == null && existing.startedAt
+        ? { runId: String(existing.runId), startedAt: String(existing.startedAt) }
+        : existing?.previous || null;
     write(file, {
       schema: 1,
       runId: id,
       by: String(owner),
       startedAt: iso(now),
       endedAt: null,
+      ...(previous ? { previous } : {}),
       steps: {},
     });
     return { runId: id, fresh: true };

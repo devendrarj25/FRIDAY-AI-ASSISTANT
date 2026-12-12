@@ -51,7 +51,9 @@ function dirSize(dir, { budgetMs = 1_500, maxFiles = 200_000, since = 0 } = {}) 
  * A reader of how much a step has WRITTEN into folders (the growth, not the folder size). Every file is remembered by path
  * with the size it had when it was first seen; only growth after that counts, so a half-fetched file left by an earlier
  * run (a `.part`, pip's cache) counts the bytes that arrive now, not the whole file. A file first seen after the start with
- * a time before `since` is an old one and counts as nothing; one with a time from `since` on is new and counts whole.
+ * a time before `since` is an old one and counts as nothing; one with a time from `since` on is new and counts whole
+ * (also on the very first reading, which can come after a fast download is over). With no `since`, what is on disk at the
+ * first reading is the start.
  * Returns `measure()`: the bytes grown so far (the largest folder under `combine: "max"`).
  */
 function growthMeter(
@@ -86,8 +88,10 @@ function growthMeter(
         try {
           const stat = fs.statSync(full);
           files += 1;
+          // The first sight of a file: one written after `since` is this step's download and counts whole, even when the first
+          // reading comes after it finished (a fast small file); an older one (a resumed `.part`, a cache) counts only its growth.
           if (!seen.has(full))
-            seen.set(full, baseline || (since && stat.mtimeMs < since) ? stat.size : 0);
+            seen.set(full, (since ? stat.mtimeMs < since : baseline) ? stat.size : 0);
           grown += Math.max(0, stat.size - seen.get(full));
         } catch {
           /* a file that is being replaced */

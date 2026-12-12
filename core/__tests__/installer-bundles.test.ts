@@ -12,10 +12,14 @@ const require_ = createRequire(import.meta.url);
 const sync = require_(path.resolve(process.cwd(), "electron/github-sync.cjs"));
 const release = require_(path.resolve(process.cwd(), "electron/github-release.cjs"));
 
+const vendor = require_(path.resolve(process.cwd(), "electron/vendor-sources.cjs"));
+
 let root = "";
 
 beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), "friday-bundles-"));
+  // The API limit gate is shared state: a test that answers 403 must not make the next one skip the API.
+  vendor.resetGithubGates();
 });
 
 afterEach(() => {

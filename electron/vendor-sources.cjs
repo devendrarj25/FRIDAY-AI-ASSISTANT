@@ -2410,11 +2410,115 @@ async function githubWebReleases(repo, { tag = "", assetsFor = 10, fetchImpl, ti
         name: a.name,
         browser_download_url: a.url,
         size: a.bytes,
+        // The sha256 GitHub prints beside a file on the release page, in the API's own field.
+        ...(a.sha256 ? { digest: `sha256:${a.sha256}` } : {}),
         state: "uploaded",
       })),
     });
   }
   return releases;
+}
+
+/**
+ * The tag GitHub's own "latest release" points at (never a pre-release or a draft), read from the
+ * /releases/latest redirect: no API, no quota. "" when the repository has no release; throws when github.com
+ * does not answer.
+ */
+async function githubWebLatestTag(repo, { fetchImpl, timeout } = {}) {
+  if (!REPO_NAME.test(String(repo))) throw new Error("the repository name is not owner/name");
+  let probe;
+  try {
+    probe = await httpGet(`https://github.com/${repo}/releases/latest`, {
+      fetchImpl,
+      timeout,
+      bodyless: true,
+    });
+  } catch (error) {
+    if (error?.status === 404) return "";
+    throw error;
+  }
+  const raw = String(probe.url || "").split("/releases/tag/")[1] || "";
+  try {
+    return decodeURIComponent(raw.split(/[?#]/)[0]);
+  } catch {
+    return "";
+  }
+}
+
+/** The tag names of a repository's tags.atom feed, newest first (the feed holds about ten). */
+async function githubWebTags(repo, { fetchImpl, timeout } = {}) {
+  if (!REPO_NAME.test(String(repo))) throw new Error("the repository name is not owner/name");
+  const feed = await httpGet(`https://github.com/${repo}/tags.atom`, {
+    fetchImpl,
+    timeout,
+    headers: { accept: ATOM_ACCEPT },
+  });
+  return [
+    ...String(feed.text || "").matchAll(/<entry>[\s\S]*?href="[^"]*\/releases\/tag\/([^"]+)"/g),
+  ].map((m) => ({ name: decodeURIComponent(m[1]) }));
+}
+
+/**
+ * The newest commit of a branch (or of the default branch when `branch` is empty) as the API's
+ * /commits/<branch> would answer, read from commits/<branch>.atom: sha, first message line, author, date and the
+ * branch the feed belongs to. Throws with `status` 404 when the feed does not exist (a private or wrong repository).
+ */
+async function githubWebCommitInfo(repo, branch = "", { fetchImpl, timeout } = {}) {
+  if (!REPO_NAME.test(String(repo))) throw new Error("the repository name is not owner/name");
+  const url = branch
+    ? `https://github.com/${repo}/commits/${encodeURIComponent(branch)}.atom`
+    : `https://github.com/${repo}/commits.atom`;
+  const feed = await httpGet(url, { fetchImpl, timeout, headers: { accept: ATOM_ACCEPT } });
+  const entry = /<entry>([\s\S]*?)<\/entry>/.exec(feed.text)?.[1] || "";
+  const sha = asHex40(/\/commit\/([a-f0-9]{40})/i.exec(entry)?.[1]);
+  if (!sha) throw new Error("the branch feed names no commit");
+  const pick = (name) => new RegExp(`<${name}[^>]*>([\\s\\S]*?)</${name}>`).exec(entry)?.[1] ?? "";
+  const author = atomText(/<author>[\s\S]*?<name>([\s\S]*?)<\/name>/.exec(entry)?.[1] || "");
+  const alternate = /<link[^>]*rel="alternate"[^>]*href="[^"]*\/commits\/([^"?#]+)"/.exec(
+    feed.text,
+  );
+  let feedBranch = branch;
+  if (!feedBranch && alternate) {
+    try {
+      feedBranch = decodeURIComponent(alternate[1]);
+    } catch {
+      feedBranch = "";
+    }
+  }
+  return {
+    sha,
+    message: atomText(pick("title")),
+    author,
+    date: atomText(pick("updated")),
+    branch: feedBranch,
+  };
+}
+
+/**
+ * Does this repository exist for an anonymous reader, and where is it? Read from the repository page and its
+ * commits feed: a 404 means private or misspelled. Answers the API's /repos/<repo> fields that updates use.
+ */
+async function githubWebRepo(repo, { fetchImpl, timeout } = {}) {
+  if (!REPO_NAME.test(String(repo))) throw new Error("the repository name is not owner/name");
+  const page = await httpGet(`https://github.com/${repo}`, {
+    fetchImpl,
+    timeout,
+    bodyless: true,
+  });
+  let head = null;
+  try {
+    head = await githubWebCommitInfo(repo, "", { fetchImpl, timeout });
+  } catch {
+    /* a repository with no commit yet still exists */
+  }
+  const canonical = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)/i.exec(String(page.url || ""))?.[1];
+  return {
+    full_name: canonical || repo,
+    private: false,
+    default_branch: head?.branch || "",
+    pushed_at: head?.date || null,
+    permissions: {},
+  };
 }
 
 /** Commit of the newest entry of a commits atom feed (the 40-hex sha), or "". */
@@ -4157,6 +4261,10 @@ module.exports = {
   parseExpandedAssets,
   githubWebRelease,
   githubWebReleases,
+  githubWebLatestTag,
+  githubWebTags,
+  githubWebCommitInfo,
+  githubWebRepo,
   atomReleaseEntries,
   defaultGithubGate,
   githubWebCommit,

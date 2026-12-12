@@ -226,7 +226,7 @@ describe("the disk gate looks at the drive Ollama writes to (A3-04, C4)", () => 
       "C:\\Users\\x",
       (where: string) => {
         expect(where).toBe("D:\\ollama\\models");
-        return { bavail: 4, bsize: 1024 ** 3 };
+        return { bavail: 4, bsize: 1e9 };
       },
       () => true,
     );
@@ -240,7 +240,7 @@ describe("the disk gate looks at the drive Ollama writes to (A3-04, C4)", () => 
       "C:\\Users\\x",
       (where: string) => {
         seen.push(where);
-        return { bavail: 2, bsize: 1024 ** 3 };
+        return { bavail: 2, bsize: 1e9 };
       },
       (where: string) => where === "C:\\Users\\x",
     );

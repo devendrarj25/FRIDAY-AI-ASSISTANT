@@ -126,6 +126,16 @@ const APPROX_BYTES = {
   "ollama-setup": 1.6 * 1024 ** 3,
   "bge-m3": 1.2 * 1024 ** 3,
 };
+// The sizes the voice manifest knows are exact and decimal (the board's unit): they replace the rounded estimates above,
+// so the plan line and the board row of one file name the same MB.
+for (const id of Object.keys(APPROX_BYTES)) {
+  try {
+    const exact = Number(voiceWeights.manifestOf(id)?.diskBytes);
+    if (exact > 0) APPROX_BYTES[id] = exact;
+  } catch {
+    /* no manifest row: the estimate stays */
+  }
+}
 
 /** The marker line `--plan --json` prints, so a console banner or a warning above it cannot be mistaken for the data. */
 const PLAN_JSON = "FRIDAY_SETUP_PLAN_JSON ";
@@ -1423,7 +1433,20 @@ function alreadyThere(row) {
   }
   if (!fs.existsSync(row.ready)) return false;
   // A pinned single file of a known size is checked by length first (cheap) before its digest is read.
-  if (row.kind === "pinned" && require("./doctor-probes.cjs").jobSizeProblem(row)) return false;
+  if (row.kind === "pinned") {
+    // The size a helper job carries (`sizeHint`) is a planning number, never integrity: a helper that resolves its file from
+    // the source (silero, smart-turn) is judged by the size of the file FRIDAY last resolved, the rule voiceModelsOnDisk uses.
+    const helper = voiceWeights.pinnedJobs().find((item) => item.id === row.id);
+    if (helper?.sources?.some((source) => source?.resolveId)) {
+      // `ready` is <root>/<dir...>/<file>: the FRIDAY folder is that many levels up.
+      let home = row.ready;
+      for (let up = 0; up <= helper.dir.length; up += 1) home = path.dirname(home);
+      if (
+        !voiceWeights.helperFits(row.ready, helper, sizeOf, voiceWeights.helperRecord(helper, home))
+      )
+        return false;
+    } else if (require("./doctor-probes.cjs").jobSizeProblem(row)) return false;
+  }
   // A kept file is reused only when it is the exact bytes a publisher signed off: any digest the job lists counts,
   // so the pinned installer already on disk is kept even after a newer release changed the first source's digest.
   if (!row.job.sources[0]?.sha256) return true;
@@ -1666,49 +1689,106 @@ async function ollamaSpeed(tag, fetchImpl, timeoutMs = 120000) {
  */
 const PULL_IDLE_MS = Math.max(15, Number(process.env.FRIDAY_OLLAMA_PULL_IDLE_S) || 60) * 1000;
 
+/** The speed of a pull is read over this long a window of the bytes that really arrived, so a stall reads 0 and a crawl reads its true rate. */
+const PULL_SPEED_WINDOW_MS = 25_000;
+/** Below this rate (bytes per second) no time left is promised; above 99 hours none is either. */
+const PULL_MIN_ETA_BPS = 10_000;
+const PULL_MAX_ETA_S = 99 * 3600;
+
 /**
  * Totals across the layers of one pull. Ollama reports each layer (the weights, the template, the licence) with its
  * own `digest`, `total` and `completed`; the bar needs the whole model: bytes done and total, speed, time left.
- * `now` is injectable so the speed is testable.
+ * The bar keeps the highest `completed` of each layer (it never steps back when Ollama retries a part), but the speed
+ * comes from what `completed` is now, over a sliding window, and starts from the first event (so bytes already on disk
+ * from an earlier run are never counted as just arrived). A window with no net growth reads 0 and promises no time left.
+ * The total grows as layers appear, so every event says `totalGrows`. `now` is injectable so the speed is testable.
  */
 function pullMeter(now = Date.now) {
   const layers = new Map();
-  const started = now();
-  let lastAt = started;
-  let lastBytes = 0;
-  let speed = 0; // bytes per second, smoothed
+  const samples = [];
+  let speed = 0; // bytes per second over the window
+  let measured = false;
   let held = 0; // bytes that were already there when each layer first appeared
   return (row) => {
     const key = String(row.digest || "layer");
-    const prev = layers.get(key) || { total: 0, completed: 0 };
+    const prev = layers.get(key) || { total: 0, completed: 0, latest: 0 };
+    const completed = Math.max(0, Number(row.completed) || 0);
     // What a layer already held when it was first seen is not this run's download (a resumed pull, a shared layer).
-    if (!layers.has(key)) held += Math.min(Number(row.completed) || 0, Number(row.total) || 0);
+    if (!layers.has(key)) held += Math.min(completed, Number(row.total) || 0);
     layers.set(key, {
       total: Math.max(prev.total, Number(row.total) || 0),
-      completed: Math.max(prev.completed, Number(row.completed) || 0),
+      completed: Math.max(prev.completed, completed),
+      latest: completed,
     });
     let total = 0;
     let done = 0;
+    let latestDone = 0;
     for (const layer of layers.values()) {
       total += layer.total;
       done += Math.min(layer.completed, layer.total || layer.completed);
+      latestDone += Math.min(layer.latest, layer.total || layer.latest);
     }
     const at = now();
-    if (at - lastAt >= 500 && done >= lastBytes) {
-      const instant = ((done - lastBytes) / (at - lastAt)) * 1000;
-      speed = speed > 0 ? speed * 0.7 + instant * 0.3 : instant;
-      lastAt = at;
-      lastBytes = done;
+    const fetched = Math.max(0, latestDone - held);
+    if (!samples.length || at - samples[samples.length - 1].at >= 250)
+      samples.push({ at, fetched });
+    while (samples.length > 1 && samples[1].at <= at - PULL_SPEED_WINDOW_MS) samples.shift();
+    const span = at - samples[0].at;
+    if (span >= 500) {
+      measured = true;
+      speed = Math.max(0, (fetched - samples[0].fetched) / (span / 1000));
     }
-    const left = speed > 0 && total > done ? Math.round((total - done) / speed) : 0;
+    const left = speed >= PULL_MIN_ETA_BPS && total > done ? Math.round((total - done) / speed) : 0;
     return {
       progress: total > 0 ? (done / total) * 100 : 0,
       bytesDone: done,
       bytesTotal: total,
       bytesFetched: Math.max(0, done - held),
-      ...(speed > 0 ? { speedMbps: Number((speed / 1e6).toFixed(1)) } : {}),
-      ...(left > 0 ? { etaSeconds: left } : {}),
+      totalGrows: true,
+      ...(measured ? { speedMbps: Number((speed / 1e6).toFixed(4)) } : {}),
+      ...(left > 0 && left <= PULL_MAX_ETA_S ? { etaSeconds: left } : {}),
     };
+  };
+}
+
+/**
+ * Watches the rate of a pull and says, once, when it crawls: under 1 MB/s for 3 minutes with more than 20 minutes still to
+ * go. A calm note, never a failure; said again no sooner than 10 minutes later. Fed every meter event; `now` and `say` are
+ * injectable. The rate is the meter's (bytes fetched in this run), so a resumed pull is judged on what it fetched.
+ */
+function slowPullWatch({
+  tag,
+  say,
+  now = Date.now,
+  floorBps = 1e6,
+  afterMs = 180_000,
+  minLeftS = 1200,
+  repeatMs = 600_000,
+}) {
+  let slowSince = null;
+  let saidAt = null;
+  return (event) => {
+    if (typeof event?.speedMbps !== "number") return;
+    const bps = event.speedMbps * 1e6;
+    const at = now();
+    if (!(bps < floorBps)) {
+      slowSince = null;
+      return;
+    }
+    if (slowSince === null) slowSince = at;
+    if (at - slowSince < afterMs || (saidAt !== null && at - saidAt < repeatMs)) return;
+    const rest = Math.max(0, Number(event.bytesTotal) - Number(event.bytesDone));
+    const leftS = bps > 0 ? rest / bps : Infinity;
+    if (!(leftS > minLeftS)) return;
+    saidAt = at;
+    const rate = bps > 0 ? `${(bps / 1e6).toFixed(1)} MB/s` : "no new bytes";
+    const time =
+      Number.isFinite(leftS) && leftS <= PULL_MAX_ETA_S
+        ? ` would take about ${elapsedText(leftS)}`
+        : " has no time estimate yet";
+    say(
+      `[FRIDAY] INFO     ${tag} is arriving at ${rate}; the rest (${sizeLabel(rest)})${time}. A slow line to the registry is the usual cause (VPN, proxy, Wi-Fi, a busy disk or antivirus scanning). The pull goes on and keeps what is on disk; press Ctrl+C and run npm run setup again to continue it, or pull it later from Models.`,
+    );
   };
 }
 
@@ -1988,7 +2068,7 @@ function ollamaStoreFreeGb(
     let where = ollamaStoreDir(env, home);
     while (where && !exists(where) && path.dirname(where) !== where) where = path.dirname(where);
     const stat = statfs(where);
-    const free = (Number(stat.bavail) * Number(stat.bsize)) / 1024 ** 3;
+    const free = (Number(stat.bavail) * Number(stat.bsize)) / 1e9;
     return Number.isFinite(free) ? free : null;
   } catch {
     return null;
@@ -2537,6 +2617,11 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
     let pulledBytes = 0;
     let metered = false;
     const pullStart = Date.now();
+    const slowNote = slowPullWatch({
+      tag: model.tag,
+      now: deps.now || Date.now,
+      say: (line) => (typeof deps.board?.say === "function" ? deps.board.say(line) : log(line)),
+    });
     try {
       result = await pullChatModel(model, {
         root,
@@ -2548,6 +2633,7 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
             metered = true;
             pulledBytes = Number(event.bytesFetched ?? event.bytesTotal);
           }
+          slowNote(event);
           progress(event);
         },
         onPayload: (payload) =>
@@ -3609,9 +3695,24 @@ async function prefetch(
       id: model.tag,
       approxBytes: Number(model.sizeGb) > 0 ? Number(model.sizeGb) * 1024 ** 3 : 0,
     }));
+  // Whether a row is already here, asked once per row (the files may be hashed): the board names only what it fetches.
+  const thereMemo = new Map();
+  const thereOf = (row) => {
+    if (!thereMemo.has(row)) {
+      let here = false;
+      try {
+        here = alreadyThere(row);
+      } catch {
+        here = false;
+      }
+      thereMemo.set(row, here);
+    }
+    return thereMemo.get(row);
+  };
   const boardRow = (row) => ({
     id: row.id,
     approxBytes: APPROX_BYTES[row.id] || row.approxBytes || 0,
+    present: !row.skipReason && thereOf(row) && !(newestWanted && judgedByDownloader(row)),
   });
   // A real run in a terminal gets the live board; a log file gets a line per ten percent and an overall line. Each phase
   // draws its own board (the phases run one after another); a board handed in by a caller (the tests) is one board for
@@ -3648,7 +3749,9 @@ async function prefetch(
 
   /** One job of a phase: the file is verified on disk, skipped with a reason, or fetched and verified. */
   const runJob = async (row, ui) => {
-    const wasThere = alreadyThere(row);
+    // The answer the board asked for is used once; a retry of the row asks the disk again.
+    const wasThere = thereMemo.has(row) ? thereOf(row) : alreadyThere(row);
+    thereMemo.delete(row);
     // A pinned folder, a plan pin or a Hugging Face GGUF that is here goes to the downloader anyway: it asks the source
     // for the newest commit once per run, reuses silently when the marker and digests match, and swaps a moved one in.
     const viaDownloader = wasThere && newestWanted && judgedByDownloader(row);
@@ -3694,7 +3797,9 @@ async function prefetch(
           ...modelRecord(row, { action: "reuse", env }),
         };
       }
-      say(`[FRIDAY] update   ${row.id}: ${stale.length} file(s) changed upstream, fetching them`);
+      say(
+        `[FRIDAY] update   ${row.id}: ${consoleTable.countText(stale.length, "file")} changed upstream, fetching them`,
+      );
     }
     if (row.skipReason) {
       // A skipped row is a row without a bar: the reason is its whole text (the board wraps it, nothing is cut).
@@ -4779,11 +4884,22 @@ function requiredBytesOf(plan) {
   return Math.max(0, planTotalBytes(plan) - own);
 }
 
-const placeOf = (device) => (device === "gpu" ? "GPU" : device === "split" ? "GPU+CPU" : "CPU");
+/** The words for where a model runs, one map for the plan WHY and the Speed gate row; the WHERE column (`whereOf`) reads the same device values. */
+const placeWords = (device) => {
+  const d = String(device || "cpu").toLowerCase();
+  if (d === "gpu" || d === "cuda") return "the GPU";
+  if (d === "split" || d === "hybrid") return "the GPU and CPU";
+  return "the CPU";
+};
 /** Actions of a plan package that mean this PC does not get it: the row is plan data (`decisions`), never printed. */
 const NOT_GOT = new Set(["skip", "none", "offer", "offer-upgrade"]);
 /** One byte text for the plan, the delta and the closing line: decimal, one decimal (`1.4 GB`, `820.0 MB`). */
 const gbOf = (bytes) => consoleTable.formatBytes(Number(bytes) || 0);
+/**
+ * A disk figure of the plan facts (`diskFreeGb`, decimal GB like every floor) as the one size text every console line
+ * uses: decimal, one decimal (`237.5 GB`). Pure.
+ */
+const diskGbText = (gb) => consoleTable.formatBytes(Number(gb) * 1e9);
 
 /** A tier id in plain words: `gpu-6` is "a 6 GB card tier", `cpu-ram-16` "a 16 GB no-card tier". */
 function tierWords(id) {
@@ -5009,7 +5125,8 @@ function thisPcRows(plan) {
     { label: "GPU", text: gpuText(pc) },
     {
       label: "Disk",
-      text: pc.diskFreeGb == null ? "unknown" : `${pc.diskFreeGb} GB free on the FRIDAY drive`,
+      text:
+        pc.diskFreeGb == null ? "unknown" : `${diskGbText(pc.diskFreeGb)} free on the FRIDAY drive`,
     },
     ...(os.length ? [{ label: "Windows", text: os.join(", ") }] : []),
     // The display driver is said here (the NVIDIA install itself is scripts/ensure-gpu-driver.cjs; AMD and Intel are a notice), with the PC, before any download
@@ -5061,7 +5178,9 @@ function getsLines(plan, { width, env = process.env } = {}) {
   const offline = plan?.pc?.online === false && download === 0;
   // Bytes the total carries that no pick row names (the app packs, the toolkit, the Python wheels): one row, so the
   // rows add up to the total.
-  const unnamed = download - sum;
+  // Both sides are what still downloads: a pick that is already held (fetchBytes 0) is not taken off the total again.
+  const fetched = chosen.reduce((n, row) => n + (Number(row.fetchBytes ?? row.sizeBytes) || 0), 0);
+  const unnamed = download - fetched;
   if (!offline && unnamed >= 1e6)
     rows.push({
       role: "Packs and tools",
@@ -5076,9 +5195,11 @@ function getsLines(plan, { width, env = process.env } = {}) {
     role: "Plan total",
     pick: offline
       ? `size not read (offline)${waiting > 0 ? `; ${gbOf(waiting)} waits for a network` : ""}`
-      : all - download >= 1e6
-        ? `download ${gbOf(download)} of ${gbOf(all)}; the rest is already on this PC`
-        : `download ${gbOf(download)}`,
+      : download < 1e6 && all >= 1e6
+        ? `nothing to download; all ${gbOf(all)} is already on this PC`
+        : all - download >= 1e6
+          ? `download ${gbOf(download)} of ${gbOf(all)}; the rest is already on this PC`
+          : `download ${gbOf(download)}`,
     where: "",
     size: offline ? "-" : gbOf(all),
   });
@@ -5141,7 +5262,7 @@ function planItems(plan, opts = {}) {
           there.has(String(model.tag).toLowerCase())
             ? `present ${model.tag}`
             : `${verb} ${verb === "pull" ? model.tag : chat.use || model.tag}`,
-          `${model.sizeGb} GB${model.quant ? ` ${model.quant}` : ""} on the ${placeOf(model.device)}`,
+          `${model.sizeGb} GB${model.quant ? ` ${model.quant}` : ""} on ${placeWords(model.device)}`,
         );
       row("Chat fast", chat.fastModel);
       row("Chat best", chat.bestModel);
@@ -5154,7 +5275,7 @@ function planItems(plan, opts = {}) {
     if (chat.speedGate && Number(chat.speedGate.minTokPerS) > 0)
       add(
         "Speed gate",
-        `${chat.speedGate.minTokPerS} tokens/s ${chat.device === "gpu" ? "on the GPU" : chat.device === "hybrid" ? "on the GPU and CPU" : "on the CPU"}`,
+        `${chat.speedGate.minTokPerS} tokens/s on ${placeWords(chat.device)}`,
         `measured after the pull; below it the chat model moves one step down${chat.speedGate.fallbackBest ? ` to ${chat.speedGate.fallbackBest}` : ""} and the slower one stays on disk`,
       );
     if (chat.tag && chat.numCtx)
@@ -5187,7 +5308,11 @@ function planItems(plan, opts = {}) {
       `profile ${v.profile}, up to ${v.speechBudgetGb} GB of RAM; fetch ${v.install.length}, on disk ${v.onDisk.length}`,
     );
   else if (v) add("Voice", "not planned", v.reason || "");
-  add("Disk", pc.diskFreeGb == null ? "unknown" : `${pc.diskFreeGb} GB free`, "on the model drive");
+  add(
+    "Disk",
+    pc.diskFreeGb == null ? "unknown" : `${diskGbText(pc.diskFreeGb)} free`,
+    "on the model drive",
+  );
   if (pc.online === false || pc.metered || pc.onBattery)
     add(
       "Line",
@@ -5304,7 +5429,7 @@ function planDelta(plan, record, opts = {}) {
     ? [...planHeaderLines(plan, opts), ...formatItems(changed, opts)]
     : [
         ...planHeaderLines(plan, opts),
-        `no change since the last plan (${items.length} rows are the same as recorded)`,
+        `no change since the last plan (${consoleTable.countText(items.length, "row")} ${items.length === 1 ? "is" : "are"} the same as recorded)`,
       ];
 }
 
@@ -5683,7 +5808,7 @@ function failureReport(rows) {
   const floor = failed.find((row) => row.id === "pc-floor");
   if (floor) return [`[FRIDAY] ACTION REQUIRED  ${floor.error}`];
   return [
-    `[FRIDAY] ACTION REQUIRED  ${failed.length} model download(s) did not finish:`,
+    `[FRIDAY] ACTION REQUIRED  ${consoleTable.countText(failed.length, "model download")} did not finish:`,
     ...failed.map(
       (row) => `[FRIDAY]   - ${row.id}: ${String(row.error || "failed").slice(0, 160)}`,
     ),
@@ -6033,13 +6158,13 @@ function coreJobs(facts = {}, opts = {}) {
   const toFetch = out.jobs.reduce((sum, job) => sum + job.bytes, 0);
   const free = Number(facts.diskFreeGb);
   out.gate.needGb =
-    Math.round(((toFetch * CORE_DISK_FACTOR + CORE_DISK_RESERVE_BYTES) / GIB) * 100) / 100;
+    Math.round(((toFetch * CORE_DISK_FACTOR + CORE_DISK_RESERVE_BYTES) / 1e9) * 100) / 100;
   if (toFetch > 0 && Number.isFinite(free) && free > 0) {
-    out.gate.freeAfterGb = Math.round((free - (Number(opts.requiredBytes) || 0) / GIB) * 100) / 100;
+    out.gate.freeAfterGb = Math.round((free - (Number(opts.requiredBytes) || 0) / 1e9) * 100) / 100;
     out.gate.ok = out.gate.freeAfterGb >= out.gate.needGb;
   }
   if (!out.gate.ok) {
-    const why = `not enough free disk space for FRIDAY Core (${out.gate.freeAfterGb.toFixed(1)} GB left after the required items, ${out.gate.needGb.toFixed(1)} GB wanted: 1.3 times its files plus ${CORE_DISK_RESERVE_BYTES / GIB} GB)`;
+    const why = `not enough free disk space for FRIDAY Core (${diskGbText(out.gate.freeAfterGb)} left after the required items, ${diskGbText(out.gate.needGb)} wanted: 1.3 times its files plus ${gbOf(CORE_DISK_RESERVE_BYTES)})`;
     out.skipped.push({ id: "friday-core", reason: why });
     out.jobs = [];
     info(`FRIDAY Core skipped: ${why}`);
@@ -6718,8 +6843,8 @@ async function prefetchCandidates(root, opts = {}) {
   const haveGb = Number.isFinite(Number(opts.diskFreeGb))
     ? Number(opts.diskFreeGb)
     : osFacts(root).diskFreeGb;
-  if (haveGb !== null && haveGb !== undefined && haveGb * GIB < wantBytes) {
-    const reason = `not enough free disk space (${haveGb.toFixed(1)} GB free, ${gbOf(wantBytes)} wanted: 1.3 times the files plus ${CANDIDATE_RESERVE_BYTES / GIB} GB)`;
+  if (haveGb !== null && haveGb !== undefined && haveGb * 1e9 < wantBytes) {
+    const reason = `not enough free disk space (${diskGbText(haveGb)} free, ${gbOf(wantBytes)} wanted: 1.3 times the files plus ${gbOf(CANDIDATE_RESERVE_BYTES)})`;
     log(`[FRIDAY] INFO     Candidates not fetched: ${reason}`);
     return [
       {
@@ -6763,7 +6888,7 @@ function osFacts(root, measured = {}) {
     while (where && !fs.existsSync(where) && path.dirname(where) !== where)
       where = path.dirname(where);
     const stat = fs.statfsSync(where);
-    diskFreeGb = (Number(stat.bavail) * Number(stat.bsize)) / GIB;
+    diskFreeGb = (Number(stat.bavail) * Number(stat.bsize)) / 1e9;
   } catch {
     /* the disk gate then has no number and does not block */
   }
@@ -6816,6 +6941,7 @@ async function prefetchCore(root, opts = {}) {
 }
 
 module.exports = {
+  APPROX_BYTES,
   llamaCppBehind,
   formatItems,
   thisPcRows,
@@ -6894,6 +7020,7 @@ module.exports = {
   ensureOllama,
   ollamaPull,
   pullMeter,
+  slowPullWatch,
   ollamaAnswers,
   firstGguf,
   findOllama,
@@ -7355,7 +7482,7 @@ PC_GROUP_KEYS.os = PC_GROUP_KEYS.capabilities;
 function liveDiskFreeGb(root, deps = {}) {
   try {
     const stat = (deps.statfs || fs.statfsSync)(root && fs.existsSync(root) ? root : os.homedir());
-    const free = (Number(stat.bavail) * Number(stat.bsize)) / 1024 ** 3;
+    const free = (Number(stat.bavail) * Number(stat.bsize)) / 1e9;
     return Number.isFinite(free) && free >= 0 ? free : null;
   } catch {
     return null;
@@ -7978,6 +8105,14 @@ async function thisPcPlan(root, options = {}) {
   // An Ollama update planned for this run is a download too: it counts in the same one number (0 when none is planned).
   const ollamaBytes = await ollamaUpdateBytes(root, env, options);
   const runtimes = platformRuntimes(root, env, options);
+  // One source for "already installed": the ledger says verified and the path it recorded is still there (the same read steps 5, 6 and 7 use).
+  const ledgerHas = (id) => {
+    try {
+      return require("./setup-ledger.cjs").isVerified(`package:${id}`, { root });
+    } catch {
+      return false;
+    }
+  };
   const deps = (installedModels, llamaHeld = llamaHere) => ({
     root,
     env,
@@ -7986,6 +8121,16 @@ async function thisPcPlan(root, options = {}) {
       onnxruntime: onnxruntimeInstalled(env, { spawnSync: options.spawnSync }),
       onnxruntimeGpu: onnxruntimeGpuReady(env, { spawnSync: options.spawnSync }),
       llama: llamaHeld,
+      "cuda-libs": ledgerHas("cuda-libs"),
+      "cuda13-libs": ledgerHas("cuda13-libs"),
+      "cuda12-ort-libs": ledgerHas("cuda12-ort-libs"),
+      // The training environments setup already installed (ledger `training:friday-train-<name>`): they download nothing again.
+      training: Object.fromEntries(
+        ["lite", "voice", "memory", "brain", "llamafactory"].map((name) => [
+          name,
+          ledgerHas(`training:friday-train-${name}`) || ledgerHas(`training:${name}`),
+        ]),
+      ),
     },
     exists: options.exists || fs.existsSync,
     runtimes,

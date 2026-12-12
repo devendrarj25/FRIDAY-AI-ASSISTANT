@@ -26,6 +26,7 @@ import {
   type CapabilityStatus,
 } from "../../src/lib/friday/capability-trees";
 import { githubUpdateNow } from "../../src/lib/friday/github-updates";
+import { updatesSource } from "./helpers/updates-source";
 
 const read = (file: string) =>
   readFileSync(path.join(import.meta.dirname, "..", "..", file), "utf8").replace(/\r\n/g, "\n");
@@ -346,7 +347,7 @@ describe("Update content reports what it left alone", () => {
   });
 
   it("the Update content button shows the report and nothing else about it changed", () => {
-    const source = read("src/components/friday/settings/GithubUpdates.tsx");
+    const source = updatesSource();
     expect(source).toContain("<ContentUpdateReport");
     expect(source).toContain("Update content");
     expect(source).toContain("{ contentOnly: true }");

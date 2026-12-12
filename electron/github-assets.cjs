@@ -93,11 +93,12 @@ async function estimateSourceZipBytes({ root, cfg, githubSync }) {
 
 /** github.com serves a public repository's archive without touching the 60-an-hour API budget. */
 function sourceZipUrl(cfg, tag) {
-  const repo = cfg.repo;
-  if (!cfg.token) {
-    return `https://github.com/${repo}/archive/refs/tags/${encodeURIComponent(tag)}.zip`;
-  }
-  return `${API}/repos/${repo}/zipball/${encodeURIComponent(tag)}`;
+  return sourceZipSources(cfg, tag)[0].url;
+}
+
+/** Every official address of a tag's source archive, in the order they are tried (see github-sync). */
+function sourceZipSources(cfg, tag) {
+  return require("./github-sync.cjs").sourceArchiveSources(cfg, tag);
 }
 
 /** One state/phase key for the screen, whatever text the engine used. */
@@ -308,7 +309,7 @@ async function downloadAsset({
         manifestUnreadable: true,
       };
     }
-    const expected = isZip ? null : githubSync.expectedChecksum(manifest, name);
+    const expected = isZip ? null : githubSync.expectedChecksum(manifest, name, asset);
     const file = assetPath({ root, home, tag, name, kind });
     fsImpl.mkdirSync(path.dirname(file), { recursive: true });
 
@@ -337,9 +338,10 @@ async function downloadAsset({
       fsImpl.rmSync(file, { force: true });
     }
 
-    const url = isZip
-      ? sourceZipUrl(cfg, tag)
-      : githubSync.assetDownloadUrl(asset, cfg.repo, cfg.token || "");
+    const sources = isZip
+      ? sourceZipSources(cfg, tag)
+      : githubSync.assetSources(asset, cfg.repo, cfg.token || "");
+    const url = sources[0]?.url || "";
     if (!url) return { ok: false, error: "This file has no download address." };
     const estimated = isZip ? await estimateSourceZipBytes({ root, cfg, githubSync }) : 0;
     let validatedDigest = "";
@@ -355,7 +357,8 @@ async function downloadAsset({
       url,
       dest: file,
       ...(part ? { part, resume: false } : {}),
-      token: cfg.token || "",
+      token: sources[0]?.token || "",
+      alternates: sources.slice(1),
       expectedBytes: asset?.bytes || 0,
       estimatedBytes: estimated,
       segments: Boolean(asset && asset.bytes >= 16 * MB),

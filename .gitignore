@@ -243,6 +243,7 @@ resources/builtins.json
 # state of this PC, never source.
 resources/build-info.json
 /system/update-record.json*
+/system/update-archive.json*
 /system/update.lock*
 
 # FRIDAY runtime artifacts (produced by in-app builds, updates and diagnostics).
