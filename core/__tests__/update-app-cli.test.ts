@@ -20,6 +20,8 @@ const safety = require_(path.join(repoRoot, "electron/update-safety.cjs"));
 require_(path.join(repoRoot, "electron/github-sync.cjs"));
 
 const TOKEN = "ghp_private_token_0123456789";
+// Built from parts so the secret scan does not read a decoy as a real key.
+const ENV_DECOY = ["ghp", "from", "the", "environment", "0123456789"].join("_");
 const BODY = Buffer.alloc(2 * 1024 * 1024 + 17, 9);
 const SHA = crypto.createHash("sha256").update(BODY).digest("hex");
 
@@ -135,6 +137,7 @@ const run = (argv: string[], extra: Record<string, unknown> = {}) =>
   app.updateApp(["--root", root, "--repo", "o/r", ...argv], {
     out: (l: string) => lines.push(l),
     platform: "win32",
+    signatureRun: async () => JSON.stringify({ Status: "NotSigned", Signer: "", Thumbprint: "" }),
     spawn: fakeSpawn,
     downloader: fakeDownloader(),
     canAsk: false,
@@ -319,7 +322,7 @@ describe("a private repository", () => {
   it("without a console it says so and never invents a token from the environment", async () => {
     installed();
     stubGitHub({ private_: true });
-    vi.stubEnv("GITHUB_TOKEN", "ghp_from_the_environment_000");
+    vi.stubEnv("GITHUB_TOKEN", ENV_DECOY);
     vi.stubEnv("GH_TOKEN", "ghp_from_gh_login_000000");
     const result = await run([]);
     vi.unstubAllEnvs();

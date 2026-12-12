@@ -14,7 +14,7 @@ import { createRequire } from "node:module";
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
 const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
-const nsh = read("installer/build/installer.nsh");
+const nsh = read("installer/build/installer.nsh").replace(/\r\n/g, "\n");
 const safety = require_(path.join(root, "electron/update-safety.cjs"));
 const sync = require_(path.join(root, "electron/github-sync.cjs"));
 const engine = require_(path.join(root, "scripts/release-engine.cjs"));

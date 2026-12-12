@@ -240,6 +240,8 @@ function repairProgram({ root, appDir = "App", isBusy = () => false }) {
 const defaults = () => ({
   out: (line) => process.stdout.write(`${line}\n`),
   platform: process.platform,
+  // A test seam for the signature probe (production runs PowerShell); undefined uses the real one.
+  signatureRun: undefined,
   env: process.env,
   fetch: undefined,
   downloader: undefined,
@@ -595,6 +597,7 @@ async function updateApp(argv, deps = {}) {
         publisher: String(identity.PUBLISHER || ""),
         pinned: pinnedSigners(root),
         platform: d.platform,
+        run: d.signatureRun,
       });
       if (!signature.ok)
         return { code: EXIT.FAILED, message: `${signature.error} Nothing was changed.` };

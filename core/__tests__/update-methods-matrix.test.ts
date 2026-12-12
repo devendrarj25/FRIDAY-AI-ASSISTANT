@@ -39,6 +39,8 @@ const sync = require_(path.join(base, "electron/github-sync.cjs"));
 
 const REPO = "devendrarj25/FRIDAY-AI-ASSISTANT";
 const TOKEN = "github_pat_MATRIXONLY0123456789abcdef";
+// Built from parts so the secret scan does not read a decoy as a real key.
+const ENV_DECOY = ["ghp", "from", "the", "environment", "0123456789"].join("_");
 const BASIC = Buffer.from(`x-access-token:${TOKEN}`).toString("base64");
 const SHA1 = "a".repeat(40);
 const SHA2 = "b".repeat(40);
@@ -184,6 +186,9 @@ function world(name = "FRIDAY") {
   git(seed, "push", "origin", "main");
   const root = path.join(dir, name);
   git(dir, "clone", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false", origin, root);
+  // The engine writes a merge as the checkout's own identity (it never invents one), so a CI runner needs one here.
+  git(root, "config", "user.name", "owner");
+  git(root, "config", "user.email", "owner@users.noreply.github.com");
   const push = (fn: () => void, message = "fix: upstream") => {
     fn();
     git(seed, "add", "-A", "-f");
@@ -346,7 +351,7 @@ describe("1  the CLI, Git route (npm run update:root in a checkout)", () => {
             NO_PROXY: "127.0.0.1",
             no_proxy: "127.0.0.1",
             // The decoys the CMD route must never pick up.
-            GITHUB_TOKEN: "ghp_decoy_from_environment_0001",
+            GITHUB_TOKEN: ENV_DECOY,
             GH_TOKEN: "ghp_decoy_from_gh_login_0002",
           },
           async () => {
@@ -1053,6 +1058,7 @@ describe("4  the EXE update engine (detect, asset, verified download, hand-over,
     app.updateApp(["--root", root, "--repo", "o/r", ...argv], {
       out: (l: string) => lines.push(l),
       platform: "win32",
+      signatureRun: async () => JSON.stringify({ Status: "NotSigned", Signer: "", Thumbprint: "" }),
       spawn: fakeSpawn,
       downloader: downloader(),
       canAsk: false,
@@ -1101,7 +1107,7 @@ describe("4  the EXE update engine (detect, asset, verified download, hand-over,
 
   it("a private repository: refused without a token (nothing changed), then a hidden token read in memory reaches only api.github.com", async () => {
     vi.stubGlobal("fetch", stubGithubFetch("private", {}, seen));
-    vi.stubEnv("GITHUB_TOKEN", "ghp_decoy_from_environment_0001");
+    vi.stubEnv("GITHUB_TOKEN", ENV_DECOY);
     vi.stubEnv("GH_TOKEN", "ghp_decoy_from_gh_login_0002");
     const none = await go([]);
     expect(none.code).toBe(app.EXIT.FAILED);
@@ -1265,6 +1271,8 @@ describe("5  the shared record and lock: two update methods never run together",
       const exe = await app.updateApp(["--root", w.root, "--repo", "o/r"], {
         out: (l: string) => lines.push(l),
         platform: "win32",
+        signatureRun: async () =>
+          JSON.stringify({ Status: "NotSigned", Signer: "", Thumbprint: "" }),
         spawn: () => {
           throw new Error("must not start");
         },
@@ -1527,7 +1535,7 @@ describe("6  the Git route: the choice for a diverged checkout, a read-only chec
         w.push(() => git(w.seed, "submodule", "add", sub, "libs/sub"), "feat: submodule");
         const r = await runRoot(w.root, { remote: w.origin });
         expect(r.code, r.text).toBe(0);
-        expect(read(w.root, "libs/sub/lib.txt")).toBe("lib v1\n");
+        expect(read(w.root, "libs/sub/lib.txt").replace(/\r\n/g, "\n")).toBe("lib v1\n");
         expect(r["rows"].find((x: { what: string }) => x.what === "submodules")).toMatchObject({
           state: "DONE",
         });
