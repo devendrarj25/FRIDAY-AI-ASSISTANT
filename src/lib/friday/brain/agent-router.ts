@@ -14,6 +14,7 @@
  * request, same as skills.
  */
 
+import { routable } from "./lexicon";
 import { capabilityRegistry, type CapabilityResource } from "./capability-registry";
 import { considerCollaboration } from "./multi-model";
 import { invokeSkill, listSkills } from "./skill-forge";
@@ -225,6 +226,7 @@ export function listAgentsFromRegistry(): AgentRecord[] {
 }
 
 export function candidateAgents(prompt: string, agents: AgentRecord[]): AgentRecord[] {
+  prompt = routable(prompt);
   const index = agentIndex(agents);
   const hits = new Set<number>();
   for (const token of lookupTokens(prompt)) {
@@ -240,6 +242,7 @@ export function candidateAgents(prompt: string, agents: AgentRecord[]): AgentRec
  * otherwise the agent needs at least two of its distinctive words present.
  */
 export function scoreAgent(prompt: string, agent: AgentRecord): number {
+  prompt = routable(prompt);
   const text = prompt.toLowerCase();
   const name = agent.name.toLowerCase().trim();
   if (name.length >= 4 && text.includes(name)) return 1;
@@ -298,6 +301,7 @@ export function chooseAgents(
   agents: AgentRecord[],
   options: { limit?: number } = {},
 ): AgentRecord[] {
+  prompt = routable(prompt);
   const limit = Math.max(1, options.limit ?? MAX_SEQUENCE);
   const scored = scoredMatches(prompt, agents);
   if (!scored.length) return [];

@@ -7,6 +7,8 @@
  * (invoke still asks); this router never auto-picks those.
  */
 
+import { shortlist } from "./intent-examples";
+import { routable } from "./lexicon";
 import { invokeToolPack, listToolPacks, type ToolPackManifest } from "./tool-forge";
 import { turnDone, turnMark } from "./turn-timing";
 
@@ -106,6 +108,7 @@ export function toolIndex(tools: ToolPackManifest[]): ToolIndex {
 }
 
 export function candidateTools(prompt: string, tools: ToolPackManifest[]): ToolPackManifest[] {
+  prompt = routable(prompt);
   const index = toolIndex(tools);
   const hits = new Set<number>();
   for (const token of words(prompt)) {
@@ -113,10 +116,16 @@ export function candidateTools(prompt: string, tools: ToolPackManifest[]): ToolP
     if (!list) continue;
     for (const i of list) hits.add(i);
   }
-  return [...hits].map((i) => index.tools[i]!);
+  const found = [...hits].map((i) => index.tools[i]!);
+  // A catalog of hundreds is not all scored: the closest few are, and a tool the prompt names is always kept.
+  return shortlist(prompt, found, (tool) => ({
+    name: tool.name,
+    text: `${tool.description} ${(tool.keywords ?? []).join(" ")}`,
+  }));
 }
 
 export function scoreTool(prompt: string, tool: ToolPackManifest): number {
+  prompt = routable(prompt);
   const text = prompt.toLowerCase();
   const name = tool.name.toLowerCase().trim();
   if (name.length >= 4 && text.includes(name)) return 1;
@@ -164,6 +173,7 @@ export function chooseTools(
   tools: ToolPackManifest[],
   options: { limit?: number } = {},
 ): ToolPackManifest[] {
+  prompt = routable(prompt);
   const limit = Math.max(1, options.limit ?? MAX_SEQUENCE);
   const scored = scoredMatches(prompt, tools);
   if (!scored.length) return [];

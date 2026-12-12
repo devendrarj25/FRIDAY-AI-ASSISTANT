@@ -255,6 +255,7 @@ jobs:
           if ! git merge-base --is-ancestor "origin/$BASE_REF" HEAD; then
             behind=$(git rev-list --count "HEAD..origin/$BASE_REF")
             echo "::error title=Branch is behind $BASE_REF::$behind commit(s) of $BASE_REF are not in this branch, so this validation does not describe the merged result. Merge $BASE_REF into the branch and push."
+            echo "### Branch is behind $BASE_REF ($behind commit(s)): run git fetch origin && git merge origin/$BASE_REF, then push" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
 
@@ -987,6 +988,7 @@ jobs:
           if ! git merge-base --is-ancestor "origin/$BASE_REF" HEAD; then
             behind=$(git rev-list --count "HEAD..origin/$BASE_REF")
             echo "::error title=Branch is behind $BASE_REF::$behind commit(s) of $BASE_REF are not in this branch, so this validation does not describe the merged result. Merge $BASE_REF into the branch and push."
+            echo "### Branch is behind $BASE_REF ($behind commit(s)): run git fetch origin && git merge origin/$BASE_REF, then push" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
 

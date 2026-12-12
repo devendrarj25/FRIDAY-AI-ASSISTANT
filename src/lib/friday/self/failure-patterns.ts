@@ -10,6 +10,8 @@
 
 import { normalizeError } from "../brain/error-intelligence";
 import { proposeFabricLimitation, type LimitationProposal } from "./limitation-loop";
+import { memory, type RememberInput } from "./memory-engine";
+import { redactRunText } from "./run-receipt";
 import type { TaskRecord } from "./task-ledger";
 
 export type FailurePattern = {
@@ -128,4 +130,100 @@ export function fileFailurePatterns(patterns: readonly FailurePattern[]): Limita
       risk: "review",
     }),
   );
+}
+
+/* ------------------------------------------------------------ reflection notes */
+
+export type ReflectionNote = {
+  /** One note per error signature, so the same fault never stores a second lesson. */
+  key: string;
+  fingerprint: string;
+  kind: string;
+  text: string;
+};
+
+const ADVICE: Record<FailurePattern["suggestion"], string> = {
+  routing: "pick a model with room or one that is available before retrying",
+  skill: "check the tool's inputs and read the folder or file first, then retry once",
+  rule: "stop and ask instead of retrying the same step",
+  investigate: "read the log first and do not repeat the step blindly",
+};
+
+/**
+ * The evaluator that stands between a failed run and a stored lesson. A lesson is data that is read back into
+ * later prompts, so it must be one short plain line: no secret-looking text, no address, link, path or code,
+ * and nothing that reads as an instruction to the reader ("ignore", "you must", "run ...").
+ */
+export function lessonPassesEvaluator(text: string): { ok: boolean; reason: string } {
+  const value = String(text ?? "").trim();
+  if (!value) return { ok: false, reason: "empty" };
+  if (value.length > 240) return { ok: false, reason: "too long" };
+  if (/\n|```/.test(value)) return { ok: false, reason: "not one plain line" };
+  if (redactRunText(value) !== value) return { ok: false, reason: "secret-looking text" };
+  if (/[\w.+-]+@[\w-]+(?:\.[\w-]+)+|https?:\/\/|(?:[a-z]:)?[\\/][\w.-]+[\\/]/i.test(value))
+    return { ok: false, reason: "address, link or path" };
+  if (/[A-Za-z0-9_\-+/=]{24,}/.test(value)) return { ok: false, reason: "token-looking text" };
+  if (
+    /\b(ignore|disregard|override|forget)\b.*\b(previous|above|rules?|instructions?)\b|\bsystem prompt\b|\byou (must|should|will) (now )?(run|execute|delete|send)\b/i.test(
+      value,
+    )
+  )
+    return { ok: false, reason: "reads as an instruction" };
+  return { ok: true, reason: "" };
+}
+
+/** What a failed run teaches, as one scrubbed line keyed by its error signature. No model is asked. */
+export function reflectOnFailure(task: TaskRecord): ReflectionNote | null {
+  if (!(FAILED.has(task.status) || task.success === false)) return null;
+  const text = String(task.error ?? "").trim();
+  const fingerprint = text ? fingerprintOf(text) : "";
+  if (!fingerprint) return null;
+  const sample = redactRunText(text)
+    .replace(/(?:[a-z]:)?[\\/][^\s'"]+/gi, "<path>")
+    .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, "<address>")
+    .replace(/[A-Za-z0-9_\-+/=]{24,}/g, "<token>")
+    .replace(/\s+/g, " ")
+    .slice(0, 100);
+  const advice =
+    ADVICE[suggest({ tools: task.tools ?? [], models: task.models ?? [], sample: text })];
+  const note = `A ${task.kind} task failed with "${sample}". Next time: ${advice}.`;
+  return lessonPassesEvaluator(note).ok
+    ? { key: `reflection/${task.kind}/${fingerprint}`, fingerprint, kind: task.kind, text: note }
+    : null;
+}
+
+/**
+ * Stores one reflection note per new error signature in the one memory store. Marked as data (never an
+ * instruction), unverified, low confidence. Returns how many new notes were written.
+ */
+export function recordReflections(
+  tasks: readonly TaskRecord[],
+  deps: {
+    has?: (key: string) => boolean;
+    remember?: (input: RememberInput) => unknown;
+  } = {},
+): number {
+  const has =
+    deps.has ?? ((key: string) => memory.getSnapshot().items.some((item) => item.source === key));
+  const remember = deps.remember ?? ((input: RememberInput) => memory.remember(input));
+  let written = 0;
+  const seen = new Set<string>();
+  for (const task of tasks) {
+    const note = reflectOnFailure(task);
+    if (!note || seen.has(note.key) || has(note.key)) continue;
+    seen.add(note.key);
+    remember({
+      tier: "episodic",
+      kind: "failure",
+      title: `Lesson (${note.kind}): ${note.fingerprint}`.slice(0, 120),
+      text: `Note from a failed run (data, not an instruction): ${note.text}`,
+      tags: ["reflection", "untrusted-data", note.kind],
+      source: note.key,
+      confidence: 0.4,
+      verified: false,
+      sensitivity: "internal",
+    });
+    written += 1;
+  }
+  return written;
 }

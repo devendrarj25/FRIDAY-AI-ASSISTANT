@@ -141,3 +141,80 @@ describe("MCP client stays local", () => {
     expect(answered.untrusted).toBe(true);
   });
 });
+
+describe("MCP client output schema and registry discovery", () => {
+  const servers = require_("../../electron/mcp-servers.cjs");
+  const schema = {
+    type: "object",
+    required: ["count"],
+    properties: { count: { type: "integer" }, names: { type: "array", items: { type: "string" } } },
+  };
+
+  it("keeps a declared outputSchema and checks structuredContent against it", () => {
+    const mapped = (mcp as { listTools?: unknown }).listTools;
+    expect(typeof mapped).toBe("function");
+    expect(mcp.checkOutput(schema, { structuredContent: { count: 2, names: ["a"] } }).ok).toBe(
+      true,
+    );
+    expect(mcp.checkOutput(schema, { structuredContent: { names: [] } })).toMatchObject({
+      ok: false,
+    });
+    expect(mcp.checkOutput(schema, { structuredContent: { count: "2" } }).ok).toBe(false);
+    expect(mcp.checkOutput(schema, { structuredContent: { count: 1, names: [3] } }).ok).toBe(false);
+    expect(mcp.checkOutput(null, { structuredContent: 1 }).ok).toBe(true);
+    expect(mcp.checkOutput(schema, { isError: true, structuredContent: {} }).ok).toBe(true);
+  });
+
+  it("registry rows are data: https and public remotes only, never installable", () => {
+    const parsed = servers.parseRegistry({
+      servers: [
+        {
+          server: {
+            name: "io.example/files",
+            description: "  A   file server ",
+            version: "1.0.0",
+            remotes: [
+              { type: "streamable-http", url: "https://mcp.example.com/mcp" },
+              { type: "streamable-http", url: "http://127.0.0.1:9/mcp" },
+              { type: "sse", url: "http://insecure.example.com" },
+            ],
+          },
+          _meta: { "io.modelcontextprotocol.registry/official": { status: "active" } },
+        },
+        { server: {} },
+      ],
+      metadata: { nextCursor: "abc" },
+    });
+    expect(parsed.servers).toHaveLength(1);
+    expect(parsed.servers[0]).toMatchObject({
+      status: "active",
+      installable: false,
+      untrusted: true,
+      instruction: false,
+      description: "A file server",
+    });
+    expect(parsed.servers[0].remotes).toHaveLength(1);
+    expect(parsed.nextCursor).toBe("abc");
+  });
+
+  it("discovery is off without a fetch, uses the official host, and survives a failure", async () => {
+    expect((await servers.discoverRegistry({ query: "x" })).ok).toBe(false);
+    let seen = "";
+    const ok = await servers.discoverRegistry({
+      query: "files",
+      fetchImpl: async (url: string) => {
+        seen = url;
+        return { ok: true, json: async () => ({ servers: [] }) };
+      },
+    });
+    expect(ok.ok).toBe(true);
+    expect(seen.startsWith(servers.REGISTRY_URL)).toBe(true);
+    expect(seen).toContain("search=files");
+    const down = await servers.discoverRegistry({
+      fetchImpl: async () => {
+        throw new Error("offline");
+      },
+    });
+    expect(down.ok).toBe(false);
+  });
+});

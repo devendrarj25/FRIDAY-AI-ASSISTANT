@@ -40,6 +40,12 @@ Vitest and typed contracts live under `core/`. Renderer, Electron, and kernel mu
 | Update safety | `electron/update-safety.cjs`   |
 | Identity      | `scripts/identity.cjs`         |
 | Version       | `config/friday-version.json`   |
+
+Awareness and intent owners (2026-12-12; details in [FRIDAY_FEATURES.md](FRIDAY_FEATURES.md) and [FRIDAY_MCP.md](FRIDAY_MCP.md)):
+
+- `electron/pc-inventory.cjs`: the cached PC inventory. `electron/mcp-awareness.cjs` with `config/mcp-surface.json`: the read-only `friday://` awareness resources.
+- `src/lib/friday/brain/{self-model,capability-registry,apps-observe,fleet-snapshot,lexicon}.ts` and `config/app-profiles.json` (`src/lib/friday/self/app-profiles.ts`): self, capability, app and fleet awareness and the shared Hinglish lexicon.
+- `src/lib/friday/brain-catalog.ts` and the `intent-*` tests: the layered intent engine.
 | Docs registry | `scripts/docs-engine.cjs`      |
 
 ## 5. Model load manager contract (the governor's static plan)

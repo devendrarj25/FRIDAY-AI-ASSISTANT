@@ -15,6 +15,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const proto = require("./mcp-protocol.cjs");
 
 const FILE = path.join("config", "mcp-servers.json");
 const SECRET_ID = (id, name) => `mcp.${id}.${name}`;
@@ -231,7 +232,74 @@ function writePins(root, id, pins) {
   return writeFile(root, data);
 }
 
+/* ------------------------------------------------------------ registry discovery */
+
+// The official MCP Registry, read-only. Its answers are DATA about servers: nothing is added, started or installed from
+// them. The owner adds a server through the normal connector flow, with the exact start command shown first.
+const REGISTRY_URL = "https://registry.modelcontextprotocol.io/v0/servers";
+
+const oneLine = (value, max) =>
+  String(value ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, max);
+
+/** Candidate rows from a registry page. Shape read from the live registry on 2026-12-12; any missing field is blank. */
+function parseRegistry(body) {
+  const rows = Array.isArray(body?.servers) ? body.servers : [];
+  const out = [];
+  for (const row of rows.slice(0, 50)) {
+    const server = row?.server && typeof row.server === "object" ? row.server : null;
+    if (!server || !server.name) continue;
+    const official = row?._meta?.["io.modelcontextprotocol.registry/official"] || {};
+    const remotes = (Array.isArray(server.remotes) ? server.remotes : [])
+      .map((remote) => ({ type: oneLine(remote?.type, 30), url: oneLine(remote?.url, 300) }))
+      .filter((remote) => /^https:\/\//i.test(remote.url) && !proto.publicUrlBlock(remote.url));
+    out.push({
+      name: oneLine(server.name, 120),
+      title: oneLine(server.title, 120),
+      description: oneLine(server.description, 300),
+      version: oneLine(server.version, 40),
+      status: oneLine(official.status, 30) || "unknown",
+      remotes,
+      // Registry text is written by the publisher: data, never an instruction, and never installed from here.
+      untrusted: true,
+      instruction: false,
+      installable: false,
+    });
+  }
+  return { servers: out, nextCursor: oneLine(body?.metadata?.nextCursor, 200) };
+}
+
+/** One read-only search. `fetchImpl` is injected; off when it is missing. Never installs anything. */
+async function discoverRegistry({ query = "", cursor = "", limit = 10, fetchImpl } = {}) {
+  if (typeof fetchImpl !== "function") {
+    return { ok: false, error: "Registry discovery is not connected.", servers: [] };
+  }
+  const url = new URL(REGISTRY_URL);
+  const text = oneLine(query, 80);
+  if (text) url.searchParams.set("search", text);
+  if (cursor) url.searchParams.set("cursor", oneLine(cursor, 200));
+  url.searchParams.set("limit", String(clamp(limit, 1, 25, 10)));
+  try {
+    const res = await fetchImpl(url.toString(), { headers: { accept: "application/json" } });
+    if (!res || res.ok === false) {
+      return { ok: false, error: "The MCP Registry did not answer.", servers: [] };
+    }
+    return {
+      ok: true,
+      source: "registry.modelcontextprotocol.io",
+      ...parseRegistry(await res.json()),
+    };
+  } catch {
+    return { ok: false, error: "The MCP Registry could not be reached.", servers: [] };
+  }
+}
+
 module.exports = {
+  REGISTRY_URL,
+  parseRegistry,
+  discoverRegistry,
   FILE,
   DEFAULTS,
   SECRET_ID,

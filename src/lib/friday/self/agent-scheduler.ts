@@ -86,6 +86,18 @@ export type AgentSchedulerHost = {
   inputFor?: (agent: ScheduledAgent) => Record<string, unknown>;
 };
 
+/**
+ * How a plan says whether it has something to file. The contract an agent should follow is one boolean:
+ * `actionable: true` files a proposal, `actionable: false` files nothing, whatever else the plan carries.
+ * A plan that does not declare it is read by the older guesses below (candidates, overdue items, a disk at 90%),
+ * kept so every agent already installed keeps working.
+ */
+export type ActionableContract = "declared" | "legacy";
+
+export function actionableContract(plan: AgentPlanValue | undefined | null): ActionableContract {
+  return typeof plan?.actionable === "boolean" ? "declared" : "legacy";
+}
+
 export function isPlanActionable(plan: AgentPlanValue | undefined | null): boolean {
   if (!plan || plan.ok === false) return false;
   if (plan.actionable === true) return true;

@@ -10,7 +10,7 @@
  * second interpreter.
  */
 
-import { analyseIntent, intentRules } from "../brain-catalog";
+import { analyseIntent, intentRules, scoreIntents, type IntentId } from "../brain-catalog";
 import {
   calibrate,
   expandShortcut,
@@ -21,7 +21,26 @@ import {
 } from "./intent-memory";
 import { parseWhen } from "../speech-parse";
 import { confirmationVerdict } from "../voice-session";
-import { clarificationChoice } from "../clarify-policy";
+import {
+  clarificationChoice,
+  costWrongFor,
+  isIrreversible,
+  riskOf,
+  type ActionEffect,
+} from "../clarify-policy";
+import { settleByExamples } from "./intent-examples";
+import {
+  asksTogether,
+  hasCorrection,
+  hasPointer,
+  lexHas,
+  looksLikeQuestion,
+  splitConnected,
+  stripParallel,
+  verbGroupsIn,
+  type Connector,
+  type LexGroupId,
+} from "./lexicon";
 import { turnDone, turnMark } from "./turn-timing";
 import { currentTopic } from "./topic-state";
 import { resolveContext, type ChatTurn, type ResolvedContext } from "./context-engine";
@@ -36,6 +55,9 @@ import {
   rewriteWithHistory,
   splitByAction,
   impliedRequest,
+  resolveTypedSlot,
+  type ResolvedSlot,
+  type Slots,
   type SlotName,
 } from "./slot-understanding";
 import { registerOf } from "../response-policy";
@@ -86,6 +108,10 @@ export type ConversationalMove =
   | "planning"
   | "troubleshooting"
   | "research"
+  | "inspect"
+  | "diagnose"
+  | "configure"
+  | "manage"
   | "casual";
 
 export type UnderstoodIntent = {
@@ -121,6 +147,8 @@ export type UnderstoodIntent = {
   /** The action the request asks for and the pieces found in it, when it is one of the registered actions. */
   action?: string;
   slots?: Partial<Record<SlotName, string>>;
+  /** The target resolved against a real registry (an app, a model, a runner, a folder), or the candidates when it is more than one. */
+  resolved?: ResolvedSlot;
   /** How the words were rebuilt from the last turn: an answer filled in, a cut-short follow-up expanded, a correction linked. */
   rewrittenFrom?: "filled" | "expanded" | "amended" | "shortcut";
   /** How sure the word match was: the runner-up, the gap to it, whether nothing matched, and a wording the owner used before. */
@@ -129,7 +157,17 @@ export type UnderstoodIntent = {
     margin: number;
     novel: boolean;
     recalled: { catalogId: string; score: number; uses: number } | null;
+    /** Which layer decided: the word rules, the example look-alike tier, a wording used before, or none (no opinion). */
+    tier: "rules" | "examples" | "recalled" | "none";
   };
+  /** The steps of a request that holds more than one, in order, each with what it depends on. */
+  steps?: GoalStep[];
+  /**
+   * What the request may do on its own. answer: read-only, answered now. proposal: a change is proposed and the owner
+   * says yes first. governed: it changes the PC, sends something out or spends money, so it goes through the autonomy
+   * dial and the governance path (Balanced asks, Stop everything halts).
+   */
+  autonomy?: "answer" | "proposal" | "governed";
   /** What the owner did not ask but his words imply (a problem, a deadline). Offered, never done unasked. */
   implied?: { kind: string; offer: string };
 };
@@ -239,10 +277,34 @@ export function conversationalMove(text: string): ConversationalMove {
   if (/\b(plan|roadmap|break (it|this) down|steps to)\b/i.test(t)) return "planning";
   if (/\b(not working|broken|error|fix|stuck|crash)\b/i.test(t)) return "troubleshooting";
   if (/\b(search|look up|latest|research)\b/i.test(t)) return "research";
-  if (QUESTION.test(t)) return "question";
+  const awareMove = awarenessMove(t);
+  if (awareMove) return awareMove;
+  if (QUESTION.test(t) || looksLikeQuestion(t, ROMAN_HI)) return "question";
   if (CONFIRM.test(t)) return "confirmation";
   if (t.length < 18) return "casual";
   return "literal-request";
+}
+
+const MANAGE_VERB = /\b(?:use|select|assign|prefer|switch to|set as)\b/i;
+
+/**
+ * The moves of the awareness and operations categories: asking to see her own state or this PC's (inspect), asking her
+ * to find out why something is wrong (diagnose), to change a setting (configure), or to pick a model or runner
+ * (manage). They come from the same weighted catalog pass the intent uses, so a phrase is read once.
+ */
+function awarenessMove(text: string): ConversationalMove | null {
+  const top = scoreIntents(text)[0];
+  if (!top?.rule.awareness || top.weight < 2) return null;
+  const id: IntentId = top.rule.id;
+  if (id === "fix-repair") return "diagnose";
+  if (id === "settings") return "configure";
+  const choosing =
+    MANAGE_VERB.test(text) ||
+    lexHas("use", text, ["hinglish", "hi"]) ||
+    lexHas("configure", text, ["hinglish", "hi"]);
+  if (choosing && (id === "local-model" || id === "local-runner" || id === "cloud-provider"))
+    return "manage";
+  return "inspect";
 }
 
 const COMMAND =
@@ -266,37 +328,105 @@ function entities(text: string) {
   };
 }
 
+/** One step of a request, with the action it asks for, its pieces, and what it must wait for. */
+export type GoalStep = {
+  index: number;
+  text: string;
+  /** How this step joins the one before it: a list item, "then", "and", or asked to run together. */
+  connector: Connector | "and" | "parallel";
+  /** The registered action it asks for (send, open, delete ...), when it is one. */
+  action: string | null;
+  slots: Slots;
+  /** Indexes of the steps that must finish first. Empty means it can start at once. */
+  dependsOn: number[];
+  /** What the step does: read (answers), write (changes a file, sends, spends) or exec (runs or installs something). */
+  effect: ActionEffect;
+  autonomy: "answer" | "proposal" | "governed";
+};
+
+const GOAL_CAP = 200;
+
 /**
- * Split a multi-part request into ordered goals. Numbered lists and
- * then/also connectors only — a single clause stays one goal.
+ * The one decomposer. A numbered list first, then the "then" connectors in English, Hinglish and Devanagari, then
+ * the "and" between two different actions ("chrome kholo aur calendar dikhao"). A single clause is one step. Each
+ * step carries its action and slots, what it depends on (a "then" or a list item waits for the one before it, an
+ * "and" waits only when it points back with "it"/"usko", and nothing waits when the owner asked for them together),
+ * the effect it has, and the autonomy it may use: a write or exec step is governed, which means the autonomy dial and
+ * the governance path decide, Balanced asks, and Stop everything halts it. The planner (task-graph) and reasoning
+ * read these steps; nothing else splits a request.
  */
-export function splitGoals(text: string): string[] {
+export function decompose(text: string): GoalStep[] {
   const trimmed = String(text || "").trim();
   if (!trimmed) return [];
-  const numbered = trimmed
-    .split(/(?:^|\s)\d+[.)]\s+/)
-    .map((part) => part.trim())
-    .filter(Boolean);
-  if (numbered.length >= 2) {
-    return numbered.map((part) => part.replace(/\s+/g, " ").slice(0, 200));
+  const together = asksTogether(trimmed);
+  const body0 = together ? stripParallel(trimmed) : trimmed;
+  let pieces: { text: string; connector: GoalStep["connector"] }[] = splitConnected(body0);
+  if (pieces.length < 2) {
+    const byAction = splitByAction(body0);
+    pieces = byAction
+      ? byAction.map((part, index) => ({ text: part, connector: index === 0 ? "start" : "and" }))
+      : [{ text: body0, connector: "start" }];
   }
-  const parts = trimmed
-    .split(/\s+(?:and then|then|after that|and also|; then|aur phir|phir|uske baad|iske baad)\s+/i)
-    .map((part) => part.trim())
-    .filter((part) => part.length > 2);
-  if (parts.length >= 2) return parts.map((part) => part.slice(0, 200));
-  const byAction = splitByAction(trimmed);
-  if (byAction) return byAction.map((part) => part.slice(0, 200));
-  return [trimmed.slice(0, 200)];
+  return pieces.map((piece, index) => {
+    const body = piece.text.slice(0, GOAL_CAP);
+    const read = readSlots(body);
+    const effect = riskOf(body);
+    const waits =
+      !together && index > 0 && (piece.connector !== "and" || hasPointer(body) || read.referent);
+    const connector = together && index > 0 ? "parallel" : piece.connector;
+    return {
+      index,
+      text: body,
+      connector,
+      action: read.action,
+      slots: read.slots,
+      dependsOn: waits ? [index - 1] : [],
+      effect,
+      autonomy: effect === "read" ? "answer" : "governed",
+    };
+  });
+}
+
+/**
+ * Split a multi-part request into ordered goals (the text of each decomposer step). A single clause stays one goal.
+ */
+export function splitGoals(text: string): string[] {
+  return decompose(text).map((step) => step.text);
+}
+
+/** The verbs that are an order on their own when said in Hinglish or Devanagari ("नोटपैड खोलो", "फाइल हटा दो"). */
+const SCRIPT_ORDER_GROUPS: readonly LexGroupId[] = [
+  "open",
+  "close",
+  "run",
+  "delete",
+  "install",
+  "shutdown",
+  "send",
+  "pay",
+  "search",
+  "play",
+  "remind",
+  "fix",
+  "configure",
+  "use",
+];
+
+const ROMAN_HI = ["hinglish", "hi"] as const;
+
+function scriptCommand(text: string): boolean {
+  if (looksLikeQuestion(text, ROMAN_HI)) return false;
+  const found = verbGroupsIn(text, ["hinglish", "hi"]);
+  return found.some((group) => SCRIPT_ORDER_GROUPS.includes(group));
 }
 
 function kindOf(text: string): IntentKind {
-  if (CORRECTION.test(text)) return "correction";
-  if (FOLLOW_UP.test(text)) return "follow-up";
+  if (CORRECTION.test(text) || hasCorrection(text)) return "correction";
+  if (FOLLOW_UP.test(text) || (hasPointer(text) && /\P{ASCII}/u.test(text))) return "follow-up";
   if (AMBIGUOUS.test(text)) return "ambiguous";
-  if (COMMAND.test(text) || HINGLISH_COMMAND.test(text)) return "command";
+  if (COMMAND.test(text) || HINGLISH_COMMAND.test(text) || scriptCommand(text)) return "command";
   if (TASK.test(text) && text.length > 40) return "task";
-  if (QUESTION.test(text)) return "question";
+  if (QUESTION.test(text) || looksLikeQuestion(text, ROMAN_HI)) return "question";
   if (text.length < 24 && !QUESTION.test(text) && !COMMAND.test(text)) return "conversation";
   return "request";
 }
@@ -328,35 +458,84 @@ export function understand(text: string): UnderstoodIntent {
   const catalog = analyseIntent(trimmed);
   const kind = kindOf(trimmed);
   const found = entities(trimmed);
-  const goals = splitGoals(trimmed);
+  const steps = decompose(trimmed);
+  const goals = steps.map((step) => step.text);
   const constraints = CONSTRAINT.test(trimmed) ? ["owner named a constraint — honour it"] : [];
   const urgency = URGENCY.test(trimmed) ? 0.85 : 0.2;
   const needsClarification = kind === "ambiguous" || (kind === "follow-up" && trimmed.length < 8);
+
+  // Layer 1 is the word rules above. When they have no opinion (nothing matched) or cannot choose between two intents
+  // (a tie), layer 2 asks the example look-alike tier, which is local and needs no model. A layer never overrides a
+  // clear rule answer, and the rules still work alone.
+  let rule = catalog.rule;
+  let catalogScore = catalog.score;
+  let tier: "rules" | "examples" | "none" = catalog.novel ? "none" : "rules";
+  if (catalog.novel || (catalog.margin <= 0 && catalog.runnerUp)) {
+    const settled = settleByExamples(trimmed);
+    const tied = new Set<IntentId>([
+      catalog.rule.id,
+      ...(catalog.runnerUp ? [catalog.runnerUp.id] : []),
+    ]);
+    const adopted = settled ? intentRules.find((row) => row.id === settled.id) : undefined;
+    if (settled && adopted && (catalog.novel || tied.has(settled.id))) {
+      rule = adopted;
+      catalogScore = Math.min(0.8, Number((0.5 + settled.score * 0.3).toFixed(2)));
+      tier = "examples";
+    }
+  }
+
+  const effect = steps.reduce<ActionEffect>(
+    (worst, step) =>
+      step.effect === "exec" || worst === "exec"
+        ? "exec"
+        : step.effect === "write"
+          ? "write"
+          : worst,
+    "read",
+  );
+  const tie = tier !== "examples" && catalog.margin <= 0 && catalog.runnerUp !== null;
+  const unsure = needsClarification || (tie && effect !== "read" && kind !== "question");
   const choice = clarificationChoice({
-    confidence: needsClarification ? 0.2 : 0.9,
-    costWrong: needsClarification ? 5 : 1,
+    confidence: needsClarification ? 0.2 : unsure ? 0.4 : 0.9,
+    costWrong: needsClarification ? 5 : unsure ? Math.max(5, costWrongFor(trimmed)) : 1,
     costAsk: 1,
+    ...(tie ? { margin: 0 } : {}),
+    reversible: !isIrreversible(trimmed),
+    ...(tie && !needsClarification && catalog.runnerUp
+      ? { readings: [catalog.rule.label, catalog.runnerUp.label] as [string, string] }
+      : {}),
+    register: registerOf(trimmed),
   });
+  const move = conversationalMove(trimmed);
+  const autonomy: "answer" | "proposal" | "governed" =
+    effect !== "read"
+      ? "governed"
+      : move === "diagnose" || move === "configure" || move === "manage"
+        ? "proposal"
+        : "answer";
   const result: UnderstoodIntent = {
     kind,
-    catalogId: catalog.rule.id,
-    catalogLabel: catalog.rule.label,
+    catalogId: rule.id,
+    catalogLabel: rule.label,
     routing: {
       runnerUp: catalog.runnerUp?.id ?? null,
       margin: catalog.margin,
       novel: catalog.novel,
       recalled: null,
+      tier,
     },
-    catalogScore: catalog.score,
+    catalogScore,
     matched: catalog.matched,
     goals,
+    ...(steps.length > 1 ? { steps } : {}),
+    autonomy,
     constraints,
     entities: found,
     urgency,
-    needsClarification,
-    ask: needsClarification ? choice.question : null,
+    needsClarification: needsClarification || choice.ask,
+    ask: needsClarification || choice.ask ? choice.question : null,
     text: trimmed,
-    conversationalMove: conversationalMove(trimmed),
+    conversationalMove: move,
     timeReferences: [
       ...(TIME_REF.test(trimmed) ? [String(trimmed.match(TIME_REF)?.[0] ?? "")] : []),
       ...(parseWhen(trimmed) ? [parseWhen(trimmed)?.label ?? ""] : []),
@@ -617,11 +796,31 @@ function understandTurnBody(
   const slotRead = asking
     ? readSlots("")
     : readSlots(conversationResolved, resolvedReferent || context.references.length > 0);
+  let candidateAsk: string | null = null;
   if (slotRead.action) {
     resolvedIntent.action = slotRead.action;
     resolvedIntent.slots = slotRead.slots;
+    const typed = resolveTypedSlot(slotRead);
+    if (typed) {
+      resolvedIntent.resolved = typed;
+      const [first, second] = typed.candidates;
+      if (first && second)
+        candidateAsk =
+          clarificationChoice({
+            confidence: 0.2,
+            costWrong: 5,
+            costAsk: 1,
+            readings: [first, second],
+            register: registerOf(literal),
+          }).question ?? null;
+    }
   }
   if (rewrite.how) resolvedIntent.rewrittenFrom = rewrite.how;
+  if (candidateAsk && !contextAmbiguous) {
+    resolvedIntent.needsClarification = true;
+    resolvedIntent.ask = candidateAsk;
+    missingInformation.push("target");
+  }
   const askForSlot = slotRead.action !== null && slotRead.missing.length > 0 && !contextAmbiguous;
   if (askForSlot && slotRead.action) {
     resolvedIntent.needsClarification = true;
@@ -656,6 +855,8 @@ function understandTurnBody(
       score: recalled.score,
       uses: recalled.uses,
     };
+    if (resolvedIntent.routing.novel || resolvedIntent.routing.margin === 0)
+      resolvedIntent.routing.tier = "recalled";
     const rule = intentRules.find((row) => row.id === recalled.catalogId);
     if (rule && (resolvedIntent.routing.novel || resolvedIntent.routing.margin === 0)) {
       resolvedIntent.catalogId = rule.id;

@@ -189,7 +189,7 @@ describe("use on demand", () => {
     const { readFileSync } = await import("node:fs");
     const main = readFileSync(new URL("../../electron/main.cjs", import.meta.url), "utf8");
     expect(main).toMatch(
-      /async function streamOnce\(args\) \{\s*await ensureLocalService\(args\.model\);/,
+      /async function streamOnce\(args\) \{\s*if \(chatAborts\.isAborted\(args\.requestId\)\) return \{ \.\.\.STOPPED_BEFORE_SOCKET \};\s*await ensureLocalService\(args\.model\);/,
     );
     expect(main).toMatch(
       /const LOCAL_SERVICE = \{\s*ollama: "Ollama",\s*lmstudio: "LM Studio",\s*transformers: "Hugging Face runner",\s*\};/,

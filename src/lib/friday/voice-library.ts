@@ -1977,6 +1977,18 @@ export function activeVoiceSettings() {
 }
 
 /**
+ * Why a test voice would stay silent right now, in one plain sentence, or null when it may play. A refusal for the
+ * mode or for Mute is never reported as a broken speech engine.
+ */
+export function speechBlockedReason(): string | null {
+  const surface = readVoiceSurface();
+  if (surface.mode !== "auto") return "FRIDAY speaks only in Auto mode";
+  if (!spokenReplyAllowed(surface.mode, surface.muted))
+    return "Voice is muted. Unmute to hear the test";
+  return null;
+}
+
+/**
  * Speak a sample line. Used by the Voice settings test buttons.
  * Refuses outside Auto mode, same as every other spoken line.
  */

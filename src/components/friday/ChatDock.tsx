@@ -53,10 +53,23 @@ import {
   BUSY_SWITCH_MESSAGE,
   BUSY_TURN_MESSAGE,
   chatSendHold,
+  chatStatusLabel,
   chatSwitchHold,
+  kernelChatNotice,
+  READING_MESSAGE,
 } from "@/lib/friday/chat-turn";
 import { TurnTrace } from "@/components/friday/TurnTrace";
 import { ChatTranscript } from "@/components/friday/ChatMessages";
+import {
+  ActionsMenu,
+  HistoryMenu,
+  RenameChatField,
+  SavedChatRows,
+} from "@/components/friday/ChatHistoryMenus";
+import { transcriptText } from "@/lib/friday/chat-export";
+import { isDesktopApp } from "@/lib/friday/desktop";
+import { useKernelLive, useKernelStatus } from "@/lib/friday/use-kernel-status";
+import { useChatHistory } from "@/lib/friday/use-chat-history";
 import { IconAction, LevelSwitch } from "@/components/friday/ChatToolbar";
 import {
   chatLevel,
@@ -92,6 +105,10 @@ import {
 import {
   attachmentDirective,
   attachmentOwnerText,
+  MAX_FILES,
+  attachmentHint,
+  droppedNotice,
+  fitAttachments,
   formatBytes,
   readAttachments,
   type Attachment,
@@ -126,9 +143,6 @@ import { isNotableRoute } from "@/lib/friday/capability-runtime";
  * when the brain store emits.
  */
 
-const SESSION_KEY = "friday.chat.sessions.v1";
-/** Files attached to one turn at most. */
-const MAX_FILES = 8;
 /** The composer grows with its text up to about eight lines, then scrolls. */
 const INPUT_MAX_PX = 184;
 
@@ -148,8 +162,6 @@ function fitInput(el: HTMLTextAreaElement | null) {
   }
   el.style.height = `${target}px`;
 }
-
-type Session = { id: string; title: string; at: number; messages: Message[] };
 
 const COMMANDS = [
   { cmd: "/plan ", label: "Plan a goal step by step" },
@@ -173,15 +185,6 @@ const GROUP_ICONS: Record<CapabilityKind, typeof Boxes> = {
 };
 
 const RAIL_KEY = "friday.chat.rail";
-
-function readSessions(): Session[] {
-  if (typeof window === "undefined") return [];
-  return readLocalState<Session[]>(SESSION_KEY) ?? [];
-}
-
-function writeSessions(list: Session[]) {
-  writeState(SESSION_KEY, list.slice(0, 40));
-}
 
 /**
  * Local / cloud / auto / manual / multi picker plus the installed-only
@@ -262,6 +265,8 @@ export function ChatDock() {
   const [draft, setDraft] = useState("");
 
   const [files, setFiles] = useState<Attachment[]>([]);
+  /** Files still being read: a send waits for them, so a file never rides on the next message. */
+  const [reading, setReading] = useState(0);
   const level = useChatLevel();
   // The saved-chats rail stays open or closed the way the owner left it.
   const [railOpen, setRailOpen] = useState(() => readLocalState<boolean>(RAIL_KEY) !== false);
@@ -272,7 +277,8 @@ export function ChatDock() {
     });
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
-  const [sessions, setSessions] = useState<Session[]>(() => readSessions());
+  const { history, view: chatHistory } = useChatHistory(state.messages, Boolean(state.activeRunId));
+  const sessions = chatHistory.sessions;
   const fileRef = useRef<HTMLInputElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
@@ -326,17 +332,26 @@ export function ChatDock() {
     [draft, groups, attachedIds],
   );
   const busy = Boolean(state.activeRunId);
+  const kernel = useKernelStatus();
+  const kernelLive = useKernelLive();
+  const kernelNotice = kernelChatNotice({
+    desktop: isDesktopApp(),
+    connected: kernel.connected,
+    polled: kernelLive.at !== null,
+  });
   const visibleNotice =
-    (holdNotice === BUSY_TURN_MESSAGE || holdNotice === BUSY_SWITCH_MESSAGE) && !busy
+    ((holdNotice === BUSY_TURN_MESSAGE || holdNotice === BUSY_SWITCH_MESSAGE) && !busy) ||
+    (holdNotice === READING_MESSAGE && reading === 0)
       ? null
       : holdNotice;
   const liveRun = state.runs.find((run) => run.id === state.activeRunId) ?? state.runs[0] ?? null;
   const executeDetail = liveRun?.stages.find((stage) => stage.id === "execute")?.detail ?? "";
-  const statusLabel = !busy
-    ? `${state.messages.length} messages`
-    : executeDetail.startsWith("Checking")
-      ? executeDetail
-      : "streaming…";
+  const statusLabel = chatStatusLabel({
+    busy,
+    count: state.messages.length,
+    executeDetail,
+    hasAnswerText: Boolean(liveRun?.answer),
+  });
   const answeredLine = liveRun?.answeredBy?.line;
   const turnOpen = Boolean(busy && liveRun && state.activeRunId === liveRun.id && !answeredLine);
   const drafting = hasInput && !busy;
@@ -428,6 +443,7 @@ export function ChatDock() {
   // transcript render path, suggestions refresh a quarter second later.
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const noteDraft = (value: string) => {
+    if (!value.trim()) setEditingId(null);
     setHasInput(Boolean(value.trim()));
     if (draftTimer.current) clearTimeout(draftTimer.current);
     draftTimer.current = setTimeout(() => setDraft(value), 250);
@@ -439,9 +455,25 @@ export function ChatDock() {
     [],
   );
 
+  /** The message the composer is editing (its words went back into the box), or null. */
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const editLast = (message: Message) => {
+    const textarea = inputRef.current;
+    if (!textarea || brain.getSnapshot().activeRunId) return;
+    setEditingId(message.id);
+    textarea.value = message.text;
+    fitInput(textarea);
+    setHasInput(Boolean(message.text.trim()));
+    textarea.focus({ preventScroll: true });
+  };
+
   const send = () => {
     const typed = inputRef.current?.value.trim() ?? "";
     const text = typed || (files.length ? "Analyse the attached file(s)." : "");
+    if (reading > 0) {
+      setHoldNotice(READING_MESSAGE);
+      return;
+    }
     const held = chatSendHold({ text, busy });
     if (!held.send) {
       if (held.notice) setHoldNotice(held.notice);
@@ -495,16 +527,21 @@ export function ChatDock() {
       turnAwarenessExtra(text, { kind: "typed", forceLibrary: libraryIds.length > 0 }),
     );
     const fileWords = attachmentOwnerText(files);
-    const sent = brain.send(text, {
+    const turnOptions = {
       ...(combined ? { extra: combined } : {}),
       // The words inside the attachment, so the privacy check sees what the typed line never shows.
       ...(fileWords ? { ownerText: fileWords } : {}),
       ...(pinned.length ? { modelIds: pinned } : {}),
       routeMode: registry.routeMode,
-      routingSurface: "chat",
+      routingSurface: "chat" as const,
       // Only words the owner really typed count as his; the stand-in line for a bare attachment does not.
       ...(typed ? { promptOrigin: "typed" as const } : {}),
-    });
+    };
+    // An edited last message replaces that message and its answer; anything else is a new turn.
+    const editing = editingId;
+    const sent =
+      (editing ? brain.resendEdited(editing, text, turnOptions) : null) ??
+      brain.send(text, turnOptions);
     if (!sent.accepted) {
       clearDiagramExplanation();
       const refused = chatSendHold({
@@ -517,6 +554,7 @@ export function ChatDock() {
       return;
     }
     setHoldNotice(null);
+    setEditingId(null);
 
     if (draftTimer.current) {
       clearTimeout(draftTimer.current);
@@ -542,56 +580,16 @@ export function ChatDock() {
     });
   };
 
-  const transcript = () =>
-    state.messages.map((m) => `${m.role === "user" ? "YOU" : "FRIDAY"}: ${m.text}`).join("\n\n");
-
-  const download = (ext: "md" | "json") => {
-    const body =
-      ext === "json" ? JSON.stringify(state.messages, null, 2) : `# FRIDAY chat\n\n${transcript()}`;
-    const url = URL.createObjectURL(new Blob([body], { type: "text/plain;charset=utf-8" }));
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `friday-chat-${Date.now()}.${ext}`;
-    a.click();
-    URL.revokeObjectURL(url);
+  // One switch path for the history menu and the Full chat rail. The open chat is saved first.
+  const switchChat = (id: string) => {
+    const idle = !brain.getSnapshot().activeRunId;
+    if (idle) history.switchTo(id);
+    setHoldNotice(chatSwitchHold(idle).notice);
   };
 
-  const persist = (next: Session[]) => {
-    setSessions(next);
-    writeSessions(next);
-  };
-
-  const saveChat = () => {
-    if (!state.messages.length) return;
-    const first = state.messages.find((m) => m.role === "user")?.text ?? "Conversation";
-    persist([
-      {
-        id: `s-${Date.now()}`,
-        title: first.slice(0, 40),
-        at: Date.now(),
-        messages: state.messages,
-      },
-      ...sessions,
-    ]);
-  };
-
-  // One switch / delete path for the history menu and the Full chat rail.
-  const switchChat = (s: Session) => {
-    const gate = chatSwitchHold(brain.loadConversation(s.messages));
-    setHoldNotice(gate.notice);
-  };
-
-  const deleteChat = (id: string) => persist(sessions.filter((x) => x.id !== id));
-
-  const newChat = () => brain.clearChat();
-
-  const renameChat = (id: string) => {
-    const s = sessions.find((x) => x.id === id);
-    if (!s) return;
-    const title = window.prompt("Rename chat", s.title);
-    if (!title) return;
-    persist(sessions.map((x) => (x.id === id ? { ...x, title } : x)));
-  };
+  const renaming = chatHistory.renamingId
+    ? (sessions.find((x) => x.id === chatHistory.renamingId) ?? null)
+    : null;
 
   const appendTranscript = (text: string) => {
     const value = text.trim();
@@ -837,7 +835,7 @@ export function ChatDock() {
         <DropdownMenuLabel>Attachments</DropdownMenuLabel>
         <DropdownMenuItem
           onSelect={() => fileRef.current?.click()}
-          disabled={files.length >= MAX_FILES}
+          disabled={files.length + reading >= MAX_FILES}
         >
           <Paperclip className="size-4" /> Attach files…
           <span className="ml-auto text-meta-sm text-muted-foreground">
@@ -892,7 +890,7 @@ export function ChatDock() {
         <Button
           size="sm"
           className="friday-send h-7"
-          disabled={!hasInput && !files.length}
+          disabled={(!hasInput && !files.length) || reading > 0}
           onClick={send}
         >
           <Send className="size-3.5" /> Send
@@ -960,81 +958,17 @@ export function ChatDock() {
           />
 
           {/* Chat history / switch */}
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <IconAction icon={History} label="Chat history" below>
-                <ChevronDown className="size-3" />
-              </IconAction>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="max-h-72 w-64 overflow-y-auto">
-              <DropdownMenuLabel>Saved chats</DropdownMenuLabel>
-              {sessions.length === 0 ? (
-                <DropdownMenuItem disabled>No saved chats yet</DropdownMenuItem>
-              ) : (
-                sessions.map((s) => (
-                  <DropdownMenuSub key={s.id}>
-                    <DropdownMenuSubTrigger>
-                      <span className="truncate">{s.title}</span>
-                    </DropdownMenuSubTrigger>
-                    <DropdownMenuSubContent>
-                      <DropdownMenuItem onSelect={() => switchChat(s)}>
-                        <MessageSquarePlus className="size-4" /> Switch to this chat
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onSelect={() => renameChat(s.id)}>
-                        <Pencil className="size-4" /> Rename
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        className="text-destructive"
-                        onSelect={() => deleteChat(s.id)}
-                      >
-                        <Trash2 className="size-4" /> Delete
-                      </DropdownMenuItem>
-                    </DropdownMenuSubContent>
-                  </DropdownMenuSub>
-                ))
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <HistoryMenu sessions={sessions} history={history} onSwitch={switchChat} />
 
-          <IconAction icon={MessageSquarePlus} label="New chat" below onClick={newChat} />
+          <IconAction
+            icon={MessageSquarePlus}
+            label="New chat"
+            below
+            onClick={() => history.newChat()}
+          />
 
           {/* Chat actions */}
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-7 gap-1 px-2 text-note"
-                title="Chat actions"
-              >
-                Actions <ChevronDown className="size-3" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-52">
-              <DropdownMenuItem onSelect={newChat}>
-                <MessageSquarePlus className="size-4" /> New chat
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={saveChat} disabled={!state.messages.length}>
-                <Save className="size-4" /> Save chat
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => download("md")}>
-                <Download className="size-4" /> Export as Markdown
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => download("json")}>
-                <Download className="size-4" /> Export as JSON
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => void copyText(transcript())}>
-                <Copy className="size-4" /> Copy transcript
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => brain.regenerate()} disabled={busy}>
-                <RotateCcw className="size-4" /> Regenerate
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem className="text-destructive" onSelect={() => brain.clearChat()}>
-                <Trash2 className="size-4" /> Delete chat
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <ActionsMenu history={history} hasMessages={state.messages.length > 0} busy={busy} />
 
           <LevelSwitch level={level} />
         </div>
@@ -1057,6 +991,20 @@ export function ChatDock() {
             className="h-7 border-primary/25 bg-surface font-mono text-xs"
           />
         </div>
+      ) : null}
+
+      {renaming ? <RenameChatField key={renaming.id} session={renaming} history={history} /> : null}
+      {chatHistory.notice ? (
+        <p className="px-3 py-1 text-meta-sm text-warning" role="status">
+          {chatHistory.notice}{" "}
+          <button
+            type="button"
+            className="underline hover:text-primary"
+            onClick={() => history.dismissNotice()}
+          >
+            Dismiss
+          </button>
+        </p>
       ) : null}
 
       {/* Level 3 adds the saved-chats rail beside the conversation. The
@@ -1091,49 +1039,19 @@ export function ChatDock() {
                     below
                     alignEnd
                     disabled={!state.messages.length}
-                    onClick={saveChat}
+                    onClick={() => history.saveNow()}
                   />
                 </>
               ) : null}
             </div>
             {railOpen ? (
               <ul className="min-h-0 flex-1 space-y-0.5 overflow-y-auto p-1.5">
-                {sessions.length === 0 ? (
-                  <li className="px-1.5 py-2 text-meta-sm text-muted-foreground">
-                    No saved chats yet. Save one from here or Actions.
-                  </li>
-                ) : (
-                  sessions.map((s) => (
-                    <li key={s.id} className="group flex items-center gap-0.5 rounded-ctl">
-                      <button
-                        type="button"
-                        onClick={() => switchChat(s)}
-                        title={`Switch to ${s.title}`}
-                        className="min-w-0 flex-1 truncate rounded-ctl px-1.5 py-1 text-left text-note text-foreground/85 transition-colors hover:bg-primary/10 hover:text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
-                      >
-                        {s.title}
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Rename ${s.title}`}
-                        title="Rename"
-                        onClick={() => renameChat(s.id)}
-                        className="chat-row-action inline-flex size-5 items-center justify-center rounded-ctl text-muted-foreground hover:bg-primary/10 hover:text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
-                      >
-                        <Pencil className="size-3" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Delete ${s.title}`}
-                        title="Delete"
-                        onClick={() => deleteChat(s.id)}
-                        className="chat-row-action inline-flex size-5 items-center justify-center rounded-ctl text-muted-foreground hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
-                      >
-                        <Trash2 className="size-3" />
-                      </button>
-                    </li>
-                  ))
-                )}
+                <SavedChatRows
+                  sessions={sessions}
+                  currentId={chatHistory.currentId}
+                  history={history}
+                  onSwitch={switchChat}
+                />
               </ul>
             ) : null}
           </aside>
@@ -1153,11 +1071,15 @@ export function ChatDock() {
                 ? "No messages match that search."
                 : "FRIDAY is online. Ask anything — attach models, tools, skills or plugins below."
             }
+            onEditLast={editLast}
             className={transcriptClass}
           />
 
           {state.approval ? (
             <div
+              role="alertdialog"
+              aria-label="Approval needed"
+              aria-describedby="chat-approval-reason"
               className={cn(
                 "mx-3 mb-2 rounded-surface border border-warning/40 bg-warning/8 px-2.5 py-1.5",
                 full && "w-full max-w-[96rem] self-center",
@@ -1168,11 +1090,21 @@ export function ChatDock() {
                 <span className="font-mono text-warning">{state.approval.tool}</span> (
                 {state.approval.risk})
               </p>
+              {/* What will run, as plain text: the reason is data, never markup. */}
+              <p
+                id="chat-approval-reason"
+                className="mt-0.5 line-clamp-2 break-words text-note text-muted-foreground"
+                title={state.approval.reason}
+              >
+                {state.approval.reason}
+              </p>
               <div className="mt-1.5 flex gap-2">
+                {/* Deny is the safe default: it takes focus, so Enter never approves. */}
                 <Button
                   size="sm"
                   variant="outline"
                   className="h-6 text-note"
+                  autoFocus
                   onClick={() => brain.approve(false)}
                 >
                   Deny
@@ -1211,6 +1143,11 @@ export function ChatDock() {
                 />
                 {glassComposer ? sendControl : null}
               </div>
+              {kernelNotice ? (
+                <p className="mt-1 text-meta-sm text-warning" role="status">
+                  {kernelNotice}
+                </p>
+              ) : null}
               {visibleNotice ? (
                 <p className="mt-1 text-meta-sm text-warning" role="status">
                   {visibleNotice}
@@ -1240,14 +1177,17 @@ export function ChatDock() {
               ) : null}
 
               {/* Attached capabilities and files — each removable right here. */}
-              {attached.length || files.length ? (
+              {attached.length || files.length || reading ? (
                 <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                  {reading ? (
+                    <span role="status" className="text-meta-sm text-muted-foreground">
+                      Reading {reading} {reading === 1 ? "file" : "files"}…
+                    </span>
+                  ) : null}
                   {files.map((f) => (
                     <span
                       key={f.id}
-                      title={
-                        f.error ? `${f.name} — ${f.error}` : `${f.name} · ${formatBytes(f.size)}`
-                      }
+                      title={attachmentHint(f)}
                       className={cn(
                         "flex items-center gap-1 rounded-ctl border px-1.5 py-0.5 text-meta-sm",
                         f.error
@@ -1547,13 +1487,19 @@ export function ChatDock() {
                   multiple
                   className="hidden"
                   onChange={(e) => {
-                    const picked = Array.from(e.target.files ?? []).slice(0, 6);
+                    const all = Array.from(e.target.files ?? []);
                     e.target.value = "";
+                    if (!all.length) return;
+                    const { take, dropped } = fitAttachments(files.length + reading, all.length);
+                    const picked = all.slice(0, take);
+                    const cut = droppedNotice(dropped);
+                    if (cut) setHoldNotice(cut);
                     if (!picked.length) return;
-                    // Files are actually read here, so FRIDAY analyses content, not names.
-                    void readAttachments(picked).then((items) =>
-                      setFiles((list) => [...list, ...items].slice(0, MAX_FILES)),
-                    );
+                    // Files are actually read here, so FRIDAY analyses content, not names. Send waits for them.
+                    setReading((n) => n + picked.length);
+                    void readAttachments(picked)
+                      .then((items) => setFiles((list) => [...list, ...items].slice(0, MAX_FILES)))
+                      .finally(() => setReading((n) => Math.max(0, n - picked.length)));
                   }}
                 />
 
@@ -1569,7 +1515,7 @@ export function ChatDock() {
                   <IconAction
                     icon={ClipboardCopy}
                     label="Copy transcript"
-                    onClick={() => void copyText(transcript())}
+                    onClick={() => void copyText(transcriptText())}
                     disabled={state.messages.length === 0}
                   />
 

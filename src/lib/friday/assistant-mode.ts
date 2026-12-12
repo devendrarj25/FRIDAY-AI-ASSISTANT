@@ -21,6 +21,7 @@
  * spoken (or clicked) confirmation first.
  */
 
+import { chatSurfaceRunIds, isChatSurfaceReply } from "./reply-surface";
 import { describeDownload, type SttProgressPayload, type VoiceDownload } from "./voice-download";
 import {
   brain,
@@ -664,6 +665,7 @@ type VoiceDesktop = {
   setPttShortcut?: (on: boolean) => Promise<{ ok: boolean; accelerator: string; reason: string }>;
   onVoicePartial?: (cb: (payload: { text?: string }) => void) => () => void;
   onSystemResume?: (cb: () => void) => () => void;
+  onSystemSuspend?: (cb: () => void) => () => void;
   /** Real faster-whisper / edge-tts probes run by the main process. */
   verifyVoiceRuntime?: (payload?: { loadModel?: boolean; model?: string }) => Promise<{
     ok: boolean;
@@ -1917,6 +1919,8 @@ class AssistantModeStore {
     if (!paused && this.stopped()) {
       // The microphone does not reopen under the kill switch, whoever asks.
       this.state.status = this.line("stop-on");
+      // The tray may already show "resumed": report the real state again so it corrects itself.
+      this.traySignature = "";
       this.emit();
       return;
     }
@@ -2088,11 +2092,8 @@ class AssistantModeStore {
       }
       if (!this.dictation?.active) this.noteVoiceTrigger("focus");
     });
-    desktop()?.onSystemResume?.(() => {
-      if (this.state.mode !== "auto" || this.state.paused || this.state.muted) return;
-      this.trace("segment", "sleep-resume — reopening the microphone");
-      this.applyVoiceHeal("mic-no-device", false);
-    });
+    desktop()?.onSystemSuspend?.(() => this.onSystemSuspend());
+    desktop()?.onSystemResume?.(() => this.onSystemResume());
     voiceGate.subscribe(() => {
       this.superviseTick();
       // The gate's own beat is the shadow's 80 ms frame: no timer of its own.
@@ -2130,7 +2131,7 @@ class AssistantModeStore {
     desktop()?.onVoicePause?.((payload) => this.setPaused(Boolean(payload?.paused)));
     desktop()?.onVoicePartial?.((payload) => {
       const text = String(payload?.text || "").trim();
-      if (!text || this.state.mode !== "auto" || this.state.paused || this.callHold) return;
+      if (!text || !this.micAllowed() || this.callHold) return;
       this.state.interim = text;
       if (this.interruptGate.active) {
         this.gateText = text;
@@ -3113,6 +3114,49 @@ class AssistantModeStore {
 
   pushToTalkActive(): boolean {
     return pttActive();
+  }
+
+  /** The system went to sleep while Auto listened: the microphone was closed here and resume reopens it. */
+  private suspendedAuto = false;
+
+  /** Sleep: Auto lets go of speech and the capture track (state.paused is not changed); resume reopens it once. */
+  /**
+   * The PC woke or was unlocked. The sleep or the lock closed the capture the way Pause does; the same deferred open
+   * brings it back once. A wake that follows an unlock (both report a resume) finds the microphone already live and
+   * does nothing, so the device is not reopened twice.
+   */
+  private onSystemResume() {
+    if (this.state.mode !== "auto" || this.state.paused || this.state.muted || this.callHold) {
+      this.suspendedAuto = false;
+      return;
+    }
+    if (this.suspendedAuto && this.autoMicDeferred && !this.stopped()) {
+      this.trace("segment", "sleep-resume — reopening the microphone");
+      this.suspendedAuto = false;
+      this.autoMicDeferred = false;
+      this.openAutoMic();
+      this.startRecognition();
+      this.emit();
+      return;
+    }
+    this.suspendedAuto = false;
+    const track = voiceGate.micStream()?.getAudioTracks()[0];
+    if (track?.readyState === "live" && voiceGate.contextState() === "running") return;
+    this.trace("segment", "sleep-resume — reopening the microphone");
+    this.applyVoiceHeal("mic-no-device", false);
+  }
+
+  private onSystemSuspend() {
+    if (this.state.mode !== "auto" || this.state.paused || this.state.muted || this.callHold)
+      return;
+    this.suspendedAuto = true;
+    this.cancelSpeech();
+    this.stopRecognition();
+    voiceGate.release("auto-mode");
+    this.autoMicDeferred = true;
+    this.state.micReady = false;
+    this.trace("segment", "sleep — the microphone is closed until the system resumes");
+    this.emit();
   }
 
   /** Whether Auto started with the microphone held back (Stop everything or the pause was on). Resume opens it. */
@@ -4465,7 +4509,11 @@ class AssistantModeStore {
     });
     this.dictation = dictation;
     void dictation.start().then((ok) => {
-      if (this.dictation !== dictation) return;
+      if (this.dictation !== dictation) {
+        // The store let go of this session while it was opening: nothing may keep listening for it.
+        if (ok) dictation.stop();
+        return;
+      }
       if (!ok) {
         this.dictation = null;
         this.state.listening = false;
@@ -6157,7 +6205,30 @@ class AssistantModeStore {
   /** Tear the one microphone pipeline down and open it again. */
   resetMicrophone() {
     if (this.state.mode !== "auto") return;
+    // A closed microphone is closed on purpose: the button says why instead of looking dead.
+    if (this.state.muted || this.state.paused || this.stopped()) {
+      this.state.status = this.state.muted
+        ? this.line("muted")
+        : this.stopped()
+          ? this.line("stop-on")
+          : this.line("paused");
+      this.emit();
+      return;
+    }
     this.applyVoiceHeal("mic-no-device", true);
+  }
+
+  /**
+   * "Stop speaking": silences the reply that is being said and keeps listening. Unlike Mute it leaves the microphone
+   * open, and unlike Stop everything it does not end background tasks. Auto only (Chat and Manual never speak).
+   */
+  stopSpeaking() {
+    if (this.state.mode !== "auto") return;
+    if (!this.state.speaking && !this.arbiter.size()) return;
+    this.cancelSpeech();
+    this.arbiter.clear();
+    this.resumeAfterSpeech();
+    this.emit();
   }
 
   /** A turn is on its way to the Brain: the speech bookkeeping of the last reply restarts, and she is Thinking. */
@@ -8225,6 +8296,12 @@ class AssistantModeStore {
 
   /** A finished utterance that the arbiter let through: from here it is one turn, whichever engine heard it. */
   private acceptFinalUtterance(utterance: Utterance) {
+    // A sentence that finished transcribing after Mute, pause or Stop everything is dropped before anything learns from it.
+    if (!this.micAllowed()) {
+      this.trace("dropped", "dropped: microphone closed");
+      this.state.interim = "";
+      return;
+    }
     const text = utterance.text;
     const meta = utterance.source === "local" ? this.localFinalMeta.get(text) : undefined;
     this.localFinalMeta.delete(text);
@@ -9003,6 +9080,8 @@ class AssistantModeStore {
         consumed += 1;
       }
       this.spokenUpTo += consumed;
+      // A turn typed in Chat stays text, even when Auto was opened while it streams: nothing of it is spoken.
+      if (chatSurfaceRunIds(messages).has(activeRunId)) return;
       const live = runs.find((run) => run.id === activeRunId);
       const step = [...(live?.trace ?? [])].reverse().find((row) => row.state === "running");
       const detail = toolNarration(step);
@@ -9049,8 +9128,13 @@ class AssistantModeStore {
       if (message.role === "user") this.captionUserTurn(message.text);
     }
     // A background run's answer is announced by the task desk ("Done: X"), not read out as a foreground reply.
+    // A reply to a line typed in Chat is never read aloud either.
+    const chatRuns = chatSurfaceRunIds(messages);
     const fresh = everything.filter(
-      (m) => m.role === "user" || runs.find((row) => row.id === m.runId)?.owner?.kind !== "task",
+      (m) =>
+        m.role === "user" ||
+        (runs.find((row) => row.id === m.runId)?.owner?.kind !== "task" &&
+          !isChatSurfaceReply(m, chatRuns)),
     );
     if (fresh.length < everything.length && !fresh.some((m) => m.role !== "user")) {
       this.emit();
@@ -9163,5 +9247,5 @@ registerVoiceRepair(async () => {
 
 bindVoiceSurface(() => {
   const live = assistantMode.getSnapshot();
-  return { mode: live.mode, muted: live.muted };
+  return { mode: live.mode, muted: live.muted, paused: live.paused };
 });

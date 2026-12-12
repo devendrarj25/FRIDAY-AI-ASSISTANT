@@ -684,6 +684,16 @@ const SILENT: VadSnapshot = {
 };
 
 /**
+ * What a change of the audio context's state asks for. A suspended (or Safari "interrupted") context resumes; a closed
+ * one is rebuilt from the holders, because nothing can be heard through it; a running one needs nothing.
+ */
+export function contextHealAction(state: string): "resume" | "reopen" | "none" {
+  if (state === "suspended" || state === "interrupted") return "resume";
+  if (state === "closed") return "reopen";
+  return "none";
+}
+
+/**
  * Adaptive energy VAD. It learns the room's noise floor continuously while no
  * speech is present, and only reports speech when the signal clears the floor
  * by a margin for a few consecutive frames. Steady noise (fan, AC, traffic)
@@ -951,6 +961,8 @@ export class VoiceGate {
       if (this.stream && this.stream !== stream) this.stream.getTracks().forEach((t) => t.stop());
       this.stream = stream;
       this.ctx = ctx;
+      const opened = ctx;
+      opened.addEventListener?.("statechange", () => this.onContextState(opened));
       this.source = source;
       this.analyser = analyser;
       this.buffer = new Float32Array(new ArrayBuffer(analyser.fftSize * 4));
@@ -1132,8 +1144,22 @@ export class VoiceGate {
     }, 400);
   }
 
+  /**
+   * The context changed state on its own (the OS took the device, the PC slept, another app grabbed it). Only the live
+   * context counts: the one a teardown closes on purpose also reports "closed", and must not start a second session.
+   */
+  private onContextState = (ctx: AudioContext) => {
+    if (ctx !== this.ctx || !this.holders.size) return;
+    const action = contextHealAction(ctx.state);
+    if (action === "resume") void this.resumeContext(ctx);
+    else if (action === "reopen") {
+      this.teardown(true);
+      void this.reopen();
+    }
+  };
+
   private async resumeContext(ctx: AudioContext | null = this.ctx): Promise<void> {
-    if (!ctx || ctx.state !== "suspended") return;
+    if (!ctx || (ctx.state !== "suspended" && (ctx.state as string) !== "interrupted")) return;
     try {
       await ctx.resume();
     } catch {
@@ -1210,7 +1236,8 @@ export class VoiceGate {
   private loop = () => {
     const analyser = this.analyser;
     if (!analyser) return;
-    if (this.ctx?.state === "suspended") void this.resumeContext();
+    if (this.ctx?.state === "suspended" || (this.ctx?.state as string) === "interrupted")
+      void this.resumeContext();
     this.watchRates();
     try {
       analyser.getFloatTimeDomainData(this.buffer as Float32Array<ArrayBuffer>);

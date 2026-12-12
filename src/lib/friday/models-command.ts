@@ -8,7 +8,17 @@
  * guess. Anything that is not clearly one of these questions returns null and
  * goes on to the normal brain.
  */
-import { modelCatalog, providerById, type ModelSpec } from "./model-catalog";
+import {
+  modelCatalog,
+  modelById,
+  providerById,
+  routingTasks,
+  type ModelSpec,
+  type RoutingTask,
+} from "./model-catalog";
+import { buildFleetSnapshot, answerFleetQuestion } from "./brain/fleet-snapshot";
+import { refreshRuntime, runtimeSnapshot } from "./capability-runtime";
+import type { GovernorStatusWithRunners } from "./runner-status";
 import { formatTokens, modelLive, modelLiveState, type ModelLiveState } from "./model-live";
 import { modelRegistry, type RegistryState } from "./model-registry";
 import { models as modelsStore, formatGb, isJobActive, type ModelsState } from "./models-engine";
@@ -18,6 +28,8 @@ export type ModelsView = {
   registry: RegistryState;
   live: ModelLiveState;
   now: number;
+  /** Runner status from the shared capability store, when the desktop reported one. */
+  runners?: GovernorStatusWithRunners | null;
 };
 
 const list = (items: string[], max = 8) =>
@@ -123,6 +135,17 @@ const HAS = (re: RegExp, text: string) => re.test(text);
 export function answerModelsQuestion(text: string, view: ModelsView): string | null {
   const t = text.toLowerCase().trim();
   if (t.length < 6 || t.length > 220) return null;
+  const fleet = answerFleetQuestion(
+    t,
+    buildFleetSnapshot({
+      registry: view.registry,
+      system: view.models.system,
+      live: view.live,
+      runners: view.runners ?? null,
+      now: view.now,
+    }),
+  );
+  if (fleet) return fleet;
   const about = HAS(/\b(models?|providers?|router|routing|tokens?|cooldown|quarantin\w*)\b/, t);
   if (!about) return null;
   const asks = HAS(
@@ -157,12 +180,16 @@ export function answerModelsQuestion(text: string, view: ModelsView): string | n
 
 /** A catalog model the words name exactly, or null (never a guess between two). */
 export function modelNamed(text: string): ModelSpec | null {
+  return catalogModelNamed(text, true);
+}
+
+function catalogModelNamed(text: string, localOnly: boolean): ModelSpec | null {
   const t = ` ${text
     .toLowerCase()
     .replace(/[^\p{L}\p{N}.:]+/gu, " ")
     .trim()} `;
   const hits = modelCatalog.filter((m) => {
-    if (m.kind !== "local") return false;
+    if (localOnly && m.kind !== "local") return false;
     const forms = [m.name, m.id].map(
       (n) =>
         ` ${n
@@ -184,7 +211,65 @@ function currentView(): ModelsView {
     registry: modelRegistry.getSnapshot(),
     live: modelLive.getSnapshot(),
     now: Date.now(),
+    runners: runtimeSnapshot().status as GovernorStatusWithRunners | null,
   };
+}
+
+/** What the words call each routing job, English and Hinglish. */
+const TASK_WORDS: Array<[RegExp, RoutingTask]> = [
+  [/\b(coding|code|coder|programming)\b/, "coding"],
+  [/\b(reasoning|thinking)\b/, "reasoning"],
+  [/\b(vision|images?)\b/, "vision"],
+  [/\b(research)\b/, "research"],
+  [/\b(fast|quick)\b/, "fast"],
+  [/\b(chat|general|brain|everyday)\b/, "brain"],
+];
+
+/** "use qwen for coding", "coding ke liye qwen use karo", "clear the coding model". Null when it is not one. */
+export function parseRolePreference(
+  text: string,
+): { task: RoutingTask; model: ModelSpec | null } | { clear: RoutingTask } | null {
+  const t = text.toLowerCase().trim();
+  if (t.length > 160) return null;
+  const taskIn = (chunk: string) => TASK_WORDS.find(([re]) => re.test(chunk))?.[1] ?? null;
+  const clear =
+    /^(?:clear|reset|remove|hata\w*)\s+(?:the\s+)?(.+?)(?:\s+(?:model|preference|choice))?$/.exec(
+      t,
+    );
+  if (clear) {
+    const task = taskIn(clear[1]!);
+    return task ? { clear: task } : null;
+  }
+  const en =
+    /^(?:please\s+)?(?:use|prefer|set|pin|make)\s+(.+?)\s+(?:for|as the)\s+(.+?)(?:\s+(?:model|tasks?|work|jobs?))?$/.exec(
+      t,
+    );
+  const hi =
+    /^(.+?)\s+(?:ke\s+li[yae]e?|k\s+liye)\s+(.+?)\s+(?:use\s+karo|rakho|lagao|set\s+karo|chuno)$/.exec(
+      t,
+    );
+  const forward = en ? { model: en[1]!, job: en[2]! } : hi ? { model: hi[2]!, job: hi[1]! } : null;
+  if (!forward) return null;
+  const task = taskIn(forward.job);
+  if (!task) return null;
+  const model = catalogModelNamed(forward.model, false);
+  return model ? { task, model } : null;
+}
+
+/** Store the owner's pick for a job in the one Task routing store, and say exactly what it does and does not do. */
+function setRolePreference(parsed: NonNullable<ReturnType<typeof parseRolePreference>>): string {
+  const label = (task: RoutingTask) => routingTasks.find((t) => t.key === task)?.label ?? task;
+  if ("clear" in parsed) {
+    modelsStore.assign(parsed.clear, null);
+    return `${label(parsed.clear)} has no preferred model now. I choose again.`;
+  }
+  const model = parsed.model!;
+  modelsStore.assign(parsed.task, model.id);
+  const limit =
+    model.kind === "local"
+      ? "It runs on this PC."
+      : "It is used only while it is free and your privacy rules allow it; I never spend money on a preference.";
+  return `${label(parsed.task)} will prefer ${modelById.get(model.id)?.name ?? model.name} from now on. ${limit} I still skip it if it is down or cooling down.`;
 }
 
 /** Brain entry point. Questions are answered; "download/install <model>" starts the same job the button does. */
@@ -197,6 +282,8 @@ export function handleModelsCommand(text: string): string | null {
     void modelLive.refresh();
     return "Scanning this PC and every connected provider for models now. The Models page updates as results arrive.";
   }
+  const preference = parseRolePreference(message);
+  if (preference) return setRolePreference(preference);
   const install = /^(download|install|pull)\s+(the\s+)?(.+?)(\s+model)?$/.exec(lower);
   if (install) {
     const spec = modelNamed(install[3]!);
@@ -208,6 +295,9 @@ export function handleModelsCommand(text: string): string | null {
   }
   // Ask the live stores for fresh data first so the next answer is current.
   const answer = answerModelsQuestion(message, currentView());
-  if (answer) void modelLive.refresh();
+  if (answer) {
+    void modelLive.refresh();
+    void refreshRuntime();
+  }
   return answer;
 }

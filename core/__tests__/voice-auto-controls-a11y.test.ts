@@ -36,7 +36,11 @@ describe("Auto Mode controls (S8, S9, S10)", () => {
 
   it("pause, mute, hands-free and push-to-talk flip their label, so none is aria-pressed", () => {
     const flips = ui.match(/\n\s+flips\n/g) ?? [];
-    expect(flips.length).toBeGreaterThanOrEqual(4);
+    // Hands-free no longer flips: it has the stable name "Hands-free" and a real aria-pressed that follows the setting.
+    expect(flips.length).toBeGreaterThanOrEqual(3);
+    expect(ui).toContain('stableLabel="Hands-free"');
+    expect(ui).toContain("active={voice.handsFree}");
+    expect(ui).not.toContain("active={voice.handsFree || voice.awake}");
   });
 
   it("the hands-free label reads the stored wake word", () => {

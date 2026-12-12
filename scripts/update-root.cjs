@@ -618,6 +618,15 @@ function sourceAndData(git) {
   return { tracked, untracked };
 }
 
+/** The coloured console of an interactive run; null (plain lines) when this is not one or the module is not beside this file. */
+function liveConsole() {
+  try {
+    return require("./update-console.cjs").create();
+  } catch {
+    return null;
+  }
+}
+
 function defaultDeps() {
   return {
     out: (text) => process.stdout.write(`${text}\n`),
@@ -656,6 +665,13 @@ function runNpm(args, cwd, onLine, extra = {}) {
       if (timer) clearInterval(timer);
       resolve(code);
     };
+    // `npm ci` on a real console runs under the live line (spinner, bar, size, idle watchdog); a cancel poll keeps the plain path.
+    if (!onLine && extra.ui && args[0] === "ci" && typeof extra.isCancelled !== "function") {
+      extra.ui
+        .npm(args, cwd, { FRIDAY_UPDATE_LOCK_PID: String(process.pid) })
+        .then(finishWith, () => finishWith(1));
+      return;
+    }
     try {
       // With a listener the output is captured line by line (the app's panel shows it live); from CMD it stays inherited.
       const child = winSpawn.spawnChild("npm", args, {
@@ -743,6 +759,20 @@ const STATE_ROWS = [
  */
 async function runUpdate(options, depsIn, ctl) {
   const deps = { ...defaultDeps(), ...depsIn };
+  // A real colour console gets the coloured head, spinner, download bar and DONE rows (scripts/update-console.cjs). A test,
+  // the app's panel and --json-events inject their own sink or listener and keep the plain lines.
+  const consoleUi =
+    depsIn.out || options.jsonEvents || options.onEvent || options.fromApp
+      ? null
+      : (depsIn.ui ?? liveConsole());
+  if (consoleUi) {
+    deps.out = consoleUi.write;
+    deps.ui = consoleUi;
+    if (!depsIn.runNpm) {
+      deps.runNpm = (args, cwd, onLine, extra) =>
+        consoleUi.quiet(() => runNpm(args, cwd, onLine, { ...extra, ui: consoleUi }));
+    }
+  }
   const root = path.resolve(options.root || process.cwd());
   // The repository and branch the owner connected in Settings, Updates steer the CMD run too (one folder, one source).
   const saved = readSavedSource(root);
@@ -779,16 +809,21 @@ async function runUpdate(options, depsIn, ctl) {
   const step = (n, text) => {
     if (ctl && ctl.lock) ctl.lock.touch();
     emit({ type: "step", step: n, steps: TOTAL_STEPS, text });
-    say(`update ${n}/${TOTAL_STEPS}  ${text}`);
+    if (consoleUi) consoleUi.step(n, TOTAL_STEPS, text);
+    else say(`update ${n}/${TOTAL_STEPS}  ${text}`);
   };
   const info = (ctl.info ||= {});
   const cancelled = () =>
     typeof options.isCancelled === "function" && Boolean(options.isCancelled());
   const finish = (code, message) => {
     if (snapshot) closeSnapshot(snapshot, code, interrupted, root, info);
-    if (message) say(message);
+    if (consoleUi) consoleUi.endStep(code === 0, code);
+    if (message && consoleUi && code === 0 && /^Update finished/.test(message)) {
+      consoleUi.message(table.say(message, { width: deps.width(), prefix: table.PREFIX }), true);
+    } else if (message) say(message);
     if (rows.length) {
-      deps.out(table.renderTable(rows, STATE_ROWS, { width: deps.width(), unicode: false }));
+      const text = table.renderTable(rows, STATE_ROWS, { width: deps.width(), unicode: false });
+      deps.out(consoleUi ? consoleUi.table(text) : text);
     }
     // A plain copy: `rows` carries an own push() hook for the live events, which cannot cross to the app's worker thread.
     return { code, rows: [...rows], snapshot, message: message || "", ...info };
@@ -847,7 +882,20 @@ async function runUpdate(options, depsIn, ctl) {
     // npm ci runs when a package file changed and node_modules was not installed from the lockfile that is in the folder
     // now (or has no record of it). A lockfile the installed packages already match is KEPT. The archive route adds
     // "npm ci" itself when node_modules is missing.
-    const installState = electronModule("source-update.cjs").npmInstallState(root);
+    let installState = electronModule("source-update.cjs").npmInstallState(root);
+    // Setup, Doctor and the build trust the stamp node_modules/.friday-lock-sha (build-pipeline installedMatchesLock). When that
+    // stamp says the installed packages are this very lockfile, the two checks must not disagree: npm ci would wipe a good node_modules.
+    if (
+      installState !== "match" &&
+      installState !== "missing" &&
+      String(process.env.FRIDAY_FORCE_NPM_CI || "") !== "1"
+    ) {
+      try {
+        if (require("./build-pipeline.cjs").installedMatchesLock(root)) installState = "match";
+      } catch {
+        /* the first check stands */
+      }
+    }
     const packageFilesChanged = pendingSetup.includes("npm ci");
     const npmChanged = packageFilesChanged && installState !== "match";
     if (packageFilesChanged && !npmChanged) {

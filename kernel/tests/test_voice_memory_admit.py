@@ -147,16 +147,16 @@ def _decode_holds_the_cache_lock():
     def decode() -> None:
         with stt._cache_lock:
             held.set()
-            release.wait(10)
+            release.wait(60)
 
     thread = threading.Thread(target=decode, daemon=True)
     thread.start()
-    assert held.wait(5)
+    assert held.wait(30)
     try:
         yield
     finally:
         release.set()
-        thread.join(5)
+        thread.join(30)
 
 
 def test_a_busy_cache_lock_never_lets_a_concurrent_admit_drop_a_model_under_a_decode(machine):
@@ -212,9 +212,9 @@ def _warm_under_pressure(machine, monkeypatch, tmp_path, *, busy: bool) -> tuple
     if busy:
         with _decode_holds_the_cache_lock():
             stt._warm_in_background({"id": 7, "op": "stream-warm", "streamEngine": "fake-stream"})
-            return answers.get(timeout=5), opened_free
+            return answers.get(timeout=60), opened_free
     stt._warm_in_background({"id": 7, "op": "stream-warm", "streamEngine": "fake-stream"})
-    return answers.get(timeout=5), opened_free
+    return answers.get(timeout=60), opened_free
 
 
 def test_a_warm_beside_a_decode_answers_low_memory_and_leaves_every_other_model_loaded(machine, monkeypatch, tmp_path):

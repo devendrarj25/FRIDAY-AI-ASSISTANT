@@ -7,6 +7,8 @@
  */
 
 import type { GovItem } from "./governance";
+import { redactRunText } from "./run-receipt";
+import type { TaskRecord } from "./task-ledger";
 
 export type AuditSummary = {
   days: number;
@@ -87,4 +89,73 @@ export function describeAudit(summary: AuditSummary): string[] {
     );
   }
   return lines;
+}
+
+export type RecentAction = {
+  at: number;
+  source: "governance" | "task";
+  what: string;
+  outcome: string;
+  /** True when a restore point was kept, so the owner can ask for an undo. The handle itself is never shown. */
+  undoable: boolean;
+};
+
+const SECRET_NAME =
+  /(token|secret|password|passwd|credential|api[-_ ]?key|private[-_ ]?key|\.env\b)/i;
+
+/** A name that looks like it carries a secret is never shown, and every shown name is scrubbed and cut. */
+function safeName(text: string): string {
+  const value = String(text ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (SECRET_NAME.test(value)) return "(name hidden: it looks like a secret)";
+  return redactRunText(value)
+    .replace(/(?:[a-z]:)?[\\/](?:users|home)[\\/][^\\/\s]+/gi, "<home>")
+    .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, "<address>")
+    .slice(0, 90);
+}
+
+/**
+ * What she did last, newest first, from the two records that already exist: the governance queue (changes,
+ * with a restore point when one was kept) and the task ledger (runs). Read-only; adds nothing to either.
+ */
+export function recentActions(
+  items: readonly GovItem[],
+  tasks: readonly TaskRecord[],
+  limit = 8,
+): RecentAction[] {
+  const rows: RecentAction[] = [];
+  for (const item of items) {
+    rows.push({
+      at: item.updatedAt,
+      source: "governance",
+      what: safeName(item.title),
+      outcome: outcomeOf(item),
+      undoable: Boolean(item.checkpoint) && DONE.has(item.stage),
+    });
+  }
+  for (const task of tasks) {
+    rows.push({
+      at: task.endedAt ?? task.startedAt,
+      source: "task",
+      what: safeName(task.title),
+      outcome: task.status,
+      undoable: false,
+    });
+  }
+  return rows.sort((a, b) => b.at - a.at).slice(0, Math.max(1, Math.min(limit, 20)));
+}
+
+export function describeRecentActions(rows: readonly RecentAction[], now: number): string[] {
+  if (!rows.length) return ["no actions recorded yet"];
+  return rows.map((row) => {
+    const minutes = Math.max(0, Math.round((now - row.at) / 60_000));
+    const age =
+      minutes < 1
+        ? "just now"
+        : minutes < 90
+          ? `${minutes} min ago`
+          : `${Math.round(minutes / 60)} h ago`;
+    return `${row.what}: ${row.outcome}${row.undoable ? " (undo kept)" : ""}, ${age}`;
+  });
 }

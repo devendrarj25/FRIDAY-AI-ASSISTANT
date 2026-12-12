@@ -10,10 +10,10 @@ _FRIDAY - AI ASSISTANT. A Private, Autonomous and Self Learning OS Based on Loca
 
 | Surface                                                      | Value     | Used for                                                                  |
 | ------------------------------------------------------------ | --------- | ------------------------------------------------------------------------- |
-| Public FRIDAY (four parts from `config/friday-version.json`) | `1.1.3.4` | The version you see, the GitHub tag, EXE names, and in-app update compare |
+| Public FRIDAY (four parts from `config/friday-version.json`) | `1.2.5.7` | The version you see, the GitHub tag, EXE names, and in-app update compare |
 | npm / electron-builder (`package.json` `version`)            | `1.2.5`   | Tools that only accept three-part SemVer                                  |
 
-🧭 `npm run typecheck` prints `FRIDAY 1.1.3.4` from the version file before the checker runs. npm itself still prints `friday@1.1.3` first, because that field is the three-part encoding (the first three public parts). It is not a second product version, and it is rewritten whenever the public number changes. Never compare it as an update identity.
+🧭 `npm run typecheck` prints `FRIDAY 1.2.5.7` from the version file before the checker runs. npm itself still prints `friday@1.2.5` first, because that field is the three-part encoding (the first three public parts). It is not a second product version, and it is rewritten whenever the public number changes. Never compare it as an update identity.
 
 Artifacts are `FRIDAY-Setup-1.2.5.7.exe` and `FRIDAY-Portable-1.2.5.7.exe`.
 

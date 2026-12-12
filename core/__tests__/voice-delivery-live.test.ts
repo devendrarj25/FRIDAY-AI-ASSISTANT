@@ -404,7 +404,9 @@ describe("wiring (source-pinned; the speaker cannot run here)", () => {
     expect(brain).toMatch(/const spoken = stripDeliveryTags\(reply\)/);
     expect(brain).toMatch(/const answer = stripDeliveryTags\(result\.answer/);
     expect(brain).toMatch(/text = stripDeliveryTags\(text\);\s*this\.state\.messages = \[/);
-    expect(brain).toMatch(/failureText\(error[\s\S]{0,80}\),\s*\);/);
+    // the failure line is the plain sentence of the error (plainFailure), tags stripped before it joins the thread
+    expect(brain).toMatch(/const plain = plainFailure\(error[\s\S]{0,80}\);/);
+    expect(brain).toMatch(/stripDeliveryTags\(shown \?\? settled\.text \?\? plain\)/);
     // the end of a reply and a failure show the whole text
     expect(brain.match(/this\.flushAnswer\(run\)/g)?.length).toBe(2);
   });

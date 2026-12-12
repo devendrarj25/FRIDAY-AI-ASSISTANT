@@ -84,6 +84,95 @@ export type CapabilityResource = {
   runnable?: boolean;
 };
 
+/** What the capability index says about one installed pack; the only fields the suggestion reads. */
+export type InstalledCapability = {
+  id: string;
+  name: string;
+  description?: string;
+  risk?: "safe" | "write" | "exec";
+  enabled: boolean;
+  tree?: string;
+};
+
+const SUGGEST_STOP = new Set([
+  "the",
+  "and",
+  "for",
+  "with",
+  "from",
+  "that",
+  "this",
+  "into",
+  "have",
+  "has",
+  "can",
+  "you",
+  "your",
+  "please",
+  "friday",
+  "make",
+  "does",
+  "what",
+  "how",
+  "why",
+  "when",
+  "where",
+  "about",
+  "task",
+  "failed",
+  "run",
+  "use",
+  "get",
+  "help",
+  "need",
+  "want",
+  "will",
+  "was",
+  "are",
+  "not",
+]);
+
+const words = (text: string): Set<string> =>
+  new Set(
+    String(text || "")
+      .toLowerCase()
+      .split(/[^\p{L}\p{N}]+/u)
+      .filter((word) => word.length >= 4 && !SUGGEST_STOP.has(word)),
+  );
+
+/**
+ * Safe packs that are installed but OFF and match what the owner asked for (two shared words, or one when the
+ * pack's own name is one word and is in the text). Never a pack that writes or runs something, never one that
+ * is already on. The answer is a name and a reason to mention in chat; nothing here enables anything.
+ */
+export function suggestDisabledCapabilities(
+  text: string,
+  items: readonly InstalledCapability[],
+  limit = 2,
+): { id: string; name: string; why: string }[] {
+  const asked = words(text);
+  if (asked.size === 0) return [];
+  const scored: { id: string; name: string; why: string; score: number }[] = [];
+  for (const item of items) {
+    if (item.enabled || (item.risk && item.risk !== "safe")) continue;
+    const own = words(`${item.name} ${item.description ?? ""}`);
+    const shared = [...asked].filter((word) => own.has(word));
+    const nameWords = [...words(item.name)];
+    const nameHit = nameWords.length === 1 && asked.has(nameWords[0] as string);
+    if (shared.length < 2 && !nameHit) continue;
+    scored.push({
+      id: item.id,
+      name: item.name,
+      why: `It matches what you asked (${shared.slice(0, 3).join(", ") || nameWords[0]}).`,
+      score: shared.length + (nameHit ? 1 : 0),
+    });
+  }
+  return scored
+    .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
+    .slice(0, limit)
+    .map(({ id, name, why }) => ({ id, name, why }));
+}
+
 export type CapabilitySnapshot = {
   resources: CapabilityResource[];
   counts: Record<ResourceType, number>;

@@ -47,9 +47,28 @@ import { askVerified } from "../ask";
 import { sandboxToolPort } from "../sandbox-agent";
 import { practiceInSandbox, studySuccesses } from "./study-practice";
 import { mayOffer } from "./suggestion-feedback";
-import { batteryReading } from "../brain/pc-awareness";
+import { batteryReading, hardwareReading } from "../brain/pc-awareness";
 import { shouldPauseOnBattery } from "../settings-runtime";
-import { fileFailurePatterns, mineFailurePatterns } from "./failure-patterns";
+import { fileFailurePatterns, mineFailurePatterns, recordReflections } from "./failure-patterns";
+import {
+  anticipationNotices,
+  newAnticipationMemory,
+  type AnticipationInput,
+  type AnticipationMemory,
+  type AtlasNotice,
+  type OfferableCapability,
+  type PatternWatch,
+  type RunnerWatch,
+} from "../atlas-notices";
+import { suggestDisabledCapabilities } from "../brain/capability-registry";
+import { listCapabilities } from "../capability-trees";
+import { notifications } from "../notifications";
+import { readLocalState, writeState } from "../persist";
+import { runtimeSnapshot } from "../capability-runtime";
+import type { GovernorStatusWithRunners, RunnerRow } from "../runner-status";
+import { inQuietHours } from "../settings-runtime";
+import { listWorkflowPacks, runWorkflowPack } from "../brain/workflow-forge";
+import { runDueWorkflows, type ScheduleHost, type ScheduleOutcome } from "./workflow-schedule";
 
 export type CoreCycle = {
   at: number;
@@ -87,6 +106,146 @@ export function idleWorkAllowed(input: {
   }
   if (input.pauseOnBattery) return { light: true, heavy: false, reason: "paused on battery" };
   return { light: true, heavy: true, reason: "" };
+}
+
+/* ------------------------------------------------------- self-health review */
+
+/** How often the self-health review looks again. It rides the idle timer; this only spaces it out. */
+export const REVIEW_EVERY_MS = 6 * 60 * 60 * 1000;
+const REVIEW_KEY = "friday.health-review.v1";
+
+/** What one review reads of this machine and her runners. Names and numbers only. */
+export type AwarenessSample = {
+  gpus: string[];
+  diskFreeGb: number | null;
+  battery: { level: number; charging: boolean } | null;
+  runners: { id: string; name: string; installed: boolean; breaker: RunnerWatch["breaker"] }[];
+};
+
+export type DriftFinding = { id: string; title: string; detail: string; runnerId?: string };
+
+/** What the last review saw, kept so the next one can tell what changed. */
+export type ReviewMemory = { at: number; gpus: string[]; runners: string[] };
+
+/**
+ * What changed since the last look: a GPU that appeared or went, a runner that was installed and is not now.
+ * The first look has nothing to compare with and reports nothing. Names are compared as written.
+ */
+export function detectAwarenessDrift(
+  previous: ReviewMemory | null,
+  sample: AwarenessSample,
+): DriftFinding[] {
+  if (!previous) return [];
+  const found: DriftFinding[] = [];
+  const gpuNow = new Set(sample.gpus);
+  const gpuBefore = new Set(previous.gpus);
+  for (const name of sample.gpus) {
+    if (!gpuBefore.has(name)) {
+      found.push({
+        id: `gpu-added:${name}`,
+        title: "A new graphics card was found",
+        detail: `${name} was not here at the last review. I will include it when I judge which local models fit.`,
+      });
+    }
+  }
+  for (const name of previous.gpus) {
+    if (!gpuNow.has(name)) {
+      found.push({
+        id: `gpu-gone:${name}`,
+        title: "A graphics card is no longer seen",
+        detail: `${name} was here at the last review and is not now. Local models will be judged on what is left.`,
+      });
+    }
+  }
+  const installed = new Map(sample.runners.map((row) => [row.id, row]));
+  for (const id of previous.runners) {
+    const row = installed.get(id);
+    if (!row || !row.installed) {
+      found.push({
+        id: `runner-missing:${id}`,
+        title: `The ${row?.name ?? id} runner is missing`,
+        detail: `${row?.name ?? id} was installed at the last review and is not now. A repair proposal is waiting for your review.`,
+        runnerId: id,
+      });
+    }
+  }
+  return found;
+}
+
+export type ReviewHost = {
+  now: () => number;
+  sample: () => Promise<AwarenessSample>;
+  patterns: () => PatternWatch[];
+  offerable: () => Promise<OfferableCapability[]>;
+  plannedDownloadGb: () => number | null;
+  heavyRunPlanned: () => boolean;
+  push: (notice: AtlasNotice) => void;
+  memory: { read: () => ReviewMemory | null; write: (value: ReviewMemory) => void };
+};
+
+export type ReviewOutcome = {
+  skipped: string;
+  drift: DriftFinding[];
+  notices: AtlasNotice[];
+};
+
+function defaultReviewHost(): ReviewHost {
+  return {
+    now: () => Date.now(),
+    sample: async () => {
+      const [hardware, battery] = await Promise.all([hardwareReading(), batteryReading()]);
+      return {
+        gpus: hardware?.gpus ?? [],
+        diskFreeGb: hardware?.diskFreeGb ?? null,
+        battery,
+        runners: (
+          ((runtimeSnapshot().status as GovernorStatusWithRunners | null)?.runners?.runners ??
+            []) as RunnerRow[]
+        ).map((row) => ({
+          id: row.id,
+          name: row.name,
+          installed: row.installed,
+          breaker: row.breaker,
+        })),
+      };
+    },
+    patterns: () =>
+      mineFailurePatterns(ledger.list()).map((pattern) => ({
+        fingerprint: pattern.fingerprint,
+        kind: pattern.kind,
+        count: pattern.count,
+        suggestion: pattern.suggestion,
+      })),
+    offerable: async () => {
+      const failed = ledger
+        .list()
+        .filter((task) => task.status === "failed" || task.status === "timeout")
+        .slice(0, 10)
+        .map((task) => `${task.kind} ${task.title}`)
+        .join(" ");
+      if (!failed) return [];
+      const items = (await listCapabilities())?.items ?? [];
+      return suggestDisabledCapabilities(failed, items, 1);
+    },
+    plannedDownloadGb: () => null,
+    heavyRunPlanned: () => ledger.list().some((task) => task.status === "running"),
+    push: (notice) =>
+      notifications.push({ ...notice, source: "Self-check", route: "/self-management" }),
+    memory: {
+      read: () => readLocalState<ReviewMemory>(REVIEW_KEY),
+      write: (value) => writeState(REVIEW_KEY, value),
+    },
+  };
+}
+
+/** The workflows the schedule runner reads and runs, on the real stores. */
+function defaultScheduleHost(): ScheduleHost {
+  return {
+    list: listWorkflowPacks,
+    run: (id, options) => runWorkflowPack(id, { dryRun: options.dryRun }),
+    submit: (action) => governance.submit(action),
+    has: (id) => Boolean(governance.get(id)),
+  };
 }
 
 class AutonomousCore {
@@ -158,6 +317,9 @@ class AutonomousCore {
       // Planning agents runs real work on this PC, so on battery (when the owner paused idle work there) it waits.
       if (power.heavy) discovered += await this.checkAgents();
       discovered += this.mineFailures();
+      // Read-only and gated: the self-health review and the schedule runner share this idle pass and its timer.
+      await this.reviewSelf().catch(() => undefined);
+      if (power.heavy) await this.runSchedules().catch(() => undefined);
       if (settings.autonomyEnabled && !power.heavy) powerNote = power.reason;
       if (settings.autonomyEnabled && power.heavy) {
         discovered += await this.checkHealth();
@@ -191,6 +353,100 @@ class AutonomousCore {
       note: cycle.note,
     });
     return cycle;
+  }
+
+  /* --------------------------------------------------------- self review */
+
+  private reviewHost: ReviewHost | null = null;
+  private scheduleHost: ScheduleHost | null = null;
+  /** Made on first use: this module and the notices module reach each other through the conduct rules. */
+  private anticipation: AnticipationMemory | null = null;
+
+  /** Tests inject the machine reading so the review runs without a desktop. */
+  setReviewHost(host: ReviewHost | null): void {
+    this.reviewHost = host;
+    this.anticipation = null;
+  }
+
+  setScheduleHost(host: ScheduleHost | null): void {
+    this.scheduleHost = host;
+  }
+
+  /**
+   * The scheduled self-health review, on this one idle timer. It compares the machine and her runners with the
+   * last look, files a repair proposal for what went missing, and may say one calm line about what it sees coming.
+   * It reads and files only: nothing is applied, and Stop everything skips it. `force` ignores the spacing.
+   */
+  async reviewSelf(force = false): Promise<ReviewOutcome> {
+    const host = this.reviewHost ?? defaultReviewHost();
+    const settings = autonomy.getSnapshot();
+    const out: ReviewOutcome = { skipped: "", drift: [], notices: [] };
+    if (settings.halted) {
+      out.skipped = "Stop everything is on";
+      return out;
+    }
+    const now = host.now();
+    const before = host.memory.read();
+    if (!force && before && now - before.at < REVIEW_EVERY_MS) {
+      out.skipped = "reviewed recently";
+      return out;
+    }
+    let sample: AwarenessSample;
+    try {
+      sample = await host.sample();
+    } catch {
+      out.skipped = "the machine could not be read";
+      return out;
+    }
+    out.drift = detectAwarenessDrift(before, sample);
+    if (settings.autonomyEnabled) {
+      for (const found of out.drift) {
+        if (!found.runnerId) continue;
+        this.propose({
+          id: `gov:drift:${found.id}`,
+          kind: "repair",
+          title: found.title,
+          rationale: found.detail,
+          risk: "review",
+          evidence: [`self-health review: ${found.id}`],
+        });
+      }
+    }
+    const input: AnticipationInput = {
+      now,
+      hour: new Date(now).getHours(),
+      diskFreeGb: sample.diskFreeGb,
+      plannedDownloadGb: host.plannedDownloadGb(),
+      battery: sample.battery,
+      heavyRunPlanned: host.heavyRunPlanned(),
+      runners: sample.runners.map((row) => ({ id: row.id, name: row.name, breaker: row.breaker })),
+      patterns: host.patterns(),
+      offerable: await host.offerable().catch(() => []),
+      drift: out.drift.map(({ id, title, detail }) => ({ id, title, detail })),
+      level: settings.approvalLevel,
+      halted: settings.halted,
+      quiet: inQuietHours(now),
+      mayOfferCapability: mayOffer("capability", now),
+    };
+    this.anticipation ??= newAnticipationMemory();
+    out.notices = anticipationNotices(input, this.anticipation);
+    for (const notice of out.notices) host.push(notice);
+    host.memory.write({
+      at: now,
+      gpus: sample.gpus,
+      runners: sample.runners.filter((row) => row.installed).map((row) => row.id),
+    });
+    return out;
+  }
+
+  /** Due workflows the owner enabled, on this same timer. Dry-run for safe ones; the rest go through governance. */
+  async runSchedules(now = Date.now()): Promise<ScheduleOutcome> {
+    const settings = autonomy.getSnapshot();
+    return runDueWorkflows(
+      this.scheduleHost ?? defaultScheduleHost(),
+      { halted: settings.halted, level: settings.approvalLevel },
+      now,
+    );
   }
 
   /* -------------------------------------------------------------- agents */
@@ -340,6 +596,8 @@ class AutonomousCore {
   /** A fault that keeps coming back across tasks is filed once for review. Event-driven: no extra timer. */
   private mineFailures(): number {
     try {
+      // One short, scrubbed reflection note per new error signature goes to memory as data; nothing runs from it.
+      recordReflections(ledger.list());
       const filed = fileFailurePatterns(mineFailurePatterns(ledger.list()));
       return filed.filter((item) => item.queued).length;
     } catch {

@@ -53,6 +53,9 @@ A change loads a compact packet: the task statement, the owner, the direct depen
 | chat, voice, realtime                    | the existing chat and Auto session                 |
 | build, installer, update                 | the existing pack, installer, and updater          |
 | self-learning                            | the existing learning and governance queue         |
+| awareness, PC inventory, self-model, MCP awareness | `electron/pc-inventory.cjs`, `electron/mcp-awareness.cjs`, `src/lib/friday/brain/self-model.ts`; docs `FRIDAY_FEATURES.md`, `FRIDAY_MCP.md`; tests `pc-inventory`, `mcp-awareness-resources`, `self-model`, `pc-awareness-scrub-adversarial` |
+| intent, slots, Devanagari                | `src/lib/friday/brain/lexicon.ts`, `src/lib/friday/brain-catalog.ts`; tests `intent-layers`, `intent-eval-replay`, `intent-lexicon-parity`, `devanagari-consequential` |
+| self-fix, governance, writable set       | `src/lib/friday/self/governance.ts` (`PROTECTED_POLICY_FILES` stays protected); tests `self-fix-loop`, `self-fix-support`, `protected-files-writable-set` |
 
 ## Contracts in the product
 

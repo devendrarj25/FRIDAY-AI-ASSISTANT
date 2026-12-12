@@ -464,6 +464,8 @@ describe("official publish · workflow contract", () => {
       contents: "write",
       "pull-requests": "read",
       actions: "read",
+      checks: "read",
+      statuses: "read",
     });
     expect(doc.jobs.merge.permissions["pull-requests"]).toBe("write");
     expect(doc.jobs.validate.permissions.statuses).toBe("write");

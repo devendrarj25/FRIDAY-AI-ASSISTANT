@@ -1494,6 +1494,32 @@ class ModelRouter:
         ready.sort(key=lambda m: self.rank_key(m, role, surface), reverse=True)
         return ready[0]
 
+    def context_guard(self, pick: Model | None, need_tokens: float, surface: str | None = None) -> Model | None:
+        """Swap a pick whose window is smaller than this turn for a ready one with room, never anything wider.
+
+        Runs after the escalation pick, so after the privacy and billing choices: the replacement must sit on the
+        same side of the firewalls (local stays local, a cloud pick stays in its billing class) and be ready and
+        spendable. When no such model has room the pick stands, since a short window is not a reason to answer nothing.
+        """
+        if pick is None or need_tokens <= 0:
+            return pick
+        window = int(pick.context_k or 0) * 1024
+        if window <= 0 or window >= need_tokens:
+            return pick
+        pool = [
+            m
+            for m in self._models.values()
+            if m.id != pick.id
+            and self._routable(m)
+            and is_local_model(m) == is_local_model(pick)
+            and billing.billing_class(m) == billing.billing_class(pick)
+            and int(m.context_k or 0) * 1024 >= need_tokens
+        ]
+        if not pool:
+            return pick
+        pool.sort(key=lambda m: self.rank_key(m, "brain", surface), reverse=True)
+        return pool[0]
+
     def _routable(self, model: Model, explicit_paid: bool = False) -> bool:
         return model.status == "ready" and self.can_chat(model) and self.spendable(model, explicit_paid)
 
@@ -1889,6 +1915,7 @@ class ModelRouter:
                         ),
                         None,
                     )
+            best = self.context_guard(best, _meta_number(turn_meta, "context_tokens") * 1.25, surface)
             targets = [best] if best else []
         if privacy_mode == "private":
             targets = [m for m in targets if is_local_model(m)]

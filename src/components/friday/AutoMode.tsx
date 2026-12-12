@@ -15,6 +15,7 @@ import {
   Play,
   RotateCcw,
   Settings2,
+  Square,
   Trash2,
   Volume2,
   VolumeX,
@@ -440,8 +441,8 @@ export function AutoMode() {
           icon={Ear}
           onClick={() => assistantMode.toggleHandsFree()}
           title="Hands-free: speak without repeating the wake word"
-          active={voice.handsFree || voice.awake}
-          flips
+          active={voice.handsFree}
+          stableLabel="Hands-free"
           label={
             voice.handsFree && !voice.error
               ? "hands-free · just talk"
@@ -488,9 +489,17 @@ export function AutoMode() {
           <HudDivider />
           <HudGroup label="Speak">
             {voice.speaking ? (
-              <span className="inline-flex h-6 items-center gap-1.5 rounded-ctl border border-primary/40 bg-primary/10 px-2 text-primary">
-                <Volume2 className="size-3" /> speaking
-              </span>
+              <>
+                <span className="inline-flex h-6 items-center gap-1.5 rounded-ctl border border-primary/40 bg-primary/10 px-2 text-primary">
+                  <Volume2 className="size-3" /> speaking
+                </span>
+                <HudButton
+                  icon={Square}
+                  onClick={() => assistantMode.stopSpeaking()}
+                  title="Stop speaking: silences this reply and keeps listening"
+                  label="Stop speaking"
+                />
+              </>
             ) : null}
             {full ? (
               <HudButton

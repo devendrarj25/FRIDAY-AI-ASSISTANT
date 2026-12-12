@@ -18,6 +18,7 @@
  *    owner is active again.
  */
 
+import { splitConnected } from "../brain/lexicon";
 import { quarantine } from "../brain/quarantined-reader";
 import { readLocalState, restoreFromDisk, writeState } from "../persist";
 import { learning, recallProcedure } from "./learning-engine";
@@ -310,10 +311,10 @@ export function planNodes(request: string): {
     // A leading "do this: " header is context, not a subtask.
     parts = listed[0]?.endsWith(":") ? listed.slice(1) : listed;
   } else {
-    parts = text
-      .split(/\b(?:,?\s*(?:and\s+)?then\b|after that\b|next,?\s|;)/i)
-      .map((part) => part.trim().replace(/^(?:and|also)\s+/i, ""))
-      .filter((part) => part.length > 2);
+    // The one splitter (brain/lexicon.ts, also read by the intent engine): "then", "after that", "uske baad",
+    // "फिर", ";" and the rest, in English, Hinglish and Devanagari.
+    const connected = splitConnected(text);
+    parts = connected.length > 1 ? connected.map((step) => step.text) : [];
   }
   if (parts.length < 2) {
     const method = baselineMethodSteps(text);

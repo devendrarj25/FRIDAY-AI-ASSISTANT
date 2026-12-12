@@ -46,6 +46,9 @@ export function manualChatGuide(prompt: string, replyLanguage: string): string {
 /** Same sentence `brain.send` returns when a turn is already running. */
 export const BUSY_TURN_MESSAGE = "I'm still working on the last request — one moment.";
 
+/** A send while a picked file is still being read waits; the draft stays. */
+export const READING_MESSAGE = "Still reading your file — send again in a moment.";
+
 /** Saved-chat switch while a reply is still streaming. New chat still stops that reply. */
 export const BUSY_SWITCH_MESSAGE = "Finish or stop this reply before opening another chat.";
 
@@ -108,4 +111,42 @@ export function toolActivity(name: string): string {
   const raw = String(name || "").trim();
   const label = TOOL_LABEL[raw] ?? raw.replaceAll("_", ".");
   return `Checking ${label}.`;
+}
+
+/**
+ * The words next to the message count while a turn runs: what the turn is really doing (waiting for a first token,
+ * checking, repairing, running a tool) instead of a constant "streaming" that was shown before any word arrived.
+ */
+export function chatStatusLabel(input: {
+  busy: boolean;
+  count: number;
+  executeDetail: string;
+  hasAnswerText: boolean;
+}): string {
+  if (!input.busy) return `${input.count} messages`;
+  const detail = input.executeDetail.trim();
+  if (/^(checking|repairing|waiting for your approval|cross-checking)/i.test(detail)) return detail;
+  if (/^streaming/i.test(detail) || input.hasAnswerText) return "streaming…";
+  return detail || "waiting for the model…";
+}
+
+/** The longest chat title; a rename keeps the old one when the new one is empty. */
+export const CHAT_TITLE_MAX = 60;
+
+export function renamedTitle(oldTitle: string, input: string): string {
+  const next = input.replace(/\s+/g, " ").trim().slice(0, CHAT_TITLE_MAX);
+  return next || oldTitle;
+}
+
+/**
+ * The line over the composer while the local AI service is down or coming back. The draft stays, and the message
+ * goes out when it is back. Silent in the browser preview and before the first status check has answered.
+ */
+export function kernelChatNotice(input: {
+  desktop: boolean;
+  connected: boolean;
+  polled: boolean;
+}): string | null {
+  if (!input.desktop || !input.polled || input.connected) return null;
+  return "The local AI service is restarting — your message will send when it is back.";
 }

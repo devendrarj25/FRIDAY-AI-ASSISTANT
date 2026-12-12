@@ -12,6 +12,7 @@ run after the owner approves them in the desktop approval prompt.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -55,7 +56,53 @@ def _pyautogui():
     return gui
 
 
+# ------------------------------------------------------------- redaction
+
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_PHONE = re.compile(r"(?<![\w.])\+?\d[\d\s().-]{8,}\d(?![\w.])")
+_KEY_PREFIX = re.compile(r"\b(?:sk|pk|ghp|gho|ghu|ghs|github_pat|xox[abprs]|AIza|AKIA|hf)[-_A-Za-z0-9]{12,}")
+_LONG_TOKEN = re.compile(r"\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{32,}\b")
+_JWT = re.compile(r"\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*")
+_SECRET_ASSIGN = re.compile(r"\b(?:password|passwd|pwd|secret|token|api[_-]?key)\s*[:=]\s*\S+", re.IGNORECASE)
+_USER_PATH = re.compile(r"(?:[A-Za-z]:)?[\\/](?:Users|home)[\\/][^\\/\s]+(?:[\\/][^\s]*)?", re.IGNORECASE)
+
+
+def scrub_text(text: Any) -> str:
+    """User paths, e-mails, phone numbers, key-looking strings and secret assignments become placeholders."""
+    out = str(text or "")
+    out = _USER_PATH.sub("<path>", out)
+    out = _SECRET_ASSIGN.sub("<hidden>", out)
+    out = _JWT.sub("<token>", out)
+    out = _KEY_PREFIX.sub("<key>", out)
+    out = _LONG_TOKEN.sub("<token>", out)
+    out = _EMAIL.sub("<email>", out)
+    return _PHONE.sub("<number>", out)
+
+
 # ------------------------------------------------------------------ windows
+
+
+def _exe_name(pid: int | None) -> str | None:
+    """The program file name of a process (no folder), or None when it cannot be read."""
+    if not pid or not WINDOWS:
+        return None
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        handle = kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return None
+        try:
+            size = ctypes.c_ulong(520)
+            buffer = ctypes.create_unicode_buffer(520)
+            if not kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+                return None
+            return os.path.basename(buffer.value) or None
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return None
 
 
 def list_windows() -> dict[str, Any]:
@@ -72,7 +119,7 @@ def list_windows() -> dict[str, Any]:
             _, pid = win32process.GetWindowThreadProcessId(hwnd)
         except Exception:
             pid = None
-        found.append({"hwnd": hwnd, "title": title, "pid": pid})
+        found.append({"hwnd": hwnd, "title": scrub_text(title), "pid": pid, "exe": _exe_name(pid)})
 
     win32gui.EnumWindows(visit, None)
     return {"ok": True, "windows": found, "count": len(found)}
@@ -122,15 +169,76 @@ def close_window(title: str | None = None, hwnd: int | None = None) -> dict[str,
 # ------------------------------------------------------------ applications
 
 
+def _fold(value: str) -> str:
+    return " ".join(re.sub(r"[^\w]+", " ", str(value or "").lower()).split())
+
+
+def resolve_app(query: str, names: list[str]) -> dict[str, Any]:
+    """Map a name to installed apps without guessing.
+
+    Strength: the whole name, then a whole word of it, then a part of it. One match at the first
+    strength that has any is the answer; several matches of the same strength are "ambiguous" and
+    the candidates are listed for the owner to choose. Nothing found is "none".
+    """
+    wanted = _fold(query)
+    entries = [(name, _fold(name)) for name in dict.fromkeys(str(n) for n in names)]
+    if not wanted:
+        return {"status": "none", "match": None, "candidates": []}
+    tiers = [
+        [n for n, f in entries if f == wanted],
+        [n for n, f in entries if wanted in f.split(" ")],
+        [n for n, f in entries if wanted in f],
+    ]
+    for index, tier in enumerate(tiers):
+        if len(tier) == 1:
+            return {"status": "exact" if index == 0 else "single", "match": tier[0], "candidates": tier}
+        if len(tier) > 1:
+            return {"status": "ambiguous", "match": None, "candidates": tier[:5]}
+    return {"status": "none", "match": None, "candidates": []}
+
+
+def _start_menu_entries() -> dict[str, str]:
+    """Start-menu shortcut names to their shortcut files (names are shown, the files only launch)."""
+    found: dict[str, str] = {}
+    roots = [
+        os.path.join(os.environ.get(key, ""), "Microsoft", "Windows", "Start Menu", "Programs")
+        for key in ("ProgramData", "APPDATA")
+        if os.environ.get(key)
+    ]
+    for root in roots:
+        for folder, _dirs, files in os.walk(root):
+            for file in files:
+                if file.lower().endswith(".lnk"):
+                    found.setdefault(os.path.splitext(file)[0], os.path.join(folder, file))
+            if len(found) >= 2000:
+                return found
+    return found
+
+
 def launch_app(app: str, args: list[str] | None = None, cwd: str | None = None) -> dict[str, Any]:
-    """Start a real application by name or absolute path."""
+    """Start a real application by name or absolute path.
+
+    A bare name that is not a path and not on PATH is matched against the Start menu: one match
+    launches that shortcut, several matches stop with the candidates (never a guess).
+    """
     if not app or not str(app).strip():
         raise ControlError("an application name or path is required")
     app = str(app).strip()
     args = [str(a) for a in (args or [])]
     target = app if os.path.isabs(app) and os.path.exists(app) else (shutil.which(app) or app)
+    if WINDOWS and not os.path.exists(target) and not os.path.isabs(app):
+        entries = _start_menu_entries()
+        found = resolve_app(app, list(entries))
+        if found["status"] == "ambiguous":
+            raise ControlError(f"“{app}” matches more than one app: {', '.join(found['candidates'])}. Say which one.")
+        if found["status"] in ("exact", "single") and found["match"] in entries:
+            target = entries[found["match"]]
+            app = found["match"]
     try:
-        if os.path.exists(target):
+        if WINDOWS and target.lower().endswith(".lnk") and os.path.exists(target):
+            proc = subprocess.Popen(["cmd", "/c", "start", "", target, *args], cwd=cwd or None, env=child_env())
+            pid = proc.pid
+        elif os.path.exists(target):
             # A launched application inherits the environment MINUS FRIDAY's
             # own credentials — a model-chosen app is not a trusted child.
             proc = subprocess.Popen([target, *args], cwd=cwd or None, close_fds=True, env=child_env())
@@ -151,7 +259,7 @@ def launch_app(app: str, args: list[str] | None = None, cwd: str | None = None) 
     except Exception as exc:
         raise ControlError(f"could not launch “{app}”: {exc}") from exc
     time.sleep(0.6)
-    return {"ok": True, "app": app, "resolved": target, "pid": pid}
+    return {"ok": True, "app": app, "resolved": scrub_text(target), "pid": pid}
 
 
 # ------------------------------------------------------------------- input
@@ -438,6 +546,49 @@ def clipboard_read() -> dict[str, Any]:
     return {"ok": True, "text": text, "untrusted": True}
 
 
+_PRIOR_CLIPBOARD_MAX = 4000
+
+
+def _prior_clipboard(text: str, excluded: bool) -> dict[str, Any]:
+    """What the undo journal may keep of the clipboard a write replaces.
+
+    The text is kept only when it is plain, short, and was not marked by a password manager as
+    excluded from history; anything that scrubs differently, or is long, is withheld, never stored.
+    """
+    if excluded:
+        return {"previousWithheld": "marked private by the app that copied it"}
+    if not text:
+        return {"previous": ""}
+    if len(text) > _PRIOR_CLIPBOARD_MAX:
+        return {"previousWithheld": "too long to keep"}
+    if scrub_text(text) != text:
+        return {"previousWithheld": "looked private"}
+    return {"previous": text}
+
+
+def _clipboard_open_text(ctypes: Any, user32: Any, kernel32: Any) -> str:
+    """The text on the clipboard while it is already open; empty when there is none."""
+    handle = user32.GetClipboardData(13)
+    if not handle:
+        return ""
+    pointer = kernel32.GlobalLock(handle)
+    if not pointer:
+        return ""
+    try:
+        return str(ctypes.wstring_at(pointer))
+    finally:
+        kernel32.GlobalUnlock(handle)
+
+
+def _clipboard_excluded(user32: Any) -> bool:
+    """True when the app that copied asked clipboard history to skip it (password managers do)."""
+    try:
+        fmt = user32.RegisterClipboardFormatW("ExcludeClipboardContentFromMonitorProcessing")
+        return bool(fmt and user32.IsClipboardFormatAvailable(fmt))
+    except Exception:
+        return True  # cannot tell: treat it as private
+
+
 def clipboard_write(text: str) -> dict[str, Any]:
     if not WINDOWS:
         raise ControlError("clipboard control is only available on Windows")
@@ -445,7 +596,12 @@ def clipboard_write(text: str) -> dict[str, Any]:
     data = str(text or "")
     if not user32.OpenClipboard(None):
         raise ControlError("Windows refused the clipboard")
+    prior: dict[str, Any]
     try:
+        try:
+            prior = _prior_clipboard(_clipboard_open_text(ctypes, user32, kernel32), _clipboard_excluded(user32))
+        except Exception:
+            prior = {"previousWithheld": "could not be read"}
         user32.EmptyClipboard()
         size = (len(data) + 1) * 2
         handle = kernel32.GlobalAlloc(0x0002, size)
@@ -455,7 +611,7 @@ def clipboard_write(text: str) -> dict[str, Any]:
         user32.SetClipboardData(13, handle)
     finally:
         user32.CloseClipboard()
-    return {"ok": True, "chars": len(data), "undoHint": "restore the previous clipboard"}
+    return {"ok": True, "chars": len(data), "undoHint": "restore the previous clipboard", **prior}
 
 
 def perceive() -> dict[str, Any]:

@@ -14,9 +14,25 @@ import { useEffect, type ReactNode } from "react";
 
 import { Toaster } from "@/components/ui/sonner";
 import { AppShell } from "@/components/friday/AppShell";
+import { WindowHitAreas } from "@/components/friday/WindowHitAreas";
 import "../lib/friday/fonts";
 import appCss from "../styles.css?url";
 import { reportRendererError } from "../lib/error-reporting";
+
+/** These pages replace the whole shell, so the frameless window has no strip: this is its way to close (Alt+F4 works too). */
+function CloseWindowButton() {
+  const close = (window as unknown as { friday?: { closeWindow?: () => void } }).friday
+    ?.closeWindow;
+  if (!close) return null;
+  return (
+    <button
+      onClick={() => close()}
+      className="inline-flex items-center justify-center rounded-surface border border-input bg-background px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-accent"
+    >
+      Close FRIDAY
+    </button>
+  );
+}
 
 function NotFoundComponent() {
   return (
@@ -27,13 +43,14 @@ function NotFoundComponent() {
         <p className="mt-2 text-sm text-muted-foreground">
           The page you're looking for doesn't exist or has been moved.
         </p>
-        <div className="mt-6">
+        <div className="mt-6 flex flex-wrap justify-center gap-2">
           <Link
             to="/"
             className="inline-flex items-center justify-center rounded-surface bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
           >
             Go home
           </Link>
+          <CloseWindowButton />
         </div>
       </div>
     </div>
@@ -49,6 +66,7 @@ function ErrorComponent({ error, reset }: ErrorComponentProps) {
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
+      <WindowHitAreas />
       <div className="max-w-md text-center">
         <h1 className="text-xl font-semibold tracking-tight text-foreground">
           This page didn't load
@@ -67,12 +85,13 @@ function ErrorComponent({ error, reset }: ErrorComponentProps) {
             <RotateCcw className="size-3" aria-hidden="true" />
             Try again
           </button>
-          <a
-            href="/"
+          <button
+            onClick={() => void router.navigate({ to: "/" })}
             className="inline-flex items-center justify-center rounded-surface border border-input bg-background px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-accent"
           >
             Go home
-          </a>
+          </button>
+          <CloseWindowButton />
         </div>
       </div>
     </div>

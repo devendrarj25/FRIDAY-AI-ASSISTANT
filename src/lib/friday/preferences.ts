@@ -861,7 +861,7 @@ function merge(
 
 class PreferencesStore {
   private listeners = new Set<() => void>();
-  private hydrated = false;
+  private loading: Promise<FridayPreferences> | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private state: FridayPreferences = DEFAULT_PREFERENCES;
   private snapshot: FridayPreferences = DEFAULT_PREFERENCES;
@@ -882,9 +882,15 @@ class PreferencesStore {
   }
 
   /** Read persisted preferences once. Safe to call from anywhere. */
-  async hydrate(): Promise<FridayPreferences> {
-    if (this.hydrated || typeof window === "undefined") return this.state;
-    this.hydrated = true;
+  hydrate(): Promise<FridayPreferences> {
+    if (typeof window === "undefined") return Promise.resolve(this.state);
+    // Every caller waits for the same read: a second call while the first is still loading must not get the
+    // defaults back as if they were the saved values.
+    this.loading ??= this.load();
+    return this.loading;
+  }
+
+  private async load(): Promise<FridayPreferences> {
     let stored: Partial<FridayPreferences> | null = null;
     const api = bridge();
     if (api?.getPreferences) {

@@ -277,8 +277,9 @@ function installSilently(installer, deps = {}) {
       resolve({ ok: false, error: "A Windows installer is required for an in-place upgrade." });
       return;
     }
-    const inside =
-      root && !path.relative(path.resolve(root), path.resolve(installer)).startsWith("..");
+    // A different drive makes path.relative return an absolute path, which is outside the root.
+    const rel = root ? path.relative(path.resolve(root), path.resolve(installer)) : "..";
+    const inside = Boolean(root) && !rel.startsWith("..") && !path.isAbsolute(rel);
     if (!inside) {
       resolve({
         ok: false,

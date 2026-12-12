@@ -135,6 +135,9 @@ const emit = (next: RuntimeSnapshot) => {
   for (const listener of listeners) listener();
 };
 
+/** The last status the shared store read, for callers that are not components (the brain). */
+export const runtimeSnapshot = (): RuntimeSnapshot => snapshot;
+
 /** Read the status once (calls in flight share one read). A failed read keeps the last good status. */
 export function refreshRuntime(): Promise<void> {
   const api = desktopApi();

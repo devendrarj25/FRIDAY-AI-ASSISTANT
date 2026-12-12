@@ -94,6 +94,7 @@ import { observeTasksState, tasksLookRequested } from "./tasks-observe";
 import { observeDoctorState, doctorLookRequested } from "./doctor-observe";
 import { observeInstallerState, installerLookRequested } from "./installer-observe";
 import { observeBrowserState, browserLookRequested } from "./browser-observe";
+import { describePcAwareness, pcAwarenessKind } from "./apps-observe";
 
 /** "what is connected / my calendar / my github …" — asks about outside services. */
 const CONNECTOR_ASK =
@@ -690,6 +691,9 @@ export function baselineRespond(prompt: string, session?: BaselineContext): Base
 
   // 3. real machine awareness — measured, never estimated --------------------
   if (!OPEN_ENDED.test(text)) {
+    // Hardware, Windows version, installed software, running apps, ports and devices of this PC: read live, no model.
+    const pcKind = pcAwarenessKind(text);
+    if (pcKind) return live(() => describePcAwareness(pcKind, text), 0.9);
     if (MACHINE_ASK.test(text)) return live(describeMachine, 0.9);
     if (DISK_ASK.test(text)) return live(describeDisks, 0.9);
     if (BATTERY_ASK.test(text)) return live(describeBattery, 0.9);

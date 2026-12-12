@@ -195,7 +195,9 @@ describe("the existing voice owners enforce that policy", () => {
     const settings = source("src/components/friday/settings/VoiceSettings.tsx");
     expect(settings).toContain('label="Pause listening"');
     expect(settings).toContain("assistantMode.setPaused(!voice.paused)");
-    expect(settings).toContain("FRIDAY speaks only in Auto mode");
+    // The test voice buttons name the real cause (mode or Mute) through one helper, not a broken engine.
+    expect(settings).toContain("speechBlockedReason()");
+    expect(source("src/lib/friday/voice-library.ts")).toContain("FRIDAY speaks only in Auto mode");
   });
 });
 

@@ -18,6 +18,7 @@ import { askVerified, canAsk } from "@/lib/friday/ask";
 import { notifications, type Notification } from "@/lib/friday/notifications";
 import { stage } from "@/lib/friday/stage";
 import { useNotifications } from "@/lib/friday/use-notifications";
+import { useSecondsTick } from "@/lib/friday/use-clock-tick";
 import { cn } from "@/lib/utils";
 
 /**
@@ -43,6 +44,15 @@ function ago(at: number): string {
   return `${Math.round(s / 86400)}d`;
 }
 
+/**
+ * The age of one alert. It rides the app's shared one-second clock (it stops while the window is hidden), a second
+ * at a time while the age is in seconds and every 15 seconds after that, so no timer of its own is added.
+ */
+function Ago({ at }: { at: number }) {
+  useSecondsTick(5);
+  return <span>{ago(at)} ago</span>;
+}
+
 /** Human label for where an alert takes you, shown on the entry itself. */
 function whereLabel(route?: string): string {
   if (!route) return "no page linked";
@@ -58,6 +68,8 @@ export function NotificationCenter() {
   const [asking, setAsking] = useState<string | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const bellRef = useRef<HTMLButtonElement>(null);
+  const headingRef = useRef<HTMLParagraphElement>(null);
   // Where the list opens: under the bell, measured when it opens and when the window is resized.
   const [anchor, setAnchor] = useState<{ top: number; right: number } | null>(null);
 
@@ -88,6 +100,12 @@ export function NotificationCenter() {
     return () => window.removeEventListener("resize", place);
   }, [open]);
 
+  // The list is a dialog: when it opens, focus moves to its heading so a keyboard or screen reader owner lands in it.
+  const placed = anchor !== null;
+  useEffect(() => {
+    if (open && placed) headingRef.current?.focus();
+  }, [open, placed]);
+
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
@@ -95,7 +113,11 @@ export function NotificationCenter() {
       if (!box.current?.contains(target) && !panelRef.current?.contains(target)) setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape") {
+        setOpen(false);
+        // Escape hands focus back to the bell it came from.
+        bellRef.current?.focus();
+      }
     };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
@@ -156,6 +178,8 @@ export function NotificationCenter() {
 
   /** Put an alert on the main screen — with its visual when it carries one. */
   const showOnScreen = (item: Notification) => {
+    // The stage is drawn on the home page only, so the alert is shown where it can be seen.
+    void navigate({ to: "/" });
     if (item.present) {
       stage.show({ ...item.present, id: `notify-${item.id}` });
     } else {
@@ -174,6 +198,7 @@ export function NotificationCenter() {
   return (
     <div className="relative" ref={box}>
       <button
+        ref={bellRef}
         type="button"
         onClick={() => {
           setOpen((o) => !o);
@@ -183,6 +208,8 @@ export function NotificationCenter() {
           e.preventDefault();
           notifications.toggle();
         }}
+        aria-haspopup="dialog"
+        aria-expanded={open}
         aria-label={
           state.enabled
             ? `Notifications${unread ? ` — ${unread} unread` : ""}`
@@ -219,7 +246,7 @@ export function NotificationCenter() {
             <div
               ref={panelRef}
               role="dialog"
-              aria-label="FRIDAY notifications"
+              aria-labelledby="friday-notifications-heading"
               style={{
                 top: anchor.top,
                 right: Math.max(8, anchor.right),
@@ -232,7 +259,14 @@ export function NotificationCenter() {
               )}
             >
               <div className="flex items-center justify-between border-b border-primary/15 px-3 py-2">
-                <p className="label-xs text-primary/70">FRIDAY NOTIFICATIONS</p>
+                <p
+                  ref={headingRef}
+                  id="friday-notifications-heading"
+                  tabIndex={-1}
+                  className="label-xs text-primary/70 outline-none"
+                >
+                  FRIDAY NOTIFICATIONS
+                </p>
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
@@ -290,7 +324,10 @@ export function NotificationCenter() {
                           tabIndex={item.route ? 0 : undefined}
                           onClick={() => openItem(item)}
                           onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") openItem(item);
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              openItem(item);
+                            }
                           }}
                         >
                           <p className={cn("truncate text-xs font-medium", TONE[item.level])}>
@@ -309,7 +346,7 @@ export function NotificationCenter() {
                           <div className="mt-1 flex items-center gap-2 text-meta-sm text-muted-foreground">
                             <span>{item.source}</span>
                             <span>·</span>
-                            <span>{ago(item.at)} ago</span>
+                            <Ago at={item.at} />
                             <span>·</span>
                             <span className="truncate">{whereLabel(item.route)}</span>
                             {item.route ? <span className="text-primary">open</span> : null}
