@@ -51,7 +51,9 @@ describe("one console prefix", () => {
     const source = fs.readFileSync(path.join(root, "scripts/setup-python.cjs"), "utf8");
     expect(source.includes(OLD_TAG)).toBe(false);
     expect(/\\\[friday\\\]/.test(source)).toBe(false);
-    expect(source).toContain('const { PREFIX, formatBytes } = require("./console-table.cjs");');
+    expect(source).toMatch(
+      /const \{ PREFIX(?:, \w+)*, formatBytes(?:, \w+)* \} = require\("\.\/console-table\.cjs"\);/,
+    );
     expect(source).toContain("console.log(`${PREFIX} ${m}`)");
   });
 
@@ -68,7 +70,9 @@ describe("one console prefix", () => {
     ]) {
       const file = `scripts/${name}.cjs`;
       const source = fs.readFileSync(path.join(root, file), "utf8");
-      expect(source, file).toContain('const { PREFIX } = require("./console-table.cjs");');
+      expect(source, file).toMatch(
+        /const \{ PREFIX(?:, \w+)* \} = require\("\.\/console-table\.cjs"\);/,
+      );
       expect(source, file).toContain("${PREFIX}");
       expect(
         codeLines(file).filter((line) => line.includes("[FRIDAY]")),

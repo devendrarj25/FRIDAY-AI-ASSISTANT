@@ -78,7 +78,7 @@ describe("one measurement per machine (W3)", () => {
       env,
       measure,
       ...live,
-      statfs: () => ({ bavail: 20, bsize: 1024 ** 3 }),
+      statfs: () => ({ bavail: 20, bsize: 1e9 }),
     });
     expect(calls).toBe(1);
     // a record whose GPU driver was edited no longer matches its fingerprint
@@ -155,7 +155,7 @@ describe("one measurement per machine (W3)", () => {
       env,
       measure,
       ...live,
-      statfs: () => ({ bavail: 20, bsize: 1024 ** 3 }),
+      statfs: () => ({ bavail: 20, bsize: 1e9 }),
       freemem: () => 3 * 1024 ** 3,
     });
     expect(calls).toBe(1);

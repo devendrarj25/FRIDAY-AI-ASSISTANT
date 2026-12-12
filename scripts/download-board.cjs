@@ -152,9 +152,13 @@ function paint(line, state = "running") {
  * A speed in MB/s (1,000,000 bytes) as the console reads it: `12.3 MB/s`, and `30.0 KB/s` on a slow link, never `0.0 MB/s`.
  */
 function speedText(mbps) {
-  const value = finite(mbps, 99_999);
-  if (value >= 0.1) return `${value.toFixed(1)} MB/s`;
-  return `${formatBytes(Math.max(1, value * 1e6))}/s`;
+  const raw = Number(mbps);
+  // A speed that is not a number, or not above zero, is not a speed: an empty text, never `1 B/s`.
+  if (!(raw > 0)) return "";
+  // A link above the cap is a wrong reading: the text is bounded (`>10000 MB/s`), never `99999.0 MB/s`.
+  if (raw > MAX_SPEED_MBPS) return `>${MAX_SPEED_MBPS} MB/s`;
+  if (raw >= 0.1) return `${raw.toFixed(1)} MB/s`;
+  return `${formatBytes(Math.max(1, raw * 1e6))}/s`;
 }
 
 /** Time left as `1m05s left`; a last fraction of a second is `<1s left`, never `0s left`. */
@@ -337,6 +341,18 @@ function buildRow(row, { id: idWidth, cells, drop, room, shorten = shortId }) {
 /** `  via <source>` when the downloader names the mirror it is using (one source name, never a URL). */
 const viaSource = (row) => (row.source ? `  via ${row.source}` : "");
 
+/** True for an event that reports a check of a file already on disk, never a transfer. Pure. */
+function isCheckOnly(event, row) {
+  if (/already on disk|not downloaded again|verified on disk/i.test(String(event?.status || "")))
+    return true;
+  if (row.state !== "queued" || row.speed > 0) return false;
+  const checking = event?.phase === "verifying" || event?.phase === "probing";
+  const nearlyDone =
+    Number(event?.progress) >= 99 ||
+    (event?.bytesTotal > 0 && event?.bytesDone >= event.bytesTotal);
+  return checking && nearlyDone && !(Number(event?.speedMbps) > 0);
+}
+
 /**
  * The downloader's progress payload `{ id, source, done, total | null, speedBps, etaS | null, phase }` as the event
  * `update` reads (`progress` in percent, `speedMbps`, `etaSeconds`). Anything else is returned as it is. Pure.
@@ -492,6 +508,7 @@ class DownloadBoard {
         id: item.id,
         state: "queued",
         approx: Number(item.approxBytes) || 0,
+        present: item.present === true,
         bytesDone: 0,
         bytesTotal: 0,
         percent: 0,
@@ -506,17 +523,19 @@ class DownloadBoard {
       this.timer.unref?.();
       this.draw(true);
     } else {
-      this.log(
-        say(
-          `download plan (${this.order.length}): ${this.order
-            .map((id) => {
-              const approx = this.rows.get(id).approx;
-              return approx > 0 ? `${id} ${mb(approx)}` : id;
-            })
-            .join(", ")}`,
-          { width: this.width() - 1, prefix: PREFIX },
-        ),
-      );
+      // Only what really needs a fetch is named: a row already on disk (`present`) is checked, not downloaded.
+      const fetching = this.order.filter((id) => !this.rows.get(id).present);
+      const checked = this.order.length - fetching.length;
+      const names = fetching
+        .map((id) => {
+          const approx = this.rows.get(id).approx;
+          return approx > 0 ? `${id} ${mb(approx)}` : id;
+        })
+        .join(", ");
+      const text = !fetching.length
+        ? `download plan (0): nothing to fetch, ${checked} file${checked === 1 ? "" : "s"} already on disk`
+        : `download plan (${fetching.length}): ${names}${checked ? `; ${checked} more already on disk` : ""}`;
+      this.log(say(text, { width: this.width() - 1, prefix: PREFIX }));
     }
   }
 
@@ -600,6 +619,9 @@ class DownloadBoard {
     if (event?.phase) row.phase = event.phase;
     if (event?.source) row.source = event.source;
     if (event?.progress == null && !(event?.bytesDone > 0) && !event?.phase) return;
+    // A file that is already here is only checked: the downloader says so ("already on disk") or reports its checking phase
+    // at once complete. That is no download, so it draws and logs no progress frame; the row ends KEPT in one line.
+    if (isCheckOnly(event, row)) return;
     if (row.state === "queued") {
       row.state = "running";
       row.startedAt = this.now();

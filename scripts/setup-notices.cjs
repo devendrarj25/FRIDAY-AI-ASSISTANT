@@ -26,7 +26,7 @@
  * LATER) items (the SETUP PASS line names them); `record` also takes `--required` or `--later`; `--stopped-at N` marks a run that stopped at step N.
  *
  * One command prints each block once: the top-level command (setup, doctor or build) sets FRIDAY_SUMMARY_OWNER to its own
- * name; every child it starts prints only "N item(s) open, listed at the end" and the owner prints the list.
+ * name; every child it starts prints only "N items open, listed at the end" and the owner prints the list.
  */
 "use strict";
 
@@ -268,12 +268,12 @@ function countableNow(notices, env = process.env) {
 
 /** The line a child of a command prints instead of the list: the owner prints the list at the end. */
 function childSummaryLine(count) {
-  return `${PREFIX} ${count} item(s) open, listed at the end`;
+  return `${PREFIX} ${consoleTable.countText(count)} open, listed at the end`;
 }
 
 /** The line for what FRIDAY installs later: informational, never part of the open count; it has its own heading at the end. */
 function childLaterLine(count) {
-  return `${PREFIX} ${count} item(s) for later in ${WHERE}, listed at the end`;
+  return `${PREFIX} ${consoleTable.countText(count)} for later in ${WHERE}, listed at the end`;
 }
 
 /**
@@ -289,7 +289,7 @@ function openAndLater(notices, env = process.env) {
 
 /**
  * The child line of a step, printed only when the open count CHANGED since the last child line of this command: every step
- * of a setup run would otherwise repeat "9 item(s) open" after each of its lines. The last count is kept next to the
+ * of a setup run would otherwise repeat "9 items open" after each of its lines. The last count is kept next to the
  * command's shared list file (FRIDAY_NOTICE_LIST_FILE, `<file>.open`); without that file (a step run alone) it always
  * prints. A count of 0 prints nothing. Best effort.
  */
@@ -353,7 +353,7 @@ function summaryLines(
     `${PREFIX}   - ${item.label}: ${item.reason}${item.installManagerId ? ` (${item.installManagerId})` : ""}`;
   const head =
     header ||
-    `${PREFIX} ${list.length} item(s) could not be finished here. This does not stop the build; finish them in ${WHERE}:`;
+    `${PREFIX} ${consoleTable.countText(list.length)} could not be finished here. This does not stop the build; finish them in ${WHERE}:`;
   if (!byCategory) return [head, ...list.map(lineOf)];
   // One block per setup category, in setup order (the order `npm run setup` ran in); an item sits in one place.
   const lines = [head];
@@ -506,7 +506,7 @@ function summaryLinesOnce(
     const shared = listedByCommand(env);
     if (real.every((item) => listedHere.has(item.id) || shared.ids.has(item.id))) {
       lines.push(
-        `${PREFIX} ${real.length} item(s) still open (listed above); finish them in ${WHERE}`,
+        `${PREFIX} ${consoleTable.countText(real.length)} still open (listed above); finish them in ${WHERE}`,
       );
     } else {
       lines.push(...summaryLines(real, { env, owner, header, byCategory }));

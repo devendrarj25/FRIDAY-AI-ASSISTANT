@@ -110,7 +110,12 @@ const PROTECTED_AREAS = Object.freeze([
   {
     name: "update-state",
     copy: true,
-    paths: ["system/update-record.json", "system/update-record.json.bak"],
+    paths: [
+      "system/update-record.json",
+      "system/update-record.json.bak",
+      "system/update-archive.json",
+      "system/update-archive.json.bak",
+    ],
   },
   { name: "downloads", copy: false, paths: ["downloads", "temporary/downloads", "updates"] },
   {
@@ -322,12 +327,13 @@ const hashFile = (abs) => crypto.createHash("sha256").update(fs.readFileSync(abs
  * The owner's files under `root`: `{ areas: { name: { copy, files: Map<rel, {size, sha256?}>, bytes } } }`. Tracked files
  * are source and are left out; so is the update's own snapshot folder.
  */
-function inventory(root, { tracked, untracked = [] }) {
+function inventory(root, { tracked, untracked = [], exclude = [] }) {
   const areas = {};
   const seen = new Set();
   const take = (area, rel, size) => {
     if (tracked.has(rel) || seen.has(rel)) return;
     if (rel.startsWith(SNAPSHOT_PREFIX) || rel.startsWith(".git/")) return;
+    if (exclude.some((x) => rel === x || rel.startsWith(`${x}/`))) return;
     seen.add(rel);
     const entry = (areas[area.name] ||= { copy: area.copy, files: new Map(), bytes: 0 });
     const record = { size };
@@ -363,6 +369,42 @@ function inventory(root, { tracked, untracked = [] }) {
     walk(root, rel, (file, size) => take(other, file, size));
   }
   return { areas };
+}
+
+/**
+ * Copies the small areas of the owner's data into `filesDir` (budgeted) and records every file on `manifest`
+ * (areas, files). Shared by the Git route and the archive route.
+ */
+function copyAreas(root, before, filesDir, manifest) {
+  let copiedFiles = 0;
+  let copiedBytes = 0;
+  for (const [area, entry] of Object.entries(before.areas)) {
+    manifest.areas[area] = { files: entry.files.size, bytes: entry.bytes, copied: entry.copy };
+    for (const [rel, record] of entry.files) {
+      if (!entry.copy) continue;
+      const item = {
+        path: rel,
+        area,
+        size: record.size,
+        sha256: record.sha256 || null,
+        copied: false,
+      };
+      if (record.size <= COPY_CAP_BYTES && copiedBytes + record.size <= SNAPSHOT_BUDGET_BYTES) {
+        try {
+          const dest = path.join(filesDir, ...rel.split("/"));
+          fs.mkdirSync(path.dirname(dest), { recursive: true });
+          fs.copyFileSync(path.join(root, ...rel.split("/")), dest);
+          item.copied = true;
+          copiedFiles += 1;
+          copiedBytes += record.size;
+        } catch {
+          item.copied = false;
+        }
+      }
+      manifest.files.push(item);
+    }
+  }
+  return { copiedFiles, copiedBytes };
 }
 
 const countsOf = (inv) =>
@@ -636,10 +678,206 @@ async function runUpdate(options, depsIn, ctl) {
   };
   const git = (args, extra) => runGit(root, args, { env: authEnv, ...extra });
 
+  /**
+   * Step 7, shared by the Git route and the archive route (scripts/update-root-archive.cjs): `npm ci` when the package
+   * files changed, the Python requirements noted, the shared record refreshed. Resolves the line logger the build reuses.
+   */
+  const stepDependencies = async (pendingSetup) => {
+    step(7, "Checking dependencies");
+    const npmChanged = pendingSetup.includes("npm ci");
+    const pythonChanged = pendingSetup.includes("npm run setup:python");
+    const tail = [];
+    const logFile = path.join(snapshot, "dependencies.log");
+    const onLine = options.onEvent
+      ? (line) => {
+          tail.push(line);
+          if (tail.length > 20) tail.shift();
+          try {
+            fs.appendFileSync(logFile, `${line}\n`);
+          } catch {
+            /* the panel still has the tail */
+          }
+          emit({ type: "log", line, scope: "npm" });
+          if (ctl.lock) ctl.lock.touch();
+        }
+      : undefined;
+    if (npmChanged) {
+      const code = options.skipDependencies ? 0 : await deps.runNpm(["ci"], root, onLine);
+      rows.push({
+        state: code === 0 ? "DONE" : "NOTICE",
+        what: "npm packages",
+        detail:
+          code === 0
+            ? "installed from the lockfile (npm ci)"
+            : `sources updated, packages not installed: npm ci ended with ${code}${tail.length ? ` (${tail[tail.length - 1].slice(0, 120)})` : ""}; run npm run setup, then build again`,
+      });
+      if (code !== 0) info.dependencyFailed = { command: "npm ci", code, tail: tail.slice(-20) };
+      else ctl.pendingSetup = ctl.pendingSetup.filter((c) => c !== "npm ci");
+    } else {
+      rows.push({ state: "KEPT", what: "npm packages", detail: "package files did not change" });
+    }
+    rows.push({
+      state: pythonChanged ? "NOTICE" : "KEPT",
+      what: "python packages",
+      detail: pythonChanged
+        ? "the requirements changed; run npm run setup:python (the build gate runs Doctor once)"
+        : "requirements did not change",
+    });
+    // What is still to do is on the shared record, so a stale build says why until a build or a retry clears it.
+    ctl.record({ again: true });
+    info.pendingSetup = ctl.pendingSetup;
+    return onLine;
+  };
+  /**
+   * Step 8 and the closing, shared by both routes. `measure()` returns the owner's inventory as it is now; a file that is
+   * missing or truncated against the snapshot is put back, a live write is kept. Then the next-step rows and, with
+   * --build, `npm run build:win`.
+   */
+  const stepVerify = async ({
+    measure,
+    before,
+    beforeCounts,
+    manifest,
+    filesDir,
+    protectedCount,
+    onLine,
+  }) => {
+    step(8, "Verifying your data");
+    const after = measure();
+    // Only a file that is MISSING or TRUNCATED is a violation, and only then is it put back from the snapshot. A file that
+    // exists with other content was written meanwhile (the app keeps writing chats and memory while this runs, and npm takes
+    // minutes): the newer content is the live one, and putting the older snapshot copy back would destroy it.
+    const bad = [];
+    const restored = [];
+    const liveChanged = [];
+    for (const item of manifest.files) {
+      const now = after.areas[item.area]?.files.get(item.path);
+      const missing = !now;
+      const truncated = Boolean(now) && item.size > 0 && now.size === 0;
+      if (!missing && !truncated) {
+        const same = now.size === item.size && (item.sha256 ? now.sha256 === item.sha256 : true);
+        if (!same) liveChanged.push(item.path);
+        continue;
+      }
+      bad.push(item.path);
+      if (item.copied) {
+        try {
+          const dest = path.join(root, ...item.path.split("/"));
+          fs.mkdirSync(path.dirname(dest), { recursive: true });
+          const from = path.join(filesDir, ...item.path.split("/"));
+          try {
+            fs.copyFileSync(from, dest);
+          } catch {
+            fs.chmodSync(dest, 0o666); // a read-only file that changed is put back too
+            fs.copyFileSync(from, dest);
+          }
+          restored.push(item.path);
+        } catch {
+          /* reported below */
+        }
+      }
+    }
+    info.liveChanged = liveChanged;
+    const afterCounts = countsOf(after);
+    const drift = Object.keys(beforeCounts).filter(
+      (a) => !before.areas[a].copy && afterCounts[a] !== beforeCounts[a],
+    );
+    if (bad.length) {
+      rows.push({
+        state: "FAILED",
+        what: "your data",
+        detail: `${bad.length} file(s) differed: ${bad.slice(0, 6).join(", ")}; ${restored.length} restored from the snapshot`,
+      });
+      return finish(
+        EXIT.DATA_CHANGED,
+        "A protected file changed during the update and was put back from the snapshot where it could be. Check the names below.",
+      );
+    }
+    info.dataCounts = beforeCounts;
+    info.dataFiles = protectedCount;
+    info.dataPlaces = Object.values(beforeCounts).filter(Boolean).length;
+    const summary = Object.entries(beforeCounts)
+      .filter(([, n]) => n > 0)
+      .map(([a, n]) => `${n} in ${a}`)
+      .join(", ");
+    rows.push({
+      state: "KEPT",
+      what: "your data",
+      detail: `${summary || "no files yet"} unchanged (snapshot in ${posix(path.relative(root, snapshot))})`,
+    });
+    if (liveChanged.length) {
+      rows.push({
+        state: "NOTICE",
+        what: "live writes",
+        detail: `${table.countText(liveChanged.length, "file")} changed while the update ran (FRIDAY keeps writing chats and memory); the newer content was kept: ${liveChanged.slice(0, 4).join(", ")}`,
+      });
+    }
+    if (drift.length) {
+      rows.push({
+        state: "NOTICE",
+        what: "live stores",
+        detail: `${drift.join(", ")} changed while this ran (the app or a download is writing); nothing here was touched by the update`,
+      });
+    }
+
+    const exe = `release\\FRIDAY-Setup-${publicVersion(root)}.exe`;
+    rows.push({
+      state: "DONE",
+      what: "next",
+      detail: options.build ? "building now with npm run build:win" : "npm run build:win",
+    });
+    rows.push({
+      state: "DONE",
+      what: "then",
+      detail: `run ${exe} over your old install, in the same FRIDAY folder (your data stays)`,
+    });
+    // An installed FRIDAY that is older than this folder is said once; the build that follows makes it current.
+    const older = options.build ? "" : updateRecord.staleLine({ root });
+    const result = finish(EXIT.OK, older ? `Update finished. ${older}.` : "Update finished.");
+    if (options.build) {
+      ctl.record();
+      say("Starting the build (npm run build:win).");
+      const code = await deps.runNpm(["run", "build:win"], root, onLine);
+      return { ...result, code: code === 0 ? EXIT.OK : code };
+    }
+    return result;
+  };
+
   // 1. The folder.
   step(1, `Checking ${root}`);
   if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
     return finish(EXIT.REFUSED, `${root} is not a folder, so nothing was changed.`);
+  }
+  if (!fs.existsSync(path.join(root, ".git"))) {
+    // A downloaded copy (no .git): no Git is needed. The archive route (scripts/update-root-archive.cjs) updates it.
+    say(
+      `This folder has no .git, so it is a downloaded copy, not a Git checkout. It is updated from a source archive of ${branch}; your data, downloads and installations stay.`,
+    );
+    return require("./update-root-archive.cjs").run({
+      options,
+      deps,
+      root,
+      branch,
+      say,
+      step,
+      rows,
+      finish,
+      info,
+      ctl,
+      emit,
+      stepDependencies,
+      stepVerify,
+      setSnapshot: (dir, earlier) => {
+        snapshot = dir;
+        interrupted = earlier || [];
+      },
+    });
+  }
+  if (options.zip && fs.existsSync(path.join(root, ".git"))) {
+    return finish(
+      EXIT.REFUSED,
+      "This folder is a Git checkout, so it is updated with Git, not from a zip. Run npm run update:root without --zip. Nothing was changed.",
+    );
   }
   const version = git(["--version"]);
   if (version.missing) {
@@ -652,17 +890,6 @@ async function runUpdate(options, depsIn, ctl) {
     return finish(
       EXIT.REFUSED,
       `This Git (${version.stdout.trim()}) is older than 2.31, which the saved token needs to reach a private repository. Update Git (winget upgrade --id Git.Git), then try again. Nothing was changed.`,
-    );
-  }
-  if (!fs.existsSync(path.join(root, ".git"))) {
-    info.notCheckout = true;
-    return finish(
-      EXIT.REFUSED,
-      options.fromApp
-        ? "This FRIDAY folder is not a Git checkout (it was installed or copied, not cloned), so it cannot be updated as a whole folder, and nothing was changed. New versions of the installed app arrive through the installer under Settings, Updates; to follow GitHub, clone the repository into a new folder: git clone " +
-            `${identity.REPOSITORY}.git`
-        : "This folder has no .git, so it is not a Git checkout and nothing was changed. Update it from the app (Settings, Updates, Apply source), or clone the repository into a new folder and run this there: git clone " +
-            `${identity.REPOSITORY}.git`,
     );
   }
   if (git(["check-ref-format", "--branch", branch]).status !== 0) {
@@ -1040,34 +1267,7 @@ async function runUpdate(options, depsIn, ctl) {
     areas: {},
     files: [],
   };
-  let copiedFiles = 0;
-  let copiedBytes = 0;
-  for (const [area, entry] of Object.entries(before.areas)) {
-    manifest.areas[area] = { files: entry.files.size, bytes: entry.bytes, copied: entry.copy };
-    for (const [rel, record] of entry.files) {
-      if (!entry.copy) continue;
-      const item = {
-        path: rel,
-        area,
-        size: record.size,
-        sha256: record.sha256 || null,
-        copied: false,
-      };
-      if (record.size <= COPY_CAP_BYTES && copiedBytes + record.size <= SNAPSHOT_BUDGET_BYTES) {
-        try {
-          const dest = path.join(filesDir, ...rel.split("/"));
-          fs.mkdirSync(path.dirname(dest), { recursive: true });
-          fs.copyFileSync(path.join(root, ...rel.split("/")), dest);
-          item.copied = true;
-          copiedFiles += 1;
-          copiedBytes += record.size;
-        } catch {
-          item.copied = false;
-        }
-      }
-      manifest.files.push(item);
-    }
-  }
+  const { copiedFiles, copiedBytes } = copyAreas(root, before, filesDir, manifest);
   if (localChanged.length || lockGenerated.length) {
     // The patch is a byte-exact record; the files themselves are copied too, so --discard-local loses nothing.
     const patch = git(["diff", "--binary", "HEAD"], { raw: true });
@@ -1217,151 +1417,21 @@ async function runUpdate(options, depsIn, ctl) {
   }
 
   // 7. Dependencies.
-  step(7, "Checking dependencies");
-  const npmChanged = pendingSetup.includes("npm ci");
-  const pythonChanged = pendingSetup.includes("npm run setup:python");
-  const tail = [];
-  const logFile = path.join(snapshot, "dependencies.log");
-  const onLine = options.onEvent
-    ? (line) => {
-        tail.push(line);
-        if (tail.length > 20) tail.shift();
-        try {
-          fs.appendFileSync(logFile, `${line}\n`);
-        } catch {
-          /* the panel still has the tail */
-        }
-        emit({ type: "log", line, scope: "npm" });
-        if (ctl.lock) ctl.lock.touch();
-      }
-    : undefined;
-  if (npmChanged) {
-    const code = options.skipDependencies ? 0 : await deps.runNpm(["ci"], root, onLine);
-    rows.push({
-      state: code === 0 ? "DONE" : "NOTICE",
-      what: "npm packages",
-      detail:
-        code === 0
-          ? "installed from the lockfile (npm ci)"
-          : `sources updated, packages not installed: npm ci ended with ${code}${tail.length ? ` (${tail[tail.length - 1].slice(0, 120)})` : ""}; run npm run setup, then build again`,
-    });
-    if (code !== 0) info.dependencyFailed = { command: "npm ci", code, tail: tail.slice(-20) };
-    else ctl.pendingSetup = ctl.pendingSetup.filter((c) => c !== "npm ci");
-  } else {
-    rows.push({ state: "KEPT", what: "npm packages", detail: "package files did not change" });
-  }
-  rows.push({
-    state: pythonChanged ? "NOTICE" : "KEPT",
-    what: "python packages",
-    detail: pythonChanged
-      ? "the requirements changed; run npm run setup:python (the build gate runs Doctor once)"
-      : "requirements did not change",
-  });
-  // What is still to do is on the shared record, so a stale build says why until a build or a retry clears it.
-  ctl.record({ again: true });
-  info.pendingSetup = ctl.pendingSetup;
+  const onLine = await stepDependencies(pendingSetup);
 
   // 8. Verify.
-  step(8, "Verifying your data");
-  const { tracked: trackedAfter, untracked: untrackedAfter } = sourceAndData(git);
-  const after = inventory(root, { tracked: trackedAfter, untracked: untrackedAfter });
-  // Only a file that is MISSING or TRUNCATED is a violation, and only then is it put back from the snapshot. A file that
-  // exists with other content was written meanwhile (the app keeps writing chats and memory while this runs, and npm takes
-  // minutes): the newer content is the live one, and putting the older snapshot copy back would destroy it.
-  const bad = [];
-  const restored = [];
-  const liveChanged = [];
-  for (const item of manifest.files) {
-    const now = after.areas[item.area]?.files.get(item.path);
-    const missing = !now;
-    const truncated = Boolean(now) && item.size > 0 && now.size === 0;
-    if (!missing && !truncated) {
-      const same = now.size === item.size && (item.sha256 ? now.sha256 === item.sha256 : true);
-      if (!same) liveChanged.push(item.path);
-      continue;
-    }
-    bad.push(item.path);
-    if (item.copied) {
-      try {
-        const dest = path.join(root, ...item.path.split("/"));
-        fs.mkdirSync(path.dirname(dest), { recursive: true });
-        const from = path.join(filesDir, ...item.path.split("/"));
-        try {
-          fs.copyFileSync(from, dest);
-        } catch {
-          fs.chmodSync(dest, 0o666); // a read-only file that changed is put back too
-          fs.copyFileSync(from, dest);
-        }
-        restored.push(item.path);
-      } catch {
-        /* reported below */
-      }
-    }
-  }
-  info.liveChanged = liveChanged;
-  const afterCounts = countsOf(after);
-  const drift = Object.keys(beforeCounts).filter(
-    (a) => !before.areas[a].copy && afterCounts[a] !== beforeCounts[a],
-  );
-  if (bad.length) {
-    rows.push({
-      state: "FAILED",
-      what: "your data",
-      detail: `${bad.length} file(s) differed: ${bad.slice(0, 6).join(", ")}; ${restored.length} restored from the snapshot`,
-    });
-    return finish(
-      EXIT.DATA_CHANGED,
-      "A protected file changed during the update and was put back from the snapshot where it could be. Check the names below.",
-    );
-  }
-  info.dataCounts = beforeCounts;
-  info.dataFiles = protectedCount;
-  info.dataPlaces = Object.values(beforeCounts).filter(Boolean).length;
-  const summary = Object.entries(beforeCounts)
-    .filter(([, n]) => n > 0)
-    .map(([a, n]) => `${n} in ${a}`)
-    .join(", ");
-  rows.push({
-    state: "KEPT",
-    what: "your data",
-    detail: `${summary || "no files yet"} unchanged (snapshot in ${posix(path.relative(root, snapshot))})`,
+  return stepVerify({
+    measure: () => {
+      const { tracked: trackedAfter, untracked: untrackedAfter } = sourceAndData(git);
+      return inventory(root, { tracked: trackedAfter, untracked: untrackedAfter });
+    },
+    before,
+    beforeCounts,
+    manifest,
+    filesDir,
+    protectedCount,
+    onLine,
   });
-  if (liveChanged.length) {
-    rows.push({
-      state: "NOTICE",
-      what: "live writes",
-      detail: `${table.countText(liveChanged.length, "file")} changed while the update ran (FRIDAY keeps writing chats and memory); the newer content was kept: ${liveChanged.slice(0, 4).join(", ")}`,
-    });
-  }
-  if (drift.length) {
-    rows.push({
-      state: "NOTICE",
-      what: "live stores",
-      detail: `${drift.join(", ")} changed while this ran (the app or a download is writing); nothing here was touched by the update`,
-    });
-  }
-
-  const exe = `release\\FRIDAY-Setup-${publicVersion(root)}.exe`;
-  rows.push({
-    state: "DONE",
-    what: "next",
-    detail: options.build ? "building now with npm run build:win" : "npm run build:win",
-  });
-  rows.push({
-    state: "DONE",
-    what: "then",
-    detail: `run ${exe} over your old install, in the same FRIDAY folder (your data stays)`,
-  });
-  // An installed FRIDAY that is older than this folder is said once; the build that follows makes it current.
-  const older = options.build ? "" : updateRecord.staleLine({ root });
-  const result = finish(EXIT.OK, older ? `Update finished. ${older}.` : "Update finished.");
-  if (options.build) {
-    ctl.record();
-    say("Starting the build (npm run build:win).");
-    const code = await deps.runNpm(["run", "build:win"], root, onLine);
-    return { ...result, code: code === 0 ? EXIT.OK : code };
-  }
-  return result;
 }
 
 /**
@@ -1379,10 +1449,13 @@ async function updateRoot(options = {}, depsIn = {}) {
     if (again && ctl.recordedPending === pendingNow) return;
     ctl.recorded = true;
     ctl.recordedPending = pendingNow;
-    const state = updateGit.gitStateSync(root);
+    // A downloaded copy has no head to read: the archive route names the commit its archive carried.
+    const state = ctl.archive
+      ? { commit: ctl.archive.commit, branch: ctl.archive.branch }
+      : updateGit.gitStateSync(root);
     updateRecord.recordUpdate(root, {
       updatedBy: options.by === "in-app" ? "in-app" : "cmd",
-      sourceCommit: state.commit,
+      ...(state.commit ? { sourceCommit: state.commit } : {}),
       branch: state.branch || options.branch || "main",
       version: publicVersion(root),
       localChanges: ctl.localChanged,
@@ -1590,6 +1663,11 @@ function parseArgs(argv) {
     else if (flag === "--discard-local") options.discardLocal = true;
     else if (flag === "--build") options.build = true;
     else if (flag === "--root") options.root = value();
+    else if (flag === "--github") options.source = "github";
+    else if (flag === "--source") options.source = String(value() || "").toLowerCase();
+    else if (flag === "--zip") options.zip = value();
+    else if (flag === "--repo") options.repo = value();
+    else if (flag === "--force") options.force = true;
     else if (flag === "--branch") options.branch = value();
     else if (flag === "--remote") options.remote = value();
     else if (flag === "--switch-branch") options.switchBranch = true;
@@ -1603,11 +1681,16 @@ function parseArgs(argv) {
 const HELP = `FRIDAY update-root: update this whole FRIDAY folder from GitHub (no release, no app).
   scripts\\update-root.cmd [--check] [--branch main] [--keep-local | --discard-local] [--build]
   --check           show what would change; change nothing
-  --keep-local      keep your changes to tracked files (a patch is saved first)
-  --discard-local   restore only those tracked files (a patch is saved first)
+  --keep-local      keep your changes to files you edited (a copy or patch is saved first)
+  --discard-local   replace those files (a copy or patch is saved first)
   --build           run npm run build:win after a successful update
   --root <folder>   the FRIDAY folder (default: the current folder)
-  --remote <url>    accept this origin instead of the official repository`;
+  --remote <url>    accept this origin instead of the official repository
+A folder with no .git (a downloaded copy) is updated from a source archive, no Git needed:
+  --github          download the newest branch from GitHub (a private repository asks for a read-only token, hidden)
+  --zip <file>      use a zip you already downloaded (or --source local to be asked for its path)
+  --branch <name>   the branch (default main); --repo <owner/name> another repository; --force update even when current
+  With npm, put the options after --:  npm run update:root -- --zip "C:\\Users\\you\\Downloads\\FRIDAY-AI-ASSISTANT-main.zip"`;
 
 async function cli(argv = process.argv.slice(2)) {
   const options = parseArgs(argv);
@@ -1657,6 +1740,12 @@ module.exports = {
   SNAPSHOT_NAME,
   rootStatus,
   SNAPSHOT_KEEP,
+  electronModule,
+  countsOf,
+  copyAreas,
+  stamp,
+  unfinishedSnapshots,
+  snapshotsModule: () => snapshots(),
 };
 
 if (require.main === module) {

@@ -2543,7 +2543,7 @@ if (missing.length) {
       inSetup
         ? setupNotices.childSummaryLines(noticed.length)[0] ||
             setupNotices.childSummaryLine(noticed.length)
-        : `${noticed.length} more item(s) are NOTICE rows (not a stop): ${noticed.map((c) => c.name).join(", ")}`,
+        : `${consoleTable.countText(noticed.length, "more item")} ${noticed.length === 1 ? "is a NOTICE row" : "are NOTICE rows"} (not a stop): ${noticed.map((c) => c.name).join(", ")}`,
       2,
     );
   process.exitCode = verdict;
@@ -2551,7 +2551,7 @@ if (missing.length) {
 }
 if (noticed.length && noticesFail) {
   fail(
-    `FAILED (strict) — ${noticed.length} item(s) not finished: ${noticed.map((c) => c.name).join(", ")}`,
+    `FAILED (strict) — ${consoleTable.countText(noticed.length)} not finished: ${noticed.map((c) => c.name).join(", ")}`,
     2,
   );
   for (const c of noticed) fail(`      ${c.name}: ${c.fix}`, 8);
@@ -2594,7 +2594,7 @@ if (!summaryOnly) {
     for (const line of setupNotices.childSummaryLines(noticed.length)) say(line);
   } else if (noticed.length) {
     say(
-      `NOTICE: ${noticed.length} item(s) could not be finished here. This does not stop the build; finish them in ${setupNotices.WHERE} or run npm run doctor: ${noticed.map((c) => c.name).join(", ")}`,
+      `NOTICE: ${consoleTable.countText(noticed.length)} could not be finished here. This does not stop the build; finish them in ${setupNotices.WHERE} or run npm run doctor: ${noticed.map((c) => c.name).join(", ")}`,
     );
   }
   // The verdict is the closing table's (scripts/setup-readiness.cjs prints READY TO BUILD or NOT READY FOR BUILD, last): inside

@@ -126,6 +126,16 @@ const APPROX_BYTES = {
   "ollama-setup": 1.6 * 1024 ** 3,
   "bge-m3": 1.2 * 1024 ** 3,
 };
+// The sizes the voice manifest knows are exact and decimal (the board's unit): they replace the rounded estimates above,
+// so the plan line and the board row of one file name the same MB.
+for (const id of Object.keys(APPROX_BYTES)) {
+  try {
+    const exact = Number(voiceWeights.manifestOf(id)?.diskBytes);
+    if (exact > 0) APPROX_BYTES[id] = exact;
+  } catch {
+    /* no manifest row: the estimate stays */
+  }
+}
 
 /** The marker line `--plan --json` prints, so a console banner or a warning above it cannot be mistaken for the data. */
 const PLAN_JSON = "FRIDAY_SETUP_PLAN_JSON ";
@@ -1423,7 +1433,20 @@ function alreadyThere(row) {
   }
   if (!fs.existsSync(row.ready)) return false;
   // A pinned single file of a known size is checked by length first (cheap) before its digest is read.
-  if (row.kind === "pinned" && require("./doctor-probes.cjs").jobSizeProblem(row)) return false;
+  if (row.kind === "pinned") {
+    // The size a helper job carries (`sizeHint`) is a planning number, never integrity: a helper that resolves its file from
+    // the source (silero, smart-turn) is judged by the size of the file FRIDAY last resolved, the rule voiceModelsOnDisk uses.
+    const helper = voiceWeights.pinnedJobs().find((item) => item.id === row.id);
+    if (helper?.sources?.some((source) => source?.resolveId)) {
+      // `ready` is <root>/<dir...>/<file>: the FRIDAY folder is that many levels up.
+      let home = row.ready;
+      for (let up = 0; up <= helper.dir.length; up += 1) home = path.dirname(home);
+      if (
+        !voiceWeights.helperFits(row.ready, helper, sizeOf, voiceWeights.helperRecord(helper, home))
+      )
+        return false;
+    } else if (require("./doctor-probes.cjs").jobSizeProblem(row)) return false;
+  }
   // A kept file is reused only when it is the exact bytes a publisher signed off: any digest the job lists counts,
   // so the pinned installer already on disk is kept even after a newer release changed the first source's digest.
   if (!row.job.sources[0]?.sha256) return true;
@@ -2045,7 +2068,7 @@ function ollamaStoreFreeGb(
     let where = ollamaStoreDir(env, home);
     while (where && !exists(where) && path.dirname(where) !== where) where = path.dirname(where);
     const stat = statfs(where);
-    const free = (Number(stat.bavail) * Number(stat.bsize)) / 1024 ** 3;
+    const free = (Number(stat.bavail) * Number(stat.bsize)) / 1e9;
     return Number.isFinite(free) ? free : null;
   } catch {
     return null;
@@ -3672,9 +3695,24 @@ async function prefetch(
       id: model.tag,
       approxBytes: Number(model.sizeGb) > 0 ? Number(model.sizeGb) * 1024 ** 3 : 0,
     }));
+  // Whether a row is already here, asked once per row (the files may be hashed): the board names only what it fetches.
+  const thereMemo = new Map();
+  const thereOf = (row) => {
+    if (!thereMemo.has(row)) {
+      let here = false;
+      try {
+        here = alreadyThere(row);
+      } catch {
+        here = false;
+      }
+      thereMemo.set(row, here);
+    }
+    return thereMemo.get(row);
+  };
   const boardRow = (row) => ({
     id: row.id,
     approxBytes: APPROX_BYTES[row.id] || row.approxBytes || 0,
+    present: !row.skipReason && thereOf(row) && !(newestWanted && judgedByDownloader(row)),
   });
   // A real run in a terminal gets the live board; a log file gets a line per ten percent and an overall line. Each phase
   // draws its own board (the phases run one after another); a board handed in by a caller (the tests) is one board for
@@ -3711,7 +3749,9 @@ async function prefetch(
 
   /** One job of a phase: the file is verified on disk, skipped with a reason, or fetched and verified. */
   const runJob = async (row, ui) => {
-    const wasThere = alreadyThere(row);
+    // The answer the board asked for is used once; a retry of the row asks the disk again.
+    const wasThere = thereMemo.has(row) ? thereOf(row) : alreadyThere(row);
+    thereMemo.delete(row);
     // A pinned folder, a plan pin or a Hugging Face GGUF that is here goes to the downloader anyway: it asks the source
     // for the newest commit once per run, reuses silently when the marker and digests match, and swaps a moved one in.
     const viaDownloader = wasThere && newestWanted && judgedByDownloader(row);
@@ -3757,7 +3797,9 @@ async function prefetch(
           ...modelRecord(row, { action: "reuse", env }),
         };
       }
-      say(`[FRIDAY] update   ${row.id}: ${stale.length} file(s) changed upstream, fetching them`);
+      say(
+        `[FRIDAY] update   ${row.id}: ${consoleTable.countText(stale.length, "file")} changed upstream, fetching them`,
+      );
     }
     if (row.skipReason) {
       // A skipped row is a row without a bar: the reason is its whole text (the board wraps it, nothing is cut).
@@ -4853,6 +4895,11 @@ const placeWords = (device) => {
 const NOT_GOT = new Set(["skip", "none", "offer", "offer-upgrade"]);
 /** One byte text for the plan, the delta and the closing line: decimal, one decimal (`1.4 GB`, `820.0 MB`). */
 const gbOf = (bytes) => consoleTable.formatBytes(Number(bytes) || 0);
+/**
+ * A disk figure of the plan facts (`diskFreeGb`, decimal GB like every floor) as the one size text every console line
+ * uses: decimal, one decimal (`237.5 GB`). Pure.
+ */
+const diskGbText = (gb) => consoleTable.formatBytes(Number(gb) * 1e9);
 
 /** A tier id in plain words: `gpu-6` is "a 6 GB card tier", `cpu-ram-16` "a 16 GB no-card tier". */
 function tierWords(id) {
@@ -5078,7 +5125,8 @@ function thisPcRows(plan) {
     { label: "GPU", text: gpuText(pc) },
     {
       label: "Disk",
-      text: pc.diskFreeGb == null ? "unknown" : `${pc.diskFreeGb} GB free on the FRIDAY drive`,
+      text:
+        pc.diskFreeGb == null ? "unknown" : `${diskGbText(pc.diskFreeGb)} free on the FRIDAY drive`,
     },
     ...(os.length ? [{ label: "Windows", text: os.join(", ") }] : []),
     // The display driver is said here (the NVIDIA install itself is scripts/ensure-gpu-driver.cjs; AMD and Intel are a notice), with the PC, before any download
@@ -5147,9 +5195,11 @@ function getsLines(plan, { width, env = process.env } = {}) {
     role: "Plan total",
     pick: offline
       ? `size not read (offline)${waiting > 0 ? `; ${gbOf(waiting)} waits for a network` : ""}`
-      : all - download >= 1e6
-        ? `download ${gbOf(download)} of ${gbOf(all)}; the rest is already on this PC`
-        : `download ${gbOf(download)}`,
+      : download < 1e6 && all >= 1e6
+        ? `nothing to download; all ${gbOf(all)} is already on this PC`
+        : all - download >= 1e6
+          ? `download ${gbOf(download)} of ${gbOf(all)}; the rest is already on this PC`
+          : `download ${gbOf(download)}`,
     where: "",
     size: offline ? "-" : gbOf(all),
   });
@@ -5258,7 +5308,11 @@ function planItems(plan, opts = {}) {
       `profile ${v.profile}, up to ${v.speechBudgetGb} GB of RAM; fetch ${v.install.length}, on disk ${v.onDisk.length}`,
     );
   else if (v) add("Voice", "not planned", v.reason || "");
-  add("Disk", pc.diskFreeGb == null ? "unknown" : `${pc.diskFreeGb} GB free`, "on the model drive");
+  add(
+    "Disk",
+    pc.diskFreeGb == null ? "unknown" : `${diskGbText(pc.diskFreeGb)} free`,
+    "on the model drive",
+  );
   if (pc.online === false || pc.metered || pc.onBattery)
     add(
       "Line",
@@ -5375,7 +5429,7 @@ function planDelta(plan, record, opts = {}) {
     ? [...planHeaderLines(plan, opts), ...formatItems(changed, opts)]
     : [
         ...planHeaderLines(plan, opts),
-        `no change since the last plan (${items.length} rows are the same as recorded)`,
+        `no change since the last plan (${consoleTable.countText(items.length, "row")} ${items.length === 1 ? "is" : "are"} the same as recorded)`,
       ];
 }
 
@@ -5754,7 +5808,7 @@ function failureReport(rows) {
   const floor = failed.find((row) => row.id === "pc-floor");
   if (floor) return [`[FRIDAY] ACTION REQUIRED  ${floor.error}`];
   return [
-    `[FRIDAY] ACTION REQUIRED  ${failed.length} model download(s) did not finish:`,
+    `[FRIDAY] ACTION REQUIRED  ${consoleTable.countText(failed.length, "model download")} did not finish:`,
     ...failed.map(
       (row) => `[FRIDAY]   - ${row.id}: ${String(row.error || "failed").slice(0, 160)}`,
     ),
@@ -6104,13 +6158,13 @@ function coreJobs(facts = {}, opts = {}) {
   const toFetch = out.jobs.reduce((sum, job) => sum + job.bytes, 0);
   const free = Number(facts.diskFreeGb);
   out.gate.needGb =
-    Math.round(((toFetch * CORE_DISK_FACTOR + CORE_DISK_RESERVE_BYTES) / GIB) * 100) / 100;
+    Math.round(((toFetch * CORE_DISK_FACTOR + CORE_DISK_RESERVE_BYTES) / 1e9) * 100) / 100;
   if (toFetch > 0 && Number.isFinite(free) && free > 0) {
-    out.gate.freeAfterGb = Math.round((free - (Number(opts.requiredBytes) || 0) / GIB) * 100) / 100;
+    out.gate.freeAfterGb = Math.round((free - (Number(opts.requiredBytes) || 0) / 1e9) * 100) / 100;
     out.gate.ok = out.gate.freeAfterGb >= out.gate.needGb;
   }
   if (!out.gate.ok) {
-    const why = `not enough free disk space for FRIDAY Core (${out.gate.freeAfterGb.toFixed(1)} GB left after the required items, ${out.gate.needGb.toFixed(1)} GB wanted: 1.3 times its files plus ${CORE_DISK_RESERVE_BYTES / GIB} GB)`;
+    const why = `not enough free disk space for FRIDAY Core (${diskGbText(out.gate.freeAfterGb)} left after the required items, ${diskGbText(out.gate.needGb)} wanted: 1.3 times its files plus ${gbOf(CORE_DISK_RESERVE_BYTES)})`;
     out.skipped.push({ id: "friday-core", reason: why });
     out.jobs = [];
     info(`FRIDAY Core skipped: ${why}`);
@@ -6789,8 +6843,8 @@ async function prefetchCandidates(root, opts = {}) {
   const haveGb = Number.isFinite(Number(opts.diskFreeGb))
     ? Number(opts.diskFreeGb)
     : osFacts(root).diskFreeGb;
-  if (haveGb !== null && haveGb !== undefined && haveGb * GIB < wantBytes) {
-    const reason = `not enough free disk space (${haveGb.toFixed(1)} GB free, ${gbOf(wantBytes)} wanted: 1.3 times the files plus ${CANDIDATE_RESERVE_BYTES / GIB} GB)`;
+  if (haveGb !== null && haveGb !== undefined && haveGb * 1e9 < wantBytes) {
+    const reason = `not enough free disk space (${diskGbText(haveGb)} free, ${gbOf(wantBytes)} wanted: 1.3 times the files plus ${gbOf(CANDIDATE_RESERVE_BYTES)})`;
     log(`[FRIDAY] INFO     Candidates not fetched: ${reason}`);
     return [
       {
@@ -6834,7 +6888,7 @@ function osFacts(root, measured = {}) {
     while (where && !fs.existsSync(where) && path.dirname(where) !== where)
       where = path.dirname(where);
     const stat = fs.statfsSync(where);
-    diskFreeGb = (Number(stat.bavail) * Number(stat.bsize)) / GIB;
+    diskFreeGb = (Number(stat.bavail) * Number(stat.bsize)) / 1e9;
   } catch {
     /* the disk gate then has no number and does not block */
   }
@@ -6887,6 +6941,7 @@ async function prefetchCore(root, opts = {}) {
 }
 
 module.exports = {
+  APPROX_BYTES,
   llamaCppBehind,
   formatItems,
   thisPcRows,
@@ -7427,7 +7482,7 @@ PC_GROUP_KEYS.os = PC_GROUP_KEYS.capabilities;
 function liveDiskFreeGb(root, deps = {}) {
   try {
     const stat = (deps.statfs || fs.statfsSync)(root && fs.existsSync(root) ? root : os.homedir());
-    const free = (Number(stat.bavail) * Number(stat.bsize)) / 1024 ** 3;
+    const free = (Number(stat.bavail) * Number(stat.bsize)) / 1e9;
     return Number.isFinite(free) && free >= 0 ? free : null;
   } catch {
     return null;
@@ -8069,6 +8124,13 @@ async function thisPcPlan(root, options = {}) {
       "cuda-libs": ledgerHas("cuda-libs"),
       "cuda13-libs": ledgerHas("cuda13-libs"),
       "cuda12-ort-libs": ledgerHas("cuda12-ort-libs"),
+      // The training environments setup already installed (ledger `training:friday-train-<name>`): they download nothing again.
+      training: Object.fromEntries(
+        ["lite", "voice", "memory", "brain", "llamafactory"].map((name) => [
+          name,
+          ledgerHas(`training:friday-train-${name}`) || ledgerHas(`training:${name}`),
+        ]),
+      ),
     },
     exists: options.exists || fs.existsSync,
     runtimes,

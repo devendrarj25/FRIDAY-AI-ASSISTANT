@@ -1,0 +1,1014 @@
+"use strict";
+/**
+ * FRIDAY - the archive route of `npm run update:root` (scripts/update-root.cjs) for a folder WITHOUT .git: a downloaded
+ * copy of FRIDAY. It needs no Git. The newest sources come from a source archive of the repository branch, either
+ *   - GitHub: github.com/<repo>/archive/refs/heads/<branch>.zip (a public repository needs nothing; a private one asks for a
+ *     read-only token, typed hidden, used in memory only), or
+ *   - Local: a zip the owner already downloaded (the path is pasted or passed with --zip).
+ * and are laid over the folder by the one engine the app uses for "Apply source" (electron/source-update.cjs runStaged:
+ * journal, importer backup, automatic rollback), through the extraction guards of electron/archive-safe.cjs.
+ *
+ * What it never does: delete or replace the owner's data and installations (the single list is PROTECTED_AREAS in
+ * update-root.cjs; `isOwnerPath` is the write guard), delete a file (a source file gone upstream is MOVED into the
+ * snapshot's removed/ folder), read GITHUB_TOKEN, a gh login or a git credential, take the token as an argument, or write
+ * it anywhere (not a file, not a log, not the record, not a URL). The token goes only to https://api.github.com and is
+ * dropped by the download engine on any redirect to another host.
+ *
+ * The baseline `system/update-archive.json` ({ commit, branch, at, files: { path: sha256 } }) is what the last archive
+ * laid down, so the next run can tell a file you edited from a file that is just old. Without it (the first run) nothing
+ * is told apart: every replaced file is saved first, nothing is removed, and the baseline is written for next time.
+ *
+ * Exported for tests; the prompts, the clock, the network and the folder are injectable.
+ */
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+const crypto = require("node:crypto");
+const readline = require("node:readline");
+
+const identity = require("./identity.cjs");
+const table = require("./console-table.cjs");
+
+/** The engine, loaded when first used (it loads this file the same way). */
+const engine = () => require("./update-root.cjs");
+
+const BASELINE_FILE = "system/update-archive.json";
+const BASELINE_BACKUP = "system/update-archive.json.bak";
+const USER_AGENT = "FRIDAY-update-root";
+const SHA = /^[0-9a-f]{40}$/i;
+const ZIP_NAME = /\.(zip|tgz|tar|tar\.gz)$/i;
+/** Files that make a source tree FRIDAY's own; a zip of another project is refused before anything is touched. */
+const MARKERS = Object.freeze([
+  "package.json",
+  "config/friday-version.json",
+  "electron/main.cjs",
+  "scripts/update-root.cjs",
+]);
+const TOKEN_TRIES = 3;
+const SHA_TIMEOUT_MS = 15_000;
+
+const posix = (p) => String(p).split(path.sep).join("/").replace(/\\/g, "/");
+const readJson = (file) => {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+};
+const sha256 = (file) => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+
+/** `owner/name` from "owner/name", a github.com URL or a .git URL; "" when it is none of these. */
+function repoName(text) {
+  const value = String(text || "")
+    .trim()
+    .replace(/^https?:\/\/(www\.)?github\.com\//i, "")
+    .replace(/\.git$/i, "")
+    .replace(/\/+$/, "");
+  return /^[\w.-]+\/[\w.-]+$/.test(value) ? value : "";
+}
+
+/** A path pasted into the console: quotes trimmed, %VAR% expanded, made absolute. "" for nothing. */
+function cleanPath(text, env = process.env) {
+  let value = String(text || "").trim();
+  while (value.length > 1 && /^["'].*["']$/.test(value)) value = value.slice(1, -1).trim();
+  value = value.replace(/%([^%]+)%/g, (all, name) => env[name] ?? all);
+  return value ? path.resolve(value) : "";
+}
+
+/* ----------------------------------------------------------------------------------- prompts -- */
+
+const consoleCanAsk = () => Boolean(process.stdin.isTTY && process.stdout.isTTY);
+
+/** One visible line. Resolves "" when the input ends. */
+function askLine(question, { input = process.stdin, output = process.stdout } = {}) {
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({ input, output, terminal: false });
+    let answered = false;
+    rl.on("close", () => {
+      if (!answered) resolve("");
+    });
+    output.write(`${question} `);
+    rl.once("line", (line) => {
+      answered = true;
+      rl.close();
+      resolve(String(line).trim());
+    });
+  });
+}
+
+/**
+ * One hidden line (a token): raw mode, nothing is echoed, a paste arrives as one chunk, Backspace works, Enter ends, Ctrl+C
+ * (raw mode turns it into a character) resolves null. The mode is always put back. Needs a console; the caller checks.
+ */
+function askHidden(question, { input = process.stdin, output = process.stdout } = {}) {
+  return new Promise((resolve) => {
+    let value = "";
+    const wasRaw = Boolean(input.isRaw);
+    output.write(`${question} `);
+    const finish = (result) => {
+      input.removeListener("data", onData);
+      try {
+        input.setRawMode(wasRaw);
+      } catch {
+        /* the console is gone; nothing more to restore */
+      }
+      try {
+        input.pause();
+      } catch {
+        /* already closed */
+      }
+      output.write("\n");
+      resolve(result);
+    };
+    const onData = (chunk) => {
+      for (const ch of String(chunk)) {
+        if (ch === "\u0003" || ch === "\u0004") return finish(null);
+        if (ch === "\r" || ch === "\n") return finish(value.trim());
+        if (ch === "\b" || ch === "\u007f") value = value.slice(0, -1);
+        else if (ch >= " ") value += ch;
+      }
+    };
+    try {
+      input.setRawMode(true);
+      input.setEncoding?.("utf8");
+      input.resume();
+      input.on("data", onData);
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+/* ------------------------------------------------------------------------------ GitHub reads -- */
+
+const gitHeaders = (token) => ({
+  "user-agent": USER_AGENT,
+  "x-github-api-version": "2022-11-28",
+  ...(token ? { authorization: `Bearer ${token}` } : {}),
+});
+
+async function timedFetch(fetchImpl, url, init = {}, ms = SHA_TIMEOUT_MS) {
+  return fetchImpl(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(ms) });
+}
+
+/**
+ * The newest commit of the branch: the API (one call, sha media type), and at once the github.com web twin (the branch's
+ * commit feed) when the API is limited or refuses. Never throws; { sha: "" } when neither answers. Anonymous reads only.
+ */
+async function resolveHead({ repo, branch, hosts = {}, fetchImpl = globalThis.fetch }) {
+  const api = hosts.api || "https://api.github.com";
+  const web = hosts.web || "https://github.com";
+  const ref = branch.split("/").map(encodeURIComponent).join("/");
+  const out = { sha: "", via: "", limited: false };
+  try {
+    const res = await timedFetch(fetchImpl, `${api}/repos/${repo}/commits/heads/${ref}`, {
+      headers: { ...gitHeaders(""), accept: "application/vnd.github.sha" },
+    });
+    if (res.status === 200) {
+      const sha = String(await res.text()).trim();
+      if (SHA.test(sha)) return { ...out, sha: sha.toLowerCase(), via: "api" };
+    }
+    if (res.status === 403 || res.status === 429) out.limited = true;
+    out.status = res.status;
+  } catch {
+    /* the web twin answers next */
+  }
+  try {
+    const res = await timedFetch(fetchImpl, `${web}/${repo}/commits/${ref}.atom`, {
+      headers: { "user-agent": USER_AGENT },
+    });
+    if (res.status === 200) {
+      const hit = /Commit\/([0-9a-f]{40})/i.exec(String(await res.text()));
+      if (hit) return { ...out, sha: hit[1].toLowerCase(), via: "web" };
+    }
+    out.webStatus = res.status;
+  } catch {
+    /* offline: the download itself says so */
+  }
+  return out;
+}
+
+/** Can this token read the repository? { ok:true } or { ok:false, message } in plain words (never echoes the token). */
+async function probeToken({ repo, token, hosts = {}, fetchImpl = globalThis.fetch }) {
+  const api = hosts.api || "https://api.github.com";
+  try {
+    const res = await timedFetch(fetchImpl, `${api}/repos/${repo}`, {
+      headers: { ...gitHeaders(token), accept: "application/vnd.github+json" },
+    });
+    if (res.status === 200) return { ok: true };
+    if (res.status === 401) {
+      return { ok: false, message: "GitHub did not accept this token (wrong, or expired)." };
+    }
+    if (res.status === 404) {
+      return {
+        ok: false,
+        message: `This token cannot see ${repo}. A fine-grained token must select this repository with Contents: Read-only (github.com/settings/personal-access-tokens/new); for an organization, authorize the token for SSO. Check the name ${repo} too.`,
+      };
+    }
+    if (res.status === 403 || res.status === 429) {
+      const remaining = res.headers?.get?.("x-ratelimit-remaining");
+      const reset = Number(res.headers?.get?.("x-ratelimit-reset"));
+      if (remaining === "0") {
+        return {
+          ok: false,
+          message: `GitHub's limit is used up${reset ? ` until ${new Date(reset * 1000).toISOString().replace("T", " ").slice(0, 16)} UTC` : " for now"}. Try again then.`,
+        };
+      }
+      return {
+        ok: false,
+        message:
+          "GitHub refused this token for the repository (403). For an organization that uses SSO, authorize the token for the organization; a fine-grained token needs Contents: Read-only.",
+      };
+    }
+    return { ok: false, message: `GitHub answered ${res.status} to the token check.` };
+  } catch (error) {
+    return {
+      ok: false,
+      message: `GitHub could not be reached to check the token (${String(error?.message || error).slice(0, 120)}).`,
+    };
+  }
+}
+
+/* ----------------------------------------------------------------------------------- baseline -- */
+
+function readBaseline(root) {
+  const file = path.join(root, ...BASELINE_FILE.split("/"));
+  const parsed = readJson(file) || readJson(`${file}.bak`);
+  if (!parsed || typeof parsed !== "object" || typeof parsed.files !== "object") return null;
+  const files = {};
+  for (const [name, hash] of Object.entries(parsed.files || {})) {
+    if (typeof hash === "string" && /^[0-9a-f]{64}$/.test(hash)) files[name] = hash;
+  }
+  return {
+    commit: typeof parsed.commit === "string" ? parsed.commit : "",
+    branch: typeof parsed.branch === "string" ? parsed.branch : "",
+    zipBytes: Number(parsed.zipBytes) || 0,
+    files,
+  };
+}
+
+function writeBaseline(root, { commit, branch, files, zipBytes = 0, at }) {
+  const file = path.join(root, ...BASELINE_FILE.split("/"));
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  // The atomic writer of the setup records (temp file, fsync, rename; the last good copy stays as .bak).
+  require("./atomic-json.cjs").atomicWriteJson(file, {
+    schemaVersion: 1,
+    commit,
+    branch,
+    at,
+    zipBytes,
+    files,
+  });
+}
+
+/* --------------------------------------------------------------------------------- the checks -- */
+
+/** "" when `dir` is a FRIDAY source tree, else the plain reason it is not. */
+function foreignProblem(dir) {
+  const missing = MARKERS.filter((rel) => !fs.existsSync(path.join(dir, ...rel.split("/"))));
+  if (missing.length) {
+    return `This is not a FRIDAY source archive (${missing.slice(0, 2).join(", ")} ${missing.length > 2 ? "and more " : ""}not found in it).`;
+  }
+  const pkg = readJson(path.join(dir, "package.json"));
+  if (!pkg || pkg.name !== "friday") {
+    return "This is not a FRIDAY source archive (package.json is another project's).";
+  }
+  return "";
+}
+
+/** The version the archive holds, for one plain line. */
+function archiveVersion(dir) {
+  const v = readJson(path.join(dir, "config", "friday-version.json"));
+  if (v && Number.isInteger(v.major)) {
+    const parts = [v.major, v.minor, v.patch];
+    if (v.fourPart && Number.isInteger(v.revision)) parts.push(v.revision);
+    return parts.join(".");
+  }
+  return String(readJson(path.join(dir, "package.json"))?.version || "");
+}
+
+/** The list of FRIDAY*.zip files in the Downloads folder, newest first (what Enter lists at the Local prompt). */
+function downloadedZips(dir = path.join(os.homedir(), "Downloads"), limit = 6) {
+  try {
+    return fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isFile() && ZIP_NAME.test(e.name) && /friday/i.test(e.name))
+      .map((e) => {
+        const full = path.join(dir, e.name);
+        return { full, mtime: fs.statSync(full).mtimeMs };
+      })
+      .sort((a, b) => b.mtime - a.mtime)
+      .slice(0, limit)
+      .map((e) => e.full);
+  } catch {
+    return [];
+  }
+}
+
+/** { ok, path, folder } for a pasted path; { ok:false, message } when it is not an archive (or folder) that can be used. */
+function inspectLocal(text) {
+  const target = cleanPath(text);
+  if (!target) return { ok: false, message: "No path was given." };
+  let stat;
+  try {
+    stat = fs.statSync(target);
+  } catch {
+    return { ok: false, message: `${target} was not found.` };
+  }
+  if (stat.isDirectory()) {
+    return fs.existsSync(path.join(target, "package.json"))
+      ? { ok: true, path: target, folder: true }
+      : {
+          ok: false,
+          message: `${target} is a folder without package.json, not a FRIDAY source folder.`,
+        };
+  }
+  if (!ZIP_NAME.test(target)) {
+    return { ok: false, message: `${target} is not a .zip (or .tgz, .tar.gz) archive.` };
+  }
+  if (stat.size < 1024)
+    return { ok: false, message: `${target} is empty or too small to be an archive.` };
+  return { ok: true, path: target, folder: false };
+}
+
+/* ------------------------------------------------------------------------------------- the run -- */
+
+/**
+ * The owner's paths: PROTECTED_AREAS (the one list) except the settings area, whose config/ files are source that an
+ * update replaces after a copy. A file here that is not named in the baseline is the owner's and is never replaced.
+ */
+function isOwnerPath(rel) {
+  const E = engine();
+  const name = posix(rel).replace(/^\/+/, "").toLowerCase();
+  return E.PROTECTED_AREAS.some(
+    (area) =>
+      area.name !== "settings" &&
+      area.paths.some((p) => {
+        const q = p.toLowerCase();
+        return name === q || name.startsWith(`${q}/`);
+      }),
+  );
+}
+
+async function run(h) {
+  const { options, deps, root, branch, step, rows, finish, info, ctl } = h;
+  const E = engine();
+  const EXIT = E.EXIT;
+  const out = (text) => h.say(E.scrub(text));
+  const hosts = deps.hosts || {};
+  const fetchImpl = deps.fetch || globalThis.fetch;
+  const canAsk = typeof deps.canAsk === "function" ? deps.canAsk() : consoleCanAsk();
+  const ask = deps.ask || askLine;
+  const askSecret = deps.askHidden || askHidden;
+  const tell = (line) => deps.out(E.scrub(line));
+  // Every module the apply replaces files of (this script's own folder included) is loaded before it starts.
+  const importer = E.electronModule("importer.cjs");
+  const sourceUpdate = E.electronModule("source-update.cjs");
+  const sync = E.electronModule("github-sync.cjs");
+  const resilient = E.electronModule("resilient-download.cjs");
+  E.electronModule("windows-path-limit.cjs");
+  E.electronModule("safe-write.cjs");
+  E.snapshotsModule();
+
+  const repo = options.repo
+    ? repoName(options.repo)
+    : repoName(options.remote) || repoName(identity.REPOSITORY);
+  if (!repo) {
+    return finish(
+      EXIT.REFUSED,
+      "--repo needs owner/name (for example devendrarj25/FRIDAY-AI-ASSISTANT). Nothing was changed.",
+    );
+  }
+  if (options.source === "git") {
+    return finish(
+      EXIT.REFUSED,
+      `This folder has no .git, so the Git route cannot run here. Use --source github or --zip <file>, or clone ${identity.REPOSITORY}.git into a new folder. Nothing was changed.`,
+    );
+  }
+  if (!/^[\w][\w./-]*$/.test(branch) || branch.includes("..") || branch.endsWith("/")) {
+    return finish(EXIT.REFUSED, `${branch} is not a branch name. Nothing was changed.`);
+  }
+  const record = E.updateRecord.readRecord(root);
+  const baseline = readBaseline(root);
+
+  /* ---- which source ---- */
+  let choice = null;
+  if (options.zip) choice = { kind: "local", target: options.zip };
+  else if (options.source === "local") choice = { kind: "local", target: "" };
+  else if (options.source === "github" || options.github) choice = { kind: "github" };
+  else if (canAsk) {
+    tell("");
+    out("This folder has no .git. Where is the newest FRIDAY?");
+    tell("         1  GitHub  (download the newest " + branch + " now)");
+    tell("         2  Local   (a zip you already downloaded)");
+    for (let tries = 0; tries < 3 && !choice; tries += 1) {
+      const answer = (await ask("Choose 1 or 2:")).toLowerCase();
+      if (["1", "g", "github"].includes(answer)) choice = { kind: "github" };
+      else if (["2", "l", "local"].includes(answer)) choice = { kind: "local", target: "" };
+    }
+    if (!choice) return finish(EXIT.REFUSED, "No source was chosen. Nothing was changed.");
+  } else if (options.fromApp) {
+    info.notCheckout = true;
+    return finish(
+      EXIT.REFUSED,
+      "This FRIDAY folder is not a Git checkout (it was installed or copied, not cloned), so it cannot be updated as a whole folder from here, and nothing was changed. New versions of the installed app arrive through the installer under Settings, Updates; to follow GitHub, clone the repository into a new folder: git clone " +
+        `${identity.REPOSITORY}.git`,
+    );
+  } else {
+    // No console to ask on (a script, a pipe): the newest branch from GitHub is the default; a private one needs a console.
+    choice = { kind: "github" };
+  }
+
+  /* ---- local: the path, before anything else ---- */
+  let local = null;
+  if (choice.kind === "local") {
+    let text = choice.target;
+    if (!text && !canAsk) {
+      return finish(
+        EXIT.REFUSED,
+        'A local zip needs its path: run npm run update:root -- --zip "C:\\path\\to\\FRIDAY-AI-ASSISTANT-main.zip". Nothing was changed.',
+      );
+    }
+    for (let tries = 0; tries < 3; tries += 1) {
+      if (!text) {
+        const found = downloadedZips();
+        if (found.length) {
+          found.forEach((f, at) => tell(`         ${at + 1}  ${f}`));
+        }
+        text = await ask(
+          `Paste the full path of the zip (or drag the file into this window)${found.length ? ", or its number from the list" : ""}:`,
+        );
+        if (/^\d+$/.test(text) && found[Number(text) - 1]) text = found[Number(text) - 1];
+      }
+      const seen = inspectLocal(text);
+      if (seen.ok) {
+        local = seen;
+        break;
+      }
+      out(seen.message);
+      if (choice.target || !canAsk)
+        return finish(EXIT.REFUSED, `${seen.message} Nothing was changed.`);
+      text = "";
+    }
+    if (!local) return finish(EXIT.REFUSED, "No usable zip was given. Nothing was changed.");
+  }
+
+  /* ---- --check changes nothing ---- */
+  if (options.check) {
+    if (choice.kind === "github") {
+      step(2, `Asking GitHub for the newest ${branch}`);
+      const head = await resolveHead({ repo, branch, hosts, fetchImpl });
+      const have = record.sourceCommit;
+      if (!head.sha) {
+        return finish(
+          EXIT.OK,
+          `GitHub did not say which commit ${branch} is on${head.limited ? " (its limit is used up for now)" : ""}; a repository that needs a sign-in cannot be read without a token. Run this without --check to download it. Nothing was changed.`,
+        );
+      }
+      rows.push({
+        state: have && have === head.sha ? "KEPT" : "NOTICE",
+        what: "newest",
+        detail: `${branch} is on ${head.sha.slice(0, 12)}; this folder was last updated to ${have ? have.slice(0, 12) : "an unknown commit"}`,
+      });
+      info.upstream = head.sha;
+      return finish(
+        EXIT.OK,
+        have && have === head.sha
+          ? "This folder already has the newest sources. Nothing was changed."
+          : "A newer commit exists. Run npm run update:root to take it. Nothing was changed.",
+      );
+    }
+    step(2, `Reading ${local.path}`);
+    if (!local.folder) {
+      const bad = resilient.archiveProblem(local.path);
+      if (bad) return finish(EXIT.REFUSED, `${bad} Nothing was changed.`);
+      const commit = resilient.archiveCommit(local.path);
+      rows.push({
+        state: "DONE",
+        what: "archive",
+        detail: commit ? `holds commit ${commit.slice(0, 12)}` : "no commit is named in it",
+      });
+    }
+    return finish(EXIT.OK, "The zip is whole. Nothing was changed.");
+  }
+
+  /* ---- one update at a time ---- */
+  const lock = E.updateRecord.acquireUpdateLock(root, "cmd");
+  if (!lock.ok) return finish(EXIT.REFUSED, `${lock.message} Nothing was changed.`);
+  ctl.lock = lock;
+  const interrupted = E.unfinishedSnapshots(root);
+  h.setSnapshot("", interrupted);
+  if (interrupted.length) {
+    out(
+      `An earlier update did not finish: ${interrupted.join(", ")}. Your data was copied there before anything changed and stays there; nothing in it was deleted.`,
+    );
+    rows.push({
+      state: "NOTICE",
+      what: "earlier update",
+      detail: `${interrupted.length} unfinished snapshot(s) kept: ${interrupted.slice(0, 3).join(", ")}`,
+    });
+  }
+  if (deps.isRunning(root)) {
+    out(
+      `${identity.EXECUTABLE} is running. Close FRIDAY (tray, Quit) before the build so no file is held open. Nothing was stopped.`,
+    );
+    rows.push({ state: "NOTICE", what: "FRIDAY.exe", detail: "running; close it before building" });
+  }
+
+  /* ---- 2: get the archive ---- */
+  let source = "";
+  let commit = "";
+  let zipBytes = 0;
+  let upstreamHead = "";
+  let sourceLabel = "";
+  if (choice.kind === "github") {
+    step(2, `Downloading ${branch} from GitHub`);
+    const head = await resolveHead({ repo, branch, hosts, fetchImpl });
+    upstreamHead = head.sha;
+    if (
+      head.sha &&
+      head.sha === record.sourceCommit &&
+      baseline &&
+      !options.force &&
+      !options.zip
+    ) {
+      rows.push({
+        state: "KEPT",
+        what: "sources",
+        detail: `already on the newest ${branch} (${head.sha.slice(0, 12)})`,
+      });
+      info.upToDate = true;
+      if (options.build) {
+        out("Starting the build (npm run build:win).");
+        const code = await deps.runNpm(["run", "build:win"], root);
+        return { ...finish(EXIT.OK, "Already up to date."), code: code === 0 ? EXIT.OK : code };
+      }
+      return finish(
+        EXIT.OK,
+        "Already up to date; the next step is: npm run build:win. Nothing was changed.",
+      );
+    }
+    if (head.sha) out(`${branch} is on ${head.sha.slice(0, 12)}.`);
+    let token = "";
+    let secrets = 0;
+    let got = null;
+    let lastPercent = -1;
+    const onProgress = (p) => {
+      if (typeof p?.percent !== "number") return;
+      h.emit({ type: "fetch", phase: "Downloading", percent: p.percent });
+      if (ctl.lock) ctl.lock.touch();
+      const mark = Math.floor(p.percent / 20) * 20;
+      if (mark > lastPercent && p.received) {
+        lastPercent = mark;
+        out(
+          `Downloading ${p.percent}%  ${table.formatBytes(p.received)}${p.speedBps ? `  ${table.formatBytes(p.speedBps)}/s` : ""}`,
+        );
+      }
+    };
+    for (;;) {
+      const sources = sync.sourceArchiveSources({ repo, token }, branch, { branch: true, hosts });
+      lastPercent = -1;
+      got = await importer.downloadArchive({
+        root,
+        url: sources[0].url,
+        alternates: sources.slice(1),
+        token: sources[0].token || undefined,
+        name: `github-${repo.replace("/", "-")}-${branch}`,
+        estimatedBytes: baseline?.zipBytes || 18 * 1024 * 1024,
+        onProgress,
+        signal: options.signal,
+        downloader: deps.downloader,
+      });
+      if (got.ok || got.cancelled) break;
+      const private404 = [401, 403, 404].includes(got.status);
+      if (!private404) break;
+      // Private (GitHub shows no private repository without a sign-in), a wrong name, or a limit: say which, then ask.
+      if (token) {
+        out(`GitHub did not accept that token for the download of ${repo} (${got.status}).`);
+        token = "";
+      } else if (secrets === 0) {
+        out(
+          got.status === 404 || got.status === 401
+            ? `GitHub shows no repository ${repo} without a sign-in (it is private, or the name is wrong).`
+            : `GitHub refused the anonymous download of ${repo} (its limit may be used up, or the repository is private).`,
+        );
+      }
+      if (options.token && !token && secrets === 0) {
+        token = options.token; // the token the owner saved in Settings (the app passes it; the CLI never has one)
+        secrets += 1;
+        E.registerSecret(token);
+        continue;
+      }
+      if (!canAsk) {
+        info.needsToken = true;
+        return finish(
+          EXIT.REFUSED,
+          "A private repository needs a read-only token, typed into this window (it is never taken from an argument or the environment). Run this in a normal console, or make the repository public. Nothing was changed.",
+        );
+      }
+      if (secrets >= TOKEN_TRIES) {
+        return finish(EXIT.FAILED, "The token was not accepted three times. Nothing was changed.");
+      }
+      if (secrets === 0) {
+        tell(
+          "         Create one at https://github.com/settings/personal-access-tokens/new : this repository only, Contents: Read-only.",
+        );
+      }
+      const typed = await askSecret(
+        "Paste a read-only token for this repository (hidden, used in memory only, never saved) or press Enter to stop:",
+      );
+      secrets += 1;
+      if (typed === null) return finish(EXIT.CANCELLED, "Stopped. Nothing was changed.");
+      if (!typed) return finish(EXIT.REFUSED, "No token was given. Nothing was changed.");
+      E.registerSecret(typed);
+      const probe = await probeToken({ repo, token: typed, hosts, fetchImpl });
+      if (!probe.ok) {
+        out(probe.message);
+        token = "";
+        // Ask again without downloading: the probe already said no.
+        for (;;) {
+          if (secrets >= TOKEN_TRIES) {
+            return finish(
+              EXIT.FAILED,
+              "The token was not accepted three times. Nothing was changed.",
+            );
+          }
+          const again = await askSecret("Paste another read-only token, or press Enter to stop:");
+          secrets += 1;
+          if (again === null) return finish(EXIT.CANCELLED, "Stopped. Nothing was changed.");
+          if (!again) return finish(EXIT.REFUSED, "No token was given. Nothing was changed.");
+          E.registerSecret(again);
+          const second = await probeToken({ repo, token: again, hosts, fetchImpl });
+          if (second.ok) {
+            token = again;
+            break;
+          }
+          out(second.message);
+        }
+      } else {
+        token = typed;
+      }
+    }
+    token = ""; // memory only: nothing keeps it after the download
+    if (!got.ok) {
+      if (got.cancelled)
+        return finish(EXIT.CANCELLED, "Cancelled before anything changed. Nothing was changed.");
+      return finish(
+        EXIT.FAILED,
+        `The download failed: ${E.scrub(got.error || "no reason given")} Nothing was changed.`,
+      );
+    }
+    source = got.file;
+    // The API's zipball is named after the ref (no extension) when GitHub sends no file name: the extractor needs .zip.
+    if (!ZIP_NAME.test(source)) {
+      try {
+        fs.renameSync(source, `${source}.zip`);
+        source = `${source}.zip`;
+      } catch {
+        /* the extractor reports it */
+      }
+    }
+    zipBytes = got.bytes || 0;
+    commit = resilient.archiveCommit(source) || "";
+    sourceLabel = `GitHub ${repo} ${branch}`;
+    out(
+      `Downloaded ${table.formatBytes(zipBytes)}${commit ? `, commit ${commit.slice(0, 12)}` : ""}.`,
+    );
+    if (commit && upstreamHead && commit !== upstreamHead) {
+      rows.push({
+        state: "NOTICE",
+        what: "branch moved",
+        detail: `${branch} moved while downloading; the archive's own commit ${commit.slice(0, 12)} is used`,
+      });
+    }
+  } else {
+    step(2, `Reading ${local.path}`);
+    source = local.path;
+    sourceLabel = local.path;
+    if (!local.folder) {
+      const bad = resilient.archiveProblem(source);
+      if (bad) return finish(EXIT.REFUSED, `${bad} Nothing was changed.`);
+      commit = resilient.archiveCommit(source) || "";
+      try {
+        zipBytes = fs.statSync(source).size;
+      } catch {
+        zipBytes = 0;
+      }
+    }
+  }
+
+  /* ---- 3: extract, and check it is FRIDAY ---- */
+  step(3, "Checking the archive");
+  const scan = await importer.scanImport({
+    root,
+    source,
+    layout: "repo",
+    onProgress: () => ctl.lock?.touch(),
+  });
+  if (!scan.ok) return finish(EXIT.FAILED, `${scan.error} Nothing was changed.`);
+  const cleanStaging = () => {
+    try {
+      fs.rmSync(scan.staging, { recursive: true, force: true });
+    } catch {
+      /* the next run prunes it */
+    }
+  };
+  const foreign = foreignProblem(scan.contentRoot);
+  if (foreign) {
+    cleanStaging();
+    return finish(EXIT.REFUSED, `${foreign} Nothing was changed.`);
+  }
+  const incomingVersion = archiveVersion(scan.contentRoot);
+  const items = importer.walk(scan.contentRoot);
+  out(
+    `${table.countText(items.length, "file")} in the archive${incomingVersion ? `, FRIDAY ${incomingVersion}` : ""}${commit ? `, commit ${commit.slice(0, 12)}` : ""}.`,
+  );
+  if (!commit) {
+    rows.push({
+      state: "NOTICE",
+      what: "commit",
+      detail:
+        "the archive names no commit (not a GitHub branch archive), so the build id stays nogit",
+    });
+  }
+
+  /* ---- 4: compare with this folder ---- */
+  step(4, "Comparing with this folder");
+  const incomingNames = new Set(items.map((f) => f.path));
+  const tracked = new Set([...incomingNames, ...Object.keys(baseline?.files || {})]);
+  const stagingRel = posix(path.relative(root, scan.staging));
+  const before = E.inventory(root, { tracked, untracked: [], exclude: [stagingRel] });
+  const beforeCounts = E.countsOf(before);
+  const protectedCount = Object.values(beforeCounts).reduce((a, b) => a + b, 0);
+  out(
+    `${table.countText(protectedCount, "file")} of yours found in ${Object.values(beforeCounts).filter(Boolean).length} places.`,
+  );
+  const added = [];
+  const same = [];
+  const changed = [];
+  const editedReplaced = [];
+  const editedKept = [];
+  const ownerKept = [];
+  const keepSet = new Set();
+  const incomingHash = new Map();
+  for (const f of items) {
+    const dest = f.path;
+    const mine = path.join(root, ...dest.split("/"));
+    const newHash = sha256(f.full);
+    incomingHash.set(dest, newHash);
+    if (sourceUpdate.isProtectedLocal(dest)) continue;
+    if (!fs.existsSync(mine)) {
+      added.push(dest);
+      continue;
+    }
+    let nowHash = "";
+    try {
+      nowHash = sha256(mine);
+    } catch {
+      nowHash = "";
+    }
+    if (nowHash === newHash) {
+      same.push(dest);
+      continue;
+    }
+    changed.push(dest);
+    const base = baseline?.files[dest];
+    if (isOwnerPath(dest) && !base) {
+      ownerKept.push(dest);
+      keepSet.add(dest);
+    } else if (base && nowHash !== base) {
+      if (options.keepLocal && !options.discardLocal) {
+        editedKept.push(dest);
+        keepSet.add(dest);
+      } else editedReplaced.push(dest);
+    }
+  }
+  const removedUpstream = [];
+  const editedGone = [];
+  for (const [name, hash] of Object.entries(baseline?.files || {})) {
+    if (incomingNames.has(name) || isOwnerPath(name) || sourceUpdate.isProtectedLocal(name))
+      continue;
+    const mine = path.join(root, ...name.split("/"));
+    if (!fs.existsSync(mine)) continue;
+    let nowHash = "";
+    try {
+      nowHash = sha256(mine);
+    } catch {
+      /* unreadable: it is left where it is */
+    }
+    if (nowHash && nowHash === hash) removedUpstream.push(name);
+    else editedGone.push(name);
+  }
+  const replacing = changed.filter((d) => !keepSet.has(d));
+  out(
+    `${added.length} new, ${replacing.length} to replace, ${same.length} already the same${removedUpstream.length ? `, ${removedUpstream.length} gone upstream` : ""}.`,
+  );
+  if (!baseline) {
+    out(
+      "No earlier archive is recorded for this folder, so a file you edited cannot be told from an old one: every file that is replaced is saved first, nothing is removed, and the next run will be exact.",
+    );
+  }
+  const dependencyChanges = sourceUpdate.detectDependencyChanges({
+    root,
+    contentRoot: scan.contentRoot,
+  });
+  const pendingSetup = [...new Set(dependencyChanges.map((d) => d.command))];
+  if (
+    !pendingSetup.includes("npm ci") &&
+    fs.existsSync(path.join(scan.contentRoot, "package.json")) &&
+    !fs.existsSync(path.join(root, "node_modules"))
+  ) {
+    pendingSetup.unshift("npm ci");
+  }
+  // After the archive's own audit a long path would fail the extraction on a plain Windows PC: say so before any change.
+  info.upstream = commit;
+
+  /* ---- 5: snapshot ---- */
+  step(5, "Saving a snapshot of your data");
+  let snapName = `${E.SNAPSHOT_PREFIX}${E.stamp(deps.now())}`;
+  for (let at = 2; fs.existsSync(path.join(root, ...snapName.split("/"))); at += 1) {
+    snapName = `${E.SNAPSHOT_PREFIX}${E.stamp(deps.now())}-${at}`;
+  }
+  const snapshot = path.join(root, ...snapName.split("/"));
+  const filesDir = path.join(snapshot, "files");
+  fs.mkdirSync(filesDir, { recursive: true });
+  h.setSnapshot(snapshot, interrupted);
+  const manifest = {
+    created: deps.now().toISOString(),
+    route: "archive",
+    branch,
+    from: record.sourceCommit || "",
+    to: commit,
+    finished: false,
+    areas: {},
+    files: [],
+  };
+  const copiedAreas = E.copyAreas(root, before, filesDir, manifest);
+  const copyInto = (group, names, from) => {
+    for (const rel of names) {
+      try {
+        const dest = path.join(snapshot, group, ...rel.split("/"));
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.copyFileSync(from(rel), dest);
+      } catch {
+        /* a file that vanished has nothing to save */
+      }
+    }
+  };
+  copyInto("replaced", replacing, (rel) => path.join(root, ...rel.split("/")));
+  copyInto("local-files", [...editedReplaced, ...editedKept], (rel) =>
+    path.join(root, ...rel.split("/")),
+  );
+  copyInto("incoming", [...ownerKept, ...editedKept], (rel) =>
+    path.join(scan.contentRoot, ...rel.split("/")),
+  );
+  manifest.replaced = replacing.length;
+  manifest.added = added.length;
+  try {
+    // What the baseline said before this update: Undo puts it back.
+    fs.copyFileSync(
+      path.join(root, ...BASELINE_FILE.split("/")),
+      path.join(snapshot, "baseline-before.json"),
+    );
+  } catch {
+    /* a first run has none */
+  }
+  fs.writeFileSync(path.join(snapshot, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+  rows.push({
+    state: "DONE",
+    what: "snapshot",
+    detail: `${table.countText(copiedAreas.copiedFiles, "data file")} and ${table.countText(replacing.length, "file")} about to be replaced saved in ${posix(path.relative(root, snapshot))}`,
+  });
+
+  /* ---- 6: apply ---- */
+  step(6, "Applying the sources");
+  const result = await sourceUpdate.runStaged({
+    root,
+    importer,
+    scan,
+    tag: branch,
+    repo,
+    keep: (dest) => keepSet.has(posix(dest)),
+    onProgress: () => ctl.lock?.touch(),
+  });
+  if (!result.ok) {
+    cleanStaging();
+    rows.push({ state: "FAILED", what: "sources", detail: "the update was not applied" });
+    return finish(
+      EXIT.FAILED,
+      `${E.scrub(result.error || "The update could not be applied.")}${result.rolledBack ? " Everything was put back." : ""} Your data was not touched.`,
+    );
+  }
+  info.phase = "applied";
+  ctl.localChanged = editedReplaced.slice(0, 200);
+  ctl.archive = { commit, branch };
+  rows.push({
+    state: "UPDATED",
+    what: "sources",
+    detail: `${table.countText(result.count || 0, "file")} written (${added.length} new, ${replacing.length} replaced)${commit ? `, now ${commit.slice(0, 12)}` : ""}`,
+  });
+  if (ownerKept.length) {
+    rows.push({
+      state: "NOTICE",
+      what: "kept yours",
+      detail: `${table.countText(ownerKept.length, "file")} in your own folders differ from the archive and were kept; the new versions are in ${posix(path.relative(root, path.join(snapshot, "incoming")))}`,
+    });
+  }
+  if (editedReplaced.length) {
+    rows.push({
+      state: "NEEDS YOU",
+      what: "your edits",
+      detail: `${table.countText(editedReplaced.length, "file")} you edited ${editedReplaced.length === 1 ? "was" : "were"} replaced; copies are in ${posix(path.relative(root, path.join(snapshot, "local-files")))}: ${editedReplaced.slice(0, 4).join(", ")}`,
+    });
+  }
+  if (editedKept.length) {
+    rows.push({
+      state: "KEPT",
+      what: "your edits",
+      detail: `${table.countText(editedKept.length, "edited file")} kept; the new versions are in ${posix(path.relative(root, path.join(snapshot, "incoming")))}`,
+    });
+  }
+  // A source file that is gone upstream is moved aside, never deleted; an edited one stays.
+  const movedAway = [];
+  for (const rel of removedUpstream) {
+    try {
+      const dest = path.join(snapshot, "removed", ...rel.split("/"));
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.renameSync(path.join(root, ...rel.split("/")), dest);
+      movedAway.push(rel);
+    } catch {
+      /* a locked file stays where it is */
+    }
+  }
+  if (movedAway.length || editedGone.length) {
+    rows.push({
+      state: editedGone.length ? "NOTICE" : "DONE",
+      what: "gone upstream",
+      detail: `${movedAway.length} moved to ${posix(path.relative(root, path.join(snapshot, "removed")))}${editedGone.length ? `; ${editedGone.length} you edited stay: ${editedGone.slice(0, 3).join(", ")}` : ""}`,
+    });
+  }
+  // The baseline: what this archive laid down, so the next run can tell edits from age.
+  const files = {};
+  for (const [dest, hash] of incomingHash) {
+    if (sourceUpdate.isProtectedLocal(dest) || ownerKept.includes(dest)) continue;
+    files[dest] = hash;
+  }
+  try {
+    writeBaseline(root, {
+      commit,
+      branch,
+      files,
+      zipBytes,
+      at: deps.now().toISOString(),
+    });
+  } catch (error) {
+    rows.push({
+      state: "NOTICE",
+      what: "baseline",
+      detail: `not written (${E.scrub(String(error.message || error))}); the next run cannot tell your edits apart`,
+    });
+  }
+  if (!commit) {
+    rows.push({
+      state: "NOTICE",
+      what: "build id",
+      detail: "no commit came with this archive, so builds from this folder are named nogit",
+    });
+  }
+  ctl.pendingSetup = pendingSetup;
+  ctl.record();
+  cleanStaging();
+
+  /* ---- 7 and 8: dependencies, verify, closing (the same code as the Git route) ---- */
+  info.source = sourceLabel;
+  const onLine = await h.stepDependencies(pendingSetup);
+  const newTracked = new Set([...incomingNames, ...Object.keys(files)]);
+  return h.stepVerify({
+    measure: () => E.inventory(root, { tracked: newTracked, untracked: [], exclude: [stagingRel] }),
+    before,
+    beforeCounts,
+    manifest,
+    filesDir,
+    protectedCount,
+    onLine,
+  });
+}
+
+module.exports = {
+  BASELINE_FILE,
+  BASELINE_BACKUP,
+  MARKERS,
+  repoName,
+  cleanPath,
+  askLine,
+  askHidden,
+  resolveHead,
+  probeToken,
+  readBaseline,
+  writeBaseline,
+  foreignProblem,
+  inspectLocal,
+  downloadedZips,
+  isOwnerPath,
+  run,
+};

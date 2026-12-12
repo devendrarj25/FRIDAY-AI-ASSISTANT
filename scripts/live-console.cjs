@@ -110,9 +110,10 @@ function colorize(line) {
   const stage = /^(\[FRIDAY\]) (doctor|build) (\d+)\/(\d+): (.*)$/.exec(text);
   if (stage) {
     const [, stageTag, name, n, total, title] = stage;
-    // The same bar as the setup head (setup-windows.ps1 Write-Stage): up to 24 cells, what the line has left after the words.
-    const words = `${stageTag} ${name} ${n}/${total}  ${title}`;
-    const cells = Math.min(24, lineWidth() - displayWidth(words));
+    // The same bar as the setup head (setup-windows.ps1 Write-Stage): 24 cells for every step, fewer only when the console
+    // is too narrow for the words in front of it. The length of the title never shortens it: a long title wraps instead.
+    const words = `${stageTag} ${name} ${n}/${total}  `;
+    const cells = Math.min(24, lineWidth() - displayWidth(words) - 1);
     if (cells < 4) return `${dim(stageTag)} ${boldCyan(`${name} ${n}/${total}`)} ${bold(title)}`;
     const bar = solidBarOf(Number(n) / Math.max(1, Number(total)), cells, "running");
     return `${dim(stageTag)} ${boldCyan(`${name} ${n}/${total}`)} ${bar} ${bold(title)}`;
@@ -926,6 +927,11 @@ const LIVE_CHILDREN = new Set();
  * upgrade removes the old Node.js and never installs the new one, and then `npm` is gone from the PC. */
 const PROTECTED_CHILDREN = new Set();
 const SHOW_CURSOR = `${ESC}?25h`;
+/** What a Ctrl+C keeps, said after the line that says where to continue. The cmd layer's own `Terminate batch job (Y/N)?` comes first or after; Y is the answer. */
+const STOP_KEPT_SETUP =
+  "Kept on this PC: finished steps and downloads. A partial download of an Ollama model, a wheel or a file continues from where it stopped. If Windows asks Terminate batch job (Y/N)?, answer Y.";
+const STOP_KEPT_OTHER =
+  "Kept on this PC: finished steps and downloads. A partial download continues from where it stopped when you run the same command again. If Windows asks Terminate batch job (Y/N)?, answer Y.";
 
 /**
  * Ctrl+C (and a closed console) end a step cleanly: the children are killed with their trees, the cursor is shown again,
@@ -973,11 +979,18 @@ function installTrapHandlers(
     const text = step
       ? `Ctrl+C: stopped safely, run npm run setup again, it continues at step ${step} (npm not found? powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\setup-windows.ps1)`
       : "Ctrl+C: stopped safely, nothing is left running";
+    const kept = step ? STOP_KEPT_SETUP : STOP_KEPT_OTHER;
     // The spinner row is erased and the cursor shown first: a frozen frame must not stay above the line.
     restoreConsole();
-    stream.write(
-      `${SHOW_CURSOR}\r${stream.isTTY ? "\x1b[K" : ""}\n${stream.isTTY ? yellow(text) : text}\n`,
-    );
+    const show = (line) => (stream.isTTY ? yellow(line) : line);
+    stream.write(`${SHOW_CURSOR}\r${stream.isTTY ? "\x1b[K" : ""}\n${show(text)}\n${show(kept)}\n`);
+    // Setup's own Ctrl+C line stays quiet when this one was printed: it reads this file.
+    try {
+      const mark = proc.env && proc.env.FRIDAY_STOP_NOTE_FILE;
+      if (mark) require("node:fs").writeFileSync(mark, "said\n");
+    } catch {
+      /* the mark only keeps the line from printing twice */
+    }
     exit(130);
   };
   const signals = [

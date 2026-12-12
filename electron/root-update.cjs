@@ -63,6 +63,8 @@ async function runJob({ op, args = {}, token = "", cancelFlag, resourcesDir = ""
     isCancelled: () => Boolean(flag && Atomics.load(flag, 0) === 1),
   };
   const quietDeps = {
+    // Never a prompt in the app: the token comes from Settings (safeStorage) or the run says it needs one.
+    canAsk: () => false,
     // The app is running by definition; the panel itself says when a build needs it closed.
     isRunning: () => false,
     out: (line) => post({ type: "log", line: String(line).slice(0, 400), at: Date.now() }),
@@ -82,6 +84,10 @@ async function runJob({ op, args = {}, token = "", cancelFlag, resourcesDir = ""
           discardLocal: args.discardLocal === true,
           switchBranch: args.switchBranch === true,
           build: op === "apply" && args.build === true,
+          // A folder without .git: where the newest sources come from ("github", or "local" with the zip's path).
+          // The panel has no console, so nothing is asked: a private repository uses the token saved in Settings.
+          source: ["github", "local"].includes(args.source) ? args.source : undefined,
+          zip: typeof args.zip === "string" && args.zip ? args.zip : undefined,
         },
         quietDeps,
       );

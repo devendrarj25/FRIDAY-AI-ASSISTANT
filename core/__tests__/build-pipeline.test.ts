@@ -159,9 +159,9 @@ describe("build pipeline", () => {
     const loose = pipeline.parseArgs(["node", "x"]);
     expect(strict).toMatchObject({ strict: true });
     expect(loose).toMatchObject({ strict: false });
-    const skip = "skipped: installer smoke runs on Windows when an NSIS target was packaged";
+    const skip = "not run: the installer check runs on Windows when an NSIS target was packaged";
     expect(() => pipeline.assertNotSkipped("installer-smoke", skip, strict)).toThrow(
-      /installer-smoke was skipped/,
+      /installer-smoke did not run/,
     );
     expect(() => pipeline.assertNotSkipped("installer-smoke", skip, loose)).not.toThrow();
     expect(() =>
@@ -436,7 +436,7 @@ describe("build pipeline", () => {
       parseArgs: (argv: string[]) => { offline: boolean };
     };
     expect(checker.runPackagedSelfCheck({ platform: "linux" })).toMatch(
-      /^skipped: packaged self-check runs on Windows only/,
+      /^not run: the packaged self-check runs on Windows only/,
     );
     expect(() =>
       checker.runPackagedSelfCheck({
@@ -674,7 +674,7 @@ describe("build pipeline", () => {
       });
     expect(run({ status: 0, stdout: '{"ok": true}' }, "ok")).toContain("stt-self-test ok");
     expect(run({ status: 1, stdout: '{"skipped": "no model"}' }, "skip")).toContain(
-      "stt-self-test skipped",
+      "stt-self-test not run",
     );
     expect(() =>
       run({ status: 1, stdout: "ModuleNotFoundError: No module named 'voice_runtime'" }, "broken"),

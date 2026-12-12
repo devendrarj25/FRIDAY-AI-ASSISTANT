@@ -44,6 +44,8 @@ const thresholds = require("./setup-thresholds.cjs");
 const platform = require("./plan-platform.cjs");
 
 const GIB = 1024 ** 3;
+/** One GB of disk the way a floor is written in config and printed: decimal, 1e9 bytes. Free space is read in GiB through GIB. */
+const DISK_GB = 1e9;
 const MIB = 1024 ** 2;
 /** A download this big waits on a metered line, on battery, or while the PC is unhealthy (as engine-fit.cjs). */
 const BIG_DOWNLOAD_BYTES = 500 * MIB;
@@ -1986,7 +1988,7 @@ function planLlama(f, deps, lean = false) {
         reason: `${first.backend} build comes later: ${wait || "this PC is offline"}`,
       });
       out.offered = { backend: first.backend, reason: wait || "this PC is offline" };
-    } else if (positive(f.diskFreeGb) !== null && (approx * 1.3) / GIB > f.diskFreeGb - 1) {
+    } else if (positive(f.diskFreeGb) !== null && (approx * 1.3) / DISK_GB > f.diskFreeGb - 1) {
       out.skipped.push({
         backend: first.backend,
         reason: "not enough free disk space for the GPU build",
@@ -2102,7 +2104,7 @@ function planPackages(f, deps, tight = false) {
         reason:
           "the disk is tight, so the chat model comes first; the CUDA libraries wait for the Install Manager",
       };
-    else if (room !== null && (libsBytes * 1.3) / GIB > room - 1)
+    else if (room !== null && (libsBytes * 1.3) / DISK_GB > room - 1)
       cudaLibs = {
         action: "skip",
         reason: `not enough free disk space for the CUDA libraries (${gb(libsBytes * 1.3)} needed)`,
@@ -2179,7 +2181,7 @@ function planPackages(f, deps, tight = false) {
         action: "skip",
         reason: `the disk is tight, so the chat model comes first; the ${ortLibsLabel} runtime libraries wait for the Install Manager`,
       };
-    else if (room !== null && (ortLibsBytes * 1.3) / GIB > room - 1)
+    else if (room !== null && (ortLibsBytes * 1.3) / DISK_GB > room - 1)
       ortLibs = {
         ...base,
         action: "skip",
@@ -2644,9 +2646,9 @@ const TRAINING_CARD_ENVS = new Set(["brain"]);
 const PLAN_HEADROOM = thresholds.load().planHeadroom;
 const TRAINING_LITE_ESTIMATE_BYTES = 150 * 1024 ** 2;
 /** The floors scripts/setup-training.cjs reads too, from ONE file (config/setup-thresholds.json, electron/setup-thresholds.cjs). */
-const TRAINING_DISK_MARGIN_BYTES = thresholds.load().training.diskMarginGb * GIB;
-const TRAINING_LITE_RESERVE_BYTES = thresholds.load().training.liteReserveGb * GIB;
-const TRAINING_MIN_FREE_BYTES = thresholds.load().training.minFreeGb * GIB;
+const TRAINING_DISK_MARGIN_BYTES = thresholds.load().training.diskMarginGb * DISK_GB;
+const TRAINING_LITE_RESERVE_BYTES = thresholds.load().training.liteReserveGb * DISK_GB;
+const TRAINING_MIN_FREE_BYTES = thresholds.load().training.minFreeGb * DISK_GB;
 const TRAINING_MIN_VRAM_MB = thresholds.load().training.minVramMb;
 const TRAINING_MIN_CC = require("./cuda-tags.cjs").MIN_COMPUTE_CAP;
 const TRAINING_MIN_DRIVER = require("./cuda-tags.cjs").MIN_DRIVER;
@@ -2757,6 +2759,12 @@ function trainingMode(env) {
   return v === "0" ? "off" : v === "1" ? "force" : "auto";
 }
 
+/** True when the ledger already verified this training env (`deps.installed.training` maps the short env name to true). */
+function trainingHeld(deps, name) {
+  const held = deps.installed?.training;
+  return isRecord(held) && held[String(name).replace(/^friday-train-/, "")] === true;
+}
+
 /**
  * The training kit rows of this PC, by the rules of scripts/setup-training.cjs (R10, capability-driven): the Lite kit is
  * planned on every PC with 2.2 GB of free disk; each Full-kit env is judged on its own `requires`: voice and memory (CPU
@@ -2775,7 +2783,7 @@ function planTraining(f, deps, view, mode) {
   const diskFree = positive(f.diskFreeGb);
   const diskReason = (floorBytes) =>
     lowDisk
-      .replace("{need}", String(round1(floorBytes / GIB)))
+      .replace("{need}", String(round1(floorBytes / 1e9)))
       .replace("{free}", String(round1(diskFree)));
   const cards = view.real.filter((g) => g.vendor === "nvidia");
   const ramFree = positive(f.ramGb);
@@ -2807,20 +2815,25 @@ function planTraining(f, deps, view, mode) {
   const rows = [];
   if (kit.lite) {
     const floor = kit.lite.bytes + TRAINING_LITE_RESERVE_BYTES;
-    const short = diskFree !== null && diskFree * GIB < floor;
+    const short = diskFree !== null && diskFree * DISK_GB < floor;
+    // A kit the ledger already verified is present: it fetches nothing and no disk floor can skip it.
+    const have = trainingHeld(deps, kit.lite.name);
     rows.push({
       name: kit.lite.name,
       kit: "lite",
       bytes: kit.lite.bytes,
-      state: short ? "skipped-by-plan" : "planned",
-      ...(short ? { reason: diskReason(floor) } : {}),
+      state: short && !have ? "skipped-by-plan" : "planned",
+      ...(have ? { present: true } : {}),
+      ...(short && !have ? { reason: diskReason(floor) } : {}),
     });
   }
   const policyFreeBytes =
-    num(kit.policy.minFreeDiskGb) > 0 ? kit.policy.minFreeDiskGb * GIB : TRAINING_MIN_FREE_BYTES;
+    num(kit.policy.minFreeDiskGb) > 0
+      ? kit.policy.minFreeDiskGb * DISK_GB
+      : TRAINING_MIN_FREE_BYTES;
   const brainPlanned = () => rows.some((r) => /brain$/.test(r.name) && r.state === "planned");
   for (const env of [...kit.full, ...(kit.trainer ? [kit.trainer] : [])]) {
-    const minFreeBytes = env.minFreeDiskGb > 0 ? env.minFreeDiskGb * GIB : policyFreeBytes;
+    const minFreeBytes = env.minFreeDiskGb > 0 ? env.minFreeDiskGb * DISK_GB : policyFreeBytes;
     const floor =
       mode === "force"
         ? env.bytes + TRAINING_DISK_MARGIN_BYTES
@@ -2841,16 +2854,19 @@ function planTraining(f, deps, view, mode) {
       reason ||
       (isTrainer && !brainPlanned()
         ? "only with friday-train-brain"
-        : diskFree === null
-          ? "free disk space could not be measured"
-          : diskFree * GIB < floor
-            ? diskReason(floor)
-            : "");
+        : trainingHeld(deps, env.name)
+          ? ""
+          : diskFree === null
+            ? "free disk space could not be measured"
+            : diskFree * DISK_GB < floor
+              ? diskReason(floor)
+              : "");
     rows.push({
       name: env.name,
       kit: isTrainer ? "trainer" : "full",
       needsCard: Boolean(env.needsCard),
       bytes: env.bytes,
+      ...(!why && trainingHeld(deps, env.name) ? { present: true } : {}),
       state: why ? "skipped-by-plan" : "planned",
       ...(why ? { reason: why } : {}),
     });
@@ -2900,17 +2916,19 @@ function planOptionalGroups(f, deps, room = null) {
       skipTextOf(cfg, "lowDisk") || "not enough disk space: needs {need} GB, {free} GB free";
     let left = room;
     for (const r of rows) {
-      if (r.state !== "planned") continue;
+      if (r.state !== "planned" || r.present) continue;
       if (r.bytes > left) {
         r.state = "skipped-by-plan";
         r.reason = lowDisk
-          .replace("{need}", String(round1((r.bytes * PLAN_HEADROOM) / GIB)))
-          .replace("{free}", String(round1(Math.max(0, left * PLAN_HEADROOM) / GIB)));
+          .replace("{need}", String(round1((r.bytes * PLAN_HEADROOM) / 1e9)))
+          .replace("{free}", String(round1(Math.max(0, left * PLAN_HEADROOM) / 1e9)));
       } else left -= r.bytes;
     }
   }
   const planned = rows.filter((r) => r.state === "planned");
   const plannedBytes = planned.reduce((n, r) => n + r.bytes, 0);
+  // What still downloads: an env the ledger holds is on disk already and adds nothing to the download.
+  const fetchBytes = planned.reduce((n, r) => n + (r.present ? 0 : r.bytes), 0);
   // One `chosen` row for the kit (its envs by short name), the way the table prints it; each env the PC does not carry
   // is a decision with its own id.
   for (const r of rows)
@@ -2926,6 +2944,7 @@ function planOptionalGroups(f, deps, room = null) {
       pick: planned.map((r) => r.name).join(", "),
       where: planned.some((r) => r.needsCard) ? "GPU" : "CPU",
       sizeBytes: plannedBytes,
+      fetchBytes,
       note: planned.some((r) => r.kit === "full")
         ? "Lite kit and the environments this PC can train in"
         : "Lite kit, no card needed",
@@ -2958,10 +2977,11 @@ function planOptionalGroups(f, deps, room = null) {
       ...(r.reason ? { reason: r.reason } : {}),
       bytes: r.bytes,
       needsCard: Boolean(r.needsCard),
+      ...(r.present ? { present: true } : {}),
     })),
     extraStages: [
       ...(candOn ? [{ stage: "candidates", bytes: candBytes }] : []),
-      ...(plannedBytes > 0 ? [{ stage: "training", bytes: plannedBytes }] : []),
+      ...(plannedBytes > 0 ? [{ stage: "training", bytes: fetchBytes }] : []),
     ],
   };
 }
@@ -3266,8 +3286,8 @@ function buildSetupPlan(facts, deps = {}) {
     (packages.ort.action === "install" ? packages.ort.bytes : 0) +
     chatPullBytes(chat, held) +
     voiceBytes;
-  const diskFreeBytes = positive(f.diskFreeGb) !== null ? positive(f.diskFreeGb) * GIB : null;
-  const reserveBytes = GIB * (num(cfgTiers?.rules?.diskReserveGb) ?? 1);
+  const diskFreeBytes = positive(f.diskFreeGb) !== null ? positive(f.diskFreeGb) * DISK_GB : null;
+  const reserveBytes = DISK_GB * (num(cfgTiers?.rules?.diskReserveGb) ?? 1);
   let room =
     diskFreeBytes === null
       ? null
@@ -3282,7 +3302,7 @@ function buildSetupPlan(facts, deps = {}) {
       gated.push({
         id: "exe-packs",
         role: "component",
-        reason: `not enough disk space: needs ${round1((need * PLAN_HEADROOM) / GIB)} GB, ${round1(Math.max(0, room * PLAN_HEADROOM) / GIB)} GB free`,
+        reason: `not enough disk space: needs ${round1((need * PLAN_HEADROOM) / 1e9)} GB, ${round1(Math.max(0, room * PLAN_HEADROOM) / 1e9)} GB free`,
       });
       exePacks = null;
     } else room -= need;
@@ -3327,16 +3347,16 @@ function buildSetupPlan(facts, deps = {}) {
     skipTextOf(cfgTiers || {}, "lowDisk") ||
     "not enough disk space: needs {need} GB, {free} GB free";
   if (!offline && systemFree !== null) {
-    let left = Math.max(0, (systemFree * GIB - reserveBytes) / PLAN_HEADROOM);
+    let left = Math.max(0, (systemFree * DISK_GB - reserveBytes) / PLAN_HEADROOM);
     for (const row of toolkit) {
       if (row.state !== "planned" || row.home !== "machine" || !(row.bytes > 0)) continue;
       if (row.bytes > left) {
         row.state = "skipped-by-plan";
         row.reason = `${lowDisk
-          .replace("{need}", String(round1((row.bytes * PLAN_HEADROOM) / GIB)))
+          .replace("{need}", String(round1((row.bytes * PLAN_HEADROOM) / 1e9)))
           .replace(
             "{free}",
-            String(round1(Math.max(0, left * PLAN_HEADROOM) / GIB)),
+            String(round1(Math.max(0, left * PLAN_HEADROOM) / 1e9)),
           )} (the system drive)`;
       } else left -= row.bytes;
     }
@@ -3346,7 +3366,7 @@ function buildSetupPlan(facts, deps = {}) {
   const carried = (row) => row.state === "planned";
   const bytesOf = (rows, pick) =>
     rows.filter(pick).reduce((n, row) => n + (positive(row.bytes) ?? 0), 0);
-  const trainingBytes = bytesOf(optionalGroups.training, carried);
+  const trainingBytes = bytesOf(optionalGroups.training, (row) => carried(row) && !row.present);
   const floor = thresholds.floorCheck({ osBuild: f.os?.build, ramGb: f.ramGb });
   const planned = (bytes) => (offline || !floor.supported ? 0 : bytes);
   const budgets = platform.driveBudgets(

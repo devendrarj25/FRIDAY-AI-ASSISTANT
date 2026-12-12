@@ -279,8 +279,8 @@ describe("the registry step prints what needs a look", () => {
   it("compact: the rows that are not ready, then one count; full: every row", () => {
     const compact = registry.registryLines({ components }, { compact: true });
     expect(compact).toEqual([
-      "[FRIDAY] later    Tesseract OCR — not installed",
-      "[FRIDAY] 2 components ready, 1 for later, installed on request in Install Manager (listed above)",
+      "[FRIDAY] later    Tesseract OCR — not installed; install it in FRIDAY > Install Manager",
+      "[FRIDAY] 2 components ready, 1 for later (the command for each is on its row above)",
     ]);
     const full = registry.registryLines({ components });
     expect(full).toHaveLength(3);

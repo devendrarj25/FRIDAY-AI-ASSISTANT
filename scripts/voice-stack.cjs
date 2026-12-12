@@ -1191,6 +1191,14 @@ function stackLines(rows, { summary = false, width = consoleTable.consoleWidth()
       width - 1,
     ),
   );
+  // The summary shows only the rows that need a look; the facts it counts as noted say where they are listed.
+  if (summary && count("INFO"))
+    lines.push(
+      ...consoleTable.wrap(
+        `the ${count("INFO")} noted rows are facts about this PC, not faults: FRIDAY_VERBOSE=1 npm run doctor, or node scripts/voice-stack.cjs, lists each one`,
+        width - 1,
+      ),
+    );
   if (warns)
     lines.push(
       ...consoleTable.wrap(

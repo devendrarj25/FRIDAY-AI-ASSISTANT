@@ -11745,6 +11745,8 @@ ipcMain.handle("root-update:apply", async (_e, payload = {}) => {
     discardLocal: payload.discardLocal === true && payload.keepLocal !== true,
     switchBranch: payload.switchBranch === true,
     build: payload.build === true,
+    source: payload.source === "github" || payload.source === "local" ? payload.source : undefined,
+    zip: typeof payload.zip === "string" ? payload.zip : undefined,
   });
   if (result && result.code === 0 && !result.upToDate) scheduleRescan(getWorkspaceRoot(), 300);
   return result;

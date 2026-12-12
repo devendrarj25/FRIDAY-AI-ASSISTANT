@@ -227,12 +227,12 @@ describe("the final check footer and the repeated count line", () => {
     const file = path.join(dir, "list.json");
     const env = { FRIDAY_NOTICE_LIST_FILE: file };
     expect(notices.childSummaryLines(9, { env })).toEqual([
-      "[FRIDAY] 9 item(s) open, listed at the end",
+      "[FRIDAY] 9 items open, listed at the end",
     ]);
     expect(notices.childSummaryLines(9, { env })).toEqual([]);
     expect(notices.childSummaryLines(9, { env })).toEqual([]);
     expect(notices.childSummaryLines(10, { env })).toEqual([
-      "[FRIDAY] 10 item(s) open, listed at the end",
+      "[FRIDAY] 10 items open, listed at the end",
     ]);
     expect(notices.childSummaryLines(0, { env })).toEqual([]);
     // a step run alone (no shared file) always prints
@@ -248,11 +248,11 @@ describe("the final check footer and the repeated count line", () => {
       FRIDAY_SUMMARY_OWNER: "setup",
     };
     const two = [item("model:a", { required: true }), item("model:b", { required: true })];
-    const line = "[FRIDAY] 2 item(s) open, listed at the end";
+    const line = "[FRIDAY] 2 items open, listed at the end";
     expect(notices.summaryLinesOnce(two, { env, owner: "" })).toEqual([line]);
     expect(notices.summaryLinesOnce(two, { env, owner: "" })).toEqual([]);
     expect(
       notices.summaryLinesOnce([...two, item("model:c", { required: true })], { env, owner: "" }),
-    ).toEqual(["[FRIDAY] 3 item(s) open, listed at the end"]);
+    ).toEqual(["[FRIDAY] 3 items open, listed at the end"]);
   });
 });

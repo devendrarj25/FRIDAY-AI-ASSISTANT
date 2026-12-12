@@ -58,6 +58,7 @@ function listSnapshots(root) {
         finished: manifest.finished === true,
         exitCode: Number.isInteger(manifest.exitCode) ? manifest.exitCode : null,
         phase: String(manifest.phase || ""),
+        route: String(manifest.route || "git"),
         undone: manifest.undone === true,
         files: files.length,
         bytes: files.reduce((sum, f) => sum + (Number(f.size) || 0), 0),
@@ -131,6 +132,7 @@ async function undoUpdate(options = {}, depsIn = {}) {
   };
   const row = listSnapshots(root).find((entry) => entry.name === options.snapshot);
   if (!row) return done(engine().EXIT.REFUSED, "That snapshot is not here, so nothing was undone.");
+  if (row.route === "archive") return undoArchive({ root, row, options, deps, rows, done, emit });
   if (
     !row.from ||
     !row.to ||
@@ -258,6 +260,122 @@ async function undoUpdate(options = {}, depsIn = {}) {
     return done(
       engine().EXIT.OK,
       `The update was taken back. Sources are at ${row.from.slice(0, 8)} again. Build again to get a matching EXE.`,
+    );
+  } finally {
+    lock.release();
+  }
+}
+
+/**
+ * Takes an archive update back (a folder with no .git, scripts/update-root-archive.cjs). Only files this update replaced
+ * are put back, from backup/update-<UTC>/replaced/, and only when you have not edited them since; a file it moved to
+ * removed/ goes back to its place when nothing is there. New files stay (nothing is ever deleted), and the baseline the
+ * update replaced is restored.
+ */
+async function undoArchive({ root, row, options, deps, rows, done, emit }) {
+  const E = engine();
+  if (row.exitCode !== E.EXIT.OK || row.phase !== "applied" || row.undone) {
+    return done(
+      E.EXIT.REFUSED,
+      "Only an update that ended well and was not undone yet can be taken back. Nothing was changed.",
+    );
+  }
+  const lock = updateRecord().acquireUpdateLock(root, options.by === "in-app" ? "in-app" : "cmd");
+  if (!lock.ok) return done(E.EXIT.REFUSED, `${lock.message} Nothing was changed.`);
+  try {
+    const dir = path.join(root, "backup", row.name);
+    const archive = require("./update-root-archive.cjs");
+    const baseline = archive.readBaseline(root);
+    const hashOf = (file) =>
+      require("node:crypto").createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+    const listTree = (base) => {
+      const out = [];
+      const walk = (rel) => {
+        let entries = [];
+        try {
+          entries = fs.readdirSync(path.join(base, rel), { withFileTypes: true });
+        } catch {
+          return;
+        }
+        for (const entry of entries) {
+          const child = rel ? `${rel}/${entry.name}` : entry.name;
+          if (entry.isDirectory()) walk(child);
+          else if (entry.isFile()) out.push(child);
+        }
+      };
+      walk("");
+      return out;
+    };
+    emit({ type: "step", step: 1, steps: 2, text: "Putting back the files this update replaced" });
+    let restored = 0;
+    const edited = [];
+    for (const rel of listTree(path.join(dir, "replaced"))) {
+      const dest = path.join(root, ...rel.split("/"));
+      try {
+        const expected = baseline?.files[rel];
+        if (expected && fs.existsSync(dest) && hashOf(dest) !== expected) {
+          edited.push(rel);
+          continue;
+        }
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.copyFileSync(path.join(dir, "replaced", ...rel.split("/")), dest);
+        restored += 1;
+      } catch {
+        edited.push(rel);
+      }
+    }
+    let movedBack = 0;
+    for (const rel of listTree(path.join(dir, "removed"))) {
+      const dest = path.join(root, ...rel.split("/"));
+      if (fs.existsSync(dest)) continue;
+      try {
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.copyFileSync(path.join(dir, "removed", ...rel.split("/")), dest);
+        movedBack += 1;
+      } catch {
+        /* reported by the count */
+      }
+    }
+    rows.push({
+      state: "UPDATED",
+      what: "sources",
+      detail: `${restored} file(s) put back${movedBack ? `, ${movedBack} returned from removed/` : ""}`,
+    });
+    if (edited.length) {
+      rows.push({
+        state: "NOTICE",
+        what: "your edits",
+        detail: `${edited.length} file(s) were edited after the update and stay as they are: ${edited.slice(0, 4).join(", ")}`,
+      });
+    }
+    emit({ type: "step", step: 2, steps: 2, text: "Restoring the record" });
+    const before = path.join(dir, "baseline-before.json");
+    if (fs.existsSync(before)) {
+      try {
+        fs.copyFileSync(before, path.join(root, ...archive.BASELINE_FILE.split("/")));
+      } catch {
+        /* the next update just starts without one */
+      }
+    }
+    const manifest = E.readJson(path.join(dir, "manifest.json")) || {};
+    const packages = listTree(path.join(dir, "replaced")).some((n) =>
+      /^package(-lock)?\.json$/.test(n),
+    );
+    updateRecord().recordUpdate(root, {
+      updatedBy: options.by === "in-app" ? "in-app" : "cmd",
+      ...(manifest.from ? { sourceCommit: manifest.from } : {}),
+      version: E.publicVersion(root),
+      pendingSetup: packages ? ["npm ci"] : [],
+    });
+    try {
+      manifest.undone = true;
+      fs.writeFileSync(path.join(dir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+    } catch {
+      /* the folder is already back */
+    }
+    return done(
+      E.EXIT.OK,
+      `The update was taken back: ${restored} file(s) restored. New files it added stay (nothing is deleted)${packages ? "; run npm ci, then build again" : "; build again to get a matching EXE"}.`,
     );
   } finally {
     lock.release();

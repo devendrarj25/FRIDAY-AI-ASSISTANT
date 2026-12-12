@@ -766,7 +766,7 @@ function materialisePack(unpackDir, relativePack, dest, extract, expect) {
 function runPackagedSelfCheck(input = {}) {
   const platform = input.platform || process.platform;
   if (platform !== "win32") {
-    return "skipped: packaged self-check runs on Windows only";
+    return "not run: the packaged self-check runs on Windows only";
   }
   const root = input.root || ROOT;
   const unpackDir = input.unpackDir || path.join(root, "release", "win-unpacked");
@@ -840,7 +840,7 @@ function runPackagedSelfCheck(input = {}) {
   const lines = [];
   if (plan.getPip && offline) {
     // get-pip downloads pip from PyPI; an offline build cannot and must not fail on it.
-    lines.push("get-pip skipped: offline build");
+    lines.push("get-pip not run: offline build");
   } else if (plan.getPip) {
     probes.push({ name: "get-pip", command: plan.getPip.command, cwd: pythonDir });
   }
@@ -923,7 +923,7 @@ function runPackagedSelfCheck(input = {}) {
     path.join(unpackDir, "kernel", "stt.py"),
   ].find((file) => fs.existsSync(file));
   if (!sttScript) {
-    lines.push("stt-self-test skipped: kernel script is not in this unpack");
+    lines.push("stt-self-test not run: the kernel script is not in this unpack");
   } else {
     const pythonExe = path.join(pythonDir, "python.exe");
     const speech = runner({
@@ -948,7 +948,7 @@ function runPackagedSelfCheck(input = {}) {
     }
     lines.push(
       /skipped/i.test(speechOut)
-        ? `stt-self-test skipped${skipReason(speechOut)}`
+        ? `stt-self-test not run${skipReason(speechOut)}`
         : "stt-self-test ok",
     );
   }
@@ -983,8 +983,8 @@ function seedElectronCache(target, source = defaultElectronCache()) {
 }
 
 /**
- * Why the speech self-test skipped, from its JSON answer (` (faster-whisper is not installed)`), so the build table
- * names the cause instead of a bare "skipped". "" when the answer has no reason.
+ * Why the speech self-test did not run, from its JSON answer (` (faster-whisper is not installed)`), so the build table
+ * names the cause instead of a bare "not run". "" when the answer has no reason.
  */
 function skipReason(stdout) {
   for (const line of String(stdout || "")
@@ -1079,7 +1079,7 @@ function applyBuildCache(root = ROOT) {
 function readinessSkip(options, env = process.env) {
   const local = options && (options.caller === "cmd" || options.caller === "npm");
   if (!local || String(env.FRIDAY_BUILD_READINESS ?? "").trim() === "1") return "";
-  return "skipped: a local build stops at a verified, bootable installer (npm run verify:install, or FRIDAY_BUILD_READINESS=1, runs the install-and-chat check)";
+  return "not run: a local build stops at a verified, bootable installer; set FRIDAY_BUILD_READINESS=1 (or run npm run verify:install) to run the install-and-chat check";
 }
 
 /**
@@ -1091,7 +1091,7 @@ function readinessSkip(options, env = process.env) {
 function installerSmokeSkip(options, env = process.env) {
   const local = options && (options.caller === "cmd" || options.caller === "npm");
   if (!local || String(env.FRIDAY_BUILD_INSTALLER_SMOKE ?? "").trim() === "1") return "";
-  return "skipped: a local build does not install FRIDAY on this PC; run the installer yourself (FRIDAY_BUILD_INSTALLER_SMOKE=1 runs the install-and-uninstall check)";
+  return "not run: a local build does not install FRIDAY on this PC; run the installer yourself, or set FRIDAY_BUILD_INSTALLER_SMOKE=1 to run the install-and-uninstall check";
 }
 
 // Each node script of the pipeline can run for minutes without printing (electron-builder compressing the
@@ -1481,7 +1481,7 @@ function buildDiskProblem(root, deps = {}) {
   if (platform !== "win32") return "";
   const free = (deps.freeBytes || require("./doctor-probes.cjs").freeBytesSync)(root);
   if (typeof free !== "number" || !Number.isFinite(free)) return "";
-  const freeGb = free / 1024 ** 3;
+  const freeGb = free / 1e9;
   if (freeGb >= BUILD_NEED_GB) return "";
   const drive = path.parse(path.resolve(root)).root || root;
   return `free ${freeGb.toFixed(1)} GB on ${drive}, the build needs ${BUILD_NEED_GB} GB (release, caches and the packaged self-check are written under ${root}). Free some space or move the checkout, then run the build again.`;
@@ -1903,7 +1903,7 @@ function prepareEnvironment(
 ) {
   const withDoctor = doctorSkip(options, env, platform) === "";
   const local = localBuild(options, env, platform);
-  // The build is the owner of the closing blocks of this command: every step it starts prints "N item(s) open, listed at
+  // The build is the owner of the closing blocks of this command: every step it starts prints "N items open, listed at
   // the end" and shares one record of what was already listed, so the open items appear once, in the FRIDAY BUILD READY table.
   if (!setupNotices.summaryOwner(env)) env.FRIDAY_SUMMARY_OWNER = "build";
   if (!env.FRIDAY_NOTICE_LIST_FILE) {
@@ -2128,7 +2128,7 @@ function runPhase(phase, options, root) {
     }
     if (process.env.FRIDAY_SKIP_TOOLCHAIN_STAGE === "1") {
       throw new Error(
-        "toolchain staging was skipped — refusing to build a small EXE. Unset FRIDAY_SKIP_TOOLCHAIN_STAGE.",
+        "toolchain staging was turned off — refusing to build a small EXE. Unset FRIDAY_SKIP_TOOLCHAIN_STAGE.",
       );
     }
     const offline = options.offline === true || process.env.FRIDAY_OFFLINE === "1";
@@ -2211,7 +2211,7 @@ function runPhase(phase, options, root) {
   if (phase === "sign-hook") return signHook(options, root);
   if (phase === "manifest") {
     if (options.targets.length === 1 && options.targets[0] === "dir") {
-      return "skipped: unpacked dir has no installer manifest";
+      return "not run: an unpacked folder has no installer manifest";
     }
     const engine = require("./release-engine.cjs");
     const identity = engine.readCanonicalIdentity({ root });
@@ -2313,7 +2313,7 @@ function runPhase(phase, options, root) {
   }
   if (phase === "installer-smoke") {
     if (process.platform !== "win32" || !options.targets.includes("nsis")) {
-      return "skipped: installer smoke runs on Windows when an NSIS target was packaged";
+      return "not run: the installer check runs on Windows when an NSIS target was packaged";
     }
     const skip = installerSmokeSkip(options);
     if (skip) return skip;
@@ -2357,8 +2357,8 @@ function runPhase(phase, options, root) {
  * cannot be installed throws, with the reason printed above.
  */
 function ensureToolchain(root, env = process.env, platform = process.platform, deps = {}) {
-  if (platform !== "win32") return "skipped: toolchain setup runs on Windows only";
-  if (env.CI || env.GITHUB_ACTIONS) return "skipped: hosted CI keeps its own toolchain";
+  if (platform !== "win32") return "not run: toolchain setup runs on Windows only";
+  if (env.CI || env.GITHUB_ACTIONS) return "not run: hosted CI keeps its own toolchain";
   // The Windows PATH is read once (a PowerShell start), whichever step asks.
   let latest;
   const read = () =>
@@ -2489,14 +2489,19 @@ function outputText(out) {
   return out && out.status === 0 ? String(out.stdout || "").trim() : "";
 }
 
+/** A phase detail that says the phase did not run (the older `skipped:` spelling still counts, so a stored record reads the same). */
+function isNotRun(detail) {
+  return /^(?:not run|skipped):/.test(String(detail));
+}
+
 /**
- * With --strict (PR Validation) a phase that reports "skipped:" is a failure.
- * On the Windows runner nothing may be skipped, so a silently skipped smoke or
+ * With --strict (PR Validation) a phase that reports "not run:" is a failure.
+ * On the Windows runner nothing may be left out, so a silently left-out smoke or
  * self-check can never turn into a green check.
  */
 function assertNotSkipped(phase, detail, options) {
-  if (options && options.strict && String(detail).startsWith("skipped:")) {
-    throw new Error(`${phase} was skipped, and --strict does not allow that: ${detail}`);
+  if (options && options.strict && isNotRun(detail)) {
+    throw new Error(`${phase} did not run, and --strict does not allow that: ${detail}`);
   }
 }
 
@@ -2520,6 +2525,7 @@ async function runPipeline(options, root = ROOT) {
     phases: [],
     notices: [],
   };
+  const runStarted = Date.now();
   const openNotices = () => {
     try {
       return Array.isArray(options.notices) ? options.notices : setupNotices.readNotices();
@@ -2542,7 +2548,7 @@ async function runPipeline(options, root = ROOT) {
       assertNotSkipped(phase, text, options);
       report.phases.push({
         name: phase,
-        status: text.startsWith("skipped:") ? "skipped" : "ok",
+        status: isNotRun(text) ? "skipped" : "ok",
         ms: Date.now() - started,
         detail: text,
       });
@@ -2558,6 +2564,7 @@ async function runPipeline(options, root = ROOT) {
       });
       report.ok = false;
       report.notices = openNotices();
+      report.totalMs = Date.now() - runStarted;
       fs.mkdirSync(path.dirname(options.report), { recursive: true });
       fs.writeFileSync(options.report, `${JSON.stringify(report, null, 2)}\n`);
       console.error(`${PREFIX} ${phase} failed: ${message}`);
@@ -2566,9 +2573,32 @@ async function runPipeline(options, root = ROOT) {
   }
   report.ok = true;
   report.notices = openNotices();
+  report.totalMs = Date.now() - runStarted;
   fs.mkdirSync(path.dirname(options.report), { recursive: true });
   fs.writeFileSync(options.report, `${JSON.stringify(report, null, 2)}\n`);
   return report;
+}
+
+/**
+ * The Build id line. A folder with no Git record (a downloaded copy) has no commit: say so and what it means for updates,
+ * instead of a commit that reads `unknown`.
+ */
+function buildIdText(info) {
+  const commit = String(info.commit || "").slice(0, 7);
+  if (commit) return `Build id ${info.buildId} from commit ${commit}`;
+  return `Build id ${info.buildId}; this folder is not a Git checkout, so the build names no commit. Settings > Updates > Update the folder brings it up to date from the repository archive.`;
+}
+
+/** The one line of total time: `Built in 9m41s`, or how long a build that stopped ran. */
+function totalTimeText(report) {
+  const phases = Array.isArray(report?.phases) ? report.phases : [];
+  const ms = Number.isFinite(Number(report?.totalMs))
+    ? Number(report.totalMs)
+    : phases.reduce((sum, phase) => sum + (Number(phase.ms) || 0), 0);
+  if (!(ms > 0)) return "";
+  return report?.ok
+    ? `Total time: built in ${consoleTable.formatDuration(ms)}`
+    : `Total time: stopped after ${consoleTable.formatDuration(ms)}`;
 }
 
 /** What the closing table calls each step: a title the owner reads, not the phase id. */
@@ -3056,13 +3086,7 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
     }
     try {
       const info = JSON.parse(fsImpl.readFileSync(path.join(release, "build-info.json"), "utf8"));
-      if (info && info.buildId) {
-        lines.push(
-          ...say(
-            `Build id ${info.buildId} from commit ${String(info.commit || "").slice(0, 7) || "unknown"}`,
-          ),
-        );
-      }
+      if (info && info.buildId) lines.push(...say(buildIdText(info)));
     } catch {
       /* an older or partial build has no build-info: the closing simply has no such line */
     }
@@ -3080,6 +3104,8 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
       ),
     );
   }
+  const timeLine = totalTimeText(report);
+  if (timeLine) lines.push(...say(timeLine));
   if (report?.ok && whole) {
     const installable = (() => {
       try {
@@ -3268,6 +3294,9 @@ module.exports = {
   GITHUB_ASSET_LIMIT,
   parseArgs,
   assertNotSkipped,
+  isNotRun,
+  buildIdText,
+  totalTimeText,
   ensureToolchain,
   readySummary,
   writeBuildResult,

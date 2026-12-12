@@ -29,7 +29,7 @@ describe("check-environment --in-setup (setup's report-only last step)", () => {
   it("prints the count line instead of the list of names when it runs inside another command", () => {
     expect(env).toContain("if (noticed.length && inSetup) {");
     expect(env).toContain("setupNotices.childSummaryLine(noticed.length)");
-    expect(notices.childSummaryLine(3)).toMatch(/^\[FRIDAY\] 3 item\(s\) open, listed at the end$/);
+    expect(notices.childSummaryLine(3)).toMatch(/^\[FRIDAY\] 3 items open, listed at the end$/);
   });
 
   it("answers Doctor with one JSON document and nothing else (the probe of step 2)", () => {
@@ -175,6 +175,8 @@ describe("the voice stack is ONE formatter: STATE | ROW | DETAIL at the console 
     expect(text).not.toMatch(/\bINFO\b|\bWARN\b|\bPASS\b/);
     expect(text).not.toMatch(/smart-turn|energy-vad/);
     expect(lines).toContain("6 rows: 2 kept, 0 failed, 1 notice, 3 noted");
+    // The noted rows are not shown, so the summary says where each one is listed.
+    expect(text).toMatch(/the 3 noted rows are facts about this PC, not faults: FRIDAY_VERBOSE=1/);
     expect(text).not.toMatch(/skipped/i);
     const failing = doctorMod.voiceStackLines([
       { layer: "disk", name: "a", state: "FAIL", detail: "x" },

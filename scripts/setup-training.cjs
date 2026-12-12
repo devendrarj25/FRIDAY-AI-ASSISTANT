@@ -75,7 +75,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
-const { formatBytes } = require("./console-table.cjs");
+const { formatBytes, countText } = require("./console-table.cjs");
 // The CUDA wheel-index tag rule lives in one place, shared with electron/toolchain.cjs (the on-demand PyTorch row).
 const cudaTags = require("./electron-module.cjs").load("cuda-tags.cjs");
 const {
@@ -94,11 +94,11 @@ const CU126_MAX_CAP = cudaTags.CU126_MAX_CAP;
 const MANIFEST_FILE = path.join(__dirname, "..", "config", "training-envs.json");
 // The floors are the plan's (config/setup-thresholds.json through electron/setup-thresholds.cjs), never a second copy.
 const THRESHOLDS = require("./electron-module.cjs").load("setup-thresholds.cjs").load();
-const SPACE_RESERVE_BYTES = THRESHOLDS.training.diskMarginGb * 1024 ** 3;
-const LITE_RESERVE_BYTES = THRESHOLDS.training.liteReserveGb * 1024 ** 3;
+const SPACE_RESERVE_BYTES = THRESHOLDS.training.diskMarginGb * 1e9;
+const LITE_RESERVE_BYTES = THRESHOLDS.training.liteReserveGb * 1e9;
 // "6 GB" cards report 6144 binary megabytes (or a little less once the display takes its share).
 const MIN_VRAM_MB = THRESHOLDS.training.minVramMb;
-const MIN_FREE_BYTES = THRESHOLDS.training.minFreeGb * 1024 ** 3;
+const MIN_FREE_BYTES = THRESHOLDS.training.minFreeGb * 1e9;
 const RAM_SLACK = THRESHOLDS.ramSlack;
 const SWITCH = "FRIDAY_SETUP_TRAINING";
 const TALLY_NAME = "training-envs";
@@ -701,6 +701,8 @@ function skipTexts(deps = {}) {
   };
 }
 
+/** Disk sizes in the one decimal GB (1e9 bytes) every printed size uses; memory and video memory stay in GiB through wholeGb. */
+const diskGb = (bytes) => String(Math.round((Number(bytes) / 1e9) * 10) / 10);
 const wholeGb = (bytes) => String(Math.round((Number(bytes) / 1024 ** 3) * 10) / 10);
 
 /** FRIDAY_SETUP_TRAINING: "0" off, "1" force, anything else the hardware decision. */
@@ -727,7 +729,7 @@ function guardEnv(env, facts = {}, opts = {}) {
       ? { ok: false, reason: String(planned.reason || "this PC's plan does not carry it") }
       : { ok: true };
   const req = env.requires && typeof env.requires === "object" ? env.requires : {};
-  const gib = 1024 ** 3;
+  const gib = 1e9; // a floor is written in GB of 1e9 bytes, as every printed size says it
   // The disk floor of an env: its own `requires.minFreeDiskGb`, else the kit policy, and never less than its size plus a margin.
   const ownFloor =
     Number(req.minFreeDiskGb) > 0
@@ -793,8 +795,8 @@ function guardEnv(env, facts = {}, opts = {}) {
     return {
       ok: false,
       reason: texts.lowDisk
-        .replace("{need}", wholeGb(diskFloor))
-        .replace("{free}", wholeGb(facts.freeBytes)),
+        .replace("{need}", diskGb(diskFloor))
+        .replace("{free}", diskGb(facts.freeBytes)),
     };
   }
   return { ok: true };
@@ -3323,7 +3325,7 @@ function main(argv = process.argv.slice(2), deps = {}) {
     // What the install really put on disk; the manifest's estimate only when the folder cannot be measured.
     counts.bytes += (deps.dirBytes || dirBytes)(dir, deps) || Number(env.sizeBytes || 0);
     log(
-      `ok ${env.name}: installed in ${secs}s (~${gb(env.sizeBytes)}, ${env.packages.length} packages)`,
+      `ok ${env.name}: installed in ${secs}s (~${gb(env.sizeBytes)}, ${countText(env.packages.length, "package")})`,
     );
     result.results.push({ env: env.name, status: "installed", seconds: secs });
     // An env planned with the CUDA torch got it with the install (and its record); only a plain one is looked at here.

@@ -22,7 +22,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
-const { PREFIX } = require("./console-table.cjs");
+const { PREFIX, countText } = require("./console-table.cjs");
 
 const HUGGING_FACE = "huggingface.co";
 const PYPI_HOSTS = Object.freeze(["pypi.org", "files.pythonhosted.org"]);
@@ -1196,7 +1196,7 @@ function freeBytesSync(dir) {
  */
 function diskRow(freeBytes, root) {
   if (typeof freeBytes !== "number" || !Number.isFinite(freeBytes) || freeBytes < 0) return null;
-  const freeGb = freeBytes / 1024 ** 3;
+  const freeGb = freeBytes / 1e9;
   const ok = freeGb >= DISK_NEED_GB;
   return {
     ok,
@@ -1461,7 +1461,7 @@ function continueLaterLine() {
 function reportOnlyLine({ open = 0, fix = false, pipStopOpen = false } = {}) {
   if (fix || !(open > 0)) return "";
   const command = pipStopOpen ? "npm run setup" : "npm run doctor";
-  return `${PREFIX} report only, nothing was downloaded or installed here: ${open} open item(s); to finish them run ${command}`;
+  return `${PREFIX} report only, nothing was downloaded or installed here: ${countText(open, "open item")}; to finish them run ${command}`;
 }
 
 /**
@@ -2298,7 +2298,7 @@ function driveChecks(budgets, { freeOf = () => null, tempFreeBytes = null, tempN
     });
   }
   if (typeof tempFreeBytes === "number" && Number.isFinite(tempFreeBytes)) {
-    const freeGb = tempFreeBytes / 1024 ** 3;
+    const freeGb = tempFreeBytes / 1e9;
     rows.push({
       id: "disk:temp",
       name: "Free disk space: the TEMP folder",
@@ -2386,7 +2386,7 @@ function leftoversRow(scan) {
     warn: true,
     group: "toolchain",
     ok: false,
-    found: `${scan.venvs.length} set-aside Python folder(s) and ${scan.parts.length} abandoned download(s), ${require("./console-table.cjs").formatBytes(scan.bytes)}`,
+    found: `${countText(scan.venvs.length, "set-aside Python folder")} and ${countText(scan.parts.length, "abandoned download")}, ${require("./console-table.cjs").formatBytes(scan.bytes)}`,
     want: "none: FRIDAY's own leftovers are removed (never your data)",
     fix: "node scripts/doctor.cjs (the cleanup removes only the .venv.old-* folders and .part files older than 7 days)",
   };

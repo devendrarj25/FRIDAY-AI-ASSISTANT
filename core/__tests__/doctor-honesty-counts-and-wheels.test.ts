@@ -39,8 +39,8 @@ describe("open counts equal the listed rows", () => {
   it("a child prints the open line and its own later line", () => {
     const { open, later } = notices.openAndLater(list, {});
     expect(notices.childSummaryLines(open, { env: {}, later })).toEqual([
-      "[FRIDAY] 2 item(s) open, listed at the end",
-      expect.stringMatching(/^\[FRIDAY\] 1 item\(s\) for later in FRIDAY > Install Manager/),
+      "[FRIDAY] 2 items open, listed at the end",
+      expect.stringMatching(/^\[FRIDAY\] 1 item for later in FRIDAY > Install Manager/),
     ]);
     expect(notices.childSummaryLines(0, { env: {}, later: 0 })).toEqual([]);
     expect(notices.childSummaryLines(0, { env: {}, later: 2 })).toHaveLength(1);
@@ -63,7 +63,7 @@ describe("no console line says optional", () => {
     );
     expect(lines.join("\n")).not.toMatch(/optional/i);
     expect(lines.at(-1)).toBe(
-      "[FRIDAY] 1 components ready, 1 for later, installed on request in Install Manager (listed above)",
+      "[FRIDAY] 1 components ready, 1 for later (the command for each is on its row above)",
     );
   });
   it("every OPTIONAL row of the voice check prints as a plain NOTICE or note", () => {

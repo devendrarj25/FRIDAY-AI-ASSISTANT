@@ -69,6 +69,8 @@
     "build:win": "scripts\\build-windows.cmd",
     "update:root": "node scripts/update-root.cjs",
     "update:root:build": "node scripts/update-root.cjs --build",
+    "update:root:github": "node scripts/update-root.cjs --source github",
+    "update:root:local": "node scripts/update-root.cjs --source local",
     "build:win:dir": "scripts\\build-windows.cmd dir",
     "clean:cache": "node scripts/clean-build-cache.cjs",
     "docs:sync": "node scripts/docs-engine.cjs --fix",

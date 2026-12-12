@@ -13,6 +13,8 @@
  * core/__tests__/lazy-edges.test.ts fails when a module appears that is not
  * listed here, or when a listed module no longer needs its entry.
  */
+const { countText } = require("./console-table.cjs");
+
 const LAZY_EDGE_MODULES = [
   "src/lib/friday/assistant-mode.ts",
   "src/lib/friday/brain-engine.ts",
@@ -81,7 +83,7 @@ function lazyEdgeLogPlugin() {
     closeBundle() {
       if (seen.size === 0) return;
       console.log(
-        `${seen.size} modules are imported both ways on purpose (cycle-safe lazy edges); see ARCHITECTURE.md, Both-ways imports.`,
+        `${countText(seen.size, "module")} ${seen.size === 1 ? "is" : "are"} imported both ways on purpose (cycle-safe lazy edges); see ARCHITECTURE.md, Both-ways imports.`,
       );
     },
   };

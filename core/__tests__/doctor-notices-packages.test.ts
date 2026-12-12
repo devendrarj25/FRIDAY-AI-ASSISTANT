@@ -91,7 +91,9 @@ describe("C1: the GPU and DirectML builds of ONNX Runtime satisfy `onnxruntime`"
   it("setup does not run pip for requirements the venv already satisfies (no CPU wheel beside the GPU one)", () => {
     const source = read("scripts/setup-python.cjs");
     expect(source).toContain("function alreadySatisfied(file)");
-    expect(source).toContain("already installed (${options.satisfied.length} packages");
+    expect(source).toContain(
+      'already installed (${countText(options.satisfied.length, "package")}',
+    );
     expect(source).toContain("pip not run");
     expect(source).toContain('what: "kernel requirements"');
     expect(source).toContain('what: "capability packages"');

@@ -507,13 +507,13 @@ describe("the list of open items has one owner per command", () => {
         env: { FRIDAY_SUMMARY_OWNER: owner },
         setupNotices,
       });
-      expect(lines).toEqual(["[FRIDAY] 2 item(s) open, listed at the end"]);
+      expect(lines).toEqual(["[FRIDAY] 2 items open, listed at the end"]);
     }
   });
 
   it("a step run on its own (npm run setup:python) still lists them once", () => {
     const lines = runtime.openItemsLines(notices, { env: {}, setupNotices });
-    expect(lines.join("\n")).toContain("2 item(s)");
+    expect(lines.join("\n")).toContain("2 items");
     expect(lines.some((line: string) => /item\(s\) open, listed at the end/.test(line))).toBe(
       false,
     );
@@ -527,7 +527,7 @@ describe("the list of open items has one owner per command", () => {
       const env = { FRIDAY_SUMMARY_OWNER: "setup", FRIDAY_NOTICE_LIST_FILE: file };
       const first = runtime.openItemsLines(notices, { env, setupNotices });
       const second = runtime.openItemsLines(notices, { env, setupNotices });
-      expect(first).toEqual(["[FRIDAY] 2 item(s) open, listed at the end"]);
+      expect(first).toEqual(["[FRIDAY] 2 items open, listed at the end"]);
       expect(second).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });

@@ -111,7 +111,8 @@ describe("markerApplies evaluates python_version and sys_platform", () => {
 });
 
 describe("the free-disk row mirrors setup's 25 GB line", () => {
-  const GB = 1024 ** 3;
+  // One GB of disk is 1e9 bytes: the unit of setup's PC check, the plan and this row.
+  const GB = 1e9;
   it("is ok at 25 GB, a notice-sized gap below, nothing when unknown", () => {
     expect(probes.diskRow(30 * GB, "D:\\FRIDAY")).toMatchObject({ ok: true });
     const low = probes.diskRow(12 * GB, "D:\\FRIDAY");

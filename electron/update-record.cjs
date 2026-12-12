@@ -42,7 +42,7 @@ const recordFile = (root) => path.join(root, "system", "update-record.json");
 const lockFile = (root) => path.join(root, "system", "update.lock");
 
 /** The files of this module that live in `<root>/system/` (the data guard of update-root.cjs skips them). */
-const STATE_FILE_PATTERN = /^system\/update(-record\.json|\.lock)(\..*)?$/;
+const STATE_FILE_PATTERN = /^system\/update(-record\.json|-archive\.json|\.lock)(\..*)?$/;
 
 /** The atomic writer is scripts/atomic-json.cjs: from the checkout beside this file, from resources/ when packed. */
 function atomic() {

@@ -243,10 +243,31 @@ describe.skipIf(!posix)("voice-stack as a command prints the language rows", () 
         "english ears (STT)",
         "hinglish ears (STT)",
         "hindi light TTS",
-        "hindi fallback ear",
       ])
         expect(out, name).toContain(name);
       expect(out).toMatch(/not checked: probe off/);
+      // The fallback ear is a plan decision row on a PC with too little free disk (the printed table leaves a
+      // decision out), so its row is read from the JSON of the same command: on any host it is there.
+      const json = spawnSync(
+        process.execPath,
+        [path.join(root, "scripts/voice-stack.cjs"), "--root", dir, "--json"],
+        {
+          cwd: root,
+          encoding: "utf8",
+          timeout: 170000,
+          env: {
+            ...process.env,
+            FRIDAY_REACH_PROBE: "0",
+            FRIDAY_PREFETCH: "1",
+            CI: "",
+            GITHUB_ACTIONS: "",
+          },
+        },
+      );
+      const rows = JSON.parse(`${json.stdout}`) as Array<{ layer: string; name: string }>;
+      expect(rows.some((r) => r.layer === "language" && r.name === "hindi fallback ear")).toBe(
+        true,
+      );
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

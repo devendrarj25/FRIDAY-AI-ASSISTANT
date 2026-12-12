@@ -204,6 +204,7 @@ describe("Training kit", () => {
         pick: "lite, brain, voice, memory",
         where: "GPU",
         sizeBytes: LITE + 14 * GIB,
+        fetchBytes: LITE + 14 * GIB,
         note: "Lite kit and the environments this PC can train in",
       },
     ]);
@@ -307,7 +308,7 @@ describe("Training kit", () => {
     expect(kitRows(low).map((e) => e.name)).toEqual(["lite"]);
     const tiny = floorsOf(facts({ diskFreeGb: 1 }), withEnv());
     expect(absent(tiny, "lite")).toMatchObject({
-      reason: "not enough disk space: needs 2.1 GB, 1 GB free",
+      reason: "not enough disk space: needs 2.2 GB, 1 GB free",
     });
     expect(stage(tiny, "training")).toBeUndefined();
     expect(group(tiny, "training-kit")).toBeUndefined();
@@ -315,14 +316,22 @@ describe("Training kit", () => {
 
   it("forced, each Full env needs its own size plus 20 GB free", () => {
     const p = floorsOf(facts({ diskFreeGb: 25 }), withEnv("1"));
-    expect(absent(p, "brain").reason).toBe("not enough disk space: needs 29 GB, 25 GB free");
+    expect(absent(p, "brain").reason).toBe("not enough disk space: needs 29.7 GB, 25 GB free");
     expect(kitRows(p).map((e) => e.name)).toEqual(["lite", "voice", "memory"]);
   });
 
   it("the disk gates the kit after the essentials: the plan total plus 30 percent headroom stays inside free minus reserve", () => {
     for (const disk of [30, 45, 70, 500]) {
       const p = plan.buildSetupPlan(facts({ diskFreeGb: disk }), withEnv());
+      // Free disk is decimal GB (1e9 bytes). The chat model sizes are nominal GB counted in GiB (a known 7 percent gap), so the
+      // whole plan keeps the old bound and every stage that is not a model keeps the exact decimal one.
       expect(p.downloadBytes * 1.3, `disk ${disk}`).toBeLessThanOrEqual(disk * GIB);
+      const models = p.download.byStage
+        .filter((x: any) => x.stage === "chat" || x.stage === "voice")
+        .reduce((n: number, x: any) => n + x.bytes, 0);
+      expect((p.downloadBytes - models) * 1.3, `disk ${disk} without models`).toBeLessThanOrEqual(
+        disk * 1e9,
+      );
       // what the disk dropped is a decision with the disk reason (never a printed row), and what stays is counted
       for (const row of kitRows(p)) expect(row.state).toBe("planned");
       for (const d of p.decisions.filter((x: any) => x.role === "training-kit"))
@@ -397,7 +406,7 @@ describe("Training kit", () => {
               const guard = training.guardEnv(
                 env,
                 {
-                  freeBytes: disk * GIB,
+                  freeBytes: disk * 1e9,
                   ramGb: ram,
                   gpus: gpus.map((g: any) => ({ ...g, vramTotalMb: g.vramGb * 1024 })),
                 },

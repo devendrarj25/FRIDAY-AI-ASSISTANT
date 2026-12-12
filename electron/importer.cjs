@@ -376,6 +376,7 @@ async function downloadArchive({
       return {
         ok: false,
         error: got.error || "The download failed.",
+        ...(got.status ? { status: got.status } : {}),
         ...(got.cancelled ? { cancelled: true } : {}),
       };
     return {
@@ -442,7 +443,8 @@ async function scanImport({ root, source, onProgress = () => {}, layout = "" }) 
   }
 
   onProgress({ id, phase: "Recognising" });
-  await expandNested(contentRoot);
+  // A repository source archive keeps its files as they are: a .zip inside it is a tracked file, never unpacked.
+  if (layout !== "repo") await expandNested(contentRoot);
   const info = {
     ...inspectPackage(contentRoot, path.basename(source)),
     ...(layout ? { layout } : {}),

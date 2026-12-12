@@ -139,7 +139,7 @@ describe("the UAC banner", () => {
 
 describe("the disk check before the rows", () => {
   it("names the reason and fails the rows that no longer fit, without running them", async () => {
-    const { rows, text, jobs } = await run(["Git", "CMake", "Go"], { freeBytes: 1.2e9 });
+    const { rows, text, jobs } = await run(["Git", "CMake", "Go"], { freeBytes: 1.1e9 });
     expect(text).toMatch(/not enough disk space: needs [\d.]+ GB, [\d.]+ GB free/);
     const failed = rows.filter((row: { ok: boolean }) => !row.ok);
     expect(failed.length).toBeGreaterThan(0);

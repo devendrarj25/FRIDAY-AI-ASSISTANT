@@ -210,7 +210,9 @@ function Write-Stage([int]$Number, [string]$Name) {
   $percent = [int][math]::Round(100 * $Number / $script:StageTotal)
   $head = '[FRIDAY] Step {0} of {1} ' -f $Number, $script:StageTotal
   $tail = if ($live) { ' {0,3}%  {1}' -f $percent, $Name } else { '] {0}%  {1}' -f $percent, $Name }
-  $cells = [math]::Min(24, (Get-LineWidth) - $head.Length - $tail.Length - $(if ($live) { 0 } else { 1 }))
+  # Every step bar is 24 cells when the words in front of it fit; the length of the step's name never shortens it (a long name wraps).
+  $words = if ($live) { ' {0,3}%  ' -f $percent } else { '] {0}%  ' -f $percent }
+  $cells = [math]::Min(24, (Get-LineWidth) - $head.Length - $words.Length - $(if ($live) { 0 } else { 1 }))
   Write-Host ''
   if ($cells -lt 4) {
     foreach ($line in (Format-Wrapped $head ('{0}%  {1}' -f $percent, $Name) (Get-LineWidth))) { Write-Host $line -ForegroundColor Cyan }
@@ -412,6 +414,11 @@ function Write-FollowUps {
 # leaves the list to the end), stamps its start so the closing table counts only this run, and shares one temp record of
 # the list that was already printed. The build runs the toolchain alone and keeps its own owner.
 function Initialize-SetupRun {
+  # The step that was stopped by Ctrl+C writes this file when it has said where setup continues (scripts\live-console.cjs), so the
+  # line is printed once even when the signal reached both processes.
+  $script:StopNoteFile = Join-Path ([IO.Path]::GetTempPath()) ('friday-stop-note-setup-{0}.txt' -f $PID)
+  Remove-Item -LiteralPath $script:StopNoteFile -Force -ErrorAction SilentlyContinue
+  $env:FRIDAY_STOP_NOTE_FILE = $script:StopNoteFile
   if ($ToolchainOnly) { return }
   $env:FRIDAY_SUMMARY_OWNER = 'setup'
   $env:FRIDAY_RUN_STARTED = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd\THH:mm:ss.fff\Z', [Globalization.CultureInfo]::InvariantCulture)
@@ -617,11 +624,12 @@ function Get-RootPathProblem([string]$Path) {
   return ''
 }
 
+# Free space in decimal GB (1e9 bytes), one decimal: the one unit every size in the console uses (Doctor, the plan, the voice check).
 function Get-FreeGb([string]$Path) {
   try {
     $drive = [IO.Path]::GetPathRoot($Path)
     if (-not $drive) { return -1 }
-    return [math]::Round((New-Object IO.DriveInfo($drive)).AvailableFreeSpace / 1GB, 1)
+    return [math]::Round((New-Object IO.DriveInfo($drive)).AvailableFreeSpace / 1e9, 1)
   } catch { return -1 }
 }
 
@@ -3654,9 +3662,13 @@ try {
   if ($script:NoticeListFile) { Remove-Item -LiteralPath $script:NoticeListFile -Force -ErrorAction SilentlyContinue }
   # Ctrl+C in this window ends the script without a catch: the way to continue is said once, and the console is put back.
   # A child that answered 130 printed it already; only a Ctrl+C that reached PowerShell first is said here.
-  if (-not $script:RunEnded -and $script:CurrentStage -gt 0 -and $global:LASTEXITCODE -ne 130) {
+  $stopSaid = $script:StopNoteFile -and (Test-Path -LiteralPath $script:StopNoteFile)
+  if (-not $script:RunEnded -and $script:CurrentStage -gt 0 -and $global:LASTEXITCODE -ne 130 -and -not $stopSaid) {
     foreach ($part in (Format-Wrapped '[FRIDAY] ' ("Ctrl+C: stopped safely, run npm run setup again, it continues at step {0} (npm not found? powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup-windows.ps1)" -f $script:CurrentStage) (Get-LineWidth))) { Write-Host $part -ForegroundColor Yellow }
+    foreach ($part in (Format-Wrapped '[FRIDAY] ' 'Kept on this PC: finished steps and downloads. A partial download of an Ollama model, a wheel or a file continues from where it stopped. If Windows asks Terminate batch job (Y/N)?, answer Y.' (Get-LineWidth))) { Write-Host $part -ForegroundColor Yellow }
   }
+  if ($script:StopNoteFile) { Remove-Item -LiteralPath $script:StopNoteFile -Force -ErrorAction SilentlyContinue }
+  Remove-Item Env:FRIDAY_STOP_NOTE_FILE -ErrorAction SilentlyContinue
   Remove-Item Env:FRIDAY_STEP -ErrorAction SilentlyContinue
   Restore-ConsoleQuickEdit $script:ConsoleModeBefore
   Restore-ConsoleOutput

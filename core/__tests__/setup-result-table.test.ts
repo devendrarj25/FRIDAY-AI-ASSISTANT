@@ -117,10 +117,10 @@ describe("the owner of the closing blocks", () => {
     const open = [{ id: "model:a", kind: "model", label: "a", reason: "HTTP 404", required: true }];
     const env = { FRIDAY_SUMMARY_OWNER: "setup" };
     expect(notices.summaryLines(open, { env })).toEqual([
-      "[FRIDAY] 1 item(s) open, listed at the end",
+      "[FRIDAY] 1 item open, listed at the end",
     ]);
     expect(notices.summaryLinesOnce(open, { env })).toEqual([
-      "[FRIDAY] 1 item(s) open, listed at the end",
+      "[FRIDAY] 1 item open, listed at the end",
     ]);
     expect(notices.summaryLines(open, { env, owner: "setup" })[0]).toContain(
       "could not be finished here",

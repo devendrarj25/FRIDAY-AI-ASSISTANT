@@ -393,6 +393,7 @@ async function runStaged({
   digest = "",
   verified = false,
   longPaths = {},
+  keep = null,
 }) {
   let journal = given || startJournal(root, { tag, repo, now });
   if (!given) {
@@ -459,7 +460,7 @@ async function runStaged({
     applied = await importer.applyImport({
       root,
       scan: { ...scan, githubRef: tag, layout: "repo" },
-      keep: isProtectedLocal,
+      keep: (dest) => isProtectedLocal(dest) || (typeof keep === "function" && keep(dest)),
       onBackup: (backup) => {
         // Written before the first file is copied: a crash after this point rolls back from it.
         journal = markStep(root, journal, "backup", "done", { backup }, now);
@@ -682,6 +683,7 @@ module.exports = {
   readJournal,
   applySourceZip,
   applyStaged,
+  runStaged,
   recoverSourceApply,
   auditTree,
   detectDependencyChanges,

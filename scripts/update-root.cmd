@@ -27,9 +27,9 @@ set "RC=0"
 where node >nul 2>nul
 if errorlevel 1 goto :nonode
 
-node "%~dp0update-root.cjs" %*
-set "RC=%ERRORLEVEL%"
-goto :done
+REM One line: the update may replace files of scripts\ (this wrapper included), and cmd reads a batch file as it runs, so
+REM nothing after the node call is read again. The exit code leaves from this very line.
+node "%~dp0update-root.cjs" %* && exit /b 0 || call exit /b %%ERRORLEVEL%%
 
 :nonode
 echo [FRIDAY] Node.js was not found on this PC. Run scripts\setup-windows.cmd first, or install it with: winget install --id OpenJS.NodeJS.LTS -e

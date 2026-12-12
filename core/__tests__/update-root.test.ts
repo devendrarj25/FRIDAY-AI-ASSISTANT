@@ -285,12 +285,36 @@ describe("update-root: refusals leave everything as it was", () => {
     expect(r.text).toMatch(/in progress/);
   });
 
-  it("says clearly when the folder has no .git", async () => {
+  it("says clearly when the folder has no .git, and takes the archive route instead of stopping", async () => {
     const bare = path.join(sandbox, "nogit");
     fs.mkdirSync(bare, { recursive: true });
-    const r = await run(bare);
-    expect(r.code).toBe(2);
+    // A network that is down: the archive route starts (it says why) and ends before any change.
+    const dead = "http://127.0.0.1:1";
+    const resilient = require_(path.resolve(REPO, "electron/resilient-download.cjs"));
+    const r = await run(
+      bare,
+      { source: "github" },
+      {
+        hosts: { web: dead, codeload: dead, api: dead },
+        canAsk: () => false,
+        downloader: (o: Record<string, unknown>) => resilient.downloadToFile({ ...o, attempts: 1 }),
+      },
+    );
+    expect(r.code).toBe(1);
     expect(r.text).toMatch(/no \.git/);
+    expect(r.text).toMatch(/downloaded copy/);
+    expect(r.text).toMatch(/Nothing was changed/);
+    expect(fs.existsSync(path.join(bare, "package.json"))).toBe(false);
+  });
+
+  it("started by the app with no source chosen, a folder with no .git is still refused with the app's own words", async () => {
+    const bare = path.join(sandbox, "nogit-app");
+    fs.mkdirSync(bare, { recursive: true });
+    const r = await run(bare, { fromApp: true });
+    expect(r.code).toBe(2);
+    expect(r.text).toMatch(/not a Git checkout/);
+    expect(r.text).toContain(`${identity.REPOSITORY}.git`);
+    expect(fs.readdirSync(bare)).toEqual([]);
   });
 });
 
@@ -417,12 +441,18 @@ describe("update-root: verification, dependencies, wrapper", () => {
     expect(text).not.toMatch(/\bpause\b/i);
     expect(text).toMatch(/start "FRIDAY update" cmd \/k call "%~f0" %\*/);
     expect(text).toMatch(/exit \/b %RC%/);
+    // The update may replace this wrapper: cmd reads a batch file as it runs, so the exit leaves from the node line itself.
+    expect(text).toMatch(
+      /node "%~dp0update-root\.cjs" %\* && exit \/b 0 \|\| call exit \/b %%ERRORLEVEL%%/,
+    );
   });
 
   it("package.json has both npm scripts", () => {
     const scripts = JSON.parse(fs.readFileSync(path.join(REPO, "package.json"), "utf8")).scripts;
     expect(scripts["update:root"]).toBe("node scripts/update-root.cjs");
     expect(scripts["update:root:build"]).toBe("node scripts/update-root.cjs --build");
+    expect(scripts["update:root:github"]).toBe("node scripts/update-root.cjs --source github");
+    expect(scripts["update:root:local"]).toBe("node scripts/update-root.cjs --source local");
   });
 });
 

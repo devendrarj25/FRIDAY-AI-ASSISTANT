@@ -115,11 +115,11 @@ describe("the list of open items is printed once, with the real count", () => {
     notices.resetListed();
     const open = [entry("model:a", "download failed"), entry("model:a", "download failed")];
     const first = notices.summaryLinesOnce(open, { env: {} });
-    expect(first[0]).toContain("1 item(s) could not be finished here");
+    expect(first[0]).toContain("1 item could not be finished here");
     expect(first).toHaveLength(2);
     const second = notices.summaryLinesOnce(open, { env: {} });
     expect(second).toHaveLength(1);
-    expect(second[0]).toContain("1 item(s) still open (listed above)");
+    expect(second[0]).toContain("1 item still open (listed above)");
     notices.resetListed();
   });
 
@@ -137,7 +137,7 @@ describe("the list of open items is printed once, with the real count", () => {
       notices.resetListed();
       const more = [...open, entry("model:z", "new")];
       expect(notices.summaryLinesOnce(more, { env })[0]).toContain(
-        "2 item(s) could not be finished here",
+        "2 items could not be finished here",
       );
     } finally {
       notices.resetListed();

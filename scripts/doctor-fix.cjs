@@ -19,7 +19,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const net = require("node:net");
 const childProcess = require("node:child_process");
-const { PREFIX } = require("./console-table.cjs");
+const { PREFIX, countText } = require("./console-table.cjs");
 
 const REPO = path.resolve(__dirname, "..");
 const LEDGER_FILE = "doctor-run.json";
@@ -2031,9 +2031,7 @@ async function runFixes(rows, ctxInput, depsInput) {
     // limit, then the PATH read again and only these rows checked again. The next way starts only while a row is open.
     const attempts = Array.isArray(earlier && earlier.attempts) ? [...earlier.attempts] : [];
     const at = deps.now();
-    deps.log(
-      `${PREFIX} fixing: ${def.title} (${runnable.length} item${runnable.length === 1 ? "" : "s"}) ...`,
-    );
+    deps.log(`${PREFIX} fixing: ${def.title} (${countText(runnable.length)}) ...`);
     let outcome = null;
     let after = [];
     let probeCrash = "";

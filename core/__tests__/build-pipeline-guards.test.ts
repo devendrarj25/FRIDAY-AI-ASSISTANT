@@ -128,13 +128,13 @@ describe("free space on the drive the build writes to", () => {
   it("stops a Windows build with the drive, the free and the needed size", () => {
     const text = pipeline.buildDiskProblem("C:\\src\\FRIDAY", {
       platform: "win32",
-      freeBytes: () => 3 * 1024 ** 3,
+      freeBytes: () => 3e9,
     });
     expect(text).toMatch(/free 3\.0 GB on .*the build needs \d+ GB/);
   });
 
   it("passes with enough space, an unknown size, and on other systems", () => {
-    const need = pipeline.BUILD_NEED_GB * 1024 ** 3;
+    const need = pipeline.BUILD_NEED_GB * 1e9;
     expect(pipeline.buildDiskProblem("C:\\s", { platform: "win32", freeBytes: () => need })).toBe(
       "",
     );
@@ -206,7 +206,7 @@ describe("the packaged self-check", () => {
       try {
         const detail = pipeline.runPackagedSelfCheck(input(l, extra, seen));
         expect(seen.some((row) => row[0] === "get-pip")).toBe(false);
-        expect(detail).toContain("get-pip skipped: offline");
+        expect(detail).toContain("get-pip not run: offline");
         expect(detail).toContain("python ok");
       } finally {
         fs.rmSync(l.root, { recursive: true, force: true });

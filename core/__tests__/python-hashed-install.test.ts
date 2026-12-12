@@ -444,6 +444,7 @@ describe("setup-python records every package it installed or checked", () => {
       "sitePackagesDir",
       "process",
       "pipBefore",
+      "countText",
       `${code}\nreturn recordPipPackages;`,
     )(
       () => dir,
@@ -463,6 +464,7 @@ describe("setup-python records every package it installed or checked", () => {
       () => "/venv/Lib/site-packages",
       { env: { FRIDAY_RUN_ID: "run-7" } },
       { fastapi: "0.160.0", uvicorn: "0.41.0" },
+      require_(path.join(root, "scripts/console-table.cjs")).countText,
     );
     made([req], {
       installedNow: { FastAPI: "0.165.1", uvicorn: "0.41.0", newpkg: "1.0" },

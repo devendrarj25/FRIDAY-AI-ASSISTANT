@@ -2147,6 +2147,29 @@ function gpuSkipReason(vram, gpuInfo) {
   return `${NO_GPU_TEXT} for this model (it needs an NVIDIA card with ${G6_MIN_VRAM_GB} GB of video memory or more, this one has ${vram} GB)`;
 }
 
+/** The tier code in the words of the PC it stands for (the code itself is plan data, never printed). */
+const SPEECH_TIER_WORDS = {
+  G6: "an NVIDIA card with 6 GB of video memory or more",
+  T32: "30 GB of memory or more",
+  T16: "15 to 30 GB of memory",
+  T8: "8 to 15 GB of memory",
+};
+
+/**
+ * One plain sentence for the voice this PC speaks with: the first voice, what takes over when it cannot speak, and what in
+ * this PC set the listening models. No internal tier code.
+ */
+function speakingVoiceLine(speechTier) {
+  const chain = Array.isArray(speechTier?.tts?.chain) ? speechTier.tts.chain : [];
+  const [first, ...rest] = chain;
+  const name = (link) =>
+    link.id === "windows-sapi" ? `${link.id} (the Windows voice)` : `${link.id} (FRIDAY Voice)`;
+  const why = SPEECH_TIER_WORDS[speechTier?.tier];
+  return `speaking voice: ${first ? name(first) : "none"}${
+    rest.length ? `; ${rest.map(name).join(", then ")} takes over only if it cannot speak` : ""
+  }${why ? `. This PC has ${why}, which sets the listening models, not the voice` : ""}`;
+}
+
 function speechTierPlan(total, vram, gpuInfo, choice) {
   const ramTier = total >= T32_MIN_RAM_GB ? "T32" : total >= T16_MIN_RAM_GB ? "T16" : "T8";
   const big = ramTier !== "T8";
@@ -3295,9 +3318,7 @@ function voiceInstallPlan(root, probe, deps = {}) {
   for (const item of optionalItems) lines.push(rowLine(item));
   for (const row of blocked) row.line = `[FRIDAY] INFO     ${row.id} not planned: ${row.reason}`;
   const speechTier = budget.speechTier;
-  lines.push(
-    `[FRIDAY] INFO     speech tier ${speechTier.tier}: ${speechTier.tts.chain.map((link) => link.id).join(" -> ")}`,
-  );
+  lines.push(`[FRIDAY] INFO     ${speakingVoiceLine(speechTier)}`);
   for (const row of speechTier.skipped)
     row.line = `[FRIDAY] INFO     ${row.id} not planned: ${row.reason}`;
   // The quiet record for the Doctor: what this PC does not get and why (never printed as rows).
@@ -3480,6 +3501,8 @@ module.exports = {
   resolvePinnedRepo,
   sealFirstSeen,
   helperRecord,
+  helperFits,
+  speakingVoiceLine,
   STT_REPOS,
   STT_FALLBACK_REPOS,
   STT_CATALOG,

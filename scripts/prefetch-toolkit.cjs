@@ -387,7 +387,7 @@ function cudaToolkitGate(plan, entry = {}) {
   if (wait && wait.action === "defer")
     return { ok: false, reason: "waits for a better moment (offline, metered line or battery)" };
   const free = Number(pc.diskFreeGb);
-  const need = ((Number(entry.approxBytes) || 0) * 1.3) / 1024 ** 3;
+  const need = ((Number(entry.approxBytes) || 0) * 1.3) / 1e9;
   if (Number.isFinite(free) && free > 0 && need > free - 1)
     return {
       ok: false,
@@ -403,11 +403,11 @@ function cudaToolkitGate(plan, entry = {}) {
  * reason `not enough disk space: needs X GB, Y GB free`. Pure.
  */
 function diskPlan(plan, freeBytes, { systemFreeBytes, homeOf: homeFor } = {}) {
-  const GIB = 1024 ** 3;
+  const GIB = 1e9; // one GB of disk is 1e9 bytes, as every printed size says it
   const todo = plan.filter((row) => row.action === "install" || row.action === "update");
   const need = (row) => (Number(row.bytes) || 0) * 1.3;
   const sum = (rows) => rows.reduce((total, row) => total + need(row), 0);
-  const gb = (bytes) => (bytes / GIB).toFixed(1);
+  const gb = (bytes) => (bytes / 1e9).toFixed(1);
   // A PC tool (winget, an installer) lands on the system drive, a FRIDAY tool under the FRIDAY folder: each group is
   // checked against its own drive. A drive that was not measured blocks nothing.
   const onSystem = (row) => typeof homeFor === "function" && homeFor(row) === "machine";
@@ -1473,7 +1473,7 @@ async function prefetchToolkit(root, deps = {}) {
           deps.systemFreeBytes !== undefined
             ? deps.systemFreeBytes
             : Number(facts?.systemDiskFreeGb) > 0
-              ? Number(facts.systemDiskFreeGb) * 1024 ** 3
+              ? Number(facts.systemDiskFreeGb) * 1e9
               : null,
         homeOf: (row) => homeOfRow.get(row.id) || "friday-root",
       })

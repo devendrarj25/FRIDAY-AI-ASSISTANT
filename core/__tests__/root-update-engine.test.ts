@@ -601,6 +601,15 @@ describe("the IPC surface", () => {
     expect(MAIN).toContain("Update the folder and then build the EXE?");
   });
 
+  it("a folder without .git: the apply carries the source and the zip path to the same engine, and the worker never prompts", () => {
+    const source = fs.readFileSync(path.resolve(process.cwd(), "electron/root-update.cjs"), "utf8");
+    expect(source).toContain('["github", "local"].includes(args.source)');
+    expect(source).toContain('zip: typeof args.zip === "string"');
+    expect(source).toContain("canAsk: () => false");
+    expect(MAIN).toContain('payload.source === "github" || payload.source === "local"');
+    expect(MAIN).toContain('zip: typeof payload.zip === "string"');
+  });
+
   it("the token reaches the worker only for a check or an apply, and never any renderer-bound payload", () => {
     const source = fs.readFileSync(path.resolve(process.cwd(), "electron/root-update.cjs"), "utf8");
     expect(source).toContain('const needsToken = op === "check" || op === "apply"');

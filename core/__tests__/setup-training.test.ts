@@ -69,7 +69,8 @@ const kit = require_(path.join(repo, "scripts/setup-training.cjs")) as {
   main: (argv: string[], deps: Deps) => Result;
 };
 
-const GB = 1024 ** 3;
+// One GB of disk is 1e9 bytes: the unit every floor and every printed size uses.
+const GB = 1e9;
 const text = "lock-body==1.0 \\\n    --hash=sha256:" + "a".repeat(64) + "\n";
 const sha = (t: string) => createHash("sha256").update(t).digest("hex");
 
@@ -423,11 +424,11 @@ describe("--plan-only", () => {
     expect(r.calls).toEqual([]);
     expect(r.tallies).toEqual([]);
     expect(r.table[0]).toMatch(/^env\s+python\s+size\s+status$/);
-    expect(r.table.join("\n")).toMatch(/friday-train-lite\s+3\.14\s+~107\.4 MB\s+will install/);
+    expect(r.table.join("\n")).toMatch(/friday-train-lite\s+3\.14\s+~100\.0 MB\s+will install/);
     // CPU-only: the brain env is not part of this PC's plan (no row, no SKIP line, no word of skipping); the CPU envs
     // and the Lite kit are. The reason is a quiet decision.
     expect(r.table.join("\n")).not.toMatch(/friday-train-brain|skipped/);
-    expect(r.table.join("\n")).toMatch(/friday-train-voice\s+3\.14\s+~2\.1 GB\s+will install/);
+    expect(r.table.join("\n")).toMatch(/friday-train-voice\s+3\.14\s+~2\.0 GB\s+will install/);
     expect(r.result.rows.find((x) => x.env === "friday-train-brain")?.reason).toBe(
       "no GPU available",
     );

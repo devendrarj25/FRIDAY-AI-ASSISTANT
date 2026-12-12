@@ -20,7 +20,7 @@ const { spawnDirect } = require("./win-spawn.cjs");
 const IDENTITY = require("./identity.cjs");
 const engine = require("./release-engine.cjs");
 const { USER_STATE_ITEMS } = require("./builtins-manifest.cjs");
-const { formatBytes, fitLine, renderList } = require("./console-table.cjs");
+const { formatBytes, fitLine, renderList, countText } = require("./console-table.cjs");
 // Every printed line goes through `fitLine`: a sentence wider than the console wraps under its own tag.
 const printLine = (text) => console.log(fitLine(text));
 const printError = (text) => console.error(fitLine(text));
@@ -447,7 +447,7 @@ if (process.platform === "win32" && fs.existsSync(exe)) {
       printError(`[FRIDAY] IDENTITY the executable's identity could not be read: ${error.message}`);
       failed++;
     } else {
-      skip(`[FRIDAY] identity check skipped: ${error.message}`);
+      skip(`[FRIDAY] identity check not run: ${error.message}`);
     }
   }
 
@@ -594,12 +594,12 @@ if (fs.existsSync(asarFile)) {
       // A production dependency's own dependencies are allowed; the closure is small, so a long list is the sign.
       if (packed.size > prod.size * 12 + 12) {
         printError(
-          `[FRIDAY] BLOATED  app.asar carries ${packed.size} packages for ${prod.size} production dependencies (${extra.slice(0, 6).join(", ")}...): move renderer and build packages to devDependencies`,
+          `[FRIDAY] BLOATED  app.asar carries ${countText(packed.size, "package")} for ${countText(prod.size, "production dependency")} (${extra.slice(0, 6).join(", ")}...): move renderer and build packages to devDependencies`,
         );
         failed++;
       } else {
         pass(
-          `[FRIDAY] ok       app.asar carries ${packed.size} package(s) for ${prod.size} production dependencies`,
+          `[FRIDAY] ok       app.asar carries ${countText(packed.size, "package")} for ${countText(prod.size, "production dependency")}`,
         );
       }
       const lost = need.filter(([, pattern]) => !assets.some((e) => pattern.test(e)));
@@ -659,7 +659,7 @@ if (expectedVersion && expectedVersion !== publicVersion) {
         pass(`[FRIDAY] ok       Packaged npm version: ${packed.version}`);
       }
     } catch (error) {
-      skip(`[FRIDAY] packaged version check skipped: ${error.message}`);
+      skip(`[FRIDAY] packaged version check not run: ${error.message}`);
     }
     const canonicalPacked = path.join(
       release,
@@ -755,7 +755,7 @@ if (expectedVersion && expectedVersion !== publicVersion) {
       pass(`[FRIDAY] ok       Build id ${outside.buildId} (packaged copy matches)`);
     }
   } else {
-    skip("[FRIDAY] build-info check skipped: this build wrote no build-info.json");
+    skip("[FRIDAY] build-info check not run: this build wrote no build-info.json");
   }
 }
 

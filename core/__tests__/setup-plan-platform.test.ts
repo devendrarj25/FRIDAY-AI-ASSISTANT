@@ -316,8 +316,8 @@ describe("toolkit rows: one per entry, the same gate the toolkit step used alone
 describe("per-drive budgets with 30 percent headroom", () => {
   it("a tight C: drive fails early and gates the machine-home tools by size", () => {
     const entries = [
-      { id: "Big A", home: "machine", approxBytes: 2 * 1024 ** 3, verdict: "DEFAULT" },
-      { id: "Big B", home: "machine", approxBytes: 2 * 1024 ** 3, verdict: "DEFAULT" },
+      { id: "Big A", home: "machine", approxBytes: 2e9, verdict: "DEFAULT" },
+      { id: "Big B", home: "machine", approxBytes: 2e9, verdict: "DEFAULT" },
       { id: "Small", home: "friday-root", approxBytes: 1024 ** 2, verdict: "DEFAULT" },
     ];
     const plan = planOf(
@@ -337,7 +337,7 @@ describe("per-drive budgets with 30 percent headroom", () => {
   it("a drive that cannot hold its share is reported not ok, with its reason, in the notices", () => {
     const rows = platform.driveBudgets(
       { system: 5, friday: 500, ollama: 20 },
-      { system: 20 * 1024 ** 3, friday: 10 * 1024 ** 3, ollama: 30 * 1024 ** 3 },
+      { system: 20e9, friday: 10e9, ollama: 30e9 },
       thresholds.load(),
     );
     expect(rows.map((r: any) => [r.drive, r.ok])).toEqual([

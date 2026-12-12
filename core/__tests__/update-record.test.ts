@@ -308,6 +308,8 @@ console.log(JSON.stringify({ got, clash }));
     for (const name of [
       "system/update-record.json",
       "system/update-record.json.bak",
+      "system/update-archive.json",
+      "system/update-archive.json.bak",
       "system/update.lock",
       "system/update.lock.takeover",
     ])
@@ -664,6 +666,7 @@ describe("the wiring that cannot run here", () => {
     expect(read(".gitignore")).toContain("resources/build-info.json");
     expect(read(".gitignore")).toContain("/system/update-record.json*");
     expect(read(".gitignore")).toContain("/system/update.lock*");
+    expect(read(".gitignore")).toContain("/system/update-archive.json*");
     expect(read("scripts/build-pipeline.cjs")).toContain("writeBuildInfoBefore");
   });
 });

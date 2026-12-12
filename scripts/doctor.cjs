@@ -503,6 +503,8 @@ const STEPS = [
     run: models,
     needs: ["runtimes"],
     stamp: "models",
+    tallies: ["voice-packs", "voice-models", "local-models", "ollama-models"],
+    tallyNoun: "model",
     needsPrefetch: true,
     tier: "notice",
     phases: ["ollama-models", "local-models"],
@@ -537,6 +539,8 @@ const STEPS = [
     windowsOnly: true,
     // Staged minutes ago by setup (stamp exe-packs) or an earlier Doctor on this PC: one line, not the block again.
     stamp: "exe-packs",
+    tallies: ["exe-packs"],
+    tallyNoun: "pack",
     tier: "notice",
     phases: ["exe-packs"],
     next: "node scripts/stage-toolchain.cjs",
@@ -551,7 +555,10 @@ const STEPS = [
   },
   {
     name: "environment registry",
-    run: node("env-registry.cjs", ["repair"], "repairing the environment registry"),
+    run: node("env-registry.cjs", ["repair"], "checking the environment registry"),
+    tallies: ["registry"],
+    tallyNoun: "component",
+    tallyVerb: "repaired",
     tier: "notice",
     stamp: "doctor-registry",
     phases: ["registry", "stamps"],
@@ -620,6 +627,39 @@ function firstFew(parts) {
 function reusedWhat(row) {
   const age = row.minutes ? `${row.minutes} min ago` : "a moment ago";
   return `verified by ${row.by || "setup"} ${age}`;
+}
+
+/** The ms time the run began (the tally of a stage written before it belongs to an earlier run); 0 when unknown. */
+function runStartedMs(stamps, root, env) {
+  try {
+    return typeof stamps.runStartedAt === "function"
+      ? stamps.runStartedAt({ ...(root ? { root } : {}), env }) || 0
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * What a step's own body changed: the installed items and bytes its stages wrote to the run tally since it began. A stage
+ * tally written earlier in this same run is added up by the writer (prefetch-models), so it is taken off the new total; one
+ * from an earlier run is replaced by it. Pure.
+ */
+function tallyDelta(names, before, after, runStarted = 0) {
+  let installed = 0;
+  let bytes = 0;
+  for (const name of names) {
+    const now = after && after[name];
+    if (!now) continue;
+    const was = before && before[name];
+    const sameRun = was && Date.parse(was.at) >= runStarted;
+    installed += Math.max(
+      0,
+      (now.counts.installed || 0) - (sameRun ? was.counts.installed || 0 : 0),
+    );
+    bytes += Math.max(0, (now.counts.bytes || 0) - (sameRun ? was.counts.bytes || 0 : 0));
+  }
+  return { installed, bytes };
 }
 
 /** The text of the WHAT HAPPENED column for one step row. Pure. */
@@ -1105,7 +1145,11 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
       const seen = await rowsNow();
       probeFailed = !seen.ok;
       probeReason = String(seen.reason || "");
-      slice = sliceOf(step, seen.rows).filter(isBrokenRow);
+      const own = seen.ok ? sliceOf(step, seen.rows) : [];
+      slice = own.filter(isBrokenRow);
+      // The environment step prints one line when all is fine, as step 11 of setup does: a step that says nothing looks stopped.
+      if (step.needsProbe && seen.ok && !slice.length)
+        out(`environment check: ${own.length} ready, nothing to repair`);
     }
     if (bodySkipped && !slice.length) {
       skip("Windows only; nothing was run on this system");
@@ -1157,6 +1201,18 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
       continue;
     }
 
+    // What the step's own body really did is read from the run tally it leaves (installed items and bytes), so the table says
+    // DONE for a step that fetched or repaired something and KEPT only for a step that changed nothing.
+    const tallyRoot = root || undefined;
+    const readTally = (since = "") =>
+      step.tallies && typeof stamps.readTally === "function"
+        ? stamps.readTally({
+            ...(tallyRoot ? { root: tallyRoot } : {}),
+            ...(since ? { since } : {}),
+          })
+        : {};
+    const tallyBefore = readTally();
+    const stepStarted = Date.now();
     let status = 0;
     let error = engineError;
     const runBody =
@@ -1238,6 +1294,19 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
         ...base,
         ...(outcome ? { engine: true, state: "SKIPPED", what: outcome.what } : {}),
       };
+      const did = step.tallies
+        ? tallyDelta(
+            step.tallies,
+            tallyBefore,
+            readTally(stepStarted - 1000),
+            runStartedMs(stamps, root, env),
+          )
+        : null;
+      if (did && did.installed > 0)
+        Object.assign(row, {
+          state: "DONE",
+          what: `${consoleTable.countText(did.installed, step.tallyNoun || "item")} ${step.tallyVerb || "fetched"}${did.bytes > 0 ? `, ${consoleTable.formatBytes(did.bytes)}` : ""}`,
+        });
     }
     rows.push(row);
     if (repaired)
@@ -1801,6 +1870,7 @@ module.exports = {
   probeEnvironmentLive,
   captureLive,
   recordedEnvironment,
+  tallyDelta,
 };
 
 if (require.main === module) {

@@ -154,7 +154,7 @@ const compare = (left, right) => {
 };
 const supportedPython = (version) => compare(version, versions.pythonMinimum) >= 0;
 
-const { PREFIX, formatBytes } = require("./console-table.cjs");
+const { PREFIX, formatBytes, countText } = require("./console-table.cjs");
 const log = (m) => console.log(`${PREFIX} ${m}`);
 const setupNotices = require("./setup-notices.cjs");
 const { leave } = require("./leave.cjs");
@@ -1066,7 +1066,12 @@ function recordPipPackages(files, { installedNow, newest, checked }) {
     if (count && place)
       ledger.recordInventory(
         "pip:venv",
-        { kind: "package", version: `${count} packages`, path: place, home: "friday-python-env" },
+        {
+          kind: "package",
+          version: countText(count, "package"),
+          path: place,
+          home: "friday-python-env",
+        },
         { root: root_ },
       );
   } catch {
@@ -1216,7 +1221,7 @@ function installWithMethods(extra, options = {}) {
   // run at all (it would put the CPU `onnxruntime` wheel beside the GPU one that chromadb and faster-whisper do not see).
   if (options.satisfied) {
     log(
-      `${options.what || "packages"} already installed (${options.satisfied.length} packages, ${installedSizeMb(options.satisfied)} MB on disk); pip not run`,
+      `${options.what || "packages"} already installed (${countText(options.satisfied.length, "package")}, ${installedSizeMb(options.satisfied)} MB on disk); pip not run`,
     );
     return true;
   }
@@ -1553,7 +1558,7 @@ function hashedKernelInstall(extra, options = {}) {
   const house = prefetchWheelhouse(report, tables, dir);
   if (house) {
     methods.unshift({
-      label: `wheels fetched in parallel (${house.count} files, SHA-256 checked)`,
+      label: `wheels fetched in parallel (${countText(house.count, "file")}, SHA-256 checked)`,
       args: [
         ...base,
         "--no-index",

@@ -45,11 +45,19 @@ function gitChangedSync(root, timeout = 15000) {
     .slice(0, 500);
 }
 
-/** { commit, branch, changed }; all empty when there is no checkout. */
+/**
+ * { commit, branch, changed }. A Git checkout is measured with git. A folder without .git (updated from a downloaded
+ * archive by scripts/update-root-archive.cjs) has the commit its last archive carried on the shared record, so a build
+ * names it `<12 hex>-<UTC>` instead of `nogit-...`; with no record everything stays empty.
+ */
 function gitStateSync(root) {
   const head = updateRecord.readHead(root);
-  if (!head.commit) return { commit: "", branch: "", changed: [] };
-  return { ...head, changed: gitChangedSync(root) };
+  if (head.commit) return { ...head, changed: gitChangedSync(root) };
+  const record = updateRecord.readRecord(root);
+  if (/^[0-9a-f]{40}$/i.test(record.sourceCommit)) {
+    return { commit: record.sourceCommit, branch: record.branch, changed: [] };
+  }
+  return { commit: "", branch: "", changed: [] };
 }
 
 /** updateRecord.makeBuildInfo with the changed list measured by git. */

@@ -51,6 +51,6 @@ describe("countableNow", () => {
     const lines = notices.summaryLines(two, {
       env: { ...env("3"), FRIDAY_SUMMARY_OWNER: "setup" },
     });
-    expect(lines.join("\n")).toContain("1 item(s) open");
+    expect(lines.join("\n")).toContain("1 item open");
   });
 });

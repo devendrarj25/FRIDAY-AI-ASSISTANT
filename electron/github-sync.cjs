@@ -1689,11 +1689,20 @@ async function checkUpdate(root, override = {}) {
  * The ordered official addresses of a source archive of a tag or commit: a saved token reads the API zipball first,
  * then github.com and codeload without it; no token reads github.com, codeload (no API quota), then the API.
  */
-function sourceArchiveSources(cfg, ref) {
+function sourceArchiveSources(cfg, ref, opts = {}) {
   const repo = cfg.repo;
-  const ghUrl = `https://github.com/${repo}/archive/${/^[a-f0-9]{40}$/i.test(ref) ? "" : "refs/tags/"}${tagPath(ref)}.zip`;
-  const codeload = `https://codeload.github.com/${repo}/zip/${/^[a-f0-9]{40}$/i.test(ref) ? "" : "refs/tags/"}${tagPath(ref)}`;
-  const apiZip = `${API}/repos/${repo}/zipball/${tagPath(ref)}`;
+  const isCommit = /^[a-f0-9]{40}$/i.test(ref);
+  // A branch name (scripts/update-root.cjs, a folder without .git) lives under refs/heads/; a tag under refs/tags/.
+  const kind = isCommit ? "" : opts.branch ? "refs/heads/" : "refs/tags/";
+  const hosts = {
+    web: "https://github.com",
+    codeload: "https://codeload.github.com",
+    api: API,
+    ...(opts.hosts || {}),
+  };
+  const ghUrl = `${hosts.web}/${repo}/archive/${kind}${tagPath(ref)}.zip`;
+  const codeload = `${hosts.codeload}/${repo}/zip/${kind}${tagPath(ref)}`;
+  const apiZip = `${hosts.api}/repos/${repo}/zipball/${tagPath(ref)}`;
   return cfg.token
     ? [
         { url: apiZip, token: cfg.token },
