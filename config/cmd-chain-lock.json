@@ -1,21 +1,21 @@
 {
   "note": "SHA-256 of every file of the Windows CMD chain (npm run setup, doctor, build:win), line endings normalised. The list is the one AGENTS.md names in its Windows CMD chain section. Dormant by owner policy: enforced is false, so nothing is checked. To re-lock, run: node scripts/workflow-lock.cjs --cmd-chain --write, then set enforced to true.",
-  "enforced": false,
+  "enforced": true,
   "files": {
-    "scripts/build-pipeline.cjs": "f2999c388960ec37af6ed14e3ba8aeb27e04fdc629a83dc9240a71551302bba9",
-    "scripts/build-windows.cmd": "2944007134cab5e7a3d8f51759fb84310ba403c221d8f9cf6a2d449695b3ccfe",
-    "scripts/check-environment.cjs": "5f8c4fe2dd7686a7ba4fbb8cdd78dc9c7d7863b449cc7d8116f190bce7ad35b0",
+    "scripts/build-pipeline.cjs": "7f6fe6ef185ae5411544929a83354cbda9b28cd34c0a7e7880917bb47cf3ac30",
+    "scripts/build-windows.cmd": "11a0802dd070a57a2cc9599a0fc4d9341fc971e0b863b54bd43fd5b96fe54762",
+    "scripts/check-environment.cjs": "5cb67b56aafa73c68484eecb40a792750e96c4bd2977d172a7154c935e84acb7",
     "scripts/console-bar.cjs": "b76d858785bdad824d2a69a79263b05c5643ffd9820d1ffc48c9646f96db5c1c",
-    "scripts/doctor.cjs": "11c45020ad0ad63b7e0b2c2b39c86f811124aab4d8b96c624e53177463950b45",
-    "scripts/download-board.cjs": "c957c72acfc6af43c53e65b67ae02c0f507fa75c287edb274c24583c726df72f",
-    "scripts/electron-pack.cjs": "d4e785bc841867b07cdee3ce5ac98e9562b62a880a4963120202fecce281d488",
-    "scripts/ensure-electron.cjs": "716ca241f3b9e9338567766e5345d84e235727d53f6178f862a8a247d1861a40",
-    "scripts/live-console.cjs": "c57f117de60672a9fc45c6ee81068e4570337c9c68d53ed6920d8c13ae4fbeb2",
-    "scripts/prefetch-models.cjs": "f469394940c4abf1bf62a697aa8e4230fe77bd799efea081384e5c4a8352a7d8",
-    "scripts/prefetch-toolkit.cjs": "339e7e0787accc5bd6e5afb6fd611de513ee8019e968bf910653e4c06817ef3c",
-    "scripts/setup-python.cjs": "bb4859d2234ddea13330968defeb61788b6edd326e252d6c7302abfae7c0d0af",
-    "scripts/setup-windows.ps1": "91fec031eb0ae8065dab1d32a55b9250a85949fbd8b368780314c1789a0ac4e8",
-    "scripts/stage-toolchain.cjs": "1720ccbba8deb01c5e4a6a1474468c4c32bc182873a620a27176d734725dd5b0",
-    "scripts/verify-build.cjs": "b50270397005a0a71e537f9a16670605f7b03e20afd2ecc39d8187f97e5bb7a0"
+    "scripts/doctor.cjs": "46566047fe040551a3fde33ccb7cebeecc6f22c3d83630115eab567c0df801d6",
+    "scripts/download-board.cjs": "4f451a65288363fa9b807d7bed975873b8f2039f3f87cb6cc85d7ac85d3ce585",
+    "scripts/electron-pack.cjs": "2aabd453d695ded353ce46ec54a8c536b9198f2e68e45575806eae5aeb44209b",
+    "scripts/ensure-electron.cjs": "86c4fde0130140130a1f96198fc16c7652bf8b104ea748b47fe6e29b89ffd0be",
+    "scripts/live-console.cjs": "b5083c3318071c3225f825d3a8a465783e1af8fa0cdbd48b910a518605e5b8c8",
+    "scripts/prefetch-models.cjs": "5d4c0d22b90038bb838d1c6fedf5d421fd128a353305d21c8b3a1fb23bfa4906",
+    "scripts/prefetch-toolkit.cjs": "17b5c7bdb231c00273d5284d401804c7b8fd73bfb6dd5f45999bd48ecd5739cc",
+    "scripts/setup-python.cjs": "c725d274e93ed2f8a1fcb7166f7b178d70bb352ed55c0414a7b011f80abd8ea1",
+    "scripts/setup-windows.ps1": "5c1f5c84a51d8590d85e1e57cdf7da5e4e90c21f5ddbdfd31908d9b9d5157555",
+    "scripts/stage-toolchain.cjs": "d99e0913020711b6bb7f962fbf81378ef5e104323812bd96739a4235e97c3746",
+    "scripts/verify-build.cjs": "162e57236c6a1274da7cae8fa4a0a5648df73a6130703b842e1bbea435771ae5"
   }
 }

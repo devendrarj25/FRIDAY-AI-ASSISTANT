@@ -1488,6 +1488,27 @@ describe("update:root archive route: owner folders get nothing, packages and not
     expect(r3.text).toMatch(/node_modules was missing/);
   });
 
+  it("npm ci is skipped when the lock stamp of setup names the lockfile in the folder, even if the hidden lock record disagrees", async () => {
+    const root = newRoot();
+    installedLock(root, "0.9.0");
+    const zip = zipAt(zipOf("1.0.0", SHA1, { "package-lock.json": lockOf("1.0.0") }));
+    // Setup recorded the exact lockfile the archive carries: the packages are current by its own definition.
+    const stamp = crypto.createHash("sha256").update(lockOf("1.0.0")).digest("hex");
+    write(root, "node_modules/.friday-lock-sha", `${stamp}\n`);
+    const r = await run(root, { source: undefined, zip }, offline);
+    expect(r.code, r.text).toBe(0);
+    expect(r.calls).toEqual([]);
+    expect(r.text).toMatch(/KEPT\s+npm packages/);
+  });
+
+  it("the comparing line accounts for every file: protected and owner-folder files are named, not dropped", async () => {
+    const root = newRoot();
+    const zip = zipAt(zipOf("1.0.0", SHA1, { ".env": "FROM-ARCHIVE=1" }));
+    const r = await run(root, { source: undefined, zip }, offline);
+    expect(r.code, r.text).toBe(0);
+    expect(r.text).toMatch(/\d+ new, \d+ to replace, \d+ already the same.*, 1 protected/);
+  });
+
   it("a lockfile you changed locally (setup's newest packages) is kept, saved, and does not trigger npm ci", async () => {
     const root = newRoot();
     installedLock(root, "1.0.0");

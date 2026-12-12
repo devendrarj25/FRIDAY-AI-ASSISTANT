@@ -718,7 +718,9 @@ class DownloadBoard {
     if (!this.tty) {
       const text = this.rowText(row);
       if (text) this.logOnce(id, text);
-      this.logOverall();
+      // A file already on disk only repeats what its row says: the overall line waits until the board is whole.
+      const total = this.total();
+      if (!row.present || total.done + total.failed >= total.count) this.logOverall();
     } else {
       this.draw(true);
     }

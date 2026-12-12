@@ -237,6 +237,15 @@ function repairProgram({ root, appDir = "App", isBusy = () => false }) {
   };
 }
 
+/** The coloured console of an interactive run; null (plain lines) when this is not one or the module is not beside this file. */
+function liveConsole() {
+  try {
+    return require("./update-console.cjs").create();
+  } catch {
+    return null;
+  }
+}
+
 const defaults = () => ({
   out: (line) => process.stdout.write(`${line}\n`),
   platform: process.platform,
@@ -274,6 +283,14 @@ function askYesDefault(question) {
 async function updateApp(argv, deps = {}) {
   const d = { ...defaults(), ...deps };
   const options = Array.isArray(argv) ? parseArgs(argv) : argv;
+  // A real colour console gets the coloured head, spinner, download bar and DONE rows (scripts/update-console.cjs); a test
+  // that injects `out` keeps the plain lines.
+  const ui = deps.out || options.fromApp || options.jsonEvents ? null : (deps.ui ?? liveConsole());
+  if (ui) {
+    d.out = ui.write;
+    const askHidden = d.askHidden;
+    d.askHidden = (question) => ui.quiet(() => askHidden(question));
+  }
   const say = (text) =>
     String(text)
       .split("\n")
@@ -281,7 +298,10 @@ async function updateApp(argv, deps = {}) {
         d.out(table.say(scrub(line), { prefix: at === 0 ? table.PREFIX : "" })),
       );
   const finish = (code, message, extra = {}) => {
-    if (message) say(message);
+    if (ui) ui.endStep(code === 0, code);
+    if (message && ui && code === 0) {
+      ui.message(table.say(scrub(message), { prefix: table.PREFIX }), true);
+    } else if (message) say(message);
     return { code, message: message || "", ...extra };
   };
   if (options.error) return finish(EXIT.REFUSED, options.error);
@@ -289,8 +309,10 @@ async function updateApp(argv, deps = {}) {
     d.out(HELP);
     return { code: EXIT.OK, message: "" };
   }
-  const step = (n, text) => say(`update ${n}/${TOTAL_STEPS}  ${text}`);
-  const ask = d.askYes || (d.canAsk ? askYesDefault : async () => false);
+  const step = (n, text) =>
+    ui ? ui.step(n, TOTAL_STEPS, text) : say(`update ${n}/${TOTAL_STEPS}  ${text}`);
+  const askPlain = d.askYes || (d.canAsk ? askYesDefault : async () => false);
+  const ask = ui ? (question) => ui.quiet(() => askPlain(question)) : askPlain;
   const confirm = async (question) => (options.yes ? true : ask(question));
 
   const root = resolveRoot(options, d.scriptDir);
@@ -547,6 +569,7 @@ async function updateApp(argv, deps = {}) {
       // ---- 4 download
       step(4, `Downloading ${asset.name}`);
       let lastShown = -1;
+      const dl = ui ? ui.download({ id: asset.name, approxBytes: asset.bytes || 0 }) : null;
       const blockmap =
         (check.assets || []).find((a) => a.name === `${asset.name}.blockmap`) || null;
       const staged = await githubSync.downloadInstaller({
@@ -566,6 +589,7 @@ async function updateApp(argv, deps = {}) {
         onProgress: (info) => {
           const percent = Number(info && info.percent);
           if (!Number.isFinite(percent)) return;
+          if (dl) return dl.progress(info);
           const bucket = Math.floor(percent / 25) * 25;
           if (bucket > lastShown) {
             lastShown = bucket;
@@ -573,6 +597,15 @@ async function updateApp(argv, deps = {}) {
           }
         },
       });
+      if (dl) {
+        dl.finish({
+          ok: Boolean(staged && staged.ok),
+          bytes: (staged && staged.bytes) || 0,
+          sha: Boolean(staged && staged.ok && staged.verified === true),
+          note:
+            staged && staged.ok ? "" : String((staged && staged.error) || "failed").slice(0, 80),
+        });
+      }
       if (!staged || !staged.ok) {
         return {
           code: staged && staged.cancelled ? EXIT.CANCELLED : EXIT.FAILED,
