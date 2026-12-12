@@ -49,6 +49,9 @@ const read = (root: string, rel: string) =>
   fs.readFileSync(path.join(root, ...rel.split("/")), "utf8");
 
 // A stand-in git that records its environment, then runs the real one (built here, not a script file of the repository).
+// The three tests that put a `sh` wrapper in front of git, or set git's own test knob for another owner, need a POSIX
+// machine (Windows git is not a script and checks owners by SID): they skip visibly there.
+const posix = process.platform !== "win32";
 const SHEBANG = `#${"!"}/bin/sh`;
 
 let n = 0;
@@ -194,77 +197,87 @@ describe("a private repository is read with the owner's token through the enviro
     expect(clean).not.toContain("user:pw");
   });
 
-  it("git gets the header in its environment; the token is in no argument, no .git/config, no record, no event, no result", async () => {
-    const bin = path.join(w.base, "bin");
-    const log = path.join(w.base, "git-env.log");
-    fs.mkdirSync(bin);
-    const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
-    fs.writeFileSync(
-      path.join(bin, "git"),
-      `${SHEBANG}\necho "ARGS $*" >> "${log}"\nenv | grep '^GIT_CONFIG' | sed 's/^/ENV /' >> "${log}"\nexec "${realGit}" "$@"\n`,
-      { mode: 0o755 },
-    );
-    const oldPath = process.env["PATH"];
-    process.env["PATH"] = `${bin}${path.delimiter}${oldPath}`;
-    try {
-      w.push(() => write(w.seed, "src/new.txt", "new\n"));
-      const events: unknown[] = [];
-      const r = await run({ token: TOKEN, fromApp: true, onEvent: (e: unknown) => events.push(e) });
-      expect(r.code).toBe(0);
-      const logged = fs.readFileSync(log, "utf8");
-      const basic = Buffer.from(`x-access-token:${TOKEN}`).toString("base64");
-      const at = Number.parseInt(process.env["GIT_CONFIG_COUNT"] ?? "0", 10) || 0;
-      expect(logged).toContain(`ENV GIT_CONFIG_COUNT=${at + 2}`);
-      expect(logged).toContain(`ENV GIT_CONFIG_KEY_${at}=http.https://github.com/.extraheader`);
-      expect(logged).toContain(`ENV GIT_CONFIG_VALUE_${at}=Authorization: Basic ${basic}`);
-      expect(logged).toContain(`ENV GIT_CONFIG_KEY_${at + 1}=credential.helper`);
-      expect(logged).toContain(`ENV GIT_CONFIG_VALUE_${at + 1}=\n`);
-      const args = logged
-        .split("\n")
-        .filter((l) => l.startsWith("ARGS"))
-        .join("\n");
-      expect(args).not.toContain(TOKEN);
-      expect(args).not.toContain(basic);
-      for (const where of [
-        read(w.root, ".git/config"),
-        JSON.stringify(events),
-        JSON.stringify(r),
-        fs.readFileSync(path.join(w.root, "system", "update-record.json"), "utf8"),
-      ]) {
-        expect(where).not.toContain(TOKEN);
-        expect(where).not.toContain(basic);
+  it.skipIf(!posix)(
+    "git gets the header in its environment; the token is in no argument, no .git/config, no record, no event, no result",
+    async () => {
+      const bin = path.join(w.base, "bin");
+      const log = path.join(w.base, "git-env.log");
+      fs.mkdirSync(bin);
+      const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+      fs.writeFileSync(
+        path.join(bin, "git"),
+        `${SHEBANG}\necho "ARGS $*" >> "${log}"\nenv | grep '^GIT_CONFIG' | sed 's/^/ENV /' >> "${log}"\nexec "${realGit}" "$@"\n`,
+        { mode: 0o755 },
+      );
+      const oldPath = process.env["PATH"];
+      process.env["PATH"] = `${bin}${path.delimiter}${oldPath}`;
+      try {
+        w.push(() => write(w.seed, "src/new.txt", "new\n"));
+        const events: unknown[] = [];
+        const r = await run({
+          token: TOKEN,
+          fromApp: true,
+          onEvent: (e: unknown) => events.push(e),
+        });
+        expect(r.code).toBe(0);
+        const logged = fs.readFileSync(log, "utf8");
+        const basic = Buffer.from(`x-access-token:${TOKEN}`).toString("base64");
+        const at = Number.parseInt(process.env["GIT_CONFIG_COUNT"] ?? "0", 10) || 0;
+        expect(logged).toContain(`ENV GIT_CONFIG_COUNT=${at + 2}`);
+        expect(logged).toContain(`ENV GIT_CONFIG_KEY_${at}=http.https://github.com/.extraheader`);
+        expect(logged).toContain(`ENV GIT_CONFIG_VALUE_${at}=Authorization: Basic ${basic}`);
+        expect(logged).toContain(`ENV GIT_CONFIG_KEY_${at + 1}=credential.helper`);
+        expect(logged).toContain(`ENV GIT_CONFIG_VALUE_${at + 1}=\n`);
+        const args = logged
+          .split("\n")
+          .filter((l) => l.startsWith("ARGS"))
+          .join("\n");
+        expect(args).not.toContain(TOKEN);
+        expect(args).not.toContain(basic);
+        for (const where of [
+          read(w.root, ".git/config"),
+          JSON.stringify(events),
+          JSON.stringify(r),
+          fs.readFileSync(path.join(w.root, "system", "update-record.json"), "utf8"),
+        ]) {
+          expect(where).not.toContain(TOKEN);
+          expect(where).not.toContain(basic);
+        }
+      } finally {
+        process.env["PATH"] = oldPath;
       }
-    } finally {
-      process.env["PATH"] = oldPath;
-    }
-  });
+    },
+  );
 
-  it("without a token nothing is added to git's environment, and GITHUB_TOKEN in the environment is never used", async () => {
-    const bin = path.join(w.base, "bin2");
-    const log = path.join(w.base, "git-env2.log");
-    fs.mkdirSync(bin);
-    const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
-    fs.writeFileSync(
-      path.join(bin, "git"),
-      `${SHEBANG}\nenv | grep -E '^(GIT_CONFIG|GITHUB_TOKEN|GH_TOKEN)' | sed 's/^/ENV /' >> "${log}"\nexec "${realGit}" "$@"\n`,
-      { mode: 0o755 },
-    );
-    const oldPath = process.env["PATH"];
-    process.env["PATH"] = `${bin}${path.delimiter}${oldPath}`;
-    process.env["GITHUB_TOKEN"] = "ghp_from_the_environment";
-    try {
-      w.push(() => write(w.seed, "src/new.txt", "new\n"));
-      expect((await run({ fromApp: true })).code).toBe(0);
-      // git inherits the environment as it is (the owner's own), but FRIDAY adds no header and no empty helper line
-      const seen = fs.readFileSync(log, "utf8");
-      expect(seen).not.toContain("Authorization");
-      expect(seen).not.toContain("x-access-token");
-      expect(seen).not.toMatch(/GIT_CONFIG_VALUE_\d+=Authorization/);
-    } finally {
-      process.env["PATH"] = oldPath;
-      delete process.env["GITHUB_TOKEN"];
-    }
-  });
+  it.skipIf(!posix)(
+    "without a token nothing is added to git's environment, and GITHUB_TOKEN in the environment is never used",
+    async () => {
+      const bin = path.join(w.base, "bin2");
+      const log = path.join(w.base, "git-env2.log");
+      fs.mkdirSync(bin);
+      const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+      fs.writeFileSync(
+        path.join(bin, "git"),
+        `${SHEBANG}\nenv | grep -E '^(GIT_CONFIG|GITHUB_TOKEN|GH_TOKEN)' | sed 's/^/ENV /' >> "${log}"\nexec "${realGit}" "$@"\n`,
+        { mode: 0o755 },
+      );
+      const oldPath = process.env["PATH"];
+      process.env["PATH"] = `${bin}${path.delimiter}${oldPath}`;
+      process.env["GITHUB_TOKEN"] = "ghp_from_the_environment";
+      try {
+        w.push(() => write(w.seed, "src/new.txt", "new\n"));
+        expect((await run({ fromApp: true })).code).toBe(0);
+        // git inherits the environment as it is (the owner's own), but FRIDAY adds no header and no empty helper line
+        const seen = fs.readFileSync(log, "utf8");
+        expect(seen).not.toContain("Authorization");
+        expect(seen).not.toContain("x-access-token");
+        expect(seen).not.toMatch(/GIT_CONFIG_VALUE_\d+=Authorization/);
+      } finally {
+        process.env["PATH"] = oldPath;
+        delete process.env["GITHUB_TOKEN"];
+      }
+    },
+  );
 
   it("the advice for a refused fetch tells the app user to save a token in Settings, the CMD user to sign in", () => {
     const stderr =
@@ -282,21 +295,24 @@ describe("a private repository is read with the owner's token through the enviro
 });
 
 describe("a folder git does not trust", () => {
-  it("is explained, offers the one command, and is not misreported as 'no remote' or a network failure", async () => {
-    process.env["GIT_TEST_ASSUME_DIFFERENT_OWNER"] = "1";
-    try {
-      const r = await run({ fromApp: true });
-      expect(r.code).toBe(2);
-      expect(r.needsTrust).toBe(true);
-      expect(r.text).toMatch(/does not trust this folder/);
-      expect(r.text).toMatch(/safe\.directory/);
-      expect(r.text).not.toMatch(/no remote named origin/);
-      const status = await upd.rootStatus(w.root);
-      expect(status.needsTrust).toBe(true);
-    } finally {
-      delete process.env["GIT_TEST_ASSUME_DIFFERENT_OWNER"];
-    }
-  });
+  it.skipIf(!posix)(
+    "is explained, offers the one command, and is not misreported as 'no remote' or a network failure",
+    async () => {
+      process.env["GIT_TEST_ASSUME_DIFFERENT_OWNER"] = "1";
+      try {
+        const r = await run({ fromApp: true });
+        expect(r.code).toBe(2);
+        expect(r.needsTrust).toBe(true);
+        expect(r.text).toMatch(/does not trust this folder/);
+        expect(r.text).toMatch(/safe\.directory/);
+        expect(r.text).not.toMatch(/no remote named origin/);
+        const status = await upd.rootStatus(w.root);
+        expect(status.needsTrust).toBe(true);
+      } finally {
+        delete process.env["GIT_TEST_ASSUME_DIFFERENT_OWNER"];
+      }
+    },
+  );
 
   it("a missing remote is still said as such, and any other git failure is reported as git says it", async () => {
     git(w.root, "remote", "remove", "origin");
@@ -498,11 +514,11 @@ describe("Cancel, branches and status", () => {
   });
 
   it("Windows long paths: a path that would not fit in the snapshot copy is refused before anything changes", async () => {
-    w.push(() => write(w.seed, `src/${"a".repeat(180)}/${"b".repeat(60)}.txt`, "x\n"));
+    w.push(() => write(w.seed, `src/${"a".repeat(80)}/${"b".repeat(50)}.txt`, "x\n"));
     const head = git(w.root, "rev-parse", "HEAD");
     const r = await run(
       {},
-      { longPath: async (input: { longest: number }) => (input.longest > 250 ? "too long" : "") },
+      { longPath: async (input: { longest: number }) => (input.longest > 150 ? "too long" : "") },
     );
     expect(r.code).toBe(2);
     expect(r.text).toBe(r.text);
