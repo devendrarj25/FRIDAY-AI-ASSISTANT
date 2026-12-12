@@ -136,6 +136,8 @@ function buildCatalog({
       inputSchema:
         tool.inputSchema && typeof tool.inputSchema === "object" ? tool.inputSchema : null,
       annotations: tool.annotations || null,
+      outputSchema:
+        tool.outputSchema && typeof tool.outputSchema === "object" ? tool.outputSchema : null,
       risk: riskOf(tool, { trustReadOnly }),
       descHash: descHash(tool),
       schemaHash: schemaHash(tool),

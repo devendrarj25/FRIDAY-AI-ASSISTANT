@@ -17,7 +17,11 @@ import { describeUserMood } from "./comfort";
 import { describeIntentMemory } from "./intent-memory";
 import { describeFridayBehaviour, identity } from "./identity";
 import { describeDisks } from "./pc-awareness";
+import { describeFromDocs, describeSelfModel, whereIs } from "./self-model";
 import { describeSelfReport, inspectSelfComplete, proposeSourceFix } from "./self-diagnosis";
+import { governance } from "../self/governance";
+import { coveringTests, parseReadRootAsk, readRootAction } from "../self/own-work";
+import { searchSource } from "../self/maintenance-bridge";
 
 export type SelfTopic =
   | "fix-self"
@@ -31,7 +35,14 @@ export type SelfTopic =
   | "shortcuts"
   | "decision"
   | "purpose"
-  | "about";
+  | "about"
+  | "components"
+  | "root-map"
+  | "last-actions"
+  | "unverified"
+  | "where-is"
+  | "how-works"
+  | "read-root";
 
 export type SelfAnswer = { text: string } | { resolve: () => Promise<string> };
 
@@ -86,12 +97,76 @@ const RULES: [SelfTopic, RegExp][] = [
   ],
 ];
 
+/* Questions about her own parts, folders, last actions and documents. Each reads the self-model, or her own documents. */
+const SELF_ANCHOR = String.raw`(?:friday|you|your|yours|tum|tumhare|tumhari|tumhara|aapke|aapki|apne|apni|तुम्हारे|तुम्हारी|तुम्हारा|आपके|आपकी)`;
+const MODEL_RULES: [SelfTopic, RegExp][] = [
+  [
+    "components",
+    new RegExp(
+      String.raw`\b(?:what|which|list|show|batao|dikhao)\b.*\b(?:components?|subsystems?|parts|engines?|modules?)\b.*\b${SELF_ANCHOR}|\b${SELF_ANCHOR}\b.*\b(?:components?|subsystems?|parts)\b|\bwhat are you (?:made|built) (?:of|from)\b|\btum kin cheezon se bani\b|कौन\s*से\s*(?:घटक|हिस्से)`,
+      "iu",
+    ),
+  ],
+  [
+    "root-map",
+    new RegExp(
+      String.raw`\b(?:folder|directory)\s+(?:map|structure|layout)\b|\bproject\s+(?:structure|layout)\b|\bwhat(?:'s| is) in ${SELF_ANCHOR}\s+(?:root|folders?|directories)\b|\b${SELF_ANCHOR}\s+folders?\s+(?:kaun|kya|list|map)\b`,
+      "iu",
+    ),
+  ],
+  [
+    "last-actions",
+    new RegExp(
+      String.raw`(?!.*\b(?:learn\w*|seekh\w*|sikh\w*)\b)\b(?:what|kya)\b.*\b(?:did|have|ne|kiya)\b.*\b(?:you|tumne)\b.*\b(?:last|just|abhi|recently|pichhle|kiya)\b|\b(?:last|recent|latest|pichhle)\s+(?:actions?|tasks?|work|kaam)\b|\btumne abhi kya kiya\b|\bwhat have you been doing\b`,
+      "iu",
+    ),
+  ],
+  [
+    "unverified",
+    new RegExp(
+      String.raw`\bwhat(?:'s| is| are)?\s+(?:still\s+)?(?:unverified|not verified|unproven|untested)\b|\b(?:known|open)\s+gaps?\b|\bkya\s+verify\s+nahi\b|\b${SELF_ANCHOR}\b.*\b(?:gaps?|limitations?|unverified)\b`,
+      "iu",
+    ),
+  ],
+  [
+    "where-is",
+    new RegExp(
+      String.raw`\bwhere\b.+\b(?:in|inside|within)\b.*\b${SELF_ANCHOR}\s*(?:code|source|app|project|repo|folders?)?\b|\b${SELF_ANCHOR}\s+(?:code|source|project|repo)\b.*\b(?:where|kahan|kidhar)\b|\bwhich file\b.*\b(?:handles?|does|has|implements?|owns?)\b|\b(?:code|source|file)\s+(?:me|mein)\b.*\b(?:kahan|kidhar)\b`,
+      "iu",
+    ),
+  ],
+  [
+    "how-works",
+    new RegExp(
+      String.raw`\bhow (?:does|do|is)\b.+\b(?:work|decided|chosen|routed|stored|remembered|verified)\b.*\b${SELF_ANCHOR}\b|\bhow do you (?:work|decide|route|remember|learn|choose)\b(?!.*\bmodels?\b)|\btum\s+(?:kaise|kese)\s+(?:kaam|decide|yaad)\b|\b${SELF_ANCHOR}\b.+\bkaise\s+(?:kaam|chalta|chalti)\b`,
+      "iu",
+    ),
+  ],
+];
+
+/** A question about herself is a sentence. The newer topics allow a longer one; a pasted document is still never scanned. */
+/** The topics read from the self-model or her documents: their text names this PC, so it is private. */
+export const SELF_MODEL_TOPICS: ReadonlySet<SelfTopic> = new Set<SelfTopic>([
+  "components",
+  "root-map",
+  "last-actions",
+  "unverified",
+  "where-is",
+  "how-works",
+]);
+
 const SELF_QUESTION_MAX = 300;
+const SELF_MODEL_QUESTION_MAX = 500;
 
 /** Which question about herself this is, or null when it is not one. */
 export function selfTopic(text: string): SelfTopic | null {
   const value = String(text || "");
   // A question about herself is a sentence. A pasted document is not one, and the patterns below should never scan it.
+  if (value.length > SELF_MODEL_QUESTION_MAX) return null;
+  // "let me read the folder D:\Notes": a request for read access, answered by filing one governance item.
+  if (parseReadRootAsk(value)) return "read-root";
+  // The new, narrower topics go first so the older broad patterns ("your folder", "your version") do not take their questions.
+  for (const [topic, pattern] of MODEL_RULES) if (pattern.test(value)) return topic;
   if (value.length > SELF_QUESTION_MAX) return null;
   for (const [topic, pattern] of RULES) if (pattern.test(value)) return topic;
   return null;
@@ -134,6 +209,42 @@ function describeAbout(text: string): string {
   ].join("\n\n");
 }
 
+/** Files "add this folder to the read roots" as one governance item (always asked below Full). Nothing is read here. */
+async function askReadRoot(text: string): Promise<string> {
+  const ask = parseReadRootAsk(text);
+  if (!ask)
+    return pick(text, "Kaunsa folder, poora path batao.", "Which folder? Give me the full path.");
+  const action = readRootAction(ask.folder, {
+    get: async () => {
+      const { kernelApi } = await import("../kernel-api");
+      const answer = await kernelApi.settings.get();
+      const roots = answer?.settings?.["read_roots"];
+      return Array.isArray(roots) ? roots.map(String) : [];
+    },
+    set: async (folders) => {
+      const { kernelApi } = await import("../kernel-api");
+      const done = await kernelApi.settings.set("read_roots", folders);
+      return {
+        ok: done?.["ok"] !== false,
+        ...(done?.["error"] ? { error: String(done["error"]) } : {}),
+      };
+    },
+  });
+  if ("refused" in action) {
+    return pick(
+      text,
+      `Ye folder main nahi khol sakti: ${action.refused}. Koi project ya documents folder batao.`,
+      `I cannot take that folder: ${action.refused}. Name a project or documents folder instead.`,
+    );
+  }
+  void governance.submit(action).catch(() => undefined);
+  return pick(
+    text,
+    "Maine ye request Approvals me daal di hai. Tumhari haan ke baad hi folder padhne ki list me judega (sirf padhna, likhna nahi), aur undo rahega.",
+    "I filed it in Approvals. The folder joins my read list only after you say yes (read only, never written), and it stays undoable.",
+  );
+}
+
 async function fixSelf(text: string): Promise<string> {
   const report = await inspectSelfComplete();
   const lines = [describeSelfReport(report)];
@@ -141,6 +252,25 @@ async function fixSelf(text: string): Promise<string> {
   if (!fixable.length) return lines.join("\n\n");
   const filed = fixable.map((problem) => proposeSourceFix(problem));
   const fresh = filed.filter((row) => row.queued).length;
+  // The tests that would cover the files named in the findings, found by the read-only source search.
+  const files = fixable.flatMap(
+    (problem) => problem.detail.match(/[\w./-]+\.(?:ts|tsx|cjs|py)\b/g) ?? [],
+  );
+  if (files.length) {
+    const covered = await coveringTests(files.slice(0, 6), async (query, under) => {
+      const found = await searchSource(query, { limit: 20, under });
+      return found.ok ? found.matches.map((match) => match.path) : [];
+    }).catch(() => null);
+    if (covered?.tests.length) {
+      lines.push(
+        pick(
+          text,
+          `Badlav se pehle ye tests chalenge: ${covered.tests.slice(0, 4).join(", ")}.`,
+          `Before any change I would run these covering tests: ${covered.tests.slice(0, 4).join(", ")}.`,
+        ),
+      );
+    }
+  }
   lines.push(
     pick(
       text,
@@ -149,6 +279,18 @@ async function fixSelf(text: string): Promise<string> {
     ),
   );
   return lines.join("\n\n");
+}
+
+async function describeWhere(text: string): Promise<string> {
+  const rows = await whereIs(text);
+  if (!rows.length) {
+    return pick(
+      text,
+      "Mujhe apne source ya documents me iska pata nahi mila, aur main andaza nahi lagaungi. Desktop app me mai apna source padh sakti hoon.",
+      "I found no match in my own folders, pages, documents or source, and I will not guess. I can search my source only from the desktop app.",
+    );
+  }
+  return ["Found in my own project (read-only):", ...rows.map((row) => `• ${row}`)].join("\n");
 }
 
 /** The answer for a topic: plain text, or one live read that resolves to text. */
@@ -178,5 +320,19 @@ export function answerSelf(topic: SelfTopic, text: string): SelfAnswer {
       return { text: describePurpose(text) };
     case "about":
       return { text: describeAbout(text) };
+    case "components":
+      return { resolve: () => describeSelfModel("components capabilities") };
+    case "root-map":
+      return { resolve: () => describeSelfModel("folders structure") };
+    case "last-actions":
+      return { resolve: () => describeSelfModel("last actions") };
+    case "unverified":
+      return { resolve: () => describeFromDocs("unverified known gaps next priorities") };
+    case "where-is":
+      return { resolve: () => describeWhere(text) };
+    case "how-works":
+      return { resolve: () => describeFromDocs(text) };
+    case "read-root":
+      return { resolve: () => askReadRoot(text) };
   }
 }

@@ -404,3 +404,13 @@ Question: how should FRIDAY run local and cloud models together, one after anoth
 
 Not verified: every number (idle times, caps, margins, hedge floor) is a proposal; real cloud providers, VRAM and Windows load times were not measured.
 
+
+## Model fleet, turn needs and role preference (2026-12-12)
+
+- **Fleet snapshot.** `src/lib/friday/brain/fleet-snapshot.ts` is a read-only view over the model registry, models engine, live health and runner status. It carries no key, token, endpoint or home folder. A model digest is built only for a turn that cannot reach a cloud model.
+- **Class.** Local models are free. A cloud model is free only with official evidence (`electron/model-access.cjs`); paid and unknown-cost models are never offered as an answer to "which is best" and stay hidden until paid access is on. A retired provider (GitHub Models, retired 2026-07-30) never counts as free.
+- **Turn needs.** `inferTurnNeeds()` adds vision, tools, a window and a spoken-turn latency target to the routing contract only from facts the turn shows. The router treats the window as a preference, so no turn is left without a model because of it.
+- **Engine data.** The window and abilities a running engine reports (Ollama `/api/show`; OpenAI-compatible and provider metadata already in `resolveCapabilities`) are declared evidence. The name heuristic `contextKFor` is the last resort and is marked `inferred`.
+- **Preference.** The per-job choice is the Task routing store, now also settable from chat. It reorders inside the pool the firewalls and the cost policy produced and never promotes a paid or unknown-cost model.
+
+Research for this section is recorded in `docs/FRIDAY_FEATURES.md`, "Model fleet and routing research (2026-12-12)".

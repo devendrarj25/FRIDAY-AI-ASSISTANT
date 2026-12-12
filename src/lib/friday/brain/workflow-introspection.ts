@@ -24,6 +24,8 @@ import { knownConnectors } from "../connectors";
 import { preferences } from "../preferences";
 import { privacy } from "../privacy";
 import { attentionWindowSeconds } from "../attention-window";
+import { runtimeSnapshot } from "../capability-runtime";
+import { runnerLine, visibleRunners, type GovernorStatusWithRunners } from "../runner-status";
 
 export type WorkflowSnapshot = {
   providers: { id: string; name: string; connected: boolean }[];
@@ -33,6 +35,8 @@ export type WorkflowSnapshot = {
   routeMode: string;
   pinned: string[];
   localModels: { id: string; label: string; ready: boolean }[];
+  /** One line per model runner the desktop reported (state, what is loaded). Absent before it reports. */
+  runners?: string[];
   voice: {
     wakeWord: string;
     handsFree: boolean;
@@ -125,6 +129,14 @@ export async function workflowSnapshot(): Promise<WorkflowSnapshot> {
     localModels: models
       .filter((m) => m.type === "local")
       .map((m) => ({ id: m.id, label: m.label, ready: m.available })),
+    runners: (() => {
+      try {
+        const status = runtimeSnapshot().status as GovernorStatusWithRunners | null;
+        return visibleRunners(status).map((row) => `${row.name}: ${runnerLine(row)}`);
+      } catch {
+        return [];
+      }
+    })(),
     voice: {
       wakeWord: prefs?.voice.wakeWord || "friday",
       handsFree,
@@ -164,6 +176,7 @@ export function renderWorkflow(state: WorkflowSnapshot): string {
     readyLocal.length
       ? `3. Local models ready on this PC: ${readyLocal.map((m) => m.label).join(", ")}.`
       : "3. No local model is installed and ready right now.",
+    state.runners?.length ? `   Runners: ${state.runners.join("; ")}.` : "",
     state.cloudModelProviders.length
       ? `4. Cloud providers whose key really answered: ${state.cloudModelProviders.join(", ")}.`
       : "4. No cloud provider is currently reachable with a verified key.",

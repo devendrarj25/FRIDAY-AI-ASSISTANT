@@ -4725,7 +4725,7 @@ function planChatRoute({ request, prompt, candidates, wanted, routeMode, routing
       isResident: (model) =>
         model?.meta?.providerId === "ollama" && model?.meta?.modelName
           ? residentModelTag(model.meta.modelName)
-          : model?.meta?.resident === true,
+          : model?.meta?.resident === true || residentInRunner(model),
       health: providerHealth,
       hardware: routingHardwareFacts(),
       paid: {
@@ -8363,14 +8363,16 @@ ipcMain.handle("models:heal", (_e, request = {}) => {
     note: "No dead models are recorded.",
   };
 });
-ipcMain.handle("models:preview-route", async (_e, prompt) => {
+ipcMain.handle("models:preview-route", async (_e, prompt, intentHint) => {
   const text = String(prompt || "").slice(0, 4000);
   let models = routableCache.models;
   if (!Array.isArray(models) || models.length === 0) {
     const fresh = await refreshRoutable(false);
     models = fresh?.models || [];
   }
-  const preview = modelRouter.previewRoute(models, text);
+  const preview = modelRouter.previewRoute(models, text, {
+    intentHint: typeof intentHint === "string" ? intentHint.slice(0, 24) : "",
+  });
   const plan = preview.plan || {};
   return {
     task: preview.judged?.task || "unknown",
@@ -9569,6 +9571,20 @@ function capabilityWiringNow() {
  * capability wiring; its status joins `governor:status` as `runners`, its rows join the Doctor.
  */
 let runnerManager = null;
+
+/** A local model another runner (LM Studio, llama.cpp, ...) reports as loaded, from the runner manager's last read. */
+function residentInRunner(model) {
+  try {
+    const runner = model?.meta?.providerId;
+    const id = model?.meta?.modelName;
+    if (!runner || !id || !runnerManager) return false;
+    return runnerManager
+      .status()
+      .resident.some((row) => row.runner === runner && row.id === id && row.state === "ready");
+  } catch {
+    return false;
+  }
+}
 function runnersNow() {
   if (runnerManager) return runnerManager;
   const { createRunnerManager } = require("./runner-manager.cjs");
@@ -9579,6 +9595,7 @@ function runnersNow() {
       keepAliveFor: (role) => residency.keepAliveFor(role),
       kernel: { ready: () => kernelReady },
       speech: stt,
+      userData: () => keyStoreRoot(),
     }),
     governor,
     facts: () => routingHardwareFacts(),
@@ -9836,6 +9853,17 @@ ipcMain.handle("system:reliability", async () => {
     });
   return reliabilityJob;
 });
+// PC inventory (electron/pc-inventory.cjs): installed software, running apps with listening ports, and peripherals.
+// Read-only, names and counts only, cached inside the module. `force` re-reads once; it never starts a timer.
+let pcInventoryOwner = null;
+const pcInventory = () => (pcInventoryOwner ??= require("./pc-inventory.cjs").createPcInventory());
+ipcMain.handle("system:software", (_event, force) =>
+  pcInventory().software({ force: force === true }),
+);
+ipcMain.handle("system:apps", (_event, force) => pcInventory().apps({ force: force === true }));
+ipcMain.handle("system:peripherals", (_event, force) =>
+  pcInventory().peripherals({ force: force === true }),
+);
 ipcMain.handle("system:open-security", () => {
   const { openWindowsSecurity } = require("./hardware.cjs");
   return { ok: openWindowsSecurity() };
@@ -14008,6 +14036,133 @@ ipcMain.handle("connectors:phone-confirm", async (_e, id, values) => {
   return result;
 });
 
+/**
+ * What the MCP desk server is built from: the desktop's own owners, passed in, never a second copy. Every dep is read-only
+ * or goes through the same gate as an in-app call (authorizeToolCall). The server stays off until the owner turns it on,
+ * and then listens on the loopback only (electron/mcp-server.cjs handleDesk).
+ */
+function mcpDeskDeps() {
+  const trimRows = (rows) => (Array.isArray(rows) ? rows.slice(0, 200) : []);
+  return {
+    invokeKernel: async (kernelName, args) => {
+      const inner = args && typeof args.arguments === "object" ? args.arguments : args || {};
+      const verdict = await authorizeToolCall(String(kernelName), inner);
+      if (!verdict.allowed) return { ok: false, error: verdict.reason, denied: true };
+      return kernelRequest("tool.exec", {
+        name: String(kernelName),
+        args: inner,
+        ...(verdict.authorization ? { authorization: verdict.authorization } : {}),
+      });
+    },
+    doctor: async () => {
+      Reflect.has(toolchain, "run");
+      const result = await diagnostics.runDiagnostics(diagnosticsContext(), { deep: false });
+      return {
+        rows: trimRows(result?.checks).map((row) => ({
+          id: String(row.id || ""),
+          label: String(row.label || ""),
+          state: String(row.status || ""),
+          detail: String(row.detail || "").slice(0, 200),
+        })),
+      };
+    },
+    search: (query) => fridayBrowser.search(String(query || ""), { limit: 8 }),
+    browserRead: (args) => fridayBrowser.open(String(args?.url || ""), { maxChars: 20000 }),
+    sandbox: async ({ language, source }) => {
+      const root = getWorkspaceRoot();
+      const outcome = await sandbox.runIsolated({
+        root,
+        code: source,
+        language: language === "python" ? "python" : "node",
+        allowNetwork: false,
+      });
+      return { ok: outcome.ok === true, stdout: String(outcome.output || "").slice(0, 20000) };
+    },
+    models: async ({ paidAccess } = {}) => {
+      const rows = trimRows((await refreshRoutable(false)).models).map((row) => ({
+        id: String(row.canonicalModelId || row.id),
+        local: row.kind === "local",
+        access: modelAccess.coarseAccess(row.accessRecord),
+        vision: row.supportsVision === true,
+        tools: row.supportsTools === true,
+        contextK: row.contextK ?? null,
+        ready: row.status === "ready",
+      }));
+      // The billing firewall: paid and unknown-cost models stay hidden until the owner turned paid access on.
+      return {
+        models: paidAccess ? rows : rows.filter((row) => row.local || row.access === "free"),
+      };
+    },
+    awareness: {
+      self: async () => {
+        const structure = readJsonSafe(path.join(mcpAppRoot(), "config", "project-structure.json"));
+        let kernelUp = false;
+        try {
+          kernelUp = Boolean(kernelReady);
+        } catch {
+          kernelUp = false;
+        }
+        return {
+          product: "FRIDAY",
+          version: productVersion(),
+          packaged: app.isPackaged,
+          portable: Boolean(PORTABLE_RUN),
+          root: "<FRIDAY root>",
+          kernelReady: kernelUp,
+          folders: structure?.trees ?? null,
+          note: "Pages and the rulebook are read by the in-app brain; this is the desktop's view.",
+        };
+      },
+      capabilities: async () => {
+        const status = capabilityWiring ? capabilityWiring.status() : { built: false };
+        return { loaded: status };
+      },
+      pc: async () => {
+        const facts = routingHardwareFacts() || {};
+        const inv = pcInventory();
+        const [software, apps] = await Promise.all([inv.software({}), inv.apps({})]);
+        const os = require("node:os");
+        return {
+          os: { platform: process.platform, release: os.release(), arch: process.arch },
+          hardware: {
+            cpuClass: facts.cpuClass ?? null,
+            gpus: (facts.gpus || []).map((gpu) => ({
+              name: gpu.name,
+              vendor: gpu.vendor,
+              vramGb: gpu.vramGb,
+            })),
+            ramGb: facts.ramGb ?? null,
+            ramFreeGb: facts.ramFreeGb ?? null,
+            diskFreeGb: facts.diskFreeGb ?? null,
+            npu: facts.npu === true,
+          },
+          // Counts only: the names of installed and running programs are not sent to a client.
+          installedPrograms: software?.supported ? (software.apps || []).length : null,
+          runningPrograms: apps?.supported ? (apps.apps || []).length : null,
+          measured: Boolean(software?.supported),
+        };
+      },
+      models: async ({ paidAccess } = {}) => mcpDeskDeps().models({ paidAccess }),
+      catalog: async () => require("./mcp-awareness.cjs").listCatalog(mcpAppRoot()),
+    },
+  };
+}
+
+/** Where agents, skills, tools, modules and workflows live: resources when packaged, the checkout in development. */
+function mcpAppRoot() {
+  return app.isPackaged ? process.resourcesPath : app.getAppPath();
+}
+
+function readJsonSafe(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+app.on("will-quit", () => mcpServer.stopDesk());
+
 function mcpLauncherSpec() {
   const launched = mcpPaths.resolveLauncher({
     packaged: app.isPackaged,
@@ -14018,7 +14173,12 @@ function mcpLauncherSpec() {
   return {
     command: launched.command,
     args: [launched.script],
-    env: { ...launched.env, FRIDAY_MCP_TOKEN: "<paste the token FRIDAY shows once>" },
+    // The port and install secret exist only while the owner has the server on (the launcher stays idle without them).
+    env: {
+      ...launched.env,
+      ...mcpServer.deskLauncherEnv(),
+      FRIDAY_MCP_TOKEN: "<paste the token FRIDAY shows once>",
+    },
     launcher: launched,
   };
 }
@@ -14048,7 +14208,12 @@ ipcMain.handle("mcp:desk", async (_e, payload) => {
       workspace: getWorkspaceRoot(),
     });
   }
-  return mcpServer.handleDesk(body, { workspace: getWorkspaceRoot() });
+  return mcpServer.handleDesk(body, {
+    workspace: getWorkspaceRoot(),
+    deps: mcpDeskDeps(),
+    paidAccess: billingPolicy.paidUnlocked(billingState()).allowed === true,
+    fetchImpl: (url, init) => fetch(url, { signal: AbortSignal.timeout(15_000), ...init }),
+  });
 });
 
 // ---- Startup orchestration (scan → services → verify → readiness) ----------

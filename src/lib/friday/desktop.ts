@@ -222,6 +222,32 @@ export type HardwareFacts = {
   health?: { level: "ok" | "tight" | "critical"; reasons: string[] };
 };
 
+/** What `electron/pc-inventory.cjs` reads: names, versions and counts only; never a path, serial, MAC or title. */
+export type PcInventoryBase = { supported: boolean; readAt: number; reason?: string };
+export type PcSoftwareReport = PcInventoryBase & {
+  apps: Array<{ name: string; version: string | null; publisher: string | null }>;
+  startApps: string[];
+};
+export type PcAppsReport = PcInventoryBase & {
+  apps: Array<{
+    name: string;
+    count: number;
+    memoryMb: number;
+    cpuSeconds: number;
+    hasWindow: boolean;
+  }>;
+  ports: Array<{ port: number; scope: "loopback" | "network"; process: string | null }>;
+};
+export type PcPeripheralsReport = PcInventoryBase & {
+  audio: string[];
+  displays: Array<{ width: number; height: number; primary: boolean }>;
+  devices: Array<{ class: string; count: number; names: string[] }>;
+  adapters: Array<{ name: string; description: string; status: string; speed: string | null }>;
+  /** Null when the driver query could not be read. */
+  driverErrors: Array<{ name: string; code: number }> | null;
+  unread?: string[];
+};
+
 /** Can this PC run a catalogue row (electron/engine-fit.cjs `classify`). */
 export type EngineFit = {
   state: "supported" | "limited" | "unsupported";
@@ -821,6 +847,9 @@ type DesktopApi = {
   hardwareFacts?: (
     force?: boolean,
   ) => Promise<{ ok: boolean; facts?: HardwareFacts; error?: string }>;
+  pcSoftware?: (force?: boolean) => Promise<PcSoftwareReport>;
+  pcApps?: (force?: boolean) => Promise<PcAppsReport>;
+  pcPeripherals?: (force?: boolean) => Promise<PcPeripheralsReport>;
   installerCatalog?: () => Promise<InstallerCatalog>;
   refreshInstallerCatalog?: () => Promise<InstallerRefreshResult>;
   adoptLocalBuilds?: () => Promise<InstallerAdoptResult>;

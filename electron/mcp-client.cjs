@@ -537,8 +537,61 @@ function mapTools(result) {
         tool?.inputSchema && typeof tool.inputSchema === "object" ? tool.inputSchema : null,
       annotations:
         tool?.annotations && typeof tool.annotations === "object" ? tool.annotations : null,
+      outputSchema:
+        tool?.outputSchema && typeof tool.outputSchema === "object" ? tool.outputSchema : null,
     }))
     .filter((tool) => tool.name);
+}
+
+const JSON_TYPES = {
+  string: (v) => typeof v === "string",
+  number: (v) => typeof v === "number" && Number.isFinite(v),
+  integer: (v) => Number.isInteger(v),
+  boolean: (v) => typeof v === "boolean",
+  object: (v) => v !== null && typeof v === "object" && !Array.isArray(v),
+  array: (v) => Array.isArray(v),
+  null: (v) => v === null,
+};
+
+/**
+ * A small, bounded check of a server's `structuredContent` against the `outputSchema` it declared: type, required keys,
+ * nested properties and array items, to a depth of 6. A schema keyword it does not know is not enforced (never a
+ * reason to drop output the server did not promise), and a mismatch only marks the result; it never loosens approval.
+ */
+function validateAgainstSchema(schema, value, depth = 0) {
+  if (!schema || typeof schema !== "object" || depth > 6) return null;
+  const types = Array.isArray(schema.type) ? schema.type : schema.type ? [schema.type] : [];
+  if (types.length && !types.some((t) => JSON_TYPES[t]?.(value) ?? true)) {
+    return `expected ${types.join(" or ")}`;
+  }
+  if (JSON_TYPES.object(value)) {
+    for (const key of Array.isArray(schema.required) ? schema.required : []) {
+      if (!(key in value)) return `missing "${String(key).slice(0, 40)}"`;
+    }
+    const props =
+      schema.properties && typeof schema.properties === "object" ? schema.properties : {};
+    for (const [key, sub] of Object.entries(props)) {
+      if (key in value) {
+        const why = validateAgainstSchema(sub, value[key], depth + 1);
+        if (why) return `${String(key).slice(0, 40)}: ${why}`;
+      }
+    }
+  }
+  if (Array.isArray(value) && schema.items && typeof schema.items === "object") {
+    for (const item of value.slice(0, 50)) {
+      const why = validateAgainstSchema(schema.items, item, depth + 1);
+      if (why) return `item: ${why}`;
+    }
+  }
+  return null;
+}
+
+/** `{ ok, reason }`: does a tool result's structuredContent match the declared outputSchema? No schema means ok. */
+function checkOutput(outputSchema, result) {
+  if (!outputSchema || result?.isError === true) return { ok: true, reason: "" };
+  if (result?.structuredContent === undefined) return { ok: true, reason: "" };
+  const reason = validateAgainstSchema(outputSchema, result.structuredContent);
+  return reason ? { ok: false, reason } : { ok: true, reason: "" };
 }
 
 async function listTools(session) {
@@ -964,6 +1017,8 @@ module.exports = {
   listPrompts,
   getPrompt,
   callTool,
+  checkOutput,
+  validateAgainstSchema,
   namespaceTools,
   rememberPins,
   refuseRemote,

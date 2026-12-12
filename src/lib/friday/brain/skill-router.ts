@@ -14,6 +14,8 @@
  * request in the Self Core panel.
  */
 
+import { shortlist } from "./intent-examples";
+import { routable } from "./lexicon";
 import { invokeSkill, listSkills, type SkillManifest } from "./skill-forge";
 import { turnDone, turnMark } from "./turn-timing";
 
@@ -120,6 +122,7 @@ export function skillIndex(skills: SkillManifest[]): SkillIndex {
  * overlaps a skill token — do not fall back to scoring the whole catalog.
  */
 export function candidateSkills(prompt: string, skills: SkillManifest[]): SkillManifest[] {
+  prompt = routable(prompt);
   const index = skillIndex(skills);
   const hits = new Set<number>();
   for (const token of words(prompt)) {
@@ -127,7 +130,11 @@ export function candidateSkills(prompt: string, skills: SkillManifest[]): SkillM
     if (!list) continue;
     for (const i of list) hits.add(i);
   }
-  return [...hits].map((i) => index.skills[i]!);
+  const found = [...hits].map((i) => index.skills[i]!);
+  return shortlist(prompt, found, (skill) => ({
+    name: skill.name,
+    text: `${skill.summary} ${(skill.triggers ?? []).join(" ")}`,
+  }));
 }
 
 const CONJUNCTION = /(?:\s(?:and|&|aur|plus)\s|\s*[,;]\s*)/i;
@@ -152,6 +159,7 @@ function hasPhrase(text: string, phrase: string): boolean {
  * otherwise the skill needs at least two of its distinctive words present.
  */
 export function scoreSkill(prompt: string, skill: SkillManifest): number {
+  prompt = routable(prompt);
   const text = prompt.toLowerCase();
   const name = skill.name.toLowerCase().trim();
   if (name.length >= 4 && text.includes(name)) return 1;
@@ -198,6 +206,7 @@ export function chooseSkills(
   skills: SkillManifest[],
   options: { limit?: number } = {},
 ): SkillManifest[] {
+  prompt = routable(prompt);
   const limit = Math.max(1, options.limit ?? MAX_SEQUENCE);
   const scored = scoredMatches(prompt, skills);
   if (!scored.length) return [];

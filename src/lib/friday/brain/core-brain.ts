@@ -58,9 +58,17 @@ import { consolidateEvent } from "../self/memory-consolidate";
 import { governance } from "../self/governance";
 import { learning } from "../self/learning-engine";
 import { readLocalState, restoreFromDisk, writeState } from "../persist";
-import { capabilityRegistry, type CapabilitySnapshot } from "./capability-registry";
+import {
+  capabilityRegistry,
+  suggestDisabledCapabilities,
+  type CapabilitySnapshot,
+  type InstalledCapability,
+} from "./capability-registry";
+import { listCapabilities } from "../capability-trees";
+import { mayOffer } from "../self/suggestion-feedback";
 import { describeLiveSelf, looksLikeSelfStatusQuestion } from "./app-guide";
-import { answerSelf, selfTopic } from "./self-questions";
+import { answerSelf, SELF_MODEL_TOPICS, selfTopic } from "./self-questions";
+import { SELF_FACTS_HEADER } from "./self-model";
 import { describeSkillValue, routeSkills as routeSkillsRaw } from "./skill-router";
 import { manageSkillsFromPrompt } from "./skill-manager";
 import { managePluginsFromPrompt, pluginWarnings } from "./plugin-manager";
@@ -109,6 +117,7 @@ import {
   type CognitiveAction,
   type ReasoningEffort,
 } from "./cognitive-route";
+import { installSlotResolvers } from "./slot-resolvers";
 import { finishCognitiveCycle, planCognitiveDepth, type CognitiveCycle } from "./cognitive-control";
 import {
   commitLocalAnswer,
@@ -128,6 +137,7 @@ import { observeTerminalState, terminalLookRequested } from "./terminal-observe"
 import { observeLogsState, logsLookRequested } from "./logs-observe";
 import { observeTasksState, tasksLookRequested } from "./tasks-observe";
 import { observeDoctorState, doctorLookRequested } from "./doctor-observe";
+import { pcFactsBlock } from "./apps-observe";
 import { observeInstallerState, installerLookRequested } from "./installer-observe";
 import { observeLibraryState, libraryLookRequested } from "./library-observe";
 import { observeProjectWorkspaceState, projectLookRequested } from "./project-workspace-observe";
@@ -239,6 +249,8 @@ export type Cognition = {
    * reflects that moment, so it is neither replayed from a saved card nor learned into one.
    */
   liveContext?: boolean;
+  /** The prompt carries this PC's private facts (hardware, software, apps): SENSITIVE, local models only. */
+  privateFacts?: boolean;
   /** Kinds of untrusted material the turn read (web, screen, file, connector, document, system). */
   untrustedKinds?: string[];
   /** Where the turn was spoken or typed. verify() reads it: a spoken answer carries no URL. */
@@ -305,6 +317,49 @@ const SPOKEN_NOTE_CHARS = 160;
 /** A note that changes the answer (a failure to name, a thing not to invent), not a trace line. */
 const ANSWER_SHAPING_NOTE =
   /failed|say so|not treating as fact|do not |did not ask|use only|contradict|unavailable|not live|nothing|not installed|waits for/i;
+
+/** The installed-pack index, read at most once a minute: a turn that matched nothing may look at it. */
+let installedCache: { at: number; items: InstalledCapability[] } | null = null;
+const INSTALLED_TTL_MS = 60_000;
+
+/**
+ * One note when a safe pack the owner has switched off would have done what he asked. It is a note for the
+ * answer, never an action: nothing is enabled, and a muted kind of suggestion says nothing. It shares the
+ * routers' deadline, so a slow bridge adds nothing to the turn.
+ */
+export async function offerDisabledCapability(
+  prompt: string,
+  runId: string,
+  read: () => Promise<InstalledCapability[]> = async () =>
+    ((await listCapabilities())?.items ?? []).map((item) => ({
+      id: item.id,
+      name: item.name,
+      description: item.description,
+      risk: item.risk,
+      enabled: item.enabled,
+      tree: item.tree,
+    })),
+  now = Date.now(),
+): Promise<string> {
+  if (prompt.trim().split(/\s+/).length < 3 || !mayOffer("capability", now)) return "";
+  if (!installedCache || now - installedCache.at > INSTALLED_TTL_MS) {
+    const items = await withDeadline(
+      read().catch(() => [] as InstalledCapability[]),
+      VOICE_ROUTER_DEADLINE_MS,
+      null as InstalledCapability[] | null,
+      { runId, stage: "capability-offer" },
+    );
+    if (!items) return "";
+    installedCache = { at: now, items };
+  }
+  const first = suggestDisabledCapabilities(prompt, installedCache.items, 1)[0];
+  if (!first) return "";
+  return `"${first.name}" is installed but switched off and could do this (${first.why}) — offer it in one short line and do not turn it on yourself; only the owner enables it`;
+}
+
+export function resetCapabilityOfferForTests(): void {
+  installedCache = null;
+}
 
 const capSpoken = (text: string, max: number): string =>
   text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
@@ -533,6 +588,14 @@ class CoreBrain {
           .join(", ")}. Use only these; do not invent a missing one.`,
       );
     }
+    const typed = understanding.resolvedIntent.resolved;
+    if (typed) {
+      notes.push(
+        typed.value
+          ? `the ${typed.kind} he named is "${typed.value}" (found in her own registry)`
+          : `the ${typed.kind} he named fits more than one: ${typed.candidates.join(", ")}; ask which, do not pick`,
+      );
+    }
     notes.push(`move: ${understanding.conversationalMove}`);
     const strategy = selectResponseStrategy({
       text: prompt,
@@ -714,6 +777,8 @@ class CoreBrain {
       kind,
       ambiguous: understanding.ambiguous,
       understandingConfidence: understanding.understandingConfidence,
+      goalCount: understanding.resolvedIntent.goals.length,
+      governed: understanding.resolvedIntent.autonomy === "governed",
     });
     notes.push(`cognitive: ${classified.klass} → ${classified.action} (${classified.reason})`);
     let deep = needsDeepFabric(prompt, understanding);
@@ -1451,7 +1516,10 @@ class CoreBrain {
         !connectorRuns.length &&
         !workflowRuns.length
       ) {
-        if (looksLikeAgentGap(prompt)) {
+        const offered = await offerDisabledCapability(prompt, markId);
+        if (offered) {
+          notes.push(offered);
+        } else if (looksLikeAgentGap(prompt)) {
           const draft = fileAgentGapDraft(prompt);
           notes.push(
             `no matching agent — filed agent-forge draft ${draft.id}; install waits for your approval`,
@@ -1513,9 +1581,20 @@ class CoreBrain {
     // Self-knowledge: when the question is about FRIDAY's own application,
     // capabilities, features, UI, or current working status, hand the model
     // the live registries instead of letting it guess.
+    let selfPrivate = false;
     if (SELF_HINTS.test(prompt) || looksLikeSelfStatusQuestion(prompt) || selfTopic(prompt)) {
       const topic = selfTopic(prompt);
       const direct = topic ? answerSelf(topic, prompt) : null;
+      // Her own parts, folders, last actions and documents are read from the self-model. They name paths and tasks of
+      // this PC, so they carry the SENSITIVE header and the turn stays local (brain-engine reads privateFacts).
+      if (topic && SELF_MODEL_TOPICS.has(topic) && direct && "resolve" in direct) {
+        const modelText = await direct.resolve().catch(() => "");
+        if (modelText.trim()) {
+          evidence = [evidence, `${SELF_FACTS_HEADER}\n${modelText}`].filter(Boolean).join("\n\n");
+          notes.push("self-model attached as SENSITIVE data: this turn stays on this PC");
+          selfPrivate = true;
+        }
+      }
       // What the owner's plugins noticed (warnings only) is part of FRIDAY's own status.
       const noticed = await pluginWarnings().catch(() => "");
       const facts = [
@@ -1529,6 +1608,16 @@ class CoreBrain {
         notes.push("answer from the live registries below, not from assumptions");
         evidence = [evidence, `FRIDAY live registries:\n${facts}`].filter(Boolean).join("\n\n");
       }
+    }
+
+    // This PC's hardware, software and running apps are private facts: when a question about them reaches the
+    // model, they carry the SENSITIVE header and the turn takes the local-only route (brain-engine reads privateFacts).
+    let privateFacts = selfPrivate;
+    const pcBlock = await pcFactsBlock(prompt).catch(() => "");
+    if (pcBlock) {
+      evidence = [evidence, pcBlock].filter(Boolean).join("\n\n");
+      notes.push("PC facts attached as SENSITIVE data: this turn stays on this PC");
+      privateFacts = true;
     }
 
     let control: CognitiveCycle | undefined;
@@ -1642,7 +1731,7 @@ class CoreBrain {
         claims,
         drafts,
       });
-      liveContext = tools.length > 0 || sources.length > 0 || systemContext;
+      liveContext = tools.length > 0 || sources.length > 0 || systemContext || privateFacts;
       notes.push(`cognitive control: ${control.publicNote}`);
       notes.push(`runtime: ${control.runtime.state} (${control.runtime.outcome})`);
       if (control.mind.line) notes.push(`mind: ${control.mind.line}`);
@@ -1703,7 +1792,7 @@ class CoreBrain {
       liveContext ||
       this.needsWeb(prompt) ||
       sources.length > 0;
-    const sensitive = looksSensitive(prompt);
+    const sensitive = looksSensitive(prompt) || privateFacts;
     let localMind: LocalMindDecision = {
       skipModel: false,
       reply: null,
@@ -1818,6 +1907,7 @@ class CoreBrain {
       routeAction: classified.action,
       ...(options.surface ? { surface: options.surface } : {}),
       ...(liveContext ? { liveContext: true } : {}),
+      ...(privateFacts ? { privateFacts: true as const } : {}),
       ...(untrustedKinds.size ? { untrustedKinds: [...untrustedKinds] } : {}),
       ...(control ? { control } : {}),
       localMind,
@@ -2249,3 +2339,4 @@ class CoreBrain {
 }
 
 export const coreBrain = new CoreBrain();
+installSlotResolvers();

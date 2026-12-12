@@ -56,6 +56,37 @@ Read from the current specification, the SDK pages, and each client's own setup 
 | Gemini CLI config | geminicli.com/docs/tools/mcp-server/: `%USERPROFILE%\.gemini\settings.json` | ADOPT | `trust` stays false. | snippet `gemini-cli` |
 | Codex CLI config | developers.openai.com/codex/config-reference: `%USERPROFILE%\.codex\config.toml` | ADOPT | Keys are flat `mcp_servers` entries. A project file loads only when trusted. | snippet `codex-cli` |
 
+## Awareness resources and the live desk server
+
+A paired client with the `read` scope can read what FRIDAY knows about herself and this PC. All of it is read-only data, tagged `friday-local`, `instruction: false` and SENSITIVE (it describes this PC and stays on it), and scrubbed of user paths, e-mail addresses, phone numbers, key-looking text and secret-named fields before it leaves (`electron/mcp-awareness.cjs`, which keeps no list of its own and composes what the desktop owners pass in).
+
+| Resource and tool topic | What it holds | Scope |
+| --- | --- | --- |
+| `friday://self` | Product and version, packaged or portable, kernel state, the folder map from `config/project-structure.json`, shown relative to the FRIDAY root | `read` |
+| `friday://capabilities` | The kernel tool count, exposed tools by risk, the withheld tools with the reason, and the MCP tool names | `read` |
+| `friday://pc` | OS, CPU class, GPU names and memory, RAM and disk figures, and counts of installed and running programs (never their names) | `read` and `files` |
+| `friday://models` | Models the router may use: local or cloud, free or paid class, vision, tools, context, ready. Paid and unknown-cost models stay hidden until paid access is on | `read` |
+| `friday://catalog` | Names of agents, skills, tools, modules and workflows (folder names, two levels, capped) | `read` |
+| `friday://doctor` | The Doctor rows when the desktop is connected, scrubbed; otherwise it says it was not checked | `read` |
+
+The tool `friday.awareness` with `topic` set to `self`, `capabilities`, `pc`, `models` or `catalog` answers the same bodies. A part that is not wired or fails answers `not read` and never a guess.
+
+The desk server is built from the desktop's own owners: the kernel gate (`authorizeToolCall` then `tool.exec`), Doctor diagnostics, the browser search and page reader, the isolated sandbox, and the model board. It stays off until the owner turns it on. Turning it on opens one listener on `127.0.0.1` with an OS-chosen port and puts the port and install secret into the launcher environment (`FRIDAY_MCP_PORT`, `FRIDAY_MCP_INSTALL`); turning it off, panic and quitting FRIDAY close it. The model-asking tool `friday.ask` is not connected, because the chat brain runs in the page and not in the main process.
+
+Protocol 2026-07-28 runs beside the older handshake: `server/discover` before pairing, per-request `_meta` version negotiation, `resultType`, `ttlMs` and `cacheScope` on list and read results (`tools/list` caches for 60 s), a code-point sorted tool list so the order is the same on every PC, and `ping` and `logging/setLevel` refused only in 2026. The client re-reads a server's catalog on `notifications/tools/list_changed`, keeps a declared `outputSchema`, and marks a result whose `structuredContent` does not match it (`schemaMismatch`). A server's annotations only make policy stricter.
+
+Registry discovery is data. The desk action `registry-search` reads the official MCP Registry on request and returns candidates (name, description, version, status, https remotes) marked untrusted and not installable. Nothing is added or started from it; the owner adds a server through the normal connector flow with the start command shown first.
+
+### Research records, 2026-12-12
+
+| Idea | Source | Decision | Reason | Where |
+| --- | --- | --- | --- | --- |
+| 2026-07-28 changelog: deterministic `tools/list`, `ttlMs` and `cacheScope` on list and read results, `server/discover`, `ping` and `logging/setLevel` removed | [changelog](https://modelcontextprotocol.io/specification/2026-07-28/changelog), fetched | ADAPT | Built beside the 2025-11-25 handshake; the tasks extension and MRTR retries are not built. | `electron/mcp-server.cjs` |
+| Security best practices: exact start command consent, scrubbed child environment, SSRF guard, no token passthrough | [security best practices](https://modelcontextprotocol.io/specification/latest/basic/security_best_practices), already applied; page not re-read this pass | ADOPT | Existing guards stay; the registry reader refuses non-https and local remotes. | `electron/mcp-protocol.cjs`, `electron/mcp-servers.cjs` |
+| Tool annotations are untrusted hints | [tools spec 2025-06-18](https://modelcontextprotocol.io/specification/2025-06-18/server/tools) | ADOPT | A read-only hint counts only for a server the owner trusts; the stricter reading wins. | `electron/mcp-tool-index.cjs` |
+| MCP Registry as read-only discovery | [registry](https://registry.modelcontextprotocol.io/v0/servers), response shape fetched; licence and status policy unverified | ADAPT | Candidates are data, never installed. | `discoverRegistry` |
+| Windows agentic connectors with per-tool privilege and audit identity | learn.microsoft.com agentic security, search snippet only | unverified | Not read; the existing per-client scopes and audit stay. | not built |
+
 ## The client: servers started as the work needs
 
 Any number of servers, custom or built in, are rows in `config/mcp-servers.json` (`electron/mcp-servers.cjs`): id, name, transport (stdio or loopback HTTP), command and args, folder, plain environment values, the names of secret variables, permissions, allow list, `stateful`, start time limit, call time limit, `maxConcurrent`, `samplingAllowed`, `trustReadOnly`, `enabled`. `autostart` is always false: nothing starts at boot and nothing starts to show a list. The old MCP connector is the first row, read from its own stored fields (nothing is copied). Secret values (an API key in a server's environment, an HTTP bearer) go to the secret store (`electron/credentials.cjs`, safeStorage) as `mcp.<id>.env.<NAME>` and `mcp.<id>.bearer`, never to the file, a log or a result.
@@ -83,6 +114,7 @@ Protocol `2026-07-28`. Kernel tools in the risk table: 79.
 | Tool | Risk | Scopes |
 | --- | --- | --- |
 | `friday.ask` | safe | read |
+| `friday.awareness` | safe | read |
 | `friday.browser.act` | exec | exec, browser |
 | `friday.browser.read` | safe | read, browser |
 | `friday.calendar.list` | safe | read |
@@ -165,6 +197,11 @@ Resources:
 - `friday://activity`
 - `friday://thread/recent`
 - `friday://tasks`
+- `friday://self`
+- `friday://capabilities`
+- `friday://pc`
+- `friday://models`
+- `friday://catalog`
 - `friday://memory/{id}`
 - `friday://workspace/{path}`
 - `friday://docs/{name}`

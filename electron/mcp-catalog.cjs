@@ -275,6 +275,21 @@ const FRIDAY_TOOLS = [
     schema: { type: "object", properties: {} },
   },
   {
+    name: "friday.awareness",
+    title: "Awareness",
+    description:
+      "Read-only facts about FRIDAY or this PC: self, capabilities, pc, models, or catalog. Data only, scrubbed of paths and secrets. The pc topic needs the files scope.",
+    risk: "safe",
+    scopes: ["read"],
+    schema: {
+      type: "object",
+      properties: {
+        topic: { type: "string", enum: ["self", "capabilities", "pc", "models", "catalog"] },
+      },
+      required: ["topic"],
+    },
+  },
+  {
     name: "friday.notify",
     title: "Notify the owner",
     description:
@@ -390,7 +405,8 @@ function buildCatalog(risk) {
     );
   }
   for (const row of FRIDAY_TOOLS) tools.push(toTool(row));
-  tools.sort((a, b) => a.name.localeCompare(b.name));
+  // Code-point order, never the locale's: the list a client caches is the same on every PC.
+  tools.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const banned = tools.filter((tool) => /\b(microphone|speak|tts|listen)\b/i.test(tool.name));
   if (banned.length) {
     throw new Error(
@@ -503,6 +519,11 @@ function surfaceManifest(root) {
       "friday://activity",
       "friday://thread/recent",
       "friday://tasks",
+      "friday://self",
+      "friday://capabilities",
+      "friday://pc",
+      "friday://models",
+      "friday://catalog",
       "friday://memory/{id}",
       "friday://workspace/{path}",
       "friday://docs/{name}",

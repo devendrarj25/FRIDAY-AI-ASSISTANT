@@ -12,6 +12,13 @@
  */
 
 import { readLocalState, restoreFromDisk, writeState } from "../persist";
+import {
+  argumentHash,
+  bindApproval,
+  consumeApproval,
+  revalidateApproval,
+  type ApprovalGrant,
+} from "./run-receipt";
 
 /** How much FRIDAY may do on her own before asking. */
 export type ApprovalLevel =
@@ -306,3 +313,87 @@ class AutonomyStore {
 }
 
 export const autonomy = new AutonomyStore();
+
+/**
+ * Delegated authority for one named self-fix, Full autonomy only.
+ *
+ * Full is the owner's own choice in the app: it may stage a reversible change without a per-action prompt. This
+ * is the bound on that: a grant names one goal and one set of files, lasts a short time, and covers exactly the
+ * steps check, apply and verify, once each and in that order. Every step is re-checked right before it runs
+ * through the same single-use binding the approvals use, so a changed file set or changed diff, an expired
+ * grant, or Stop everything refuses the step. A dial below Full never gets a grant: it keeps asking.
+ */
+export const FIX_STEPS = ["check", "apply", "verify"] as const;
+export type FixStep = (typeof FIX_STEPS)[number];
+export const FIX_GRANT_DEFAULT_MS = 10 * 60_000;
+export const FIX_GRANT_MAX_MS = 30 * 60_000;
+
+export type DelegatedGrant = {
+  goal: string;
+  target: string;
+  expiresAt: number;
+  steps: Record<FixStep, ApprovalGrant>;
+};
+
+export function issueDelegatedGrant(input: {
+  goal: string;
+  /** The change itself (its diff or file list), bound by hash so a swapped change is refused. */
+  payload: string;
+  paths: readonly string[];
+  level: ApprovalLevel;
+  halted: boolean;
+  now: number;
+  ttlMs?: number;
+}): { ok: true; grant: DelegatedGrant } | { ok: false; reason: string } {
+  if (input.halted) return { ok: false, reason: "halted" };
+  if (input.level !== "full") return { ok: false, reason: "needs Full autonomy" };
+  const goal = input.goal.trim().slice(0, 160);
+  if (!goal) return { ok: false, reason: "no named goal" };
+  if (!input.paths.length) return { ok: false, reason: "no files named" };
+  const ttl = Math.min(Math.max(input.ttlMs ?? FIX_GRANT_DEFAULT_MS, 1_000), FIX_GRANT_MAX_MS);
+  const target = [...input.paths].sort().join("|");
+  const bind = (step: FixStep) =>
+    bindApproval({
+      taskId: goal,
+      action: `fix:${step}`,
+      args: input.payload,
+      target,
+      dataClass: "own-source",
+      risk: "reversible",
+      now: input.now,
+      approver: "owner-dial-full",
+      ttlMs: ttl,
+    });
+  return {
+    ok: true,
+    grant: {
+      goal,
+      target,
+      expiresAt: input.now + ttl,
+      steps: { check: bind("check"), apply: bind("apply"), verify: bind("verify") },
+    },
+  };
+}
+
+/** Spends one step of a grant. Pure: returns the grant to keep. Stop everything wins over a live grant. */
+export function spendGrantStep(
+  grant: DelegatedGrant,
+  step: FixStep,
+  current: { now: number; halted: boolean; payload: string; paths: readonly string[] },
+): { ok: true; grant: DelegatedGrant } | { ok: false; reason: string } {
+  if (current.halted) return { ok: false, reason: "halted" };
+  const index = FIX_STEPS.indexOf(step);
+  for (const earlier of FIX_STEPS.slice(0, index)) {
+    if (!grant.steps[earlier].used) return { ok: false, reason: `${earlier} has not run yet` };
+  }
+  const verdict = revalidateApproval(grant.steps[step], current.now, {
+    action: `fix:${step}`,
+    target: [...current.paths].sort().join("|"),
+    argumentHash: argumentHash(current.payload),
+  });
+  if (!verdict.ok) return { ok: false, reason: verdict.reason };
+  return {
+    ok: true,
+    grant: { ...grant, steps: { ...grant.steps, [step]: consumeApproval(grant.steps[step]) } },
+  };
+}

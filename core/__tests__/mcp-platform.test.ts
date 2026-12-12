@@ -172,7 +172,7 @@ describe("MCP server speaks both eras", () => {
     const page = await mcp.handleMessage(row, rpc(5, "tools/list", approved.token));
     expect(page.result.tools.length).toBe(proto.PAGE_SIZE);
     expect(page.result.nextCursor).toBeTruthy();
-    expect(page.result.ttlMs).toBe(0);
+    expect(page.result.ttlMs).toBe(60_000);
     expect(page.result.cacheScope).toBe("private");
     const rest = await mcp.handleMessage(
       row,

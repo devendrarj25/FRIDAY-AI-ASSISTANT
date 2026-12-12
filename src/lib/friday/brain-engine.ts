@@ -58,7 +58,7 @@ import {
 import { askFriday, canAsk } from "./ask";
 import { scrubSecrets } from "./self/run-receipt";
 import { parseModelRequest, type NamedModel, type NamedProvider } from "./brain/model-request";
-import { taskPreference } from "./brain/task-routing";
+import { inferTurnNeeds, taskPreference } from "./brain/task-routing";
 import { modelRegistry as usageRegistry } from "./model-registry";
 import {
   createRoutingContract,
@@ -69,6 +69,7 @@ import {
   normaliseRouteMode,
   resolveLiveRoute,
   type LiveRoute,
+  type RoutingRequirements,
   type ModelRoutingContract,
 } from "./model-routing-contract";
 import { models } from "./models-engine";
@@ -332,6 +333,8 @@ export function withRoutingDefaults(options: {
   routeMode?: string;
   routingContract?: ModelRoutingContract;
   routingSurface?: "voice" | "chat";
+  /** What this turn itself needs (see `inferTurnNeeds`). Merged only into a contract built here. */
+  needs?: RoutingRequirements;
 }): {
   extra?: string;
   modelIds?: string[];
@@ -357,6 +360,9 @@ export function withRoutingDefaults(options: {
         task: "chat",
         qualityTarget: snapshot.qualityTarget,
         strategy: snapshot.strategy,
+        ...(options.needs && Object.keys(options.needs).length
+          ? { requirements: options.needs }
+          : {}),
       });
     }
   } catch {
@@ -999,6 +1005,17 @@ function personaAnswer(
     system: "System check done.",
     memory: "Noted — that is in my memory now.",
     install: "I checked the official sources for that.",
+    // The awareness and operations categories reuse the lead of the nearest older one: no new wording.
+    "self-app": "On it.",
+    "pc-hardware": "System check done.",
+    "pc-software": "System check done.",
+    "apps-running": "System check done.",
+    "local-runner": "System check done.",
+    "local-model": "I checked the official sources for that.",
+    "cloud-provider": "I checked the official sources for that.",
+    "files-and-root": "On it.",
+    "fix-repair": "Here is what I'd change in the code.",
+    settings: "On it.",
     chat: "On it.",
   };
   const lines = [
@@ -2212,6 +2229,8 @@ class BrainStore {
       ownerText?: string;
       /** The caller already judged this turn SENSITIVE: it takes the private route (local only). */
       turnSensitive?: boolean;
+      /** Facts only the caller knows about the turn: it carries an image, or it drives tools. Sets what the model must be able to do. */
+      turnNeeds?: { hasImage?: boolean; toolDriven?: boolean };
       /**
        * A single-use token from `preApprove(command)`: the owner confirmed this exact command out loud, so the
        * run's own approval is not asked a second time on screen.
@@ -2251,7 +2270,17 @@ class BrainStore {
     const named = promptRouting(prompt, rawOptions);
     const surface = resolveSurface(rawOptions.routingSurface);
     const withTask = named ?? taskRoutingFor(prompt, rawOptions, surface);
-    const options = withRoutingDefaults(withTask ? { ...rawOptions, ...withTask } : rawOptions);
+    const needs = inferTurnNeeds({
+      prompt,
+      surface,
+      contextChars: (rawOptions.ownerText?.length ?? 0) + (rawOptions.extra?.length ?? 0),
+      hasImage: rawOptions.turnNeeds?.hasImage === true,
+      toolDriven: rawOptions.turnNeeds?.toolDriven === true,
+    }).requirements;
+    const options = withRoutingDefaults({
+      ...(withTask ? { ...rawOptions, ...withTask } : rawOptions),
+      needs,
+    });
     const text = prompt.trim();
     const carry = {
       ...(rawOptions.turnId ? { turnId: rawOptions.turnId } : {}),
@@ -2845,7 +2874,8 @@ class BrainStore {
       prompt: text,
     });
     const ownerText = screened.ownerText;
-    const turnSensitive = options.turnSensitive === true || screened.sensitive;
+    const turnSensitive =
+      options.turnSensitive === true || screened.sensitive || cognition.privateFacts === true;
     if (turnSensitive) {
       this.privateRuns.set(run.id, ownerText);
       if (this.privateRuns.size > 16)

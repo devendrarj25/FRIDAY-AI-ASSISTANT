@@ -11,6 +11,7 @@
  * + dryRun instead.
  */
 
+import { routable } from "./lexicon";
 import { considerCollaboration } from "./multi-model";
 import {
   listWorkflowPacks,
@@ -167,6 +168,7 @@ export function candidateWorkflows(
   prompt: string,
   workflows: WorkflowPackManifest[],
 ): WorkflowPackManifest[] {
+  prompt = routable(prompt);
   const index = workflowIndex(workflows);
   const hits = new Set<number>();
   for (const token of lookupTokens(prompt)) {
@@ -178,6 +180,7 @@ export function candidateWorkflows(
 }
 
 export function scoreWorkflow(prompt: string, item: WorkflowPackManifest): number {
+  prompt = routable(prompt);
   const text = prompt.toLowerCase();
   const name = item.name.toLowerCase().trim();
   if (name.length >= 4 && text.includes(name)) return 1;
@@ -261,6 +264,7 @@ function uniqueTake(
 }
 
 export function wantsParallelWorkflows(prompt: string): boolean {
+  prompt = routable(prompt);
   return PARALLEL.test(prompt);
 }
 
@@ -275,6 +279,7 @@ export function chooseWorkflows(
   workflows: WorkflowPackManifest[],
   options: { limit?: number } = {},
 ): WorkflowPackManifest[] {
+  prompt = routable(prompt);
   const limit = Math.max(1, options.limit ?? MAX_SEQUENCE);
   const scored = scoredMatches(prompt, workflows);
   if (!scored.length) return [];
