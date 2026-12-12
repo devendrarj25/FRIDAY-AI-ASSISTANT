@@ -8,6 +8,8 @@ import { FridayOrb } from "@/components/friday/FridayOrb";
 import { NotificationCenter } from "@/components/friday/NotificationCenter";
 import { ModeSwitchView } from "@/components/friday/mode-switch-view";
 import { useNetwork } from "@/lib/friday/use-network";
+import { createOnceToggle } from "@/lib/friday/once-toggle";
+import { readLocalState } from "@/lib/friday/persist";
 import { cn } from "@/lib/utils";
 
 /**
@@ -23,18 +25,23 @@ import { cn } from "@/lib/utils";
 // switch is drawn meanwhile (a click during that moment loads the engine and then toggles).
 const TitleModeSwitch = lazy(() => import("@/components/friday/TitleModeSwitch"));
 
+// The saved mode is read from the light persistence module so the switch draws the right side while the engine loads.
+// One click is in flight at a time: a second click during the load does not toggle back.
+const toggleWhenLoaded = createOnceToggle(() =>
+  import("@/lib/friday/assistant-mode").then((m) => m.assistantMode.toggle()),
+);
+
 function ModeSwitchPending() {
+  const savedAuto = readLocalState<string>("friday.assistant.mode") !== "manual";
   return (
     <ModeSwitchView
-      auto={false}
+      auto={savedAuto}
       listening={false}
       error=""
       status=""
       heard=""
       pending
-      onToggle={() =>
-        void import("@/lib/friday/assistant-mode").then((m) => m.assistantMode.toggle())
-      }
+      onToggle={toggleWhenLoaded}
     />
   );
 }

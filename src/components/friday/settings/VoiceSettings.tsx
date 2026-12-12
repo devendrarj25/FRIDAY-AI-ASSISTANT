@@ -77,6 +77,7 @@ import {
   removeVoiceModel,
   selectVoiceModel,
   speakSample,
+  speechBlockedReason,
   updateVoiceModel,
   resetToBestVoice,
 } from "@/lib/friday/voice-library";
@@ -675,8 +676,9 @@ export function VoiceSettings() {
             size="sm"
             variant="outline"
             onClick={() => {
-              if (assistantMode.getSnapshot().mode !== "auto") {
-                toast.error("FRIDAY speaks only in Auto mode");
+              const blocked = speechBlockedReason();
+              if (blocked) {
+                toast.error(blocked);
                 return;
               }
               const tuning = activeVoiceSettings();
@@ -776,8 +778,9 @@ function LocalVoicePicker() {
   const canPreview = state.kind === "ready" && autoMode;
   const hintId = "local-voice-preview-hint";
   const preview = (style: LocalVoiceStyle) => {
-    if (assistantMode.getSnapshot().mode !== "auto") {
-      toast.error("FRIDAY speaks only in Auto mode");
+    const blocked = speechBlockedReason();
+    if (blocked) {
+      toast.error(blocked);
       return;
     }
     const tuning = activeVoiceSettings();
@@ -1044,8 +1047,9 @@ function VoiceLibraryPanel() {
                   size="sm"
                   variant="outline"
                   onClick={() => {
-                    if (assistantMode.getSnapshot().mode !== "auto") {
-                      toast.error("FRIDAY speaks only in Auto mode");
+                    const blocked = speechBlockedReason();
+                    if (blocked) {
+                      toast.error(blocked);
                       return;
                     }
                     if (

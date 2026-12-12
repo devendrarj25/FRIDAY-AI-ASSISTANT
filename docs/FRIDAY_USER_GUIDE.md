@@ -98,7 +98,7 @@ The Manual chat has three sizes. Pick them with **1 | 2 | 3** in the conversatio
 
 1. **Compact:** the full FRIDAY graphic and the last four messages.
 2. **Expanded:** every message in a taller area, with the graphic shrunk so nothing overlaps.
-3. **Full chat:** no graphic. Saved chats sit in a rail on the left (open or closed as you left it) and the conversation is centred. Each message has Copy, code has Copy code, and the newest answer has Regenerate. Scroll up to read and following stops; **Jump to latest** brings it back. Selecting text while a reply streams holds the view still.
+3. **Full chat:** no graphic. Saved chats sit in a rail on the left (open or closed as you left it) and the conversation is centred. Each message has Copy, code has Copy code, the newest answer has Regenerate (it sends the same turn again, with its files and chosen models), and your newest typed message has Edit and resend. Your open chat is saved on its own as it grows (up to 200 chats; when the list is full FRIDAY asks before the oldest one goes), New chat saves it first, and Delete chat, and Delete on a saved chat, ask before they remove anything. Rename is a field in the chat itself: Enter saves, Escape cancels. A file that is still being read holds Send for a moment, and more than eight files in one message are named in a notice. While the local AI service restarts, the chat says so and keeps what you typed. Scroll up to read and following stops; **Jump to latest** brings it back. Selecting text while a reply streams holds the view still.
 
 Enter sends, Shift+Enter starts a new line. Chat never opens the microphone; the Mic button stays disabled and says Auto mode listens.
 

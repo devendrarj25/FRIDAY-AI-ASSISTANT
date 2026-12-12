@@ -109,7 +109,7 @@ import {
   persistAndResetConversation,
 } from "./brain/conversation-state";
 import { promisesIn } from "./brain/commitments";
-import { failureText } from "./brain/failure-text";
+import { plainFailure } from "./brain/failure-text";
 import { noteObserve, observeBrain } from "./brain/observe";
 import { affect } from "./brain/affect";
 import { currentPolicy } from "./brain/cost-policy";
@@ -588,6 +588,20 @@ export type AnsweredBy = {
   route?: { strategy: string; reason: string };
   line: string;
   parts?: string[];
+};
+
+/** What a tool says when the kernel is down: FRIDAY restarts it on its own, and Setup is the way when it stays down. */
+const KERNEL_DOWN_LINE =
+  "The local AI service is not running — FRIDAY restarts it on its own; if it stays down, start it from Setup.";
+
+/** The parts of a typed turn that a second send of it keeps. */
+export type ReplayOptions = {
+  extra?: string;
+  ownerText?: string;
+  modelIds?: string[];
+  routeMode?: string;
+  routingSurface?: "voice" | "chat";
+  promptOrigin?: PromptOrigin;
 };
 
 export type Message = {
@@ -1244,9 +1258,48 @@ class BrainStore {
     };
   };
 
-  getSnapshot = () => this.snapshot;
+  getSnapshot = () => {
+    // A reader that asks while a burst is waiting gets the exact state once (stable until the next change).
+    if (this.deltaDirty) {
+      this.deltaDirty = false;
+      this.snapshot = { ...this.state };
+    }
+    return this.snapshot;
+  };
+
+  /** Streamed words reach the screen at most this often; every other change is published at once. */
+  private static readonly DELTA_EMIT_MS = 40;
+  private deltaEmitAt = 0;
+  private deltaTimer: ReturnType<typeof setTimeout> | null = null;
+  private deltaDirty = false;
+
+  /**
+   * A token changes the state at once (the text is exact) but is published to the listeners at most once per
+   * DELTA_EMIT_MS: the first token of a burst goes out immediately, the rest ride one timer that exists only
+   * while a reply streams. Done, error, stop and every other emit publish the latest state and cancel it.
+   */
+  private emitDelta() {
+    const wait = BrainStore.DELTA_EMIT_MS - (Date.now() - this.deltaEmitAt);
+    if (wait <= 0) {
+      this.emit(false);
+      return;
+    }
+    this.deltaDirty = true;
+    if (this.deltaTimer === null) {
+      this.deltaTimer = setTimeout(() => {
+        this.deltaTimer = null;
+        this.emit(false);
+      }, wait);
+    }
+  }
 
   private emit(persist = true) {
+    if (this.deltaTimer !== null) {
+      clearTimeout(this.deltaTimer);
+      this.deltaTimer = null;
+    }
+    this.deltaEmitAt = Date.now();
+    this.deltaDirty = false;
     this.snapshot = { ...this.state };
     this.listeners.forEach((l) => l());
     if (persist) this.persist();
@@ -1433,13 +1486,17 @@ class BrainStore {
         event.replace ? String(event.text || "") : (this.rawAnswers.get(run.id) ?? "") + event.text,
       );
       const shown = stripDeliveryTagsLive(raw);
-      const current = this.state.messages.find(
-        (message) => message.runId === run.id && message.role === "friday",
-      );
-      if (current) {
-        this.state.messages = this.state.messages.map((message) =>
-          message.id === current.id ? { ...message, text: shown } : message,
-        );
+      // The streaming bubble is at the end of the thread: search from the end and replace that one entry.
+      let at = this.state.messages.length - 1;
+      while (at >= 0) {
+        const candidate = this.state.messages[at]!;
+        if (candidate.runId === run.id && candidate.role === "friday") break;
+        at -= 1;
+      }
+      if (at >= 0) {
+        const next = this.state.messages.slice();
+        next[at] = { ...next[at]!, text: shown };
+        this.state.messages = next;
       } else {
         this.state.messages = [
           ...this.state.messages,
@@ -1473,13 +1530,15 @@ class BrainStore {
       if (waiting) {
         this.finishTurnStep(run, "done", `first token from ${event.modelId ?? "selected model"}`);
       }
-      this.emit(false);
+      this.emitDelta();
     };
     this.chatHandlers.delta = deltaHandler;
     window.friday.onChatDelta?.(deltaHandler);
     window.friday.onChatDelta?.((event) => this.noteDraftEvent({ kind: "delta", event }));
     const toolHandler = (event: ChatEventOf<"onChatTool">) => {
       if (event.requestId !== this.activeRequestId) return;
+      // A tool step is life: a long one must not trip the no-answer watchdog while the stream is healthy.
+      this.armWatchdog();
       const run = this.state.runs.find((item) => item.id === this.state.activeRunId);
       if (!run) return;
       // A tool ran in this run: whatever it returned is untrusted, so the model's tags are no longer the model's own.
@@ -1526,6 +1585,9 @@ class BrainStore {
       // re-dispatched once to an alternative engine with the exact defects
       // named. `tryRepair` returns true only when that retry is under way.
       const settle = () => {
+        // A run the owner stopped while its checks ran is finished: it neither repairs nor clears the ids of the
+        // run that took its place.
+        if (!this.isLive(run)) return;
         if (this.tryRepair(run, event.modelId ?? null)) return;
         // The answer was accepted: a run of corrections is over, and a promise in it is kept as a commitment.
         clearCorrectionStreak();
@@ -1738,7 +1800,7 @@ class BrainStore {
   }
 
   private tryRepair(run: Run, answeredBy: string | null): boolean {
-    if (typeof window === "undefined") return false;
+    if (typeof window === "undefined" || !this.isLive(run)) return false;
     const desktop = window.friday;
     if (!desktop?.sendChat) return false;
     const entry = this.lastCognition?.runId === run.id ? this.lastCognition : null;
@@ -1773,6 +1835,8 @@ class BrainStore {
     // one answer for one question, and it is the repaired one.
     this.replaceAnswer(run, "");
     this.streamBuffers = new Map();
+    // The first attempt's engine no longer speaks for this turn: the strip reads "will use" while the repair runs.
+    delete run.answeredBy;
     run.stages.forEach((stage) => {
       if (stage.id === "execute") {
         stage.state = "running";
@@ -1861,13 +1925,11 @@ class BrainStore {
     this.flushAnswer(run);
     // A failed run is spoken plain: its id and script are no use to the speech path.
     this.dropVoiceRun(run.id);
-    const settled = settleInterrupted(run.answer, error);
+    // The owner reads one plain sentence with a next step; the raw error stays in the log below.
+    const plain = plainFailure(error, { attempts: this.repairedRuns.has(run.id) ? 2 : 0 });
+    const settled = settleInterrupted(run.answer, plain);
     if (!(settled.keep && settled.text == null)) {
-      const text = stripDeliveryTags(
-        shown ??
-          settled.text ??
-          failureText(error, { attempts: this.repairedRuns.has(run.id) ? 2 : 0 }),
-      );
+      const text = stripDeliveryTags(shown ?? settled.text ?? plain);
       if (settled.keep) {
         this.replaceAnswer(run, text);
         const shown = this.state.messages.some(
@@ -2263,6 +2325,7 @@ class BrainStore {
         : startOptions,
       rawOptions.owner,
     );
+    this.noteReplay(surface, rawOptions);
     return {
       accepted: true,
       reason: "accepted",
@@ -3208,7 +3271,7 @@ class BrainStore {
       `reconciled ${usable.length} parallel engines — ${result.detail} (ask "why did you use those models" for the full trace)`,
     );
     for (const conflict of result.conflicts.slice(0, 3)) this.push("warn", conflict);
-    this.activeRequestId = null;
+    if (this.isLive(run)) this.activeRequestId = null;
     this.finish(run);
     return true;
   }
@@ -3337,7 +3400,7 @@ class BrainStore {
               approved: true,
             }).catch((error: unknown) => ({ ok: false, error: String(error) }))) ?? {
               ok: false,
-              error: "Kernel is not running — start it from Setup.",
+              error: KERNEL_DOWN_LINE,
             };
           } else {
             result = local as Record<string, unknown>;
@@ -3357,7 +3420,7 @@ class BrainStore {
             approved: true,
           }).catch((error: unknown) => ({ ok: false, error: String(error) }))) ?? {
             ok: false,
-            error: "Kernel is not running — start it from Setup.",
+            error: KERNEL_DOWN_LINE,
           };
         }
         text = this.toolSentence(run, label, result);
@@ -3583,7 +3646,8 @@ class BrainStore {
   clearChat() {
     // Stop the kernel stream before the transcript is wiped. A late append
     // would otherwise write the discarded answer back into this session.
-    if (this.state.activeRunId) this.stop();
+    const wasRunning = Boolean(this.state.activeRunId);
+    if (wasRunning) this.stop();
     this.pendingAction?.(false);
     this.pendingAction = null;
     persistAndResetConversation();
@@ -3593,8 +3657,19 @@ class BrainStore {
     this.state.approval = null;
     this.push("info", "conversation memory cleared — long-term memory kept");
     this.syncSharedSurfaces("clear");
+    // The kernel keeps the cut-off reply of a stopped turn a moment after the abort: write the empty thread again
+    // once that has landed, unless a new turn has started (then it owns the thread).
+    if (wasRunning && typeof window !== "undefined") {
+      window.setTimeout(() => {
+        if (this.state.activeRunId || this.state.messages.length) return;
+        this.syncKernelThread();
+      }, BrainStore.ABORT_SETTLE_MS);
+    }
     this.emit();
   }
+
+  /** How long a stopped turn may take to write its cut-off reply to the kernel thread. */
+  static readonly ABORT_SETTLE_MS = 700;
 
   /**
    * The owner cut a spoken reply off: remember what was really heard. The stored message keeps its whole text (the
@@ -3839,16 +3914,65 @@ class BrainStore {
     return { started: true, draft: handle };
   }
 
+  private noteReplay(surface: string, raw: ReplayOptions) {
+    if (surface !== "chat") return;
+    const lastUser = [...this.state.messages].reverse().find((m) => m.role === "user");
+    if (!lastUser) return;
+    const keep: ReplayOptions = {};
+    if (raw.extra) keep.extra = raw.extra;
+    if (raw.ownerText) keep.ownerText = raw.ownerText;
+    if (raw.modelIds?.length) keep.modelIds = raw.modelIds;
+    if (raw.routeMode) keep.routeMode = raw.routeMode;
+    keep.routingSurface = "chat";
+    if (raw.promptOrigin) keep.promptOrigin = raw.promptOrigin;
+    this.replayOf.set(lastUser.id, keep);
+    for (const id of [...this.replayOf.keys()].slice(0, -20)) this.replayOf.delete(id);
+  }
+
+  /** The options of each typed turn, so Regenerate and Edit send the same turn again (attachments, pinned models). */
+  private replayOf = new Map<string, ReplayOptions>();
+
+  /**
+   * Send `text` again in place of everything from `index` on. The old pair leaves the transcript and the kernel
+   * thread only after the new turn is accepted; a refused send puts the thread back exactly as it was.
+   */
+  private replayFrom(index: number, text: string, options: ReplayOptions): SendResult | null {
+    if (this.state.activeRunId) return null;
+    const before = this.state.messages;
+    this.state.messages = before.slice(0, index);
+    this.syncKernelThread();
+    const sent = this.send(text, options);
+    if (!sent.accepted) {
+      this.state.messages = before;
+      this.syncKernelThread();
+      this.push("warn", sent.message || "could not send that again");
+    }
+    this.emit();
+    return sent;
+  }
+
   /** Re-run the last request, dropping the answer it produced. */
   regenerate() {
     if (this.state.activeRunId) return;
     const lastUser = [...this.state.messages].reverse().find((m) => m.role === "user");
     if (!lastUser) return;
     const idx = this.state.messages.findIndex((m) => m.id === lastUser.id);
-    this.state.messages = this.state.messages.slice(0, idx);
     this.push("info", "regenerating the last answer");
-    this.emit();
-    this.send(lastUser.text);
+    this.replayFrom(idx, lastUser.text, this.replayOf.get(lastUser.id) ?? {});
+  }
+
+  /** The newest message of the owner's, when it can be edited (nothing running). Edit puts its text back in the composer. */
+  editableLast(): Message | null {
+    if (this.state.activeRunId) return null;
+    const lastUser = [...this.state.messages].reverse().find((m) => m.role === "user");
+    return lastUser && !lastUser.via ? lastUser : null;
+  }
+
+  /** Send the edited words in place of the owner's last message and its answer. False when it was refused. */
+  resendEdited(messageId: string, text: string, options: ReplayOptions = {}): SendResult | null {
+    const idx = this.state.messages.findIndex((m) => m.id === messageId && m.role === "user");
+    if (idx < 0) return null;
+    return this.replayFrom(idx, text, options);
   }
 
   /** Replace the visible conversation (used when switching saved chats). */
@@ -3856,6 +3980,8 @@ class BrainStore {
     if (this.state.activeRunId) return false;
     persistAndResetConversation();
     this.state.messages = messages.slice(-200);
+    // The model strip belongs to the chat on screen: a loaded chat does not show the last chat's engine.
+    this.state.runs = [];
     this.state.approval = null;
     this.syncSharedSurfaces("adopt");
     this.emit();
@@ -3866,7 +3992,7 @@ class BrainStore {
    * Keep kernel chat history (phone replay) and Auto Mode captions on the
    * same conversation the desktop just cleared or loaded.
    */
-  private syncSharedSurfaces(kind: "clear" | "adopt") {
+  private syncKernelThread() {
     void kernelApi.chat
       .replace(
         "main",
@@ -3877,6 +4003,10 @@ class BrainStore {
         })),
       )
       .catch(() => null);
+  }
+
+  private syncSharedSurfaces(kind: "clear" | "adopt") {
+    this.syncKernelThread();
     void import("./assistant-mode").then(({ assistantMode }) => {
       if (kind === "clear") assistantMode.clearCaptions();
       else assistantMode.adoptTranscript();
@@ -4410,7 +4540,17 @@ class BrainStore {
     });
   }
 
+  /** True while this run is still the one the owner is waiting on (not stopped, not replaced by a newer run). */
+  private isLive(run: Run): boolean {
+    return (
+      (run.state === "running" || run.state === "awaiting-approval") &&
+      this.state.activeRunId === run.id
+    );
+  }
+
   private finish(run: Run) {
+    // A stopped or superseded run is never completed late: it would overwrite "failed" and clear the next run's id.
+    if (!this.isLive(run)) return;
     this.finishTurnStep(run, "done");
     run.state = "done";
     run.ms = Date.now() - run.startedAt;

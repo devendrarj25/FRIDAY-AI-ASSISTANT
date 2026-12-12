@@ -21,7 +21,7 @@ Stack as of 2026-12-04, from `package.json`, the kernel requirements and `config
 
 ## 2. IPC
 
-The renderer never runs shell. Every call is `ipcRenderer.invoke` / `send` on named channels (`app:version`, `chat:send`, `workspace:get`, …). Main process brokers chat streams back as compact events.
+The renderer never runs shell. Every call is `ipcRenderer.invoke` / `send` on named channels (`app:version`, `chat:send`, `workspace:get`, …). Main process brokers chat streams back as compact events: words of one reply that arrive within a frame are merged into one `chat:delta` (`electron/chat-delta-merge.cjs`), and any other chat event flushes them first so the order holds.
 
 ### Staged start of the main process
 

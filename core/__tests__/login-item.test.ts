@@ -185,8 +185,11 @@ describe("the portable EXE is a program you run, not an installation", () => {
     expect(main).toContain("!PORTABLE_RUN &&");
     expect(main).toMatch(/launchMinimized", false\)/);
     const closeIpc = main.slice(main.indexOf('ipcMain.on("window:close"'));
-    expect(closeIpc.slice(0, 500)).toContain("if (PORTABLE_RUN)");
-    expect(closeIpc.slice(0, 500)).toContain("target.close()");
+    const closeHandler = closeIpc.slice(0, closeIpc.indexOf("\n});"));
+    expect(closeHandler).toContain("target.close()");
+    expect(closeHandler).toContain('life.requestShutdown("window-close")');
+    // The strip's X no longer decides alone: it must not hide to the background behind the close handler's back.
+    expect(closeHandler).not.toContain("hideToBackground");
     expect(main).toContain("if (PORTABLE_RUN) liveWin()?.minimize();");
     expect(main).toContain("portable: PORTABLE_RUN,");
   });

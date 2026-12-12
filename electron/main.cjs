@@ -1194,6 +1194,9 @@ function hardwareProbeOptions() {
 }
 const bootSteps = [];
 const activeChats = new Map();
+// Turns the owner stopped before their kernel socket existed (electron/chat-abort.cjs).
+const { createChatAbortRegistry, legOf } = require("./chat-abort.cjs");
+const chatAborts = createChatAbortRegistry();
 let kernelReady = false;
 // True while an update's health record failed only for a slow AI service start: the kernel-ready hook re-judges it.
 let lateHealthWatch = false;
@@ -1711,13 +1714,28 @@ function setWorkspaceRoot(root) {
 }
 
 // ---- Startup sequence ------------------------------------------------------
-function send(channel, payload) {
+function sendNow(channel, payload) {
   try {
     if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return;
     win.webContents.send(channel, payload);
   } catch (error) {
     logRaw(`renderer event dropped (${channel}): ${error?.message || error}`);
   }
+}
+
+// Words of one reply that arrive within a frame go out as one message (electron/chat-delta-merge.cjs); every other
+// chat event flushes the held words first, so the order the window sees is the order they happened.
+const chatDeltas = require("./chat-delta-merge.cjs").createDeltaMerger((delta) =>
+  sendNow("chat:delta", delta),
+);
+
+function send(channel, payload) {
+  if (channel === "chat:delta" && payload && !payload.replace && typeof payload.text === "string") {
+    chatDeltas.push(payload);
+    return;
+  }
+  if (typeof channel === "string" && channel.startsWith("chat:")) chatDeltas.flush();
+  sendNow(channel, payload);
 }
 
 // Whether the window is shown and the PC awake and unlocked (electron/app-visibility.cjs). The page pauses only what is
@@ -2170,6 +2188,8 @@ async function startKernelNow(root) {
   }
 
   kernelInstanceId = crypto.randomUUID();
+  // The router keeps its model list in memory only: a new kernel starts empty, so the next sync must really send.
+  lastKernelSyncHash = "";
   // Program Files tools (Tesseract, FFmpeg, Git) join PATH before the first kernel start, as after an install.
   try {
     toolchain.applyManagedPath(root);
@@ -2630,6 +2650,8 @@ async function waitForKernel(timeoutMs = 20000, { fetchMs = 800 } = {}) {
             coreWiring.onKernelReady();
             // The kernel starts locked down; hand it the owner's real policy.
             void pushBillingToKernel();
+            // The router of this instance starts with no models; the first turn after a restart finds them there.
+            void syncKernelModels(true);
             // The desktop's enabled-module set becomes the kernel's: nothing is imported there until a module is called.
             void syncKernelModules();
             serviceHealth.invalidate();
@@ -2813,6 +2835,18 @@ const KERNEL_NOT_STOPPED =
 
 let kernelRestart = Promise.resolve();
 
+/**
+ * Restart the kernel and put the model list back before the caller goes on. A new kernel's router starts empty
+ * and the first turn would otherwise find no model there (the ready effect syncs too, a moment later).
+ */
+async function restartKernelAndResync(options) {
+  await restartKernel(options);
+  lastKernelSyncHash = "";
+  await syncKernelModels(true).catch((error) =>
+    log(`model sync after the restart failed: ${error && error.message}`),
+  );
+}
+
 /** Serialised restart: stop -> port free -> start. Never overlaps itself. */
 function restartKernel({ reason = "manual" } = {}) {
   // Diagnostics / folder change: reset the crash-storm counter so a later
@@ -2921,11 +2955,12 @@ function stopOwnedProcesses() {
 }
 
 function stopChat(requestId) {
-  // A turn that runs more than one model at once (hedge, race, ensemble) has one socket per leg, named
-  // `<requestId>-h<n>` (electron/route-executor.cjs legIdFor): Stop reaches all of them.
-  const legPrefix = `${requestId}-h`;
+  // A turn that runs more than one model at once (hedge, race, ensemble, collaboration) has one socket per leg,
+  // named `<requestId>-h<n>` or `<requestId>-multi-<n>`: Stop reaches all of them, and a turn that has no socket
+  // yet is remembered so it never opens one (electron/chat-abort.cjs).
+  chatAborts.abort(requestId);
   for (const id of [...activeChats.keys()]) {
-    if (id !== requestId && !(typeof id === "string" && id.startsWith(legPrefix))) continue;
+    if (!legOf(requestId, id)) continue;
     const socket = activeChats.get(id);
     if (!socket) continue;
     socket.__fridayCancelled = true;
@@ -4138,13 +4173,18 @@ function plannedSpecRows() {
 /** What of the owner's own text goes to the kernel for its privacy check (this process has already screened all of it). */
 const KERNEL_OWNER_TEXT_MAX = 800_000;
 
+const STOPPED_BEFORE_SOCKET = { ok: false, received: false, cancelled: true };
+
 async function streamOnce(args) {
+  if (chatAborts.isAborted(args.requestId)) return { ...STOPPED_BEFORE_SOCKET };
   await ensureLocalService(args.model);
+  if (chatAborts.isAborted(args.requestId)) return { ...STOPPED_BEFORE_SOCKET };
   const held = await leaseLocalModel(args);
   if (held.refused) {
     return { ok: false, received: false, resourceRefused: true, error: held.refused };
   }
   try {
+    if (chatAborts.isAborted(args.requestId)) return { ...STOPPED_BEFORE_SOCKET };
     return await streamOnceLeased({ ...args, coldLoad: held.cold === true });
   } finally {
     held.lease?.release();
@@ -4192,6 +4232,8 @@ async function streamOnceRaw({
   // decides when they reach the owner. Without one the pieces are sent to the window as before.
   sink = null,
 }) {
+  // Stopped before the socket exists: nothing is sent to the kernel, so nothing is billed or stored.
+  if (chatAborts.isAborted(requestId)) return { ...STOPPED_BEFORE_SOCKET };
   // BILLING FIREWALL — the last gate before a CHAT request leaves this
   // machine. Every caller of a chat turn (chat, agents, tools, workflows,
   // schedulers, remote clients) reaches a provider through here, so nothing can
@@ -4821,7 +4863,7 @@ async function runPlannedChat(ctx) {
           kernelHealTried = true;
           log(`chat ${requestId}: restarting the local AI service once`);
           try {
-            await restartKernel({ reason: "chat" });
+            await restartKernelAndResync({ reason: "chat" });
           } catch (error) {
             log(`chat ${requestId}: kernel restart failed: ${error && error.message}`);
           }
@@ -4969,6 +5011,8 @@ let lastChatRoute = null;
 /** When the last chat turn started (the chat-focus prewarm waits for a quiet spell after it). */
 let lastChatTurnAt = 0;
 
+const chatsInFlight = new Set();
+
 async function startChat(request) {
   const requestId = request?.requestId;
   const prompt = typeof request?.prompt === "string" ? request.prompt.trim() : "";
@@ -4977,6 +5021,19 @@ async function startChat(request) {
     return;
   }
 
+  chatAborts.forget(requestId);
+  // The update gate counts a turn from here, not only once its socket is open (waiting for the service, syncing and
+  // choosing models all happen before that).
+  chatsInFlight.add(requestId);
+  try {
+    await startChatTurn(request, requestId, prompt);
+  } finally {
+    chatsInFlight.delete(requestId);
+    chatAborts.forget(requestId);
+  }
+}
+
+async function startChatTurn(request, requestId, prompt) {
   const WebSocketImpl = getWebSocket();
   if (!WebSocketImpl) {
     send("chat:error", {
@@ -4994,6 +5051,8 @@ async function startChat(request) {
       return;
     }
     const ready = await (kernelStartPromise || waitForKernel(8000));
+    // Stop already ended this turn in the window; it must not start late.
+    if (chatAborts.isAborted(requestId)) return;
     if (!ready) {
       send("chat:error", {
         requestId,
@@ -5008,6 +5067,7 @@ async function startChat(request) {
   // Auto mode: make sure the kernel knows every model this machine can reach,
   // then compute the ordered, policy-approved candidate list.
   await syncKernelModels();
+  if (chatAborts.isAborted(requestId)) return;
   const task = typeof request.task === "string" ? request.task : "chat";
   const chatStarted = Date.now();
   const policy = modelUsagePolicy();
@@ -5048,6 +5108,7 @@ async function startChat(request) {
     ...(request.lane === "quick" || request.lane === "full" ? { lane: request.lane } : {}),
   };
   let candidates = await resolveChatModels(wanted, task, requestedMode, routingOptions);
+  if (chatAborts.isAborted(requestId)) return;
   lastChatTurnAt = Date.now();
   lastChatRoute = null;
   candidates = settleColdStart({ candidates, request, task, wanted, prompt });
@@ -5221,7 +5282,7 @@ async function startChat(request) {
         kernelHealTried = true;
         log(`chat ${requestId}: restarting the local AI service once`);
         try {
-          await restartKernel({ reason: "chat" });
+          await restartKernelAndResync({ reason: "chat" });
         } catch (error) {
           log(`chat ${requestId}: kernel restart failed — ${error && error.message}`);
         }
@@ -5293,6 +5354,7 @@ async function runParallelChat(request = {}) {
     }
   }
   await syncKernelModels();
+  if (chatAborts.isAborted(request.requestId)) return { ok: false, cancelled: true, results: [] };
 
   const { models } = await refreshRoutable();
   if (!models.length) return { ok: false, error: "No routable model is configured.", results: [] };
@@ -6269,14 +6331,11 @@ ipcMain.handle("window:state", () => {
 // hides FRIDAY into the tray, it does NOT end her. Only "Quit FRIDAY" (tray
 // menu or Settings) really stops the process — see quitFriday() below.
 ipcMain.on("window:close", () => {
-  // The portable EXE has no background: the X button closes the window, which asks first when tasks run and then quits.
-  if (PORTABLE_RUN) {
-    const target = liveWin();
-    if (target) target.close();
-    else void life.requestShutdown("window-close");
-    return;
-  }
-  life.hideToBackground();
+  // The strip's X takes the same road as Alt+F4 and the taskbar: the window's own close handler owns the policy
+  // (tray setting, the "still working" question, the portable EXE, a failed interface), so every path agrees.
+  const target = liveWin();
+  if (target) target.close();
+  else void life.requestShutdown("window-close");
 });
 
 /** Show + focus the one FRIDAY window (tray click, wake word, second instance). */
@@ -6390,7 +6449,7 @@ function lifecyclePreview() {
     agentRuns = [];
   }
   return {
-    tasks: activeChats.size + terminalRuns.length,
+    tasks: Math.max(activeChats.size, chatsInFlight.size) + terminalRuns.length,
     downloads: modelJobs.size,
     listening,
     auto,
@@ -6668,9 +6727,15 @@ ipcMain.handle("app:quit", () => {
 // The renderer owns the microphone, so it is the only honest source of the
 // listening state the tray shows. Pausing from the tray is forwarded back and
 // really stops recognition there (assistant-mode.ts).
+let trayResumeRequested = false;
 ipcMain.on("voice:state", (_e, state) => {
   backgroundThrottle?.setKeepAwake(require("./background-throttle.cjs").voiceNeedsAwake(state));
   if (state?.paused || state?.muted) stt.onMute(true);
+  else if (trayResumeRequested) {
+    // The renderer accepted the tray's Resume: only now does the speech worker listen again.
+    trayResumeRequested = false;
+    stt.onMute(false);
+  }
   // Auto mode with the microphone on is the one live voice session: it pins the fast model and the speech worker, and
   // switching to it warms the fast model ahead of the first spoken turn (electron/model-residency.cjs).
   const wasAuto = residency.status().voiceMode === "auto";
@@ -14655,12 +14720,18 @@ app
         startPressureMonitor(powerMonitor);
         // Going to sleep: send what is still waiting on a save delay now, because nothing says the page
         // is hiding when the lid closes. The pressure timer stops while the PC sleeps.
-        powerMonitor.on("suspend", () => {
-          if (pressureMonitor) pressureMonitor.stop();
+        const tellPagesSuspend = () => {
           for (const open of BrowserWindow.getAllWindows()) {
             if (!open.isDestroyed()) open.webContents.send("system:suspend");
           }
+        };
+        powerMonitor.on("suspend", () => {
+          if (pressureMonitor) pressureMonitor.stop();
+          tellPagesSuspend();
         });
+        // A locked PC is not listening: Auto closes the microphone at the lock, as it does at sleep, and the unlock
+        // (wakeSession above) opens it again. A lock without sleep used to leave the microphone live behind it.
+        powerMonitor.on("lock-screen", tellPagesSuspend);
         powerMonitor.on("resume", () => {
           if (pressureMonitor) pressureMonitor.start();
         });
@@ -14834,7 +14905,10 @@ app
             onQuit: () => quitFriday(),
             onPauseToggle: (paused) => {
               tray.setState({ paused });
-              stt.onMute(Boolean(paused));
+              // Pausing fails safe and mutes the speech worker at once. Resuming is only a request: the renderer
+              // may refuse (Stop everything is on), so the worker is unmuted from its voice:state report.
+              if (paused) stt.onMute(true);
+              else trayResumeRequested = true;
               // The renderer owns the microphone; it really stops/starts it and then
               // reports the resulting state back through voice:state.
               send("voice:pause", { paused });

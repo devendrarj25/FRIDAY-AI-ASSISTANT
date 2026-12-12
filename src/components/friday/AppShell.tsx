@@ -34,12 +34,7 @@ import { BootScreen } from "@/components/friday/BootScreen";
 import { PermissionsFirstRun } from "@/components/friday/PermissionsPanel";
 import { ImportBar } from "@/components/friday/ImportBar";
 import { TitleStrip } from "@/components/friday/TitleStrip";
-import {
-  desktopApi,
-  useDesktopRuntime,
-  useWorkspaceRootState,
-  whenBootDone,
-} from "@/lib/friday/desktop";
+import { useDesktopRuntime, useWorkspaceRootState, whenBootDone } from "@/lib/friday/desktop";
 import { useNavThumb } from "@/components/friday/nav-thumb";
 import { LiveBadge, OfflineBanner } from "@/components/friday/PageStates";
 import { WorkspaceSetup } from "@/components/friday/WorkspaceSetup";
@@ -48,7 +43,6 @@ import { installPerfGovernor } from "@/lib/friday/perf-governor";
 import { installTruncateTitles, titleCutLabels } from "@/lib/friday/truncate-titles";
 import { installRejectionToast } from "@/lib/friday/rejection-toast";
 import { useAppVersion } from "@/lib/friday/version";
-import { lifecycleConfirmLines, type LifecyclePreview } from "@/lib/friday/app-control";
 import { watchControlNames } from "@/lib/friday/accessible-name";
 import { startSystemPressure } from "@/lib/friday/system-pressure";
 import { useAppearance } from "@/lib/friday/appearance";
@@ -60,9 +54,11 @@ import {
   SIDEBAR_PREF_EVENT,
   companionFeatures,
   importTargetLabel,
-  resolveLandingPath,
 } from "@/lib/friday/navigation";
 import { usePreferences } from "@/lib/friday/use-preferences";
+import { preferences } from "@/lib/friday/preferences";
+import { useLifeDialog } from "@/components/friday/use-life-dialog";
+import { applyLandingOnce } from "@/lib/friday/landing-once";
 import { WiringVisualizerLazy } from "@/components/friday/WiringVisualizerLazy";
 import { SessionLock } from "@/components/friday/settings/SessionLock";
 import { cn } from "@/lib/utils";
@@ -249,6 +245,10 @@ export function AppShell(props: AppShellProps) {
 function AppShellChrome({ children }: { children: ReactNode }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const navigate = useNavigate();
+  const pathnameRef = useRef(pathname);
+  useEffect(() => {
+    pathnameRef.current = pathname;
+  }, [pathname]);
   const prefs = usePreferences();
   const defaultExpanded = (prefs.fields["sidebarDefault"] ?? "Expanded") === "Expanded";
   // Collapsed by default on first run unless Settings → Appearance says Expanded.
@@ -257,9 +257,8 @@ function AppShellChrome({ children }: { children: ReactNode }) {
   const [peek, setPeek] = useState(false);
   if (!narrow && peek) setPeek(false);
   const collapsed = savedCollapsed || (narrow && !peek);
-  const [lifeMode, setLifeMode] = useState<"restart" | "shutdown" | null>(null);
-  const [lifeLines, setLifeLines] = useState<string[]>([]);
-  const [lifeBusy, setLifeBusy] = useState(false);
+  const { lifeMode, lifeLines, lifeBusy, lifeAsking, askLife, confirmLife, cancelLife } =
+    useLifeDialog();
   const navRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const el = navRef.current;
@@ -301,13 +300,20 @@ function AppShellChrome({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    if (sessionStorage.getItem("friday.landing.applied")) return;
-    sessionStorage.setItem("friday.landing.applied", "1");
-    const dest = resolveLandingPath(prefs.fields["landingPage"]);
-    if (dest && dest !== pathname) {
-      void navigate({ to: dest });
-    }
-  }, [navigate, pathname, prefs.fields]);
+    let live = true;
+    // The saved choice is read from disk after the first paint: it is applied once those preferences have arrived,
+    // and never when the owner has already moved off the home page while they loaded.
+    void applyLandingOnce({
+      hydrate: () => preferences.hydrate(),
+      storage: sessionStorage,
+      currentPath: () => pathnameRef.current,
+      go: (to) => void navigate({ to }),
+      alive: () => live,
+    });
+    return () => {
+      live = false;
+    };
+  }, [navigate]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -349,22 +355,6 @@ function AppShellChrome({ children }: { children: ReactNode }) {
       localStorage.setItem("friday.sidebar.collapsed", c ? "0" : "1");
       return !c;
     });
-  };
-
-  const askLife = async (mode: "restart" | "shutdown") => {
-    if (lifeBusy) return;
-    const api = desktopApi();
-    const preview = (await api?.lifecyclePreview?.()) ?? ({} as LifecyclePreview);
-    setLifeLines(lifecycleConfirmLines(preview));
-    setLifeMode(mode);
-  };
-
-  const confirmLife = async () => {
-    if (!lifeMode || lifeBusy) return;
-    setLifeBusy(true);
-    const api = desktopApi();
-    if (lifeMode === "shutdown") await api?.shutdownApp?.("Shutdown requested from the sidebar.");
-    else await (api?.restartApp ?? api?.confirmRestart)?.("Restart requested from the sidebar.");
   };
 
   useEffect(() => startUpdateStore(), []);
@@ -470,7 +460,7 @@ function AppShellChrome({ children }: { children: ReactNode }) {
                   type="button"
                   aria-label="Restart FRIDAY"
                   title="Restart FRIDAY"
-                  disabled={lifeBusy}
+                  disabled={lifeBusy || lifeAsking}
                   onClick={() => askLife("restart")}
                   className="grid flex-1 place-items-center rounded-ctl border border-primary/20 bg-surface py-2 text-muted-foreground transition-colors hover:border-primary/50 hover:text-primary disabled:opacity-50"
                 >
@@ -495,7 +485,7 @@ function AppShellChrome({ children }: { children: ReactNode }) {
                 type="button"
                 aria-label="Shutdown FRIDAY"
                 title="Shutdown FRIDAY"
-                disabled={lifeBusy}
+                disabled={lifeBusy || lifeAsking}
                 onClick={() => askLife("shutdown")}
                 className="mt-1.5 flex w-full items-center justify-center gap-2 rounded-ctl border border-destructive/40 bg-surface py-2 text-destructive transition-colors hover:bg-destructive hover:text-destructive-foreground disabled:opacity-50"
               >
@@ -553,7 +543,7 @@ function AppShellChrome({ children }: { children: ReactNode }) {
         <Dialog
           open={lifeMode !== null}
           onOpenChange={(open) => {
-            if (!open && !lifeBusy) setLifeMode(null);
+            if (!open) cancelLife();
           }}
         >
           <DialogContent>
@@ -571,12 +561,7 @@ function AppShellChrome({ children }: { children: ReactNode }) {
               ))}
             </ul>
             <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={lifeBusy}
-                onClick={() => setLifeMode(null)}
-              >
+              <Button type="button" variant="outline" disabled={lifeBusy} onClick={cancelLife}>
                 Cancel
               </Button>
               <Button
