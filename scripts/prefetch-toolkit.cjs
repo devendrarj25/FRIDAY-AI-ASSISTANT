@@ -1821,6 +1821,9 @@ async function prefetchToolkit(root, deps = {}) {
         log(
           `${PREFIX} ok       ${row.id} ${row.from} stays installed; the administrator prompt for ${row.to} was declined (choose Yes next time, or run setup from an administrator window; retry: npm run doctor)`,
         );
+      } else if (row.action === "update" && result.vendorUpdateFailed && frontLogged) {
+        // The newest copy is already in use (the line above says so); a second line saying the update did not finish
+        // would contradict it. One fact, one line.
       } else if (row.action === "update" && result.vendorUpdateFailed) {
         // The vendor lists a newer release than winget; its installer could not finish, so the
         // working copy stays and the step is not a failure.

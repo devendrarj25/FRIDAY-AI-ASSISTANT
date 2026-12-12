@@ -66,6 +66,8 @@ function normalizeEntry(raw) {
     builtCommit: text(r.builtCommit),
     buildId: text(r.buildId),
     version: text(r.version),
+    /** The version an update handed over to Setup (or the Portable file) is installing: cleared when the next start settles it. */
+    pendingVersion: text(r.pendingVersion),
     installerSha256: text(r.installerSha256),
     installerPath: text(r.installerPath),
     localChanges: list(r.localChanges),
@@ -120,6 +122,27 @@ function recordUpdate(root, patch = {}, { now = () => new Date() } = {}) {
     return { ok: true, record: saved };
   } catch (error) {
     return { ok: false, error: String((error && error.message) || error) };
+  }
+}
+
+/**
+ * Settles a handed-over version once the next start knows how it ended. `installed` true: the pending version becomes the
+ * recorded `version` (the one truth the CLI, the app and the EXE all read). False (failed, refused, rolled back): the
+ * pending version is dropped and `version` stays what it was. Writes nothing when no version is pending. Never throws.
+ */
+function settlePending(root, { installed, version = "" } = {}, options = {}) {
+  try {
+    const current = readRecord(root);
+    if (!current.pendingVersion) return { ok: true, settled: false };
+    const patch = { pendingVersion: "" };
+    // "auto": decided by the running version (a start that had no pending state of its own, e.g. a CMD hand-over).
+    const same = (a, b) => String(a).replace(/^v/i, "") === String(b).replace(/^v/i, "");
+    if (installed === "auto") installed = same(version, current.pendingVersion);
+    if (installed) patch.version = text(version) || current.pendingVersion;
+    const done = recordUpdate(root, patch, options);
+    return { ...done, settled: Boolean(done.ok), installed: Boolean(installed) };
+  } catch (error) {
+    return { ok: false, settled: false, error: String((error && error.message) || error) };
   }
 }
 
@@ -682,6 +705,7 @@ module.exports = {
   normalizeRecord,
   readRecord,
   recordUpdate,
+  settlePending,
   acquireUpdateLock,
   withUpdateLock,
   clearHandoff,

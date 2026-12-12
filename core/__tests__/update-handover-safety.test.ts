@@ -179,13 +179,17 @@ describe("Setup is never run from a source checkout and is told the right folder
   });
 
   it("with no folder Setup is launched without /D= (it uses the folder it registered)", () => {
+    const written: string[] = [];
     const launch = safety.installerLaunch({
       file: "C:\\u\\FRIDAY-Setup-1.exe",
       appExe: "D:\\FRIDAY\\App\\FRIDAY.exe",
       root: "",
+      scriptDir: "D:\\FRIDAY\\updates",
       platform: "win32",
+      writeScript: (_f: string, text: string) => written.push(text),
     });
-    expect(String(launch.args[3])).not.toContain("/D=");
+    expect(launch).not.toBeNull();
+    expect(written[0]).not.toContain("/D=");
   });
 });
 

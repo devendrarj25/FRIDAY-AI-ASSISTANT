@@ -510,7 +510,7 @@ function Save-StageStamp([string]$Name, [int]$NoticesBefore, [int]$Installed = -
 
 # The run tally of a stage (scripts\verified-stamp.cjs --tally): written whether the stage passed or not, so the closing table
 # shows what the stage really did. Unlike a stamp it is not a clean-pass mark. Best effort; $LASTEXITCODE is put back.
-function Write-StageTally([string]$Name, [int]$Installed, [int]$Kept, [int]$Skipped = 0, [long]$Bytes = -1, [string[]]$SkipRows = @(), [int]$Failed = 0) {
+function Write-StageTally([string]$Name, [int]$Installed, [int]$Kept, [int]$Skipped = 0, [long]$Bytes = -1, [string[]]$SkipRows = @(), [int]$Failed = 0, [long]$Unpacked = -1) {
   if ($ToolchainOnly) { return }
   $saved = $global:LASTEXITCODE
   try {
@@ -519,6 +519,7 @@ function Write-StageTally([string]$Name, [int]$Installed, [int]$Kept, [int]$Skip
     if (-not (Test-Path -LiteralPath $cli)) { return }
     $cliArgs = @('--tally', $Name, '--installed', "$Installed", '--kept', "$Kept", '--skipped', "$Skipped")
     if ($Bytes -ge 0) { $cliArgs += @('--bytes', "$Bytes") }
+    if ($Unpacked -ge 0) { $cliArgs += @('--unpacked', "$Unpacked") }
     if ($Failed -gt 0) { $cliArgs += @('--failed', "$Failed") }
     foreach ($row in $SkipRows) { $cliArgs += @('--skip', "$row") }
     & node.exe $cli @cliArgs 2>&1 | Out-Null
@@ -3263,7 +3264,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Electron binary installation failed after every official method.' }
     # Measured: what this install wrote into node_modules (the Electron binary included); a kept folder wrote nothing.
     $depsBytes = if ($depsInstalled -gt 0) { Get-GrownBytes @((Join-Path $Root 'node_modules')) $depsStarted } else { [long]0 }
-    Write-StageTally 'node-deps' $depsInstalled $depsKept ($script:NoticeCount - $depsNotices) $depsBytes
+    Write-StageTally 'node-deps' $depsInstalled $depsKept ($script:NoticeCount - $depsNotices) -Unpacked $depsBytes
     $script:StageCounts = $null
     Save-StageStamp 'node-deps' $depsNotices $depsInstalled $depsKept
   }

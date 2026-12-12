@@ -97,7 +97,7 @@ async function listReleases(root, override = {}) {
  * Channel split is github-sync.isTestRelease — the same rule checkUpdate uses.
  * Read-only: lists and describes assets; never dispatches a workflow or writes.
  */
-async function listInstallerBundles(root, override = {}) {
+async function listInstallerBundles(root, override = {}, { portable = false } = {}) {
   const found = requireRepo(root, override);
   if (!found.ok) return found;
   const listed = await listReleases(root, override);
@@ -114,7 +114,7 @@ async function listInstallerBundles(root, override = {}) {
       assets: release.assets,
     });
     if (testBuild !== wantTest) continue;
-    const installer = sync.installerAsset(release.assets || []);
+    const installer = sync.installerAsset(release.assets || [], { portable });
     if (!installer) continue;
     bundles.push({
       tag: release.tag,

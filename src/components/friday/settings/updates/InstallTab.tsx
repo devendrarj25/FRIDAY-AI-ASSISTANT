@@ -12,6 +12,15 @@ import { ReleaseBrowser } from "@/components/friday/settings/ReleaseBrowser";
 import { releaseInstaller } from "@/lib/friday/github-updates";
 import { useUpdates } from "./UpdatesContext";
 
+const digestSourceLabel = (source: string) =>
+  source === "manifest"
+    ? "friday-update.json"
+    : source === "sums"
+      ? "SHA256SUMS"
+      : source === "release"
+        ? "GitHub's own digest"
+        : source;
+
 export function InstallTab() {
   const c = useUpdates();
   const { desktop, config, check, bundles, bundleLoad, bundleError, pipeline, offline } = c;
@@ -142,11 +151,32 @@ export function InstallTab() {
             The installer is already downloaded and checked — Install starts right away.
           </p>
         ) : null}
+        {check?.ok && check.verified && check.updateAvailable ? (
+          <p className="mt-3 text-xs text-muted-foreground">
+            Checked by SHA-256
+            {installer?.digestSource
+              ? ` (published by the release: ${digestSourceLabel(installer.digestSource)})`
+              : ""}
+            . The installer is not assumed to be code-signed: when Windows shows a SmartScreen note,
+            the checksum is the proof, and a signature that is present must be FRIDAY&apos;s.
+          </p>
+        ) : null}
         {check?.ok && !check.verified && check.updateAvailable ? (
           <p className="mt-3 text-xs text-warning">
-            This release publishes no checksum, so FRIDAY will not install it. Download only keeps
-            the file for you.
+            This release publishes no checksum, so FRIDAY does not install it on its own. Download
+            only keeps the file for you; after a download, Install anyway asks for your confirmation
+            before it runs.
           </p>
+        ) : null}
+        {c.unverified ? (
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <Button variant="outline" disabled={!desktop || locked} onClick={() => c.installAnyway()}>
+              <PackageCheck className="size-4" /> Install anyway
+            </Button>
+            <span className="text-xs text-muted-foreground">
+              No checksum was published, so FRIDAY cannot prove this file. She asks once more before it runs.
+            </span>
+          </div>
         ) : null}
       </HudPanel>
 

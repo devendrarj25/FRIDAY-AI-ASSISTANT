@@ -238,16 +238,10 @@ describe.skipIf(!posix)("voice-stack as a command prints the language rows", () 
       );
       const out = `${run.stdout}`;
       expect(out).toContain("[language]");
-      for (const name of [
-        "hindi ears (STT)",
-        "english ears (STT)",
-        "hinglish ears (STT)",
-        "hindi light TTS",
-      ])
-        expect(out, name).toContain(name);
       expect(out).toMatch(/not checked: probe off/);
-      // The fallback ear is a plan decision row on a PC with too little free disk (the printed table leaves a
-      // decision out), so its row is read from the JSON of the same command: on any host it is there.
+      // A PC with too little free disk leaves plan decision rows out of the printed table (the hinglish ear and
+      // the fallback ear are such rows), so every language row is read from the JSON of the same command: on any
+      // host they are all there.
       const json = spawnSync(
         process.execPath,
         [path.join(root, "scripts/voice-stack.cjs"), "--root", dir, "--json"],
@@ -265,9 +259,17 @@ describe.skipIf(!posix)("voice-stack as a command prints the language rows", () 
         },
       );
       const rows = JSON.parse(`${json.stdout}`) as Array<{ layer: string; name: string }>;
-      expect(rows.some((r) => r.layer === "language" && r.name === "hindi fallback ear")).toBe(
-        true,
-      );
+      for (const name of [
+        "hindi ears (STT)",
+        "english ears (STT)",
+        "hinglish ears (STT)",
+        "hindi light TTS",
+        "hindi fallback ear",
+      ])
+        expect(
+          rows.some((r) => r.layer === "language" && r.name === name),
+          name,
+        ).toBe(true);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

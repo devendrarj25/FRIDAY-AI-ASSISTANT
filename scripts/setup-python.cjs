@@ -1201,6 +1201,23 @@ function exitIfPipStopped() {
   process.exit(124);
 }
 
+/** The distributions PyPI publishes as a source archive only (PyAutoGUI and the helpers it needs). Lower case. */
+const SOURCE_ONLY_PACKAGES = new Set([
+  "pyautogui",
+  "pymsgbox",
+  "pytweening",
+  "pyscreeze",
+  "pygetwindow",
+  "mouseinfo",
+  "pyperclip",
+  "pyrect",
+]);
+/** The distribution name at the start of a requirement line. Pure. */
+const pipNameOf = (spec) => (/^[A-Za-z0-9][A-Za-z0-9._-]*/.exec(String(spec)) || [String(spec)])[0];
+const isSourceOnlyPackage = (spec) =>
+  SOURCE_ONLY_PACKAGES.has(pipNameOf(spec).toLowerCase().replace(/[._]/g, "-")) ||
+  SOURCE_ONLY_PACKAGES.has(pipNameOf(spec).toLowerCase());
+
 function installWithMethods(extra, options = {}) {
   // pip already hit its limit in this run: no further pip call starts (each would spend another half hour).
   if (pipHardStopped) return false;
@@ -1211,7 +1228,7 @@ function installWithMethods(extra, options = {}) {
       return installWithMethods(extra, {
         ...options,
         bundle: undefined,
-        ...(house ? { wheelhouse: house.dir } : {}),
+        ...(house ? { wheelhouse: house.dir, wheelhouseComplete: house.complete } : {}),
       });
     } finally {
       dropBundleWheels(house);
@@ -1238,34 +1255,63 @@ function installWithMethods(extra, options = {}) {
       if (pinned.failed) return false;
       // The packages that publish no wheel were left out of the pinned list on purpose: pip installs them now (their
       // dependencies that have wheels are already in place), and the log has said that they are not hash-checked.
-      if (pinned.leftover?.length)
+      if (pinned.leftover?.length) {
+        const known = pinned.leftover.every((spec) => isSourceOnlyPackage(spec));
+        if (known)
+          log(
+            `${pinned.leftover.map(pipNameOf).slice(0, 3).join(", ")}${pinned.leftover.length > 3 ? ", ..." : ""} ${pinned.leftover.length === 1 ? "has" : "have"} no wheel; installing ${pinned.leftover.length === 1 ? "it" : "them"} from source with the third method`,
+          );
         return installWithMethods(pinned.leftover, {
           what: `${options.what || "packages"} without a wheel`,
           unhashed: true,
+          ...(known ? { sourceOnly: true } : {}),
         });
+      }
       return true;
     }
     log(
       `NOTE ${options.what || "these packages"} cannot be pinned by SHA-256 (${pinned.reason}); pip resolves them itself and their files are not hash-checked by FRIDAY`,
     );
   }
-  const methods = options.preferBinaryFirst
+  let methods = options.preferBinaryFirst
     ? pipMethods(extra).filter((method) => !method.args.includes("--only-binary=:all:"))
     : pipMethods(extra);
+  // A package known to publish no wheel (PyAutoGUI and its helpers): the wheels-only and the plain prefer-binary calls
+  // are certain to print pip's "no matching distribution" error, so they are not run; the explicit official index
+  // (which builds the source archive) goes first and every other method stays behind it for a real failure.
+  if (options.sourceOnly) {
+    const doomed = (method) =>
+      method.args.includes("--only-binary=:all:") ||
+      (method.args.includes("--prefer-binary") &&
+        !method.args.includes("--index-url") &&
+        !method.args.includes("--no-cache-dir"));
+    methods = [...methods.filter((m) => !doomed(m))];
+  }
   // Pinned wheels already fetched in parallel (scripts/fetch-file.cjs, each SHA-256 checked) install from that folder
-  // first; pip's own methods below stay the fallback.
+  // first; pip's own methods below stay the fallback. The offline method runs only when EVERY wheel of the list is in
+  // the folder: a wheel with no address in the plan is left out of the pool, and `--no-index` would then fail on it with
+  // "from versions: none". Every pip method also looks in the folder (`--find-links`), so a wheel the pool did fetch is
+  // never downloaded a second time by the fallback.
   if (options.wheelhouse) {
-    methods.unshift({
-      label: "wheels fetched in parallel (SHA-256 checked)",
-      args: [
-        ...base,
-        "--no-index",
-        "--find-links",
-        options.wheelhouse,
-        "--only-binary=:all:",
-        ...extra,
-      ],
-    });
+    for (const method of methods)
+      method.args = [...method.args, "--find-links", options.wheelhouse];
+    if (options.wheelhouseComplete !== false) {
+      methods.unshift({
+        label: "wheels fetched in parallel (SHA-256 checked)",
+        args: [
+          ...base,
+          "--no-index",
+          "--find-links",
+          options.wheelhouse,
+          "--only-binary=:all:",
+          ...extra,
+        ],
+      });
+    } else {
+      log(
+        "some wheels of this list have no download address for the parallel pool; pip fetches only those and reuses the wheels already downloaded",
+      );
+    }
   }
   if (upgradeDue && !options.noUpgrade) {
     methods.unshift({
@@ -2567,6 +2613,11 @@ function prefetchBundleWheels(names, deps = {}) {
     }
   }
   if (!rows.length) return null;
+  const planned = names.reduce(
+    (sum, name) =>
+      sum + ((deps.planOf || ((id) => pinnedBundleLines(id, "plan")))(name)?.wheels?.length || 0),
+    0,
+  );
   const list = path.join(root, "temporary", "downloads", "bundle-wheels.json");
   try {
     fs.mkdirSync(house, { recursive: true });
@@ -2583,7 +2634,8 @@ function prefetchBundleWheels(names, deps = {}) {
       );
       return null;
     }
-    return { dir: house, files: rows.map((row) => row.out) };
+    // `complete`: every wheel of the plan is in the folder (the offline method may run); false when one had no address.
+    return { dir: house, files: rows.map((row) => row.out), complete: rows.length === planned };
   } catch {
     return null;
   }

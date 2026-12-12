@@ -11,6 +11,8 @@ const contract = require("../../electron/friday-contract.cjs");
 const safety = require("../../electron/update-safety.cjs");
 const storage = require("../../electron/storage-manager.cjs");
 const importer = require("../../electron/importer.cjs");
+const rootUpdate = require("../../scripts/update-root.cjs");
+const archive = require("../../scripts/update-root-archive.cjs");
 
 const { OWNERSHIP } = contract;
 const kinds = ["program", "shared", "data"] as const;
@@ -65,6 +67,73 @@ describe("ownership contract", () => {
     // Code and configuration that ship in the repo still update.
     for (const name of ["src", "electron", "kernel", "models", "config", "skills"]) {
       expect(importer.isUserData(`${name}/file.ts`), name).toBe(false);
+    }
+  });
+
+  it("is ONE definition for the CMD update: PROTECTED_AREAS covers every data and backed-up folder, and names no stranger", () => {
+    const tops = new Set<string>(
+      rootUpdate.PROTECTED_AREAS.flatMap((a: { paths: string[] }) =>
+        a.paths.map((p) => p.split("/")[0]),
+      ),
+    );
+    for (const name of [...OWNERSHIP.data, ...OWNERSHIP.backedUp] as string[]) {
+      expect(
+        tops.has(name),
+        `${name} is owner data in the contract but not in PROTECTED_AREAS`,
+      ).toBe(true);
+    }
+    // Every place PROTECTED_AREAS names is a contract folder or a documented extra with its reason.
+    const known = new Set<string>([
+      ...OWNERSHIP.data,
+      ...OWNERSHIP.backedUp,
+      ...OWNERSHIP.shared,
+      ...Object.keys(contract.UPDATE_EXTRAS).map((k) => k.split("/")[0]),
+    ]);
+    for (const top of tops) expect(known.has(top), `${top} is in PROTECTED_AREAS only`).toBe(true);
+    // Every documented extra is really protected, with its full path, and says why.
+    const listed = rootUpdate.PROTECTED_AREAS.flatMap(
+      (a: { paths: string[] }) => a.paths,
+    ) as string[];
+    for (const [extra, reason] of Object.entries(contract.UPDATE_EXTRAS) as [string, string][]) {
+      expect(reason.length, extra).toBeGreaterThan(5);
+      expect(
+        listed.some((p) => extra === p || extra.startsWith(`${p}/`)),
+        `${extra} is documented as protected but not in PROTECTED_AREAS`,
+      ).toBe(true);
+    }
+    // The credential store is copied into every snapshot, like the release backup does.
+    const copied = new Set<string>(
+      rootUpdate.PROTECTED_AREAS.filter((a: { copy: boolean }) => a.copy).flatMap(
+        (a: { paths: string[] }) => a.paths.map((p) => p.split("/")[0]),
+      ),
+    );
+    for (const name of OWNERSHIP.backedUp as string[]) {
+      expect(
+        copied.has(name),
+        `${name} is backed up by the release path but not copied by the CMD snapshot`,
+      ).toBe(true);
+    }
+  });
+
+  it("one write guard: the contract, the importer and the archive route agree on every owner path", () => {
+    const sample = [
+      ...(OWNERSHIP.data as string[]).map((n) => `${n}/x.json`),
+      "resources/voices/me.wav",
+      "Resources/Voices/me.wav",
+    ];
+    for (const rel of sample) {
+      expect(contract.isOwnerData(rel), rel).toBe(true);
+      expect(importer.isUserData(rel), rel).toBe(true);
+      expect(archive.isOwnerPath(rel), rel).toBe(true);
+    }
+    for (const rel of [
+      "resources/app.ico",
+      "src/app.ts",
+      "config/kernel.yaml",
+      "electron/main.cjs",
+    ]) {
+      expect(contract.isOwnerData(rel), rel).toBe(false);
+      expect(archive.isOwnerPath(rel), rel).toBe(false);
     }
   });
 });

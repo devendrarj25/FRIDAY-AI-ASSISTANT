@@ -341,6 +341,51 @@ describe("a file held for a moment by a virus scan does not fail the source swap
   });
   it("the importer copies through the retrying helper", () => {
     const src = fs.readFileSync(path.resolve(__dirname, "../../electron/importer.cjs"), "utf8");
-    expect(src).toContain("copyFileWithRetry(file.full, target)");
+    expect(src).toMatch(/copyFileWithRetry\(\s*extendedPath\(file\.full\),\s*target\s*\)/);
+    expect(src).toContain("const target = extendedPath(path.join(root, file.dest));");
+  });
+});
+
+describe("a handed-over version settles into one truth", () => {
+  it("pendingVersion becomes version when the next start proves it, and is dropped when it failed", () => {
+    fs.mkdirSync(path.join(root, "system"), { recursive: true });
+    record.recordUpdate(root, {
+      updatedBy: "in-app",
+      version: "1.2.5.7",
+      pendingVersion: "1.2.5.8",
+    });
+    expect(record.readRecord(root)).toMatchObject({
+      version: "1.2.5.7",
+      pendingVersion: "1.2.5.8",
+    });
+    expect(record.settlePending(root, { installed: true, version: "1.2.5.8" }).settled).toBe(true);
+    expect(record.readRecord(root)).toMatchObject({ version: "1.2.5.8", pendingVersion: "" });
+    // Nothing pending: nothing is written (no history entry).
+    const before = record.readRecord(root).history.length;
+    expect(record.settlePending(root, { installed: true, version: "9" }).settled).toBe(false);
+    expect(record.readRecord(root).history.length).toBe(before);
+
+    record.recordUpdate(root, { pendingVersion: "1.2.5.9" });
+    record.settlePending(root, { installed: false });
+    expect(record.readRecord(root)).toMatchObject({ version: "1.2.5.8", pendingVersion: "" });
+
+    // "auto" compares with the running version: a refused Setup leaves the old one running.
+    record.recordUpdate(root, { pendingVersion: "1.2.5.9" });
+    record.settlePending(root, { installed: "auto", version: "v1.2.5.8" });
+    expect(record.readRecord(root)).toMatchObject({ version: "1.2.5.8", pendingVersion: "" });
+    record.recordUpdate(root, { pendingVersion: "1.2.5.9" });
+    record.settlePending(root, { installed: "auto", version: "1.2.5.9" });
+    expect(record.readRecord(root).version).toBe("1.2.5.9");
+  });
+
+  it("is wired: the hand-over notes it, the start settles it, the build clears it", () => {
+    const main = fs.readFileSync(path.resolve(__dirname, "../../electron/main.cjs"), "utf8");
+    expect(main).toMatch(/pendingVersion: String\(staged\.version/);
+    expect(main).toMatch(/settlePending\(root,/);
+    const build = fs.readFileSync(
+      path.resolve(__dirname, "../../scripts/build-pipeline.cjs"),
+      "utf8",
+    );
+    expect(build).toMatch(/pendingVersion: ""/);
   });
 });

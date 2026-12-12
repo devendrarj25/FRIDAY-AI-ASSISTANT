@@ -509,6 +509,8 @@ class DownloadBoard {
         state: "queued",
         approx: Number(item.approxBytes) || 0,
         present: item.present === true,
+        // On disk and only asked about a newer version: it is checked, not downloaded, so the plan does not count it.
+        onDisk: item.onDisk === true,
         bytesDone: 0,
         bytesTotal: 0,
         percent: 0,
@@ -524,7 +526,10 @@ class DownloadBoard {
       this.draw(true);
     } else {
       // Only what really needs a fetch is named: a row already on disk (`present`) is checked, not downloaded.
-      const fetching = this.order.filter((id) => !this.rows.get(id).present);
+      const fetching = this.order.filter((id) => {
+        const row = this.rows.get(id);
+        return !row.present && !row.onDisk;
+      });
       const checked = this.order.length - fetching.length;
       const names = fetching
         .map((id) => {
@@ -533,7 +538,7 @@ class DownloadBoard {
         })
         .join(", ");
       const text = !fetching.length
-        ? `download plan (0): nothing to fetch, ${checked} file${checked === 1 ? "" : "s"} already on disk`
+        ? `download plan (0): nothing to download, ${checked} file${checked === 1 ? "" : "s"} already on disk`
         : `download plan (${fetching.length}): ${names}${checked ? `; ${checked} more already on disk` : ""}`;
       this.log(say(text, { width: this.width() - 1, prefix: PREFIX }));
     }

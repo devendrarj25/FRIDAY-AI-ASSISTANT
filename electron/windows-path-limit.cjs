@@ -53,4 +53,31 @@ async function longPathProblem({ root, longest, platform = process.platform, sta
   return `A file in this update would sit at a path of ${total} characters, past the ${MAX_PATH_CHARS} Windows allows while long paths are off. Nothing was changed. Move the FRIDAY folder somewhere shorter (for example C:\\FRIDAY), or turn on long paths (LongPathsEnabled in the registry, administrator rights needed), then apply the update again.`;
 }
 
-module.exports = { MAX_PATH_CHARS, readLongPathsEnabled, longPathProblem };
+/** A folder name is limited to 248 characters, a file name to 259: past this the extended prefix is added. */
+const EXTENDED_FROM = 240;
+
+/**
+ * The `\\?\` form of an absolute Windows path, so a file deeper than 259 characters can still be written or restored
+ * (the Win32 file calls skip the MAX_PATH check for it). Only a long, absolute, drive or UNC path on Windows changes;
+ * a short path, a relative one, one already prefixed, and every path on another system come back as they were.
+ * @param {string} target
+ * @param {string} [platform]
+ */
+function extendedPath(target, platform = process.platform) {
+  const text = String(target || "");
+  if (platform !== "win32" || text.length < EXTENDED_FROM) return text;
+  if (text.startsWith("\\\\?\\") || text.startsWith("\\\\.\\")) return text;
+  // `\\?\` paths are not normalised by Windows, so ".." and doubled separators are resolved here first.
+  const flat = require("node:path").win32.normalize(text);
+  if (/^[a-zA-Z]:\\/.test(flat)) return `\\\\?\\${flat}`;
+  if (flat.startsWith("\\\\")) return `\\\\?\\UNC\\${flat.slice(2)}`;
+  return text;
+}
+
+module.exports = {
+  MAX_PATH_CHARS,
+  EXTENDED_FROM,
+  readLongPathsEnabled,
+  longPathProblem,
+  extendedPath,
+};

@@ -345,3 +345,19 @@ describe("the download board on a console", () => {
     b.stop();
   });
 });
+
+describe("wheel rows on the download board name the Python tag", () => {
+  const { wheelLabel } = require_("../../scripts/fetch-file.cjs") as {
+    wheelLabel: (file: string) => string;
+  };
+  it("shows cp314 and cp313 so two different wheels never look like one file fetched twice", () => {
+    const a = wheelLabel("torch-2.14.1+cu130-cp314-cp314-win_amd64.whl");
+    const b = wheelLabel("torch-2.14.1+cu130-cp313-cp313-win_amd64.whl");
+    expect(a).toBe("torch 2.14.1+cu130 cp314");
+    expect(b).toBe("torch 2.14.1+cu130 cp313");
+    expect(a).not.toBe(b);
+    expect(wheelLabel("nvidia_cublas_cu12-12.9-py3-none-win_amd64.whl")).toBe(
+      "nvidia_cublas_cu12-12.9-py3-none-win_amd64.whl",
+    );
+  });
+});

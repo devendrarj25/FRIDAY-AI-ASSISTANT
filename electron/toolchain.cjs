@@ -1849,6 +1849,8 @@ const TOOLS = [
     cmd: "sqlite3",
     args: ["--version"],
     winget: "SQLite.SQLite",
+    // The Windows tools zip holds sqlite3.exe at its top level (no folder), next to sqldiff.exe and sqlite3_rsync.exe.
+    archiveBin: "sqlite3.exe",
     url: "https://www.sqlite.org/download.html",
     source: "sqlite.org",
   }),

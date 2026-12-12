@@ -12,6 +12,7 @@ export type RootRecord = {
   builtCommit: string;
   buildId: string;
   version: string;
+  pendingVersion?: string;
   localChanges: string[];
   pendingSetup: string[];
   history: Omit<RootRecord, "history" | "schemaVersion">[];
@@ -36,11 +37,28 @@ export type RootSnapshot = {
   hasPatch: boolean;
 };
 
+/** One saved copy an update left (any of the three kinds) and the CMD line that restores it. */
+export type SavedCopy = {
+  kind: "root-snapshot" | "release-backup" | "import-backup";
+  /** Root-relative path with forward slashes; the same text the restore command takes. */
+  id: string;
+  name: string;
+  created: string;
+  summary: string;
+  restorable: boolean;
+  command: string;
+};
+
 export type RootStatus = {
   ok?: boolean;
   error?: string;
   root?: string;
   isCheckout?: boolean;
+  /** A FRIDAY source tree is here (package.json and config/friday-version.json); an installed app's data folder has none. */
+  sourceFolder?: boolean;
+  remoteName?: string;
+  savedRepo?: string;
+  savedBranch?: string;
   head?: string;
   branch?: string;
   detached?: boolean;
@@ -53,6 +71,7 @@ export type RootStatus = {
   record?: RootRecord;
   lock?: RootLock;
   snapshots?: RootSnapshot[];
+  backups?: SavedCopy[];
   pendingSetup?: string[];
   stale?: { state: "current" | "stale" | "unknown"; reason: string };
   running?: boolean;
@@ -86,6 +105,27 @@ export type RootResult = {
   notCheckout?: boolean;
   phase?: string;
   pendingSetup?: string[];
+  /** An installed app: its program updates from the release installer, not from the folder route. */
+  packagedInstall?: boolean;
+  /** A private or unreadable repository: a read-only token (Settings > Updates > Repository) is needed. */
+  needsToken?: boolean;
+  /** GitHub did not say which commit is newest (so no count is honest). */
+  unknownHead?: boolean;
+  /** A folder without .git: the source (GitHub or a zip) has to be chosen first. */
+  needsSource?: boolean;
+  newestCommit?: string;
+  currentCommit?: string;
+  upstream?: string;
+  /** Both histories moved: how many commits each side holds that the other lacks (the owner then chooses merge or rebase). */
+  diverged?: { local: number; remote: number };
+  /** The way a diverged branch was joined ("merge" or "rebase") and the ref that keeps the owner's own commits. */
+  join?: "merge" | "rebase";
+  safetyRef?: string;
+  built?: boolean;
+  buildCode?: number;
+  buildLogTail?: string[];
+  runningInside?: boolean;
+  missingTools?: string[];
   dataCounts?: Record<string, number>;
   dataFiles?: number;
   dataPlaces?: number;
@@ -98,18 +138,70 @@ export type RootEvent =
   | { type: "log"; line: string; scope?: string; at: number; op?: string }
   | { type: "done"; at: number; op?: string };
 
+/** Where the newest FRIDAY comes from: GitHub, a zip the owner picked (by its opaque id), or this checkout's Git remote. */
+export type RootSource = "github" | "local" | "git";
+
 export type RootApplyChoice = {
   keepLocal?: boolean;
   discardLocal?: boolean;
   switchBranch?: boolean;
   build?: boolean;
   branch?: string;
+  /** The branch the folder is on now, shown in the native "switch branch" question. */
+  currentBranch?: string | undefined;
+  /** A downloaded folder: "github" or "local" (the zip is named by zipId, never by a path). "git" keeps the Git route. */
+  source?: RootSource;
+  zipId?: string | undefined;
+  /** A repository the folder really has but that is not the one connected in Settings; main asks the owner natively. */
+  remote?: string;
+  /** A diverged Git checkout (your commits and GitHub's both moved): the owner's own pick, never made for them. */
+  join?: RootJoin;
+};
+
+/** How a diverged checkout is joined: GitHub merged into the branch (a merge commit) or the own commits replayed on top. */
+export type RootJoin = "merge" | "rebase";
+
+/** What to do with the owner's own edits, mirroring the CLI: merge them in, stop on a clash, or replace them with a patch saved. */
+export type RootPolicy = "merge" | "stop" | "replace";
+
+export const ROOT_POLICIES: ReadonlyArray<{ id: RootPolicy; label: string; hint: string }> = [
+  {
+    id: "merge",
+    label: "Merge my edits in",
+    hint: "Your edits to files the update also changes are merged in; where the same lines changed the new version is used and yours is saved in the snapshot.",
+  },
+  {
+    id: "stop",
+    label: "Stop if my edits clash",
+    hint: "Nothing changes when an incoming file overlaps one of your edits. You choose again.",
+  },
+  {
+    id: "replace",
+    label: "Replace my edits with GitHub's",
+    hint: "Your edits are saved as a patch in the snapshot first, then the files match GitHub.",
+  },
+];
+
+export const policyChoice = (policy: RootPolicy): RootApplyChoice => ({
+  keepLocal: policy === "merge",
+  discardLocal: policy === "replace",
+});
+
+export type PickedZip = {
+  ok: boolean;
+  declined?: boolean;
+  error?: string;
+  id?: string;
+  name?: string;
+  bytes?: number;
 };
 
 type RootBridge = {
   rootUpdateStatus?: () => Promise<RootStatus>;
   rootUpdateCheck?: (payload?: RootApplyChoice) => Promise<RootResult>;
   rootUpdateApply?: (payload?: RootApplyChoice) => Promise<RootResult>;
+  rootUpdatePickZip?: () => Promise<PickedZip>;
+  rootUpdateBuild?: () => Promise<RootResult>;
   rootUpdateCancel?: () => Promise<unknown>;
   rootUpdateUndo?: (payload?: { snapshot?: string }) => Promise<RootResult>;
   rootUpdateRetrySetup?: () => Promise<RootResult>;
@@ -133,6 +225,10 @@ export const rootUpdateCheck = async (choice?: RootApplyChoice): Promise<RootRes
   (await bridge()?.rootUpdateCheck?.(choice)) ?? { ok: false, error: DESKTOP_ONLY };
 export const rootUpdateApply = async (choice?: RootApplyChoice): Promise<RootResult> =>
   (await bridge()?.rootUpdateApply?.(choice)) ?? { ok: false, error: DESKTOP_ONLY };
+export const rootUpdatePickZip = async (): Promise<PickedZip> =>
+  (await bridge()?.rootUpdatePickZip?.()) ?? { ok: false, error: DESKTOP_ONLY };
+export const rootUpdateBuild = async (): Promise<RootResult> =>
+  (await bridge()?.rootUpdateBuild?.()) ?? { ok: false, error: DESKTOP_ONLY };
 export const rootUpdateCancel = async () => bridge()?.rootUpdateCancel?.();
 export const rootUpdateUndo = async (snapshot?: string): Promise<RootResult> =>
   (await bridge()?.rootUpdateUndo?.(snapshot ? { snapshot } : {})) ?? {
@@ -153,6 +249,30 @@ export const onRootUpdateProgress = (fn: (event: RootEvent) => void) =>
 /** The eight steps of the engine, in order, for the live list (the engine names each one as it starts). */
 export const ROOT_STEPS = 8;
 
+/** The folders whose change means the running app is still the old code until FRIDAY restarts. */
+const RESTART_PREFIXES = ["electron/", "kernel/", "src/", "package.json"];
+
+/** Does this update leave the running FRIDAY on old code? True when the program's own folders changed. */
+export function restartNeeded(result: RootResult): boolean {
+  const files = (result.changedFiles ?? []) as { path?: string }[];
+  return files.some((f) => RESTART_PREFIXES.some((p) => String(f.path || "").startsWith(p)));
+}
+
+/** The files of an incoming update, as { path, state } rows (the engine sends either shape). */
+export function changedList(result: RootResult): { path: string; state: string }[] {
+  const raw = (result.changedFiles ?? []) as { path?: string; state?: string }[];
+  return raw
+    .filter((f) => f && f.path)
+    .map((f) => ({ path: String(f.path), state: String(f.state || "") }));
+}
+
+/** Your edits that stay untouched, and those that overlap an incoming file, from a result. */
+export function editGroups(result: RootResult): { untouched: string[]; overlap: string[] } {
+  const overlap = result.overlap ?? [];
+  const mine = result.localChanged ?? [];
+  return { untouched: mine.filter((f) => !overlap.includes(f)), overlap };
+}
+
 /** A plain, honest sentence for each exit class of the engine. */
 export function describeRootResult(result: RootResult, check: boolean): string {
   if (result.busy) return result.error || "Another update is running. Wait for it to finish.";
@@ -160,15 +280,55 @@ export function describeRootResult(result: RootResult, check: boolean): string {
   const code = result.code;
   if (code === undefined) return result.error || "The folder update did not answer.";
   const detail = (result.message || "").trim();
-  if (code === 0 && check) {
-    return result.upToDate
-      ? "The folder is already on the newest commit. Nothing would change."
-      : `${result.commitsAhead ?? 0} new commit(s) are on GitHub and ${result.changedCount ?? 0} file(s) would change. Nothing was changed yet.`;
+  if (result.packagedInstall) {
+    return "This is an installed FRIDAY: its program updates from the release installer. Open Install new EXE.";
   }
+  if (result.needsToken) {
+    return (
+      detail ||
+      "GitHub shows no commit of this repository without a sign-in. Save a read-only token in Settings, Updates, Repository and token, then press Retry."
+    );
+  }
+  if (result.needsSource)
+    return detail || "Choose where the newest FRIDAY comes from, then press Check.";
+  if (code === 0 && result.upToDate && result.built === true && !check) {
+    return "The folder was already on the newest commit and the EXE was built.";
+  }
+  if (code === 0 && result.unknownHead) {
+    return detail || "The newest commit is unknown: GitHub did not say. Nothing was changed.";
+  }
+  if (result.upToDate && result.built === false) {
+    return `The folder is already on the newest commit, but the build failed (exit ${result.buildCode ?? code}). The sources were not changed. Read the build output, fix it, then press Build the EXE.`;
+  }
+  if (
+    result.phase === "sources-updated-build-failed" ||
+    (result.built === false && code !== 0 && code !== 6)
+  ) {
+    const exit = result.buildCode ?? code;
+    return `The folder was updated, but the build failed (exit ${exit}). The sources are new and your data is unchanged. Read the build output, fix it, then press Build the EXE.`;
+  }
+  if (code === 0 && check) {
+    if (result.upToDate) return "The folder is already on the newest commit. Nothing would change.";
+    const newest = result.newestCommit || result.upstream;
+    if (result.commitsAhead === undefined && result.changedCount === undefined) {
+      return newest
+        ? `A newer commit exists (${newest.slice(0, 12)}); this folder is on ${result.currentCommit ? result.currentCommit.slice(0, 12) : "an unknown commit"}. The file count is known only after the download. Nothing was changed yet.`
+        : "The folder can be checked, but no commit count is known yet. Nothing was changed.";
+    }
+    return `${result.commitsAhead ?? "An unknown number of"} new commit(s) are on GitHub and ${result.changedCount ?? "an unknown number of"} file(s) would change. Nothing was changed yet.`;
+  }
+  if (code === 0 && result.built === true) {
+    return "The folder was updated and the EXE was built. Your data was checked and is unchanged.";
+  }
+  if (code === 0 && result.built === false) return detail || "The build did not run.";
   if (code === 0) {
     return result.upToDate
       ? "The folder was already on the newest commit."
       : "The folder was updated and your data was checked and is unchanged.";
+  }
+  if (code === 3 && result.diverged) {
+    const { local, remote } = result.diverged;
+    return `Your commits and GitHub's both moved (${local} of yours, ${remote} on GitHub). Nothing was changed${check ? " by this check" : ""}. Choose Merge or Rebase below, or stop here.`;
   }
   if (code === 3)
     return detail || "This folder has commits GitHub does not have, so nothing was changed.";
@@ -177,9 +337,18 @@ export function describeRootResult(result: RootResult, check: boolean): string {
     return (
       detail || "A protected file changed during the update and was put back from the snapshot."
     );
-  if (code === 6) return "Cancelled. Nothing was changed.";
+  if (code === 6) return detail || "Cancelled. Nothing was changed.";
+  if (code === 7)
+    return detail || "The packages did not install. Run npm run setup, then update again.";
   return detail || result.error || "The folder update did not finish. Nothing was changed.";
 }
+
+/** Asks the main process to restart FRIDAY (its own native "Restart now / Later" question). The one restart path. */
+export const rootUpdateRestart = async (reason: string): Promise<boolean> => {
+  const w = (typeof window === "undefined" ? undefined : window.friday) as
+    { confirmRestart?: (reason: string) => Promise<boolean> } | undefined;
+  return Boolean(await w?.confirmRestart?.(reason));
+};
 
 export const lockHolderText = (lock?: RootLock): string =>
   lock && lock.held

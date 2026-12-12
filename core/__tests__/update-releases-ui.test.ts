@@ -609,7 +609,10 @@ describe("the whole page, rendered with a stubbed bridge", () => {
     const out = await renderAll(null);
     expect(out).toContain("Releases are listed in the FRIDAY desktop app");
     expect(out).toContain("desktop only");
-    expect(out).toContain("Updating the folder runs in the installed FRIDAY desktop app");
+    // The folder tab names what it updates (a source checkout or a downloaded source folder), not "the installed app".
+    expect(out).toContain(
+      "Updating the folder runs in the FRIDAY desktop app (a source checkout or a downloaded source folder)",
+    );
   });
 });
 

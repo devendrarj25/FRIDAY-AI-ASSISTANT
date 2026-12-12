@@ -970,14 +970,20 @@ function closingLines({
   model = null,
   width = consoleTable.lineWidth(),
 } = {}) {
+  // `bytes` is what crossed the network; `unpacked` is what a stage grew on disk by installing (node_modules). Two facts,
+  // two numbers: the plan is a download plan and is only ever set against the first.
   const bytes = Object.values(tallies).reduce((n, t) => n + ((t.counts && t.counts.bytes) || 0), 0);
+  const unpacked = Object.values(tallies).reduce(
+    (n, t) => n + ((t.counts && t.counts.unpacked) || 0),
+    0,
+  );
   const plan = planBytes(env, root);
   const assessment = (
     model || resultModel({ stamps, tallies, earlier, notices, stoppedAt, failure, now })
   ).readiness;
   return [
     ...fitLine(
-      `Downloaded this run ${consoleTable.formatBytes(bytes)}${plan > 0 ? ` (plan ${consoleTable.formatBytes(plan)})` : ""}`,
+      `Downloaded this run ${consoleTable.formatBytes(bytes)}${plan > 0 ? ` (plan ${consoleTable.formatBytes(plan)})` : ""}${unpacked > 0 ? `; unpacked on disk ${consoleTable.formatBytes(unpacked)}` : ""}`,
       width,
     ),
     ...require("./setup-readiness.cjs")

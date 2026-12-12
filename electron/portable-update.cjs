@@ -214,7 +214,106 @@ function previous({ home, running, fsImpl = fs }) {
   return { file: record.from, version: record.fromVersion || "" };
 }
 
+/**
+ * The new file came up healthy (its AI service ran and its migrations were clean): the finished record says so.
+ * Pruning older copies is offered only after this mark. Returns true when the mark was written.
+ */
+function markHealthy({ home, running, now = Date.now, fsImpl = fs }) {
+  const record = readRecord(home, fsImpl);
+  if (!record || record.state !== "done" || record.healthyAt || !same(record.to, running)) {
+    return false;
+  }
+  writeRecord(home, { ...record, healthyAt: now() }, fsImpl);
+  return true;
+}
+
+const isPortableName = (name) => {
+  const n = String(name || "").toLowerCase();
+  return n.endsWith(".exe") && n.includes("portable");
+};
+
+/**
+ * Older Portable copies that may be removed, or [] (never automatic: the caller asks the owner first). Only after a
+ * healthy start of the running file. Candidates are Portable EXE files directly inside `dirs` (the running file's
+ * folder and the downloads folder). Never the running file, never the rollback file the last update kept, never a
+ * file newer than the running one, never a folder, a `.part`, or the data folder.
+ */
+function olderCopies({ home, running, dirs = [], fsImpl = fs }) {
+  const record = readRecord(home, fsImpl);
+  if (!record || record.state !== "done" || !record.healthyAt || !same(record.to, running))
+    return [];
+  const runInfo = (() => {
+    try {
+      return fsImpl.statSync(running);
+    } catch {
+      return null;
+    }
+  })();
+  const keep = [running, record.from].filter(Boolean);
+  const seen = new Set();
+  const out = [];
+  for (const dir of dirs.filter(Boolean)) {
+    let names = [];
+    try {
+      names = fsImpl.readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      if (!isPortableName(name)) continue;
+      const file = path.join(dir, name);
+      const key = path.resolve(file).toLowerCase();
+      if (seen.has(key) || keep.some((k) => same(k, file))) continue;
+      seen.add(key);
+      try {
+        const info = fsImpl.statSync(file);
+        if (!info.isFile()) continue;
+        if (runInfo && info.mtimeMs > runInfo.mtimeMs) continue;
+        out.push({ file, name, bytes: info.size, modified: info.mtimeMs });
+      } catch {
+        /* gone meanwhile */
+      }
+    }
+  }
+  return out.sort((a, b) => a.modified - b.modified);
+}
+
+/**
+ * Remove the older copies the owner said yes to. Every path is checked against a fresh `olderCopies` list, so a
+ * path the owner was not shown, the running file or the rollback file is refused. Returns { ok, removed, failed }.
+ */
+function pruneCopies({ home, running, dirs = [], files = [], fsImpl = fs }) {
+  const allowed = new Map(
+    olderCopies({ home, running, dirs, fsImpl }).map((c) => [
+      path.resolve(c.file).toLowerCase(),
+      c,
+    ]),
+  );
+  const removed = [];
+  const failed = [];
+  for (const file of files) {
+    const hit = allowed.get(path.resolve(String(file || "")).toLowerCase());
+    if (!hit) {
+      failed.push({
+        file: String(file || ""),
+        error: "This file is not an older copy that can be removed.",
+      });
+      continue;
+    }
+    try {
+      fsImpl.rmSync(hit.file, { force: true });
+      removed.push(hit.file);
+    } catch (error) {
+      failed.push({ file: hit.file, error: String(error?.message || error) });
+    }
+  }
+  return { ok: failed.length === 0, removed, failed };
+}
+
 module.exports = {
+  markHealthy,
+  olderCopies,
+  pruneCopies,
   MARGIN_BYTES,
   recordFile,
   readRecord,

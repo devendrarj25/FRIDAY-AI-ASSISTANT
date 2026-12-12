@@ -1228,6 +1228,14 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "github:portable-copies",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "github:portable-prune",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "github:pull",
       file: "electron/main.cjs",
     },
@@ -1904,11 +1912,19 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "root-update:build",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "root-update:cancel",
       file: "electron/main.cjs",
     },
     {
       channel: "root-update:check",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "root-update:pick-zip",
       file: "electron/main.cjs",
     },
     {
@@ -10039,8 +10055,8 @@ export const FLOW_REGISTRY = {
       total: 1130,
     },
     ipc: {
-      mapped: 565,
-      total: 565,
+      mapped: 569,
+      total: 569,
     },
     kernel: {
       mapped: 14,

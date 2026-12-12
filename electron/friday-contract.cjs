@@ -517,6 +517,72 @@ const OWNERSHIP = {
   ],
 };
 
+/**
+ * Owner data that sits inside a shared folder: the recorded voices live in resources/, whose other files are program
+ * resources an update replaces. The update paths (CLI Git route, archive route, in-app source update, importer) all
+ * protect these sub-paths through isOwnerData(), never a second list.
+ */
+const DATA_SUBPATHS = ["resources/voices"];
+
+/**
+ * Places an update protects that are not OWNERSHIP folders: installations, caches, update state and tool state under the
+ * FRIDAY folder. scripts/update-root.cjs PROTECTED_AREAS = OWNERSHIP.data + backedUp + these, and
+ * core/__tests__/ownership-contract.test.ts fails when a name is missing from either side.
+ */
+const UPDATE_EXTRAS = Object.freeze({
+  App: "an installed copy of the app next to the data",
+  profiles: "browser and tool profiles",
+  engines: "downloaded engines",
+  training: "local training data",
+  debug: "debug captures",
+  ".cache": "tool caches",
+  "inventory.json": "install inventory",
+  "integrity.json": "install integrity record",
+  "installer/installers": "downloaded installers",
+  "installer/logs": "installer logs",
+  "installer/manifests": "installer manifests",
+  "system/update-record.json": "the shared update record",
+  "system/update-archive.json": "the archive baseline",
+});
+
+/** True when a root-relative path is the owner's data by OWNERSHIP.data or DATA_SUBPATHS (never replaced by an update). */
+function isOwnerData(relative) {
+  const name = String(relative || "")
+    .replace(/\\/g, "/")
+    .replace(/^\/+/, "")
+    .toLowerCase();
+  const top = name.split("/")[0];
+  if (OWNERSHIP.data.includes(top)) return true;
+  return DATA_SUBPATHS.some((p) => name === p || name.startsWith(`${p}/`));
+}
+
+/**
+ * `models/` is shared: the source tree ships code there while the same folder holds the downloaded weights. An update only
+ * ever places source files (code and notes) in it, never anything else, whether or not a file of that name exists.
+ */
+const MODELS_PLACEABLE = /\.(?:ts|tsx|js|cjs|mjs|py|md)$/i;
+
+/**
+ * True when an update archive (CMD archive route, in-app source update, importer) must never place this root-relative
+ * path: the owner's data (isOwnerData), the update's own state and tools (UPDATE_EXTRAS), and anything in models/ that is not source. Exists-or-not makes no difference.
+ */
+function isNeverPlaced(relative) {
+  if (isOwnerData(relative)) return true;
+  const name = String(relative || "")
+    .replace(/\\/g, "/")
+    .replace(/^\/+/, "")
+    .toLowerCase();
+  // Installations, caches, tool state and the update's own record (UPDATE_EXTRAS) are never source either.
+  if (
+    Object.keys(UPDATE_EXTRAS).some((extra) => {
+      const p = extra.toLowerCase();
+      return name === p || name.startsWith(`${p}/`);
+    })
+  )
+    return true;
+  return name.split("/")[0] === "models" && name.includes("/") && !MODELS_PLACEABLE.test(name);
+}
+
 /** The class of a root-relative path's top folder: program, shared, data, or null when unknown. */
 function ownerOf(relative) {
   const top = String(relative || "")
@@ -565,6 +631,10 @@ module.exports = {
   migrationFolders,
   FOLDERS,
   OWNERSHIP,
+  DATA_SUBPATHS,
+  UPDATE_EXTRAS,
+  isOwnerData,
+  isNeverPlaced,
   ownerOf,
   NEVER_DELETED,
   NAMES,

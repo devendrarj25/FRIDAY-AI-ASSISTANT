@@ -1279,6 +1279,19 @@ async function wheelPlan(argv) {
   return fetchWheelGroups(loaded, plan.outDir);
 }
 
+/**
+ * What the board shows for a wheel file: `torch 2.14.1+cu130 cp314`. The file names of the cp314 and the cp313 torch are
+ * the same for 40 characters and a narrow board cuts the tag away, so two different 2 GB wheels looked like one file
+ * fetched twice. A wheel with no CPython tag (pure Python) keeps its file name. Pure.
+ */
+function wheelLabel(file) {
+  const parts = String(file)
+    .replace(/\.whl$/i, "")
+    .split("-");
+  const tag = parts.length >= 5 ? parts[parts.length - 3] : "";
+  return /^cp\d+/.test(tag) ? `${parts[0]} ${parts[1]} ${tag}` : String(file);
+}
+
 /** The lock entries that are large wheels (the torch family, triton, nvidia-*). */
 const isLargeWheel = (name) => /^(torch|torchvision|torchaudio|triton|nvidia-.+)$/.test(name);
 
@@ -1303,7 +1316,12 @@ async function resolveGroupWheels(group, outDir, page) {
     }
     if (!hit) continue; // uv downloads this one itself
     const file = decodeURIComponent(new URL(hit.url).pathname.split("/").pop());
-    rows.push({ url: hit.url, out: path.join(outDir, file), sha256: hit.sha256, label: file });
+    rows.push({
+      url: hit.url,
+      out: path.join(outDir, file),
+      sha256: hit.sha256,
+      label: wheelLabel(file),
+    });
     kept.push(entry);
   }
   return { rows, kept };
@@ -1404,6 +1422,7 @@ module.exports = {
   bundle,
   files,
   lockEntries,
+  wheelLabel,
   wheelLinks,
   wheelFitRank,
   lockWheels,

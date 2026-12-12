@@ -3713,6 +3713,8 @@ async function prefetch(
     id: row.id,
     approxBytes: APPROX_BYTES[row.id] || row.approxBytes || 0,
     present: !row.skipReason && thereOf(row) && !(newestWanted && judgedByDownloader(row)),
+    // A file that is on disk but is still asked whether a newer one exists is not part of the download plan.
+    onDisk: !row.skipReason && thereOf(row),
   });
   // A real run in a terminal gets the live board; a log file gets a line per ten percent and an overall line. Each phase
   // draws its own board (the phases run one after another); a board handed in by a caller (the tests) is one board for
@@ -5189,6 +5191,15 @@ function getsLines(plan, { width, env = process.env } = {}) {
       size: gbOf(unnamed),
     });
   const waiting = Number(plan?.deferredBytes) || 0;
+  // What the download is made of (the two biggest stages of the plan): a total that is not the picks' own size says where
+  // it comes from, so "14.6 GB to download" is never a number nobody can trace.
+  const made = (Array.isArray(plan?.download?.byStage) ? plan.download.byStage : [])
+    .filter((row) => Number(row?.bytes) >= 1e8)
+    .sort((a, b) => Number(b.bytes) - Number(a.bytes))
+    .slice(0, 3)
+    .map((row) => `${row.stage} ${gbOf(row.bytes)}`)
+    .join(", ");
+  const madeOf = made ? ` (${made})` : "";
   // The two numbers say what they are: what downloads now, out of what the picks take on disk in all.
   const all = Math.max(download, sum);
   rows.push({
@@ -5198,8 +5209,8 @@ function getsLines(plan, { width, env = process.env } = {}) {
       : download < 1e6 && all >= 1e6
         ? `nothing to download; all ${gbOf(all)} is already on this PC`
         : all - download >= 1e6
-          ? `download ${gbOf(download)} of ${gbOf(all)}; the rest is already on this PC`
-          : `download ${gbOf(download)}`,
+          ? `download ${gbOf(download)} of ${gbOf(all)}${madeOf}; the rest is already on this PC`
+          : `download ${gbOf(download)}${madeOf}`,
     where: "",
     size: offline ? "-" : gbOf(all),
   });

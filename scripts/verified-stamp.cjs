@@ -21,7 +21,7 @@
  *        [--installed N] [--kept N] [--skipped N] [--skip "item|reason" ...]
  *   node scripts/verified-stamp.cjs fresh <name> [minutes] [--root DIR] [--fingerprint HEX] [--force]
  *        exit 0 and one line when fresh, 1 when not (--force or FRIDAY_FORCE=1: never fresh)
- *   node scripts/verified-stamp.cjs --tally <name> --installed N --kept N --skipped N [--bytes N] [--root DIR]
+ *   node scripts/verified-stamp.cjs --tally <name> --installed N --kept N --skipped N [--bytes N] [--unpacked N] [--root DIR]
  *        [--skip "item|reason" ...]   writes the run tally (below); exit 0
  * Without minutes `fresh` uses 15; FRIDAY_VERIFIED_MINUTES (default 360) is the window of the setup stages.
  */
@@ -224,7 +224,7 @@ function clear(name, { root } = {}) {
 
 /**
  * The RUN TALLY: what a stage did in this run, pass or fail, in <FRIDAY_ROOT>/runtime/setup-run.json
- * `{ startedAt, stages: { <name>: { at, counts: { installed, kept, skipped, bytes, failed? }, skipped: [{ item, reason }] } } }`.
+ * `{ startedAt, stages: { <name>: { at, counts: { installed, kept, skipped, bytes, unpacked?, failed? }, skipped: [{ item, reason }] } } }`.
  * Unlike a stamp (a clean pass only) a tally is written by every phase, so the closing table of `npm run setup` shows
  * real counts for a stage that ran and had a failed row. Call `tally(name, { installed, kept, skipped, bytes, failed },
  * { root, skippedRows, now, startedAt })`; the name follows STAGES in scripts/setup-notices.cjs (and `training-envs`
@@ -246,7 +246,12 @@ function tally(name, counts = {}, { root, skippedRows, now = Date.now(), started
       const rows = Array.isArray(skippedRows) ? cleanSkipped(skippedRows) : [];
       stages[key] = {
         at: new Date(now).toISOString(),
-        counts: { ...cleanCounts(counts), bytes: whole(counts.bytes), open: whole(counts.open) },
+        counts: {
+          ...cleanCounts(counts),
+          bytes: whole(counts.bytes),
+          ...(whole(counts.unpacked) ? { unpacked: whole(counts.unpacked) } : {}),
+          open: whole(counts.open),
+        },
         ...(rows.length ? { skipped: rows } : {}),
       };
       const begun = String(startedAt || process.env.FRIDAY_RUN_STARTED || "") || all.startedAt;
@@ -274,6 +279,9 @@ function readTally({ root, since = "" } = {}) {
         counts: {
           ...cleanCounts(stage.counts || {}),
           bytes: whole((stage.counts || {}).bytes),
+          ...(whole((stage.counts || {}).unpacked)
+            ? { unpacked: whole((stage.counts || {}).unpacked) }
+            : {}),
           open: whole((stage.counts || {}).open),
         },
         ...(Array.isArray(stage.skipped) ? { skipped: cleanSkipped(stage.skipped) } : {}),
@@ -408,6 +416,7 @@ function runCli(argv = process.argv.slice(2), log = console.log, env = process.e
         kept: num("kept"),
         skipped: num("skipped") ?? rows.length,
         bytes: num("bytes"),
+        unpacked: num("unpacked"),
         failed: num("failed"),
       },
       { ...(rootArg ? { root: rootArg } : {}), skippedRows: rows },

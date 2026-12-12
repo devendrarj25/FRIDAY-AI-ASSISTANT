@@ -34,6 +34,19 @@ async function check() {
 
 const cmd = process.argv[2] ?? "check";
 if (cmd === "check") console.log(JSON.stringify(await check(), null, 2));
-else if (cmd === "apply" && !process.argv.includes("--confirm"))
-  console.error("refusing to apply an update without --confirm");
-else console.log(`updater: ${cmd} is wired to updater/${cmd}/ and requires the desktop app`);
+else if (cmd === "apply") {
+  // The real update lives in scripts/update-app.cjs (detect, download, verify, back up, hand over); it asks before it acts.
+  const { cli } = require_("../scripts/update-app.cjs");
+  const rest = process.argv.slice(3).filter((arg) => arg !== "--confirm");
+  if (!process.argv.includes("--confirm")) {
+    console.error("refusing to apply an update without --confirm");
+    process.exitCode = 2;
+  } else {
+    process.exitCode = await cli(rest);
+  }
+} else {
+  console.error(
+    `unknown command ${cmd}; use check or apply --confirm (see npm run update:app -- --help)`,
+  );
+  process.exitCode = 2;
+}
