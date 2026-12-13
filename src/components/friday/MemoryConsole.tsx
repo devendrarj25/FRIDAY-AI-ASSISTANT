@@ -1,6 +1,7 @@
 import { useLivePoll } from "@/lib/friday/use-live-poll";
 import {
   applyOwnerCorrection,
+  clearTierEverywhere,
   exportMemoryBackup,
   forgetEverywhere,
   importMemoryBackup,
@@ -38,6 +39,7 @@ import { useMemory } from "@/lib/friday/self/use-self";
 import { vectorIndex } from "@/lib/friday/brain/vector-index";
 import { useVectorIndex } from "@/lib/friday/brain/use-brain-memory";
 import { copyText } from "@/lib/friday/clipboard";
+import { MemoryControls } from "@/components/friday/MemoryControls";
 import { cn } from "@/lib/utils";
 import {
   reviseDurable,
@@ -618,7 +620,7 @@ export function MemoryConsole() {
               variant="outline"
               onClick={() => {
                 if (!window.confirm("Clear unpinned working memory?")) return;
-                memoryEngine.clearTier("working");
+                clearTierEverywhere("working");
                 toast.success("Working memory cleared");
               }}
             >
@@ -752,6 +754,7 @@ export function MemoryConsole() {
           </ul>
         </HudPanel>
       </div>
+      <MemoryControls />
     </div>
   );
 }

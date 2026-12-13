@@ -11,12 +11,15 @@ import { toast } from "sonner";
 import { Download, RefreshCw, Save, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { HudPanel, MetricBar, ToggleRow } from "@/components/friday/ui";
+import { MemoryControls } from "@/components/friday/MemoryControls";
 import { memory, memoryTiers } from "@/lib/friday/self/memory-engine";
+import { clearTierEverywhere } from "@/lib/friday/brain/memory-fabric";
 import { useMemory } from "@/lib/friday/self/use-self";
 import { preferences } from "@/lib/friday/preferences";
 import { usePreferences } from "@/lib/friday/use-preferences";
 import { formatOwnerDate, shouldRememberChats } from "@/lib/friday/settings-runtime";
 import { forgetOwner, ownerSnapshot } from "@/lib/friday/owner-model";
+import { peopleMemory } from "@/lib/friday/brain/people-memory";
 
 /**
  * Memory *settings* — toggles, caps overview, and snapshot/transfer.
@@ -47,6 +50,12 @@ export function MemorySettings() {
     }
   };
   const [noticedTick, setNoticedTick] = useState(0);
+  // Goals he states in chat or by voice land while this page is open, and the saved copy can arrive after it opens.
+  useEffect(() => {
+    const people = peopleMemory();
+    void people.sync().catch(() => undefined);
+    return people.subscribe(() => setNoticedTick((tick) => tick + 1));
+  }, []);
   const fileRef = useRef<HTMLInputElement>(null);
   const [seenWrite, setSeenWrite] = useState(state.lastWriteAt);
   if (seenWrite !== state.lastWriteAt) {
@@ -231,7 +240,7 @@ export function MemorySettings() {
             variant="outline"
             onClick={() => {
               if (!window.confirm("Clear unpinned working memory?")) return;
-              memory.clearTier("working");
+              clearTierEverywhere("working");
               toast.success("Working memory cleared");
             }}
           >
@@ -268,6 +277,7 @@ export function MemorySettings() {
           Forget these notes
         </Button>
       </HudPanel>
+      <MemoryControls />
     </div>
   );
 }

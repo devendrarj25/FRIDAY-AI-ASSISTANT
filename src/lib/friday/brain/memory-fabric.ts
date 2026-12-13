@@ -15,23 +15,35 @@
  * No model owns this.
  */
 
-import { readLocalState, writeState } from "../persist";
+import { readLocalState, scrubState, writeState } from "../persist";
 import {
   classifyMemoryKind,
+  contentFingerprint,
+  MEMORY_STATE_KEYS,
   meaningsDisagree,
   memoriesSimilar,
   memory,
   memoryContentTokens,
+  sealedObjectKey,
   type MemoryItem,
   type MemoryKind,
   type MemoryScope,
   type MemoryTier,
   validityState,
 } from "../self/memory-engine";
+import { notifications } from "../notifications";
+import {
+  classifyPersonalSensitivity,
+  SINGLE_VALUED_PREDICATES,
+  TASTE_PREDICATES,
+  type PersonalSensitivity,
+} from "../self/memory-cues";
+import { memoryVaultReady } from "../self/memory-vault";
 import { brainKnowledge, deriveKnowledgeFromMemory } from "./knowledge-base";
 import { localNeighborhood } from "./knowledge-graph";
 import { considerMemory } from "./memory-policy";
-import { foldScript, isTermWord, WORD_SPLIT } from "./retrieval";
+import { dropUserNotesMatching } from "./user-profile";
+import { foldScript, isTermWord, WORD_SPLIT, type VectorSnippet } from "./retrieval";
 import { ensureVectorIndexStarted, vectorIndex } from "./vector-index";
 
 export const MEMORY_FABRIC_SCHEMA = 1;
@@ -146,6 +158,8 @@ export type FabricBundle = {
   exportedAt: number;
   tombstones: string[];
   fingerprints: string[];
+  /** Fingerprints (never text) of forgotten sentences. Absent in a bundle written before they existed. */
+  forgottenFingerprints?: string[];
   memory: { version: number; exportedAt: number; items: MemoryItem[] };
 };
 
@@ -153,6 +167,11 @@ const tombstones = new Set<string>();
 memory.setTombstoneCheck((id) => {
   hydrate();
   return tombstones.has(id);
+});
+// A forget from any panel keeps its fingerprint, so the same sentence inferred later is refused.
+memory.onForget(() => {
+  hydrate();
+  persist();
 });
 const ingestFingerprints = new Set<string>();
 const compiledLines = new Map<string, string[]>();
@@ -196,6 +215,7 @@ type SavedFabric = {
   schema?: number;
   tombstones?: string[];
   fingerprints?: string[];
+  forgotten?: string[];
 };
 
 function hydrate(): void {
@@ -207,6 +227,7 @@ function hydrate(): void {
   if (!saved || (saved.schema ?? 0) > MEMORY_FABRIC_SCHEMA) return;
   for (const id of saved.tombstones ?? []) tombstones.add(id);
   for (const fp of saved.fingerprints ?? []) ingestFingerprints.add(fp);
+  memory.restoreForgottenFingerprints(saved.forgotten ?? []);
 }
 
 function persist(): void {
@@ -214,6 +235,7 @@ function persist(): void {
     schema: MEMORY_FABRIC_SCHEMA,
     tombstones: [...tombstones],
     fingerprints: [...ingestFingerprints].slice(-400),
+    forgotten: memory.forgottenFingerprintList(),
   });
 }
 
@@ -620,6 +642,25 @@ export function admitMemory(input: {
   contract?: MemoryContractId;
   scope?: MemoryScope;
   projectId?: string;
+  tags?: string[];
+  /** The owner said it again on purpose: lifts the refusal of a sentence they forgot. */
+  reteach?: boolean;
+  /** The owner asked for exactly this to be remembered ("remember that ..."): kept whatever its length. */
+  explicit?: boolean;
+  /** How private the words are; read from the text when the writer did not say. A sensitive row is sealed in the vault. */
+  sensitivity?: PersonalSensitivity;
+  /** The fact as a triple. A newer explicit row with the same subject and predicate supersedes the older one. */
+  subject?: string | null;
+  predicate?: string | null;
+  object?: string | null;
+  importance?: number;
+  validUntil?: number;
+  /** The words came from outside the owner: kept as an episode, never as a fact. */
+  taint?: boolean;
+  /** Rows this one is traceable to (the episode it was read from). */
+  relatedIds?: string[];
+  /** The owner said it plainly himself (not a guess): a same-subject, same-predicate older row is superseded. */
+  ownerSaid?: boolean;
 }): { stored: boolean; duplicate: boolean; item: MemoryItem | null; reason: string } {
   hydrate();
   const text = input.text.trim();
@@ -641,11 +682,58 @@ export function admitMemory(input: {
       reason: "sensitive attributes are not inferred",
     };
   }
+  const sensitivity =
+    input.sensitivity ?? classifyPersonalSensitivity(`${title} ${text}`).sensitivity;
+  if (sensitivity === "sensitive" && !memoryVaultReady()) {
+    return {
+      stored: false,
+      duplicate: false,
+      item: null,
+      reason: "secure storage is unavailable, so a sensitive fact is not stored",
+    };
+  }
+  const triple =
+    input.subject && input.predicate && input.object && !input.taint
+      ? {
+          subject: input.subject.trim().toLowerCase(),
+          predicate: input.predicate.trim().toLowerCase(),
+          // A private fact keeps only a one-way key of its object, so the words are not stored beside the row.
+          object:
+            sensitivity === "sensitive"
+              ? sealedObjectKey(input.object.trim())
+              : input.object.trim(),
+        }
+      : null;
+  const sameTriple = triple
+    ? memory
+        .getSnapshot()
+        .items.find(
+          (row) =>
+            !row.supersededAt &&
+            row.tier !== "archived" &&
+            (row.subject ?? "").toLowerCase() === triple.subject &&
+            (row.predicate ?? "").toLowerCase() === triple.predicate &&
+            (row.object ?? "").trim().toLowerCase() === triple.object.toLowerCase() &&
+            !tombstones.has(row.id),
+        )
+    : undefined;
+  if (sameTriple) {
+    return {
+      stored: false,
+      duplicate: true,
+      item: sameTriple,
+      reason: "already remembered",
+    };
+  }
   const verdict = considerMemory({
     text,
     title,
     ...(input.verified !== undefined ? { ok: input.verified } : {}),
     ...(input.kind ? { kind: input.kind } : {}),
+    ...(input.explicit ? { explicit: true } : {}),
+    owner:
+      !input.inferred &&
+      (input.verified === true || input.source === "user" || input.source === "teach"),
   });
   if (!verdict.keep) {
     return { stored: false, duplicate: false, item: null, reason: verdict.reason };
@@ -654,7 +742,11 @@ export function admitMemory(input: {
   if (poison.blocked) {
     return { stored: false, duplicate: false, item: poison.item, reason: poison.reason };
   }
-  const fingerprint = `${input.source}\n${title.toLowerCase()}\n${text.toLowerCase()}`;
+  // The replay fingerprint is exported with the bundle: a private fact is recorded by its one-way hash, never its words.
+  const fingerprint =
+    sensitivity === "sensitive"
+      ? `${input.source}\nsealed\n${contentFingerprint(text)}`
+      : `${input.source}\n${title.toLowerCase()}\n${text.toLowerCase()}`;
   const existing = memory
     .getSnapshot()
     .items.find(
@@ -675,6 +767,7 @@ export function admitMemory(input: {
   let tier = input.tier ?? contract?.tier ?? verdict.tier;
   if (contract?.requiresEvidence && contract.durable && !input.verified) tier = "episodic";
   const kind = input.kind ?? contract?.kind ?? (input.inferred ? "preference" : undefined);
+  const known = new Set(memory.getSnapshot().items.map((row) => row.id));
   const item = memory.remember({
     tier,
     title,
@@ -683,21 +776,109 @@ export function admitMemory(input: {
     ...(kind ? { kind } : {}),
     confidence: input.verified ? Math.max(verdict.confidence, 0.8) : verdict.confidence,
     verified: Boolean(input.verified),
-    tags: input.inferred ? ["inferred"] : input.verified ? ["explicit"] : [],
+    tags: [
+      ...(input.inferred ? ["inferred"] : input.verified ? ["explicit"] : []),
+      ...(input.tags ?? []),
+    ],
     ...(input.scope ? { scope: input.scope } : {}),
     ...(input.projectId ? { projectId: input.projectId } : {}),
+    ...(input.reteach ? { reteach: true } : {}),
+    ...(sensitivity !== "public" ? { rowSensitivity: sensitivity } : {}),
+    ...(input.taint ? { taint: true } : {}),
+    ...(triple
+      ? { subject: triple.subject, predicate: triple.predicate, object: triple.object }
+      : {}),
+    ...(input.importance !== undefined ? { importance: input.importance } : {}),
+    ...(input.validUntil !== undefined ? { validUntil: input.validUntil } : {}),
+    ...(input.relatedIds?.length ? { relatedIds: input.relatedIds } : {}),
   });
+  if (item.id === "withheld") {
+    return {
+      stored: false,
+      duplicate: false,
+      item: null,
+      reason: item.source === "vault-unavailable" ? "secure storage is unavailable" : "forgotten",
+    };
+  }
   if (input.now) memory.update(item.id, { freshnessAt: input.now });
   ingestFingerprints.add(fingerprint);
-  if (!existing && input.verified) projectBelief(item);
+  const merged =
+    Boolean(existing) ||
+    (known.has(item.id) &&
+      (item.sensitivity === "sensitive" ||
+        contentFingerprint(item.text) === contentFingerprint(text)));
+  // A sealed row has no words here: it is never projected into the knowledge base.
+  if (!merged && input.verified && item.sensitivity !== "sensitive") projectBelief(item);
+  if (!merged && triple && item.predicate)
+    settleRival(item, Boolean(input.explicit || input.verified || input.ownerSaid));
   touchCache();
   persist();
   return {
-    stored: !existing,
-    duplicate: Boolean(existing),
+    stored: !merged,
+    duplicate: merged,
     item,
     reason: verdict.reason,
   };
+}
+
+/**
+ * A new fact about the same subject and predicate as an older one ("my name is A" then "my name is B"; "chai pasand
+ * hai" then "chai pasand nahi"). When the owner said it plainly the older row is superseded with the reason: it
+ * leaves current recall and stays for a question about the past. A guess never replaces what the owner said: both
+ * rows are kept, flagged, and the conflict notification is raised.
+ */
+function settleRival(item: MemoryItem, ownerSaid: boolean): void {
+  const subject = (item.subject ?? "").toLowerCase();
+  const predicate = (item.predicate ?? "").toLowerCase();
+  const object = (item.object ?? "").trim().toLowerCase();
+  if (!subject || !predicate || !object) return;
+  const rival = memory.getSnapshot().items.find((row) => {
+    if (row.id === item.id) return false;
+    // The engine may already have superseded it with its own generic reason: the owner's reason replaces that.
+    const replacedByThis = Boolean(row.supersededAt) && (row.relatedIds ?? []).includes(item.id);
+    if (!replacedByThis && (row.supersededAt || row.tier === "archived")) return false;
+    if ((row.subject ?? "").toLowerCase() !== subject) return false;
+    const rowPredicate = (row.predicate ?? "").toLowerCase();
+    const rowObject = (row.object ?? "").trim().toLowerCase();
+    if (SINGLE_VALUED_PREDICATES.has(predicate) && rowPredicate === predicate) {
+      return rowObject !== object;
+    }
+    if (TASTE_PREDICATES.has(predicate) && TASTE_PREDICATES.has(rowPredicate)) {
+      return rowPredicate !== predicate && rowObject === object;
+    }
+    return false;
+  });
+  if (!rival) return;
+  const was = rival.sensitivity === "sensitive" ? "an earlier sensitive note" : rival.text;
+  if (ownerSaid) {
+    const now =
+      item.sensitivity === "sensitive"
+        ? "a private fact"
+        : `${(item.predicate ?? "").replace(/_/g, " ")} ${item.object ?? ""}`.trim();
+    const reason = `replaced by what the owner said later (${now}); before: ${was.slice(0, 80)}`;
+    memory.supersede(rival.id, item.id, reason);
+    return;
+  }
+  if (rival.supersededAt) return;
+  memory.update(item.id, {
+    contradiction: true,
+    relatedIds: [...new Set([...(item.relatedIds ?? []), rival.id])],
+  });
+  memory.update(rival.id, {
+    contradiction: true,
+    relatedIds: [...new Set([...(rival.relatedIds ?? []), item.id])],
+  });
+  try {
+    notifications.push({
+      id: `memory-conflict:${[rival.id, item.id].sort().join(":")}`,
+      level: "action",
+      title: "Conflicting memory — waiting for you",
+      detail: `${rival.title}: stored “${was.slice(0, 80)}” vs new “${(item.sensitivity === "sensitive" ? "a sensitive note" : item.text).slice(0, 80)}”.`,
+      source: "Memory",
+    });
+  } catch {
+    /* the notification centre is optional where there is no window */
+  }
 }
 
 function identityLocked(item: MemoryItem): boolean {
@@ -770,7 +951,98 @@ export function applyOwnerCorrection(input: {
   return { item, supersededId, reason };
 }
 
-export function forgetEverywhere(id: string): { removed: boolean; knowledgeIds: string[] } {
+/** What one purge removed, store by store. `settled` resolves when the saved desktop copies are clean too. */
+export type PurgeReport = {
+  ids: string[];
+  /** Rows removed from memory itself. */
+  memory: number;
+  /** Knowledge entries (projections) removed. */
+  knowledge: number;
+  /** Standing-note lines removed from the user profile. */
+  profileNotes: number;
+  /** The kernel's vector copy is dropped for each id (asynchronous, retried at the next sync if the kernel is away). */
+  vector: number;
+  settled: Promise<{ rows: number; files: number }>;
+};
+
+/**
+ * The one funnel that forgets memory: forgetEverywhere, a whole-tier clear, a restore of a bundle that still lists a
+ * forgotten id and "forget everything about me" all end here. For every id it removes the row (keeping a tombstone and
+ * the fingerprint of its sentence), the knowledge entries derived from it, the user-profile note with the same sentence
+ * and the vector copy, then rewrites the saved desktop copies (state file, `.bak`, set-aside `.corrupt-*` copies and both
+ * snapshots) without the row. Returns a per-store report.
+ */
+export function purgeMemory(ids: string[]): PurgeReport {
+  hydrate();
+  const asked = [...new Set(ids.filter((id) => typeof id === "string" && id))];
+  // A fold keeps the loser as an archived row with the same words: forgetting the keeper takes its folded copies too.
+  const folded = memory
+    .getSnapshot()
+    .items.filter((item) => asked.some((id) => item.invalidReason === `merged into ${id}`))
+    .map((item) => item.id);
+  const wanted = [...new Set([...asked, ...folded])];
+  const rows = memory.getSnapshot().items.filter((item) => wanted.includes(item.id));
+  // A sealed row's text is empty here; an empty or very short text has no fingerprint and must match nothing.
+  const texts = rows.map((row) => row.text).filter((text) => contentFingerprint(text));
+  const wantedSet = new Set(wanted);
+  const entries = brainKnowledge
+    .getSnapshot()
+    .entries.filter(
+      (entry) =>
+        (entry.derivedFromMemoryId !== undefined && wantedSet.has(entry.derivedFromMemoryId)) ||
+        wanted.some((id) => entry.source === `memory:${id}` || entry.source === `memory/${id}`) ||
+        texts.some((text) => contentFingerprint(entry.body) === contentFingerprint(text)),
+    );
+  for (const entry of entries) brainKnowledge.forget(entry.id);
+  for (const id of wanted) {
+    memory.forget(id);
+    tombstones.add(id);
+  }
+  const profileNotes = dropUserNotesMatching(texts);
+  touchCache();
+  persist();
+  // The kernel's vector copy goes now, not at the next sync: a forgotten fact must not be recalled from there.
+  for (const id of wanted) void vectorIndex.remove(id);
+  const titles = rows.filter((row) => row.sensitivity !== "sensitive").map((row) => row.title);
+  const settled = Promise.all([
+    ...[...MEMORY_STATE_KEYS, STORAGE_KEY, "friday.brain.knowledge.v1"].map((key) =>
+      scrubState(key, { ids: wanted, texts }),
+    ),
+    // The tidy-up files keep a "before" copy of the rows a run touched: the forgotten ones leave them too.
+    import("../self/memory-consolidator")
+      .then((mod) => mod.scrubConsolidationFiles({ ids: wanted, texts, titles }))
+      .catch(() => ({ dropped: 0, files: 0 })),
+  ])
+    .then((all) => ({
+      rows: all.reduce((sum, row) => sum + row.dropped, 0),
+      files: all.reduce((sum, row) => sum + row.files, 0),
+    }))
+    .catch(() => ({ rows: 0, files: 0 }));
+  return {
+    ids: wanted,
+    memory: rows.length,
+    knowledge: entries.length,
+    profileNotes,
+    vector: wanted.length,
+    settled,
+  };
+}
+
+/** Clears one tier through the purge funnel, so the saved copies, projections and profile notes go with it. Pinned rows stay. */
+export function clearTierEverywhere(tier: MemoryTier): PurgeReport {
+  hydrate();
+  const ids = memory
+    .getSnapshot()
+    .items.filter((item) => item.tier === tier && !item.pinned)
+    .map((item) => item.id);
+  return purgeMemory(ids);
+}
+
+export function forgetEverywhere(id: string): {
+  removed: boolean;
+  knowledgeIds: string[];
+  report: PurgeReport;
+} {
   hydrate();
   const knowledgeIds = brainKnowledge
     .getSnapshot()
@@ -781,15 +1053,39 @@ export function forgetEverywhere(id: string): { removed: boolean; knowledgeIds: 
         entry.derivedFromMemoryId === id,
     )
     .map((entry) => entry.id);
-  for (const entryId of knowledgeIds) brainKnowledge.forget(entryId);
   const before = memory.getSnapshot().items.some((item) => item.id === id);
-  memory.forget(id);
-  tombstones.add(id);
-  touchCache();
-  persist();
-  // The kernel's vector copy goes now, not at the next sync: a forgotten fact must not be recalled from there.
-  void vectorIndex.remove(id);
-  return { removed: before, knowledgeIds };
+  const report = purgeMemory([id]);
+  return { removed: before, knowledgeIds, report };
+}
+
+/**
+ * The one governed recall path for a turn. Retrieval is the engine's, and every hit then passes the fabric: a forgotten,
+ * out-of-scope, blocked-inference, contradicted, weak or stale row is withheld. With the fabric switched off the engine's
+ * hits come back unchanged. Callers keep their own split of owner rows from quoted data.
+ */
+export function recallMemory(
+  query: string,
+  k = 6,
+  options: {
+    context?: string;
+    vectorHits?: VectorSnippet[];
+    projectId?: string;
+    scope?: MemoryScope;
+  } = {},
+): { item: MemoryItem; score: number }[] {
+  const hits = memory.retrieve(query, k, {
+    ...(options.context ? { context: options.context } : {}),
+    ...(options.vectorHits ? { vectorHits: options.vectorHits } : {}),
+    ...(options.projectId ? { projectId: options.projectId } : {}),
+  });
+  if (!memoryFabricEnabled() || !hits.length) return hits;
+  const governed = governRecall({
+    prompt: query,
+    hits,
+    ...(options.scope ? { scope: options.scope } : {}),
+    ...(options.projectId ? { projectId: options.projectId } : {}),
+  });
+  return governed.admitted.map((row) => ({ item: row.item, score: row.score }));
 }
 
 export function rebuildProjection(
@@ -898,6 +1194,7 @@ type LooseBundle = {
   exportedAt?: number;
   tombstones?: unknown;
   fingerprints?: unknown;
+  forgottenFingerprints?: unknown;
   items?: unknown;
   memory?: { items?: unknown; exportedAt?: number };
 };
@@ -917,11 +1214,15 @@ export function migrateFabricBundle(raw: unknown): FabricBundle {
   const fingerprints = Array.isArray(body.fingerprints)
     ? body.fingerprints.filter((id): id is string => typeof id === "string")
     : [];
+  const forgottenFingerprints = Array.isArray(body.forgottenFingerprints)
+    ? body.forgottenFingerprints.filter((id): id is string => typeof id === "string")
+    : [];
   return {
     schema: MEMORY_FABRIC_SCHEMA,
     exportedAt: typeof body.exportedAt === "number" ? body.exportedAt : 0,
     tombstones: tombstoneIds,
     fingerprints,
+    forgottenFingerprints,
     memory: {
       version: 1,
       exportedAt: typeof memoryRaw.exportedAt === "number" ? memoryRaw.exportedAt : 0,
@@ -942,6 +1243,7 @@ export function exportFabricBundle(): string {
     exportedAt: Date.now(),
     tombstones: [...tombstones],
     fingerprints: [...ingestFingerprints],
+    forgottenFingerprints: memory.forgottenFingerprintList(),
     memory: {
       version: parsed.version ?? 1,
       exportedAt: parsed.exportedAt ?? 0,
@@ -957,15 +1259,21 @@ export function restoreFabricBundle(json: string): { restored: number; removed: 
   for (const id of bundle.tombstones) tombstones.add(id);
   ingestFingerprints.clear();
   for (const fp of bundle.fingerprints) ingestFingerprints.add(fp);
-  const live = bundle.memory.items.filter((item) => item?.id && !tombstones.has(item.id));
+  memory.restoreForgottenFingerprints(bundle.forgottenFingerprints ?? []);
+  // A bundle carries its own forgotten sentences; an older bundle (written before the owner forgot something) is the
+  // owner's explicit choice to go back and is restored as it is.
+  const bundleForgotten = new Set(bundle.forgottenFingerprints ?? []);
+  const live = bundle.memory.items.filter(
+    (item) =>
+      item?.id &&
+      !tombstones.has(item.id) &&
+      !bundleForgotten.has(contentFingerprint(String(item.text ?? ""))),
+  );
   const restored = memory.import(JSON.stringify({ version: 1, items: live }));
-  let removed = 0;
-  for (const id of [...tombstones]) {
-    if (memory.getSnapshot().items.some((item) => item.id === id)) {
-      memory.forget(id);
-      removed += 1;
-    }
-  }
+  const present = new Set(memory.getSnapshot().items.map((item) => item.id));
+  const stale = [...tombstones].filter((id) => present.has(id));
+  if (stale.length) purgeMemory(stale);
+  const removed = stale.length;
   hydrated = true;
   touchCache();
   persist();

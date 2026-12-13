@@ -16,7 +16,9 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 from env_guard import child_env
@@ -140,10 +142,12 @@ def _resolve_window(title: str | None = None, hwnd: int | None = None) -> tuple[
 
 
 def focus_window(title: str | None = None, hwnd: int | None = None) -> dict[str, Any]:
+    raw = _desktop_guard("focus")
     win32gui, _ = _win32()
     import win32con
 
     handle, text = _resolve_window(title, hwnd)
+    _target_guard("focus", text, _window_exe(handle), raw, _window_class(handle))
     if win32gui.IsIconic(handle):
         win32gui.ShowWindow(handle, win32con.SW_RESTORE)
     try:
@@ -156,10 +160,12 @@ def focus_window(title: str | None = None, hwnd: int | None = None) -> dict[str,
 
 
 def close_window(title: str | None = None, hwnd: int | None = None) -> dict[str, Any]:
+    raw = _desktop_guard("close")
     win32gui, _ = _win32()
     import win32con
 
     handle, text = _resolve_window(title, hwnd)
+    _target_guard("close", text, _window_exe(handle), raw, _window_class(handle))
     win32gui.PostMessage(handle, win32con.WM_CLOSE, 0, 0)
     time.sleep(0.4)
     still_open = bool(win32gui.IsWindow(handle) and win32gui.IsWindowVisible(handle))
@@ -223,7 +229,9 @@ def launch_app(app: str, args: list[str] | None = None, cwd: str | None = None) 
     """
     if not app or not str(app).strip():
         raise ControlError("an application name or path is required")
+    _desktop_guard("launch")
     app = str(app).strip()
+    original = app
     args = [str(a) for a in (args or [])]
     target = app if os.path.isabs(app) and os.path.exists(app) else (shutil.which(app) or app)
     if WINDOWS and not os.path.exists(target) and not os.path.isabs(app):
@@ -234,6 +242,9 @@ def launch_app(app: str, args: list[str] | None = None, cwd: str | None = None) 
         if found["status"] in ("exact", "single") and found["match"] in entries:
             target = entries[found["match"]]
             app = found["match"]
+    # A launch is identified by its own name, so a cut-short walk never needs to vouch for it.
+    for name in dict.fromkeys((original, app, target)):
+        _target_guard("launch", name, name)
     try:
         if WINDOWS and target.lower().endswith(".lnk") and os.path.exists(target):
             proc = subprocess.Popen(["cmd", "/c", "start", "", target, *args], cwd=cwd or None, env=child_env())
@@ -274,6 +285,55 @@ def _uia_raw() -> dict[str, Any]:
     return collect_uia_raw()
 
 
+# One wall-clock bound for every UI Automation walk: a hung application can block the COM call
+# for ever, and the kernel must refuse long before that. Tests shrink it.
+UIA_BOUND_S = 4.0
+# Held from the start of a walk until it truly ends (even after the caller gave up), so a second
+# caller waits for it (bounded) and is then refused instead of starting another walk against the
+# same hung application.
+_uia_flight = threading.Lock()
+_clock = time.monotonic
+
+
+def _collect_uia_bounded(
+    collect: Callable[[], dict[str, Any]] | None = None, wait: float | None = None
+) -> dict[str, Any]:
+    """Run one UI Automation walk on a daemon thread and give up after `UIA_BOUND_S`.
+
+    A walk that is still running is abandoned, never killed. A second caller waits for it for at
+    most `wait` seconds (the bound by default), then is refused, and never starts a second walk
+    against the same application. Its own walk gets the full bound once it holds the flight.
+    Errors of the walk reach the caller unchanged.
+    """
+    patience = UIA_BOUND_S if wait is None else max(0.0, float(wait))
+    if not _uia_flight.acquire(blocking=patience > 0, timeout=patience if patience > 0 else -1):
+        raise ControlError("FRIDAY is still reading the screen for an earlier request, so it cannot read it again yet")
+    outcome: dict[str, Any] = {}
+    finished = threading.Event()
+
+    def walk() -> None:
+        try:
+            outcome["raw"] = (collect or _uia_raw)()
+        except BaseException as exc:  # relayed to the caller below
+            outcome["error"] = exc
+        finally:
+            _uia_flight.release()
+            finished.set()
+
+    try:
+        threading.Thread(target=walk, name="uia-collect", daemon=True).start()
+    except BaseException:
+        _uia_flight.release()
+        raise
+    if not finished.wait(UIA_BOUND_S):
+        raise ControlError(
+            f"FRIDAY could not read the screen within {UIA_BOUND_S:g} seconds (an application is not responding)"
+        )
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["raw"]
+
+
 def _uia_focus() -> dict[str, Any] | None:
     """Only the focused element, read directly. Tests replace this."""
     if not WINDOWS:
@@ -305,7 +365,7 @@ def _secure_guard(action: str, points: list[tuple[float, float]] | None = None) 
     from uia_tree import focus_unverified, secure_refusal
 
     try:
-        raw = _uia_raw()
+        raw = _collect_uia_bounded()
     except Exception as exc:
         if action in _STRICT_ACTIONS:
             raise ControlError(
@@ -324,6 +384,121 @@ def _secure_guard(action: str, points: list[tuple[float, float]] | None = None) 
             "scan fully, so it did not " + ("press any key" if action in _KEY_ACTIONS else "read the screen")
         )
     return raw if isinstance(raw, dict) else {}
+
+
+# Launching, focusing, closing and writing the clipboard act on whatever the owner must answer
+# first, so on the secure desktop (or when the desktop cannot be told) they stop. A readable
+# screen with a secure prompt on it stops them too. Without a readable screen (no comtypes, a hung
+# walk) they still work on the normal desktop, which Windows itself reports. A password field alone
+# does not stop them. A file write is not a screen action and is never listed here.
+_GUARDED_DESKTOP_ACTIONS = frozenset({"launch", "focus", "close", "clipboard_write"})
+_DESKTOP_VERB = {
+    "launch": "start the app",
+    "focus": "switch windows",
+    "close": "close the window",
+    "clipboard_write": "write to the clipboard",
+}
+# Only a Windows PC has a secure desktop; elsewhere there is nothing to ask.
+_UIA_PLATFORM = sys.platform.startswith("win")
+
+
+def _input_desktop_name() -> str | None:
+    """Name of the desktop that receives input ('Default' for the owner's), or None when unreadable.
+
+    The secure desktop (UAC, the lock screen) refuses OpenInputDesktop to an ordinary process, so a
+    failed call is read as the secure desktop. Tests replace this.
+    """
+    import ctypes
+
+    windll = getattr(ctypes, "WinDLL", None)
+    if windll is None:
+        return None
+    try:
+        user32 = windll("user32", use_last_error=True)
+        user32.OpenInputDesktop.restype = ctypes.c_void_p
+        user32.OpenInputDesktop.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        user32.CloseDesktop.argtypes = [ctypes.c_void_p]
+        user32.GetUserObjectInformationW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        handle = user32.OpenInputDesktop(0, 0, 0x0001)  # DESKTOP_READOBJECTS
+        if not handle:
+            return None
+        try:
+            name = ctypes.create_unicode_buffer(256)
+            needed = ctypes.c_uint32(0)
+            if not user32.GetUserObjectInformationW(handle, 2, name, ctypes.sizeof(name), ctypes.byref(needed)):
+                return None
+            return name.value or None
+        finally:
+            user32.CloseDesktop(handle)
+    except Exception:
+        return None
+
+
+def _desktop_guard(action: str) -> dict[str, Any] | None:
+    """Refuse on the secure desktop or on a visible secure prompt. Returns the tree when it was read."""
+    from uia_tree import secure_prompt
+
+    if not _UIA_PLATFORM:
+        return None
+    desktop = _input_desktop_name()
+    if desktop is None:
+        raise ControlError(
+            f"FRIDAY could not tell whether a secure prompt is on screen, so it did not {_DESKTOP_VERB[action]}"
+        )
+    if desktop.lower() != "default":
+        raise ControlError("A secure prompt is on screen and needs the owner")
+    try:
+        raw = _collect_uia_bounded(wait=0)
+    except Exception:
+        return None  # the screen cannot be read; the normal desktop itself is the proof here
+    if secure_prompt(raw):
+        raise ControlError("A secure prompt is on screen and needs the owner")
+    return raw if isinstance(raw, dict) else None
+
+
+def _window_exe(handle: int) -> str | None:
+    """Executable name of the process that owns a window, or None when it cannot be told. Tests replace this."""
+    try:
+        _, win32process = _win32()
+        _, pid = win32process.GetWindowThreadProcessId(handle)
+        return _exe_name(pid)
+    except Exception:
+        return None
+
+
+def _window_class(handle: int) -> str | None:
+    """Window class name of a window, or None when it cannot be read (the guard then goes by title and exe)."""
+    try:
+        win32gui, _ = _win32()
+        name = win32gui.GetClassName(handle)
+    except Exception:
+        return None
+    return name if isinstance(name, str) and name else None
+
+
+def _target_guard(
+    action: str,
+    title: str | None,
+    exe: str | None,
+    raw: dict[str, Any] | None = None,
+    window_class: str | None = None,
+) -> None:
+    """Refuse a secure prompt by name or class, or (focus, close) a window a cut walk cannot vouch for."""
+    from uia_tree import secure_target, target_unverified
+
+    if secure_target(title, exe, window_class):
+        raise ControlError("A secure prompt is on screen and needs the owner")
+    if action in ("focus", "close") and target_unverified(raw, title):
+        raise ControlError(
+            f"FRIDAY could not verify the window is not a secure prompt (the screen is too deep to scan), "
+            f"so it did not {_DESKTOP_VERB[action]}"
+        )
 
 
 def _focus_guard(baseline: Any) -> None:
@@ -366,7 +541,7 @@ def invoke_pattern(selector: str, intent: str, value: str = "") -> dict[str, Any
     from uia_windows import collect_uia_raw, perform_pattern
 
     try:
-        raw = collect_uia_raw()
+        raw = _collect_uia_bounded(collect_uia_raw)
     except Exception as exc:
         raise ControlError(str(exc)) from exc
     seen = perception_from_raw(raw, int(time.time() * 1000))
@@ -592,6 +767,7 @@ def _clipboard_excluded(user32: Any) -> bool:
 def clipboard_write(text: str) -> dict[str, Any]:
     if not WINDOWS:
         raise ControlError("clipboard control is only available on Windows")
+    _desktop_guard("clipboard_write")
     ctypes, user32, kernel32 = _windows_clipboard()
     data = str(text or "")
     if not user32.OpenClipboard(None):
@@ -623,11 +799,19 @@ def perceive() -> dict[str, Any]:
     """
     if not WINDOWS:
         raise ControlError("structured screen perception is only available on Windows")
-    from uia_tree import choose_layer, comtypes_missing, focus_unverified, perception_from_raw, secure_refusal
+    from uia_tree import (
+        choose_layer,
+        comtypes_missing,
+        focus_unverified,
+        perception_from_raw,
+        secure_refusal,
+        step_ms_for,
+    )
 
     now = int(time.time() * 1000)
+    began = _clock()
     try:
-        raw = _uia_raw()
+        raw = _collect_uia_bounded()
     except Exception as exc:
         if comtypes_missing(str(exc)):
             raise ControlError(
@@ -635,7 +819,7 @@ def perceive() -> dict[str, Any]:
                 "for a password field and did not read it with OCR either."
             ) from exc
         raise ControlError(str(exc)) from exc
-    seen = perception_from_raw(raw, now)
+    seen = perception_from_raw(raw, now, step_ms=step_ms_for(raw, int((_clock() - began) * 1000)))
     if seen.get("handoff") or float(seen.get("confidence") or 0) >= 0.75:
         return seen
     if secure_refusal(raw) or focus_unverified(raw):

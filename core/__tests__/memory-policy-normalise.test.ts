@@ -61,3 +61,18 @@ describe("a bare Hindi word with no value stays ordinary", () => {
     expect(looksSensitive("मेरा पिन 4821 है")).toBe(true);
   });
 });
+
+// The memory cue words (config/memory-cues.json) share no word with the credential markers: after the same
+// normalise step, ordinary Hinglish statements about the owner are never read as secrets.
+describe("memory cue words are not credential markers", () => {
+  it.each([
+    "mera naam Dev hai",
+    "mujhe chai pasand nahi hai",
+    "hamesha subah 6 baje uthna hai",
+    "yaad rakhna ki mera bhai Rahul hai",
+    "मेरा नाम देव है",
+  ])("%s", (text) => {
+    expect(looksSensitive(text)).toBe(false);
+    expect(looksSensitive(normaliseSensitiveText(text))).toBe(false);
+  });
+});

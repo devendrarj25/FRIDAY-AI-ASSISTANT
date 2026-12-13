@@ -10,7 +10,9 @@
  * (default `main`), so a fix pushed to GitHub without a release reaches the sources, the scripts and the docs. The owner
  * then builds the EXE and runs the installer over the old install. The data of the folder (chats, brain data, memory,
  * database, projects, downloads, installations, models, settings, anything Git does not track) is listed, copied to
- * `backup/update-<UTC time>/` where it is small, counted and hashed before, and checked again after. Nothing is deleted,
+ * `backup/update-<UTC time>/` where it is small, and checked again after by the tier of its area (PROTECTED_AREAS
+ * `verify`): the copied areas are hashed (SHA-256 up to 8 MiB); downloads, models, installations, logs and the browser
+ * profile by size and modified time; the caches by name only. A never-copied area is never read. Nothing is deleted,
  * overwritten, cleaned, reset or stashed; nothing is pushed. From the CMD window no token or login is read, stored or
  * sent (Git uses the owner's own credential helper when a repository needs one). Started by the app (options.token), the
  * token the owner saved in Settings travels only in the environment of the git child (never argv, a file, .git/config or
@@ -94,24 +96,32 @@ const REPORTED_MARK = "reported-unfinished.txt";
  * snapshot, the others (models, downloads, installations, caches, logs) are counted and verified but never copied.
  */
 const PROTECTED_AREAS = Object.freeze([
-  { name: "conversations", copy: true, paths: ["conversations"] },
-  { name: "brain-data", copy: true, paths: ["brain-data"] },
-  { name: "memory", copy: true, paths: ["memory"] },
-  { name: "database", copy: true, paths: ["database"] },
-  { name: "projects", copy: true, paths: ["projects", "workspace", "sandbox"] },
+  { name: "conversations", copy: true, verify: "content", paths: ["conversations"] },
+  { name: "brain-data", copy: true, verify: "content", paths: ["brain-data"] },
+  { name: "memory", copy: true, verify: "content", paths: ["memory"] },
+  { name: "database", copy: true, verify: "content", paths: ["database"] },
+  { name: "projects", copy: true, verify: "content", paths: ["projects", "workspace", "sandbox"] },
   // The credential store and the recorded voices: owner data by OWNERSHIP.data (electron/friday-contract.cjs).
-  { name: "security", copy: true, paths: ["security"] },
-  { name: "voices", copy: true, paths: ["voices", "resources/voices"] },
-  { name: "browser", copy: false, paths: ["browser"] },
+  { name: "security", copy: true, verify: "content", paths: ["security"] },
+  { name: "voices", copy: true, verify: "content", paths: ["voices", "resources/voices"] },
+  { name: "browser", copy: false, verify: "stat", paths: ["browser"] },
   {
     name: "preferences",
     copy: true,
+    verify: "content",
     paths: ["preferences", "state", "tasks", "knowledge", "library", "data"],
   },
-  { name: "settings", copy: true, paths: ["config"], rootFiles: /^\.env(\..*)?$/i },
+  {
+    name: "settings",
+    copy: true,
+    verify: "content",
+    paths: ["config"],
+    rootFiles: /^\.env(\..*)?$/i,
+  },
   {
     name: "capabilities",
     copy: true,
+    verify: "content",
     paths: [
       "agents/installed",
       "agents/custom",
@@ -129,6 +139,7 @@ const PROTECTED_AREAS = Object.freeze([
   {
     name: "update-state",
     copy: true,
+    verify: "content",
     paths: [
       "system/update-record.json",
       "system/update-record.json.bak",
@@ -136,10 +147,16 @@ const PROTECTED_AREAS = Object.freeze([
       "system/update-archive.json.bak",
     ],
   },
-  { name: "downloads", copy: false, paths: ["downloads", "temporary/downloads", "updates"] },
+  {
+    name: "downloads",
+    copy: false,
+    verify: "stat",
+    paths: ["downloads", "temporary/downloads", "updates"],
+  },
   {
     name: "installations",
     copy: false,
+    verify: "stat",
     paths: [
       "installer/installers",
       "installer/logs",
@@ -152,18 +169,41 @@ const PROTECTED_AREAS = Object.freeze([
       "integrity.json",
     ],
   },
-  { name: "models", copy: false, paths: ["models"] },
-  { name: "caches", copy: false, paths: ["cache", ".cache", "temporary", "training"] },
-  { name: "logs", copy: false, paths: ["logs", "debug", "backup", "backups"] },
+  { name: "models", copy: false, verify: "stat", paths: ["models"] },
+  {
+    name: "caches",
+    copy: false,
+    verify: "names",
+    paths: ["cache", ".cache", "temporary", "training"],
+  },
+  { name: "logs", copy: false, verify: "stat", paths: ["logs", "debug", "backup", "backups"] },
 ]);
 const UNTRACKED_AREA = "untracked";
 
 /**
+ * The never-copied area `rel` lies in ("" for none): such a path is the machine's, never placed by an update. Matched
+ * case-insensitively, as on Windows.
+ */
+function neverCopiedArea(rel) {
+  const name = posix(rel).replace(/^\/+/, "").toLowerCase();
+  const area = PROTECTED_AREAS.find(
+    (a) =>
+      !a.copy &&
+      a.paths.some((p) => {
+        const q = p.toLowerCase();
+        return name === q || name.startsWith(`${q}/`);
+      }),
+  );
+  return area ? area.name : "";
+}
+
+/**
  * Files this update itself writes or prunes: the shared record, its lock, the archive baseline and their copies, the
- * working area (staging, journal, downloaded archives) and the backups it makes and retires. Never a "live write".
+ * working area (staging, journal, downloaded archives), the backups it makes and retires, and the readiness record it
+ * re-records after npm ci (setup-readiness.rerecordPackages writes runtime/readiness.json). Never a "live write".
  */
 const ENGINE_OWNED =
-  /^(?:system\/update[-.][^/]*|updates\/.*|backups?\/(?:update|import|source|releases)[^/]*\/.*|temporary\/downloads\/.*)$/i;
+  /^(?:system\/update[-.][^/]*|updates\/.*|backups?\/(?:update|import|source|releases)[^/]*\/.*|temporary\/downloads\/.*|runtime\/readiness\.json)$/i;
 const isEngineOwned = (rel) => ENGINE_OWNED.test(posix(rel));
 
 const SKIP_DIRS = new Set(["node_modules", ".git"]);
@@ -387,8 +427,11 @@ const splitZ = (text) =>
     .split("\0")
     .filter(Boolean);
 
-/** One file (not a folder) inside `rel`, or every file under it; links are listed, never followed. */
-function walk(root, rel, add) {
+/**
+ * One file (not a folder) inside `rel`, or every file under it; links are listed, never followed. `add(rel, size,
+ * mtimeMs)`. With `stat: false` (the names tier) a file in a folder is listed from readdir alone, size 0, no stat.
+ */
+function walk(root, rel, add, { stat: withStat = true } = {}) {
   const abs = path.join(root, ...rel.split("/"));
   let stat;
   try {
@@ -397,7 +440,7 @@ function walk(root, rel, add) {
     return;
   }
   if (stat.isSymbolicLink()) return add(rel, 0);
-  if (stat.isFile()) return add(rel, stat.size);
+  if (stat.isFile()) return add(rel, stat.size, stat.mtimeMs);
   if (!stat.isDirectory()) return;
   let entries = [];
   try {
@@ -409,16 +452,23 @@ function walk(root, rel, add) {
     if (SKIP_DIRS.has(entry.name)) continue;
     const child = `${rel}/${entry.name}`;
     if (child.startsWith(SNAPSHOT_PREFIX)) continue;
-    if (entry.isDirectory()) walk(root, child, add);
+    if (entry.isDirectory()) walk(root, child, add, { stat: withStat });
     else if (entry.isSymbolicLink()) add(child, 0);
     else if (entry.isFile()) {
+      if (!withStat) {
+        add(child, 0);
+        continue;
+      }
       let size = 0;
+      let mtimeMs;
       try {
-        size = fs.statSync(path.join(root, ...child.split("/"))).size;
+        const st = fs.statSync(path.join(root, ...child.split("/")));
+        size = st.size;
+        mtimeMs = st.mtimeMs;
       } catch {
         size = 0;
       }
-      add(child, size);
+      add(child, size, mtimeMs);
     }
   }
 }
@@ -426,20 +476,28 @@ function walk(root, rel, add) {
 const hashFile = (abs) => crypto.createHash("sha256").update(fs.readFileSync(abs)).digest("hex");
 
 /**
- * The owner's files under `root`: `{ areas: { name: { copy, files: Map<rel, {size, sha256?}>, bytes } } }`. Tracked files
- * are source and are left out; so is the update's own snapshot folder.
+ * The owner's files under `root`: `{ areas: { name: { copy, verify, files: Map<rel, {size, sha256?, mtimeMs?}>, bytes } } }`.
+ * Tracked files are source and are left out; so is the update's own snapshot folder. Each area is measured by its
+ * `verify` tier: "content" hashes every file up to HASH_CAP_BYTES, "stat" keeps size and modified time (no read),
+ * "names" lists names only (no stat, no read). `tick()` is called every TICK_FILES files, so the caller's update lock
+ * keeps beating through a long synchronous walk.
  */
-function inventory(root, { tracked, untracked = [], exclude = [] }) {
+const TICK_FILES = 5000;
+function inventory(root, { tracked, untracked = [], exclude = [], tick = null }) {
   const areas = {};
   const seen = new Set();
-  const take = (area, rel, size) => {
+  let walked = 0;
+  const take = (area, rel, size, mtimeMs) => {
+    if (tick && ++walked % TICK_FILES === 0) tick();
     if (tracked.has(rel) || seen.has(rel)) return;
     if (rel.startsWith(SNAPSHOT_PREFIX) || rel.startsWith(".git/")) return;
     if (exclude.some((x) => rel === x || rel.startsWith(`${x}/`))) return;
     seen.add(rel);
-    const entry = (areas[area.name] ||= { copy: area.copy, files: new Map(), bytes: 0 });
+    const verify = area.verify || "content";
+    const entry = (areas[area.name] ||= { copy: area.copy, verify, files: new Map(), bytes: 0 });
     const record = { size };
-    if (size <= HASH_CAP_BYTES && size > 0) {
+    if (verify === "stat" && mtimeMs !== undefined) record.mtimeMs = mtimeMs;
+    if (verify === "content" && size <= HASH_CAP_BYTES && size > 0) {
       try {
         record.sha256 = hashFile(path.join(root, ...rel.split("/")));
       } catch {
@@ -450,8 +508,11 @@ function inventory(root, { tracked, untracked = [], exclude = [] }) {
     entry.bytes += size;
   };
   for (const area of PROTECTED_AREAS) {
-    areas[area.name] ||= { copy: area.copy, files: new Map(), bytes: 0 };
-    for (const p of area.paths) walk(root, p, (rel, size) => take(area, rel, size));
+    const verify = area.verify || "content";
+    areas[area.name] ||= { copy: area.copy, verify, files: new Map(), bytes: 0 };
+    const opts = { stat: verify !== "names" };
+    for (const p of area.paths)
+      walk(root, p, (rel, size, mtime) => take(area, rel, size, mtime), opts);
     if (area.rootFiles) {
       let names = [];
       try {
@@ -460,12 +521,13 @@ function inventory(root, { tracked, untracked = [], exclude = [] }) {
         names = [];
       }
       for (const name of names) {
-        if (area.rootFiles.test(name)) walk(root, name, (rel, size) => take(area, rel, size));
+        if (area.rootFiles.test(name))
+          walk(root, name, (rel, size, mtime) => take(area, rel, size, mtime), opts);
       }
     }
   }
-  const other = { name: UNTRACKED_AREA, copy: true };
-  areas[UNTRACKED_AREA] ||= { copy: true, files: new Map(), bytes: 0 };
+  const other = { name: UNTRACKED_AREA, copy: true, verify: "content" };
+  areas[UNTRACKED_AREA] ||= { copy: true, verify: "content", files: new Map(), bytes: 0 };
   for (const item of untracked) {
     const rel = item.replace(/\/+$/, "");
     walk(root, rel, (file, size) => take(other, file, size));
@@ -968,7 +1030,8 @@ async function runUpdate(options, depsIn, ctl) {
         rows.push({
           state: "NOTICE",
           what: label,
-          detail: "changed by the update; npm run build:win refreshes it (no Doctor needed)",
+          detail:
+            "inputs differ from this PC's last verdict; npm run build:win refreshes it (no Doctor needed)",
         });
       }
     }
@@ -1040,15 +1103,25 @@ async function runUpdate(options, depsIn, ctl) {
     info.liveChanged = liveChanged;
     // A live store (downloads, logs, caches, models, installations) is reported only for a file that was there before and
     // changed or went missing without this update writing it. New files (npm, a download, the engine's own log) are not.
-    const drift = Object.keys(beforeCounts).filter((a) => {
-      if (before.areas[a].copy) return false;
+    // Each area is compared by its tier: a "names" area by a missing name, a "stat" area by size and modified time.
+    const driftFiles = {};
+    for (const a of Object.keys(beforeCounts)) {
+      if (before.areas[a].copy) continue;
+      const tier = before.areas[a].verify;
       for (const [rel, was] of before.areas[a].files) {
         if (isEngineOwned(rel)) continue;
         const now = after.areas[a]?.files.get(rel);
-        if (!now || now.size !== was.size || (was.sha256 && now.sha256 !== was.sha256)) return true;
+        const differs =
+          !now ||
+          (tier !== "names" &&
+            (now.size !== was.size ||
+              (tier === "stat"
+                ? now.mtimeMs !== was.mtimeMs
+                : Boolean(was.sha256) && now.sha256 !== was.sha256)));
+        if (differs) (driftFiles[a] ||= []).push(rel);
       }
-      return false;
-    });
+    }
+    const drift = Object.keys(driftFiles);
     if (bad.length) {
       rows.push({
         state: "FAILED",
@@ -1083,7 +1156,7 @@ async function runUpdate(options, depsIn, ctl) {
       rows.push({
         state: "NOTICE",
         what: "live stores",
-        detail: `${drift.join(", ")} changed while this ran (the app or a download is writing); nothing here was touched by the update`,
+        detail: `${drift.map((a) => `${a} (${driftFiles[a].slice(0, 3).join(", ")})`).join(", ")} changed while this ran (the app or a download is writing); nothing here was touched by the update`,
       });
     }
 
@@ -1373,7 +1446,7 @@ async function runUpdate(options, depsIn, ctl) {
   // 2. The data map.
   step(2, "Mapping your data");
   const { tracked, untracked } = sourceAndData(git);
-  const before = inventory(root, { tracked, untracked });
+  const before = inventory(root, { tracked, untracked, tick: () => ctl.lock?.touch() });
   const beforeCounts = countsOf(before);
   const protectedCount = Object.values(beforeCounts).reduce((a, b) => a + b, 0);
   say(
@@ -2029,7 +2102,11 @@ async function runUpdate(options, depsIn, ctl) {
   return stepVerify({
     measure: () => {
       const { tracked: trackedAfter, untracked: untrackedAfter } = sourceAndData(git);
-      return inventory(root, { tracked: trackedAfter, untracked: untrackedAfter });
+      return inventory(root, {
+        tracked: trackedAfter,
+        untracked: untrackedAfter,
+        tick: () => ctl.lock?.touch(),
+      });
     },
     before,
     beforeCounts,
@@ -2515,6 +2592,7 @@ async function cli(argv = process.argv.slice(2)) {
 module.exports = {
   EXIT,
   PROTECTED_AREAS,
+  neverCopiedArea,
   SNAPSHOT_PREFIX,
   normalizeRemote,
   fetchFailureAdvice,

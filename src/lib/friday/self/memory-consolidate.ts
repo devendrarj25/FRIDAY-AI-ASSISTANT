@@ -56,6 +56,7 @@ export function consolidateEvent(event: MemoryEvent): ConsolidateResult {
     title,
     ...(event.ok !== undefined ? { ok: event.ok } : {}),
     ...(event.sourced !== undefined ? { sourced: event.sourced } : {}),
+    owner: isOwnerSource(event),
   });
   if (!verdict.keep) {
     return { kept: false, item: null, stage: "skip", reason: verdict.reason, kind: null };
@@ -81,7 +82,14 @@ export function consolidateEvent(event: MemoryEvent): ConsolidateResult {
       kind,
     };
   }
-  const tier = kind === "preference" ? "permanent" : verdict.tier || defaultTierForKind(kind);
+  // A preference is durable only when the owner said it or a result was verified (Settings, Learning, verified only).
+  const durablePreference =
+    kind === "preference" && (isOwnerSource(event) || verdict.tier !== "episodic");
+  const tier = durablePreference ? "permanent" : verdict.tier || defaultTierForKind(kind);
+  // A sentence the owner forgot is not written back by inference, whichever door it comes through.
+  if (memory.isContentForgotten(text)) {
+    return { kept: false, item: null, stage: "skip", reason: "forgotten", kind };
+  }
 
   const item = memory.remember({
     tier,
@@ -153,7 +161,6 @@ export function consolidateEvent(event: MemoryEvent): ConsolidateResult {
     };
   }
 
-  memory.decayStale();
   if (item.kind === "preference" && item.uses >= 2) {
     try {
       deriveKnowledgeFromMemory(item);
@@ -162,6 +169,10 @@ export function consolidateEvent(event: MemoryEvent): ConsolidateResult {
     }
   }
   return { kept: true, item, stage: "consolidated", reason: verdict.reason, kind };
+}
+
+function isOwnerSource(event: MemoryEvent): boolean {
+  return event.source === "user" || event.source === "teach" || event.verified === true;
 }
 
 function evidenceOf(item: MemoryItem) {

@@ -10,6 +10,7 @@
 import { useSyncExternalStore } from "react";
 import type { ModelLiveRow, ModelLiveStatus } from "./desktop";
 import { livePoller } from "./live-poll";
+import { pageStatus } from "./page-state";
 
 export type LiveState =
   "Active" | "Ready" | "Cooling down" | "Rate limited" | "Quarantined" | "Recovering" | "Blocked";
@@ -84,6 +85,21 @@ export function modelLiveState(row: ModelLiveRow | undefined, now: number): Live
   };
 }
 
+export type ModelLivePageStatus = "offline" | "loading" | "error" | "ready";
+
+/** What the Live tab may show: counts and "no model used yet" only once a read really succeeded. */
+export function modelLivePageStatus(
+  state: Pick<ModelLiveState, "loaded" | "error" | "offline">,
+): ModelLivePageStatus {
+  if (!state.loaded && state.offline) return "offline";
+  const status = pageStatus({
+    loading: !state.loaded && !state.error,
+    error: state.error,
+    hasData: state.loaded,
+  });
+  return status === "ready" ? "ready" : status === "error" ? "error" : "loading";
+}
+
 export function formatTokens(count: number): string {
   if (count < 1000) return String(Math.round(count));
   if (count < 1_000_000) return `${(count / 1000).toFixed(count < 10_000 ? 1 : 0)}k`;
@@ -92,6 +108,10 @@ export function formatTokens(count: number): string {
 
 export type ModelLiveState = {
   loaded: boolean;
+  /** The last read failed (the message); null after a good read. Rows already read stay on screen. */
+  error: string | null;
+  /** There is no desktop bridge, so nothing can be read and no count is invented. */
+  offline: boolean;
   at: number;
   /** Re-evaluated every second while something is cooling down. */
   now: number;
@@ -102,6 +122,8 @@ export type ModelLiveState = {
 
 const empty: ModelLiveState = {
   loaded: false,
+  error: null,
+  offline: false,
   at: 0,
   now: 0,
   byId: {},
@@ -195,7 +217,10 @@ class ModelLiveStore {
 
   refresh = async (): Promise<void> => {
     const api = bridge();
-    if (!api?.modelLiveStatus) return;
+    if (!api?.modelLiveStatus) {
+      if (!this.state.offline) this.emit({ offline: true });
+      return;
+    }
     if (this.inFlight) {
       this.again = true;
       return this.inFlight;
@@ -205,14 +230,17 @@ class ModelLiveStore {
         const live = await api.modelLiveStatus!();
         this.emit({
           loaded: true,
+          error: null,
+          offline: false,
           at: live.at,
           now: Date.now(),
           byId: Object.fromEntries(live.models.map((row) => [row.modelId, row])),
           totals: live.totals,
           decisions: live.decisions,
         });
-      } catch {
-        /* the next event or poll tries again */
+      } catch (error) {
+        // Keep any rows already read; the next event, poll or Retry tries again.
+        this.emit({ error: (error as Error)?.message || String(error) });
       } finally {
         this.inFlight = null;
         if (this.again) {

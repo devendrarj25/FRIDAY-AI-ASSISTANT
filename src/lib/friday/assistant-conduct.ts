@@ -31,6 +31,8 @@ export type ConductJournal = {
   title: string;
   outcome: "ran" | "needs-approval" | "undone";
   undo: string;
+  /** The nightly memory tidy-up this row records: "undo that" restores that run's saved rows, not only a sentence. */
+  runId?: string;
 };
 
 export type ConductState = {
@@ -143,6 +145,8 @@ export type ConductResult = {
   decision: string;
   action: string;
   halt: boolean;
+  /** Set when "undo that" reached a memory tidy-up: the caller restores this run (`undoConsolidation`) and says so. */
+  undoRun?: string;
 };
 
 function result(
@@ -232,12 +236,15 @@ export function reduceVoice(
     const journal = state.journal.map((entry) =>
       entry === last ? { ...entry, outcome: "undone" as const } : entry,
     );
-    return result(
-      { ...state, journal, lastWhy: `Undone: ${last.title}` },
-      named(address, `Undone. ${last.undo}`),
-      "cancel",
-      "undone",
-    );
+    return {
+      ...result(
+        { ...state, journal, lastWhy: `Undone: ${last.title}` },
+        named(address, `Undone. ${last.undo}`),
+        "cancel",
+        "undone",
+      ),
+      ...(last.runId ? { undoRun: last.runId } : {}),
+    };
   }
   if (/how(?:'s| is) that going|what(?:'s| is) the status|status report/i.test(lower)) {
     const spoken = state.stopped
@@ -405,12 +412,14 @@ export function loadConduct(raw: unknown): ConductState {
             .slice(0, 240);
           if (!tier || !outcome || !title) return null;
           const at = Number(row.at);
+          const runId = typeof row.runId === "string" ? row.runId.slice(0, 80) : "";
           return {
             at: Number.isFinite(at) ? at : 0,
             tier,
             title,
             outcome,
             undo: String(row.undo || "").slice(0, 240),
+            ...(runId ? { runId } : {}),
           };
         })
         .filter((entry): entry is ConductJournal => Boolean(entry))
@@ -422,6 +431,38 @@ export function loadConduct(raw: unknown): ConductState {
     stepsRun: 0,
     stopped: saved.stopped === true,
     lastWhy: String(saved.lastWhy || "").slice(0, 400),
+  };
+}
+
+/**
+ * Adds the row for a finished memory tidy-up to the undo journal, once per run. It is a reversible step the owner can
+ * take back with "undo that"; the row names the run so the undo restores its saved rows.
+ */
+export function journalConsolidation(
+  state: ConductState,
+  run: { runId: string; at: number; title: string; undo: string; undoneAt?: number },
+): ConductState {
+  if (!run.runId || state.journal.some((entry) => entry.runId === run.runId)) return state;
+  const entry: ConductJournal = {
+    at: run.at,
+    tier: "reversible",
+    title: run.title.slice(0, 240),
+    outcome: run.undoneAt ? "undone" : "ran",
+    undo: run.undo.slice(0, 240),
+    runId: run.runId,
+  };
+  return { ...state, journal: [...state.journal, entry].slice(-CONDUCT_CAP) };
+}
+
+/** A tidy-up that could not be restored goes back to "ran", so "undo that" can be tried again. */
+export function reopenConsolidation(state: ConductState, runId: string): ConductState {
+  return {
+    ...state,
+    journal: state.journal.map((entry) =>
+      entry.runId === runId && entry.outcome === "undone"
+        ? { ...entry, outcome: "ran" as const }
+        : entry,
+    ),
   };
 }
 

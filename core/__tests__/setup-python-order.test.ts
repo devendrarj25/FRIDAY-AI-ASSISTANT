@@ -256,8 +256,14 @@ describe("setup-python notices point at real Install Manager rows only", () => {
   const ids = [...setup.matchAll(/installManagerId: ("[^"]+")/g)].map((match) => match[1]);
 
   it("names the speech model by its voice row and leaves the pip packages without a row empty", () => {
-    expect(setup).toContain('installManagerId: "voice:faster-whisper-small"');
+    // The row follows the probed size (the planned Auto size): the id comes from the speech catalog, never a literal.
+    expect(setup).toContain("installManagerId: `voice:${probeModel.catalogId}`");
+    expect(setup).not.toContain('installManagerId: "voice:faster-whisper-small"');
     expect(setup).not.toContain('"stt-small"');
+    const weights = createRequire(import.meta.url)(
+      path.join(root, "electron/voice-weights.cjs"),
+    ) as { STT_CATALOG: Record<string, string> };
+    for (const row of Object.values(weights.STT_CATALOG)) expect(row).toMatch(/^faster-whisper/);
     // `faster-whisper` is the large-v3 model row; the pip package of that name has no row.
     expect(ids).not.toContain('"faster-whisper"');
     const runtime = setup.slice(setup.indexOf('id: "package:voice-runtime"'));

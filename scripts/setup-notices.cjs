@@ -91,6 +91,9 @@ function normalise(entry, now) {
     ...(entry.intentional === true ? { intentional: true } : {}),
     // Only the owner can finish it (a driver, a restart, WSL, a sign-in): the NEEDS YOU column of the closing table.
     ...(entry.owner === true ? { owner: true } : {}),
+    // A failure no retry fixes (the source is gone, the package has no build for this PC): the writer that knows says so and
+    // Doctor reads it; without the field nothing is claimed.
+    ...(entry.permanent === true ? { permanent: true } : {}),
     // Whether the build and the running app need it (true) or FRIDAY installs it later from Install Manager / Models (false);
     // without the field scripts/setup-categories.cjs requirementOf decides.
     ...(typeof entry.required === "boolean" ? { required: entry.required } : {}),
@@ -178,7 +181,12 @@ function recordNotice(
 ) {
   const item = normalise(entry, now);
   if (!item) return "";
-  const list = readNotices(root).filter((old) => old.id !== item.id);
+  const all = readNotices(root);
+  // Another writer of the same item may not know its Install Manager row: the one already recorded stays.
+  const before = all.find((old) => old.id === item.id);
+  if (!item.installManagerId && before && before.installManagerId)
+    item.installManagerId = before.installManagerId;
+  const list = all.filter((old) => old.id !== item.id);
   list.push(item);
   writeAll(root, list);
   const line = formatNotice(item);
@@ -259,7 +267,8 @@ function countableNow(notices, env = process.env) {
   const started = Date.parse(String((env && env.FRIDAY_RUN_STARTED) || ""));
   if (!Number.isInteger(step) || step < 1 || !Number.isFinite(started)) return notices || [];
   return (notices || []).filter((entry) => {
-    const stage = Number(entry && entry.stage);
+    // A notice that names no stage (the voice and model writers record none) is placed by its category, like the closing list.
+    const stage = categories.categoryOf(entry);
     if (!Number.isInteger(stage) || stage <= step) return true;
     const at = Date.parse(String((entry && entry.at) || ""));
     return Number.isFinite(at) && at >= started;

@@ -1295,16 +1295,128 @@ export function acceptStateTransition(input: {
   return { ok: true, reason: "" };
 }
 
-const UNSAFE_BLIND_RETRY = /\b(payment|delete|uninstall|credential|system change)\b/i;
+/** How much a tool can change: a read leaves the world alone, a write or an exec may not be undone by running it again. */
+export type ToolRisk = "read" | "write" | "exec";
 
-/** An uncertain payment, deletion, or system change waits. It is not retried blind. */
+/** A letter, a combining mark or a digit: a word edge is the lack of one (JS \b is ASCII only and fails on Devanagari). */
+const WORD_CHAR = "\\p{L}\\p{M}\\p{N}";
+const WORD_START = `(?<![${WORD_CHAR}])`;
+const WORD_END = `(?![${WORD_CHAR}])`;
+/** The words that count as the action of a money wording: do, de, dena, denge, bhej*, transfer, nikal*. */
+const MONEY_ACTION = `${WORD_START}(?:do|de|dena|denge|transfer|bhej[${WORD_CHAR}_]*|nikal[${WORD_CHAR}_]*)${WORD_END}`;
+
+/**
+ * Stems that name a side effect wherever they stand. The stems cover the inflections, so "sending", "emails",
+ * "moved" and "deleted" count like the plain verbs. A plain "write" is left to the tool risk: a file write is a
+ * write-risk tool, and the word alone would stop every note-taking step.
+ */
+const SIDE_EFFECT_STEMS = [
+  "pay(?:s|ing)?|paid",
+  "payees?",
+  "delet(?:e|es|ed|ing|ions?)",
+  // Installing is a side effect; "install guide", "install manual" and the like are documentation, not the act.
+  `(?:un)?install(?:s|ed|ing|ations?)?(?!\\s+(?:guides?|manuals?|instructions?|docs?|notes)${WORD_END})`,
+  "credentials?",
+  "system changes?",
+  "send(?:s|ing)?",
+  "mov(?:e|es|ed|ing)",
+  "remov(?:e|es|ed|ing)",
+  "buy(?:s|ing)?|bought",
+  "transfer(?:s|red|ring)?",
+  "purchas(?:e|es|ed|ing)",
+  "submit(?:s|ted|ting)?",
+  "publish(?:es|ed|ing)?",
+  "forward(?:s|ed|ing)?",
+  "repl(?:y|ies|ied|ying)",
+  "withdr(?:aw|aws|awn|awal|awals|awing|ew)",
+  "renam(?:e|es|ed|ing)",
+  "overwr(?:ite|ites|iting|itten|ote)",
+  "shut(?:s|ting)?[\\s-]*down|shutdown",
+  // Hinglish bhejo, bhej do, bhejna (send) and the Devanagari stem of bhejo, bhejna.
+  `bhej[${WORD_CHAR}_]*`,
+  `भेज[${WORD_CHAR}]*`,
+  // Devanagari and Hinglish delete and remove: डिलीट करो, हटाओ, मिटाओ, hatao, mita do.
+  `(?:डिलीट|हटा|मिटा)[${WORD_CHAR}]*`,
+  `(?:hata|mita)(?:o|ao|na|ana|do|dena)?`,
+];
+const SIDE_EFFECT_ANYWHERE = new RegExp(
+  `${WORD_START}(?:${SIDE_EFFECT_STEMS.join("|")})${WORD_END}`,
+  "iu",
+);
+
+/**
+ * Stems that are also everyday nouns (an order, a book, a post, the mail, a payment, the sent folder, a run, a share,
+ * an upload, a WhatsApp chat). They count only in verb position: the first word of the title, or the word right after
+ * to, please, then, and, or a clause break. A hyphen compound (post-mortem) and a domain (Booking.com) never match.
+ */
+const NOUN_PRONE_STEMS = [
+  "e-?mail(?:s|ed|ing)?|mail(?:s|ed|ing)?",
+  "order(?:s|ed|ing)?",
+  "post(?:s|ed|ing)?",
+  "book(?:s|ed|ing)?",
+  "payments?",
+  "payers?",
+  "sent",
+  "run(?:s|ning)?",
+  "share(?:s|d)?|sharing",
+  "upload(?:s|ed|ing)?",
+  "whatsapp(?:s|ed|ing)?",
+];
+const VERB_POSITION = `(?:^[^${WORD_CHAR}]*|${WORD_START}(?:to|please|then|and|now|(?:can|could|would|will) you)\\s+|[.!?;:,]\\s+|\\n[^\\S\\n]*)`;
+/** A read verb right after the stem ("email check karo", "mail dekho") shows the stem is the thing read. */
+const READ_VERB_AFTER = `(?!\\s+(?:check|dekh|padh|read|kholo|open|search|khoj|dhund|batao|bata|count|list|summari[sz]e)[${WORD_CHAR}]*${WORD_END})`;
+const NOUN_PRONE_AS_VERB = new RegExp(
+  `${VERB_POSITION}(?:${NOUN_PRONE_STEMS.join("|")})${WORD_END}(?!-[${WORD_CHAR}])(?!\\.[${WORD_CHAR}])${READ_VERB_AFTER}`,
+  "iu",
+);
+/**
+ * Hinglish and Devanagari verb-final sending: a message, mail, call, payment or file noun right before karo, kar do,
+ * kijiye ("Ravi ko email karo", "ईमेल करो", "भुगतान करो"). A read verb in between ("email check karo") breaks it.
+ */
+const DO_VERB = `(?:kar(?:o|do|na|en|iye|dena|dijiye)|kar\\s+(?:do|dena|dijiye|dijie)|kijiye|kijie|करो|करना|कीजिए|कर\\s+दो|कर\\s+दीजिए|करें)`;
+const VERB_FINAL_NOUNS = [
+  "e-?mail|mail|whatsapp|messages?|msg|sms|call|payments?|pais[ea]|transfer|files?|folders?",
+  "ईमेल|मेल|मैसेज|संदेश|एसएमएस|व्हाट्सएप|व्हाट्सऐप|कॉल|भुगतान|पेमेंट|पैसे|पैसा|ट्रांसफर|फाइल|फ़ाइल|फोल्डर",
+];
+const VERB_FINAL = new RegExp(
+  `${WORD_START}(?:${VERB_FINAL_NOUNS.join("|")})\\s+${DO_VERB}${WORD_END}`.normalize("NFC"),
+  "iu",
+);
+/** Paise and paisa name money, but only an action word turns them into a payment. */
+const MONEY_WORD = new RegExp(`${WORD_START}pais(?:e|a)${WORD_END}`, "iu");
+const MONEY_ACTION_WORD = new RegExp(MONEY_ACTION, "iu");
+
+/** The keyword scan reads at most this many characters: a model-written title has no length cap of its own. */
+const KEYWORD_SCAN_LIMIT = 500;
+
+function looksLikeSideEffect(raw: string): boolean {
+  // One canonical form for Devanagari (a nukta letter may be one code point or two).
+  const description = raw.slice(0, KEYWORD_SCAN_LIMIT).normalize("NFC");
+  return (
+    SIDE_EFFECT_ANYWHERE.test(description) ||
+    NOUN_PRONE_AS_VERB.test(description) ||
+    VERB_FINAL.test(description) ||
+    (MONEY_WORD.test(description) && MONEY_ACTION_WORD.test(description))
+  );
+}
+
+/** The one reason shown for a step that may already have changed something and is not replayed blind. */
+export const RECONCILE_REASON = "uncertain side effect needs reconciliation";
+
+/**
+ * An uncertain payment, mail, move, install, deletion, or system change waits. It is not retried blind. A known tool
+ * risk decides first (write or exec without a check waits, read is retried); the keyword list only covers a step whose
+ * risk nobody recorded. The list fails closed: a verb it knows is parked, and a plain read that happens to open with
+ * one ("Run the tests") is parked too, and goes on once the owner checks it.
+ */
 export function sideEffectRetry(
   description: string,
   outcomeKnown: boolean,
+  risk?: ToolRisk,
 ): { retry: boolean; reason: string } {
-  if (UNSAFE_BLIND_RETRY.test(description) && !outcomeKnown) {
-    return { retry: false, reason: "uncertain side effect needs reconciliation" };
-  }
+  if (outcomeKnown) return { retry: true, reason: "" };
+  const unsafe = risk ? risk !== "read" : looksLikeSideEffect(description);
+  if (unsafe) return { retry: false, reason: RECONCILE_REASON };
   return { retry: true, reason: "" };
 }
 

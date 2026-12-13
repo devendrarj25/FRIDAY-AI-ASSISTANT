@@ -5,6 +5,7 @@
  * conversation-session object — not a second persistence layer.
  */
 
+import { commitmentBook } from "./commitments";
 import { getConversationSession } from "./conversation-state";
 
 export type OpenLoopKind = "question" | "task";
@@ -58,6 +59,14 @@ export function resolveOpenLoop(idOrText: string): OpenLoop | null {
   );
   if (!found) return null;
   found.status = "resolved";
+  // A reminder the owner set is a commitment too: closing the loop closes it.
+  if (found.kind === "task") {
+    try {
+      commitmentBook().closeMatching(found.text);
+    } catch {
+      /* the commitment book never blocks closing a loop */
+    }
+  }
   return found;
 }
 
@@ -78,6 +87,14 @@ export function observeOpenLoops(history: { role: string; text: string }[]): Ope
       );
       const remind = /\b(kal yaad dilana|remind me|bhool mat jana|yaad dilana)\b/i.test(text);
       if (pending || remind) addOpenLoop("task", text.slice(0, 240));
+      // "kal 5 baje Rahul ko call yaad dilana" also becomes a commitment with a due time, kept across a restart.
+      if (remind) {
+        try {
+          commitmentBook().captureFromUtterance(text);
+        } catch {
+          /* the commitment book never blocks reading the turn */
+        }
+      }
     }
   }
   return listOpenLoops();

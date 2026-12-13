@@ -169,6 +169,167 @@ describe("a renamed Hugging Face repository (denoise-gtcrn)", () => {
   });
 });
 
+describe("renamed owners on Hugging Face (Hindi ear, gtcrn) are read through listed aliases only", () => {
+  const EAR_OLD = "OpenVoiceOS/ai4bharat-indicconformer-hi-onnx";
+  const EAR_NEW = "OpenVoiceOS-Model-Exports/ai4bharat-indicconformer-hi-onnx";
+  const GTCRN_NEW2 = "OpenVoiceOS-Model-Exports/gtcrn";
+  const EAR_FILES = [
+    { rfilename: "config.json", size: 119, oid: "a9ddcb76", lfs: undefined },
+    {
+      rfilename: "model.int8.onnx",
+      size: 137677313,
+      lfs: { sha256: "c".repeat(64), size: 137677313 },
+    },
+    { rfilename: "vocab.txt", size: 2700, oid: "b1b1b1b1", lfs: undefined },
+  ];
+  /** A host that answers `from` with a redirect that lands on `to`, the way Hugging Face does after a rename. */
+  const hostMoving = (from: string, to: string, siblings: unknown[]) => async (url: string) => ({
+    ok: true,
+    status: 200,
+    url: url.replace(from, to),
+    headers: { get: () => null },
+    text: async () => JSON.stringify({ sha: COMMIT, siblings }),
+  });
+
+  it("the Hindi ear stays filed under its first name and names the new owner as an alias", () => {
+    const specs = voicePins.pinSpec(EAR_OLD);
+    expect(specs.length).toBe(3);
+    for (const spec of specs) {
+      expect(spec.sources[0].repo).toBe(EAR_OLD);
+      expect(spec.sources[0].alias).toBe(EAR_NEW);
+      expect(spec.sources[0].aliases).toEqual([EAR_NEW]);
+    }
+    // the new name asks for the same files, under the pinned name
+    expect(voicePins.pinSpec(EAR_NEW).map((s: any) => s.id)).toEqual(specs.map((s: any) => s.id));
+    expect(voicePins.ALIASES[EAR_NEW]).toBe(EAR_OLD);
+  });
+
+  it("gtcrn keeps alias (the first other name) and lists both other names", () => {
+    const source = voicePins.pinSpec(OLD_NAME)[0].sources[0];
+    expect(source.alias).toBe(NEW_NAME);
+    expect(source.aliases).toEqual([NEW_NAME, GTCRN_NEW2]);
+    expect(voicePins.ALIASES[GTCRN_NEW2]).toBe(OLD_NAME);
+  });
+
+  it("the Hindi ear resolves for all three files when the host lands on the new owner", async () => {
+    for (const spec of voicePins.pinSpec(EAR_OLD)) {
+      const got = await pinResolver.resolve(spec, {
+        root: temp(),
+        fetchImpl: hostMoving(EAR_OLD, EAR_NEW, EAR_FILES),
+      });
+      expect(got.ok).toBe(true);
+      expect(got.version).toBe(COMMIT);
+    }
+  });
+
+  it("gtcrn resolves when the host lands on the third name", async () => {
+    const got = await pinResolver.resolve(voicePins.pinSpec(OLD_NAME)[0], {
+      root: temp(),
+      fetchImpl: hostMoving(OLD_NAME, GTCRN_NEW2, [
+        {
+          rfilename: "gtcrn_simple.onnx",
+          size: 535638,
+          lfs: { sha256: "a".repeat(64), size: 535638 },
+        },
+      ]),
+    });
+    expect(got.ok).toBe(true);
+  });
+
+  it("an owner nobody listed is refused, and so is a name that only starts like the pinned one", async () => {
+    const spec = voicePins.pinSpec(EAR_OLD)[2];
+    const other = await pinResolver.resolve(spec, {
+      root: temp(),
+      fetchImpl: hostMoving(EAR_OLD, "SomeoneElse/ai4bharat-indicconformer-hi-onnx", EAR_FILES),
+    });
+    expect(other.ok).toBe(false);
+    expect(other.reason).toContain("sent the request on to another project");
+    for (const evil of [`${EAR_OLD}-evil`, `${EAR_NEW}-evil`]) {
+      const got = await pinResolver.resolve(spec, {
+        root: temp(),
+        fetchImpl: hostMoving(EAR_OLD, evil, EAR_FILES),
+      });
+      expect(got.ok).toBe(false);
+      expect(got.reason).toContain("sent the request on to another project");
+    }
+  });
+
+  it("a deeper path under a listed name is still accepted", async () => {
+    const got = await pinResolver.resolve(voicePins.pinSpec(EAR_OLD)[2], {
+      root: temp(),
+      fetchImpl: hostMoving(EAR_OLD, `${EAR_NEW}/revision/main`, EAR_FILES),
+    });
+    expect(got.ok).toBe(true);
+  });
+});
+
+describe("a refused redirect ends the repository's roads once, with its cause", () => {
+  const REPO = "test/moved-repo";
+  const PIN = {
+    revision: "d".repeat(40),
+    files: { "config.json": { sha256: "e".repeat(64), bytes: 2 } },
+  };
+  const download = require_(path.join(repo, "electron/model-download.cjs"));
+  const refused = `no official source gave an answer that fits (hf-file: huggingface.co sent the request on to another project (/api/models/other-owner/moved-repo))`;
+
+  const run = async (resolverAnswer: Record<string, unknown>) => {
+    const events: { status?: string; cause?: string }[] = [];
+    let asked = 0;
+    const result = await download.downloadModel(
+      {
+        modelId: "friday-test",
+        dir: temp(),
+        persist: false,
+        sources: [{ kind: "hf-repo", repo: REPO, label: "Hugging Face" }],
+      },
+      (event: { status?: string; cause?: string }) => events.push(event),
+      undefined,
+      {
+        localBundles: [],
+        pinForRepo: (name: string) => (name === REPO ? PIN : null),
+        pinSpec: (name: string) =>
+          name === REPO
+            ? [
+                {
+                  id: "t:moved",
+                  compare: "commit",
+                  sources: [{ kind: "hf-file", repo: REPO, file: "config.json", branch: "main" }],
+                },
+              ]
+            : [],
+        resolver: {
+          resolve: async () => {
+            asked += 1;
+            return { ok: false, ...resolverAnswer };
+          },
+        },
+        env: {},
+        hub: { engineMode: () => "own", isBroken: () => false },
+      },
+    );
+    return { result, events, asked };
+  };
+
+  it("returns ok:false with the classified cause, the short line, and one failed source", async () => {
+    const { result, events } = await run({ offline: false, reason: refused });
+    expect(result.ok).toBe(false);
+    expect(result.cause).toBe("redirect");
+    expect(result.error).toContain("FRIDAY does not follow it");
+    expect(result.attempts).toHaveLength(1);
+    expect(events.filter((e) => /^source failed/.test(e.status || ""))).toHaveLength(1);
+    // the hf-mirror road re-asks the same resolver and is not tried
+    expect(events.some((e) => /hf-mirror/.test(e.status || ""))).toBe(false);
+  });
+
+  it("any other failure still tries the mirror road after the official one", async () => {
+    const { result, events } = await run({ offline: false, reason: "huggingface.co answered 503" });
+    expect(result.ok).toBe(false);
+    expect(result.cause).not.toBe("redirect");
+    expect(events.some((e) => /hf-mirror/.test(e.status || ""))).toBe(true);
+    expect(result.attempts).toHaveLength(2);
+  });
+});
+
 describe("resolvePinnedRepo says what happened", () => {
   const run = (answer: Record<string, unknown>) =>
     voiceWeights.resolvePinnedRepo(OLD_NAME, {

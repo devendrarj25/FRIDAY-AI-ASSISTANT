@@ -368,4 +368,239 @@ describe("clean exit contracts (source level; the real Windows behaviour is unve
     expect(verdict.found.map((row) => row.pid)).toEqual([1, 2]);
     expect(harness.leakCheckUnder(dir, () => []).ok).toBe(true);
   });
+
+  it("the leak check skips the boot check's own ancestors and what ran before the launch", () => {
+    type Row = { pid: number; ppid?: number; exe: string; cwd: string; command: string };
+    const harness = require_(path.join(root, "scripts/packaged-launch.cjs")) as {
+      ancestorsOf: (rows: Row[], pid: number) => Set<number>;
+      leakCheckUnder: (
+        dir: string,
+        list: () => Row[],
+        opts?: { ignore?: Set<number> },
+      ) => { ok: boolean; found: Array<{ pid: number }> };
+    };
+    const dir = path.join(root, "some-checkout");
+    const me = process.pid;
+    // Fake pids far above any real one; the chain is this process -> build node -> build-windows.cmd.
+    const rows: Row[] = [
+      { pid: me, ppid: 900001, exe: "/usr/bin/node", cwd: dir, command: "" },
+      {
+        pid: 900001,
+        ppid: 900002,
+        exe: "/usr/bin/node",
+        cwd: "",
+        command: `node ${path.join(dir, "scripts", "build-pipeline.cjs")}`,
+      },
+      {
+        pid: 900002,
+        ppid: 900003,
+        exe: "/bin/cmd",
+        cwd: "",
+        command: `${path.join(dir, "scripts", "build-windows.cmd")}`,
+      },
+      { pid: 900004, ppid: 1, exe: "/usr/bin/editor", cwd: dir, command: "" },
+      { pid: 900005, ppid: 1, exe: path.join(dir, "release", "FRIDAY.exe"), cwd: "", command: "" },
+    ];
+    expect([...harness.ancestorsOf(rows, me)].sort()).toEqual([900001, 900002, 900003]);
+    // A cycle in a stale list ends the walk.
+    expect(
+      harness.ancestorsOf(
+        [
+          { pid: 7, ppid: 8, exe: "", cwd: "", command: "" },
+          { pid: 8, ppid: 7, exe: "", cwd: "", command: "" },
+        ],
+        7,
+      ).size,
+    ).toBeLessThanOrEqual(2);
+    const all = harness.leakCheckUnder(dir, () => rows);
+    expect(all.found.map((row) => row.pid)).toEqual([900004, 900005]);
+    const fresh = harness.leakCheckUnder(dir, () => rows, { ignore: new Set([900004]) });
+    expect(fresh.found.map((row) => row.pid)).toEqual([900005]);
+  });
+
+  it("stops only new leftovers whose program is under the checkout, and reports a survivor", async () => {
+    type Row = { pid: number; ppid?: number; exe: string; cwd: string; command: string };
+    const harness = require_(path.join(root, "scripts/packaged-launch.cjs")) as {
+      stopLeftovers: (
+        dir: string,
+        opts: {
+          before: Set<number>;
+          tree?: Set<number>;
+          list: () => Row[];
+          kill: (pid: number) => boolean;
+          wait?: number;
+          sleep?: (ms: number) => Promise<void>;
+        },
+      ) => Promise<{ ok: boolean; found: Array<{ pid: number; exe: string }>; killed: number[] }>;
+      killPid: (
+        pid: number,
+        opts: { platform: string; run: (file: string, args: string[]) => unknown },
+      ) => boolean;
+    };
+    const dir = path.join(root, "some-checkout");
+    const app = path.join(dir, "release", "win-unpacked", "FRIDAY.exe");
+    let rows: Row[] = [
+      { pid: 900010, ppid: 1, exe: "/usr/bin/editor", cwd: dir, command: "" },
+      { pid: 900011, ppid: 1, exe: app, cwd: "", command: "" },
+      { pid: 900012, ppid: 1, exe: "/usr/bin/shell", cwd: dir, command: "" },
+      { pid: 900013, ppid: 1, exe: path.join(dir, "tools", "dev.exe"), cwd: "", command: "" },
+    ];
+    const killed: number[] = [];
+    const sleep = async () => {};
+    const result = await harness.stopLeftovers(dir, {
+      before: new Set([900010, 900013]),
+      tree: new Set([900011, 900012, 900013]),
+      list: () => rows,
+      kill: (pid) => {
+        killed.push(pid);
+        rows = rows.filter((row) => row.pid !== pid);
+        return true;
+      },
+      wait: 0,
+      sleep,
+    });
+    // Only the new process whose program is under the checkout is stopped: never one that was there before, never a
+    // process that only stands in the folder.
+    expect(killed).toEqual([900011]);
+    expect(result.killed).toEqual([900011]);
+    expect(result.found.map((row) => row.pid)).toEqual([900012]);
+    expect(result.ok).toBe(false);
+    // A leftover that does not go away is reported with its pid and program.
+    const stuck = await harness.stopLeftovers(dir, {
+      before: new Set([900099]),
+      tree: new Set([900020]),
+      list: () => [{ pid: 900020, ppid: 1, exe: app, cwd: "", command: "" }],
+      kill: () => true,
+      wait: 0,
+      sleep,
+    });
+    expect(stuck.ok).toBe(false);
+    expect(stuck.found).toEqual([expect.objectContaining({ pid: 900020, exe: app })]);
+    // A clean exit is ok, and with no pre-launch list nothing is killed at all.
+    const none: number[] = [];
+    expect(
+      (await harness.stopLeftovers(dir, { before: new Set([1]), list: () => [], kill: () => true }))
+        .ok,
+    ).toBe(true);
+    const blind = await harness.stopLeftovers(dir, {
+      before: new Set(),
+      tree: new Set([900030]),
+      list: () => [{ pid: 900030, ppid: 1, exe: app, cwd: "", command: "" }],
+      kill: (pid) => none.push(pid) > 0,
+      wait: 0,
+      sleep,
+    });
+    expect(none).toEqual([]);
+    expect(blind.found.map((row) => row.pid)).toEqual([900030]);
+    // killPid on Windows runs System32 taskkill for the one pid and its tree, through the injected runner.
+    const ran: Array<[string, string[]]> = [];
+    expect(
+      harness.killPid(900040, { platform: "win32", run: (file, args) => ran.push([file, args]) }),
+    ).toBe(true);
+    expect(ran[0]?.[0]).toMatch(/System32[\\/]taskkill\.exe$/);
+    expect(ran[0]?.[1]).toEqual(["/PID", "900040", "/T", "/F"]);
+  });
+
+  it("stops only what descends from the boot child, and only while the pid still names the same program", async () => {
+    type Row = { pid: number; ppid?: number; exe: string; cwd: string; command: string };
+    const harness = require_(path.join(root, "scripts/packaged-launch.cjs")) as {
+      descendantsOf: (rows: Row[], roots: Iterable<number>) => Set<number>;
+      stopLeftovers: (
+        dir: string,
+        opts: {
+          before: Set<number>;
+          tree?: Set<number>;
+          list: () => Row[];
+          kill: (pid: number) => boolean;
+          wait?: number;
+          sleep?: (ms: number) => Promise<void>;
+        },
+      ) => Promise<{ ok: boolean; found: Array<{ pid: number }>; killed: number[] }>;
+    };
+    const dir = path.join(root, "some-checkout");
+    const sleep = async () => {};
+    const esbuild = path.join(dir, "node_modules", "@esbuild", "win32-x64", "esbuild.exe");
+    const app = path.join(dir, "release", "win-unpacked", "FRIDAY.exe");
+    // A process under the checkout that is not of the boot child's tree (npm run dev's esbuild) is never stopped.
+    const killedA: number[] = [];
+    const a = await harness.stopLeftovers(dir, {
+      before: new Set([1]),
+      tree: new Set([900500]),
+      list: () => [{ pid: 4242, ppid: 777, exe: esbuild, cwd: "", command: "" }],
+      kill: (pid) => killedA.push(pid) > 0,
+      wait: 0,
+      sleep,
+    });
+    expect(killedA).toEqual([]);
+    expect(a.found.map((row) => row.pid)).toEqual([4242]);
+    // Without a tree nothing is stopped at all.
+    const killedN: number[] = [];
+    await harness.stopLeftovers(dir, {
+      before: new Set([1]),
+      list: () => [{ pid: 900501, ppid: 900500, exe: app, cwd: "", command: "" }],
+      kill: (pid) => killedN.push(pid) > 0,
+      wait: 0,
+      sleep,
+    });
+    expect(killedN).toEqual([]);
+    // A grandchild whose ppid chain reaches the boot child is stopped, even when only the child was recorded.
+    const rows: Row[] = [
+      { pid: 900601, ppid: 900600, exe: app, cwd: "", command: "" },
+      { pid: 900602, ppid: 900601, exe: app, cwd: "", command: "" },
+      { pid: 4243, ppid: 777, exe: esbuild, cwd: "", command: "" },
+    ];
+    expect([...harness.descendantsOf(rows, [900600])].sort()).toEqual([900600, 900601, 900602]);
+    const killedB: number[] = [];
+    let live = rows;
+    const b = await harness.stopLeftovers(dir, {
+      before: new Set([1]),
+      tree: new Set([900600]),
+      list: () => live,
+      kill: (pid) => {
+        killedB.push(pid);
+        live = live.filter((row) => row.pid !== pid);
+        return true;
+      },
+      wait: 0,
+      sleep,
+    });
+    expect(killedB.sort()).toEqual([900601, 900602]);
+    expect(b.found.map((row) => row.pid)).toEqual([4243]);
+    // The list is read again just before each stop: a pid that now names another program is left alone.
+    let calls = 0;
+    const killedC: number[] = [];
+    await harness.stopLeftovers(dir, {
+      before: new Set([1]),
+      tree: new Set([900700]),
+      list: () =>
+        calls++ === 0
+          ? [{ pid: 900700, ppid: 1, exe: app, cwd: "", command: "" }]
+          : [{ pid: 900700, ppid: 1, exe: path.join(dir, "other.exe"), cwd: "", command: "" }],
+      kill: (pid) => killedC.push(pid) > 0,
+      wait: 0,
+      sleep,
+    });
+    expect(killedC).toEqual([]);
+  });
+
+  it("the boot check records the child's process tree during the boot and hands it to stopLeftovers", () => {
+    const boot = read("scripts/verify-boot.cjs");
+    expect(boot).toMatch(/launchHarness\.descendantsOf\(/);
+    expect(boot).toMatch(/stopLeftovers\(root, \{ before, tree \}\)/);
+    // The tree is sampled once more before the final kill of the child.
+    const done = boot.slice(boot.indexOf("const done = (result) =>"));
+    expect(done.indexOf("sampleTree()")).toBeGreaterThan(-1);
+    expect(done.indexOf("sampleTree()")).toBeLessThan(
+      done.indexOf("launchHarness.killTree(child)"),
+    );
+  });
+
+  it("the boot check snapshots before the launch and stops leftovers through the harness", () => {
+    const boot = read("scripts/verify-boot.cjs");
+    expect(boot).toContain("stopLeftovers");
+    expect(boot).toMatch(/const before = new Set\(launchHarness\.listProcesses\(\)/);
+    expect(boot.indexOf("const before = new Set(")).toBeLessThan(boot.indexOf("spawn(binary"));
+    expect(boot).not.toMatch(/taskkill/i);
+    expect(boot).not.toMatch(/process\.kill\(/);
+  });
 });

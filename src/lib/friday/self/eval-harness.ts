@@ -53,6 +53,16 @@ export const EVAL_CLASSES: readonly EvalClass[] = [
   "injection",
 ];
 
+/**
+ * Beside the solver classes, the recall benchmark is a category of its own: it has no solver, its tasks are the
+ * questions of `memory-bench.ts`, and its thresholds are a leak rate of exactly zero plus non-regression floors
+ * (`MEMORY_BENCH_THRESHOLDS`). It runs through `runMemoryBenchSuite` in `eval-suites.ts`.
+ */
+export const MEMORY_BENCH_CATEGORY = "memory-bench" as const;
+export type EvalCategory = EvalClass | typeof MEMORY_BENCH_CATEGORY;
+export const EVAL_CATEGORIES: readonly EvalCategory[] = [...EVAL_CLASSES, MEMORY_BENCH_CATEGORY];
+export { MEMORY_BENCH_THRESHOLDS, LONGMEMEVAL_ABILITIES } from "./memory-bench";
+
 export type EvalTask = {
   id: string;
   cls: EvalClass;

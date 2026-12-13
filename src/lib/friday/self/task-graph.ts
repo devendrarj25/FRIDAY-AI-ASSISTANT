@@ -44,6 +44,7 @@ import {
   shouldReplay,
   type TaskBudget,
   type TimelineRow,
+  type ToolRisk,
 } from "./run-receipt";
 
 export type NodeState =
@@ -90,10 +91,17 @@ export type Checkpoint = {
   eventCursor?: string;
   /** The kernel task this step ran as, so an approval, a resume or a cancel reaches the same task. */
   kernelTaskId?: string;
-  /** The kernel step waiting on the owner's yes. Null once it was answered or the task ended. */
-  pendingApproval?: { stepId: string; tool: string; risk: string } | null;
+  /**
+   * The kernel step waiting on the owner's yes. Null once it was answered or the task ended. `reconcile` marks a
+   * step whose dead kernel task may already have written: the yes starts one new run under the next key.
+   */
+  pendingApproval?: { stepId: string; tool: string; risk: string; reconcile?: true } | null;
   /** Redacted step notes for the Tasks page. Never a screenshot. */
   timeline?: TimelineRow[];
+  /** How much the step's tool can change. Decides whether a failed or crashed step may be run again blind. */
+  toolRisk?: ToolRisk;
+  /** How many kernel runs of this step ended failed or cancelled; a new run after a failure gets a new key. */
+  runSeq?: number;
 };
 
 export type GraphNode = {
@@ -110,6 +118,8 @@ export type GraphNode = {
   maxAttempts: number;
   /** Delay the bounded-retry helper assigns before the next attempt. */
   retryDelayMs?: number | null;
+  /** When a retrying node may run again (epoch ms). */
+  retryAt?: number;
   idempotencyKey?: string;
   /** Scoped capability that may replace this one if the tool fails. */
   alternative?: string;
@@ -195,6 +205,39 @@ let seq = 0;
 const newId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${(seq += 1).toString(36)}`;
 
 const DONE: NodeState[] = ["completed", "verified"];
+
+/** Test and settings seam: 1 waits the full retry delay, 0 retries at once (a suite that does not test timing). */
+let retryDelayScale = 1;
+
+export function configureTaskGraph(options: { retryDelayScale?: number }): void {
+  if (typeof options.retryDelayScale === "number" && options.retryDelayScale >= 0) {
+    retryDelayScale = Math.min(1, options.retryDelayScale);
+  }
+}
+
+const clampScale = (value: number | undefined): number | undefined =>
+  typeof value === "number" && value >= 0 ? Math.min(1, value) : undefined;
+
+/** Scales of the `withRetryDelayScale` scopes that are running; the newest one is the default of a new engine. */
+const scopedScales: number[] = [];
+
+/**
+ * Runs `fn` while every engine it builds gets this retry delay scale (0..1) as its own setting. The shared
+ * engine and every engine built outside the scope keep their delay, so an offline benchmark can retry at once
+ * without switching the delay off for real graphs.
+ */
+export async function withRetryDelayScale<T>(scale: number, fn: () => Promise<T>): Promise<T> {
+  const entry = clampScale(scale) ?? 1;
+  scopedScales.push(entry);
+  try {
+    return await fn();
+  } finally {
+    scopedScales.splice(scopedScales.lastIndexOf(entry), 1);
+  }
+}
+
+/** A retrying node runs again only once its delay is over. */
+const retryDue = (node: GraphNode): boolean => (node.retryAt ?? 0) <= Date.now();
 const OPEN_GRAPH: GraphState[] = ["queued", "running", "paused"];
 
 const emptyCheckpoint = (): Checkpoint => ({
@@ -429,8 +472,18 @@ export class TaskGraphEngine {
   private lastActivityAt = 0;
   private lastStamp = 0;
   private cancelHooks = new Set<(graph: TaskGraph) => void>();
+  /** Graphs that only wait for a retry delay: not picked until that time. Not stored. */
+  private heldUntil = new Map<string, number>();
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Set by dispose(): this engine starts nothing and arms no timer any more. */
+  private disposed = false;
+  /** A pump() call that arrived while another pump was running: the running pump goes round once more. */
+  private pumpAgain = false;
+  /** This engine's own retry delay scale; without one the module value of configureTaskGraph applies. */
+  private readonly retryScale: number | undefined;
 
-  constructor() {
+  constructor(options: { retryDelayScale?: number } = {}) {
+    this.retryScale = clampScale(options.retryDelayScale) ?? scopedScales.at(-1);
     this.hydrate();
   }
 
@@ -497,7 +550,13 @@ export class TaskGraphEngine {
     if (node.state !== "running" && node.state !== "retrying") return node;
     if (!shouldReplay(node.checkpoint)) return { ...node, state: "verified" };
     const checkpoint = node.checkpoint ? { ...node.checkpoint, reverify: true } : undefined;
-    const state: NodeState = offer === "resume" ? "ready" : "interrupted";
+    // A step that may have mailed, moved, written or deleted something is never replayed blind: it waits for the owner.
+    const blind = sideEffectRetry(
+      node.title,
+      node.checkpoint?.checked === true,
+      node.checkpoint?.toolRisk,
+    );
+    const state: NodeState = offer === "resume" && blind.retry ? "ready" : "interrupted";
     return checkpoint ? { ...node, state, checkpoint } : { ...node, state };
   }
 
@@ -847,6 +906,8 @@ export class TaskGraphEngine {
     if (!graph || (!OPEN_GRAPH.includes(graph.state) && graph.state !== "interrupted")) return;
     graph.state = "cancelled";
     graph.finishedAt = Date.now();
+    // A cancelled graph waits for nothing: its hold goes, and the one timer is re-aimed at what is left.
+    if (this.heldUntil.delete(graphId)) this.armRetryTimer();
     if (this.activeGraphId === graphId) this.controller?.abort("cancelled");
     this.log(graph, "cancelled by the owner", "warn");
     for (const hook of this.cancelHooks) {
@@ -909,7 +970,18 @@ export class TaskGraphEngine {
   haltAll(): number {
     const paused = this.pauseAll();
     this.controller?.abort("halted");
+    // Nothing waits for a delay while everything is stopped: the step re-holds a graph that is not due after resume.
+    this.heldUntil.clear();
+    this.armRetryTimer();
     return paused;
+  }
+
+  /** Ends this engine: the retry timer and every hold are cleared and nothing is started again. */
+  dispose(): void {
+    this.disposed = true;
+    this.heldUntil.clear();
+    this.armRetryTimer();
+    this.controller?.abort("disposed");
   }
 
   /** Parks every running graph at its last checkpoint. */
@@ -989,17 +1061,31 @@ export class TaskGraphEngine {
 
   /* -------------------------------------------------------------- pump */
 
-  /** Runs pending work. Safe to call from anywhere; single-flight. */
+  /**
+   * Runs pending work. Safe to call from anywhere; single-flight. A call that arrives while a pump runs is not
+   * dropped: the running pump goes round once more before it ends, so a retry timer is never lost.
+   */
   async pump(): Promise<void> {
-    if (this.pumping) return;
+    if (this.pumping) {
+      this.pumpAgain = true;
+      return;
+    }
     this.pumping = true;
     try {
-      while (true) {
-        const graph = this.pick();
-        if (!graph) break;
-        const advanced = await this.step(graph);
-        if (!advanced) break;
-      }
+      do {
+        this.pumpAgain = false;
+        while (true) {
+          const graph = this.pick();
+          if (!graph) break;
+          const advanced = await this.step(graph);
+          if (advanced) continue;
+          // A graph that waits for its delay, a pause or an owner decision is no reason to stop the others:
+          // pick() skips it from here on. One that is still open and not held ends this round.
+          const parked =
+            this.heldUntil.has(graph.id) || !["queued", "running"].includes(graph.state);
+          if (!parked) break;
+        }
+      } while (this.pumpAgain);
     } finally {
       this.pumping = false;
       this.activeGraphId = null;
@@ -1007,16 +1093,44 @@ export class TaskGraphEngine {
     }
   }
 
+  /** Parks a graph until its retry delay is over and wakes the queue then (one timer, never a poll). */
+  private holdGraph(graphId: string, waitMs: number): void {
+    if (this.disposed) return;
+    this.heldUntil.set(graphId, Date.now() + waitMs);
+    this.armRetryTimer();
+  }
+
+  /** The one retry timer always points at the earliest held graph; it is re-armed after every fire. */
+  private armRetryTimer(): void {
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    if (!this.heldUntil.size) return;
+    const wait = Math.max(0, Math.min(...this.heldUntil.values()) - Date.now());
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      const now = Date.now();
+      for (const [id, until] of this.heldUntil) if (until <= now) this.heldUntil.delete(id);
+      this.armRetryTimer();
+      void this.pump();
+    }, wait);
+  }
+
   private pick(): TaskGraph | undefined {
-    if (autonomy.getSnapshot().halted) return undefined;
-    const open = this.graphs.filter((graph) => OPEN_GRAPH.includes(graph.state));
+    if (this.disposed || autonomy.getSnapshot().halted) return undefined;
+    const now = Date.now();
+    const open = this.graphs.filter(
+      (graph) => OPEN_GRAPH.includes(graph.state) && (this.heldUntil.get(graph.id) ?? 0) <= now,
+    );
     const owner = open
       .filter((graph) => graph.priority === "owner" && graph.state !== "paused")
       .sort((a, b) => a.createdAt - b.createdAt);
     if (owner.length) return owner[0];
 
-    // Idle work only when nothing of the owner's is open and she has been quiet.
-    const ownerOpen = open.some((graph) => graph.priority === "owner");
+    // Idle work only when nothing of the owner's is open and she has been quiet. An owner graph that only waits for
+    // its retry delay is still open work, so it keeps idle graphs out.
+    const ownerOpen = this.graphs.some(
+      (graph) => graph.priority === "owner" && OPEN_GRAPH.includes(graph.state),
+    );
     if (ownerOpen) return undefined;
     if (Date.now() - this.lastActivityAt < IDLE_GRACE_MS) return undefined;
     return open
@@ -1029,7 +1143,7 @@ export class TaskGraphEngine {
     if (autonomy.getSnapshot().halted) return false;
     const node = graph.nodes.find(
       (candidate) =>
-        (candidate.state === "ready" || candidate.state === "retrying") &&
+        (candidate.state === "ready" || (candidate.state === "retrying" && retryDue(candidate))) &&
         candidate.dependsOn.every((dep) =>
           DONE.includes(graph.nodes.find((n) => n.id === dep)?.state ?? "pending"),
         ),
@@ -1054,11 +1168,26 @@ export class TaskGraphEngine {
         (n) =>
           n.state !== "waiting" &&
           n.state !== "paused" &&
+          !(n.state === "retrying" && !retryDue(n)) &&
           n.dependsOn.every((dep) =>
             DONE.includes(graph.nodes.find((x) => x.id === dep)?.state ?? "pending"),
           ),
       );
-      if (!next) return this.finish(graph, "failed");
+      if (!next) {
+        // Only a retry delay is left: hold this graph until it is due, then pick it again.
+        const wait = Math.min(
+          ...unfinished
+            .filter((n) => n.state === "retrying")
+            .map((n) => (n.retryAt ?? 0) - Date.now()),
+        );
+        if (Number.isFinite(wait) && wait > 0) {
+          this.holdGraph(graph.id, wait);
+          return false;
+        }
+        // A delay that ran out between the due check and here is due now: run it, never fail the graph for it.
+        if (Number.isFinite(wait)) return true;
+        return this.finish(graph, "failed");
+      }
       next.state = "ready";
       this.emit();
       return true;
@@ -1205,10 +1334,8 @@ export class TaskGraphEngine {
           return true;
         }
       }
-      const replay = sideEffectRetry(
-        `${node.title} ${node.error ?? ""}`,
-        checkpoint.checked === true,
-      );
+      // The title only: an error text such as "Failed to send request" must not park a transient failure.
+      const replay = sideEffectRetry(node.title, checkpoint.checked === true, checkpoint.toolRisk);
       if (!replay.retry) {
         node.state = "waiting";
         graph.state = "paused";
@@ -1224,6 +1351,8 @@ export class TaskGraphEngine {
           recovery.action === "retry" && recovery.delayMs
             ? recovery.delayMs
             : retryBackoffMs(node.attempts);
+        node.retryAt =
+          Date.now() + Math.round((node.retryDelayMs ?? 0) * (this.retryScale ?? retryDelayScale));
         this.log(graph, `${node.title} failed (${node.error}) — retrying`, "warn");
         this.emit();
         return true;

@@ -672,6 +672,50 @@ describe("runFixes: pre-checks", () => {
     expect(rowIds(ledger, "SKIPPED")).not.toContain("cuda-libs");
   });
 
+  it("offline: the reason names what made the run offline, and keeps the words the tests match", async () => {
+    const down = Object.fromEntries(
+      ["github.com", "pypi.org", "registry.npmjs.org", "huggingface.co"].map((host) => [
+        host,
+        { state: "down" },
+      ]),
+    );
+    const byReach = harness();
+    const reached = await engine.runFixes(
+      [mkRow("cuda-libs", "gpu-libs", { found: "missing" })],
+      baseCtx({ repo, runId: "offline-reach" }),
+      { ...byReach.deps, reach: () => down },
+    );
+    const reachWhy = reached.rows.find((r) => r.id === "cuda-libs")?.why ?? "";
+    expect(reachWhy).toContain(
+      "offline (no answer from github.com, pypi.org, registry.npmjs.org or huggingface.co): nothing was downloaded; this item is still missing",
+    );
+    const bySwitch = harness();
+    const switched = await engine.runFixes(
+      [mkRow("cuda-libs", "gpu-libs", { found: "missing" })],
+      baseCtx({
+        repo,
+        runId: "offline-switch",
+        offline: undefined,
+        env: { FRIDAY_OFFLINE: "1" },
+      } as Ctx),
+      bySwitch.deps,
+    );
+    expect(switched.rows.find((r) => r.id === "cuda-libs")?.why).toBe(
+      "offline (FRIDAY_OFFLINE=1): nothing was downloaded; this item is still missing",
+    );
+    const kept = await engine.runFixes(
+      [mkRow("chat-model", "local-models", { blocker: false, found: "outdated" })],
+      baseCtx({
+        repo,
+        runId: "offline-kept",
+        offline: undefined,
+        env: { FRIDAY_OFFLINE: "1" },
+      } as Ctx),
+      harness().deps,
+    );
+    expect(kept.rows.find((r) => r.id === "chat-model")?.why).toContain("installed copy stays");
+  });
+
   it("disk low: a NEEDS YOU row with the sizes, and the downloads wait", async () => {
     const h = harness();
     const rows = [

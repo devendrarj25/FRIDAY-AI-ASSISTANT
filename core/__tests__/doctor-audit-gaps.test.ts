@@ -415,3 +415,63 @@ describe("finding 27: useSystemCa respects an owner's CA option", () => {
     expect(own["NODE_USE_SYSTEM_CA"]).toBe("0");
   });
 });
+
+describe("the closing table's LATER count is the number of items the later list prints (owner log 2026-12-13)", () => {
+  const hindi = row({
+    id: "voice:hindi-ear",
+    name: "Voice model: Hindi ear",
+    group: "local-models",
+    phase: "voice-models",
+    blocker: false,
+    required: false,
+    setupStep: 5,
+    found: "missing",
+    want: "npm run setup downloads it, so FRIDAY listens, talks and answers offline",
+  });
+  const notices = [
+    {
+      id: "voice:hindi-ear",
+      kind: "voice",
+      label: "Voice model: Hindi ear",
+      reason: "missing",
+      installManagerId: "voice:hindi-ear",
+    },
+    { id: "voice:wake-embed", kind: "voice", label: "Wake word model", reason: "missing" },
+  ];
+  it("LATER n equals the lines under 'Later, in', and comes before the counts line", async () => {
+    const h = harness([hindi], { notices });
+    await doctor.runCommand(["--once"], h.env, h.deps);
+    const flat = h.lines.flatMap((l) => l.split("\n"));
+    const start = flat.findIndex((l) => l.includes("Later, in FRIDAY > Install Manager / Models:"));
+    expect(start).toBeGreaterThan(-1);
+    const printed = flat.slice(start + 1).filter((l) => /^\[FRIDAY\]\s+- /.test(l));
+    expect(printed).toHaveLength(2);
+    const later = flat.findIndex((l) => /^LATER \d+/.test(l));
+    expect(later).toBeGreaterThan(-1);
+    expect(flat[later]).toMatch(new RegExp(`^LATER ${printed.length} {2}\\(installs from`));
+    expect(flat[later + 1]).toMatch(
+      /^FIXED \d+ {2}STILL BROKEN \d+ {2}NOTICE \d+ {2}NEEDS YOU \d+$/,
+    );
+    expect(later).toBeLessThan(start);
+  });
+  it("closingTable prints the count the caller gives, 0 prints no LATER line", () => {
+    const ledger = {
+      rows: [
+        {
+          id: "voice:hindi-ear",
+          name: "Hindi ear",
+          state: "NEEDS YOU",
+          blocker: false,
+          why: "w",
+          next: "n",
+        },
+      ],
+    };
+    const lines = (later: number) =>
+      engine.closingTable(ledger, { width: 100, optionalAsNotice: true, later }).split("\n");
+    expect(lines(3)[0]).toBe(
+      "LATER 3  (installs from FRIDAY > Install Manager / Models, listed below)",
+    );
+    expect(lines(0)).toEqual(["FIXED 0  STILL BROKEN 0  NOTICE 0  NEEDS YOU 0"]);
+  });
+});

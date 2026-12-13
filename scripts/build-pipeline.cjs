@@ -2730,13 +2730,25 @@ function openItems(open, ledger) {
     for (const key of [id, name]) if (key) seen.add(String(key).toLowerCase());
   };
   const known = (id, name) => [id, name].some((key) => key && seen.has(String(key).toLowerCase()));
+  // The Install Manager id a later item is installed by: the one its own row or its notice (found by id, by the alias
+  // setup recorded it under, or by its label) carries, so Doctor, setup and the build name an item by the same word.
+  const managerIdOf = (row, aliases) => {
+    const same = (entry) =>
+      [row.id, ...aliases].includes(entry.id) ||
+      (row.name && String(entry.label || "").toLowerCase() === String(row.name).toLowerCase());
+    const entry = open.find((item) => same(item) && item.installManagerId);
+    return String(row.installManagerId || (entry && entry.installManagerId) || "");
+  };
   for (const row of ledger ? ledger.rows : []) {
     if (!row || (row.state !== "STILL BROKEN" && row.state !== "NEEDS YOU")) continue;
     if (known(row.id, row.name)) continue;
     note(row.id, row.name);
     // The notice a setup step recorded for the same item (ONNX Runtime GPU build) is this row, not a second item.
-    for (const alias of require("./doctor-fix.cjs").ROW_NOTICE_IDS[row.id] || []) note(alias);
+    const aliases = require("./doctor-fix.cjs").ROW_NOTICE_IDS[row.id] || [];
+    for (const alias of aliases) note(alias);
+    const manager = managerIdOf(row, aliases);
     rows.push({
+      ...(manager ? { installManagerId: manager } : {}),
       later: row.blocker !== true && !categories.blocksBuild({ id: row.id, stage: row.stage }),
       id: String(row.id || ""),
       item: String(row.name || row.id || "item"),
@@ -2750,6 +2762,7 @@ function openItems(open, ledger) {
     note(entry.id, entry.label);
     rows.push({
       later: !categories.blocksBuild(entry),
+      ...(entry.installManagerId ? { installManagerId: String(entry.installManagerId) } : {}),
       id: String(entry.id || ""),
       item: String(entry.label || entry.id),
       why: String(entry.reason || "not finished"),
@@ -2998,7 +3011,11 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
           { key: "why", title: "WHY", wrap: true, flex: 1 },
           { key: "next", title: "NEXT", wrap: true, flex: 1 },
         ])
-      : ["none: nothing is left to finish"]),
+      : laterItems.length
+        ? say(
+            `none to finish now: ${consoleTable.countText(laterItems.length)} ${laterItems.length === 1 ? "installs" : "install"} later (listed below)`,
+          )
+        : ["none: nothing is left to finish"]),
   );
   if (laterItems.length) {
     lines.push("");

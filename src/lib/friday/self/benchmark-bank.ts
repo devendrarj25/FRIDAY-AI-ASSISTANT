@@ -631,6 +631,13 @@ export const CATEGORIES: Category[] = [
       pickControl(saveDialog, "Delete everything").reason === "no-match",
     ];
   }),
+  elsewhere(
+    "desktop-replay",
+    "computerUse",
+    "Replayed desktop tasks end in the expected state",
+    "desktop",
+    "core/__tests__/desktop-replay.test.ts",
+  ),
   app("plan-correctness-desktop", "computerUse", "Owner words become the right actions", () => {
     const ok = planDesktop("launch notepad then focus notepad");
     const unknown = planDesktop("launch notepad then dance wildly");

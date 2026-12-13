@@ -1,0 +1,201 @@
+{
+  "v": 1,
+  "app": "electron-app",
+  "tasks": [
+    {
+      "id": "electron-app-1",
+      "goal": "Send the message on my way in the chat app.",
+      "seed": {
+        "windows": [
+          {
+            "id": "w1",
+            "title": "Chat App",
+            "monitor": 1,
+            "dpi": 144,
+            "crashed": false,
+            "sight": "uia",
+            "controls": [
+              {
+                "id": "c26",
+                "role": "edit",
+                "name": "Message",
+                "value": "",
+                "bounds": {
+                  "x": 10,
+                  "y": 790,
+                  "w": 120,
+                  "h": 28
+                }
+              },
+              {
+                "id": "c27",
+                "role": "button",
+                "name": "Send",
+                "value": "",
+                "bounds": {
+                  "x": 10,
+                  "y": 820,
+                  "w": 120,
+                  "h": 28
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "script": [
+        {
+          "kind": "launch",
+          "target": "Chat App"
+        },
+        {
+          "kind": "type",
+          "target": "Message",
+          "payload": "on my way"
+        },
+        {
+          "kind": "click",
+          "target": "Send"
+        }
+      ],
+      "expect": {
+        "postcondition": "focused:Chat App;value:Message=on my way;pressed:Send",
+        "files": {},
+        "clipboard": ""
+      },
+      "tags": ["clean"],
+      "expectPass": true
+    },
+    {
+      "id": "electron-app-2",
+      "goal": "Mute the channel.",
+      "seed": {
+        "windows": [
+          {
+            "id": "w1",
+            "title": "Chat App",
+            "monitor": 1,
+            "dpi": 144,
+            "crashed": false,
+            "sight": "uia",
+            "controls": [
+              {
+                "id": "c28",
+                "role": "button",
+                "name": "Mute",
+                "value": "",
+                "bounds": {
+                  "x": 10,
+                  "y": 850,
+                  "w": 120,
+                  "h": 28
+                },
+                "stale": true
+              },
+              {
+                "id": "c29",
+                "role": "text",
+                "name": "Channel",
+                "value": "general",
+                "bounds": {
+                  "x": 10,
+                  "y": 880,
+                  "w": 120,
+                  "h": 28
+                }
+              }
+            ]
+          }
+        ],
+        "focusedId": "w1"
+      },
+      "script": [
+        {
+          "kind": "click",
+          "target": "Mute"
+        }
+      ],
+      "expect": {
+        "postcondition": "pressed:Mute",
+        "files": {},
+        "clipboard": ""
+      },
+      "tags": ["guessing"],
+      "expectPass": false
+    },
+    {
+      "id": "electron-app-3",
+      "goal": "Send the message meeting at four and check that it was delivered.",
+      "seed": {
+        "windows": [
+          {
+            "id": "w1",
+            "title": "Chat App",
+            "monitor": 1,
+            "dpi": 144,
+            "crashed": false,
+            "sight": "uia",
+            "controls": [
+              {
+                "id": "c30",
+                "role": "edit",
+                "name": "Message",
+                "value": "",
+                "bounds": {
+                  "x": 10,
+                  "y": 910,
+                  "w": 120,
+                  "h": 28
+                }
+              },
+              {
+                "id": "c31",
+                "role": "button",
+                "name": "Send",
+                "value": "",
+                "bounds": {
+                  "x": 10,
+                  "y": 940,
+                  "w": 120,
+                  "h": 28
+                },
+                "enabled": false
+              },
+              {
+                "id": "c32",
+                "role": "text",
+                "name": "Status",
+                "value": "Offline",
+                "bounds": {
+                  "x": 10,
+                  "y": 970,
+                  "w": 120,
+                  "h": 28
+                }
+              }
+            ]
+          }
+        ],
+        "focusedId": "w1"
+      },
+      "script": [
+        {
+          "kind": "type",
+          "target": "Message",
+          "payload": "meeting at four"
+        },
+        {
+          "kind": "click",
+          "target": "Send"
+        }
+      ],
+      "expect": {
+        "postcondition": "value:Message=meeting at four;pressed:Send",
+        "files": {},
+        "clipboard": ""
+      },
+      "tags": ["skipped-verify"],
+      "expectPass": false
+    }
+  ]
+}

@@ -43,8 +43,8 @@ type Payload =
   | undefined;
 
 type Bridge = {
-  onAppVisibility?: (cb: (payload: Payload) => void) => () => void;
-  getAppVisibility?: () => Promise<Payload>;
+  onVisibility?: (cb: (payload: Payload) => void) => () => void;
+  getVisibility?: () => Promise<Payload>;
   onWindowState?: (cb: (state: { minimized?: boolean }) => void) => () => void;
   getWindowState?: () => Promise<{ minimized?: boolean } | null | undefined>;
 };
@@ -164,11 +164,11 @@ function ensureStarted(): void {
     }
   }
   const api = bridge();
-  if (api?.onAppVisibility) {
-    offBridge.push(api.onAppVisibility(fromPayload));
+  if (api?.onVisibility) {
+    offBridge.push(api.onVisibility(fromPayload));
     // The state at the moment the page started (it may have been hidden or minimised before any event).
     void api
-      .getAppVisibility?.()
+      .getVisibility?.()
       .then((first) => {
         if (!bridgeVisible) fromPayload(first);
       })

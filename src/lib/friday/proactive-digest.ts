@@ -9,6 +9,7 @@
  */
 
 import { briefSlot, considerLifeTrigger } from "./assistant-conduct";
+import { type CommitmentBook, commitmentBook } from "./brain/commitments";
 import { watchLines } from "./connector-watch";
 import { filesLine, peekPendingFiles, takePendingFiles } from "./folder-watch";
 import { notifications } from "./notifications";
@@ -17,7 +18,7 @@ import { readLocalState, writeState } from "./persist";
 import { autonomy } from "./self/autonomy";
 import { governance } from "./self/governance";
 import { ledger } from "./self/task-ledger";
-import { prefOn } from "./settings-runtime";
+import { inQuietHours, prefOn } from "./settings-runtime";
 
 export type DigestInput = {
   now: number;
@@ -146,4 +147,53 @@ export function deliverDigest(now = Date.now()): DigestOutcome {
     route: "/chat",
   });
   return { delivered: true, key, lines: digest.lines };
+}
+
+export type DueOutcome =
+  { delivered: true; ids: string[]; lines: string[] } | { delivered: false; reason: string };
+
+/**
+ * A commitment that came due (a "kal 5 baje Rahul ko call yaad dilana" the owner set) is offered once, by the digest job,
+ * through the notification centre. It waits (and is offered later, still once) while Stop everything is on, while sounds
+ * are muted (do not disturb, quiet hours), or while the owner switched the digest off. Closed, expired and already
+ * offered commitments are never offered. A reminder the owner set himself is solicited, so the Ask-every-time level does
+ * not hold it back.
+ */
+export function deliverDueCommitments(
+  now = Date.now(),
+  book: CommitmentBook = commitmentBook(),
+): DueOutcome {
+  book.review(now);
+  const due = book.due(now);
+  if (!due.length) return { delivered: false, reason: "nothing due" };
+  if (!prefOn("proactiveDigest", true)) return { delivered: false, reason: "switched off" };
+  const settings = autonomy.getSnapshot();
+  const gate = considerLifeTrigger({
+    kind: "reminder",
+    now,
+    offeredAt: [],
+    level: settings.approvalLevel,
+    halted: settings.halted,
+    solicited: true,
+    hour: new Date(now).getHours(),
+  });
+  if (!gate.offer) return { delivered: false, reason: gate.reason };
+  // Muted: do not disturb, or quiet hours at the time asked about. The reminder stays open and is offered once it is over.
+  if (prefOn("doNotDisturb", false) || inQuietHours(now))
+    return { delivered: false, reason: "muted" };
+  const lines: string[] = [];
+  for (const row of due.slice(0, 3)) {
+    lines.push(`${row.text}${row.who && !row.text.includes(row.who) ? ` (${row.who})` : ""}.`);
+    book.markSurfaced(row.id, now);
+    notifications.push({
+      id: `commitment:${row.id}`,
+      level: "info",
+      title: "Reminder",
+      detail: lines[lines.length - 1] ?? row.text,
+      source: "Reminders",
+      route: "/chat",
+    });
+  }
+  // The rest wait for the next pass: three at a time is a calm amount.
+  return { delivered: true, ids: due.slice(0, 3).map((row) => row.id), lines };
 }

@@ -34,6 +34,7 @@ import {
   Eraser,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { LoadingState } from "@/components/friday/ui";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -1348,11 +1349,30 @@ export function ChatDock() {
                           {registry.hint}
                         </DropdownMenuLabel>
                       ) : null}
+                      {registry.loading ? (
+                        <div className="px-2 py-1">
+                          <LoadingState rows={0} />
+                        </div>
+                      ) : null}
                       {!registry.loading && !registryGroups.length ? (
                         <DropdownMenuLabel className="text-note-sm font-normal text-muted-foreground">
                           {registry.error ??
                             "No models detected yet — install Ollama or add an API key."}
                         </DropdownMenuLabel>
+                      ) : null}
+                      {!registry.loading && !registryGroups.length && registry.error ? (
+                        <div className="px-2 pb-1">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 gap-1 px-2 text-note text-accent"
+                            onClick={() => modelRegistry.refresh(true)}
+                          >
+                            <RotateCcw className="size-3" aria-hidden="true" />
+                            Retry
+                          </Button>
+                        </div>
                       ) : null}
 
                       {/* Sub-section 2: Just for this message (per-turn override) */}

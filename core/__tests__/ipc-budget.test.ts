@@ -60,6 +60,21 @@ describe("ipc budget table", () => {
       expect(["quick", "long-job", "stream"]).toContain(table.KERNEL_CLASS[name]);
     }
     expect(ipc.budgetFor("not-a-channel").class).toBe("quick");
+    // The memory store: a row write or a search is quick; a whole-store rebuild or a backup copy may run long.
+    expect(table.KERNEL_CLASS["memstore.upsert"]).toBe("quick");
+    expect(table.KERNEL_CLASS["memstore.search"]).toBe("quick");
+    expect(table.KERNEL_CLASS["memstore.rebuild"]).toBe("long-job");
+    expect(table.KERNEL_CLASS["memstore.backup"]).toBe("long-job");
+    for (const table_ of ["people", "commitments", "runbooks"]) {
+      for (const op of ["upsert", "list", "remove"]) {
+        expect(table.KERNEL_CLASS[`memstore.${table_}.${op}`]).toBe("quick");
+      }
+    }
+    expect(table.KERNEL_CLASS["memmirror.runbooks"]).toBe("quick");
+    expect(table.KERNEL_CLASS["memmirror.rebuild"]).toBe("long-job");
+    expect(table.KERNEL_CLASS["memmirror.export"]).toBe("long-job");
+    expect(table.KERNEL_CLASS["memmirror.status"]).toBe("quick");
+    expect(table.KERNEL_CLASS["memmirror.verify_absent"]).toBe("quick");
     expect(table.CHANNEL_CLASS["voice:stt-install"]).toBe("long-job");
     // Loading a speech model and transcribing takes longer than the 30 s total of a quick call on a slow PC
     // (a hosted Windows runner's restart ran past it); its steps carry their own limits (voice-verify.cjs).

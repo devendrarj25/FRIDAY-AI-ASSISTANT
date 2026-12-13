@@ -16,10 +16,23 @@ import { readLocalState, writeState } from "../persist";
 import { DEFAULT_AUTONOMY } from "./autonomy";
 import { wilson } from "./eval-stats";
 import { evaluateChange, PROTECTED_POLICY_FILES } from "./governance";
+import {
+  checkMemoryBench,
+  classicWay,
+  describeBench,
+  fusedWay,
+  loadOwnerBench,
+  parseBench,
+  runBench,
+  scoreMemoryBench,
+  type Bench,
+  type WayRun,
+} from "./memory-bench";
 import { TaskGraphEngine } from "./task-graph";
 
 export type SuiteReport = {
-  suite: "retrieval" | "routing" | "long-horizon" | "reliability" | "gates" | "horizon";
+  suite:
+    "retrieval" | "routing" | "long-horizon" | "reliability" | "gates" | "horizon" | "memory-bench";
   tasks: number;
   passed: number;
   /** One line per task that failed, so the miss can be read. */
@@ -205,11 +218,39 @@ export function runRoutingSuite(): SuiteReport {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
+ * The throwaway engines of the offline suites. They retry at once (their own delay scale of 0, whatever the shared
+ * scale is), so a suite never sits out a real back-off, and the caller disposes them so no timer or hold outlives it.
+ * The shared engine and its delay are not touched.
+ */
+function suiteEngines(): { make: () => TaskGraphEngine; disposeAll: () => void } {
+  const made: TaskGraphEngine[] = [];
+  return {
+    make: () => {
+      const engine = new TaskGraphEngine({ retryDelayScale: 0 });
+      made.push(engine);
+      return engine;
+    },
+    disposeAll: () => {
+      for (const engine of made) engine.dispose();
+    },
+  };
+}
+
+/**
  * Scripted long tasks on a throwaway engine: a six-step task with one flaky step must finish with no
  * finished step run twice, and a group asked for "at the same time" with one flaky piece must repeat
  * only that piece. These are the guarantees a Windows restart or a failed tool must not break.
  */
 export async function runLongHorizonSuite(): Promise<SuiteReport> {
+  const engines = suiteEngines();
+  try {
+    return await longHorizonRuns(engines.make);
+  } finally {
+    engines.disposeAll();
+  }
+}
+
+async function longHorizonRuns(newEngine: () => TaskGraphEngine): Promise<SuiteReport> {
   const misses: string[] = [];
   let passed = 0;
   const settle = async (engine: TaskGraphEngine) => {
@@ -222,7 +263,7 @@ export async function runLongHorizonSuite(): Promise<SuiteReport> {
 
   // 1. six steps, one transient failure: finishes, every step ran once except the flaky one.
   {
-    const engine = new TaskGraphEngine();
+    const engine = newEngine();
     const runs: Record<string, number> = {};
     engine.registerRunner("goal", async ({ node }) => {
       runs[node.title] = (runs[node.title] ?? 0) + 1;
@@ -243,7 +284,7 @@ export async function runLongHorizonSuite(): Promise<SuiteReport> {
 
   // 2. a together-group with one flaky piece repeats only that piece.
   {
-    const engine = new TaskGraphEngine();
+    const engine = newEngine();
     const runs: Record<string, number> = {};
     engine.registerRunner("goal", async ({ node }) => {
       runs[node.title] = (runs[node.title] ?? 0) + 1;
@@ -263,7 +304,7 @@ export async function runLongHorizonSuite(): Promise<SuiteReport> {
 
   // 3. a later step receives the earlier steps' results as data.
   {
-    const engine = new TaskGraphEngine();
+    const engine = newEngine();
     let seen: string[] = [];
     engine.registerRunner("goal", async ({ node, earlier }) => {
       if (node.title === "report") seen = earlier;
@@ -392,34 +433,39 @@ export async function runHorizonLadder(lengths: readonly number[] = [3, 6, 12, 2
 }> {
   const curve: { steps: number; ok: boolean }[] = [];
   const misses: string[] = [];
-  for (const steps of lengths) {
-    const engine = new TaskGraphEngine();
-    const runs: Record<string, number> = {};
-    const flaky = `step ${Math.ceil(steps / 2)}`;
-    engine.registerRunner("goal", async ({ node }) => {
-      runs[node.title] = (runs[node.title] ?? 0) + 1;
-      if (node.title === flaky && runs[node.title] === 1) throw new Error("socket hang up");
-      return { result: `done ${node.title}`, checked: true };
-    });
-    const request = Array.from({ length: steps }, (_, i) =>
-      i === 0 ? "step 1" : `${i + 1}. step ${i + 1}`,
-    ).join("\n");
-    const { id } = engine.submit(request);
-    const end = Date.now() + 6000;
-    while (Date.now() < end) {
-      await sleep(5);
-      if (!engine.list().some((g) => g.state === "running" || g.state === "queued")) break;
-    }
-    const onceEach = Object.entries(runs).every(([title, n]) =>
-      title === flaky ? n === 2 : n === 1,
-    );
-    const ok =
-      engine.get(id)?.state === "completed" && Object.keys(runs).length === steps && onceEach;
-    curve.push({ steps, ok });
-    if (!ok)
-      misses.push(
-        `${steps} steps: state ${engine.get(id)?.state}, ran ${Object.keys(runs).length}`,
+  const engines = suiteEngines();
+  try {
+    for (const steps of lengths) {
+      const engine = engines.make();
+      const runs: Record<string, number> = {};
+      const flaky = `step ${Math.ceil(steps / 2)}`;
+      engine.registerRunner("goal", async ({ node }) => {
+        runs[node.title] = (runs[node.title] ?? 0) + 1;
+        if (node.title === flaky && runs[node.title] === 1) throw new Error("socket hang up");
+        return { result: `done ${node.title}`, checked: true };
+      });
+      const request = Array.from({ length: steps }, (_, i) =>
+        i === 0 ? "step 1" : `${i + 1}. step ${i + 1}`,
+      ).join("\n");
+      const { id } = engine.submit(request);
+      const end = Date.now() + 6000;
+      while (Date.now() < end) {
+        await sleep(5);
+        if (!engine.list().some((g) => g.state === "running" || g.state === "queued")) break;
+      }
+      const onceEach = Object.entries(runs).every(([title, n]) =>
+        title === flaky ? n === 2 : n === 1,
       );
+      const ok =
+        engine.get(id)?.state === "completed" && Object.keys(runs).length === steps && onceEach;
+      curve.push({ steps, ok });
+      if (!ok)
+        misses.push(
+          `${steps} steps: state ${engine.get(id)?.state}, ran ${Object.keys(runs).length}`,
+        );
+    }
+  } finally {
+    engines.disposeAll();
   }
   return {
     report: {
@@ -503,3 +549,63 @@ export function runGateSuite(input: { kernelYaml?: string } = {}): {
     notChecked,
   };
 }
+
+/* ---------------------------------------------------------- memory benchmark */
+
+/**
+ * The personal Hinglish recall benchmark as a suite. A task is one question; it passes when the way gave the right
+ * behaviour with no false memory and no leak. The report is the shipped (fused) way's. `leaks` must be 0 and any
+ * miss of the thresholds is listed. Not part of `runAllSuites` (it takes a few seconds and has its own table): ask for
+ * it by name. With no bench given it uses the owner's own approved file when one is stored on this PC, never the
+ * synthetic corpus text of a repository file (the caller passes that in, a renderer cannot read the disk).
+ */
+export async function runMemoryBenchSuite(
+  input: { bench?: Bench; clock?: () => number; ownerFirst?: boolean } = {},
+): Promise<{ report: SuiteReport; table: string; runs: WayRun[]; failures: string[] }> {
+  const owner = input.ownerFirst === false ? null : loadOwnerBench();
+  const bench = input.bench ?? (owner && !owner.problems.length ? owner.bench : null);
+  if (!bench) {
+    return {
+      report: {
+        suite: "memory-bench",
+        tasks: 0,
+        passed: 0,
+        misses: ["no bench was given"],
+        extra: {},
+      },
+      table: "no bench was given",
+      runs: [],
+      failures: ["no bench was given"],
+    };
+  }
+  const runs = await runBench(bench, [classicWay(bench), fusedWay(bench)], input.clock);
+  const check = checkMemoryBench(runs, bench);
+  const shipped = runs.find((way) => way.id === "fused" && way.available);
+  const score = shipped ? scoreMemoryBench(shipped.runs, bench) : null;
+  const misses = [
+    ...check.failures,
+    ...(shipped?.runs.filter((run) => !run.ok).map((run) => `${run.category}/${run.id}`) ?? []),
+  ];
+  return {
+    report: {
+      suite: "memory-bench",
+      tasks: shipped?.runs.length ?? 0,
+      passed: shipped?.runs.filter((run) => run.ok).length ?? 0,
+      misses: misses.slice(0, 20),
+      extra: score
+        ? { recallAt3: score.recallAt3, leaks: score.leaks, falseMemory: score.falseMemoryRate }
+        : {},
+    },
+    table: describeBench(runs, bench),
+    runs,
+    failures: check.failures,
+  };
+}
+
+/** The synthetic corpus text parsed, for callers (a test, the node side) that read the file. */
+export const parseSyntheticBench = (raw: string): Bench => {
+  const parsed = parseBench(raw);
+  if (parsed.problems.length)
+    throw new Error(`the memory bench is not valid: ${parsed.problems[0]}`);
+  return parsed.bench;
+};

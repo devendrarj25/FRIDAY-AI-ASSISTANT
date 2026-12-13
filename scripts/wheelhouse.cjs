@@ -646,16 +646,50 @@ async function stageWheelhouse({
 }
 
 /**
+ * The interpreter that reads PyPI for the lock, found the way setup and Doctor find it: an existing FRIDAY_PYTHON
+ * (scripts/explicit-python.cjs), then the kernel venv while its file exists, then on Windows the first Python
+ * scripts/python-runtime.cjs discovers (py launcher, the per-user install folders, FRIDAY's own copies). Only after
+ * that the bare `python3` (elsewhere). On Windows nothing found is "" and never the bare `python`, which ends in
+ * spawnSync ENOENT when Python is not on PATH. python-runtime.cjs is required here and not at load: it resolves the
+ * venv when loaded, and a context without it falls back.
+ */
+function resolvePython({
+  env = process.env,
+  exists = fs.existsSync,
+  platform = process.platform,
+  venv = () => require("./python-runtime.cjs").resolveVenvPython(),
+  discover = () => require("./python-runtime.cjs").discoverPython()?.executable,
+} = {}) {
+  const attempt = (fn) => {
+    try {
+      return String(fn() || "");
+    } catch {
+      return "";
+    }
+  };
+  const named = attempt(() =>
+    require("./explicit-python.cjs").explicitPython(env.FRIDAY_PYTHON, { exists }),
+  );
+  if (named) return named;
+  const kernel = attempt(venv);
+  if (kernel && attempt(() => exists(kernel))) return kernel;
+  if (platform !== "win32") return "python3";
+  return attempt(discover);
+}
+
+/**
  * Rewrites the committed lock from PyPI when its `checked` day is older than one day, so a local build ships today's
  * answer (`node scripts/wheelhouse.cjs lock`). Never on a hosted CI run, with FRIDAY_OFFLINE=1, with
  * FRIDAY_WHEELHOUSE=0, or with FRIDAY_WHEELHOUSE_REFRESH=0: the committed lock stands. A failure (no network, pip older than
- * 26, no Python) keeps the committed lock and returns the reason. Returns { refreshed, reason, checked }.
+ * 26, no Python) keeps the committed lock and returns the reason; no interpreter found (resolvePython) skips the read.
+ * Returns { refreshed, reason, checked }. `resolve` defaults to resolvePython with the default writer only.
  */
 async function refreshLockIfStale({
   file = LOCK_FILE,
   env = process.env,
   now = new Date(),
   write = writeLockFromPypi,
+  resolve = write === writeLockFromPypi ? resolvePython : null,
 } = {}) {
   const lock = readLock(file);
   const skipped = (reason) => ({ refreshed: false, reason, checked: lock.checked });
@@ -666,8 +700,10 @@ async function refreshLockIfStale({
   const last = Date.parse(`${lock.checked}T00:00:00Z`);
   if (Number.isFinite(last) && now.getTime() - last < DAY_MS && now.getTime() >= last)
     return skipped("checked within a day");
+  const python = resolve ? resolve({ env }) : "";
+  if (resolve && !python) return skipped("no Python found to read PyPI with");
   try {
-    const fresh = await write({ file, now });
+    const fresh = await write({ file, now, ...(python ? { python } : {}) });
     return { refreshed: true, reason: "", checked: fresh.checked };
   } catch (err) {
     return skipped(`could not read PyPI (${String((err && err.message) || err).split("\n")[0]})`);
@@ -814,7 +850,7 @@ function resolveReport({
 }
 
 async function writeLockFromPypi({
-  python = process.env.FRIDAY_PYTHON || (process.platform === "win32" ? "python" : "python3"),
+  python = resolvePython() || "python",
   tags = DEFAULT_TAGS,
   requirements = "kernel/requirements.txt",
   file = LOCK_FILE,
@@ -876,6 +912,7 @@ module.exports = {
   readRequirements,
   stageWheelhouse,
   refreshLockIfStale,
+  resolvePython,
   pipCacheDir,
   findInPipCache,
   removeStaged,

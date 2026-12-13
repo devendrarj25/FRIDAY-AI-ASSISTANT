@@ -4,7 +4,10 @@
  * A pip package is never labelled Manual just because Python was missing.
  */
 
+const fs = require("node:fs");
+const path = require("node:path");
 const netCause = require("./net-cause.cjs");
+const { clipWords } = require("./vendor-sources.cjs");
 
 const CAUSES = {
   "no-python":
@@ -221,16 +224,56 @@ function bootModel(input) {
   return { model: "small", upgrade: null, reason: "small is ready" };
 }
 
+/**
+ * The speech model the setup load probe opens: the size the plan chose (the Auto size setup fetched), or the nearest
+ * size that is on disk when that one is not. `weights` is voice-weights.cjs (injected so a test needs no Python);
+ * `dir` is "" when no size is on disk, so the probe fails and setup writes its "not cached" notice for the planned size.
+ */
+function setupProbeModel({ planned, root, weights, exists = fs.existsSync }) {
+  const wanted = Object.prototype.hasOwnProperty.call(weights.STT_CATALOG, String(planned))
+    ? String(planned)
+    : "small";
+  const onDisk = weights.installedSizes(root, exists);
+  const size = weights.nearestInstalled(wanted, onDisk) || wanted;
+  return {
+    size,
+    dir: onDisk.includes(size) ? path.join(root, "cache", "stt", size) : "",
+    catalogId: weights.STT_CATALOG[size],
+  };
+}
+
 function loadBudgetMs(model) {
   if (model === "tiny" || model === "base") return 45000;
   if (model === "small") return 120000;
   return 180000;
 }
 
+/** The last `max` characters of `text` on one line, started at a whole word and marked with an ellipsis when cut. */
+function tailWords(text, max) {
+  const line = String(text || "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (line.length <= max) return line;
+  const tail = line.slice(-max);
+  const space = tail.indexOf(" ");
+  // Cut at a word start only when the first word was itself cut (the character before the tail is not a space).
+  const whole = line[line.length - max - 1] === " ";
+  return `...${whole || space < 0 ? tail : tail.slice(space + 1)}`;
+}
+
 function classifyDownloadError(text) {
   const s = String(text || "");
   if (/cancel/i.test(s)) {
     return { cause: "cancel", line: "The download was cancelled. The partial file can resume." };
+  }
+  // A refused redirect is permanent for this FRIDAY: the host moved the repository and only a newer FRIDAY knows the name.
+  if (
+    /sent the request on to another project|which is not an allowed host|non-https address/i.test(s)
+  ) {
+    return {
+      cause: "redirect",
+      line: "the model host sent the request on to another repository; FRIDAY does not follow it (a newer FRIDAY knows the new name)",
+    };
   }
   const cause = netCause.classifyNetworkError(s);
   if (
@@ -291,7 +334,7 @@ function classifyDownloadError(text) {
   if (cause.kind === "network") {
     return {
       cause: "network",
-      line: `The connection failed (${s.replace(/\s+/g, " ").trim().slice(-120)}). Check the proxy, DNS and firewall; a PC is offline only when every host fails.`,
+      line: `The connection failed (${tailWords(s, 120)}). Check the proxy, DNS and firewall; a PC is offline only when every host fails.`,
     };
   }
   if (cause.kind === "refused" || cause.kind === "ipv6") {
@@ -305,7 +348,7 @@ function classifyDownloadError(text) {
   }
   return {
     cause: "network",
-    line: s.replace(/\s+/g, " ").trim().slice(-180) || "The download failed.",
+    line: clipWords(s, 240) || "The download failed.",
   };
 }
 
@@ -363,6 +406,7 @@ module.exports = {
   bootModel,
   versionAtLeast,
   loadBudgetMs,
+  setupProbeModel,
   classifyDownloadError,
   downloadSelfCheck,
   hfHostList,

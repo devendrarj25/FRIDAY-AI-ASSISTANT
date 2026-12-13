@@ -15,11 +15,15 @@ import { doctor, isProblem } from "../doctor-engine";
 import { networkMeter } from "../network";
 import { notifications } from "../notifications";
 import { autonomy } from "./autonomy";
-import { memory } from "./memory-engine";
+import { MEMORY_STORE_MODE_KEY, memory } from "./memory-engine";
+import { readLocalState } from "../persist";
 import { taskGraph } from "./task-graph";
 import { ensureIdleWork, registerTaskRunners } from "./task-runners";
 import { personalDesk } from "../personal-desk";
-import { deliverDigest } from "../proactive-digest";
+import { commitmentBook } from "../brain/commitments";
+import { peopleMemory } from "../brain/people-memory";
+import { deliverDigest, deliverDueCommitments } from "../proactive-digest";
+import { runbookBook } from "./runbooks";
 import { dreamNow } from "./dreaming";
 import { consolidateSkills, pruneSkills } from "./skill-loop";
 import { scanFolders } from "../folder-watch";
@@ -29,9 +33,11 @@ import {
   prefNumber,
   prefOn,
   shouldOptimizeMemory,
+  shouldMirrorMemory,
   shouldPauseOnBattery,
   shouldRunBackground,
   shouldSnapshotMemory,
+  shouldStayOffRecord,
 } from "../settings-runtime";
 
 export type BackgroundRun = {
@@ -66,6 +72,13 @@ export type BackgroundState = {
 
 const TICK_MS = 60_000;
 const MAX_RUNS = 40;
+
+/** The SQLite copy of memory keeps itself in step and backs up once a day; its client loads only when the mode is on. */
+async function maintainStoredMemory(): Promise<string> {
+  const mode = readLocalState<{ mode?: string }>(MEMORY_STORE_MODE_KEY)?.mode;
+  if (mode !== "dual" && mode !== "sqlite") return "";
+  return (await import("./memory-store")).memoryStore.maintain();
+}
 
 class BackgroundTasks {
   private jobs: BackgroundJob[] = [];
@@ -106,18 +119,68 @@ class BackgroundTasks {
       label: "Memory upkeep",
       everyMinutes: 30,
       run: async () => {
-        const kept = shouldSnapshotMemory() || shouldOptimizeMemory() ? memory.backup() : 0;
+        // Snapshot first (so it holds the record before this pass), but never over a good one when memory shrank.
+        const kept =
+          shouldSnapshotMemory() || shouldOptimizeMemory() ? memory.backup({ guard: true }) : 0;
         const archived = shouldOptimizeMemory() ? memory.decayStale() : 0;
         const dropped = shouldOptimizeMemory() ? memory.optimize() : 0;
+        const stored = await maintainStoredMemory();
         const tidy = tidyFabric();
         if (tidy.contradictions)
           return `${tidy.contradictions} pair(s) of memories contradict each other: review them`;
         if (tidy.promoted) return `${tidy.promoted} verified memory(ies) settled as knowledge`;
         if (kept && dropped) return `${kept} memories backed up, ${dropped} compacted`;
         if (archived) return `${archived} stale record(s) archived`;
+        if (stored) return stored;
         if (kept) return `${kept} memories backed up`;
         if (dropped) return `${dropped} memories compacted`;
         return "nothing new to back up";
+      },
+    });
+    this.register({
+      id: "memory-mirror",
+      label: "Memory Markdown mirror",
+      everyMinutes: 5,
+      run: async () => {
+        if (!shouldMirrorMemory()) return "the Markdown mirror is switched off in Settings";
+        if (shouldStayOffRecord()) return "off the record: nothing is written";
+        const { syncMirror } = await import("./memory-controls");
+        const status = await syncMirror();
+        if (!status) return "waiting: the kernel did not answer";
+        return status.pendingEdits
+          ? `${status.pendingEdits} hand edit(s) in the mirror wait for your decision`
+          : "mirror files are up to date";
+      },
+    });
+    this.register({
+      id: "memory-consolidate",
+      label: "Nightly memory tidy-up",
+      // The shared poller asks again every couple of idle cycles; the pass itself runs once a night (see
+      // `consolidationDue`), only while nothing of the owner's is running and Stop everything is off.
+      everyMinutes: Math.max(30, autonomy.getSnapshot().idleCycleMinutes * 2),
+      run: async () => {
+        const settings = autonomy.getSnapshot();
+        if (settings.halted) return "paused: Stop everything is on";
+        if (!settings.autonomyEnabled) return "background work is switched off";
+        if (!shouldOptimizeMemory()) return "memory upkeep is switched off in Settings";
+        if (taskGraph.busy()) return "waiting: owner work is running";
+        const tidy = await import("./memory-consolidator");
+        const now = Date.now();
+        const due = tidy.consolidationDue({
+          now,
+          lastRunAt: tidy.lastConsolidationAt(),
+          localHour: new Date(now).getHours(),
+        });
+        if (!due) return "not due yet";
+        const report = await tidy.runConsolidation({ now });
+        // A pass that looked and found nothing, held back, or asked the owner is done for tonight; one that did
+        // not start (Stop everything, a failure) is tried again.
+        if (["applied", "partial", "proposed", "empty", "guard"].includes(report.status)) {
+          tidy.noteConsolidationChecked(now);
+        }
+        return report.note && report.status !== "applied" && report.status !== "proposed"
+          ? `${tidy.reportLine(report)} (${report.note})`
+          : tidy.reportLine(report);
       },
     });
     this.register({
@@ -125,8 +188,19 @@ class BackgroundTasks {
       label: "Morning and evening digest",
       everyMinutes: 20,
       run: async () => {
+        // The saved copies of the owner's people, reminders and runbooks catch up with the kernel's first (a poll, not a timer).
+        await Promise.all([
+          commitmentBook().sync(),
+          peopleMemory().sync(),
+          runbookBook().sync(),
+        ]).catch(() => undefined);
         const out = deliverDigest();
-        return out.delivered ? `${out.lines.length} line(s) offered` : out.reason;
+        const due = deliverDueCommitments();
+        const said = [
+          out.delivered ? `${out.lines.length} line(s) offered` : "",
+          due.delivered ? `${due.lines.length} reminder(s) offered` : "",
+        ].filter(Boolean);
+        return said.length ? said.join("; ") : out.delivered ? "" : out.reason;
       },
     });
     this.register({

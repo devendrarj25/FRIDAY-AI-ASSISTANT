@@ -428,6 +428,8 @@ class VectorIndex {
       (item: MemoryItem) =>
         item.tier !== "working" &&
         item.tier !== "archived" &&
+        // A sealed (private) row has no words here, and its words never go to the kernel's copy.
+        item.sensitivity !== "sensitive" &&
         !item.supersededAt &&
         validityState(item, now) === "current",
     );

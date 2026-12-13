@@ -1901,16 +1901,31 @@ function fetchModelsAndProbe() {
       );
       return;
     }
-    const sttDir = ["small", "base"]
-      .map((size) => path.join(picked.root, "cache", "stt", size))
-      .find((dir) => fs.existsSync(path.join(dir, "model.bin")));
+    // The probe opens the speech size the plan chose (the Auto size the fetch above placed), as the voice check does:
+    // the same --model, FRIDAY_STT_MODEL and FRIDAY_STT_MODEL_PATH. Nothing on disk keeps the planned size and no folder.
+    let probeModel = { size: "small", dir: "", catalogId: "faster-whisper-small" };
+    try {
+      const probeWeights = require("./electron-module.cjs").load("voice-weights.cjs");
+      probeModel = require("./electron-module.cjs")
+        .load("voice-install.cjs")
+        .setupProbeModel({
+          planned: probeWeights.budgetForProbe(probeWeights.probeHardware()).sttSize,
+          root: picked.root,
+          weights: probeWeights,
+          exists: fs.existsSync,
+        });
+    } catch {
+      /* the plan is advice: a probe that cannot read it opens small and, finding nothing, writes the notice */
+    }
+    const sttDir = probeModel.dir;
     log(
-      `probing faster-whisper model in ${sttDir || path.join(picked.root, "cache", "stt")} (offline miss does not fail the build)`,
+      `probing faster-whisper model ${probeModel.size} in ${sttDir || path.join(picked.root, "cache", "stt")} (offline miss does not fail the build)`,
     );
-    const probe = capture(python, [stt, "--load-probe"], {
+    const probe = capture(python, [stt, "--load-probe", "--model", probeModel.size], {
       env: {
         ...process.env,
         FRIDAY_ROOT: picked.root,
+        FRIDAY_STT_MODEL: probeModel.size,
         ...(sttDir ? { FRIDAY_STT_MODEL_PATH: sttDir } : {}),
         HF_HUB_DISABLE_SYMLINKS_WARNING: "1",
       },
@@ -1960,7 +1975,7 @@ function fetchModelsAndProbe() {
         kind: "voice",
         label: "faster-whisper speech model",
         reason: "it is not cached yet",
-        installManagerId: "voice:faster-whisper-small",
+        installManagerId: `voice:${probeModel.catalogId}`,
       });
     }
     voiceSmokeTest(picked.root);

@@ -1,0 +1,56 @@
+{
+  "v": 1,
+  "perApp": {
+    "notepad": {
+      "passed": 1,
+      "total": 3
+    },
+    "explorer": {
+      "passed": 1,
+      "total": 3
+    },
+    "settings": {
+      "passed": 1,
+      "total": 3
+    },
+    "browser": {
+      "passed": 1,
+      "total": 3
+    },
+    "canvas-app": {
+      "passed": 1,
+      "total": 3
+    },
+    "electron-app": {
+      "passed": 1,
+      "total": 3
+    }
+  },
+  "perTask": {
+    "notepad-1": true,
+    "notepad-2": false,
+    "notepad-3": false,
+    "explorer-1": true,
+    "explorer-2": false,
+    "explorer-3": false,
+    "settings-1": true,
+    "settings-2": false,
+    "settings-3": false,
+    "browser-1": true,
+    "browser-2": false,
+    "browser-3": false,
+    "canvas-app-1": true,
+    "canvas-app-2": false,
+    "canvas-app-3": false,
+    "electron-app-1": true,
+    "electron-app-2": false,
+    "electron-app-3": false
+  },
+  "failureModes": {
+    "lost-constraint": 3,
+    "missed-info": 3,
+    "guessing": 3,
+    "skipped-verify": 3,
+    "clean": 0
+  }
+}

@@ -471,3 +471,41 @@ describe("the resolver-grade readers are part of the one source table", () => {
     expect(vendor.isStableVersion("v2.98.0-rc0.windows.1")).toBe(false);
   });
 });
+
+describe("the hf-file reader follows a rename only to a listed name, at a path boundary", () => {
+  const body = {
+    sha: "e".repeat(40),
+    siblings: [{ rfilename: "a.bin", size: 3, lfs: { sha256: H("d"), size: 3 } }],
+  };
+  const landing = (landed: string) => async (url: string) => ({
+    ok: true,
+    status: 200,
+    url: url.replace("/api/models/o/pinned", `/api/models/${landed}`),
+    headers: { get: () => null },
+    text: async () => JSON.stringify(body),
+  });
+  const read = (landed: string, extra: Record<string, unknown>) =>
+    vendor.SOURCE_READERS["hf-file"](
+      { kind: "hf-file", repo: "o/pinned", file: "a.bin", branch: "main", ...extra },
+      { fetchImpl: landing(landed) },
+    );
+
+  it("accepts every name in `aliases` and the single `alias`, and refuses a third owner", async () => {
+    const extra = { alias: "p/one", aliases: ["p/one", "q/two"] };
+    expect((await read("p/one", extra)).value).toBeTruthy();
+    expect((await read("q/two", extra)).value).toBeTruthy();
+    expect((await read("p/one", { alias: "p/one" })).value).toBeTruthy();
+    await expect(read("r/three", extra)).rejects.toThrow(/another project/);
+    await expect(read("q/two", { alias: "p/one" })).rejects.toThrow(/another project/);
+  });
+
+  it("matches at a path-segment boundary: -evil is refused, a deeper path is accepted", async () => {
+    await expect(read("o/pinned-evil", {})).rejects.toThrow(/another project/);
+    await expect(read("p/one-evil", { aliases: ["p/one"] })).rejects.toThrow(/another project/);
+    expect((await read("o/pinned/revision/main", {})).value).toBeTruthy();
+  });
+
+  it("ignores an alias that is not owner/name", async () => {
+    await expect(read("../x", { aliases: ["../x", 7, null] })).rejects.toThrow(/another project/);
+  });
+});

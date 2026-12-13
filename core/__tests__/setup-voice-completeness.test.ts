@@ -86,8 +86,12 @@ describe("setup and Doctor run the voice files for real, not only check that the
     expect(fetchAt).toBeGreaterThan(-1);
     expect(guardAt).toBeGreaterThan(fetchAt);
     expect(guardAt).toBeLessThan(body.indexOf('"--load-probe"'));
+    // The probe names the planned size and the same model folder the voice check hands the worker.
+    expect(body).toContain('"--load-probe", "--model", probeModel.size');
+    expect(body).not.toContain('["small", "base"]');
+    expect(body).toContain("setupProbeModel(");
     expect(guardAt).toBeLessThan(body.indexOf("voiceSmokeTest(picked.root)"));
-    const skipped = body.slice(guardAt, body.indexOf("const sttDir"));
+    const skipped = body.slice(guardAt, body.indexOf("let probeModel"));
     expect(skipped).toContain('id: "model:setup"');
     expect(skipped).toContain('kind: "model"');
     expect(skipped).toContain('repair: "npm run setup:python"');

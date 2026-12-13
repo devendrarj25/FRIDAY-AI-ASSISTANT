@@ -45,8 +45,22 @@ import {
   type RankSignals,
   type VectorSnippet,
 } from "../brain/retrieval";
-import { coerceMemoryTier, shouldStoreLongTerm, shouldAutoClearMemory } from "../settings-runtime";
+import {
+  coerceMemoryTier,
+  shouldStoreLongTerm,
+  shouldAutoClearMemory,
+  shouldStayOffRecord,
+} from "../settings-runtime";
+import { autonomy } from "./autonomy";
 import { retrievalTier, secretStaysOutOfMemory } from "./run-receipt";
+import { hasCue, isUntrustedOriginName, type PersonalSensitivity } from "./memory-cues";
+import {
+  memoryVaultReady,
+  primeMemoryVault,
+  releaseSensitive,
+  sealSensitive,
+  VAULT_STUB_TITLE,
+} from "./memory-vault";
 
 export type MemoryTier =
   "working" | "temporary" | "episodic" | "semantic" | "permanent" | "archived";
@@ -99,7 +113,64 @@ export type MemoryItem = {
   invalidReason?: string;
   /** Who wrote the row. A clash never erases the older provenance. */
   provenance?: string;
+  /** Up to when confidence has already been decayed. Decay only ever counts the time after this stamp. */
+  decayedAt?: number;
+  /** How many nightly consolidation passes folded something into this row (merged a duplicate, settled it). */
+  consolidations?: number;
+  /**
+   * How private the words are. "sensitive" (health, religion, politics, sexuality, money, identity) rows keep their
+   * words in the desktop vault and are a stub here; "personal" and "public" rows are ordinary.
+   */
+  sensitivity?: PersonalSensitivity;
+  /** The words came from outside the owner (a page, the screen, a mail, a tool): the row is an episode, never a fact. */
+  taint?: boolean;
+  /** A fact in the triple form ("user", "likes", "chai"); a same-subject, same-predicate row can supersede it. */
+  subject?: string | null;
+  predicate?: string | null;
+  object?: string | null;
+  /** 0..1 how much the row matters, when the writer knew; ranks the rows kept when a tier is over its cap. */
+  importance?: number;
+  /** A one-way fingerprint of the words, kept for a sealed row whose text is not here. */
+  fingerprint?: string;
 };
+
+/** A 53-bit string hash (cyrb53): one way, so a stored fingerprint cannot be read back into the sentence. */
+function hashFold(text: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 2654435761);
+    h2 = Math.imul(h2 ^ code, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+
+/**
+ * The same sentence worded with other case, spacing or punctuation folds to one fingerprint. Forgetting a
+ * fact keeps this fingerprint (a one-way hash, never the text), so the same sentence inferred again is refused.
+ * Very short text is not fingerprinted: it would collide with unrelated rows.
+ */
+export function contentFingerprint(text: string): string {
+  const folded = foldScript(String(text || ""))
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+  return folded.length >= 8 ? `fp1:${hashFold(folded)}` : "";
+}
+
+/**
+ * The triple object of a sealed (private) row: a one-way key, so the row can still be matched ("same subject, same
+ * predicate, same object") without the words being stored beside it.
+ */
+export function sealedObjectKey(object: string): string {
+  const folded = foldScript(String(object || ""))
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+  return folded ? `sealed:${hashFold(folded)}` : "";
+}
 
 /**
  * A clash is kept as two rows unless the owner (or an explicit correction)
@@ -187,6 +258,12 @@ export type MemoryState = {
 
 const STORAGE_KEY = "friday.memory.v1";
 const BACKUP_KEY = "friday.memory.backup.v1";
+/** The snapshot before the latest one: two generations, so one bad pass cannot overwrite the only copy. */
+const BACKUP_PREV_KEY = "friday.memory.backup.prev.v1";
+/** Every namespace that holds a copy of memory rows (the live record and both snapshots). */
+export const MEMORY_STATE_KEYS = [STORAGE_KEY, BACKUP_KEY, BACKUP_PREV_KEY] as const;
+/** A background snapshot is skipped when the record shrank by more than this share since the last one. */
+const BACKUP_SHRINK_GUARD = 0.25;
 const STOP = new Set([
   "the",
   "and",
@@ -267,7 +344,7 @@ const TOKEN_FOLD: Record<string, string> = {
   onprem: "local",
 };
 
-function foldedTokens(text: string): string[] {
+export function foldedTokens(text: string): string[] {
   return memoryContentTokens(text).map((word) => TOKEN_FOLD[word] ?? word);
 }
 
@@ -289,12 +366,17 @@ export function memoryImportance(item: {
   confidence: number;
   uses: number;
   contradiction?: boolean;
+  importance?: number;
 }): number {
   let score = item.confidence * 0.4;
   if (item.pinned) score += 0.3;
   if (item.verified) score += 0.2;
   score += Math.min(0.2, item.uses * 0.02);
   if (item.contradiction) score -= 0.15;
+  // A writer that knew how much the row matters (the extractor, the owner's own "remember that") lifts it.
+  if (typeof item.importance === "number" && Number.isFinite(item.importance)) {
+    score = Math.max(score, Math.min(1, item.importance) * 0.9);
+  }
   return Math.max(0, Math.min(1, score));
 }
 
@@ -326,14 +408,32 @@ function polarityTokens(text: string): { asserted: string[]; negated: string[] }
       match = pattern.exec(raw);
     }
   }
+  // Hinglish and Devanagari: "chai pasand nahi" negates chai, "mat <verb>" negates the verb.
+  for (const pattern of HINGLISH_NEGATIONS) {
+    pattern.lastIndex = 0;
+    let match: RegExpExecArray | null = pattern.exec(raw);
+    while (match) {
+      const word = foldScript(match[1] ?? "");
+      if (isTermWord(word, 2) && !FILLER.has(word) && !STOP.has(word)) negated.push(word);
+      match = pattern.exec(raw);
+    }
+  }
   const asserted = memoryContentTokens(text).filter((token) => !negated.includes(token));
   return { asserted, negated };
 }
+
+/** "<thing> pasand nahi" and "mat <verb>", in Roman letters and in Devanagari. */
+const HINGLISH_NEGATIONS: RegExp[] = [
+  /([\p{L}\p{M}\p{N}]+)\s+(?:ko\s+)?(?:pasand|\u092a\u0938\u0902\u0926)\s+(?:hai\s+|\u0939\u0948\s+)?(?:nahi|nahin|nahii|\u0928\u0939\u0940\u0902|\u0928\u0939\u0940)(?![\p{L}\p{M}])/gu,
+  /(?<![\p{L}\p{M}])(?:mat|\u092e\u0924)\s+([\p{L}\p{M}\p{N}]+)/gu,
+];
 
 export function classifyMemoryKind(text: string, hint?: MemoryKind): MemoryKind {
   if (hint) return hint;
   const value = String(text || "");
   if (/\b(prefer|always|never|rather than)\b/i.test(value)) return "preference";
+  // Hinglish and Devanagari standing words (pasand, hamesha, kabhi nahi, roz), from config/memory-cues.json.
+  if (hasCue("preference", value)) return "preference";
   if (/\b(failed|failure|didn't work|did not work|error)\b/i.test(value)) return "failure";
   if (/\b(how to|procedure|steps?:)\b/i.test(value)) return "procedural";
   if (/\b(decided|chose|decision)\b/i.test(value)) return "decision";
@@ -392,6 +492,23 @@ export type RememberInput = {
    * version stays whole and can be restored.
    */
   distinct?: boolean;
+  /**
+   * The owner said it again on purpose ("remember that ..."). It lifts a forgotten-content refusal for this
+   * sentence; every inferred or automatic writer leaves it unset and is refused.
+   */
+  reteach?: boolean;
+  /**
+   * How private the words are. "sensitive" seals them in the desktop vault and stores a stub row; with no vault the
+   * row is not stored. Unset means an ordinary row.
+   */
+  rowSensitivity?: PersonalSensitivity;
+  /** The words came from outside the owner. Also implied by a source or provenance that names an outside origin. */
+  taint?: boolean;
+  /** A fact as a triple; a newer explicit row with the same subject and predicate supersedes the older one. */
+  subject?: string | null;
+  predicate?: string | null;
+  object?: string | null;
+  importance?: number;
 };
 
 /**
@@ -493,6 +610,99 @@ export function trueDuring(
 }
 
 const SWEEP_EVERY_MS = 60_000;
+const DAY_MS = 86_400_000;
+/** A record is left alone for this long after its last write or use before its confidence starts to fade. */
+const DECAY_GRACE_MS = 14 * DAY_MS;
+/** Rows an imported document wrote have their own bucket, so one big import cannot push the owner's facts out. */
+export const IMPORTED_BUCKET_CAP = 1200;
+const IMPORTED_PROVENANCE = "imported-document";
+
+/** Days for the confidence of an unused record to halve: the owner's Memory retention setting (default 90). */
+function retentionHalfLifeMs(): number {
+  let days = 90;
+  try {
+    const value = Number(autonomy.getSnapshot().memoryRetentionDays);
+    if (Number.isFinite(value) && value > 0) days = Math.min(3650, Math.max(7, value));
+  } catch {
+    /* settings not hydrated: the default stands */
+  }
+  return days * DAY_MS;
+}
+
+/** The saved mode of the SQLite copy (memory-store.ts). Read here so json mode never loads the client. */
+export const MEMORY_STORE_MODE_KEY = "friday.memory.store.mode.v1";
+
+/** What the latest governed recall showed and why, kept so the Memory page can cite it (see brain/memory-recall.ts). */
+export type RecallPacket = {
+  used: {
+    id: string;
+    title: string;
+    score: number;
+    source: string;
+    tier: string;
+    channels: string[];
+  }[];
+  withheld: { id: string; reason: string }[];
+  strategy: string;
+  degraded: boolean;
+  tokens: number;
+  ms: number;
+};
+
+type StoreClient = typeof import("./memory-store").memoryStore;
+let storeClient: StoreClient | null = null;
+
+/**
+ * Hands a change to the SQLite copy. The client is a separate chunk: in json mode (the default) it is never loaded,
+ * so the first screen does not carry it.
+ */
+function withStore(apply: (client: StoreClient) => void) {
+  if (storeClient) return apply(storeClient);
+  const mode = readLocalState<{ mode?: string }>(MEMORY_STORE_MODE_KEY)?.mode;
+  if (mode !== "dual" && mode !== "sqlite") return;
+  void import("./memory-store").then(({ memoryStore }) => {
+    storeClient ??= memoryStore;
+    memoryStore.bind({
+      rows: () => memory.getSnapshot().items,
+      importance: memoryImportance,
+      adopt: (rows) => void memory.adoptStoreRows(rows),
+    });
+    apply(memoryStore);
+  });
+}
+
+/** The one-way fingerprint of a row's words; a sealed row carries it because its text is not here. */
+function rowFingerprint(item: MemoryItem): string {
+  return item.fingerprint ?? contentFingerprint(item.text);
+}
+
+const QUARANTINED_KINDS: ReadonlySet<MemoryKind> = new Set([
+  "preference",
+  "decision",
+  "procedural",
+]);
+
+/**
+ * The taint rule: words from outside the owner may only become an episode or a short-lived note. A preference, a
+ * decision or a procedure from such an origin is downgraded to an episode and tagged untrusted; a durable tier is
+ * lowered to episodic; nothing is pinned or verified.
+ */
+function quarantineInput(input: RememberInput): RememberInput {
+  const tier: MemoryTier =
+    input.tier === "semantic" || input.tier === "permanent" ? "episodic" : input.tier;
+  const kind: MemoryKind | undefined =
+    input.kind && QUARANTINED_KINDS.has(input.kind) ? "episodic" : input.kind;
+  const { subject: _s, predicate: _p, object: _o, ...rest } = input;
+  return {
+    ...rest,
+    tier,
+    ...(kind ? { kind } : {}),
+    pinned: false,
+    verified: false,
+    tags: [...new Set([...(input.tags ?? []), "untrusted"])],
+    taint: true,
+  };
+}
 
 class MemoryEngine {
   private items: MemoryItem[] = [];
@@ -503,10 +713,16 @@ class MemoryEngine {
   /** Ids the owner forgot this session, and the fabric's persisted tombstones: a backup never brings them back. */
   private forgotten = new Set<string>();
   private isTombstoned: (id: string) => boolean = () => false;
-  private lastHits: { ids: string[]; at: number } = { ids: [], at: 0 };
+  private lastHits: { ids: string[]; at: number; packet?: RecallPacket } = { ids: [], at: 0 };
   private lastSweepAt = 0;
   private flushRegistered = false;
   private retireListeners = new Set<(id: string) => void>();
+  /** Fingerprints (never text) of what the owner forgot: the same sentence inferred again is refused. */
+  private forgottenFingerprints = new Set<string>();
+  private forgetListeners = new Set<(id: string, fingerprint: string) => void>();
+  private refusedForgotten = 0;
+  /** Records the owner forgot since the last snapshot: a smaller record for that reason is not a damaged one. */
+  private forgottenSinceBackup = 0;
 
   /**
    * Called with the id of a record that stopped being current (replaced or archived). Projections of memory, such as
@@ -533,6 +749,7 @@ class MemoryEngine {
     clearTimeout(this.saveTimer);
     this.saveTimer = null;
     writeState(STORAGE_KEY, this.items);
+    withStore((client) => client.noteRows(this.items));
   };
 
   /** Expiry and caps are enforced on every read at most once a minute, not only when something is written. */
@@ -571,15 +788,57 @@ class MemoryEngine {
     this.items = healVocativeOwnerSeed(this.items);
     this.sweep();
     this.emit(false);
+    withStore((client) => client.start());
+    void primeMemoryVault();
   }
 
-  /** Drops expired non-pinned records and enforces the per-tier cap. */
+  /**
+   * sqlite mode at boot: rows the stored copy holds join the engine's. A row the owner forgot is never taken back, and
+   * a row already here is replaced only by a newer one.
+   */
+  adoptStoreRows(rows: MemoryItem[]): number {
+    this.load();
+    const byId = new Map(this.items.map((item) => [item.id, item]));
+    let taken = 0;
+    for (const row of rows) {
+      if (!row || typeof row.id !== "string" || !tierSpec.has(row.tier)) continue;
+      if (this.forgotten.has(row.id) || this.isTombstoned(row.id)) continue;
+      if (this.isContentForgotten(row.text ?? "")) continue;
+      const have = byId.get(row.id);
+      if (have && have.updatedAt >= row.updatedAt) continue;
+      byId.set(row.id, row);
+      taken += 1;
+    }
+    if (taken) {
+      this.items = [...byId.values()];
+      this.emit();
+    }
+    return taken;
+  }
+
+  /**
+   * Drops expired non-pinned records and enforces the per-tier cap. Nothing the owner used or verified
+   * vanishes: an overflowing or expired record with uses or a verification is archived instead, and the
+   * keepers of an overflowing tier are chosen by importance, not by write time alone. Rows an imported
+   * document wrote count in their own bucket (evicted first), so an import cannot push owner facts out.
+   */
   private sweep() {
     const now = Date.now();
     this.lastSweepAt = now;
     const kept: MemoryItem[] = [];
-    const perTier = new Map<MemoryTier, number>();
-    for (const item of [...this.items].sort((a, b) => b.updatedAt - a.updatedAt)) {
+    const archivedNow: MemoryItem[] = [];
+    const perTier = new Map<string, number>();
+    const ranked = [...this.items].sort(
+      (a, b) =>
+        Number(b.pinned) - Number(a.pinned) ||
+        // Imported-document rows rank last inside their tier, so they are the ones a cap evicts first.
+        Number(a.provenance === IMPORTED_PROVENANCE) -
+          Number(b.provenance === IMPORTED_PROVENANCE) ||
+        memoryImportance(b) - memoryImportance(a) ||
+        b.updatedAt - a.updatedAt,
+    );
+    const worthKeeping = (item: MemoryItem) => item.uses > 0 || Boolean(item.verified);
+    for (const item of ranked) {
       const spec = tierSpec.get(item.tier);
       if (!spec) continue;
       const expired =
@@ -588,17 +847,40 @@ class MemoryEngine {
         ((item.expiresAt && item.expiresAt < now) ||
           (spec.ttlMs > 0 && now - item.updatedAt > spec.ttlMs));
       if (expired) {
-        if (item.tier !== "archived" && item.uses > 0) {
-          kept.push({ ...item, tier: "archived", updatedAt: now });
+        if (item.tier !== "archived" && worthKeeping(item)) {
+          archivedNow.push({ ...item, tier: "archived", updatedAt: now });
         }
         continue;
       }
-      const used = perTier.get(item.tier) ?? 0;
-      if (used >= spec.cap && !item.pinned) continue;
-      perTier.set(item.tier, used + 1);
+      const imported = item.provenance === IMPORTED_PROVENANCE && item.tier !== "archived";
+      const bucket = imported ? `${item.tier}:imported` : item.tier;
+      const used = perTier.get(bucket) ?? 0;
+      const cap = imported ? IMPORTED_BUCKET_CAP : spec.cap;
+      if (used >= cap && !item.pinned) {
+        if (item.tier !== "archived" && worthKeeping(item)) {
+          archivedNow.push({ ...item, tier: "archived", updatedAt: now });
+        }
+        continue;
+      }
+      perTier.set(bucket, used + 1);
       kept.push(item);
     }
-    this.items = kept;
+    // The archive has its own cap; what it cannot hold goes in the same importance order.
+    let archivedUsed = perTier.get("archived") ?? 0;
+    for (const item of archivedNow.sort((a, b) => memoryImportance(b) - memoryImportance(a))) {
+      if (archivedUsed >= (tierSpec.get("archived")?.cap ?? 600)) break;
+      archivedUsed += 1;
+      kept.push(item);
+    }
+    const keptIds = new Set(kept.map((row) => row.id));
+    this.releaseSealed(this.items.filter((row) => !keptIds.has(row.id)));
+    this.items = kept.sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  /** The sealed words of rows that left memory leave the vault with them. */
+  private releaseSealed(rows: readonly MemoryItem[]) {
+    const ids = rows.filter((row) => row.sensitivity === "sensitive").map((row) => row.id);
+    if (ids.length) void releaseSensitive(ids);
   }
 
   private emit(persist = true) {
@@ -619,38 +901,47 @@ class MemoryEngine {
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
       writeState(STORAGE_KEY, this.items);
+      // The stored SQLite copy follows the JSON write (a no-op while the owner keeps the json mode).
+      withStore((client) => client.noteRows(this.items));
     }, 500);
   }
 
   /* ------------------------------------------------------------- writing */
 
   remember(input: RememberInput): MemoryItem {
-    if (secretStaysOutOfMemory(input.sensitivity)) {
-      const now = Date.now();
-      return {
-        id: "withheld",
-        tier: "archived",
-        title: "withheld",
-        text: "",
-        tags: [],
-        source: "withheld",
-        confidence: 0,
-        createdAt: now,
-        updatedAt: now,
-        lastUsedAt: now,
-        uses: 0,
-        pinned: false,
-      };
-    }
+    if (secretStaysOutOfMemory(input.sensitivity)) return withheldItem(Date.now());
+    // Off the record: the one choke point refuses every writer (chat, extractor, episode, consolidator, library import).
+    if (shouldStayOffRecord()) return withheldItem(Date.now(), "incognito");
     this.load();
+    const fingerprint = contentFingerprint(input.text);
+    if (fingerprint && this.forgottenFingerprints.has(fingerprint)) {
+      // The one choke point every writer passes: a fact the owner forgot is not written back by inference.
+      if (!input.reteach) {
+        this.refusedForgotten += 1;
+        return withheldItem(Date.now(), "forgotten");
+      }
+      this.forgottenFingerprints.delete(fingerprint);
+    }
     const now = Date.now();
     const tier = coerceMemoryTier(input.tier);
     input = tier === input.tier ? input : { ...input, tier };
-    const kind = input.kind ?? classifyMemoryKind(input.text);
+    const sealed = input.rowSensitivity === "sensitive";
+    // A sensitive row keeps its words in the desktop vault. Without it the fact is not stored at all.
+    if (sealed && !memoryVaultReady()) return withheldItem(now, "vault-unavailable");
+    // Words from outside the owner (a page, the screen, a mail, a calendar, a tool, an MCP client, a transcript) are an
+    // episode: never a durable fact, a preference, a decision or a procedure, and never pinned or verified.
+    const tainted =
+      input.taint === true ||
+      isUntrustedOriginName(input.source) ||
+      isUntrustedOriginName(input.provenance);
+    if (tainted) input = quarantineInput(input);
+    const classified = input.kind ?? classifyMemoryKind(input.text);
+    const kind: MemoryKind = tainted && QUARANTINED_KINDS.has(classified) ? "episodic" : classified;
     const sameScope = (item: MemoryItem) => (item.projectId || "") === (input.projectId || "");
     const sameTitle = this.items.filter(
       (i) =>
         i.tier === input.tier &&
+        i.sensitivity !== "sensitive" &&
         i.title.toLowerCase() === input.title.toLowerCase() &&
         sameScope(i),
     );
@@ -663,6 +954,7 @@ class MemoryEngine {
       ? this.items.find(
           (i) =>
             i.tier !== "archived" &&
+            i.sensitivity !== "sensitive" &&
             sameScope(i) &&
             memoriesSimilar(
               { title: i.title, text: i.text, kind: i.kind ?? classifyMemoryKind(i.text) },
@@ -670,8 +962,27 @@ class MemoryEngine {
             ),
         )
       : undefined;
-    const candidate = input.distinct ? undefined : (exactBody ?? similar ?? sameTitle[0]);
+    // The same words in any tier, under any title: one row, whoever wrote it (a sealed row is matched by its hash).
+    const sameWords =
+      fingerprint && !input.distinct
+        ? this.items.find(
+            (i) =>
+              i.tier !== "archived" &&
+              !i.supersededAt &&
+              sameScope(i) &&
+              (i.sensitivity === "sensitive") === sealed &&
+              // The episode a fact was read from holds the same words and stays a separate row.
+              i.tags.includes("episode") === (input.tags ?? []).includes("episode") &&
+              rowFingerprint(i) === fingerprint,
+          )
+        : undefined;
+    const candidate = input.distinct
+      ? undefined
+      : sealed
+        ? sameWords
+        : (exactBody ?? sameWords ?? similar ?? sameTitle[0]);
     const clashes =
+      !sealed &&
       Boolean(candidate) &&
       candidate!.text.trim().toLowerCase() !== input.text.trim().toLowerCase() &&
       (meaningsDisagree(`${candidate!.title} ${candidate!.text}`, `${input.title} ${input.text}`) ||
@@ -685,10 +996,10 @@ class MemoryEngine {
       const oldText = candidate.text;
       const older = candidate.text.trim().toLowerCase();
       const newer = input.text.trim().toLowerCase();
-      if (!older.includes(newer) && older !== newer) {
+      if (!sealed && !older.includes(newer) && older !== newer) {
         candidate.text = input.text;
       }
-      if (valueChanged(oldText, input.text)) {
+      if (!sealed && valueChanged(oldText, input.text)) {
         // A number or a name changed, so what was true before stays as history (a question about the past can
         // still be answered from it) and is never offered as a current answer. A reworded preference is not
         // history; the newer wording simply replaces it.
@@ -714,8 +1025,11 @@ class MemoryEngine {
         Math.max(candidate.confidence, input.confidence ?? 0.6) + 0.05,
       );
       if (input.tags?.length) candidate.tags = [...new Set([...candidate.tags, ...input.tags])];
-      if (input.context) candidate.context = input.context;
+      if (input.context && !sealed) candidate.context = input.context;
       if (input.verified) candidate.verified = true;
+      if (input.importance !== undefined) {
+        candidate.importance = Math.max(candidate.importance ?? 0, input.importance);
+      }
       if (input.scope) candidate.scope = input.scope;
       if (input.projectId) candidate.projectId = input.projectId;
       if (input.relatedIds?.length) {
@@ -741,11 +1055,12 @@ class MemoryEngine {
       this.emit();
       return candidate;
     }
+    const itemId = newId();
     const item: MemoryItem = {
-      id: newId(),
+      id: itemId,
       tier: input.tier,
-      title: input.title.slice(0, 120),
-      text: input.text.slice(0, 4000),
+      title: sealed ? VAULT_STUB_TITLE : input.title.slice(0, 120),
+      text: sealed ? "" : input.text.slice(0, 4000),
       tags: input.tags ?? [],
       source: input.source ?? "friday",
       confidence: input.confidence ?? 0.6,
@@ -760,11 +1075,20 @@ class MemoryEngine {
       verified: input.verified ?? false,
       provenance: input.provenance ?? input.source ?? "friday",
     };
-    if (input.context) item.context = input.context;
+    if (input.context && !sealed) item.context = input.context;
     if (input.projectId) item.projectId = input.projectId;
     if (input.relatedIds?.length) item.relatedIds = [...input.relatedIds];
     if (input.relevance !== undefined) item.relevance = input.relevance;
-    registerEntityAliases(`${input.title}. ${input.text}`);
+    if (input.rowSensitivity && input.rowSensitivity !== "public") {
+      item.sensitivity = input.rowSensitivity;
+    }
+    if (sealed && fingerprint) item.fingerprint = fingerprint;
+    if (tainted) item.taint = true;
+    if (input.subject !== undefined) item.subject = input.subject;
+    if (input.predicate !== undefined) item.predicate = input.predicate;
+    if (input.object !== undefined) item.object = input.object;
+    if (input.importance !== undefined) item.importance = input.importance;
+    if (!sealed) registerEntityAliases(`${input.title}. ${input.text}`);
     if (Number.isFinite(input.validFrom)) item.validFrom = input.validFrom!;
     if (Number.isFinite(input.validUntil)) item.validUntil = input.validUntil!;
     const explicit =
@@ -791,6 +1115,17 @@ class MemoryEngine {
     if (clash === "supersede" && candidate) this.supersede(candidate.id, item.id);
     this.sweep();
     this.emit();
+    if (sealed) {
+      void sealSensitive(itemId, {
+        title: input.title.slice(0, 120),
+        text: input.text.slice(0, 4000),
+      }).then((ok) => {
+        // The words could not be sealed: the stub goes too, so nothing is half stored.
+        if (ok) return;
+        this.items = this.items.filter((row) => row.id !== itemId);
+        this.emit();
+      });
+    }
     return item;
   }
 
@@ -862,10 +1197,53 @@ class MemoryEngine {
   }
 
   forget(id: string) {
+    const gone = this.items.find((i) => i.id === id);
     this.items = this.items.filter((i) => i.id !== id);
     this.forgotten.add(id);
+    if (gone) this.forgottenSinceBackup += 1;
+    if (gone) this.releaseSealed([gone]);
+    const fingerprint = gone ? rowFingerprint(gone) : "";
+    if (fingerprint) this.forgottenFingerprints.add(fingerprint);
     this.dropFromBackup(id);
     this.emit();
+    for (const listener of this.forgetListeners) {
+      try {
+        listener(id, fingerprint);
+      } catch {
+        /* a store keeping the fingerprint failing must not stop forgetting */
+      }
+    }
+  }
+
+  /** The fabric persists the forgotten fingerprints; it listens here so a plain forget is remembered too. */
+  onForget = (listener: (id: string, fingerprint: string) => void) => {
+    this.forgetListeners.add(listener);
+    return () => this.forgetListeners.delete(listener);
+  };
+
+  /** Loads fingerprints saved by an earlier session (or a restored bundle). */
+  restoreForgottenFingerprints(list: Iterable<string>): void {
+    for (const fingerprint of list) if (fingerprint) this.forgottenFingerprints.add(fingerprint);
+  }
+
+  forgottenFingerprintList(): string[] {
+    return [...this.forgottenFingerprints];
+  }
+
+  isContentForgotten(text: string): boolean {
+    const fingerprint = contentFingerprint(text);
+    return Boolean(fingerprint) && this.forgottenFingerprints.has(fingerprint);
+  }
+
+  /** True for a row id the owner forgot (this session) or that carries a tombstone. Upkeep never touches such a row. */
+  isForgottenId(id: string): boolean {
+    this.load();
+    return this.forgotten.has(id) || this.isTombstoned(id);
+  }
+
+  /** How many automatic writes were refused as forgotten content this session. */
+  refusedForgottenCount(): number {
+    return this.refusedForgotten;
   }
 
   /** The fabric registers its tombstones here (it imports this engine, so the engine cannot import it). */
@@ -874,19 +1252,113 @@ class MemoryEngine {
   }
 
   /** Ids of the records the latest retrieval returned, newest first, and when. "Forget that" resolves from here. */
-  lastRetrieval(): { ids: string[]; at: number } {
-    return { ids: [...this.lastHits.ids], at: this.lastHits.at };
+  lastRetrieval(): { ids: string[]; at: number; packet?: RecallPacket } {
+    return {
+      ids: [...this.lastHits.ids],
+      at: this.lastHits.at,
+      ...(this.lastHits.packet ? { packet: this.lastHits.packet } : {}),
+    };
+  }
+
+  /**
+   * Rows a retrieval may draw from: not archived, not replaced, true now, and a project row only for its own project.
+   * The same filter `retrieve` applies; the governed recall (brain/memory-recall.ts) ranks over it.
+   */
+  recallPool(projectId?: string, now = Date.now()): MemoryItem[] {
+    this.load();
+    this.sweepIfDue();
+    return this.items.filter((i) => {
+      if (i.tier === "archived" || i.supersededAt) return false;
+      if (validityState(i, now) !== "current") return false;
+      if (!i.projectId) return true;
+      return Boolean(projectId && i.projectId === projectId);
+    });
+  }
+
+  /**
+   * Counts the rows a turn actually showed as used (use count, last use, freshness) and records them, with the packet
+   * that explains them, as the latest retrieval. A row that was withheld or cut is not counted.
+   */
+  noteRecall(ids: string[], packet?: RecallPacket, now = Date.now()): void {
+    const shown = new Set(ids);
+    if (!shown.size) return;
+    for (const item of this.items) {
+      if (!shown.has(item.id)) continue;
+      item.uses += 1;
+      item.lastUsedAt = now;
+      // Being used keeps a record fresh: use, not only a rewrite, holds off decay.
+      item.freshnessAt = now;
+    }
+    this.lastHits = { ids: [...ids], at: now, ...(packet ? { packet } : {}) };
+    this.emit();
   }
 
   /** A forgotten record must not come back with Restore: it leaves the stored backup in both copies. */
   private dropFromBackup(id: string) {
     if (typeof window === "undefined") return;
-    const strip = (saved: { at: number; items: MemoryItem[] } | null) => {
-      if (!saved?.items?.some((item) => item.id === id)) return;
-      writeState(BACKUP_KEY, { ...saved, items: saved.items.filter((item) => item.id !== id) });
-    };
-    strip(readLocalState<{ at: number; items: MemoryItem[] }>(BACKUP_KEY));
-    void readDiskState<{ at: number; items: MemoryItem[] }>(BACKUP_KEY).then(strip);
+    for (const key of [BACKUP_KEY, BACKUP_PREV_KEY]) {
+      const strip = (saved: { at: number; items: MemoryItem[] } | null) => {
+        if (!saved?.items?.some((item) => item.id === id)) return;
+        writeState(key, { ...saved, items: saved.items.filter((item) => item.id !== id) });
+      };
+      strip(readLocalState<{ at: number; items: MemoryItem[] }>(key));
+      void readDiskState<{ at: number; items: MemoryItem[] }>(key).then(strip);
+    }
+  }
+
+  /**
+   * The nightly consolidator's one write door: sets the named fields of the named rows in a single change, stamps
+   * `updatedAt`, and tells the projections about every row that stopped being current. Rows that are gone or forgotten are skipped. Returns how many rows changed.
+   */
+  applyPatches(
+    changes: ReadonlyArray<{ id: string; patch: Partial<MemoryItem> }>,
+    now = Date.now(),
+  ): number {
+    this.load();
+    const byId = new Map(this.items.map((item) => [item.id, item]));
+    const wasCurrent = new Set<string>();
+    let changed = 0;
+    for (const { id, patch } of changes) {
+      const row = byId.get(id);
+      if (!row || this.forgotten.has(id)) continue;
+      if (row.tier !== "archived") wasCurrent.add(id);
+      Object.assign(row, patch, { updatedAt: now });
+      changed += 1;
+    }
+    if (!changed) return 0;
+    this.emit();
+    for (const id of wasCurrent) {
+      if (byId.get(id)?.tier === "archived") this.retired(id);
+    }
+    return changed;
+  }
+
+  /**
+   * Puts rows back exactly as they were (an undo of a consolidation run): each row replaces the row with its id in the
+   * same place, `updatedAt` and every other field included. A row the owner forgot since, or whose words the owner
+   * forgot, is not brought back. A row that is gone for another reason is put back at the end. Returns how many rows
+   * were restored.
+   */
+  restoreRows(rows: readonly MemoryItem[]): number {
+    this.load();
+    const index = new Map(this.items.map((item, at) => [item.id, at]));
+    let restored = 0;
+    for (const saved of rows) {
+      if (!saved || typeof saved.id !== "string" || !tierSpec.has(saved.tier)) continue;
+      if (this.forgotten.has(saved.id) || this.isTombstoned(saved.id)) continue;
+      if (saved.sensitivity !== "sensitive" && this.isContentForgotten(saved.text ?? "")) continue;
+      const copy = JSON.parse(JSON.stringify(saved)) as MemoryItem;
+      const at = index.get(copy.id);
+      if (at === undefined) {
+        index.set(copy.id, this.items.length);
+        this.items.push(copy);
+      } else {
+        this.items[at] = copy;
+      }
+      restored += 1;
+    }
+    if (restored) this.emit();
+    return restored;
   }
 
   archive(id: string) {
@@ -907,7 +1379,23 @@ class MemoryEngine {
   }
 
   clearTier(tier: MemoryTier) {
+    const gone = this.items.filter((i) => i.tier === tier && !i.pinned);
     this.items = this.items.filter((i) => i.tier !== tier || i.pinned);
+    this.releaseSealed(gone);
+    for (const item of gone) {
+      this.forgotten.add(item.id);
+      this.forgottenSinceBackup += 1;
+      const fingerprint = rowFingerprint(item);
+      if (fingerprint) this.forgottenFingerprints.add(fingerprint);
+      this.dropFromBackup(item.id);
+      for (const listener of this.forgetListeners) {
+        try {
+          listener(item.id, fingerprint);
+        } catch {
+          /* see forget() */
+        }
+      }
+    }
     this.emit();
   }
 
@@ -992,31 +1480,27 @@ class MemoryEngine {
   retrieve(
     query: string,
     k = 6,
-    options: { context?: string; vectorHits?: VectorSnippet[]; projectId?: string } = {},
+    options: {
+      context?: string;
+      vectorHits?: VectorSnippet[];
+      projectId?: string;
+      /** False: rank only. The caller counts the rows it really shows with `noteRecall`. Default true. */
+      touch?: boolean;
+      /** Receives which ranked lists placed each row (see `rankByRetrieval`). */
+      trace?: Map<string, string[]>;
+    } = {},
   ): { item: MemoryItem; score: number }[] {
-    this.load();
-    this.sweepIfDue();
     if (!retrievalTerms(query).length) return [];
-    const pool = this.items.filter((i) => {
-      if (i.tier === "archived" || i.supersededAt) return false;
-      if (validityState(i, Date.now()) !== "current") return false;
-      if (!i.projectId) return true;
-      return Boolean(options.projectId && i.projectId === options.projectId);
-    });
+    const pool = this.recallPool(options.projectId);
     const hits = rankByRetrieval(pool, query, memorySignals, {
       k,
       minScore: 0.22,
       taskHint: options.context ?? query,
       ...(options.vectorHits?.length ? { vectorHits: options.vectorHits } : {}),
+      ...(options.trace ? { trace: options.trace } : {}),
     });
-    if (hits.length) {
-      const now = Date.now();
-      this.lastHits = { ids: hits.map((h) => h.item.id), at: now };
-      hits.forEach((h) => {
-        h.item.uses += 1;
-        h.item.lastUsedAt = now;
-      });
-      this.emit();
+    if (hits.length && options.touch !== false) {
+      this.noteRecall(hits.map((h) => h.item.id));
     }
     return hits.map((h) => ({ item: h.item, score: Number(h.score.toFixed(2)) }));
   }
@@ -1028,9 +1512,26 @@ class MemoryEngine {
     return JSON.stringify({ version: 1, exportedAt: now, items }, null, 2);
   }
 
-  backup(): number {
+  /**
+   * Snapshot the record. The previous snapshot is kept one generation back. With `guard` (the background upkeep job) a
+   * snapshot is skipped, and the old one kept, when the record shrank by more than a quarter since the last one and the
+   * owner did not forget that many records meanwhile: one bad pass must not overwrite the only good copy. Returns how
+   * many records were saved, 0 when skipped.
+   */
+  backup(options: { guard?: boolean } = {}): number {
     if (typeof window === "undefined") return 0;
+    const prior = readLocalState<{ at: number; items?: MemoryItem[] }>(BACKUP_KEY);
+    const before = prior?.items?.length ?? 0;
+    if (
+      options.guard &&
+      before >= 8 &&
+      this.items.length + this.forgottenSinceBackup < before * (1 - BACKUP_SHRINK_GUARD)
+    ) {
+      return 0;
+    }
+    if (prior?.items) writeState(BACKUP_PREV_KEY, prior);
     writeState(BACKUP_KEY, { at: Date.now(), items: this.items });
+    this.forgottenSinceBackup = 0;
     return this.items.length;
   }
 
@@ -1117,25 +1618,43 @@ class MemoryEngine {
   }
 
   /**
-   * Lower confidence on stale unused records and archive the weakest.
-   * Permanent / pinned items are never decayed.
+   * Fade the confidence of unused records by elapsed time, not by call count. After a 14 day grace since the
+   * last write or use, confidence halves every retention half-life (Settings, Memory retention, default 90
+   * days). Each row remembers up to when it was decayed (`decayedAt`), so a second call in the same instant
+   * changes nothing and ninety daily calls equal one call after ninety days. Permanent, pinned, semantic,
+   * first-run and archived rows are never decayed; only unverified working, temporary and episodic rows can
+   * be archived, and only when weak and barely used.
    */
   decayStale(now = Date.now()): number {
     this.load();
-    const twoWeeks = 14 * 86_400_000;
+    const halfLife = retentionHalfLifeMs();
     let archived = 0;
+    let changed = false;
     for (const item of this.items) {
-      if (item.pinned || item.tier === "permanent" || item.tier === "archived") continue;
-      const age = now - (item.freshnessAt ?? item.updatedAt);
-      if (age < twoWeeks) continue;
-      item.confidence = Math.max(0.05, item.confidence * 0.9);
-      if (item.confidence < 0.15 && item.uses < 2) {
+      if (
+        item.pinned ||
+        item.tier === "permanent" ||
+        item.tier === "semantic" ||
+        item.tier === "archived" ||
+        item.source === "first-run"
+      ) {
+        continue;
+      }
+      const lastTouched = Math.max(item.freshnessAt ?? item.updatedAt, item.lastUsedAt || 0);
+      const from = Math.max(lastTouched + DECAY_GRACE_MS, item.decayedAt ?? 0);
+      const elapsed = now - from;
+      if (elapsed <= 0) continue;
+      item.confidence = Math.max(0.05, item.confidence * Math.pow(0.5, elapsed / halfLife));
+      item.decayedAt = now;
+      changed = true;
+      if (!item.verified && item.confidence < 0.15 && item.uses < 2) {
         item.tier = "archived";
         item.updatedAt = now;
         archived += 1;
+        this.retired(item.id);
       }
     }
-    if (archived) this.emit();
+    if (changed) this.emit();
     return archived;
   }
 
@@ -1143,8 +1662,29 @@ class MemoryEngine {
   resetForTests(): void {
     this.loaded = true;
     this.items = seed();
+    this.forgottenFingerprints.clear();
+    this.refusedForgotten = 0;
+    this.forgottenSinceBackup = 0;
+    storeClient?.reset();
     this.emit(false);
   }
+}
+
+function withheldItem(now: number, source = "withheld"): MemoryItem {
+  return {
+    id: "withheld",
+    tier: "archived",
+    title: "withheld",
+    text: "",
+    tags: [],
+    source,
+    confidence: 0,
+    createdAt: now,
+    updatedAt: now,
+    lastUsedAt: now,
+    uses: 0,
+    pinned: false,
+  };
 }
 
 function memorySignals(item: MemoryItem): RankSignals {
@@ -1233,3 +1773,6 @@ function seed(): MemoryItem[] {
 }
 
 export const memory = new MemoryEngine();
+
+// Every forget reaches the SQLite copy (row, index, tombstone, backups) when the owner runs it.
+memory.onForget((id, fingerprint) => withStore((client) => client.noteForgotten(id, fingerprint)));

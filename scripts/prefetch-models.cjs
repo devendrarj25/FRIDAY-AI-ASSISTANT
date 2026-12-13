@@ -3184,7 +3184,12 @@ async function fetchMoonshine(root, { log = console.log, download, reach, board 
       : ownBoard
         ? new DownloadBoard({ ...(log !== console.log ? { log } : {}) })
         : null;
-  if (ownBoard && ui) ui.start([{ id: MOONSHINE_ID, approxBytes: APPROX_BYTES[MOONSHINE_ID] }]);
+  if (ownBoard && ui) {
+    const here = voiceWeights.fileSetReady(root, MOONSHINE_ID);
+    ui.start([
+      { id: MOONSHINE_ID, approxBytes: APPROX_BYTES[MOONSHINE_ID], present: here, onDisk: here },
+    ]);
+  }
   const closeBoard = () => {
     if (ownBoard && ui) ui.stop();
   };
@@ -3736,7 +3741,19 @@ async function prefetch(
     present: !row.skipReason && thereOf(row) && !(newestWanted && judgedByDownloader(row)),
     // A file that is on disk but is still asked whether a newer one exists is not part of the download plan.
     onDisk: !row.skipReason && thereOf(row),
+    // A size the plan left out finishes as skipped; it is neither named as a download nor counted in the expected bytes.
+    skipped: Boolean(row.skipReason),
   });
+  // Moonshine is a set of files: when every one is on disk at its pinned size it is checked, not downloaded.
+  const moonshineBoardRow = () => {
+    const here = voiceWeights.fileSetReady(root, MOONSHINE_ID);
+    return {
+      id: MOONSHINE_ID,
+      approxBytes: APPROX_BYTES[MOONSHINE_ID],
+      present: here,
+      onDisk: here,
+    };
+  };
   // A real run in a terminal gets the live board; a log file gets a line per ten percent and an overall line. Each phase
   // draws its own board (the phases run one after another); a board handed in by a caller (the tests) is one board for
   // the whole run: it is started once with every row and stopped at the end.
@@ -3747,9 +3764,7 @@ async function prefetch(
         sharedStarted = true;
         board.start([
           ...jobs.filter((row) => wanted.has(row.phase)).map(boardRow),
-          ...(moonshineWanted && !moonshineSkip
-            ? [{ id: MOONSHINE_ID, approxBytes: APPROX_BYTES[MOONSHINE_ID] }]
-            : []),
+          ...(moonshineWanted && !moonshineSkip ? [moonshineBoardRow()] : []),
           ...(wanted.has("ollama-models") ? pullRows() : []),
         ]);
       }
@@ -3764,6 +3779,9 @@ async function prefetch(
     if (ui && board === undefined) ui.stop();
   };
 
+  // The downloader's own class of the failure (network, timeout, redirect, ...) rides on the row; none is invented.
+  const causeOf = (result) =>
+    typeof result?.cause === "string" && result.cause ? { cause: result.cause } : {};
   /** The exact command that retries one failed row: its own phase of setup-python (Doctor and the notice name it). */
   const retryOf = (row) =>
     VOICE_PHASES.includes(row.phase)
@@ -3971,7 +3989,14 @@ async function prefetch(
             : `${row.id} did not download (${why}). Finish: ${retryOf(row).repair || "npm run setup"}`
         }`,
       );
-      return { id: row.id, ok: false, error: why, optional: true, ...retryOf(row) };
+      return {
+        id: row.id,
+        ok: false,
+        error: why,
+        optional: true,
+        ...causeOf(result),
+        ...retryOf(row),
+      };
     }
     if (ui) ui.finish(row.id, { ok: false, note: String(why) });
     // A download that did not arrive is a note here and one NOTICE line in the closing record (finish it later in
@@ -3981,7 +4006,7 @@ async function prefetch(
         ? `[FRIDAY] FAIL     ${row.id} was not downloaded (${why})`
         : `[FRIDAY] NOTE     ${row.id} was not downloaded (${why}); setup goes on`,
     );
-    return { id: row.id, ok: false, error: why, ...retryOf(row) };
+    return { id: row.id, ok: false, error: why, ...causeOf(result), ...retryOf(row) };
   };
 
   /** The jobs of one phase side by side (the pool stays inside the phase), on that phase's own board. */
@@ -3989,10 +4014,7 @@ async function prefetch(
     const rowsOfRun = [];
     const withMoonshine = moonshine && moonshineWanted && !moonshineSkip;
     if (!list.length && !withMoonshine) return rowsOfRun;
-    const ui = openBoard([
-      ...list.map(boardRow),
-      ...(withMoonshine ? [{ id: MOONSHINE_ID, approxBytes: APPROX_BYTES[MOONSHINE_ID] }] : []),
-    ]);
+    const ui = openBoard([...list.map(boardRow), ...(withMoonshine ? [moonshineBoardRow()] : [])]);
     uiRef.current = ui;
     // The shared board is made before this call starts; its rows are looked up when an event arrives.
     const moonshineRun = withMoonshine
@@ -4556,6 +4578,9 @@ function noticeOf(row) {
     // A piece that called itself optional (its own NOTE line says that setup goes on) is SKIPPED in the closing
     // table and never counted as a failure.
     ...(row.optional === true ? { optional: true } : {}),
+    // A refused redirect (a moved repository, a blocked host) fails the same way on every retry of this run: the
+    // Doctor ladder does not repeat it. A dropped line, a timeout, a rate limit or a bad checksum is never permanent.
+    ...(row.cause === "redirect" ? { permanent: true } : {}),
   };
 }
 
@@ -4662,6 +4687,8 @@ async function retryViaMirror(
   if (!row || (result && result.ok) || typeof fetchModel !== "function") return result;
   if (String(env.FRIDAY_HF_MIRROR || "") === "1" || !looksTransient(result && result.error))
     return result;
+  // A refused redirect fails the same way through the mirror: the resolver asks the same host first.
+  if (result && result.cause === "redirect") return result;
   const sources = Array.isArray(row.job?.sources) ? row.job.sources : [];
   const mirrored = voiceWeights.withOptInMirrors(sources, { FRIDAY_HF_MIRROR: "1" });
   let extra = mirrored.slice(sources.length);

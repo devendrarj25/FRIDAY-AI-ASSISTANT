@@ -533,3 +533,62 @@ describe("the closing: colours, install guide, saved result, every failure has a
     expect(lines[2]).toContain("exit code 1");
   });
 });
+
+describe("NOTICES LEFT and LATER tell the truth about items that install later (owner log 2026-12-13)", () => {
+  const runId = "build-20261213100000-1";
+  const laterSummary = (notices: object[], rows: object[] = []) =>
+    pipeline.readySummary(whole, { ok: true, phases, notices }, root, noFiles, {
+      ...deps("80"),
+      ledger: { runId, rows },
+      runId,
+    }) as string[];
+  const speech = {
+    id: "voice:whisper-model",
+    label: "faster-whisper speech model",
+    reason: "the model host sent the request on to another repository",
+    state: "failed",
+    installManagerId: "voice:faster-whisper-large-v3-turbo",
+  };
+  const speechRow = {
+    id: "voice:whisper-model",
+    name: "faster-whisper speech model",
+    state: "STILL BROKEN",
+    blocker: false,
+    why: "w",
+    next: "n",
+  };
+
+  it("with only later items NOTICES LEFT says none to finish now, and counts what installs later", () => {
+    const text = laterSummary([speech])
+      .join("\n")
+      .replace(/[ \t]+/g, " ");
+    expect(text).toMatch(
+      /NOTICES LEFT\nnone to finish now: 1 item installs later \(listed below\)/,
+    );
+    expect(text).not.toContain("nothing is left to finish");
+    expect(text).toContain("LATER, IN FRIDAY > Install Manager / Models");
+  });
+
+  it("with no item at all NOTICES LEFT keeps its old words", () => {
+    const text = laterSummary([]).join("\n");
+    expect(text).toMatch(/NOTICES LEFT\nnone: nothing is left to finish/);
+  });
+
+  it("a Doctor row and its notice name the later item by the Install Manager id, like setup does", () => {
+    const text = laterSummary([speech], [speechRow]).join("\n");
+    expect(text).toContain("- faster-whisper speech model (faster-whisper-large-v3-turbo)");
+    expect(text).not.toContain("(whisper-model)");
+  });
+
+  it("a Doctor row with no notice but its own Install Manager id keeps that id", () => {
+    const withId = { ...speechRow, installManagerId: "voice:hindi-ear" };
+    const lines = laterSummary([], [withId]);
+    const text = lines.join("\n");
+    expect(text).toContain("- faster-whisper speech model (hindi-ear)");
+  });
+
+  it("a notice row (no Doctor row) carries its own Install Manager id", () => {
+    const text = laterSummary([speech]).join("\n");
+    expect(text).toContain("- faster-whisper speech model (faster-whisper-large-v3-turbo)");
+  });
+});

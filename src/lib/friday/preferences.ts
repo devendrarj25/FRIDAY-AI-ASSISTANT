@@ -622,6 +622,10 @@ export const DEFAULT_PREFERENCES: FridayPreferences = {
     pcControlApproval: true,
     lessons: true,
     rememberChats: true,
+    /** Off the record: nothing said while this is on is remembered anywhere. */
+    memIncognito: false,
+    /** Write the Markdown mirror of memory (OWNER.md, MEMORY.md, daily notes) into the memory folder. */
+    memMirror: true,
     memorySnapshot: false,
     autoSnapshot: false,
     autoLock: false,

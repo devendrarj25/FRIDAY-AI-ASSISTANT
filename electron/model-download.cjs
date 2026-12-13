@@ -2746,8 +2746,12 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
     ).sources;
   }
 
+  // A repository whose official source was refused at the resolve step because Hugging Face sent the request on to
+  // another repository: its hf-mirror road asks the same resolver first, so it can only fail the same way.
+  const redirectRefused = new Set();
   for (const source of sources) {
     const label = source.label || source.kind;
+    if (source.mirror && redirectRefused.has(source.repo)) continue;
     onEvent?.({ status: `source: ${label}` });
     try {
       if (source.kind === "ollama") {
@@ -3242,7 +3246,11 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
             attempts,
           };
         }
-        if (settledRepo.state === "unresolved") throw new Error(settledRepo.error);
+        if (settledRepo.state === "unresolved") {
+          if (voiceInstall.classifyDownloadError(settledRepo.error).cause === "redirect")
+            redirectRefused.add(source.repo);
+          throw new Error(settledRepo.error);
+        }
         const pin = settledRepo.pin;
         // A folder that is already whole needs no listing: it is looked at on disk first, so it also works offline.
         // Sizes right and a fresh record: certified as it is. No record: every file is hashed once, then certified.

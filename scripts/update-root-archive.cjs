@@ -941,7 +941,12 @@ async function run(h) {
   const incomingNames = new Set(items.map((f) => f.path));
   const tracked = new Set([...incomingNames, ...Object.keys(baseline?.files || {})]);
   const stagingRel = posix(path.relative(root, scan.staging));
-  const before = E.inventory(root, { tracked, untracked: [], exclude: [stagingRel] });
+  const before = E.inventory(root, {
+    tracked,
+    untracked: [],
+    exclude: [stagingRel],
+    tick: () => ctl.lock?.touch(),
+  });
   const beforeCounts = E.countsOf(before);
   const protectedCount = Object.values(beforeCounts).reduce((a, b) => a + b, 0);
   out(
@@ -1026,6 +1031,16 @@ async function run(h) {
     else editedGone.push(name);
   }
   const replacing = changed.filter((d) => !keepSet.has(d));
+  // A never-copied area (models, installations, caches, downloads, logs) is verified by size, time or name only, so an
+  // update must never write there; isOwnerPath already keeps such a path, and this refusal holds if that ever changes.
+  const intoMachine = [...added, ...replacing].filter((d) => E.neverCopiedArea(d));
+  if (intoMachine.length) {
+    cleanStaging();
+    return finish(
+      EXIT.COLLISION,
+      `The archive would write into a folder this update never replaces: ${intoMachine.slice(0, 6).join(", ")}. Nothing was changed.`,
+    );
+  }
   out(
     `${added.length} new, ${replacing.length} to replace, ${same.length} already the same${yoursOnly.length + editedKept.length ? `, ${yoursOnly.length + editedKept.length} kept as yours` : ""}${ownerKept.length + ownerSkipped.length ? `, ${ownerKept.length + ownerSkipped.length} in your own folders left alone` : ""}${protectedSkipped ? `, ${protectedSkipped} protected` : ""}${removedUpstream.length ? `, ${removedUpstream.length} gone upstream` : ""}.`,
   );
@@ -1236,7 +1251,13 @@ async function run(h) {
   const onLine = await h.stepDependencies(pendingSetup);
   const newTracked = new Set([...incomingNames, ...Object.keys(files)]);
   return h.stepVerify({
-    measure: () => E.inventory(root, { tracked: newTracked, untracked: [], exclude: [stagingRel] }),
+    measure: () =>
+      E.inventory(root, {
+        tracked: newTracked,
+        untracked: [],
+        exclude: [stagingRel],
+        tick: () => ctl.lock?.touch(),
+      }),
     before,
     beforeCounts,
     manifest,

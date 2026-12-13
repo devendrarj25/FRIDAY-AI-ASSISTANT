@@ -229,12 +229,32 @@ describe("the open-items list", () => {
   const notices = [{ id: "tool:aria2", kind: "tool", label: "aria2", reason: "install failed" }];
   it("is printed by this step only when no command owns the summary", () => {
     expect(toolkit.openItemLines(notices, {}).join("\n")).toContain("aria2");
+    // aria2 is an agent tool FRIDAY installs later from Install Manager / Models: it is not an open item of the build
     for (const owner of ["setup", "doctor", "build"]) {
       expect(toolkit.openItemLines(notices, { FRIDAY_SUMMARY_OWNER: owner })).toEqual([
-        "[FRIDAY] 1 item open, listed at the end",
+        "[FRIDAY] 1 item for later in FRIDAY > Install Manager / Models, listed at the end",
       ]);
     }
     expect(toolkit.openItemLines([], { FRIDAY_SUMMARY_OWNER: "setup" })).toEqual([]);
+  });
+
+  it("an item the build needs is open, a later one is counted apart (one meaning of open)", () => {
+    const blocking = {
+      id: "llama-backend",
+      kind: "llama",
+      label: "llama.cpp backend",
+      reason: "it did not install",
+      state: "failed",
+      stage: 6,
+    };
+    const env = { FRIDAY_SUMMARY_OWNER: "setup" };
+    expect(toolkit.openItemLines([blocking], env)).toEqual([
+      "[FRIDAY] 1 item open, listed at the end",
+    ]);
+    expect(toolkit.openItemLines([blocking, ...notices], env)).toEqual([
+      "[FRIDAY] 1 item open, listed at the end",
+      "[FRIDAY] 1 item for later in FRIDAY > Install Manager / Models, listed at the end",
+    ]);
   });
 });
 

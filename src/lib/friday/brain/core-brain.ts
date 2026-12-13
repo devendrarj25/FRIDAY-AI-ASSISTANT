@@ -45,6 +45,7 @@ import {
 import { experiences } from "../self/task-ledger";
 import { finishAnswer, recordAnswer } from "./answer-ledger";
 import { noteCardAnswer, noteLedgerTurn, watchLearnedAnswer } from "./intent-memory";
+import { captureTurnMemory, captureWithLocalModel } from "./memory-capture";
 import { considerMemory, looksSensitive } from "./memory-policy";
 import { modelRegistry as brainModelRegistry } from "./model-registry";
 import { shouldWriteLessons } from "../settings-runtime";
@@ -57,6 +58,7 @@ import { allowedModelIds } from "./cost-policy";
 import { consolidateEvent } from "../self/memory-consolidate";
 import { governance } from "../self/governance";
 import { learning } from "../self/learning-engine";
+import { classifyPersonalSensitivity } from "../self/memory-cues";
 import { readLocalState, restoreFromDisk, writeState } from "../persist";
 import {
   capabilityRegistry,
@@ -111,6 +113,7 @@ import { installCognitiveBaseline } from "./cognitive-baseline";
 import { vectorIndex } from "./vector-index";
 import { gradeRetrieval } from "./retrieval";
 import { memory } from "../self/memory-engine";
+import { recallMemory } from "./memory-recall";
 import {
   classifyCognitiveRoute,
   reasoningEffortFor,
@@ -920,10 +923,24 @@ class CoreBrain {
     const projectIdForTurn = projectBoundTurn ? projectWorkspaces.activeId() : null;
     try {
       if (stageOff("memory-retrieve")) throw new Error("switched off for a measurement");
-      let remembered = memory.retrieve(prompt, 8, {
+      // One governed recall for the turn: hot cache, FTS5 and the vector index inside the time budget, fused, governed,
+      // private and capped. The rows come back with the ids and lists that placed them.
+      const recallResult = await recallMemory({
+        prompt,
+        k: 8,
+        mode: spoken ? "voice" : "chat",
         ...(vectorHits.length ? { vectorHits } : {}),
         ...(useProjectMemory && projectIdForTurn ? { projectId: projectIdForTurn } : {}),
+        format: (hit) =>
+          isNonOwnerRow(hit.item)
+            ? `[${hit.item.tier}] ${hit.item.title} (${hit.item.source}): ${hit.item.text.slice(0, String(hit.item.source).startsWith("library:") ? 800 : 400)}`
+            : `- [${hit.item.tier}] ${hit.item.title} (${hit.item.source}): ${hit.item.text.slice(0, 280)}`,
       });
+      if (recallResult.degraded)
+        notes.push("memory recall: degraded (kernel did not answer in time)");
+      if (recallResult.cut)
+        notes.push(`memory recall: ${recallResult.cut} row(s) over the token cap`);
+      let remembered = recallResult.hits;
       if (!useProjectMemory) {
         remembered = remembered.filter(
           (hit) =>
@@ -2165,7 +2182,10 @@ class CoreBrain {
     }
 
     // Keep sourced research with URLs. Web snippets stay observed, not verified.
-    const keepKnowledge = learn && cognition.useKnowledge !== false;
+    // A turn about the owner's private life (health, religion, politics, sexuality, money, identity) is not copied into
+    // the knowledge base or an episode in plain text: the write path seals the fact itself (brain/memory-capture.ts).
+    const privateTurn = classifyPersonalSensitivity(cognition.prompt).sensitivity === "sensitive";
+    const keepKnowledge = learn && cognition.useKnowledge !== false && !privateTurn;
     if (
       keepKnowledge &&
       verification.ok &&
@@ -2218,7 +2238,7 @@ class CoreBrain {
         kind,
         sourced: cognition.sources.length > 0,
       });
-      if (learn && policy.keep) {
+      if (learn && policy.keep && !privateTurn) {
         consolidateEvent({
           text: `${cognition.prompt}\n${verification.detail}`.slice(0, 4000),
           title,
@@ -2268,6 +2288,20 @@ class CoreBrain {
       }
     } catch {
       /* conversational learning must never break a turn */
+    }
+
+    try {
+      // The write path: the owner's words become one episode, then candidate facts through the write gate. A turn that
+      // read a page, a file, the screen or a connector never turns a guess into a fact.
+      if (learn) {
+        const tainted = Boolean(cognition.sources.length || cognition.untrustedKinds?.length);
+        const captureInput = { prompt: cognition.prompt, taskId: cognition.taskId, tainted };
+        captureTurnMemory(captureInput);
+        // The second pass reads the sentence with a model: a private turn never goes to one.
+        if (!privateTurn) void captureWithLocalModel(captureInput).catch(() => undefined);
+      }
+    } catch {
+      /* memory capture must never break a turn */
     }
 
     try {

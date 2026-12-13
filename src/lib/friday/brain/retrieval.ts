@@ -13,6 +13,8 @@
  * dropped so context is not flooded. Not a second store.
  */
 
+import lexiconJson from "../../../../config/hinglish-lexicon.json" with { type: "json" };
+
 const STOP = new Set([
   "the",
   "and",
@@ -172,6 +174,94 @@ function applyReranker<T>(
   }
 }
 
+/* ------------------------------------------------------------ script variants */
+
+type LexiconPair = readonly [string, string];
+const SCRIPT_DATA = lexiconJson as unknown as {
+  sureHindi: LexiconPair[];
+  sureHindiAdded: LexiconPair[];
+  ambiguous: LexiconPair[];
+  loanwords: LexiconPair[];
+};
+
+/** Roman spelling -> Devanagari, and Devanagari -> every Roman spelling, from the one table the voice engine and the kernel read. */
+let scriptTables: { toDevanagari: Map<string, string>; toRoman: Map<string, string[]> } | null =
+  null;
+
+function scriptMaps() {
+  if (scriptTables) return scriptTables;
+  const toDevanagari = new Map<string, string>();
+  const toRoman = new Map<string, string[]>();
+  const link = (romans: string[], devanagari: string[]) => {
+    const dev = devanagari.map((word) => word.normalize("NFC"));
+    for (const roman of romans) if (!toDevanagari.has(roman)) toDevanagari.set(roman, dev[0] ?? "");
+    for (const word of dev) {
+      const known = toRoman.get(word) ?? [];
+      for (const roman of romans) if (!known.includes(roman)) known.push(roman);
+      toRoman.set(word, known);
+    }
+  };
+  for (const [variants, devanagari] of [...SCRIPT_DATA.sureHindi, ...SCRIPT_DATA.sureHindiAdded]) {
+    link(variants.split("|"), [devanagari]);
+  }
+  // An ambiguous word ("hai", "me") is only ever recognised as a function word to leave out, never turned into a term.
+  for (const [variants, devanagari] of SCRIPT_DATA.ambiguous) {
+    if (!HINDI_STOP.has(devanagari.normalize("NFC"))) continue;
+    for (const roman of variants.split("|")) {
+      if (!toDevanagari.has(roman)) toDevanagari.set(roman, devanagari.normalize("NFC"));
+    }
+  }
+  for (const [latin, spellings] of SCRIPT_DATA.loanwords) link([latin], spellings.split("|"));
+  scriptTables = { toDevanagari, toRoman };
+  return scriptTables;
+}
+
+/**
+ * The same question in the other script: Roman Hindi words become Devanagari and Devanagari words become Roman
+ * (every spelling the shared lexicon lists, first spelling first), so "mera naam kya hai" finds a row written
+ * "मेरा नाम देव है" and the reverse. A word whose Devanagari form is a stop word is left out (it would match every
+ * row), and a word the table does not know stays as written. Nothing is returned when no word was mapped.
+ */
+export function expandScripts(query: string): string[] {
+  const text = foldScript(query);
+  if (!text.trim()) return [];
+  const { toDevanagari, toRoman } = scriptMaps();
+  const words = text.split(/([^\p{L}\p{M}\p{N}]+)/u);
+  const out = new Set<string>();
+  const build = (pick: (word: string, nth: number) => string | null, nth: number) => {
+    let changed = false;
+    const rebuilt = words
+      .map((word, index) => {
+        if (index % 2 === 1 || !word) return word;
+        const mapped = pick(word, nth);
+        if (mapped === null) return word;
+        changed = true;
+        return mapped;
+      })
+      .join("")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (changed && rebuilt && rebuilt !== text.trim()) out.add(rebuilt);
+  };
+  build((word) => {
+    if (/^\p{ASCII}*$/u.test(word)) {
+      const dev = toDevanagari.get(word);
+      return dev ? (HINDI_STOP.has(dev) ? "" : dev) : null;
+    }
+    return null;
+  }, 0);
+  const hasAlternate = words.some((word) => (toRoman.get(word.normalize("NFC"))?.length ?? 0) > 1);
+  for (let nth = 0; nth < (hasAlternate ? 2 : 1); nth += 1) {
+    build((word, which) => {
+      if (/^\p{ASCII}*$/u.test(word)) return null;
+      if (HINDI_STOP.has(word)) return "";
+      const romans = toRoman.get(word.normalize("NFC"));
+      return romans ? (romans[which] ?? romans[0] ?? null) : null;
+    }, nth);
+  }
+  return [...out];
+}
+
 /**
  * HyDE-lite / multi-query without an LLM (Gao et al. 2022 idea, lexical only):
  * rewrite the ask into phrases that look like stored beliefs, then retrieve those.
@@ -217,6 +307,7 @@ export function expandQuery(query: string): string[] {
   }
   const bridged = bridgeHinglish(text);
   if (bridged && bridged !== text.toLowerCase()) variants.add(bridged);
+  for (const script of expandScripts(text)) variants.add(script);
   const lowered = text.toLowerCase();
   for (const [entity, aliases] of aliasMap) {
     if (!lowered.includes(entity)) continue;
@@ -534,6 +625,35 @@ export function retrievalScore(
   return Math.max(0, Math.min(1, mixed * weight - contradictionPenalty));
 }
 
+/**
+ * Which rows a kernel vector hit stands for: the row the kernel named by id, a row whose title the snippet repeats, or a
+ * row that already scores a little and shares words with the snippet. The one rule for ranking and for recall.
+ */
+export function matchVectorRows(
+  rows: { id: string; title: string; score: number }[],
+  hits: VectorSnippet[],
+  queryTerms: string[],
+): Set<string> {
+  const matched = new Set<string>();
+  for (const hit of hits) {
+    if (hit.id) {
+      for (const row of rows) {
+        if (row.id === hit.id) matched.add(row.id);
+      }
+    }
+    const hay = `${hit.title} ${hit.snippet}`.toLowerCase();
+    for (const row of rows) {
+      const needle = row.title.toLowerCase();
+      if (needle && hay.includes(needle.slice(0, Math.min(24, needle.length)))) {
+        matched.add(row.id);
+      } else if (termJaccard(queryTerms, retrievalTerms(hay)) >= 0.2 && row.score > 0.08) {
+        matched.add(row.id);
+      }
+    }
+  }
+  return matched;
+}
+
 export function rankByRetrieval<T>(
   items: T[],
   query: string,
@@ -544,6 +664,8 @@ export function rankByRetrieval<T>(
     taskHint?: string;
     now?: number;
     vectorHits?: VectorSnippet[];
+    /** Receives, per row id, the ranked lists that placed it (lexical, bm25, vector). Reading only. */
+    trace?: Map<string, string[]>;
   } = {},
 ): RankedHit<T>[] {
   const k = options.k ?? 6;
@@ -553,8 +675,13 @@ export function rankByRetrieval<T>(
   const variants = expandQuery(query);
   const used = variants.length ? variants : [query];
   const queryTerms = [...new Set(used.flatMap((variant) => retrievalTerms(variant)))];
-  const rows = items.map((item, index) => {
-    const signals = map(item);
+  const signalled = items.map((item) => ({ item, signals: map(item) }));
+  const docTerms = signalled.map((row) =>
+    retrievalTerms(`${row.signals.title} ${row.signals.text}`),
+  );
+  // The real collection: how common each word is across this pool, and how long a row usually is.
+  const stats = bm25Stats(docTerms);
+  const rows = signalled.map(({ item, signals }, index) => {
     const score = Math.max(
       ...used.map((variant) => retrievalScore(signals, variant, taskHint, now)),
     );
@@ -563,31 +690,17 @@ export function rankByRetrieval<T>(
       signals,
       id: signals.id || `${index}:${signals.title}`,
       score,
-      bm25: bm25Lite(queryTerms, retrievalTerms(`${signals.title} ${signals.text}`)),
+      bm25: bm25Lite(queryTerms, docTerms[index] ?? [], stats.avgDl, stats),
     };
   });
 
   const lexical = rows.filter((row) => row.score >= minScore).sort((a, b) => b.score - a.score);
 
-  const vectorIds = new Set<string>();
-  if (options.vectorHits?.length) {
-    for (const hit of options.vectorHits) {
-      if (hit.id) {
-        for (const row of rows) {
-          if (row.id === hit.id) vectorIds.add(row.id);
-        }
-      }
-      const hay = `${hit.title} ${hit.snippet}`.toLowerCase();
-      for (const row of rows) {
-        const needle = row.signals.title.toLowerCase();
-        if (needle && hay.includes(needle.slice(0, Math.min(24, needle.length)))) {
-          vectorIds.add(row.id);
-        } else if (termJaccard(queryTerms, retrievalTerms(hay)) >= 0.2 && row.score > 0.08) {
-          vectorIds.add(row.id);
-        }
-      }
-    }
-  }
+  const vectorIds = matchVectorRows(
+    rows.map((row) => ({ id: row.id, title: row.signals.title, score: row.score })),
+    options.vectorHits ?? [],
+    queryTerms,
+  );
 
   const pool = rows.filter((row) => row.score >= minScore || vectorIds.has(row.id));
   if (!pool.length) return lexical.slice(0, k).map((row) => ({ item: row.item, score: row.score }));
@@ -601,6 +714,15 @@ export function rankByRetrieval<T>(
     lists.push(pool.filter((row) => vectorIds.has(row.id)).map((row) => ({ id: row.id })));
   }
   const fused = reciprocalRankFusion(lists);
+  if (options.trace) {
+    const note = (name: string, list: { id: string }[]) =>
+      list.forEach((row) =>
+        options.trace!.set(row.id, [...(options.trace!.get(row.id) ?? []), name]),
+      );
+    note("lexical", lists[0] ?? []);
+    note("bm25", lists[1] ?? []);
+    if (lists[2]) note("vector", lists[2]);
+  }
   const byId = new Map(pool.map((row) => [row.id, row]));
   const fusedHits = fused
     .map((row) => {
@@ -709,24 +831,48 @@ export function formatEvidenceLine(card: EvidenceCard): string {
 }
 
 /**
- * Robertson/Sparck Jones BM25 (k1=1.2, b=0.75) with a collection-free IDF
- * prior. Used as a second ranker so hybrid fusion is not Jaccard-only.
+ * Robertson/Sparck Jones BM25 (k1=1.2, b=0.75). Called with two arguments it keeps the collection-free IDF prior it
+ * always had. `stats` gives it the real collection: the average document length and, per term, how many documents
+ * hold it out of how many (`docs`), so a rare word outranks a word every row holds.
  */
-export function bm25Lite(queryTerms: string[], docTerms: string[], avgDl = 40): number {
+export type Bm25Stats = { avgDl: number; docs: number; df: ReadonlyMap<string, number> };
+
+export function bm25Lite(
+  queryTerms: string[],
+  docTerms: string[],
+  avgDl = 40,
+  stats?: Bm25Stats,
+): number {
   if (!queryTerms.length || !docTerms.length) return 0;
   const tf = new Map<string, number>();
   for (const term of docTerms) tf.set(term, (tf.get(term) ?? 0) + 1);
   const dl = docTerms.length;
+  const average = stats?.avgDl ?? avgDl;
   const k1 = 1.2;
   const b = 0.75;
   let score = 0;
   for (const term of new Set(queryTerms)) {
     const freq = tf.get(term) ?? 0;
     if (!freq) continue;
-    const idf = Math.log(1 + 1.5);
-    score += idf * ((freq * (k1 + 1)) / (freq + k1 * (1 - b + b * (dl / Math.max(1, avgDl)))));
+    const idf = stats
+      ? Math.log(
+          1 + (stats.docs - (stats.df.get(term) ?? 1) + 0.5) / ((stats.df.get(term) ?? 1) + 0.5),
+        )
+      : Math.log(1 + 1.5);
+    score += idf * ((freq * (k1 + 1)) / (freq + k1 * (1 - b + b * (dl / Math.max(1, average)))));
   }
   return score;
+}
+
+/** Collection statistics for `bm25Lite` from the term lists of a pool. */
+export function bm25Stats(docs: string[][]): Bm25Stats {
+  const df = new Map<string, number>();
+  let total = 0;
+  for (const terms of docs) {
+    total += terms.length;
+    for (const term of new Set(terms)) df.set(term, (df.get(term) ?? 0) + 1);
+  }
+  return { avgDl: docs.length ? Math.max(1, total / docs.length) : 40, docs: docs.length, df };
 }
 
 /**

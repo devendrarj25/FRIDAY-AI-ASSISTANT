@@ -33,7 +33,7 @@ declare global {
       toggleMaximizeWindow?: () => void;
       openWindowSystemMenu?: () => void;
       /** The window's visibility from the main process: minimise, hide, restore, show, cover, sleep, lock. */
-      onAppVisibility?: (
+      onVisibility?: (
         cb: (
           payload:
             boolean | { active?: boolean; visible?: boolean; reason?: string; window?: string },

@@ -109,7 +109,7 @@ import {
   noteCommitment,
   persistAndResetConversation,
 } from "./brain/conversation-state";
-import { promisesIn } from "./brain/commitments";
+import { keepPromise, promisesIn } from "./brain/commitments";
 import { plainFailure } from "./brain/failure-text";
 import { noteObserve, observeBrain } from "./brain/observe";
 import { affect } from "./brain/affect";
@@ -1608,7 +1608,14 @@ class BrainStore {
         if (this.tryRepair(run, event.modelId ?? null)) return;
         // The answer was accepted: a run of corrections is over, and a promise in it is kept as a commitment.
         clearCorrectionStreak();
-        for (const promise of promisesIn(run.answer)) noteCommitment(promise);
+        for (const promise of promisesIn(run.answer)) {
+          noteCommitment(promise);
+          try {
+            keepPromise(promise);
+          } catch {
+            /* the commitment book never blocks an accepted answer */
+          }
+        }
         run.agents.forEach((agent) => {
           agent.state = "done";
           agent.output = run.answer;

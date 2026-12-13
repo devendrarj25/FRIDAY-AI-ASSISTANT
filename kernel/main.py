@@ -37,6 +37,8 @@ from companion import _PHONE_SENDER, CompanionStore, build_router, phone_broadca
 from db import Storage
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from http_contract import HealthBody, VersionBody, product_version
+from memory_mirror import MemoryMirror
+from memory_store import MemoryStore
 from planner import Planner
 from router import NO_TOOLS as router_no_tools
 from router import ModelRouter, describe_failure, is_local_model
@@ -95,6 +97,148 @@ storage = Storage(DB_PATH)
 # Create/upgrade the schema before anything reads from it.
 storage.migrate()
 memory = VectorMemory(VECTOR_PATH)
+
+# The durable SQLite copy of the desktop memory (<FRIDAY_ROOT>/memory/memory.sqlite3). Opened on the first call, so a
+# kernel that never receives a memstore.* request creates no file.
+_MEMSTORE: MemoryStore | None = None
+
+
+def memory_store() -> MemoryStore:
+    global _MEMSTORE
+    if _MEMSTORE is None:
+        base = Path(WORKSPACE_ROOT) if WORKSPACE_ROOT else DATA_DIR
+        _MEMSTORE = MemoryStore(base / "memory" / "memory.sqlite3", base / "backup" / "memory")
+    return _MEMSTORE
+
+
+# The people, commitments and runbooks tables (schema v2), one literal name per method so the allowlist can be checked.
+_MEMSTORE_TABLE_METHODS = frozenset(
+    {
+        "memstore.people.upsert",
+        "memstore.people.list",
+        "memstore.people.remove",
+        "memstore.commitments.upsert",
+        "memstore.commitments.list",
+        "memstore.commitments.remove",
+        "memstore.runbooks.upsert",
+        "memstore.runbooks.list",
+        "memstore.runbooks.remove",
+    }
+)
+
+
+def _memstore_call(method: str, params: dict) -> dict:
+    """`memstore.*` requests, run in a worker thread. The store serialises its own connection."""
+    store = memory_store()
+    rows = params.get("rows")
+    if method in _MEMSTORE_TABLE_METHODS:
+        parts = method.split(".")
+        table = parts[1]
+        if parts[2] == "upsert":
+            return store.v2_upsert(table, rows if isinstance(rows, list) else [])
+        if parts[2] == "list":
+            status = params.get("status")
+            return store.v2_list(table, status=str(status) if status else None, limit=int(params.get("limit") or 2000))
+        return store.v2_remove(table, [str(k) for k in params.get("ids") or []])
+    if method == "memstore.status":
+        return store.status(check=bool(params.get("check")))
+    if method == "memstore.upsert":
+        return store.upsert(rows if isinstance(rows, list) else [])
+    if method == "memstore.remove":
+        return store.remove(
+            [str(i) for i in params.get("ids") or []],
+            tombstone=bool(params.get("tombstone")),
+            fingerprints={str(k): str(v) for k, v in (params.get("fingerprints") or {}).items()},
+            reason=str(params.get("reason") or "forgotten"),
+        )
+    if method == "memstore.search":
+        return store.search(
+            str(params.get("query") or ""),
+            k=int(params.get("k") or 8),
+            tier=params.get("tier"),
+            scope=params.get("scope"),
+            kind=params.get("kind"),
+            sensitivity=params.get("sensitivity"),
+            project_id=params.get("projectId"),
+            at=params.get("at"),
+            prefix=params.get("prefix") is not False,
+            near=bool(params.get("near")),
+            timeout_ms=params.get("timeoutMs"),
+        )
+    if method == "memstore.export":
+        return store.export(offset=int(params.get("offset") or 0), limit=int(params.get("limit") or 2000))
+    if method == "memstore.rebuild":
+        return store.rebuild(
+            rows if isinstance(rows, list) else [],
+            from_json=bool(params.get("fromJson")),
+            tombstones=params.get("tombstones") if isinstance(params.get("tombstones"), list) else None,
+        )
+    if method == "memstore.verify_absent":
+        return store.verify_absent(params.get("ids") or [], params.get("fingerprints") or [])
+    if method == "memstore.backup":
+        return store.backup()
+    raise ValueError(f"unknown memory store method {method}")
+
+
+_MIRROR: MemoryMirror | None = None
+
+
+def memory_mirror() -> MemoryMirror:
+    global _MIRROR
+    if _MIRROR is None:
+        base = Path(WORKSPACE_ROOT) if WORKSPACE_ROOT else DATA_DIR
+        _MIRROR = MemoryMirror(base / "memory")
+    return _MIRROR
+
+
+def _mirror_rows(params: dict) -> list:
+    """The rows to render: the ones the desktop sent, else every row of the SQLite store (the database is the truth)."""
+    rows = params.get("rows")
+    if isinstance(rows, list):
+        return rows
+    store, offset, out = memory_store(), 0, []
+    while True:
+        page = store.export(offset=offset, limit=2000)
+        out += page["rows"]
+        offset += len(page["rows"])
+        if not page["rows"] or offset >= page["total"]:
+            return out
+
+
+def _memmirror_call(method: str, params: dict) -> dict:
+    """`memmirror.*` requests, run in a worker thread: the Markdown mirror of memory (kernel/memory_mirror.py)."""
+    mirror = memory_mirror()
+    notes = [str(n) for n in params.get("profileNotes") or []]
+    ids = [str(i) for i in params.get("ids") or []]
+    texts = [str(t) for t in params.get("texts") or []]
+    vault = bool(params.get("includeSensitive"))
+    if method == "memmirror.rebuild":
+        return mirror.rebuild(_mirror_rows(params), notes, include_sensitive=vault)
+    if method == "memmirror.status":
+        return mirror.status()
+    if method == "memmirror.export":
+        return mirror.export(_mirror_rows(params), notes, include_sensitive=vault)
+    if method == "memmirror.edits":
+        return mirror.edits()
+    if method == "memmirror.decide_edit":
+        return mirror.decide_edit(str(params.get("id") or ""), bool(params.get("approve")))
+    if method == "memmirror.imports":
+        return mirror.scan_imports() if params.get("scan") else mirror.imports()
+    if method == "memmirror.decide_import":
+        digest = params.get("digest")
+        return mirror.decide_import(
+            str(params.get("id") or ""),
+            bool(params.get("approve")),
+            digest if isinstance(digest, str) and digest else None,
+        )
+    if method == "memmirror.runbooks":
+        return mirror.write_runbooks(params.get("runbooks") if isinstance(params.get("runbooks"), list) else [])
+    if method == "memmirror.forget":
+        return mirror.forget(ids, texts)
+    if method == "memmirror.verify_absent":
+        return mirror.verify_absent(ids, texts)
+    raise ValueError(f"unknown memory mirror method {method}")
+
 
 router = ModelRouter(storage)
 
@@ -802,6 +946,7 @@ async def _collect_task(events, send) -> dict:
     task_id: str | None = None
     results: list = []
     pending: dict | None = None
+    existing: dict = {}
     error: str | None = None
     count = 0
     async for event in events:
@@ -809,7 +954,14 @@ async def _collect_task(events, send) -> dict:
         task_id = event.get("taskId") or task_id
         await send({"type": "task.event", "data": event})
         kind = event.get("type")
-        if kind == "approval-required":
+        if kind == "existing":
+            # The key already opened this task: report its real state (not the default `running`), done only if done.
+            state = str(event.get("state") or "running")
+            pending = event.get("pendingApproval") if isinstance(event.get("pendingApproval"), dict) else None
+            existing = {"existing": True, **{k: event[k] for k in ("executedSteps", "inFlight") if k in event}}
+            if isinstance(event.get("results"), list):
+                results = event["results"]
+        elif kind == "approval-required":
             state = "waiting-approval"
             pending = {
                 "stepId": event.get("stepId"),
@@ -829,6 +981,7 @@ async def _collect_task(events, send) -> dict:
             state = "failed"
             error = str(event.get("error") or "step failed")
     outcome: dict = {"done": state == "done", "state": state, "taskId": task_id, "results": results, "events": count}
+    outcome.update(existing)  # a repeated key: what already ran (rows with risk, titles, the step in flight)
     if pending is not None:
         outcome["pendingApproval"] = pending
     if error is not None:
@@ -1056,19 +1209,32 @@ async def dispatch(method: str, params: dict, send) -> dict:
         return {"ok": False, "error": last_error or "No configured model produced an answer."}
 
     if method == "task.run":
+        # The same idempotency key is the same task: a repeated run (a resumed graph step) starts nothing new.
+        idempotency_key = str(params.get("idempotency_key") or params.get("idempotencyKey") or "").strip() or None
+        existing = planner.existing_task(idempotency_key)
+        if existing is not None:
+            return {
+                "done": existing["state"] == "done",
+                "results": [],
+                "events": 0,
+                "existing": True,
+                **existing,
+            }
         return await _collect_task(
             planner.run(
                 params["goal"],
                 model_ids=params.get("modelIds"),
                 priority=int(params.get("priority", 0) or 0),
                 agent=params.get("agent"),
+                idempotency_key=idempotency_key,
             ),
             send,
         )
     if method == "task.approve":
         # Recording the decision and actually continuing the task are one
         # operation: the same task resumes from its persisted checkpoint.
-        decision = planner.approve(params["taskId"], params["stepId"], params.get("allow", True))
+        # `allow` must be an explicit true or false and `stepId` the step the task waits on (checked by the planner).
+        decision = planner.approve(params["taskId"], params.get("stepId"), params.get("allow"))
         if not decision.get("ok"):
             return decision
         outcome = await _collect_task(planner.resume(params["taskId"]), send)
@@ -1188,6 +1354,10 @@ async def dispatch(method: str, params: dict, send) -> dict:
         return {"ok": True, "removed": await memory.remove([str(i) for i in ids]), "backend": memory.backend}
     if method == "memory.reindex":
         return await memory.reindex()
+    if method.startswith("memstore."):
+        return await asyncio.to_thread(_memstore_call, method, params)
+    if method.startswith("memmirror."):
+        return await asyncio.to_thread(_memmirror_call, method, params)
     if method == "memory.status":
         return {"backend": memory.backend, "available": memory.available, "records": memory.count()}
     if method == "module.list":
@@ -1565,6 +1735,8 @@ async def _kernel_lifespan(_app: FastAPI):
         await asyncio.gather(sweeper, return_exceptions=True)
         # A normal stop leaves the clean mark that lets the next boot skip the full scan of a large database.
         await asyncio.to_thread(storage.mark_clean)
+        if _MEMSTORE is not None:
+            await asyncio.to_thread(_MEMSTORE.close)
 
 
 app.router.lifespan_context = _kernel_lifespan

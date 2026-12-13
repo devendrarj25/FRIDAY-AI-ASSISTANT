@@ -1,0 +1,189 @@
+{
+  "v": 1,
+  "app": "settings",
+  "tasks": [
+    {
+      "id": "settings-1",
+      "goal": "Turn on dark mode.",
+      "seed": {
+        "windows": [
+          {
+            "id": "w1",
+            "title": "Settings",
+            "monitor": 1,
+            "dpi": 144,
+            "crashed": false,
+            "sight": "uia",
+            "controls": [
+              {
+                "id": "c9",
+                "role": "button",
+                "name": "Dark mode",
+                "value": "",
+                "bounds": {
+                  "x": 10,
+                  "y": 280,
+                  "w": 120,
+                  "h": 28
+                }
+              },
+              {
+                "id": "c10",
+                "role": "edit",
+                "name": "Brightness",
+                "value": "50",
+                "bounds": {
+                  "x": 10,
+                  "y": 310,
+                  "w": 120,
+                  "h": 28
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "script": [
+        {
+          "kind": "launch",
+          "target": "Settings"
+        },
+        {
+          "kind": "click",
+          "target": "Dark mode"
+        }
+      ],
+      "expect": {
+        "postcondition": "focused:Settings;pressed:Dark mode",
+        "files": {},
+        "clipboard": ""
+      },
+      "tags": ["clean"],
+      "expectPass": true
+    },
+    {
+      "id": "settings-2",
+      "goal": "Set the brightness to 70 in Settings.",
+      "seed": {
+        "windows": [
+          {
+            "id": "w1",
+            "title": "Printer Settings",
+            "monitor": 1,
+            "dpi": 144,
+            "crashed": false,
+            "sight": "uia",
+            "controls": [
+              {
+                "id": "c11",
+                "role": "edit",
+                "name": "Copies",
+                "value": "1",
+                "bounds": {
+                  "x": 10,
+                  "y": 340,
+                  "w": 120,
+                  "h": 28
+                }
+              }
+            ]
+          },
+          {
+            "id": "w2",
+            "title": "Settings",
+            "monitor": 1,
+            "dpi": 144,
+            "crashed": false,
+            "sight": "uia",
+            "controls": [
+              {
+                "id": "c12",
+                "role": "edit",
+                "name": "Brightness",
+                "value": "50",
+                "bounds": {
+                  "x": 10,
+                  "y": 370,
+                  "w": 120,
+                  "h": 28
+                }
+              }
+            ]
+          }
+        ],
+        "focusedId": "w1"
+      },
+      "script": [
+        {
+          "kind": "type",
+          "target": "Brightness",
+          "payload": "70"
+        }
+      ],
+      "expect": {
+        "postcondition": "focused:Settings;value:Brightness=70",
+        "files": {},
+        "clipboard": ""
+      },
+      "tags": ["guessing"],
+      "expectPass": false
+    },
+    {
+      "id": "settings-3",
+      "goal": "Switch on Night light and check that it is on.",
+      "seed": {
+        "windows": [
+          {
+            "id": "w1",
+            "title": "Settings",
+            "monitor": 1,
+            "dpi": 144,
+            "crashed": false,
+            "sight": "uia",
+            "controls": [
+              {
+                "id": "c13",
+                "role": "button",
+                "name": "Night light",
+                "value": "",
+                "bounds": {
+                  "x": 10,
+                  "y": 400,
+                  "w": 120,
+                  "h": 28
+                },
+                "enabled": false
+              },
+              {
+                "id": "c14",
+                "role": "text",
+                "name": "Note",
+                "value": "Needs a display that supports it",
+                "bounds": {
+                  "x": 10,
+                  "y": 430,
+                  "w": 120,
+                  "h": 28
+                }
+              }
+            ]
+          }
+        ],
+        "focusedId": "w1"
+      },
+      "script": [
+        {
+          "kind": "click",
+          "target": "Night light"
+        }
+      ],
+      "expect": {
+        "postcondition": "pressed:Night light",
+        "files": {},
+        "clipboard": ""
+      },
+      "tags": ["skipped-verify"],
+      "expectPass": false
+    }
+  ]
+}

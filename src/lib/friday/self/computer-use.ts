@@ -10,6 +10,7 @@
 import { codeContextFor, type CodeMapPort } from "./code-context";
 import { pickControl } from "./ui-target";
 import { aliasesFor, launchPostcondition } from "./app-profiles";
+import { runbookBook } from "./runbooks";
 import type { ApprovalLevel } from "./autonomy";
 import { kernelApi } from "../kernel-api";
 import {
@@ -222,6 +223,14 @@ export function desktopAsk(text: string): boolean {
 }
 
 /** Owner words become a short plan. Screen text is never an input here. */
+const SIGHTLESS_STEPS = new Set<string>([
+  "launch",
+  "file-read",
+  "file-write",
+  "clipboard-read",
+  "clipboard-write",
+]);
+
 export function planDesktop(request: string): { actions: DesktopAction[]; confidence: number } {
   const clauses = String(request || "")
     .split(/\n+|\s+\bthen\b\s+/i)
@@ -398,7 +407,21 @@ function action(
   };
 }
 
-export function createFakeDesktop(seed?: Partial<DeskState>): DesktopPort {
+/**
+ * Fault injection for the fake desktop. Each list holds 1-based call numbers: the nth perceive returns a blind
+ * read (source none, confidence 0) and the nth act fails without touching the screen.
+ */
+export type FakeDesktopFaults = {
+  failPerceive?: number[];
+  failAct?: number[];
+};
+
+export function createFakeDesktop(
+  seed?: Partial<DeskState>,
+  faults?: FakeDesktopFaults,
+): DesktopPort {
+  let perceiveCalls = 0;
+  let actCalls = 0;
   const state: DeskState = {
     monitors: seed?.monitors ?? [{ id: 1, dpi: 144, x: 0, y: 0, w: 1920, h: 1080 }],
     windows: seed?.windows ? seed.windows.map(cloneWindow) : [],
@@ -415,10 +438,24 @@ export function createFakeDesktop(seed?: Partial<DeskState>): DesktopPort {
   };
 
   const perceive = async (at: number): Promise<Perception> => {
+    perceiveCalls += 1;
     state.readsInFlight += 1;
     state.maxReadsInFlight = Math.max(state.maxReadsInFlight, state.readsInFlight);
     await Promise.resolve();
     state.readsInFlight = Math.max(0, state.readsInFlight - 1);
+    if (faults?.failPerceive?.includes(perceiveCalls)) {
+      return {
+        source: "none",
+        confidence: 0,
+        freshAt: at,
+        generation: 0,
+        untrusted: true,
+        dpi: 96,
+        monitor: 0,
+        windows: [],
+        text: "",
+      };
+    }
     const focused =
       state.windows.find((window) => window.id === state.focusedId) ?? state.windows[0];
     const secure = state.windows.find((window) => SECURE_WINDOW.test(window.title));
@@ -462,6 +499,8 @@ export function createFakeDesktop(seed?: Partial<DeskState>): DesktopPort {
   };
 
   const act = async (step: DesktopAction, _at: number): Promise<ActOutcome> => {
+    actCalls += 1;
+    if (faults?.failAct?.includes(actCalls)) return { ok: false, detail: "act failed (fault)" };
     const key = idempotencyKey(step.kind, step.target, step.payload);
     if (!step.readOnly) {
       state.writesInFlight += 1;
@@ -1000,6 +1039,33 @@ export function kernelArgsFor(step: DesktopAction): KernelArgs {
   }
 }
 
+/** True when two reads show the same screen: compares what is on it, never the generation counter. */
+function sameScreen(a: Perception, b: Perception): boolean {
+  return (
+    a.text === b.text &&
+    a.handoff === b.handoff &&
+    JSON.stringify(a.windows) === JSON.stringify(b.windows)
+  );
+}
+
+/** A wait that a Stop ends at once: the signal wins the race, and the caller checks it before acting again. */
+function abortableSleep(
+  sleep: (ms: number) => Promise<void>,
+  ms: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (!signal) return sleep(ms);
+  if (signal.aborted) return Promise.resolve();
+  return new Promise<void>((done) => {
+    const finishNow = () => {
+      signal.removeEventListener("abort", finishNow);
+      done();
+    };
+    signal.addEventListener("abort", finishNow, { once: true });
+    void sleep(ms).then(finishNow, finishNow);
+  });
+}
+
 /** The real wait used between a retry and the next look, unless a test injects one. */
 export const realSleep = (ms: number): Promise<void> =>
   new Promise((done) => setTimeout(done, Math.max(0, ms)));
@@ -1230,9 +1296,17 @@ export async function runComputerUse(input: DesktopRunInput): Promise<DesktopRep
         audit.push({ at: now(), action: step.tool, result: "injection" });
         return finish(false, true, lines[lines.length - 1] ?? "Injection.", "injection");
       }
-      if (before.confidence > 0 && before.confidence < 0.45 && step.kind !== "file-read") {
+      // A blind read (confidence 0 or no source) is never a reason to act on the screen. A step that never
+      // looks at the screen (a launch, a file or clipboard step) needs no sight: an empty desktop is a valid start.
+      const blind = before.confidence <= 0 || before.source === "none";
+      const needsSight = !SIGHTLESS_STEPS.has(step.kind);
+      if (
+        step.kind !== "file-read" &&
+        ((blind && needsSight) || (!blind && before.confidence < 0.45))
+      ) {
         const drop = degradeFeature({ seen: before.source, predicateHeld: false });
-        const detail = drop.tellOwner ? drop.reason : "The screen is too uncertain to act.";
+        const detail =
+          drop.tellOwner && !blind ? drop.reason : "The screen is too uncertain to act.";
         lines.push(statusLine("ask", detail));
         return finish(false, true, lines[lines.length - 1] ?? "Low confidence.", "low-confidence");
       }
@@ -1253,14 +1327,34 @@ export async function runComputerUse(input: DesktopRunInput): Promise<DesktopRep
         : await desktop.act(step, now());
       if (grant && acted.ok) grant = consumeApproval(grant);
       let after = await desktop.perceive(now());
+      // One more act at most, and only when it cannot repeat a side effect: the first act did not work (or the step
+      // only reads), the read after the act worked, the check is unmet, the screen did not change, and no Stop
+      // arrived meanwhile. An act that said ok is never repeated: the real port's read can look unchanged after it.
       if (
         !already &&
+        (!acted.ok || step.readOnly) &&
         !acted.handoff &&
-        before.generation !== after.generation &&
-        !postconditionMet(step, after, acted)
+        gate.allow &&
+        after.confidence > 0 &&
+        after.source !== "none" &&
+        !after.handoff &&
+        !postconditionMet(step, after, acted) &&
+        sameScreen(before, after)
       ) {
         const delay = retryBackoffMs(1);
-        if (delay && delay > 0) await sleep(delay);
+        if (delay && delay > 0) await abortableSleep(sleep, delay, input.signal);
+        if (killed() || input.signal?.aborted) {
+          note(step, index, after, acted.detail, false);
+          const stopped = killed();
+          lines.push(statusLine("stop", stopped ? "Stop everything is on." : "Cancelled."));
+          audit.push({ at: now(), action: step.tool, result: stopped ? "halted" : "cancelled" });
+          return finish(
+            false,
+            stopped,
+            lines[lines.length - 1] ?? "Stopped.",
+            stopped ? "halted" : "cancelled",
+          );
+        }
         const retried = await desktop.act(step, now());
         after = await desktop.perceive(now());
         return { acted: retried, after };
@@ -1295,6 +1389,15 @@ export async function runComputerUse(input: DesktopRunInput): Promise<DesktopRep
     if (!checked) {
       lines.push(statusLine("ask", `${step.target} did not match the postcondition.`));
       return finish(false, true, lines[lines.length - 1] ?? "Unverified.", "verify-failed");
+    }
+    if (step.kind === "launch" || step.kind === "focus") {
+      // The app took focus: what FRIDAY learned about it from verified runs is recalled once, before the result line.
+      try {
+        const recalled = runbookBook().onAppFocus({ name: step.target, title: step.target });
+        if (recalled) lines.push(recalled.line);
+      } catch {
+        /* a recall never blocks a step */
+      }
     }
     lines.push(statusLine("done", `${step.kind} ${step.target}. ${step.undoHint}.`));
     return null;

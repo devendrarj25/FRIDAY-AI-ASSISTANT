@@ -54,3 +54,31 @@ describe("countableNow", () => {
     expect(lines.join("\n")).toContain("1 item open");
   });
 });
+
+describe("countableNow places a notice that carries no stage by its category", () => {
+  const voice = (id: string) => ({
+    id,
+    kind: "voice",
+    label: id,
+    reason: "not downloaded",
+    state: "notice",
+    at: before,
+  });
+  const items = [voice("voice:hindi-ear"), voice("voice:whisper-model")];
+
+  it("leaves a stage-less voice item of an earlier run out of the count at steps 3 and 4", () => {
+    expect(notices.countableNow(items, env("3"))).toHaveLength(0);
+    expect(notices.countableNow(items, env("4"))).toHaveLength(0);
+    expect(
+      notices.summaryLines(items, { env: { ...env("3"), FRIDAY_SUMMARY_OWNER: "setup" } }),
+    ).toEqual([]);
+  });
+
+  it("counts it at its own step, when this run recorded it, and keeps a later item the category cannot place at the end", () => {
+    expect(notices.countableNow(items, env("8"))).toHaveLength(2);
+    expect(
+      notices.countableNow([{ ...voice("voice:hindi-ear"), at: after }], env("3")),
+    ).toHaveLength(1);
+    expect(notices.countableNow([{ ...voice("voice:x"), stage: 3 }], env("3"))).toHaveLength(1);
+  });
+});

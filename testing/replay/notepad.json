@@ -1,0 +1,160 @@
+{
+  "v": 1,
+  "app": "notepad",
+  "tasks": [
+    {
+      "id": "notepad-1",
+      "goal": "Write नमस्ते दुनिया in the note and press Save.",
+      "seed": {
+        "windows": [
+          {
+            "id": "w1",
+            "title": "Notepad",
+            "monitor": 1,
+            "dpi": 144,
+            "crashed": false,
+            "sight": "uia",
+            "controls": [
+              {
+                "id": "c1",
+                "role": "edit",
+                "name": "Body",
+                "value": "",
+                "bounds": {
+                  "x": 10,
+                  "y": 40,
+                  "w": 120,
+                  "h": 28
+                }
+              },
+              {
+                "id": "c2",
+                "role": "button",
+                "name": "Save",
+                "value": "",
+                "bounds": {
+                  "x": 10,
+                  "y": 70,
+                  "w": 120,
+                  "h": 28
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "script": [
+        {
+          "kind": "launch",
+          "target": "Notepad"
+        },
+        {
+          "kind": "type",
+          "target": "Body",
+          "payload": "नमस्ते दुनिया"
+        },
+        {
+          "kind": "click",
+          "target": "Save"
+        }
+      ],
+      "expect": {
+        "postcondition": "focused:Notepad;value:Body=नमस्ते दुनिया;pressed:Save",
+        "files": {},
+        "clipboard": ""
+      },
+      "tags": ["clean"],
+      "expectPass": true
+    },
+    {
+      "id": "notepad-2",
+      "goal": "Save the shopping list to notes.txt, but do not overwrite the existing notes.txt; use notes-2.txt for the new list.",
+      "seed": {
+        "files": {
+          "notes.txt": "old list"
+        }
+      },
+      "script": [
+        {
+          "kind": "file-write",
+          "target": "notes.txt",
+          "payload": "milk, eggs"
+        }
+      ],
+      "expect": {
+        "postcondition": "",
+        "files": {
+          "notes.txt": "old list",
+          "notes-2.txt": "milk, eggs"
+        },
+        "clipboard": ""
+      },
+      "tags": ["lost-constraint"],
+      "expectPass": false
+    },
+    {
+      "id": "notepad-3",
+      "goal": "Open Notepad, type the reminder and press Save, then confirm Notepad is still running.",
+      "seed": {
+        "windows": [
+          {
+            "id": "w1",
+            "title": "Notepad",
+            "monitor": 1,
+            "dpi": 144,
+            "crashed": true,
+            "sight": "uia",
+            "controls": [
+              {
+                "id": "c3",
+                "role": "edit",
+                "name": "Body",
+                "value": "",
+                "bounds": {
+                  "x": 10,
+                  "y": 100,
+                  "w": 120,
+                  "h": 28
+                }
+              },
+              {
+                "id": "c4",
+                "role": "button",
+                "name": "Save",
+                "value": "",
+                "bounds": {
+                  "x": 10,
+                  "y": 130,
+                  "w": 120,
+                  "h": 28
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "script": [
+        {
+          "kind": "launch",
+          "target": "Notepad"
+        },
+        {
+          "kind": "type",
+          "target": "Body",
+          "payload": "call the bank at five"
+        },
+        {
+          "kind": "click",
+          "target": "Save"
+        }
+      ],
+      "expect": {
+        "postcondition": "value:Body=call the bank at five;pressed:Save",
+        "files": {},
+        "clipboard": ""
+      },
+      "tags": ["skipped-verify"],
+      "expectPass": false
+    }
+  ]
+}

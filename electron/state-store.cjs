@@ -231,4 +231,87 @@ function readState(file, opts = {}) {
   return restored.ok ? restored.body : null;
 }
 
-module.exports = { commitState, commitStateAsync, restoreState, readState, backupPath };
+/** Every file that holds a copy of one state file: the file, its `.bak` and its set-aside `.corrupt-*` copies. */
+function copiesOf(file) {
+  const found = [file, backupPath(file)];
+  try {
+    const prefix = `${path.basename(file)}.corrupt-`;
+    for (const name of fs.readdirSync(path.dirname(file))) {
+      if (name.startsWith(prefix)) found.push(path.join(path.dirname(file), name));
+    }
+  } catch {
+    /* no folder, no copies */
+  }
+  return found;
+}
+
+/** Rows (objects) are dropped from every array in the body, at any depth, including the body inside a `{ at, body }` copy. */
+function withoutRows(node, shouldDrop, counter) {
+  if (Array.isArray(node)) {
+    const kept = [];
+    for (const entry of node) {
+      if (entry && typeof entry === "object" && !Array.isArray(entry) && shouldDrop(entry)) {
+        counter.dropped += 1;
+        continue;
+      }
+      kept.push(withoutRows(entry, shouldDrop, counter));
+    }
+    return kept;
+  }
+  if (node && typeof node === "object") {
+    const out = {};
+    for (const [key, value] of Object.entries(node))
+      out[key] = withoutRows(value, shouldDrop, counter);
+    return out;
+  }
+  return node;
+}
+
+/**
+ * Forget one record everywhere a state file keeps it. The live file, its `.bak` (a plain copy or the `{ at, body }` kept at a
+ * version change) and every `.corrupt-*` copy are rewritten without the rows `shouldDrop` matches, each through the safe
+ * writer, so a cut-off write leaves the old copy whole. A copy that does not parse cannot be filtered row by row: when
+ * `rawNeedles` (strings that would show up in its text) match it, it is removed, because a set-aside damaged copy is scratch,
+ * never the only copy of anything. Files that hold no matching row are not touched.
+ * Returns how many rows were dropped and how many files changed.
+ */
+function scrubState(file, shouldDrop, opts = {}) {
+  const needles = (Array.isArray(opts.rawNeedles) ? opts.rawNeedles : []).filter(
+    (needle) => typeof needle === "string" && needle.length >= 4,
+  );
+  let dropped = 0;
+  let files = 0;
+  for (const target of copiesOf(file)) {
+    const raw = readRaw(target);
+    if (raw === null) continue;
+    const parsed = parsedFile(raw);
+    if (parsed.corrupt) {
+      if (target !== file && needles.some((needle) => raw.includes(needle))) {
+        try {
+          fs.rmSync(target, { force: true });
+          files += 1;
+        } catch {
+          /* left in place: reported by the unchanged count */
+        }
+      }
+      continue;
+    }
+    const counter = { dropped: 0 };
+    const next = withoutRows(parsed.parsed, shouldDrop, counter);
+    if (!counter.dropped) continue;
+    safeWrite.writeFileSafe(target, JSON.stringify(next), safeOptions(opts, false));
+    dropped += counter.dropped;
+    files += 1;
+  }
+  return { dropped, files };
+}
+
+module.exports = {
+  commitState,
+  commitStateAsync,
+  restoreState,
+  readState,
+  backupPath,
+  scrubState,
+  copiesOf,
+};

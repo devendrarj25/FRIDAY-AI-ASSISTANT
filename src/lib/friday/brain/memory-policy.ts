@@ -6,13 +6,27 @@
  */
 
 import type { MemoryItem, MemoryTier } from "../self/memory-engine";
-import { meaningsDisagree, memoryContentTokens, tokenJaccard } from "../self/memory-engine";
-import { shouldRememberChats } from "../settings-runtime";
+import {
+  defaultTierForKind,
+  meaningsDisagree,
+  memoryContentTokens,
+  tokenJaccard,
+} from "../self/memory-engine";
+import { shouldRememberChats, shouldStayOffRecord } from "../settings-runtime";
+import { autonomy, type ApprovalLevel } from "../self/autonomy";
+import { hasCue } from "../self/memory-cues";
+import type { MemoryCandidate } from "./memory-extract";
 import markerTable from "../../../../config/sensitive-markers.json";
 
 export { meaningsDisagree };
 
 const CHATTER = /^(hi|hello|hey|thanks|thank you|ok|okay|yes|no|hmm+|lol)\b/i;
+/** Hinglish and Devanagari acknowledgements: chatter only when they are the whole line ("haan ji", "theek hai"). */
+const HINGLISH_CHATTER = new RegExp(
+  `^(?:haan|haanji|ji|ji haan|nahi|nahin|theek hai|thik hai|achha|accha|shukriya|dhanyavad|dhanyawad|bas|chalo|hmm+|\u0939\u093e\u0901|\u0939\u093e\u0902|\u091c\u0940|\u0928\u0939\u0940\u0902|\u0920\u0940\u0915 \u0939\u0948|\u0905\u091a\u094d\u091b\u093e|\u0936\u0941\u0915\u094d\u0930\u093f\u092f\u093e|\u0927\u0928\u094d\u092f\u0935\u093e\u0926)[\\s.!,]*$`,
+  "iu",
+);
+const isChatter = (text: string): boolean => CHATTER.test(text) || HINGLISH_CHATTER.test(text);
 
 /**
  * A row pattern may hold {{name}} placeholders: {{words.list}} is a word list of the table joined
@@ -162,7 +176,71 @@ export type MemoryVerdict = {
   reason: string;
 };
 
+/**
+ * What the owner's Learning settings allow. Learning off keeps automatic learning out of memory; "verified only"
+ * keeps an unverified outcome from being promoted past an episode. The owner's own words (`owner` true, or left
+ * unset) are never held back by either: telling FRIDAY something is not automatic learning.
+ */
+function learningAllows(input: { ok?: boolean; sourced?: boolean; owner?: boolean }): {
+  allowed: boolean;
+  cap: MemoryTier | null;
+} {
+  if (input.owner !== false) return { allowed: true, cap: null };
+  let settings: { learningEnabled?: boolean; learnVerifiedOnly?: boolean };
+  try {
+    settings = autonomy.getSnapshot();
+  } catch {
+    return { allowed: true, cap: null };
+  }
+  if (settings.learningEnabled === false) return { allowed: false, cap: null };
+  const verified = input.ok === true || input.sourced === true;
+  if (settings.learnVerifiedOnly !== false && !verified) return { allowed: true, cap: "episodic" };
+  return { allowed: true, cap: null };
+}
+
+const DURABLE: MemoryTier[] = ["semantic", "permanent"];
+
 export function considerMemory(input: {
+  text: string;
+  title?: string;
+  ok?: boolean;
+  kind?: string;
+  sourced?: boolean;
+  /** False for automatic learning (an inferred line, an unverified outcome); unset means the owner said it. */
+  owner?: boolean;
+  /** The owner asked for exactly this to be remembered ("remember that ..."): worth keeping whatever its length. */
+  explicit?: boolean;
+}): MemoryVerdict {
+  const verdict = considerMemoryBase(input);
+  if (!verdict.keep && input.explicit && verdict.reason === "working context only") {
+    return {
+      keep: true,
+      importance: 0.8,
+      confidence: 0.9,
+      tier: "semantic",
+      reason: "the owner asked to remember this",
+    };
+  }
+  if (!verdict.keep) return verdict;
+  const rule = learningAllows(input);
+  if (!rule.allowed) {
+    return {
+      ...verdict,
+      keep: false,
+      reason: "learning is switched off in Settings (Autonomy, Learning)",
+    };
+  }
+  if (rule.cap && DURABLE.includes(verdict.tier)) {
+    return {
+      ...verdict,
+      tier: rule.cap,
+      reason: `${verdict.reason} (unverified: kept as an episode, Settings keeps learning to verified results)`,
+    };
+  }
+  return verdict;
+}
+
+function considerMemoryBase(input: {
   text: string;
   title?: string;
   ok?: boolean;
@@ -170,7 +248,7 @@ export function considerMemory(input: {
   sourced?: boolean;
 }): MemoryVerdict {
   const text = String(input.text || "").trim();
-  if (!text || CHATTER.test(text) || text.length < 12) {
+  if (!text || isChatter(text) || text.length < 12) {
     return {
       keep: false,
       importance: 0.05,
@@ -215,13 +293,10 @@ export function considerMemory(input: {
       reason: "failed attempt — keep briefly so the next try can avoid it",
     };
   }
+  // English standing words here; the Hinglish and Devanagari ones (hamesha, kabhi nahi, pasand, mera naam, yaad rakh)
+  // are the "durable" list of config/memory-cues.json, the one table the memory write path reads.
   const important =
-    /\b(prefer|always|never|root|owner|remember)\b/i.test(text) ||
-    /\b(hamesha|kabhi nahi|yaad rakh\w*|pasand)\b/i.test(text) ||
-    // Devanagari cues as escapes (this file keeps no Devanagari literal): always, never, remember, like, my name.
-    /\u0939\u092e\u0947\u0936\u093e|\u0915\u092d\u0940 \u0928\u0939\u0940\u0902|\u092f\u093e\u0926 \u0930\u0916|\u092a\u0938\u0902\u0926|\u092e\u0947\u0930\u093e \u0928\u093e\u092e/.test(
-      text,
-    );
+    /\b(prefer|always|never|root|owner|remember)\b/i.test(text) || hasCue("durable", text);
   return {
     keep: text.length > 40 || important,
     importance: important ? 0.75 : 0.4,
@@ -369,4 +444,129 @@ export function redactForExport<
       ageMs: at > 0 ? Math.max(0, now - at) : null,
     };
   });
+}
+
+/* ------------------------------------------------------------- write gate */
+
+export type WriteAction = "store" | "ask" | "refuse";
+
+/** What the gate needs besides the candidate. Anything left out is read from Settings (the autonomy snapshot). */
+export type WriteGateState = {
+  /** The owner's dial: strict is "Ask every time", balanced and trusted are "Balanced", full is "Full autonomy". */
+  dial?: ApprovalLevel;
+  /** Incognito: nothing is remembered. */
+  incognito?: boolean;
+  learningEnabled?: boolean;
+  learnVerifiedOnly?: boolean;
+  rememberChats?: boolean;
+  /** The owner has just said yes to this exact fact (a staged "remember that", an approved proposal). */
+  confirmed?: boolean;
+  /** The words came from outside the owner (a page, the screen, a mail, a tool). */
+  tainted?: boolean;
+  /** The desktop vault can seal a sensitive row. Without it a sensitive fact is refused. */
+  vaultReady?: boolean;
+};
+
+export type WriteVerdict = {
+  action: WriteAction;
+  reason: string;
+  /** The tier the row is written to when the action is store (or once the owner says yes to an ask). */
+  tier: MemoryTier;
+  /** What to ask the owner when the action is ask. */
+  question?: string;
+};
+
+function settingsOf(): {
+  dial: ApprovalLevel;
+  incognito: boolean;
+  learningEnabled: boolean;
+  learnVerifiedOnly: boolean;
+} {
+  try {
+    const snap = autonomy.getSnapshot() as {
+      approvalLevel?: ApprovalLevel;
+      learningEnabled?: boolean;
+      learnVerifiedOnly?: boolean;
+      memoryIncognito?: boolean;
+    };
+    return {
+      dial: snap.approvalLevel ?? "balanced",
+      incognito: snap.memoryIncognito === true || shouldStayOffRecord(),
+      learningEnabled: snap.learningEnabled !== false,
+      learnVerifiedOnly: snap.learnVerifiedOnly !== false,
+    };
+  } catch {
+    return { dial: "balanced", incognito: false, learningEnabled: true, learnVerifiedOnly: true };
+  }
+}
+
+/**
+ * Decide what happens to one candidate fact before it is written. The order is fixed:
+ * refuse (incognito, paused memory, credential-like text, words from outside, a one-off task nobody asked to keep,
+ * learning switched off for a guess, a guessed sensitive fact), then the owner's yes, then the dial:
+ * Ask every time confirms each; Balanced stores what the owner asked for or stated plainly and asks for a guess, a
+ * sensitive fact or a weak read ("main yeh yaad rakhun?"); Full stores everything that was not refused.
+ * A guessed sensitive fact (health, religion, politics, sexuality, money, identity) is refused on every dial.
+ */
+export function gateWrite(candidate: MemoryCandidate, state: WriteGateState = {}): WriteVerdict {
+  const settings = settingsOf();
+  const dial = state.dial ?? settings.dial;
+  const kept: MemoryTier = candidate.durability === "one-off" ? "temporary" : "working";
+  const refuse = (reason: string): WriteVerdict => ({ action: "refuse", reason, tier: kept });
+
+  if (state.incognito ?? settings.incognito) return refuse("incognito: nothing is remembered");
+  if (!(state.rememberChats ?? shouldRememberChats())) {
+    return refuse("conversation memory is paused in Settings");
+  }
+  if (looksSensitive(candidate.text) || looksSensitive(candidate.title)) {
+    return refuse("sensitive credential-like text is never stored as memory");
+  }
+  if (state.tainted) return refuse("words from outside the owner are an episode, never a fact");
+  if (candidate.durability === "one-off" && !candidate.explicit) {
+    return refuse("a task for now, not a fact to keep");
+  }
+  if (candidate.inferred && !(state.learningEnabled ?? settings.learningEnabled)) {
+    return refuse("learning is switched off in Settings (Autonomy, Learning)");
+  }
+  if (candidate.inferred && candidate.sensitivity === "sensitive") {
+    return refuse("sensitive attributes are not inferred");
+  }
+  if (candidate.sensitivity === "sensitive" && !(state.vaultReady ?? true)) {
+    return refuse("secure storage is unavailable, so a sensitive fact is not stored");
+  }
+
+  let tier: MemoryTier =
+    candidate.durability === "one-off" ? "temporary" : defaultTierForKind(candidate.kind);
+  // An unverified guess stays an episode when Settings keeps learning to verified results.
+  if (candidate.inferred && (state.learnVerifiedOnly ?? settings.learnVerifiedOnly)) {
+    if (tier === "semantic" || tier === "permanent") tier = "episodic";
+  }
+  const ask = (reason: string): WriteVerdict => ({
+    action: "ask",
+    reason,
+    tier,
+    question: `Main yeh yaad rakhun? "${candidate.text.slice(0, 160)}"`,
+  });
+
+  if (state.confirmed) return { action: "store", reason: "the owner said yes", tier };
+  if (dial === "strict") return ask("Ask every time is on");
+  if (dial === "full") return { action: "store", reason: "Full autonomy", tier };
+  // Balanced (and the step between): what the owner asked for or stated plainly, and is neither private nor weak.
+  if (candidate.inferred) return ask("a guess, not something the owner said");
+  if (candidate.sensitivity === "sensitive") return ask("a sensitive fact: asked first");
+  if (candidate.confidence < 0.6) return ask("a weak read: asked first");
+  return {
+    action: "store",
+    reason: candidate.explicit ? "the owner asked to remember this" : "the owner said this plainly",
+    tier,
+  };
+}
+
+/** Deleting or clearing memory is never done on a guess or by autonomy: the owner always decides. */
+export function gateDelete(action: "delete" | "clear"): WriteVerdict {
+  return {
+    action: "ask",
+    reason: `${action} always needs the owner`,
+    tier: "working",
+  };
 }

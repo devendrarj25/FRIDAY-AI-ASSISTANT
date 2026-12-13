@@ -60,12 +60,19 @@ function whereLabel(route?: string): string {
   return name;
 }
 
+function omitKey(map: Record<string, string>, key: string): Record<string, string> {
+  const { [key]: _dropped, ...rest } = map;
+  return rest;
+}
+
 export function NotificationCenter() {
   const state = useNotifications();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [asking, setAsking] = useState<string | null>(null);
+  // A failed Explain lives here only: it is never stored on the alert, so the same button asks again.
+  const [explainFailed, setExplainFailed] = useState<Record<string, string>>({});
   const box = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const bellRef = useRef<HTMLButtonElement>(null);
@@ -148,6 +155,7 @@ export function NotificationCenter() {
   const explain = useCallback(async (item: Notification) => {
     if (item.advice || !canAsk()) return;
     setAsking(item.id);
+    setExplainFailed((prev) => omitKey(prev, item.id));
     try {
       const result = await askVerified(
         [
@@ -167,10 +175,10 @@ export function NotificationCenter() {
       }
       notifications.attachAdvice(item.id, result.answer);
     } catch (error) {
-      notifications.attachAdvice(
-        item.id,
-        `I could not reach a model to explain this: ${(error as Error).message}`,
-      );
+      setExplainFailed((prev) => ({
+        ...prev,
+        [item.id]: `I could not reach a model to explain this: ${(error as Error).message}`,
+      }));
     } finally {
       setAsking(null);
     }
@@ -354,6 +362,11 @@ export function NotificationCenter() {
                           {item.advice ? (
                             <p className="mt-1 border-l border-accent/40 pl-2 text-note whitespace-pre-wrap text-accent/90">
                               {item.advice}
+                            </p>
+                          ) : null}
+                          {!item.advice && explainFailed[item.id] ? (
+                            <p className="mt-1 border-l border-accent/40 pl-2 text-note whitespace-pre-wrap text-accent/90">
+                              {explainFailed[item.id]}
                             </p>
                           ) : null}
                           {asking === item.id ? (

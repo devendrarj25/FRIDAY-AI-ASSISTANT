@@ -2064,6 +2064,61 @@ describe("a voice item the plan leaves out is skipped-by-plan, never a failure",
   });
 });
 
+describe("the announced download plan names only what will really be fetched", () => {
+  it("spare speech sizes the plan left out and moonshine already on disk are neither named nor counted", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "friday-plan-honest-"));
+    try {
+      const weights = require_(path.join(root, "electron/voice-weights.cjs"));
+      const set = weights.fileSets().find((row: { id: string }) => row.id === "moonshine-en");
+      for (const file of set.files) {
+        const at = path.join(dir, ...set.dir, file.file);
+        mkdirSync(path.dirname(at), { recursive: true });
+        writeFileSync(at, "");
+        truncateSync(at, file.bytes); // a sparse file of the pinned size: no disk is used
+      }
+      expect(weights.fileSetReady(dir, "moonshine-en")).toBe(true);
+      const lines: string[] = [];
+      const log = (line: string) => void lines.push(line);
+      const voicePlan = weights.voiceInstallPlan(
+        dir,
+        {
+          totalRamGb: 16,
+          freeRamGb: 8,
+          cpuThreads: 8,
+          gpu: { name: "GT 1030", vramGb: 2, source: "test", cudaRuntimeReady: true },
+        },
+        { exists: () => false },
+      );
+      const { DownloadBoard } = require_(path.join(root, "scripts/download-board.cjs"));
+      const ui = new DownloadBoard({ tty: false, log });
+      await prefetch.prefetch(dir, {
+        env: { ...quiet, FRIDAY_PREFETCH_MOONSHINE: "1", FRIDAY_PREFETCH_VOICE_BUDGET: "1" },
+        platform: "linux",
+        totalGb: 16,
+        policyRoot: dir,
+        log,
+        phases: new Set(["voice-models"]),
+        quietPlan: false,
+        core: false,
+        board: ui,
+        download: async () => ({ ok: true, source: "test", bytes: 1000 }),
+        thisPc: {
+          plan: { pc: {}, llama: { action: "skip" }, chat: { action: "none" }, packages: {} },
+          voicePlan,
+          facts: {},
+        },
+      });
+      const planLine = lines.find((line) => line.includes("download plan (")) ?? "";
+      expect(planLine).not.toMatch(/moonshine-en/);
+      // a size the plan left out is a row that finishes as skipped; it is not announced as a download
+      expect(planLine).not.toMatch(/stt-(tiny|base|medium|large-v3)\b/);
+      expect(ui.total().bytesTotal).toBeLessThan(500 * 1024 ** 2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("a renamed speech repository still downloads", () => {
   it("lists the renamed turbo repository as a second source and no other size gets one", () => {
     const jobs = prefetch.prefetchPlan(

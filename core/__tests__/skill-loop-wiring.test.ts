@@ -2,9 +2,9 @@
  * The skill loop is wired into the task graph: a verified run can teach a skill, the next similar
  * goal reuses it, and what happens then earns or costs the skill credit.
  */
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { memory } from "../../src/lib/friday/self/memory-engine";
-import { TaskGraphEngine } from "../../src/lib/friday/self/task-graph";
+import { configureTaskGraph, TaskGraphEngine } from "../../src/lib/friday/self/task-graph";
 import { allSkills, getSkill } from "../../src/lib/friday/self/skill-loop";
 
 const GOAL =
@@ -32,7 +32,12 @@ function engineWith(runner: "ok" | "fail" | "toggle", toggle = { fail: false }) 
 }
 
 beforeEach(() => {
+  configureTaskGraph({ retryDelayScale: 0 });
   memory.resetForTests();
+});
+
+afterEach(() => {
+  configureTaskGraph({ retryDelayScale: 1 });
 });
 
 describe("skills and the task graph", () => {

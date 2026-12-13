@@ -85,6 +85,55 @@ describe("pause, cancel and retry keep their wording and their partial file", ()
   }
 });
 
+describe("a long failure keeps its first word and a refused redirect has its own short line", () => {
+  const install = require_("../../electron/voice-install.cjs") as {
+    classifyDownloadError: (text: string) => { cause: string; line: string };
+  };
+  const NEW = "OpenVoiceOS-Model-Exports/ai4bharat-indicconformer-hi-onnx";
+
+  it("the 181-character resolver reason is not cut at its head", () => {
+    const reason =
+      "no official source gave an answer that fits (hf-file: huggingface.co answered 503 for /api/models/OpenVoiceOS/ai4bharat-indicconformer-hi-onnx; modelscope: no answer, huggingface.co answered 502)";
+    expect(reason.length).toBeGreaterThan(180);
+    const got = install.classifyDownloadError(reason);
+    expect(got.line.startsWith("no official source")).toBe(true);
+    expect(got.line).toContain("modelscope: no answer");
+    expect(got.line.endsWith("answered 502)")).toBe(true);
+  });
+
+  it("a text longer than the limit keeps its head, at a word, with an ellipsis", () => {
+    const long = `no official source gave an answer that fits ${"and then it went on for a long while ".repeat(12)}and ended here`;
+    const got = install.classifyDownloadError(long);
+    expect(got.line.length).toBeLessThanOrEqual(240);
+    expect(got.line.startsWith("no official source gave")).toBe(true);
+    expect(got.line.endsWith("...")).toBe(true);
+  });
+
+  it("a refused redirect says what happened, once, and is its own cause", () => {
+    for (const text of [
+      `no official source gave an answer that fits (hf-file: huggingface.co sent the request on to another project (/api/models/${NEW}))`,
+      "huggingface.co sent the request on to cdn.example.org, which is not an allowed host",
+      "huggingface.co sent the request on to a non-https address",
+    ]) {
+      const got = install.classifyDownloadError(text);
+      expect(got.cause).toBe("redirect");
+      expect(got.line).toBe(
+        "the model host sent the request on to another repository; FRIDAY does not follow it (a newer FRIDAY knows the new name)",
+      );
+    }
+  });
+
+  it("the connection-failed line keeps the tail (the system code) and cuts at a word with an ellipsis", () => {
+    const head = "Systran/faster-whisper-small: model.bin ".repeat(8);
+    const got = install.classifyDownloadError(`${head}fetch failed`);
+    expect(got.cause).toBe("network");
+    expect(got.line).toContain("fetch failed");
+    expect(got.line).toMatch(
+      /^The connection failed \(\.\.\.(Systran\/faster-whisper-small:|model\.bin) /,
+    );
+  });
+});
+
 describe("a file is verified before it replaces a working one", () => {
   it("keeps the working file when the new bytes fail their SHA-256", async () => {
     const body = Buffer.from("not-the-pinned-bytes");

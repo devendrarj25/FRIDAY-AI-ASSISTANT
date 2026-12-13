@@ -127,6 +127,8 @@ npm run build:win
 | **Public / private repo**  | A public GitHub repository can be read by anyone. A private one needs the owner's own token (see [12.1](#121-from-inside-the-app-the-normal-way)).                                                                                |
 | **Test build vs release**  | A **local build** is the EXE you pack yourself. **FRIDAY Test Build** and **FRIDAY Release** are GitHub workflows the owner runs; a test build is never a stable release ([section 5.9](#59-test-build-versus-official-release)). |
 
+An item that only installs later (a model FRIDAY downloads from Install Manager / Models) is counted as `LATER` in the setup, Doctor and build counts, not as open, and is listed below them; a refused download that fails the same way every time is not repeated by Doctor in the same run. Unverified on Windows.
+
 ## 3. Before you start
 
 ### 3.1 The floor and the rest

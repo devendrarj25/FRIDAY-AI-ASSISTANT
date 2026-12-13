@@ -42,6 +42,12 @@ import {
   clearUserDetails,
 } from "./user-profile";
 import { memory } from "../self/memory-engine";
+import { admitMemory, purgeMemory } from "./memory-fabric";
+import { forgetOwner } from "../owner-model";
+import { recordEpisode } from "./memory-capture";
+import { extractExplicit } from "./memory-extract";
+import { gateWrite } from "./memory-policy";
+import { memoryVaultReady, primeMemoryVault } from "../self/memory-vault";
 import { identity, type ReplyLanguage, type ReplyTone, type ResponseStyle } from "./identity";
 import { looksLikeCorrection } from "./intent-engine";
 import { looksLikeLibraryTeach } from "../library-logic";
@@ -261,7 +267,11 @@ const snapshot = () => {
   }
 };
 
-function rememberUserFact(title: string, text: string): void {
+/**
+ * The owner's facts about themselves are tagged `user-profile`, so "forget everything about me" can find every row.
+ * `reteach` is for text the owner just said on purpose: it lifts the refusal of a sentence they forgot earlier.
+ */
+function rememberUserFact(title: string, text: string, reteach = false): void {
   memory.remember({
     tier: "semantic",
     kind: "preference",
@@ -270,7 +280,21 @@ function rememberUserFact(title: string, text: string): void {
     tags: ["preference", "user-profile"],
     source: "settings-intent",
     confidence: 0.9,
+    ...(reteach ? { reteach: true } : {}),
   });
+}
+
+/** Forgets every memory row about the owner (tag `user-profile`) in every store, with its saved copies. */
+function purgeUserProfileMemory(keepAddress = false): void {
+  const ids = memory
+    .getSnapshot()
+    .items.filter(
+      (item) =>
+        item.tags.includes("user-profile") &&
+        !(keepAddress && item.title === "How to address the user"),
+    )
+    .map((item) => item.id);
+  if (ids.length) purgeMemory(ids);
 }
 
 function rememberAddressPreference(): void {
@@ -651,7 +675,7 @@ export function readSettingsIntent(
         to: next,
         apply: async () => {
           userProfile.update({ occupation: next });
-          rememberUserFact("User work", `Works as ${next}.`);
+          rememberUserFact("User work", `Works as ${next}.`, true);
         },
       });
     }
@@ -675,7 +699,7 @@ export function readSettingsIntent(
       to: nextLocation,
       apply: async () => {
         userProfile.update({ location: nextLocation });
-        rememberUserFact("User location", `Based in ${nextLocation}.`);
+        rememberUserFact("User location", `Based in ${nextLocation}.`, true);
       },
     });
   }
@@ -693,7 +717,7 @@ export function readSettingsIntent(
         to: next,
         apply: async () => {
           userProfile.update({ languages: next });
-          rememberUserFact("User languages", `Speaks ${next}.`);
+          rememberUserFact("User languages", `Speaks ${next}.`, true);
         },
       });
     }
@@ -712,7 +736,7 @@ export function readSettingsIntent(
         to: next.slice(0, 80),
         apply: async () => {
           userProfile.update({ about: next });
-          rememberUserFact("About the user", next);
+          rememberUserFact("About the user", next, true);
         },
       });
     }
@@ -724,7 +748,8 @@ export function readSettingsIntent(
   if (
     rememberThat?.[1] &&
     !/\bconversations?\b/i.test(rememberThat[1]) &&
-    !looksLikeLibraryTeach(text)
+    // "yaad rakhna ki <fact>" names a fact; a bare "yaad rakhna" (with or without a file) is the Library's teach.
+    (!looksLikeLibraryTeach(text) || /^(?:please\s+)?yaad rakh(?:na|o)?\s+ki\s+\S/i.test(text))
   ) {
     const fact = rememberThat[1].trim();
     if (fact) {
@@ -734,8 +759,52 @@ export function readSettingsIntent(
         from: userProfile.getSnapshot().notes || "(none)",
         to: fact.slice(0, 80),
         apply: async () => {
-          appendUserNotes(fact);
-          rememberUserFact("User standing note", fact);
+          // The fact is read first ("mera bhai Rahul hai" is brother = Rahul; "chai pasand nahi" a dislike), the sentence is
+          // kept as an episode so the fact is traceable, and the durable row goes in through admission (sensitive text, a
+          // paused memory and a refusal are honoured). The profile note is only a projection of it: it is not written
+          // when admission refused the text, and a private (sealed) fact never reaches the note every prompt carries.
+          const candidate = extractExplicit(fact);
+          const sensitive = candidate?.sensitivity === "sensitive";
+          // Only a private fact needs the vault; an ordinary one is written without waiting for anything.
+          if (sensitive && !memoryVaultReady()) await primeMemoryVault();
+          const verdict = candidate ? gateWrite(candidate, { confirmed: true }) : null;
+          if (verdict?.action === "refuse") return;
+          const episodeId = recordEpisode({
+            text: fact,
+            context: "remember-that",
+            sealed: sensitive,
+            reteach: true,
+          });
+          const admitted = admitMemory({
+            title: candidate?.predicate ? candidate.title : "User standing note",
+            text: candidate?.text ?? fact,
+            source: "teach",
+            verified: true,
+            tier: verdict?.tier ?? "semantic",
+            kind:
+              candidate?.kind ??
+              (/\b(prefer|always|never|pasand|hamesha)\b/i.test(fact) ? "preference" : "semantic"),
+            tags: ["user-profile", "preference"],
+            reteach: true,
+            explicit: true,
+            ...(candidate
+              ? {
+                  sensitivity: candidate.sensitivity,
+                  subject: candidate.subject,
+                  predicate: candidate.predicate,
+                  object: candidate.object,
+                  importance: candidate.importance,
+                  ...(candidate.validUntil !== undefined
+                    ? { validUntil: candidate.validUntil }
+                    : {}),
+                }
+              : {}),
+            ...(episodeId ? { relatedIds: [episodeId] } : {}),
+          });
+          if (sensitive || admitted.item?.sensitivity === "sensitive") return;
+          if (admitted.item || !/sensitive|paused|forgotten/i.test(admitted.reason)) {
+            appendUserNotes(fact);
+          }
         },
       });
     }
@@ -749,6 +818,9 @@ export function readSettingsIntent(
       to: "cleared",
       apply: async () => {
         clearUserDetails("all");
+        purgeUserProfileMemory();
+        // The goals, habits, people and names he told me are rows too.
+        forgetOwner("all");
       },
     });
   }
@@ -762,6 +834,8 @@ export function readSettingsIntent(
       to: "cleared details",
       apply: async () => {
         clearUserDetails("about");
+        purgeUserProfileMemory(true);
+        forgetOwner("all");
       },
     });
   }

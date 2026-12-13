@@ -2692,6 +2692,12 @@ function main(argv = process.argv.slice(2), deps = {}) {
         /* nothing recorded, nothing to clear */
       }
     });
+  // A kit that is built (kept or installed now) is settled under both ids: its own, and the one the environment check records
+  // an unbuilt kit under (other:training-kit-<name>), so step 11 never lists a kit step 10 just built.
+  const clearKit = (env) => {
+    clear(noticeId(env));
+    clear(`other:training-kit-${env.name}`);
+  };
   const fail = (env, reason) => {
     failed += 1;
     skip(env, reason, "NOTE");
@@ -3073,7 +3079,7 @@ function main(argv = process.argv.slice(2), deps = {}) {
     const newerClosure = Boolean(fresh && fresh.ok && fresh.sha256 !== recordedLock);
     if (row.status === "installed" && !newerClosure) {
       counts.kept += 1;
-      clear(noticeId(env));
+      clearKit(env);
       result.results.push({ env: env.name, status: "kept" });
       // Already checked by an earlier stage of this run on this PC: not looked at again.
       if (checkedBefore(id)) continue;
@@ -3320,7 +3326,7 @@ function main(argv = process.argv.slice(2), deps = {}) {
       remember(id, { state: "failed", reason: bad });
       continue;
     }
-    clear(noticeId(env));
+    clearKit(env);
     counts.installed += 1;
     // What the install really put on disk; the manifest's estimate only when the folder cannot be measured.
     counts.bytes += (deps.dirBytes || dirBytes)(dir, deps) || Number(env.sizeBytes || 0);

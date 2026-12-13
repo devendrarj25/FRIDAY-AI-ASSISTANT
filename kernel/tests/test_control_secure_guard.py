@@ -16,6 +16,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import control  # noqa: E402
+from test_control_perceive_bound import ACTIONS, _Desk, _plain, _ran  # noqa: E402
 from uia_tree import secure_refusal  # noqa: E402
 
 pytest.importorskip("httpx", reason="tool registry needs the kernel runtime deps")
@@ -342,3 +343,284 @@ def test_secure_refusal_survives_a_cyclic_tree():
     root: dict[str, Any] = {"name": "Loop", "children": []}
     root["children"].append(root)
     assert secure_refusal({"root": root}, [(1, 1)]) is None
+
+
+# ------------------------------------------- launch, focus, close, clipboard write
+
+
+def test_launch_tool_refused_on_secure_desktop(monkeypatch):
+    _tree(monkeypatch, _credential_tree())
+    monkeypatch.setattr(control, "_UIA_PLATFORM", True)
+    monkeypatch.setattr(control, "_input_desktop_name", lambda: "Default")
+    started: list[Any] = []
+    monkeypatch.setattr(control.subprocess, "Popen", lambda *a, **k: started.append(a))
+    with pytest.raises(control.ControlError, match="needs the owner"):
+        asyncio.run(ToolRegistry._app_launch(mock.Mock(), {"app": "notepad"}))
+    assert started == []
+
+
+def test_file_write_not_blocked_on_secure_desktop(monkeypatch, tmp_path):
+    _tree(monkeypatch, _credential_tree())
+    monkeypatch.setattr(control, "_UIA_PLATFORM", True)
+    monkeypatch.setattr(control, "_input_desktop_name", lambda: "Winlogon")
+    registry = mock.Mock()
+    registry.workspace = tmp_path
+    registry._resolve = lambda raw: tmp_path / str(raw)
+    result = asyncio.run(ToolRegistry._fs_write(registry, {"path": "note.txt", "content": "saved"}))
+    assert result.get("error") is None
+    assert (tmp_path / "note.txt").read_text(encoding="utf-8") == "saved"
+
+
+# ------------------------------------------------ the input desktop decides when comtypes is missing
+
+NO_COMTYPES = RuntimeError("comtypes is not installed in FRIDAY's Python runtime.")
+
+
+@pytest.mark.parametrize("name", list(ACTIONS))
+def test_four_actions_allowed_without_comtypes_on_normal_desktop(monkeypatch, name):
+    desk = _Desk(monkeypatch, {}, error=NO_COMTYPES, desktop="Default")
+    assert ACTIONS[name]()["ok"] is True
+    assert bool(desk.popen) == (name == "launch")
+    assert bool(desk.gui.calls) == (name in ("focus", "close"))
+
+
+@pytest.mark.parametrize("name", list(ACTIONS))
+def test_four_actions_refused_without_comtypes_on_secure_desktop(monkeypatch, name):
+    desk = _Desk(monkeypatch, {}, error=NO_COMTYPES, desktop="Winlogon")
+    with pytest.raises(control.ControlError, match="secure prompt"):
+        ACTIONS[name]()
+    assert not _ran(desk, name) and not desk.popen
+
+
+@pytest.mark.parametrize("name", list(ACTIONS))
+def test_four_actions_refused_when_input_desktop_unreadable(monkeypatch, name):
+    desk = _Desk(monkeypatch, {}, error=NO_COMTYPES, desktop=None)
+    with pytest.raises(control.ControlError, match="could not tell"):
+        ACTIONS[name]()
+    assert not _ran(desk, name) and not desk.popen
+
+
+@pytest.mark.parametrize("name", list(ACTIONS))
+def test_the_input_desktop_is_checked_even_when_a_readable_tree_looks_ordinary(monkeypatch, name):
+    desk = _Desk(monkeypatch, _plain(), desktop="Screen-saver")
+    with pytest.raises(control.ControlError, match="secure prompt"):
+        ACTIONS[name]()
+    assert not _ran(desk, name) and not desk.popen
+
+
+@pytest.mark.parametrize("action", ["click", "type", "hotkey"])
+def test_click_type_hotkey_still_strict_without_comtypes(monkeypatch, gui, action):
+    _tree(monkeypatch, error=NO_COMTYPES)
+    monkeypatch.setattr(control, "_UIA_PLATFORM", True)
+    monkeypatch.setattr(control, "_input_desktop_name", lambda: "Default")
+    calls = {
+        "click": lambda: control.click(x=5, y=5),
+        "type": lambda: control.type_text("hello"),
+        "hotkey": lambda: control.hotkey(["ctrl", "v"]),
+    }
+    with pytest.raises(control.ControlError, match="could not check"):
+        calls[action]()
+    assert gui.calls == []
+
+
+class _FakeUser32:
+    """The three user32 calls the reader makes; `handle` 0 is a refused OpenInputDesktop (the secure desktop).
+
+    The calls are plain functions, because the reader sets `restype` and `argtypes` on them as it does on a real DLL.
+    """
+
+    def __init__(self, handle, name="Default", info_ok=True):
+        self.closed = []
+
+        def open_input_desktop(*_args):
+            return handle
+
+        def get_info(_handle, _index, buffer, _size, _needed):
+            if info_ok:
+                buffer.value = name
+            return info_ok
+
+        def close_desktop(value):
+            self.closed.append(value)
+
+        self.OpenInputDesktop = open_input_desktop
+        self.GetUserObjectInformationW = get_info
+        self.CloseDesktop = close_desktop
+
+
+def _fake_windll(monkeypatch, user32):
+    import ctypes
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *_a, **_k: user32, raising=False)
+
+
+def test_the_input_desktop_reader_fails_closed_without_windll(monkeypatch):
+    import ctypes
+
+    # A host without WinDLL (Linux, macOS) answers None, whatever machine runs the suite.
+    monkeypatch.delattr(ctypes, "WinDLL", raising=False)
+    assert control._input_desktop_name() is None
+
+
+def test_the_input_desktop_reader_treats_a_refused_open_as_the_secure_desktop(monkeypatch):
+    user32 = _FakeUser32(handle=0)
+    _fake_windll(monkeypatch, user32)
+    assert control._input_desktop_name() is None
+    assert user32.closed == []
+
+
+def test_the_input_desktop_reader_fails_closed_when_the_name_cannot_be_read(monkeypatch):
+    user32 = _FakeUser32(handle=7, info_ok=False)
+    _fake_windll(monkeypatch, user32)
+    assert control._input_desktop_name() is None
+    assert user32.closed == [7]
+
+
+def test_the_input_desktop_reader_returns_the_name_and_closes_the_handle(monkeypatch):
+    user32 = _FakeUser32(handle=7, name="Winlogon")
+    _fake_windll(monkeypatch, user32)
+    assert control._input_desktop_name() == "Winlogon"
+    assert user32.closed == [7]
+
+
+def test_the_input_desktop_reader_never_raises(monkeypatch):
+    import ctypes
+
+    def boom(*_a, **_k):
+        raise OSError("no user32")
+
+    monkeypatch.setattr(ctypes, "WinDLL", boom, raising=False)
+    assert control._input_desktop_name() is None
+
+
+# ------------------------------------------------ secure-prompt targets by title or process
+
+PROMPT_TARGETS = [
+    ("Windows Security", None),
+    ("User Account Control", None),
+    ("Windows Security - Enter your credentials", None),
+    ("Notepad", "consent.exe"),
+    ("Notepad", "CredentialUIBroker.exe"),
+    ("Notepad", "LogonUI.exe"),
+]
+
+
+def _truncated_past_the_limit() -> dict[str, Any]:
+    """A cut-short walk (node limit) whose credential dialog lies past the cut and is not focused."""
+    raw = _plain()
+    raw["truncated"] = True
+    raw.pop("focusedElement", None)
+    return raw
+
+
+@pytest.mark.parametrize("name", ["close", "focus", "launch"])
+@pytest.mark.parametrize("title,exe", PROMPT_TARGETS)
+def test_secure_prompt_title_refused_for_close_focus_launch(monkeypatch, name, title, exe):
+    desk = _Desk(monkeypatch, _truncated_past_the_limit(), title=title, exe=exe)
+    call = {
+        "close": lambda: control.close_window(title),
+        "focus": lambda: control.focus_window(title),
+        "launch": lambda: control.launch_app(exe or title),
+    }[name]
+    with pytest.raises(control.ControlError, match="secure prompt"):
+        call()
+    assert desk.gui.calls == [] and desk.popen == []
+
+
+@pytest.mark.parametrize("name", ["close", "focus", "launch"])
+@pytest.mark.parametrize("title,exe", PROMPT_TARGETS)
+def test_secure_prompt_title_refused_without_a_readable_tree(monkeypatch, name, title, exe):
+    desk = _Desk(monkeypatch, {}, error=NO_COMTYPES, title=title, exe=exe)
+    call = {
+        "close": lambda: control.close_window(title),
+        "focus": lambda: control.focus_window(title),
+        "launch": lambda: control.launch_app(exe or title),
+    }[name]
+    with pytest.raises(control.ControlError, match="secure prompt"):
+        call()
+    assert desk.gui.calls == [] and desk.popen == []
+
+
+LOCALISED_UAC_TITLES = [
+    "Windows-Sicherheit",
+    "Benutzerkontensteuerung",
+    "Windows \u0938\u0941\u0930\u0915\u094d\u0937\u093e",
+]
+SECURE_CLASSES = ["Credential Dialog Xaml Host", "$$$Secure UAP Dummy Window Class For Interactive Input Detection"]
+
+
+@pytest.mark.parametrize("name", ["close", "focus"])
+@pytest.mark.parametrize("title", LOCALISED_UAC_TITLES)
+def test_localised_uac_title_with_unreadable_exe_is_refused(monkeypatch, name, title):
+    desk = _Desk(monkeypatch, _plain(), title=title, exe=None)  # consent.exe of SYSTEM cannot be read
+    call = {"close": lambda: control.close_window(title), "focus": lambda: control.focus_window(title)}[name]
+    with pytest.raises(control.ControlError, match="secure prompt"):
+        call()
+    assert desk.gui.calls == []
+
+
+@pytest.mark.parametrize("name", ["close", "focus"])
+@pytest.mark.parametrize("window_class", SECURE_CLASSES)
+def test_secure_window_class_is_refused_for_close_and_focus(monkeypatch, name, window_class):
+    desk = _Desk(monkeypatch, _plain(), title="Dialog", exe=None, window_class=window_class)
+    with pytest.raises(control.ControlError, match="secure prompt"):
+        ACTIONS[name]()
+    assert desk.gui.calls == []
+
+
+@pytest.mark.parametrize("name", ["close", "focus"])
+@pytest.mark.parametrize("window_class", [None, "Notepad", "Chrome_WidgetWin_1"])
+def test_unreadable_window_class_does_not_block(monkeypatch, name, window_class):
+    desk = _Desk(monkeypatch, _plain(), title="Dialog", exe="notepad.exe", window_class=window_class)
+    assert ACTIONS[name]()["ok"] is True
+    assert desk.gui.calls == [name]
+
+
+def test_the_real_window_class_reader_fails_open_when_the_handle_cannot_be_read(monkeypatch):
+    class Gui:
+        def GetClassName(self, _handle):
+            raise OSError("invalid window handle")
+
+    monkeypatch.setattr(control, "_win32", lambda: (Gui(), None))
+    assert control._window_class(7) is None
+    monkeypatch.setattr(control, "_win32", lambda: (types.SimpleNamespace(GetClassName=lambda _h: "Edit"), None))
+    assert control._window_class(7) == "Edit"
+
+
+@pytest.mark.parametrize("title", ["Notepad", "Cookie consent - Browser", "Credit report", "Document1 - Word"])
+def test_benign_titles_not_refused(monkeypatch, title):
+    desk = _Desk(monkeypatch, _plain(), title=title, exe="notepad.exe")
+    assert control.close_window(title)["ok"] is True
+    assert control.focus_window(title)["ok"] is True
+    assert desk.gui.calls == ["close", "focus"]
+
+
+def test_benign_launch_names_not_refused(monkeypatch):
+    desk = _Desk(monkeypatch, _plain())
+    assert control.launch_app("C:/tools/SecurityHealthSystray.exe")["ok"] is True
+    assert len(desk.popen) == 1
+
+
+@pytest.mark.parametrize("name", ["close", "focus"])
+def test_truncated_tree_unverified_for_close_and_focus(monkeypatch, name):
+    """Cut-short walk, focused element unreadable, target not among the walked windows: refused."""
+    desk = _Desk(monkeypatch, _truncated_past_the_limit(), title="Report.docx - Editor")
+    with pytest.raises(control.ControlError, match="could not verify"):
+        ACTIONS[name]()
+    assert desk.gui.calls == []
+
+
+@pytest.mark.parametrize("name", ["close", "focus"])
+def test_truncated_tree_identifies_a_target_it_walked(monkeypatch, name):
+    desk = _Desk(monkeypatch, _truncated_past_the_limit(), title="Untitled - Notepad")
+    assert ACTIONS[name]()["ok"] is True
+    assert desk.gui.calls == [name]
+
+
+@pytest.mark.parametrize("name", ["close", "focus"])
+def test_truncated_tree_with_a_readable_focus_does_not_block(monkeypatch, name):
+    raw = _truncated_past_the_limit()
+    raw["focusedElement"] = {"name": "Text editor", "controlType": "Edit"}
+    desk = _Desk(monkeypatch, raw, title="Report.docx - Editor")
+    assert ACTIONS[name]()["ok"] is True
+    assert desk.gui.calls == [name]

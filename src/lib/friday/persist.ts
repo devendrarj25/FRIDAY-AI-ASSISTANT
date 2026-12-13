@@ -16,6 +16,10 @@ type StateApi = {
   getState?: (namespace: string) => Promise<unknown>;
   getStateMany?: (namespaces: string[]) => Promise<Record<string, unknown>>;
   setState?: (namespace: string, value: unknown) => Promise<boolean>;
+  scrubState?: (
+    namespace: string,
+    spec: { ids: string[]; texts: string[] },
+  ) => Promise<{ dropped: number; files: number }>;
   signalHalted?: (halted: boolean) => boolean;
   storageIdentity?: { id: string; root: string | null } | null;
 };
@@ -142,6 +146,8 @@ export function readDiskState<T>(namespace: string): Promise<T | null> {
 }
 
 const pending = new Map<string, ReturnType<typeof setTimeout>>();
+/** The body each waiting write will send, so a scrub can land it first and then clean it. */
+const pendingBody = new Map<string, unknown>();
 
 /** The owner's autonomy record (`self/autonomy.ts`). Its `halted` flag is Stop everything. */
 const AUTONOMY_NAMESPACE = "friday.autonomy.v1";
@@ -183,13 +189,42 @@ export function writeState(namespace: string, value: unknown): void {
     void bridge.setState(namespace, value).catch(() => undefined);
     return;
   }
+  pendingBody.set(namespace, value);
   pending.set(
     namespace,
     setTimeout(() => {
       pending.delete(namespace);
+      pendingBody.delete(namespace);
       void bridge.setState?.(namespace, value).catch(() => undefined);
     }, 400),
   );
+}
+
+/**
+ * Forget rows in the saved desktop copies of one namespace: the state file, its `.bak` and its set-aside damaged copies lose
+ * every row with one of `ids` or exactly one of `texts`. A write still waiting on its debounce lands first (it is then
+ * cleaned with the rest), so neither the newest rows are lost nor a stale write puts the old ones back. A no-op in the browser, where the browser copy is the engine's own write.
+ */
+export async function scrubState(
+  namespace: string,
+  spec: { ids: string[]; texts: string[] },
+): Promise<{ dropped: number; files: number }> {
+  const none = { dropped: 0, files: 0 };
+  const bridge = api();
+  if (!bridge?.scrubState || (!spec.ids.length && !spec.texts.length)) return none;
+  const queued = pending.get(namespace);
+  try {
+    if (queued) {
+      clearTimeout(queued);
+      pending.delete(namespace);
+      const body = pendingBody.get(namespace);
+      pendingBody.delete(namespace);
+      await bridge.setState?.(namespace, body);
+    }
+    return (await bridge.scrubState(namespace, spec)) ?? none;
+  } catch {
+    return none;
+  }
 }
 
 /**
@@ -218,6 +253,7 @@ export function flushPendingState(): void {
   for (const [namespace, timer] of [...pending]) {
     clearTimeout(timer);
     pending.delete(namespace);
+    pendingBody.delete(namespace);
     if (!bridge?.setState) continue;
     try {
       const raw = window.localStorage.getItem(namespace);

@@ -12,12 +12,13 @@ task from the SAME step, even after the kernel was restarted.
 
 from __future__ import annotations
 
+import bisect
 import json
 import os
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Any
 
 import privacy
@@ -112,43 +113,264 @@ MAX_STEP_ATTEMPTS = 2
 # steps go through the same approval gate as any other.
 MAX_REPLANS = 1
 MAX_REPLAN_STEPS = 4
-_FENCE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.I)
+# A step result kept in the checkpoint is capped so the stored JSON is never cut and one large tool result cannot
+# make the checkpoint store unreadable.
+RESULT_CAP = 8000
+# A plan is cut to this many steps, and the step outputs of one checkpoint share one budget (the store cuts the joined
+# text at 200000 characters, which would leave unreadable JSON): the oldest outputs shrink first.
+MAX_PLAN_STEPS = 40
+MAX_PLAN_DEPTH = 64  # a plan nested deeper than this is hostile, never a plan
+TOTAL_RESULT_CAP = 120_000
+SHRUNK_RESULT_CAP = 400
+_TERMINAL_CHECKPOINT = {"done", "cancelled", "failed"}
+# A decision recorded by approve() keeps the task "live" this many seconds while the resume that follows starts.
+APPROVE_LIVE_GRACE = 30
+_STEP_MAY_HAVE_STARTED = {"running", "interrupted", "recovering", "approved", "denied", "cancelled"}
+_RISK_VOCABULARY = {"safe", "write", "exec"}
+_FENCE = re.compile(r"```(?:json)?\s*[\s\S]*?```", re.I)
+
+
+def _tool_name(value: Any) -> str | None:
+    """A step's tool as text: None when there is none, the name when it is a string, and for any other stored value
+    a short text that no tool answers to (so its risk reads `exec`, never `safe`, and nothing raises)."""
+    if not value:
+        return None
+    return value if isinstance(value, str) else str(value)[:80]
+
+
+def cap_result(result: Any, limit: int = RESULT_CAP) -> Any:
+    """A step result as kept in the checkpoint. A small one is unchanged; a large one becomes a valid, small
+    record (`truncated`, `bytes`, the first `limit` characters) so the stored JSON is never cut mid-way."""
+    try:
+        text = json.dumps(result, default=str)
+    except (TypeError, ValueError):
+        text = str(result)
+    if len(text) <= limit:
+        return result
+    ok = result.get("ok") if isinstance(result, dict) else None
+    error = result.get("error") if isinstance(result, dict) else None
+    return {
+        "ok": ok,
+        **({"error": str(error)[:LESSON_ERROR_CAP]} if error else {}),
+        "output": text[:limit],
+        "truncated": True,
+        "bytes": len(text),
+    }
+
+
+def _shrink(result: Any, limit: int = SHRUNK_RESULT_CAP) -> Any:
+    """A step result cut down to a small valid record that keeps `truncated` and the original size in `bytes`."""
+    if isinstance(result, dict) and result.get("truncated"):
+        return {**result, "output": str(result.get("output", ""))[:limit]}
+    return cap_result(result, limit)
+
+
+def cap_total(results: list[dict], limit: int = TOTAL_RESULT_CAP) -> None:
+    """Keep the serialised step outputs of one checkpoint under `limit` characters, in place. The OLDEST outputs shrink
+    first (each stays a valid record with `truncated` and `bytes`), so the newest results stay whole and the stored
+    JSON is never cut."""
+    total = len(json.dumps(results, default=str))
+    for index, row in enumerate(results):
+        if total <= limit:
+            return
+        before = len(json.dumps(row.get("result"), default=str))
+        shrunk = _shrink(row.get("result"))
+        results[index] = {**row, "result": shrunk}
+        total += len(json.dumps(shrunk, default=str)) - before
+
+
+def _entries(value: Any) -> list | None:
+    """A non-empty list whose every entry is an object (a step), else None: `[1]` or `["a"]` is prose, not a plan."""
+    if isinstance(value, list) and value and all(isinstance(item, dict) for item in value):
+        return value
+    return None
+
+
+def _canon(plan: Any) -> str:
+    """One text per plan, whatever its key order: `true` and `1` stay different."""
+    return json.dumps(plan, sort_keys=True, default=str)
+
+
+def _too_deep(value: Any, limit: int = MAX_PLAN_DEPTH) -> bool:
+    """True when `value` nests deeper than `limit` (checked without recursion)."""
+    stack = [(value, 1)]
+    while stack:
+        node, depth = stack.pop()
+        if isinstance(node, (list, dict)):
+            if depth > limit:
+                return True
+            stack.extend((child, depth + 1) for child in (node.values() if isinstance(node, dict) else node))
+    return False
+
+
+def _plan_list(data: Any) -> list | None:
+    """The step list inside a decoded reply: a bare list, `{steps: [...]}` or `{plan: [...]}`, each only when
+    every entry is an object. An object that carries BOTH keys as lists which differ is ambiguous (never first-key)."""
+    if _too_deep(data):
+        raise AmbiguousPlan("plan is ambiguous")
+    if isinstance(data, dict):
+        found = [_entries(data.get(key)) for key in ("steps", "plan")]
+        both = isinstance(data.get("steps"), list) and isinstance(data.get("plan"), list)
+        if both and any(found) and _canon(data["steps"]) != _canon(data["plan"]):
+            raise AmbiguousPlan("plan is ambiguous")
+        return next((entries for entries in found if entries is not None), None)
+    return _entries(data)
+
+
+class AmbiguousPlan(ValueError):
+    """A reply holds two different plans, or none that is not quoted data. The planner never picks one and never asks
+    the model to: the task fails."""
+
+
+class QuotedPlanOnly(AmbiguousPlan):
+    """The only plan in the reply sits in quoted data: terminal, like two different plans."""
+
+
+MAX_PLAN_REPLY = 100_000  # a longer reply is refused before any parsing
+MAX_PLAN_HITS = 20  # plan-bearing values in one reply; more is hostile text
+MAX_DECODE_ATTEMPTS = 50  # candidate values that fail to decode or are not a plan; more is hostile text
+_PLAN_START = re.compile(r'(?=\[\s*\{)|(?=\{\s*")')
+_QUOTE_LINE = re.compile(r"^[^\S\n]*>", re.M)
+_MARKER = {
+    tag: (re.compile(rf"<{tag}\b[^<>]*>", re.I), re.compile(rf"</{tag}\s*>", re.I)) for tag in ("untrusted", "quote")
+}
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict:
+    """A JSON object that repeats a key reads differently in different parsers: it is refused, never first or last."""
+    keys = [key for key, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise AmbiguousPlan("plan is ambiguous")
+    return dict(pairs)
+
+
+def _quoted_spans(text: str) -> tuple[list[int], list[int], int | None]:
+    """The stretches of `text` that are quoted data, as sorted disjoint starts and ends. A line whose first
+    character is `>` is quoted, and so is a fence that starts on one. For each marker tag the quote runs from its
+    first opening marker to its LAST closing marker, so a closing marker forged inside the quoted text cannot end it;
+    an opening marker after the last closing one (never closed) quotes everything to the end; the third result is
+    where such an unclosed quote starts (None when every marker is closed)."""
+    tail: int | None = None
+    spans: list[tuple[int, int]] = []
+    for line in _QUOTE_LINE.finditer(text):
+        end = text.find("\n", line.end())
+        spans.append((line.start(), len(text) if end < 0 else end))
+    starts = [start for start, _ in spans]
+    ends = [end for _, end in spans]
+    for fenced in _FENCE.finditer(text):
+        index = bisect.bisect_right(starts, fenced.start()) - 1
+        if index >= 0 and fenced.start() < ends[index]:
+            spans.append(fenced.span())
+    for opener, closer in _MARKER.values():
+        opens = [m.start() for m in opener.finditer(text)]
+        if not opens:
+            continue
+        closes = [m.end() for m in closer.finditer(text) if m.start() > opens[0]]
+        last_close = closes[-1] if closes else -1
+        unclosed = not closes or opens[-1] > last_close
+        spans.append((opens[0], len(text) if unclosed else last_close))
+        if unclosed:
+            tail = opens[0] if tail is None else min(tail, opens[0])
+    merged: list[list[int]] = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    return [m[0] for m in merged], [m[1] for m in merged], tail
+
+
+def _plans_in(text: str, quoted, tail: int | None) -> tuple[list | None, bool]:
+    """The plan the text holds and whether a plan sat in quoted text. The whole text first, else each JSON value that
+    starts like a plan (`[{` or `{"`; trailing prose is ignored and a value inside a plan already found is part of
+    it). `quoted(position)` marks quoted text; `tail` is where a quote that is never closed starts. A candidate that
+    fails to decode or is no plan, such as an index `[1]`, is skipped. Hostile text (too many candidates or plans),
+    a second plan that differs, a repeated JSON key, or a plan in an unclosed quote next to an unquoted one is
+    refused as ambiguous."""
+    try:
+        whole = json.loads(text, object_pairs_hook=_no_duplicate_keys)
+    except AmbiguousPlan:
+        raise
+    except (ValueError, RecursionError):
+        whole = None
+    if whole is not None:
+        plan = _plan_list(whole)
+        if plan is not None:
+            return plan, False
+    first: list | None = None
+    first_text = ""
+    quoted_plan = False
+    tail_plan = False
+    hits = 0
+    decoder = json.JSONDecoder(object_pairs_hook=_no_duplicate_keys)
+    resume_at = 0
+    misses = 0
+    for match in _PLAN_START.finditer(text):
+        if match.start() < resume_at:
+            continue
+        try:
+            value, end = decoder.raw_decode(text, match.start())
+            plan = _plan_list(value)
+        except AmbiguousPlan:
+            raise
+        except (ValueError, RecursionError):
+            plan = None
+        if plan is None:
+            misses += 1
+            if misses > MAX_DECODE_ATTEMPTS:
+                raise AmbiguousPlan("plan is ambiguous")
+            continue
+        hits += 1
+        if hits > MAX_PLAN_HITS:
+            raise AmbiguousPlan("plan is ambiguous")
+        resume_at = end
+        if quoted(match.start()):
+            quoted_plan = True
+            tail_plan = tail_plan or (tail is not None and match.start() >= tail)
+        elif first is None:
+            first, first_text = plan, _canon(plan)
+        elif _canon(plan) != first_text:
+            raise AmbiguousPlan("plan is ambiguous")
+    if first is not None and tail_plan:
+        raise AmbiguousPlan("plan is ambiguous")  # a plan in a quote that never closes cannot be told from the real one
+    return first, quoted_plan
 
 
 def parse_plan(raw: str) -> list[dict[str, Any]]:
     """Turn a planner model reply into a step list.
 
-    Models often wrap JSON in markdown fences or prose. A raw ``json.loads``
-    of the whole reply used to fail the entire task even when a valid plan
-    was sitting inside the fence.
+    Small models return a bare list, wrap the JSON in markdown fences or prose, or add text after it. The plan is the
+    one plan-bearing JSON value in the reply, fenced or bare. Quoted text (a line starting with `>`, or what sits
+    between `<untrusted>` or `<quote>` markers, or after one that is never closed) is data: a value in it is never the
+    plan, and a reply whose only plan is quoted is refused outright. Two different plans, fenced or not, cannot be
+    told apart, so the reply is refused (`plan is ambiguous`); so is a reply over MAX_PLAN_REPLY characters.
     """
-    text = str(raw or "").strip()
+    text = str(raw or "")
+    if len(text) > MAX_PLAN_REPLY:
+        raise AmbiguousPlan("plan is ambiguous")
+    text = text.strip()
     if not text:
         raise ValueError("empty plan")
-    fenced = _FENCE.search(text)
-    if fenced:
-        text = fenced.group(1).strip()
-    start = text.find("{")
-    end = text.rfind("}")
-    if start >= 0 and end > start:
-        text = text[start : end + 1]
-    data = json.loads(text)
-    if isinstance(data, list):
-        steps = data
-    elif isinstance(data, dict):
-        steps = data.get("steps")
-    else:
-        raise ValueError("plan is not an object")
-    if not isinstance(steps, list) or not steps:
-        raise ValueError("plan has no steps")
+    starts, ends, tail = _quoted_spans(text)
+
+    def quoted(pos: int) -> bool:
+        index = bisect.bisect_right(starts, pos) - 1
+        return index >= 0 and pos < ends[index]
+
+    steps, quoted_plan = _plans_in(text, quoted, tail)
+    if steps is None:
+        raise QuotedPlanOnly("plan has no steps") if quoted_plan else ValueError("plan has no steps")
     cleaned: list[dict[str, Any]] = []
     for step in steps:
         if not isinstance(step, dict):
             continue
-        title = str(step.get("title") or "").strip()
+        title = step.get("title") or ""
+        tool = step.get("tool")
+        if not isinstance(title, str) or (tool and not isinstance(tool, str)):
+            raise ValueError("plan has no usable steps")  # a step that names no real tool or title is never guessed at
+        title = title.strip()
         if not title:
             continue
-        tool = step.get("tool")
         args = step.get("args") if isinstance(step.get("args"), dict) else {}
         cleaned.append({"title": title, "tool": tool if tool else None, "args": args})
     if not cleaned:
@@ -172,6 +394,11 @@ class Planner:
         self.storage = storage
         self.write_lessons = bool(write_lessons)
         self.auto_approve_writes = bool(auto_approve_writes)
+        # Ids of tasks whose run or resume generator is executing in THIS process. A task row that says `running`
+        # but is not in this set has no executor (a crash or a closed socket left it), so it is reported as interrupted.
+        self.live: set[str] = set()
+        self.clock = time.monotonic  # a seam: tests move it past the approval grace
+        self._live_deadline: dict[str, float] = {}
 
     def set_write_lessons(self, on: bool) -> None:
         self.write_lessons = bool(on)
@@ -188,16 +415,55 @@ class Planner:
         model_ids: list[str] | None = None,
         priority: int = 0,
         agent: str | None = None,
-    ) -> AsyncIterator[dict]:
+        idempotency_key: str | None = None,
+    ) -> AsyncGenerator[dict, None]:
         task_id = f"task-{uuid.uuid4().hex[:8]}"
         brain = self.router.by_role("brain")
         if brain is None:
             yield {"taskId": task_id, "type": "failed", "error": "no ready model with role=brain"}
             return
 
-        recalled = await self.memory.recall(goal)
+        key = str(idempotency_key or "").strip() or None
+        opened = self.storage.create_task(task_id, goal, priority=priority, agent=agent, idempotency_key=key)
+        if opened != task_id:
+            # The same key already opened a task: it is that task, nothing new starts.
+            yield {"type": "existing", "goal": goal, **(self._task_view(opened) or {"taskId": opened})}
+            return
+        # A checkpoint exists from the first moment, so Stop everything can list this task while it recalls and plans.
+        self.storage.save_checkpoint(
+            task_id,
+            {"goal": goal, "plan": [], "stepIndex": 0, "state": "planning", "modelIds": model_ids or [], "results": []},
+        )
+        self.live.add(task_id)
+        try:
+            async for event in self._plan_and_execute(task_id, goal, brain, model_ids or []):
+                yield event
+        finally:
+            # Also reached when the consumer closes the generator or the task is cancelled: no `planning` orphan.
+            self.live.discard(task_id)
+            self._finish_if_planning(task_id)
+
+    def _finish_if_planning(self, task_id: str) -> None:
+        """A run that ended while its checkpoint still says `planning` (closed socket, cancelled task) is cancelled."""
+        try:
+            checkpoint = self.storage.load_checkpoint(task_id)
+            if checkpoint is not None and checkpoint.get("state") == "planning":
+                self.storage.save_checkpoint(task_id, {**checkpoint, "state": "cancelled"})
+                self.storage.finish_task(task_id, "cancelled")
+        except Exception:  # noqa: BLE001 — cleanup while closing: a closed store must not mask the real exit
+            return
+
+    async def _plan_and_execute(self, task_id: str, goal: str, brain, model_ids: list[str]) -> AsyncIterator[dict]:
+        try:
+            recalled = await self.memory.recall(goal)
+        except Exception:  # noqa: BLE001 — memory is optional: plan without recalled notes
+            recalled = []
+        if self.storage.cancel_requested(task_id):
+            # Stop everything pressed while notes were recalled: no plan is written and no step starts.
+            self._cancel_unplanned(task_id, goal, model_ids)
+            yield {"taskId": task_id, "type": "cancelled", "results": []}
+            return
         lessons = [r for r in recalled if r.get("kind") == "lesson"]
-        self.storage.create_task(task_id, goal, priority=priority, agent=agent)
         yield {"taskId": task_id, "type": "created", "goal": goal, "recalled": recalled}
 
         plan_messages = [
@@ -213,7 +479,11 @@ class Planner:
         plan_t0 = time.perf_counter()
         if os.environ.get("FRIDAY_DEBUG_TURN_TIMING") == "1":
             print("[friday.turn] kernel planner.complete start", flush=True)
-        plan_raw = await self.router.complete(brain, plan_messages)
+        try:
+            plan_raw = await self.router.complete(brain, plan_messages)
+        except Exception as exc:  # noqa: BLE001 — any model or transport error ends the task, never leaves it running
+            yield self._fail_planning(task_id, exc)
+            return
         if os.environ.get("FRIDAY_DEBUG_TURN_TIMING") == "1":
             print(
                 f"[friday.turn] kernel planner.complete {(time.perf_counter() - plan_t0) * 1000:.0f}ms",
@@ -221,21 +491,33 @@ class Planner:
             )
         try:
             steps = parse_plan(plan_raw)
+        except AmbiguousPlan:
+            yield self._fail_ambiguous(task_id)  # terminal: the reply is never echoed back for a second pick
+            return
         except Exception:
             # One retry: a model that wrapped the JSON in prose often complies
             # when asked to return the object alone.
+            # The raw reply is never echoed back (it may carry quoted data): only the instruction is repeated.
             retry_messages = [
                 *plan_messages,
-                {"role": "assistant", "content": str(plan_raw or "")[:4000]},
                 {
                     "role": "user",
                     "content": 'Return ONLY the JSON object {"steps":[...]} with no markdown.',
                 },
             ]
             try:
-                steps = parse_plan(await self.router.complete(brain, retry_messages))
+                retry_raw = await self.router.complete(brain, retry_messages)
+            except Exception as exc:  # noqa: BLE001
+                yield self._fail_planning(task_id, exc)
+                return
+            try:
+                steps = parse_plan(retry_raw)
+            except AmbiguousPlan:
+                yield self._fail_ambiguous(task_id)
+                return
             except Exception:
                 self.storage.finish_task(task_id, "failed")
+                self.storage.clear_checkpoint(task_id)
                 yield {
                     "taskId": task_id,
                     "type": "failed",
@@ -243,6 +525,14 @@ class Planner:
                 }
                 return
 
+        # Stop everything pressed while the plan was being written: nothing is announced and no step starts.
+        if self.storage.cancel_requested(task_id):
+            self._cancel_unplanned(task_id, goal, model_ids, steps)
+            yield {"taskId": task_id, "type": "cancelled", "results": []}
+            return
+
+        dropped = max(0, len(steps) - MAX_PLAN_STEPS)
+        steps = steps[:MAX_PLAN_STEPS]
         # The plan is persisted before the first step runs, so an interrupted
         # task can always be recovered from where it stopped.
         self.storage.save_checkpoint(
@@ -252,26 +542,117 @@ class Planner:
                 "plan": steps,
                 "stepIndex": 0,
                 "state": "running",
-                "modelIds": model_ids or [],
+                "modelIds": model_ids,
                 "results": [],
             },
         )
-        yield {"taskId": task_id, "type": "planned", "steps": steps}
+        yield {"taskId": task_id, "type": "planned", "steps": steps, **({"truncatedSteps": dropped} if dropped else {})}
 
-        async for event in self._execute(task_id, goal, steps, 0, model_ids or [], []):
+        async for event in self._execute(task_id, goal, steps, 0, model_ids, []):
             yield event
 
+    def _cancel_unplanned(self, task_id: str, goal: str, model_ids: list[str], steps: list | None = None) -> None:
+        self.storage.save_checkpoint(
+            task_id,
+            {"goal": goal, "plan": steps or [], "stepIndex": 0, "state": "cancelled", "modelIds": model_ids},
+        )
+        self.storage.finish_task(task_id, "cancelled")
+
+    def _fail_ambiguous(self, task_id: str) -> dict:
+        self.storage.finish_task(task_id, "failed", "plan is ambiguous")
+        self.storage.clear_checkpoint(task_id)
+        return {"taskId": task_id, "type": "failed", "error": "plan is ambiguous"}
+
+    def _fail_planning(self, task_id: str, exc: BaseException) -> dict:
+        """The plan could not be written because the model or its transport failed: the task ends failed."""
+        error = f"model error: {scrub_tool_text(exc) or type(exc).__name__}"
+        self.storage.finish_task(task_id, "failed", error)
+        self.storage.clear_checkpoint(task_id)
+        return {"taskId": task_id, "type": "failed", "reason": "model_error", "error": error}
+
     # ---------------------------------------------------------- approval
-    def approve(self, task_id: str, step_id: str, allow: bool) -> dict:
-        """Records the decision. The task itself continues in ``resume()``."""
+    def approve(self, task_id: str, step_id: str | None, allow: object) -> dict:
+        """Records the decision. The task itself continues in ``resume()``.
+
+        The decision must be an explicit true or false, and it must name the step the task is waiting on, so a
+        stale or mistaken call can never approve a different step than the one the owner saw."""
+        if not isinstance(allow, bool):
+            return {"ok": False, "error": "allow must be true or false"}
         checkpoint = self.storage.load_checkpoint(task_id)
         if checkpoint is None or checkpoint.get("state") != "waiting-approval":
             return {"ok": False, "error": "no pending approval"}
+        waiting = f"s{int(checkpoint.get('stepIndex') or 0) + 1}"
+        if step_id != waiting:
+            return {"ok": False, "error": f"the task is waiting on {waiting}, not {step_id}"}
         self.storage.record_permission(task_id, step_id, allow)
         self.storage.save_checkpoint(task_id, {**checkpoint, "state": "approved" if allow else "denied"})
-        return {"ok": True, "approved": bool(allow), "taskId": task_id, "stepId": step_id}
+        # The decision is made and resume() follows at once: until then the task is alive, not interrupted. A resume
+        # that never starts (a dropped call) must not keep it alive for ever, so the claim expires after a grace.
+        self.live.add(task_id)
+        self._live_deadline[task_id] = self.clock() + APPROVE_LIVE_GRACE
+        return {"ok": True, "approved": allow, "taskId": task_id, "stepId": step_id}
 
-    async def resume(self, task_id: str) -> AsyncIterator[dict]:
+    def _unlive(self, task_id: str) -> None:
+        self.live.discard(task_id)
+        self._live_deadline.pop(task_id, None)
+
+    def _expire_live(self) -> None:
+        """Drops the live claim of a task whose approval grace ran out without a resume starting."""
+        now = self.clock()
+        for task_id, deadline in list(self._live_deadline.items()):
+            if now > deadline:
+                self._unlive(task_id)
+
+    def existing_task(self, idempotency_key: str | None) -> dict | None:
+        """The task a key already opened, as `{taskId, state[, pendingApproval]}`, or None. The state is the real one
+        in every case: a task paused at an approval gate is `waiting-approval` (with the step it waits on), and a row
+        that says `running` while no run or resume generator executes it is `interrupted`."""
+        key = str(idempotency_key or "").strip()
+        if not key:
+            return None
+        row = self.storage.conn.execute("SELECT id FROM tasks WHERE idempotency_key=?", (key,)).fetchone()
+        return None if row is None else self._task_view(str(row["id"]))
+
+    def _task_view(self, task_id: str) -> dict | None:
+        self._expire_live()
+        row = self.storage.conn.execute("SELECT id, state FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if row is None:
+            return None
+        found: dict[str, Any] = {"taskId": str(row["id"]), "state": str(row["state"])}
+        checkpoint = self.storage.load_checkpoint(found["taskId"])
+        if checkpoint and checkpoint.get("state") == "waiting-approval":
+            found["state"] = "waiting-approval"
+            index = int(checkpoint.get("stepIndex") or 0)
+            plan = checkpoint.get("plan") or []
+            step = plan[index] if 0 <= index < len(plan) and isinstance(plan[index], dict) else {}
+            tool = _tool_name(step.get("tool"))
+            found["pendingApproval"] = {
+                "stepId": f"s{index + 1}",
+                "tool": tool,
+                "risk": self.tools.risk(tool) if tool else "safe",
+                "args": step.get("args") if isinstance(step.get("args"), dict) else {},
+            }
+        elif found["state"] == "running" and found["taskId"] not in self.live:
+            found["state"] = "interrupted"  # a crash or a closed socket left the row: nothing executes it
+        if checkpoint:
+            self._add_progress(found, checkpoint)
+        return found
+
+    def _add_progress(self, found: dict[str, Any], checkpoint: dict) -> None:
+        """What a retry must know before it runs anything again: the step rows already done (with their risk), the
+        titles of those steps and, for a step that may have started, which tool it names and how risky that is."""
+        plan = checkpoint.get("plan") or []
+        index = max(int(checkpoint.get("stepIndex") or 0), 0)
+        found["results"] = checkpoint.get("results") or []
+        found["executedSteps"] = [str(step.get("title") or "") for step in plan[:index] if isinstance(step, dict)]
+        step = plan[index] if index < len(plan) and isinstance(plan[index], dict) else {}
+        tool = _tool_name(step.get("tool"))
+        # A cancelled or denied checkpoint keeps the step too (fail closed): Stop, or a denial whose resume never came,
+        # must never make the step look retry-safe.
+        if tool and checkpoint.get("state") in _STEP_MAY_HAVE_STARTED:
+            found["inFlight"] = {"stepId": f"s{index + 1}", "tool": tool, "risk": self.tools.risk(tool)}
+
+    async def resume(self, task_id: str) -> AsyncGenerator[dict, None]:
         """Loads the checkpoint and continues the very same task."""
         checkpoint = self.storage.load_checkpoint(task_id)
         if checkpoint is None:
@@ -279,37 +660,52 @@ class Planner:
             return
         state = checkpoint.get("state")
         if state == "denied":
+            self._unlive(task_id)
             self.storage.finish_task(task_id, "cancelled")
             self.storage.clear_checkpoint(task_id)
             yield {"taskId": task_id, "type": "cancelled", "reason": "owner denied the step"}
             return
         if state not in ("approved", "running", "recovering", "interrupted"):
+            self._unlive(task_id)
             yield {"taskId": task_id, "type": "failed", "error": f"task is {state}, not resumable"}
             return
         # A resume clears any stale cancel flag from the previous attempt.
         self.storage.clear_cancel(task_id)
 
-        yield {
-            "taskId": task_id,
-            "type": "resumed",
-            "stepId": f"s{int(checkpoint['stepIndex']) + 1}",
-            "remaining": len(checkpoint["plan"]) - int(checkpoint["stepIndex"]),
-        }
-        async for event in self._execute(
-            task_id,
-            checkpoint["goal"],
-            checkpoint["plan"],
-            int(checkpoint["stepIndex"]),
-            checkpoint.get("modelIds") or [],
-            checkpoint.get("results") or [],
-            approved_index=int(checkpoint["stepIndex"]) if state == "approved" else None,
-            replans=int(checkpoint.get("replans") or 0),
-        ):
-            yield event
+        self.live.add(task_id)
+        self._live_deadline.pop(task_id, None)  # the executor owns it now: no grace to expire
+        try:
+            yield {
+                "taskId": task_id,
+                "type": "resumed",
+                "stepId": f"s{int(checkpoint['stepIndex']) + 1}",
+                "remaining": len(checkpoint["plan"]) - int(checkpoint["stepIndex"]),
+            }
+            async for event in self._execute(
+                task_id,
+                checkpoint["goal"],
+                checkpoint["plan"],
+                int(checkpoint["stepIndex"]),
+                checkpoint.get("modelIds") or [],
+                checkpoint.get("results") or [],
+                approved_index=int(checkpoint["stepIndex"]) if state == "approved" else None,
+                replans=int(checkpoint.get("replans") or 0),
+            ):
+                yield event
+        finally:
+            self._unlive(task_id)
 
     def pending(self) -> list[dict]:
-        """Every task that is paused or interrupted, straight from disk."""
-        return [c for c in self.storage.open_checkpoints() if c]
+        """Every task that is planning, running, paused or interrupted, straight from disk. A finished, failed or
+        cancelled checkpoint is history, not work to stop or resume, so it is not listed. Each row also carries the
+        `idempotency_key` of its task (None without one), so a graph node can find its own task."""
+        rows = [c for c in self.storage.open_checkpoints() if c and c.get("state") not in _TERMINAL_CHECKPOINT]
+        for row in rows:
+            found = self.storage.conn.execute(
+                "SELECT idempotency_key FROM tasks WHERE id=?", (row["taskId"],)
+            ).fetchone()
+            row["idempotency_key"] = found["idempotency_key"] if found and found["idempotency_key"] else None
+        return rows
 
     # --------------------------------------------------------- execution
     async def _execute(
@@ -326,7 +722,7 @@ class Planner:
         for index in range(start, len(steps)):
             step = steps[index]
             step_id = f"s{index + 1}"
-            tool_name = step.get("tool")
+            tool_name = _tool_name(step.get("tool"))
             risk = self.tools.risk(tool_name) if tool_name else "safe"
             if risk == "exec":
                 needs_approval = True
@@ -443,14 +839,25 @@ class Planner:
                             "error": result.get("error"),
                         }
 
-                results.append({"stepId": step_id, "tool": tool_name, "result": result})
+                row: dict[str, Any] = {"stepId": step_id, "tool": tool_name, "result": cap_result(result)}
+                if risk in _RISK_VOCABULARY:
+                    row["risk"] = risk
+                results.append(row)
+                cap_total(results)
                 if not result.get("ok"):
                     brain = self.router.by_role("brain")
+                    model_down = False
                     if brain is not None:
-                        await self._write_lesson(brain, goal, step, result)
+                        try:
+                            await self._write_lesson(brain, goal, step, result)
+                        except Exception:  # noqa: BLE001 — the model is down: no replan, the task still ends failed
+                            model_down = True
                     fresh = (
                         await self._replan(brain, goal, step, result, results)
-                        if brain is not None and replans < MAX_REPLANS and not self.storage.cancel_requested(task_id)
+                        if brain is not None
+                        and not model_down
+                        and replans < MAX_REPLANS
+                        and not self.storage.cancel_requested(task_id)
                         else []
                     )
                     if fresh:
@@ -492,6 +899,7 @@ class Planner:
                         "stepId": step_id,
                         "type": "failed",
                         "error": result.get("error"),
+                        **({"reason": "model_error"} if model_down else {}),
                     }
                     return
                 yield {"taskId": task_id, "stepId": step_id, "type": "done", "result": result}
@@ -504,27 +912,64 @@ class Planner:
     # ------------------------------------------------------------- control
     def cancel(self, task_id: str) -> dict:
         """Ask a running or paused task to stop; the flag lives on disk."""
+        self._expire_live()
         self.storage.request_cancel(task_id, "owner cancelled")
         checkpoint = self.storage.load_checkpoint(task_id)
-        if checkpoint and checkpoint.get("state") in {"waiting-approval", "recovering", "interrupted"}:
+        paused = {"planning", "waiting-approval", "approved", "denied", "recovering", "interrupted"}
+        state = checkpoint.get("state") if checkpoint else None
+        # A `running` checkpoint with no executor in this process cannot end itself: Stop finishes it here. One that
+        # is live keeps today's behaviour: the flag is set and its executor ends the task.
+        if checkpoint and (state in paused or (state == "running" and task_id not in self.live)):
             self.storage.save_checkpoint(task_id, {**checkpoint, "state": "cancelled"})
             self.storage.finish_task(task_id, "cancelled")
+            if state in {"approved", "denied"}:
+                self._unlive(task_id)  # approve() marked it alive for a resume that Stop now ends
         return {"ok": True, "taskId": task_id, "state": "cancelled"}
 
     def recover(self) -> list[dict]:
         """Mark tasks that were mid-flight when the kernel died as interrupted.
 
         Called once on startup so a crash leaves resumable work, not a task
-        stuck in 'running' forever.
+        stuck in 'running' forever. A row that is still `running` with no executor and no open checkpoint
+        has nothing to resume, so it ends failed with the error `interrupted` (a new attempt is offered).
         """
         recovered: list[dict] = []
+        self._expire_live()
         for checkpoint in self.pending():
+            if checkpoint["taskId"] in self.live:
+                continue  # an executor in this process still owns it: not a crash leftover
+            if self.storage.cancel_requested(checkpoint["taskId"]) and checkpoint.get("state") in {
+                "planning",
+                "running",
+                "recovering",
+                "interrupted",
+            }:
+                # Stop was pressed after the executor was gone: honour it instead of leaving resumable work.
+                self.storage.save_checkpoint(checkpoint["taskId"], {**checkpoint, "state": "cancelled"})
+                self.storage.finish_task(checkpoint["taskId"], "cancelled")
+                continue
+            if checkpoint.get("state") == "planning":
+                # The kernel died before a plan existed: there is nothing to resume, so the task ends failed.
+                self.storage.finish_task(checkpoint["taskId"], "failed", "interrupted while planning")
+                self.storage.clear_checkpoint(checkpoint["taskId"])
+                continue
             if checkpoint.get("state") != "running":
                 continue
             updated = {**checkpoint, "state": "interrupted"}
             self.storage.save_checkpoint(checkpoint["taskId"], updated)
             self.storage.finish_task(checkpoint["taskId"], "interrupted")
             recovered.append(updated)
+        open_ids = {c["taskId"] for c in self.pending()}
+        rows = self.storage.conn.execute("SELECT id FROM tasks WHERE state='running'").fetchall()
+        for row in rows:
+            task_id = str(row["id"])
+            if task_id in self.live or task_id in open_ids:
+                continue
+            checkpoint = self.storage.load_checkpoint(task_id)
+            if checkpoint is not None and checkpoint.get("state") == "cancelled":
+                self.storage.finish_task(task_id, "cancelled")
+            else:
+                self.storage.finish_task(task_id, "failed", "interrupted")
         return recovered
 
     async def _replan(self, brain, goal: str, step: dict, result: dict, results: list[dict]) -> list[dict]:

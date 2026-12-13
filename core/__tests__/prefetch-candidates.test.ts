@@ -123,6 +123,8 @@ const run = (root: string, over: Record<string, unknown> = {}) => {
       pack: null,
       manifest: manifestOf(),
       pins: {},
+      // the free-disk check must not depend on the disk of the machine that runs the suite
+      diskFreeGb: 500,
       ...over,
     })
     .then((rows: Record<string, unknown>[]) => ({ rows, lines, net }));

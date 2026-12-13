@@ -10,14 +10,17 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import hashlib
+import inspect
 import json
 import os
 import re
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import billing
 import gpu_budget
@@ -1154,6 +1157,9 @@ POOL_TIMEOUT_SECONDS = 30.0
 #: must answer without more tools.
 MODEL_TOOL_TIMEOUT_SECONDS = 8.0
 MODEL_TOOL_BUDGET_SECONDS = 20.0
+#: Rounds in which a model may ask for tools. One more round always follows with tools switched off, so a model
+#: that keeps asking still ends the turn in text.
+MODEL_TOOL_ROUNDS = 4
 
 
 def _turn_timing_enabled() -> bool:
@@ -1180,6 +1186,36 @@ def is_transient_http(exc: BaseException) -> bool:
     if "HTTP 429" in text and "DAILY" not in text:
         return True
     return any(token in text for token in ("HTTP 502", "HTTP 503", "HTTP 504"))
+
+
+def _takes_keyword(fn: Callable, name: str) -> bool:
+    """True when `fn` accepts the keyword `name` (by name or through **kwargs)."""
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.name == name or p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+
+
+# HTTP statuses a provider returns before it starts on a request (bad request, auth, not found, validation, rate
+# limit, unavailable, overloaded). Only these give a one-shot paid grant back; every other status (500, 502, 504,
+# 408, the 52x origin and gateway timeouts, 530) may hide a billed request, so the grant stays spent (fail closed).
+PRE_WORK_HTTP_STATUSES: frozenset[int] = frozenset({400, 401, 403, 404, 422, 429, 503, 529})
+
+
+def refused_before_provider_work(exc: BaseException) -> bool:
+    """True when the failure proves the provider never started on the request.
+
+    A connection that never opened, or an error whose message STARTS with `HTTP <code>` for a code in
+    PRE_WORK_HTTP_STATUSES, means nothing was generated and nothing is billed. A read timeout, an error frame inside
+    a 200 stream, a status quoted later in a message, or any other status is not proof, so the grant stays spent.
+    """
+    if isinstance(exc, httpx.ConnectError | httpx.ConnectTimeout):
+        return True
+    if not isinstance(exc, RuntimeError):
+        return False
+    found = re.match(r"HTTP (\d{3})\b", str(exc))
+    return found is not None and int(found.group(1)) in PRE_WORK_HTTP_STATUSES
 
 
 def describe_failure(model: Model, exc: BaseException) -> str:
@@ -1267,15 +1303,15 @@ class ModelRouter:
         self._dead_clock = time.monotonic
         # Set by the app so a kernel-side grant spend is reported back to the
         # desktop, which owns the persisted record.
-        self.on_billing_spent = None
+        self.on_billing_spent: Callable[..., Any] | None = None
         # Desktop answers SENSITIVE companion/kernel turns that have not
         # already been confirmed. Unset = fail closed.
-        self.on_privacy_ask = None
+        self.on_privacy_ask: Callable[..., Any] | None = None
         # Last quota meter copied off a chat response. Never a separate probe.
         self.last_quota = None
         # Set by the app once the tool registry exists. When present, a chat
         # turn can call FRIDAY's read-only tools itself instead of guessing.
-        self.tools = None
+        self.tools: Any = None
         for row in storage.models():
             model = Model(**row)
             if model.id == CORE_MODEL_ID:
@@ -1988,6 +2024,13 @@ class ModelRouter:
         messages.append({"role": "user", "content": prompt})
 
         _turn_debug("router.stream", extra=f"targets={len(targets)}")
+        # The owner's answers to the privacy question in this call, shared by its candidates (see _stream_one), and
+        # whether a candidate already ran tools: the next one then answers without tools instead of replaying them.
+        privacy_yes: dict = {}
+        tools_ran = False
+
+        def turn_kw() -> dict:
+            return {"privacy_yes": privacy_yes, **({"no_tools": True} if tools_ran else {})}
 
         # Auto mode: try the best model, then the next candidate if it fails
         # before producing a single token. The UI reports which one answered.
@@ -2003,11 +2046,13 @@ class ModelRouter:
                         messages,
                         explicit_paid and model in targets,
                         privacy_confirmed=privacy_confirmed,
+                        **turn_kw(),
                         **effort_kw,
                         **hint_kw(model),
                     ):
                         piece = fold_stream_piece(model.id, delta)
                         if piece and (piece.get("tool") or piece.get("usage")) and not piece.get("delta"):
+                            tools_ran = tools_ran or bool(piece.get("tool"))
                             yield piece
                             continue
                         produced = True
@@ -2039,6 +2084,7 @@ class ModelRouter:
                     messages,
                     explicit_paid and model in targets,
                     privacy_confirmed=privacy_confirmed,
+                    privacy_yes=privacy_yes,
                     **effort_kw,
                     **hint_kw(model),
                 ):
@@ -2068,6 +2114,8 @@ class ModelRouter:
                     continue
                 if item.get("delta"):
                     produced_any = True
+                if item.get("tool"):
+                    tools_ran = True
                 if item.get("error"):
                     errors.append(item["error"])
                 yield item
@@ -2088,11 +2136,13 @@ class ModelRouter:
                         messages,
                         explicit_paid and model in targets,
                         privacy_confirmed=privacy_confirmed,
+                        **turn_kw(),
                         **effort_kw,
                         **hint_kw(model),
                     ):
                         piece = fold_stream_piece(model.id, delta)
                         if piece and (piece.get("tool") or piece.get("usage")) and not piece.get("delta"):
+                            tools_ran = tools_ran or bool(piece.get("tool"))
                             yield piece
                             continue
                         produced = True
@@ -2118,6 +2168,8 @@ class ModelRouter:
         hardware_hint: dict | None = None,
         max_tokens: int | None = None,
         owner_text: str | list | None = None,
+        privacy_yes: dict | None = None,
+        no_tools: bool = False,
     ) -> AsyncIterator[str]:
         # FINAL PRIVACY FIREWALL (mirrors electron/privacy-firewall.cjs).
         # Privacy outranks cost: SENSITIVE content never leaves without a
@@ -2127,16 +2179,43 @@ class ModelRouter:
         if privacy_decision.get("hardStop"):
             raise privacy.PrivacyBlocked(privacy.describe_block(privacy_decision, model))
         if privacy_decision.get("requiresConfirmation") and not privacy_confirmed:
-            ask = self.on_privacy_ask
-            allowed = False
-            if callable(ask):
-                try:
-                    result = ask(model, content, privacy_decision)
-                    if asyncio.iscoroutine(result):
-                        result = await result
-                    allowed = bool(result)
-                except Exception:  # noqa: BLE001 — fail closed
-                    allowed = False
+            # One router.stream call keeps the owner's answer in `privacy_yes` for the later candidates of that call
+            # only. The owner is shown one model, and an aggregator sends two wire models to two companies, so a yes
+            # covers that provider, endpoint, content and wire model; a no covers every model of that provider and
+            # endpoint for that content (fail closed). Other content or a new call asks again; a failed ask is never
+            # kept.
+            no_key = (
+                str(model.provider).lower(),
+                str(model.endpoint or "").rstrip("/"),
+                hashlib.sha256(str(content).encode("utf-8", "replace")).hexdigest(),
+            )
+            yes_key = (*no_key, str(model.wire_model or model.id))
+            kept: bool | None = None
+            if privacy_yes is not None:
+                if privacy_yes.get(no_key) is False:
+                    kept = False
+                elif privacy_yes.get(yes_key) is True:
+                    kept = True
+            if kept is None:
+                ask = self.on_privacy_ask
+                allowed = False
+                answered = False
+                if callable(ask):
+                    try:
+                        result = ask(model, content, privacy_decision)
+                        if asyncio.iscoroutine(result):
+                            result = await result
+                        allowed = bool(result)
+                        answered = True
+                    except Exception:  # noqa: BLE001 — fail closed
+                        allowed = False
+                if answered and privacy_yes is not None:
+                    if allowed:
+                        privacy_yes[yes_key] = True
+                    else:
+                        privacy_yes[no_key] = False
+            else:
+                allowed = kept
             if not allowed:
                 raise privacy.PrivacyBlocked(privacy.describe_block(privacy_decision, model))
         # FINAL BILLING FIREWALL. Every kernel path — chat, planner, agents,
@@ -2144,6 +2223,8 @@ class ModelRouter:
         # reach a provider without passing the owner's billing policy.
         # The check and the one-shot grant spend happen under one lock so two
         # concurrent requests can never share a single "this request" unlock.
+        grant_before: dict | None = None
+        grant_after: dict | None = None
         async with self._billing_lock:
             verdict = self.guard(model, explicit_paid)
             if not verdict.get("allowed"):
@@ -2151,6 +2232,7 @@ class ModelRouter:
             if verdict.get("billingClass") != "free":
                 spent = billing.consume_grant(self._billing)
                 if spent != self._billing:
+                    grant_before, grant_after = self._billing, spent
                     self._billing = spent
                     self._on_billing_spent(spent)
         # Explicit dispatch through PROVIDER_SURFACES: the provider decides its
@@ -2166,11 +2248,46 @@ class ModelRouter:
         extra: dict = {"hardware_hint": hardware_hint} if wire == "ollama" and hardware_hint else {}
         if max_tokens:
             extra["max_tokens"] = max_tokens
-        async for chunk in handler(model, model_view(messages), reasoning_effort, **extra):
-            yield chunk
+        if no_tools:
+            extra["no_tools"] = True
+        # A spent one-shot grant needs to know how many provider requests the wire sent: a round that completed may
+        # have been billed even when nothing reached the owner (a tool-only round with no usage chunk).
+        wire_progress: dict = {"requests": 0}
+        if grant_before is not None and _takes_keyword(handler, "wire_progress"):
+            extra["wire_progress"] = wire_progress
+        streamed = False
+        try:
+            async for chunk in handler(model, model_view(messages), reasoning_effort, **extra):
+                streamed = True
+                yield chunk
+        except Exception as exc:
+            # A one-shot grant is given back only when the FIRST provider request of the call was refused before the
+            # provider did any work and no byte reached the owner; after any completed round, a retry, the first
+            # chunk, or a failure that may have been billed, it stays spent.
+            if grant_before is not None and grant_after is not None and not streamed:
+                if wire_progress["requests"] <= 1 and refused_before_provider_work(exc):
+                    await self._restore_grant(grant_before, grant_after)
+            raise
+
+    async def _restore_grant(self, before: dict, after: dict) -> None:
+        """Give back the one-shot grant spent for a request that never reached the provider.
+
+        Under the same lock as the spend, and only while the record is still the very one that spend wrote: any newer
+        record from the desktop, even an equal one, is never overwritten.
+        """
+        async with self._billing_lock:
+            if self._billing is after:
+                self._billing = before
+                self._on_billing_spent(before)
 
     async def _stream_anthropic(
-        self, model: Model, messages: list[dict], reasoning_effort: str | None = None, max_tokens: int | None = None
+        self,
+        model: Model,
+        messages: list[dict],
+        reasoning_effort: str | None = None,
+        max_tokens: int | None = None,
+        no_tools: bool = False,
+        wire_progress: dict | None = None,
     ) -> AsyncIterator[str]:
         """Anthropic Messages API — its own wire format, streamed."""
         import json as _json
@@ -2191,11 +2308,16 @@ class ModelRouter:
                 "description": t["function"]["description"],
                 "input_schema": t["function"]["parameters"],
             }
-            for t in self._model_tools(model)
+            for t in ([] if no_tools else self._model_tools(model))
         ]
         convo = list(turns)
         tool_budget_t0: float | None = None
-        for _round in range(4):
+        # The provider refuses a transcript that holds tool blocks when no tools are declared, so "tools off" here
+        # keeps the declaration and sets tool_choice to none.
+        tools_off = False
+        for _round in range(MODEL_TOOL_ROUNDS + 1):
+            final_round = _round == MODEL_TOOL_ROUNDS
+            tools_off = tools_off or final_round
             body = {
                 "model": model.wire_model,
                 "max_tokens": max_tokens or 2048,
@@ -2206,6 +2328,8 @@ class ModelRouter:
                 body["system"] = system
             if tools:
                 body["tools"] = tools
+                if tools_off:
+                    body["tool_choice"] = {"type": "none"}
             thinking = reasoning_control.spec_for(model.options, reasoning_effort)
             keeper = reasoning_control.ThinkingKeeper()
             if thinking.active:
@@ -2215,6 +2339,8 @@ class ModelRouter:
             answered = False
             # nullcontext keeps the shared client alive across requests: unlike
             # `async with httpx.AsyncClient(...)`, it must not be closed here.
+            if wire_progress is not None:
+                wire_progress["requests"] += 1
             async with nullcontext(_client()) as client:
                 async with client.stream("POST", url, json=body, headers=headers) as resp:
                     self.note_response_headers(getattr(resp, "headers", None))
@@ -2250,7 +2376,7 @@ class ModelRouter:
                                 blocks[index]["arguments"] += partial
             if usage_in or usage_out:
                 yield usage_notice(usage_in, usage_out)
-            if not blocks:
+            if not blocks or final_round:
                 return
             requested = [blocks[i] for i in sorted(blocks)]
             # With thinking on, the provider needs this turn's thinking blocks (with their signatures)
@@ -2290,7 +2416,7 @@ class ModelRouter:
                 }
             )
             if exhausted:
-                tools = []
+                tools_off = True
             if answered:
                 yield "\n"
 
@@ -2361,7 +2487,13 @@ class ModelRouter:
         return payloads, exhausted
 
     async def _stream_openai(
-        self, model: Model, messages: list[dict], reasoning_effort: str | None = None, max_tokens: int | None = None
+        self,
+        model: Model,
+        messages: list[dict],
+        reasoning_effort: str | None = None,
+        max_tokens: int | None = None,
+        no_tools: bool = False,
+        wire_progress: dict | None = None,
     ) -> AsyncIterator[str]:
         import json as _json
 
@@ -2374,13 +2506,19 @@ class ModelRouter:
         base = model.endpoint.rstrip("/") or (PROVIDER_SURFACES.get(str(model.provider).lower(), {}).get("base") or "")
         url = openai_chat_url(base, model.options.get("chat_path"))
 
-        tools = self._model_tools(model)
+        tools = [] if no_tools else self._model_tools(model)
         # Each model gets its own copy: `messages` is shared by every model in
         # a multi-model turn, so tool results must never leak between them.
         convo = list(messages)
         tool_budget_t0: float | None = None
-        # Bounded so a model that keeps asking for tools still finishes.
-        for _round in range(4):
+        # Bounded so a model that keeps asking for tools still finishes: after the last tool round one more round
+        # runs with tools off, so the turn ends in text. The transcript then holds tool calls and tool results, which
+        # some compatible servers refuse without a tools declaration, so "tools off" keeps the declaration and sets
+        # tool_choice to none (no_tools still sends no tools at all).
+        tools_off = False
+        for _round in range(MODEL_TOOL_ROUNDS + 1):
+            final_round = _round == MODEL_TOOL_ROUNDS
+            tools_off = tools_off or final_round
             round_t0 = time.perf_counter()
             _turn_debug("openai.round", extra=str(_round))
             body = {
@@ -2390,6 +2528,8 @@ class ModelRouter:
             }
             if tools:
                 body["tools"] = tools
+                if tools_off:
+                    body["tool_choice"] = "none"
             thinking = reasoning_control.spec_for(model.options, reasoning_effort)
             keeper = reasoning_control.ThinkingKeeper()
             if thinking.active:
@@ -2409,6 +2549,8 @@ class ModelRouter:
             attempt = 0
             while True:
                 try:
+                    if wire_progress is not None:
+                        wire_progress["requests"] += 1
                     # nullcontext keeps the shared client alive across requests.
                     async with nullcontext(_client()) as client:
                         async with client.stream("POST", url, json=body, headers=headers) as resp:
@@ -2469,7 +2611,7 @@ class ModelRouter:
                 ms=(time.perf_counter() - round_t0) * 1000,
                 extra=f"{_round} tools={len(calls)}",
             )
-            if not calls:
+            if not calls or final_round:
                 return
             # The model asked for tools: run them, feed the results back and
             # let it continue the same answer in the next round.
@@ -2502,7 +2644,7 @@ class ModelRouter:
                     }
                 )
             if exhausted:
-                tools = []
+                tools_off = True
             if answered:
                 yield "\n"
 
@@ -2513,6 +2655,8 @@ class ModelRouter:
         reasoning_effort: str | None = None,
         hardware_hint: dict | None = None,
         max_tokens: int | None = None,
+        no_tools: bool = False,
+        wire_progress: dict | None = None,
     ) -> AsyncIterator[str]:
         """Ollama /api/chat, including the same read-only tool loop as the other wires.
 
@@ -2522,12 +2666,15 @@ class ModelRouter:
         import json as _json
 
         url = model.endpoint.rstrip("/") + "/api/chat"
-        tools = self._model_tools(model)
+        tools = [] if no_tools else self._model_tools(model)
         # Each model gets its own copy: `messages` is shared by every model in
         # a multi-model turn, so tool results must never leak between them.
         convo = list(messages)
         tool_budget_t0: float | None = None
-        for _round in range(4):
+        for _round in range(MODEL_TOOL_ROUNDS + 1):
+            final_round = _round == MODEL_TOOL_ROUNDS
+            if final_round:
+                tools = []
             body: dict = {
                 "model": model.wire_model,
                 "messages": convo,
@@ -2556,6 +2703,8 @@ class ModelRouter:
             answered = False
             # nullcontext keeps the shared client alive across requests: unlike
             # `async with httpx.AsyncClient(...)`, it must not be closed here.
+            if wire_progress is not None:
+                wire_progress["requests"] += 1
             async with nullcontext(_client()) as client:
                 async with client.stream("POST", url, json=body) as resp:
                     self.note_response_headers(getattr(resp, "headers", None))
@@ -2589,7 +2738,7 @@ class ModelRouter:
             if usage_seen:
                 yield usage_notice(*usage_seen)
             calls = ollama_calls_from_message({"tool_calls": raw_calls})
-            if not calls:
+            if not calls or final_round:
                 return
             for call in calls:
                 yield f"{TOOL_NOTICE}{call['name']}"

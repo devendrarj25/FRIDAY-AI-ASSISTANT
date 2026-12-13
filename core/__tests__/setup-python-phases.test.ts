@@ -534,6 +534,32 @@ describe("the list of open items has one owner per command", () => {
     }
   });
 
+  it("a later item is counted apart from the open ones, and the pair is printed once per command", () => {
+    const later = {
+      id: "tool:aria2",
+      kind: "tool",
+      label: "aria2",
+      reason: "install failed",
+    };
+    const dir = mkdtempSync(path.join(tmpdir(), "friday-count-"));
+    try {
+      const file = path.join(dir, "friday-notice-list.json");
+      writeFileSync(file, "[]");
+      const env = { FRIDAY_SUMMARY_OWNER: "setup", FRIDAY_NOTICE_LIST_FILE: file };
+      const list = [...notices, later];
+      const first = runtime.openItemsLines(list, { env, setupNotices });
+      expect(first).toEqual([
+        "[FRIDAY] 2 items open, listed at the end",
+        "[FRIDAY] 1 item for later in FRIDAY > Install Manager / Models, listed at the end",
+      ]);
+      expect(runtime.openItemsLines(list, { env, setupNotices })).toEqual([]);
+      // the closing count of the notice store prints the same pair, so it adds nothing after it
+      expect(setupNotices.summaryLinesOnce(list, { env, owner: "" })).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("prints nothing when nothing is open", () => {
     expect(
       runtime.openItemsLines([], { env: { FRIDAY_SUMMARY_OWNER: "setup" }, setupNotices }),

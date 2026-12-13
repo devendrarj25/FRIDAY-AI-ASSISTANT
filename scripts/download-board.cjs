@@ -498,7 +498,11 @@ class DownloadBoard {
     this.leave = () => {};
   }
 
-  /** Announce the plan: [{ id, approxBytes }] in the order they will run. */
+  /**
+   * Announce the plan: [{ id, approxBytes, present?, onDisk?, skipped? }] in the order they will run. A `skipped` row
+   * (the plan left it out) is kept so it can finish as skipped and the counter reaches the end, but it is not named as
+   * a download and its size is never expected.
+   */
   start(planned) {
     this.started = this.now();
     for (const item of planned) {
@@ -507,7 +511,8 @@ class DownloadBoard {
       this.rows.set(item.id, {
         id: item.id,
         state: "queued",
-        approx: Number(item.approxBytes) || 0,
+        approx: item.skipped === true ? 0 : Number(item.approxBytes) || 0,
+        skipped: item.skipped === true,
         present: item.present === true,
         // On disk and only asked about a newer version: it is checked, not downloaded, so the plan does not count it.
         onDisk: item.onDisk === true,
@@ -528,9 +533,14 @@ class DownloadBoard {
       // Only what really needs a fetch is named: a row already on disk (`present`) is checked, not downloaded.
       const fetching = this.order.filter((id) => {
         const row = this.rows.get(id);
-        return !row.present && !row.onDisk;
+        return !row.present && !row.onDisk && !row.skipped;
       });
-      const checked = this.order.length - fetching.length;
+      // A row the plan left out is not on disk: it is counted apart, in its own words.
+      const leftOut = this.order.filter((id) => this.rows.get(id).skipped).length;
+      const checked = this.order.length - fetching.length - leftOut;
+      const left = leftOut
+        ? `${checked || fetching.length ? "; " : ", "}${leftOut} left out by the plan`
+        : "";
       const names = fetching
         .map((id) => {
           const approx = this.rows.get(id).approx;
@@ -538,8 +548,10 @@ class DownloadBoard {
         })
         .join(", ");
       const text = !fetching.length
-        ? `download plan (0): nothing to download, ${checked} file${checked === 1 ? "" : "s"} already on disk`
-        : `download plan (${fetching.length}): ${names}${checked ? `; ${checked} more already on disk` : ""}`;
+        ? `download plan (0): nothing to download${
+            checked ? `, ${checked} file${checked === 1 ? "" : "s"} already on disk` : ""
+          }${left}`
+        : `download plan (${fetching.length}): ${names}${checked ? `; ${checked} more already on disk` : ""}${left}`;
       this.log(say(text, { width: this.width() - 1, prefix: PREFIX }));
     }
   }

@@ -33,6 +33,53 @@ describe("kernel:rpc allowlist", () => {
     expect(isAllowedKernelMethod("../../etc")).toBe(false);
   });
 
+  it("allows the memory store methods the desktop client uses, and nothing near them", () => {
+    for (const name of [
+      "status",
+      "upsert",
+      "remove",
+      "search",
+      "export",
+      "rebuild",
+      "verify_absent",
+      "backup",
+    ]) {
+      expect(isAllowedKernelMethod(`memstore.${name}`)).toBe(true);
+    }
+    expect(isAllowedKernelMethod("memstore.drop")).toBe(false);
+    expect(isAllowedKernelMethod("memstore.")).toBe(false);
+  });
+
+  it("allows the people, commitment and runbook table methods, and nothing near them", () => {
+    for (const table of ["people", "commitments", "runbooks"]) {
+      for (const op of ["upsert", "list", "remove"]) {
+        expect(isAllowedKernelMethod(`memstore.${table}.${op}`)).toBe(true);
+      }
+      expect(isAllowedKernelMethod(`memstore.${table}.drop`)).toBe(false);
+      expect(isAllowedKernelMethod(`memstore.${table}.`)).toBe(false);
+    }
+    expect(isAllowedKernelMethod("memstore.secrets.list")).toBe(false);
+    expect(isAllowedKernelMethod("memmirror.runbooks")).toBe(true);
+  });
+
+  it("allows the memory mirror methods the desktop uses, and nothing near them", () => {
+    for (const name of [
+      "rebuild",
+      "status",
+      "export",
+      "edits",
+      "decide_edit",
+      "imports",
+      "decide_import",
+      "forget",
+      "verify_absent",
+    ]) {
+      expect(isAllowedKernelMethod(`memmirror.${name}`)).toBe(true);
+    }
+    expect(isAllowedKernelMethod("memmirror.write")).toBe(false);
+    expect(isAllowedKernelMethod("memmirror.")).toBe(false);
+  });
+
   it("has no duplicates", () => {
     expect(new Set(KERNEL_METHODS).size).toBe(KERNEL_METHODS.length);
   });
@@ -40,7 +87,7 @@ describe("kernel:rpc allowlist", () => {
   it("matches the typed client's KERNEL_METHODS list", () => {
     const client = read("src/lib/friday/kernel-api.ts");
     const block = client.slice(client.indexOf("KERNEL_METHODS"));
-    const declared = [...block.matchAll(/"([a-z_]+\.[a-z_]+)"/g)].map(
+    const declared = [...block.matchAll(/"([a-z_]+(?:\.[a-z_]+)+)"/g)].map(
       (m: RegExpMatchArray) => m[1],
     );
     const missing = KERNEL_METHODS.filter((m) => !declared.includes(m));

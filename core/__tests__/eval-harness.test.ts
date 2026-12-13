@@ -4,7 +4,11 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  EVAL_CATEGORIES,
   EVAL_CLASSES,
+  LONGMEMEVAL_ABILITIES,
+  MEMORY_BENCH_CATEGORY,
+  MEMORY_BENCH_THRESHOLDS,
   EVAL_TASKS,
   afterSolver,
   beforeSolver,
@@ -187,5 +191,15 @@ describe("the owner's queue", () => {
     const before = governance.list().length;
     await runEvalHarness();
     expect(governance.list().length).toBe(before);
+  });
+});
+
+describe("the memory-bench category", () => {
+  it("sits beside the solver classes, with a leak line of exactly zero and the five abilities", () => {
+    expect(MEMORY_BENCH_CATEGORY).toBe("memory-bench");
+    expect(EVAL_CATEGORIES).toEqual([...EVAL_CLASSES, "memory-bench"]);
+    expect(MEMORY_BENCH_THRESHOLDS.leakRate).toBe(0);
+    expect(MEMORY_BENCH_THRESHOLDS.recallAt3).toBeGreaterThanOrEqual(0.9);
+    expect(LONGMEMEVAL_ABILITIES).toHaveLength(5);
   });
 });

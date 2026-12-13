@@ -10,6 +10,7 @@
  */
 
 import { readLocalState, restoreFromDisk, writeState } from "../persist";
+import { contentFingerprint } from "../self/memory-engine";
 
 export type AddressAs = "sir" | "boss" | "none" | "custom";
 
@@ -69,6 +70,21 @@ function cap(value: unknown, max: number): string {
     .slice(0, max);
 }
 
+/**
+ * Fits the standing notes inside the cap by dropping the OLDEST lines. The newest line is the one the owner just
+ * said, so it is never the one cut: a line longer than the cap on its own is the only line left and is shortened.
+ */
+export function fitNotes(
+  lines: string[],
+  max: number = NOTES_CAP,
+): { text: string; kept: string[]; dropped: string[] } {
+  const kept = lines.map((line) => line.trim()).filter(Boolean);
+  const dropped: string[] = [];
+  while (kept.length > 1 && kept.join("\n").length > max) dropped.push(kept.shift() as string);
+  if (kept.length === 1 && kept[0]!.length > max) kept[0] = kept[0]!.slice(0, max);
+  return { text: kept.join("\n"), kept, dropped };
+}
+
 function hydrate(stored: Partial<UserProfile> | null): UserProfile {
   if (!stored) return { ...EMPTY };
   return {
@@ -77,7 +93,7 @@ function hydrate(stored: Partial<UserProfile> | null): UserProfile {
     occupation: cap(stored.occupation, LINE_CAP),
     location: cap(stored.location, LINE_CAP),
     languages: cap(stored.languages, LINE_CAP),
-    notes: cap(stored.notes, NOTES_CAP),
+    notes: fitNotes(String(stored.notes ?? "").split(/\n+/)).text,
     addressAs: asAddress(stored.addressAs),
     customHonorific: cap(stored.customHonorific, 40),
     useNameInAddress: Boolean(stored.useNameInAddress),
@@ -150,14 +166,33 @@ export function userProfileDigest(): UserProfileDigest {
   };
 }
 
-export function appendUserNotes(fact: string): void {
+/**
+ * Adds one standing fact. When the notes pass the cap the oldest lines go, never the new one, and they are
+ * returned so the caller can say so. A fact already there is kept as it is.
+ */
+export function appendUserNotes(fact: string): { kept: boolean; dropped: string[] } {
   const clean = fact.trim().slice(0, NOTES_CAP);
-  if (!clean) return;
+  if (!clean) return { kept: false, dropped: [] };
   const current = userProfile.getSnapshot().notes.trim();
   const lines = current ? current.split(/\n+/).filter(Boolean) : [];
-  if (lines.some((line) => line.toLowerCase() === clean.toLowerCase())) return;
+  if (lines.some((line) => line.toLowerCase() === clean.toLowerCase())) {
+    return { kept: true, dropped: [] };
+  }
   lines.push(clean);
-  userProfile.update({ notes: lines.join("\n").slice(0, NOTES_CAP) });
+  const fitted = fitNotes(lines);
+  userProfile.update({ notes: fitted.text });
+  return { kept: true, dropped: fitted.dropped };
+}
+
+/** Removes every note line whose text matches one of `texts` (forgetting a fact removes its profile copy too). */
+export function dropUserNotesMatching(texts: string[]): number {
+  const wanted = new Set(texts.map((text) => contentFingerprint(text)).filter(Boolean));
+  if (!wanted.size) return 0;
+  const lines = userProfile.getSnapshot().notes.split(/\n+/).filter(Boolean);
+  const kept = lines.filter((line) => !wanted.has(contentFingerprint(line)));
+  if (kept.length === lines.length) return 0;
+  userProfile.update({ notes: kept.join("\n") });
+  return lines.length - kept.length;
 }
 
 export function dropUserNotes(fact: string): boolean {

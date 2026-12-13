@@ -8415,6 +8415,70 @@ ipcMain.handle("state:set", async (_e, namespace, value) => {
   return Boolean(result && (result === true || result.ok));
 });
 
+/**
+ * Forget what the owner forgot in the saved copies too: the state file, its `.bak` and its set-aside `.corrupt-*` copies lose
+ * every row with one of `ids` or exactly one of `texts` (case and spacing folded). Nothing else in the file changes.
+ */
+ipcMain.handle("state:scrub", async (_e, namespace, spec) => {
+  const ids = new Set(
+    (Array.isArray(spec?.ids) ? spec.ids : []).filter((id) => typeof id === "string").slice(0, 500),
+  );
+  const fold = (text) =>
+    String(text || "")
+      .toLowerCase()
+      .replace(/\s+/g, " ")
+      .trim();
+  const texts = new Set(
+    (Array.isArray(spec?.texts) ? spec.texts : [])
+      .filter((text) => typeof text === "string")
+      .map(fold)
+      .filter((text) => text.length >= 8)
+      .slice(0, 500),
+  );
+  if (!ids.size && !texts.size) return { dropped: 0, files: 0 };
+  try {
+    mcpServer.forgetMatching(mcpServer.deskServer(), { ids: [...ids], texts: [...texts] });
+  } catch (error) {
+    log(`MCP memory was not scrubbed: ${error?.message || error}`);
+  }
+  const file = stateFile(namespace);
+  const needles = [...ids, ...[...texts].map((text) => JSON.stringify(text).slice(1, -1))];
+  return stateStore.scrubState(
+    file,
+    (row) => (typeof row.id === "string" && ids.has(row.id)) || texts.has(fold(row.text)),
+    { rawNeedles: needles },
+  );
+});
+
+/**
+ * The memory vault: the words of a personal-sensitive memory row, sealed with the OS keystore
+ * (electron/memory-vault.cjs). The renderer's row is a stub; only these three calls and `status` touch the words.
+ */
+const memoryVault = require("./memory-vault.cjs");
+const memoryVaultFile = () => paths.file("memory", "sensitive.vault.json");
+ipcMain.handle("memory-vault:status", () => memoryVault.status());
+/**
+ * The nightly memory consolidator's files: the "before" copy of every row a run touched (memory/consolidations) and
+ * the day's summary (memory/summaries). One atomic write per call; names and kinds are checked in the module.
+ */
+const memoryConsolidationFiles = require("./memory-consolidation-files.cjs");
+const consolidationFolder = (kind) => paths.file("memory", kind);
+ipcMain.handle("memory-consolidation:write", (_e, kind, name, body) =>
+  memoryConsolidationFiles.write(consolidationFolder, kind, name, body),
+);
+ipcMain.handle("memory-consolidation:read", (_e, kind, name) =>
+  memoryConsolidationFiles.read(consolidationFolder, kind, name),
+);
+ipcMain.handle("memory-consolidation:list", (_e, kind) =>
+  memoryConsolidationFiles.list(consolidationFolder, kind),
+);
+
+ipcMain.handle("memory-vault:get", (_e, ids) => memoryVault.get(memoryVaultFile(), ids));
+ipcMain.handle("memory-vault:set", (_e, id, entry) =>
+  memoryVault.set(memoryVaultFile(), id, entry),
+);
+ipcMain.handle("memory-vault:delete", (_e, ids) => memoryVault.remove(memoryVaultFile(), ids));
+
 ipcMain.handle("workspace:pick", async () => {
   const result = await dialog.showOpenDialog(liveWin(), {
     title: "Select your FRIDAY workspace folder",

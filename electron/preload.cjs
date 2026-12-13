@@ -181,6 +181,20 @@ contextBridge.exposeInMainWorld("friday", {
   // integrity and boot records.
   rebuildRootRegistry: () => ipcRenderer.invoke("root:registry"),
   setState: (namespace, value) => ipcRenderer.invoke("state:set", namespace, value),
+  scrubState: (namespace, spec) => ipcRenderer.invoke("state:scrub", namespace, spec),
+  // The words of a personal-sensitive memory row, sealed with the OS keystore (the row elsewhere is a stub).
+  memoryVault: {
+    status: () => ipcRenderer.invoke("memory-vault:status"),
+    get: (ids) => ipcRenderer.invoke("memory-vault:get", ids),
+    set: (id, entry) => ipcRenderer.invoke("memory-vault:set", id, entry),
+    remove: (ids) => ipcRenderer.invoke("memory-vault:delete", ids),
+  },
+  // The nightly memory consolidator's run files: the rows a run touched, before it changed them, and the day's summary.
+  memoryConsolidation: {
+    write: (kind, name, body) => ipcRenderer.invoke("memory-consolidation:write", kind, name, body),
+    read: (kind, name) => ipcRenderer.invoke("memory-consolidation:read", kind, name),
+    list: (kind) => ipcRenderer.invoke("memory-consolidation:list", kind),
+  },
   // Stop everything reaches the main process at once (the saved copy follows on a delay).
   signalHalted: (halted) => {
     try {

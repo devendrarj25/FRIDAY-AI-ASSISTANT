@@ -714,8 +714,9 @@ function sliceOutcome(rows, { strict }) {
   const open = broken.length + needs.length;
   const say = (row) => `${row.name}: ${row.state === "FIXED" ? row.why || "repaired" : row.why}`;
   const failedRun = blockerLeft || (strict && open > 0);
-  // A slice whose only open rows are items the build does not need (a pending restart, a model) is no NOTICE: the closing
-  // tally counts them as later items, so the step row says KEPT with what is left instead of a count that is not there.
+  // A slice whose only open rows are items the build does not need (a pending restart, a model) is no failure: the closing
+  // tally counts them as later items. A pending restart or another item only the owner can finish stays KEPT (it waits for
+  // him); a wanted model that is still missing is a NOTICE row (it installs later), and neither counts as a failed step.
   const onlyLater =
     !failedRun &&
     open > 0 &&
@@ -727,9 +728,13 @@ function sliceOutcome(rows, { strict }) {
           ...(Number.isInteger(row.stage) ? { stage: row.stage } : {}),
         }),
     );
+  const wantedLater =
+    onlyLater && [...broken, ...needs].some((row) => !setupNotices.isOwnerOnly({ id: row.id }));
   // An optional item that is still open and blocks nothing is a NOTICE (the build goes on), never STILL BROKEN.
   const state = onlyLater
-    ? "SKIPPED"
+    ? wantedLater
+      ? "NOTICE"
+      : "SKIPPED"
     : broken.length
       ? failedRun
         ? "STILL BROKEN"
@@ -1292,7 +1297,13 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
     } else {
       row = {
         ...base,
-        ...(outcome ? { engine: true, state: "SKIPPED", what: outcome.what } : {}),
+        ...(outcome
+          ? {
+              engine: true,
+              state: outcome.state === "NOTICE" && outcome.ok ? "NOTICE" : "SKIPPED",
+              what: outcome.what,
+            }
+          : {}),
       };
       const did = step.tallies
         ? tallyDelta(
@@ -1318,7 +1329,8 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
 
     // 4. The stamp (only a clean pass is stamped), and the notice of an item that did not finish.
     if (step.stamp && !row.skipped) {
-      let clean = row.ok && !row.notice;
+      // A step that left a wanted item for later is no clean pass: it gets no stamp.
+      let clean = row.ok && !row.notice && !(row.engine && row.state === "NOTICE");
       try {
         if (clean && readNotices) clean = !readNotices().some(setupNotices.isRealFailure);
       } catch {
@@ -1477,17 +1489,6 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
   for (const line of stepTable(rows, env, deps.stream)) log(line);
   log("-".repeat(width));
   const openLedger = ledgerRows.filter((item) => item.state !== "FIXED");
-  if (openLedger.length && typeof engine.closingTable === "function") {
-    log("");
-    for (const line of engine
-      .closingTable(ledger, {
-        width: consoleTable.consoleWidth(env, deps.stream),
-        optionalAsNotice: !strict,
-        byCategory: true,
-      })
-      .split("\n"))
-      log(line);
-  }
   const open = readNotices
     ? readNotices()
     : noticed.map((row) => ({
@@ -1606,6 +1607,21 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
     (item) => !blockerItems.has(item) && !categories.blocksBuild(item, phaseEnv),
   );
   const openItems = items.filter((item) => !laterItems.includes(item));
+  // The closing table: its LATER line counts the items the later list below prints (each once, an owner-only one apart).
+  if (openLedger.length && typeof engine.closingTable === "function") {
+    log("");
+    for (const line of engine
+      .closingTable(ledger, {
+        width: consoleTable.consoleWidth(env, deps.stream),
+        optionalAsNotice: !strict,
+        byCategory: true,
+        later: setupNotices
+          .dedupeNotices(laterItems)
+          .filter((item) => !setupNotices.isOwnerOnly(item)).length,
+      })
+      .split("\n"))
+      log(line);
+  }
   const noticeCount = openItems.length - blockerList.length;
   const leftItems = laterItems.length;
   const header = [

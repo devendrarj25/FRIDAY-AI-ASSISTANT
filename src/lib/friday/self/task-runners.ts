@@ -11,13 +11,20 @@
  * multi-step job that belongs in the background instead of the chat turn.
  */
 
-import kernelApi from "../kernel-api";
+import kernelApi, { type KernelInFlightStep, type KernelStepResult } from "../kernel-api";
 import { autonomousCore } from "./autonomous-core";
 import { autonomy } from "./autonomy";
 import { parallelParts, taskGraph, withEarlier, type RunnerResult } from "./task-graph";
 import { extractDeadline, looksLikeHorizonGoal, trackGoalDeadline } from "./horizon-goals";
 import { desktopAsk, planDesktop, runComputerUse } from "./computer-use";
-import { timelineFromEvidence } from "./run-receipt";
+import { learnFromDesktopRun } from "./runbooks";
+import { promptAuthorOf } from "./turn-provenance";
+import {
+  RECONCILE_REASON,
+  sideEffectRetry,
+  timelineFromEvidence,
+  type ToolRisk,
+} from "./run-receipt";
 import { ledger } from "./task-ledger";
 import {
   listVoiceTasks,
@@ -28,14 +35,55 @@ import {
 
 let wired = false;
 
+/** Kernel runs still going per graph node, so a resume waits on the same run instead of starting another. */
+const inflightRuns = new Map<string, Promise<KernelTaskOutcome>>();
+/** Runs whose step was paused or aborted before the answer came: the answer is recorded for the resume. */
+const abandonedRuns = new WeakSet<Promise<KernelTaskOutcome>>();
+/** What a run answered after its step was paused, until the resume adopts it. */
+const lateOutcomes = new Map<string, KernelTaskOutcome>();
+const FINISHED_KERNEL_STATES = new Set(["done", "failed", "cancelled", "denied"]);
+/** Kernel states of a task that can never go on: its key must not be reused. */
+const DEAD_KERNEL_STATES = new Set(["interrupted", "failed", "cancelled"]);
+type UnsentRun = { startedIds: Set<string>; goal: string; nodeId: string };
+/** Runs whose reply has not arrived yet, per graph node: what was started before and which goal was sent. */
+const unsentRuns = new Map<string, UnsentRun>();
+const LIVE_UNANNOUNCED = new Set(["planning", "running", "created", "queued"]);
+
 /** How long a background step waits for the owner's yes before it parks as "waiting" (the queue moves on). */
 let approvalWaitMs = 5 * 60_000;
 
-/** Test and settings seam: the wait for the owner's answer. */
-export function configureTaskRunners(options: { approvalWaitMs?: number }): void {
+/** How long, and how often, a step waits for a kernel task that is still running under its key. */
+const RECHECKS = 5;
+let recheckDelayMs = 2000;
+type RecheckWait = (ms: number, signal: AbortSignal) => Promise<void>;
+
+/** Resolves after `ms`, or at once when the signal aborts. No timer outlives the call. */
+const abortableWait: RecheckWait = (ms, signal) =>
+  new Promise<void>((resolve) => {
+    if (signal.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done, { once: true });
+  });
+let recheckWait: RecheckWait = abortableWait;
+
+/** Test and settings seam: the wait for the owner's answer and the pause between kernel re-checks. */
+export function configureTaskRunners(options: {
+  approvalWaitMs?: number;
+  recheckDelayMs?: number;
+  recheckWait?: RecheckWait;
+}): void {
   if (typeof options.approvalWaitMs === "number" && options.approvalWaitMs > 0) {
     approvalWaitMs = options.approvalWaitMs;
   }
+  if (typeof options.recheckDelayMs === "number" && options.recheckDelayMs >= 0) {
+    recheckDelayMs = options.recheckDelayMs;
+  }
+  if (options.recheckWait) recheckWait = options.recheckWait;
 }
 
 export type OwnerAnswer = "yes" | "no" | "timeout" | "aborted";
@@ -105,10 +153,103 @@ export type KernelTaskOutcome = {
   done?: boolean;
   state?: string;
   taskId?: string | null;
-  results?: unknown[];
+  /** The executed steps; each row may carry the kernel `risk` of its tool (safe, write, exec). */
+  results?: KernelStepResult[];
+  /** Titles of the plan steps that ran before the task stopped (only on a reply for a task with a checkpoint). */
+  executedSteps?: string[];
+  /** The tool step the task was inside when it stopped (running, interrupted or approved), with its kernel risk. */
+  inFlight?: KernelInFlightStep | null;
+  /** The plan was cut to the step limit: how many steps were left out. */
+  truncatedSteps?: number;
   error?: string;
   pendingApproval?: { stepId?: string; tool?: string; risk?: string } | null;
+  /** The kernel found a task already started under the same idempotency key and answered with it. */
+  existing?: boolean;
 } | null;
+
+/**
+ * The one place the kernel risk words (safe, write, exec) meet the TypeScript tool risk (read, write, exec): safe
+ * is read, write and exec stay, anything else is unknown and never guessed.
+ */
+export function toolRiskFromKernel(word: unknown): ToolRisk | undefined {
+  if (word === "safe") return "read";
+  if (word === "write" || word === "exec") return word;
+  return undefined;
+}
+
+const RISK_ORDER: Record<ToolRisk, number> = { read: 0, write: 1, exec: 2 };
+
+/** The highest tool risk seen across the step results, the step in flight and the step waiting on the owner. */
+function highestKernelRisk(outcome: KernelTaskOutcome): ToolRisk | undefined {
+  const words: unknown[] = Array.isArray(outcome?.results)
+    ? outcome.results.map((row) => (row as { risk?: unknown } | null)?.risk)
+    : [];
+  words.push(outcome?.pendingApproval?.risk, outcome?.inFlight?.risk);
+  let best: ToolRisk | undefined;
+  for (const word of words) {
+    const risk = toolRiskFromKernel(word);
+    if (risk && (!best || RISK_ORDER[risk] > RISK_ORDER[best])) best = risk;
+  }
+  return best;
+}
+
+/**
+ * Whether a dead kernel task may be run again under a new key. The node title and each executed step title are judged
+ * one by one, never joined (a word of one title must not land in the verb position of another). A step with a kernel
+ * risk word is judged by that risk only; a step with none is judged by its own title, so a risk-less step titled like
+ * a side effect still waits.
+ */
+function deadTaskVerdict(
+  title: string,
+  outcome: KernelTaskOutcome,
+): { retry: boolean; reason: string } {
+  const own = sideEffectRetry(title, false, highestKernelRisk(outcome));
+  if (!own.retry) return own;
+  const rows = Array.isArray(outcome?.results) ? outcome.results : [];
+  const steps = Array.isArray(outcome?.executedSteps) ? outcome.executedSteps : [];
+  for (const [index, step] of steps.entries()) {
+    const row = rows[index] as { risk?: unknown } | null | undefined;
+    if (toolRiskFromKernel(row?.risk)) continue;
+    const verdict = sideEffectRetry(String(step), false);
+    if (!verdict.retry) return verdict;
+  }
+  return { retry: true, reason: "" };
+}
+
+/**
+ * The step a parked dead task asks the owner about: the step in flight, else the last executed step, else s1 (never
+ * empty, an empty id would pass for a live kernel approval). The tool and risk come from the kernel; a wording-only
+ * park, or a park caused by a risk-less title, is shown as a write.
+ */
+function reconcileApproval(outcome: KernelTaskOutcome): {
+  stepId: string;
+  tool: string;
+  risk: ToolRisk;
+  reconcile: true;
+} {
+  const rows = Array.isArray(outcome?.results) ? outcome.results : [];
+  const inFlight = outcome?.inFlight;
+  let top: { tool?: string } | undefined;
+  let topRisk: ToolRisk | undefined;
+  for (const row of rows) {
+    const risk = toolRiskFromKernel(row?.risk);
+    if (risk && risk !== "read" && (!topRisk || RISK_ORDER[risk] > RISK_ORDER[topRisk])) {
+      top = row;
+      topRisk = risk;
+    }
+  }
+  const flying =
+    inFlight && toolRiskFromKernel(inFlight.risk) !== "read" ? inFlight.tool : undefined;
+  const highest = highestKernelRisk(outcome);
+  return {
+    stepId: String(inFlight?.stepId || rows[rows.length - 1]?.stepId || "s1"),
+    tool: String(flying || top?.tool || "a step"),
+    risk: highest && highest !== "read" ? highest : "write",
+    reconcile: true,
+  };
+}
+
+const STILL_RUNNING = new Set(["running", "planning", "paused", "created", "queued"]);
 
 /**
  * The subtask result from what the kernel task really ended as. Only a terminal `done` is ok and checked. A task
@@ -124,6 +265,8 @@ export function mapKernelOutcome(
   const taskId = outcome?.taskId ? String(outcome.taskId) : "";
   const withId = taskId ? { kernelTaskId: taskId } : {};
   const state = String(outcome?.state ?? (outcome?.done ? "done" : ""));
+  const highest = highestKernelRisk(outcome);
+  const withRisk = highest ? { toolRisk: highest } : {};
   if (state === "done" && outcome?.done !== false) {
     const steps = Array.isArray(outcome?.results) ? outcome.results.length : 0;
     return {
@@ -133,6 +276,21 @@ export function mapKernelOutcome(
       checked: true,
       postcondition: "kernel reported the task done",
       pendingApproval: null,
+      ...withRisk,
+      ...withId,
+    };
+  }
+  if (outcome?.existing && STILL_RUNNING.has(state)) {
+    // The kernel already runs this step under the same key: it is waited for, never started a second time.
+    return {
+      ok: false,
+      waiting: true,
+      result: "the kernel is still working on this step",
+      tools: ["kernel.task.run"],
+      checked: false,
+      postcondition: "",
+      pendingApproval: null,
+      ...withRisk,
       ...withId,
     };
   }
@@ -149,8 +307,10 @@ export function mapKernelOutcome(
       pendingApproval: {
         stepId: String(pending.stepId ?? ""),
         tool,
-        risk: String(pending.risk ?? "write"),
+        // The one boundary: the kernel word safe is shown as read; a missing or unknown word keeps the safe default write.
+        risk: toolRiskFromKernel(pending.risk) ?? "write",
       },
+      ...withRisk,
       ...withId,
     };
   }
@@ -162,6 +322,7 @@ export function mapKernelOutcome(
     checked: false,
     postcondition: "",
     pendingApproval: null,
+    ...withRisk,
     ...withId,
   };
 }
@@ -174,6 +335,66 @@ function untilAborted(signal: AbortSignal): Promise<"aborted"> {
   });
 }
 
+/**
+ * One re-check of a kernel task that was answered as already running under its key. The task list says cheaply
+ * whether it has left the running states; only then the same key is asked once for the real outcome (done, failed,
+ * waiting on the owner with its step). Nothing here starts a second task: the key answers with the existing one.
+ * Returns undefined while the task still runs or the list could not say.
+ */
+async function recheckKernelTask(
+  key: string,
+  goal: string,
+  outcome: KernelTaskOutcome,
+  signal: AbortSignal,
+): Promise<KernelTaskOutcome | "aborted" | undefined> {
+  const id = outcome?.taskId ? String(outcome.taskId) : "";
+  if (id) {
+    const listed = await Promise.race([
+      kernelApi.tasks.list(50).catch(() => null),
+      untilAborted(signal),
+    ]);
+    if (listed === "aborted" || signal.aborted) return "aborted";
+    const rows = Array.isArray(listed?.tasks) ? listed.tasks : [];
+    const row = rows.find((task) => String(task["taskId"] ?? task.id ?? "") === id);
+    if (!row || STILL_RUNNING.has(String(row["state"] ?? ""))) return undefined;
+  }
+  const reply = await Promise.race([
+    kernelApi.tasks.run(goal, undefined, { idempotencyKey: key }).catch(() => null),
+    untilAborted(signal),
+  ]);
+  if (reply === "aborted" || signal.aborted) return "aborted";
+  return (reply as KernelTaskOutcome) ?? undefined;
+}
+
+/**
+ * A graph cancel while a kernel run has no id yet: the planning task is found in the open tasks. A row that carries an
+ * idempotency key is this step's only when the key starts with the node id and attempt marker (nodeId:a), it is open
+ * and was not seen before the snapshot; exactly one such row is cancelled, two rows or none cancel nothing. A row
+ * without a key (an older kernel) is matched by the goal this step sent, again only when exactly one open unseen row
+ * has it, so a task of another graph with the same goal is never touched.
+ */
+async function cancelUnannouncedRun(unsent: UnsentRun): Promise<void> {
+  const answer = await kernelApi.tasks.pending().catch(() => null);
+  const rows = Array.isArray(answer?.tasks) ? answer.tasks : [];
+  const prefix = `${unsent.nodeId}:a`;
+  const keyed: string[] = [];
+  const unkeyed: string[] = [];
+  for (const row of rows) {
+    const id = String(row["taskId"] ?? row.id ?? "");
+    if (!id || unsent.startedIds.has(id)) continue;
+    if (!LIVE_UNANNOUNCED.has(String(row["state"] ?? ""))) continue;
+    const key = row.idempotency_key;
+    if (typeof key === "string" && key) {
+      if (key.startsWith(prefix)) keyed.push(id);
+    } else if (String(row["goal"] ?? "") === unsent.goal) {
+      unkeyed.push(id);
+    }
+  }
+  const found = keyed.length ? keyed : unkeyed;
+  const [only] = found;
+  if (found.length === 1 && only) await kernelApi.tasks.cancel(only).catch(() => undefined);
+}
+
 const HELD = "held: Stop everything is on";
 const MAX_GATES = 8;
 
@@ -181,17 +402,20 @@ export function registerTaskRunners(): void {
   if (wired) return;
   wired = true;
 
-  // A cancelled graph cancels the kernel task its waiting step belongs to.
+  // A cancelled graph cancels the kernel task its waiting step belongs to, and one whose id has not arrived yet.
   taskGraph.onCancel((graph) => {
     for (const node of graph.nodes) {
       const taskId = node.checkpoint?.kernelTaskId;
-      if (taskId && node.checkpoint?.pendingApproval) {
+      const finished = node.state === "completed" || node.state === "verified";
+      if (taskId && (node.checkpoint?.pendingApproval || !finished)) {
         void kernelApi.tasks.cancel(taskId).catch(() => undefined);
       }
+      const unsent = unsentRuns.get(node.id);
+      if (unsent && !finished) void cancelUnannouncedRun(unsent);
     }
   });
 
-  taskGraph.registerRunner("goal", async ({ graph, node, signal, log, earlier }) => {
+  taskGraph.registerRunner("goal", async ({ graph, node, signal, log, earlier, checkpoint }) => {
     if (autonomy.getSnapshot().halted) return { ok: false, waiting: true, result: HELD };
     const desktop = typeof window !== "undefined" ? window.friday : undefined;
     if (!desktop) {
@@ -199,8 +423,113 @@ export function registerTaskRunners(): void {
     }
     const paused = { ok: false, result: "paused before the result was recorded" };
     const prior = node.checkpoint;
+    // One key per attempt: a pause and resume keep it, a run after a failed or cancelled kernel task gets a new one.
+    const runSeq = prior?.runSeq ?? 0;
+    const keyAt = (at: number) => `${node.id}:a${at + 1}`;
+    // The attempt this call is on: it moves up once when the kernel says the earlier task under the key is dead.
+    let seq = runSeq;
+    const sentSeq = () => (seq !== runSeq ? { runSeq: seq } : {});
+    const goalText = withEarlier(node.instruction, earlier);
+    const launch = (at: number): Promise<KernelTaskOutcome> => {
+      const key = keyAt(at);
+      const startedIds =
+        typeof kernelApi.tasks.startedIds === "function" ? kernelApi.tasks.startedIds() : [];
+      const unsent: UnsentRun = {
+        startedIds: new Set(startedIds),
+        goal: goalText,
+        nodeId: node.id,
+      };
+      unsentRuns.set(node.id, unsent);
+      const started = kernelApi.tasks.run(goalText, undefined, {
+        idempotencyKey: key,
+      }) as Promise<KernelTaskOutcome>;
+      inflightRuns.set(key, started);
+      const settled = () => {
+        if (unsentRuns.get(node.id) === unsent) unsentRuns.delete(node.id);
+      };
+      // A run that answers after this step was paused is recorded on the node (adopted on resume) or, when the
+      // graph was cancelled meanwhile, cancelled in the kernel once its task id is known.
+      void started
+        .then((answer) => {
+          settled();
+          if (inflightRuns.get(key) === started) inflightRuns.delete(key);
+          const id = answer?.taskId ? String(answer.taskId) : "";
+          if (!id) return;
+          if (taskGraph.get(graph.id)?.state === "cancelled") {
+            if (!FINISHED_KERNEL_STATES.has(String(answer?.state ?? ""))) {
+              void kernelApi.tasks.cancel(id).catch(() => undefined);
+            }
+            return;
+          }
+          if (!abandonedRuns.has(started)) return;
+          const mapped = mapKernelOutcome(node.title, answer);
+          const rotated = at !== runSeq ? { runSeq: at } : {};
+          if (mapped.waiting && mapped.pendingApproval) {
+            checkpoint({ kernelTaskId: id, pendingApproval: mapped.pendingApproval, ...rotated });
+          } else {
+            lateOutcomes.set(key, answer);
+            checkpoint({ kernelTaskId: id, ...rotated });
+          }
+        })
+        .catch(() => {
+          settled();
+          if (inflightRuns.get(key) === started) inflightRuns.delete(key);
+        });
+      return started;
+    };
+    /** The answer of one launched run, or "aborted" (the run is then left for the resume to adopt). */
+    const awaitRun = async (running: Promise<KernelTaskOutcome>) => {
+      const first = await Promise.race([running, untilAborted(signal)]);
+      if (first === "aborted" || signal.aborted) {
+        abandonedRuns.add(running);
+        return "aborted" as const;
+      }
+      return first as KernelTaskOutcome;
+    };
     let outcome: KernelTaskOutcome;
-    if (prior?.kernelTaskId && prior.pendingApproval?.stepId) {
+    // A dead kernel task that may already have written was parked for the owner: ask now, on every dial, before
+    // anything else. A yes starts one new run under the next key; the old task is dead and is never approved.
+    const reconcile =
+      prior?.pendingApproval?.reconcile === true ? prior.pendingApproval : undefined;
+    if (reconcile) {
+      log(`waiting on the owner: ${reconcile.tool} (${reconcile.risk})`, "warn");
+      const answer = await askOwnerToApprove(
+        `Allow ${reconcile.tool} (${reconcile.risk}) for "${node.title.slice(0, 80)}"?`,
+        signal,
+      );
+      if (answer === "aborted" || signal.aborted) return { ...paused, pendingApproval: reconcile };
+      if (answer === "timeout") {
+        return {
+          ok: false,
+          waiting: true,
+          result: RECONCILE_REASON,
+          tools: ["kernel.task.run"],
+          checked: false,
+          postcondition: "",
+          pendingApproval: reconcile,
+          ...(prior?.kernelTaskId ? { kernelTaskId: prior.kernelTaskId } : {}),
+        };
+      }
+      if (answer === "no") {
+        log(`the owner declined ${reconcile.tool}`, "warn");
+        taskGraph.cancel(graph.id);
+        return {
+          ok: false,
+          result: `you declined ${reconcile.tool}`,
+          checked: false,
+          pendingApproval: null,
+          ...(prior?.kernelTaskId ? { kernelTaskId: prior.kernelTaskId } : {}),
+        };
+      }
+      seq = runSeq + 1;
+      checkpoint({ pendingApproval: null, runSeq: seq });
+    }
+    const late = reconcile ? undefined : lateOutcomes.get(keyAt(runSeq));
+    if (late) {
+      // The kernel task finished while this step was paused: adopt its answer, never run it again.
+      lateOutcomes.delete(keyAt(runSeq));
+      outcome = late;
+    } else if (!reconcile && prior?.kernelTaskId && prior.pendingApproval?.stepId) {
       // The same kernel task is still waiting on the owner: never start a second one for this step.
       outcome = {
         done: false,
@@ -209,30 +538,79 @@ export function registerTaskRunners(): void {
         pendingApproval: prior.pendingApproval,
       };
     } else {
-      log(`running "${node.title}" through the kernel task planner`);
-      const running = kernelApi.tasks.run(withEarlier(node.instruction, earlier));
-      // A run still going when the graph is cancelled is cancelled once its task id is known.
-      void running
-        .then((late) => {
-          const id = (late as KernelTaskOutcome)?.taskId;
-          const state = (late as KernelTaskOutcome)?.state;
-          if (
-            id &&
-            state === "waiting-approval" &&
-            taskGraph.get(graph.id)?.state === "cancelled"
-          ) {
-            void kernelApi.tasks.cancel(String(id)).catch(() => undefined);
+      let running = inflightRuns.get(keyAt(seq));
+      if (running) abandonedRuns.delete(running);
+      else {
+        log(`running "${node.title}" through the kernel task planner`);
+        running = launch(seq);
+      }
+      const first = await awaitRun(running);
+      if (first === "aborted") return paused;
+      outcome = first;
+      let askedAgain = false;
+      let rotated = false;
+      let rechecks = 0;
+      for (;;) {
+        const state = String(outcome?.state ?? "");
+        if (!outcome) {
+          // No answer (the call timed out or failed): ask once more with the same key. If the first task is still
+          // alive the kernel answers with it, so a second kernel task is never started blind.
+          if (askedAgain) break;
+          askedAgain = true;
+          log("the kernel did not answer: asking once more with the same key", "warn");
+          const again = launch(seq);
+          const reply = await awaitRun(again);
+          if (reply === "aborted") return { ...paused, ...sentSeq() };
+          outcome = reply;
+          continue;
+        }
+        if (!outcome.existing) break;
+        if (DEAD_KERNEL_STATES.has(state) && !rotated) {
+          // A dead task that may have done a write is never replayed under a new key: the kernel step risk decides,
+          // the wording only when the kernel said nothing. The step then waits for the owner to reconcile it.
+          const verdict = deadTaskVerdict(node.title, outcome);
+          if (!verdict.retry) {
+            log(`the earlier kernel task ended ${state}: ${verdict.reason}`, "warn");
+            return {
+              ...mapKernelOutcome(node.title, outcome),
+              ok: false,
+              waiting: true,
+              result: verdict.reason,
+              // The owner is asked when the graph is resumed or retried; nothing is asked or run in this call.
+              pendingApproval: reconcileApproval(outcome),
+              ...sentSeq(),
+            };
           }
-        })
-        .catch(() => undefined);
-      const first = await Promise.race([running, untilAborted(signal)]);
-      if (first === "aborted" || signal.aborted) return paused;
-      outcome = first as KernelTaskOutcome;
+          // The task under this key is dead and safe to repeat: one new run under the next key, in this same call.
+          rotated = true;
+          seq += 1;
+          log(`the earlier kernel task ended ${state}: starting one new run`, "warn");
+          const fresh = await awaitRun(launch(seq));
+          if (fresh === "aborted") return { ...paused, ...sentSeq() };
+          outcome = fresh;
+          continue;
+        }
+        if (STILL_RUNNING.has(state) && rechecks < RECHECKS) {
+          rechecks += 1;
+          await Promise.race([recheckWait(recheckDelayMs, signal), untilAborted(signal)]);
+          if (signal.aborted) return { ...paused, ...pick(mapKernelOutcome(node.title, outcome)) };
+          const next = await recheckKernelTask(keyAt(seq), goalText, outcome, signal);
+          if (next === "aborted")
+            return { ...paused, ...pick(mapKernelOutcome(node.title, outcome)) };
+          if (next) outcome = next;
+          continue;
+        }
+        break;
+      }
     }
 
     for (let gate = 0; gate < MAX_GATES; gate += 1) {
-      const mapped = mapKernelOutcome(node.title, outcome);
-      if (!mapped.waiting || !mapped.kernelTaskId || !mapped.pendingApproval) return mapped;
+      const mapped = { ...mapKernelOutcome(node.title, outcome), ...sentSeq() };
+      if (!mapped.waiting || !mapped.kernelTaskId || !mapped.pendingApproval) {
+        const ended = String(outcome?.state ?? "");
+        const failedRun = DEAD_KERNEL_STATES.has(ended) || ended === "denied";
+        return failedRun ? { ...mapped, runSeq: seq + 1 } : mapped;
+      }
       const { stepId, tool, risk } = mapped.pendingApproval;
       log(`waiting on the owner: ${tool} (${risk})`, "warn");
       const answer = await askOwnerToApprove(
@@ -251,19 +629,24 @@ export function registerTaskRunners(): void {
           checked: false,
           pendingApproval: null,
           kernelTaskId: mapped.kernelTaskId,
+          ...sentSeq(),
         };
       }
       const next = await Promise.race([
         kernelApi.tasks.approve(mapped.kernelTaskId, stepId, true).catch(() => null),
         untilAborted(signal),
       ]);
-      if (next === "aborted" || signal.aborted) return paused;
+      if (next === "aborted" || signal.aborted) return { ...paused, ...pick(mapped) };
+      if (!next) {
+        // The approve call failed: the kernel task is still waiting on this step, so the next attempt adopts it.
+        return { ...mapKernelOutcome(node.title, null), ...pick(mapped) };
+      }
       outcome = next as KernelTaskOutcome;
     }
     return { ok: false, result: "too many approval gates in one subtask", pendingApproval: null };
   });
 
-  taskGraph.registerRunner("desktop", async ({ node, signal, log, earlier }) => {
+  taskGraph.registerRunner("desktop", async ({ graph, node, signal, log, earlier }) => {
     const settings = autonomy.getSnapshot();
     log(`desktop step "${node.title}"`);
     const report = await runComputerUse({
@@ -279,6 +662,28 @@ export function registerTaskRunners(): void {
     });
     const evidenceId = report.evidence[0]?.evidenceId;
     const timeline = timelineFromEvidence(report.evidence);
+    // A verified run of a known app can become that app's runbook (and a failed one demotes it). The run only teaches
+    // when the request is the owner's own, with nothing earlier in the graph feeding it, and learning is switched on.
+    if (settings.learningEnabled) {
+      try {
+        learnFromDesktopRun({
+          request: node.instruction,
+          done: report.evidence.map((item) => item.done),
+          checked: report.evidence.map((item) => item.checked),
+          ok: report.ok,
+          needsOwner: report.needsOwner,
+          // Owner only when the graph's prompt is verified as the owner's (typed or the owner's voice) and nothing
+          // earlier in the graph feeds this step; an unset or unknown origin teaches no runbook.
+          promptAuthor:
+            !earlier.length && promptAuthorOf(graph.promptOrigin) === "owner" ? "owner" : "tool",
+          planned: planDesktop(node.instruction).actions.map(
+            (step) => `${step.kind} ${step.target}`,
+          ),
+        });
+      } catch {
+        /* learning never changes the outcome of a run */
+      }
+    }
     return {
       ok: report.ok,
       waiting: report.needsOwner,
@@ -355,8 +760,12 @@ export function considerDesktopTask(text: string): Intake {
 function pick(mapped: {
   kernelTaskId?: string;
   pendingApproval?: RunnerResult["pendingApproval"];
+  toolRisk?: ToolRisk;
+  runSeq?: number;
 }) {
   return {
+    ...(typeof mapped.runSeq === "number" ? { runSeq: mapped.runSeq } : {}),
+    ...(mapped.toolRisk ? { toolRisk: mapped.toolRisk } : {}),
     ...(mapped.kernelTaskId ? { kernelTaskId: mapped.kernelTaskId } : {}),
     ...(mapped.pendingApproval ? { pendingApproval: mapped.pendingApproval } : {}),
   };

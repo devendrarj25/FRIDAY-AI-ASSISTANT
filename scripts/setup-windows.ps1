@@ -2356,17 +2356,23 @@ function Install-TesseractBestData([string]$Exe) {
 # A newer release that cannot be installed never fails the setup: the installed, supported one stays.
 $UpdateStamp = Join-Path $Root '.cache\setup-update-toolchain.stamp'
 
-function Test-UpdateDue {
-  if ($env:CI -or $env:GITHUB_ACTIONS) { return $false }
-  if ("$env:FRIDAY_OFFLINE".Trim() -eq '1') { return $false }
+# Why the latest-release check is NOT asked now: the one reason that applies, or '' when it is due.
+function Get-UpdateOffReason {
+  if ($env:CI -or $env:GITHUB_ACTIONS) { return 'CI' }
+  if ("$env:FRIDAY_OFFLINE".Trim() -eq '1') { return 'offline (FRIDAY_OFFLINE=1)' }
   $mode = "$env:FRIDAY_SETUP_UPDATE".Trim().ToLowerInvariant()
-  if ($mode -eq '0' -or $mode -eq 'off' -or $mode -eq 'false') { return $false }
-  if ($mode -eq '1' -or $mode -eq 'force' -or $mode -eq 'true') { return $true }
-  if (-not (Test-Path -LiteralPath $UpdateStamp)) { return $true }
+  if ($mode -eq '0' -or $mode -eq 'off' -or $mode -eq 'false') { return 'switched off (FRIDAY_SETUP_UPDATE=0)' }
+  if ($mode -eq '1' -or $mode -eq 'force' -or $mode -eq 'true') { return '' }
+  if (-not (Test-Path -LiteralPath $UpdateStamp)) { return '' }
   try {
     $age = (Get-Date) - (Get-Item -LiteralPath $UpdateStamp).LastWriteTime
-    return (($age.TotalHours -ge 24) -or ($age.TotalHours -lt 0))
-  } catch { return $true }
+    if (($age.TotalHours -ge 24) -or ($age.TotalHours -lt 0)) { return '' }
+    return 'asked less than a day ago'
+  } catch { return '' }
+}
+
+function Test-UpdateDue {
+  return (-not (Get-UpdateOffReason))
 }
 
 function Set-UpdateChecked {
@@ -3276,7 +3282,7 @@ try {
   if ($script:UpdateWanted) {
     Write-Step 'latest-release check: on, once a day (FRIDAY_SETUP_UPDATE=0 turns it off)'
   } else {
-    Write-Step 'latest-release check: off (done today, FRIDAY_SETUP_UPDATE=0, CI or offline)'
+    Write-Step "latest-release check: off ($(Get-UpdateOffReason))"
   }
 
   $toolchainNotices = if ($ToolchainOnly) { $script:NodeRuntimeNoticeBase } else { $script:NoticeCount }
