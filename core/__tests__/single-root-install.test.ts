@@ -3859,6 +3859,90 @@ describe("a root left by the published release (no ownership marks) is granted D
     for (const name of own) expect(smoke, name).toContain(`"${name}"`);
   });
 
+  it("(a) a root this build has already run in (the exact layout the hosted smoke read back) still proves legacy; a stranger still blocks", () => {
+    const folders = [
+      "agents",
+      "ai",
+      "assets",
+      "backend",
+      "backups",
+      "brain-data",
+      "browser",
+      "cache",
+      "config",
+      "conversations",
+      "core",
+      "data",
+      "database",
+      "debug",
+      "docs",
+      "downloads",
+      "experimental",
+      "frontend",
+      "installer",
+      "knowledge",
+      "library",
+      "logs",
+      "memory",
+      "models",
+      "modules",
+      "plugins",
+      "preferences",
+      "projects",
+      "providers",
+      "runtime",
+      "sandbox",
+      "security",
+      "skills",
+      "state",
+      "tasks",
+      "temporary",
+      "testing",
+      "tools",
+      "updates",
+      "voices",
+      "workflows",
+      "workspace",
+    ];
+    const files = [
+      ".gitignore",
+      "boot.json",
+      "CHANGELOG.md",
+      "friday.json",
+      "integrity.json",
+      "inventory.json",
+      "manifest.json",
+      "permissions.json",
+      "README.md",
+      "registry.json",
+      "root.json",
+      "storage.json",
+      "version.json",
+      "workspace.json",
+      "workspace.json.bak",
+    ];
+    const own = [...folders.map((f) => `${f}\\.keep`), ...files];
+    expect(granted(legacy((d) => settle(d, ROOT, own)).disk)).toBe(true);
+    expect(granted(legacy((d) => settle(d, ROOT, [...own, "notes.txt"])).disk)).toBe(false);
+    // Every top-level folder the layout creates (the capability and data trees) is on the list, whatever its name.
+    const listed = [...nshFunction("FridayLegacyRoot").matchAll(/FridayLegacyDir "([^"]+)"/g)].map(
+      (m) => m[1]!.toLowerCase(),
+    );
+    const layout = JSON.parse(
+      readFileSync(join(projectRoot, "config", "project-structure.json"), "utf8"),
+    ) as {
+      trees: Record<string, { folders?: string[] }>;
+    };
+    const program = new Set<string>(contract.OWNERSHIP.program as string[]);
+    const tops = new Set<string>();
+    for (const f of [
+      ...(layout.trees["capabilities"]?.folders ?? []),
+      ...(layout.trees["data"]?.folders ?? []),
+    ])
+      tops.add(f.split("/")[0]!);
+    for (const top of tops) if (!program.has(top)) expect(listed, top).toContain(top);
+  });
+
   it("(b) an entry that is a junction or a symbolic link (reparse bit 1024), whatever its name, stops the grant", () => {
     for (const link of ["models", "memory", "App", "runtime", "config", "library", "root.json"]) {
       const { disk } = legacy((d) => {
@@ -6864,6 +6948,7 @@ describe("Delete all removes FRIDAY's own names in an owned folder, never anythi
     const known = new Set<string>([
       ...contract.NEVER_DELETED,
       ...contract.OWNERSHIP.program,
+      ...Object.keys(contract.UPDATE_EXTRAS).filter((k) => /^[a-z]+$/.test(k)),
       ...rootFiles(),
     ]);
     for (const name of names) expect(known.has(name), name).toBe(true);

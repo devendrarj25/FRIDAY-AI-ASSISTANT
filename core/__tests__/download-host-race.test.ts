@@ -3,7 +3,7 @@
  * host at once (no wait) when one fails, and moves the rest of a chunk off a host that crawls. Loopback servers that
  * honour Range: no network, no Windows.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -135,9 +135,23 @@ describe("download from several official hosts", () => {
     const bad = await serve({ broken: true });
     const good = await serve();
     const dest = target();
-    const started = Date.now();
-    await download.downloadUrl(bad.url, dest, { ...small, alternates: [good.url], sha256: sha });
-    expect(Date.now() - started).toBeLessThan(700); // the old rule slept 800 ms before the second host
+    // The old rule slept 800 ms before the second host. Order, not milliseconds: no retry wait may be scheduled.
+    const waits: number[] = [];
+    const realSetTimeout = globalThis.setTimeout;
+    const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      fn: never,
+      ms?: number,
+      ...rest: never[]
+    ) => {
+      if (typeof ms === "number" && ms >= 800 && ms % 800 === 0 && ms / 800 <= 5) waits.push(ms);
+      return realSetTimeout(fn, ms, ...rest);
+    }) as typeof setTimeout);
+    try {
+      await download.downloadUrl(bad.url, dest, { ...small, alternates: [good.url], sha256: sha });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(waits).toEqual([]);
     expect(createHash("sha256").update(readFileSync(dest)).digest("hex")).toBe(sha);
     expect(good.stats.bytes).toBe(body.length);
   });

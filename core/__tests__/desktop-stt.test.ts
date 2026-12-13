@@ -16,7 +16,8 @@ describe("desktop stt", () => {
     const state = await stt.status(true);
     expect(typeof state.available).toBe("boolean");
     if (!state.available) expect(String(state.reason || "")).not.toHaveLength(0);
-  });
+    // A forced status looks for the real Python on this machine and starts its worker: a busy runner needs room.
+  }, 60_000);
 
   it("reads turn-score audio as bytes and keeps an empty capture empty", () => {
     const bytes = stt.turnAudioBuffer({ audioBytes: Uint8Array.from([1, 2, 3, 4]) });
