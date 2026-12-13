@@ -559,7 +559,19 @@ if (win) {
       );
       const locked = Object.keys(probes.wheelhouseVersions(lock)).length;
       const lacking = probes.wheelhouseMissingWheels(lock, probes.stagedWheelNames(root));
-      if (lacking && lacking.length) {
+      if (lacking && !lacking.length) {
+        // Always listed once the pack is staged, so a repair re-check finds the row (a row that appears only on failure
+        // reads as "not listed" after a good staging).
+        add({
+          name: "Offline wheelhouse in the Setup EXE",
+          required: false,
+          group: "python-packages",
+          ok: true,
+          found: "every locked wheel is in pack.bin",
+          want: "every wheel of config/wheelhouse.lock.json inside resources/toolchain/wheelhouse/pack.bin",
+          url: "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT",
+        });
+      } else if (lacking && lacking.length) {
         add({
           name: "Offline wheelhouse in the Setup EXE",
           required: false,

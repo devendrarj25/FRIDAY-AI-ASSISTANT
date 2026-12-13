@@ -595,8 +595,8 @@ const noticeSlug = (value) =>
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
-/** Notices that are a plain note (never an unfinished item): the development folder is in use. */
-const NOTE_IDS = new Set(["other:friday-dev-folder"]);
+/** Notices that are a plain note (never an unfinished item): the development folder is in use, or the CMD folder replaced another saved folder. */
+const NOTE_IDS = new Set(["other:friday-dev-folder", "other:friday-folder"]);
 const noticeIdOf = (name) => `${NOTICE_KINDS[name] || "other"}:${legacyNoticeIdOf(name)}`;
 
 /** The notice kind of an environment row, by its phase (the engine records the same kinds). */

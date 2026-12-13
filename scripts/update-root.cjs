@@ -753,6 +753,10 @@ const STATE_ROWS = [
   { key: "detail", title: "Detail", wrap: true, flex: 1 },
 ];
 
+/** One line, on the npm packages row: the committed lockfile is the authority; setup's newest-packages run never undoes an update. */
+const LOCK_POLICY =
+  "the committed package-lock.json stays the authority (setup's newest-packages run happens only inside setup)";
+
 /**
  * The update. `options`: { root, branch, remote, check, keepLocal, discardLocal, build }.
  * Resolves `{ code, rows, snapshot }` and prints through `deps.out`.
@@ -936,8 +940,8 @@ async function runUpdate(options, depsIn, ctl) {
         state: "KEPT",
         what: "npm packages",
         detail: packageFilesChanged
-          ? "lockfile unchanged for the installed packages (node_modules already matches it)"
-          : "lockfile unchanged",
+          ? `lockfile unchanged for the installed packages (node_modules already matches it); ${LOCK_POLICY}`
+          : `lockfile unchanged; ${LOCK_POLICY}`,
       });
     }
     rows.push({
@@ -947,6 +951,36 @@ async function runUpdate(options, depsIn, ctl) {
         ? "the requirements changed; run npm run setup:python (the build gate runs Doctor once)"
         : "requirements did not change",
     });
+    // Electron and the packs for the EXE are refreshed by the build itself; the update only says which inputs changed.
+    if (!info.dependencyFailed) {
+      let extra = [];
+      try {
+        extra = require("./setup-readiness.cjs").pendingRefresh({
+          project: root,
+          packageFilesChanged,
+        });
+      } catch {
+        extra = [];
+      }
+      for (const label of extra) {
+        if (!(ctl.pendingSetup || []).includes(label))
+          ctl.pendingSetup = [...(ctl.pendingSetup || []), label];
+        rows.push({
+          state: "NOTICE",
+          what: label,
+          detail: "changed by the update; npm run build:win refreshes it (no Doctor needed)",
+        });
+      }
+    }
+    // node_modules now matches the package files in the folder: the readiness record of this PC takes their fingerprint, so the
+    // next build does not read an install that already happened as a changed dependency set.
+    if (!info.dependencyFailed && !options.skipDependencies) {
+      try {
+        require("./setup-readiness.cjs").rerecordPackages({ project: root });
+      } catch {
+        /* the build refreshes the packages itself */
+      }
+    }
     // What is still to do is on the shared record, so a stale build says why until a build or a retry clears it.
     ctl.record({ again: true });
     info.pendingSetup = ctl.pendingSetup;

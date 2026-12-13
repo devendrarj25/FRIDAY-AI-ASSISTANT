@@ -7012,3 +7012,44 @@ describe("Setup honours the shared update lock (system\\update.lock)", () => {
     expect(runFunction(disk, "FridayUpdateLockGate")).toBe(true);
   });
 });
+
+describe("one root: the folder CMD runs in is the project root and the data root", () => {
+  const repo = resolve(__dirname, "../..");
+  const text = (file: string) => readFileSync(join(repo, file), "utf8");
+
+  it("Setup adopts the folder a CMD build left it in before any recorded WorkspacePath", () => {
+    const nsh = text("installer/build/installer.nsh");
+    const init = nsh.slice(nsh.indexOf("!macro customInit"));
+    expect(init.indexOf('StrCpy $FridayRoot "$FridayBuildRoot"')).toBeGreaterThan(-1);
+    expect(init.indexOf('StrCpy $FridayRoot "$FridayBuildRoot"')).toBeLessThan(
+      init.indexOf('ReadRegStr $FridayRoot HKCU "Software\\FRIDAY" "WorkspacePath"'),
+    );
+    // The chosen folder is written back as the pointer; the ownership marks stay.
+    expect(nsh).toContain('WriteRegStr HKCU "Software\\FRIDAY" "WorkspacePath" "$FridayRoot"');
+    expect(nsh).toContain('WriteRegStr HKCU "Software\\FRIDAY" "OwnedRoot" "$FridayRoot"');
+    expect(nsh).toContain('WriteRegStr HKCU "Software\\FRIDAY" "AdoptedRoot" "$FridayRoot"');
+  });
+
+  it("no script takes the data folder from anywhere but the shared resolver", () => {
+    for (const file of ["scripts/check-environment.cjs", "scripts/stage-toolchain.cjs"]) {
+      expect(text(file)).toContain('require("./friday-root.cjs").workspaceRootOrDev(');
+    }
+    expect(text("scripts/setup-windows.ps1")).toContain("scripts/friday-root.cjs");
+    expect(text("scripts/check-environment.cjs")).toContain(
+      'const root = path.resolve(__dirname, "..");',
+    );
+  });
+
+  it("the batch, PowerShell sources stay 7-bit ASCII with CRLF line ends", () => {
+    for (const file of ["scripts/setup-windows.ps1", "scripts/build-windows.cmd"]) {
+      const raw = readFileSync(join(repo, file));
+      expect(
+        raw.every((byte) => byte < 128),
+        `${file} is not 7-bit ASCII`,
+      ).toBe(true);
+      const lf = raw.toString("latin1").split("\n").length - 1;
+      const crlf = raw.toString("latin1").split("\r\n").length - 1;
+      expect(crlf, `${file} has bare LF line ends`).toBe(lf);
+    }
+  });
+});

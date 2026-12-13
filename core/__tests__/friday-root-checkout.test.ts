@@ -2,7 +2,7 @@
  * When FRIDAY is installed inside its own checkout and the registry entry or
  * settings pointer is gone, the build still finds that folder as the home.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -118,8 +118,12 @@ describe("the folder the setup CMD runs in as the FRIDAY home", () => {
     expect((picked as { note?: string }).note).toBeUndefined();
   });
 
-  it("a settings pointer to another folder is kept, named in one note, and never switched", () => {
+  it("with FRIDAY_USE_CMD_FOLDER=0 a settings pointer to another folder is kept, named in one note, and never switched", () => {
     delete process.env["FRIDAY_WORKSPACE_ROOT"];
+    process.env["FRIDAY_USE_CMD_FOLDER"] = "0";
+    onTestFinished(() => {
+      delete process.env["FRIDAY_USE_CMD_FOLDER"];
+    });
     const chosen = withData(folder());
     const appData = process.env["APPDATA"] as string;
     mkdirSync(path.join(appData, "FRIDAY"), { recursive: true });
@@ -140,6 +144,7 @@ describe("the folder the setup CMD runs in as the FRIDAY home", () => {
     expect(picked.note).toContain(`the build uses ${chosen} (settings)`);
     expect(picked.note).toContain(`the folder where CMD was opened is ${cmd}`);
     expect(picked.note).toContain(`FRIDAY_WORKSPACE_ROOT="${cmd}"`);
+    expect(picked.note).not.toContain("FRIDAY_USE_CMD_FOLDER=1");
     // the same folder as the CMD folder needs no note
     const same = api.workspaceRootOrDev({
       platform: "win32",
@@ -155,10 +160,13 @@ describe("the folder the setup CMD runs in as the FRIDAY home", () => {
 
   it("strips control and escape characters from the printed note and quotes the suggested path", () => {
     delete process.env["FRIDAY_WORKSPACE_ROOT"];
+    delete process.env["FRIDAY_USE_CMD_FOLDER"];
     const appData = process.env["APPDATA"] as string;
     const esc = String.fromCharCode(27);
     expect(api.printable(`a${esc}[31mb\u0000c\u007fd\u0085e\nf`)).toBe("a[31mbcdef");
-    const chosen = withData(folder());
+    const chosen = withData(
+      path.join(folder(), process.platform === "win32" ? "old folder" : `old folder${esc}[2J`),
+    );
     mkdirSync(path.join(appData, "FRIDAY"), { recursive: true });
     writeFileSync(
       path.join(appData, "FRIDAY", "friday-settings.json"),
@@ -166,16 +174,12 @@ describe("the folder the setup CMD runs in as the FRIDAY home", () => {
     );
     // Windows cannot create a folder whose name holds a control character: there the stripping is covered by the
     // printable() assertion above, and this folder only proves the quoting of the suggested path.
-    const cmd = path.join(
-      folder(),
-      process.platform === "win32" ? "my folder" : `my folder${esc}[2J`,
-    );
-    mkdirSync(cmd, { recursive: true });
+    const cmd = folder();
     const picked = api.workspaceRootOrDev({ platform: "win32", project: cmd, record: false }) as {
       note?: string;
     };
     expect(picked.note).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
-    expect(picked.note).toContain(`FRIDAY_WORKSPACE_ROOT="${cmd.replace(esc, "")}" and start`);
+    expect(picked.note).toContain(`FRIDAY_WORKSPACE_ROOT="${chosen.replace(esc, "")}"`);
     // the console line of init-runtime prints through the same filter
     expect(
       readFileSync(path.resolve(import.meta.dirname, "../../scripts/init-runtime.cjs"), "utf8"),
@@ -395,11 +399,19 @@ describe("the CMD folder against a saved FRIDAY folder pointer", () => {
     workspaceRootOrDev: (o: object) => Pick;
     holdsFridayData: (dir: string) => boolean;
   };
-  const keys = ["FRIDAY_WORKSPACE_ROOT", "FRIDAY_USE_CMD_FOLDER", "APPDATA"] as const;
+  const keys = [
+    "FRIDAY_WORKSPACE_ROOT",
+    "FRIDAY_USE_CMD_FOLDER",
+    "APPDATA",
+    "CI",
+    "GITHUB_ACTIONS",
+  ] as const;
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   beforeEach(() => {
     delete process.env["FRIDAY_WORKSPACE_ROOT"];
     delete process.env["FRIDAY_USE_CMD_FOLDER"];
+    delete process.env["CI"];
+    delete process.env["GITHUB_ACTIONS"];
     process.env["APPDATA"] = folder();
   });
   afterEach(() => {
@@ -425,7 +437,8 @@ describe("the CMD folder against a saved FRIDAY folder pointer", () => {
     expect(got.root).toBe(cmd);
     expect(got.source).toBe("cmd-override");
     expect(got.note).toContain(`the saved folder ${gone} is missing (unplugged drive?)`);
-    expect(got.note).toContain("FRIDAY_USE_CMD_FOLDER=1");
+    expect(got.note).toContain("FRIDAY_WORKSPACE_ROOT");
+    expect(got.note).not.toContain("FRIDAY_USE_CMD_FOLDER");
     expect(recorded).toEqual([]);
   });
 
@@ -454,7 +467,8 @@ describe("the CMD folder against a saved FRIDAY folder pointer", () => {
     ]) {
       const { got, recorded } = run(values);
       expect(got.root).toBe(mine);
-      expect(got.note).toContain("FRIDAY_USE_CMD_FOLDER=1");
+      expect(got.note).toContain(`FRIDAY_WORKSPACE_ROOT="${cmd}"`);
+      expect(got.note).not.toContain("FRIDAY_USE_CMD_FOLDER");
       expect(recorded).toEqual([]);
     }
     const other = run({ "Software\\FRIDAY|OwnedRoot": folder() });
@@ -470,9 +484,8 @@ describe("the CMD folder against a saved FRIDAY folder pointer", () => {
     const readOnly: string[] = [];
     expect(pick(cmd, null, readOnly, false).root).toBe(cmd);
     expect(pick(cmd, folder(), readOnly, false).source).toBe("cmd-override");
-    process.env["FRIDAY_USE_CMD_FOLDER"] = "1";
     pick(cmd, withData(folder()), readOnly, false);
-    expect(readOnly).toEqual([]);
+    expect(readOnly).toEqual([cmd, cmd]);
   });
 
   it("reads the registry once per decision and only the setup entries persist", () => {
@@ -510,30 +523,72 @@ describe("the CMD folder against a saved FRIDAY folder pointer", () => {
     expect(api.holdsFridayData(empty)).toBe(false);
   });
 
-  it("a pointer with data is kept and the note names FRIDAY_USE_CMD_FOLDER=1", () => {
+  it("a pointer that holds data no longer overrides the CMD folder: pointers repaired once, old data untouched", () => {
     const cmd = folder();
     const old = withData(folder());
-    const recorded: string[] = [];
-    const got = pick(cmd, old, recorded);
-    expect(got.root).toBe(old);
-    expect(got.source).toBe("registry");
-    expect(got.note).toContain("FRIDAY_USE_CMD_FOLDER=1");
-    expect(recorded).toEqual([]);
-  });
-
-  it("FRIDAY_USE_CMD_FOLDER=1 makes the CMD folder win, recorded, naming the old folder", () => {
-    const cmd = folder();
-    const old = withData(folder());
-    process.env["FRIDAY_USE_CMD_FOLDER"] = "1";
+    const settingsFile = path.join(
+      process.env["APPDATA"] as string,
+      "FRIDAY",
+      "friday-settings.json",
+    );
+    mkdirSync(path.dirname(settingsFile), { recursive: true });
+    writeFileSync(settingsFile, JSON.stringify({ workspaceRoot: old, keep: 1 }));
     const recorded: string[] = [];
     const got = pick(cmd, old, recorded);
     expect(got.root).toBe(cmd);
     expect(got.source).toBe("cmd-override");
-    expect(got.note).toContain(old);
+    expect(got.note).toContain(`the CMD folder ${cmd} is the FRIDAY folder`);
+    expect(got.note).toContain(`the saved FRIDAY folder ${old} (registry) differed`);
+    expect(got.note).toContain("the saved pointer now names the CMD folder");
+    expect(got.note).toContain(
+      `the data in ${old} was left in place (nothing was deleted or moved)`,
+    );
     expect(got.note).toContain(`FRIDAY_WORKSPACE_ROOT="${old}"`);
     expect(recorded).toEqual([cmd]);
+    expect(JSON.parse(readFileSync(settingsFile, "utf8"))).toEqual({ workspaceRoot: cmd, keep: 1 });
+    // the old folder and its data are untouched
+    expect(readFileSync(path.join(old, "memory", "m.json"), "utf8")).toBe("{}");
+    // a second decision in the same process does not rewrite the pointer again
+    pick(cmd, old, recorded);
+    expect(recorded).toEqual([cmd]);
+  });
+
+  it("the pointer is repaired also for callers that do not persist, but not on a hosted runner", () => {
+    const cmd = folder();
+    const old = withData(folder());
+    const recorded: string[] = [];
+    expect(pick(cmd, old, recorded, false).root).toBe(cmd);
+    expect(recorded).toEqual([cmd]);
+    process.env["CI"] = "true";
+    const cmd2 = folder();
+    const ci: string[] = [];
+    const got = pick(cmd2, old, ci, false);
+    expect(got.root).toBe(cmd2);
+    expect(got.note).toContain("the saved pointer is not changed in this run");
+    expect(ci).toEqual([]);
+  });
+
+  it("FRIDAY_USE_CMD_FOLDER=0 is the only opt-out and keeps the pointer with its note", () => {
+    const cmd = folder();
+    const old = withData(folder());
+    process.env["FRIDAY_USE_CMD_FOLDER"] = "0";
+    const recorded: string[] = [];
+    const got = pick(cmd, old, recorded);
+    expect(got.root).toBe(old);
+    expect(got.source).toBe("registry");
+    expect(got.note).toContain(`FRIDAY_WORKSPACE_ROOT="${cmd}"`);
+    expect(recorded).toEqual([]);
+    // no opt-in is needed any more: other values do not change anything
     process.env["FRIDAY_USE_CMD_FOLDER"] = "yes";
-    expect(pick(cmd, old, []).root).toBe(old);
+    expect(pick(cmd, old, []).root).toBe(cmd);
+  });
+
+  it("the same folder stays byte-identical: no note, no rewrite", () => {
+    const cmd = withData(folder());
+    const recorded: string[] = [];
+    const got = pick(cmd, cmd, recorded);
+    expect(got).toEqual({ root: cmd, development: false, source: "registry" });
+    expect(recorded).toEqual([]);
   });
 
   it("the env folder wins over everything, and other platforms stay unchanged", () => {

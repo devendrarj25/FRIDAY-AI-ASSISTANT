@@ -31,6 +31,7 @@ if (picked.note) {
         kind: "other",
         label: "FRIDAY folder",
         reason: picked.note,
+        intentional: true,
         repair: "npm run setup",
       },
       { root: workspace, print: false },

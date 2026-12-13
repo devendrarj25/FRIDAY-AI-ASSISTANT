@@ -399,6 +399,8 @@ function persist(assessment, { root, by = "setup", now = Date.now(), runId } = {
       stoppedAt: assessment.stoppedAt || 0,
       // package.json and package-lock.json at the time of the verdict: a changed dependency set is not "ready" any more.
       pkg: require("./npm-newest.cjs").fingerprint(path.resolve(__dirname, "..")),
+      // What the Python packages and the packs for the EXE were made from (scripts/build-gate.cjs refreshes only what changed).
+      inputs: require("./npm-newest.cjs").inputsFingerprint(path.resolve(__dirname, "..")),
       later: assessment.later,
       laterOwner: assessment.laterOwner || 0,
       blockers: assessment.blockers.map(({ id, label, next, stage }) => ({
@@ -430,6 +432,80 @@ function readRecord({ root, pc } = {}) {
   }
 }
 
+/** A module of electron/: beside this folder in a checkout, inside app.asar when this runs from an installed app. */
+function electronModule(name) {
+  try {
+    return require(`../electron/${name}`);
+  } catch (first) {
+    if (!process.resourcesPath) throw first;
+    return require(path.join(process.resourcesPath, "app.asar", "electron", name));
+  }
+}
+
+/**
+ * After `npm run update:root` (or any step that leaves node_modules installed from the package files that are in the folder now):
+ * a record that is ready with nothing required open takes the fingerprint of those package files, so the next build does
+ * not see a changed dependency set that was already installed. The verdict, its author and its time stay as they were.
+ * `installState` (tests) answers like npmInstallState. False when nothing was re-recorded.
+ */
+function rerecordPackages({ root, project, installState } = {}) {
+  try {
+    const repo = project || path.resolve(__dirname, "..");
+    const record = readRecord({ root });
+    if (!record || record.ready !== true || (record.blockers || []).length) return false;
+    const state = (installState || electronModule("source-update.cjs").npmInstallState)(repo);
+    if (state !== "match") return false;
+    const pkg = require("./npm-newest.cjs").fingerprint(repo);
+    if (record.pkg === pkg) return false;
+    require("./atomic-json.cjs").atomicWriteJson(fileOf(root), { ...record, pkg });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * What an applied update leaves for the build to refresh beyond `npm ci` and the Python requirements: the Electron binary
+ * when package-lock.json names a release other than the one under node_modules/electron/dist, and the packs for the EXE
+ * when config/wheelhouse.lock.json or the toolchain files differ from the fingerprint the last verdict recorded. Only inputs
+ * that changed are listed; a record with no fingerprints lists nothing (the build then re-checks once). Reads, never writes.
+ * Returns labels, e.g. ["electron binary", "offline packs"].
+ */
+function pendingRefresh({ root, project, packageFilesChanged = true } = {}) {
+  const out = [];
+  try {
+    const repo = project || path.resolve(__dirname, "..");
+    if (packageFilesChanged) {
+      const read = (file) => {
+        try {
+          return fs.readFileSync(file, "utf8");
+        } catch {
+          return "";
+        }
+      };
+      let want = "";
+      try {
+        const lock = JSON.parse(read(path.join(repo, "package-lock.json")));
+        want = String(((lock.packages || {})["node_modules/electron"] || {}).version || "");
+      } catch {
+        want = "";
+      }
+      const have = read(path.join(repo, "node_modules", "electron", "dist", "version"))
+        .trim()
+        .replace(/^v/, "");
+      if (want && have !== want) out.push("electron binary");
+    }
+    const record = readRecord({ root });
+    if (record && record.inputs && record.inputs.packs) {
+      if (record.inputs.packs !== require("./npm-newest.cjs").inputsFingerprint(repo).packs)
+        out.push("offline packs");
+    }
+  } catch {
+    /* nothing is listed; the build checks everything once */
+  }
+  return out;
+}
+
 /** True when the last verdict of this PC was ready (nothing required open): Doctor and the build then repeat nothing. */
 function setupLeftNothingRequired(options = {}) {
   const record = readRecord(options);
@@ -449,5 +525,7 @@ module.exports = {
   paintClosing,
   persist,
   readRecord,
+  rerecordPackages,
+  pendingRefresh,
   setupLeftNothingRequired,
 };

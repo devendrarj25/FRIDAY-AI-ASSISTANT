@@ -1641,6 +1641,21 @@ async function resolveWorkspaceRoot() {
   // the cached renderer setting so reinstall/repair can intentionally select a
   // different existing FRIDAY folder without deleting any user data.
   const fromRegistry = settled(await readRegistryWorkspace());
+  // The folder the program itself lives in (<root>\App\FRIDAY.exe with its data beside it) is its own root. A pointer
+  // that names another folder (an older install, a stale record) never moves the app away from it: the pointer is
+  // rewritten to the app's folder, and the other folder's data is left exactly where it is.
+  const own = PORTABLE_RUN ? "" : usable(paths.ownRoot({ execPath: process.execPath }));
+  if (own && !paths.sameFolder(own, fromRegistry)) {
+    if (fromRegistry || readSettings().workspaceRoot) {
+      const old = fromRegistry || String(readSettings().workspaceRoot);
+      log(
+        `this FRIDAY runs from ${own}; the recorded folder ${old} is left as it is (its data is not moved or deleted) and the pointer now names ${own}`,
+      );
+    }
+    writeSettings({ ...readSettings(), workspaceRoot: own });
+    writeRegistryWorkspace(own);
+    return publish(own);
+  }
   if (fromRegistry) {
     writeSettings({ ...readSettings(), workspaceRoot: fromRegistry });
     return publish(fromRegistry);

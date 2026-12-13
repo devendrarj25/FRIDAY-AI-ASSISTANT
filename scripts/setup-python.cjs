@@ -1810,6 +1810,7 @@ function fetchModelsAndProbe() {
     if (firstStage) {
       log(`FRIDAY folder: ${picked.root}${picked.source ? ` (${picked.source})` : ""}`);
     }
+    if (firstStage && picked.note) log(`NOTE ${fridayRoot.printable(picked.note)}`);
     if (firstStage && picked.fromCheckout) {
       log(
         `The folder this setup runs in is the FRIDAY folder. Models, runtimes and tools are installed and detected there, and the installer offers it as the install folder. To use another folder, set FRIDAY_WORKSPACE_ROOT before setup.`,

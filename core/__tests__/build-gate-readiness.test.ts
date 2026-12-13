@@ -88,10 +88,15 @@ describe("build-gate: which parts run", () => {
     expect(readiness.readRecord({ root: home }).pkg).toBe(npmNewest.fingerprint(project));
     const other = temp("gate-project");
     writeFileSync(path.join(other, "package.json"), '{"name":"changed"}');
+    // Nothing required is open, only the packages differ: the build refreshes them itself and Doctor does not run.
     expect(gate.decide({ root: home, project: other, env: {}, exists: () => true })).toMatchObject({
-      state: "doctor",
+      state: "refresh",
       reason: expect.stringContaining("changed"),
     });
+    expect(gate.CODES.refresh).toBe(15);
+    expect(gate.decide({ root: home, project: other, env: {}, exists: () => false })).toMatchObject(
+      { state: "doctor", reason: expect.stringContaining("changed") },
+    );
     const missing = gate.decide({ root: home, project, env: {}, exists: () => false });
     expect(missing.state).toBe("doctor");
     expect(missing.reason).toContain("node_modules");
