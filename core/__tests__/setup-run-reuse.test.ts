@@ -201,6 +201,102 @@ describe("the wheelhouse lock is refreshed by a local build only", () => {
     expect(failed).toMatchObject({ refreshed: false, checked: "2026-12-04" });
     expect(failed.reason).toContain("could not read PyPI (no network)");
   });
+
+  it("finds the interpreter like setup and Doctor do, never a bare 'python' on Windows when one exists", () => {
+    const venvExe = "C:\\FRIDAY\\runtime\\.venv\\Scripts\\python.exe";
+    const found = "C:\\Users\\o\\AppData\\Local\\Programs\\Python\\Python314\\python.exe";
+    const named = "D:\\py\\python.exe";
+    const calls: string[] = [];
+    const venv = () => {
+      calls.push("venv");
+      return venvExe;
+    };
+    const discover = () => {
+      calls.push("discover");
+      return found;
+    };
+    const has = (list: string[]) => (file: string) => list.includes(file);
+    const pick = (o: Record<string, unknown>) =>
+      wheelhouse.resolvePython({ venv, discover, platform: "win32", ...o });
+    // An existing FRIDAY_PYTHON wins; a stale one is ignored.
+    expect(pick({ env: { FRIDAY_PYTHON: named }, exists: has([named, venvExe]) })).toBe(named);
+    expect(pick({ env: { FRIDAY_PYTHON: "D:\\gone\\python.exe" }, exists: has([venvExe]) })).toBe(
+      venvExe,
+    );
+    // The kernel venv comes next, only while its file exists, and then nothing is probed.
+    calls.length = 0;
+    expect(pick({ env: {}, exists: has([venvExe]) })).toBe(venvExe);
+    expect(calls).toEqual(["venv"]);
+    // No venv: the first discovered interpreter on Windows.
+    expect(pick({ env: {}, exists: has([]) })).toBe(found);
+    // Nothing at all on Windows: no answer, never the bare command that ends in ENOENT.
+    expect(pick({ env: {}, exists: has([]), discover: () => "" })).toBe("");
+    for (const exists of [has([venvExe]), has([])])
+      expect(pick({ env: {}, exists })).not.toBe("python");
+    // Elsewhere the last resort stays python3, and discovery is a Windows step only.
+    calls.length = 0;
+    expect(pick({ env: {}, exists: has([]), platform: "linux" })).toBe("python3");
+    expect(calls).toEqual(["venv"]);
+    // A failing lookup is a miss, not a crash.
+    expect(
+      pick({
+        env: {},
+        exists: has([]),
+        venv: () => {
+          throw new Error("no runtime");
+        },
+        discover: () => {
+          throw new Error("no probe");
+        },
+      }),
+    ).toBe("");
+  });
+
+  it("skips the refresh with a reason when no Python is found, and hands the found one to the writer", async () => {
+    let wrote = 0;
+    const missing = await wheelhouse.refreshLockIfStale({
+      file: lockFile(),
+      env: {},
+      now,
+      resolve: () => "",
+      write: async () => {
+        wrote += 1;
+        return { checked: "2026-12-06" };
+      },
+    });
+    expect(missing).toMatchObject({
+      refreshed: false,
+      reason: "no Python found to read PyPI with",
+      checked: "2026-12-04",
+    });
+    expect(wrote).toBe(0);
+    const seen: unknown[] = [];
+    const ok = await wheelhouse.refreshLockIfStale({
+      file: lockFile(),
+      env: { FRIDAY_PYTHON: "py-named" },
+      now,
+      resolve: ({ env }: { env: Record<string, string> }) => env["FRIDAY_PYTHON"],
+      write: async (o: { python?: string }) => {
+        seen.push(o.python);
+        return { checked: "2026-12-06" };
+      },
+    });
+    expect(ok.refreshed).toBe(true);
+    expect(seen).toEqual(["py-named"]);
+    // Hosted CI is decided before any interpreter is looked for.
+    let looked = 0;
+    const ci = await wheelhouse.refreshLockIfStale({
+      file: lockFile(),
+      env: { CI: "true" },
+      now,
+      resolve: () => {
+        looked += 1;
+        return "";
+      },
+    });
+    expect(ci.reason).toBe("hosted CI keeps the committed lock");
+    expect(looked).toBe(0);
+  });
 });
 
 describe("the newest Python package seen at the last check is recorded", () => {

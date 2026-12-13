@@ -1573,4 +1573,120 @@ describe("update:root archive route: owner folders get nothing, packages and not
     expect(r.code, r.text).toBe(0);
     expect(r.text).toMatch(/live stores/);
   });
+
+  it("a live store row names the file that changed", async () => {
+    const root = newRoot();
+    write(root, "logs/old.log", "old");
+    const zip = zipAt(zipOf("1.0.0", SHA1));
+    const r = await run(
+      root,
+      { source: undefined, zip },
+      {
+        ...offline,
+        runNpm: () => {
+          write(root, "logs/old.log", "rewritten by someone else");
+          return 0;
+        },
+      },
+    );
+    expect(r.code, r.text).toBe(0);
+    expect(r.text).toMatch(/live stores/);
+    expect(r.text).toMatch(/logs \(logs\/old\.log\)/);
+  });
+
+  it("a never-copied area is verified without reading its files, a copied area is still hashed", async () => {
+    const root = newRoot();
+    const machine = [
+      "cache/hf/blob.bin",
+      "training/venv/lib/site.py",
+      "models/llm/model.gguf",
+      "runtime/engine/engine.dll",
+      "downloads/part.bin",
+      "logs/app.log",
+    ];
+    for (const rel of machine) write(root, rel, `bytes of ${rel}`);
+    write(root, "conversations/chat1.json", '{"m":"hi"}');
+    const zip = zipAt(zipOf("1.0.0", SHA1));
+    const reads: string[] = [];
+    const real = fs.readFileSync;
+    const spy = ((file: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+      if (typeof file === "string") reads.push(path.resolve(file));
+      return (real as (...a: unknown[]) => unknown)(file, ...rest);
+    }) as typeof fs.readFileSync;
+    fs.readFileSync = spy;
+    let r: Awaited<ReturnType<typeof run>>;
+    try {
+      r = await run(root, { source: undefined, zip }, offline);
+    } finally {
+      fs.readFileSync = real;
+    }
+    expect(r.code, r.text).toBe(0);
+    for (const rel of machine)
+      expect(reads, rel).not.toContain(path.resolve(root, ...rel.split("/")));
+    expect(reads).toContain(path.resolve(root, "conversations", "chat1.json"));
+    expect(r.text).not.toMatch(/live stores/);
+  });
+
+  it("removal in a names-tier area and a same-size rewrite with a new time in a stat-tier area are still reported", async () => {
+    for (const [what, change] of [
+      [
+        "removed cache file",
+        (root: string) => fs.rmSync(path.join(root, "cache", "hf", "blob.bin")),
+      ],
+      [
+        "same-size rewrite",
+        (root: string) => {
+          const file = path.join(root, "models", "llm", "model.gguf");
+          fs.writeFileSync(file, "BYTES-B");
+          const later = new Date(Date.now() + 60_000);
+          fs.utimesSync(file, later, later);
+        },
+      ],
+      [
+        "removed installation",
+        (root: string) => fs.rmSync(path.join(root, "runtime", "engine.dll")),
+      ],
+    ] as const) {
+      const root = newRoot();
+      write(root, "cache/hf/blob.bin", "cached");
+      write(root, "models/llm/model.gguf", "BYTES-A");
+      fs.utimesSync(path.join(root, "models", "llm", "model.gguf"), new Date(1e12), new Date(1e12));
+      write(root, "runtime/engine.dll", "engine");
+      const zip = zipAt(zipOf("1.0.0", SHA1));
+      const r = await run(
+        root,
+        { source: undefined, zip },
+        {
+          ...offline,
+          runNpm: () => {
+            change(root);
+            return 0;
+          },
+        },
+      );
+      expect(r.code, `${what}: ${r.text}`).toBe(0);
+      expect(r.text, what).toMatch(/live stores/);
+    }
+  });
+
+  it("the readiness record the update rewrites after npm ci is not a live store", async () => {
+    const root = newRoot();
+    write(root, "runtime/readiness.json", '{"ready":true,"pkg":"old"}');
+    write(root, "runtime/other.json", "kept");
+    const zip = zipAt(zipOf("1.0.0", SHA1));
+    const r = await run(
+      root,
+      { source: undefined, zip },
+      {
+        ...offline,
+        runNpm: () => {
+          // What setup-readiness.rerecordPackages does after a clean npm ci: a new fingerprint in the same file.
+          write(root, "runtime/readiness.json", '{"ready":true,"pkg":"new-fingerprint"}');
+          return 0;
+        },
+      },
+    );
+    expect(r.code, r.text).toBe(0);
+    expect(r.text).not.toMatch(/live stores/);
+  });
 });

@@ -167,6 +167,20 @@ describe("pinSpec: one hf-file spec per file, always at the branch head to be re
 
   it("a renamed repository and a mirror repository answer with their own specs, an unknown id with none", () => {
     expect(pins.pinSpec("AudioSRonnx/gtcrn").length).toBeGreaterThan(0);
+    // a renamed owner: the old name stays the filing name, the new names resolve to the same specs
+    for (const [name, filedAs] of [
+      [
+        "OpenVoiceOS-Model-Exports/ai4bharat-indicconformer-hi-onnx",
+        "OpenVoiceOS/ai4bharat-indicconformer-hi-onnx",
+      ],
+      ["OpenVoiceOS-Model-Exports/gtcrn", "TigreGotico/audiosronnx-gtcrn"],
+    ] as const) {
+      expect(pins.ALIASES[name]).toBe(filedAs);
+      expect(pins.pinSpec(name).map((s: any) => s.id)).toEqual(
+        pins.pinSpec(filedAs).map((s: any) => s.id),
+      );
+      expect(pins.pinSpec(name).length).toBeGreaterThan(0);
+    }
     const mirror = Object.keys(pins.MIRROR_REPOS)[0] as string;
     const specs = pins.pinSpec(mirror);
     expect(specs.length).toBe(namesOf(pins.MIRROR_REPOS[mirror].of).length);

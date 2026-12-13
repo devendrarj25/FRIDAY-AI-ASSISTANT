@@ -556,11 +556,21 @@ const PINS = {
  * is filed under, the value the other name it is also reached by: `AudioSRonnx/gtcrn` is the new home of
  * `TigreGotico/audiosronnx-gtcrn` (the old name redirects to it); the revision `eeba5e96...`, the file
  * `gtcrn_simple.onnx`, its 535,638 bytes and its SHA-256 were read from the Hugging Face API under the new name on
- * 2026-11-28 and equal this pin, and the pinned-revision file url answers 200 under it.
+ * 2026-11-28 and equal this pin, and the pinned-revision file url answers 200 under it. On 2026-12-13 both
+ * `AudioSRonnx/gtcrn` and `TigreGotico/audiosronnx-gtcrn` answered with a redirect on to
+ * `OpenVoiceOS-Model-Exports/gtcrn` (same revision `eeba5e96...`, same file and 535,638 bytes, licence MIT), so that
+ * name is listed too: one pin can have several other names (`otherNames`). The same org rename moved the Hindi ear:
+ * `OpenVoiceOS/ai4bharat-indicconformer-hi-onnx` (the name its pin is filed under, so first-seen records stay valid)
+ * redirects to `OpenVoiceOS-Model-Exports/ai4bharat-indicconformer-hi-onnx` (revision `8960b861...`, MIT; config.json
+ * 119 bytes, model.int8.onnx 137,677,313 bytes, vocab.txt 2,700 bytes, all equal to the pinned size hints).
+ * The list is explicit on purpose: no rule such as "the same repository name under any owner".
  */
 const ALIASES = {
   "mobiuslabsgmbh/faster-whisper-large-v3-turbo": "dropbox-dash/faster-whisper-large-v3-turbo",
   "AudioSRonnx/gtcrn": "TigreGotico/audiosronnx-gtcrn",
+  "OpenVoiceOS-Model-Exports/gtcrn": "TigreGotico/audiosronnx-gtcrn",
+  "OpenVoiceOS-Model-Exports/ai4bharat-indicconformer-hi-onnx":
+    "OpenVoiceOS/ai4bharat-indicconformer-hi-onnx",
 };
 
 /**
@@ -1851,15 +1861,23 @@ function entityOf(id) {
       file: name,
       branch: "main",
       // A renamed repository: Hugging Face answers the old name with a redirect to the new one, which is the same project.
-      ...(otherName(repo) ? { alias: otherName(repo) } : {}),
+      // `alias` is the first other name (older readers); `aliases` lists every other name the repository answers on.
+      ...(otherName(repo) ? { alias: otherName(repo), aliases: otherNames(repo) } : {}),
     }),
   };
 }
 
 /** The other name a renamed repository is reached by (the new name for the pinned one, or the pinned one for the new name), or "". */
 function otherName(repo) {
-  if (Object.prototype.hasOwnProperty.call(ALIASES, repo)) return ALIASES[repo];
-  return Object.keys(ALIASES).find((name) => ALIASES[name] === repo) || "";
+  return otherNames(repo)[0] || "";
+}
+
+/** Every other name a repository is reached by: the name its pin is filed under first, then the listed aliases. */
+function otherNames(repo) {
+  const filed = Object.prototype.hasOwnProperty.call(ALIASES, repo) ? ALIASES[repo] : repo;
+  return [filed, ...Object.keys(ALIASES).filter((name) => ALIASES[name] === filed)].filter(
+    (name, i, all) => name !== repo && all.indexOf(name) === i,
+  );
 }
 
 /**

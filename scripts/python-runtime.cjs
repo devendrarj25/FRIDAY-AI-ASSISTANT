@@ -1380,11 +1380,10 @@ function openItemsLines(
 ) {
   if (!String((env && env.FRIDAY_SUMMARY_OWNER) || "").trim())
     return setupNotices.summaryLinesOnce(notices, { env });
-  const open = setupNotices
-    .dedupeNotices(setupNotices.countableNow(notices, env))
-    .filter(setupNotices.isRealFailure).length;
-  // Through the shared memo (setup-notices childSummaryLines): the same count is never printed twice in one command.
-  return setupNotices.childSummaryLines(open, { env });
+  // The two counts of the closing lists (open: the build needs it; later: FRIDAY installs it later), through the shared memo
+  // (setup-notices childSummaryLines): the same pair is never printed twice in one command.
+  const { open, later } = setupNotices.openAndLater(notices, env);
+  return setupNotices.childSummaryLines(open, { env, later });
 }
 
 // ------------------------------------------------------------------ the Python inventory

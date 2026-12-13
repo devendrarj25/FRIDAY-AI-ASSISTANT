@@ -351,7 +351,9 @@ function updateOutcome(result, to, seen, transient = false) {
   if (transient) return "unreached";
   if (!result?.ok) return "failed";
   if (result.vendorUpdateFailed) return "failed";
-  if (result.upToDate || result.outsideWinget) return "current";
+  // A copy winget did not install is not "nothing newer": the next run's note says which of the two it was.
+  if (result.outsideWinget) return "outside-winget";
+  if (result.upToDate) return "current";
   if (seen && !newer(to, seen)) return "installed";
   return seen ? "shadowed" : "installed";
 }
@@ -1555,7 +1557,12 @@ async function prefetchToolkit(root, deps = {}) {
           ? "it is installed, but the older copy is found first on PATH"
           : row.outcome === "installed"
             ? "it was installed already"
-            : "its installer did not finish last time; tried again tomorrow";
+            : row.outcome === "current"
+              ? // winget answered "nothing newer": no installer ran, so the note must not say one did not finish
+                "winget had nothing newer and no official installer was found last time; tried again tomorrow"
+              : row.outcome === "outside-winget"
+                ? "the installed copy was not put there by winget, so winget cannot update it; tried again tomorrow"
+                : "its installer did not finish last time; tried again tomorrow";
       notes.push({
         status: "kept",
         tool: row.id,
@@ -2052,10 +2059,10 @@ function recordToolNotices(rows, { root, log = console.log, print = true } = {})
 function openItemLines(notices, env = process.env) {
   const owner = String(env.FRIDAY_SUMMARY_OWNER || "").trim();
   if (!owner) return setupNotices.summaryLinesOnce(notices, { env });
-  const open = setupNotices
-    .dedupeNotices(setupNotices.countableNow(notices, env))
-    .filter(setupNotices.isRealFailure).length;
-  return open ? [`${PREFIX} ${countText(open, "item")} open, listed at the end`] : [];
+  // The same two counts the closing lists use (open: the build needs it; later: FRIDAY installs it later), through the shared
+  // memo: a step never says "1 item open" and then "3 items open" for one list.
+  const { open, later } = setupNotices.openAndLater(notices, env);
+  return setupNotices.childSummaryLines(open, { env, later });
 }
 
 /**

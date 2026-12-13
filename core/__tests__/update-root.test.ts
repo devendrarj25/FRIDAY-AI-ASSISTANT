@@ -1441,3 +1441,83 @@ describe("update-root: the saved Settings source, the token and the events", () 
     expect(waits).toEqual([2000]);
   });
 });
+
+describe("update-root: the data map verifies each area by its tier", () => {
+  type Rec = { size: number; sha256?: string; mtimeMs?: number };
+  type Inv = { areas: Record<string, { copy: boolean; verify: string; files: Map<string, Rec> }> };
+  const inv = upd.inventory as (
+    root: string,
+    o: { tracked: Set<string>; untracked?: string[]; tick?: () => void },
+  ) => Inv;
+
+  it("hashes copied areas, takes size and time for stat areas and only names for cache areas", () => {
+    const tiers = Object.fromEntries(
+      (upd.PROTECTED_AREAS as Array<{ name: string; copy: boolean; verify: string }>).map((a) => [
+        a.name,
+        a.verify,
+      ]),
+    );
+    for (const a of upd.PROTECTED_AREAS as Array<{ name: string; copy: boolean; verify: string }>)
+      if (a.copy) expect(tiers[a.name], a.name).toBe("content");
+    for (const name of ["downloads", "models", "installations", "logs", "browser"])
+      expect(tiers[name], name).toBe("stat");
+    expect(tiers["caches"]).toBe("names");
+    const root = fs.mkdtempSync(path.join(sandbox, "tiers-"));
+    write(root, "conversations/a.json", "chat");
+    write(root, "models/m.gguf", "model");
+    write(root, "training/venv/x.py", "x");
+    const reads: string[] = [];
+    const real = fs.readFileSync;
+    fs.readFileSync = ((file: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+      if (typeof file === "string") reads.push(path.resolve(file));
+      return (real as (...a: unknown[]) => unknown)(file, ...rest);
+    }) as typeof fs.readFileSync;
+    let map: Inv;
+    try {
+      map = inv(root, { tracked: new Set() });
+    } finally {
+      fs.readFileSync = real;
+    }
+    expect(reads).toEqual([path.resolve(root, "conversations", "a.json")]);
+    const chat = map.areas["conversations"]!.files.get("conversations/a.json")!;
+    expect(chat.sha256).toMatch(/^[0-9a-f]{64}$/);
+    const model = map.areas["models"]!.files.get("models/m.gguf")!;
+    expect(model.sha256).toBeUndefined();
+    expect(model.size).toBe(5);
+    expect(model.mtimeMs).toBeGreaterThan(0);
+    const cached = map.areas["caches"]!.files.get("training/venv/x.py")!;
+    expect(cached).toBeDefined();
+    expect(cached.sha256).toBeUndefined();
+    expect(cached.mtimeMs).toBeUndefined();
+    expect(map.areas["caches"]!.verify).toBe("names");
+  });
+
+  it("ticks while a large tree is walked, so the update lock keeps beating", () => {
+    const root = fs.mkdtempSync(path.join(sandbox, "tick-"));
+    const dir = path.join(root, "cache", "many");
+    fs.mkdirSync(dir, { recursive: true });
+    for (let i = 0; i < 10_001; i += 1) fs.writeFileSync(path.join(dir, `f${i}`), "");
+    let ticks = 0;
+    const map = inv(root, { tracked: new Set(), tick: () => (ticks += 1) });
+    expect(map.areas["caches"]!.files.size).toBe(10_001);
+    expect(ticks).toBe(2);
+    // Both routes pass the lock's heartbeat as the tick.
+    const git = fs.readFileSync(path.join(REPO, "scripts", "update-root.cjs"), "utf8");
+    expect(git.match(/tick: \(\) => ctl\.lock\?\.touch\(\)/g)?.length).toBe(2);
+    const archive = fs.readFileSync(path.join(REPO, "scripts", "update-root-archive.cjs"), "utf8");
+    expect(archive.match(/tick: \(\) => ctl\.lock\?\.touch\(\)/g)?.length).toBe(2);
+  });
+
+  it("names the never-copied area of a path, so an incoming file there is refused", () => {
+    const area = upd.neverCopiedArea as (rel: string) => string;
+    expect(area("models/x.gguf")).toBe("models");
+    expect(area("training/venv/a.py")).toBe("caches");
+    expect(area("Runtime/readiness.json")).toBe("installations");
+    expect(area("conversations/a.json")).toBe("");
+    expect(area("scripts/update-root.cjs")).toBe("");
+    expect(area("modelsx/readme.md")).toBe("");
+    const archive = fs.readFileSync(path.join(REPO, "scripts", "update-root-archive.cjs"), "utf8");
+    expect(archive).toMatch(/E\.neverCopiedArea\(/);
+    expect(archive).toMatch(/EXIT\.COLLISION/);
+  });
+});

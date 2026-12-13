@@ -172,3 +172,73 @@ describe("hinglish-ear-pro is a later item everywhere", () => {
     expect(table.split("\n").at(-1)).toBe("FIXED 0  STILL BROKEN 0  NOTICE 1  NEEDS YOU 0");
   });
 });
+
+describe("the step row and the closing table agree with the later list (owner log 2026-12-13)", () => {
+  const row = (id: string, name: string, extra: object = {}) => ({
+    id,
+    name,
+    state: "NEEDS YOU",
+    blocker: false,
+    why: "w",
+    next: "n",
+    ...extra,
+  });
+  const LINE = `LATER 1  (installs from ${WHERE}, listed below)`;
+
+  it("a wanted model that is missing is a NOTICE step row that does not fail the run; a restart stays KEPT", () => {
+    const wanted = doctorMod.sliceOutcome([row("hindi-ear", "Voice model: Hindi ear")], {
+      strict: false,
+    });
+    expect(wanted).toMatchObject({ state: "NOTICE", ok: true, notice: false });
+    const restart = doctorMod.sliceOutcome([row("restart-pending", "Windows restart pending")], {
+      strict: false,
+    });
+    expect(restart).toMatchObject({ state: "SKIPPED", ok: true, notice: false });
+  });
+
+  it("the closing table names the later count before the unchanged counts line, which stays last", () => {
+    const text: string = engine.closingTable(
+      { rows: [row("hindi-ear", "Voice model: Hindi ear")] },
+      { width: 100, optionalAsNotice: true },
+    );
+    const out = text.split("\n");
+    expect(out).toEqual([LINE, "FIXED 0  STILL BROKEN 0  NOTICE 0  NEEDS YOU 0"]);
+    expect(text).not.toContain("Hindi ear");
+  });
+
+  it("with a visible row too, LATER comes right before the counts and the table keeps its rows", () => {
+    const text: string = engine.closingTable(
+      {
+        rows: [
+          row("hindi-ear", "Voice model: Hindi ear"),
+          row("electron-binary", "Electron binary", { state: "STILL BROKEN", blocker: true }),
+        ],
+      },
+      { width: 100, optionalAsNotice: true },
+    );
+    const out = text.split("\n");
+    expect(out.at(-2)).toBe(LINE);
+    expect(out.at(-1)).toBe("FIXED 0  STILL BROKEN 1  NOTICE 0  NEEDS YOU 0");
+    expect(text).toMatch(/^STILL BROKEN\s+Electron binary/m);
+  });
+
+  it("an owner-only item (a restart) is no LATER line, and nothing changes without optionalAsNotice", () => {
+    const rows = [row("restart-pending", "Windows restart pending")];
+    expect(engine.closingTable({ rows }, { width: 100, optionalAsNotice: true })).toBe(
+      "FIXED 0  STILL BROKEN 0  NOTICE 0  NEEDS YOU 0",
+    );
+    expect(engine.closingTable({ rows: [] }, { width: 100, optionalAsNotice: true })).toBe(
+      "FIXED 0  STILL BROKEN 0  NOTICE 0  NEEDS YOU 0",
+    );
+  });
+
+  it("the LATER line wraps inside a narrow console", () => {
+    const text: string = engine.closingTable(
+      { rows: [row("hindi-ear", "Voice model: Hindi ear")] },
+      { width: 40, optionalAsNotice: true },
+    );
+    // The counts line is the engine's own fixed line; every line before it fits.
+    for (const line of text.split("\n").slice(0, -1)) expect(line.length).toBeLessThan(40);
+    expect(text.replace(/\s+/g, " ")).toContain(LINE.replace(/\s+/g, " "));
+  });
+});

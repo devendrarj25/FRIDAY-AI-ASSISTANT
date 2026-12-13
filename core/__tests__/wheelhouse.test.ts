@@ -562,6 +562,16 @@ describe("staging the wheelhouse at build", () => {
   });
 });
 
+describe("the lock refresh finds its Python like setup and Doctor", () => {
+  it("has no bare python default of its own and resolves the interpreter lazily", () => {
+    const src = readFileSync(path.join(ROOT, "scripts", "wheelhouse.cjs"), "utf8");
+    expect(src).not.toContain('"python" : "python3"');
+    expect(src).toMatch(/python = resolvePython\(\)/);
+    // python-runtime.cjs probes at load: required inside resolvePython only, never at the top of the file.
+    expect(src).not.toMatch(/^const .*require\("\.\/python-runtime\.cjs"\)/m);
+  });
+});
+
 describe("building the lock", () => {
   const report = (files: Array<[string, string, string, string]>) => ({
     install: files.map(([name, version, filename, digest]) => ({

@@ -288,3 +288,27 @@ describe("the shape the CMD chain keeps", () => {
     expect(ps1).toContain("[FRIDAY] SETUP PASS - FRIDAY is ready to test, build and run.");
   });
 });
+
+describe("step 2 says why the latest-release check is off", () => {
+  const reasons = fn("Get-UpdateOffReason");
+
+  it("names the one reason that applies, not a list of four", () => {
+    for (const text of [
+      "'CI'",
+      "'offline (FRIDAY_OFFLINE=1)'",
+      "'switched off (FRIDAY_SETUP_UPDATE=0)'",
+      "'asked less than a day ago'",
+    ])
+      expect(reasons).toContain(text);
+    expect(ps1).not.toContain("off (done today, FRIDAY_SETUP_UPDATE=0, CI or offline)");
+    expect(stage(2)).toMatch(/latest-release check: off \(\$\(Get-UpdateOffReason\)\)/);
+  });
+
+  it("Test-UpdateDue is the same decision: due exactly when there is no reason", () => {
+    const due = fn("Test-UpdateDue");
+    expect(due).toContain("Get-UpdateOffReason");
+    expect(due).toMatch(/return \(-not /);
+    // the force switch and a missing stamp still ask now
+    expect(reasons).toMatch(/'1' -or \$mode -eq 'force' -or \$mode -eq 'true'\) \{ return '' \}/);
+  });
+});

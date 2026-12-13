@@ -308,6 +308,48 @@ describe("failed voice rows get a real Install Manager id (A3-06)", () => {
   });
 });
 
+describe("a refused redirect is a permanent failure, a dropped line is not (cluster B fix 4a)", () => {
+  const failing = async (cause?: string) => {
+    const dir = temp();
+    const rows = await prefetch.prefetch(dir, {
+      env: {
+        CI: "",
+        GITHUB_ACTIONS: "",
+        FRIDAY_SETUP_UPDATE: "0",
+        FRIDAY_PREFETCH_MOONSHINE: "0",
+        FRIDAY_PREFETCH_LLAMACPP: "0",
+        FRIDAY_PREFETCH_CHAT: "0",
+        FRIDAY_PREFETCH_TTS: "0",
+        FRIDAY_MODEL_FRESHNESS: "0",
+      },
+      platform: "linux",
+      totalGb: 16,
+      log: () => undefined,
+      download: async (job: { modelId: string }) =>
+        job.modelId === "smart-turn"
+          ? { ok: false, error: "the host refused the redirect", ...(cause ? { cause } : {}) }
+          : { ok: true, bytes: 1 },
+    });
+    return rows.find((row: { id: string }) => row.id === "smart-turn");
+  };
+
+  it("carries the downloader's cause on the failed row and marks only a redirect permanent in its notice", async () => {
+    const redirect = await failing("redirect");
+    expect(redirect).toMatchObject({ ok: false, cause: "redirect" });
+    expect(prefetch.noticeOf(redirect)).toMatchObject({ id: "voice:smart-turn", permanent: true });
+    for (const cause of ["network", "timeout", "rate", "checksum"]) {
+      const row = await failing(cause);
+      expect(row).toMatchObject({ ok: false, cause });
+      expect(prefetch.noticeOf(row)).not.toHaveProperty("permanent");
+    }
+    // no cause on the result: nothing is invented
+    const bare = await failing();
+    expect(bare).toMatchObject({ ok: false });
+    expect(bare).not.toHaveProperty("cause");
+    expect(prefetch.noticeOf(bare)).not.toHaveProperty("permanent");
+  });
+});
+
 describe("a planned item that an env switch turned off still has a row (A3-07)", () => {
   it("FRIDAY_PREFETCH_STT_LARGE=0 leaves a skipped-by-plan row for a planned medium", () => {
     const plan = {

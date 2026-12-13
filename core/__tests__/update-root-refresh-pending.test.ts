@@ -103,4 +103,19 @@ describe("update-root pending refresh", () => {
     );
     expect(source).toMatch(/pendingRefresh\(\{\s*project: root,\s*packageFilesChanged/);
   });
+
+  it("says the inputs differ from this PC's last verdict, not that the update changed the binary", () => {
+    const source = readFileSync(
+      path.resolve(__dirname, "..", "..", "scripts", "update-root.cjs"),
+      "utf8",
+    );
+    expect(source).toContain(
+      "inputs differ from this PC's last verdict; npm run build:win refreshes it (no Doctor needed)",
+    );
+    expect(source).not.toContain("changed by the update; npm run build:win refreshes it");
+    // Both rows stay: the label of each pending refresh is still a NOTICE row and goes on the pending list.
+    expect(source).toMatch(
+      /for \(const label of extra\)[\s\S]{0,300}state: "NOTICE",\s+what: label/,
+    );
+  });
 });

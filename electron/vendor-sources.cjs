@@ -1223,7 +1223,10 @@ function checkFinalUrl(requested, finalUrl, pathPrefix = "", redirectHosts = [])
   }
   // `pathPrefix` is one prefix or a list (a renamed repository answers on both of its names).
   const prefixes = [pathPrefix].flat().filter(Boolean);
-  if (prefixes.length && !prefixes.some((prefix) => to.pathname.startsWith(prefix)))
+  // A prefix matches at a path-segment boundary: `/api/models/a/b` accepts `/api/models/a/b/revision/x`, never `/api/models/a/b-evil`.
+  const within = (prefix) =>
+    to.pathname === prefix || to.pathname.startsWith(prefix.endsWith("/") ? prefix : `${prefix}/`);
+  if (prefixes.length && !prefixes.some(within))
     throw new Error(
       `${to.hostname} sent the request on to another project (${clipWords(to.pathname, 80)})`,
     );
@@ -2858,11 +2861,14 @@ const RESOLVER_READERS = {
       branch === "main"
         ? `https://huggingface.co/api/models/${s.repo}?blobs=true`
         : `https://huggingface.co/api/models/${s.repo}/revision/${encodeURIComponent(branch)}?blobs=true`;
-    // A repository that was renamed answers its old name with a redirect to the new one: `alias` names that other name.
-    const alias = REPO_NAME.test(String(s.alias || "")) ? String(s.alias) : "";
+    // A repository that was renamed answers its old name with a redirect to the new one: `alias` and `aliases` name the
+    // other names it is known by (reviewed code lists them; no name is accepted because it merely looks alike).
+    const others = [s.alias, ...(Array.isArray(s.aliases) ? s.aliases : [])]
+      .map(String)
+      .filter((name, i, all) => REPO_NAME.test(name) && all.indexOf(name) === i);
     const got = await httpGet(url, {
       ...ctx,
-      pathPrefix: [`/api/models/${s.repo}`, ...(alias ? [`/api/models/${alias}`] : [])],
+      pathPrefix: [`/api/models/${s.repo}`, ...others.map((name) => `/api/models/${name}`)],
     });
     if (got.notModified) return got;
     return { ...got, value: pickHfFile(parseJson(got.text, "huggingface.co"), s) };

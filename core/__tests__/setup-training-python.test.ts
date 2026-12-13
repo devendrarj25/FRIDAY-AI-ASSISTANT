@@ -472,7 +472,16 @@ describe("the run: the interpreter reaches uv and a failed env is a recorded not
     expect(venv.args[venv.args.indexOf("--python") + 1]).toBe("C:\\F\\python.exe");
     expect(r.result.code).toBe(0);
     expect(r.cleared).toContain("tool:training-friday-train-lite");
+    // the id the environment check records an unbuilt kit under goes with it: step 11 then finds nothing stale
+    expect(r.cleared).toContain("other:training-kit-friday-train-lite");
     expect(r.noticed).toEqual([]);
+  });
+
+  it("a kept kit and a built kit are settled by the same helper, under both ids", () => {
+    const source = readFileSync(path.join(root, "scripts/setup-training.cjs"), "utf8");
+    expect(source).toContain("clear(`other:training-kit-${env.name}`)");
+    expect(source.match(/clearKit\(env\)/g) || []).toHaveLength(2);
+    expect(source.match(/clear\(noticeId\(env\)\)/g) || []).toHaveLength(1);
   });
 
   it("findPython is asked for the minor of the env's own lock", () => {

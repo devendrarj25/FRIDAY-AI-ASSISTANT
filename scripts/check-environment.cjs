@@ -38,6 +38,12 @@ const { spawnCaptured, spawnNpm } = require("./win-spawn.cjs");
 const probes = require("./doctor-probes.cjs");
 const setupNotices = require("./setup-notices.cjs");
 const { PREFIX } = require("./console-table.cjs");
+// The want of a voice file is a phrase that reads after the found state ("missing; npm run setup downloads it, so ...").
+const VOICE_WANT = "npm run setup downloads it, so FRIDAY listens, talks and answers offline";
+const VOICE_PHASES = ["voice-runtimes", "voice-packs", "voice-models"];
+// Only a row whose want is such a phrase is joined to its found state with a semicolon; any other row (a chat model's "every
+// layer of the model on disk", a tool's version) says "wanted ...".
+const wantIsPhrase = (row) => row.want === VOICE_WANT || VOICE_PHASES.includes(row.phase);
 // Tools that setup or Doctor just installed or upgraded are on the registry PATH, not on
 // the PATH this console started with: read it first so they are not reported missing.
 require("./win-path.cjs").refreshWindowsPath();
@@ -1201,10 +1207,7 @@ let setupPlanData = null;
                 : planned
                   ? "missing"
                   : "not on disk (the Models page adds it)",
-          want:
-            job.id === "llamacpp-runtime"
-              ? probes.ENGINE_WANT
-              : "downloaded by npm run setup, so FRIDAY listens, talks and answers offline",
+          want: job.id === "llamacpp-runtime" ? probes.ENGINE_WANT : VOICE_WANT,
           fix: job.id === "llamacpp-runtime" ? probes.ENGINE_REPAIR : "npm run doctor",
           url: probes.jobSourceUrl(job.id),
         });
@@ -1297,10 +1300,7 @@ let setupPlanData = null;
           hosts: probes.jobHosts(job),
           ok: here,
           found: here ? "on disk" : wrongSize ? wrongSizeFound(wrongSize) : "missing",
-          want:
-            job.id === "llamacpp-runtime"
-              ? probes.ENGINE_WANT
-              : "downloaded by npm run setup, so FRIDAY listens, talks and answers offline",
+          want: job.id === "llamacpp-runtime" ? probes.ENGINE_WANT : VOICE_WANT,
           fix: job.id === "llamacpp-runtime" ? probes.ENGINE_REPAIR : "npm run doctor",
           url: probes.jobSourceUrl(job.id),
         });
@@ -2298,6 +2298,8 @@ function recordRowNotices() {
   for (const c of checks) {
     if (!c.noticeId && !(c.required && c.blocker !== true)) continue;
     const id = probes.noticeIdOf(c, { modelNoticeId });
+    const wantText = shortPath(c.want).replace(BOILERPLATE, "");
+    const reason = wantIsPhrase(c) ? `${c.found}; ${wantText}` : `${c.found}; wanted ${wantText}`;
     if (c.ok) {
       for (const stale of [id, ...probes.legacyNoticeIds(c)]) setupNotices.clearNotice(stale);
     } else if (c.required && c.blocker !== true)
@@ -2306,7 +2308,7 @@ function recordRowNotices() {
           id,
           kind: id.slice(0, id.indexOf(":")),
           label: c.name,
-          reason: `${c.found}; wanted ${shortPath(c.want).replace(BOILERPLATE, "")}`.slice(0, 280),
+          reason: reason.slice(0, 280),
           installManagerId: installManagerIdOf(c),
           // the category (step) of the row, decided once by scripts/setup-categories.cjs: the closing table lists it there
           stage: require("./setup-categories.cjs").categoryOf(c),
@@ -2491,6 +2493,23 @@ if (!summaryOnly && !summaryMode) {
 
 // Record what is missing (and clear what is there now), so FRIDAY lists it under Install Manager / Models.
 recordRowNotices();
+// A row that is fine now clears every id it was ever recorded under, also the ones this run never records (a notice an earlier
+// run left for a tool or a kit that a later step installed): Doctor's own rule, so step 11 and Doctor agree. --fix leaves it to
+// the fix engine and the Doctor that ran it; a notice that cannot be cleared stays, and Doctor clears it.
+if (!wantsFix) {
+  try {
+    require("./doctor.cjs").clearSettledNotices(
+      envDocumentOf().rows,
+      setupNotices.readNotices(),
+      setupNotices.clearNotice,
+    );
+  } catch (error) {
+    // never fatal: the report goes on, one line says the notices stay and who clears them
+    console.log(
+      `${PREFIX} NOTE stale notices were not cleared (${String((error && error.message) || error).slice(0, 120)}); npm run doctor clears them`,
+    );
+  }
+}
 // A run without --fix (step 11 of setup) only reports: one line says nothing was installed and which command finishes it.
 {
   const line = probes.reportOnlyLine({

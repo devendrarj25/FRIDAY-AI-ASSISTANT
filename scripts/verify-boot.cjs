@@ -185,6 +185,8 @@ function bootElectron(binary, args, label) {
     // line. Give the check a folder and read the marker the installer reads.
     const bootRoot = fs.mkdtempSync(path.join(os.tmpdir(), "friday-boot-"));
     fs.mkdirSync(path.join(bootRoot, "logs"), { recursive: true });
+    // What already runs (this build, a shell or editor in the folder) is never a leftover of this launch.
+    const before = new Set(launchHarness.listProcesses().map((row) => row.pid));
     const child = spawn(binary, [...args, `--friday-workspace=${bootRoot}`], {
       // Never the checkout: a process that stands in it keeps the folder from being deleted after the build.
       cwd: os.tmpdir(),
@@ -200,27 +202,47 @@ function bootElectron(binary, args, label) {
     let settled = false;
     let timer = null;
     let poll = null;
+    // The boot child's process tree, recorded while it runs: only these are ever stopped as leftovers.
+    const tree = new Set(child.pid ? [child.pid] : []);
+    const sampleTree = () => {
+      if (!child.pid) return;
+      try {
+        for (const pid of launchHarness.descendantsOf(launchHarness.listProcesses(), tree))
+          tree.add(pid);
+      } catch {
+        /* the tree stays as recorded */
+      }
+    };
+    const treePoll = setInterval(sampleTree, 5000);
+    if (typeof treePoll.unref === "function") treePoll.unref();
     const signal = () => `${out}\n${readBootMarker(bootRoot)}`;
     const done = (result) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       clearInterval(poll);
+      clearInterval(treePoll);
+      sampleTree();
       launchHarness.killTree(child);
       // The result waits for the process to be gone, so the boot folder is not removed under a running FRIDAY.
-      void launchHarness.waitForExit(child, 8000).then(() => {
+      void launchHarness.waitForExit(child, 8000).then(async () => {
         try {
           fs.rmSync(bootRoot, { recursive: true, force: true });
         } catch {
           /* temp boot folder */
         }
-        // A process still running from the checkout is what stops it being deleted after the build. It is listed so the
-        // owner can see it; it never fails the boot check (a shell or editor standing in the folder is not a leak).
-        const leak = launchHarness.leakCheckUnder(root);
-        if (!leak.ok) {
-          console.log(
-            `notice: ${label} left process(es) under the checkout: ${leak.found.map((row) => row.pid).join(", ")}`,
-          );
+        // A process still running from the checkout is what stops it being deleted after the build. What this launch
+        // left there is stopped; one that survives is listed so the owner can see it. It never fails the boot check (a
+        // shell or editor standing in the folder, or the build itself, is not a leak).
+        try {
+          const leak = await launchHarness.stopLeftovers(root, { before, tree });
+          if (!leak.ok) {
+            console.log(
+              `notice: ${label} left process(es) under the checkout: ${leak.found.map((row) => `${row.pid} (${row.exe || row.cwd})`).join(", ")}`,
+            );
+          }
+        } catch {
+          /* the leftover check never fails the boot */
         }
         resolve(result);
       });

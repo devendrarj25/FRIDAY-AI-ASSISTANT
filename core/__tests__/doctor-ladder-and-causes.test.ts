@@ -488,3 +488,138 @@ describe("the verdict is judged on a final check (DR-3, DR-7)", () => {
     expect(src).toContain("--cache-complete");
   });
 });
+
+describe("a permanent failure of this run is not repaired again (owner log 2026-12-13)", () => {
+  const begun = Date.UTC(2026, 11, 13, 10, 0, 0);
+  const voiceNotice = (extra: Row = {}) => ({
+    id: "voice:hindi-ear",
+    label: "Voice model: Hindi ear",
+    reason: "the model host sent the request on to another repository",
+    at: new Date(begun + 2 * 60_000).toISOString(),
+    ...extra,
+  });
+  async function runVoice(notices: Row[]) {
+    const spawn = vi.fn(async () => ({ status: 1, stderrTail: "" }));
+    const logs: string[] = [];
+    const row = mkRow("hindi-ear", "voice-models", { name: "Voice model: Hindi ear" });
+    const ledger = await engine.runFixes(
+      [row],
+      { runId: "owner-log-permanent-1", platform: "win32", env: {}, root, repo: root },
+      {
+        spawn,
+        probe: async (ids: string[]) =>
+          ids.map((id) => mkRow(id, "voice-models", { name: "Voice model: Hindi ear" })),
+        log: (line: string) => logs.push(line),
+        recordNotice: () => {},
+        clearStamp: () => {},
+        readNotices: () => notices,
+        runStartedAt: () => begun,
+        now: () => begun + 5 * 60_000,
+        refreshPath: () => false,
+      },
+    );
+    return { spawn, logs, ledger };
+  }
+
+  it("a permanent notice recorded in this run: the voice phase runs 0 times, the row stays STILL BROKEN with its reason", async () => {
+    const h = await runVoice([voiceNotice({ permanent: true })]);
+    expect(h.spawn).not.toHaveBeenCalled();
+    expect(h.logs.filter((l) => /not repeating: Voice model: Hindi ear/.test(l))).toHaveLength(1);
+    expect(h.logs.join("\n")).toContain("no other way is left");
+    expect(h.ledger.rows[0]).toMatchObject({
+      id: "hindi-ear",
+      state: "STILL BROKEN",
+      why: "the model host sent the request on to another repository",
+    });
+  });
+
+  it("a notice without permanent behaves as before: the voice ways still run", async () => {
+    const h = await runVoice([voiceNotice()]);
+    expect(h.spawn).toHaveBeenCalled();
+    expect(h.logs.join("\n")).not.toMatch(/not repeating/);
+  });
+
+  it("a permanent notice from an earlier run does not stop the repair", async () => {
+    const old = voiceNotice({
+      permanent: true,
+      at: new Date(begun - 60 * 60_000).toISOString(),
+    });
+    const h = await runVoice([old]);
+    expect(h.spawn).toHaveBeenCalled();
+    expect(h.logs.join("\n")).not.toMatch(/not repeating/);
+  });
+});
+
+describe("a model or voice row reads as one phrase, other rows keep found and want (owner log 2026-12-13)", () => {
+  async function stillOpen(row: Row) {
+    const deps = {
+      spawn: vi.fn(async () => ({ status: 0, stderrTail: "" })),
+      probe: async (ids: string[]) => ids.map((id) => ({ ...row, id })),
+      log: () => {},
+      recordNotice: () => {},
+      clearStamp: () => {},
+      readNotices: () => [],
+      runStartedAt: () => 0,
+      refreshPath: () => false,
+    };
+    return engine.runFixes(
+      [row],
+      { runId: "owner-log-words-1", platform: "win32", env: {}, root, repo: root },
+      deps,
+    );
+  }
+  it("a wanted voice model that is still missing: '<found>; <want>', never 'found missing, want downloaded ...'", async () => {
+    const ledger = await stillOpen(
+      mkRow("hindi-ear", "voice-models", {
+        found: "missing",
+        want: "npm run setup downloads it, so FRIDAY listens, talks and answers offline",
+      }),
+    );
+    const why = ledger.rows[0]?.why ?? "";
+    expect(why).toBe(
+      "missing; npm run setup downloads it, so FRIDAY listens, talks and answers offline",
+    );
+    expect(why).not.toMatch(/found missing|, want /);
+  });
+  it("a row that is not a model or voice row keeps 'found X, want Y'", async () => {
+    const ledger = await stillOpen(
+      mkRow("python", "runtimes", { blocker: true, found: "3.9", want: ">= 3.12" }),
+    );
+    expect(ledger.rows[0]?.why).toBe("found 3.9, want >= 3.12");
+  });
+});
+
+describe("the production row id shape stops the repair too (owner log 2026-12-13)", () => {
+  it("a voice row 'voice:hindi-ear' with a permanent notice of this run spawns 0 commands", async () => {
+    const begun = Date.UTC(2026, 11, 13, 10, 0, 0);
+    const spawn = vi.fn(async () => ({ status: 1, stderrTail: "" }));
+    const logs: string[] = [];
+    const row = mkRow("voice:hindi-ear", "voice-models", { name: "Voice model: Hindi ear" });
+    const ledger = await engine.runFixes(
+      [row],
+      { runId: "owner-log-permanent-2", platform: "win32", env: {}, root, repo: root },
+      {
+        spawn,
+        probe: async (ids: string[]) => ids.map((id) => ({ ...row, id })),
+        log: (line: string) => logs.push(line),
+        recordNotice: () => {},
+        clearStamp: () => {},
+        readNotices: () => [
+          {
+            id: "voice:hindi-ear",
+            label: "Voice model: Hindi ear",
+            reason: "the model host sent the request on to another repository",
+            permanent: true,
+            at: new Date(begun + 60_000).toISOString(),
+          },
+        ],
+        runStartedAt: () => begun,
+        now: () => begun + 5 * 60_000,
+        refreshPath: () => false,
+      },
+    );
+    expect(spawn).not.toHaveBeenCalled();
+    expect(logs.filter((l) => /not repeating: Voice model: Hindi ear/.test(l))).toHaveLength(1);
+    expect(ledger.rows[0]).toMatchObject({ id: "voice:hindi-ear", state: "STILL BROKEN" });
+  });
+});

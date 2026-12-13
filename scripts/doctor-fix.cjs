@@ -211,10 +211,7 @@ function ownerWords(row, ctx) {
   const rule = unfixableRule(row);
   if (rule) return { why: rule.why(row, ctx), next: rule.next(row, ctx) };
   return {
-    why:
-      [text(row.found) && `found ${text(row.found)}`, text(row.want) && `want ${text(row.want)}`]
-        .filter(Boolean)
-        .join(", ") || "only you can finish this",
+    why: foundWant(row.found, row.want, row) || "only you can finish this",
     next: text(row.fix) && !isBareDoctor(row.fix) ? text(row.fix) : `see ${WHERE}`,
   };
 }
@@ -284,10 +281,17 @@ function commonSkip(def, ctx, rows) {
         (row) =>
           rowBlocks(row) || /missing|not (installed|found|built)|none/i.test(text(row.found)),
       );
+      // What made the run offline is named when it is known: no answer from the hosts, or the FRIDAY_OFFLINE switch.
+      const by =
+        ctx.offlineBy === "reach"
+          ? ` (no answer from ${REACH_HOSTS.slice(0, -1).join(", ")} or ${REACH_HOSTS[REACH_HOSTS.length - 1]})`
+          : ctx.offlineBy === "switch"
+            ? " (FRIDAY_OFFLINE=1)"
+            : "";
       return {
         why: missing
-          ? "offline: nothing was downloaded; this item is still missing"
-          : "offline: nothing was downloaded; the installed copy stays",
+          ? `offline${by}: nothing was downloaded; this item is still missing`
+          : `offline${by}: nothing was downloaded; the installed copy stays`,
         next: "connect to the internet, then run the repair again",
         planned: !missing,
       };
@@ -1524,6 +1528,9 @@ function normalizeCtx(input = {}) {
     mode: input.mode === "once" ? "once" : "full",
     runId: text(input.runId) || text(env.FRIDAY_RUN_ID) || `doctor-${process.pid}-${Date.now()}`,
     offline: input.offline === undefined ? text(env.FRIDAY_OFFLINE) === "1" : !!input.offline,
+    ...(input.offline === undefined && text(env.FRIDAY_OFFLINE) === "1"
+      ? { offlineBy: "switch" }
+      : {}),
     strict: !!input.strict,
     maxMinutes: wanted > 0 ? wanted : DEFAULT_MAX_MINUTES,
     pipStopOpen: input.pipStopOpen === undefined ? readPipStop(root) : !!input.pipStopOpen,
@@ -1639,10 +1646,25 @@ function fixedWhat(before, after) {
   return b ? "repaired" : "installed";
 }
 
-const foundWant = (found, want) =>
-  [text(found) && `found ${text(found)}`, text(want) && `want ${text(want)}`]
-    .filter(Boolean)
-    .join(", ");
+/** True for a model or voice row: a wanted download that FRIDAY can also fetch later from Install Manager / Models. */
+const isModelOrVoice = (row) => ["model", "voice"].includes(NOTICE_KIND[phaseOf(row)]);
+
+/**
+ * What was found and what is wanted, as one phrase. A model or voice row reads `<found>; <want>` (its want is a phrase:
+ * "missing; npm run setup downloads it, so ..."); any other row keeps `found X, want Y`.
+ */
+function foundWant(found, want, row) {
+  const f = text(found);
+  const w = text(want);
+  // Only a want that already reads as a phrase ("npm run setup downloads it, so ...") joins with a semicolon; a plain
+  // want of a model row ("every layer of the model on disk") keeps `found X, want Y`, as check-environment records it.
+  if (
+    isModelOrVoice(row) &&
+    (NOTICE_KIND[phaseOf(row)] === "voice" || /^npm run setup downloads it\b/i.test(w))
+  )
+    return [f, w].filter(Boolean).join("; ");
+  return [f && `found ${f}`, w && `want ${w}`].filter(Boolean).join(", ");
+}
 
 /** The exact next action of a row: its own fix, unless that is the circular one, else the entry's command. */
 function nextOf(def, ctx, rows, row) {
@@ -1786,6 +1808,7 @@ async function runFixes(rows, ctxInput, depsInput) {
   const ctx = normalizeCtx(ctxInput);
   if (!ctx.offline && depsInput && allHostsDown(depsInput.reach)) {
     ctx.offline = true;
+    ctx.offlineBy = "reach";
     (depsInput.log || ((line) => console.log(line)))(
       "no connection: downloads wait, local repairs still run",
     );
@@ -1957,11 +1980,15 @@ async function runFixes(rows, ctxInput, depsInput) {
       } catch {
         notices = [];
       }
+      // A voice or model row is recorded as `voice:<row id>` or `model:<row id>`; only a notice marked permanent (a refused
+      // redirect, a blocked host: no other way can change it) stops the repair of such a row, every other notice of it
+      // leaves the ladder as it was.
       const failedHere = (row) => {
         const known = ROW_NOTICE_IDS[row.id] || [];
+        const byKind = [row.id, `voice:${row.id}`, `model:${row.id}`];
         return notices.find(
           (n) =>
-            known.includes(n.id) &&
+            (known.includes(n.id) || (n.permanent === true && byKind.includes(n.id))) &&
             n.owner !== true &&
             n.optional !== true &&
             n.intentional !== true &&
@@ -1971,14 +1998,21 @@ async function runFixes(rows, ctxInput, depsInput) {
       };
       const same = runnable.filter((row) => failedHere(row));
       if (same.length) {
-        if (startAt === 0 && rungs.length > 1) {
-          for (const row of same) knownWhy.set(row.id, text(failedHere(row).reason));
+        // With a next way left, a row goes on to it; a row whose failure is permanent never does.
+        const again =
+          startAt === 0 && rungs.length > 1
+            ? same.filter((row) => failedHere(row).permanent !== true)
+            : [];
+        const stop = same.filter((row) => !again.includes(row));
+        if (again.length) {
+          for (const row of again) knownWhy.set(row.id, text(failedHere(row).reason));
           deps.log(
-            `${PREFIX} ${same.map((row) => row.name || row.id).join(", ")} already failed in this run with the first way; starting at the next way`,
+            `${PREFIX} ${again.map((row) => row.name || row.id).join(", ")} already failed in this run with the first way; starting at the next way`,
           );
           startAt = 1;
-        } else {
-          for (const row of same) {
+        }
+        if (stop.length) {
+          for (const row of stop) {
             const was = failedHere(row);
             deps.log(
               `${PREFIX} not repeating: ${row.name || row.id} already failed in this run (${text(was.reason)}); no other way is left`,
@@ -1993,11 +2027,11 @@ async function runFixes(rows, ctxInput, depsInput) {
           record(def, {
             result: "still-broken",
             why: "the same item failed earlier in this run",
-            next: afterAttemptNext(def, run, runnable, same[0]),
-            rows: same.map((row) => row.id),
+            next: afterAttemptNext(def, run, runnable, stop[0]),
+            rows: stop.map((row) => row.id),
           });
           save();
-          runnable.splice(0, runnable.length, ...runnable.filter((row) => !same.includes(row)));
+          runnable.splice(0, runnable.length, ...runnable.filter((row) => !stop.includes(row)));
           ids = runnable.map((row) => row.id);
           if (!runnable.length) continue;
         }
@@ -2230,7 +2264,7 @@ async function runFixes(rows, ctxInput, depsInput) {
         const why =
           (failed && text(outcome.reason)) ||
           knownWhy.get(row.id) ||
-          foundWant(now.found ?? row.found, now.want ?? row.want) ||
+          foundWant(now.found ?? row.found, now.want ?? row.want, row) ||
           "still not ok after the repair";
         const next =
           failed && outcome.kind === "av"
@@ -2308,7 +2342,7 @@ function localWidth() {
  * `FIXED n  STILL BROKEN n  NOTICE n  NEEDS YOU n`. An empty ledger prints only the count line. With `byCategory` the rows
  * are grouped under `Step N  <category>` in setup order (scripts/setup-categories.cjs), each item once.
  */
-function closingTable(ledger, { width, optionalAsNotice = false, byCategory = false } = {}) {
+function closingTable(ledger, { width, optionalAsNotice = false, byCategory = false, later } = {}) {
   const all = ledger && Array.isArray(ledger.rows) ? ledger.rows : [];
   // `optionalAsNotice`: an open item that blocks nothing is a NOTICE (the build goes on), only a blocker is STILL BROKEN.
   // A later item (FRIDAY installs it from FRIDAY > Install Manager / Models) is listed apart by Doctor, never counted here.
@@ -2326,7 +2360,32 @@ function closingTable(ledger, { width, optionalAsNotice = false, byCategory = fa
         )
     : all;
   const count = (state) => rows.filter((row) => row.state === state).length;
-  const counts = `FIXED ${count("FIXED")}  STILL BROKEN ${count("STILL BROKEN")}  NOTICE ${count("NOTICE")}  NEEDS YOU ${count("NEEDS YOU")}`;
+  const tally = `FIXED ${count("FIXED")}  STILL BROKEN ${count("STILL BROKEN")}  NOTICE ${count("NOTICE")}  NEEDS YOU ${count("NEEDS YOU")}`;
+  // The later items the table hides are told in one line before the counts, so the table and the list agree. An item only
+  // the owner can finish (a restart) installs from nowhere, so it is not one of them.
+  const { isOwnerOnly } = require("./setup-notices.cjs");
+  // `later` is the count of the items the caller prints below the table; without it the ledger's hidden rows are counted.
+  const laterCount = Number.isInteger(later)
+    ? optionalAsNotice
+      ? later
+      : 0
+    : optionalAsNotice
+      ? all.filter(
+          (row) =>
+            !rows.some((shown) => shown.id === row.id) &&
+            ["STILL BROKEN", "NEEDS YOU", "NOTICE"].includes(row.state) &&
+            !isOwnerOnly({ id: row.id }),
+        ).length
+      : 0;
+  const laterLine = (at) => {
+    const line = `LATER ${laterCount}  (installs from ${WHERE}, listed below)`;
+    if (line.length <= at) return line;
+    return require("./console-table.cjs")
+      .wrap(line, Math.max(20, at - 7))
+      .map((part, i) => (i === 0 ? part : `       ${part}`))
+      .join("\n");
+  };
+  const counts = laterCount ? `${laterLine((Number(width) || localWidth()) - 1)}\n${tally}` : tally;
   if (!rows.length) return counts;
   // A SKIPPED row is data of the ledger (a planned decision), never a printed row or count.
   const ordered = [...STATES.slice(0, 1), "NOTICE", ...STATES.slice(1)]

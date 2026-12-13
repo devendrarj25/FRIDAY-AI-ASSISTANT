@@ -243,6 +243,60 @@ describe("D4 one unit and only what is fetched", () => {
       "download plan (0): nothing to download, 1 file already on disk",
     );
   });
+
+  it("a row the plan left out is not named, not counted as a download and still finishes so the counter reaches the end", () => {
+    const { b, lines } = logBoard();
+    b.start([
+      { id: "stt-small", approxBytes: 400_000_000, present: false, onDisk: false, skipped: true },
+      { id: "stt-medium", approxBytes: 1_500_000_000, skipped: true },
+      { id: "hindi-ear", approxBytes: 137_677_313 },
+    ]);
+    const line = plain(lines[0] ?? "");
+    // a left-out size is not "on disk": it is counted apart, in its own words
+    expect(line).toContain("download plan (1): hindi-ear 137.7 MB; 2 left out by the plan");
+    expect(line).not.toMatch(/already on disk/);
+    expect(line).not.toMatch(/stt-small|stt-medium/);
+    // only the real download is expected: the left-out sizes add nothing to the bytes
+    expect(b.total()).toMatchObject({ count: 3, bytesTotal: 137_677_313, done: 0 });
+    b.finish("stt-small", { ok: true, skipped: true, note: "left out by the plan" });
+    b.finish("stt-medium", { ok: true, skipped: true, note: "left out by the plan" });
+    b.finish("hindi-ear", { ok: true, bytes: 137_677_313 });
+    expect(b.total()).toMatchObject({ count: 3, done: 3, bytesTotal: 137_677_313 });
+    b.stop?.();
+  });
+
+  it("rows really on disk and rows left out by the plan are two counts; with nothing left out the old words stay", () => {
+    const mixed = logBoard();
+    mixed.b.start([
+      { id: "smart-turn", approxBytes: 8_679_182, present: true },
+      { id: "moonshine-en", approxBytes: 81_900_000, onDisk: true },
+      { id: "stt-base", approxBytes: 150_000_000, skipped: true },
+      { id: "stt-medium", approxBytes: 1_500_000_000, skipped: true },
+      { id: "stt-large-v3", approxBytes: 3_300_000_000, skipped: true },
+      { id: "hindi-ear", approxBytes: 137_677_313 },
+    ]);
+    const line = plain(mixed.lines[0] ?? "").replace(/\s+/g, " ");
+    expect(line).toContain(
+      "download plan (1): hindi-ear 137.7 MB; 2 more already on disk; 3 left out by the plan",
+    );
+    expect(line).not.toMatch(/stt-base|stt-medium|stt-large|smart-turn|moonshine/);
+    mixed.b.stop?.();
+    const none = logBoard();
+    none.b.start([
+      { id: "a", approxBytes: 9e6, present: true },
+      { id: "b", approxBytes: 9e8, skipped: true },
+    ]);
+    expect(plain(none.lines[0] ?? "").replace(/\s+/g, " ")).toContain(
+      "download plan (0): nothing to download, 1 file already on disk; 1 left out by the plan",
+    );
+    none.b.stop?.();
+    const only = logBoard();
+    only.b.start([{ id: "b", approxBytes: 9e8, skipped: true }]);
+    expect(plain(only.lines[0] ?? "").replace(/\s+/g, " ")).toContain(
+      "download plan (0): nothing to download, 1 left out by the plan",
+    );
+    only.b.stop?.();
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------- D5

@@ -73,13 +73,75 @@ describe("check-environment reads its mode from --fix alone", () => {
   });
 });
 
+describe("the report pass clears the notice of every row that is fine now", () => {
+  it("clears by the row's own id, its name and its kind-prefixed id, right after the rows are recorded", () => {
+    const record = check.indexOf("recordRowNotices();");
+    const clear = check.indexOf("clearSettledNotices(");
+    expect(record).toBeGreaterThan(0);
+    expect(clear).toBeGreaterThan(record);
+    // Doctor's rules, not a second copy; a notice that cannot be cleared never stops the report
+    const block = check.slice(clear - 200, clear + 300);
+    expect(block).toContain('require("./doctor.cjs").clearSettledNotices(');
+    expect(block).toContain("setupNotices.readNotices()");
+    expect(block).toContain("setupNotices.clearNotice");
+    expect(block).toMatch(/try \{[\s\S]*\} catch/);
+    expect(block).toContain("!wantsFix");
+    expect(check.match(/clearSettledNotices\(/g) || []).toHaveLength(1);
+  });
+});
+
+describe("the voice rows say what is wanted as a phrase that reads after the found state", () => {
+  const phrase = "npm run setup downloads it, so FRIDAY listens, talks and answers offline";
+
+  it("both voice and model rows (planned and listed) use one constant, and the old participle is gone", () => {
+    expect(check.split(phrase)).toHaveLength(2);
+    expect(check.match(/VOICE_WANT\b/g)?.length).toBeGreaterThanOrEqual(3);
+    expect(check).not.toContain("downloaded by npm run setup, so FRIDAY listens");
+  });
+
+  it("the recorded reason joins only a row whose want is a phrase; any other row keeps 'wanted'", () => {
+    const start = check.indexOf("function recordRowNotices()");
+    const body = check.slice(start, check.indexOf("// Every download source of every row", start));
+    expect(body).toContain("wantIsPhrase(c)");
+    expect(body).toMatch(/\$\{c\.found\}; \$\{wantText\}/);
+    expect(body).toMatch(/\$\{c\.found\}; wanted \$\{wantText\}/);
+    // the noun-phrase want of a chat-model row ("every layer of the model on disk") is never joined bare
+    expect(body).not.toContain('c.group === "local-models"');
+  });
+
+  it("wantIsPhrase: the voice want and the voice phases are phrases; chat-model and other rows are not", () => {
+    const start = check.indexOf("const wantIsPhrase");
+    expect(start).toBeGreaterThan(0);
+    const fn = new Function(
+      "VOICE_WANT",
+      `${check.slice(check.indexOf("const VOICE_PHASES"), check.indexOf("const wantIsPhrase"))}${check.slice(start, check.indexOf(";\n", start) + 2)} return wantIsPhrase;`,
+    )(phrase) as (row: { want?: string; phase?: string }) => boolean;
+    expect(fn({ want: phrase, phase: "local-models" })).toBe(true);
+    expect(fn({ want: "x", phase: "voice-packs" })).toBe(true);
+    expect(fn({ want: "x", phase: "voice-models" })).toBe(true);
+    expect(fn({ want: "every layer of the model on disk", phase: "ollama-models" })).toBe(false);
+    expect(fn({ want: ">=2.56.1", phase: "toolchain" })).toBe(false);
+  });
+});
+
+describe("a notice that cannot be cleared is said once, never fatal", () => {
+  it("the catch around clearSettledNotices prints one NOTE line and does not throw", () => {
+    const at = check.indexOf("clearSettledNotices(");
+    const block = check.slice(at - 300, at + 900);
+    expect(block).toMatch(/catch \(error\) \{[\s\S]*console\.log\(\s*`\$\{PREFIX\} NOTE /);
+    expect(block).not.toMatch(/catch \(error\) \{[\s\S]{0,300}(process\.exit|throw )/);
+  });
+});
+
 describe("--json is a report too: one document, nothing recorded", () => {
   it("returns before any code that records a notice, a stamp or a tally", () => {
     const start = check.indexOf("if (jsonMode) {");
     expect(start).toBeGreaterThan(0);
     const branch = check.slice(start, check.indexOf("return;", start));
     expect(branch).toContain("process.stdout.write(");
-    expect(branch).not.toMatch(/recordNotice|recordRowNotices|verified-stamp|\.tally\(|\.record\(/);
+    expect(branch).not.toMatch(
+      /recordNotice|recordRowNotices|clearSettledNotices|verified-stamp|\.tally\(|\.record\(/,
+    );
     expect(check.indexOf("recordRowNotices();")).toBeGreaterThan(start);
     // a read-only look never records the checkout as the FRIDAY home
     expect(check).toContain("const rootOptions = jsonMode ? { record: false } : {};");

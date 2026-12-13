@@ -536,6 +536,86 @@ describe("one notice id per item: `<kind>:<id>`, recorded by one script and clea
   });
 });
 
+describe("step 11 clears what a finished step left behind (the same rules Doctor uses)", () => {
+  const readiness = require_(path.join(root, "scripts/setup-readiness.cjs"));
+  const modelNoticeId = (id: string) => prefetchModels.noticeOf({ id }).id;
+
+  it("a llama.cpp row and a training-kit row that are fine now drop their stale notices", () => {
+    const dir = temp();
+    notices.recordNotice(
+      {
+        id: "llama-backend",
+        kind: "llama",
+        label: "llama.cpp backend (cuda, vulkan, cpu)",
+        state: "failed",
+        stage: 6,
+        reason: "offline: nothing was downloaded; this item is still missing",
+      },
+      { root: dir, print: false },
+    );
+    notices.recordNotice(
+      {
+        id: "other:training-kit-friday-train-brain",
+        kind: "other",
+        label: "Training kit friday-train-brain",
+        state: "notice",
+        reason: "not built; wanted built by npm run setup (Python 3.14)",
+      },
+      { root: dir, print: false },
+    );
+    const llama = {
+      name: "llama.cpp backend (cuda, vulkan, cpu)",
+      ok: true,
+      required: false,
+    };
+    const kit = {
+      name: "Training kit friday-train-brain",
+      ok: true,
+      required: false,
+      group: "training",
+    };
+    // the ids the rows can be recorded under are not the notice ids of the check: the rows carry no noticeId
+    expect(probes.noticeIdOf(kit, { modelNoticeId })).toBe("other:training-kit-friday-train-brain");
+    const rows = [
+      { ...llama, id: probes.rowIdOf(llama) },
+      { ...kit, id: probes.rowIdOf(kit) },
+    ];
+    const cleared = doctor.clearSettledNotices(
+      rows,
+      notices.readNotices(dir),
+      (id: string) => notices.clearNotice(id, { root: dir }),
+      dir,
+    );
+    expect(cleared.sort()).toEqual(["llama-backend", "other:training-kit-friday-train-brain"]);
+    expect(notices.readNotices(dir)).toEqual([]);
+    expect(readiness.assessNotices(notices.readNotices(dir)).blockers).toEqual([]);
+  });
+
+  it("a row that is only skipped keeps its notice", () => {
+    const dir = temp();
+    notices.recordNotice(
+      {
+        id: "llama-backend",
+        kind: "llama",
+        label: "llama.cpp backend (cuda, vulkan, cpu)",
+        state: "failed",
+        stage: 6,
+        reason: "x",
+      },
+      { root: dir, print: false },
+    );
+    const skipped = { name: "llama.cpp backend (cuda, vulkan, cpu)", ok: true, skipped: true };
+    const cleared = doctor.clearSettledNotices(
+      [{ ...skipped, id: probes.rowIdOf(skipped) }],
+      notices.readNotices(dir),
+      (id: string) => notices.clearNotice(id, { root: dir }),
+      dir,
+    );
+    expect(cleared).toEqual([]);
+    expect(notices.readNotices(dir)).toHaveLength(1);
+  });
+});
+
 describe("voice stack: a missing planned item is a WARN notice", () => {
   it("records one notice per missing disk file and per missing package, none for INFO or PASS rows", () => {
     const entries = stack.noticeEntries([

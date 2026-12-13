@@ -558,6 +558,45 @@ describe("toolkit run", () => {
     expect(next.jobs.map((job) => job.id)).toEqual(["CMake"]);
   });
 
+  it("the 'tried before' note names what really happened last time", async () => {
+    const all = Object.fromEntries(
+      manifest.prefetch.map((row: { id: string }) => [
+        row.id,
+        row.id === ".NET SDK" ? "10.0.100" : "1.0.0",
+      ]),
+    );
+    const note = async (outcome: string) => {
+      const stub = fakeToolchain(all, { CMake: "2.0.0" });
+      const lines: string[] = [];
+      await toolkit.prefetchToolkit("C:/friday", {
+        ...win,
+        toolchain: stub,
+        progressLine,
+        ledger: toolkit.memoryLedger({
+          CMake: { to: "2.0.0", outcome, at: Date.now(), seen: "1.0.0" },
+        }),
+        log: (l: string) => lines.push(l),
+      });
+      // nothing is downloaded again inside the 24 hour window, whatever the earlier outcome was
+      expect(stub.jobs.map((job) => job.id)).toEqual([]);
+      return lines.join("\n").replace(/\n\s+/g, " ");
+    };
+    expect(await note("current")).toMatch(
+      /CMake +1\.0\.0 +2\.0\.0 was tried before \(winget had nothing newer and no official installer was found last time; tried again tomorrow\)/,
+    );
+    const failed = await note("failed");
+    expect(failed).toMatch(
+      /2\.0\.0 was tried before \(its installer did not finish last time; tried again tomorrow\)/,
+    );
+    expect(failed).not.toContain("winget had nothing newer");
+    // a copy FRIDAY found outside winget is not "nothing newer": it says the copy was not installed by winget
+    const outside = await note("outside-winget");
+    expect(outside).toMatch(
+      /2\.0\.0 was tried before \(the installed copy was not put there by winget, so winget cannot update it; tried again tomorrow\)/,
+    );
+    expect(outside).not.toContain("winget had nothing newer");
+  });
+
   it("does not ask again for a tool that step 2 (the toolchain) checked in this run", async () => {
     const all = Object.fromEntries(
       manifest.prefetch.map((row: { id: string }) => [
@@ -617,6 +656,10 @@ describe("toolkit run", () => {
     expect(toolkit.updateOutcome({ ok: true }, "2.0.0", "2.0.0")).toBe("installed");
     expect(toolkit.updateOutcome({ ok: true }, "2.0.0", "1.0.0")).toBe("shadowed");
     expect(toolkit.updateOutcome({ ok: true, upToDate: true }, "2.0.0", "1.0.0")).toBe("current");
+    // a copy winget did not install is its own outcome: the next run's note must not say winget had nothing newer
+    expect(toolkit.updateOutcome({ ok: true, outsideWinget: true }, "2.0.0", "1.0.0")).toBe(
+      "outside-winget",
+    );
     expect(toolkit.updateOutcome({ ok: true, vendorUpdateFailed: "x" }, "2.0.0", "1.0.0")).toBe(
       "failed",
     );
