@@ -11,7 +11,7 @@
 import { experiences, type Experience } from "./task-ledger";
 import { governance } from "./governance";
 import { mayOffer } from "./suggestion-feedback";
-import { memory } from "./memory-engine";
+import { memory, type MemoryItem } from "./memory-engine";
 import { routinesNow } from "./routines";
 
 export type Dream = {
@@ -107,8 +107,41 @@ export function fileDreams(list: readonly Dream[]): number {
   return filed;
 }
 
-export function dreamNow(now = Date.now()): { found: number; filed: number } {
+/** An owner preference restated this many times (uses) inside the window counts as recurring. */
+export const RECURRING_PREFERENCE_MIN_USES = 3;
+
+/**
+ * Pure: the ids of live, owner-verified preferences the owner keeps coming back to (used at least three times, touched
+ * inside the window). Words from outside the owner, private rows and anything not verified never count. The nightly
+ * memory consolidator reads this set and lets those rows rank higher and settle as beliefs; this pass writes nothing.
+ */
+export function recurringPreferences(
+  rows: readonly MemoryItem[],
+  now: number,
+  windowMs = 30 * DAY,
+): string[] {
+  return rows
+    .filter(
+      (row) =>
+        row.kind === "preference" &&
+        row.verified === true &&
+        !row.taint &&
+        row.sensitivity !== "sensitive" &&
+        row.tier !== "archived" &&
+        !row.supersededAt &&
+        row.uses >= RECURRING_PREFERENCE_MIN_USES &&
+        Math.max(row.lastUsedAt || 0, row.freshnessAt ?? 0, row.updatedAt) >= now - windowMs,
+    )
+    .map((row) => row.id)
+    .sort();
+}
+
+export function dreamNow(now = Date.now()): { found: number; filed: number; recurring: number } {
   const found = dreamsFrom(experiences.list(500), now);
   const routines = routinesNow(now);
-  return { found: found.length + routines.found, filed: fileDreams(found) + routines.filed };
+  return {
+    found: found.length + routines.found,
+    filed: fileDreams(found) + routines.filed,
+    recurring: recurringPreferences(memory.getSnapshot().items, now).length,
+  };
 }

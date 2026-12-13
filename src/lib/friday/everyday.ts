@@ -3,9 +3,9 @@ import { arcSnapshot, forgetArc, recallArc } from "./conversation-arc";
 import { resetStyleCorrection } from "./response-policy";
 import { understandSpoken } from "./speech-understand";
 import { addOpenLoop } from "./brain/open-loops";
-import { forgetEverywhere } from "./brain/memory-fabric";
 import { retrievalTerms } from "./brain/retrieval";
 import { memory } from "./self/memory-engine";
+import { forgetVerified, whatDidYouUse } from "./self/memory-controls";
 
 export type EverydayPlan = {
   kind:
@@ -23,6 +23,9 @@ const FORGET_ALL =
   /(?<!\b(?:don'?t|do not|never|mat|kabhi na)\s+)(?:\b(?:bhool jao sab|forget everything|forget all)\b|सब भूल जाओ)/i;
 const FORGET_LAST =
   /(?<!\b(?:don'?t|do not|never|mat|kabhi na)\s+)(?:\b(?:bhool jao|forget that)\b|भूल जाओ)/i;
+// "what did you use" asks which stored memory the last answer drew on; the recall packet answers it with real ids.
+const USED_CUE =
+  /^\s*what did you use\s*\??\s*$|\b(?:what|which) memor(?:y|ies) did you use\b|\bwhat did you use from memory\b|\bkya (?:tum |aap )?yaad se bol rahe ho?\b|क्या (?:तुम |आप )?याद से बोल रहे हो/i;
 const RECALL_CUE = /\byaad hai\b|याद है/i;
 const NOTE_WITH_FACT = /\b(?:yaad rakh(?:na|o)?|याद रख(?:ना|ो)?)(?:\s+(?:ki|कि))?\s+\S/i;
 
@@ -54,7 +57,8 @@ function forgetThat(now: number): EverydayPlan {
       ? memory.getSnapshot().items.find((item) => item.id === id)
       : undefined;
   if (target) {
-    forgetEverywhere(target.id);
+    // The purge itself runs now; the read-back of every store finishes behind it and is shown on the Memory page.
+    void forgetVerified({ id: target.id });
     return {
       kind: "forget",
       text: `Forgot "${target.title}" everywhere: memory, knowledge and the vector copy.`,
@@ -87,6 +91,9 @@ export function everydayPlan(text: string, now: number = Date.now()): EverydayPl
   }
   // A question about a remembered fact is the brain's job (memory.retrieve). Only a note from this session
   // answers here, and only when one matches; otherwise nothing is claimed and the turn goes on.
+  if (USED_CUE.test(value)) {
+    return { kind: "recall", text: whatDidYouUse().text, needsApproval: false, undo: false };
+  }
   if (RECALL_CUE.test(value)) return recallFromArc(value);
   if (FORGET_ALL.test(value)) {
     const removed = forgetArc("all");

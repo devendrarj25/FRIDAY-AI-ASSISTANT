@@ -57,6 +57,8 @@ export type AutonomySettings = {
   /** Only verified outcomes are promoted to long-term knowledge. */
   learnVerifiedOnly: boolean;
   memoryRetentionDays: number;
+  /** The most tokens of recalled memory one turn may carry (see brain/memory-recall.ts). */
+  memoryRecallTokens: number;
 
   /* execution safety */
   sandboxRequired: boolean;
@@ -101,6 +103,7 @@ export const DEFAULT_AUTONOMY: AutonomySettings = {
   learningEnabled: true,
   learnVerifiedOnly: true,
   memoryRetentionDays: 90,
+  memoryRecallTokens: 2048,
 
   sandboxRequired: true,
   securityScopeLocalOnly: true,
@@ -135,17 +138,42 @@ type StopParticipant = { name: StopName; stop: () => number | Promise<number> };
 
 const KERNEL_FINISHED = new Set(["done", "failed", "cancelled", "denied"]);
 
-/** Cancels every kernel task that has not finished. The planner honours the cancel between steps. */
+/**
+ * Cancels every kernel task that has not finished: the union of the open tasks the kernel lists and the ids this
+ * renderer started (`startedIds`, when the client has it). The planner honours the cancel between steps. A failed
+ * open-task query no longer means nothing is cancelled: the started ids are still cancelled, once each.
+ */
 async function cancelOpenKernelTasks(): Promise<{ count: number; silent: boolean }> {
   const { kernelApi } = await import("../kernel-api");
   const answer = await kernelApi.tasks.pending().catch(() => null);
-  // No answer is not "nothing is running": the caller must say the kernel was silent.
-  if (!answer || !Array.isArray(answer.tasks)) return { count: 0, silent: true };
+  const ids = new Set<string>();
+  let listed = false;
+  if (answer && Array.isArray(answer.tasks)) {
+    listed = true;
+    for (const task of answer.tasks) {
+      const id = String(task["taskId"] ?? task.id ?? "");
+      if (!id || KERNEL_FINISHED.has(String(task["state"] ?? ""))) continue;
+      ids.add(id);
+    }
+  }
+  const started = (kernelApi.tasks as { startedIds?: () => string[] }).startedIds;
+  let knownStarted = false;
+  if (typeof started === "function") {
+    try {
+      const list = started.call(kernelApi.tasks);
+      if (Array.isArray(list)) {
+        knownStarted = true;
+        for (const id of list) if (typeof id === "string" && id) ids.add(id);
+      }
+    } catch {
+      /* a failing id list must not keep the open tasks running */
+    }
+  }
+  // No answer and no known id is not "nothing is running": the caller must say the kernel was silent.
+  if (!listed && !ids.size && !knownStarted) return { count: 0, silent: true };
   let count = 0;
-  let silent = false;
-  for (const task of answer.tasks) {
-    const id = String(task["taskId"] ?? task.id ?? "");
-    if (!id || KERNEL_FINISHED.has(String(task["state"] ?? ""))) continue;
+  let silent = !listed;
+  for (const id of ids) {
     const reply = await kernelApi.tasks.cancel(id).catch(() => null);
     if (!reply) silent = true;
     else if (reply.ok) count += 1;
@@ -268,6 +296,10 @@ class AutonomyStore {
     add("terminalRuns", cancelTerminalRuns());
     void import("../desktop")
       .then(({ desktopApi }) => desktopApi()?.mcpDesk?.({ action: "halt" }))
+      .catch(() => undefined);
+    // A running voice repair is stopped too (best effort; it never opens the mic and never throws here).
+    void import("../desktop")
+      .then(({ desktopApi }) => desktopApi()?.cancelVoiceRepair?.())
       .catch(() => undefined);
     const now = { ...stopped };
     const settled = Promise.all(later).then(() => ({ ...stopped }));

@@ -291,3 +291,6 @@ database/architecture-index.json
 .github/copilot-instructions.md
 GEMINI.md
 .lovable/
+
+# The owner's approved recall bench stays on this PC
+testing/memory-bench/owner*

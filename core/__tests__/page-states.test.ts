@@ -10,6 +10,7 @@ import { resolve } from "node:path";
 import { ageLabel, liveness, pageStatus } from "../../src/lib/friday/page-state";
 import { installRejectionToast, rejectionMessage } from "../../src/lib/friday/rejection-toast";
 import { ErrorState, LiveBadge } from "../../src/components/friday/PageStates";
+import { modelLivePageStatus } from "../../src/lib/friday/model-live";
 
 const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), "utf8");
 
@@ -112,5 +113,26 @@ describe("unhandled rejection toast", () => {
     expect(shown).toEqual(["a", "a"]);
     off();
     expect(handlers.size).toBe(0);
+  });
+});
+
+describe("Models Live tab", () => {
+  it("names offline, loading, error and ready from the store, and shows counts only when ready", () => {
+    expect(modelLivePageStatus({ loaded: false, error: null, offline: true })).toBe("offline");
+    expect(modelLivePageStatus({ loaded: false, error: null, offline: false })).toBe("loading");
+    expect(modelLivePageStatus({ loaded: false, error: "down", offline: false })).toBe("error");
+    expect(modelLivePageStatus({ loaded: true, error: null, offline: false })).toBe("ready");
+    // A failed refresh keeps the rows that were already read.
+    expect(modelLivePageStatus({ loaded: true, error: "down", offline: false })).toBe("ready");
+  });
+
+  it("is built from the shared states: loading, error with Retry, and the Live badge", () => {
+    const panel = read("src/components/friday/ModelsLivePanel.tsx");
+    expect(panel).toContain("<LoadingState");
+    expect(panel).toContain("<ErrorState");
+    expect(panel).toContain("onRetry={() => void modelLive.refresh()}");
+    expect(panel).toContain("<LiveBadge");
+    expect(panel).toContain("modelLivePageStatus(live)");
+    expect(panel).toContain("No model has been used yet");
   });
 });

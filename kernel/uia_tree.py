@@ -8,6 +8,7 @@ selector, and no secret content. It does not call Windows.
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any
 
 # Physical pixels from BoundingRectangle, then one 96-DPI virtual desktop.
@@ -18,6 +19,72 @@ CONFIDENT = 0.45
 _SECURE = re.compile(r"user account control|secure desktop", re.I)
 _CREDENTIAL = re.compile(r"windows security|credential", re.I)
 _PASSWORD = re.compile(r"password", re.I)
+
+# Window titles and process names of a secure prompt. Whole words only, so "Cookie consent" and
+# "Credit report" are never refused. SecurityHealthSystray is a benign tray app and is not listed.
+SECURE_PROMPT_TITLES = re.compile(
+    r"\b(?:windows\s+security|user\s+account\s+control|windows\s+hello|secure\s+desktop"
+    r"|consent\s+(?:prompt|dialog)|credential\s+(?:prompt|dialog|manager|required|ui)"
+    r"|(?:enter|confirm|provide|verify)\s+(?:your\s+|network\s+)?credentials?)\b",
+    re.I,
+)
+# Localised UAC and Windows Security titles (the window of consent.exe cannot be read when it runs as
+# SYSTEM, so the title is the only signal). Latin entries keep \b; Hindi needs lookarounds that treat
+# combining vowel signs as word characters, and Japanese and Chinese have no word gaps, so they match as
+# substrings (a browser tab with such a title may be refused: fail closed).
+_DEVANAGARI = "\u0900-\u097f"
+_APOS = "['\u2019\u02bc]"
+_SECURE_TITLES_LATIN = re.compile(
+    r"\b(?:windows[\s-]+(?:sicherheit|beveiliging)|s[e\u00e9]curit[e\u00e9]\s+windows|seguridad\s+de\s+windows"
+    r"|seguran[c\u00e7]a\s+do\s+windows|sicurezza\s+di\s+windows|benutzerkontensteuerung"
+    r"|contr[o\u00f4]le\s+de\s+compte\s+d" + _APOS + r"\s*utilisateur|control\s+de\s+cuentas\s+de\s+usuario"
+    r"|control[eo]\s+de\s+conta\s+de\s+(?:usu[a\u00e1]rio|utilizador)|controllo\s+account\s+utente"
+    r"|gebruikersaccountbeheer)\b",
+    re.I,
+)
+_SECURE_TITLES_HINDI = re.compile(
+    rf"(?<![\w{_DEVANAGARI}])(?:windows\s+\u0938\u0941\u0930\u0915\u094d\u0937\u093e"
+    rf"|\u0909\u092a\u092f\u094b\u0917\u0915\u0930\u094d\u0924\u093e\s+\u0916\u093e\u0924\u093e\s+\u0928\u093f\u092f\u0902\u0924\u094d\u0930\u0923)"
+    rf"(?![\w{_DEVANAGARI}])",
+    re.I,
+)
+_SECURE_TITLES_CJK = re.compile(
+    r"windows\s*(?:\u30bb\u30ad\u30e5\u30ea\u30c6\u30a3|\u5b89\u5168\u4e2d\u5fc3|\u5b89\u5168\u6027)"
+    r"|\u30e6\u30fc\u30b6\u30fc\s*\u30a2\u30ab\u30a6\u30f3\u30c8\u5236\u5fa1"
+    r"|(?:\u7528\u6237\u5e10\u6237|\u7528\u6236\u5e33\u6236|\u4f7f\u7528\u8005\u5e33\u6236)\u63a7\u5236",
+    re.I,
+)
+# Wave 1d: Russian, Turkish and Polish titles. Explicit Unicode-aware word edges (a letter or digit of any
+# script on either side blocks the match), so "Kontrola jakosci" and "Bezopasnost dorozhnogo dvizheniya"
+# are never refused. Every name below is unconfirmed on Windows (taken from the usual localisation of the
+# UAC and Windows Security titles, not read from a real PC).
+_SECURE_TITLES_EXTRA = re.compile(
+    r"(?<!\w)(?:"
+    # Cyrillic, unconfirmed on Windows
+    r"контроль\s+уч[её]тных\s+записей|безопасность\s+windows"
+    # Turkish, unconfirmed on Windows (dotted and dotless i both accepted)
+    r"|kullan[ıiİI]c[ıiİI]\s+hesab[ıiİI]\s+denetimi|windows\s+g[üu]venli[ğg]i"
+    # Polish, unconfirmed on Windows
+    r"|kontrola\s+konta\s+u[żz]ytkownika|zabezpieczenia\s+systemu\s+windows"
+    r")(?!\w)",
+    re.I,
+)
+# Hangul and the simplified Chinese spelling (no word gaps, so substrings like the other CJK names).
+# Both Han spellings of "account" (账 and 帐) are accepted because which one Windows 11 zh-CN shows is
+# unconfirmed on Windows; the Korean names are unconfirmed on Windows too.
+_SECURE_TITLES_HAN_HANGUL = re.compile(
+    r"用户[账帐]户控制"
+    r"|사용자\s*계정\s*컨트롤"
+    r"|windows\s*보안",
+    re.I,
+)
+SECURE_PROMPT_PROCESSES = frozenset({"consent.exe", "credentialuibroker.exe", "logonui.exe"})
+# Window classes of the credential and consent prompts. Sources for both names were not confirmed by a
+# search here: unverified on a Windows PC. "ForegroundStaging" is left out on purpose (the shell uses it
+# for ordinary windows, so it would refuse benign ones).
+SECURE_WINDOW_CLASSES = frozenset(
+    {"credential dialog xaml host", "$$$secure uap dummy window class for interactive input detection"}
+)
 
 _ROLE = {
     "Button": "button",
@@ -107,6 +174,40 @@ def choose_layer(layers: list[dict[str, Any]] | None) -> dict[str, Any]:
     last = dict(rows[-1])
     last["untrusted"] = True
     return last
+
+
+def secure_prompt(raw: dict[str, Any] | None) -> str | None:
+    """The kind of secure prompt (uac or credential) on screen or focused, else None. A password field is not one."""
+    tree = raw if isinstance(raw, dict) else {}
+    focus = tree.get("focusedElement")
+    if isinstance(focus, dict):
+        handoff = _node_handoff(focus)
+        if handoff:
+            return handoff
+    return _tree_handoff(_roots(tree))
+
+
+def step_ms_for(raw: dict[str, Any] | None, elapsed_ms: int) -> int:
+    """Whole milliseconds each node of `raw` cost, from the real time its collection took.
+
+    `perception_from_raw` adds this per node, so `maxMs` cuts the walk when the screen read was slow.
+    """
+    if int(elapsed_ms) <= 0:
+        return 0
+    tree = raw if isinstance(raw, dict) else {}
+    stack = list(_roots(tree))
+    visited: set[int] = set()
+    count = 0
+    while stack and count < 100_000:
+        node = stack.pop()
+        if id(node) in visited:
+            continue
+        visited.add(id(node))
+        count += 1
+        children = node.get("children")
+        if isinstance(children, list):
+            stack.extend(child for child in children if isinstance(child, dict))
+    return -(-int(elapsed_ms) // max(1, count))
 
 
 def perception_from_raw(
@@ -304,6 +405,44 @@ def secure_refusal(raw: dict[str, Any] | None, points: list[tuple[float, float]]
         if isinstance(children, list):
             stack.extend(child for child in children if isinstance(child, dict))
     return None
+
+
+def secure_target(title: str | None = None, exe: str | None = None, window_class: str | None = None) -> bool:
+    """True when a window title, process name (or path) or window class is a secure prompt, by name alone."""
+    text = unicodedata.normalize("NFC", str(title)) if title else ""
+    if text and (
+        SECURE_PROMPT_TITLES.search(text)
+        or _SECURE_TITLES_LATIN.search(text)
+        or _SECURE_TITLES_HINDI.search(text)
+        or _SECURE_TITLES_CJK.search(text)
+        or _SECURE_TITLES_EXTRA.search(text)
+        or _SECURE_TITLES_HAN_HANGUL.search(text)
+    ):
+        return True
+    if window_class and str(window_class).strip().lower() in SECURE_WINDOW_CLASSES:
+        return True
+    base = re.split(r"[\\/]", str(exe or "").strip())[-1].lower()
+    if not base:
+        return False
+    return (base if base.endswith(".exe") else base + ".exe") in SECURE_PROMPT_PROCESSES
+
+
+def target_unverified(raw: dict[str, Any] | None, title: str | None) -> bool:
+    """True when a walk cut short cannot vouch for the window `title` a close or focus would act on.
+
+    Needs all three: the walk was truncated, the focused element could not be read directly (so a
+    prompt past the cut cannot be ruled out), and no walked top-level window carries the title.
+    """
+    if not focus_unverified(raw):
+        return False
+    wanted = " ".join(str(title or "").lower().split())
+    if not wanted:
+        return True
+    for root in _roots(raw if isinstance(raw, dict) else {}):
+        name = " ".join(str(root.get("name") or "").lower().split())
+        if name and (name == wanted or wanted in name):
+            return False
+    return True
 
 
 def focus_unverified(raw: dict[str, Any] | None) -> bool:

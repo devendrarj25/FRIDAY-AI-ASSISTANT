@@ -280,6 +280,8 @@ export const FLOW_REGISTRY = {
     "toggles.lessons",
     "toggles.longTerm",
     "toggles.maskSecrets",
+    "toggles.memIncognito",
+    "toggles.memMirror",
     "toggles.memOpt",
     "toggles.memorySnapshot",
     "toggles.notifications",
@@ -1483,6 +1485,34 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "memory-consolidation:list",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "memory-consolidation:read",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "memory-consolidation:write",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "memory-vault:delete",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "memory-vault:get",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "memory-vault:set",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "memory-vault:status",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "models:ai-suggest",
       file: "electron/main.cjs",
     },
@@ -2207,6 +2237,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "state:scrub",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "state:set",
       file: "electron/main.cjs",
     },
@@ -2881,6 +2915,10 @@ export const FLOW_REGISTRY = {
       file: "kernel/doc_writer.py",
     },
     {
+      kind: "existing",
+      file: "kernel/main.py",
+    },
+    {
       kind: "failed",
       file: "kernel/main.py",
     },
@@ -2913,8 +2951,16 @@ export const FLOW_REGISTRY = {
       file: "kernel/doc_writer.py",
     },
     {
+      kind: "i",
+      file: "kernel/memory_store.py",
+    },
+    {
       kind: "integer",
       file: "kernel/tools.py",
+    },
+    {
+      kind: "j",
+      file: "kernel/memory_store.py",
     },
     {
       kind: "jpeg",
@@ -10090,16 +10136,16 @@ export const FLOW_REGISTRY = {
       total: 31,
     },
     options: {
-      mapped: 183,
-      total: 183,
+      mapped: 185,
+      total: 185,
     },
     capabilities: {
       mapped: 1130,
       total: 1130,
     },
     ipc: {
-      mapped: 579,
-      total: 579,
+      mapped: 587,
+      total: 587,
     },
     kernel: {
       mapped: 14,

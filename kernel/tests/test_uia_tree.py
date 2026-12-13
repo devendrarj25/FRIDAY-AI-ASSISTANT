@@ -4,6 +4,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import uia_windows  # noqa: E402
@@ -17,6 +19,8 @@ from uia_tree import (  # noqa: E402
     prefer_pattern,
     resolve_control,
     secure_refusal,
+    secure_target,
+    target_unverified,
 )
 from uia_windows import guarded_collect  # noqa: E402
 
@@ -399,3 +403,179 @@ def test_secure_refusal_reads_the_focused_element_before_the_tree():
     assert secure_refusal(raw) == "password"
     ok = {"windows": [], "focusedElement": {"controlType": "Edit", "isPassword": False, "name": "Search"}}
     assert secure_refusal(ok) is None
+
+
+@pytest.mark.parametrize(
+    "title,exe",
+    [
+        ("Windows Security", None),
+        ("user account control", None),
+        ("Windows Security - Enter your credentials", None),
+        ("Windows Hello setup", None),
+        (None, "consent.exe"),
+        (None, "C:\\Windows\\System32\\CredentialUIBroker.exe"),
+        (None, "logonui"),
+    ],
+)
+def test_secure_target_matches_prompt_titles_and_processes(title, exe):
+    assert secure_target(title, exe) is True
+
+
+@pytest.mark.parametrize(
+    "title,exe",
+    [
+        ("Notepad", "notepad.exe"),
+        ("Cookie consent - Browser", "browser.exe"),
+        ("Credit report", None),
+        ("Document1 - Word", "WINWORD.EXE"),
+        ("Security camera - Home", None),
+        (None, "SecurityHealthSystray.exe"),
+        (None, None),
+    ],
+)
+def test_secure_target_benign_titles_are_not_matched(title, exe):
+    assert secure_target(title, exe) is False
+
+
+LOCALISED_PROMPT_TITLES = [
+    "Windows-Sicherheit",
+    "Benutzerkontensteuerung",
+    "S\u00e9curit\u00e9 Windows",
+    "Contr\u00f4le de compte d\u2019utilisateur",
+    "Seguridad de Windows",
+    "Control de cuentas de usuario",
+    "Windows \u0938\u0941\u0930\u0915\u094d\u0937\u093e",
+    "\u0909\u092a\u092f\u094b\u0917\u0915\u0930\u094d\u0924\u093e "
+    "\u0916\u093e\u0924\u093e \u0928\u093f\u092f\u0902\u0924\u094d\u0930\u0923",
+    "Seguran\u00e7a do Windows",
+    "Controle de Conta de Usu\u00e1rio",
+    "Sicurezza di Windows",
+    "Controllo account utente",
+    "Windows-beveiliging",
+    "Gebruikersaccountbeheer",
+    "Windows \u30bb\u30ad\u30e5\u30ea\u30c6\u30a3",
+    "\u30e6\u30fc\u30b6\u30fc \u30a2\u30ab\u30a6\u30f3\u30c8\u5236\u5fa1",
+    "Windows \u5b89\u5168\u4e2d\u5fc3",
+    "\u7528\u6237\u5e10\u6237\u63a7\u5236",
+]
+
+
+@pytest.mark.parametrize("title", LOCALISED_PROMPT_TITLES)
+def test_secure_target_matches_localised_titles(title):
+    assert secure_target(title, None) is True
+
+
+@pytest.mark.parametrize("title", ["Windows-Sicherheit - Anmeldeinformationen", "Anmeldung: Benutzerkontensteuerung"])
+def test_localised_titles_match_with_text_around_them(title):
+    assert secure_target(title, None) is True
+
+
+MORE_LOCALISED_PROMPT_TITLES = [
+    "用户账户控制",
+    "Контроль учетных записей",
+    "Контроль учётных записей",
+    "Безопасность Windows",
+    "사용자 계정 컨트롤",
+    "Windows 보안",
+    "Kullanıcı Hesabı Denetimi",
+    "Windows Güvenliği",
+    "Kontrola konta użytkownika",
+    "Zabezpieczenia systemu Windows",
+]
+
+
+@pytest.mark.parametrize("title", MORE_LOCALISED_PROMPT_TITLES)
+def test_secure_target_matches_more_localised_titles(title):
+    assert secure_target(title, None) is True
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Контроль учетных записей - Установка",
+        "Windows 보안 - 로그인",
+        "Windows Güvenliği: Kimlik bilgileri",
+        "KONTROLA KONTA UŻYTKOWNIKA",
+    ],
+)
+def test_more_localised_titles_match_with_text_around_them(title):
+    assert secure_target(title, None) is True
+
+
+@pytest.mark.parametrize("exe", [None, "notepad.exe"])
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Безопасность дорожного движения",
+        "Контроль качества",
+        "Kullanıcı kılavuzu",
+        "Kontrola jakości",
+        "Zabezpieczenia domu",
+        "사용자 설명서",
+        "계정 설정",
+    ],
+)
+def test_more_localised_benign_titles_are_not_matched(title, exe):
+    assert secure_target(title, exe) is False
+
+
+@pytest.mark.parametrize("apostrophe", ["'", "\u2019"])
+def test_french_uac_title_matches_with_a_straight_or_curly_apostrophe(apostrophe):
+    assert secure_target(f"Contr\u00f4le de compte d{apostrophe}utilisateur", None) is True
+
+
+@pytest.mark.parametrize("exe", [None, "notepad.exe"])
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Sicherheitskamera - Zuhause",
+        "Cookie-Zustimmung - Browser",
+        "Notepad",
+        "Document1 - Word",
+        "Mon contr\u00f4le technique.pdf",
+        "Seguridad en la nube - Navegador",
+        "\u0938\u0941\u0930\u0915\u094d\u0937\u093e \u0915\u0948\u092e\u0930\u093e - \u0918\u0930",
+        "Kontostand - Bank",
+    ],
+)
+def test_secure_target_localised_benign_titles_stay_allowed(title, exe):
+    assert secure_target(title, exe) is False
+
+
+@pytest.mark.parametrize(
+    "window_class",
+    [
+        "Credential Dialog Xaml Host",
+        "$$$Secure UAP Dummy Window Class For Interactive Input Detection",
+        "credential dialog xaml host",
+    ],
+)
+def test_secure_target_matches_secure_window_classes(window_class):
+    assert secure_target("Dialog", None, window_class=window_class) is True
+    assert secure_target("Dialog", "notepad.exe", window_class=window_class) is True
+    assert secure_target("Dialog", None) is False  # a call without a class behaves as before
+
+
+@pytest.mark.parametrize(
+    "window_class",
+    ["Notepad", "Chrome_WidgetWin_1", "CabinetWClass", "ApplicationFrameWindow", "Shell_TrayWnd", None, ""],
+)
+def test_secure_target_ordinary_window_classes_stay_allowed(window_class):
+    assert secure_target("Dialog", None, window_class=window_class) is False
+    assert secure_target("Dialog", "notepad.exe", window_class=window_class) is False
+
+
+@pytest.mark.parametrize("exe", [None, "explorer.exe"])
+def test_foreground_staging_class_is_not_a_secure_prompt(exe):
+    # An unverified class name: the shell uses it for many ordinary windows, so it never counts alone.
+    assert secure_target("Dialog", exe, window_class="ForegroundStaging") is False
+
+
+def test_target_unverified_needs_a_cut_walk_without_focus_and_an_unseen_target():
+    cut = {"truncated": True, "windows": [{"name": "Untitled - Notepad"}]}
+    assert target_unverified(cut, "Report.docx - Editor") is True
+    assert target_unverified(cut, "Notepad") is False  # walked window carries the title
+    assert target_unverified({**cut, "focusedElement": {"name": "x"}}, "Report.docx - Editor") is False
+    assert target_unverified({**cut, "truncated": False}, "Report.docx - Editor") is False
+    assert target_unverified(None, "Report.docx - Editor") is False
+    assert target_unverified(cut, "") is True

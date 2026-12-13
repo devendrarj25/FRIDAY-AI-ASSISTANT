@@ -8,6 +8,7 @@ import {
   ShieldCheck,
   Volume2,
   Wrench,
+  X,
 } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { cn } from "@/lib/utils";
@@ -483,10 +484,27 @@ export function VoiceDiagnostics({ voice }: { voice: AssistantModeState }) {
         </Button>
         {/* Fix voice shows only while a real, fixable defect is on record; a clean voice has nothing to fix. */}
         {voice.repair.running ? (
-          <Button type="button" variant="ghost" size="sm" disabled aria-busy="true">
-            <Loader2 className="size-3 animate-spin" aria-hidden="true" />
-            Fixing {voice.repair.step || "voice"}
-          </Button>
+          <>
+            <Button type="button" variant="ghost" size="sm" disabled aria-busy="true">
+              <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+              Fixing {voice.repair.step || "voice"}
+            </Button>
+            {/* Stops only the repair (the same bridge the halt uses); it never touches the microphone. */}
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-label="Cancel voice repair"
+              onClick={() =>
+                desktopApi()
+                  ?.cancelVoiceRepair?.()
+                  ?.catch(() => undefined)
+              }
+            >
+              <X className="size-3" aria-hidden="true" />
+              Cancel
+            </Button>
+          </>
         ) : voice.repair.fixable || (voice.error && faultIsFixable(healFault(voice.error))) ? (
           <Button type="button" variant="ghost" size="sm" onClick={() => assistantMode.fixVoice()}>
             <Wrench className="size-3" aria-hidden="true" />

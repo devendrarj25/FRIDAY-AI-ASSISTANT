@@ -42,6 +42,12 @@ export function prefNumber(key: string, fallback: number, min: number, max: numb
 /** Conversation memory. Default on. The owner can pause it. */
 export const shouldRememberChats = (): boolean => prefOn("rememberChats", true);
 
+/** Off the record: no row, episode, vector or mirror line is written while this is on. Default off. */
+export const shouldStayOffRecord = (): boolean => prefOn("memIncognito", false);
+
+/** Keep the owner-readable Markdown mirror of memory (OWNER.md, MEMORY.md, daily notes) in step. Default on. */
+export const shouldMirrorMemory = (): boolean => prefOn("memMirror", true);
+
 /** Permanent / semantic writes. Default on. */
 export const shouldStoreLongTerm = (): boolean => prefOn("longTerm", true);
 

@@ -2,7 +2,10 @@
  * The retrieval ways wired to FRIDAY's real stores, for the Brain check panel.
  */
 
-import { memory } from "./memory-engine";
+import { memory, MEMORY_STORE_MODE_KEY } from "./memory-engine";
+import { recallMemory as fusedRecall } from "../brain/memory-recall";
+import { governRecall, memoryFabricEnabled } from "../brain/memory-fabric";
+import { readLocalState } from "../persist";
 import { vectorIndex, type VectorHit } from "../brain/vector-index";
 import { casesFrom, evaluateWays, type RetrievalWay, type WayResult } from "./retrieval-ab";
 
@@ -14,7 +17,33 @@ export function realWays(judgeModel = ""): RetrievalWay[] {
     {
       id: "words",
       label: "word index",
-      rank: async (query) => memory.retrieve(query, 5).map((hit) => hit.item.id),
+      rank: async (query) => memory.retrieve(query, 5, { touch: false }).map((hit) => hit.item.id),
+    },
+    {
+      id: "fts",
+      label: "SQLite full-text search",
+      rank: async (query) => {
+        const mode = readLocalState<{ mode?: string }>(MEMORY_STORE_MODE_KEY)?.mode;
+        if (mode !== "dual" && mode !== "sqlite") return null;
+        const { memoryStore } = await import("./memory-store");
+        const rows = await memoryStore.search(query, { k: 5, near: true, timeoutMs: 1500 });
+        return rows ? rows.map((row) => row.id) : null;
+      },
+    },
+    {
+      id: "classic",
+      label: "classic (engine ranker, governed)",
+      rank: async (query) => {
+        const hits = memory.retrieve(query, 5, { touch: false });
+        if (!memoryFabricEnabled() || !hits.length) return hits.map((hit) => hit.item.id);
+        return governRecall({ prompt: query, hits }).admitted.map((row) => row.item.id);
+      },
+    },
+    {
+      id: "fused",
+      label: "fused (recallMemory)",
+      rank: async (query) =>
+        (await fusedRecall({ prompt: query, k: 5, record: false })).hits.map((hit) => hit.item.id),
     },
     {
       id: "hashed",

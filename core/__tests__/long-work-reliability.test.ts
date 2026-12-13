@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { compactHistory } from "../../src/lib/friday/brain/history-compact";
 import {
   checkWithTools,
@@ -8,7 +8,19 @@ import {
   type ToolPort,
 } from "../../src/lib/friday/brain/tool-checks";
 import { runVerified } from "../../src/lib/friday/brain/verified-run";
-import { earlierResults, TaskGraphEngine } from "../../src/lib/friday/self/task-graph";
+import {
+  configureTaskGraph,
+  earlierResults,
+  TaskGraphEngine,
+} from "../../src/lib/friday/self/task-graph";
+
+beforeEach(() => {
+  configureTaskGraph({ retryDelayScale: 0 });
+});
+
+afterEach(() => {
+  configureTaskGraph({ retryDelayScale: 1 });
+});
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 

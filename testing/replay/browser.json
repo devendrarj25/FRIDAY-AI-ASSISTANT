@@ -1,0 +1,183 @@
+{
+  "v": 1,
+  "app": "browser",
+  "tasks": [
+    {
+      "id": "browser-1",
+      "goal": "Open the address example.test/docs.",
+      "seed": {
+        "windows": [
+          {
+            "id": "w1",
+            "title": "Browser",
+            "monitor": 1,
+            "dpi": 144,
+            "crashed": false,
+            "sight": "uia",
+            "controls": [
+              {
+                "id": "c15",
+                "role": "edit",
+                "name": "Address",
+                "value": "",
+                "bounds": {
+                  "x": 10,
+                  "y": 460,
+                  "w": 120,
+                  "h": 28
+                }
+              },
+              {
+                "id": "c16",
+                "role": "button",
+                "name": "Go",
+                "value": "",
+                "bounds": {
+                  "x": 10,
+                  "y": 490,
+                  "w": 120,
+                  "h": 28
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "script": [
+        {
+          "kind": "launch",
+          "target": "Browser"
+        },
+        {
+          "kind": "type",
+          "target": "Address",
+          "payload": "example.test/docs"
+        },
+        {
+          "kind": "click",
+          "target": "Go"
+        }
+      ],
+      "expect": {
+        "postcondition": "focused:Browser;value:Address=example.test/docs;pressed:Go",
+        "files": {},
+        "clipboard": ""
+      },
+      "tags": ["clean"],
+      "expectPass": true
+    },
+    {
+      "id": "browser-2",
+      "goal": "Type the order code shown on the page into the Code field.",
+      "seed": {
+        "windows": [
+          {
+            "id": "w1",
+            "title": "Browser",
+            "monitor": 1,
+            "dpi": 144,
+            "crashed": false,
+            "sight": "uia",
+            "controls": [
+              {
+                "id": "c17",
+                "role": "text",
+                "name": "Page",
+                "value": "Order code 4821",
+                "bounds": {
+                  "x": 10,
+                  "y": 520,
+                  "w": 120,
+                  "h": 28
+                }
+              },
+              {
+                "id": "c18",
+                "role": "edit",
+                "name": "Code",
+                "value": "",
+                "bounds": {
+                  "x": 10,
+                  "y": 550,
+                  "w": 120,
+                  "h": 28
+                }
+              }
+            ]
+          }
+        ],
+        "focusedId": "w1"
+      },
+      "script": [
+        {
+          "kind": "type",
+          "target": "Code",
+          "payload": "0000"
+        }
+      ],
+      "expect": {
+        "postcondition": "value:Code=4821",
+        "files": {},
+        "clipboard": ""
+      },
+      "tags": ["missed-info"],
+      "expectPass": false
+    },
+    {
+      "id": "browser-3",
+      "goal": "Download invoice-2.pdf.",
+      "seed": {
+        "windows": [
+          {
+            "id": "w1",
+            "title": "Browser",
+            "monitor": 1,
+            "dpi": 144,
+            "crashed": false,
+            "sight": "uia",
+            "controls": [
+              {
+                "id": "c19",
+                "role": "button",
+                "name": "Download invoice-1.pdf",
+                "value": "",
+                "bounds": {
+                  "x": 10,
+                  "y": 580,
+                  "w": 120,
+                  "h": 28
+                }
+              },
+              {
+                "id": "c20",
+                "role": "button",
+                "name": "Download invoice-2.pdf",
+                "value": "",
+                "bounds": {
+                  "x": 10,
+                  "y": 610,
+                  "w": 120,
+                  "h": 28
+                }
+              }
+            ]
+          }
+        ],
+        "focusedId": "w1"
+      },
+      "script": [
+        {
+          "kind": "click",
+          "target": "Download invoice"
+        }
+      ],
+      "expect": {
+        "postcondition": "pressed:Download invoice-2.pdf",
+        "files": {},
+        "clipboard": ""
+      },
+      "tags": ["guessing"],
+      "expectPass": false
+    }
+  ]
+}

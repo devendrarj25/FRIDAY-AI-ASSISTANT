@@ -1287,7 +1287,8 @@ class InstallerStore {
   }
 
   setConcurrency(n: number) {
-    this.state.concurrency = Math.max(1, Math.min(6, n));
+    // Wraps instead of clamping, so the "+1" control cycles 1..6 and back to 1 and is never stuck at the top.
+    this.state.concurrency = Number.isFinite(n) && n >= 1 && n <= 6 ? Math.floor(n) : 1;
     this.push("info", `parallel jobs set to ${this.state.concurrency}`);
     this.emit();
   }

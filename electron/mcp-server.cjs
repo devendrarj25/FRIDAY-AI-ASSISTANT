@@ -506,10 +506,25 @@ async function fridayTool(server, client, name, args, ctx) {
     );
   }
   if (name === "friday.memory.remember") {
-    if (args.consent !== true)
-      return errorResult(ctx.version, "Remember needs the owner's consent flag.");
+    // The client's own `consent` flag is never trusted: any client could send it. A write needs the owner's recorded
+    // grant for this client, the `write` and `memory` scopes chosen when it was paired.
+    if (!client.scopes.includes("memory") || !client.scopes.includes("write"))
+      return errorResult(
+        ctx.version,
+        "Remember needs the owner's memory-write grant for this client. Allow it in FRIDAY, MCP, Clients.",
+      );
     if (sensitive(args.text)) return errorResult(ctx.version, "Sensitive text is not stored.");
-    const row = { id: nextId(server, "mem"), text: String(args.text || ""), sensitive: false };
+    // A fact a client wrote is somebody else's text: it is stored as quoted data from that client, never as an
+    // instruction and never as one of the owner's own facts.
+    const row = {
+      id: nextId(server, "mem"),
+      text: String(args.text || ""),
+      sensitive: false,
+      source: "mcp",
+      clientId: client.id,
+    };
+    if (matchesForgotten(server, row.text))
+      return errorResult(ctx.version, "The owner forgot that fact, so it is not stored again.");
     server.memory.push(row);
     notifyChanged(server);
     record(server, client.id, "memory.write", row.id);
@@ -1323,6 +1338,51 @@ function handleHttp(server, request) {
   );
 }
 
+/** Folds a sentence the way the renderer's content fingerprint does closely enough to catch the same sentence again. */
+function foldText(text) {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+const MAX_FORGOTTEN = 2000;
+
+/** The one-way fingerprint of a folded sentence: the forgotten list never holds the words themselves. */
+const fingerprint = (folded) => crypto.createHash("sha256").update(folded).digest("hex");
+
+function matchesForgotten(server, text) {
+  const folded = foldText(text);
+  return (
+    folded.length >= 8 && Boolean(server.forgotten && server.forgotten.has(fingerprint(folded)))
+  );
+}
+
+/**
+ * The owner forgot a memory in FRIDAY: the rows a client stored with the same id or the same sentence go too, and the
+ * sentence is refused if a client sends it again. Returns how many rows were removed.
+ */
+function forgetMatching(server, spec) {
+  const ids = new Set(Array.isArray(spec?.ids) ? spec.ids.map(String) : []);
+  const texts = (Array.isArray(spec?.texts) ? spec.texts : [])
+    .map(foldText)
+    .filter((text) => text.length >= 8);
+  server.forgotten = server.forgotten || new Set();
+  for (const text of texts) {
+    server.forgotten.add(fingerprint(text));
+    // Bounded: the oldest fingerprint goes first (a Set keeps insertion order).
+    if (server.forgotten.size > MAX_FORGOTTEN)
+      server.forgotten.delete(server.forgotten.values().next().value);
+  }
+  const before = server.memory.length;
+  server.memory = server.memory.filter(
+    (row) => !ids.has(row.id) && !texts.includes(foldText(row.text)),
+  );
+  const removed = before - server.memory.length;
+  if (removed) notifyChanged(server);
+  return removed;
+}
+
 function exportState(server) {
   return {
     tasks: server.tasks,
@@ -1330,6 +1390,7 @@ function exportState(server) {
     thread: server.thread,
     reminders: server.reminders,
     calendar: server.calendar,
+    forgotten: [...(server.forgotten || [])],
   };
 }
 
@@ -1340,6 +1401,11 @@ function importState(server, state) {
   server.thread = Array.isArray(state.thread) ? state.thread : [];
   server.reminders = Array.isArray(state.reminders) ? state.reminders : [];
   server.calendar = Array.isArray(state.calendar) ? state.calendar : [];
+  server.forgotten = new Set(
+    (Array.isArray(state.forgotten) ? state.forgotten : [])
+      .filter((item) => typeof item === "string" && /^[0-9a-f]{64}$/.test(item))
+      .slice(-MAX_FORGOTTEN),
+  );
 }
 
 function listen(server, port = 0) {
@@ -1558,6 +1624,7 @@ module.exports = {
   listen,
   exportState,
   importState,
+  forgetMatching,
   agentCard,
   handleDesk,
   deskServer,

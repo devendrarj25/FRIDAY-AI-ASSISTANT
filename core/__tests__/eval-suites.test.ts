@@ -1,5 +1,7 @@
 /** The extra suites are fixed, offline and honest: they report their misses and they are repeatable. */
-import { beforeEach, describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clearSuiteHistoryForTests,
   describeSuites,
@@ -8,10 +10,18 @@ import {
   runAllSuites,
   runLongHorizonSuite,
   runRetrievalSuite,
+  runHorizonLadder,
+  runMemoryBenchSuite,
+  parseSyntheticBench,
   runRoutingSuite,
   suiteHistory,
   suiteRate,
 } from "../../src/lib/friday/self/eval-suites";
+import {
+  TaskGraphEngine,
+  taskGraph,
+  withRetryDelayScale,
+} from "../../src/lib/friday/self/task-graph";
 
 describe("the suites", () => {
   beforeEach(() => clearSuiteHistoryForTests());
@@ -83,5 +93,85 @@ describe("history", () => {
     expect(text).toMatch(/retrieval: \d+\/\d+ \[\d+–\d+% at 95%\]/);
     expect(text).toContain("retrieval:");
     expect(text).toContain("long-horizon: 3/3");
+  });
+});
+
+describe("the offline suites do not sit out a real retry delay", () => {
+  beforeEach(() => clearSuiteHistoryForTests());
+  afterEach(() => vi.restoreAllMocks());
+
+  const timed = async <T>(fn: () => Promise<T>) => {
+    const started = performance.now();
+    const value = await fn();
+    return { value, ms: performance.now() - started };
+  };
+
+  it("the long-horizon suite is fast even when the shared retry delay is on", async () => {
+    const long = await withRetryDelayScale(1, () => timed(() => runLongHorizonSuite()));
+    expect(long.value).toMatchObject({ tasks: 3, passed: 3, misses: [] });
+    expect(long.ms).toBeLessThan(1500);
+    const ladder = await withRetryDelayScale(1, () => timed(() => runHorizonLadder([3, 6])));
+    expect(ladder.value.report).toMatchObject({ tasks: 2, passed: 2 });
+    expect(ladder.ms).toBeLessThan(1500);
+  });
+
+  it("runAllSuites is fast under a real retry delay", async () => {
+    const all = await withRetryDelayScale(1, () => timed(() => runAllSuites()));
+    expect(all.value).toHaveLength(4);
+    expect(all.ms).toBeLessThan(1500);
+  });
+
+  it("the suites leave the shared retry delay and the shared engine alone", async () => {
+    const before = taskGraph.list().length;
+    await withRetryDelayScale(1, async () => {
+      await runLongHorizonSuite();
+      // An engine built after the run, in the same scope, still waits its real delay.
+      const probe = new TaskGraphEngine();
+      let n = 0;
+      probe.registerRunner("goal", async () => {
+        n += 1;
+        return n === 1 ? { ok: false, result: "not yet" } : { result: "done", checked: true };
+      });
+      const { id } = probe.submit("probe", {
+        maxAttempts: 3,
+        nodes: [{ title: "probe", instruction: "probe" }],
+      });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(probe.get(id)!.nodes[0]!.state).toBe("retrying");
+      probe.dispose();
+    });
+    expect(taskGraph.list().length).toBe(before);
+  });
+
+  it("the suites dispose their engines", async () => {
+    const disposed = vi.spyOn(TaskGraphEngine.prototype, "dispose");
+    await runLongHorizonSuite();
+    expect(disposed).toHaveBeenCalledTimes(3);
+    await runHorizonLadder([3, 6]);
+    expect(disposed).toHaveBeenCalledTimes(5);
+  });
+});
+
+describe("the memory benchmark suite", () => {
+  beforeEach(() => clearSuiteHistoryForTests());
+
+  it("runs the synthetic corpus offline, passes, and leaks nothing", async () => {
+    const bench = parseSyntheticBench(
+      readFileSync(resolve(process.cwd(), "testing", "memory-bench", "synthetic.json"), "utf8"),
+    );
+    const result = await runMemoryBenchSuite({ bench, clock: () => 0 });
+    expect(result.report.suite).toBe("memory-bench");
+    expect(result.report.tasks).toBe(bench.questions.length);
+    expect(result.report.passed).toBe(result.report.tasks);
+    expect(result.report.extra["leaks"]).toBe(0);
+    expect(result.failures).toEqual([]);
+    expect(result.table).toMatch(/By category: fused governed recall/);
+    expect(describeSuites([result.report])).toContain("memory-bench: ");
+  }, 180_000);
+
+  it("says so when there is no bench and no owner file, instead of passing", async () => {
+    const result = await runMemoryBenchSuite({});
+    expect(result.report).toMatchObject({ suite: "memory-bench", tasks: 0, passed: 0 });
+    expect(result.failures).toEqual(["no bench was given"]);
   });
 });

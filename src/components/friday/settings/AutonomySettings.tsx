@@ -209,6 +209,15 @@ export function AutonomySettings() {
           suffix=" days"
           onChange={(memoryRetentionDays) => patch({ memoryRetentionDays })}
         />
+        <NumberRow
+          label="Memory recall budget"
+          value={settings.memoryRecallTokens}
+          min={256}
+          max={8192}
+          step={256}
+          suffix=" tokens"
+          onChange={(memoryRecallTokens) => patch({ memoryRecallTokens })}
+        />
       </HudPanel>
 
       <HudPanel title="Execution Safety & Updates">

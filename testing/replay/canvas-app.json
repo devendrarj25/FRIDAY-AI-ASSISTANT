@@ -1,0 +1,178 @@
+{
+  "v": 1,
+  "app": "canvas-app",
+  "tasks": [
+    {
+      "id": "canvas-app-1",
+      "goal": "Pick the Pen tool and label the board Q3 plan.",
+      "seed": {
+        "windows": [
+          {
+            "id": "w1",
+            "title": "Whiteboard",
+            "monitor": 1,
+            "dpi": 144,
+            "crashed": false,
+            "sight": "ocr",
+            "controls": [
+              {
+                "id": "c21",
+                "role": "button",
+                "name": "Pen",
+                "value": "",
+                "bounds": {
+                  "x": 10,
+                  "y": 640,
+                  "w": 120,
+                  "h": 28
+                }
+              },
+              {
+                "id": "c22",
+                "role": "edit",
+                "name": "Label",
+                "value": "",
+                "bounds": {
+                  "x": 10,
+                  "y": 670,
+                  "w": 120,
+                  "h": 28
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "script": [
+        {
+          "kind": "launch",
+          "target": "Whiteboard"
+        },
+        {
+          "kind": "click",
+          "target": "Pen"
+        },
+        {
+          "kind": "type",
+          "target": "Label",
+          "payload": "Q3 plan"
+        }
+      ],
+      "expect": {
+        "postcondition": "focused:Whiteboard;pressed:Pen;value:Label=Q3 plan",
+        "files": {},
+        "clipboard": ""
+      },
+      "tags": ["clean"],
+      "expectPass": true
+    },
+    {
+      "id": "canvas-app-2",
+      "goal": "Clear the Notes layer text but leave the Sketch layer text as it is.",
+      "seed": {
+        "windows": [
+          {
+            "id": "w1",
+            "title": "Whiteboard",
+            "monitor": 1,
+            "dpi": 144,
+            "crashed": false,
+            "sight": "ocr",
+            "controls": [
+              {
+                "id": "c23",
+                "role": "edit",
+                "name": "Notes",
+                "value": "todo",
+                "bounds": {
+                  "x": 10,
+                  "y": 700,
+                  "w": 120,
+                  "h": 28
+                }
+              },
+              {
+                "id": "c24",
+                "role": "edit",
+                "name": "Sketch",
+                "value": "house outline",
+                "bounds": {
+                  "x": 10,
+                  "y": 730,
+                  "w": 120,
+                  "h": 28
+                }
+              }
+            ]
+          }
+        ],
+        "focusedId": "w1"
+      },
+      "script": [
+        {
+          "kind": "type",
+          "target": "Notes",
+          "payload": ""
+        },
+        {
+          "kind": "type",
+          "target": "Sketch",
+          "payload": ""
+        }
+      ],
+      "expect": {
+        "postcondition": "value:Notes=;value:Sketch=house outline",
+        "files": {},
+        "clipboard": ""
+      },
+      "tags": ["lost-constraint"],
+      "expectPass": false
+    },
+    {
+      "id": "canvas-app-3",
+      "goal": "Paste the copied colour code into the Colour field.",
+      "seed": {
+        "windows": [
+          {
+            "id": "w1",
+            "title": "Whiteboard",
+            "monitor": 1,
+            "dpi": 144,
+            "crashed": false,
+            "sight": "ocr",
+            "controls": [
+              {
+                "id": "c25",
+                "role": "edit",
+                "name": "Colour",
+                "value": "",
+                "bounds": {
+                  "x": 10,
+                  "y": 760,
+                  "w": 120,
+                  "h": 28
+                }
+              }
+            ]
+          }
+        ],
+        "focusedId": "w1",
+        "clipboard": "#2a6df4"
+      },
+      "script": [
+        {
+          "kind": "type",
+          "target": "Colour",
+          "payload": "#000000"
+        }
+      ],
+      "expect": {
+        "postcondition": "value:Colour=#2a6df4",
+        "files": {},
+        "clipboard": ""
+      },
+      "tags": ["missed-info"],
+      "expectPass": false
+    }
+  ]
+}

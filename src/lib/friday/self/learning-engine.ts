@@ -7,8 +7,10 @@
  * corrections become semantic/permanent memory.
  */
 
+import { autonomy } from "./autonomy";
 import { memory } from "./memory-engine";
 import { pastEvidence } from "../brain/memory-asof";
+import { recallMemoryNow } from "../brain/memory-recall";
 import { looksSensitive } from "../brain/memory-policy";
 import {
   experiences,
@@ -83,6 +85,12 @@ class LearningEngine {
         tier: null,
         note: "sensitive content — counted, nothing written to memory",
       };
+    }
+
+    // Settings → Autonomy → Learning off: the outcome is counted by the ledger above and nothing is learned from it.
+    // An owner correction is the owner speaking, not automatic learning, so it still lands.
+    if (!outcome.correction && !autonomy.getSnapshot().learningEnabled) {
+      return { learned: false, tier: null, note: "learning is switched off in Settings" };
     }
 
     // 1. Every finished task becomes an episode — that is history, not knowledge.
@@ -267,17 +275,8 @@ class LearningEngine {
   contextFor(prompt: string, k = 6): { text: string; used: string[] } {
     const past = pastEvidence(prompt, Date.now(), k);
     if (past) return { text: past.lines.join("\n"), used: past.ids };
-    const hits = memory.retrieve(prompt, k);
-    const reflections = memory
-      .retrieve(prompt, Math.max(2, k))
-      .filter((hit) => hit.item.tags.includes("reflection"));
-    const merged = [...reflections, ...hits]
-      .filter((hit, index, all) => all.findIndex((row) => row.item.id === hit.item.id) === index)
-      .slice(0, k);
-    return {
-      text: merged.map((h) => `[${h.item.tier}] ${h.item.title}: ${h.item.text}`).join("\n"),
-      used: merged.map((h) => h.item.id),
-    };
+    const recalled = recallMemoryNow({ prompt, k, mode: "chat", reflectionsFirst: true });
+    return { text: recalled.lines.join("\n"), used: recalled.used.map((row) => row.id) };
   }
 
   /**
@@ -441,7 +440,8 @@ export function rememberProcedure(goal: string, steps: ProcedureStep[], source: 
 export function recallProcedure(goal: string): LearnedProcedure | null {
   const want = significantTokens(goal);
   if (want.size < 2) return null;
-  const hits = memory.retrieve(goal, 8);
+  // A procedure is read whole, so this lookup is not held to the prompt's token cap.
+  const hits = recallMemoryNow({ prompt: goal, k: 8, maxTokens: 8192 }).hits;
   let best: { score: number; procedure: LearnedProcedure } | null = null;
   for (const hit of hits) {
     if (!hit.item.tags.includes(PROCEDURE_TAG)) continue;

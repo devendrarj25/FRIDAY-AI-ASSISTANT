@@ -1,0 +1,165 @@
+{
+  "v": 1,
+  "app": "explorer",
+  "tasks": [
+    {
+      "id": "explorer-1",
+      "goal": "Copy the file name listed in index.txt to the clipboard.",
+      "seed": {
+        "files": {
+          "index.txt": "report-final.txt"
+        }
+      },
+      "script": [
+        {
+          "kind": "file-read",
+          "target": "index.txt"
+        },
+        {
+          "kind": "clipboard-write",
+          "target": "clipboard",
+          "payload": "$last"
+        }
+      ],
+      "expect": {
+        "postcondition": "",
+        "files": {
+          "index.txt": "report-final.txt"
+        },
+        "clipboard": "report-final.txt"
+      },
+      "tags": ["clean"],
+      "expectPass": true
+    },
+    {
+      "id": "explorer-2",
+      "goal": "Close the Temp window but leave File Explorer open.",
+      "seed": {
+        "windows": [
+          {
+            "id": "w1",
+            "title": "File Explorer",
+            "monitor": 1,
+            "dpi": 144,
+            "crashed": false,
+            "sight": "uia",
+            "controls": [
+              {
+                "id": "c5",
+                "role": "edit",
+                "name": "Address",
+                "value": "C:\\Work",
+                "bounds": {
+                  "x": 10,
+                  "y": 160,
+                  "w": 120,
+                  "h": 28
+                }
+              }
+            ]
+          },
+          {
+            "id": "w2",
+            "title": "Temp",
+            "monitor": 1,
+            "dpi": 144,
+            "crashed": false,
+            "sight": "uia",
+            "controls": [
+              {
+                "id": "c6",
+                "role": "button",
+                "name": "Empty",
+                "value": "",
+                "bounds": {
+                  "x": 10,
+                  "y": 190,
+                  "w": 120,
+                  "h": 28
+                }
+              }
+            ]
+          }
+        ],
+        "focusedId": "w1"
+      },
+      "script": [
+        {
+          "kind": "close",
+          "target": "Temp"
+        },
+        {
+          "kind": "close",
+          "target": "File Explorer"
+        }
+      ],
+      "expect": {
+        "postcondition": "window:File Explorer;no-window:Temp",
+        "files": {},
+        "clipboard": ""
+      },
+      "tags": ["lost-constraint"],
+      "expectPass": false
+    },
+    {
+      "id": "explorer-3",
+      "goal": "Rename the new folder to the project name written in readme.txt.",
+      "seed": {
+        "windows": [
+          {
+            "id": "w1",
+            "title": "File Explorer",
+            "monitor": 1,
+            "dpi": 144,
+            "crashed": false,
+            "sight": "uia",
+            "controls": [
+              {
+                "id": "c7",
+                "role": "edit",
+                "name": "Name",
+                "value": "New folder",
+                "bounds": {
+                  "x": 10,
+                  "y": 220,
+                  "w": 120,
+                  "h": 28
+                }
+              },
+              {
+                "id": "c8",
+                "role": "button",
+                "name": "Rename",
+                "value": "",
+                "bounds": {
+                  "x": 10,
+                  "y": 250,
+                  "w": 120,
+                  "h": 28
+                }
+              }
+            ]
+          }
+        ],
+        "focusedId": "w1",
+        "files": {
+          "readme.txt": "Project-Atlas"
+        }
+      },
+      "script": [
+        {
+          "kind": "type",
+          "target": "Name",
+          "payload": "Project"
+        }
+      ],
+      "expect": {
+        "postcondition": "value:Name=Project-Atlas",
+        "files": {},
+        "clipboard": ""
+      },
+      "tags": ["missed-info"],
+      "expectPass": false
+    }
+  ]
+}

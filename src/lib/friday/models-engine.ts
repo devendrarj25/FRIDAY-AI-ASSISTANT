@@ -41,6 +41,7 @@ import {
 } from "./model-catalog";
 import { downloadSources } from "./model-sources";
 import { livePoller } from "./live-poll";
+import { isUiVisible } from "./visibility-store";
 import { preferences, type VoicePreferences } from "./preferences";
 import { modelIdleMs, shouldKeepModelsWarm, shouldUnloadIdleModels } from "./settings-runtime";
 
@@ -2246,6 +2247,12 @@ class ModelsStore {
     this.timer = null;
   }
 
+  /** The chat path calls this when a turn uses a model, so the idle timer counts from that moment. */
+  markModelUsed(modelId: string) {
+    const rt = this.state.runtimes[modelId];
+    if (rt) rt.lastUsed = Date.now();
+  }
+
   private tick() {
     const now = Date.now();
     const dt = Math.min(2, (now - this.lastTick) / 1000);
@@ -2254,9 +2261,12 @@ class ModelsStore {
 
     if (this.state.bridge === "desktop" && shouldUnloadIdleModels() && !shouldKeepModelsWarm()) {
       const idleMs = modelIdleMs();
+      // The conversation model is in use for as long as the window is on screen: a chat turn does
+      // not touch lastUsed, so the idle clock alone would unload it under the owner's hands.
+      const inUse = isUiVisible() ? this.state.routing.brain : null;
       for (const id of Object.keys(this.state.runtimes)) {
         const rt = this.state.runtimes[id];
-        if (!rt || rt.state !== "Running") continue;
+        if (!rt || rt.state !== "Running" || id === inUse) continue;
         const last = rt.lastUsed || 0;
         if (last && now - last > idleMs) {
           this.unload(id, true);

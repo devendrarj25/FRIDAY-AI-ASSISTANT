@@ -133,4 +133,20 @@ describe("UI control parity", () => {
     }
     expect(iconOnlyWithoutName(src)).toHaveLength(1);
   });
+
+  it("keeps the memory controls the owner asked for next to the old ones (additions only)", () => {
+    const labels = controlLabels(
+      readFileSync(`${ROOT}/src/components/friday/MemoryControls.tsx`, "utf8"),
+    );
+    for (const label of [
+      "Off the record",
+      "Pause remembering chats",
+      "Keep the Markdown mirror",
+      "Rebuild mirror",
+      "Export Markdown",
+      "Confirm reset",
+    ]) {
+      expect(labels, label).toContain(label);
+    }
+  });
 });

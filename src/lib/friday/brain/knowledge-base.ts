@@ -76,6 +76,8 @@ export type BrainEntry = {
   contradictedBy?: string[];
   /** Memory id this belief was derived from — not a duplicated memory record. */
   derivedFromMemoryId?: string;
+  /** Memory ids the belief rests on (the rows the consolidator folded into it): the evidence a "why do you think so" shows. */
+  evidence?: string[];
   /** Inclusive start of a temporal claim. Absent means no start bound. */
   validFrom?: number;
   /** Exclusive end of a temporal claim. Absent means still current. */
@@ -131,9 +133,12 @@ export type RememberInput = {
   object?: string;
   freshnessAt?: number;
   derivedFromMemoryId?: string;
+  evidence?: string[];
   validFrom?: number;
   validUntil?: number;
 };
+
+const MAX_EVIDENCE = 12;
 
 const STORAGE_KEY = "friday.brain.knowledge.v1";
 const MAX_ENTRIES = 600;
@@ -260,6 +265,12 @@ class BrainKnowledgeBase {
         Math.max(existing.confidence, input.confidence ?? existing.confidence) + 0.03,
       );
       if (input.provenance === "user") existing.provenance = "user";
+      if (input.evidence?.length) {
+        existing.evidence = [...new Set([...(existing.evidence ?? []), ...input.evidence])].slice(
+          0,
+          MAX_EVIDENCE,
+        );
+      }
       if (input.validFrom !== undefined) existing.validFrom = input.validFrom;
       if (input.validUntil !== undefined) existing.validUntil = input.validUntil;
       if (input.requestPermanent && !existing.permanent)
@@ -307,6 +318,8 @@ class BrainKnowledgeBase {
     if (input.predicate) entry.predicate = input.predicate;
     if (input.object) entry.object = input.object;
     if (input.derivedFromMemoryId) entry.derivedFromMemoryId = input.derivedFromMemoryId;
+    if (input.evidence?.length)
+      entry.evidence = [...new Set(input.evidence)].slice(0, MAX_EVIDENCE);
     if (input.validFrom !== undefined) entry.validFrom = input.validFrom;
     if (input.validUntil !== undefined) entry.validUntil = input.validUntil;
     this.state.entries = [entry, ...this.state.entries].slice(0, MAX_ENTRIES);
@@ -765,6 +778,7 @@ export function deriveKnowledgeFromMemory(item: {
   freshnessAt?: number;
   updatedAt: number;
   tier: string;
+  relatedIds?: string[];
 }): BrainEntry | null {
   if (item.tier === "archived") return null;
   if (!item.verified && item.confidence < 0.7) return null;
@@ -779,6 +793,7 @@ export function deriveKnowledgeFromMemory(item: {
     confidence: item.confidence,
     shape: item.kind === "preference" ? "fact" : "note",
     derivedFromMemoryId: item.id,
+    ...(item.relatedIds?.length ? { evidence: item.relatedIds } : {}),
     freshnessAt: item.freshnessAt ?? item.updatedAt,
   });
 }

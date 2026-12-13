@@ -43,13 +43,14 @@ function fakeDom(initialHidden = false) {
 }
 
 let visibilityCb: ((payload: unknown) => void) | null = null;
+let initialPayload: unknown = null;
 let windowStateCb: ((state: { minimized?: boolean }) => void) | null = null;
 
 function install(opts: { channel?: boolean; windowState?: boolean; hidden?: boolean } = {}) {
   const { doc } = fakeDom(opts.hidden ?? false);
   const friday: Record<string, unknown> = {};
   if (opts.channel) {
-    friday["onAppVisibility"] = (cb: (payload: unknown) => void) => {
+    friday["onVisibility"] = (cb: (payload: unknown) => void) => {
       visibilityCb = cb;
       return () => {
         visibilityCb = null;
@@ -65,6 +66,9 @@ function install(opts: { channel?: boolean; windowState?: boolean; hidden?: bool
     };
     friday["getWindowState"] = () => Promise.resolve({ minimized: false });
   }
+  if (opts.channel) {
+    friday["getVisibility"] = () => Promise.resolve(initialPayload);
+  }
   vi.stubGlobal("document", doc);
   vi.stubGlobal("window", { friday });
   vi.stubGlobal(
@@ -79,6 +83,7 @@ function install(opts: { channel?: boolean; windowState?: boolean; hidden?: bool
 beforeEach(() => {
   visibilityCb = null;
   windowStateCb = null;
+  initialPayload = null;
 });
 
 afterEach(() => {
@@ -150,6 +155,21 @@ describe("app:visibility from the main process", () => {
       active: true,
     });
     expect(visibilityStore.get()).toMatchObject({ visible: true, reason: "visible" });
+  });
+
+  it("reads the first state through getVisibility, the name the preload exposes", async () => {
+    initialPayload = {
+      state: "lock",
+      window: "visible",
+      suspended: false,
+      locked: true,
+      active: false,
+    };
+    install({ channel: true });
+    isUiVisible();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(visibilityStore.get()).toMatchObject({ visible: false, reason: "locked" });
   });
 
   it("marks the root element so animations pause in CSS", () => {
@@ -266,6 +286,38 @@ describe("UI work follows the visibility, services do not", () => {
     visibilityCb?.(true);
     expect(seen).toEqual([false, true]);
     off();
+  });
+});
+
+describe("the bridge names the store reads exist in the preload", () => {
+  const readText = (file: string) =>
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    (require("node:fs") as typeof import("node:fs")).readFileSync(
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      (require("node:path") as typeof import("node:path")).resolve(__dirname, "..", "..", file),
+      "utf8",
+    );
+
+  it("every optional bridge method typed in visibility-store.ts is a key in electron/preload.cjs", () => {
+    const store = readText("src/lib/friday/visibility-store.ts");
+    const block = /type Bridge = \{([\s\S]*?)\n\};/.exec(store)?.[1] ?? "";
+    const names = [...block.matchAll(/^\s+(\w+)\?:/gm)].map((m) => m[1] as string);
+    expect(names.length).toBeGreaterThanOrEqual(4);
+    const preload = readText("electron/preload.cjs");
+    for (const name of names) {
+      expect(preload, name).toMatch(new RegExp(`^\\s+${name}:`, "m"));
+    }
+    expect(names).toEqual(expect.arrayContaining(["onVisibility", "getVisibility"]));
+  });
+
+  it("no renderer module under src/lib/friday reads the drifted names", () => {
+    const fs = require("node:fs") as typeof import("node:fs"); // eslint-disable-line @typescript-eslint/no-require-imports
+    const path = require("node:path") as typeof import("node:path"); // eslint-disable-line @typescript-eslint/no-require-imports
+    const dir = path.resolve(__dirname, "..", "..", "src", "lib", "friday");
+    for (const f of fs.readdirSync(dir).filter((n) => n.endsWith(".ts"))) {
+      const text = fs.readFileSync(path.join(dir, f), "utf8");
+      expect(text, f).not.toMatch(/onAppVisibility|getAppVisibility/);
+    }
   });
 });
 

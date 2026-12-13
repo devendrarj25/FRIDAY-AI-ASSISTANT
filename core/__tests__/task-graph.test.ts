@@ -7,7 +7,7 @@ import {
   type TaskGraph,
 } from "../../src/lib/friday/self/task-graph";
 import { memory } from "../../src/lib/friday/self/memory-engine";
-import { taskGraph } from "../../src/lib/friday/self/task-graph";
+import { configureTaskGraph, taskGraph } from "../../src/lib/friday/self/task-graph";
 import { considerLongTask, handleQueueCommand } from "../../src/lib/friday/self/task-runners";
 import { looksLikeHorizonGoal } from "../../src/lib/friday/self/horizon-goals";
 import { autonomy } from "../../src/lib/friday/self/autonomy";
@@ -25,6 +25,14 @@ const settle = async (engine: TaskGraphEngine, ms = 400) => {
     if (!running) return;
   }
 };
+
+beforeEach(() => {
+  configureTaskGraph({ retryDelayScale: 0 });
+});
+
+afterEach(() => {
+  configureTaskGraph({ retryDelayScale: 1 });
+});
 
 describe("task graph — durable multi-step work", () => {
   beforeEach(() => {
@@ -351,6 +359,43 @@ describe("task graph budgets and receipts", () => {
     expect(graph.state).toBe("completed");
     expect(graph.nodes[0]?.retryDelayMs).toBe(2000);
     expect(tries).toBe(2);
+  });
+
+  it("does not park a transient failure as waiting because of its error text", async () => {
+    const engine = new TaskGraphEngine();
+    let tries = 0;
+    engine.registerRunner("goal", async () => {
+      tries += 1;
+      if (tries === 1) return { ok: false, result: "Failed to send request" };
+      return { result: "done", checked: true };
+    });
+    const { id } = engine.submit("summarise", {
+      maxAttempts: 3,
+      nodes: [{ title: "Summarise the notes", instruction: "summarise the notes" }],
+    });
+    await settle(engine, 400);
+    const graph = engine.get(id)!;
+    expect(graph.state).toBe("completed");
+    expect(graph.nodes[0]?.state).not.toBe("waiting");
+    expect(tries).toBe(2);
+  });
+
+  it("still holds a send-mail node for the owner", async () => {
+    const engine = new TaskGraphEngine();
+    let tries = 0;
+    engine.registerRunner("goal", async () => {
+      tries += 1;
+      return { ok: false, result: "connection reset by peer" };
+    });
+    const { id } = engine.submit("mail", {
+      maxAttempts: 3,
+      nodes: [{ title: "Send the quarterly mail", instruction: "send the quarterly mail" }],
+    });
+    await settle(engine, 400);
+    const graph = engine.get(id)!;
+    expect(graph.nodes[0]?.state).toBe("waiting");
+    expect(graph.state).toBe("paused");
+    expect(tries).toBe(1);
   });
 });
 

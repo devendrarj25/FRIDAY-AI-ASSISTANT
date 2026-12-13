@@ -71,6 +71,12 @@ async def drain(gen):
     return [event async for event in gen]
 
 
+def _checkpoint(storage, task_id):
+    row = storage.load_checkpoint(task_id)
+    assert row is not None
+    return row
+
+
 class PlannerResumeTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -94,7 +100,7 @@ class PlannerResumeTests(unittest.TestCase):
         self.assertEqual(self.tools.calls, ["read"])  # stopped before the risky step
 
         # The pause is on disk, not in memory.
-        checkpoint = self.storage.load_checkpoint(task_id)
+        checkpoint = _checkpoint(self.storage, task_id)
         self.assertEqual(checkpoint["state"], "waiting-approval")
         self.assertEqual(checkpoint["stepIndex"], 1)
         self.assertEqual(len(checkpoint["plan"]), 3)
@@ -129,6 +135,106 @@ class PlannerResumeTests(unittest.TestCase):
 
     def test_approval_without_a_pending_step_is_rejected(self):
         self.assertFalse(self.planner.approve("task-nope", "s1", True)["ok"])
+
+
+class PlannerRecoverCancelTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.storage = Storage(Path(self.dir.name) / "friday.sqlite3")
+        self.storage.migrate()
+        self.planner = Planner(FakeRouter(PLAN), FakeTools(), FakeMemory(), self.storage)
+
+    def tearDown(self):
+        self.storage.close()
+        self.dir.cleanup()
+
+    def _seed(self, task_id, state):
+        self.storage.create_task(task_id, "g")
+        self.storage.save_checkpoint(
+            task_id,
+            {"goal": "g", "plan": [{"title": "a", "tool": "read"}], "stepIndex": 0, "state": state, "results": []},
+        )
+
+    def _row(self, task_id):
+        return [t for t in self.storage.tasks() if t["id"] == task_id][0]["state"]
+
+    def test_recover_honours_a_cancel_flag_left_without_an_executor(self):
+        self._seed("task-flagged", "running")
+        self.storage.request_cancel("task-flagged", "owner cancelled")
+        self._seed("task-plain", "running")
+        recovered = self.planner.recover()
+        self.assertEqual([c["taskId"] for c in recovered], ["task-plain"])  # the flagged task is not resumable
+        self.assertEqual(self._row("task-flagged"), "cancelled")
+        self.assertEqual(_checkpoint(self.storage, "task-flagged")["state"], "cancelled")
+        self.assertNotIn("task-flagged", [c["taskId"] for c in self.planner.pending()])
+        self.assertEqual(self._row("task-plain"), "interrupted")  # no flag: resumable as before
+
+    def _stop_without_executor(self, state):
+        plan = [{"title": "Read note", "tool": "read"}, {"title": "Save note", "tool": "write"}]
+        row = {"stepId": "s1", "tool": "read", "result": {"ok": True}, "risk": "safe"}
+        self.storage.create_task("t-stop", "g", idempotency_key="k-stop")
+        self.storage.save_checkpoint(
+            "t-stop", {"goal": "g", "plan": plan, "stepIndex": 1, "state": state, "results": [row]}
+        )
+        self.storage.request_cancel("t-stop", "owner cancelled")
+        self.planner.recover()
+        self.assertEqual(self._row("t-stop"), "cancelled")
+        found = self.planner.existing_task("k-stop")
+        assert found is not None
+        self.assertEqual(found["state"], "cancelled")
+        self.assertEqual(found["inFlight"], {"stepId": "s2", "tool": "write", "risk": "mutating"})
+        self.assertEqual(found["results"], [row])
+        self.assertEqual(found["executedSteps"], ["Read note"])
+
+    def test_recover_cancel_flag_keeps_the_in_flight_step_running(self):
+        self._stop_without_executor("running")
+
+    def test_recover_cancel_flag_keeps_the_in_flight_step_interrupted(self):
+        self._stop_without_executor("interrupted")
+
+    def test_a_recovering_checkpoint_reports_the_in_flight_step(self):
+        plan = [{"title": "Read note", "tool": "read"}, {"title": "Save note", "tool": "write"}]
+        self.storage.create_task("t-recovering", "g", idempotency_key="k-recovering")
+        self.storage.save_checkpoint(
+            "t-recovering", {"goal": "g", "plan": plan, "stepIndex": 1, "state": "recovering", "results": []}
+        )
+        found = self.planner.existing_task("k-recovering")
+        assert found is not None
+        self.assertEqual(found["inFlight"], {"stepId": "s2", "tool": "write", "risk": "mutating"})
+
+    def test_a_stored_non_string_tool_never_raises_and_is_never_safe(self):
+        plan = [{"title": "Odd", "tool": ["write"]}]
+        self.storage.create_task("t-odd", "g", idempotency_key="k-odd")
+        self.storage.save_checkpoint("t-odd", {"goal": "g", "plan": plan, "stepIndex": 0, "state": "running"})
+        found = self.planner.existing_task("k-odd")
+        assert found is not None
+        self.assertNotEqual(found["inFlight"]["risk"], "safe")  # the real tool table answers exec for an unknown name
+        events = asyncio.run(drain(self.planner.resume("t-odd")))  # no TypeError, nothing runs without approval
+        self.assertNotIn("done", [e["type"] for e in events])
+        self.assertEqual(self.planner.tools.calls, [])
+
+    def test_recover_skips_a_live_planning_checkpoint(self):
+        self._seed("task-live-plan", "planning")
+        self._seed("task-live-run", "running")
+        self.planner.live.update({"task-live-plan", "task-live-run"})
+        self.assertEqual(self.planner.recover(), [])
+        self.assertEqual(self._row("task-live-plan"), "running")
+        self.assertEqual(_checkpoint(self.storage, "task-live-plan")["state"], "planning")
+        self.assertEqual(self._row("task-live-run"), "running")  # a live executor is not marked interrupted
+        self.assertEqual(_checkpoint(self.storage, "task-live-run")["state"], "running")
+
+    def test_recover_fails_a_dead_planning_checkpoint(self):
+        self._seed("task-dead-plan", "planning")
+        self.assertEqual(self.planner.recover(), [])
+        row = [t for t in self.storage.tasks() if t["id"] == "task-dead-plan"][0]
+        self.assertEqual(row["state"], "failed")
+        self.assertEqual(row["error"], "interrupted while planning")
+        self.assertIsNone(self.storage.load_checkpoint("task-dead-plan"))
+
+    def test_recover_cancelled_checkpoint_with_running_row(self):
+        self._seed("task-cancelled-cp", "cancelled")  # the row is still running: the executor died before finishing it
+        self.planner.recover()
+        self.assertEqual(self._row("task-cancelled-cp"), "cancelled")
 
 
 if __name__ == "__main__":

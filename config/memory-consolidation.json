@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "note": "Weights and thresholds of the nightly memory consolidator (src/lib/friday/self/memory-consolidator.ts). The weights are a starting point taken from a public README of another assistant and were not re-fetched: UNVERIFIED, to be tuned on the memory evaluation set. The guard share is a safety value, not a tuning knob.",
+  "weights": {
+    "relevance": 0.3,
+    "frequency": 0.24,
+    "diversity": 0.15,
+    "recency": 0.15,
+    "consolidation": 0.1,
+    "richness": 0.06
+  },
+  "thresholds": {
+    "promote": 0.3,
+    "belief": 0.35,
+    "demote": 0.12
+  },
+  "promote": {
+    "minUses": 2
+  },
+  "demote": {
+    "maxUses": 1,
+    "minAgeDays": {
+      "working": 3,
+      "temporary": 14,
+      "episodic": 45,
+      "semantic": 180
+    }
+  },
+  "recencyHalfLifeDays": 30,
+  "richnessChars": 240,
+  "guard": {
+    "maxDestructiveShare": 0.25
+  },
+  "window": {
+    "startHour": 1,
+    "endHour": 6,
+    "catchUpHours": 30
+  }
+}

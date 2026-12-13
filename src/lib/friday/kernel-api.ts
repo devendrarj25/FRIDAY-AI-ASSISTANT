@@ -54,6 +54,33 @@ export const KERNEL_METHODS = [
   "watch.scan",
   "stt.bench",
   "memory.status",
+  "memstore.status",
+  "memstore.upsert",
+  "memstore.remove",
+  "memstore.search",
+  "memstore.export",
+  "memstore.rebuild",
+  "memstore.verify_absent",
+  "memstore.backup",
+  "memstore.people.upsert",
+  "memstore.people.list",
+  "memstore.people.remove",
+  "memstore.commitments.upsert",
+  "memstore.commitments.list",
+  "memstore.commitments.remove",
+  "memstore.runbooks.upsert",
+  "memstore.runbooks.list",
+  "memstore.runbooks.remove",
+  "memmirror.rebuild",
+  "memmirror.status",
+  "memmirror.export",
+  "memmirror.edits",
+  "memmirror.decide_edit",
+  "memmirror.imports",
+  "memmirror.decide_import",
+  "memmirror.forget",
+  "memmirror.runbooks",
+  "memmirror.verify_absent",
   "module.list",
   "module.toggle",
   "module.sync",
@@ -89,7 +116,26 @@ export type KernelStatusInfo = {
 };
 
 export type KernelModel = Record<string, unknown> & { id: string };
-export type KernelTask = Record<string, unknown> & { id?: string };
+/** A task row of task.pending and task.list; `taskId` and `idempotency_key` come with the planner rows. */
+export type KernelTask = Record<string, unknown> & {
+  id?: string;
+  taskId?: string;
+  state?: string;
+  goal?: string;
+  idempotency_key?: string | null;
+};
+/** One executed step of a task.run reply. `risk` is the kernel word (safe, write, exec) and is absent when unknown. */
+export type KernelStepResult = {
+  stepId?: string;
+  tool?: string;
+  result?: unknown;
+  risk?: string | undefined;
+  /** The result was cut to fit the size bound; `bytes` is the size it had. */
+  truncated?: boolean;
+  bytes?: number;
+};
+/** The step a task was inside when it stopped (only for a tool step that was running, interrupted or approved). */
+export type KernelInFlightStep = { stepId?: string; tool?: string; risk?: string | undefined };
 export type KernelTaskStep = {
   stepId: string;
   tool: string;
@@ -113,6 +159,30 @@ export type KernelChatMessage = {
 
 const call = <T>(method: KernelMethod, params?: Record<string, unknown>) =>
   kernelCall<T>(method, params);
+
+const FINISHED_TASK_STATES = new Set(["done", "failed", "cancelled", "denied", "interrupted"]);
+/** Kernel task ids seen in a reply and not finished yet, oldest first, at most 200. */
+const startedTasks = new Set<string>();
+
+function noteTask(id: unknown, state: unknown): void {
+  if (typeof id !== "string" || !id) return;
+  startedTasks.delete(id);
+  if (typeof state === "string" && FINISHED_TASK_STATES.has(state)) return;
+  startedTasks.add(id);
+  if (startedTasks.size > 200) startedTasks.delete(startedTasks.values().next().value as string);
+}
+
+/** Reads the task id and state out of a run, resume, approve, cancel, pending or list reply. */
+function noteStarted<T>(reply: T): T {
+  const row = reply as { taskId?: unknown; state?: unknown; tasks?: unknown[] } | null;
+  if (!row || typeof row !== "object") return reply;
+  noteTask(row.taskId, row.state);
+  for (const task of Array.isArray(row.tasks) ? row.tasks : []) {
+    const item = task as { id?: unknown; taskId?: unknown; state?: unknown } | null;
+    if (item) noteTask(item.taskId ?? item.id, item.state);
+  }
+  return reply;
+}
 
 /**
  * The whole kernel, grouped the way the UI is grouped. Every entry maps to
@@ -186,18 +256,45 @@ export const kernelApi = {
   },
 
   tasks: {
-    run: (goal: string, modelIds?: string[], options?: { priority?: number; agent?: string }) =>
-      call<{ done: boolean }>("task.run", { goal, modelIds, ...(options ?? {}) }),
-    approve: (taskId: string, stepId: string, allow = true) =>
-      call<{ ok: boolean; resumed?: boolean }>("task.approve", { taskId, stepId, allow }),
-    resume: (taskId: string) => call<{ done: boolean }>("task.resume", { taskId }),
+    /** `idempotencyKey` is sent as `idempotency_key`: the same key answers with the task already started. */
+    run: (
+      goal: string,
+      modelIds?: string[],
+      options?: { priority?: number; agent?: string; idempotencyKey?: string },
+    ) => {
+      const { idempotencyKey, ...rest } = options ?? {};
+      return call<{
+        done: boolean;
+        state?: string;
+        taskId?: string | null;
+        existing?: boolean;
+        results?: KernelStepResult[];
+        executedSteps?: string[];
+        inFlight?: KernelInFlightStep | null;
+      }>("task.run", {
+        goal,
+        modelIds,
+        ...rest,
+        ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
+      }).then(noteStarted);
+    },
+    approve: (taskId: string, stepId: string, allow: boolean) =>
+      call<{ ok: boolean; resumed?: boolean }>("task.approve", { taskId, stepId, allow }).then(
+        noteStarted,
+      ),
+    resume: (taskId: string) =>
+      call<{ done: boolean }>("task.resume", { taskId }).then(noteStarted),
     /** Ask a running or paused task to stop; honoured between steps. */
     cancel: (taskId: string) =>
-      call<{ ok: boolean; taskId: string; state: string }>("task.cancel", { taskId }),
+      call<{ ok: boolean; taskId: string; state: string }>("task.cancel", { taskId }).then(
+        noteStarted,
+      ),
     /** Full executed-step trail for one task (tool, args, attempt, timing). */
     steps: (taskId: string) => call<{ steps: KernelTaskStep[] }>("task.steps", { taskId }),
-    pending: () => call<{ tasks: KernelTask[] }>("task.pending"),
-    list: (limit = 50) => call<{ tasks: KernelTask[] }>("task.list", { limit }),
+    pending: () => call<{ tasks: KernelTask[] }>("task.pending").then(noteStarted),
+    list: (limit = 50) => call<{ tasks: KernelTask[] }>("task.list", { limit }).then(noteStarted),
+    /** Kernel task ids seen in a reply here and not finished (no wire call). */
+    startedIds: (): string[] => [...startedTasks],
   },
 
   billing: {
@@ -225,6 +322,14 @@ export const kernelApi = {
     remove: (ids: string[]) => call<{ ok: boolean; removed: number }>("memory.remove", { ids }),
     reindex: () => call<Record<string, unknown>>("memory.reindex"),
     status: () => call<{ backend: string; available: boolean }>("memory.status"),
+  },
+
+  /** The durable SQLite copy of memory (kernel/memory_store.py). The desktop reaches it through memory-store.ts. */
+  memstore: {
+    status: (check = false) => call<Record<string, unknown>>("memstore.status", { check }),
+    search: (query: string, k = 8) =>
+      call<{ results: Record<string, unknown>[] }>("memstore.search", { query, k }),
+    backup: () => call<Record<string, unknown>>("memstore.backup"),
   },
 
   stt: {

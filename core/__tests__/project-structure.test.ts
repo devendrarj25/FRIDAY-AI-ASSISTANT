@@ -28,7 +28,7 @@ describe("project structure", () => {
   });
 
   it("keeps every memory folder in a fresh clone while ignoring what is stored in them", () => {
-    // /memory/ used to be ignored whole, so a clone had none of the nine
+    // /memory/ used to be ignored whole, so a clone had none of the
     // declared folders and the layout check failed on every CI runner.
     const root = path.resolve(__dirname, "..", "..");
     const ignore = fs.readFileSync(path.join(root, ".gitignore"), "utf8").split("\n");
@@ -38,7 +38,7 @@ describe("project structure", () => {
     );
     const folders = arranger.declaredFolders(arranger.loadManifest());
     const memory = folders.filter((folder) => folder.startsWith("memory/"));
-    expect(memory).toHaveLength(9);
+    expect(memory).toHaveLength(13);
     for (const folder of memory) {
       expect(fs.existsSync(path.join(root, folder, ".gitkeep")), folder).toBe(true);
     }

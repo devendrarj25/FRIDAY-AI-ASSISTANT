@@ -4,6 +4,7 @@ import {
   describeWays,
   evaluateWays,
   queryFor,
+  waysFromBench,
   type RetrievalWay,
 } from "../../src/lib/friday/self/retrieval-ab";
 
@@ -60,5 +61,63 @@ describe("retrieval A/B on own memories", () => {
     const same = async (q: string) => [{ a: "1", b: "2", c: "3", d: "4" }[q]!];
     const results = await evaluateWays(cases, [way("one", same), way("two", same)]);
     expect(describeWays(results)).toMatch(/no measurable difference/);
+  });
+});
+
+describe("retrieval A/B reads the recall bench", () => {
+  const run = (id: string, ranks: number[], available = true) => ({
+    id,
+    label: id,
+    available,
+    runs: [...ranks.map((rank) => ({ answerable: true, rank })), { answerable: false, rank: -1 }],
+  });
+
+  it("scores only the answerable questions and compares fused with classic on the same ones", () => {
+    const results = waysFromBench([
+      run("classic", [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]),
+      run("fused", [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+    ]);
+    expect(results[0]).toMatchObject({ cases: 12, hit1: 0, hit3: 12, available: true });
+    expect(results[1]).toMatchObject({ cases: 12, hit1: 12, hit3: 12 });
+    expect(results[0]?.mrr).toBeCloseTo(0.5);
+    expect(describeWays(results)).toMatch(/fused against classic: better/);
+  });
+
+  it("lists a bench way that did not run as unavailable", () => {
+    const results = waysFromBench([run("fts", [0, 0], false)]);
+    expect(results[0]?.available).toBe(false);
+    expect(describeWays(results)).toMatch(/not run/);
+  });
+});
+
+describe("the real ways include fts, fused and classic", () => {
+  it("lists them, leaves fts unavailable in json mode, and ranks a taught row first on the other two", async () => {
+    const { realWays } = await import("../../src/lib/friday/self/retrieval-ab-run");
+    const { memory } = await import("../../src/lib/friday/self/memory-engine");
+    memory.resetForTests();
+    const row = memory.remember({
+      tier: "semantic",
+      kind: "semantic",
+      title: "Quartz plan",
+      text: "the quartzmoon plan renews every november for teams",
+      source: "user",
+      verified: true,
+      confidence: 0.9,
+    });
+    const ways = realWays();
+    expect(ways.map((way) => way.id)).toEqual([
+      "words",
+      "fts",
+      "classic",
+      "fused",
+      "hashed",
+      "embedding",
+      "judge",
+    ]);
+    const by = (id: string) => ways.find((way) => way.id === id)!;
+    expect(await by("fts").rank("quartzmoon plan")).toBeNull();
+    expect((await by("classic").rank("quartzmoon plan renews"))?.[0]).toBe(row.id);
+    expect((await by("fused").rank("quartzmoon plan renews"))?.[0]).toBe(row.id);
+    memory.resetForTests();
   });
 });

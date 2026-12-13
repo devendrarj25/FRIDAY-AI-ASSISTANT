@@ -439,10 +439,12 @@ import type { VoiceMatchResult } from "./desktop";
 import { alertsAudible } from "./settings-runtime";
 import {
   EMPTY_CONDUCT,
+  journalConsolidation,
   loadConduct,
   offersShowHow,
   partialPlan,
   reduceVoice,
+  reopenConsolidation,
   isStopEverything,
   saveConduct,
   stopEverythingFromVoice,
@@ -2090,7 +2092,9 @@ class AssistantModeStore {
     if (savedConduct) this.conduct = loadConduct(savedConduct);
     restoreFromDisk<unknown>(CONDUCT_KEY, (value) => {
       this.conduct = loadConduct(value);
+      this.syncTidyJournal();
     });
+    this.syncTidyJournal();
     let pauseCalls = preferences.getSnapshot().voice.pauseDuringCalls !== false;
     let voiceSnap = JSON.stringify(preferences.getSnapshot().voice);
     preferences.subscribe(() => {
@@ -3469,6 +3473,54 @@ class AssistantModeStore {
 
   private persistConduct() {
     writeState(CONDUCT_KEY, saveConduct(this.conduct));
+  }
+
+  private tidyWatch: (() => void) | null = null;
+
+  /**
+   * The nightly memory tidy-up is a step the owner can take back: every run it made is a row in the undo journal, so
+   * "undo that" restores its saved rows. The module loads on demand and the rows are added once per run.
+   */
+  private syncTidyJournal() {
+    void import("./self/memory-consolidator")
+      .then(({ consolidationRuns, onConsolidationRun }) => {
+        const add = (run: ReturnType<typeof consolidationRuns>[number]) => {
+          const next = journalConsolidation(this.conduct, run);
+          if (next === this.conduct) return;
+          this.conduct = next;
+          this.persistConduct();
+        };
+        for (const run of consolidationRuns()) add(run);
+        this.tidyWatch ??= onConsolidationRun(add);
+      })
+      .catch(() => undefined);
+  }
+
+  /** "Undo that" on a tidy-up: puts the run's saved rows back, then says what really happened. */
+  private async undoTidy(runId: string, address: string) {
+    let line: string;
+    try {
+      const { undoConsolidation } = await import("./self/memory-consolidator");
+      const done = await undoConsolidation(runId);
+      if (done.ok) {
+        line = `Undone. ${done.restored} ${done.restored === 1 ? "memory is" : "memories are"} back as they were.${
+          done.keptNewer ? ` I kept ${done.keptNewer} you changed since.` : ""
+        }`;
+      } else {
+        this.conduct = reopenConsolidation(this.conduct, runId);
+        this.persistConduct();
+        line = `I could not undo that. ${done.reason}`;
+      }
+    } catch {
+      this.conduct = reopenConsolidation(this.conduct, runId);
+      this.persistConduct();
+      line = "I could not undo that. Memory could not be restored just now.";
+    }
+    const spoken = address ? `${line.replace(/\.$/, "")}, ${address}.` : line;
+    this.caption("friday", spoken);
+    this.state.status = spoken;
+    this.emit();
+    this.speak(spoken);
   }
 
   private leaveAuto() {
@@ -6339,6 +6391,10 @@ class AssistantModeStore {
       if (conduct.decision === "stop-everything") {
         // The same kill switch as the button; she says what it really stopped.
         this.sayStopLine(stopEverythingFromVoice());
+        return;
+      }
+      if (conduct.undoRun) {
+        void this.undoTidy(conduct.undoRun, voicePrefs.addressName);
         return;
       }
       this.caption("friday", conduct.spoken);

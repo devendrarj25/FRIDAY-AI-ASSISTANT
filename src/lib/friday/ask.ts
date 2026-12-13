@@ -32,6 +32,11 @@ export type AskOptions = {
   lane?: "quick" | "full";
   /** Upper bound on the reply length in tokens (a status line or a short spoken answer). */
   maxTokens?: number;
+  /**
+   * This one call's route mode, forwarded as is. "local-only" keeps the request on this PC even when the local engine
+   * fails: the main process never adds a cloud candidate to a local-only turn.
+   */
+  routeMode?: "local-only";
 };
 
 export function canAsk(): boolean {
@@ -100,6 +105,7 @@ export async function askFriday(prompt: string, options: AskOptions = {}): Promi
         ...(options.ephemeral === true ? { draft: true } : {}),
         ...(options.routingSurface ? { routingSurface: options.routingSurface } : {}),
         ...(options.lane ? { lane: options.lane } : {}),
+        ...(options.routeMode ? { routeMode: options.routeMode } : {}),
         ...(typeof options.maxTokens === "number" && options.maxTokens > 0
           ? { maxTokens: options.maxTokens }
           : {}),

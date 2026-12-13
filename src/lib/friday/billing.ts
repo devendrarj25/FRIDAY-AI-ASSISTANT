@@ -65,6 +65,8 @@ type Bridge = {
     on: boolean,
   ) => Promise<{ billing: BillingState; policy: string; summary: string }>;
   providerAccessTiers?: () => Promise<Record<string, AccessTier>>;
+  /** Pushed by the main process (`models:billing`) when the record changes; returns the unsubscribe. */
+  onBillingState?: (cb: () => void) => () => void;
   setProviderAccessTier?: (
     id: string,
     tier: AccessTier,
@@ -85,15 +87,22 @@ class BillingStore {
   private state: BillingSnapshot = initial;
   private snapshot: BillingSnapshot = initial;
   private listeners = new Set<() => void>();
-  private started = false;
+  private offPush: (() => void) | null = null;
 
   subscribe = (fn: () => void) => {
     this.listeners.add(fn);
-    if (!this.started) {
-      this.started = true;
+    if (this.listeners.size === 1) {
+      // The first listener reads the record and follows the main process while anyone watches.
+      this.offPush = bridge()?.onBillingState?.(() => void this.refresh()) ?? null;
       void this.refresh();
     }
-    return () => this.listeners.delete(fn);
+    return () => {
+      this.listeners.delete(fn);
+      if (this.listeners.size === 0) {
+        this.offPush?.();
+        this.offPush = null;
+      }
+    };
   };
 
   getSnapshot = (): BillingSnapshot => this.snapshot;

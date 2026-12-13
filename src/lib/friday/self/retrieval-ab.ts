@@ -5,7 +5,10 @@
  * the title cannot simply be matched, and the answer is that memory's id. Every retrieval way is asked the same
  * queries: the word index (what FRIDAY has always used), the kernel's hashed vectors alone, the hashed vectors
  * re-ordered by the local embedding model, and re-ordered by the local rerank judge. A way whose model is not
- * running is listed as unavailable instead of being scored as a failure. This is a proxy built from his own
+ * running is listed as unavailable instead of being scored as a failure. Three more ways sit beside them: SQLite
+ * FTS5 alone ("fts", off until the owner switches the store on and the kernel answers), the fused governed recall
+ * ("fused", what a turn uses now) and the engine's ranker with the memory fabric ("classic"). The same table, with
+ * the same paired test, also reads the Hinglish bench of `memory-bench.ts` (`waysFromBench`). This is a proxy built from his own
  * notes, not a human-labelled set; a few real "question and the note that answers it" pairs from him are
  * better and can be added as cases of the same shape.
  */
@@ -134,4 +137,35 @@ export function describeWays(results: readonly WayResult[]): string {
     }
   }
   return [...lines, ...notes].join("\n");
+}
+
+/**
+ * The runs of the recall benchmark in the shape of this table, so the same interval and the same paired test
+ * compare "fused" with "classic" on the bench's answerable questions. A way that did not run stays unavailable.
+ */
+export function waysFromBench(
+  runs: readonly {
+    id: string;
+    label: string;
+    available: boolean;
+    runs: readonly { answerable: boolean; rank: number }[];
+  }[],
+): WayResult[] {
+  return runs.map((way) => {
+    const rows = way.runs.filter((run) => run.answerable);
+    const outcomes = rows.map((run) => run.rank === 0);
+    const hit1 = outcomes.filter(Boolean).length;
+    const rr = rows.reduce((sum, run) => sum + (run.rank >= 0 ? 1 / (run.rank + 1) : 0), 0);
+    return {
+      id: way.id,
+      label: way.label,
+      available: way.available && rows.length > 0,
+      cases: rows.length,
+      hit1,
+      hit3: rows.filter((run) => run.rank >= 0 && run.rank < 3).length,
+      mrr: rows.length ? rr / rows.length : 0,
+      interval: wilson(hit1, rows.length),
+      outcomes,
+    };
+  });
 }

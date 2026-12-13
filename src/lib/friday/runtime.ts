@@ -92,12 +92,7 @@ import {
 import { learning } from "./self/learning-engine";
 import { conversationDigest } from "./brain/conversation-state";
 import { boundLines } from "./brain/local-mind";
-import {
-  governRecall,
-  memoryCacheEpoch,
-  memoryFabricEnabled,
-  takeCompiledMemory,
-} from "./brain/memory-fabric";
+import { recallMemoryNow, type RecallMode } from "./brain/memory-recall";
 import { models } from "./models-engine";
 import { isNonOwnerRow, quotedLine, quotedLinesBlock, splitQuotedLines } from "./brain/quoted-data";
 import type { RoutingTask } from "./model-catalog";
@@ -135,36 +130,26 @@ const REASON = REASON_RE;
 const VISION = VISION_RE;
 
 /** Memory + knowledge worth putting in front of the model for this prompt. */
-function recallContext(prompt: string, depth: number, vectorHits?: VectorSnippet[]): string[] {
+function recallContext(
+  prompt: string,
+  depth: number,
+  vectorHits?: VectorSnippet[],
+  mode: RecallMode = "chat",
+): string[] {
   const lines: string[] = [];
   const cap = Math.min(depth, 6);
   const vectorOpt = vectorHits?.length ? { vectorHits } : {};
   try {
     const session = conversationDigest();
-    const hits = memory.retrieve(prompt, cap, {
-      ...(session ? { context: session } : {}),
-      ...vectorOpt,
-    });
-    const reflections = memory
-      .retrieve(prompt, Math.max(2, cap), vectorOpt)
-      .filter((hit) => hit.item.tags.includes("reflection"));
-    const merged = [...reflections, ...hits].filter(
-      (hit, index, all) => all.findIndex((row) => row.item.id === hit.item.id) === index,
-    );
     const snapshot = memory.getSnapshot();
-    const cacheKey = `${memoryCacheEpoch()}:${snapshot.lastWriteAt}:${cap}:${Boolean(vectorHits?.length)}:${prompt}`;
-    const packet = takeCompiledMemory(cacheKey, () => {
-      const selected = memoryFabricEnabled()
-        ? governRecall({
-            prompt,
-            hits: merged,
-            archive: snapshot.items,
-            now: Date.now(),
-            budget: cap,
-            vectorsAvailable: Boolean(vectorHits?.length),
-          }).admitted
-        : merged.slice(0, cap);
-      return selected.map((hit) => {
+    const recalled = recallMemoryNow({
+      prompt,
+      k: cap,
+      mode,
+      reflectionsFirst: true,
+      ...(session ? { context: session } : {}),
+      ...(vectorHits?.length ? { vectorHits } : {}),
+      format: (hit) => {
         const peers = snapshot.items
           .filter((item) => (hit.item.relatedIds ?? []).includes(item.id))
           .map(memoryToSignals);
@@ -177,9 +162,9 @@ function recallContext(prompt: string, depth: number, vectorHits?: VectorSnippet
           );
         }
         return `[${hit.item.tier}] ${hit.item.title}: ${hit.item.text} (${formatEvidenceLine(card)})`;
-      });
+      },
     });
-    lines.push(...packet.lines);
+    lines.push(...recalled.lines);
   } catch {
     /* memory is optional context, never a hard dependency */
   }
@@ -379,7 +364,7 @@ export function prepareTurn(
   const tRecall = Date.now();
   const context = stageOff("context-recall")
     ? []
-    : recallContext(prompt, options.depth ?? 6, options.vectorHits);
+    : recallContext(prompt, options.depth ?? 6, options.vectorHits, spoken ? "voice" : "chat");
   options.onStage?.(
     "memory.tiers",
     context.length ? `${context.length} recalled line(s)` : "no recalled memory",
