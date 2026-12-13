@@ -1003,7 +1003,7 @@ function inventory({
   check(
     "gate",
     "streaming speech uses the same gate",
-    /createSarvamStreams\(\{\s*gate: \(provider\) => voiceCloudApi\.gate\(provider\)/.test(
+    /createSarvamStreams\(\{\s*gate: \(provider(?:, stage)?\) => voiceCloudApi\.gate\(provider(?:, stage)?\)/.test(
       main.replace(/\s+/g, " ").replace(/\{ gate/g, "{ gate"),
     ) || /voiceCloudApi\.gate\(provider\)/.test(main),
     "voice-stream:open goes through voiceCloudApi.gate",

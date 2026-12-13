@@ -70,9 +70,21 @@ const request = (over: Partial<RouteRequest> = {}): RouteRequest => ({
 describe("the PROVIDERS table carries a lane descriptor on every cloud row", () => {
   const cloudRows = PROVIDERS.filter((p) => p.kind === "cloud");
 
-  it("has the six cloud rows and each descriptor has exactly the four keys with known values", () => {
+  it("has the eleven cloud rows and each descriptor has exactly the four keys with known values", () => {
     expect(cloudRows.map((p) => p.id).sort()).toEqual(
-      ["anthropic", "azure-speech", "gemini", "openai", "sarvam", "xai"].sort(),
+      [
+        "anthropic",
+        "azure-speech",
+        "cloudflare",
+        "deepgram",
+        "elevenlabs",
+        "gemini",
+        "google-chirp",
+        "groq",
+        "openai",
+        "sarvam",
+        "xai",
+      ].sort(),
     );
     for (const p of cloudRows) {
       expect(Object.keys(p.lane ?? {}).sort(), p.id).toEqual(
@@ -105,6 +117,11 @@ describe("the PROVIDERS table carries a lane descriptor on every cloud row", () 
       xai: "none",
       sarvam: "trial",
       "azure-speech": "official",
+      groq: "none",
+      "google-chirp": "none",
+      deepgram: "none",
+      elevenlabs: "none",
+      cloudflare: "none",
     });
     for (const id of PAID_BY_DEFAULT) expect(proof[id], id).toBe("none");
   });
@@ -377,6 +394,6 @@ describe("visibleLanes lists what a settings page may show", () => {
     const shown = visibleLanes(PROVIDERS, DEFAULT_CLOUD_SETTINGS).map((p) => p.id);
     expect(shown.sort()).toEqual(["azure-speech", "gemini"]);
     const all = visibleLanes(PROVIDERS, { ...DEFAULT_CLOUD_SETTINGS, paidAllowed: true });
-    expect(all).toHaveLength(6);
+    expect(all).toHaveLength(11);
   });
 });

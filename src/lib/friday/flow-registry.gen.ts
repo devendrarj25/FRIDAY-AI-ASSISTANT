@@ -315,6 +315,7 @@ export const FLOW_REGISTRY = {
     "voice.confirmLevel",
     "voice.duckOthers",
     "voice.eagerTurn",
+    "voice.earMode",
     "voice.ears",
     "voice.echoReference",
     "voice.engineMode",
@@ -354,6 +355,7 @@ export const FLOW_REGISTRY = {
     "voice.recogniseMyVoice",
     "voice.recognitionLang",
     "voice.speakReplies",
+    "voice.speakerMode",
     "voice.speechLang",
     "voice.speechPrep",
     "voice.streamEngine",
@@ -2538,6 +2540,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "voice:repair",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "voice:repair-cancel",
       file: "electron/main.cjs",
     },
     {
@@ -10084,16 +10090,16 @@ export const FLOW_REGISTRY = {
       total: 31,
     },
     options: {
-      mapped: 181,
-      total: 181,
+      mapped: 183,
+      total: 183,
     },
     capabilities: {
       mapped: 1130,
       total: 1130,
     },
     ipc: {
-      mapped: 578,
-      total: 578,
+      mapped: 579,
+      total: 579,
     },
     kernel: {
       mapped: 14,

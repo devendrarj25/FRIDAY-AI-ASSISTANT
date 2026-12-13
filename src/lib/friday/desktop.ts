@@ -485,6 +485,11 @@ export type ChatRoute = {
 export type VoiceModeStatus = {
   ok: boolean;
   mode: "auto" | "local" | "cloud" | "hybrid";
+  /** The ear's and the speaker's own modes (`mode` is the ear's, kept for older readers). */
+  earMode?: "auto" | "local" | "cloud" | "hybrid";
+  speakerMode?: "auto" | "local" | "cloud" | "hybrid";
+  /** Per stage, the visible note when it stayed on this PC (for example "stayed local, privacy mode"), else null. */
+  stayedLocal?: { ear: string | null; speaker: string | null };
   privacyMode: boolean;
   paidAccess: boolean;
   /** Cloud lanes left out of `lanes` because they cost money or have no free-allowance proof while paid access is off. */
@@ -493,6 +498,11 @@ export type VoiceModeStatus = {
     id: string;
     label: string;
     kind: "stt" | "tts";
+    stage?: "ear" | "speaker";
+    /** False where no request is built for the lane yet: it is listed and stays closed. */
+    connected?: boolean;
+    /** True where the provider page was not fetched for the lane's table row. */
+    unverified?: boolean;
     keySaved: boolean;
     state: "ready" | "blocked";
     why: string;
@@ -511,6 +521,8 @@ export type VoiceModeStatus = {
       ok: boolean;
       chain: Array<{ id: string; state: string; role: string }>;
       hindiLight: { ready: boolean } | null;
+      /** The Roman-to-Devanagari front end: `ready`, `missing-data`, or "" when not reported. */
+      frontend?: string;
       reason?: string;
     } | null;
   };
@@ -1476,9 +1488,12 @@ type DesktopApi = {
    */
   repairVoice?: (request: { steps: string[]; size?: string; upgrade?: boolean }) => Promise<{
     ok: boolean;
+    cancelled?: boolean;
     steps: Array<{ id: string; ok: boolean; skipped: boolean; error: string }>;
     check: { ok: boolean; checks: Array<{ id: string; ok: boolean }> } | null;
   }>;
+  /** Stop the running voice repair at the file in flight; the steps after it are skipped and the check still runs. */
+  cancelVoiceRepair?: () => Promise<{ ok: boolean; running: boolean }>;
   /** The speech budget of this PC: profile, the size of the primary ear, the resident cap, the memory it may use. */
   voiceBudget?: () => Promise<VoiceBudget>;
   /** Settings > Voice: the engine mode as the main process reads it, the cloud lanes that are visible and usable, and the local ears and voices. */

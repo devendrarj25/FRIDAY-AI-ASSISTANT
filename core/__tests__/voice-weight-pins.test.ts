@@ -287,6 +287,37 @@ describe("a speech size is verified and repaired before the worker opens it", ()
     expect(result.repaired?.length).toBeGreaterThan(0);
   });
 
+  it("names each bad file as it goes (index of count) and passes the cancel signal to the downloader", async () => {
+    const root = temp();
+    const { dir, pin } = stage("tiny", root);
+    const events: Array<{ status: string; file?: string; index?: number; total?: number }> = [];
+    const controller = new AbortController();
+    let seen: unknown = null;
+    const downloadModel = vi.fn(async (_job: unknown, _onEvent: unknown, signal: unknown) => {
+      seen = signal;
+      for (const [name, row] of Object.entries(pin.files))
+        fs.writeFileSync(path.join(dir, name), Buffer.alloc(row.bytes));
+      return { ok: true };
+    });
+    const result = await weights.ensureSttWeights("tiny", root, {
+      exists: (file: string) => fs.existsSync(file),
+      downloadModel,
+      verify: "size",
+      onEvent: (event: { status: string }) => events.push(event),
+      signal: controller.signal,
+    });
+    expect(result.ok).toBe(true);
+    const named = events.filter((event) => event.file);
+    expect(named.length).toBe(result.repaired?.length);
+    expect(named.map((event) => event.index)).toEqual(named.map((_, i) => i + 1));
+    for (const event of named) {
+      expect(event.total).toBe(named.length);
+      expect(event.status).toContain(event.file!);
+      expect(Object.keys(pin.files)).toContain(event.file);
+    }
+    expect(seen).toBe(controller.signal);
+  });
+
   it("fails honestly when the repair cannot download, and when the download is still wrong", async () => {
     const root = temp();
     stage("tiny", root);

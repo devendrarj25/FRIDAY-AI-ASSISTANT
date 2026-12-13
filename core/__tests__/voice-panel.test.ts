@@ -30,7 +30,8 @@ describe("the mode toggle", () => {
   it("writes the stored mode and keeps the cloud switches in step", () => {
     const src = read("src/components/friday/settings/VoiceModePicker.tsx");
     expect(src).toContain("preferences.setVoice({");
-    expect(src).toContain("engineMode: next");
+    expect(src).toContain("earMode: next");
+    expect(src).toContain("speakerMode: next");
     expect(src).toContain("cloudPrefsForMode(");
   });
 

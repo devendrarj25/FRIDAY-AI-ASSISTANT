@@ -34,7 +34,7 @@ describe("on-demand and default Python requirements", () => {
 
   it("installs sherpa-onnx with the capability extras, as a floor, with every Windows wheel proven for the toolchain Python", () => {
     const caps = read("kernel/requirements-capabilities.txt");
-    expect(caps).toMatch(/^sherpa-onnx>=2\.0\.3$/m);
+    expect(caps).toMatch(/^sherpa-onnx>=2\.0\.4$/m);
     expect(names("kernel/requirements-capabilities.txt")).toContain("sherpa-onnx");
     // the setup step that checks the voice runtimes lists the same import, and the voice-runtimes phase installs this file
     const setup = read("scripts/setup-python.cjs");

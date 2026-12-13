@@ -36,6 +36,45 @@ export function engineModeFromCloudPrefs(
   return cloud.localEnabled === false ? "cloud" : "hybrid";
 }
 
+/**
+ * The two stages of a voice turn that each have their own mode: the ear (listening, speech to text) and the speaker
+ * (speaking, text to speech). They are stored as `voice.earMode` and `voice.speakerMode`. The older single word,
+ * `voice.engineMode`, is kept only as the value an install saved before the split starts both stages from.
+ */
+export const VOICE_STAGES = ["ear", "speaker"] as const;
+export type VoiceStage = (typeof VOICE_STAGES)[number];
+
+/** The words an answer carries when a stage stayed on this PC, so the page can show why instead of switching silently. */
+export const STAYED_LOCAL_NOTE = {
+  sensitive: "stayed local, sensitive",
+  privacy: "stayed local, privacy mode",
+  local: "stayed local, voice mode is Local",
+} as const;
+export type StayedLocalReason = keyof typeof STAYED_LOCAL_NOTE;
+
+/**
+ * The mode of one stage from the stored voice preferences. A stage word that is missing reads the legacy
+ * `engineMode`, and a missing legacy word reads `auto`, so an install saved before the split behaves as it did.
+ */
+export function stageMode(
+  voice: { earMode?: unknown; speakerMode?: unknown; engineMode?: unknown } | null | undefined,
+  stage: VoiceStage,
+): EngineMode {
+  const own = stage === "ear" ? voice?.earMode : voice?.speakerMode;
+  const picked = (ENGINE_MODE_PICKS as readonly unknown[]).includes(own) ? own : voice?.engineMode;
+  return sanitizeEngineMode(picked);
+}
+
+/** Why a stage stays on this PC for the given facts, or null when the mode leaves the cloud open. */
+export function stayedLocalReason(
+  mode: unknown,
+  facts: { privacyMode?: boolean; sensitive?: boolean } = {},
+): StayedLocalReason | null {
+  if (facts.privacyMode === true) return "privacy";
+  if (facts.sensitive === true) return "sensitive";
+  return sanitizeEngineMode(mode) === "local" ? "local" : null;
+}
+
 /** What a mode allows before the per-call gates (consent, key, privacy, billing, quota) are asked. */
 export type ModeGates = {
   mode: EngineMode;

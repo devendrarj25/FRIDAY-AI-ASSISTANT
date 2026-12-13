@@ -459,7 +459,9 @@ _ROMAN_MORE = (
         "unka=उनका unki=उनकी wala=वाला wali=वाली wale=वाले yahan=यहाँ wahan=वहाँ jyada=ज़्यादा zyada=ज़्यादा "
         "shuru=शुरू chalu=चालू isliye=इसलिए karein=करें namaste=नमस्ते paas=पास shri=श्री shrimati=श्रीमती "
         "kaha=कहा mai=मैं hu=हूँ hua=हुआ ja=जा jaa=जा pe=पे ghante=घंटे ghanta=घंटा jakar=जाकर isko=इसको usko=उसको "
-        "inko=इनको unko=उनको tumko=तुमको humko=हमको mujhko=मुझको"
+        "inko=इनको unko=उनको tumko=तुमको humko=हमको mujhko=मुझको "
+        "sava=सवा saadhe=साढ़े sadhe=साढ़े paune=पौने dedh=डेढ़ dhai=ढाई paise=पैसे paisa=पैसा rupaye=रुपये "
+        "rupaiye=रुपये rupay=रुपये"
 )  # fmt: skip
 _ROMAN_OVERRIDES = {
     key: value for key, _, value in (pair.partition("=") for pair in (_ROMAN_PAIRS + " " + _ROMAN_MORE).split())
@@ -515,11 +517,18 @@ _HINDI_EXTRA = frozenset(
     inko unko tumko humko mujhko ne ko se
     """.split()
 )
+# Spoken fractions, paise and rupees: Hindi the voice must read in Devanagari. They stay out of the shared lexicon file,
+# whose table hash the transcript scorer pins; the speech side adds them here.
+_HINDI_SPEECH_ONLY = frozenset("sava saadhe sadhe paune dedh dhai paise paisa rupaye rupaiye rupay".split())
 # Words of the shared lists that English also uses: not evidence of Hindi.
 _HINDI_SHARED = frozenset("ho kar lo bana khol ruk do main mai to me mein hi hai sun chal band hum par ab".split())
 _HINDI_TITLE_WORDS = frozenset("shri shrimati aaye".split())  # Hindi only; the shared table does not list them
 _HINDI_STRICT = (
-    frozenset(k for k in lexicon._SURE if k.isascii()) | _HINDI_EXTRA | _HINDI_TITLE_WORDS | _ROMAN_EVIDENCE
+    frozenset(k for k in lexicon._SURE if k.isascii())
+    | _HINDI_EXTRA
+    | _HINDI_SPEECH_ONLY
+    | _HINDI_TITLE_WORDS
+    | _ROMAN_EVIDENCE
 ) - _HINDI_SHARED  # pyright: ignore[reportPrivateUsage]
 _ENGLISH_LOAN = frozenset(lexicon._LOAN.values())  # pyright: ignore[reportPrivateUsage]
 # English words that look or sound like Hindi ones, and the number and unit words this module writes in English.

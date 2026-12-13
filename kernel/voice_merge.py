@@ -99,6 +99,28 @@ def licence_problem(licence: str | None) -> str | None:
     return None
 
 
+def licence_verdict(licence: str | None, gated: bool = False) -> dict[str, str]:
+    """The import gate's answer for a licence: ``pass`` (allow-list), ``ask`` (the owner decides) or ``refuse``.
+
+    Apache, MIT and CC-BY pass. Non-commercial, share-alike, no-derivatives and GPL-family licences are refused.
+    OpenRAIL and its relatives, an unknown licence and a gated download are left to the owner: ``ask``.
+    """
+    text = (licence or "").strip().lower().replace("_", "-")
+    problem = licence_problem(licence)
+    if problem is None:
+        return (
+            {"verdict": "ask", "reason": "the download is gated; the owner must accept its terms"}
+            if gated
+            else {
+                "verdict": "pass",
+                "reason": "permissive licence",
+            }
+        )
+    if re.search(r"rail|openrail", text) or "unknown" in problem or "not on the permissive" in problem:
+        return {"verdict": "ask", "reason": problem}
+    return {"verdict": "refuse", "reason": problem}
+
+
 def check_licences(sources: Sequence[Mapping[str, Any]]) -> None:
     for src in sources:
         problem = licence_problem(src.get("licence"))
@@ -478,3 +500,70 @@ def main(argv: Sequence[str]) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main(sys.argv[1:]))
+
+
+# ---- import of an external tuned ear -----------------------------------------------------------------------------
+
+LANGUAGE_TOKENS = ("<|en|>", "<|hi|>")
+
+
+def inspect_import(folder: Path, claim: Mapping[str, Any], base: Path | None = None) -> dict[str, Any]:
+    """Judge a tuned Whisper checkpoint folder before it is installed as ``imported``.
+
+    Reads only headers, small JSON files and file bytes (for the SHA-256): no network, no model run. The report lists
+    every problem found, the SHA-256 of each weight and tokenizer file, and a decision: ``refuse`` (a licence or
+    structure problem), ``ask`` (the licence needs the owner) or ``ok``. ``ok`` only means the folder may be measured;
+    the evaluation and bench decide promotion (``finetune_voice.promotion``). ``claim`` carries ``licence``, optional
+    ``gated`` and the ``language`` token the ear is meant to use (``en`` for Roman output, ``hi`` for Devanagari).
+    """
+    folder = Path(folder)
+    problems: list[str] = []
+    licence = licence_verdict(claim.get("licence"), bool(claim.get("gated")))
+    if licence["verdict"] == "refuse":
+        problems.append(licence["reason"])
+    report: dict[str, Any] = {"licence": licence, "dims": None, "files": {}, "problems": problems}
+    try:
+        ckpt = Checkpoint(folder)
+    except (MergeRefused, OSError, ValueError, KeyError) as error:
+        problems.append(f"checkpoint unreadable: {error}")
+        report["decision"] = "refuse"
+        return report
+    cfg = ckpt.config
+    dims = {k: cfg.get(k) for k in ARCH_KEYS}
+    report["dims"] = dims
+    if cfg.get("model_type") != "whisper":
+        problems.append(f"model_type is {cfg.get('model_type')!r}, a Whisper checkpoint is needed")
+    for key in ARCH_KEYS[1:]:
+        if not isinstance(dims[key], int) or dims[key] <= 0:
+            problems.append(f"config {key} is missing or not a positive number")
+    embed = ckpt.shapes().get("model.decoder.embed_tokens.weight")
+    if embed is not None and (len(embed) != 2 or embed[0] != dims["vocab_size"] or embed[1] != dims["d_model"]):
+        problems.append(f"decoder embedding shape {embed} does not match vocab_size/d_model")
+    if base is not None:
+        try:
+            base_ckpt = Checkpoint(Path(base))
+        except (MergeRefused, OSError, ValueError, KeyError) as error:
+            problems.append(f"base unreadable: {error}")
+        else:
+            for key in ARCH_KEYS:
+                if base_ckpt.config.get(key) != cfg.get(key):
+                    problems.append(f"config {key} is {cfg.get(key)!r}, base has {base_ckpt.config.get(key)!r}")
+                    break
+    vocab = load_vocabulary(folder)
+    if not vocab and not (folder / "tokenizer.json").is_file():
+        problems.append("no tokenizer (vocab.json or tokenizer.json)")
+    wanted = f"<|{str(claim.get('language') or 'en').lower()}|>"
+    if wanted not in LANGUAGE_TOKENS:
+        problems.append(f"language token {wanted} is not one FRIDAY uses (<|en|> or <|hi|>)")
+    elif vocab and wanted not in vocab:
+        problems.append(f"language token {wanted} is not in the vocabulary")
+    extra = ("vocab.json", "added_tokens.json", "tokenizer.json", "config.json")
+    names = [p.name for p in ckpt.files] + [n for n in extra if (folder / n).is_file()]
+    report["files"] = {n: sha256_file(folder / n) for n in sorted(set(names))}
+    want_hashes = claim.get("sha256")
+    if isinstance(want_hashes, Mapping):
+        for name, digest in want_hashes.items():
+            if report["files"].get(name) != str(digest).lower():
+                problems.append(f"{name}: SHA-256 does not match the recorded value")
+    report["decision"] = "refuse" if problems else ("ask" if licence["verdict"] == "ask" else "ok")
+    return report

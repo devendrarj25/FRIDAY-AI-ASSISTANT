@@ -11,8 +11,9 @@ import {
 import {
   ENGINE_MODE_PICKS,
   modeSummary,
-  sanitizeEngineMode,
+  stageMode,
   type EngineMode,
+  type VoiceStage,
 } from "@/lib/friday/voice-engine/voice-mode";
 import { modeRows, type ModeRow } from "@/lib/friday/voice-engine/voice-choices";
 import type { VoiceModeState } from "@/lib/friday/use-voice-mode-status";
@@ -35,9 +36,10 @@ const ROW_TONE: Record<
 };
 
 /**
- * Settings > Voice: where speech may be heard and spoken (Auto, Local, Cloud, Hybrid) and the live state of every
- * ear and voice behind it. The mode is stored in `voice.engineMode`; it only narrows what the cloud gates already
- * allow, and privacy mode and sensitive lines stay on this PC in every mode. A row says Missing only when a file or
+ * Settings > Voice: where speech may be heard and where it may be spoken (Auto, Local, Cloud, Hybrid, one choice for
+ * each stage) and the live state of every ear and voice behind them. The modes are stored in `voice.earMode` and
+ * `voice.speakerMode`; each only narrows what the cloud gates already allow, and privacy mode and sensitive lines
+ * stay on this PC in every mode, with the reason shown. A row says Missing only when a file or
  * package is really not there, and Blocked carries the plain reason.
  */
 export function VoiceModePicker({
@@ -50,31 +52,46 @@ export function VoiceModePicker({
   onChanged: () => void;
 }) {
   const prefs = usePreferences();
-  const mode = sanitizeEngineMode(prefs.voice.engineMode);
+  const earMode = stageMode(prefs.voice, "ear");
+  const speakerMode = stageMode(prefs.voice, "speaker");
   const rows = state.phase === "ready" ? modeRows(state.status, prefs.voice) : [];
 
-  const pick = (next: EngineMode) => {
+  const pick = (stage: VoiceStage, next: EngineMode) => {
     preferences.setVoice({
-      engineMode: next,
+      ...(stage === "ear" ? { earMode: next } : { speakerMode: next }),
       cloudVoice: cloudPrefsForMode(sanitizeCloudPrefs(prefs.voice.cloudVoice), next),
     });
     onChanged();
   };
 
+  const stayed = state.phase === "ready" ? state.status.stayedLocal : undefined;
+
   return (
     <section aria-label="Voice mode" className="space-y-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0">
-          <p className="label-xs text-muted-foreground">Voice mode</p>
-          <p className="text-meta-sm text-muted-foreground">{modeSummary(mode)}</p>
+      {(
+        [
+          ["ear", "Listening", earMode],
+          ["speaker", "Speaking", speakerMode],
+        ] as const
+      ).map(([stage, title, value]) => (
+        <div key={stage} className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <p className="label-xs text-muted-foreground">{title} mode</p>
+            <p className="text-meta-sm text-muted-foreground">{modeSummary(value)}</p>
+            {stayed?.[stage] ? (
+              <p role="status" className="text-meta-sm text-warning">
+                {stayed[stage]}
+              </p>
+            ) : null}
+          </div>
+          <SegmentedControl
+            label={`${title} mode`}
+            value={value}
+            options={ENGINE_MODE_PICKS.map((id) => ({ id, label: MODE_LABEL[id] }))}
+            onChange={(next) => pick(stage, next)}
+          />
         </div>
-        <SegmentedControl
-          label="Voice mode"
-          value={mode}
-          options={ENGINE_MODE_PICKS.map((id) => ({ id, label: MODE_LABEL[id] }))}
-          onChange={pick}
-        />
-      </div>
+      ))}
 
       {state.phase === "loading" ? (
         <LoadingState label="Reading the ears and voices…" rows={2} />

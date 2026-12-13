@@ -536,7 +536,7 @@ describe("python requirement set", () => {
     expect(caps).not.toMatch(/^torch/m);
     expect(caps).not.toMatch(/^piper-tts/m);
     expect(caps).not.toMatch(/^kokoro-onnx/m);
-    expect(caps).toMatch(/^sherpa-onnx>=2\.0\.3$/m);
+    expect(caps).toMatch(/^sherpa-onnx>=2\.0\.4$/m);
     expect(caps).not.toMatch(/^pymupdf/m);
     expect(caps).not.toMatch(/^silero-vad/m);
     expect(caps).not.toMatch(/^vosk/m);

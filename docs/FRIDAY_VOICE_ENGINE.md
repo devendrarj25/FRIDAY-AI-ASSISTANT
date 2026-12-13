@@ -214,6 +214,23 @@ Kokoro stays a not-planned install row (`electron/voice-weights.cjs`: no working
 
 Research record (2026-12-12; no page was fetched in this session, so these are UNVERIFIED and are not sources): a per-product local, cloud or hybrid switch with the local engine as the default and the cloud as an explicit, gated second reading is the pattern the router and the cloud-voice gate already follow here (ADOPT, one switch over the existing gates, not a second router). A confidence-triggered cloud retry for hard clips (ADAPT: the trigger is the local ear's own score and the privacy check on its text, never a guess about audio). Sending every clip to the cloud first in Cloud mode with no local safety net (REJECT: one failed call would leave the owner without a voice). A new cloud-ear dependency (REJECT: none added).
 
+### Voice mode per stage and the cloud lanes (2026-12-13; Linux unit tests and source contracts only, UNVERIFIED on Windows, the packaged app, a real microphone and any live cloud account)
+
+The one word `voice.engineMode` became two: `voice.earMode` (listening) and `voice.speakerMode` (speaking), each Auto, Local, Cloud or Hybrid with the same meaning as the table above. `engineMode` stays in the file only as the starting value: a stage with no word of its own reads it (`stageMode` in `voice-mode.ts` and `voice-mode.cjs`), and the store copies it into both stages once for an install saved before the split (`preferences.ts`). Settings > Voice shows a Listening and a Speaking choice (new rows from the existing `SegmentedControl`, no new token). Callers: the ear reads `earMode` (`stt.cjs` route, the Sarvam stream `stt` kind, the cloud ear gate in `main.cjs`, live captions in `assistant-mode.ts`); the voice reads `speakerMode` (`ttsEnginePlan`, the local-first clip order, cloud speech, `voice-cloud.cjs` `gate(provider, stage)`).
+
+Stayed local, shown. Privacy mode, SENSITIVE text and Local each give a visible note instead of a silent switch: `stayed local, privacy mode`, `stayed local, sensitive`, `stayed local, voice mode is Local` (`STAYED_LOCAL_NOTE`, same words in both implementations). A refused cloud speech call carries `stayedLocal`, a Hybrid clip whose local words are SENSITIVE is returned marked `stayedLocal` (same object, never uploaded), `decide(stage, text)` in the main process gives the per-line verdict, and `voice:mode-status` reports the per-stage note for the page.
+
+Lanes in the mode status (`CLOUD_LANES`): ears OpenAI, Groq, Sarvam, Azure Speech (listed, not connected: no speech-to-text request is built for it here); voices Sarvam, Azure Speech; and four hidden-until-proven lanes with `unverified: true`, `connected: false` and no credential id: Google Chirp 3 HD, ElevenLabs, Deepgram, Cloudflare Workers AI Whisper. They sit in `PAID_PROVIDERS` and in the router table with `costProof: "none"`, so they stay hidden until paid access is on, and even then they read "not connected here yet" and are closed. Azure F0 is the only lane shown with paid access off (official recurring free allowance). Groq is free only when its router row gets an official or cached proof; none is recorded. Keys come only through `hasCloudKey` (the credential store); `voice-mode.cjs` never reads a key.
+
+Research record (2026-12-13; only the Sarvam page below was fetched this session, the rest come from the 2026-12-12 research plan and are UNVERIFIED):
+- Groq Whisper (console speech-to-text page): ADAPT as a fallback ear behind Sarvam and Azure; no free-plan proof, so hidden until paid access; Hinglish script unpredictable, script policy runs after it.
+- Azure Speech F0: ADOPT (exists); speech-to-text request not built here, listed as unverified.
+- Google Chirp 3 HD (hi-IN, female voices): ADAPT as a hidden-until-proven voice; needs a Cloud project, free amounts unread.
+- Deepgram Nova-3 (hi): ADAPT, hidden until paid; Aura voices have no Hindi: REJECT.
+- ElevenLabs Scribe and voices: ADAPT, hidden until paid; plan credits, not a free API allowance.
+- Cloudflare Workers AI Whisper: ADAPT, hidden until proven (needs account id and token); its voices have no Hindi: REJECT.
+- Sarvam (fetched 2026-12-13, https://docs.sarvam.ai/api-reference-docs/getting-started/models): the page names Bulbul v4 Flash (latest, 200+ persona voices), Bulbul v3 (stable, 30+ named speakers, API default when `model` is omitted) and Saaras v4 (latest and default speech to text). It gives no exact id strings, no speaker list and no genders, and does not mention bulbul:v2. So the `bulbul:v2` female names (`SARVAM_V2_FEMALE`) and the ids `bulbul:v3` and `bulbul:v4-flash` in `voice-cloud.cjs`, and the `saarika` label on the ear lane in `stt.cjs`, stay UNVERIFIED; re-read the Bulbul model page before release. No new dependency was added.
+
 ## Research log
 
 ADOPT means it is in FRIDAY, ADAPT means the idea is used inside an existing module, REJECT means it is not added. Dates are 2026-11-07.
@@ -1199,7 +1216,7 @@ An Indian-accent natural female voice that fits the stack rules was not found: t
 | Voxtral-Mini-4B-Realtime                                                                                  | REJECT                      | Bound to a GPU                                                                                                                                                                                                                                                                              |
 | Qwen3-ASR                                                                                                 | ADAPT later                 | Needs a Hindi and Hinglish measurement on FRIDAY's own fixtures first                                                                                                                                                                                                                       |
 | TEN VAD                                                                                                   | REJECT                      | Licence is Apache 2.0 with additional conditions, not read to the end                                                                                                                                                                                                                       |
-| sherpa-onnx                                                                                               | ADAPT (Kokoro runtime only) | Apache-2.0 2.0.3, installed by the Python packages step (4), checked by its voice runtimes rows; no Hindi streaming model, so not the live ear                                                                                                                                              |
+| sherpa-onnx                                                                                               | ADAPT (Kokoro runtime only) | Apache-2.0 2.0.4 (floor raised from 2.0.3 on 2026-12-13), installed by the Python packages step (4), checked by its voice runtimes rows; no Hindi streaming model, so not the live ear                                                                                                                                              |
 | LiveKit turn detector                                                                                     | REJECT                      | Licence unread; Smart Turn already covers the job                                                                                                                                                                                                                                           |
 | openWakeWord (the method)                                                                                 | ADAPT, not built            | FRIDAY ships no wake model (transcript matcher only). Pretrained openWakeWord weights are CC-BY-NC-SA 4.0 and English only, so the plan is a small head on the pinned wake embedding trained on synthetic speech and negatives, marked candidate until the owner's recordings pass the gate |
 | English-island error rate for code-switching ([PIER, arXiv 2501.09512](https://arxiv.org/abs/2501.09512)) | ADAPT, not built            | A better Hinglish metric than plain WER                                                                                                                                                                                                                                                     |
@@ -1271,3 +1288,130 @@ A reminder can be said with a due date in Hindi, English or Hinglish; `src/lib/f
 ## The Voice engine panel in the Auto window (2026-12-12; Linux static-render and source tests only, UNVERIFIED on the packaged app)
 
 The Auto window opens a **Voice engine** panel beside the captions, from the "engine" button on the Live captions strip (or "Voice engine" in the HUD tools). It mounts the same component as Settings > Voice (`VoiceAudioPickers`: the mode toggle Auto, Local, Cloud, Hybrid, the live ear and voice rows, the microphone, the speaker, the speech model and the voice engine), so the panel and the page read and write one set of stored keys and cannot disagree. "Fine-tune in Settings" opens Settings > Voice for speed, pitch, wake word, noise and sensitivity. The panel never opens the microphone or speaks; the session owner stays Auto mode, Chat and Manual stay silent, Mute stops the microphone. Rows say Missing only when a file or package is really absent; cloud lanes the billing firewall hides stay hidden and no key is ever shown. **Fix voice** (strip, HUD and Voice diagnostics) shows only while a real, fixable defect is on record, shows "Fixing ..." while a repair runs, and is absent on a clean voice; the language-pack Install all and Repair buttons show only when a pack has something to fetch and carry a stated reason when off. Tests: `core/__tests__/voice-panel.test.ts`. The theme, HUD size and logo are unchanged.
+
+## Ear routing truth, ladders and the needs-script flag (2026-12-13; Linux unit tests only, UNVERIFIED on Windows and on real audio)
+
+**Rule.** The English-only own ears (Ear English, Ear Quick, and the Moonshine package) read a final only for a turn the owner declared English: `kernel/stt.py` `english_final_allowed(language, speech_pref, route)` is true only when `wants_english_stream` holds, `hindi_ear.listen_mode` is `en` and the Hindi ear is not listening first. Hindi, Hinglish (Roman `hi-Latn` or Devanagari), auto, mixed and every other language never reach them, whatever the turn before it was. `kernel/tests/test_stt_ear_routing.py` runs fake ears over every one of those turns (and an auto turn the Hindi ear keeps as Devanagari) and fails if Ear English or Ear Quick is asked; `core/__tests__/voice-engine-router.test.ts` does the same with a fake runner over `earLadderFor` and `walkEarLadder`. No Parakeet v3 pin, row or ladder entry exists (both tests scan for it).
+
+**Ladders (data in `voice-engine-table.ts` `EAR_LADDERS`, rule in `voice-engine-registry.ts` `earLadderFor`).** Hinglish and auto without Devanagari: Apex, then Oriserve Swift CT2, then large-v3-turbo, then Shruti ONNX. Hindi and auto with Devanagari: Hindi ear (IndicConformer), then Vaani, then turbo, then Shruti. English: Parakeet v2, Moonshine, turbo. The cloud lane (`sarvam-codemix-stt`) is last and is added only when the privacy firewall (not SENSITIVE) and the billing firewall (paid or proven-free access on) both allow it. The Hindi ear and Vaani rows stay.
+
+**Naming clash, read this before comparing rows.** Three different engines carry "Swift":
+
+| Label in the app | Engine | Row id | Runner |
+| --- | --- | --- | --- |
+| FRIDAY Ear Swift | Shruti ONNX (`udgamlabs/Shruti-ONNX`) | `shruti-ear` | ONNX Runtime |
+| FRIDAY Ear Hinglish | Oriserve Swift CT2 (`MSpider3/whisper-hindi2hinglish-swift-ct2`, a Whisper-base fine-tune) | `hinglish-ear` | CTranslate2 |
+| FRIDAY Ear Hinglish Pro | Oriserve Apex CT2 (`Oriserve/Whisper-Hindi2Hinglish-Apex`) | `hinglish-ear-pro` | CTranslate2 |
+
+In this document and in the ladder tests "Swift" means the Oriserve Swift CT2 row, and "Shruti" means the row the app labels "FRIDAY Ear Swift". The app label is locked and unchanged.
+
+**Needs-script flag.** Every engine row now carries `needsScript`: `devanagari` (Hindi ear, Vaani, Hindi Backup, IndicConformer), `latin` (Apex, Oriserve Swift CT2, Parakeet v2, Moonshine) or `any` (the Whisper sizes, Trelis, Shruti, Voxtral, Qwen3-ASR, Nemotron, and Sarvam code-mix). Shruti and Nemotron are `any` because their output script was not read (UNVERIFIED). The script policy reads it after the ear.
+
+**Research record (2026-12-13; from the research plan, pages not re-fetched in this step: UNVERIFIED here).**
+
+| Engine | Verdict | One reason |
+| --- | --- | --- |
+| Parakeet-TDT-0.6b-v3 | REJECT for Hindi | 25 European languages, no Hindi; v2 stays English only |
+| Oriserve Prime | REJECT | the Apex card says it supersedes Prime |
+| AI4Bharat Indic-Transcribe / IndicWhisper | REJECT now | gated (HTTP 401), licence and weights unread; recheck when open |
+| distil-whisper, SenseVoice-Small, Vosk Hindi, Shunya zero-stt-hinglish, AssemblyAI, Cartesia, Gnani | REJECT | English only, no Hindi evidence, restrictive or unclear licence, or no public price |
+| Oriserve Swift CT2 | ADAPT | already a row; Roman output, language token `en`; A/B against Apex on the owner's audio is open |
+| Apex | ADOPT | first on the Hinglish ladder; its WER is self-reported |
+| Trelis hinglish-preview | ADAPT | opt-in, mixed script, preview weights |
+
+No new dependency was added.
+
+## Readiness truth, per-file repair and the free-video-memory guard (2026-12-13; Linux unit tests only, UNVERIFIED on Windows, on the RTX 2060 and with real weights)
+
+**One folder per model.** `core/__tests__/voice-pin-folders.test.ts` pins that every folder the registry lists (`electron/voice-weights.cjs` `modelRegistry`, built from `electron/voice-pins.cjs`) is `models/<catalog id>` and that the kernel module which opens the model names that same folder; every `MODEL_DIR` a kernel module opens is a registry model. A model cannot be "installed" in the Doctor and "missing" in the voice.
+
+**Fix now fires only for a real fault.** A not-installed optional on-demand item reads `not installed (optional)` (label "(optional, not installed)") and never lights Fix now, and cloud lanes never appear as gaps. Fix now lights for: a default-set speech file that is missing, short or fails its SHA-256 (`stt-pin-*`, now mapped to the weights step), a package below its floor or a failed runtime probe (`engine`, `stt-worker`), and an **installed tier that fails its pin or does not open**. That last case is new: the row carries `installed: true` (`voice-weights.cjs` pin, self-test and helper rows), `isOptionalProbe` (`src/lib/friday/voice-readiness.ts`) no longer hides it, the plan runs the per-model repair (`tts-weights` with the catalog id), and the Doctor report prints it as FAIL instead of OPTIONAL. Tests: `voice-readiness.test.ts`.
+
+**Per-file repair with progress and cancel.** The weights step audits the folder against its pin, removes only the files that fail it, and names each one (`Repairing model.bin (1 of 2)`, `ensureSttWeights`) through the repair's progress line. `voice:repair-cancel` (`cancelVoiceRepair`) aborts the running repair: the signal reaches the downloader, the steps after it are skipped as `cancelled`, and the read-only check still runs. Whether the downloader skips files already good is its own rule and is unverified here.
+
+**Free-video-memory guard.** Selection stays on the card's TOTAL memory. At load time only, `open_whisper` (`kernel/stt.py` `cuda_load_plan`) reads FREE memory (`free_vram_gb`: one `nvidia-smi` query, no NVML package added) and requires free >= ear size + 0.5 GB, else steps down in order: the same ear at int8_float16, the smaller ear on the card, the CPU at int8; an unknown reading keeps the plan. Ear sizes (`EAR_VRAM_GB`) are estimates, not measurements. Tested with a fake NVML in `kernel/tests/test_stt_vram_guard.py`.
+
+| Record 2026-12-13 | Verdict | Reason |
+| --- | --- | --- |
+| sherpa-onnx floor 2.0.3 to 2.0.4 | ADOPT | PyPI JSON read the same day: 2.0.4 (2026-12-09, Apache-2.0) lists win_amd64 wheels for cp311 to cp315; `kernel/requirements-capabilities.txt` and its two contract tests moved with it; not run on Windows |
+| pynvml / NVML package | REJECT | `nvidia-smi` is already the card reader of the desktop and `whisper_ears.gpu_vram_gb`; no new dependency |
+| ONNX Runtime CUDA `arena_extend_strategy` cap | NOT BUILT | the provider lists are plain strings in `ort_providers` and the Hindi ear tests pin that shape; recorded for Next priorities, unverified |
+| llama-server `--sleep-idle-seconds` and a fit margin of at least the ear size | NOT BUILT | the plan names them; flag spelling is unchecked against the installed build; needs the owner's yes to record in `FRIDAY_STATE.md` |
+
+
+## Roman Hinglish speaking front end: lexicon first, fractions, places and number twins (2026-12-13; Linux unit tests only, UNVERIFIED on Windows and by ear)
+
+What was built (`kernel/voice_text_frontend.py`, `kernel/tts_frontend.py`; tests `kernel/tests/test_hinglish_frontend_twin.py`, `core/__tests__/voice-hinglish-frontend-twin.test.ts`, fixture `core/fixtures/voice-eval/hinglish-frontend-vectors.json`):
+
+- The chain is unchanged and pinned: Supertonic 3 (female style from F1 to F5) behind the Roman-to-Devanagari front end, then Kokoro `hf_alpha` / `hf_beta` (probe-gated), then SAPI. Hindi words reach the engine as Devanagari, English words stay Latin.
+- Lexicon first: `lexicon_spelling` asks the hand-checked table, then `config/hinglish-lexicon.json` (the words both languages use: `to` and `toh` are तो, `main` is मैं, `mein` is में, `hai` is है, `hain` is हैं, `ka` / `ki` / `ke`), then the front end's own place names, and only then Lekhani. `kal delhi jaana hai` is read as `कल दिल्ली जाना है`; `Delhi` inside an English sentence stays Latin.
+- New spellings: `sava`, `saadhe` / `sadhe`, `paune`, `dedh`, `dhai`, `paise`, `paisa`, `rupaye`. They count as Roman Hindi, so `sava do baje` and `dedh ghanta` no longer reach the voice in Latin letters.
+- Numbers: Indian grouping (`10,01,420`, `4,04,00,000`), rupees with paise and the digit-by-digit reading from 10**9 up are pinned. The Python `say_number` and the TypeScript `hindiNumber` / `englishNumber` read one shared fixture and agree on every row up to 99 crore. Above 10**9 the kernel reads the digits one by one and the renderer leaves the digits, on purpose: neither invents a word number.
+- The 100-word fixture holds 100 distinct lexicon words; Python (`curated_devanagari`) and TypeScript (`fixScript`) write each one the same way. Four words are spelled apart on purpose and pinned: `kaha` (कहा, "said", not कहाँ), `ye`, `woh` and `wo` (यह and वह for the voice, ये and वो for transcripts).
+- A fuzzed streaming test cuts one Hinglish reply at 300 random places and requires `clauses` to give the same clauses, languages and pauses as `prepare`.
+- The lexicon version field was checked: `config/hinglish-lexicon.json` carries `hinglish-lex-3`, and the kernel (`LEXICON_VERSION`) and the renderer (`lexiconJson.version`) read that one field. No second value (the research notes said 14) exists in the repository; a test pins that both sides read the file.
+
+Research record (2026-12-13; the pages were not fetched again in this step, the rows come from the voice research plan and the existing records above; UNVERIFIED as new reads):
+
+| Item | Verdict | Reason |
+| --- | --- | --- |
+| Supertonic 3, female style F1 to F5 behind the front end | ADOPT (keep first) | Code MIT, weights OpenRAIL-M, never bundled; the upstream repository is archived (2026-09-09), so no upstream fixes. Hindi naturalness, CPU speed and which of F1 to F5 sounds best are UNVERIFIED: the female preset is chosen by ear on the owner's PC. Owner decision still open: keep an archived, use-restricted model as the first voice. |
+| Kokoro `hf_alpha` / `hf_beta` | KEEP (probe-gated) | Apache-2.0 weights; the Hindi voices are graded low; the espeak-ng data stays optional and unbundled. |
+| Windows SAPI | KEEP | Last resort, always present. |
+| Piper `hi_IN` as a second light slot | REJECT | `kernel/tts_hindi_light.py` already fills the small Hindi voice slot; the Piper Hindi voices are CC-BY-NC-SA 4.0 in the records above and the maintained package is GPL, so it could only be an optional separate-process download. No second slot was added. |
+| Indic Parler-TTS as an optional GPU tier | NOT BUILT | Gated, about 3.6 GB, needs torch; recorded for a later owner decision, no code. |
+| Place names in the shared lexicon file | REJECT | Changing `config/hinglish-lexicon.json` would move the pinned table hash; the front end keeps its own small place table instead. |
+
+No new dependency. Next priorities for `FRIDAY_STATE.md` (not edited in this track): choose the female style by ear; decide the archived OpenRAIL-M first voice; grow the place table from the owner's own list through the shared pronunciation map.
+
+## Own-voice clone gate, tuned-ear import and the shared pronunciation map (2026-12-13; Linux unit tests only, UNVERIFIED on Windows, with real audio and with any clone engine)
+
+What exists now, and what does not. Nothing here synthesises a voice; the clone engine itself is NOT BUILT.
+
+| Piece | Where | Rule |
+| --- | --- | --- |
+| Clone consent | `electron/voice-privacy.cjs` (`grantCloneConsent`, `readCloneConsent`, `revokeCloneConsent`) | Separate from the voice-storage consent, which it needs first. Names the owner, scope `own-voice-tts`, says no other person's voice is used. A name only (letters, spaces, dot, dash); an address, number or account is refused. |
+| Clone gate | `kernel/voice_enroll.py` (`clone_plan`, `write_clone_record`, `delete_clone`) | Refuses without that consent, for any other speaker, any celebrity/third-party/url/download key, any reference outside the owner's enrolment folder, any upload/cloud/provider key, and a bad label. The output is only `<ROOT>/models/voice-tuned/vc-<label>-<8 hex>`. The plan has `network: false` and `approvesActions: false`; the record carries the label and an `own-voice:<label>` watermark and no audio path. |
+| Delete on request | `deleteClone(id)`, `revokeCloneConsent()`, "Delete my voice data" | Only a folder named like a clone id that holds its record is removed. Withdrawing consent deletes every clone. |
+| Request builder | `prepareClone({label})` | Builds the gate's request from the owner's own enrolment samples. Reads no audio, opens no network. |
+| Tuned-ear import | `kernel/voice_merge.py` (`licence_verdict`, `inspect_import`) | Licence: Apache, MIT, CC-BY pass; NC, SA, ND, GPL refuse; OpenRAIL, unknown or a gated download ask the owner. Also checks Whisper dims (and the base's, when given), the decoder embedding shape, a tokenizer, the language token (`<|en|>` for Roman output, `<|hi|>`) and records the SHA-256 of weights and tokenizer files (a recorded hash that differs refuses). Headers and bytes only: no network, no model run. |
+| Promotion | `kernel/finetune_voice.py` (`promotion`) | `gate` still keeps an ear that is no worse; `promotion` is stricter: held-out WER must be lower than the base, with the same minimum clips and words. It is written into `result.json` as `promotion` with `reversible: true` (the base folder is never touched). |
+| Shared pronunciation map | `config/voice/pronunciation-map.json`, `text-normalizer.ts`, `voice_text_frontend.py` | One built-in map and its limits for both languages; owner entries win. `prepare(text, lang, pronunciations)` applies it before the lexicon and Lekhani, so an owner can force a spelling (for example a Devanagari form). Parity vectors: `core/fixtures/voice-eval/pronunciation-vectors.json`. The existing Voice-page list is unchanged. |
+
+Records (research from the voice plan; pages were not re-fetched in this step, so each is unverified):
+
+| Item | Decision | Reason |
+| --- | --- | --- |
+| IndicF5 own-voice clone engine | REJECT as default, ADAPT later as an experiment | MIT but gated, needs a reference clip and transcript and Python 3.10. Not built. |
+| Supertonic derive as a "clone" | REJECT | `voice_derive.py` is an int8 quantise recipe, not a clone; the consent gate does not belong there. |
+| Cloud voice cloning | REJECT | Uploads the owner's voice; the gate refuses any upload/cloud key. |
+| Imported tuned ears behind the licence verdict | ADOPT | Reuses the merge tool's allow-list; OpenRAIL/gated go to the owner. |
+| Strict promotion | ADOPT | A tuned or imported ear replaces the base only when it beats it on the frozen held-out set. |
+
+Not wired and needing the owner's yes: an IPC channel and a Settings control for the clone consent, the clone request, the import form and the pronunciation list in this look-locked UI (the data layer and the gates are built). The imported ear's eval-set and bench run, and the readiness levels (`voice-training-readiness`) still decide whether any promoted ear is used. No new dependency.
+
+## Live voice checks: mic test, voice test, ear list and transcript labels (2026-12-13; Linux unit and source tests only, UNVERIFIED on Windows, with a real microphone and on the packaged app)
+
+Audit first. Already built and left as they are: the voice mode picker (Auto, Local, Cloud, Hybrid per stage), the live level meter (`VoiceLevelMeter`, painted from the gate's notifications, no timer), the interim transcript line, the 3 second mic test, the Speak test, the browser `devicechange` watcher on the Voice settings page (and the capture watcher in `voice-audio.ts`), the Stop speaking button, the barge-in rows and the pronunciation list data layer. The local voice style picker (FRIDAY, bright, calm, F1 to F5, M1, M2) already lives in Settings > Voice and is honoured by `voice-library.ts`. Gaps filled now, all from existing tokens and `ui.tsx` components, with no change to the locked look:
+
+| Part | State before | Now |
+| --- | --- | --- |
+| Mic test | transcript and level only | also names the ear that answered (`engine`, `model`), the language it settled on and the real-time factor. RTF is the timed read of the clip divided by the clip length (`MIC_TEST_MS`, 3 s), measured in `assistant-mode.ts`, not taken from a field the worker may not send. A missing field reads "not reported" or "RTF not measured", never a guess. |
+| Voice test | one line, "Voice check." | three fixed lines in `voice-test-plan.ts`: Roman Hinglish, the same sentence in Devanagari, one English line. Each line shows the engine that spoke it (an engine left over from the line before is cleared first), a failed line shows its reason, and the last row shows the Roman-to-Devanagari front end: `ready`, `missing-data` (said in words, Roman Hindi stays as written) or "not reported". Errors have a Retry button. |
+| Front end state | only inside the kernel | `kernel/tts_chain.py` `frontend_state()` goes out as `voiceFrontend` in the voice runtime status, through `neural-voice.cjs` `chainStatus` as `frontend`, to `VoiceModeStatus.local.tts.frontend`. |
+| Ear list | speech size picker only | `VoiceEarList` on Settings > Voice names every ear (Apex, Swift, Large turbo, IndicConformer, Vaani, Trelis, Parakeet v2, Moonshine), the script it writes, whether it is on this PC (model store) and which one is answering (speech worker). Parakeet v2 and Moonshine say they are never asked for Hindi or Hinglish. Cloud ears are not listed: the main process keeps a lane that costs money, or has no proof of a free allowance, out of the status until paid access is on. |
+| Transcript | tag, language and confidence only on tagged lines | a heard line says "hearing" while partial and "heard" when final, its script (Devanagari, Roman, mixed, digits) and its language. FRIDAY's own lines keep their look. |
+
+Research records (read from the repository and the plan of 2026-12-12; no page was fetched in this step, so every external claim is UNVERIFIED here):
+
+| Item | Verdict | Reason |
+| --- | --- | --- |
+| RTF measured as read time over clip time, on the PC | ADOPT | The same definition the ear ladder and bench use; needs no new worker field. |
+| One shared level poller (gate notifications) for the meter | ADOPT (kept) | No new always-on timer. |
+| `devicechange` for hot-plug, never a poll | ADOPT (kept) | PortAudio caches its list; the browser event is the source of truth in the renderer. |
+| Roman view of a Devanagari transcript | NOT BUILT | Needs a Devanagari-to-Roman transliterator; the decision is open (the plan lists it as a next priority). The transcript labels the script it has instead of converting it. |
+| A manual pin of one ear (override of the per-language ladder) | NOT BUILT, needs the owner's yes | Honouring it needs a kernel route pin (`kernel/stt.py`, `electron/stt.cjs`) and a stored key; a control that stored a choice nothing reads would break the live-honesty rule. The list says FRIDAY chooses per turn. |
+| Cloud ears in the picker | KEEP hidden | The billing firewall decides; the list adds nothing of its own. |
+| openWakeWord with a production Friday model, Windows ML and OpenVINO | NEXT PRIORITIES only | No production model exists (pretrained ones are CC BY-NC-SA); Windows ML needs Windows 11 24H2; OpenVINO has no Hindi benchmark. Nothing built. |
+
+No new dependency. Unverified: the mic test ear and RTF on a real microphone and the worker's real `engine` and `model` strings, the voice test on a real speaker (the Devanagari line through the real front end), the ear list on the packaged app, and device hot-plug on Windows.

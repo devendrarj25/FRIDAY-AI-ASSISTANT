@@ -1286,7 +1286,7 @@ function duckOthers(speaking: boolean) {
 /** What the owner's voice engine pick and voice mode allow for this line right now. */
 function ttsPlanNow() {
   const voice = preferences.getSnapshot().voice;
-  const plan = ttsEnginePlan(voice.ttsEngine, voice.engineMode);
+  const plan = ttsEnginePlan(voice.ttsEngine, voice.speakerMode);
   // Privacy mode keeps the voice on this PC whatever is picked.
   return voice.privacyMode === true ? { ...plan, cloud: false } : plan;
 }
@@ -1621,7 +1621,7 @@ async function makeClip(
   const localInfo = localId === "kokoro" ? KOKORO_INFO : TTS_INFO[localId];
   // Hybrid speaks on this PC first and asks the cloud voice only when the local one could not; every other mode
   // keeps the order it always had (the owner's cloud voice first).
-  const localFirst = preferences.getSnapshot().voice.engineMode === "hybrid";
+  const localFirst = preferences.getSnapshot().voice.speakerMode === "hybrid";
   const cloudVoice = () => {
     if (!tuning.cloudClip) return;
     order.push(CLOUD_CLIP_INFO.id);

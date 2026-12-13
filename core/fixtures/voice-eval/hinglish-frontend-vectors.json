@@ -1,0 +1,608 @@
+{
+ "note": "Shared by kernel/tests/test_hinglish_frontend_twin.py and core/__tests__/voice-hinglish-frontend-twin.test.ts: the Python and TypeScript front ends must agree on every row. Words are lexicon-first (config/hinglish-lexicon.json).",
+ "words": [
+  [
+   "aaiye",
+   "आइए"
+  ],
+  [
+   "aao",
+   "आओ"
+  ],
+  [
+   "aapke",
+   "आपके"
+  ],
+  [
+   "aaya",
+   "आया"
+  ],
+  [
+   "ab",
+   "अब"
+  ],
+  [
+   "acha",
+   "अच्छा"
+  ],
+  [
+   "aisa",
+   "ऐसा"
+  ],
+  [
+   "apna",
+   "अपना"
+  ],
+  [
+   "apni",
+   "अपनी"
+  ],
+  [
+   "baarish",
+   "बारिश"
+  ],
+  [
+   "bachche",
+   "बच्चे"
+  ],
+  [
+   "baje",
+   "बजे"
+  ],
+  [
+   "batao",
+   "बताओ"
+  ],
+  [
+   "bhai",
+   "भाई"
+  ],
+  [
+   "bhejne",
+   "भेजने"
+  ],
+  [
+   "bhi",
+   "भी"
+  ],
+  [
+   "boliye",
+   "बोलिए"
+  ],
+  [
+   "chahta",
+   "चाहता"
+  ],
+  [
+   "chai",
+   "चाय"
+  ],
+  [
+   "chalu",
+   "चालू"
+  ],
+  [
+   "dekhne",
+   "देखने"
+  ],
+  [
+   "dene",
+   "देने"
+  ],
+  [
+   "dete",
+   "देते"
+  ],
+  [
+   "dhanyavaad",
+   "धन्यवाद"
+  ],
+  [
+   "dheere",
+   "धीरे"
+  ],
+  [
+   "dikhaiye",
+   "दिखाइए"
+  ],
+  [
+   "dost",
+   "दोस्त"
+  ],
+  [
+   "gayi",
+   "गई"
+  ],
+  [
+   "ghar",
+   "घर"
+  ],
+  [
+   "hamara",
+   "हमारा"
+  ],
+  [
+   "hamesha",
+   "हमेशा"
+  ],
+  [
+   "hogi",
+   "होगी"
+  ],
+  [
+   "hota",
+   "होता"
+  ],
+  [
+   "hu",
+   "हूँ"
+  ],
+  [
+   "humara",
+   "हमारा"
+  ],
+  [
+   "idhar",
+   "इधर"
+  ],
+  [
+   "isi",
+   "इसी"
+  ],
+  [
+   "ja",
+   "जा"
+  ],
+  [
+   "jaana",
+   "जाना"
+  ],
+  [
+   "jaati",
+   "जाती"
+  ],
+  [
+   "jaisi",
+   "जैसी"
+  ],
+  [
+   "jakar",
+   "जाकर"
+  ],
+  [
+   "jao",
+   "जाओ"
+  ],
+  [
+   "jyada",
+   "ज़्यादा"
+  ],
+  [
+   "kaam",
+   "काम"
+  ],
+  [
+   "kabhi",
+   "कभी"
+  ],
+  [
+   "kaisa",
+   "कैसा"
+  ],
+  [
+   "kal",
+   "कल"
+  ],
+  [
+   "karein",
+   "करें"
+  ],
+  [
+   "karo",
+   "करो"
+  ],
+  [
+   "karti",
+   "करती"
+  ],
+  [
+   "kaun",
+   "कौन"
+  ],
+  [
+   "khana",
+   "खाना"
+  ],
+  [
+   "ki",
+   "की"
+  ],
+  [
+   "kitna",
+   "कितना"
+  ],
+  [
+   "ko",
+   "को"
+  ],
+  [
+   "kripya",
+   "कृपया"
+  ],
+  [
+   "kyon",
+   "क्यों"
+  ],
+  [
+   "kyunki",
+   "क्योंकि"
+  ],
+  [
+   "lagao",
+   "लगाओ"
+  ],
+  [
+   "lagte",
+   "लगते"
+  ],
+  [
+   "lena",
+   "लेना"
+  ],
+  [
+   "likho",
+   "लिखो"
+  ],
+  [
+   "mausam",
+   "मौसम"
+  ],
+  [
+   "meri",
+   "मेरी"
+  ],
+  [
+   "milna",
+   "मिलना"
+  ],
+  [
+   "milti",
+   "मिलती"
+  ],
+  [
+   "mujhko",
+   "मुझको"
+  ],
+  [
+   "nahin",
+   "नहीं"
+  ],
+  [
+   "naya",
+   "नया"
+  ],
+  [
+   "ne",
+   "ने"
+  ],
+  [
+   "nhi",
+   "नहीं"
+  ],
+  [
+   "padhna",
+   "पढ़ना"
+  ],
+  [
+   "paise",
+   "पैसे"
+  ],
+  [
+   "pe",
+   "पे"
+  ],
+  [
+   "phir",
+   "फिर"
+  ],
+  [
+   "purani",
+   "पुरानी"
+  ],
+  [
+   "rahe",
+   "रहे"
+  ],
+  [
+   "rakhna",
+   "रखना"
+  ],
+  [
+   "rukiye",
+   "रुकिए"
+  ],
+  [
+   "ruko",
+   "रुको"
+  ],
+  [
+   "sakte",
+   "सकते"
+  ],
+  [
+   "samajh",
+   "समझ"
+  ],
+  [
+   "shukriya",
+   "शुक्रिया"
+  ],
+  [
+   "sochna",
+   "सोचना"
+  ],
+  [
+   "subha",
+   "सुबह"
+  ],
+  [
+   "tabhi",
+   "तभी"
+  ],
+  [
+   "tha",
+   "था"
+  ],
+  [
+   "thik",
+   "ठीक"
+  ],
+  [
+   "thodi",
+   "थोड़ी"
+  ],
+  [
+   "tumhara",
+   "तुम्हारा"
+  ],
+  [
+   "udhar",
+   "उधर"
+  ],
+  [
+   "unki",
+   "उनकी"
+  ],
+  [
+   "uska",
+   "उसका"
+  ],
+  [
+   "usne",
+   "उसने"
+  ],
+  [
+   "vo",
+   "वो"
+  ],
+  [
+   "wala",
+   "वाला"
+  ],
+  [
+   "wali",
+   "वाली"
+  ],
+  [
+   "yahan",
+   "यहाँ"
+  ],
+  [
+   "zaroor",
+   "ज़रूर"
+  ]
+ ],
+ "numbers": [
+  {
+   "n": 0,
+   "hi": "शून्य",
+   "en": "zero"
+  },
+  {
+   "n": 1,
+   "hi": "एक",
+   "en": "one"
+  },
+  {
+   "n": 9,
+   "hi": "नौ",
+   "en": "nine"
+  },
+  {
+   "n": 10,
+   "hi": "दस",
+   "en": "ten"
+  },
+  {
+   "n": 11,
+   "hi": "ग्यारह",
+   "en": "eleven"
+  },
+  {
+   "n": 19,
+   "hi": "उन्नीस",
+   "en": "nineteen"
+  },
+  {
+   "n": 20,
+   "hi": "बीस",
+   "en": "twenty"
+  },
+  {
+   "n": 21,
+   "hi": "इक्कीस",
+   "en": "twenty one"
+  },
+  {
+   "n": 99,
+   "hi": "निन्यानवे",
+   "en": "ninety nine"
+  },
+  {
+   "n": 100,
+   "hi": "एक सौ",
+   "en": "one hundred"
+  },
+  {
+   "n": 101,
+   "hi": "एक सौ एक",
+   "en": "one hundred one"
+  },
+  {
+   "n": 420,
+   "hi": "चार सौ बीस",
+   "en": "four hundred twenty"
+  },
+  {
+   "n": 999,
+   "hi": "नौ सौ निन्यानवे",
+   "en": "nine hundred ninety nine"
+  },
+  {
+   "n": 1000,
+   "hi": "एक हज़ार",
+   "en": "one thousand"
+  },
+  {
+   "n": 1001,
+   "hi": "एक हज़ार एक",
+   "en": "one thousand one"
+  },
+  {
+   "n": 9999,
+   "hi": "नौ हज़ार नौ सौ निन्यानवे",
+   "en": "nine thousand nine hundred ninety nine"
+  },
+  {
+   "n": 10000,
+   "hi": "दस हज़ार",
+   "en": "ten thousand"
+  },
+  {
+   "n": 99999,
+   "hi": "निन्यानवे हज़ार नौ सौ निन्यानवे",
+   "en": "ninety nine thousand nine hundred ninety nine"
+  },
+  {
+   "n": 100000,
+   "hi": "एक लाख",
+   "en": "one lakh"
+  },
+  {
+   "n": 100001,
+   "hi": "एक लाख एक",
+   "en": "one lakh one"
+  },
+  {
+   "n": 1001420,
+   "hi": "दस लाख एक हज़ार चार सौ बीस",
+   "en": "ten lakh one thousand four hundred twenty"
+  },
+  {
+   "n": 1000000,
+   "hi": "दस लाख",
+   "en": "ten lakh"
+  },
+  {
+   "n": 4040000,
+   "hi": "चालीस लाख चालीस हज़ार",
+   "en": "forty lakh forty thousand"
+  },
+  {
+   "n": 40400000,
+   "hi": "चार करोड़ चार लाख",
+   "en": "four crore four lakh"
+  },
+  {
+   "n": 12345678,
+   "hi": "एक करोड़ तेईस लाख पैंतालीस हज़ार छह सौ अठहत्तर",
+   "en": "one crore twenty three lakh forty five thousand six hundred seventy eight"
+  },
+  {
+   "n": 99999999,
+   "hi": "नौ करोड़ निन्यानवे लाख निन्यानवे हज़ार नौ सौ निन्यानवे",
+   "en": "nine crore ninety nine lakh ninety nine thousand nine hundred ninety nine"
+  },
+  {
+   "n": 100000000,
+   "hi": "दस करोड़",
+   "en": "ten crore"
+  },
+  {
+   "n": 404000000,
+   "hi": "चालीस करोड़ चालीस लाख",
+   "en": "forty crore forty lakh"
+  },
+  {
+   "n": 999999999,
+   "hi": "निन्यानवे करोड़ निन्यानवे लाख निन्यानवे हज़ार नौ सौ निन्यानवे",
+   "en": "ninety nine crore ninety nine lakh ninety nine thousand nine hundred ninety nine"
+  }
+ ],
+ "divergences": {
+  "kaha": [
+   "कहाँ",
+   "कहा"
+  ],
+  "ye": [
+   "ये",
+   "यह"
+  ],
+  "woh": [
+   "वो",
+   "वह"
+  ],
+  "wo": [
+   "वो",
+   "वह"
+  ]
+ },
+ "mixed": [
+  [
+   "kal hai",
+   "कल है"
+  ],
+  [
+   "kal hain",
+   "कल हैं"
+  ],
+  [
+   "kal main",
+   "कल मैं"
+  ],
+  [
+   "kal mein",
+   "कल में"
+  ],
+  [
+   "kal to",
+   "कल तो"
+  ],
+  [
+   "kal toh",
+   "कल तो"
+  ],
+  [
+   "kal ka",
+   "कल का"
+  ],
+  [
+   "kal ki",
+   "कल की"
+  ],
+  [
+   "kal ke",
+   "कल के"
+  ]
+ ]
+}

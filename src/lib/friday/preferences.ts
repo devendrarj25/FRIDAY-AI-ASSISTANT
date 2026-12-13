@@ -458,6 +458,10 @@ export type VoicePreferences = {
   cloudVoice: VoiceCloudPrefs;
   /** Where speech may be heard and spoken: auto (default), local, cloud or hybrid (see voice-engine/voice-mode.ts). */
   engineMode: EngineMode;
+  /** Where listening (speech to text) may run: its own mode. An install saved before the split starts from `engineMode`. */
+  earMode: EngineMode;
+  /** Where speaking (text to speech) may run: its own mode. An install saved before the split starts from `engineMode`. */
+  speakerMode: EngineMode;
   /** The local voice style (see `LOCAL_VOICE_STYLES`). Empty means the FRIDAY voice, her own default. */
   localVoiceStyle: LocalVoiceStyle;
   /** Small changes of pace, pitch and volume per clause (a question rises, an apology softens). */
@@ -715,6 +719,8 @@ export const DEFAULT_PREFERENCES: FridayPreferences = {
     noiseSuppression: true,
     ttsEngine: "auto",
     engineMode: ENGINE_MODE_DEFAULT,
+    earMode: ENGINE_MODE_DEFAULT,
+    speakerMode: ENGINE_MODE_DEFAULT,
     speechLang: "hi-IN",
     voiceName: "Microsoft Swara Online (Natural) - Hindi (India)",
     // A soft, warm Indian-girl delivery: slightly slower, slightly brighter.
@@ -859,6 +865,8 @@ function merge(
       noiseSuppression: (patch.voice?.noiseSuppression ?? base.voice.noiseSuppression) !== false,
       ttsEngine: sanitizeTtsEngine(patch.voice?.ttsEngine ?? base.voice.ttsEngine),
       engineMode: sanitizeEngineMode(patch.voice?.engineMode ?? base.voice.engineMode),
+      earMode: sanitizeEngineMode(patch.voice?.earMode ?? base.voice.earMode),
+      speakerMode: sanitizeEngineMode(patch.voice?.speakerMode ?? base.voice.speakerMode),
       sttSize: sanitizeSttSize(patch.voice?.sttSize ?? base.voice.sttSize),
       hinglishEar: sanitizeHinglishEar(patch.voice?.hinglishEar ?? base.voice.hinglishEar),
       streamEngine: sanitizeStreamEngine(patch.voice?.streamEngine ?? base.voice.streamEngine),
@@ -932,6 +940,20 @@ class PreferencesStore {
       const migrated = engineModeFromCloudPrefs(stored.voice.cloudVoice);
       if (migrated !== this.state.voice.engineMode) {
         this.state = merge(this.state, { voice: { engineMode: migrated } as VoicePreferences });
+        this.schedule();
+      }
+    }
+    // An install saved before the ear and the speaker had their own modes starts both from its one mode, once.
+    if (stored?.voice) {
+      const sv = stored.voice as { earMode?: unknown; speakerMode?: unknown };
+      if (sv.earMode === undefined || sv.speakerMode === undefined) {
+        const from = this.state.voice.engineMode;
+        this.state = merge(this.state, {
+          voice: {
+            earMode: sv.earMode === undefined ? from : this.state.voice.earMode,
+            speakerMode: sv.speakerMode === undefined ? from : this.state.voice.speakerMode,
+          } as VoicePreferences,
+        });
         this.schedule();
       }
     }

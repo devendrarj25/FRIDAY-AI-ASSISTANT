@@ -5,11 +5,13 @@ resonance scale per speaker. They test the arithmetic (calibration, matching, re
 not show how well the engine tells real people apart; the engine says so itself (`evidence`).
 """
 
+import json
 import sys
 import time
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -245,3 +247,102 @@ def test_the_owner_embedding_is_the_unit_mean_of_speech_clips_and_absent_without
         raise RuntimeError("no runtime")
 
     assert ve.owner_embedding(clips, embed=broken) is None
+
+
+# ---- own-voice clone gate ----------------------------------------------------------------------------------------
+
+
+def _clone_world(tmp_path):
+    root = tmp_path / "friday"
+    samples = root / "preferences" / "voice-enrollment" / "samples"
+    samples.mkdir(parents=True)
+    (samples / "wake-1-1.wav").write_bytes(b"RIFF")
+    consent = {"speaker": "owner", "ownerName": "Asha Rao", "scope": ve.CLONE_SCOPE, "thirdPartyVoice": False,
+               "notice": 1, "givenAt": 1700000000000}  # fmt: skip
+    request = {"consent": consent, "speaker": "owner", "label": "My voice",
+               "reference": {"speaker": "owner", "files": [str(samples / "wake-1-1.wav")]}}  # fmt: skip
+    return root, request
+
+
+def test_clone_plan_accepts_the_owners_own_voice_and_keeps_every_promise(tmp_path):
+    root, request = _clone_world(tmp_path)
+    plan = ve.clone_plan(root, request)
+    out = Path(plan["output"])
+    assert out.parent == root / "models" / "voice-tuned" and out.name.startswith("vc-my-voice-")
+    assert plan["network"] is False and plan["approvesActions"] is False
+    assert plan["watermark"] == "own-voice:My voice" and plan["owner"] == "Asha Rao"
+    record = json.loads(ve.write_clone_record(plan).read_text(encoding="utf-8"))
+    assert record["watermark"] == "own-voice:My voice" and record["approvesActions"] is False
+    assert "reference" not in record  # no audio path is kept in the record
+    assert ve.delete_clone(root, plan["id"]) is True
+    assert not out.exists() and ve.delete_clone(root, plan["id"]) is False
+
+
+def test_clone_plan_is_refused_without_a_consent_that_names_the_owner(tmp_path):
+    root, request = _clone_world(tmp_path)
+    for broken in (None, {}, {**request["consent"], "scope": "wake"}, {**request["consent"], "ownerName": " "},
+                   {**request["consent"], "speaker": "guest"}, {**request["consent"], "givenAt": 0}):  # fmt: skip
+        with pytest.raises(ve.CloneRefused) as info:
+            ve.clone_plan(root, {**request, "consent": broken})
+        assert info.value.reason == "consent-required"
+    with pytest.raises(ve.CloneRefused) as info:
+        ve.clone_plan(root, {**request, "consent": {**request["consent"], "thirdPartyVoice": True}})
+    assert info.value.reason == "third-party"
+
+
+def test_clone_plan_refuses_any_other_persons_voice_or_reference(tmp_path):
+    root, request = _clone_world(tmp_path)
+    outside = tmp_path / "downloads" / "someone.wav"
+    cases = [
+        {"speaker": "Some Other Person"},
+        {"celebrity": "a famous voice"},
+        {"thirdParty": True},
+        {"reference": {"speaker": "owner", "files": [str(outside)]}},
+        {"reference": {"speaker": "owner", "files": ["https://example.invalid/voice.wav"]}},
+        {"reference": {"speaker": "Someone Else", "files": request["reference"]["files"]}},
+        {"reference": {"speaker": "owner", "files": []}},
+        {"reference": {"speaker": "owner", "files": [str(root / "preferences" / "voice-enrollment" / ".." / "x.wav")]}},
+    ]  # fmt: skip
+    for patch in cases:
+        with pytest.raises(ve.CloneRefused) as info:
+            ve.clone_plan(root, {**request, **patch})
+        assert info.value.reason == "third-party", patch
+
+
+def test_clone_plan_refuses_an_upload_and_a_bad_label(tmp_path):
+    root, request = _clone_world(tmp_path)
+    for key in ("upload", "cloud", "provider"):
+        with pytest.raises(ve.CloneRefused) as info:
+            ve.clone_plan(root, {**request, key: True if key != "provider" else "somewhere"})
+        assert info.value.reason == "upload"
+    for label in ("", "../escape", "x" * 41, None, 7):
+        with pytest.raises(ve.CloneRefused) as info:
+            ve.clone_plan(root, {**request, "label": label})
+        assert info.value.reason == "label"
+
+
+def test_clone_gate_opens_no_network_and_delete_only_removes_a_clone_folder(tmp_path, monkeypatch):
+    import socket
+
+    def blocked(*_a, **_k):
+        raise AssertionError("the clone gate must not open a network connection")
+
+    monkeypatch.setattr(socket, "socket", blocked)
+    monkeypatch.setattr(socket, "create_connection", blocked)
+    monkeypatch.setattr(socket, "getaddrinfo", blocked)
+    root, request = _clone_world(tmp_path)
+    plan = ve.clone_plan(root, request)
+    ve.write_clone_record(plan)
+    keep = root / "models" / "voice-tuned" / "vt-1"
+    keep.mkdir(parents=True)
+    assert ve.delete_clone(root, "vt-1") is False and keep.exists()
+    assert ve.delete_clone(root, "../preferences") is False
+    assert ve.delete_clone(root, plan["id"]) is True
+
+
+def test_a_speaker_match_never_approves_an_action_in_the_clone_plan_or_the_score(tmp_path):
+    root, request = _clone_world(tmp_path)
+    assert ve.clone_plan(root, request)["approvesActions"] is False
+    score = ve.score_clip(None, np.zeros(RATE))
+    keys = [*score, *score["speaker"], *score["wake"]]
+    assert not any("approv" in key.lower() for key in keys)

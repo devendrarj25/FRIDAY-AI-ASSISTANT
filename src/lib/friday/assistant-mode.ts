@@ -54,6 +54,12 @@ import {
 import { LiveWords, livePassDeps } from "./voice-engine/live-words";
 import { tidyTranscript, type TidyChange } from "./voice-engine/transcript-tidy";
 import {
+  SPEAK_TEST_LINES,
+  micTestEarLine,
+  speakTestReport,
+  type SpeakTestResult,
+} from "./voice-engine/voice-test-plan";
+import {
   buildTurnRecord,
   languageMix,
   preferStreamLang,
@@ -2610,7 +2616,9 @@ class AssistantModeStore {
   }
 
   /** Three seconds on the open Auto microphone, then the real transcriber. */
-  async micTest(onLevel?: (level: number) => void): Promise<{ stage: string; line: string }> {
+  async micTest(
+    onLevel?: (level: number) => void,
+  ): Promise<{ stage: string; line: string; ear?: string }> {
     const device = this.state.mic.deviceLabel || "default device";
     const stream = voiceGate.micStream();
     if (!stream) {
@@ -2640,13 +2648,15 @@ class AssistantModeStore {
         this.trace("segment", `mic test: ${verdict.line}`);
         return verdict;
       }
+      const startedAt = Date.now();
       const result = await api.transcribe({
         audioBytes: clip.wav,
         mime: "audio/wav",
         localOnly: true,
         ...(keepUtteranceWavs() ? { keepWav: true } : {}),
       });
-      const verdict = hearingVerdict({
+      const elapsedMs = Date.now() - startedAt;
+      const base = hearingVerdict({
         rms: clip.rms,
         peak: clip.peak,
         transcript: result?.text || "",
@@ -2655,6 +2665,17 @@ class AssistantModeStore {
         deviceLabel: clip.deviceLabel || device,
         contextRate: clip.contextRate,
       });
+      // Which ear answered and how fast: the clip is MIC_TEST_MS long and the read is timed here, so RTF is real.
+      const ear = micTestEarLine({
+        engine: result?.engine,
+        model: result?.audio?.model,
+        language: result?.language || result?.audio?.language,
+        elapsedMs,
+        clipMs: MIC_TEST_MS,
+      });
+      const verdict = result?.ok
+        ? { ...base, line: `${base.line} · ${ear}`, ear }
+        : { ...base, ear };
       this.trace("segment", `mic test: ${verdict.line}`);
       return verdict;
     } catch (error) {
@@ -2671,21 +2692,49 @@ class AssistantModeStore {
     }
   }
 
-  /** One short line through the Auto speech path. Manual and chat stay silent. */
-  async speakTest(): Promise<{ ok: boolean; engine: string; detail: string }> {
+  /**
+   * The voice test through the Auto speech path: one Roman Hinglish line, the same line in Devanagari and one English
+   * line, each with the engine that spoke it, then the state of the Roman-to-Devanagari front end. Manual and chat
+   * stay silent.
+   */
+  async speakTest(): Promise<{
+    ok: boolean;
+    engine: string;
+    detail: string;
+    lines: string[];
+    results: SpeakTestResult[];
+  }> {
     if (!spokenReplyAllowed(this.state.mode, this.state.muted)) {
       const detail = "Speak test runs in Auto mode. Manual and chat stay silent.";
       this.trace("segment", `speak test: ${detail}`);
-      return { ok: false, engine: "none", detail };
+      return { ok: false, engine: "none", detail, lines: [detail], results: [] };
     }
-    await this.playSpoken("Voice check.", this.speechGen);
-    const engine = this.state.tts.engine || "none";
-    const detail =
-      engine === "none"
-        ? this.state.tts.lastError || "no speech engine could speak"
-        : `${engine} spoke`;
+    const results: SpeakTestResult[] = [];
+    for (const line of SPEAK_TEST_LINES) {
+      // A line that no engine speaks must not read as the previous line's engine.
+      this.state.tts = { ...this.state.tts, engine: null, lastError: null };
+      await this.playSpoken(line.text, this.speechGen);
+      const engine = this.state.tts.engine || "none";
+      results.push({
+        line,
+        ok: engine !== "none",
+        engine,
+        detail: engine === "none" ? this.state.tts.lastError || "no speech engine could speak" : "",
+      });
+    }
+    let frontend: string;
+    try {
+      const status = await desktopApi()?.voiceModeStatus?.();
+      frontend = status?.local?.tts?.frontend || "";
+    } catch {
+      frontend = "";
+    }
+    const lines = speakTestReport(results, frontend);
+    const spoke = results.filter((row) => row.ok);
+    const engine = spoke[spoke.length - 1]?.engine || "none";
+    const detail = lines.join(" · ");
     this.trace("segment", `speak test: ${detail}`);
-    return { ok: engine !== "none", engine, detail };
+    return { ok: spoke.length === results.length, engine, detail, lines, results };
   }
 
   /** Counts for the debug report. No audio and no transcript text. */
@@ -8551,7 +8600,7 @@ class AssistantModeStore {
       {
         prefs: cloud,
         keys: this.cloudSpeechKeys,
-        mode: preferences.getSnapshot().voice.engineMode,
+        mode: preferences.getSnapshot().voice.earMode,
         privacyMode: false,
         online: typeof navigator === "undefined" ? true : navigator.onLine !== false,
         // The billing firewall, read now and failing closed: a lane with no free-allowance proof needs paid access.
@@ -8750,7 +8799,7 @@ class AssistantModeStore {
         {
           prefs: cloud,
           keys: this.cloudSpeechKeys,
-          mode: preferences.getSnapshot().voice.engineMode,
+          mode: preferences.getSnapshot().voice.earMode,
           privacyMode: false, // privacy mode already returned above
           online: typeof navigator === "undefined" ? true : navigator.onLine !== false,
           billingAllowsPaid: billingAllowsPaidNow(),
@@ -8932,7 +8981,7 @@ class AssistantModeStore {
           pace: tone.rate,
           prefs: cloud,
           keys: this.cloudSpeechKeys,
-          mode: preferences.getSnapshot().voice.engineMode,
+          mode: preferences.getSnapshot().voice.speakerMode,
           privacyMode: preferences.getSnapshot().voice.privacyMode === true,
           online: typeof navigator === "undefined" ? true : navigator.onLine !== false,
           billingAllowsPaid: billingAllowsPaidNow(),

@@ -24,6 +24,15 @@ const LABELS = {
 const NEEDS = { "stt-weights": "engine" };
 
 let running = null;
+/** The abort handle of the repair that runs now; `cancelVoiceRepair` fires it. */
+let controller = null;
+
+/** Stop the running repair: the file in flight is dropped, every step after it is skipped, and the final check still runs. */
+function cancelVoiceRepair() {
+  if (!running || !controller) return { ok: false, running: false };
+  controller.abort();
+  return { ok: true, running: true };
+}
 
 function plain(error) {
   return String(error?.message || error || "failed")
@@ -37,7 +46,23 @@ function plannedSteps(requested) {
   return MAIN_STEPS.filter((id) => wanted.has(id));
 }
 
-async function runStep(id, request, deps) {
+/** A per-file note of the weights repair as one progress line (the byte progress already flows through the speech sink). */
+function relay(deps, event) {
+  const status = String(event?.status || "");
+  if (!status || !event?.file) return;
+  try {
+    deps.progress?.({
+      stage: "download",
+      model: "",
+      status: status.slice(0, 160),
+      progress: typeof event?.progress === "number" ? Math.round(event.progress) : null,
+    });
+  } catch {
+    /* progress is a view */
+  }
+}
+
+async function runStep(id, request, deps, signal) {
   if (id === "engine") {
     const result = await deps.stt.install({ upgrade: Boolean(request.upgrade) });
     return { ok: Boolean(result?.ok), error: result?.ok ? "" : plain(result?.error) };
@@ -48,7 +73,13 @@ async function runStep(id, request, deps) {
     const result = await deps.neuralVoice.install();
     return { ok: Boolean(result?.ok), error: result?.ok ? "" : plain(result?.error) };
   }
-  const result = await deps.stt.repairWeights(String(request.size || ""));
+  // Per file: the weights step audits the folder against its pin, removes only the bad files and fetches only those,
+  // and tells which file it is on (`electron/voice-weights.cjs` ensureSttWeights). The signal ends it at the file in flight.
+  const result = await deps.stt.repairWeights(
+    String(request.size || ""),
+    (event) => relay(deps, event),
+    signal,
+  );
   return { ok: Boolean(result?.ok), error: result?.ok ? "" : plain(result?.error) };
 }
 
@@ -65,11 +96,18 @@ async function runStep(id, request, deps) {
 function repairVoice(request, deps) {
   // One repair at a time: a second press while one runs joins it instead of starting the installers twice.
   if (running) return running;
+  controller = new AbortController();
+  const { signal } = controller;
   running = (async () => {
     const plan = plannedSteps(request?.steps);
     const failed = new Set();
     const steps = [];
     for (const [index, id] of plan.entries()) {
+      if (signal.aborted) {
+        failed.add(id);
+        steps.push({ id, ok: false, skipped: true, error: "cancelled" });
+        continue;
+      }
       const needs = NEEDS[id];
       if (needs && failed.has(needs)) {
         failed.add(id);
@@ -88,7 +126,7 @@ function repairVoice(request, deps) {
       }
       let result;
       try {
-        result = await runStep(id, request || {}, deps);
+        result = await runStep(id, request || {}, deps, signal);
       } catch (error) {
         result = { ok: false, error: plain(error) };
       }
@@ -102,11 +140,17 @@ function repairVoice(request, deps) {
     } catch (error) {
       check = { ok: false, checks: [], error: plain(error) };
     }
-    return { ok: steps.every((step) => step.ok) && Boolean(check?.ok), steps, check };
+    return {
+      ok: steps.every((step) => step.ok) && Boolean(check?.ok),
+      cancelled: signal.aborted,
+      steps,
+      check,
+    };
   })().finally(() => {
     running = null;
+    controller = null;
   });
   return running;
 }
 
-module.exports = { repairVoice, plannedSteps, MAIN_STEPS };
+module.exports = { repairVoice, cancelVoiceRepair, plannedSteps, MAIN_STEPS };

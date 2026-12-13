@@ -36,6 +36,7 @@ const row = (r: Row): VoiceEngine => {
     flags: [],
     wrapper: null,
     selfTest: false,
+    needsScript: "any",
     blockedBy: "",
     evidence: [],
     ...rest,
@@ -96,6 +97,7 @@ const whisper = (
       repo === "mobiuslabsgmbh/faster-whisper-large-v3-turbo"
         ? "dropbox-dash/faster-whisper-large-v3-turbo"
         : repo,
+    needsScript: "any",
     languages: L(hindi, "yes", "unverified"),
     code: WHISPER_CODE,
     weights: "MIT",
@@ -207,6 +209,7 @@ export const VOICE_ENGINE_TABLE: VoiceEngine[] = [
   ),
   row({
     id: "hindi-ear",
+    needsScript: "devanagari",
     label: "FRIDAY Ear Hindi (int8)",
     role: "stt",
     repo: "OpenVoiceOS/ai4bharat-indicconformer-hi-onnx",
@@ -229,6 +232,7 @@ export const VOICE_ENGINE_TABLE: VoiceEngine[] = [
   }),
   row({
     id: "hinglish-ear",
+    needsScript: "latin",
     label: "FRIDAY Ear Hinglish (Roman letters)",
     role: "stt",
     repo: "MSpider3/whisper-hindi2hinglish-swift-ct2",
@@ -247,6 +251,7 @@ export const VOICE_ENGINE_TABLE: VoiceEngine[] = [
   }),
   row({
     id: "hindi-fallback-ear",
+    needsScript: "devanagari",
     label: "FRIDAY Ear Hindi Backup",
     role: "stt",
     repo: "collabora/faster-whisper-small-hindi",
@@ -265,6 +270,7 @@ export const VOICE_ENGINE_TABLE: VoiceEngine[] = [
   }),
   row({
     id: "hindi-vaani-ear",
+    needsScript: "devanagari",
     label: "FRIDAY Ear Hindi Large (candidate)",
     role: "stt",
     repo: "bjollans/whisper-large-v3-vaani-hindi-ct2",
@@ -301,6 +307,7 @@ export const VOICE_ENGINE_TABLE: VoiceEngine[] = [
   }),
   row({
     id: "stream-ear-nemotron",
+    needsScript: "any",
     label: "FRIDAY Ear Live (int8)",
     role: "stt",
     repo: "soniqo/Nemotron-3.5-ASR-Streaming-Multilingual-0.6B-ONNX-INT8",
@@ -332,6 +339,7 @@ export const VOICE_ENGINE_TABLE: VoiceEngine[] = [
   }),
   row({
     id: "hinglish-ear-trelis",
+    needsScript: "any",
     label: "FRIDAY Ear Hinglish Large (mixed script, int8)",
     role: "stt",
     repo: "nikh360pro/capsbro-hinglish-ct2",
@@ -370,6 +378,7 @@ export const VOICE_ENGINE_TABLE: VoiceEngine[] = [
   }),
   row({
     id: "hinglish-ear-pro",
+    needsScript: "latin",
     label: "FRIDAY Ear Hinglish Pro (Roman letters, int8)",
     role: "stt",
     repo: "Oriserve/Whisper-Hindi2Hinglish-Apex",
@@ -395,6 +404,7 @@ export const VOICE_ENGINE_TABLE: VoiceEngine[] = [
   }),
   row({
     id: "parakeet-ear",
+    needsScript: "latin",
     label: "FRIDAY Ear English (int8)",
     role: "stt",
     repo: "istupakov/parakeet-tdt-0.6b-v2-onnx",
@@ -417,6 +427,7 @@ export const VOICE_ENGINE_TABLE: VoiceEngine[] = [
   }),
   row({
     id: "shruti-ear",
+    needsScript: "any",
     label: "FRIDAY Ear Swift",
     role: "stt",
     repo: "udgamlabs/Shruti-ONNX",
@@ -437,6 +448,7 @@ export const VOICE_ENGINE_TABLE: VoiceEngine[] = [
   }),
   row({
     id: "moonshine-ear",
+    needsScript: "latin",
     label: "FRIDAY Ear Quick",
     role: "stt",
     repo: "moonshine-ai/moonshine",
@@ -457,6 +469,7 @@ export const VOICE_ENGINE_TABLE: VoiceEngine[] = [
   }),
   row({
     id: "moonshine-ear-vocab",
+    needsScript: "latin",
     label: "FRIDAY Ear Quick Vocabulary",
     role: "stt",
     repo: "moonshine-ai/moonshine-tiny",
@@ -477,6 +490,7 @@ export const VOICE_ENGINE_TABLE: VoiceEngine[] = [
   }),
   row({
     id: "voxtral-mini-4b-realtime-gguf",
+    needsScript: "any",
     label: "Voxtral Mini 4B Realtime (GGUF, the only streaming Hindi speech recogniser found)",
     role: "stt",
     repo: "ggml-org/Voxtral-Mini-4B-Realtime-2602-GGUF",
@@ -502,6 +516,7 @@ export const VOICE_ENGINE_TABLE: VoiceEngine[] = [
   }),
   row({
     id: "qwen3-asr-0.6b-gguf",
+    needsScript: "any",
     label: "Qwen3-ASR 0.6B (GGUF, 30 languages incl. Hindi)",
     role: "stt",
     repo: "ggml-org/Qwen3-ASR-0.6B-GGUF",
@@ -522,6 +537,7 @@ export const VOICE_ENGINE_TABLE: VoiceEngine[] = [
   }),
   row({
     id: "qwen3-asr-1.7b-gguf",
+    needsScript: "any",
     label: "Qwen3-ASR 1.7B (GGUF, 30 languages incl. Hindi)",
     role: "stt",
     repo: "ggml-org/Qwen3-ASR-1.7B-GGUF",
@@ -539,6 +555,7 @@ export const VOICE_ENGINE_TABLE: VoiceEngine[] = [
   }),
   row({
     id: "indicconformer-600m-multilingual",
+    needsScript: "devanagari",
     label: "AI4Bharat IndicConformer 600M multilingual (22 Indic languages)",
     role: "stt",
     repo: "ai4bharat/indic-conformer-600m-multilingual",
@@ -555,7 +572,29 @@ export const VOICE_ENGINE_TABLE: VoiceEngine[] = [
     evidence: [HF("ai4bharat/indic-conformer-600m-multilingual", "gated: auto")],
   }),
   row({
+    id: "sarvam-codemix-stt",
+    needsScript: "any",
+    label: "Sarvam Saaras code-mix (cloud speech to text)",
+    role: "stt",
+    languages: L("yes", "yes", "yes"),
+    code: "proprietary service",
+    weights: "hosted by the provider",
+    runtime: "cloud",
+    torchFree: true,
+    streaming: true,
+    status: "candidate-runtime-missing",
+    lat: "cloud",
+    wrapper: "electron/sarvam-stream.cjs",
+    selfTest: false,
+    blockedBy:
+      "a cloud lane, never a local engine: electron/voice-cloud.cjs calls it from the main process only when the privacy firewall (not SENSITIVE) and the billing firewall (paid access on) both allow it; output script follows the speech (code-mix), so the script policy runs after it",
+    evidence: [
+      "docs read 2026-11-08 and 2026-11-27 (see voice-provider-router.ts); the model id and Hinglish accuracy are unverified on a live account",
+    ],
+  }),
+  row({
     id: "moonshine-en",
+    needsScript: "latin",
     label: "Moonshine tiny streaming (English partials, moonshine-voice package)",
     role: "stt",
     languages: L("no", "yes", "no"),
@@ -1098,4 +1137,19 @@ export const VOICE_CHAINS: Partial<Record<VoiceRole, Partial<Record<VoiceLang, s
     hinglish: ["denoise-dpdfnet", "denoise-gtcrn", "rnnoise"],
   },
   punct: { hi: ["hindi-punct"], en: ["hindi-punct"], hinglish: ["hindi-punct"] },
+};
+
+/** The id of the cloud ear that closes every ladder, taken only when both firewalls allow it. */
+export const EAR_CLOUD_LANE = "sarvam-codemix-stt";
+
+/**
+ * The ears a final reading may try per language, best first (the cloud lane is added by `earLadderFor`). Hindi and
+ * Hinglish ladders hold no English-only ear (Parakeet v2, Moonshine): their rows say Hindi "no". Naming: `hinglish-ear-pro`
+ * is the Oriserve Apex CT2 ear, `hinglish-ear` the Oriserve Swift CT2 ear, `shruti-ear` the Shruti ONNX ear that the
+ * app labels "FRIDAY Ear Swift" (a different engine from the Oriserve Swift).
+ */
+export const EAR_LADDERS: Record<VoiceLang, readonly string[]> = {
+  hi: ["hindi-ear", "hindi-vaani-ear", "faster-whisper-large-v3-turbo", "shruti-ear"],
+  hinglish: ["hinglish-ear-pro", "hinglish-ear", "faster-whisper-large-v3-turbo", "shruti-ear"],
+  en: ["parakeet-ear", "moonshine-ear", "moonshine-en", "faster-whisper-large-v3-turbo"],
 };

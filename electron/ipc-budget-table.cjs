@@ -572,6 +572,7 @@ const CHANNEL_CLASS = Object.freeze({
   "voice-privacy:status": "quick",
   "voice:remove": "quick",
   "voice:repair": "long-job",
+  "voice:repair-cancel": "quick",
   "voice:restore": "quick",
   "voice:score-turn": "quick",
   "voice:stt-install": "long-job",

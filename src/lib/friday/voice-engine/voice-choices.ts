@@ -265,12 +265,14 @@ export function modeRows(
     });
   }
   for (const lane of status.lanes || []) {
+    const detail = lane.state === "ready" ? "Allowed and a key is saved" : lane.why || "Blocked";
     rows.push({
-      id: `cloud-${lane.id}`,
+      id: `cloud-${lane.id}${lane.stage ? `-${lane.stage}` : ""}`,
       label: `${lane.label} (cloud)`,
       group: "cloud",
       state: lane.state === "ready" ? "ready" : "blocked",
-      detail: lane.state === "ready" ? "Allowed and a key is saved" : lane.why || "Blocked",
+      detail:
+        lane.unverified === true && !/unverified/.test(detail) ? `${detail} (unverified)` : detail,
     });
   }
   return rows;
@@ -289,7 +291,15 @@ export type VoiceModeStatusLike = {
     tts?: {
       chain: Array<{ id: string; state: string; role: string }>;
       hindiLight: { ready: boolean } | null;
+      frontend?: string;
     } | null;
   };
-  lanes?: Array<{ id: string; label: string; state: "ready" | "blocked"; why: string }>;
+  lanes?: Array<{
+    id: string;
+    label: string;
+    state: "ready" | "blocked";
+    why: string;
+    stage?: "ear" | "speaker";
+    unverified?: boolean;
+  }>;
 };

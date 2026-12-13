@@ -810,7 +810,7 @@ async function startWorker() {
   }
 }
 
-async function prepareWeights(model, onEvent) {
+async function prepareWeights(model, onEvent, signal) {
   // Weights the build already downloaded are being moved into this root: wait
   // for that instead of fetching the same model a second time.
   await require("./staged-assets.cjs").whenIdle();
@@ -820,6 +820,7 @@ async function prepareWeights(model, onEvent) {
     downloadModel: require("./model-download.cjs").downloadModel,
     verify: "size",
     onEvent,
+    ...(signal ? { signal } : {}),
   });
 }
 
@@ -2111,15 +2112,20 @@ async function probePackages(py) {
  * The repair of the speech weights: the size the owner chose (or Auto's pick) is made ready, awaited, with real progress
  * through the same sink as every other speech download. A size that is on disk and whole needs no download. Never throws.
  */
-async function repairWeights(size, onEvent) {
+async function repairWeights(size, onEvent, signal) {
   try {
     const voiceInstall = require("./voice-install.cjs");
     const wanted = MODELS.includes(size)
       ? size
       : voiceInstall.bootModel({ requested: "auto", ...cachedSizes() }).model;
     noteSizeAsked(wanted);
-    const report = onEvent || downloadReporter(wanted, `Downloading speech model ${wanted}`);
-    const prepared = await prepareWeights(wanted, report);
+    const bytes = downloadReporter(wanted, `Downloading speech model ${wanted}`);
+    // Byte progress goes to the speech sink; a per-file note (`event.file`) also goes to the caller's own line.
+    const report = (event) => {
+      bytes(event);
+      if (event?.file) onEvent?.(event);
+    };
+    const prepared = await prepareWeights(wanted, report, signal);
     if (!prepared.ok) {
       reportProgress({
         stage: "failed",
@@ -2433,8 +2439,13 @@ async function hybridUpgrade(req, heard, file, asLocalOnly) {
   const voiceMode = require("./voice-mode.cjs");
   if (!voiceMode.isHardClip(heard)) return heard;
   try {
-    if (require("./privacy-firewall.cjs").classify(String(heard.text || "")).level === "sensitive")
+    if (
+      require("./privacy-firewall.cjs").classify(String(heard.text || "")).level === "sensitive"
+    ) {
+      // Shown, not silent: the answer says it stayed on this PC and why (the same object, so callers keep it).
+      heard.stayedLocal = voiceMode.STAYED_LOCAL_NOTE.sensitive;
       return heard;
+    }
   } catch {
     return heard;
   }

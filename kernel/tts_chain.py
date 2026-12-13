@@ -80,6 +80,14 @@ def plan(supertonic_ready: bool) -> list[dict]:
     ]
 
 
+def frontend_state() -> str:
+    """``ready`` or ``missing-data``: whether the Roman-to-Devanagari front end has its data. Never raises."""
+    try:
+        return str(voice_text_frontend.status().get("frontend") or voice_text_frontend.STATE_MISSING)
+    except Exception:  # noqa: BLE001 - a status read must never break the voice status
+        return "missing-data"
+
+
 def supertonic_text(text: str, lang: str = "") -> str:
     """The text Supertonic should read: Roman Hindi words in Devanagari (English words, digits handled by the
     Supertonic clause front-end as before). The text as written when the switch is off, the Lekhani data is missing,

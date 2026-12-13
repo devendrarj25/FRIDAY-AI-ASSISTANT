@@ -96,6 +96,113 @@ describe("optional parts are never faults", () => {
   });
 });
 
+describe("Fix now lights only for a real fault of what is needed or installed", () => {
+  const weights = require_("../../electron/voice-weights.cjs") as {
+    pinSelfTests: (root: string, deps: Record<string, unknown>) => Promise<ReadinessProbe[]>;
+    helperPinChecks: (root: string, deps: Record<string, unknown>) => ReadinessProbe[];
+    EXTRA_MODELS: Array<{ catalogId: string; repo: string }>;
+  };
+  const pins = require_("../../electron/voice-pins.cjs") as { SELF_TESTS: Record<string, unknown> };
+  const root = join("fixture", "friday-root");
+  const testable = weights.EXTRA_MODELS.filter((row) => pins.SELF_TESTS[row.repo]);
+
+  it("an optional on-demand model that is not installed reads not installed (optional) and never lights Fix now", async () => {
+    const rows = await weights.pinSelfTests(root, { exists: () => false });
+    expect(rows.length).toBeGreaterThanOrEqual(testable.length);
+    const extras = rows.filter((row) => row.id.startsWith("optional-"));
+    expect(extras.length).toBeGreaterThan(0);
+    for (const row of extras) {
+      expect(row.label).toMatch(/optional, not installed/);
+      expect(row.detail).toMatch(/^not installed|optional/);
+      expect(row.ok).toBe(true);
+    }
+    const assessed = assessVoice(rows);
+    expect(assessed.clean).toBe(true);
+    expect(assessed.fixable).toEqual([]);
+    expect(planRepair(assessed.defects)).toEqual([]);
+  });
+
+  it("an installed tier that fails to open is a fault with a per-model repair", async () => {
+    const rows = await weights.pinSelfTests(root, {
+      exists: () => true,
+      runSelfTest: async () => ({ ok: false, reason: "bad-signature", detail: "does not open" }),
+    });
+    const failed = rows.filter((row) => !row.ok && row.id.startsWith("selftest-"));
+    expect(failed.length).toBeGreaterThan(0);
+    for (const row of failed) expect(row.installed).toBe(true);
+    const assessed = assessVoice(rows);
+    expect(assessed.clean).toBe(false);
+    const withInstall = failed.filter((row) => row.installId);
+    expect(assessed.fixable.map((defect) => defect.id).sort()).toEqual(
+      withInstall.map((row) => row.id).sort(),
+    );
+    const plan = planRepair(assessed.defects);
+    expect(plan.map((step) => step.id)).toEqual(["tts-weights"]);
+    expect(plan[0]!.installIds.sort()).toEqual(withInstall.map((row) => row.installId!).sort());
+  });
+
+  it("a pinned file that is wrong on disk lights Fix now; a missing optional helper does not", () => {
+    const rows = weights.helperPinChecks(root, {
+      exists: () => true,
+      fileSize: () => 3,
+      hash: false,
+    });
+    const bad = rows.filter((row) => !row.ok);
+    for (const row of bad) expect(row.installed).toBe(true);
+    const gone = weights.helperPinChecks(root, { exists: () => false });
+    expect(gone).toEqual([]);
+    if (bad.length)
+      expect(assessVoice(bad).fixable.length).toBe(bad.filter((r) => r.installId).length);
+  });
+
+  it("a default-set speech file that fails its pin is fixable by the weights step", () => {
+    const [defect] = probeDefects([
+      probe("stt-pin-large-v3-turbo", { detail: "model.bin wrong size" }),
+    ]);
+    expect(defect).toMatchObject({ step: "stt-weights", fixable: true });
+  });
+
+  it("a package below its floor and a failed runtime probe are fixable; a lane or an own ear is not a fault", () => {
+    expect(
+      probeDefects([probe("stt-import", { detail: "faster-whisper 0.9 is below the floor" })])[0],
+    ).toMatchObject({ step: "engine", fixable: true });
+    expect(probeDefects([probe("stt-transcribe", { detail: "worker crashed" })])[0]).toMatchObject({
+      step: "stt-worker",
+      fixable: true,
+    });
+    expect(
+      probeDefects([
+        probe("sarvam-key", { required: false, detail: "key missing" }),
+        probe("friday-ear-swift", { required: false, detail: "not installed" }),
+      ]),
+    ).toEqual([]);
+  });
+
+  it("the Doctor report keeps an installed failure a FAIL line, and a not-installed row OPTIONAL", () => {
+    const report = formatVoiceProbeReport([
+      {
+        id: "selftest-x",
+        label: "X",
+        ok: false,
+        required: false,
+        installed: true,
+        installId: "x",
+        detail: "no",
+      },
+      {
+        id: "optional-y",
+        label: "Y",
+        ok: true,
+        optional: true,
+        required: false,
+        detail: "not installed",
+      },
+    ]);
+    expect(report.lines[0]).toBe("FAIL selftest-x");
+    expect(report.lines[1]).toBe("OPTIONAL optional-y");
+  });
+});
+
 describe("a real defect says what repair it needs", () => {
   it("a missing speech model is fixable with the weights step", () => {
     const [defect] = probeDefects([probe("stt-model", { detail: "no speech model is installed" })]);
@@ -391,6 +498,78 @@ describe("the main-process repair (electron/voice-repair.cjs)", () => {
     expect(log).toContain("verify");
   });
 
+  it("cancel stops the running repair: the signal reaches the weights step, later steps are skipped, the check still runs", async () => {
+    const { cancelVoiceRepair } = require_("../../electron/voice-repair.cjs") as {
+      cancelVoiceRepair: () => { ok: boolean; running: boolean };
+    };
+    expect(cancelVoiceRepair()).toEqual({ ok: false, running: false });
+    const log: string[] = [];
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let signalSeen: AbortSignal | undefined;
+    const running = repairVoice(
+      { steps: ["engine", "tts-engine", "stt-weights"], size: "small" },
+      deps(log, {
+        stt: {
+          install: async () => {
+            log.push("install");
+            await gate;
+            return { ok: true };
+          },
+          repairWeights: async (_size: string, _onEvent: unknown, signal: AbortSignal) => {
+            signalSeen = signal;
+            log.push("weights");
+            return { ok: true };
+          },
+        },
+      }),
+    );
+    await Promise.resolve();
+    expect(cancelVoiceRepair()).toEqual({ ok: true, running: true });
+    release();
+    const result = (await running) as unknown as {
+      ok: boolean;
+      cancelled: boolean;
+      steps: Array<{ id: string; skipped: boolean; error: string }>;
+    };
+    expect(result.cancelled).toBe(true);
+    expect(result.ok).toBe(false);
+    expect(result.steps.slice(1).map((step) => [step.skipped, step.error])).toEqual([
+      [true, "cancelled"],
+      [true, "cancelled"],
+    ]);
+    expect(log).not.toContain("weights");
+    expect(log).not.toContain("tts");
+    expect(log).toContain("verify");
+    expect(signalSeen).toBeUndefined();
+  });
+
+  it("the weights step hands the repair a signal and forwards each per-file note as a progress line", async () => {
+    const log: string[] = [];
+    let signal: AbortSignal | undefined;
+    await repairVoice(
+      { steps: ["engine", "stt-weights"], size: "small" },
+      deps(log, {
+        stt: {
+          install: async () => ({ ok: true }),
+          repairWeights: async (
+            _size: string,
+            onEvent: (event: object) => void,
+            given: AbortSignal,
+          ) => {
+            signal = given;
+            onEvent({ status: "Repairing model.bin (1 of 2)", file: "model.bin" });
+            onEvent({ status: "12 MB of 90 MB" });
+            return { ok: true };
+          },
+        },
+      }),
+    );
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(log).toContain("progress:Repairing model.bin (1 of 2)");
+    expect(log).not.toContain("progress:12 MB of 90 MB");
+  });
+
   it("a second press while one runs joins it", async () => {
     const log: string[] = [];
     const first = repairVoice({ steps: ["engine"] }, deps(log));
@@ -426,13 +605,17 @@ describe("source contracts", () => {
     expect(read("electron/main.cjs")).toContain('ipcMain.handle("voice:repair"');
     expect(read("electron/preload.cjs")).toContain('ipcRenderer.invoke("voice:repair"');
     expect(read("electron/ipc-budget-table.cjs")).toContain('"voice:repair": "long-job"');
+    expect(read("electron/main.cjs")).toContain('ipcMain.handle("voice:repair-cancel"');
+    expect(read("electron/preload.cjs")).toContain('ipcRenderer.invoke("voice:repair-cancel")');
+    expect(read("electron/ipc-budget-table.cjs")).toContain('"voice:repair-cancel": "quick"');
+    expect(read("src/lib/friday/desktop.ts")).toContain("cancelVoiceRepair?:");
     expect(read("src/lib/friday/desktop.ts")).toContain("repairVoice?:");
   });
 
   it("Auto never fetches a speech size behind the installed one unless the owner asked for it", () => {
     const stt = read("electron/stt.cjs");
     expect(stt).toContain("const askedSizes = new Set()");
-    expect(stt).toContain("async function repairWeights(size, onEvent)");
+    expect(stt).toContain("async function repairWeights(size, onEvent, signal)");
   });
 
   it("the discarded installs are gone: a repair is an awaited, re-checked run", () => {

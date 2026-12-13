@@ -17,6 +17,7 @@
  * the call. Only the two fixed hosts below are ever contacted; an error text is scrubbed of the key.
  */
 const { classify } = require("./privacy-firewall.cjs");
+const { stageMode, STAYED_LOCAL_NOTE } = require("./voice-mode.cjs");
 
 const SARVAM_HOST = "api.sarvam.ai";
 const REGION = /^[a-z0-9]{3,30}$/;
@@ -34,7 +35,17 @@ const SECRET_IDS = { sarvam: "voice-sarvam", "azure-speech": "voice-azure-speech
  * free-allowance proof (Sarvam has only a one-time signup credit; Groq Whisper has no proof recorded for this table).
  * A test keeps this list in step with the router.
  */
-const PAID_PROVIDERS = new Set(["openai", "xai", "sarvam", "groq"]);
+const PAID_PROVIDERS = new Set([
+  "openai",
+  "xai",
+  "sarvam",
+  "groq",
+  // Hidden until proven (research 2026-12-13): no connection is built for these, and none has a free-allowance proof.
+  "google-chirp",
+  "deepgram",
+  "elevenlabs",
+  "cloudflare",
+]);
 
 const escapeXml = (text) =>
   String(text).replace(
@@ -132,7 +143,7 @@ function createVoiceCloud({
    * paid access on when the provider costs money. Returns the refusal, or null. Preferences that cannot be read
    * refuse. The streaming path asks this on every clause, so a switch turned off mid-stream stops the next one.
    */
-  function refusal(provider) {
+  function refusal(provider, stage = "speaker") {
     let voice;
     try {
       voice = prefs() || {};
@@ -143,9 +154,15 @@ function createVoiceCloud({
     if (cloud.cloudEnabled !== true) return { ok: false, error: "cloud voice is switched off" };
     if (!Array.isArray(cloud.allowedProviders) || !cloud.allowedProviders.includes(provider))
       return { ok: false, error: "that provider is not on the allowed list" };
-    if (voice.privacyMode === true) return { ok: false, error: "Keep speech on this PC is on" };
-    // The owner's voice mode (Settings > Voice): Local means no cloud request at all. It only narrows the gate.
-    if (voice.engineMode === "local") return { ok: false, error: "voice mode is Local" };
+    if (voice.privacyMode === true)
+      return {
+        ok: false,
+        error: "Keep speech on this PC is on",
+        stayedLocal: STAYED_LOCAL_NOTE.privacy,
+      };
+    // The owner's voice mode for this stage (Settings > Voice): Local means no cloud request at all. It only narrows.
+    if (stageMode(voice, stage) === "local")
+      return { ok: false, error: "voice mode is Local", stayedLocal: STAYED_LOCAL_NOTE.local };
     // A provider that costs money is refused while paid access is off. No answer from the firewall is a refusal.
     let paidOff = false;
     try {
@@ -157,10 +174,10 @@ function createVoiceCloud({
     return null;
   }
 
-  function gate(provider) {
+  function gate(provider, stage = "speaker") {
     const secretId = SECRET_IDS[provider];
     if (!secretId) return { ok: false, error: "that provider has no speech connection here" };
-    const refused = refusal(provider);
+    const refused = refusal(provider, stage);
     if (refused) return refused;
     const key = getSecret(secretId);
     if (!key) return { ok: false, error: "no key is saved for that provider" };
@@ -178,7 +195,12 @@ function createVoiceCloud({
     if (refused) return refused;
     const text = String(message.text ?? "").trim();
     if (message.sensitiveReply === true || classify(text).level === "sensitive")
-      return { ok: false, sensitive: true, error: "cloud speech is blocked for sensitive text" };
+      return {
+        ok: false,
+        sensitive: true,
+        stayedLocal: STAYED_LOCAL_NOTE.sensitive,
+        error: "cloud speech is blocked for sensitive text",
+      };
     return { ok: true };
   }
 
@@ -230,7 +252,12 @@ function createVoiceCloud({
     if (!allowed.ok) return allowed;
     // The firewall runs on this side too: the renderer flag can only add a refusal, never lift one.
     if (request?.sensitiveReply === true || classify(text).level === "sensitive")
-      return { ok: false, sensitive: true, error: "cloud speech is blocked for sensitive text" };
+      return {
+        ok: false,
+        sensitive: true,
+        stayedLocal: STAYED_LOCAL_NOTE.sensitive,
+        error: "cloud speech is blocked for sensitive text",
+      };
     let spec;
     if (provider === "sarvam") {
       const speaker = request.speaker ? String(request.speaker) : "";
@@ -290,7 +317,7 @@ function createVoiceCloud({
     const language = String(request?.language ?? "unknown");
     if (language !== "unknown" && !LANG.test(language))
       return { ok: false, error: "name the language as hi-IN, or unknown" };
-    const allowed = gate(provider);
+    const allowed = gate(provider, "ear");
     if (!allowed.ok) return allowed;
     const form = new FormData();
     form.append("file", new Blob([audio], { type: "audio/wav" }), "speech.wav");

@@ -18,6 +18,8 @@ export type ReadinessProbe = {
   /** `false` marks a row the voice works without (own ears, the runtime row, packs). */
   required?: boolean;
   installId?: string;
+  /** The files are on this PC but fail their pin or do not open: a fault of an installed tier, never "optional". */
+  installed?: boolean;
   detail?: string;
 };
 
@@ -47,8 +49,15 @@ export type VoiceDefect = {
   fault: HealClass | "none";
 };
 
-/** A part the voice works without. It is information and an optional install, never a fault. */
-export function isOptionalProbe(probe: Pick<ReadinessProbe, "optional" | "required">): boolean {
+/**
+ * A part the voice works without. It is information and an optional install, never a fault, with one exception: a
+ * tier that IS installed and fails its pin or does not open (`installed`, not ok) is a real fault, and Fix now offers
+ * the per-file repair. A tier that is simply not installed stays "not installed (optional)" and never lights Fix now.
+ */
+export function isOptionalProbe(
+  probe: Pick<ReadinessProbe, "optional" | "required" | "installed" | "ok">,
+): boolean {
+  if (probe.installed === true && probe.ok === false) return false;
   return probe.optional === true || probe.required === false;
 }
 
@@ -84,11 +93,20 @@ const TTS_ENGINE: Mapped = {
   fault: "tts-engine-fail",
   fixable: true,
 };
+const INSTALLED_TIER: Mapped = {
+  kind: "install",
+  step: "tts-weights",
+  fault: "stt-checksum",
+  fixable: true,
+};
 const NOTHING: Mapped = { kind: "none", step: "none", fault: "none", fixable: false };
 
 /** Which repair a failed probe needs. Decided by the probe id, never by reading its free text. */
 function mappingFor(probe: ReadinessProbe): Mapped {
   const detail = String(probe.detail || "");
+  // An installed tier that fails its pin or does not open: the model's own files are fetched again, one file at a time.
+  if (probe.installed === true && probe.installId) return INSTALLED_TIER;
+  if (probe.id.startsWith("stt-pin-")) return STT_WEIGHTS;
   switch (probe.id) {
     case "python":
     case "stt-import":

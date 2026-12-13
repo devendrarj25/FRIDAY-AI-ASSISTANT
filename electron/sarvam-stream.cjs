@@ -272,7 +272,7 @@ function createSarvamStreams({
     if (sessions.has(id)) return { ok: false, error: "that stream is already open" };
     if (sessions.size >= MAX_SESSIONS)
       return { ok: false, error: "too many speech streams are open" };
-    const allowed = gate("sarvam");
+    const allowed = gate("sarvam", kind === "stt" ? "ear" : "speaker");
     if (!allowed.ok) return allowed;
     const spec = kind === "stt" ? buildSttUrl(options) : buildTtsSession(options);
     if (!spec.ok) return spec;

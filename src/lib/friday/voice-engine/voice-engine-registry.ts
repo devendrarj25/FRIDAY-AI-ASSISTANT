@@ -19,11 +19,22 @@
  */
 import { voiceModelFacts } from "../model-catalog";
 import { budgetFor, checkModelFits, type BudgetGpu, type HardwareFacts } from "./hardware-profile";
-import { VOICE_ENGINE_TABLE, VOICE_CHAINS } from "./voice-engine-table";
+import {
+  VOICE_ENGINE_TABLE,
+  VOICE_CHAINS,
+  EAR_LADDERS,
+  EAR_CLOUD_LANE,
+} from "./voice-engine-table";
 
 export type VoiceRole =
   "stt" | "tts" | "vad" | "turn" | "wake" | "speaker" | "langid" | "denoise" | "punct";
 export type VoiceLang = "hi" | "en" | "hinglish";
+/**
+ * The script an ear writes (or needs written) for its turns: `devanagari` for the Hindi ears, `latin` for the English
+ * and Roman Hinglish ears, `any` where the output follows the speech (the Whisper sizes, Trelis, Sarvam code-mix).
+ * The script policy reads it after the ear, so a Roman line from a Devanagari ear (or the reverse) is flagged.
+ */
+export type ScriptNeed = "devanagari" | "latin" | "any";
 export const VOICE_LANGS: readonly VoiceLang[] = ["hi", "en", "hinglish"];
 /** `unverified`: nobody measured it for FRIDAY; the engine stays eligible only where it was eligible before. */
 export type LangSupport = "yes" | "no" | "unverified";
@@ -68,6 +79,8 @@ export type VoiceEngine = {
   /** The key of this engine's pin in electron/voice-pins.cjs `PINS`, or null when it is not pinned. */
   pinRepo: string | null;
   languages: Record<VoiceLang, LangSupport>;
+  /** The script this engine writes (see `ScriptNeed`); `any` when it follows the speech. */
+  needsScript: ScriptNeed;
   codeLicence: string;
   weightLicence: string;
   runtime: EngineRuntime;
@@ -287,4 +300,34 @@ export function ownerDecisions(): { id: string; flags: OwnerFlag[]; note: string
     flags: engine.flags,
     note: `${engine.label}: code ${engine.codeLicence}, weights ${engine.weightLicence}`,
   }));
+}
+
+/** What `earLadderFor` is asked about one turn: the language the owner chose and, for auto, what the script showed. */
+export type EarTurn = { lang: VoiceLang | "auto"; sawDevanagari?: boolean };
+/** The two firewall verdicts for this turn (privacy: not SENSITIVE; billing: paid or proven-free access is on). */
+export type CloudGate = { privacyOk: boolean; billingOk: boolean };
+
+/**
+ * The ears one turn may try, best first. English-only ears (languages hi and hinglish both "no") appear only in the
+ * English ladder; auto, Hindi and Hinglish never reach them. Auto with Devanagari follows the Hindi ladder, auto
+ * otherwise the Hinglish one. The cloud lane is last, and only when both firewalls allow it.
+ */
+export function earLadderFor(turn: EarTurn, cloud: CloudGate): string[] {
+  const key: VoiceLang =
+    turn.lang === "auto" ? (turn.sawDevanagari ? "hi" : "hinglish") : turn.lang;
+  const ids = [...EAR_LADDERS[key]];
+  if (cloud.privacyOk && cloud.billingOk) ids.push(EAR_CLOUD_LANE);
+  return ids;
+}
+
+/** Walks a ladder with a runner: the first non-empty reading wins, a throw or an empty reading hands on. */
+export async function walkEarLadder(
+  ids: readonly string[],
+  run: (id: string) => Promise<string | null>,
+): Promise<{ id: string; text: string } | null> {
+  for (const id of ids) {
+    const text = await run(id).catch(() => null);
+    if (text) return { id, text };
+  }
+  return null;
 }

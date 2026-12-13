@@ -270,6 +270,8 @@ async function chainStatus({
     ok: chain.length > 0,
     chain,
     hindiLight: light && typeof light === "object" ? { ready: light.ready === true } : null,
+    // The Roman-to-Devanagari front end: `ready` or `missing-data`; "" when the runtime did not say.
+    frontend: cleanToken(raw?.voiceFrontend),
     ...(chain.length ? {} : { reason: "the speech runtime did not report its voice chain" }),
   };
 }

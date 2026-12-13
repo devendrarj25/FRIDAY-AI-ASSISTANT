@@ -7417,6 +7417,9 @@ ipcMain.handle("voice:repair", (_e, request) =>
   ),
 );
 
+// Cancel the running repair: the file in flight stops, the steps after it are skipped, and the read-only check still runs.
+ipcMain.handle("voice:repair-cancel", () => require("./voice-repair.cjs").cancelVoiceRepair());
+
 // What this PC can carry for speech (profile, speech size, resident cap), from Electron's own GPU answer plus Node's
 // memory reading, and the Doctor repair that puts a previous verified voice model revision back.
 ipcMain.handle("voice:budget", async () => {
@@ -14701,7 +14704,7 @@ const voiceCloudApi = voiceCloud.createVoiceCloud({
 });
 loadHooks.afterLoad("stt", (engine) =>
   engine.setCloudGate((provider) => ({
-    ok: voiceCloudApi.gate(String(provider || "")).ok === true,
+    ok: voiceCloudApi.gate(String(provider || ""), "ear").ok === true,
   })),
 );
 // The voice engine mode (Local, Cloud, Hybrid, Auto): read from the saved voice preferences, only ever narrowing the
@@ -14764,7 +14767,7 @@ ipcMain.handle("voice-cloud:transcribe", (_e, provider, request) =>
 // Streaming speech (Sarvam realtime speech-to-text and text-to-speech). The address is built in sarvam-stream.cjs
 // from a kind and a validated option set; the key is read here by the voice-cloud gate and never leaves this process.
 const sarvamStreams = require("./sarvam-stream.cjs").createSarvamStreams({
-  gate: (provider) => voiceCloudApi.gate(provider),
+  gate: (provider, stage) => voiceCloudApi.gate(provider, stage),
 });
 // The answer is sent when the socket has really opened (or failed to), so "ok" means "a connection exists", not
 // "the request was accepted": a renderer that sent text on an accepted-but-still-connecting socket lost it.

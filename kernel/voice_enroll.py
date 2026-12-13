@@ -17,7 +17,15 @@ writes the profile itself.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
+import re
+import shutil
+import time
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 from wake_features import FRAME, HOP, N_FFT, RATE, mel_filterbank, to_float
@@ -465,3 +473,123 @@ def score_clip(profile: dict | None, pcm) -> dict:
         "speaker": score_speaker(profile, pcm),
         "wake": score_wake(profile, pcm),
     }
+
+
+# --------------------------------------------------------------------------- own-voice clone gate
+# A clone is the owner's own voice used as a speaking style, made on this PC from the owner's own enrolment recordings.
+# This section is only the gate and the record: it checks the consent, names the one place the result may live, and
+# deletes it on request. It opens no network, reads no audio and never synthesises. The voiceprint above stays a
+# convenience signal: `approvesActions` is False in every plan, and nothing here changes that.
+CLONE_SCOPE = "own-voice-tts"
+CLONE_FILE = "clone.json"
+CLONE_FOLDER = "voice-tuned"
+_CLONE_LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$")
+_CLONE_ID = re.compile(r"^vc-[a-z0-9-]{1,40}-[0-9a-f]{8}$")
+# Keys that mean "somebody else's voice" or "send it away"; any of them on a request is a refusal.
+_CLONE_FOREIGN = ("thirdParty", "otherSpeaker", "celebrity", "url", "download", "upload", "cloud", "remote", "provider")
+
+
+class CloneRefused(ValueError):
+    """The clone request is not allowed. ``reason``: consent-required, third-party, upload, label or path."""
+
+    def __init__(self, reason: str, detail: str):
+        super().__init__(detail)
+        self.reason = reason
+        self.detail = detail
+
+
+def _same_name(a: Any, b: Any) -> bool:
+    return isinstance(a, str) and isinstance(b, str) and a.strip().casefold() == b.strip().casefold() != ""
+
+
+def _inside(path: Path, parent: Path) -> bool:
+    try:
+        path.resolve().relative_to(parent.resolve())
+    except (ValueError, OSError):
+        return False
+    return True
+
+
+def clone_plan(root: str | Path, request: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate an own-voice clone request and return the plan, or raise ``CloneRefused``.
+
+    Needs: a consent record that names the owner for this scope; a speaker that is that owner; reference recordings that
+    sit in the owner's enrolment folder under ``root``; a short label; no key that points at another voice or at a
+    cloud. The output folder is always ``<root>/models/voice-tuned/<id>``.
+    """
+    base = Path(root)
+    consent = request.get("consent")
+    if not isinstance(consent, Mapping) or consent.get("scope") != CLONE_SCOPE or not consent.get("givenAt"):
+        raise CloneRefused("consent-required", "the owner has not agreed to an own-voice clone")
+    owner = consent.get("ownerName")
+    if not isinstance(owner, str) or not owner.strip() or consent.get("speaker") != "owner":
+        raise CloneRefused("consent-required", "the consent record does not name the owner")
+    if consent.get("thirdPartyVoice") is not False:
+        raise CloneRefused("third-party", "the consent record does not state that no other person's voice is used")
+    for key in _CLONE_FOREIGN:
+        if request.get(key):
+            code = "upload" if key in ("upload", "cloud", "remote", "provider") else "third-party"
+            raise CloneRefused(code, f"a request carrying {key!r} is refused: a clone is the owner's own voice")
+    speaker = request.get("speaker")
+    if not (speaker == "owner" or _same_name(speaker, owner)):
+        raise CloneRefused("third-party", "only the owner's own voice may be cloned")
+    reference = request.get("reference")
+    files = reference.get("files") if isinstance(reference, Mapping) else None
+    if not isinstance(files, list) or not files or not all(isinstance(f, str) and f for f in files):
+        raise CloneRefused("third-party", "a clone needs the owner's own enrolment recordings as its reference")
+    if (
+        isinstance(reference, Mapping)
+        and reference.get("speaker") not in (None, "owner")
+        and not _same_name(reference.get("speaker"), owner)
+    ):
+        raise CloneRefused("third-party", "the reference recordings are not the owner's")
+    enrolment = base / "preferences" / "voice-enrollment"
+    for name in files:
+        if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", name) or not _inside(Path(name), enrolment):
+            raise CloneRefused("third-party", "reference recordings must be the owner's files in the enrolment folder")
+    label = request.get("label")
+    if not isinstance(label, str) or not _CLONE_LABEL.match(label.strip()):
+        raise CloneRefused("label", "a clone needs a short label (letters, digits, space, dot, dash)")
+    label = label.strip()
+    slug = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")[:40] or "voice"
+    digest = hashlib.sha256(
+        json.dumps([label, sorted(files), consent.get("givenAt")], ensure_ascii=True).encode("utf-8")
+    ).hexdigest()[:8]
+    clone_id = f"vc-{slug}-{digest}"
+    output = base / "models" / CLONE_FOLDER / clone_id
+    if not _inside(output, base / "models" / CLONE_FOLDER):
+        raise CloneRefused("path", "the output must stay under models/voice-tuned")
+    return {
+        "id": clone_id,
+        "label": label,
+        "owner": owner.strip(),
+        "output": str(output),
+        "reference": sorted(files),
+        "watermark": f"own-voice:{label}",
+        "network": False,
+        "approvesActions": False,
+        "consent": {"scope": CLONE_SCOPE, "givenAt": consent["givenAt"], "notice": consent.get("notice")},
+    }
+
+
+def write_clone_record(plan: Mapping[str, Any]) -> Path:
+    """Write ``clone.json`` (label, watermark, consent time; no audio) into the plan's output folder."""
+    out = Path(str(plan["output"]))
+    if not _CLONE_ID.match(out.name) or out.parent.name != CLONE_FOLDER:
+        raise CloneRefused("path", "the output must be models/voice-tuned/<clone id>")
+    out.mkdir(parents=True, exist_ok=True)
+    record = {k: plan[k] for k in ("id", "label", "owner", "watermark", "consent", "approvesActions")}
+    record["kind"] = "own-voice-clone"
+    record["createdAt"] = time.time()
+    target = out / CLONE_FILE
+    target.write_text(json.dumps(record, indent=2), encoding="utf-8")
+    return target
+
+
+def delete_clone(root: str | Path, clone_id: str) -> bool:
+    """Delete one clone folder on request. Only a folder named like a clone id that holds a clone record is removed."""
+    folder = Path(root) / "models" / CLONE_FOLDER / str(clone_id)
+    if not _CLONE_ID.match(str(clone_id)) or not (folder / CLONE_FILE).is_file():
+        return False
+    shutil.rmtree(folder)
+    return True

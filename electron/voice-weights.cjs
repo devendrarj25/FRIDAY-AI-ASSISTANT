@@ -1381,6 +1381,8 @@ async function pinChecks(root, deps = {}) {
       id: ear.rowId,
       label: `${ear.label} matches its pin`,
       ok: audit.ok,
+      // Files that are on disk but fail the pin are a fault of an installed tier: Fix now repairs this model's files.
+      ...(audit.ok ? {} : { installed: true, installId: ear.catalogId }),
       detail: describe(audit) + (audit.ok ? servedNote(earDir, earPin) : ""),
     });
   }
@@ -1406,6 +1408,7 @@ async function pinChecks(root, deps = {}) {
       id: "tts-pin",
       label: "FRIDAY Voice matches its pin",
       ok: tts.ok,
+      ...(tts.ok ? {} : { installed: true, installId: "supertonic-3" }),
       detail: describe(tts) + (tts.ok ? servedNote(tts.dir, pins.pinForRepo(TTS_REPO)) : ""),
     });
   }
@@ -1445,7 +1448,7 @@ function helperPinChecks(root, deps = {}) {
       ok: !problem,
       optional: true,
       required: false,
-      ...(problem ? { installId: row.id } : {}),
+      ...(problem ? { installId: row.id, installed: true } : {}),
       detail: problem || `${row.file} matches the pinned size${deps.hash ? " and SHA-256" : ""}`,
     });
   }
@@ -1478,7 +1481,7 @@ async function smartTurnLoadCheck(root, deps = {}) {
     ok,
     optional: true,
     required: false,
-    ...(ok ? {} : { installId: row.id }),
+    ...(ok ? {} : { installId: row.id, installed: true }),
     detail: ok
       ? String(result.detail || "opens and ran one pass")
       : [result?.reason, result?.detail].filter(Boolean).join(": ") || "the file did not open",
@@ -1541,6 +1544,7 @@ async function pinSelfTests(root, deps = {}) {
       label: `${row.label} self-test`,
       ok,
       required: false,
+      ...(ok ? {} : { installed: true }),
       installId: ok ? "" : row.catalogId,
       detail: ok
         ? `${String(result.detail || "passed")}${spec.wrapper ? "" : "; no live wrapper runs it yet, so it is not used"}`
@@ -1584,6 +1588,7 @@ async function pinSelfTests(root, deps = {}) {
       label: `${ear.label} self-test`,
       ok,
       required: false,
+      ...(ok ? {} : { installed: true }),
       installId: "",
       detail: ok
         ? String(result.detail || "passed")
@@ -3409,7 +3414,18 @@ async function ensureSttWeights(model, root, deps = {}) {
     if (!verify || !plan.pin) return { ok: true, dir: plan.dir, downloaded: false, plan };
     const audit = await pins.auditDir(plan.dir, plan.pin, { ...deps, hash: verify === "hash" });
     if (audit.ok) return { ok: true, dir: plan.dir, downloaded: false, plan, verified: verify };
+    // Per file: only the files that fail the pin are removed, and each is named (index of count) so a repair shows
+    // which file it is on. Good files stay on disk; whether the downloader skips them is its own rule (unverified here).
+    const listed = [...audit.missing, ...audit.wrongSize, ...audit.wrongDigest];
     repaired = pins.removeBad(plan.dir, audit, deps.remove);
+    listed.forEach((name, index) =>
+      deps.onEvent?.({
+        status: `Repairing ${name} (${index + 1} of ${listed.length})`,
+        file: name,
+        index: index + 1,
+        total: listed.length,
+      }),
+    );
   }
   if (typeof deps.downloadModel !== "function") {
     return {

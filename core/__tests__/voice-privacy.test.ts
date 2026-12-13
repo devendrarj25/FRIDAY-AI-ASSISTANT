@@ -31,6 +31,7 @@ const privacy = require("../../electron/voice-privacy.cjs") as {
     wavs: { count: number };
     caches: { count: number; bytes: number };
     retention: { keep: boolean; days: number };
+    clone: { consent: boolean; ownerName: string; clones: unknown[] };
   };
   deleteAll: () => Promise<{
     ok: boolean;
@@ -39,6 +40,20 @@ const privacy = require("../../electron/voice-privacy.cjs") as {
     left: string[];
   }>;
   wavsDir: () => string;
+  readCloneConsent: () => Record<string, unknown> | null;
+  grantCloneConsent: (input?: Record<string, unknown>) => {
+    ok: boolean;
+    reason?: string;
+    consent?: Record<string, unknown>;
+  };
+  revokeCloneConsent: () => { ok: boolean; removed: number };
+  listClones: () => Array<{ id: string; label: string }>;
+  deleteClone: (id: string) => boolean;
+  prepareClone: (input?: Record<string, unknown>) => {
+    ok: boolean;
+    reason?: string;
+    request?: Record<string, unknown>;
+  };
   useForTests: (deps: Record<string, unknown>) => void;
 };
 const enroll = require("../../electron/voice-enroll.cjs") as {
@@ -371,5 +386,117 @@ describe("the wiring", () => {
     expect(ui).toContain("Keep my spoken clips for diagnostics");
     expect(ui).toContain("Delete my voice data");
     expect(ui).toContain("Click again to delete");
+  });
+});
+
+describe("own-voice clone consent (local only)", () => {
+  const OWNER = { ownerName: "Asha Rao", ownVoiceOnly: true };
+  const cloneId = "vc-test-voice-0a1b2c3d";
+  const makeClone = (id = cloneId) => {
+    const dir = path.join(root, "models", "voice-tuned", id);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "clone.json"),
+      JSON.stringify({ kind: "own-voice-clone", label: "Test voice" }),
+    );
+    return dir;
+  };
+
+  it("refuses the clone consent until the voice-storage consent exists", () => {
+    expect(privacy.grantCloneConsent(OWNER)).toMatchObject({
+      ok: false,
+      reason: "consent-required",
+    });
+    expect(privacy.readCloneConsent()).toBeNull();
+  });
+
+  it("needs the owner's name and the own-voice-only statement, and refuses a name that is not a name", () => {
+    privacy.grantConsent();
+    expect(privacy.grantCloneConsent({ ownerName: "Asha Rao" }).ok).toBe(false);
+    expect(privacy.grantCloneConsent({ ownVoiceOnly: true }).ok).toBe(false);
+    for (const bad of ["a@b.example", "Asha 99999", "https://x.example", "", "x".repeat(61)]) {
+      expect(privacy.grantCloneConsent({ ownerName: bad, ownVoiceOnly: true }).ok).toBe(false);
+    }
+    expect(privacy.readCloneConsent()).toBeNull();
+  });
+
+  it("records the owner's name, the scope and no third-party voice, and reads it back", () => {
+    privacy.grantConsent();
+    const out = privacy.grantCloneConsent(OWNER);
+    expect(out.ok).toBe(true);
+    expect(privacy.readCloneConsent()).toMatchObject({
+      speaker: "owner",
+      ownerName: "Asha Rao",
+      scope: "own-voice-tts",
+      thirdPartyVoice: false,
+      givenAt: FIXED_NOW,
+    });
+    expect(privacy.status().clone).toMatchObject({ consent: true, ownerName: "Asha Rao" });
+  });
+
+  it("builds a clone request only from the owner's own enrolment samples, and never without consent", () => {
+    privacy.grantConsent();
+    expect(privacy.prepareClone({ label: "My voice" })).toMatchObject({
+      ok: false,
+      reason: "consent-required",
+    });
+    privacy.grantCloneConsent(OWNER);
+    expect(privacy.prepareClone({ label: "My voice" })).toMatchObject({
+      ok: false,
+      reason: "no-reference",
+    });
+    expect(privacy.prepareClone({ label: "<bad>" })).toMatchObject({ ok: false, reason: "label" });
+    enroll.saveSample(sample("wake-1-1"));
+    const out = privacy.prepareClone({ label: "My voice" });
+    expect(out.ok).toBe(true);
+    const request = out.request as {
+      speaker: string;
+      reference: { files: string[] };
+      consent: { scope: string };
+    };
+    expect(request.speaker).toBe("owner");
+    expect(request.consent.scope).toBe("own-voice-tts");
+    expect(request.reference.files.length).toBe(1);
+    for (const file of request.reference.files)
+      expect(file.startsWith(path.join(root, "preferences", "voice-enrollment"))).toBe(true);
+  });
+
+  it("lists and deletes a clone on request, and only a named clone folder", () => {
+    const dir = makeClone();
+    makeClone("not-a-clone");
+    expect(privacy.listClones()).toEqual([{ id: cloneId, label: "Test voice" }]);
+    expect(privacy.deleteClone("../preferences")).toBe(false);
+    expect(privacy.deleteClone("not-a-clone")).toBe(false);
+    expect(privacy.deleteClone(cloneId)).toBe(true);
+    expect(fs.existsSync(dir)).toBe(false);
+    expect(fs.existsSync(path.join(root, "models", "voice-tuned", "not-a-clone"))).toBe(true);
+  });
+
+  it("withdrawing the clone consent deletes the clones, and Delete my voice data removes both", async () => {
+    privacy.grantConsent();
+    privacy.grantCloneConsent(OWNER);
+    const dir = makeClone();
+    const out = await privacy.deleteAll();
+    expect(out.ok).toBe(true);
+    expect(out.left).toEqual([]);
+    expect(fs.existsSync(dir)).toBe(false);
+    expect(privacy.readCloneConsent()).toBeNull();
+    privacy.grantConsent();
+    privacy.grantCloneConsent(OWNER);
+    makeClone();
+    expect(privacy.revokeCloneConsent()).toEqual({ ok: true, removed: 1 });
+    expect(privacy.listClones()).toEqual([]);
+  });
+
+  it("opens no network: the privacy module requires no network module and never calls fetch", () => {
+    const source = fs.readFileSync(
+      path.join(__dirname, "..", "..", "electron", "voice-privacy.cjs"),
+      "utf8",
+    );
+    const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    const net = ["h" + "ttp", "h" + "ttps", "n" + "et", "t" + "ls", "dn" + "s", "ele" + "ctron"];
+    for (const name of net)
+      expect(code).not.toMatch(new RegExp(`require\\(["'](node:)?${name}["']\\)`));
+    expect(code).not.toMatch(/\bfetch\s*\(/);
   });
 });

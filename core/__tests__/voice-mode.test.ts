@@ -7,13 +7,19 @@
  */
 import fs from "node:fs";
 import { createRequire } from "node:module";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { VoiceModePicker } from "../../src/components/friday/settings/VoiceModePicker";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ENGINE_MODE_PICKS,
   engineModeFromCloudPrefs,
+  STAYED_LOCAL_NOTE,
   isHardClip,
   modeGates,
   sanitizeEngineMode,
+  stageMode,
+  stayedLocalReason,
 } from "../../src/lib/friday/voice-engine/voice-mode";
 import {
   DEFAULT_CLOUD_SETTINGS,
@@ -310,10 +316,18 @@ describe("the main-process gate and the status rows", () => {
 
   it("status hides the paid and unproven lanes until paid access is on and says how many", async () => {
     const off = await makeMode(open(), false).status();
-    expect(off.lanes).toEqual([]);
-    expect(off.hiddenLanes).toBe(modeCjs.CLOUD_STT_LANES.length);
+    // Only the proven free lane (Azure F0, both stages) is listed while paid access is off.
+    expect(off.lanes.map((row: { id: string }) => row.id)).toEqual([
+      "azure-speech",
+      "azure-speech",
+    ]);
+    expect(off.hiddenLanes).toBe(modeCjs.CLOUD_LANES.length - 2);
     const on = await makeMode(open(), true).status();
-    expect(on.lanes.map((row: { id: string }) => row.id)).toEqual(["openai", "groq"]);
+    const ears = on.lanes.filter((row: { stage: string }) => row.stage === "ear");
+    expect(ears.map((row: { id: string }) => row.id)).toEqual(
+      modeCjs.CLOUD_STT_LANES.map((row: { id: string }) => row.id),
+    );
+    expect(ears.map((row: { id: string }) => row.id)).toContain("groq");
     expect(on.hiddenLanes).toBe(0);
   });
 
@@ -638,7 +652,10 @@ describe("the page: one mode toggle, live rows, every state, same tokens", () =>
 
   it("has a real toggle wired to the store, with the cloud switches moved by one tested helper", () => {
     expect(picker).toContain("<SegmentedControl");
-    expect(picker).toMatch(/engineMode: next/);
+    expect(picker).toMatch(/earMode: next/);
+    expect(picker).toMatch(/speakerMode: next/);
+    expect(picker).toMatch(/Listening/);
+    expect(picker).toMatch(/Speaking/);
     expect(picker).toMatch(/cloudPrefsForMode\(/);
     expect(picker).toMatch(/ENGINE_MODE_PICKS\.map/);
   });
@@ -663,5 +680,305 @@ describe("the page: one mode toggle, live rows, every state, same tokens", () =>
     expect(picker).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     expect(picker).not.toMatch(/style=\{\{/);
     expect(picker).toMatch(/from "@\/components\/friday\/ui"/);
+  });
+});
+
+const lanesFor = (rows: Array<{ id: string; stage: string }>, stage: string) =>
+  rows.filter((row) => row.stage === stage).map((row) => row.id);
+
+describe("one mode per stage: the ear and the speaker", () => {
+  const open = (extra: Record<string, unknown> = {}) => ({
+    cloudVoice: {
+      cloudEnabled: true,
+      allowedProviders: ["azure-speech", "sarvam", "groq"],
+    },
+    ...extra,
+  });
+  const make = (prefs: Record<string, unknown>, paid = true) =>
+    modeCjs.createVoiceMode({
+      prefs: () => prefs,
+      paidUnlocked: () => paid,
+      costsMoney: (id: string) => voiceCloud.PAID_PROVIDERS.has(id),
+      hasCloudKey: () => true,
+      localState: async () => ({}),
+    });
+
+  it("ships Auto for both stages and the legacy word is the starting point of a stage that has none", () => {
+    expect(DEFAULT_PREFERENCES.voice.earMode).toBe("auto");
+    expect(DEFAULT_PREFERENCES.voice.speakerMode).toBe("auto");
+    for (const mode of MODES) {
+      const legacy = { engineMode: mode };
+      expect(stageMode(legacy, "ear")).toBe(mode);
+      expect(stageMode(legacy, "speaker")).toBe(mode);
+      expect(modeCjs.stageMode(legacy, "ear")).toBe(mode);
+      expect(modeCjs.stageMode(legacy, "speaker")).toBe(mode);
+    }
+    // A stage that has its own word keeps it; junk falls back to the legacy word, then Auto.
+    const split = { engineMode: "cloud", earMode: "local", speakerMode: "bogus" };
+    expect(stageMode(split, "ear")).toBe("local");
+    expect(stageMode(split, "speaker")).toBe("cloud");
+    expect(modeCjs.stageMode(split, "ear")).toBe("local");
+    expect(modeCjs.stageMode(split, "speaker")).toBe("cloud");
+    expect(stageMode(null, "ear")).toBe("auto");
+    expect(modeCjs.stageMode(undefined, "speaker")).toBe("auto");
+  });
+
+  it("the store sanitises both stages, keeps a partial patch, and migrates a saved install once from engineMode", () => {
+    const before = preferences.getSnapshot().voice;
+    try {
+      preferences.setVoice({ earMode: "local", speakerMode: "hybrid" });
+      preferences.setVoice({ rate: 1 });
+      expect(preferences.getSnapshot().voice.earMode).toBe("local");
+      expect(preferences.getSnapshot().voice.speakerMode).toBe("hybrid");
+      preferences.update({ voice: { earMode: "bogus", speakerMode: 4 } as never });
+      expect(preferences.getSnapshot().voice.earMode).toBe("auto");
+      expect(preferences.getSnapshot().voice.speakerMode).toBe("auto");
+    } finally {
+      preferences.setVoice({ earMode: before.earMode, speakerMode: before.speakerMode });
+    }
+    const source = read("src/lib/friday/preferences.ts");
+    expect(source).toMatch(/earMode === undefined \|\| sv\.speakerMode === undefined/);
+  });
+
+  it("the stages are independent: Local ear with a Cloud speaker, and the other way round", () => {
+    const ear = make(open({ earMode: "local", speakerMode: "cloud" }));
+    expect(ear.mode()).toBe("local");
+    expect(ear.speakerMode()).toBe("cloud");
+    expect(ear.sttGate("groq", {}, "ear")).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/Local/),
+    });
+    expect(ear.sttGate("azure-speech", {}, "speaker").ok).toBe(true);
+    const speaker = make(open({ earMode: "cloud", speakerMode: "local" }));
+    expect(speaker.sttGate("groq", {}, "ear").ok).toBe(true);
+    expect(speaker.sttGate("azure-speech", {}, "speaker").ok).toBe(false);
+  });
+
+  it("the cloud speech gate reads the stage of the call: speaking is Local while listening is Cloud", () => {
+    const build = (voice: Record<string, unknown>) =>
+      voiceCloud.createVoiceCloud({
+        getSecret: () => "k",
+        prefs: () => voice,
+        costsMoney: () => false,
+        paidUnlocked: () => true,
+      });
+    const voice = open({ earMode: "cloud", speakerMode: "local" });
+    const api = build(voice);
+    expect(api.gate("azure-speech", "ear").ok).toBe(true);
+    expect(api.gate("azure-speech").ok).toBe(false);
+    expect(api.gate("azure-speech", "speaker")).toMatchObject({
+      ok: false,
+      stayedLocal: modeCjs.STAYED_LOCAL_NOTE.local,
+    });
+    // A legacy install (only engineMode) behaves as before for both stages.
+    const legacy = build(open({ engineMode: "local" }));
+    expect(legacy.gate("azure-speech", "ear").ok).toBe(false);
+    expect(legacy.gate("azure-speech", "speaker").ok).toBe(false);
+  });
+
+  it("Local never reaches the cloud, in either stage, in either implementation", () => {
+    for (const stage of ["ear", "speaker"]) {
+      const prefs = open({ earMode: "local", speakerMode: "local" });
+      const api = make(prefs);
+      expect(api.decide(stage, "open the notepad")).toMatchObject({ cloud: false });
+      expect(api.sttGate("azure-speech", {}, stage).ok).toBe(false);
+    }
+    expect(modeGates("local")).toMatchObject({ cloudAllowed: false });
+    expect(modeCjs.modeGates("local")).toMatchObject({ cloudAllowed: false });
+  });
+
+  it("SENSITIVE text and privacy mode force local in every mode and in both stages, with a visible note", () => {
+    const secret = ["my card number", "4111", "1111", "1111", "1111"].join(" ");
+    for (const mode of MODES) {
+      for (const stage of ["ear", "speaker"]) {
+        const api = make(open({ earMode: mode, speakerMode: mode }));
+        const sensitive = api.decide(stage, secret);
+        expect(sensitive, `${mode} ${stage}`).toMatchObject({
+          cloud: false,
+          stayedLocal: modeCjs.STAYED_LOCAL_NOTE.sensitive,
+        });
+        const privacy = make(open({ earMode: mode, speakerMode: mode, privacyMode: true }));
+        expect(privacy.decide(stage, "hello"), `${mode} ${stage}`).toMatchObject({
+          cloud: false,
+          stayedLocal: modeCjs.STAYED_LOCAL_NOTE.privacy,
+        });
+      }
+    }
+    expect(modeCjs.STAYED_LOCAL_NOTE.sensitive).toBe("stayed local, sensitive");
+    expect(STAYED_LOCAL_NOTE).toEqual(modeCjs.STAYED_LOCAL_NOTE);
+    expect(stayedLocalReason("cloud", { sensitive: true })).toBe("sensitive");
+    expect(stayedLocalReason("cloud", { privacyMode: true, sensitive: true })).toBe("privacy");
+    expect(stayedLocalReason("local")).toBe("local");
+    expect(stayedLocalReason("cloud")).toBeNull();
+    expect(modeCjs.stayedLocalReason("hybrid", { sensitive: true })).toBe("sensitive");
+    // A harmless line in an open mode is allowed to consider the cloud (the other gates still decide).
+    expect(make(open({ earMode: "cloud" })).decide("ear", "what time is it")).toMatchObject({
+      cloud: true,
+      stayedLocal: null,
+    });
+  });
+
+  it("the speech engine marks a sensitive clip that Hybrid kept on this PC, on the same result object", async () => {
+    stt.setCloudGate(() => ({ ok: true }));
+    stt.setRoute(() => "hybrid");
+    const sensitive = {
+      ok: true,
+      text: ["my card number", "4111", "1111", "1111", "1111"].join(" "),
+      avgLogprob: -1.6,
+    };
+    const out = await stt.hybridUpgrade({}, sensitive, "c.wav", false);
+    expect(out).toBe(sensitive);
+    expect(out.stayedLocal).toBe("stayed local, sensitive");
+    stt.setRoute(null);
+    stt.setCloudGate(null);
+  });
+
+  it("the cloud speech path says why a sensitive line stayed local", async () => {
+    const api = voiceCloud.createVoiceCloud({
+      getSecret: () => "k",
+      prefs: () => open({ speakerMode: "cloud" }),
+      costsMoney: () => false,
+      paidUnlocked: () => true,
+      fetchImpl: async () => {
+        throw new Error("no network in this test");
+      },
+    });
+    const out = await api.speak("azure-speech", {
+      text: ["my card number", "4111", "1111", "1111", "1111"].join(" "),
+      language: "en-IN",
+    });
+    expect(out).toMatchObject({
+      ok: false,
+      sensitive: true,
+      stayedLocal: "stayed local, sensitive",
+    });
+  });
+
+  it("status carries both modes and the per-stage stayed-local note, and a lane blocks only in the stage that is Local", async () => {
+    const status = await make(
+      open({ earMode: "local", speakerMode: "cloud", privacyMode: false }),
+    ).status();
+    expect(status).toMatchObject({
+      earMode: "local",
+      speakerMode: "cloud",
+      mode: "local",
+      stayedLocal: { ear: "stayed local, voice mode is Local", speaker: null },
+    });
+    const azureEar = status.lanes.find(
+      (row: { id: string; stage: string }) => row.id === "azure-speech" && row.stage === "ear",
+    );
+    const azureSpeaker = status.lanes.find(
+      (row: { id: string; stage: string }) => row.id === "azure-speech" && row.stage === "speaker",
+    );
+    expect(azureEar.state).toBe("blocked");
+    expect(azureSpeaker.state).toBe("ready");
+    const privacy = await make(open({ privacyMode: true })).status();
+    expect(privacy.stayedLocal).toEqual({
+      ear: "stayed local, privacy mode",
+      speaker: "stayed local, privacy mode",
+    });
+  });
+
+  it("the picker offers a Listening and a Speaking choice and writes each to its own word", () => {
+    const html = renderToStaticMarkup(
+      createElement(VoiceModePicker, {
+        state: { phase: "offline" },
+        onRetry: () => undefined,
+        onChanged: () => undefined,
+      }),
+    );
+    expect(html).toContain('aria-label="Listening mode"');
+    expect(html).toContain('aria-label="Speaking mode"');
+  });
+});
+
+describe("cloud lanes: free only with proof, the rest hidden until proven and marked unverified", () => {
+  const make = (paid: boolean, costs?: (id: string) => boolean) =>
+    modeCjs.createVoiceMode({
+      prefs: () => ({
+        cloudVoice: { cloudEnabled: true, allowedProviders: ["azure-speech", "groq", "sarvam"] },
+      }),
+      paidUnlocked: () => paid,
+      costsMoney: costs ?? ((id: string) => voiceCloud.PAID_PROVIDERS.has(id)),
+      hasCloudKey: () => true,
+      localState: async () => ({}),
+    });
+  const HIDDEN = ["google-chirp", "elevenlabs", "deepgram", "cloudflare"];
+
+  it("with paid access off only Azure F0 is listed; Sarvam, Groq, OpenAI and the unproven four are hidden", async () => {
+    const off = await make(false).status();
+    const ids = off.lanes.map((row: { id: string }) => row.id);
+    expect(new Set(ids)).toEqual(new Set(["azure-speech"]));
+    for (const id of ["sarvam", "groq", "openai", ...HIDDEN]) expect(ids).not.toContain(id);
+    expect(lanesFor(off.lanes, "ear")).toEqual(["azure-speech"]);
+    expect(lanesFor(off.lanes, "speaker")).toEqual(["azure-speech"]);
+    for (const id of HIDDEN) expect(voiceCloud.PAID_PROVIDERS.has(id), id).toBe(true);
+  });
+
+  it("the four hidden-until-proven lanes are unverified and closed even when paid access is on", async () => {
+    const on = await make(true).status();
+    for (const id of HIDDEN) {
+      const row = on.lanes.find((lane: { id: string }) => lane.id === id);
+      expect(row, id).toMatchObject({ unverified: true, connected: false, state: "blocked" });
+      expect(row.why).toMatch(/not connected/);
+      // They have no secret id: a key can never be read for them from this main process.
+      expect(voiceCloud.SECRET_IDS[id], id).toBeUndefined();
+    }
+    const azureEar = on.lanes.find(
+      (lane: { id: string; stage: string }) => lane.id === "azure-speech" && lane.stage === "ear",
+    );
+    expect(azureEar).toMatchObject({ unverified: true, connected: false, state: "blocked" });
+    const sarvamEar = on.lanes.find(
+      (lane: { id: string; stage: string }) => lane.id === "sarvam" && lane.stage === "ear",
+    );
+    expect(sarvamEar).toMatchObject({ connected: true, state: "ready" });
+  });
+
+  it("the router table agrees: each of the four, and Groq, has no cost proof, so only paid access shows it", () => {
+    for (const id of [...HIDDEN, "groq"]) {
+      const row = PROVIDERS.find((p) => p.id === id);
+      expect(row, id).toBeTruthy();
+      expect(row?.verified, id).toBe(false);
+      expect(row?.lane?.costProof, id).toBe("none");
+      expect(row?.note, id).toMatch(/2026-12-13/);
+    }
+    const shown = (paidAllowed: boolean) =>
+      visibleLanes(PROVIDERS, { paidAllowed }).map((p) => p.id);
+    for (const id of [...HIDDEN, "groq"]) {
+      expect(shown(false)).not.toContain(id);
+      expect(shown(true)).toContain(id);
+    }
+    expect(shown(false)).toContain("azure-speech");
+  });
+
+  it("Groq turns free only with official proof: the router needs an official or cached row", () => {
+    const proven = PROVIDERS.map((p) =>
+      p.id === "groq" ? { ...p, lane: { ...p.lane!, costProof: "official" as const } } : p,
+    );
+    expect(visibleLanes(proven, { paidAllowed: false }).map((p) => p.id)).toContain("groq");
+    expect(visibleLanes(PROVIDERS, { paidAllowed: false }).map((p) => p.id)).not.toContain("groq");
+  });
+
+  it("a key is read only through the credential store hook, never from the preferences", async () => {
+    const asked: string[] = [];
+    const status = await modeCjs
+      .createVoiceMode({
+        prefs: () => ({
+          cloudVoice: { cloudEnabled: true, allowedProviders: ["azure-speech"], key: "leak" },
+        }),
+        paidUnlocked: () => false,
+        costsMoney: (id: string) => voiceCloud.PAID_PROVIDERS.has(id),
+        hasCloudKey: (id: string) => {
+          asked.push(id);
+          return false;
+        },
+        localState: async () => ({}),
+      })
+      .status();
+    expect(asked.length).toBeGreaterThan(0);
+    expect(JSON.stringify(status)).not.toContain("leak");
+    expect(status.lanes.every((row: { keySaved: boolean }) => row.keySaved === false)).toBe(true);
+    const source = read("electron/voice-mode.cjs");
+    expect(source).not.toMatch(/credentials\.cjs|readKeys|process\.env/);
   });
 });

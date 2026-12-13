@@ -468,6 +468,7 @@ def status(live: bool = False) -> dict:
         "providers": execution_providers(),
         "hindiLight": tts_hindi_light.status(),
         "voiceChain": tts_chain.plan(supertonic_dir() is not None),
+        "voiceFrontend": tts_chain.frontend_state(),
         "memory": memory_status(),
     }
 

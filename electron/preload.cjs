@@ -282,6 +282,7 @@ contextBridge.exposeInMainWorld("friday", {
   scoreWakeFrames: (payload) => ipcRenderer.invoke("voice:wake-frames", payload),
   verifyVoiceRuntime: (payload) => ipcRenderer.invoke("voice:verify", payload || {}),
   repairVoice: (request) => ipcRenderer.invoke("voice:repair", request || {}),
+  cancelVoiceRepair: () => ipcRenderer.invoke("voice:repair-cancel"),
   voiceBudget: () => ipcRenderer.invoke("voice:budget"),
   voiceModeStatus: () => ipcRenderer.invoke("voice:mode-status"),
   restoreVoiceModel: (id) => ipcRenderer.invoke("voice:restore", String(id || "")),

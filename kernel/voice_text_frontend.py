@@ -18,11 +18,20 @@ A Hindi voice reads Latin letters as English, so ``mujhe kal meeting ke liye lap
 
 from __future__ import annotations
 
+import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 
+import hinglish_lexicon
 import lekhani_translit
 import tts_frontend
+
+_PRONUNCIATION_FILE = Path(__file__).resolve().parent.parent / "config" / "voice" / "pronunciation-map.json"
+_PRONUNCIATION_DATA = json.loads(_PRONUNCIATION_FILE.read_text(encoding="utf-8"))
+BUILTIN_PRONUNCIATIONS: dict[str, str] = dict(_PRONUNCIATION_DATA["builtin"])
+_PRONUNCIATION_LIMITS = _PRONUNCIATION_DATA["limits"]
 
 KINDS = ("devanagari", "roman-hindi", "english")
 STATE_READY = "ready"
@@ -51,6 +60,9 @@ _MAIN_NOUNS = frozenset(
     """menu page screen window branch office street road gate door entrance course dish thread character idea point
     reason issue goal focus function loop file folder drive account tab bar panel thing event feature topic""".split()
 )
+# Place names a Hindi voice reads in Devanagari once the sentence is Roman Hinglish (``kal delhi jaana hai``). In an
+# English sentence they stay Latin. The table is the front-end's own; the shared lexicon file holds no place names.
+_PLACES = {"delhi": "दिल्ली", "mumbai": "मुंबई", "kolkata": "कोलकाता", "chennai": "चेन्नई", "jaipur": "जयपुर"}
 # What a voice must not read: emoji and pictographs (and the variation selector and keycap mark that go with them).
 _EMOJI = re.compile("[\U0001f000-\U0001faff\u2600-\u27bf\u231a-\u23ff\u2b50\u2b55\ufe0f\u20e3]")
 # Links, addresses and handles are read as written: their digits are not numbers.
@@ -96,9 +108,52 @@ def _kind_of(raw: str, label: str, hinglish: bool) -> str:
         return "english"
     if tts_frontend.is_hindi_roman_word(raw) or label == "hi" or key in _ALWAYS_HINDI or _HINDI_ENDING.search(key):
         return "roman-hindi"
-    if hinglish and key in _SHARED:
+    if hinglish and (key in _SHARED or key in _PLACES):
         return "roman-hindi"
     return "english"
+
+
+def sanitize_pronunciations(raw: object) -> dict[str, str]:
+    """The owner's entries made safe like ``sanitizePronunciations`` (text-normalizer.ts): short, bounded."""
+    out: dict[str, str] = {}
+    if not isinstance(raw, Mapping):
+        return out
+    for written, said in raw.items():
+        if len(out) >= _PRONUNCIATION_LIMITS["maxEntries"]:
+            break
+        key = written.strip() if isinstance(written, str) else ""
+        value = said.strip() if isinstance(said, str) else ""
+        if not key or not value or key == value:
+            continue
+        if len(key) > _PRONUNCIATION_LIMITS["writtenChars"] or len(value) > _PRONUNCIATION_LIMITS["spokenChars"]:
+            continue
+        out[key] = value
+    return out
+
+
+def apply_pronunciations(text: str, owner: Mapping[str, str] | None = None) -> str:
+    """The shared pronunciation map, applied before Lekhani: whole words, case sensitive, longest first.
+
+    Owner entries win. Same rule as `applyPronunciations` (text-normalizer.ts) and the same shared map file.
+    """
+    table = {**BUILTIN_PRONUNCIATIONS, **sanitize_pronunciations(owner)}
+    keys = sorted((k for k in table if k), key=len, reverse=True)
+    if not keys:
+        return text
+    pattern = re.compile(r"(?<![\w\u0900-\u097F])(" + "|".join(re.escape(k) for k in keys) + r")(?![\w\u0900-\u097F])")
+    return pattern.sub(lambda m: table.get(m.group(0), m.group(0)), text)
+
+
+def lexicon_spelling(raw: str) -> str | None:
+    """The shared lexicon decides first: the hand-checked table, then the lexicon's own spelling of the words both
+    languages use (``to``, ``hai``, ``mein``), then the front-end's place names. None leaves the word to Lekhani."""
+    key = raw.lower().replace("'", "")
+    return (
+        _CONTEXT_SPELLING.get(key)
+        or tts_frontend.curated_devanagari(raw)
+        or hinglish_lexicon._AMBIGUOUS.get(key)  # noqa: SLF001
+        or _PLACES.get(key)
+    )
 
 
 def identify(text: str) -> list[tuple[int, int, str]]:
@@ -186,11 +241,13 @@ def _restore(text: str, saved: list[str]) -> str:
     return text
 
 
-def prepare(text: str, lang_hint: str = "") -> FrontendResult:
-    """The text a Hindi-script voice should read. Never raises: any failure returns the text as it came."""
+def prepare(text: str, lang_hint: str = "", pronunciations: Mapping[str, str] | None = None) -> FrontendResult:
+    """The text a Hindi-script voice should read. Never raises: any failure returns the text as it came.
+
+    The shared pronunciation map (built in plus the owner's ``pronunciations``) runs first, before Lekhani."""
     original = text or ""
     try:
-        source = _EMOJI.sub("", original)  # a voice cannot read an emoji
+        source = apply_pronunciations(_EMOJI.sub("", original), pronunciations)  # a voice cannot read an emoji
         masked, saved = _protect(source)
         words = identify(masked)
         spans = split_spans(source)
@@ -206,9 +263,7 @@ def prepare(text: str, lang_hint: str = "") -> FrontendResult:
                 raw = masked[start:end]
                 spoken = raw
                 if kind == "roman-hindi":
-                    spoken = (
-                        _CONTEXT_SPELLING.get(raw.lower()) or tts_frontend.curated_devanagari(raw) or translit.word(raw)
-                    )
+                    spoken = lexicon_spelling(raw) or translit.word(raw)
                 converted += spoken != raw
                 pieces.append(spoken)
                 cursor = end

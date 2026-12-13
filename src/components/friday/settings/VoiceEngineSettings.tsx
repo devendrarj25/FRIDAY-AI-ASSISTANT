@@ -117,7 +117,7 @@ function RealtimeCloudSession({
       cloud: { provider, model },
       settings: { instructions: "You are FRIDAY, a calm assistant. Keep answers short." },
       router: {
-        cloud: toRouterSettings(cloud, keys, prefs.voice.engineMode),
+        cloud: toRouterSettings(cloud, keys, prefs.voice.earMode),
         privacyMode: prefs.voice.privacyMode === true,
         billingAllowsPaid: billing.billing.paidAccess,
         online: typeof navigator === "undefined" ? true : navigator.onLine,
@@ -548,7 +548,7 @@ export function VoiceEngineSettings() {
   const set = (patch: Partial<VoiceCloudPrefs>) =>
     preferences.setVoice({ cloudVoice: sanitizeCloudPrefs({ ...cloud, ...patch }) });
   const ledger = useMemo(() => loadLedger(storage()), []);
-  const settings = toRouterSettings(cloud, keys, prefs.voice.engineMode);
+  const settings = toRouterSettings(cloud, keys, prefs.voice.earMode);
   const facts = factsFromSample(sample);
   const profile = facts ? selectProfile(facts) : null;
   const cloudProviders = visibleLanes(PROVIDERS, {

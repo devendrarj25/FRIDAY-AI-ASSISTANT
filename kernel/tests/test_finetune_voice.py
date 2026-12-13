@@ -226,3 +226,14 @@ def test_a_failure_mid_run_cleans_scratch_and_writes_a_failing_record(tmp_path):
     assert sorted(p.name for p in out.iterdir()) == ["result.json", "voice-tune.json"]
     record = json.loads((out / "result.json").read_text())
     assert record["status"] == "failed" and "disk full" in record["reason"]
+
+
+def test_promotion_needs_a_strictly_lower_word_error_rate_and_stays_reversible():
+    better = fv.promotion(0.5, 0.4, 6, 100)
+    assert better["ok"] is True and better["reversible"] is True and "beats" in better["reason"]
+    equal = fv.promotion(0.5, 0.5, 6, 100)
+    assert not equal["ok"] and "does not beat" in equal["reason"]
+    assert not fv.promotion(0.4, 0.5, 6, 100)["ok"]
+    assert not fv.promotion(0.5, 0.1, 2, 100)["ok"]  # too few held-out clips
+    assert not fv.promotion(0.5, 0.1, 6, 10)["ok"]  # too few held-out words
+    assert fv.promotion(0.5, 0.5, 6, 100)["reversible"] is True

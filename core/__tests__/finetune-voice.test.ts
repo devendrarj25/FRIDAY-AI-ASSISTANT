@@ -270,3 +270,31 @@ describe("startVoice", () => {
     expect(out.run.outcome).toBe("rejected");
   });
 });
+
+describe("tuned ear promotion and import gates (source contract)", () => {
+  const read = (name: string) =>
+    fs.readFileSync(path.join(__dirname, "..", "..", "kernel", name), "utf8");
+
+  it("records a strict, reversible promotion verdict next to the accepted/rejected status", () => {
+    const code = read("finetune_voice.py");
+    expect(code).toContain("def promotion(");
+    expect(code).toContain('"promotion": promotion(before, after');
+    expect(code).toContain("does not beat the base");
+  });
+
+  it("keeps the import and clone gates offline: no network module is imported", () => {
+    const net = ["req" + "uests", "url" + "lib", "http" + ".client", "soc" + "ket", "ai" + "ohttp"];
+    for (const name of ["voice_merge.py", "voice_enroll.py", "finetune_voice.py"]) {
+      const imports = read(name)
+        .split("\n")
+        .filter((line) => /^\s*(import|from)\s/.test(line))
+        .join("\n");
+      for (const word of net) expect(imports, `${name} imports ${word}`).not.toContain(word);
+    }
+  });
+
+  it("writes a tuned ear or a clone only under models/voice-tuned", () => {
+    expect(read("finetune_voice.py")).toContain('"voice-tuned"');
+    expect(read("voice_enroll.py")).toContain('CLONE_FOLDER = "voice-tuned"');
+  });
+});

@@ -27,6 +27,7 @@ import {
 } from "@/lib/friday/voice-engine/voice-choices";
 import { HINDI_LIGHT_MODEL_ID } from "@/lib/friday/voice-engine/tts-provider";
 import { VoiceModePicker } from "@/components/friday/settings/VoiceModePicker";
+import { VoiceEarList } from "@/components/friday/settings/VoiceEarList";
 import { useVoiceModeStatus } from "@/lib/friday/use-voice-mode-status";
 import { useModels } from "@/lib/friday/use-models";
 import { usePreferences } from "@/lib/friday/use-preferences";
@@ -262,6 +263,8 @@ export function VoiceAudioPickers() {
           </span>
         </label>
       </div>
+
+      <VoiceEarList installed={scanned ? modelState.installed : null} modeState={modeState} />
 
       <ToggleRow
         label="Noise suppression on the microphone"
