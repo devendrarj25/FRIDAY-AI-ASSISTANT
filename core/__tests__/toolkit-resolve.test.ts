@@ -389,8 +389,36 @@ describe("the toolkit run resolves, keeps, updates and rolls back", () => {
     expect(resolver.calls).not.toContain("bat");
     // the cached answer still drives the plan: fd 10.4.0 is older than the cached 10.5.2
     expect(stub.jobs).toContainEqual(expect.objectContaining({ id: "fd", action: "update" }));
-    // a tool this run has not resolved yet is resolved once
-    expect(resolver.calls).toContain("Android Platform Tools (adb)");
+    // an installed tool nobody resolved in this run is not asked either (Doctor and the build repair, they do not check)
+    expect(resolver.calls).not.toContain("Android Platform Tools (adb)");
+    expect(resolver.calls).toEqual([]);
+  });
+
+  it("--no-update still asks the resolver about a tool that is not installed (it has to be fetched)", async () => {
+    const stub = fakeToolchain("10.5.2");
+    const detect = stub.detectTools;
+    stub.detectTools = async () => ({
+      tools: (await detect()).tools.map((tool) =>
+        tool.id === "fzf" ? { ...tool, installed: false, version: "" } : tool,
+      ),
+    });
+    const resolver = resolverAnswering({ fzf: "9.9.9", fd: "99.0.0" });
+    await toolkit.prefetchToolkit(dir, {
+      ...win({
+        env: {
+          CI: "",
+          GITHUB_ACTIONS: "",
+          FRIDAY_RUN_ID: "setup-run00001",
+          FRIDAY_PREFETCH_TOOLKIT_NO_RERESOLVE: "1",
+        },
+      }),
+      toolchain: stub,
+      pinResolver: resolver,
+      log: () => undefined,
+    });
+    expect(stub.jobs).toContainEqual(expect.objectContaining({ id: "fzf", action: "install" }));
+    expect(resolver.calls).toContain("fzf");
+    expect(resolver.calls).not.toContain("fd");
   });
 
   it("--no-update no longer switches updates off; it only reuses this run's answers", () => {

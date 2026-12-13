@@ -184,3 +184,57 @@ describe("the command output stays one JSON line", () => {
     expect(run.stderr).toContain("GitHub API limit reached until");
   });
 });
+
+describe("GitHub that does not answer at all", () => {
+  const lost = () =>
+    Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } });
+
+  it("two lost requests in a row stop every later GitHub read of the run, the next item answers 'could not be read' at once", async () => {
+    const asked: string[] = [];
+    const json = async (url: string) => {
+      asked.push(url);
+      throw lost();
+    };
+    const text = async (url: string) => {
+      asked.push(url);
+      throw lost();
+    };
+    await expect(newest.resolveNewest("git", {}, { json, text })).rejects.toThrow();
+    const afterFirst = asked.length;
+    expect(afterFirst).toBeLessThanOrEqual(2);
+    await expect(newest.resolveNewest("powershell", {}, { json, text })).rejects.toThrow();
+    await expect(newest.resolveNewest("tesseract", {}, { json, text })).rejects.toThrow();
+    expect(asked).toHaveLength(afterFirst);
+    // The check names it and keeps the installed copy; nothing is updated on a guess.
+    const answer = await newest.check(
+      "powershell",
+      { installed: "7.6.10", root: undefined, runId: "r-lost" },
+      {
+        json,
+        text,
+        ledger: {
+          readLedger: () => ({ items: {} }),
+          setItem: () => true,
+          recordInventory: () => true,
+        },
+      },
+    );
+    expect(answer.action).toBe("reuse");
+    expect(answer.note).toMatch(/could not be read/);
+  });
+
+  it("a status answer (403, 500) is an answer: it never closes the gate", async () => {
+    const asked: string[] = [];
+    const json = async (url: string) => {
+      asked.push(url);
+      throw refused(500);
+    };
+    const text = async (url: string) => {
+      asked.push(url);
+      throw refused(500);
+    };
+    for (let i = 0; i < 4; i += 1)
+      await expect(newest.resolveNewest("git", {}, { json, text })).rejects.toThrow();
+    expect(asked.length).toBeGreaterThanOrEqual(4);
+  });
+});

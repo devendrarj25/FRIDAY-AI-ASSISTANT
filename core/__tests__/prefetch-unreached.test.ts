@@ -30,6 +30,47 @@ describe("a transient source failure is not the outcome of a release", () => {
     expect(prefetch.transientCause("bat", { ok: true })).toBe(false);
   });
 
+  it("names the real Windows and Node network failures as transient, a checksum or exit code as not", () => {
+    for (const error of [
+      "stalled: no data for 30 s",
+      "no data for 30s",
+      "The underlying connection was closed: An unexpected error occurred on a send.",
+      "Unable to connect to the remote server",
+      "The remote name could not be resolved: 'api.github.com'",
+      "Could not create SSL/TLS secure channel",
+      "socket hang up",
+      "read ECONNABORTED",
+      "write EPIPE",
+      "connect EHOSTUNREACH 140.82.112.5:443",
+      "connect ENETUNREACH 2606:50c0::1",
+      "TLS handshake failed",
+    ])
+      expect(prefetch.transientCause("SQLite", { ok: false, error }), error).toBe(true);
+    for (const error of [
+      "sha256 mismatch: the download is not the file the vendor published",
+      "installer exit code 1603",
+      "the installer was refused by SmartScreen",
+    ])
+      expect(prefetch.transientCause("SQLite", { ok: false, error }), error).toBe(false);
+    // The same texts, as the reason a vendor feed gave no installer.
+    expect(
+      prefetch.transientCause(
+        "yt-dlp",
+        { ok: true, upToDate: true },
+        () => "stalled: no data for 30 s",
+      ),
+    ).toBe(true);
+    // A failed release with such a cause is recorded as unreached (asked again every run), not blocked for a day.
+    expect(
+      prefetch.updateOutcome(
+        { ok: false },
+        "2.0.0",
+        "",
+        prefetch.transientCause("scrcpy", { ok: false, error: "socket hang up" }),
+      ),
+    ).toBe("unreached");
+  });
+
   it("reads the reason a vendor feed gave no installer when winget says it has nothing newer", () => {
     const feed = () => "api.github.com answered 403";
     expect(prefetch.transientCause("CMake", { ok: true, upToDate: true }, feed)).toBe(true);

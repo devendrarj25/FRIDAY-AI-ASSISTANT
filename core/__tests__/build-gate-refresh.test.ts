@@ -163,6 +163,25 @@ describe("build-gate refresh", () => {
     expect(gate.refresh(fake({}, null).deps).ok).toBe(false);
   });
 
+  it("ensure-electron exit 3 says the NSIS tools failed with Electron verified; exit 1 keeps the old reason", () => {
+    const tools = fake({
+      run: (script: string) => (script === "scripts/ensure-electron.cjs" ? 3 : 0),
+    });
+    expect(gate.refresh(tools.deps)).toEqual({
+      ok: false,
+      reason:
+        "the NSIS installer tools could not be fetched (Electron is verified): npm run setup:electron",
+    });
+    expect(tools.persisted).toHaveLength(0);
+    const electron = fake({
+      run: (script: string) => (script === "scripts/ensure-electron.cjs" ? 1 : 0),
+    });
+    expect(gate.refresh(electron.deps)).toEqual({
+      ok: false,
+      reason: "the Electron binary could not be verified",
+    });
+  });
+
   it("the verdict is recorded again with the current package fingerprint", () => {
     const home = temp("refresh-home");
     readiness.persist(ready, { root: home, by: "setup" });

@@ -1238,7 +1238,7 @@ function installWithMethods(extra, options = {}) {
   // run at all (it would put the CPU `onnxruntime` wheel beside the GPU one that chromadb and faster-whisper do not see).
   if (options.satisfied) {
     log(
-      `${options.what || "packages"} already installed (${countText(options.satisfied.length, "package")}, ${installedSizeMb(options.satisfied)} MB on disk); pip not run`,
+      `${options.what || "packages"} already installed (${countText(options.satisfied.length, "requirement")} met, ${installedSizeMb(options.satisfied)} MB on disk without what they depend on); pip not run`,
     );
     return true;
   }
@@ -1320,7 +1320,10 @@ function installWithMethods(extra, options = {}) {
         ...base.slice(0, 4),
         "--upgrade",
         ...base.slice(4),
-        options.preferBinaryFirst ? "--prefer-binary" : "--only-binary=:all:",
+        // A package that publishes no wheel (PyAutoGUI) can never pass `--only-binary`: it is asked for the way its own method is.
+        ...(options.sourceOnly
+          ? ["--prefer-binary", "--index-url", "https://pypi.org/simple"]
+          : [options.preferBinaryFirst ? "--prefer-binary" : "--only-binary=:all:"]),
         ...extra,
       ],
     });

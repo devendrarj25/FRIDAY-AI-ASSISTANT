@@ -300,6 +300,29 @@ function commonSkip(def, ctx, rows) {
   return null;
 }
 
+/**
+ * The toolkit entry ids of the open rows, comma-joined, for `FRIDAY_PREFETCH_TOOLKIT_ONLY` (a toolkit row's name is its entry
+ * id; the notice id is the same). Empty when a row is not a toolkit entry: the whole toolkit is looked at then, as before.
+ */
+function toolkitScope(rows) {
+  let ids = [];
+  try {
+    ids = require(path.join(REPO, "config", "agent-toolkit.json")).prefetch.map((item) => item.id);
+  } catch {
+    return "";
+  }
+  const byLower = new Map(ids.map((id) => [text(id).toLowerCase(), id]));
+  const picked = [];
+  for (const row of rows || []) {
+    const hit = [row && row.noticeId, row && row.name]
+      .map((name) => byLower.get(text(name).toLowerCase()))
+      .find(Boolean);
+    if (!hit) return "";
+    if (!picked.includes(hit)) picked.push(hit);
+  }
+  return picked.join(",");
+}
+
 /* --------------------------------------------------------------------------------------------- the catalogue */
 
 const script = (ctx, name) => path.join(ctx.repo || REPO, "scripts", name);
@@ -367,11 +390,15 @@ function pipLadder(ctx, phase, roads = {}) {
     {
       label: `pip only, without pip's download cache${roads.second ? ", the PEP 691 index alone, one wheel at a time" : ""}`,
       steps: steps(),
+      // The same phase again with other switches: worth it only after a failure or a change (see runFixes), and only for rows pip installs.
+      repeat: true,
+      pipOnly: true,
       env: { FRIDAY_PIP_ONLY: "1", PIP_NO_CACHE_DIR: "1", ...(roads.second || {}) },
     },
     {
       label: `every pin re-verified, no cache, a 20 s wait between source passes${roads.third ? ", PyPI's JSON page alone, one wheel at a time" : ""}`,
       steps: [node(ctx, "setup-python.cjs", "--phase", phase, "--force")],
+      repeat: true,
       env: {
         FRIDAY_FORCE: "1",
         FRIDAY_PIP_ONLY: "1",
@@ -663,6 +690,7 @@ const CATALOGUE = Object.freeze([
     phase: "toolchain",
     timeoutMs: 30 * MIN,
     needsNetwork: true,
+    needsGitHub: true,
     needsAdmin: true,
     platforms: ["win32"],
     stamps: ["toolchain"],
@@ -686,6 +714,7 @@ const CATALOGUE = Object.freeze([
         label:
           "setup-windows.ps1 -ToolchainOnly again with a fresh PATH (what winget installed is seen), every pin re-verified and a longer wait between sources",
         steps: CATALOGUE_BY_ID.toolchain.steps(ctx, rows),
+        repeat: true,
         env: { FRIDAY_FORCE: "1", FRIDAY_RETRY_PAUSE_MS: "20000" },
       },
     ],
@@ -770,6 +799,7 @@ const CATALOGUE = Object.freeze([
         label:
           "setup-python.cjs --phase runtimes,engines --force, every item re-placed and re-verified",
         steps: [node(ctx, "setup-python.cjs", "--phase", "runtimes,engines", "--force")],
+        repeat: true,
         env: { FRIDAY_FORCE: "1", PIP_NO_CACHE_DIR: "1" },
       },
     ],
@@ -872,8 +902,12 @@ const CATALOGUE = Object.freeze([
     rungs: (ctx, rows) => [
       ...pipLadder(ctx, "engines"),
       // Only for a runner row (the llama.cpp build "planned X, installed Y", an Ollama that is behind).
-      ...((rows || []).some((row) =>
-        idIs(row, /^(llama-backend|llamacpp-runtime|ollama|ollama-update)$/i),
+      // The updater only updates an installed runner: a row that says missing / not installed is the installer's (the pip
+      // ways above), so the updater is offered only when a matching runner is there to update.
+      ...((rows || []).some(
+        (row) =>
+          idIs(row, /^(llama-backend|llamacpp-runtime|ollama|ollama-update)$/i) &&
+          !/^(missing|not installed)\b/i.test(text(row.found)),
       )
         ? [
             {
@@ -961,6 +995,7 @@ const CATALOGUE = Object.freeze([
           label:
             "every file re-verified (--force), fast-transfer off, a 20 s wait between source passes",
           steps: [node(ctx, "setup-python.cjs", "--phase", phases, "--force")],
+          repeat: true,
           env: {
             FRIDAY_FORCE: "1",
             HF_HUB_ENABLE_HF_TRANSFER: "0",
@@ -996,6 +1031,7 @@ const CATALOGUE = Object.freeze([
       {
         label:
           "every voice file re-verified (--force), fast-transfer off, the opt-in mirror when Hugging Face is down",
+        repeat: true,
         run: async (c, r, deps, limit) => {
           const down = typeof c.hfDown === "function" ? await c.hfDown() : c.hfDown;
           return runSteps(
@@ -1081,17 +1117,33 @@ const CATALOGUE = Object.freeze([
     matches: (row) => phaseOf(row) === "toolkit",
     command: (ctx) => node(ctx, "prefetch-toolkit.cjs"),
     firstLabel: "prefetch-toolkit.cjs",
-    // The second way ignores every stamp and the earlier answers (a tool that failed is tried again from its other
-    // sources: GitHub web page, vendor site, winget) after a longer wait.
-    rungs: (ctx) => [
-      { label: "prefetch-toolkit.cjs", steps: [node(ctx, "prefetch-toolkit.cjs")] },
-      {
-        label:
-          "prefetch-toolkit.cjs again with a fresh PATH, no stamp reused, a 20 s wait between source passes",
-        steps: [node(ctx, "prefetch-toolkit.cjs")],
-        env: { FRIDAY_FORCE: "1", FRIDAY_RETRY_PAUSE_MS: "20000" },
-      },
-    ],
+    // Both ways name the open rows (FRIDAY_PREFETCH_TOOLKIT_ONLY): Doctor repairs what its table lists, it does not ask the
+    // version of every other tool. The second way ignores every stamp and the earlier answers and goes to winget and the
+    // official installer only: no version question, no new lookup of the sources the first way already asked.
+    needsGitHub: true,
+    rungs: (ctx, rows) => {
+      const only = toolkitScope(rows);
+      return [
+        {
+          label: "prefetch-toolkit.cjs",
+          steps: [node(ctx, "prefetch-toolkit.cjs")],
+          ...(only ? { env: { FRIDAY_PREFETCH_TOOLKIT_ONLY: only } } : {}),
+        },
+        {
+          label:
+            "prefetch-toolkit.cjs again with a fresh PATH, no stamp reused, winget and the official installer only (no version check)",
+          steps: [node(ctx, "prefetch-toolkit.cjs")],
+          // UPDATE=0 and NO_RERESOLVE=1: no GitHub question is asked; the installs go through winget and the vendor installer.
+          needsGitHub: false,
+          env: {
+            ...(only ? { FRIDAY_PREFETCH_TOOLKIT_ONLY: only } : {}),
+            FRIDAY_FORCE: "1",
+            FRIDAY_PREFETCH_TOOLKIT_UPDATE: "0",
+            FRIDAY_PREFETCH_TOOLKIT_NO_RERESOLVE: "1",
+          },
+        },
+      ];
+    },
   }),
   entry({
     id: "runners",
@@ -1457,6 +1509,10 @@ function defaultRecordNotice(item, { root } = {}) {
   return notices.recordNotice(item, { ...(root ? { root } : {}), print: false });
 }
 
+function defaultClearNotice(id, { root } = {}) {
+  return require("./setup-notices.cjs").clearNotice(id, { ...(root ? { root } : {}) });
+}
+
 function defaultClearStamp(name, { root } = {}) {
   return require("./verified-stamp.cjs").clear(name, { ...(root ? { root } : {}) });
 }
@@ -1553,6 +1609,7 @@ function normalizeDeps(input = {}, ctx) {
     writeLedger: input.writeLedger || writeLedger,
     log: input.log || ((line) => console.log(line)),
     recordNotice: input.recordNotice || defaultRecordNotice,
+    clearNotice: input.clearNotice || defaultClearNotice,
     clearStamp: input.clearStamp || defaultClearStamp,
     poll: input.poll || defaultPoll,
     isInterrupted: input.isInterrupted || (() => false),
@@ -1565,6 +1622,10 @@ function normalizeDeps(input = {}, ctx) {
       input.scanLeftovers || ((root) => require("./doctor-probes.cjs").scanLeftovers(root)),
     cleanLeftovers:
       input.cleanLeftovers || ((scan) => require("./doctor-probes.cjs").cleanLeftovers(scan)),
+    // Does GitHub answer? Asked after a failed way of an entry that goes to GitHub (never under the test runner).
+    probeHosts:
+      input.probeHosts ||
+      (process.env.VITEST ? null : (hosts) => require("./doctor-probes.cjs").probeHosts(hosts)),
     ...(input.portHolder ? { portHolder: input.portHolder } : {}),
   };
 }
@@ -1611,6 +1672,9 @@ async function runSteps(deps, ctx, steps, limit, extraEnv = {}) {
         ...(ctx.env || {}),
         ...(ctx.pathEnv || {}),
         FRIDAY_RUN_ID: ctx.runId,
+        // The moment this step must be over, a minute before its limit: a child that knows it can stop starting new work,
+        // say what waits for the next run, and exit instead of being killed in the middle of an installer.
+        FRIDAY_STEP_DEADLINE_MS: String(started + limit.timeoutMs - MIN),
         ...extraEnv,
         ...(step.env || {}),
       },
@@ -1633,6 +1697,23 @@ async function runSteps(deps, ctx, steps, limit, extraEnv = {}) {
     }
   }
   return { ok: true, reason: "" };
+}
+
+/**
+ * The one line Doctor prints after the ways of an entry, so a log never ends on a bare `fixing:` line. Console words only:
+ * ok (everything repaired), notice (some of it waits and the build can go on), still broken (a required item is open).
+ */
+function resultLine(def, states, open, ways) {
+  const done = states.filter((item) => item.state === "FIXED").length;
+  const waiting = open.length;
+  const tried = ways > 0 ? ` (${ways === 1 ? "1 way" : `${ways} ways`} tried)` : "";
+  if (!waiting) return `${PREFIX} ${def.title}: ok - ${done} repaired${tried}`;
+  const first = open[0] || {};
+  const why = text(first.why).slice(0, 160);
+  const blocking = open.some((item) => item.blocker === true);
+  if (!blocking && states.length > 1)
+    return `${PREFIX} ${def.title}: notice - ${done} of ${states.length} repaired; ${waiting} ${waiting === 1 ? "waits" : "wait"}: ${why}${tried}`;
+  return `${PREFIX} ${def.title}: ${blocking ? "still broken" : "notice"} - ${why}${tried}`;
 }
 
 /** What a FIXED row says happened: `v1 -> v2`, `installed v2`, or `repaired`. */
@@ -1793,6 +1874,19 @@ const REACH_HOSTS = Object.freeze([
   "huggingface.co",
 ]);
 
+/** The hosts every GitHub-bound way of an entry depends on, and what Doctor says when they do not answer. */
+const GITHUB_HOSTS = Object.freeze(["github.com", "api.github.com"]);
+const NET_REASON = "no answer from github.com; run npm run doctor again online";
+
+/** True when a reason is a network failure (DNS, timeout, reset, refused, TLS), by the one classifier the app uses. */
+function isNetworkFailure(reason) {
+  try {
+    return require("../electron/net-cause.cjs").classifyNetworkError(text(reason)).network === true;
+  } catch {
+    return false;
+  }
+}
+
 /** True only when every probed host is "down" (an unchecked host is never read as offline). */
 function allHostsDown(reach, hosts = REACH_HOSTS) {
   if (typeof reach !== "function") return false;
@@ -1802,6 +1896,52 @@ function allHostsDown(reach, hosts = REACH_HOSTS) {
   } catch {
     return false;
   }
+}
+
+/** True when a recorded notice is about this row (its id, its notice ids, or the same item under another kind prefix). */
+function noticeIsAbout(notice, row) {
+  const tail = (id) =>
+    text(id)
+      .toLowerCase()
+      .replace(/^[a-z-]+:/, "");
+  const id = text(notice && notice.id).toLowerCase();
+  if (!id) return false;
+  const own = text(row && row.id).toLowerCase();
+  const names = new Set([
+    own,
+    tail(own),
+    ...(ROW_NOTICE_IDS[row && row.id] || []).map((known) => known.toLowerCase()),
+  ]);
+  return names.has(id) || names.has(tail(id));
+}
+
+/**
+ * A reason no retry changes: a refused redirect, a source that publishes no digest or signature, a build that does not
+ * exist for this PC. A writer that knows marks its notice `permanent`; these words say the same for a writer that cannot
+ * (the PowerShell toolchain). Read only on a notice that is about the row.
+ */
+const PERMANENT_REASON =
+  /sent the request on to another project|no (?:published )?sha-?256|no digest (?:is |was )?published|no valid signature|no (?:wheel|build) for (?:python|this pc)/i;
+
+/**
+ * What a rung left behind for a row that is still open: the failures its children recorded about it while it ran (`since`),
+ * split into a permanent one (no other way can change it) and any other (a dropped line, a timeout: another try can help).
+ * Only a notice about the row counts: another item's failure is no reason to run this phase again.
+ */
+function rungEvidence(notices, row, since) {
+  const mine = (notices || []).filter(
+    (n) =>
+      n &&
+      n.owner !== true &&
+      n.optional !== true &&
+      n.intentional !== true &&
+      n.state !== "skipped" &&
+      Date.parse(n.at) >= since &&
+      text(n.reason) &&
+      noticeIsAbout(n, row),
+  );
+  const permanent = mine.find((n) => n.permanent === true || PERMANENT_REASON.test(text(n.reason)));
+  return { permanent: permanent || null, failed: mine.length > 0 };
 }
 
 async function runFixes(rows, ctxInput, depsInput) {
@@ -2073,16 +2213,25 @@ async function runFixes(rows, ctxInput, depsInput) {
     // A clean re-check that no longer lists a row of an entry whose rows exist only while broken means the row cleared.
     let cleanProbe = false;
     const absentIsFixed = () => cleanProbe && def.rowsOnlyWhenBroken === true;
+    // Rows whose failure no other way can change (a notice marked permanent in this run): the ladder stops caring for them.
+    const permanentWhy = new Map();
+    // Set when GitHub did not answer after a failed way: the ways that need it are skipped and a network failure of a row
+    // gets the hint appended (see below); the row's own reason is never replaced.
+    let netDown = false;
+    const rowSettled = (rows, row) => {
+      const now = rows.find((candidate) => candidate.id === row.id);
+      if (!now) return absentIsFixed();
+      return now.ok === true || now.intentional === true || !!now.skipped;
+    };
     const settled = (rows) =>
       Array.isArray(rows) &&
       (rows.length > 0 || absentIsFixed()) &&
-      runnable.every((row) => {
-        const now = rows.find((candidate) => candidate.id === row.id);
-        if (!now) return absentIsFixed();
-        return now.ok === true || now.intentional === true || !!now.skipped;
-      });
+      runnable.every((row) => permanentWhy.has(row.id) || rowSettled(rows, row));
+    // What each row said before the rung ran: a row that says the same after a clean rung was not changed by it.
+    let said = new Map(runnable.map((row) => [row.id, text(row.found)]));
     for (let k = startAt; k < Math.min(rungs.length, startAt + maxRungs); k += 1) {
       const rung = rungs[k];
+      const rungStarted = deps.now();
       for (const name of def.stamps) {
         try {
           deps.clearStamp(name, { root: ctx.root });
@@ -2185,11 +2334,80 @@ async function runFixes(rows, ctxInput, depsInput) {
         break;
       if (deps.isInterrupted()) break;
       if (deps.now() - started >= maxMs) break;
+
+      // The next way runs only for a row that is still not ok on this fresh re-check, whose failure another way can change.
+      // (1) A failure the writer marked permanent (a refused redirect, a source with no digest) ends the ladder for that row.
+      // (2) The same phase run again with other switches (`repeat`) needs a reason: the way failed, a child recorded a
+      //     failure while it ran, or the row says something else now; a clean way that changed nothing is not asked twice.
+      // (3) A way that only helps pip rows (`pipOnly`) is not run for an item pip does not install.
+      let seen = [];
+      try {
+        seen = deps.readNotices(ctx.root);
+      } catch {
+        seen = [];
+      }
+      const open = runnable.filter((row) => !permanentWhy.has(row.id) && !rowSettled(after, row));
+      let anyFailure = !!(outcome && outcome.ok === false) || !!probeCrash;
+      for (const row of open) {
+        const evidence = rungEvidence(seen, row, rungStarted);
+        if (evidence.permanent) {
+          permanentWhy.set(row.id, text(evidence.permanent.reason));
+          deps.log(
+            `${PREFIX} ${row.name || row.id}: ${text(evidence.permanent.reason)}; no other way can change this, so it is not tried again`,
+          );
+          continue;
+        }
+        const now = after.find((candidate) => candidate.id === row.id);
+        if (evidence.failed || (now && text(now.found) !== said.get(row.id))) anyFailure = true;
+      }
+      for (const row of after) said.set(row.id, text(row.found));
+      const stillOpen = open.filter((row) => !permanentWhy.has(row.id));
+      if (!stillOpen.length) break;
+      let next = k + 1;
+      // A way that goes to GitHub failed and GitHub does not answer: the ways that need GitHub are not started (the rows wait
+      // for a run online); a way that asks GitHub nothing (`needsGitHub: false`) still runs.
+      if (def.needsGitHub && !netDown && typeof deps.probeHosts === "function" && rungs[next]) {
+        let answers = null;
+        try {
+          answers = await deps.probeHosts([...GITHUB_HOSTS]);
+        } catch {
+          answers = null;
+        }
+        netDown =
+          !!answers &&
+          GITHUB_HOSTS.every((host) => answers[host] && answers[host].state === "down");
+      }
+      if (netDown) {
+        while (rungs[next] && rungs[next].needsGitHub !== false) {
+          attempts.push({ label: rungs[next].label, result: "skipped", why: NET_REASON });
+          next += 1;
+        }
+      }
+      while (
+        rungs[next] &&
+        ((rungs[next].repeat && !anyFailure) ||
+          (rungs[next].pipOnly &&
+            !stillOpen.some((row) => ["runtimes", "gpu-libs"].includes(phaseOf(row)))))
+      ) {
+        deps.log(
+          `${PREFIX} not trying: ${rungs[next].label} (${rungs[next].pipOnly && !stillOpen.some((row) => ["runtimes", "gpu-libs"].includes(phaseOf(row))) ? "it only helps what pip installs" : "the last way ended clean and changed nothing"})`,
+        );
+        attempts.push({
+          label: rungs[next].label,
+          result: "skipped",
+          why: "nothing it could change",
+        });
+        next += 1;
+      }
+      if (!rungs[next]) break;
+      k = next - 1;
     }
 
     // 5. Say what happened to each row.
     const failed = !!outcome && outcome.ok === false;
-    const tried = attempts.map((entryOf) => entryOf.label);
+    const tried = attempts
+      .filter((entryOf) => entryOf.result !== "skipped")
+      .map((entryOf) => entryOf.label);
     const states = [];
     for (const row of runnable) {
       const now = after.find((candidate) => candidate.id === row.id);
@@ -2204,6 +2422,13 @@ async function runFixes(rows, ctxInput, depsInput) {
         states.push(setRow(row, "STILL BROKEN", "not listed in the re-check", later()));
       } else if (now.ok === true) {
         states.push(setRow(row, "FIXED", fixedWhat(row.found, now.found), ""));
+        // A way that failed on the road to this fix leaves no open item behind: the notices of this run about the row go.
+        try {
+          for (const old of deps.readNotices(ctx.root))
+            if (noticeIsAbout(old, row)) deps.clearNotice(old.id, { root: ctx.root });
+        } catch {
+          /* a notice that cannot be cleared is cleared by the final look of Doctor */
+        }
       } else if (now.intentional === true || now.skipped) {
         states.push(setRow(row, "SKIPPED", text(now.skipped) || "a planned skip", ""));
       } else if (failed && outcome.kind === "uac") {
@@ -2261,13 +2486,19 @@ async function runFixes(rows, ctxInput, depsInput) {
           ),
         );
       } else {
-        const why =
+        const own =
+          permanentWhy.get(row.id) ||
           (failed && text(outcome.reason)) ||
           knownWhy.get(row.id) ||
           foundWant(now.found ?? row.found, now.want ?? row.want, row) ||
           "still not ok after the repair";
-        const next =
-          failed && outcome.kind === "av"
+        // GitHub is silent: a failure that is itself a network failure says so once; any other cause (an installer's exit
+        // code, a missing digest, a permanent reason) keeps its own words.
+        const hint = netDown && !permanentWhy.has(row.id) && isNetworkFailure(own);
+        const why = hint ? `${own}; ${NET_REASON}` : own;
+        const next = hint
+          ? "connect to the internet, then run the repair again"
+          : failed && outcome.kind === "av"
             ? `exclude ${ctx.root || ctx.repo} in Windows Security, then start the build`
             : later();
         states.push(setRow(row, "STILL BROKEN", why, next));
@@ -2275,6 +2506,7 @@ async function runFixes(rows, ctxInput, depsInput) {
     }
     const open = states.filter((item) => item.state !== "FIXED" && item.state !== "SKIPPED");
     const first = open[0];
+    deps.log(resultLine(def, states, open, tried.length));
     ledger.actions[def.id] = {
       attempted: true,
       at: isoOf(at),

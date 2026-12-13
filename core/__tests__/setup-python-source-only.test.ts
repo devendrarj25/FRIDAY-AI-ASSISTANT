@@ -37,4 +37,12 @@ describe("source-only packages", () => {
     expect(source).toMatch(/if \(options\.sourceOnly\)/);
     expect(source).toMatch(/\.\.\.\(known \? \{ sourceOnly: true \} : \{\}\)/);
   });
+  it("the newest-release way of a source-only package is not wheels-only (that pip call can only fail)", () => {
+    const start = source.indexOf('label: "newest releases from PyPI (checked once per run)"');
+    const way = source.slice(start, source.indexOf("takeUpgradeSnapshot();", start));
+    expect(way).toMatch(
+      /options\.sourceOnly\s*\?\s*\["--prefer-binary", "--index-url", "https:\/\/pypi\.org\/simple"\]/,
+    );
+    expect(way).toContain('options.preferBinaryFirst ? "--prefer-binary" : "--only-binary=:all:"');
+  });
 });

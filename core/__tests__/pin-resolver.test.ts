@@ -550,6 +550,53 @@ describe("PyPI, npm, Python, Node, Hugging Face and git sources", () => {
     expect((got as unknown as { gitBlob: string }).gitBlob).toBe(blob);
   });
 
+  it("github-commit: the contents call is asked once more after a pause when it failed, so the blob id is still read", async () => {
+    const sha = "e12c65a915945e4c28e237a9b52bc4a8f39a0cec";
+    const blob = "2".repeat(40);
+    const contents = `https://api.github.com/repos/tesseract-ocr/tessdata_best/contents/hin.traineddata?ref=${sha}`;
+    const seen: Req[] = [];
+    const spec = {
+      id: "tessdata hin",
+      compare: "commit",
+      sources: [
+        { kind: "github-commit", repo: "tesseract-ocr/tessdata_best", path: "hin.traineddata" },
+      ],
+    };
+    let asked = 0;
+    const flaky = await pr.resolve(spec, {
+      root: freshRoot(),
+      retryPauseMs: 0,
+      fetchImpl: net(
+        {
+          "https://api.github.com/repos/tesseract-ocr/tessdata_best/commits/main": { sha },
+          [contents]: () => {
+            asked += 1;
+            return asked === 1 ? reply({ status: 503 }) : { sha: blob, size: 11900000 };
+          },
+        },
+        seen,
+      ),
+    });
+    expect(asked).toBe(2);
+    expect((flaky as unknown as { gitBlob: string }).gitBlob).toBe(blob);
+    // Asked once more only: a call that fails twice leaves the answer without a blob id (no hash is invented).
+    asked = 0;
+    const dead = await pr.resolve(spec, {
+      root: freshRoot(),
+      retryPauseMs: 0,
+      fetchImpl: net({
+        "https://api.github.com/repos/tesseract-ocr/tessdata_best/commits/main": { sha },
+        [contents]: () => {
+          asked += 1;
+          return reply({ status: 503 });
+        },
+      }),
+    });
+    expect(asked).toBe(2);
+    expect((dead as unknown as { gitBlob?: string }).gitBlob).toBeFalsy();
+    expect(dead.sha256).toBeNull();
+  });
+
   it("ollama-update: 204 means the installed copy is current, 200 names the new release", async () => {
     const spec = { id: "Ollama", sources: [{ kind: "ollama-update" }] };
     const url = (v: string) => `https://ollama.com/api/update?os=windows&arch=amd64&version=${v}`;

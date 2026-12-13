@@ -389,6 +389,64 @@ describe("the build: a notice never throws, a blocker does", () => {
     ).toThrow(/prefetch-toolkit.cjs failed \(1\)/);
   });
 
+  it("ensure-electron exit 3 (Electron verified, only the NSIS tools failed) is a notice in the build; exit 1 and exit 3 of any other script still stop it", () => {
+    expect(pipeline.NOTICE_EXIT).toEqual({ "scripts/ensure-electron.cjs": 3 });
+    // The notice tier stays exactly the agent toolkit.
+    expect(Object.keys(pipeline.NOTICE_TIER)).toEqual(["scripts/prefetch-toolkit.cjs"]);
+    const logs: string[] = [];
+    const run = (status: number) => ({
+      run: () => ({ status }),
+      noticeRoot: temp(),
+      log: (line: string) => logs.push(line),
+      env: {},
+    });
+    expect(pipeline.runNode("scripts/ensure-electron.cjs", ["--quiet"], root, run(3))).toEqual({
+      notice: true,
+    });
+    expect(logs.join("\n")).toMatch(/NOTICE the NSIS installer tools could not be fetched/);
+    expect(() => pipeline.runNode("scripts/ensure-electron.cjs", [], root, run(1))).toThrow(
+      /failed \(1\)/,
+    );
+    for (const script of ["scripts/check-engines.cjs", "scripts/setup-python.cjs"]) {
+      expect(() => pipeline.runNode(script, [], root, run(3)), script).toThrow(/failed \(3\)/);
+    }
+    expect(() =>
+      pipeline.runNode("scripts/ensure-electron.cjs", [], root, {
+        ...run(3),
+        env: { FRIDAY_SETUP_STRICT: "1" },
+      }),
+    ).toThrow(/failed \(3\)/);
+    // A build whose NSIS tools are open does not stamp node-deps as verified.
+    expect(read("scripts/build-pipeline.cjs")).toMatch(/if \(record && !electron\.notice\)/);
+  });
+
+  it("environmentExitCode leaves out a blocker already recorded as a failed notice, only when recordedFailed is passed", () => {
+    const nsis = {
+      ...row("Installer tools (NSIS)", false, true, true),
+      noticeId: "installer-tools-nsis",
+      noticeKind: "other",
+    };
+    const node = row("Node.js", false, true, true);
+    expect(probes.environmentExitCode([nsis])).toBe(1);
+    expect(
+      probes.environmentExitCode([nsis], { recordedFailed: ["other:installer-tools-nsis"] }),
+    ).toBe(0);
+    // another blocker, or a recorded id of another item, still fails
+    expect(
+      probes.environmentExitCode([nsis, node], { recordedFailed: ["other:installer-tools-nsis"] }),
+    ).toBe(1);
+    expect(probes.environmentExitCode([nsis], { recordedFailed: ["tool:git"] })).toBe(1);
+    // a blocker with no notice id is never left out, whatever is recorded
+    expect(probes.environmentExitCode([node], { recordedFailed: ["other:node"] })).toBe(1);
+    // the row carries the notice id and the check passes recordedFailed only inside setup
+    const check = read("scripts/check-environment.cjs");
+    expect(check).toMatch(/noticeId: "installer-tools-nsis",\s*noticeKind: "other"/);
+    expect(check).toMatch(
+      /inSetup\s*\? probes\.environmentExitCode\(checks, \{\s*strict,\s*noticesFail,\s*recordedFailed/,
+    );
+    expect(probes.noticeIdOf(nsis)).toBe("other:installer-tools-nsis");
+  });
+
   it("FRIDAY BUILD READY counts the notices in one NOTICE row and lists each item, its reason and the next step", () => {
     const options = pipeline.parseArgs(["node", "x", "--caller", "cmd"]);
     const phases = [{ name: "prepare-environment", status: "ok", detail: "environment ready" }];

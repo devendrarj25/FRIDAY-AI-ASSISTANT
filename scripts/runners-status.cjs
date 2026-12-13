@@ -365,7 +365,10 @@ async function runUpdate(config, options = {}) {
     const done = (state, reason) =>
       results.push({ id: row.id, installed: row.installed, latest: row.latest, state, reason });
     if (!row.installed) {
-      done("KEPT", "not installed: nothing to update");
+      done(
+        "KEPT",
+        "not installed here: the engine installer adds it, the updater only updates an installed runner",
+      );
       continue;
     }
     if (row.state !== "behind" || row.action !== "update") {

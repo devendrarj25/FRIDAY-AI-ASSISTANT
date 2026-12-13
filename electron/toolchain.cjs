@@ -5885,12 +5885,20 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
               /* already gone */
             }
           });
+          // An installer that shows a window or a permission prompt prints nothing while it waits for an answer: after
+          // 45 s of silence one line says where to look, and the proof-of-life line then comes every 30 s.
+          const quiet = opensInstallerWindow(command, viaUac)
+            ? quietInstallerNotice((line) =>
+                emit({ id, action, phase: "Running", line: `[${label}] ${line}` }),
+              )
+            : null;
           // Installers and winget print no bar when their output is piped (and winget's own frames are dropped
           // below), so a long download looked like a hang: say it is still working every few seconds, and turn
           // winget's `12.3 MB / 45.0 MB` frames into a real percent, size and speed.
           const activity = require("./activity.cjs");
           const ticker = activity.startTicker({
             label: tool.name || id,
+            every: quiet ? 30_000 : 15_000,
             watch: activity.watchDirsFor(tool),
             write: (_line, text) =>
               emit({ id, action, phase: "Running", line: `[${label}] ${text}` }),
@@ -5898,6 +5906,7 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
           let frame = { at: 0, bytes: 0 };
           const feed = (chunk) => {
             dog.poke();
+            quiet?.poke();
             const output = require("./installer-output.cjs");
             // The administrator prompt was answered No: one line says so afterwards, never PowerShell's error record.
             if (viaUac && isDeclinedElevation(chunk)) sawDeclined = true;
@@ -5932,6 +5941,7 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
           child.stderr?.on("data", feed);
           child.on("error", (err) => {
             dog.stop();
+            quiet?.stop();
             ticker.stop();
             jobs.delete(key);
             emit({ id, action, phase: "Running", line: `[${label}] ${String(err.message)}` });
@@ -5939,6 +5949,7 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
           });
           child.on("close", (code) => {
             dog.stop();
+            quiet?.stop();
             ticker.stop();
             jobs.delete(key);
             resolve({ code, fault: null });
@@ -6802,6 +6813,39 @@ function idleWatchdog(ms, onIdle, timers = { set: setTimeout, clear: clearTimeou
   };
 }
 
+/** How long an installer may print nothing before the owner is told a window or a permission prompt may be waiting. */
+const WAITING_FOR_YOU_MS = 45_000;
+const WAITING_FOR_YOU_LINE =
+  "waiting for you: an installer window or a Windows permission prompt may be open behind other windows - look for a flashing icon on the taskbar; answer it, or close it to skip only this tool";
+/** Console tools that show no window of their own (an installer they start may; that is winget's own output). */
+const CONSOLE_COMMANDS = new Set([
+  "winget",
+  "pip",
+  "pip3",
+  "python",
+  "py",
+  "npm",
+  "npx",
+  "node",
+  "git",
+]);
+
+/** Whether a command is one that can open a window or a permission prompt: the UAC path, msiexec, a vendor setup .exe. */
+function opensInstallerWindow(command, viaUac) {
+  if (viaUac) return true;
+  const name = String((command && command[0]) || "")
+    .split(/[\\/]/)
+    .pop()
+    .toLowerCase();
+  if (/^msiexec(\.exe)?$/.test(name)) return true;
+  return name.endsWith(".exe") && !CONSOLE_COMMANDS.has(name.replace(/\.exe$/, ""));
+}
+
+/** Says `emit(<the waiting line>)` once when no output came for 45 s; `poke()` on output, `stop()` when the job ends. */
+function quietInstallerNotice(emit, timers) {
+  return idleWatchdog(WAITING_FOR_YOU_MS, () => emit(WAITING_FOR_YOU_LINE), timers);
+}
+
 const downloadAborts = new Map();
 
 function cancelJob({ id, action }) {
@@ -6901,6 +6945,9 @@ module.exports = {
   cancelJob,
   installIdleMs,
   idleWatchdog,
+  quietInstallerNotice,
+  opensInstallerWindow,
+  WAITING_FOR_YOU_MS,
   activeJobs,
   installerDir,
   probeTool,

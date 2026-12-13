@@ -949,6 +949,9 @@ if (win) {
     add({
       name: "Installer tools (NSIS)",
       blocker: true,
+      // The id scripts/ensure-electron.cjs records its failure under, so one item carries one notice and the closing table owns it.
+      noticeId: "installer-tools-nsis",
+      noticeKind: "other",
       required: win,
       group: win ? "electron-binary" : undefined,
       ok: tools.ready,
@@ -2270,7 +2273,24 @@ const clip = (text, n) => {
 // NOTICE (printed, recorded for FRIDAY > Install Manager / Models, exit 0). A row that does not apply here is only warned.
 const { blockers: missing, notices: noticed, warned } = probes.classifyChecks(checks);
 // The one verdict (1 for a blocker; for a notice only with FRIDAY_SETUP_STRICT=1; for a warned row only with --strict).
-const verdict = probes.environmentExitCode(checks, { strict, noticesFail });
+// Inside setup a blocker that an earlier step already recorded as a failed required item (the NSIS installer tools, with
+// Electron verified) is the closing table's to name ("NOT READY FOR BUILD"), so it does not also end this check with exit 1.
+const verdict = inSetup
+  ? probes.environmentExitCode(checks, {
+      strict,
+      noticesFail,
+      recordedFailed: (() => {
+        try {
+          return setupNotices
+            .readNotices()
+            .filter((n) => n.state === "failed" && n.required === true)
+            .map((n) => n.id);
+        } catch {
+          return [];
+        }
+      })(),
+    })
+  : probes.environmentExitCode(checks, { strict, noticesFail });
 /** The Install Manager row that finishes an item, when its id is certain. */
 const installManagerIdOf = (c) =>
   c.group === "local-models" && String(c.name).startsWith("Chat model in Ollama: ")
@@ -2541,7 +2561,7 @@ const fail = (text, hang = 0) => {
   if (!summaryMode) console.error(text);
   else for (const line of setupNotices.wrap(text, lineW, hang)) console.error(line);
 };
-if (missing.length) {
+if (missing.length && verdict !== 0) {
   // Never a generic failure: name every missing component and its exact fix.
   console.error("");
   fail(`FAILED — ${missing.length} required component(s) missing:`, 2);

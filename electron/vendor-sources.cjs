@@ -1262,14 +1262,27 @@ function parseGithubRelease(json, strip) {
   };
 }
 
-/** The newest atom entry (optionally the newest whose tag matches `tagPattern`). */
-function parseAtomTag(xml, strip, tagPattern) {
+/**
+ * A tag that names a pre-release by a word (rc, alpha, beta, preview, pre, nightly, canary, dev, snapshot), as in
+ * `v2.98.0-rc1.windows.1`, `7.2.0-preview.3` or `v5.5.3-rc.1`. Narrow on purpose: a build number (`7.1.1-39`, `b13171`)
+ * or a prefix (`release-1.2.3`, `jq-1.8.2`) is a real release, so this is not `isStableVersion`.
+ */
+const PRERELEASE_TAG =
+  /(?:^|[\d._-])(?:rc|alpha|beta|preview|pre|nightly|canary|dev|snapshot)(?=$|[\d._-])/i;
+const isPrereleaseTag = (tag) => PRERELEASE_TAG.test(String(tag ?? ""));
+
+/**
+ * The newest atom entry (optionally the newest whose tag matches `tagPattern`). The feed lists pre-releases too; one is
+ * taken only when the source says `allowPrerelease: true`.
+ */
+function parseAtomTag(xml, strip, tagPattern, allowPrerelease = false) {
   const want = tagPattern ? new RegExp(tagPattern) : null;
   const tags = [
     ...String(xml || "").matchAll(/<entry>[\s\S]*?href="[^"]*\/releases\/tag\/([^"]+)"/g),
   ]
     .map((m) => decodeURIComponent(m[1]))
-    .filter((tag) => !want || want.test(tag));
+    .filter((tag) => !want || want.test(tag))
+    .filter((tag) => allowPrerelease === true || !isPrereleaseTag(tag));
   if (!tags.length) throw new Error("the feed lists no release");
   return { version: stripTag(tags[0], strip), tag: tags[0], assets: [] };
 }
@@ -2278,6 +2291,13 @@ async function githubWebRelease(s, ctx = {}) {
       lastPage = error;
       if (wantsFile) continue;
     }
+    // A fragment that lists no file at all while one is wanted is a cut-off answer, not a release without the file.
+    if (wantsFile && !assets.length) {
+      lastPage = Object.assign(new Error(`the file list of ${cand.tag} was empty or cut off`), {
+        transient: true,
+      });
+      continue;
+    }
     let picked;
     try {
       picked = pickGithubRelease(
@@ -2599,11 +2619,24 @@ const githubLooseStates = new WeakMap(); // scope object -> state (no data root)
 let githubMemoryState = null;
 let githubAnnouncer = null;
 
+const GITHUB_NO_ANSWER_FAILURES = 2;
+const GITHUB_NO_ANSWER_MS = 10 * 60 * 1000;
+const GITHUB_HOSTS = new Set([
+  "github.com",
+  "api.github.com",
+  "raw.githubusercontent.com",
+  "objects.githubusercontent.com",
+]);
 const newGithubState = () => ({
   until: 0,
   cause: 0,
   announced: false,
   fileRun: "",
+  noAnswerUntil: 0,
+  noAnswerRun: "",
+  noAnswerCause: "network",
+  noAnswerAnnounced: false,
+  failures: 0,
   memo: new Map(),
 });
 function githubStateOf(file, scope) {
@@ -2625,6 +2658,9 @@ const clockText = (ms) => {
 /** The one line that says the API is limited (printed once per run). */
 const githubLimitLine = (until) =>
   `GitHub API limit reached until ${clockText(until)}; using github.com pages`;
+/** The one line that says GitHub does not answer at all (printed once per run). */
+const githubNoAnswerLine = (until) =>
+  `GitHub is not answering right now: GitHub sources are skipped until ${clockText(until)}; other sources still answer`;
 /** Where the console flows print that line (`setGithubLimitAnnouncer`), else stdout outside the desktop app. */
 function defaultGithubAnnounce(line) {
   if (process.versions?.electron) return;
@@ -2651,6 +2687,11 @@ function githubGateFor(file, { now = Date.now, announce, scope } = {}) {
         st.until = Number(doc.until);
         st.fileRun = String(doc.announcedBy || "");
       }
+      if (doc?.schema === GITHUB_LIMIT_SCHEMA && Number(doc.noAnswer?.until) > now()) {
+        st.noAnswerUntil = Number(doc.noAnswer.until);
+        st.noAnswerRun = String(doc.noAnswer.runId || "");
+        st.noAnswerCause = String(doc.noAnswer.cause || "network");
+      }
     } catch {
       /* no record, or damaged: not limited */
     }
@@ -2664,7 +2705,21 @@ function githubGateFor(file, { now = Date.now, announce, scope } = {}) {
       const tmp = `${file}.${process.pid}.tmp`;
       fsApi.writeFileSync(
         tmp,
-        JSON.stringify({ schema: GITHUB_LIMIT_SCHEMA, until: st.until, announcedBy: st.fileRun }),
+        JSON.stringify({
+          schema: GITHUB_LIMIT_SCHEMA,
+          until: st.until,
+          announcedBy: st.fileRun,
+          ...(st.noAnswerUntil > now()
+            ? {
+                noAnswer: {
+                  reason: "no-answer",
+                  until: st.noAnswerUntil,
+                  runId: st.noAnswerRun,
+                  cause: st.noAnswerCause,
+                },
+              }
+            : {}),
+        }),
       );
       fsApi.renameSync(tmp, file);
     } catch {
@@ -2690,7 +2745,81 @@ function githubGateFor(file, { now = Date.now, announce, scope } = {}) {
     st.fileRun = run;
     writeFile();
   };
+  const announceNoAnswerOnce = () => {
+    if (st.noAnswerAnnounced) return;
+    const run = runId();
+    if (run && st.noAnswerRun === run) {
+      st.noAnswerAnnounced = true;
+      return;
+    }
+    let shown;
+    try {
+      shown = (announce || githubAnnouncer || defaultGithubAnnounce)(
+        githubNoAnswerLine(st.noAnswerUntil),
+      );
+    } catch {
+      /* a console that cannot print must not stop a lookup */
+    }
+    if (shown === false) return;
+    st.noAnswerAnnounced = true;
+    st.noAnswerRun = run;
+    writeFile();
+  };
   const gate = {
+    /**
+     * The time (ms) GitHub is skipped until because it did not answer twice in a row, or 0. Every GitHub request asks
+     * first (see `gatedFetch`); the record is shared through the same file as the API limit.
+     */
+    noAnswerUntil() {
+      if (!st.noAnswerUntil || st.noAnswerUntil <= now()) {
+        st.noAnswerUntil = 0;
+        st.noAnswerAnnounced = false;
+        readFile();
+      }
+      if (!st.noAnswerUntil || st.noAnswerUntil <= now()) {
+        st.noAnswerUntil = 0;
+        return 0;
+      }
+      announceNoAnswerOnce();
+      return st.noAnswerUntil;
+    },
+    /**
+     * A GitHub host gave no answer (timeout, reset, no data): the second one in a row closes the gate for 10 minutes.
+     * `cause` is the kind (`classifyNetworkError`) of the failure, so a skipped source says why GitHub is out.
+     */
+    noteNoAnswer(cause = "network") {
+      if (st.noAnswerUntil > now()) return st.noAnswerUntil;
+      st.noAnswerCause = String(cause || "network");
+      st.failures += 1;
+      if (st.failures < GITHUB_NO_ANSWER_FAILURES) return 0;
+      st.noAnswerUntil = now() + GITHUB_NO_ANSWER_MS;
+      // The record carries the run that printed the line; it is set when the line is shown.
+      st.noAnswerRun = "";
+      st.noAnswerAnnounced = false;
+      writeFile();
+      announceNoAnswerOnce();
+      return st.noAnswerUntil;
+    },
+    /** A GitHub host answered (any status): the failure count starts again and a closed gate opens. */
+    noteAnswered() {
+      st.failures = 0;
+      if (!st.noAnswerUntil) return;
+      st.noAnswerUntil = 0;
+      st.noAnswerAnnounced = false;
+      writeFile();
+    },
+    noAnswerError(until) {
+      const why =
+        { timeout: "timed out", reset: "connection reset (ECONNRESET)", dns: "ENOTFOUND" }[
+          st.noAnswerCause
+        ] || "network unreachable";
+      return Object.assign(
+        new Error(
+          `GitHub is not answering right now (${why}); GitHub sources are skipped until ${clockText(until)}`,
+        ),
+        { githubNoAnswer: true, retryAfterMs: 0 },
+      );
+    },
     /** The time (ms) the API is limited until, or 0 when it may be asked. */
     limitedUntil() {
       if (!st.until || st.until <= now()) {
@@ -2764,6 +2893,54 @@ function defaultGithubGate(opts = {}) {
 }
 
 /**
+ * A fetch that keeps the "GitHub is not answering" count of `gate`: a request to a GitHub host is refused at once
+ * while the gate is closed (an error `isNetworkFailure` reads as unreachable, so the caller takes its next source),
+ * a request that times out, resets or returns no data counts a failure, and any answer (whatever its status)
+ * resets the count. Other hosts pass through untouched. Used by the resolver's lookups (`pin-resolver`, and
+ * `resolveLatest` with `githubBreaker: true`), never by a download.
+ */
+function gatedFetch(fetchImpl = fetchCompat, gate) {
+  if (typeof fetchImpl !== "function" || !gate || typeof gate.noAnswerUntil !== "function")
+    return fetchImpl;
+  return async (url, init = {}) => {
+    let host = "";
+    try {
+      host = new URL(String(url)).hostname.toLowerCase();
+    } catch {
+      return fetchImpl(url, init);
+    }
+    if (!GITHUB_HOSTS.has(host)) return fetchImpl(url, init);
+    const until = gate.noAnswerUntil();
+    if (until) throw gate.noAnswerError(until);
+    let settled = false;
+    const failed = (cause = "timeout") => {
+      if (settled) return;
+      settled = true;
+      gate.noteNoAnswer(cause);
+    };
+    // A fetch that ignores the abort signal never settles: the deadline's abort is the failure.
+    const signal = init?.signal;
+    const onAbort = () => failed("timeout");
+    signal?.addEventListener?.("abort", onAbort, { once: true });
+    try {
+      const res = await fetchImpl(url, init);
+      if (!settled) {
+        settled = true;
+        gate.noteAnswered();
+      }
+      return res;
+    } catch (error) {
+      if (isNetworkFailure(error))
+        failed(require("./net-cause.cjs").classifyNetworkError(error).kind);
+      else settled = true;
+      throw error;
+    } finally {
+      signal?.removeEventListener?.("abort", onAbort);
+    }
+  };
+}
+
+/**
  * One request to api.github.com through the gate: skipped at once while the API is limited, answered from this run's
  * memo when the same URL was read already, and a 403/429 or an empty quota is recorded for every later source.
  */
@@ -2823,16 +3000,26 @@ const RESOLVER_READERS = {
     if (!commit) throw new Error("the branch answered no commit");
     let gitBlob = "";
     let bytes = 0;
-    try {
-      const meta = await githubApiGet(
-        `https://api.github.com/repos/${s.repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${commit}`,
-        { ...ctx, cond: null, headers: githubHeaders() },
-      );
-      const doc = parseJson(meta.text, "api.github.com");
-      gitBlob = asHex40(doc?.sha);
-      bytes = Number(doc?.size) || 0;
-    } catch {
-      /* the blob id is a second check only */
+    const contentsUrl = `https://api.github.com/repos/${s.repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${commit}`;
+    // The blob id is the second check of a file with no published digest: a failed call is asked once more after a
+    // pause (a limit or a closed gate is not: the next road answers instead).
+    for (let attempt = 0; attempt < 2 && !gitBlob; attempt += 1) {
+      try {
+        const meta = await githubApiGet(contentsUrl, {
+          ...ctx,
+          cond: null,
+          headers: githubHeaders(),
+        });
+        const doc = parseJson(meta.text, "api.github.com");
+        gitBlob = asHex40(doc?.sha);
+        bytes = Number(doc?.size) || 0;
+        break;
+      } catch (error) {
+        if (error?.githubLimited || error?.githubNoAnswer || attempt === 1) break;
+        if (error?.status === 403 || error?.status === 429 || error?.status === 404) break;
+        const pause = Number.isFinite(ctx.retryPauseMs) ? Number(ctx.retryPauseMs) : 1000;
+        if (pause > 0) await new Promise((resume) => setTimeout(resume, pause));
+      }
     }
     const asset = {
       name: path.split("/").pop(),
@@ -3004,7 +3191,10 @@ const SOURCE_READERS = {
       headers: { accept: "application/atom+xml, application/xml;q=0.9, */*;q=0.5" },
     });
     if (got.notModified) return got;
-    return { ...got, value: parseAtomTag(got.text, s.strip, s.tagPattern) };
+    return {
+      ...got,
+      value: parseAtomTag(got.text, s.strip, s.tagPattern, s.allowPrerelease === true),
+    };
   },
   "github-list": async (s, ctx) => {
     const got = await githubApiGet(`https://api.github.com/repos/${s.repo}/releases?per_page=15`, {
@@ -3233,7 +3423,8 @@ async function resolveLatest(rowId, sources, options = {}) {
     const prior = store?.getSource(rowId, slot) || null;
     try {
       const got = await reader(spec, {
-        fetchImpl,
+        // The "GitHub is not answering" breaker is the resolver flows' (setup, Doctor, build): a caller opts in.
+        fetchImpl: options.githubBreaker === true ? gatedFetch(fetchImpl, gate) : fetchImpl,
         githubGate: gate,
         timeout: spec.timeoutMs ?? timeoutMs,
         cond:
@@ -4263,6 +4454,7 @@ module.exports = {
   parsePypiSimple,
   parseGithubRelease,
   parseAtomTag,
+  isPrereleaseTag,
   atomTags,
   parseExpandedAssets,
   githubWebRelease,
@@ -4276,6 +4468,7 @@ module.exports = {
   githubWebCommit,
   retryAfterMs,
   githubGateFor,
+  gatedFetch,
   githubApiGet,
   resetGithubGates,
   setGithubLimitAnnouncer,

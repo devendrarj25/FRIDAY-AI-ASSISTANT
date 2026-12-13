@@ -170,3 +170,12 @@ describe("the closing table groups what is open by category", () => {
     }
   });
 });
+
+describe("the NSIS installer tools item", () => {
+  it("is category 1 (toolchain and Node) and required, under both of its ids", () => {
+    for (const id of ["other:installer-tools-nsis", "installer-tools-nsis"]) {
+      expect(placeOf({ id, kind: "other" }), id).toBe(1);
+      expect(categories.requirementOf({ id, kind: "other" }), id).toBe("required");
+    }
+  });
+});

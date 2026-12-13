@@ -45,7 +45,8 @@ describe("setup-windows.ps1 download safety", () => {
     expect(check).not.toContain("Get-InstallerPin");
     expect(check).toContain("$ChecksumVerified");
     expect(check).toContain("$status -eq 'Valid'");
-    expect(check).toContain("$subject -like");
+    expect(check).toContain("Test-PublisherIsSigner $signerNames $publisher");
+    expect(check).not.toContain("$subject -like");
     expect(check).toMatch(/has no published SHA-256[\s\S]*It was deleted and not run/);
     expect(check).toMatch(/Remove-Item[^\r\n]*\r?\n\s*throw "\$name has no published/);
     // the old "keep it anyway" outcomes are gone
@@ -62,7 +63,7 @@ describe("setup-windows.ps1 download safety", () => {
     expect(calls.length).toBeGreaterThanOrEqual(6);
     for (const call of calls) {
       if (call.includes("$Publishers")) continue;
-      expect(call, call).toMatch(/@\('[A-Za-z .]+'\)/);
+      expect(call, call).toMatch(/@\('[A-Za-z .]+'\)|@\(\$script:PublisherMannheim\)/);
     }
     expect(ps1).toMatch(/Install-Package \$file \$SilentArgs \$Publishers \$verified/);
     for (const publisher of [
@@ -70,10 +71,16 @@ describe("setup-windows.ps1 download safety", () => {
       "Python Software Foundation",
       "Johannes Schindelin",
       "Microsoft Corporation",
-      "Mannheim",
     ]) {
       expect(ps1, publisher).toContain(`'${publisher}'`);
     }
+    // The UB-Mannheim signer has an a-umlaut: built from its code point so the file stays 7-bit ASCII, never the transliteration.
+    expect(ps1).toContain(
+      "$script:PublisherMannheim = ('Universit' + [char]0x00E4 + 't Mannheim')",
+    );
+    expect(ps1).not.toContain("'Universitaet Mannheim'");
+    expect(ps1).not.toMatch(/@\('Mannheim'\)/);
+    expect(ps1.split("").every((c) => c.charCodeAt(0) < 128)).toBe(true);
   });
 
   it("returns whether a checksum matched, and an archive is never unpacked unverified", () => {
@@ -283,7 +290,7 @@ describe("setup-windows.ps1 second sources: every mirror goes through the same h
     expect(body).not.toContain("installerPins");
     expect(body).toContain("Resolve-DataRow 'Tesseract OCR'");
     expect(body).toContain("Receive-DataRow 'Tesseract OCR' $name");
-    expect(body).toContain("Install-Package $file @('/S') @('Mannheim')");
+    expect(body).toContain("Install-Package $file @('/S') @($script:PublisherMannheim)");
     expect(body).toContain("Save-DataRow 'Tesseract OCR'");
     expect(body.indexOf("Install-Package")).toBeLessThan(body.indexOf("Save-DataRow"));
     const resolver = fnText(ps1, "Invoke-PinResolver");

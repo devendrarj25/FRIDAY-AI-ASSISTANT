@@ -4,7 +4,7 @@
  * the pinned closing lines, which stay last. Colour is added only on a real console and never changes a word. The plan comes
  * from the setup matrix fixtures; nothing runs on a real PC. Windows console colour is unverified.
  */
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -117,6 +117,27 @@ describe("the details block of the closing, per kind of PC", () => {
     expect(b).toContain("this run fetched what the plan said");
     const c = readiness.detailLines({ bytes: 5e9, planned: 4e9, width: 100 }).join("\n");
     expect(c).toContain("1.0 GB more than the plan");
+  });
+
+  it("a run that stopped says setup stopped at step N, never 'already on this PC'; a run that did not stop keeps the old sentences", () => {
+    const stopped = readiness
+      .detailLines({ bytes: 2.2e9, planned: 4e9, stoppedAt: 3, width: 100 })
+      .join("\n");
+    expect(stopped).toContain(
+      "Download vs plan setup stopped at step 3, so 1.8 GB of the plan was not reached",
+    );
+    expect(stopped).not.toContain("already on this PC");
+    // nothing short of the plan: the stop is not named
+    const whole = readiness
+      .detailLines({ bytes: 5e9, planned: 4e9, stoppedAt: 3, width: 100 })
+      .join("\n");
+    expect(whole).toContain("1.0 GB more than the plan");
+    const clean = readiness.detailLines({ bytes: 2.2e9, planned: 4e9, width: 100 }).join("\n");
+    expect(clean).toContain("1.8 GB of the plan was already on this PC or waits for later");
+    // the closing lines pass the step the run stopped at
+    expect(readFileSync(path.join(repo, "scripts/setup-notices.cjs"), "utf8")).toMatch(
+      /earlierBytes: earlierRunBytes\(\{ root, env, since: since \|\| "" \}\),\s*stoppedAt,/,
+    );
   });
 
   it("lists the later items under the Install Manager heading and a failed required item gets the next command", () => {

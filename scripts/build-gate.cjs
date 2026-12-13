@@ -167,8 +167,16 @@ function refresh({ root, project, env = process.env, ...deps } = {}) {
         return { ok: false, reason: `npm ci failed: ${String((error && error.message) || error)}` };
       }
     }
-    if (run("scripts/ensure-electron.cjs", ["--quiet"]) !== 0)
-      return { ok: false, reason: "the Electron binary could not be verified" };
+    const electron = run("scripts/ensure-electron.cjs", ["--quiet"]);
+    if (electron !== 0)
+      return {
+        ok: false,
+        // Exit 3: Electron is verified and only the NSIS installer tools failed (scripts/ensure-electron.cjs).
+        reason:
+          electron === 3
+            ? "the NSIS installer tools could not be fetched (Electron is verified): npm run setup:electron"
+            : "the Electron binary could not be verified",
+      };
     const was = record.inputs || {};
     const now = npm.inputsFingerprint(repo);
     if (was.packs !== now.packs) {

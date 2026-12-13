@@ -950,6 +950,58 @@ describe("the publisher must be the certificate's CN or O, not a part of it", ()
   });
 });
 
+describe("Authenticode: a signer with an umlaut is read whatever code page the console used", () => {
+  const publisher = "Universit\u00e4t Mannheim";
+  const check = (subject: string, extra: { onScript?: (s: string) => void } = {}) =>
+    pr.verifyAuthenticode("C:/t/tesseract.exe", {
+      publisher,
+      platform: "win32",
+      run: (script: string) => {
+        extra.onScript?.(script);
+        return `Valid|${subject}|${"D".repeat(40)}`;
+      },
+    });
+
+  it("PowerShell is told to write UTF-8 without a byte-order mark before it prints the subject", async () => {
+    let script = "";
+    await check("CN=Universit\u00e4t Mannheim, C=DE", { onScript: (s) => (script = s) });
+    expect(script).toContain("[Console]::OutputEncoding");
+    expect(script).toMatch(/UTF8Encoding\]::new\(\$false\)/);
+    expect(script.indexOf("OutputEncoding")).toBeLessThan(
+      script.indexOf("Get-AuthenticodeSignature"),
+    );
+  });
+
+  it("the exact name, a decomposed umlaut and another case all match", async () => {
+    expect((await check("CN=Universit\u00e4t Mannheim, C=DE")).ok).toBe(true);
+    expect((await check("CN=Universita\u0308t Mannheim, C=DE")).ok).toBe(true);
+    expect((await check('CN="UNIVERSIT\u00c4T MANNHEIM", C=DE')).ok).toBe(true);
+    expect((await check("CN=Some Key, O=Universit\u00e4t Mannheim, C=DE")).ok).toBe(true);
+  });
+
+  it("a literal U+FFFD in the subject is refused: UTF-8 is forced, so a lost letter is no longer read as the umlaut", async () => {
+    expect((await check("CN=Universit\ufffdt Mannheim, C=DE")).ok).toBe(false);
+    expect((await check("CN=Some Key, O=Universit\ufffdt Mannheim, C=DE")).ok).toBe(false);
+    expect((await check("CN=\ufffd, C=DE")).ok).toBe(false);
+  });
+
+  it("fakes, partial names and a lost character in the wrong place are refused", async () => {
+    for (const subject of [
+      "CN=Universitat Mannheim Fake, C=DE",
+      "CN=Universit\u00e4t Mannheim Fake, C=DE",
+      "CN=Universit\ufffdt Mannheim Fake, C=DE",
+      "CN=Universit\ufffd\ufffdt Mannheim, C=DE",
+      "CN=Univ\ufffdrsit\u00e4t Mannheim, C=DE",
+      "CN=Universit, C=DE",
+      "CN=Mannheim, C=DE",
+      "CN=Universit\u00e4t, C=DE",
+      // plain ASCII spelling is another name: it is not folded onto the umlaut one
+      "CN=Universitat Mannheim, C=DE",
+    ])
+      expect((await check(subject)).ok, subject).toBe(false);
+  });
+});
+
 describe("Authenticode path handling and the aliases that never pass", () => {
   it("the file name travels in an environment variable, so a quote that PowerShell honours cannot end the string", async () => {
     const file = "C:/t/it\u2019;x;\u2019s.exe";

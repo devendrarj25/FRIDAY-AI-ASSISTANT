@@ -28,6 +28,13 @@ const pr = require_("../../electron/pin-resolver.cjs") as {
 const vendor = require_("../../electron/vendor-sources.cjs") as {
   parseExpandedAssets: (html: string, repo: string, tag: string) => Json[];
   atomTags: (xml: string) => string[];
+  parseAtomTag: (
+    xml: string,
+    strip?: string,
+    tagPattern?: string,
+    allowPrerelease?: boolean,
+  ) => { tag: string; version: string };
+  isPrereleaseTag: (tag: string) => boolean;
   githubRelease: (repo: string, o?: Json) => Promise<Json | null>;
   retryAfterMs: (value: string) => number;
   validateToolSourceFile: (doc: unknown, name?: string) => unknown;
@@ -168,6 +175,40 @@ describe("a limited API falls back to the public pages", () => {
       }),
     });
     expect(got).toMatchObject({ ok: true, sha256: H("a"), source: "github-web" });
+  });
+
+  it("an asset fragment with no files while a file is wanted is a cut-off answer: asked again, not 'no release has the file'", async () => {
+    let calls = 0;
+    const flaky = await pr.resolve(spec, {
+      root: fresh(),
+      passPausesMs: [0],
+      retryPauseMs: 0,
+      fetchImpl: net({
+        [API]: { status: 403 },
+        [ATOM]: { body: atom("v1.2.3") },
+        [assets("v1.2.3")]: () => {
+          calls += 1;
+          return calls <= 1
+            ? { body: "<ul></ul>" }
+            : { body: page("v1.2.3", [{ name: "tool-1.2.3.zip", sha: H("a") }]) };
+        },
+      }),
+    });
+    expect(calls).toBeGreaterThanOrEqual(2);
+    expect(flaky).toMatchObject({ ok: true, version: "1.2.3", sha256: H("a") });
+    const empty = await pr.resolve(spec, {
+      root: fresh(),
+      passPausesMs: [],
+      retryPauseMs: 0,
+      fetchImpl: net({
+        [API]: { status: 403 },
+        [ATOM]: { body: atom("v1.2.3") },
+        [assets("v1.2.3")]: { body: "<ul></ul>" },
+      }),
+    });
+    expect(empty.ok).toBe(false);
+    expect(String(empty.reason)).toMatch(/empty or cut off/);
+    expect(String(empty.reason)).not.toMatch(/is final and has the wanted file/);
   });
 
   it("follows the ?page=N link of an asset fragment until the wanted file shows", async () => {
@@ -708,5 +749,73 @@ describe("the CMake feed has a road that needs no GitHub file list", () => {
     const got = await feeds.FEEDS["CMake"]!({ fetchImpl });
     expect(got?.["url"]).toBeUndefined();
     expect(got?.["version"]).toBe("4.5.1");
+  });
+});
+
+describe("the releases feed never names a pre-release unless the source allows it", () => {
+  const feedOf = (...tags: string[]) =>
+    `<feed>${tags
+      .map(
+        (t) =>
+          `<entry><id>x</id><link rel="alternate" href="https://github.com/o/r/releases/tag/${t}"/></entry>`,
+      )
+      .join("")}</feed>`;
+
+  it("skips rc, alpha, beta, preview, pre, nightly, canary, dev and snapshot tags", () => {
+    for (const bad of [
+      "v2.98.0-rc1.windows.1",
+      "7.2.0-preview.3",
+      "v5.5.3-rc.1",
+      "v1.0.0-alpha",
+      "v1.0.0-beta.2",
+      "v1.0.0-pre1",
+      "nightly",
+      "v3.0-canary.4",
+      "v3.0.0-dev",
+      "v3.0.0-SNAPSHOT",
+      "1.2.0rc1",
+    ]) {
+      expect(vendor.isPrereleaseTag(bad), bad).toBe(true);
+      expect(() => vendor.parseAtomTag(feedOf(bad)), bad).toThrow(/no release/);
+    }
+    expect(vendor.parseAtomTag(feedOf("v2.98.0-rc1.windows.1", "v2.56.1.windows.2")).tag).toBe(
+      "v2.56.1.windows.2",
+    );
+  });
+
+  it("keeps real stable tags that only look odd: 7.1.1-39, b13171, release-1.2.3, jq-1.8.2", () => {
+    for (const good of ["7.1.1-39", "b13171", "release-1.2.3", "jq-1.8.2", "v2.56.1.windows.2"]) {
+      expect(vendor.isPrereleaseTag(good), good).toBe(false);
+      expect(vendor.parseAtomTag(feedOf(good)).tag).toBe(good);
+    }
+  });
+
+  it("allowPrerelease:true keeps the rc", () => {
+    expect(
+      vendor.parseAtomTag(feedOf("v5.5.3-rc.1", "v5.5.2"), undefined, undefined, true).tag,
+    ).toBe("v5.5.3-rc.1");
+  });
+
+  it("the github-atom reader passes the row's allowPrerelease and an all-pre-release feed answers 'no release'", async () => {
+    const readers = (
+      require_("../../electron/vendor-sources.cjs") as {
+        SOURCE_READERS: Record<string, (s: Json, c: Json) => Promise<Json>>;
+      }
+    ).SOURCE_READERS;
+    const fetchImpl = async (url: string) => ({
+      ok: true,
+      status: 200,
+      url,
+      headers: { get: () => null },
+      text: async () => feedOf("v1.0.0-rc.2"),
+    });
+    await expect(readers["github-atom"]!({ repo: "o/r" }, { fetchImpl })).rejects.toThrow(
+      /no release/,
+    );
+    const kept = await readers["github-atom"]!(
+      { repo: "o/r", allowPrerelease: true },
+      { fetchImpl },
+    );
+    expect(kept["value"].tag).toBe("v1.0.0-rc.2");
   });
 });

@@ -92,7 +92,7 @@ describe("C1: the GPU and DirectML builds of ONNX Runtime satisfy `onnxruntime`"
     const source = read("scripts/setup-python.cjs");
     expect(source).toContain("function alreadySatisfied(file)");
     expect(source).toContain(
-      'already installed (${countText(options.satisfied.length, "package")}',
+      'already installed (${countText(options.satisfied.length, "requirement")} met',
     );
     expect(source).toContain("pip not run");
     expect(source).toContain('what: "kernel requirements"');

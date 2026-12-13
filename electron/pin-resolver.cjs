@@ -567,7 +567,7 @@ async function toBody(spec, src, value, o) {
   if (!isSha(sha256)) sha256 = "";
   if (!o.noNetwork && !sha256 && url && spec.download?.urlTemplate && spec.download?.digestUrl) {
     const got = await vendor.resolveDownloadDigest(spec.download, version, {
-      fetchImpl: o.fetchImpl,
+      fetchImpl: vendor.gatedFetch(o.fetchImpl, o.githubGate),
       timeout: o.timeout,
       hosts: spec.hosts || [],
       ...(tag ? { tag } : {}),
@@ -663,10 +663,11 @@ async function readOne(spec, o, src, index, cond, extra, entry, retried = false)
   if (typeof reader !== "function")
     throw new Error(`unknown source kind "${String(src.kind).slice(0, 40)}"`);
   const got = await reader(mapped, {
-    fetchImpl: o.fetchImpl,
+    fetchImpl: vendor.gatedFetch(o.fetchImpl, o.githubGate),
     timeout: src.timeoutMs ?? o.timeout,
     cond,
     githubGate: o.githubGate,
+    retryPauseMs: o.retryPauseMs,
     runId: o.runId,
     refresh: o.refresh,
     rowId: spec.id,
@@ -713,6 +714,7 @@ async function readChain(spec, o, entry, installed) {
   let limited = 0;
   let transient = 0;
   let weakRejected = 0;
+  let closedGate = 0;
   let retryAfter = 0;
   let weak = null;
   const causes = [];
@@ -744,6 +746,7 @@ async function readChain(spec, o, entry, installed) {
         const kind = netCause.classifyNetworkError(first).kind;
         if (
           first?.policy ||
+          first?.githubNoAnswer ||
           list[i].auto ||
           !["timeout", "reset", "dns", "network"].includes(kind) ||
           /ENOTFOUND/.test(String(first?.code || first?.cause?.code || ""))
@@ -755,13 +758,15 @@ async function readChain(spec, o, entry, installed) {
     } catch (error) {
       errors.push(`${list[i].kind}: ${shortError(error)}`);
       causes.push(netCause.classifyNetworkError(error).kind);
+      if (error?.githubNoAnswer) closedGate += 1;
       if (vendor.isNetworkFailure(error)) unreachable += 1;
       else if (
         error?.githubLimited ||
         /\banswered (?:403|429)\b/.test(String(error?.message || ""))
       )
         limited += 1;
-      else if (/\banswered 5\d\d\b/.test(String(error?.message || ""))) transient += 1;
+      else if (error?.transient === true || /\banswered 5\d\d\b/.test(String(error?.message || "")))
+        transient += 1;
       // The public-page twin of an API source only adds a road: when it answers nothing useful (a 404, no match) it
       // neither changes how the failure of the API is read nor flags a policy refusal.
       else if (list[i].auto) weakRejected += 1;
@@ -818,7 +823,13 @@ async function readChain(spec, o, entry, installed) {
     errors,
     retryAfterMs: retryAfter,
     // Worth one more pass after a pause: every failure was a missing answer, a limit (403/429) or a server error.
-    retryable: !policy && asked > 0 && asked + weakRejected === errors.length,
+    // Not when the only failures are sources skipped by the closed "GitHub is not answering" gate: asking again in a few
+    // seconds only waits.
+    retryable:
+      !policy &&
+      asked > 0 &&
+      asked + weakRejected === errors.length &&
+      closedGate + weakRejected < errors.length,
     // Offline only when every source failed for want of any answer (DNS, connect, timeout); an HTTP status, a redirect
     // the rules refuse or a page that does not fit is a reachable PC and a different cause.
     unreachable:
@@ -1486,8 +1497,23 @@ function subjectNames(subject) {
   const out = [];
   const re = /(?:^|,\s*)(?:CN|O)=(?:"((?:[^"]|"")*)"|([^,]*))/gi;
   for (const m of String(subject || "").matchAll(re))
-    out.push((m[1] !== undefined ? m[1].replace(/""/g, '"') : m[2]).trim().toLowerCase());
+    out.push(
+      (m[1] !== undefined ? m[1].replace(/""/g, '"') : m[2]).normalize("NFC").trim().toLowerCase(),
+    );
   return out.filter(Boolean);
+}
+
+/**
+ * Whether one name of the certificate subject IS the expected publisher: equal after NFC and lower-casing, whole name
+ * only (never a part). PowerShell is told to print UTF-8, so a damaged letter (U+FFFD) is no match for anything, and
+ * another spelling of the name (no accent folding) is another name.
+ */
+function publisherIsSigner(names, publisher) {
+  const want = String(publisher || "")
+    .normalize("NFC")
+    .trim()
+    .toLowerCase();
+  return want !== "" && names.includes(want);
 }
 
 /**
@@ -1518,7 +1544,9 @@ async function verifyAuthenticode(file, { publisher = "", platform = process.pla
       }));
   try {
     const out = await exec(
-      "$s = Get-AuthenticodeSignature -LiteralPath $env:FRIDAY_SIG; " +
+      // The subject (a name with an umlaut) is printed as UTF-8 whatever the console's code page is.
+      "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); " +
+        "$s = Get-AuthenticodeSignature -LiteralPath $env:FRIDAY_SIG; " +
         '"$($s.Status)|$($s.SignerCertificate.Subject)|$($s.SignerCertificate.Thumbprint)"',
       { ...process.env, FRIDAY_SIG: String(file) },
     );
@@ -1531,7 +1559,7 @@ async function verifyAuthenticode(file, { publisher = "", platform = process.pla
         reason: `the signature is ${status.trim() || "unreadable"}`,
       };
     const signer = subject.trim();
-    if (publisher && !subjectNames(signer).includes(String(publisher).trim().toLowerCase()))
+    if (publisher && !publisherIsSigner(subjectNames(signer), publisher))
       return {
         ok: false,
         status: "Valid",

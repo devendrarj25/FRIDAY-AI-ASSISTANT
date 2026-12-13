@@ -1159,6 +1159,13 @@ const NOTICE_TIER = Object.freeze({
   }),
 });
 
+/**
+ * An exit code that is a NOTICE for one script and a stop for every other: ensure-electron exits 3 when Electron is verified
+ * and only the NSIS installer tools could not be fetched. electron-builder fetches them again while packaging, and a failed
+ * fetch there stays the real stop. Any other exit of that script, and exit 3 of any other script, still throws.
+ */
+const NOTICE_EXIT = Object.freeze({ "scripts/ensure-electron.cjs": 3 });
+
 function runNode(script, args, root, deps = {}) {
   const { withActivityCommand } = require("./with-activity.cjs");
   const watched = (ACTIVITY_WATCH[script] || []).map((dir) => path.join(root, dir));
@@ -1192,6 +1199,15 @@ function runNode(script, args, root, deps = {}) {
           { summary: true },
         );
   if (result.status === 0) return { notice: false };
+  if (NOTICE_EXIT[script] === result.status && !setupNotices.isStrict(deps.env || process.env)) {
+    (deps.log || console.log)(
+      `${PREFIX} NOTICE the NSIS installer tools could not be fetched now (Electron is verified);`,
+    );
+    (deps.log || console.log)(
+      `${PREFIX} electron-builder fetches them while packaging. Finish them with: npm run setup:electron`,
+    );
+    return { notice: true };
+  }
   const notice = NOTICE_TIER[script];
   if (notice && !setupNotices.isStrict(deps.env || process.env)) {
     setupNotices.recordNotice(
@@ -2107,8 +2123,9 @@ function prepareEnvironment(
   });
   if (!reused) {
     npmCi(root);
-    runNode("scripts/ensure-electron.cjs", ["--quiet"], root);
-    if (record) record.record("node-deps", { by: "build" });
+    const electron = runNode("scripts/ensure-electron.cjs", ["--quiet"], root);
+    // Not stamped as verified while the NSIS tools are open: the next build checks them again.
+    if (record && !electron.notice) record.record("node-deps", { by: "build" });
   }
   // The agent tools (search, Git, build tools, Docker, Sandbox, CUDA), before Python (they need none): a tool that cannot be installed is a NOTICE.
   runNode("scripts/prefetch-toolkit.cjs", ["--no-update"], root);
@@ -3369,6 +3386,7 @@ module.exports = {
   FAILED_NEXT,
   runNode,
   NOTICE_TIER,
+  NOTICE_EXIT,
   placedRow,
   selectedPhases,
   commandsFor,

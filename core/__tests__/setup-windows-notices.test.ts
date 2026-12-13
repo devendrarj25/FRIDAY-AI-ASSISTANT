@@ -489,7 +489,9 @@ describe("every notice setup prints is also recorded for FRIDAY, and cleared whe
     // Ensure-Tool and Ensure-RequiredCommand: the failure records, the detected and installed paths clear.
     expect(fn("Ensure-Tool")).toContain("Stop-OrNotice $message '' (Get-NoticeId $Label) $Label");
     // kept, updated in place, installed by a method (an update no method could finish raises its own notice)
-    expect(fn("Ensure-Tool").match(/Clear-Notice \(Get-NoticeId \$Label\)/g)).toHaveLength(3);
+    expect(fn("Ensure-Tool").match(/Clear-Notice \(Get-NoticeId \$Label\)/g)).toHaveLength(4);
+    // the fourth site: every update method said the copy is already the newest, or the network did not answer (kept, no notice)
+    expect(fn("Ensure-Tool")).toContain("is already the newest stable release - kept");
     expect(ps1).toContain("Stop-OrNotice $failed '' (Get-NoticeId $Label) $Label");
     expect(ps1).toContain("$failed = if ($mustImprove) {");
     expect(ps1).toContain(

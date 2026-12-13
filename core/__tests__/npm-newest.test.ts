@@ -346,9 +346,11 @@ describe("where the check runs", () => {
     expect(pipeline).toMatch(
       /npm-newest\.cjs", \[\], root, \{\s*childEnv: \{ \.\.\.env, FRIDAY_LOCK_READONLY: "1" \}/,
     );
-    expect(pipeline.indexOf('"scripts/npm-newest.cjs"')).toBeLessThan(
-      pipeline.indexOf('    npmCi(root);\n    runNode("scripts/ensure-electron.cjs"'),
+    const ciAt = pipeline.indexOf(
+      '    npmCi(root);\n    const electron = runNode("scripts/ensure-electron.cjs"',
     );
+    expect(ciAt).toBeGreaterThan(-1);
+    expect(pipeline.indexOf('"scripts/npm-newest.cjs"')).toBeLessThan(ciAt);
     const ps1 = read("scripts/setup-windows.ps1");
     expect(ps1.indexOf("scripts\\npm-newest.cjs")).toBeGreaterThan(-1);
     expect(ps1.indexOf("scripts\\npm-newest.cjs")).toBeLessThan(

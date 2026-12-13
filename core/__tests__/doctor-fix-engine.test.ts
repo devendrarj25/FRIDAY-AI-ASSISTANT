@@ -36,6 +36,7 @@ type Action = {
   why: string;
   next: string;
   rows: string[];
+  attempts?: Array<{ label: string; result: string; why: string }>;
 };
 type LedgerRow = {
   id: string;
@@ -1037,5 +1038,231 @@ describe("blockersLeft and the closing table", () => {
     expect(text.indexOf("STILL BROKEN")).toBeLessThan(text.indexOf("FIXED"));
     const empty = engine.closingTable({ ...sample(), rows: [] }, { width: 61 });
     expect(empty.trim()).toBe("FIXED 0  STILL BROKEN 0  NOTICE 0  NEEDS YOU 0");
+  });
+});
+
+describe("the toolkit, the deadline, the result line, the network break and the engines ways (owner log 2)", () => {
+  const MIN = 60_000;
+  const failing = { spawn: () => ({ status: 1, signal: null, stderrTail: "it broke" }) };
+  const open = () => ({ ok: false, found: "not installed" });
+  const down = (hosts: string[]) =>
+    Object.fromEntries(hosts.map((host) => [host, { state: "down", ms: 1 }]));
+  const up = (hosts: string[]) =>
+    Object.fromEntries(hosts.map((host) => [host, { state: "up", ms: 1 }]));
+
+  it("hands each child the open row names and the moment its step must be over (a minute before the limit)", async () => {
+    const h = harness({ ...failing, after: open });
+    const t0 = h.clock.t;
+    await engine.runFixes(
+      [
+        mkRow("tool:fzf", "toolkit", { name: "fzf" }),
+        mkRow("tool:jq", "toolkit", { name: "jq (JSON)" }),
+      ],
+      baseCtx({ repo }),
+      h.deps,
+    );
+    const env0 = h.calls[0]?.opts["env"] as Record<string, string>;
+    const env1 = h.calls[1]?.opts["env"] as Record<string, string>;
+    expect(env0["FRIDAY_PREFETCH_TOOLKIT_ONLY"]).toBe("fzf,jq (JSON)");
+    expect(env0["FRIDAY_STEP_DEADLINE_MS"]).toBe(String(t0 + 10 * MIN - MIN));
+    // the second way starts one clock tick later and is read as winget and the official installer only
+    expect(env1["FRIDAY_PREFETCH_TOOLKIT_ONLY"]).toBe("fzf,jq (JSON)");
+    expect(env1["FRIDAY_PREFETCH_TOOLKIT_UPDATE"]).toBe("0");
+    expect(env1["FRIDAY_PREFETCH_TOOLKIT_NO_RERESOLVE"]).toBe("1");
+    expect(env1["FRIDAY_STEP_DEADLINE_MS"]).toBe(String(t0 + 1000 + 10 * MIN - MIN));
+    expect(h.calls[0]?.args.at(-1)).toMatch(/prefetch-toolkit\.cjs$/);
+  });
+
+  it("a way that runs out of time gives exactly one 'trying another way' line, a result line and the reason", async () => {
+    const h = harness({
+      spawn: () => ({ status: null, signal: "SIGTERM", timedOut: true, stderrTail: "" }),
+      after: open,
+    });
+    const ledger = await engine.runFixes(
+      [mkRow("tool:fzf", "toolkit", { name: "fzf", blocker: true })],
+      baseCtx({ repo }),
+      h.deps,
+    );
+    expect(h.logs.filter((line) => /trying another way/.test(line))).toHaveLength(1);
+    expect(ledger.rows[0]?.why).toBe("stopped after 10 min");
+    expect(h.logs.filter((line) => /^\[FRIDAY\] Agent toolkit: /.test(line))).toEqual([
+      "[FRIDAY] Agent toolkit: still broken - stopped after 10 min (2 ways tried)",
+    ]);
+  });
+
+  it("every entry ends with one result line: ok when it is repaired, notice when only some of it is", async () => {
+    const good = harness();
+    await engine.runFixes(
+      [mkRow("tool:fzf", "toolkit", { name: "fzf" })],
+      baseCtx({ repo }),
+      good.deps,
+    );
+    expect(good.logs.filter((line) => /^\[FRIDAY\] Agent toolkit: /.test(line))).toEqual([
+      "[FRIDAY] Agent toolkit: ok - 1 repaired (1 way tried)",
+    ]);
+    const some = harness({
+      ...failing,
+      after: (id) => (id === "tool:fzf" ? { ok: true } : open()),
+    });
+    await engine.runFixes(
+      [
+        mkRow("tool:fzf", "toolkit", { name: "fzf" }),
+        mkRow("tool:jq", "toolkit", { name: "jq (JSON)" }),
+      ],
+      baseCtx({ repo }),
+      some.deps,
+    );
+    const line = some.logs.filter((entry) => /^\[FRIDAY\] Agent toolkit: /.test(entry));
+    expect(line).toHaveLength(1);
+    expect(line[0]).toMatch(
+      /^\[FRIDAY\] Agent toolkit: notice - 1 of 2 repaired; 1 waits: .* \(2 ways tried\)$/,
+    );
+  });
+
+  describe("GitHub does not answer", () => {
+    const asking = (stderr: string) => {
+      const asked: string[][] = [];
+      const h = harness({
+        spawn: () => ({ status: 1, signal: null, stderrTail: stderr }),
+        after: open,
+      });
+      const deps = {
+        ...h.deps,
+        probeHosts: async (hosts: string[]) => {
+          asked.push(hosts);
+          return down(hosts);
+        },
+      };
+      return { h, deps, asked };
+    };
+    const gitRow = () => [mkRow("git", "toolchain", { blocker: true })];
+    const NET = "no answer from github.com; run npm run doctor again online";
+
+    it("breaks the ladder before a way that needs GitHub, and the skipped ways stay on record", async () => {
+      const { h, deps, asked } = asking("connect ETIMEDOUT 140.82.112.3:443");
+      const ledger = await engine.runFixes(gitRow(), baseCtx({ repo, admin: true }), deps);
+      expect(h.spawn).toHaveBeenCalledTimes(1);
+      expect(asked).toEqual([["github.com", "api.github.com"]]);
+      expect(ledger.actions["toolchain"]?.attempts?.[0]?.result).toBe("failed");
+      expect(
+        ledger.actions["toolchain"]?.attempts?.slice(1).every((a) => a.result === "skipped"),
+      ).toBe(true);
+      expect(h.logs.filter((line) => /trying another way/.test(line))).toHaveLength(0);
+    });
+
+    it("a failure that is itself a network failure keeps its own words and gets the hint appended", async () => {
+      const { deps } = asking("connect ETIMEDOUT 140.82.112.3:443");
+      const ledger = await engine.runFixes(gitRow(), baseCtx({ repo, admin: true }), deps);
+      expect(ledger.rows[0]?.state).toBe("STILL BROKEN");
+      expect(ledger.rows[0]?.why).toBe(`connect ETIMEDOUT 140.82.112.3:443; ${NET}`);
+    });
+
+    it("an installer's own failure is never rewritten as a network failure", async () => {
+      const { deps } = asking("the Git installer exited with code 1603");
+      const ledger = await engine.runFixes(gitRow(), baseCtx({ repo, admin: true }), deps);
+      expect(ledger.rows[0]?.why).toBe("the Git installer exited with code 1603");
+      expect(ledger.rows[0]?.why).not.toContain("github.com");
+    });
+
+    it("a permanent reason recorded by the way survives a silent GitHub", async () => {
+      const { h, deps } = asking("connect ETIMEDOUT 140.82.112.3:443");
+      const notice = {
+        id: "git",
+        reason: "the installer has no published SHA-256, so it was not run",
+        permanent: true,
+        at: new Date(h.clock.t + 500).toISOString(),
+      };
+      const ledger = await engine.runFixes(gitRow(), baseCtx({ repo, admin: true }), {
+        ...deps,
+        runStartedAt: () => 0,
+        // nothing is recorded before the way runs; the way itself records it
+        readNotices: () => (h.spawn.mock.calls.length ? [notice] : []),
+      });
+      expect(h.spawn).toHaveBeenCalledTimes(1);
+      expect(ledger.rows[0]?.why).toBe("the installer has no published SHA-256, so it was not run");
+    });
+
+    it("the toolkit's second way asks GitHub nothing, so a silent GitHub does not skip it", async () => {
+      const { h, deps } = asking("connect ETIMEDOUT 140.82.112.3:443");
+      const ledger = await engine.runFixes(
+        [mkRow("tool:fzf", "toolkit", { name: "fzf" })],
+        baseCtx({ repo }),
+        deps,
+      );
+      expect(h.spawn).toHaveBeenCalledTimes(2);
+      const second = h.calls[1]?.opts["env"] as Record<string, string>;
+      expect(second["FRIDAY_PREFETCH_TOOLKIT_UPDATE"]).toBe("0");
+      expect(second["FRIDAY_PREFETCH_TOOLKIT_NO_RERESOLVE"]).toBe("1");
+      expect(ledger.actions["toolkit"]?.attempts?.map((a) => a.result)).toEqual([
+        "failed",
+        "failed",
+      ]);
+      expect(ledger.rows[0]?.why).toBe(`connect ETIMEDOUT 140.82.112.3:443; ${NET}`);
+    });
+
+    it("only the toolkit's second way is marked as needing no GitHub", () => {
+      const rungs = (id: string) =>
+        (
+          engine.CATALOGUE.find((entry) => entry.id === id) as unknown as {
+            rungs: (ctx: Ctx, rows: Row[]) => Array<{ needsGitHub?: boolean }>;
+          }
+        ).rungs(baseCtx({ repo }), [mkRow("x", id)]);
+      expect(rungs("toolkit").map((rung) => rung.needsGitHub)).toEqual([undefined, false]);
+      expect(rungs("toolchain").every((rung) => rung.needsGitHub !== false)).toBe(true);
+    });
+
+    it("an answering GitHub leaves the ladder as it was", async () => {
+      const h = harness({ ...failing, after: open });
+      const deps = { ...h.deps, probeHosts: async (hosts: string[]) => up(hosts) };
+      await engine.runFixes(
+        [mkRow("tool:fzf", "toolkit", { name: "fzf" })],
+        baseCtx({ repo }),
+        deps,
+      );
+      expect(h.spawn).toHaveBeenCalledTimes(2);
+    });
+
+    it("a pip phase is never stopped for GitHub: it does not ask GitHub at all", async () => {
+      const probeHosts = vi.fn(async (hosts: string[]) => down(hosts));
+      const h = harness({ ...failing, after: open });
+      await engine.runFixes([mkRow("python:a", "runtimes")], baseCtx({ repo }), {
+        ...h.deps,
+        probeHosts,
+      });
+      expect(probeHosts).not.toHaveBeenCalled();
+      expect(h.spawn).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  describe("the engines ways", () => {
+    const rungsOf = (rows: Row[]) =>
+      (
+        engine.CATALOGUE.find((entry) => entry.id === "engines") as unknown as {
+          rungs: (ctx: Ctx, rows: Row[]) => Array<{ label: string }>;
+        }
+      )
+        .rungs(baseCtx({ repo }), rows)
+        .map((rung) => rung.label);
+
+    it("a runner that is not installed gets no updater way: the updater only updates an installed runner", () => {
+      expect(
+        rungsOf([mkRow("llamacpp-runtime", "engines", { found: "missing" })]).some((label) =>
+          /runners-status/.test(label),
+        ),
+      ).toBe(false);
+      expect(
+        rungsOf([mkRow("ollama", "engines", { found: "not installed" })]).some((label) =>
+          /runners-status/.test(label),
+        ),
+      ).toBe(false);
+    });
+
+    it("a runner that is installed and behind still gets it", () => {
+      expect(
+        rungsOf([mkRow("llamacpp-runtime", "engines", { found: "b8821, planned b9000" })]).some(
+          (label) => /runners-status/.test(label),
+        ),
+      ).toBe(true);
+    });
   });
 });

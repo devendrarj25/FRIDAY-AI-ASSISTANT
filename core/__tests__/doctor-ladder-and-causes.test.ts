@@ -623,3 +623,32 @@ describe("the production row id shape stops the repair too (owner log 2026-12-13
     expect(ledger.rows[0]).toMatchObject({ id: "voice:hindi-ear", state: "STILL BROKEN" });
   });
 });
+
+describe("the toolkit ways name the open rows and the second way asks no version question", () => {
+  const toolkit = () => engine.CATALOGUE.find((entry) => entry.id === "toolkit");
+  it("passes the open row names on every way, and the second way is winget and the official installer only", () => {
+    const rungs =
+      toolkit()?.rungs(ctx(), [
+        mkRow("tool:fzf", "toolkit", { name: "fzf" }),
+        mkRow("tool:jq", "toolkit", { name: "jq (JSON)" }),
+      ]) ?? [];
+    expect(rungs.length).toBeGreaterThanOrEqual(2);
+    for (const rung of rungs)
+      expect(rung.env?.["FRIDAY_PREFETCH_TOOLKIT_ONLY"]).toBe("fzf,jq (JSON)");
+    expect(rungs[1]?.env?.["FRIDAY_PREFETCH_TOOLKIT_UPDATE"]).toBe("0");
+    expect(rungs[1]?.env?.["FRIDAY_PREFETCH_TOOLKIT_NO_RERESOLVE"]).toBe("1");
+    expect(rungs[1]?.env?.["FRIDAY_RETRY_PAUSE_MS"]).toBeUndefined();
+    expect(new Set(rungs.map((rung) => rung.label)).size).toBe(rungs.length);
+    expect(Object.keys(rungs[1]?.env ?? {}).length).toBeGreaterThan(0);
+  });
+
+  it("asks no filter when a row is not a toolkit entry (the whole toolkit is looked at, as before)", () => {
+    const rungs =
+      toolkit()?.rungs(ctx(), [
+        mkRow("tool:fzf", "toolkit", { name: "fzf" }),
+        mkRow("zz-not-a-tool", "toolkit"),
+      ]) ?? [];
+    for (const rung of rungs) expect(rung.env?.["FRIDAY_PREFETCH_TOOLKIT_ONLY"]).toBeUndefined();
+    expect(rungs[1]?.env?.["FRIDAY_PREFETCH_TOOLKIT_UPDATE"]).toBe("0");
+  });
+});

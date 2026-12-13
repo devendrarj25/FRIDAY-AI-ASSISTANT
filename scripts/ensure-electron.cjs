@@ -1014,14 +1014,32 @@ function archiveFilesSince(dir, since, depth = 3) {
 const archiveBytesSince = (dir, since) =>
   archiveFilesSince(dir, since).reduce((sum, item) => sum + item.bytes, 0);
 
+/**
+ * electron-builder's downloader (app-builder-lib/out/binDownload.js) keeps one promise per archive for the whole process and
+ * never drops a rejected one, so a second try in the same process got the first failure back at once, without a request, and
+ * the mirror switch never took effect. Each try loads the downloader and the toolset again, so it is a real network try.
+ */
+function loadBuilderToolset() {
+  const out = path.join(root, "node_modules", "app-builder-lib", "out");
+  for (const file of [path.join(out, "binDownload.js"), path.join(out, "toolsets", "windows.js")]) {
+    try {
+      delete require.cache[require.resolve(file)];
+    } catch {
+      /* not loaded yet */
+    }
+  }
+  return require(path.join(out, "toolsets", "windows.js"));
+}
+
 async function ensureInstallerTools({
   env = process.env,
   platform = process.platform,
   root: ledgerBase,
   ledger,
-  loadToolset = () =>
-    require(path.join(root, "node_modules", "app-builder-lib", "out", "toolsets", "windows.js")),
-  waits = [2000, 5000],
+  loadToolset = loadBuilderToolset,
+  waits = [5000, 15000],
+  mirrorLead = 30000,
+  mirrorWait = 10000,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 } = {}) {
   if (!installerToolsWanted(env, platform)) {
@@ -1103,6 +1121,7 @@ async function ensureInstallerTools({
   // decides). A mirror the owner set is theirs and is never replaced.
   if (!builderMirrorOwned(env)) {
     log("second source: cdn.npmmirror.com");
+    await sleep(mirrorLead);
     env.ELECTRON_BUILDER_BINARIES_MIRROR = BUILDER_BINARIES_MIRROR;
     try {
       for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -1114,7 +1133,7 @@ async function ensureInstallerTools({
           return true;
         } catch (error) {
           lastError = error;
-          if (attempt < 1) await sleep(waits[0] ?? 0);
+          if (attempt < 1) await sleep(mirrorWait);
         }
       }
     } finally {
@@ -1158,6 +1177,8 @@ module.exports = {
   sha256File,
   ensureElectron,
   ensureInstallerTools,
+  loadBuilderToolset,
+  runEnsure,
   installerToolsReady,
   builderMirrorOwned,
   builderCacheDir,
@@ -1168,28 +1189,81 @@ module.exports = {
   binaryPath,
 };
 
+const NSIS_NOTICE_ID = "other:installer-tools-nsis";
+
+/**
+ * The whole script, as an exit code: 0 = Electron and the NSIS installer tools are fine, 1 = Electron is not installed or
+ * verified (or an unexpected error came before that), 3 = Electron is verified and only the NSIS tools failed (an exception
+ * inside the tools part gives 3 too). `--installer-tools` runs the tools only (0 or 3). The failed tools are recorded as
+ * a required notice of setup stage 1 (cleared again once they are fetched, cached or not wanted) so the closing table of
+ * setup and Doctor name them. The signtool step runs whenever Electron is ok.
+ */
+async function runEnsure({
+  argv = process.argv.slice(2),
+  platform = process.platform,
+  notices = require("./setup-notices.cjs"),
+  signing = null,
+  ensureElectron: electronStep = ensureElectron,
+  ensureInstallerTools: toolsStep = ensureInstallerTools,
+} = {}) {
+  const toolsOnly = argv.includes("--installer-tools");
+  if (!toolsOnly) {
+    let electronOk = false;
+    try {
+      electronOk = Boolean(await electronStep());
+    } catch (error) {
+      printError(`[FRIDAY] error    ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (!electronOk) return 1;
+  }
+  let toolsOk = false;
+  try {
+    toolsOk = Boolean(await toolsStep());
+  } catch (error) {
+    printError(
+      `[FRIDAY] error    installer tools: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  try {
+    if (toolsOk) notices.clearNotice(NSIS_NOTICE_ID);
+    else
+      notices.recordNotice(
+        {
+          id: NSIS_NOTICE_ID,
+          kind: "other",
+          label: "Installer tools (NSIS)",
+          reason: "the NSIS installer tools could not be fetched; Electron is verified",
+          stage: 1,
+          state: "failed",
+          required: true,
+          repair: "npm run setup:electron",
+        },
+        { print: false },
+      );
+  } catch {
+    /* the record is a convenience: the exit code still says what happened */
+  }
+  if (!toolsOk)
+    printError(
+      "[FRIDAY] error    Electron is installed; the NSIS installer tools are the step that failed.",
+    );
+  if (!toolsOnly && platform === "win32") {
+    // The Windows SDK signtool is kept at the newest version only when a signing certificate is configured.
+    try {
+      const sign = signing || require("./ensure-signtool.cjs");
+      if (sign.certificateConfigured(process.env)) sign.ensureSigntool(sign.realDeps());
+    } catch (error) {
+      printError(`[FRIDAY] error    ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return toolsOk ? 0 : 3;
+}
+
 if (require.main === module) {
   const { leave } = require("./leave.cjs");
   withProxyFlag(process.env);
-  ensureElectron()
-    .then(async (ok) => {
-      if (!ok) return false;
-      const tools = await ensureInstallerTools();
-      if (!tools)
-        printError(
-          "[FRIDAY] error    Electron is installed; the NSIS installer tools are the step that failed.",
-        );
-      return tools;
-    })
-    .then((ok) => {
-      // The Windows SDK signtool is kept at the newest version only when a signing certificate is configured.
-      if (ok && process.platform === "win32") {
-        const signing = require("./ensure-signtool.cjs");
-        if (signing.certificateConfigured(process.env)) signing.ensureSigntool(signing.realDeps());
-      }
-      return ok;
-    })
-    .then((ok) => leave(ok ? 0 : 1))
+  runEnsure({ argv: process.argv.slice(2) })
+    .then((code) => leave(code))
     .catch((error) => {
       printError(`[FRIDAY] error    ${error instanceof Error ? error.message : String(error)}`);
       leave(1);

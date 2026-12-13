@@ -90,11 +90,13 @@ describe("G50: the same failure of this run is not repaired a second time", () =
     const calls = (
       spawn.mock.calls as unknown as Array<[string, string[], { env: Record<string, string> }]>
     ).map((call) => call[2].env);
-    // Two more ways ran (pip only without a cache, then every pin re-verified); the plain first way did not.
-    expect(calls).toHaveLength(2);
+    // The next way ran (pip only without a cache); the plain first way did not. It ended clean and the row said the same,
+    // so the third way (every pin re-verified, the same phase again) is not run for nothing.
+    expect(calls).toHaveLength(1);
     for (const env of calls) expect(env["FRIDAY_PIP_ONLY"]).toBe("1");
     expect(logs.filter((line) => /starting at the next way/.test(line))).toHaveLength(1);
-    expect(logs.filter((line) => /trying another way/.test(line))).toHaveLength(2);
+    expect(logs.filter((line) => /trying another way/.test(line))).toHaveLength(1);
+    expect(logs.filter((line) => /not trying: every pin re-verified/.test(line))).toHaveLength(1);
     expect(logs.join("\n")).not.toMatch(/not repeating/);
     expect(ledger.rows[0]).toMatchObject({
       id: "onnx-runtime",
@@ -103,16 +105,21 @@ describe("G50: the same failure of this run is not repaired a second time", () =
     });
     expect(ledger.actions["runtimes"].attempts.map((a: { result: string }) => a.result)).toEqual([
       "failed",
-      "failed",
+      "skipped",
     ]);
   });
 
   it("with every way used in this run nothing starts again", async () => {
     const first = runWith({}, []);
     await first.promise;
-    expect(first.spawn).toHaveBeenCalledTimes(3);
+    // The first way ended clean and the row stayed as it was: the two repeats of the same phase are on record as skipped.
+    expect(first.spawn).toHaveBeenCalledTimes(1);
     const used = engine.readLedger({ root });
-    expect(used.actions.runtimes.attempts).toHaveLength(3);
+    expect(used.actions.runtimes.attempts.map((a: { result: string }) => a.result)).toEqual([
+      "failed",
+      "skipped",
+      "skipped",
+    ]);
     const again = runWith({}, []);
     await again.promise;
     expect(again.spawn).not.toHaveBeenCalled();

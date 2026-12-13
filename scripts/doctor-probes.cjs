@@ -391,9 +391,17 @@ function classifyChecks(checks) {
 /**
  * The exit code of the environment check: 1 only for a blocker, or for a notice when FRIDAY_SETUP_STRICT=1
  * (`noticesFail`), or for a warned row under `--strict`. Everything else is 0.
+ * `recordedFailed` (inside setup only): the notice ids already recorded as a failed required item. A blocker row whose
+ * notice id is in it is left out here, because the closing table of setup owns it and ends with "NOT READY FOR BUILD";
+ * a second exit 1 of the environment check would stop setup on an item the table already names.
  */
-function environmentExitCode(checks, { strict = false, noticesFail = false } = {}) {
-  const { blockers, notices, warned } = classifyChecks(checks);
+function environmentExitCode(
+  checks,
+  { strict = false, noticesFail = false, recordedFailed = [] } = {},
+) {
+  const { blockers: all, notices, warned } = classifyChecks(checks);
+  const owned = new Set(recordedFailed);
+  const blockers = owned.size ? all.filter((c) => !(c.noticeId && owned.has(noticeIdOf(c)))) : all;
   if (blockers.length) return 1;
   if (noticesFail && notices.length) return 1;
   if (strict && warned.length) return 1;

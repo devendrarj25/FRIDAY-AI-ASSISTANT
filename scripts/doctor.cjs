@@ -1166,6 +1166,25 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
       try {
         ledger = await engine.runFixes(slice, engineCtx, engineDeps);
         cache = null;
+        // A repair can create what another repair of this step then fixes (the venv it just made lacks the GPU build of ONNX
+        // Runtime and the CUDA libraries, which only count once Python exists): the rows that are broken NOW and were not in
+        // the slice are repaired once more, in the same run and ledger. One extra pass, never a loop.
+        try {
+          const now = await rowsNow();
+          if (now.ok) {
+            const had = new Set(slice.map((row) => row.id));
+            const later = sliceOf(step, now.rows)
+              .filter(isBrokenRow)
+              .filter((row) => !had.has(row.id));
+            if (later.length) {
+              ledger = await engine.runFixes(later, engineCtx, engineDeps);
+              cache = null;
+              slice = [...slice, ...later];
+            }
+          }
+        } catch (error) {
+          if (error && (error.code === "SIGINT" || error.exitCode === 130)) throw error;
+        }
         // What the repair touched is checked again; nothing else is marked.
         if (root)
           setupLedger.touch(
