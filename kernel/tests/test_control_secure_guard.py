@@ -423,7 +423,73 @@ def test_click_type_hotkey_still_strict_without_comtypes(monkeypatch, gui, actio
     assert gui.calls == []
 
 
-def test_the_real_input_desktop_reader_fails_closed_off_windows():
+class _FakeUser32:
+    """The three user32 calls the reader makes; `handle` 0 is a refused OpenInputDesktop (the secure desktop).
+
+    The calls are plain functions, because the reader sets `restype` and `argtypes` on them as it does on a real DLL.
+    """
+
+    def __init__(self, handle, name="Default", info_ok=True):
+        self.closed = []
+
+        def open_input_desktop(*_args):
+            return handle
+
+        def get_info(_handle, _index, buffer, _size, _needed):
+            if info_ok:
+                buffer.value = name
+            return info_ok
+
+        def close_desktop(value):
+            self.closed.append(value)
+
+        self.OpenInputDesktop = open_input_desktop
+        self.GetUserObjectInformationW = get_info
+        self.CloseDesktop = close_desktop
+
+
+def _fake_windll(monkeypatch, user32):
+    import ctypes
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *_a, **_k: user32, raising=False)
+
+
+def test_the_input_desktop_reader_fails_closed_without_windll(monkeypatch):
+    import ctypes
+
+    # A host without WinDLL (Linux, macOS) answers None, whatever machine runs the suite.
+    monkeypatch.delattr(ctypes, "WinDLL", raising=False)
+    assert control._input_desktop_name() is None
+
+
+def test_the_input_desktop_reader_treats_a_refused_open_as_the_secure_desktop(monkeypatch):
+    user32 = _FakeUser32(handle=0)
+    _fake_windll(monkeypatch, user32)
+    assert control._input_desktop_name() is None
+    assert user32.closed == []
+
+
+def test_the_input_desktop_reader_fails_closed_when_the_name_cannot_be_read(monkeypatch):
+    user32 = _FakeUser32(handle=7, info_ok=False)
+    _fake_windll(monkeypatch, user32)
+    assert control._input_desktop_name() is None
+    assert user32.closed == [7]
+
+
+def test_the_input_desktop_reader_returns_the_name_and_closes_the_handle(monkeypatch):
+    user32 = _FakeUser32(handle=7, name="Winlogon")
+    _fake_windll(monkeypatch, user32)
+    assert control._input_desktop_name() == "Winlogon"
+    assert user32.closed == [7]
+
+
+def test_the_input_desktop_reader_never_raises(monkeypatch):
+    import ctypes
+
+    def boom(*_a, **_k):
+        raise OSError("no user32")
+
+    monkeypatch.setattr(ctypes, "WinDLL", boom, raising=False)
     assert control._input_desktop_name() is None
 
 
