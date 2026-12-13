@@ -2331,6 +2331,10 @@ Function FridayLegacyRoot
     !insertmacro FridayLegacyFile "storage.json"
     !insertmacro FridayLegacyFile "transfers.json"
     !insertmacro FridayLegacyFile ".friday-boot-probe"
+    !insertmacro FridayLegacyFile "workspace.json.bak"
+    !insertmacro FridayLegacyFile "README.md"
+    !insertmacro FridayLegacyFile "CHANGELOG.md"
+    !insertmacro FridayLegacyFile ".gitignore"
     StrCmp $R4 "" friday_leg_fail
     StrCpy $R5 "-1"
     System::Call 'Kernel32::GetFileAttributesW(w "$FridayRoot\$R1")i .R5'

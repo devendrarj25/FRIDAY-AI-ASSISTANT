@@ -11,6 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TEMP_RM_OPTIONS } from "./helpers/temp-dir";
+import { isPowershell } from "./helpers/windows-host";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(__dirname, "..", "..");
@@ -174,7 +175,7 @@ describe("a relaunch and the stale-process recovery never block the thread", () 
       },
     });
     expect(calls).toHaveLength(1);
-    expect(calls[0]![0]).toBe("powershell.exe");
+    expect(isPowershell(calls[0]![0])).toBe(true);
     expect(table.get(10)).toEqual({ image: "python", startTime: "2026-01-01T00:00:00" });
     expect(table.get(11)).toBeNull();
   });

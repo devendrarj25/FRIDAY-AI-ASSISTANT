@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { isTaskkill } from "./helpers/windows-host";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(__dirname, "..", "..");
@@ -14,7 +15,11 @@ const { stopChild } = require_("../../electron/app-lifecycle.cjs") as {
   stopChild: (
     child: unknown,
     signal?: string,
-    options?: { platform?: string; spawn?: (...a: unknown[]) => unknown },
+    options?: {
+      platform?: string;
+      env?: Record<string, string>;
+      spawn?: (...a: unknown[]) => unknown;
+    },
   ) => boolean;
 };
 
@@ -24,7 +29,23 @@ describe("stopChild", () => {
     const spawn = (...a: unknown[]) => (calls.push(a), { unref() {} });
     const child = { pid: 4242, kill: () => expect.fail("kill() must not be used on Windows") };
     expect(stopChild(child, "SIGTERM", { platform: "win32", spawn })).toBe(true);
-    expect(calls[0]?.slice(0, 2)).toEqual(["taskkill", ["/pid", "4242", "/T", "/F"]]);
+    expect(isTaskkill(calls[0]?.[0])).toBe(true);
+    expect(calls[0]?.[1]).toEqual(["/pid", "4242", "/T", "/F"]);
+  });
+
+  it("names the absolute System32 programs when a SystemRoot is known, the bare names otherwise", () => {
+    const life = require_("../../electron/app-lifecycle.cjs") as {
+      taskkillExe: (env: Record<string, string>) => string;
+      powershellExe: (env: Record<string, string>) => string;
+    };
+    expect(life.taskkillExe({ SystemRoot: "C:\\Windows" })).toBe(
+      "C:\\Windows\\System32\\taskkill.exe",
+    );
+    expect(life.powershellExe({ SystemRoot: "C:\\Windows" })).toBe(
+      "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    );
+    expect(life.taskkillExe({})).toBe("taskkill");
+    expect(life.powershellExe({})).toBe("powershell.exe");
   });
 
   it("signals the child elsewhere, and never throws", () => {

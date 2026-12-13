@@ -3847,6 +3847,18 @@ describe("a root left by the published release (no ownership marks) is granted D
       expect([...folders, ...files.map((f) => f.toLowerCase())], bad).not.toContain(bad);
   });
 
+  it("(a) a root the published release has already run in still proves legacy: the files its app writes are on the list", () => {
+    // README.md, CHANGELOG.md, .gitignore and workspace.json.bak are written into the root by the app itself
+    // (electron/workspace.cjs, root-registry.cjs); a real owner's root holds them, so they must not read as strangers.
+    const own = ["README.md", "CHANGELOG.md", ".gitignore", "workspace.json.bak"];
+    expect(granted(legacy((d) => settle(d, ROOT, own)).disk)).toBe(true);
+    // One stranger beside them still stops the grant.
+    expect(granted(legacy((d) => settle(d, ROOT, [...own, "notes.txt"])).disk)).toBe(false);
+    // The Windows smoke seeds the same files, so it proves this against the real installer.
+    const smoke = readFileSync(join(projectRoot, "scripts", "windows-installer-smoke.ps1"), "utf8");
+    for (const name of own) expect(smoke, name).toContain(`"${name}"`);
+  });
+
   it("(b) an entry that is a junction or a symbolic link (reparse bit 1024), whatever its name, stops the grant", () => {
     for (const link of ["models", "memory", "App", "runtime", "config", "library", "root.json"]) {
       const { disk } = legacy((d) => {
@@ -6830,8 +6842,13 @@ describe("Delete all removes FRIDAY's own names in an owned folder, never anythi
     [...nshMacro("FridayUnNames").body.matchAll(/!insertmacro \$\{Action\} "([^"]+)"/g)].map(
       (m) => m[1]!,
     );
+  // Written into the root by the app (workspace.cjs, root-registry.cjs) and proven FRIDAY's by the legacy-root list, but
+  // generic names an owner may keep for himself: the named erase of an adopted folder never takes them.
+  const appWritten = ["workspace.json.bak", "README.md", "CHANGELOG.md", ".gitignore"];
   const rootFiles = (): string[] =>
-    [...nsh.matchAll(/!insertmacro FridayLegacyFile "([^"]+)"/g)].map((m) => m[1]!);
+    [...nsh.matchAll(/!insertmacro FridayLegacyFile "([^"]+)"/g)]
+      .map((m) => m[1]!)
+      .filter((name) => !appWritten.includes(name));
   const legacyDirs = (): string[] =>
     [...nsh.matchAll(/!insertmacro FridayLegacyDir "([^"]+)"/g)].map((m) => m[1]!);
 
@@ -6839,6 +6856,7 @@ describe("Delete all removes FRIDAY's own names in an owned folder, never anythi
     const names = listed();
     for (const folder of contract.NEVER_DELETED) expect(names, folder).toContain(folder);
     for (const file of rootFiles()) expect(names, file).toContain(file);
+    for (const file of appWritten) expect(names, file).not.toContain(file);
     // Every folder of the legacy proof list is FRIDAY's own, except the program folders and FRIDAY Test's profiles.
     for (const dir of legacyDirs().filter((d) => !["App", "TestApp", "profiles"].includes(d)))
       expect(names, dir).toContain(dir);

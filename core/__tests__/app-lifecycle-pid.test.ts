@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { isPowershell } from "./helpers/windows-host";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(__dirname, "..", "..");
@@ -477,7 +478,7 @@ describe("inspectProcess readers (canned output, not a real machine)", () => {
       },
     });
     expect(live).toEqual({ image: "python", startTime: "639000000000000000" });
-    expect(calls[0]?.[0]).toBe("powershell.exe");
+    expect(isPowershell(calls[0]?.[0])).toBe(true);
     expect(calls[0]?.join(" ")).toContain("Get-Process -Id 4242");
     expect(owner.inspectProcess(4242, { platform: "win32", execFile: () => "" })).toBeNull();
     expect(

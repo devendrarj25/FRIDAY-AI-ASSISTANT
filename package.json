@@ -52,6 +52,8 @@
     "update:check": "node updater/cli.mjs check",
     "test": "vitest run --testTimeout=60000",
     "test:fast": "node scripts/test-fast.cjs",
+    "test:winsim": "node scripts/test-win-sim.cjs",
+    "pr:status": "node scripts/pr-status.cjs",
     "test:full": "npm test",
     "test:watch": "vitest",
     "test:kernel": "python -m pytest kernel/tests -q",

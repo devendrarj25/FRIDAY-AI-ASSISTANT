@@ -9,9 +9,15 @@ import { readFileSync } from "node:fs";
 import { act, createElement } from "react";
 import { byLabel, click, mount, mountInRouter, settle } from "./helpers/dom-mount";
 
-const toggle = vi.fn(async () => {
-  await new Promise((r) => setTimeout(r, 20));
-});
+// The toggle stays in flight until the test releases it, so the "one click at a time" check never races a clock
+// (a slow runner can take longer than any fixed delay between two clicks).
+let releaseToggle: () => void = () => undefined;
+const toggle = vi.fn(
+  () =>
+    new Promise<void>((resolve) => {
+      releaseToggle = resolve;
+    }),
+);
 vi.mock("@/lib/friday/assistant-mode", () => ({ assistantMode: { toggle: () => toggle() } }));
 // The lazy engine switch never arrives in these tests, so the strip stays on the switch it draws before the load.
 vi.mock("@/components/friday/TitleModeSwitch", () => new Promise(() => undefined));
@@ -24,6 +30,7 @@ beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   toggle.mockClear();
+  releaseToggle = () => undefined;
   w().friday = undefined;
 });
 afterEach(() => {
@@ -53,6 +60,7 @@ describe("title strip", () => {
     expect(sw?.getAttribute("aria-busy")).toBe("true");
     expect(sw?.getAttribute("aria-checked")).toBe("false");
     await click(sw);
+    await vi.waitFor(() => expect(toggle).toHaveBeenCalledTimes(1));
     await click(sw);
     await click(sw);
     await act(async () => {
@@ -60,11 +68,16 @@ describe("title strip", () => {
     });
     expect(toggle).toHaveBeenCalledTimes(1);
     // The one in flight is done: the next click is let through again.
-    await click(sw);
     await act(async () => {
+      releaseToggle();
       await new Promise((r) => setTimeout(r, 60));
     });
-    expect(toggle).toHaveBeenCalledTimes(2);
+    await click(sw);
+    await vi.waitFor(() => expect(toggle).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      releaseToggle();
+      await new Promise((r) => setTimeout(r, 20));
+    });
     await view.unmount();
   });
 });

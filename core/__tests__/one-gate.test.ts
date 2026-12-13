@@ -53,6 +53,9 @@ const publish = release.slice(release.indexOf("\n  publish:\n"), release.indexOf
  * runs it. `local` means the fast tier is the workstation command only.
  */
 const HOST: Record<string, "pr" | "pr-and-publish" | "evidence" | "pipeline" | "local"> = {
+  "main-contained": "pr",
+  "test-literals": "local",
+  "test-winsim": "local",
   "heal-check": "pr",
   typecheck: "pr-and-publish",
   docs: "pr-and-publish",
@@ -96,6 +99,7 @@ const JOB_EXCEPTIONS: Record<string, string> = {
 };
 
 const PR_NEEDLE: Record<string, string> = {
+  "main-contained": 'git merge-base --is-ancestor "origin/$BASE_REF" HEAD',
   "heal-check": "heal --check",
   typecheck: "npm run typecheck",
   docs: "npm run docs:check",

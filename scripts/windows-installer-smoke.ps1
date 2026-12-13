@@ -136,6 +136,7 @@ function Invoke-EraseAll {
   # or when FRIDAY_SMOKE_ERASE=1 asks for it; on the owner's own PC it is skipped.
   if ($env:CI -or $env:GITHUB_ACTIONS -or $env:FRIDAY_SMOKE_ERASE -eq "1") {
     $uninstaller = Run-Setup
+    Write-RootMarks "after the reinstall that precedes the erase-all uninstall" | Out-Null
     Verify-Boot
     if (-not (Test-Path -LiteralPath $sentinel)) { throw "Reinstall after the keep-uninstall lost the data sentinel." }
     Assert-DataIntact "Reinstall after the keep-uninstall"
@@ -683,6 +684,11 @@ try {
       $script:foreignFile = Join-Path $rootDir "downloads\notes.txt"
       Set-Content -Path $script:foreignFile -Value $script:foreignText -NoNewline
       $script:dataSentinels += [pscustomobject]@{ Path = $script:foreignFile; Text = $script:foreignText }
+      # What the published release writes into the root the first time the app runs (the app was never started here), so the
+      # legacy-root proof is tried against a root as a real owner has it, not a bare one.
+      foreach ($own in @("README.md", "CHANGELOG.md", ".gitignore", "workspace.json.bak")) {
+        Set-Content -LiteralPath (Join-Path $rootDir $own) -Value "written by the previous release" -Encoding ASCII
+      }
       $marksBefore = Write-RootMarks "with the previous release installed"
       $script:legacyUpgrade = (($marksBefore.OwnedRoot -eq "") -and ($marksBefore.AdoptedRoot -eq ""))
       $p = Start-Tracked -FilePath $installerPath -ArgumentList @("/S", "--updated", "--force-run", "/D=$rootDir")
@@ -694,7 +700,10 @@ try {
       }
       Assert-DataIntact "Updating the previously published FRIDAY"
       $updatedVersion = Get-InstalledVersion
-      Write-RootMarks "after the update from the previous release (legacy root: $($script:legacyUpgrade))" | Out-Null
+      $marksAfter = Write-RootMarks "after the update from the previous release (legacy root: $($script:legacyUpgrade))"
+      if ($script:legacyUpgrade -and (($marksAfter.AdoptedPreexisting -ne ",") -or ($marksAfter.OwnedRoot -ne ""))) {
+        throw "The update over a release with no ownership marks must adopt the root with nothing pre-existing: OwnedRoot='$($marksAfter.OwnedRoot)' AdoptedPreexisting='$($marksAfter.AdoptedPreexisting)' (expected '' and ',')."
+      }
       Verify-Boot
       Assert-NoInstallOrphans
       Write-Host "[FRIDAY] PASS update from the previously published release kept the program and every data folder"
@@ -746,6 +755,7 @@ try {
       Assert-NoInstallOrphans
       Assert-DataIntact "The keep-uninstall after the update"
       Write-Host "[FRIDAY] PASS update scenario: previous release -> this build -> boot -> uninstall; data preserved"
+      Write-RootMarks "after the keep-uninstall that follows the update" | Out-Null
       if ($previousOk) {
         # The HAND-RUN update: a person who runs the new Setup by hand over the earlier release
         # (plain /S /D=<root>, no --updated, no --force-run). Same data, same sentinel, new version.
@@ -757,6 +767,7 @@ try {
         }
         Stop-InstalledApp
         Assert-SentinelBytes "Installing the previously published FRIDAY again"
+        Write-RootMarks "with the previous release installed again" | Out-Null
         $againVersion = Get-InstalledVersion
         if ($againVersion -ne $previousVersion) {
           throw "The previously published FRIDAY installed again as version $againVersion, expected $previousVersion."
@@ -779,6 +790,7 @@ try {
         }
         Verify-Boot
         Assert-NoInstallOrphans
+        Write-RootMarks "after the hand-run update" | Out-Null
         Write-Host "[FRIDAY] PASS hand-run update: the earlier release ($previousVersion) became this build ($handVersion) with plain /S /D; the sentinel is byte for byte the same"
         Write-Summary "### Update test (hand-run): PASSED, plain /S /D over the previously published release kept the data and installed $handVersion"
       }
