@@ -7,6 +7,7 @@
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   ACTION_WINDOW_MS,
@@ -32,6 +33,10 @@ type Splash = {
 const splash = require_("../../electron/early-splash.cjs") as {
   shouldShow: (o: { env?: Record<string, string>; argv?: string[]; loginArg?: string }) => boolean;
   splashHtml: (status?: string) => string;
+  splashUrl: (html?: string) => string;
+  splashScript: () => string;
+  scriptHash: (script?: string) => string;
+  HARD_FAILSAFE_MS: number;
   create: (o: Record<string, unknown>) => Splash;
   MAX_LIFE_MS: number;
   SHOW_FAILSAFE_MS: number;
@@ -55,15 +60,49 @@ describe("the first window", () => {
     expect(splash.shouldShow({ env: { FRIDAY_NO_SPLASH: "1" }, argv: [] })).toBe(false);
   });
 
-  it("is one inline page: no script, no network, only data fonts and images, and the status text is escaped", () => {
+  it("is one inline page: no network, one hashed inline script, only data fonts and images, and the status text is escaped", () => {
     const html = splash.splashHtml('Opening <b>"x"</b>');
-    expect(html).toContain("script-src 'none'");
     expect(html).toContain("default-src 'none'");
+    expect(html).not.toContain("script-src 'none'");
     expect(html).not.toMatch(/https?:\/\//);
-    expect(html).not.toContain("<script");
+    // Exactly one script, and the CSP allows only that exact text, by its SHA-256.
+    expect(html.match(/<script/g)).toHaveLength(1);
+    const body = html.slice(html.indexOf("<script>") + 8, html.indexOf("</script>"));
+    expect(body).toBe(splash.splashScript());
+    const digest = createHash("sha256").update(body, "utf8").digest("base64");
+    expect(html).toContain(`script-src 'sha256-${digest}'`);
+    expect(splash.scriptHash()).toBe(`'sha256-${digest}'`);
+    expect(html).not.toContain("unsafe-eval");
+    expect(html).not.toMatch(/script-src[^;"]*'unsafe-inline'/);
     expect(html).toContain("&lt;b&gt;&quot;x&quot;&lt;/b&gt;");
     expect(html).toContain(assets.ORBITRON_700_LATIN_FRIDAY);
     expect(html).toContain(assets.RAJDHANI_500_ASCII);
+  });
+
+  it("keeps itself alive while the main process is blocked: an in-page clock and a compositor bar that creeps", () => {
+    const html = splash.splashHtml();
+    const script = splash.splashScript();
+    // The clock and the "still working" line run in the splash's own renderer.
+    expect(script).toContain("setInterval(");
+    expect(script).toContain("Still working, one moment");
+    expect(script).toContain("window.__fs=");
+    // The creeping bar is a CSS animation on a transform (compositor only), under the real, discrete progress bar.
+    expect(html).toMatch(/\.bar u\{[^}]*animation:c 45s/);
+    expect(html).toContain("@keyframes c{from{transform:scaleX(.04)}to{transform:scaleX(.94)}}");
+    expect(html).toContain('<u></u><i id="p"></i>');
+    expect(html).toContain(".bar u{animation:none");
+  });
+
+  it("is encoded once: the data URL is percent-encoded, not base64 on top of base64, and decodes back to the page", () => {
+    const html = splash.splashHtml();
+    const url = splash.splashUrl(html);
+    expect(url.startsWith("data:text/html;charset=utf-8,")).toBe(true);
+    expect(url).not.toContain(";base64,<");
+    expect(decodeURIComponent(url.slice(url.indexOf(",") + 1))).toBe(html);
+    // The old form (base64 of a page that is already mostly base64) was a third larger.
+    expect(url.length).toBeLessThan(Buffer.from(html).toString("base64").length * 0.9);
+    // The page's own base64 payloads (fonts, logo) are untouched by the encoding.
+    expect(url).toContain(assets.SPLASH_LOGO_PNG.slice(0, 200));
   });
 
   /** A fake Electron window that records what the splash does with it. */
@@ -170,14 +209,29 @@ describe("the first window", () => {
     expect(fake.handle.shownAt).toBeGreaterThan(0);
   });
 
-  it("still appears when no paint signal ever comes: a short fail-safe shows it", async () => {
+  it("still appears when no paint signal ever comes, but never as an empty frame before the page has loaded", async () => {
     const fake = fakeSplash();
     fake.ready();
     await Promise.resolve();
     const failsafe = fake.timers.find((t) => t.ms === splash.SHOW_FAILSAFE_MS);
     expect(failsafe).toBeDefined();
     expect(splash.SHOW_FAILSAFE_MS).toBeLessThanOrEqual(300);
+    // Paint-aware: the page has not loaded yet, so the first look does not show the window.
     failsafe?.fn();
+    expect(fake.events).not.toContain("show");
+    // A page that never loads is still shown at the hard limit.
+    const hard = fake.timers.find((t) => t.ms === splash.HARD_FAILSAFE_MS);
+    expect(hard).toBeDefined();
+    expect(splash.HARD_FAILSAFE_MS).toBeLessThanOrEqual(1500);
+    hard?.fn();
+    expect(fake.events).toContain("show");
+  });
+
+  it("the first look shows the window once the page has loaded", async () => {
+    const fake = fakeSplash({ finishLoad: true });
+    fake.ready();
+    await Promise.resolve();
+    fake.timers.find((t) => t.ms === splash.SHOW_FAILSAFE_MS)?.fn();
     expect(fake.events).toContain("show");
   });
 
@@ -202,7 +256,7 @@ describe("the first window", () => {
     expect(resolved).toBe(true);
   });
 
-  it("is live: elapsed seconds tick, a quiet start says it is still working, a failed step shows its cause", async () => {
+  it("is live: the clock is in the page, the main process sends only discrete facts, a failed step shows its cause", async () => {
     const fake = fakeSplash({ finishLoad: true });
     fake.ready();
     await Promise.resolve();
@@ -210,19 +264,18 @@ describe("the first window", () => {
     const html = splash.splashHtml();
     expect(html).toContain('id="t">0s<');
     expect(html).toContain('id="n"');
-    const tick = fake.timers.find((t) => t.ms === 1000);
-    expect(tick).toBeDefined();
-    const before = fake.js.length;
-    tick?.fn();
-    expect(fake.js.length).toBeGreaterThan(before);
-    expect(fake.js[fake.js.length - 1]).toContain('getElementById("t")');
+    // No main-thread clock timer: the seconds are counted by the page itself.
+    expect(fake.timers.find((t) => t.ms === 1000)).toBeUndefined();
+    fake.handle.status("Opening your FRIDAY folder");
+    expect(fake.js[fake.js.length - 1]).toContain("window.__fs.report()");
     fake.handle.fail("The kernel did not answer");
     const last = fake.js[fake.js.length - 1] as string;
     expect(last).toContain("Problem: The kernel did not answer");
     expect(last).toContain('"fail"');
+    expect(last).toContain("window.__fs.note(");
     fake.handle.close();
     const after = fake.js.length;
-    fake.timers.filter((t) => t.ms === 1000).forEach((t) => t.fn());
+    fake.handle.fail("after close");
     expect(fake.js.length).toBe(after);
   });
 

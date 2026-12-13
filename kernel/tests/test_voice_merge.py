@@ -309,3 +309,63 @@ def test_convert_ct2_writes_a_loadable_int8_model(tmp_path):
     assert len(vocabulary) == WHISPER_TINY["vocab_size"] and vocabulary[-1] == "<|0.02|>"
     model = ctranslate2.models.Whisper(str(tmp_path / "ct2"), device="cpu")
     assert model.n_mels == WHISPER_TINY["num_mel_bins"]
+
+
+# ---- import of an external tuned ear -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("licence", ["mit", "Apache-2.0", "cc-by-4.0"])
+def test_import_licence_passes_for_apache_mit_and_cc_by(licence):
+    assert vm.licence_verdict(licence)["verdict"] == "pass"
+
+
+@pytest.mark.parametrize("licence", ["cc-by-nc-4.0", "cc-by-sa-4.0", "cc-by-nd-4.0", "gpl-3.0"])
+def test_import_licence_refuses_non_commercial_share_alike_and_copyleft(licence):
+    assert vm.licence_verdict(licence)["verdict"] == "refuse"
+
+
+@pytest.mark.parametrize("licence", ["openrail++", "creativeml-openrail-m", "other", "", None])
+def test_import_licence_asks_the_owner_for_openrail_and_unknown(licence):
+    assert vm.licence_verdict(licence)["verdict"] == "ask"
+
+
+def test_a_gated_download_asks_even_under_a_permissive_licence():
+    assert vm.licence_verdict("apache-2.0", gated=True)["verdict"] == "ask"
+
+
+def test_inspect_import_accepts_a_matching_folder_and_records_every_sha256(tmp_path):
+    ear = _whisper_ckpt(tmp_path / "ear", 1)
+    base = _whisper_ckpt(tmp_path / "base", 2)
+    report = vm.inspect_import(ear, {"licence": "apache-2.0", "language": "en"}, base)
+    assert report["decision"] == "ok" and report["problems"] == []
+    assert report["dims"]["d_model"] == WHISPER_TINY["d_model"]
+    assert set(report["files"]) >= {"model.safetensors", "vocab.json", "config.json"}
+    assert all(len(v) == 64 for v in report["files"].values())
+    pinned = {"model.safetensors": report["files"]["model.safetensors"]}
+    assert vm.inspect_import(ear, {"licence": "mit", "language": "en", "sha256": pinned})["decision"] == "ok"
+
+
+def test_inspect_import_refuses_a_wrong_hash_a_missing_language_token_and_other_dims(tmp_path):
+    ear = _whisper_ckpt(tmp_path / "ear", 1)
+    wrong = vm.inspect_import(ear, {"licence": "mit", "language": "en", "sha256": {"model.safetensors": "0" * 64}})
+    assert wrong["decision"] == "refuse" and any("SHA-256" in p for p in wrong["problems"])
+    no_token = {k: v for k, v in VOCAB.items() if k != "<|en|>"}
+    (ear / "vocab.json").write_text(json.dumps(no_token), encoding="utf-8")
+    missing = vm.inspect_import(ear, {"licence": "mit", "language": "en"})
+    assert missing["decision"] == "refuse" and any("<|en|>" in p for p in missing["problems"])
+    wide = {**WHISPER_TINY, "d_model": 16, "encoder_ffn_dim": 32, "decoder_ffn_dim": 32}
+    other = _whisper_ckpt(tmp_path / "other", 3, wide)
+    base = _whisper_ckpt(tmp_path / "base", 2)
+    diff = vm.inspect_import(other, {"licence": "mit", "language": "en"}, base)
+    assert diff["decision"] == "refuse" and any("d_model" in p for p in diff["problems"])
+
+
+def test_inspect_import_refuses_a_bad_licence_and_asks_for_openrail(tmp_path):
+    ear = _whisper_ckpt(tmp_path / "ear", 1)
+    assert vm.inspect_import(ear, {"licence": "cc-by-nc-4.0", "language": "en"})["decision"] == "refuse"
+    assert vm.inspect_import(ear, {"licence": "openrail", "language": "en"})["decision"] == "ask"
+
+
+def test_inspect_import_refuses_a_folder_that_is_not_a_checkpoint(tmp_path):
+    (tmp_path / "empty").mkdir()
+    assert vm.inspect_import(tmp_path / "empty", {"licence": "mit"})["decision"] == "refuse"

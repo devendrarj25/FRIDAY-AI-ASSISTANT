@@ -241,3 +241,131 @@ describe("preload and main channels", () => {
     ).toEqual([]);
   });
 });
+
+describe("clean exit contracts (source level; the real Windows behaviour is unverified)", () => {
+  const main = () => read("electron/main.cjs");
+
+  it("the quit hides the windows and the tray first, and the final sweep is synchronous and clears the record", () => {
+    const m = main();
+    expect(m).toContain("lifeSteps.concealAll = () => {");
+    const conceal = m.slice(
+      m.indexOf("lifeSteps.concealAll"),
+      m.indexOf("async function shutdownFriday"),
+    );
+    expect(conceal).toContain("tray.destroy()");
+    expect(conceal).toContain("open.hide()");
+    const final = m.slice(
+      m.indexOf("lifeSteps.final = () => {"),
+      m.indexOf("lifeSteps.concealAll"),
+    );
+    expect(final).toContain("stopAll(appLifecycle.stopTreeSync)");
+    expect(final).toContain("clearOwnerPid(lifecyclePidFile())");
+    const lifecycle = read("electron/app-lifecycle.cjs");
+    const shutdown = lifecycle.slice(lifecycle.indexOf("async function requestShutdown"));
+    expect(shutdown.indexOf("concealAll()")).toBeLessThan(shutdown.indexOf("runCleanup(reason)"));
+  });
+
+  it("a second launch never opens a window in a closing app and never leaves silently", () => {
+    const m = main();
+    const second = m.slice(
+      m.indexOf('app.on("second-instance"'),
+      m.indexOf('app.on("window-all-closed"'),
+    );
+    expect(second.indexOf("relaunchAfterExit")).toBeGreaterThan(-1);
+    expect(second.indexOf("relaunchAfterExit")).toBeLessThan(second.indexOf("showFridayWindow()"));
+    const show = m.slice(
+      m.indexOf("function showFridayWindow()"),
+      m.indexOf("function repaintWindow"),
+    );
+    expect(show.indexOf("app.__fridayQuitting")).toBeLessThan(show.indexOf("createWindow()"));
+    // The lock-held branch asks, logs and relaunches; no bare exit.
+    const held = m.slice(
+      m.indexOf("if (!singleInstance) {"),
+      m.indexOf("// Windows groups the taskbar icon"),
+    );
+    expect(held).not.toMatch(/earlySplash\.close\(\);\s*life\.exitNow\(0, "second-instance"\);/);
+    expect(held).toContain("resolveHeldLock()");
+    expect(held).toContain('"End it and open"');
+    expect(held).toContain("ownerRecordLive(outcome.record)");
+  });
+
+  it("every process FRIDAY starts is tracked or refused while closing", () => {
+    for (const [file, marker] of [
+      ["electron/kernel-deps.cjs", 'trackOwned("installer"'],
+      ["electron/modules.cjs", 'trackOwned("installer"'],
+      ["electron/finetune.cjs", 'trackOwned("installer"'],
+      ["electron/toolchain.cjs", 'trackOwned("installer"'],
+      ["electron/models.cjs", 'trackOwned("runner"'],
+    ] as const) {
+      expect(read(file), file).toContain(marker);
+    }
+    for (const file of [
+      "electron/kernel-deps.cjs",
+      "electron/modules.cjs",
+      "electron/finetune.cjs",
+      "electron/toolchain.cjs",
+    ]) {
+      expect(read(file), file).toContain("isQuitting()");
+    }
+    const m = main();
+    const kernelStart = m.slice(
+      m.indexOf("async function startKernelNow"),
+      m.indexOf("kernel = spawn(python"),
+    );
+    expect(kernelStart).toContain("app.__fridayQuitting");
+    expect(read("electron/app-lifecycle.cjs")).toContain('"installer"');
+  });
+
+  it("the exit watchdog is armed by the app and the tray fails closed", () => {
+    expect(main()).toContain("escalateMs: appLifecycle.ESCALATE_MS");
+    const tray = read("electron/tray.cjs");
+    expect(tray).toContain("image.isEmpty()");
+    expect(tray.slice(tray.indexOf("image.isEmpty()"), tray.indexOf("tray = new Tray"))).toContain(
+      "return null",
+    );
+    expect(tray).toContain("balloon-click");
+  });
+
+  it("closing the window quits unless the owner turned the tray on", () => {
+    const m = main();
+    expect(m).toContain('ownerPrefToggle("tray", false)');
+    expect(m).not.toContain('ownerPrefToggle("tray", true)');
+    expect(read("src/lib/friday/preferences.ts")).toMatch(
+      /toggles: \{\s+startup: true,\s+tray: false,/,
+    );
+  });
+
+  it("a stored tray true is honoured, a missing value is off, and the X quit hides the tray first", () => {
+    const m = main();
+    const fn = m.slice(
+      m.indexOf("function ownerPrefToggle("),
+      m.indexOf("function ownerPrefField("),
+    );
+    expect(fn).toContain('typeof value === "boolean" ? value : fallback');
+    expect(m).toContain(
+      'if (closeToTray) life.hideToBackground();\n        else void life.requestShutdown("window-close");',
+    );
+    expect(m).toMatch(/lifeSteps\.concealAll = [\s\S]{0,200}tray\.destroy\(\)/);
+    expect(m).toMatch(/launchMinimized", false\) &&\s+ownerPrefToggle\("tray", false\)/);
+  });
+
+  it("the harness spawns away from the checkout and waits for the child to be gone", () => {
+    expect(read("scripts/verify-boot.cjs")).toContain("cwd: os.tmpdir()");
+    expect(read("scripts/readiness-test.cjs")).toContain("cwd: os.tmpdir()");
+    expect(read("scripts/verify-boot.cjs")).toContain("waitForExit");
+    const harness = require_(path.join(root, "scripts/packaged-launch.cjs")) as {
+      leakCheckUnder: (
+        dir: string,
+        list: () => unknown[],
+      ) => { ok: boolean; found: Array<{ pid: number }> };
+    };
+    const dir = path.join(root, "some-checkout");
+    const verdict = harness.leakCheckUnder(dir, () => [
+      { pid: 1, exe: path.join(dir, "release", "FRIDAY.exe"), cwd: "", command: "" },
+      { pid: 2, exe: "/usr/bin/other", cwd: dir, command: "" },
+      { pid: 3, exe: "/usr/bin/other", cwd: "/tmp", command: "" },
+    ]);
+    expect(verdict.found.map((row) => row.pid)).toEqual([1, 2]);
+    expect(harness.leakCheckUnder(dir, () => []).ok).toBe(true);
+  });
+});

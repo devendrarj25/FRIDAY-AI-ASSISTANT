@@ -18,7 +18,9 @@ const {
   createVoiceCloud,
   buildSarvamTts,
   sarvamModelFor,
-  SARVAM_V2_FEMALE,
+  SARVAM_V3_FEMALE,
+  SARVAM_V3_MALE,
+  SARVAM_RETIRED_V2_SPEAKERS,
   buildAzureTts,
   parseSarvamTts,
   parseSarvamStt,
@@ -81,19 +83,21 @@ describe("cloud speech request shapes (from the providers' pages)", () => {
       speech_sample_rate: 24000,
       speaker: "shubh",
     });
-    // With no voice named, a speaker the provider states is female (bulbul:v2) is used.
-    expect(JSON.parse(buildSarvamTts({ text: "a", language: "en-IN" }).body)).toMatchObject({
-      speaker: "anushka",
-      model: "bulbul:v2",
-      speech_sample_rate: 22050,
-    });
-    expect(sarvamModelFor("manisha")).toBe("bulbul:v2");
+    // With no voice named, or a retired bulbul:v2 name, the default bulbul:v3 voice is used.
+    for (const speaker of [undefined, "anushka"]) {
+      expect(
+        JSON.parse(buildSarvamTts({ text: "a", language: "en-IN", speaker }).body),
+      ).toMatchObject({ speaker: "priya", model: "bulbul:v3", speech_sample_rate: 24000 });
+    }
+    expect(sarvamModelFor("manisha")).toBe("bulbul:v3");
     expect(sarvamModelFor("priya")).toBe("bulbul:v3");
     expect(sarvamModelFor("shubh_hi_devotional")).toBe("bulbul:v4-flash");
     // A mixed Hindi and English persona has a longer language part (enhi).
     expect(sarvamModelFor("simran_enhi_customer")).toBe("bulbul:v4-flash");
     expect(sarvamModelFor("aparna_hi_customer")).toBe("bulbul:v4-flash");
-    expect(SARVAM_V2_FEMALE).toEqual(["anushka", "manisha", "vidya", "arya"]);
+    expect(SARVAM_V3_FEMALE).toContain("priya");
+    expect(SARVAM_RETIRED_V2_SPEAKERS).toContain("anushka");
+    expect(SARVAM_V3_FEMALE.length + SARVAM_V3_MALE.length).toBe(37);
     const paced = JSON.parse(
       buildSarvamTts({ text: "a", language: "hi-IN", speaker: "priya", pace: 1.2 }).body,
     );

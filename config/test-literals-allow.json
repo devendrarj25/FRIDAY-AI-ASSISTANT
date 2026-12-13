@@ -1,0 +1,8 @@
+{
+  "allow": [
+    {
+      "file": "core/__tests__/stall-journal.test.ts",
+      "reason": "the names are journal labels derived from a command line, not the program the code spawned"
+    }
+  ]
+}

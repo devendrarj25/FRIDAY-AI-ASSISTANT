@@ -48,6 +48,7 @@ if _KERNEL_DIR not in sys.path:
     sys.path.insert(0, _KERNEL_DIR)
 
 import glossary_learn  # noqa: E402
+import gpu_budget  # noqa: E402
 import hindi_ear  # noqa: E402
 import shruti_files  # noqa: E402
 import speech_segments  # noqa: E402
@@ -189,6 +190,17 @@ def route_turn(language: str, speech_pref: str, prior: str = "", open_route: boo
     if mode in {"hi", "auto"}:
         return Route(True, lock, "ear-first", None, "")
     return Route(False, lock, "roman" if mode == "roman" else "declared", None, "en" if mode == "en" else "")
+
+
+def english_final_allowed(language: str, speech_pref: str, route: Route) -> bool:
+    """The English-only own ears (Ear English, Ear Quick, Moonshine) read a final only for a turn the owner declared
+    English: the Hindi ear does not listen first. Hindi, Hinglish (Roman or
+    Devanagari), auto, mixed and every other language never reach them (Parakeet v2 and Moonshine have no Hindi)."""
+    return (
+        wants_english_stream(language, speech_pref)
+        and hindi_ear.listen_mode(language, speech_pref) == "en"
+        and not route.ear
+    )
 
 
 def lock_after_ear(route: Route, prior: str, mode: str) -> Route:
@@ -460,6 +472,80 @@ def gpu_compute_type(
     return "int8_float16" if vram_gb < ceiling else "float16"
 
 
+# The free-video-memory guard of a CUDA ear load. Selection above stays on the card's TOTAL memory (the chat models are
+# never subtracted there); this runs once, at load time, because the chat model may be holding the card right now.
+CUDA_LOAD_HEADROOM_GB = 0.5
+# What an ear takes on the card once loaded, by size class and compute type. Estimates from the weight sizes, not a
+# measurement: the real numbers need a bench on the owner's RTX 2060 6 GB (unverified).
+EAR_VRAM_GB: dict[tuple[str, str], float] = {
+    ("large", "float16"): 3.2,
+    ("large", "int8_float16"): 1.6,
+    ("large", "int8_float32"): 1.8,
+    ("small", "float16"): 0.5,
+    ("small", "int8_float16"): 0.4,
+    ("small", "int8_float32"): 0.5,
+}
+
+
+def ear_vram_gb(model_name: str, compute_type: str) -> float:
+    """The video memory an ear is expected to take at a compute type (see `EAR_VRAM_GB`)."""
+    return EAR_VRAM_GB.get((ear_size_class(model_name), compute_type), EAR_VRAM_GB[("large", "float16")])
+
+
+def free_vram_gb(nvml: Any = None) -> float | None:
+    """FREE video memory of the first NVIDIA card in GB, or None when it cannot be told (then no guard applies).
+
+    `nvml` is a pynvml-shaped module (`nvmlInit`, `nvmlDeviceGetHandleByIndex`, `nvmlDeviceGetMemoryInfo`,
+    `nvmlShutdown`); a test hands in a fake. FRIDAY adds no NVML package: without one the answer is one short
+    `nvidia-smi` query (the same tool the desktop and `whisper_ears.gpu_vram_gb` use). Never raises."""
+    module = nvml
+    if module is not None:
+        try:
+            module.nvmlInit()
+            try:
+                info = module.nvmlDeviceGetMemoryInfo(module.nvmlDeviceGetHandleByIndex(0))
+                return float(info.free) / (1024**3)
+            finally:
+                module.nvmlShutdown()
+        except Exception:  # noqa: BLE001 — an unreadable card is unknown, never an error
+            return None
+    try:
+        import subprocess  # noqa: PLC0415
+
+        out = subprocess.run(  # noqa: S603 — a fixed argument list, no shell
+            ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],  # noqa: S607
+            capture_output=True,
+            text=True,
+            timeout=4,
+            check=False,
+        )
+        first = (out.stdout or "").strip().splitlines()[:1]
+        return float(first[0]) / 1024.0 if first else None
+    except Exception:  # noqa: BLE001 — no card or no nvidia-smi is unknown
+        return None
+
+
+def cuda_load_plan(model_name: str, compute_type: str, free_gb: float | None) -> dict:
+    """Before a CUDA ear load: it needs free video memory >= the ear's size + 0.5 GB, else step down, in this order:
+    the same ear at int8_float16, the smaller ear on the card, the CPU at int8. `action` is keep, compute, small or
+    cpu. An unknown free reading keeps the plan (no guess)."""
+    if free_gb is None:
+        return {"action": "keep", "compute_type": compute_type, "free_gb": None, "need_gb": None}
+
+    def fits(name: str, compute: str) -> bool:
+        return free_gb >= ear_vram_gb(name, compute) + CUDA_LOAD_HEADROOM_GB
+
+    need = round(ear_vram_gb(model_name, compute_type) + CUDA_LOAD_HEADROOM_GB, 2)
+    base = {"free_gb": round(free_gb, 2), "need_gb": need}
+    if fits(model_name, compute_type):
+        return {"action": "keep", "compute_type": compute_type, **base}
+    if compute_type == "float16" and fits(model_name, "int8_float16"):
+        return {"action": "compute", "compute_type": "int8_float16", **base}
+    if ear_size_class(model_name) == "large" and fits("small", "int8_float16"):
+        return {"action": "small", "compute_type": "int8_float16", **base}
+    return {"action": "cpu", "compute_type": "int8", **base}
+
+
 def select_model(
     ram_gb: float,
     gpu: bool,
@@ -572,6 +658,9 @@ def cuda_runtime_ready() -> bool:
     gpu = os.environ.get("FRIDAY_GPU", "").strip().lower() in {"1", "true", "yes", "on"}
     asked = os.environ.get("FRIDAY_STT_CUDA", "").strip().lower() in {"1", "true", "yes", "on"}
     if not gpu and not asked:
+        return False
+    # The owner chose CPU compute, or the desktop holds models off the card (no memory, no discrete card).
+    if not gpu_budget.gpu_allowed():
         return False
     names = ("cublas64_12.dll", "cudnn64_9.dll") if os.name == "nt" else ("libcublas.so.12", "libcudnn.so.9")
     roots: list[Path] = []
@@ -706,6 +795,26 @@ def open_whisper(cls, wanted: str, spec: dict):
     global _step_down
     _step_down = None  # a record of an earlier load never outlives a new one (a CUDA load that works leaves none)
     step_down = bool(spec.get("step_down"))
+    cpu_reason = "cuda-libraries-not-loaded"
+    if spec["device"] == "cuda":
+        plan = cuda_load_plan(wanted, spec["compute_type"], free_vram_gb())
+        if plan["action"] == "compute":
+            spec["compute_type"] = plan["compute_type"]
+        elif plan["action"] == "small":
+            leaf = re.split(r"[\\/]", wanted.strip())[-1]
+            _step_down = {
+                "from": leaf,
+                "to": "small",
+                "device": "cuda",
+                "compute": plan["compute_type"],
+                "reason": "vram-low",
+            }
+            note_fallback("large-to-small-vram")
+            wanted = step_down_target(wanted)
+            spec["compute_type"] = plan["compute_type"]
+        elif plan["action"] == "cpu":
+            spec["device"], spec["compute_type"], cpu_reason = "cpu", "int8", "vram-low"
+            step_down = True
     if spec["device"] == "cuda" and spec["compute_type"] == "int8_float16":
         try:
             return cls(
@@ -718,7 +827,7 @@ def open_whisper(cls, wanted: str, spec: dict):
         except Exception:  # noqa: BLE001 — the card may not support int8_float16: float16 is the next step
             spec["compute_type"] = "float16"
     if spec["device"] == "cpu":
-        return _open_cpu_int8(cls, wanted, spec, step_down, "cuda-libraries-not-loaded")
+        return _open_cpu_int8(cls, wanted, spec, step_down, cpu_reason)
     try:
         return cls(
             wanted,
@@ -3150,7 +3259,7 @@ def _transcribe_prepared(
             owner_size, model_path, hearing, original, chosen,
         )  # fmt: skip
 
-    if trelis is None and wants_english_stream(language, speech_pref) and samples is not None:
+    if trelis is None and english_final_allowed(language, speech_pref, route) and samples is not None:
         moon_text, engine, own_model = english_final(samples, on_partial)
     hindi_text = None
     ear_note = ""

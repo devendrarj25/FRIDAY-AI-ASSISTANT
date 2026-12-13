@@ -295,7 +295,8 @@ function launch(app, label, { select = true, launchNo = 0 } = {}) {
     if (python) args.push(`--friday-python=${python}`);
     if (select) args.push(`--friday-workspace=${FRIDAY_ROOT}`);
     const child = spawn(app.exe, args, {
-      cwd: root,
+      // Never the checkout: a process that stands in it keeps the folder from being deleted after the build.
+      cwd: os.tmpdir(),
       env,
       stdio: ["ignore", "pipe", "pipe"],
     });

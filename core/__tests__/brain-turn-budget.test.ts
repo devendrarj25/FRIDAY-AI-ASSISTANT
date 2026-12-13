@@ -47,18 +47,39 @@ const { vectorIndex } = await import("../../src/lib/friday/brain/vector-index");
 const { watchdogMs } = await import("../../src/lib/friday/brain-engine");
 const { KernelBridge } = await import("../../src/lib/friday/bridge");
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+/**
+ * Runs `work` on a virtual clock and returns how much VIRTUAL time passed before it settled, so a bound is about
+ * which timer ended the wait and never about how busy the machine is. Real I/O between steps is let through.
+ */
+async function onVirtualClock<T>(work: () => Promise<T>, capMs = 60_000) {
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
+  let settled = false;
+  const run = work().finally(() => {
+    settled = true;
+  });
+  let virtual = 0;
+  while (!settled && virtual < capMs) {
+    await new Promise<void>((next) => setImmediate(next));
+    await vi.advanceTimersByTimeAsync(25);
+    virtual += 25;
+  }
+  const value = await run;
+  return { value, virtual };
+}
 
 describe("a spoken turn's recall", () => {
   it("is raced against a short timer, skips the judge, and carries on without the vector hits", async () => {
     const query = vi.spyOn(vectorIndex, "queryHits").mockImplementation(() => never());
-    const t0 = Date.now();
-    const cognition = await coreBrain.cognize("tum kaisi ho", {
-      mode: "auto",
-      surface: "voice",
-      allowTools: false,
-    });
-    const wall = Date.now() - t0;
+    const { value: cognition, virtual: wall } = await onVirtualClock(() =>
+      coreBrain.cognize("tum kaisi ho", { mode: "auto", surface: "voice", allowTools: false }),
+    );
     expect(query).toHaveBeenCalledWith("tum kaisi ho", 8, "none");
     expect(wall).toBeLessThan(VOICE_VECTOR_DEADLINE_MS + 1500);
     expect(cognition.system.length).toBeGreaterThan(100);
@@ -74,9 +95,9 @@ describe("a spoken turn's recall", () => {
 describe("a spoken turn's routers and web search", () => {
   it("run together under one deadline, even when one router never answers", async () => {
     vi.spyOn(vectorIndex, "queryHits").mockResolvedValue([]);
-    const t0 = Date.now();
-    await coreBrain.cognize("kal ka kaam batao", { mode: "auto", surface: "voice" });
-    const wall = Date.now() - t0;
+    const { virtual: wall } = await onVirtualClock(() =>
+      coreBrain.cognize("kal ka kaam batao", { mode: "auto", surface: "voice" }),
+    );
     // Serial this would be 6 x 500 ms and one hang; together it is the deadline.
     expect(wall).toBeGreaterThanOrEqual(400);
     expect(wall).toBeLessThan(VOICE_ROUTER_DEADLINE_MS + 1200);
@@ -87,12 +108,9 @@ describe("a spoken turn's routers and web search", () => {
     const { webSearch } = await import("../../src/lib/friday/browser-engine");
     const spy = vi.mocked(webSearch);
     spy.mockClear();
-    const t0 = Date.now();
-    const cognition = await coreBrain.cognize("aaj ki latest news kya hai", {
-      mode: "auto",
-      surface: "voice",
-    });
-    const wall = Date.now() - t0;
+    const { value: cognition, virtual: wall } = await onVirtualClock(() =>
+      coreBrain.cognize("aaj ki latest news kya hai", { mode: "auto", surface: "voice" }),
+    );
     expect(spy).toHaveBeenCalledTimes(1);
     expect(wall).toBeLessThan(VOICE_WEB_DEADLINE_MS + VOICE_ROUTER_DEADLINE_MS + 1500);
     expect(cognition.tools.some((tool) => tool.tool === "web-search" && !tool.ok)).toBe(true);

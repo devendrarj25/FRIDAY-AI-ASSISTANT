@@ -808,6 +808,11 @@ async function ensureElectron(deps = {}) {
         : `ok       electron binary present (v${version || "unknown"}) — not launchable on this OS: ${initial.error}`,
     );
     if (initial.runnable) {
+      // A copy that runs is kept even when package-lock.json names another release of the range: nothing is downloaded for it.
+      if (version && initial.version && initial.version !== version)
+        log(
+          `note     electron v${initial.version} runs and is kept; package-lock.json names v${version} (no download)`,
+        );
       const answer = await checkNewest(initial.version || version, deps);
       recordRun(
         "electron-binary",

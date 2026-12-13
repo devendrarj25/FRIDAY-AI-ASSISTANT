@@ -117,7 +117,7 @@ function RealtimeCloudSession({
       cloud: { provider, model },
       settings: { instructions: "You are FRIDAY, a calm assistant. Keep answers short." },
       router: {
-        cloud: toRouterSettings(cloud, keys),
+        cloud: toRouterSettings(cloud, keys, prefs.voice.earMode),
         privacyMode: prefs.voice.privacyMode === true,
         billingAllowsPaid: billing.billing.paidAccess,
         online: typeof navigator === "undefined" ? true : navigator.onLine,
@@ -405,10 +405,6 @@ function CloudSpeechTest({
       ) : null}
       <datalist id="sarvam-voices">
         {[
-          "anushka",
-          "manisha",
-          "vidya",
-          "arya",
           "ritu",
           "priya",
           "neha",
@@ -432,9 +428,9 @@ function CloudSpeechTest({
         ))}
       </datalist>
       <p>
-        Sarvam voices: anushka, manisha, vidya and arya are stated as female by Sarvam (bulbul:v2,
-        the default is anushka). The other names listed are bulbul:v3 voices whose gender Sarvam
-        does not state; listen and choose.
+        Sarvam voices: the default is priya (bulbul:v3). Sarvam lists ritu, priya, neha, pooja,
+        simran, kavya, ishita, shreya, roopa, tanya, shruti, suhani, kavitha and rupali as its
+        female bulbul:v3 names, but no page FRIDAY could read states a gender, so listen and choose.
       </p>
       <p>
         bulbul:v4-flash voices are named like aparna_hi_customer (name, language, style; enhi is
@@ -548,7 +544,7 @@ export function VoiceEngineSettings() {
   const set = (patch: Partial<VoiceCloudPrefs>) =>
     preferences.setVoice({ cloudVoice: sanitizeCloudPrefs({ ...cloud, ...patch }) });
   const ledger = useMemo(() => loadLedger(storage()), []);
-  const settings = toRouterSettings(cloud, keys);
+  const settings = toRouterSettings(cloud, keys, prefs.voice.earMode);
   const facts = factsFromSample(sample);
   const profile = facts ? selectProfile(facts) : null;
   const cloudProviders = visibleLanes(PROVIDERS, {

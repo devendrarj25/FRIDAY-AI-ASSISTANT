@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "about": "Cases both the renderer (applyPronunciations) and the kernel (apply_pronunciations) must answer the same way. The map is config/voice/pronunciation-map.json; the owner entries ride in each case.",
+  "cases": [
+    { "text": "Open the PDF and check the GST", "owner": {}, "expected": "Open the P D F and check the G S T" },
+    { "text": "FRIDAY, OK?", "owner": {}, "expected": "Friday, okay?" },
+    { "text": "Devendra ne UPI se paisa bheja", "owner": { "Devendra": "Devendra" }, "expected": "Devendra ne U P I se paisa bheja" },
+    { "text": "Delhi ka mausam", "owner": { "Delhi": "डेल्ही" }, "expected": "डेल्ही ka mausam" },
+    { "text": "PAN card aur PANDA", "owner": {}, "expected": "pan card aur PANDA" },
+    { "text": "AI ko OTP bhejo", "owner": { "OTP": "oh tee pee" }, "expected": "A I ko oh tee pee bhejo" },
+    { "text": "Naya API aur API-key", "owner": {}, "expected": "Naya A P I aur A P I-key" },
+    { "text": "okay ok", "owner": {}, "expected": "okay ok" },
+    { "text": "Rahul aur Rahul2", "owner": { "Rahul": "Raahul" }, "expected": "Raahul aur Rahul2" },
+    { "text": "UPI", "owner": { "UPI": "yoo pee eye", "": "x", "same": "same" }, "expected": "yoo pee eye" }
+  ]
+}

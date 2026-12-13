@@ -264,4 +264,20 @@ describe("the speech size on a GPU PC is chosen from the card's total video memo
     );
     expect(py).toMatch(/FRIDAY_STT_VRAM_GB[\s\S]{0,80}FRIDAY_STT_VRAM_LEFT_GB/);
   });
+
+  it("the free-memory guard runs only at load time and never feeds the size choice", () => {
+    const py = readFileSync(path.join(root, "kernel/stt.py"), "utf8");
+    expect(py).toMatch(/CUDA_LOAD_HEADROOM_GB = 0\.5/);
+    const select = py.slice(
+      py.indexOf("def select_model("),
+      py.indexOf("def select_model(") + 2500,
+    );
+    expect(select).not.toMatch(/free_vram_gb|cuda_load_plan/);
+    const open = py.slice(py.indexOf("def open_whisper("), py.indexOf("def resolve_model_name("));
+    expect(open).toMatch(/cuda_load_plan\(wanted, spec\["compute_type"\], free_vram_gb\(\)\)/);
+    // the plan is tested with a fake NVML in kernel/tests/test_stt_vram_guard.py
+    expect(readFileSync(path.join(root, "kernel/tests/test_stt_vram_guard.py"), "utf8")).toContain(
+      "FakeNvml",
+    );
+  });
 });

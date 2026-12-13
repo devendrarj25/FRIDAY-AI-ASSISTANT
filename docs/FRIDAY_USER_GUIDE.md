@@ -78,6 +78,12 @@ FRIDAY cleans the sound from your microphone, finds where you start and stop, an
 - When she is not sure what she heard, she asks one short question instead of acting, and she does not repeat a number or a secret back to you.
 - A long dictation (up to about five minutes) is read in pieces cut at your pauses.
 
+**Voice engine panel.** In Auto mode, the "engine" button on the Live captions strip ("Voice engine" in the toolbar) opens the same mode toggle (Auto, Local, Cloud, Hybrid), ear and voice rows, microphone, speaker, speech model and voice picks as Settings > Voice, beside the captions; "Fine-tune in Settings" opens the page for speed, pitch, wake word, noise and sensitivity. "Fix voice" appears only when something really needs fixing. Not yet checked on the packaged app.
+
+**Fix voice and graphics.** The Fix voice button appears only when a required voice part is really missing or failed; it downloads or repairs in order, shows progress and checks again. Optional parts (extra ears, language packs) never raise it. Settings, System shows Graphics acceleration (Auto, On, Off; applies after Restart now) and Compute (Auto, GPU, CPU), and the permission popup reports the same graphics state.
+
+**Closing and removing FRIDAY.** The X button quits FRIDAY completely unless you turned on Minimize to system tray. After a full quit nothing listens: the wake word needs FRIDAY running, so keep Minimize to system tray on if you want it with the window closed. Uninstall with Keep data removes only the App folder; Erase all data removes the whole FRIDAY folder after you confirm, and only that folder. Windows behaviour is unverified until you run it.
+
 The button "Put every listening front end setting back" restores the defaults. Voice diagnostics shows seven rows (`ears-vad`, `ears-turn`, `ears-clip`, `ears-agc`, `ears-denoise`, `ears-scene`, `ears-bargein`); a row says "absent" when its part is not running, never a made-up number. Technical detail: [FRIDAY_VOICE_ENGINE.md](FRIDAY_VOICE_ENGINE.md).
 
 ### Voice window sizes

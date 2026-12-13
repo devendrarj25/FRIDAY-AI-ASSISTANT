@@ -944,6 +944,73 @@ describe("the root guard refuses a drive, a system folder and a folder above the
     }
   });
 
+  it("proves an adopted folder by the registry, not by its content: Setup's own record, the pointer and the parent of App are one plain folder", () => {
+    const ROOT = "D:\\Apps\\FRIDAY";
+    const adopted = (reg: Record<string, string>, over: Partial<World> = {}, confirmed = false) => {
+      const w = drive(world(over));
+      w.tree.add(`${ROOT}\\App`);
+      w.tree.add(`${ROOT}\\App\\FRIDAY.exe`);
+      w.tree.add(`${ROOT}\\scripts`);
+      w.vars["INSTDIR"] = `${ROOT}\\App`;
+      for (const [key, value] of Object.entries(reg)) w.reg[`Software\\FRIDAY\\${key}`] = value;
+      w.vars["FridayUnRoot"] = ROOT;
+      w.vars["FridayUnMode"] = "delete";
+      if (confirmed) w.vars["FridayUnConfirmRoot"] = "1";
+      runShipped(w, "Call un.FridayRefuseUnsafeRoot");
+      return w;
+    };
+    const record = { WorkspacePath: ROOT, AdoptedRoot: ROOT, AdoptedPreexisting: "," };
+    // Adopted, unmarked, full of setup and build output: PROVEN, but not owned until the owner confirms the whole folder.
+    const asked = adopted(record);
+    expect(asked.vars["FridayUnProven"]).toBe("1");
+    expect(asked.vars["FridayUnOwned"]).toBe("0");
+    expect(asked.vars["FridayUnRoot"]).toBe(ROOT);
+    // The explicit confirmation (the page's YES, or /DELETEROOT after the in-app question) lifts it to owned for this uninstall.
+    const confirmed = adopted(record, {}, true);
+    expect(confirmed.vars["FridayUnProven"]).toBe("1");
+    expect(confirmed.vars["FridayUnOwned"]).toBe("1");
+    // The confirmation lifts nothing that is not proven.
+    for (const reg of [
+      { WorkspacePath: ROOT }, // no record by Setup
+      { WorkspacePath: "D:\\Other", AdoptedRoot: ROOT }, // the pointer names another folder
+      { WorkspacePath: ROOT, AdoptedRoot: "D:\\Other" }, // Setup adopted another folder
+    ]) {
+      const w = adopted(reg, {}, true);
+      expect(w.vars["FridayUnProven"], JSON.stringify(reg)).toBe("0");
+      expect(w.vars["FridayUnOwned"], JSON.stringify(reg)).toBe("0");
+    }
+    // Keep mode never reads the confirmation, and a program folder that is not FRIDAY's proves nothing.
+    const noProgram = drive(world());
+    noProgram.tree.add(`${ROOT}\\App`);
+    noProgram.vars["INSTDIR"] = `${ROOT}\\App`;
+    noProgram.tree.delete(`${INSTDIR}\\FRIDAY.exe`);
+    for (const [key, value] of Object.entries(record))
+      noProgram.reg[`Software\\FRIDAY\\${key}`] = value;
+    noProgram.vars["FridayUnRoot"] = ROOT;
+    noProgram.vars["FridayUnMode"] = "delete";
+    noProgram.vars["FridayUnConfirmRoot"] = "1";
+    runShipped(noProgram, "Call un.FridayRefuseUnsafeRoot");
+    expect(noProgram.vars["FridayUnProven"]).toBe("0");
+    // A link anywhere on the pointer, the folder as written or the parent of App: never proven, never deleted through.
+    const linked = adopted(record, { junctions: { "d:\\apps\\friday": "D:\\Work" } }, true);
+    expect(linked.vars["FridayUnOwned"]).toBe("0");
+    // A drive, a profile or a Windows folder is refused whatever the record says.
+    for (const bad of ["D:\\", "C:\\Users\\owner", "C:\\Windows"]) {
+      const w = drive(world());
+      w.tree.add(`${bad}\\App`);
+      w.vars["INSTDIR"] = `${bad}\\App`;
+      w.reg["Software\\FRIDAY\\AdoptedRoot"] = bad;
+      w.reg[POINTER] = bad;
+      w.vars["FridayUnRoot"] = bad;
+      w.vars["FridayUnMode"] = "delete";
+      w.vars["FridayUnConfirmRoot"] = "1";
+      runShipped(w, "Call un.FridayRefuseUnsafeRoot");
+      expect(w.vars["FridayUnOwned"], bad).toBe("0");
+      expect(w.vars["FridayUnProven"], bad).toBe("0");
+      expect(w.vars["FridayUnRoot"], bad).toBe("");
+    }
+  });
+
   it("never owns a folder reached through a junction or a symbolic link, however well its spellings agree", () => {
     // The owner's project D:\Work is reached as E:\Link; the program folder, the mark and the pointer all name E:\Link. After
     // the junctions are followed all four read D:\Work, so the whole-folder delete would erase the project.

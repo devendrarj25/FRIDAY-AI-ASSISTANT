@@ -73,6 +73,13 @@ function uiPids(metrics, ownPid = process.pid) {
   return [...pids];
 }
 
+/**
+ * The window's process list (main, GPU, renderers) is read from Electron's metrics, which asks every process: it is kept
+ * this long, and a focus change that finds the same state and a fresh list does no work at all. A process that appears
+ * or goes (a crashed renderer, a new window) calls `refresh()` to drop the list.
+ */
+const PID_TTL_MS = 10_000;
+
 function createPriorityManager({
   getMetrics = () => [],
   osModule = os,
@@ -80,11 +87,17 @@ function createPriorityManager({
   log = () => {},
   platform = process.platform,
   schedule = (fn) => setImmediate(fn),
+  now = Date.now,
+  pidTtlMs = PID_TTL_MS,
 } = {}) {
   const on = enabled(env) && platform === "win32";
   const level = levels(osModule);
   let focused = false;
   let pending = false;
+  let pids = null;
+  let pidsAt = 0;
+  /** What was last applied to `pids` (true raised, false normal), or null when nothing has been. */
+  let applied = null;
   return {
     enabled: on,
     /** The local AI service steps aside for the window and for everything else. */
@@ -106,6 +119,8 @@ function createPriorityManager({
     setUiFocus(isFocused) {
       if (!on) return false;
       focused = Boolean(isFocused);
+      // Same state as the last one applied, with a list that is still fresh: nothing to read, nothing to set.
+      if (!pending && applied === focused && pids && now() - pidsAt < pidTtlMs) return true;
       if (pending) return true;
       pending = true;
       let any = false;
@@ -114,17 +129,35 @@ function createPriorityManager({
       schedule(() => {
         pending = false;
         const target = focused ? level.above : level.normal;
-        for (const pid of uiPids(getMetrics())) {
+        if (!pids || now() - pidsAt >= pidTtlMs) {
+          pids = uiPids(getMetrics());
+          pidsAt = now();
+        }
+        for (const pid of pids) {
           if (setOne(pid, target, { osModule, log })) any = true;
         }
+        applied = focused;
         if (inline) ranNow = true;
       });
       inline = false;
       // Applied at once only under a synchronous scheduler (a test); otherwise it is queued and the answer is "yes".
       return ranNow ? any : true;
     },
+    /** The window's process list changed (a renderer crashed or a window opened): read it again at the next change. */
+    refresh() {
+      pids = null;
+      applied = null;
+    },
     isFocused: () => focused,
   };
 }
 
-module.exports = { BACKGROUND_ROLES, createPriorityManager, uiPids, levels, enabled, setOne };
+module.exports = {
+  BACKGROUND_ROLES,
+  PID_TTL_MS,
+  createPriorityManager,
+  uiPids,
+  levels,
+  enabled,
+  setOne,
+};

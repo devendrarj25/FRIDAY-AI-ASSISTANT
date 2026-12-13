@@ -44,11 +44,24 @@ describe("silent, deterministic EXE boot", () => {
     expect(main).toContain("routableCache.models.length ? ROUTABLE_TTL_MS : EMPTY_ROUTABLE_TTL_MS");
   });
 
-  it("does not stamp Starting services ok when the kernel child was not spawned", () => {
+  it("stamps Starting services ok only when the kernel's /health has answered, never when it is merely spawned", () => {
     const after = main.slice(main.indexOf("await startKernel(root)"));
-    const bootOk = after.indexOf('boot("Starting services", "ok"');
-    expect(bootOk).toBeGreaterThan(0);
-    expect(after.slice(0, bootOk)).toContain("if (kernel)");
+    // The call site only announces the stage (and only when a child exists); it never reports it done.
+    const announced = after.indexOf('bootBegin("Starting services"');
+    expect(announced).toBeGreaterThan(0);
+    expect(after.slice(0, announced)).toContain("if (kernel)");
+    const callSite = after.slice(0, after.indexOf("startupTasks.register", announced));
+    expect(callSite).not.toContain('boot("Starting services", "ok"');
+    // "ok" is reported in the ready branch of waitForKernel, after the instance identity matched.
+    const wait = main.slice(
+      main.indexOf("async function waitForKernel"),
+      main.indexOf("async function syncKernelModules"),
+    );
+    const identity = wait.indexOf("if (identity) {");
+    const ok = wait.indexOf('boot("Starting services", "ok"');
+    expect(identity).toBeGreaterThan(0);
+    expect(ok).toBeGreaterThan(identity);
+    expect(wait.slice(ok - 400, ok)).toContain("kernelReadyEffects");
   });
 
   it("stops the health wait when the kernel child is already gone", () => {

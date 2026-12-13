@@ -16,6 +16,8 @@ import sys
 from collections.abc import Callable, Mapping
 from typing import Any
 
+import gpu_budget
+
 CPU = "CPUExecutionProvider"
 CUDA = "CUDAExecutionProvider"
 TENSORRT = "TensorrtExecutionProvider"
@@ -92,7 +94,10 @@ def speech_prefers_gpu(env: Mapping[str, str] | None = None) -> bool:
     """Whether the plan lets speech use the GPU: the desktop sets FRIDAY_STT_CUDA to 1 on a usable NVIDIA card and
     the owner (or a CPU-only plan) can set it to 0. Unset leaves the choice to the verified CUDA runtime."""
     raw = str((os.environ if env is None else env).get("FRIDAY_STT_CUDA", "")).strip().lower()
-    return raw not in {"0", "false", "no", "off"}
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    # The owner's Compute choice and the desktop's live GPU state (kernel/gpu_budget.py) can keep speech on the CPU too.
+    return gpu_budget.gpu_allowed(env)
 
 
 def _say(line: str) -> None:

@@ -4,9 +4,12 @@
  * Order: explicit env -> installer registry entry -> persisted settings
  * pointer — the same order the app uses (electron/main.cjs
  * resolveWorkspaceRoot), so Setup and the app always pick the same folder.
- * There is deliberately no C:\FRIDAY / %USERPROFILE%\FRIDAY guess: a script
- * that finds nothing uses a development-only folder inside the source
- * checkout and says so.
+ * The folder the CMD runs in is the root whatever it is called (FRIDAY,
+ * FRIDAY-AI-ASSISTANT, "my friday", a unicode name, any depth): it is found by
+ * where the scripts live, never by name. The only default name,
+ * <profile>\FRIDAY-AI-ASSISTANT, belongs to the installer when there is no
+ * checkout; a script that finds nothing uses a development-only folder inside
+ * the source checkout and says so.
  *
  * A recorded folder inside a test sandbox (the installer smoke or readiness
  * run under %TEMP%) is never a real FRIDAY home: an interrupted test can leave
@@ -279,8 +282,19 @@ const sameFolder = (a, b, platform = process.platform) => {
  */
 function isUsableHome(project = projectRoot) {
   if (!project || isThrowawayRoot(project)) return false;
-  const lowered = `${String(project).toLowerCase().replace(/\//g, "\\")}\\`;
-  if (/\\(program files( \(x86\))?|windows|node_modules)\\/.test(lowered)) return false;
+  const lowered = `${String(project).toLowerCase().replace(/\//g, "\\").replace(/\\+$/, "")}\\`;
+  // The name of the folder never matters, only where it is: a drive root, a network share, Program Files, the Windows
+  // folder (anchored to the drive, so D:\work\windows\friday is a normal folder) and node_modules are not homes.
+  if (/^[a-z]:\\$/.test(lowered) || lowered.startsWith("\\\\")) return false;
+  if (/^[a-z]:\\(program files( \(x86\))?|windows)\\/.test(lowered)) return false;
+  if (/\\node_modules\\/.test(lowered)) return false;
+  for (const name of ["ProgramFiles", "ProgramFiles(x86)", "SystemRoot"]) {
+    const guarded = String(process.env[name] || "")
+      .toLowerCase()
+      .replace(/\//g, "\\")
+      .replace(/\\+$/, "");
+    if (guarded && lowered.startsWith(`${guarded}\\`)) return false;
+  }
   try {
     fs.accessSync(project, fs.constants.W_OK);
     return true;
@@ -345,6 +359,45 @@ function workspaceRootOrDev(options = {}) {
   }
 }
 
+/** Folders already repaired in this process: the pointer is rewritten once per run, never again. */
+const repairedPointers = new Set();
+
+/**
+ * Makes the saved pointers (HKCU WorkspacePath and the settings workspaceRoot) name the CMD folder. Once per process,
+ * win32 only, never on a hosted runner. Only the pointers change: the old folder and its data are never touched.
+ * Returns true when a rewrite was attempted.
+ */
+function repairSavedPointer(project, oldRoot, platform, injectedRecord) {
+  if (platform !== "win32" || process.env.CI || process.env.GITHUB_ACTIONS) return false;
+  const key = `${path.resolve(oldRoot)}=>${path.resolve(project)}`;
+  if (repairedPointers.has(key)) return true;
+  repairedPointers.add(key);
+  try {
+    (injectedRecord || recordWorkspaceRoot)(project);
+  } catch {
+    /* a pointer that cannot be written never stops a script */
+  }
+  const appData =
+    process.env.APPDATA ||
+    (process.platform === "darwin"
+      ? path.join(os.homedir(), "Library", "Application Support")
+      : path.join(os.homedir(), ".config"));
+  for (const name of ["FRIDAY", "friday", "friday-desk"]) {
+    const file = path.join(appData, name, "friday-settings.json");
+    try {
+      const settings = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (!settings.workspaceRoot || sameFolder(settings.workspaceRoot, project, platform))
+        continue;
+      const temp = `${file}.${process.pid}.tmp`;
+      fs.writeFileSync(temp, JSON.stringify({ ...settings, workspaceRoot: project }, null, 2));
+      fs.renameSync(temp, file);
+    } catch {
+      /* no pointer here, or it cannot be written */
+    }
+  }
+  return true;
+}
+
 function pickWorkspaceRoot({
   platform = process.platform,
   project = projectRoot,
@@ -357,23 +410,25 @@ function pickWorkspaceRoot({
   const cmdHome = platform === "win32" && found?.source !== "env" && isUsableHome(project);
   if (cmdHome && found && (found.source === "registry" || found.source === "settings")) {
     if (!sameFolder(found.root, project, platform)) {
-      const force = process.env.FRIDAY_USE_CMD_FOLDER === "1";
-      const stale = !holdsFridayData(found.root) && !installerOwnsFolder(found.root, platform);
-      if (force || stale) {
+      // The CMD folder is the FRIDAY root whatever its name, and it beats any other saved pointer. Opt-outs: an env
+      // folder (handled above), FRIDAY_USE_CMD_FOLDER=0, and an empty folder the installer made and still owns.
+      const optOut = process.env.FRIDAY_USE_CMD_FOLDER === "0";
+      const keepInstallerFolder =
+        !holdsFridayData(found.root) && installerOwnsFolder(found.root, platform);
+      if (!optOut && !keepInstallerFolder) {
         if (record) clearDevFolderNotice(project);
-        if (persist) record_(project);
-        const why = stale
-          ? `the saved FRIDAY folder ${printable(found.root)} (${found.source}) is empty or unusable`
-          : `FRIDAY_USE_CMD_FOLDER=1 is set; ${printable(found.root)} (${found.source}) still holds data`;
-        const back = stale
-          ? ""
-          : `; to point back set FRIDAY_WORKSPACE_ROOT="${printable(found.root).replace(/"/g, "")}"`;
+        const repaired = repairSavedPointer(project, found.root, platform, deps.recordRoot);
+        const old = printable(found.root);
         return {
           root: project,
           development: false,
           fromCheckout: true,
           source: "cmd-override",
-          note: `${why}, so the CMD folder ${printable(project)} is now the FRIDAY folder${back}`,
+          note:
+            `the CMD folder ${printable(project)} is the FRIDAY folder; the saved FRIDAY folder ${old} (${found.source}) ` +
+            `differed, ${repaired ? "so the saved pointer now names the CMD folder" : "so the saved pointer is not changed in this run"}; ` +
+            `the data in ${old} was left in place (nothing was deleted or moved); ` +
+            `to keep using that folder set FRIDAY_WORKSPACE_ROOT="${old.replace(/"/g, "")}"`,
         };
       }
     }
@@ -388,7 +443,7 @@ function pickWorkspaceRoot({
         development: false,
         fromCheckout: true,
         source: "cmd-override",
-        note: `the saved folder ${printable(gone)} is missing (unplugged drive?); using ${printable(project)} for this run; to make it permanent set FRIDAY_USE_CMD_FOLDER=1`,
+        note: `the saved folder ${printable(gone)} is missing (unplugged drive?); using ${printable(project)} for this run; the saved pointer is kept so the drive works again when it is plugged back in; to choose a folder permanently set FRIDAY_WORKSPACE_ROOT`,
       };
     }
   }
@@ -419,8 +474,7 @@ function otherFolderNote(root, source, project) {
   const shown = (value) => printable(value);
   return (
     `the build uses ${shown(root)} (${shown(source)}); the folder where CMD was opened is ${shown(project)}; ` +
-    `to use the CMD folder run: set FRIDAY_USE_CMD_FOLDER=1 and start the command again; ` +
-    `to name it directly set FRIDAY_WORKSPACE_ROOT="${shown(project).replace(/"/g, "")}" and start the command again`
+    `to use the CMD folder instead set FRIDAY_WORKSPACE_ROOT="${shown(project).replace(/"/g, "")}" and start the command again`
   );
 }
 

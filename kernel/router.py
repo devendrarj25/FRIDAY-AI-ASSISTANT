@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import billing
+import gpu_budget
 import httpx
 import local_engines
 import privacy
@@ -311,6 +312,10 @@ def gpu_options_for(hint) -> dict:
     launch or load time, not per request, so their requests carry no placement field.
     """
     if isinstance(hint, dict) and hint.get("offload") == "cpu":
+        return {"num_gpu": 0}
+    # The owner chose CPU compute, or the desktop reports no usable card (kernel/gpu_budget.py): the request says so
+    # instead of letting Ollama retry a card that is not there. A GPU choice never forces layers onto a card.
+    if not gpu_budget.gpu_allowed():
         return {"num_gpu": 0}
     return {}
 

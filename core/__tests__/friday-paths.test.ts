@@ -590,3 +590,59 @@ describe("the installer's registry pointer in the app (async read)", () => {
     }
   });
 });
+
+describe("the app's own root beats a different recorded pointer", () => {
+  const present =
+    (...names: string[]) =>
+    (target: string) =>
+      names.includes(target);
+
+  it("names the folder the program runs from when its data sits beside it", () => {
+    expect(
+      paths.ownRoot({
+        execPath: "D:\\FRIDAY\\App\\FRIDAY.exe",
+        platform: "win32",
+        exists: present("D:\\FRIDAY\\database"),
+      }),
+    ).toBe("D:\\FRIDAY");
+    expect(
+      paths.ownRoot({
+        execPath: "D:\\Any Name\\TestApp\\FRIDAY.exe",
+        platform: "win32",
+        exists: present("D:\\Any Name\\root.json"),
+      }),
+    ).toBe("D:\\Any Name");
+  });
+
+  it("names nothing for a program folder with no data beside it, another folder name, a drive root or another OS", () => {
+    const none = () => false;
+    const call = (execPath: string, platform = "win32", exists: (t: string) => boolean = none) =>
+      paths.ownRoot({ execPath, platform, exists });
+    expect(call("D:\\FRIDAY\\App\\FRIDAY.exe")).toBe("");
+    expect(call("D:\\FRIDAY\\bin\\FRIDAY.exe", "win32", () => true)).toBe("");
+    expect(call("D:\\App\\FRIDAY.exe", "win32", () => true)).toBe("");
+    expect(call("/opt/FRIDAY/App/FRIDAY", "linux", () => true)).toBe("");
+    expect(call("")).toBe("");
+  });
+
+  it("compares folder spellings without case or a trailing backslash", () => {
+    expect(paths.sameFolder("D:\\FRIDAY\\", "d:\\friday")).toBe(true);
+    expect(paths.sameFolder("D:\\FRIDAY", "D:\\FRIDAY-AI-ASSISTANT")).toBe(false);
+    expect(paths.sameFolder("D:\\FRIDAY", null)).toBe(false);
+  });
+
+  it("resolves the app's own folder before the registry pointer and never deletes the old data", () => {
+    const main = nodeFs.readFileSync(resolve(root, "electron/main.cjs"), "utf8");
+    const resolver = main.slice(
+      main.indexOf("async function resolveWorkspaceRoot"),
+      main.indexOf("function getWorkspaceRoot"),
+    );
+    const ownAt = resolver.indexOf("paths.ownRoot(");
+    expect(ownAt).toBeGreaterThan(resolver.indexOf("readRegistryWorkspace()"));
+    expect(ownAt).toBeLessThan(resolver.indexOf("if (fromRegistry) {"));
+    expect(resolver).toContain("writeRegistryWorkspace(own)");
+    expect(resolver).toContain("is left as it is (its data is not moved or deleted)");
+    expect(resolver).not.toMatch(/rmSync|unlink|rmdir/);
+    expect(resolver).toContain("PORTABLE_RUN ?");
+  });
+});

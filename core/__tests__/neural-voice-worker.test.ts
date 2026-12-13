@@ -179,10 +179,14 @@ describe("a status or an echo check never queues behind a speak", () => {
     process.env["FRIDAY_FT_DELAY"] = "700";
     const speak = neural.speakerRequest(py, { op: "speak-pcm", text: "one long line" }, 20000);
     expect(await until(() => neural.speakerHealth().state === "busy")).toBe(true);
-    const started = Date.now();
+    // Order, not milliseconds: both answer null while the long speak is still running, then the speak finishes.
+    let speakDone = false;
+    void speak.then(() => {
+      speakDone = true;
+    });
     expect(await neural.speakerRequest(py, { op: "status" }, 15000)).toBeNull();
     expect(await neural.speakerRequest(py, { op: "echo-shadow" }, 5000)).toBeNull();
-    expect(Date.now() - started).toBeLessThan(400);
+    expect(speakDone).toBe(false);
     expect((await speak)?.ok).toBe(true);
   });
 

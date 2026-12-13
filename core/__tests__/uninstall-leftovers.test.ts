@@ -14,9 +14,12 @@ describe("closing FRIDAY before an uninstall", () => {
 
   it("also selects Python and Node started on a file inside the program folder", () => {
     expect(closer).toContain("$workerNames = @('python', 'pythonw', 'node')");
+    // The command line must name a file under a folder the script releases: the program folder, and with -ReleaseRoot the root.
     expect(closer).toContain(
-      "$Process.CommandLine.IndexOf($programPrefix, [StringComparison]::OrdinalIgnoreCase)",
+      '$CommandLine.IndexOf("$root\\", [StringComparison]::OrdinalIgnoreCase)',
     );
+    expect(closer).toContain("$workerNames -contains $base");
+    expect(closer).toContain("Test-CommandLineUnderRoots $Process.CommandLine");
     expect(closer).toContain("(Test-FridayWorker $_)");
   });
 

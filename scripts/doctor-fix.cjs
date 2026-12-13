@@ -1044,6 +1044,7 @@ const CATALOGUE = Object.freeze([
     timeoutMs: 10 * MIN,
     needsNetwork: true,
     stamps: ["exe-packs"],
+    rowsOnlyWhenBroken: true,
     matches: (row) => phaseOf(row) === "exe-packs",
     command: (ctx) => node(ctx, "stage-toolchain.cjs"),
     firstLabel: "stage-toolchain.cjs",
@@ -2035,12 +2036,16 @@ async function runFixes(rows, ctxInput, depsInput) {
     let outcome = null;
     let after = [];
     let probeCrash = "";
+    // A clean re-check that no longer lists a row of an entry whose rows exist only while broken means the row cleared.
+    let cleanProbe = false;
+    const absentIsFixed = () => cleanProbe && def.rowsOnlyWhenBroken === true;
     const settled = (rows) =>
       Array.isArray(rows) &&
-      rows.length > 0 &&
+      (rows.length > 0 || absentIsFixed()) &&
       runnable.every((row) => {
         const now = rows.find((candidate) => candidate.id === row.id);
-        return !!now && (now.ok === true || now.intentional === true || !!now.skipped);
+        if (!now) return absentIsFixed();
+        return now.ok === true || now.intentional === true || !!now.skipped;
       });
     for (let k = startAt; k < Math.min(rungs.length, startAt + maxRungs); k += 1) {
       const rung = rungs[k];
@@ -2116,11 +2121,16 @@ async function runFixes(rows, ctxInput, depsInput) {
       // The re-check of the rows this way touched. A check that crashes says so (never "could not re-check").
       probeCrash = "";
       after = [];
+      cleanProbe = false;
       try {
         const probed = await deps.probe(ids);
+        cleanProbe = Array.isArray(probed);
         after = Array.isArray(probed) ? probed.filter((row) => row && ids.includes(row.id)) : [];
       } catch (error) {
         after = [];
+        cleanProbe = false;
+        if (error && error.stack)
+          deps.log(`${PREFIX} re-check crash detail: ${firstCause(error.stack)}`);
         const cause = firstCause(error && error.message) || text(error && error.message);
         probeCrash = `the re-check crashed: ${cause || "no answer"}`;
       }
@@ -2150,7 +2160,9 @@ async function runFixes(rows, ctxInput, depsInput) {
     for (const row of runnable) {
       const now = after.find((candidate) => candidate.id === row.id);
       const later = () => afterAttemptNext(def, run, runnable, row, tried);
-      if (!after.length) {
+      if (!now && absentIsFixed()) {
+        states.push(setRow(row, "FIXED", "the re-check no longer lists it", ""));
+      } else if (!after.length) {
         states.push(
           setRow(row, "STILL BROKEN", probeCrash || "could not re-check after the repair", later()),
         );
@@ -2184,7 +2196,7 @@ async function runFixes(rows, ctxInput, depsInput) {
             row,
             "STILL BROKEN",
             text(outcome.reason),
-            "the FRIDAY folder is inside a synced folder (OneDrive, Dropbox, Google Drive): move it to a plain local folder such as C:\\FRIDAY, then start the build",
+            "the FRIDAY folder is inside a synced folder (OneDrive, Dropbox, Google Drive): move it to a plain local folder such as C:\\FRIDAY-AI-ASSISTANT or D:\\FRIDAY, then start the build",
           ),
         );
       } else if (failed && outcome.kind === "cfa") {

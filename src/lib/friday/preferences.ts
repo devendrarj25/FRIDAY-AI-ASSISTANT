@@ -14,6 +14,12 @@ import {
   type VoiceCloudPrefs,
 } from "./voice-engine/voice-cloud-settings";
 import {
+  ENGINE_MODE_DEFAULT,
+  engineModeFromCloudPrefs,
+  sanitizeEngineMode,
+  type EngineMode,
+} from "./voice-engine/voice-mode";
+import {
   DEFAULT_INTERRUPT_GATE,
   sanitizeInterruptGate,
   type InterruptGatePrefs,
@@ -90,8 +96,12 @@ export function sanitizeLocalVoiceStyle(value: unknown): LocalVoiceStyle {
     : "";
 }
 
-/** The engines the owner may pin; the names are the ones `rankTtsProviders` takes as `prefer`. */
-export const TTS_ENGINE_PICKS = ["auto", "supertonic", "sapi"] as const;
+/**
+ * The engines the owner may pin. `supertonic` and `sapi` are the names `rankTtsProviders` takes as `prefer`;
+ * `kokoro` and `hindi-light` are the local engines the raw-sample voice op takes by name (the kernel reports the one
+ * that really spoke and why another did when the pinned one could not).
+ */
+export const TTS_ENGINE_PICKS = ["auto", "supertonic", "sapi", "kokoro", "hindi-light"] as const;
 export type TtsEnginePick = (typeof TTS_ENGINE_PICKS)[number];
 
 /** An unknown or missing word (an old stored shape) reads `auto`, today's order. */
@@ -446,6 +456,12 @@ export type VoicePreferences = {
    * allowance is never assumed. See `voice-engine/voice-cloud-settings.ts`.
    */
   cloudVoice: VoiceCloudPrefs;
+  /** Where speech may be heard and spoken: auto (default), local, cloud or hybrid (see voice-engine/voice-mode.ts). */
+  engineMode: EngineMode;
+  /** Where listening (speech to text) may run: its own mode. An install saved before the split starts from `engineMode`. */
+  earMode: EngineMode;
+  /** Where speaking (text to speech) may run: its own mode. An install saved before the split starts from `engineMode`. */
+  speakerMode: EngineMode;
   /** The local voice style (see `LOCAL_VOICE_STYLES`). Empty means the FRIDAY voice, her own default. */
   localVoiceStyle: LocalVoiceStyle;
   /** Small changes of pace, pitch and volume per clause (a question rises, an apology softens). */
@@ -565,7 +581,7 @@ export const DEFAULT_PREFERENCES: FridayPreferences = {
   theme: "",
   toggles: {
     startup: true,
-    tray: true,
+    tray: false,
     background: true,
     autoUpdate: true,
     updateCheck: false,
@@ -702,6 +718,9 @@ export const DEFAULT_PREFERENCES: FridayPreferences = {
     outputDeviceId: "",
     noiseSuppression: true,
     ttsEngine: "auto",
+    engineMode: ENGINE_MODE_DEFAULT,
+    earMode: ENGINE_MODE_DEFAULT,
+    speakerMode: ENGINE_MODE_DEFAULT,
     speechLang: "hi-IN",
     voiceName: "Microsoft Swara Online (Natural) - Hindi (India)",
     // A soft, warm Indian-girl delivery: slightly slower, slightly brighter.
@@ -845,6 +864,9 @@ function merge(
       outputDeviceId: sanitizeDeviceId(patch.voice?.outputDeviceId ?? base.voice.outputDeviceId),
       noiseSuppression: (patch.voice?.noiseSuppression ?? base.voice.noiseSuppression) !== false,
       ttsEngine: sanitizeTtsEngine(patch.voice?.ttsEngine ?? base.voice.ttsEngine),
+      engineMode: sanitizeEngineMode(patch.voice?.engineMode ?? base.voice.engineMode),
+      earMode: sanitizeEngineMode(patch.voice?.earMode ?? base.voice.earMode),
+      speakerMode: sanitizeEngineMode(patch.voice?.speakerMode ?? base.voice.speakerMode),
       sttSize: sanitizeSttSize(patch.voice?.sttSize ?? base.voice.sttSize),
       hinglishEar: sanitizeHinglishEar(patch.voice?.hinglishEar ?? base.voice.hinglishEar),
       streamEngine: sanitizeStreamEngine(patch.voice?.streamEngine ?? base.voice.streamEngine),
@@ -910,7 +932,31 @@ class PreferencesStore {
         stored = null;
       }
     }
+    // An install saved before the voice mode existed starts in the mode its cloud switches already meant.
+    const hadMode =
+      stored?.voice && (stored.voice as { engineMode?: unknown }).engineMode !== undefined;
     this.state = merge(DEFAULT_PREFERENCES, stored);
+    if (stored?.voice && !hadMode) {
+      const migrated = engineModeFromCloudPrefs(stored.voice.cloudVoice);
+      if (migrated !== this.state.voice.engineMode) {
+        this.state = merge(this.state, { voice: { engineMode: migrated } as VoicePreferences });
+        this.schedule();
+      }
+    }
+    // An install saved before the ear and the speaker had their own modes starts both from its one mode, once.
+    if (stored?.voice) {
+      const sv = stored.voice as { earMode?: unknown; speakerMode?: unknown };
+      if (sv.earMode === undefined || sv.speakerMode === undefined) {
+        const from = this.state.voice.engineMode;
+        this.state = merge(this.state, {
+          voice: {
+            earMode: sv.earMode === undefined ? from : this.state.voice.earMode,
+            speakerMode: sv.speakerMode === undefined ? from : this.state.voice.speakerMode,
+          } as VoicePreferences,
+        });
+        this.schedule();
+      }
+    }
     // An install that still holds the first shipped voice numbers is moved to the natural preset, once.
     if (stored?.voice) {
       const upgraded = upgradeVoiceDefaults({ ...stored.voice });

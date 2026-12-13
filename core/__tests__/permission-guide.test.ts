@@ -23,6 +23,17 @@ const tmpFile = () => {
   return path.join(dir, guideApi.FILE_NAME);
 };
 
+/** A fixture GPU state shaped like electron/gpu-manager.cjs buildState (no real adapter involved). */
+function gpuState(over: Record<string, unknown> = {}) {
+  return {
+    compute: { adapter: "Fixture Discrete 8GB", onGpu: true, discrete: true },
+    fallback: { active: false, code: "none", text: "" },
+    reasons: [] as string[],
+    headline: "",
+    ...over,
+  };
+}
+
 function make(over: Record<string, unknown> = {}) {
   const shell = { openExternal: vi.fn(async () => undefined) };
   const guide = guideApi.createGuide({
@@ -35,7 +46,8 @@ function make(over: Record<string, unknown> = {}) {
     app: { getLoginItemSettings: () => ({ openAtLogin: false }) },
     notificationSupported: true,
     speechReady: async () => false,
-    graphicsPreference: async () => ({ state: "not-set" }),
+    // A PC whose Windows graphics choice is Power saving on a discrete-compute card: the one honest "off".
+    gpuState: async () => gpuState({ reasons: ["power-saving"] }),
     ...over,
   });
   return { guide, shell };
@@ -69,7 +81,7 @@ describe("states are read, never invented", () => {
         },
       },
       speechReady: undefined,
-      graphicsPreference: undefined,
+      gpuState: undefined,
     });
     const by = Object.fromEntries(
       (await guide.list()).items.map((i: { id: string; state: string }) => [i.id, i.state]),
@@ -282,15 +294,45 @@ describe("an item the owner never asked to be on is not a warning", () => {
     expect(main).toContain("startupEnabled: () => loginItem.isEnabled(app),");
   });
 
-  it("the graphics item is off only on a PC with two or more graphics chips and no preference", async () => {
+  it("the graphics item is off only for a real problem, never for Let Windows decide", async () => {
     const main = read("electron/main.cjs");
-    expect(main).toContain('(await graphicsAdapterCount()) >= 2 ? found : { state: "na" }');
-    // The one-chip answer ("na") reads as unknown, never as a problem.
-    const one = await stateOf("graphics", { graphicsPreference: async () => ({ state: "na" }) });
-    expect(one.state).toBe("unknown");
-    const two = await stateOf("graphics", {
-      graphicsPreference: async () => ({ state: "not-set" }),
+    expect(main).toContain("gpuState: () => gpuStateNow(),");
+    expect(main).not.toContain("graphicsAdapterCount()) >= 2");
+    // No state yet (or no adapter) reads as unknown, never as a problem.
+    const none = await stateOf("graphics", { gpuState: async () => null });
+    expect(none.state).toBe("unknown");
+    // Not set / Let Windows decide: the card is in use, the row is on and names the adapter.
+    const fine = await stateOf("graphics", { gpuState: async () => gpuState() });
+    expect(fine.state).toBe("on");
+    expect(fine.detail).toContain("Fixture Discrete 8GB is in use");
+    expect(fine.hint).toBe("");
+    // Power saving for FRIDAY on a discrete-compute PC is off and offers the owner's button.
+    const saving = await stateOf("graphics", {
+      gpuState: async () =>
+        gpuState({
+          reasons: ["power-saving"],
+          compute: { adapter: "Fixture Discrete 8GB", onGpu: false, discrete: true },
+          fallback: { active: true, code: "power-saving", text: "Windows is set to Power saving." },
+        }),
     });
-    expect(two.state).toBe("off");
+    expect(saving.state).toBe("off");
+    expect(saving.action).toBe("use-fast-card");
+    expect(saving.detail).toContain("Fixture Discrete 8GB is not in use");
+    // A faulted driver is off with the retry action.
+    const fault = await stateOf("graphics", {
+      gpuState: async () => gpuState({ reasons: ["driver-fault"] }),
+    });
+    expect(fault.state).toBe("off");
+    expect(fault.action).toBe("retry-gpu");
+    // Integrated only, owner-chosen CPU compute: not a warning.
+    const cpu = await stateOf("graphics", {
+      gpuState: async () =>
+        gpuState({
+          reasons: ["owner-cpu"],
+          compute: { adapter: "Fixture Discrete 8GB", onGpu: false, discrete: true },
+          fallback: { active: true, code: "owner-cpu", text: "Compute is set to CPU." },
+        }),
+    });
+    expect(cpu.state).toBe("on");
   });
 });

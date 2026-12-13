@@ -14,7 +14,7 @@ const { spawn } = require("child_process");
 
 const capabilities = require("./capabilities.cjs");
 const { resolvePython } = require("./python.cjs");
-const { stopChild } = require("./app-lifecycle.cjs");
+const { stopChild, trackOwned, isQuitting } = require("./app-lifecycle.cjs");
 
 function isRoots(value) {
   return Boolean(
@@ -350,12 +350,17 @@ function runProcess(cmd, args, cwd, timeoutMs) {
   return new Promise((resolve) => {
     let output = "";
     let done = false;
+    if (isQuitting()) {
+      resolve({ ok: false, timedOut: false, output: "FRIDAY is closing" });
+      return;
+    }
     const child = spawn(cmd, args, {
       cwd,
       windowsHide: true,
       shell: false,
       env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },
     });
+    trackOwned("installer", child, cmd);
     const timer = setTimeout(() => {
       if (done) return;
       done = true;

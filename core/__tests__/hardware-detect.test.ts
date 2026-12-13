@@ -217,8 +217,16 @@ describe("the main process uses what it detects", () => {
 
   it("hands the plan to the kernel in the variables its libraries read, and waits for the probe first", () => {
     expect(main).toContain("...systemHealth.threadEnv(currentPlan().threads)");
+    // The wait is bounded and overlaps the interpreter lookup; it is awaited just before the spawn.
     expect(main).toMatch(
-      /if \(!lastHardware && hardwareBoot\) \{\s*await Promise\.race\(\[hardwareBoot,/,
+      /if \(!lastHardware && hardwareBoot\) \{\s*hardwareWait = Promise\.race\(\[\s*hardwareBoot,\s*new Promise\(\(resolve\) => setTimeout\(resolve, HARDWARE_SPAWN_WAIT_MS\)\)/,
+    );
+    expect(main).toContain("const HARDWARE_SPAWN_WAIT_MS = 1500;");
+    expect(main.indexOf("await hardwareWait;")).toBeGreaterThan(
+      main.indexOf("hardwareWait = Promise.race("),
+    );
+    expect(main.indexOf("await hardwareWait;")).toBeLessThan(
+      main.indexOf("kernel = spawn(", main.indexOf("await hardwareWait;")),
     );
     expect(main).toContain("detectHardware(hardwareProbeOptions())");
     // The same options (data folder, model cache folder, network only when the owner allows it) feed both probes.

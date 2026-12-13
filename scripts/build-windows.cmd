@@ -62,7 +62,7 @@ if not defined FRIDAY_RUN_ID for /f "usebackq delims=" %%G in (`powershell -NoPr
 if not defined FRIDAY_RUN_ID set "FRIDAY_RUN_ID=build-%RANDOM%%RANDOM%%RANDOM%"
 if not defined FRIDAY_RUN_BY set "FRIDAY_RUN_BY=build"
 
-REM The recorded readiness of this PC decides which part runs (0 ready, 10 doctor once, 20 setup then doctor).
+REM The recorded readiness of this PC decides which part runs (0 ready, 10 doctor once, 15 refresh the packages, 20 setup then doctor).
 set "FRIDAY_GATE_CODE=20"
 where node >nul 2>nul || goto :friday_part1
 REM The Node.js update the last setup left running replaces node.exe: wait here, in CMD, which holds no node.exe.
@@ -71,6 +71,8 @@ node "%CD%\scripts\build-gate.cjs"
 set "FRIDAY_GATE_CODE=%ERRORLEVEL%"
 if "%FRIDAY_GATE_CODE%"=="0" goto :friday_gate_ready
 if "%FRIDAY_GATE_CODE%"=="10" set "FRIDAY_SKIP_SETUP=1" & goto :friday_part2_only
+REM Only the dependency files changed since the last verdict: the packages are refreshed here (Doctor does not run); a refresh that fails runs Doctor once.
+if "%FRIDAY_GATE_CODE%"=="15" goto :friday_refresh
 REM Doctor already ran on this PC and left a required item open: it is not run a second time; the run ends with the fix of each item.
 if "%FRIDAY_GATE_CODE%"=="30" (node "%CD%\scripts\build-gate.cjs" --final & call :friday_quickedit_restore & popd & exit /b 1)
 
@@ -97,6 +99,12 @@ REM A REQUIRED item still open after setup and the one doctor pass ends the run 
 node "%CD%\scripts\build-gate.cjs" --final
 if not "%ERRORLEVEL%"=="0" (call :friday_quickedit_restore & popd & exit /b 1)
 goto :friday_build_start
+
+:friday_refresh
+node "%CD%\scripts\build-gate.cjs" --refresh
+if "%ERRORLEVEL%"=="0" goto :friday_gate_ready
+set "FRIDAY_SKIP_SETUP=1"
+goto :friday_part2_only
 
 :friday_gate_ready
 set "FRIDAY_SKIP_SETUP=1"

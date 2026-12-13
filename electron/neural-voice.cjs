@@ -229,6 +229,53 @@ async function fridayVoiceStatus(py, { ask = askRunningWorker, cold = askColdPro
   return { ...status, live: false };
 }
 
+/** A short token such as `kokoro` or `ready`; anything else reads "". */
+const cleanToken = (value) =>
+  typeof value === "string" && /^[a-z0-9][a-z0-9-]{0,31}$/.test(value) ? value : "";
+
+/**
+ * The local voice chain as the speech runtime reports it, made safe for the renderer: each link's id, role and
+ * state (`ready`, `missing-data`, `too-slow`, ...), and whether the light Hindi voice is installed. The running
+ * worker is asked first, a cold read of the files second; with no Python the answer says so and lists nothing.
+ */
+async function chainStatus({
+  ask = askRunningWorker,
+  cold = askColdProcess,
+  resolvePy = python,
+} = {}) {
+  const py = await resolvePy();
+  if (!py) return { ok: false, chain: [], hindiLight: null, reason: "Python 3.12+ was not found." };
+  let raw = null;
+  try {
+    raw = await ask(py);
+  } catch {
+    raw = null;
+  }
+  if (!Array.isArray(raw?.voiceChain)) {
+    try {
+      raw = await cold(py);
+    } catch {
+      raw = null;
+    }
+  }
+  const chain = (Array.isArray(raw?.voiceChain) ? raw.voiceChain : [])
+    .map((link) => ({
+      id: cleanToken(String(link?.id || "").replace(/[^a-z0-9-]/g, "")),
+      state: cleanToken(link?.state),
+      role: typeof link?.role === "string" ? link.role.slice(0, 24) : "",
+    }))
+    .filter((link) => link.id);
+  const light = raw?.hindiLight;
+  return {
+    ok: chain.length > 0,
+    chain,
+    hindiLight: light && typeof light === "object" ? { ready: light.ready === true } : null,
+    // The Roman-to-Devanagari front end: `ready` or `missing-data`; "" when the runtime did not say.
+    frontend: cleanToken(raw?.voiceFrontend),
+    ...(chain.length ? {} : { reason: "the speech runtime did not report its voice chain" }),
+  };
+}
+
 /** Is edge-tts importable right now? Cached briefly — this spawns a process. */
 async function status(force = false) {
   if (cachedStatus && !force && Date.now() - cachedStatus.at < 60000) return cachedStatus.value;
@@ -678,8 +725,11 @@ async function speakLocal(
 
 /** The most text one local clause may carry (the kernel cuts at the same length). */
 const PCM_TEXT_CAP = 500;
-/** The two local engines a clause may ask for: the light Hindi voice, or FRIDAY Voice (the default). */
-const PCM_ENGINES = new Set(["hindi-light", "supertonic"]);
+/**
+ * The local engines a clause may ask for: the light Hindi voice, Kokoro, or FRIDAY Voice (the default). The kernel
+ * (kernel/voice_runtime.py speak_pcm_payload) honours the same three words, and names the one that really spoke.
+ */
+const PCM_ENGINES = new Set(["hindi-light", "kokoro", "supertonic"]);
 /** A fallback reason the worker may report: a short kebab-case token, never free text. */
 const PCM_FALLBACK = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
@@ -861,9 +911,11 @@ async function speakPcm(
   const engineName =
     answered.engine === "hindi-light"
       ? "hindi-light"
-      : answered.engine === "friday-voice"
-        ? "friday-voice"
-        : "supertonic-3";
+      : answered.engine === "kokoro"
+        ? "kokoro"
+        : answered.engine === "friday-voice"
+          ? "friday-voice"
+          : "supertonic-3";
   const answeredVoice = normaliseLocalStyle(answered.voiceId);
   const recipe = Number(answered.recipeVersion);
   if (Number.isFinite(recipe) && recipe >= 0) knownRecipe = Math.floor(recipe);
@@ -1153,6 +1205,8 @@ module.exports = {
   status,
   normaliseFridayVoiceStatus,
   fridayVoiceStatus,
+  chainStatus,
+  PCM_ENGINES,
   normaliseLocalStyle,
   LOCAL_STYLES,
   install,

@@ -18,6 +18,8 @@ from collections.abc import Callable
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+import parent_watch
+
 SANDBOX_EXE = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsSandbox.exe"
 RESULTS = ".friday-sandbox"
 MAX_OUTPUT = 100_000
@@ -80,7 +82,10 @@ def run(
     wsb = results / "run.wsb"
     wsb.write_text(config, encoding="utf-8")
     start = launch or (lambda argv: subprocess.Popen(argv))  # noqa: S603 - fixed executable, our own file
-    start([str(SANDBOX_EXE), str(wsb)])
+    started = start([str(SANDBOX_EXE), str(wsb)])
+    if started is not None:
+        # A sandbox started for a run ends with the kernel (kernel/parent_watch.py ends registered children first).
+        parent_watch.register_child(started)
     deadline = time.monotonic() + max(30, min(int(timeout), 1800))
     exit_file = results / "exit.txt"
     while time.monotonic() < deadline:

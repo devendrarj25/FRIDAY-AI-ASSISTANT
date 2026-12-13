@@ -483,6 +483,8 @@ export type VoiceProbeCheck = {
   /** False for a probe the voice can work without; the repair ladder never starts from it. */
   required?: boolean;
   installId?: string;
+  /** The files are on this PC but fail their pin or do not open: a fault, not an optional extra. */
+  installed?: boolean;
   /** Set on a Doctor row that can put a previous verified voice model revision back (`voice:restore`). */
   rollbackId?: string;
 };
@@ -497,9 +499,13 @@ export function formatVoiceProbeReport(checks: VoiceProbeCheck[]): {
     id: String(check.id || "layer"),
     label: String(check.label || check.id || "layer"),
     ok: Boolean(check.ok),
-    optional: Boolean(check.optional),
+    // A row the voice works without (own ears, the runtime row, packs) that is not installed is optional, never a fault.
+    optional:
+      !(check.installed === true && !check.ok) &&
+      (Boolean(check.optional) || (check.required === false && !check.ok)),
     required: check.required !== false,
     installId: String(check.installId || ""),
+    ...(check.installed ? { installed: true } : {}),
     ...(check.rollbackId ? { rollbackId: String(check.rollbackId) } : {}),
     detail: redactDiagnostics(check.detail),
   }));

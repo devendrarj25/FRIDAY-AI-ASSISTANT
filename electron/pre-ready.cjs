@@ -45,17 +45,19 @@ function isHarness(env = process.env) {
   return Boolean(env.FRIDAY_BOOT_SELFTEST) || env.FRIDAY_READINESS === "1";
 }
 
-/** True when another FRIDAY (same data folder) is alive: a second launch leaves at once and shows no splash. */
-function anotherInstanceRunning(file, argv = process.argv) {
+/**
+ * True when another FRIDAY (same data folder) is alive: a second launch leaves at once and shows no splash. The
+ * process under the recorded pid must still be that FRIDAY (its image and start time are checked), so a pid that
+ * Windows gave to another program after a crash is not another FRIDAY and the splash shows. `options` injects the
+ * liveness test and the process probe (tests); a probe that cannot read the table keeps the old, careful answer.
+ */
+function anotherInstanceRunning(file, argv = process.argv, options = {}) {
   if (argv.includes("--friday-restart=1")) return false;
   try {
     const recorded = JSON.parse(require("node:fs").readFileSync(file, "utf8"));
-    const pid = Number(recorded && recorded.pid);
-    if (!pid || pid === process.pid) return false;
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return Boolean(error && error.code === "EPERM");
+    return require("./app-lifecycle.cjs").ownerRecordLive(recorded, options);
+  } catch {
+    return false;
   }
 }
 
@@ -77,6 +79,14 @@ function apply({
   // is never written to with __pycache__ at import time, so it comes out exactly as the build wrote it.
   if (!env.PYTHONDONTWRITEBYTECODE) env.PYTHONDONTWRITEBYTECODE = "1";
   const portableMode = require("./portable-data.cjs").prepare(app, env);
+  // The owner's Graphics acceleration choice (Settings > Performance) is read here, before ready: Off draws in software
+  // from this start, On ignores the crash marker for this start (electron/gpu-manager.cjs).
+  const gpuManager = require("./gpu-manager.cjs");
+  const gpuMode = gpuManager.readMode({
+    file: gpuManager.modeFile(app.getPath("userData")),
+    fsApi: fs,
+  });
+  if (gpuMode.graphics === "on" && !env.FRIDAY_FORCE_GPU) env.FRIDAY_FORCE_GPU = "1";
   let sink = null;
   const pending = [];
   const gpuGuard = require("./system-health.cjs").createGpuGuard({
@@ -86,7 +96,11 @@ function apply({
   });
   // A graphics driver that crashed twice in ten minutes: this start draws in software, which every PC can do. The next
   // start tries the card again (electron/system-health.cjs). FRIDAY_FORCE_GPU=1 ignores the marker.
-  if (!isHarness(env) && gpuGuard.softwareMode()) app.disableHardwareAcceleration();
+  const rendering = gpuManager.renderingDecision({
+    mode: gpuMode,
+    markerSoftware: gpuGuard.softwareMode(),
+  });
+  if (!isHarness(env) && rendering.software) app.disableHardwareAcceleration();
 
   // Native spellchecking can block Chromium's UI thread while Windows language services initialise. Keep only the
   // browser spellchecker disabled. Do not disable TSFImeSupport: Chromium needs its Text Services Framework path for
@@ -95,7 +109,7 @@ function apply({
   app.commandLine.appendSwitch("disable-features", chromiumSwitches.disableFeaturesValue());
   for (const [name, value] of chromiumSwitches.gpuSwitches({
     env,
-    softwareMode: gpuGuard.softwareMode(),
+    softwareMode: rendering.software,
   })) {
     if (value === undefined) app.commandLine.appendSwitch(name);
     else app.commandLine.appendSwitch(name, value);
@@ -115,6 +129,8 @@ function apply({
   applied = {
     portableMode,
     gpuGuard,
+    gpuMode,
+    rendering,
     attachLog(fn) {
       sink = fn;
       while (pending.length) fn(pending.shift());

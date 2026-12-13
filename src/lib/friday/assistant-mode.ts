@@ -54,6 +54,12 @@ import {
 import { LiveWords, livePassDeps } from "./voice-engine/live-words";
 import { tidyTranscript, type TidyChange } from "./voice-engine/transcript-tidy";
 import {
+  SPEAK_TEST_LINES,
+  micTestEarLine,
+  speakTestReport,
+  type SpeakTestResult,
+} from "./voice-engine/voice-test-plan";
+import {
   buildTurnRecord,
   languageMix,
   preferStreamLang,
@@ -140,8 +146,27 @@ import { identity as replyIdentity } from "./brain/identity";
 import { replyLanguageLine } from "./brain/turn-hints";
 import { attentionWindowMs } from "./attention-window";
 import { preferSpoken, socialRegister } from "./conversation-style";
-import { chooseFresh, vary, type RepeatBucket } from "./brain/anti-repeat";
-import { diagnoseVoice, problemLine, type SelfCheckResult } from "./voice-selfcheck";
+import { chooseFresh, vary, type LineRegister, type RepeatBucket } from "./brain/anti-repeat";
+import {
+  cleanLine,
+  diagnoseVoice,
+  problemLine,
+  repairOutcomeLine,
+  type SelfCheckResult,
+} from "./voice-selfcheck";
+import {
+  MAIN_STEPS,
+  faultIsFixable,
+  isOptionalProbe,
+  probeDefects,
+  planRepair,
+  runVoiceRepair,
+  type RepairReport,
+  type RepairStep,
+  type RepairStepId,
+  type StepResult,
+  type VoiceDefect,
+} from "./voice-readiness";
 import { SUPERVISOR_COOLDOWN_MS, superviseVoice } from "./voice-supervisor";
 import { startPrewarm, cancelPrewarm, ackClipFor, readyAckClipIds } from "./voice-prewarm";
 import { playAckSamples, stopAckClip } from "./voice-engine/ack-player";
@@ -171,7 +196,7 @@ import {
   statusWithVoice,
   stopSpeaking,
 } from "./voice-library";
-import { formatVoiceProbeReport, noteVoiceCheck } from "./voice-doctor";
+import { formatVoiceProbeReport, noteVoiceCheck, type VoiceProbeCheck } from "./voice-doctor";
 import {
   acceptsVoiceTurn,
   approvalFresh,
@@ -518,6 +543,24 @@ export type VoiceTrace = {
   repeat?: number;
 };
 
+export type VoiceRepairView = {
+  running: boolean;
+  fixable: boolean;
+  clean: boolean | null;
+  /** The defects the last check found: what is wrong, in plain words, and whether a repair mends it. */
+  defects: Array<{ id: string; label: string; detail: string; fixable: boolean }>;
+  /** The repair step now running ("the speech model"), empty when none. */
+  step: string;
+};
+
+export const EMPTY_VOICE_REPAIR: VoiceRepairView = {
+  running: false,
+  fixable: false,
+  clean: null,
+  defects: [],
+  step: "",
+};
+
 export type AssistantModeState = {
   mode: AssistantMode;
   /** The recogniser is currently receiving audio. */
@@ -534,6 +577,11 @@ export type AssistantModeState = {
   status: string;
   /** A speech model or the speech engine being checked, fetched or installed (null when nothing is). */
   download: VoiceDownload | null;
+  /**
+   * What the last voice check and repair found. `fixable` is true only while a defect has a repair FRIDAY runs herself:
+   * it is the one thing that shows a Fix control. `clean` is null until a check has run.
+   */
+  repair: VoiceRepairView;
   /** Rolling captions for both sides of the conversation. */
   captions: Caption[];
   /** Consequential action waiting for an explicit yes/no. */
@@ -670,7 +718,13 @@ type VoiceDesktop = {
   verifyVoiceRuntime?: (payload?: { loadModel?: boolean; model?: string }) => Promise<{
     ok: boolean;
     python: string | null;
-    checks: Array<{ id: string; label: string; ok: boolean; detail: string }>;
+    checks: VoiceProbeCheck[];
+  }>;
+  /** The one awaited voice repair (`voice:repair`): its steps in order, then the read-only check. */
+  repairVoice?: (request: { steps: string[]; size?: string; upgrade?: boolean }) => Promise<{
+    ok: boolean;
+    steps: Array<{ id: string; ok: boolean; skipped: boolean; error: string }>;
+    check: { ok: boolean } | null;
   }>;
   meetingStatus?: () => Promise<{ meeting?: boolean; names?: string[] }>;
   onSttProgress?: (cb: (payload: SttProgressPayload) => void) => () => void;
@@ -1770,6 +1824,7 @@ class AssistantModeStore {
     // passive until she is actually called. Hands-free is an explicit opt-in.
     handsFree: false,
     download: null,
+    repair: EMPTY_VOICE_REPAIR,
 
     voiceLog: [],
     voiceState: "OFF",
@@ -2561,7 +2616,9 @@ class AssistantModeStore {
   }
 
   /** Three seconds on the open Auto microphone, then the real transcriber. */
-  async micTest(onLevel?: (level: number) => void): Promise<{ stage: string; line: string }> {
+  async micTest(
+    onLevel?: (level: number) => void,
+  ): Promise<{ stage: string; line: string; ear?: string }> {
     const device = this.state.mic.deviceLabel || "default device";
     const stream = voiceGate.micStream();
     if (!stream) {
@@ -2591,13 +2648,15 @@ class AssistantModeStore {
         this.trace("segment", `mic test: ${verdict.line}`);
         return verdict;
       }
+      const startedAt = Date.now();
       const result = await api.transcribe({
         audioBytes: clip.wav,
         mime: "audio/wav",
         localOnly: true,
         ...(keepUtteranceWavs() ? { keepWav: true } : {}),
       });
-      const verdict = hearingVerdict({
+      const elapsedMs = Date.now() - startedAt;
+      const base = hearingVerdict({
         rms: clip.rms,
         peak: clip.peak,
         transcript: result?.text || "",
@@ -2606,6 +2665,17 @@ class AssistantModeStore {
         deviceLabel: clip.deviceLabel || device,
         contextRate: clip.contextRate,
       });
+      // Which ear answered and how fast: the clip is MIC_TEST_MS long and the read is timed here, so RTF is real.
+      const ear = micTestEarLine({
+        engine: result?.engine,
+        model: result?.audio?.model,
+        language: result?.language || result?.audio?.language,
+        elapsedMs,
+        clipMs: MIC_TEST_MS,
+      });
+      const verdict = result?.ok
+        ? { ...base, line: `${base.line} · ${ear}`, ear }
+        : { ...base, ear };
       this.trace("segment", `mic test: ${verdict.line}`);
       return verdict;
     } catch (error) {
@@ -2622,21 +2692,49 @@ class AssistantModeStore {
     }
   }
 
-  /** One short line through the Auto speech path. Manual and chat stay silent. */
-  async speakTest(): Promise<{ ok: boolean; engine: string; detail: string }> {
+  /**
+   * The voice test through the Auto speech path: one Roman Hinglish line, the same line in Devanagari and one English
+   * line, each with the engine that spoke it, then the state of the Roman-to-Devanagari front end. Manual and chat
+   * stay silent.
+   */
+  async speakTest(): Promise<{
+    ok: boolean;
+    engine: string;
+    detail: string;
+    lines: string[];
+    results: SpeakTestResult[];
+  }> {
     if (!spokenReplyAllowed(this.state.mode, this.state.muted)) {
       const detail = "Speak test runs in Auto mode. Manual and chat stay silent.";
       this.trace("segment", `speak test: ${detail}`);
-      return { ok: false, engine: "none", detail };
+      return { ok: false, engine: "none", detail, lines: [detail], results: [] };
     }
-    await this.playSpoken("Voice check.", this.speechGen);
-    const engine = this.state.tts.engine || "none";
-    const detail =
-      engine === "none"
-        ? this.state.tts.lastError || "no speech engine could speak"
-        : `${engine} spoke`;
+    const results: SpeakTestResult[] = [];
+    for (const line of SPEAK_TEST_LINES) {
+      // A line that no engine speaks must not read as the previous line's engine.
+      this.state.tts = { ...this.state.tts, engine: null, lastError: null };
+      await this.playSpoken(line.text, this.speechGen);
+      const engine = this.state.tts.engine || "none";
+      results.push({
+        line,
+        ok: engine !== "none",
+        engine,
+        detail: engine === "none" ? this.state.tts.lastError || "no speech engine could speak" : "",
+      });
+    }
+    let frontend: string;
+    try {
+      const status = await desktopApi()?.voiceModeStatus?.();
+      frontend = status?.local?.tts?.frontend || "";
+    } catch {
+      frontend = "";
+    }
+    const lines = speakTestReport(results, frontend);
+    const spoke = results.filter((row) => row.ok);
+    const engine = spoke[spoke.length - 1]?.engine || "none";
+    const detail = lines.join(" · ");
     this.trace("segment", `speak test: ${detail}`);
-    return { ok: engine !== "none", engine, detail };
+    return { ok: spoke.length === results.length, engine, detail, lines, results };
   }
 
   /** Counts for the debug report. No audio and no transcript text. */
@@ -4001,11 +4099,12 @@ class AssistantModeStore {
   private autoCheckTimer: ReturnType<typeof setTimeout> | null = null;
 
   /**
-   * Check the voice and heal what is wrong. `manual` is the owner pressing Fix voice (she always answers);
-   * otherwise it is her own check on entering Auto, which stays silent unless it finds a fault.
+   * Check the voice and, when something real is wrong and fixable, repair it. `manual` is the owner pressing Fix voice
+   * (she always answers); otherwise it is her own check on entering Auto, which stays silent unless it finds a fault.
+   * The check itself is read-only (it never downloads); the repair is the awaited run that follows it.
    */
   async selfCheckVoice(manual: boolean): Promise<SelfCheckResult | null> {
-    if (this.selfChecking) return null;
+    if (this.selfChecking || this.state.repair.running) return null;
     const api = desktop();
     const register = socialRegister(this.lastOwnerLine);
     if (!api?.verifyVoiceRuntime) {
@@ -4020,36 +4119,29 @@ class AssistantModeStore {
     this.selfChecking = true;
     try {
       if (manual) {
-        const line = vary("checking", { register });
-        this.state.status = line;
-        this.caption("friday", line);
+        this.state.status = vary("checking", { register });
         this.emit();
       }
       const fault = this.state.error || "";
       if (/dependency-incompatible|metadata_errors/i.test(fault)) this.sttRepairConfirmed = true;
-      // A speech engine that is already loaded and ready is not loaded a second time just to look at it.
-      const verified = await this.verifyVoiceRuntime({
-        heal: false,
-        loadModel: !this.state.stt.ready,
-      });
-      const result = diagnoseVoice({
-        micReady: this.state.micReady,
-        micError: fault || null,
-        sttReady: this.state.stt.ready,
-        sttModel: this.state.stt.model,
-        sttError: this.state.stt.lastError,
-        ttsEngine: this.state.tts.engine,
-        ttsError: this.state.tts.lastError,
-        wakeReady: this.state.wakeEngine.ready,
-        wakeEngine: this.state.wakeEngine.engine,
-        probes: verified.checks,
-      });
+      const result = await this.diagnoseNow(fault);
       this.trace("heal", `self-check: ${result.ok ? "all good" : result.faults.join(", ")}`);
       this.lastCheck = { at: Date.now(), ok: result.ok, faults: [...result.faults] };
+      this.noteRepairView(result.defects, null);
       if (result.ok) {
+        // One line, with facts from the check: shown in the conversation and spoken once. The status line carries
+        // the short form, so the same sentence is not on the screen twice.
+        const optionalMissing = this.lastProbes.filter(
+          (probe) => !probe.ok && (probe.optional === true || probe.required === false),
+        ).length;
         if (manual) {
-          const line = vary("allGood", { register });
-          this.state.status = line;
+          const line = cleanLine(register, {
+            sttModel: this.state.stt.model,
+            ttsEngine: this.state.tts.engine,
+            probes: this.lastProbes.filter((probe) => probe.ok).length,
+            optionalMissing,
+          });
+          this.state.status = "Voice checked: nothing to fix";
           this.caption("friday", line);
           this.speak(line);
         }
@@ -4057,13 +4149,23 @@ class AssistantModeStore {
         this.emit();
         return result;
       }
-      let started = 0;
+      // The heal budget (three tries in ten minutes per class) decides whether a repair may start; an exhausted class
+      // is handed to the owner with the exact blocked step named.
+      let allowed = false;
       for (const named of result.faults) {
-        const plan = this.applyVoiceHeal(named, true);
-        if (plan.action !== "idle" && plan.action !== "needs-you") started += 1;
+        const plan = this.applyVoiceHeal(named, true, false);
+        if (plan.action !== "idle" && plan.action !== "needs-you") allowed = true;
       }
-      const line = problemLine(result, register, { fixing: started > 0 });
-      this.state.status = line;
+      if (result.fixable && allowed) {
+        await this.repairVoice(result.defects, register);
+        return result;
+      }
+      const blocked = result.defects.find((defect) => !defect.fixable) ?? result.defects[0];
+      const line = problemLine(result, register, {
+        fixing: false,
+        ...(blocked ? { measured: blocked.detail } : {}),
+      });
+      this.state.status = `Voice needs you: ${blocked?.label ?? "a part"}`;
       this.caption("friday", line);
       this.speak(line);
       this.noteVoiceTrigger("fix-voice");
@@ -4072,6 +4174,183 @@ class AssistantModeStore {
     } finally {
       this.selfChecking = false;
     }
+  }
+
+  /** The probes of the last read-only check, kept so the clean line can count what passed. */
+  private lastProbes: VoiceProbeCheck[] = [];
+
+  /** One read-only check and its diagnosis. A speech engine that is already loaded is not loaded a second time. */
+  private async diagnoseNow(fault: string): Promise<SelfCheckResult> {
+    const verified = await this.verifyVoiceRuntime({
+      heal: false,
+      loadModel: !this.state.stt.ready,
+    });
+    this.lastProbes = verified.checks;
+    return diagnoseVoice({
+      micReady: this.state.micReady,
+      micError: fault || null,
+      sttReady: this.state.stt.ready,
+      sttModel: this.state.stt.model,
+      sttError: this.state.stt.lastError,
+      ttsEngine: this.state.tts.engine,
+      ttsError: this.state.tts.lastError,
+      wakeReady: this.state.wakeEngine.ready,
+      wakeEngine: this.state.wakeEngine.engine,
+      probes: verified.checks,
+    });
+  }
+
+  /** What the Fix controls read: set from a check's defects, never from a button press. */
+  private noteRepairView(defects: readonly VoiceDefect[], running: string | null) {
+    this.state.repair = {
+      running: running !== null,
+      fixable: defects.some((defect) => defect.fixable),
+      clean: defects.length === 0,
+      defects: defects.map((defect) => ({
+        id: defect.id,
+        label: defect.label,
+        detail: defect.detail,
+        fixable: defect.fixable,
+      })),
+      step: running ?? "",
+    };
+  }
+
+  /**
+   * The real repair: the plan runs one awaited step at a time with live progress, then the read-only check runs again
+   * and the state, the status line and the one line she says all come from that check. Optional extras (own ears,
+   * packs, local voice) are never in the plan unless the owner named them.
+   */
+  async repairVoice(
+    defects: readonly VoiceDefect[],
+    register: LineRegister = socialRegister(this.lastOwnerLine),
+    options: { optionalInstallIds?: readonly string[] } = {},
+  ): Promise<RepairReport | null> {
+    const api = desktop();
+    if (!api?.repairVoice || this.state.repair.running) return null;
+    const plan = planRepair(defects, options);
+    if (!plan.length) return null;
+    const mainIds = plan.filter((step) => MAIN_STEPS.includes(step.id)).map((step) => step.id);
+    const size = preferences.getSnapshot().voice.sttSize;
+    let mainRun: Promise<{
+      steps: Array<{ id: string; ok: boolean; skipped: boolean; error: string }>;
+    } | null> | null = null;
+    const runMain = (step: RepairStep): Promise<StepResult> => {
+      // The speech engine, the voice engine and the speech weights go to the main process in one call, in order.
+      mainRun ??= Promise.resolve(
+        api.repairVoice?.({
+          steps: mainIds,
+          ...(size && size !== "auto" ? { size } : {}),
+          upgrade: this.sttRepairConfirmed,
+        }) ?? null,
+      );
+      return mainRun.then((done) => {
+        const row = done?.steps.find((entry) => entry.id === step.id);
+        return row
+          ? { ok: row.ok, error: row.error }
+          : { ok: false, error: "the repair did not answer" };
+      });
+    };
+    const runLocal = async (step: RepairStep): Promise<StepResult> => {
+      if (step.id === "tts-weights") {
+        // Loaded when needed: the model store is not part of the voice pipeline's start-up.
+        const { models } = await import("./models-engine");
+        for (const id of step.installIds) {
+          const done = await models.installAndWait(id);
+          if (!done.ok) return { ok: false, error: done.error || `${id} did not install` };
+        }
+        return { ok: true };
+      }
+      if (step.id === "stt-worker") {
+        this.stopRecognition();
+        this.wantRunning = true;
+        this.startRecognition();
+        return { ok: true };
+      }
+      if (step.id === "mic") {
+        void voiceGate.resumeAudio();
+        await this.reopenInput("resume");
+        return { ok: true };
+      }
+      if (step.id === "kernel") {
+        if (
+          !kernelRestartAllowed({
+            reason: "voice-heal",
+            sinceBootMs: performance.now(),
+            healthOk: null,
+          })
+        )
+          return { ok: false, error: "the app only just started; the local service is held" };
+        const restarted = await api.restartKernel?.("voice-heal");
+        return restarted?.ok
+          ? { ok: true }
+          : { ok: false, error: "the local service did not restart" };
+      }
+      if (step.id === "permission") {
+        const opened = await api.openExternalUrl?.(MIC_PRIVACY_LINK);
+        this.state.status = this.line(opened?.ok ? "mic-privacy-opened" : "mic-privacy");
+        return opened?.ok
+          ? { ok: true }
+          : {
+              ok: false,
+              error: "Windows Settings > Privacy > Microphone is the place to allow it",
+            };
+      }
+      return { ok: false, error: "no repair is known for this step" };
+    };
+    this.noteRepairView(defects, plan[0]?.label ?? "");
+    this.emit();
+    const report = await runVoiceRepair(plan, {
+      run: (step) => (MAIN_STEPS.includes(step.id) ? runMain(step) : runLocal(step)),
+      recheck: async () => {
+        const after = await this.diagnoseNow(this.state.error || "");
+        return [...after.defects];
+      },
+      onEvent: (event) => {
+        if (event.phase === "start") {
+          this.noteRepairView(defects, event.step.label);
+          // The bar shows the step before the first real byte arrives; the main process then streams the real progress.
+          if (!MAIN_STEPS.includes(event.step.id) || event.index === 1) {
+            this.state.download = describeDownload({
+              stage: "install",
+              status: `Fixing voice, step ${event.index} of ${event.total}: ${event.step.label}`,
+              progress: null,
+            });
+          }
+        }
+        this.emit();
+      },
+    });
+    this.sttRepairConfirmed = false;
+    this.noteRepairView(report.after, null);
+    const line = repairOutcomeLine(report, register, this.measuredLine());
+    this.state.status = report.fixed ? "Voice fixed and checked" : "Voice repair finished";
+    this.state.download = null;
+    if (report.fixed) {
+      this.lastHealFault = this.lastHealFault === "none" ? "stt-model-missing" : this.lastHealFault;
+      this.markHealFixed();
+      if (!this.micErrorLine) this.state.error = null;
+      this.noteVoiceTrigger("fix-voice");
+    } else if (!this.micErrorLine && !report.after.some((defect) => defect.id === "microphone")) {
+      this.state.error = null;
+    }
+    this.caption("friday", line);
+    this.speak(line);
+    this.lastRepairLine = line;
+    this.emit();
+    return report;
+  }
+
+  /** The last repair line, for the spoken "fix your voice" answer. */
+  private lastRepairLine = "";
+  lastRepairSummary(): string {
+    return this.lastRepairLine;
+  }
+
+  /** A measured fact from the check that followed a repair ("the speech model loaded in 420 ms"). */
+  private measuredLine(): string {
+    const load = this.lastProbes.find((probe) => probe.id === "stt-model" && probe.ok);
+    return load?.detail ? String(load.detail) : "";
   }
 
   private markHealFixed() {
@@ -4116,7 +4395,7 @@ class AssistantModeStore {
       return;
     }
     if (action === "download-stt" || action === "verify-stt") {
-      void desktop()?.installStt?.();
+      void this.repairSteps(["engine", "stt-weights"]);
       return;
     }
     if (action === "reinstall-pinned-av") {
@@ -4125,8 +4404,7 @@ class AssistantModeStore {
           "dependency-incompatible: av with faster-whisper. Press Fix voice to install av>=18.1.1 from PyPI.";
         return;
       }
-      this.sttRepairConfirmed = false;
-      void desktop()?.installStt?.();
+      void this.repairSteps(["engine"]);
       return;
     }
     if (
@@ -4140,7 +4418,11 @@ class AssistantModeStore {
       return;
     }
     if (action === "restore-wake" || action === "redownload-wake") {
-      void desktop()?.installWakeEngine?.();
+      // Awaited: the wake engine is read again after its install, so the status shows what is really there.
+      void desktop()
+        ?.installWakeEngine?.()
+        .then(() => this.refreshWakeEngine(true))
+        .catch(() => undefined);
       return;
     }
     if (action === "show-mic-privacy") {
@@ -4175,8 +4457,14 @@ class AssistantModeStore {
       return;
     }
     if (action === "next-tts-engine" || action === "reprobe-tts") {
-      this.ttsPrefer = this.ttsPrefer === "auto" ? "supertonic" : "sapi";
-      this.state.tts = { ...this.state.tts, engine: this.ttsPrefer };
+      // A real probe first: the voice engine is checked and installed when missing. Only a probe that fails moves
+      // on to the next engine, so a working voice is never swapped for a guess.
+      void this.repairSteps(["tts-engine"]).then((report) => {
+        if (report?.steps.every((step) => step.ok)) return;
+        this.ttsPrefer = this.ttsPrefer === "auto" ? "supertonic" : "sapi";
+        this.state.tts = { ...this.state.tts, engine: this.ttsPrefer };
+        this.emit();
+      });
       return;
     }
     if (action === "restart-kernel") {
@@ -4199,6 +4487,21 @@ class AssistantModeStore {
       const dropped = dropHeardOverflow();
       this.trace("heal", `heard queue dropped ${dropped}`);
     }
+  }
+
+  /** A repair of exactly the named steps (a heal action that is a real, awaited run). */
+  private repairSteps(ids: readonly RepairStepId[]): Promise<RepairReport | null> {
+    const defects: VoiceDefect[] = ids.map((id) => ({
+      id,
+      label: id,
+      kind: id === "stt-worker" ? "repair" : "install",
+      step: id,
+      installId: "",
+      detail: "",
+      fixable: true,
+      fault: "none",
+    }));
+    return this.repairVoice(defects);
   }
 
   private scheduleSttRecovery(reason: string) {
@@ -4258,11 +4561,25 @@ class AssistantModeStore {
     const line = "My speech recognition is still starting, one moment";
     this.state.lastWake = { engine: probe.engine, detail: probe.detail, at: Date.now() };
     this.to("wake-matched");
-    this.state.status = `speech recognition not ready (${this.state.stt.lastError || "not verified"})`;
-    this.state.error = this.state.status;
+    this.noteSpeechNotReady();
     this.caption("friday", line);
     this.speak(line);
     this.emit();
+  }
+
+  /**
+   * The wake word was heard before the speech engine was ready. With no error on record this is a warm-up: it is said on
+   * the status line and is not a fault, so no error chip and no Fix control appear for it. Only a recorded engine error
+   * is a failure.
+   */
+  private noteSpeechNotReady() {
+    const failure = this.state.stt.lastError;
+    if (failure) {
+      this.state.status = `speech recognition not ready (${failure})`;
+      this.state.error = this.state.status;
+      return;
+    }
+    this.state.status = "Speech recognition is warming up";
   }
 
   /** How long the mic stays quiet before the turn gate confirms the end of the utterance. */
@@ -4414,8 +4731,7 @@ class AssistantModeStore {
         this.to("wake-matched");
         if (!this.state.stt.ready) {
           const line = "My speech recognition is still starting, one moment";
-          this.state.status = `speech recognition not ready (${this.state.stt.lastError || "not verified"})`;
-          this.state.error = this.state.status;
+          this.noteSpeechNotReady();
           this.caption("friday", line);
           this.speak(line);
         }
@@ -4578,7 +4894,7 @@ class AssistantModeStore {
    */
   async verifyVoiceRuntime(options: { heal?: boolean; loadModel?: boolean } = {}): Promise<{
     ok: boolean;
-    checks: Array<{ id: string; label: string; ok: boolean; detail: string }>;
+    checks: VoiceProbeCheck[];
     lines: string[];
     diagnostics: string;
   }> {
@@ -4606,9 +4922,9 @@ class AssistantModeStore {
     if (!result?.ok) {
       // Only a part the voice cannot work without starts a repair. An optional part that is not installed
       // (local voice, silero, smart-turn, speaker) is not a fault, and used to start a speech-model download.
-      const failed = report.checks.find((check) => !check.ok && !check.optional);
-      if (failed && options.heal !== false)
-        this.applyVoiceHeal(failed.detail || "stt-model-missing", true);
+      const failed = report.checks.find((check) => !check.ok && !isOptionalProbe(check));
+      const defect = failed ? probeDefects([failed])[0] : undefined;
+      if (defect?.fixable && options.heal !== false) this.applyVoiceHeal(defect.fault, true);
     }
     this.state.stt = { ...this.state.stt, ready: Boolean(result?.ok) };
     if (result?.ok) this.noteVoiceTrigger("model-ready");
@@ -6121,7 +6437,7 @@ class AssistantModeStore {
   private reportFailure(message: string, status = "", micClass = false) {
     this.to("error");
     this.trace("error", message);
-    this.state.error = `${this.plainFault(message, micClass)}\nFix voice`;
+    this.state.error = this.plainFault(message, micClass);
     this.state.status = status || this.line("voice-error");
     const cause = failureCause(message);
     this.lastFailure = cause;
@@ -8284,6 +8600,7 @@ class AssistantModeStore {
       {
         prefs: cloud,
         keys: this.cloudSpeechKeys,
+        mode: preferences.getSnapshot().voice.earMode,
         privacyMode: false,
         online: typeof navigator === "undefined" ? true : navigator.onLine !== false,
         // The billing firewall, read now and failing closed: a lane with no free-allowance proof needs paid access.
@@ -8482,6 +8799,7 @@ class AssistantModeStore {
         {
           prefs: cloud,
           keys: this.cloudSpeechKeys,
+          mode: preferences.getSnapshot().voice.earMode,
           privacyMode: false, // privacy mode already returned above
           online: typeof navigator === "undefined" ? true : navigator.onLine !== false,
           billingAllowsPaid: billingAllowsPaidNow(),
@@ -8663,6 +8981,7 @@ class AssistantModeStore {
           pace: tone.rate,
           prefs: cloud,
           keys: this.cloudSpeechKeys,
+          mode: preferences.getSnapshot().voice.speakerMode,
           privacyMode: preferences.getSnapshot().voice.privacyMode === true,
           online: typeof navigator === "undefined" ? true : navigator.onLine !== false,
           billingAllowsPaid: billingAllowsPaidNow(),
@@ -9241,8 +9560,11 @@ registerVoiceRepair(async () => {
   if (!result) return "My voice repair runs in the installed app. Open FRIDAY and ask again.";
   if (result.ok)
     return "I checked my microphone, speech recognition and voice. All of it is working.";
+  // The repair ran to its end and said what the check found afterwards.
+  const said = assistantMode.lastRepairSummary();
+  if (said) return said;
   const broken = result.parts.filter((part) => !part.ok && !part.optional);
-  return `I found a problem with ${broken.map((part) => `${part.label} (${part.detail})`).join("; ")} and started the repair. Give it a moment, then ask me again.`;
+  return `I found a problem with ${broken.map((part) => `${part.label} (${part.detail})`).join("; ")} that I cannot mend by myself.`;
 });
 
 bindVoiceSurface(() => {

@@ -295,7 +295,7 @@ describe("how the main process uses it", () => {
       main.indexOf('win.on("close", (event) => {'),
       main.indexOf("// The window is never allowed to stay invisible"),
     );
-    expect(close).toMatch(/!interfaceFailed && ownerPrefToggle\("tray", true\)/);
+    expect(close).toMatch(/!interfaceFailed && ownerPrefToggle\("tray", false\)/);
     expect(close).toMatch(/!interfaceFailed &&\s*ownerPrefToggle\("confirmExit", true\)/);
     expect(close).toMatch(/requestShutdown\("window-close"\)/);
   });

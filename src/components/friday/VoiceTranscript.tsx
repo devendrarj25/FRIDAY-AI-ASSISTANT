@@ -10,6 +10,7 @@ import { copyText } from "@/lib/friday/clipboard";
 import { CorrectHeard } from "@/components/friday/CorrectHeard";
 import { formatOwnerDate } from "@/lib/friday/settings-runtime";
 import { cn } from "@/lib/utils";
+import { captionMetaWords } from "@/lib/friday/voice-engine/voice-caption";
 import {
   CONFIRM_TTL_MS,
   confirmCountdown,
@@ -185,11 +186,16 @@ function CopyLine({ text }: { text: string }) {
 }
 
 function CaptionMeta({ caption }: { caption: Caption }) {
-  if (!caption.tag) return null;
+  // A heard line says whether it is still being heard (partial) or final, and the script it is written in.
+  // A plain finished Roman line keeps today's caption; only "hearing" and a non-Roman script add a word.
+  const live = captionMetaWords(caption).filter(
+    (w) => w !== "heard" && w !== "Roman" && w !== caption.language,
+  );
+  if (!caption.tag && !live.length) return null;
   return (
     <span className="ml-2 text-meta-sm uppercase text-muted-foreground">
-      {caption.tag}
-      {caption.language ? ` · ${caption.language}` : ""}
+      {[...(caption.tag ? [caption.tag] : []), ...live].join(" · ")}
+      {caption.language ? `${caption.tag || live.length ? " · " : ""}${caption.language}` : ""}
       {typeof caption.confidence === "number" ? ` · ${caption.confidence.toFixed(2)}` : ""}
     </span>
   );

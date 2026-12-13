@@ -1,0 +1,144 @@
+"""The free-video-memory guard of a CUDA ear load (kernel/stt.py `cuda_load_plan`, `free_vram_gb`, `open_whisper`).
+
+Selection stays on the card's TOTAL memory (test_stt_vram_select.py). This guard only runs at load time: the ear needs
+free memory >= its size + 0.5 GB, else it steps down (same ear at int8_float16, the smaller ear, the CPU at int8).
+A fake NVML stands in for the card: no GPU, no clock, no weights.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "kernel"))
+
+import stt  # noqa: E402
+
+GB = 1024**3
+
+
+class FakeNvml:
+    def __init__(self, free_gb: float, broken: bool = False) -> None:
+        self.free_gb, self.broken, self.calls = free_gb, broken, []
+
+    def nvmlInit(self):  # noqa: N802
+        self.calls.append("init")
+        if self.broken:
+            raise RuntimeError("no driver")
+
+    def nvmlDeviceGetHandleByIndex(self, index):  # noqa: N802
+        self.calls.append(f"handle{index}")
+        return object()
+
+    def nvmlDeviceGetMemoryInfo(self, handle):  # noqa: N802
+        return SimpleNamespace(free=int(self.free_gb * GB), total=6 * GB, used=0)
+
+    def nvmlShutdown(self):  # noqa: N802
+        self.calls.append("shutdown")
+
+
+def test_free_vram_reads_the_first_card_and_always_shuts_nvml_down():
+    fake = FakeNvml(2.5)
+    free = stt.free_vram_gb(fake)
+    assert free is not None
+    assert abs(free - 2.5) < 0.001
+    assert fake.calls == ["init", "handle0", "shutdown"]
+
+
+def test_an_unreadable_card_is_unknown_not_an_error():
+    assert stt.free_vram_gb(FakeNvml(2.5, broken=True)) is None
+
+
+def test_enough_free_memory_keeps_the_plan():
+    need = stt.ear_vram_gb("large-v3-turbo", "int8_float16") + stt.CUDA_LOAD_HEADROOM_GB
+    assert stt.cuda_load_plan("large-v3-turbo", "int8_float16", need)["action"] == "keep"
+    assert stt.cuda_load_plan("large-v3-turbo", "int8_float16", need - 0.01)["action"] != "keep"
+
+
+def test_unknown_free_memory_keeps_the_plan():
+    assert stt.cuda_load_plan("large-v3-turbo", "float16", None)["action"] == "keep"
+
+
+def test_the_headroom_is_half_a_gigabyte():
+    assert stt.CUDA_LOAD_HEADROOM_GB == 0.5
+
+
+def test_step_down_order_is_compute_then_small_ear_then_cpu():
+    float16 = stt.ear_vram_gb("large-v3-turbo", "float16") + 0.5
+    int8 = stt.ear_vram_gb("large-v3-turbo", "int8_float16") + 0.5
+    small = stt.ear_vram_gb("small", "int8_float16") + 0.5
+    assert stt.cuda_load_plan("large-v3-turbo", "float16", float16)["action"] == "keep"
+    assert stt.cuda_load_plan("large-v3-turbo", "float16", int8)["action"] == "compute"
+    assert stt.cuda_load_plan("large-v3-turbo", "float16", int8)["compute_type"] == "int8_float16"
+    assert stt.cuda_load_plan("large-v3-turbo", "int8_float16", small)["action"] == "small"
+    assert stt.cuda_load_plan("large-v3-turbo", "int8_float16", small - 0.01)["action"] == "cpu"
+    assert stt.cuda_load_plan("large-v3-turbo", "int8_float16", 0.0)["compute_type"] == "int8"
+
+
+def test_a_small_ear_has_no_smaller_ear_so_it_goes_to_the_cpu():
+    assert stt.cuda_load_plan("small", "int8_float16", 0.2)["action"] == "cpu"
+
+
+def test_the_chat_model_holding_the_card_sends_the_big_ear_to_the_small_one(monkeypatch):
+    # Owner's card: 6 GB total, the chat model holds most of it: 1.2 GB is free.
+    opened: list[tuple[str, dict]] = []
+
+    class Whisper:
+        def __init__(self, target, **kwargs):
+            opened.append((target, kwargs))
+
+    monkeypatch.setattr(stt, "free_vram_gb", lambda nvml=None: 1.2)
+    spec = {
+        "device": "cuda",
+        "compute_type": "int8_float16",
+        "download_root": "x",
+        "local_files_only": True,
+    }
+    model, device = stt.open_whisper(Whisper, "large-v3-turbo", spec)
+    assert device == "cuda"
+    assert len(opened) == 1 and opened[0][0] == "small"
+    assert opened[0][1]["device"] == "cuda" and opened[0][1]["compute_type"] == "int8_float16"
+    assert stt._step_down and stt._step_down["reason"] == "vram-low" and stt._step_down["to"] == "small"
+    assert isinstance(model, Whisper)
+
+
+def test_a_card_with_nothing_free_opens_on_the_cpu_at_int8(monkeypatch):
+    opened: list[dict] = []
+
+    class Whisper:
+        def __init__(self, target, **kwargs):
+            opened.append({"target": target, **kwargs})
+
+    monkeypatch.setattr(stt, "free_vram_gb", lambda nvml=None: 0.1)
+    spec = {"device": "cuda", "compute_type": "float16", "download_root": "x", "local_files_only": True}
+    _, device = stt.open_whisper(Whisper, "small", spec)
+    assert device == "cpu"
+    assert opened[0]["device"] == "cpu" and opened[0]["compute_type"] == "int8"
+
+
+def test_plenty_of_free_memory_loads_as_planned(monkeypatch):
+    opened: list[dict] = []
+
+    class Whisper:
+        def __init__(self, target, **kwargs):
+            opened.append({"target": target, **kwargs})
+
+    monkeypatch.setattr(stt, "free_vram_gb", lambda nvml=None: 5.5)
+    spec = {"device": "cuda", "compute_type": "int8_float16", "download_root": "x", "local_files_only": True}
+    _, device = stt.open_whisper(Whisper, "large-v3-turbo", spec)
+    assert device == "cuda" and opened[0]["target"] == "large-v3-turbo"
+    assert stt._step_down is None
+
+
+def test_a_cpu_plan_never_reads_the_card(monkeypatch):
+    def boom(nvml=None):
+        raise AssertionError("the card must not be read for a CPU load")
+
+    class Whisper:
+        def __init__(self, target, **kwargs):
+            pass
+
+    monkeypatch.setattr(stt, "free_vram_gb", boom)
+    spec = {"device": "cpu", "compute_type": "int8", "download_root": "x", "local_files_only": True}
+    assert stt.open_whisper(Whisper, "small", spec)[1] == "cpu"

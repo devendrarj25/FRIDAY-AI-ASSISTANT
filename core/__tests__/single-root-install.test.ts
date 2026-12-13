@@ -653,6 +653,7 @@ describe("uninstall executed against a real folder tree", () => {
       FRIDAY_SWEEP_APP: instdir,
       FRIDAY_SWEEP_ROOT: "",
       FRIDAY_SWEEP_EMPTY: "",
+      FRIDAY_SWEEP_FORGET: "",
     });
   });
 
@@ -802,6 +803,7 @@ describe("uninstall executed against a real folder tree", () => {
       FRIDAY_SWEEP_APP: instdir,
       FRIDAY_SWEEP_ROOT: "",
       FRIDAY_SWEEP_EMPTY: "",
+      FRIDAY_SWEEP_FORGET: "",
     });
     expect(env.ran.join("\n")).not.toContain("ReleaseRoot");
   });
@@ -821,6 +823,7 @@ describe("uninstall executed against a real folder tree", () => {
       FRIDAY_SWEEP_APP: instdir,
       FRIDAY_SWEEP_ROOT: root,
       FRIDAY_SWEEP_EMPTY: "",
+      FRIDAY_SWEEP_FORGET: "",
     });
   });
 
@@ -1318,6 +1321,7 @@ describe("uninstall executed against a real folder tree", () => {
       FRIDAY_SWEEP_APP: instdir,
       FRIDAY_SWEEP_ROOT: root,
       FRIDAY_SWEEP_EMPTY: "",
+      FRIDAY_SWEEP_FORGET: "",
     });
   });
 
@@ -2092,6 +2096,7 @@ function runNsh(disk: Disk, text: string): void {
         /\$\{FRIDAY_APP_DIR\}/g,
         disk.vars["PRODUCT_NAME"] === "FRIDAY Test" ? "TestApp" : "App",
       )
+      .replace(/\$\{FRIDAY_DEFAULT_ROOT_NAME\}/g, "FRIDAY-AI-ASSISTANT")
       .replace(/\$\{FRIDAY_APP_TAIL\}/g, disk.vars["PRODUCT_NAME"] === "FRIDAY Test" ? "-8" : "-4")
       // The free-space floors are read from the shipped script's own defines.
       .replace(
@@ -3330,8 +3335,8 @@ describe("customInit: the root comes from /D, then the CMD build, then the remem
       settle(d, "C:\\Users\\owner\\FRIDAY", ["notes.txt"]);
     });
     expect(aborted).toBe(false);
-    expect(disk.vars["FridayRoot"]).toBe("C:\\Users\\owner\\FRIDAY");
-    expect(disk.vars["INSTDIR"]).toBe("C:\\Users\\owner\\FRIDAY\\App");
+    expect(disk.vars["FridayRoot"]).toBe("C:\\Users\\owner\\FRIDAY-AI-ASSISTANT");
+    expect(disk.vars["INSTDIR"]).toBe("C:\\Users\\owner\\FRIDAY-AI-ASSISTANT\\App");
     expect(disk.boxes).toEqual([]);
   });
 
@@ -3840,6 +3845,102 @@ describe("a root left by the published release (no ownership marks) is granted D
       "desktop.ini",
     ])
       expect([...folders, ...files.map((f) => f.toLowerCase())], bad).not.toContain(bad);
+  });
+
+  it("(a) a root the published release has already run in still proves legacy: the files its app writes are on the list", () => {
+    // README.md, CHANGELOG.md, .gitignore and workspace.json.bak are written into the root by the app itself
+    // (electron/workspace.cjs, root-registry.cjs); a real owner's root holds them, so they must not read as strangers.
+    const own = ["README.md", "CHANGELOG.md", ".gitignore", "workspace.json.bak"];
+    expect(granted(legacy((d) => settle(d, ROOT, own)).disk)).toBe(true);
+    // One stranger beside them still stops the grant.
+    expect(granted(legacy((d) => settle(d, ROOT, [...own, "notes.txt"])).disk)).toBe(false);
+    // The Windows smoke seeds the same files, so it proves this against the real installer.
+    const smoke = readFileSync(join(projectRoot, "scripts", "windows-installer-smoke.ps1"), "utf8");
+    for (const name of own) expect(smoke, name).toContain(`"${name}"`);
+  });
+
+  it("(a) a root this build has already run in (the exact layout the hosted smoke read back) still proves legacy; a stranger still blocks", () => {
+    const folders = [
+      "agents",
+      "ai",
+      "assets",
+      "backend",
+      "backups",
+      "brain-data",
+      "browser",
+      "cache",
+      "config",
+      "conversations",
+      "core",
+      "data",
+      "database",
+      "debug",
+      "docs",
+      "downloads",
+      "experimental",
+      "frontend",
+      "installer",
+      "knowledge",
+      "library",
+      "logs",
+      "memory",
+      "models",
+      "modules",
+      "plugins",
+      "preferences",
+      "projects",
+      "providers",
+      "runtime",
+      "sandbox",
+      "security",
+      "skills",
+      "state",
+      "tasks",
+      "temporary",
+      "testing",
+      "tools",
+      "updates",
+      "voices",
+      "workflows",
+      "workspace",
+    ];
+    const files = [
+      ".gitignore",
+      "boot.json",
+      "CHANGELOG.md",
+      "friday.json",
+      "integrity.json",
+      "inventory.json",
+      "manifest.json",
+      "permissions.json",
+      "README.md",
+      "registry.json",
+      "root.json",
+      "storage.json",
+      "version.json",
+      "workspace.json",
+      "workspace.json.bak",
+    ];
+    const own = [...folders.map((f) => `${f}\\.keep`), ...files];
+    expect(granted(legacy((d) => settle(d, ROOT, own)).disk)).toBe(true);
+    expect(granted(legacy((d) => settle(d, ROOT, [...own, "notes.txt"])).disk)).toBe(false);
+    // Every top-level folder the layout creates (the capability and data trees) is on the list, whatever its name.
+    const listed = [...nshFunction("FridayLegacyRoot").matchAll(/FridayLegacyDir "([^"]+)"/g)].map(
+      (m) => m[1]!.toLowerCase(),
+    );
+    const layout = JSON.parse(
+      readFileSync(join(projectRoot, "config", "project-structure.json"), "utf8"),
+    ) as {
+      trees: Record<string, { folders?: string[] }>;
+    };
+    const program = new Set<string>(contract.OWNERSHIP.program as string[]);
+    const tops = new Set<string>();
+    for (const f of [
+      ...(layout.trees["capabilities"]?.folders ?? []),
+      ...(layout.trees["data"]?.folders ?? []),
+    ])
+      tops.add(f.split("/")[0]!);
+    for (const top of tops) if (!program.has(top)) expect(listed, top).toContain(top);
   });
 
   it("(b) an entry that is a junction or a symbolic link (reparse bit 1024), whatever its name, stops the grant", () => {
@@ -4427,7 +4528,7 @@ describe("an update with no WorkspacePath finds the folder from the program fold
         d.reg[`${INSTALL_KEY}\\InstallLocation`] = location;
       });
       expect(aborted, location).toBe(false);
-      expect(disk.vars["FridayRoot"], location).toBe("C:\\Users\\owner\\FRIDAY");
+      expect(disk.vars["FridayRoot"], location).toBe("C:\\Users\\owner\\FRIDAY-AI-ASSISTANT");
     }
   });
 
@@ -4451,7 +4552,7 @@ describe("an update with no WorkspacePath finds the folder from the program fold
     expect(pointer).toBeGreaterThan(-1);
     expect(init.indexOf("FridayRootFromInstallLocation")).toBeGreaterThan(pointer);
     expect(init.indexOf("FridayRootFromInstallLocation")).toBeLessThan(
-      init.indexOf('StrCpy $FridayRoot "$PROFILE\\FRIDAY"'),
+      init.indexOf('StrCpy $FridayRoot "$PROFILE\\${FRIDAY_DEFAULT_ROOT_NAME}"'),
     );
   });
 });
@@ -5326,11 +5427,11 @@ describe("the typed uninstall contract says what the uninstaller really does", (
       "DataVersion",
     ])
       expect(src, value).toContain(`HKCU\\\\Software\\\\FRIDAY\\\\${value}`);
-    expect(src).toContain("only when FRIDAY made it");
+    expect(src).toContain("when FRIDAY made it or can prove it is its install folder");
     // Delete all removes the whole owned folder and says so; a folder FRIDAY did not make keeps the named erase.
     expect(src).toContain("the whole folder with everything in it after one confirmation");
     expect(src).toContain("any file of yours inside it");
-    expect(src).toContain("A folder FRIDAY did not make loses only FRIDAY's own data folders.");
+    expect(src).toContain("A folder FRIDAY cannot prove loses only FRIDAY's own data folders.");
     expect(src).not.toContain("Your other files in it stay.");
     expect(src).not.toContain("a file or folder of yours is never deleted");
     expect(src).not.toContain("deletes EVERYTHING");
@@ -5397,7 +5498,7 @@ describe("Setup's first look at the folder: a drive root, an empty /D=, a moved 
       });
       expect(aborted, exedir).toBe(false);
       expect(disk.vars["FridayBuildRoot"], exedir).toBe("");
-      expect(disk.vars["FridayRoot"], exedir).toBe("C:\\Users\\owner\\FRIDAY");
+      expect(disk.vars["FridayRoot"], exedir).toBe("C:\\Users\\owner\\FRIDAY-AI-ASSISTANT");
       expect(disk.exit, exedir).toBe(0);
     }
     // A real build folder one level down is still found.
@@ -5465,7 +5566,7 @@ describe("Setup's first look at the folder: a drive root, an empty /D=, a moved 
     it("a silent Setup passes over it to the next source instead of building an empty home there", () => {
       const first = init({ cmdline: '"S.exe" /S' }, remembered);
       expect(first.aborted).toBe(false);
-      expect(first.disk.vars["FridayRoot"]).toBe("C:\\Users\\owner\\FRIDAY");
+      expect(first.disk.vars["FridayRoot"]).toBe("C:\\Users\\owner\\FRIDAY-AI-ASSISTANT");
       expect(first.disk.details?.join("\n")).toContain(`missing:\n  ${gone}`);
       // The program folder electron-builder remembers is the next source when it is really there.
       const next = init({ cmdline: '"S.exe" /S' }, (d) => {
@@ -5491,7 +5592,7 @@ describe("Setup's first look at the folder: a drive root, an empty /D=, a moved 
         d.reg[`${INSTALL_KEY}\\InstallLocation`] = `${gone}\\App`;
       });
       expect(aborted).toBe(false);
-      expect(disk.vars["FridayRoot"]).toBe("C:\\Users\\owner\\FRIDAY");
+      expect(disk.vars["FridayRoot"]).toBe("C:\\Users\\owner\\FRIDAY-AI-ASSISTANT");
     });
 
     it("a folder on a drive that is not there is not 'gone': the folder checks refuse it by name", () => {
@@ -6825,8 +6926,13 @@ describe("Delete all removes FRIDAY's own names in an owned folder, never anythi
     [...nshMacro("FridayUnNames").body.matchAll(/!insertmacro \$\{Action\} "([^"]+)"/g)].map(
       (m) => m[1]!,
     );
+  // Written into the root by the app (workspace.cjs, root-registry.cjs) and proven FRIDAY's by the legacy-root list, but
+  // generic names an owner may keep for himself: the named erase of an adopted folder never takes them.
+  const appWritten = ["workspace.json.bak", "README.md", "CHANGELOG.md", ".gitignore"];
   const rootFiles = (): string[] =>
-    [...nsh.matchAll(/!insertmacro FridayLegacyFile "([^"]+)"/g)].map((m) => m[1]!);
+    [...nsh.matchAll(/!insertmacro FridayLegacyFile "([^"]+)"/g)]
+      .map((m) => m[1]!)
+      .filter((name) => !appWritten.includes(name));
   const legacyDirs = (): string[] =>
     [...nsh.matchAll(/!insertmacro FridayLegacyDir "([^"]+)"/g)].map((m) => m[1]!);
 
@@ -6834,6 +6940,7 @@ describe("Delete all removes FRIDAY's own names in an owned folder, never anythi
     const names = listed();
     for (const folder of contract.NEVER_DELETED) expect(names, folder).toContain(folder);
     for (const file of rootFiles()) expect(names, file).toContain(file);
+    for (const file of appWritten) expect(names, file).not.toContain(file);
     // Every folder of the legacy proof list is FRIDAY's own, except the program folders and FRIDAY Test's profiles.
     for (const dir of legacyDirs().filter((d) => !["App", "TestApp", "profiles"].includes(d)))
       expect(names, dir).toContain(dir);
@@ -6841,6 +6948,7 @@ describe("Delete all removes FRIDAY's own names in an owned folder, never anythi
     const known = new Set<string>([
       ...contract.NEVER_DELETED,
       ...contract.OWNERSHIP.program,
+      ...Object.keys(contract.UPDATE_EXTRAS).filter((k) => /^[a-z]+$/.test(k)),
       ...rootFiles(),
     ]);
     for (const name of names) expect(known.has(name), name).toBe(true);
@@ -7006,5 +7114,46 @@ describe("Setup honours the shared update lock (system\\update.lock)", () => {
     addPath(disk, LOCK);
     disk.written[LOCK] = '{"pid":1}\n';
     expect(runFunction(disk, "FridayUpdateLockGate")).toBe(true);
+  });
+});
+
+describe("one root: the folder CMD runs in is the project root and the data root", () => {
+  const repo = resolve(__dirname, "../..");
+  const text = (file: string) => readFileSync(join(repo, file), "utf8");
+
+  it("Setup adopts the folder a CMD build left it in before any recorded WorkspacePath", () => {
+    const nsh = text("installer/build/installer.nsh");
+    const init = nsh.slice(nsh.indexOf("!macro customInit"));
+    expect(init.indexOf('StrCpy $FridayRoot "$FridayBuildRoot"')).toBeGreaterThan(-1);
+    expect(init.indexOf('StrCpy $FridayRoot "$FridayBuildRoot"')).toBeLessThan(
+      init.indexOf('ReadRegStr $FridayRoot HKCU "Software\\FRIDAY" "WorkspacePath"'),
+    );
+    // The chosen folder is written back as the pointer; the ownership marks stay.
+    expect(nsh).toContain('WriteRegStr HKCU "Software\\FRIDAY" "WorkspacePath" "$FridayRoot"');
+    expect(nsh).toContain('WriteRegStr HKCU "Software\\FRIDAY" "OwnedRoot" "$FridayRoot"');
+    expect(nsh).toContain('WriteRegStr HKCU "Software\\FRIDAY" "AdoptedRoot" "$FridayRoot"');
+  });
+
+  it("no script takes the data folder from anywhere but the shared resolver", () => {
+    for (const file of ["scripts/check-environment.cjs", "scripts/stage-toolchain.cjs"]) {
+      expect(text(file)).toContain('require("./friday-root.cjs").workspaceRootOrDev(');
+    }
+    expect(text("scripts/setup-windows.ps1")).toContain("scripts/friday-root.cjs");
+    expect(text("scripts/check-environment.cjs")).toContain(
+      'const root = path.resolve(__dirname, "..");',
+    );
+  });
+
+  it("the batch, PowerShell sources stay 7-bit ASCII with CRLF line ends", () => {
+    for (const file of ["scripts/setup-windows.ps1", "scripts/build-windows.cmd"]) {
+      const raw = readFileSync(join(repo, file));
+      expect(
+        raw.every((byte) => byte < 128),
+        `${file} is not 7-bit ASCII`,
+      ).toBe(true);
+      const lf = raw.toString("latin1").split("\n").length - 1;
+      const crlf = raw.toString("latin1").split("\r\n").length - 1;
+      expect(crlf, `${file} has bare LF line ends`).toBe(lf);
+    }
   });
 });

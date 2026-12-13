@@ -11,6 +11,7 @@
 import { STT_SIZE_MODEL, voiceModelFacts } from "../model-catalog";
 import { STT_SIZE_PICKS, type SttSizePick, type TtsEnginePick } from "../preferences";
 import { residentNeedGb } from "./hardware-profile";
+import { modeGates, type EngineMode } from "./voice-mode";
 import { TTS_INFO } from "./tts-provider";
 
 /** What the desktop reports about this PC's speech budget (desktop.ts `VoiceBudget`), or null when it is not known. */
@@ -94,17 +95,23 @@ export type TtsChoice = {
 
 /**
  * FRIDAY voice (the automatic row), then the voices a person can pin, in the ranking's own words. `localReady` is whether the standard
- * local voice is downloaded; `systemVoices` is how many Windows voices the system lists. Pinning a voice means the
- * other kinds are not tried for a line, so the rows say which stay on this PC.
+ * local voice is downloaded; `systemVoices` is how many Windows voices the system lists; `kokoroReady` and
+ * `hindiLightReady` are what the speech runtime and the model store say about those two (null when not read yet).
+ * Pinning a voice means the other kinds are not tried for a line, so the rows say which stay on this PC.
  */
 export function ttsChoices(input: {
   localReady: boolean | null;
   systemVoices: number | null;
+  kokoroReady?: boolean | null;
+  hindiLightReady?: boolean | null;
 }): TtsChoice[] {
   const state = (value: boolean | null) =>
     value === null ? "" : value ? ", installed" : ", not installed";
   const local = TTS_INFO.supertonic;
   const system = TTS_INFO.sapi;
+  const light = TTS_INFO["hindi-light"];
+  const kokoroReady = input.kokoroReady ?? null;
+  const hindiLightReady = input.hindiLightReady ?? null;
   return [
     {
       value: "auto",
@@ -126,18 +133,173 @@ export function ttsChoices(input: {
       installed: input.systemVoices === null ? null : input.systemVoices > 0,
       privacy: system.privacy,
     },
+    {
+      value: "kokoro",
+      label: `Local only: the Kokoro voice, stays on this PC${
+        kokoroReady === null ? "" : kokoroReady ? ", ready" : ", not ready on this PC"
+      }`,
+      installed: kokoroReady,
+      privacy: "on-device",
+    },
+    {
+      value: "hindi-light",
+      label: `Local only: ${light.label}, stays on this PC${state(hindiLightReady)}`,
+      installed: hindiLightReady,
+      privacy: light.privacy,
+    },
   ];
 }
 
 /**
- * What a pinned engine allows when a line is spoken. `auto` is the order FRIDAY always had; `supertonic` never
- * asks an online or provider voice; `sapi` goes to the system voice and skips the neural paths.
+ * What a pinned engine allows when a line is spoken. `auto` is the order FRIDAY always had; `supertonic`, `kokoro`
+ * and `hindi-light` never ask an online or provider voice and name the local engine for the raw-sample voice op;
+ * `sapi` goes to the system voice and skips the neural paths. Voice mode Local also closes every online voice, and
+ * privacy mode does too (the caller passes it): neither widens anything.
  */
-export function ttsEnginePlan(pick: TtsEnginePick | string | undefined): {
+export function ttsEnginePlan(
+  pick: TtsEnginePick | string | undefined,
+  mode: EngineMode | string | undefined = "auto",
+): {
   cloud: boolean;
   neural: boolean;
+  /** The local engine word the voice op is asked for; absent lets the chain choose. */
+  engine?: "kokoro" | "hindi-light";
 } {
+  const cloudAllowed = modeGates(mode).cloudAllowed;
   if (pick === "sapi") return { cloud: false, neural: false };
   if (pick === "supertonic") return { cloud: false, neural: true };
-  return { cloud: true, neural: true };
+  if (pick === "kokoro") return { cloud: false, neural: true, engine: "kokoro" };
+  if (pick === "hindi-light") return { cloud: false, neural: true, engine: "hindi-light" };
+  return { cloud: cloudAllowed, neural: true };
 }
+
+/** One live row of the voice mode page. */
+export type ModeRow = {
+  id: string;
+  label: string;
+  group: "ear" | "voice" | "cloud";
+  state: "ready" | "in-use" | "missing" | "blocked";
+  detail: string;
+};
+
+const CHAIN_LABEL: Record<string, string> = {
+  "supertonic-3": "FRIDAY voice (Supertonic)",
+  kokoro: "Kokoro voice",
+  "windows-sapi": "System voice (Windows)",
+};
+
+/** The word of a ttsEngine pick for the chain link it names. */
+const PICK_LINK: Record<string, string> = {
+  supertonic: "supertonic-3",
+  kokoro: "kokoro",
+  sapi: "windows-sapi",
+};
+
+/**
+ * The rows of the voice mode page, from what the main process reports (desktop.ts `VoiceModeStatus`): a row is
+ * "in use" only when it is ready and is the one the owner's pick (or Auto's first ready link) would speak or hear
+ * with right now; "missing" means a file or package is not there; "blocked" carries the plain reason a gate or the
+ * runtime gave. Nothing here invents a state: no report means no rows.
+ */
+export function modeRows(
+  status: VoiceModeStatusLike | null,
+  pick: { ttsEngine: string },
+): ModeRow[] {
+  if (!status) return [];
+  const rows: ModeRow[] = [];
+  const ear = status.local?.stt;
+  if (ear) {
+    const where = ear.engine ? ` (${ear.engine}${ear.model ? `, ${ear.model}` : ""})` : "";
+    rows.push({
+      id: "ear",
+      label: "Listening ear",
+      group: "ear",
+      state: ear.ready ? "in-use" : ear.available ? "blocked" : "missing",
+      detail: ear.ready
+        ? `Ready on this PC${where}`
+        : ear.available
+          ? `Loading or not verified yet${where}`
+          : "Not installed yet; Models can download it",
+    });
+    rows.push({
+      id: "hinglish-ear",
+      label: "Hinglish ear (optional)",
+      group: "ear",
+      state: ear.hinglishEar ? "ready" : "missing",
+      detail: ear.hinglishEar ? "Downloaded" : "Optional; not downloaded",
+    });
+  }
+  const tts = status.local?.tts;
+  if (tts?.chain?.length) {
+    const wanted = PICK_LINK[pick.ttsEngine] || "";
+    const firstReady = tts.chain.find((link) => link.state === "ready")?.id || "";
+    for (const link of tts.chain) {
+      const ready = link.state === "ready";
+      const using = ready && (wanted ? wanted === link.id : firstReady === link.id);
+      rows.push({
+        id: link.id,
+        label: CHAIN_LABEL[link.id] || link.id,
+        group: "voice",
+        state: using
+          ? "in-use"
+          : ready
+            ? "ready"
+            : /missing|absent|not-installed/.test(link.state)
+              ? "missing"
+              : "blocked",
+        detail: ready ? "Ready on this PC" : link.state.replace(/-/g, " "),
+      });
+    }
+  }
+  if (tts?.hindiLight) {
+    rows.push({
+      id: "hindi-light",
+      label: "Light Hindi voice (optional)",
+      group: "voice",
+      state: tts.hindiLight.ready
+        ? pick.ttsEngine === "hindi-light"
+          ? "in-use"
+          : "ready"
+        : "missing",
+      detail: tts.hindiLight.ready ? "Installed" : "Optional; not installed",
+    });
+  }
+  for (const lane of status.lanes || []) {
+    const detail = lane.state === "ready" ? "Allowed and a key is saved" : lane.why || "Blocked";
+    rows.push({
+      id: `cloud-${lane.id}${lane.stage ? `-${lane.stage}` : ""}`,
+      label: `${lane.label} (cloud)`,
+      group: "cloud",
+      state: lane.state === "ready" ? "ready" : "blocked",
+      detail:
+        lane.unverified === true && !/unverified/.test(detail) ? `${detail} (unverified)` : detail,
+    });
+  }
+  return rows;
+}
+
+/** The slice of `VoiceModeStatus` the rows read (kept structural so this file stays free of the desktop bridge). */
+export type VoiceModeStatusLike = {
+  local?: {
+    stt?: {
+      engine: string;
+      ready: boolean;
+      available: boolean;
+      model: string;
+      hinglishEar: boolean;
+    } | null;
+    tts?: {
+      chain: Array<{ id: string; state: string; role: string }>;
+      hindiLight: { ready: boolean } | null;
+      frontend?: string;
+    } | null;
+  };
+  lanes?: Array<{
+    id: string;
+    label: string;
+    state: "ready" | "blocked";
+    why: string;
+    stage?: "ear" | "speaker";
+    unverified?: boolean;
+  }>;
+};

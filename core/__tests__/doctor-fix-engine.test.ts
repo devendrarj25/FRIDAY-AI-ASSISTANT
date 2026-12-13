@@ -533,6 +533,49 @@ describe("runFixes: outcomes", () => {
     expect(ledger.rows[0]?.why).toMatch(/re-check/);
   });
 
+  describe("exe-packs re-check", () => {
+    const wheel = () =>
+      mkRow("wheelhouse", "exe-packs", { name: "Offline wheelhouse in the Setup EXE" });
+
+    it("settles a row the clean re-check no longer lists (rows only exist while broken)", async () => {
+      const h = harness();
+      h.probe.mockResolvedValue([]);
+      const ledger = await engine.runFixes([wheel()], baseCtx({ repo }), h.deps);
+      expect(ledger.rows[0]?.state).toBe("FIXED");
+      expect(h.calls.length).toBe(1);
+    });
+
+    it("reports FIXED when the row is present and ok after the repair", async () => {
+      const h = harness({
+        after: () => ({ ok: true, found: "every locked wheel is in pack.bin" }),
+      });
+      const ledger = await engine.runFixes([wheel()], baseCtx({ repo }), h.deps);
+      expect(ledger.rows[0]?.state).toBe("FIXED");
+    });
+
+    it("runs the ladder once when the first way fixes it", async () => {
+      const h = harness();
+      h.probe.mockResolvedValue([]);
+      await engine.runFixes([wheel()], baseCtx({ repo }), h.deps);
+      expect(h.calls.filter((c) => c.args.some((a) => /stage-toolchain/.test(a)))).toHaveLength(1);
+    });
+
+    it("still says the re-check crashed when the probe throws", async () => {
+      const h = harness();
+      h.probe.mockRejectedValue(new Error("boom in probe"));
+      const ledger = await engine.runFixes([wheel()], baseCtx({ repo }), h.deps);
+      expect(ledger.rows[0]?.state).toBe("STILL BROKEN");
+      expect(ledger.rows[0]?.why).toMatch(/the re-check crashed: boom in probe/);
+    });
+
+    it("keeps an absent row of another entry STILL BROKEN", async () => {
+      const h = harness();
+      h.probe.mockResolvedValue([mkRow("other", "deps", { ok: true })]);
+      const ledger = await engine.runFixes([mkRow("e", "electron")], baseCtx({ repo }), h.deps);
+      expect(ledger.rows[0]?.state).toBe("STILL BROKEN");
+    });
+  });
+
   it("stops an entry that outlives its limit and says how long it ran", async () => {
     const h = harness({
       spawn: () => ({ status: null, signal: "SIGTERM", timedOut: true, stderrTail: "" }),

@@ -410,3 +410,196 @@ describe("lifecycle owner", () => {
     expect(read("electron/main.cjs")).not.toContain("forcefullyCrashRenderer");
   });
 });
+
+describe("clean exit: nothing of FRIDAY survives the close (fakes only; Windows unverified)", () => {
+  const owner = require_(path.join(root, "electron/app-lifecycle.cjs")) as any;
+
+  function fakeApp() {
+    const calls: string[] = [];
+    return {
+      calls,
+      exit: (code: number) => calls.push(`exit:${code}`),
+      relaunch: (opts?: { args?: string[] }) =>
+        calls.push(`relaunch:${(opts?.args ?? []).join(" ")}`),
+      releaseSingleInstanceLock: () => calls.push("unlock"),
+    };
+  }
+
+  it("hides every window first, before any other step runs", async () => {
+    const app = fakeApp();
+    const seen: string[] = [];
+    const lifecycle = owner.createLifecycle({
+      app,
+      steps: {
+        concealAll: () => seen.push("conceal"),
+        microphone: () => seen.push("microphone"),
+        flush: () => seen.push("flush"),
+        kernel: () => seen.push("kernel"),
+        windows: () => seen.push("windows"),
+        final: () => seen.push("final"),
+      },
+    });
+    await lifecycle.requestShutdown("test");
+    expect(seen[0]).toBe("conceal");
+    expect(seen.indexOf("flush")).toBeLessThan(seen.indexOf("kernel"));
+    expect(seen.indexOf("windows")).toBeGreaterThan(seen.indexOf("kernel"));
+    expect(seen[seen.length - 1]).toBe("final");
+    expect(app.calls).toContain("exit:0");
+  });
+
+  it("runs the independent steps together and gives each its own bound", async () => {
+    const app = fakeApp();
+    const started: string[] = [];
+    const release: Array<() => void> = [];
+    const hold = (name: string) => () => {
+      started.push(name);
+      return new Promise<void>((resolve) => release.push(resolve));
+    };
+    const lifecycle = owner.createLifecycle({
+      app,
+      stepBounds: { kernel: 20, plugins: 20, wake: 20 },
+      steps: { kernel: hold("kernel"), plugins: hold("plugins"), wake: hold("wake") },
+    });
+    const done = lifecycle.requestShutdown("parallel");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    // All three started before any finished: the total is the slowest, not the sum.
+    expect(started.sort()).toEqual(["kernel", "plugins", "wake"]);
+    await done;
+    // None of them was released, yet the shutdown finished: every step is bounded.
+    expect(app.calls).toContain("exit:0");
+    expect(owner.STEP_BOUNDS_MS.kernel).toBeLessThanOrEqual(2500);
+    expect(owner.STEP_BOUNDS_MS.flush).toBeLessThanOrEqual(1500);
+    expect(owner.STEP_BOUNDS_MS.plugins).toBeLessThanOrEqual(1000);
+    expect(owner.STEP_BOUNDS_MS.wake).toBeLessThanOrEqual(1500);
+  });
+
+  it("the exit watchdog ends the own process tree with a detached absolute taskkill when the exit is held up", () => {
+    const timers: Array<{ fn: () => void; ms: number }> = [];
+    const spawned: unknown[][] = [];
+    const lifecycle = owner.createLifecycle({
+      app: fakeApp(),
+      platform: "win32",
+      ownPid: 4321,
+      escalateMs: owner.ESCALATE_MS,
+      env: { SystemRoot: "C:\\Windows" },
+      setTimer: (fn: () => void, ms: number) => (timers.push({ fn, ms }), { unref() {} }),
+      clearTimer: () => {},
+      spawn: (...a: unknown[]) => (spawned.push(a), { on() {}, unref() {} }),
+    });
+    lifecycle.exitNow(0, "test");
+    const watchdog = timers.find((t) => t.ms === owner.ESCALATE_MS);
+    expect(watchdog).toBeTruthy();
+    watchdog!.fn();
+    expect(spawned[0]![0]).toBe("C:\\Windows\\System32\\taskkill.exe");
+    expect(spawned[0]![1]).toEqual(["/PID", "4321", "/T", "/F"]);
+    expect(spawned[0]![2]).toMatchObject({ detached: true, windowsHide: true });
+  });
+
+  it("stopTreeSync finishes the whole-tree stop before it returns, with an absolute taskkill and a bound", () => {
+    const calls: unknown[][] = [];
+    const ok = owner.stopTreeSync(77, {
+      platform: "win32",
+      env: { SystemRoot: "C:\\Windows" },
+      spawnSync: (...a: unknown[]) => (calls.push(a), { status: 0 }),
+    });
+    expect(ok).toBe(true);
+    expect(calls[0]![0]).toBe("C:\\Windows\\System32\\taskkill.exe");
+    expect(calls[0]![1]).toEqual(["/PID", "77", "/T", "/F"]);
+    expect(calls[0]![2]).toMatchObject({ windowsHide: true, timeout: 3000 });
+    // A missing taskkill is reported, never thrown, and an owner runtime is never touched.
+    expect(
+      owner.stopTreeSync(77, {
+        platform: "win32",
+        spawnSync: () => ({ error: new Error("ENOENT") }),
+      }),
+    ).toBe(false);
+    expect(owner.stopTreeSync(77, { platform: "win32", command: "ollama serve" })).toBe(false);
+  });
+
+  it("the async kill listens for the child's error event", () => {
+    const handlers: string[] = [];
+    owner.killProcessTree(5, {
+      platform: "win32",
+      spawn: () => ({ on: (name: string) => handlers.push(name), unref() {} }),
+    });
+    expect(handlers).toContain("error");
+  });
+
+  it("a child that starts during the quit is ended, not registered", () => {
+    owner.setQuitting(true);
+    try {
+      const killed: number[] = [];
+      expect(
+        owner.trackOwned("kernel", { pid: 91 }, "python kernel/main.py", {
+          kill: (p: number) => killed.push(p),
+        }),
+      ).toBe(false);
+      expect(killed).toEqual([91]);
+      // The owner's own runtime is still left alone.
+      expect(
+        owner.trackOwned("runner", { pid: 92 }, "ollama serve", {
+          kill: (p: number) => killed.push(p),
+        }),
+      ).toBe(false);
+      expect(killed).toEqual([91]);
+    } finally {
+      owner.setQuitting(false);
+    }
+  });
+
+  it("a launch that arrives while FRIDAY closes starts FRIDAY again after the exit", async () => {
+    const app = fakeApp();
+    let release: () => void = () => {};
+    const lifecycle = owner.createLifecycle({
+      app,
+      relaunchArgs: () => ["--friday-restart=1"],
+      steps: { kernel: () => new Promise<void>((resolve) => (release = resolve)) },
+    });
+    expect(lifecycle.relaunchAfterExit()).toBe(false); // nothing is closing yet
+    const closing = lifecycle.requestShutdown("close");
+    expect(lifecycle.relaunchAfterExit()).toBe(true);
+    release();
+    await closing;
+    expect(app.calls.filter((c) => c.startsWith("relaunch"))).toEqual([
+      "relaunch:--friday-restart=1",
+    ]);
+    expect(app.calls.indexOf("relaunch:--friday-restart=1")).toBeLessThan(
+      app.calls.indexOf("exit:0"),
+    );
+  });
+
+  it("an instance record is identity-checked: a reused pid is not another FRIDAY", () => {
+    const record = { pid: 555, image: "FRIDAY.exe", startedMs: 1_700_000_000_000 };
+    const ticks = (ms: number) => String(ms * 10000 + 621355968000000000);
+    const live = (image: string, ms: number) => () => ({ image, startTime: ticks(ms) });
+    const base = { alive: () => true, platform: "win32" };
+    expect(
+      owner.ownerRecordLive(record, { ...base, inspect: live("FRIDAY", 1_700_000_001_000) }),
+    ).toBe(true);
+    expect(
+      owner.ownerRecordLive(record, { ...base, inspect: live("chrome", 1_700_000_001_000) }),
+    ).toBe(false);
+    expect(
+      owner.ownerRecordLive(record, { ...base, inspect: live("FRIDAY", 1_800_000_000_000) }),
+    ).toBe(false);
+    expect(owner.ownerRecordLive(record, { ...base, inspect: () => null })).toBe(false);
+    expect(owner.ownerRecordLive(record, { ...base, inspect: () => undefined })).toBe(true);
+    expect(owner.ownerRecordLive(record, { alive: () => false })).toBe(false);
+    expect(owner.ownerRecordLive({ pid: process.pid }, base)).toBe(false);
+  });
+
+  it("a normal exit removes the instance record", () => {
+    const file = path.join(
+      fs.mkdtempSync(path.join(require_("node:os").tmpdir(), "friday-rec-")),
+      "lifecycle.json",
+    );
+    expect(owner.writeOwnerPid(file, 1234, { state: "READY" })).toBe(true);
+    const record = JSON.parse(fs.readFileSync(file, "utf8"));
+    expect(record).toMatchObject({ pid: 1234, state: "READY" });
+    expect(typeof record.image).toBe("string");
+    expect(typeof record.startedMs).toBe("number");
+    expect(owner.clearOwnerPid(file)).toBe(true);
+    expect(fs.existsSync(file)).toBe(false);
+    fs.rmSync(path.dirname(file), { recursive: true, force: true });
+  });
+});

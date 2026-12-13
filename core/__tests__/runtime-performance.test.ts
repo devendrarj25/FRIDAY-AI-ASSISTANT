@@ -71,7 +71,7 @@ describe("the fast graphics card", () => {
       env: {},
     });
     expect(out.changed).toBe(true);
-    expect(reg.calls[0]).toEqual(["query", gpu.KEY, "/v", exe]);
+    expect(reg.calls[0]).toEqual(["query", gpu.KEY]);
     expect(reg.calls[1]).toEqual([
       "add",
       gpu.KEY,
@@ -123,7 +123,8 @@ describe("the fast graphics card", () => {
     // Never a start-up task any more: Windows' setting changes only when the owner presses the Fix.
     expect(main).not.toContain('id: "gpu-preference",\n    phase');
     expect(main).toContain('String(id) === "gpu-preference"');
-    expect(main).toContain("ensureHighPerformance(gpuPreferenceArgs())");
+    expect(main).toContain("ensureHighPerformance({");
+    expect(main).toContain("...gpuPreferenceArgs(),");
     expect(main).toContain("gpuPreferenceDoctorRow()");
     for (const sw of [
       "disable-renderer-backgrounding",

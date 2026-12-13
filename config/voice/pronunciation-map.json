@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "about": "The one pronunciation map. The renderer (text-normalizer.ts) and the kernel (voice_text_frontend.py) read this file; the owner's own entries are layered on top and win. Applied before Lekhani, whole words, case sensitive, longest first.",
+  "limits": {
+    "maxEntries": 100,
+    "writtenChars": 40,
+    "spokenChars": 80
+  },
+  "builtin": {
+    "FRIDAY": "Friday",
+    "OK": "okay",
+    "AI": "A I",
+    "PDF": "P D F",
+    "GST": "G S T",
+    "PAN": "pan",
+    "UPI": "U P I",
+    "OTP": "O T P",
+    "API": "A P I",
+    "URL": "U R L",
+    "USB": "U S B",
+    "PC": "P C",
+    "CPU": "C P U",
+    "GPU": "G P U",
+    "RAM": "ram",
+    "Wi": "Wi",
+    "Excel": "Excel"
+  }
+}

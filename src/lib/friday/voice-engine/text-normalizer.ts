@@ -8,6 +8,7 @@
  * Pure text in, text out: no network, no clock. The Hindi number words are the standard forms written from
  * knowledge, not heard through a voice here; the owner should listen and correct entries through the dictionary.
  */
+import pronunciationMap from "../../../../config/voice/pronunciation-map.json" with { type: "json" };
 import { dominantLang, segment, type SpeechLang } from "./language-segmenter";
 import { keepForSpeech, maskDeliveryTags, stripDeliveryTags } from "./delivery-tags";
 import { maskInlineCode, prepareSpeechText, type SpeechPrepOptions } from "./speech-prep";
@@ -440,26 +441,8 @@ export function spellNumbers(span: string, lang: SpeechLang): string {
   return line;
 }
 
-/** Built-in pronunciations. Whole words, case sensitive. The owner's entries win. */
-export const BUILTIN_PRONUNCIATIONS: Record<string, string> = {
-  FRIDAY: "Friday",
-  OK: "okay",
-  AI: "A I",
-  PDF: "P D F",
-  GST: "G S T",
-  PAN: "pan",
-  UPI: "U P I",
-  OTP: "O T P",
-  API: "A P I",
-  URL: "U R L",
-  USB: "U S B",
-  PC: "P C",
-  CPU: "C P U",
-  GPU: "G P U",
-  RAM: "ram",
-  Wi: "Wi",
-  Excel: "Excel",
-};
+/** Built-in pronunciations from the one shared map (`config/voice/pronunciation-map.json`; the kernel reads the same file). Whole words, case sensitive. The owner's entries win. */
+export const BUILTIN_PRONUNCIATIONS: Record<string, string> = pronunciationMap.builtin;
 
 const escapeRe = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -541,7 +524,7 @@ export function prepareForSpeech(
   return tags ? tags.restore(restored) : restored;
 }
 
-const MAX_PRONUNCIATIONS = 100;
+const MAX_PRONUNCIATIONS = pronunciationMap.limits.maxEntries;
 
 /** Owner entries made safe: short strings only, a bounded count, no empty or identical pairs. */
 export function sanitizePronunciations(input: unknown): Record<string, string> {
@@ -551,7 +534,14 @@ export function sanitizePronunciations(input: unknown): Record<string, string> {
     if (Object.keys(out).length >= MAX_PRONUNCIATIONS) break;
     const key = written.trim();
     const value = typeof said === "string" ? said.trim() : "";
-    if (!key || !value || key.length > 40 || value.length > 80 || key === value) continue;
+    if (
+      !key ||
+      !value ||
+      key.length > pronunciationMap.limits.writtenChars ||
+      value.length > pronunciationMap.limits.spokenChars ||
+      key === value
+    )
+      continue;
     out[key] = value;
   }
   return out;

@@ -777,6 +777,33 @@ function isProgramPath(target) {
   return contract.isProgramPath(relative);
 }
 
+/**
+ * The FRIDAY folder an installed app belongs to, read from where the program itself runs: <root>\App\FRIDAY.exe (TestApp
+ * for FRIDAY Test) with the folder's own data beside it (a data folder or root.json). "" when the program is not in
+ * such a folder (portable, development, a program folder with nothing beside it). Windows only; never reads a pointer.
+ * `exists(path)` is injectable so the check runs on any machine.
+ */
+function ownRoot({ execPath = process.execPath, platform = process.platform, exists } = {}) {
+  if (platform !== "win32" || !execPath) return "";
+  const win = path.win32;
+  const appDir = win.dirname(win.normalize(String(execPath)));
+  if (!/^(?:App|TestApp)$/i.test(win.basename(appDir))) return "";
+  const parent = win.dirname(appDir).replace(/\\+$/, "");
+  if (parent.length < 4) return "";
+  const has = exists || ((target) => fs.existsSync(target));
+  const marks = ["root.json", "database", "config", "memory", "models"];
+  return marks.some((name) => has(win.join(parent, name))) ? parent : "";
+}
+
+/** True when two Windows folder spellings name the same folder (case and a trailing backslash aside). */
+function sameFolder(a, b) {
+  const norm = (value) =>
+    String(value || "")
+      .replace(/[\\/]+$/, "")
+      .toLowerCase();
+  return Boolean(a) && Boolean(b) && norm(a) === norm(b);
+}
+
 const databaseFile = () => file("database", "friday.sqlite3");
 const vectorsDir = () => file("memory", "vectors");
 const logFile = () => file("logs", "main.log");
@@ -853,7 +880,7 @@ function checkoutGuard(dir) {
   return {
     checkout: true,
     message:
-      "This FRIDAY folder is the source checkout. Choose a separate folder such as D:\\FRIDAY or %USERPROFILE%\\FRIDAY. Copy my data copies, checks, and switches. The checkout is not deleted.",
+      "This FRIDAY folder is the source checkout. Choose a separate folder such as D:\\FRIDAY-AI-ASSISTANT or %USERPROFILE%\\FRIDAY-AI-ASSISTANT. Copy my data copies, checks, and switches. The checkout is not deleted.",
   };
 }
 
@@ -1032,6 +1059,8 @@ module.exports = {
   copyVerified,
   programDir,
   isProgramPath,
+  ownRoot,
+  sameFolder,
   migrateLegacy,
   restoreCheckoutCollisions,
   resolveKernelSource,

@@ -60,7 +60,8 @@ describe("speech sizes on disk are used before anything is fetched", () => {
     const stt = read("electron/stt.cjs");
     expect(stt).toContain("async function chooseWeights(wanted, onEvent)");
     expect(stt).toContain("const prepared = await chooseWeights(wanted, onEvent);");
-    expect(stt).toContain("void fetchInBackground(wanted);");
+    // Only a size the owner asked for is fetched behind the one that is installed; Auto never downloads on its own.
+    expect(stt).toContain("if (askedSizes.has(wanted)) void fetchInBackground(wanted);");
     expect(stt).toContain("FETCH_RETRY_MS");
     expect(stt).toContain(
       'voiceInstall.bootModel({ requested: explicit || "auto", ...cachedSizes() })',

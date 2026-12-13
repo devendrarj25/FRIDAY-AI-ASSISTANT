@@ -1,6 +1,7 @@
 import {
   ClipboardCopy,
   Download,
+  Loader2,
   Mic,
   RefreshCw,
   RotateCcw,
@@ -16,6 +17,8 @@ import { heardQualityLine, speechModelHint } from "@/lib/friday/asr-bias";
 import { wakeEngineDoctorRow } from "@/lib/friday/wake-engine";
 import { preferences } from "@/lib/friday/preferences";
 import { models } from "@/lib/friday/models-engine";
+import { healFault } from "@/lib/friday/voice-heal";
+import { faultIsFixable } from "@/lib/friday/voice-readiness";
 import { hearingCounters, hearingCountersLine } from "@/lib/friday/voice-hearing";
 import {
   figureLine,
@@ -82,7 +85,8 @@ export function VoiceDiagnostics({ voice }: { voice: AssistantModeState }) {
   const [micBusy, setMicBusy] = useState(false);
   const [speakBusy, setSpeakBusy] = useState(false);
   const [micLine, setMicLine] = useState("");
-  const [speakLine, setSpeakLine] = useState("");
+  const [speakLines, setSpeakLines] = useState<string[]>([]);
+  const [speakError, setSpeakError] = useState("");
   const [micLevel, setMicLevel] = useState(0);
   const micLevelRef = useRef(0);
   const [keepWav, setKeepWav] = useState(keepUtteranceWavs);
@@ -393,10 +397,15 @@ export function VoiceDiagnostics({ voice }: { voice: AssistantModeState }) {
           className="text-accent"
           onClick={() => {
             setSpeakBusy(true);
-            setSpeakLine("Speaking…");
+            setSpeakError("");
+            setSpeakLines(["Speaking the Roman Hinglish, Devanagari and English lines…"]);
             void assistantMode
               .speakTest()
-              .then((result) => setSpeakLine(result.detail))
+              .then((result) => setSpeakLines(result.lines))
+              .catch((error: unknown) => {
+                setSpeakLines([]);
+                setSpeakError(String((error as Error)?.message || error).slice(0, 120));
+              })
               .finally(() => setSpeakBusy(false));
           }}
           disabled={speakBusy}
@@ -472,10 +481,18 @@ export function VoiceDiagnostics({ voice }: { voice: AssistantModeState }) {
           <RefreshCw className="size-3" aria-hidden="true" />
           Recheck wake engine
         </Button>
-        <Button type="button" variant="ghost" size="sm" onClick={() => assistantMode.fixVoice()}>
-          <Wrench className="size-3" aria-hidden="true" />
-          Fix voice
-        </Button>
+        {/* Fix voice shows only while a real, fixable defect is on record; a clean voice has nothing to fix. */}
+        {voice.repair.running ? (
+          <Button type="button" variant="ghost" size="sm" disabled aria-busy="true">
+            <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+            Fixing {voice.repair.step || "voice"}
+          </Button>
+        ) : voice.repair.fixable || (voice.error && faultIsFixable(healFault(voice.error))) ? (
+          <Button type="button" variant="ghost" size="sm" onClick={() => assistantMode.fixVoice()}>
+            <Wrench className="size-3" aria-hidden="true" />
+            Fix voice
+          </Button>
+        ) : null}
         <Button
           type="button"
           variant="ghost"
@@ -516,7 +533,40 @@ export function VoiceDiagnostics({ voice }: { voice: AssistantModeState }) {
         <p className="mt-1 text-meta-sm text-foreground/80">mic level {micLevel.toFixed(3)}</p>
       ) : null}
       {micLine ? <p className="mt-1 text-meta-sm text-foreground/80">{micLine}</p> : null}
-      {speakLine ? <p className="mt-1 text-meta-sm text-foreground/80">{speakLine}</p> : null}
+      {speakLines.length ? (
+        <ul aria-label="Voice test result" className="mt-1 space-y-0.5">
+          {speakLines.map((line) => (
+            <li key={line} className="text-meta-sm text-foreground/80">
+              {line}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {speakError ? (
+        <p role="alert" className="mt-1 flex items-center gap-2 text-meta-sm text-destructive">
+          Voice test failed: {speakError}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="text-accent"
+            onClick={() => {
+              setSpeakError("");
+              setSpeakBusy(true);
+              void assistantMode
+                .speakTest()
+                .then((result) => setSpeakLines(result.lines))
+                .catch((error: unknown) =>
+                  setSpeakError(String((error as Error)?.message || error).slice(0, 120)),
+                )
+                .finally(() => setSpeakBusy(false));
+            }}
+          >
+            <RefreshCw className="size-3" aria-hidden="true" />
+            Retry
+          </Button>
+        </p>
+      ) : null}
       {checks.length ? (
         <ul className="mt-1 space-y-0.5">
           {checks.map((check) => (
@@ -527,7 +577,13 @@ export function VoiceDiagnostics({ voice }: { voice: AssistantModeState }) {
                   check.optional || check.ok ? "text-accent" : "text-destructive",
                 )}
               >
-                {check.optional ? "optional" : check.ok ? "pass" : "fail"}
+                {check.optional
+                  ? check.ok
+                    ? "optional"
+                    : "Optional extra"
+                  : check.ok
+                    ? "pass"
+                    : "fail"}
               </span>
               <span className="min-w-0 text-meta-sm text-muted-foreground">
                 {check.label} — {check.detail}

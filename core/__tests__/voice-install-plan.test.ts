@@ -296,10 +296,12 @@ describe("setup uses the plan (prefetch-models.cjs)", () => {
       },
     });
     expect(rows.every((row) => row.ok)).toBe(true);
-    // The plan's ear, its lite fallback and the rest of the plan; base is not part of this PC's plan.
+    // The plan's ear (the one size Auto picks) and the rest of the plan; the spare sizes (tiny) are named, not fetched;
+    // base is not part of this PC's plan.
     expect(fetched).toEqual(
-      expect.arrayContaining(["small", "tiny", "hindi-ear", "hindi-punct", "supertonic-3"]),
+      expect.arrayContaining(["small", "hindi-ear", "hindi-punct", "supertonic-3"]),
     );
+    expect(fetched).not.toContain("tiny");
     expect(fetched).not.toContain("base");
     expect(fetched).not.toContain("medium");
     expect(fetched).not.toContain("large-v3");

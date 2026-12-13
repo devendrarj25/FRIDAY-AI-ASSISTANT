@@ -39,6 +39,8 @@
  * Opt out: FRIDAY_PREFETCH=0 skips all of it, FRIDAY_PREFETCH_CHAT=0 skips the
  * local chat model only, FRIDAY_PREFETCH_TTS=0 the offline voice, FRIDAY_PREFETCH_ESPEAK=0 the phonemiser
  * data of the Kokoro voice (GPL data, optional),
+ * FRIDAY_PREFETCH_STT_FALLBACKS=1 also fetches the plan's spare speech sizes (tiny, small beside a GPU-sized ear); by default setup
+ * fetches only the size Auto picks on this PC (`autoSttSize`, the voice plan's budget, the one the app resolves),
  * FRIDAY_PREFETCH_STT_LITE=0 the tiny size, FRIDAY_PREFETCH_STT_LARGE=0 the medium and large-v3 sizes,
  * FRIDAY_PREFETCH_STT_MAX=0 only large-v3, FRIDAY_PREFETCH_MOONSHINE=0 the English streaming speech,
  * FRIDAY_PREFETCH_OLLAMA=0 the Ollama install and the chat pulls. The large-v3-turbo speech size is not part of
@@ -584,6 +586,20 @@ function prefetchPlan(root, env = process.env, platform = process.platform, have
       job.optional = true;
       if (!extras || job.explicit || job.skipReason) continue;
       const extra = extras.get(job.id);
+      // Setup and the app agree on ONE speech size: the one Auto picks on this PC (the plan's budget). The plan's spare
+      // sizes (the lite fallback, small beside a GPU-sized ear) are not fetched unless the owner opts in; the app
+      // uses any installed size (nearestInstalled) and fetches the Auto size itself when it is missing.
+      if (
+        extra &&
+        extra.state !== "skipped" &&
+        ear &&
+        job.id.slice(4) !== ear &&
+        !optedIn(env, "FRIDAY_PREFETCH_STT_FALLBACKS")
+      ) {
+        job.skipReason = `the speech size Auto picks on this PC is ${ear}; ${job.id.slice(4)} is a spare (FRIDAY_PREFETCH_STT_FALLBACKS=1 fetches spares, or install it from the Models page)`;
+        job.skippedByPlan = true;
+        continue;
+      }
       if (!extra)
         job.skipReason = `not in this PC's voice plan${ear ? ` (the speech size here is ${ear})` : ""}: install ${job.id.slice(4)} from the Models page if you want it`;
       else if (extra.state === "skipped") job.skipReason = extra.reason;
@@ -592,6 +608,11 @@ function prefetchPlan(root, env = process.env, platform = process.platform, have
     }
   }
   return jobs;
+}
+
+/** The speech size Auto picks on this PC: the voice plan's budget, the same one the app resolves. "" without a plan. */
+function autoSttSize(plan) {
+  return String(plan?.budget?.sttSize || "");
 }
 
 /**
@@ -7027,6 +7048,7 @@ module.exports = {
   EMBED_MODEL,
   CORE_REPAIR,
   STT_SIZES,
+  autoSttSize,
   strict,
   failureReport,
   recordRowNotices,

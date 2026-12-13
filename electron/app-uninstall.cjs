@@ -6,7 +6,12 @@
  * the ownership marks it reads itself (installer/build/installer.nsh), what its two modes remove.
  *
  *   keep   `/S`              program only; data, installations, downloads and the pointer stay, a reinstall continues there.
- *   erase  `/S /DELETEDATA`  the WHOLE folder when FRIDAY made it, the named data folders of an adopted folder or a checkout.
+ *   erase  `/S /DELETEDATA` the WHOLE folder when FRIDAY made it (OwnedRoot), else the named data folders of a folder FRIDAY cannot prove.
+ *          `/S /DELETEDATA /DELETEROOT` the WHOLE folder of a PROVEN install: Setup adopted the folder (AdoptedRoot) and put its own
+ *          files in it first, so the folder is never "empty" and never marked, yet it is FRIDAY's install folder (the pointer,
+ *          the registry record and the parent of App are one folder). The confirmation below names it, and the uninstaller
+ *          proves it again from the registry before it deletes anything: a folder that is a drive, a shell folder, or reached
+ *          through a link is refused there. A source checkout keeps its code (only its data goes) on this silent route.
  *
  * The uninstaller refuses to run (exit code 2, nothing removed) while FRIDAY is open, so FRIDAY asks once in a native
  * dialog, then a hidden helper waits for this process to exit and starts it. The path and the switches travel in the
@@ -40,6 +45,9 @@ function describe(deps = {}) {
     appDir: "",
     root: "",
     owned: false,
+    proven: false,
+    wholeFolder: false,
+    source: false,
     eraseAvailable: false,
   };
   if (platform !== "win32")
@@ -80,6 +88,13 @@ function describe(deps = {}) {
   const workspace = read(PRODUCT_KEY, "WorkspacePath");
   const ownedMark = read(PRODUCT_KEY, "OwnedRoot");
   const owned = product === "FRIDAY" && same(ownedMark, workspace) && same(workspace, root);
+  // Proven by Setup's own record: the adoption mark names the pointer's folder, which is the parent of App.
+  const proven =
+    product === "FRIDAY" &&
+    !owned &&
+    same(workspace, root) &&
+    same(read(PRODUCT_KEY, "AdoptedRoot"), root);
+  const source = exists(path.win32.join(root, "scripts", "build-windows.cmd"));
   return {
     supported: true,
     product,
@@ -87,6 +102,9 @@ function describe(deps = {}) {
     appDir,
     root,
     owned,
+    proven,
+    wholeFolder: owned || proven,
+    source,
     eraseAvailable: product === "FRIDAY",
   };
 }
@@ -94,9 +112,14 @@ function describe(deps = {}) {
 /** The native confirmation for one mode: what the uninstaller will remove, said as plainly as the uninstaller says it. */
 function confirmation(info, mode) {
   if (mode === "erase") {
-    const what = info.owned
-      ? `The WHOLE folder ${info.root} goes, with everything in it: chats, memory, settings, credentials, models, runtimes, voices, downloads, installations and any file of yours inside it.`
-      : `FRIDAY's own data folders in ${info.root} go (only the ones FRIDAY added). The folder and your other files stay.`;
+    let what = `FRIDAY's own data folders in ${info.root} go (only the ones FRIDAY added). The folder and your other files stay.`;
+    if (info.owned || info.proven) {
+      what = `The WHOLE folder ${info.root} goes, with everything in it: chats, memory, settings, credentials, models, runtimes, voices, downloads, installations and any file of yours inside it.`;
+      if (info.proven && info.source)
+        what = `FRIDAY's own data in ${info.root} goes (chats, memory, settings, credentials, models, runtimes, voices). This folder is a source checkout: your source code, Git history and build output stay.`;
+      else if (info.proven)
+        what += ` FRIDAY made some of what is in it (setup and build output) and not everything: it stops every program using the folder first, then removes it, and keeps retrying after it closes until the folder is gone.`;
+    }
     return {
       message: "Uninstall FRIDAY and erase all data?",
       detail: `${what}\n\nFRIDAY closes first. This cannot be undone.`,
@@ -129,9 +152,16 @@ function launchPlan(
     "v1.0",
     "powershell.exe",
   );
+  // FRIDAY's whole process tree must be gone before the uninstaller starts, not only this window's process: the kernel, a
+  // model server or a tray helper outlives it for a moment and would make the uninstaller stop and ask. The tree is every
+  // program running from the program folder; the wait is bounded, and the uninstaller stops what is still left.
   const script =
     "Set-Location -LiteralPath $env:TEMP; " +
     "try { Wait-Process -Id ([int]$env:FRIDAY_UNINSTALL_PID) -Timeout 90 -ErrorAction SilentlyContinue } catch { }; " +
+    "$prefix = $env:FRIDAY_UNINSTALL_APPDIR + [char]92; " +
+    "for ($n = 0; $n -lt 60; $n++) { " +
+    "$left = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessId -ne $PID -and $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) }); " +
+    "if ($left.Count -eq 0) { break }; Start-Sleep -Seconds 1 }; " +
     "Start-Sleep -Seconds 2; " +
     "Start-Process -FilePath $env:FRIDAY_UNINSTALL_EXE -ArgumentList $env:FRIDAY_UNINSTALL_ARGS";
   return {
@@ -153,7 +183,9 @@ function launchPlan(
       env: {
         ...process.env,
         FRIDAY_UNINSTALL_EXE: info.uninstaller,
-        FRIDAY_UNINSTALL_ARGS: mode === "erase" ? "/S /DELETEDATA" : "/S",
+        FRIDAY_UNINSTALL_ARGS:
+          mode === "erase" ? (info.proven ? "/S /DELETEDATA /DELETEROOT" : "/S /DELETEDATA") : "/S",
+        FRIDAY_UNINSTALL_APPDIR: info.appDir,
         FRIDAY_UNINSTALL_PID: String(pid),
       },
     },
@@ -189,7 +221,14 @@ async function run(mode, deps = {}) {
     return { ok: false, error: `The uninstaller could not be started: ${e?.message || e}` };
   }
   deps.shutdown?.();
-  return { ok: true, launched: true, mode, root: info.root, owned: info.owned };
+  return {
+    ok: true,
+    launched: true,
+    mode,
+    root: info.root,
+    owned: info.owned,
+    wholeFolder: info.wholeFolder,
+  };
 }
 
 module.exports = { describe, confirmation, launchPlan, run, MODES };

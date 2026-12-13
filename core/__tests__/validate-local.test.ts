@@ -129,7 +129,13 @@ describe("validate:local is the no-Actions orchestrator", () => {
     const ids = local
       .buildPlan({ platform: "linux", pack: false, version: "1.0.0.2" })
       .map((step) => step.id);
-    expect(ids.slice(0, 4)).toEqual(["heal-check", "typecheck", "docs", "version"]);
+    expect(ids.slice(0, 5)).toEqual([
+      "main-contained",
+      "heal-check",
+      "typecheck",
+      "docs",
+      "version",
+    ]);
     expect(ids).toContain("test-fast");
     expect(ids).not.toContain("test");
     expect(ids.indexOf("typecheck")).toBeLessThan(ids.indexOf("test-fast"));

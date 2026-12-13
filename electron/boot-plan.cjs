@@ -16,7 +16,10 @@
  */
 "use strict";
 
-/** Stage ids, in the order they usually finish. `weight` shares the progress bar; `needsWorkspace` stages are
+/**
+ * Every stage ends in one of four honest states: done (`ok`), `warn`, `missing`, or `skipped` (it was not needed or runs
+ * on demand, with the reason as its detail). Nothing is "done" before the work it names has answered.
+ * Stage ids, in the order they usually finish. `weight` shares the progress bar; `needsWorkspace` stages are
  *  skipped when the owner has not chosen a FRIDAY folder yet; `background` stages carry on after "FRIDAY ready". */
 const STAGES = [
   { id: "install", label: "Detecting installation", weight: 1, match: /^Detecting installation/ },
@@ -44,7 +47,8 @@ const STAGES = [
     label: "Scanning folders",
     weight: 2,
     needsWorkspace: true,
-    match: /^(Scanning folders|Rebuilding registry)/,
+    // Only the folder scan finishes this stage ("Rebuilding registry" is a detail line of it): it is done when the scan is.
+    match: /^Scanning folders/,
   },
   {
     id: "capabilities",

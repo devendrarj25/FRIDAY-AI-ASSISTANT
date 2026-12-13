@@ -30,7 +30,7 @@
     "scripts/update-policy.cjs": "36afc4a1f1c1d98845d2cb0195b4f5d43c7b90e673a9d2bd0e5cd2199327a1cb",
     "scripts/update-root-archive.cjs": "72e2f7d07f4381475ef160f6af6ec6814edc788f68d28c6053735c807fc3bbd9",
     "scripts/update-root-snapshots.cjs": "c42083a40c90adcd21f56a26dbce03ac0a5bc349db474c221def4c7b08a68af0",
-    "scripts/update-root.cjs": "7319712b25c9f4c7d856ff4b09536c03dca1447051ae88bab624515b6c66160a",
+    "scripts/update-root.cjs": "8404f01bd4e380dad62fe3df54300d0dc175caf1d744469b3cc930309feda463",
     "scripts/update-root.cmd": "3aa69b046643f4cf5574a1ff873760cd44bf9b766d40c854d77a101649d9fdf1",
     "scripts/win-spawn.cjs": "34c7c7f5dbc5e8bd4e9748df2469ad74e56d8904e0a5a79d887b6ebaf8b5e0ad",
     "scripts/workflow-lock.cjs": "f769127ce2ccb9a596a0a52bd00884db1f7f4d7598fde71b0196f7e1f1262daf"

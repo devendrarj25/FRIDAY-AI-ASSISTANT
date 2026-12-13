@@ -11,7 +11,7 @@
  * (and the vendor's own mirrors), over the app's one verified downloader.
  */
 const { execFile, execFileSync, spawn } = require("child_process");
-const { killProcessTree } = require("./app-lifecycle.cjs");
+const { killProcessTree, trackOwned, isQuitting } = require("./app-lifecycle.cjs");
 const os = require("os");
 const path = require("path");
 const fs = require("fs");
@@ -4049,11 +4049,16 @@ function childEnv(cmd, base = process.env) {
 }
 
 function spawnCommand(cmd, args) {
+  // Nothing is installed inside an app that is closing, and an installer FRIDAY started is tracked so closing her
+  // ends it (the callers already catch a throw from here).
+  if (isQuitting()) throw new Error("FRIDAY is closing");
   const { loadWinSpawn } = require("./load-win-spawn.cjs");
-  return loadWinSpawn(__dirname).spawnChild(cmd, args || [], {
+  const child = loadWinSpawn(__dirname).spawnChild(cmd, args || [], {
     stdio: ["ignore", "pipe", "pipe"],
     env: childEnv(cmd),
   });
+  trackOwned("installer", child, cmd);
+  return child;
 }
 
 function elevatedCommand(cmd, args) {

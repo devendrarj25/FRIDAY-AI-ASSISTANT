@@ -15,7 +15,7 @@
  *     every start, and it never blocks or crashes start-up.
  */
 const fs = require("node:fs");
-const { stopChild } = require("./app-lifecycle.cjs");
+const { stopChild, trackOwned, isQuitting } = require("./app-lifecycle.cjs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
@@ -93,9 +93,16 @@ function runPip(exe, args, { timeoutMs = PIP_TIMEOUT_MS } = {}) {
       resolve({ code, out: out.slice(-4000) });
     };
     let child;
+    // Nothing is started inside an app that is closing: pip would outlive her and hold the FRIDAY folder.
+    if (isQuitting()) {
+      resolve({ code: -3, out: "FRIDAY is closing" });
+      return;
+    }
     try {
       child = spawn(exe, args, {
         windowsHide: true,
+        // Never the program folder or a Portable extraction: a helper that stands there blocks deleting it.
+        cwd: require("node:os").tmpdir(),
         env: { ...process.env, PIP_DISABLE_PIP_VERSION_CHECK: "1", PYTHONIOENCODING: "utf-8" },
       });
     } catch (error) {
@@ -103,6 +110,7 @@ function runPip(exe, args, { timeoutMs = PIP_TIMEOUT_MS } = {}) {
       resolve({ code: -1, out });
       return;
     }
+    trackOwned("installer", child, exe);
     const timer = setTimeout(() => {
       out += "\npip timed out";
       try {

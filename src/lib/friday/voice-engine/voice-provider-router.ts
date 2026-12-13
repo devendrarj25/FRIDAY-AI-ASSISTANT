@@ -13,6 +13,8 @@
  * `verified: false` is listed but only chosen when the owner has allowed it by name.
  */
 
+import { modeGates, type EngineMode } from "./voice-mode";
+
 export type Need = "text" | "stream-text" | "stt" | "tts" | "realtime-audio";
 
 /**
@@ -197,6 +199,76 @@ export const PROVIDERS: ProviderCaps[] = [
       codemixMode: "none",
     },
   },
+  {
+    id: "groq",
+    label: "Groq Whisper",
+    kind: "cloud",
+    needs: ["stt"],
+    hindi: true,
+    hinglish: false,
+    functionCalling: false,
+    interruption: false,
+    freeTier: "unknown",
+    verified: false,
+    note: "Research 2026-12-13, unverified: batch OpenAI-compatible speech to text. The console page shows free-tier limits but the plan mapping is unclear, so there is no free-allowance proof recorded and the lane is treated like a paid one. The script of Hinglish output is unpredictable: it sits behind Sarvam and Azure, and the script policy runs after it.",
+    lane: { costProof: "none", trainsOnData: "unknown", region: "unknown", codemixMode: "none" },
+  },
+  {
+    id: "google-chirp",
+    label: "Google Chirp 3 HD",
+    kind: "cloud",
+    needs: ["tts"],
+    hindi: true,
+    hinglish: false,
+    functionCalling: false,
+    interruption: false,
+    freeTier: "unknown",
+    verified: false,
+    note: "Research 2026-12-13, unverified: hi-IN streaming voices need a Cloud project (the most setup of any lane) and no SSML in streaming. Free-tier amounts were not read. No connection is built here yet; hidden until proven.",
+    lane: { costProof: "none", trainsOnData: "unknown", region: "unknown", codemixMode: "none" },
+  },
+  {
+    id: "deepgram",
+    label: "Deepgram Nova-3",
+    kind: "cloud",
+    needs: ["stt"],
+    hindi: true,
+    hinglish: false,
+    functionCalling: false,
+    interruption: false,
+    freeTier: "unknown",
+    verified: false,
+    note: "Research 2026-12-13, unverified: Hindi streaming speech to text; the only allowance is a one-time credit, which is not a free allowance. Its Aura voices have no Hindi (rejected). No connection is built here yet; hidden until proven.",
+    lane: { costProof: "none", trainsOnData: "unknown", region: "unknown", codemixMode: "none" },
+  },
+  {
+    id: "elevenlabs",
+    label: "ElevenLabs",
+    kind: "cloud",
+    needs: ["stt", "tts"],
+    hindi: true,
+    hinglish: false,
+    functionCalling: false,
+    interruption: false,
+    freeTier: "unknown",
+    verified: false,
+    note: "Research 2026-12-13, unverified: Scribe and voices run on plan credits, not a free API allowance. No connection is built here yet; hidden until proven.",
+    lane: { costProof: "none", trainsOnData: "unknown", region: "unknown", codemixMode: "none" },
+  },
+  {
+    id: "cloudflare",
+    label: "Cloudflare Workers AI Whisper",
+    kind: "cloud",
+    needs: ["stt"],
+    hindi: true,
+    hinglish: false,
+    functionCalling: false,
+    interruption: false,
+    freeTier: "unknown",
+    verified: false,
+    note: "Research 2026-12-13, unverified: a daily free allowance is stated for Workers AI but a call needs an account id as well as a token, and its voices have no Hindi (rejected). No connection is built here yet; hidden until proven.",
+    lane: { costProof: "none", trainsOnData: "unknown", region: "unknown", codemixMode: "none" },
+  },
 ];
 
 export type VoiceCloudSettings = {
@@ -213,6 +285,8 @@ export type VoiceCloudSettings = {
   spendLimitUsd: number;
   paidAllowed: boolean;
   paidApproved: boolean;
+  /** The owner's voice mode (voice-mode.ts). Absent reads `auto`, the order this router always had. */
+  mode?: EngineMode;
 };
 
 export const DEFAULT_CLOUD_SETTINGS: VoiceCloudSettings = {
@@ -297,6 +371,8 @@ export type RouteRequest = {
   audioMinutes?: number;
   needHindi?: boolean;
   needInterruption?: boolean;
+  /** Hybrid only: the local engine was not sure about this clip, so a cloud lane may be asked. */
+  hard?: boolean;
   online: boolean;
 };
 
@@ -349,17 +425,33 @@ export function routeVoice(
     (!request.needHindi || p.hindi) &&
     (!request.needInterruption || p.interruption);
 
+  const gates = modeGates(settings.mode, {
+    privacyMode: request.privacyMode,
+    sensitive: request.sensitive,
+  });
+  const localFits = table.some((p) => p.kind === "local" && fits(p));
+  // Hybrid keeps the cloud for a hard clip; a call with nothing local to answer it may still go to the cloud.
+  const hybridHold = gates.cloudOnHardOnly && request.hard !== true && localFits;
   const cloudAllowed =
-    settings.cloudEnabled && !request.privacyMode && !request.sensitive && request.online;
+    settings.cloudEnabled &&
+    gates.cloudAllowed &&
+    !request.privacyMode &&
+    !request.sensitive &&
+    request.online &&
+    !hybridHold;
   const cloudWhy = !settings.cloudEnabled
     ? "cloud AI is switched off"
     : request.privacyMode
       ? "privacy mode keeps this on the PC"
       : request.sensitive
         ? "sensitive content stays on the PC"
-        : !request.online
-          ? "no network"
-          : "";
+        : !gates.cloudAllowed
+          ? gates.reason
+          : hybridHold
+            ? "Hybrid: local first, cloud only for a hard clip"
+            : !request.online
+              ? "no network"
+              : "";
 
   if (cloudAllowed) {
     for (const p of table.filter((x) => x.kind === "cloud" && fits(x))) {

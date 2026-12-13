@@ -8,6 +8,7 @@
 import { desktopApi } from "../desktop";
 import { routeVoice, type UsageLedger } from "./voice-provider-router";
 import { toRouterSettings, type VoiceCloudPrefs } from "./voice-cloud-settings";
+import type { EngineMode } from "./voice-mode";
 
 export type CloudSpeakResult =
   | {
@@ -39,6 +40,8 @@ export async function speakWithCloud(
     pace?: number;
     prefs: VoiceCloudPrefs;
     keys: Record<string, boolean>;
+    /** The owner's voice mode; Local refuses every cloud call here. Absent reads Auto. */
+    mode?: EngineMode;
     privacyMode: boolean;
     online: boolean;
     /** The billing firewall's answer for paid use; a lane with no free-allowance proof (Sarvam) needs it. Absent means no. */
@@ -52,6 +55,8 @@ export async function speakWithCloud(
   const decision = routeVoice(
     {
       need: "tts",
+      // Speech has no clip confidence: in Hybrid the caller already speaks locally first and asks here only after.
+      hard: true,
       needHindi: input.language.startsWith("hi"),
       sensitive: input.sensitiveReply === true,
       privacyMode: input.privacyMode,
@@ -61,7 +66,7 @@ export async function speakWithCloud(
     },
     // Only the provider asked for may be chosen here.
     {
-      ...toRouterSettings(input.prefs, input.keys),
+      ...toRouterSettings(input.prefs, input.keys, input.mode),
       allowedProviders: input.prefs.allowedProviders.filter((id) => id === provider),
     },
     deps.ledger,
@@ -108,6 +113,7 @@ export function canStreamSpeechToText(
   input: {
     prefs: VoiceCloudPrefs;
     keys: Record<string, boolean>;
+    mode?: EngineMode;
     privacyMode: boolean;
     online: boolean;
     billingAllowsPaid?: boolean;
@@ -125,7 +131,7 @@ export function canStreamSpeechToText(
       audioMinutes: 0.5,
     },
     {
-      ...toRouterSettings(input.prefs, input.keys),
+      ...toRouterSettings(input.prefs, input.keys, input.mode),
       allowedProviders: input.prefs.allowedProviders.filter((id) => id === "sarvam"),
     },
     ledger,

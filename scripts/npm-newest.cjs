@@ -115,6 +115,45 @@ const fingerprint = (root) => {
   return hash.digest("hex").slice(0, 16);
 };
 
+/**
+ * What the Python packages and the packs that ship inside the EXE are made from, as two short hashes: `py` (kernel/requirements*.txt,
+ * kernel/pyproject.toml) and `packs` (config/wheelhouse.lock.json, config/toolchain-versions.json, config/toolchain-manifest.json).
+ * The readiness record keeps them next to the package fingerprint, so a build that finds only the package files changed
+ * re-stages the packs or reinstalls the Python packages only when their own inputs changed.
+ */
+const inputsFingerprint = (root) => {
+  const read = (file) => {
+    try {
+      return fs.readFileSync(file);
+    } catch {
+      return "-";
+    }
+  };
+  const hashOf = (files) => {
+    const hash = crypto.createHash("sha256");
+    for (const file of files) hash.update(path.basename(file)).update(read(file));
+    return hash.digest("hex").slice(0, 16);
+  };
+  let requirements = [];
+  try {
+    requirements = fs
+      .readdirSync(path.join(root, "kernel"))
+      .filter((name) => /^requirements[^/]*\.txt$/.test(name))
+      .sort()
+      .map((name) => path.join(root, "kernel", name));
+  } catch {
+    requirements = [];
+  }
+  return {
+    py: hashOf([...requirements, path.join(root, "kernel", "pyproject.toml")]),
+    packs: hashOf(
+      ["wheelhouse.lock.json", "toolchain-versions.json", "toolchain-manifest.json"].map((name) =>
+        path.join(root, "config", name),
+      ),
+    ),
+  };
+};
+
 const registryUrl = (name, base = MIRRORS[0]) =>
   `${String(base).replace(/\/+$/, "")}/${name.startsWith("@") ? name.replace("/", "%2F") : name}`;
 
@@ -350,6 +389,7 @@ async function main(argv) {
 
 module.exports = {
   fingerprint,
+  inputsFingerprint,
   compare,
   satisfies,
   newestInRange,

@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
+import { load as parseYaml } from "js-yaml";
 
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(__dirname, "../..");
@@ -319,5 +320,70 @@ describe("the generated-files gate mirrors the static job", () => {
     expect(text).toContain('read(["diff"])');
     expect(text).toContain('["ls-files", "--others", "--exclude-standard"]');
     expect(pr).toContain("git diff; git ls-files --others --exclude-standard");
+  });
+});
+
+describe("preflight job table and merge verdict", () => {
+  const summarize = (
+    preflight as unknown as {
+      summarizeJobs: (
+        rows: Array<{ id: string; job?: string; status: string }>,
+        opts?: { hooksSet?: boolean },
+      ) => string[];
+    }
+  ).summarizeJobs;
+
+  it("groups the rows by PR Validation job, in workflow order, and says a green table is not a green PR", () => {
+    const lines = summarize([
+      { id: "typecheck", job: "static", status: "pass" },
+      { id: "lint", job: "static", status: "pass" },
+      { id: "kernel", job: "kernel", status: "pass" },
+      { id: "nsis", job: "package-windows", status: "skip" },
+    ]);
+    const text = lines.join("\n");
+    expect(text).toMatch(/static\s+2 pass/);
+    expect(text).toMatch(/package-windows\s+1 skip\s+\(nothing ran here\)/);
+    expect(text.indexOf("static")).toBeLessThan(text.indexOf("kernel "));
+    expect(text).toContain("would block merge: no failing local gate");
+    expect(text).toContain("unverified here (skipped): nsis");
+    expect(text).toContain("A green table is not a green PR Validation");
+  });
+
+  it("names the failing gates, and hints at the pre-push hook only when it is not set", () => {
+    const rows = [{ id: "typecheck", job: "static", status: "fail" }];
+    expect(summarize(rows).join("\n")).toContain("would block merge: yes. Failing: typecheck");
+    expect(summarize(rows, { hooksSet: false }).join("\n")).toContain("npm run setup:hooks");
+    expect(summarize(rows, { hooksSet: true }).join("\n")).not.toContain("npm run setup:hooks");
+  });
+
+  it("every PR Validation job has a preflight job or is a named hosted-only job", () => {
+    const hostedOnly = new Set(["gate", "validate", "codeql", "docs-only"]);
+    const doc = parseYaml(read(".github/workflows/pr-validation.yml")) as {
+      jobs: Record<string, unknown>;
+    };
+    for (const job of Object.keys(doc.jobs)) {
+      if (hostedOnly.has(job)) continue;
+      expect(
+        preflight.JOBS,
+        `${job} has no preflight job and is not listed as hosted-only`,
+      ).toContain(job);
+    }
+  });
+
+  it("the new gates sit in the jobs they mirror, and main-contained treats exit 78 as a visible skip", () => {
+    const byId = new Map(preflight.GATES.map((g) => [g.id, g]));
+    expect(byId.get("main-contained")?.job).toBe("static");
+    expect(byId.get("test-literals")?.job).toBe("static");
+    expect(byId.get("test-winsim")?.job).toBe("tests-windows");
+    expect(byId.get("main-contained")?.skipExit).toBe(78);
+    const row = byId.get("main-contained") as Record<string, unknown>;
+    expect(row["skipDetail"]).toContain("NOTICE");
+    const out = preflight.runStep({
+      ...row,
+      command: process.execPath,
+      args: ["-e", "process.exit(78)"],
+    });
+    expect(out.status).toBe("skip");
+    expect(out.detail).toContain("NOTICE");
   });
 });

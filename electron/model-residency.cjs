@@ -226,6 +226,35 @@ function createResidency({
     return typeof v === "string" && /^-?[0-9]+$/.test(v) ? Number(v) : v;
   }
 
+  // ------------------------------------------------------------------ GPU placement
+  const placements = require("./gpu-manager.cjs").createPlacementGovernor();
+  /**
+   * How much of a model may sit on the card right now (electron/gpu-manager.cjs placementFor), with hysteresis per model.
+   * `gpu` is the merged GPU state ({ vram: { totalMb, freeMb }, maxVramGb, compute: { mode } }); re-read before each load
+   * and on every pressure event. The Ollama options are `{ num_gpu }` for a partial or CPU placement and `{}` when the
+   * whole model fits (the engine places it), so a card is never forced.
+   */
+  function placementFor(spec, gpu) {
+    const computeMode = gpu?.compute?.mode || "auto";
+    // Video memory not measured (an AMD or Intel card, or nvidia-smi not answering): the engine places the model itself.
+    if (computeMode !== "cpu" && !Number.isFinite(gpu?.vram?.freeMb)) {
+      return { gpuLayers: 0, decision: "unknown", budgetMb: 0, reserveMb: 0, options: {} };
+    }
+    const modelMb = finitePositive(Number(spec?.sizeBytes))
+      ? Number(spec.sizeBytes) / (1024 * 1024)
+      : 0;
+    const out = placements.decide(String(spec?.id || ""), {
+      freeMb: gpu?.vram?.freeMb ?? NaN,
+      totalMb: gpu?.vram?.totalMb ?? NaN,
+      modelMb,
+      layers: Number(spec?.layers) || 0,
+      capGb: Number(gpu?.maxVramGb) || 0,
+      computeMode,
+    });
+    const options = out.decision === "gpu" ? {} : { num_gpu: out.gpuLayers };
+    return { ...out, options };
+  }
+
   // ------------------------------------------------------------------ caps and margin
   /** How many chat models may be resident together on this PC's tier. */
   function maxChatModels() {
@@ -368,6 +397,7 @@ function createResidency({
     ttlMsFor,
     keepAliveFor,
     keepAliveOfClass,
+    placementFor,
     maxChatModels,
     ollamaMaxLoaded,
     marginBytes,

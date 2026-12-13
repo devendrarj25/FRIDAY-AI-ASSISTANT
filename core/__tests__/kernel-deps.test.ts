@@ -269,7 +269,11 @@ describe("the first start of the portable EXE's own Python", () => {
     const prep = main.indexOf("await preparePortablePython(root, resolvedPython, resourcePaths);");
     expect(prep).toBeGreaterThan(-1);
     expect(prep).toBeLessThan(spawnAt);
-    expect(main).toContain("if (PORTABLE_RUN && resolvedPython && app.isPackaged)");
+    expect(main).toContain(
+      "if (PORTABLE_RUN && resolvedPython && app.isPackaged && !app.__fridayQuitting)",
+    );
+    // Bounded, and ended by a quit: the window and the boot list never wait on pip for ever.
+    expect(main).toContain("PORTABLE_PYTHON_BUDGET_MS");
     expect(main).toContain('"Preparing the portable Python environment"');
   });
 });

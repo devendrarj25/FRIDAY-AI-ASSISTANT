@@ -117,9 +117,13 @@ describe("voice:budget and voice:verify receive the shared facts", () => {
 
   it("voice:verify passes the resolved facts and lets them override anything the renderer sent", () => {
     const main = read("electron/main.cjs");
-    const handler = /ipcMain\.handle\("voice:verify"[\s\S]*?\n\}\);/.exec(main)?.[0] ?? "";
+    // The channel hands the payload to runVoiceVerify, the one place that resolves the facts.
+    expect(main).toContain(
+      'ipcMain.handle("voice:verify", (_e, payload) => runVoiceVerify(payload));',
+    );
+    const handler = /async function runVoiceVerify\(payload\)[\s\S]*?\n\}\n/.exec(main)?.[0] ?? "";
     expect(handler).toMatch(
-      /\.\.\.\(payload \|\| \{\}\),\s*hardwareFacts: \(\) => facts,\s*nvidiaSmi: weights\.cachedNvidiaSmi,\s*cudaRuntimeReady,/,
+      /\.\.\.options,\s*hardwareFacts: \(\) => facts,\s*nvidiaSmi: weights\.cachedNvidiaSmi,\s*cudaRuntimeReady,/,
     );
     // The same total-memory-only decision as voice:budget, so Voice Diagnostics and setup agree.
     expect(handler).not.toContain("llmResidentVramGb");

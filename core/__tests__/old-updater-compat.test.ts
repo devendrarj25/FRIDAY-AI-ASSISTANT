@@ -63,7 +63,7 @@ describe("the silent launch of an old FRIDAY is still accepted by the new Setup"
       'ReadRegStr $FridayRoot HKCU "Software\\FRIDAY" "WorkspacePath"',
     );
     const location = branch.indexOf("!insertmacro FridayRootFromInstallLocation");
-    const fallback = branch.indexOf('StrCpy $FridayRoot "$PROFILE\\FRIDAY"');
+    const fallback = branch.indexOf('StrCpy $FridayRoot "$PROFILE\\${FRIDAY_DEFAULT_ROOT_NAME}"');
     expect(workspace).toBeGreaterThan(0);
     expect(location).toBeGreaterThan(workspace);
     expect(fallback).toBeGreaterThan(location);

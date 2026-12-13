@@ -236,7 +236,10 @@ describe("the main loop is not blocked by a synchronous spawn", () => {
   // PowerShell probe, a registry query, a version check) freezes the window, the voice pipeline and the boot bar for as
   // long as it runs: use execFile or spawn with a timeout, or add the file here with the reason.
   const ALLOWED: Record<string, { max: number; why: string }> = {
-    "app-lifecycle.cjs": { max: 4, why: "taskkill of owned children while shutting down" },
+    "app-lifecycle.cjs": {
+      max: 8,
+      why: "taskkill of owned children while shutting down (stopTreeSync finishes before app.exit) and the process-table reads",
+    },
     "bundled-runtime.cjs": { max: 2, why: "runtime extraction on first use" },
     "document-extract.cjs": {
       max: 3,

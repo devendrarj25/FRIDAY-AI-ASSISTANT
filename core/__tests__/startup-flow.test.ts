@@ -147,7 +147,9 @@ describe("runStartupFlow", () => {
       routableModels: async () => 0,
     });
     // The essential part first (FRIDAY ready), then the background part.
+    // "Detecting workspace" is an essential stage, so it is reported by the essential part, first.
     expect(steps).toEqual([
+      "Detecting workspace",
       "Loading persistent state",
       "Verifying kernel",
       "FRIDAY ready",
@@ -296,14 +298,19 @@ describe("runStartupFlow: ready comes before the background work", () => {
     });
     await new Promise((r) => setTimeout(r, 20));
     // Held at the gate: ready was reported, nothing of the background part ran yet.
-    expect(order).toEqual(["Loading persistent state", "Verifying kernel", "FRIDAY ready"]);
+    expect(order).toEqual([
+      "Detecting workspace",
+      "Loading persistent state",
+      "Verifying kernel",
+      "FRIDAY ready",
+    ]);
     expect(essential).toHaveLength(1);
     expect(essential[0]).toMatchObject({ phase: "essential", background: true });
     // The notes about what is not known yet are not warnings of the early report.
     expect(essential[0]!.warnings).toEqual([]);
     open();
     const report = await run;
-    expect(order.slice(3)).toEqual([
+    expect(order.slice(4)).toEqual([
       "Scanning capabilities",
       "Starting local services",
       "Restoring models",

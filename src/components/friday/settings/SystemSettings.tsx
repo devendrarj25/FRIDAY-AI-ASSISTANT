@@ -35,6 +35,7 @@ import { autonomy } from "@/lib/friday/self/autonomy";
 import { useAutonomy, useLedger } from "@/lib/friday/self/use-self";
 import { useAppVersion } from "@/lib/friday/version";
 import { models } from "@/lib/friday/models-engine";
+import { GpuControls } from "@/components/friday/settings/GpuControls";
 
 /**
  * Performance & system panel. Every number is a real reading — CPU/RAM/GPU from
@@ -237,11 +238,7 @@ export function SystemSettings() {
       </HudPanel>
 
       <HudPanel title="Performance">
-        <ToggleRow
-          label="GPU-accelerated rendering"
-          on={isOn("gpuRender")}
-          onToggle={() => flip("gpuRender")}
-        />
+        <GpuControls />
         <ToggleRow
           label="Lighten effects on battery or when memory is low"
           on={isOn("autoLite")}

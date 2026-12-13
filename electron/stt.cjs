@@ -77,6 +77,23 @@ let cloudGate = null;
 function setCloudGate(gate) {
   cloudGate = typeof gate === "function" ? gate : null;
 }
+/**
+ * The owner's voice mode (Local, Cloud, Hybrid, Auto), wired by main from electron/voice-mode.cjs. Nothing wired, or a
+ * throw, reads `auto`: the route only ever orders or narrows what the cloud gate above already allows.
+ */
+let routeMode = null;
+function setRoute(fn) {
+  routeMode = typeof fn === "function" ? fn : null;
+}
+function currentMode() {
+  try {
+    const mode = routeMode?.();
+    return mode === "local" || mode === "cloud" || mode === "hybrid" ? mode : "auto";
+  } catch {
+    return "auto";
+  }
+}
+let lastRouteSeen = "auto";
 function cloudAllowed(engine) {
   try {
     return cloudGate?.(engine.id)?.ok === true;
@@ -85,29 +102,84 @@ function cloudAllowed(engine) {
   }
 }
 
+/**
+ * The Sarvam speech-to-text lane of electron/voice-cloud.cjs, wired by main (its own gate and key store). It is the
+ * one cloud ear the cloud-voice gate knows; the OpenAI-compatible lanes above stay closed until that gate names them.
+ */
+let sarvamLane = null;
+function setSarvamLane(api) {
+  sarvamLane =
+    api && typeof api.transcribe === "function" && typeof api.gate === "function" ? api : null;
+}
+
+/** The cloud ears with a connection here, in the provider table's order; the gate has not been asked yet. */
+function cloudEngines() {
+  const root = paths.root();
+  const found = [];
+  if (root) {
+    let keys = {};
+    try {
+      keys = modelsApi.readKeys(root) || {};
+    } catch {
+      keys = {};
+    }
+    for (const entry of CLOUD_STT) {
+      const key = keys[entry.id] || process.env[modelsApi.CLOUD?.[entry.id]?.env || ""] || null;
+      if (!key) continue;
+      const urls = modelsApi.resolveEndpoints(root, entry.id);
+      const base = urls?.base;
+      if (!base) continue;
+      found.push({ id: entry.id, model: entry.model, base, key });
+    }
+  }
+  if (sarvamLane) found.push({ id: "sarvam", model: "saaras:v4", lane: true });
+  return found;
+}
+
+/** The cloud ear to use: the first one the gate allows, else the first one found (the gate then refuses it). */
 function cloudEngine() {
   if (hooks.cloudEngine) return hooks.cloudEngine();
-  const root = paths.root();
-  if (!root) return null;
-  let keys = {};
-  try {
-    keys = modelsApi.readKeys(root) || {};
-  } catch {
-    keys = {};
+  const all = cloudEngines();
+  return all.find((engine) => cloudAllowed(engine)) || all[0] || null;
+}
+
+/** The speech language as Sarvam names it; anything else is left to the provider to detect. */
+const sarvamLanguage = (language) => {
+  const code = String(language || "").toLowerCase();
+  if (code.startsWith("hi")) return "hi-IN";
+  if (code.startsWith("en")) return "en-IN";
+  return "unknown";
+};
+
+async function sarvamTranscribe(engine, file, language) {
+  const started = Date.now();
+  const bytes = fs.readFileSync(file);
+  const out = await sarvamLane.transcribe("sarvam", {
+    audioBase64: bytes.toString("base64"),
+    language: sarvamLanguage(language),
+    hinglish: true,
+  });
+  if (!out?.ok) {
+    return {
+      ok: false,
+      reason: "engine-failed",
+      error: scrubPaths(String(out?.error || "the cloud transcriber did not answer")),
+    };
   }
-  for (const entry of CLOUD_STT) {
-    const key = keys[entry.id] || process.env[modelsApi.CLOUD?.[entry.id]?.env || ""] || null;
-    if (!key) continue;
-    const urls = modelsApi.resolveEndpoints(root, entry.id);
-    const base = urls?.base;
-    if (!base) continue;
-    return { id: entry.id, model: entry.model, base, key };
-  }
-  return null;
+  return {
+    ok: true,
+    text: String(out.text || "").trim(),
+    language: out.language || "",
+    model: engine.model,
+    elapsedMs: Date.now() - started,
+    engine: "cloud:sarvam",
+  };
 }
 
 async function cloudTranscribe(engine, file, language) {
   if (hooks.cloudTranscribe) return hooks.cloudTranscribe(engine, file, language);
+  if (engine.lane === true && engine.id === "sarvam" && sarvamLane)
+    return sarvamTranscribe(engine, file, language);
   const form = new FormData();
   const bytes = fs.readFileSync(file);
   form.append("file", new Blob([bytes]), path.basename(file));
@@ -738,7 +810,7 @@ async function startWorker() {
   }
 }
 
-async function prepareWeights(model, onEvent) {
+async function prepareWeights(model, onEvent, signal) {
   // Weights the build already downloaded are being moved into this root: wait
   // for that instead of fetching the same model a second time.
   await require("./staged-assets.cjs").whenIdle();
@@ -748,6 +820,7 @@ async function prepareWeights(model, onEvent) {
     downloadModel: require("./model-download.cjs").downloadModel,
     verify: "size",
     onEvent,
+    ...(signal ? { signal } : {}),
   });
 }
 
@@ -810,6 +883,15 @@ function cachedSizes() {
   };
 }
 
+/**
+ * Sizes the owner asked for (a size chosen in Voice settings, or the repair). A size that is not on disk is fetched in
+ * the background only for these: Auto never starts a download of its own while any speech model is installed.
+ */
+const askedSizes = new Set();
+function noteSizeAsked(size) {
+  if (MODELS.includes(size)) askedSizes.add(size);
+}
+
 const backgroundFetches = new Map();
 const failedFetches = new Map();
 const FETCH_RETRY_MS = 10 * 60 * 1000;
@@ -866,7 +948,7 @@ async function chooseWeights(wanted, onEvent) {
   if (have.includes(wanted)) return { ...(await prepareWeights(wanted, onEvent)), size: wanted };
   const stand = weights.nearestInstalled(wanted, have);
   if (stand) {
-    void fetchInBackground(wanted);
+    if (askedSizes.has(wanted)) void fetchInBackground(wanted);
     return {
       ok: true,
       dir: path.join(root, "cache", "stt", stand),
@@ -1771,21 +1853,28 @@ function snapshotStatus({ localOnly, py, probeReason, pythonPath }) {
     value.ready = false;
     value.engine = value.moonshineReady ? "moonshine" : "windows-speech";
   }
+  // The cloud ear as the status of this PC: the local ear stays the safety net (`localReady`).
+  const withCloudEar = (engine) => ({
+    ...value,
+    available: true,
+    ready: true,
+    engine: `cloud:${engine.id}`,
+    model: engine.model,
+    reason: value.reason,
+    localReady: value.available === true,
+    moonshineReady: Boolean(layers.moonshineReady),
+    windowsSpeech: Boolean(layers.windowsSpeech),
+  });
   if (!value.available && !localOnly) {
     const engine = cloudEngine();
     // A connected key is not consent: the cloud-voice gate must also say yes (consent, provider, privacy, billing).
-    if (engine && cloudAllowed(engine)) {
-      value = {
-        ...value,
-        available: true,
-        ready: true,
-        engine: `cloud:${engine.id}`,
-        model: engine.model,
-        reason: value.reason,
-        moonshineReady: Boolean(layers.moonshineReady),
-        windowsSpeech: Boolean(layers.windowsSpeech),
-      };
-    }
+    if (engine && cloudAllowed(engine)) value = withCloudEar(engine);
+  } else if (value.available && !localOnly && currentMode() === "cloud") {
+    // Cloud mode: an allowed cloud lane is the first choice even while the local ear is ready; the local ear stays
+    // the safety net (transcribeNow falls back to it when the cloud call fails). Auto and Hybrid use the cloud only
+    // as the fallback of a missing local ear, Hybrid also for a hard clip (see hybridUpgrade).
+    const engine = cloudEngine();
+    if (engine && cloudAllowed(engine)) value = withCloudEar(engine);
   }
   if (py && !pythonPath) value.python = py[0];
   // Nothing in the status that reaches the renderer names a folder of this PC.
@@ -1823,7 +1912,13 @@ async function refreshFromWorker() {
 
 /** Can FRIDAY transcribe on this machine right now? Cached — this may spawn. */
 async function status(force = false, options = {}) {
-  // This PC only, unless the caller says otherwise in so many words (fail closed).
+  // This PC only, unless the caller says otherwise in so many words (fail closed). Voice mode Local says it too.
+  const mode = currentMode();
+  if (mode !== lastRouteSeen) {
+    lastRouteSeen = mode;
+    cachedStatus = null;
+  }
+  if (mode === "local") options = { ...options, localOnly: true };
   const localOnly = options?.localOnly !== false;
   const warm = Boolean(options?.warm);
   if (
@@ -2011,6 +2106,50 @@ async function probePackages(py) {
     latest,
     updateAvailable: Boolean(fw && latest && !voiceInstall.versionAtLeast(fw, latest)),
   };
+}
+
+/**
+ * The repair of the speech weights: the size the owner chose (or Auto's pick) is made ready, awaited, with real progress
+ * through the same sink as every other speech download. A size that is on disk and whole needs no download. Never throws.
+ */
+async function repairWeights(size, onEvent, signal) {
+  try {
+    const voiceInstall = require("./voice-install.cjs");
+    const wanted = MODELS.includes(size)
+      ? size
+      : voiceInstall.bootModel({ requested: "auto", ...cachedSizes() }).model;
+    noteSizeAsked(wanted);
+    const bytes = downloadReporter(wanted, `Downloading speech model ${wanted}`);
+    // Byte progress goes to the speech sink; a per-file note (`event.file`) also goes to the caller's own line.
+    const report = (event) => {
+      bytes(event);
+      if (event?.file) onEvent?.(event);
+    };
+    const prepared = await prepareWeights(wanted, report, signal);
+    if (!prepared.ok) {
+      reportProgress({
+        stage: "failed",
+        model: wanted,
+        status: `Speech model ${wanted} did not download`,
+        progress: null,
+        error: scrubPaths(String(prepared.error || "").slice(0, 200)),
+      });
+      return {
+        ok: false,
+        size: wanted,
+        error: scrubPaths(prepared.error || "the speech weights did not download"),
+      };
+    }
+    reportProgress({
+      stage: "ready",
+      model: wanted,
+      status: `Speech model ${wanted} is ready`,
+      progress: 100,
+    });
+    return { ok: true, size: wanted, downloaded: prepared.downloaded !== false };
+  } catch (error) {
+    return { ok: false, size: "", error: scrubPaths(error?.message || error) };
+  }
 }
 
 /** Install the transcriber into the same interpreter Install Manager uses. */
@@ -2289,8 +2428,42 @@ function refuseUnsafeAudio(req, cap) {
   return null;
 }
 
+/**
+ * Hybrid mode: this PC's ear answered first; when it was not sure (no text with no known reason, or its own score is
+ * low) an allowed cloud lane is asked for a second reading of the same clip. Never for silence, never when voice mode
+ * is not Hybrid, never when the clip is local-only, and never when the local text is SENSITIVE (the privacy firewall:
+ * that audio does not leave this PC). A cloud answer with text replaces the local one; anything else keeps it.
+ */
+async function hybridUpgrade(req, heard, file, asLocalOnly) {
+  if (asLocalOnly || currentMode() !== "hybrid" || req.provisional === true) return heard;
+  const voiceMode = require("./voice-mode.cjs");
+  if (!voiceMode.isHardClip(heard)) return heard;
+  try {
+    if (
+      require("./privacy-firewall.cjs").classify(String(heard.text || "")).level === "sensitive"
+    ) {
+      // Shown, not silent: the answer says it stayed on this PC and why (the same object, so callers keep it).
+      heard.stayedLocal = voiceMode.STAYED_LOCAL_NOTE.sensitive;
+      return heard;
+    }
+  } catch {
+    return heard;
+  }
+  const engine = cloudEngine();
+  if (!engine || !cloudAllowed(engine)) return heard;
+  try {
+    const cloud = await cloudTranscribe(engine, file, req.language);
+    if (cloud?.ok === true && String(cloud.text || "").trim())
+      return { ...cloud, hybrid: "cloud", localText: String(heard.text || "") };
+  } catch {
+    /* the cloud second reading failed: the local words stand */
+  }
+  return heard;
+}
+
 async function transcribeNow(req = {}, onPartial) {
   noteListeningPref(req);
+  const asLocalOnly = req.localOnly !== false || currentMode() === "local";
   const state = await status(false, { localOnly: req.localOnly !== false });
   const ladderReady = Boolean(state.moonshineReady || state.windowsSpeech);
   if (!state.available && !ladderReady)
@@ -2321,7 +2494,7 @@ async function transcribeNow(req = {}, onPartial) {
       if (!engine)
         return { ok: false, reason: "unavailable", error: "the connected transcriber went away" };
       // Asked again here: a consent or privacy mode changed since the status check still wins over the upload.
-      if (req.localOnly !== false || !cloudAllowed(engine)) {
+      if (asLocalOnly || !cloudAllowed(engine)) {
         return {
           ok: false,
           reason: "cloud-stt-not-allowed",
@@ -2329,7 +2502,11 @@ async function transcribeNow(req = {}, onPartial) {
             "Cloud transcription is not allowed right now (consent, provider, privacy mode or billing).",
         };
       }
-      return await cloudTranscribe(engine, file, req.language);
+      const sent = await cloudTranscribe(engine, file, req.language);
+      // Cloud mode keeps this PC's ear as the safety net: a failed or empty cloud answer is heard locally instead.
+      if (sent?.ok === true && String(sent.text || "").trim()) return sent;
+      if (state.localReady !== true) return sent;
+      return await transcribeNow({ ...req, localOnly: true }, onPartial);
     }
     if (state.engine === "whisper.cpp") {
       const whisperApi = require("./whisper-cpp.cjs");
@@ -2403,6 +2580,7 @@ async function transcribeNow(req = {}, onPartial) {
     const voiceInstall = require("./voice-install.cjs");
     const liveWith = liveModel(req, worker);
     const explicit = MODELS.includes(req.model) ? req.model : "";
+    if (explicit) noteSizeAsked(explicit);
     const boot = voiceInstall.bootModel({ requested: explicit || "auto", ...cachedSizes() });
     const model = liveWith || explicit || boot.model;
     const loadBudget = voiceInstall.loadBudgetMs(model);
@@ -2531,7 +2709,7 @@ async function transcribeNow(req = {}, onPartial) {
     if (req.hinglishEar === "trelis") {
       lastHinglishEar.skipped = String(parsed.hinglishEarSkipped || "").slice(0, 160);
     }
-    return {
+    const heardLocally = {
       ok: true,
       text: String(parsed.text || ""),
       language: parsed.language || locked || "",
@@ -2553,6 +2731,7 @@ async function transcribeNow(req = {}, onPartial) {
       audio: parsed.audio || null,
       ...liveReplyFields(parsed),
     };
+    return await hybridUpgrade(req, heardLocally, file, asLocalOnly);
   } finally {
     try {
       fs.rmSync(file, { force: true });
@@ -2717,6 +2896,9 @@ function useForTests(overrides = {}) {
   startPlan = null;
   cachedStatus = null;
   cloudGate = null;
+  routeMode = null;
+  sarvamLane = null;
+  lastRouteSeen = "auto";
   speechHeld = null;
   lastLocalLayers = initialLayers();
   lastWorkerCache = null;
@@ -2772,6 +2954,9 @@ module.exports = {
   cleanOwnEars,
   transcribeDeadlineMs,
   install,
+  repairWeights,
+  noteSizeAsked,
+  reportProgress,
   setProgressSink,
   setLoadLeases,
   setResidency,
@@ -2796,6 +2981,9 @@ module.exports = {
   STREAM_ENGINES,
   workerRequest,
   setCloudGate,
+  setRoute,
+  setSarvamLane,
+  hybridUpgrade,
   useForTests,
   scoreInWorker,
   workerCacheOf,

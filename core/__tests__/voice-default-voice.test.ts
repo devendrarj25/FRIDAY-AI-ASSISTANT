@@ -257,7 +257,13 @@ describe("the engine and the cloud", () => {
     expect(rows[0]).toMatchObject({ value: "auto" });
     expect(rows[0]?.label).toMatch(/^FRIDAY voice \(default\)/);
     expect(rows[0]?.label).not.toMatch(/online voice when allowed/);
-    expect(rows.map((row) => row.value)).toEqual(["auto", "supertonic", "sapi"]);
+    expect(rows.map((row) => row.value)).toEqual([
+      "auto",
+      "supertonic",
+      "sapi",
+      "kokoro",
+      "hindi-light",
+    ]);
   });
 });
 

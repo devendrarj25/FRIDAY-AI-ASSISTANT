@@ -80,8 +80,8 @@ const LAZY_ONLY = [
   "lib/friday/character/link.ts",
 ] as const;
 
-/** Source bytes (TypeScript and CSS, no images) the first screen may statically reach. A raise needs a reason. */
-const EAGER_SOURCE_BUDGET_KB = 1300;
+/** Source bytes (TypeScript and CSS, no images) the first screen may statically reach. A raise needs a reason. 1310: the voice mode and per-stage choice state (assistant-mode, preferences, the desktop bridge) is read by the first screen; the pickers and the test plan stay lazy. */
+const EAGER_SOURCE_BUDGET_KB = 1310;
 
 describe("the first screen's static imports", () => {
   const { files } = eagerGraph();

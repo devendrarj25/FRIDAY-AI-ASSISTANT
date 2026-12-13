@@ -14,6 +14,11 @@
  *      folder was chosen) and the system-voice clips in the temp folder (`friday-sapi`). Only FRIDAY's own
  *      folders and, in the shared temp folder, only files FRIDAY names that way are touched.
  *
+ *   5. the own-voice clone consent and the clone records (`models/voice-tuned/vc-*`): a clone of the owner's OWN voice,
+ *      made on this PC only. It needs its own consent record that names the owner and says no other person's voice is
+ *      used. A clone is a label and a folder, deleted on request; it never leaves the PC and a speaker match never
+ *      approves an action (the gate itself is `clone_plan` in kernel/voice_enroll.py).
+ *
  * Saving an enrolment sample or building a voiceprint needs the consent record. "Delete my voice data" removes all
  * of them and says what it removed and what is left. Nothing here leaves the PC.
  */
@@ -46,6 +51,7 @@ function privacyDir() {
 }
 
 const consentFile = () => path.join(privacyDir(), "consent.json");
+const cloneConsentFile = () => path.join(privacyDir(), "clone-consent.json");
 const retentionFile = () => path.join(privacyDir(), "retention.json");
 
 /** Where the speech worker keeps utterance WAVs (kernel/stt.py `_record_hearing`), under the same data root. */
@@ -97,6 +103,145 @@ function grantConsent() {
   const record = { v: 1, notice: NOTICE_VERSION, givenAt: now() };
   writeJson(consentFile(), record);
   return { ok: true, consent: { givenAt: record.givenAt, notice: record.notice } };
+}
+
+// ----------------------------------------------------------------------------- own-voice clone consent
+const CLONE_SCOPE = "own-voice-tts";
+const CLONE_ID = /^vc-[a-z0-9-]{1,40}-[0-9a-f]{8}$/;
+const CLONE_LABEL = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$/;
+
+/** A display name only: letters, spaces, dot, dash, apostrophe. No address, number or account in it. */
+function cleanOwnerName(value) {
+  const text = typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "";
+  if (!text || text.length > 60) return "";
+  return /^[\p{L}][\p{L} .'-]*$/u.test(text) ? text : "";
+}
+
+function readCloneConsent() {
+  if (!paths.root()) return null;
+  const raw = readJson(cloneConsentFile());
+  const name = raw ? cleanOwnerName(raw.ownerName) : "";
+  if (!raw || raw.scope !== CLONE_SCOPE || raw.notice !== NOTICE_VERSION || !name) return null;
+  if (!Number.isFinite(raw.givenAt) || raw.givenAt <= 0) return null;
+  return {
+    speaker: "owner",
+    ownerName: name,
+    scope: CLONE_SCOPE,
+    thirdPartyVoice: false,
+    notice: raw.notice,
+    givenAt: raw.givenAt,
+  };
+}
+
+/** The owner agrees, by name, that FRIDAY may make a clone of the owner's own voice on this PC. Needs the storage consent. */
+function grantCloneConsent(input = {}) {
+  if (!paths.root())
+    return { ok: false, reason: "no-root", detail: "choose a FRIDAY folder first" };
+  if (!hasConsent())
+    return { ok: false, reason: "consent-required", detail: "agree to voice storage first" };
+  const name = cleanOwnerName(input.ownerName);
+  if (!name || input.ownVoiceOnly !== true)
+    return {
+      ok: false,
+      reason: "consent-required",
+      detail: "the owner's name and the own-voice-only statement are needed",
+    };
+  const record = {
+    v: 1,
+    scope: CLONE_SCOPE,
+    notice: NOTICE_VERSION,
+    ownerName: name,
+    givenAt: now(),
+  };
+  writeJson(cloneConsentFile(), record);
+  return { ok: true, consent: readCloneConsent() };
+}
+
+/** Withdraw the clone consent and delete every clone made under it. */
+function revokeCloneConsent() {
+  const removed = listClones().filter((row) => deleteClone(row.id)).length;
+  try {
+    fs.rmSync(cloneConsentFile(), { force: true });
+  } catch {
+    /* the status check names a record that stayed */
+  }
+  return { ok: !fs.existsSync(cloneConsentFile()), removed };
+}
+
+const clonesDir = () => path.join(paths.root() || "", "models", "voice-tuned");
+
+/** The clones on this PC: a folder named `vc-...` that holds a clone record. Audio is never read. */
+function listClones() {
+  if (!paths.root()) return [];
+  let names = [];
+  try {
+    names = fs.readdirSync(clonesDir());
+  } catch {
+    return [];
+  }
+  const rows = [];
+  for (const name of names) {
+    if (!CLONE_ID.test(name)) continue;
+    const record = readJson(path.join(clonesDir(), name, "clone.json"));
+    if (record && record.kind === "own-voice-clone")
+      rows.push({ id: name, label: String(record.label || "") });
+  }
+  return rows;
+}
+
+/** Delete one clone on request. Only a named clone folder that holds its record goes. */
+function deleteClone(id) {
+  if (!paths.root() || typeof id !== "string" || !CLONE_ID.test(id)) return false;
+  const folder = path.join(clonesDir(), id);
+  if (!isFile(path.join(folder, "clone.json"))) return false;
+  fs.rmSync(folder, { recursive: true, force: true });
+  return !fs.existsSync(folder);
+}
+
+/**
+ * Build the request the kernel gate (`clone_plan`) judges: the clone consent, the owner's own enrolment recordings as
+ * the reference, and the label. Without both consents nothing is built. No audio is read and no network is opened.
+ */
+function prepareClone(input = {}) {
+  if (!paths.root())
+    return { ok: false, reason: "no-root", detail: "choose a FRIDAY folder first" };
+  const consent = readCloneConsent();
+  if (!consent || !hasConsent())
+    return {
+      ok: false,
+      reason: "consent-required",
+      detail: "the owner has not agreed to an own-voice clone",
+    };
+  const label = typeof input.label === "string" ? input.label.trim() : "";
+  if (!CLONE_LABEL.test(label))
+    return { ok: false, reason: "label", detail: "a clone needs a short label" };
+  const folder = path.join(paths.file("preferences", "voice-enrollment"), "samples");
+  let files = [];
+  try {
+    files = fs
+      .readdirSync(folder)
+      .filter((name) => /\.wav$/i.test(name))
+      .sort()
+      .map((name) => path.join(folder, name));
+  } catch {
+    files = [];
+  }
+  if (!files.length)
+    return {
+      ok: false,
+      reason: "no-reference",
+      detail: "record the owner's own enrolment samples first",
+    };
+  return {
+    ok: true,
+    request: {
+      root: paths.root(),
+      consent,
+      speaker: "owner",
+      reference: { speaker: "owner", files },
+      label,
+    },
+  };
 }
 
 // ----------------------------------------------------------------------------- kept utterance WAVs
@@ -405,6 +550,11 @@ function status() {
     wavs: wavSummary(),
     caches: cacheSummary(),
     retention: readRetention(),
+    clone: {
+      consent: readCloneConsent() !== null,
+      ownerName: (readCloneConsent() || {}).ownerName || "",
+      clones: listClones(),
+    },
     limits: { minDays: MIN_DAYS, maxDays: MAX_DAYS, defaultDays: DEFAULT_DAYS },
   };
 }
@@ -418,6 +568,8 @@ function leftovers() {
   if (listWavs().length) left.push("kept utterance clips");
   if (cacheSummary().count) left.push("spoken-reply and clip caches");
   if (fs.existsSync(consentFile())) left.push("consent record");
+  if (fs.existsSync(cloneConsentFile())) left.push("clone consent record");
+  if (listClones().length) left.push("own-voice clones");
   return left;
 }
 
@@ -449,6 +601,7 @@ async function deleteAll() {
     /* named by the check below */
   }
   const cleared = clearCaches();
+  const clones = revokeCloneConsent();
   try {
     fs.rmSync(consentFile(), { force: true });
   } catch {
@@ -463,6 +616,7 @@ async function deleteAll() {
       wavs: before.wavs.count,
       consent: before.consent.given,
     },
+    clonesRemoved: clones.removed,
     cleared,
     left,
     status: status(),
@@ -477,6 +631,13 @@ module.exports = {
   hasConsent,
   readConsent,
   grantConsent,
+  CLONE_SCOPE,
+  readCloneConsent,
+  grantCloneConsent,
+  revokeCloneConsent,
+  listClones,
+  deleteClone,
+  prepareClone,
   wavsDir,
   pruneWavs,
   setRetention,

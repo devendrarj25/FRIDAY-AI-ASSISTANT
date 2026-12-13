@@ -59,7 +59,74 @@ def parent_alive(pid: int) -> bool:
     return True
 
 
+_children: list[object] = []
+_children_lock = threading.Lock()
+
+
+def register_child(child: object) -> object:
+    """Remember a process this kernel started that must not outlive it (a Popen, or a bare pid). Returns it."""
+    with _children_lock:
+        _children.append(child)
+    return child
+
+
+def _child_pid(child: object) -> int:
+    pid = getattr(child, "pid", child)
+    return pid if isinstance(pid, int) and pid > 0 else 0
+
+
+def _stop_tree(pid: int) -> None:
+    """End one child and what it started. Windows: taskkill /T /F; elsewhere SIGKILL to the process (and its group)."""
+    if sys.platform == "win32":
+        import subprocess
+
+        root = os.environ.get("SystemRoot") or os.environ.get("SYSTEMROOT") or ""
+        exe = os.path.join(root, "System32", "taskkill.exe") if root else "taskkill"
+        subprocess.run(  # noqa: S603 - fixed executable, an integer pid
+            [exe, "/PID", str(pid), "/T", "/F"],
+            check=False,
+            timeout=3,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=0x08000000,
+        )
+        return
+    import signal
+
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def terminate_children(stop: Callable[[int], None] = _stop_tree) -> int:
+    """End every registered child that is still running. Never raises. Returns how many it was asked to end."""
+    with _children_lock:
+        children = list(_children)
+        _children.clear()
+    count = 0
+    for child in children:
+        pid = _child_pid(child)
+        poll = getattr(child, "poll", None)
+        finished = False
+        try:
+            finished = bool(callable(poll) and poll() is not None)
+        except Exception:  # noqa: BLE001 - an unreadable child is stopped anyway
+            finished = False
+        if finished or not pid:
+            continue
+        try:
+            stop(pid)
+            count += 1
+        except Exception as exc:  # noqa: BLE001 - one child that will not stop must not keep the rest alive
+            print(f"parent_watch: could not stop child {pid}: {exc}", file=sys.stderr)
+    return count
+
+
 def _hard_exit() -> None:
+    # The parent is gone: what this kernel started goes first, so no grandchild keeps the FRIDAY folder open.
+    terminate_children()
     os._exit(0)
 
 

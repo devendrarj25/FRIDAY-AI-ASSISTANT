@@ -110,6 +110,9 @@ function createStartupScheduler({
   readLag = () => ({ p99Ms: 0, maxMs: 0 }),
   isBusy = () => false,
   lastInputAt = () => 0,
+  // True while the boot screen is up: the owner's clicks and keys then do not hold the deferred work back (there is
+  // nothing for them to be disturbed by yet, and the boot screen leaves when FRIDAY is ready, not when the owner is idle).
+  isBooting = () => false,
   tier = "T1",
   lagBudgetMs = 50,
   log = () => {},
@@ -173,7 +176,7 @@ function createStartupScheduler({
   function calm() {
     if (isBusy()) return { ok: false, reason: "busy" };
     const idleFor = now() - Number(lastInputAt() || 0);
-    if (idleFor < policy().idleMs) return { ok: false, reason: "input" };
+    if (!isBooting() && idleFor < policy().idleMs) return { ok: false, reason: "input" };
     if (driftMs > lagBudgetMs) {
       driftMs = 0;
       quiet = 0;

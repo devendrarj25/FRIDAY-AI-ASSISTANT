@@ -1921,6 +1921,7 @@ function prepareEnvironment(
     state = runStateLib,
     stateRoot,
     gate = buildGate.decide,
+    refresh = buildGate.refresh,
     log = console.log,
   } = {},
 ) {
@@ -1978,9 +1979,27 @@ function prepareEnvironment(
     const freshRun =
       !state.ran("setup", { ...at, runId }) && !state.ran("doctor", { ...at, runId });
     if (freshRun && !skipped.setup && !skipped.doctor && options.caller !== "cmd" && withDoctor) {
-      const verdict = gate({ root: stateRoot, env });
-      if (verdict && verdict.state !== "setup") {
+      let verdict = gate({ root: stateRoot, env });
+      if (verdict && verdict.state === "refresh") {
+        // Only the dependency files changed: the packages are refreshed here and the build starts; Doctor runs only when that fails.
         log(consoleTable.say(`${PREFIX} ${verdict.reason}`));
+        const done = refresh({ root: stateRoot, project: root, env, log });
+        verdict =
+          done && done.ok
+            ? {
+                state: "ready",
+                reason: "the packages are refreshed; neither setup nor Doctor runs",
+                record: verdict.record,
+                quiet: true,
+              }
+            : {
+                state: "doctor",
+                reason: `the refresh did not finish (${(done && done.reason) || "unknown"}); Doctor runs once`,
+                record: verdict.record,
+              };
+      }
+      if (verdict && verdict.state !== "setup") {
+        if (!verdict.quiet) log(consoleTable.say(`${PREFIX} ${verdict.reason}`));
         skipped.setup = true;
         skipped.doctor = verdict.state === "ready" || verdict.state === "notReady";
         if (verdict.state === "notReady") {

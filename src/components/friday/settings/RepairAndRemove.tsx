@@ -125,8 +125,10 @@ export function RepairAndRemove() {
               ) : null}
             </div>
             <p className="text-muted-foreground">
-              {info.owned
-                ? "Erase all data removes the whole folder, with everything in it."
+              {(info.wholeFolder ?? info.owned)
+                ? info.source
+                  ? "Erase all data removes FRIDAY's own data from this folder and keeps your source code."
+                  : "Erase all data removes the whole folder, with everything in it."
                 : "FRIDAY did not make this folder, so erase removes only her own data folders and keeps your other files."}{" "}
               FRIDAY asks once before anything happens.
             </p>

@@ -351,7 +351,7 @@ describe("neither is on the default path", () => {
       expect(capabilities.toLowerCase()).not.toMatch(new RegExp(`^${forbidden}\\b`, "m"));
     }
     // sherpa-onnx (Apache-2.0) is the Kokoro runtime the setup installs (owner decision D-2): a floor, never a pin
-    expect(capabilities).toMatch(/^sherpa-onnx>=2\.0\.3$/m);
+    expect(capabilities).toMatch(/^sherpa-onnx>=2\.0\.4$/m);
     for (const file of ["kernel/hindi_punct.py", "kernel/tts_hindi_light.py"]) {
       expect(read(file), file).not.toMatch(
         /^\s*(import|from)\s+(torch|punctuators|vosk|sherpa_onnx)\b/m,

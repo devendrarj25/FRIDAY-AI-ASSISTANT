@@ -153,6 +153,20 @@ def gate(before: float, after: float, held_out: int, words: int) -> dict[str, An
     return {"ok": True, "reason": "word error rate did not rise"}
 
 
+def promotion(before: float, after: float, held_out: int, words: int) -> dict[str, Any]:
+    """Promote a tuned or imported ear only when it BEATS the base on the held-out clips (strictly lower error rate).
+
+    ``gate`` keeps an ear that is no worse; this is the stricter rule that decides whether it may replace the base.
+    The base is never touched, so a promoted ear is reversible: the owner switches back or deletes the folder.
+    """
+    verdict = gate(before, after, held_out, words)
+    if verdict["ok"] and not after < before:
+        verdict = {"ok": False, "reason": f"word error rate {after} does not beat the base {before}"}
+    elif verdict["ok"]:
+        verdict = {"ok": True, "reason": "word error rate beats the base on held-out clips"}
+    return {**verdict, "reversible": True}
+
+
 def read_wav(path: str) -> list[float]:
     """A 16-bit PCM wav as mono floats at 16 kHz (linear resample when the file has another rate)."""
     import numpy as np  # noqa: PLC0415 - kept out of module import
@@ -374,6 +388,7 @@ def _run(
         "clips": len(train),
         "heldOut": len(held),
         "mergeWeight": weight,
+        "promotion": promotion(before, after, len(held), reference_words(held)),
         "loss": loss,
         "seconds": 0.0,
         "finishedAt": 0.0,

@@ -21,6 +21,9 @@ let tray = null;
 let hooks = {};
 let state = { mode: "manual", listening: false, paused: false };
 let toldUserAboutBackground = false;
+// What the tray last showed: the tooltip and the menu are rebuilt (each one a call into the shell) only when they differ.
+let shownTooltip = "";
+let shownMenuKey = "";
 
 function tooltip() {
   if (state.paused) return "FRIDAY — running in background · microphone paused";
@@ -45,10 +48,25 @@ function buildMenu() {
   ]);
 }
 
+/** The menu depends on the pause switch only (the version is fixed for the run): its key says when it must be rebuilt. */
+const menuKey = () => (state.paused ? "paused" : "listening");
+
 function refresh() {
-  if (!tray || tray.isDestroyed?.()) return;
-  tray.setToolTip(tooltip());
-  tray.setContextMenu(buildMenu());
+  if (!tray || tray.isDestroyed?.()) return false;
+  let changed = false;
+  const text = tooltip();
+  if (text !== shownTooltip) {
+    tray.setToolTip(text);
+    shownTooltip = text;
+    changed = true;
+  }
+  const key = menuKey();
+  if (key !== shownMenuKey) {
+    tray.setContextMenu(buildMenu());
+    shownMenuKey = key;
+    changed = true;
+  }
+  return changed;
 }
 
 /** Create the tray once. Returns null when the platform has no tray. */
@@ -75,7 +93,15 @@ function init({ iconPath, onOpen, onQuit, onPauseToggle, log } = {}) {
   }
   try {
     const image = iconPath ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty();
-    tray = new Tray(image.isEmpty() ? nativeImage.createEmpty() : image);
+    // An empty icon is an invisible tray entry: a window hidden "to the tray" could never be found again. With no
+    // real icon there is no tray at all, so isAvailable() is false and closing minimises to the taskbar instead.
+    if (image.isEmpty()) {
+      log?.("tray unavailable: the icon file is missing or empty");
+      return null;
+    }
+    tray = new Tray(image);
+    shownTooltip = "";
+    shownMenuKey = "";
     tray.on("click", () => hooks.onOpen?.());
     tray.on("double-click", () => hooks.onOpen?.());
     refresh();
@@ -101,12 +127,15 @@ const getState = () => ({ ...state });
  */
 function noticeBackground() {
   if (toldUserAboutBackground || !tray || tray.isDestroyed?.()) return false;
-  toldUserAboutBackground = true;
   try {
     tray.displayBalloon?.({
       title: "FRIDAY is still running",
       content:
         "FRIDAY stays in the system tray so the wake word keeps working. Right-click the tray icon → Quit FRIDAY to close her completely.",
+    });
+    // The notice comes back every time the window is hidden until the owner clicks it once.
+    tray.once?.("balloon-click", () => {
+      toldUserAboutBackground = true;
     });
   } catch {
     /* balloons are Windows-only — the tooltip still explains the state */
@@ -126,6 +155,8 @@ function destroy() {
     /* already gone */
   }
   tray = null;
+  shownTooltip = "";
+  shownMenuKey = "";
 }
 
 module.exports = { init, setState, getState, noticeBackground, destroy, refresh, isAvailable };

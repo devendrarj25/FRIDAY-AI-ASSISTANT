@@ -332,10 +332,22 @@ const hardwarePlanStore = require("./hardware-plan-store.cjs");
 // Armed by electron/bootstrap.cjs (never in the harness runs); main.cjs only names phases and the log folder.
 const stallJournal = require("./stall-journal.cjs");
 let lastInputAtMs = Date.now();
+// "FRIDAY ready" has been reported (the boot screen leaves then). Idle-only work waits for it, and until it arrives the
+// owner's clicks and keys do not hold deferred work back (the boot screen has nothing to be disturbed by).
+let fridayReadyFlag = false;
+let markFridayReady = () => {};
+const fridayReady = new Promise((resolve) => {
+  markFridayReady = () => {
+    fridayReadyFlag = true;
+    resolve(true);
+  };
+});
+const BOOT_INPUT_IGNORE_MAX_MS = 90_000;
 const scheduler = startupScheduler.createStartupScheduler({
   startedAt: Date.now() - process.uptime() * 1000,
   readLag: () => loopLag.read(),
   lastInputAt: () => lastInputAtMs,
+  isBooting: () => !fridayReadyFlag && process.uptime() * 1000 < BOOT_INPUT_IGNORE_MAX_MS,
   isBusy: () => {
     try {
       const snapshot =
@@ -444,6 +456,19 @@ const life = appLifecycle.createLifecycle({
     }
   },
   relaunchArgs: restartArgv,
+  // An exit that is still held up two seconds after app.exit is ended from outside (a detached taskkill of this tree).
+  escalateMs: appLifecycle.ESCALATE_MS,
+});
+// From the first moment of a quit, a child that starts is ended instead of being tracked, and a second launch is
+// remembered instead of opening a window inside a closing app.
+life.on((event, detail) => {
+  if (
+    event === "state" &&
+    detail &&
+    (detail.state === "SHUTTING_DOWN" || detail.state === "EXITED" || detail.state === "RESTARTING")
+  ) {
+    appLifecycle.setQuitting(true);
+  }
 });
 exitNow = (code, reason) => life.exitNow(code, reason);
 
@@ -743,7 +768,17 @@ const startupTasks = loadNamed("startup-tasks", () =>
 // Work that is not needed for the first paint waits for the real window to show (3 s at most); idle work then waits for
 // a calm PC, one task at a time, with the thread handed back to the event loop between two tasks.
 startupTasks.setGate("after-first-paint", () => afterFirstPaint(3000));
-startupTasks.setGate("idle", () => scheduler.whenCalm({ maxMs: 20_000 }));
+// Idle-only work runs after FRIDAY is ready (30 s at most), then waits for a calm PC; the whole idle phase has a total
+// budget (IDLE_PHASE_BUDGET_MS, see runPhase) after which the rest runs without the gate.
+const IDLE_READY_WAIT_MS = 30_000;
+const IDLE_PHASE_BUDGET_MS = 90_000;
+startupTasks.setGate("idle", async () => {
+  await Promise.race([
+    fridayReady,
+    new Promise((resolve) => setTimeout(resolve, IDLE_READY_WAIT_MS).unref?.()),
+  ]);
+  return scheduler.whenCalm({ maxMs: 20_000 });
+});
 const startupTrace = loadNamed("startup-trace", () => require("./startup-trace.cjs"));
 if (process.env.FRIDAY_READINESS === "1") readinessTrace.trace("load:voice");
 const neuralVoice = loadNamed("neural-voice", () => require("./neural-voice.cjs"));
@@ -950,7 +985,7 @@ if (!singleInstance) {
     });
   } else {
     earlySplash.close();
-    life.exitNow(0, "second-instance");
+    void resolveHeldLock();
   }
 } else if (
   fridayInstanceLockHeld &&
@@ -971,6 +1006,93 @@ if (!singleInstance) {
     /* no earlier record */
   }
   appLifecycle.writeOwnerPid(lifecyclePidFile(), process.pid);
+  // The record follows the lifecycle state, so a second launch can tell a healthy FRIDAY (its window is showing) from
+  // one that is closing or hidden with no way back, and can offer to end that one.
+  life.on((event, detail) => {
+    if (event === "state" && detail && detail.state && detail.state !== "EXITED") {
+      appLifecycle.writeOwnerPid(lifecyclePidFile(), process.pid, { state: detail.state });
+    }
+  });
+}
+
+/**
+ * A second launch found the single-instance lock held. It never leaves silently: it logs, gives the holder about
+ * three seconds (a first FRIDAY that is closing, or one told to show its window by this very launch), starts a new
+ * FRIDAY when the holder has gone, and when the holder is closing or invisible it asks the owner what to do. The pid
+ * of the holder is ended only after its identity (image and start time) is checked.
+ */
+async function resolveHeldLock() {
+  const file = lifecyclePidFile();
+  const readRecord = () => {
+    try {
+      return JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch {
+      return null;
+    }
+  };
+  const settle = async (budgetMs) => {
+    const started = Date.now();
+    for (;;) {
+      const record = readRecord();
+      if (!record || !appLifecycle.ownerRecordLive(record)) return { gone: true, record };
+      if (record.state === "READY") return { gone: false, healthy: true, record };
+      if (Date.now() - started >= budgetMs) return { gone: false, healthy: false, record };
+      await require("node:timers/promises").setTimeout(200);
+    }
+  };
+  try {
+    log("another FRIDAY holds the single-instance lock; waiting for it");
+  } catch {
+    /* the log is not ready this early */
+  }
+  let outcome = await settle(3000);
+  for (let round = 0; round < 3; round += 1) {
+    if (outcome.gone) {
+      try {
+        log("the other FRIDAY is gone; starting a new one");
+      } catch {
+        /* nothing to log to */
+      }
+      void life.requestRestart("lock-released");
+      return;
+    }
+    if (outcome.healthy) {
+      try {
+        log("the other FRIDAY is running with its window showing; this launch ends");
+      } catch {
+        /* nothing to log to */
+      }
+      life.exitNow(0, "second-instance");
+      return;
+    }
+    // The dialog needs the app to be ready; this launch has no window of its own.
+    if (!app.isReady()) await new Promise((resolve) => app.once("ready", resolve));
+    const { response } = await dialog.showMessageBox({
+      type: "question",
+      buttons: ["Wait", "End it and open", "Cancel"],
+      defaultId: 0,
+      cancelId: 2,
+      title: "FRIDAY is already running",
+      message: "Another FRIDAY is still closing or is running without a window.",
+      detail:
+        "Wait lets it finish. End it and open stops that FRIDAY and everything it started, then opens a new one.",
+    });
+    if (response === 2) {
+      life.exitNow(0, "second-instance-cancelled");
+      return;
+    }
+    if (response === 1 && outcome.record && appLifecycle.ownerRecordLive(outcome.record)) {
+      appLifecycle.stopTreeSync(outcome.record.pid);
+      await appLifecycle.waitForProcessGone(outcome.record.pid, { timeoutMs: 4000 });
+      try {
+        log(`ended the other FRIDAY (pid ${outcome.record.pid}) after the owner asked`);
+      } catch {
+        /* nothing to log to */
+      }
+    }
+    outcome = await settle(8000);
+  }
+  life.exitNow(0, "second-instance");
 }
 
 // Windows groups the taskbar icon and the installed shortcut by this id — with
@@ -1055,6 +1177,8 @@ let lastHardware = null;
 let hardwareBoot = null;
 // The first chat turn after launch waits for the probe once; later turns route with whatever is known.
 let hardwareBootWaited = false;
+const gpuManagerApi = () => require("./gpu-manager.cjs");
+let gpuStateMemo = { at: 0, value: null };
 let pressureMonitor = null;
 /**
  * Speech recognition runs on the graphics card only when it is asked to (FRIDAY_STT_CUDA) and both CUDA 12 libraries
@@ -1064,6 +1188,14 @@ let pressureMonitor = null;
  */
 function offerGpuToSpeech(hw) {
   try {
+    // The owner's Compute choice (Settings > Performance) wins over the plan: GPU asks, CPU forbids.
+    const chosen = preReadyState.gpuMode
+      ? gpuManagerApi().sttCudaFor(preReadyState.gpuMode.compute)
+      : "";
+    if (chosen) {
+      process.env.FRIDAY_STT_CUDA = chosen;
+      return;
+    }
     if (process.env.FRIDAY_STT_CUDA !== undefined && process.env.FRIDAY_STT_CUDA !== "") return;
     if (hw && hw.plan && hw.plan.backend === "gpu") process.env.FRIDAY_STT_CUDA = "1";
   } catch {
@@ -1150,11 +1282,29 @@ function routingHardwareFacts() {
       })
       .catch(() => {});
   }
-  return hardwareFacts(lastHardware, {
+  const facts = hardwareFacts(lastHardware, {
     freeRamGb: require("node:os").freemem() / 1024 ** 3,
     gpuInfo: electronGpuInfo,
     power: livePowerState(),
   });
+  return withGpuBudget(facts);
+}
+/**
+ * The router's video-memory number follows the GPU manager: the live free memory (re-read by the manager, not the
+ * start-up figure), under the owner's FRIDAY_MAX_VRAM_GB ceiling, and none at all when Compute is CPU
+ * (electron/gpu-manager.cjs). Facts with no measured card stay as they are.
+ */
+function withGpuBudget(facts) {
+  try {
+    const state = gpuStateMemo.value;
+    if (!facts || !state) return facts;
+    let free = state.vram?.freeMb != null ? state.vram.freeMb / 1024 : null;
+    if (state.compute?.mode === "cpu") free = 0;
+    else if (free !== null && state.maxVramGb > 0) free = Math.min(free, state.maxVramGb);
+    return free === null ? facts : { ...facts, vramFreeGb: Math.round(free * 10) / 10 };
+  } catch {
+    return facts;
+  }
 }
 
 /**
@@ -1491,6 +1641,21 @@ async function resolveWorkspaceRoot() {
   // the cached renderer setting so reinstall/repair can intentionally select a
   // different existing FRIDAY folder without deleting any user data.
   const fromRegistry = settled(await readRegistryWorkspace());
+  // The folder the program itself lives in (<root>\App\FRIDAY.exe with its data beside it) is its own root. A pointer
+  // that names another folder (an older install, a stale record) never moves the app away from it: the pointer is
+  // rewritten to the app's folder, and the other folder's data is left exactly where it is.
+  const own = PORTABLE_RUN ? "" : usable(paths.ownRoot({ execPath: process.execPath }));
+  if (own && !paths.sameFolder(own, fromRegistry)) {
+    if (fromRegistry || readSettings().workspaceRoot) {
+      const old = fromRegistry || String(readSettings().workspaceRoot);
+      log(
+        `this FRIDAY runs from ${own}; the recorded folder ${old} is left as it is (its data is not moved or deleted) and the pointer now names ${own}`,
+      );
+    }
+    writeSettings({ ...readSettings(), workspaceRoot: own });
+    writeRegistryWorkspace(own);
+    return publish(own);
+  }
   if (fromRegistry) {
     writeSettings({ ...readSettings(), workspaceRoot: fromRegistry });
     return publish(fromRegistry);
@@ -1828,10 +1993,15 @@ function bootBegin(label, detail = "") {
   return step;
 }
 
-/** Boot progress: buffered so the UI gets the full sequence once it loads. */
+/**
+ * Boot progress: buffered so the UI gets the full sequence once it loads. `status` is "ok", "warn", "missing" or
+ * "skipped" (not needed now or on demand, with the reason as the detail): a stage ends in one of these four, and "ok" is
+ * only reported after the thing it names has answered.
+ */
 function boot(label, status = "ok", detail = "") {
   // `stage` ties the step to a stage of the boot plan (electron/boot-plan.cjs); a detail line has none.
   const done = bootTracker.finish(label, status, detail);
+  if (label === "FRIDAY ready") markFridayReady();
   const step = {
     label,
     status,
@@ -2042,6 +2212,14 @@ function loginLaunchHidden() {
 async function recoverStaleOwned() {
   const registry = ownerPidRegistry();
   let recovered = false;
+  // Nothing recorded by an earlier run: no process table to read, no waiting. (A port held by another program is
+  // reported below as before.)
+  if (!registry.list().length) {
+    if (await portBusy(KERNEL_PORT)) {
+      log("kernel port is in use by a process FRIDAY did not start; leaving it alone");
+    }
+    return;
+  }
   for (const row of registry.list()) {
     if (!appLifecycle.shouldStop(row)) registry.forget(row.pid);
     else if (appLifecycle.pidAlive(row.pid)) {
@@ -2080,6 +2258,7 @@ function healStaleBootState(root) {
 }
 
 /** First start of the portable EXE: install the kernel's packages into its own Python, with progress. Never throws. */
+const PORTABLE_PYTHON_BUDGET_MS = 10 * 60_000;
 async function preparePortablePython(root, python, resourcePaths) {
   const label = "Preparing the portable Python environment";
   try {
@@ -2088,7 +2267,20 @@ async function preparePortablePython(root, python, resourcePaths) {
     if (!file) return;
     if (await kernelDeps.canImportCore(python)) return;
     boot(label, "ok", "first start: installing FRIDAY's Python packages (needs the internet)");
-    const out = await kernelDeps.ensureCoreImportable({ root, file, python, log });
+    // Bounded, and ended by a quit (the pip child is tracked): the window and the boot list never wait on it for ever.
+    const out = await Promise.race([
+      kernelDeps.ensureCoreImportable({ root, file, python, log }),
+      new Promise((resolve) =>
+        setTimeout(
+          () =>
+            resolve({
+              ready: false,
+              error: "the package install is still running in the background",
+            }),
+          PORTABLE_PYTHON_BUDGET_MS,
+        ).unref?.(),
+      ),
+    ]);
     if (out.ready) boot(label, "ok", "FRIDAY's Python packages are installed");
     else boot(label, "warn", out.error ? String(out.error).split("\n").pop() : "not finished");
   } catch (error) {
@@ -2108,6 +2300,9 @@ function kernelRootEnv() {
     CHROMA_CACHE_DIR: process.env.CHROMA_CACHE_DIR || path.join(root, "cache", "chroma"),
   };
 }
+
+/** The most the first spawn of a PC with no saved plan waits for the hardware probe (it runs beside the other waits). */
+const HARDWARE_SPAWN_WAIT_MS = 1500;
 
 async function startKernel(root) {
   kernelBootPending = true;
@@ -2132,12 +2327,19 @@ async function startKernelNow(root) {
   // Never run two kernels against one SQLite file / port.
   if (kernel) await stopKernel();
   kernelInstanceId = "";
-  await recoverStaleOwned();
+  // The recovery of a leftover kernel and the first hardware probe run beside the interpreter lookup below and are
+  // awaited just before the spawn, so neither adds its own time to the path to a running kernel.
+  const staleRecovery = recoverStaleOwned();
   // The saved plan of the last start gives the first spawn its thread and memory budget (the probe answers later).
   seedHardwareFromDisk();
+  let hardwareWait = Promise.resolve();
   if (!lastHardware && hardwareBoot) {
-    await Promise.race([hardwareBoot, new Promise((resolve) => setTimeout(resolve, 5000))]);
+    hardwareWait = Promise.race([
+      hardwareBoot,
+      new Promise((resolve) => setTimeout(resolve, HARDWARE_SPAWN_WAIT_MS)),
+    ]);
   }
+  await staleRecovery;
   if (process.env.FRIDAY_READINESS === "1") {
     KERNEL_PORT = kernelBind.initialPort(process.env);
   } else if (await portBusy(KERNEL_PORT)) {
@@ -2167,9 +2369,15 @@ async function startKernelNow(root) {
   const entry = resourcePaths.resolveResourceFile("kernel/main.py") || "";
   // The portable EXE starts with an empty folder of its own, so its Python has no packages yet: they are installed now,
   // before the kernel starts and with a line on the boot screen, not minutes later in the background.
-  if (PORTABLE_RUN && resolvedPython && app.isPackaged) {
+  if (PORTABLE_RUN && resolvedPython && app.isPackaged && !app.__fridayQuitting) {
     await preparePortablePython(root, resolvedPython, resourcePaths);
   }
+  // A quit that arrived during the waits above: no kernel is started inside a closing app.
+  if (app.__fridayQuitting) {
+    log("the kernel was not started: FRIDAY is closing");
+    return;
+  }
+  await hardwareWait;
   const kernelConfigDir = ensureKernelConfigDir();
 
   kernelReady = false;
@@ -2202,8 +2410,12 @@ async function startKernelNow(root) {
     root,
     `[launcher] ${new Date().toISOString()} start: ${python} ${[...pythonPrefix, entry].join(" ")} (port ${KERNEL_PORT}, app pid ${process.pid}, ${process.platform} ${process.arch}, packaged ${app.isPackaged})`,
   );
+  // A packaged kernel never stands in the program folder (or a Portable extraction): that would refuse to be
+  // replaced or deleted while any helper of hers is still closing.
+  const kernelCwd = app.isPackaged ? { cwd: require("os").tmpdir() } : {};
   try {
     kernel = spawn(python, [...pythonPrefix, entry], {
+      ...kernelCwd,
       env: {
         ...process.env,
         FRIDAY_BRIDGE_TOKEN: BRIDGE_TOKEN,
@@ -2245,6 +2457,15 @@ async function startKernelNow(root) {
               FRIDAY_MAX_RAM_GB: String(currentPlan().maxRamGb),
               FRIDAY_MAX_VRAM_GB: String(currentPlan().maxVramGb),
               FRIDAY_GPU_FALLBACK: currentPlan().fallback,
+              // The owner's Compute choice and the live GPU state file the kernel re-reads before each model load.
+              ...gpuManagerApi().kernelEnv({
+                state: gpuStateMemo.value,
+                mode: gpuManagerApi().readMode({
+                  file: gpuManagerApi().modeFile(app.getPath("userData")),
+                }),
+                maxVramGb: currentPlan().maxVramGb,
+                stateFile: gpuStateFile(),
+              }),
               // The libraries the kernel really uses read these, not the FRIDAY_ ones above.
               ...systemHealth.threadEnv(currentPlan().threads),
               // ONE thread rule for the speech stack: its share of the cores the interface leaves free.
@@ -2397,6 +2618,7 @@ function followKernel(thisKernel, firstWait, root, kernelOut) {
       return;
     }
     kernelFailure = `The local AI service ${why}.${cause ? ` ${cause}` : ""}`;
+    boot("Starting services", "warn", kernelFailure);
     send("kernel:recover", {
       phase: "failed",
       attempts: kernelFollowerRestarts,
@@ -2643,6 +2865,8 @@ async function waitForKernel(timeoutMs = 20000, { fetchMs = 800 } = {}) {
             void settleSetupPending();
             readinessTrace.trace("kernel-ready");
             noteStartup("kernel-ready");
+            // "Starting services" is done only now: /health answered with this kernel's own identity.
+            boot("Starting services", "ok", `AI service answered on ${KERNEL_HOST}:${KERNEL_PORT}`);
             // The AI service already stepped aside from its spawn (startKernelNow); this is the same, idempotent call
             // for a kernel adopted rather than spawned here.
             if (kernel && kernel.pid) priority.lowerKernel(kernel.pid);
@@ -2800,7 +3024,10 @@ async function stopKernel({ timeoutMs = 10_000 } = {}) {
   const child = kernel;
   kernel = null;
   kernelReady = false;
-  if (child && !child.killed) {
+  const deadline = Date.now() + timeoutMs;
+  // The exit and the port are watched at the same time, so the stop costs the slower of the two, not their sum.
+  const exitWork = (async () => {
+    if (!child || child.killed) return;
     const exited = new Promise((resolve) => {
       child.once("exit", () => resolve(true));
       setTimeout(() => resolve(false), timeoutMs).unref?.();
@@ -2814,19 +3041,21 @@ async function stopKernel({ timeoutMs = 10_000 } = {}) {
     }
     const clean = await exited;
     if (!clean && child.pid) {
-      await appLifecycle.waitForProcessGone(child.pid, { timeoutMs });
+      await appLifecycle.waitForProcessGone(child.pid, {
+        timeoutMs: Math.max(200, deadline - Date.now()),
+      });
     }
-  }
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (!(await portBusy(KERNEL_PORT))) {
-      kernelAuto?.endExpectedStop();
-      return true;
+  })();
+  const portWork = (async () => {
+    while (Date.now() < deadline) {
+      if (!(await portBusy(KERNEL_PORT))) return true;
+      await new Promise((resolve) => setTimeout(resolve, 150));
     }
-    await new Promise((resolve) => setTimeout(resolve, 150));
-  }
+    return false;
+  })();
+  const [, free] = await Promise.all([exitWork, portWork]);
   kernelAuto?.endExpectedStop();
-  return false;
+  return free;
 }
 
 /** Shown when an update, backup or rollback finds the kernel still alive after the stop window. */
@@ -5612,13 +5841,29 @@ function readWindowState() {
   };
 }
 
+/** The window state last written, so a save that would write the same bytes writes nothing. */
+let lastSavedWindowState = "";
+
 function saveWindowState() {
   const target = liveWin();
   if (!target) return;
   try {
     const maximized = target.isMaximized();
     const bounds = target.isNormal() ? target.getBounds() : target.getNormalBounds();
-    writeSettings({ ...readSettings(), windowState: { ...bounds, maximized } });
+    const next = {
+      x: bounds.x,
+      y: bounds.y,
+      width: bounds.width,
+      height: bounds.height,
+      maximized,
+    };
+    const key = JSON.stringify(next);
+    if (key === lastSavedWindowState) return;
+    const settings = readSettings();
+    const stored = settings.windowState ? JSON.stringify(settings.windowState) : "";
+    lastSavedWindowState = key;
+    if (stored === key) return;
+    writeSettings({ ...settings, windowState: { ...bounds, maximized } });
   } catch {
     /* window went away mid-save — nothing to persist */
   }
@@ -5778,13 +6023,28 @@ function createWindow() {
 
   win.__fridayStartMaximized = state.maximized;
   // The window in use gets the CPU first; one that is not (a game has the screen) goes back to normal.
-  win.on("focus", () => priority.setUiFocus(true));
-  // Coming back from the taskbar or the tray: the window process is raised and the page is told it is visible at
-  // once, so the first frame after a restore is not waiting for a throttled renderer. Input also marks the PC as in
-  // use for the staged start (electron/startup-scheduler.cjs).
+  // A click on the taskbar button fires focus, show, restore (and blur on the way out) within a few milliseconds. Each
+  // used to read the process list, set priorities and push the window state to the page on its own; they are now one
+  // trailing call (appVisibility.createTrailingCall) that reads the window as it is when the burst is over.
+  const settleWindow = appVisibility.createTrailingCall(() => {
+    if (!win || win.isDestroyed()) return;
+    let active = false;
+    try {
+      active = win.isVisible() && !win.isMinimized() && win.isFocused();
+    } catch {
+      /* the window is going away */
+    }
+    priority.setUiFocus(active);
+    pushWindowState();
+    followShown();
+  });
+  win.on("focus", () => settleWindow.call());
+  // Coming back from the taskbar or the tray: the page is told it is visible at once, so the first frame after a
+  // restore is not waiting for a throttled renderer (a cheap call, never coalesced). The window process is raised by
+  // the settled call above. Input also marks the PC as in use for the staged start (electron/startup-scheduler.cjs).
   const wake = () => {
     lastInputAtMs = Date.now();
-    priority.setUiFocus(true);
+    settleWindow.call();
     try {
       if (win && !win.isDestroyed()) win.webContents.setBackgroundThrottling(false);
     } catch {
@@ -5812,14 +6072,15 @@ function createWindow() {
       /* the window is going away */
     }
   };
-  for (const event of ["show", "hide", "minimize", "restore"]) win.on(event, followShown);
+  // Hide and minimize are rare and cheap; show and restore are part of the settled call above.
+  for (const event of ["hide", "minimize"]) win.on(event, followShown);
   const noteInput = () => {
     lastInputAtMs = Date.now();
   };
   win.webContents.on("before-input-event", noteInput);
   // Mouse, touch and wheel input (newer Electron): the same marker.
   win.webContents.on("input-event", noteInput);
-  win.on("blur", () => priority.setUiFocus(false));
+  win.on("blur", () => settleWindow.call());
   const windowWatch = require("./watchdog.cjs");
   windowWatch.watchWindow(win, {
     longWork: () => ipcTimeout.longWorkActive(),
@@ -5867,24 +6128,26 @@ function createWindow() {
   let saveTimer = null;
   const scheduleSave = () => {
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(saveWindowState, 400);
+    // Off the event's own turn, and only when the bounds really changed (see saveWindowState).
+    saveTimer = setTimeout(() => setImmediate(saveWindowState), 400);
   };
   for (const event of ["resize", "move", "maximize", "unmaximize", "restore"]) {
     win.on(event, scheduleSave);
   }
-  for (const event of ["maximize", "unmaximize", "minimize", "restore", "focus", "blur"]) {
+  // The strip's maximize button follows at once; minimize, restore, focus and blur are the settled call.
+  for (const event of ["maximize", "unmaximize", "minimize"]) {
     win.on(event, pushWindowState);
   }
   win.on("close", (event) => {
     clearTimeout(saveTimer);
     saveWindowState();
-    // Close = hide to tray unless the owner turned the tray off. "Quit FRIDAY"
-    // (tray menu / Advanced) is still the explicit full exit.
+    // Close = full quit, unless the owner turned "Minimize to system tray" on (default off); then it hides to the
+    // tray. "Quit FRIDAY" (tray menu / Advanced) is the explicit full exit either way.
     if (!app.__fridayQuitting) {
       event.preventDefault();
       // A window that only shows the failure page has nothing to keep alive: closing it ends FRIDAY, so the next
       // start is a clean one and not the same failed window shown again from the tray.
-      const closeToTray = !PORTABLE_RUN && !interfaceFailed && ownerPrefToggle("tray", true);
+      const closeToTray = !PORTABLE_RUN && !interfaceFailed && ownerPrefToggle("tray", false);
       const confirm =
         !interfaceFailed && ownerPrefToggle("confirmExit", true) && Boolean(app.__fridayBusy);
       const finish = () => {
@@ -5942,7 +6205,7 @@ function createWindow() {
     if (
       !PORTABLE_RUN &&
       ownerPrefToggle("launchMinimized", false) &&
-      ownerPrefToggle("tray", true)
+      ownerPrefToggle("tray", false)
     ) {
       stayHiddenOnLaunch = true;
       earlySplash.close();
@@ -6342,6 +6605,8 @@ ipcMain.on("window:close", () => {
 function showFridayWindow() {
   const target = liveWin();
   if (!target) {
+    // Never a new window inside an app that is closing.
+    if (app.__fridayQuitting) return false;
     createWindow();
     return true;
   }
@@ -6540,7 +6805,7 @@ lifeSteps.flush = async () => {
   // What those pages just sent is written before the window is destroyed: waiting saves go out now, in order.
   try {
     persistQueue.flushSync();
-    await Promise.race([persistQueue.drain(), new Promise((resolve) => setTimeout(resolve, 2500))]);
+    await Promise.race([persistQueue.drain(), new Promise((resolve) => setTimeout(resolve, 900))]);
   } catch {
     /* a failed save is logged by its own handler */
   }
@@ -6600,7 +6865,7 @@ lifeSteps.plugins = () => {
     /* quitting must not wait on a plugin */
     work = stopCapabilities();
   }
-  return Promise.race([work, new Promise((resolve) => setTimeout(resolve, 1500))]);
+  return Promise.race([work, new Promise((resolve) => setTimeout(resolve, 900))]);
 };
 lifeSteps.browser = async () => {
   try {
@@ -6635,7 +6900,7 @@ lifeSteps.wake = () => {
     // The engine stop is awaited (bounded) so llama-server no longer holds model files when the folder is released.
     return Promise.race([
       Promise.resolve(modelsApi.stopManagedEngines?.()).catch(() => undefined),
-      new Promise((resolve) => setTimeout(resolve, 2000)),
+      new Promise((resolve) => setTimeout(resolve, 1200)),
     ]);
   } catch {
     /* worker may already be gone */
@@ -6685,7 +6950,7 @@ lifeSteps.reload = () => {
 };
 lifeSteps.lock = () => {
   try {
-    ownerPidRegistry().stopAll();
+    ownerPidRegistry().stopAll(appLifecycle.stopTreeSync);
   } catch {
     /* registry is best-effort */
   }
@@ -6695,9 +6960,31 @@ lifeSteps.hide = () => hideToTray();
 // short by its deadline, so no process FRIDAY started outlives it and holds the FRIDAY folder.
 lifeSteps.final = () => {
   try {
-    ownerPidRegistry().stopAll();
+    // The synchronous whole-tree stop: it has finished before app.exit runs, so nothing races the end of this process.
+    ownerPidRegistry().stopAll(appLifecycle.stopTreeSync);
   } catch {
     /* registry is best-effort */
+  }
+  // A normal exit leaves no instance record behind, so the next start never mistakes a reused pid for FRIDAY.
+  appLifecycle.clearOwnerPid(lifecyclePidFile());
+};
+// The first thing a quit does: every window and the tray icon vanish at once, so the taskbar button is gone before the
+// slower steps run and nothing keeps running out of sight behind a visible, frozen window.
+lifeSteps.concealAll = () => {
+  try {
+    tray.destroy();
+  } catch {
+    /* nothing to destroy */
+  }
+  for (const open of BrowserWindow.getAllWindows()) {
+    try {
+      if (!open.isDestroyed()) {
+        open.setSkipTaskbar?.(true);
+        open.hide();
+      }
+    } catch {
+      /* already closed */
+    }
   }
 };
 
@@ -6867,7 +7154,7 @@ app.whenReady().then(() => {
       attempt(3);
     },
   });
-  void startupTasks.runPhase("idle");
+  void startupTasks.runPhase("idle", { budgetMs: IDLE_PHASE_BUDGET_MS });
 });
 
 // ------------------------------------------------------ neural voice (TTS) --
@@ -6900,11 +7187,8 @@ function permissionGuide() {
       read: () => stt.status(false, { localOnly: true }),
     }),
     // With one graphics chip there is nothing to choose, so "no preference" is not a problem there (the Doctor row says the same).
-    graphicsPreference: async () => {
-      const found = await require("./gpu-preference.cjs").inspect(gpuPreferenceArgs());
-      if (found?.state !== "not-set") return found;
-      return (await graphicsAdapterCount()) >= 2 ? found : { state: "na" };
-    },
+    // The merged GPU state (electron/gpu-manager.cjs): the row is off only for a real problem, never for "Let Windows decide".
+    gpuState: () => gpuStateNow(),
   });
   return permissionGuideShared;
 }
@@ -6941,6 +7225,7 @@ ipcMain.handle("permissions:list", () => permissionGuide().list());
 ipcMain.handle("permissions:needs", (_e, id) => permissionGuide().needs(String(id || "")));
 ipcMain.handle("permissions:open", (_e, id) => permissionGuide().open(String(id || "")));
 ipcMain.handle("permissions:not-now", (_e, id) => permissionGuide().notNow(String(id || "")));
+ipcMain.handle("permissions:first-run-done", () => permissionGuide().firstRunDone());
 ipcMain.handle("permissions:clear-not-now", (_e, id) =>
   permissionGuide().clearNotNow(String(id || "")),
 );
@@ -7109,20 +7394,46 @@ ipcMain.handle("voice:wake-frames", (_e, payload) => wakeEngine.scoreFrames(payl
 
 // Real post-install verification of the voice runtime (imports + model load +
 // a real neural voice), used by first-run and Voice Diagnostics.
-ipcMain.handle("voice:verify", async (_e, payload) => {
+async function runVoiceVerify(payload) {
+  // Setup and the build stage weights outside the root; they move in first, so the first probe looks at the real folder.
+  await adoptStagedDownloads(paths.root() || getWorkspaceRoot() || "");
   const facts = await currentHardwareFacts();
   // The speech kernel's own CUDA verdict (cuBLAS 12 and cuDNN 9 found); the driver alone never picks a GPU size.
   const cudaRuntimeReady = await stt.cudaRuntimeVerdict();
   const weights = require("./voice-weights.cjs");
   // The driver's card list is read asynchronously and remembered for a minute: never a blocking nvidia-smi here.
   await weights.refreshNvidiaSmi();
+  // A check is read-only: `download` is never taken from the window, only the repair downloads.
+  const { download: _ignored, ...options } = payload || {};
   return voiceVerify.verifyVoiceRuntime({
-    ...(payload || {}),
+    ...options,
     hardwareFacts: () => facts,
     nvidiaSmi: weights.cachedNvidiaSmi,
     cudaRuntimeReady,
   });
-});
+}
+ipcMain.handle("voice:verify", (_e, payload) => runVoiceVerify(payload));
+
+// The one voice repair: it installs the speech engine and the voice engine, fetches the speech weights, awaits each
+// step, streams real progress, and ends with the read-only check (see electron/voice-repair.cjs).
+ipcMain.handle("voice:repair", (_e, request) =>
+  require("./voice-repair.cjs").repairVoice(
+    {
+      steps: Array.isArray(request?.steps) ? request.steps.slice(0, 8) : [],
+      size: typeof request?.size === "string" ? request.size.slice(0, 24) : "",
+      upgrade: Boolean(request?.upgrade),
+    },
+    {
+      stt,
+      neuralVoice,
+      progress: (payload) => stt.reportProgress(payload),
+      verify: () => runVoiceVerify({ loadModel: true }),
+    },
+  ),
+);
+
+// Cancel the running repair: the file in flight stops, the steps after it are skipped, and the read-only check still runs.
+ipcMain.handle("voice:repair-cancel", () => require("./voice-repair.cjs").cancelVoiceRepair());
 
 // What this PC can carry for speech (profile, speech size, resident cap), from Electron's own GPU answer plus Node's
 // memory reading, and the Doctor repair that puts a previous verified voice model revision back.
@@ -9320,6 +9631,86 @@ function retryGpuNow() {
   };
 }
 ipcMain.handle("gpu:retry", () => retryGpuNow());
+// ---- GPU manager: one state for the permission row, the Doctor rows, the voice page and the status bar. ----
+const gpuModePath = () => gpuManagerApi().modeFile(app.getPath("userData"));
+const gpuStateFile = () => path.join(app.getPath("userData"), "gpu-state.json");
+/** The merged GPU state (electron/gpu-manager.cjs). Memoised 5 s; `fresh` re-reads the card's video memory. Never throws. */
+async function gpuStateNow({ fresh = false } = {}) {
+  if (!fresh && gpuStateMemo.value && Date.now() - gpuStateMemo.at < 5000)
+    return gpuStateMemo.value;
+  const gm = gpuManagerApi();
+  try {
+    const hardware = require("./hardware.cjs");
+    const facts = routingHardwareFacts();
+    const compute = require("./engine-fit.cjs").selectComputeGpu(facts);
+    const smi =
+      compute.gpu?.vendor === "nvidia" ? require("./probe-exec.cjs").nvidiaSmiPath() : null;
+    const vram = smi
+      ? await gm.readVram({ probe: async () => (await hardware.readNvidiaGpus(smi)).gpus })
+      : null;
+    const preference = await require("./gpu-preference.cjs").inspect(gpuPreferenceArgs());
+    const value = gm.buildState({
+      facts,
+      compute,
+      vram,
+      chromium: app.getGPUFeatureStatus(),
+      preference,
+      mode: gm.readMode({ file: gpuModePath() }),
+      marker: { software: gpuGuard.softwareMode() },
+      rendering: preReadyState.rendering,
+      portable: PORTABLE_RUN,
+      maxVramGb: Number(process.env.FRIDAY_MAX_VRAM_GB) || 0,
+    });
+    gm.writeStateFile({ file: gpuStateFile(), state: value });
+    gpuStateMemo = { at: Date.now(), value };
+    return value;
+  } catch (error) {
+    log(`gpu state not read: ${error?.message || error}`);
+    return gpuStateMemo.value;
+  }
+}
+ipcMain.handle("gpu:state", async (_e, options) => {
+  const gm = gpuManagerApi();
+  const file = gpuModePath();
+  return {
+    state: await gpuStateNow({ fresh: Boolean(options?.fresh) }),
+    saved: require("node:fs").existsSync(file),
+    mode: gm.readMode({ file }),
+    // What this start really did (the saved choice applies from the next start).
+    appliedGraphics: preReadyState.gpuMode?.graphics || "auto",
+  };
+});
+ipcMain.handle("gpu:set-mode", (_e, change) => {
+  const gm = gpuManagerApi();
+  const wanted = {};
+  if (change && gm.GRAPHICS_MODES.includes(String(change.graphics)))
+    wanted.graphics = String(change.graphics);
+  if (change && gm.COMPUTE_MODES.includes(String(change.compute)))
+    wanted.compute = String(change.compute);
+  const out = gm.writeMode({ file: gpuModePath(), change: wanted });
+  if (out.ok && wanted.compute) {
+    // Compute applies at once to speech (the kernel env refreshes on its next start).
+    const cuda = gm.sttCudaFor(out.mode.compute);
+    if (cuda) process.env.FRIDAY_STT_CUDA = cuda;
+    else if (lastHardware) {
+      delete process.env.FRIDAY_STT_CUDA;
+      offerGpuToSpeech(lastHardware);
+    } else delete process.env.FRIDAY_STT_CUDA;
+  }
+  gpuStateMemo = { at: 0, value: null };
+  log(`gpu mode saved by the owner: graphics ${out.mode.graphics}, compute ${out.mode.compute}`);
+  return {
+    ok: out.ok,
+    mode: out.mode,
+    restartNeeded: out.mode.graphics !== (preReadyState.gpuMode?.graphics || "auto"),
+  };
+});
+// Windows' per-program graphics choice is written only here, when the owner presses the button.
+ipcMain.handle("gpu:use-fast-card", async () => {
+  gpuStateMemo = { at: 0, value: null };
+  return applyGpuPreference();
+});
+
 // The Doctor row for the window's graphics: the one gpu:status line, with "Try the graphics card again" as its fix.
 async function graphicsDoctorRow() {
   const report = await gpuReport();
@@ -10209,10 +10600,17 @@ async function gpuPreferenceDoctorRow() {
   if (!app.isPackaged) return null;
   const preference = require("./gpu-preference.cjs");
   const found = await preference.inspect(gpuPreferenceArgs());
-  return preference.doctorRow(found, await graphicsAdapterCount());
+  const state = await gpuStateNow();
+  return preference.doctorRow(found, {
+    adapters: state?.adapters?.length || (await graphicsAdapterCount()),
+    discrete: state?.compute?.discrete === true,
+  });
 }
 async function applyGpuPreference() {
-  const out = await require("./gpu-preference.cjs").ensureHighPerformance(gpuPreferenceArgs());
+  const out = await require("./gpu-preference.cjs").ensureHighPerformance({
+    ...gpuPreferenceArgs(),
+    replace: true,
+  });
   log(`graphics preference: ${out.reason} (the owner pressed the fix)`);
   return {
     ok: out.changed || /already has/.test(out.reason),
@@ -12654,7 +13052,7 @@ app.whenReady().then(() => {
       setTimeout(checkUpdateHealth, 10000);
     },
   });
-  void startupTasks.runPhase("idle");
+  void startupTasks.runPhase("idle", { budgetMs: IDLE_PHASE_BUDGET_MS });
 });
 
 // ---- Friday Hub workbench --------------------------------------------------
@@ -14321,9 +14719,60 @@ const voiceCloudApi = voiceCloud.createVoiceCloud({
 });
 loadHooks.afterLoad("stt", (engine) =>
   engine.setCloudGate((provider) => ({
-    ok: voiceCloudApi.gate(String(provider || "")).ok === true,
+    ok: voiceCloudApi.gate(String(provider || ""), "ear").ok === true,
   })),
 );
+// The voice engine mode (Local, Cloud, Hybrid, Auto): read from the saved voice preferences, only ever narrowing the
+// gate above. The speech engine takes the route and the one cloud ear the gate knows (Sarvam); the status row set
+// for Settings > Voice is answered below.
+const voiceModeApi = require("./voice-mode.cjs").createVoiceMode({
+  prefs: () => {
+    try {
+      return JSON.parse(fs.readFileSync(paths.preferencesFile(), "utf8"))?.voice || {};
+    } catch {
+      return {};
+    }
+  },
+  paidUnlocked: () => billingPolicy.paidUnlocked(billingState()).allowed === true,
+  costsMoney: (id) => voiceCloud.PAID_PROVIDERS.has(String(id || "")),
+  hasCloudKey: (id) => {
+    const secretId = voiceCloud.SECRET_IDS[String(id || "")];
+    try {
+      if (secretId) return require("./credentials.cjs").hasSecret(keyStoreRoot(), secretId);
+      return Boolean(modelsApi.readKeys(keyStoreRoot())?.[String(id || "")]);
+    } catch {
+      return false;
+    }
+  },
+  localState: async () => {
+    const [ear, voice] = await Promise.all([
+      stt.status(false, { localOnly: true }).catch(() => null),
+      neuralVoice.chainStatus().catch(() => null),
+    ]);
+    return {
+      stt: ear
+        ? {
+            engine: String(ear.engine || ""),
+            ready: ear.ready === true,
+            available: ear.available === true,
+            model: String(ear.model || ""),
+            moonshine: ear.moonshineReady === true,
+            windowsSpeech: ear.windowsSpeech === true,
+            hinglishEar: ear.hinglishEarTrelisReady === true,
+            ownEars: ear.ownEars && typeof ear.ownEars === "object" ? ear.ownEars : null,
+            streamAuto:
+              ear.streamAuto && typeof ear.streamAuto === "object" ? ear.streamAuto : null,
+          }
+        : null,
+      tts: voice,
+    };
+  },
+});
+loadHooks.afterLoad("stt", (engine) => {
+  engine.setRoute(() => voiceModeApi.mode());
+  engine.setSarvamLane(voiceCloudApi);
+});
+ipcMain.handle("voice:mode-status", () => voiceModeApi.status());
 ipcMain.handle("voice-cloud:speak", (_e, provider, request) =>
   voiceCloudApi.speak(String(provider || ""), request),
 );
@@ -14333,7 +14782,7 @@ ipcMain.handle("voice-cloud:transcribe", (_e, provider, request) =>
 // Streaming speech (Sarvam realtime speech-to-text and text-to-speech). The address is built in sarvam-stream.cjs
 // from a kind and a validated option set; the key is read here by the voice-cloud gate and never leaves this process.
 const sarvamStreams = require("./sarvam-stream.cjs").createSarvamStreams({
-  gate: (provider) => voiceCloudApi.gate(provider),
+  gate: (provider, stage) => voiceCloudApi.gate(provider, stage),
 });
 // The answer is sent when the socket has really opened (or failed to), so "ok" means "a connection exists", not
 // "the request was accepted": a renderer that sent text on an accepted-but-still-connecting socket lost it.
@@ -14790,6 +15239,96 @@ ipcMain.handle("env:readiness", () =>
   }),
 );
 
+/** One turn of the message loop: the window's own messages and the splash's facts are served between two chunks. */
+const yieldToLoop = () => new Promise((resolve) => setImmediate(resolve));
+
+/** The most the kernel start waits for the secret stores to open (they carry on in the background after this). */
+const SECRETS_PRIME_CAP_MS = 1000;
+
+/**
+ * The folder work that used to run before the window existed. It now runs right after the window is created, in chunks
+ * with a turn of the message loop between them, and each chunk names itself on the splash: the first window, the splash
+ * and the tray are on screen first, and the kernel starts as soon as the last chunk is done (it reads the folder, the
+ * canonical config and the migrated data, so it still comes after them). Never throws.
+ */
+async function prepareRootAfterWindow(root) {
+  const stage = (text) => {
+    if (earlySplash.shown) earlySplash.status(text);
+  };
+  try {
+    if (root) {
+      stage("Checking your storage");
+      // Only a bounded look at each folder here (does it hold a file?): the full count of up to 20000 files in each
+      // of ten folders runs after the first window, off the message loop (the "storage-measure" idle task below).
+      const storage = storageManager.prepare(root, { version: productVersion(), measure: false });
+      pendingStorageReport = storage;
+      if (storage) {
+        boot(
+          "Checking storage",
+          "ok",
+          `${storage.reusable.length} resources reused` +
+            (storage.cleaned.removed.length
+              ? `, ${storage.cleaned.removed.length} temporary items cleaned`
+              : ""),
+        );
+      }
+      // Speech, voice and chat models that setup and the build already downloaded
+      // before a folder was chosen move into this root instead of being fetched
+      // again. The speech worker waits for this (stt.cjs prepareWeights).
+      void adoptStagedDownloads(root);
+      await yieldToLoop();
+      stage("Checking your FRIDAY folder");
+      // Deterministic order: canonical paths → config → root descriptors, all
+      // validated in-process BEFORE the kernel or any other subsystem reads them.
+      const config = ensureCanonicalConfig(root);
+      ensureRootFiles(root, { version: productVersion() });
+      const folder = systemHealth.rootHealth({ fs, root });
+      boot(
+        "Checking folder",
+        folder.ok ? "ok" : "warn",
+        folder.ok
+          ? folder.freeGb === null
+            ? root
+            : `${folder.freeGb} GB free`
+          : folder.problems.join(" "),
+      );
+      if (!folder.ok) log(`FRIDAY folder problem: ${folder.problems.join(" ")}`, "warn");
+      boot(
+        "Loading configuration",
+        "ok",
+        config.repaired.length
+          ? `repaired ${config.repaired.join(", ")}`
+          : path.join(root, "config"),
+      );
+      await yieldToLoop();
+      stage("Bringing your stored data up to date");
+      // Stored data is brought to this build's shape, then the built-in capabilities are reconciled
+      // with the owner's record, both before the kernel reads anything. Neither step can stop boot.
+      scheduler.milestone("folder-ready");
+      runDataBootSteps(root);
+      scheduler.milestone("data-steps-done");
+      await yieldToLoop();
+    }
+    scheduler.milestone("boot-sync-done");
+    healStaleBootState(root);
+    try {
+      // An entry written by an older build had no sign-in marker (and, in a portable build, a dead path).
+      if (PORTABLE_RUN) {
+        if (loginItem.release(app, { env: process.env, execPath: process.execPath })) {
+          log("portable: removed a start-at-sign-in entry an earlier build wrote for this file");
+        }
+      } else if (loginItem.migrate(app)) {
+        log("start at sign-in: rewrote the entry in its current form");
+      }
+    } catch (error) {
+      log(`start at sign-in migration skipped: ${error?.message || error}`);
+    }
+    await yieldToLoop();
+  } catch (error) {
+    log(`folder preparation after the window failed: ${error?.stack || error}`);
+  }
+}
+
 // ---- Lifecycle -------------------------------------------------------------
 app
   .whenReady()
@@ -14955,72 +15494,10 @@ app
     // A FRIDAY Test profile an update set aside comes back FIRST, before anything creates the folder layout or runs a
     // data step on an empty profile.
     if (root) paths.restoreTestProfile(root, { log: (m) => log(m) });
-    if (root) {
-      // Only a bounded look at each folder here (does it hold a file?): the full count of up to 20000 files in each
-      // of ten folders runs after the first window, off the message loop (the "storage-measure" idle task below).
-      const storage = storageManager.prepare(root, { version: productVersion(), measure: false });
-      pendingStorageReport = storage;
-      if (storage) {
-        boot(
-          "Checking storage",
-          "ok",
-          `${storage.reusable.length} resources reused` +
-            (storage.cleaned.removed.length
-              ? `, ${storage.cleaned.removed.length} temporary items cleaned`
-              : ""),
-        );
-      }
-    }
-    // Speech, voice and chat models that setup and the build already downloaded
-    // before a folder was chosen move into this root instead of being fetched
-    // again. The speech worker waits for this (stt.cjs prepareWeights).
-    if (root) void adoptStagedDownloads(root);
-    // Deterministic order: canonical paths → config → root descriptors, all
-    // validated in-process BEFORE the kernel or any other subsystem reads them.
-    if (root) {
-      const config = ensureCanonicalConfig(root);
-      ensureRootFiles(root, { version: productVersion() });
-      const folder = systemHealth.rootHealth({ fs, root });
-      boot(
-        "Checking folder",
-        folder.ok ? "ok" : "warn",
-        folder.ok
-          ? folder.freeGb === null
-            ? root
-            : `${folder.freeGb} GB free`
-          : folder.problems.join(" "),
-      );
-      if (!folder.ok) log(`FRIDAY folder problem: ${folder.problems.join(" ")}`, "warn");
-      boot(
-        "Loading configuration",
-        "ok",
-        config.repaired.length
-          ? `repaired ${config.repaired.join(", ")}`
-          : path.join(root, "config"),
-      );
-      // Stored data is brought to this build's shape, then the built-in capabilities are reconciled
-      // with the owner's record, both before the kernel reads anything. Neither step can stop boot.
-      scheduler.milestone("folder-ready");
-      runDataBootSteps(root);
-      scheduler.milestone("data-steps-done");
-    }
-    // Screen-vision state follows the chosen folder like everything else.
-    scheduler.milestone("boot-sync-done");
+    // The folder work (storage, config, data steps, stale-state heal, sign-in entry) runs right after the window is
+    // created, in chunks (prepareRootAfterWindow). Screen-vision state only follows the chosen folder here.
     screenVision.setRoot(root);
     camera.setRoot(root);
-    healStaleBootState(root);
-    try {
-      // An entry written by an older build had no sign-in marker (and, in a portable build, a dead path).
-      if (PORTABLE_RUN) {
-        if (loginItem.release(app, { env: process.env, execPath: process.execPath })) {
-          log("portable: removed a start-at-sign-in entry an earlier build wrote for this file");
-        }
-      } else if (loginItem.migrate(app)) {
-        log("start at sign-in: rewrote the entry in its current form");
-      }
-    } catch (error) {
-      log(`start at sign-in migration skipped: ${error?.message || error}`);
-    }
     if (loginLaunchHidden()) {
       log("started at login; waiting for Windows sign-in to settle");
       await new Promise((resolve) => setTimeout(resolve, 2500));
@@ -15046,6 +15523,7 @@ app
     // kernel spawn used to run first and block this process until the 240s
     // kill. A normal launch still starts the kernel below.
     if (process.env.FRIDAY_BOOT_SELFTEST) {
+      await prepareRootAfterWindow(root);
       scheduleBootSelfTest(win);
       boot("Starting services", "ok", "boot self-test checks the window only");
       return;
@@ -15057,12 +15535,14 @@ app
     if (readinessTrace.backgroundWorkAllowed()) {
       startupTasks.register({
         id: "tray",
-        phase: "after-first-paint",
+        // Critical: the tray is made right after the window (before the folder work and the kernel), so the taskbar
+        // and the tray answer from the first second, and a close-to-tray always has an icon to come back from.
+        phase: "critical",
         timeoutMs: 4000,
         readiness: false,
         run() {
-          // FRIDAY lives in the tray: closing the window only hides it, so there is
-          // always a visible way back in and one explicit way out.
+          // The tray icon is on screen while FRIDAY runs (open, pause the microphone, quit). Closing the window hides
+          // it only when the owner turned Minimize to system tray on; otherwise the X quits and the icon goes first.
           tray.init({
             iconPath: appIconPath(),
             log,
@@ -15079,6 +15559,14 @@ app
               send("voice:pause", { paused });
             },
           });
+        },
+      });
+      startupTasks.register({
+        id: "capability-watch",
+        phase: "after-first-paint",
+        timeoutMs: 4000,
+        readiness: false,
+        run() {
           liveBrowser.init({ send, workspaceRoot: getWorkspaceRoot });
           // Watch every capability tree so a newly dropped agent/skill/tool/plugin
           // manifest appears in the UI without a restart.
@@ -15119,20 +15607,30 @@ app
           }
         },
       });
-      await startupTasks.runPhase("after-first-paint");
+      // The tray first (critical), then the after-first-paint tasks: both start now and neither is waited for, so
+      // the folder work and the kernel below are never held behind a first-paint gate.
+      void startupTasks.runPhase("critical");
+      void startupTasks.runPhase("after-first-paint");
     }
+    // The window and the tray get one turn of the message loop, then the folder work runs in chunks.
+    await yieldToLoop();
+    await prepareRootAfterWindow(root);
 
     // Start the kernel before scans and runtime detection. Those jobs may take
     // seconds on a large workspace, but chat and navigation must be ready now.
     // A PC with no saved plan (the first start) learns its hardware before the kernel is spawned, so even that first
     // spawn has its thread and memory budget; a saved plan makes this a no-op and the probe runs later.
     if (!lastHardware && !hardwareBoot) hardwareBoot = detectHardwareCached().catch(() => null);
-    await secretsPrimed;
+    // The secret stores open beside the folder work; the kernel waits for them for a second at most (they carry on).
+    await Promise.race([
+      secretsPrimed,
+      new Promise((resolve) => setTimeout(resolve, SECRETS_PRIME_CAP_MS).unref?.()),
+    ]);
     await startKernel(root);
-    // startKernel already recorded a warn when spawn/config failed. Do not
-    // overwrite that with "ok" — the boot list is what the owner sees.
+    // The process exists now, but "Starting services" is only done when its /health answers (waitForKernel reports
+    // it). A spawn or configuration failure was already recorded as a warn by startKernel: it is never overwritten.
     if (kernel) {
-      boot("Starting services", "ok", `kernel on ${KERNEL_HOST}:${KERNEL_PORT}`);
+      bootBegin("Starting services", `waiting for the AI service on ${KERNEL_HOST}:${KERNEL_PORT}`);
     }
     if (readinessTrace.backgroundWorkAllowed()) {
       startupTasks.register({
@@ -15179,16 +15677,20 @@ app
           return { armed: true, policy: "voice-heal", probe: "voice-health" };
         },
       });
+      // The startup flow is critical, not idle: it verifies the kernel and reports "FRIDAY ready" (the boot screen
+      // leaves on it), so it starts the moment the kernel is spawned and never waits for a calm PC. Everything above
+      // it is idle-only work and runs after FRIDAY is ready (see the idle gate).
       startupTasks.register({
         id: "startup-flow",
-        phase: "idle",
+        phase: "critical",
         timeoutMs: 8000,
         readiness: false,
         run() {
           startAfterKernel(root, bootStartedAt);
         },
       });
-      void startupTasks.runPhase("idle");
+      void startupTasks.runPhase("critical");
+      void startupTasks.runPhase("idle", { budgetMs: IDLE_PHASE_BUDGET_MS });
     }
     noteStartup("interactive");
     if (process.env.FRIDAY_DEBUG === "1" && process.env.FRIDAY_READINESS !== "1") {
@@ -15263,15 +15765,12 @@ function startAfterKernel(root, bootStartedAt) {
       // The boot screen shows this stage working (with its clock) from the moment it really starts.
       if (root) bootBegin("Scanning folders");
       if (root) {
+        // "Detecting workspace" is an essential stage and is reported by the startup flow (electron/startup.cjs), not
+        // here: this task waits for a calm PC and would have left the stage open until after "FRIDAY ready".
         const verified = verifyWorkspace(root);
-        boot(
-          "Detecting workspace",
-          verified.exists ? "ok" : "missing",
-          verified.exists ? root : "No workspace configured",
-        );
         if (verified.exists) {
           ensureRootFiles(root, { version: productVersion() });
-          boot("Reading workspace.json", "ok");
+          log("workspace.json read");
           // Rebuild the root's own indexes: every component is re-validated
           // against disk, so nothing counts as installed just because a folder
           // exists. Off the first paint — never blocks the window.
@@ -15286,10 +15785,14 @@ function startAfterKernel(root, bootStartedAt) {
               );
             });
           });
-          boot("Scanning folders", "ok", "running in background");
-
+          // "Scanning folders" is done when the scan is: it is reported from the scan's own result below.
           void rescan(root)
             .then((scan) => {
+              const found = ["plugins", "modules", "agents", "skills", "workflows"].reduce(
+                (sum, key) => sum + (scan?.[key]?.length ?? 0),
+                0,
+              );
+              boot("Scanning folders", "ok", `${found} capabilities found`);
               // The canonical config was already validated before the kernel
               // started; this step only reports the extra files the scan found.
               boot(
@@ -15315,7 +15818,7 @@ function startAfterKernel(root, bootStartedAt) {
           boot("Watching for changes", "ok");
         }
       } else {
-        boot("Detecting workspace", "missing", "Choose your FRIDAY folder to continue");
+        boot("Scanning folders", "skipped", "no FRIDAY folder chosen yet");
       }
     },
   });
@@ -15403,6 +15906,7 @@ function startAfterKernel(root, bootStartedAt) {
               return results;
             })
         : Promise.resolve([]);
+      if (!root) boot("Activating plugins", "skipped", "no FRIDAY folder chosen yet");
 
       loading.then(pluginsDone, pluginsDone);
       return loading;
@@ -15455,6 +15959,8 @@ ipcMain.handle("system:pressure", () => (pressureMonitor ? pressureMonitor.snaps
 // A graphics process that crashed twice in ten minutes means the driver cannot be trusted this week: tell the
 // owner, restart FRIDAY once, and draw in software (the marker is read at the next start).
 app.on("child-process-gone", (_event, details) => {
+  // The window's process list (kept by the priority manager) changed: it is read again at the next focus change.
+  priority.refresh();
   governor?.note(
     "child-process-gone",
     `${details?.type || "process"}: ${details?.reason || "gone"}`,
@@ -15481,6 +15987,18 @@ app.on("child-process-gone", (_event, details) => {
 // A second start (the shortcut, the taskbar entry of a hidden window) restores and focuses the window first, before
 // any other work: nothing is awaited here.
 app.on("second-instance", () => {
+  // A launch that arrives while this FRIDAY is closing is not lost and never opens a window inside a closing app:
+  // it is remembered and FRIDAY starts again as soon as this process has exited.
+  if (
+    app.__fridayQuitting ||
+    life.getState() === "SHUTTING_DOWN" ||
+    life.getState() === "EXITED" ||
+    life.getState() === "RESTARTING"
+  ) {
+    life.relaunchAfterExit();
+    log("a second launch arrived while closing; FRIDAY will start again after the exit");
+    return;
+  }
   showFridayWindow();
   priority.setUiFocus(true);
 });

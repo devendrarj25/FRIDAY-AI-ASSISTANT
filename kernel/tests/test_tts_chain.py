@@ -492,3 +492,14 @@ def test_when_every_local_voice_fails_the_reply_names_what_was_tried(tmp_path, m
         "Local neural voice is not on disk yet. Install Manager downloads "
         "Supertonic 3 (code MIT, weights OpenRAIL-M). Until then the system voice speaks."
     )
+
+
+def test_frontend_state_is_one_word_and_never_raises(monkeypatch):
+    assert tts_chain.frontend_state() in {"ready", "missing-data"}
+
+    def boom():
+        raise RuntimeError("no data")
+
+    monkeypatch.setattr(tts_chain.voice_text_frontend, "status", boom)
+    assert tts_chain.frontend_state() == "missing-data"
+    assert voice_runtime.status()["voiceFrontend"] == "missing-data"

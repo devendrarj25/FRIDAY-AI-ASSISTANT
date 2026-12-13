@@ -5,6 +5,10 @@
  * and by Doctor with scripts/setup-readiness.cjs) and decide, once, which of the two earlier parts still have to run.
  *
  *   ready   (exit 0)   setup or Doctor already left this PC with no required item open: neither runs, the build starts.
+ *   refresh (exit 15)  the record is ready with nothing required open and only the dependency files (package.json or
+ *                      package-lock.json) differ from the verdict: `--refresh` brings node_modules, Electron, the packs and the
+ *                      Python packages in line (only what changed), records the new verdict and the build starts. Doctor does not
+ *                      run; a refresh that fails falls back to Doctor once.
  *   doctor  (exit 10)  setup ran, but a required item is still open (or the dependency files changed): Doctor runs ONCE.
  *                      Setup never runs again for that.
  *   setup   (exit 20)  nothing is recorded for this PC (a first run, another PC, or the PC changed): setup, then Doctor.
@@ -20,7 +24,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const PREFIX = "[FRIDAY]";
-const CODES = Object.freeze({ ready: 0, doctor: 10, setup: 20, notReady: 30 });
+const CODES = Object.freeze({ ready: 0, doctor: 10, refresh: 15, setup: 20, notReady: 30 });
 
 const defaultRoot = () => {
   try {
@@ -79,13 +83,22 @@ function decide({ root, project, env = process.env, ...deps } = {}) {
     }
     if (record.pkg) {
       const now = require("./npm-newest.cjs").fingerprint(repo);
-      if (now !== record.pkg)
+      if (now !== record.pkg) {
+        // Nothing required is open: only the packages differ, and the build refreshes exactly those itself.
+        if (exists(path.join(repo, "node_modules")))
+          return {
+            state: "refresh",
+            reason:
+              "package.json or package-lock.json changed since the last verdict; the build refreshes the packages (Doctor does not run)",
+            record,
+          };
         return {
           state: "doctor",
           reason:
-            "package.json or package-lock.json changed since the last verdict; Doctor runs once",
+            "package.json or package-lock.json changed and node_modules is missing; Doctor runs once",
           record,
         };
+      }
     }
     if (!exists(path.join(repo, "node_modules")))
       return { state: "doctor", reason: "node_modules is missing; Doctor runs once", record };
@@ -100,6 +113,93 @@ function decide({ root, project, env = process.env, ...deps } = {}) {
     };
   } catch {
     return { state: "setup", reason: "the recorded readiness could not be read", record: null };
+  }
+}
+
+const defaultInstallState = (repo) => {
+  const state = require("./electron-module.cjs").load("source-update.cjs").npmInstallState(repo);
+  if (state === "match" || state === "missing") return state;
+  try {
+    // The stamp setup, Doctor and the build trust (node_modules/.friday-lock-sha): when it says the lock is installed, so is it.
+    if (require("./build-pipeline.cjs").installedMatchesLock(repo)) return "match";
+  } catch {
+    /* the first answer stands */
+  }
+  return state;
+};
+
+const defaultRun = (repo, env) => (script, args) => {
+  const result = require("node:child_process").spawnSync(
+    process.execPath,
+    [path.join(repo, script), ...args],
+    { cwd: repo, env, stdio: "inherit", windowsHide: true },
+  );
+  return result.status === null ? 1 : result.status;
+};
+
+/**
+ * The cheap in-build refresh that replaces Doctor when only the dependency files changed (state "refresh"): npm ci only when
+ * node_modules does not match the lockfile, the Electron binary through ensure-electron (a copy that runs is kept, nothing
+ * is downloaded for it), the packs for the EXE only when config/wheelhouse.lock.json or the toolchain files changed, the
+ * Python packages only when kernel/requirements*.txt changed, then the verdict is recorded again with the new fingerprints
+ * (by "build"). `{ ok, reason }`: ok false when the record is not ready, node_modules is missing or any step failed, and the
+ * caller then runs Doctor once. deps (tests): readiness, npmNewest, installState, npmCi, run(script, args) -> exit code, log.
+ */
+function refresh({ root, project, env = process.env, ...deps } = {}) {
+  const log = deps.log || console.log;
+  const say = (text) => log(`${PREFIX} ${text}`);
+  try {
+    const home = root || defaultRoot();
+    const repo = project || path.resolve(__dirname, "..");
+    const readiness = deps.readiness || require("./setup-readiness.cjs");
+    const npm = deps.npmNewest || require("./npm-newest.cjs");
+    const record = home ? readiness.readRecord({ root: home }) : null;
+    if (!record || record.ready !== true || (record.blockers || []).length)
+      return { ok: false, reason: "no ready verdict is recorded" };
+    const state = (deps.installState || defaultInstallState)(repo);
+    if (state === "missing") return { ok: false, reason: "node_modules is missing" };
+    const run = deps.run || defaultRun(repo, env);
+    if (state !== "match") {
+      say("npm packages differ from package-lock.json; npm ci");
+      try {
+        (deps.npmCi || ((dir) => require("./build-pipeline.cjs").npmCi(dir)))(repo);
+      } catch (error) {
+        return { ok: false, reason: `npm ci failed: ${String((error && error.message) || error)}` };
+      }
+    }
+    if (run("scripts/ensure-electron.cjs", ["--quiet"]) !== 0)
+      return { ok: false, reason: "the Electron binary could not be verified" };
+    const was = record.inputs || {};
+    const now = npm.inputsFingerprint(repo);
+    if (was.packs !== now.packs) {
+      say("the packs for the EXE changed; checking them");
+      if (
+        run("scripts/stage-toolchain.cjs", ["--cache-complete"]) !== 0 &&
+        run("scripts/stage-toolchain.cjs", []) !== 0
+      )
+        return { ok: false, reason: "the packs for the EXE could not be staged" };
+    }
+    if (was.py !== now.py) {
+      say("kernel/requirements changed; installing the Python packages");
+      if (run("scripts/setup-python.cjs", []) !== 0)
+        return { ok: false, reason: "the Python packages could not be installed" };
+    }
+    const done = readiness.persist(
+      {
+        state: record.state,
+        ready: true,
+        stoppedAt: 0,
+        blockers: [],
+        later: Number(record.later) || 0,
+        laterOwner: Number(record.laterOwner) || 0,
+      },
+      { root: home, by: "build" },
+    );
+    if (!done) return { ok: false, reason: "the new verdict could not be recorded" };
+    say("packages refreshed; the verdict of this PC is recorded again");
+    return { ok: true, reason: "refreshed" };
+  } catch (error) {
+    return { ok: false, reason: String((error && error.message) || error) };
   }
 }
 
@@ -138,11 +238,17 @@ function cli(argv, env = process.env) {
       console.log(line.startsWith(PREFIX) ? line : `${PREFIX} ${line}`);
     return result.ok ? CODES.ready : CODES.notReady;
   }
+  if (argv.includes("--refresh")) {
+    const result = refresh({ root, env });
+    if (!result.ok)
+      console.log(`${PREFIX} refresh not possible (${result.reason}); Doctor runs once`);
+    return result.ok ? CODES.ready : CODES.doctor;
+  }
   const verdict = decide({ root, env });
   console.log(`${PREFIX} ${verdict.reason}`);
   return CODES[verdict.state];
 }
 
-module.exports = { CODES, decide, finalCheck, cli };
+module.exports = { CODES, decide, refresh, finalCheck, cli };
 
 if (require.main === module) process.exitCode = cli(process.argv.slice(2));

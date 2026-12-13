@@ -480,7 +480,7 @@ describe("the hardware plan survives to the next start", () => {
     expect(env).toContain("...systemHealth.threadEnv(currentPlan().threads)");
     // A PC with no saved plan (the first start ever) probes before the spawn instead of after it.
     expect(main).toMatch(
-      /if \(!lastHardware && !hardwareBoot\) hardwareBoot = detectHardwareCached\(\)[^;]*;\s*await secretsPrimed;\s*await startKernel\(root\);/,
+      /if \(!lastHardware && !hardwareBoot\) hardwareBoot = detectHardwareCached\(\)[^;]*;\s*\/\/[^\n]*\n\s*await Promise\.race\(\[\s*secretsPrimed,[^;]*;\s*await startKernel\(root\);/,
     );
   });
 });
@@ -637,17 +637,61 @@ describe("the boot path", () => {
   const body = (from: string, to: string) =>
     main.slice(main.indexOf(from), main.indexOf(to, main.indexOf(from)));
 
-  it("starts the kernel after the first paint, and the idle phase waits for a calm PC", () => {
+  it("starts the kernel straight after the window: the first-paint phase is not awaited, idle work waits for FRIDAY ready", () => {
     expect(main).toContain(
       'startupTasks.setGate("after-first-paint", () => afterFirstPaint(3000))',
     );
-    expect(main).toContain('startupTasks.setGate("idle", () => scheduler.whenCalm(');
-    const phase = main.indexOf('await startupTasks.runPhase("after-first-paint");');
+    expect(main).toContain('startupTasks.setGate("idle", async () => {');
+    const gate = main.slice(main.indexOf('startupTasks.setGate("idle"'));
+    expect(gate.slice(0, 400)).toContain("fridayReady");
+    expect(gate.slice(0, 600)).toContain("scheduler.whenCalm(");
+    // Not awaited: neither the tray phase nor the first-paint phase holds the folder work or the kernel.
+    expect(main).not.toContain('await startupTasks.runPhase("after-first-paint");');
+    const phase = main.indexOf('void startupTasks.runPhase("after-first-paint");');
     expect(phase).toBeGreaterThan(0);
     expect(main.indexOf("await startKernel(root);", phase)).toBeGreaterThan(phase);
     expect(main).toContain(
       'if (milestone === "window-shown" || milestone === "renderer-loaded") firstPaintResolve();',
     );
+  });
+
+  it("the order after the window: tray, folder work in chunks, secrets (capped), kernel, then the startup flow", () => {
+    const handler = main.slice(main.indexOf("await earlySplash.whenPainted(350)"));
+    const order = [
+      "createWindow();",
+      'void startupTasks.runPhase("critical");',
+      "await prepareRootAfterWindow(root);",
+      "await startKernel(root);",
+      'id: "startup-flow"',
+      'void startupTasks.runPhase("critical");',
+    ];
+    let at = -1;
+    for (const needle of order) {
+      const next = handler.indexOf(needle, at + 1);
+      expect(next, needle).toBeGreaterThan(at);
+      at = next;
+    }
+    // The tray and the startup flow are critical (no calm gate); the tray is not an after-first-paint task any more.
+    expect(handler).toMatch(/id: "tray",\s*\/\/[^\n]*\n\s*\/\/[^\n]*\n\s*phase: "critical"/);
+    expect(handler).toMatch(/id: "startup-flow",\s*phase: "critical"/);
+    expect(handler).not.toMatch(/id: "startup-flow",\s*phase: "idle"/);
+    // Idle phase has a total budget.
+    expect(main).toContain('runPhase("idle", { budgetMs: IDLE_PHASE_BUDGET_MS })');
+    // The folder work is not done before the window any more.
+    const before = handler.slice(0, handler.indexOf("createWindow();"));
+    for (const call of [
+      "storageManager.prepare(",
+      "ensureCanonicalConfig(",
+      "runDataBootSteps(",
+      "healStaleBootState(",
+      "loginItem.migrate(",
+    ]) {
+      expect(before, call).not.toContain(call);
+    }
+    // Every chunk yields to the message loop and names itself on the splash.
+    const chunks = main.slice(main.indexOf("async function prepareRootAfterWindow"));
+    expect(chunks.slice(0, 4500).match(/await yieldToLoop\(\)/g)?.length).toBeGreaterThanOrEqual(3);
+    expect(chunks.slice(0, 4500)).toContain("earlySplash.status(text)");
   });
 
   it("starts the deferred work as scheduler tasks in order, never inline", () => {
@@ -748,5 +792,176 @@ describe("the graphics report", () => {
     expect(main).toContain('ipcMain.handle("gpu:status"');
     expect(read("electron/preload.cjs")).toContain('ipcRenderer.invoke("gpu:status")');
     expect(read("electron/ipc-budget-table.cjs")).toContain('"gpu:status": "quick"');
+  });
+});
+
+describe("the idle phase, the boot screen and the taskbar (staged start, part two)", () => {
+  const registry = () =>
+    (
+      require_("../../electron/startup-tasks.cjs") as {
+        createStartupRegistry: () => {
+          register: (t: { id: string; phase?: string; run: () => unknown }) => string;
+          setGate: (phase: string, gate: () => unknown) => void;
+          runPhase: (phase: string, opts?: { budgetMs?: number }) => Promise<Array<{ id: string }>>;
+        };
+      }
+    ).createStartupRegistry();
+
+  it("the idle phase has a total budget: past it the rest runs without waiting for the gate", async () => {
+    const reg = registry();
+    let gated = 0;
+    reg.setGate("idle", async () => {
+      gated += 1;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    const ran: string[] = [];
+    for (const id of ["a", "b", "c", "d", "e"])
+      reg.register({ id, phase: "idle", run: () => void ran.push(id) });
+    await reg.runPhase("idle", { budgetMs: 50 });
+    expect(ran).toEqual(["a", "b", "c", "d", "e"]);
+    // Two gates fit in the budget; the last three ran without one.
+    expect(gated).toBeLessThan(5);
+    expect(gated).toBeGreaterThanOrEqual(1);
+  });
+
+  it("a critical task has no gate: it starts at once whatever the idle gate does", async () => {
+    const reg = registry();
+    reg.setGate("idle", () => new Promise(() => undefined));
+    const ran: string[] = [];
+    reg.register({ id: "startup-flow", phase: "critical", run: () => void ran.push("flow") });
+    reg.register({ id: "later", phase: "idle", run: () => void ran.push("later") });
+    await reg.runPhase("critical");
+    expect(ran).toEqual(["flow"]);
+  });
+
+  it("deferred work ignores the owner's input while the boot screen shows, and waits for it afterwards", async () => {
+    const make = (booting: boolean) => {
+      const c = clock();
+      const ran: string[] = [];
+      const sched = mod.createStartupScheduler({
+        now: c.now,
+        setTimer: c.setTimer,
+        // The owner touched the window this very moment, and keeps doing so.
+        lastInputAt: () => c.now(),
+        isBooting: () => booting,
+        tier: "T1",
+      });
+      sched.define({ id: "x", cost: "cpu", run: () => void ran.push("x") });
+      sched.startDeferred();
+      return { c, ran };
+    };
+    const during = make(true);
+    for (let i = 0; i < 12; i += 1) await during.c.advance(300);
+    expect(during.ran).toEqual(["x"]);
+    // After the boot screen the same fresh input holds the work back (T1 waits 2.5 s of quiet).
+    const after = make(false);
+    for (let i = 0; i < 6; i += 1) await after.c.advance(300);
+    expect(after.ran).toEqual([]);
+  });
+
+  it("priority: the same focus state with a fresh process list reads and sets nothing", () => {
+    const prio = require_("../../electron/process-priority.cjs") as {
+      createPriorityManager: (o: Record<string, unknown>) => {
+        setUiFocus: (f: boolean) => boolean;
+        refresh: () => void;
+      };
+    };
+    let reads = 0;
+    let sets = 0;
+    let t = 0;
+    const m = prio.createPriorityManager({
+      platform: "win32",
+      env: {},
+      osModule: {
+        constants: { priority: {} },
+        setPriority: () => {
+          sets += 1;
+        },
+      },
+      getMetrics: () => {
+        reads += 1;
+        return [{ pid: 5, type: "Tab" }];
+      },
+      schedule: (fn: () => void) => fn(),
+      now: () => t,
+    });
+    m.setUiFocus(true);
+    const afterFirst = sets;
+    expect(reads).toBe(1);
+    for (let i = 0; i < 10; i += 1) m.setUiFocus(true);
+    expect(reads).toBe(1);
+    expect(sets).toBe(afterFirst);
+    // The other state re-uses the cached list (no process read), and applies once.
+    m.setUiFocus(false);
+    expect(reads).toBe(1);
+    expect(sets).toBeGreaterThan(afterFirst);
+    // An old list, or a refresh after a process change, is read again.
+    t = 60_000;
+    m.setUiFocus(true);
+    expect(reads).toBe(2);
+    m.refresh();
+    m.setUiFocus(false);
+    expect(reads).toBe(3);
+    expect(main).toContain("priority.refresh();");
+  });
+
+  it("window events are one trailing call, and a burst arms one timer", () => {
+    const vis = require_("../../electron/app-visibility.cjs") as {
+      createTrailingCall: (
+        run: () => void,
+        o: Record<string, unknown>,
+      ) => {
+        call: () => boolean;
+        flush: () => boolean;
+        cancel: () => void;
+        pending: () => boolean;
+      };
+      WINDOW_SETTLE_MS: number;
+    };
+    expect(vis.WINDOW_SETTLE_MS).toBeGreaterThanOrEqual(100);
+    expect(vis.WINDOW_SETTLE_MS).toBeLessThanOrEqual(200);
+    const armed: Array<{ fn: () => void; ms: number }> = [];
+    let runs = 0;
+    const call = vis.createTrailingCall(() => (runs += 1), {
+      setTimer: (fn: () => void, ms: number) => {
+        armed.push({ fn, ms });
+        return { unref() {} };
+      },
+      clearTimer: () => undefined,
+    });
+    // focus, show, restore, focus again: one timer, one run.
+    expect([call.call(), call.call(), call.call(), call.call()]).toEqual([
+      true,
+      false,
+      false,
+      false,
+    ]);
+    expect(armed).toHaveLength(1);
+    expect(armed[0]?.ms).toBe(vis.WINDOW_SETTLE_MS);
+    armed[0]?.fn();
+    expect(runs).toBe(1);
+    expect(call.pending()).toBe(false);
+    // The next burst arms again, and a flush runs it now.
+    call.call();
+    expect(call.flush()).toBe(true);
+    expect(runs).toBe(2);
+    expect(call.flush()).toBe(false);
+  });
+
+  it("the window's saved state is written only when it changed, off the event's own turn", () => {
+    const save = main.slice(
+      main.indexOf("function saveWindowState()"),
+      main.indexOf("/** Push maximize"),
+    );
+    expect(save).toContain("if (key === lastSavedWindowState) return;");
+    expect(save).toContain("if (stored === key) return;");
+    expect(main).toContain("saveTimer = setTimeout(() => setImmediate(saveWindowState), 400);");
+  });
+
+  it("the tray rebuilds its tooltip and menu only when they differ, and is created first (critical)", () => {
+    const text = read("electron/tray.cjs");
+    expect(text).toContain("if (text !== shownTooltip)");
+    expect(text).toContain("if (key !== shownMenuKey)");
+    expect(text).toContain('const menuKey = () => (state.paused ? "paused" : "listening")');
   });
 });

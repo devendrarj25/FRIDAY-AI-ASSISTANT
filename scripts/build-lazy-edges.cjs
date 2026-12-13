@@ -26,6 +26,7 @@ const LAZY_EDGE_MODULES = [
   "src/lib/friday/flow-adapters.ts",
   "src/lib/friday/installer-engine.ts",
   "src/lib/friday/kernel-api.ts",
+  "src/lib/friday/models-engine.ts",
   "src/lib/friday/self/task-runners.ts",
   "src/lib/friday/terminal.ts",
   "src/lib/friday/voice-stt.ts",

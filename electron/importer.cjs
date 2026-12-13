@@ -1115,7 +1115,7 @@ async function applyImport({
       ok: false,
       error: `Import failed and was rolled back: ${error.message}${
         tooLong
-          ? " (a path here is longer than Windows allows: move the FRIDAY folder somewhere shorter, for example C:\\FRIDAY, or turn on long paths)"
+          ? " (a path here is longer than Windows allows: move the FRIDAY folder somewhere shorter, for example C:\\FRIDAY-AI-ASSISTANT or D:\\FRIDAY, or turn on long paths)"
           : ""
       }`,
     };

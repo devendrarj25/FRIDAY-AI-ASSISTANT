@@ -113,10 +113,12 @@ describe("the execution path is the existing one", () => {
   });
 
   it("really runs the candidates concurrently and reconciles ONE answer", async () => {
-    const started: number[] = [];
+    // Order, not milliseconds: both calls must have started before either one has finished.
+    const events: string[] = [];
     const call = async (text: string, ms: number) => {
-      started.push(Date.now());
+      events.push("start");
       await new Promise((resolve) => setTimeout(resolve, ms));
+      events.push("end");
       return text;
     };
     const cognition = await coreBrain.cognize("review this migration before I deploy", {
@@ -124,14 +126,11 @@ describe("the execution path is the existing one", () => {
       allowTools: false,
     });
 
-    const begin = Date.now();
     const [a, b] = await Promise.all([
       call("Roll the migration back first, then redeploy.", 60),
       call("Roll it back before redeploying, and take a backup.", 60),
     ]);
-    const elapsed = Date.now() - begin;
-    expect(elapsed).toBeLessThan(120); // concurrent, not sequential
-    expect(Math.abs(started[1]! - started[0]!)).toBeLessThan(30);
+    expect(events).toEqual(["start", "start", "end", "end"]); // concurrent, not sequential
 
     const result = coreBrain.reconcileTurn(cognition, [
       { modelId: "ollama:llama3.1", text: a!, ok: true, ms: 60 },

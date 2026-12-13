@@ -1,4 +1,14 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { EAR_CLOUD_LANE, EAR_LADDERS } from "../../src/lib/friday/voice-engine/voice-engine-table";
+import {
+  VOICE_ENGINES,
+  earLadderFor,
+  voiceEngineById,
+  walkEarLadder,
+  type EarTurn,
+} from "../../src/lib/friday/voice-engine/voice-engine-registry";
 import {
   routeUtterance,
   SUPERSEDE_WINDOW_MS,
@@ -403,5 +413,119 @@ describe("edges", () => {
   it("keeps apostrophes and symbols from breaking a match", () => {
     expect(busy("what's the time & date?", ONE).kind).toBe("side-question");
     expect(busy("Cancel the 'weather report'!", THREE)).toMatchObject({ ref: { taskId: "t1" } });
+  });
+});
+
+describe("ear routing truth: English-only ears never hear Hindi or Hinglish", () => {
+  const open = { privacyOk: true, billingOk: true };
+  const englishOnly = VOICE_ENGINES.filter(
+    (e) => e.role === "stt" && e.languages.hi === "no" && e.languages.hinglish === "no",
+  ).map((e) => e.id);
+  const turns: EarTurn[] = [
+    { lang: "hi" },
+    { lang: "hinglish" },
+    { lang: "auto" },
+    { lang: "auto", sawDevanagari: true },
+  ];
+
+  it("the English-only set is the Parakeet v2 and Moonshine rows", () => {
+    expect(englishOnly).toEqual(
+      expect.arrayContaining(["parakeet-ear", "moonshine-ear", "moonshine-en"]),
+    );
+  });
+
+  it.each(turns)("a fake runner is never asked an English-only ear for %j", async (turn) => {
+    const asked: string[] = [];
+    // every ear fails, so the whole ladder is walked
+    await walkEarLadder(earLadderFor(turn, open), async (id) => {
+      asked.push(id);
+      return null;
+    });
+    expect(asked.length).toBeGreaterThan(2);
+    for (const id of englishOnly) expect(asked).not.toContain(id);
+  });
+
+  it("an English turn may use them, and only an English turn", () => {
+    expect(earLadderFor({ lang: "en" }, open)).toContain("parakeet-ear");
+    for (const lang of ["hi", "hinglish", "auto"] as const)
+      expect(earLadderFor({ lang }, open)).not.toContain("parakeet-ear");
+  });
+
+  it("auto with Devanagari follows the Hindi ladder, auto without follows Hinglish", () => {
+    expect(
+      earLadderFor({ lang: "auto", sawDevanagari: true }, { privacyOk: false, billingOk: false }),
+    ).toEqual([...EAR_LADDERS.hi]);
+    expect(earLadderFor({ lang: "auto" }, { privacyOk: false, billingOk: false })).toEqual([
+      ...EAR_LADDERS.hinglish,
+    ]);
+  });
+
+  it("Parakeet v3 is in no pin, no row and no ladder", () => {
+    const token = ["parakeet", "tdt", "0.6b", "v3"].join("-");
+    const pins = readFileSync(join(__dirname, "..", "..", "electron", "voice-pins.cjs"), "utf8");
+    expect(pins.toLowerCase()).not.toContain(token);
+    for (const e of VOICE_ENGINES) {
+      expect(`${e.id} ${e.repo ?? ""} ${e.pinRepo ?? ""}`.toLowerCase()).not.toContain(token);
+    }
+    for (const ids of Object.values(EAR_LADDERS))
+      expect(ids.join(" ")).not.toContain("v3-parakeet");
+  });
+});
+
+describe("the Hinglish ear ladder: Apex, Swift, turbo, Shruti, then cloud only past both firewalls", () => {
+  const ladder = (gate: { privacyOk: boolean; billingOk: boolean }) =>
+    earLadderFor({ lang: "hinglish" }, gate);
+
+  it("is ordered Apex, Swift CT2, turbo, Shruti", () => {
+    expect(ladder({ privacyOk: false, billingOk: false })).toEqual([
+      "hinglish-ear-pro",
+      "hinglish-ear",
+      "faster-whisper-large-v3-turbo",
+      "shruti-ear",
+    ]);
+  });
+
+  it("every id is a real row and the Oriserve Swift is not the Shruti row", () => {
+    for (const id of [
+      ...EAR_LADDERS.hinglish,
+      ...EAR_LADDERS.hi,
+      ...EAR_LADDERS.en,
+      EAR_CLOUD_LANE,
+    ])
+      expect(voiceEngineById.has(id), id).toBe(true);
+    expect(voiceEngineById.get("hinglish-ear")!.repo).toContain("whisper-hindi2hinglish-swift-ct2");
+    expect(voiceEngineById.get("shruti-ear")!.repo).toBe("udgamlabs/Shruti-ONNX");
+    expect(voiceEngineById.get("hinglish-ear-pro")!.repo).toContain("Apex");
+  });
+
+  it("the cloud lane is added only when both firewalls allow it", () => {
+    expect(ladder({ privacyOk: true, billingOk: true }).at(-1)).toBe(EAR_CLOUD_LANE);
+    expect(ladder({ privacyOk: false, billingOk: true })).not.toContain(EAR_CLOUD_LANE);
+    expect(ladder({ privacyOk: true, billingOk: false })).not.toContain(EAR_CLOUD_LANE);
+  });
+
+  it("falls down the ladder one step per failure and stops at the first reading", async () => {
+    const asked: string[] = [];
+    const heard = await walkEarLadder(ladder({ privacyOk: true, billingOk: true }), async (id) => {
+      asked.push(id);
+      if (id === "hinglish-ear-pro") throw new Error("no GPU");
+      return id === "faster-whisper-large-v3-turbo" ? "open chrome" : null;
+    });
+    expect(asked).toEqual(["hinglish-ear-pro", "hinglish-ear", "faster-whisper-large-v3-turbo"]);
+    expect(heard).toEqual({ id: "faster-whisper-large-v3-turbo", text: "open chrome" });
+  });
+
+  it("a SENSITIVE or unpaid turn that every local ear misses never reaches the cloud lane", async () => {
+    const asked: string[] = [];
+    const heard = await walkEarLadder(ladder({ privacyOk: false, billingOk: true }), async (id) => {
+      asked.push(id);
+      return null;
+    });
+    expect(heard).toBeNull();
+    expect(asked).not.toContain(EAR_CLOUD_LANE);
+  });
+
+  it("keeps the Hindi ear and the Vaani row", () => {
+    expect(EAR_LADDERS.hi.slice(0, 2)).toEqual(["hindi-ear", "hindi-vaani-ear"]);
   });
 });

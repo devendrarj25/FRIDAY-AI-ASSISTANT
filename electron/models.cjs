@@ -2948,6 +2948,9 @@ async function startEngineNow(id, options = {}) {
       /* a refused priority change never stops the engine */
     }
     startingEngines.set(id, child);
+    // An engine FRIDAY starts is FRIDAY's own child: the registry stops it (and its tree) when she closes, so it
+    // never keeps the FRIDAY folder open. Ollama and the owner's own runtimes are refused by the registry itself.
+    if (id !== "ollama") require("./app-lifecycle.cjs").trackOwned("runner", child, cmd);
     child.unref();
     if (spec.modelStart?.managed && child.pid) managedEngines.set(id, child.pid);
     const up = await waitUntil(spec.probe, resolved.timeoutMs || 20000);

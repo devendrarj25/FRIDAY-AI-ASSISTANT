@@ -142,6 +142,14 @@ describe("billing state reaches the cloud voice callers", () => {
     };
     expect(await run(false)).toEqual([]);
     expect((await run(true)).length).toBe(1);
+    // The speaker's own mode closes the cloud clip even while the ear is Cloud and paid access is on.
+    const before = preferences.getSnapshot().voice;
+    try {
+      preferences.setVoice({ earMode: "cloud", speakerMode: "local" });
+      expect(await run(true)).toEqual([]);
+    } finally {
+      preferences.setVoice({ earMode: before.earMode, speakerMode: before.speakerMode });
+    }
   });
 
   it("speakWithCloud, given the billing answer the app reads, refuses Sarvam off, allows it on, refuses when the state is missing", async () => {

@@ -55,6 +55,15 @@ const TOOL_MISSING_EXIT = 78;
 const TOOL_MISSING_DETAIL =
   "tool not installed or not the pinned version; it did not run (see above)";
 
+/** check-main-contained.cjs exits with this when main could not be compared (no remote, offline). */
+const MAIN_UNCHECKED_EXIT = 78;
+const MAIN_UNCHECKED_DETAIL =
+  "NOTICE: could not compare with origin/main (no remote or offline); the hosted run still checks it";
+
+/** The Windows jobs that PR Validation runs on windows-latest and a Linux machine cannot run. */
+const TESTS_LINUX_DETAIL =
+  "ran on this OS; Windows semantics are covered only by test-winsim (a simulation) and hosted tests-windows";
+
 /** The flag the `generated` gate runs this script with; see generatedCheck. */
 const GENERATED_FLAG = "--generated-check";
 
@@ -63,6 +72,17 @@ function gate(row) {
 }
 
 const GATES = [
+  gate({
+    id: "main-contained",
+    job: "static",
+    name: "branch contains the current main",
+    tier: "static",
+    command: nodeBin,
+    args: ["scripts/check-main-contained.cjs"],
+    skipExit: MAIN_UNCHECKED_EXIT,
+    skipDetail: MAIN_UNCHECKED_DETAIL,
+    reproduce: "node scripts/check-main-contained.cjs",
+  }),
   gate({
     id: "heal-check",
     job: "static",
@@ -156,6 +176,15 @@ const GATES = [
     reproduce: "node scripts/run-zizmor.cjs",
   }),
   gate({
+    id: "test-literals",
+    job: "static",
+    name: "no bare Windows program name pinned in the tests",
+    tier: "static",
+    command: nodeBin,
+    args: ["scripts/check-test-literals.cjs"],
+    reproduce: "node scripts/check-test-literals.cjs",
+  }),
+  gate({
     id: "arrange",
     job: "static",
     name: "layout contract",
@@ -246,6 +275,15 @@ const GATES = [
     command: npmBin,
     args: ["run", "test:fast"],
     reproduce: "npm run test:fast",
+  }),
+  gate({
+    id: "test-winsim",
+    job: "tests-windows",
+    name: "tests that read the Windows environment, run with a Windows-shaped one (simulation)",
+    tier: "fast",
+    command: nodeBin,
+    args: ["scripts/test-win-sim.cjs"],
+    reproduce: "npm run test:winsim",
   }),
   gate({
     id: "test",
@@ -401,12 +439,20 @@ function changedFiles(opts = {}) {
 
 function changedGateIds(files) {
   // Cheap, and a mistake here comes from the commits, not from the files: always run.
-  const ids = new Set(["heal-check", "tests-required", "provenance", "added-files"]);
+  const ids = new Set([
+    "main-contained",
+    "heal-check",
+    "tests-required",
+    "provenance",
+    "added-files",
+  ]);
   const blob = files.join("\n");
   if (/\.(ts|tsx|js|cjs|mjs|jsx)$/.test(blob)) {
     ids.add("typecheck");
     ids.add("lint");
     ids.add("test-fast");
+    ids.add("test-literals");
+    ids.add("test-winsim");
   }
   if (/\.py$/.test(blob)) {
     ids.add("kernel");
@@ -427,7 +473,7 @@ function changedGateIds(files) {
     ids.add("audit");
     ids.add("actionlint");
   }
-  if (ids.size === 4) {
+  if (ids.size === 5) {
     for (const id of [
       "typecheck",
       "docs",
@@ -509,6 +555,64 @@ function printTable(rows) {
   }
 }
 
+/** The PR Validation jobs no preflight gate stands for (see core/__tests__/one-gate.test.ts). */
+const HOSTED_ONLY =
+  "gate (decides what runs), validate (publishes the one status), codeql, docs-only";
+
+/**
+ * One line per PR Validation job, in workflow order, then the verdict a reader needs: does
+ * a green local table mean a green PR? Not by itself: a SKIP row is unverified, and the hosted
+ * Windows jobs, codeql and the validate rollup never run here. Pure; returns the lines.
+ */
+function summarizeJobs(rows, opts = {}) {
+  const lines = [];
+  const byJob = new Map();
+  for (const row of rows) {
+    const job = row.job || "local";
+    if (!byJob.has(job)) byJob.set(job, []);
+    byJob.get(job).push(row);
+  }
+  const jobWidth = Math.max(...JOBS.map((job) => job.length));
+  lines.push("by PR Validation job (a gate that did not run is unverified, never green):");
+  for (const job of JOBS) {
+    const group = byJob.get(job);
+    if (!group) continue;
+    const count = (status) => group.filter((row) => row.status === status).length;
+    const parts = ["pass", "fail", "warn", "skip"]
+      .filter((status) => count(status))
+      .map((status) => `${count(status)} ${status}`);
+    const ran = group.some((row) => row.status !== "skip");
+    lines.push(`${job.padEnd(jobWidth)}  ${parts.join(", ")}${ran ? "" : "  (nothing ran here)"}`);
+  }
+  const failed = rows.filter((row) => row.status === "fail").map((row) => row.id);
+  const unverified = rows.filter((row) => row.status === "skip").map((row) => row.id);
+  lines.push(
+    failed.length
+      ? `would block merge: yes. Failing: ${failed.join(", ")}`
+      : "would block merge: no failing local gate",
+  );
+  if (unverified.length) lines.push(`unverified here (skipped): ${unverified.join(", ")}`);
+  lines.push(`never run locally: ${HOSTED_ONLY}. A green table is not a green PR Validation.`);
+  if (opts.hooksSet === false) {
+    lines.push(
+      "hint: npm run setup:hooks makes the pre-push hook run this table before every push",
+    );
+  }
+  return lines;
+}
+
+function printJobSummary(rows, opts) {
+  for (const line of summarizeJobs(rows, opts)) console.log(`[FRIDAY] ${line}`);
+}
+
+function hooksPathSet() {
+  const result = spawnDirect("git", ["config", "--get", "core.hooksPath"], {
+    cwd: root,
+    encoding: "utf8",
+  });
+  return result.status === 0 && /git-hooks/.test(String(result.stdout || ""));
+}
+
 function runStep(step) {
   if (step.skip) return { status: "skip", detail: step.skip };
   const extra = {
@@ -523,7 +627,7 @@ function runStep(step) {
       : spawnDirect(step.command, step.args, extra);
   if (result.error) return { status: "fail", detail: result.error.message };
   if (step.skipExit != null && result.status === step.skipExit) {
-    return { status: "skip", detail: TOOL_MISSING_DETAIL };
+    return { status: "skip", detail: step.skipDetail || TOOL_MISSING_DETAIL };
   }
   if (result.status !== 0) {
     if (step.warn) return { status: "warn", detail: `exit ${result.status}` };
@@ -564,14 +668,20 @@ function run(opts = {}) {
     const outcome = runStep(step);
     rows.push({
       id: step.id,
+      job: step.job,
       name: step.name,
       status: outcome.status,
       reproduce: step.reproduce,
-      detail: outcome.detail,
+      detail:
+        outcome.detail ||
+        (step.id === "test" && outcome.status === "pass" && process.platform !== "win32"
+          ? TESTS_LINUX_DETAIL
+          : ""),
     });
     console.log(`[FRIDAY] ${outcome.status.padEnd(4)}  ${step.name}`);
   }
   printTable(rows);
+  printJobSummary(rows, { hooksSet: hooksPathSet() });
   const failed = rows.filter((row) => row.status === "fail");
   return { steps, rows, ok: failed.length === 0, failed };
 }
@@ -656,6 +766,7 @@ function main(argv = process.argv.slice(2)) {
 module.exports = {
   GATES,
   JOBS,
+  summarizeJobs,
   TOOL_MISSING_EXIT,
   allGates,
   WINDOWS_SKIP,

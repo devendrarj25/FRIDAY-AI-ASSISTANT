@@ -1,3 +1,4 @@
+import { GpuControls } from "@/components/friday/settings/GpuControls";
 import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import {
@@ -307,11 +308,7 @@ export function AppearanceSettings() {
             on={isOn("circuit")}
             onToggle={() => flip("circuit")}
           />
-          <ToggleRow
-            label="GPU-accelerated rendering (recommended)"
-            on={isOn("gpuRender")}
-            onToggle={() => flip("gpuRender")}
-          />
+          <GpuControls />
           <label className="block">
             <span className="label-xs text-muted-foreground">Graphic intensity</span>
             <Slider

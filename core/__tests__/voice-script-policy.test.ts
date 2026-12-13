@@ -3,6 +3,7 @@
  * Roman, digits are digits, Roman Hindi is flagged and never transliterated here, and each span gets a TTS path.
  */
 import { describe, expect, it } from "vitest";
+import { VOICE_ENGINES } from "../../src/lib/friday/voice-engine/voice-engine-registry";
 import {
   segmentCodemix,
   type CodemixSpan,
@@ -194,5 +195,40 @@ describe("spanTreatments", () => {
 
   it("returns nothing for no spans", () => {
     expect(spanTreatments([], "supertonic")).toEqual([]);
+  });
+});
+
+describe("per-engine needsScript flag", () => {
+  const need = (id: string) => VOICE_ENGINES.find((e) => e.id === id)?.needsScript;
+
+  it("Hindi ears write Devanagari", () => {
+    for (const id of [
+      "hindi-ear",
+      "hindi-vaani-ear",
+      "hindi-fallback-ear",
+      "indicconformer-600m-multilingual",
+    ])
+      expect(need(id), id).toBe("devanagari");
+  });
+
+  it("Roman Hinglish and English ears write Latin", () => {
+    for (const id of [
+      "hinglish-ear",
+      "hinglish-ear-pro",
+      "parakeet-ear",
+      "moonshine-ear",
+      "moonshine-en",
+    ])
+      expect(need(id), id).toBe("latin");
+  });
+
+  it("mixed-script engines and Sarvam code-mix are any", () => {
+    for (const id of ["hinglish-ear-trelis", "sarvam-codemix-stt", "faster-whisper-large-v3-turbo"])
+      expect(need(id), id).toBe("any");
+  });
+
+  it("every speech engine carries a flag", () => {
+    for (const e of VOICE_ENGINES.filter((row) => row.role === "stt"))
+      expect(["devanagari", "latin", "any"], e.id).toContain(e.needsScript);
   });
 });

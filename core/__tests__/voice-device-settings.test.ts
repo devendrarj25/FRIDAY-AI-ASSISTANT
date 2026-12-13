@@ -92,7 +92,7 @@ describe("the stored keys: defaults, sanitiser, old shapes", () => {
     expect([...STT_SIZE_PICKS].filter((v) => v !== "auto").sort()).toEqual(
       Object.keys(STT_SIZE_MODEL).sort(),
     );
-    expect([...TTS_ENGINE_PICKS]).toEqual(["auto", "supertonic", "sapi"]);
+    expect([...TTS_ENGINE_PICKS]).toEqual(["auto", "supertonic", "sapi", "kokoro", "hindi-light"]);
     expect(ttsChoices({ localReady: null, systemVoices: null }).map((row) => row.value)).toEqual([
       ...TTS_ENGINE_PICKS,
     ]);
