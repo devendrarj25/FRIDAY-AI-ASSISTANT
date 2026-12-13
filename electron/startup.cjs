@@ -146,6 +146,13 @@ async function runStartupFlow(ctx) {
   const workspaceRoot = ctx.workspaceRoot || null;
   const workspaceExists = Boolean(workspaceRoot && fs.existsSync(workspaceRoot));
 
+  // ---- 0. the workspace (an essential stage: it is known now, not after a deferred scan) --------------------------
+  boot(
+    "Detecting workspace",
+    workspaceExists ? "ok" : "missing",
+    workspaceExists ? workspaceRoot : "No workspace configured",
+  );
+
   // ---- 1. persistent state ------------------------------------------------
   const persisted = {
     settings: workspaceExists && fs.existsSync(path.join(workspaceRoot, "config")),
@@ -255,6 +262,16 @@ async function runStartupFlow(ctx) {
     wanted.map((id) => ensureService(id, { engines, startEngine: ctx.startEngine, log })),
   );
   const up = services.filter((s) => s.state !== "unavailable" && s.state !== "unknown");
+  if (!services.length) {
+    // Nothing to start now: say so, with the reason, instead of leaving the stage without an end.
+    boot(
+      "Starting local services",
+      "skipped",
+      lazyEngines.length
+        ? "on demand: starts with the first chat that needs it"
+        : "no local engine is set to start with FRIDAY",
+    );
+  }
   if (services.length) {
     boot(
       "Starting local services",

@@ -8,13 +8,27 @@
  * cleanup, then exits once.
  */
 
-const { spawn, execFile, execFileSync } = require("node:child_process");
+const { spawn, spawnSync, execFile, execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 
 const GRACE_MS = 5000;
 const KERNEL_WAIT_MS = 3500;
 const SESSION_GRACE_MS = 2500;
+// Each cleanup step has its own bound so one slow step cannot eat the whole grace and skip the rest.
+const STEP_BOUNDS_MS = {
+  microphone: 1000,
+  flush: 1500,
+  plugins: 1000,
+  kernel: 2500,
+  wake: 1500,
+};
+const DEFAULT_STEP_MS = 2500;
+// The steps that run alone and in this order: the pages save first, and the windows and the lock go last.
+const SERIAL_HEAD = ["microphone", "flush"];
+const SERIAL_TAIL = ["tray", "windows", "lock"];
+// After app.exit, a process that is still here this long later is ended from outside.
+const ESCALATE_MS = 2000;
 const RESTART_WAIT_MS = 8000;
 
 const APP_RESTART = "app_restart";
@@ -35,6 +49,7 @@ const OWNED_ROLES = new Set([
   "mcp",
   "tool",
   "plugin-worker",
+  "installer",
   "tray",
   "windows",
 ]);
@@ -95,7 +110,7 @@ function killImage(name, options = {}) {
   if (!/^[\w.-]+\.exe$/i.test(image)) return false;
   if ((options.platform || process.platform) !== "win32") return false;
   try {
-    const child = (options.spawn || spawn)("taskkill", ["/F", "/IM", image], {
+    const child = (options.spawn || spawn)(taskkillExe(options.env), ["/F", "/IM", image], {
       windowsHide: true,
       stdio: "ignore",
     });
@@ -161,9 +176,29 @@ function atomSleep(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, Number(ms) || 0));
 }
 
+function systemRoot(env = process.env) {
+  return String(env.SystemRoot || env.SYSTEMROOT || env.windir || "");
+}
+
+/** The absolute taskkill.exe (a packaged process may have no System32 on PATH); the bare name where no root is known. */
+function taskkillExe(env = process.env) {
+  const root = systemRoot(env);
+  return root ? path.win32.join(root, "System32", "taskkill.exe") : "taskkill";
+}
+
+/** The absolute Windows PowerShell 5.1 (never the bare name, which fails with ENOENT when PATH lacks System32). */
+function powershellExe(env = process.env) {
+  const root = systemRoot(env);
+  return root
+    ? path.win32.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    : "powershell.exe";
+}
+
+const TREE_KILL_TIMEOUT_MS = 3000;
+
 /**
  * Whole-tree stop. Windows uses taskkill /T. Other platforms signal the pid.
- * A command that is the owner's own runtime is never signalled.
+ * A command that is the owner's own runtime is never signalled. Fire and forget: the exit path uses stopTreeSync.
  */
 function killProcessTree(pid, options = {}) {
   const id = Number(pid);
@@ -173,12 +208,45 @@ function killProcessTree(pid, options = {}) {
   if (platform === "win32") {
     try {
       const spawnImpl = options.spawn || spawn;
-      const child = spawnImpl("taskkill", ["/pid", String(id), "/T", "/F"], {
+      const child = spawnImpl(taskkillExe(options.env), ["/pid", String(id), "/T", "/F"], {
         windowsHide: true,
         stdio: "ignore",
       });
+      // A missing taskkill.exe is an 'error' event on the child; unhandled it would be an uncaught exception.
+      if (child && typeof child.on === "function") child.on("error", () => {});
       if (child && typeof child.unref === "function") child.unref();
       return true;
+    } catch {
+      return false;
+    }
+  }
+  try {
+    const killImpl = options.kill || ((target, signal) => process.kill(target, signal));
+    killImpl(id, options.signal || "SIGKILL");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The same whole-tree stop, finished before it returns (bounded by TREE_KILL_TIMEOUT_MS). The exit path uses it so
+ * the kill is done before app.exit and cannot race the end of this process. Returns true when the stop was run.
+ */
+function stopTreeSync(pid, options = {}) {
+  const id = Number(pid);
+  if (!Number.isFinite(id) || id <= 0) return false;
+  if (options.command && isOwnerRuntime(options.command)) return false;
+  const platform = options.platform || process.platform;
+  if (platform === "win32") {
+    try {
+      const run = options.spawnSync || spawnSync;
+      const result = run(taskkillExe(options.env), ["/PID", String(id), "/T", "/F"], {
+        windowsHide: true,
+        stdio: "ignore",
+        timeout: options.timeoutMs || TREE_KILL_TIMEOUT_MS,
+      });
+      return !(result && result.error);
     } catch {
       return false;
     }
@@ -267,7 +335,14 @@ function windowsProbe(id) {
   );
 }
 
-const WIN_ARGS = (script) => ["-NoProfile", "-NonInteractive", "-Command", script];
+const WIN_ARGS = (script) => [
+  "-NoProfile",
+  "-NonInteractive",
+  "-ExecutionPolicy",
+  "Bypass",
+  "-Command",
+  script,
+];
 const RUN_OPTIONS = {
   encoding: "utf8",
   windowsHide: true,
@@ -294,7 +369,7 @@ function inspectProcess(pid, options = {}) {
   try {
     if (platform === "win32") {
       const run = options.execFile || execFileSync;
-      return parseWindowsIdentity(run("powershell.exe", WIN_ARGS(windowsProbe(id)), RUN_OPTIONS));
+      return parseWindowsIdentity(run(powershellExe(), WIN_ARGS(windowsProbe(id)), RUN_OPTIONS));
     }
     if (platform === "linux") {
       const read = options.readFile || ((file) => fs.readFileSync(file, "utf8"));
@@ -331,7 +406,7 @@ async function inspectProcessAsync(pid, options = {}) {
   try {
     if (platform === "win32") {
       return parseWindowsIdentity(
-        await run("powershell.exe", WIN_ARGS(windowsProbe(id)), RUN_OPTIONS),
+        await run(powershellExe(), WIN_ARGS(windowsProbe(id)), RUN_OPTIONS),
       );
     }
     if (platform === "linux") {
@@ -386,7 +461,7 @@ function inspectProcesses(pids, options = {}) {
     const run = options.execFile || execFileSync;
     if (platform === "win32") {
       const script = `Get-Process -Id ${ids.join(",")} -ErrorAction SilentlyContinue | ForEach-Object { ${WIN_PROBE_FIELDS} }`;
-      return parseWindowsTable(String(run("powershell.exe", WIN_ARGS(script), RUN_OPTIONS)), ids);
+      return parseWindowsTable(String(run(powershellExe(), WIN_ARGS(script), RUN_OPTIONS)), ids);
     }
     let out = "";
     try {
@@ -431,7 +506,7 @@ async function inspectProcessesAsync(pids, options = {}) {
   try {
     if (platform === "win32") {
       const script = `Get-Process -Id ${ids.join(",")} -ErrorAction SilentlyContinue | ForEach-Object { ${WIN_PROBE_FIELDS} }`;
-      return parseWindowsTable(await run("powershell.exe", WIN_ARGS(script), RUN_OPTIONS), ids);
+      return parseWindowsTable(await run(powershellExe(), WIN_ARGS(script), RUN_OPTIONS), ids);
     }
     let out = "";
     try {
@@ -488,6 +563,9 @@ function createPidRegistry({
 } = {}) {
   const rows = new Map();
   const pending = new Set();
+  // Rows written by this run carry this token. A row from an earlier run cannot be proved to be the process under its
+  // pid without a readable process table, so only this run's own rows may be stopped by pid alone.
+  const session = `${process.pid}-${Date.now().toString(36)}`;
   const inspectAsync =
     inspectAsyncOption || (inspectOne ? async (pid) => inspectOne(pid) : inspectProcessAsync);
   const inspectMany =
@@ -575,7 +653,14 @@ function createPidRegistry({
   function track(role, child, command) {
     const pid = Number(child && child.pid);
     if (!pid) return false;
-    const row = { role: String(role || ""), command: String(command || ""), pid };
+    // The identity is recorded at spawn from what is known without a process table: the pid, the run and the time.
+    const row = {
+      role: String(role || ""),
+      command: String(command || ""),
+      pid,
+      spawnedAt: Date.now(),
+      session,
+    };
     if (isOwnerRuntime(row.command)) return false;
     rows.set(pid, row);
     saveSoon();
@@ -626,11 +711,26 @@ function createPidRegistry({
     return !!want && normalizeImage(live.image) === want;
   }
 
+  /**
+   * A row leaves the table only when its process is proved gone or not ours (no such pid, or another program under it)
+   * or when the stop was run. An unreadable process table never forgets a row: a row of THIS run is stopped by its pid
+   * (the child was started here and its exit handler would have removed the row), and a row of an earlier run stays
+   * for the next read. A stop that could not be run keeps the row too.
+   */
   function applyStop(targets, table, kill) {
     for (const row of targets) {
       const live = table && typeof table.get === "function" ? table.get(row.pid) : undefined;
-      if (isRecordedProcess(row, live)) kill(row.pid, { command: row.command });
-      rows.delete(row.pid);
+      if (live === undefined) {
+        if (row.session === session) {
+          if (kill(row.pid, { command: row.command }) !== false) rows.delete(row.pid);
+        }
+        continue;
+      }
+      if (!isRecordedProcess(row, live)) {
+        rows.delete(row.pid);
+        continue;
+      }
+      if (kill(row.pid, { command: row.command }) !== false) rows.delete(row.pid);
     }
     save();
   }
@@ -694,7 +794,30 @@ function onTrackedSpawn(fn) {
   spawnHook = typeof fn === "function" ? fn : null;
 }
 
-function trackOwned(role, child, command) {
+let quitting = false;
+
+/** Set once the app is shutting down, restarting or exiting: a child that starts after this is ended, not tracked. */
+function setQuitting(value = true) {
+  quitting = Boolean(value);
+}
+
+function isQuitting() {
+  return quitting;
+}
+
+function trackOwned(role, child, command, options = {}) {
+  if (quitting) {
+    // A spawn that raced the quit: nothing will stop it later, so it is ended now.
+    const pid = Number(child && child.pid);
+    if (pid && !isOwnerRuntime(command)) {
+      try {
+        (options.kill || killProcessTree)(pid, { command });
+      } catch {
+        /* the final sweep and the parent watch are the backstop */
+      }
+    }
+    return false;
+  }
   if (spawnHook) {
     try {
       spawnHook(role, child, command);
@@ -706,16 +829,80 @@ function trackOwned(role, child, command) {
   return activeRegistry.track(role, child, command);
 }
 
-function writeOwnerPid(file, pid) {
+/**
+ * The instance record: the pid plus what identifies the process under it (its program image, the time it started
+ * and whether it is the Portable EXE), so a reused pid is never mistaken for another FRIDAY.
+ */
+function writeOwnerPid(file, pid, extra = {}) {
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const tmp = `${file}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ pid: Number(pid), at: Date.now() }));
+    const record = {
+      pid: Number(pid),
+      at: Date.now(),
+      image: extra.image === undefined ? path.basename(process.execPath || "") : extra.image,
+      startedMs:
+        extra.startedMs === undefined
+          ? Math.round(Date.now() - process.uptime() * 1000)
+          : extra.startedMs,
+      portable:
+        extra.portable === undefined
+          ? Boolean(process.env.PORTABLE_EXECUTABLE_FILE)
+          : extra.portable,
+      state: extra.state || "STARTING",
+    };
+    fs.writeFileSync(tmp, JSON.stringify(record));
     fs.renameSync(tmp, file);
     return true;
   } catch {
     return false;
   }
+}
+
+/** .NET ticks (100 ns since 0001-01-01) to epoch milliseconds. */
+function ticksToEpochMs(ticks) {
+  const value = Number(ticks);
+  return Number.isFinite(value) && value > 0 ? (value - 621355968000000000) / 10000 : NaN;
+}
+
+function pidAliveOrDenied(pid) {
+  const id = Number(pid);
+  if (!Number.isFinite(id) || id <= 0) return false;
+  try {
+    process.kill(id, 0);
+    return true;
+  } catch (error) {
+    return Boolean(error && error.code === "EPERM");
+  }
+}
+
+/**
+ * Is the process under a recorded pid really the FRIDAY that wrote the record? A dead pid is not. A live pid whose
+ * program image differs (or, on Windows, whose start time is far from the recorded one) is a reused pid: not FRIDAY.
+ * A table that cannot be read answers true (the old, careful behaviour). Options inject the pid test and the probe.
+ */
+function ownerRecordLive(recorded, options = {}) {
+  const pid = Number(recorded && recorded.pid);
+  if (!pid || pid === process.pid) return false;
+  const alive = options.alive || pidAliveOrDenied;
+  if (!alive(pid)) return false;
+  let live;
+  try {
+    live = (options.inspect || inspectProcess)(pid, options);
+  } catch {
+    live = undefined;
+  }
+  if (live === null) return false;
+  if (!live || !live.image) return true;
+  if (recorded.image && normalizeImage(live.image) !== normalizeImage(recorded.image)) return false;
+  const platform = options.platform || process.platform;
+  if (platform === "win32" && Number(recorded.startedMs) > 0) {
+    const started = ticksToEpochMs(live.startTime);
+    if (Number.isFinite(started) && Math.abs(started - Number(recorded.startedMs)) > 15000) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function clearOwnerPid(file) {
@@ -727,6 +914,13 @@ function clearOwnerPid(file) {
   }
 }
 
+/** The default wait test: a live pid whose process is still the recorded FRIDAY (a reused pid is not). */
+function recordedAlive(pid, recorded) {
+  if (!pidAlive(pid)) return false;
+  if (pid === process.pid || !recorded) return true;
+  return ownerRecordLive(recorded, { alive: () => true });
+}
+
 /**
  * Used only after a restart flag. A normal second launch must not wait: the
  * running instance focuses its window. requestSingleInstanceLock cannot be
@@ -736,7 +930,7 @@ function waitForPreviousInstance({
   file,
   budgetMs = RESTART_WAIT_MS,
   stepMs = 200,
-  alive = pidAlive,
+  alive = recordedAlive,
   sleep = atomSleep,
   read = null,
   now = Date.now,
@@ -752,7 +946,7 @@ function waitForPreviousInstance({
       return { waited, released: true };
     }
     const pid = Number(recorded && recorded.pid);
-    if (!pid || !alive(pid)) return { waited, released: true };
+    if (!pid || !alive(pid, recorded)) return { waited, released: true };
     waited = true;
     sleep(stepMs);
   }
@@ -768,7 +962,7 @@ async function waitForPreviousInstanceAsync({
   file,
   budgetMs = RESTART_WAIT_MS,
   stepMs = 200,
-  alive = pidAlive,
+  alive = recordedAlive,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   read = null,
   now = Date.now,
@@ -784,7 +978,7 @@ async function waitForPreviousInstanceAsync({
       return { waited, released: true };
     }
     const pid = Number(recorded && recorded.pid);
-    if (!pid || !alive(pid)) return { waited, released: true };
+    if (!pid || !alive(pid, recorded)) return { waited, released: true };
     waited = true;
     await sleep(stepMs);
   }
@@ -797,6 +991,8 @@ function createLifecycle(options = {}) {
   const log = typeof options.log === "function" ? options.log : () => {};
   const graceMs = Number(options.graceMs) || GRACE_MS;
   const setTimer = options.setTimer || setTimeout;
+  const stepTimer = options.stepTimer || setTimeout;
+  const stepClear = options.stepClear || clearTimeout;
   const clearTimer = options.clearTimer || clearTimeout;
   const relaunchArgs = options.relaunchArgs;
   const env = options.env || process.env;
@@ -833,10 +1029,80 @@ function createLifecycle(options = {}) {
     return state;
   }
 
+  const ownPid = Number(options.ownPid) || process.pid;
+  const escalateMs = Number(options.escalateMs) || 0;
+  const bounds = { ...STEP_BOUNDS_MS, ...(options.stepBounds || {}) };
+
+  let relaunched = false;
+  let relaunchWanted = false;
+  const relaunchOnce = () => {
+    if (relaunched) return;
+    relaunched = true;
+    try {
+      const args = typeof relaunchArgs === "function" ? relaunchArgs() : relaunchArgs;
+      // A Portable build runs from a copy unpacked into the temp folder, which
+      // is removed when the launcher exits. Relaunching process.execPath would
+      // start a file that is gone, so the portable launcher itself is started.
+      const portable = String(env.PORTABLE_EXECUTABLE_FILE || "");
+      const launcher = portable && exists(portable) ? portable : "";
+      const list = Array.isArray(args) ? args : [];
+      if (launcher) app.relaunch({ execPath: launcher, args: list });
+      else if (list.length) app.relaunch({ args: list });
+      else app.relaunch();
+    } catch (error) {
+      note(`relaunch failed: ${error && error.message ? error.message : error}`);
+    }
+  };
+
+  /**
+   * A launch that arrived while this FRIDAY was closing is not lost: it is remembered, and FRIDAY starts again once
+   * this process has exited (the Portable build starts its own launcher). Returns false when nothing is closing.
+   */
+  function relaunchAfterExit() {
+    if (exited) return false;
+    if (state !== "SHUTTING_DOWN" && state !== "RESTARTING") return false;
+    relaunchWanted = true;
+    return true;
+  }
+
+  /**
+   * The exit watchdog: app.exit can be held up by a stuck native module or a blocked main thread. A detached
+   * taskkill of this process's own tree (absolute path, unref'd) ends whatever is still here a moment later.
+   * Armed only when the owner of this lifecycle passes escalateMs (the real app does; tests do not).
+   */
+  function armEscalation() {
+    if (!escalateMs) return;
+    const timer = setTimer(() => {
+      try {
+        const platform = options.platform || process.platform;
+        if (platform === "win32") {
+          const child = (options.spawn || spawn)(
+            taskkillExe(env),
+            ["/PID", String(ownPid), "/T", "/F"],
+            {
+              detached: true,
+              windowsHide: true,
+              stdio: "ignore",
+            },
+          );
+          if (child && typeof child.on === "function") child.on("error", () => {});
+          if (child && typeof child.unref === "function") child.unref();
+        } else {
+          (options.kill || process.kill)(ownPid, "SIGKILL");
+        }
+      } catch {
+        /* nothing more can be done from here */
+      }
+    }, escalateMs);
+    if (timer && typeof timer.unref === "function") timer.unref();
+  }
+
   function exitOnce(code) {
     if (exited) return false;
     exited = true;
     setState("EXITED");
+    armEscalation();
+    if (relaunchWanted) relaunchOnce();
     // The last synchronous sweep: a quit cut short by its deadline (or a forced exit) must not leave a process
     // FRIDAY started holding the FRIDAY folder, so the identity-checked registry sweep runs on every path.
     try {
@@ -857,17 +1123,61 @@ function createLifecycle(options = {}) {
     return true;
   }
 
-  async function runCleanup(reason) {
-    const order = shutdownPlan().order.filter((step) => step !== "exit");
-    for (const step of order) {
-      const fn = steps[step];
-      if (typeof fn !== "function") continue;
+  /**
+   * The first thing a quit does: every window and the tray icon disappear, so the taskbar button is gone at once and
+   * the closing that follows happens out of sight. Never throws and never waits.
+   */
+  function concealAll() {
+    try {
+      if (typeof steps.concealAll === "function") steps.concealAll();
+    } catch (error) {
+      note(`hiding the windows failed: ${error && error.message ? error.message : error}`);
+    }
+  }
+
+  /** Run one cleanup step, never waiting on it longer than its own bound. */
+  function runStep(step, reason) {
+    const fn = steps[step];
+    if (typeof fn !== "function") return Promise.resolve();
+    const limit = Number(bounds[step]) || DEFAULT_STEP_MS;
+    return new Promise((resolve) => {
+      const timer = stepTimer(() => {
+        note(`cleanup ${step} passed its ${limit} ms bound`);
+        resolve();
+      }, limit);
+      if (timer && typeof timer.unref === "function") timer.unref();
+      const done = () => {
+        stepClear(timer);
+        resolve();
+      };
+      let work;
       try {
-        await fn(reason);
+        work = Promise.resolve(fn(reason));
       } catch (error) {
         note(`cleanup ${step} failed: ${error && error.message ? error.message : error}`);
+        done();
+        return;
       }
-    }
+      work.then(done, (error) => {
+        note(`cleanup ${step} failed: ${error && error.message ? error.message : error}`);
+        done();
+      });
+    });
+  }
+
+  /**
+   * The ordered cleanup. The head (microphone, then the page flush) runs first and alone, the independent steps in
+   * the middle run together (their total is the slowest one, not the sum), and the tray, the windows and the lock
+   * go last. Every step is bounded, so the whole stays under the grace.
+   */
+  async function runCleanup(reason) {
+    const order = shutdownPlan().order.filter((step) => step !== "exit");
+    for (const step of SERIAL_HEAD) await runStep(step, reason);
+    const middle = order.filter(
+      (step) => !SERIAL_HEAD.includes(step) && !SERIAL_TAIL.includes(step),
+    );
+    await Promise.allSettled(middle.map((step) => runStep(step, reason)));
+    for (const step of SERIAL_TAIL) await runStep(step, reason);
   }
 
   function arm(ms, onFire) {
@@ -886,6 +1196,7 @@ function createLifecycle(options = {}) {
       /* a fake app has no flag */
     }
     note(`shutting FRIDAY down: ${reason || "requested by the owner"}`);
+    concealAll();
     const delay = Math.max(0, Number(opts.delayMs) || 0);
     const grace = Math.max(0, Number(opts.graceMs) || graceMs);
     const code = opts.code == null ? 0 : opts.code;
@@ -916,27 +1227,9 @@ function createLifecycle(options = {}) {
       /* a fake app has no flag */
     }
     note(`restarting FRIDAY: ${reason || "requested by the owner"}`);
+    concealAll();
     const grace = Math.max(0, Number(opts.graceMs) || graceMs);
-    let relaunched = false;
     let forced = false;
-    const relaunchOnce = () => {
-      if (relaunched) return;
-      relaunched = true;
-      try {
-        const args = typeof relaunchArgs === "function" ? relaunchArgs() : relaunchArgs;
-        // A Portable build runs from a copy unpacked into the temp folder, which
-        // is removed when the launcher exits. Relaunching process.execPath would
-        // start a file that is gone, so the portable launcher itself is started.
-        const portable = String(env.PORTABLE_EXECUTABLE_FILE || "");
-        const launcher = portable && exists(portable) ? portable : "";
-        const list = Array.isArray(args) ? args : [];
-        if (launcher) app.relaunch({ execPath: launcher, args: list });
-        else if (list.length) app.relaunch({ args: list });
-        else app.relaunch();
-      } catch (error) {
-        note(`relaunch failed: ${error && error.message ? error.message : error}`);
-      }
-    };
     const timer = arm(grace, () => {
       forced = true;
       note(`restart deadline (${reason || "requested"})`);
@@ -980,6 +1273,7 @@ function createLifecycle(options = {}) {
       /* a fake app has no flag */
     }
     if (reason) note(`exit ${code}: ${reason}`);
+    concealAll();
     return exitOnce(code);
   }
 
@@ -1022,6 +1316,7 @@ function createLifecycle(options = {}) {
   return {
     requestShutdown,
     requestRestart,
+    relaunchAfterExit,
     hideToBackground,
     exitNow,
     reloadRenderer,
@@ -1035,6 +1330,8 @@ function createLifecycle(options = {}) {
 
 module.exports = {
   GRACE_MS,
+  STEP_BOUNDS_MS,
+  ESCALATE_MS,
   KERNEL_WAIT_MS,
   SESSION_GRACE_MS,
   RESTART_WAIT_MS,
@@ -1051,6 +1348,12 @@ module.exports = {
   restartPlan,
   pidAlive,
   killProcessTree,
+  stopTreeSync,
+  taskkillExe,
+  powershellExe,
+  setQuitting,
+  isQuitting,
+  ownerRecordLive,
   stopChild,
   killImage,
   waitForProcessGone,

@@ -7,6 +7,7 @@
  * (only whether one is saved is read, from the main process).
  */
 import type { HardwareFacts } from "./hardware-profile";
+import { sanitizeEngineMode, type EngineMode } from "./voice-mode";
 import {
   DEFAULT_CLOUD_SETTINGS,
   UsageLedger,
@@ -118,9 +119,23 @@ export function sanitizeCloudPrefs(
   };
 }
 
+/**
+ * What choosing a voice mode does to the stored cloud switches. Cloud and Hybrid are the owner's own consent to
+ * cloud voice, so they switch it on (nothing leaves this PC until a provider is also on the allowed list, has a saved
+ * key and passes the billing firewall) and keep the local engine as the safety net. Local and Auto change nothing
+ * stored: Local is enforced by the mode itself, and going back to Auto restores exactly what the owner had set.
+ */
+export function cloudPrefsForMode(prefs: VoiceCloudPrefs, mode: EngineMode): VoiceCloudPrefs {
+  const clean = sanitizeCloudPrefs(prefs);
+  if (mode === "cloud" || mode === "hybrid")
+    return sanitizeCloudPrefs({ ...clean, cloudEnabled: true, localEnabled: true });
+  return clean;
+}
+
 export function toRouterSettings(
   prefs: VoiceCloudPrefs,
   keyPresent: Record<string, boolean>,
+  mode?: EngineMode,
 ): VoiceCloudSettings {
   const clean = sanitizeCloudPrefs(prefs);
   const {
@@ -134,7 +149,7 @@ export function toRouterSettings(
     sttAuthority: _sa,
     ...router
   } = clean;
-  return { ...DEFAULT_CLOUD_SETTINGS, ...router, keyPresent };
+  return { ...DEFAULT_CLOUD_SETTINGS, ...router, keyPresent, mode: sanitizeEngineMode(mode) };
 }
 
 const LEDGER_KEY = "friday.voice.cloudUsage.v1";

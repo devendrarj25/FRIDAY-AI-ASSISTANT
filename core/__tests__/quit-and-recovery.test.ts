@@ -65,7 +65,7 @@ describe("quit sweep", () => {
   it("main.cjs wires the sweep, the identity-checked stale recovery and the awaited steps", () => {
     const main = read("electron/main.cjs");
     expect(main).toMatch(
-      /lifeSteps\.final = \(\) => \{\s*try \{\s*ownerPidRegistry\(\)\.stopAll\(\)/,
+      /lifeSteps\.final = \(\) => \{\s*try \{[^}]*ownerPidRegistry\(\)\.stopAll\(appLifecycle\.stopTreeSync\)/,
     );
     const recover = main.slice(
       main.indexOf("async function recoverStaleOwned"),

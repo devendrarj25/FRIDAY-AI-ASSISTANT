@@ -120,3 +120,44 @@ def test_pid_poll_ends_the_kernel_when_the_parent_is_gone():
 
 def test_a_live_parent_keeps_the_kernel():
     assert parent_watch.parent_alive(os.getpid()) is True
+
+
+def test_a_gone_parent_ends_the_children_the_kernel_started_first():
+    class Child:
+        def __init__(self, pid, done):
+            self.pid = pid
+            self._done = done
+
+        def poll(self):
+            return 0 if self._done else None
+
+    stopped: list[int] = []
+    parent_watch.register_child(Child(4101, False))
+    parent_watch.register_child(Child(4102, True))  # already finished: left alone
+    parent_watch.register_child(4103)  # a bare pid
+    assert parent_watch.terminate_children(stopped.append) == 2
+    assert stopped == [4101, 4103]
+    # The list is emptied, so a second call has nothing to do.
+    assert parent_watch.terminate_children(stopped.append) == 0
+
+
+def test_one_child_that_will_not_stop_does_not_keep_the_rest_alive():
+    stopped: list[int] = []
+
+    def stop(pid):
+        if pid == 1:
+            raise OSError("access denied")
+        stopped.append(pid)
+
+    parent_watch.register_child(1)
+    parent_watch.register_child(2)
+    assert parent_watch.terminate_children(stop) == 1
+    assert stopped == [2]
+
+
+def test_hard_exit_ends_children_before_the_process_leaves(monkeypatch):
+    order: list[str] = []
+    monkeypatch.setattr(parent_watch, "terminate_children", lambda *a, **k: order.append("children"))
+    monkeypatch.setattr(os, "_exit", lambda code: order.append(f"exit{code}"))
+    parent_watch._hard_exit()
+    assert order == ["children", "exit0"]

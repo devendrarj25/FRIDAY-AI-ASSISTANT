@@ -1,7 +1,7 @@
 /**
  * One registry for work that starts when the app is ready.
- * Critical work shows the window and reaches the kernel.
- * Everything else is after first paint or idle, and each task has a timeout. `setGate(phase, fn)` (or `runPhase(phase, { gate })`) holds each
+ * Critical work shows the window, reaches the kernel and runs the startup flow (no gate: nothing waits for a calm PC).
+ * Everything else is after first paint or idle, and each task has a timeout; the idle phase has a total budget. `setGate(phase, fn)` (or `runPhase(phase, { gate })`) holds each
  * task until the gate resolves (electron/startup-scheduler.cjs: the first paint, then a calm PC).
  */
 
@@ -58,13 +58,17 @@ function createStartupRegistry() {
     const readiness = Boolean(opts.readiness);
     const gate = typeof opts.gate === "function" ? opts.gate : gates.get(phase);
     const ran = [];
+    const startedAt = Date.now();
+    // A phase may be given a total time for its gate: past it, the rest runs without waiting (the gate kept the PC
+    // calm for that long; a long queue of tasks never makes the last one wait for ever).
+    const budgetMs = Number(opts.budgetMs) > 0 ? Number(opts.budgetMs) : Infinity;
     for (const task of tasks) {
       if (task.phase !== phase || task.done) continue;
       if (readiness && task.readiness === false) continue;
       task.done = true;
       // The gate holds the task until the window has painted (after-first-paint) or the PC is calm (idle); between two
       // tasks the thread goes back to the event loop so the window's own messages are served first.
-      if (gate) {
+      if (gate && Date.now() - startedAt < budgetMs) {
         try {
           await gate(task);
         } catch {

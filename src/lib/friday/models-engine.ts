@@ -1509,7 +1509,7 @@ class ModelsStore {
   }
 
   /** Start one member through `install` and wait for its job to end, so a pack installs one model at a time. */
-  private installAndWait(modelId: string): Promise<PackInstallResult> {
+  installAndWait(modelId: string): Promise<PackInstallResult> {
     this.install(modelId);
     const job = this.state.jobs.find((j) => j.modelId === modelId);
     if (!job) return Promise.resolve({ ok: false, error: `${modelId} is not in the catalog` });

@@ -481,6 +481,41 @@ export type ChatRoute = {
   reason: string;
 };
 
+/** The live rows of the voice mode page (electron/voice-mode.cjs `status`). */
+export type VoiceModeStatus = {
+  ok: boolean;
+  mode: "auto" | "local" | "cloud" | "hybrid";
+  privacyMode: boolean;
+  paidAccess: boolean;
+  /** Cloud lanes left out of `lanes` because they cost money or have no free-allowance proof while paid access is off. */
+  hiddenLanes: number;
+  lanes: Array<{
+    id: string;
+    label: string;
+    kind: "stt" | "tts";
+    keySaved: boolean;
+    state: "ready" | "blocked";
+    why: string;
+  }>;
+  local: {
+    stt?: {
+      engine: string;
+      ready: boolean;
+      available: boolean;
+      model: string;
+      moonshine: boolean;
+      windowsSpeech: boolean;
+      hinglishEar: boolean;
+    } | null;
+    tts?: {
+      ok: boolean;
+      chain: Array<{ id: string; state: string; role: string }>;
+      hindiLight: { ready: boolean } | null;
+      reason?: string;
+    } | null;
+  };
+};
+
 /** What this PC can carry for speech (electron/voice-weights.cjs `budgetForProbe`). */
 export type VoiceBudget = {
   ok: boolean;
@@ -1422,10 +1457,32 @@ type DesktopApi = {
   verifyVoiceRuntime?: (payload?: { loadModel?: boolean; model?: string }) => Promise<{
     ok: boolean;
     python: string | null;
-    checks: Array<{ id: string; label: string; ok: boolean; detail: string }>;
+    checks: Array<{
+      id: string;
+      label: string;
+      ok: boolean;
+      detail: string;
+      optional?: boolean;
+      required?: boolean;
+      installId?: string;
+    }>;
+    /** The FRIDAY folder the check looked in, and the speech folders it searched (never a download). */
+    root?: string;
+    searched?: string[];
+  }>;
+  /**
+   * The one voice repair: installs the speech engine and the voice engine, fetches the speech weights, awaits each step
+   * and ends with the read-only check. Progress streams through `onSttProgress`.
+   */
+  repairVoice?: (request: { steps: string[]; size?: string; upgrade?: boolean }) => Promise<{
+    ok: boolean;
+    steps: Array<{ id: string; ok: boolean; skipped: boolean; error: string }>;
+    check: { ok: boolean; checks: Array<{ id: string; ok: boolean }> } | null;
   }>;
   /** The speech budget of this PC: profile, the size of the primary ear, the resident cap, the memory it may use. */
   voiceBudget?: () => Promise<VoiceBudget>;
+  /** Settings > Voice: the engine mode as the main process reads it, the cloud lanes that are visible and usable, and the local ears and voices. */
+  voiceModeStatus?: () => Promise<VoiceModeStatus>;
   /** The Doctor repair: put the previous verified revision of a voice model back. */
   restoreVoiceModel?: (id: string) => Promise<{ ok: boolean; revision: string; error?: string }>;
 
@@ -1947,6 +2004,7 @@ function bridgeDeadline(key: string, requested?: number): number {
     key.startsWith("build:") ||
     key.startsWith("updater:") ||
     key === "voice:stt-install" ||
+    key === "voice:repair" ||
     key === "voice:transcribe" ||
     key === "chat:parallel" ||
     key === "agents:run" ||
@@ -2023,6 +2081,12 @@ export type UninstallInfo = {
   appDir: string;
   /** FRIDAY made the data folder: erase removes the whole folder. */
   owned: boolean;
+  /** Setup adopted the folder and it is provably FRIDAY's install folder: erase removes the whole folder too. */
+  proven?: boolean;
+  /** Erase removes the whole folder (owned or proven). */
+  wholeFolder?: boolean;
+  /** The folder is a source checkout: erase keeps its code. */
+  source?: boolean;
   eraseAvailable: boolean;
 };
 export type UninstallMode = "keep" | "erase";

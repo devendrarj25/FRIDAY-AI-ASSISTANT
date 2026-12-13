@@ -18,7 +18,7 @@ const { spawn, execFile } = require("child_process");
 
 const paths = require("./friday-paths.cjs");
 const { resolvePython } = require("./python.cjs");
-const { stopChild } = require("./app-lifecycle.cjs");
+const { stopChild, trackOwned, isQuitting } = require("./app-lifecycle.cjs");
 const safeWrite = require("./safe-write.cjs");
 
 const HISTORY_FILE = () => path.join(paths.ensureDir("database"), "finetune.json");
@@ -133,7 +133,15 @@ function findModules(exe, prefix, modules) {
     "import json,importlib.util as u;" +
     `print(json.dumps({m:(u.find_spec(m) is not None) for m in ${JSON.stringify(modules)}}))`;
   return new Promise((resolve) => {
-    const child = spawn(exe, [...(prefix || []), "-c", code], { windowsHide: true });
+    if (isQuitting()) {
+      resolve(null);
+      return;
+    }
+    const child = spawn(exe, [...(prefix || []), "-c", code], {
+      windowsHide: true,
+      cwd: os.tmpdir(),
+    });
+    trackOwned("installer", child, exe);
     let out = "";
     child.stdout.on("data", (d) => (out += d.toString()));
     child.on("error", () => resolve(null));

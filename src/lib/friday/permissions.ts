@@ -18,9 +18,19 @@ export type PermissionItem = {
   pageLabel: string;
   canOpen: boolean;
   notNow: boolean;
+  /** Graphics only: the adapter FRIDAY uses, whether it is in use, and the owner's button for a real problem. */
+  adapter?: string;
+  inUse?: boolean;
+  action?: "" | "use-fast-card" | "retry-gpu";
 };
 
-export type PermissionList = { platform: string; checkedAt: number; items: PermissionItem[] };
+export type PermissionList = {
+  platform: string;
+  checkedAt: number;
+  /** Kept in the main process, so clearing the browser cache never brings the first-run popup back. */
+  firstRunSeen?: boolean;
+  items: PermissionItem[];
+};
 
 /** One extra Windows check (electron/windows-permissions.cjs): read only, with the Settings page that fixes it. */
 export type WindowsCheck = {
@@ -41,6 +51,9 @@ type Bridge = {
   permissionsOpen?: (id: string) => Promise<{ ok: boolean; error?: string }>;
   permissionsNotNow?: (id: string) => Promise<{ ok: boolean }>;
   permissionsClearNotNow?: (id: string) => Promise<{ ok: boolean }>;
+  permissionsFirstRunDone?: () => Promise<{ ok: boolean }>;
+  gpuUseFastCard?: () => Promise<{ ok: boolean; message?: string }>;
+  retryGpu?: () => Promise<{ ok: boolean }>;
 };
 
 const bridge = () => desktopApi() as unknown as Bridge | undefined;
@@ -99,7 +112,19 @@ export function usePermissions() {
     },
     [load],
   );
-  return { list, status, error, reload: load, open, notNow, askAgain };
+  const firstRunDone = useCallback(async () => {
+    await bridge()?.permissionsFirstRunDone?.();
+  }, []);
+  /** The owner's buttons on the graphics row: the Windows preference is written only here, and only when pressed. */
+  const act = useCallback(
+    async (action: "use-fast-card" | "retry-gpu") => {
+      if (action === "use-fast-card") await bridge()?.gpuUseFastCard?.();
+      else await bridge()?.retryGpu?.();
+      await load();
+    },
+    [load],
+  );
+  return { list, status, error, reload: load, open, notNow, askAgain, firstRunDone, act };
 }
 
 /** One item for a feature that needs it now (a postponed answer does not hide it): null while unknown or when it is on. */

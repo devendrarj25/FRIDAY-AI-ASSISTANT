@@ -75,6 +75,8 @@ describe("pid registry identity (fake process table; nothing here ran on Windows
         pid: LIVE_PID,
         image: "python.exe",
         startTime: "2026-01-01T00:00:00Z",
+        spawnedAt: expect.any(Number),
+        session: expect.any(String),
       },
     ]);
   });
@@ -143,7 +145,7 @@ describe("pid registry identity (fake process table; nothing here ran on Windows
     expect(registry.list()).toEqual([]);
   });
 
-  it("never kills when the table cannot be read now but identity was recorded", async () => {
+  it("an unreadable table stops a row THIS run started by its pid, and the row leaves only after the stop ran", async () => {
     const fake = table({ [LIVE_PID]: { image: "python.exe", startTime: "T1" } });
     const registry = owner.createPidRegistry({ inspectProcess: fake.inspect });
     registry.track("kernel", { pid: LIVE_PID }, "python kernel/main.py");
@@ -151,18 +153,51 @@ describe("pid registry identity (fake process table; nothing here ran on Windows
     fake.rows[LIVE_PID] = undefined;
     const killed: number[] = [];
     registry.stopAll((pid) => void killed.push(pid));
-    expect(killed).toEqual([]);
+    expect(killed).toEqual([LIVE_PID]);
+    expect(registry.list()).toEqual([]);
   });
 
-  it("never kills a row with no identity while the table cannot be read", async () => {
+  it("an unreadable table never forgets a row whose stop could not be run", async () => {
     const fake = table({ [LIVE_PID]: undefined });
     const registry = owner.createPidRegistry({ inspectProcess: fake.inspect });
     registry.track("kernel", { pid: LIVE_PID }, "python kernel/main.py");
     await registry.settled();
     expect(registry.list()[0]).not.toHaveProperty("startTime");
+    registry.stopAll(() => false);
+    expect(registry.list()).toHaveLength(1);
+    const killed: number[] = [];
+    registry.stopAll((pid) => void killed.push(pid));
+    expect(killed).toEqual([LIVE_PID]);
+    expect(registry.list()).toEqual([]);
+  });
+
+  it("an unreadable table never kills, and never forgets, a row left by an EARLIER run", async () => {
+    const fsImpl = memoryFs();
+    fsImpl.files.set(
+      "owned.json",
+      JSON.stringify({
+        pids: [
+          {
+            role: "kernel",
+            command: "python kernel/main.py",
+            pid: LIVE_PID,
+            image: "python.exe",
+            startTime: "T1",
+            session: "an-earlier-run",
+          },
+        ],
+      }),
+    );
+    const fake = table({ [LIVE_PID]: undefined });
+    const registry = owner.createPidRegistry({
+      file: "owned.json",
+      fsImpl,
+      inspectProcess: fake.inspect,
+    });
     const killed: number[] = [];
     registry.stopAll((pid) => void killed.push(pid));
     expect(killed).toEqual([]);
+    expect(registry.list()).toHaveLength(1);
   });
 
   it("checks identity for rows reloaded from a registry file left by an earlier run", async () => {
@@ -241,7 +276,13 @@ describe("track() never waits on the process table (slow fake; nothing here ran 
     });
     expect(registry.track("kernel", { pid: LIVE_PID }, "python kernel/main.py")).toBe(true);
     expect(registry.list()).toEqual([
-      { role: "kernel", command: "python kernel/main.py", pid: LIVE_PID },
+      {
+        role: "kernel",
+        command: "python kernel/main.py",
+        pid: LIVE_PID,
+        spawnedAt: expect.any(Number),
+        session: expect.any(String),
+      },
     ]);
     expect(JSON.parse(fsImpl.files.get("owned.json") ?? "{}").pids[0]).not.toHaveProperty("image");
     slow.resolve({ image: "python.exe", startTime: "T1" });

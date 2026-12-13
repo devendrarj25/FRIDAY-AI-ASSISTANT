@@ -25,6 +25,9 @@ import {
   ttsChoices,
   type SpeechBudgetView,
 } from "@/lib/friday/voice-engine/voice-choices";
+import { HINDI_LIGHT_MODEL_ID } from "@/lib/friday/voice-engine/tts-provider";
+import { VoiceModePicker } from "@/components/friday/settings/VoiceModePicker";
+import { useVoiceModeStatus } from "@/lib/friday/use-voice-mode-status";
 import { useModels } from "@/lib/friday/use-models";
 import { usePreferences } from "@/lib/friday/use-preferences";
 
@@ -73,6 +76,7 @@ export function VoiceAudioPickers() {
   const [budget, setBudget] = useState<SpeechBudgetView | "offline">("offline");
   const [systemCount, setSystemCount] = useState<number | null>(null);
   const [notice, setNotice] = useState("");
+  const { state: modeState, refresh: refreshMode } = useVoiceModeStatus();
 
   const refresh = useCallback(() => {
     setDevices({ phase: "loading" });
@@ -134,13 +138,24 @@ export function VoiceAudioPickers() {
       }),
     [budget, scanned, modelState.installed],
   );
+  const chain = modeState.phase === "ready" ? modeState.status.local.tts : null;
+  const kokoroLink = chain?.chain.find((link) => link.id === "kokoro");
+  const kokoroReady = kokoroLink ? kokoroLink.state === "ready" : null;
+  const hindiLightReady =
+    chain?.hindiLight != null
+      ? chain.hindiLight.ready
+      : scanned
+        ? Boolean(modelState.installed[HINDI_LIGHT_MODEL_ID])
+        : null;
   const tts = useMemo(
     () =>
       ttsChoices({
         localReady: scanned ? Boolean(modelState.installed[NEURAL_VOICE_MODEL]) : null,
         systemVoices: systemCount,
+        kokoroReady,
+        hindiLightReady,
       }),
-    [scanned, modelState.installed, systemCount],
+    [scanned, modelState.installed, systemCount, kokoroReady, hindiLightReady],
   );
   const sttNow = stt.find((row) => row.value === prefs.voice.sttSize);
   const ttsNow = tts.find((row) => row.value === prefs.voice.ttsEngine);
@@ -162,7 +177,7 @@ export function VoiceAudioPickers() {
     <div className="space-y-3 sm:col-span-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="min-w-0 text-xs text-muted-foreground">
-          Microphone, speaker, speech model and voice engine. Changes apply at once.
+          Voice mode, microphone, speaker, speech model and voice engine. Changes apply at once.
         </p>
         <Button
           size="sm"
@@ -175,6 +190,12 @@ export function VoiceAudioPickers() {
           Refresh devices
         </Button>
       </div>
+
+      <VoiceModePicker
+        state={modeState}
+        onRetry={refreshMode}
+        onChanged={() => void preferences.flush().then(refreshMode)}
+      />
 
       {devices.phase === "loading" ? (
         <LoadingState label="Reading the microphones and speakers…" rows={2} />
@@ -296,6 +317,9 @@ export function VoiceAudioPickers() {
           <span className="mt-1 block text-meta-sm text-muted-foreground">
             {ttsNow?.installed === false
               ? "Not installed on this PC yet, so FRIDAY will use the next voice until it is. "
+              : ""}
+            {prefs.voice.ttsEngine === "kokoro" && kokoroReady === false
+              ? "Kokoro is not ready on this PC, so FRIDAY voice speaks and the status says why. "
               : ""}
             Privacy mode and private lines always keep the voice on this PC, whatever is picked.
           </span>

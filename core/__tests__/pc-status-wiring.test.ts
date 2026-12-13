@@ -48,7 +48,8 @@ describe("main process: what the probes are given", () => {
       "const freshMs = lastHardware?.capabilities ? HARDWARE_FRESH_MS : HARDWARE_PENDING_RETRY_MS;",
     );
     // First paint never waits for them: the boot probe is still the only thing the kernel start may wait on, and it is bounded.
-    expect(main).toMatch(/await Promise\.race\(\[hardwareBoot, new Promise/);
+    expect(main).toMatch(/hardwareWait = Promise\.race\(\[\s*hardwareBoot,\s*new Promise/);
+    expect(main).toMatch(/await hardwareWait;/);
   });
 });
 

@@ -16,6 +16,11 @@ export type BootStage = {
   needsWorkspace?: boolean;
   /** What the stage says while it works, before it has a detail of its own. */
   running?: string;
+  /**
+   * Carries on after "FRIDAY ready" and never holds the screen: it is not part of the bar's weight, the stage total or
+   * the "never reported" flip to skipped; the screen shows it as one "Background: n of m" line.
+   */
+  background?: boolean;
 };
 
 export type BootPlan = {
@@ -30,7 +35,7 @@ export type BootPlan = {
 export type BootStepLike = {
   label: string;
   /** "running" announces that the stage has started; the report that follows finishes it. */
-  status: "ok" | "warn" | "missing" | "running";
+  status: "ok" | "warn" | "missing" | "running" | "skipped";
   detail?: string;
   at: number;
   stage?: string | null;
@@ -47,6 +52,8 @@ export type StageRow = {
   label: string;
   state: StageState;
   detail?: string;
+  /** A background stage (see BootStage.background). */
+  background?: boolean;
   /** Finished stages: how long they took. Working stages: when they started (ms since the epoch). */
   ms?: number;
   startedAt?: number;
@@ -71,6 +78,11 @@ export type BootProgress = {
   concurrent: number;
   /** When the current stage began (ms since the epoch), or 0 when it never announced a start. */
   currentStartedAt: number;
+  /** The background stages: how many have ended (done, warned, missing or skipped) of how many there are. */
+  backgroundDone: number;
+  backgroundTotal: number;
+  /** The background stage working now, for the one "Background: n of m" line. */
+  backgroundActive: string;
 };
 
 const toState = (status: BootStepLike["status"]): StageState =>
@@ -80,7 +92,9 @@ const toState = (status: BootStepLike["status"]): StageState =>
       ? "warn"
       : status === "running"
         ? "active"
-        : "missing";
+        : status === "skipped"
+          ? "skipped"
+          : "missing";
 
 /** A report replaces the one it follows: the later one wins, and a finish beats a start that shares its moment. */
 const newer = (next: BootStepLike, seen: BootStepLike): boolean => {
@@ -101,37 +115,54 @@ export function computeBootProgress(plan: BootPlan, steps: BootStepLike[]): Boot
   const readyStep = latest.get("ready");
   const ready = Boolean(readyStep);
 
-  const considered = plan.stages.filter((stage) => !(stage.needsWorkspace && workspaceMissing));
+  const considered = plan.stages.filter(
+    (stage) => !stage.background && !(stage.needsWorkspace && workspaceMissing),
+  );
   const total = considered.reduce((sum, stage) => sum + stage.weight, 0) || 1;
   let finished = 0;
   let firstWaiting = null as BootStage | null;
   const working: Array<{ stage: BootStage; step: BootStepLike }> = [];
+  const behind = plan.stages.filter(
+    (stage) => stage.background && !(stage.needsWorkspace && workspaceMissing),
+  );
+  let backgroundDone = 0;
+  let backgroundActive = "";
   const rows: StageRow[] = plan.stages.map((stage) => {
+    const flag = stage.background ? { background: true as const } : {};
     if (stage.needsWorkspace && workspaceMissing) {
-      return { id: stage.id, label: stage.label, state: "skipped" as const };
+      return { id: stage.id, label: stage.label, state: "skipped" as const, ...flag };
     }
     const step = latest.get(stage.id);
     if (step && step.status === "running") {
-      working.push({ stage, step });
+      // A background stage working is never "the stage being worked on": the bar and the headline follow the essential ones.
+      if (stage.background) {
+        backgroundActive ||= stage.label;
+      } else working.push({ stage, step });
       return {
         id: stage.id,
         label: stage.label,
         state: "active" as const,
         startedAt: step.at,
         ...(step.detail ? { detail: step.detail } : {}),
+        ...flag,
       };
     }
     if (step) {
-      finished += stage.weight;
+      if (stage.background) backgroundDone += 1;
+      else finished += stage.weight;
       return {
         id: stage.id,
         label: stage.label,
         state: toState(step.status),
         ...(step.detail ? { detail: step.detail } : {}),
         ...(step.ms !== undefined ? { ms: step.ms } : {}),
+        ...flag,
       };
     }
-    // Everything the startup flow needs is behind "FRIDAY ready": a stage that never reported is not waited for.
+    // A background stage that has not reported is still on its way: it is never waited for and never flipped to skipped.
+    if (stage.background)
+      return { id: stage.id, label: stage.label, state: "waiting" as const, ...flag };
+    // Everything the startup flow needs is behind "FRIDAY ready": an essential stage that never reported is not waited for.
     if (ready) return { id: stage.id, label: stage.label, state: "skipped" as const };
     if (!firstWaiting) firstWaiting = stage;
     return { id: stage.id, label: stage.label, state: "waiting" as const };
@@ -148,7 +179,9 @@ export function computeBootProgress(plan: BootPlan, steps: BootStepLike[]): Boot
   const headStage = newest?.stage ?? guess;
   const workingWeight = working.reduce((sum, w) => sum + w.stage.weight, 0) || (guess?.weight ?? 0);
   const percent = ready ? 100 : Math.min(99, Math.round((finished / total) * 100));
-  const lastDone = [...rows].reverse().find((row) => row.state === "done" || row.state === "warn");
+  const lastDone = [...rows]
+    .reverse()
+    .find((row) => !row.background && (row.state === "done" || row.state === "warn"));
   const currentDetail = ready
     ? String(readyStep?.detail || "")
     : String(newest?.step.detail || headStage?.running || lastDone?.detail || "").slice(0, 120);
@@ -163,6 +196,9 @@ export function computeBootProgress(plan: BootPlan, steps: BootStepLike[]): Boot
     headroom: ready ? 0 : (workingWeight / total) * 100,
     concurrent: ready ? 0 : working.length,
     currentStartedAt: ready ? 0 : (newest?.step.at ?? 0),
+    backgroundDone,
+    backgroundTotal: behind.length,
+    backgroundActive,
   };
 }
 

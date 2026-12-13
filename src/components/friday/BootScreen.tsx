@@ -120,7 +120,9 @@ export function BootScreen() {
   const title = plan?.title ?? "Starting FRIDAY";
   const detail = plan?.detail ?? "Loading everything she needs.";
   const notReady = progress?.ready && !progress.readyOk;
-  const working = progress ? progress.stages.filter((stage) => stage.state === "active") : [];
+  // The background stages carry on after "FRIDAY ready" and are one small line, not rows of the list.
+  const listed = progress ? progress.stages.filter((stage) => !stage.background) : [];
+  const working = listed.filter((stage) => stage.state === "active");
   const quiet = Boolean(progress && !progress.ready && quietMs >= QUIET_MS);
   const detailLine = quiet
     ? `Still working on ${progress?.currentLabel.toLowerCase()} (${seconds(quietMs)})`
@@ -187,7 +189,7 @@ export function BootScreen() {
 
         {progress ? (
           <ul className="mt-4 max-h-56 space-y-1 overflow-y-auto text-left">
-            {progress.stages.map((stage) => {
+            {listed.map((stage) => {
               const Icon = ICONS[stage.state];
               const clock =
                 stage.state === "active" && stage.startedAt
@@ -197,7 +199,10 @@ export function BootScreen() {
                     : "";
               const why =
                 stage.detail &&
-                (stage.state === "missing" || stage.state === "warn" || stage.state === "active")
+                (stage.state === "missing" ||
+                  stage.state === "warn" ||
+                  stage.state === "active" ||
+                  stage.state === "skipped")
                   ? stage.detail
                   : "";
               return (
@@ -241,6 +246,15 @@ export function BootScreen() {
               );
             })}
           </ul>
+        ) : null}
+        {progress && progress.backgroundTotal > 0 ? (
+          <p
+            className="mt-2 text-left font-mono text-xs text-muted-foreground"
+            data-testid="boot-background"
+          >
+            Background: {progress.backgroundDone} of {progress.backgroundTotal}
+            {progress.backgroundActive ? ` · ${progress.backgroundActive}` : ""}
+          </p>
         ) : null}
         {working.length > 1 ? (
           <p className="mt-2 text-left text-meta text-muted-foreground">

@@ -180,7 +180,7 @@ describe("the portable EXE is a program you run, not an installation", () => {
     expect(hidden.slice(0, 400)).toContain("if (PORTABLE_RUN) return false;");
     // The X button quits (after asking when tasks run), and launching minimized to the tray is ignored.
     expect(main).toContain(
-      'const closeToTray = !PORTABLE_RUN && !interfaceFailed && ownerPrefToggle("tray", true);',
+      'const closeToTray = !PORTABLE_RUN && !interfaceFailed && ownerPrefToggle("tray", false);',
     );
     expect(main).toContain("!PORTABLE_RUN &&");
     expect(main).toMatch(/launchMinimized", false\)/);

@@ -48,6 +48,7 @@ if _KERNEL_DIR not in sys.path:
     sys.path.insert(0, _KERNEL_DIR)
 
 import glossary_learn  # noqa: E402
+import gpu_budget  # noqa: E402
 import hindi_ear  # noqa: E402
 import shruti_files  # noqa: E402
 import speech_segments  # noqa: E402
@@ -572,6 +573,9 @@ def cuda_runtime_ready() -> bool:
     gpu = os.environ.get("FRIDAY_GPU", "").strip().lower() in {"1", "true", "yes", "on"}
     asked = os.environ.get("FRIDAY_STT_CUDA", "").strip().lower() in {"1", "true", "yes", "on"}
     if not gpu and not asked:
+        return False
+    # The owner chose CPU compute, or the desktop holds models off the card (no memory, no discrete card).
+    if not gpu_budget.gpu_allowed():
         return False
     names = ("cublas64_12.dll", "cudnn64_9.dll") if os.name == "nt" else ("libcublas.so.12", "libcudnn.so.9")
     roots: list[Path] = []

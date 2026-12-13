@@ -186,7 +186,8 @@ function bootElectron(binary, args, label) {
     const bootRoot = fs.mkdtempSync(path.join(os.tmpdir(), "friday-boot-"));
     fs.mkdirSync(path.join(bootRoot, "logs"), { recursive: true });
     const child = spawn(binary, [...args, `--friday-workspace=${bootRoot}`], {
-      cwd: root,
+      // Never the checkout: a process that stands in it keeps the folder from being deleted after the build.
+      cwd: os.tmpdir(),
       env: {
         ...process.env,
         FRIDAY_BOOT_SELFTEST: "1",
@@ -206,12 +207,23 @@ function bootElectron(binary, args, label) {
       clearTimeout(timer);
       clearInterval(poll);
       launchHarness.killTree(child);
-      try {
-        fs.rmSync(bootRoot, { recursive: true, force: true });
-      } catch {
-        /* temp boot folder */
-      }
-      resolve(result);
+      // The result waits for the process to be gone, so the boot folder is not removed under a running FRIDAY.
+      void launchHarness.waitForExit(child, 8000).then(() => {
+        try {
+          fs.rmSync(bootRoot, { recursive: true, force: true });
+        } catch {
+          /* temp boot folder */
+        }
+        // A process still running from the checkout is what stops it being deleted after the build. It is listed so the
+        // owner can see it; it never fails the boot check (a shell or editor standing in the folder is not a leak).
+        const leak = launchHarness.leakCheckUnder(root);
+        if (!leak.ok) {
+          console.log(
+            `notice: ${label} left process(es) under the checkout: ${leak.found.map((row) => row.pid).join(", ")}`,
+          );
+        }
+        resolve(result);
+      });
     };
     timer = setTimeout(
       () => done(`${label} did not report a mounted FRIDAY window within 120s\n${signal()}`),

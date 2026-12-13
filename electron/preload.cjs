@@ -140,6 +140,7 @@ contextBridge.exposeInMainWorld("friday", {
   permissionsNeeds: (id) => ipcRenderer.invoke("permissions:needs", id),
   permissionsOpen: (id) => ipcRenderer.invoke("permissions:open", id),
   permissionsNotNow: (id) => ipcRenderer.invoke("permissions:not-now", id),
+  permissionsFirstRunDone: () => ipcRenderer.invoke("permissions:first-run-done"),
   permissionsClearNotNow: (id) => ipcRenderer.invoke("permissions:clear-not-now", id),
   openMicPrivacySettings: () => ipcRenderer.invoke("voice:open-mic-privacy"),
   duckAudio: (payload) => ipcRenderer.invoke("voice:duck", payload || {}),
@@ -203,6 +204,10 @@ contextBridge.exposeInMainWorld("friday", {
   gpuStatus: () => ipcRenderer.invoke("gpu:status"),
   // "Try the graphics card again": forgets the remembered driver strikes (a start that draws in software restarts).
   retryGpu: () => ipcRenderer.invoke("gpu:retry"),
+  // The merged GPU state, the saved Graphics/Compute choice, and the buttons that act on them (electron/gpu-manager.cjs).
+  gpuState: (options) => ipcRenderer.invoke("gpu:state", options),
+  gpuSetMode: (change) => ipcRenderer.invoke("gpu:set-mode", change),
+  gpuUseFastCard: () => ipcRenderer.invoke("gpu:use-fast-card"),
   // Whether the window is shown and the PC awake and unlocked: { state, window, suspended, locked, active, seq, at }.
   getVisibility: () => ipcRenderer.invoke("app:visibility"),
   onVisibility: on("app:visibility"),
@@ -276,7 +281,9 @@ contextBridge.exposeInMainWorld("friday", {
   detectWakeWord: (payload) => ipcRenderer.invoke("voice:wake-detect", payload),
   scoreWakeFrames: (payload) => ipcRenderer.invoke("voice:wake-frames", payload),
   verifyVoiceRuntime: (payload) => ipcRenderer.invoke("voice:verify", payload || {}),
+  repairVoice: (request) => ipcRenderer.invoke("voice:repair", request || {}),
   voiceBudget: () => ipcRenderer.invoke("voice:budget"),
+  voiceModeStatus: () => ipcRenderer.invoke("voice:mode-status"),
   restoreVoiceModel: (id) => ipcRenderer.invoke("voice:restore", String(id || "")),
   modelRouteMode: () => ipcRenderer.invoke("models:route-mode"),
   modelQualityTarget: () => ipcRenderer.invoke("models:quality-target"),

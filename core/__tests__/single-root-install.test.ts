@@ -653,6 +653,7 @@ describe("uninstall executed against a real folder tree", () => {
       FRIDAY_SWEEP_APP: instdir,
       FRIDAY_SWEEP_ROOT: "",
       FRIDAY_SWEEP_EMPTY: "",
+      FRIDAY_SWEEP_FORGET: "",
     });
   });
 
@@ -802,6 +803,7 @@ describe("uninstall executed against a real folder tree", () => {
       FRIDAY_SWEEP_APP: instdir,
       FRIDAY_SWEEP_ROOT: "",
       FRIDAY_SWEEP_EMPTY: "",
+      FRIDAY_SWEEP_FORGET: "",
     });
     expect(env.ran.join("\n")).not.toContain("ReleaseRoot");
   });
@@ -821,6 +823,7 @@ describe("uninstall executed against a real folder tree", () => {
       FRIDAY_SWEEP_APP: instdir,
       FRIDAY_SWEEP_ROOT: root,
       FRIDAY_SWEEP_EMPTY: "",
+      FRIDAY_SWEEP_FORGET: "",
     });
   });
 
@@ -1318,6 +1321,7 @@ describe("uninstall executed against a real folder tree", () => {
       FRIDAY_SWEEP_APP: instdir,
       FRIDAY_SWEEP_ROOT: root,
       FRIDAY_SWEEP_EMPTY: "",
+      FRIDAY_SWEEP_FORGET: "",
     });
   });
 
@@ -5326,11 +5330,11 @@ describe("the typed uninstall contract says what the uninstaller really does", (
       "DataVersion",
     ])
       expect(src, value).toContain(`HKCU\\\\Software\\\\FRIDAY\\\\${value}`);
-    expect(src).toContain("only when FRIDAY made it");
+    expect(src).toContain("when FRIDAY made it or can prove it is its install folder");
     // Delete all removes the whole owned folder and says so; a folder FRIDAY did not make keeps the named erase.
     expect(src).toContain("the whole folder with everything in it after one confirmation");
     expect(src).toContain("any file of yours inside it");
-    expect(src).toContain("A folder FRIDAY did not make loses only FRIDAY's own data folders.");
+    expect(src).toContain("A folder FRIDAY cannot prove loses only FRIDAY's own data folders.");
     expect(src).not.toContain("Your other files in it stay.");
     expect(src).not.toContain("a file or folder of yours is never deleted");
     expect(src).not.toContain("deletes EVERYTHING");

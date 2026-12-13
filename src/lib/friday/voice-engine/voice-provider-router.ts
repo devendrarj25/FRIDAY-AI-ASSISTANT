@@ -13,6 +13,8 @@
  * `verified: false` is listed but only chosen when the owner has allowed it by name.
  */
 
+import { modeGates, type EngineMode } from "./voice-mode";
+
 export type Need = "text" | "stream-text" | "stt" | "tts" | "realtime-audio";
 
 /**
@@ -213,6 +215,8 @@ export type VoiceCloudSettings = {
   spendLimitUsd: number;
   paidAllowed: boolean;
   paidApproved: boolean;
+  /** The owner's voice mode (voice-mode.ts). Absent reads `auto`, the order this router always had. */
+  mode?: EngineMode;
 };
 
 export const DEFAULT_CLOUD_SETTINGS: VoiceCloudSettings = {
@@ -297,6 +301,8 @@ export type RouteRequest = {
   audioMinutes?: number;
   needHindi?: boolean;
   needInterruption?: boolean;
+  /** Hybrid only: the local engine was not sure about this clip, so a cloud lane may be asked. */
+  hard?: boolean;
   online: boolean;
 };
 
@@ -349,17 +355,33 @@ export function routeVoice(
     (!request.needHindi || p.hindi) &&
     (!request.needInterruption || p.interruption);
 
+  const gates = modeGates(settings.mode, {
+    privacyMode: request.privacyMode,
+    sensitive: request.sensitive,
+  });
+  const localFits = table.some((p) => p.kind === "local" && fits(p));
+  // Hybrid keeps the cloud for a hard clip; a call with nothing local to answer it may still go to the cloud.
+  const hybridHold = gates.cloudOnHardOnly && request.hard !== true && localFits;
   const cloudAllowed =
-    settings.cloudEnabled && !request.privacyMode && !request.sensitive && request.online;
+    settings.cloudEnabled &&
+    gates.cloudAllowed &&
+    !request.privacyMode &&
+    !request.sensitive &&
+    request.online &&
+    !hybridHold;
   const cloudWhy = !settings.cloudEnabled
     ? "cloud AI is switched off"
     : request.privacyMode
       ? "privacy mode keeps this on the PC"
       : request.sensitive
         ? "sensitive content stays on the PC"
-        : !request.online
-          ? "no network"
-          : "";
+        : !gates.cloudAllowed
+          ? gates.reason
+          : hybridHold
+            ? "Hybrid: local first, cloud only for a hard clip"
+            : !request.online
+              ? "no network"
+              : "";
 
   if (cloudAllowed) {
     for (const p of table.filter((x) => x.kind === "cloud" && fits(x))) {

@@ -22,8 +22,10 @@ function Row({
   onCheck,
   onNotNow,
   onAskAgain,
+  onAct,
 }: {
   item: PermissionItem;
+  onAct: (action: "use-fast-card" | "retry-gpu") => void;
   onOpen: () => void;
   onCheck: () => void;
   onNotNow: () => void;
@@ -37,6 +39,12 @@ function Row({
         <span className="text-sm font-medium text-foreground">{item.label}</span>
         <StatusPill label={WORD[item.state]} tone={TONE[item.state]} />
         {item.notNow ? <StatusPill label="Not now" tone="muted" /> : null}
+        {item.adapter ? (
+          <StatusPill
+            label={`${item.adapter}: ${item.inUse ? "in use" : "not in use"}`}
+            tone={item.inUse ? "accent" : "muted"}
+          />
+        ) : null}
       </div>
       <p className="mt-1 text-meta text-muted-foreground">{item.why}</p>
       <p className="mt-1 text-meta text-foreground">{item.detail}</p>
@@ -46,6 +54,16 @@ function Row({
           <Button size="sm" onClick={onOpen} disabled={!item.canOpen}>
             <ExternalLink className="size-3.5" aria-hidden="true" />
             {item.pageLabel}
+          </Button>
+        ) : null}
+        {item.action === "use-fast-card" ? (
+          <Button size="sm" onClick={() => onAct("use-fast-card")}>
+            Use the fast graphics card
+          </Button>
+        ) : null}
+        {item.action === "retry-gpu" ? (
+          <Button size="sm" onClick={() => onAct("retry-gpu")}>
+            Try the graphics card again
           </Button>
         ) : null}
         <Button
@@ -84,7 +102,7 @@ export function PermissionsPanel({
   firstRun?: boolean;
   onDone?: () => void;
 }) {
-  const { list, status, error, reload, open, notNow, askAgain } = usePermissions();
+  const { list, status, error, reload, open, notNow, askAgain, act } = usePermissions();
   const net = useNetwork();
   const offline = net.online === false;
   const checks = useWindowsChecks();
@@ -132,6 +150,7 @@ export function PermissionsPanel({
               onCheck={() => reload()}
               onNotNow={() => notNow(item.id)}
               onAskAgain={() => askAgain(item.id)}
+              onAct={(action) => void act(action)}
             />
           ))}
         </ul>
@@ -209,41 +228,25 @@ export function PermissionPrompt({ id }: { id: string }) {
   );
 }
 
-const FIRST_RUN_KEY = "friday.permissions.first-run-seen";
-const seenFirstRun = () => {
-  try {
-    return window.localStorage.getItem(FIRST_RUN_KEY) === "1";
-  } catch {
-    return true;
-  }
-};
-
 /**
  * Shown once, the first time FRIDAY is open after setup and something it needs is off in Windows. Closing it (Continue)
  * is remembered; "Not now" on an item is remembered per item; nothing is nagging after that.
  */
 export function PermissionsFirstRun() {
-  const { list, status } = usePermissions();
-  const [closed, setClosed] = useState(seenFirstRun);
+  const { list, status, firstRunDone } = usePermissions();
+  const [closed, setClosed] = useState(false);
   const needing = (list?.items ?? []).some(needsAttention);
+  const seen = closed || list?.firstRunSeen === true;
   useEffect(() => {
-    if (status === "ready" && !needing && !closed) {
-      try {
-        window.localStorage.setItem(FIRST_RUN_KEY, "1");
-      } catch {
-        /* asked again next start */
-      }
+    if (status === "ready" && !needing && !seen) {
+      void firstRunDone();
       return deferEffect(() => setClosed(true));
     }
     return undefined;
-  }, [status, needing, closed]);
-  if (closed || status !== "ready" || !needing) return null;
+  }, [status, needing, seen, firstRunDone]);
+  if (seen || status !== "ready" || !needing) return null;
   const done = () => {
-    try {
-      window.localStorage.setItem(FIRST_RUN_KEY, "1");
-    } catch {
-      /* asked again next start */
-    }
+    void firstRunDone();
     setClosed(true);
   };
   return (

@@ -329,8 +329,12 @@ describe("process priority", () => {
     expect(main.lastIndexOf("priority.lowerKernel(kernel.pid)")).toBeGreaterThan(
       main.indexOf('noteStartup("kernel-ready")'),
     );
-    expect(main).toContain('win.on("focus", () => priority.setUiFocus(true))');
-    expect(main).toContain('win.on("blur", () => priority.setUiFocus(false))');
+    // Focus, blur, show and restore are one settled call (appVisibility.createTrailingCall) that raises or lowers the
+    // window from the state it is in when the burst is over.
+    expect(main).toContain('win.on("focus", () => settleWindow.call())');
+    expect(main).toContain('win.on("blur", () => settleWindow.call())');
+    expect(main).toContain("priority.setUiFocus(active);");
+    expect(main).toContain("active = win.isVisible() && !win.isMinimized() && win.isFocused();");
     expect(prio.uiPids(metrics, 7).sort((a, b) => a - b)).toEqual([7, 11, 12, 13]);
   });
 });

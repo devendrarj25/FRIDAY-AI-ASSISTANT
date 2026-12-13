@@ -497,7 +497,8 @@ export function formatVoiceProbeReport(checks: VoiceProbeCheck[]): {
     id: String(check.id || "layer"),
     label: String(check.label || check.id || "layer"),
     ok: Boolean(check.ok),
-    optional: Boolean(check.optional),
+    // A row the voice works without (own ears, the runtime row, packs) that is not installed is optional, never a fault.
+    optional: Boolean(check.optional) || (check.required === false && !check.ok),
     required: check.required !== false,
     installId: String(check.installId || ""),
     ...(check.rollbackId ? { rollbackId: String(check.rollbackId) } : {}),

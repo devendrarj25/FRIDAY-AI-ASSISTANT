@@ -1080,7 +1080,7 @@ export function hindiLightNote(): string {
 /** The clause as raw samples is wanted: the setting is on, the engine is the local voice, and nothing failed yet. */
 function pcmWanted(plan: SegmentPlan, tuning: SpeechTuning, api: VoiceBridge | null): boolean {
   return (
-    (preferences.getSnapshot().voice.pcmPlayback === true || plan.engine === HINDI_LIGHT_ENGINE) &&
+    (preferences.getSnapshot().voice.pcmPlayback === true || plan.engine !== "") &&
     !pcmCoolingDown() &&
     tuning.kind === "neural" &&
     plan.cloudVoice === "" &&
@@ -1153,7 +1153,11 @@ async function makePcmClip(plan: SegmentPlan, api: VoiceBridge): Promise<SpeechC
     0,
     Math.min(plan.pauseMs, Number((result as { pausedMs?: unknown }).pausedMs) || 0),
   );
-  if (plan.engine) hindiLightSaid = hindiLightFallbackNote(info);
+  if (plan.engine === HINDI_LIGHT_ENGINE) hindiLightSaid = hindiLightFallbackNote(info);
+  const pinnedNote =
+    plan.engine === "kokoro" && info.fallback
+      ? `Kokoro could not speak (${info.fallback}); ${info.engine === "kokoro" ? "Kokoro" : "FRIDAY voice"} spoke instead.`
+      : "";
   return {
     audioBase64: "",
     mime: "audio/wav",
@@ -1168,7 +1172,7 @@ async function makePcmClip(plan: SegmentPlan, api: VoiceBridge): Promise<SpeechC
       voiceId: String(info.voice || ""),
       lang: plan.lang,
       cloud: false,
-      note: "",
+      note: pinnedNote,
     },
   };
 }
@@ -1279,6 +1283,24 @@ function duckOthers(speaking: boolean) {
 }
 
 /** A pinned engine (Settings > Voice) takes the owner's cloud clip maker out of the line: nothing online is asked. */
+/** What the owner's voice engine pick and voice mode allow for this line right now. */
+function ttsPlanNow() {
+  const voice = preferences.getSnapshot().voice;
+  const plan = ttsEnginePlan(voice.ttsEngine, voice.engineMode);
+  // Privacy mode keeps the voice on this PC whatever is picked.
+  return voice.privacyMode === true ? { ...plan, cloud: false } : plan;
+}
+
+/** The Kokoro row of the voice ladder: a local voice, never an online one. */
+const KOKORO_INFO: TtsProviderInfo = {
+  id: "kokoro",
+  label: "the Kokoro voice",
+  kind: "local",
+  languages: ["en", "hi"],
+  cost: "free",
+  privacy: "on-device",
+};
+
 function pinnedEngine(tuning: SpeechTuning, pick: { cloud: boolean }): SpeechTuning {
   if (pick.cloud || !tuning.cloudClip) return tuning;
   const { cloudClip: _dropped, ...rest } = tuning;
@@ -1401,6 +1423,9 @@ function planSegments(
       text: segment.text,
     });
     if (light.note) hindiLightSaid = light.note;
+    // An engine the owner pinned (Settings > Voice) is asked for by name on every local clause.
+    const pinned = tuning.kind === "neural" && cloudVoice === "" ? (ttsPlanNow().engine ?? "") : "";
+    const engine = pinned || (light.use ? HINDI_LIGHT_ENGINE : "");
     return {
       text: trusted ? clause.text : plain,
       plain,
@@ -1413,7 +1438,7 @@ function planSegments(
       pitch: tone.pitch,
       volume: tone.volume,
       pauseAfterMs: expression.pauseAfterMs,
-      engine: light.use ? HINDI_LIGHT_ENGINE : "",
+      engine,
       key: JSON.stringify([
         trusted ? clause.text : plain,
         segment.lang,
@@ -1423,7 +1448,7 @@ function planSegments(
         round2(tone.volume),
         Boolean(tuning.cloudClip),
         localStyle(),
-        ...(light.use ? [HINDI_LIGHT_ENGINE] : []),
+        ...(engine ? [engine] : []),
       ]),
     };
   });
@@ -1587,16 +1612,25 @@ async function makeClip(
     ? "edge"
     : plan.engine === HINDI_LIGHT_ENGINE
       ? HINDI_LIGHT_ENGINE
-      : "supertonic";
+      : plan.engine === "kokoro"
+        ? "kokoro"
+        : "supertonic";
   const order: string[] = [];
   const voices: TtsProvider[] = [];
   const gate = cloudClipGate();
-  if (tuning.cloudClip) {
+  const localInfo = localId === "kokoro" ? KOKORO_INFO : TTS_INFO[localId];
+  // Hybrid speaks on this PC first and asks the cloud voice only when the local one could not; every other mode
+  // keeps the order it always had (the owner's cloud voice first).
+  const localFirst = preferences.getSnapshot().voice.engineMode === "hybrid";
+  const cloudVoice = () => {
+    if (!tuning.cloudClip) return;
     order.push(CLOUD_CLIP_INFO.id);
     voices.push(clipVoice(gate.info, () => cloudClipOf(plan, tuning)));
-  }
+  };
+  if (!localFirst) cloudVoice();
   order.push(localId);
-  voices.push(clipVoice(TTS_INFO[localId], () => localClipOf(plan, tuning, api)));
+  voices.push(clipVoice(localInfo, () => localClipOf(plan, tuning, api)));
+  if (localFirst) cloudVoice();
   const out = await new TtsFallbackManager(voices, { maxAttempts: 2 }).speakOrdered(
     { text: plan.plain, lang: plan.lang },
     {
@@ -1666,7 +1700,7 @@ async function clipFor(plan: SegmentPlan, tuning: SpeechTuning, api: VoiceBridge
 export function prefetchSpeech(text: string, tuning: SpeechTuning): void {
   const spoken = text.trim();
   const api = bridge();
-  const pick = ttsEnginePlan(preferences.getSnapshot().voice.ttsEngine);
+  const pick = ttsPlanNow();
   if (!spoken || !api?.speakNeural || tuning.kind === "file" || !pick.neural) return;
   tuning = pinnedEngine(tuning, pick);
   const plans = planSegments(
@@ -1718,7 +1752,7 @@ export async function speakText(
       hooks.onEnd?.();
     },
   };
-  const pick = ttsEnginePlan(preferences.getSnapshot().voice.ttsEngine);
+  const pick = ttsPlanNow();
   tuning = pinnedEngine(tuning, pick);
   const neuralAllowed = tuning.kind !== "file" && pick.neural;
   const allowCloud = tuning.allowCloud !== false && pick.cloud;

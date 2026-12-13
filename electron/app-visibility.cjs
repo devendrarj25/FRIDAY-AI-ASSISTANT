@@ -106,6 +106,45 @@ function createAppVisibility({ send = () => {}, now = Date.now, log = () => {} }
   return { setWindow, setPower, attachWindow, attachPower, get: snapshot, isActive: active };
 }
 
+/** How long a burst of window events (focus, blur, show, restore, minimize) is gathered into one call. */
+const WINDOW_SETTLE_MS = 150;
+
+/**
+ * One trailing call for a burst. A click on the taskbar button fires focus, show and restore (and blur on the way out)
+ * within a few milliseconds, and each used to read the process list, set priorities and push the window state to the
+ * page. `call()` arms one timer for `ms` the first time and ignores the rest of the burst; `run` then reads the state
+ * as it is at that moment. `flush()` runs it now (a quit), `cancel()` drops it. Pure: the timers are injected.
+ */
+function createTrailingCall(
+  run,
+  { ms = WINDOW_SETTLE_MS, setTimer = setTimeout, clearTimer = clearTimeout } = {},
+) {
+  let timer = null;
+  const fire = () => {
+    timer = null;
+    run();
+  };
+  return {
+    call() {
+      if (timer) return false;
+      timer = setTimer(fire, ms);
+      if (timer && typeof timer.unref === "function") timer.unref();
+      return true;
+    },
+    flush() {
+      if (!timer) return false;
+      clearTimer(timer);
+      fire();
+      return true;
+    },
+    cancel() {
+      if (timer) clearTimer(timer);
+      timer = null;
+    },
+    pending: () => timer !== null,
+  };
+}
+
 /**
  * True when at least a quarter of the window (and 100 by 60 pixels) lies inside some display's work area. A display that
  * was unplugged or a changed resolution can leave the window where nothing is drawn: the caller then centres it.
@@ -122,4 +161,10 @@ function boundsVisibleOn(displays, bounds) {
   });
 }
 
-module.exports = { createAppVisibility, boundsVisibleOn, WINDOW_STATES };
+module.exports = {
+  createAppVisibility,
+  createTrailingCall,
+  boundsVisibleOn,
+  WINDOW_STATES,
+  WINDOW_SETTLE_MS,
+};

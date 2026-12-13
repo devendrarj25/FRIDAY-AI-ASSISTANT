@@ -308,10 +308,10 @@ export function largeCircuitFitScale(stageW: number, stageH: number, viewportH: 
 export const VOICE_LABELS_MIN_WIDTH = 768;
 /** Never moves into More: mic chip, meter (~46), phase chip (~90), listen and speak buttons, the dial, Stop everything, the level switch. */
 export const VOICE_FIXED_WIDTH = { labelled: 900, iconOnly: 560 };
-/** Secondary tools in order: Voice flow, Voice settings, Diagnostics, Pipeline. */
+/** Secondary tools in order: Voice flow, Voice settings, Diagnostics, Pipeline, Voice engine. */
 export const VOICE_SECONDARY_WIDTHS = {
-  labelled: [86, 104, 98, 82],
-  iconOnly: [30, 30, 30, 30],
+  labelled: [86, 104, 98, 82, 106],
+  iconOnly: [30, 30, 30, 30, 30],
 };
 
 /** How many secondary voice tools fit in the bar; the rest go into More. */

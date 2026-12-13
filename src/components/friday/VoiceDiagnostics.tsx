@@ -1,6 +1,7 @@
 import {
   ClipboardCopy,
   Download,
+  Loader2,
   Mic,
   RefreshCw,
   RotateCcw,
@@ -16,6 +17,8 @@ import { heardQualityLine, speechModelHint } from "@/lib/friday/asr-bias";
 import { wakeEngineDoctorRow } from "@/lib/friday/wake-engine";
 import { preferences } from "@/lib/friday/preferences";
 import { models } from "@/lib/friday/models-engine";
+import { healFault } from "@/lib/friday/voice-heal";
+import { faultIsFixable } from "@/lib/friday/voice-readiness";
 import { hearingCounters, hearingCountersLine } from "@/lib/friday/voice-hearing";
 import {
   figureLine,
@@ -472,10 +475,18 @@ export function VoiceDiagnostics({ voice }: { voice: AssistantModeState }) {
           <RefreshCw className="size-3" aria-hidden="true" />
           Recheck wake engine
         </Button>
-        <Button type="button" variant="ghost" size="sm" onClick={() => assistantMode.fixVoice()}>
-          <Wrench className="size-3" aria-hidden="true" />
-          Fix voice
-        </Button>
+        {/* Fix voice shows only while a real, fixable defect is on record; a clean voice has nothing to fix. */}
+        {voice.repair.running ? (
+          <Button type="button" variant="ghost" size="sm" disabled aria-busy="true">
+            <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+            Fixing {voice.repair.step || "voice"}
+          </Button>
+        ) : voice.repair.fixable || (voice.error && faultIsFixable(healFault(voice.error))) ? (
+          <Button type="button" variant="ghost" size="sm" onClick={() => assistantMode.fixVoice()}>
+            <Wrench className="size-3" aria-hidden="true" />
+            Fix voice
+          </Button>
+        ) : null}
         <Button
           type="button"
           variant="ghost"
@@ -527,7 +538,13 @@ export function VoiceDiagnostics({ voice }: { voice: AssistantModeState }) {
                   check.optional || check.ok ? "text-accent" : "text-destructive",
                 )}
               >
-                {check.optional ? "optional" : check.ok ? "pass" : "fail"}
+                {check.optional
+                  ? check.ok
+                    ? "optional"
+                    : "Optional extra"
+                  : check.ok
+                    ? "pass"
+                    : "fail"}
               </span>
               <span className="min-w-0 text-meta-sm text-muted-foreground">
                 {check.label} — {check.detail}

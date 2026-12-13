@@ -414,9 +414,31 @@ async function hearingSelfTest(env) {
 /**
  * @returns {Promise<{ok:boolean, python:string|null, checks:Array<{id:string,label:string,ok:boolean,detail:string}>}>}
  */
+/**
+ * Every folder a speech size is looked for: the FRIDAY folder in use, then the staging folder setup and the build
+ * recorded. The check reports these so a "not installed" answer says where it looked.
+ */
+function searchedFolders(root) {
+  const folders = [];
+  if (root) folders.push(path.join(root, "cache", "stt"));
+  try {
+    const staged = require("./staged-assets.cjs");
+    for (const dir of staged.candidates(root || "")) folders.push(path.join(dir, "cache", "stt"));
+  } catch {
+    /* no staging record: only the FRIDAY folder counts */
+  }
+  return folders;
+}
+
+/**
+ * @param {object} options
+ * @param {boolean} [options.download] A check is read-only: it never fetches or deletes a weight. Only the repair
+ *   (`voice:repair`) downloads, through `electron/stt.cjs`. `download: true` is kept for the build's readiness run.
+ */
 async function verifyVoiceRuntime({
   loadModel = true,
   model = "",
+  download = false,
   hardwareFacts,
   nvidiaSmi,
   cudaRuntimeReady,
@@ -503,12 +525,19 @@ async function verifyVoiceRuntime({
     // Checking the voice must not start a download: when the size asked for is not on disk but another
     // speech size is (the build fetched it), the check runs on that one. Only a PC with none fetches.
     const onDisk = weights.installedSizes(paths.root() || "", (file) => fs.existsSync(file));
+    const asked = size;
     size = weights.nearestInstalled(size, onDisk) || size;
+    // Without `download` there is no downloader and no verify pass: a size on disk is used as it is (the hashed pin
+    // rows below report a damaged file), a missing one is reported, and nothing is fetched or removed here.
     prepared = await weights.ensureSttWeights(size, paths.root() || "", {
       exists: (file) => fs.existsSync(file),
-      downloadModel: require("./model-download.cjs").downloadModel,
-      verify: "hash",
+      ...(download
+        ? { downloadModel: require("./model-download.cjs").downloadModel, verify: "hash" }
+        : {}),
     });
+    if (prepared.ok && size !== asked) {
+      prepared = { ...prepared, note: `${asked} is not installed, so ${size} listens` };
+    }
     let pinRows = [];
     if (prepared.ok) {
       pinRows = await weights.pinChecks(paths.root() || "", {
@@ -529,7 +558,9 @@ async function verifyVoiceRuntime({
         id: "stt-model",
         label: "speech model loads",
         ok: false,
-        detail: prepared.error || "speech weights are not on disk",
+        detail: download
+          ? prepared.error || "speech weights are not on disk"
+          : "no speech model is installed on this PC yet",
       });
     } else {
       const load = await run(
@@ -544,7 +575,7 @@ async function verifyVoiceRuntime({
         label: "speech model loads",
         ok: Boolean(parsed?.ok),
         detail: parsed?.ok
-          ? `model "${parsed.model}" loaded in ${parsed.elapsedMs}ms`
+          ? `model "${parsed.model}" loaded in ${parsed.elapsedMs}ms${prepared.note ? ` · ${prepared.note}` : ""}`
           : tail(parsed?.error || load.stderr, "the speech model could not be loaded"),
       });
       // The model folders themselves: a folder that passed its hashed pin check is certified (so the next pinned
@@ -697,6 +728,8 @@ async function verifyVoiceRuntime({
     python: found.executable,
     checks,
     localReady: checks.some((check) => check.id === "local-tts" && check.ok),
+    root: paths.root() || "",
+    searched: searchedFolders(paths.root() || ""),
   };
 }
 
@@ -707,6 +740,7 @@ function restoreVoiceModel(catalogId) {
 
 module.exports = {
   verifyVoiceRuntime,
+  searchedFolders,
   runtimeRow,
   ownEarsRows,
   hinglishProRow,

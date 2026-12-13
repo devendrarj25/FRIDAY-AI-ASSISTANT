@@ -51,12 +51,16 @@ const ACTIONS: Record<HealClass, readonly string[]> = {
 };
 
 const NEEDS: Record<HealClass, string> = {
-  "stt-model-missing": "Needs you: the speech model did not install. [Fix voice]",
-  "stt-blocked": "Needs you: the speech download is blocked. [Fix voice]",
-  "stt-checksum": "Needs you: the speech model checksum did not match. [Fix voice]",
+  "stt-model-missing":
+    "Needs you: the speech model download did not finish after three tries. Install the speech model on the Models page, or check the connection.",
+  "stt-blocked":
+    "Needs you: this network blocks the speech model host. Allow it, then retry the speech model install on the Models page.",
+  "stt-checksum":
+    "Needs you: the speech model failed its checksum three times. Remove it on the Models page and install it again.",
   "stt-dependency-incompatible":
     "Needs you: PyAV does not match faster-whisper. Press Fix voice to install av>=18.1.1.",
-  "stt-engine-crash": "Needs you: speech recognition stopped. [Fix voice]",
+  "stt-engine-crash":
+    "Needs you: the speech worker stopped three times in a row. The last error is on the voice log in Voice diagnostics.",
   "mic-permission-denied":
     "Needs you: Settings > Privacy > Microphone, allow desktop apps. [Reset microphone]",
   "mic-no-device": "Needs you: plug in a microphone or pick another input. [Reset microphone]",
@@ -66,8 +70,9 @@ const NEEDS: Record<HealClass, string> = {
   "vad-too-quiet": "Needs you: raise the Windows input level. [Reset microphone]",
   "vad-too-noisy": "Needs you: the room is too loud for a steady floor. [Reset microphone]",
   "wake-model-missing": "Needs you: the wake model is missing. [Recheck wake engine]",
-  "tts-engine-fail": "Needs you: no voice could speak. [Fix voice]",
-  "kernel-down": "Needs you: the local kernel did not restart. [Fix voice]",
+  "tts-engine-fail":
+    "Needs you: no voice engine could speak after three tries. Pick another voice engine in Voice settings.",
+  "kernel-down": "Needs you: the local service did not restart after three tries. Restart FRIDAY.",
   "heard-queue-overflow": "Needs you: heard lines were dropped. The counter is on the voice log.",
 };
 
@@ -125,8 +130,7 @@ export function classifyVoiceFault(text: string): HealClass | "none" {
   if (raw.includes("too noisy") || raw.includes("noise floor")) return "vad-too-noisy";
   if (raw.includes("wake") && (raw.includes("missing") || raw.includes("corrupt")))
     return "wake-model-missing";
-  if (raw.includes("tts") || raw.includes("could speak") || raw.includes("speech engine"))
-    return "tts-engine-fail";
+  if (raw.includes("tts") || raw.includes("could speak")) return "tts-engine-fail";
   if (raw.includes("kernel")) return "kernel-down";
   if (raw.includes("heard") && raw.includes("overflow")) return "heard-queue-overflow";
   if (raw.includes("worker") || raw.includes("timeout") || raw.includes("transcribe-failed"))
@@ -185,7 +189,10 @@ export function planVoiceHeal(input: {
   return { memory, action, report: null, retry: true, delayMs, fault: named };
 }
 
-/** A voice fault always lands on one class so recovery does not stop on unknown text. */
+/**
+ * A voice fault text lands on a class when it names one. Text that names nothing known is "none": it is never guessed
+ * into a speech crash, because a guess started repairs for faults that did not exist.
+ */
 export function healFault(text: string): HealClass | "none" {
   if (
     String(text || "")
@@ -199,7 +206,7 @@ export function healFault(text: string): HealClass | "none" {
   if (/not installed|speech recognition|faster-whisper|weights|model/i.test(text)) {
     return "stt-model-missing";
   }
-  return "stt-engine-crash";
+  return "none";
 }
 
 export function noteHealFixed(fault: HealClass | string): string {

@@ -57,7 +57,7 @@ describe("silent uninstall data contract", () => {
   it("sweeps what the uninstaller cannot delete itself, retrying and reaching long paths", () => {
     const sweep = nsh.split("\n").find((line) => line.includes("Start-Sleep -Seconds 6")) ?? "";
     expect(sweep).toContain("nsExec::Exec");
-    expect(sweep).toContain("for ($$n = 0; $$n -lt 45; $$n++)");
+    expect(sweep).toContain("for ($$n = 0; $$n -lt 150; $$n++)");
     // Long paths go through .NET with the \\?\ prefix: a path never reaches cmd.exe, which would split D:\R&D at the "&"
     // and run "rd" on D:\R, an unrelated folder.
     expect(sweep).toContain("[IO.Directory]::Delete($\\'\\\\?\\$\\' + $$p, $$true)");

@@ -124,9 +124,16 @@ describe("the hidden-window throttle policy", () => {
     const main = read("electron/main.cjs");
     expect(main).toContain("createBackgroundThrottle");
     expect(main).toContain("backgroundThrottle?.setKeepAwake(");
-    expect(main).toContain(
-      'for (const event of ["show", "hide", "minimize", "restore"]) win.on(event, followShown);',
+    // Hide and minimize follow at once; show and restore are part of the settled call that ends a burst of window
+    // events (focus, show, restore), which calls followShown() with the window as it then is.
+    expect(main).toContain('for (const event of ["hide", "minimize"]) win.on(event, followShown);');
+    const settled = main.slice(
+      main.indexOf("const settleWindow = "),
+      main.indexOf('win.on("focus"'),
     );
+    expect(settled).toContain("followShown();");
+    expect(main).toContain('win.on("show", wake);');
+    expect(main).toContain('win.on("restore", wake);');
   });
 });
 

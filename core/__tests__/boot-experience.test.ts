@@ -76,7 +76,7 @@ describe("boot progress", () => {
     const some = computeBootProgress(thePlan, [
       step("Detecting installation"),
       step("Checking storage"),
-      step("Starting services", "ok", "kernel on 127.0.0.1:8765"),
+      step("Starting services", "ok", "AI service answered on 127.0.0.1:8765"),
     ]);
     expect(some.percent).toBeGreaterThan(0);
     expect(some.percent).toBeLessThan(100);
@@ -100,7 +100,56 @@ describe("boot progress", () => {
     expect(done.ready).toBe(true);
     expect(done.readyOk).toBe(true);
     expect(done.percent).toBe(100);
-    expect(done.stages.find((s) => s.id === "providers")?.state).toBe("skipped");
+    // An essential stage that never reported is not waited for ...
+    expect(done.stages.find((s) => s.id === "workspace")?.state).toBe("skipped");
+    // ... but a background stage is still on its way: it is never flipped to skipped, and it is not in the bar.
+    const providers = done.stages.find((s) => s.id === "providers");
+    expect(providers?.state).toBe("waiting");
+    expect(providers?.background).toBe(true);
+    expect(done.backgroundDone).toBe(0);
+    expect(done.backgroundTotal).toBeGreaterThan(0);
+  });
+
+  it("keeps the background stages out of the bar's total and the stage list, and counts them in one line", () => {
+    const behind = thePlan.stages.filter((stage) => stage.background);
+    expect(behind.length).toBeGreaterThan(0);
+    // Every essential stage done: the bar is full (capped below 100 until ready) whatever the background stages do.
+    const bar = computeBootProgress(thePlan, [
+      step("Detecting installation"),
+      step("Checking storage"),
+      step("Starting services"),
+      step("Detecting workspace"),
+      step("Loading persistent state"),
+      step("Verifying kernel"),
+    ]);
+    // Everything but "FRIDAY ready" (3 of 15 weight) is done: 12 of 15.
+    expect(bar.percent).toBe(80);
+    // A finished or skipped background stage counts as ended; a working one is named, and is never "the current stage".
+    const mixed = computeBootProgress(thePlan, [
+      step("Detecting installation"),
+      step("Detecting AI providers", "ok"),
+      step(
+        "Starting local services",
+        "skipped",
+        "on demand: starts with the first chat that needs it",
+      ),
+      step("Detecting runtimes", "running"),
+    ]);
+    expect(mixed.backgroundDone).toBe(2);
+    expect(mixed.backgroundTotal).toBe(behind.length);
+    expect(mixed.backgroundActive).toBe("Detecting runtimes");
+    expect(mixed.concurrent).toBe(0);
+    expect(mixed.currentLabel).not.toBe("Detecting runtimes");
+    expect(mixed.stages.find((s) => s.id === "engines")).toMatchObject({
+      state: "skipped",
+      detail: "on demand: starts with the first chat that needs it",
+    });
+    // The bar total does not move when a background stage ends.
+    const before = computeBootProgress(thePlan, [step("Detecting installation")]).percent;
+    expect(
+      computeBootProgress(thePlan, [step("Detecting installation"), step("Detecting runtimes")])
+        .percent,
+    ).toBe(before);
   });
 
   it("skips the workspace stages when no FRIDAY folder is chosen, and reports a blocked start", () => {

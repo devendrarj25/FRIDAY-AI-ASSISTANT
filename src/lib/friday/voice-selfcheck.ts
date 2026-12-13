@@ -9,13 +9,23 @@
  * Pure: no timers, no IPC, no state of its own besides the recent-wording memory in anti-repeat.
  */
 import { chooseFresh, type Chance, type LineRegister } from "./brain/anti-repeat";
-import { healFault, type HealClass } from "./voice-heal";
+import type { HealClass } from "./voice-heal";
+import {
+  isOptionalProbe,
+  liveDefects,
+  probeDefects,
+  type RepairStepId,
+  type VoiceDefect,
+} from "./voice-readiness";
 
 export type SelfCheckProbe = {
   id: string;
   label: string;
   ok: boolean;
   optional?: boolean;
+  /** `false` marks a row the voice works without; it is never a fault, installed or not. */
+  required?: boolean;
+  installId?: string;
   detail?: string;
 };
 
@@ -41,6 +51,9 @@ export type SelfCheckPart = {
   optional: boolean;
   detail: string;
   fault: HealClass | "none";
+  /** A repair she can run on it herself. */
+  fixable: boolean;
+  step: RepairStepId | "none";
 };
 
 export type SelfCheckResult = {
@@ -48,47 +61,79 @@ export type SelfCheckResult = {
   parts: SelfCheckPart[];
   /** Distinct fault classes to hand to the heal policy, in the order found. */
   faults: HealClass[];
+  /** The real defects, each with the repair it needs. */
+  defects: VoiceDefect[];
+  /** At least one defect has a repair FRIDAY runs herself: the only case a Fix control may show. */
+  fixable: boolean;
 };
 
-const clip = (text: string | null | undefined) =>
-  String(text || "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 160);
+const partOf = (id: SelfCheckPart["id"], defect: VoiceDefect): SelfCheckPart => ({
+  id,
+  label: defect.label,
+  ok: false,
+  optional: false,
+  detail: defect.detail,
+  fault: defect.fault,
+  fixable: defect.fixable,
+  step: defect.step,
+});
 
 export function diagnoseVoice(input: SelfCheckInput): SelfCheckResult {
   const parts: SelfCheckPart[] = [];
-  const micOk = input.micReady && !input.micError;
-  parts.push({
-    id: "microphone",
-    label: "microphone",
-    ok: micOk,
-    optional: false,
-    detail: micOk ? "open" : clip(input.micError) || "no working microphone",
-    fault: micOk ? "none" : healFault(input.micError || "no working microphone"),
+  const live = liveDefects({
+    micReady: input.micReady,
+    micError: input.micError,
+    sttReady: input.sttReady,
+    sttError: input.sttError,
+    ttsEngine: input.ttsEngine,
+    ttsError: input.ttsError,
   });
-  const sttOk = input.sttReady && !input.sttError;
-  parts.push({
-    id: "speech",
-    label: "speech recognition",
-    ok: sttOk,
-    optional: false,
-    detail: sttOk
-      ? `ready${input.sttModel ? ` (${input.sttModel})` : ""}`
-      : clip(input.sttError) || "not verified",
-    fault: sttOk ? "none" : healFault(input.sttError || "speech model not verified"),
-  });
-  const ttsOk = !input.ttsError && input.ttsEngine !== "none";
-  parts.push({
-    id: "voice",
-    label: "voice",
-    ok: ttsOk,
-    optional: false,
-    detail: ttsOk
-      ? input.ttsEngine || "not used yet"
-      : clip(input.ttsError) || "no voice could speak",
-    fault: ttsOk ? "none" : "tts-engine-fail",
-  });
+  const liveOf = (id: string) => live.find((defect) => defect.id === id);
+  const micBad = liveOf("microphone");
+  parts.push(
+    micBad
+      ? partOf("microphone", micBad)
+      : {
+          id: "microphone",
+          label: "microphone",
+          ok: true,
+          optional: false,
+          detail: "open",
+          fault: "none",
+          fixable: false,
+          step: "none",
+        },
+  );
+  const sttBad = liveOf("speech");
+  parts.push(
+    sttBad
+      ? partOf("speech", sttBad)
+      : {
+          id: "speech",
+          label: "speech recognition",
+          ok: true,
+          optional: false,
+          detail: `ready${input.sttModel ? ` (${input.sttModel})` : ""}`,
+          fault: "none",
+          fixable: false,
+          step: "none",
+        },
+  );
+  const ttsBad = liveOf("voice");
+  parts.push(
+    ttsBad
+      ? partOf("voice", ttsBad)
+      : {
+          id: "voice",
+          label: "voice",
+          ok: true,
+          optional: false,
+          detail: input.ttsEngine || "not used yet",
+          fault: "none",
+          fixable: false,
+          step: "none",
+        },
+  );
   parts.push({
     id: "wake",
     label: "wake engine",
@@ -96,24 +141,25 @@ export function diagnoseVoice(input: SelfCheckInput): SelfCheckResult {
     optional: true,
     detail: input.wakeReady ? input.wakeEngine : "using the transcript fallback",
     fault: "none",
+    fixable: false,
+    step: "none",
   });
-  for (const probe of input.probes) {
-    if (probe.ok || probe.optional) continue;
-    parts.push({
-      id: "engine",
-      label: probe.label,
-      ok: false,
-      optional: false,
-      detail: clip(probe.detail),
-      fault: healFault(probe.detail || probe.id),
-    });
-  }
-  const broken = parts.filter((part) => !part.ok && !part.optional);
+  // Only a part the voice cannot work without is a defect: an optional row (own ears, the FRIDAY Runtime row, packs)
+  // that is not installed is information, whatever its text says.
+  const fromProbes = probeDefects(input.probes.filter((probe) => !isOptionalProbe(probe)));
+  for (const defect of fromProbes) parts.push(partOf("engine", defect));
+  const defects = [...live, ...fromProbes];
   const faults: HealClass[] = [];
-  for (const part of broken) {
-    if (part.fault !== "none" && !faults.includes(part.fault)) faults.push(part.fault);
+  for (const defect of defects) {
+    if (defect.fault !== "none" && !faults.includes(defect.fault)) faults.push(defect.fault);
   }
-  return { ok: broken.length === 0, parts, faults };
+  return {
+    ok: defects.length === 0,
+    parts,
+    faults,
+    defects,
+    fixable: defects.some((defect) => defect.fixable),
+  };
 }
 
 const NAMES: Record<LineRegister, Record<string, string>> = {
@@ -143,14 +189,61 @@ function joinNames(names: string[], register: LineRegister): string {
   return `${names.slice(0, -1).join(", ")} ${and} ${names[names.length - 1]}`;
 }
 
+/** A raw detail made safe to say: no paths, no URLs, no long tails. */
+function plainDetail(text: string): string {
+  return String(text || "")
+    .replace(/[A-Za-z]:\\[^\s"']+|\/(?:[\w.-]+\/){2,}[\w.-]*/g, "")
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 90);
+}
+
+export type LineFacts = {
+  /** The repair step she is on now, in plain words ("downloading the speech model"). */
+  step?: string;
+  /** 0 to 100 when the step reports it. */
+  progress?: number | null;
+  /** A measured result of the check that followed ("heard the probe clip in 420 ms"). */
+  measured?: string;
+};
+
+const FACT_LABEL: Record<LineRegister, { why: string; now: string }> = {
+  en: { why: "The check said", now: "Now" },
+  hinglish: { why: "Check ne kaha", now: "Abhi" },
+  hi: { why: "जाँच में मिला", now: "अभी" },
+};
+
+/** The sentence about the exact defect, the exact step and the measured result, from facts only. */
+function factsLine(result: SelfCheckResult, register: LineRegister, facts: LineFacts): string {
+  const broken = result.parts.filter((part) => !part.ok && !part.optional);
+  const label = FACT_LABEL[register];
+  const out: string[] = [];
+  const first = broken.find((part) => plainDetail(part.detail));
+  if (first)
+    out.push(
+      `${label.why}: ${broken.length > 1 ? `${first.label}, ` : ""}${plainDetail(first.detail)}.`,
+    );
+  if (facts.step) {
+    const pct =
+      typeof facts.progress === "number" && Number.isFinite(facts.progress)
+        ? ` ${Math.max(0, Math.min(100, Math.round(facts.progress)))}%`
+        : "";
+    out.push(`${label.now}: ${facts.step}${pct}.`);
+  }
+  if (facts.measured) out.push(`${plainDetail(facts.measured)}.`);
+  return out.join(" ");
+}
+
 /**
- * What she says after a check that found something wrong, built from the parts that really failed.
- * `fixing` is whether a repair was started (a part that is out of attempts is handed to the owner instead).
+ * What she says after a check that found something wrong, built from the parts that really failed and from the
+ * facts at hand: the defect's own detail, the step she is on, its progress and the measured result. `fixing` is
+ * whether a repair was started (a part that is out of attempts is handed to the owner instead).
  */
 export function problemLine(
   result: SelfCheckResult,
   register: LineRegister,
-  options: { fixing: boolean; chance?: Chance } = { fixing: true },
+  options: { fixing: boolean; chance?: Chance } & LineFacts = { fixing: true },
 ): string {
   const chance = options.chance;
   const names = result.parts
@@ -196,5 +289,70 @@ export function problemLine(
     },
   };
   const pool = options.fixing ? templates[register].fix : templates[register].ask;
-  return chooseFresh(`selfcheck:${options.fixing ? "fix" : "ask"}:${register}`, pool, chance);
+  const lead = chooseFresh(`selfcheck:${options.fixing ? "fix" : "ask"}:${register}`, pool, chance);
+  const facts = factsLine(result, register, options);
+  return facts ? `${lead} ${facts}` : lead;
+}
+
+/**
+ * The line after a repair, from the check that followed it. One sentence says what ran and what the check found;
+ * a repair that left a defect names the exact step that stayed blocked and why, never a generic "Fix voice".
+ */
+export function repairOutcomeLine(
+  report: {
+    steps: ReadonlyArray<{ label: string; ok: boolean; skipped: boolean; error: string }>;
+    after: ReadonlyArray<{ label: string; detail: string; fixable: boolean }>;
+    fixed: boolean;
+  },
+  register: LineRegister,
+  measured = "",
+): string {
+  const ran = report.steps.filter((step) => step.ok).map((step) => step.label);
+  const blocked = report.steps.find((step) => !step.ok);
+  const left = report.after[0];
+  if (report.fixed) {
+    const did = ran.length ? ran.join(", ") : "";
+    const fact = measured ? ` ${plainDetail(measured)}.` : "";
+    if (register === "hi") return `ठीक हो गया${did ? `: ${did}` : ""}।${fact}`;
+    if (register === "hinglish") return `Theek ho gaya${did ? `: ${did}` : ""}.${fact}`;
+    return `Fixed${did ? `: ${did}` : ""}.${fact}`;
+  }
+  const what = blocked
+    ? `${blocked.label}${blocked.error ? ` (${plainDetail(blocked.error)})` : ""}`
+    : left
+      ? `${left.label}${left.detail ? ` (${plainDetail(left.detail)})` : ""}`
+      : "the voice check";
+  if (register === "hi") return `${what} अब भी अटका है। बाक़ी हिस्से जाँच में ठीक हैं।`;
+  if (register === "hinglish") return `${what} abhi bhi atka hai. Baaki parts check me theek hain.`;
+  return `Still blocked: ${what}.${ran.length ? ` Done and checked: ${ran.join(", ")}.` : ""}`;
+}
+
+/**
+ * The line for a check that found nothing wrong: said once, with facts from the check. Which facts depends on what
+ * was measured, so two clean checks never read the same unless nothing differs.
+ */
+export function cleanLine(
+  register: LineRegister,
+  facts: {
+    sttModel?: string | null;
+    ttsEngine?: string | null;
+    probes?: number;
+    optionalMissing?: number;
+  },
+): string {
+  const bits: string[] = [];
+  if (facts.sttModel) bits.push(`speech ${facts.sttModel}`);
+  if (facts.ttsEngine && facts.ttsEngine !== "none") bits.push(`voice ${facts.ttsEngine}`);
+  if (facts.probes) bits.push(`${facts.probes} checks passed`);
+  const tail = facts.optionalMissing
+    ? register === "en"
+      ? ` ${facts.optionalMissing} optional extra${facts.optionalMissing === 1 ? "" : "s"} not installed, nothing needs them.`
+      : register === "hinglish"
+        ? ` ${facts.optionalMissing} optional extra install nahi, kisi ko zaroorat nahi.`
+        : ` ${facts.optionalMissing} वैकल्पिक हिस्सा नहीं है, ज़रूरत नहीं।`
+    : "";
+  const said = bits.join(", ");
+  if (register === "hi") return `आवाज़ ठीक है${said ? `: ${said}` : ""}।${tail}`;
+  if (register === "hinglish") return `Voice theek hai${said ? `: ${said}` : ""}.${tail}`;
+  return `Voice is fine${said ? `: ${said}` : ""}.${tail}`;
 }

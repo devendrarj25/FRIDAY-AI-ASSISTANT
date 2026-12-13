@@ -71,7 +71,8 @@ const ITEMS = Object.freeze([
     why: "On a laptop with two graphics chips Windows may run FRIDAY on the slow one. Pick High performance for it.",
     page: "ms-settings:display-advancedgraphics",
     pageLabel: "Open graphics settings",
-    offHint: "Add FRIDAY.exe and choose High performance, or use the fix in Setup & Doctor.",
+    offHint:
+      "Use the button below, or in Windows add FRIDAY.exe under Graphics and choose High performance. Not set and Let Windows decide are fine.",
   },
 ]);
 
@@ -151,17 +152,8 @@ async function readState(id, ctx = {}) {
       return { state: "unknown", detail: "FRIDAY has not checked the speech model yet." };
     }
     if (id === "graphics") {
-      const found =
-        typeof ctx.graphicsPreference === "function" ? await ctx.graphicsPreference() : null;
-      if (found?.state === "set")
-        return { state: "on", detail: "Windows has a graphics choice for FRIDAY." };
-      if (found?.state === "not-set") {
-        return { state: "off", detail: "Windows has no graphics choice for FRIDAY yet." };
-      }
-      return {
-        state: "unknown",
-        detail: "Not applicable here (one graphics chip, or the portable EXE).",
-      };
+      const found = typeof ctx.gpuState === "function" ? await ctx.gpuState() : null;
+      return graphicsAnswer(found);
     }
   } catch {
     /* fall through to the honest answer */
@@ -169,14 +161,51 @@ async function readState(id, ctx = {}) {
   return { state: "unknown", detail: "FRIDAY could not read this." };
 }
 
+/**
+ * The graphics row from the merged GPU state (electron/gpu-manager.cjs). OFF only for a real problem: the driver faulted
+ * (software drawing) or Windows is on Power saving for FRIDAY on a PC whose compute card is a discrete one. Not set and
+ * "Let Windows decide" are fine. The detail names the adapter FRIDAY really uses, or says why it does not use one.
+ */
+function graphicsAnswer(found) {
+  if (!found || !found.compute) {
+    return { state: "unknown", detail: "FRIDAY has not read the graphics card yet." };
+  }
+  const adapter = found.compute.adapter;
+  const used = found.compute.onGpu
+    ? `${adapter} is in use for FRIDAY.`
+    : adapter
+      ? `${adapter} is not in use for models right now.`
+      : "";
+  const why = found.fallback?.active && found.fallback.text ? ` ${found.fallback.text}` : "";
+  const faulted = found.reasons?.includes("driver-fault");
+  const powerSaving = found.reasons?.includes("power-saving");
+  if (faulted || powerSaving) {
+    return {
+      state: "off",
+      detail: `${used}${why}`.trim(),
+      adapter,
+      inUse: Boolean(found.compute.onGpu),
+      action: powerSaving ? "use-fast-card" : "retry-gpu",
+    };
+  }
+  return {
+    state: adapter ? "on" : "unknown",
+    detail: (used || found.headline || "Not applicable here.") + why,
+    adapter,
+    inUse: Boolean(found.compute.onGpu),
+    action: "",
+  };
+}
+
 function createGuide({ file, fsApi = fs, now = Date.now, shell, ...readers } = {}) {
   let remembered = null;
 
   async function load() {
     if (remembered) return remembered;
-    remembered = { notNow: {} };
+    remembered = { notNow: {}, firstRunSeen: false };
     try {
       const parsed = JSON.parse(await fsApi.promises.readFile(file, "utf8"));
+      if (parsed && parsed.firstRunSeen === true) remembered.firstRunSeen = true;
       if (parsed && typeof parsed.notNow === "object" && parsed.notNow) {
         for (const [id, at] of Object.entries(parsed.notNow)) {
           if (byId(id) && Number.isFinite(Number(at))) remembered.notNow[id] = Number(at);
@@ -209,6 +238,9 @@ function createGuide({ file, fsApi = fs, now = Date.now, shell, ...readers } = {
       state: found.state,
       detail: found.detail,
       hint: found.state === "off" ? item.offHint : "",
+      adapter: found.adapter || "",
+      inUse: found.inUse === true,
+      action: found.action || "",
       pageLabel: item.pageLabel,
       canOpen: (readers.platform || process.platform) === "win32",
       notNow: Boolean(memory.notNow[item.id]) && found.state !== "on",
@@ -221,7 +253,13 @@ function createGuide({ file, fsApi = fs, now = Date.now, shell, ...readers } = {
       const memory = await load();
       const items = [];
       for (const item of ITEMS) items.push(await view(item, memory));
-      return { platform: readers.platform || process.platform, checkedAt: now(), items };
+      return {
+        platform: readers.platform || process.platform,
+        checkedAt: now(),
+        // Kept in the main process (userData), so a cleared browser cache never brings the first-run popup back.
+        firstRunSeen: memory.firstRunSeen === true,
+        items,
+      };
     },
     /** One item for a feature that needs it right now: a postponed answer does not hide it here. */
     async needs(id) {
@@ -247,6 +285,13 @@ function createGuide({ file, fsApi = fs, now = Date.now, shell, ...readers } = {
       if (!byId(id)) return { ok: false, error: "unknown-item" };
       const memory = await load();
       memory.notNow[id] = now();
+      await save();
+      return { ok: true };
+    },
+    /** The first-run popup was closed: it is not shown again (kept in userData, not in the page's storage). */
+    async firstRunDone() {
+      const memory = await load();
+      memory.firstRunSeen = true;
       await save();
       return { ok: true };
     },
@@ -311,6 +356,7 @@ module.exports = {
   pageFor,
   isAllowedPage,
   readState,
+  graphicsAnswer,
   createGuide,
   createSpeechProbe,
   doctorRow,

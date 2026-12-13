@@ -15,6 +15,7 @@ import {
   Play,
   RotateCcw,
   Settings2,
+  SlidersHorizontal,
   Square,
   Trash2,
   Volume2,
@@ -35,6 +36,8 @@ import { usePreferences } from "@/lib/friday/use-preferences";
 import { cn } from "@/lib/utils";
 import { faultLanguage, plainFaultLine } from "@/lib/friday/mic-session";
 import type { MicState } from "@/lib/friday/voice-audio";
+import { healFault } from "@/lib/friday/voice-heal";
+import { faultIsFixable } from "@/lib/friday/voice-readiness";
 import { pttActive, subscribePtt } from "@/lib/friday/push-to-talk";
 import { AutonomyDial } from "@/components/friday/AutonomyDial";
 import { rememberRun, voiceAutoGraph } from "@/lib/friday/flow-modes";
@@ -53,6 +56,7 @@ import {
   type ChatLevel,
 } from "@/lib/friday/chat-level";
 import { VoiceDiagnostics } from "@/components/friday/VoiceDiagnostics";
+import { VoiceEnginePanel } from "@/components/friday/VoiceEnginePanel";
 import { VoiceTaskPanel } from "@/components/friday/VoiceTaskPanel";
 import { VoiceNoteBanner } from "@/components/friday/VoiceNotesPanel";
 import {
@@ -179,7 +183,7 @@ function VoicePipelineLog({ voice }: { voice: AssistantModeState }) {
   );
 }
 
-type CaptionPanel = "diagnostics" | "pipeline" | null;
+type CaptionPanel = "diagnostics" | "pipeline" | "engine" | null;
 
 /**
  * The microphone class and whether FRIDAY is already retrying by herself, so a fault line names the real cause
@@ -394,6 +398,21 @@ export function AutoMode() {
               />
             ),
           },
+          {
+            id: "engine",
+            label: "Voice engine",
+            icon: SlidersHorizontal,
+            onSelect: () => togglePanel("engine"),
+            render: () => (
+              <HudButton
+                icon={SlidersHorizontal}
+                label="Voice engine"
+                title={panel === "engine" ? "Close the voice engine" : "Open the voice engine"}
+                active={panel === "engine"}
+                onClick={() => togglePanel("engine")}
+              />
+            ),
+          },
         ]
       : []),
   ];
@@ -543,15 +562,27 @@ export function AutoMode() {
       {voice.error ? (
         <span className="inline-flex min-h-6 max-w-full items-center gap-1.5 rounded-ctl border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-destructive">
           <span className="min-w-0 break-words">{errorLine}</span>
-          <button
-            type="button"
-            title="Fix voice"
-            className="inline-flex shrink-0 items-center gap-1 rounded-ctl border border-destructive/40 px-1.5 py-0.5 transition-colors hover:bg-destructive/15 active:bg-destructive/25"
-            onClick={() => assistantMode.fixVoice()}
-          >
-            <Wrench className="size-3" />
-            Fix voice
-          </button>
+          {/* The Fix control shows only for a defect FRIDAY can repair, and not while a repair is already running. */}
+          {voice.repair.running ? (
+            <span
+              role="status"
+              className="inline-flex shrink-0 items-center gap-1 px-1.5 py-0.5"
+              aria-label={`Fixing voice: ${voice.repair.step || "working"}`}
+            >
+              <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+              Fixing {voice.repair.step}
+            </span>
+          ) : voice.repair.fixable || faultIsFixable(healFault(voice.error)) ? (
+            <button
+              type="button"
+              title="Fix voice"
+              className="inline-flex shrink-0 items-center gap-1 rounded-ctl border border-destructive/40 px-1.5 py-0.5 transition-colors hover:bg-destructive/15 active:bg-destructive/25"
+              onClick={() => assistantMode.fixVoice()}
+            >
+              <Wrench className="size-3" />
+              Fix voice
+            </button>
+          ) : null}
         </span>
       ) : null}
 
@@ -714,6 +745,13 @@ export function AutoMode() {
                   pressed={panel === "pipeline"}
                   onClick={() => togglePanel("pipeline")}
                 />
+                <StripButton
+                  icon={SlidersHorizontal}
+                  label="engine"
+                  title={panel === "engine" ? "Close the voice engine" : "Open the voice engine"}
+                  pressed={panel === "engine"}
+                  onClick={() => togglePanel("engine")}
+                />
                 <span aria-hidden className="h-3.5 w-px bg-primary/15" />
                 <StripButton
                   icon={voice.muted ? VolumeX : Volume2}
@@ -782,7 +820,13 @@ export function AutoMode() {
 
             {panel ? (
               <aside
-                aria-label={panel === "diagnostics" ? "Voice diagnostics" : "Voice pipeline"}
+                aria-label={
+                  panel === "diagnostics"
+                    ? "Voice diagnostics"
+                    : panel === "engine"
+                      ? "Voice engine"
+                      : "Voice pipeline"
+                }
                 className="min-h-0 select-text overflow-y-auto border-t border-primary/15 px-3 py-1.5 max-md:max-h-[55%] md:w-[min(52%,640px)] md:border-l md:border-t-0"
               >
                 {/* The real values behind the pipeline: mic, VAD, wake engine,
@@ -791,6 +835,8 @@ export function AutoMode() {
                     while FRIDAY is just listening. */}
                 {panel === "diagnostics" ? (
                   <VoiceDiagnostics voice={voice} />
+                ) : panel === "engine" ? (
+                  <VoiceEnginePanel />
                 ) : (
                   <VoicePipelineLog voice={voice} />
                 )}

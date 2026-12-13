@@ -317,6 +317,7 @@ export const FLOW_REGISTRY = {
     "voice.eagerTurn",
     "voice.ears",
     "voice.echoReference",
+    "voice.engineMode",
     "voice.englishVoice",
     "voice.expressiveSpeech",
     "voice.fastFirstClause",
@@ -1304,7 +1305,19 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "gpu:set-mode",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "gpu:state",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "gpu:status",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "gpu:use-fast-card",
       file: "electron/main.cjs",
     },
     {
@@ -1717,6 +1730,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "permissions:clear-not-now",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "permissions:first-run-done",
       file: "electron/main.cjs",
     },
     {
@@ -2480,6 +2497,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "voice:mode-status",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "voice:neural-cancel-pcm",
       file: "electron/main.cjs",
     },
@@ -2513,6 +2534,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "voice:remove",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "voice:repair",
       file: "electron/main.cjs",
     },
     {
@@ -10059,16 +10084,16 @@ export const FLOW_REGISTRY = {
       total: 31,
     },
     options: {
-      mapped: 180,
-      total: 180,
+      mapped: 181,
+      total: 181,
     },
     capabilities: {
       mapped: 1130,
       total: 1130,
     },
     ipc: {
-      mapped: 572,
-      total: 572,
+      mapped: 578,
+      total: 578,
     },
     kernel: {
       mapped: 14,

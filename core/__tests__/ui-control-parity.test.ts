@@ -57,6 +57,10 @@ export const RENAMES: Record<string, string> = {
   "reset microphone": "Reset microphone",
   "speak test": "Speak test",
   "speaking…": "Speaking…",
+  // The cosmetic GPU toggle became the real Graphics acceleration choice (Auto, On, Off) beside a Compute choice
+  // (Settings > Performance and Appearance); the owner asked for it.
+  "GPU-accelerated rendering": "Graphics acceleration",
+  "GPU-accelerated rendering (recommended)": "Graphics acceleration",
 };
 
 describe("UI control parity", () => {

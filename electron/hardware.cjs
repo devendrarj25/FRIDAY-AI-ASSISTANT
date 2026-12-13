@@ -2954,6 +2954,7 @@ module.exports = {
   parseVirtualization,
   parseDisplayDevices,
   hybridOf,
+  VIRTUAL_ADAPTER,
   gpuSkipReason,
   npuSkipNote,
   GPU_SKIP_REASONS,

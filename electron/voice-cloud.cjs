@@ -31,9 +31,10 @@ const SECRET_IDS = { sarvam: "voice-sarvam", "azure-speech": "voice-azure-speech
 
 /**
  * Providers refused while paid access is off: the renderer router's PAID_BY_DEFAULT plus every lane with no
- * free-allowance proof (Sarvam has only a one-time signup credit). A test keeps this list in step with the router.
+ * free-allowance proof (Sarvam has only a one-time signup credit; Groq Whisper has no proof recorded for this table).
+ * A test keeps this list in step with the router.
  */
-const PAID_PROVIDERS = new Set(["openai", "xai", "sarvam"]);
+const PAID_PROVIDERS = new Set(["openai", "xai", "sarvam", "groq"]);
 
 const escapeXml = (text) =>
   String(text).replace(
@@ -143,6 +144,8 @@ function createVoiceCloud({
     if (!Array.isArray(cloud.allowedProviders) || !cloud.allowedProviders.includes(provider))
       return { ok: false, error: "that provider is not on the allowed list" };
     if (voice.privacyMode === true) return { ok: false, error: "Keep speech on this PC is on" };
+    // The owner's voice mode (Settings > Voice): Local means no cloud request at all. It only narrows the gate.
+    if (voice.engineMode === "local") return { ok: false, error: "voice mode is Local" };
     // A provider that costs money is refused while paid access is off. No answer from the firewall is a refusal.
     let paidOff = false;
     try {

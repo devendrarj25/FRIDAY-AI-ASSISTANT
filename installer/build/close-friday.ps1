@@ -50,6 +50,8 @@ $programPrefix = "$installRoot\"
 # Python or Node), but their command line names a file inside it, and they start with the program folder as their
 # current directory, which keeps an empty "<root>\App" alive after an uninstall.
 $workerNames = @('python', 'pythonw', 'node')
+# Helpers a whole-root release also stops (a prefix of the executable's name): FRIDAY starts them with files under the root.
+$helperPrefixes = @('llama', 'whisper', 'ollama', 'piper', 'kokoro', 'ffmpeg', 'sherpa', 'vosk', 'openwakeword', 'tesseract')
 
 # A program FRIDAY started and left running (Ollama, a runner, a terminal tool) inherits FRIDAY's current directory,
 # which is the program folder, and keeps that folder (and the FRIDAY folder around it) from being deleted: Windows
@@ -132,12 +134,43 @@ function Test-CwdHolder($Process) {
   return (Test-UnderRoots $cwdCache[$id])
 }
 
+function Test-CommandLineUnderRoots([string]$CommandLine) {
+  if (-not $CommandLine) { return $false }
+  foreach ($root in $roots) {
+    if ($CommandLine.IndexOf("$root\", [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+  }
+  return $false
+}
+
+# Interpreters and helpers FRIDAY starts on its own files: the kernel (python in <root>\runtime or <root>\App), a model
+# server or runner (llama, whisper, ollama, started by FRIDAY with a model under <root>), node tools. Their executable can
+# live outside the folder and their current directory in %TEMP%, but their command line names a file inside it. When only the
+# program folder is released a worker must run on a file under that folder; when the whole root is released, any file in it.
 function Test-FridayWorker($Process) {
   if (-not $Process.CommandLine) { return $false }
   if ($ancestors.ContainsKey([int]$Process.ProcessId)) { return $false }
   $base = [IO.Path]::GetFileNameWithoutExtension([string]$Process.Name).ToLowerInvariant()
-  if ($workerNames -notcontains $base) { return $false }
-  return $Process.CommandLine.IndexOf($programPrefix, [StringComparison]::OrdinalIgnoreCase) -ge 0
+  if ($ownerNames -contains $base) { return $false }
+  if ($workerNames -contains $base) {
+    return (Test-CommandLineUnderRoots $Process.CommandLine)
+  }
+  if ($ReleaseRoot) {
+    foreach ($prefix in $helperPrefixes) {
+      if ($base.StartsWith($prefix, [StringComparison]::Ordinal)) { return (Test-CommandLineUnderRoots $Process.CommandLine) }
+    }
+  }
+  return $false
+}
+
+# A portable FRIDAY of this install runs from a copy the portable launcher unpacked into the temp folder, so its program is
+# under neither folder. It is this install's own only when its command line points into the released root (its data folder or
+# an argument under the root); one that cannot be tied to the root is another FRIDAY and is left alone.
+function Test-PortableFriday($Process) {
+  if (-not $ReleaseRoot) { return $false }
+  if ($ancestors.ContainsKey([int]$Process.ProcessId)) { return $false }
+  $name = [IO.Path]::GetFileName([string]$Process.Name).ToLowerInvariant()
+  if (-not $name.StartsWith('friday') -or -not $name.EndsWith('.exe')) { return $false }
+  return (Test-CommandLineUnderRoots $Process.CommandLine)
 }
 
 function Get-FridayProcesses {
@@ -147,6 +180,7 @@ function Get-FridayProcesses {
     ([string]::Equals([IO.Path]::GetFullPath($_.ExecutablePath), $fridayExe, [StringComparison]::OrdinalIgnoreCase) -or
       (Test-UnderRoots $_.ExecutablePath))) -or
     (Test-FridayWorker $_) -or
+    (Test-PortableFriday $_) -or
     (Test-CwdHolder $_)
   })
 }
@@ -202,6 +236,10 @@ while ((Get-Date) -lt $deadline) {
 
 # Final verdict is based on processes only. A lingering exclusive-open failure
 # (antivirus / indexer scanning the folder) must not block Setup or Uninstall
-# once every FRIDAY process is gone.
-if ((Get-FridayProcesses).Count -eq 0) { exit 0 }
+# once every FRIDAY process is gone. A holder that remains is named, so the uninstaller log shows what still uses the folder.
+$remaining = @(Get-FridayProcesses)
+if ($remaining.Count -eq 0) { exit 0 }
+foreach ($process in $remaining) {
+  Write-Output ("Still running: {0} (process {1})" -f $process.Name, $process.ProcessId)
+}
 exit 1

@@ -363,7 +363,7 @@ describe("installing a downloaded update", () => {
     expect(task).toBeGreaterThan(main.indexOf('id: "catalogue-refresh"'));
     const block = main.slice(
       task - 80,
-      main.indexOf('await startupTasks.runPhase("after-first-paint")', task),
+      main.indexOf('startupTasks.runPhase("after-first-paint")', task),
     );
     expect(block).toContain('phase: "after-first-paint"');
     expect(block).toContain("readiness: false");
@@ -553,7 +553,9 @@ describe("installing a downloaded update", () => {
   it("restores a set-aside Test profile before anything creates the folder layout", () => {
     const restore = main.indexOf("paths.restoreTestProfile(root");
     expect(restore).toBeGreaterThan(-1);
-    expect(restore).toBeLessThan(main.indexOf("storageManager.prepare(root"));
+    // The folder layout is made by the chunks that run after the window (prepareRootAfterWindow), which come after it.
+    expect(restore).toBeLessThan(main.indexOf("createWindow();", restore));
+    expect(restore).toBeLessThan(main.indexOf("await prepareRootAfterWindow(root);", restore));
     expect(restore).toBeGreaterThan(main.indexOf("const root = await resolveWorkspaceRoot();"));
     expect(main.match(/paths\.restoreTestProfile\(/g)).toHaveLength(1);
   });

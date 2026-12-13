@@ -464,7 +464,7 @@ describe("the per-app graphics preference is offered, never applied by itself", 
     inspect: (o: Record<string, unknown>) => Promise<{ state: string; value?: string }>;
     doctorRow: (
       found: unknown,
-      adapters?: number,
+      gpu?: { adapters?: number; discrete?: boolean },
     ) => null | { status: string; fixable: boolean; fix?: string; detail: string };
   };
   const exe = "C:\\Program Files\\FRIDAY\\FRIDAY.exe";
@@ -500,19 +500,32 @@ describe("the per-app graphics preference is offered, never applied by itself", 
     ).toBe("na");
   });
 
-  it("the Doctor offers the fix only for two or more chips with no preference, and says what it does", () => {
-    const fixable = gpu.doctorRow({ state: "not-set" }, 2)!;
+  it("the Doctor offers the fix only for Power saving on a discrete-compute PC, and says what it does", () => {
+    // Not set and Let Windows decide are fine on any PC: Windows picks the card, so the row is Ready.
+    expect(gpu.doctorRow({ state: "not-set" }, { adapters: 2, discrete: true })).toMatchObject({
+      status: "Ready",
+      fixable: false,
+    });
+    expect(
+      gpu.doctorRow({ state: "set", value: "0" }, { adapters: 2, discrete: true }),
+    ).toMatchObject({
+      status: "Ready",
+      fixable: false,
+    });
+    const fixable = gpu.doctorRow({ state: "set", value: "1" }, { adapters: 2, discrete: true })!;
     expect(fixable).toMatchObject({ status: "Warning", fixable: true });
     expect(fixable.fix).toContain("Use the fast graphics card for FRIDAY");
-    expect(gpu.doctorRow({ state: "not-set" }, 1)).toMatchObject({
+    expect(gpu.doctorRow({ state: "not-set" }, { adapters: 1 })).toMatchObject({
       status: "Ready",
       fixable: false,
     });
-    expect(gpu.doctorRow({ state: "set", value: "2" }, 2)).toMatchObject({
+    expect(
+      gpu.doctorRow({ state: "set", value: "2" }, { adapters: 2, discrete: true }),
+    ).toMatchObject({
       status: "Ready",
       fixable: false,
     });
-    expect(gpu.doctorRow({ state: "na" }, 2)).toBeNull();
+    expect(gpu.doctorRow({ state: "na" }, { adapters: 2 })).toBeNull();
   });
 
   it("no start-up task writes the registry any more", () => {

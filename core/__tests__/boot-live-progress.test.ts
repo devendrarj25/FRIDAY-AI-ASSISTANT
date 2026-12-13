@@ -164,6 +164,8 @@ describe("boot:progress from the main process", () => {
       "Loading skills",
       "Watching for changes",
       "Background start-up",
+      // A detail line of the folder scan: only "Scanning folders" finishes that stage (it is done when the scan is).
+      "Rebuilding registry",
     ]);
     const unmapped = [...new Set(labels)].filter(
       (label) => !bootPlan.stageFor(label) && !details.has(label),
@@ -222,12 +224,12 @@ describe("the boot screen's view of running stages", () => {
   it("names the stage that is really running and its own detail, not the last finished stage's", () => {
     const p = computeBootProgress(plan, [
       report("Detecting installation", "ok", 10, "C:\\Program Files\\FRIDAY", 5),
-      report("Activating plugins", "running", 20, "Activating plugins"),
+      report("Verifying kernel", "running", 20, "Verifying the AI service"),
     ]);
-    expect(p.currentLabel).toBe("Activating plugins");
-    expect(p.currentDetail).toBe("Activating plugins");
+    expect(p.currentLabel).toBe("Verifying the AI service");
+    expect(p.currentDetail).toBe("Verifying the AI service");
     expect(p.currentDetail).not.toContain("Program Files");
-    expect(p.stages.find((s) => s.id === "plugins")).toMatchObject({
+    expect(p.stages.find((s) => s.id === "verify")).toMatchObject({
       state: "active",
       startedAt: 20,
     });
@@ -239,14 +241,25 @@ describe("the boot screen's view of running stages", () => {
     const done = computeBootProgress(plan, [report("Detecting installation", "ok", 10)]).percent;
     const p = computeBootProgress(plan, [
       report("Detecting installation", "ok", 10),
+      report("Loading persistent state", "running", 20),
+      report("Verifying kernel", "running", 21),
+      report("Starting services", "running", 22),
+    ]);
+    expect(p.percent).toBe(done);
+    expect(p.concurrent).toBe(3);
+    expect(p.currentLabel).toBe("Starting the local AI service");
+    expect(p.headroom).toBeGreaterThan(0);
+    // The runtimes, providers and acceleration run in the background: they are one line, not part of the headline.
+    const behind = computeBootProgress(plan, [
+      report("Detecting installation", "ok", 10),
       report("Detecting runtimes", "running", 20),
       report("Detecting AI providers", "running", 21),
       report("Checking acceleration", "running", 22),
     ]);
-    expect(p.percent).toBe(done);
-    expect(p.concurrent).toBe(3);
-    expect(p.currentLabel).toBe("Checking acceleration");
-    expect(p.headroom).toBeGreaterThan(0);
+    expect(behind.percent).toBe(done);
+    expect(behind.concurrent).toBe(0);
+    expect(behind.currentLabel).not.toBe("Detecting runtimes");
+    expect(behind.backgroundActive).toBe("Detecting runtimes");
   });
 
   it("a finish replaces its start, even in the same millisecond, and keeps the failure reason", () => {
