@@ -90,6 +90,7 @@
 !endif
 ; The official FRIDAY's program folder, in both products: FRIDAY Test reads where an installed FRIDAY lives.
 !define FRIDAY_MAIN_APP_DIR "App"
+!define FRIDAY_DEFAULT_ROOT_NAME "FRIDAY-AI-ASSISTANT"
 !define FRIDAY_MAIN_APP_TAIL "-4"
 ; FRIDAY Test's program folder, in both products: FRIDAY's own Setup reads where an installed FRIDAY Test lives.
 !define FRIDAY_TEST_APP_DIR "TestApp"
@@ -203,7 +204,7 @@ Var FridayNormOut
 ;   2. the folder a CMD build left Setup in (the folder that holds scripts\build-windows.cmd), except for the app's own update;
 ;   3. the folder HKCU\Software\FRIDAY\WorkspacePath remembers, or the parent of the program folder electron-builder
 ;      remembers (a remembered folder that is gone is passed over by a silent Setup, and named by the wizard);
-;   4. the default, <profile>\FRIDAY.
+;   4. the default, <profile>\FRIDAY-AI-ASSISTANT (any other name works; the name is never used to find the root).
 ; NSIS takes "/D=" out of $CMDLINE and writes it into $INSTDIR, and electron-builder may then replace $INSTDIR with the
 ; folder an earlier installation remembers, so neither tells whether /D was given. The raw command line of the process
 ; is read instead; $FridayCmdRoot is "1" and $FridayCmdValue the folder wherever electron-builder's GetDParameter
@@ -498,7 +499,7 @@ Function FridayRootSpace
         ; to go on with: Setup would fail half way instead of saying why now.
         StrCpy $FridayRootSoft "0"
         StrCpy $FridayRootWhy "not writable: no drive or folder above $FridayRoot exists"
-        StrCpy $FridayRootMsg "The drive of this folder is not available:$\r$\n$FridayRoot$\r$\nChoose a folder on a drive that is connected, for example $PROFILE\FRIDAY or D:\FRIDAY. Nothing was changed."
+        StrCpy $FridayRootMsg "The drive of this folder is not available:$\r$\n$FridayRoot$\r$\nChoose a folder on a drive that is connected, for example $PROFILE\${FRIDAY_DEFAULT_ROOT_NAME} or D:\FRIDAY. Nothing was changed."
         Goto friday_space_done
       ${EndIf}
       StrCpy $R2 "$R0" 1 $R1
@@ -571,7 +572,7 @@ Function FridayRootSpace
   ${If} ${Errors}
     StrCpy $FridayRootSoft "0"
     StrCpy $FridayRootWhy "not writable: $R0"
-    StrCpy $FridayRootMsg "FRIDAY cannot write to this folder:$\r$\n$FridayRoot$\r$\nChoose a folder you can write to, for example $PROFILE\FRIDAY or D:\FRIDAY. Nothing was changed."
+    StrCpy $FridayRootMsg "FRIDAY cannot write to this folder:$\r$\n$FridayRoot$\r$\nChoose a folder you can write to, for example $PROFILE\${FRIDAY_DEFAULT_ROOT_NAME} or D:\FRIDAY. Nothing was changed."
   ${EndIf}
   friday_space_done:
   ClearErrors
@@ -1555,7 +1556,7 @@ FunctionEnd
     ${EndIf}
     !insertmacro FridayRootFromInstallLocation
     ${If} $FridayRoot == ""
-      StrCpy $FridayRoot "$PROFILE\FRIDAY"
+      StrCpy $FridayRoot "$PROFILE\${FRIDAY_DEFAULT_ROOT_NAME}"
     ${EndIf}
   ${EndIf}
   ; An empty /D= names no folder at all.
@@ -1888,7 +1889,7 @@ Function FridayRootPageCreate
     ReadRegStr $FridayRoot HKCU "Software\FRIDAY" "WorkspacePath"
   ${EndIf}
   ${If} $FridayRoot == ""
-    StrCpy $FridayRoot "$PROFILE\FRIDAY"
+    StrCpy $FridayRoot "$PROFILE\${FRIDAY_DEFAULT_ROOT_NAME}"
   ${EndIf}
 
   nsDialogs::Create 1018
@@ -2498,7 +2499,7 @@ FunctionEnd
     ${EndIf}
   ${EndIf}
   ${If} $4 == "1"
-    MessageBox MB_ICONSTOP "FRIDAY cannot live inside ${Label}.$\r$\nThat location needs administrator rights for every write, which blocks FRIDAY's self-repair.$\r$\nChoose a normal folder, for example $PROFILE\FRIDAY or D:\FRIDAY." /SD IDOK
+    MessageBox MB_ICONSTOP "FRIDAY cannot live inside ${Label}.$\r$\nThat location needs administrator rights for every write, which blocks FRIDAY's self-repair.$\r$\nChoose a normal folder, for example $PROFILE\${FRIDAY_DEFAULT_ROOT_NAME} or D:\FRIDAY." /SD IDOK
     StrCpy $FridayRefuseWhy "root-validation: inside ${Label} (${Protected}): $FridayRoot"
     !insertmacro FridayRootRefuse
   ${EndIf}
@@ -2527,7 +2528,7 @@ FunctionEnd
   ${EndIf}
   ${If} $4 == "1"
     StrCpy $FridayRootSynced "1"
-    MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "This folder is inside ${Label}, which keeps it in sync.$\r$\nFRIDAY writes a database, thousands of small files and multi-gigabyte models there; syncing makes it slow and can lock files.$\r$\n$\r$\nUse it anyway? Choose No to pick a plain local folder such as $PROFILE\FRIDAY or D:\FRIDAY." IDYES +2
+    MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "This folder is inside ${Label}, which keeps it in sync.$\r$\nFRIDAY writes a database, thousands of small files and multi-gigabyte models there; syncing makes it slow and can lock files.$\r$\n$\r$\nUse it anyway? Choose No to pick a plain local folder such as $PROFILE\${FRIDAY_DEFAULT_ROOT_NAME} or D:\FRIDAY." IDYES +2
     Abort
   ${EndIf}
 !macroend

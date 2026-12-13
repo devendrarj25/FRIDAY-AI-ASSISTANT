@@ -23,7 +23,7 @@ function assess(root) {
     return {
       ok: false,
       note: `the FRIDAY folder is inside ${blocked.name}, which needs administrator rights for every write`,
-      fix: "Use a normal folder such as C:\\FRIDAY (set FRIDAY_WORKSPACE_ROOT, or run setup from a clone outside Program Files).",
+      fix: "Use a normal folder such as C:\\FRIDAY-AI-ASSISTANT or D:\\FRIDAY (set FRIDAY_WORKSPACE_ROOT, or run setup from a clone outside Program Files).",
     };
   }
   const synced = SYNCED.find((rule) => rule.test.test(text));
@@ -31,7 +31,7 @@ function assess(root) {
     return {
       ok: false,
       note: `the FRIDAY folder is inside ${synced.name}, whose sync client scans and locks files while packages and models are written`,
-      fix: `Keep the FRIDAY folder outside ${synced.name} (for example C:\\FRIDAY), or pause syncing while setup runs.`,
+      fix: `Keep the FRIDAY folder outside ${synced.name} (for example C:\\FRIDAY-AI-ASSISTANT or D:\\FRIDAY), or pause syncing while setup runs.`,
     };
   }
   return { ok: true, note: "a plain local folder", fix: "" };

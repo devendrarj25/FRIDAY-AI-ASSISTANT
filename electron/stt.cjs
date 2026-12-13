@@ -132,7 +132,7 @@ function cloudEngines() {
       found.push({ id: entry.id, model: entry.model, base, key });
     }
   }
-  if (sarvamLane) found.push({ id: "sarvam", model: "saarika", lane: true });
+  if (sarvamLane) found.push({ id: "sarvam", model: "saaras:v4", lane: true });
   return found;
 }
 

@@ -619,9 +619,11 @@ function Get-DiskLevel([double]$FreeGb) {
   return 'ok'
 }
 
+# A notice only, never a failure, and about the folder's place and shape, never its name: the build advises at 80 characters,
+# the installer refuses at 120 (installer.nsh), and any name (spaces included) is a valid FRIDAY folder.
 function Get-RootPathProblem([string]$Path) {
-  if ($Path.Length -gt 80) { return "The folder $Path is $($Path.Length) characters long: paths over 80 characters break the build and the installer tools. Move FRIDAY to a shorter folder such as C:\FRIDAY." }
-  if ($Path -match '[^\x00-\x7F]') { return "The folder $Path has letters outside plain ASCII: some build tools cannot read such a path. Move FRIDAY to a folder with an ASCII name such as C:\FRIDAY." }
+  if ($Path.Length -gt 80) { return "The folder $Path is $($Path.Length) characters long: paths over 80 characters break the build and the installer tools. Move FRIDAY to a shorter folder such as C:\FRIDAY-AI-ASSISTANT or D:\FRIDAY." }
+  if ($Path -match '[^\x00-\x7F]') { return "The folder $Path has letters outside plain ASCII: some build tools may not read such a path (unverified on Windows). Move FRIDAY to a folder with an ASCII name such as C:\FRIDAY-AI-ASSISTANT or D:\FRIDAY." }
   return ''
 }
 
@@ -727,7 +729,7 @@ function Test-PcPreflight([hashtable]$Facts = $null) {
   $problem = Get-RootPathProblem "$($Facts.Root)"
   if ($problem) { Write-Notice $problem }
   if (Test-CloudSyncedPath "$($Facts.Root)") {
-    Write-Notice "The folder $($Facts.Root) is kept in step by a sync client (OneDrive or similar): it locks files while npm and pip write thousands of them." 'Move FRIDAY to a local folder such as C:\FRIDAY, or pause the sync while setup runs.'
+    Write-Notice "The folder $($Facts.Root) is kept in step by a sync client (OneDrive or similar): it locks files while npm and pip write thousands of them." 'Move FRIDAY to a local folder such as C:\FRIDAY-AI-ASSISTANT or D:\FRIDAY, or pause the sync while setup runs.'
   }
   if ($script:IsAdmin) {
     foreach ($part in (Format-Wrapped '[FRIDAY] ' 'Running as administrator: tools are installed for every user and files FRIDAY creates belong to the elevated account. A normal (non-elevated) window is the usual way.' (Get-LineWidth))) { Write-Host $part -ForegroundColor Yellow }

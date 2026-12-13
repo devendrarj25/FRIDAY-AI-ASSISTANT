@@ -4,9 +4,12 @@
  * Order: explicit env -> installer registry entry -> persisted settings
  * pointer — the same order the app uses (electron/main.cjs
  * resolveWorkspaceRoot), so Setup and the app always pick the same folder.
- * There is deliberately no C:\FRIDAY / %USERPROFILE%\FRIDAY guess: a script
- * that finds nothing uses a development-only folder inside the source
- * checkout and says so.
+ * The folder the CMD runs in is the root whatever it is called (FRIDAY,
+ * FRIDAY-AI-ASSISTANT, "my friday", a unicode name, any depth): it is found by
+ * where the scripts live, never by name. The only default name,
+ * <profile>\FRIDAY-AI-ASSISTANT, belongs to the installer when there is no
+ * checkout; a script that finds nothing uses a development-only folder inside
+ * the source checkout and says so.
  *
  * A recorded folder inside a test sandbox (the installer smoke or readiness
  * run under %TEMP%) is never a real FRIDAY home: an interrupted test can leave
@@ -279,8 +282,19 @@ const sameFolder = (a, b, platform = process.platform) => {
  */
 function isUsableHome(project = projectRoot) {
   if (!project || isThrowawayRoot(project)) return false;
-  const lowered = `${String(project).toLowerCase().replace(/\//g, "\\")}\\`;
-  if (/\\(program files( \(x86\))?|windows|node_modules)\\/.test(lowered)) return false;
+  const lowered = `${String(project).toLowerCase().replace(/\//g, "\\").replace(/\\+$/, "")}\\`;
+  // The name of the folder never matters, only where it is: a drive root, a network share, Program Files, the Windows
+  // folder (anchored to the drive, so D:\work\windows\friday is a normal folder) and node_modules are not homes.
+  if (/^[a-z]:\\$/.test(lowered) || lowered.startsWith("\\\\")) return false;
+  if (/^[a-z]:\\(program files( \(x86\))?|windows)\\/.test(lowered)) return false;
+  if (/\\node_modules\\/.test(lowered)) return false;
+  for (const name of ["ProgramFiles", "ProgramFiles(x86)", "SystemRoot"]) {
+    const guarded = String(process.env[name] || "")
+      .toLowerCase()
+      .replace(/\//g, "\\")
+      .replace(/\\+$/, "");
+    if (guarded && lowered.startsWith(`${guarded}\\`)) return false;
+  }
   try {
     fs.accessSync(project, fs.constants.W_OK);
     return true;

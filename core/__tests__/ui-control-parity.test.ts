@@ -29,6 +29,8 @@ export const RENAMES: Record<string, string> = {
   // answer; it is the same control under a plainer name, with a neutral example path.
   "Import a local model": "Add your own model",
   "C:\\FRIDAY\\models\\my-model.gguf": "C:\\Models\\my-model.gguf",
+  // The first-run folder example follows the default root name (owner's message, 2026-12-13).
+  "D:\\FRIDAY": "D:\\FRIDAY-AI-ASSISTANT",
   // The search box now also searches online on Enter.
   "Search models…": "Search models… (Enter searches online)",
   // Settings → Updates takes a read-only fine-grained token (Contents: Read-only),

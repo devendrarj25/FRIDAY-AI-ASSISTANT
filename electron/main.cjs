@@ -6141,8 +6141,8 @@ function createWindow() {
   win.on("close", (event) => {
     clearTimeout(saveTimer);
     saveWindowState();
-    // Close = hide to tray unless the owner turned the tray off. "Quit FRIDAY"
-    // (tray menu / Advanced) is still the explicit full exit.
+    // Close = full quit, unless the owner turned "Minimize to system tray" on (default off); then it hides to the
+    // tray. "Quit FRIDAY" (tray menu / Advanced) is the explicit full exit either way.
     if (!app.__fridayQuitting) {
       event.preventDefault();
       // A window that only shows the failure page has nothing to keep alive: closing it ends FRIDAY, so the next
@@ -15541,8 +15541,8 @@ app
         timeoutMs: 4000,
         readiness: false,
         run() {
-          // FRIDAY lives in the tray: closing the window only hides it, so there is
-          // always a visible way back in and one explicit way out.
+          // The tray icon is on screen while FRIDAY runs (open, pause the microphone, quit). Closing the window hides
+          // it only when the owner turned Minimize to system tray on; otherwise the X quits and the icon goes first.
           tray.init({
             iconPath: appIconPath(),
             log,

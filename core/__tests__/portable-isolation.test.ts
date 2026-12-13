@@ -80,7 +80,7 @@ describe("the portable EXE's own data", () => {
       portable: true,
       home,
       userData: path.join(home, "userData"),
-      root: path.join(home, "FRIDAY"),
+      root: path.join(home, "FRIDAY-AI-ASSISTANT"),
     });
     expect(app.paths["userData"]).toBe(plan.userData);
     expect(app.paths["sessionData"]).toBe(plan.userData);
@@ -98,9 +98,20 @@ describe("the portable EXE's own data", () => {
     };
     const plain = data.prepare(new FakeApp(), env);
     expect(env["FRIDAY_WORKSPACE_ROOT"]).toBeUndefined();
-    expect(plain.root).toBe(path.join(dir, data.HOME_NAME, "FRIDAY"));
+    expect(plain.root).toBe(path.join(dir, data.HOME_NAME, "FRIDAY-AI-ASSISTANT"));
     const chosen = data.prepare(new FakeApp(), { ...env, FRIDAY_PORTABLE_ROOT: own });
     expect(chosen.root).toBe(path.resolve(own));
+  });
+
+  it("keeps an existing FRIDAY folder beside the portable file so its data is never orphaned", () => {
+    const dir = temp();
+    const legacy = path.join(dir, data.HOME_NAME, "FRIDAY");
+    fs.mkdirSync(legacy, { recursive: true });
+    const env: Env = {
+      PORTABLE_EXECUTABLE_FILE: path.join(dir, "F.exe"),
+      PORTABLE_EXECUTABLE_DIR: dir,
+    };
+    expect(data.prepare(new FakeApp(), env).root).toBe(legacy);
   });
 
   it("an installed run changes nothing", () => {

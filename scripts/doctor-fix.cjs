@@ -2196,7 +2196,7 @@ async function runFixes(rows, ctxInput, depsInput) {
             row,
             "STILL BROKEN",
             text(outcome.reason),
-            "the FRIDAY folder is inside a synced folder (OneDrive, Dropbox, Google Drive): move it to a plain local folder such as C:\\FRIDAY, then start the build",
+            "the FRIDAY folder is inside a synced folder (OneDrive, Dropbox, Google Drive): move it to a plain local folder such as C:\\FRIDAY-AI-ASSISTANT or D:\\FRIDAY, then start the build",
           ),
         );
       } else if (failed && outcome.kind === "cfa") {

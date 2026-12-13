@@ -17,7 +17,8 @@
  * written (a read-only stick, Program Files), or the file sits inside a source checkout (the `release\` folder a build
  * writes, which the next build deletes), it is `%LOCALAPPDATA%\FRIDAY-Portable-Data` instead.
  * `FRIDAY_PORTABLE_DATA` names another folder. The FRIDAY folder is, in order: `FRIDAY_PORTABLE_ROOT`, the folder the
- * owner chose inside the portable app, then `<home>\FRIDAY`. `FRIDAY_WORKSPACE_ROOT` (the installed FRIDAY's and the
+ * owner chose inside the portable app, then an existing `<home>\FRIDAY` (kept so its data stays), else
+ * `<home>\FRIDAY-AI-ASSISTANT`. `FRIDAY_WORKSPACE_ROOT` (the installed FRIDAY's and the
  * build's variable) and the registry pointer of an installed copy are never used.
  *
  * Everything here is plain functions over `env`, `fs` and `path`, so a test drives it without Electron.
@@ -102,7 +103,13 @@ function prepare(app, env = process.env, fsImpl = fs) {
   // portable EXE's own override.
   delete env.FRIDAY_WORKSPACE_ROOT;
   const named = String(env.FRIDAY_PORTABLE_ROOT || "").trim();
-  const root = named ? path.resolve(named) : path.join(home, "FRIDAY");
+  // No checkout and no named folder: an existing <home>\FRIDAY keeps its data, otherwise the default name is used.
+  const legacy = path.join(home, "FRIDAY");
+  const root = named
+    ? path.resolve(named)
+    : fsImpl.existsSync(legacy)
+      ? legacy
+      : path.join(home, "FRIDAY-AI-ASSISTANT");
   try {
     fsImpl.mkdirSync(userData, { recursive: true });
     fsImpl.mkdirSync(root, { recursive: true });

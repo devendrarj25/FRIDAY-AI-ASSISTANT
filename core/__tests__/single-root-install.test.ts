@@ -2096,6 +2096,7 @@ function runNsh(disk: Disk, text: string): void {
         /\$\{FRIDAY_APP_DIR\}/g,
         disk.vars["PRODUCT_NAME"] === "FRIDAY Test" ? "TestApp" : "App",
       )
+      .replace(/\$\{FRIDAY_DEFAULT_ROOT_NAME\}/g, "FRIDAY-AI-ASSISTANT")
       .replace(/\$\{FRIDAY_APP_TAIL\}/g, disk.vars["PRODUCT_NAME"] === "FRIDAY Test" ? "-8" : "-4")
       // The free-space floors are read from the shipped script's own defines.
       .replace(
@@ -3334,8 +3335,8 @@ describe("customInit: the root comes from /D, then the CMD build, then the remem
       settle(d, "C:\\Users\\owner\\FRIDAY", ["notes.txt"]);
     });
     expect(aborted).toBe(false);
-    expect(disk.vars["FridayRoot"]).toBe("C:\\Users\\owner\\FRIDAY");
-    expect(disk.vars["INSTDIR"]).toBe("C:\\Users\\owner\\FRIDAY\\App");
+    expect(disk.vars["FridayRoot"]).toBe("C:\\Users\\owner\\FRIDAY-AI-ASSISTANT");
+    expect(disk.vars["INSTDIR"]).toBe("C:\\Users\\owner\\FRIDAY-AI-ASSISTANT\\App");
     expect(disk.boxes).toEqual([]);
   });
 
@@ -4431,7 +4432,7 @@ describe("an update with no WorkspacePath finds the folder from the program fold
         d.reg[`${INSTALL_KEY}\\InstallLocation`] = location;
       });
       expect(aborted, location).toBe(false);
-      expect(disk.vars["FridayRoot"], location).toBe("C:\\Users\\owner\\FRIDAY");
+      expect(disk.vars["FridayRoot"], location).toBe("C:\\Users\\owner\\FRIDAY-AI-ASSISTANT");
     }
   });
 
@@ -4455,7 +4456,7 @@ describe("an update with no WorkspacePath finds the folder from the program fold
     expect(pointer).toBeGreaterThan(-1);
     expect(init.indexOf("FridayRootFromInstallLocation")).toBeGreaterThan(pointer);
     expect(init.indexOf("FridayRootFromInstallLocation")).toBeLessThan(
-      init.indexOf('StrCpy $FridayRoot "$PROFILE\\FRIDAY"'),
+      init.indexOf('StrCpy $FridayRoot "$PROFILE\\${FRIDAY_DEFAULT_ROOT_NAME}"'),
     );
   });
 });
@@ -5401,7 +5402,7 @@ describe("Setup's first look at the folder: a drive root, an empty /D=, a moved 
       });
       expect(aborted, exedir).toBe(false);
       expect(disk.vars["FridayBuildRoot"], exedir).toBe("");
-      expect(disk.vars["FridayRoot"], exedir).toBe("C:\\Users\\owner\\FRIDAY");
+      expect(disk.vars["FridayRoot"], exedir).toBe("C:\\Users\\owner\\FRIDAY-AI-ASSISTANT");
       expect(disk.exit, exedir).toBe(0);
     }
     // A real build folder one level down is still found.
@@ -5469,7 +5470,7 @@ describe("Setup's first look at the folder: a drive root, an empty /D=, a moved 
     it("a silent Setup passes over it to the next source instead of building an empty home there", () => {
       const first = init({ cmdline: '"S.exe" /S' }, remembered);
       expect(first.aborted).toBe(false);
-      expect(first.disk.vars["FridayRoot"]).toBe("C:\\Users\\owner\\FRIDAY");
+      expect(first.disk.vars["FridayRoot"]).toBe("C:\\Users\\owner\\FRIDAY-AI-ASSISTANT");
       expect(first.disk.details?.join("\n")).toContain(`missing:\n  ${gone}`);
       // The program folder electron-builder remembers is the next source when it is really there.
       const next = init({ cmdline: '"S.exe" /S' }, (d) => {
@@ -5495,7 +5496,7 @@ describe("Setup's first look at the folder: a drive root, an empty /D=, a moved 
         d.reg[`${INSTALL_KEY}\\InstallLocation`] = `${gone}\\App`;
       });
       expect(aborted).toBe(false);
-      expect(disk.vars["FridayRoot"]).toBe("C:\\Users\\owner\\FRIDAY");
+      expect(disk.vars["FridayRoot"]).toBe("C:\\Users\\owner\\FRIDAY-AI-ASSISTANT");
     });
 
     it("a folder on a drive that is not there is not 'gone': the folder checks refuse it by name", () => {

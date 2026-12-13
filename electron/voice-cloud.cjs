@@ -1,7 +1,7 @@
 /**
  * Cloud speech requests (Sarvam and Azure Speech), made in the main process so a key never reaches the renderer.
  *
- * Request shapes follow the providers' own pages, read on 2026-11-07:
+ * Request shapes follow the providers' own pages, read on 2026-11-07, model ids, speakers and pricing re-read on 2026-12-13:
  *   Sarvam text to speech   POST https://api.sarvam.ai/text-to-speech, header `api-subscription-key`, JSON
  *                           { text, language_code, speaker?, model?, speech_sample_rate? } -> { audios: [base64 WAV] }
  *   Sarvam speech to text   POST https://api.sarvam.ai/speech-to-text, multipart { file, model?, mode?, language_code? }
@@ -54,31 +54,81 @@ const escapeXml = (text) =>
   );
 
 /**
- * Speakers whose gender the provider's page states (bulbul:v2). The v3 and v4-flash pages list names without
- * saying which are female, so a voice that must be female uses a v2 name. Anushka is the default.
+ * Bulbul v3 speaker names, from Sarvam's text-to-speech reference (docs.sarvam.ai, fetched 2026-12-13: 37 names, default
+ * shubh; v4-flash uses name_language_style personas). That page and the model page state NO gender, so the female and
+ * male split below is UNVERIFIED (it was carried over from an earlier source that could not be re-fetched). Priya is
+ * the default as the owner wants a female voice; listen and change it. bulbul:v2 is not on Sarvam's current pages, so
+ * its old names are retired and map to the default. REST sample rates 8000 to 48000 (default 22050), pace 0.5 to 2.0.
  */
-const SARVAM_V2_FEMALE = ["anushka", "manisha", "vidya", "arya"];
-const SARVAM_V2_MALE = ["abhilash", "karun", "hitesh"];
-const SARVAM_DEFAULT_SPEAKER = "anushka";
+const SARVAM_V3_FEMALE = [
+  "ritu",
+  "priya",
+  "neha",
+  "pooja",
+  "simran",
+  "kavya",
+  "ishita",
+  "shreya",
+  "roopa",
+  "tanya",
+  "shruti",
+  "suhani",
+  "kavitha",
+  "rupali",
+];
+const SARVAM_V3_MALE = [
+  "shubh",
+  "aditya",
+  "rahul",
+  "rohan",
+  "amit",
+  "dev",
+  "ratan",
+  "varun",
+  "manan",
+  "sumit",
+  "kabir",
+  "aayan",
+  "ashutosh",
+  "advait",
+  "anand",
+  "tarun",
+  "sunny",
+  "mani",
+  "gokul",
+  "vijay",
+  "mohit",
+  "rehan",
+  "soham",
+];
+const SARVAM_RETIRED_V2_SPEAKERS = [
+  "anushka",
+  "manisha",
+  "vidya",
+  "arya",
+  "abhilash",
+  "karun",
+  "hitesh",
+];
+const SARVAM_DEFAULT_SPEAKER = "priya";
 
 function sarvamModelFor(speaker) {
-  if (SARVAM_V2_FEMALE.includes(speaker) || SARVAM_V2_MALE.includes(speaker)) return "bulbul:v2";
   // A v4 flash persona is name_lang_style: the language part is two letters (hi) or a mix such as enhi.
   return /^[a-z]+_[a-z]{2,5}_[a-z]+$/.test(speaker) ? "bulbul:v4-flash" : "bulbul:v3";
 }
 
 function buildSarvamTts({ text, language, speaker, model, rate, pace }) {
-  const voice = speaker || SARVAM_DEFAULT_SPEAKER;
+  const voice =
+    !speaker || SARVAM_RETIRED_V2_SPEAKERS.includes(speaker) ? SARVAM_DEFAULT_SPEAKER : speaker;
   const chosen = model || sarvamModelFor(voice);
   const body = {
     text,
     language_code: language,
     model: chosen,
-    // 22050 Hz is the provider's default; the higher rates are listed for v3 and v4-flash.
-    speech_sample_rate: rate ?? (chosen === "bulbul:v2" ? 22050 : 24000),
+    speech_sample_rate: rate ?? 24000,
     speaker: voice,
   };
-  // Pace is 0.5 to 2.0 on v3 and v4-flash and 0.3 to 3.0 on v2; 1.0 is left to the provider's default.
+  // Pace is 0.5 to 2.0 (provider page, 2026-12-13); 1.0 is left to the provider's default.
   if (typeof pace === "number" && Number.isFinite(pace) && Math.abs(pace - 1) > 0.01) {
     body.pace = Math.min(2, Math.max(0.5, Math.round(pace * 100) / 100));
   }
@@ -263,8 +313,7 @@ function createVoiceCloud({
       const speaker = request.speaker ? String(request.speaker) : "";
       if (speaker && !/^[a-z0-9_]{2,40}$/.test(speaker))
         return { ok: false, error: "that voice name is not valid" };
-      const limit =
-        sarvamModelFor(speaker || SARVAM_DEFAULT_SPEAKER) === "bulbul:v2" ? 1500 : MAX_TEXT;
+      const limit = MAX_TEXT;
       if (text.length > limit)
         return { ok: false, error: `that voice speaks at most ${limit} characters at a time` };
       const pace = Number(request.pace);
@@ -361,7 +410,9 @@ module.exports = {
   guardedStreamSend,
   buildSarvamTts,
   sarvamModelFor,
-  SARVAM_V2_FEMALE,
+  SARVAM_V3_FEMALE,
+  SARVAM_V3_MALE,
+  SARVAM_RETIRED_V2_SPEAKERS,
   parseSarvamTts,
   buildAzureTts,
   parseSarvamStt,

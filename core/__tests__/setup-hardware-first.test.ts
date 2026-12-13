@@ -391,10 +391,14 @@ describe("speech sizes and packages come from the same plan the Doctor reads", (
     const mediumGpu = jobs.find((j: { id: string }) => j.id === "stt-medium");
     expect(mediumGpu.optional).toBe(true);
     expect(mediumGpu.skipReason).toMatch(/^not in this PC's voice plan/);
-    // small stays beside the GPU-sized ear as the CPU companion, a kept extra whose failure is a note
+    // small stays beside the GPU-sized ear as the CPU companion in the plan, but setup fetches only the size Auto picks:
+    // the spare is named with that reason, and FRIDAY_PREFETCH_STT_FALLBACKS=1 fetches it
     const smallGpu = jobs.find((j: { id: string }) => j.id === "stt-small");
     expect(smallGpu.optional).toBe(true);
-    expect(smallGpu.skipReason).toBeUndefined();
+    expect(smallGpu.skipReason).toMatch(
+      /Auto picks on this PC is large-v3-turbo; small is a spare/,
+    );
+    expect(smallGpu.skipReason).toMatch(/FRIDAY_PREFETCH_STT_FALLBACKS=1/);
     const cpu = voice.voiceInstallPlan(dir, probe(16, 10), {
       exists: () => false,
       statfs: () => ({ bavail: 500 * 1024 ** 2, bsize: 1024 }),

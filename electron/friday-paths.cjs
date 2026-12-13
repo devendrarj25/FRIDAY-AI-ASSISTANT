@@ -880,7 +880,7 @@ function checkoutGuard(dir) {
   return {
     checkout: true,
     message:
-      "This FRIDAY folder is the source checkout. Choose a separate folder such as D:\\FRIDAY or %USERPROFILE%\\FRIDAY. Copy my data copies, checks, and switches. The checkout is not deleted.",
+      "This FRIDAY folder is the source checkout. Choose a separate folder such as D:\\FRIDAY-AI-ASSISTANT or %USERPROFILE%\\FRIDAY-AI-ASSISTANT. Copy my data copies, checks, and switches. The checkout is not deleted.",
   };
 }
 

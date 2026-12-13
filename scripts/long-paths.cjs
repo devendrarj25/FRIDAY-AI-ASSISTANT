@@ -48,7 +48,7 @@ function assess({ state, root }) {
   return {
     ok: false,
     note: `long paths are off and the FRIDAY folder is ${length} characters deep, so a package with a deep path can fail to install`,
-    fix: 'Move the FRIDAY folder somewhere shorter (for example C:\\FRIDAY), or in an administrator PowerShell run: New-ItemProperty -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\FileSystem" -Name LongPathsEnabled -Value 1 -PropertyType DWORD -Force',
+    fix: 'Move the FRIDAY folder somewhere shorter (for example C:\\FRIDAY-AI-ASSISTANT or D:\\FRIDAY), or in an administrator PowerShell run: New-ItemProperty -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\FileSystem" -Name LongPathsEnabled -Value 1 -PropertyType DWORD -Force',
   };
 }
 

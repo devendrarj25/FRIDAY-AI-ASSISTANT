@@ -578,8 +578,11 @@ describe("the plan decides the extra speech sizes and English streaming speech",
     ]);
     const jobs = plan({}, { plan: voice });
     expect(find(jobs, "stt-small").skipReason).toBeUndefined();
-    expect(find(jobs, "stt-tiny")).toMatchObject({ optional: true });
-    expect(find(jobs, "stt-tiny").skipReason).toBeUndefined();
+    // the lite spare is the plan's, but setup fetches only the Auto size unless the owner opts in
+    expect(find(jobs, "stt-tiny")).toMatchObject({ optional: true, skippedByPlan: true });
+    expect(find(jobs, "stt-tiny").skipReason).toMatch(/Auto picks on this PC is small/);
+    const spares = plan({ FRIDAY_PREFETCH_STT_FALLBACKS: "1" }, { plan: voice });
+    expect(find(spares, "stt-tiny").skipReason).toBeUndefined();
     expect(find(jobs, "stt-base").skipReason).toMatch(/not in this PC's voice plan/);
     expect(find(jobs, "stt-base").skipReason).toMatch(/small/);
   });
@@ -593,8 +596,11 @@ describe("the plan decides the extra speech sizes and English streaming speech",
       "moonshine-en",
     ]);
     const jobs = plan({}, { plan: voice });
-    expect(find(jobs, "stt-small").skipReason).toBeUndefined();
-    expect(find(jobs, "stt-small")).toMatchObject({ optional: true });
+    expect(find(jobs, "stt-large-v3-turbo")?.skipReason).toBeUndefined();
+    expect(find(jobs, "stt-small")).toMatchObject({ optional: true, skippedByPlan: true });
+    expect(find(jobs, "stt-small").skipReason).toMatch(/Auto picks on this PC is large-v3-turbo/);
+    const spares = plan({ FRIDAY_PREFETCH_STT_FALLBACKS: "1" }, { plan: voice });
+    expect(find(spares, "stt-small").skipReason).toBeUndefined();
     for (const id of ["stt-base", "stt-medium"]) {
       expect(find(jobs, id).skipReason, id).toMatch(/not in this PC's voice plan/);
     }
@@ -615,6 +621,29 @@ describe("the plan decides the extra speech sizes and English streaming speech",
     const jobs = plan({}, { plan: voice });
     expect(find(jobs, "stt-tiny").skipReason).toBeTruthy();
     expect(find(jobs, "stt-small").skipReason).toBeUndefined();
+  });
+
+  it("setup fetches exactly the size Auto picks, for a low-RAM CPU PC, a 6 GB GPU and a 12 GB GPU", () => {
+    const gpu = (vram: number) => {
+      const p = probe(16, 12, true);
+      p.gpu.vramGb = vram;
+      p.gpu.vramFreeGb = vram - 1;
+      return p;
+    };
+    const fixtures = [
+      { name: "low RAM CPU", p: probe(4, 2) },
+      { name: "6 GB GPU", p: gpu(6) },
+      { name: "12 GB GPU", p: gpu(12) },
+    ];
+    for (const { name, p } of fixtures) {
+      const voice = voicePlan(p);
+      const auto = prefetch.autoSttSize(voice);
+      expect(auto, name).toBe(weights.budgetForProbe(p).sttSize);
+      const fetched = plan({}, { plan: voice })
+        .filter((job) => job.kind === "stt" && !job.skipReason)
+        .map((job) => job.id);
+      expect(fetched, name).toEqual([`stt-${auto}`]);
+    }
   });
 
   it("without a plan nothing is decided here: the lists stay as they were", () => {

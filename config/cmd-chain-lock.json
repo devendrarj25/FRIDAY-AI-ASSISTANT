@@ -11,10 +11,10 @@
     "scripts/electron-pack.cjs": "2aabd453d695ded353ce46ec54a8c536b9198f2e68e45575806eae5aeb44209b",
     "scripts/ensure-electron.cjs": "1cc0ac663f8d0629c7895e5faa80be93f5a90a07e504a1164201163dfe6c85e6",
     "scripts/live-console.cjs": "b5083c3318071c3225f825d3a8a465783e1af8fa0cdbd48b910a518605e5b8c8",
-    "scripts/prefetch-models.cjs": "5d4c0d22b90038bb838d1c6fedf5d421fd128a353305d21c8b3a1fb23bfa4906",
+    "scripts/prefetch-models.cjs": "d51bfa0e8b2f75ca260fde8c7044d70eedc06b71b835c0369808006c50405662",
     "scripts/prefetch-toolkit.cjs": "17b5c7bdb231c00273d5284d401804c7b8fd73bfb6dd5f45999bd48ecd5739cc",
     "scripts/setup-python.cjs": "ae94d046c1250c7c6c823bf73d671798c141c0d0f42eb8e2466355725af0c7dd",
-    "scripts/setup-windows.ps1": "5c1f5c84a51d8590d85e1e57cdf7da5e4e90c21f5ddbdfd31908d9b9d5157555",
+    "scripts/setup-windows.ps1": "30993d234b98739968a224fca06b63ef8ca56f831fbe1c340d42a0c4f0ee5538",
     "scripts/stage-toolchain.cjs": "d99e0913020711b6bb7f962fbf81378ef5e104323812bd96739a4235e97c3746",
     "scripts/verify-build.cjs": "162e57236c6a1274da7cae8fa4a0a5648df73a6130703b842e1bbea435771ae5"
   }

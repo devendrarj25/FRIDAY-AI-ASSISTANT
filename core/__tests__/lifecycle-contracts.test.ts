@@ -335,6 +335,20 @@ describe("clean exit contracts (source level; the real Windows behaviour is unve
     );
   });
 
+  it("a stored tray true is honoured, a missing value is off, and the X quit hides the tray first", () => {
+    const m = main();
+    const fn = m.slice(
+      m.indexOf("function ownerPrefToggle("),
+      m.indexOf("function ownerPrefField("),
+    );
+    expect(fn).toContain('typeof value === "boolean" ? value : fallback');
+    expect(m).toContain(
+      'if (closeToTray) life.hideToBackground();\n        else void life.requestShutdown("window-close");',
+    );
+    expect(m).toMatch(/lifeSteps\.concealAll = [\s\S]{0,200}tray\.destroy\(\)/);
+    expect(m).toMatch(/launchMinimized", false\) &&\s+ownerPrefToggle\("tray", false\)/);
+  });
+
   it("the harness spawns away from the checkout and waits for the child to be gone", () => {
     expect(read("scripts/verify-boot.cjs")).toContain("cwd: os.tmpdir()");
     expect(read("scripts/readiness-test.cjs")).toContain("cwd: os.tmpdir()");

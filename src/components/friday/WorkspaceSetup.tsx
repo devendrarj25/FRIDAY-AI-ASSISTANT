@@ -120,7 +120,7 @@ export function WorkspaceSetup({ onDone }: { onDone?: (root: string) => void }) 
               value={path}
               onChange={(e) => setPath(e.target.value)}
               className="bg-surface font-mono text-xs"
-              placeholder="D:\FRIDAY"
+              placeholder="D:\FRIDAY-AI-ASSISTANT"
               disabled={busy}
             />
             <Button variant="outline" size="sm" onClick={browse} className="shrink-0">

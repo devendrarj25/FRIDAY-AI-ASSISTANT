@@ -223,7 +223,7 @@ const PROBES = Object.freeze([
     id: "win-long-paths",
     feature: "Deep folders and long file names",
     settingsId: "",
-    fix: "Optional: Windows long paths are off. Keep the FRIDAY folder near the drive root (for example C:\\FRIDAY)",
+    fix: "Optional: Windows long paths are off. Keep the FRIDAY folder near the drive root (for example C:\\FRIDAY-AI-ASSISTANT or D:\\FRIDAY)",
     read: async ({ run }) => {
       const value = dword(
         await regValue(

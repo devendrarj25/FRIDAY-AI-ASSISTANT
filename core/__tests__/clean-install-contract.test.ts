@@ -230,7 +230,9 @@ describe("node toolchain version set", () => {
     expect(installer).toContain("!macro customInit");
     // Silent installs and upgrades never see the folder page: customInit must
     // establish the same one-root layout on its own.
-    expect(installer).toContain('StrCpy $FridayRoot "$PROFILE\\FRIDAY"');
+    expect(installer).toContain('StrCpy $FridayRoot "$PROFILE\\${FRIDAY_DEFAULT_ROOT_NAME}"');
+    expect(installer).toContain('!define FRIDAY_DEFAULT_ROOT_NAME "FRIDAY-AI-ASSISTANT"');
+    expect(installer).not.toContain('StrCpy $FridayRoot "$PROFILE\\FRIDAY"');
     expect(installer).toContain('StrCpy $INSTDIR "$FridayRoot\\${FRIDAY_APP_DIR}"');
   });
 

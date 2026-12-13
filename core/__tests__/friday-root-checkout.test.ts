@@ -252,6 +252,43 @@ describe("the folder the setup CMD runs in as the FRIDAY home", () => {
     expect(api.isUsableHome(folder())).toBe(true);
   });
 
+  it("judges a CMD folder by its place and never by its name", () => {
+    const saved = {
+      pf: process.env["ProgramFiles"],
+      sr: process.env["SystemRoot"],
+    };
+    process.env["ProgramFiles"] = "C:\\Program Files";
+    process.env["SystemRoot"] = "C:\\Windows";
+    try {
+      const ok = [
+        "FRIDAY",
+        "FRIDAY-AI-ASSISTANT",
+        "my friday",
+        "X",
+        "\u092b\u094d\u0930\u093e\u0907\u0921\u0947",
+        "a\\b\\c\\d\\e",
+      ];
+      for (const name of ok) {
+        const dir = path.join(folder(), name);
+        mkdirSync(dir, { recursive: true });
+        expect(api.isUsableHome(dir), name).toBe(true);
+      }
+      // A parent called Windows or Program Files below another folder is a normal place; only the drive-level ones are not.
+      const nested = path.join(folder(), "Windows", "Program Files", "my friday");
+      mkdirSync(nested, { recursive: true });
+      expect(api.isUsableHome(nested)).toBe(true);
+      expect(api.isUsableHome("C:\\Windows\\friday")).toBe(false);
+      expect(api.isUsableHome("c:\\program files\\x")).toBe(false);
+      expect(api.isUsableHome("D:\\")).toBe(false);
+      expect(api.isUsableHome("\\\\server\\share\\FRIDAY")).toBe(false);
+    } finally {
+      if (saved.pf === undefined) delete process.env["ProgramFiles"];
+      else process.env["ProgramFiles"] = saved.pf;
+      if (saved.sr === undefined) delete process.env["SystemRoot"];
+      else process.env["SystemRoot"] = saved.sr;
+    }
+  });
+
   it("leaves no registry pointer behind on a hosted runner", () => {
     const src = readFileSync(path.resolve(__dirname, "../../scripts/friday-root.cjs"), "utf8");
     const fn = src.slice(
