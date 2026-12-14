@@ -78,7 +78,7 @@ pypdfium2>=5.15.2
 pymicro-wakeword>=2.5.0
 # Text front end for Hinglish speech (no pip package exists for Lekhani; it is a data and rules asset).
 # indic-transliteration: Devanagari <-> ITRANS, IAST, ISO, Harvard-Kyoto (MIT, pure Python). indic-num2words: digits to Hindi words (Apache-2.0).
-indic-transliteration>=2.3.108
+indic-transliteration>=2.3.110
 indic-num2words>=1.3.2  # import: num_to_words
 # Shaping for Devanagari and Arabic text in PDFs made by doc_writer (optional: without it those scripts stay a '?').
 uharfbuzz>=0.57.0
