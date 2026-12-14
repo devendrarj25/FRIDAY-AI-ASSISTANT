@@ -118,7 +118,8 @@ describe("the line of the This PC block is confirmed on every path", () => {
   it("a fresh measurement and an unrecorded one go through confirmLine, like a recorded one", () => {
     expect(prefetchSource).toContain("return confirmLine(facts, options);");
     expect(prefetchSource).toContain("return confirmLine(await fresh(root), options);");
-    expect(prefetchSource).toContain("confirmLine((await retryProbeGroups(");
+    // a recorded measurement forgets the stored verdict of the line first, then confirms it like the others
+    expect(prefetchSource).toMatch(/confirmLine\(\s*forgetLine\(\(await retryProbeGroups\(/);
   });
   it("a measurement that already knows the line is left as it is", async () => {
     const facts = { network: { online: true } };

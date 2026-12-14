@@ -31,6 +31,12 @@ if (-not $env:npm_config_progress) { $env:npm_config_progress = 'false' }
 if (-not $env:PIP_PROGRESS_BAR) { $env:PIP_PROGRESS_BAR = 'off' }
 # Only npm's errors are printed: its deprecation notices name packages inside electron-builder that FRIDAY cannot change.
 if (-not $env:npm_config_loglevel) { $env:npm_config_loglevel = 'error' }
+# package-lock.json carries the integrity of every tarball, so one npm already holds in its cache is not asked for again; npm waits
+# 10 s before its first retry of a failed fetch, so it waits 1 s and tries once more (npm never retries a name that does not resolve:
+# the download steps wait for the name first, scripts\net-env.cjs --wait).
+if (-not $env:npm_config_prefer_offline) { $env:npm_config_prefer_offline = 'true' }
+if (-not $env:npm_config_fetch_retries) { $env:npm_config_fetch_retries = '4' }
+if (-not $env:npm_config_fetch_retry_mintimeout) { $env:npm_config_fetch_retry_mintimeout = '1000' }
 # Behind a company proxy that re-signs HTTPS, the certificate it uses is in the Windows store, not in Node.js's own list:
 # Node.js (the build scripts) is told to read the Windows store, unless the user has chosen. Node.js reads it at start.
 if (-not $env:NODE_USE_SYSTEM_CA) { $env:NODE_USE_SYSTEM_CA = '1' }
@@ -133,6 +139,22 @@ function Get-PacProxyEnv([string]$Override) {
   } catch { return $none }
 }
 
+# Does the proxy accept a connection (2.5 s)? A proxy setting left over from another network (an office, a home router) is
+# still switched on in Windows after the PC moves to a phone hotspot, and exporting it as HTTPS_PROXY makes every download
+# fail although the line itself works. A refused, silent or unresolvable proxy is not used; a proxy URL that cannot be read
+# keeps the old behaviour.
+function Test-ProxyAnswers([string]$Url) {
+  try {
+    $uri = [uri]$Url
+    $port = if ($uri.Port -gt 0) { $uri.Port } else { 80 }
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+      $pending = $client.BeginConnect($uri.Host, $port, $null, $null)
+      return ($pending.AsyncWaitHandle.WaitOne(2500, $false) -and $client.Connected)
+    } finally { $client.Close() }
+  } catch { return $true }
+}
+
 # A proxy the user already exported always wins. Otherwise the one in Windows (Settings, Network, Proxy) is exported for
 # this setup and the tools it starts; a PAC script or WPAD alone (no fixed ProxyServer) is resolved through the Windows proxy for the registry.
 function Set-ProxyEnvFromWindows {
@@ -149,6 +171,10 @@ function Set-ProxyEnvFromWindows {
       $found = Get-PacProxyEnv ([string]$settings.ProxyOverride)
     }
     if (-not $found.Https) { return }
+    if (-not (Test-ProxyAnswers $found.Https)) {
+      foreach ($part in (Format-Wrapped '[FRIDAY] ' "the web proxy in the Windows settings ($($found.Https -replace '://[^/@]*@', '://')) does not answer, so downloads go direct (a proxy left over from another network); set HTTPS_PROXY yourself to use it anyway" (Get-LineWidth))) { Write-Host $part -ForegroundColor Yellow }
+      return
+    }
     $env:HTTPS_PROXY = $found.Https
     if (-not $env:NO_PROXY -and -not $env:no_proxy) { $env:NO_PROXY = $found.NoProxy }
     foreach ($part in (Format-Wrapped '[FRIDAY] ' "web proxy from the Windows settings: $($found.Https -replace '://[^/@]*@', '://') (set HTTPS_PROXY yourself to use another)" (Get-LineWidth))) { Write-Host $part -ForegroundColor DarkGray }
@@ -657,21 +683,34 @@ function Get-PcFacts {
   try { $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { }
   $reachable = $false
   $reachError = ''
-  # Any HTTP answer (403, 405, a challenge page) means the host answered; a first TLS handshake can take longer than 10 s,
-  # so a failed first try is made again with 20 s, and a real failure keeps the true exception text.
-  foreach ($limit in 10, 20) {
-    try { Invoke-WebRequest -Uri 'https://nodejs.org/' -Method Head -UseBasicParsing -TimeoutSec $limit | Out-Null; $reachable = $true; break }
-    catch {
-      if ($_.Exception.Response) { $reachable = $true; break }
-      $reachError = "$($_.Exception.Message)" -replace '[^\x20-\x7e]', '?'
+  $nameFailed = $false
+  # A name that does not resolve (DNS) is a resolver that is waking up (a phone hotspot, a Wi-Fi switch, a cached "not found")
+  # far more often than an offline PC, so a round that failed only on names is made again after 3 s and after 8 s; any other
+  # failure (a timeout, a blocked host) is a single round.
+  foreach ($pause in 0, 3, 8) {
+    if ($pause -gt 0) { Start-Sleep -Seconds $pause }
+    $nameFailed = $false
+    # Any HTTP answer (403, 405, a challenge page) means the host answered; a first TLS handshake can take longer than 10 s,
+    # so a failed first try is made again with 20 s, and a real failure keeps the true exception text.
+    foreach ($limit in 10, 20) {
+      try { Invoke-WebRequest -Uri 'https://nodejs.org/' -Method Head -UseBasicParsing -TimeoutSec $limit | Out-Null; $reachable = $true; break }
+      catch {
+        if ($_.Exception.Response) { $reachable = $true; break }
+        $reachError = "$($_.Exception.Message)" -replace '[^\x20-\x7e]', '?'
+        if ($reachError -match 'could not be resolved|No such host|name resolution|Name or service not known') { $nameFailed = $true }
+      }
     }
-  }
-  # One blocked host is not an offline PC: the other hosts setup needs are asked before the PC is called offline.
-  if (-not $reachable) {
-    foreach ($other in 'https://github.com/', 'https://pypi.org/', 'https://registry.npmjs.org/') {
-      try { Invoke-WebRequest -Uri $other -Method Head -UseBasicParsing -TimeoutSec 10 | Out-Null; $reachable = $true; break }
-      catch { if ($_.Exception.Response) { $reachable = $true; break } }
+    # One blocked host is not an offline PC: the other hosts setup needs are asked before the PC is called offline.
+    if (-not $reachable) {
+      foreach ($other in 'https://github.com/', 'https://pypi.org/', 'https://registry.npmjs.org/') {
+        try { Invoke-WebRequest -Uri $other -Method Head -UseBasicParsing -TimeoutSec 10 | Out-Null; $reachable = $true; break }
+        catch {
+          if ($_.Exception.Response) { $reachable = $true; break }
+          if ("$($_.Exception.Message)" -notmatch 'could not be resolved|No such host|name resolution|Name or service not known') { $nameFailed = $false }
+        }
+      }
     }
+    if ($reachable -or -not $nameFailed) { break }
   }
   $temp = [IO.Path]::GetTempPath()
   $same = $false
@@ -687,6 +726,7 @@ function Get-PcFacts {
     IsAdmin = $admin
     NodeReachable = $reachable
     NodeReachError = $reachError
+    NodeNameError = ($nameFailed -and -not $reachable)
   }
 }
 
@@ -754,7 +794,11 @@ function Test-PcPreflight([hashtable]$Facts = $null) {
   }
   if (-not $Facts.NodeReachable) {
     $why = if ($Facts.NodeReachError) { " ($($Facts.NodeReachError))" } else { '' }
-    Write-Notice "nodejs.org, github.com, pypi.org and registry.npmjs.org did not answer$why." 'Setup tries the mirrors listed in config\toolchain-manifest.json; if downloads fail, check the network, VPN or proxy.'
+    if ($Facts.NodeNameError) {
+      Write-Notice "nodejs.org, github.com, pypi.org and registry.npmjs.org did not answer$why." 'Their names did not resolve (DNS), which a phone hotspot or a network that just changed often fixes within a minute. Setup waits for the name before each download; if it keeps failing, set the adapter DNS to 1.1.1.1 and 8.8.8.8.'
+    } else {
+      Write-Notice "nodejs.org, github.com, pypi.org and registry.npmjs.org did not answer$why." 'Setup tries the mirrors listed in config\toolchain-manifest.json; if downloads fail, check the network, VPN or proxy.'
+    }
   }
   if (-not $ToolchainOnly) {
     Write-Step ("PC check: Windows build {0}, {1} GB free on the FRIDAY drive" -f $Facts.Build, $free)
@@ -3488,8 +3532,17 @@ try {
       foreach ($registry in @('', 'https://registry.npmjs.org/', 'https://registry.npmmirror.com/')) {
         $registryArgs = @()
         if ($registry) { $registryArgs = @('--registry', $registry) }
+        # npm does not retry a name that does not resolve, so the registry's name is waited for first (a minute at most, the
+        # DNS cache flushed once); exit 3 means only IPv4 answers, and npm then runs with IPv4 first. It never stops setup.
+        $registryHost = if ($registry) { ([Uri]$registry).Host } else { 'registry.npmjs.org' }
+        & node.exe scripts\net-env.cjs --wait $registryHost
+        $ipv4First = ($LASTEXITCODE -eq 3)
+        $savedNodeOptions = $env:NODE_OPTIONS
+        if ($ipv4First -and "$env:NODE_OPTIONS" -notmatch 'dns-result-order') { $env:NODE_OPTIONS = ("$env:NODE_OPTIONS --dns-result-order=ipv4first").Trim() }
         & node.exe scripts\with-activity.cjs --label 'npm ci' --limit npm-ci --watch node_modules -- npm.cmd ci --no-audit --no-fund @registryArgs
-        if ($LASTEXITCODE -eq 0) { break }
+        $npmExit = $LASTEXITCODE
+        $env:NODE_OPTIONS = $savedNodeOptions
+        if ($npmExit -eq 0) { break }
         # Ctrl+C ends setup here: the next registry is not tried.
         Assert-NotInterrupted
         # A locked file fails the same way on every registry: it is named and the other registries are not tried.

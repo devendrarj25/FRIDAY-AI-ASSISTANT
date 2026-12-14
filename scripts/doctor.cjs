@@ -1080,7 +1080,7 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
         : now.rows;
     },
     isInterrupted: interrupted,
-    reach: (hosts) => probes.reachSync(hosts),
+    reach: (hosts) => probes.reachSync(hosts, { settle: [4000, 10000] }),
     ...(deps.engineDeps || {}),
   };
   let ledger = null;

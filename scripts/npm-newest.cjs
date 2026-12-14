@@ -298,12 +298,19 @@ async function refreshLock(root, { env = process.env, ...deps } = {}) {
   if (item && item.version === before && (item.state === "verified" || item.state === "failed")) {
     const age = now - Date.parse(item.at || item.checkedAt || "");
     const fresh = Number.isFinite(age) && age >= 0;
+    // A failure that was a name not resolving is a resolver waking up, not a verdict on the registry: it is asked again.
+    const dnsFailure =
+      item.state === "failed" &&
+      /ENOTFOUND|EAI_AGAIN|EAI_NODATA|getaddrinfo|could not be resolved/i.test(
+        String(item.reason || ""),
+      );
     // An answer is reused by the same run, by a verified one within six hours, and by a FAILED one within ten minutes
     // whatever the run id: setup and the build, minutes apart, then agree on what the registry said.
     if (
-      sameRun ||
-      (item.state === "verified" && fresh && age < WINDOW_MS) ||
-      (item.state === "failed" && fresh && age < FAILED_WINDOW_MS)
+      !dnsFailure &&
+      (sameRun ||
+        (item.state === "verified" && fresh && age < WINDOW_MS) ||
+        (item.state === "failed" && fresh && age < FAILED_WINDOW_MS))
     ) {
       return { action: "reuse", cached: true, behind: [] };
     }

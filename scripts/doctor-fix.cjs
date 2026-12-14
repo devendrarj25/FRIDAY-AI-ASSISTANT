@@ -284,7 +284,7 @@ function commonSkip(def, ctx, rows) {
       // What made the run offline is named when it is known: no answer from the hosts, or the FRIDAY_OFFLINE switch.
       const by =
         ctx.offlineBy === "reach"
-          ? ` (no answer from ${REACH_HOSTS.slice(0, -1).join(", ")} or ${REACH_HOSTS[REACH_HOSTS.length - 1]})`
+          ? ` (no answer from ${REACH_HOSTS.slice(0, -1).join(", ")} or ${REACH_HOSTS[REACH_HOSTS.length - 1]}${ctx.offlineCause ? `: ${ctx.offlineCause}` : ""})`
           : ctx.offlineBy === "switch"
             ? " (FRIDAY_OFFLINE=1)"
             : "";
@@ -1992,12 +1992,19 @@ function isNetworkFailure(reason) {
 
 /** True only when every probed host is "down" (an unchecked host is never read as offline). */
 function allHostsDown(reach, hosts = REACH_HOSTS) {
-  if (typeof reach !== "function") return false;
+  return reachVerdict(reach, hosts).down;
+}
+
+/** `{ down, cause }`: every probed host is down, and the first reason a host gave ("ENOTFOUND", "timed out"), so the line can name it. */
+function reachVerdict(reach, hosts = REACH_HOSTS) {
+  if (typeof reach !== "function") return { down: false, cause: "" };
   try {
     const answer = reach([...hosts]) || {};
-    return hosts.every((host) => answer[host] && answer[host].state === "down");
+    const down = hosts.every((host) => answer[host] && answer[host].state === "down");
+    const first = down ? hosts.map((host) => answer[host]).find((one) => text(one.error)) : null;
+    return { down, cause: first ? text(first.error) : "" };
   } catch {
-    return false;
+    return { down: false, cause: "" };
   }
 }
 
@@ -2049,11 +2056,13 @@ function rungEvidence(notices, row, since) {
 
 async function runFixes(rows, ctxInput, depsInput) {
   const ctx = normalizeCtx(ctxInput);
-  if (!ctx.offline && depsInput && allHostsDown(depsInput.reach)) {
+  const verdict = !ctx.offline && depsInput ? reachVerdict(depsInput.reach) : { down: false };
+  if (verdict.down) {
     ctx.offline = true;
     ctx.offlineBy = "reach";
+    ctx.offlineCause = verdict.cause;
     (depsInput.log || ((line) => console.log(line)))(
-      "no connection: downloads wait, local repairs still run",
+      `no connection: downloads wait, local repairs still run${verdict.cause ? ` (${verdict.cause})` : ""}`,
     );
   }
   const deps = normalizeDeps(depsInput, ctx);

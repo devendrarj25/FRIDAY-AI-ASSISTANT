@@ -6030,7 +6030,9 @@ function phaseStamps(
       // The run tally is written for every phase, pass or fail (the closing table of `npm run setup` reads it).
       tallyPhase(root, name, list, { now, env });
       recordLedgerRows(root, name, list, { now });
-      if (!list.every((row) => row && row.ok)) {
+      // A pull that waits for a better moment (the line was down, a metered line, the battery) is not verified: the
+      // next run must try it, not print "verified N min ago" over it.
+      if (!list.every((row) => row && row.ok) || list.some((row) => row.deferred)) {
         stamp.clear(name, { root });
         return false;
       }
@@ -8279,7 +8281,10 @@ async function measureThisPc(root, options = {}) {
     if (await nvidiaMovedUnderRecord(recorded, options)) recorded = null;
   }
   if (recorded)
-    return confirmLine((await retryProbeGroups(root, env, recorded, options)).facts, options);
+    return confirmLine(
+      forgetLine((await retryProbeGroups(root, env, recorded, options)).facts, options),
+      options,
+    );
   // A measurement that just failed is not repeated by every reader: it waits out the cool-down.
   if (!remeasure) {
     try {
@@ -8317,18 +8322,57 @@ async function measureThisPc(root, options = {}) {
  */
 async function confirmLine(facts, options = {}) {
   if (!facts || facts.probeFailed || options.measure) return facts;
-  if ((facts.network?.online ?? null) !== null) return facts;
+  if ((facts.network?.online ?? null) === true) return facts;
   try {
-    const seen = await electronModule.load("net-status.cjs").probeSetupHosts();
+    const seen = await askLine(options);
     facts.network = {
       ...(facts.network || {}),
       online: seen.online,
       ...(seen.online ? {} : { unreachable: seen.failed }),
     };
+    if (seen.online) delete facts.network.unreachable;
   } catch {
     /* the line stays unknown only when the probe itself could not run */
   }
   return facts;
+}
+
+/**
+ * Whether the line answers is not a fact about this PC: a record written during a dropped line (a hotspot, a resolver
+ * that was waking up) must never keep saying "offline" for the rest of the day. The connection TYPE and cost stay; the
+ * verdict is asked again by `confirmLine`. A measurement a caller supplied is left as it is.
+ */
+function forgetLine(facts, options = {}) {
+  if (!facts || options.measure || !facts.network || typeof facts.network !== "object")
+    return facts;
+  const { online: _stale, unreachable: _failed, ...kept } = facts.network;
+  return { ...facts, network: { ...kept, online: null } };
+}
+
+/**
+ * What this process saw of the line: an answer "online" is trusted for 90 s, an "offline" one for 15 s (several readers
+ * of one run share it; the next run asks again). Nothing is written to disk.
+ */
+const LINE_OK_MS = 90 * 1000;
+const LINE_DOWN_MS = 15 * 1000;
+let lineSeen = null;
+
+async function askLine(options = {}) {
+  const env = options.env || process.env;
+  // The owner's own switch is the answer: no probe, no pause.
+  if (offlineSwitch(env)) return { online: false, answered: [], failed: [] };
+  const now = options.now ?? Date.now();
+  if (
+    lineSeen &&
+    !options.probeSetupHosts &&
+    now - lineSeen.at < (lineSeen.seen.online ? LINE_OK_MS : LINE_DOWN_MS)
+  )
+    return lineSeen.seen;
+  const probe = options.probeSetupHosts || electronModule.load("net-status.cjs").probeSetupHosts;
+  // A resolver or hotspot that is still waking up gets one short pause before the answer is "offline".
+  const seen = await probe({ settle: [2000] });
+  if (!options.probeSetupHosts) lineSeen = { at: now, seen };
+  return seen;
 }
 
 async function measureThisPcFresh(root) {
@@ -8661,6 +8705,9 @@ function pcMeasureLine(recordedAt) {
   return day ? `PC measure: ${day} (recorded)` : "PC measure: measured now";
 }
 
+/** A recorded plan that was made offline is trusted this long; then the line is asked again. */
+const OFFLINE_PLAN_MAX_AGE_MS = 2 * 60 * 1000;
+
 /**
  * The recorded plan of this PC as plain data (`{ valid, reason, data }`). It is valid while the PC identity it was made from
  * (runtime/pc-measure.json) and the installed state it was made for (`planInstalledStamp`) are still the same; otherwise
@@ -8685,6 +8732,13 @@ function recordedPlanState(root, env = process.env, deps = {}) {
     return { valid: false, reason: "pc-changed", record };
   if (record.stamp !== planInstalledStamp(root, env, deps))
     return { valid: false, reason: "installed-state-changed", record };
+  // A plan made while the line was down defers the CUDA libraries, the llama.cpp build and the chat models. Nothing
+  // else in it changes when the line comes back, so after a couple of minutes it is planned again (the line is asked).
+  if (
+    record.pc?.online === false &&
+    (deps.now ?? Date.now()) - Date.parse(record.at) > OFFLINE_PLAN_MAX_AGE_MS
+  )
+    return { valid: false, reason: "offline-plan-old", record };
   return {
     valid: true,
     reason: "",
@@ -8716,8 +8770,13 @@ function readPlanSync(env = process.env, deps = {}) {
     const reason = deps.replan ? "replan asked" : state?.reason || "missing";
     const run = deps.spawnSync || require("node:child_process").spawnSync;
     const readonly = String(env.FRIDAY_PLAN_READONLY ?? "") === "1";
+    // A plan that was made offline and has aged out is recorded by whoever plans it again (the line was asked again), so
+    // a reader that never writes does not start the planner at every call on an offline PC.
     const record =
-      deps.write === true && root && (!readonly || state?.reason === "pc-changed" || deps.force);
+      Boolean(root) &&
+      (state?.reason === "offline-plan-old" ||
+        (deps.write === true &&
+          (!readonly || state?.reason === "pc-changed" || deps.force === true)));
     const out = run(
       process.execPath,
       [__filename, "--plan", "--json", ...(record ? ["--record", "--replan"] : [])],
