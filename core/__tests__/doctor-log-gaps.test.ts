@@ -232,6 +232,51 @@ describe("D2 the plan nets the tuning kits setup already installed", () => {
   });
 });
 
+describe("the plan total does not count the GPU libraries already in the venv (log of 2026-12-14)", () => {
+  it("cuda-libs and the ONNX Runtime bundle are present, fetch nothing, and the total says so", async () => {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), "friday-gpulibs-plan-"));
+    try {
+      const owner = {
+        ...facts(),
+        vramGb: 6,
+        vramFreeGb: 5.5,
+        ramGb: 15.8,
+        ramFreeGb: 9,
+        diskFreeGb: 300,
+        gpus: [{ ...GPU_OWNER }],
+        driverVersion: "621.47",
+        cuda: { driverCuda: 13, cublas12: null, cudnn9: null, runtimeFilesFound: null },
+      };
+      const run = (gpuLibs: Record<string, boolean>) =>
+        prefetch.thisPcPlan(temp, {
+          env: { FRIDAY_PREFETCH_TOOLKIT: "0" },
+          facts: owner,
+          installedModels: [],
+          toolkitBytes: 0,
+          ollamaUpdateBytes: 0,
+          runtimes: {},
+          gpuLibs,
+        });
+      const missing = await run({});
+      const held = await run({ "cuda-libs": true, "cuda13-libs": true, "cuda12-ort-libs": true });
+      const bytesOf = (made: any, stage: string) => stageOf(made.plan, stage)?.bytes ?? 0;
+      // Without the files the libraries are a download (the old, honest answer); with them they are not.
+      expect(bytesOf(missing, "cuda-libs") + bytesOf(missing, "onnxruntime")).toBeGreaterThan(0);
+      expect(bytesOf(held, "cuda-libs")).toBe(0);
+      expect(bytesOf(held, "onnxruntime")).toBe(0);
+      expect(held.plan.packages.cudaLibs.action).toBe("present");
+      expect(held.plan.packages.ortLibs.action).toBe("present");
+      // The rows of the "What this PC gets" table keep their size but fetch nothing.
+      const row = prefetch
+        .chosenOf(held.plan)
+        .find((one: any) => one.role === "GPU libraries" && /CUDA 12/.test(one.pick));
+      expect(row).toMatchObject({ fetchBytes: 0 });
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
+  });
+});
+
 // ------------------------------------------------------------------------------------------------------- D3 and D4
 
 describe("D3 a verified helper file is not fetched again", () => {

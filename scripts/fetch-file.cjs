@@ -676,6 +676,9 @@ function makeReporter(
     while (samples.length > 600 || (samples.length > 2 && at - samples[0].at > 6000))
       samples.shift();
     const percent = progress.bytesTotal > 0 ? (100 * progress.bytesDone) / progress.bytesTotal : 0;
+    // A bundle of many small files has no total to draw a bar against (a row stuck at 0% says nothing): it only keeps
+    // the clock for the closing row.
+    if (state === "quiet") return;
     if (state === "done") {
       const seconds = (at - began) / 1000;
       const bytes = progress.bytesTotal || progress.bytesDone;
@@ -722,8 +725,9 @@ function makeReporter(
         eta: left,
       },
       idWidth,
-      // The live row is cut to the console: a row that wraps leaves a stale copy of its first half on every redraw.
-      tty ? consoleWidth(env, stream) : undefined,
+      // Sized to the console, live or in a log: the same 12-cell row as every other step. A live row is also cut to the
+      // console, because a row that wraps leaves a stale copy of its first half on every redraw.
+      consoleWidth(env, stream),
     );
     if (!tty) {
       if (row === lastText) return;
@@ -815,7 +819,7 @@ async function bundle(argv) {
   const draw = () => {
     let moving = 0;
     for (const bytes of live.values()) moving += bytes;
-    report({ bytesDone: finished + moving, bytesTotal: 0 });
+    report({ bytesDone: finished + moving, bytesTotal: 0 }, "quiet");
   };
   let failure = null;
   const queue = entries.slice();

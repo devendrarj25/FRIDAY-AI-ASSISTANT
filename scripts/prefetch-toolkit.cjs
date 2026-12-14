@@ -925,10 +925,14 @@ function deferredList() {
   return (config.onDemand || []).map((entry) => ({ id: entry.id, reason: entry.reason }));
 }
 
-/** The tool's row of the download board (scripts/download-board.cjs), coloured on a real console, plain in a log. */
-function boardRow(row, idWidth, state) {
+/**
+ * The tool's row of the download board (scripts/download-board.cjs), coloured on a real console, plain in a log. A
+ * running row is asked with the console `width` (the 12-cell row of the voice and pack steps, cut to the console);
+ * the closing rows keep their full detail (version, size, speed, where it came from, the hash).
+ */
+function boardRow(row, idWidth, state, width) {
   // A name longer than the column is cut by the board's one rule (console-table shortId), so every row of the step lines up.
-  const plain = require("./download-board.cjs").renderRow(row, idWidth);
+  const plain = require("./download-board.cjs").renderRow(row, idWidth, width);
   if (!require("./live-console.cjs").colorWanted(process.stdout)) return plain;
   const { paint } = require("./download-board.cjs");
   return plain
@@ -946,6 +950,17 @@ const WINGET_STEPS = [
 ];
 
 /**
+ * The bar of a finished download waits here for its closing row: the closing row is drawn over it (one row per tool,
+ * like the voice and pack steps), and any other message ends it with a newline first.
+ */
+let heldRow = null;
+function settleHeldRow() {
+  const end = heldRow;
+  heldRow = null;
+  if (end) end();
+}
+
+/**
  * Print an Install Manager job event as the tool's row of the download board. A terminal gets one progress row that
  * is redrawn in place (and ended with a newline before any other message); a log file or CI gets one row per ten
  * percent. winget's own lines (Found, Downloading, hash verified, Starting package install, Successfully installed)
@@ -959,6 +974,10 @@ function eventPrinter(
   { tty = false, out = process.stdout, idWidth = 14, now = Date.now, env = process.env } = {},
 ) {
   const verbose = String(env.FRIDAY_VERBOSE || "") === "1";
+  // The row is sized to the console (61 to 81 columns, FRIDAY_COLUMNS from the live host): a row that wraps would leave a
+  // stale copy of its first half on every redraw, so a live frame is one line.
+  const width = () => require("./console-table.cjs").consoleWidth(env, out);
+  const firstLine = (row) => String(row).split("\n")[0];
   const started = now();
   const proof = { bytes: 0, hash: false, winget: false, version: "" };
   let last = "";
@@ -967,6 +986,7 @@ function eventPrinter(
   let open = false;
   const seen = new Set();
   const close = () => {
+    if (heldRow === close) heldRow = null;
     if (open) out.write("\n");
     open = false;
   };
@@ -995,9 +1015,10 @@ function eventPrinter(
       if (tty) {
         if (percent === shown) return;
         shown = percent;
+        if (heldRow && heldRow !== close) settleHeldRow();
         require("./electron-module.cjs").load("activity.cjs").markBoardActive();
         out.write(
-          `\r${boardRow(rowFor(percent, event), idWidth, percent >= 100 ? "done" : "running")}\x1b[K`,
+          `\r${firstLine(boardRow(rowFor(percent, event), idWidth, percent >= 100 ? "done" : "running", width()))}\x1b[K`,
         );
         open = true;
         return;
@@ -1006,7 +1027,7 @@ function eventPrinter(
       const step = Math.floor(percent / 10);
       if (step <= bucket) return;
       bucket = step;
-      const line = boardRow(rowFor(percent, event), idWidth, "running");
+      const line = boardRow(rowFor(percent, event), idWidth, "running", width());
       if (line !== last) {
         last = line;
         close();
@@ -1022,6 +1043,14 @@ function eventPrinter(
     seen.add(text);
     const found = text.match(/^Found .+ Version (\S+)/i);
     const hashLine = /^Successfully verified installer hash/i.test(text);
+    // The toolchain's own check of the official installer: the closing row says "sha256 ok" (proof.hash), once.
+    const verifying =
+      event.phase === "Verifying" &&
+      /^(?:checking the SHA-256\b|sha256 verified\b|hash matches\b)/i.test(text);
+    if (verifying) {
+      if (event.verified === true) proof.hash = true;
+      if (!verbose) return;
+    }
     const step = WINGET_STEPS.some((pattern) => pattern.test(text));
     if (found) proof.version = found[1];
     if (hashLine) proof.hash = true;
@@ -1035,6 +1064,21 @@ function eventPrinter(
     }
   };
   print.end = close;
+  /** The download is over: the bar stays on its row until the closing row replaces it (or any other line ends it). */
+  print.hold = () => {
+    if (open) heldRow = close;
+  };
+  /** The closing row: drawn over the bar of this download in one write, or logged when no bar is open. */
+  print.finish = (text) => {
+    if (open && heldRow === close) {
+      heldRow = null;
+      open = false;
+      out.write(`\r${text}\x1b[K\n`);
+      return;
+    }
+    close();
+    log(text);
+  };
   /** What the job proved while it ran: size, time, hash and whether winget did it. */
   print.summary = () => ({
     bytes: proof.bytes,
@@ -1349,7 +1393,13 @@ async function prefetchToolkit(root, deps = {}) {
           require("./electron-module.cjs").load("activity.cjs").boardIsActive(1500),
       })
     : null;
-  const log = deps.log || (live ? (line) => live.write(consoleUi.colorize(line)) : colourLog());
+  const writeLine =
+    deps.log || (live ? (line) => live.write(consoleUi.colorize(line)) : colourLog());
+  // A download bar that is waiting for its closing row ends with a newline before any other line.
+  const log = (line) => {
+    settleHeldRow();
+    writeLine(line);
+  };
   const reason = skipReason(env, deps.platform || process.platform);
   if (reason) {
     log(`${PREFIX} tool prefetch not run: ${reason}`);
@@ -1896,9 +1946,12 @@ async function prefetchToolkit(root, deps = {}) {
       1,
       Math.min(jobLimitMs(env, row.elevated), deadline ? deadline - clock() : Infinity),
     );
-    // A real terminal (and no injected logger) gets the in-place bar; anything else keeps the ten-percent lines.
+    // A real console (and no injected logger) gets the in-place bar: this process' own terminal, or the live host's
+    // console behind the pipe (FRIDAY_LIVE_TTY, which the host sets only while a person watches); anything else keeps
+    // the ten-percent lines.
     const printEvent = eventPrinter(log, row.id, undefined, {
-      tty: !deps.log && Boolean(process.stdout.isTTY),
+      tty:
+        !deps.log && (Boolean(process.stdout.isTTY) || String(env.FRIDAY_LIVE_TTY || "") === "1"),
       idWidth,
       env,
     });
@@ -1927,7 +1980,10 @@ async function prefetchToolkit(root, deps = {}) {
         result = { ok: false, error: String((err && err.message) || err) };
       } finally {
         clearTimeout(timer);
-        printEvent.end();
+        // A fresh install keeps its bar for the closing row to replace (nothing slow lies between). An update looks at the
+        // tool again before its closing row, so its bar ends here; a failed download ends it here too.
+        if (result?.ok && row.action !== "update") printEvent.hold();
+        else printEvent.end();
         live?.stop();
       }
     };
@@ -2144,13 +2200,13 @@ async function prefetchToolkit(root, deps = {}) {
         );
       } else if (row.action !== "update" && result.upToDate) {
         // winget answered "nothing to do": the tool was already here and current.
-        log(presentRow(row.id, shortVersion(result.probe?.version || ""), idWidth));
+        printEvent.finish(presentRow(row.id, shortVersion(result.probe?.version || ""), idWidth));
       } else if (row.action === "update" && result.outsideWinget) {
         log(
           `${PREFIX} ok       ${row.id} ${row.from} was not installed by winget; left as it is (${row.to} is out; update it from its own installer)`,
         );
       } else {
-        log(
+        printEvent.finish(
           fetchedRow(row.id, printEvent.summary(), {
             version: shortVersion(result.probe?.version || row.to || ""),
             idWidth,

@@ -761,6 +761,7 @@ async function installEngine(root, spec, input, deps = {}) {
  * (CUDA with its cudart zip, then Vulkan, then the CPU zip; each step health-checked, a failed one removed).
  * `input.backend` is the first step the plan chose (the chain starts there, so what setup does is what the plan said);
  * `input.keepCurrent` drops the CPU step (a working CPU build is in use and stays the fallback);
+ * `input.only` keeps that one backend alone (an update of the build already in use never steps down, and tries no optional build);
  * `input.optional` (true, or a list of backend names) also tries the optional builds of this PC after the base build started
  * (`backendChain().optional`: ROCm, SYCL, OpenVINO, Adreno OpenCL, Vulkan on ARM64), reported in `result.optional`;
  * `input.facts` and `input.computeCap` are the measured PC; `input.pin` replaces the pinned release (tests). Never throws. `deps` as for `installEngine`, plus
@@ -779,6 +780,7 @@ async function installPinnedLlama(root, input = {}, deps = {}) {
   // A healthy build is already in use (the CPU one): the chain holds the better builds only, so a failed step leaves
   // that build untouched and never reinstalls the one it already has.
   if (input.keepCurrent) chain = chain.filter((e) => e.backend !== "cpu");
+  if (input.only) chain = chain.filter((e) => e.backend === input.only);
   const spec = {
     ...base,
     sources: [],
@@ -801,7 +803,7 @@ async function installPinnedLlama(root, input = {}, deps = {}) {
   // only after the base build started, one at a time, each through the same SHA-256 check and `--version` health check.
   // A failed one is removed by `installEngine` and the base build stays in use; it never turns the result into a failure.
   const wanted = optionalWanted(input.optional, built.optional);
-  if (!first.ok || !wanted.length) return first;
+  if (!first.ok || !wanted.length || input.only) return first;
   const optional = [];
   for (const entry of wanted) {
     const done = await installEngine(

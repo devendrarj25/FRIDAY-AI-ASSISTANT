@@ -243,6 +243,31 @@ describe("setup installs the build of this PC, not only the plan for it", () => 
     expect(text).toMatch(/ok +llama\.cpp b1 installed: vulkan build/);
   });
 
+  it("an update restricted to one backend (`only`) never steps down and never touches another build", async () => {
+    const dir = temp();
+    const rel = release();
+    const f = fetcher(rel.bodies);
+    const lines: string[] = [];
+    const out = await prefetch.installLlamaEngine(dir, {
+      facts: { ...nvidia(7.5), vulkan: true },
+      backend: "cuda",
+      only: "cuda",
+      fetchModel: f.fetchModel,
+      log: (l: string) => lines.push(l),
+      env: { FRIDAY_PYTHON: python },
+      board: false,
+      llama: {
+        pin: rel.pin,
+        health: async (bin: string) =>
+          /cuda/.test(bin) ? { ok: false, reason: "no" } : { ok: true },
+      },
+    });
+    expect(out.ok).toBe(false);
+    // Only the CUDA zips were asked for: no Vulkan or CPU download, no other build installed.
+    expect(f.asked.every((name: string) => /cuda/.test(name))).toBe(true);
+    expect(llama.installed(dir)).toBe(false);
+  });
+
   it("every step failing ends on the CPU zip, and a PC where even that fails says so once", async () => {
     const dir = temp();
     const stepped = await install(dir, nvidia(7.5), {
