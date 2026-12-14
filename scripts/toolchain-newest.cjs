@@ -155,10 +155,13 @@ const vendorSources = () => require("./electron-module.cjs").load("vendor-source
  * API first, the releases feed when the API is limited. `ctx.json` / `ctx.text` answer the reads, so a test needs no network.
  * The raw tag is the version (Git for Windows keeps its `.windows.N` revision).
  */
-async function githubNewest(ctx, repo) {
-  const vendor = vendorSources();
-  let firstError = null;
-  const fetchImpl = async (url, options) => {
+/**
+ * A fetch over the item's readers (`ctx.json` for api.github.com, `ctx.text` for the pages) for the source chain: a lost
+ * connection is thrown as it is (the "GitHub is not answering" count sees it), a refusal is passed on with its status
+ * and limit headers. `seen.first` keeps the first error for the caller's message.
+ */
+function readerFetch(ctx, vendor, seen) {
+  return async (url, options) => {
     const api = url.startsWith("https://api.github.com/");
     try {
       // Readers a caller injected are the whole network: the feed fallback is read only when `text` is its own.
@@ -169,7 +172,7 @@ async function githubNewest(ctx, repo) {
       const text = typeof body === "string" ? body : JSON.stringify(body);
       return { ok: true, status: 200, url, headers: new Headers(), text: async () => text };
     } catch (error) {
-      firstError = firstError || error;
+      seen.first = seen.first || error;
       // No answer at all (a timeout, a reset): the resolver's "GitHub is not answering" count sees the failure itself.
       if (!Number(error && error.status) && vendor.isNetworkFailure(error)) throw error;
       // The real status and limit headers reach the resolver, so a 403/429 is recorded once and never asked again.
@@ -181,6 +184,12 @@ async function githubNewest(ctx, repo) {
       return { ok: false, status: Number(error && error.status) || 503, url, headers };
     }
   };
+}
+
+async function githubNewest(ctx, repo) {
+  const vendor = vendorSources();
+  const seen = { first: null };
+  const fetchImpl = readerFetch(ctx, vendor, seen);
   const got = await vendor.resolveLatest(
     `toolchain:${repo}`,
     [
@@ -190,7 +199,7 @@ async function githubNewest(ctx, repo) {
     { fetchImpl, githubGate: vendor.defaultGithubGate(), githubBreaker: true },
   );
   if (!got?.ok)
-    throw firstError || new Error(`${repo} releases: ${got?.error || "no source answered"}`);
+    throw seen.first || new Error(`${repo} releases: ${got?.error || "no source answered"}`);
   let tag = String(got.tag || got.version);
   let via = got.source;
   if (got.source === "github-atom") {
@@ -255,8 +264,18 @@ const ITEMS = {
   },
   tesseract: {
     label: "Tesseract OCR",
+    // The resolver row's answer: the newest tesseract-ocr/tesseract release that carries the Windows setup, with the
+    // version of the setup's name and its digest (or the row's knownGood installer), never a source-only tag.
     async newest(ctx) {
-      return ctx.github("UB-Mannheim/tesseract");
+      const got = await ctx.resolveRow("Tesseract OCR");
+      if (!got?.ok || !got.version || !(got.sha256 || got.integrity))
+        throw new Error(
+          `the Tesseract OCR row gave no checked installer (${got?.reason || "no answer"})`,
+        );
+      return {
+        version: String(got.version),
+        source: `tesseract-ocr/tesseract releases (${got.digestSource || "official"} digest)`,
+      };
     },
   },
   winget: {
@@ -363,6 +382,29 @@ async function resolveNewest(item, input = {}, deps = {}) {
   ctx.injected = Boolean(deps.json);
   ctx.ownText = Boolean(deps.text);
   ctx.github = (repo) => githubNewest(ctx, repo);
+  // One row of config/tool-sources through the pin resolver (its digest rules), behind the same GitHub gate as the
+  // other items. Only a live answer counts as the newest: the row's knownGood pin stands in for an install, never for
+  // "the newest", so an answer that is only the pin is "could not be read".
+  ctx.resolveRow = async (id) => {
+    if (deps.resolve) return deps.resolve(id);
+    const vendor = vendorSources();
+    const seen = { first: null };
+    const got = await require("./electron-module.cjs")
+      .load("pin-resolver.cjs")
+      .resolve(id, {
+        ...(input.root ? { root: input.root } : {}),
+        ...(ctx.injected ? { fetchImpl: readerFetch(ctx, vendor, seen) } : {}),
+        githubGate: vendor.defaultGithubGate(),
+        retryPauseMs: 0,
+        passPausesMs: [],
+      });
+    if (!got?.ok || got.source === "pinned")
+      throw (
+        seen.first ||
+        new Error(`${id}: ${got?.reason || got?.notice || "no official source answered"}`)
+      );
+    return got;
+  };
   // GitHub's own stable "Latest" tag of a repository; a caller that injected its readers gets none unless it injects this.
   ctx.latestTag = (repo) =>
     deps.latestTag

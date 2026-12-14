@@ -109,6 +109,44 @@ describe("the official sources, read from fixtures", () => {
     expect(pwsh.version).toBe("7.6.10");
   });
 
+  it("Tesseract: the asset-checked answer of its resolver row (5.5.3.20260724), not a source-only 5.5.5 tag", async () => {
+    const list = [
+      { tag_name: "5.5.5", draft: false, prerelease: false, assets: [] },
+      {
+        tag_name: "5.5.3",
+        draft: false,
+        prerelease: false,
+        assets: [
+          {
+            name: "tesseract-ocr-w64-setup-5.5.3.20260724.exe",
+            state: "uploaded",
+            size: 26573224,
+            digest: "sha256:bee9e3434bd94fd65387d9be28cd467a41f61b1275383b55b0f59a1331270ae4",
+            browser_download_url:
+              "https://github.com/tesseract-ocr/tesseract/releases/download/5.5.3/tesseract-ocr-w64-setup-5.5.3.20260724.exe",
+          },
+        ],
+      },
+    ];
+    const found = await newest.resolveNewest(
+      "tesseract",
+      { root: dir },
+      {
+        json: json({
+          "https://api.github.com/repos/tesseract-ocr/tesseract/releases?per_page=30": list,
+        }),
+      },
+    );
+    expect(found.version).toBe("5.5.3.20260724");
+    expect(found.source).toContain("tesseract-ocr/tesseract");
+    const refused = newest.resolveNewest(
+      "tesseract",
+      { root: dir },
+      { resolve: async () => ({ ok: true, version: "5.5.5", sha256: null, integrity: null }) },
+    );
+    await expect(refused).rejects.toThrow(/no checked installer/);
+  });
+
   it("Electron: the newest stable release of the declared major, never a pre-release or the next major", async () => {
     const doc = {
       versions: {

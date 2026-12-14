@@ -26,6 +26,9 @@ const REVIEWED_SYNC_PROCESS: Record<string, number> = {
   "bundled-runtime.cjs": 4,
   "document-extract.cjs": 6,
   "engine-install.cjs": 4,
+  // the hidden-window wrappers themselves: a thin pass-through (definition, the child_process call, the export); every
+  // caller of a wrapper is counted in its own file above.
+  "hidden-process.cjs": 6,
   "sense-feed.cjs": 4,
   "toolchain.cjs": 4,
   "voice-weights.cjs": 2,

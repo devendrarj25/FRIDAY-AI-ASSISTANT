@@ -484,12 +484,16 @@ const WINGET_IDS = Object.freeze({
   powershell: "Microsoft.PowerShell",
   "vc-redist": "Microsoft.VCRedist.2015+.x64",
   ffmpeg: "Gyan.FFmpeg",
+  tesseract: "tesseract-ocr.tesseract",
+});
+/** A second winget package of a tool, tried as its own way after the first one did not settle the row. */
+const WINGET_SECOND_IDS = Object.freeze({
   tesseract: "UB-Mannheim.TesseractOCR",
 });
 
-const wingetSteps = (rows) =>
+const wingetSteps = (rows, ids = WINGET_IDS) =>
   (rows || [])
-    .map((row) => WINGET_IDS[text(row.id).replace(/^tool:/, "")])
+    .map((row) => ids[text(row.id).replace(/^tool:/, "")])
     .filter(Boolean)
     .map((id) => ({
       cmd: "winget",
@@ -538,6 +542,10 @@ async function startOllama(ctx, deps, mode) {
             : []),
         ];
   if (!list.length) return { ok: false, reason: "the Ollama app exists only on Windows" };
+  if (mode === "app")
+    deps.log(
+      `${PREFIX} INFO     the Ollama desktop app can open a window by itself (Ollama issue 18415); using it only because ollama serve did not start`,
+    );
   const logFile = serviceLog(ctx);
   let started = false;
   let reason = mode === "app" ? "the Ollama app was not found" : "ollama was not found on this PC";
@@ -561,6 +569,10 @@ async function startOllama(ctx, deps, mode) {
     started = !result || result.status === 0 || result.status === undefined;
     if (!started)
       reason = firstCause(result.stderrTail) || `ollama serve exited with code ${result.status}`;
+    else if (result && result.hidden === true && mode === "serve")
+      deps.log(
+        `${PREFIX} INFO     ollama serve started in a hidden console (no windows will open)`,
+      );
     break;
   }
   if (!started) return { ok: false, reason: `could not start ollama: ${reason}` };
@@ -707,6 +719,14 @@ const CATALOGUE = Object.freeze([
               label:
                 "winget install of each missing tool (a different method from the setup script)",
               steps: wingetSteps(rows),
+            },
+          ]
+        : []),
+      ...(wingetSteps(rows, WINGET_SECOND_IDS).length
+        ? [
+            {
+              label: "winget install of the second package of each missing tool",
+              steps: wingetSteps(rows, WINGET_SECOND_IDS),
             },
           ]
         : []),
@@ -907,7 +927,7 @@ const CATALOGUE = Object.freeze([
       ...((rows || []).some(
         (row) =>
           idIs(row, /^(llama-backend|llamacpp-runtime|ollama|ollama-update)$/i) &&
-          !/^(missing|not installed)\b/i.test(text(row.found)),
+          !/(^|\W)(missing|not installed)\b/i.test(text(row.found)),
       )
         ? [
             {
@@ -989,6 +1009,9 @@ const CATALOGUE = Object.freeze([
         {
           label: "the same through the opt-in Hugging Face mirror (FRIDAY_HF_MIRROR=1)",
           steps,
+          // The same phase again: worth it after a failure, and only for what comes from Hugging Face (an Ollama model does not).
+          repeat: true,
+          hfOnly: true,
           env: { FRIDAY_HF_MIRROR: "1" },
         },
         {
@@ -996,9 +1019,10 @@ const CATALOGUE = Object.freeze([
             "every file re-verified (--force), fast-transfer off, a 20 s wait between source passes",
           steps: [node(ctx, "setup-python.cjs", "--phase", phases, "--force")],
           repeat: true,
+          // huggingface_hub 1.x ignores HF_HUB_ENABLE_HF_TRANSFER; its Xet transfer is the fast path that is switched off.
           env: {
             FRIDAY_FORCE: "1",
-            HF_HUB_ENABLE_HF_TRANSFER: "0",
+            HF_XET_HIGH_PERFORMANCE: "0",
             FRIDAY_RETRY_PAUSE_MS: "20000",
           },
         },
@@ -1049,7 +1073,7 @@ const CATALOGUE = Object.freeze([
             limit,
             {
               FRIDAY_FORCE: "1",
-              HF_HUB_ENABLE_HF_TRANSFER: "0",
+              HF_XET_HIGH_PERFORMANCE: "0",
               ...(down === true ? { FRIDAY_HF_MIRROR: "1" } : {}),
             },
           );
@@ -1316,8 +1340,87 @@ function planFixes(rows, ctx = {}) {
 
 /* ------------------------------------------------------------------------------------------- default deps */
 
+/** `cmd` as a full path: a bare program name is looked up on PATH (`.exe`), "" when it is not there. */
+function resolveOnPath(cmd, env) {
+  if (/[\\/]/.test(cmd)) return cmd;
+  const name = /\.(exe|com|cmd|bat)$/i.test(cmd) ? cmd : `${cmd}.exe`;
+  for (const dir of String(env.PATH || env.Path || "").split(";")) {
+    if (!dir) continue;
+    const candidate = path.win32.join(dir.replace(/^"|"$/g, ""), name);
+    try {
+      if (fs.existsSync(candidate)) return candidate;
+    } catch {
+      /* the next folder */
+    }
+  }
+  return "";
+}
+
+/**
+ * A server that outlives Doctor (ollama serve) starts through a hidden cmd.exe on Windows (electron/hidden-process.cjs): a
+ * detached start has no console, so the server's own children (GPU discovery) would each flash a window. Resolves the
+ * result of the hand-over, or `null` when that form cannot carry this command (a name not on PATH, a path cmd.exe could read
+ * as syntax) or did not work: the caller then keeps the plain detached start.
+ */
+function startHidden(cmd, args, opts) {
+  let plan = null;
+  try {
+    const env = { ...process.env, ...(opts.env || {}) };
+    const exe = resolveOnPath(cmd, env);
+    if (!exe) return Promise.resolve(null);
+    if (opts.logFile) fs.mkdirSync(path.dirname(opts.logFile), { recursive: true });
+    plan = require("./electron-module.cjs")
+      .load("hidden-process.cjs")
+      .servicePlan(exe, args, {
+        env,
+        cwd: opts.cwd,
+        priority: "belownormal",
+        ...(opts.logFile ? { logFile: opts.logFile } : {}),
+      });
+  } catch {
+    plan = null;
+  }
+  if (!plan) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let done = false;
+    let timer = null;
+    let child = null;
+    const finish = (result) => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      try {
+        if (child) child.unref();
+      } catch {
+        /* a gone child has nothing to release */
+      }
+      resolve(result);
+    };
+    try {
+      child = childProcess.spawn(plan.command, plan.args, plan.options);
+    } catch {
+      finish(null);
+      return;
+    }
+    child.once("error", () => finish(null));
+    child.once("exit", (code) =>
+      finish(code === 0 ? { status: 0, signal: null, stderrTail: "", hidden: true } : null),
+    );
+    timer = setTimeout(() => finish(null), 3000);
+    if (timer.unref) timer.unref();
+  });
+}
+
 /** Runs a command with a time limit; stderr is shown as it comes and its tail is kept. Never throws. */
-function defaultSpawn(cmd, args, opts = {}) {
+async function defaultSpawn(cmd, args, opts = {}) {
+  if (opts.detached === true && process.platform === "win32") {
+    const hidden = await startHidden(cmd, args, opts);
+    if (hidden) return hidden;
+  }
+  return spawnPlain(cmd, args, opts);
+}
+
+function spawnPlain(cmd, args, opts) {
   return new Promise((resolve) => {
     const detached = opts.detached === true;
     let child;
@@ -2383,15 +2486,24 @@ async function runFixes(rows, ctxInput, depsInput) {
           next += 1;
         }
       }
-      while (
-        rungs[next] &&
-        ((rungs[next].repeat && !anyFailure) ||
-          (rungs[next].pipOnly &&
-            !stillOpen.some((row) => ["runtimes", "gpu-libs"].includes(phaseOf(row)))))
-      ) {
-        deps.log(
-          `${PREFIX} not trying: ${rungs[next].label} (${rungs[next].pipOnly && !stillOpen.some((row) => ["runtimes", "gpu-libs"].includes(phaseOf(row))) ? "it only helps what pip installs" : "the last way ended clean and changed nothing"})`,
-        );
+      // Why the next way cannot change what is still open ("" when it can).
+      const noHelp = (rung) => {
+        if (
+          rung.pipOnly &&
+          !stillOpen.some((row) => ["runtimes", "gpu-libs"].includes(phaseOf(row)))
+        )
+          return "it only helps what pip installs";
+        // The opt-in Hugging Face mirror changes nothing for a model Ollama pulls from its own registry.
+        if (
+          rung.hfOnly &&
+          stillOpen.every((row) => /^(model:ollama:|model-open:)/.test(text(row.id)))
+        )
+          return "Ollama models do not come from Hugging Face";
+        if (rung.repeat && !anyFailure) return "the last way ended clean and changed nothing";
+        return "";
+      };
+      while (rungs[next] && noHelp(rungs[next])) {
+        deps.log(`${PREFIX} not trying: ${rungs[next].label} (${noHelp(rungs[next])})`);
         attempts.push({
           label: rungs[next].label,
           result: "skipped",
@@ -2420,6 +2532,9 @@ async function runFixes(rows, ctxInput, depsInput) {
         );
       } else if (!now) {
         states.push(setRow(row, "STILL BROKEN", "not listed in the re-check", later()));
+      } else if (now.intentional === true && now.ok === true) {
+        // A pass on purpose (a package with no build for this Python): nothing was repaired, the plan leaves it out.
+        states.push(setRow(row, "SKIPPED", text(now.found) || "a planned skip", ""));
       } else if (now.ok === true) {
         states.push(setRow(row, "FIXED", fixedWhat(row.found, now.found), ""));
         // A way that failed on the road to this fix leaves no open item behind: the notices of this run about the row go.
@@ -2680,4 +2795,5 @@ module.exports = {
   manualAction,
   MANUAL_ACTIONS,
   WINGET_IDS,
+  WINGET_SECOND_IDS,
 };

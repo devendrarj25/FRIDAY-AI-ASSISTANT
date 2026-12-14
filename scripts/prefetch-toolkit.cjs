@@ -1017,6 +1017,8 @@ function eventPrinter(
     if (!event.line) return;
     const text = tidyLine(event.line);
     if (!text || seen.has(text)) return;
+    // The closing line says an update that could not finish once, with its cause; the live line would say it twice.
+    if (/^the newer official installer did not finish/i.test(text)) return;
     seen.add(text);
     const found = text.match(/^Found .+ Version (\S+)/i);
     const hashLine = /^Successfully verified installer hash/i.test(text);
@@ -2132,7 +2134,7 @@ async function prefetchToolkit(root, deps = {}) {
           );
       } else if (row.action === "update" && result.upToDate) {
         // winget carries the newest release it knows; a vendor release can be ahead of it.
-        const feedWhy = String(feedFailureOf(row.id) || "");
+        const feedWhy = String(feedFailureOf(row.id) || result.resolverReason || "");
         log(
           wingetOnlyReason(row.id)
             ? `${PREFIX} ok       ${row.id} ${row.from} is the newest version winget offers; ${row.to} is out, but ${wingetOnlyReason(row.id)}, so nothing was changed`
@@ -2413,6 +2415,8 @@ module.exports = {
 };
 
 if (require.main === module) {
+  // A tool setup installed a moment ago (winget, an installer) is on the registry PATH but not in this process's.
+  require("./win-path.cjs").refreshWindowsPath();
   const fridayRoot = require("./friday-root.cjs");
   const picked = fridayRoot.workspaceRootOrDev();
   process.env.FRIDAY_ROOT = process.env.FRIDAY_ROOT || picked.root;

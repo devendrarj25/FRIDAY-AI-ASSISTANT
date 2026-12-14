@@ -112,7 +112,25 @@ describe("the bare setup:training command", () => {
 describe("the final check verifies the fast chat model too", () => {
   it("adds a Chat model in Ollama row for the plan's fast model beside the best one", () => {
     const src = readFileSync(path.join(root, "scripts/check-environment.cjs"), "utf8");
-    expect(src).toContain("planData.fastModel?.tag");
-    expect(src).toContain("models.unshift({ id: fastTag, fast: true })");
+    // the check reads both lists of the pure row builder: the models to judge, and the rows the table names anyway
+    expect(src).toContain(
+      "const { pulls: models, listed: fastRows } = probes.chatModelRows(planData, chat, holds);",
+    );
+    expect(src).toContain("for (const row of fastRows) add(row);");
+    const probesSrc = readFileSync(path.join(root, "scripts/doctor-probes.cjs"), "utf8");
+    expect(probesSrc).toContain("const fastTag = planData.fastModel && planData.fastModel.tag;");
+    expect(probesSrc).toContain("{ id: fastTag, fast: true }");
+    // and what the builder answers: the fast model first when the plan pulls, a named row when it pulls nothing
+    const probes = require_(path.join(root, "scripts/doctor-probes.cjs"));
+    const plan = { fastModel: { tag: "fast:1b" } };
+    const pulled = probes.chatModelRows(plan, { id: "best:8b", action: "pull" }, () => false);
+    expect(pulled.pulls).toEqual([
+      { id: "fast:1b", fast: true },
+      { id: "best:8b", fast: false },
+    ]);
+    const kept = probes.chatModelRows(plan, { id: "best:8b", action: "keep" }, () => false);
+    expect(kept.listed.map((row: { name: string }) => row.name)).toEqual([
+      "Chat model in Ollama: fast:1b",
+    ]);
   });
 });

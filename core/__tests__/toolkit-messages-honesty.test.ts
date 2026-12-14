@@ -20,6 +20,7 @@ async function run(opts: {
   after: string;
   newest: string;
   result: Record<string, unknown>;
+  liveLine?: string;
   feedFailure?: string;
   extra?: Tool[];
   admin?: boolean;
@@ -43,7 +44,10 @@ async function run(opts: {
       wingetUpgrades: async () => ({}),
       toolById: (id: string) => ({ id }),
       latestFor: async () => opts.newest,
-      runJob: async () => opts.result,
+      runJob: async (_job: unknown, emit?: (event: Record<string, unknown>) => void) => {
+        if (opts.liveLine && emit) emit({ id: opts.id, line: opts.liveLine });
+        return opts.result;
+      },
     },
   });
   return lines.join("\n");
@@ -138,5 +142,63 @@ describe("winget answers that must not end an update or hide the cause (source c
       /did not install it \(\$\{\s*last && WINGET_BENIGN_CODES\.has\(last\.code\)/,
     );
     expect(source).not.toContain("failed — falling back to the vendor installer at ${direct.url}");
+  });
+});
+
+describe("one closing line per update, and its cause is the real one", () => {
+  it("holds back the toolchain's live 'did not finish' line so the closing line says it once", async () => {
+    const text = await run({
+      id: "SQLite",
+      before: "3.53.5",
+      after: "3.53.5",
+      newest: "3.55.0",
+      liveLine:
+        "the newer official installer did not finish (vendor installer (exit 1603)); the installed 3.53.5 stays and works",
+      result: {
+        ok: true,
+        code: 2316632107,
+        upToDate: true,
+        vendorUpdateFailed: "vendor installer (exit 1603)",
+      },
+    });
+    expect(text.match(/did not finish/g) || []).toHaveLength(1);
+    expect(text).toContain("3.53.5 stays installed");
+  });
+
+  it("names the resolver's cause instead of 'no official release feed' when it answered with one", async () => {
+    const text = await run({
+      id: "yt-dlp",
+      before: "2026.12.06",
+      after: "2026.12.06",
+      newest: "2026.12.12",
+      result: {
+        ok: true,
+        code: 2316632107,
+        upToDate: true,
+        resolverReason: "GitHub answered 503 for the release list",
+      },
+    });
+    expect(text).toContain("GitHub answered 503 for the release list");
+    expect(text).not.toContain("no official release feed gave an installer");
+  });
+
+  it("keeps the old sentence only when the resolver gave nothing at all", async () => {
+    const text = await run({
+      id: "yt-dlp",
+      before: "2026.12.06",
+      after: "2026.12.06",
+      newest: "2026.12.12",
+      result: { ok: true, code: 2316632107, upToDate: true },
+    });
+    expect(text).toContain("is not in winget yet and no official release feed gave an installer");
+  });
+});
+
+describe("prefetch-toolkit refreshes PATH in its script entry", () => {
+  it("is in the source of the require.main branch", () => {
+    const src = read("scripts/prefetch-toolkit.cjs");
+    expect(src.slice(src.indexOf("require.main === module"))).toContain(
+      'require("./win-path.cjs").refreshWindowsPath()',
+    );
   });
 });

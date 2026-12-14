@@ -62,6 +62,23 @@ function clientEnv(env = process.env, mirror = "") {
   return out;
 }
 
+/**
+ * The environment of one download: the client's own (`clientEnv`) plus FRIDAY's settings. High-performance Xet is the
+ * default and only the default: a value the caller already set (Doctor's rungs send "0" on a PC where it stalls) is kept.
+ */
+function downloadEnv(dest, env = process.env, mirror = "") {
+  const callerXet = String(env?.HF_XET_HIGH_PERFORMANCE ?? "").trim();
+  return {
+    ...clientEnv(env, mirror),
+    HF_XET_HIGH_PERFORMANCE: callerXet || "1",
+    HF_HUB_DISABLE_TELEMETRY: "1",
+    HF_HUB_DISABLE_PROGRESS_BARS: "0", // the client reports its bytes through the bar (see SCRIPT)
+    HF_XET_CACHE: path.join(dest, CACHE_DIR, "xet"), // inside the folder that is cleaned up afterwards
+    HF_HUB_DISABLE_SYMLINKS_WARNING: "1",
+    PYTHONIOENCODING: "utf-8",
+  };
+}
+
 /** Remember that the client failed, so the rest of this run does not wait for it again. */
 function markBroken(now = Date.now()) {
   brokenUntil = now + BROKEN_FOR_MS;
@@ -297,15 +314,7 @@ async function download({
   // seconds of patience for every 100 MB, up to two minutes, instead of giving up on a 1.4 GB file after 25 s.
   const firstByteMs = startMs ?? startWindowMs(total);
   fs.mkdirSync(dest, { recursive: true });
-  const childEnv = {
-    ...clientEnv(env, mirror),
-    HF_XET_HIGH_PERFORMANCE: "1",
-    HF_HUB_DISABLE_TELEMETRY: "1",
-    HF_HUB_DISABLE_PROGRESS_BARS: "0", // the client reports its bytes through the bar (see SCRIPT)
-    HF_XET_CACHE: path.join(dest, CACHE_DIR, "xet"), // inside the folder that is cleaned up afterwards
-    HF_HUB_DISABLE_SYMLINKS_WARNING: "1",
-    PYTHONIOENCODING: "utf-8",
-  };
+  const childEnv = downloadEnv(dest, env, mirror);
   const args = [
     "-c",
     SCRIPT,
@@ -436,6 +445,7 @@ async function download({
 module.exports = {
   engineMode,
   clientEnv,
+  downloadEnv,
   findPython,
   available,
   download,

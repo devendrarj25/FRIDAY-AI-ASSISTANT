@@ -8,7 +8,7 @@
     "core/__tests__/update-console.test.ts": "fe9e5c202c8214fe45271960a7329a0ea0d15bf72d4942250c5edcaa713dfaf5",
     "core/__tests__/update-flow-lock.test.ts": "cda5e91ecb37aec1a9d1ec80a013e2f497a7496b232335a06ab447a14ed26c57",
     "core/__tests__/update-root-archive.test.ts": "9a3ddcd4285267bef2d58b3fe5afdb692ca80cd22443804d83615d75b06f1ad7",
-    "core/__tests__/update-root.test.ts": "49028e38afd23fe2f3a4a57f6451443c7c7b6e7946f4c54cfdb9af378d837416",
+    "core/__tests__/update-root.test.ts": "455d0661fcf455abd4e2366a429d06fed8f1044ca1aab5f8135af98e5604caba",
     "electron/update-record.cjs": "45c2d1ee29aaadf13e9795f542d1247e2a83486ca856b3ddad07386538983c2d",
     "electron/update-safety.cjs": "b3f4e47b0e8640f5c33348fe51c61009bd77cf016d10eb98a6cf1d6dcd366a65",
     "package.json#scripts.build:win": "d99a16c60d58c4c898d250f7432324539bc26431844260efac9c1b592044a332",
@@ -30,7 +30,7 @@
     "scripts/update-policy.cjs": "36afc4a1f1c1d98845d2cb0195b4f5d43c7b90e673a9d2bd0e5cd2199327a1cb",
     "scripts/update-root-archive.cjs": "629bdc76c8110414ea819aeab7ab58cc29de304d409834ef48661e0989603d6d",
     "scripts/update-root-snapshots.cjs": "c42083a40c90adcd21f56a26dbce03ac0a5bc349db474c221def4c7b08a68af0",
-    "scripts/update-root.cjs": "4fb25216e73bb6d7cea5b45804d153a786177615cfc7b64ea9e3b29b8cde7f02",
+    "scripts/update-root.cjs": "b768ab401d8fb4b647b79b6713724057793d9a78a4fe75527fb7d4491bc4f96f",
     "scripts/update-root.cmd": "3aa69b046643f4cf5574a1ff873760cd44bf9b766d40c854d77a101649d9fdf1",
     "scripts/win-spawn.cjs": "34c7c7f5dbc5e8bd4e9748df2469ad74e56d8904e0a5a79d887b6ebaf8b5e0ad",
     "scripts/workflow-lock.cjs": "f769127ce2ccb9a596a0a52bd00884db1f7f4d7598fde71b0196f7e1f1262daf"

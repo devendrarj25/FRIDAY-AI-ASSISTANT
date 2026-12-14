@@ -93,7 +93,20 @@ describe.skipIf(!posix)("check-environment: sources and the onnxruntime row", ()
     expect(out).toMatch(
       /PASS {6}Tesseract OCR[^\n]*\n {10}sources: cdn\.winget\.microsoft\.com \(not checked: probe off\)\n/,
     );
-    expect(out).toMatch(/sources: download\.moonshine\.ai \(not checked: probe off\)/);
+    // The Moonshine row is printed when this PC has no Python to fetch it with (it then says why, and names its source).
+    // With a Python and no model on disk it is not required off Windows, so it is data in --json and never a printed
+    // row; which of the two this machine gets is read from the run, not assumed. Its source is pinned in the script.
+    const moonshine = rowsOf().find((r) => r.id === "voice:moonshine-en");
+    expect(moonshine).toBeDefined();
+    if (moonshine?.ok) {
+      expect(out).toMatch(/sources: download\.moonshine\.ai \(not checked: probe off\)/);
+    } else {
+      expect(out).not.toMatch(/Speech model: English streaming/);
+      expect(moonshine?.skipped).toBeTruthy();
+    }
+    expect(read("scripts/check-environment.cjs")).toMatch(
+      /noticeId: "moonshine-en",[\s\S]{0,160}hosts: \["download\.moonshine\.ai"\]/,
+    );
     // The package and tool indexes are named once for the group, not under every row.
     expect(out).toMatch(
       /^package index: pypi\.org > files\.pythonhosted\.org \(not checked: probe off\)$/m,

@@ -14,6 +14,8 @@ import platform
 import shutil
 import subprocess
 
+import win_console
+
 WIN = platform.system() == "Windows"
 
 
@@ -27,6 +29,7 @@ def _powershell(script: str, timeout: int = 25) -> dict:
             capture_output=True,
             text=True,
             timeout=timeout,
+            **win_console.hidden(),
         )
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": "PowerShell timed out"}

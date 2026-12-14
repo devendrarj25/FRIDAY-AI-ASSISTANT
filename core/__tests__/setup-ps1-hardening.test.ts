@@ -831,3 +831,77 @@ describe("owner log 2, review round (D-W4c): versions, refusals, the Git log pat
     expect(bytes.toString("latin1").match(/(?<!\r)\n/g)).toBeNull();
   });
 });
+
+describe("owner log 3 (2026-12-13): Tesseract source, tessdata location, declined permission prompt", () => {
+  const tool = ps1.slice(ps1.indexOf("Ensure-RequiredCommand 'Tesseract OCR'"));
+  const methods = tool.slice(0, tool.indexOf("Install-TesseractHindi"));
+
+  it("Tesseract comes from winget tesseract-ocr.tesseract first, UB-Mannheim.TesseractOCR second, then the upstream release", () => {
+    const first = methods.indexOf("Install-WingetPackage 'tesseract-ocr.tesseract'");
+    const second = methods.indexOf("Install-WingetPackage 'UB-Mannheim.TesseractOCR'");
+    const release = methods.indexOf("Install-FromGitHubRelease 'tesseract-ocr/tesseract'");
+    const resolved = methods.indexOf("Install-ResolvedTesseract");
+    expect(first).toBeGreaterThan(-1);
+    expect(second).toBeGreaterThan(first);
+    expect(release).toBeGreaterThan(second);
+    expect(resolved).toBeGreaterThan(release);
+    expect(methods).toContain("'*w64-setup*.exe'");
+    expect(methods).not.toContain("Install-FromGitHubRelease 'UB-Mannheim/tesseract'");
+    // both ids are updated by winget, the new one first
+    expect(methods).toMatch(/@\('tesseract-ocr\.tesseract', 'UB-Mannheim\.TesseractOCR'\)/);
+  });
+
+  it("the published digest stays the gate: the GitHub release road still checks the asset digest or a valid signature", () => {
+    const body = fn("Install-FromGitHubRelease");
+    expect(body).toContain("Assert-AssetDigest $asset $file");
+    expect(body).toContain("no sidecar or GitHub digest matched it, so it was deleted and not run");
+    expect(fn("Install-Package")).toContain("ChecksumVerified");
+  });
+
+  it("setup never writes the user TESSDATA_PREFIX again, and clears the one an older setup wrote", () => {
+    expect(ps1).not.toMatch(
+      /SetEnvironmentVariable\('TESSDATA_PREFIX', \$(?!null)[^,)]+, 'User'\)/,
+    );
+    const migrate = fn("Clear-FridayTessdataPrefix");
+    expect(migrate).toContain("GetEnvironmentVariable('TESSDATA_PREFIX', 'User')");
+    expect(migrate).toContain("SetEnvironmentVariable('TESSDATA_PREFIX', $null, 'User')");
+    expect(migrate).toContain("Merge-TessdataFolder");
+    expect(migrate).toContain("FRIDAY\\tools\\tessdata");
+    // the owner's own value is never touched: only a folder FRIDAY owns is cleared
+    expect(migrate).toContain("Test-FridayOwnedFolder");
+    expect(fn("Install-TesseractHindi")).toContain("Clear-FridayTessdataPrefix $exe");
+    // the per-user fallback gives the variable to this run only
+    expect(fn("Install-TesseractHindi")).not.toContain(
+      "[Environment]::SetEnvironmentVariable('TESSDATA_PREFIX', $write",
+    );
+  });
+
+  it("a folder that only starts with FRIDAY's folder through '..' is not FRIDAY's (the path is resolved before the prefix test)", () => {
+    const body = fn("Test-FridayOwnedFolder");
+    // both sides go through GetFullPath, and the prefix test reads the resolved values only
+    expect(body).toContain('$full = [IO.Path]::GetFullPath("$Folder".Trim())');
+    expect(body).toContain('$ownFull = [IO.Path]::GetFullPath("$own")');
+    expect(body).toContain("($full.TrimEnd('\\') + '\\').StartsWith($prefix,");
+    expect(body).not.toContain('("$Folder".TrimEnd');
+    expect(body).toMatch(/catch \{ return \$false \}/);
+    // the same resolution, run with the Windows path rules: the '..' folder leaves FRIDAY's folder
+    const own = "C:\\Users\\u\\AppData\\Local\\FRIDAY";
+    const sneaky = path.win32.resolve(`${own}\\..\\MyTess\\tessdata`);
+    expect(`${sneaky}\\`.toLowerCase().startsWith(`${own}\\`.toLowerCase())).toBe(false);
+    const inside = path.win32.resolve(`${own}\\tools\\tessdata`);
+    expect(`${inside}\\`.toLowerCase().startsWith(`${own}\\`.toLowerCase())).toBe(true);
+  });
+
+  it("a declined permission prompt gives one line and is not asked again for the same tool", () => {
+    const line = "permission (UAC) was declined for";
+    expect(ps1).toContain(`${line} $Tool; run setup again and answer Yes, or install it by hand`);
+    expect(fn("Test-UacDeclined")).toContain("canceled by the user");
+    expect(fn("Test-UacDeclined")).toContain("-1978334964");
+    expect(fn("Start-InstallerProcess")).toContain("Test-UacDeclined");
+    expect(fn("Start-InstallerProcess")).toContain("Set-UacDeclined");
+    expect(fn("Install-WingetPackage")).toContain("Test-UacDeclined");
+    expect(fn("Install-WingetPackage")).toContain("Assert-UacNotDeclined");
+    expect(fn("Start-InstallerProcess")).toContain("Assert-UacNotDeclined");
+    expect(ps1.match(/\$script:CurrentTool = \$Label/g)?.length).toBeGreaterThanOrEqual(2);
+  });
+});

@@ -241,6 +241,10 @@ describe("the main loop is not blocked by a synchronous spawn", () => {
       why: "taskkill of owned children while shutting down (stopTreeSync finishes before app.exit) and the process-table reads",
     },
     "bundled-runtime.cjs": { max: 2, why: "runtime extraction on first use" },
+    "hidden-process.cjs": {
+      max: 8,
+      why: "the one hidden-child module: its synchronous wrappers (and their doc comments) have no caller on the main loop",
+    },
     "document-extract.cjs": {
       max: 3,
       why: "the OCR the owner asked for; it runs only inside the worker thread of extractAsync",

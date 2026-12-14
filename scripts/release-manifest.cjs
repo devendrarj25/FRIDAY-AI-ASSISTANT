@@ -153,7 +153,7 @@ function modelsOf(home) {
 }
 
 /** Where a packed digest came from: the resolver's names, and `built` for a file this build made. */
-const DIGEST_SOURCES = ["official", "vendor-sums", "first-seen", "none", "built"];
+const DIGEST_SOURCES = ["official", "vendor-sums", "pinned", "first-seen", "none", "built"];
 const HEX64 = /^[0-9a-f]{64}$/;
 
 /**

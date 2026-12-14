@@ -200,15 +200,22 @@ describe("the ways to one chat model", () => {
           pulled.push(tag);
           return tag === "qwen3.5:4b" ? { ok: false, error: "no route" } : { ok: true };
         },
-        copy: async (from: string, to: string) => {
-          copied.push(`${from}>${to}`);
+        create: async (from: string, to: string, config: unknown) => {
+          copied.push(`${from}>${to} ${JSON.stringify(config)}`);
           return { ok: true };
         },
       },
     });
     expect(res).toMatchObject({ ok: true, source: "ollama-hf" });
     expect(pulled).toEqual(["qwen3.5:4b", "hf.co/o/r:Q4"]);
-    expect(copied).toEqual(["hf.co/o/r:Q4>qwen3.5:4b"]);
+    // The fallback copy is created with the official family config, so it answers like the registry copy.
+    expect(copied).toEqual([
+      `hf.co/o/r:Q4>qwen3.5:4b ${JSON.stringify({
+        renderer: "qwen3.5",
+        parser: "qwen3.5",
+        parameters: { presence_penalty: 1.5, temperature: 1, top_k: 20, top_p: 0.95 },
+      })}`,
+    ]);
     expect(lines.filter((line) => line.includes("trying ollama-hf"))).toHaveLength(1);
   });
 
@@ -240,6 +247,7 @@ describe("the ways to one chat model", () => {
     const asked: Array<{ fileName: string; sha256: string; hosts: string[] }> = [];
     const registered: string[] = [];
     const ios: Array<{ removeSource: boolean; mmproj: string }> = [];
+    const family: Array<Record<string, unknown>> = [];
     const model = {
       tag: "qwen3.5:4b",
       pin: {
@@ -284,19 +292,34 @@ describe("the ways to one chat model", () => {
           file: string,
           _onEvent?: unknown,
           _signal?: unknown,
-          io?: { removeSource?: boolean; mmproj?: string },
+          io?: {
+            removeSource?: boolean;
+            mmproj?: string;
+            renderer?: string;
+            parser?: string;
+            parameters?: unknown;
+          },
         ) => {
           registered.push(`${tag}:${path.basename(file)}`);
           ios.push({
             removeSource: io?.removeSource === true,
             mmproj: io?.mmproj ? path.basename(io.mmproj) : "",
           });
+          family.push({ renderer: io?.renderer, parser: io?.parser, parameters: io?.parameters });
           return { ok: true };
         },
       },
     });
     // the projector rides with the model and the loose copies are removed once Ollama lists the tag
     expect(ios).toEqual([{ removeSource: true, mmproj: "mmproj-F16.gguf" }]);
+    // and the GGUF is registered with the family's official renderer, parser and sampling values
+    expect(family).toEqual([
+      {
+        renderer: "qwen3.5",
+        parser: "qwen3.5",
+        parameters: { presence_penalty: 1.5, temperature: 1, top_k: 20, top_p: 0.95 },
+      },
+    ]);
     expect(res).toMatchObject({ ok: true, bytes: 15, source: "gguf" });
     expect(asked.map((item) => item.fileName)).toEqual([
       "Qwen3.5-4B-Q4_K_M.gguf",
@@ -344,7 +367,10 @@ describe("a mirror pull is trusted only when its layer digests are the pinned on
         resolveFile: answerFor(model),
         layers,
         pull: async (ref: string) => (calls.push(`pull ${ref}`), { ok: true }),
-        copy: async (from: string, to: string) => (calls.push(`copy ${from}>${to}`), { ok: true }),
+        create: async (from: string, to: string, config: { renderer?: string }) => (
+          calls.push(`create ${from}>${to} ${config?.renderer}`),
+          { ok: true }
+        ),
         remove: async (ref: string) => (calls.push(`delete ${ref}`), { ok: true }),
         fetchFile: async (o: { destDir: string; fileName: string }) => {
           mkdirSync(o.destDir, { recursive: true });
@@ -368,7 +394,7 @@ describe("a mirror pull is trusted only when its layer digests are the pinned on
       "pull modelscope.cn/o/r:Q4",
       "delete modelscope.cn/o/r:Q4",
       "pull hf.co/o/r:Q4",
-      "copy hf.co/o/r:Q4>qwen3.5:4b",
+      "create hf.co/o/r:Q4>qwen3.5:4b qwen3.5",
     ]);
     expect(res.tried[0]).toContain("not the pinned one");
   });
@@ -376,7 +402,7 @@ describe("a mirror pull is trusted only when its layer digests are the pinned on
   it("every mirror failing the check ends at the direct pinned GGUF road, and nothing was copied", async () => {
     const { res, calls } = await run(modelOf(), () => ({ model: "f".repeat(64), projector: "" }));
     expect(res).toMatchObject({ ok: true, source: "gguf" });
-    expect(calls.filter((call) => call.startsWith("copy"))).toEqual([]);
+    expect(calls.filter((call) => call.startsWith("create"))).toEqual([]);
     expect(calls.filter((call) => call.startsWith("delete"))).toEqual([
       "delete modelscope.cn/o/r:Q4",
       "delete hf.co/o/r:Q4",
@@ -388,7 +414,7 @@ describe("a mirror pull is trusted only when its layer digests are the pinned on
     const good = await run(modelOf(true), () => ({ model: SHA, projector: PROJ }));
     expect(good.calls).toEqual([
       "pull modelscope.cn/o/r:Q4",
-      "copy modelscope.cn/o/r:Q4>qwen3.5:4b",
+      "create modelscope.cn/o/r:Q4>qwen3.5:4b qwen3.5",
     ]);
     const bad = await run(modelOf(true), (ref) =>
       ref.startsWith("modelscope.cn")
@@ -402,7 +428,7 @@ describe("a mirror pull is trusted only when its layer digests are the pinned on
   it("an unreadable manifest, or a pin with no digest, is refused like a different digest", async () => {
     const none = await run(modelOf(), () => null);
     expect(none.res.source).toBe("gguf");
-    expect(none.calls.filter((call) => call.startsWith("copy"))).toEqual([]);
+    expect(none.calls.filter((call) => call.startsWith("create"))).toEqual([]);
     expect(
       prefetch.checkPulledDigest("hf.co/o/r:Q4", { gguf: {} }, { layers: () => null }).ok,
     ).toBe(false);
@@ -818,3 +844,91 @@ function tierProbe() {
     gpu: { name: "RTX 2060", vramGb: 6, source: "test", cudaRuntimeReady: true },
   };
 }
+
+describe("the official Ollama config of a family follows a fallback copy", () => {
+  const model = (tag: string) => ({
+    tag,
+    pin: {
+      ollamaTag: tag,
+      gguf: { sha256: SHA },
+      sources: [{ kind: "ollama-hf", ref: "hf.co/o/r:Q4" }],
+    },
+  });
+  const run = async (tag: string, fetchImpl: unknown) => {
+    const made: string[] = [];
+    const res = await prefetch.pullChatModel(model(tag), {
+      root: temp(),
+      fetchImpl,
+      log: () => {},
+      onEvent: () => {},
+      onPayload: () => {},
+      deps: {
+        layers: () => ({ model: SHA, projector: "" }),
+        pull: async () => ({ ok: true }),
+        copy: async (from: string, to: string) => (made.push(`copy ${from}>${to}`), { ok: true }),
+        create: async (from: string, to: string, config: Record<string, unknown>) => (
+          made.push(`create ${from}>${to} ${JSON.stringify(config)}`),
+          { ok: true }
+        ),
+      },
+    });
+    return { res, made };
+  };
+
+  it("a family this table does not know is copied exactly as before", async () => {
+    const { res, made } = await run("m:1", async () => ({ ok: true }));
+    expect(res.ok).toBe(true);
+    expect(made).toEqual(["copy hf.co/o/r:Q4>m:1"]);
+  });
+
+  it("the registry's own manifest wins when it answers, and its text is checked before use", async () => {
+    const blobs: Record<string, unknown> = {
+      "/v2/library/qwen3.5/manifests/9b": {
+        config: { digest: `sha256:${"c".repeat(64)}` },
+        layers: [
+          { mediaType: "application/vnd.ollama.image.params", digest: `sha256:${"d".repeat(64)}` },
+        ],
+      },
+      [`/v2/library/qwen3.5/blobs/sha256:${"c".repeat(64)}`]: {
+        renderer: "qwen3.5",
+        parser: "qwen3.5-v2",
+        requires: "0.31.0",
+      },
+      [`/v2/library/qwen3.5/blobs/sha256:${"d".repeat(64)}`]: {
+        temperature: 0.7,
+        top_k: 40,
+        stop: ["<|im_end|>"],
+        note: "not a sampling value",
+      },
+    };
+    const fetchImpl = async (url: string) => {
+      const body = blobs[new URL(url).pathname];
+      return body
+        ? { ok: true, status: 200, json: async () => body }
+        : { ok: false, status: 404, json: async () => ({}) };
+    };
+    const { made } = await run("qwen3.5:9b", fetchImpl);
+    expect(made).toEqual([
+      `create hf.co/o/r:Q4>qwen3.5:9b ${JSON.stringify({
+        renderer: "qwen3.5",
+        parser: "qwen3.5-v2",
+        parameters: { temperature: 0.7, top_k: 40 },
+      })}`,
+    ]);
+    // A renderer name that is not a plain identifier is never forwarded: the pinned copy answers instead.
+    blobs[`/v2/library/qwen3.5/blobs/sha256:${"c".repeat(64)}`] = {
+      renderer: "x; rm",
+      parser: "qwen3.5",
+    };
+    const bad = await run("qwen3.5:9b", fetchImpl);
+    expect(bad.made[0]).toContain('"renderer":"qwen3.5"');
+    expect(bad.made[0]).toContain('"presence_penalty":1.5');
+  });
+
+  it("a registry that cannot be reached falls back to the pinned family copy", async () => {
+    const { made } = await run("qwen3.5:2b-q4_K_M", async () => {
+      throw new Error("offline");
+    });
+    expect(made[0]).toContain('"renderer":"qwen3.5"');
+  });
+});

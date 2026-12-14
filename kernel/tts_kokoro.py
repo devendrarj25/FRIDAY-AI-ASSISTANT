@@ -40,6 +40,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
+import win_console
+
 # Pinned files (bytes from PLAN_PINS; the Install Manager checks the SHA-256, a size check here finds a partial copy).
 MODELS = {
     "kokoro-82m-fp16": ("onnx/model_fp16.onnx", 163_234_740),
@@ -131,7 +133,6 @@ def _run_probe(folder: Path, catalog_id: str) -> dict:
     except (OSError, ValueError, KeyError) as exc:
         return {"state": "missing-data", "detail": f"the voice files could not be prepared: {type(exc).__name__}"}
     command = [sys.executable, str(Path(__file__).resolve()), "--probe", str(folder), catalog_id]
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
     try:
         done = subprocess.run(
             command,
@@ -141,7 +142,7 @@ def _run_probe(folder: Path, catalog_id: str) -> dict:
             errors="replace",
             timeout=PROBE_TIMEOUT_S,
             env=dict(os.environ),
-            creationflags=flags,
+            **win_console.hidden(),
             check=False,
         )
     except subprocess.TimeoutExpired:

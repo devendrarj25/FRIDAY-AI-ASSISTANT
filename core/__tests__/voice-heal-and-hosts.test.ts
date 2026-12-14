@@ -114,6 +114,29 @@ describe("download source families", () => {
     ).toBe(true);
   });
 
+  it("reads the cause a bare fetch failure carries once the downloader names it (F2c)", () => {
+    const downloads = require_("../../electron/model-download.cjs");
+    const words: Array<[string, string]> = [
+      ["ENOTFOUND", "dns"],
+      ["ECONNRESET", "network"],
+      ["UND_ERR_CONNECT_TIMEOUT", "timeout"],
+      ["ENETUNREACH", "offline"],
+    ];
+    for (const [code, cause] of words) {
+      const err = new TypeError("fetch failed", { cause: { code } });
+      expect(downloads.errorText(err), code).toBe(`fetch failed (${code})`);
+      expect(voiceInstall.classifyDownloadError(downloads.errorText(err)).cause, code).toBe(cause);
+    }
+    // A bare failure without a cause and a plain error stay as they were; a cause already in the text is not repeated.
+    expect(downloads.errorText(new TypeError("fetch failed"))).toBe("fetch failed");
+    expect(downloads.errorText(new Error("HTTP 404"))).toBe("HTTP 404");
+    expect(
+      downloads.errorText(
+        new TypeError("fetch failed ENOTFOUND", { cause: { code: "ENOTFOUND" } }),
+      ),
+    ).toBe("fetch failed ENOTFOUND");
+  });
+
   it("resumes a partial file, rejects a bad checksum, and stops when the disk cannot fit", async () => {
     const downloads = require_("../../electron/model-download.cjs");
     const body = Buffer.from("hello-world-speech");

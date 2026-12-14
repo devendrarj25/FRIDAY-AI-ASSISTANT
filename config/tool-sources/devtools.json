@@ -293,8 +293,10 @@
       ],
       "download": {
         "urlTemplate": "https://gitlab.com/api/v4/projects/4207231/packages/generic/graphviz-releases/{version}/windows_10_cmake_Release_Graphviz-{version}-win64.zip",
-        "archive": "zip"
+        "archive": "zip",
+        "digestUrl": "https://gitlab.com/api/v4/projects/4207231/packages/generic/graphviz-releases/{version}/windows_10_cmake_Release_Graphviz-{version}-win64.zip.sha256"
       },
+      "singleSourceReason": "GitLab hosts the zip and its .sha256 in one package registry; there is no independent second host.",
       "notifyOnly": false,
       "checked": "2026-11-27"
     },
@@ -516,11 +518,13 @@
         {
           "kind": "github-atom",
           "repo": "ggml-org/whisper.cpp",
+          "requireDigest": true,
           "tagPattern": "^v\\d+\\.\\d+\\.\\d+$"
         },
         {
           "kind": "json-path",
           "url": "https://formulae.brew.sh/api/formula/whisper.cpp.json",
+          "requireDigest": true,
           "path": "$.versions.stable"
         }
       ],
@@ -531,6 +535,14 @@
         "digestPath": "$.assets[?(@.name=='{file}')].digest"
       },
       "notifyOnly": true,
+      "knownGood": {
+        "version": "1.9.2",
+        "tag": "v1.9.2",
+        "url": "https://github.com/ggml-org/whisper.cpp/releases/download/v1.9.2/whisper-bin-x64.zip",
+        "sha256": "49dcc16de826f20bd53d44f947a1ae49dfa81f86cad67a64d80820cb192d674a",
+        "size": 8194445,
+        "assetName": "whisper-bin-x64.zip"
+      },
       "checked": "2026-11-27"
     },
     "ggml-base": {

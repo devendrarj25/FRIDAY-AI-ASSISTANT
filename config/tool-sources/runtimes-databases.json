@@ -353,6 +353,9 @@
       "download": {
         "urlTemplate": "https://builds.dotnet.microsoft.com/dotnet/Sdk/{version}/dotnet-sdk-{version}-win-x64.exe",
         "archive": "exe",
+        "digestUrl": "https://builds.dotnet.microsoft.com/dotnet/release-metadata/{major}.0/releases.json",
+        "digestAlgo": "sha512",
+        "digestPath": "$.releases[?(@.sdk.version=='{version}')].sdk.files[?(@.name=='dotnet-sdk-win-x64.exe')].hash",
         "mirrors": [
           "https://dotnetcli.blob.core.windows.net/dotnet/Sdk/{version}/dotnet-sdk-{version}-win-x64.exe",
           "https://dotnetcli.azureedge.net/dotnet/Sdk/{version}/dotnet-sdk-{version}-win-x64.exe"
@@ -552,9 +555,19 @@
       ],
       "download": {
         "archive": "zip",
-        "urlTemplate": "https://www.sqlite.org/2026/sqlite-tools-win-x64-{sqliteNumeric}.zip"
+        "urlTemplate": "https://www.sqlite.org/{year}/sqlite-tools-win-x64-{sqliteNumeric}.zip",
+        "digestUrl": "https://www.sqlite.org/download.html",
+        "digestAlgo": "sha3-256",
+        "digestRule": "product-line"
       },
-      "checked": "2026-11-27"
+      "knownGood": {
+        "version": "3.55.0",
+        "url": "https://www.sqlite.org/2026/sqlite-tools-win-x64-3550000.zip",
+        "sha256": "dc37d68b0009281e489531dbd76b078161e5d002a08056ec4f79e6e31542ebfe",
+        "size": 4676892
+      },
+      "singleSourceReason": "sqlite.org is the only host of the tools zip; its download page prints the SHA3-256 of each file, and the repository pins the SHA-256 of one version.",
+      "checked": "2026-12-13"
     },
     "Redis (Memurai)": {
       "home": "machine",

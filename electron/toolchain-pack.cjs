@@ -211,6 +211,15 @@ function pythonMinors(policy) {
   return `3\\.(?:${second.filter(Boolean).join("|")})`;
 }
 
+/** get-pip.py at pypa/get-pip 3897b07 (pip 26.3.1): SHA-256, size and git blob id read from the commit address. */
+const GET_PIP_KNOWN_GOOD = Object.freeze({
+  version: "3897b07008457fda1295d51757966f9190d612b1",
+  url: "https://raw.githubusercontent.com/pypa/get-pip/3897b07008457fda1295d51757966f9190d612b1/public/get-pip.py",
+  sha256: "5e94c07a6edd97b0253953e677990add4f01a9ae5a56ee3ff00fbfa17156985f",
+  size: 2397416,
+  gitBlob: "e13c543ae3b1d0730edaa9e35a2ff3c7aba92fe0",
+});
+
 /**
  * The spec the pin resolver gets for one pack: its tool-sources row, the asset pattern the manifest names (`file`), and
  * the two policies of config/toolchain-versions.json. Node follows the LTS line; a Python pack only sees the series python-fit
@@ -226,6 +235,7 @@ function specFor(pack, opts = {}) {
   if (pack.file && !download.assetPattern) download.assetPattern = pack.file;
   let sources = Array.isArray(row.sources) ? row.sources.map((source) => ({ ...source })) : [];
   let compare = row.compare;
+  let knownGood = null;
   if (pack.id === "node-win") {
     sources = [{ kind: "node-dist", line: policy.nodeLine, lts: true, file: "win-x64-zip" }];
     compare = "semver";
@@ -244,6 +254,10 @@ function specFor(pack, opts = {}) {
         crossCheck: ["https://bootstrap.pypa.io/get-pip.py"],
       },
     ];
+    // pypa publishes no checksum for get-pip.py: a commit whose git blob id or two-host agreement cannot be read is
+    // replaced by this one, read from its immutable commit address (raw.githubusercontent.com, bootstrap.pypa.io and
+    // `git ls-tree` agreed on 2026-12-13), never taken on a first-seen hash.
+    knownGood = GET_PIP_KNOWN_GOOD;
   } else if (pack.id === "python-embed") {
     sources = [
       {
@@ -268,6 +282,7 @@ function specFor(pack, opts = {}) {
     sources,
     download,
     ...(compare ? { compare } : {}),
+    ...(knownGood ? { knownGood } : {}),
   };
 }
 

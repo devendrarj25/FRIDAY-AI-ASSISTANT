@@ -4429,6 +4429,20 @@ FunctionEnd
         RMDir /r "$LOCALAPPDATA\friday-updater"
       ${EndIf}
       Delete "$TEMP\friday-runtime-status.txt"
+      ; An older setup wrote TESSDATA_PREFIX (user variable) into FRIDAY's own per-user folder: once that folder is gone, the
+      ; variable would point at nothing and make every Tesseract on this PC list no language. Only a value inside a folder
+      ; FRIDAY owns, and only when that folder no longer exists, is cleared; the owner's own value is never touched.
+      ReadRegStr $0 HKCU "Environment" "TESSDATA_PREFIX"
+      ${If} $0 != ""
+        StrCpy $1 "$LOCALAPPDATA\FRIDAY\"
+        StrLen $2 $1
+        StrCpy $3 $0 $2
+        ${If} $3 == $1
+        ${AndIfNot} ${FileExists} "$0\*.*"
+          DeleteRegValue HKCU "Environment" "TESSDATA_PREFIX"
+          SendMessage 0xFFFF 0x001A 0 "STR:Environment" /TIMEOUT=5000
+        ${EndIf}
+      ${EndIf}
       StrCpy $FridayUnPath "$TEMP\friday-bootstrap"
       Call un.FridayMaySweep
       ${If} $FridayUnPath == "1"

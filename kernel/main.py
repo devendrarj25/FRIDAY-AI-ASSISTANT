@@ -31,6 +31,7 @@ import privacy
 import run_trace
 import stt_bench
 import uvicorn
+import win_console
 import yaml
 from authority import Authority
 from companion import _PHONE_SENDER, CompanionStore, build_router, phone_broadcast, phones_connected
@@ -664,6 +665,7 @@ async def companion_speak(text: str) -> str | None:
                 capture_output=True,
                 timeout=45,
                 check=False,
+                **win_console.hidden(),
             )
             if out.exists() and out.stat().st_size > 0:
                 return base64.b64encode(out.read_bytes()).decode("ascii")
@@ -704,7 +706,7 @@ async def companion_transcribe(audio: bytes, mime: str, language: str) -> dict:
             cmd = [sys.executable, str(script), "--audio", str(tmp)]
             if language and not str(language).lower().startswith(("hi", "en")):
                 cmd += ["--language", language.split("-")[0][:5]]
-            proc = subprocess.run(cmd, capture_output=True, timeout=180, check=False)
+            proc = subprocess.run(cmd, capture_output=True, timeout=180, check=False, **win_console.hidden())
             out = (proc.stdout or b"").decode("utf-8", "ignore")
             start = out.rfind("{")
             if start < 0:
@@ -1743,6 +1745,8 @@ app.router.lifespan_context = _kernel_lifespan
 
 
 def main() -> None:
+    # Backstop: any child started without creationflags (tools.py, control.py) gets no console window on Windows.
+    win_console.install()
     # Ends the kernel when the desktop app that started it dies without a clean quit (no-op without FRIDAY_PARENT_PID).
     parent_watch.start()
     modules.load_all()

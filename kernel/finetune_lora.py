@@ -49,6 +49,8 @@ import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
+import win_console
+
 os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 os.environ.setdefault("TRANSFORMERS_NO_ADVISORY_WARNINGS", "1")
 
@@ -305,7 +307,7 @@ def gate(before: Mapping, after: Mapping) -> dict:
 
 def run_subprocess(argv: list[str]) -> int:
     """The real runner: argv form, no shell, bounded time."""
-    return subprocess.run(argv, check=False, timeout=CONVERT_TIMEOUT_SECONDS).returncode  # noqa: S603
+    return subprocess.run(argv, check=False, timeout=CONVERT_TIMEOUT_SECONDS, **win_console.hidden()).returncode  # noqa: S603
 
 
 def bundle_digest(siblings: Mapping[str, str]) -> str:

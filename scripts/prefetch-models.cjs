@@ -91,6 +91,8 @@ if (require.main === module) {
   require("./net-env.cjs").useSystemCa();
   require("./net-env.cjs").exportSystemProxySync();
 }
+// A tool an earlier step installed is on the registry PATH, not on the PATH this console started with.
+if (require.main === module) require("./win-path.cjs").refreshWindowsPath();
 const path = require("node:path");
 const os = require("node:os");
 
@@ -2111,6 +2113,128 @@ async function ollamaCopy(source, destination, fetchImpl = fetch) {
   }
 }
 
+/**
+ * The official Ollama build of a model names its prompt renderer, output parser and sampling values in the registry
+ * manifest. A GGUF that reaches Ollama another way (hf.co, modelscope.cn, a direct file) gets the same three fields, or it
+ * answers differently from the registry copy. Families FRIDAY has read are in config/chat-tiers.json `ollamaFamilies`.
+ */
+const FAMILY_NAME = /^[a-z0-9][a-z0-9._-]{0,39}$/i;
+const FAMILY_SAMPLING = [
+  "temperature",
+  "top_k",
+  "top_p",
+  "min_p",
+  "presence_penalty",
+  "frequency_penalty",
+  "repeat_penalty",
+];
+const OLLAMA_REGISTRY = "https://registry.ollama.ai";
+
+/** The pinned config of the family a tag belongs to (`qwen3.5:9b` -> `qwen3.5`), or null. */
+function pinnedFamilyConfig(tag, table) {
+  try {
+    const name = String(tag || "").split(":")[0];
+    const row = (table ?? chatFamilyTable())?.families?.[name];
+    if (!row || typeof row !== "object") return null;
+    return {
+      ...(row.renderer ? { renderer: String(row.renderer) } : {}),
+      ...(row.parser ? { parser: String(row.parser) } : {}),
+      ...(row.parameters && typeof row.parameters === "object"
+        ? { parameters: { ...row.parameters } }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function chatFamilyTable() {
+  try {
+    return electronModule.load("resource-paths.cjs").readConfigJson("chat-tiers.json", null).value
+      ?.ollamaFamilies;
+  } catch {
+    return null;
+  }
+}
+
+/** The family config as the registry says it today, checked field by field; null when it cannot be read or is odd. */
+async function registryFamilyConfig(tag, fetchImpl, timeoutMs = 4000) {
+  const [name, variant = "latest"] = String(tag || "").split(":");
+  if (!FAMILY_NAME.test(name) || !FAMILY_NAME.test(variant)) return null;
+  const get = async (rest, accept) => {
+    const res = await fetchImpl(`${OLLAMA_REGISTRY}/v2/library/${name}/${rest}`, {
+      headers: accept ? { accept } : {},
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    return res && res.ok ? await res.json() : null;
+  };
+  const digestOf = (row) =>
+    /^sha256:[0-9a-f]{64}$/.test(String(row?.digest || "")) ? String(row.digest) : "";
+  try {
+    const manifest = await get(
+      `manifests/${variant}`,
+      "application/vnd.docker.distribution.manifest.v2+json",
+    );
+    const configDigest = digestOf(manifest?.config);
+    if (!configDigest) return null;
+    const config = await get(`blobs/${configDigest}`);
+    const identifier = (value) => value === undefined || FAMILY_NAME.test(String(value));
+    if (!config || !identifier(config.renderer) || !identifier(config.parser)) return null;
+    if (!config.renderer && !config.parser) return null;
+    const paramsLayer = (manifest.layers || []).find(
+      (layer) => layer?.mediaType === "application/vnd.ollama.image.params",
+    );
+    const paramsDigest = digestOf(paramsLayer);
+    const raw = paramsDigest ? await get(`blobs/${paramsDigest}`) : null;
+    const parameters = Object.fromEntries(
+      FAMILY_SAMPLING.filter((key) => Number.isFinite(raw?.[key])).map((key) => [key, raw[key]]),
+    );
+    return {
+      ...(config.renderer ? { renderer: String(config.renderer) } : {}),
+      ...(config.parser ? { parser: String(config.parser) } : {}),
+      ...(Object.keys(parameters).length ? { parameters } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The official Ollama config for a model tag: the registry's own manifest when it answers, else the copy pinned in
+ * config/chat-tiers.json. Null for a family FRIDAY has not read (such a model is named with a plain copy, as before).
+ */
+async function officialFamilyConfig(tag, { fetchImpl = fetch, table } = {}) {
+  const pinned = pinnedFamilyConfig(tag, table);
+  if (!pinned) return null;
+  return (await registryFamilyConfig(tag, fetchImpl)) || pinned;
+}
+
+/**
+ * Name a pulled copy under FRIDAY's tag with the family's official config (`/api/create` from the pulled name; the layers
+ * are shared, not duplicated). A server that refuses it still gets the plain copy, so the model is never left unnamed.
+ */
+async function ollamaCreateFrom(source, destination, config, fetchImpl = fetch) {
+  try {
+    const res = await fetchImpl(`${OLLAMA_API}/api/create`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: destination,
+        from: source,
+        ...(config?.renderer ? { renderer: config.renderer } : {}),
+        ...(config?.parser ? { parser: config.parser } : {}),
+        ...(config?.parameters ? { parameters: config.parameters } : {}),
+        stream: false,
+      }),
+      signal: AbortSignal.timeout(60000),
+    });
+    if (res.ok) return { ok: true };
+  } catch {
+    /* the plain copy below names it */
+  }
+  return ollamaCopy(source, destination, fetchImpl);
+}
+
 /** Where Ollama keeps its manifests: `OLLAMA_MODELS`, else `<home>/.ollama/models`. */
 function ollamaStoreDir(env = process.env, home = os.homedir()) {
   const set = String(env.OLLAMA_MODELS || "").trim();
@@ -2372,6 +2496,7 @@ async function fetchChatGguf(
   }
   // The projector goes up with the model as one layer set, and the loose copies are removed once Ollama lists the tag
   // (registerGguf checks that itself): the model must not stay on disk twice.
+  const family = await (deps.familyConfig || officialFamilyConfig)(model.tag, { fetchImpl });
   const registered = await (deps.register || registerGguf)(
     model.tag,
     path.join(dir, gguf.file),
@@ -2380,6 +2505,7 @@ async function fetchChatGguf(
     {
       removeSource: true,
       ...(model.pin.mmproj?.file ? { mmproj: path.join(dir, model.pin.mmproj.file) } : {}),
+      ...(family || {}),
     },
   );
   if (!registered.ok)
@@ -2422,7 +2548,12 @@ async function pullChatModel(
           }
         }
         if (res.ok) {
-          const copied = await (deps.copy || ollamaCopy)(source.ref, model.tag, fetchImpl);
+          const config = await (deps.familyConfig || officialFamilyConfig)(model.tag, {
+            fetchImpl,
+          });
+          const copied = config
+            ? await (deps.create || ollamaCreateFrom)(source.ref, model.tag, config, fetchImpl)
+            : await (deps.copy || ollamaCopy)(source.ref, model.tag, fetchImpl);
           if (!copied.ok)
             res = { ok: false, error: `could not name it ${model.tag}: ${copied.error}` };
         }
@@ -2599,10 +2730,15 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
     const local = deps.localGguf ? deps.localGguf(model) : "";
     if (local) {
       log(`[FRIDAY] registering the GGUF already on disk as ${model.tag} (nothing to download)`);
+      const family = await (deps.familyConfig || officialFamilyConfig)(model.tag, {
+        fetchImpl: deps.fetchImpl || fetch,
+      });
       const registered = await (deps.register || registerGguf)(
         model.tag,
         local,
         statusPrinter(log, model.tag),
+        undefined,
+        family || {},
       );
       if (registered.ok) {
         log(`[FRIDAY] ok       ${model.tag} registered with Ollama from the GGUF file`);
@@ -2872,18 +3008,36 @@ async function stopOllama({
   return { wasRunning };
 }
 
-function startOllama(exe, { spawn = require("node:child_process").spawn, env = process.env } = {}) {
+function startOllama(
+  exe,
+  {
+    spawn = require("node:child_process").spawn,
+    env = process.env,
+    platform = process.platform,
+    exists = fs.existsSync,
+  } = {},
+) {
   try {
     // The server FRIDAY starts gets the plan's OLLAMA_* settings in its own environment only; the owner's own
     // variables win and nothing is written to the system environment (electron/ollama-env.cjs).
-    const child = spawn(fs.existsSync(exe) ? exe : "ollama", ["serve"], {
-      env: require("./electron-module.cjs")
-        .load("ollama-env.cjs")
-        .ollamaServeEnv({ root: env.FRIDAY_ROOT, env }),
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-    });
+    const file = exists(exe) ? exe : "ollama";
+    const serveEnv = electronModule
+      .load("ollama-env.cjs")
+      .ollamaServeEnv({ root: env.FRIDAY_ROOT, env });
+    // On Windows the server starts through a hidden cmd.exe (electron/hidden-process.cjs): a detached start has no console,
+    // so its GPU-discovery children would each open and close a visible window. A path that form cannot carry safely
+    // (or a bare name) answers null and keeps the detached start.
+    const plan = electronModule
+      .load("hidden-process.cjs")
+      .servicePlan(file, ["serve"], { env: serveEnv, platform });
+    const child = plan
+      ? spawn(plan.command, plan.args, plan.options)
+      : spawn(file, ["serve"], {
+          env: serveEnv,
+          detached: true,
+          stdio: "ignore",
+          windowsHide: true,
+        });
     child.on("error", () => {});
     child.unref();
   } catch {
@@ -6295,15 +6449,27 @@ async function fetchCoreAsset(asset, { net, friday }) {
 }
 
 /** The Ollama this job uses: the answer of its API, starting an installed one when it is not running. */
-function coreOllama() {
+let coreOllamaStarting = null;
+function coreOllama(inject = {}) {
+  const net = inject.fetchImpl || fetch;
+  const find = inject.find || findOllama;
+  const start = inject.start || startOllama;
+  const wait = inject.wait || waitUntilUp;
   return {
     up: async () => {
-      const first = await ollamaUp(fetch);
+      const first = await ollamaUp(net);
       if (first) return first;
-      const exe = findOllama()?.exe;
+      // Overlapping callers share ONE start and ONE wait (a second `ollama serve` would only fight for the port).
+      if (coreOllamaStarting) return coreOllamaStarting;
+      const exe = find()?.exe;
       if (!exe) return null;
-      startOllama(exe);
-      return waitUntilUp(() => ollamaUp(fetch), { totalMs: 10_000, capMs: 1000 });
+      coreOllamaStarting = (async () => {
+        start(exe);
+        return wait(() => ollamaUp(net), { totalMs: 10_000, capMs: 1000 });
+      })().finally(() => {
+        coreOllamaStarting = null;
+      });
+      return coreOllamaStarting;
     },
     pull: async (tag) => {
       let total = 0;
@@ -7045,6 +7211,9 @@ module.exports = {
   pullChatModel,
   fetchChatGguf,
   ollamaCopy,
+  ollamaCreateFrom,
+  officialFamilyConfig,
+  pinnedFamilyConfig,
   ollamaLayerDigests,
   ollamaStoreFreeGb,
   ollamaSpeed,
@@ -8186,9 +8355,11 @@ async function thisPcPlan(root, options = {}) {
   const ollamaBytes = await ollamaUpdateBytes(root, env, options);
   const runtimes = platformRuntimes(root, env, options);
   // One source for "already installed": the ledger says verified and the path it recorded is still there (the same read steps 5, 6 and 7 use).
+  // The ledger names an item as written (`training:friday-train-lite`) or as a package (`package:cuda-libs`): both count.
   const ledgerHas = (id) => {
     try {
-      return require("./setup-ledger.cjs").isVerified(`package:${id}`, { root });
+      const ledger = require("./setup-ledger.cjs");
+      return ledger.isVerified(id, { root }) || ledger.isVerified(`package:${id}`, { root });
     } catch {
       return false;
     }
@@ -8202,8 +8373,6 @@ async function thisPcPlan(root, options = {}) {
       onnxruntimeGpu: onnxruntimeGpuReady(env, { spawnSync: options.spawnSync }),
       llama: llamaHeld,
       "cuda-libs": ledgerHas("cuda-libs"),
-      "cuda13-libs": ledgerHas("cuda13-libs"),
-      "cuda12-ort-libs": ledgerHas("cuda12-ort-libs"),
       // The training environments setup already installed (ledger `training:friday-train-<name>`): they download nothing again.
       training: Object.fromEntries(
         ["lite", "voice", "memory", "brain", "llamafactory"].map((name) => [

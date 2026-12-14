@@ -9478,7 +9478,11 @@ ipcMain.handle("models:download", async (_e, payload) => {
       });
       const started = await modelsApi.startEngine("ollama", {}).catch(() => null);
       if (started?.ok) {
-        const registered = await modelDownload.registerGguf(modelId, result.path, () => {});
+        const registered = await modelDownload.registerGgufWithFamily(
+          modelId,
+          result.path,
+          () => {},
+        );
         result.registered = Boolean(registered?.ok);
       }
     }
@@ -9558,7 +9562,7 @@ ipcMain.handle("models:import", async (_e, payload) => {
         ensure: async () => Boolean((await toolServices.start("Hugging Face runner"))?.ok),
         verify: (repoId) => modelsApi.engineProbeRun("transformers", repoId),
       },
-      register: (name, file) => modelDownload.registerGguf(name, file, () => {}),
+      register: (name, file) => modelDownload.registerGgufWithFamily(name, file, () => {}),
       verify: async (name) => {
         const probe = await modelsApi.ollamaProbeRun(name);
         return probe.ok && String(probe.response || "").trim()
@@ -10727,26 +10731,17 @@ const toolServices = require("./tool-services.cjs").createServices({
       socket.once("connect", () => done(true));
       socket.once("error", () => done(false));
     }),
-  spawnDetached: (cmd, args, env) =>
-    new Promise((resolve) => {
-      let child;
-      try {
-        child = require("node:child_process").spawn(cmd, args, {
-          detached: true,
-          stdio: "ignore",
-          windowsHide: true,
-          ...(env ? { env } : {}),
-        });
-      } catch {
-        resolve(null);
-        return;
-      }
-      child.once("error", () => resolve(null));
-      child.once("spawn", () => {
-        child.unref();
-        resolve({ pid: child.pid });
+  // A tool service (Ollama, a runner) starts through a hidden console so its own children open no windows.
+  spawnDetached: async (cmd, args, env) => {
+    try {
+      const started = await require("./hidden-process.cjs").spawnService(cmd, args, {
+        ...(env ? { env } : {}),
       });
-    }),
+      return started.ok ? { pid: started.pid } : null;
+    } catch {
+      return null;
+    }
+  },
   killTree: (pid) => appLifecycle.killProcessTree(pid),
   killImages: (names) => {
     for (const name of names) appLifecycle.killImage(name);
@@ -12527,6 +12522,7 @@ ipcMain.handle("github:run-previous-installer", async () => {
       const child = require("child_process").spawn(older.file, ["--friday-restart=1"], {
         detached: true,
         stdio: "ignore",
+        windowsHide: false, // the restarted FRIDAY is a GUI program: it must show its window
       });
       const started = await require("./portable-update.cjs").confirmStarted(child);
       if (!started.ok) throw new Error(started.error);
@@ -12549,6 +12545,7 @@ ipcMain.handle("github:run-previous-installer", async () => {
     const child = require("child_process").spawn(found.file, [], {
       detached: true,
       stdio: "ignore",
+      windowsHide: false, // the restarted FRIDAY is a GUI program: it must show its window
     });
     const started = await require("./portable-update.cjs").confirmStarted(child);
     if (!started.ok) throw new Error(started.error);

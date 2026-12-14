@@ -261,7 +261,7 @@ describe("setup-windows.ps1 second sources: every mirror goes through the same h
       /Install-FromGitHubRelease 'git-for-windows\/git'[^\r\n]*'https:\/\/registry\.npmmirror\.com\/-\/binary\/git-for-windows\/\{tag\}\/\{asset\}'/,
     );
     expect(ps1).toMatch(
-      /Install-FromGitHubRelease 'UB-Mannheim\/tesseract'[^\r\n]*'https:\/\/digi\.bib\.uni-mannheim\.de\/tesseract\/\{asset\}'/,
+      /Install-FromGitHubRelease 'tesseract-ocr\/tesseract'[^\r\n]*'https:\/\/digi\.bib\.uni-mannheim\.de\/tesseract\/\{asset\}'/,
     );
     const ffmpeg = fnText(ps1, "Install-FfmpegArchive");
     expect(ffmpeg).toMatch(
@@ -297,6 +297,9 @@ describe("setup-windows.ps1 second sources: every mirror goes through the same h
     expect(resolver).toContain("electron\\pin-resolver.cjs");
     expect(resolver).toContain("$global:LASTEXITCODE = $saved");
     const tool = ps1.slice(ps1.indexOf("Ensure-RequiredCommand 'Tesseract OCR'"));
+    expect(tool.indexOf("tesseract-ocr.tesseract")).toBeLessThan(
+      tool.indexOf("UB-Mannheim.TesseractOCR"),
+    );
     expect(tool.indexOf("UB-Mannheim.TesseractOCR")).toBeLessThan(
       tool.indexOf("Install-ResolvedTesseract"),
     );

@@ -19,6 +19,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import win_console
 from env_guard import child_env
 
 MAX_DIFF = 500_000
@@ -91,13 +92,21 @@ def _git(args: list[str], cwd: Path, stdin: str | None = None, timeout: int = 12
         timeout=timeout,
         env=child_env(),
         check=False,
+        **win_console.hidden(),
     )
 
 
 def _run_check(name: str, cwd: Path, timeout: int) -> dict:
     try:
         run = subprocess.run(  # noqa: S603 - argv from the fixed CHECKS table
-            CHECKS[name], cwd=cwd, capture_output=True, text=True, timeout=timeout, env=child_env(), check=False
+            CHECKS[name],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=child_env(),
+            check=False,
+            **win_console.hidden(),
         )
     except subprocess.TimeoutExpired:
         return {"ok": False, "exit": None, "timedOut": True, "tail": f"the check ran longer than {timeout} seconds"}

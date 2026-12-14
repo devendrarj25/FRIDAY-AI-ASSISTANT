@@ -160,6 +160,104 @@ describe("tool services", () => {
     expect(svc.ownedIds()).toEqual([]);
   });
 
+  it("quitting stops a server that started through a hidden console (no pid) by its server images, never the tray app", async () => {
+    let started = false;
+    const w = world({
+      ping: async () => started,
+      spawnDetached: async () => {
+        started = true;
+        return { pid: undefined };
+      },
+    });
+    const svc = createServices(w.deps);
+    expect((await svc.start("Ollama")).ok).toBe(true);
+    svc.stopOwned();
+    expect(w.log.some((line: string) => line.startsWith("kill"))).toBe(false);
+    expect(w.log).toContain("images ollama.exe,ollama_llama_server.exe");
+    expect(w.log.join("\n")).not.toContain("ollama app.exe");
+    expect(svc.ownedIds()).toEqual([]);
+  });
+
+  /** A world where the server starts through a hidden console (no pid) and `tasklist` answers `listing`. */
+  function hiddenWorld(listing: (phase: "before" | "after") => string | null) {
+    let started = false;
+    const w = world({
+      ping: async () => started,
+      spawnDetached: async () => {
+        started = true;
+        return { pid: undefined };
+      },
+      run: async (cmd: string, args: string[]) => {
+        w.log.push(`run ${cmd} ${args.join(" ")}`);
+        return cmd === "tasklist" ? listing(started ? "after" : "before") : "";
+      },
+    });
+    return w;
+  }
+  const row = (image: string) => `"${image}","4100","Console","1","52,000 K"`;
+
+  it("quit never ends a server image that was already running before FRIDAY started hers (the owner's own Ollama)", async () => {
+    const w = hiddenWorld((phase) => (phase === "before" ? row("ollama.exe") : ""));
+    const svc = createServices(w.deps);
+    expect((await svc.start("Ollama")).ok).toBe(true);
+    svc.stopOwned();
+    expect(w.log.some((l: string) => l.startsWith("images"))).toBe(false);
+    expect(w.log.some((l: string) => l.startsWith("kill"))).toBe(false);
+    expect(svc.ownedIds()).toEqual([]);
+  });
+
+  it("quit ends the server images only when a clean before-start check proved FRIDAY started them", async () => {
+    const clean = hiddenWorld(
+      () => "INFO: No tasks are running which match the specified criteria.",
+    );
+    const svc = createServices(clean.deps);
+    await svc.start("Ollama");
+    svc.stopOwned();
+    expect(clean.log).toContain("images ollama.exe,ollama_llama_server.exe");
+    // a check that could not run proves nothing, so nothing is ended by name
+    const blind = hiddenWorld(() => null);
+    const svc2 = createServices(blind.deps);
+    await svc2.start("Ollama");
+    svc2.stopOwned();
+    expect(blind.log.some((l: string) => l.startsWith("images"))).toBe(false);
+  });
+
+  it("a server that was already running is not owned and quit ends nothing", async () => {
+    const w = world();
+    w.up.add("url:http://127.0.0.1:11434/api/tags");
+    const svc = createServices(w.deps);
+    expect((await svc.start("Ollama")).detail).toBe("already running");
+    expect(svc.ownedIds()).toEqual([]);
+    svc.stopOwned();
+    expect(w.log.filter((l: string) => /^(kill|images)/.test(l))).toEqual([]);
+  });
+
+  it("the Hugging Face runner image is ended at quit by the same rule", async () => {
+    const mk = (before: string | null) => {
+      let started = false;
+      const w = world({
+        ping: async () => started,
+        exeFor: () => "C:\\FRIDAY\\transformers.exe",
+        spawnDetached: async () => {
+          started = true;
+          return { pid: undefined };
+        },
+        run: async (cmd: string) => (cmd === "tasklist" && !started ? before : ""),
+      });
+      return w;
+    };
+    const mine = mk("");
+    const a = createServices(mine.deps);
+    await a.start("Hugging Face runner");
+    a.stopOwned();
+    expect(mine.log).toContain("images transformers.exe");
+    const theirs = mk(row("transformers.exe"));
+    const b = createServices(theirs.deps);
+    await b.start("Hugging Face runner");
+    b.stopOwned();
+    expect(theirs.log.some((l: string) => l.startsWith("images"))).toBe(false);
+  });
+
   it("every service names how to reach it and how it runs", () => {
     for (const [id, spec] of Object.entries(SERVICES) as [string, Record<string, unknown>][]) {
       expect(spec["health"], id).toBeTruthy();

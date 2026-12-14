@@ -15,6 +15,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import win_console
 from env_guard import child_env
 
 OUT_VIDEO = {"mp4", "webm", "mkv", "mov", "gif"}
@@ -50,6 +51,7 @@ def probe(path: Path) -> dict:
         timeout=60,
         env=child_env(),
         check=False,
+        **win_console.hidden(),
     )
     if run.returncode != 0:
         return {"ok": False, "error": f"{path.name} is not media FRIDAY can read", "detail": run.stderr.strip()[:300]}
@@ -172,7 +174,13 @@ def convert(
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
         run = subprocess.run(  # noqa: S603 - argv form, every value was checked in plan()
-            [ffmpeg, *args], capture_output=True, text=True, timeout=TIMEOUT, env=child_env(), check=False
+            [ffmpeg, *args],
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT,
+            env=child_env(),
+            check=False,
+            **win_console.hidden(),
         )
     except subprocess.TimeoutExpired:
         target.unlink(missing_ok=True)
@@ -236,7 +244,13 @@ def transcribe(source: Path, language: str = "", timeout: int = TRANSCRIBE_TIMEO
         command += ["--language", code]
     try:
         run = subprocess.run(  # noqa: S603 - argv form, fixed script, checked language code
-            command, capture_output=True, text=True, timeout=timeout, env=child_env(), check=False
+            command,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=child_env(),
+            check=False,
+            **win_console.hidden(),
         )
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": f"the transcriber ran longer than {timeout} seconds", "cause": "timeout"}

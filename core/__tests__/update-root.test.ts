@@ -2,7 +2,7 @@
  * FRIDAY · update the whole folder from GitHub (scripts/update-root.cjs). Real git in throwaway repositories under the
  * OS temp folder: a bare "origin", a clone as the FRIDAY root, a second clone that pushes the fix.
  */
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -134,8 +134,20 @@ const run = (
 };
 
 let w: ReturnType<typeof world>;
+// The update reads this PC's setup verdict from the FRIDAY data folder. Without an explicit one it falls back to the
+// checkout's own development folder, so a verdict a real setup left on the machine decided what these runs recorded.
+// Every run here gets its own empty data folder.
+const savedWorkspace = process.env["FRIDAY_WORKSPACE_ROOT"];
+let dataHome = "";
 beforeEach(() => {
   w = world();
+  dataHome = path.join(sandbox, `home${(n += 1)}`);
+  fs.mkdirSync(dataHome, { recursive: true });
+  process.env["FRIDAY_WORKSPACE_ROOT"] = dataHome;
+});
+afterEach(() => {
+  if (savedWorkspace === undefined) delete process.env["FRIDAY_WORKSPACE_ROOT"];
+  else process.env["FRIDAY_WORKSPACE_ROOT"] = savedWorkspace;
 });
 
 // Built from parts so the secret scan does not read a decoy as a real key.
@@ -784,6 +796,23 @@ describe("update-root: the shared record, the lock and the stale-build line", ()
     expect(fs.existsSync(lockFile(w.root))).toBe(false);
   });
 
+  it("reads the setup verdict of the data folder it was given, so a stale verdict is listed once and only that one", async () => {
+    fs.mkdirSync(path.join(dataHome, "runtime"), { recursive: true });
+    fs.writeFileSync(
+      path.join(dataHome, "runtime", "readiness.json"),
+      JSON.stringify({
+        schema: 1,
+        state: "not-ready",
+        ready: false,
+        inputs: { packs: "0".repeat(16) },
+      }),
+    );
+    w.push(() => write(w.pusher, "src/new.txt", "new\n"));
+    const r = await run(w.root);
+    expect(r.code).toBe(0);
+    expect(recordOf(w.root).pendingSetup).toEqual(["offline packs"]);
+  });
+
   it("snapshots an earlier record as data before it writes the new entry", async () => {
     const shared = require_(path.resolve(process.cwd(), "electron/update-record.cjs"));
     shared.recordUpdate(w.root, { updatedBy: "in-app", version: "1.2.5.7" });
@@ -980,6 +1009,49 @@ describe("update-root: package-lock.json written by setup is not an edit of the 
     const r = await run(w.root);
     expect(r.code).toBe(2);
     expect(r.text).not.toMatch(/package-lock\.json[^\n]*tracked/);
+    expect(fs.readFileSync(path.join(w.root, "src/app.txt"), "utf8")).toBe("mine\n");
+  });
+});
+
+describe("update-root: config/wheelhouse.lock.json written by setup is not an edit of the owner", () => {
+  const LOCK = "config/wheelhouse.lock.json";
+  const trackLock = () => {
+    w.push(() => write(w.pusher, LOCK, '{"wheels":1}\n'), "chore: wheelhouse lock");
+    git(w.root, "pull", "--ff-only");
+  };
+  it("a refreshed wheelhouse lock does not refuse, is saved in the snapshot and equals the new commit afterwards", async () => {
+    trackLock();
+    write(w.root, LOCK, '{"wheels":"setup refreshed"}\n');
+    w.push(() => write(w.pusher, "src/app.txt", "two\n"));
+    const r = await run(w.root);
+    expect(r.code).toBe(0);
+    expect(fs.readFileSync(path.join(w.root, LOCK), "utf8")).toBe('{"wheels":1}\n');
+    expect(fs.readFileSync(path.join(w.root, "src/app.txt"), "utf8")).toBe("two\n");
+    expect(fs.readFileSync(path.join(r.snapshot, "local-changes.patch"), "utf8")).toMatch(
+      /setup refreshed/,
+    );
+    expect(
+      r.rows.some(
+        (row: { what: string; state: string }) => row.what === LOCK && row.state === "DONE",
+      ),
+    ).toBe(true);
+  });
+  it("the wheelhouse lock changed upstream too is taken from the new commit, never merged or flagged NEEDS YOU", async () => {
+    trackLock();
+    write(w.root, LOCK, '{"wheels":"mine"}\n');
+    w.push(() => write(w.pusher, LOCK, '{"wheels":2}\n'));
+    const r = await run(w.root);
+    expect(r.code).toBe(0);
+    expect(fs.readFileSync(path.join(w.root, LOCK), "utf8")).toBe('{"wheels":2}\n');
+    expect(r.rows.some((row: { state: string }) => row.state === "NEEDS YOU")).toBe(false);
+  });
+  it("the wheelhouse lock plus another edited file still refuses without a flag", async () => {
+    trackLock();
+    write(w.root, LOCK, '{"wheels":"setup refreshed"}\n');
+    write(w.root, "src/app.txt", "mine\n");
+    w.push(() => write(w.pusher, "package.json", '{"name":"x","version":"1.0.1"}\n'));
+    const r = await run(w.root);
+    expect(r.code).toBe(2);
     expect(fs.readFileSync(path.join(w.root, "src/app.txt"), "utf8")).toBe("mine\n");
   });
 });

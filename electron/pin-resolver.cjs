@@ -67,16 +67,31 @@ const isSha = (value) => /^[a-f0-9]{64}$/.test(String(value ?? ""));
 
 /** The strongest digest in an SRI string (`sha512-<base64> sha1-...`) as `{ algo, hex }`; weak or malformed is null. */
 function sriDigest(integrity) {
-  const want = { sha512: 64, sha256: 32 };
+  const want = { sha512: 64, "sha3-256": 32, sha256: 32 };
+  const rank = { sha256: 0, "sha3-256": 1, sha512: 2 };
   let best = null;
   for (const token of String(integrity ?? "").split(/\s+/)) {
-    const m = /^(sha512|sha256)-([A-Za-z0-9+/]+={0,2})$/.exec(token);
+    const m = /^(sha512|sha3-256|sha256)-([A-Za-z0-9+/]+={0,2})$/.exec(token);
     const bytes = m ? Buffer.from(m[2], "base64") : null;
     if (!m || !bytes || bytes.length !== want[m[1]]) continue;
-    if (!best || m[1] === "sha512") best = { algo: m[1], hex: bytes.toString("hex") };
+    if (!best || rank[m[1]] > rank[best.algo]) best = { algo: m[1], hex: bytes.toString("hex") };
   }
   return best;
 }
+
+/** The hashers a download may be checked with: SHA-256 always, SHA-512 or SHA3-256 (sqlite.org) when the vendor publishes only that. */
+const HASH_ALGOS = new Set(["sha256", "sha512", "sha3-256"]);
+function createHasher(algo) {
+  if (!HASH_ALGOS.has(String(algo)))
+    throw new Error(`the digest kind "${String(algo).slice(0, 20)}" is not supported`);
+  return nodeCrypto.createHash(String(algo));
+}
+/** The second digest of a streamed file under the name the caller reads: `extraDigest`, and `sha512` for SHA-512. */
+const extraSums = (algo, hasher) => {
+  if (!hasher) return {};
+  const hex = hasher.digest("hex");
+  return { extraDigest: hex, ...(algo === "sha512" ? { sha512: hex } : {}) };
+};
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const shortError = (error) => vendor.shortError(error);
 const policyError = (message, extra = {}) =>
@@ -125,10 +140,18 @@ function settings(opts = {}) {
     env,
     root,
     fetchImpl,
-    githubGate: vendor.githubGateFor(
-      root ? nodePath.join(String(root), "cache", "github-limit.json") : "",
-      { now, scope: fetchImpl },
-    ),
+    // A caller that already keeps the run's GitHub gate (toolchain-newest) passes it, so one limit and one "GitHub is
+    // not answering" count hold for every read of the run.
+    githubGate:
+      opts.githubGate && typeof opts.githubGate.noAnswerUntil === "function"
+        ? opts.githubGate
+        : vendor.githubGateFor(
+            root ? nodePath.join(String(root), "cache", "github-limit.json") : "",
+            {
+              now,
+              scope: fetchImpl,
+            },
+          ),
     now,
     ttlMs: Number.isFinite(opts.ttlMs) ? opts.ttlMs : DEFAULT_TTL_MS,
     offline: opts.offline !== undefined ? Boolean(opts.offline) : env.FRIDAY_OFFLINE === "1",
@@ -527,7 +550,9 @@ function liveRules(spec) {
     publisher: publisherOf(spec),
     compare: spec.compare || null,
     installable: ready.installable === true,
-    firstSeenOk: spec.firstSeenOk === true,
+    // The row's own word that an expired signer certificate alone is tolerated (toolchain.cjs signatureGate still needs a
+    // matching published digest and the whole publisher name).
+    expiredCertOk: spec.verify?.expiredCertOk === true,
     maxBytes: Number(spec.maxBytes) > 0 ? Number(spec.maxBytes) : null,
   };
 }
@@ -546,43 +571,66 @@ async function toBody(spec, src, value, o) {
   const asset =
     value.asset || assetByPattern(value.assets, spec.download?.assetPattern, tag, version) || null;
   let url = asset?.url ? String(asset.url) : "";
+  // A row whose digest page names the folder of the file (`digestRule: "product-line"`, sqlite.org's year) leaves that
+  // part of the address open until the page is read.
+  let deferred = false;
   if (!url && spec.download?.urlTemplate && !value.current) {
     url = vendor.expandTemplate(spec.download.urlTemplate, version, tag ? { tag } : {});
-    if (/\{\w+\}/.test(url)) throw new Error("the download address still has an unfilled field");
+    if (/\{\w+\}/.test(url)) {
+      if (spec.download.digestRule !== "product-line" || !spec.download.digestUrl || o.noNetwork)
+        throw new Error("the download address still has an unfilled field");
+      url = "";
+      deferred = true;
+    }
   }
-  if (url) {
-    url = vendor.httpsUrl(url);
-    if (isAliasUrl(url)) throw policyError("the address names a moving alias, not one version");
-    if (!hostAllowed(url, { extraHosts: spec.hosts || [] }))
-      throw policyError(`${new URL(url).hostname} is not on the download allow-list`);
-  }
+  const checkUrl = (raw) => {
+    const out = vendor.httpsUrl(raw);
+    if (isAliasUrl(out)) throw policyError("the address names a moving alias, not one version");
+    if (!hostAllowed(out, { extraHosts: spec.hosts || [] }))
+      throw policyError(`${new URL(out).hostname} is not on the download allow-list`);
+    return out;
+  };
+  if (url) url = checkUrl(url);
   const mirrors = mirrorsOf(spec, url, version, tag, [value.mirrors, asset?.mirrors]);
   let sha256 = vendor.stripSha(asset?.sha256);
   let vendorIntegrity = "";
+  let digestBytes = 0;
   let digestSource = isSha(sha256)
-    ? value.digestSource === "vendor-sums"
-      ? "vendor-sums"
+    ? value.digestSource === "vendor-sums" || value.digestSource === "pinned"
+      ? value.digestSource
       : "official"
     : "none";
   if (!isSha(sha256)) sha256 = "";
-  if (!o.noNetwork && !sha256 && url && spec.download?.urlTemplate && spec.download?.digestUrl) {
+  if (
+    !o.noNetwork &&
+    !sha256 &&
+    (url || deferred) &&
+    spec.download?.urlTemplate &&
+    spec.download?.digestUrl
+  ) {
     const got = await vendor.resolveDownloadDigest(spec.download, version, {
       fetchImpl: vendor.gatedFetch(o.fetchImpl, o.githubGate),
       timeout: o.timeout,
       hosts: spec.hosts || [],
       ...(tag ? { tag } : {}),
     });
+    if (deferred) {
+      if (!got.ok || !got.url)
+        throw new Error(`the digest page named no address (${got.error || "none"})`);
+      url = checkUrl(got.url);
+      digestBytes = Number(got.bytes) || 0;
+    }
     if (got.ok && isSha(got.sha256) && !got.community) {
       sha256 = got.sha256;
       digestSource = "vendor-sums";
     } else if (
       got.ok &&
-      got.algo === "sha512" &&
-      /^[a-f0-9]{128}$/.test(got.digest) &&
+      ((got.algo === "sha512" && /^[a-f0-9]{128}$/.test(got.digest)) ||
+        (got.algo === "sha3-256" && /^[a-f0-9]{64}$/.test(got.digest))) &&
       !got.community
     ) {
-      // A SHA-512 the vendor published for this very address is carried as an integrity bound to it.
-      vendorIntegrity = `sha512-${Buffer.from(got.digest, "hex").toString("base64")}`;
+      // A SHA-512 or SHA3-256 the vendor published for this very address is carried as an integrity bound to it.
+      vendorIntegrity = `${got.algo}-${Buffer.from(got.digest, "hex").toString("base64")}`;
       digestSource = "vendor-sums";
     }
   }
@@ -608,7 +656,7 @@ async function toBody(spec, src, value, o) {
     url: url || null,
     sha256: sha256 || null,
     digestSource,
-    size: Number(asset?.bytes ?? value.bytes) || 0,
+    size: Number(asset?.bytes ?? value.bytes) || digestBytes || 0,
     source: src.kind,
     assetName: asset?.name ? String(asset.name) : null,
     newerMajor: value.newerMajor ? String(value.newerMajor) : null,
@@ -854,6 +902,99 @@ function answerGap(spec, src, body) {
   return "";
 }
 
+/* ------------------------------------------------------------------ the known-good pin */
+
+/**
+ * The row's `knownGood`, the one file of one version whose SHA-256 and size were read from its immutable address and kept
+ * in the repository, or null when the row has none or it does not pass the rules (checked again here: an inline spec
+ * never went through the data-file check).
+ */
+function knownGoodOf(spec) {
+  const kg = spec?.knownGood;
+  if (kg === undefined || kg === null) return null;
+  if (vendor.knownGoodProblem(kg, { hosts: spec.hosts }) || isAliasUrl(kg.url)) return null;
+  if (!hostAllowed(kg.url, { extraHosts: spec.hosts || [] })) return null;
+  // The pin answers to the row's own floor and cap like any live answer (toBody): a pin below a later floor, or at or
+  // above the cap, never stands in.
+  if (spec.compare !== "commit") {
+    if (spec.cap && compareVersions(spec.compare, String(kg.version), spec.cap) >= 0) return null;
+    if (spec.floor && compareVersions(spec.compare, String(kg.version), spec.floor) < 0)
+      return null;
+  }
+  return kg;
+}
+
+/** The known-good file as a whole answer: used when no live answer carries a digest. */
+function knownGoodBody(spec, kg, note) {
+  return {
+    id: spec.id,
+    ok: true,
+    version: String(kg.version),
+    tag: kg.tag ? String(kg.tag) : null,
+    url: vendor.httpsUrl(String(kg.url)),
+    sha256: String(kg.sha256),
+    digestSource: "pinned",
+    size: Number(kg.size),
+    source: "pinned",
+    assetName: kg.assetName ? String(kg.assetName) : null,
+    newerMajor: null,
+    gitBlob: kg.gitBlob ? String(kg.gitBlob) : null,
+    integrity: null,
+    integrityUrl: null,
+    mirrors: [],
+    ...liveRules(spec),
+    current: false,
+    note,
+  };
+}
+
+/**
+ * A live answer held to the row's known-good pin. (1) A live digest that disagrees with the pin for the same version (or
+ * the same git blob) is a failure, never a choice. (2) A live answer that carries its own digest is used as is: the newest
+ * with a published digest wins. (3) A live answer of the pinned version with no digest gets the pinned SHA-256, size and
+ * blob. (4) A newer answer with no digest is replaced by the pin, with a notice. Returns `{ body }` or `{ error }`.
+ */
+function holdToKnownGood(spec, body, kg) {
+  if (!kg || !body || body.current) return { body };
+  const sameVersion = body.version === String(kg.version);
+  const sameBlob = Boolean(kg.gitBlob && body.gitBlob && body.gitBlob === kg.gitBlob);
+  if (sameVersion || sameBlob) {
+    const clash =
+      (body.sha256 && body.sha256 !== kg.sha256) ||
+      (sameVersion && kg.gitBlob && body.gitBlob && body.gitBlob !== kg.gitBlob) ||
+      (body.size && body.size !== kg.size);
+    if (clash)
+      return {
+        error: `the published digest of ${body.version} differs from the known-good pin in the repository; nothing is installed`,
+      };
+  }
+  const hasDigest =
+    isSha(body.sha256) ||
+    Boolean(body.integrity && body.integrityUrl && body.integrityUrl === body.url) ||
+    Boolean(body.gitBlob);
+  if (sameVersion || sameBlob) {
+    if (isSha(body.sha256)) return { body };
+    return {
+      body: {
+        ...body,
+        url: body.url || vendor.httpsUrl(String(kg.url)),
+        sha256: String(kg.sha256),
+        size: Number(kg.size),
+        gitBlob: kg.gitBlob ? String(kg.gitBlob) : body.gitBlob || null,
+        digestSource: "pinned",
+      },
+    };
+  }
+  if (hasDigest && body.url) return { body };
+  return {
+    body: knownGoodBody(
+      spec,
+      kg,
+      `newest ${body.tag || body.version} has no published SHA-256; known-good ${kg.version} used`,
+    ),
+  };
+}
+
 /* ------------------------------------------------------------------ resolve */
 
 const blank = (id) => ({
@@ -1000,10 +1141,12 @@ async function resolveInner(found, o) {
       ? cache.entries[spec.id]
       : null;
   // A stored answer is trusted again only after it passes today's rules (cap, floor, stability, address).
+  const knownGood = knownGoodOf(spec);
   const stored = async () => {
     if (!entry) return null;
     try {
-      return await revalidate(spec, entry.result, o);
+      const held = holdToKnownGood(spec, await revalidate(spec, entry.result, o), knownGood);
+      return held.body || null;
     } catch {
       return null;
     }
@@ -1046,6 +1189,23 @@ async function resolveInner(found, o) {
     const wait = o.passPauses[pass] === 0 ? 0 : read.retryAfterMs || o.passPauses[pass];
     if (wait) await new Promise((resume) => setTimeout(resume, wait));
     read = await readChain(spec, { ...o, refresh: true, retryPauseMs: 0 }, entry, installed);
+  }
+  if (knownGood && read.body) {
+    const held = holdToKnownGood(spec, read.body, knownGood);
+    if (held.error) return { ...blank(spec.id), reason: held.error };
+    read = { ...read, body: held.body };
+  } else if (knownGood && !read.body) {
+    // No source answered, or every one was refused: the repository's pin of one immutable file stands in.
+    const why = read.policy
+      ? "no official source gave an answer that fits"
+      : "no official source answered";
+    read = {
+      ...read,
+      body: knownGoodBody(spec, knownGood, `${why}; known-good ${knownGood.version} used`),
+      got: {},
+      index: -1,
+      notModified: false,
+    };
   }
   if (!read.body) {
     if (read.policy) {
@@ -1280,15 +1440,15 @@ async function fetchRanges(
   return ok;
 }
 
-/** The SHA-256 (and SHA-512 on request) of a finished part, read in big pieces. */
-async function hashPart(file, sha512) {
-  const hash = nodeCrypto.createHash("sha256");
-  const hash512 = sha512 ? nodeCrypto.createHash("sha512") : null;
+/** The SHA-256 (and a second digest, SHA-512 or SHA3-256, on request) of a finished part, read in big pieces. */
+async function hashPart(file, extra) {
+  const hash = createHasher("sha256");
+  const second = extra ? createHasher(extra) : null;
   for await (const chunk of nodeFs.createReadStream(file, { highWaterMark: WRITE_BUFFER_BYTES })) {
     hash.update(chunk);
-    if (hash512) hash512.update(chunk);
+    if (second) second.update(chunk);
   }
-  return { sha256: hash.digest("hex"), ...(hash512 ? { sha512: hash512.digest("hex") } : {}) };
+  return { sha256: hash.digest("hex"), ...extraSums(extra, second) };
 }
 
 /**
@@ -1308,10 +1468,13 @@ async function fetchToFile(
     maxBytes = DEFAULT_MAX_BYTES,
     idleMs = 60_000,
     sha512 = false,
+    extraAlgo = "",
     partMaxAgeMs = 24 * 60 * 60 * 1000,
   },
 ) {
   const cap = expectedSize > 0 ? expectedSize : maxBytes;
+  // A second digest the vendor published instead of a SHA-256 (SHA-512, or SHA3-256 on sqlite.org).
+  const extra = extraAlgo || (sha512 ? "sha512" : "");
   let current = String(raw);
   let family = "";
   // An interrupted download is kept as `.pin-<address hash>.part` beside `dest` and continued with a Range request; the partial
@@ -1381,28 +1544,36 @@ async function fetchToFile(
           throw new Error(
             `${url.hostname} announces ${announced + offset} bytes, over the limit of ${cap}`,
           );
+        // The size of the pool: the one seen at resolve time, else (a road that lists no size, cmake.org) the length
+        // this very answer announces, when it is big enough to split and within the cap checked above.
+        const poolBytes =
+          expectedSize > 0
+            ? expectedSize
+            : Number.isInteger(announced) && announced >= POOL_MIN_BYTES && announced <= maxBytes
+              ? announced
+              : 0;
         if (
           offset === 0 &&
           status === 200 &&
           !rangesRefused &&
-          expectedSize >= POOL_MIN_BYTES &&
+          poolBytes >= POOL_MIN_BYTES &&
           /bytes/i.test(String(res.headers?.get?.("accept-ranges") || ""))
         ) {
           // The server does ranges and the size is known: drop this single stream and pull the file in parallel ranges.
           await res.body?.cancel?.().catch?.(() => {});
           clearTimeout(timer);
-          if (await fetchRanges(url.href, part, expectedSize, { fetchImpl, idleMs })) {
-            const sums = await hashPart(part, sha512);
+          if (await fetchRanges(url.href, part, poolBytes, { fetchImpl, idleMs })) {
+            const sums = await hashPart(part, extra);
             nodeFs.rmSync(dest, { force: true });
             nodeFs.renameSync(part, dest);
-            return { bytes: expectedSize, ...sums, resumedFrom: 0 };
+            return { bytes: poolBytes, ...sums, resumedFrom: 0 };
           }
           rangesRefused = true;
           current = url.href;
           continue;
         }
-        const hash = nodeCrypto.createHash("sha256");
-        const hash512 = sha512 ? nodeCrypto.createHash("sha512") : null;
+        const hash = createHasher("sha256");
+        const hash512 = extra ? createHasher(extra) : null;
         if (offset > 0) {
           for await (const chunk of nodeFs.createReadStream(part, {
             highWaterMark: WRITE_BUFFER_BYTES,
@@ -1477,7 +1648,7 @@ async function fetchToFile(
         return {
           bytes: written,
           sha256: hash.digest("hex"),
-          ...(hash512 ? { sha512: hash512.digest("hex") } : {}),
+          ...extraSums(extra, hash512),
           resumedFrom: offset,
         };
       } finally {
@@ -1643,15 +1814,11 @@ async function download(resolved, opts = {}) {
         digestSource = "first-seen";
       }
     }
-    // Nothing published and nothing seen before: only a signed installer of an installable row may be taken.
+    // Nothing published and nothing seen before: only a signed installer of an installable row may be taken (a file
+    // with no digest anywhere is pinned in its row's `knownGood` instead, never trusted on first sight).
     const trustOnFirstUse = !expected && !official;
     if (integrity && !expected) digestSource = "official";
-    // A row may say its file is an optional, hash-recorded one with no digest published anywhere
-    // (`firstSeenOk`): the hash seen now is recorded and holds every later install of that version.
-    if (
-      trustOnFirstUse &&
-      !(resolved.firstSeenOk === true || (resolved.installable === true && resolved.publisher))
-    )
+    if (trustOnFirstUse && !(resolved.installable === true && resolved.publisher))
       return done(false, "no SHA-256 is published for this file, so it is not installed unchecked");
     const expectedSize = Number(resolved.size) > 0 ? Number(resolved.size) : 0;
     const maxBytes = Number(resolved.maxBytes) > 0 ? Number(resolved.maxBytes) : DEFAULT_MAX_BYTES;
@@ -1675,20 +1842,21 @@ async function download(resolved, opts = {}) {
         extraHosts,
         expectedSize,
         maxBytes,
-        sha512: integrity?.algo === "sha512",
+        extraAlgo: integrity && integrity.algo !== "sha256" ? integrity.algo : "",
       });
       streamed = got.sha256;
-      streamed512 = got.sha512 || "";
+      streamed512 = got.extraDigest || "";
       return got;
     };
     if (integrity) {
+      // A SHA3-256 is 64 hex like a SHA-256: the list carries it under that length, the check below reads the SHA3 sum.
       const want =
         integrity.algo === "sha512" ? { sha512: integrity.hex } : { sha256: integrity.hex };
       const got = await vendor.downloadVerified(candidates(want), {
         dest: stage,
         download: fetchOne,
         verify: async (_file, hex) => {
-          const actual = integrity.algo === "sha512" ? streamed512 : streamed;
+          const actual = integrity.algo === "sha256" ? streamed : streamed512;
           return actual === hex ? { ok: true, actual } : { ok: false, actual };
         },
       });
@@ -1959,6 +2127,7 @@ module.exports = {
   isStableVersion,
   compareVersions,
   isAliasUrl,
+  createHasher,
   audit,
   runCli,
 };

@@ -1795,6 +1795,8 @@ const TOOLS = [
   T("Tesseract OCR", "Computer Vision", {
     cmd: "tesseract",
     args: ["--version"],
+    // The upstream project's own package id is tried first; the older UB Mannheim id stays the second road.
+    wingetFirst: "tesseract-ocr.tesseract",
     winget: "UB-Mannheim.TesseractOCR",
     url: "https://github.com/UB-Mannheim/tesseract/wiki",
     source: "github.com/UB-Mannheim",
@@ -3835,14 +3837,13 @@ async function startService(tool, exe) {
         serveEnv = process.env;
       }
     }
-    const child = spawn(exe && fs.existsSync(exe) ? exe : cmd, args, {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-      env: serveEnv,
-    });
-    child.on("error", () => {});
-    child.unref();
+    // Through a hidden console on Windows: the service's own children (GPU discovery) open no windows.
+    const started = await require("./hidden-process.cjs").spawnService(
+      exe && fs.existsSync(exe) ? exe : cmd,
+      args,
+      { env: serveEnv },
+    );
+    if (!started.ok) return false;
   } catch {
     return false;
   }
@@ -4361,22 +4362,50 @@ async function runPostInstall(tool, action, say, root = "") {
   if (tool.postInstall === "tesseract-hindi") {
     if (action === "uninstall") return;
     const ocr = require("./diagram-ocr.cjs");
-    const pin = require("./resource-paths.cjs").readConfigJson("toolchain-versions.json", {}).value
-      ?.tessdataHin;
+    let fetched = null;
+    let why = "";
     const result = await ocr.ensureHindiData({
       bin: ocr.findTesseract(),
-      pin,
-      say,
-      download: async (url) => {
-        const file = await downloadInstaller(url, root, () => {}, {
-          sha256: pin?.sha256,
-          needBytes: pin?.bytes,
-          label: "Tesseract Hindi data",
-        });
-        return fs.readFileSync(file);
+      // The newest official Hindi data, asked of the resolver rows (best first, then fast) only when it is needed. The
+      // resolver's own downloader checks the file (the published SHA-256, a repo-held pin or the git blob id); nothing
+      // unchecked is installed.
+      pin: async () => {
+        for (const row of HINDI_DATA_ROWS) {
+          try {
+            const resolved = await pinResolver.resolve(row, { root });
+            if (!resolved?.ok || !resolved.url) {
+              why = resolved?.reason || why;
+              continue;
+            }
+            const dest = path.join(
+              installerDir(root),
+              `tessdata-${row.split(" ")[3] || "x"}-hin.traineddata`,
+            );
+            fs.mkdirSync(path.dirname(dest), { recursive: true });
+            const got = await pinResolver.download(resolved, { dest, root });
+            if (!got.ok) {
+              why = got.reason || why;
+              continue;
+            }
+            const data = fs.readFileSync(dest);
+            fetched = data;
+            return {
+              url: resolved.url,
+              bytes: data.length,
+              sha256: require("node:crypto").createHash("sha256").update(data).digest("hex"),
+            };
+          } catch (error) {
+            why = String(error?.message || error);
+          }
+        }
+        return null;
       },
+      say,
+      download: async () => fetched,
     });
-    if (!result.ok && !result.skipped) say(`Hindi OCR data not added: ${result.reason}`);
+    if (result.skipped === "no-pin")
+      say(`Hindi OCR data not added: ${why || "no checked file was available"}`);
+    else if (!result.ok && !result.skipped) say(`Hindi OCR data not added: ${result.reason}`);
     return;
   }
   if (tool.postInstall !== "rustup-stable") return;
@@ -4494,6 +4523,8 @@ function cachedInstaller(url, root, fileName = "") {
 
 /** Archives whose Windows signature is always checked before they run (an installer program). */
 const SIGNED_ARCHIVES = new Set(["exe", "msi", "msix"]);
+/** The resolver rows that carry the Hindi OCR data, best first (config/tool-sources/microsoft-gpu-ai.json). */
+const HINDI_DATA_ROWS = ["Tesseract data best hin", "Tesseract data fast hin"];
 
 /**
  * The file a data-file download is saved as: `<id>-<version>.<archive>`, from the row's own data, never from the URL
@@ -4504,6 +4535,57 @@ function dataFileInstallerName(tool, alt) {
   const part = (v) => String(v ?? "").replace(/[^\w.+-]+/g, "_");
   const archive = part(alt?.archive).replace(/^\.+/, "");
   return `${part(safeToolDir(tool?.id))}-${part(alt?.version)}${archive ? `.${archive}` : ""}`;
+}
+
+/** Hex length of each digest kind a data-file plan may carry. */
+const PLAN_DIGEST_HEX = { sha256: 64, sha512: 128, "sha3-256": 64 };
+
+/**
+ * The digest a data-file plan can be CHECKED with, as `{ algo, hex }`, or null. SHA-256 is the plan's `sha256`; SHA-512 and
+ * SHA3-256 (sqlite.org) are the plan's `digest` at the right length. A plan with none is never downloaded or unpacked.
+ */
+function plannedDigest(plan) {
+  const sha256 = String(plan?.sha256 || "").toLowerCase();
+  if (/^[a-f0-9]{64}$/.test(sha256)) return { algo: "sha256", hex: sha256 };
+  const algo = String(plan?.algo || "");
+  const length = PLAN_DIGEST_HEX[algo];
+  const hex = String(plan?.digest || "")
+    .replace(/^(?:sha256|sha512|sha3-256):/i, "")
+    .trim()
+    .toLowerCase();
+  return length && hex.length === length && /^[a-f0-9]+$/.test(hex) ? { algo, hex } : null;
+}
+
+/** Hash a file with the shared hasher of the plan's own digest kind and compare. `{ ok, actual, algo, error }`. */
+function verifyPlannedFile(file, plan, { fs: fsApi = fs } = {}) {
+  const want = plannedDigest(plan);
+  if (!want)
+    return Promise.resolve({
+      ok: false,
+      error: "the plan has no digest this file can be checked with",
+    });
+  const label = want.algo.toUpperCase();
+  return new Promise((resolve) => {
+    let hash;
+    try {
+      hash = pinResolver.createHasher(want.algo);
+    } catch (err) {
+      return resolve({ ok: false, error: String((err && err.message) || err) });
+    }
+    const stream = fsApi.createReadStream(file);
+    stream.on("data", (chunk) => hash.update(chunk));
+    stream.on("error", () =>
+      resolve({ ok: false, error: "the downloaded file could not be read" }),
+    );
+    stream.on("end", () => {
+      const actual = hash.digest("hex");
+      resolve(
+        actual === want.hex
+          ? { ok: true, actual, algo: want.algo }
+          : { ok: false, actual, algo: want.algo, error: `${label} digest mismatch` },
+      );
+    });
+  });
 }
 
 /**
@@ -4541,16 +4623,117 @@ async function signatureGate(file, tool, alt, deps = {}) {
   const unsignedOk = Boolean(
     tool.allowUnsigned && tool.sha256 && String(signed.reason) === "NotSigned",
   );
+  const expired =
+    signed.ok || unsignedOk ? null : await expiredSignerAccepted(file, tool, alt, signed, deps);
   return {
     checked: true,
-    ok: Boolean(signed.ok || unsignedOk),
+    ok: Boolean(signed.ok || unsignedOk || expired?.ok),
     reason: "signature (failed)",
     line: signed.ok
       ? "Windows signature is valid"
       : unsignedOk
         ? "the vendor does not sign this installer; its SHA-256 from the vendor's own site matched"
-        : `Windows signature check: ${signed.reason}`,
+        : expired?.ok
+          ? expired.line
+          : `Windows signature check: ${signed.reason}`,
   };
+}
+
+/** The whole common or organisation names of a certificate subject, lower-case (never a part of a name). */
+function subjectWholeNames(subject) {
+  const out = [];
+  const re = /(?:^|,\s*)(?:CN|O)=(?:"((?:[^"]|"")*)"|([^,]*))/gi;
+  for (const m of String(subject || "").matchAll(re))
+    out.push(
+      (m[1] !== undefined ? m[1].replace(/""/g, '"') : m[2]).normalize("NFC").trim().toLowerCase(),
+    );
+  return out.filter(Boolean);
+}
+
+/**
+ * A row that says `verify.expiredCertOk` (a publisher whose signing certificate expired before its newest releases
+ * were signed, Tesseract) is accepted when the ONLY fault is the expired signer certificate: the status is the
+ * time-validity one, the certificate really is past its end date, its subject is the named publisher by whole name, and
+ * the published SHA-256 matched (the file only reaches this gate after that check). Any other signature fault, an
+ * expired certificate without a published digest, or another publisher is still refused. `{ ok, line }` or null.
+ * The signer certificate must also chain to a trusted root (`chainTrusted`, an X509Chain with only the time check off).
+ * deps: { certificateInfo(file) -> { status, subject, notAfter, chainTrusted } , now }
+ */
+async function expiredSignerAccepted(file, tool, alt, signed, deps = {}) {
+  const row = tool.resolvedPin;
+  if (!(alt?.expiredCertOk === true || row?.expiredCertOk === true)) return null;
+  if (!/^[0-9a-f]{64}$/i.test(String(tool.sha256 || ""))) return null;
+  const publisher = String(alt?.signer || row?.publisher || "")
+    .normalize("NFC")
+    .trim()
+    .toLowerCase();
+  if (!publisher) return null;
+  try {
+    const info = await (deps.certificateInfo || certificateInfo)(file);
+    if (!info || !["NotTimeValid", "UnknownError"].includes(String(info.status))) return null;
+    // The status alone never proves the chain: the signer must chain to a root this PC trusts (time check aside).
+    if (info.chainTrusted !== true) return null;
+    const ended = Date.parse(info.notAfter);
+    const now = deps.now ? deps.now() : Date.now();
+    if (!Number.isFinite(ended) || ended >= now) return null;
+    if (!subjectWholeNames(info.subject).includes(publisher)) return null;
+    return {
+      ok: true,
+      line: `the signing certificate expired on ${new Date(ended).toISOString().slice(0, 10)}; the published SHA-256 matched and is the check (${signed.reason})`,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The one PowerShell call behind `certificateInfo`: it prints ONE JSON object (status, subject, notAfter, chainTrusted),
+ * so a subject that holds a separator can never move a field. `chainTrusted` is true only when an X509Chain built from
+ * the signer certificate reaches a root the PC trusts, with the time check alone switched off (the one fault an expired
+ * publisher certificate has); an untrusted or self-signed chain is false.
+ */
+const CERTIFICATE_INFO_SCRIPT =
+  "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); " +
+  "$s = Get-AuthenticodeSignature -LiteralPath $env:FRIDAY_SIG; " +
+  "$c = $s.SignerCertificate; $trusted = $false; " +
+  "if ($c) { $chain = [Security.Cryptography.X509Certificates.X509Chain]::new(); " +
+  "$chain.ChainPolicy.RevocationMode = [Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck; " +
+  "$chain.ChainPolicy.VerificationFlags = [Security.Cryptography.X509Certificates.X509VerificationFlags]::IgnoreNotTimeValid; " +
+  "$trusted = [bool]$chain.Build($c) }; " +
+  "[ordered]@{ status = [string]$s.Status; subject = [string]$c.Subject; " +
+  "notAfter = $(if ($c) { $c.NotAfter.ToUniversalTime().ToString('o') } else { '' }); " +
+  "chainTrusted = $trusted } | ConvertTo-Json -Compress";
+
+/** The JSON of `CERTIFICATE_INFO_SCRIPT` as `{ status, subject, notAfter, chainTrusted }`; anything else is an error. */
+function parseCertificateInfo(stdout) {
+  const parsed = JSON.parse(String(stdout).trim());
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+    throw new Error("the certificate answer is not an object");
+  return {
+    status: String(parsed.status ?? "").trim(),
+    subject: String(parsed.subject ?? "").trim(),
+    notAfter: String(parsed.notAfter ?? "").trim(),
+    chainTrusted: parsed.chainTrusted === true,
+  };
+}
+
+/** Status, signer subject, end date and chain verdict of a file's signing certificate (Windows PowerShell, one hidden call). */
+function certificateInfo(file, deps = {}) {
+  return new Promise((resolve, reject) => {
+    (deps.execFile || require("./hidden-process.cjs").execFile)(
+      "powershell",
+      ["-NoProfile", "-NonInteractive", "-Command", CERTIFICATE_INFO_SCRIPT],
+      { encoding: "utf8", timeout: 60_000, env: { ...process.env, FRIDAY_SIG: String(file) } },
+      (error, stdout) => {
+        if (error) return reject(error);
+        try {
+          return resolve(parseCertificateInfo(stdout));
+        } catch (err) {
+          return reject(err);
+        }
+      },
+    );
+  });
 }
 
 /**
@@ -4652,6 +4835,44 @@ function recordedOutcome(tool, action, root, job, ledger = null) {
     }
     return result;
   });
+}
+
+/**
+ * An update after winget answered "nothing newer" or "not managed": the newest official release the pin resolver found
+ * from the row's own source (a GitHub release with the digest it published), when it is newer than the installed
+ * copy. winget's catalog lags upstream (yt-dlp, scrcpy), so that answer alone does not end the update. A road
+ * without a 64-hex SHA-256 is never taken. Returns the resolver's answer, or null.
+ */
+function resolvedUpdateBeyondWinget({ action, last, resolved, fallback }) {
+  if (action !== "update" || !last || !(last.upToDate || last.outsideWinget)) return null;
+  if (!fallback || !resolved?.ok || !resolved.url || resolved.action === "reuse") return null;
+  if (!/^[0-9a-f]{64}$/i.test(String(resolved.sha256 || ""))) return null;
+  const installed = String(last.probe?.version || "");
+  if (!/\d/.test(String(resolved.version || ""))) return null;
+  if (/\d/.test(installed) && !vendorSources.isNewerVersion(resolved.version, installed))
+    return null;
+  return resolved;
+}
+
+/**
+ * winget said "nothing newer" and the copy it manages (its Links and Packages folders) is already at or above the
+ * newest official version: that copy is the answer, nothing is downloaded. `{ version, path }` or null.
+ * deps: { newest, run, locate, env }.
+ */
+async function wingetManagedCopyAtNewest(tool, deps = {}) {
+  try {
+    const newest = String(deps.newest || "");
+    if (!/\d/.test(newest) || !tool.winget) return null;
+    const file = (deps.locate || locateInstalledProgram)(tool, deps.env ? { env: deps.env } : {});
+    if (!file) return null;
+    const out = await (deps.run || run)(file, tool.args || ["--version"], 8000);
+    const version =
+      (tool.versionPattern && tool.versionPattern.exec(out || "")?.[1]) || semver(out);
+    if (!version || vendorSources.isNewerVersion(newest, version)) return null;
+    return { version, path: file };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -4957,6 +5178,7 @@ function withToolkitPin(tool, resolved = null) {
     resolvedPin: {
       digestSource: resolved.digestSource || "none",
       publisher: resolved.publisher || "",
+      ...(resolved.expiredCertOk === true ? { expiredCertOk: true } : {}),
       // A file with no published digest is taken by the resolver's own downloader (first-seen hash, signature).
       ownDownload: !/^[0-9a-f]{64}$/.test(String(resolved.sha256 || "")),
       resolved,
@@ -6124,8 +6346,22 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
           return { ok: true, reused: true, version: same.installed };
         }
       }
-      last = await attempt(pmMethodLabel(tool), pmCmd);
-      tried.push(`${pmMethodLabel(tool)} (${exitLabel(last)})`);
+      // A package that moved to a new winget id asks the new id first; the old id is the second road.
+      if (tool.wingetFirst) {
+        const firstCmd = await commandFor(
+          { ...tool, winget: tool.wingetFirst },
+          action,
+          installOpts,
+        );
+        if (firstCmd) {
+          last = await attempt(`winget ${tool.wingetFirst}`, firstCmd);
+          tried.push(`winget ${tool.wingetFirst} (${exitLabel(last)})`);
+        }
+      }
+      if (!last?.ok || !tool.wingetFirst) {
+        last = await attempt(pmMethodLabel(tool), pmCmd);
+        tried.push(`${pmMethodLabel(tool)} (${exitLabel(last)})`);
+      }
       // A refused/stale WinGet source is a package-manager problem FRIDAY can
       // repair herself: reset + update the source once, then retry the same
       // install instead of telling the owner to open a terminal.
@@ -6144,6 +6380,10 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
         ...(last.upToDate ? { upToDate: true } : {}),
         ...(last.outsideWinget ? { outsideWinget: true } : {}),
         ...(last.restartRequired ? { restartRequired: true } : {}),
+        // Why the official release road gave nothing, so the closing line names the real cause.
+        ...(resolvedRoad && !resolvedRoad.ok && resolvedRoad.reason
+          ? { resolverReason: String(resolvedRoad.reason).slice(0, 160) }
+          : {}),
       };
       // A copy winget does not manage (answered "not managed") is updated from the row's official download when the
       // data file has one; the installed copy stays if that cannot finish.
@@ -6154,6 +6394,22 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
         vendorSources.rowSpec(tool.id)?.download &&
         !vendorFeeds.hasFeed(tool.id)
       ) {
+        // The copy winget manages may already be the newest although another, older copy is first on PATH (SQLite):
+        // that copy is the answer, so no line says "did not finish" about an installer that was never needed.
+        const managedCopy = await wingetManagedCopyAtNewest(tool, {
+          newest: resolvedRoad?.version || (await latestFor(tool, { root })) || "",
+        });
+        if (managedCopy) {
+          emit({
+            id,
+            action,
+            ok: true,
+            phase: "Done",
+            version: managedCopy.version,
+            line: `the copy winget manages is already the newest official version (${managedCopy.version}); nothing was downloaded`,
+          });
+          return { ...finished, version: managedCopy.version, managedCopy: managedCopy.path };
+        }
         keptCurrent = { ...finished, viaDataFile: true };
         return null;
       }
@@ -6175,6 +6431,22 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
           return null;
         }
       }
+      // A tool whose only official source is its own GitHub release (yt-dlp, scrcpy): the resolver already holds the
+      // newest release with its published digest, so the verified vendor installer takes the update.
+      const beyond = resolvedUpdateBeyondWinget({ action, last, resolved: resolvedRoad, fallback });
+      if (beyond) {
+        emit({
+          id,
+          action,
+          phase: "Running",
+          line: `winget has nothing newer, but ${beyond.source || "the official release page"} lists ${beyond.version} (installed ${last.probe.version || "unknown"}) — updating from the official release, checked against its published SHA-256`,
+        });
+        keptCurrent = finished;
+        machineWide =
+          /[\\/]Program Files/i.test(String(last.probe.path || "")) &&
+          /\.(msi|exe)(\?|$)/i.test(beyond.url);
+        return null;
+      }
       emit({
         id,
         action,
@@ -6190,6 +6462,17 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
     // `alt` is a checked plan from the row's data file (`dataFileDownload`): its address and digest replace the pin.
     const tryVendorInstaller = async (alt = null) => {
       let direct = alt ? { url: alt.url } : fallback;
+      // A data-file plan with no digest this app can check is never downloaded, unpacked or run.
+      if (alt && !plannedDigest(alt)) {
+        emit({
+          id,
+          action,
+          phase: "Running",
+          line: "the official plan has no SHA-256, SHA-512 or SHA3-256 digest to check the file with; nothing was downloaded",
+        });
+        tried.push("digest (none to check)");
+        return null;
+      }
       if (alt) {
         tool = {
           ...tool,
@@ -6407,23 +6690,27 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
           emit({ id, action, phase: "Verifying", line: "sha256 verified", verified: true });
         }
       }
-      if (file && alt?.algo === "sha512") {
-        emit({
-          id,
-          action,
-          phase: "Verifying",
-          line: "checking the SHA-512 against the official release",
-        });
-        const checked = await vendorSources.verifyFile(file, alt.digest);
-        if (!checked.ok) {
-          emit({ id, action, phase: "Running", line: checked.error });
-          tried.push("sha512 (failed)");
-          try {
-            fs.unlinkSync(file);
-          } catch {
-            /* already gone */
+      if (file && alt) {
+        const want = plannedDigest(alt);
+        // SHA-256 was checked above (and by the downloader); SHA-512 and SHA3-256 are checked here with the shared hasher.
+        if (want && want.algo !== "sha256") {
+          emit({
+            id,
+            action,
+            phase: "Verifying",
+            line: `checking the ${want.algo.toUpperCase()} against the official release`,
+          });
+          const checked = await verifyPlannedFile(file, alt);
+          if (!checked.ok) {
+            emit({ id, action, phase: "Running", line: checked.error });
+            tried.push(`${want.algo} (failed)`);
+            try {
+              fs.unlinkSync(file);
+            } catch {
+              /* already gone */
+            }
+            file = null;
           }
-          file = null;
         }
       }
       // The installer's own Windows signature is the second witness (see signatureGate).
@@ -7002,6 +7289,8 @@ module.exports = {
   installerExtraHosts,
   withToolkitPin,
   withResolvedPin,
+  resolvedUpdateBeyondWinget,
+  wingetManagedCopyAtNewest,
   concreteBin,
   directInstaller,
   declaredHomeOf,
@@ -7012,6 +7301,12 @@ module.exports = {
   extractZip,
   renameUnpacked,
   signatureGate,
+  expiredSignerAccepted,
+  certificateInfo,
+  parseCertificateInfo,
+  CERTIFICATE_INFO_SCRIPT,
+  plannedDigest,
+  verifyPlannedFile,
   dataFileInstallerName,
   rustupInitCandidates,
   exitCodeText,

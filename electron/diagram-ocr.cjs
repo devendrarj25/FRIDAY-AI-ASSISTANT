@@ -149,7 +149,7 @@ function sha256Hex(bytes) {
 }
 
 /**
- * Add the Hindi data (hin.traineddata, pinned URL and SHA-256 in config/toolchain-versions.json) to the engine when
+ * Add the Hindi data (hin.traineddata: a pinned URL and SHA-256 object, or a function that asks the resolver rows for the newest checked file) to the engine when
  * `--list-langs` does not list it. Detect first; skipped offline. The engine's own tessdata folder is used when it
  * can be written (administrator install); otherwise a per-user folder with eng and osd copied along, which
  * {@link chooseLanguages} finds. `download(url)` returns the bytes. Resolves to `{ ok, skipped?, folder?, reason? }`.
@@ -171,9 +171,19 @@ async function ensureHindiData({
     say("Hindi OCR data skipped: offline");
     return { ok: false, skipped: "offline" };
   }
-  if (!pin || !pin.url || !/^[0-9a-f]{64}$/i.test(String(pin.sha256 || ""))) {
+  // The pin is the resolver's checked answer (a function asked only now that the data is really needed) or an object.
+  let checked = pin;
+  if (typeof pin === "function") {
+    try {
+      checked = await pin();
+    } catch {
+      checked = null;
+    }
+  }
+  if (!checked || !checked.url || !/^[0-9a-f]{64}$/i.test(String(checked.sha256 || ""))) {
     return { ok: false, skipped: "no-pin" };
   }
+  pin = checked;
   let bytes;
   try {
     bytes = await download(pin.url);

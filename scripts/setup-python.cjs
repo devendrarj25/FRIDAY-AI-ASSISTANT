@@ -121,6 +121,8 @@ if (require.main === module) {
   require("./net-env.cjs").useSystemCa();
   require("./net-env.cjs").exportSystemProxySync();
 }
+// A tool an earlier step installed is on the registry PATH, not on the PATH this console started with.
+if (require.main === module) require("./win-path.cjs").refreshWindowsPath();
 const fs = require("node:fs");
 const path = require("node:path");
 

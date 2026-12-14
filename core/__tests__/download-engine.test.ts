@@ -3,10 +3,10 @@
  * helps, ends a connection that goes quiet, moves to another host when one fails, and reports real
  * bytes. Loopback servers only: no network.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -16,6 +16,13 @@ const download = require_("../../electron/model-download.cjs") as {
   downloadUrl: (url: string, dest: string, options?: Record<string, unknown>) => Promise<number>;
   planSegments: (total: number, count: number) => { start: number; end: number; got: number }[];
   CHUNK_BYTES: number;
+  registerGguf: (
+    name: string,
+    file: string,
+    onEvent?: unknown,
+    signal?: unknown,
+    io?: Record<string, unknown>,
+  ) => Promise<{ ok: boolean; error?: string }>;
 };
 const stage = require_("../../scripts/stage-toolchain.cjs") as {
   progressLine: (id: string, event: Record<string, unknown>, tty: boolean) => string;
@@ -191,5 +198,54 @@ describe("the progress line", () => {
     expect(line.startsWith("\r")).toBe(true);
     expect(line.endsWith("\x1b[K")).toBe(true);
     expect(stage.progressLine("stt-small", { ...event, progress: 50 }, false)).toContain("50%");
+  });
+});
+
+describe("registering a GGUF carries the family's official Ollama config", () => {
+  const run = async (io?: Record<string, unknown>) => {
+    const dir = mkdtempSync(path.join(tmpdir(), "friday-reg-cfg-"));
+    const file = path.join(dir, "m.gguf");
+    writeFileSync(file, "GGUF-test-bytes");
+    const bodies: Array<Record<string, unknown>> = [];
+    const fake = vi.fn(async (url: string, init: { method?: string; body?: unknown } = {}) => {
+      const method = init.method || "GET";
+      if (url.endsWith("/api/tags")) return new Response(JSON.stringify({ models: [] }));
+      if (url.includes("/api/blobs/"))
+        return new Response(null, { status: method === "HEAD" ? 200 : 201 });
+      if (url.endsWith("/api/create")) {
+        bodies.push(JSON.parse(String(init.body)));
+        return new Response('{"status":"success"}');
+      }
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal("fetch", fake);
+    try {
+      const result = await download.registerGguf("qwen3.5:9b", file, undefined, undefined, io);
+      return { result, body: bodies[0] };
+    } finally {
+      vi.unstubAllGlobals();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it("sends renderer, parser and parameters when they are given", async () => {
+    const { result, body } = await run({
+      renderer: "qwen3.5",
+      parser: "qwen3.5",
+      parameters: { temperature: 1, top_k: 20 },
+    });
+    expect(result.ok).toBe(true);
+    expect(body).toMatchObject({
+      model: "qwen3.5:9b",
+      stream: false,
+      renderer: "qwen3.5",
+      parser: "qwen3.5",
+      parameters: { temperature: 1, top_k: 20 },
+    });
+  });
+
+  it("leaves the body exactly as it was when nothing is given", async () => {
+    const { body } = await run({});
+    expect(Object.keys(body ?? {}).sort()).toEqual(["files", "model", "stream"]);
   });
 });

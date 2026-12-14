@@ -96,7 +96,19 @@ describe("tool-sources rows the other packets name", () => {
       expect(row, id).toBeTruthy();
       expect(row.sources[0]).toMatchObject({ kind: "github-commit", repo, path: file });
       expect(row.notifyOnly, id).toBe(false);
-      expect(JSON.stringify(row), id).not.toMatch(/[0-9a-f]{40}|"sha256"/);
+      // A hash lives only in the repo-held knownGood: an immutable commit address, a 64-hex SHA-256, a size and the
+      // git blob id. The sources themselves name no commit and no hash (the newest commit is read at run time).
+      const { knownGood, ...rest } = row;
+      expect(JSON.stringify(rest), id).not.toMatch(/[0-9a-f]{40}|"sha256"/);
+      if (knownGood) {
+        expect(knownGood.version, id).toMatch(/^[0-9a-f]{40}$/);
+        expect(knownGood.url, id).toBe(
+          `https://raw.githubusercontent.com/${repo}/${knownGood.version}/${file}`,
+        );
+        expect(knownGood.sha256, id).toMatch(/^[0-9a-f]{64}$/);
+        expect(knownGood.size, id).toBeGreaterThan(0);
+        expect(knownGood.gitBlob, id).toMatch(/^[0-9a-f]{40}$/);
+      }
     }
   });
 
@@ -105,9 +117,16 @@ describe("tool-sources rows the other packets name", () => {
     expect(row.verify.authenticode.publisher).toMatch(/Mannheim/);
     expect(row.sources[0]).toMatchObject({
       kind: "github-releases",
-      repo: "UB-Mannheim/tesseract",
+      repo: "tesseract-ocr/tesseract",
     });
     expect(String(row.sources[0].asset)).toContain("tesseract-ocr-w64-setup");
+    // the version comes from the setup's own file name, so a tag that only carries sources is never taken
+    expect(String(row.sources[0].versionFromAsset)).toContain("tesseract-ocr-w64-setup-");
+    expect(
+      new RegExp(String(row.sources[0].versionFromAsset)).exec(
+        "tesseract-ocr-w64-setup-5.5.3.20260724.exe",
+      )?.[1],
+    ).toBe("5.5.3.20260724");
   });
 
   it("names an official-digest source for the bundled rows and keeps them notify-only in the Install Manager", () => {
@@ -426,5 +445,81 @@ describe("the toolkit run resolves, keeps, updates and rolls back", () => {
     expect(source).toContain('"--no-update"');
     expect(source).toContain("FRIDAY_PREFETCH_TOOLKIT_NO_RERESOLVE");
     expect(source).not.toMatch(/--no-update[^\n]*\n[^\n]*FRIDAY_PREFETCH_TOOLKIT_UPDATE = "0"/);
+  });
+});
+
+describe("an update goes past a winget that lags upstream (yt-dlp, scrcpy)", () => {
+  const toolchain = require_(path.join(root, "electron/toolchain.cjs"));
+  const fallback = {
+    url: "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp.exe",
+  };
+  const SHA = "4ecf269c".padEnd(64, "0");
+  const resolved = {
+    ok: true,
+    version: "2026.12.12",
+    url: fallback.url,
+    sha256: SHA,
+    source: "github-releases",
+  };
+  const lag = { upToDate: true, probe: { version: "2026.12.06" } };
+  const beyond = (over: Record<string, unknown> = {}) =>
+    toolchain.resolvedUpdateBeyondWinget({
+      action: "update",
+      last: lag,
+      resolved,
+      fallback,
+      ...over,
+    });
+
+  it("takes the resolver's newer release, with the digest it published, after winget's 'nothing newer'", () => {
+    expect(beyond()).toMatchObject({ version: "2026.12.12", sha256: SHA });
+    expect(
+      beyond({
+        last: { outsideWinget: true, probe: { version: "5.0.1" } },
+        resolved: { ...resolved, version: "5.1" },
+      }),
+    ).toMatchObject({ version: "5.1" });
+  });
+  it("leaves the old line alone when the resolver failed, gave no digest, or gave nothing newer", () => {
+    expect(beyond({ resolved: { ok: false, reason: "offline" } })).toBeNull();
+    expect(beyond({ resolved: { ...resolved, sha256: "" } })).toBeNull();
+    expect(beyond({ resolved: { ...resolved, sha256: "abc" } })).toBeNull();
+    expect(beyond({ resolved: { ...resolved, version: "2026.12.06" } })).toBeNull();
+    expect(beyond({ resolved: { ...resolved, action: "reuse" } })).toBeNull();
+    expect(beyond({ fallback: null })).toBeNull();
+    expect(beyond({ action: "install" })).toBeNull();
+    expect(beyond({ last: { upToDate: false, probe: { version: "1" } } })).toBeNull();
+  });
+  it("the ladder sets keptCurrent so the digest-checked vendor installer runs and a failure keeps the old copy", () => {
+    const src = readFileSync(path.join(root, "electron/toolchain.cjs"), "utf8");
+    const at = src.indexOf(
+      "resolvedUpdateBeyondWinget({ action, last, resolved: resolvedRoad, fallback })",
+    );
+    expect(at).toBeGreaterThan(0);
+    expect(src.slice(at, at + 900)).toContain("keptCurrent = finished");
+    expect(src).toContain(
+      "[tryPackageManager, tryVendorInstaller, tryDataFileInstaller, tryAlternateManagers]",
+    );
+  });
+  it("winget's own copy at the newest version ends an update with that copy, no installer line", async () => {
+    const tool = { id: "SQLite", winget: "SQLite.SQLite", cmd: "sqlite3", args: ["--version"] };
+    const at = (version: string) =>
+      toolchain.wingetManagedCopyAtNewest(tool, {
+        newest: "3.55.0",
+        locate: () => "C:\\winget\\sqlite3.exe",
+        run: async () => `${version} 2026-12-01 abc (64-bit)`,
+      });
+    expect(await at("3.55.0")).toMatchObject({
+      version: "3.55.0",
+      path: "C:\\winget\\sqlite3.exe",
+    });
+    expect(await at("3.56.0")).toMatchObject({ version: "3.56.0" });
+    expect(await at("3.53.5")).toBeNull();
+    expect(
+      await toolchain.wingetManagedCopyAtNewest(tool, { newest: "3.55.0", locate: () => null }),
+    ).toBeNull();
+    expect(
+      await toolchain.wingetManagedCopyAtNewest(tool, { newest: "", locate: () => "x" }),
+    ).toBeNull();
   });
 });

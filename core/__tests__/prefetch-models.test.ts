@@ -2664,6 +2664,89 @@ describe("the run tally counts the bytes that arrived", () => {
   });
 });
 
+describe("the Core Ollama start is shared by overlapping callers", () => {
+  it("two concurrent up() calls spawn the server once and share one wait", async () => {
+    let spawned = 0;
+    let waits = 0;
+    const engine = prefetch.coreOllama({
+      fetchImpl: async () => {
+        throw new Error("down");
+      },
+      find: () => ({ exe: "C:\\Ollama\\ollama.exe" }),
+      start: () => {
+        spawned += 1;
+      },
+      wait: async () => {
+        waits += 1;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return new Set(["bge-m3"]);
+      },
+    });
+    const [a, b] = await Promise.all([engine.up(), engine.up()]);
+    expect(spawned).toBe(1);
+    expect(waits).toBe(1);
+    expect(a).toBe(b);
+    // The share ends with the start: a later call that finds it down starts it again.
+    await engine.up();
+    expect(spawned).toBe(2);
+  });
+
+  it("an installed server that already answers is never started", async () => {
+    let spawned = 0;
+    const engine = prefetch.coreOllama({
+      fetchImpl: async () => ({ ok: true, json: async () => ({ models: [{ name: "a" }] }) }),
+      find: () => ({ exe: "x" }),
+      start: () => {
+        spawned += 1;
+      },
+    });
+    expect([...(await engine.up())]).toEqual(["a"]);
+    expect(spawned).toBe(0);
+  });
+});
+
+describe("startOllama opens no console window", () => {
+  type Call = { cmd: string; args: string[]; opts: Record<string, unknown> };
+  const run = (exe: string, platform: string, exists: boolean) => {
+    const calls: Call[] = [];
+    prefetch.startOllama(exe, {
+      platform,
+      exists: () => exists,
+      env: { FRIDAY_ROOT: path.join(tmpdir(), "friday-no-root"), PATH: "x" },
+      spawn: (cmd: string, args: string[], opts: Record<string, unknown>) => {
+        calls.push({ cmd, args, opts });
+        return { on: () => undefined, unref: () => undefined };
+      },
+    });
+    return calls;
+  };
+
+  it("Windows starts an installed server through a hidden cmd.exe start /B", () => {
+    const [call] = run("C:\\Users\\a\\AppData\\Local\\Programs\\Ollama\\ollama.exe", "win32", true);
+    expect(call?.cmd).toMatch(/cmd(\.exe)?$/i);
+    expect(call?.args.slice(0, 3)).toEqual(["/d", "/s", "/c"]);
+    expect(call?.args.join(" ")).toMatch(/start "" \/B .*ollama\.exe" serve/);
+    expect(call?.opts).toMatchObject({ windowsHide: true, detached: false, stdio: "ignore" });
+    expect(call?.opts["env"]).toBeTruthy();
+  });
+
+  it("a path the hidden form cannot carry (or a bare name) keeps the detached start", () => {
+    const bare = run("ollama", "win32", false);
+    expect(bare[0]?.cmd).toBe("ollama");
+    expect(bare[0]?.args).toEqual(["serve"]);
+    expect(bare[0]?.opts).toMatchObject({ detached: true, windowsHide: true });
+    const risky = run("C:\\a&b\\ollama.exe", "win32", true);
+    expect(risky[0]?.cmd).toBe("C:\\a&b\\ollama.exe");
+    expect(risky[0]?.opts).toMatchObject({ detached: true, windowsHide: true });
+  });
+
+  it("other systems keep the detached start", () => {
+    const [call] = run("/usr/bin/ollama", "linux", true);
+    expect(call).toMatchObject({ cmd: "/usr/bin/ollama", args: ["serve"] });
+    expect(call?.opts).toMatchObject({ detached: true, windowsHide: true });
+  });
+});
+
 describe("detectOllama reads the real version of an installed Ollama", () => {
   const down = async () => ({ ok: false, json: async () => ({}) });
   it("asks the program itself when the library knows no version yet", async () => {

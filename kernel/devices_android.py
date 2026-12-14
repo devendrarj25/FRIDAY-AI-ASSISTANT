@@ -12,6 +12,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import win_console
+
 TIMEOUT = 30
 
 
@@ -27,7 +29,7 @@ def _run(args: list[str], timeout: int = TIMEOUT) -> dict:
             "error": "adb (Android Platform Tools) is not installed. Install it from the Install Manager.",
         }
     try:
-        proc = subprocess.run([exe, *args], capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run([exe, *args], capture_output=True, text=True, timeout=timeout, **win_console.hidden())
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": f"adb timed out after {timeout}s"}
     out = (proc.stdout or "").strip()

@@ -126,6 +126,43 @@ function captureCommand(names, args, extraDirs = []) {
   return null;
 }
 
+/**
+ * What a program printed on stdout AND stderr, whatever its exit code ("" when it could not start). `capture` drops a
+ * failing run; this keeps the cause a failing run printed (a Tesseract with a bad TESSDATA_PREFIX lists nothing and says why).
+ */
+function captureAll(exe, args, { env = {}, timeout = 15000 } = {}) {
+  try {
+    const r = spawnCaptured(exe, args, {
+      encoding: "utf8",
+      cwd: root,
+      windowsHide: true,
+      timeout,
+      env: { ...process.env, ...env },
+    });
+    if (r.error) return "";
+    return `${r.stdout || ""}\n${r.stderr || ""}`.replace(/\u0000/g, "").trim();
+  } catch {
+    return "";
+  }
+}
+
+/** The full path of the first of `names` found on PATH or in `extraDirs` (those only on Windows); "" when none. */
+function locateProgram(names, extraDirs = []) {
+  const dirs = [...String(process.env.PATH || "").split(path.delimiter), ...(win ? extraDirs : [])];
+  for (const dir of dirs) {
+    if (!dir) continue;
+    for (const name of names) {
+      const file = path.join(dir.replace(/^"|"$/g, ""), name);
+      try {
+        if (fs.statSync(file).isFile()) return file;
+      } catch {
+        /* the next one */
+      }
+    }
+  }
+  return "";
+}
+
 /** The download hosts of a setup job by id (the Ollama installer, for one), from the real plan with every switch on. */
 function jobHostsOf(id) {
   try {
@@ -420,22 +457,25 @@ if (win) {
   // version. Requirements are compatibility FLOORS (>=): a newer compatible
   // release passes and is never downgraded.
   // A line with a PEP 508 marker (`python_version < "3.14" and sys_platform == "win32"`) is a requirement only where it holds.
-  const pinApplies = (pin) =>
-    probes.markerApplies(pin.marker, {
-      platform: process.platform,
-      pythonVersion: found ? found.version : "",
-    });
+  // No venv yet: the series the python-fit settled on (the one setup will create), so a pin that has no build for it is
+  // known now and not asked for ("" would leave every marker applying and the pin a notice nobody can clear).
+  const markerContext = {
+    platform: process.platform,
+    pythonVersion: found ? found.version : runtime.fitSeries(),
+  };
+  const pinApplies = (pin) => probes.markerApplies(pin.marker, markerContext);
+  const pinsOf = (file) =>
+    fs.existsSync(file)
+      ? fs
+          .readFileSync(file, "utf8")
+          .split("\n")
+          .map((l) => l.trim())
+          .filter((l) => l && !l.startsWith("#"))
+          .map((l) => probes.parseRequirement(l))
+          .filter(Boolean)
+      : [];
   const reqFile = path.join(root, "kernel", "requirements.txt");
-  const pins = fs.existsSync(reqFile)
-    ? fs
-        .readFileSync(reqFile, "utf8")
-        .split("\n")
-        .map((l) => l.trim())
-        .filter((l) => l && !l.startsWith("#"))
-        .map((l) => probes.parseRequirement(l))
-        .filter(Boolean)
-        .filter((pin) => pinApplies(pin))
-    : [];
+  const pins = pinsOf(reqFile).filter((pin) => pinApplies(pin));
 
   // Distribution name -> module name, where they differ.
   const MODULE = {
@@ -448,16 +488,17 @@ if (win) {
   const voiceNames = new Set(runtime.VOICE_PACKAGES);
 
   const capFile = path.join(root, "kernel", "requirements-capabilities.txt");
-  const capPins = fs.existsSync(capFile)
-    ? fs
-        .readFileSync(capFile, "utf8")
-        .split("\n")
-        .map((l) => l.trim())
-        .filter((l) => l && !l.startsWith("#"))
-        .map((l) => probes.parseRequirement(l))
-        .filter(Boolean)
-        .filter((pin) => pinApplies(pin))
-    : [];
+  const capAll = pinsOf(capFile);
+  const capPins = capAll.filter((pin) => pinApplies(pin));
+  // A pin whose marker leaves this PC out is not dropped: it is one passing row that says why (and clears an old notice).
+  const markerLeftOut = new Set();
+  for (const pin of [...pinsOf(reqFile), ...capAll]) {
+    const row = probes.markerExcludedRow(pin, markerContext);
+    if (row && !markerLeftOut.has(pin.name)) {
+      markerLeftOut.add(pin.name);
+      add(row);
+    }
+  }
   // Every package of requirements-capabilities.txt is a capability package; the file is the one list.
   const capabilityNames = new Set(capPins.map((pin) => pin.name));
   const allPins = [...pins, ...capPins.filter((pin) => !pins.some((p) => p.name === pin.name))];
@@ -1438,10 +1479,9 @@ let setupPlanData = null;
         // when the plan pulls both (`fastModel` beside `bestModel`; the plan's one chat row names the best). The light Qwen
         // registered from its file when the registry could not be reached also answers.
         const light = prefetchModels.OLLAMA_MODELS[0]?.tag;
-        const fastTag = planData.fastModel?.tag;
-        const models = [{ id: chat.id, fast: false }];
-        if (chat.action === "pull" && typeof fastTag === "string" && fastTag && fastTag !== chat.id)
-          models.unshift({ id: fastTag, fast: true });
+        const { pulls: models, listed: fastRows } = probes.chatModelRows(planData, chat, holds);
+        // The fast model is named even when the plan pulls nothing now: pulled, or a planned skip.
+        for (const row of fastRows) add(row);
         for (const model of models) {
           const has = holds(model.id);
           // `ollama show` reads the manifest and fails on a missing blob: a model that is listed but cannot be opened.
@@ -1575,35 +1615,58 @@ let setupPlanData = null;
     ok: !!tesseract,
     found: tesseract ? firstVersion(tesseract) || "present" : "not installed",
     want: toolsRequired ? "installed by setup — screen and PDF OCR" : "screen and PDF OCR",
-    fix: toolsRequired ? "npm run doctor" : "winget install -e --id UB-Mannheim.TesseractOCR",
+    fix: toolsRequired ? "npm run doctor" : "winget install -e --id tesseract-ocr.tesseract",
     url: "https://github.com/UB-Mannheim/tesseract/wiki",
   });
   if (tesseract) {
     // `tesseract --list-langs`: English is needed by the OCR tool; Hindi is a language pack that is read when present.
-    const langs = probes.tesseractLanguages(
-      captureCommand(
-        ["tesseract", "tesseract.exe"],
-        ["--list-langs"],
-        [
-          path.join(process.env.ProgramFiles || "C:\\Program Files", "Tesseract-OCR"),
-          path.join(process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", "Tesseract-OCR"),
-        ],
-      ),
-    );
+    // The answer keeps stdout AND stderr whatever the exit code (a bad TESSDATA_PREFIX prints its cause on stderr and
+    // lists nothing), within 60 s. With no language listed it is asked once more with the engine's own tessdata folder.
+    const tesseractDirs = [
+      path.join(process.env.ProgramFiles || "C:\\Program Files", "Tesseract-OCR"),
+      path.join(process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", "Tesseract-OCR"),
+    ];
+    const tesseractExe = locateProgram(["tesseract.exe", "tesseract"], tesseractDirs);
+    const english = probes.tesseractEnglish({
+      ask: (prefix) =>
+        tesseractExe
+          ? captureAll(tesseractExe, ["--list-langs"], {
+              env: prefix ? { TESSDATA_PREFIX: prefix } : {},
+              timeout: 60000,
+            })
+          : "",
+      exeDir: tesseractExe ? path.dirname(tesseractExe) : "",
+      folders: probes.tessdataFolders({
+        env: process.env,
+        userPrefix: probes.userEnvValue("TESSDATA_PREFIX"),
+        localAppData: process.env.LOCALAPPDATA || "",
+      }),
+      env: process.env,
+    });
+    const langs = english;
     add({
       name: "Tesseract language: English (eng)",
       required: toolsRequired,
       group: "toolchain",
       ok: langs.eng,
-      found: langs.eng
-        ? `eng (${langs.langs.length} language pack(s): ${langs.langs.slice(0, 6).join(", ")}${langs.langs.length > 6 ? ", ..." : ""})`
-        : langs.listed
-          ? `not installed (found: ${langs.langs.join(", ")})`
-          : "tesseract --list-langs gave no list",
+      found: english.found,
       want: "eng.traineddata, the language every OCR call needs",
       fix: toolsRequired ? "npm run doctor" : "reinstall Tesseract OCR with its English data",
       url: "https://github.com/tesseract-ocr/tessdata",
     });
+    // English only works because of the retry: the prefix of this console points at a folder that holds none.
+    if (english.eng && english.retried && english.badPrefix)
+      add({
+        name: "TESSDATA_PREFIX points at a folder without eng.traineddata",
+        required: false,
+        warn: true,
+        group: "toolchain",
+        ok: false,
+        found: `TESSDATA_PREFIX=${english.badPrefix} holds no eng.traineddata (OCR read ${english.usedFolder} instead)`,
+        want: "TESSDATA_PREFIX unset, or pointing at a tessdata folder that holds eng.traineddata",
+        fix: "npm run doctor",
+        url: "https://github.com/tesseract-ocr/tessdata",
+      });
     // Setup writes TESSDATA_PREFIX for the user, so a console opened before it does not hold it: the user's own value
     // and the FRIDAY tessdata folder are read too.
     const hindi = probes.tesseractHindi({
@@ -2316,6 +2379,11 @@ function recordedFailure(id) {
 function recordRowNotices() {
   const modelNoticeId = (job) => require("./prefetch-models.cjs").noticeOf({ id: job }).id;
   for (const c of checks) {
+    // A pass on purpose (a package with no build for this Python) clears the notices an earlier run recorded for it.
+    if (c.ok && c.intentional && Array.isArray(c.clearNotices)) {
+      for (const stale of c.clearNotices) setupNotices.clearNotice(stale);
+      continue;
+    }
     if (!c.noticeId && !(c.required && c.blocker !== true)) continue;
     const id = probes.noticeIdOf(c, { modelNoticeId });
     const wantText = shortPath(c.want).replace(BOILERPLATE, "");

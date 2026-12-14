@@ -237,14 +237,26 @@ describe("provider federation", () => {
     ];
     expect(row.sources[0]).toMatchObject({
       kind: "github-releases",
-      repo: "UB-Mannheim/tesseract",
+      repo: "tesseract-ocr/tesseract",
+      tagPattern: "^\\d+\\.\\d+\\.\\d+$",
     });
     expect(row.sources[0].asset).toMatch(/tesseract-ocr-w64-setup/);
     expect(row.download.digestUrl).toContain(
-      "api.github.com/repos/UB-Mannheim/tesseract/releases/",
+      "api.github.com/repos/tesseract-ocr/tesseract/releases/",
     );
     expect(row.verify.authenticode.publisher).toBeTruthy();
-    expect(JSON.stringify(row)).not.toMatch(/[0-9a-f]{64}|5\.4\.0\.20240606/);
+    expect(row.verify.expiredCertOk).toBe(true);
+    // The one digest written down is the knownGood pin of one immutable installer, read from its release address.
+    expect(row.knownGood).toEqual({
+      version: "5.5.3.20260724",
+      tag: "5.5.3",
+      url: "https://github.com/tesseract-ocr/tesseract/releases/download/5.5.3/tesseract-ocr-w64-setup-5.5.3.20260724.exe",
+      sha256: "bee9e3434bd94fd65387d9be28cd467a41f61b1275383b55b0f59a1331270ae4",
+      size: 26573224,
+      assetName: "tesseract-ocr-w64-setup-5.5.3.20260724.exe",
+    });
+    const { knownGood: _pin, ...rest } = row;
+    expect(JSON.stringify(rest)).not.toMatch(/[0-9a-f]{64}|5\.4\.0\.20240606/);
     const missing = diagnostics.ocrDoctorRow(null);
     expect(missing.status).toBe("Missing");
     expect(missing.detail).toBe("Tesseract OCR is not installed");

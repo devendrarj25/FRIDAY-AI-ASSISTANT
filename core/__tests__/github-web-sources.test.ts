@@ -38,6 +38,7 @@ const vendor = require_("../../electron/vendor-sources.cjs") as {
   githubRelease: (repo: string, o?: Json) => Promise<Json | null>;
   retryAfterMs: (value: string) => number;
   validateToolSourceFile: (doc: unknown, name?: string) => unknown;
+  knownGoodProblem: (kg: unknown, o?: Json) => string;
 };
 
 const roots: string[] = [];
@@ -643,7 +644,7 @@ describe("the new reader kinds are valid tool-source kinds", () => {
   });
 });
 
-describe("an optional file with no published digest anywhere (firstSeenOk)", () => {
+describe("an optional file with no published digest anywhere (knownGood, never first-seen)", () => {
   const URL_ = "https://github.com/o/r/releases/download/v0.5.1/embedding_model.onnx";
   const BYTES = Buffer.from("embedding bytes");
   const record = (over: Json = {}): Json => ({
@@ -658,7 +659,7 @@ describe("an optional file with no published digest anywhere (firstSeenOk)", () 
     ...over,
   });
 
-  it("is refused without the row flag, as before", async () => {
+  it("is refused with no digest, as before", async () => {
     const got = await pr.download(record(), {
       dest: join(fresh(), "m.onnx"),
       root: fresh(),
@@ -668,38 +669,60 @@ describe("an optional file with no published digest anywhere (firstSeenOk)", () 
     expect(got.reason).toMatch(/no SHA-256 is published/);
   });
 
-  it("is taken with the flag, its hash recorded as first seen, and then held to that hash", async () => {
+  it("the old firstSeenOk flag no longer opens the door on a fresh machine", async () => {
     const root = fresh();
-    const dest = join(fresh(), "m.onnx");
-    const first = await pr.download(record({ firstSeenOk: true }), {
-      dest,
+    const got = await pr.download(record({ firstSeenOk: true }), {
+      dest: join(fresh(), "m.onnx"),
       root,
       fetchImpl: net({ [URL_]: { body: BYTES } }),
     });
-    expect(first).toMatchObject({ ok: true, firstSeen: true, digestSource: "first-seen" });
-    const pin = require_("../../electron/pin-resolver.cjs") as {
-      recordInstall: (id: string, rec: Json, o?: Json) => boolean;
-    };
-    pin.recordInstall(
-      "wake-embed",
-      { version: "0.5.1", sha256: sha(BYTES), path: dest, url: URL_, digestSource: "first-seen" },
-      { root },
-    );
-    const again = await pr.download(record({ firstSeenOk: true }), {
-      dest: join(fresh(), "m2.onnx"),
-      root,
-      fetchImpl: net({ [URL_]: { body: Buffer.from("swapped") } }),
-    });
-    expect(again.ok).toBe(false);
-    expect(again["reason"]).toMatch(/first-seen hash/);
+    expect(got.ok).toBe(false);
+    expect(got.reason).toMatch(/no SHA-256 is published/);
+    const checked = vendor.validateToolSourceFile(
+      {
+        version: 1,
+        rows: {
+          x: {
+            home: "friday-root",
+            sources: [{ kind: "github-web", repo: "o/r" }],
+            firstSeenOk: true,
+          },
+        },
+      },
+      "t",
+    ) as { warnings: string[] };
+    expect(checked.warnings.join(" ")).toMatch(/firstSeenOk/);
   });
 
-  it("the wake embedding row carries the flag and a validated boolean", () => {
+  it("a release with no digest is held to the knownGood pin: right bytes taken, swapped bytes refused", async () => {
+    const pinned = { sha256: sha(BYTES), size: BYTES.length, digestSource: "pinned" };
+    const ok = await pr.download(record(pinned), {
+      dest: join(fresh(), "m.onnx"),
+      root: fresh(),
+      fetchImpl: net({ [URL_]: { body: BYTES } }),
+    });
+    expect(ok).toMatchObject({ ok: true, firstSeen: false, digestSource: "pinned" });
+    const swapped = await pr.download(record(pinned), {
+      dest: join(fresh(), "m2.onnx"),
+      root: fresh(),
+      fetchImpl: net({ [URL_]: { body: Buffer.from("swapped bytes!!") } }),
+    });
+    expect(swapped.ok).toBe(false);
+  });
+
+  it("the wake embedding row carries a valid knownGood pin and no firstSeenOk", () => {
     const weights = require_("../../electron/voice-weights.cjs") as {
       HELPER_SPECS?: Record<string, Json>;
     };
     const spec = weights.HELPER_SPECS?.["wake-embed"];
-    expect(spec?.["firstSeenOk"]).toBe(true);
+    expect(spec?.["firstSeenOk"]).toBeUndefined();
+    expect(spec?.["knownGood"]).toMatchObject({
+      version: "0.5.1",
+      url: "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/embedding_model.onnx",
+      sha256: "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f",
+      size: 1326578,
+    });
+    expect(vendor.knownGoodProblem(spec?.["knownGood"])).toBe("");
   });
 });
 
@@ -817,5 +840,72 @@ describe("the releases feed never names a pre-release unless the source allows i
       { fetchImpl },
     );
     expect(kept["value"].tag).toBe("v1.0.0-rc.2");
+  });
+});
+
+describe("llama.cpp on the public pages: source-only tags skipped, the /releases list read", () => {
+  const llama = {
+    id: "llama web",
+    compare: "integer",
+    allowPrerelease: true,
+    sources: [
+      {
+        kind: "github-releases",
+        repo: "o/r",
+        tagPattern: "^b[0-9]+$",
+        allowPrerelease: true,
+        asset: "^llama-{tag}-bin-win-cpu-x64\\.zip$",
+      },
+    ],
+  };
+  const sourceOnly = (tag: string) =>
+    `<ul><li><a href="/o/r/archive/refs/tags/${tag}.zip">Source code (zip)</a></li>` +
+    `<li><a href="/o/r/archive/refs/tags/${tag}.tar.gz">Source code (tar.gz)</a></li></ul>`;
+  const LIST = "https://github.com/o/r/releases";
+  const listPage = (...tags: string[]) =>
+    tags.map((t) => `<a href="/o/r/releases/tag/${t}" class="Link--primary">${t}</a>`).join("\n");
+  const NEWEST = Array.from({ length: 12 }, (_, i) => `b${13250 - i}`);
+
+  it("finds b13171 with its printed digest when the atom names only source-only tags", async () => {
+    const table: Table = {
+      [API]: { status: 403 },
+      [ATOM]: { body: atom(...NEWEST.slice(0, 10)) },
+      [LIST]: { body: listPage(...NEWEST.slice(0, 10)) },
+      [`${LIST}?page=2`]: { body: listPage(...NEWEST.slice(10), "b13171", "b13170") },
+      [assets("b13171")]: {
+        body: page("b13171", [{ name: "llama-b13171-bin-win-cpu-x64.zip", sha: H("7") }]),
+      },
+    };
+    for (const t of NEWEST) table[assets(t)] = { body: sourceOnly(t) };
+    const got = await pr.resolve(llama, {
+      root: fresh(),
+      passPausesMs: [],
+      retryPauseMs: 0,
+      fetchImpl: net(table),
+    });
+    expect(got).toMatchObject({
+      ok: true,
+      tag: "b13171",
+      url: "https://github.com/o/r/releases/download/b13171/llama-b13171-bin-win-cpu-x64.zip",
+      sha256: H("7"),
+    });
+  });
+
+  it("a release list of only source-only tags is a plain miss, not a cut-off page", async () => {
+    const table: Table = {
+      [API]: { status: 403 },
+      [ATOM]: { body: atom("b13250", "b13249") },
+      [LIST]: { body: listPage("b13250", "b13249") },
+    };
+    for (const t of ["b13250", "b13249"]) table[assets(t)] = { body: sourceOnly(t) };
+    const got = await pr.resolve(llama, {
+      root: fresh(),
+      passPausesMs: [],
+      retryPauseMs: 0,
+      fetchImpl: net(table),
+    });
+    expect(got.ok).toBe(false);
+    expect(got.sha256 ?? null).toBeNull();
+    expect(String(got.reason)).not.toMatch(/empty or cut off/);
   });
 });

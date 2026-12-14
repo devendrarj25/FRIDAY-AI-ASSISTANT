@@ -1752,8 +1752,12 @@ async function runUpdate(options, depsIn, ctl) {
   // package-lock.json is written by FRIDAY's own setup (scripts/npm-newest.cjs refreshes it to the newest stable versions), so a
   // modified one is not an edit of the owner: it is saved in the patch like the rest, then put back to the commit, never
   // merged, never refused for, and `npm ci` rebuilds from the new commit's file.
-  const lockGenerated = localChanged.filter((rel) => rel === "package-lock.json");
-  localChanged = localChanged.filter((rel) => rel !== "package-lock.json");
+  // config/wheelhouse.lock.json is the same kind of file: setup and the build write it (the Windows wheel closure), so it is
+  // treated the same way.
+  const isMachineLock = (rel) =>
+    rel === "package-lock.json" || rel === "config/wheelhouse.lock.json";
+  const lockGenerated = localChanged.filter(isMachineLock);
+  localChanged = localChanged.filter((rel) => !isMachineLock(rel));
   info.lockRefreshed = lockGenerated.length > 0;
   const nameSet = new Set(names);
   // Your edits to files the update ALSO changes: kept by a three-way merge after the update (never by stash or reset).
@@ -1949,14 +1953,16 @@ async function runUpdate(options, depsIn, ctl) {
     if (lockBack.status !== 0) {
       return finish(
         EXIT.FAILED,
-        `package-lock.json could not be put back (${lockBack.stderr.trim()}). Nothing else was changed; your copy is in ${posix(path.relative(root, snapshot))}.`,
+        `${lockGenerated.join(" and ")} could not be put back (${lockBack.stderr.trim()}). Nothing else was changed; your copy is in ${posix(path.relative(root, snapshot))}.`,
       );
     }
-    rows.push({
-      state: "DONE",
-      what: "package-lock.json",
-      detail: "refreshed by setup, restored to the new commit (the copy is in the snapshot)",
-    });
+    for (const rel of lockGenerated) {
+      rows.push({
+        state: "DONE",
+        what: rel,
+        detail: "refreshed by setup, restored to the new commit (the copy is in the snapshot)",
+      });
+    }
   }
   if (localChanged.length && options.discardLocal && !options.keepLocal) {
     const restored = git(["checkout", "HEAD", "--", ...localChanged]);

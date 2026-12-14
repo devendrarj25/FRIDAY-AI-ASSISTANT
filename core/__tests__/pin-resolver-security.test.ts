@@ -1378,3 +1378,78 @@ describe("fetchToFile pulls a large file as parallel ranges", () => {
     expect(asked.filter((r) => r.startsWith("bytes=")).length).toBe(4);
   });
 });
+
+describe("fetchToFile with no size known at resolve time (the cmake.org road)", () => {
+  type Got = { bytes: number; sha256: string; extraDigest?: string };
+  const fetchToFile = (
+    pr as unknown as {
+      fetchToFile: (u: string, d: string, o: Record<string, unknown>) => Promise<Got>;
+    }
+  ).fetchToFile;
+  const size = 24 * 1024 * 1024 + 777;
+  const body = Buffer.alloc(size);
+  for (let i = 0; i < size; i += 1) body[i] = (i * 13 + (i >> 9)) & 255;
+  const URL_ = "https://github.com/o/r/releases/download/v1/big.bin";
+  const server = (asked: string[], headers: Record<string, string>) => {
+    return async (_url: string, init: { headers: Record<string, string> }) => {
+      const range = /^bytes=(\d+)-(\d+)$/.exec(init.headers["range"] || "");
+      asked.push(init.headers["range"] || "");
+      if (!range) return new Response(new Uint8Array(body), { status: 200, headers });
+      const part = body.subarray(Number(range[1]), Number(range[2]) + 1);
+      return new Response(new Uint8Array(part), {
+        status: 206,
+        headers: { "content-range": `bytes ${range[1]}-${range[2]}/${size}` },
+      });
+    };
+  };
+
+  it("takes the announced length as the pool size: 4 ranged requests and the hash right", async () => {
+    const asked: string[] = [];
+    const dest = join(fresh(), "big.bin");
+    const got = await fetchToFile(URL_, dest, {
+      fetchImpl: server(asked, { "accept-ranges": "bytes", "content-length": String(size) }),
+      expectedSize: 0,
+      extraHosts: ["github.com"],
+    });
+    expect(asked.filter((r) => r.startsWith("bytes=")).length).toBe(4);
+    expect(got.bytes).toBe(size);
+    expect(got.sha256).toBe(createHash("sha256").update(body).digest("hex"));
+    expect(readFileSync(dest).equals(body)).toBe(true);
+  });
+
+  it("refuses an announced length over maxBytes before any range is asked", async () => {
+    const asked: string[] = [];
+    await expect(
+      fetchToFile(URL_, join(fresh(), "big.bin"), {
+        fetchImpl: server(asked, { "accept-ranges": "bytes", "content-length": String(size) }),
+        expectedSize: 0,
+        maxBytes: size - 1,
+        extraHosts: ["github.com"],
+      }),
+    ).rejects.toThrow(/over the limit/);
+    expect(asked.filter((r) => r.startsWith("bytes="))).toEqual([]);
+  });
+
+  it("streams once when the server does not do ranges, and a SHA3-256 is summed beside the SHA-256", async () => {
+    const asked: string[] = [];
+    const got = await fetchToFile(URL_, join(fresh(), "big.bin"), {
+      fetchImpl: server(asked, { "content-length": String(size) }),
+      expectedSize: 0,
+      extraAlgo: "sha3-256",
+      extraHosts: ["github.com"],
+    });
+    expect(asked).toEqual([""]);
+    expect(got.sha256).toBe(createHash("sha256").update(body).digest("hex"));
+    expect(got.extraDigest).toBe(createHash("sha3-256").update(body).digest("hex"));
+  });
+
+  it("createHasher knows sha256, sha512 and sha3-256 only", () => {
+    const createHasher = (
+      pr as unknown as { createHasher: (a: string) => { digest: (e: string) => string } }
+    ).createHasher;
+    expect(createHasher("sha3-256").digest("hex")).toBe(
+      createHash("sha3-256").update("").digest("hex"),
+    );
+    expect(() => createHasher("md5")).toThrow(/not supported/);
+  });
+});

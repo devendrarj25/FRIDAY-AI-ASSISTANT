@@ -280,7 +280,8 @@ function dropRetiredVocativeSeeds(rules: IdentityRule[]): IdentityRule[] {
 
 /** Merges stored rules with the seeds so a new seed reaches existing installs. */
 function hydrate(stored: IdentityState | null): IdentityState {
-  if (!stored) return initial();
+  // A stored value of another shape (an old or foreign state file with no rule list) is not this store: start from the seeds.
+  if (!stored || !Array.isArray(stored.rules)) return initial();
   const rules = dropRetiredVocativeSeeds(stored.rules.map((rule) => ({ ...rule })));
   for (const s of SEED_RULES) if (!rules.some((rule) => rule.id === s.id)) rules.push({ ...s });
   return {

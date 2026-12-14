@@ -169,7 +169,7 @@ async function hfFiles(repo, signal, revision = "", limitMs = LISTING_MS) {
       if (files.length) return { ok: true, host, files, meta };
       lastError = "repo lists no files";
     } catch (err) {
-      lastError = String(err.message || err);
+      lastError = errorText(err);
     }
   }
   return { ok: false, error: `${repo}: ${lastError}` };
@@ -258,7 +258,7 @@ async function headInfo(url, signal, extraHosts = []) {
       lastModified: res.headers.get("last-modified") || "",
     };
   } catch (err) {
-    return { ok: false, error: String(err.message || err) };
+    return { ok: false, error: errorText(err) };
   }
 }
 
@@ -1223,6 +1223,16 @@ const FAILURE_LABEL = {
   other: "failed",
 };
 
+/**
+ * An error's text with the cause it carries: undici's bare "fetch failed" becomes "fetch failed (ENOTFOUND)", so a
+ * reader that classifies text (voiceInstall.classifyDownloadError) still sees DNS, a timeout, a reset or an IPv6 route.
+ */
+function errorText(err) {
+  const message = String(err?.message || err);
+  const word = typeof netCause.causeWord === "function" ? netCause.causeWord(err) : "";
+  return word && !message.includes(word) ? `${message} (${word})` : message;
+}
+
 /** The final message of a download that ran out of retries: the true cause first, never a guess that the PC is offline. */
 function describeFailure(err) {
   const message = String(err?.message || err);
@@ -2016,7 +2026,8 @@ const REGISTER_LIMIT_MS = 30 * 60 * 1000;
  * it, so a server that only reads a Modelfile registers the language model alone). `io.removeSource` deletes the
  * loose GGUF files once the tag is listed by Ollama, so the model does not stay twice on the disk; the projector copy
  * goes only when `/api/show` confirms the projector. `io.timeoutMs` (default 30 min) ends a registration Ollama never
- * finishes, with the reason in `error`. Resolves `{ ok, already?, projector?, removed?, error? }`; never throws.
+ * finishes, with the reason in `error`. `io.renderer`, `io.parser` and `io.parameters` are the model family's official
+ * Ollama settings, sent with the create call when given. Resolves `{ ok, already?, projector?, removed?, error? }`; never throws.
  */
 async function registerGguf(name, file, onEvent, signal, io = {}) {
   const limitMs = Number(io.timeoutMs) > 0 ? Number(io.timeoutMs) : REGISTER_LIMIT_MS;
@@ -2043,6 +2054,128 @@ async function registerGguf(name, file, onEvent, signal, io = {}) {
     clearTimeout(timer);
     signal?.removeEventListener("abort", link);
   }
+}
+
+/**
+ * The official Ollama build of a model names its prompt renderer, output parser and sampling values in the registry
+ * manifest. A GGUF that reaches Ollama another way (hf.co, modelscope.cn, a direct file) gets the same three fields, or it
+ * answers differently from the registry copy. Families FRIDAY has read are in config/chat-tiers.json `ollamaFamilies`.
+ * scripts/prefetch-models.cjs keeps the same rules for the setup path (core/__tests__/model-download-net-edges.test.ts
+ * holds the two equal).
+ */
+const FAMILY_NAME = /^[a-z0-9][a-z0-9._-]{0,39}$/i;
+const FAMILY_SAMPLING = [
+  "temperature",
+  "top_k",
+  "top_p",
+  "min_p",
+  "presence_penalty",
+  "frequency_penalty",
+  "repeat_penalty",
+];
+const OLLAMA_REGISTRY = "https://registry.ollama.ai";
+
+function chatFamilyTable() {
+  try {
+    return require("./resource-paths.cjs").readConfigJson("chat-tiers.json", null).value
+      ?.ollamaFamilies;
+  } catch {
+    return null;
+  }
+}
+
+/** The pinned config of the family a tag belongs to (`qwen3.5:9b` -> `qwen3.5`), or null. */
+function pinnedFamilyConfig(tag, table) {
+  try {
+    const name = String(tag || "").split(":")[0];
+    const row = (table ?? chatFamilyTable())?.families?.[name];
+    if (!row || typeof row !== "object") return null;
+    return {
+      ...(row.renderer ? { renderer: String(row.renderer) } : {}),
+      ...(row.parser ? { parser: String(row.parser) } : {}),
+      ...(row.parameters && typeof row.parameters === "object"
+        ? { parameters: { ...row.parameters } }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** The family config as the registry says it today, checked field by field; null when it cannot be read or is odd. */
+async function registryFamilyConfig(tag, fetchImpl, timeoutMs = 4000) {
+  const [name, variant = "latest"] = String(tag || "").split(":");
+  if (!FAMILY_NAME.test(name) || !FAMILY_NAME.test(variant)) return null;
+  const get = async (rest, accept) => {
+    const res = await fetchImpl(`${OLLAMA_REGISTRY}/v2/library/${name}/${rest}`, {
+      headers: accept ? { accept } : {},
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    return res && res.ok ? await res.json() : null;
+  };
+  const digestOf = (row) =>
+    /^sha256:[0-9a-f]{64}$/.test(String(row?.digest || "")) ? String(row.digest) : "";
+  try {
+    const manifest = await get(
+      `manifests/${variant}`,
+      "application/vnd.docker.distribution.manifest.v2+json",
+    );
+    const configDigest = digestOf(manifest?.config);
+    if (!configDigest) return null;
+    const config = await get(`blobs/${configDigest}`);
+    const identifier = (value) => value === undefined || FAMILY_NAME.test(String(value));
+    if (!config || !identifier(config.renderer) || !identifier(config.parser)) return null;
+    if (!config.renderer && !config.parser) return null;
+    const paramsLayer = (manifest.layers || []).find(
+      (layer) => layer?.mediaType === "application/vnd.ollama.image.params",
+    );
+    const paramsDigest = digestOf(paramsLayer);
+    const raw = paramsDigest ? await get(`blobs/${paramsDigest}`) : null;
+    const parameters = Object.fromEntries(
+      FAMILY_SAMPLING.filter((key) => Number.isFinite(raw?.[key])).map((key) => [key, raw[key]]),
+    );
+    return {
+      ...(config.renderer ? { renderer: String(config.renderer) } : {}),
+      ...(config.parser ? { parser: String(config.parser) } : {}),
+      ...(Object.keys(parameters).length ? { parameters } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The official Ollama config for a model tag: the registry's own manifest when it answers, else the copy pinned in
+ * config/chat-tiers.json. Null for a family FRIDAY has not read (such a model is named with a plain copy, as before).
+ */
+async function officialFamilyConfig(tag, { fetchImpl = fetch, table } = {}) {
+  const pinned = pinnedFamilyConfig(tag, table);
+  if (!pinned) return null;
+  return (await registryFamilyConfig(tag, fetchImpl)) || pinned;
+}
+
+/**
+ * registerGguf with the family's official config added (`io.renderer`, `io.parser` and `io.parameters` given by the
+ * caller win). The registry is asked only for a family FRIDAY has read and only while Ollama answers; a family not
+ * listed, or a registry that does not answer, gives the pinned copy or the plain copy as before. Never throws.
+ */
+async function registerGgufWithFamily(name, file, onEvent, signal, io = {}) {
+  let family = null;
+  const given = io.renderer || io.parser || io.parameters;
+  if (!given && pinnedFamilyConfig(name, io.familyTable)) {
+    try {
+      family = (await ollamaReachable(signal))
+        ? await officialFamilyConfig(name, {
+            fetchImpl: io.familyFetch || io.fetch || fetch,
+            table: io.familyTable,
+          })
+        : null;
+    } catch {
+      family = null;
+    }
+  }
+  const { familyFetch: _fetch, familyTable: _table, ...rest } = io;
+  return registerGguf(name, file, onEvent, signal, { ...rest, ...(family || {}) });
 }
 
 async function registerOnce(name, file, onEvent, signal, io) {
@@ -2084,6 +2217,13 @@ async function registerOnce(name, file, onEvent, signal, io) {
           [path.basename(file)]: digest,
           ...(mmproj ? { [path.basename(mmproj)]: projectorDigest } : {}),
         },
+        // The family's official prompt renderer, output parser and sampling values (config/chat-tiers.json
+        // `ollamaFamilies`): a GGUF registered here then answers like the registry copy. Absent when not given.
+        ...(typeof io.renderer === "string" && io.renderer ? { renderer: io.renderer } : {}),
+        ...(typeof io.parser === "string" && io.parser ? { parser: io.parser } : {}),
+        ...(io.parameters && typeof io.parameters === "object" && !Array.isArray(io.parameters)
+          ? { parameters: io.parameters }
+          : {}),
         stream: false,
       }),
       signal,
@@ -2617,7 +2757,7 @@ async function downloadFileSet(set, { root, job, onEvent, signal, deps = {}, att
       const cancelled = voiceInstall.classifyDownloadError("cancelled");
       return { ok: false, error: cancelled.line, cause: cancelled.cause, attempts };
     }
-    const classified = voiceInstall.classifyDownloadError(String(err?.message || err));
+    const classified = voiceInstall.classifyDownloadError(errorText(err));
     attempts.push({ source: set.label, error: classified.line, cause: classified.cause });
     return { ok: false, error: classified.line, cause: classified.cause, attempts };
   }
@@ -2914,7 +3054,7 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
               dest,
               sourceUrl: `https://huggingface.co/${source.repo}`,
             });
-            const already = await registerGguf(modelId, dest, onEvent, signal);
+            const already = await registerGgufWithFamily(modelId, dest, onEvent, signal);
             return {
               ok: true,
               via: "hf-gguf",
@@ -2970,7 +3110,7 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
         if (lastError) throw lastError;
         if (newest) remember2(newest.version);
         remember(root, job, { status: "installed", dest, sourceUrl: active.sourceUrl, bytes });
-        const registered = await registerGguf(modelId, dest, onEvent, signal);
+        const registered = await registerGgufWithFamily(modelId, dest, onEvent, signal);
         return {
           ok: true,
           via: "hf-gguf",
@@ -3509,7 +3649,7 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
         const cancelled = voiceInstall.classifyDownloadError("cancelled");
         return { ok: false, error: cancelled.line, cause: cancelled.cause, attempts };
       }
-      const classified = voiceInstall.classifyDownloadError(String(err.message || err));
+      const classified = voiceInstall.classifyDownloadError(errorText(err));
       attempts.push({ source: label, error: classified.line, cause: classified.cause });
       onEvent?.({
         status: `source failed (${label}): ${classified.line}`,
@@ -3711,7 +3851,10 @@ module.exports = {
   PARALLEL_FILES,
   normaliseDownloadAbort,
   registerGguf,
+  registerGgufWithFamily,
+  officialFamilyConfig,
   downloadModel,
+  errorText,
   listLocalWeights,
   uniqueGgufPaths,
   uniqueSafetensorDirs,

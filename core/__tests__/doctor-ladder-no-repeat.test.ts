@@ -19,6 +19,9 @@ type Ledger = {
   actions: Record<string, { attempts: Array<{ label: string; result: string }> }>;
   rows: Array<{ id: string; state: string; why: string }>;
 };
+const probes = require_("../../scripts/doctor-probes.cjs") as {
+  envRow: (check: Row) => Row;
+};
 const engine = require_("../../scripts/doctor-fix.cjs") as {
   runFixes: (rows: Row[], ctx: Row, deps: Row) => Promise<Ledger>;
   CATALOGUE: Array<{ id: string; rungs: (ctx: Row, rows: Row[]) => Array<Row> }>;
@@ -313,3 +316,194 @@ describe("the ways are marked, never guessed", () => {
     }
   });
 });
+
+describe("W5 A1: a pin the marker leaves out is a planned skip, not a failure to repair", () => {
+  it("the repair that creates the venv runs once; the aec row then answers intentional and is SKIPPED, not a blocker", async () => {
+    const aec = "python:aec-audio-processing";
+    const h = harness({
+      rowNow: (id) =>
+        mkRow(id, "runtimes", {
+          ok: true,
+          intentional: true,
+          skipped: "not needed on Python 3.14: no build of aec-audio-processing for it",
+          found: "not needed on Python 3.14: no build of aec-audio-processing for it",
+        }),
+    });
+    const ledger = await engine.runFixes([mkRow(aec, "runtimes")], h.ctx("w5-a1"), h.deps);
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+    const row = ledger.rows.find((r) => r.id === aec) as Record<string, unknown>;
+    expect(row["state"]).toBe("SKIPPED");
+    expect(row["blocker"]).toBe(false);
+  });
+});
+
+describe("W5 A3: the GPU libraries that only became checkable once the venv exists are repaired in the same step", () => {
+  it("first probe: python broken, cuda-libs 'cannot be checked'; second: cuda-libs required and not installed", async () => {
+    const cudaBefore = probes.envRow({
+      name: "CUDA 12 libraries (cuBLAS, cuDNN)",
+      phase: "gpu-libs",
+      required: false,
+      group: "local-models",
+      ok: false,
+      found: "cannot be checked (no Python runtime yet)",
+      want: "installed by npm run setup:python on an NVIDIA PC whose driver reports CUDA 12",
+      fix: "npm run doctor",
+    });
+    const cudaAfter = probes.envRow({
+      name: "CUDA 12 libraries (cuBLAS, cuDNN)",
+      phase: "gpu-libs",
+      required: true,
+      group: "local-models",
+      ok: false,
+      found: "not installed",
+      want: "installed by npm run setup:python on an NVIDIA PC whose driver reports CUDA 12",
+      fix: "npm run doctor",
+    });
+    expect(cudaBefore["id"]).toBe("cuda-libs");
+    expect(cudaBefore["skipped"]).toBe("not asked of this run");
+    let phase = 0;
+    const runFixes = vi.fn(async (rows: Row[]) => {
+      phase += 1;
+      return {
+        runId: "x",
+        actions: {},
+        rows: rows.map((r) => ({ id: r["id"], state: "FIXED", why: "", next: "", blocker: false })),
+      };
+    });
+    const probe = vi.fn(async () =>
+      phase === 0
+        ? [mkRow("python", "runtimes"), cudaBefore]
+        : [mkRow("python", "runtimes", { ok: true }), cudaAfter],
+    );
+    await doctor.runDoctor(
+      [
+        {
+          name: "environment check and repair",
+          needsProbe: true,
+          tier: "blocker",
+          phases: ["runtimes", "gpu-libs"],
+          next: "x",
+        },
+      ],
+      () => {},
+      { FRIDAY_RUN_ID: "w5-a3" },
+      { probe, engine: { runFixes }, root, once: true, runId: "w5-a3", platform: "win32" },
+    );
+    expect(runFixes).toHaveBeenCalledTimes(2);
+    expect((runFixes.mock.calls[1]?.[0] as Row[]).map((r) => r["id"])).toEqual(["cuda-libs"]);
+  });
+});
+
+describe("W5 A2: the Hugging Face mirror is not tried for Ollama models", () => {
+  const MIRROR = /the same through the opt-in Hugging Face mirror/;
+  const ollamaRows = () => [
+    mkRow("model:ollama:qwen3-5-4b", "ollama-models", { found: "missing" }),
+  ];
+
+  it("an Ollama-only open row: first way fails, the mirror is skipped with its reason, the --force way runs", async () => {
+    const h = harness({
+      rowNow: (id) => mkRow(id, "ollama-models", { found: "missing" }),
+      status: 1,
+    });
+    const ledger = await engine.runFixes(ollamaRows(), h.ctx("w5-a2-1"), h.deps);
+    const attempts = ledger.actions["models"]?.attempts ?? [];
+    const mirror = attempts.find((a) => MIRROR.test(a.label)) as
+      { result: string; why?: string } | undefined;
+    expect(mirror?.result).toBe("skipped");
+    expect(mirror?.why).toBe("nothing it could change");
+    expect(
+      h.logs.some((l) =>
+        /not trying: the same through the opt-in Hugging Face mirror \(FRIDAY_HF_MIRROR=1\) \(Ollama models do not come from Hugging Face\)/.test(
+          l,
+        ),
+      ),
+    ).toBe(true);
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+  });
+
+  it("a local-models row with a failure notice still gets the mirror", async () => {
+    const h = harness({
+      rowNow: (id) => mkRow(id, "local-models", { found: "missing" }),
+      notices: [recorded("model", "model:embed", { reason: "fetch failed" })],
+    });
+    const ledger = await engine.runFixes(
+      [mkRow("model:embed", "local-models", { found: "missing", noticeId: "embed" })],
+      h.ctx("w5-a2-2"),
+      h.deps,
+    );
+    const attempts = ledger.actions["models"]?.attempts ?? [];
+    expect(attempts.find((a) => MIRROR.test(a.label))?.result).not.toBe("skipped");
+  });
+
+  it("the mirror way is marked hfOnly and repeat, the first way is neither", () => {
+    const def = engine.CATALOGUE.find((entry) => entry.id === "models");
+    const rungs = (def ? def.rungs({ repo: root, root, env: {} }, ollamaRows()) : []) as Row[];
+    expect(rungs[0]?.["repeat"]).toBeUndefined();
+    expect(rungs[0]?.["hfOnly"]).toBeUndefined();
+    expect(rungs[1]).toMatchObject({ hfOnly: true, repeat: true });
+  });
+});
+
+describe("W5 A4c: the runner updater is offered only for a runner that is installed", () => {
+  const rungsFor = (found: string) => {
+    const def = engine.CATALOGUE.find((entry) => entry.id === "engines");
+    return (
+      def
+        ? def.rungs({ repo: root, root, env: {} }, [
+            mkRow("llamacpp-runtime", "engines", { found }),
+          ])
+        : []
+    ).map((r) => String(r["label"]));
+  };
+  it("'planned cuda, not installed yet' has no updater way; an installed runner that is behind still has it", () => {
+    expect(rungsFor("planned cuda, not installed yet").some((l) => /runners-status/.test(l))).toBe(
+      false,
+    );
+    expect(rungsFor("b8821, planned b9000").some((l) => /runners-status/.test(l))).toBe(true);
+    expect(rungsFor("missing").some((l) => /runners-status/.test(l))).toBe(false);
+  });
+
+  it("with a failure notice the engines ladder is two spawns: the first way, then --force", async () => {
+    const found = "planned cuda, not installed yet";
+    const h = harness({
+      rowNow: (id) => mkRow(id, "engines", { found }),
+      notices: [recorded("runtime", "runtime:llamacpp-runtime", { reason: "fetch failed" })],
+    });
+    await engine.runFixes(
+      [mkRow("llamacpp-runtime", "engines", { found })],
+      h.ctx("w5-a4c"),
+      h.deps,
+    );
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("W5 B: the fast-transfer-off ways set the variable huggingface_hub 1.x reads", () => {
+  it("the models way carries HF_XET_HIGH_PERFORMANCE 0 and no HF_HUB_ENABLE_HF_TRANSFER", () => {
+    const def = engine.CATALOGUE.find((entry) => entry.id === "models");
+    const rungs = (def ? def.rungs({ repo: root, root, env: {} }, ollamaOnly()) : []) as Row[];
+    const way = rungs.find((r) => /fast-transfer off/.test(String(r["label"])));
+    expect(way?.["env"]).toMatchObject({ HF_XET_HIGH_PERFORMANCE: "0" });
+    expect(way?.["env"]).not.toHaveProperty("HF_HUB_ENABLE_HF_TRANSFER");
+  });
+
+  it("the voice way passes the same to its child", async () => {
+    const def = engine.CATALOGUE.find((entry) => entry.id === "voice");
+    const rungs = (def ? def.rungs({ repo: root, root, env: {} }, []) : []) as Array<
+      Row & { run?: (...a: unknown[]) => Promise<unknown> }
+    >;
+    const way = rungs.find((r) => /fast-transfer off/.test(String(r["label"])));
+    expect(way?.run).toBeTypeOf("function");
+    const spawn = vi.fn(async () => ({ status: 0, stderrTail: "" }));
+    await way?.run?.(
+      { repo: root, root, env: {}, runId: "w5-b", hfDown: false },
+      [mkRow("voice:x", "voice-models")],
+      { spawn, now: () => 0, log: () => {} },
+      { timeoutMs: 600_000 },
+    );
+    const env = (spawn.mock.calls[0] as unknown as [string, string[], { env: Row }])[2].env;
+    expect(env).toMatchObject({ HF_XET_HIGH_PERFORMANCE: "0" });
+    expect(env).not.toHaveProperty("HF_HUB_ENABLE_HF_TRANSFER");
+  });
+});
+const ollamaOnly = () => [mkRow("model:ollama:qwen3-5-4b", "ollama-models")];

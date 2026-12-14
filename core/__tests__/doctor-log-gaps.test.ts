@@ -115,6 +115,13 @@ const deps = (installed: Record<string, unknown> = {}) => ({
   env: {},
   installed,
 });
+const GPU_OWNER = {
+  ...GPU_OK,
+  name: "NVIDIA GeForce RTX 2060",
+  vramGb: 6,
+  computeCap: 7.5,
+  driver: "621.47",
+};
 const stageOf = (p: any, name: string) => p.download.byStage.find((s: any) => s.stage === name);
 
 describe("D2 the plan nets the tuning kits setup already installed", () => {
@@ -154,6 +161,58 @@ describe("D2 the plan nets the tuning kits setup already installed", () => {
   it("setup's own plan reads the ledger for every kit of the manifest", () => {
     const src = fs.readFileSync(path.join(root, "scripts/prefetch-models.cjs"), "utf8");
     expect(src).toMatch(/ledgerHas\(`training:friday-train-\$\{name\}`\)/);
+  });
+
+  it("setup's real plan counts nothing for the kits the ledger holds, and plans a kit again when its folder is gone", async () => {
+    const ledgerApi: any = require_("../../scripts/setup-ledger.cjs");
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), "friday-d2-kits-"));
+    try {
+      const kitDir = (name: string) => path.join(temp, "training", "envs", name);
+      for (const name of ["lite", "brain", "voice", "memory"]) {
+        const id = `training:friday-train-${name}`;
+        fs.mkdirSync(kitDir(name), { recursive: true });
+        ledgerApi.setItem(
+          id,
+          { state: "verified", stage: "training", kind: "training-env" },
+          { root: temp, pc: "" },
+        );
+        ledgerApi.recordInventory(
+          id,
+          { kind: "training-env", path: kitDir(name), home: "friday-training" },
+          { root: temp, pc: "" },
+        );
+      }
+      // The owner's PC of log 3: i7, 15.8 GB, RTX 2060 6 GB, driver 621.47.
+      const owner = {
+        ...facts(),
+        vramGb: 6,
+        vramFreeGb: 5.5,
+        ramGb: 15.8,
+        ramFreeGb: 9,
+        diskFreeGb: 300,
+        gpus: [{ ...GPU_OWNER }],
+        driverVersion: "621.47",
+      };
+      const run = () =>
+        prefetch.thisPcPlan(temp, {
+          env: { FRIDAY_PREFETCH_TOOLKIT: "0" },
+          facts: owner,
+          installedModels: [],
+          toolkitBytes: 0,
+          ollamaUpdateBytes: 0,
+          runtimes: {},
+        });
+      const held = await run();
+      const kitRows = held.plan.training.filter((r: any) => r.group === "training");
+      expect(kitRows.length).toBeGreaterThan(0);
+      expect(stageOf(held.plan, "training")?.bytes ?? 0).toBe(0);
+      // A kit whose folder was deleted since is planned again (the inventory says missing).
+      fs.rmSync(kitDir("brain"), { recursive: true, force: true });
+      const gone = await run();
+      expect(stageOf(gone.plan, "training")?.bytes ?? 0).toBeGreaterThan(0);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
   });
 });
 

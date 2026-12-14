@@ -54,6 +54,8 @@ The MCP desk server (`electron/mcp-server.cjs`) uses the existing `mcp:desk` cha
 <!-- docs-engine: end generated kernel routes -->
 
 
+Console-free children (2026-12-13; UNVERIFIED on Windows): `electron/hidden-process.cjs` is the one place the desktop starts a child without a console window (a hidden console for a background service such as Ollama, `windowsHide` forced on elsewhere), and `kernel/win_console.py` is its twin for the kernel.
+
 ## 4. Intelligence
 
 Conversation goes through `src/lib/friday/brain-engine.ts` → `src/lib/friday/brain/core-brain.ts`. Retrieval: `src/lib/friday/brain/retrieval.ts`. Orchestration: `src/lib/friday/brain/orchestrator.ts`. Spec-only graphs under `core/brain/` are tests/contracts, not a second runtime brain. `src/lib/friday/brain/lexicon.ts` is the one shared Hinglish, English and Devanagari table behind the intent engine and the routers ([docs/FRIDAY_MASTER_FLOW.md](docs/FRIDAY_MASTER_FLOW.md)).

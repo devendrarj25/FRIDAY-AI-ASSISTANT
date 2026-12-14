@@ -366,7 +366,7 @@ describe("the wiring", () => {
     expect(versions).not.toHaveProperty("installerNext");
     expect(rows["Tesseract OCR"]?.sources[0]).toMatchObject({
       kind: "github-releases",
-      repo: "UB-Mannheim/tesseract",
+      repo: "tesseract-ocr/tesseract",
     });
     const toolchain = read("electron/toolchain.cjs");
     const row = toolchain.slice(toolchain.indexOf('T("Tesseract OCR"'));

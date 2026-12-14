@@ -1452,6 +1452,25 @@ function Write-ElevationNote([string]$What) {
   $script:ElevationAnnounced = $true
   Write-Step "$What may ask for permission (UAC): choose Yes or run as administrator"
 }
+# A permission prompt (UAC) the owner answered No to, for one tool: one line, and no second prompt for the same tool in this
+# run. winget answers 0x8A15010C (-1978334964) for a cancelled install, msiexec 1602 or 1223, and Start-Process -Verb RunAs
+# throws "The operation was canceled by the user." The tool is the label of the Ensure-* call that is running.
+$script:CurrentTool = ''
+$script:UacDeclinedTools = @{}
+function Test-UacDeclined([string]$Reason, [long]$Code = 0) {
+  if ($Code -eq -1978334964 -or $Code -eq 1223) { return $true }
+  return [bool]("$Reason" -match '(?i)canceled by the user|cancelled by the user')
+}
+function Get-UacToolName([string]$Fallback) {
+  if ("$script:CurrentTool") { return "$script:CurrentTool" }
+  return "$Fallback"
+}
+function Set-UacDeclined([string]$Tool) { $script:UacDeclinedTools["$Tool"] = $true }
+function Assert-UacNotDeclined([string]$Tool) {
+  if ($script:UacDeclinedTools.ContainsKey("$Tool")) {
+    throw "permission (UAC) was declined for $Tool; run setup again and answer Yes, or install it by hand"
+  }
+}
 # True when starting a program failed because it must run elevated (Win32 error 740, "The requested operation requires elevation").
 function Test-ElevationRequired($ErrorRecord) {
   $exception = $ErrorRecord.Exception
@@ -1462,17 +1481,30 @@ function Test-ElevationRequired($ErrorRecord) {
   return [bool]("$($ErrorRecord.Exception.Message)" -match 'requires elevation')
 }
 function Start-InstallerProcess([string]$FilePath, [string[]]$Arguments, [bool]$Elevate = $false) {
+  $tool = Get-UacToolName (Split-Path -Leaf $FilePath)
   if ($Elevate -and -not (Test-Administrator)) {
+    Assert-UacNotDeclined $tool
     Write-ElevationNote (Split-Path -Leaf $FilePath)
-    return (Start-Process $FilePath -ArgumentList $Arguments -Verb RunAs -PassThru)
+    try {
+      return (Start-Process $FilePath -ArgumentList $Arguments -Verb RunAs -PassThru)
+    } catch {
+      if (Test-UacDeclined $_.Exception.Message) { Set-UacDeclined $tool; Assert-UacNotDeclined $tool }
+      throw
+    }
   }
   try {
     return (Start-Process $FilePath -ArgumentList $Arguments -PassThru)
   } catch {
     if (-not (Test-ElevationRequired $_)) { throw }
     # Error 740: the installer asked for elevation. It is started again through the permission prompt.
+    Assert-UacNotDeclined $tool
     Write-ElevationNote (Split-Path -Leaf $FilePath)
-    return (Start-Process $FilePath -ArgumentList $Arguments -Verb RunAs -PassThru)
+    try {
+      return (Start-Process $FilePath -ArgumentList $Arguments -Verb RunAs -PassThru)
+    } catch {
+      if (Test-UacDeclined $_.Exception.Message) { Set-UacDeclined $tool; Assert-UacNotDeclined $tool }
+      throw
+    }
   }
 }
 
@@ -1646,6 +1678,7 @@ function Install-WingetPackage([string]$PackageId, [string]$Version = '') {
   if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) {
     if (-not (Repair-Winget)) { throw 'winget (App Installer) is not available on this PC' }
   }
+  Assert-UacNotDeclined (Get-UacToolName $PackageId)
   Write-Step "winget install $PackageId"
   Write-ElevationNote 'A winget installer'
   $wingetStarted = Get-Date
@@ -1655,6 +1688,10 @@ function Install-WingetPackage([string]$PackageId, [string]$Version = '') {
   Invoke-WingetQuiet $installArgs "winget install $PackageId"
   $code = $LASTEXITCODE
   $exitKind = Get-InstallerExitKind $code
+  if (Test-UacDeclined '' $code) {
+    Set-UacDeclined (Get-UacToolName $PackageId)
+    Assert-UacNotDeclined (Get-UacToolName $PackageId)
+  }
   # An update (Ensure-Tool asked for a newer version than the installed one): 0x8A15002B (no applicable update) and 0x8A150061
   # (already installed) both say winget has nothing newer. That is no install result: the next official method runs at once.
   if ($script:ToolMustImprove -and ($code -eq -1978335189 -or $code -eq -1978335135)) {
@@ -2293,9 +2330,55 @@ function Test-FolderWritable([string]$Folder) {
   } catch { return $false }
 }
 
+# True when the folder is one FRIDAY made and owns: inside its per-user folder (%LOCALAPPDATA%\FRIDAY) or its data root.
+# Both sides are resolved with GetFullPath first, so '..' cannot lead out of FRIDAY's folder while still starting with it.
+function Test-FridayOwnedFolder([string]$Folder) {
+  if (-not "$Folder".Trim()) { return $false }
+  try { $full = [IO.Path]::GetFullPath("$Folder".Trim()) } catch { return $false }
+  $base = $env:LOCALAPPDATA
+  if (-not $base) { $base = Join-Path $env:USERPROFILE 'AppData\Local' }
+  $owned = @((Join-Path $base 'FRIDAY'))
+  $dataRoot = Get-FridayRootPath
+  if ($dataRoot) { $owned += (Join-Path $dataRoot 'tools') }
+  foreach ($own in $owned) {
+    try { $ownFull = [IO.Path]::GetFullPath("$own") } catch { continue }
+    $prefix = $ownFull.TrimEnd('\') + '\'
+    if (($full.TrimEnd('\') + '\').StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+  }
+  return $false
+}
+
+# An older setup wrote the user variable TESSDATA_PREFIX to FRIDAY's own tessdata folder. The variable replaces every Tesseract's
+# data folder on the PC, so a folder without eng.traineddata (or one the uninstaller removes) leaves each Tesseract with no
+# language at all. It is cleared here, after the languages of that folder and of the engine's own tessdata have been merged
+# into the engine folder when it is writable (and the other way round into FRIDAY's folder, so FRIDAY's own processes, which
+# get the variable per process, still find every language). The owner's own value is never touched, and nothing is downloaded.
+function Clear-FridayTessdataPrefix([string]$Exe) {
+  try {
+    $user = [Environment]::GetEnvironmentVariable('TESSDATA_PREFIX', 'User')
+    if (-not "$user".Trim() -or -not (Test-FridayOwnedFolder $user)) { return }
+    $engine = Join-Path (Split-Path -Parent $Exe) 'tessdata'
+    $base = $env:LOCALAPPDATA
+    if (-not $base) { $base = Join-Path $env:USERPROFILE 'AppData\Local' }
+    $own = Join-Path $base 'FRIDAY\tools\tessdata'
+    if ((Test-Path -LiteralPath $engine -PathType Container) -and (Test-FolderWritable $engine)) {
+      Merge-TessdataFolder @($user) $engine
+    }
+    if (Test-Path -LiteralPath $own -PathType Container) {
+      Merge-TessdataFolder @($engine) $own
+    }
+    [Environment]::SetEnvironmentVariable('TESSDATA_PREFIX', $null, 'User')
+    if ("$env:TESSDATA_PREFIX".TrimEnd('\') -ieq "$user".TrimEnd('\')) { $env:TESSDATA_PREFIX = $null }
+    Write-Step "Old TESSDATA_PREFIX cleared (languages merged into Tesseract's own folder)"
+  } catch {
+    Write-Step "Old TESSDATA_PREFIX not cleared: $($_.Exception.Message)"
+  }
+}
+
 function Install-TesseractHindi {
   $exe = Get-TesseractExe
   if (-not $exe) { return }
+  Clear-FridayTessdataPrefix $exe
   if (Test-TesseractHindi $exe) {
     Write-Step 'Tesseract Hindi data (hin) present - detected, kept'
     $script:ToolsKept++
@@ -2359,9 +2442,9 @@ function Install-TesseractHindi {
       $placed = Join-Path $folder 'hin.traineddata'
       $write = Get-TessdataPrefixToWrite $env:TESSDATA_PREFIX $folder
       if ($write) {
-        [Environment]::SetEnvironmentVariable('TESSDATA_PREFIX', $write, 'User')
+        # This run only: FRIDAY's own processes get the variable per process (kernel and diagram-ocr); the user variable stays unset.
         $env:TESSDATA_PREFIX = $write
-        Write-Step "Tesseract Hindi data added to $folder (TESSDATA_PREFIX set)"
+        Write-Step "Tesseract Hindi data added to $folder (your TESSDATA_PREFIX stays unset)"
       } else {
         Write-Step "Tesseract Hindi data added to $folder; TESSDATA_PREFIX kept as it is"
         Add-FollowUp "Your TESSDATA_PREFIX ($env:TESSDATA_PREFIX) cannot be written, so Hindi OCR needs hin.traineddata there: copy it from $folder, or point TESSDATA_PREFIX at $folder"
@@ -3031,6 +3114,7 @@ function Ensure-Tool(
   $otherFailures = 0
   foreach ($method in $Methods) {
     if ($updateSeries -and $method.Series -and "$($method.Series)" -ne $updateSeries) { continue }
+    $script:CurrentTool = $Label
     Write-Step "$Label - trying $($method.Label)"
     try {
       & $method.Action
@@ -3537,6 +3621,7 @@ try {
     $notNewerFailures = 0
     $otherFailures = 0
     foreach ($method in $Methods) {
+      $script:CurrentTool = $Label
       Write-Step "$Label - trying $($method.Label)"
       try {
         & $method.Action
@@ -3594,10 +3679,11 @@ try {
   ) @('Gyan.FFmpeg', 'Gyan.FFmpeg.Essentials') 'ffmpeg' @('-version')
 
   Ensure-RequiredCommand 'Tesseract OCR' 'tesseract.exe' @(
+    @{ Label = 'official winget package (tesseract-ocr.tesseract)'; Action = { Install-WingetPackage 'tesseract-ocr.tesseract' } },
     @{ Label = 'official winget package (UB-Mannheim.TesseractOCR)'; Action = { Install-WingetPackage 'UB-Mannheim.TesseractOCR' } },
-    @{ Label = 'official UB-Mannheim GitHub installer'; Action = { Install-FromGitHubRelease 'UB-Mannheim/tesseract' '*w64-setup*.exe' @('/S') @($script:PublisherMannheim) 'https://digi.bib.uni-mannheim.de/tesseract/{asset}' } },
-    @{ Label = 'official UB-Mannheim installer found by the pin resolver'; Action = { Install-ResolvedTesseract } }
-  ) @('UB-Mannheim.TesseractOCR') 'tesseract' @('--version')
+    @{ Label = 'official tesseract-ocr GitHub installer (published SHA-256)'; Action = { Install-FromGitHubRelease 'tesseract-ocr/tesseract' '*w64-setup*.exe' @('/S') @($script:PublisherMannheim) 'https://digi.bib.uni-mannheim.de/tesseract/{asset}' } },
+    @{ Label = 'official Tesseract installer found by the pin resolver'; Action = { Install-ResolvedTesseract } }
+  ) @('tesseract-ocr.tesseract', 'UB-Mannheim.TesseractOCR') 'tesseract' @('--version')
   Install-TesseractHindi
 
   $vc = Join-Path $env:SystemRoot 'System32\vcruntime140.dll'

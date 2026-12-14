@@ -18,6 +18,7 @@
 const fs = require("node:fs");
 // Colour that means something (ok green, FAIL red, a note yellow) on a real console; plain text everywhere else.
 if (require.main === module) require("./live-console.cjs").installColorConsole();
+if (require.main === module) require("./win-path.cjs").refreshWindowsPath();
 const { recolorStream } = require("./live-console.cjs");
 const os = require("node:os");
 const path = require("node:path");
