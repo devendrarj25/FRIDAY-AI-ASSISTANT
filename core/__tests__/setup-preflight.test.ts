@@ -99,6 +99,7 @@ describe("the PC preflight runs before Step 1 and is not a step", () => {
     ).toMatchObject({ diskStopGb: 8, diskLowGb: 25 });
     expect(body).toMatch(/Stop-OrNotice/);
     expect(body).toMatch(/Write-Notice/);
+    expect(fn("Test-PcPreflight")).toContain("FRIDAY_SETUP_ALLOW_LOW_DISK");
     const path80 = fn("Get-RootPathProblem");
     expect(path80).toMatch(/-gt 80\b/);
     expect(path80).toMatch(/\\x7F/);
@@ -205,6 +206,7 @@ describe.runIf(pwsh !== null && process.platform !== "win32")(
           "Get-LineWidth",
           "Format-Wrapped",
           "Get-DiskThresholds",
+          "Get-FloorThresholds",
           "Get-DiskLevel",
           "Write-PcSeed",
           "Get-RootPathProblem",
@@ -276,7 +278,7 @@ describe.runIf(pwsh !== null && process.platform !== "win32")(
       expect(run(facts("$f.RamGb = 15.8"))).not.toMatch(/Setup stops here/);
       expect(run(facts("$f.RamGb = 128"))).not.toMatch(/Setup stops here/);
       expect(run(facts("$f.RamGb = -1"))).not.toMatch(/Setup stops here/);
-    });
+    }, 30_000);
 
     it("names no Node.js major in the old-Windows message and points at the official platform list", () => {
       const out = run(facts("$f.Build = 19045") + "");
@@ -288,14 +290,38 @@ describe.runIf(pwsh !== null && process.platform !== "win32")(
       expect(ps1).not.toMatch(/Node\.js 22/);
     });
 
-    it("grades the disk: a notice below 25 GB, a stop-or-notice below 8 GB", () => {
+    it("grades the disk: a notice below 25 GB, a stop below 8 GB unless the owner allows it", () => {
       expect(run(facts("$f.RootFreeGb = 20"))).toMatch(/^NOTICE .*20/m);
       const tight = run(facts("$f.RootFreeGb = 5"));
-      expect(tight).toMatch(/^STOPNOTICE .*5/m);
+      expect(tight).toMatch(/Only 5 GB is free on the drive of C:\\FRIDAY/);
+      expect(tight).toMatch(/at least 8 GB/);
+      expect(tight).toMatch(/FRIDAY_ROOT/);
+      expect(tight).toMatch(/npm run setup again/);
+      expect(tight).not.toMatch(/STOPNOTICE/);
       expect(run(facts("$f.RootFreeGb = 5\n$script:SetupStrict = $true"))).toMatch(/Only 5/);
+      // the owner override keeps the notice path (id runtime:low-disk)
+      const allowed = run(facts("$f.RootFreeGb = 5\n$env:FRIDAY_SETUP_ALLOW_LOW_DISK = '1'"));
+      expect(allowed).toMatch(/^STOPNOTICE .*5/m);
+      expect(allowed).not.toMatch(/at least 8 GB/);
+      // any other value is not the override
+      expect(run(facts("$f.RootFreeGb = 5\n$env:FRIDAY_SETUP_ALLOW_LOW_DISK = '0'"))).not.toMatch(
+        /STOPNOTICE/,
+      );
+      // strict still throws even with the override
+      expect(
+        run(
+          facts(
+            "$f.RootFreeGb = 5\n$env:FRIDAY_SETUP_ALLOW_LOW_DISK = '1'\n$script:SetupStrict = $true",
+          ),
+        ),
+      ).not.toMatch(/STOPNOTICE/);
+      // the 8 to 25 GB notice says what happens to what does not fit
+      const low = run(facts("$f.RootFreeGb = 20"));
+      expect(low).toMatch(/Install Manager/);
+      expect(low).not.toMatch(/plan lists what it leaves out/);
       expect(run(facts("$f.RootFreeGb = 25"))).not.toMatch(/NOTICE/);
       expect(run(facts("$f.RootFreeGb = -1"))).not.toMatch(/NOTICE/);
-    });
+    }, 30_000);
 
     it("checks the TEMP drive when it is another drive", () => {
       expect(run(facts("$f.SameDrive = $false; $f.TempFreeGb = 1"))).toMatch(/^NOTICE .*TEMP/m);

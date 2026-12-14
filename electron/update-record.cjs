@@ -586,6 +586,7 @@ function makeBuildInfo({
   installerSha256 = null,
   now = () => new Date(),
   git = { ...readHead(root), changed: [] },
+  packages = packagesShipped(root),
 } = {}) {
   const at = now();
   const short = git.commit ? git.commit.slice(0, 12) : "nogit";
@@ -593,13 +594,45 @@ function makeBuildInfo({
     schemaVersion: SCHEMA_VERSION,
     commit: git.commit,
     branch: git.branch,
+    // Only when the commit is the one a downloaded archive carried (the record or the baseline), never for a git checkout.
+    ...(git.source === "archive" ? { source: "archive" } : {}),
     dirty: git.changed.length > 0,
     dirtyFiles: git.changed.length,
     buildId: `${short}-${stampOf(at)}`,
     version: String(version || ""),
     builtAt: at.toISOString(),
     installerSha256: installerSha256 || null,
+    packages,
   };
+}
+
+/**
+ * Which npm packages a build ships: the SHA-256 of package-lock.json, the Electron release it names, when the newest
+ * versions were last checked and who moved them (`setup` or `update`, from the setup ledger). Empty strings where a file is
+ * missing or unreadable; never throws.
+ */
+function packagesShipped(root) {
+  const out = { lockSha256: "", electron: "", newestChecked: "", by: "" };
+  if (!root) return out;
+  try {
+    const bytes = fs.readFileSync(path.join(root, "package-lock.json"));
+    out.lockSha256 = crypto.createHash("sha256").update(bytes).digest("hex");
+    const lock = JSON.parse(bytes.toString("utf8"));
+    out.electron = text(((lock.packages || {})["node_modules/electron"] || {}).version);
+  } catch {
+    /* the keys stay empty */
+  }
+  try {
+    const ledger = JSON.parse(
+      fs.readFileSync(path.join(root, "runtime", "setup-ledger.json"), "utf8"),
+    );
+    const item = (ledger.items || {})["npm-direct-deps"] || {};
+    out.newestChecked = text(item.checkedAt);
+    out.by = item.by === "update" || item.by === "setup" ? item.by : "";
+  } catch {
+    /* the keys stay empty */
+  }
+  return out;
 }
 
 function writeBuildInfo(file, info) {

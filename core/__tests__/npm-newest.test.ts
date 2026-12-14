@@ -4,7 +4,7 @@
  * No network and no npm: the registry and the npm command are injected.
  */
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -92,6 +92,7 @@ describe("range and version compare", () => {
 describe("refreshing package-lock.json", () => {
   it("updates only what is behind, names it once, and records it", async () => {
     const root = project({ electron: "45.6.1", "electron-builder": "26.18.0" });
+    mkdirSync(path.join(root, ".git"));
     const ledger = memoryLedger();
     const lines: string[] = [];
     const calls: string[][] = [];
@@ -289,6 +290,109 @@ describe("registry roads, partial answers and the read-only build", () => {
       // Nothing is recorded: a later setup still asks and writes the lockfile.
       expect(ledger.items[mod.LEDGER_ID]).toBeUndefined();
     }
+  });
+
+  it("FRIDAY_RUN_BY=update writes the lock, names what moved and records by:update", async () => {
+    const root = project({ electron: "45.6.1", "electron-builder": "26.18.0" });
+    const ledger = memoryLedger();
+    const lines: string[] = [];
+    const calls: string[][] = [];
+    const out = await mod.refreshLock(root, {
+      env: { FRIDAY_RUN_BY: "update", FRIDAY_RUN_ID: "update-20261214000000-1" },
+      fetchJson: registry([]),
+      ledger,
+      log: (l: string) => lines.push(l),
+      run: (_c: string, args: string[]) => (calls.push(args), { status: 0 }),
+    });
+    expect(out).toMatchObject({ action: "update" });
+    expect(out.moved).toBe("electron 45.6.1->45.8.0, electron-builder 26.18.0->26.18.1");
+    expect(calls).toHaveLength(1);
+    expect(ledger.items[mod.LEDGER_ID]).toMatchObject({
+      state: "verified",
+      action: "update",
+      by: "update",
+      moved: "electron 45.6.1->45.8.0, electron-builder 26.18.0->26.18.1",
+    });
+  });
+
+  it("setup records by:setup, and moved lists at most the first six names", async () => {
+    const names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    const root = mkdtempSync(path.join(tmpdir(), "friday-npmnewest-"));
+    made.push(root);
+    writeFileSync(
+      path.join(root, "package.json"),
+      JSON.stringify({ devDependencies: Object.fromEntries(names.map((n) => [n, "^1.0.0"])) }),
+    );
+    writeFileSync(
+      path.join(root, "package-lock.json"),
+      JSON.stringify({
+        packages: Object.fromEntries(names.map((n) => [`node_modules/${n}`, { version: "1.0.0" }])),
+      }),
+    );
+    const ledger = memoryLedger();
+    const out = await mod.refreshLock(root, {
+      env: {},
+      fetchJson: async () => packument("1.0.0", "1.1.0"),
+      ledger,
+      log: () => undefined,
+      run: () => ({ status: 0 }),
+    });
+    expect(out.moved.split(", ")).toHaveLength(6);
+    expect(out.moved.startsWith("a 1.0.0->1.1.0")).toBe(true);
+    expect(ledger.items[mod.LEDGER_ID]).toMatchObject({ by: "setup" });
+  });
+
+  it("a folder with no .git gets no git wording; a git checkout keeps it", async () => {
+    const run = () => ({ status: 0 });
+    const plain = project({ electron: "45.6.1", "electron-builder": "26.18.0" });
+    const plainLines: string[] = [];
+    await mod.refreshLock(plain, {
+      env: { FRIDAY_RUN_BY: "update" },
+      fetchJson: registry([]),
+      ledger: memoryLedger(),
+      log: (l: string) => plainLines.push(l),
+      run,
+    });
+    expect(plainLines).toHaveLength(1);
+    expect(plainLines[0]).toBe(
+      "[FRIDAY] updating package-lock.json to the newest stable versions: electron 45.6.1 -> 45.8.0, electron-builder 26.18.0 -> 26.18.1",
+    );
+    expect(plainLines[0]).not.toMatch(/git/i);
+    const checkout = project({ electron: "45.6.1", "electron-builder": "26.18.0" });
+    mkdirSync(path.join(checkout, ".git"));
+    const gitLines: string[] = [];
+    await mod.refreshLock(checkout, {
+      env: {},
+      fetchJson: registry([]),
+      ledger: memoryLedger(),
+      log: (l: string) => gitLines.push(l),
+      run,
+    });
+    expect(gitLines[0]).toMatch(/git will show package-lock\.json as changed/);
+  });
+
+  it("FRIDAY_RUN_BY=update never writes on a hosted run, and the build stays read-only", async () => {
+    const root = project({ electron: "45.6.1", "electron-builder": "26.18.0" });
+    const hosted = await mod.refreshLock(root, {
+      env: { FRIDAY_RUN_BY: "update", CI: "1" },
+      fetchJson: registry([]),
+      ledger: memoryLedger(),
+      log: () => undefined,
+      run: () => {
+        throw new Error("npm must not run on a hosted run");
+      },
+    });
+    expect(hosted.action).toBe("skipped");
+    const build = await mod.refreshLock(root, {
+      env: { FRIDAY_RUN_BY: "build", FRIDAY_LOCK_READONLY: "1" },
+      fetchJson: registry([]),
+      ledger: memoryLedger(),
+      log: () => undefined,
+      run: () => {
+        throw new Error("npm must not run in the build");
+      },
+    });
+    expect(build.action).toBe("behind");
   });
 
   it("a failed verdict is reused for ten minutes whatever the run id, then asked again", async () => {

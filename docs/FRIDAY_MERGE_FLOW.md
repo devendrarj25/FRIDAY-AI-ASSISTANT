@@ -25,7 +25,7 @@ Never, on the human / Safe Merge path: direct push to `main`, automatic merge, o
 
 Official release is a **separate** `workflow_dispatch` on `release.yml` (**FRIDAY Release**). It calls PR Validation and Safe Merge in that same run. Prepare and publish are jobs in that file. Merging a product pull request does not publish. The click path is [RELEASE.md](../RELEASE.md).
 
-A green `PR Validation` means the whole pack ran on the ready head: static checks, kernel, the full Vitest suite, the kernel tests on Windows too, the shared Windows build pipeline with the installer lifecycle smoke (install, reinstall, silent update, uninstall, erase-all), a separate update-from-the-last-release run (which fails closed), the secret scan, the advisory audit and a workflow security audit, on a branch that already contains `main`. It does not run on a draft. Merge through Safe Merge (`MERGE`), which refuses a missing, running or red status; the merge button on the GitHub page does not check it on this plan.
+A green `PR Validation` means the whole pack ran on the ready head: static checks, kernel, the full Vitest suite, the kernel tests on Windows too, the Vitest suite on Linux and Windows (four shards each), the shared Windows build pipeline, the installer lifecycle smoke in its own job (install, reinstall, silent update, uninstall), a separate update-from-the-last-release run (which fails closed, with erase-all), the root-folder update smoke, the secret scan, the advisory audit with a dependency review of what the change adds and a workflow security audit. A branch that does not contain `main` is refused by the gate within a minute, before any heavy job starts, and `validate` still publishes the failure with that reason. The job graph is in [FRIDAY_GITHUB_ACTIONS.md](FRIDAY_GITHUB_ACTIONS.md) section 1d-0 (hosted runs unverified). It does not run on a draft. Merge through Safe Merge (`MERGE`), which refuses a missing, running or red status; the merge button on the GitHub page does not check it on this plan.
 
 `.github/CODEOWNERS` records `* @devendrarj25` as a reference. That is not an enforced Ruleset on this plan.
 
@@ -75,6 +75,7 @@ It removes:
 
 - merged work branches that are not protected
 - TEST prereleases except the newest one
+- owner-only Test Build drafts (draft prereleases tagged `<test tag>-draft.<run id>`) beyond the newest 3, deleted by id; a published release is never selected
 - official app releases beyond the newest 3 (a release that is not an app release is never counted or deleted)
 - workflow runs beyond the newest 15 per workflow
 

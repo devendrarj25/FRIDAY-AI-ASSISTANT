@@ -747,3 +747,79 @@ describe("the app's wiring of the folder update (source, packaged, build, restar
     expect(PRELOAD).toContain('"app:confirm-restart"');
   });
 });
+
+describe("the engine's data inventory and copy count", () => {
+  const plainRoot = () => {
+    const root = path.join(sandbox, `plain${(n += 1)}`, "FRIDAY");
+    fs.mkdirSync(root, { recursive: true });
+    return root;
+  };
+  const namesOf = (inv: { areas: Record<string, { files: Map<string, unknown> }> }) =>
+    Object.values(inv.areas).flatMap((a) => [...a.files.keys()]);
+
+  it("the import and stage folders of the importer are not your data; the scan index and your files are", () => {
+    const root = plainRoot();
+    write(root, "updates/import-abc/a.txt", "x");
+    write(root, "updates/stage-xyz/b.txt", "x");
+    write(root, "backups/import-2026/c.txt", "x");
+    write(root, "updates/import-scans.json", "x");
+    write(root, "updates/keep-me.zip", "x");
+    write(root, "conversations/chat.json", "x");
+    const names = namesOf(upd.inventory(root, { tracked: new Set(), untracked: [] }));
+    expect(names).not.toContain("updates/import-abc/a.txt");
+    expect(names).not.toContain("updates/stage-xyz/b.txt");
+    expect(names).not.toContain("backups/import-2026/c.txt");
+    expect(names).toContain("updates/import-scans.json");
+    expect(names).toContain("updates/keep-me.zip");
+    expect(names).toContain("conversations/chat.json");
+  });
+
+  it("copyAreas returns how many copies failed and keeps its other fields", () => {
+    const root = plainRoot();
+    write(root, "conversations/ok.json", "1");
+    const before = {
+      areas: {
+        conversations: {
+          copy: true,
+          verify: "content",
+          bytes: 2,
+          files: new Map([
+            ["conversations/ok.json", { size: 1 }],
+            ["conversations/gone.json", { size: 1 }],
+          ]),
+        },
+      },
+    };
+    const manifest = { areas: {}, files: [] as { path: string; copied: boolean }[] };
+    const out = upd.copyAreas(root, before, path.join(sandbox, `c${(n += 1)}`), manifest);
+    expect(out.copiedFiles).toBe(1);
+    expect(out.copiedBytes).toBe(1);
+    expect(out.failed).toBe(1);
+    expect(manifest.files.map((f) => [f.path, f.copied])).toEqual([
+      ["conversations/ok.json", true],
+      ["conversations/gone.json", false],
+    ]);
+  });
+
+  it("copyAreas reports zero failures when every copy worked", () => {
+    const root = plainRoot();
+    write(root, "conversations/a.json", "1");
+    const out = upd.copyAreas(
+      root,
+      {
+        areas: {
+          conversations: {
+            copy: true,
+            verify: "content",
+            bytes: 1,
+            files: new Map([["conversations/a.json", { size: 1 }]]),
+          },
+        },
+      },
+      path.join(sandbox, `c${(n += 1)}`),
+      { areas: {}, files: [] },
+    );
+    expect(out.failed).toBe(0);
+    expect(out.copiedFiles).toBe(1);
+  });
+});

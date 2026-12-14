@@ -3,7 +3,11 @@
 # Dispatch from main. stage=all (default) plans, prepares a release pull
 # request when the plan says so, reuses or runs PR Validation, merges through
 # Safe Merge, then packs and publishes. stage=prepare opens that pull request
-# and stops. stage=publish packs the version already on main.
+# and stops. stage=publish packs the version already on main. stage=verify
+# builds nothing: it reads the version main already declares as published back
+# from GitHub, checks it against its manifest (and its signed attestation when
+# GitHub's immutable releases are on) and then trims old releases. Like every other
+# job it refuses anyone but the owner and the two GitHub bots, and any ref but main.
 #
 # Prepare and publish are ordinary jobs in this file. They call
 # scripts/build-pipeline.cjs, the same recipe as the Windows CMD pack and
@@ -43,10 +47,10 @@ on:
         type: string
         default: ""
       stage:
-        description: "all = plan, prepare, validate, merge, and publish; prepare = open the release PR only; publish = pack the version already on main"
+        description: "all = plan, prepare, validate, merge, and publish; prepare = open the release PR only; publish = pack the version already on main; verify = read the published version back and check it, no build"
         type: choice
         default: all
-        options: [all, prepare, publish]
+        options: [all, prepare, publish, verify]
 
 concurrency:
   group: friday-release
@@ -61,7 +65,7 @@ permissions:
 
 jobs:
   plan:
-    if: inputs.stage != 'publish'
+    if: inputs.stage != 'publish' && inputs.stage != 'verify'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -151,6 +155,8 @@ jobs:
       - name: Decide the next safe step
         id: plan
         shell: bash
+        env:
+          CURRENT: ${{ steps.state.outputs.current }}
         run: |
           set -euo pipefail
           # The planner exits 1 when the step is error, after writing plan.json.
@@ -158,7 +164,7 @@ jobs:
           set +e
           node scripts/orchestrator-engine.cjs plan \
             --mode "$MODE" \
-            --current '${{ steps.state.outputs.current }}' \
+            --current "$CURRENT" \
             --type "$RELEASE_TYPE" \
             --prepared prepared.json \
             --released released.txt \
@@ -191,17 +197,21 @@ jobs:
       - name: Stop on an unsafe or ambiguous release state
         if: steps.plan.outputs.step == 'error'
         shell: bash
+        env:
+          CURRENT: ${{ steps.state.outputs.current }}
         run: |
           echo "::error::$(jq -r '.reason' plan.json)"
           echo ""
-          node -e "process.stdout.write(require('./scripts/release-engine.cjs').releaseOperatorGuide({version: process.argv[1]}))" '${{ steps.state.outputs.current }}'
+          node -e "process.stdout.write(require('./scripts/release-engine.cjs').releaseOperatorGuide({version: process.argv[1]}))" "$CURRENT"
           exit 1
 
       - name: Stop on an unknown orchestration step
         if: steps.plan.outputs.step != 'prepare' && steps.plan.outputs.step != 'merge' && steps.plan.outputs.step != 'publish' && steps.plan.outputs.step != 'rebuild' && steps.plan.outputs.step != 'error'
         shell: bash
+        env:
+          PLAN_STEP: ${{ steps.plan.outputs.step }}
         run: |
-          echo "::error::unknown orchestration step: ${{ steps.plan.outputs.step }}"
+          echo "::error::unknown orchestration step: $PLAN_STEP"
           exit 1
 
   prepare:
@@ -329,9 +339,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PLAN_STEP: ${{ needs.plan.outputs.step }}
           PLAN_VERSION: ${{ needs.plan.outputs.version }}
+          PREVIOUS_TAG: ${{ steps.previous.outputs.tag }}
+          PREVIOUS_BASELINE: ${{ steps.previous.outputs.baseline }}
         run: |
-          prev='${{ steps.previous.outputs.tag }}'
-          baseline='${{ steps.previous.outputs.baseline }}'
+          prev="$PREVIOUS_TAG"
+          baseline="$PREVIOUS_BASELINE"
           # The commit range must be a REAL range. Walking the entire history
           # (`git log` with no range) would describe every commit ever made as
           # "new in this release", so it is only ever used when this repository
@@ -592,8 +604,11 @@ jobs:
         shell: cmd
         run: npm run typecheck
 
+      # stage=all runs the full PR Validation suite on this same pinned tree (the validate job, before the merge), and
+      # the publish job proves the merged tree equals the validated tree, so the suite is not run twice. stage=prepare
+      # has no validate job after it and keeps its own tests.
       - name: Run tests
-        if: steps.pending.outputs.complete != 'true' && steps.pending.outputs.mode == 'create'
+        if: steps.pending.outputs.complete != 'true' && steps.pending.outputs.mode == 'create' && inputs.stage != 'all'
         shell: bash
         run: |
           set +e
@@ -684,7 +699,7 @@ jobs:
             case "$create_out" in
               *"already exists"*) echo "a pull request for $branch already exists — reusing it" ;;
               *"not permitted to create or approve pull requests"*|*"createPullRequest"*)
-                echo "::error::GitHub Actions cannot open pull requests in this repository. The branch $branch is already prepared. Settings -> Actions -> General -> Workflow permissions -> enable Allow GitHub Actions to create and approve pull requests, then re-run FRIDAY Release. Or open the pull request yourself: ${{ github.server_url }}/${{ github.repository }}/compare/main...$branch?expand=1"
+                echo "::error::GitHub Actions cannot open pull requests in this repository. The branch $branch is already prepared. Settings -> Actions -> General -> Workflow permissions -> enable Allow GitHub Actions to create and approve pull requests, then re-run FRIDAY Release. Or open the pull request yourself: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$branch?expand=1"
                 exit 1
                 ;;
               *)
@@ -801,6 +816,8 @@ jobs:
       - name: Pin the prepared release Pull Request
         id: prepared
         shell: bash
+        env:
+          EXPECTED_VERSION: ${{ needs.plan.outputs.version }}
         run: |
           set -euo pipefail
           gh pr list --state open --base main --limit 60 \
@@ -811,7 +828,7 @@ jobs:
                         version: (.headRefName | sub("^release/v";"")) } ]' > open.json
           set +e
           node scripts/orchestrator-engine.cjs pin-pr \
-            --expect '${{ needs.plan.outputs.version }}' \
+            --expect "$EXPECTED_VERSION" \
             --open open.json > pinned.json
           code=$?
           set -e
@@ -899,10 +916,10 @@ jobs:
               --number "$pr" --pinned "$pinned" --current "$head" \
               --state "$(jq -r '.state|ascii_downcase' head.json)" > head-verdict.json \
               || { echo "::error::$(jq -r '.reason' head-verdict.json)"; exit 1; }
-            gh api "repos/${{ github.repository }}/commits/$pinned/check-runs" --paginate \
+            gh api "repos/$GITHUB_REPOSITORY/commits/$pinned/check-runs" --paginate \
               --jq '.check_runs[] | {name, status, conclusion, head_sha, detailsUrl: .details_url, creator: (.app.slug // "")}' \
               | jq -s '.' > runs.json 2>/dev/null || echo '[]' > runs.json
-            gh api "repos/${{ github.repository }}/commits/$pinned/statuses?per_page=100" --paginate \
+            gh api "repos/$GITHUB_REPOSITORY/commits/$pinned/statuses?per_page=100" --paginate \
               --jq '.[] | {id, name: .context, status: "completed", conclusion: .state, detailsUrl: .target_url, creator: (.creator.login // "")}' \
               | jq -s 'sort_by(.id) | reverse | unique_by(.name) | map(del(.id))' > statuses.json 2>/dev/null || echo '[]' > statuses.json
             jq -s --arg sha "$pinned" '(.[0] + (.[1] | map(. + {head_sha: $sha})))' \
@@ -994,10 +1011,10 @@ jobs:
               --number "$pr" --pinned "$pinned" --current "$head" \
               --state "$(jq -r '.state|ascii_downcase' head.json)" > head-verdict.json \
               || { echo "::error::$(jq -r '.reason' head-verdict.json)"; exit 1; }
-            gh api "repos/${{ github.repository }}/commits/$pinned/check-runs" --paginate \
+            gh api "repos/$GITHUB_REPOSITORY/commits/$pinned/check-runs" --paginate \
               --jq '.check_runs[] | {name, status, conclusion, head_sha, detailsUrl: .details_url, creator: (.app.slug // "")}' \
               | jq -s '.' > runs.json 2>/dev/null || echo '[]' > runs.json
-            gh api "repos/${{ github.repository }}/commits/$pinned/statuses?per_page=100" --paginate \
+            gh api "repos/$GITHUB_REPOSITORY/commits/$pinned/statuses?per_page=100" --paginate \
               --jq '.[] | {id, name: .context, status: "completed", conclusion: .state, detailsUrl: .target_url, creator: (.creator.login // "")}' \
               | jq -s 'sort_by(.id) | reverse | unique_by(.name) | map(del(.id))' > statuses.json 2>/dev/null || echo '[]' > statuses.json
             jq -s --arg sha "$pinned" '(.[0] + (.[1] | map(. + {head_sha: $sha})))' \
@@ -1040,7 +1057,7 @@ jobs:
     with:
       scope: selected
       pr_numbers: ${{ needs.pin.outputs.pr }}
-      delete_branch: ${{ 'true' }}
+      delete_branch: "true"
       confirm: MERGE
       caller: friday-release
 
@@ -1134,6 +1151,9 @@ jobs:
       actions: read
       checks: read
       statuses: read
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
     runs-on: windows-latest
     timeout-minutes: 120
     # The same flow as the CMD build on the owner's PC: setup, then ONE doctor, then the build, sharing one run id
@@ -1672,8 +1692,16 @@ jobs:
             # manifest and checksums always describe the same files. No new
             # version and no invented release note is created.
             echo "rebuilding published ${{ steps.plan.outputs.tag }} — replacing its assets in place"
-            upload_ok=true
-            gh release upload '${{ steps.plan.outputs.tag }}' --clobber "${assets[@]}" || upload_ok=false
+            # Up to 3 tries, 5 s and 15 s apart, as scripts/ci-publish-release.sh does for a new release.
+            upload_ok=false
+            for pause in 0 5 15; do
+              sleep "$pause"
+              if gh release upload '${{ steps.plan.outputs.tag }}' --clobber "${assets[@]}"; then
+                upload_ok=true
+                break
+              fi
+              echo "::warning::uploading the rebuilt assets stopped; trying again"
+            done
             # Every asset is then read back by SHA-256 against the built file, so an upload that stopped part way
             # (some assets new, some old or gone) fails loudly with the list instead of leaving them disagreeing.
             verified=true
@@ -1738,7 +1766,7 @@ jobs:
               || { echo "::error::the rebuilt assets of $tag were built from a source tree the tag does not hold."; exit 1; }
           else
             target=$(gh release view "$tag" --json targetCommitish --jq '.targetCommitish')
-            tagged=$(gh api "repos/${{ github.repository }}/git/ref/tags/$tag" --jq '.object.sha' 2>/dev/null || echo "$target")
+            tagged=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.sha' 2>/dev/null || echo "$target")
             echo "release commit: ${{ steps.plan.outputs.sha }} · tagged: $tagged"
             case "$tagged" in
               "${{ steps.plan.outputs.sha }}"*) : ;;
@@ -1748,32 +1776,15 @@ jobs:
 
           echo "confirmed=true" >> "$GITHUB_OUTPUT"
 
-      - name: Keep only the last 3 releases
-        env:
-          GH_TOKEN: ${{ github.token }}
-        # The single authoritative cleanup. Runs only after a confirmed
-        # release, always skips the release just published, and never touches
-        # commits, branches or source history.
-        if: steps.confirm.outputs.confirmed == 'true'
-        continue-on-error: true
-        shell: bash
-        run: |
-          # Official releases only: TEST pre-releases belong to the test
-          # channel and is never listed, counted or deleted here.
-          # An official release tag starts with "v".
-          gh release list --limit 100 --json tagName,createdAt,isDraft,isPrerelease \
-            --jq 'map(select(.isDraft|not) | select(.isPrerelease|not) | select(.tagName|startswith("v"))) | sort_by(.createdAt) | reverse | .[3:] | .[].tagName' > old.txt
-          while read -r tag; do
-            [ -n "$tag" ] || continue
-            [ "$tag" = "${{ steps.plan.outputs.tag }}" ] && continue
-            echo "deleting old release $tag and its assets (source history is untouched)"
-            gh release delete "$tag" --yes --cleanup-tag
-          done < old.txt
+  # Reads the published release back from GitHub. After a publish it checks that run's version; stage=verify has no
+  # publish job and checks the version main already declares as published.
   confirm:
     if: >-
       always() &&
-      (inputs.stage == 'all' || inputs.stage == 'publish') &&
-      needs.publish.result == 'success'
+      (
+        ((inputs.stage == 'all' || inputs.stage == 'publish') && needs.publish.result == 'success') ||
+        inputs.stage == 'verify'
+      )
     needs: publish
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -1785,9 +1796,45 @@ jobs:
       statuses: read
     outputs:
       version: ${{ steps.published.outputs.version }}
+      tag: ${{ steps.published.outputs.tag }}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
+      # stage=verify skips plan and publish, which hold the usual gates, so this job and cleanup carry their own: the
+      # owner or a GitHub bot, from main, started by hand.
+      - name: Only the owner and the two GitHub bots may run this
+        shell: bash
+        env:
+          OWNER: ${{ github.repository_owner }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          # Allowed actors: the repository owner, github-actions[bot] and
+          # dependabot[bot]. Anyone else (a fork contributor, a stranger who
+          # opens a pull request) stops here before any work or secret is used.
+          for who in "$ACTOR" "$TRIGGERING_ACTOR"; do
+            case "$who" in
+              "$OWNER"|"github-actions[bot]"|"dependabot[bot]") ;;
+              *)
+                echo "::error::'$who' may not run FRIDAY workflows. Allowed: $OWNER, github-actions[bot], dependabot[bot]."
+                exit 1 ;;
+            esac
+          done
+      - name: Refuse anything but a manual run on main
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          [ "$REF_NAME" = "main" ] || {
+            echo "::error::The verify and cleanup steps of FRIDAY Release run from main only (this run: $REF_NAME)."
+            exit 1
+          }
+          [ "$EVENT_NAME" = "workflow_dispatch" ] || {
+            echo "::error::The verify and cleanup steps of FRIDAY Release start by hand only (workflow_dispatch)."
+            exit 1
+          }
+
       - name: Fetch source
         uses: $/.github/actions/checkout
         with:
@@ -1802,10 +1849,16 @@ jobs:
       - name: Confirm the published release and its assets
         id: published
         shell: bash
+        env:
+          PUBLISHED_VERSION: ${{ needs.publish.outputs.version }}
         run: |
           set -euo pipefail
-          bash scripts/ci-git.sh fetch origin main --quiet
-          version=$(node scripts/release-engine.cjs identity --ref origin/main --field releaseVersion)
+          version="$PUBLISHED_VERSION"
+          if [ -z "$version" ]; then
+            # stage=verify: no publish job ran, so read the version main declares.
+            bash scripts/ci-git.sh fetch origin main --quiet
+            version=$(node scripts/release-engine.cjs identity --ref origin/main --field releaseVersion)
+          fi
           gh release view "v$version" --json tagName,isDraft,isPrerelease,assets > release.json
           jq -e '.isDraft == false and .isPrerelease == false' release.json >/dev/null || {
             echo "::error::v$version is not a published official release."
@@ -1820,6 +1873,7 @@ jobs:
             exit 1
           }
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
 
       # The build proved the update path on the files it wrote. An installed
       # FRIDAY downloads what GitHub serves, so read those files back and check
@@ -1831,22 +1885,101 @@ jobs:
           VERSION: ${{ steps.published.outputs.version }}
         run: |
           set -euo pipefail
-          dir="$RUNNER_TEMP/published"
-          for attempt in 1 2 3 4; do
-            rm -rf "$dir" && mkdir -p "$dir"
-            if gh release download "v$VERSION" --dir "$dir" \
-                && node scripts/verify-published-release.cjs --dir "$dir" --version "$VERSION"; then
-              exit 0
-            fi
-            echo "published release not verified yet (attempt $attempt)"
-            [ "$attempt" = 4 ] || sleep 30
+          # The script downloads the release and verifies it (4 tries, 30 s apart), then, when GitHub's immutable
+          # releases are on, checks the release attestation and every downloaded asset against it;
+          # with the setting off it prints a notice.
+          node scripts/verify-published-release.cjs --tag "v$VERSION" --version "$VERSION" --retries 4 --wait 30 --attest || {
+            echo "::error::v$VERSION is published, but the files GitHub serves do not match its manifest or its attestation. An installed FRIDAY would refuse this update."
+            exit 1
+          }
+
+  # Trimming old releases deletes, so it has its own job: it runs only after the confirm job succeeded, holds the
+  # write scope alone, checks out nothing and runs no repository code.
+  cleanup:
+    needs: confirm
+    if: >-
+      always() &&
+      (inputs.stage == 'all' || inputs.stage == 'publish' || inputs.stage == 'verify') &&
+      needs.confirm.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: read
+      actions: read
+      checks: read
+      statuses: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      KEEP_TAG: ${{ needs.confirm.outputs.tag }}
+    steps:
+      - name: Only the owner and the two GitHub bots may run this
+        shell: bash
+        env:
+          OWNER: ${{ github.repository_owner }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          # Allowed actors: the repository owner, github-actions[bot] and
+          # dependabot[bot]. Anyone else (a fork contributor, a stranger who
+          # opens a pull request) stops here before any work or secret is used.
+          for who in "$ACTOR" "$TRIGGERING_ACTOR"; do
+            case "$who" in
+              "$OWNER"|"github-actions[bot]"|"dependabot[bot]") ;;
+              *)
+                echo "::error::'$who' may not run FRIDAY workflows. Allowed: $OWNER, github-actions[bot], dependabot[bot]."
+                exit 1 ;;
+            esac
           done
-          echo "::error::v$VERSION is published, but the files GitHub serves do not match its manifest. An installed FRIDAY would refuse this update."
-          exit 1
+      - name: Refuse anything but a manual run on main
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          [ "$REF_NAME" = "main" ] || {
+            echo "::error::The verify and cleanup steps of FRIDAY Release run from main only (this run: $REF_NAME)."
+            exit 1
+          }
+          [ "$EVENT_NAME" = "workflow_dispatch" ] || {
+            echo "::error::The verify and cleanup steps of FRIDAY Release start by hand only (workflow_dispatch)."
+            exit 1
+          }
+      - name: Keep only the last 3 releases
+        # The single authoritative cleanup. Runs only after the confirm job
+        # succeeded, always skips the release just published, and never touches
+        # commits, branches or source history.
+        continue-on-error: true
+        shell: bash
+        run: |
+          # Official releases only: TEST pre-releases belong to the test
+          # channel and is never listed, counted or deleted here.
+          # An official release tag starts with "v".
+          gh release list --limit 100 --json tagName,createdAt,isDraft,isPrerelease \
+            --jq 'map(select(.isDraft|not) | select(.isPrerelease|not) | select(.tagName|startswith("v"))) | sort_by(.createdAt) | reverse | .[3:] | .[].tagName' > old.txt
+          while read -r tag; do
+            [ -n "$tag" ] || continue
+            [ "$tag" = "$KEEP_TAG" ] && continue
+            echo "deleting old release $tag and its assets (source history is untouched)"
+            gh release delete "$tag" --yes --cleanup-tag
+          done < old.txt
 
   summary:
     needs:
-      [plan, prepare, pin, evidence, validate, confirm-checks, merge, verify-main, publish, confirm]
+      [
+        plan,
+        prepare,
+        pin,
+        evidence,
+        validate,
+        confirm-checks,
+        merge,
+        verify-main,
+        publish,
+        confirm,
+        cleanup,
+      ]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1871,6 +2004,7 @@ jobs:
           VERIFY_RESULT: ${{ needs.verify-main.result }}
           PUBLISH_RESULT: ${{ needs.publish.result }}
           CONFIRM_RESULT: ${{ needs.confirm.result }}
+          CLEANUP_RESULT: ${{ needs.cleanup.result }}
           PREPARED_PR: ${{ needs.pin.outputs.pr }}
           MERGED_VERSION: ${{ needs.verify-main.outputs.version }}
           PUBLISHED_VERSION: ${{ needs.confirm.outputs.version }}
@@ -1895,6 +2029,7 @@ jobs:
             echo "| publish | $PUBLISH_RESULT |"
             echo "| published version | ${PUBLISHED_VERSION:-none} |"
             echo "| confirm | $CONFIRM_RESULT |"
+            echo "| cleanup | $CLEANUP_RESULT |"
           } >> "$GITHUB_STEP_SUMMARY"
           stage="$STAGE"
           if [ "$stage" = "prepare" ]; then
@@ -1905,6 +2040,11 @@ jobs:
           elif [ "$stage" = "publish" ]; then
             if [ "$PUBLISH_RESULT" != "success" ]; then
               echo "::error::FRIDAY Release publish finished as $PUBLISH_RESULT."
+              exit 1
+            fi
+          elif [ "$stage" = "verify" ]; then
+            if [ "$CONFIRM_RESULT" != "success" ]; then
+              echo "::error::FRIDAY Release verify finished as $CONFIRM_RESULT."
               exit 1
             fi
           elif [ "$PLAN_RESULT" = "success" ] && [ "$PUBLISH_RESULT" != "success" ]; then

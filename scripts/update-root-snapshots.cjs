@@ -97,15 +97,41 @@ function removeSnapshot(root, name) {
   }
 }
 
-/** Keeps the newest `keep` finished snapshots; never an unfinished one and never the newest. */
+/**
+ * True when a snapshot holds the only copy of something of the owner's: an archive run's local-files/ (edits that were
+ * replaced or kept) or the first run's snapshot (manifest.firstRun: what the first archive replaced, unknowable later).
+ */
+function holdsOwnerCopies(dir) {
+  const manifest = engine().readJson(path.join(dir, "manifest.json")) || {};
+  if (manifest.firstRun === true) return true;
+  try {
+    return fs.readdirSync(path.join(dir, "local-files")).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Keeps the newest `keep` finished snapshots; never an unfinished one and never the newest. An older snapshot that holds
+ * the owner's only copies (holdsOwnerCopies) stays too; only its files/ folder (data copies of data an update never
+ * changes) is dropped.
+ */
 function pruneSnapshots(root, { keep = engine().SNAPSHOT_KEEP } = {}) {
   const removed = [];
+  const trimmed = [];
   const all = listSnapshots(root);
   const done = all.filter((row) => row.finished);
   for (const row of done.slice(Math.max(1, keep))) {
+    const dir = path.join(root, "backup", row.name);
+    if (holdsOwnerCopies(dir)) {
+      if (fs.existsSync(path.join(dir, "files")) && removeTree(root, path.join(dir, "files"))) {
+        trimmed.push(row.name);
+      }
+      continue;
+    }
     if (removeSnapshot(root, row.name).ok) removed.push(row.name);
   }
-  return { removed };
+  return { removed, trimmed };
 }
 
 /**

@@ -1593,3 +1593,20 @@ describe("update-root: the data map verifies each area by its tier", () => {
     expect(archive).toMatch(/EXIT\.COLLISION/);
   });
 });
+
+describe("--keep-extra on the command line", () => {
+  it("parseArgs reads --keep-extra into options.keepExtra and the usage text names it", () => {
+    expect(upd.parseArgs(["--keep-extra"]).keepExtra).toBe(true);
+    expect(upd.parseArgs(["--github", "--keep-extra", "--check"])).toMatchObject({
+      source: "github",
+      keepExtra: true,
+      check: true,
+    });
+    expect(upd.parseArgs(["--github"]).keepExtra).toBeUndefined();
+    expect(upd.parseArgs(["--keep-extra"]).unknown).toBeUndefined();
+    const text = fs.readFileSync(path.join(REPO, "scripts", "update-root.cjs"), "utf8");
+    const help = text.slice(text.indexOf("const HELP = `"), text.indexOf("async function cli("));
+    expect(help).toMatch(/--keep-extra/);
+    expect(help).toMatch(/\[--keep-extra\]|--keep-extra\s{2,}/);
+  });
+});

@@ -119,6 +119,45 @@ describe("the details block of the closing, per kind of PC", () => {
     expect(c).toContain("1.0 GB more than the plan");
   });
 
+  it("a short download names the biggest plan stages (100 MB and over, biggest first)", () => {
+    const record = {
+      download: {
+        byStage: [
+          { stage: "llama", bytes: 0.3e9 },
+          { stage: "chat", bytes: 10.0e9 },
+          { stage: "voice", bytes: 0.05e9 },
+          { stage: "training", bytes: 12.2e9 },
+          { stage: "exe-packs", bytes: 0 },
+        ],
+      },
+    };
+    // only the "Download vs plan" line is read: the plan total row above it lists the stages already
+    const line = (over: Record<string, unknown>) =>
+      (
+        readiness
+          .detailLines({ record, planned: 22.55e9, width: 220, ...over })
+          .join(" ")
+          .replace(/\s+/g, " ")
+          .split("Download vs plan")[1] ?? ""
+      ).trim();
+    const short = line({ bytes: 5e9 });
+    expect(short).toContain("17.6 GB of the plan was already on this PC or waits for later");
+    expect(short).toContain("training 12.2 GB, chat 10.0 GB, llama 300.0 MB");
+    expect(short).not.toContain("voice");
+    // a run that stopped keeps its sentence and names the stages too
+    const stopped = line({ bytes: 5e9, stoppedAt: 3 });
+    expect(stopped).toContain("setup stopped at step 3");
+    expect(stopped).toContain("training 12.2 GB, chat 10.0 GB");
+    // a run that fetched what the plan said, or more, names no stage
+    expect(line({ bytes: 22.53e9 })).toBe("this run fetched what the plan said");
+    expect(line({ bytes: 25e9 })).not.toContain("training");
+    // no stage list: the old line, unchanged
+    const none = readiness.detailLines({ bytes: 2.2e9, planned: 4e9, width: 100 }).join("\n");
+    expect(none).toContain(
+      "Download vs plan 1.8 GB of the plan was already on this PC or waits for later",
+    );
+  });
+
   it("a run that stopped says setup stopped at step N, never 'already on this PC'; a run that did not stop keeps the old sentences", () => {
     const stopped = readiness
       .detailLines({ bytes: 2.2e9, planned: 4e9, stoppedAt: 3, width: 100 })

@@ -54,8 +54,8 @@ const publish = release.slice(release.indexOf("\n  publish:\n"), release.indexOf
  */
 const HOST: Record<string, "pr" | "pr-and-publish" | "evidence" | "pipeline" | "local"> = {
   "main-contained": "pr",
-  "test-literals": "local",
-  "test-winsim": "local",
+  "test-literals": "pr",
+  "test-winsim": "pr",
   "heal-check": "pr",
   typecheck: "pr-and-publish",
   docs: "pr-and-publish",
@@ -77,6 +77,8 @@ const HOST: Record<string, "pr" | "pr-and-publish" | "evidence" | "pipeline" | "
   pyright: "evidence",
   "test-fast": "local",
   test: "evidence",
+  "test-windows": "evidence",
+  "root-update-smoke": "pr",
   electron: "pipeline",
   renderer: "pipeline",
   nsis: "pipeline",
@@ -86,13 +88,12 @@ const HOST: Record<string, "pr" | "pr-and-publish" | "evidence" | "pipeline" | "
 };
 
 /**
- * PR Validation jobs that have no preflight gate of their own. `codeql` is
- * hosted-only (it needs the hosted analysis service). `gate`, `validate` and
- * `docs-only` are meta jobs: they decide what runs, publish the one status, or
- * run the cheap subset for a docs-only change.
+ * PR Validation jobs that have no preflight gate of their own. `gate`, `validate` and
+ * `docs-only` are meta jobs: they decide what runs (and refuse a branch behind main),
+ * publish the one status, or run the cheap subset for a docs-only change. No job is
+ * hosted-only any more: the CodeQL placeholder that only printed a warning is gone.
  */
 const JOB_EXCEPTIONS: Record<string, string> = {
-  codeql: "hosted-only",
   gate: "meta",
   validate: "meta",
   "docs-only": "meta",
@@ -100,6 +101,9 @@ const JOB_EXCEPTIONS: Record<string, string> = {
 
 const PR_NEEDLE: Record<string, string> = {
   "main-contained": 'git merge-base --is-ancestor "origin/$BASE_REF" HEAD',
+  "test-literals": "node scripts/check-test-literals.cjs",
+  "test-winsim": "npm run test:winsim",
+  "root-update-smoke": "node scripts/root-update-smoke.cjs --repo . --base",
   "heal-check": "heal --check",
   typecheck: "npm run typecheck",
   docs: "npm run docs:check",
@@ -108,7 +112,7 @@ const PR_NEEDLE: Record<string, string> = {
   provenance: "check-provenance.cjs",
   "added-files": "check-added-files.cjs",
   generated: "npm run docs:sync",
-  lint: "npm run lint",
+  lint: "npx eslint . --concurrency auto",
   actionlint: "run-actionlint.cjs",
   zizmor: "zizmor",
   secrets: "gitleaks",
@@ -135,6 +139,7 @@ describe("one gate parity", () => {
       "verify-build",
       "smoke",
       "update-smoke",
+      "root-update-smoke",
     ]);
     for (const id of ids) {
       expect(HOST[id], id).toBeTruthy();
@@ -288,15 +293,30 @@ describe("PR Validation aggregate", () => {
     ).toBe("error");
   });
 
-  it("waits for the secret scan and the audit before it publishes the status", () => {
-    const validate = pr.slice(pr.indexOf("\n  validate:\n"), pr.indexOf("\n  docs-only:\n"));
-    expect(validate).toContain(
-      "needs: [gate, static, kernel, kernel-windows, tests-windows, package-windows, update-windows, audit, secrets]",
+  it("waits for every job, the secret scan and the audit included, before it publishes the status", () => {
+    const validate = pr.slice(
+      pr.indexOf("\n  validate:\n"),
+      pr.indexOf("\n  # Documentation-only pull requests"),
     );
-    expect(validate).toContain('--kernel-windows "$KERNEL_WINDOWS"');
-    expect(validate).toContain('--update "$UPDATE"');
-    expect(validate).toContain('--audit "$AUDIT"');
-    expect(validate).toContain('--secrets "$SECRETS"');
+    const needs = (parseYaml(pr) as { jobs: { validate: { needs: string[] } } }).jobs.validate
+      .needs;
+    expect(needs).toEqual([
+      "gate",
+      "static",
+      "tests-linux",
+      "kernel",
+      "kernel-windows",
+      "tests-windows",
+      "package-windows",
+      "lifecycle-windows",
+      "update-windows",
+      "root-update-windows",
+      "audit",
+      "secrets",
+      "docs-only",
+    ]);
+    expect(validate).toContain("NEEDS_JSON: ${{ toJSON(needs) }}");
+    expect(validate).toContain("node scripts/pr-validation-aggregate.cjs --needs-env NEEDS_JSON");
   });
 });
 

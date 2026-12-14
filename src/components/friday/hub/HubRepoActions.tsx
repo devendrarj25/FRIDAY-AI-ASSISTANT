@@ -28,11 +28,15 @@ export function HubRepoActions() {
   const [confirmWrite, setConfirmWrite] = useState(false);
 
   const refresh = useCallback(async () => {
-    const [wf, rel, listed] = await Promise.all([
-      listHubWorkflows(),
-      listHubReleases(),
-      listHubConnections(),
-    ]);
+    let read;
+    try {
+      read = await Promise.all([listHubWorkflows(), listHubReleases(), listHubConnections()]);
+    } catch {
+      toast.error("Could not list workflows.");
+      toast.error("Could not list releases.");
+      return;
+    }
+    const [wf, rel, listed] = read;
     const selected =
       (listed.connections ?? []).find((conn) => conn.id === listed.selectedId) ||
       (listed.connections ?? [])[0];
@@ -53,7 +57,9 @@ export function HubRepoActions() {
 
   useEffect(() => {
     if (!desktop) return;
-    return deferEffect(() => void refresh());
+    return deferEffect(() => {
+      refresh().catch(() => undefined);
+    });
   }, [desktop, refresh]);
 
   if (!desktop) return null;

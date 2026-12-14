@@ -4,7 +4,7 @@
  * first error, the exact installer and portable EXE paths and READY TO INSTALL FRIDAY. No network, no Windows.
  */
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -102,6 +102,34 @@ describe("build-gate: which parts run", () => {
     expect(missing.reason).toContain("node_modules");
   });
 
+  it("after an update re-records the packages, a moved Python series or Electron pin still reaches the gate", () => {
+    const { home, project } = world();
+    readiness.persist(assessment([]), { root: home, by: "setup" });
+    const file = path.join(home, "runtime", "readiness.json");
+    const old = JSON.parse(readFileSync(file, "utf8"));
+    // An older verdict: other package files, an older Python series and Electron pin (what update:root left behind).
+    writeFileSync(
+      file,
+      JSON.stringify({
+        ...old,
+        pkg: "stale",
+        inputs: { ...old.inputs, python: "older-series", electron: "0.0.1" },
+      }),
+    );
+    expect(readiness.rerecordPackages({ root: home, project, installState: () => "match" })).toBe(
+      true,
+    );
+    expect(readiness.readRecord({ root: home }).pkg).toBe(npmNewest.fingerprint(project));
+    const verdict = gate.decide({ root: home, project, env: {}, exists: () => true });
+    expect(verdict.state).toBe("refresh");
+    expect(verdict.reason).toContain("Python series");
+    expect(verdict.reason).toContain("Electron pin");
+    expect(verdict.reason).toContain("Doctor does not run");
+    // The refresh is one-shot: recording the verdict again makes the next build ready.
+    readiness.persist(assessment([]), { root: home, by: "build" });
+    expect(gate.decide({ root: home, project, env: {}, exists: () => true }).state).toBe("ready");
+  });
+
   it("FRIDAY_REDO_SETUP=1 asks for the full setup", () => {
     const { home, project } = world();
     readiness.persist(assessment([]), { root: home, by: "setup" });
@@ -162,13 +190,44 @@ describe("prepareEnvironment follows the gate", () => {
     return { order, logs, detail, root, env };
   }
 
-  it("ready: no setup, no doctor, only the engines gate", () => {
+  it("ready: no setup, no doctor, only the engines gate and the read-only lockfile check", () => {
     const { order, detail, root, env } = run({ state: "ready", reason: "setup already verified" });
-    expect(order).toEqual(["scripts/check-engines.cjs"]);
+    expect(order).toEqual(["scripts/check-engines.cjs", "scripts/npm-newest.cjs"]);
     expect(detail).toMatch(/not repeated/);
     expect(runState.ran("setup", { root, runId: env["FRIDAY_RUN_ID"] })).toMatchObject({
       skipped: true,
     });
+  });
+
+  it("ready: the lockfile lag is reported read-only, never written, and after the engines gate", () => {
+    const seen: { script: string; env: Record<string, string> | undefined }[] = [];
+    const call = (platform: string, env: Record<string, string>, caller = "npm") => {
+      seen.length = 0;
+      pipeline.prepareEnvironment({ caller, offline: false }, "/repo", {
+        env: { FRIDAY_RUN_ID: "build-20261207000000-9", ...env },
+        platform,
+        stateRoot: temp("gate-state"),
+        stamps: null,
+        gate: () => ({ state: "ready", reason: "setup already verified" }),
+        log: () => undefined,
+        runNode: (
+          script: string,
+          _args: string[],
+          _root: string,
+          deps?: { childEnv?: Record<string, string> },
+        ) => (seen.push({ script, env: deps && deps.childEnv }), { notice: false }),
+      });
+      return seen.filter((row) => row.script === "scripts/npm-newest.cjs");
+    };
+    const rows = call("win32", {});
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.env).toMatchObject({ FRIDAY_LOCK_READONLY: "1" });
+    expect(rows[0]!.env!["FRIDAY_RUN_BY"]).not.toBe("setup");
+    // After the engines gate, never before it.
+    expect(seen.map((row) => row.script)).toEqual([
+      "scripts/check-engines.cjs",
+      "scripts/npm-newest.cjs",
+    ]);
   });
 
   it("not ready: doctor once and no setup", () => {
@@ -204,7 +263,7 @@ describe("prepareEnvironment follows the gate", () => {
       runSetup: () => (order.push("setup"), 0),
       runNode: (script: string) => (order.push(script), { notice: false }),
     });
-    expect(order).toEqual(["scripts/check-engines.cjs"]);
+    expect(order).toEqual(["scripts/check-engines.cjs", "scripts/npm-newest.cjs"]);
   });
 });
 
@@ -231,7 +290,9 @@ describe("the closing of the build", () => {
     const text = flat(lines);
     expect(text).toContain(path.resolve(root, "release", "FRIDAY-Setup-1.2.5.8.exe"));
     expect(text).toContain(path.resolve(root, "release", "FRIDAY-Portable-1.2.5.8.exe"));
-    expect(text).toMatch(/Next, choose a folder, Install/);
+    expect(text).toMatch(/Next, choose the SAME FRIDAY folder, Install/);
+    expect(text).not.toMatch(/Next, choose a folder, Install/);
+    expect(text).toContain("Your data stays in your FRIDAY folder.");
     expect(lines.filter((line: string) => line === "READY TO INSTALL FRIDAY")).toHaveLength(1);
     expect(lines[lines.length - 2]).toBe("READY TO INSTALL FRIDAY");
     expect(text).toContain("PASS");

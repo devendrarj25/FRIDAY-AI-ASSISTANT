@@ -40,5 +40,6 @@
       "expires": "2027-02-01",
       "reason": "orjson 3.13.0 is the newest release on PyPI and OSV lists it as the last affected version, so there is no fixed version. orjson reaches FRIDAY only through chromadb (no kernel code imports it) and the offline training-memory environment. FRIDAY runs the embedded chromadb PersistentClient with no Chroma server and no port, and passes it no untrusted JSON. Re-read the advisory and PyPI before the entry expires; when a fixed orjson is published, delete these entries and refresh the training environment lock."
     }
-  ]
+  ],
+  "licenseEntries": []
 }

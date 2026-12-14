@@ -63,6 +63,11 @@ const runTone = (run?: ReleaseRun | null): "muted" | "accent" | "primary" | "war
         ? "primary"
         : "warning";
 
+/** A read that fails keeps what the panel already shows; the Check button reports its own failure. */
+const quiet = (read: Promise<unknown>) => {
+  read.catch(() => undefined);
+};
+
 export function ReleaseControls() {
   const desktop = githubBridgeAvailable();
   const { label } = useAppVersion();
@@ -97,9 +102,9 @@ export function ReleaseControls() {
   useEffect(() => {
     if (!desktop) return;
     return deferEffect(() => {
-      void loadReleases();
-      void loadRuns();
-      void loadStatus();
+      quiet(loadReleases());
+      quiet(loadRuns());
+      quiet(loadStatus());
     });
   }, [desktop, loadReleases, loadRuns, loadStatus]);
 
@@ -107,9 +112,9 @@ export function ReleaseControls() {
   useEffect(() => {
     if (!desktop || !run || run.status === "completed") return;
     return visibleInterval(() => {
-      void loadRuns();
-      void loadReleases();
-      void loadStatus();
+      quiet(loadRuns());
+      quiet(loadReleases());
+      quiet(loadStatus());
     }, 20_000);
   }, [desktop, run, loadRuns, loadReleases, loadStatus]);
 
@@ -138,7 +143,7 @@ export function ReleaseControls() {
     if (!result.ok) {
       if (result.localChanges && result.state) setPending(result.state);
       toast.error(result.error || "The release could not be started.");
-      void loadStatus();
+      quiet(loadStatus());
       return;
     }
     setPending(null);
@@ -148,8 +153,8 @@ export function ReleaseControls() {
         : "Preparing the release on GitHub — review and merge the Pull Request it opens.",
     );
     setTimeout(() => {
-      void loadRuns();
-      void loadStatus();
+      quiet(loadRuns());
+      quiet(loadStatus());
     }, 4000);
   };
 

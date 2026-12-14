@@ -1921,6 +1921,86 @@ async function ollamaInstalled(fetchImpl) {
 }
 
 /**
+ * The models Ollama holds on disk, read from its own folder when its server does not answer (a PC where Ollama is installed
+ * but not running): `{ name, size, digest }` rows like `ollamaInstalled`, from `<OLLAMA_MODELS or <home>/.ollama/models>/
+ * manifests/registry.ollama.ai/<namespace>/<name>/<tag>`. A model counts as held only when every layer blob of its manifest
+ * exists in `blobs/` with the size the manifest lists (a half-pulled model is not held). Null when the folder cannot be read
+ * (the plan then treats it as none installed); a broken manifest is skipped. The pull step still asks Ollama itself.
+ */
+function ollamaHeldFromManifests(env = process.env, options = {}) {
+  try {
+    const configured = String(env?.OLLAMA_MODELS || "").trim();
+    const base = configured || path.join(options.homeDir || os.homedir(), ".ollama", "models");
+    const registry = path.join(base, "manifests", "registry.ollama.ai");
+    const blobs = path.join(base, "blobs");
+    const dirs = (folder) =>
+      fs
+        .readdirSync(folder, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name);
+    const rows = [];
+    for (const ns of dirs(registry)) {
+      for (const name of dirs(path.join(registry, ns))) {
+        const folder = path.join(registry, ns, name);
+        let tags = [];
+        try {
+          tags = fs
+            .readdirSync(folder, { withFileTypes: true })
+            .filter((entry) => entry.isFile())
+            .map((entry) => entry.name);
+        } catch {
+          continue;
+        }
+        for (const tag of tags) {
+          try {
+            const raw = fs.readFileSync(path.join(folder, tag));
+            const manifest = JSON.parse(raw.toString("utf8"));
+            const layers = [
+              manifest.config,
+              ...(Array.isArray(manifest.layers) ? manifest.layers : []),
+            ]
+              .filter((layer) => layer && layer.digest)
+              .map((layer) => ({ digest: String(layer.digest), size: Number(layer.size) || 0 }));
+            if (!layers.length) continue;
+            const complete = layers.every((layer) => {
+              if (!/^sha256:[0-9a-f]{64}$/i.test(layer.digest)) return false;
+              try {
+                return (
+                  fs.statSync(path.join(blobs, layer.digest.replace(":", "-"))).size === layer.size
+                );
+              } catch {
+                return false;
+              }
+            });
+            if (!complete) continue;
+            const seen = new Set();
+            const size = (Array.isArray(manifest.layers) ? manifest.layers : []).reduce(
+              (sum, layer) => {
+                const key = String(layer?.digest || "");
+                if (!key || seen.has(key)) return sum;
+                seen.add(key);
+                return sum + (Number(layer.size) || 0);
+              },
+              0,
+            );
+            rows.push({
+              name: `${ns === "library" ? "" : `${ns}/`}${name}:${tag}`,
+              size,
+              digest: require("node:crypto").createHash("sha256").update(raw).digest("hex"),
+            });
+          } catch {
+            /* a broken or unreadable manifest is not a held model */
+          }
+        }
+      }
+    }
+    return rows;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Whether the registry holds a newer build of a model Ollama already has: the digest of the registry's manifest for the tag
  * (the resolver's `ollama-model` kind) against the digest Ollama lists for its local copy. `{ state, notice }`: `same`
  * (nothing to pull), `changed` (pull it: the tag moved), `unknown` (the registry or the local digest could not be read, or
@@ -7293,6 +7373,7 @@ module.exports = {
   setupCudaVerdict,
   setupProbe,
   thisPcPlan,
+  ollamaHeldFromManifests,
   onnxruntimeInstalled,
   useLatestInstaller,
   readPlanSync,
@@ -8335,7 +8416,12 @@ function platformRuntimes(root, env, options = {}) {
 async function thisPcPlan(root, options = {}) {
   const env = options.env || process.env;
   const facts = options.facts || (await measureThisPc(root, { env, ...options.pcRecord }));
-  const held = options.installedModels ?? (await ollamaInstalled(options.fetchImpl || fetch)) ?? [];
+  // The server answers: its list. It does not (installed, not running): the models its own folder holds, else none.
+  const held =
+    options.installedModels ??
+    (await ollamaInstalled(options.fetchImpl || fetch)) ??
+    ollamaHeldFromManifests(env, options) ??
+    [];
   let voicePlan = null;
   const voice = {
     voiceInstallPlan: (...args) => (voicePlan = voiceWeights.voiceInstallPlan(...args)),

@@ -248,7 +248,11 @@ function LocalRunners() {
   const refreshStatus = () => {
     const api = desktopApi();
     if (!api?.localModelStatus) return;
-    void api.localModelStatus().then((row) => setStatus(row));
+    // A failed read keeps the status the page already shows.
+    api
+      .localModelStatus()
+      .then((row) => setStatus(row))
+      .catch(() => undefined);
   };
   useEffect(refreshStatus, []);
   // A finished install job changes what is installed: read the runner status again.

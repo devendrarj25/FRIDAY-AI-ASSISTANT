@@ -113,12 +113,14 @@ describe("no checkout credential is left where nothing pushes", () => {
         "gate",
         "kernel",
         "kernel-windows",
+        "tests-linux",
         "tests-windows",
         "package-windows",
         "update-windows",
+        "lifecycle-windows",
+        "root-update-windows",
         "validate",
         "secrets",
-        "codeql",
         "audit",
       ],
     ],
@@ -169,6 +171,20 @@ describe("no checkout credential is left where nothing pushes", () => {
         }
       }
     }
+  });
+
+  it("every PR Validation job is either listed read-only above or is one of the jobs that push", () => {
+    // A new job added to the graph must be classified here, so a checkout that keeps the token cannot slip in unnoticed.
+    const readOnly = new Set(READ_ONLY.find(([rel]) => rel === "workflows/pr-validation.yml")![1]);
+    const pushers = new Set(["static", "docs-only"]);
+    const jobs = Object.keys(doc("workflows/pr-validation.yml").jobs);
+    for (const job of jobs) {
+      expect(
+        readOnly.has(job) || pushers.has(job),
+        `pr-validation job ${job} is unclassified`,
+      ).toBe(true);
+    }
+    for (const job of readOnly) expect(jobs, `listed job ${job} must exist`).toContain(job);
   });
 
   it("the jobs that push keep the default and still remove the credential before untrusted code where they run it", () => {
@@ -629,4 +645,135 @@ describe("the CI tools never install into the job's own Python", () => {
       }
     },
   );
+});
+
+describe("the release workflows keep step outputs and the repository name out of script text", () => {
+  /** Every ${{ ... }} expression that sits inside a run: block of the file. */
+  const inRun = (rel: string) => {
+    const found: { job: string; step: string; expr: string }[] = [];
+    for (const [job, def] of Object.entries<any>(doc(rel).jobs)) {
+      for (const step of def.steps ?? []) {
+        for (const expr of String(step.run ?? "").match(/\$\{\{[^}]*\}\}/g) ?? [])
+          found.push({ job, step: step.name, expr });
+      }
+    }
+    return found;
+  };
+
+  it("test-build.yml has no expression at all inside a run: block", () => {
+    expect(inRun("workflows/test-build.yml")).toEqual([]);
+  });
+
+  it("release.yml pastes only the plan's own tag, version, sha and exists, the pending mode, and nothing else", () => {
+    // These values are produced by scripts/release-engine.cjs (a validated four-part version, its tag, a commit id,
+    // true or false) and are pinned in their steps by other tests; every other expression goes through env.
+    const allowed = new Set([
+      "${{ steps.plan.outputs.tag }}",
+      "${{ steps.plan.outputs.version }}",
+      "${{ steps.plan.outputs.sha }}",
+      "${{ steps.plan.outputs.exists }}",
+      "${{ steps.pending.outputs.mode }}",
+    ]);
+    const rest = inRun("workflows/release.yml").filter((e) => !allowed.has(e.expr));
+    expect(rest).toEqual([]);
+    for (const e of inRun("workflows/release.yml")) {
+      expect(["prepare", "publish"], `${e.job}: ${e.step}`).toContain(e.job);
+    }
+  });
+
+  it("no workflow or action asks for id-token: write (no OIDC, no third-party attestation action)", () => {
+    for (const dir of ["workflows", "actions"]) {
+      const base = path.join(GH, dir);
+      const files = fs.readdirSync(base, { recursive: true, encoding: "utf8" });
+      for (const file of files.filter((f) => /\.ya?ml$/.test(f))) {
+        const body = fs.readFileSync(path.join(base, file), "utf8");
+        expect(body, `${dir}/${file}`).not.toMatch(/id-token:\s*write/);
+        expect(body, `${dir}/${file}`).not.toMatch(/uses:\s*actions\/attest/);
+      }
+    }
+  });
+
+  it("every job that runs steps has a timeout, and the delete_branch input is a literal", () => {
+    for (const file of fs
+      .readdirSync(path.join(GH, "workflows"))
+      .filter((f) => f.endsWith(".yml"))) {
+      for (const [name, job] of Object.entries<any>(doc(`workflows/${file}`).jobs)) {
+        // A job that calls a reusable workflow cannot carry timeout-minutes; the called jobs have their own.
+        if (job.uses) continue;
+        expect(job["timeout-minutes"], `${file} ${name}`).toBeGreaterThan(0);
+      }
+    }
+    expect(text("workflows/release.yml")).not.toContain("${{ 'true' }}");
+  });
+
+  it("Test Build keeps an unpublished build as an owner-only draft and verifies the published one through the script", () => {
+    const wf = doc("workflows/test-build.yml");
+    const draft = wf.jobs["test-build"].steps.find((s: any) => s.id === "draft");
+    expect(draft.if).toBe("${{ !inputs.publish }}");
+    expect(draft.run).toContain("--keep-draft");
+    expect(draft.run).toContain("--prerelease");
+    expect(draft.run).not.toContain("--clobber");
+    const publish = wf.jobs["test-build"].steps.find((s: any) =>
+      String(s.name).startsWith("Publish the TEST prerelease"),
+    );
+    expect(publish.run).not.toContain("--keep-draft");
+    expect(publish.run).toContain("scripts/verify-published-release.cjs --tag");
+    expect(publish.run).not.toContain("gh release download");
+    const last = wf.jobs["test-build"].steps.at(-1);
+    expect(last.env.DRAFT_URL).toBe("${{ steps.draft.outputs.draft_url }}");
+  });
+
+  it("stage=verify skips plan and publish, so every job it can start has its own owner gate and main-only refusal", () => {
+    const wf = doc("workflows/release.yml");
+    const jobs = Object.entries<any>(wf.jobs);
+    const reachable = jobs
+      .filter(([, job]) => String(job.if ?? "").includes("inputs.stage == 'verify'"))
+      .map(([name]) => name);
+    expect(reachable).toEqual(["confirm", "cleanup"]);
+    for (const name of reachable) {
+      const [actor, main] = wf.jobs[name].steps;
+      expect(actor.name, name).toBe("Only the owner and the two GitHub bots may run this");
+      expect(actor.env, name).toEqual({
+        OWNER: "${{ github.repository_owner }}",
+        ACTOR: "${{ github.actor }}",
+        TRIGGERING_ACTOR: "${{ github.triggering_actor }}",
+      });
+      expect(actor.run, name).toContain('"$OWNER"|"github-actions[bot]"|"dependabot[bot]") ;;');
+      expect(actor.run, name).toContain("exit 1");
+      expect(main.name, name).toBe("Refuse anything but a manual run on main");
+      expect(main.run, name).toContain('[ "$REF_NAME" = "main" ]');
+      expect(main.run, name).toContain('[ "$EVENT_NAME" = "workflow_dispatch" ]');
+      // Both run before the delete token or the repository is touched.
+      const firstUse = wf.jobs[name].steps.findIndex((s: any) => s.uses);
+      if (firstUse !== -1) expect(firstUse, name).toBeGreaterThan(1);
+    }
+    // Every other job that can write is held back from stage=verify by its own condition.
+    for (const [name, job] of jobs) {
+      if (reachable.includes(name) || job.permissions?.contents !== "write") continue;
+      expect(String(job.if), name).toMatch(/inputs\.stage == '(prepare|publish|all)'/);
+      expect(String(job.if), name).not.toContain("'verify'");
+    }
+  });
+
+  it("a Test Build draft carries its run id in its tag and Maintenance trims only that shape", () => {
+    const wf = doc("workflows/test-build.yml");
+    const draft = wf.jobs["test-build"].steps.find((s: any) => s.id === "draft");
+    expect(draft.run).toContain('tag="$TEST_TAG-draft.$GITHUB_RUN_ID"');
+    const trim = (doc("workflows/maintenance.yml").jobs.cleanup.steps as any[]).find(
+      (s) => s.name === "Trim old owner-only Test Build drafts",
+    );
+    expect(trim.run).toContain("[0-9]+-draft");
+    expect(trim.run).toContain("-test");
+  });
+
+  it("Maintenance Cleanup trims only draft test prereleases, newest 3 kept, never a published release", () => {
+    const step = (doc("workflows/maintenance.yml").jobs.cleanup.steps as any[]).find(
+      (s) => s.name === "Trim old owner-only Test Build drafts",
+    );
+    expect(step.if).toBe("env.APPLY == 'true'");
+    expect(step.run).toContain(".draft and .prerelease and");
+    expect(step.run).toContain("tail -n +4");
+    expect(step.run).not.toContain("--cleanup-tag");
+    expect(step.run).not.toContain("gh release delete");
+  });
 });

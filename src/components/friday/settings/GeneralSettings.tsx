@@ -39,9 +39,12 @@ export function GeneralSettings() {
   useEffect(() => {
     const api = desktopApi() as StartupBridge | null;
     const read = () => {
-      void api?.getStartWithWindows?.().then((on) => {
-        if (typeof on === "boolean") preferences.setToggle("startup", on);
-      });
+      void api
+        ?.getStartWithWindows?.()
+        .then((on) => {
+          if (typeof on === "boolean") preferences.setToggle("startup", on);
+        })
+        .catch(() => undefined);
     };
     // Only an installed FRIDAY mirrors the Windows sign-in entry into the saved preference.
     const info = desktopApi()?.paths?.();
@@ -55,13 +58,16 @@ export function GeneralSettings() {
         })
         .catch(read);
     } else read();
-    void githubConfig().then((cfg) => {
-      preferences.setToggle("updateCheck", Boolean(cfg.autoCheck));
-      preferences.setToggle("autoUpdate", Boolean(cfg.autoApply));
-      if (cfg.updateChannel) {
-        preferences.setField("updateChannel", cfg.updateChannel === "test" ? "Test" : "Stable");
-      }
-    });
+    // A failed read keeps the saved choices as they are.
+    void githubConfig()
+      .then((cfg) => {
+        preferences.setToggle("updateCheck", Boolean(cfg.autoCheck));
+        preferences.setToggle("autoUpdate", Boolean(cfg.autoApply));
+        if (cfg.updateChannel) {
+          preferences.setField("updateChannel", cfg.updateChannel === "test" ? "Test" : "Stable");
+        }
+      })
+      .catch(() => undefined);
   }, []);
 
   const saveGithubToken = () => {

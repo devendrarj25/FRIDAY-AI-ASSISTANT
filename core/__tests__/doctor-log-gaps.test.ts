@@ -210,6 +210,22 @@ describe("D2 the plan nets the tuning kits setup already installed", () => {
       fs.rmSync(kitDir("brain"), { recursive: true, force: true });
       const gone = await run();
       expect(stageOf(gone.plan, "training")?.bytes ?? 0).toBeGreaterThan(0);
+      // A root with no ledger at all plans the whole kit: 12.15 GB on this PC (the number the owner's closing line showed).
+      const bare = fs.mkdtempSync(path.join(os.tmpdir(), "friday-d2-bare-"));
+      try {
+        const none = await prefetch.thisPcPlan(bare, {
+          env: { FRIDAY_PREFETCH_TOOLKIT: "0" },
+          facts: owner,
+          installedModels: [],
+          toolkitBytes: 0,
+          ollamaUpdateBytes: 0,
+          runtimes: {},
+        });
+        const bytes = stageOf(none.plan, "training")?.bytes ?? 0;
+        expect(bytes / 1e9).toBeCloseTo(12.15, 1);
+      } finally {
+        fs.rmSync(bare, { recursive: true, force: true });
+      }
     } finally {
       fs.rmSync(temp, { recursive: true, force: true });
     }

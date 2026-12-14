@@ -9,6 +9,10 @@ const zlib = require("node:zlib");
 
 const TRANSIENT = new Set(["EPERM", "EBUSY", "EACCES", "ENOTEMPTY", "EMFILE", "ENFILE"]);
 const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+// A Windows disk cannot hold these in a name: control characters and < > " | ? * (a colon is an alternate data stream or
+// a drive). A segment may start with a dot (.github) but never end in one or in a space (Windows drops it silently).
+const BAD_NAME_CHARS = /[\u0000-\u001f<>"|?*:]/;
+const ZIP64_SENTINEL = 0xffffffff;
 
 const DEFAULT_LIMITS = {
   maxMemberBytes: 256 * 1024 * 1024,
@@ -34,6 +38,11 @@ function sleepSync(ms) {
   Atomics.wait(gate, 0, 0, ms);
 }
 
+/** True for one path segment a Windows disk cannot hold or that names a device (CON, NUL, COM1 ...). */
+function isUnsafeSegment(part) {
+  return RESERVED.test(part) || BAD_NAME_CHARS.test(part) || /[. ]$/.test(part);
+}
+
 function entryParts(name) {
   const raw = String(name || "");
   if (!raw || raw.includes("\0")) throw new Error(`unsafe archive entry: ${raw}`);
@@ -45,11 +54,43 @@ function entryParts(name) {
   if (!parts.length || parts.some((part) => part === "..")) {
     throw new Error(`unsafe archive entry: ${raw}`);
   }
-  if (parts.some((part) => RESERVED.test(part))) {
+  if (parts.some(isUnsafeSegment)) {
     throw new Error(`unsafe archive entry: ${raw}`);
   }
   return parts;
 }
+
+/**
+ * One per extraction. Refuses two entries that land on one file once a Windows disk (case-insensitive) is involved:
+ * an exact or case-only twin, a file and a folder of one name, a file with a file as its parent, and two folders that
+ * differ only in case. A folder listed twice with the same spelling is harmless and allowed.
+ */
+function createNameGuard() {
+  const seen = new Map();
+  return function claim(raw, parts, isDir) {
+    for (let depth = 1; depth < parts.length; depth += 1) {
+      const exact = parts.slice(0, depth).join("/");
+      const key = exact.toLowerCase();
+      const known = seen.get(key);
+      if (!known) seen.set(key, { kind: "implicit", exact });
+      else if (known.kind === "file" || known.exact !== exact) {
+        throw new Error(`unsafe archive entry: ${raw}`);
+      }
+    }
+    const exact = parts.join("/");
+    const key = exact.toLowerCase();
+    const known = seen.get(key);
+    if (!known) {
+      seen.set(key, { kind: isDir ? "dir" : "file", exact });
+    } else if (isDir && known.kind !== "file" && known.exact === exact) {
+      known.kind = "dir";
+    } else {
+      throw new Error(`unsafe archive entry: ${raw}`);
+    }
+  };
+}
+
+const isDirName = (name) => /[\\/]$/.test(String(name));
 
 function destinationFor(root, name) {
   const parts = entryParts(name);
@@ -62,21 +103,40 @@ function destinationFor(root, name) {
   return resolved;
 }
 
-function writeMember(root, name, data) {
+function writeMember(root, name, data, guard) {
   const target = destinationFor(root, name);
+  if (guard) guard(name, entryParts(name), false);
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.writeFileSync(target, data);
   return target;
 }
 
-function mkdirMember(root, name) {
+function mkdirMember(root, name, guard) {
   const target = destinationFor(root, name);
+  if (guard) guard(name, entryParts(name), true);
   fs.mkdirSync(target, { recursive: true });
   return target;
 }
 
 function readU32(buf, offset) {
   return buf.readUInt32LE(offset);
+}
+
+let crcTable = null;
+/** CRC-32 (IEEE) of a buffer: zlib.crc32 where this Node has it, else a 256-entry table. */
+function crc32(data) {
+  if (typeof zlib.crc32 === "function") return zlib.crc32(data) >>> 0;
+  if (!crcTable) {
+    crcTable = new Uint32Array(256);
+    for (let n = 0; n < 256; n += 1) {
+      let c = n;
+      for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      crcTable[n] = c >>> 0;
+    }
+  }
+  let crc = 0xffffffff;
+  for (let i = 0; i < data.length; i += 1) crc = crcTable[(crc ^ data[i]) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
 }
 
 function zipCentral(buf) {
@@ -107,11 +167,13 @@ function extractZipBuffer(buf, dest, options) {
   let cursor = central.offset;
   let total = 0;
   let wrote = 0;
+  const guard = createNameGuard();
   for (let i = 0; i < central.entries; i += 1) {
     if (cursor + 46 > buf.length || buf.toString("binary", cursor, cursor + 4) !== "PK\x01\x02") {
       throw new Error("truncated archive: ZIP directory entry is short");
     }
     const method = buf.readUInt16LE(cursor + 10);
+    const expectedCrc = readU32(buf, cursor + 16);
     const compressed = readU32(buf, cursor + 20);
     const uncompressed = readU32(buf, cursor + 24);
     const nameLen = buf.readUInt16LE(cursor + 28);
@@ -123,9 +185,16 @@ function extractZipBuffer(buf, dest, options) {
     cursor += 46 + nameLen + extraLen + commentLen;
     const mode = (external >>> 16) & 0o170000;
     if (mode === 0o120000) throw new Error(`unsafe archive entry: ${name}`);
-    if (name.endsWith("/")) {
-      mkdirMember(dest, name);
+    if (isDirName(name)) {
+      mkdirMember(dest, name, guard);
       continue;
+    }
+    if (
+      compressed === ZIP64_SENTINEL ||
+      uncompressed === ZIP64_SENTINEL ||
+      localOffset === ZIP64_SENTINEL
+    ) {
+      throw new Error(`unsupported zip64 member: ${name}`);
     }
     if (uncompressed > limits.maxMemberBytes) {
       throw new Error(`archive member ${name} expands past ${limits.maxMemberBytes} bytes`);
@@ -149,11 +218,14 @@ function extractZipBuffer(buf, dest, options) {
     if (data.length !== uncompressed && uncompressed !== 0) {
       throw new Error(`truncated archive: ${name}`);
     }
+    if (crc32(data) !== expectedCrc) {
+      throw new Error(`truncated archive: ${name} failed its checksum`);
+    }
     total += data.length;
     if (total > limits.maxTotalBytes) {
       throw new Error(`archive expands past ${limits.maxTotalBytes} bytes`);
     }
-    writeMember(dest, name, data);
+    writeMember(dest, name, data, guard);
     wrote += 1;
   }
   return { ok: true, via: "zip", files: wrote };
@@ -188,6 +260,7 @@ function extractTarBuffer(buf, dest, options) {
   let wrote = 0;
   let longName = "";
   let entries = 0;
+  const guard = createNameGuard();
   while (offset + 512 <= buf.length) {
     const block = buf.subarray(offset, offset + 512);
     if (block.every((byte) => byte === 0)) break;
@@ -215,7 +288,7 @@ function extractTarBuffer(buf, dest, options) {
     }
     if (!name) continue;
     if (type === "5") {
-      mkdirMember(dest, name);
+      mkdirMember(dest, name, guard);
       continue;
     }
     if (type !== "0" && type !== "\0") continue;
@@ -226,7 +299,7 @@ function extractTarBuffer(buf, dest, options) {
     if (total > limits.maxTotalBytes) {
       throw new Error(`archive expands past ${limits.maxTotalBytes} bytes`);
     }
-    writeMember(dest, name, data);
+    writeMember(dest, name, data, guard);
     wrote += 1;
   }
   if (!wrote) throw new Error("truncated archive: tar contained no files");
@@ -333,6 +406,7 @@ function replaceDirectory({ source, target, backup, remove, copy, windows }) {
 module.exports = {
   DEFAULT_LIMITS,
   destinationFor,
+  isUnsafeSegment,
   extractArchiveBuffer,
   extractArchiveFile,
   removeTree,

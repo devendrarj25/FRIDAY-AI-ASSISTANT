@@ -209,7 +209,6 @@ function Write-Stage([int]$Number, [string]$Name) {
   $live = Test-LiveConsole
   $percent = [int][math]::Round(100 * $Number / $script:StageTotal)
   $head = '[FRIDAY] Step {0} of {1} ' -f $Number, $script:StageTotal
-  $tail = if ($live) { ' {0,3}%  {1}' -f $percent, $Name } else { '] {0}%  {1}' -f $percent, $Name }
   # Every step bar is 24 cells when the words in front of it fit; the length of the step's name never shortens it (a long name wraps).
   $words = if ($live) { ' {0,3}%  ' -f $percent } else { '] {0}%  ' -f $percent }
   $cells = [math]::Min(24, (Get-LineWidth) - $head.Length - $words.Length - $(if ($live) { 0 } else { 1 }))
@@ -219,6 +218,17 @@ function Write-Stage([int]$Number, [string]$Name) {
     return
   }
   $lit = [int][math]::Round($cells * $Number / $script:StageTotal)
+  # The name goes after the bar and wraps under the head when it does not fit the line (the head line is never wider than the console);
+  # a first word that does not fit leaves the name for the lines below.
+  $front = $head + $(if ($live) { '' } else { '[' }) + ('#' * $cells) + $words
+  $rows = @(Format-Wrapped $front $Name (Get-LineWidth) $head.Length)
+  if ($rows[0].Length -le (Get-LineWidth)) {
+    $first = $rows[0].Substring($front.Length)
+    $more = @($rows | Select-Object -Skip 1)
+  } else {
+    $first = ''
+    $more = @(Format-Wrapped (' ' * $head.Length) $Name (Get-LineWidth))
+  }
   if ($live) {
     # A small rectangle (U+25AC): thicker than a line, far thinner than a full block, which merged two bars into one slab.
     $block = [string][char]0x25AC
@@ -226,10 +236,11 @@ function Write-Stage([int]$Number, [string]$Name) {
     Write-Host ($block * $lit) -NoNewline -ForegroundColor Green
     Write-Host ($block * ($cells - $lit)) -NoNewline -ForegroundColor DarkGray
     Write-Host (' {0,3}%  ' -f $percent) -NoNewline -ForegroundColor White
-    Write-Host $Name -ForegroundColor Cyan
+    Write-Host $first -ForegroundColor Cyan
   } else {
-    Write-Host ($head + '[' + ('#' * $lit) + ('-' * ($cells - $lit)) + $tail)
+    Write-Host ($head + '[' + ('#' * $lit) + ('-' * ($cells - $lit)) + $words + $first)
   }
+  foreach ($line in $more) { Write-Host $line -ForegroundColor Cyan }
 }
 
 function Write-MethodFailure([string]$Label, [string]$Reason) {
@@ -578,7 +589,8 @@ function Test-StageFresh([string]$Name, [string[]]$NeedFolders = @(), [switch]$P
 }
 
 # The PC preflight: a quick look before Step 1 of 11 (it is not a numbered step; Node.js and npm are made ready right after it). A Windows too old for FRIDAY or its Node.js line stops
-# here; the rest is a yellow notice (a stop only with FRIDAY_SETUP_STRICT=1, and only for a nearly full disk).
+# here, and so does a drive with less than the stop line free (FRIDAY_SETUP_ALLOW_LOW_DISK=1 turns that stop back into a notice);
+# the rest is a yellow notice (a stop only with FRIDAY_SETUP_STRICT=1).
 # The two disk lines (stop below the first, notice below the second) live in config\setup-thresholds.json, the file the
 # Doctor's disk row reads too; 8 and 25 GB are what this reads when that file cannot be.
 function Get-DiskThresholds {
@@ -716,9 +728,15 @@ function Test-PcPreflight([hashtable]$Facts = $null) {
   $line = Get-DiskThresholds
   $level = Get-DiskLevel $free
   if ($level -eq 'stop') {
-    Stop-OrNotice "Only $free GB is free on the drive of $($Facts.Root). The smallest setup (the toolchain, the Python environment and the EXE) needs about $($line.Stop) GB." 'Free space or move FRIDAY to a bigger drive, then run npm run setup again.' (Get-NoticeId 'low disk') 'Low disk space'
+    # Below the stop line nothing useful fits (the toolchain, the Python environment and the EXE come before any model), so setup
+    # ends here, before it downloads anything. FRIDAY_SETUP_ALLOW_LOW_DISK=1 is the owner's override and keeps the notice path.
+    if ("$env:FRIDAY_SETUP_ALLOW_LOW_DISK".Trim() -eq '1') {
+      Stop-OrNotice "Only $free GB is free on the drive of $($Facts.Root). The smallest setup (the toolchain, the Python environment and the EXE) needs about $($line.Stop) GB." 'Free space or move FRIDAY to a bigger drive, then run npm run setup again.' (Get-NoticeId 'low disk') 'Low disk space'
+    } else {
+      throw "Only $free GB is free on the drive of $($Facts.Root). Setup needs at least $($line.Stop) GB of free space there (the toolchain, the Python environment and the EXE, before the models). Free space, or move FRIDAY to a bigger drive or set FRIDAY_ROOT there, then run npm run setup again."
+    }
   } elseif ($level -eq 'low') {
-    Write-Notice "Only $free GB is free on the drive of $($Facts.Root); setup fits its downloads to the free space and the plan lists what it leaves out." 'Free some space to get the full plan.' (Get-NoticeId 'low disk') 'Low disk space'
+    Write-Notice "Only $free GB is free on the drive of $($Facts.Root); setup fits its downloads to the free space, and what does not fit waits for FRIDAY > Install Manager / Models." 'Free some space to get the full plan.' (Get-NoticeId 'low disk') 'Low disk space'
   } elseif ($level -eq 'ok') {
     Clear-Notice (Get-NoticeId 'low disk')
   }

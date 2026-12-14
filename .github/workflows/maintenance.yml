@@ -6,6 +6,8 @@ name: Maintenance Cleanup
 #   * merged, non-protected work branches (never main/master/develop/
 #     development/release and never recovery/*)
 #   * old TEST prereleases, always keeping the latest TEST release
+#   * owner-only Test Build DRAFTS (a run that published nothing), keeping the newest 3; a published release is
+#     never touched by this step
 #   * old OFFICIAL releases, always keeping the latest 3
 #   * workflow runs and their artifacts older than the last 15 per workflow
 #
@@ -164,4 +166,29 @@ jobs:
             echo "cleanup applied; $failed deletion(s) failed (see the warnings above)." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "cleanup applied." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Trim old owner-only Test Build drafts
+        if: env.APPLY == 'true'
+        shell: bash
+        run: |
+          set -uo pipefail
+          # A Test Build that publishes nothing keeps its files as a DRAFT prerelease (scripts/ci-publish-release.sh
+          # --keep-draft): never public and no tag. Only a release that is a draft, a prerelease and named like a
+          # test tag is listed here, so a published release can never be selected. The newest 3 stay.
+          drafts=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate \
+            --jq '.[] | select(.draft and .prerelease and (.tag_name | test("^v[0-9][0-9.]*-test\\.[0-9]+-draft\\.[0-9]+$"))) | [.created_at, (.id | tostring), .tag_name] | @tsv' \
+            | sort -r | tail -n +4) || { echo "::warning::the draft releases could not be listed; the next run plans it again."; exit 0; }
+          failed=0
+          while IFS=$'\t' read -r created id tag; do
+            [ -n "$id" ] || continue
+            if gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id" >/dev/null; then
+              echo "deleted the old test draft $tag"
+            else
+              echo "::warning::the test draft $tag could not be deleted; the next run plans it again."
+              failed=$((failed + 1))
+            fi
+          done <<< "$drafts"
+          if [ "$failed" -gt 0 ]; then
+            echo "test drafts trimmed; $failed deletion(s) failed (see the warnings above)." >> "$GITHUB_STEP_SUMMARY"
           fi

@@ -19,6 +19,8 @@
  *  - the registry is read from registry.npmjs.org, then the registry `npm config` names, then registry.npmmirror.com, two
  *    tries each; the check goes on with the packages that answered and only reports "not re-checked" when fewer than half did,
  *    with the real cause. A "failed" verdict is reused for ten minutes whatever the run id, so setup and the build agree.
+ *  - `npm run update:root` on a folder with no .git (FRIDAY_RUN_BY=update) refreshes the lock the same way and says so without
+ *    git wording; the ledger item records who asked (`by`: setup or update) and the first six names that moved (`moved`).
  *  - the BUILD never rewrites package-lock.json (FRIDAY_LOCK_READONLY=1, or FRIDAY_RUN_BY=build): it reports how far behind
  *    the file is, and only the owner's own `npm run setup` writes it (git then shows the tracked file as changed).
  *
@@ -116,8 +118,10 @@ const fingerprint = (root) => {
 };
 
 /**
- * What the Python packages and the packs that ship inside the EXE are made from, as two short hashes: `py` (kernel/requirements*.txt,
- * kernel/pyproject.toml) and `packs` (config/wheelhouse.lock.json, config/toolchain-versions.json, config/toolchain-manifest.json).
+ * What the Python packages, the Electron binary and the packs that ship inside the EXE are made from: `py` (kernel/requirements*.txt,
+ * kernel/pyproject.toml) and `packs` (config/wheelhouse.lock.json, config/toolchain-versions.json, config/toolchain-manifest.json)
+ * as short hashes, `python` (the python pins of config/toolchain-versions.json) as a short hash and `electron` (the version
+ * package-lock.json names, "-" when unreadable).
  * The readiness record keeps them next to the package fingerprint, so a build that finds only the package files changed
  * re-stages the packs or reinstalls the Python packages only when their own inputs changed.
  */
@@ -144,7 +148,32 @@ const inputsFingerprint = (root) => {
   } catch {
     requirements = [];
   }
+  // The Python series the kernel environment is made for (the pins of config/toolchain-versions.json that name it) and the
+  // Electron release package-lock.json names: a moved pin refreshes the venv or the binary even when an update already
+  // re-recorded the package files (scripts/update-root.cjs).
+  const pins = (() => {
+    try {
+      const versions = JSON.parse(read(path.join(root, "config", "toolchain-versions.json")));
+      return JSON.stringify(
+        ["pythonMinimum", "pythonPrefer", "pythonFallback", "pythonWheelProven"].map(
+          (key) => versions[key] ?? null,
+        ),
+      );
+    } catch {
+      return "-";
+    }
+  })();
+  const electron = (() => {
+    try {
+      const lock = JSON.parse(read(path.join(root, "package-lock.json")));
+      return String(((lock.packages || {})["node_modules/electron"] || {}).version || "-");
+    } catch {
+      return "-";
+    }
+  })();
   return {
+    python: crypto.createHash("sha256").update(pins).digest("hex").slice(0, 16),
+    electron,
     py: hashOf([...requirements, path.join(root, "kernel", "pyproject.toml")]),
     packs: hashOf(
       ["wheelhouse.lock.json", "toolchain-versions.json", "toolchain-manifest.json"].map((name) =>
@@ -306,7 +335,9 @@ async function refreshLock(root, { env = process.env, ...deps } = {}) {
   });
   // A package that answered counts even when no version inside its range is newer; one that did not answer does not.
   const read = answers.filter(Boolean);
-  const record = (action, newestText) =>
+  // Who asked: `npm run update:root` (FRIDAY_RUN_BY=update) or setup; the build never gets here with a write.
+  const by = String(env.FRIDAY_RUN_BY || "").trim() === "update" ? "update" : "setup";
+  const record = (action, newestText, moved = "") =>
     ledger.setItem(
       LEDGER_ID,
       {
@@ -318,6 +349,8 @@ async function refreshLock(root, { env = process.env, ...deps } = {}) {
         newest: newestText,
         checkedAt: new Date(now).toISOString(),
         runId,
+        by,
+        moved,
       },
       { root, now },
     );
@@ -346,6 +379,10 @@ async function refreshLock(root, { env = process.env, ...deps } = {}) {
     return { action: "reuse", behind };
   }
   const shown = behind.slice(0, 6).map((b) => `${b.name} ${b.from} -> ${b.to}`);
+  const moved = behind
+    .slice(0, 6)
+    .map((b) => `${b.name} ${b.from}->${b.to}`)
+    .join(", ");
   const more = behind.length > shown.length ? ` and ${behind.length - shown.length} more` : "";
   if (readOnly) {
     // The build never writes the tracked lockfile: it says how far behind it is, and `npm run setup` brings it up. Nothing
@@ -355,8 +392,14 @@ async function refreshLock(root, { env = process.env, ...deps } = {}) {
     );
     return { action: "behind", readOnly: true, behind };
   }
+  // The git advice belongs to a checkout; a folder from a downloaded archive has no .git to show a change in.
+  const hasGit = deps.hasGit !== undefined ? deps.hasGit : fs.existsSync(path.join(root, ".git"));
   log(
-    `${PREFIX} updating package-lock.json to the newest stable versions: ${shown.join(", ")}${more} (git will show package-lock.json as changed; that is expected: npm run update:root saves a copy in its snapshot and restores the committed file before it updates, and git checkout -- package-lock.json undoes it by hand)`,
+    `${PREFIX} updating package-lock.json to the newest stable versions: ${shown.join(", ")}${more}${
+      hasGit
+        ? " (git will show package-lock.json as changed; that is expected: npm run update:root saves a copy in its snapshot and restores the committed file before it updates, and git checkout -- package-lock.json undoes it by hand)"
+        : ""
+    }`,
   );
   const run = deps.run || require("./win-spawn.cjs").spawnDirect;
   const result = run(
@@ -371,8 +414,8 @@ async function refreshLock(root, { env = process.env, ...deps } = {}) {
     failed("the lockfile update failed");
     return { action: "failed", behind };
   }
-  record("update", `${read.length} packages`);
-  return { action: "update", behind };
+  record("update", `${read.length} packages`, moved);
+  return { action: "update", behind, moved, by };
 }
 
 async function main(argv) {

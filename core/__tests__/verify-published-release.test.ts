@@ -12,7 +12,7 @@ import { createRequire } from "node:module";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
-const { verifyPublishedRelease, parseLatest, MAX_ASSET_BYTES } = require_(
+const { verifyPublishedRelease, parseLatest, MAX_ASSET_BYTES, readBack, attestRelease } = require_(
   path.join(root, "scripts/verify-published-release.cjs"),
 );
 const manifestScript = require_(path.join(root, "scripts/release-manifest.cjs"));
@@ -232,7 +232,148 @@ describe("FRIDAY Release runs it after publishing", () => {
     expect(readBack).toBeGreaterThan(
       confirm.indexOf("Confirm the published release and its assets"),
     );
-    expect(confirm.slice(readBack)).toContain('gh release download "v$VERSION"');
-    expect(confirm.slice(readBack)).toContain("scripts/verify-published-release.cjs");
+    const step = confirm.slice(readBack);
+    expect(step).toContain("scripts/verify-published-release.cjs");
+    expect(step).toContain('--tag "v$VERSION" --version "$VERSION" --retries 4 --wait 30 --attest');
+    // The download-and-verify loop lives in the script now, once, for both workflows.
+    expect(step).not.toContain("gh release download");
+    expect(step).not.toContain("for attempt");
+  });
+});
+
+describe("the read-back loop and the immutable-release attestation live in the script", () => {
+  const good = () => {
+    const copy = fs.mkdtempSync(path.join(os.tmpdir(), "friday-readback-"));
+    for (const name of fs.readdirSync(dir)) fs.copyFileSync(file(name), path.join(copy, name));
+    return copy;
+  };
+  const ok = { status: 0, stdout: "", stderr: "" };
+  const bad = { status: 1, stdout: "", stderr: "boom" };
+
+  it("downloads, verifies and retries with a pause until GitHub serves the files", () => {
+    const served = good();
+    const calls: string[][] = [];
+    const slept: number[] = [];
+    let downloads = 0;
+    const result = readBack({
+      tag: `v${VERSION}`,
+      version: VERSION,
+      dir: path.join(os.tmpdir(), `friday-readback-dest-${process.pid}`),
+      retries: 4,
+      wait: 30,
+      log: () => undefined,
+      sleep: (seconds: number) => slept.push(seconds),
+      run: (_cmd: string, args: string[]) => {
+        calls.push(args);
+        if (args[0] === "release" && args[1] === "download") {
+          downloads += 1;
+          if (downloads === 1) return bad;
+          const target = String(args[args.indexOf("--dir") + 1]);
+          for (const name of fs.readdirSync(served))
+            fs.copyFileSync(path.join(served, name), path.join(target, name));
+        }
+        return ok;
+      },
+    });
+    expect(result.ok).toBe(true);
+    expect(result.attempts).toBe(2);
+    expect(slept).toEqual([30]);
+    expect(calls[0]).toEqual(["release", "download", `v${VERSION}`, "--dir", expect.any(String)]);
+    fs.rmSync(served, { recursive: true, force: true });
+  });
+
+  it("stops after the last try without a trailing pause and says it failed", () => {
+    const slept: number[] = [];
+    const result = readBack({
+      tag: `v${VERSION}`,
+      version: VERSION,
+      dir: path.join(os.tmpdir(), `friday-readback-bad-${process.pid}`),
+      retries: 4,
+      wait: 30,
+      log: () => undefined,
+      sleep: (seconds: number) => slept.push(seconds),
+      run: () => bad,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.attempts).toBe(4);
+    expect(slept).toEqual([30, 30, 30]);
+  });
+
+  it("checks every downloaded asset with gh release verify-asset when the release is immutable", () => {
+    const calls: string[][] = [];
+    const out = attestRelease({
+      tag: `v${VERSION}`,
+      dir,
+      repo: "owner/repo",
+      log: () => undefined,
+      run: (_cmd: string, args: string[]) => {
+        calls.push(args);
+        return args[0] === "api" ? { status: 0, stdout: "true\n", stderr: "" } : ok;
+      },
+    });
+    expect(out.problems).toEqual([]);
+    expect(out.checked).toBe(true);
+    expect(calls[0]).toEqual([
+      "api",
+      `repos/owner/repo/releases/tags/v${VERSION}`,
+      "--jq",
+      ".immutable",
+    ]);
+    expect(calls).toContainEqual(["release", "verify", `v${VERSION}`]);
+    const assets = fs.readdirSync(dir);
+    for (const name of assets)
+      expect(calls).toContainEqual([
+        "release",
+        "verify-asset",
+        `v${VERSION}`,
+        path.join(dir, name),
+      ]);
+    expect(calls.filter((c) => c[1] === "verify-asset")).toHaveLength(assets.length);
+  });
+
+  it("fails on an asset whose attestation does not match, naming it", () => {
+    const out = attestRelease({
+      tag: `v${VERSION}`,
+      dir,
+      repo: "owner/repo",
+      log: () => undefined,
+      run: (_cmd: string, args: string[]) => {
+        if (args[0] === "api") return { status: 0, stdout: "true", stderr: "" };
+        return args[1] === "verify-asset" && String(args[3]).endsWith(SETUP) ? bad : ok;
+      },
+    });
+    expect(out.problems.join("\n")).toContain(SETUP);
+    expect(out.problems).toHaveLength(1);
+  });
+
+  it("prints a notice and verifies nothing when the release is not immutable (the owner setting is off)", () => {
+    const calls: string[][] = [];
+    const notes: string[] = [];
+    const out = attestRelease({
+      tag: `v${VERSION}`,
+      dir,
+      repo: "owner/repo",
+      log: (line: string) => notes.push(line),
+      run: (_cmd: string, args: string[]) => {
+        calls.push(args);
+        return { status: 0, stdout: "false", stderr: "" };
+      },
+    });
+    expect(out.problems).toEqual([]);
+    expect(out.checked).toBe(false);
+    expect(calls).toHaveLength(1);
+    expect(notes.join("\n")).toContain("::notice::");
+    expect(notes.join("\n")).toContain("not immutable");
+  });
+
+  it("fails closed when the immutable flag cannot be read", () => {
+    const out = attestRelease({
+      tag: `v${VERSION}`,
+      dir,
+      repo: "owner/repo",
+      log: () => undefined,
+      run: () => bad,
+    });
+    expect(out.problems.join("\n")).toContain("could not be read");
   });
 });

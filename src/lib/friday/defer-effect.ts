@@ -2,16 +2,24 @@
  * Run work after the effect's synchronous turn.
  * A state update from an external read then happens on a later turn, which is
  * what a subscription or a fetch is for. The returned function cancels work
- * that has not started.
+ * that has not started. A promise the work hands back that fails is taken here: a failed background read keeps
+ * what the page already shows, and the page's own error state or Retry stays the way to see it.
  */
-export function deferEffect(work: () => void): () => void {
+export function deferEffect(work: () => unknown): () => void {
   let cancelled = false;
   void Promise.resolve().then(() => {
-    if (!cancelled) work();
+    if (!cancelled) quietly(work());
   });
   return () => {
     cancelled = true;
   };
+}
+
+/** Takes the failure of a promise a background step hands back; anything else passes by. */
+function quietly(result: unknown): void {
+  if (result && typeof (result as PromiseLike<unknown>).then === "function") {
+    Promise.resolve(result).catch(() => undefined);
+  }
 }
 
 /**
@@ -44,7 +52,7 @@ export function staggerEffects(
           if (cancelled) return;
           const at = step.lastAt?.() ?? 0;
           if (at > 0 && now() - at < fresh) return;
-          void step.run();
+          quietly(step.run());
         },
         gap * (index + 1),
       ),

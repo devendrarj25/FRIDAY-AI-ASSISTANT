@@ -23,14 +23,28 @@ const packageJob = pr.slice(pr.indexOf("\n  package-windows:\n"), pr.indexOf("\n
 describe("PR Validation runs every phase of the shared build", () => {
   it("builds through the friday-build action with the production channel and the pr-validation caller", () => {
     const steps = prBuildSteps();
-    expect(steps.map((step) => step.job)).toEqual(["package-windows", "update-windows"]);
-    const [pack, update] = steps;
+    expect(steps.map((step) => step.job)).toEqual([
+      "package-windows",
+      "update-windows",
+      "lifecycle-windows",
+    ]);
+    const [pack, update, lifecycle] = steps;
+    // The lifecycle job builds only the installer (no setup), strict, and runs the smoke on it afterwards.
+    expect(lifecycle?.inputs).toEqual({
+      gate: "lifecycle-windows",
+      caller: "pr-validation",
+      setup: "false",
+      through: "package",
+      targets: "nsis",
+      strict: "true",
+    });
     // The lifecycle job: setup and doctor first, the whole pipeline, strict.
     expect(pack?.inputs).toEqual({
       gate: "package-windows",
       caller: "pr-validation",
       setup: "true",
       strict: "true",
+      "installer-smoke-elsewhere": "true",
     });
     // The update job: only the installer (no setup, no smoke); the smoke is the hand-run step after it.
     expect(update?.inputs).toEqual({

@@ -65,7 +65,10 @@ export function RevertCenter() {
 
   useEffect(() => {
     if (!desktop) return;
-    return deferEffect(() => void refresh());
+    return deferEffect(() => {
+      // A failed read leaves the list empty, like a refused one.
+      refresh().catch(() => undefined);
+    });
   }, [desktop, refresh]);
 
   const run = async (id: string, fn: () => Promise<void>) => {

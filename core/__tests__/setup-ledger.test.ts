@@ -69,6 +69,31 @@ describe("the setup ledger", () => {
     expect(ledger.setItem("m1", { state: "bogus" }, opts())).toBe(false);
   });
 
+  it("keeps who asked (by) and the names that moved (moved), and an earlier value when a later write omits them", () => {
+    pcIs("pc-a");
+    ledger.setItem(
+      "npm-newest",
+      { state: "verified", stage: "node-deps", kind: "tool", by: "update", moved: "foo, bar" },
+      opts(),
+    );
+    expect(ledger.readLedger(opts()).items["npm-newest"]).toMatchObject({
+      by: "update",
+      moved: "foo, bar",
+    });
+    ledger.setItem("npm-newest", { state: "failed", reason: "registry offline" }, opts());
+    expect(ledger.readLedger(opts()).items["npm-newest"]).toMatchObject({
+      by: "update",
+      moved: "foo, bar",
+    });
+    ledger.setItem("npm-newest", { state: "verified", by: "setup", moved: "" }, opts());
+    expect(ledger.readLedger(opts()).items["npm-newest"]).toMatchObject({ by: "setup", moved: "" });
+    const long = "x".repeat(400);
+    ledger.setItem("npm-newest", { state: "verified", by: long, moved: long }, opts());
+    const item = ledger.readLedger(opts()).items["npm-newest"];
+    expect(item.by.length).toBe(10);
+    expect(item.moved.length).toBe(240);
+  });
+
   it("resumes: only the items that are not verified are open, and a restart is its own state", () => {
     pcIs("pc-a");
     ledger.setItem("a", { state: "verified", stage: "toolkit" }, opts());

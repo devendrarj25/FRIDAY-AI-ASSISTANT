@@ -215,29 +215,91 @@ function readJson(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }
 
+const DEFAULT_TOP = 5;
+
 function parseArgs(argv) {
   const vitest = [];
   const pipeline = [];
+  let top = DEFAULT_TOP;
+  let key = "failures";
+  let githubOutput = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--pipeline") {
       pipeline.push(argv[i + 1] || "");
       i += 1;
+    } else if (arg === "--top") {
+      const n = Number.parseInt(argv[i + 1] || "", 10);
+      if (Number.isInteger(n) && n > 0) top = n;
+      i += 1;
+    } else if (arg === "--key") {
+      const value = String(argv[i + 1] || "");
+      if (/^[A-Za-z0-9_-]+$/.test(value)) key = value;
+      i += 1;
+    } else if (arg === "--github-output") {
+      githubOutput = true;
     } else if (arg) vitest.push(arg);
   }
-  return { vitest, pipeline };
+  return { vitest, pipeline, top, key, githubOutput };
+}
+
+/** One safe single line: no newline can start a second output key. */
+function oneLine(value) {
+  return redact(value)
+    .replace(/[\r\n\u2028\u2029]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function failureNames(failed, top) {
+  const seen = new Set();
+  const names = [];
+  for (const test of failed) {
+    const name = oneLine(test.fullName);
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    names.push(name);
+  }
+  return names.slice(0, top);
+}
+
+/** Two reports (for example Linux and Windows): which failures are OS-dependent. */
+function compareOs(first, second) {
+  const a = new Set(first.map((test) => oneLine(test.fullName)));
+  const b = new Set(second.map((test) => oneLine(test.fullName)));
+  return {
+    both: [...a].filter((name) => b.has(name)),
+    onlyFirst: [...a].filter((name) => !b.has(name)),
+    onlySecond: [...b].filter((name) => !a.has(name)),
+  };
+}
+
+function writeGithubOutput(env, key, names) {
+  if (!env.GITHUB_OUTPUT) return false;
+  fs.appendFileSync(env.GITHUB_OUTPUT, `${key}=${names.join(" | ")}\n`);
+  return true;
 }
 
 async function report(argv, env, fetchImpl, io = {}) {
   const args = parseArgs(argv);
   const notes = [];
   const vitest = [];
+  const perReport = [];
   for (const file of args.vitest) {
     if (!fs.existsSync(file)) {
       notes.push(`Vitest report not written: ${file}`);
       continue;
     }
-    vitest.push(...summarizeVitest(readJson(file)));
+    const failed = summarizeVitest(readJson(file));
+    perReport.push(failed);
+    vitest.push(...failed);
+  }
+  const osDependent = perReport.length === 2 ? compareOs(perReport[0], perReport[1]) : null;
+  if (osDependent) {
+    const listed = (names) => names.join(" | ") || "none";
+    notes.push(
+      `OS-dependent failures: first report only ${listed(osDependent.onlyFirst)}; second report only ${listed(osDependent.onlySecond)}; both ${listed(osDependent.both)}`,
+    );
   }
   const pipeline = [];
   for (const file of args.pipeline) {
@@ -270,7 +332,10 @@ async function report(argv, env, fetchImpl, io = {}) {
     ? await uploadReports(uploads, env, fetchImpl || globalThis.fetch)
     : { uploaded: false, reason: "no report file" };
   log(upload.reason);
-  return { text, vitest, pipeline, upload };
+  if (args.githubOutput) {
+    writeGithubOutput(env, args.key, failureNames(vitest, args.top));
+  }
+  return { text, vitest, pipeline, upload, osDependent };
 }
 
 async function main() {
@@ -282,6 +347,8 @@ module.exports = {
   summarizeVitest,
   summarizePipeline,
   summaryText,
+  failureNames,
+  compareOs,
   zipStored,
   backendIds,
   uploadReports,

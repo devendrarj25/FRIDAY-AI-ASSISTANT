@@ -84,6 +84,22 @@ describe("B2 a folder with no Git record is named", () => {
     );
   });
 
+  it("names the downloaded archive when the commit came from the record or the baseline", () => {
+    expect(
+      pipeline.buildIdText({
+        buildId: "0123456789ab-20261211T222406Z",
+        commit: "0123456789abcdef",
+        branch: "main",
+        source: "archive",
+      }),
+    ).toBe(
+      "Build id 0123456789ab-20261211T222406Z from commit 0123456 of main (the downloaded archive of this folder)",
+    );
+    expect(
+      pipeline.buildIdText({ buildId: "x-1", commit: "0123456789abcdef", source: "archive" }),
+    ).toBe("Build id x-1 from commit 0123456 (the downloaded archive of this folder)");
+  });
+
   it("reaches the closing of a build whose build-info has no commit", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-b2-"));
     try {

@@ -160,7 +160,7 @@
     {
       "id": "electron-below-46",
       "heldBack": "Electron stays on 45.x (electronMinimum 45.6.1)",
-      "reason": "Electron 46 is published only as alpha (npm tag alpha 46.0.0-alpha.16); the npm latest tag is the stable 45.6.1, so 45.x is the newest stable line.",
+      "reason": "Electron 46 is published only as alpha and beta builds (npm tags alpha 46.0.0-alpha.16 and beta 46.0.0-beta.3, read 2026-12-14); the npm latest tag is the stable 45.7.0, so 45.x is the newest stable line.",
       "source": ["https://registry.npmjs.org/electron"],
       "change": "package.json devDependencies.electron and config/toolchain-versions.json electronMinimum: move to the new stable major, then drop this entry",
       "lift": {

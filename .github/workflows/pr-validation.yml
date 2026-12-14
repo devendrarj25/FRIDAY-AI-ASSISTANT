@@ -4,16 +4,20 @@
 # on manual dispatch, and when FRIDAY Release calls it for one pinned
 # commit. One run covers typecheck, docs and version sync, layout and
 # architecture audits, kernel tests, the full Vitest suite, a warn-only
-# "code changed without a test" note (the kernel tests run on Linux and on Windows), secret scan, CodeQL, and the dependency
-# advisory policy (high, critical, and unknown severity fail unless allow-listed),
+# "code changed without a test" note, the full Vitest suite on Linux and on Windows (four shards each), the
+# kernel tests on Linux and on Windows, a secret scan, and the dependency advisory policy with a dependency
+# review of what the change adds (high, critical, and unknown severity fail unless allow-listed),
 # and (unless the change is documentation only) the SAME shared Windows build
 # FRIDAY Release and the CMD pack run (scripts/build-pipeline.cjs: NSIS and
 # Portable, manifest and update-path checks, boot and readiness, and the
 # installer smoke with install, reinstall, a silent update over the previously
-# published installer, and uninstall). Static checks, kernel tests, Windows
-# Vitest, the Windows pack, the advisory audit and the secret scan run in
-# parallel with fail-fast off. The validate job publishes one commit status
-# named "PR Validation" from that combined result (a skipped or missing job
+# published installer, and uninstall) plus the root-folder update on a bare
+# mirror. The gate refuses a branch that is behind main within a minute, before
+# any heavy job starts. Static checks, kernel tests, Linux and Windows Vitest, the
+# Windows pack, the installer lifecycle, the update jobs, the advisory audit and
+# the secret scan run in parallel with fail-fast off. The validate job reads the
+# result of every job it needs (toJSON(needs), so a new job needs no flag edit) and
+# publishes one commit status named "PR Validation" (a skipped or missing job
 # counts as a failure, never as a pass). It never versions, tags, publishes or writes to main.
 # It does not enforce branch protection. A public repository may have a
 # ruleset; a private free repository does not. See
@@ -66,9 +70,12 @@ on:
 # commit must never be cancelled by (or cancel) the PR-triggered run, otherwise
 # the release orchestrator waits forever for evidence that was thrown away.
 # FRIDAY Release appends its caller and the pinned sha so that call does not
-# share the manual group for main.
+# share the manual group for main. The pull request number is part of the group,
+# so a fork's pull request from a branch with the same name as one of the owner's
+# can never cancel the owner's run; pushes to the same pull request still
+# supersede each other.
 concurrency:
-  group: friday-pr-${{ github.event_name }}-${{ github.event.pull_request.head.ref || github.ref_name }}-${{ inputs.caller || 'direct' }}-${{ inputs.caller == 'friday-release' && inputs.sha || 'head' }}
+  group: friday-pr-${{ github.event_name }}-${{ github.event.pull_request.number || 'none' }}-${{ github.event.pull_request.head.ref || github.ref_name }}-${{ inputs.caller || 'direct' }}-${{ inputs.caller == 'friday-release' && inputs.sha || 'head' }}
   cancel-in-progress: true
 
 # Read-only by design: this workflow cannot tag, release, commit or push. The
@@ -103,6 +110,7 @@ jobs:
       pull-requests: read
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
+      behind: ${{ steps.behind.outputs.behind }}
     env:
       GH_TOKEN: ${{ github.token }}
       EVENT_NAME: ${{ github.event_name }}
@@ -127,6 +135,12 @@ jobs:
                 exit 1 ;;
             esac
           done
+      # One line that names the runner image, so a move of the -latest label is visible at once.
+      - name: Runner image
+        shell: bash
+        run: |
+          echo "runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}; node $(node --version 2>/dev/null || echo none), python $(python3 --version 2>&1 | head -n 1), pwsh $(pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()' 2>/dev/null || echo none)"
+
       - name: Refuse a call that is not FRIDAY Release
         shell: bash
         env:
@@ -199,12 +213,42 @@ jobs:
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
           echo "### PR Validation scope: $([ "$docs_only" = true ] && echo 'documentation only (installer build skipped, all tests still run)' || echo 'full (Windows build)')" >> "$GITHUB_STEP_SUMMARY"
 
+      # A branch that is behind main is refused here, within a minute, so no heavy job starts on evidence that would
+      # not describe the merged result. The pull request's own head commit is compared (never the synthetic merge
+      # ref) with the current tip of the base branch. A head that is already part of the base (merged while this run
+      # started) is not behind: there is nothing to merge, and the checks still run. An API answer that cannot be read
+      # is not a verdict: the static job's "Branch contains the current main" check stays as the defence in depth.
+      - name: Branch contains the current main (cheap check before any heavy job)
+        id: behind
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -uo pipefail
+          behind=false
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_HEAD_SHA" ] && [ -n "$BASE_REF" ]; then
+            if answer=$(gh api "repos/$REPO/compare/$BASE_REF...$PR_HEAD_SHA" --jq '[.status, .behind_by, .ahead_by] | @tsv' 2>/dev/null); then
+              IFS=$'\t' read -r status behind_by ahead_by <<<"$answer"
+              if [ "$status" = "behind" ] && [ "${ahead_by:-0}" = "0" ]; then
+                echo "::notice title=Already on $BASE_REF::This head is already part of $BASE_REF (the pull request was merged while validation started), so there is nothing to merge. The checks still run on it."
+              elif [ "${behind_by:-0}" != "0" ]; then
+                behind=true
+                echo "::error title=Branch is behind $BASE_REF::$behind_by commit(s) of $BASE_REF are not in this branch, so no heavy job starts. Merge $BASE_REF into the branch and push."
+                echo "### Branch is behind $BASE_REF ($behind_by commit(s)): merge $BASE_REF into the branch, then push" >> "$GITHUB_STEP_SUMMARY"
+              fi
+            else
+              echo "::notice title=Behind check::the comparison with $BASE_REF could not be read; the static job checks it again"
+            fi
+          fi
+          echo "behind=$behind" >> "$GITHUB_OUTPUT"
+
   # Parallel gates. fail-fast is off: a red typecheck does not hide the
   # Windows tests or the installer. The `validate` job only publishes the
   # commit status "PR Validation" from the combined result.
   static:
     needs: gate
-    if: needs.gate.result == 'success' && needs.gate.outputs.docs_only != 'true'
+    if: needs.gate.result == 'success' && needs.gate.outputs.docs_only != 'true' && needs.gate.outputs.behind == 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # `contents: write` exists for exactly one purpose: the version/documentation
@@ -320,6 +364,18 @@ jobs:
       - name: Install dependencies (npm ci — package-lock is authoritative)
         shell: bash
         run: npm ci
+
+      # The same two gates a developer machine runs in npm run preflight, so a local green and a hosted green
+      # name the same checks.
+      - name: No bare Windows program name pinned in the tests
+        shell: bash
+        run: node scripts/check-test-literals.cjs
+
+      - name: Tests that read the Windows environment, with a Windows-shaped one (a SIMULATION, not a Windows verification)
+        shell: bash
+        run: |
+          npm run test:winsim
+          echo "### test:winsim passed: a SIMULATION of the Windows environment on Linux, not a Windows verification (tests-windows is)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify version/documentation synchronization (auto-heal)
         id: heal-tree
@@ -438,9 +494,14 @@ jobs:
         shell: bash
         run: python -m pip install -r kernel/requirements-dev.txt
 
-      - name: Lint
+      # The same commands as npm run lint (package.json), split so ESLint can use every core of the runner.
+      - name: Lint (ESLint)
         shell: bash
-        run: npm run lint
+        run: npx eslint . --concurrency auto
+
+      - name: Lint (kernel ruff check and format)
+        shell: bash
+        run: python -m ruff check kernel && python -m ruff format --check kernel
 
       - name: Workflow lint
         shell: bash
@@ -511,7 +572,7 @@ jobs:
 
   kernel:
     needs: gate
-    if: needs.gate.result == 'success' && needs.gate.outputs.docs_only != 'true'
+    if: needs.gate.result == 'success' && needs.gate.outputs.docs_only != 'true' && needs.gate.outputs.behind == 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -539,9 +600,18 @@ jobs:
         shell: bash
         run: node scripts/heal-workspace.cjs
 
+      # -rs lists every skipped test with its reason; the ceiling turns a quietly growing skip count into a failure.
       - name: Kernel tests
         shell: bash
-        run: npm run test:kernel
+        env:
+          FRIDAY_CI_REQUIRE_VOICE: "1"
+        run: |
+          set -o pipefail
+          npm run test:kernel -- -rs 2>&1 | tee "$RUNNER_TEMP/kernel-pytest.log"
+
+      - name: Kernel skipped tests stay under the ceiling
+        shell: bash
+        run: node scripts/check-kernel-skips.cjs --report "$RUNNER_TEMP/kernel-pytest.log" --ceiling kernel/tests/SKIP_CEILING.txt
 
       - name: Kernel pyright baseline
         shell: bash
@@ -557,7 +627,7 @@ jobs:
   # Windows result: unverified until the owner runs PR Validation.
   kernel-windows:
     needs: gate
-    if: needs.gate.result == 'success' && needs.gate.outputs.docs_only != 'true'
+    if: needs.gate.result == 'success' && needs.gate.outputs.docs_only != 'true' && needs.gate.outputs.behind == 'false'
     runs-on: windows-latest
     timeout-minutes: 45
     permissions:
@@ -573,6 +643,8 @@ jobs:
 
       - name: Node toolchain (from config/toolchain-versions.json)
         uses: ./.github/actions/friday-node
+        with:
+          fast-disk: "true"
 
       - name: Python for the kernel tests
         uses: ./.github/actions/python
@@ -591,24 +663,55 @@ jobs:
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
-        run: python -m pytest kernel/tests -q --ignore=kernel/tests/test_pyright_baseline.py
+          FRIDAY_CI_REQUIRE_VOICE: "1"
+        run: |
+          set -o pipefail
+          python -m pytest kernel/tests -q --ignore=kernel/tests/test_pyright_baseline.py -rs 2>&1 | tee "$RUNNER_TEMP/kernel-pytest.log"
+
+      - name: Kernel skipped tests stay under the ceiling
+        shell: bash
+        run: node scripts/check-kernel-skips.cjs --report "$RUNNER_TEMP/kernel-pytest.log" --ceiling kernel/tests/SKIP_CEILING.txt
+
+      # Every PowerShell file of the repository parses under both shells the owner's PC may run it with: Windows
+      # PowerShell 5.1 (powershell.exe, what setup and the installer smoke use) and PowerShell 7 (pwsh). The script
+      # analyzer's Error rules run too when the module is on the runner. The check is a tracked script run by each
+      # shell itself, so no command line passes through another shell's quoting.
+      - name: PowerShell parse under Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          & scripts\powershell-parse-all.ps1
+          if ($LASTEXITCODE -ne 0) { throw "a PowerShell file does not parse under Windows PowerShell 5.1" }
+
+      - name: PowerShell parse under PowerShell 7
+        shell: pwsh
+        run: |
+          & scripts\powershell-parse-all.ps1
+          if ($LASTEXITCODE -ne 0) { throw "a PowerShell file does not parse under PowerShell 7" }
 
       - name: Explain a failed check
         if: failure()
         shell: bash
         run: node scripts/ci-gate-summary.cjs --gate kernel-windows --status failure --reproduce "python -m pytest kernel/tests -q --ignore=kernel/tests/test_pyright_baseline.py"
 
-  tests-windows:
+  # The full Vitest suite on Linux, in four shards. Most code reds show here within minutes. PowerShell 7 is
+  # part of the image, and the tests that parse or run setup-windows.ps1 need it: a missing pwsh fails the job
+  # (it never turns those tests into silent skips), and a guard checks that they really passed.
+  tests-linux:
     needs: gate
-    if: needs.gate.result == 'success' && needs.gate.outputs.docs_only != 'true'
-    runs-on: windows-latest
-    timeout-minutes: 45
+    if: needs.gate.result == 'success' && needs.gate.outputs.docs_only != 'true' && needs.gate.outputs.behind == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
+    outputs:
+      failures_1: ${{ steps.run.outputs.failures_1 }}
+      failures_2: ${{ steps.run.outputs.failures_2 }}
+      failures_3: ${{ steps.run.outputs.failures_3 }}
+      failures_4: ${{ steps.run.outputs.failures_4 }}
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     steps:
       - name: Fetch source
         uses: $/.github/actions/checkout
@@ -621,6 +724,93 @@ jobs:
 
       - name: Node toolchain (from config/toolchain-versions.json)
         uses: ./.github/actions/friday-node
+
+      - name: Install dependencies (npm ci — package-lock is authoritative)
+        shell: bash
+        run: npm ci
+
+      - name: Repair version and documentation in this workspace
+        shell: bash
+        run: node scripts/heal-workspace.cjs
+
+      - name: PowerShell 7 is present (the setup script tests need it; a missing pwsh fails, never skips)
+        shell: bash
+        run: |
+          if ! version=$(pwsh --version 2>&1); then
+            echo "::error title=PowerShell 7 missing::pwsh is not on this runner, so the tests that parse and run setup-windows.ps1 would skip. They must run: the job fails instead."
+            exit 1
+          fi
+          echo "$version"
+
+      - name: Run tests
+        id: run
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set +e
+          mkdir -p test-results
+          npm test -- --shard="$SHARD/4" --retry 0 --reporter=default --reporter=json --outputFile=test-results/vitest.json
+          code=$?
+          node scripts/vitest-failure-summary.cjs test-results/vitest.json --top 5 --key "failures_$SHARD" --github-output || true
+          exit "$code"
+
+      # A file that needs pwsh and reports no passed test in this shard is a silent skip: it fails here.
+      - name: The PowerShell tests really ran
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("fs");
+            const report = JSON.parse(fs.readFileSync("test-results/vitest.json", "utf8"));
+            const gated = ["setup-download-integrity", "setup-preflight", "setup-ps1-safety", "setup-stage-order", "setup-windows-fixes", "setup-windows-notices", "uninstall-source-root", "wheelhouse"];
+            let bad = 0;
+            for (const file of report.testResults || []) {
+              const base = String(file.name || "").replace(/\\/g, "/").split("/").pop();
+              const id = gated.find((name) => base === `${name}.test.ts`);
+              if (!id) continue;
+              const passed = (file.assertionResults || []).filter((t) => t.status === "passed").length;
+              console.log(`${id}: ${passed} passed`);
+              if (passed === 0) { bad += 1; console.log(`::error title=PowerShell tests skipped::${id}.test.ts ran no passing test in this shard (pwsh missing or the tests skipped).`); }
+            }
+            process.exit(bad ? 1 : 0);
+          '
+
+      - name: Explain a failed check
+        if: failure()
+        shell: bash
+        run: node scripts/ci-gate-summary.cjs --gate tests-linux --status failure --reproduce "npm test" --log test-results/vitest.json
+
+  tests-windows:
+    needs: gate
+    if: needs.gate.result == 'success' && needs.gate.outputs.docs_only != 'true' && needs.gate.outputs.behind == 'false'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    # One key per shard, so the four results merge into the job's outputs without overwriting each other.
+    outputs:
+      failures_1: ${{ steps.run.outputs.failures_1 }}
+      failures_2: ${{ steps.run.outputs.failures_2 }}
+      failures_3: ${{ steps.run.outputs.failures_3 }}
+      failures_4: ${{ steps.run.outputs.failures_4 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: Fetch source
+        uses: $/.github/actions/checkout
+        with:
+          ref: ${{ inputs.sha || github.event.pull_request.head.sha || github.ref }}
+          fetch-depth: 0
+          fetch-tags: true
+          submodules: recursive
+          persist-credentials: "false"
+
+      - name: Node toolchain (from config/toolchain-versions.json)
+        uses: ./.github/actions/friday-node
+        with:
+          fast-disk: "true"
 
       - name: Faster file work (Defender exclusions for the workspace and temp)
         shell: powershell
@@ -641,13 +831,16 @@ jobs:
         run: node scripts/heal-workspace.cjs
 
       - name: Run tests
+        id: run
         shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
           set +e
           mkdir -p test-results
-          npm test -- --shard=${{ matrix.shard }}/2 --reporter=default --reporter=json --outputFile=test-results/vitest.json
+          npm test -- --shard="$SHARD/4" --retry 0 --reporter=default --reporter=json --outputFile=test-results/vitest.json
           code=$?
-          node scripts/vitest-failure-summary.cjs test-results/vitest.json || true
+          node scripts/vitest-failure-summary.cjs test-results/vitest.json --top 5 --key "failures_$SHARD" --github-output || true
           node scripts/vitest-slow-report.cjs test-results/vitest.json || true
           exit "$code"
 
@@ -661,8 +854,9 @@ jobs:
   # and scripts\build-windows.cmd, after npm run setup and npm run doctor): environment, toolchain staging, the
   # renderer, NSIS and Portable, the packaged-require check, the manifest and
   # artifact checks (including the update path), the portable boot, readiness,
-  # the packaged self-check, and the installer smoke lifecycle (install, boot,
-  # reinstall, silent update, keep-uninstall). The only
+  # the packaged self-check. The installer smoke lifecycle (install, boot,
+  # reinstall, silent update, keep-uninstall) runs beside it in lifecycle-windows,
+  # and the build accounts it as run there (installer-smoke-elsewhere). The only
   # differences from a release are that nothing is signed and nothing is
   # published. A green PR therefore means the same build and install steps
   # Release will run have already passed on this commit. The update FROM the
@@ -670,17 +864,16 @@ jobs:
   # on its own runner (update-windows) and the wall time is the longer of the two.
   package-windows:
     needs: gate
-    if: needs.gate.result == 'success' && needs.gate.outputs.docs_only != 'true'
+    if: needs.gate.result == 'success' && needs.gate.outputs.docs_only != 'true' && needs.gate.outputs.behind == 'false'
     runs-on: windows-latest
-    timeout-minutes: 100
+    timeout-minutes: 60
     # Read-only: this job runs the pull request's own code (build scripts, the
     # installer, the app) and holds no token it could misuse.
     permissions:
       contents: read
     env:
-      FRIDAY_SMOKE_SCENARIO: lifecycle
       # One run id for setup, doctor and the build (scripts/run-state.cjs), as in the CMD build on the owner's PC.
-      FRIDAY_RUN_ID: ci-${{ github.run_id }}-${{ github.run_attempt }}-lifecycle
+      FRIDAY_RUN_ID: ci-${{ github.run_id }}-${{ github.run_attempt }}-package
     steps:
       - name: Fetch source
         uses: $/.github/actions/checkout
@@ -703,11 +896,16 @@ jobs:
         env:
           FRIDAY_PREFETCH: "0"
           FRIDAY_SETUP_UPDATE: "0"
+          # Readiness answers its chat, tool and Hindi/Hinglish turns from the scripted loopback model (no live provider
+          # on a hosted runner). Only this job's build runs readiness.
+          FRIDAY_READINESS_FAKE_MODEL: "1"
         with:
           gate: package-windows
           caller: pr-validation
           setup: "true"
           strict: "true"
+          # The installer lifecycle runs beside this job in lifecycle-windows, on an installer built from the same commit.
+          installer-smoke-elsewhere: "true"
 
       # AGENTS.md (Checks): after the build `git status` is clean. The build writes only ignored files
       # (release/, dist-desktop/, the runtime folders of .gitignore). A tracked file it changed, or a new
@@ -747,7 +945,7 @@ jobs:
   # while the release is read (rate limit, network, a 5xx) fails the job.
   update-windows:
     needs: gate
-    if: needs.gate.result == 'success' && needs.gate.outputs.docs_only != 'true'
+    if: needs.gate.result == 'success' && needs.gate.outputs.docs_only != 'true' && needs.gate.outputs.behind == 'false'
     runs-on: windows-latest
     timeout-minutes: 45
     permissions:
@@ -877,9 +1075,127 @@ jobs:
           node scripts/vitest-failure-summary.cjs --pipeline "$RUNNER_TEMP/prepare-report.json" --pipeline release/build-report.json || true
           node scripts/ci-gate-summary.cjs --gate update-windows --status failure --reproduce "FRIDAY_SMOKE_SCENARIO=update FRIDAY_PREVIOUS_INSTALLER=<earlier FRIDAY-Setup.exe> scripts/windows-installer-smoke.ps1"
 
+  # The installer lifecycle on its own runner, beside the pack: the NSIS installer is built from the same commit
+  # (no setup, through package, strict), then installed, booted, reinstalled, updated silently while it runs and
+  # removed with the data kept. It builds the installer itself because a job cannot hand a file to another job
+  # without an artifact action, and this repository only allows actions owned by devendrarj25.
+  lifecycle-windows:
+    needs: gate
+    if: needs.gate.result == 'success' && needs.gate.outputs.docs_only != 'true' && needs.gate.outputs.behind == 'false'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      FRIDAY_SMOKE_SCENARIO: lifecycle
+      # One run id for the build (scripts/run-state.cjs), as in the CMD build on the owner's PC.
+      FRIDAY_RUN_ID: ci-${{ github.run_id }}-${{ github.run_attempt }}-lifecycle
+    steps:
+      - name: Fetch source
+        uses: $/.github/actions/checkout
+        with:
+          ref: ${{ inputs.sha || github.event.pull_request.head.sha || github.ref }}
+          fetch-depth: 0
+          fetch-tags: true
+          submodules: recursive
+          persist-credentials: "false"
+
+      - name: Node toolchain (from config/toolchain-versions.json)
+        uses: ./.github/actions/friday-node
+
+      - name: Build the installer (the CMD build, nsis only)
+        uses: ./.github/actions/friday-build
+        with:
+          gate: lifecycle-windows
+          caller: pr-validation
+          setup: "false"
+          through: package
+          targets: nsis
+          strict: "true"
+
+      - name: Install, boot, reinstall, update while running and keep-uninstall (the installer lifecycle)
+        shell: powershell
+        run: |
+          $version = node scripts/release-engine.cjs identity --field releaseVersion
+          & scripts/windows-installer-smoke.ps1 -Installer "release/FRIDAY-Setup-$version.exe" -Product "FRIDAY" -ReleaseDir "release"
+          if ($LASTEXITCODE -ne 0) { throw "the installer lifecycle failed." }
+
+      - name: Explain a failed check
+        if: failure()
+        shell: bash
+        run: |
+          node scripts/vitest-failure-summary.cjs --pipeline "$RUNNER_TEMP/prepare-report.json" --pipeline release/build-report.json || true
+          node scripts/ci-gate-summary.cjs --gate lifecycle-windows --status failure --reproduce "FRIDAY_SMOKE_SCENARIO=lifecycle scripts/windows-installer-smoke.ps1 -Installer release/FRIDAY-Setup-<version>.exe"
+
+  # The root-folder update (npm run update:root) end to end on a bare mirror of this repository: the happy path,
+  # a diverged folder (exit 3, safety ref kept), a dirty collision (exit 4), a downloaded copy (no .git) updated from a
+  # zip of this commit, seeded data that stays byte-equal, a backup/update-* folder, nothing deleted. Then the CMD
+  # wrapper's own check.
+  root-update-windows:
+    needs: gate
+    if: needs.gate.result == 'success' && needs.gate.outputs.docs_only != 'true' && needs.gate.outputs.behind == 'false'
+    runs-on: windows-latest
+    # The smoke stops one engine run after 40 minutes (ENGINE_TIMEOUT_MS in scripts/root-update-smoke.cjs), so it
+    # reports its own timeout before the runner would stop this job.
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Fetch source
+        uses: $/.github/actions/checkout
+        with:
+          ref: ${{ inputs.sha || github.event.pull_request.head.sha || github.ref }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: "false"
+
+      - name: Node toolchain (from config/toolchain-versions.json)
+        uses: ./.github/actions/friday-node
+
+      # A pull request updates from its base. FRIDAY Release and a manual run validate one commit, so there is no
+      # separate base: the update starts from that commit's parent (the smoke does the same when base equals head).
+      - name: Root folder update on a bare mirror (happy, diverged, dirty collision, downloaded archive)
+        shell: bash
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ inputs.sha || github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          base="$PR_BASE_SHA"
+          if [ -z "$base" ]; then
+            base=$(git rev-parse "$PR_HEAD_SHA^")
+          fi
+          node scripts/root-update-smoke.cjs --repo . --base "$base" --head "$PR_HEAD_SHA" --work "$RUNNER_TEMP/root-update" --json
+
+      - name: The CMD update wrapper checks itself
+        shell: cmd
+        run: call scripts\update-root.cmd --check
+
+      - name: Explain a failed check
+        if: failure()
+        shell: bash
+        run: node scripts/ci-gate-summary.cjs --gate root-update-windows --status failure --reproduce "node scripts/root-update-smoke.cjs --repo . --base origin/main --head HEAD --work <temp folder>"
+
   validate:
-    needs: [gate, static, kernel, kernel-windows, tests-windows, package-windows, update-windows, audit, secrets]
-    if: always() && needs.gate.result == 'success' && needs.gate.outputs.docs_only != 'true'
+    needs:
+      [
+        gate,
+        static,
+        tests-linux,
+        kernel,
+        kernel-windows,
+        tests-windows,
+        package-windows,
+        lifecycle-windows,
+        update-windows,
+        root-update-windows,
+        audit,
+        secrets,
+        docs-only,
+      ]
+    # Every scope: a full change, a documentation-only change (docs-only is judged here like every job) and a branch
+    # behind main (nothing heavy started, and this job says why).
+    if: always() && needs.gate.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -895,18 +1211,14 @@ jobs:
           fetch-depth: 1
           persist-credentials: "false"
 
+      # The job list comes from needs itself (toJSON(needs)), so a job added to the needs above is judged with no
+      # flag edit. Every job must succeed; skipped passes only for the documentation-only scope; a branch behind
+      # main fails with that reason; cancelled is an error; missing is a failure.
       - name: Publish the "PR Validation" result for the validated commit
         if: always()
         shell: bash
         env:
-          STATIC: ${{ needs.static.result }}
-          KERNEL: ${{ needs.kernel.result }}
-          KERNEL_WINDOWS: ${{ needs.kernel-windows.result }}
-          TESTS: ${{ needs.tests-windows.result }}
-          PACKAGE: ${{ needs.package-windows.result }}
-          UPDATE: ${{ needs.update-windows.result }}
-          AUDIT: ${{ needs.audit.result }}
-          SECRETS: ${{ needs.secrets.result }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
           TARGET_SHA: ${{ needs.static.outputs.sha }}
           HEALED_SHA: ${{ needs.static.outputs.healed }}
         run: |
@@ -915,17 +1227,7 @@ jobs:
           if [ -z "$sha" ]; then
             sha=$(git rev-parse HEAD)
           fi
-          node scripts/pr-validation-aggregate.cjs \
-            --static "$STATIC" \
-            --kernel "$KERNEL" \
-            --kernel-windows "$KERNEL_WINDOWS" \
-            --tests "$TESTS" \
-            --package "$PACKAGE" \
-            --update "$UPDATE" \
-            --audit "$AUDIT" \
-            --secrets "$SECRETS" \
-            --sha "$sha" \
-            --healed "$HEALED_SHA" > decision.json
+          node scripts/pr-validation-aggregate.cjs --needs-env NEEDS_JSON --sha "$sha" --healed "$HEALED_SHA" > decision.json
           state=$(node -e "process.stdout.write(require('./decision.json').state)")
           desc=$(node -e "process.stdout.write(require('./decision.json').description)")
           node scripts/pr-validation-aggregate.cjs --summary decision.json
@@ -940,17 +1242,27 @@ jobs:
           [ "$state" = "success" ]
 
   # Documentation-only pull requests: everything that can actually break for a
-  # docs change (type check, the full Vitest suite, docs registry, version sync)
-  # runs on Linux. There is no installer to build because nothing in it changed.
-  # It publishes the SAME required "PR Validation" status, honestly labelled.
+  # docs change (type check, the full Vitest suite in four shards, docs registry,
+  # version sync) runs on Linux. There is no installer to build because nothing in
+  # it changed. The validate job publishes the SAME required "PR Validation"
+  # status for it, honestly labelled (one writer, so the shards cannot race).
   docs-only:
     needs: gate
-    if: needs.gate.result == 'success' && needs.gate.outputs.docs_only == 'true'
+    if: needs.gate.result == 'success' && needs.gate.outputs.docs_only == 'true' && needs.gate.outputs.behind == 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
       statuses: write
+    outputs:
+      failures_1: ${{ steps.run.outputs.failures_1 }}
+      failures_2: ${{ steps.run.outputs.failures_2 }}
+      failures_3: ${{ steps.run.outputs.failures_3 }}
+      failures_4: ${{ steps.run.outputs.failures_4 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - name: Fetch source
         uses: $/.github/actions/checkout
@@ -960,6 +1272,7 @@ jobs:
           fetch-tags: true
 
       - name: Publish "PR Validation" as running on the validated commit
+        if: matrix.shard == 1
         id: target
         shell: bash
         env:
@@ -1074,38 +1387,21 @@ jobs:
           npm run typecheck
 
       - name: Run tests
+        id: run
         shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
           set +e
           mkdir -p test-results
-          npm test -- --reporter=default --reporter=json --outputFile=test-results/vitest.json
+          npm test -- --shard="$SHARD/4" --retry 0 --reporter=default --reporter=json --outputFile=test-results/vitest.json
           code=$?
-          node scripts/vitest-failure-summary.cjs test-results/vitest.json || true
+          node scripts/vitest-failure-summary.cjs test-results/vitest.json --top 5 --key "failures_$SHARD" --github-output || true
           exit "$code"
 
-      - name: Publish the "PR Validation" result for the validated commit
-        if: always()
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TARGET_SHA: ${{ steps.target.outputs.sha }}
-          JOB_STATUS: ${{ job.status }}
-        run: |
-          case "$JOB_STATUS" in
-            success) state=success ;;
-            cancelled) state=error ;;
-            *) state=failure ;;
-          esac
-          [ -n "$TARGET_SHA" ] || exit 0
-          gh api "repos/${{ github.repository }}/statuses/$TARGET_SHA" \
-            -f state="$state" -f context='PR Validation' \
-            -f description="FRIDAY PR validation (docs only, Windows build skipped): $JOB_STATUS" \
-            -f target_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
-            >/dev/null || echo "::warning title=PR Validation status::Could not publish the status (read-only token, for example a Dependabot run). Run PR Validation from the Actions tab with this commit SHA to publish it."
-
   # Secret scan runs on drafts too. A leaked secret is already leaked, and this
-  # job is about a minute. CodeQL and the dependency audit follow the same
-  # docs-only rule as the Windows installer: documentation cannot change them.
+  # job is about a minute. The dependency audit follows the same docs-only rule
+  # as the Windows installer: documentation cannot change it.
   secrets:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -1160,34 +1456,9 @@ jobs:
           docker run --rm --network none -v "$PWD:/repo" zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
             detect --source /repo --redact --no-banner --exit-code 1
 
-  codeql:
-    needs: gate
-    if: needs.gate.result == 'success' && needs.gate.outputs.docs_only != 'true' && github.event.repository.private == false
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      security-events: write
-      actions: read
-    strategy:
-      fail-fast: false
-      matrix:
-        language: [javascript-typescript, python]
-    steps:
-      - name: Fetch source
-        uses: $/.github/actions/checkout
-        with:
-          ref: ${{ inputs.sha || github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: "false"
-
-      - name: Analyse
-        shell: bash
-        run: |
-          echo "::warning title=CodeQL::CodeQL is not started. This repository only allows actions owned by devendrarj25, so github/codeql-action cannot run. Language: ${{ matrix.language }}"
-
   audit:
     needs: gate
-    if: needs.gate.result == 'success' && needs.gate.outputs.docs_only != 'true'
+    if: needs.gate.result == 'success' && needs.gate.outputs.docs_only != 'true' && needs.gate.outputs.behind == 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -1221,3 +1492,20 @@ jobs:
           printf '#!/bin/sh\nexec "%s" "$@"\n' "$tools/bin/python" > "$RUNNER_TEMP/ci-tools/pip-audit-shim/python"
           chmod +x "$RUNNER_TEMP/ci-tools/pip-audit-shim/python"
           PATH="$RUNNER_TEMP/ci-tools/pip-audit-shim:$PATH" node scripts/advisory-audit.cjs
+
+      # What this change adds to the dependency graph: an added package with a blocking advisory or a copyleft
+      # licence fails. The read-only run token reaches this step alone. A refused or unreadable API answer fails
+      # with its reason and is never a pass.
+      - name: Dependency review
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if ! node scripts/advisory-audit.cjs --diff --repo "$REPO" --base "$BASE_SHA" --head "$PR_HEAD_SHA"; then
+            echo "::error title=Dependency review::the dependency review failed: a blocking package was added, or the dependency graph could not be read (a 403 or an API error is a failure, never a pass)"
+            exit 1
+          fi

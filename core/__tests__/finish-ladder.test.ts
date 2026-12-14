@@ -5,10 +5,10 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
-import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { afterEach, describe, expect, it } from "vitest";
+import { makeTemp, removeTemp, TEMP_RM_OPTIONS } from "./helpers/temp-dir";
 
 const require_ = createRequire(import.meta.url);
 const ladder = require_("../../electron/search-ladder.cjs");
@@ -175,8 +175,8 @@ describe("bundled sandbox runtime", () => {
     expect(engines.bundledInterpreterRels("darwin")).toEqual(
       engines.bundledInterpreterRels("linux"),
     );
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "friday-runtime-"));
-    const posixOnly = fs.mkdtempSync(path.join(os.tmpdir(), "friday-runtime-"));
+    const root = makeTemp("friday-runtime-");
+    const posixOnly = makeTemp("friday-runtime-");
     try {
       const win = plantInterpreter(root, "win32", false);
       const posix = plantInterpreter(root, "linux", false);
@@ -194,13 +194,14 @@ describe("bundled sandbox runtime", () => {
       expect(engines.bundledInterpreter("node", root, "win32")).toBeNull();
       expect(engines.bundledInterpreter("venv", "", "win32")).toBeNull();
     } finally {
-      fs.rmSync(root, { recursive: true, force: true });
-      fs.rmSync(posixOnly, { recursive: true, force: true });
+      // Windows can hold a just-planted interpreter for a moment (EPERM, EBUSY): the shared retry cleans it up.
+      removeTemp(root);
+      removeTemp(posixOnly);
     }
   });
 
   it("probes the bundled Python before a system installer", async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "friday-runtime-"));
+    const root = makeTemp("friday-runtime-");
     try {
       const file = plantInterpreter(root, process.platform, true);
       expect(engines.bundledInterpreter("venv", root)).toBe(file);
@@ -216,7 +217,7 @@ describe("bundled sandbox runtime", () => {
       expect(String(probe.detail || probe.version || "")).toContain(token);
     } finally {
       // Windows can still hold the probed interpreter for a moment after it exits.
-      fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      fs.rmSync(root, { ...TEMP_RM_OPTIONS, maxRetries: 10, retryDelay: 200 });
     }
   });
 });

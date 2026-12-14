@@ -150,6 +150,8 @@ function setItem(id, patch = {}, { root, now, pc } = {}) {
           checkedAt:
             patch.checkedAt !== undefined ? clean(patch.checkedAt, 40) : before.checkedAt || "",
           runId: clean(patch.runId ?? before.runId, 80),
+          by: clean(patch.by ?? before.by, 10),
+          moved: clean(patch.moved ?? before.moved, 240),
         };
         return {
           schema: 1,

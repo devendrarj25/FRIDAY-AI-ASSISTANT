@@ -262,10 +262,10 @@ class NetworkMeter {
       });
     });
 
-    void api.subscribeSystemMetrics?.();
+    api.subscribeSystemMetrics?.().catch(() => undefined);
     return () => {
       off();
-      void api.unsubscribeSystemMetrics?.();
+      api.unsubscribeSystemMetrics?.().catch(() => undefined);
     };
   }
 

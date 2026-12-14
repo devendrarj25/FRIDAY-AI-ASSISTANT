@@ -23,13 +23,13 @@ Produces `FRIDAY-Setup-1.2.5.7.exe` and `FRIDAY-Portable-1.2.5.7.exe` under `rel
 
 ## TEST EXE
 
-Actions → **FRIDAY Test Build** (`test-build.yml`). Inputs and the separate Windows identity: [docs/FRIDAY_BUILD_AND_RELEASE.md](docs/FRIDAY_BUILD_AND_RELEASE.md).
+Actions → **FRIDAY Test Build** (`test-build.yml`). Inputs and the separate Windows identity: [docs/FRIDAY_BUILD_AND_RELEASE.md](docs/FRIDAY_BUILD_AND_RELEASE.md). With `publish` off the build is kept as an owner-only draft prerelease (the run summary prints its link; nothing is public); Maintenance Cleanup keeps the newest 3 such drafts. UNVERIFIED on a hosted run.
 
 ## Official
 
-Actions → **FRIDAY Release** (`release.yml`). The default `stage` is `all`: plan, prepare, validate, merge, then publish. `stage=prepare` opens the release pull request and stops. `stage=publish` packs the version already on `main`. The workflow file on `main` is the one a manual click uses, so a fix to that file applies only after it is merged. The required commit status is **PR Validation**; the job checks are named `prepare` and `publish`.
+Actions → **FRIDAY Release** (`release.yml`). The default `stage` is `all`: plan, prepare, validate, merge, then publish. `stage=prepare` opens the release pull request and stops. `stage=publish` packs the version already on `main`. `stage=verify` builds nothing: it reads the version `main` already declares as published back from GitHub, checks it against its manifest (and its attestation when the owner has switched on immutable releases), then runs the cleanup that keeps the last 3 releases. The workflow file on `main` is the one a manual click uses, so a fix to that file applies only after it is merged. The required commit status is **PR Validation**; the job checks are named `prepare` and `publish`.
 
-1. **Prepare** — tests, heals the documents, and opens or updates the release pull request. `release-engine.cjs handoff` writes the identity before the pack.
+1. **Prepare** — tests (not on `stage=all`, where `validate` runs the full suite on the same tree), heals the documents, and opens or updates the release pull request. `release-engine.cjs handoff` writes the identity before the pack.
 2. Merge that pull request into `main`.
 3. **Publish** — Windows pack, checksums, and the GitHub Release. The version counts as used only when this step succeeds.
 

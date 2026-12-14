@@ -18,6 +18,7 @@
  * refreshed so FRIDAY knows what the machine looked like at test time.
  */
 const fs = require("node:fs");
+const http = require("node:http");
 const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
@@ -27,7 +28,7 @@ const launchHarness = require("./packaged-launch.cjs");
 const registry = require("./env-registry.cjs");
 const runtime = require("./python-runtime.cjs");
 const hang = require("./readiness-hang.cjs");
-const { isUnloadedLocalChat } = require("../electron/readiness.cjs");
+const { isUnloadedLocalChat, fakeModelGate, FAKE_CONFIG } = require("../electron/readiness.cjs");
 const kernelBind = require("../electron/kernel-bind.cjs");
 
 /** Parent ceiling when milestones keep advancing. A stall fails sooner. */
@@ -109,9 +110,20 @@ const explicitApp = (() => {
 const log = (m) => console.log(`[FRIDAY] ${m}`);
 const fail = (m) => console.error(`[FRIDAY] ${m}`);
 
+/**
+ * Hosted CI only: the pack gate with FRIDAY_READINESS_FAKE_MODEL=1 answers CHAT from a scripted loopback model, so a
+ * missing answer is a real failure and the tolerance below does not apply. The owner's own PC never sets this.
+ */
+function scriptedChatActive(env = process.env) {
+  return fakeModelGate(
+    { ...env, FRIDAY_READINESS: "1", FRIDAY_READINESS_PACK: packGate ? "1" : "0" },
+    [],
+  );
+}
+
 /** Pack may finish without a loaded LLM; in-app Doctor still fail-closes Chat. */
 function packChatOnlyUnloaded(result) {
-  if (!packGate) return false;
+  if (!packGate || scriptedChatActive()) return false;
   const failed = (result.stages || []).filter((s) => !s.ok);
   return (
     failed.length > 0 && failed.every((s) => s.name === "CHAT" && isUnloadedLocalChat(s.detail))
@@ -207,6 +219,142 @@ function chooseReadinessRoot(options = {}) {
 let FRIDAY_ROOT = "";
 let READINESS_USER_DATA = "";
 let READINESS_PORT = kernelBind.DEFAULT_KERNEL_PORT;
+let scriptedServer = null;
+
+/**
+ * The scripted answer of the loopback model, from the last user turn and the tools the router declared:
+ * a folder-listing task asks for fs.list first and then reports the tool result; every other turn answers OK.
+ */
+function scriptedReply(body) {
+  const messages = Array.isArray(body && body.messages) ? body.messages : [];
+  const last = messages[messages.length - 1] || {};
+  const text = (message) =>
+    typeof (message && message.content) === "string"
+      ? message.content
+      : Array.isArray(message && message.content)
+        ? message.content.map((part) => (part && part.text) || "").join("")
+        : "";
+  const user = text([...messages].reverse().find((message) => message && message.role === "user"));
+  if (last.role === "tool") return { content: `Listed: ${text(last).slice(0, 600)}` };
+  const tools = Array.isArray(body && body.tools) ? body.tools : [];
+  const listing = /list the folder ([A-Za-z0-9._-]+)/.exec(user);
+  const lister = tools.find((tool) =>
+    /^fs[._]list$/i.test(String(tool && tool.function && tool.function.name)),
+  );
+  if (listing && lister) {
+    return {
+      call: {
+        id: "call_scripted_1",
+        name: lister.function.name,
+        arguments: JSON.stringify({ path: listing[1], depth: 1 }),
+      },
+    };
+  }
+  return { content: "OK" };
+}
+
+/** A loopback-only OpenAI-compatible server (chat completions, models, and the requests it saw). Never throws. */
+function startScriptedModelServer(model = "friday-readiness-scripted") {
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    const json = (code, value) => {
+      res.writeHead(code, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(value));
+    };
+    if (req.method === "GET" && req.url === "/__seen") return json(200, { requests: seen });
+    if (req.method === "GET" && /^\/v1\/models\/?$/.test(req.url || "")) {
+      return json(200, { object: "list", data: [{ id: model, object: "model" }] });
+    }
+    if (req.method !== "POST" || !/\/chat\/completions\/?$/.test(req.url || "")) {
+      return json(404, { error: "not found" });
+    }
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => {
+      let body = {};
+      try {
+        body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      } catch {
+        return json(400, { error: "bad json" });
+      }
+      const messages = Array.isArray(body.messages) ? body.messages : [];
+      const lastUser = [...messages]
+        .reverse()
+        .find((message) => message && message.role === "user");
+      seen.push({
+        model: body.model,
+        user: lastUser && typeof lastUser.content === "string" ? lastUser.content : "",
+        tools: Array.isArray(body.tools) ? body.tools.length : 0,
+        lastRole: messages.length ? messages[messages.length - 1].role : "",
+      });
+      const reply = scriptedReply(body);
+      const delta = reply.call
+        ? {
+            role: "assistant",
+            tool_calls: [
+              {
+                index: 0,
+                id: reply.call.id,
+                type: "function",
+                function: { name: reply.call.name, arguments: reply.call.arguments },
+              },
+            ],
+          }
+        : { role: "assistant", content: reply.content };
+      const finish = reply.call ? "tool_calls" : "stop";
+      if (body.stream === false) {
+        const message = reply.call
+          ? {
+              role: "assistant",
+              content: null,
+              tool_calls: delta.tool_calls.map(({ index, ...rest }) => rest),
+            }
+          : { role: "assistant", content: reply.content };
+        return json(200, {
+          id: "scripted",
+          object: "chat.completion",
+          model: body.model,
+          choices: [{ index: 0, message, finish_reason: finish }],
+        });
+      }
+      res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+      const frame = (value) => res.write(`data: ${JSON.stringify(value)}\n\n`);
+      frame({
+        id: "scripted",
+        object: "chat.completion.chunk",
+        model: body.model,
+        choices: [{ index: 0, delta, finish_reason: null }],
+      });
+      frame({
+        id: "scripted",
+        object: "chat.completion.chunk",
+        model: body.model,
+        choices: [{ index: 0, delta: {}, finish_reason: finish }],
+      });
+      res.end("data: [DONE]\n\n");
+    });
+  });
+  return new Promise((resolve) => {
+    // 127.0.0.1 only: the scripted model is never reachable from another machine.
+    server.listen(0, "127.0.0.1", () => {
+      server.unref();
+      resolve({
+        model,
+        endpoint: `http://127.0.0.1:${server.address().port}`,
+        seen,
+        close: () => new Promise((done) => server.close(() => done())),
+      });
+    });
+  });
+}
+
+/** Write the throwaway config the app reads (inside the temp readiness root only). */
+function writeScriptedConfig(root, server) {
+  const file = path.join(root, "runtime", FAKE_CONFIG);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ endpoint: server.endpoint, model: server.model }));
+  return file;
+}
 
 async function bindReadinessIsolation() {
   const useRecorded = process.argv.includes("--use-recorded-root");
@@ -280,6 +428,18 @@ function launch(app, label, { select = true, launchNo = 0 } = {}) {
     };
     if (select) env.FRIDAY_WORKSPACE_ROOT = FRIDAY_ROOT;
     else delete env.FRIDAY_WORKSPACE_ROOT;
+    const scriptedFlags =
+      scriptedChatActive() && scriptedServer
+        ? ["--friday-readiness-pack", "--friday-readiness-fake-model"]
+        : [];
+    if (scriptedFlags.length) {
+      env.FRIDAY_READINESS_PACK = "1";
+      env.FRIDAY_READINESS_FAKE_MODEL = "1";
+    } else {
+      // Never leak the flag into a launch that has no scripted model.
+      delete env.FRIDAY_READINESS_FAKE_MODEL;
+      delete env.FRIDAY_READINESS_PACK;
+    }
     const python = checkoutPython();
     if (python) env.FRIDAY_PYTHON = python;
     // A Windows GUI process can miss the inherited environment. The arguments
@@ -291,6 +451,7 @@ function launch(app, label, { select = true, launchNo = 0 } = {}) {
       `--friday-progress=${progress}`,
       `--user-data-dir=${READINESS_USER_DATA}`,
       `--friday-kernel-port=${READINESS_PORT}`,
+      ...scriptedFlags,
     ];
     if (python) args.push(`--friday-python=${python}`);
     if (select) args.push(`--friday-workspace=${FRIDAY_ROOT}`);
@@ -639,6 +800,13 @@ async function runReadinessHarness() {
   log(`FRIDAY root for this run: ${FRIDAY_ROOT}`);
   log(`readiness userData: ${READINESS_USER_DATA}`);
   log(`readiness kernel port: ${READINESS_PORT}`);
+  if (scriptedChatActive()) {
+    scriptedServer = await startScriptedModelServer();
+    writeScriptedConfig(FRIDAY_ROOT, scriptedServer);
+    log(
+      `scripted chat model: ${scriptedServer.endpoint} (hosted CI pack gate; CHAT fails without its reply)`,
+    );
+  }
   const engine = await ensureLocalChatEngine();
   if (engine.up) {
     log(
@@ -690,7 +858,13 @@ async function runReadinessHarness() {
     log("SKIP  in-app stages — this machine has no desktop session");
   } else {
     for (const s of first.stages) {
-      if (packGate && s.name === "CHAT" && !s.ok && isUnloadedLocalChat(s.detail)) {
+      if (
+        packGate &&
+        !scriptedChatActive() &&
+        s.name === "CHAT" &&
+        !s.ok &&
+        isUnloadedLocalChat(s.detail)
+      ) {
         log("PASS (no answering model loaded - pack continues)");
         stages.push({
           name: "CHAT",
@@ -790,6 +964,7 @@ async function runReadinessHarness() {
     },
   });
   log(`report: ${file}`);
+  if (scriptedServer) await scriptedServer.close();
   if (!ok) {
     fail("readiness FAILED — FRIDAY is not ready on this machine.");
     process.exit(1);
@@ -813,6 +988,10 @@ module.exports = {
   stallMessage,
   restartReportLine,
   ensureLocalChatEngine,
+  scriptedChatActive,
+  scriptedReply,
+  startScriptedModelServer,
+  writeScriptedConfig,
   waitForRelease,
   clearDatabaseSidecars,
   removePartialChromaDownload,

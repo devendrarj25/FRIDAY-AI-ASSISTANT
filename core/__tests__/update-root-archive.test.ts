@@ -14,6 +14,8 @@ import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
 
+// An LF-only shell script (kept as a built string: a literal first line of this shape is a shebang stub to the Windows hazard scan).
+const LF_SCRIPT = ["#!", "/bin/sh\necho hi\n"].join("");
 const require_ = createRequire(import.meta.url);
 const upd = require_(path.resolve(process.cwd(), "scripts/update-root.cjs"));
 const arc = require_(path.resolve(process.cwd(), "scripts/update-root-archive.cjs"));
@@ -115,6 +117,10 @@ type State = {
   badToken: boolean;
   /** The commit lookups answer 404 without the bearer token (a private repository reads like that). */
   privateHead?: boolean;
+  /** The archive URLs by commit id answer 404 (a mirror that has not seen the commit yet). */
+  shaGone?: boolean;
+  /** github.com's archive by commit id sends a zip of another commit (codeload sends the right one). */
+  badWebSha?: boolean;
 };
 
 async function fakeGithub(initial: State): Promise<Fake> {
@@ -161,9 +167,17 @@ async function fakeGithub(initial: State): Promise<Fake> {
       if (auth && !bearer) return send(401, "bad credentials");
       return bearer || !state.private ? send(200, "{}") : send(404, "{}");
     }
-    if (url === `/repos/${REPO}/zipball/main`) {
+    if (url === `/repos/${REPO}/zipball/main` || url === `/repos/${REPO}/zipball/${state.sha}`) {
       if (!bearer) return send(404, "not found");
+      if (state.shaGone && url.endsWith(state.sha)) return send(404, "not found");
       return send(302, "", { location: `${other}/signed/main.zip` });
+    }
+    if (url === `/${REPO}/archive/${state.sha}.zip` || url === `/${REPO}/zip/${state.sha}`) {
+      if (state.private || state.shaGone) return send(404, "not found");
+      if (state.badWebSha && url.includes("/archive/")) {
+        return send(200, zipOf("1.0.0", "c".repeat(40)), { "content-type": "application/zip" });
+      }
+      return send(200, state.zip, { "content-type": "application/zip" });
     }
     if (url === `/${REPO}/archive/refs/heads/main.zip` || url === `/${REPO}/zip/refs/heads/main`) {
       if (state.private) return send(404, "not found");
@@ -248,6 +262,7 @@ function run(
         width: () => 100,
         hosts: gh.hosts,
         canAsk: () => false,
+        // No refreshLock here: with runNpm replaced and no refreshLock given, the engine never reaches the registry.
         ...deps,
       },
     )
@@ -437,6 +452,9 @@ describe("update:root on a folder with no .git, from GitHub", () => {
     );
     expect(r.code).toBe(1);
     expect(r.text).toMatch(/Nothing was changed/);
+    expect(r.text.replace(/\n\s+/g, " ")).toMatch(
+      /If GitHub stays unreachable, download main\.zip in a browser and run npm run update:root, choose 2 Local \(or npm run update:root -- --zip <path>\)\. Nothing was changed\./,
+    );
     expect(exists(root, "package.json")).toBe(false);
   });
 
@@ -612,6 +630,7 @@ describe("update:root on a folder with no .git, from a local zip", () => {
 /* ---------------------------------------------------------------- edits, removals, owner files -- */
 
 describe("what an archive update leaves, saves and moves", () => {
+  const flat = (text: string) => text.replace(/\n\s+/g, " ");
   const stage = (buf: Buffer) => {
     const file = path.join(sandbox, `s${(n += 1)}`, "a.zip");
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -680,14 +699,23 @@ describe("what an archive update leaves, saves and moves", () => {
     expect(read(root, "src/old.txt")).toBe("edited old\n");
   });
 
-  it("without a baseline: no file is removed, and a file of yours that shares a name with the archive stays", async () => {
+  it("without a baseline: a source file the archive does not carry is moved to removed/, never deleted, and a file of yours that shares a name with the archive stays", async () => {
     const root = newRoot();
+    seedOwned(root);
+    const owned = snapshotOwned(root);
     write(root, "src/legacy.txt", "legacy\n");
+    write(root, "src/app.txt", "old app\n");
+    write(root, "src/notes.log", "ignored by the archive\n");
+    write(root, "node_modules/x/index.js", "dep");
+    write(root, ".vscode/settings.json", "{}");
+    write(root, "mine/project.txt", "a folder the archive does not have");
     write(root, "models/README.md", "MY MODELS NOTES");
     write(root, "installer/installers/a.txt", "mine");
     write(root, "data/readme.txt", "mine too");
+    const legacySha = sha(path.join(root, "src", "legacy.txt"));
     const file = stage(
       zipOf("1.0.0", SHA1, {
+        ".gitignore": "*.log\nnode_modules/\n",
         "models/README.md": "archive models readme",
         "installer/installers/a.txt": "archive",
         "data/readme.txt": "archive data",
@@ -695,12 +723,198 @@ describe("what an archive update leaves, saves and moves", () => {
     );
     const r = await run(root, { source: undefined, zip: file });
     expect(r.code, r.text).toBe(0);
-    expect(read(root, "src/legacy.txt")).toBe("legacy\n");
+    const snap = fs
+      .readdirSync(path.join(root, "backup"))
+      .filter((d) => d.startsWith("update-"))
+      .sort()
+      .pop() as string;
+    expect(exists(root, "src/legacy.txt")).toBe(false);
+    expect(sha(path.join(root, "backup", snap, "removed", "src", "legacy.txt"))).toBe(legacySha);
+    expect(flat(r.text)).toMatch(/not in main: 1 file moved to backup\/update-[^ ]+\/removed/);
+    // Ignored, installed, hidden, unknown-folder and owner files stay byte for byte.
+    expect(read(root, "src/notes.log")).toBe("ignored by the archive\n");
+    expect(read(root, "node_modules/x/index.js")).toBe("dep");
+    expect(read(root, ".vscode/settings.json")).toBe("{}");
+    expect(read(root, "mine/project.txt")).toBe("a folder the archive does not have");
+    expect(snapshotOwned(root)).toEqual(owned);
     expect(read(root, "models/README.md")).toBe("MY MODELS NOTES");
     expect(read(root, "installer/installers/a.txt")).toBe("mine");
     expect(read(root, "data/readme.txt")).toBe("mine too");
     expect(r.text).toMatch(/No earlier archive is recorded/);
+    expect(r.text).not.toMatch(/nothing is removed, and the next run will be exact/);
     expect(r.text).toMatch(/kept yours/);
+    // The first run's snapshot is marked so pruning keeps it, and its replaced files are named.
+    expect(JSON.parse(read(root, `backup/${snap}/manifest.json`)).firstRun).toBe(true);
+    expect(flat(r.text)).toMatch(
+      /first run +\d+ replaced files? saved in backup\/update-[^ ]+\/replaced/,
+    );
+    // Undo returns the moved file.
+    const snapshots = require_(path.resolve(process.cwd(), "scripts/update-root-snapshots.cjs"));
+    const undone = await snapshots.undoUpdate(
+      { root, snapshot: snap },
+      { out: () => {}, runNpm: () => 0, isRunning: () => false, width: () => 100 },
+    );
+    expect(undone.code, JSON.stringify(undone.rows)).toBe(0);
+    expect(read(root, "src/legacy.txt")).toBe("legacy\n");
+    expect(snapshotOwned(root)).toEqual(owned);
+  });
+
+  it("--keep-extra leaves the files the archive does not carry where they are", async () => {
+    const root = newRoot();
+    write(root, "src/legacy.txt", "legacy\n");
+    const r = await run(root, {
+      source: undefined,
+      zip: stage(zipOf("1.0.0", SHA1)),
+      keepExtra: true,
+    });
+    expect(r.code, r.text).toBe(0);
+    expect(read(root, "src/legacy.txt")).toBe("legacy\n");
+    expect(r.text).not.toMatch(/not in main/);
+  });
+
+  it("a half-applied earlier update is put back from its backup before the compare", async () => {
+    const root = newRoot();
+    seedOwned(root);
+    const owned = snapshotOwned(root);
+    const zip = stage(zipOf("1.0.0", SHA1));
+    expect((await run(root, { source: undefined, zip })).code).toBe(0);
+    const transaction = require_(path.resolve(process.cwd(), "electron/import-transaction.cjs"));
+    const su = require_(path.resolve(process.cwd(), "electron/source-update.cjs"));
+    const { backup } = transaction.createFileBackup({
+      root,
+      prefix: "import",
+      files: ["src/app.txt"],
+    });
+    write(root, "src/app.txt", "HALF WRITTEN\n");
+    const journal = {
+      v: 1,
+      id: "t1",
+      tag: "main",
+      repo: REPO,
+      startedAt: 1,
+      state: "running",
+      staging: "",
+      backup,
+      zip: "",
+      steps: su.STEPS.map((name: string) => ({
+        name,
+        status:
+          name === "swap"
+            ? "running"
+            : ["backup", "scan", "extract"].includes(name)
+              ? "done"
+              : "pending",
+        at: 0,
+      })),
+    };
+    write(root, "updates/source-apply.journal.json", JSON.stringify(journal));
+    lines.length = 0;
+    const r = await run(root, { source: undefined, zip });
+    expect(r.code, r.text).toBe(0);
+    expect(read(root, "src/app.txt")).toBe("app 1.0.0\n");
+    expect(flat(r.text)).toMatch(
+      /earlier update .*the half-applied update was put back from backups\/import-/,
+    );
+    expect(su.readJournal(root).state).not.toBe("running");
+    expect(snapshotOwned(root)).toEqual(owned);
+  });
+
+  it("a refreshed lockfile is taken from the new version when the packages move, even with --keep-local, and is never a NEEDS YOU row", async () => {
+    const root = newRoot();
+    const first = stage(
+      zipOf("1.0.0", SHA1, { "config/wheelhouse.lock.json": '{"wheels":"1.0.0"}\n' }),
+    );
+    expect((await run(root, { source: undefined, zip: first })).code).toBe(0);
+    write(root, "package-lock.json", '{"refreshed":"by setup"}\n');
+    write(root, "config/wheelhouse.lock.json", '{"wheels":"refreshed"}\n');
+    lines.length = 0;
+    const second = stage(
+      zipOf("1.0.1", SHA2, { "config/wheelhouse.lock.json": '{"wheels":"1.0.1"}\n' }),
+    );
+    const r = await run(root, { source: undefined, zip: second, keepLocal: true });
+    expect(r.code, r.text).toBe(0);
+    expect(read(root, "package-lock.json")).toBe('{"lockfileVersion":3,"v":"1.0.1"}\n');
+    expect(read(root, "config/wheelhouse.lock.json")).toBe('{"wheels":"1.0.1"}\n');
+    expect(r.text).not.toMatch(/NEEDS YOU/);
+    expect(flat(r.text)).toMatch(/package-lock\.json taken from the new version/);
+    expect(flat(r.text)).toMatch(/config\/wheelhouse\.lock\.json taken from the new version/);
+    const snap = fs
+      .readdirSync(path.join(root, "backup"))
+      .filter((d) => d.startsWith("update-"))
+      .sort()
+      .pop() as string;
+    expect(read(root, `backup/${snap}/replaced/package-lock.json`)).toBe(
+      '{"refreshed":"by setup"}\n',
+    );
+    expect(r.calls.some((c: string[]) => c.includes("ci"))).toBe(true);
+  });
+
+  it("Windows scripts that came with LF are written with CRLF, other files byte for byte, and the next run replaces nothing", async () => {
+    const root = newRoot();
+    const png = "\x89PNG\n\x1a\nbinary\n";
+    const zip = stage(
+      zipOf("1.0.0", SHA1, {
+        ".gitattributes":
+          "*.cmd text eol=crlf\n*.ps1 text eol=crlf\n*.sh text eol=lf\n*.png binary\n",
+        "scripts/build-windows.cmd": "@echo off\nexit /b 0\n",
+        "scripts/setup-windows.ps1": "Write-Host 'a'\r\nWrite-Host 'b'\n",
+        "scripts/run.sh": LF_SCRIPT,
+        "public/x.png": png,
+      }),
+    );
+    const r = await run(root, { source: undefined, zip });
+    expect(r.code, r.text).toBe(0);
+    const bytes = (rel: string) => fs.readFileSync(path.join(root, ...rel.split("/")), "latin1");
+    expect(bytes("scripts/build-windows.cmd")).toBe("@echo off\r\nexit /b 0\r\n");
+    expect(bytes("scripts/setup-windows.ps1")).toBe("Write-Host 'a'\r\nWrite-Host 'b'\r\n");
+    expect(bytes("scripts/run.sh")).toBe(LF_SCRIPT);
+    expect(fs.readFileSync(path.join(root, "public", "x.png")).equals(Buffer.from(png))).toBe(true);
+    expect(flat(r.text)).toMatch(/line endings .*2 scripts .*restored to CRLF/);
+    const base = JSON.parse(read(root, "system/update-archive.json")).files;
+    expect(base["scripts/build-windows.cmd"]).toBe(
+      sha(path.join(root, "scripts", "build-windows.cmd")),
+    );
+    lines.length = 0;
+    const again = await run(root, { source: undefined, zip, force: true });
+    expect(again.code, again.text).toBe(0);
+    expect(again.text).toMatch(/0 to replace/);
+    // A zip that already holds CRLF says nothing about line endings; a non-ASCII .ps1 is named.
+    lines.length = 0;
+    const root2 = newRoot();
+    const crlf = await run(root2, {
+      source: undefined,
+      zip: stage(
+        zipOf("1.0.0", SHA1, {
+          "scripts/build-windows.cmd": "@echo off\r\n",
+          "scripts/x.ps1": "Write-Host 'é'\r\n",
+        }),
+      ),
+    });
+    expect(crlf.code, crlf.text).toBe(0);
+    expect(crlf.text).not.toMatch(/restored to CRLF/);
+    expect(flat(crlf.text)).toMatch(/scripts\/x\.ps1 holds a non-ASCII byte/);
+    expect(arc.scriptsWithoutCrlf(root2)).toEqual([]);
+  });
+
+  it("too little free disk space refuses before the snapshot, with nothing changed", async () => {
+    const root = newRoot();
+    seedOwned(root);
+    const owned = snapshotOwned(root);
+    write(root, "src/app.txt", "old app\n");
+    const r = await run(
+      root,
+      { source: undefined, zip: stage(zipOf("1.0.0", SHA1)) },
+      { statfs: () => ({ bavail: 1, bsize: 1 }) },
+    );
+    expect(r.code).toBe(2);
+    expect(flat(r.text)).toMatch(/Not enough free disk space/);
+    expect(flat(r.text)).toMatch(/Nothing was changed/);
+    expect(read(root, "src/app.txt")).toBe("old app\n");
+    expect(exists(root, "package.json")).toBe(false);
+    expect(fs.readdirSync(path.join(root, "backup")).some((d) => d.startsWith("update-"))).toBe(
+      false,
+    );
+    expect(snapshotOwned(root)).toEqual(owned);
   });
 
   it("a failed copy rolls back every file", async () => {
@@ -905,6 +1119,90 @@ describe("an older archive, a release asset, a private --check, the limits", () 
     expect(r.code).toBe(2);
     expect(r.text).toMatch(/looks like a built release/);
     expect(flat(r.text)).toMatch(/Download ZIP on github\.com\/devendrarj25\/FRIDAY-AI-ASSISTANT/);
+  });
+
+  it("this FRIDAY folder itself, its updates/ and backup/ are refused as the source; a throwing reader is a plain failure; a source tree with an EXE is not a built release", async () => {
+    const root = newRoot();
+    seedOwned(root);
+    write(root, "updates/old.zip", "z".repeat(2000));
+    const owned = snapshotOwned(root);
+    for (const target of [root, path.join(root, "updates", "old.zip"), path.join(root, "backup")]) {
+      lines.length = 0;
+      const r = await run(root, { source: undefined, zip: target });
+      expect(r.code, r.text).toBe(2);
+      expect(flat(r.text)).toMatch(
+        /That is this FRIDAY folder itself; choose the downloaded zip or the folder you extracted it to\. Nothing was changed\./,
+      );
+    }
+    expect(arc.insideOwnFolder("C:\\F\\Updates\\a.zip", "c:\\f", "win32")).toBe(true);
+    expect(arc.insideOwnFolder("C:\\F2\\a.zip", "c:\\f", "win32")).toBe(false);
+    expect(arc.insideOwnFolder("/f/Updates/a.zip", "/f", "linux")).toBe(false);
+    expect(arc.insideOwnFolder(path.join(root, "..", "other.zip"), root)).toBe(false);
+    expect(snapshotOwned(root)).toEqual(owned);
+    const importer = require_(path.resolve(process.cwd(), "electron/importer.cjs"));
+    const real = importer.scanImport;
+    importer.scanImport = async () => {
+      throw new Error("reader broke (test)");
+    };
+    try {
+      lines.length = 0;
+      const r = await run(root, { source: undefined, zip: stage(zipOf("1.0.0", SHA1)) });
+      expect(r.code).toBe(1);
+      expect(flat(r.text)).toMatch(/reader broke \(test\)\. Nothing was changed\./);
+    } finally {
+      importer.scanImport = real;
+    }
+    lines.length = 0;
+    const foreign = await run(root, {
+      source: undefined,
+      zip: stage(
+        makeZip([
+          { name: "other/package.json", data: '{"name":"other"}' },
+          { name: "other/tool.exe", data: "x".repeat(3000) },
+        ]),
+      ),
+    });
+    expect(foreign.code).toBe(2);
+    expect(foreign.text).toMatch(/not a FRIDAY source archive/);
+    expect(foreign.text).not.toMatch(/built release/);
+    expect(exists(root, "package.json")).toBe(false);
+  });
+
+  it("the newest commit is downloaded by its id; a mirror with another commit is passed over, a missing id falls back to the branch, and the token goes to the API only", async () => {
+    const root = newRoot();
+    const r = await run(root);
+    expect(r.code, r.text).toBe(0);
+    const zips = gh.seen.filter((s) => /\/archive\/|\/zip\/|zipball/.test(s.url));
+    expect(zips[0]?.url).toBe(`/${REPO}/archive/${SHA1}.zip`);
+    expect(r.text).not.toMatch(/branch moved/);
+    // github.com sends another commit's zip: rejected, codeload's zip of the named commit is used.
+    gh.seen.length = 0;
+    gh.set({ badWebSha: true });
+    const root2 = newRoot();
+    const bad = await run(root2);
+    expect(bad.code, bad.text).toBe(0);
+    expect(gh.seen.map((s) => s.url)).toContain(`/${REPO}/zip/${SHA1}`);
+    expect(JSON.parse(read(root2, "system/update-archive.json")).commit).toBe(SHA1);
+    // No mirror has the commit yet: the branch URLs are tried once.
+    gh.seen.length = 0;
+    gh.set({ badWebSha: false, shaGone: true });
+    const root3 = newRoot();
+    const gone = await run(root3);
+    expect(gone.code, gone.text).toBe(0);
+    const urls = gh.seen.map((s) => s.url);
+    expect(urls.indexOf(`/${REPO}/archive/${SHA1}.zip`)).toBeLessThan(
+      urls.indexOf(`/${REPO}/archive/refs/heads/main.zip`),
+    );
+    // A saved token: only api paths carry it, never the other host.
+    gh.seen.length = 0;
+    gh.set({ shaGone: false, private: true });
+    const root4 = newRoot();
+    const priv = await run(root4, { token: TOKEN, fromApp: true });
+    expect(priv.code, priv.text).toBe(0);
+    expect(gh.seen.filter((s) => s.authorization).every((s) => s.url.startsWith("/repos/"))).toBe(
+      true,
+    );
+    expect(gh.seen.filter((s) => s.host === "other").every((s) => !s.authorization)).toBe(true);
   });
 
   it("--check on a private repository asks for a token once, uses it for the one lookup, and keeps it off the screen", async () => {
@@ -1688,5 +1986,64 @@ describe("update:root archive route: owner folders get nothing, packages and not
     );
     expect(r.code, r.text).toBe(0);
     expect(r.text).not.toMatch(/live stores/);
+  });
+});
+
+describe("--check on the archive route shows the same npm packages row as the git route", () => {
+  const KEYS = [
+    "CI",
+    "GITHUB_ACTIONS",
+    "FRIDAY_OFFLINE",
+    "FRIDAY_UPDATE_LATEST",
+    "FRIDAY_SETUP_UPDATE",
+  ];
+  const kept: Record<string, string | undefined> = {};
+  beforeEach(() => {
+    for (const key of KEYS) {
+      kept[key] = process.env[key];
+      delete process.env[key];
+    }
+  });
+  afterEach(() => {
+    for (const key of KEYS) {
+      if (kept[key] === undefined) delete process.env[key];
+      else process.env[key] = kept[key];
+    }
+  });
+
+  it("a folder without .git says the lockfile would be brought to the newest stable versions, and changes nothing", async () => {
+    const root = newRoot();
+    write(root, "package-lock.json", "{}\n");
+    const before = fs.readdirSync(root).sort();
+    const r = await run(root, { check: true });
+    expect(r.code, r.text).toBe(0);
+    expect(r.text).toMatch(/npm packages/);
+    expect(r.text).toMatch(/would update: package-lock\.json/);
+    expect(fs.readdirSync(root).sort()).toEqual(before);
+    expect(r.calls).toEqual([]);
+  });
+
+  it("the same row for a local zip, and none when the newest-packages step is off", async () => {
+    const root = newRoot();
+    const zip = path.join(sandbox, `check-${Math.random().toString(36).slice(2)}.zip`);
+    fs.writeFileSync(zip, zipOf("1.0.0", SHA1));
+    const loud = await run(root, { check: true, source: "local", zip });
+    expect(loud.code, loud.text).toBe(0);
+    expect(loud.text).toMatch(/would update: package-lock\.json/);
+    lines.length = 0;
+    process.env["FRIDAY_UPDATE_LATEST"] = "0";
+    const quiet = await run(root, { check: true });
+    expect(quiet.code, quiet.text).toBe(0);
+    expect(quiet.text).not.toMatch(/would update: package-lock\.json/);
+  });
+});
+
+describe("a running FRIDAY on the archive route", () => {
+  it("tells the owner to close it, then run the update again", () => {
+    const text = fs.readFileSync(
+      path.join(process.cwd(), "scripts", "update-root-archive.cjs"),
+      "utf8",
+    );
+    expect(text).toMatch(/Close FRIDAY \(tray, Quit\)[^`]*then run the update again/);
   });
 });

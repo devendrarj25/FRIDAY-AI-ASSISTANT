@@ -76,3 +76,58 @@ export async function settle(times = 3): Promise<void> {
 export function byLabel(root: ParentNode, label: string): HTMLElement | null {
   return root.querySelector<HTMLElement>(`[aria-label="${label}"]`);
 }
+
+/** The four states a page is shown in without a real desktop: its calls never answer, answer nothing, fail, or there is no bridge. */
+export type BridgeState = "loading" | "empty" | "error" | "offline";
+
+export const BRIDGE_FAILURE = "stub failure";
+
+/** Any call on any depth of `window.friday` answers for the state; `on*` subscriptions return a no-op unsubscribe. */
+function bridgeNode(state: Exclude<BridgeState, "offline">, name: string): unknown {
+  const answer = () => {
+    if (state === "loading") return new Promise(() => undefined);
+    if (state === "empty") return Promise.resolve(null);
+    return Promise.reject(new Error(BRIDGE_FAILURE));
+  };
+  return new Proxy(function stub() {}, {
+    apply: () => (/^on[A-Z]/.test(name) ? () => undefined : answer()),
+    get: (_target, key) => (typeof key === "string" ? bridgeNode(state, key) : undefined),
+  });
+}
+
+/** Puts a stubbed preload API on `window.friday` for the state, or removes it for "offline". Undo with `clearBridge`. */
+export function stubBridge(state: BridgeState): void {
+  const holder = window as unknown as { friday?: unknown };
+  if (state === "offline") {
+    holder.friday = undefined;
+    return;
+  }
+  holder.friday = new Proxy(
+    {},
+    {
+      get: (_target, key) =>
+        typeof key === "string"
+          ? /^on[A-Z]/.test(key)
+            ? () => () => undefined
+            : bridgeNode(state, key)
+          : undefined,
+      has: () => true,
+    },
+  );
+}
+
+export function clearBridge(): void {
+  delete (window as unknown as { friday?: unknown }).friday;
+}
+
+/** Every place a control can carry its name: its text, aria-label, title and placeholder. */
+export function visibleNames(root: ParentNode): string {
+  const names: string[] = [root.textContent ?? ""];
+  for (const el of Array.from(root.querySelectorAll("[aria-label],[title],[placeholder]"))) {
+    for (const attr of ["aria-label", "title", "placeholder"]) {
+      const value = el.getAttribute(attr);
+      if (value) names.push(value);
+    }
+  }
+  return names.join("\u0001");
+}

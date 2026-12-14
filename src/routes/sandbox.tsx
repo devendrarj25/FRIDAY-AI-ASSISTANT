@@ -147,9 +147,14 @@ function SandboxPage() {
   useEffect(
     () =>
       deferEffect(() => {
-        void refresh();
-        void detectRuntime().then(setRuntime);
-        void listEngines().then(setEngines);
+        // A failed read leaves the page as it is: each action below shows its own result.
+        refresh().catch(() => undefined);
+        detectRuntime()
+          .then(setRuntime)
+          .catch(() => undefined);
+        listEngines()
+          .then(setEngines)
+          .catch(() => undefined);
       }),
     [refresh],
   );

@@ -287,6 +287,28 @@ describe("recoverSourceApply", () => {
       pending: true,
     });
   });
+
+  it("while another process holds the update lock the journal is pending and nothing is rolled back", () => {
+    const shared = require_(path.join(base, "electron/update-record.cjs"));
+    journal({ download: "done", backup: "done", swap: "running" }, { backup: "b1" });
+    const calls: string[] = [];
+    const rollbackImport = ({ backup }: any) => (calls.push(backup), { ok: true });
+    const lock = shared.acquireUpdateLock(root, "update-root");
+    try {
+      expect(lock.ok).toBe(true);
+      expect(su.recoverSourceApply({ root, importer: { rollbackImport } })).toEqual({
+        pending: true,
+      });
+      expect(calls).toEqual([]);
+      expect(su.readJournal(root).state).toBe("running");
+    } finally {
+      lock.release();
+    }
+    // the lock is gone (the run ended or died): the same journal is now recovered as before
+    const out = su.recoverSourceApply({ root, importer: { rollbackImport } });
+    expect(out.recovered).toBe("rolled-back");
+    expect(calls).toEqual(["b1"]);
+  });
 });
 
 describe("auditTree and dependency changes", () => {
@@ -300,6 +322,28 @@ describe("auditTree and dependency changes", () => {
     fs.rmSync(path.join(dir, "link"));
     expect(su.auditTree(dir, { maxEntries: 0 }).ok).toBe(false);
     expect(su.auditTree(dir, { maxMemberBytes: 0 }).problem).toMatch(/cap/);
+  });
+
+  it("refuses names a Windows disk cannot hold and two names that differ only in case", () => {
+    const dir = path.join(work, "names");
+    const tree = (...files: string[]) => {
+      fs.rmSync(dir, { recursive: true, force: true });
+      for (const file of files) {
+        fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+        fs.writeFileSync(path.join(dir, file), "x");
+      }
+      return su.auditTree(dir);
+    };
+    const real = tree("top/.github/ci.yml", "top/.editorconfig", "top/a b/c d.txt", "top/[id].tsx");
+    expect(real.ok).toBe(true);
+    expect(tree("top/A.txt", "top/a.TXT").problem).toMatch(/^unsafe archive entry/);
+    expect(tree("top/Src/a.txt", "top/src/b.txt").problem).toMatch(/^unsafe archive entry/);
+    expect(tree("top/f.txt:stream").problem).toMatch(/^unsafe archive entry: .*f\.txt:stream/);
+    expect(tree("top/dir./f.txt").problem).toMatch(/^unsafe archive entry/);
+    expect(tree("top/f.txt ").problem).toMatch(/^unsafe archive entry/);
+    expect(tree("top/we?ird.txt").problem).toMatch(/^unsafe archive entry/);
+    expect(tree("top/co\u0001n.txt").problem).toMatch(/^unsafe archive entry/);
+    expect(tree("top/NUL.txt").problem).toMatch(/^unsafe archive entry/);
   });
 
   it("compares by content, not by name", () => {

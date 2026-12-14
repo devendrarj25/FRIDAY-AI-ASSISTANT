@@ -54,12 +54,15 @@ export function useServiceHealth(): { supported: boolean; health: ServiceHealth 
       if (active && value) setHealth(value);
     };
     const off = api.onSystemHealth(apply);
-    void api.subscribeSystemHealth?.().then(apply);
+    api
+      .subscribeSystemHealth?.()
+      .then(apply)
+      .catch(() => undefined);
 
     return () => {
       active = false;
       off?.();
-      void api.unsubscribeSystemHealth?.();
+      api.unsubscribeSystemHealth?.().catch(() => undefined);
     };
   }, []);
 

@@ -454,6 +454,101 @@ describe("build info and the stale-build check", () => {
     expect(nogit).toMatchObject({ commit: "", dirty: false, buildId: "nogit-20261211T000000Z" });
   });
 
+  it("a folder with no .git names the commit of its downloaded archive (record first, then the baseline)", () => {
+    const sha = "0123456789abcdef0123456789abcdef01234567";
+    const other = "fedcba9876543210fedcba9876543210fedcba98";
+    const at = () => new Date("2026-12-11T00:00:00Z");
+    const baselineOnly = folder();
+    fs.mkdirSync(path.join(baselineOnly, "system"));
+    fs.writeFileSync(
+      path.join(baselineOnly, "system", "update-archive.json"),
+      JSON.stringify({ commit: sha, branch: "main", at: "x", files: { "a.txt": "00" } }),
+    );
+    expect(fs.existsSync(path.join(baselineOnly, "system", "update-record.json"))).toBe(false);
+    const fromBaseline = updateGit.makeBuildInfo({ root: baselineOnly, now: at });
+    expect(fromBaseline).toMatchObject({
+      commit: sha,
+      branch: "main",
+      source: "archive",
+      buildId: `${sha.slice(0, 12)}-20261211T000000Z`,
+    });
+    // The record survives a nogit build that overwrote it with an empty commit: the baseline still names the archive.
+    rec.recordUpdate(baselineOnly, { updatedBy: "build", sourceCommit: "", branch: "" });
+    expect(updateGit.makeBuildInfo({ root: baselineOnly, now: at })).toMatchObject({
+      commit: sha,
+      source: "archive",
+    });
+    // The record wins when both name a commit.
+    rec.recordUpdate(baselineOnly, {
+      updatedBy: "update-root",
+      sourceCommit: other,
+      branch: "dev",
+    });
+    expect(updateGit.makeBuildInfo({ root: baselineOnly, now: at })).toMatchObject({
+      commit: other,
+      branch: "dev",
+      source: "archive",
+    });
+    // A git checkout is measured with git and carries no archive marker.
+    expect(updateGit.makeBuildInfo({ root: checkout() })).not.toHaveProperty("source");
+  });
+
+  it("an unreadable or malformed baseline and no record stay nogit", () => {
+    const at = () => new Date("2026-12-11T00:00:00Z");
+    const dir = folder();
+    expect(updateGit.makeBuildInfo({ root: dir, now: at })).toMatchObject({
+      commit: "",
+      buildId: "nogit-20261211T000000Z",
+    });
+    expect(updateGit.makeBuildInfo({ root: dir, now: at })).not.toHaveProperty("source");
+    fs.mkdirSync(path.join(dir, "system"));
+    const file = path.join(dir, "system", "update-archive.json");
+    for (const body of [
+      "{ not json",
+      JSON.stringify({ commit: "main", branch: "main" }),
+      JSON.stringify({ commit: "g".repeat(40) }),
+      JSON.stringify(["x"]),
+    ]) {
+      fs.writeFileSync(file, body);
+      const info = updateGit.makeBuildInfo({ root: dir, now: at });
+      expect(info.commit).toBe("");
+      expect(info.buildId).toBe("nogit-20261211T000000Z");
+    }
+  });
+
+  it("build-info.json records which packages it shipped: lock hash, Electron, when checked and by whom", () => {
+    const dir = folder();
+    const lock = JSON.stringify({ packages: { "node_modules/electron": { version: "45.7.0" } } });
+    fs.writeFileSync(path.join(dir, "package-lock.json"), lock);
+    fs.mkdirSync(path.join(dir, "runtime"));
+    fs.writeFileSync(
+      path.join(dir, "runtime", "setup-ledger.json"),
+      JSON.stringify({
+        schema: 1,
+        items: {
+          "npm-direct-deps": {
+            checkedAt: "2026-12-14T00:00:00.000Z",
+            by: "update",
+            state: "verified",
+          },
+        },
+      }),
+    );
+    const info = updateGit.makeBuildInfo({ root: dir, version: "1" });
+    expect(info.packages.lockSha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(info.packages.lockSha256).toBe(
+      require_("node:crypto").createHash("sha256").update(lock).digest("hex"),
+    );
+    expect(info.packages).toMatchObject({
+      electron: "45.7.0",
+      newestChecked: "2026-12-14T00:00:00.000Z",
+      by: "update",
+    });
+    // Nothing readable: the keys are there, empty, and the build info still stands.
+    const bare = updateGit.makeBuildInfo({ root: folder(), version: "1" });
+    expect(bare.packages).toEqual({ lockSha256: "", electron: "", newestChecked: "", by: "" });
+  });
+
   it("the build writes both copies, the installer hash only on the outer one, and the record", () => {
     const dir = checkout();
     fs.mkdirSync(path.join(dir, "resources"));

@@ -32,7 +32,11 @@ const summary = require_(path.resolve(__dirname, "../../scripts/vitest-failure-s
     env: NodeJS.ProcessEnv,
     fetchImpl: undefined,
     io: { log: (line: string) => void; error: (line: string) => void },
-  ) => Promise<{ text: string; upload: { reason: string } }>;
+  ) => Promise<{
+    text: string;
+    upload: { reason: string };
+    osDependent: { both: string[]; onlyFirst: string[]; onlySecond: string[] } | null;
+  }>;
 };
 
 describe("hosted failure summary", () => {
@@ -165,6 +169,95 @@ describe("hosted failure summary", () => {
     );
     expect(unpacked.status, unpacked.stderr).toBe(0);
     expect(unpacked.stdout).toContain('{"a":1}');
+    removeTemp(dir);
+  });
+});
+
+describe("failure summary shard outputs", () => {
+  const fail = (file: string, ...titles: string[]) => ({
+    name: file,
+    assertionResults: titles.map((title) => ({
+      status: "failed",
+      title,
+      fullName: `${file} ${title}`,
+      failureMessages: [`AssertionError: expected ${title}`],
+    })),
+  });
+  const write = (dir: string, name: string, results: unknown[]) => {
+    const file = path.join(dir, name);
+    writeFileSync(file, JSON.stringify({ testResults: results }));
+    return file;
+  };
+  const run = async (argv: string[], env: NodeJS.ProcessEnv = {}) => {
+    const lines: string[] = [];
+    const out = await summary.report(argv, env, undefined, {
+      log: (line) => lines.push(line),
+      error: (line) => lines.push(line),
+    });
+    return { out, lines };
+  };
+
+  it("writes the top N failing names under the key it is given, one key per shard", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "friday-summary-out-"));
+    const github = path.join(dir, "github-output");
+    const one = write(dir, "one.json", [fail("a.test.ts", "first", "second", "third")]);
+    const two = write(dir, "two.json", [fail("b.test.ts", "only")]);
+    await run([one, "--top", "2", "--github-output", "--key", "failures_1"], {
+      GITHUB_OUTPUT: github,
+    });
+    await run([two, "--top", "2", "--github-output", "--key", "failures_2"], {
+      GITHUB_OUTPUT: github,
+    });
+    const text = readFileSync(github, "utf8");
+    expect(text).toContain("failures_1=a.test.ts first | a.test.ts second\n");
+    expect(text).not.toContain("third");
+    expect(text).toContain("failures_2=b.test.ts only\n");
+    removeTemp(dir);
+  });
+
+  it("writes an empty value when nothing failed and keeps the default output", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "friday-summary-empty-"));
+    const github = path.join(dir, "github-output");
+    const clean = write(dir, "clean.json", [{ name: "c.test.ts", assertionResults: [] }]);
+    const { out, lines } = await run([clean, "--github-output", "--key", "failures_3"], {
+      GITHUB_OUTPUT: github,
+    });
+    expect(readFileSync(github, "utf8")).toBe("failures_3=\n");
+    expect(out.text).toContain("No failed Vitest assertion");
+    const plain = await run([clean]);
+    expect(plain.out.text).toBe(out.text);
+    expect(plain.lines.some((line) => line.startsWith("failures_"))).toBe(false);
+    expect(lines.length).toBeGreaterThan(0);
+    removeTemp(dir);
+  });
+
+  it("never lets a test name inject a second output line or print a secret", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "friday-summary-inject-"));
+    const github = path.join(dir, "github-output");
+    const evil = write(dir, "evil.json", [fail("e.test.ts", "x\nother=pwned ghp_abcdefghijk1234")]);
+    await run([evil, "--github-output", "--key", "failures_4"], { GITHUB_OUTPUT: github });
+    const text = readFileSync(github, "utf8");
+    expect(text.trim().split("\n")).toHaveLength(1);
+    expect(text).not.toContain("ghp_");
+    removeTemp(dir);
+  });
+
+  it("says whether a failure depends on the operating system when two reports are passed", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "friday-summary-os-"));
+    const linux = write(dir, "linux.json", [
+      fail("same.test.ts", "both"),
+      fail("l.test.ts", "lin"),
+    ]);
+    const win = write(dir, "win.json", [fail("same.test.ts", "both"), fail("w.test.ts", "win")]);
+    const { out } = await run([linux, win]);
+    expect(out.osDependent).toEqual({
+      both: ["same.test.ts both"],
+      onlyFirst: ["l.test.ts lin"],
+      onlySecond: ["w.test.ts win"],
+    });
+    expect(out.text).toContain("OS-dependent");
+    const single = await run([linux]);
+    expect(single.out.osDependent).toBeNull();
     removeTemp(dir);
   });
 });

@@ -79,8 +79,16 @@ updates:
       - dependency-name: elkjs
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
 
+  # "/" covers .github/workflows; a composite action's own steps are only read from its folder, so each one is listed
+  # (core/__tests__/project-governance.test.ts compares this list with the folders of .github/actions). Directory globs
+  # are not relied on: their support for this ecosystem is unconfirmed.
   - package-ecosystem: github-actions
-    directory: "/"
+    directories:
+      - "/"
+      - "/.github/actions/checkout"
+      - "/.github/actions/friday-build"
+      - "/.github/actions/friday-node"
+      - "/.github/actions/python"
     schedule:
       interval: daily
     open-pull-requests-limit: 2

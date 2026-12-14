@@ -99,6 +99,8 @@ function LogsPage() {
         setFiles(listed.files);
         setFileDir(listed.dir ?? "");
       }
+    } catch {
+      // The stream keeps what it has and the next pull or live line fills it.
     } finally {
       setBusy(false);
     }

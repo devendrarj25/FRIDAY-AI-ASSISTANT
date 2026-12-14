@@ -130,6 +130,7 @@ function parseArgs(argv) {
     commit: "",
     releaseType: "",
     strict: false,
+    installerSmokeElsewhere: false,
   };
   const args = argv.slice(2);
   for (let i = 0; i < args.length; i += 1) {
@@ -137,6 +138,7 @@ function parseArgs(argv) {
     if (arg === "--plan") options.planOnly = true;
     else if (arg === "--offline") options.offline = true;
     else if (arg === "--strict") options.strict = true;
+    else if (arg === "--installer-smoke-elsewhere") options.installerSmokeElsewhere = true;
     else if (arg === "--publish") options.publish = true;
     else if (arg === "--channel") options.channel = String(args[++i] || "");
     else if (arg === "--version") options.version = String(args[++i] || "");
@@ -477,13 +479,25 @@ function writeBuildInfoBefore({ root = ROOT, version } = {}) {
 /**
  * The build honours system/update.lock: while another update holds the lock (npm run update:root, the app's update, a
  * hand-over to Setup) the build would read a folder that is being replaced, so it stops before it starts. The build an
- * update itself runs (update:root:build) is told its holder through FRIDAY_UPDATE_LOCK_PID and goes on.
+ * update itself runs (update:root:build) is told its holder through FRIDAY_UPDATE_LOCK_PID and goes on. A journal still
+ * `running` with no live lock (an interrupted update) refuses too, with the command that finishes it.
  * Returns { ok:true } or { ok:false, message }.
  */
 function updateLockGate(root = ROOT, env = process.env) {
   try {
     const status = require("../electron/update-record.cjs").lockStatus(root);
-    if (!status.held) return { ok: true };
+    if (!status.held) {
+      // No live lock, but an update that began applying files and never finished (a power cut, a closed window, a dead
+      // process) leaves its journal `running`: the folder may hold half old and half new files, so it is not built.
+      const journal = require("../electron/source-update.cjs").readJournal(root);
+      if (journal && journal.state === "running")
+        return {
+          ok: false,
+          message:
+            "An earlier update stopped in the middle (power cut or closed window). Run npm run update:root again (it puts it back or finishes it), then build. Nothing was changed.",
+        };
+      return { ok: true };
+    }
     if (status.pid && String(status.pid) === String(env.FRIDAY_UPDATE_LOCK_PID || "")) {
       return { ok: true };
     }
@@ -1111,6 +1125,21 @@ function readinessSkip(options, env = process.env) {
  * the owner's own PC builds the installer and leaves installing it to the owner. `FRIDAY_BUILD_INSTALLER_SMOKE=1`
  * runs it anyway.
  */
+/**
+ * PR Validation runs the installer lifecycle in its own job (lifecycle-windows, beside the pack), so the pack job
+ * passes --installer-smoke-elsewhere and its build accounts the smoke as run there: the detail says so, and the
+ * strict build reports READY instead of PARTIAL. Only a CI caller may hand the smoke elsewhere. A local build (cmd,
+ * npm) ignores the flag, so it can never claim a smoke it did not run: it keeps its own skip rule, and under --strict
+ * that skip fails the build before the FRIDAY BUILD READY table.
+ */
+function installerSmokeElsewhere(options, env = process.env) {
+  if (!options || !options.installerSmokeElsewhere) return "";
+  if (options.caller !== "pr-validation") return "";
+  // Only inside GitHub Actions, where the lifecycle job really exists: a PC that copies the CI flags still runs its smoke.
+  if (String((env && env.GITHUB_ACTIONS) || "") !== "true") return "";
+  return "run elsewhere: the installer lifecycle (install, boot, reinstall, silent update while running, keep-uninstall) runs in the lifecycle-windows job of PR Validation on an installer built from the same commit";
+}
+
 function installerSmokeSkip(options, env = process.env) {
   const local = options && (options.caller === "cmd" || options.caller === "npm");
   if (!local || String(env.FRIDAY_BUILD_INSTALLER_SMOKE ?? "").trim() === "1") return "";
@@ -2044,6 +2073,11 @@ function prepareEnvironment(
     }
     if (skipped.setup && skipped.doctor) {
       runNode("scripts/check-engines.cjs", [], root);
+      // The ready road skips setup, so the lockfile lag is still reported here: read-only, never written, cached six hours.
+      if (local)
+        runNode("scripts/npm-newest.cjs", [], root, {
+          childEnv: { ...env, FRIDAY_LOCK_READONLY: "1" },
+        });
       return "environment ready; setup and doctor not repeated (readiness recorded on this PC)";
     }
     if (finished("setup") && finished("doctor")) {
@@ -2371,6 +2405,8 @@ function runPhase(phase, options, root) {
     return detail;
   }
   if (phase === "installer-smoke") {
+    const elsewhere = installerSmokeElsewhere(options);
+    if (elsewhere && options.targets.includes("nsis")) return elsewhere;
     if (process.platform !== "win32" || !options.targets.includes("nsis")) {
       return "not run: the installer check runs on Windows when an NSIS target was packaged";
     }
@@ -2644,6 +2680,8 @@ async function runPipeline(options, root = ROOT) {
  */
 function buildIdText(info) {
   const commit = String(info.commit || "").slice(0, 7);
+  if (commit && info.source === "archive")
+    return `Build id ${info.buildId} from commit ${commit}${info.branch ? ` of ${info.branch}` : ""} (the downloaded archive of this folder)`;
   if (commit) return `Build id ${info.buildId} from commit ${commit}`;
   return `Build id ${info.buildId}; this folder is not a Git checkout, so the build names no commit. Settings > Updates > Update the folder brings it up to date from the repository archive.`;
 }
@@ -3111,7 +3149,7 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
           "Install",
           "close FRIDAY if it runs, then run",
           where("Setup"),
-          "(Next, choose a folder, Install). Your data stays in your FRIDAY folder.",
+          "(Next, choose the SAME FRIDAY folder, Install). Your data stays in your FRIDAY folder.",
         ),
       );
     }
@@ -3377,6 +3415,7 @@ module.exports = {
   parseArgs,
   assertNotSkipped,
   isNotRun,
+  installerSmokeElsewhere,
   buildIdText,
   totalTimeText,
   ensureToolchain,

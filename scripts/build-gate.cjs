@@ -6,9 +6,10 @@
  *
  *   ready   (exit 0)   setup or Doctor already left this PC with no required item open: neither runs, the build starts.
  *   refresh (exit 15)  the record is ready with nothing required open and only the dependency files (package.json or
- *                      package-lock.json) differ from the verdict: `--refresh` brings node_modules, Electron, the packs and the
- *                      Python packages in line (only what changed), records the new verdict and the build starts. Doctor does not
- *                      run; a refresh that fails falls back to Doctor once.
+ *                      package-lock.json) or a recorded input (kernel requirements, Python series, offline packs, Electron pin)
+ *                      differ from the verdict: `--refresh` brings node_modules, Electron, the packs and the Python packages in
+ *                      line (only what changed), records the new verdict and the build starts. Doctor does not run; a refresh
+ *                      that fails falls back to Doctor once.
  *   doctor  (exit 10)  setup ran, but a required item is still open (or the dependency files changed): Doctor runs ONCE.
  *                      Setup never runs again for that.
  *   setup   (exit 20)  nothing is recorded for this PC (a first run, another PC, or the PC changed): setup, then Doctor.
@@ -33,6 +34,22 @@ const defaultRoot = () => {
     return "";
   }
 };
+
+/**
+ * Labels of the recorded inputs (record.inputs: py, python, packs, electron) that differ from the files in `repo` now. A record
+ * from before a field existed has no value for it and never reports it, so an older verdict is not refreshed for nothing.
+ */
+function changedInputs(record, repo) {
+  const was = (record && record.inputs) || {};
+  if (!Object.keys(was).length) return [];
+  const now = require("./npm-newest.cjs").inputsFingerprint(repo);
+  const out = [];
+  if (was.py && was.py !== now.py) out.push("kernel requirements");
+  if (was.python && was.python !== now.python) out.push("Python series");
+  if (was.packs && was.packs !== now.packs) out.push("offline packs");
+  if (was.electron && was.electron !== now.electron) out.push("Electron pin");
+  return out;
+}
 
 /**
  * `{ state: "ready"|"doctor"|"setup"|"notReady", reason, record }` for the PC `root` (the FRIDAY data folder) and the project folder
@@ -102,6 +119,16 @@ function decide({ root, project, env = process.env, ...deps } = {}) {
     }
     if (!exists(path.join(repo, "node_modules")))
       return { state: "doctor", reason: "node_modules is missing; Doctor runs once", record };
+    // An update re-records the package fingerprint after its npm ci (scripts/setup-readiness.cjs rerecordPackages), so the
+    // package files alone no longer say that the kernel requirements, the Python pins, the packs for the EXE or the Electron
+    // pin moved. The inputs the verdict recorded do: only what changed is refreshed, Doctor does not run.
+    const moved = changedInputs(record, repo);
+    if (moved.length)
+      return {
+        state: "refresh",
+        reason: `${moved.join(", ")} changed since the last verdict; the build refreshes exactly those (Doctor does not run)`,
+        record,
+      };
     return {
       state: "ready",
       reason: `${record.by === "doctor" ? "Doctor" : "setup"} already verified this PC (${String(
@@ -167,6 +194,12 @@ function refresh({ root, project, env = process.env, ...deps } = {}) {
         return { ok: false, reason: `npm ci failed: ${String((error && error.message) || error)}` };
       }
     }
+    const was = record.inputs || {};
+    const now = npm.inputsFingerprint(repo);
+    if (was.electron && was.electron !== now.electron)
+      say(
+        `the Electron pin moved (${was.electron} -> ${now.electron}); the binary is checked against it`,
+      );
     const electron = run("scripts/ensure-electron.cjs", ["--quiet"]);
     if (electron !== 0)
       return {
@@ -177,8 +210,6 @@ function refresh({ root, project, env = process.env, ...deps } = {}) {
             ? "the NSIS installer tools could not be fetched (Electron is verified): npm run setup:electron"
             : "the Electron binary could not be verified",
       };
-    const was = record.inputs || {};
-    const now = npm.inputsFingerprint(repo);
     if (was.packs !== now.packs) {
       say("the packs for the EXE changed; checking them");
       if (
@@ -187,8 +218,8 @@ function refresh({ root, project, env = process.env, ...deps } = {}) {
       )
         return { ok: false, reason: "the packs for the EXE could not be staged" };
     }
-    if (was.py !== now.py) {
-      say("kernel/requirements changed; installing the Python packages");
+    if (was.py !== now.py || (was.python && was.python !== now.python)) {
+      say("kernel requirements or the Python series changed; installing the Python packages");
       if (run("scripts/setup-python.cjs", []) !== 0)
         return { ok: false, reason: "the Python packages could not be installed" };
     }
@@ -257,6 +288,6 @@ function cli(argv, env = process.env) {
   return CODES[verdict.state];
 }
 
-module.exports = { CODES, decide, refresh, finalCheck, cli };
+module.exports = { CODES, decide, changedInputs, refresh, finalCheck, cli };
 
 if (require.main === module) process.exitCode = cli(process.argv.slice(2));

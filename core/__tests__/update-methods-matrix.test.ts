@@ -588,6 +588,11 @@ async function fakeGithub(initial: GhState) {
       if (!bearer) return send(404, "not found");
       return send(302, "", { location: `${otherBase}/signed/main.zip` });
     }
+    // The download by the commit GitHub named (the route downloads the id first, the branch only when every id URL fails).
+    if (url === `/${REPO}/archive/${state.sha}.zip` || url === `/${REPO}/zip/${state.sha}`) {
+      if (state.private) return send(404, "not found");
+      return send(200, state.zip, { "content-type": "application/zip" });
+    }
     if (url === `/${REPO}/archive/refs/heads/main.zip` || url === `/${REPO}/zip/refs/heads/main`) {
       if (state.private) return send(404, "not found");
       return send(200, state.zip, { "content-type": "application/zip" });
@@ -738,12 +743,17 @@ describe("2  the CLI, archive route (npm run update:root in a downloaded folder,
     expect((await go(root)).code).toBe(0);
     const archives = () => gh.seen.filter((s) => s.url.includes("/archive/")).length;
     const once = archives();
+    // The first download asked for the commit GitHub named, not for the moving branch, and one request was enough.
+    expect(once).toBe(1);
+    expect(gh.seen.some((s) => s.url === `/${REPO}/archive/${SHA1}.zip`)).toBe(true);
+    expect(gh.seen.some((s) => s.url.includes("/archive/refs/heads/"))).toBe(false);
     const again = await go(root);
     expect(again.code).toBe(0);
     expect(again.text).toMatch(/already on the newest/);
     expect(archives()).toBe(once);
     expect((await go(root, { force: true })).code).toBe(0);
     expect(archives()).toBe(once + 1);
+    expect(gh.seen.filter((s) => s.url === `/${REPO}/archive/${SHA1}.zip`).length).toBe(2);
     expectOwnerIntact(root, before);
   });
 });

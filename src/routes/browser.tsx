@@ -289,13 +289,14 @@ function BrowserPage() {
   useEffect(() => {
     let alive = true;
     void (async () => {
+      // A read that fails answers as an empty one does, so the page opens with its defaults and a New tab.
       const [loaded, saved, marks, seen, dls, count] = await Promise.all([
-        loadSettings(),
-        loadTabs(),
-        loadBookmarks(),
-        loadVisits(150),
-        loadDownloads(),
-        cookieCount(),
+        loadSettings().catch(() => DEFAULT_SETTINGS),
+        loadTabs().catch(() => ({ tabs: [], activeId: null })),
+        loadBookmarks().catch(() => []),
+        loadVisits(150).catch(() => []),
+        loadDownloads().catch(() => []),
+        cookieCount().catch(() => 0),
       ]);
       if (!alive) return;
       setSettings(loaded);
@@ -348,11 +349,11 @@ function BrowserPage() {
   useEffect(() => {
     if (!tabs.length) return;
     const timer = window.setTimeout(() => {
-      void saveTabs(
+      saveTabs(
         tabs.map((t) => ({ id: t.id, url: t.url, title: t.title })),
         activeId,
-      );
-      void publishState({ tabs, activeId, mounted: true });
+      ).catch(() => undefined);
+      publishState({ tabs, activeId, mounted: true }).catch(() => undefined);
       publishBrowserSession({
         desktop,
         mounted: true,
@@ -367,7 +368,11 @@ function BrowserPage() {
 
   useEffect(
     () => () => {
-      void publishState({ tabs: tabsRef.current, activeId: activeRef.current, mounted: false });
+      publishState({
+        tabs: tabsRef.current,
+        activeId: activeRef.current,
+        mounted: false,
+      }).catch(() => undefined);
       publishBrowserSession({ mounted: false });
     },
     [],

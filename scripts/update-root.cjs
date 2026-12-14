@@ -483,6 +483,8 @@ const hashFile = (abs) => crypto.createHash("sha256").update(fs.readFileSync(abs
  * keeps beating through a long synchronous walk.
  */
 const TICK_FILES = 5000;
+/** The import and stage folders of the app's importer (and its backups): the engine's own staging, never the owner's data. */
+const ENGINE_STAGING = /^(?:updates\/(?:import|stage)-[^/]+|backups\/import-[^/]+)\//;
 function inventory(root, { tracked, untracked = [], exclude = [], tick = null }) {
   const areas = {};
   const seen = new Set();
@@ -491,6 +493,7 @@ function inventory(root, { tracked, untracked = [], exclude = [], tick = null })
     if (tick && ++walked % TICK_FILES === 0) tick();
     if (tracked.has(rel) || seen.has(rel)) return;
     if (rel.startsWith(SNAPSHOT_PREFIX) || rel.startsWith(".git/")) return;
+    if (ENGINE_STAGING.test(rel)) return;
     if (exclude.some((x) => rel === x || rel.startsWith(`${x}/`))) return;
     seen.add(rel);
     const verify = area.verify || "content";
@@ -537,11 +540,13 @@ function inventory(root, { tracked, untracked = [], exclude = [], tick = null })
 
 /**
  * Copies the small areas of the owner's data into `filesDir` (budgeted) and records every file on `manifest`
- * (areas, files). Shared by the Git route and the archive route.
+ * (areas, files). Shared by the Git route and the archive route. `failed` counts the files whose copy was tried and
+ * failed (a file over the size or budget cap is left out on purpose and is not a failure).
  */
 function copyAreas(root, before, filesDir, manifest) {
   let copiedFiles = 0;
   let copiedBytes = 0;
+  let failed = 0;
   for (const [area, entry] of Object.entries(before.areas)) {
     manifest.areas[area] = { files: entry.files.size, bytes: entry.bytes, copied: entry.copy };
     for (const [rel, record] of entry.files) {
@@ -563,12 +568,13 @@ function copyAreas(root, before, filesDir, manifest) {
           copiedBytes += record.size;
         } catch {
           item.copied = false;
+          failed += 1;
         }
       }
       manifest.files.push(item);
     }
   }
-  return { copiedFiles, copiedBytes };
+  return { copiedFiles, copiedBytes, failed };
 }
 
 const countsOf = (inv) =>
@@ -695,6 +701,10 @@ function defaultDeps() {
     now: () => new Date(),
     isRunning: (root) => appIsRunning(root),
     runNpm: (args, cwd, onLine, extra) => runNpm(args, cwd, onLine, extra),
+    // The newest-packages step and the running-process check load their scripts when they run (a copy of this engine without
+    // them still updates; the step then reads as unchecked).
+    refreshLock: (dir, opts) => require("./npm-newest.cjs").refreshLock(dir, opts),
+    processesUnder: (dir) => require("./build-pipeline.cjs").processesUnder(dir),
     longPath: (input) => electronModule("windows-path-limit.cjs").longPathProblem(input),
     width: () => table.lineWidth(process.env, process.stdout),
   };
@@ -818,6 +828,23 @@ const STATE_ROWS = [
 /** One line, on the npm packages row: the committed lockfile is the authority; setup's newest-packages run never undoes an update. */
 const LOCK_POLICY =
   "the committed package-lock.json stays the authority (setup's newest-packages run happens only inside setup)";
+/** The same line when the update itself brought the lockfile to the newest stable versions (a folder without .git). */
+const LOCK_POLICY_LATEST =
+  "lockfile brought to newest stable inside the ranges (scripts/npm-newest.cjs), then installed with npm ci";
+
+/** Every reason the newest-packages step stays out of a run; "" when it may run. The env wins over the folder kind. */
+function latestPackagesOff(root, options, env) {
+  if (options.check || options.skipDependencies) return "not on this run";
+  if (env.CI || env.GITHUB_ACTIONS) return "a hosted run keeps the committed lockfile";
+  if (String(env.FRIDAY_OFFLINE || "").trim() === "1") return "offline";
+  if (/^(0|off|false)$/i.test(String(env.FRIDAY_SETUP_UPDATE || "").trim()))
+    return "updates are off";
+  const want = String(env.FRIDAY_UPDATE_LATEST || "").trim();
+  if (want === "0") return "FRIDAY_UPDATE_LATEST=0";
+  if (want === "1") return "";
+  // A git checkout keeps the committed lockfile (the commit is the authority); a downloaded copy has no commit to follow.
+  return fs.existsSync(path.join(root, ".git")) ? "git checkout" : "";
+}
 
 /**
  * The update. `options`: { root, branch, remote, check, keepLocal, discardLocal, build }.
@@ -945,6 +972,73 @@ async function runUpdate(options, depsIn, ctl) {
    */
   const stepDependencies = async (pendingSetup) => {
     step(7, "Checking dependencies");
+    const logFile = path.join(snapshot, "dependencies.log");
+    const addPending = (label) => {
+      if (!pendingSetup.includes(label)) pendingSetup.push(label);
+      if (!(ctl.pendingSetup || []).includes(label))
+        ctl.pendingSetup = [...(ctl.pendingSetup || []), label];
+    };
+    // The newest stable versions inside package.json, before anything is installed. The lock the folder came with is kept
+    // byte for byte (and saved in the snapshot): whatever goes wrong, it is what gets installed.
+    const lockFile = path.join(root, "package-lock.json");
+    const latest = { action: "", behind: [], kept: null };
+    const restoreKept = () => {
+      if (!latest.kept) return;
+      try {
+        if (!fs.readFileSync(lockFile).equals(latest.kept)) fs.writeFileSync(lockFile, latest.kept);
+      } catch {
+        try {
+          fs.writeFileSync(lockFile, latest.kept);
+        } catch {
+          /* the committed copy stays in the snapshot */
+        }
+      }
+    };
+    // A caller that replaced npm with its own runner (a test) and gave no refresh of its own never reaches the registry: a lock
+    // rewritten for packages that no real npm installs would not match anything.
+    const npmStandIn = Boolean(depsIn && depsIn.runNpm && !depsIn.refreshLock);
+    if (!npmStandIn && !latestPackagesOff(root, options, process.env) && fs.existsSync(lockFile)) {
+      try {
+        latest.kept = fs.readFileSync(lockFile);
+        let result;
+        try {
+          result = await deps.refreshLock(root, {
+            env: { ...process.env, FRIDAY_RUN_BY: "update" },
+            log: (line) => {
+              try {
+                fs.appendFileSync(logFile, `${line}\n`);
+              } catch {
+                /* the rows still say what happened */
+              }
+            },
+          });
+        } catch {
+          result = { action: "unchecked", behind: [] };
+        }
+        latest.action = String((result && result.action) || "skipped");
+        latest.behind = Array.isArray(result && result.behind) ? result.behind : [];
+        if (latest.action === "update") {
+          try {
+            if (fs.readFileSync(lockFile).equals(latest.kept)) {
+              latest.action = "reuse";
+            } else {
+              fs.writeFileSync(path.join(snapshot, "package-lock.committed.json"), latest.kept);
+              addPending("npm ci");
+            }
+          } catch {
+            // No committed copy in the snapshot means no refreshed lock: the committed one is installed.
+            restoreKept();
+            latest.action = "failed";
+          }
+        } else if (latest.action === "unchecked" || latest.action === "failed") {
+          restoreKept();
+        }
+      } catch {
+        restoreKept();
+        latest.action = "unchecked";
+      }
+    }
+    const refreshed = latest.action === "update";
     // npm ci runs when a package file changed and node_modules was not installed from the lockfile that is in the folder
     // now (or has no record of it). A lockfile the installed packages already match is KEPT. The archive route adds
     // "npm ci" itself when node_modules is missing.
@@ -963,13 +1057,12 @@ async function runUpdate(options, depsIn, ctl) {
       }
     }
     const packageFilesChanged = pendingSetup.includes("npm ci");
-    const npmChanged = packageFilesChanged && installState !== "match";
+    const npmChanged = (packageFilesChanged && installState !== "match") || refreshed;
     if (packageFilesChanged && !npmChanged) {
       ctl.pendingSetup = (ctl.pendingSetup || []).filter((c) => c !== "npm ci");
     }
     const pythonChanged = pendingSetup.includes("npm run setup:python");
     const tail = [];
-    const logFile = path.join(snapshot, "dependencies.log");
     const onLine = options.onEvent
       ? (line) => {
           tail.push(line);
@@ -983,34 +1076,97 @@ async function runUpdate(options, depsIn, ctl) {
           if (ctl.lock) ctl.lock.touch();
         }
       : undefined;
-    if (npmChanged) {
-      const code = options.skipDependencies ? 0 : await deps.runNpm(["ci"], root, onLine);
-      rows.push({
-        state: code === 0 ? "DONE" : "NOTICE",
-        what: "npm packages",
-        detail:
-          code === 0
-            ? installState === "missing"
-              ? "installed from the lockfile (npm ci): node_modules was missing"
-              : "installed from the lockfile (npm ci)"
-            : `sources updated, packages not installed: npm ci ended with ${code}${tail.length ? ` (${tail[tail.length - 1].slice(0, 120)})` : ""}; run npm run setup, then build again`,
-      });
+    const lockNotice =
+      latest.action === "unchecked"
+        ? "the npm registry could not be read, so the newest versions were not checked; the committed package-lock.json is used as it is"
+        : latest.action === "failed"
+          ? "the newest-packages update of package-lock.json failed; the committed package-lock.json is used as it is"
+          : "";
+    // On Windows a program that runs from this folder holds files in node_modules: npm ci would fail in the middle of the
+    // delete. It is said before anything is removed.
+    const running = [];
+    if (
+      npmChanged &&
+      !options.skipDependencies &&
+      (deps.platform || process.platform) === "win32"
+    ) {
+      try {
+        const seen = new Set();
+        for (const dir of [path.join(root, "node_modules"), root]) {
+          for (const item of (await deps.processesUnder(dir)) || []) {
+            if (item && !seen.has(item.pid)) {
+              seen.add(item.pid);
+              running.push(item);
+            }
+          }
+        }
+      } catch {
+        running.length = 0;
+      }
+    }
+    if (npmChanged && running.length) {
+      restoreKept();
+      const first = `${running[0].name} (pid ${running[0].pid})`;
+      const detail =
+        running.length === 1
+          ? `${first} from this folder is running; close it, then run npm run setup`
+          : `${first} and ${running.length - 1} more from this folder are running; close them, then run npm run setup`;
+      rows.push({ state: "NOTICE", what: "npm packages", detail });
+      info.dependencyFailed = { command: "npm ci", code: "running", tail: [detail] };
+    } else if (npmChanged) {
+      let code = options.skipDependencies ? 0 : await deps.runNpm(["ci"], root, onLine);
+      let fellBack = false;
+      if (code !== 0 && refreshed) {
+        // The newest set did not install: the committed lock goes back and installs, once.
+        restoreKept();
+        fellBack = true;
+        code = await deps.runNpm(["ci"], root, onLine);
+      }
+      let state = code === 0 ? "DONE" : "NOTICE";
+      let detail;
+      if (code !== 0) {
+        detail = `sources updated, packages not installed: npm ci ended with ${code}${tail.length ? ` (${tail[tail.length - 1].slice(0, 120)})` : ""}; run npm run setup, then build again`;
+      } else if (fellBack) {
+        state = "NOTICE";
+        detail = "newest did not install, committed lock installed instead";
+      } else if (refreshed) {
+        const top = latest.behind[0];
+        const shown = top ? `${top.name} ${top.from} -> ${top.to}` : "package-lock.json";
+        const more = latest.behind.length > 1 ? ` (+${latest.behind.length - 1} more)` : "";
+        detail = `newest stable inside package.json: ${shown}${more}; installed (npm ci)`;
+      } else if (lockNotice) {
+        state = "NOTICE";
+        detail = `${lockNotice} (installed with npm ci)`;
+      } else {
+        detail =
+          installState === "missing"
+            ? "installed from the lockfile (npm ci): node_modules was missing"
+            : "installed from the lockfile (npm ci)";
+      }
+      rows.push({ state, what: "npm packages", detail });
       if (code !== 0) info.dependencyFailed = { command: "npm ci", code, tail: tail.slice(-20) };
       else ctl.pendingSetup = ctl.pendingSetup.filter((c) => c !== "npm ci");
+    } else if (lockNotice) {
+      rows.push({ state: "NOTICE", what: "npm packages", detail: lockNotice });
     } else {
       rows.push({
         state: "KEPT",
         what: "npm packages",
-        detail: packageFilesChanged
-          ? `lockfile unchanged for the installed packages (node_modules already matches it); ${LOCK_POLICY}`
-          : `lockfile unchanged; ${LOCK_POLICY}`,
+        detail:
+          latest.action === "reuse"
+            ? packageFilesChanged
+              ? `lockfile unchanged for the installed packages (node_modules already matches it); ${LOCK_POLICY_LATEST}`
+              : "package-lock.json already holds the newest stable versions"
+            : packageFilesChanged
+              ? `lockfile unchanged for the installed packages (node_modules already matches it); ${LOCK_POLICY}`
+              : `lockfile unchanged; ${LOCK_POLICY}`,
       });
     }
     rows.push({
       state: pythonChanged ? "NOTICE" : "KEPT",
       what: "python packages",
       detail: pythonChanged
-        ? "the requirements changed; run npm run setup:python (the build gate runs Doctor once)"
+        ? "the requirements changed; run npm run setup:python; the build refreshes the Python packages (no Doctor needed)"
         : "requirements did not change",
     });
     // Electron and the packs for the EXE are refreshed by the build itself; the update only says which inputs changed.
@@ -1420,7 +1576,7 @@ async function runUpdate(options, depsIn, ctl) {
   }
   if (deps.isRunning(root)) {
     say(
-      `${identity.EXECUTABLE} is running. Close FRIDAY (tray, Quit) before the build so no file is held open. Nothing was stopped.`,
+      `${identity.EXECUTABLE} is running. Close FRIDAY (tray, Quit) before the build so no file is held open, then run the update again. Nothing was stopped.`,
     );
     rows.push({ state: "NOTICE", what: "FRIDAY.exe", detail: "running; close it before building" });
   }
@@ -1864,6 +2020,14 @@ async function runUpdate(options, depsIn, ctl) {
       what: "your data",
       detail: `${table.countText(protectedCount, "file")} would stay as they are`,
     });
+    if (!latestPackagesOff(root, {}, process.env)) {
+      rows.push({
+        state: "KEPT",
+        what: "npm packages",
+        detail:
+          "would update: package-lock.json would be brought to the newest stable versions inside package.json; nothing was changed",
+      });
+    }
     if (divergedMessage) return finish(EXIT.DIVERGED, divergedMessage);
     return finish(EXIT.OK, "Check only: nothing was changed.");
   }
@@ -2502,6 +2666,7 @@ function parseArgs(argv) {
     if (flag === "--check") options.check = true;
     else if (flag === "--keep-local") options.keepLocal = true;
     else if (flag === "--discard-local") options.discardLocal = true;
+    else if (flag === "--keep-extra") options.keepExtra = true;
     else if (flag === "--build") options.build = true;
     else if (flag === "--root") options.root = value();
     else if (flag === "--github") options.source = "github";
@@ -2523,10 +2688,11 @@ function parseArgs(argv) {
 }
 
 const HELP = `FRIDAY update-root: update this whole FRIDAY folder from GitHub (no release, no app).
-  scripts\\update-root.cmd [--check] [--branch main] [--keep-local | --discard-local] [--build]
+  scripts\\update-root.cmd [--check] [--branch main] [--keep-local | --discard-local] [--keep-extra] [--build]
   --check           show what would change; change nothing
   --keep-local      keep your changes to files you edited (a copy or patch is saved first)
   --discard-local   replace those files (a copy or patch is saved first)
+  --keep-extra      a folder without .git: leave the files the new sources no longer carry where they are
   --build           run npm run build:win after a successful update
   --root <folder>   the FRIDAY folder (default: the current folder)
   --remote <url>    accept this remote instead of the official repository
@@ -2604,6 +2770,7 @@ module.exports = {
   fetchFailureAdvice,
   inventory,
   parseArgs,
+  latestPackagesOff,
   parseRemotes,
   selectRemote,
   githubRepoOf,
