@@ -17,6 +17,9 @@ const PROBE_TIMEOUT_MS = 15_000;
 const CACHE_MS = 6 * 60 * 60 * 1000;
 // A probe that failed outright is asked again after minutes, never held against the host for hours.
 const FAIL_CACHE_MS = 10 * 60 * 1000;
+// A name that did not resolve is a resolver waking up far more often than a dead host: it is asked again within seconds.
+const DNS_FAIL_CACHE_MS = 30 * 1000;
+const DNS_FAILURE = /ENOTFOUND|EAI_AGAIN|EAI_NODATA|getaddrinfo|could not be resolved/i;
 const FAST_WITHIN_MS = 3_000;
 const FASTER_BY = 3;
 const CACHE_FILE = "net-probe.json";
@@ -152,7 +155,10 @@ async function probeHosts(hosts, options = {}) {
     const old = cache.hosts[host];
     // An answer from the future (the clock was set back) is stale, not valid for years.
     const age = old && Number.isFinite(old.at) ? now() - old.at : -1;
-    if (age >= 0 && age < (old.ok === false ? Math.min(maxAge, FAIL_CACHE_MS) : maxAge)) continue;
+    const failWindow = DNS_FAILURE.test(String(old?.error || ""))
+      ? DNS_FAIL_CACHE_MS
+      : FAIL_CACHE_MS;
+    if (age >= 0 && age < (old.ok === false ? Math.min(maxAge, failWindow) : maxAge)) continue;
     targets.push({ host, url, page });
   }
   const results = await Promise.all(

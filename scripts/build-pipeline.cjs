@@ -1378,7 +1378,7 @@ const NPM_CI_REGISTRIES = Object.freeze([
  * The environment of an `npm ci`: npm waits 10 s before its first retry of a failed fetch (a blip on a good line costs
  * 10 s each), so the first retry is made after 1 s and a fourth try is allowed. A value the owner set wins.
  */
-function npmFetchEnv(env = process.env) {
+function npmFetchEnv(env = process.env, { ipv4First = false } = {}) {
   const has = (name) => Object.keys(env).some((key) => key.toLowerCase() === name);
   return {
     ...env,
@@ -1386,20 +1386,37 @@ function npmFetchEnv(env = process.env) {
       ? {}
       : { npm_config_fetch_retry_mintimeout: "1000" }),
     ...(has("npm_config_fetch_retries") ? {} : { npm_config_fetch_retries: "4" }),
+    // package-lock.json carries every tarball's integrity, so a package the npm cache already holds is not asked for
+    // again: a line that drops mid-install then costs only what is still missing (npm itself never retries ENOTFOUND).
+    ...(has("npm_config_prefer_offline") ? {} : { npm_config_prefer_offline: "true" }),
+    ...(ipv4First ? { NODE_OPTIONS: require("./net-env.cjs").ipv4FirstOptions(env) } : {}),
   };
+}
+
+/** The host a registry argument names ("" is the registry npm is set to: registry.npmjs.org unless the owner moved it). */
+function npmRegistryHost(registry, env = process.env) {
+  const own = registry || env.npm_config_registry || env.NPM_CONFIG_REGISTRY || "";
+  try {
+    return new URL(own || "https://registry.npmjs.org/").hostname;
+  } catch {
+    return "registry.npmjs.org";
+  }
 }
 
 /** One `npm ci` against one registry, under the npm-ci limit (STEP_LIMITS in scripts/live-console.cjs): exit 124 = no progress. */
 function npmCiAttempt(root, registry, deps = {}) {
   const run = deps.run || require("./with-activity.cjs").withActivityCommand;
   const args = ["ci", "--no-audit", "--no-fund", ...(registry ? ["--registry", registry] : [])];
+  // npm does not retry a name that does not resolve: wait for the registry's name to resolve first (a hotspot's DNS
+  // waking up, a cached "not found"), within a minute, then go on whatever the answer (npm itself reports a real outage).
+  const gate = (deps.gate || require("./net-env.cjs").waitForDnsSync)([npmRegistryHost(registry)]);
   // A log has no live line: the step still ends with `√ npm ci  done in 44s · 311 MB · 7.1 MB/s`.
   return run(
     "npm ci",
     [path.join(root, "node_modules")],
     "npm",
     args,
-    { cwd: root, env: npmFetchEnv() },
+    { cwd: root, env: npmFetchEnv(process.env, { ipv4First: Boolean(gate && gate.ipv4Only) }) },
     { summary: true, limit: "npm-ci" },
   );
 }
@@ -3403,6 +3420,7 @@ function crashSummary(error) {
 
 module.exports = {
   npmFetchEnv,
+  npmRegistryHost,
   readinessSkip,
   installerSmokeSkip,
   applyBuildCache,

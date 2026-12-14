@@ -2736,6 +2736,9 @@ let githubAnnouncer = null;
 
 const GITHUB_NO_ANSWER_FAILURES = 2;
 const GITHUB_NO_ANSWER_MS = 10 * 60 * 1000;
+// A name that does not resolve is a flapping resolver far more often than a GitHub outage (a phone hotspot, a Wi-Fi
+// switch, a cached "not found"), so that kind closes the gate for half a minute, not ten.
+const GITHUB_NO_ANSWER_DNS_MS = 30 * 1000;
 const GITHUB_HOSTS = new Set([
   "github.com",
   "api.github.com",
@@ -2907,13 +2910,27 @@ function githubGateFor(file, { now = Date.now, announce, scope } = {}) {
       st.noAnswerCause = String(cause || "network");
       st.failures += 1;
       if (st.failures < GITHUB_NO_ANSWER_FAILURES) return 0;
-      st.noAnswerUntil = now() + GITHUB_NO_ANSWER_MS;
+      st.noAnswerUntil =
+        now() + (st.noAnswerCause === "dns" ? GITHUB_NO_ANSWER_DNS_MS : GITHUB_NO_ANSWER_MS);
       // The record carries the run that printed the line; it is set when the line is shown.
       st.noAnswerRun = "";
       st.noAnswerAnnounced = false;
       writeFile();
       announceNoAnswerOnce();
       return st.noAnswerUntil;
+    },
+    /**
+     * The network is known to answer again (a DNS check passed): a closed "not answering" gate opens now, whatever its
+     * clock says, and the failure count starts again. A closed gate sends no request, so it could never open itself.
+     */
+    clearNoAnswer() {
+      st.failures = 0;
+      readFile();
+      if (!st.noAnswerUntil) return false;
+      st.noAnswerUntil = 0;
+      st.noAnswerAnnounced = false;
+      writeFile();
+      return true;
     },
     /** A GitHub host answered (any status): the failure count starts again and a closed gate opens. */
     noteAnswered() {
@@ -2992,6 +3009,13 @@ function githubGateFor(file, { now = Date.now, announce, scope } = {}) {
   return gate;
 }
 /** Forget every limit and memo kept in this process (tests). */
+/** Open the stored "GitHub is not answering" gate of the data root `root` (see `clearNoAnswer`); true when one was closed. */
+function clearGithubNoAnswer(root) {
+  if (!root) return false;
+  const file = require("node:path").join(String(root), "cache", "github-limit.json");
+  return githubGateFor(file).clearNoAnswer();
+}
+
 function resetGithubGates() {
   githubStates.clear();
   githubMemoryState = null;
@@ -4725,6 +4749,7 @@ module.exports = {
   githubWebCommit,
   retryAfterMs,
   githubGateFor,
+  clearGithubNoAnswer,
   gatedFetch,
   githubApiGet,
   resetGithubGates,

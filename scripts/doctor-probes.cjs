@@ -32,6 +32,7 @@ const WINGET_HOST = "cdn.winget.microsoft.com";
 // first failed) 12 s. A host is "down" only after both failed, and a lone timeout is never remembered as down.
 const PROBE_TIMEOUT_MS = 5000;
 const PROBE_RETRY_MS = 12000;
+const DNS_RETRY_PAUSE_MS = 2000;
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
 /* ------------------------------------------------------------------------------------------------ sources */
@@ -131,7 +132,13 @@ function unchecked(env) {
  */
 async function probeHost(
   host,
-  { fetchImpl = null, timeoutMs = PROBE_TIMEOUT_MS, retryMs = 0, now = Date.now } = {},
+  {
+    fetchImpl = null,
+    timeoutMs = PROBE_TIMEOUT_MS,
+    retryMs = 0,
+    now = Date.now,
+    sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  } = {},
 ) {
   const ask =
     fetchImpl ||
@@ -143,6 +150,8 @@ async function probeHost(
   ];
   let last = null;
   for (const limit of limits) {
+    // A name that did not resolve is asked again after a pause: a resolver that is waking up answers a moment later.
+    if (last?.dns) await sleep(DNS_RETRY_PAUSE_MS);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), limit);
     try {
@@ -162,9 +171,13 @@ async function probeHost(
       last = { status, error: `HTTP ${status}` };
     } catch (error) {
       const text = String((error && error.message) || error);
+      const cause = String(error?.cause?.code || error?.cause?.message || "");
       last = {
         error: text.slice(0, 80),
         timedOut: controller.signal.aborted || /timed out|timeout|ETIMEDOUT/i.test(text),
+        dns: /ENOTFOUND|EAI_AGAIN|EAI_NODATA|getaddrinfo|could not be resolved/i.test(
+          `${text} ${cause}`,
+        ),
       };
     } finally {
       clearTimeout(timer);
@@ -176,6 +189,7 @@ async function probeHost(
     ...(last && last.status ? { status: last.status } : {}),
     error: String(last?.error || "no answer").slice(0, 80),
     ...(last?.timedOut ? { timedOut: true } : {}),
+    ...(last?.dns ? { dns: true } : {}),
   };
 }
 
@@ -187,6 +201,15 @@ async function probeHosts(hosts, deps = {}) {
 }
 
 const MEMO = new Map();
+
+/** A synchronous pause (the check scripts build their rows in one pass). */
+function sleepBlocking(ms) {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, ms));
+  } catch {
+    /* no pause is better than a throw */
+  }
+}
 
 function readCache(file, now) {
   if (!file) return {};
@@ -211,7 +234,14 @@ function readCache(file, now) {
  */
 function reachSync(
   hosts,
-  { env = process.env, run = spawnSync, now = Date.now, memo = MEMO } = {},
+  {
+    env = process.env,
+    run = spawnSync,
+    now = Date.now,
+    memo = MEMO,
+    settle = null,
+    sleepSync = sleepBlocking,
+  } = {},
 ) {
   const unique = [...new Set((hosts || []).filter(Boolean))];
   const out = {};
@@ -229,24 +259,39 @@ function reachSync(
     else todo.push(host);
   }
   if (!todo.length) return out;
-  let probed = null;
-  try {
-    const result = run(process.execPath, [__filename, "--probe", ...todo], {
-      encoding: "utf8",
-      timeout: PROBE_TIMEOUT_MS + PROBE_RETRY_MS + 6000,
-      windowsHide: true,
-      shell: false,
-      env,
-    });
-    if (result && !result.error && result.status === 0) {
-      const line = String(result.stdout || "")
-        .split(/\r?\n/)
-        .reverse()
-        .find((text) => text.startsWith("{"));
-      probed = line ? JSON.parse(line) : null;
+  const probeChild = (list) => {
+    try {
+      const result = run(process.execPath, [__filename, "--probe", ...list], {
+        encoding: "utf8",
+        timeout: PROBE_TIMEOUT_MS + PROBE_RETRY_MS + 6000,
+        windowsHide: true,
+        shell: false,
+        env,
+      });
+      if (result && !result.error && result.status === 0) {
+        const line = String(result.stdout || "")
+          .split(/\r?\n/)
+          .reverse()
+          .find((text) => text.startsWith("{"));
+        return line ? JSON.parse(line) : null;
+      }
+    } catch {
+      /* a probe that did not run is "unchecked", never "down" */
     }
-  } catch {
-    probed = null;
+    return null;
+  };
+  let probed = probeChild(todo);
+  // Every host silent or unresolved at once is one event (a resolver that is waking up, a network that has just been
+  // joined), not four facts: ask the hosts that failed that way again after a short pause before anyone calls it offline.
+  const unsettled = () =>
+    todo.length > 0 &&
+    todo.every((host) => probed?.[host]?.state === "down") &&
+    todo.some((host) => probed[host].dns || probed[host].timedOut);
+  for (const delay of Array.isArray(settle) ? settle : []) {
+    if (!unsettled()) break;
+    sleepSync(delay);
+    const again = probeChild(todo);
+    if (again) probed = { ...probed, ...again };
   }
   const stamp = now();
   const keep = { ...shared };
@@ -262,9 +307,11 @@ function reachSync(
       ...(answer.timedOut
         ? { timedOut: true, seconds: Math.round((PROBE_TIMEOUT_MS + PROBE_RETRY_MS) / 1000) }
         : {}),
+      ...(answer.dns ? { dns: true } : {}),
     };
-    // A host that only stayed silent is asked again by the next step, not remembered as down for five minutes.
-    if (answer.timedOut) continue;
+    // A host that only stayed silent, or whose name did not resolve, is asked again by the next step: neither is
+    // remembered as down for five minutes (the resolver is usually back long before that).
+    if (answer.timedOut || answer.dns) continue;
     memo.set(host, { state: answer.state, ms: answer.ms, at: stamp });
     keep[host] = { state: answer.state, ms: answer.ms, at: stamp };
   }

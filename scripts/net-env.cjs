@@ -25,13 +25,51 @@ function useSystemCa(env = process.env, argv = process.execArgv) {
 }
 
 /**
+ * Does the proxy accept a TCP connection (2.5 s)? A proxy setting left over from another network stays switched on in
+ * Windows after the PC moves to a phone hotspot, and exporting it makes every download fail on a line that works. A
+ * refusal, silence or a name that does not resolve says no; a URL that cannot be read keeps the old behaviour (yes).
+ * Off while a test runs (the proxies of the tests are made up) and with FRIDAY_PROXY_CHECK=0.
+ */
+function proxyAlive(url, { connect = null, timeoutMs = 2500, env = process.env } = {}) {
+  if (String(env.FRIDAY_PROXY_CHECK ?? "").trim() === "0" || (!connect && process.env.VITEST))
+    return Promise.resolve(true);
+  let target;
+  try {
+    target = new URL(String(url));
+  } catch {
+    return Promise.resolve(true);
+  }
+  const port = Number(target.port) || (target.protocol === "https:" ? 443 : 80);
+  const open =
+    connect ||
+    ((host, p, ms) =>
+      new Promise((resolve) => {
+        const socket = require("node:net").connect({ host, port: p });
+        const done = (answer) => {
+          socket.destroy();
+          resolve(answer);
+        };
+        socket.setTimeout(ms, () => done("silent"));
+        socket.once("connect", () => done("open"));
+        socket.once("error", () => done("refused"));
+      }));
+  return Promise.resolve(open(target.hostname, port, timeoutMs)).then(
+    (answer) => answer !== "refused" && answer !== "silent",
+    () => true,
+  );
+}
+
+/**
  * Put the Windows proxy into the environment of this process (and so its children). Resolves the proxy it exported,
- * or "" (none, an owner's own variable, FRIDAY_NO_SYSTEM_PROXY=1, not Windows). Never throws.
+ * or "" (none, an owner's own variable, FRIDAY_NO_SYSTEM_PROXY=1, not Windows, or a proxy that does not answer: a
+ * setting left over from another network). Never throws.
  */
 async function exportSystemProxy({
   env = process.env,
   readProxy = null,
   platform = process.platform,
+  alive = proxyAlive,
+  say = (text) => console.error(`[FRIDAY] ${text}`),
 } = {}) {
   try {
     if (platform !== "win32") return "";
@@ -47,6 +85,12 @@ async function exportSystemProxy({
       ((deps) => require("./electron-module.cjs").load("net-fetch.cjs").readSystemProxy(deps));
     const found = await read({ env, platform });
     if (!found || !found.url) return "";
+    if (!(await alive(found.url, { env }))) {
+      say(
+        `the web proxy in the Windows settings (${String(found.url).replace(/\/\/[^/@]*@/, "//")}) does not answer, so downloads go direct (a proxy left over from another network); set HTTPS_PROXY yourself to use it anyway`,
+      );
+      return "";
+    }
     env.HTTPS_PROXY = found.url;
     env.HTTP_PROXY = env.HTTP_PROXY || found.url;
     const skip = [String(found.noProxy || ""), "localhost", "127.0.0.1"].filter(Boolean).join(",");
@@ -149,11 +193,243 @@ function pipNetworkEnv(env = process.env) {
   };
 }
 
+/**
+ * DNS readiness: a name that cannot be resolved right now is not a name that does not exist. A phone hotspot whose
+ * forwarder is asleep, a Wi-Fi switch, a VPN change or a cached "not found" answer of the Windows DNS client makes
+ * `getaddrinfo` (the call Node, npm, uv and pip use) fail for seconds or minutes while `nslookup` already works again.
+ * npm does not retry ENOTFOUND at all (make-fetch-happen lists only reset, refused and timeout codes), so a download step
+ * asks this first: resolve the hosts the way the tools do, wait with a bounded back-off while they do not, flush the
+ * DNS client cache once (no elevation; a refusal is only recorded), and tell an IPv4-only answer from no answer.
+ * Nothing here is remembered: every call asks the resolver again, and a verdict never outlives the call.
+ */
+const DNS_STEPS_MS = Object.freeze([1000, 2000, 4000, 8000, 15000, 30000]);
+const DNS_BUDGET_MS = 60_000;
+const DNS_LOOKUP_MS = 10_000;
+const DNS_FLUSH_AFTER_ROUND = 2;
+
+const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function lookupWithin(lookup, host, family, limitMs) {
+  let timer = null;
+  const limit = new Promise((_, reject) => {
+    timer = setTimeout(
+      () => reject(Object.assign(new Error(`lookup of ${host} timed out`), { code: "ETIMEDOUT" })),
+      limitMs,
+    );
+    if (timer.unref) timer.unref();
+  });
+  return Promise.race([Promise.resolve(lookup(host, { all: true, family })), limit]).finally(() =>
+    clearTimeout(timer),
+  );
+}
+
+/**
+ * Resolve `hosts` through the operating system's resolver, retrying with a back-off while they do not resolve.
+ * `need` is "any" (one host answering is enough) or "all". Resolves
+ * `{ ok, ipv4Only, rounds, waitedMs, flushed, flushNote, hosts: { host: { ok, code } } }`; never throws.
+ * `lookup`, `sleep`, `flush`, `now` and `random` are injectable (tests use no real network and no clock).
+ */
+async function waitForDns(
+  hosts,
+  {
+    budgetMs = DNS_BUDGET_MS,
+    steps = DNS_STEPS_MS,
+    need = "any",
+    lookup = null,
+    sleep = sleepMs,
+    flush = null,
+    now = Date.now,
+    random = Math.random,
+    platform = process.platform,
+    lookupMs = DNS_LOOKUP_MS,
+  } = {},
+) {
+  const list = [...new Set((hosts || []).map((h) => String(h || "").trim()).filter(Boolean))];
+  const look = lookup || ((host, opts) => require("node:dns").promises.lookup(host, opts));
+  const started = now();
+  const result = {
+    ok: false,
+    ipv4Only: false,
+    rounds: 0,
+    waitedMs: 0,
+    flushed: false,
+    flushNote: "",
+    hosts: {},
+  };
+  if (!list.length) return { ...result, ok: true };
+  const ask = async (family) =>
+    Object.fromEntries(
+      await Promise.all(
+        list.map(async (host) => {
+          try {
+            const found = await lookupWithin(look, host, family, lookupMs);
+            const n = Array.isArray(found) ? found.length : found ? 1 : 0;
+            return [host, n > 0 ? { ok: true } : { ok: false, code: "ENODATA" }];
+          } catch (error) {
+            return [
+              host,
+              { ok: false, code: String(error?.code || error?.message || "ENOTFOUND") },
+            ];
+          }
+        }),
+      ),
+    );
+  const satisfied = (answers) => {
+    const ups = list.filter((host) => answers[host]?.ok).length;
+    return need === "all" ? ups === list.length : ups > 0;
+  };
+  const finish = (extra) => {
+    result.waitedMs = Math.max(0, now() - started);
+    return Object.assign(result, extra);
+  };
+  for (;;) {
+    result.rounds += 1;
+    const both = await ask(0);
+    result.hosts = both;
+    if (satisfied(both)) return finish({ ok: true });
+    // The default (both families) failed: does an IPv4-only question work? Then the AAAA path is the fault.
+    const four = await ask(4);
+    if (satisfied(four)) {
+      result.hosts = four;
+      return finish({ ok: true, ipv4Only: true });
+    }
+    if (result.rounds === DNS_FLUSH_AFTER_ROUND && !result.flushed && platform === "win32") {
+      result.flushed = true;
+      try {
+        const run =
+          flush ||
+          (() =>
+            require("node:child_process").spawnSync("ipconfig", ["/flushdns"], {
+              encoding: "utf8",
+              timeout: 8000,
+              windowsHide: true,
+            }));
+        const done = await run();
+        result.flushNote =
+          done && done.status === 0 ? "flushed" : "refused (needs an elevated console)";
+      } catch {
+        result.flushNote = "not available";
+      }
+      continue; // ask again at once: the cleared cache is the point
+    }
+    const pause = steps[result.rounds - 1];
+    if (pause === undefined || now() - started + pause > budgetMs) return finish({});
+    await sleep(Math.round(pause * (0.75 + random() * 0.5)));
+  }
+}
+
+/** `NODE_OPTIONS` with `--dns-result-order=ipv4first` added once (an owner's own value of that flag is kept). */
+function ipv4FirstOptions(env = process.env) {
+  const current = String(env.NODE_OPTIONS || "").trim();
+  if (/--dns-result-order\b/.test(current)) return current;
+  return `${current} --dns-result-order=ipv4first`.trim();
+}
+
+/** The gate is off while a test runs, offline by switch, or by FRIDAY_NET_GATE=0 (the owner's own value wins). */
+function dnsGateEnabled(env = process.env) {
+  if (String(env.FRIDAY_NET_GATE ?? "").trim() === "0") return false;
+  if (String(env.FRIDAY_OFFLINE ?? "").trim() === "1") return false;
+  return !env.VITEST;
+}
+
+/**
+ * The same wait for a script that cannot await (the synchronous npm ci ladder): one child runs this file's `--wait`.
+ * Resolves `{ ok, ipv4Only, ran }`; `ran: false` when the gate is off. Never throws and never blocks past the budget.
+ */
+function waitForDnsSync(hosts, { env = process.env, run = null, budgetMs = DNS_BUDGET_MS } = {}) {
+  if (!dnsGateEnabled(env)) return { ok: true, ipv4Only: false, ran: false };
+  try {
+    const spawn =
+      run ||
+      ((command, args, options) => require("node:child_process").spawnSync(command, args, options));
+    const out = spawn(
+      process.execPath,
+      [__filename, "--wait", [...new Set(hosts)].join(","), "--budget", String(budgetMs)],
+      {
+        encoding: "utf8",
+        stdio: ["ignore", "inherit", "inherit"],
+        timeout: budgetMs + 30_000,
+        windowsHide: true,
+        env,
+      },
+    );
+    const status = out && typeof out.status === "number" ? out.status : 1;
+    return { ok: status === 0 || status === 3, ipv4Only: status === 3, ran: true };
+  } catch {
+    return { ok: false, ipv4Only: false, ran: true };
+  }
+}
+
+/**
+ * `node scripts/net-env.cjs --wait host[,host] [--budget ms] [--all]`: the entry of setup-windows.ps1 and the other
+ * scripts. Exit 0 = resolves, 3 = resolves over IPv4 only (use `--dns-result-order=ipv4first`), 1 = does not resolve.
+ */
+async function main(argv = process.argv.slice(2)) {
+  const at = argv.indexOf("--wait");
+  if (at < 0) return 2;
+  const hosts = String(argv[at + 1] || "")
+    .split(",")
+    .filter(Boolean);
+  const budgetAt = argv.indexOf("--budget");
+  const budgetMs = budgetAt >= 0 ? Number(argv[budgetAt + 1]) || DNS_BUDGET_MS : DNS_BUDGET_MS;
+  const say = (text) => console.error(`[FRIDAY] ${text}`);
+  const got = await waitForDns(hosts, { budgetMs, need: argv.includes("--all") ? "all" : "any" });
+  const seconds = Math.round(got.waitedMs / 1000);
+  if (got.ok) {
+    if (got.rounds > 1)
+      say(
+        `DNS answers again after ${seconds} s (${hosts.join(", ")})${got.flushed ? `; DNS cache ${got.flushNote}` : ""}${got.ipv4Only ? "; only IPv4 answers, IPv4 first" : ""}`,
+      );
+    clearStaleGithubGate();
+    return got.ipv4Only ? 3 : 0;
+  }
+  const codes = [
+    ...new Set(
+      Object.values(got.hosts)
+        .map((h) => h.code)
+        .filter(Boolean),
+    ),
+  ].join(", ");
+  say(
+    `DNS does not answer for ${hosts.join(", ")} after ${seconds} s (${codes || "no answer"}). The line may be down or its DNS server asleep (a phone hotspot idles): check the connection, or set the adapter's DNS to 1.1.1.1 and 8.8.8.8, then run the step again.${got.flushed ? ` DNS cache flush: ${got.flushNote}.` : ""}`,
+  );
+  return 1;
+}
+
+/** DNS answers: a "GitHub is not answering" record written during the outage is stale now. Best effort. */
+function clearStaleGithubGate(env = process.env) {
+  try {
+    if (!env.FRIDAY_ROOT) return false;
+    return Boolean(
+      require("./electron-module.cjs")
+        .load("vendor-sources.cjs")
+        .clearGithubNoAnswer(env.FRIDAY_ROOT),
+    );
+  } catch {
+    return false;
+  }
+}
+
 module.exports = {
   useSystemCa,
+  proxyAlive,
   exportSystemProxy,
   exportSystemProxySync,
   prepareNetworkEnv,
   uvNetworkEnv,
   pipNetworkEnv,
+  waitForDns,
+  waitForDnsSync,
+  dnsGateEnabled,
+  ipv4FirstOptions,
+  clearStaleGithubGate,
+  DNS_STEPS_MS,
+  DNS_BUDGET_MS,
 };
+
+if (require.main === module) {
+  main().then(
+    (code) => process.exit(code),
+    () => process.exit(1),
+  );
+}

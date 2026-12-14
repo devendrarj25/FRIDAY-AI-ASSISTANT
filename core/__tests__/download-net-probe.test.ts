@@ -25,7 +25,8 @@ function fakeNet(ms: Record<string, number | "fail">) {
     const host = new URL(url).hostname;
     asked.push({ host, range: init.headers["Range"] ?? "" });
     const wait = ms[host];
-    if (wait === "fail" || wait === undefined) throw new Error("getaddrinfo ENOTFOUND");
+    if (wait === "fail" || wait === undefined)
+      throw new Error("connect ECONNREFUSED 203.0.113.9:443");
     clock.t += wait;
     return new Response(new Uint8Array(probe.PROBE_BYTES), { status: 206 });
   };
