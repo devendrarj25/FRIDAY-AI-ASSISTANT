@@ -953,6 +953,10 @@ function markReleaseContent({ target, manifestFile }) {
  * Copy a scanned import into the workspace after backing up every top-level
  * folder it touches. Returns { ok, backup, applied, restartRequired, areas }.
  */
+/** The waits for a file of the program itself that another program holds (about 8 seconds in all). */
+const SOURCE_FILE_WAITS_MS = [100, 250, 500, 1000, 2000, 4000];
+const HELD_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
+
 async function applyImport({
   root,
   scan,
@@ -963,6 +967,7 @@ async function applyImport({
   resourcesPath,
   keep = null,
   onBackup = null,
+  fileIo = {},
 }) {
   if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
   const contentRoot = scan?.contentRoot;
@@ -1088,13 +1093,23 @@ async function applyImport({
   const touched = new Set();
   const placed = new Map();
   let applied = 0;
+  let current = "";
+  // The helper of safe-write, with the longer waits a file of the program itself deserves (a test may inject fs and wait).
+  const copyFileWithRetry = (from, to) =>
+    require("./safe-write.cjs").copyFileWithRetry(from, to, {
+      waits: SOURCE_FILE_WAITS_MS,
+      ...(fileIo.fsApi ? { fsApi: fileIo.fsApi } : {}),
+      ...(fileIo.wait ? { wait: fileIo.wait } : {}),
+    });
   try {
     for (const file of files) {
-      // A path past 259 characters on Windows is written in its \\?\ form; a held file is waited for, not failed.
+      current = file.dest;
+      // A path past 259 characters on Windows is written in its \\?\ form; a held file is waited for (about 8 seconds
+      // in all: a virus scan, an editor, FRIDAY.exe itself), not failed on the first try.
       const { extendedPath } = require("./windows-path-limit.cjs");
       const target = extendedPath(path.join(root, file.dest));
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      require("./safe-write.cjs").copyFileWithRetry(extendedPath(file.full), target);
+      copyFileWithRetry(extendedPath(file.full), target);
       if (/\.json$/i.test(target)) scrubForgedMark(target);
       if (file.extract) extractDocumentBeside(target, file.full);
       touched.add(file.area);
@@ -1107,7 +1122,24 @@ async function applyImport({
     for (const item of plan ? plan.landing : []) markReleaseContent(item);
   } catch (error) {
     // Put everything back exactly as it was before this import started.
-    transaction.restoreBackup({ root, backup });
+    const restored = transaction.restoreBackup({ root, backup });
+    if (restored && restored.ok !== false && current && HELD_CODES.has(error && error.code)) {
+      const platform = fileIo.platform || process.platform;
+      const holders = await require("./windows-path-limit.cjs").listFolderHolders({
+        root,
+        platform,
+        ...(fileIo.runHolders ? { run: fileIo.runHolders } : {}),
+      });
+      return {
+        ok: false,
+        error:
+          `The file ${current} is held by another program (often FRIDAY.exe, an editor, or a virus scan). ` +
+          "Close it and run npm run update:root again; nothing was changed." +
+          (holders.length
+            ? ` Running from this folder: ${holders.map((h) => `${h.name} (${h.pid})`).join(", ")}.`
+            : ""),
+      };
+    }
     // On Windows a path past 260 characters fails like a missing file: say the real cause.
     const tooLong =
       process.platform === "win32" && String(error && error.path ? error.path : "").length >= 260;
@@ -1261,4 +1293,5 @@ module.exports = {
   extractZip,
   extractZipDetailed,
   createArchive,
+  SOURCE_FILE_WAITS_MS,
 };

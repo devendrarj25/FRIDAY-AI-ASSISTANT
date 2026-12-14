@@ -33,21 +33,33 @@ SECRET_ENV_NAMES = {
 }
 
 
+def _managed_list(key: str, root: str | None) -> list[str]:
+    base = root if root is not None else os.environ.get("FRIDAY_ROOT", "")
+    if not base:
+        return []
+    try:
+        with open(os.path.join(base, "runtime", "managed-path.json"), encoding="utf-8") as handle:
+            dirs = json.load(handle).get(key, [])
+    except (OSError, ValueError, AttributeError):
+        return []
+    if not isinstance(dirs, list):
+        return []
+    # An absolute folder only: "." or a relative name would resolve against whatever folder the kernel runs in.
+    return [d for d in dirs if isinstance(d, str) and d and os.path.isabs(d) and os.path.isdir(d)]
+
+
 def managed_dirs(root: str | None = None) -> list[str]:
     """Folders of tools FRIDAY installed for herself (runtime/managed-path.json).
 
     The desktop writes the list after every scan and install, so a command the
     kernel starts can use a tool FRIDAY installed after the kernel began.
     """
-    base = root if root is not None else os.environ.get("FRIDAY_ROOT", "")
-    if not base:
-        return []
-    try:
-        with open(os.path.join(base, "runtime", "managed-path.json"), encoding="utf-8") as handle:
-            dirs = json.load(handle).get("dirs", [])
-    except (OSError, ValueError, AttributeError):
-        return []
-    return [d for d in dirs if isinstance(d, str) and d and os.path.isdir(d)]
+    return _managed_list("dirs", root)
+
+
+def managed_first_dirs(root: str | None = None) -> list[str]:
+    """Folders that go in FRONT of PATH ("first" in runtime/managed-path.json), as the desktop does."""
+    return _managed_list("first", root)
 
 
 def child_env(base: dict | None = None, extra: dict | None = None) -> dict:
@@ -62,13 +74,20 @@ def child_env(base: dict | None = None, extra: dict | None = None) -> dict:
         clean.update(extra)
     # Managed tools come after the system's own entries, so an installed Git or
     # Node still wins and FRIDAY's copy only fills a gap.
-    managed = managed_dirs(clean.get("FRIDAY_ROOT"))
-    if managed:
+    root = clean.get("FRIDAY_ROOT")
+    managed = managed_dirs(root)
+    first = managed_first_dirs(root)
+    if managed or first:
         key = "Path" if "Path" in clean and "PATH" not in clean else "PATH"
-        parts = [p for p in clean.get(key, "").split(os.pathsep) if p]
-        seen = {p.lower() for p in parts}
+        front: list[str] = []
+        for d in first:
+            if d.lower() not in {f.lower() for f in front}:
+                front.append(d)
+        front_seen = {f.lower() for f in front}
+        parts = [p for p in clean.get(key, "").split(os.pathsep) if p and p.lower() not in front_seen]
+        seen = {p.lower() for p in parts} | front_seen
         parts += [d for d in managed if d.lower() not in seen]
-        clean[key] = os.pathsep.join(parts)
+        clean[key] = os.pathsep.join(front + parts)
     return clean
 
 

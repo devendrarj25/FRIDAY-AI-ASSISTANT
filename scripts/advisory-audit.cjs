@@ -8,6 +8,14 @@
  * re-read before it expires). Moderate and low severities warn and do not fail.
  * A missing audit tool fails the run. The clock is injectable so a test
  * does not depend on today's date.
+ *
+ * `--diff --repo <owner/name> --base <ref> --head <ref>` asks the dependency
+ * graph what a pull request adds or removes (`gh api repos/<repo>/dependency-graph/compare/<base>...<head>`,
+ * or `--compare-json <file>` for a saved response). An added package with a
+ * high, critical, or unknown advisory that is not allow-listed fails, and so
+ * does an added package under a GPL, AGPL, or LGPL licence unless
+ * config/advisory-allow.json lists it under `licenseEntries` (package, ecosystem,
+ * reason, expiry). A refused or malformed API answer exits 2 and is never a pass.
  */
 "use strict";
 
@@ -109,6 +117,202 @@ function readJson(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }
 
+// ---- --diff: what a change adds to the dependency graph ----
+
+const COPYLEFT = /\b(?:A|L)?GPL(?![A-Za-z])|\bGNU (?:Affero |Lesser |Library )?General Public/i;
+
+function licenseTokens(expression) {
+  return String(expression || "")
+    .replace(/[()]/g, (paren) => ` ${paren} `)
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+// SPDX expression: OR is a choice (denied only when every choice is denied),
+// AND needs all parts (denied when any part is denied). WITH keeps its licence.
+function deniedLicense(expression) {
+  const tokens = licenseTokens(expression);
+  let at = 0;
+  const parseOr = () => {
+    let denied = parseAnd();
+    while (tokens[at] && /^or$/i.test(tokens[at])) {
+      at += 1;
+      const right = parseAnd();
+      denied = denied && right;
+    }
+    return denied;
+  };
+  const parseAnd = () => {
+    let denied = parseTerm();
+    while (tokens[at] && /^and$/i.test(tokens[at])) {
+      at += 1;
+      const right = parseTerm();
+      denied = denied || right;
+    }
+    return denied;
+  };
+  const parseTerm = () => {
+    const token = tokens[at];
+    if (token === "(") {
+      at += 1;
+      const inner = parseOr();
+      if (tokens[at] === ")") at += 1;
+      return inner;
+    }
+    let text = "";
+    while (tokens[at] && !/^(?:and|or)$/i.test(tokens[at]) && tokens[at] !== ")") {
+      text += ` ${tokens[at]}`;
+      at += 1;
+    }
+    return COPYLEFT.test(text);
+  };
+  if (!tokens.length) return false;
+  return parseOr();
+}
+
+function loadLicenseAllow(file, nowMs) {
+  const doc = JSON.parse(fs.readFileSync(file, "utf8"));
+  const active = new Set();
+  for (const entry of doc.licenseEntries || []) {
+    const name = entry && typeof entry.package === "string" ? entry.package.trim() : "";
+    const ecosystem = entry && typeof entry.ecosystem === "string" ? entry.ecosystem.trim() : "";
+    const expires = parseClock(entry && entry.expires);
+    const reason = entry && typeof entry.reason === "string" ? entry.reason.trim() : "";
+    if (!name || !ecosystem || !reason || expires == null) continue;
+    if (expires > nowMs) active.add(`${ecosystem.toLowerCase()}:${name.toLowerCase()}`);
+  }
+  return active;
+}
+
+function describeChange(change) {
+  const version = change.version ? `@${change.version}` : "";
+  const license = change.license ? ` (${change.license})` : "";
+  return `${change.ecosystem || "unknown"} ${change.name}${version}${license}`;
+}
+
+function evaluateDiff({ changes, allow, licenseAllow }) {
+  const rows = Array.isArray(changes) ? changes : [];
+  const added = rows.filter((row) => row && row.change_type === "added");
+  const removed = rows.filter((row) => row && row.change_type === "removed");
+  const blocking = [];
+  const inform = [];
+  for (const change of added) {
+    for (const vuln of Array.isArray(change.vulnerabilities) ? change.vulnerabilities : []) {
+      const severity = String((vuln && vuln.severity) || "unknown").toLowerCase();
+      const ids = [vuln && vuln.advisory_ghsa_id, vuln && vuln.advisory_id]
+        .filter((id) => typeof id === "string" && id)
+        .map(String);
+      const listed = ids.some((id) => allow.has(id));
+      const id = ids[0] || String((vuln && vuln.advisory_url) || "unknown advisory");
+      if (listed) continue;
+      const finding = { kind: "advisory", change, severity, id };
+      if (isInformational(severity)) inform.push(finding);
+      else blocking.push(finding);
+    }
+    if (change.license && deniedLicense(change.license)) {
+      const key = `${String(change.ecosystem || "").toLowerCase()}:${String(change.name || "").toLowerCase()}`;
+      if (!licenseAllow.has(key)) {
+        blocking.push({ kind: "license", change, severity: "denied", id: String(change.license) });
+      }
+    } else if (!change.license) {
+      inform.push({ kind: "license", change, severity: "unknown", id: "no license reported" });
+    }
+  }
+  return { added, removed, blocking, inform };
+}
+
+const REF = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
+
+function compareEndpoint({ repo, base, head }) {
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(String(repo || ""))) {
+    throw new Error("--diff needs --repo <owner/name>");
+  }
+  for (const [label, ref] of [
+    ["--base", base],
+    ["--head", head],
+  ]) {
+    if (!REF.test(String(ref || "")) || String(ref).includes("..")) {
+      throw new Error(`${label} is not a commit or ref name: ${ref || "(missing)"}`);
+    }
+  }
+  return `repos/${repo}/dependency-graph/compare/${base}...${head}`;
+}
+
+// Fails closed: a 403, a 404 (graph off), a missing gh, or a body that is not
+// the compare array throws, so a broken call can never read as "no changes".
+function fetchCompare(opts, run) {
+  const endpoint = compareEndpoint(opts);
+  const exec =
+    run ||
+    ((command, args) => {
+      const result = spawnCaptured(command, args, { cwd: root });
+      return {
+        status: result.status,
+        error: result.error ? result.error.message : "",
+        stdout: String(result.stdout || ""),
+        stderr: String(result.stderr || ""),
+      };
+    });
+  const ran = exec("gh", ["api", "-H", "Accept: application/vnd.github+json", endpoint]);
+  if (ran.error) throw new Error(`dependency graph compare could not start gh: ${ran.error}`);
+  if (ran.status !== 0) {
+    const detail = `${ran.stderr || ""} ${ran.stdout || ""}`.trim().split("\n")[0] || "no output";
+    throw new Error(`dependency graph compare was refused (${detail.slice(0, 300)})`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(ran.stdout);
+  } catch {
+    throw new Error("dependency graph compare did not return JSON");
+  }
+  if (!Array.isArray(parsed)) {
+    const message = parsed && parsed.message ? `: ${String(parsed.message).slice(0, 200)}` : "";
+    throw new Error(`dependency graph compare returned no change list${message}`);
+  }
+  return parsed;
+}
+
+function reportDiff(result) {
+  for (const change of result.added) console.log(`added: ${describeChange(change)}`);
+  for (const change of result.removed) console.log(`removed: ${describeChange(change)}`);
+  for (const finding of result.inform) {
+    console.log(
+      `::warning title=dependency diff::${finding.severity} ${describeChange(finding.change)} ${finding.id}`,
+    );
+  }
+  for (const finding of result.blocking) {
+    console.error(
+      `::error title=dependency diff::${finding.severity} ${describeChange(finding.change)} ${finding.id}`,
+    );
+  }
+  console.log(
+    `dependency diff: ${result.added.length} added, ${result.removed.length} removed, ${result.blocking.length} blocking, ${result.inform.length} informational`,
+  );
+}
+
+function runDiff(opts) {
+  let changes;
+  try {
+    changes = opts.compareJson
+      ? readJson(opts.compareJson)
+      : fetchCompare({ repo: opts.repo, base: opts.base, head: opts.head });
+    if (!Array.isArray(changes)) throw new Error("the compare response is not a change list");
+  } catch (error) {
+    console.error(
+      `::error title=dependency diff::${error instanceof Error ? error.message : String(error)}`,
+    );
+    return 2;
+  }
+  const allow = loadAllow(opts.allow, opts.nowMs);
+  const result = evaluateDiff({
+    changes,
+    allow: allow.active,
+    licenseAllow: loadLicenseAllow(opts.allow, opts.nowMs),
+  });
+  reportDiff(result);
+  return !opts.reportOnly && result.blocking.length ? 1 : 0;
+}
+
 function jsonFromOutput(text) {
   const raw = String(text || "");
   const start = raw.indexOf("{");
@@ -186,6 +390,11 @@ function parseCli(argv) {
     npmJson: "",
     pipJson: "",
     reportOnly: false,
+    diff: false,
+    repo: process.env.GITHUB_REPOSITORY || "",
+    base: "",
+    head: "",
+    compareJson: "",
   };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
@@ -206,6 +415,20 @@ function parseCli(argv) {
       i += 1;
     } else if (token === "--report-only") {
       opts.reportOnly = true;
+    } else if (token === "--diff") {
+      opts.diff = true;
+    } else if (token === "--repo" && next) {
+      opts.repo = next;
+      i += 1;
+    } else if (token === "--base" && next) {
+      opts.base = next;
+      i += 1;
+    } else if (token === "--head" && next) {
+      opts.head = next;
+      i += 1;
+    } else if (token === "--compare-json" && next) {
+      opts.compareJson = path.resolve(next);
+      i += 1;
     }
   }
   return opts;
@@ -232,6 +455,7 @@ function report(decision, ignored) {
 
 function main(argv) {
   const opts = parseCli(argv);
+  if (opts.diff) process.exit(runDiff(opts));
   const allow = loadAllow(opts.allow, opts.nowMs);
   let npm;
   let pip;
@@ -288,6 +512,12 @@ module.exports = {
   npmReportProblem,
   pipReportProblem,
   auditWithRetry,
+  deniedLicense,
+  loadLicenseAllow,
+  evaluateDiff,
+  compareEndpoint,
+  fetchCompare,
+  runDiff,
 };
 
 if (require.main === module) {

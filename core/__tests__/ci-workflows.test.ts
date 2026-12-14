@@ -182,6 +182,39 @@ describe("workflow inventory", () => {
     expect(failures).toEqual([]);
   });
 
+  it("every bash step of a composite action is valid bash (an apostrophe inside node -e '...' breaks the whole step)", () => {
+    const actionsDir = path.resolve(DIR, "../actions");
+    const failures: string[] = [];
+    let checked = 0;
+    for (const name of fs.readdirSync(actionsDir)) {
+      const file = path.join(actionsDir, name, "action.yml");
+      if (!fs.existsSync(file)) continue;
+      const doc = parseYaml(fs.readFileSync(file, "utf8")) as { runs?: { steps?: unknown } };
+      const steps = Array.isArray(doc.runs?.steps) ? (doc.runs?.steps as unknown[]) : [];
+      for (const step of steps) {
+        const row = step as { name?: unknown; shell?: unknown; run?: unknown };
+        if (typeof row.run !== "string" || !String(row.shell || "").startsWith("bash")) continue;
+        checked += 1;
+        const script = row.run.replace(/\$\{\{[\s\S]*?\}\}/g, "X");
+        const tmp = path.join(os.tmpdir(), `friday-act-${process.pid}-${checked}.sh`);
+        fs.writeFileSync(tmp, script);
+        try {
+          execFileSync("bash", ["-n", tmp], { stdio: ["ignore", "pipe", "pipe"] });
+        } catch (error) {
+          const stderr =
+            error && typeof error === "object" && "stderr" in error
+              ? String((error as { stderr?: Buffer }).stderr || "")
+              : String(error);
+          failures.push(`${name} ${String(row.name || "step")}: ${stderr.trim()}`);
+        } finally {
+          fs.rmSync(tmp, { force: true });
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
+    expect(failures).toEqual([]);
+  });
+
   it("sets up the engine-compatible toolchain before any npm ci / build step", () => {
     const firstLive = (src: string, needle: string) => {
       let offset = 0;
@@ -523,21 +556,31 @@ describe("PR validation", () => {
     // not contain.
     const pinned = "ref: ${{ inputs.sha || github.event.pull_request.head.sha || github.sha }}";
     expect(src).toContain(pinned);
-    // Secret scan, CodeQL, and the advisory job. Validate keeps github.ref as
-    // its last fallback. A pinned Official Publish commit must not leave
-    // CodeQL or the audit on the caller SHA.
+    // Secret scan and the advisory job (the CodeQL placeholder is gone). Validate keeps github.ref as
+    // its last fallback. A pinned Official Publish commit must not leave the audit on the caller SHA.
     expect(
       src.match(
         /ref: \$\{\{ inputs\.sha \|\| github\.event\.pull_request\.head\.sha \|\| github\.sha \}\}/g,
       ),
-    ).toHaveLength(3);
+    ).toHaveLength(2);
+    const doc = parseYaml(src) as {
+      jobs: Record<string, { steps?: { uses?: string; with?: Record<string, string> }[] }>;
+    };
+    for (const job of ["secrets", "audit"]) {
+      const checkout = (doc.jobs[job]?.steps ?? []).find((step) =>
+        String(step.uses ?? "").endsWith("/.github/actions/checkout"),
+      );
+      expect(checkout?.with?.["ref"], job).toBe(
+        "${{ inputs.sha || github.event.pull_request.head.sha || github.sha }}",
+      );
+    }
   });
 
   it("validates tests, typecheck, integrity and a real Windows installer", () => {
     for (const cmd of [
       "npm test",
       "npm run typecheck",
-      "npm run lint",
+      "npx eslint . --concurrency auto",
       "scripts/verify-deps.cjs",
       "scripts/audit-architecture.cjs --strict",
     ]) {
@@ -595,7 +638,9 @@ describe("PR validation", () => {
   it("heals BEFORE the tests so documentation drift can never fail npm test", () => {
     const heal = src.indexOf("release-engine.cjs heal --version");
     expect(heal).toBeGreaterThan(src.indexOf("run: npm ci"));
-    expect(heal).toBeLessThan(src.indexOf("npm test -- --reporter=default"));
+    // Every npm test of PR Validation is sharded; the heal comes before the first of them.
+    expect(src.indexOf("npm test -- --shard=")).toBeGreaterThan(-1);
+    expect(heal).toBeLessThan(src.indexOf("npm test -- --shard="));
     expect(heal).toBeLessThan(src.indexOf("run: npm run typecheck"));
   });
 });
@@ -1042,13 +1087,20 @@ describe("official release", () => {
       "verify-main",
       "publish",
       "confirm",
+      "cleanup",
       "summary",
     ]);
-    expect(doc.on.workflow_dispatch.inputs.stage.options).toEqual(["all", "prepare", "publish"]);
+    expect(doc.on.workflow_dispatch.inputs.stage.options).toEqual([
+      "all",
+      "prepare",
+      "publish",
+      "verify",
+    ]);
     expect(doc.on.workflow_dispatch.inputs.stage.default).toBe("all");
     expect(String(doc.jobs.prepare.if)).toContain("inputs.stage == 'prepare'");
     expect(String(doc.jobs.publish.if)).toContain("inputs.stage == 'publish'");
     expect(String(doc.jobs.plan.if)).toContain("inputs.stage != 'publish'");
+    expect(String(doc.jobs.plan.if)).toContain("inputs.stage != 'verify'");
     expect(doc.jobs.validate.uses).toBe("./.github/workflows/pr-validation.yml");
     expect(doc.jobs.merge.uses).toBe("./.github/workflows/safe-merge.yml");
     expect(doc.jobs.validate.with.caller).toBe("friday-release");
@@ -1173,7 +1225,11 @@ describe("official release", () => {
     expect(src.split("gh release delete").length - 1).toBe(1);
     expect(src).toContain("select(.isPrerelease|not)");
     expect(src).toContain(".[3:]");
-    expect(src).toContain("steps.confirm.outputs.confirmed == 'true'");
+    // The cleanup is its own job that runs only after the confirm job succeeded, never on a guess.
+    expect(doc.jobs.cleanup.needs).toBe("confirm");
+    expect(String(doc.jobs.cleanup.if)).toContain("needs.confirm.result == 'success'");
+    expect(String(doc.jobs.cleanup.if)).toContain("always()");
+    expect(src).not.toContain("steps.confirm.outputs.confirmed");
   });
 
   it("never carries a test-build marker into a production EXE", () => {
@@ -1966,16 +2022,24 @@ describe("automatic-health workflows", () => {
     expect(doc.jobs.validate.if).toContain("needs.gate.result == 'success'");
     expect(doc.jobs["docs-only"].if).toContain("needs.gate.result == 'success'");
     expect(doc.jobs.secrets.if).toBeUndefined();
-    expect(src).toContain("npm run lint");
+    // npm run lint, split in two steps: ESLint with every core, then the kernel ruff check and format.
+    const lint = String(
+      JSON.parse(fs.readFileSync(path.resolve(DIR, "../../package.json"), "utf8")).scripts.lint,
+    );
+    const [eslintPart, ...ruffParts] = lint.split(" && ");
+    expect(eslintPart).toBe("eslint .");
+    expect(src).toContain(`npx ${eslintPart} --concurrency auto`);
+    expect(src).toContain(`run: ${ruffParts.join(" && ")}`);
     expect(src).toContain("npm run test:kernel");
     expect(src).toContain("scripts/tests-required.cjs");
     expect(src).toContain("scripts/check-provenance.cjs");
     expect(src).toContain("gitleaks:v8.30.1");
     expect(src).toContain("--exit-code 1");
-    expect(doc.jobs.codeql.needs).toBe("gate");
-    expect(doc.jobs.codeql.if).toContain("docs_only != 'true'");
-    expect(doc.jobs.codeql.if).toContain("private == false");
+    // The CodeQL placeholder only printed a warning; it is gone, and no hosted analysis action replaced it.
+    expect(doc.jobs.codeql).toBeUndefined();
+    expect(src).not.toContain("codeql-action");
     expect(doc.jobs.audit.needs).toBe("gate");
+    expect(doc.jobs.audit.if).toContain("docs_only != 'true'");
     expect(src).toContain("scripts/advisory-audit.cjs");
     const auditSteps = doc.jobs.audit.steps as Array<{ uses?: string; run?: string }>;
     const pythonAt = auditSteps.findIndex((step) =>
@@ -1996,7 +2060,10 @@ describe("automatic-health workflows", () => {
     );
     expect(staticInstalls).toHaveLength(1);
     expect(kernelInstalls).toHaveLength(1);
-    const lintAt = staticSteps.findIndex((step) => step.name === "Lint");
+    // The ruff half of npm run lint needs the kernel dev requirements (ESLint runs beside it).
+    const lintAt = staticSteps.findIndex(
+      (step) => step.name === "Lint (kernel ruff check and format)",
+    );
     const kernelAt = kernelSteps.findIndex((step) => step.name === "Kernel tests");
     const staticInstallAt = staticSteps.findIndex(
       (step) => step.name === "Install kernel dev requirements",

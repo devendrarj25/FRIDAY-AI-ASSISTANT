@@ -97,6 +97,8 @@ function ProjectsPage() {
       if (desktop) await projectWorkspaces.refreshFromDesktop();
       setItems(projectWorkspaces.list(true));
       setActiveId(projectWorkspaces.activeId());
+    } catch {
+      // The live poll below shows the failure with its Retry.
     } finally {
       setBusy(false);
     }
@@ -448,7 +450,7 @@ function ProjectsPage() {
               <ErrorState
                 title="Projects could not be read"
                 error={projectsPoll.error}
-                onRetry={() => void pull()}
+                onRetry={() => void pull().then(() => projectsPoll.refresh())}
               />
             ) : visible.length === 0 ? (
               <EmptyState

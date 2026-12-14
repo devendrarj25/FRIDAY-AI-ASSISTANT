@@ -1,0 +1,27 @@
+# Kernel skip ceiling: the most tests that may skip per optional-wheel group, per operating system.
+# Read by scripts/check-kernel-skips.cjs against the `SKIPPED [n] file:line: reason` lines of `pytest -rs`.
+# A count may shrink but never grow (the same rule as kernel/pyright-baseline.txt): install the wheel or fix the test.
+# Refresh a section after a real drop: node scripts/check-kernel-skips.cjs --report <pytest -rs output> --ceiling kernel/tests/SKIP_CEILING.txt --os <os> --write
+# A platform with no section is unmeasured and passes: add its section from a real run on that platform.
+#
+# linux: measured in the hosted ubuntu PR Validation kernel lane (pytest kernel/tests -rs: 4854 passed, 60 skipped). A cloud
+# machine without numpy, pyaec and the speech models skips 58; the hosted lane skips two more under others (a PyAV that the
+# decoder test cannot open, a missing PDF or archive wheel), so the hosted number is the ceiling.
+[linux]
+faster_whisper=1
+onnxruntime=1
+stt=0
+numpy=35
+httpx=0
+fastapi=0
+others=23
+
+# win32: measured in the hosted windows PR Validation kernel lane (pytest kernel/tests -rs: 4840 passed, 67 skipped).
+[win32]
+faster_whisper=1
+onnxruntime=1
+stt=0
+numpy=35
+httpx=0
+fastapi=0
+others=30

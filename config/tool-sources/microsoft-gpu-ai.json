@@ -386,41 +386,46 @@
     },
     "Tesseract OCR": {
       "home": "machine",
-      "homeReason": "Installed by its own setup program under Program Files; the newest release that has the installer file is used (a tag without it is skipped), and the installer must be signed by the university that publishes it.",
+      "homeReason": "Installed by its own setup program under Program Files; the newest tesseract-ocr/tesseract release that carries the Windows setup is used (a source-only tag is skipped), its version read from the setup's name, and the installer must be signed by the university that builds it.",
       "sources": [
         {
           "kind": "github-releases",
-          "repo": "UB-Mannheim/tesseract",
-          "tagPattern": "^v\\d+\\.\\d+\\.\\d+\\.\\d+$",
-          "strip": "^v",
-          "asset": "^tesseract-ocr-w64-setup-.*\\.exe$"
+          "repo": "tesseract-ocr/tesseract",
+          "tagPattern": "^\\d+\\.\\d+\\.\\d+$",
+          "asset": "^tesseract-ocr-w64-setup-.*\\.exe$",
+          "versionFromAsset": "^tesseract-ocr-w64-setup-(\\d+(?:\\.\\d+)+)\\.exe$"
         },
         {
           "kind": "scoop-manifest",
           "name": "tesseract",
           "bucket": "Main"
-        },
-        {
-          "kind": "html-regex",
-          "url": "https://community.chocolatey.org/api/v2/Search()?searchTerm='tesseract'&targetFramework=''&includePrerelease=false&$filter=IsLatestVersion&$top=1",
-          "pattern": "<d:Version>([^<]+)</d:Version>"
         }
       ],
       "download": {
-        "urlTemplate": "https://github.com/UB-Mannheim/tesseract/releases/download/v{version}/tesseract-ocr-w64-setup-{version}.exe",
+        "urlTemplate": "https://github.com/tesseract-ocr/tesseract/releases/download/{tag}/tesseract-ocr-w64-setup-{version}.exe",
+        "tagDefault": "{major}.{minor}.{patch}",
         "archive": "exe",
-        "digestUrl": "https://api.github.com/repos/UB-Mannheim/tesseract/releases/tags/v{version}",
+        "digestUrl": "https://api.github.com/repos/tesseract-ocr/tesseract/releases/tags/{tag}",
         "digestPath": "$.assets[?(@.name=='{file}')].digest"
       },
       "silentInstall": "tesseract-ocr-w64-setup-<version>.exe /S",
       "notifyOnly": false,
-      "checked": "2026-11-27",
+      "checked": "2026-12-13",
       "verify": {
         "authenticode": {
           "publisher": "Universität Mannheim"
-        }
+        },
+        "expiredCertOk": true
       },
-      "singleSourceReason": "The installer and its GitHub release digest are assets of one release; the installer signature is the second check."
+      "knownGood": {
+        "version": "5.5.3.20260724",
+        "tag": "5.5.3",
+        "url": "https://github.com/tesseract-ocr/tesseract/releases/download/5.5.3/tesseract-ocr-w64-setup-5.5.3.20260724.exe",
+        "sha256": "bee9e3434bd94fd65387d9be28cd467a41f61b1275383b55b0f59a1331270ae4",
+        "size": 26573224,
+        "assetName": "tesseract-ocr-w64-setup-5.5.3.20260724.exe"
+      },
+      "singleSourceReason": "The installer and its GitHub release digest are assets of one release; the installer signature is the second check, and the repository pins the SHA-256 of one installer."
     },
     "FRIDAY GitHub CLI": {
       "home": "friday-root",
@@ -492,7 +497,7 @@
     "Tesseract data fast hin": {
       "home": "friday-root",
       "homeReason": "Language data (hin, the Hindi model of the fast set) copied into the Tesseract tessdata folder; the repository has no releases, so the newest commit of its main branch is the version.",
-      "singleSourceReason": "The file lives in one repository only; the commit is the version and the file is checked against the first hash seen for that commit.",
+      "singleSourceReason": "The file lives in one repository only; the commit is the version, and the file is held to the git blob id the repository names or to the SHA-256 and size kept in knownGood (read from the immutable commit address), never to a first-seen hash.",
       "sources": [
         {
           "kind": "github-commit",
@@ -502,12 +507,19 @@
         }
       ],
       "notifyOnly": false,
-      "checked": "2026-12-04"
+      "knownGood": {
+        "version": "87416418657359cb625c412a48b6e1d6d41c29bd",
+        "url": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/hin.traineddata",
+        "sha256": "4c73ffc59d497c186b19d1e90f5d721d678ea6b2e277b719bee4e2af12271825",
+        "size": 1122751,
+        "gitBlob": "a8f0aaec09378115b12a2c6287c57695d082aea2"
+      },
+      "checked": "2026-12-13"
     },
     "Tesseract data best hin": {
       "home": "friday-root",
       "homeReason": "Language data (hin, the Hindi model of the best set) copied into the Tesseract tessdata folder; the repository has no releases, so the newest commit of its main branch is the version.",
-      "singleSourceReason": "The file lives in one repository only; the commit is the version and the file is checked against the first hash seen for that commit.",
+      "singleSourceReason": "The file lives in one repository only; the commit is the version, and the file is held to the git blob id the repository names or to the SHA-256 and size kept in knownGood (read from the immutable commit address), never to a first-seen hash.",
       "sources": [
         {
           "kind": "github-commit",
@@ -517,12 +529,19 @@
         }
       ],
       "notifyOnly": false,
-      "checked": "2026-12-04"
+      "knownGood": {
+        "version": "e12c65a915945e4c28e237a9b52bc4a8f39a0cec",
+        "url": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/e12c65a915945e4c28e237a9b52bc4a8f39a0cec/hin.traineddata",
+        "sha256": "bd2e65a2184af08a167b0be2439e91fa5edbc4394399ca2f692b843ae26e78d6",
+        "size": 11895564,
+        "gitBlob": "bb1e1c2da68a2b56d74fdf49a9dd53e7198b3302"
+      },
+      "checked": "2026-12-13"
     },
     "Tesseract data best eng": {
       "home": "friday-root",
       "homeReason": "Language data (eng, the English model of the best set) copied into the Tesseract tessdata folder; the repository has no releases, so the newest commit of its main branch is the version.",
-      "singleSourceReason": "The file lives in one repository only; the commit is the version and the file is checked against the first hash seen for that commit.",
+      "singleSourceReason": "The file lives in one repository only; the commit is the version, and the file is held to the git blob id the repository names or to the SHA-256 and size kept in knownGood (read from the immutable commit address), never to a first-seen hash.",
       "sources": [
         {
           "kind": "github-commit",
@@ -532,7 +551,38 @@
         }
       ],
       "notifyOnly": false,
-      "checked": "2026-12-04"
+      "knownGood": {
+        "version": "e12c65a915945e4c28e237a9b52bc4a8f39a0cec",
+        "url": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/e12c65a915945e4c28e237a9b52bc4a8f39a0cec/eng.traineddata",
+        "sha256": "8280aed0782fe27257a68ea10fe7ef324ca0f8d85bd2fd145d1c2b560bcb66ba",
+        "size": 15400601,
+        "gitBlob": "176dc3220de7db34d3b3aecbfa42043a6038348b"
+      },
+      "checked": "2026-12-13"
+    },
+    "voice:wake-embed": {
+      "home": "friday-root",
+      "homeReason": "The speech embedding model of the wake head (openWakeWord 0.5 line), one onnx file written under FRIDAY's own models folder; optional, the bundled wake scorer stands in without it.",
+      "singleSourceReason": "The release file carries no published digest and no other official home holds the bytes (the author's Hugging Face repository lists no model files; the git tree holds LFS pointers), so the file is held to the SHA-256 and size kept in knownGood (read from the immutable release address), never to a first-seen hash.",
+      "sources": [
+        {
+          "kind": "github-releases",
+          "repo": "dscripka/openWakeWord",
+          "tagPattern": "^v0\\.5\\.",
+          "asset": "^embedding_model\\.onnx$"
+        }
+      ],
+      "licence": "Apache-2.0",
+      "notifyOnly": false,
+      "knownGood": {
+        "version": "0.5.1",
+        "tag": "v0.5.1",
+        "url": "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/embedding_model.onnx",
+        "sha256": "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f",
+        "size": 1326578,
+        "assetName": "embedding_model.onnx"
+      },
+      "checked": "2026-12-14"
     }
   }
 }

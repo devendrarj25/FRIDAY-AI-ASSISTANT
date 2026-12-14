@@ -7,7 +7,15 @@
  */
 import { afterEach, describe, expect, it, vi, afterAll } from "vitest";
 import { createRequire } from "node:module";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, truncateSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+  truncateSync,
+  utimesSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { seedResolved } from "./helpers/resolved-fixture";
@@ -316,18 +324,89 @@ describe("a phase verified a short while ago is one line", () => {
   };
   const t0 = Date.parse("2026-11-29T10:00:00Z");
 
+  /**
+   * Every gate of stampers.fresh, read back from disk, so a failure on another machine names the gate that said "run it":
+   * the stamp (recorded, fingerprint, age), the open notices, the ledger items and the inventory with each entry's status.
+   */
+  const gates = (dir: string, now: number) => {
+    const ledger = require_(path.join(root, "scripts/setup-ledger.cjs"));
+    const notices = require_(path.join(root, "scripts/setup-notices.cjs"));
+    const fingerprint = prefetch
+      .phaseStamps(dir, {
+        env: quiet,
+        stamps: { now },
+        presence: async () => ({ ok: true, count: 1 }),
+      })
+      .fingerprint("local-models");
+    const read = (file: string) => {
+      try {
+        return JSON.parse(readFileSync(path.join(dir, "runtime", file), "utf8"));
+      } catch (error) {
+        return String(error);
+      }
+    };
+    const inventory = ledger.readInventory({ root: dir });
+    return JSON.stringify(
+      {
+        recordedStamp: read("verified-stamps.json")?.["local-models"] ?? null,
+        freshWithoutFingerprint: stamp.fresh("local-models", 360, {
+          root: dir,
+          now,
+          fingerprint: null,
+        }),
+        fingerprintNow: fingerprint,
+        openNotices: notices.readNotices(dir),
+        movedInStage: ledger.movedInStage("local-models", { root: dir }),
+        ledgerItems: ledger.readLedger({ root: dir }).items,
+        inventory: Object.fromEntries(
+          Object.entries(inventory.entries).map(([id, entry]) => [
+            id,
+            {
+              entry,
+              status: ledger.inventoryStatus(id, { root: dir }),
+              contentsNow: ledger.folderContentsOf((entry as { path: string }).path),
+            },
+          ]),
+        ),
+      },
+      null,
+      1,
+    );
+  };
+
   it("prints `ok  <phase>  verified N min ago (n present)` and does no work", async () => {
     const dir = temp();
     put(dir);
     const first = await phaseRun(dir, { now: t0 });
     expect(first.text).toContain("found on disk");
-    expect(
-      stamp.fresh("local-models", 360, { root: dir, now: t0 + 1000, fingerprint: undefined }),
-    ).toBeDefined();
+    // the stamp is really there (null would pass a `toBeDefined`)
+    const hit = stamp.fresh("local-models", 360, { root: dir, now: t0 + 1000, fingerprint: null });
+    expect(hit, gates(dir, t0 + 1000)).toMatchObject({ minutes: 0, by: "setup" });
     const again = await phaseRun(dir, { now: t0 + 14 * 60_000 });
-    expect(again.text).toContain("[FRIDAY] ok  local-models  verified 14 min ago (1 present)");
-    expect(again.text).not.toContain("found on disk");
-    expect(again.rows).toEqual([]);
+    const why = `${again.text}\n${gates(dir, t0 + 14 * 60_000)}`;
+    expect(again.text, why).toContain("[FRIDAY] ok  local-models  verified 14 min ago (1 present)");
+    expect(again.text, why).not.toContain("found on disk");
+    expect(again.rows, why).toEqual([]);
+  });
+
+  it("stays one line when the models folder's own write time moves later with nothing in it changed (NTFS)", async () => {
+    // Windows brings a folder's write time up to date lazily: the folder the ledger recorded reads another time a few
+    // minutes later though nothing in it moved. That is not a changed model, so the phase is still one line.
+    const dir = temp();
+    put(dir);
+    await phaseRun(dir, { now: t0 });
+    const later = new Date(Date.now() + 120_000);
+    utimesSync(path.join(dir, "models"), later, later);
+    utimesSync(ggufDir(dir), later, later);
+    const again = await phaseRun(dir, { now: t0 + 14 * 60_000 });
+    const why = `${again.text}\n${gates(dir, t0 + 14 * 60_000)}`;
+    expect(again.text, why).toContain("[FRIDAY] ok  local-models  verified 14 min ago (1 present)");
+    expect(again.rows, why).toEqual([]);
+    // what the ledger guards still runs the phase: another model folder put next to it is a change of the folder
+    mkdirSync(path.join(dir, "models", "another"), { recursive: true });
+    const moved = await phaseRun(dir, { now: t0 + 15 * 60_000 });
+    expect(moved.text).toContain("found on disk");
+    expect(moved.text).not.toContain("verified 15 min ago");
   });
 
   it("runs again with --force, FRIDAY_FORCE=1, when stale, or when a file is gone", async () => {

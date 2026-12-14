@@ -37,11 +37,14 @@ const WINDOWS_SKIP =
  */
 const JOBS = [
   "static",
+  "tests-linux",
   "kernel",
   "kernel-windows",
   "tests-windows",
   "package-windows",
+  "lifecycle-windows",
   "update-windows",
+  "root-update-windows",
   "secrets",
   "audit",
   "local",
@@ -278,7 +281,7 @@ const GATES = [
   }),
   gate({
     id: "test-winsim",
-    job: "tests-windows",
+    job: "static",
     name: "tests that read the Windows environment, run with a Windows-shaped one (simulation)",
     tier: "fast",
     command: nodeBin,
@@ -287,9 +290,21 @@ const GATES = [
   }),
   gate({
     id: "test",
-    job: "tests-windows",
+    job: "tests-linux",
     name: "npm test",
     tier: "full",
+    // On a Windows PC the test-windows row runs the same suite; it is not run twice.
+    notOnWindows: true,
+    command: npmBin,
+    args: ["test"],
+    reproduce: "npm test",
+  }),
+  gate({
+    id: "test-windows",
+    job: "tests-windows",
+    name: "npm test on Windows",
+    tier: "full",
+    windowsOnly: true,
     command: npmBin,
     args: ["test"],
     reproduce: "npm test",
@@ -363,7 +378,7 @@ function windowsGates(version) {
     }),
     gate({
       id: "smoke",
-      job: "package-windows",
+      job: "lifecycle-windows",
       name: "installer lifecycle smoke",
       tier: "windows",
       command: ps,
@@ -403,6 +418,27 @@ function windowsGates(version) {
       needsEnv: "FRIDAY_PREVIOUS_INSTALLER",
       reproduce:
         "FRIDAY_SMOKE_SCENARIO=update FRIDAY_PREVIOUS_INSTALLER=<earlier FRIDAY-Setup.exe> scripts/windows-installer-smoke.ps1",
+    }),
+    gate({
+      id: "root-update-smoke",
+      job: "root-update-windows",
+      name: "root folder update on a bare mirror (happy, diverged, dirty collision)",
+      tier: "update",
+      command: nodeBin,
+      args: [
+        "scripts/root-update-smoke.cjs",
+        "--repo",
+        ".",
+        "--base",
+        "origin/main",
+        "--head",
+        "HEAD",
+        // A fresh temp folder per run, removed at the end, so the gate runs again on the same PC.
+        "--work-temp",
+        "--json",
+      ],
+      reproduce:
+        "node scripts/root-update-smoke.cjs --repo . --base origin/main --head HEAD --work <temp folder>",
     }),
   ];
 }
@@ -499,7 +535,13 @@ function provenanceSkip() {
   return "origin/main is not in this clone; provenance and added-file checks skipped";
 }
 
-const WINDOWS_JOBS = new Set(["kernel-windows", "package-windows", "update-windows"]);
+const WINDOWS_JOBS = new Set([
+  "kernel-windows",
+  "package-windows",
+  "lifecycle-windows",
+  "update-windows",
+  "root-update-windows",
+]);
 
 function assertJob(job) {
   if (job != null && !JOBS.includes(job)) {
@@ -531,6 +573,9 @@ function buildPlan(opts = {}) {
     let skip = null;
     if (row.id === "provenance" || row.id === "added-files") skip = provenanceSkip();
     if ((row.tier === "windows" || row.windowsOnly) && !runWindows) skip = WINDOWS_SKIP;
+    if (row.notOnWindows && String(opts.platform || process.platform) === "win32") {
+      skip = "this PC is Windows: the test-windows row runs the same suite";
+    }
     steps.push({ ...row, skip });
   }
   if (wantWindows) {
@@ -557,12 +602,12 @@ function printTable(rows) {
 
 /** The PR Validation jobs no preflight gate stands for (see core/__tests__/one-gate.test.ts). */
 const HOSTED_ONLY =
-  "gate (decides what runs), validate (publishes the one status), codeql, docs-only";
+  "gate (decides what runs, refuses a branch behind main), validate (publishes the one status), docs-only";
 
 /**
  * One line per PR Validation job, in workflow order, then the verdict a reader needs: does
  * a green local table mean a green PR? Not by itself: a SKIP row is unverified, and the hosted
- * Windows jobs, codeql and the validate rollup never run here. Pure; returns the lines.
+ * Windows jobs and the validate rollup never run here. Pure; returns the lines.
  */
 function summarizeJobs(rows, opts = {}) {
   const lines = [];

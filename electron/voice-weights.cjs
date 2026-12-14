@@ -353,6 +353,15 @@ const SILERO_SIZE_HINT = 2_327_524;
 const WAKE_EMBED_FILE = "wake-embed.onnx";
 const WAKE_EMBED_SIZE_HINT = 1_326_578;
 
+/** The `knownGood` pin of a data row (config/tool-sources), or null when the row or the data folder cannot be read. */
+function dataKnownGood(id) {
+  try {
+    return require("./vendor-sources.cjs").loadToolSources().rows?.[id]?.knownGood ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** What each helper asks the resolver for. The wake head's embedding stays on the 0.5 line its kernel code was written for. */
 const HELPER_SPECS = {
   "smart-turn": {
@@ -371,9 +380,14 @@ const HELPER_SPECS = {
     id: "voice:wake-embed",
     compare: "semver",
     // The v0.5.1 release file carries no published digest and no other official home holds the bytes (the Hugging Face
-    // repository of the author lists no model files; the git tree holds LFS pointers), so the hash seen at the first
-    // install is recorded and every later install of that version is held to it. Optional: the bundled scorer stands in.
-    firstSeenOk: true,
+    // repository of the author lists no model files; the git tree holds LFS pointers), so its SHA-256 and size were read
+    // from the immutable release address and are kept as DATA (`knownGood` of the row "voice:wake-embed" in
+    // config/tool-sources): a release with no digest is held to them, never to a first-seen hash, and the pin table holds
+    // no typed digest. The resolver checks the pin again (https, allow-listed host, a commit or tag in the address).
+    // Optional: the bundled scorer stands in.
+    get knownGood() {
+      return dataKnownGood("voice:wake-embed");
+    },
     sources: [
       {
         kind: "github-releases",

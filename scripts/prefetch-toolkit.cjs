@@ -134,7 +134,18 @@ function alreadyTried(ledger, id, to, now = Date.now()) {
 }
 
 const TRANSIENT_TEXT =
-  /\banswered (?:403|429|5\d\d)\b|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|fetch failed|timed out|rate.?limit|unreachable/i;
+  /\banswered (?:403|429|5\d\d)\b|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ECONNABORTED|EPIPE|EHOSTUNREACH|ENETUNREACH|fetch failed|timed out|rate.?limit|unreachable|no data for \d+ ?s|stalled|Unable to connect|remote name could not be resolved|underlying connection was closed|unexpected error occurred on a send|SSL\/TLS secure channel|socket hang up|handshake/i;
+
+/** The shared network-failure classifier (electron/net-cause.cjs): a text it calls a network cause is transient too. */
+function networkCause(text) {
+  try {
+    return Boolean(
+      require("./electron-module.cjs").load("net-cause.cjs").classifyNetworkError(text)?.network,
+    );
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Whether a job ended because a source was limited (403/429), failing (5xx) or out of reach, not because of the
@@ -149,7 +160,10 @@ function transientCause(id, result, feedFailure) {
       /* no reason is known */
     }
   }
-  return texts.some((text) => TRANSIENT_TEXT.test(String(text || "")));
+  return texts.some((text) => {
+    const said = String(text || "");
+    return said !== "" && (TRANSIENT_TEXT.test(said) || networkCause(said));
+  });
 }
 
 /** The pause before a limited or unreachable source is asked once more (`FRIDAY_RETRY_PAUSE_MS`, else 5 s). */
@@ -363,6 +377,98 @@ function jobLimitMs(env = process.env, elevated = false) {
   const minutes = Number(env.FRIDAY_PREFETCH_TOOLKIT_TIMEOUT_MIN);
   const base = Number.isFinite(minutes) && minutes > 0 ? minutes : 30;
   return Math.round(base * (elevated ? 1.5 : 1) * 60 * 1000);
+}
+
+/** Seconds the newest-release check may take in all (FRIDAY_PREFETCH_TOOLKIT_CHECK_SECONDS, else 90), in ms. */
+function checkBudgetMs(env = process.env) {
+  const raw = String(env.FRIDAY_PREFETCH_TOOLKIT_CHECK_SECONDS ?? "").trim();
+  const seconds = Number(raw);
+  return raw !== "" && Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : 90_000;
+}
+
+/** The epoch ms the calling step must be finished by (`FRIDAY_STEP_DEADLINE_MS`, set by Doctor), or null. */
+function stepDeadline(env = process.env) {
+  const at = Number(env.FRIDAY_STEP_DEADLINE_MS);
+  return Number.isFinite(at) && at > 0 ? at : null;
+}
+
+/** With less than this left before the deadline no new install starts. */
+const DEADLINE_MARGIN_MS = 60_000;
+
+/**
+ * The ids this run is limited to (`FRIDAY_PREFETCH_TOOLKIT_ONLY`, a comma list: Doctor names the rows it repairs), or
+ * null for every tool. A list that names no tool of the toolkit is no list: the whole toolkit runs.
+ */
+function onlyIds(env = process.env, entries = []) {
+  const wanted = String(env.FRIDAY_PREFETCH_TOOLKIT_ONLY || "")
+    .split(",")
+    .map((name) => name.trim().toLowerCase())
+    .filter(Boolean);
+  if (!wanted.length) return null;
+  const hit = new Set(
+    entries.filter((entry) => wanted.includes(String(entry.id).toLowerCase())).map((e) => e.id),
+  );
+  return hit.size ? hit : null;
+}
+
+/** A wall-clock allowance for the questions to the release feeds; `expired` stays true once one went unanswered. */
+function checkBudget(ms, now = Date.now) {
+  return { until: now() + ms, now, expired: false, skipped: [] };
+}
+
+const TIMED_OUT = Symbol("check budget spent");
+
+/** `promise`, or TIMED_OUT when the budget is spent first (the late answer is dropped, never an unhandled rejection). */
+function askWithin(promise, budget) {
+  if (!budget) return promise;
+  const left = budget.until - budget.now();
+  if (budget.expired || left <= 0) {
+    budget.expired = true;
+    Promise.resolve(promise).catch(() => undefined);
+    return Promise.resolve(TIMED_OUT);
+  }
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve(TIMED_OUT), left);
+    }),
+  ]).then(
+    (value) => {
+      clearTimeout(timer);
+      if (value === TIMED_OUT) budget.expired = true;
+      return value;
+    },
+    (err) => {
+      clearTimeout(timer);
+      throw err;
+    },
+  );
+}
+
+/**
+ * The one status line of a phase that can be quiet for a long time (the PC probe, the newest-release check): on a real
+ * console the LiveLine shows it; anywhere else a plain line follows every `ms` (15 s) so a log never goes silent.
+ */
+function heartbeatOf({ log, live, ms }) {
+  let text = "";
+  let timer = null;
+  const every = Number.isFinite(ms) && ms > 0 ? ms : 15_000;
+  return {
+    say(next) {
+      text = String(next);
+      if (live) live.start(text);
+      else if (!timer) {
+        timer = setInterval(() => log(`${PREFIX} ${text}`), every);
+        timer.unref?.();
+      }
+    },
+    stop() {
+      if (timer) clearInterval(timer);
+      timer = null;
+      live?.stop();
+    },
+  };
 }
 
 /** Does a tool that cannot be installed fail the step? Off by default: it is a notice (opt in with FRIDAY_SETUP_STRICT=1). */
@@ -911,6 +1017,8 @@ function eventPrinter(
     if (!event.line) return;
     const text = tidyLine(event.line);
     if (!text || seen.has(text)) return;
+    // The closing line says an update that could not finish once, with its cause; the live line would say it twice.
+    if (/^the newer official installer did not finish/i.test(text)) return;
     seen.add(text);
     const found = text.match(/^Found .+ Version (\S+)/i);
     const hashLine = /^Successfully verified installer hash/i.test(text);
@@ -1072,31 +1180,64 @@ function resolvedThisRun(root, key, runId) {
  * (`--no-update`) a tool this run id already resolved is read from the run cache and the resolver is not asked.
  * A resolver that cannot answer (offline) leaves the tool out: no update is claimed. Never throws.
  */
-async function resolveToolkit({ entries, detected, root, env, resolver, fetchImpl, toolOf }) {
+async function resolveToolkit({
+  entries,
+  detected,
+  root,
+  env,
+  resolver,
+  fetchImpl,
+  toolOf,
+  budget = null,
+  onTool = null,
+}) {
   const out = {};
   if (!resolver || !root) return out;
   const runId = env.FRIDAY_RUN_ID || null;
   const reuse = String(env.FRIDAY_PREFETCH_TOOLKIT_NO_RERESOLVE || "") === "1";
-  for (const entry of entries) {
-    const spec = specOfEntry(entry);
-    if (!spec) continue;
+  // Only a tool this run installs or checks: an entry gated on hardware or left to the Install Manager is not asked.
+  const asked = entries
+    .map((entry) => ({ entry, spec: specOfEntry(entry) }))
+    .filter(({ entry, spec }) => {
+      const have = detected[entry.id];
+      return spec && (have?.installed || (entry.verdict === "DEFAULT" && !hardwareGated(entry)));
+    });
+  let at = 0;
+  for (const { entry, spec } of asked) {
+    at += 1;
     const have = detected[entry.id];
-    // Only a tool this run installs or checks: an entry gated on hardware or left to the Install Manager is not asked.
-    if (!have?.installed && !(entry.verdict === "DEFAULT" && !hardwareGated(entry))) continue;
     const key = keyOfSpec(spec);
     try {
       let got = null;
       if (reuse && resolvedThisRun(root, key, runId))
         got = resolver.readResolved?.(key, { root }) || null;
+      // The reuse switch (Doctor, the build): an installed tool nobody resolved in this run is not asked again.
+      if (!got && reuse && have?.installed) continue;
       if (!got) {
+        if (budget?.expired) {
+          budget.skipped.push(entry.id);
+          continue;
+        }
+        onTool?.(entry, at, asked.length);
         const version = shortVersion(have?.version);
-        got = await resolver.resolve(spec, {
-          root,
-          env,
-          runId,
-          ...(have?.installed && version ? { installed: { version } } : {}),
-          ...(fetchImpl ? { fetchImpl } : {}),
-        });
+        const answer = await askWithin(
+          resolver.resolve(spec, {
+            root,
+            env,
+            runId,
+            // One pass, short waits: a source that does not answer must not hold the step (the budget bounds the rest).
+            timeout: 12_000,
+            passPausesMs: [],
+            ...(have?.installed && version ? { installed: { version } } : {}),
+            ...(fetchImpl ? { fetchImpl } : {}),
+          }),
+          budget,
+        );
+        if (answer === TIMED_OUT) {
+          budget?.skipped.push(entry.id);
+          continue;
+        }
+        got = answer;
       }
       if (got?.ok && got.version) {
         // A row-only answer for a tool whose job installs by its own road (winget) names the newest release; it does
@@ -1218,6 +1359,13 @@ async function prefetchToolkit(root, deps = {}) {
     log(`${PREFIX} tool prefetch not run: no FRIDAY folder`);
     return [];
   }
+  const entries = entriesOf();
+  // The first line comes before anything slow (loading the toolchain, the PC probe, the release check): a quiet
+  // minute on a slow PC or a dead network must never look like a hang.
+  log(`${PREFIX} agent toolkit: checking ${entries.length} tools on this PC ...`);
+  const clock = deps.now || Date.now;
+  const beat = heartbeatOf({ log, live, ms: deps.heartbeatMs });
+  beat.say(`checking ${entries.length} tools on this PC`);
   const toolchain = deps.toolchain || require("./electron-module.cjs").load("toolchain.cjs");
   bindRecordedFacts(toolchain, root, env);
   // The rows config/install-extensions.json adds (the C++ compiler, eSpeak NG) are part of the toolkit list.
@@ -1241,10 +1389,9 @@ async function prefetchToolkit(root, deps = {}) {
   const elevated = enabled(env, "FRIDAY_PREFETCH_TOOLKIT_ELEVATED");
   // The owner's silent override: every entry is installed whatever this PC measures. Never printed as help text.
   const force = String(env.FRIDAY_PREFETCH_TOOLKIT_OPTIONAL ?? "0").trim() === "1";
-  const entries = entriesOf();
   const detected = {};
   const latest = {};
-  let resolved = {};
+  const resolved = {};
   try {
     // Probe only the tools of this list (and the NVIDIA driver the CUDA row waits on),
     // not the whole 197-row catalog, so the step stays fast on every build.
@@ -1252,12 +1399,14 @@ async function prefetchToolkit(root, deps = {}) {
     const scan = await toolchain.detectTools({ force: true, root, only: wanted });
     for (const row of scan.tools || []) detected[row.id] = row;
   } catch (err) {
+    beat.stop();
     const reason = String((err && err.message) || err);
     log(
       `${PREFIX} ${strict(env) ? "FAIL    " : "NOTE    "} tool scan failed (${reason}); the toolkit cannot be verified`,
     );
     return [{ id: "tool scan", ok: false, error: reason }];
   }
+  beat.stop();
   // One resolve per tool and run id (the resolver shares it across setup, Doctor and the build). A newer version than
   // the installed one is a candidate update; `FRIDAY_PREFETCH_TOOLKIT_UPDATE=0` still only reports it.
   const resolver = resolverFor(deps);
@@ -1283,48 +1432,13 @@ async function prefetchToolkit(root, deps = {}) {
     const row = planRows?.get(entry.id);
     return row ? row.state !== "skipped-by-plan" : !fitReason(entry, facts);
   };
-  resolved = await resolveToolkit({
-    entries: entries.filter((entry) => detected[entry.id]?.installed || fits(entry)),
-    detected,
-    root,
-    env,
-    resolver,
-    fetchImpl: deps.fetchImpl,
-    toolOf: (id) => toolchain.toolById?.(id),
-  });
-  for (const [id, hit] of Object.entries(resolved)) {
-    const have = detected[id];
-    if (have?.installed && have.version && newer(hit.resolved.version, have.version))
-      latest[id] = hit.resolved.version;
-  }
+  // `FRIDAY_PREFETCH_TOOLKIT_ONLY` (Doctor: the rows it repairs) limits the resolver, the jobs and the rows to those ids;
+  // every other tool is left as it was found.
+  const only = onlyIds(env, entries);
+  const scoped = (list) => (only ? list.filter((entry) => only.has(entry.id)) : list);
   // A folder that is not there (a test's stand-in path) keeps the record in memory and writes nothing.
   const ledger = deps.ledger || (fs.existsSync(root) ? fileLedger(root) : memoryLedger());
   const history = ledger.read();
-  try {
-    // Only setup looks for newer releases (`winget upgrade` alone takes up to a minute); Doctor and the
-    // build install what is missing and leave the rest, so they never download an update again.
-    // One check per tool and run id, across processes: the ledger's `checkedThisRun` answer is reused, and the
-    // winget table is read from the run cache; only a tool nobody checked in this run is asked.
-    const runId = String(env.FRIDAY_RUN_ID || "");
-    const pending = [];
-    for (const entry of update ? entries : []) {
-      const tool = toolchain.toolById(entry.id);
-      if (!tool || !detected[entry.id]?.installed || resolved[entry.id]) continue;
-      const known = checkedNewest(root, entry.id, runId);
-      if (known) latest[entry.id] = known;
-      else pending.push({ entry, tool });
-    }
-    const table =
-      pending.some(({ tool }) => tool.winget) && root
-        ? await wingetTableOfRun(toolchain, root, runId)
-        : {};
-    for (const { entry, tool } of pending) {
-      const next = await toolchain.latestFor(tool, { wingetTable: table, root, runId });
-      if (next) latest[entry.id] = next;
-    }
-  } catch {
-    /* an unknown latest version only means "no update is claimed" */
-  }
   // The CUDA Toolkit is read against this PC's setup plan only when it would otherwise be installed now.
   const gates = {};
   for (const entry of entries) {
@@ -1367,28 +1481,147 @@ async function prefetchToolkit(root, deps = {}) {
   } catch {
     /* no ledger: only the environment list applies */
   }
-  const plan = toolkitPlan({
-    detected,
-    latest,
-    update,
-    elevated,
-    force,
-    gates,
-    facts,
-    planRows,
-    known,
-    env,
-    entries,
-    ...(deps.exists ? { exists: deps.exists } : {}),
-  }).map((row) => {
-    if (row.action !== "update") return row;
-    // Step 2 (the toolchain) already checked or updated this tool in this run: it is not asked a second time.
-    if (checkedInToolchain.has(String(row.id).toLowerCase()))
-      return { ...row, action: "tried", outcome: "checked in step 2" };
-    const earlier = alreadyTried(history, row.id, row.to);
-    return earlier ? { ...row, action: "tried", outcome: earlier.outcome } : row;
-  });
-  const decisions = toolkitDecisions(plan);
+  const buildPlan = (latestNow) => {
+    const built = toolkitPlan({
+      detected,
+      latest: latestNow,
+      update,
+      elevated,
+      force,
+      gates,
+      facts,
+      planRows,
+      known,
+      env,
+      entries,
+      ...(deps.exists ? { exists: deps.exists } : {}),
+    }).map((row) => {
+      if (row.action !== "update") return row;
+      // Step 2 (the toolchain) already checked or updated this tool in this run: it is not asked a second time.
+      if (checkedInToolchain.has(String(row.id).toLowerCase()))
+        return { ...row, action: "tried", outcome: "checked in step 2" };
+      const earlier = alreadyTried(history, row.id, row.to);
+      return earlier ? { ...row, action: "tried", outcome: earlier.outcome } : row;
+    });
+    return only ? built.filter((row) => only.has(row.id)) : built;
+  };
+  // What a resolver answer says about an installed tool: a newer release than the installed one is a candidate update.
+  const absorb = (answers) => {
+    for (const [id, hit] of Object.entries(answers)) {
+      resolved[id] = hit;
+      const have = detected[id];
+      if (have?.installed && have.version && newer(hit.resolved.version, have.version))
+        latest[id] = hit.resolved.version;
+    }
+  };
+  const sayTool = (entry, at, of) =>
+    beat.say(
+      `checking newest release: ${entry.id} (${at}/${of}), asking the official release feeds`,
+    );
+  // The tools nothing is installed for are installed FIRST: a slow or dead network never holds them behind the check of
+  // the tools that are already here. The check of those (the update check) follows, inside its own time budget.
+  const budgetMs = checkBudgetMs(env);
+  const installPlan = buildPlan({});
+  const installIds = new Set(
+    installPlan.filter((row) => row.action === "install").map((row) => row.id),
+  );
+  let resolverSilent = false;
+  if (installIds.size) {
+    const first = checkBudget(Math.round(budgetMs / 3), clock);
+    try {
+      absorb(
+        await resolveToolkit({
+          entries: entries.filter((entry) => installIds.has(entry.id)),
+          detected,
+          root,
+          env,
+          resolver,
+          fetchImpl: deps.fetchImpl,
+          toolOf: (id) => toolchain.toolById?.(id),
+          budget: first,
+          onTool: sayTool,
+        }),
+      );
+    } finally {
+      beat.stop();
+    }
+    resolverSilent = first.expired;
+  }
+  /**
+   * The check of the installed tools against the newest releases (the resolver, then winget for the rest), inside the
+   * budget of FRIDAY_PREFETCH_TOOLKIT_CHECK_SECONDS. A tool not checked in time claims no update and fails nothing:
+   * one NOTE names how many, and the next run asks again.
+   */
+  const updateCheck = async () => {
+    const budget = checkBudget(budgetMs, clock);
+    if (resolverSilent) budget.expired = true;
+    const installed = scoped(entries).filter(
+      (entry) => detected[entry.id]?.installed && !installIds.has(entry.id),
+    );
+    try {
+      absorb(
+        await resolveToolkit({
+          entries: installed,
+          detected,
+          root,
+          env,
+          resolver,
+          fetchImpl: deps.fetchImpl,
+          toolOf: (id) => toolchain.toolById?.(id),
+          budget,
+          onTool: sayTool,
+        }),
+      );
+      // Only setup looks for newer releases (the winget table alone takes up to a minute); Doctor and the
+      // build install what is missing and leave the rest, so they never download an update again.
+      // One check per tool and run id, across processes: the ledger's `checkedThisRun` answer is reused, and the
+      // winget table is read from the run cache; only a tool nobody checked in this run is asked.
+      const runId = String(env.FRIDAY_RUN_ID || "");
+      const pending = [];
+      for (const entry of update ? installed : []) {
+        const tool = toolchain.toolById(entry.id);
+        if (!tool || resolved[entry.id] || budget.skipped.includes(entry.id)) continue;
+        const known = checkedNewest(root, entry.id, runId);
+        if (known) latest[entry.id] = known;
+        else pending.push({ entry, tool });
+      }
+      if (pending.length)
+        beat.say(`checking newest release: ${pending.length} tools through winget`);
+      const table =
+        pending.some(({ tool }) => tool.winget) && root
+          ? await askWithin(wingetTableOfRun(toolchain, root, runId), budget)
+          : {};
+      for (const { entry, tool } of pending) {
+        if (table === TIMED_OUT || budget.expired) {
+          budget.skipped.push(entry.id);
+          continue;
+        }
+        const next = await askWithin(
+          toolchain.latestFor(tool, { wingetTable: table, root, runId }),
+          budget,
+        );
+        if (next === TIMED_OUT) budget.skipped.push(entry.id);
+        else if (next) latest[entry.id] = next;
+      }
+    } catch {
+      /* an unknown latest version only means "no update is claimed" */
+    } finally {
+      beat.stop();
+    }
+    const skipped = [...new Set(budget.skipped)];
+    if (skipped.length)
+      log(
+        `${PREFIX} NOTE     version check skipped for ${skipped.length} tool${skipped.length === 1 ? "" : "s"}: GitHub did not answer; checked again on the next run`,
+      );
+  };
+  // Nothing to install: the check comes first and the plan is whole. Else the installs run now and the check follows.
+  let plan = installPlan;
+  if (!installIds.size) {
+    await updateCheck();
+    plan = buildPlan(latest);
+  }
+  // Only a skipped row is a decision, and nothing that skips a tool depends on a newer release: the first plan is whole.
+  const decisions = toolkitDecisions(installPlan);
   recordDecisions(root, decisions);
   const rows = [];
   // Skips, updates left for later and the kinds the Install Manager keeps: one aligned table at the end.
@@ -1469,33 +1702,59 @@ async function prefetchToolkit(root, deps = {}) {
   // One check of the rows' sizes against the free space of the drive each row lands on: PC tools on the system drive,
   // FRIDAY tools on the drive that holds the FRIDAY folder.
   const homeOfRow = new Map(entries.map((entry) => [entry.id, homeOf(entry)]));
-  const disk = total.length
-    ? diskPlan(plan, deps.freeBytes !== undefined ? deps.freeBytes : freeBytesOf(root), {
-        systemFreeBytes:
-          deps.systemFreeBytes !== undefined
-            ? deps.systemFreeBytes
-            : Number(facts?.systemDiskFreeGb) > 0
-              ? Number(facts.systemDiskFreeGb) * 1e9
-              : null,
-        homeOf: (row) => homeOfRow.get(row.id) || "friday-root",
-      })
-    : { ok: true, blocked: {} };
+  const diskFor = (rowsOf) =>
+    rowsOf.some((row) => row.action === "install" || row.action === "update")
+      ? diskPlan(rowsOf, deps.freeBytes !== undefined ? deps.freeBytes : freeBytesOf(root), {
+          systemFreeBytes:
+            deps.systemFreeBytes !== undefined
+              ? deps.systemFreeBytes
+              : Number(facts?.systemDiskFreeGb) > 0
+                ? Number(facts.systemDiskFreeGb) * 1e9
+                : null,
+          homeOf: (row) => homeOfRow.get(row.id) || "friday-root",
+        })
+      : { ok: true, blocked: {} };
+  let disk = diskFor(plan);
   if (!disk.ok)
     log(`${PREFIX} NOTE     ${disk.reason}; the tools that no longer fit are not downloaded`);
   // MinGit is the agents' git when the machine Git is missing or does not answer `git --version`. It is decided
   // at its turn (after the Git row has run), not up front, so a Git that was just installed never costs a download.
   const fallback = config.gitFallback;
-  if (fallback?.id && fallback.when) {
-    plan.push({
-      id: fallback.id,
-      action: "install",
-      why: fallback.why,
-      bytes: fallback.approxBytes,
-      elevated: false,
-      whenMissing: fallback.when,
-    });
-  }
-  for (const row of plan) {
+  const fallbackRow =
+    fallback?.id && fallback.when && (!only || only.has(fallback.id) || only.has(fallback.when))
+      ? {
+          id: fallback.id,
+          action: "install",
+          why: fallback.why,
+          bytes: fallback.approxBytes,
+          elevated: false,
+          whenMissing: fallback.when,
+        }
+      : null;
+  // The rows run in this order: what is to be installed (and what needs nothing) first. With an update check still to do,
+  // the installed tools wait behind it (UPDATE_CHECK), and the MinGit decision comes last, after the Git row has run.
+  const UPDATE_CHECK = { id: "", action: "check" };
+  const queue = installIds.size
+    ? [...plan.filter((row) => row.action !== "keep"), UPDATE_CHECK]
+    : [...plan, ...(fallbackRow ? [fallbackRow] : [])];
+  if (!installIds.size && fallbackRow) plan.push(fallbackRow);
+  // Doctor sets the epoch it must be finished by: a new job starts only with a minute to spare, and no job runs longer.
+  const deadline = stepDeadline(env);
+  let timeUp = false;
+  for (const row of queue) {
+    if (row === UPDATE_CHECK) {
+      // The installs are done. The check of the installed tools follows (unless the time is up), then their rows.
+      if (!(deadline && deadline - clock() < DEADLINE_MARGIN_MS)) await updateCheck();
+      plan = buildPlan(latest);
+      const kept = new Set(installPlan.filter((one) => one.action === "keep").map((one) => one.id));
+      const later = plan.filter((one) => kept.has(one.id));
+      disk = diskFor(later);
+      if (!disk.ok)
+        log(`${PREFIX} NOTE     ${disk.reason}; the tools that no longer fit are not downloaded`);
+      queue.push(...later, ...(fallbackRow ? [fallbackRow] : []));
+      if (fallbackRow) plan.push(fallbackRow);
+      continue;
+    }
     if (row.whenMissing) {
       // The Git row has already run: its result is the answer (a job counts as ok only when its health check
       // found the tool). Only when Git does not work is MinGit itself looked for.
@@ -1593,6 +1852,24 @@ async function prefetchToolkit(root, deps = {}) {
       });
       continue;
     }
+    if (deadline && (timeUp || deadline - clock() < DEADLINE_MARGIN_MS)) {
+      if (!timeUp) {
+        timeUp = true;
+        const waiting = queue
+          .slice(queue.indexOf(row))
+          .filter((one) => one.action === "install" || one.action === "update")
+          .map((one) => one.id);
+        log(
+          `${PREFIX} NOTE     time is up for this repair: ${waiting.join(", ")} wait for the next run (FRIDAY > Install Manager installs them too)`,
+        );
+      }
+      rows.push({
+        id: row.id,
+        ok: false,
+        error: "time is up for this repair; it waits for the next run",
+      });
+      continue;
+    }
     log(
       row.action === "update"
         ? wingetOnlyReason(row.id)
@@ -1615,7 +1892,10 @@ async function prefetchToolkit(root, deps = {}) {
       ...(row.officialOnly ? { officialOnly: true } : {}),
     };
     const answer = resolved[row.id]?.informational ? null : resolved[row.id] || null;
-    const limit = jobLimitMs(env, row.elevated);
+    const limit = Math.max(
+      1,
+      Math.min(jobLimitMs(env, row.elevated), deadline ? deadline - clock() : Infinity),
+    );
     // A real terminal (and no injected logger) gets the in-place bar; anything else keeps the ten-percent lines.
     const printEvent = eventPrinter(log, row.id, undefined, {
       tty: !deps.log && Boolean(process.stdout.isTTY),
@@ -1636,7 +1916,10 @@ async function prefetchToolkit(root, deps = {}) {
               } catch {
                 /* the job is abandoned either way */
               }
-              resolve({ ok: false, error: `no answer after ${Math.round(limit / 60000)} minutes` });
+              resolve({
+                ok: false,
+                error: `no answer after ${limit >= 120_000 ? `${Math.round(limit / 60000)} minutes` : `${Math.round(limit / 1000)} seconds`}`,
+              });
             }, limit);
           }),
         ]);
@@ -1851,7 +2134,7 @@ async function prefetchToolkit(root, deps = {}) {
           );
       } else if (row.action === "update" && result.upToDate) {
         // winget carries the newest release it knows; a vendor release can be ahead of it.
-        const feedWhy = String(feedFailureOf(row.id) || "");
+        const feedWhy = String(feedFailureOf(row.id) || result.resolverReason || "");
         log(
           wingetOnlyReason(row.id)
             ? `${PREFIX} ok       ${row.id} ${row.from} is the newest version winget offers; ${row.to} is out, but ${wingetOnlyReason(row.id)}, so nothing was changed`
@@ -1978,7 +2261,10 @@ async function prefetchToolkit(root, deps = {}) {
         // A tool this PC does not fit is not part of its plan: no skipped row, only the plan decisions.
         { root },
       );
-    if (stamps && !failed.length)
+    if (only) {
+      // A run limited to a few rows verified only those: it never stamps the whole toolkit as verified.
+      if (failed.length) stamps?.clear("agent-tools", { root });
+    } else if (stamps && !failed.length)
       // The stamp carries what is present, so a later run that verifies it again reports them KEPT with the real number.
       stamps.record("agent-tools", {
         root,
@@ -2129,6 +2415,8 @@ module.exports = {
 };
 
 if (require.main === module) {
+  // A tool setup installed a moment ago (winget, an installer) is on the registry PATH but not in this process's.
+  require("./win-path.cjs").refreshWindowsPath();
   const fridayRoot = require("./friday-root.cjs");
   const picked = fridayRoot.workspaceRootOrDev();
   process.env.FRIDAY_ROOT = process.env.FRIDAY_ROOT || picked.root;

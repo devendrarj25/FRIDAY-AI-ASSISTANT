@@ -26,8 +26,8 @@ export const pipeline = require_(path.join(ROOT, "scripts/build-pipeline.cjs")) 
 /** The build action every Windows build of CI goes through (it runs scripts\\build-windows.cmd). */
 export const BUILD_ACTION = "./.github/actions/friday-build";
 
-type Step = { uses?: string; with?: Record<string, string> };
-type Doc = { jobs: Record<string, { steps?: Step[] }> };
+type Step = { uses?: string; run?: string; with?: Record<string, string> };
+type Doc = { jobs: Record<string, { env?: Record<string, string>; steps?: Step[] }> };
 
 /** The friday-build steps of PR Validation, with their `with:` inputs, in job order. */
 export function prBuildSteps(): { job: string; inputs: Record<string, string> }[] {
@@ -42,7 +42,10 @@ export function prBuildSteps(): { job: string; inputs: Record<string, string> }[
 /**
  * The phases covered by the friday-build steps of the workflow with `caller: pr-validation`.
  * The action prepares (through verify-versions) and then builds (from stage-toolchain) up to its
- * `through` input, so one step covers the whole range from the first phase to that one.
+ * `through` input, so one step covers the whole range from the first phase to that one. A step with
+ * `installer-smoke-elsewhere: "true"` does not cover the installer smoke itself: only a job that
+ * builds the installer and then runs scripts/windows-installer-smoke.ps1 with the lifecycle scenario
+ * covers it.
  */
 export function phasesRunByPr(): string[] {
   const phases = pipeline.PHASES;
@@ -50,7 +53,22 @@ export function phasesRunByPr(): string[] {
   for (const { inputs } of prBuildSteps()) {
     if (inputs["caller"] !== "pr-validation") continue;
     const through = inputs["through"] || phases[phases.length - 1]!;
-    for (let i = 0; i <= phases.indexOf(through); i += 1) covered.add(phases[i]!);
+    for (let i = 0; i <= phases.indexOf(through); i += 1) {
+      const phase = phases[i]!;
+      if (phase === "installer-smoke" && inputs["installer-smoke-elsewhere"] === "true") continue;
+      covered.add(phase);
+    }
+  }
+  const doc = parseYaml(prWorkflowText()) as Doc;
+  for (const job of Object.values(doc.jobs)) {
+    const steps = job.steps ?? [];
+    const build = steps.findIndex(
+      (step) => step.uses === BUILD_ACTION && step.with?.["caller"] === "pr-validation",
+    );
+    const smoke = steps.findIndex((step) => /windows-installer-smoke\.ps1/.test(step.run ?? ""));
+    if (build >= 0 && smoke > build && job.env?.["FRIDAY_SMOKE_SCENARIO"] === "lifecycle") {
+      covered.add("installer-smoke");
+    }
   }
   return phases.filter((phase) => covered.has(phase));
 }

@@ -26,6 +26,13 @@ const status = require("../../scripts/runners-status.cjs") as {
   }) => Record<string, string>;
   format: (rows: unknown) => string;
   oneLine: (rows: unknown[]) => string;
+  runUpdate: (
+    config: unknown,
+    options: {
+      installed?: Record<string, string>;
+      resolve?: (id: string) => Promise<Record<string, unknown>>;
+    },
+  ) => Promise<Array<{ id: string; state: string; reason: string }>>;
 };
 
 describe("comparing release tags", () => {
@@ -95,6 +102,21 @@ describe("reading the newest release", () => {
     expect(text).toContain("BEHIND");
     expect(text).toContain("--update");
     expect(text).toContain("UNKNOWN");
+  });
+
+  it("a runner that is not installed is kept, and the reason says the installer adds it and the updater only updates", async () => {
+    const config = { runners: [{ id: "llamacpp", name: "llama.cpp", source: { sources: [] } }] };
+    const results = await status.runUpdate(config, {
+      installed: {},
+      resolve: async () => ({ ok: true, tag: "b12230", version: "b12230", action: "update" }),
+    });
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({
+      id: "llamacpp",
+      state: "KEPT",
+      reason:
+        "not installed here: the engine installer adds it, the updater only updates an installed runner",
+    });
   });
 
   it("a newer release is offered at once: there is no waiting period", async () => {

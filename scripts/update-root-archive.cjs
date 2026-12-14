@@ -304,7 +304,11 @@ function foreignProblem(dir, repo = "") {
     } catch {
       names = [];
     }
-    if (names.some((n) => /\.exe$/i.test(n) || n === "app.asar" || n === "resources")) {
+    // A built release carries an EXE or an app.asar and no package.json; a tree with package.json is a (foreign) source.
+    const built =
+      names.some((n) => /\.exe$/i.test(n) || n === "app.asar") ||
+      fs.existsSync(path.join(dir, "resources", "app.asar"));
+    if (built && !names.includes("package.json")) {
       const from = repo || repoName(identity.REPOSITORY);
       return `This looks like a built release (an installer, a portable app or an app folder), not the source. Download the source: Code, Download ZIP on github.com/${from} (branch main), or run npm run update:root -- --github.`;
     }
@@ -365,10 +369,29 @@ function downloadedZips(dir = path.join(os.homedir(), "Downloads"), limit = 6) {
   }
 }
 
+/** True when `target` is `root` itself or lies inside its updates/, backup/ or backups/ folder (case-blind on Windows). */
+function insideOwnFolder(target, root, platform = process.platform) {
+  if (!root) return false;
+  const P = platform === "win32" ? path.win32 : path;
+  const fold = (p) => (platform === "win32" ? p.toLowerCase() : p);
+  const rel = P.relative(fold(P.resolve(root)), fold(P.resolve(target)));
+  if (rel === "") return true;
+  if (rel.startsWith("..") || P.isAbsolute(rel)) return false;
+  const top = rel.split(/[\\/]/)[0];
+  return top === "updates" || top === "backup" || top === "backups";
+}
+
 /** { ok, path, folder } for a pasted path; { ok:false, message } when it is not an archive (or folder) that can be used. */
-function inspectLocal(text) {
+function inspectLocal(text, root = "") {
   const target = cleanPath(text);
   if (!target) return { ok: false, message: "No path was given." };
+  if (insideOwnFolder(target, root)) {
+    return {
+      ok: false,
+      message:
+        "That is this FRIDAY folder itself; choose the downloaded zip or the folder you extracted it to.",
+    };
+  }
   let stat;
   try {
     stat = fs.statSync(target);
@@ -411,6 +434,202 @@ function isOwnerPath(rel) {
         return name === q || name.startsWith(`${q}/`);
       }),
   );
+}
+
+/**
+ * Lockfiles setup and the build rewrite on this PC (the Git route's isMachineLock): when the archive moves the package
+ * files, the incoming one is taken and the newest-packages step refreshes it again; never an edit of yours.
+ */
+const MACHINE_LOCKS = Object.freeze(["package-lock.json", "config/wheelhouse.lock.json"]);
+const isMachineLock = (rel) => MACHINE_LOCKS.includes(posix(rel));
+
+/** A .gitignore / .gitattributes pattern as a RegExp on a posix path relative to the tree's top. */
+function globRegex(pattern) {
+  let text = pattern.replace(/\/+$/, "");
+  const anchored = text.includes("/");
+  text = text.replace(/^\/+/, "");
+  let body = "";
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i];
+    if (c === "*" && text[i + 1] === "*") {
+      body += text[i + 2] === "/" ? "(?:.*/)?" : ".*";
+      i += text[i + 2] === "/" ? 2 : 1;
+    } else if (c === "*") body += "[^/]*";
+    else if (c === "?") body += "[^/]";
+    else body += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(anchored ? `^${body}$` : `(?:^|/)${body}$`, "i");
+}
+
+/** The lines of a text file in the tree, trimmed, without blanks and comments. */
+const patternLines = (file) => {
+  try {
+    return fs
+      .readFileSync(file, "utf8")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith("#"));
+  } catch {
+    return [];
+  }
+};
+
+const CRLF_FALLBACK = Object.freeze(["*.cmd", "*.bat", "*.ps1", "*.nsh"]);
+/** The Windows scripts step 8 re-reads: each must end its lines with CRLF on disk. */
+const CRLF_REQUIRED = Object.freeze([
+  "scripts/setup-windows.ps1",
+  "setup-windows.cmd",
+  "scripts/build-windows.cmd",
+  "scripts/update-root.cmd",
+]);
+
+/** "crlf" | "lf" | "binary" | "" for `rel` from the archive's own .gitattributes (the last matching line wins). */
+function eolRules(contentRoot) {
+  const rules = [];
+  for (const line of patternLines(path.join(contentRoot, ".gitattributes"))) {
+    const [pattern, ...attrs] = line.split(/\s+/);
+    let kind = "";
+    if (attrs.includes("binary") || attrs.includes("-text")) kind = "binary";
+    else if (attrs.includes("eol=crlf")) kind = "crlf";
+    else if (attrs.includes("eol=lf")) kind = "lf";
+    if (kind && pattern) rules.push({ re: globRegex(pattern), kind });
+  }
+  if (!rules.some((r) => r.kind === "crlf")) {
+    for (const p of CRLF_FALLBACK) rules.push({ re: globRegex(p), kind: "crlf" });
+  }
+  return (rel) => {
+    let kind = "";
+    for (const rule of rules) if (rule.re.test(rel)) kind = rule.kind;
+    return kind;
+  };
+}
+
+/**
+ * GitHub's archive keeps the bytes the repository stores, so a script committed with LF arrives with LF and cmd.exe
+ * misreads it. In the STAGING copy only, every file the archive's .gitattributes marks eol=crlf (else *.cmd, *.bat, *.ps1,
+ * *.nsh) gets CRLF for each lone LF (an existing CRLF stays, a binary-marked or NUL-holding file is never touched).
+ * Returns { restored: [rel], nonAscii: [rel of .ps1 with a byte above 0x7F, not rewritten for that] }.
+ */
+function restoreScriptEndings(contentRoot, rels) {
+  const eolOf = eolRules(contentRoot);
+  const restored = [];
+  const nonAscii = [];
+  for (const rel of rels) {
+    if (eolOf(rel) !== "crlf") continue;
+    const file = path.join(contentRoot, ...rel.split("/"));
+    let buf;
+    try {
+      buf = fs.readFileSync(file);
+    } catch {
+      continue;
+    }
+    if (buf.includes(0)) continue;
+    if (/\.ps1$/i.test(rel) && buf.some((b) => b > 0x7f)) nonAscii.push(rel);
+    const text = buf.toString("latin1");
+    const fixed = text.replace(/\r?\n/g, "\r\n");
+    if (fixed === text) continue;
+    try {
+      fs.writeFileSync(file, Buffer.from(fixed, "latin1"));
+      restored.push(rel);
+    } catch {
+      /* the verify step names a script that still has LF */
+    }
+  }
+  return { restored, nonAscii };
+}
+
+/** The scripts of CRLF_REQUIRED that exist in `root` with a lone LF. */
+function scriptsWithoutCrlf(root) {
+  return CRLF_REQUIRED.filter((rel) => {
+    try {
+      return /(^|[^\r])\n/.test(fs.readFileSync(path.join(root, ...rel.split("/")), "latin1"));
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** A matcher for the archive's own .gitignore (root file only; `!` re-includes; a trailing `/` matches a folder). */
+function gitignoreMatcher(contentRoot) {
+  const rules = patternLines(path.join(contentRoot, ".gitignore")).map((line) => {
+    const negate = line.startsWith("!");
+    const pattern = negate ? line.slice(1) : line;
+    return { negate, dirOnly: pattern.endsWith("/"), re: globRegex(pattern) };
+  });
+  return (rel) => {
+    const parts = posix(rel).split("/");
+    let ignored = false;
+    for (const rule of rules) {
+      for (let at = 1; at <= parts.length; at += 1) {
+        const isDir = at < parts.length;
+        if (rule.dirOnly && !isDir) continue;
+        if (rule.re.test(parts.slice(0, at).join("/"))) {
+          ignored = !rule.negate;
+          break;
+        }
+      }
+    }
+    return ignored;
+  };
+}
+
+/** Folders a first run never looks into: installs, builds, environments, caches, and hidden folders. */
+const EXTRA_SKIP = new Set([
+  "node_modules",
+  "release",
+  "dist",
+  ".venv",
+  "venv",
+  "__pycache__",
+  ".cache",
+]);
+/** Files the update engine writes for itself (its record, baseline, working area, backups): never an extra. */
+const ENGINE_FILE =
+  /^(?:system\/update[-.][^/]*|updates\/.*|backups?\/.*|temporary\/.*|runtime\/readiness\.json)$/i;
+
+/**
+ * Without a baseline a source file the archive no longer carries cannot be told from yours by its history, so a first
+ * run lists the files in the source folders of the archive (its top folders, and loose files at the top) that it does not
+ * carry and that are not data, protected, ignored by the archive's .gitignore, engine-owned or inside a folder left out above.
+ */
+function firstRunExtras({ root, contentRoot, incoming, isProtected, tick = () => {} }) {
+  const ignored = gitignoreMatcher(contentRoot);
+  const tops = new Set(
+    [...incoming].filter((rel) => rel.includes("/")).map((rel) => rel.split("/")[0]),
+  );
+  const extras = [];
+  const consider = (rel) => {
+    // Every protected area counts here, the settings area (config/) included: a first run never moves a file of it.
+    const lower = rel.toLowerCase();
+    const inArea = engine().PROTECTED_AREAS.some((area) =>
+      area.paths.some((p) => lower === p.toLowerCase() || lower.startsWith(`${p.toLowerCase()}/`)),
+    );
+    if (inArea || incoming.has(rel) || isOwnerPath(rel) || isProtected(rel)) return;
+    if (ENGINE_FILE.test(rel) || ignored(rel)) return;
+    extras.push(rel);
+  };
+  const walkDir = (dir, rel) => {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    tick();
+    for (const entry of entries) {
+      const child = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        if (EXTRA_SKIP.has(entry.name) || entry.name.startsWith(".")) continue;
+        if (!rel && !tops.has(entry.name)) continue;
+        if (isOwnerPath(child) || ignored(child)) continue;
+        walkDir(path.join(dir, entry.name), child);
+      } else if (entry.isFile() && !(!rel && entry.name.startsWith("."))) {
+        consider(child);
+      }
+    }
+  };
+  walkDir(root, "");
+  return extras.sort();
 }
 
 async function run(h) {
@@ -521,7 +740,7 @@ async function run(h) {
         );
         if (/^\d+$/.test(text) && found[Number(text) - 1]) text = found[Number(text) - 1];
       }
-      const seen = inspectLocal(text);
+      const seen = inspectLocal(text, root);
       if (seen.ok) {
         local = seen;
         break;
@@ -536,6 +755,16 @@ async function run(h) {
 
   /* ---- --check changes nothing ---- */
   if (options.check) {
+    // The same "would update" line the git route shows, so --check tells both kinds of folder what a real run would do.
+    const packagesRow = () => {
+      if (E.latestPackagesOff(root, {}, process.env)) return;
+      rows.push({
+        state: "KEPT",
+        what: "npm packages",
+        detail:
+          "would update: package-lock.json would be brought to the newest stable versions inside package.json; nothing was changed",
+      });
+    };
     if (choice.kind === "github") {
       step(2, `Asking GitHub for the newest ${branch}`);
       // The saved token (the app passes it) goes to api.github.com only: resolveHead never sends it to the web twin.
@@ -598,6 +827,7 @@ async function run(h) {
       info.newestCommit = head.sha;
       info.currentCommit = have || "";
       info.upToDate = Boolean(have && have === head.sha);
+      packagesRow();
       return finish(
         EXIT.OK,
         have && have === head.sha
@@ -618,6 +848,7 @@ async function run(h) {
         detail: commit ? `holds commit ${commit.slice(0, 12)}` : "no commit is named in it",
       });
     }
+    packagesRow();
     return finish(EXIT.OK, "The zip is whole. Nothing was changed.");
   }
 
@@ -625,6 +856,31 @@ async function run(h) {
   const lock = E.updateRecord.acquireUpdateLock(root, options.by === "in-app" ? "in-app" : "cmd");
   if (!lock.ok) return finish(EXIT.REFUSED, `${lock.message} Nothing was changed.`);
   ctl.lock = lock;
+  // A source apply that stopped mid-swap (power cut, a killed console) is put back from its backup before the compare,
+  // so the hashes below see a whole tree. The lock is ours, so no live run owns the journal.
+  const recovered = sourceUpdate.recoverSourceApply({ root, importer, alive: () => false });
+  if (recovered && recovered.recovered === "rolled-back") {
+    rows.push({
+      state: "NOTICE",
+      what: "earlier update",
+      detail: `the half-applied update was put back from ${posix(path.relative(root, recovered.backup || ""))}`,
+    });
+  } else if (recovered && recovered.recovered === "failed") {
+    rows.push({
+      state: "FAILED",
+      what: "earlier update",
+      detail: `the half-applied update could not be put back${recovered.backup ? ` from ${posix(path.relative(root, recovered.backup))}` : ""}: ${E.scrub(String(recovered.error || "no reason given"))}; its files are kept there`,
+    });
+  }
+  // A folder under OneDrive or Program Files: say so first (files get locked or need administrator rights).
+  try {
+    const advice = require("./folder-advice.cjs").assess(root);
+    if (advice && advice.ok === false) {
+      rows.push({ state: "NOTICE", what: "folder", detail: `${advice.note}. ${advice.fix}` });
+    }
+  } catch {
+    /* advice only */
+  }
   const interrupted = E.unfinishedSnapshots(root);
   h.setSnapshot("", interrupted);
   if (interrupted.length) {
@@ -639,7 +895,7 @@ async function run(h) {
   }
   if (deps.isRunning(root)) {
     out(
-      `${identity.EXECUTABLE} is running. Close FRIDAY (tray, Quit) before the build so no file is held open. Nothing was stopped.`,
+      `${identity.EXECUTABLE} is running. Close FRIDAY (tray, Quit) before the build so no file is held open, then run the update again. Nothing was stopped.`,
     );
     rows.push({ state: "NOTICE", what: "FRIDAY.exe", detail: "running; close it before building" });
   }
@@ -717,8 +973,14 @@ async function run(h) {
         );
       }
     };
+    // The commit GitHub named is downloaded by its id, so the branch cannot move under the download; the zip comment must
+    // name that commit (a mirror that sends another is rejected and the next one is tried). Once every id URL fails, the
+    // branch URLs are tried once, and the "branch moved" notice below names the commit that came.
+    let bySha = Boolean(upstreamHead && SHA.test(upstreamHead));
     for (;;) {
-      const sources = sync.sourceArchiveSources({ repo, token }, branch, { branch: true, hosts });
+      const sources = bySha
+        ? sync.sourceArchiveSources({ repo, token }, upstreamHead, { hosts })
+        : sync.sourceArchiveSources({ repo, token }, branch, { branch: true, hosts });
       lastPercent = -1;
       const archiveName = `github-${repo.replace("/", "-")}-${branch}.zip`;
       dl = ui
@@ -734,6 +996,7 @@ async function run(h) {
         onProgress,
         signal: options.signal,
         downloader: deps.downloader,
+        ...(bySha ? { expectedCommit: upstreamHead } : {}),
       });
       if (dl) {
         dl.finish({
@@ -745,6 +1008,10 @@ async function run(h) {
         dl = null;
       }
       if (got.ok || got.cancelled) break;
+      if (bySha) {
+        bySha = false;
+        continue;
+      }
       const private404 = [401, 403, 404].includes(got.status);
       if (!private404) break;
       // Private (GitHub shows no private repository without a sign-in), a wrong name, or a limit: say which, then ask.
@@ -826,7 +1093,7 @@ async function run(h) {
         return finish(EXIT.CANCELLED, "Cancelled before anything changed. Nothing was changed.");
       return finish(
         EXIT.FAILED,
-        `The download failed: ${E.scrub(got.error || "no reason given")} Nothing was changed.`,
+        `The download failed: ${E.scrub(got.error || "no reason given")} If GitHub stays unreachable, download main.zip in a browser and run npm run update:root, choose 2 Local (or npm run update:root -- --zip <path>). Nothing was changed.`,
       );
     }
     source = got.file;
@@ -870,12 +1137,20 @@ async function run(h) {
 
   /* ---- 3: extract, and check it is FRIDAY ---- */
   step(3, "Checking the archive");
-  const scan = await importer.scanImport({
-    root,
-    source,
-    layout: "repo",
-    onProgress: () => ctl.lock?.touch(),
-  });
+  let scan;
+  try {
+    scan = await importer.scanImport({
+      root,
+      source,
+      layout: "repo",
+      onProgress: () => ctl.lock?.touch(),
+    });
+  } catch (error) {
+    return finish(
+      EXIT.FAILED,
+      `The archive could not be read: ${E.scrub(String((error && error.message) || error))}. Nothing was changed.`,
+    );
+  }
   if (!scan.ok) return finish(EXIT.FAILED, `${scan.error} Nothing was changed.`);
   const cleanStaging = () => {
     try {
@@ -923,6 +1198,25 @@ async function run(h) {
       `A zip you chose is used as it is, whichever repository or branch it came from: it carries FRIDAY ${incomingVersion || "(no version)"}${commit ? `, commit ${commit.slice(0, 12)}` : ", no commit"}.`,
     );
   }
+  // Windows scripts committed with LF get their CRLF back in the staging copy, before anything is hashed or compared.
+  const endings = restoreScriptEndings(
+    scan.contentRoot,
+    importer.walk(scan.contentRoot).map((f) => f.path),
+  );
+  if (endings.restored.length) {
+    rows.push({
+      state: "NOTICE",
+      what: "line endings",
+      detail: `${table.countText(endings.restored.length, "script")} (${endings.restored.slice(0, 3).join(", ")}) came with LF and ${endings.restored.length === 1 ? "was" : "were"} restored to CRLF`,
+    });
+  }
+  if (endings.nonAscii.length) {
+    rows.push({
+      state: "NOTICE",
+      what: "line endings",
+      detail: `${endings.nonAscii.slice(0, 3).join(", ")} ${endings.nonAscii.length === 1 ? "holds" : "hold"} a non-ASCII byte; Windows PowerShell may misread it`,
+    });
+  }
   const items = importer.walk(scan.contentRoot);
   out(
     `${table.countText(items.length, "file")} in the archive${incomingVersion ? `, FRIDAY ${incomingVersion}` : ""}${commit ? `, commit ${commit.slice(0, 12)}` : ""}.`,
@@ -960,8 +1254,21 @@ async function run(h) {
   const ownerKept = [];
   const ownerSkipped = [];
   const yoursOnly = [];
+  const machineTaken = [];
   const keepSet = new Set();
   const incomingHash = new Map();
+  const shaOrEmpty = (file) => {
+    try {
+      return sha256(file);
+    } catch {
+      return "";
+    }
+  };
+  const incomingPackageJson = shaOrEmpty(path.join(scan.contentRoot, "package.json"));
+  // True when the archive changed this lock or package.json since the baseline (else the setup-refreshed lock stays).
+  const packagesMoved = (lockRel, lockHash) =>
+    baseline?.files[lockRel] !== lockHash ||
+    baseline?.files["package.json"] !== incomingPackageJson;
   let protectedSkipped = 0;
   let hashed = 0;
   for (const f of items) {
@@ -1003,6 +1310,10 @@ async function run(h) {
     const base = baseline?.files[dest];
     if (isOwnerPath(dest)) {
       ownerKept.push(dest);
+    } else if (baseline && isMachineLock(dest) && packagesMoved(dest, newHash)) {
+      // Setup refreshed this lock here and the archive moves the packages: the incoming one is taken (the old one is
+      // saved in replaced/), and the newest-packages step brings it up again. Never an edit of yours, never kept.
+      machineTaken.push(dest);
     } else if (base && newHash === base && nowHash !== base) {
       // Upstream did not touch this file since the last archive and you did: your version stays, nothing to merge.
       yoursOnly.push(dest);
@@ -1046,8 +1357,44 @@ async function run(h) {
   );
   if (!baseline) {
     out(
-      "No earlier archive is recorded for this folder, so a file you edited cannot be told from an old one: every file that is replaced is saved first, nothing is removed, and the next run will be exact.",
+      `No earlier archive is recorded for this folder, so a file you edited cannot be told from an old one: every file that is replaced is saved first, and source files ${branch} does not carry ${options.keepExtra ? "stay where they are (--keep-extra)" : "are moved to the snapshot"}; Undo puts them back.`,
     );
+  }
+  const heartbeat = () => ctl.lock?.touch();
+  // A first run: source files the archive does not carry are found now and moved aside after the swap (never deleted).
+  const extras =
+    !baseline && !options.keepExtra
+      ? firstRunExtras({
+          root,
+          contentRoot: scan.contentRoot,
+          incoming: incomingNames,
+          isProtected: (rel) => sourceUpdate.isProtectedLocal(rel),
+          tick: heartbeat,
+        })
+      : [];
+  // Room for a copy of every file that is replaced plus the incoming files, before the snapshot is written.
+  const sizeOf = (file) => {
+    try {
+      return fs.statSync(file).size;
+    } catch {
+      return 0;
+    }
+  };
+  const incomingSize = new Map(items.map((f) => [f.path, Number(f.size) || 0]));
+  const room = E.electronModule("import-transaction.cjs").freeSpaceProblem({
+    root,
+    replaceBytes: changed
+      .filter((d) => !keepSet.has(d))
+      .reduce((sum, d) => sum + sizeOf(path.join(root, ...d.split("/"))), 0),
+    incomingBytes: [...added, ...changed.filter((d) => !keepSet.has(d))].reduce(
+      (sum, d) => sum + (incomingSize.get(d) || 0),
+      0,
+    ),
+    ...(typeof deps.statfs === "function" ? { statfs: deps.statfs } : {}),
+  });
+  if (!room.ok) {
+    cleanStaging();
+    return finish(EXIT.REFUSED, room.error || "Not enough free disk space. Nothing was changed.");
   }
   const dependencyChanges = sourceUpdate.detectDependencyChanges({
     root,
@@ -1088,8 +1435,11 @@ async function run(h) {
     finished: false,
     areas: {},
     files: [],
+    // A first run (no baseline): pruning keeps this snapshot, the only copy of what the first archive replaced.
+    ...(baseline ? {} : { firstRun: true }),
   };
   const copiedAreas = E.copyAreas(root, before, filesDir, manifest);
+  const failedCopies = Number((copiedAreas && copiedAreas.failed) || 0);
   const copyInto = (group, names, from) => {
     for (const rel of names) {
       try {
@@ -1125,6 +1475,20 @@ async function run(h) {
     what: "snapshot",
     detail: `${table.countText(copiedAreas.copiedFiles, "data file")} and ${table.countText(replacing.length, "file")} about to be replaced saved in ${posix(path.relative(root, snapshot))}`,
   });
+  if (failedCopies > 0) {
+    rows.push({
+      state: "NOTICE",
+      what: "snapshot",
+      detail: `${table.countText(failedCopies, "data file")} could not be copied (locked or unreadable); ${failedCopies === 1 ? "it stays" : "they stay"} in place untouched`,
+    });
+  }
+  if (!baseline && replacing.length) {
+    rows.push({
+      state: "NOTICE",
+      what: "first run",
+      detail: `${table.countText(replacing.length, "replaced file")} saved in ${posix(path.relative(root, path.join(snapshot, "replaced")))}; any edit of yours among them is there`,
+    });
+  }
 
   /* ---- 6: apply ---- */
   step(6, "Applying the sources");
@@ -1209,6 +1573,32 @@ async function run(h) {
       detail: `${movedAway.length} moved to ${posix(path.relative(root, path.join(snapshot, "removed")))}${editedGone.length ? `; ${editedGone.length} you edited stay: ${editedGone.slice(0, 3).join(", ")}` : ""}`,
     });
   }
+  for (const rel of machineTaken) {
+    rows.push({
+      state: "DONE",
+      what: rel,
+      detail: `${rel} taken from the new version; the newest-packages step below brings it up again`,
+    });
+  }
+  // First run: the source files the archive does not carry go to removed/ (Undo returns them), never deleted.
+  const extrasMoved = [];
+  for (const rel of extras) {
+    try {
+      const dest = path.join(snapshot, "removed", ...rel.split("/"));
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      E.electronModule("safe-write.cjs").renameWithRetry(path.join(root, ...rel.split("/")), dest);
+      extrasMoved.push(rel);
+    } catch {
+      /* a locked file stays where it is */
+    }
+  }
+  if (extrasMoved.length) {
+    rows.push({
+      state: "NOTICE",
+      what: "not in archive",
+      detail: `not in ${branch}: ${table.countText(extrasMoved.length, "file")} moved to ${posix(path.relative(root, path.join(snapshot, "removed")))} (Undo puts them back; --keep-extra leaves them)`,
+    });
+  }
   // The baseline: what this archive laid down, so the next run can tell edits from age.
   const files = {};
   for (const [dest, hash] of incomingHash) {
@@ -1245,6 +1635,15 @@ async function run(h) {
   ctl.pendingSetup = pendingSetup;
   ctl.record();
   cleanStaging();
+  // The Windows scripts must end their lines with CRLF on disk, or cmd.exe and PowerShell misread them.
+  const lfScripts = scriptsWithoutCrlf(root);
+  if (lfScripts.length) {
+    rows.push({ state: "FAILED", what: "line endings", detail: lfScripts.join(", ") });
+    return finish(
+      EXIT.FAILED,
+      `${lfScripts.join(", ")} ${lfScripts.length === 1 ? "has" : "have"} LF line ends after the update; Windows needs CRLF there. Download the zip again and rerun npm run update:root. Your data was not touched.`,
+    );
+  }
 
   /* ---- 7 and 8: dependencies, verify, closing (the same code as the Git route) ---- */
   info.source = sourceLabel;
@@ -1286,5 +1685,11 @@ module.exports = {
   inspectLocal,
   downloadedZips,
   isOwnerPath,
+  isMachineLock,
+  insideOwnFolder,
+  restoreScriptEndings,
+  scriptsWithoutCrlf,
+  gitignoreMatcher,
+  firstRunExtras,
   run,
 };

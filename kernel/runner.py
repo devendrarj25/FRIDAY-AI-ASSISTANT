@@ -15,6 +15,7 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
+import win_console
 from env_guard import child_env
 
 # A program name that Windows installs under another name: MinGW's GNU make is mingw32-make.exe.
@@ -149,6 +150,7 @@ class ProjectRunner:
                 timeout=timeout,
                 # Model-authored code never sees FRIDAY's secrets.
                 env=child_env(extra={"PYTHONUNBUFFERED": "1"}),
+                **win_console.hidden(),
             )
             return {
                 "ok": proc.returncode == 0,

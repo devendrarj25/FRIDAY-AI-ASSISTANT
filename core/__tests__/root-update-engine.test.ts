@@ -298,7 +298,17 @@ describe("a folder git does not trust", () => {
   it.skipIf(!posix)(
     "is explained, offers the one command, and is not misreported as 'no remote' or a network failure",
     async () => {
+      // A hosted runner trusts every folder through its system or global git config
+      // (safe.directory = *), which hides the ownership check. Read neither here.
+      const emptyConfig = path.join(sandbox, "empty-gitconfig");
+      fs.writeFileSync(emptyConfig, "");
+      const saved = {
+        nosystem: process.env["GIT_CONFIG_NOSYSTEM"],
+        global: process.env["GIT_CONFIG_GLOBAL"],
+      };
       process.env["GIT_TEST_ASSUME_DIFFERENT_OWNER"] = "1";
+      process.env["GIT_CONFIG_NOSYSTEM"] = "1";
+      process.env["GIT_CONFIG_GLOBAL"] = emptyConfig;
       try {
         const r = await run({ fromApp: true });
         expect(r.code).toBe(2);
@@ -310,6 +320,11 @@ describe("a folder git does not trust", () => {
         expect(status.needsTrust).toBe(true);
       } finally {
         delete process.env["GIT_TEST_ASSUME_DIFFERENT_OWNER"];
+        if (saved.nosystem === undefined) delete process.env["GIT_CONFIG_NOSYSTEM"];
+        else process.env["GIT_CONFIG_NOSYSTEM"] = saved.nosystem;
+        if (saved.global === undefined) delete process.env["GIT_CONFIG_GLOBAL"];
+        else process.env["GIT_CONFIG_GLOBAL"] = saved.global;
+        fs.rmSync(emptyConfig, { force: true });
       }
     },
   );
@@ -745,5 +760,81 @@ describe("the app's wiring of the folder update (source, packaged, build, restar
     );
     expect(lib).toContain("confirmRestart");
     expect(PRELOAD).toContain('"app:confirm-restart"');
+  });
+});
+
+describe("the engine's data inventory and copy count", () => {
+  const plainRoot = () => {
+    const root = path.join(sandbox, `plain${(n += 1)}`, "FRIDAY");
+    fs.mkdirSync(root, { recursive: true });
+    return root;
+  };
+  const namesOf = (inv: { areas: Record<string, { files: Map<string, unknown> }> }) =>
+    Object.values(inv.areas).flatMap((a) => [...a.files.keys()]);
+
+  it("the import and stage folders of the importer are not your data; the scan index and your files are", () => {
+    const root = plainRoot();
+    write(root, "updates/import-abc/a.txt", "x");
+    write(root, "updates/stage-xyz/b.txt", "x");
+    write(root, "backups/import-2026/c.txt", "x");
+    write(root, "updates/import-scans.json", "x");
+    write(root, "updates/keep-me.zip", "x");
+    write(root, "conversations/chat.json", "x");
+    const names = namesOf(upd.inventory(root, { tracked: new Set(), untracked: [] }));
+    expect(names).not.toContain("updates/import-abc/a.txt");
+    expect(names).not.toContain("updates/stage-xyz/b.txt");
+    expect(names).not.toContain("backups/import-2026/c.txt");
+    expect(names).toContain("updates/import-scans.json");
+    expect(names).toContain("updates/keep-me.zip");
+    expect(names).toContain("conversations/chat.json");
+  });
+
+  it("copyAreas returns how many copies failed and keeps its other fields", () => {
+    const root = plainRoot();
+    write(root, "conversations/ok.json", "1");
+    const before = {
+      areas: {
+        conversations: {
+          copy: true,
+          verify: "content",
+          bytes: 2,
+          files: new Map([
+            ["conversations/ok.json", { size: 1 }],
+            ["conversations/gone.json", { size: 1 }],
+          ]),
+        },
+      },
+    };
+    const manifest = { areas: {}, files: [] as { path: string; copied: boolean }[] };
+    const out = upd.copyAreas(root, before, path.join(sandbox, `c${(n += 1)}`), manifest);
+    expect(out.copiedFiles).toBe(1);
+    expect(out.copiedBytes).toBe(1);
+    expect(out.failed).toBe(1);
+    expect(manifest.files.map((f) => [f.path, f.copied])).toEqual([
+      ["conversations/ok.json", true],
+      ["conversations/gone.json", false],
+    ]);
+  });
+
+  it("copyAreas reports zero failures when every copy worked", () => {
+    const root = plainRoot();
+    write(root, "conversations/a.json", "1");
+    const out = upd.copyAreas(
+      root,
+      {
+        areas: {
+          conversations: {
+            copy: true,
+            verify: "content",
+            bytes: 1,
+            files: new Map([["conversations/a.json", { size: 1 }]]),
+          },
+        },
+      },
+      path.join(sandbox, `c${(n += 1)}`),
+      { areas: {}, files: [] },
+    );
+    expect(out.failed).toBe(0);
+    expect(out.copiedFiles).toBe(1);
   });
 });

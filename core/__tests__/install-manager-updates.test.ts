@@ -26,6 +26,12 @@ const toolchain = require_("../../electron/toolchain.cjs") as {
     onIdle: () => void,
     timers: { set: (f: () => void, ms: number) => unknown; clear: (h: unknown) => void },
   ) => { poke: () => void; stop: () => void };
+  quietInstallerNotice: (
+    emit: (line: string) => void,
+    timers: { set: (f: () => void, ms: number) => unknown; clear: (h: unknown) => void },
+  ) => { poke: () => void; stop: () => void };
+  opensInstallerWindow: (command: [string, string[]], viaUac: boolean) => boolean;
+  WAITING_FOR_YOU_MS: number;
 };
 const ext = require_("../../electron/install-extensions.cjs") as {
   validate: (
@@ -177,6 +183,58 @@ describe("a job that prints nothing", () => {
     expect(toolchain.installIdleMs(false, { FRIDAY_INSTALL_IDLE_MINUTES: "9999" })).toBe(
       45 * 60_000,
     );
+  });
+
+  it("says once, after 45 s of silence, that a window or a permission prompt may be waiting behind the others", () => {
+    const lines: string[] = [];
+    let pending: { f: () => void; ms: number } | null = null;
+    let armed = 0;
+    const timers = {
+      set: (f: () => void, ms: number) => {
+        armed += 1;
+        pending = { f, ms };
+        return pending;
+      },
+      clear: (h: unknown) => {
+        if (pending === h) pending = null;
+      },
+    };
+    const quiet = toolchain.quietInstallerNotice((line) => lines.push(line), timers);
+    expect(toolchain.WAITING_FOR_YOU_MS).toBe(45_000);
+    expect(pending!.ms).toBe(45_000);
+    // Output keeps it quiet: the clock starts again.
+    quiet.poke();
+    expect(lines).toHaveLength(0);
+    pending!.f();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toBe(
+      "waiting for you: an installer window or a Windows permission prompt may be open behind other windows - look for a flashing icon on the taskbar; answer it, or close it to skip only this tool",
+    );
+    // Once: later output and later silence never repeat it, and no timer is left behind.
+    const armedBefore = armed;
+    quiet.poke();
+    expect(armed).toBe(armedBefore);
+    quiet.stop();
+    expect(lines).toHaveLength(1);
+  });
+
+  it("is kept for the installers that open a window (a vendor .exe, msiexec, the UAC path), not for winget or pip", () => {
+    const opens = toolchain.opensInstallerWindow;
+    expect(opens(["C:\\Temp\\Git-2.56.1-64-bit.exe", ["/VERYSILENT"]], false)).toBe(true);
+    expect(opens(["msiexec.exe", ["/i", "x.msi"]], false)).toBe(true);
+    expect(opens(["powershell.exe", ["-Command", "Start-Process"]], true)).toBe(true);
+    expect(opens(["winget", ["install", "Git.Git"]], false)).toBe(false);
+    expect(opens(["pip", ["install", "x"]], false)).toBe(false);
+    expect(opens(["npm", ["install", "-g", "x"]], false)).toBe(false);
+  });
+
+  it("is wired into the real install attempt: poked by output, stopped when the child ends, ticker every 30 s for those", () => {
+    const tc = readFileSync(path.join(root, "electron/toolchain.cjs"), "utf8");
+    expect(tc).toContain("const quiet = opensInstallerWindow(command, viaUac)");
+    expect(tc).toContain("quietInstallerNotice(");
+    expect(tc.match(/quiet\?\.stop\(\)/g)?.length).toBe(2);
+    expect(tc).toContain("quiet?.poke();");
+    expect(tc).toMatch(/every: quiet \? 30_000 : 15_000/);
   });
 
   it("watches the real install attempt", () => {

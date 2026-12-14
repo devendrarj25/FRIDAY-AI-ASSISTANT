@@ -287,6 +287,28 @@ describe("recoverSourceApply", () => {
       pending: true,
     });
   });
+
+  it("while another process holds the update lock the journal is pending and nothing is rolled back", () => {
+    const shared = require_(path.join(base, "electron/update-record.cjs"));
+    journal({ download: "done", backup: "done", swap: "running" }, { backup: "b1" });
+    const calls: string[] = [];
+    const rollbackImport = ({ backup }: any) => (calls.push(backup), { ok: true });
+    const lock = shared.acquireUpdateLock(root, "update-root");
+    try {
+      expect(lock.ok).toBe(true);
+      expect(su.recoverSourceApply({ root, importer: { rollbackImport } })).toEqual({
+        pending: true,
+      });
+      expect(calls).toEqual([]);
+      expect(su.readJournal(root).state).toBe("running");
+    } finally {
+      lock.release();
+    }
+    // the lock is gone (the run ended or died): the same journal is now recovered as before
+    const out = su.recoverSourceApply({ root, importer: { rollbackImport } });
+    expect(out.recovered).toBe("rolled-back");
+    expect(calls).toEqual(["b1"]);
+  });
 });
 
 describe("auditTree and dependency changes", () => {
@@ -300,6 +322,65 @@ describe("auditTree and dependency changes", () => {
     fs.rmSync(path.join(dir, "link"));
     expect(su.auditTree(dir, { maxEntries: 0 }).ok).toBe(false);
     expect(su.auditTree(dir, { maxMemberBytes: 0 }).problem).toMatch(/cap/);
+  });
+
+  it("refuses names a Windows disk cannot hold and two names that differ only in case", () => {
+    const dir = path.join(work, "names");
+    // The legal names are written to the real disk. The refused names cannot be created on every disk (NTFS folds
+    // case, strips a trailing dot or space, and rejects ? and control characters), so the refusals walk an
+    // in-memory tree that lists the exact names, the same on Linux and on Windows.
+    const tree = (...files: string[]) => {
+      fs.rmSync(dir, { recursive: true, force: true });
+      for (const file of files) {
+        fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+        fs.writeFileSync(path.join(dir, file), "x");
+      }
+      return su.auditTree(dir);
+    };
+    const fakeTree = (...files: string[]) => {
+      const base = path.resolve(dir);
+      const dirs = new Map<string, string[]>([[base, []]]);
+      const regular = new Set<string>();
+      for (const file of files) {
+        const parts = file.split("/");
+        let at = base;
+        parts.forEach((part, index) => {
+          const next = path.join(at, part);
+          if (!dirs.get(at)!.includes(part)) dirs.get(at)!.push(part);
+          if (index < parts.length - 1) {
+            if (!dirs.has(next)) dirs.set(next, []);
+          } else {
+            regular.add(next);
+          }
+          at = next;
+        });
+      }
+      const fakeFs = {
+        readdirSync: (p: string) => {
+          const found = dirs.get(p);
+          if (!found) throw new Error(`ENOENT: ${p}`);
+          return [...found];
+        },
+        lstatSync: (p: string) => {
+          if (!dirs.has(p) && !regular.has(p)) throw new Error(`ENOENT: ${p}`);
+          return { isSymbolicLink: () => false, isDirectory: () => dirs.has(p), size: 1 };
+        },
+      };
+      return su.auditTree(dir, {}, fakeFs);
+    };
+    const real = tree("top/.github/ci.yml", "top/.editorconfig", "top/a b/c d.txt", "top/[id].tsx");
+    expect(real.ok).toBe(true);
+    expect(
+      fakeTree("top/.github/ci.yml", "top/.editorconfig", "top/a b/c d.txt", "top/[id].tsx").ok,
+    ).toBe(true);
+    expect(fakeTree("top/A.txt", "top/a.TXT").problem).toMatch(/^unsafe archive entry/);
+    expect(fakeTree("top/Src/a.txt", "top/src/b.txt").problem).toMatch(/^unsafe archive entry/);
+    expect(fakeTree("top/f.txt:stream").problem).toMatch(/^unsafe archive entry: .*f\.txt:stream/);
+    expect(fakeTree("top/dir./f.txt").problem).toMatch(/^unsafe archive entry/);
+    expect(fakeTree("top/f.txt ").problem).toMatch(/^unsafe archive entry/);
+    expect(fakeTree("top/we?ird.txt").problem).toMatch(/^unsafe archive entry/);
+    expect(fakeTree("top/co\u0001n.txt").problem).toMatch(/^unsafe archive entry/);
+    expect(fakeTree("top/NUL.txt").problem).toMatch(/^unsafe archive entry/);
   });
 
   it("compares by content, not by name", () => {

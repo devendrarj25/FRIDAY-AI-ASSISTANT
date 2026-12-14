@@ -5,6 +5,7 @@
  * touches the real PC.
  */
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -36,6 +37,7 @@ type Action = {
   why: string;
   next: string;
   rows: string[];
+  attempts?: Array<{ label: string; result: string; why: string }>;
 };
 type LedgerRow = {
   id: string;
@@ -100,6 +102,7 @@ const engine = require_("../../scripts/doctor-fix.cjs") as {
   closingTable: (ledger: Ledger, o: { width: number }) => string;
   blockersLeft: (ledger: Ledger) => number;
   isCircular: (line: string) => boolean;
+  defaultSpawn: (...a: unknown[]) => Promise<unknown>;
 };
 
 const mkRow = (id: string, phase: string | null, extra: Partial<Row> = {}): Row => ({
@@ -1037,5 +1040,418 @@ describe("blockersLeft and the closing table", () => {
     expect(text.indexOf("STILL BROKEN")).toBeLessThan(text.indexOf("FIXED"));
     const empty = engine.closingTable({ ...sample(), rows: [] }, { width: 61 });
     expect(empty.trim()).toBe("FIXED 0  STILL BROKEN 0  NOTICE 0  NEEDS YOU 0");
+  });
+});
+
+describe("the toolkit, the deadline, the result line, the network break and the engines ways (owner log 2)", () => {
+  const MIN = 60_000;
+  const failing = { spawn: () => ({ status: 1, signal: null, stderrTail: "it broke" }) };
+  const open = () => ({ ok: false, found: "not installed" });
+  const down = (hosts: string[]) =>
+    Object.fromEntries(hosts.map((host) => [host, { state: "down", ms: 1 }]));
+  const up = (hosts: string[]) =>
+    Object.fromEntries(hosts.map((host) => [host, { state: "up", ms: 1 }]));
+
+  it("hands each child the open row names and the moment its step must be over (a minute before the limit)", async () => {
+    const h = harness({ ...failing, after: open });
+    const t0 = h.clock.t;
+    await engine.runFixes(
+      [
+        mkRow("tool:fzf", "toolkit", { name: "fzf" }),
+        mkRow("tool:jq", "toolkit", { name: "jq (JSON)" }),
+      ],
+      baseCtx({ repo }),
+      h.deps,
+    );
+    const env0 = h.calls[0]?.opts["env"] as Record<string, string>;
+    const env1 = h.calls[1]?.opts["env"] as Record<string, string>;
+    expect(env0["FRIDAY_PREFETCH_TOOLKIT_ONLY"]).toBe("fzf,jq (JSON)");
+    expect(env0["FRIDAY_STEP_DEADLINE_MS"]).toBe(String(t0 + 10 * MIN - MIN));
+    // the second way starts one clock tick later and is read as winget and the official installer only
+    expect(env1["FRIDAY_PREFETCH_TOOLKIT_ONLY"]).toBe("fzf,jq (JSON)");
+    expect(env1["FRIDAY_PREFETCH_TOOLKIT_UPDATE"]).toBe("0");
+    expect(env1["FRIDAY_PREFETCH_TOOLKIT_NO_RERESOLVE"]).toBe("1");
+    expect(env1["FRIDAY_STEP_DEADLINE_MS"]).toBe(String(t0 + 1000 + 10 * MIN - MIN));
+    expect(h.calls[0]?.args.at(-1)).toMatch(/prefetch-toolkit\.cjs$/);
+  });
+
+  it("a way that runs out of time gives exactly one 'trying another way' line, a result line and the reason", async () => {
+    const h = harness({
+      spawn: () => ({ status: null, signal: "SIGTERM", timedOut: true, stderrTail: "" }),
+      after: open,
+    });
+    const ledger = await engine.runFixes(
+      [mkRow("tool:fzf", "toolkit", { name: "fzf", blocker: true })],
+      baseCtx({ repo }),
+      h.deps,
+    );
+    expect(h.logs.filter((line) => /trying another way/.test(line))).toHaveLength(1);
+    expect(ledger.rows[0]?.why).toBe("stopped after 10 min");
+    expect(h.logs.filter((line) => /^\[FRIDAY\] Agent toolkit: /.test(line))).toEqual([
+      "[FRIDAY] Agent toolkit: still broken - stopped after 10 min (2 ways tried)",
+    ]);
+  });
+
+  it("every entry ends with one result line: ok when it is repaired, notice when only some of it is", async () => {
+    const good = harness();
+    await engine.runFixes(
+      [mkRow("tool:fzf", "toolkit", { name: "fzf" })],
+      baseCtx({ repo }),
+      good.deps,
+    );
+    expect(good.logs.filter((line) => /^\[FRIDAY\] Agent toolkit: /.test(line))).toEqual([
+      "[FRIDAY] Agent toolkit: ok - 1 repaired (1 way tried)",
+    ]);
+    const some = harness({
+      ...failing,
+      after: (id) => (id === "tool:fzf" ? { ok: true } : open()),
+    });
+    await engine.runFixes(
+      [
+        mkRow("tool:fzf", "toolkit", { name: "fzf" }),
+        mkRow("tool:jq", "toolkit", { name: "jq (JSON)" }),
+      ],
+      baseCtx({ repo }),
+      some.deps,
+    );
+    const line = some.logs.filter((entry) => /^\[FRIDAY\] Agent toolkit: /.test(entry));
+    expect(line).toHaveLength(1);
+    expect(line[0]).toMatch(
+      /^\[FRIDAY\] Agent toolkit: notice - 1 of 2 repaired; 1 waits: .* \(2 ways tried\)$/,
+    );
+  });
+
+  describe("GitHub does not answer", () => {
+    const asking = (stderr: string) => {
+      const asked: string[][] = [];
+      const h = harness({
+        spawn: () => ({ status: 1, signal: null, stderrTail: stderr }),
+        after: open,
+      });
+      const deps = {
+        ...h.deps,
+        probeHosts: async (hosts: string[]) => {
+          asked.push(hosts);
+          return down(hosts);
+        },
+      };
+      return { h, deps, asked };
+    };
+    const gitRow = () => [mkRow("git", "toolchain", { blocker: true })];
+    const NET = "no answer from github.com; run npm run doctor again online";
+
+    it("breaks the ladder before a way that needs GitHub, and the skipped ways stay on record", async () => {
+      const { h, deps, asked } = asking("connect ETIMEDOUT 140.82.112.3:443");
+      const ledger = await engine.runFixes(gitRow(), baseCtx({ repo, admin: true }), deps);
+      expect(h.spawn).toHaveBeenCalledTimes(1);
+      expect(asked).toEqual([["github.com", "api.github.com"]]);
+      expect(ledger.actions["toolchain"]?.attempts?.[0]?.result).toBe("failed");
+      expect(
+        ledger.actions["toolchain"]?.attempts?.slice(1).every((a) => a.result === "skipped"),
+      ).toBe(true);
+      expect(h.logs.filter((line) => /trying another way/.test(line))).toHaveLength(0);
+    });
+
+    it("a failure that is itself a network failure keeps its own words and gets the hint appended", async () => {
+      const { deps } = asking("connect ETIMEDOUT 140.82.112.3:443");
+      const ledger = await engine.runFixes(gitRow(), baseCtx({ repo, admin: true }), deps);
+      expect(ledger.rows[0]?.state).toBe("STILL BROKEN");
+      expect(ledger.rows[0]?.why).toBe(`connect ETIMEDOUT 140.82.112.3:443; ${NET}`);
+    });
+
+    it("an installer's own failure is never rewritten as a network failure", async () => {
+      const { deps } = asking("the Git installer exited with code 1603");
+      const ledger = await engine.runFixes(gitRow(), baseCtx({ repo, admin: true }), deps);
+      expect(ledger.rows[0]?.why).toBe("the Git installer exited with code 1603");
+      expect(ledger.rows[0]?.why).not.toContain("github.com");
+    });
+
+    it("a permanent reason recorded by the way survives a silent GitHub", async () => {
+      const { h, deps } = asking("connect ETIMEDOUT 140.82.112.3:443");
+      const notice = {
+        id: "git",
+        reason: "the installer has no published SHA-256, so it was not run",
+        permanent: true,
+        at: new Date(h.clock.t + 500).toISOString(),
+      };
+      const ledger = await engine.runFixes(gitRow(), baseCtx({ repo, admin: true }), {
+        ...deps,
+        runStartedAt: () => 0,
+        // nothing is recorded before the way runs; the way itself records it
+        readNotices: () => (h.spawn.mock.calls.length ? [notice] : []),
+      });
+      expect(h.spawn).toHaveBeenCalledTimes(1);
+      expect(ledger.rows[0]?.why).toBe("the installer has no published SHA-256, so it was not run");
+    });
+
+    it("the toolkit's second way asks GitHub nothing, so a silent GitHub does not skip it", async () => {
+      const { h, deps } = asking("connect ETIMEDOUT 140.82.112.3:443");
+      const ledger = await engine.runFixes(
+        [mkRow("tool:fzf", "toolkit", { name: "fzf" })],
+        baseCtx({ repo }),
+        deps,
+      );
+      expect(h.spawn).toHaveBeenCalledTimes(2);
+      const second = h.calls[1]?.opts["env"] as Record<string, string>;
+      expect(second["FRIDAY_PREFETCH_TOOLKIT_UPDATE"]).toBe("0");
+      expect(second["FRIDAY_PREFETCH_TOOLKIT_NO_RERESOLVE"]).toBe("1");
+      expect(ledger.actions["toolkit"]?.attempts?.map((a) => a.result)).toEqual([
+        "failed",
+        "failed",
+      ]);
+      expect(ledger.rows[0]?.why).toBe(`connect ETIMEDOUT 140.82.112.3:443; ${NET}`);
+    });
+
+    it("only the toolkit's second way is marked as needing no GitHub", () => {
+      const rungs = (id: string) =>
+        (
+          engine.CATALOGUE.find((entry) => entry.id === id) as unknown as {
+            rungs: (ctx: Ctx, rows: Row[]) => Array<{ needsGitHub?: boolean }>;
+          }
+        ).rungs(baseCtx({ repo }), [mkRow("x", id)]);
+      expect(rungs("toolkit").map((rung) => rung.needsGitHub)).toEqual([undefined, false]);
+      expect(rungs("toolchain").every((rung) => rung.needsGitHub !== false)).toBe(true);
+    });
+
+    it("an answering GitHub leaves the ladder as it was", async () => {
+      const h = harness({ ...failing, after: open });
+      const deps = { ...h.deps, probeHosts: async (hosts: string[]) => up(hosts) };
+      await engine.runFixes(
+        [mkRow("tool:fzf", "toolkit", { name: "fzf" })],
+        baseCtx({ repo }),
+        deps,
+      );
+      expect(h.spawn).toHaveBeenCalledTimes(2);
+    });
+
+    it("a pip phase is never stopped for GitHub: it does not ask GitHub at all", async () => {
+      const probeHosts = vi.fn(async (hosts: string[]) => down(hosts));
+      const h = harness({ ...failing, after: open });
+      await engine.runFixes([mkRow("python:a", "runtimes")], baseCtx({ repo }), {
+        ...h.deps,
+        probeHosts,
+      });
+      expect(probeHosts).not.toHaveBeenCalled();
+      expect(h.spawn).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  describe("the engines ways", () => {
+    const rungsOf = (rows: Row[]) =>
+      (
+        engine.CATALOGUE.find((entry) => entry.id === "engines") as unknown as {
+          rungs: (ctx: Ctx, rows: Row[]) => Array<{ label: string }>;
+        }
+      )
+        .rungs(baseCtx({ repo }), rows)
+        .map((rung) => rung.label);
+
+    it("a runner that is not installed gets no updater way: the updater only updates an installed runner", () => {
+      expect(
+        rungsOf([mkRow("llamacpp-runtime", "engines", { found: "missing" })]).some((label) =>
+          /runners-status/.test(label),
+        ),
+      ).toBe(false);
+      expect(
+        rungsOf([mkRow("ollama", "engines", { found: "not installed" })]).some((label) =>
+          /runners-status/.test(label),
+        ),
+      ).toBe(false);
+    });
+
+    it("a runner that is installed and behind still gets it", () => {
+      expect(
+        rungsOf([mkRow("llamacpp-runtime", "engines", { found: "b8821, planned b9000" })]).some(
+          (label) => /runners-status/.test(label),
+        ),
+      ).toBe(true);
+    });
+  });
+});
+
+describe("W5 C2: the Ollama app way says why it is used", () => {
+  it("keeps the order serve, app, port holder, and prints the INFO line before the app starts", async () => {
+    const serviceDef = engine.CATALOGUE.find((entry) => entry.id === "service") as unknown as {
+      rungs: (ctx: Ctx, rows: Row[]) => Array<{ label: string }>;
+    };
+    expect(serviceDef.rungs(baseCtx({ repo }), []).map((r) => r.label)).toEqual([
+      expect.stringMatching(/^ollama serve/),
+      expect.stringMatching(/ollama app\.exe/),
+      expect.stringMatching(/port 11434/),
+    ]);
+    const seen: { logs: string[] | null } = { logs: null };
+    const h = harness({
+      spawn: (cmd) => {
+        if (/ollama app\.exe$/.test(cmd)) {
+          seen.logs = [...h.logs];
+          return { status: 0, signal: null, stderrTail: "" };
+        }
+        return { status: 1, signal: null, stderrTail: "it did not start" };
+      },
+      after: () => ({ ok: false }),
+    });
+    await engine.runFixes(
+      [mkRow("ollama-running", "service", { found: "installed, not running" })],
+      baseCtx({ repo, env: { LOCALAPPDATA: "C:\\Users\\me\\AppData\\Local" } }),
+      h.deps,
+    );
+    const info =
+      "INFO     the Ollama desktop app can open a window by itself (Ollama issue 18415); using it only because ollama serve did not start";
+    expect(seen.logs).not.toBeNull();
+    expect((seen.logs ?? []).some((line) => line.includes(info))).toBe(true);
+    // the plain serve way never says it
+    expect(h.logs.filter((line) => line.includes("Ollama issue 18415"))).toHaveLength(1);
+  });
+});
+
+describe("W5 C1: a server that outlives Doctor starts in a hidden console on Windows", () => {
+  type SpawnFn = (...a: unknown[]) => unknown;
+  const childProcess = require_("node:child_process") as { spawn: SpawnFn };
+  const spawnOf = (engine as unknown as { defaultSpawn: SpawnFn }).defaultSpawn;
+  const OLLAMA = "C:\\Users\\me\\AppData\\Local\\Programs\\Ollama\\ollama.exe";
+  const LOG = "C:\\Users\\me\\FRIDAY\\runtime\\logs\\ollama-serve.log";
+  // A Windows path is a plain file name on this machine: if a way ever opened the log it would leave that file in the cwd.
+  afterEach(() => rmSync(path.join(process.cwd(), LOG), { force: true }));
+  const asWin32 = async (run: () => Promise<void>) => {
+    const original = Object.getOwnPropertyDescriptor(process, "platform") as PropertyDescriptor;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    try {
+      await run();
+    } finally {
+      Object.defineProperty(process, "platform", original);
+    }
+  };
+  const fakeChild = (code: number | null) => {
+    const child = new EventEmitter() as EventEmitter & { unref: () => void };
+    child.unref = vi.fn();
+    if (code !== null) setImmediate(() => child.emit("exit", code));
+    return child;
+  };
+
+  it("hands the start to cmd.exe (start /B, no console, windowsHide, no numeric stdio) and says it was hidden", async () => {
+    const spy = vi.spyOn(childProcess, "spawn").mockImplementation(() => fakeChild(0));
+    try {
+      await asWin32(async () => {
+        const out = (await spawnOf(OLLAMA, ["serve"], {
+          detached: true,
+          cwd: repo,
+          env: { OLLAMA_HOST: "127.0.0.1:11434" },
+          logFile: LOG,
+        })) as Record<string, unknown>;
+        expect(out).toMatchObject({ status: 0, hidden: true });
+      });
+      expect(spy).toHaveBeenCalledTimes(1);
+      const [command, args, options] = spy.mock.calls[0] as unknown as [
+        string,
+        string[],
+        Record<string, unknown>,
+      ];
+      expect(command).toMatch(/cmd\.exe$/i);
+      expect(args.join(" ")).toContain('start "" /B');
+      expect(args.join(" ")).toContain(`"${OLLAMA}" serve`);
+      expect(args.join(" ")).toContain(`>>"${LOG}" 2>&1`);
+      expect(options).toMatchObject({ windowsHide: true, detached: false, stdio: "ignore" });
+      expect(Array.isArray(options["stdio"])).toBe(false);
+      expect((options["env"] as Record<string, string>)["OLLAMA_HOST"]).toBe("127.0.0.1:11434");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("a bare name that is not on PATH keeps the plain detached start", async () => {
+    const spy = vi.spyOn(childProcess, "spawn").mockImplementation(() => {
+      const child = new EventEmitter() as EventEmitter & { unref: () => void };
+      child.unref = vi.fn();
+      setImmediate(() => child.emit("spawn"));
+      return child;
+    });
+    try {
+      await asWin32(async () => {
+        const out = (await spawnOf("ollama", ["serve"], {
+          detached: true,
+          env: { PATH: "" },
+        })) as Record<string, unknown>;
+        expect(out["status"]).toBe(0);
+        expect(out["hidden"]).toBeUndefined();
+      });
+      const [command, args, options] = spy.mock.calls[0] as unknown as [
+        string,
+        string[],
+        Record<string, unknown>,
+      ];
+      expect([command, args]).toEqual(["ollama", ["serve"]]);
+      expect(options).toMatchObject({ detached: true, windowsHide: true });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("a hidden start that fails falls back to the plain detached start once", async () => {
+    let n = 0;
+    const spy = vi.spyOn(childProcess, "spawn").mockImplementation(() => {
+      n += 1;
+      if (n === 1) return fakeChild(1);
+      const child = new EventEmitter() as EventEmitter & { unref: () => void };
+      child.unref = vi.fn();
+      setImmediate(() => child.emit("spawn"));
+      return child;
+    });
+    try {
+      await asWin32(async () => {
+        const out = (await spawnOf(OLLAMA, ["serve"], { detached: true })) as Record<
+          string,
+          unknown
+        >;
+        expect(out["status"]).toBe(0);
+      });
+      expect(spy).toHaveBeenCalledTimes(2);
+      expect(spy.mock.calls[1]?.[0]).toBe(OLLAMA);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("startOllama prints the hidden-console line when the start came back hidden", async () => {
+    const h = harness({ spawn: () => ({ status: 0, hidden: true }) as never });
+    await engine.runFixes(
+      [mkRow("ollama-running", "service", { found: "installed, not running" })],
+      baseCtx({ repo }),
+      h.deps,
+    );
+    expect(
+      h.logs.some((l) =>
+        l.includes("INFO     ollama serve started in a hidden console (no windows will open)"),
+      ),
+    ).toBe(true);
+  });
+});
+
+describe("W5: Tesseract winget packages, the official id first and the Mannheim one second", () => {
+  it("winget tries tesseract-ocr.tesseract as one way and UB-Mannheim.TesseractOCR as the next", () => {
+    const e = engine as unknown as {
+      WINGET_IDS: Record<string, string>;
+      WINGET_SECOND_IDS: Record<string, string>;
+      CATALOGUE: Array<{
+        id: string;
+        rungs: (
+          ctx: Ctx,
+          rows: Row[],
+        ) => Array<{ label: string; steps?: Array<{ args: string[] }> }>;
+      }>;
+    };
+    expect(e.WINGET_IDS["tesseract"]).toBe("tesseract-ocr.tesseract");
+    expect(e.WINGET_SECOND_IDS["tesseract"]).toBe("UB-Mannheim.TesseractOCR");
+    const rungs = (e.CATALOGUE.find((entry) => entry.id === "toolchain")?.rungs(baseCtx({ repo }), [
+      mkRow("tesseract", "toolchain"),
+    ]) ?? []) as Array<{ label: string; steps?: Array<{ args: string[] }> }>;
+    const ids = rungs
+      .filter((rung) => /^winget install/.test(rung.label))
+      .map((rung) => rung.steps?.[0]?.args[2]);
+    expect(ids).toEqual(["tesseract-ocr.tesseract", "UB-Mannheim.TesseractOCR"]);
+    // a tool with no second package gets only the first winget way
+    const lone = (e.CATALOGUE.find((entry) => entry.id === "toolchain")?.rungs(baseCtx({ repo }), [
+      mkRow("git", "toolchain"),
+    ]) ?? []) as Array<{ label: string }>;
+    expect(lone.filter((rung) => /^winget install/.test(rung.label))).toHaveLength(1);
   });
 });

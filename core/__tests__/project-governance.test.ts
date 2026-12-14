@@ -132,6 +132,21 @@ describe("dependency policy", () => {
     expect(src).toContain("SECURITY updates do not follow");
   });
 
+  it("follows the actions of .github/actions too: one explicit directory per composite action folder", () => {
+    const actions = doc.updates.find((u: any) => u["package-ecosystem"] === "github-actions");
+    expect(actions.directory).toBeUndefined();
+    const onDisk = fs
+      .readdirSync(path.join(ROOT, ".github", "actions"), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => `/.github/actions/${entry.name}`)
+      .sort();
+    expect([...actions.directories].sort()).toEqual(["/", ...onDisk].sort());
+    // Not a glob: its support for this ecosystem is unconfirmed.
+    for (const directory of actions.directories) expect(directory).not.toContain("*");
+    expect(actions.cooldown["default-days"]).toBe(7);
+    expect(actions.schedule.interval).toBe("daily");
+  });
+
   it("lets av follow the newest release: no cap and no ignore, and no upper bound in the requirements", () => {
     // PyAV 19 removed the av.open keyword faster-whisper 1.2.1 still passes; kernel/audio_decode.py decodes files
     // without it, so av has no cap in config/version-caps.json and Dependabot proposes it like any other package.
@@ -217,7 +232,8 @@ describe("dependency policy", () => {
         "a model folder pinned in electron/voice-weights.cjs; the package floor stays open",
       "electron-builder-latest-tag-lag":
         "Dependabot reads the npm latest tag, below the committed floor",
-      "electron-below-46": "46 is published only as an alpha, which Dependabot does not propose",
+      "electron-below-46":
+        "46 is published only as alpha and beta builds (the npm latest tag is the stable 45.x), which Dependabot does not propose",
       // The pins of this repository itself (hash-locked files and config floors): no package manifest holds them.
       "gguf-converter-llama-tag":
         "a hash-pinned llama.cpp tag in config/training-envs.json, not a dependency manifest",
@@ -248,6 +264,16 @@ describe("dependency policy", () => {
       ).toBe(true);
     }
     for (const id of Object.keys(notProposed)) expect(capIds, `${id} is stale`).toContain(id);
+    // The reason given above for Electron must be what the cap itself says: alpha and beta only, latest is the stable 45.x.
+    const electronCap = caps.find((cap) => cap.id === "electron-below-46") as
+      { reason?: string; lift?: { kind?: string; package?: string; major?: number } } | undefined;
+    expect(electronCap?.reason).toMatch(/alpha and beta/);
+    expect(electronCap?.reason).toMatch(/latest tag is the stable 45\./);
+    expect(electronCap?.lift).toEqual({
+      kind: "npm-latest-major-above",
+      package: "electron",
+      major: 45,
+    });
     const doc2 = read("docs/FRIDAY_GITHUB_ACTIONS.md");
     expect(doc2).toContain("elkjs");
     expect(doc2).toContain("electron-builder-latest-tag-lag");

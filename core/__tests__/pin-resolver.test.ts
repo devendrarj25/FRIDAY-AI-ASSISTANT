@@ -550,6 +550,53 @@ describe("PyPI, npm, Python, Node, Hugging Face and git sources", () => {
     expect((got as unknown as { gitBlob: string }).gitBlob).toBe(blob);
   });
 
+  it("github-commit: the contents call is asked once more after a pause when it failed, so the blob id is still read", async () => {
+    const sha = "e12c65a915945e4c28e237a9b52bc4a8f39a0cec";
+    const blob = "2".repeat(40);
+    const contents = `https://api.github.com/repos/tesseract-ocr/tessdata_best/contents/hin.traineddata?ref=${sha}`;
+    const seen: Req[] = [];
+    const spec = {
+      id: "tessdata hin",
+      compare: "commit",
+      sources: [
+        { kind: "github-commit", repo: "tesseract-ocr/tessdata_best", path: "hin.traineddata" },
+      ],
+    };
+    let asked = 0;
+    const flaky = await pr.resolve(spec, {
+      root: freshRoot(),
+      retryPauseMs: 0,
+      fetchImpl: net(
+        {
+          "https://api.github.com/repos/tesseract-ocr/tessdata_best/commits/main": { sha },
+          [contents]: () => {
+            asked += 1;
+            return asked === 1 ? reply({ status: 503 }) : { sha: blob, size: 11900000 };
+          },
+        },
+        seen,
+      ),
+    });
+    expect(asked).toBe(2);
+    expect((flaky as unknown as { gitBlob: string }).gitBlob).toBe(blob);
+    // Asked once more only: a call that fails twice leaves the answer without a blob id (no hash is invented).
+    asked = 0;
+    const dead = await pr.resolve(spec, {
+      root: freshRoot(),
+      retryPauseMs: 0,
+      fetchImpl: net({
+        "https://api.github.com/repos/tesseract-ocr/tessdata_best/commits/main": { sha },
+        [contents]: () => {
+          asked += 1;
+          return reply({ status: 503 });
+        },
+      }),
+    });
+    expect(asked).toBe(2);
+    expect((dead as unknown as { gitBlob?: string }).gitBlob).toBeFalsy();
+    expect(dead.sha256).toBeNull();
+  });
+
   it("ollama-update: 204 means the installed copy is current, 200 names the new release", async () => {
     const spec = { id: "Ollama", sources: [{ kind: "ollama-update" }] };
     const url = (v: string) => `https://ollama.com/api/update?os=windows&arch=amd64&version=${v}`;
@@ -1438,5 +1485,370 @@ describe("version ordering corner cases", () => {
       { root: freshRoot(), fetchImpl: net({ "https://registry.npmjs.org/p": doc }) },
     );
     expect(got.version).toBe("1.0.0");
+  });
+});
+
+describe("knownGood: a repo-pinned file of one version, never a first-seen hash", () => {
+  const KG = {
+    version: "1.0.0",
+    tag: "v1.0.0",
+    url: "https://github.com/o/r/releases/download/v1.0.0/tool.zip",
+    sha256: H("a"),
+    size: 1234,
+  };
+  const LIST = "https://api.github.com/repos/o/r/releases?per_page=30";
+  const spec = {
+    id: "kg tool",
+    compare: "semver",
+    sources: [
+      {
+        kind: "github-releases",
+        repo: "o/r",
+        tagPattern: "^v\\d",
+        strip: "^v",
+        asset: "^tool\\.zip$",
+      },
+    ],
+    knownGood: KG,
+  };
+  const ask = (routes: Record<string, Route>) =>
+    pr.resolve(spec, {
+      root: freshRoot(),
+      fetchImpl: net(routes),
+      retryPauseMs: 0,
+      passPausesMs: [],
+    });
+
+  it("(1) the newest release with its own published digest wins", async () => {
+    const got = await ask({
+      [LIST]: [ghRelease("v1.1.0", [ghAsset("tool.zip", "v1.1.0", H("b"))])],
+    });
+    expect(got).toMatchObject({
+      ok: true,
+      version: "1.1.0",
+      sha256: H("b"),
+      digestSource: "official",
+    });
+  });
+
+  it("(2) the pinned version with no digest gets the pinned SHA-256 and size", async () => {
+    const got = await ask({ [LIST]: [ghRelease("v1.0.0", [ghAsset("tool.zip", "v1.0.0", null)])] });
+    expect(got).toMatchObject({
+      ok: true,
+      version: "1.0.0",
+      sha256: H("a"),
+      size: 1234,
+      digestSource: "pinned",
+    });
+  });
+
+  it("a published digest that disagrees with the pin for the same version fails, never picks one", async () => {
+    const got = await ask({
+      [LIST]: [ghRelease("v1.0.0", [ghAsset("tool.zip", "v1.0.0", H("c"))])],
+    });
+    expect(got.ok).toBe(false);
+    expect(got.sha256).toBeNull();
+    expect(String(got.reason)).toMatch(/differs from the known-good pin/);
+  });
+
+  it("(3) a newer release with no digest is replaced by the pin, with a notice", async () => {
+    const got = await ask({ [LIST]: [ghRelease("v1.2.0", [ghAsset("tool.zip", "v1.2.0", null)])] });
+    expect(got).toMatchObject({
+      ok: true,
+      version: "1.0.0",
+      sha256: H("a"),
+      url: KG.url,
+      digestSource: "pinned",
+    });
+    expect(String(got.notice)).toMatch(
+      /newest v1\.2\.0 has no published SHA-256; known-good 1\.0\.0 used/,
+    );
+  });
+
+  it("(3) no answer at all: the pin stands in", async () => {
+    const got = await ask({ [LIST]: reply({ status: 503, body: "" }) });
+    expect(got).toMatchObject({
+      ok: true,
+      version: "1.0.0",
+      sha256: H("a"),
+      digestSource: "pinned",
+    });
+    expect(String(got.notice)).toMatch(/known-good 1\.0\.0 used/);
+  });
+
+  it("a knownGood on a moving alias or off the allow-list is ignored (no pin, nothing trusted)", async () => {
+    for (const url of [
+      "https://github.com/o/r/releases/latest/download/tool.zip",
+      "https://evil.example/v1.0.0/tool.zip",
+    ]) {
+      const got = await pr.resolve(
+        { ...spec, knownGood: { ...KG, url } },
+        {
+          root: freshRoot(),
+          fetchImpl: net({ [LIST]: reply({ status: 503, body: "" }) }),
+          retryPauseMs: 0,
+          passPausesMs: [],
+        },
+      );
+      expect(got.sha256).toBeNull();
+      expect(got.digestSource).not.toBe("pinned");
+    }
+  });
+});
+
+describe("knownGood holds the row's floor and cap like every live answer", () => {
+  const LIST = "https://api.github.com/repos/o/r/releases?per_page=30";
+  const KG = {
+    version: "1.9.2",
+    tag: "v1.9.2",
+    url: "https://github.com/o/r/releases/download/v1.9.2/tool.zip",
+    sha256: H("a"),
+    size: 1234,
+  };
+  const base = {
+    id: "kg floor tool",
+    compare: "semver",
+    sources: [
+      {
+        kind: "github-releases",
+        repo: "o/r",
+        tagPattern: "^v\\d",
+        strip: "^v",
+        asset: "^tool\\.zip$",
+      },
+    ],
+    knownGood: KG,
+  };
+  const ask = (spec: Record<string, unknown>, routes: Record<string, Route>) =>
+    pr.resolve(spec, {
+      root: freshRoot(),
+      fetchImpl: net(routes),
+      retryPauseMs: 0,
+      passPausesMs: [],
+    });
+
+  it("floor 2.0.0, pin 1.9.2, every source failing: the pin does not stand in", async () => {
+    const got = await ask(
+      { ...base, floor: "2.0.0" },
+      { [LIST]: reply({ status: 503, body: "" }) },
+    );
+    expect(got.ok).toBe(false);
+    expect(got.sha256).toBeNull();
+    expect(got.digestSource).not.toBe("pinned");
+  });
+
+  it("floor 2.0.0, pin 1.9.2, a newer release with no digest: the pin does not replace it", async () => {
+    const got = await ask(
+      { ...base, floor: "2.0.0" },
+      { [LIST]: [ghRelease("v2.1.0", [ghAsset("tool.zip", "v2.1.0", null)])] },
+    );
+    expect(got.digestSource).not.toBe("pinned");
+    expect(got.version).not.toBe("1.9.2");
+    expect(got.sha256).not.toBe(H("a"));
+  });
+
+  it("cap 1.9.0, pin 1.9.2 (at or above the cap), every source failing: not ok", async () => {
+    const got = await ask({ ...base, cap: "1.9.0" }, { [LIST]: reply({ status: 503, body: "" }) });
+    expect(got.ok).toBe(false);
+    expect(got.digestSource).not.toBe("pinned");
+  });
+
+  it("a pin that fits floor and cap still stands in", async () => {
+    const got = await ask(
+      { ...base, floor: "1.0.0", cap: "2.0.0" },
+      { [LIST]: reply({ status: 503, body: "" }) },
+    );
+    expect(got).toMatchObject({
+      ok: true,
+      version: "1.9.2",
+      sha256: H("a"),
+      digestSource: "pinned",
+    });
+  });
+});
+
+describe("the real rows: Tesseract data and whisper.cpp hold to their knownGood pins", () => {
+  it("Tesseract data best hin: the contents API answers 403, the commit still yields a checked file", async () => {
+    const commit = "e12c65a915945e4c28e237a9b52bc4a8f39a0cec";
+    const got = await pr.resolve("Tesseract data best hin", {
+      root: freshRoot(),
+      retryPauseMs: 0,
+      passPausesMs: [],
+      fetchImpl: net({
+        "https://api.github.com/repos/tesseract-ocr/tessdata_best/commits/main": { sha: commit },
+        [`https://api.github.com/repos/tesseract-ocr/tessdata_best/contents/hin.traineddata?ref=${commit}`]:
+          reply({ status: 403, body: "" }),
+      }),
+    });
+    expect(got).toMatchObject({
+      ok: true,
+      version: commit,
+      sha256: "bd2e65a2184af08a167b0be2439e91fa5edbc4394399ca2f692b843ae26e78d6",
+      size: 11895564,
+      digestSource: "pinned",
+    });
+  });
+
+  it("whisper.cpp: a version-only source (atom) naming an asset-less 1.9.6 is refused; the 1.9.2 pin is used", async () => {
+    const atom = `<feed><entry><link href="https://github.com/ggml-org/whisper.cpp/releases/tag/v1.9.6"/></entry></feed>`;
+    const got = await pr.resolve("whisper.cpp", {
+      root: freshRoot(),
+      retryPauseMs: 0,
+      passPausesMs: [],
+      fetchImpl: net({ "https://github.com/ggml-org/whisper.cpp/releases.atom": atom }),
+    });
+    expect(got).toMatchObject({
+      ok: true,
+      version: "1.9.2",
+      url: "https://github.com/ggml-org/whisper.cpp/releases/download/v1.9.2/whisper-bin-x64.zip",
+      sha256: "49dcc16de826f20bd53d44f947a1ae49dfa81f86cad67a64d80820cb192d674a",
+      digestSource: "pinned",
+    });
+  });
+});
+
+describe("get-pip: a commit with no checked digest is held to the pinned get-pip.py", () => {
+  const packs = require_("../../electron/toolchain-pack.cjs") as {
+    specFor: (pack: unknown, o?: Json) => Json;
+  };
+  const manifest = require_("../../config/toolchain-manifest.json") as { packs: Json[] };
+  const getPip = manifest.packs.find((p) => p["id"] === "get-pip");
+  const PIN = "3897b07008457fda1295d51757966f9190d612b1";
+
+  it("the spec carries the knownGood pin read from the immutable commit address", () => {
+    const spec = packs.specFor(getPip, {
+      policy: { nodeLine: 24, pythonPrefer: ["3.13"], pythonAllowed: ["3.13"] },
+    });
+    expect(spec["knownGood"]).toMatchObject({
+      version: PIN,
+      url: `https://raw.githubusercontent.com/pypa/get-pip/${PIN}/public/get-pip.py`,
+      sha256: "5e94c07a6edd97b0253953e677990add4f01a9ae5a56ee3ff00fbfa17156985f",
+      size: 2397416,
+      gitBlob: "e13c543ae3b1d0730edaa9e35a2ff3c7aba92fe0",
+    });
+  });
+
+  it("a newer commit whose blob id the API would not give is replaced by the pin, never first-seen", async () => {
+    const spec = packs.specFor(getPip, {
+      policy: { nodeLine: 24, pythonPrefer: ["3.13"], pythonAllowed: ["3.13"] },
+    });
+    const newer = "c".repeat(40);
+    const got = await pr.resolve(spec, {
+      root: freshRoot(),
+      retryPauseMs: 0,
+      passPausesMs: [],
+      fetchImpl: net({
+        "https://api.github.com/repos/pypa/get-pip/commits/main": { sha: newer },
+        [`https://api.github.com/repos/pypa/get-pip/contents/public/get-pip.py?ref=${newer}`]:
+          reply({ status: 403, body: "" }),
+      }),
+    });
+    expect(got).toMatchObject({
+      ok: true,
+      version: PIN,
+      sha256: "5e94c07a6edd97b0253953e677990add4f01a9ae5a56ee3ff00fbfa17156985f",
+      digestSource: "pinned",
+    });
+  });
+});
+
+describe("verify.expiredCertOk reaches the resolved answer only from the row flag", () => {
+  const LIST = "https://api.github.com/repos/o/r/releases?per_page=30";
+  const base = {
+    id: "signed tool",
+    compare: "semver",
+    sources: [
+      {
+        kind: "github-releases",
+        repo: "o/r",
+        tagPattern: "^v\\d",
+        strip: "^v",
+        asset: "^setup\\.exe$",
+      },
+    ],
+  };
+  const routes = { [LIST]: [ghRelease("v2.0.0", [ghAsset("setup.exe", "v2.0.0", H("d"))])] };
+  it("carries expiredCertOk:true when the row says so", async () => {
+    const got = (await pr.resolve(
+      { ...base, verify: { authenticode: { publisher: "Example Org" }, expiredCertOk: true } },
+      { root: freshRoot(), fetchImpl: net(routes) },
+    )) as unknown as Json;
+    expect(got["expiredCertOk"]).toBe(true);
+    expect(got["sha256"]).toBe(H("d"));
+  });
+  it("is false without the flag, and a non-true value does not count", async () => {
+    for (const verify of [
+      { authenticode: { publisher: "Example Org" } },
+      { authenticode: { publisher: "X" }, expiredCertOk: "yes" },
+    ]) {
+      const got = (await pr.resolve(
+        { ...base, verify },
+        { root: freshRoot(), fetchImpl: net(routes) },
+      )) as unknown as Json;
+      expect(got["expiredCertOk"]).toBe(false);
+    }
+  });
+});
+
+describe("Tesseract OCR: the newest tesseract-ocr/tesseract release that carries the Windows setup", () => {
+  const LIST = "https://api.github.com/repos/tesseract-ocr/tesseract/releases?per_page=30";
+  const SETUP = "tesseract-ocr-w64-setup-5.5.3.20260724.exe";
+  const REAL = "bee9e3434bd94fd65387d9be28cd467a41f61b1275383b55b0f59a1331270ae4";
+  const asset = (name: string, tag: string, sha: string | null) =>
+    ghAsset(name, tag, sha, "uploaded", 26573224, "tesseract-ocr/tesseract");
+
+  it("skips the source-only 5.5.5, takes 5.5.3 with the version of its asset name, and carries the row flag", async () => {
+    const got = (await pr.resolve("Tesseract OCR", {
+      root: freshRoot(),
+      retryPauseMs: 0,
+      passPausesMs: [],
+      fetchImpl: net({
+        [LIST]: [
+          ghRelease("5.5.5", []),
+          ghRelease("5.5.3", [asset(SETUP, "5.5.3", REAL)]),
+          ghRelease("5.4.0", []),
+        ],
+      }),
+    })) as unknown as Json;
+    expect(got).toMatchObject({
+      ok: true,
+      version: "5.5.3.20260724",
+      tag: "5.5.3",
+      url: `https://github.com/tesseract-ocr/tesseract/releases/download/5.5.3/${SETUP}`,
+      sha256: REAL,
+      digestSource: "official",
+      expiredCertOk: true,
+    });
+  });
+
+  it("an asset name whose version is not the tag's is refused", async () => {
+    const got = await pr.resolve("Tesseract OCR", {
+      root: freshRoot(),
+      retryPauseMs: 0,
+      passPausesMs: [],
+      fetchImpl: net({
+        [LIST]: [
+          ghRelease("5.5.3", [asset("tesseract-ocr-w64-setup-9.9.9.1.exe", "5.5.3", H("e"))]),
+        ],
+      }),
+    });
+    expect(got.version).not.toBe("9.9.9.1");
+  });
+
+  it("with no answer the knownGood installer stands in, digest and size pinned", async () => {
+    const got = await pr.resolve("Tesseract OCR", {
+      root: freshRoot(),
+      retryPauseMs: 0,
+      passPausesMs: [],
+      fetchImpl: net({ [LIST]: reply({ status: 503, body: "" }) }),
+    });
+    expect(got).toMatchObject({
+      ok: true,
+      version: "5.5.3.20260724",
+      url: `https://github.com/tesseract-ocr/tesseract/releases/download/5.5.3/${SETUP}`,
+      sha256: "bee9e3434bd94fd65387d9be28cd467a41f61b1275383b55b0f59a1331270ae4",
+      size: 26573224,
+      digestSource: "pinned",
+    });
   });
 });

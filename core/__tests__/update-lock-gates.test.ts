@@ -49,6 +49,58 @@ describe("the build honours the update lock", () => {
     expect(pipeline.updateLockGate(root, {})).toEqual({ ok: true });
   });
 
+  it("a running journal with no live lock refuses the build with the exact command and changes nothing", () => {
+    const journal = path.join(root, "updates", "source-apply.journal.json");
+    fs.mkdirSync(path.dirname(journal), { recursive: true });
+    const write = (state: string, v = 1) =>
+      fs.writeFileSync(
+        journal,
+        JSON.stringify({ v, id: "abc", state, steps: [{ name: "swap", status: "running" }] }),
+      );
+    write("running");
+    const before = fs.readFileSync(journal, "utf8");
+    const refused = pipeline.updateLockGate(root, {});
+    expect(refused.ok).toBe(false);
+    expect(refused.message).toBe(
+      "An earlier update stopped in the middle (power cut or closed window). Run npm run update:root again (it puts it back or finishes it), then build. Nothing was changed.",
+    );
+    expect(fs.readFileSync(journal, "utf8")).toBe(before);
+    // A stale lock (dead owner) is no live lock: the journal still refuses.
+    const file = record.lockFile(root);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ pid: 2 ** 22 + 1, who: "cmd", token: "x", startedAt: 1, heartbeatAt: 1 }),
+    );
+    expect(pipeline.updateLockGate(root, {}).ok).toBe(false);
+    fs.rmSync(file);
+    // Finished journals, an unreadable one and one of another version never refuse.
+    for (const state of ["done", "rolled-back", "failed"]) {
+      write(state);
+      expect(pipeline.updateLockGate(root, {})).toEqual({ ok: true });
+    }
+    fs.writeFileSync(journal, "{ not json");
+    expect(pipeline.updateLockGate(root, {})).toEqual({ ok: true });
+    write("running", 999);
+    expect(pipeline.updateLockGate(root, {})).toEqual({ ok: true });
+  });
+
+  it("while the update lock is held the held rules apply, journal or not (the update's own build goes on)", () => {
+    const journal = path.join(root, "updates", "source-apply.journal.json");
+    fs.mkdirSync(path.dirname(journal), { recursive: true });
+    fs.writeFileSync(journal, JSON.stringify({ v: 1, id: "abc", state: "running", steps: [] }));
+    const lock = record.acquireUpdateLock(root, "cmd", { heartbeat: false });
+    expect(lock.ok).toBe(true);
+    try {
+      expect(pipeline.updateLockGate(root, {}).message).toMatch(/Another FRIDAY update is running/);
+      expect(
+        pipeline.updateLockGate(root, { FRIDAY_UPDATE_LOCK_PID: String(process.pid) }),
+      ).toEqual({ ok: true });
+    } finally {
+      lock.release();
+    }
+  });
+
   it("the update's own build is told the holder", () => {
     const engine = fs.readFileSync(
       path.resolve(__dirname, "../../scripts/update-root.cjs"),

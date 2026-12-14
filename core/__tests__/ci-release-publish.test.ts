@@ -39,6 +39,16 @@ function fakeGh(
 echo "$*" >> "${dir}/calls"
 case "$*" in
   "release create"*) echo 777 >> "${dir}/drafts"; [ -f "${dir}/create-fails" ] && exit 1; exit 0 ;;
+  "api repos/owner/repo/releases/"*"/assets?per_page=100 --jq .[] | select(.name =="*)
+    name=$(echo "$*" | awk -F'"' '{print $2}')
+    if [ -f "${dir}/partial-$name" ]; then echo 9001; fi; exit 0 ;;
+  "api --method POST"*)
+    url="\${@: -1}"; name="\${url##*name=}"
+    echo "$url" >> "${dir}/upload-urls"
+    budget="${dir}/upload-fails-$name"
+    if [ -f "$budget" ] && [ "$(cat "$budget")" -gt 0 ]; then echo $(( $(cat "$budget") - 1 )) > "$budget"; touch "${dir}/partial-$name"; exit 1; fi
+    rm -f "${dir}/partial-$name"; exit 0 ;;
+  "api repos/owner/repo/releases/"*" --jq .html_url") echo "https://github.com/owner/repo/releases/tag/untagged-777"; exit 0 ;;
   "api repos/owner/repo/releases/tags/"*) [ -f "${dir}/no-release" ] || echo 777; exit 0 ;;
   "api repos/owner/repo/releases/"*" --jq .draft") if [ -f "${dir}/public" ]; then echo false; else echo true; fi; exit 0 ;;
   "api repos/owner/repo/releases?per_page=100 --jq"*) grep -v '^$' "${dir}/drafts" || true; exit 0 ;;
@@ -73,6 +83,7 @@ function run(
   bin: string,
   files: string[],
   extra: string[] = [],
+  env: Record<string, string> = {},
 ): { status: number | null; out: string; calls: string } {
   const r = spawnSync(
     "bash",
@@ -96,6 +107,8 @@ function run(
         PATH: `${bin}:${process.env["PATH"]}`,
         GITHUB_REPOSITORY: "owner/repo",
         GH_TOKEN: "t",
+        FRIDAY_UPLOAD_BACKOFF: "0 0",
+        ...env,
       },
     },
   );
@@ -244,6 +257,128 @@ describe.skipIf(!tools)("draft-first release publishing", () => {
     expect(r.status).toBe(1);
     expect(r.out).toContain("FRIDAY-Setup-1.2.3.4.exe on the release");
     expect(r.out).toContain("friday-update.json was not uploaded");
+  });
+
+  describe("upload retry and keep-draft", () => {
+    const uploads = (calls: string, name: string) =>
+      calls
+        .split("\n")
+        .filter((l) => l.startsWith("api --method POST") && l.endsWith(`?name=${name}`)).length;
+
+    it("creates the draft empty, then uploads every asset on its own, to the draft's id, before any check", () => {
+      const s = setup();
+      const bin = fakeGh(s.dir, twoAssets(s), []);
+      const r = run(s.dir, bin, [s.setupExe, s.manifest]);
+      expect(r.status, r.out).toBe(0);
+      const create = r.calls.split("\n").find((l) => l.startsWith("release create")) ?? "";
+      expect(create).toContain("--draft");
+      expect(create).not.toContain(s.setupExe);
+      expect(create).not.toContain(s.manifest);
+      for (const [file, name] of [
+        [s.setupExe, "FRIDAY-Setup-1.2.3.4.exe"],
+        [s.manifest, "friday-update.json"],
+      ])
+        expect(r.calls).toContain(
+          `api --method POST -H Content-Type: application/octet-stream --input ${file} https://uploads.github.com/repos/owner/repo/releases/777/assets?name=${name}`,
+        );
+      expect(r.calls).not.toContain("release upload");
+      expect(r.calls.indexOf("--method POST")).toBeLessThan(r.calls.indexOf("--jq .[] | [.name"));
+    });
+
+    it("retries a failed upload and still publishes the verified release", () => {
+      const s = setup();
+      fs.writeFileSync(path.join(s.dir, "upload-fails-FRIDAY-Setup-1.2.3.4.exe"), "1");
+      const bin = fakeGh(s.dir, twoAssets(s), []);
+      const r = run(s.dir, bin, [s.setupExe, s.manifest]);
+      expect(r.status, r.out).toBe(0);
+      expect(uploads(r.calls, "FRIDAY-Setup-1.2.3.4.exe")).toBe(2);
+      expect(uploads(r.calls, "friday-update.json")).toBe(1);
+      expect(r.calls).toContain("-X PATCH repos/owner/repo/releases/777 -F draft=false");
+      // The half-uploaded asset the stopped try left is removed before the next try; the draft itself never is.
+      expect(r.calls).toContain("api -X DELETE repos/owner/repo/releases/assets/9001");
+      expect(r.calls).not.toContain("-X DELETE repos/owner/repo/releases/777");
+    });
+
+    it("sends every asset to the new draft's id when older drafts share the tag", () => {
+      const s = setup([555, 556]);
+      const bin = fakeGh(s.dir, twoAssets(s), [555, 556]);
+      const r = run(s.dir, bin, [s.setupExe, s.manifest]);
+      expect(r.status, r.out).toBe(0);
+      expect(r.calls).toContain("api -X DELETE repos/owner/repo/releases/555");
+      expect(r.calls).toContain("api -X DELETE repos/owner/repo/releases/556");
+      const urls = fs.readFileSync(path.join(s.dir, "upload-urls"), "utf8").trim().split("\n");
+      expect(urls).toHaveLength(2);
+      for (const url of urls) expect(url).toContain("/releases/777/assets?name=");
+      expect(r.calls).not.toMatch(/releases\/55[56]\/assets/);
+      expect(r.calls).toContain("-X PATCH repos/owner/repo/releases/777");
+    });
+
+    it("tries an upload three times, then deletes the draft and publishes nothing", () => {
+      const s = setup();
+      fs.writeFileSync(path.join(s.dir, "upload-fails-friday-update.json"), "9");
+      const bin = fakeGh(s.dir, twoAssets(s), []);
+      const r = run(s.dir, bin, [s.setupExe, s.manifest]);
+      expect(r.status).toBe(1);
+      expect(uploads(r.calls, "friday-update.json")).toBe(3);
+      expect(r.out).toContain("friday-update.json could not be uploaded after 3 tries");
+      expect(r.calls).toContain("api -X DELETE repos/owner/repo/releases/777");
+      expect(r.calls).not.toContain("-X PATCH");
+    });
+
+    it("waits 5 seconds, then 15 seconds, between the three tries", () => {
+      const s = setup();
+      fs.writeFileSync(path.join(s.dir, "upload-fails-FRIDAY-Setup-1.2.3.4.exe"), "2");
+      const bin = fakeGh(s.dir, twoAssets(s), []);
+      fs.writeFileSync(
+        path.join(bin, "sleep"),
+        `#!/usr/bin/env bash\necho "$1" >> "${s.dir}/slept"\n`,
+        {
+          mode: 0o755,
+        },
+      );
+      const r = run(s.dir, bin, [s.setupExe, s.manifest], [], { FRIDAY_UPLOAD_BACKOFF: "" });
+      expect(r.status, r.out).toBe(0);
+      expect(fs.readFileSync(path.join(s.dir, "slept"), "utf8").trim().split("\n")).toEqual([
+        "5",
+        "15",
+      ]);
+    });
+
+    it("--keep-draft verifies every asset, never publishes or deletes, and prints the draft link", () => {
+      const s = setup();
+      const bin = fakeGh(s.dir, twoAssets(s), []);
+      const out = path.join(s.dir, "github-output");
+      const r = run(s.dir, bin, [s.setupExe, s.manifest], ["--prerelease", "--keep-draft"], {
+        GITHUB_OUTPUT: out,
+      });
+      expect(r.status, r.out).toBe(0);
+      expect(r.calls).toContain("release create v1.2.3.4 --draft");
+      expect(r.calls).not.toContain("-X PATCH");
+      expect(r.calls).not.toContain("-X DELETE");
+      expect(r.out).toContain("kept as a draft");
+      expect(r.out).toContain("https://github.com/owner/repo/releases/tag/untagged-777");
+      expect(fs.readFileSync(out, "utf8")).toContain(
+        "draft_url=https://github.com/owner/repo/releases/tag/untagged-777",
+      );
+      expect(r.out).toContain("verified FRIDAY-Setup-1.2.3.4.exe");
+    });
+
+    it("--keep-draft still deletes the draft when an asset is not the built file", () => {
+      const s = setup();
+      const bin = fakeGh(
+        s.dir,
+        [
+          { name: "FRIDAY-Setup-1.2.3.4.exe", digest: `sha256:${"0".repeat(64)}`, id: 1 },
+          { name: "friday-update.json", digest: `sha256:${s.sha(s.manifest)}`, id: 2 },
+        ],
+        [],
+      );
+      const r = run(s.dir, bin, [s.setupExe, s.manifest], ["--keep-draft"]);
+      expect(r.status).toBe(1);
+      expect(r.out).toContain("is not the built file");
+      expect(r.calls).toContain("api -X DELETE repos/owner/repo/releases/777");
+      expect(r.calls).not.toContain("-X PATCH");
+    });
   });
 
   describe("--verify (the rebuild of a published release, after its assets were replaced)", () => {

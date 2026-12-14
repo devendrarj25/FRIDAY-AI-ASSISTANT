@@ -132,4 +132,16 @@ function describeNetworkError(err) {
     : got.label;
 }
 
-module.exports = { classifyNetworkError, describeNetworkError, statusOf, LABELS };
+/**
+ * The one word that names why a bare "fetch failed" failed: the code of its cause (ENOTFOUND, ECONNRESET,
+ * UND_ERR_CONNECT_TIMEOUT), else the code of the first error of a dual-stack connect, else the cause's own message.
+ * "" when the error carries no cause.
+ */
+function causeWord(err) {
+  const cause = err && typeof err === "object" ? err.cause : null;
+  if (!cause || typeof cause !== "object") return "";
+  const first = Array.isArray(cause.errors) ? cause.errors.find((e) => e && e.code) : null;
+  return String(cause.code || first?.code || cause.message || "").trim();
+}
+
+module.exports = { classifyNetworkError, describeNetworkError, causeWord, statusOf, LABELS };

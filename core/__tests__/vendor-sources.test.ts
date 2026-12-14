@@ -261,37 +261,59 @@ describe("vendor feeds", () => {
       expect(vendor.hasFeed(id), id).toBe(true);
   });
 
-  it("Tesseract OCR: newest version from the UB-Mannheim release, installer only with a published digest", async () => {
+  it("Tesseract OCR: newest version from the tesseract-ocr release, installer only with a published digest", async () => {
+    // The tag is shorter than the version the setup ships (tag 5.5.3, file 5.5.3.20260724): the version is read from the
+    // file's name, as the resolver row does.
     const release = (digest: string | null) => ({
-      tag_name: "v5.5.0.20241111",
+      tag_name: "5.5.3",
       assets: [
         {
-          name: "tesseract-ocr-w64-setup-5.5.0.20241111.exe",
+          name: "tesseract-ocr-w64-setup-5.5.3.20260724.exe",
           browser_download_url:
-            "https://github.com/UB-Mannheim/tesseract/releases/download/v5.5.0.20241111/t.exe",
+            "https://github.com/tesseract-ocr/tesseract/releases/download/5.5.3/t.exe",
           size: 50_000_000,
           ...(digest ? { digest: `sha256:${digest}` } : {}),
         },
       ],
     });
     const withDigest = network({
-      "https://api.github.com/repos/UB-Mannheim/tesseract": release(H("a")),
+      "https://api.github.com/repos/tesseract-ocr/tesseract": release(H("a")),
     });
     const found = await vendor.resolveFeed("Tesseract OCR", {
       fetchImpl: withDigest.fetchImpl,
       force: true,
     });
-    expect(found.version).toBe("5.5.0.20241111");
+    expect(found.version).toBe("5.5.3.20260724");
+    expect(found.source).toBe("github.com/tesseract-ocr/tesseract");
     expect(found.install?.sha256).toBe(H("a"));
     const without = network({
-      "https://api.github.com/repos/UB-Mannheim/tesseract": release(null),
+      "https://api.github.com/repos/tesseract-ocr/tesseract": release(null),
     });
     const bare = await vendor.resolveFeed("Tesseract OCR", {
       fetchImpl: without.fetchImpl,
       force: true,
     });
-    expect(bare.version).toBe("5.5.0.20241111");
+    expect(bare.version).toBe("5.5.3.20260724");
     expect(bare.install).toBeNull();
+  });
+
+  it("Tesseract OCR: the feed row and the resolver row read the same repository", () => {
+    const rows = JSON.parse(
+      require_("node:fs").readFileSync(
+        path.join(import.meta.dirname, "../../config/tool-sources/microsoft-gpu-ai.json"),
+        "utf8",
+      ),
+    );
+    const row = rows.rows["Tesseract OCR"];
+    const repos = (row.sources as Array<{ kind: string; repo?: string }>)
+      .filter((src) => src.kind === "github-releases")
+      .map((src) => src.repo);
+    expect(repos).toEqual(["tesseract-ocr/tesseract"]);
+    const source = require_("node:fs").readFileSync(
+      path.join(import.meta.dirname, "../../electron/vendor-sources.cjs"),
+      "utf8",
+    );
+    expect(source).not.toContain("UB-Mannheim/tesseract");
   });
 
   it("Graphviz: newest version from the GitLab release list, never an install", async () => {

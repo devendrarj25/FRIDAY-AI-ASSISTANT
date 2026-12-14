@@ -38,12 +38,15 @@ const preflight = require("../../scripts/preflight.cjs") as {
   }>;
   buildPlan: (opts: Record<string, unknown>) => PlanStep[];
 };
+type Decision = {
+  state: string;
+  description: string;
+  failed: Array<{ name: string; reproduce: string }>;
+};
 const aggregate = require("../../scripts/pr-validation-aggregate.cjs") as {
-  aggregate: (input: Record<string, string>) => {
-    state: string;
-    description: string;
-    failed: Array<{ name: string; reproduce: string }>;
-  };
+  aggregate: (input: Record<string, string>) => Decision;
+  aggregateNeeds: (needs: Record<string, unknown>) => Decision;
+  REQUIRED_JOBS: string[];
 };
 // The aggregate's word for a job GitHub did not start, and the plan's key for "not run here".
 const NOT_STARTED = ["ski", "pped"].join("");
@@ -64,7 +67,21 @@ describe("kernel-windows job", () => {
       (job?.steps ?? []).filter((s) => (s.run ?? "").includes("kernel/requirements-dev.txt"));
     expect(installs(windows).map((s) => s.run)).toEqual(installs(kernel).map((s) => s.run));
     const pytest = (windows?.steps ?? []).find((s) => (s.run ?? "").includes("pytest"));
-    expect(pytest?.run).toBe(PYTEST);
+    // The run keeps the same pytest command (plus -rs, so every skip names its reason) and tees it to a log, with
+    // pipefail so a failing pytest still fails the step through the pipe.
+    const lines = String(pytest?.run).trim().split(/\r?\n/);
+    expect(lines[0]).toBe("set -o pipefail");
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toBe(`${PYTEST} -rs 2>&1 | tee "$RUNNER_TEMP/kernel-pytest.log"`);
+    // The skipped-test ceiling reads that same log, after the tests.
+    const ceiling = (windows?.steps ?? []).find((s) =>
+      (s.run ?? "").includes("check-kernel-skips"),
+    );
+    expect(ceiling?.run).toContain('--report "$RUNNER_TEMP/kernel-pytest.log"');
+    expect(ceiling?.run).toContain("--ceiling kernel/tests/SKIP_CEILING.txt");
+    expect((windows?.steps ?? []).indexOf(ceiling!)).toBeGreaterThan(
+      (windows?.steps ?? []).indexOf(pytest!),
+    );
     expect(fs.existsSync(path.join(ROOT, "kernel/tests/test_pyright_baseline.py"))).toBe(true);
     // The baseline test stays on Linux, in the kernel job.
     expect(text(kernel)).toContain("npm run typecheck:py");
@@ -94,30 +111,53 @@ describe("kernel-windows job", () => {
   it("reaches the one status, which fails closed when the job did not run or is missing", () => {
     const needs = doc.jobs["validate"]?.needs;
     expect(Array.isArray(needs) ? needs : []).toContain("kernel-windows");
-    expect(text(doc.jobs["validate"])).toContain("--kernel-windows");
-    expect(prWorkflowText()).toContain("KERNEL_WINDOWS: ${{ needs.kernel-windows.result }}");
-    const all = {
-      static: "success",
-      kernel: "success",
-      kernelWindows: "success",
-      tests: "success",
-      package: "success",
-      update: "success",
-      audit: "success",
-      secrets: "success",
+    // The job list is handed over whole (toJSON(needs)), not one flag per job, so no job can be forgotten there.
+    const validate = (doc.jobs["validate"]?.steps ?? []).find((s) =>
+      (s.run ?? "").includes("pr-validation-aggregate.cjs"),
+    ) as (Step & { env?: Record<string, string> }) | undefined;
+    expect(validate?.env?.["NEEDS_JSON"]).toBe("${{ toJSON(needs) }}");
+    expect(validate?.run).toContain("--needs-env NEEDS_JSON");
+    expect(aggregate.REQUIRED_JOBS).toContain("kernel-windows");
+    const names = [...aggregate.REQUIRED_JOBS];
+    const ok = (extra: Record<string, { result: string } | undefined> = {}) => {
+      const needs: Record<string, unknown> = {
+        gate: { result: "success", outputs: { docs_only: "false", behind: "false" } },
+      };
+      for (const name of names) if (name !== "gate") needs[name] = { result: "success" };
+      return { ...needs, ...extra };
     };
-    expect(aggregate.aggregate(all).state).toBe("success");
+    expect(aggregate.aggregateNeeds(ok()).state).toBe("success");
     for (const value of ["failure", NOT_STARTED, ""]) {
-      const out = aggregate.aggregate({ ...all, kernelWindows: value });
+      const out = aggregate.aggregateNeeds(ok({ "kernel-windows": { result: value } }));
       expect(out.state, value).toBe("failure");
       expect(out.description, value).toContain("kernel-windows");
     }
-    expect(aggregate.aggregate({ ...all, kernelWindows: "cancelled" }).state).toBe("error");
-    const { kernelWindows: _omitted, ...without } = all;
-    expect(aggregate.aggregate(without).state).toBe("failure");
+    expect(aggregate.aggregateNeeds(ok({ "kernel-windows": { result: "cancelled" } })).state).toBe(
+      "error",
+    );
+    const without = ok() as Record<string, unknown>;
+    delete without["kernel-windows"];
+    const missing = aggregate.aggregateNeeds(without);
+    expect(missing.state).toBe("failure");
+    expect(missing.description).toContain("kernel-windows");
     expect(
-      aggregate.aggregate({ ...all, kernelWindows: "failure" }).failed.map((row) => row.reproduce),
+      aggregate
+        .aggregateNeeds(ok({ "kernel-windows": { result: "failure" } }))
+        .failed.map((row) => row.reproduce),
     ).toEqual([PYTEST]);
+    // The older flag-shaped call still fails closed on the same job.
+    expect(
+      aggregate.aggregate({
+        static: "success",
+        kernel: "success",
+        kernelWindows: NOT_STARTED,
+        tests: "success",
+        package: "success",
+        update: "success",
+        audit: "success",
+        secrets: "success",
+      }).state,
+    ).toBe("failure");
   });
 
   it("has a preflight gate of the same name and command, planned only where Windows runs", () => {

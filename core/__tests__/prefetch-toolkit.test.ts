@@ -3,7 +3,7 @@
  * folder before the EXE is built, through the Install Manager's own job. No
  * network and no installs here: the toolchain is a stand-in.
  */
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -1199,5 +1199,147 @@ describe("an executable with no source for the resolver comes only from its offi
     const vulkan = entry("Vulkan SDK").install!.source as { download: { urlTemplate: string } };
     expect(vulkan.download.urlTemplate).toContain("{version}");
     expect(vulkan.download.urlTemplate).not.toMatch(/latest/);
+  });
+});
+
+describe("the toolkit step inside Doctor's repair: the rows it names and the time it has", () => {
+  const win = { platform: "win32", env: { CI: "", GITHUB_ACTIONS: "" } };
+  const stubOf = (installed: Record<string, string> = {}, answer: () => Promise<unknown>) => {
+    const jobs: string[] = [];
+    const cancelled: string[] = [];
+    return {
+      jobs,
+      cancelled,
+      detectTools: async () => ({
+        tools: Object.entries(installed).map(([id, version]) => ({ id, installed: true, version })),
+      }),
+      wingetUpgrades: async () => ({}),
+      toolById: (id: string) => ({ id }),
+      latestFor: async () => null,
+      cancelJob: (job: { id: string }) => cancelled.push(job.id),
+      runJob: async (job: { id: string }) => {
+        jobs.push(job.id);
+        return answer();
+      },
+    };
+  };
+  afterEach(() => vi.useRealTimers());
+
+  it("FRIDAY_PREFETCH_TOOLKIT_ONLY limits the jobs, the resolver and the rows to the named ids", async () => {
+    const asked: string[] = [];
+    const stub = stubOf({}, async () => ({ ok: true }));
+    const lines: string[] = [];
+    const rows = await toolkit.prefetchToolkit("C:/friday", {
+      ...win,
+      env: { ...win.env, FRIDAY_PREFETCH_TOOLKIT_ONLY: "fzf, ripgrep" },
+      ledger: toolkit.memoryLedger(),
+      toolchain: stub,
+      pinResolver: {
+        resolve: async (spec: unknown) => {
+          asked.push(typeof spec === "string" ? spec : (spec as { id: string }).id);
+          return { ok: false };
+        },
+      },
+      log: (l: string) => lines.push(l),
+    });
+    expect([...stub.jobs].sort()).toEqual(["fzf", "ripgrep"]);
+    expect(rows.map((row: { id: string }) => row.id).sort()).toEqual(["fzf", "ripgrep"]);
+    expect(asked.every((id) => ["fzf", "ripgrep"].includes(id))).toBe(true);
+    expect(lines.join("\n")).not.toContain("MinGit");
+  });
+
+  it("an ONLY list that names no tool of the toolkit limits nothing", async () => {
+    const stub = stubOf({}, async () => ({ ok: true }));
+    await toolkit.prefetchToolkit("C:/friday", {
+      ...win,
+      env: { ...win.env, FRIDAY_PREFETCH_TOOLKIT_ONLY: "no-such-tool" },
+      ledger: toolkit.memoryLedger(),
+      toolchain: stub,
+      log: () => undefined,
+    });
+    expect(stub.jobs).toContain("ripgrep");
+    expect(stub.jobs.length).toBeGreaterThan(5);
+  });
+
+  it("a run limited to a few rows never stamps the whole toolkit as verified", async () => {
+    const calls: string[] = [];
+    await toolkit.prefetchToolkit("C:/friday", {
+      ...win,
+      env: { ...win.env, FRIDAY_PREFETCH_TOOLKIT_ONLY: "fzf" },
+      ledger: toolkit.memoryLedger(),
+      toolchain: stubOf({}, async () => ({ ok: true })),
+      stamps: {
+        fresh: () => null,
+        record: (name: string) => calls.push(`record ${name}`),
+        clear: (name: string) => calls.push(`clear ${name}`),
+      },
+      log: () => undefined,
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it("the deadline of the step is a separate clamp: no job runs past it, and the rest wait with a line", async () => {
+    vi.useFakeTimers();
+    const stub = stubOf({}, () => new Promise(() => {}));
+    const lines: string[] = [];
+    const deadline = Date.now() + 90_000;
+    const run = toolkit.prefetchToolkit("C:/friday", {
+      ...win,
+      env: { ...win.env, FRIDAY_STEP_DEADLINE_MS: String(deadline) },
+      ledger: toolkit.memoryLedger(),
+      toolchain: stub,
+      retryPauseMs: 0,
+      log: (l: string) => lines.push(l),
+    });
+    await vi.advanceTimersByTimeAsync(89_000);
+    // The 30-minute default would still be waiting; the deadline has not passed yet either.
+    expect(stub.cancelled).toEqual([]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const rows = await run;
+    expect(stub.cancelled).toEqual([stub.jobs[0]]);
+    // One job ran; the time is up for the others, which are named once and wait for the next run.
+    expect(stub.jobs).toHaveLength(1);
+    const text = lines.join("\n");
+    expect(text).toMatch(
+      /time is up for this repair: .+ wait for the next run \(FRIDAY > Install Manager installs them too\)/,
+    );
+    expect(text.match(/time is up for this repair/g)).toHaveLength(1);
+    const failed = rows.filter((row: { ok: boolean }) => !row.ok);
+    expect(failed.length).toBeGreaterThan(1);
+    expect(failed.slice(1).every((row: { error: string }) => /time is up/.test(row.error))).toBe(
+      true,
+    );
+  });
+
+  it("starts no job with less than a minute left, and says so", async () => {
+    const stub = stubOf({}, async () => ({ ok: true }));
+    const lines: string[] = [];
+    const rows = await toolkit.prefetchToolkit("C:/friday", {
+      ...win,
+      env: { ...win.env, FRIDAY_STEP_DEADLINE_MS: String(1_000_000 + 59_000) },
+      now: () => 1_000_000,
+      ledger: toolkit.memoryLedger(),
+      toolchain: stub,
+      log: (l: string) => lines.push(l),
+    });
+    expect(stub.jobs).toEqual([]);
+    expect(lines.join("\n")).toContain("time is up for this repair: ripgrep");
+    const wanted = rows.filter((row: { skipped?: boolean }) => !row.skipped);
+    expect(wanted.length).toBeGreaterThan(5);
+    expect(wanted.every((row: { ok: boolean }) => row.ok === false)).toBe(true);
+  });
+
+  it("with time left every job runs, and no deadline limits nothing", async () => {
+    const stub = stubOf({}, async () => ({ ok: true }));
+    await toolkit.prefetchToolkit("C:/friday", {
+      ...win,
+      env: { ...win.env, FRIDAY_STEP_DEADLINE_MS: String(1_000_000 + 3_600_000) },
+      now: () => 1_000_000,
+      ledger: toolkit.memoryLedger(),
+      toolchain: stub,
+      log: () => undefined,
+    });
+    expect(stub.jobs).toContain("ripgrep");
+    expect(stub.jobs.length).toBeGreaterThan(5);
   });
 });

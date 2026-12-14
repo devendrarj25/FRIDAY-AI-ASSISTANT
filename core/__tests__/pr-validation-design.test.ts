@@ -42,11 +42,14 @@ const asList = (value: string | string[] | undefined) =>
 describe("every blocking job feeds the one required status", () => {
   const BLOCKING = [
     "static",
+    "tests-linux",
     "kernel",
     "kernel-windows",
     "tests-windows",
     "package-windows",
+    "lifecycle-windows",
     "update-windows",
+    "root-update-windows",
     "audit",
     "secrets",
   ];
@@ -57,27 +60,22 @@ describe("every blocking job feeds the one required status", () => {
     expect(needs).toContain("gate");
   });
 
-  it("lists every job but the four that publish or sit outside the status, so a new job cannot be forgotten", () => {
-    // gate and validate are the status itself, docs-only is its docs path, and CodeQL runs beside it.
-    const OUTSIDE = new Set(["gate", "validate", "docs-only", "codeql"]);
+  it("needs every job but itself, so a new job cannot be forgotten (no job sits outside the status)", () => {
+    // validate is the status itself; gate and docs-only are judged like every other job.
     const needs = asList(jobs["validate"]?.needs);
-    const expected = Object.keys(jobs).filter((name) => !OUTSIDE.has(name));
-    expect([...needs].sort()).toEqual([...expected, "gate"].sort());
-    for (const name of OUTSIDE) expect(jobs[name], name).toBeDefined();
+    const expected = Object.keys(jobs).filter((name) => name !== "validate");
+    expect([...needs].sort()).toEqual([...expected].sort());
+    expect(jobs["codeql"]).toBeUndefined();
   });
 
-  it("passes each result to the aggregate, which treats skipped and missing as failures", () => {
-    const validate = stepText("validate");
-    for (const flag of [
-      "--static",
-      "--kernel",
-      "--tests",
-      "--package",
-      "--update",
-      "--audit",
-      "--secrets",
-    ]) {
-      expect(validate, flag).toContain(flag);
+  it("hands toJSON(needs) to the aggregate, which derives the job list from it", () => {
+    const step = (jobs["validate"]?.steps ?? []).find((s) =>
+      /pr-validation-aggregate\.cjs --needs-env NEEDS_JSON/.test(s.run ?? ""),
+    );
+    expect(step?.env?.["NEEDS_JSON"]).toBe("${{ toJSON(needs) }}");
+    // No per-job flag is left to forget.
+    for (const flag of ["--static", "--kernel", "--tests", "--package", "--update", "--secrets"]) {
+      expect(step?.run, flag).not.toContain(`${flag} "$`);
     }
     expect(text).toContain('[ "$state" = "success" ]');
   });
@@ -98,29 +96,36 @@ describe("every blocking job feeds the one required status", () => {
     const LIMITS: Record<string, number> = {
       gate: 5,
       static: 30,
+      "tests-linux": 20,
       kernel: 30,
       "kernel-windows": 45,
-      "tests-windows": 45,
-      // setup, doctor, the whole build and the installer smoke run in this one job (unverified: the first run sets the real time).
-      "package-windows": 100,
+      "tests-windows": 30,
+      // setup, doctor and the whole build run in this one job; the installer smoke runs beside it (unverified: the first run sets the real time).
+      "package-windows": 60,
+      "lifecycle-windows": 45,
       "update-windows": 45,
+      "root-update-windows": 45,
+      audit: 15,
+      secrets: 15,
       validate: 10,
       "docs-only": 30,
     };
+    // Every job has a limit, and every job is listed here: a new job comes with its own bound.
+    expect(Object.keys(LIMITS).sort()).toEqual(Object.keys(jobs).sort());
     for (const [name, job] of Object.entries(jobs)) {
       expect(job["timeout-minutes"], name).toBeGreaterThan(0);
     }
     for (const [name, limit] of Object.entries(LIMITS)) {
       expect(jobs[name]?.["timeout-minutes"], name).toBe(limit);
     }
-    // setup + doctor + the build + the smoke run in one job: the cap leaves room for a slow runner.
-    expect(jobs["package-windows"]?.["timeout-minutes"]).toBeGreaterThanOrEqual(90);
   });
 });
 
 describe("the Windows jobs are the release build and the update from the last release", () => {
-  it("covers every pipeline phase between the two build jobs, through the friday-build action", () => {
+  it("covers every pipeline phase between the three build jobs, through the friday-build action", () => {
     expect(phasesRunByPr()).toEqual(pipeline.PHASES);
+    // The pack hands the installer smoke to lifecycle-windows; that job runs the smoke script itself.
+    expect(stepText("lifecycle-windows")).toContain("windows-installer-smoke.ps1");
     const pack = (jobs["package-windows"]?.steps ?? []).filter(
       (step) => step.uses === BUILD_ACTION,
     );
@@ -130,13 +135,19 @@ describe("the Windows jobs are the release build and the update from the last re
       caller: "pr-validation",
       setup: "true",
       strict: "true",
+      "installer-smoke-elsewhere": "true",
     });
     // The hosted run keeps the owner's own-PC extras off, and notices stay notices.
-    expect(pack[0]?.env).toEqual({ FRIDAY_PREFETCH: "0", FRIDAY_SETUP_UPDATE: "0" });
+    expect(pack[0]?.env).toEqual({
+      FRIDAY_PREFETCH: "0",
+      FRIDAY_SETUP_UPDATE: "0",
+      FRIDAY_READINESS_FAKE_MODEL: "1",
+    });
     expect(JSON.stringify(jobs["package-windows"])).not.toMatch(
       /FRIDAY_SETUP_STRICT|FRIDAY_FORCE_NPM_CI/,
     );
-    expect(jobs["package-windows"]?.env?.["FRIDAY_SMOKE_SCENARIO"]).toBe("lifecycle");
+    expect(jobs["lifecycle-windows"]?.env?.["FRIDAY_SMOKE_SCENARIO"]).toBe("lifecycle");
+    expect(jobs["package-windows"]?.env?.["FRIDAY_SMOKE_SCENARIO"]).toBeUndefined();
     // The workflow itself never names the pipeline: the action runs the CMD wrapper.
     expect(stepText("package-windows")).not.toContain("build-pipeline.cjs");
     expect(action).toContain("call scripts\\build-windows.cmd");
@@ -191,7 +202,7 @@ describe("the Windows jobs are the release build and the update from the last re
     );
     expect(own?.run).toContain("Add-MpPreference -ExclusionPath");
     expect(own?.run).toContain("catch");
-    for (const job of ["package-windows", "update-windows"]) {
+    for (const job of ["package-windows", "lifecycle-windows", "update-windows"]) {
       expect(
         (jobs[job]?.steps ?? []).some((step) => step.uses === BUILD_ACTION),
         job,
@@ -218,16 +229,9 @@ describe("what runs for every kind of change", () => {
   it("keeps drafts free: nothing but the secret scan runs for a draft", () => {
     expect(jobs["gate"]?.if).toContain("draft == false");
     expect(jobs["secrets"]?.needs).toBeUndefined();
-    for (const job of [
-      "static",
-      "kernel",
-      "kernel-windows",
-      "tests-windows",
-      "package-windows",
-      "update-windows",
-      "audit",
-    ]) {
-      expect(asList(jobs[job]?.needs), job).toContain("gate");
+    for (const [name, job] of Object.entries(jobs)) {
+      if (name === "gate" || name === "secrets") continue;
+      expect(asList(job.needs), name).toContain("gate");
     }
   });
 });
@@ -237,23 +241,33 @@ describe("jobs that run the pull request's own code hold the least privilege", (
     expect(doc.permissions).toEqual({ contents: "read" });
     expect(jobs["static"]?.permissions).toEqual({ contents: "write", statuses: "write" });
     for (const job of [
+      "tests-linux",
       "kernel",
       "kernel-windows",
       "tests-windows",
       "package-windows",
+      "lifecycle-windows",
       "update-windows",
+      "root-update-windows",
+      "audit",
+      "secrets",
     ]) {
       expect(jobs[job]?.permissions, job).toEqual({ contents: "read" });
     }
   });
 
-  it("hands the token only to the step that downloads the earlier release", () => {
+  it("hands the token only to the step that downloads the earlier release, and to the read-only dependency review", () => {
     for (const [name, job] of Object.entries(jobs)) {
       if (name === "validate" || name === "docs-only" || name === "gate" || name === "static")
         continue;
-      if (name === "update-windows") continue;
       expect(job.env?.["GH_TOKEN"], name).toBeUndefined();
+      if (name === "update-windows" || name === "audit") continue;
+      for (const step of job.steps ?? []) {
+        expect(step.env?.["GH_TOKEN"], `${name}: ${step.name}`).toBeUndefined();
+      }
     }
+    const audit = (jobs["audit"]?.steps ?? []).filter((step) => step.env?.["GH_TOKEN"]);
+    expect(audit.map((step) => step.name)).toEqual(["Dependency review"]);
     const job = jobs["update-windows"];
     expect(job?.env?.["GH_TOKEN"]).toBeUndefined();
     const withToken = (job?.steps ?? []).filter((step) => step.env?.["GH_TOKEN"]);
@@ -276,9 +290,13 @@ describe("jobs that run the pull request's own code hold the least privilege", (
 });
 
 describe("the Windows pack can neither skip a phase nor hide where it failed", () => {
-  it("runs both build calls with strict, so a skipped smoke or self-check fails the job", () => {
+  it("runs every build call with strict, so a skipped smoke or self-check fails the job", () => {
     const calls = prBuildSteps();
-    expect(calls).toHaveLength(2);
+    expect(calls.map((call) => call.job)).toEqual([
+      "package-windows",
+      "update-windows",
+      "lifecycle-windows",
+    ]);
     for (const call of calls) expect(call.inputs["strict"], call.job).toBe("true");
     // The action turns the input into the pipeline's --strict on both of its wrapper calls.
     expect(action.match(/set "ARGS=%ARGS% --strict"/g)).toHaveLength(2);
@@ -300,6 +318,25 @@ describe("the Windows pack can neither skip a phase nor hide where it failed", (
 });
 
 describe("a green status describes the merged result", () => {
+  it("refuses a branch behind main in the gate, before any heavy job, on the pull request head sha", () => {
+    const step = (jobs["gate"]?.steps ?? []).find((s) =>
+      s.name?.startsWith("Branch contains the current main"),
+    );
+    expect(step?.run).toContain('gh api "repos/$REPO/compare/$BASE_REF...$PR_HEAD_SHA"');
+    expect(step?.env?.["PR_HEAD_SHA"]).toBe("${{ github.event.pull_request.head.sha }}");
+    expect(step?.run).toContain("behind=true");
+    // The head that was merged while the run started is not behind.
+    expect(step?.run).toContain('[ "$status" = "behind" ] && [ "${ahead_by:-0}" = "0" ]');
+    const outputs = (jobs["gate"] as unknown as { outputs?: Record<string, string> }).outputs ?? {};
+    expect(Object.keys(outputs).sort()).toEqual(["behind", "docs_only"]);
+    for (const [name, job] of Object.entries(jobs)) {
+      if (name === "gate" || name === "secrets" || name === "validate") continue;
+      expect(job.if, name).toContain("needs.gate.outputs.behind == 'false'");
+    }
+    // validate runs for every scope once the gate passed: a behind branch gets its red status with the reason.
+    expect(jobs["validate"]?.if).toBe("always() && needs.gate.result == 'success'");
+  });
+
   it("refuses a pull request branch that does not contain the current base, in both paths", () => {
     for (const job of ["static", "docs-only"]) {
       const steps = jobs[job]?.steps ?? [];

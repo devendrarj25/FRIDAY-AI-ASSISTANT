@@ -574,6 +574,19 @@ describe("single-file helpers", () => {
 describe("the code holds no typed-in digests", () => {
   const text = readFileSync(join(__dirname, "../../electron/voice-weights.cjs"), "utf8");
 
+  it("the wake embedding's knownGood is the data row's pin, never a literal in voice-weights.cjs or voice-pins.cjs", () => {
+    const rows = require_("../../electron/vendor-sources.cjs").loadToolSources().rows as Record<
+      string,
+      { knownGood: { sha256: string } }
+    >;
+    const known = rows["voice:wake-embed"]!.knownGood;
+    expect(known.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(weights.HELPER_SPECS["wake-embed"]!["knownGood"]).toEqual(known);
+    expect(text).not.toContain(known.sha256);
+    const pins = readFileSync(join(__dirname, "../../electron/voice-pins.cjs"), "utf8");
+    expect(pins).not.toContain(known.sha256);
+  });
+
   it("voice-weights.cjs has no digest constants and no 64-hex literal outside the moonshine set", () => {
     expect(text).not.toMatch(/SILERO_SHA256 *= *"|SMART_TURN_SHA256 *= *"|WAKE_EMBED_SHA256 *= *"/);
     const lines = text.split("\n");

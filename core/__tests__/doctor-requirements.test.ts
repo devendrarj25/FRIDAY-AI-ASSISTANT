@@ -110,6 +110,63 @@ describe("markerApplies evaluates python_version and sys_platform", () => {
   });
 });
 
+describe("a pin whose marker excludes this PC is one intentional ok row, never dropped", () => {
+  const aec = () =>
+    probes.parseRequirement(
+      'aec-audio-processing>=1.0.1; python_version < "3.14" and sys_platform == "win32"',
+    );
+
+  it("names the Python series, the stand-in and the marker, and clears the stale notices", () => {
+    const row = probes.markerExcludedRow(aec(), { platform: "win32", pythonVersion: "3.14" });
+    expect(row).toMatchObject({
+      name: "Python package: aec-audio-processing",
+      required: false,
+      intentional: true,
+      info: true,
+      ok: true,
+      group: "python-packages",
+    });
+    expect(row.found).toBe(
+      "not needed on Python 3.14: no build of aec-audio-processing for it; FRIDAY uses pyaec (echo canceller)",
+    );
+    expect(row.want).toBe(
+      'only where its marker applies (python_version < "3.14" and sys_platform == "win32")',
+    );
+    expect(row.clearNotices).toEqual([
+      "python:aec-audio-processing",
+      "package:aec-audio-processing",
+    ]);
+  });
+
+  it("is null where the marker applies or the pin has none", () => {
+    expect(
+      probes.markerExcludedRow(aec(), { platform: "win32", pythonVersion: "3.13.1" }),
+    ).toBeNull();
+    expect(
+      probes.markerExcludedRow(probes.parseRequirement("httpx>=0.28"), {
+        platform: "win32",
+        pythonVersion: "3.14",
+      }),
+    ).toBeNull();
+  });
+
+  it("is the envRow shape of an intentional pass: no fix, never open", () => {
+    const row = probes.markerExcludedRow(aec(), { platform: "win32", pythonVersion: "3.14" });
+    const out = probes.envRow(row);
+    expect(out).toMatchObject({ ok: true, intentional: true, fix: null, blocker: false });
+    expect(out.id).toBe("python:aec-audio-processing");
+  });
+
+  it("check-environment asks the python-fit series when no venv exists, and lists the excluded pin", () => {
+    const src = readFileSync(env, "utf8");
+    expect(src).toContain("found ? found.version : runtime.fitSeries()");
+    expect(src).toContain("probes.markerExcludedRow(");
+    // the ok intentional row clears the notices an earlier run recorded for the same package
+    const at = src.indexOf("function recordRowNotices()");
+    expect(src.slice(at, at + 900)).toContain("clearNotices");
+  });
+});
+
 describe("the free-disk row mirrors setup's 25 GB line", () => {
   // One GB of disk is 1e9 bytes: the unit of setup's PC check, the plan and this row.
   const GB = 1e9;

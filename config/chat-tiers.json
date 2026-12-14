@@ -173,6 +173,23 @@
     "qwen2.5": 0.75,
     "llama3.2": 0.65
   },
+  "ollamaFamilies": {
+    "checked": "2026-12-13",
+    "source": "https://registry.ollama.ai/v2/library/qwen3.5/manifests/<tag> (the config blob's renderer and parser, the params blob's sampling values) read 2026-12-13 for the tags 2b, 4b, 9b and 9b-q8_0; 0.8b carries the same values plus a draft setting that is not copied",
+    "note": "The official Ollama build of a model names the prompt renderer, the output parser and the sampling parameters in its registry manifest. A GGUF that arrives by hf.co, modelscope.cn or a direct file is created with the same three fields, so it answers exactly like the registry copy. scripts/prefetch-models.cjs reads the family's manifest live when the registry answers and falls back to this copy; a family not listed here is created as before, with no extra field.",
+    "families": {
+      "qwen3.5": {
+        "renderer": "qwen3.5",
+        "parser": "qwen3.5",
+        "parameters": {
+          "presence_penalty": 1.5,
+          "temperature": 1,
+          "top_k": 20,
+          "top_p": 0.95
+        }
+      }
+    }
+  },
   "aliases": {
     "qwen3.5": "qwen3.5:9b",
     "qwen3.5:latest": "qwen3.5:9b",

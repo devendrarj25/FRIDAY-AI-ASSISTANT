@@ -30,6 +30,22 @@ const audit = require_("../../scripts/advisory-audit.cjs") as {
       sleep: (ms: number) => void;
     },
   ) => { report: unknown; problem: string };
+  deniedLicense: (expression: string) => boolean;
+  loadLicenseAllow: (file: string, nowMs: number) => Set<string>;
+  evaluateDiff: (input: { changes: unknown; allow: Set<string>; licenseAllow: Set<string> }) => {
+    added: unknown[];
+    removed: unknown[];
+    blocking: Array<{ kind: string; id: string }>;
+    inform: Array<{ kind: string; id: string }>;
+  };
+  compareEndpoint: (input: { repo: string; base: string; head: string }) => string;
+  fetchCompare: (
+    input: { repo: string; base: string; head: string },
+    run: (
+      command: string,
+      args: string[],
+    ) => { status: number; error?: string; stdout: string; stderr: string },
+  ) => unknown[];
 };
 
 const NOW = Date.parse("2026-06-01T00:00:00.000Z");
@@ -327,5 +343,209 @@ describe("optional kernel packages are audited too", () => {
       nowMs,
     });
     expect(bad.blocking.map((row) => row.id)).toEqual(["PYSEC-2026-9999"]);
+  });
+});
+
+describe("--diff: what a change adds to the dependency graph", () => {
+  const root = path.resolve(import.meta.dirname, "../..");
+  const input = { repo: "owner/repo", base: "a".repeat(40), head: "b".repeat(40) };
+  const change = (extra: Record<string, unknown>) => ({
+    change_type: "added",
+    ecosystem: "npm",
+    name: "widget",
+    version: "1.0.0",
+    license: "MIT",
+    vulnerabilities: [],
+    ...extra,
+  });
+  const ok = (body: unknown) => () => ({
+    status: 0,
+    stdout: JSON.stringify(body),
+    stderr: "",
+  });
+
+  it("asks the compare endpoint for the base and head and nothing else", () => {
+    expect(audit.compareEndpoint(input)).toBe(
+      `repos/owner/repo/dependency-graph/compare/${input.base}...${input.head}`,
+    );
+    expect(() => audit.compareEndpoint({ ...input, head: "x/../y" })).toThrow(/--head/);
+    expect(() => audit.compareEndpoint({ ...input, base: "-rf" })).toThrow(/--base/);
+    expect(() => audit.compareEndpoint({ ...input, repo: "no-slash" })).toThrow(/--repo/);
+  });
+
+  it("passes a clean canned response and lists added and removed packages", () => {
+    const body = [change({}), change({ change_type: "removed", name: "old" })];
+    const rows = audit.fetchCompare(input, ok(body));
+    const result = audit.evaluateDiff({
+      changes: rows,
+      allow: new Set(),
+      licenseAllow: new Set(),
+    });
+    expect(result.added).toHaveLength(1);
+    expect(result.removed).toHaveLength(1);
+    expect(result.blocking).toEqual([]);
+  });
+
+  it("fails an added package with a high, critical, or unknown advisory unless it is allow-listed", () => {
+    const vuln = (severity: string, id: string) => ({ severity, advisory_ghsa_id: id });
+    for (const severity of ["high", "critical", "unknown"]) {
+      const result = audit.evaluateDiff({
+        changes: [change({ vulnerabilities: [vuln(severity, "GHSA-aaaa")] })],
+        allow: new Set(),
+        licenseAllow: new Set(),
+      });
+      expect(
+        result.blocking.map((row) => row.id),
+        severity,
+      ).toEqual(["GHSA-aaaa"]);
+    }
+    const moderate = audit.evaluateDiff({
+      changes: [change({ vulnerabilities: [vuln("moderate", "GHSA-bbbb")] })],
+      allow: new Set(),
+      licenseAllow: new Set(),
+    });
+    expect(moderate.blocking).toEqual([]);
+    expect(moderate.inform.map((row) => row.id)).toContain("GHSA-bbbb");
+    const listed = audit.evaluateDiff({
+      changes: [change({ vulnerabilities: [vuln("high", "GHSA-aaaa")] })],
+      allow: new Set(["GHSA-aaaa"]),
+      licenseAllow: new Set(),
+    });
+    expect(listed.blocking).toEqual([]);
+    const removedOnly = audit.evaluateDiff({
+      changes: [change({ change_type: "removed", vulnerabilities: [vuln("high", "GHSA-cccc")] })],
+      allow: new Set(),
+      licenseAllow: new Set(),
+    });
+    expect(removedOnly.blocking).toEqual([]);
+  });
+
+  it("fails a GPL, AGPL, or LGPL licence class and reads an SPDX expression", () => {
+    for (const license of [
+      "GPL-3.0-only",
+      "AGPL-3.0-or-later",
+      "LGPL-2.1",
+      "GPL-2.0 WITH Classpath-exception-2.0",
+      "MIT AND GPL-3.0",
+      "GNU Lesser General Public License v3",
+    ]) {
+      expect(audit.deniedLicense(license), license).toBe(true);
+    }
+    for (const license of [
+      "MIT",
+      "Apache-2.0",
+      "MIT OR GPL-3.0",
+      "(MIT OR Apache-2.0) AND BSD-3-Clause",
+      "BSD-3-Clause",
+      "",
+    ]) {
+      expect(audit.deniedLicense(license), license).toBe(false);
+    }
+    const denied = audit.evaluateDiff({
+      changes: [change({ license: "LGPL-3.0", name: "lib" })],
+      allow: new Set(),
+      licenseAllow: new Set(),
+    });
+    expect(denied.blocking.map((row) => row.kind)).toEqual(["license"]);
+    const excepted = audit.evaluateDiff({
+      changes: [change({ license: "LGPL-3.0", name: "lib" })],
+      allow: new Set(),
+      licenseAllow: new Set(["npm:lib"]),
+    });
+    expect(excepted.blocking).toEqual([]);
+  });
+
+  it("honours a licence exception only with a reason and an unexpired date", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-license-allow-"));
+    const file = path.join(dir, "allow.json");
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        entries: [],
+        licenseEntries: [
+          { package: "Live", ecosystem: "npm", reason: "reviewed", expires: "2027-01-01" },
+          { package: "stale", ecosystem: "npm", reason: "reviewed", expires: "2026-01-01" },
+          { package: "noreason", ecosystem: "npm", expires: "2027-01-01" },
+        ],
+      }),
+    );
+    expect([...audit.loadLicenseAllow(file, NOW)]).toEqual(["npm:live"]);
+    fs.rmSync(dir, { recursive: true, force: true });
+    const real = audit.loadLicenseAllow(path.join(root, "config", "advisory-allow.json"), NOW);
+    expect(real.size).toBe(0);
+  });
+
+  it("fails closed on a 403, a missing gh, bad JSON, and a body that is not a change list", () => {
+    expect(() =>
+      audit.fetchCompare(input, () => ({
+        status: 1,
+        stdout: "",
+        stderr: "gh: Resource not accessible by integration (HTTP 403)",
+      })),
+    ).toThrow(/refused.*403/);
+    expect(() =>
+      audit.fetchCompare(input, () => ({
+        status: 1,
+        error: "spawn gh ENOENT",
+        stdout: "",
+        stderr: "",
+      })),
+    ).toThrow(/could not start gh/);
+    expect(() =>
+      audit.fetchCompare(input, () => ({ status: 0, stdout: "<html>", stderr: "" })),
+    ).toThrow(/did not return JSON/);
+    expect(() =>
+      audit.fetchCompare(input, ok({ message: "Dependency graph is disabled" })),
+    ).toThrow(/no change list: Dependency graph is disabled/);
+  });
+
+  describe("the command line", () => {
+    const run = (args: string[]) =>
+      spawnSync(process.execPath, [path.join(root, "scripts", "advisory-audit.cjs"), ...args], {
+        encoding: "utf8",
+        cwd: root,
+      });
+    const save = (body: unknown) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-diff-cli-"));
+      const file = path.join(dir, "compare.json");
+      fs.writeFileSync(file, JSON.stringify(body));
+      return { dir, file };
+    };
+
+    it("exits 0 on a clean response, 1 on a vulnerable or copyleft addition, 2 on an unusable response", () => {
+      const clean = save([change({})]);
+      const good = run(["--diff", "--compare-json", clean.file, "--now", "2026-06-01"]);
+      expect(good.status, good.stderr).toBe(0);
+      expect(good.stdout).toContain("added: npm widget@1.0.0 (MIT)");
+      expect(good.stdout).toContain("dependency diff: 1 added, 0 removed, 0 blocking");
+
+      const bad = save([
+        change({ vulnerabilities: [{ severity: "critical", advisory_ghsa_id: "GHSA-zzzz" }] }),
+      ]);
+      const failed = run(["--diff", "--compare-json", bad.file]);
+      expect(failed.status).toBe(1);
+      expect(failed.stderr).toContain("::error title=dependency diff::critical");
+
+      const gpl = save([change({ license: "AGPL-3.0" })]);
+      expect(run(["--diff", "--compare-json", gpl.file]).status).toBe(1);
+
+      const broken = save({ message: "Forbidden" });
+      const refused = run(["--diff", "--compare-json", broken.file]);
+      expect(refused.status).toBe(2);
+      expect(refused.stderr).toContain("::error title=dependency diff::");
+
+      const noRepo = run([
+        "--diff",
+        "--repo",
+        "no-slash",
+        "--base",
+        "a".repeat(40),
+        "--head",
+        "b".repeat(40),
+      ]);
+      expect(noRepo.status).toBe(2);
+      for (const item of [clean, bad, gpl, broken])
+        fs.rmSync(item.dir, { recursive: true, force: true });
+    });
   });
 });

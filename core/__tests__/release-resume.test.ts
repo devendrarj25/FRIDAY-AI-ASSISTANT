@@ -4,6 +4,7 @@
  * tag that is already a GitHub release.
  */
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { load as parseYaml } from "js-yaml";
 import { writeCommandStub } from "./helpers/platform-command";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -244,5 +245,90 @@ describe("FRIDAY Release resume", () => {
     expect(release).not.toContain("git tag -f");
     expect(release).toContain("gh release upload");
     expect(release).toContain("--clobber");
+  });
+});
+
+describe("stage=verify resumes an already published version without a build", () => {
+  const src = readFileSync(path.join(ROOT, ".github/workflows/release.yml"), "utf8");
+  const doc = parseYaml(src) as any;
+  const flat = (job: string) => JSON.stringify(doc.jobs[job]);
+
+  it("is a dispatch option next to all, prepare and publish", () => {
+    expect(doc.on.workflow_dispatch.inputs.stage.options).toEqual([
+      "all",
+      "prepare",
+      "publish",
+      "verify",
+    ]);
+    expect(doc.on.workflow_dispatch.inputs.stage.default).toBe("all");
+  });
+
+  it("starts only the confirm job and the cleanup: nothing that plans, builds, merges or publishes", () => {
+    for (const job of ["plan", "prepare", "pin", "evidence", "validate", "merge", "publish"]) {
+      expect(String(doc.jobs[job].if), job).not.toMatch(/inputs\.stage == 'verify'/);
+    }
+    expect(String(doc.jobs.plan.if)).toContain("inputs.stage != 'verify'");
+    expect(String(doc.jobs.confirm.if)).toContain("inputs.stage == 'verify'");
+    expect(String(doc.jobs.cleanup.if)).toContain("inputs.stage == 'verify'");
+    expect(doc.jobs.confirm.needs).toBe("publish");
+    expect(doc.jobs.cleanup.needs).toBe("confirm");
+  });
+
+  it("confirm uses the publish job's outputs and reads main only when no publish ran", () => {
+    expect(doc.jobs.publish.outputs.tag).toBe("${{ steps.plan.outputs.tag }}");
+    expect(doc.jobs.publish.outputs.version).toBe("${{ steps.plan.outputs.version }}");
+    const published = doc.jobs.confirm.steps.find((s: any) => s.id === "published");
+    expect(published.env.PUBLISHED_VERSION).toBe("${{ needs.publish.outputs.version }}");
+    const body = String(published.run);
+    expect(body.indexOf('version="$PUBLISHED_VERSION"')).toBeGreaterThan(-1);
+    expect(body.indexOf("identity --ref origin/main")).toBeGreaterThan(
+      body.indexOf('if [ -z "$version" ]; then'),
+    );
+    expect(body).toContain("is not a published official release");
+    expect(doc.jobs.confirm.outputs.tag).toBe("${{ steps.published.outputs.tag }}");
+  });
+
+  it("verify-asset and the immutable flag are in the read-back script the confirm job calls once", () => {
+    const read = doc.jobs.confirm.steps.find((s: any) =>
+      String(s.name).startsWith("Read the published assets back"),
+    );
+    expect(String(read.run)).toContain("--attest");
+    expect(String(read.run)).toContain("--retries 4 --wait 30");
+    const script = readFileSync(path.join(ROOT, "scripts/verify-published-release.cjs"), "utf8");
+    expect(script).toContain(".immutable");
+    expect(script).toContain('"verify-asset"');
+    expect(src).not.toContain("verify-asset");
+  });
+
+  it("trims old releases only after confirm succeeded, in a job that checks out and runs no repository code", () => {
+    expect(src.split("gh release delete").length - 1).toBe(1);
+    expect(flat("publish")).not.toContain("Keep only the last 3 releases");
+    expect(flat("cleanup")).toContain("Keep only the last 3 releases");
+    expect(String(doc.jobs.cleanup.if)).toContain("needs.confirm.result == 'success'");
+    expect(doc.jobs.cleanup.permissions.contents).toBe("write");
+    expect(doc.jobs.confirm.permissions.contents).toBe("read");
+    expect(
+      doc.jobs.cleanup.steps.filter(
+        (s: any) => s.uses || /node |npm |scripts\//.test(String(s.run)),
+      ),
+    ).toEqual([]);
+    expect(doc.jobs.cleanup.env.KEEP_TAG).toBe("${{ needs.confirm.outputs.tag }}");
+  });
+
+  it("the summary fails a verify run whose confirm did not succeed", () => {
+    expect(doc.jobs.summary.needs).toContain("cleanup");
+    const body = String(doc.jobs.summary.steps[0].run);
+    expect(body).toContain('elif [ "$stage" = "verify" ]; then');
+    expect(body).toContain('[ "$CONFIRM_RESULT" != "success" ]');
+  });
+
+  it("still refuses to republish a version that is already a release (mode auto)", () => {
+    const handoff = engine.publishHandoff({
+      mode: "auto",
+      current: "1.1.1.2",
+      prepared: [{ number: 7, version: "1.1.1.2", state: "merged" }],
+      released: ["v1.1.1.2"],
+    });
+    expect(handoff.action).toBe("error");
   });
 });

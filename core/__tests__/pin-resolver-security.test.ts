@@ -950,6 +950,58 @@ describe("the publisher must be the certificate's CN or O, not a part of it", ()
   });
 });
 
+describe("Authenticode: a signer with an umlaut is read whatever code page the console used", () => {
+  const publisher = "Universit\u00e4t Mannheim";
+  const check = (subject: string, extra: { onScript?: (s: string) => void } = {}) =>
+    pr.verifyAuthenticode("C:/t/tesseract.exe", {
+      publisher,
+      platform: "win32",
+      run: (script: string) => {
+        extra.onScript?.(script);
+        return `Valid|${subject}|${"D".repeat(40)}`;
+      },
+    });
+
+  it("PowerShell is told to write UTF-8 without a byte-order mark before it prints the subject", async () => {
+    let script = "";
+    await check("CN=Universit\u00e4t Mannheim, C=DE", { onScript: (s) => (script = s) });
+    expect(script).toContain("[Console]::OutputEncoding");
+    expect(script).toMatch(/UTF8Encoding\]::new\(\$false\)/);
+    expect(script.indexOf("OutputEncoding")).toBeLessThan(
+      script.indexOf("Get-AuthenticodeSignature"),
+    );
+  });
+
+  it("the exact name, a decomposed umlaut and another case all match", async () => {
+    expect((await check("CN=Universit\u00e4t Mannheim, C=DE")).ok).toBe(true);
+    expect((await check("CN=Universita\u0308t Mannheim, C=DE")).ok).toBe(true);
+    expect((await check('CN="UNIVERSIT\u00c4T MANNHEIM", C=DE')).ok).toBe(true);
+    expect((await check("CN=Some Key, O=Universit\u00e4t Mannheim, C=DE")).ok).toBe(true);
+  });
+
+  it("a literal U+FFFD in the subject is refused: UTF-8 is forced, so a lost letter is no longer read as the umlaut", async () => {
+    expect((await check("CN=Universit\ufffdt Mannheim, C=DE")).ok).toBe(false);
+    expect((await check("CN=Some Key, O=Universit\ufffdt Mannheim, C=DE")).ok).toBe(false);
+    expect((await check("CN=\ufffd, C=DE")).ok).toBe(false);
+  });
+
+  it("fakes, partial names and a lost character in the wrong place are refused", async () => {
+    for (const subject of [
+      "CN=Universitat Mannheim Fake, C=DE",
+      "CN=Universit\u00e4t Mannheim Fake, C=DE",
+      "CN=Universit\ufffdt Mannheim Fake, C=DE",
+      "CN=Universit\ufffd\ufffdt Mannheim, C=DE",
+      "CN=Univ\ufffdrsit\u00e4t Mannheim, C=DE",
+      "CN=Universit, C=DE",
+      "CN=Mannheim, C=DE",
+      "CN=Universit\u00e4t, C=DE",
+      // plain ASCII spelling is another name: it is not folded onto the umlaut one
+      "CN=Universitat Mannheim, C=DE",
+    ])
+      expect((await check(subject)).ok, subject).toBe(false);
+  });
+});
+
 describe("Authenticode path handling and the aliases that never pass", () => {
   it("the file name travels in an environment variable, so a quote that PowerShell honours cannot end the string", async () => {
     const file = "C:/t/it\u2019;x;\u2019s.exe";
@@ -1324,5 +1376,80 @@ describe("fetchToFile pulls a large file as parallel ranges", () => {
     expect(readFileSync(dest).equals(body)).toBe(true);
     expect(got.sha256).toBe(createHash("sha256").update(body).digest("hex"));
     expect(asked.filter((r) => r.startsWith("bytes=")).length).toBe(4);
+  });
+});
+
+describe("fetchToFile with no size known at resolve time (the cmake.org road)", () => {
+  type Got = { bytes: number; sha256: string; extraDigest?: string };
+  const fetchToFile = (
+    pr as unknown as {
+      fetchToFile: (u: string, d: string, o: Record<string, unknown>) => Promise<Got>;
+    }
+  ).fetchToFile;
+  const size = 24 * 1024 * 1024 + 777;
+  const body = Buffer.alloc(size);
+  for (let i = 0; i < size; i += 1) body[i] = (i * 13 + (i >> 9)) & 255;
+  const URL_ = "https://github.com/o/r/releases/download/v1/big.bin";
+  const server = (asked: string[], headers: Record<string, string>) => {
+    return async (_url: string, init: { headers: Record<string, string> }) => {
+      const range = /^bytes=(\d+)-(\d+)$/.exec(init.headers["range"] || "");
+      asked.push(init.headers["range"] || "");
+      if (!range) return new Response(new Uint8Array(body), { status: 200, headers });
+      const part = body.subarray(Number(range[1]), Number(range[2]) + 1);
+      return new Response(new Uint8Array(part), {
+        status: 206,
+        headers: { "content-range": `bytes ${range[1]}-${range[2]}/${size}` },
+      });
+    };
+  };
+
+  it("takes the announced length as the pool size: 4 ranged requests and the hash right", async () => {
+    const asked: string[] = [];
+    const dest = join(fresh(), "big.bin");
+    const got = await fetchToFile(URL_, dest, {
+      fetchImpl: server(asked, { "accept-ranges": "bytes", "content-length": String(size) }),
+      expectedSize: 0,
+      extraHosts: ["github.com"],
+    });
+    expect(asked.filter((r) => r.startsWith("bytes=")).length).toBe(4);
+    expect(got.bytes).toBe(size);
+    expect(got.sha256).toBe(createHash("sha256").update(body).digest("hex"));
+    expect(readFileSync(dest).equals(body)).toBe(true);
+  });
+
+  it("refuses an announced length over maxBytes before any range is asked", async () => {
+    const asked: string[] = [];
+    await expect(
+      fetchToFile(URL_, join(fresh(), "big.bin"), {
+        fetchImpl: server(asked, { "accept-ranges": "bytes", "content-length": String(size) }),
+        expectedSize: 0,
+        maxBytes: size - 1,
+        extraHosts: ["github.com"],
+      }),
+    ).rejects.toThrow(/over the limit/);
+    expect(asked.filter((r) => r.startsWith("bytes="))).toEqual([]);
+  });
+
+  it("streams once when the server does not do ranges, and a SHA3-256 is summed beside the SHA-256", async () => {
+    const asked: string[] = [];
+    const got = await fetchToFile(URL_, join(fresh(), "big.bin"), {
+      fetchImpl: server(asked, { "content-length": String(size) }),
+      expectedSize: 0,
+      extraAlgo: "sha3-256",
+      extraHosts: ["github.com"],
+    });
+    expect(asked).toEqual([""]);
+    expect(got.sha256).toBe(createHash("sha256").update(body).digest("hex"));
+    expect(got.extraDigest).toBe(createHash("sha3-256").update(body).digest("hex"));
+  });
+
+  it("createHasher knows sha256, sha512 and sha3-256 only", () => {
+    const createHasher = (
+      pr as unknown as { createHasher: (a: string) => { digest: (e: string) => string } }
+    ).createHasher;
+    expect(createHasher("sha3-256").digest("hex")).toBe(
+      createHash("sha3-256").update("").digest("hex"),
+    );
+    expect(() => createHasher("md5")).toThrow(/not supported/);
   });
 });

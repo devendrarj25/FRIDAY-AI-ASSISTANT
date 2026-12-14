@@ -186,8 +186,10 @@ describe("one verified line", () => {
 
   it("prints `ok agent-tools verified N min ago (N present)` and no per-tool rows when the stamp is fresh and every tool is here", async () => {
     const { lines, rows } = await run(stub(every()), stamps(12));
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatch(
+    // The first line comes before the PC is probed; then the one verified line and nothing per tool.
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatch(/^\[FRIDAY\] agent toolkit: checking \d+ tools on this PC \.\.\.$/);
+    expect(lines[1]).toMatch(
       /^\[FRIDAY\] ok {7}agent-tools {2}verified 12 min ago \(\d+ present\)$/,
     );
     expect((rows as { ok: boolean }[]).every((row) => row.ok)).toBe(true);

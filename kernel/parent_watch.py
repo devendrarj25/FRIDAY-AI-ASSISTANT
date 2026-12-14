@@ -18,6 +18,8 @@ import threading
 import time
 from collections.abc import Callable
 
+import win_console
+
 ENV_PARENT = "FRIDAY_PARENT_PID"
 POLL_SECONDS = 2.0
 _STILL_ACTIVE = 259
@@ -89,7 +91,7 @@ def _stop_tree(pid: int) -> None:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            creationflags=0x08000000,
+            **win_console.hidden(),
         )
         return
     import signal

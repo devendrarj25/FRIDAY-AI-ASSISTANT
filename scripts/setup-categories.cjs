@@ -59,7 +59,7 @@ const slugOf = (id) =>
 const ID_RULES = [
   [/^(?:tool:training-|other:training-kit|training)/, 10],
   [
-    /^(?:node|npm|node-deps|tool:node-js|tool:npm|electron-.*|build-tools|nsis|signtool|tool:signtool)$/,
+    /^(?:node|npm|node-deps|tool:node-js|tool:npm|electron-.*|build-tools|nsis|signtool|tool:signtool|(?:other:)?installer-tools-nsis)$/,
     1,
   ],
   [

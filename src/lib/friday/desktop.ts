@@ -2329,7 +2329,8 @@ export function useHardware() {
       ?.detectHardware?.()
       .then((hw) => {
         if (active && hw) setHardware(hw);
-      });
+      })
+      .catch(() => undefined);
     return () => {
       active = false;
     };
@@ -2609,23 +2610,32 @@ const bootStore = (() => {
     };
     if (desktop.getBootSnapshot) {
       // One call: plan, every step so far and the process start, so the first paint already has all three.
-      void desktop.getBootSnapshot().then((snapshot) => {
-        if (snapshot?.plan?.stages?.length) {
-          plan = { ...snapshot.plan, startedAt: snapshot.plan.startedAt || snapshot.startedAt };
-        }
-        take(snapshot?.steps);
-        emit();
-      });
-    } else {
-      void desktop.getBootSteps?.().then((s) => {
-        if (take(s)) emit();
-      });
-      void desktop.getBootPlan?.().then((p) => {
-        if (p?.stages?.length) {
-          plan = p;
+      void desktop
+        .getBootSnapshot()
+        .then((snapshot) => {
+          if (snapshot?.plan?.stages?.length) {
+            plan = { ...snapshot.plan, startedAt: snapshot.plan.startedAt || snapshot.startedAt };
+          }
+          take(snapshot?.steps);
           emit();
-        }
-      });
+        })
+        .catch(() => undefined);
+    } else {
+      void desktop
+        .getBootSteps?.()
+        .then((s) => {
+          if (take(s)) emit();
+        })
+        .catch(() => undefined);
+      void desktop
+        .getBootPlan?.()
+        .then((p) => {
+          if (p?.stages?.length) {
+            plan = p;
+            emit();
+          }
+        })
+        .catch(() => undefined);
     }
     const offStep =
       desktop.onBootStep?.((step) => {
@@ -2802,7 +2812,10 @@ export function useDesktopRuntime() {
 
     if (!scanRequested) {
       scanRequested = true;
-      void desktop.scanWorkspace?.(false).then((s) => s && publishScan(s));
+      desktop
+        .scanWorkspace?.(false)
+        .then((s) => s && publishScan(s))
+        .catch(() => undefined);
     }
     const offScan = desktop.onWorkspaceScan?.(publishScan);
 
@@ -2824,7 +2837,11 @@ export function useDesktopRuntime() {
         // A fresh start never opens with a restart prompt: look again once FRIDAY has been up a while.
         if (restartTimer) clearTimeout(restartTimer);
         restartTimer = setTimeout(
-          () => void desktop.restartState?.().then(showRestartNotice),
+          () =>
+            void desktop
+              .restartState?.()
+              .then(showRestartNotice)
+              .catch(() => undefined),
           decision.inMs,
         );
         return;
@@ -2841,7 +2858,10 @@ export function useDesktopRuntime() {
         onDismiss: () => acknowledgeRestart(hash),
       });
     };
-    void desktop.restartState?.().then(showRestartNotice);
+    desktop
+      .restartState?.()
+      .then(showRestartNotice)
+      .catch(() => undefined);
     const offRestart = desktop.onRestartRequired?.(showRestartNotice);
 
     const offChange = desktop.onWorkspaceChange?.((change) => {
@@ -2975,7 +2995,10 @@ export function useWorkspaceRootState(): string | null | undefined {
       );
       return;
     }
-    void desktop.getWorkspaceRoot().then((r) => publishRoot(r ?? null));
+    desktop
+      .getWorkspaceRoot()
+      .then((r) => publishRoot(r ?? null))
+      .catch(() => undefined);
   }, []);
 
   return value;

@@ -1,18 +1,27 @@
 #!/usr/bin/env bash
 # FRIDAY - publish a GitHub release only after its assets are proven, draft first.
 #
-# The release is created as a DRAFT (a draft is not public and creates no tag),
-# every uploaded asset's SHA-256 is compared with the file that was built, and
-# only then is the draft published, which creates the tag at the exact built
-# commit. Any failure deletes the draft, so a half release is never public and
-# never left behind; only a release that is still a draft is ever deleted. Because
-# the assets are checked before publishing, this keeps working when GitHub's
-# immutable releases are switched on (assets are frozen at publish). FRIDAY
-# Release and FRIDAY Test Build both publish here.
+# The release is created as an empty DRAFT (a draft is not public and creates no
+# tag), each asset is uploaded on its own, to that draft's release id (never by
+# tag, so a second draft that shares the tag cannot receive it), with up to 3
+# tries (a wait of 5 and then 15 seconds between them,
+# FRIDAY_UPLOAD_BACKOFF="5 15"), every uploaded asset's
+# SHA-256 is compared with the file that was built, and only then is the draft
+# published, which creates the tag at the exact built commit. Any failure deletes
+# the draft, so a half release is never public and never left behind; only a
+# release that is still a draft is ever deleted. Because the assets are checked
+# before publishing, this keeps working when GitHub's immutable releases are
+# switched on (assets are frozen at publish). FRIDAY Release and FRIDAY Test Build
+# both publish here.
 #
 #   ci-publish-release.sh --tag v1.2.3.4 --target <sha> --title <text> \
-#     --notes-file <file> [--prerelease] <asset>...
+#     --notes-file <file> [--prerelease] [--keep-draft] <asset>...
 #   ci-publish-release.sh --verify --tag v1.2.3.4 <asset>...
+#
+# --keep-draft does everything up to and including the digest check and then
+# stops: the draft stays a draft (only the owner sees it, no tag exists), its page
+# address is printed and written to $GITHUB_OUTPUT as draft_url. A failed check
+# still deletes the draft. It never publishes.
 #
 # --verify checks a release that is already published (the rebuild, after its
 # assets were uploaded over the old ones) the same way: every asset must carry
@@ -25,7 +34,7 @@
 set -euo pipefail
 
 repo="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY required}"
-tag="" target="" title="" notes="" prerelease=false verify=false
+tag="" target="" title="" notes="" prerelease=false verify=false keep_draft=false
 while [ $# -gt 0 ]; do
   case "$1" in
     --tag) tag="$2"; shift 2 ;;
@@ -34,6 +43,7 @@ while [ $# -gt 0 ]; do
     --notes-file) notes="$2"; shift 2 ;;
     --prerelease) prerelease=true; shift ;;
     --verify) verify=true; shift ;;
+    --keep-draft) keep_draft=true; shift ;;
     --) shift; break ;;
     -*) echo "::error::unknown option $1"; exit 1 ;;
     *) break ;;
@@ -158,17 +168,54 @@ drop() {
   exit 1
 }
 
+# Up to 3 tries per asset, to the draft's release id. A stopped try can leave a half-uploaded asset of the same name,
+# which GitHub then refuses to overwrite, so any asset of that name is deleted before each try. The waits come from
+# FRIDAY_UPLOAD_BACKOFF (seconds, one per gap), 5 and then 15 by default.
+upload_asset() {
+  local asset=$1 attempt=1 pause name leftover
+  local -a waits
+  name=$(basename "$asset")
+  read -r -a waits <<< "${FRIDAY_UPLOAD_BACKOFF:-5 15}"
+  while :; do
+    for leftover in $(gh api "repos/$repo/releases/$id/assets?per_page=100" \
+        --jq ".[] | select(.name == \"$name\") | .id" 2>/dev/null || true); do
+      gh api -X DELETE "repos/$repo/releases/assets/$leftover" >/dev/null 2>&1 || true
+    done
+    if gh api --method POST -H "Content-Type: application/octet-stream" --input "$asset" \
+        "https://uploads.github.com/repos/$repo/releases/$id/assets?name=$(jq -rn --arg n "$name" '$n | @uri')" >/dev/null; then
+      return 0
+    fi
+    [ "$attempt" -lt 3 ] || return 1
+    pause="${waits[$((attempt - 1))]:-0}"
+    echo "::warning::uploading $(basename "$asset") failed (try $attempt of 3); trying again in ${pause}s"
+    [ "$pause" = 0 ] || sleep "$pause"
+    attempt=$((attempt + 1))
+  done
+}
+
 create=(gh release create "$tag" --draft --target "$target" --title "$title" --notes-file "$notes")
 [ "$prerelease" = true ] && create+=(--prerelease)
-"${create[@]}" "$@" >/dev/null || drop "the draft release for $tag could not be created or an asset upload failed"
+"${create[@]}" >/dev/null || drop "the draft release for $tag could not be created or an asset upload failed"
 
 id=$(drafts | head -n 1)
 [ -n "$id" ] || drop "the draft release for $tag was not found after it was created"
+
+for asset in "$@"; do
+  upload_asset "$asset" || drop "$(basename "$asset") could not be uploaded after 3 tries"
+done
 
 bad=$(problems "$@")
 if [ -n "$bad" ]; then
   printf '%s\n' "$bad" | sed 's/^/::error::/'
   drop "$(printf '%s' "$bad" | head -n 1)"
+fi
+
+if [ "$keep_draft" = true ]; then
+  url=$(gh api "repos/$repo/releases/$id" --jq '.html_url' 2>/dev/null || true)
+  [ -z "${GITHUB_OUTPUT:-}" ] || echo "draft_url=$url" >> "$GITHUB_OUTPUT"
+  published=true
+  echo "kept as a draft: $tag ($# assets verified, nothing published, no tag created) ${url:-open the Releases page}"
+  exit 0
 fi
 
 latest=true

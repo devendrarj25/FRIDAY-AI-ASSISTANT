@@ -2855,6 +2855,19 @@ async function startEngine(id, options = {}) {
 function killStartingEngine(id) {
   const child = startingEngines.get(id);
   startingEngines.delete(id);
+  // A hidden Ollama start has no process of its own to stop (its cmd.exe is gone, and its pid may belong to something
+  // else by now, so it is never signalled): the server images FRIDAY just started are ended by name. The tray app is
+  // the owner's and stays.
+  if (child && child.hiddenImages) {
+    for (const name of child.hiddenImages) {
+      try {
+        require("./app-lifecycle.cjs").killImage(name);
+      } catch {
+        /* already gone */
+      }
+    }
+    return;
+  }
   killChild(child);
 }
 
@@ -2898,15 +2911,15 @@ async function startEngineNow(id, options = {}) {
         error: `${cmd} is not installed or is not available on PATH`,
       };
     }
-    let child;
+    // Ollama starts through a hidden console (its own GPU-discovery children would otherwise open visible windows);
+    // any other engine keeps the plain detached start because FRIDAY holds its pid.
+    // An engine outlives FRIDAY. It must not stand in the program folder (or the FRIDAY folder), which would then
+    // refuse to be replaced or deleted.
+    let started;
     try {
-      child = spawn(cmd, args, {
-        detached: true,
-        stdio: "ignore",
-        windowsHide: true,
-        // An engine outlives FRIDAY. It must not stand in the program folder (or the FRIDAY folder), which would then
-        // refuse to be replaced or deleted.
+      started = await require("./hidden-process.cjs").spawnService(cmd, args, {
         cwd: require("node:os").tmpdir(),
+        ...(id !== "ollama" ? { form: "detached" } : {}),
         ...(spec.startEnv
           ? { env: spec.startEnv() }
           : id === "ollama"
@@ -2921,32 +2934,22 @@ async function startEngineNow(id, options = {}) {
         error: `${cmd} could not be started — ${String(err.message || err)}`,
       };
     }
-    const launched = await new Promise((resolve) => {
-      let settled = false;
-      const finish = (result) => {
-        if (settled) return;
-        settled = true;
-        resolve(result);
-      };
-      child.once("error", (err) => finish({ ok: false, error: String(err.message || err) }));
-      child.once("spawn", () => finish({ ok: true }));
-    });
-    if (!launched.ok) {
-      return {
-        ok: false,
-        id,
-        running: false,
-        error: `${cmd} could not be started — ${launched.error}`,
-      };
+    if (!started.ok) {
+      return { ok: false, id, running: false, error: started.error };
     }
-    // The engine steps aside for the window (below-normal, Windows only, best effort).
-    try {
-      require("./process-priority.cjs")
-        .createPriorityManager()
-        .lowerChild(child.pid, `${id} engine`);
-    } catch {
-      /* a refused priority change never stops the engine */
+    const child = started.child;
+    // The engine steps aside for the window (below-normal, Windows only, best effort). The hidden form already
+    // started it below normal, and its cmd.exe pid is not the engine's.
+    if (!started.hidden) {
+      try {
+        require("./process-priority.cjs")
+          .createPriorityManager()
+          .lowerChild(child.pid, `${id} engine`);
+      } catch {
+        /* a refused priority change never stops the engine */
+      }
     }
+    if (started.hidden) child.hiddenImages = ["ollama.exe", "ollama_llama_server.exe"];
     startingEngines.set(id, child);
     // An engine FRIDAY starts is FRIDAY's own child: the registry stops it (and its tree) when she closes, so it
     // never keeps the FRIDAY folder open. Ollama and the owner's own runtimes are refused by the registry itself.

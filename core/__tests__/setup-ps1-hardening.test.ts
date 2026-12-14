@@ -443,6 +443,8 @@ describe("one run of the pure functions in PowerShell 7", () => {
           "$script:NoticeCount = 0",
           "$script:ToolsKept = 0",
           "function Get-TesseractExe { 'tess' }",
+          "function Clear-FridayTessdataPrefix([string]$e) { }",
+          "function Find-TessdataFolder([string]$e) { '' }",
           "function Test-TesseractHindi([string]$e) { $false }",
           "function Write-Step([string]$m) { }",
           "function Add-FollowUp([string]$m) { }",
@@ -505,19 +507,22 @@ describe("one run of the pure functions in PowerShell 7", () => {
     }
   });
 
-  it.runIf(live && hasCommand("sleep"))(
+  it.runIf(live && hasCommand("bash"))(
     "Get-ProcessesUnder names a program that runs from a folder, and nothing for another folder",
     async () => {
       const dir = mkdtempSync(path.join(tmpdir(), "friday-under-"));
       const other = mkdtempSync(path.join(tmpdir(), "friday-other-"));
-      const sleepBin = spawnSync("sh", ["-c", "command -v sleep"], {
+      const bashBin = spawnSync("sh", ["-c", "command -v bash"], {
         encoding: "utf8",
       }).stdout.trim();
       const copy = path.join(dir, "fridayheld");
-      copyFileSync(sleepBin, copy);
-      const child = spawn(copy, ["30"], { stdio: "ignore" });
+      // A copy of bash, which takes its behaviour from no applet name (a multi-call coreutils
+      // binary copied under another name exits at once, and node renames its own process).
+      copyFileSync(bashBin, copy);
+      const child = spawn(copy, ["-c", "read -t 30 _"], { stdio: ["pipe", "ignore", "ignore"] });
       try {
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        expect(child.exitCode).toBeNull();
         const out = run(
           [
             `'HELD=' + ((Get-ProcessesUnder '${dir}') -join ',')`,
@@ -564,5 +569,344 @@ describe("setup-windows.ps1: proxy, root and Node.js hardening", () => {
     expect(ps1).toContain("Test-RunningUnderNode");
     expect(ps1).toContain("Open a NEW window, run setup-windows.cmd again");
     expect(ps1).toContain("Windows is still holding the old node.exe");
+  });
+});
+
+describe("owner log 2 (2026-12-13): the NSIS exit, the update guards, the signature retry, the stamp", () => {
+  it("stage 1 treats ensure-electron exit 3 as one open item: yellow FAILED, no throw, no stamp, tallied as failed; any other code keeps the old throw", () => {
+    const body = stage(1);
+    expect(body).toMatch(/if \(\$LASTEXITCODE -eq 3\) \{/);
+    expect(body).toContain("Electron is verified and only the NSIS installer tools failed");
+    expect(body).toMatch(
+      /if \(\$script:SetupStrict\) \{ throw 'The NSIS installer tools could not be fetched/,
+    );
+    expect(body).toMatch(/\$script:NoticeCount\+\+\s+\$script:InstallerToolsOpen = \$true/);
+    expect(body).toMatch(/-Unpacked \$depsBytes -Failed 1/);
+    expect(body).toContain("elseif ($LASTEXITCODE -eq 130) { throw 'stopped with Ctrl+C' }");
+    expect(body).toContain(
+      "elseif ($LASTEXITCODE -ne 0) { throw 'Electron binary installation failed after every official method.' }",
+    );
+    // the stamp is the one Save-StageStamp refuses when the notice count moved
+    expect(fn("Save-StageStamp")).toContain(
+      "if ($script:NoticeCount -ne $NoticesBefore) { Clear-StageStamp $Name; return }",
+    );
+  });
+
+  it("stage 9 asks for the NSIS tools once more, stage 11 downloads nothing", () => {
+    const body = stage(9);
+    expect(body).toContain("if ($script:InstallerToolsOpen) {");
+    expect(body).toContain("node.exe scripts\\ensure-electron.cjs --installer-tools");
+    expect(body).toMatch(/if \(\$LASTEXITCODE -eq 0\) \{ \$script:InstallerToolsOpen = \$false \}/);
+    expect(stage(11)).not.toContain("--installer-tools");
+    expect(body.indexOf("--installer-tools")).toBeLessThan(body.length);
+  });
+
+  it("an update downloads nothing when the newest stable release is not newer than the installed copy, before any download", () => {
+    const guard = fn("Assert-ReleaseNewer");
+    expect(guard).toContain("is not newer than the installed");
+    expect(guard).toContain("nothing to download");
+    expect(guard).toContain("$script:ToolMustImprove");
+    const github = fn("Install-FromGitHubRelease");
+    expect(github.indexOf("Assert-ReleaseNewer")).toBeGreaterThan(-1);
+    expect(github.indexOf("Assert-ReleaseNewer")).toBeLessThan(
+      github.indexOf("Invoke-OfficialDownload"),
+    );
+    const tess = fn("Install-ResolvedTesseract");
+    expect(tess.indexOf("Assert-ReleaseNewer")).toBeLessThan(tess.indexOf("Receive-DataRow"));
+    for (const name of ["Ensure-Tool", "Ensure-RequiredCommand"]) {
+      const body =
+        name === "Ensure-Tool"
+          ? fn(name)
+          : ps1.slice(ps1.indexOf("function Ensure-RequiredCommand("));
+      expect(body, name).toContain("$script:ToolInstalledVersion = ");
+      expect(body, name).toContain("is already the newest stable release");
+    }
+  });
+
+  it("Git installs with the Inno arguments of the owner's log, and Inno exit 2 and 5 are decoded with the log path", () => {
+    for (const arg of [
+      "'/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOCANCEL', '/SP-', '/CLOSEAPPLICATIONS', '/RESTARTAPPLICATIONS', '/SKIPIFINUSE=1', '/SKIPDOWNGRADE=1'",
+      // one quoted argument (a folder with a space survives Start-Process), a unique file per run, in the FRIDAY downloads folder
+      "\"/LOG=`\"$(Join-Path (Get-DownloadFolder) ('git-install-{0}.log' -f [guid]::NewGuid().ToString('N')))`\"\"",
+    ])
+      expect(ps1).toContain(arg);
+    const install = fn("Install-Package");
+    expect(install).toContain("$process.ExitCode -eq 2 -or $process.ExitCode -eq 5");
+    expect(install).toContain(
+      "cancelled or refused: a program still uses Git, close terminals, VS Code, Git Bash and run again",
+    );
+  });
+
+  it("an Authenticode UnknownError is asked again 3 times 5 s apart and then refused, never accepted; other statuses are never retried", () => {
+    const sign = fn("Assert-InstallerSignature");
+    expect(sign).toMatch(/while \(\$status -eq 'UnknownError' -and \$signatureTries -lt 3\)/);
+    expect(sign).toContain("Start-Sleep -Seconds 5");
+    expect(sign).toContain("$signature.StatusMessage");
+    expect(sign).toContain(
+      "the signature could not be verified (certificate revocation or chain could not be checked, usually the network); the installer was not run",
+    );
+    expect(sign).not.toMatch(/UnknownError'\s*-or\s*\$status -eq 'Valid'/);
+    expect(sign).not.toMatch(/-eq 'NotSigned'[^\n]*(Start-Sleep|signatureTries)/);
+    expect(sign).toContain("if ($status -eq 'HashMismatch')");
+  });
+
+  it("a network failure of GitHub is remembered for 120 s, only a network one, and collapses to one kept line without a notice", () => {
+    const latest = fn("Get-GitHubLatestRelease");
+    expect(latest).toContain("throw 'GitHub did not answer a moment ago'");
+    expect(latest).toMatch(/GitHubDownUntil = \(Get-Date\)\.AddSeconds\(120\)/);
+    expect(latest).toMatch(/\$status -ne 403 -and \$status -ne 429 -and \$status -ne 404/);
+    const network = fn("Test-NetworkReason");
+    expect(network).toContain("return $false");
+    for (const text of ["403", "429", "404"]) expect(network).toContain(text);
+    for (const name of ["Ensure-Tool", "Ensure-RequiredCommand"]) {
+      const body =
+        name === "Ensure-Tool"
+          ? fn(name)
+          : ps1.slice(ps1.indexOf("function Ensure-RequiredCommand("));
+      expect(body, name).toContain("could not check for newer versions (network)");
+      expect(body, name).toContain(
+        "The installed, supported version stays; the next run asks again",
+      );
+      // a real installer failure is counted apart and still printed
+      expect(body, name).toMatch(
+        /else \{ \$otherFailures\+\+; Write-MethodFailure \$method\.Label \$reason \}/,
+      );
+    }
+    // a copy that every method found already newest is named as checked; a network answer never is
+    expect(fn("Ensure-Tool")).toContain("Set-ToolChecked $Label $false $true");
+  });
+
+  it("the daily toolchain stamp is written only by a pass with no new notice, and a reused answer is worded as reused", () => {
+    expect(ps1).toContain(
+      "if ($script:UpdateWanted -and ($script:NoticeCount - $toolchainNotices) -le 0) { Set-UpdateChecked }",
+    );
+    expect(stage(2)).toContain("latest-release check: the vendor answer of the last run is reused");
+    expect(stage(2)).toContain("(asked less than a day ago)");
+    expect(stage(2)).toMatch(/latest-release check: off \(\$\(Get-UpdateOffReason\)\)/);
+  });
+
+  it("a Tesseract without Hindi says what --list-langs listed and which data folder it used, and looks in the known folders first", () => {
+    const body = fn("Install-TesseractHindi");
+    expect(body).toContain("--list-langs");
+    expect(body).toContain("TESSDATA_PREFIX is '$env:TESSDATA_PREFIX'");
+    expect(body.indexOf("Find-TessdataFolder")).toBeGreaterThan(-1);
+    expect(body.indexOf("Find-TessdataFolder")).toBeLessThan(body.indexOf("Resolve-DataRow"));
+    // no trust-on-first-use: the hash check of the data rows is untouched
+    expect(ps1).not.toContain("firstSeenOk");
+  });
+
+  it("is still 7-bit ASCII with CRLF line ends", () => {
+    const bytes = readFileSync(path.join(root, "scripts", "setup-windows.ps1"));
+    expect(bytes.every((byte) => byte < 128)).toBe(true);
+    expect(
+      bytes
+        .toString("latin1")
+        .split("\n")
+        .every((line, i, all) => i === all.length - 1 || line.endsWith("\r")),
+    ).toBe(true);
+  });
+});
+
+describe("owner log 2, review round (D-W4c): versions, refusals, the Git log path, the hash re-check, the publisher name", () => {
+  // The -match patterns of a PowerShell function, run in order as a JavaScript emulation: each `if ($Message -match '...') { return ... }`.
+  const decide = (message: string) => {
+    const body = fn("Test-NetworkReason");
+    for (const m of body.matchAll(
+      /if \(\$Message -match '([^']+)'\) \{ return \$(true|false) \}/g,
+    )) {
+      if (new RegExp(m[1] as string).test(message)) return m[2] === "true";
+    }
+    const last = body.match(/return \[bool\]\(\$Message -match '([^']+)'\)/);
+    return new RegExp(last?.[1] as string).test(message);
+  };
+  // ConvertTo-ComparableVersion as the file writes it: the digits of the text, then the .windows.N revision as a fourth part.
+  const comparable = (text: string) => {
+    const pattern = fn("ConvertTo-ComparableVersion").match(
+      /Match\("\$Text", '([^']+)'\)/,
+    )?.[1] as string;
+    const m = new RegExp(pattern).exec(text);
+    if (!m) return null;
+    const parts = (m[1] as string).split(".").map(Number);
+    if (m[2] !== undefined) parts.push(Number(m[2]));
+    return parts.slice(0, 4);
+  };
+  const compare = (a: string, b: string) => {
+    const x = comparable(a) as number[];
+    const y = comparable(b) as number[];
+    for (let i = 0; i < Math.max(x.length, y.length); i += 1) {
+      const d = (x[i] ?? -1) - (y[i] ?? -1);
+      if (d !== 0) return Math.sign(d);
+    }
+    return 0;
+  };
+
+  it("(1) Assert-ReleaseNewer gets the whole tag, so a .windows.N revision is a newer release", () => {
+    expect(compare("v2.56.1.windows.3", "2.56.1.windows.2")).toBe(1);
+    expect(compare("v2.56.1.windows.2", "2.56.1.windows.2")).toBe(0);
+    expect(compare("v2.56.1.windows.1", "2.56.1.windows.2")).toBe(-1);
+    expect(ps1).toContain('Assert-ReleaseNewer "$($release.tag_name)"');
+    expect(ps1).toContain('Assert-ReleaseNewer "$($found.version)"');
+    const guard = fn("Assert-ReleaseNewer");
+    expect(guard).toContain("Compare-ToolVersion $ReleaseVersion $script:ToolInstalledVersion");
+    // the guard throws only for an equal or older release, so 'already the newest' cannot print over a newer revision
+    expect(guard).toContain("-le 0");
+  });
+
+  it("(2) a signature, publisher or hash refusal is never a network failure and is never collapsed", () => {
+    const refusals = [
+      "the signature could not be verified (certificate revocation or chain could not be checked, usually the network); the installer was not run",
+      "Git-2.56.1-64-bit.exe has no published SHA-256 and no valid signature from the expected publisher (Johannes Schindelin); signature status NotSigned, signer 'timed out network'. It was deleted and not run",
+      "SHA-256 mismatch for x.exe: expected a, got b (file deleted)",
+      "installer exited with code 5",
+    ];
+    for (const text of refusals) expect(decide(text), text).toBe(false);
+    // real network failures are still told once
+    for (const text of [
+      "GitHub did not answer a moment ago",
+      "GitHub release lookup for a/b failed: The operation has timed out., and github.com answered: Unable to connect to the remote server",
+      "Unable to connect to the remote server",
+    ])
+      expect(decide(text), text).toBe(true);
+    expect(decide("HTTP 403 rate limit exceeded")).toBe(false);
+    expect(fn("Test-NetworkReason")).not.toMatch(/\|network'/);
+    // both refusals reach the function through the catch of the method loop and count as another failure, printed
+    expect(
+      ps1.match(/else \{ \$otherFailures\+\+; Write-MethodFailure \$method\.Label \$reason \}/g),
+    ).toHaveLength(2);
+  });
+
+  it("(3) the Git log path is one quoted argument with a unique name in the FRIDAY downloads folder, never a fixed file in %TEMP%", () => {
+    expect(ps1).not.toContain("git-install.log");
+    expect(ps1).not.toContain("GetTempPath()) 'git-install");
+    expect(fn("Install-Package")).toContain(".Substring(5).Trim([char]34)");
+  });
+
+  it("(4) the installer is hashed before its signature is read and again just before it starts; a changed file is deleted and not run", () => {
+    const sign = fn("Assert-InstallerSignature");
+    expect(sign.indexOf("$script:CheckedInstallerHash = (Get-FileHash")).toBeGreaterThan(-1);
+    expect(sign.indexOf("$script:CheckedInstallerHash = (Get-FileHash")).toBeLessThan(
+      sign.indexOf("Get-AuthenticodeSignature -LiteralPath"),
+    );
+    const install = fn("Install-Package");
+    const recheck = install.indexOf("-ne $script:CheckedInstallerHash");
+    expect(recheck).toBeGreaterThan(-1);
+    expect(recheck).toBeLessThan(install.indexOf("Start-InstallerProcess"));
+    expect(install).toContain("changed after it was checked; it was deleted and not run");
+    // no hash at all fails closed
+    expect(install).toContain("if (-not $script:CheckedInstallerHash -or");
+  });
+
+  it("(5) the publisher is the whole name of the certificate (NFC, any case), never a part; real spellings kept", () => {
+    const same = fn("Test-PublisherIsSigner");
+    expect(same).toContain("Normalize([Text.NormalizationForm]::FormC)");
+    expect(same).toContain("-eq $want");
+    expect(same).not.toMatch(/-like|\.Contains\(|IndexOf|-match/);
+    expect(fn("Assert-InstallerSignature")).not.toMatch(/\$subject -like/);
+    expect(fn("Get-SignerNames")).toContain("(?:CN|O)=");
+    for (const spelling of [
+      "'Johannes Schindelin'",
+      "$script:PublisherMannheim = ('Universit' + [char]0x00E4 + 't Mannheim')",
+      "'Microsoft Corporation'",
+    ])
+      expect(ps1).toContain(spelling);
+    expect(ps1).not.toMatch(/@\('Mannheim'\)/);
+    expect(ps1).not.toContain("'Universitaet Mannheim'");
+    // the comparer, emulated on the real logged name: whole name only, the transliteration and a longer name are refused
+    const expected = ("Universit" + String.fromCharCode(0x00e4) + "t Mannheim")
+      .normalize("NFC")
+      .toLowerCase();
+    const sameName = (name: string, publisher: string) =>
+      name.normalize("NFC").trim().toLowerCase() ===
+      publisher.normalize("NFC").trim().toLowerCase();
+    expect(sameName("Universit\u00e4t Mannheim", expected)).toBe(true);
+    expect(sameName("UNIVERSIT\u00c4T MANNHEIM", expected)).toBe(true);
+    expect(sameName("Universita\u0308t Mannheim", expected)).toBe(true);
+    expect(sameName("Mannheim Tools GmbH", expected)).toBe(false);
+    expect(sameName("Universitaet Mannheim", expected)).toBe(false);
+    expect(sameName("Universit\u00e4t Mannheim Updates", expected)).toBe(false);
+    // still fail closed: a Valid signature with no name equal to the publisher is refused unless the checksum verified
+    expect(fn("Assert-InstallerSignature")).toContain(
+      "no published SHA-256 and no valid signature",
+    );
+  });
+
+  it("is still 7-bit ASCII with CRLF after the review round", () => {
+    const bytes = readFileSync(path.join(root, "scripts", "setup-windows.ps1"));
+    expect(bytes.every((byte) => byte < 128)).toBe(true);
+    expect(bytes.toString("latin1").match(/(?<!\r)\n/g)).toBeNull();
+  });
+});
+
+describe("owner log 3 (2026-12-13): Tesseract source, tessdata location, declined permission prompt", () => {
+  const tool = ps1.slice(ps1.indexOf("Ensure-RequiredCommand 'Tesseract OCR'"));
+  const methods = tool.slice(0, tool.indexOf("Install-TesseractHindi"));
+
+  it("Tesseract comes from winget tesseract-ocr.tesseract first, UB-Mannheim.TesseractOCR second, then the upstream release", () => {
+    const first = methods.indexOf("Install-WingetPackage 'tesseract-ocr.tesseract'");
+    const second = methods.indexOf("Install-WingetPackage 'UB-Mannheim.TesseractOCR'");
+    const release = methods.indexOf("Install-FromGitHubRelease 'tesseract-ocr/tesseract'");
+    const resolved = methods.indexOf("Install-ResolvedTesseract");
+    expect(first).toBeGreaterThan(-1);
+    expect(second).toBeGreaterThan(first);
+    expect(release).toBeGreaterThan(second);
+    expect(resolved).toBeGreaterThan(release);
+    expect(methods).toContain("'*w64-setup*.exe'");
+    expect(methods).not.toContain("Install-FromGitHubRelease 'UB-Mannheim/tesseract'");
+    // both ids are updated by winget, the new one first
+    expect(methods).toMatch(/@\('tesseract-ocr\.tesseract', 'UB-Mannheim\.TesseractOCR'\)/);
+  });
+
+  it("the published digest stays the gate: the GitHub release road still checks the asset digest or a valid signature", () => {
+    const body = fn("Install-FromGitHubRelease");
+    expect(body).toContain("Assert-AssetDigest $asset $file");
+    expect(body).toContain("no sidecar or GitHub digest matched it, so it was deleted and not run");
+    expect(fn("Install-Package")).toContain("ChecksumVerified");
+  });
+
+  it("setup never writes the user TESSDATA_PREFIX again, and clears the one an older setup wrote", () => {
+    expect(ps1).not.toMatch(
+      /SetEnvironmentVariable\('TESSDATA_PREFIX', \$(?!null)[^,)]+, 'User'\)/,
+    );
+    const migrate = fn("Clear-FridayTessdataPrefix");
+    expect(migrate).toContain("GetEnvironmentVariable('TESSDATA_PREFIX', 'User')");
+    expect(migrate).toContain("SetEnvironmentVariable('TESSDATA_PREFIX', $null, 'User')");
+    expect(migrate).toContain("Merge-TessdataFolder");
+    expect(migrate).toContain("FRIDAY\\tools\\tessdata");
+    // the owner's own value is never touched: only a folder FRIDAY owns is cleared
+    expect(migrate).toContain("Test-FridayOwnedFolder");
+    expect(fn("Install-TesseractHindi")).toContain("Clear-FridayTessdataPrefix $exe");
+    // the per-user fallback gives the variable to this run only
+    expect(fn("Install-TesseractHindi")).not.toContain(
+      "[Environment]::SetEnvironmentVariable('TESSDATA_PREFIX', $write",
+    );
+  });
+
+  it("a folder that only starts with FRIDAY's folder through '..' is not FRIDAY's (the path is resolved before the prefix test)", () => {
+    const body = fn("Test-FridayOwnedFolder");
+    // both sides go through GetFullPath, and the prefix test reads the resolved values only
+    expect(body).toContain('$full = [IO.Path]::GetFullPath("$Folder".Trim())');
+    expect(body).toContain('$ownFull = [IO.Path]::GetFullPath("$own")');
+    expect(body).toContain("($full.TrimEnd('\\') + '\\').StartsWith($prefix,");
+    expect(body).not.toContain('("$Folder".TrimEnd');
+    expect(body).toMatch(/catch \{ return \$false \}/);
+    // the same resolution, run with the Windows path rules: the '..' folder leaves FRIDAY's folder
+    const own = "C:\\Users\\u\\AppData\\Local\\FRIDAY";
+    const sneaky = path.win32.resolve(`${own}\\..\\MyTess\\tessdata`);
+    expect(`${sneaky}\\`.toLowerCase().startsWith(`${own}\\`.toLowerCase())).toBe(false);
+    const inside = path.win32.resolve(`${own}\\tools\\tessdata`);
+    expect(`${inside}\\`.toLowerCase().startsWith(`${own}\\`.toLowerCase())).toBe(true);
+  });
+
+  it("a declined permission prompt gives one line and is not asked again for the same tool", () => {
+    const line = "permission (UAC) was declined for";
+    expect(ps1).toContain(`${line} $Tool; run setup again and answer Yes, or install it by hand`);
+    expect(fn("Test-UacDeclined")).toContain("canceled by the user");
+    expect(fn("Test-UacDeclined")).toContain("-1978334964");
+    expect(fn("Start-InstallerProcess")).toContain("Test-UacDeclined");
+    expect(fn("Start-InstallerProcess")).toContain("Set-UacDeclined");
+    expect(fn("Install-WingetPackage")).toContain("Test-UacDeclined");
+    expect(fn("Install-WingetPackage")).toContain("Assert-UacNotDeclined");
+    expect(fn("Start-InstallerProcess")).toContain("Assert-UacNotDeclined");
+    expect(ps1.match(/\$script:CurrentTool = \$Label/g)?.length).toBeGreaterThanOrEqual(2);
   });
 });

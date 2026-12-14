@@ -197,11 +197,13 @@ function detailLines({
   bytes = 0,
   planned = 0,
   earlierBytes = 0,
+  stoppedAt = 0,
   width = 80,
   env = process.env,
 } = {}) {
   const consoleTable = require("./console-table.cjs");
   const a = assessment || assess({ reasons });
+  const stopped = Number(stoppedAt) > 0 ? Math.floor(Number(stoppedAt)) : 0;
   const lines = [];
   if (record) {
     try {
@@ -224,14 +226,28 @@ function detailLines({
     const earlier = Math.max(0, Math.min(Number(earlierBytes) || 0, planned - bytes));
     const rest = planned - bytes - earlier;
     const note =
-      diff < 50e6
-        ? "this run fetched what the plan said"
-        : bytes < planned
-          ? earlier >= 50e6
-            ? `${consoleTable.formatBytes(earlier)} was fetched by the interrupted run before this one, ${consoleTable.formatBytes(Math.max(0, rest))} was already on this PC or waits for later`
-            : `${consoleTable.formatBytes(diff)} of the plan was already on this PC or waits for later`
-          : `${consoleTable.formatBytes(diff)} more than the plan (retries and newer files)`;
-    lines.push("", ...hang("", `Download vs plan ${note}`, width, "  "));
+      stopped > 0 && bytes < planned
+        ? // A run that stopped did not get as far as the plan: that is why the bytes are short, not "already on this PC".
+          `setup stopped at step ${stopped}, so ${consoleTable.formatBytes(diff)} of the plan was not reached`
+        : diff < 50e6
+          ? "this run fetched what the plan said"
+          : bytes < planned
+            ? earlier >= 50e6
+              ? `${consoleTable.formatBytes(earlier)} was fetched by the interrupted run before this one, ${consoleTable.formatBytes(Math.max(0, rest))} was already on this PC or waits for later`
+              : `${consoleTable.formatBytes(diff)} of the plan was already on this PC or waits for later`
+            : `${consoleTable.formatBytes(diff)} more than the plan (retries and newer files)`;
+    // A short download names where the plan's bytes were (the stages of 100 MB and over, biggest first), so "waits for later"
+    // points at the training kit or the chat model, not at nothing.
+    const big =
+      bytes < planned && diff >= 50e6
+        ? (Array.isArray(record?.download?.byStage) ? record.download.byStage : [])
+            .filter((row) => Number(row?.bytes) >= 100e6)
+            .sort((x, y) => Number(y.bytes) - Number(x.bytes))
+            .slice(0, 3)
+            .map((row) => `${row.stage} ${consoleTable.formatBytes(Number(row.bytes))}`)
+        : [];
+    const where = big.length ? ` (largest in the plan: ${big.join(", ")})` : "";
+    lines.push("", ...hang("", `Download vs plan ${note}${where}`, width, "  "));
   }
   const later = (Array.isArray(reasons) ? reasons : []).filter(
     (row) => row.cls === "later" && ["FAILED", "NEEDS YOU", "NOTICE"].includes(row.state),

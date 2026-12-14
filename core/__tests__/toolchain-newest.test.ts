@@ -109,6 +109,44 @@ describe("the official sources, read from fixtures", () => {
     expect(pwsh.version).toBe("7.6.10");
   });
 
+  it("Tesseract: the asset-checked answer of its resolver row (5.5.3.20260724), not a source-only 5.5.5 tag", async () => {
+    const list = [
+      { tag_name: "5.5.5", draft: false, prerelease: false, assets: [] },
+      {
+        tag_name: "5.5.3",
+        draft: false,
+        prerelease: false,
+        assets: [
+          {
+            name: "tesseract-ocr-w64-setup-5.5.3.20260724.exe",
+            state: "uploaded",
+            size: 26573224,
+            digest: "sha256:bee9e3434bd94fd65387d9be28cd467a41f61b1275383b55b0f59a1331270ae4",
+            browser_download_url:
+              "https://github.com/tesseract-ocr/tesseract/releases/download/5.5.3/tesseract-ocr-w64-setup-5.5.3.20260724.exe",
+          },
+        ],
+      },
+    ];
+    const found = await newest.resolveNewest(
+      "tesseract",
+      { root: dir },
+      {
+        json: json({
+          "https://api.github.com/repos/tesseract-ocr/tesseract/releases?per_page=30": list,
+        }),
+      },
+    );
+    expect(found.version).toBe("5.5.3.20260724");
+    expect(found.source).toContain("tesseract-ocr/tesseract");
+    const refused = newest.resolveNewest(
+      "tesseract",
+      { root: dir },
+      { resolve: async () => ({ ok: true, version: "5.5.5", sha256: null, integrity: null }) },
+    );
+    await expect(refused).rejects.toThrow(/no checked installer/);
+  });
+
   it("Electron: the newest stable release of the declared major, never a pre-release or the next major", async () => {
     const doc = {
       versions: {
@@ -463,5 +501,189 @@ describe("Electron: one check, and a binary that is never replaced by nothing", 
     const named = lines.filter((line) => line.includes("newest"));
     expect(named).toHaveLength(1);
     expect(named[0]).toContain("v45.7.0");
+  });
+});
+
+describe("the newest is never a release candidate", () => {
+  const API = "https://api.github.com/repos/git-for-windows/git/releases/latest";
+  const ATOM = "https://github.com/git-for-windows/git/releases.atom";
+  const entry = (tag: string) =>
+    `<entry><id>tag:github.com,2008:Repository/1/${tag}</id><link rel="alternate" type="text/html" href="https://github.com/git-for-windows/git/releases/tag/${tag}"/></entry>`;
+  const feed = (...tags: string[]) => `<feed>${tags.map(entry).join("")}</feed>`;
+  const down = async () => {
+    throw Object.assign(new Error("HTTP 503"), { status: 503 });
+  };
+  const opts = (extra = {}) => ({ root: dir, pc: "", ...extra });
+
+  it("the atom feed lists an rc first: the answer is the stable tag below it", async () => {
+    const text = async (url: string) => {
+      if (url === ATOM) return feed("v2.98.0-rc1.windows.1", "v2.56.1.windows.2");
+      throw new Error(`unexpected ${url}`);
+    };
+    const found = await newest.resolveNewest("git", {}, { json: down, text });
+    expect(found.version).toBe("2.56.1.windows.2");
+    for (const word of ["rc", "alpha", "beta", "preview", "nightly"])
+      expect(found.version).not.toContain(word);
+  });
+
+  it("an installed 2.56.1.windows.2 is reused when the only feed entry is an rc, with a note and no update", async () => {
+    const text = async () => feed("v2.98.0-rc1.windows.1");
+    const answer = await newest.check(
+      "git",
+      opts({ installed: "git version 2.56.1.windows.2", runId: "r1" }),
+      { json: down, text },
+    );
+    expect(answer.action).toBe("reuse");
+    expect(answer.newest).not.toContain("rc");
+    expect(answer.note).toContain("could not be read");
+  });
+
+  it("GitHub's own Latest tag replaces the feed answer when it can be read", async () => {
+    const text = async () => feed("v2.99.0.windows.1", "v2.56.1.windows.2");
+    const asked: string[] = [];
+    const found = await newest.resolveNewest(
+      "git",
+      {},
+      {
+        json: down,
+        text,
+        latestTag: async (repo: string) => {
+          asked.push(repo);
+          return "v2.56.1.windows.2";
+        },
+      },
+    );
+    expect(asked).toEqual(["git-for-windows/git"]);
+    expect(found.version).toBe("2.56.1.windows.2");
+  });
+
+  it("when the Latest read fails the feed's stable tag is kept, and a pre-release tag is never kept", async () => {
+    const latestTag = async () => {
+      throw new Error("github.com timed out");
+    };
+    const stable = await newest.resolveNewest(
+      "git",
+      {},
+      { json: down, text: async () => feed("v2.56.1.windows.2"), latestTag },
+    );
+    expect(stable.version).toBe("2.56.1.windows.2");
+    await expect(
+      newest.resolveNewest(
+        "git",
+        {},
+        { json: down, text: async () => feed("v2.98.0-rc1.windows.1"), latestTag },
+      ),
+    ).rejects.toThrow();
+  });
+
+  it("a ledger that already holds an rc newest is re-asked and heals", async () => {
+    ledger.setItem(
+      "tool:Git",
+      {
+        state: "planned",
+        stage: "toolchain",
+        kind: "tool",
+        version: "2.56.1.windows.2",
+        action: "update",
+        newest: "2.98.0-rc1.windows.1",
+        checkedAt: "2026-12-06T10:00:00.000Z",
+        runId: "r1",
+      },
+      { root: dir, pc: "", now: Date.parse("2026-12-06T10:00:00Z") },
+    );
+    const answer = await newest.check(
+      "git",
+      opts({
+        installed: "2.56.1.windows.2",
+        runId: "r1",
+        now: Date.parse("2026-12-06T11:00:00Z"),
+      }),
+      { json: async (url: string) => (url === API ? { tag_name: "v2.56.1.windows.2" } : down()) },
+    );
+    expect(answer).toMatchObject({ action: "reuse", newest: "2.56.1.windows.2", cached: false });
+    expect(ledger.readLedger({ root: dir, pc: "" }).items["tool:Git"].newest).toBe(
+      "2.56.1.windows.2",
+    );
+  });
+
+  it("the last recorded newest is not used when it is a pre-release", async () => {
+    ledger.setItem(
+      "tool:Git",
+      {
+        state: "planned",
+        stage: "toolchain",
+        kind: "tool",
+        version: "2.56.1.windows.2",
+        action: "update",
+        newest: "2.98.0-rc1.windows.1",
+        checkedAt: "2026-12-06T10:00:00.000Z",
+        runId: "r0",
+      },
+      { root: dir, pc: "", now: Date.parse("2026-12-06T10:00:00Z") },
+    );
+    const answer = await newest.check(
+      "git",
+      opts({ installed: "2.56.1.windows.2", runId: "r2", fresh: true }),
+      { json: down },
+    );
+    expect(answer.action).toBe("reuse");
+    expect(answer.newest).toBe("");
+  });
+
+  it("parseVersion flags the dot form of a pre-release, and keeps real build numbers stable", () => {
+    for (const bad of [
+      "2.98.0.rc2.windows.1",
+      "2.98.0.rc1",
+      "v2.98.0.beta.1",
+      "2.98.0.alpha3",
+      "7.2.0.preview.3",
+      "2.98.0.nightly",
+      "2.98.0.dev1",
+      "2.98.0-dev",
+      "2.98.0-snapshot",
+      "2.98.0-rc1.windows.1",
+    ])
+      expect(newest.parseVersion(bad)?.pre, bad).toBe(true);
+    for (const good of ["7.1.1-39", "5.5.3.20260724", "2.56.1.windows.2", "7.6.10", "14.44.35211"])
+      expect(newest.parseVersion(good)?.pre, good).toBe(false);
+    expect(
+      newest.decide({ installed: "2.56.1.windows.2", newest: "2.98.0.rc2.windows.1" }),
+    ).toMatchObject({
+      action: "reuse",
+    });
+    expect(newest.compareVersions("2.98.0.rc1", "2.98.0")).toBe(-1);
+  });
+
+  it("a ledger newest in the dot form is healed too", async () => {
+    ledger.setItem(
+      "tool:Git",
+      {
+        state: "planned",
+        stage: "toolchain",
+        kind: "tool",
+        version: "2.56.1.windows.2",
+        action: "update",
+        newest: "2.98.0.rc2.windows.1",
+        checkedAt: "2026-12-06T10:00:00.000Z",
+        runId: "r1",
+      },
+      { root: dir, pc: "", now: Date.parse("2026-12-06T10:00:00Z") },
+    );
+    const answer = await newest.check(
+      "git",
+      opts({ installed: "2.56.1.windows.2", runId: "r1", now: Date.parse("2026-12-06T11:00:00Z") }),
+      { json: async (url: string) => (url === API ? { tag_name: "v2.56.1.windows.2" } : down()) },
+    );
+    expect(answer).toMatchObject({ action: "reuse", newest: "2.56.1.windows.2", cached: false });
+  });
+
+  it("decide never updates to a pre-release newest, and still orders an rc below its release", () => {
+    const got = newest.decide({ installed: "2.56.1.windows.2", newest: "2.98.0-rc1.windows.1" });
+    expect(got.action).toBe("reuse");
+    expect(got.note).toMatch(/pre-release/);
+    expect(
+      newest.decide({ installed: "2.56.1.windows.2", newest: "2.57.0.windows.1" }).action,
+    ).toBe("update");
+    expect(newest.compareVersions("2.98.0-rc1.windows.1", "2.98.0")).toBe(-1);
   });
 });

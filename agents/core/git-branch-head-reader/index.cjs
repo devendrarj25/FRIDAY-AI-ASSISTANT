@@ -117,6 +117,7 @@ function plan(input = {}) {
     sha = execFileSync("git", ["-C", folder, "rev-parse", "--short", "HEAD"], {
       encoding: "utf8",
       timeout: 10000,
+      windowsHide: true,
     }).trim();
   } catch {
     sha = "";

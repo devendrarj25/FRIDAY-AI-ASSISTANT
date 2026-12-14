@@ -21,12 +21,23 @@
  *      accepts for one release asset.
  *
  *   node scripts/verify-published-release.cjs --dir <downloaded assets> --version 1.2.3.4
+ *   node scripts/verify-published-release.cjs --tag v1.2.3.4 --version 1.2.3.4 \
+ *     [--dir <where to download>] [--retries 4] [--wait 30] [--attest]
  *
- * Exit code 1 lists every problem. Nothing is written and nothing is published.
+ * With --tag the script downloads the release itself (a fresh upload can lag the
+ * CDN for a moment, so it tries up to --retries times, waiting --wait seconds
+ * between tries); FRIDAY Release and FRIDAY Test Build both read back through it.
+ * --attest then checks GitHub's signed attestation of the release and of every
+ * downloaded asset (gh release verify, gh release verify-asset) when the release
+ * is immutable, and only prints a notice when it is not.
+ *
+ * Exit code 1 lists every problem. Nothing is published.
  */
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { spawnSync } = require("node:child_process");
 
 const bundleLib = require("../electron/build-bundle.cjs");
 
@@ -237,7 +248,95 @@ function verifyPublishedRelease({ dir, version, maxBytes = MAX_ASSET_BYTES }) {
   return { problems, notes };
 }
 
-module.exports = { verifyPublishedRelease, parseLatest, MAX_ASSET_BYTES };
+/** Runs a command and returns { status, stdout, stderr }; injected in tests. */
+function runCommand(command, args) {
+  const r = spawnSync(command, args, { encoding: "utf8" });
+  return {
+    status: r.status === null ? 1 : r.status,
+    stdout: r.stdout || "",
+    stderr: r.stderr || "",
+  };
+}
+
+function sleepSeconds(seconds) {
+  if (seconds > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, seconds * 1000);
+}
+
+/**
+ * Downloads release <tag> into a fresh folder and checks it, up to <retries> times with <wait> seconds between
+ * tries (none after the last). Returns { ok, attempts, notes, problems } of the last try.
+ */
+function readBack({
+  tag,
+  version,
+  dir,
+  retries = 4,
+  wait = 30,
+  run = runCommand,
+  sleep = sleepSeconds,
+  log = (line) => console.log(line),
+}) {
+  let last = { notes: [], problems: ["the release could not be downloaded"] };
+  for (let attempt = 1; attempt <= retries; attempt += 1) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(dir, { recursive: true });
+    const download = run("gh", ["release", "download", tag, "--dir", dir]);
+    if (download.status === 0) {
+      last = verifyPublishedRelease({ dir, version });
+      if (last.problems.length === 0) return { ok: true, attempts: attempt, ...last };
+    } else {
+      last = {
+        notes: [],
+        problems: [`downloading ${tag} failed: ${String(download.stderr).trim()}`],
+      };
+    }
+    log(`[FRIDAY] published ${tag} not verified yet (attempt ${attempt} of ${retries})`);
+    if (attempt < retries) sleep(wait);
+  }
+  return { ok: false, attempts: retries, ...last };
+}
+
+/**
+ * When the release is immutable, GitHub signs it: gh release verify checks the release attestation and
+ * gh release verify-asset checks each downloaded file against it. A release that is not immutable (the owner
+ * setting is off today) only gets a notice. A flag that cannot be read fails closed.
+ */
+function attestRelease({ tag, dir, repo, run = runCommand, log = (line) => console.log(line) }) {
+  const flag = run("gh", ["api", `repos/${repo}/releases/tags/${tag}`, "--jq", ".immutable"]);
+  if (flag.status !== 0) {
+    return {
+      checked: false,
+      problems: [`the immutable flag of ${tag} could not be read: ${String(flag.stderr).trim()}`],
+    };
+  }
+  if (String(flag.stdout).trim() !== "true") {
+    log(
+      `::notice::${tag} is not immutable (GitHub's immutable releases are off), so there is no release attestation to verify.`,
+    );
+    return { checked: false, problems: [] };
+  }
+  const problems = [];
+  if (run("gh", ["release", "verify", tag]).status !== 0) {
+    problems.push(`gh release verify ${tag} failed: the release attestation does not check out.`);
+  }
+  for (const name of fs.readdirSync(dir).sort()) {
+    const file = path.join(dir, name);
+    if (!fs.statSync(file).isFile()) continue;
+    if (run("gh", ["release", "verify-asset", tag, file]).status !== 0) {
+      problems.push(
+        `${name} does not match the attestation of ${tag} (gh release verify-asset failed).`,
+      );
+    }
+  }
+  if (!problems.length) {
+    log(
+      `[FRIDAY] ok       Published release: ${tag} and its assets match GitHub's immutable-release attestation`,
+    );
+  }
+  return { checked: true, problems };
+}
+
+module.exports = { verifyPublishedRelease, parseLatest, MAX_ASSET_BYTES, readBack, attestRelease };
 
 if (require.main === module) {
   const args = process.argv.slice(2);
@@ -245,14 +344,45 @@ if (require.main === module) {
     const i = args.indexOf(`--${name}`);
     return i >= 0 ? args[i + 1] : "";
   };
-  const dir = path.resolve(flag("dir") || "");
   const version = String(flag("version") || "").replace(/^v/i, "");
-  if (!flag("dir") || !version || !fs.existsSync(dir)) {
-    console.error("[FRIDAY] usage: verify-published-release.cjs --dir <assets> --version <v>");
-    process.exit(2);
+  const tag = String(flag("tag") || "");
+  let dir = path.resolve(flag("dir") || "");
+  let result;
+  if (tag) {
+    if (!version) {
+      console.error(
+        "[FRIDAY] usage: verify-published-release.cjs --tag <tag> --version <v> [--dir <d>] [--retries 4] [--wait 30] [--attest]",
+      );
+      process.exit(2);
+    }
+    if (!flag("dir")) {
+      dir = path.join(process.env.RUNNER_TEMP || os.tmpdir(), `friday-published-${process.pid}`);
+    }
+    const whole = (name, fallback) =>
+      /^\d+$/.test(String(flag(name))) ? Number(flag(name)) : fallback;
+    result = readBack({
+      tag,
+      version,
+      dir,
+      retries: Math.max(1, whole("retries", 4)),
+      wait: whole("wait", 30),
+    });
+    if (result.ok && args.includes("--attest")) {
+      const repo = process.env.GITHUB_REPOSITORY || "";
+      const attested = repo
+        ? attestRelease({ tag, dir, repo })
+        : { problems: ["GITHUB_REPOSITORY is not set, so the attestation cannot be checked."] };
+      result = { ...result, problems: attested.problems, ok: attested.problems.length === 0 };
+    }
+  } else {
+    if (!flag("dir") || !version || !fs.existsSync(dir)) {
+      console.error("[FRIDAY] usage: verify-published-release.cjs --dir <assets> --version <v>");
+      process.exit(2);
+    }
+    result = verifyPublishedRelease({ dir, version });
   }
-  const { problems, notes } = verifyPublishedRelease({ dir, version });
-  for (const note of notes) console.log(`[FRIDAY] ok       Published release: ${note}`);
+  const { problems, notes } = result;
+  for (const note of notes || []) console.log(`[FRIDAY] ok       Published release: ${note}`);
   for (const problem of problems) console.error(`[FRIDAY] RELEASE  ${problem}`);
   if (problems.length) {
     console.error(

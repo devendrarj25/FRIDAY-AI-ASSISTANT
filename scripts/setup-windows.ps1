@@ -209,7 +209,6 @@ function Write-Stage([int]$Number, [string]$Name) {
   $live = Test-LiveConsole
   $percent = [int][math]::Round(100 * $Number / $script:StageTotal)
   $head = '[FRIDAY] Step {0} of {1} ' -f $Number, $script:StageTotal
-  $tail = if ($live) { ' {0,3}%  {1}' -f $percent, $Name } else { '] {0}%  {1}' -f $percent, $Name }
   # Every step bar is 24 cells when the words in front of it fit; the length of the step's name never shortens it (a long name wraps).
   $words = if ($live) { ' {0,3}%  ' -f $percent } else { '] {0}%  ' -f $percent }
   $cells = [math]::Min(24, (Get-LineWidth) - $head.Length - $words.Length - $(if ($live) { 0 } else { 1 }))
@@ -219,6 +218,17 @@ function Write-Stage([int]$Number, [string]$Name) {
     return
   }
   $lit = [int][math]::Round($cells * $Number / $script:StageTotal)
+  # The name goes after the bar and wraps under the head when it does not fit the line (the head line is never wider than the console);
+  # a first word that does not fit leaves the name for the lines below.
+  $front = $head + $(if ($live) { '' } else { '[' }) + ('#' * $cells) + $words
+  $rows = @(Format-Wrapped $front $Name (Get-LineWidth) $head.Length)
+  if ($rows[0].Length -le (Get-LineWidth)) {
+    $first = $rows[0].Substring($front.Length)
+    $more = @($rows | Select-Object -Skip 1)
+  } else {
+    $first = ''
+    $more = @(Format-Wrapped (' ' * $head.Length) $Name (Get-LineWidth))
+  }
   if ($live) {
     # A small rectangle (U+25AC): thicker than a line, far thinner than a full block, which merged two bars into one slab.
     $block = [string][char]0x25AC
@@ -226,10 +236,11 @@ function Write-Stage([int]$Number, [string]$Name) {
     Write-Host ($block * $lit) -NoNewline -ForegroundColor Green
     Write-Host ($block * ($cells - $lit)) -NoNewline -ForegroundColor DarkGray
     Write-Host (' {0,3}%  ' -f $percent) -NoNewline -ForegroundColor White
-    Write-Host $Name -ForegroundColor Cyan
+    Write-Host $first -ForegroundColor Cyan
   } else {
-    Write-Host ($head + '[' + ('#' * $lit) + ('-' * ($cells - $lit)) + $tail)
+    Write-Host ($head + '[' + ('#' * $lit) + ('-' * ($cells - $lit)) + $words + $first)
   }
+  foreach ($line in $more) { Write-Host $line -ForegroundColor Cyan }
 }
 
 function Write-MethodFailure([string]$Label, [string]$Reason) {
@@ -578,7 +589,8 @@ function Test-StageFresh([string]$Name, [string[]]$NeedFolders = @(), [switch]$P
 }
 
 # The PC preflight: a quick look before Step 1 of 11 (it is not a numbered step; Node.js and npm are made ready right after it). A Windows too old for FRIDAY or its Node.js line stops
-# here; the rest is a yellow notice (a stop only with FRIDAY_SETUP_STRICT=1, and only for a nearly full disk).
+# here, and so does a drive with less than the stop line free (FRIDAY_SETUP_ALLOW_LOW_DISK=1 turns that stop back into a notice);
+# the rest is a yellow notice (a stop only with FRIDAY_SETUP_STRICT=1).
 # The two disk lines (stop below the first, notice below the second) live in config\setup-thresholds.json, the file the
 # Doctor's disk row reads too; 8 and 25 GB are what this reads when that file cannot be.
 function Get-DiskThresholds {
@@ -716,9 +728,15 @@ function Test-PcPreflight([hashtable]$Facts = $null) {
   $line = Get-DiskThresholds
   $level = Get-DiskLevel $free
   if ($level -eq 'stop') {
-    Stop-OrNotice "Only $free GB is free on the drive of $($Facts.Root). The smallest setup (the toolchain, the Python environment and the EXE) needs about $($line.Stop) GB." 'Free space or move FRIDAY to a bigger drive, then run npm run setup again.' (Get-NoticeId 'low disk') 'Low disk space'
+    # Below the stop line nothing useful fits (the toolchain, the Python environment and the EXE come before any model), so setup
+    # ends here, before it downloads anything. FRIDAY_SETUP_ALLOW_LOW_DISK=1 is the owner's override and keeps the notice path.
+    if ("$env:FRIDAY_SETUP_ALLOW_LOW_DISK".Trim() -eq '1') {
+      Stop-OrNotice "Only $free GB is free on the drive of $($Facts.Root). The smallest setup (the toolchain, the Python environment and the EXE) needs about $($line.Stop) GB." 'Free space or move FRIDAY to a bigger drive, then run npm run setup again.' (Get-NoticeId 'low disk') 'Low disk space'
+    } else {
+      throw "Only $free GB is free on the drive of $($Facts.Root). Setup needs at least $($line.Stop) GB of free space there (the toolchain, the Python environment and the EXE, before the models). Free space, or move FRIDAY to a bigger drive or set FRIDAY_ROOT there, then run npm run setup again."
+    }
   } elseif ($level -eq 'low') {
-    Write-Notice "Only $free GB is free on the drive of $($Facts.Root); setup fits its downloads to the free space and the plan lists what it leaves out." 'Free some space to get the full plan.' (Get-NoticeId 'low disk') 'Low disk space'
+    Write-Notice "Only $free GB is free on the drive of $($Facts.Root); setup fits its downloads to the free space, and what does not fit waits for FRIDAY > Install Manager / Models." 'Free some space to get the full plan.' (Get-NoticeId 'low disk') 'Low disk space'
   } elseif ($level -eq 'ok') {
     Clear-Notice (Get-NoticeId 'low disk')
   }
@@ -1221,17 +1239,61 @@ function Invoke-OfficialDownload([string]$Url, [string]$FileName, [string[]]$Mir
 # the vendor published beside it ($ChecksumVerified). A corrupt or altered file (HashMismatch) is deleted; anything else is
 # deleted and refused, so the next method runs. The Tesseract installer is found and checked by the pin resolver
 # (Install-ResolvedTesseract) and is checked here once more before it runs.
+# The names a signing certificate carries: its simple name and the CN and O of its subject.
+function Get-SignerNames($Certificate) {
+  $names = New-Object System.Collections.Generic.List[string]
+  if (-not $Certificate) { return @() }
+  try { $names.Add("$($Certificate.GetNameInfo('SimpleName', $false))") } catch { }
+  foreach ($part in [regex]::Matches("$($Certificate.Subject)", '(?:^|,\s*)(?:CN|O)=("(?:[^"]|"")*"|[^,]*)')) {
+    $value = $part.Groups[1].Value.Trim()
+    if ($value.Length -ge 2 -and $value.StartsWith('"') -and $value.EndsWith('"')) { $value = $value.Substring(1, $value.Length - 2).Replace('""', '"') }
+    $names.Add($value)
+  }
+  return @($names)
+}
+
+# The signer name of the UB-Mannheim installers, as the certificate spells it (a-umlaut in Universitaet): built from its code point
+# so this file stays 7-bit ASCII. The transliteration is not accepted.
+$script:PublisherMannheim = ('Universit' + [char]0x00E4 + 't Mannheim')
+
+# The whole name of the expected publisher equals a name of the certificate (Unicode NFC, any case): never a part of a name.
+function Test-PublisherIsSigner([string[]]$Names, [string]$Publisher) {
+  $want = "$Publisher".Normalize([Text.NormalizationForm]::FormC).Trim().ToLowerInvariant()
+  if (-not $want) { return $false }
+  foreach ($name in $Names) {
+    if ("$name".Normalize([Text.NormalizationForm]::FormC).Trim().ToLowerInvariant() -eq $want) { return $true }
+  }
+  return $false
+}
+
 function Assert-InstallerSignature([string]$File, [string[]]$Publishers = @(), [bool]$ChecksumVerified = $false) {
   $name = Split-Path -Leaf $File
   $extension = [IO.Path]::GetExtension($File).ToLowerInvariant()
   if ($extension -ne '.exe' -and $extension -ne '.msi') { return }
+  # Hashed before the signature is read; Install-Package compares it again just before the installer starts.
+  $script:CheckedInstallerHash = (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash
   $status = 'Unknown'
   $subject = ''
+  $signerNames = @()
   if (Get-Command Get-AuthenticodeSignature -ErrorAction SilentlyContinue) {
     try {
       $signature = Get-AuthenticodeSignature -LiteralPath $File
       $status = "$($signature.Status)"
-      if ($signature.SignerCertificate) { $subject = $signature.SignerCertificate.GetNameInfo('SimpleName', $false) }
+      # UnknownError = the certificate revocation or chain could not be checked (usually the network): asked again, up to 3 times 5 s apart.
+      $signatureTries = 0
+      while ($status -eq 'UnknownError' -and $signatureTries -lt 3) {
+        $signatureTries++
+        Write-Step "signature of $name could not be checked ($($signature.StatusMessage))"
+        Write-Step "asking again in 5 s (try $signatureTries of 3)"
+        Start-Sleep -Seconds 5
+        $signature = Get-AuthenticodeSignature -LiteralPath $File
+        $status = "$($signature.Status)"
+      }
+      if ($status -ne 'Valid' -and $signature.StatusMessage) { Write-Step "signature status $status`: $($signature.StatusMessage)" }
+      if ($signature.SignerCertificate) {
+        $subject = $signature.SignerCertificate.GetNameInfo('SimpleName', $false)
+        $signerNames = Get-SignerNames $signature.SignerCertificate
+      }
     } catch { $status = 'Unknown' }
   }
   if ($status -eq 'HashMismatch') {
@@ -1241,7 +1303,7 @@ function Assert-InstallerSignature([string]$File, [string[]]$Publishers = @(), [
   }
   if ($status -eq 'Valid') {
     foreach ($publisher in $Publishers) {
-      if ($publisher -and $subject -like "*$publisher*") {
+      if ($publisher -and (Test-PublisherIsSigner $signerNames $publisher)) {
         Write-DownloadRow $(if ($ChecksumVerified) { 'sha256' } else { 'signature' }) $subject
         return
       }
@@ -1250,6 +1312,11 @@ function Assert-InstallerSignature([string]$File, [string[]]$Publishers = @(), [
   if ($ChecksumVerified) {
     Write-DownloadRow 'sha256' "signature $status, signer '$subject'"
     return
+  }
+  if ($status -eq 'UnknownError') {
+    Clear-PendingDownload
+    Remove-Item -LiteralPath $File -Force -ErrorAction SilentlyContinue
+    throw 'the signature could not be verified (certificate revocation or chain could not be checked, usually the network); the installer was not run'
   }
   Clear-PendingDownload
   Remove-Item -LiteralPath $File -Force -ErrorAction SilentlyContinue
@@ -1403,6 +1470,25 @@ function Write-ElevationNote([string]$What) {
   $script:ElevationAnnounced = $true
   Write-Step "$What may ask for permission (UAC): choose Yes or run as administrator"
 }
+# A permission prompt (UAC) the owner answered No to, for one tool: one line, and no second prompt for the same tool in this
+# run. winget answers 0x8A15010C (-1978334964) for a cancelled install, msiexec 1602 or 1223, and Start-Process -Verb RunAs
+# throws "The operation was canceled by the user." The tool is the label of the Ensure-* call that is running.
+$script:CurrentTool = ''
+$script:UacDeclinedTools = @{}
+function Test-UacDeclined([string]$Reason, [long]$Code = 0) {
+  if ($Code -eq -1978334964 -or $Code -eq 1223) { return $true }
+  return [bool]("$Reason" -match '(?i)canceled by the user|cancelled by the user')
+}
+function Get-UacToolName([string]$Fallback) {
+  if ("$script:CurrentTool") { return "$script:CurrentTool" }
+  return "$Fallback"
+}
+function Set-UacDeclined([string]$Tool) { $script:UacDeclinedTools["$Tool"] = $true }
+function Assert-UacNotDeclined([string]$Tool) {
+  if ($script:UacDeclinedTools.ContainsKey("$Tool")) {
+    throw "permission (UAC) was declined for $Tool; run setup again and answer Yes, or install it by hand"
+  }
+}
 # True when starting a program failed because it must run elevated (Win32 error 740, "The requested operation requires elevation").
 function Test-ElevationRequired($ErrorRecord) {
   $exception = $ErrorRecord.Exception
@@ -1413,17 +1499,30 @@ function Test-ElevationRequired($ErrorRecord) {
   return [bool]("$($ErrorRecord.Exception.Message)" -match 'requires elevation')
 }
 function Start-InstallerProcess([string]$FilePath, [string[]]$Arguments, [bool]$Elevate = $false) {
+  $tool = Get-UacToolName (Split-Path -Leaf $FilePath)
   if ($Elevate -and -not (Test-Administrator)) {
+    Assert-UacNotDeclined $tool
     Write-ElevationNote (Split-Path -Leaf $FilePath)
-    return (Start-Process $FilePath -ArgumentList $Arguments -Verb RunAs -PassThru)
+    try {
+      return (Start-Process $FilePath -ArgumentList $Arguments -Verb RunAs -PassThru)
+    } catch {
+      if (Test-UacDeclined $_.Exception.Message) { Set-UacDeclined $tool; Assert-UacNotDeclined $tool }
+      throw
+    }
   }
   try {
     return (Start-Process $FilePath -ArgumentList $Arguments -PassThru)
   } catch {
     if (-not (Test-ElevationRequired $_)) { throw }
     # Error 740: the installer asked for elevation. It is started again through the permission prompt.
+    Assert-UacNotDeclined $tool
     Write-ElevationNote (Split-Path -Leaf $FilePath)
-    return (Start-Process $FilePath -ArgumentList $Arguments -Verb RunAs -PassThru)
+    try {
+      return (Start-Process $FilePath -ArgumentList $Arguments -Verb RunAs -PassThru)
+    } catch {
+      if (Test-UacDeclined $_.Exception.Message) { Set-UacDeclined $tool; Assert-UacNotDeclined $tool }
+      throw
+    }
   }
 }
 
@@ -1433,6 +1532,12 @@ function Install-Package([string]$File, [string[]]$SilentArgs, [string[]]$Publis
   Assert-InstallerSignature $File $Publishers $ChecksumVerified
   Write-Step "installing $leaf silently (a minute or two; a prompt may appear)"
   $installStarted = Get-Date
+  # The bytes that were checked are the bytes that run: Assert-InstallerSignature hashed the file before it asked for the signature.
+  if (-not $script:CheckedInstallerHash -or (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash -ne $script:CheckedInstallerHash) {
+    Clear-PendingDownload
+    Remove-Item -LiteralPath $File -Force -ErrorAction SilentlyContinue
+    throw "$leaf changed after it was checked; it was deleted and not run"
+  }
   if ($extension -eq '.msi') {
     $arguments = @('/i', "`"$File`"") + $SilentArgs
     # A per-machine MSI needs elevation and /qn shows no prompt: a window that is not elevated asks through UAC.
@@ -1456,6 +1561,11 @@ function Install-Package([string]$File, [string[]]$SilentArgs, [string[]]$Publis
   if ($accepted) { Write-DoneRow $installRow } else { Write-Step $installRow }
   if ($exitKind -eq 'restart') { Set-RestartWanted (Split-Path -Leaf $File) $process.ExitCode }
   if (-not $accepted) {
+    # Inno Setup (Git for Windows) answers 2 when the install was cancelled and 5 when a program still holds a file and the close was refused.
+    $innoLog = @($SilentArgs | Where-Object { "$_" -like '/LOG=*' } | Select-Object -First 1)
+    if ($innoLog -and ($process.ExitCode -eq 2 -or $process.ExitCode -eq 5)) {
+      throw "installer exited with code $($process.ExitCode): cancelled or refused: a program still uses Git, close terminals, VS Code, Git Bash and run again (log: $("$($innoLog[0])".Substring(5).Trim([char]34)))"
+    }
     throw "installer exited with code $($process.ExitCode)"
   }
   # The installer ran and was accepted: its file has done its job and does not stay in temporary\downloads.
@@ -1586,6 +1696,7 @@ function Install-WingetPackage([string]$PackageId, [string]$Version = '') {
   if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) {
     if (-not (Repair-Winget)) { throw 'winget (App Installer) is not available on this PC' }
   }
+  Assert-UacNotDeclined (Get-UacToolName $PackageId)
   Write-Step "winget install $PackageId"
   Write-ElevationNote 'A winget installer'
   $wingetStarted = Get-Date
@@ -1595,6 +1706,10 @@ function Install-WingetPackage([string]$PackageId, [string]$Version = '') {
   Invoke-WingetQuiet $installArgs "winget install $PackageId"
   $code = $LASTEXITCODE
   $exitKind = Get-InstallerExitKind $code
+  if (Test-UacDeclined '' $code) {
+    Set-UacDeclined (Get-UacToolName $PackageId)
+    Assert-UacNotDeclined (Get-UacToolName $PackageId)
+  }
   # An update (Ensure-Tool asked for a newer version than the installed one): 0x8A15002B (no applicable update) and 0x8A150061
   # (already installed) both say winget has nothing newer. That is no install result: the next official method runs at once.
   if ($script:ToolMustImprove -and ($code -eq -1978335189 -or $code -eq -1978335135)) {
@@ -1862,6 +1977,30 @@ $script:GitHubApiLimited = $false
 # ToolUpdateSeries = the series (3.14) of that copy, the only series a Python update may use.
 $script:ToolMustImprove = $false
 $script:ToolUpdateSeries = ''
+# The version of the copy an update starts from (set with ToolMustImprove): a release that is not newer than it is never downloaded.
+$script:ToolInstalledVersion = ''
+# Set when GitHub did not answer (a timeout, a closed connection, DNS): until then every lookup fails at once instead of waiting again.
+$script:GitHubDownUntil = [datetime]::MinValue
+$script:InstallerToolsOpen = $false
+
+# True for a failure that says only "the network did not answer" (never a 403, 429 or 404, never an installer or signature failure).
+function Test-NetworkReason([string]$Message) {
+  if (-not $Message) { return $false }
+  # A refusal of the installer itself (signature, publisher, hash) is never a network failure, whatever words it carries.
+  if ($Message -match 'installer was not run|signature|publisher|SHA-256|hash|was deleted and not run|exited with code') { return $false }
+  if ($Message -match 'GitHub did not answer a moment ago') { return $true }
+  if ($Message -match '\b(403|404|429)\b|HTTP (403|404|429)|rate limit|API limit') { return $false }
+  return [bool]($Message -match 'timed out|timeout|connection was closed|connection.{0,20}forcibly closed|underlying connection|ECONNRESET|could not be resolved|name resolution|No such host is known|unable to connect|Unable to connect')
+}
+
+# An update downloads nothing when the newest stable release is not newer than the copy that is installed.
+function Assert-ReleaseNewer([string]$ReleaseVersion) {
+  if (-not $script:ToolMustImprove -or -not $script:ToolInstalledVersion -or -not $ReleaseVersion) { return }
+  $order = Compare-ToolVersion $ReleaseVersion $script:ToolInstalledVersion
+  if ($null -ne $order -and $order -le 0) {
+    throw "the newest stable release $ReleaseVersion is not newer than the installed $($script:ToolInstalledVersion); nothing to download"
+  }
+}
 
 # The newest release of a public repository read from github.com instead of the API: the 'latest' redirect names the tag, and
 # the release's file list (expanded_assets, up to 4 pages) names each file and, where the page shows it, its SHA-256. The
@@ -1904,6 +2043,7 @@ function Get-GitHubLatestReleaseFromPages([string]$Repository) {
 }
 
 function Get-GitHubLatestRelease([string]$Repository) {
+  if ((Get-Date) -lt $script:GitHubDownUntil) { throw 'GitHub did not answer a moment ago' }
   $failure = $null
   $status = 0
   if (-not $script:GitHubApiLimited) {
@@ -1930,7 +2070,10 @@ function Get-GitHubLatestRelease([string]$Repository) {
       $why = "the API limit was reached (HTTP $status$resetAt)"
     }
   }
-  throw "GitHub release lookup for $Repository failed: $why, and github.com answered: $($pages.Exception.Message)"
+  $lookupFailure = "GitHub release lookup for $Repository failed: $why, and github.com answered: $($pages.Exception.Message)"
+  # A network-class failure is remembered for two minutes: the next lookup of this run fails at once instead of waiting again.
+  if ($status -ne 403 -and $status -ne 429 -and $status -ne 404 -and (Test-NetworkReason $lookupFailure)) { $script:GitHubDownUntil = (Get-Date).AddSeconds(120) }
+  throw $lookupFailure
 }
 
 # A checksum a vendor publishes at a URL (a '.sha256' sidecar or a checksum page) is read over TLS and compared with
@@ -2008,6 +2151,7 @@ function Install-FromGitHubRelease([string]$Repository, [string]$AssetPattern, [
   $release = Get-GitHubLatestRelease $Repository
   $asset = $release.assets | Where-Object { $_.name -like $AssetPattern } | Select-Object -First 1
   if (-not $asset) { throw "no official asset matching $AssetPattern in $Repository" }
+  Assert-ReleaseNewer "$($release.tag_name)"
   $mirrors = @()
   if ($MirrorTemplate -and $MirrorTemplate.StartsWith('https://') -and $MirrorTemplate.Contains('{asset}') -and "$($release.tag_name)" -match '^[A-Za-z0-9._+-]+$' -and $asset.name -match '^[A-Za-z0-9._+-]+$') {
     $mirrors = @($MirrorTemplate.Replace('{tag}', "$($release.tag_name)").Replace('{asset}', "$($asset.name)"))
@@ -2083,10 +2227,11 @@ function Save-DataRow([string]$Row, $Found, [string]$Target) {
 # Install-Package checks the signature once more before the file runs. The version is recorded after the install.
 function Install-ResolvedTesseract {
   $found = Resolve-DataRow 'Tesseract OCR'
+  Assert-ReleaseNewer "$($found.version)"
   $name = Split-Path -Leaf ([uri]"$($found.url)").AbsolutePath
   if (-not $name -or $name -match '[\\/:]' -or $name -match '\.\.') { throw "refusing to download to the file name '$($name -replace '[^\x20-\x7e]', '?')'" }
   $file = Receive-DataRow 'Tesseract OCR' $name
-  Install-Package $file @('/S') @('Mannheim')
+  Install-Package $file @('/S') @($script:PublisherMannheim)
   # The record checks that the SHA-256 is the hash of the file at --path: the installer file and its own hash go together
   # (the installed tesseract.exe is another file with another hash).
   Save-DataRow 'Tesseract OCR' $found $file
@@ -2203,15 +2348,81 @@ function Test-FolderWritable([string]$Folder) {
   } catch { return $false }
 }
 
+# True when the folder is one FRIDAY made and owns: inside its per-user folder (%LOCALAPPDATA%\FRIDAY) or its data root.
+# Both sides are resolved with GetFullPath first, so '..' cannot lead out of FRIDAY's folder while still starting with it.
+function Test-FridayOwnedFolder([string]$Folder) {
+  if (-not "$Folder".Trim()) { return $false }
+  try { $full = [IO.Path]::GetFullPath("$Folder".Trim()) } catch { return $false }
+  $base = $env:LOCALAPPDATA
+  if (-not $base) { $base = Join-Path $env:USERPROFILE 'AppData\Local' }
+  $owned = @((Join-Path $base 'FRIDAY'))
+  $dataRoot = Get-FridayRootPath
+  if ($dataRoot) { $owned += (Join-Path $dataRoot 'tools') }
+  foreach ($own in $owned) {
+    try { $ownFull = [IO.Path]::GetFullPath("$own") } catch { continue }
+    $prefix = $ownFull.TrimEnd('\') + '\'
+    if (($full.TrimEnd('\') + '\').StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+  }
+  return $false
+}
+
+# An older setup wrote the user variable TESSDATA_PREFIX to FRIDAY's own tessdata folder. The variable replaces every Tesseract's
+# data folder on the PC, so a folder without eng.traineddata (or one the uninstaller removes) leaves each Tesseract with no
+# language at all. It is cleared here, after the languages of that folder and of the engine's own tessdata have been merged
+# into the engine folder when it is writable (and the other way round into FRIDAY's folder, so FRIDAY's own processes, which
+# get the variable per process, still find every language). The owner's own value is never touched, and nothing is downloaded.
+function Clear-FridayTessdataPrefix([string]$Exe) {
+  try {
+    $user = [Environment]::GetEnvironmentVariable('TESSDATA_PREFIX', 'User')
+    if (-not "$user".Trim() -or -not (Test-FridayOwnedFolder $user)) { return }
+    $engine = Join-Path (Split-Path -Parent $Exe) 'tessdata'
+    $base = $env:LOCALAPPDATA
+    if (-not $base) { $base = Join-Path $env:USERPROFILE 'AppData\Local' }
+    $own = Join-Path $base 'FRIDAY\tools\tessdata'
+    if ((Test-Path -LiteralPath $engine -PathType Container) -and (Test-FolderWritable $engine)) {
+      Merge-TessdataFolder @($user) $engine
+    }
+    if (Test-Path -LiteralPath $own -PathType Container) {
+      Merge-TessdataFolder @($engine) $own
+    }
+    [Environment]::SetEnvironmentVariable('TESSDATA_PREFIX', $null, 'User')
+    if ("$env:TESSDATA_PREFIX".TrimEnd('\') -ieq "$user".TrimEnd('\')) { $env:TESSDATA_PREFIX = $null }
+    Write-Step "Old TESSDATA_PREFIX cleared (languages merged into Tesseract's own folder)"
+  } catch {
+    Write-Step "Old TESSDATA_PREFIX not cleared: $($_.Exception.Message)"
+  }
+}
+
 function Install-TesseractHindi {
   $exe = Get-TesseractExe
   if (-not $exe) { return }
+  Clear-FridayTessdataPrefix $exe
   if (Test-TesseractHindi $exe) {
     Write-Step 'Tesseract Hindi data (hin) present - detected, kept'
     $script:ToolsKept++
     Clear-Notice (Get-NoticeId 'Tesseract Hindi data')
     Install-TesseractBestData $exe
     return
+  }
+  # The engine does not list Hindi: say what it listed and which data folder it used, and look for hin.traineddata where it may be
+  # (the engine's own folder, TESSDATA_PREFIX, the per-user folder) before the file is called missing.
+  $listing = ''
+  try { $listing = ((& $exe --list-langs 2>&1 | Out-String) -split "`r?`n" | Where-Object { "$_".Trim() } | Select-Object -First 4) -join ' | ' } catch { }
+  $dataFolder = Find-TessdataFolder $exe
+  $dataWhere = if ($dataFolder) { "hin.traineddata is in $dataFolder" } else { 'no hin.traineddata in any known folder' }
+  Write-Step "Tesseract does not list Hindi (hin): --list-langs says '$listing'"
+  Write-Step "TESSDATA_PREFIX is '$env:TESSDATA_PREFIX'; $dataWhere"
+  if ($dataFolder) {
+    $priorPrefix = $env:TESSDATA_PREFIX
+    $env:TESSDATA_PREFIX = $dataFolder
+    if (Test-TesseractHindi $exe) {
+      Write-Step "Tesseract Hindi data (hin) found in $dataFolder - detected, kept"
+      Write-Step 'TESSDATA_PREFIX points there for this run'
+      $script:ToolsKept++
+      Clear-Notice (Get-NoticeId 'Tesseract Hindi data')
+      return
+    }
+    $env:TESSDATA_PREFIX = $priorPrefix
   }
   if ("$env:FRIDAY_OFFLINE".Trim() -eq '1') {
     Write-Step 'Tesseract Hindi data (hin) not fetched while offline'
@@ -2249,9 +2460,9 @@ function Install-TesseractHindi {
       $placed = Join-Path $folder 'hin.traineddata'
       $write = Get-TessdataPrefixToWrite $env:TESSDATA_PREFIX $folder
       if ($write) {
-        [Environment]::SetEnvironmentVariable('TESSDATA_PREFIX', $write, 'User')
+        # This run only: FRIDAY's own processes get the variable per process (kernel and diagram-ocr); the user variable stays unset.
         $env:TESSDATA_PREFIX = $write
-        Write-Step "Tesseract Hindi data added to $folder (TESSDATA_PREFIX set)"
+        Write-Step "Tesseract Hindi data added to $folder (your TESSDATA_PREFIX stays unset)"
       } else {
         Write-Step "Tesseract Hindi data added to $folder; TESSDATA_PREFIX kept as it is"
         Add-FollowUp "Your TESSDATA_PREFIX ($env:TESSDATA_PREFIX) cannot be written, so Hindi OCR needs hin.traineddata there: copy it from $folder, or point TESSDATA_PREFIX at $folder"
@@ -2871,7 +3082,9 @@ function Ensure-Tool(
       Write-Step "$Label $found is supported (minimum $MinimumVersion) - detected, kept"
       $script:ToolsKept++
       Clear-Notice (Get-NoticeId $Label)
-      if ($decision) {
+      if ($decision -and "$($decision.note)" -match 'could not be read') {
+        # The newest release could not be read: no update method runs and nothing is named as checked, so step 3 asks again.
+      } elseif ($decision) {
         # Read and compared: step 3 does not ask again (the ledger holds the answer).
         Set-ToolChecked $Label $false $true
       } else {
@@ -2911,9 +3124,15 @@ function Ensure-Tool(
   # another series (a Series key on the method) can never satisfy it and is not run.
   $updateSeries = if ($mustImprove -and $found -match '^(\d+\.\d+)\.') { $Matches[1] } else { '' }
   $script:ToolMustImprove = [bool]$mustImprove
+  $script:ToolInstalledVersion = if ($mustImprove) { "$found" } else { '' }
   $script:ToolUpdateSeries = if ($Item -eq 'python') { $updateSeries } else { '' }
+  # What the methods failed with: a failure that is only "the network did not answer" or "nothing newer exists" is told once below.
+  $networkFailures = 0
+  $notNewerFailures = 0
+  $otherFailures = 0
   foreach ($method in $Methods) {
     if ($updateSeries -and $method.Series -and "$($method.Series)" -ne $updateSeries) { continue }
+    $script:CurrentTool = $Label
     Write-Step "$Label - trying $($method.Label)"
     try {
       & $method.Action
@@ -2931,13 +3150,32 @@ function Ensure-Tool(
         return
       }
       $why = if ($mustImprove -and $verified -and (Test-SupportedVersion $verified $MinimumVersion)) { "the version that answers is still $verified" } else { "found '$verified', minimum $MinimumVersion" }
+      $otherFailures++
       Write-MethodFailure $method.Label "verification failed ($why)"
     } catch {
-      Write-MethodFailure $method.Label $_.Exception.Message
+      $reason = $_.Exception.Message
+      if ($mustImprove -and (Test-NetworkReason $reason)) { $networkFailures++ }
+      elseif ($mustImprove -and $reason -match 'is not newer than the installed') { $notNewerFailures++ }
+      else { $otherFailures++; Write-MethodFailure $method.Label $reason }
     }
   }
   $script:ToolMustImprove = $false
+  $script:ToolInstalledVersion = ''
   $script:ToolUpdateSeries = ''
+  if ($mustImprove -and $otherFailures -eq 0 -and ($networkFailures + $notNewerFailures) -gt 0) {
+    $script:ToolsKept++
+    Clear-Notice (Get-NoticeId $Label)
+    if ($networkFailures -eq 0) {
+      # Every method said the newest stable release is not newer than this copy: it is the newest.
+      Write-Step "$Label $found is already the newest stable release - kept"
+      Set-ToolChecked $Label $false $true
+    } else {
+      # The network did not answer: one line, no notice, and the tool is not named as checked (the next run asks again).
+      Write-Step "$Label $found - could not check for newer versions (network)"
+      Write-Step 'The installed, supported version stays; the next run asks again'
+    }
+    return
+  }
   # An update that no method could finish leaves the working copy in place: a notice, never a stop.
   if ($mustImprove) {
     Stop-OrNotice "$Label $found is installed, but the newest release $($decision.newest) could not be installed by any official method. Update it from the official source (see INSTALL.md) and run setup again." '' (Get-NoticeId $Label) $Label
@@ -3269,10 +3507,27 @@ try {
     }
     Write-Step 'Installing the Electron binary when npm ci did not download it'
     & node.exe scripts\ensure-electron.cjs
-    if ($LASTEXITCODE -ne 0) { throw 'Electron binary installation failed after every official method.' }
+    $nsisFailed = 0
+    if ($LASTEXITCODE -eq 3) {
+      # Exit 3: Electron is installed and verified, only the NSIS installer tools could not be fetched. That is one open required item
+      # (ensure-electron.cjs recorded it for the closing table), not a stop: steps 2 to 8 do not need those tools, and step 9 asks again.
+      if ($script:SetupStrict) { throw 'The NSIS installer tools could not be fetched (Electron is verified).' }
+      foreach ($part in (Format-Wrapped '[FRIDAY] FAILED - ' 'Electron is verified and only the NSIS installer tools failed; step 9 tries them once more, or run npm run setup:electron.' (Get-LineWidth) 9)) { Write-Host $part -ForegroundColor Yellow }
+      $script:NoticeCount++
+      $script:InstallerToolsOpen = $true
+      $nsisFailed = 1
+      $global:LASTEXITCODE = 0
+    }
+    elseif ($LASTEXITCODE -eq 130) { throw 'stopped with Ctrl+C' }
+    elseif ($LASTEXITCODE -ne 0) { throw 'Electron binary installation failed after every official method.' }
     # Measured: what this install wrote into node_modules (the Electron binary included); a kept folder wrote nothing.
     $depsBytes = if ($depsInstalled -gt 0) { Get-GrownBytes @((Join-Path $Root 'node_modules')) $depsStarted } else { [long]0 }
-    Write-StageTally 'node-deps' $depsInstalled $depsKept ($script:NoticeCount - $depsNotices) -Unpacked $depsBytes
+    if ($nsisFailed -gt 0) {
+      # The NSIS tools are counted as failed, not also as skipped; any other notice of this stage stays a skip.
+      Write-StageTally 'node-deps' $depsInstalled $depsKept ($script:NoticeCount - $depsNotices - 1) -Unpacked $depsBytes -Failed 1
+    } else {
+      Write-StageTally 'node-deps' $depsInstalled $depsKept ($script:NoticeCount - $depsNotices) -Unpacked $depsBytes
+    }
     $script:StageCounts = $null
     Save-StageStamp 'node-deps' $depsNotices $depsInstalled $depsKept
   }
@@ -3281,6 +3536,9 @@ try {
   Write-Step 'Preparing the toolchain: each tool is detected, kept, or updated'
   if ($script:UpdateWanted) {
     Write-Step 'latest-release check: on, once a day (FRIDAY_SETUP_UPDATE=0 turns it off)'
+  } elseif ((Get-UpdateOffReason) -eq 'asked less than a day ago') {
+    Write-Step 'latest-release check: the vendor answer of the last run is reused'
+    Write-Step '(asked less than a day ago)'
   } else {
     Write-Step "latest-release check: off ($(Get-UpdateOffReason))"
   }
@@ -3312,7 +3570,7 @@ try {
   # installed is a notice, like PowerShell 7 below.
   Ensure-Tool 'Git' 'git.exe' @('--version') $Versions.gitMinimum @(
     @{ Label = 'official winget package (Git.Git)'; Action = { Install-WingetPackage 'Git.Git' } },
-    @{ Label = 'official Git for Windows release download'; Action = { Install-FromGitHubRelease 'git-for-windows/git' 'Git-*-64-bit.exe' @('/VERYSILENT', '/NORESTART', '/NOCANCEL', '/SP-') @('Johannes Schindelin') 'https://registry.npmmirror.com/-/binary/git-for-windows/{tag}/{asset}' } }
+    @{ Label = 'official Git for Windows release download'; Action = { Install-FromGitHubRelease 'git-for-windows/git' 'Git-*-64-bit.exe' @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOCANCEL', '/SP-', '/CLOSEAPPLICATIONS', '/RESTARTAPPLICATIONS', '/SKIPIFINUSE=1', '/SKIPDOWNGRADE=1', "/LOG=`"$(Join-Path (Get-DownloadFolder) ('git-install-{0}.log' -f [guid]::NewGuid().ToString('N')))`"") @('Johannes Schindelin') 'https://registry.npmmirror.com/-/binary/git-for-windows/{tag}/{asset}' } }
   ) @('Git.Git') $false 'git'
 
   Ensure-Tool 'PowerShell' 'pwsh.exe' @('-NoProfile', '-Command', '$PSVersionTable.PSVersion.ToString()') $Versions.powershellMinimum @(
@@ -3375,7 +3633,13 @@ try {
     } else {
       Write-Step "$Label not found - installing the latest stable release"
     }
+    $script:ToolMustImprove = [bool]$mustImprove
+    $script:ToolInstalledVersion = if ($mustImprove) { "$found" } else { '' }
+    $networkFailures = 0
+    $notNewerFailures = 0
+    $otherFailures = 0
     foreach ($method in $Methods) {
+      $script:CurrentTool = $Label
       Write-Step "$Label - trying $($method.Label)"
       try {
         & $method.Action
@@ -3386,19 +3650,40 @@ try {
           $nowWhere = if (Get-Command $Command -ErrorAction SilentlyContinue) { Get-ToolPath $Item $Command } else { "$(Get-TesseractExe)" }
           $nowVersion = if ($Item -and $VersionArguments.Count -gt 0) { Get-Version $(if ($nowWhere) { $nowWhere } else { $Command }) $VersionArguments } else { $null }
           if ($mustImprove -and -not ($nowVersion -and ((Compare-ToolVersion $nowVersion $found) -gt 0))) {
+            $otherFailures++
             Write-MethodFailure $method.Label "the version that answers is still $nowVersion"
             continue
           }
+          $script:ToolMustImprove = $false
+          $script:ToolInstalledVersion = ''
           Write-Step "$Label installed and verified via $($method.Label)"
           $script:ToolsInstalled++
           Clear-Notice (Get-NoticeId $Label)
           Confirm-ToolInstalled $Item $nowVersion $nowWhere
           return
         }
+        $otherFailures++
         Write-MethodFailure $method.Label 'command still not on PATH'
       } catch {
-        Write-MethodFailure $method.Label $_.Exception.Message
+        $reason = $_.Exception.Message
+        if ($mustImprove -and (Test-NetworkReason $reason)) { $networkFailures++ }
+        elseif ($mustImprove -and $reason -match 'is not newer than the installed') { $notNewerFailures++ }
+        else { $otherFailures++; Write-MethodFailure $method.Label $reason }
       }
+    }
+    $script:ToolMustImprove = $false
+    $script:ToolInstalledVersion = ''
+    if ($mustImprove -and $otherFailures -eq 0 -and ($networkFailures + $notNewerFailures) -gt 0) {
+      $script:ToolsKept++
+      Clear-Notice (Get-NoticeId $Label)
+      if ($networkFailures -eq 0) {
+        Write-Step "$Label $found is already the newest stable release - kept"
+        Set-ToolChecked $Label $false $true
+      } else {
+        Write-Step "$Label $found - could not check for newer versions (network)"
+      Write-Step 'The installed, supported version stays; the next run asks again'
+      }
+      return
     }
     # FFmpeg and Tesseract are not needed to build: a notice, and setup carries on (FRIDAY_SETUP_STRICT=1 stops).
     $failed = if ($mustImprove) { "$Label $found is installed, but the newest release $($decision.newest) could not be installed by any official method. Update it from the official source (see INSTALL.md) and run setup again." } else { "$Label could not be installed by any official method. Install it manually from the official source (see INSTALL.md) and run setup again." }
@@ -3412,10 +3697,11 @@ try {
   ) @('Gyan.FFmpeg', 'Gyan.FFmpeg.Essentials') 'ffmpeg' @('-version')
 
   Ensure-RequiredCommand 'Tesseract OCR' 'tesseract.exe' @(
+    @{ Label = 'official winget package (tesseract-ocr.tesseract)'; Action = { Install-WingetPackage 'tesseract-ocr.tesseract' } },
     @{ Label = 'official winget package (UB-Mannheim.TesseractOCR)'; Action = { Install-WingetPackage 'UB-Mannheim.TesseractOCR' } },
-    @{ Label = 'official UB-Mannheim GitHub installer'; Action = { Install-FromGitHubRelease 'UB-Mannheim/tesseract' '*w64-setup*.exe' @('/S') @('Mannheim') 'https://digi.bib.uni-mannheim.de/tesseract/{asset}' } },
-    @{ Label = 'official UB-Mannheim installer found by the pin resolver'; Action = { Install-ResolvedTesseract } }
-  ) @('UB-Mannheim.TesseractOCR') 'tesseract' @('--version')
+    @{ Label = 'official tesseract-ocr GitHub installer (published SHA-256)'; Action = { Install-FromGitHubRelease 'tesseract-ocr/tesseract' '*w64-setup*.exe' @('/S') @($script:PublisherMannheim) 'https://digi.bib.uni-mannheim.de/tesseract/{asset}' } },
+    @{ Label = 'official Tesseract installer found by the pin resolver'; Action = { Install-ResolvedTesseract } }
+  ) @('tesseract-ocr.tesseract', 'UB-Mannheim.TesseractOCR') 'tesseract' @('--version')
   Install-TesseractHindi
 
   $vc = Join-Path $env:SystemRoot 'System32\vcruntime140.dll'
@@ -3490,7 +3776,8 @@ try {
   # Node.js and npm are running this setup: a newer release is named, not swapped under it. Setup asks in step 1, next to their
   # detection; the build (-ToolchainOnly) has no step 1 and asks here.
   if ($ToolchainOnly) { Show-NodeAndNpmLatest }
-  if ($script:UpdateWanted) { Set-UpdateChecked }
+  # The daily stamp is written only by a pass that finished with no new notice: a pass that failed (the network) is asked again.
+  if ($script:UpdateWanted -and ($script:NoticeCount - $toolchainNotices) -le 0) { Set-UpdateChecked }
   Write-StageTally 'toolchain' $script:ToolsInstalled $script:ToolsKept ($script:NoticeCount - $toolchainNotices) ([long]$script:DownloadedBytes)
   Save-StageStamp 'toolchain' $toolchainNotices $script:ToolsInstalled $script:ToolsKept
 
@@ -3509,7 +3796,8 @@ try {
   Write-Stage 3 'Agent tools'
   Write-Step 'Installing the agent tools: search, Git, compilers, .NET, WSL 2, Docker'
   Write-Step 'CUDA comes with an NVIDIA PC; big models and model runners come later'
-  & node.exe scripts\prefetch-toolkit.cjs
+  # Under the live wrapper with the toolkit limit (no idle stop, 45 minutes in all): its own arguments are unchanged.
+  & node.exe scripts\with-activity.cjs --label 'agent toolkit' --limit toolkit -- node.exe scripts\prefetch-toolkit.cjs
   if ($LASTEXITCODE -ne 0) { Stop-OrNotice 'The agent toolkit is not complete (see ACTION REQUIRED above).' 'Fix it from FRIDAY > Install Manager, or run npm run doctor.' (Get-NoticeId 'agent toolkit') 'Agent toolkit' } else { Clear-Notice (Get-NoticeId 'agent toolkit') }
 
   # From here on every stage is one or two phases of scripts\setup-python.cjs (--phase <csv>), in the order of what depends on what:
@@ -3595,6 +3883,16 @@ try {
       $packsCounts = Get-StageTallyCounts 'exe-packs'
       if ($packsCounts) { Write-StageTally 'exe-packs' $packsCounts.installed $packsCounts.kept $packsCounts.skipped $packsBytes } else { Write-StageTally 'exe-packs' 1 0 0 $packsBytes }
     } else { Write-StageTally 'exe-packs' 0 0 0 $packsBytes -Failed 1 }
+  }
+
+  # The NSIS installer tools that failed in step 1 get one more try here, after the long steps (the network may be back); step 11
+  # downloads nothing. The notice ensure-electron.cjs recorded is cleared by its own success.
+  if ($script:InstallerToolsOpen) {
+    Write-Step 'Fetching the NSIS installer tools once more (they failed in step 1)'
+    & node.exe scripts\ensure-electron.cjs --installer-tools
+    if ($LASTEXITCODE -eq 130) { throw 'stopped with Ctrl+C' }
+    if ($LASTEXITCODE -eq 0) { $script:InstallerToolsOpen = $false }
+    $global:LASTEXITCODE = 0
   }
 
   Write-Stage 10 'Tuning kits'

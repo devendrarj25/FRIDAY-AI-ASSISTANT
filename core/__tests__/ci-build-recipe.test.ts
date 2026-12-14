@@ -266,7 +266,11 @@ describe("the PR Validation callers of the action", () => {
   );
 
   it("pass only inputs the action declares, always the pr-validation caller and a gate named like the job", () => {
-    expect(callers.map((call) => call.job)).toEqual(["package-windows", "update-windows"]);
+    expect(callers.map((call) => call.job)).toEqual([
+      "package-windows",
+      "update-windows",
+      "lifecycle-windows",
+    ]);
     for (const { job, inputs } of callers) {
       for (const key of Object.keys(inputs))
         expect(Object.keys(action.inputs), `${job}.${key}`).toContain(key);
@@ -474,6 +478,7 @@ describe("the input check, run for real", () => {
     THROUGH: "package",
     SETUP: "true",
     STRICT: "false",
+    SMOKE_ELSEWHERE: "false",
     SOURCE_REF: "refs/heads/upgrade/setup-doctor",
     SOURCE_COMMIT: "0123abcd",
   };
@@ -501,7 +506,7 @@ describe("the input check, run for real", () => {
     "a#b",
   ];
   const free = ["VERSION", "TARGETS", "THROUGH", "SOURCE_REF", "SOURCE_COMMIT"];
-  const named = ["GATE", "CHANNEL", "CALLER", "SETUP", "STRICT"];
+  const named = ["GATE", "CHANNEL", "CALLER", "SETUP", "STRICT", "SMOKE_ELSEWHERE"];
   const bash = hasCommand("bash");
 
   it.skipIf(!bash)("accepts the values the workflows really pass", () => {
@@ -514,6 +519,15 @@ describe("the input check, run for real", () => {
       0,
     );
     expect(check({ CALLER: "release", GATE: "publish" }).status).toBe(0);
+    // Only PR Validation's pack hands the installer smoke to its own job.
+    expect(check({ SMOKE_ELSEWHERE: "true" }).status).toBe(0);
+    for (const caller of ["release", "test"]) {
+      const out = check({ SMOKE_ELSEWHERE: "true", CALLER: caller });
+      expect(out.status, caller).toBe(1);
+      expect(out.stdout, caller).toContain(
+        "installer-smoke-elsewhere is for caller pr-validation only",
+      );
+    }
     expect(
       check({ VERSION: "1.2.5.8-test.3+build.7", TARGETS: "dir", THROUGH: "verify-versions" })
         .status,

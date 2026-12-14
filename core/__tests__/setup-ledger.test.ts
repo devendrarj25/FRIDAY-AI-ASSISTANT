@@ -69,6 +69,31 @@ describe("the setup ledger", () => {
     expect(ledger.setItem("m1", { state: "bogus" }, opts())).toBe(false);
   });
 
+  it("keeps who asked (by) and the names that moved (moved), and an earlier value when a later write omits them", () => {
+    pcIs("pc-a");
+    ledger.setItem(
+      "npm-newest",
+      { state: "verified", stage: "node-deps", kind: "tool", by: "update", moved: "foo, bar" },
+      opts(),
+    );
+    expect(ledger.readLedger(opts()).items["npm-newest"]).toMatchObject({
+      by: "update",
+      moved: "foo, bar",
+    });
+    ledger.setItem("npm-newest", { state: "failed", reason: "registry offline" }, opts());
+    expect(ledger.readLedger(opts()).items["npm-newest"]).toMatchObject({
+      by: "update",
+      moved: "foo, bar",
+    });
+    ledger.setItem("npm-newest", { state: "verified", by: "setup", moved: "" }, opts());
+    expect(ledger.readLedger(opts()).items["npm-newest"]).toMatchObject({ by: "setup", moved: "" });
+    const long = "x".repeat(400);
+    ledger.setItem("npm-newest", { state: "verified", by: long, moved: long }, opts());
+    const item = ledger.readLedger(opts()).items["npm-newest"];
+    expect(item.by.length).toBe(10);
+    expect(item.moved.length).toBe(240);
+  });
+
   it("resumes: only the items that are not verified are open, and a restart is its own state", () => {
     pcIs("pc-a");
     ledger.setItem("a", { state: "verified", stage: "toolkit" }, opts());
@@ -118,6 +143,79 @@ describe("the setup ledger", () => {
     fs.rmSync(dir, { recursive: true });
     expect(ledger.inventoryStatus("voice-models:ear", opts())).toBe("missing");
     expect(ledger.stageIntact(["voice-models"], opts())).toBe(false);
+  });
+
+  it("judges a folder by what it holds, not by its own write time (Windows keeps that one lazily)", () => {
+    pcIs("pc-a");
+    const dir = path.join(root, "models", "ear");
+    fs.mkdirSync(path.join(dir, "sub"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "w.bin"), "xx");
+    ledger.setItem("voice-models:ear", { state: "verified", stage: "voice-models" }, opts());
+    ledger.recordInventory("voice-models:ear", { kind: "model", path: dir }, opts());
+    const entry = ledger.readInventory(opts()).entries["voice-models:ear"];
+    expect(entry.contents).toMatch(/^[0-9a-f]{64}$/);
+    expect(entry.contents).toBe(ledger.folderContentsOf(dir));
+    // What NTFS does to an untouched folder: its own write time is brought up to date later, nothing in it moved.
+    const later = new Date(Date.now() + 90_000);
+    fs.utimesSync(dir, later, later);
+    expect(ledger.inventoryStatus("voice-models:ear", opts())).toBe("ok");
+    expect(ledger.isVerified("voice-models:ear", opts())).toBe(true);
+    expect(ledger.movedInStage("voice-models", opts())).toEqual([]);
+    const status = () => ledger.inventoryStatus("voice-models:ear", opts());
+    const recordAgain = () =>
+      ledger.recordInventory("voice-models:ear", { kind: "model", path: dir }, opts());
+    // a file cut off (same name, another size) is a change
+    fs.writeFileSync(path.join(dir, "w.bin"), "x");
+    expect(status()).toBe("changed");
+    expect(ledger.movedInStage("voice-models", opts())).toEqual(["voice-models:ear"]);
+    recordAgain();
+    expect(status()).toBe("ok");
+    // a file added is a change
+    fs.writeFileSync(path.join(dir, "extra.bin"), "y");
+    expect(status()).toBe("changed");
+    fs.rmSync(path.join(dir, "extra.bin"));
+    expect(status()).toBe("ok");
+    // a file replaced by another of the same name and size is a change (another file id)
+    fs.writeFileSync(path.join(dir, "w.new"), "z");
+    fs.renameSync(path.join(dir, "w.new"), path.join(dir, "w.bin"));
+    expect(status()).toBe("changed");
+    recordAgain();
+    // the whole folder replaced by an identical copy is a change (another folder); the old one is kept aside so its
+    // file ids cannot be handed out again
+    const aside = path.join(root, "models", "ear-old");
+    fs.renameSync(dir, aside);
+    fs.mkdirSync(path.join(dir, "sub"), { recursive: true });
+    fs.copyFileSync(path.join(aside, "w.bin"), path.join(dir, "w.bin"));
+    expect(status()).toBe("changed");
+    // a file where a folder was recorded is a change, and a gone folder is missing
+    fs.rmSync(dir, { recursive: true });
+    fs.writeFileSync(dir, "now a file");
+    expect(status()).toBe("changed");
+    fs.rmSync(dir);
+    expect(status()).toBe("missing");
+  });
+
+  it("keeps judging a file, and a folder entry recorded before contents were, by its write time", () => {
+    pcIs("pc-a");
+    const file = path.join(root, "models", "m.gguf");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "x");
+    ledger.recordInventory("model:m", { kind: "model", path: file }, opts());
+    expect(ledger.readInventory(opts()).entries["model:m"].contents).toBeUndefined();
+    expect(ledger.inventoryStatus("model:m", opts())).toBe("ok");
+    const later = new Date(Date.now() + 90_000);
+    fs.utimesSync(file, later, later);
+    expect(ledger.inventoryStatus("model:m", opts())).toBe("changed");
+    // an older record of a folder (no contents) is judged as before: a moved time is a change, so the step runs again
+    const dir = path.join(root, "models", "old");
+    fs.mkdirSync(dir, { recursive: true });
+    const inventoryFile = path.join(root, "runtime", "install-inventory.json");
+    const raw = JSON.parse(fs.readFileSync(inventoryFile, "utf8"));
+    raw.entries["model:old"] = { kind: "model", path: dir, mtimeMs: fs.statSync(dir).mtimeMs };
+    fs.writeFileSync(inventoryFile, JSON.stringify(raw));
+    expect(ledger.inventoryStatus("model:old", opts())).toBe("ok");
+    fs.utimesSync(dir, later, later);
+    expect(ledger.inventoryStatus("model:old", opts())).toBe("changed");
   });
 
   it("an unknown stage never replaces the clock: only positive evidence does", () => {

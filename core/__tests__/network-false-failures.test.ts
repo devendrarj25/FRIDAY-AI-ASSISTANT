@@ -362,3 +362,23 @@ describe("the download and resolver messages", () => {
     expect(vendor.isNetworkFailure(new Error("connect ETIMEDOUT"))).toBe(true);
   });
 });
+
+describe("the downloader keeps the cause of a bare fetch failure in its text (F2c)", () => {
+  it("a text classifier reads DNS, a reset, a timeout and an IPv6 route from the message it gets", () => {
+    const downloads = require_(path.join(repo, "electron/model-download.cjs")) as {
+      errorText: (err: unknown) => string;
+    };
+    const kinds: Array<[string, string]> = [
+      ["ENOTFOUND", "dns"],
+      ["ECONNRESET", "reset"],
+      ["UND_ERR_CONNECT_TIMEOUT", "timeout"],
+      ["ENETUNREACH", "ipv6"],
+    ];
+    for (const [code, kind] of kinds) {
+      const err = new TypeError("fetch failed", { cause: { code } });
+      expect(cause.classifyNetworkError(downloads.errorText(err)).kind, code).toBe(kind);
+    }
+    // Without the cause word the same text is only "a network error".
+    expect(cause.classifyNetworkError("fetch failed").kind).toBe("network");
+  });
+});

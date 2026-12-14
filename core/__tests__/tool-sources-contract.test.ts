@@ -876,12 +876,13 @@ describe("the shipped data files (config/tool-sources/*.json)", () => {
     expect(policy.families.some((f) => (f.suffixes || []).includes("gradle.org"))).toBe(false);
   });
 
-  it("Graphviz has no usable digest source, so it only notifies and never installs", () => {
+  it("Graphviz installs only against the .sha256 GitLab publishes beside the very zip", () => {
     const spec = vendor.rowSpec("Graphviz", {
       toolSources: vendor.loadToolSources({ dir: SOURCES_DIR }),
     });
-    expect(spec?.download?.digestUrl).toBeUndefined();
-    expect(vendor.downloadReadiness(spec).installable).toBe(false);
+    expect(spec?.download?.digestUrl).toBe(`${spec?.download?.urlTemplate}.sha256`);
+    expect(spec?.download?.digestAlgo ?? "sha256").toBe("sha256");
+    expect(vendor.downloadReadiness(spec).installable).toBe(true);
   });
 
   it("the allowlist date is a real, current date", () => {
@@ -903,13 +904,15 @@ describe("the shipped data files (config/tool-sources/*.json)", () => {
       "Tesseract data fast hin",
       "Tesseract data best hin",
       "Tesseract data best eng",
+      // The wake embedding of the voice stack: a data row of GitHub releases, pinned by knownGood.
+      "voice:wake-embed",
     ]);
     const unknown = Object.keys(realRows()).filter((id) => !ids.has(id) && !resolverOnly.has(id));
     expect(unknown).toEqual([]);
     for (const id of resolverOnly) {
       expect(ids.has(id), id).toBe(false);
       expect((realRows()[id]?.sources?.[0] as { kind?: string } | undefined)?.kind, id).toBe(
-        "github-commit",
+        id === "voice:wake-embed" ? "github-releases" : "github-commit",
       );
     }
   });

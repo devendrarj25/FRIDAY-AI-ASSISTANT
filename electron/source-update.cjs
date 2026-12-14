@@ -217,12 +217,19 @@ function auditTree(dir, limits = {}, fsImpl = fs) {
     } catch (error) {
       return { ok: false, entries, bytes, problem: `unreadable folder: ${error.message}` };
     }
+    const lowered = new Set();
     for (const name of names) {
       const full = path.join(current, name);
       const rel = path.relative(base, full);
       if (rel.startsWith("..") || path.isAbsolute(rel)) {
         return { ok: false, entries, bytes, problem: `unsafe archive entry: ${name}` };
       }
+      // The same rules the pure-Node reader applies, for what an external extractor left behind: a name a Windows disk
+      // cannot hold, and two names that are one file on a case-insensitive disk.
+      if (require("./archive-safe.cjs").isUnsafeSegment(name) || lowered.has(name.toLowerCase())) {
+        return { ok: false, entries, bytes, problem: `unsafe archive entry: ${rel}` };
+      }
+      lowered.add(name.toLowerCase());
       let info;
       try {
         info = fsImpl.lstatSync(full);
@@ -311,7 +318,7 @@ function detectDependencyChanges({ root, contentRoot }) {
   };
   check("package.json", "npm ci");
   check("package-lock.json", "npm ci");
-  check("kernel/pyproject.toml", "npm run setup:python");
+  check(path.join("kernel", "pyproject.toml"), "npm run setup:python");
   try {
     for (const name of fs.readdirSync(path.join(contentRoot, "kernel"))) {
       if (/^requirements[^/]*\.txt$/.test(name))
@@ -580,19 +587,28 @@ async function runStaged({
   };
 }
 
+/** Another process (npm run update:root, the assistant) holds the update lock right now: its journal is not abandoned. */
+function updateLockHeld(root) {
+  try {
+    return Boolean(root && require("./update-record.cjs").lockStatus(root).held);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * At start: finish or undo whatever a crashed source update left.
  *  - swap running with a backup: restore it (the tree is whole again);
  *  - extraction or scan only: remove the staging folder, nothing was changed;
  *  - swap done, record missing: ask `record` to store the ref now.
- * Returns { recovered, ... } or { pending:true } when a live run owns the journal.
+ * Returns { recovered, ... } or { pending:true } when a live run, or another process holding the update lock, owns the journal.
  */
 function recoverSourceApply({
   root,
   importer,
   record = () => {},
   now = Date.now,
-  alive = () => activeRun,
+  alive = () => activeRun || updateLockHeld(root),
 }) {
   const journal = readJournal(root);
   if (!journal || journal.state !== "running") return { recovered: "none" };

@@ -2,7 +2,7 @@
  * FRIDAY · update the whole folder from GitHub (scripts/update-root.cjs). Real git in throwaway repositories under the
  * OS temp folder: a bare "origin", a clone as the FRIDAY root, a second clone that pushes the fix.
  */
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -134,8 +134,20 @@ const run = (
 };
 
 let w: ReturnType<typeof world>;
+// The update reads this PC's setup verdict from the FRIDAY data folder. Without an explicit one it falls back to the
+// checkout's own development folder, so a verdict a real setup left on the machine decided what these runs recorded.
+// Every run here gets its own empty data folder.
+const savedWorkspace = process.env["FRIDAY_WORKSPACE_ROOT"];
+let dataHome = "";
 beforeEach(() => {
   w = world();
+  dataHome = path.join(sandbox, `home${(n += 1)}`);
+  fs.mkdirSync(dataHome, { recursive: true });
+  process.env["FRIDAY_WORKSPACE_ROOT"] = dataHome;
+});
+afterEach(() => {
+  if (savedWorkspace === undefined) delete process.env["FRIDAY_WORKSPACE_ROOT"];
+  else process.env["FRIDAY_WORKSPACE_ROOT"] = savedWorkspace;
 });
 
 // Built from parts so the secret scan does not read a decoy as a real key.
@@ -626,10 +638,12 @@ cp.spawnSync = function (cmd, args, ...rest) {
   });
 
   it("refuses a detached HEAD, an empty checkout, a tag, a missing folder and a busy index", async () => {
+    // The engine word-wraps its lines, and a long temp path (a hosted Windows runner) moves the wrap into a phrase.
+    const flat = (text: string) => text.replace(/\s+/g, " ");
     git(w.root, "checkout", "--detach");
     const detached = await run(w.root);
     expect(detached.code).toBe(2);
-    expect(detached.text).toMatch(/no branch/);
+    expect(flat(detached.text)).toMatch(/no branch/);
     git(w.root, "checkout", "main");
 
     const empty = path.join(w.base, "empty");
@@ -637,7 +651,7 @@ cp.spawnSync = function (cmd, args, ...rest) {
     git(empty, "remote", "add", "origin", w.origin);
     const none = await run(empty);
     expect(none.code).toBe(2);
-    expect(none.text).toMatch(/no commit/);
+    expect(flat(none.text)).toMatch(/no commit/);
 
     git(w.origin, "tag", "v1", "main");
     const tag = await run(w.root, { branch: "v1" });
@@ -648,18 +662,18 @@ cp.spawnSync = function (cmd, args, ...rest) {
     git(w.root, "switch", "-c", "zzz");
     const noBranch = await run(w.root, { branch: "zzz" });
     expect(noBranch.code).toBe(1);
-    expect(noBranch.text).toMatch(/no branch named zzz/);
+    expect(flat(noBranch.text)).toMatch(/no branch named zzz/);
     git(w.root, "switch", "main");
 
     const gone = await run(path.join(w.base, "does-not-exist"));
     expect(gone.code).toBe(2);
-    expect(gone.text).toMatch(/not a folder/);
-    expect(gone.text).not.toMatch(/Git is not installed/);
+    expect(flat(gone.text)).toMatch(/not a folder/);
+    expect(flat(gone.text)).not.toMatch(/Git is not installed/);
 
     fs.writeFileSync(path.join(w.root, ".git", "index.lock"), "");
     const busy = await run(w.root);
     expect(busy.code).toBe(2);
-    expect(busy.text).toMatch(/index\.lock/);
+    expect(flat(busy.text)).toMatch(/index\.lock/);
     fs.rmSync(path.join(w.root, ".git", "index.lock"));
   });
 
@@ -782,6 +796,23 @@ describe("update-root: the shared record, the lock and the stale-build line", ()
     expect(record.history).toHaveLength(1);
     expect(record.pendingSetup).toEqual([]);
     expect(fs.existsSync(lockFile(w.root))).toBe(false);
+  });
+
+  it("reads the setup verdict of the data folder it was given, so a stale verdict is listed once and only that one", async () => {
+    fs.mkdirSync(path.join(dataHome, "runtime"), { recursive: true });
+    fs.writeFileSync(
+      path.join(dataHome, "runtime", "readiness.json"),
+      JSON.stringify({
+        schema: 1,
+        state: "not-ready",
+        ready: false,
+        inputs: { packs: "0".repeat(16) },
+      }),
+    );
+    w.push(() => write(w.pusher, "src/new.txt", "new\n"));
+    const r = await run(w.root);
+    expect(r.code).toBe(0);
+    expect(recordOf(w.root).pendingSetup).toEqual(["offline packs"]);
   });
 
   it("snapshots an earlier record as data before it writes the new entry", async () => {
@@ -980,6 +1011,49 @@ describe("update-root: package-lock.json written by setup is not an edit of the 
     const r = await run(w.root);
     expect(r.code).toBe(2);
     expect(r.text).not.toMatch(/package-lock\.json[^\n]*tracked/);
+    expect(fs.readFileSync(path.join(w.root, "src/app.txt"), "utf8")).toBe("mine\n");
+  });
+});
+
+describe("update-root: config/wheelhouse.lock.json written by setup is not an edit of the owner", () => {
+  const LOCK = "config/wheelhouse.lock.json";
+  const trackLock = () => {
+    w.push(() => write(w.pusher, LOCK, '{"wheels":1}\n'), "chore: wheelhouse lock");
+    git(w.root, "pull", "--ff-only");
+  };
+  it("a refreshed wheelhouse lock does not refuse, is saved in the snapshot and equals the new commit afterwards", async () => {
+    trackLock();
+    write(w.root, LOCK, '{"wheels":"setup refreshed"}\n');
+    w.push(() => write(w.pusher, "src/app.txt", "two\n"));
+    const r = await run(w.root);
+    expect(r.code).toBe(0);
+    expect(fs.readFileSync(path.join(w.root, LOCK), "utf8")).toBe('{"wheels":1}\n');
+    expect(fs.readFileSync(path.join(w.root, "src/app.txt"), "utf8")).toBe("two\n");
+    expect(fs.readFileSync(path.join(r.snapshot, "local-changes.patch"), "utf8")).toMatch(
+      /setup refreshed/,
+    );
+    expect(
+      r.rows.some(
+        (row: { what: string; state: string }) => row.what === LOCK && row.state === "DONE",
+      ),
+    ).toBe(true);
+  });
+  it("the wheelhouse lock changed upstream too is taken from the new commit, never merged or flagged NEEDS YOU", async () => {
+    trackLock();
+    write(w.root, LOCK, '{"wheels":"mine"}\n');
+    w.push(() => write(w.pusher, LOCK, '{"wheels":2}\n'));
+    const r = await run(w.root);
+    expect(r.code).toBe(0);
+    expect(fs.readFileSync(path.join(w.root, LOCK), "utf8")).toBe('{"wheels":2}\n');
+    expect(r.rows.some((row: { state: string }) => row.state === "NEEDS YOU")).toBe(false);
+  });
+  it("the wheelhouse lock plus another edited file still refuses without a flag", async () => {
+    trackLock();
+    write(w.root, LOCK, '{"wheels":"setup refreshed"}\n');
+    write(w.root, "src/app.txt", "mine\n");
+    w.push(() => write(w.pusher, "package.json", '{"name":"x","version":"1.0.1"}\n'));
+    const r = await run(w.root);
+    expect(r.code).toBe(2);
     expect(fs.readFileSync(path.join(w.root, "src/app.txt"), "utf8")).toBe("mine\n");
   });
 });
@@ -1519,5 +1593,22 @@ describe("update-root: the data map verifies each area by its tier", () => {
     const archive = fs.readFileSync(path.join(REPO, "scripts", "update-root-archive.cjs"), "utf8");
     expect(archive).toMatch(/E\.neverCopiedArea\(/);
     expect(archive).toMatch(/EXIT\.COLLISION/);
+  });
+});
+
+describe("--keep-extra on the command line", () => {
+  it("parseArgs reads --keep-extra into options.keepExtra and the usage text names it", () => {
+    expect(upd.parseArgs(["--keep-extra"]).keepExtra).toBe(true);
+    expect(upd.parseArgs(["--github", "--keep-extra", "--check"])).toMatchObject({
+      source: "github",
+      keepExtra: true,
+      check: true,
+    });
+    expect(upd.parseArgs(["--github"]).keepExtra).toBeUndefined();
+    expect(upd.parseArgs(["--keep-extra"]).unknown).toBeUndefined();
+    const text = fs.readFileSync(path.join(REPO, "scripts", "update-root.cjs"), "utf8");
+    const help = text.slice(text.indexOf("const HELP = `"), text.indexOf("async function cli("));
+    expect(help).toMatch(/--keep-extra/);
+    expect(help).toMatch(/\[--keep-extra\]|--keep-extra\s{2,}/);
   });
 });

@@ -915,8 +915,12 @@ describe("the end state: table, skipped rows, needs-you rows and the verdict", (
     const at = STAGE_NAMES.map((name) => lines.indexOf(rowOf(lines, name)));
     expect(at.every((i) => i > 1)).toBe(true);
     expect([...at].sort((x, y) => x - y)).toEqual(at);
-    // nothing failed, was skipped or needs the owner: one rule under the header and no reasons table
-    expect(lines.filter((l) => /^-{20,}$/.test(l))).toHaveLength(1);
+    // nothing failed, was skipped or needs the owner: one rule under the header and no reasons table. The only other
+    // rule a run may print is the one under the "Python on this PC" table, which lists what this machine holds.
+    const rules = lines.flatMap((l, i) => (/^-{20,}$/.test(l) ? [i] : []));
+    expect(rules[0]).toBe(1);
+    for (const rule of rules.slice(1)) expect(lines[rule - 1]).toMatch(/^PYTHON\s+VERSION/);
+    expect(rules.length).toBe(lines.some((l) => l === "Python on this PC") ? 2 : 1);
     expect(lines.some((l) => /^STATE\s+ITEM/.test(l))).toBe(false);
     expect(lines).not.toContain("NEEDS YOU");
     expect(lines.slice(-1)).toEqual(["READY TO BUILD  npm run build:win"]);

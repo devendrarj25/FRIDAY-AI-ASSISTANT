@@ -12,6 +12,12 @@
 name: FRIDAY Node toolchain
 description: Install and validate the Node/npm line declared in config/toolchain-versions.json (package.json engines as the fallback).
 
+inputs:
+  fast-disk:
+    description: true moves TEMP, TMP and the npm, pip and uv caches under RUNNER_TEMP (the data drive of a Windows runner). Opt-in for the Windows test jobs only; the CMD build and the installer jobs keep the default paths they must prove.
+    required: false
+    default: "false"
+
 outputs:
   node_req:
     description: Declared minimum Node version
@@ -26,6 +32,32 @@ outputs:
 runs:
   using: composite
   steps:
+    # One line that names the runner image, so a move of a -latest label (a new Ubuntu or Windows Server image) is
+    # visible at once in every job that uses this action.
+    - name: Runner image
+      shell: bash
+      run: |
+        echo "runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown} (${RUNNER_OS:-?} ${RUNNER_ARCH:-?}); preinstalled node $(node --version 2>/dev/null || echo none), python $(python --version 2>&1 | head -n 1 || echo none), pwsh $(pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()' 2>/dev/null || echo none)"
+
+    # The Windows system drive of a hosted runner is small and slow; the data drive (RUNNER_TEMP) is not. Only the
+    # jobs that ask for it move their temp files and caches there.
+    - name: Temp files and caches on the runner's data drive
+      if: ${{ inputs.fast-disk == 'true' && runner.os == 'Windows' }}
+      shell: bash
+      run: | # zizmor: ignore[github-env] the values are RUNNER_TEMP paths of this runner, never from the event; no workflow uses pull_request_target or workflow_run
+        set -euo pipefail
+        base="$RUNNER_TEMP"
+        if command -v cygpath >/dev/null 2>&1; then base=$(cygpath -w "$base"); fi
+        {
+          echo "TEMP=$base\\tmp"
+          echo "TMP=$base\\tmp"
+          echo "npm_config_cache=$base\\npm-cache"
+          echo "PIP_CACHE_DIR=$base\\pip-cache"
+          echo "UV_CACHE_DIR=$base\\uv-cache"
+        } >> "$GITHUB_ENV"
+        mkdir -p "$RUNNER_TEMP/tmp" "$RUNNER_TEMP/npm-cache" "$RUNNER_TEMP/pip-cache" "$RUNNER_TEMP/uv-cache"
+        echo "temp files and the npm, pip and uv caches live under $base"
+
     - name: Read declared Node/npm engine requirements
       id: engines
       shell: bash

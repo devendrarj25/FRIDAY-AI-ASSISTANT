@@ -48,6 +48,168 @@ function isUnloadedLocalChat(error) {
   );
 }
 
+// ---------------------------------------------------------------- scripted chat (hosted CI only)
+// A hosted Windows runner has no local model, so CHAT could only ever be tolerated there. For the pack gate of a hosted
+// run the harness (scripts/readiness-test.cjs) starts a loopback OpenAI-compatible server that answers by script and
+// writes its address into a throwaway config inside the temp readiness root. The app registers it through the same
+// `model.add` the desktop uses for any local engine, so the reply travels the real router and provider path. This is
+// never a shipped default and never reachable from the UI or a stored setting: it needs hosted Actions (CI or
+// GITHUB_ACTIONS), the pack gate, the explicit flag and a readiness root under the temp folder, and the endpoint must
+// be plain http on 127.0.0.1. The two model firewalls are not touched: the model is a loopback engine,
+// treated like any local one.
+const FAKE_CONFIG = "readiness-fake-model.json";
+const FAKE_ENDPOINT = /^http:\/\/127\.0\.0\.1:\d{2,5}$/;
+const FAKE_MODEL = /^[A-Za-z0-9._-]{1,64}$/;
+const SCRIPTED_FOLDER = "readiness-scripted-listing";
+const HINDI_PROMPT =
+  "FRIDAY, \u0915\u094d\u092f\u093e \u0924\u0941\u092e \u0924\u0948\u092f\u093e\u0930 \u0939\u094b? kya tum theek ho? Reply with OK.";
+
+/** True only on a hosted run's pack gate with the flag set; the flag and the pack gate also arrive as arguments. */
+function fakeModelGate(env = process.env, argv = process.argv) {
+  const hosted = Boolean(env.CI || env.GITHUB_ACTIONS);
+  const pack = env.FRIDAY_READINESS_PACK === "1" || argv.includes("--friday-readiness-pack");
+  const flag =
+    env.FRIDAY_READINESS_FAKE_MODEL === "1" || argv.includes("--friday-readiness-fake-model");
+  return hosted && pack && flag && env.FRIDAY_READINESS === "1";
+}
+
+/** The scripted model's config, or { active: false } on any doubt. Never throws. */
+function scriptedModelConfig({ env = process.env, argv = process.argv, root, tmp } = {}) {
+  const off = (reason) => ({ active: false, reason });
+  try {
+    if (!fakeModelGate(env, argv)) return off("gate closed");
+    const base = path.resolve(String(root || ""));
+    const temp = path.resolve(String(tmp || require("node:os").tmpdir()));
+    const runner = env.RUNNER_TEMP ? path.resolve(String(env.RUNNER_TEMP)) : "";
+    const underTemp = inside(temp, base) || (runner && inside(runner, base));
+    if (!root || !underTemp || !/^friday-readiness-/.test(path.basename(path.dirname(base)))) {
+      return off("not a temp readiness root");
+    }
+    const config = JSON.parse(fs.readFileSync(path.join(base, "runtime", FAKE_CONFIG), "utf8"));
+    if (
+      !FAKE_ENDPOINT.test(String(config.endpoint || "")) ||
+      !FAKE_MODEL.test(String(config.model || ""))
+    ) {
+      return off("config is not a loopback endpoint");
+    }
+    return { active: true, endpoint: config.endpoint, model: config.model };
+  } catch (error) {
+    return off(String((error && error.message) || error));
+  }
+}
+
+function scriptedModelSpec(config) {
+  return {
+    id: `llamacpp:${config.model}`,
+    label: "Scripted readiness model",
+    provider: "llamacpp",
+    endpoint: `${config.endpoint}/v1`,
+    role: "brain",
+    params: "scripted",
+    contextK: 8,
+    status: "ready",
+    options: { model: config.model },
+  };
+}
+
+/** One chat turn through the kernel; the answer is read back from the stored thread, never from the request. */
+async function scriptedTurn(call, sessionId, prompt) {
+  const sent = await call("chat.stream", { sessionId, prompt }, 90000);
+  if (!sent.ok) return { ok: false, error: sent.error || "chat produced no answer" };
+  if (!sent.result || sent.result.done !== true || !(sent.result.answers >= 1)) {
+    return {
+      ok: false,
+      error: (sent.result && sent.result.error) || "the model produced no answer",
+    };
+  }
+  const history = await call("chat.history", { sessionId, limit: 20 });
+  const rows = history.ok && Array.isArray(history.result?.messages) ? history.result.messages : [];
+  const reply = rows.filter((row) => row && row.role !== "user").pop();
+  return reply && reply.text
+    ? { ok: true, text: String(reply.text) }
+    : { ok: false, error: "the answer was not stored in the thread" };
+}
+
+async function scriptedSeen(config) {
+  try {
+    const bounded = boundedInit({}, 5_000);
+    try {
+      return (await (await fetch(`${config.endpoint}/__seen`, bounded.init)).json()).requests || [];
+    } finally {
+      bounded.clear();
+    }
+  } catch {
+    return [];
+  }
+}
+
+/** CHAT in scripted mode: the scripted 'OK' must come back through the router, in English and in Hindi/Hinglish. */
+async function scriptedChat(call, config) {
+  const prompt = "FRIDAY readiness check: reply with OK.";
+  const english = await scriptedTurn(call, "readiness-scripted-en", prompt);
+  if (!english.ok) return { ok: false, detail: `scripted chat turn failed: ${english.error}` };
+  if (!/\bOK\b/.test(english.text)) {
+    return {
+      ok: false,
+      detail: `scripted reply 'OK' did not come back (got: ${english.text.slice(0, 120)})`,
+    };
+  }
+  const hindi = await scriptedTurn(call, "readiness-scripted-hi", HINDI_PROMPT);
+  if (!hindi.ok)
+    return { ok: false, detail: `scripted Hindi/Hinglish turn failed: ${hindi.error}` };
+  if (!/\bOK\b/.test(hindi.text)) {
+    return {
+      ok: false,
+      detail: `scripted Hindi/Hinglish reply did not come back (got: ${hindi.text.slice(0, 120)})`,
+    };
+  }
+  const seen = await scriptedSeen(config);
+  const routed = seen.some(
+    (row) => row && row.model === config.model && String(row.user).includes(prompt),
+  );
+  const hindiSeen = seen.some(
+    (row) => row && String(row.user).includes("\u0924\u0948\u092f\u093e\u0930"),
+  );
+  if (!routed || !hindiSeen) {
+    return { ok: false, detail: "the scripted model never received the turn through the router" };
+  }
+  return {
+    ok: true,
+    detail:
+      "scripted reply came back through the router and provider path (English and Hindi/Hinglish)",
+  };
+}
+
+/** BASIC TASK in scripted mode: the model asks for fs.list, the kernel runs it, the listing comes back in the answer. */
+async function scriptedToolTurn(call, workspaceRoot) {
+  if (!workspaceRoot) return { ok: false, error: "no workspace root to list" };
+  // The kernel resolves a relative fs.list path against its tool workspace, <root>/workspace (kernel/main.py builds
+  // ToolRegistry with workspace=DATA_DIR.parent / "workspace"), not against the root that workspace.get reports.
+  const dir = path.join(workspaceRoot, "workspace", SCRIPTED_FOLDER);
+  const marker = `readiness-marker-${Date.now()}.txt`;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, marker), "listed by the scripted tool turn\n");
+    const turn = await scriptedTurn(
+      call,
+      "readiness-scripted-tool",
+      `FRIDAY readiness task: list the folder ${SCRIPTED_FOLDER}`,
+    );
+    if (!turn.ok) return { ok: false, error: turn.error };
+    if (!turn.text.includes(marker)) {
+      return {
+        ok: false,
+        error: `the tool listing did not reach the answer (got: ${turn.text.slice(0, 120)})`,
+      };
+    }
+    return { ok: true, marker };
+  } catch (error) {
+    return { ok: false, error: String((error && error.message) || error) };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 /** A /health answer is this launch only when the instance id matches the spawn. */
 function kernelIdentityOk(health, expectedId) {
   const want = String(expectedId || "");
@@ -248,6 +410,14 @@ async function runReadiness(ctx) {
     ),
   );
 
+  // ------------------------------------------------------ scripted model
+  const scripted = scriptedModelConfig({ root: rootContract.root });
+  let scriptedReady = { ok: false, error: "scripted chat is off" };
+  if (scripted.active) {
+    const added = await call("model.add", scriptedModelSpec(scripted));
+    scriptedReady = added.ok ? { ok: true } : { ok: false, error: added.error };
+  }
+
   // ---------------------------------------------------------------- MODEL
   note("MODEL");
   const modelList = await call("model.list", {});
@@ -276,33 +446,41 @@ async function runReadiness(ctx) {
   // a DNS/transport problem is an environment issue, an inference failure is a
   // model/pipeline issue, and they need opposite fixes.
   note("CHAT");
-  const chat = await call(
-    "chat.stream",
-    { sessionId: "readiness", prompt: "FRIDAY readiness check: reply with OK." },
-    90000,
-  );
-  const chatError = String(chat.error || "chat produced no answer");
-  const networkFailure =
-    /getaddrinfo|name resolution|nodename nor servname|dns|connection refused|connection reset|network is unreachable|no route to host|proxy|certificate|ssl|timed out|timeout/i.test(
-      chatError,
+  if (scripted.active) {
+    // No tolerance here: without the scripted 'OK' through the router, CHAT fails.
+    const scriptedResult = scriptedReady.ok
+      ? await scriptedChat(call, scripted)
+      : { ok: false, detail: `scripted model was not registered: ${scriptedReady.error}` };
+    stages.push(stage("CHAT", scriptedResult.ok, scriptedResult.detail));
+  } else {
+    const chat = await call(
+      "chat.stream",
+      { sessionId: "readiness", prompt: "FRIDAY readiness check: reply with OK." },
+      90000,
     );
-  const noLocalRoute = /no local \(offline\) model/i.test(chatError);
-  const unloadedLocal = isUnloadedLocalChat(chatError);
-  stages.push(
-    stage(
-      "CHAT",
-      chat.ok,
-      chat.ok
-        ? "chat pipeline answered"
-        : unloadedLocal
-          ? `no loaded answering model — Chat is wired; load a local model or add a free-tier key: ${chatError}`
-          : networkFailure
-            ? `network problem reaching the model provider${
-                noLocalRoute ? " and no local model to fall back to" : ""
-              } — chat itself is wired correctly. Check the connection, or install a local model in Models so chat works offline: ${chatError}`
-            : `inference failed on a reachable route — the request got to a model and it did not answer: ${chatError}`,
-    ),
-  );
+    const chatError = String(chat.error || "chat produced no answer");
+    const networkFailure =
+      /getaddrinfo|name resolution|nodename nor servname|dns|connection refused|connection reset|network is unreachable|no route to host|proxy|certificate|ssl|timed out|timeout/i.test(
+        chatError,
+      );
+    const noLocalRoute = /no local \(offline\) model/i.test(chatError);
+    const unloadedLocal = isUnloadedLocalChat(chatError);
+    stages.push(
+      stage(
+        "CHAT",
+        chat.ok,
+        chat.ok
+          ? "chat pipeline answered"
+          : unloadedLocal
+            ? `no loaded answering model — Chat is wired; load a local model or add a free-tier key: ${chatError}`
+            : networkFailure
+              ? `network problem reaching the model provider${
+                  noLocalRoute ? " and no local model to fall back to" : ""
+                } — chat itself is wired correctly. Check the connection, or install a local model in Models so chat works offline: ${chatError}`
+              : `inference failed on a reachable route — the request got to a model and it did not answer: ${chatError}`,
+      ),
+    );
+  }
 
   // ---------------------------------------------------------------- VOICE
   note("VOICE");
@@ -341,19 +519,35 @@ async function runReadiness(ctx) {
   note("BASIC TASK");
   const tools = await call("tool.list", {});
   const workspace = await call("workspace.get", {});
-  const taskOk = tools.ok && workspace.ok;
-  stages.push(
-    stage(
-      "BASIC TASK",
-      taskOk,
-      taskOk
-        ? `${(tools.result?.tools || []).length} tool(s) · workspace ${workspace.result?.root || getWorkspaceRoot() || "unset"}`
-        : tools.error || workspace.error,
-    ),
-  );
+  let taskOk = tools.ok && workspace.ok;
+  let taskDetail = taskOk
+    ? `${(tools.result?.tools || []).length} tool(s) · workspace ${workspace.result?.root || getWorkspaceRoot() || "unset"}`
+    : tools.error || workspace.error;
+  if (taskOk && scripted.active) {
+    // The scripted model asks for fs.list and the kernel's tool loop runs it: BASIC TASK crosses the real loop.
+    const listed = scriptedReady.ok
+      ? await scriptedToolTurn(call, workspace.result?.root || getWorkspaceRoot())
+      : { ok: false, error: "scripted model was not registered" };
+    taskOk = listed.ok;
+    taskDetail = listed.ok
+      ? `${taskDetail} · scripted tool turn listed ${listed.marker} through fs.list`
+      : `scripted tool turn failed: ${listed.error}`;
+  }
+  stages.push(stage("BASIC TASK", taskOk, taskDetail));
 
   const facts = typeof ctx.kernelFacts === "function" ? ctx.kernelFacts() : ctx.kernelFacts || null;
   return { ok: stages.every((s) => s.ok), stages, at: Date.now(), kernel: facts };
 }
 
-module.exports = { runReadiness, isUnloadedLocalChat, kernelIdentityOk };
+module.exports = {
+  runReadiness,
+  isUnloadedLocalChat,
+  kernelIdentityOk,
+  fakeModelGate,
+  scriptedModelConfig,
+  scriptedModelSpec,
+  scriptedChat,
+  scriptedToolTurn,
+  FAKE_CONFIG,
+  SCRIPTED_FOLDER,
+};

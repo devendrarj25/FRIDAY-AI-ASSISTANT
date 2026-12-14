@@ -23,6 +23,13 @@ vi.mock("@/lib/friday/assistant-mode", () => ({ assistantMode: { toggle: () => t
 vi.mock("@/components/friday/TitleModeSwitch", () => new Promise(() => undefined));
 vi.mock("@/lib/friday/notification-wiring", () => ({ wireNotifications: () => undefined }));
 
+// Lets queued microtasks and I/O callbacks run, counted in event-loop turns and never in milliseconds, so a slow
+// runner can not make a "nothing else happened" check pass early or fail late.
+const drain = (turns = 25) =>
+  act(async () => {
+    for (let i = 0; i < turns; i += 1) await new Promise<void>((next) => setImmediate(next));
+  });
+
 type Win = { friday?: Record<string, unknown> | undefined };
 const w = () => window as unknown as Win;
 
@@ -63,21 +70,23 @@ describe("title strip", () => {
     await vi.waitFor(() => expect(toggle).toHaveBeenCalledTimes(1));
     await click(sw);
     await click(sw);
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 60));
-    });
+    await drain();
     expect(toggle).toHaveBeenCalledTimes(1);
-    // The one in flight is done: the next click is let through again.
+    // The one in flight is done: the next click is let through again. Clicking inside the retry is safe: once a click
+    // is let through the next ones are ignored again (the toggle stays in flight), so the count can only reach 2.
     await act(async () => {
       releaseToggle();
-      await new Promise((r) => setTimeout(r, 60));
     });
-    await click(sw);
-    await vi.waitFor(() => expect(toggle).toHaveBeenCalledTimes(2));
+    await vi.waitFor(async () => {
+      await click(sw);
+      expect(toggle).toHaveBeenCalledTimes(2);
+    });
+    await drain();
+    expect(toggle).toHaveBeenCalledTimes(2);
     await act(async () => {
       releaseToggle();
-      await new Promise((r) => setTimeout(r, 20));
     });
+    await drain();
     await view.unmount();
   });
 });

@@ -135,6 +135,34 @@ function createServices(deps) {
     return false;
   };
 
+  /** The server images of a process service. The tray app is the owner's own and is never one of them. */
+  const serverImages = (spec) => (spec.images || []).filter((name) => !/\bapp\.exe$/i.test(name));
+
+  /**
+   * Is any of these images already running? true | false | null (the check could not run). A server FRIDAY
+   * starts is ended by image name only when this said false before the start: otherwise the image may be
+   * the owner's own (a CLI run, a server he started), and nothing proves which one is hers.
+   */
+  async function imagesRunning(names) {
+    if (!d.isWin || !names.length) return false;
+    for (const name of names) {
+      const out = await d.run(
+        "tasklist",
+        ["/FI", `IMAGENAME eq ${name}`, "/NH", "/FO", "CSV"],
+        8000,
+      );
+      if (out === null || out === undefined) return null;
+      const quoted = `"${name.toLowerCase()}"`;
+      if (
+        String(out)
+          .split(/\r?\n/)
+          .some((line) => line.trim().toLowerCase().startsWith(quoted))
+      )
+        return true;
+    }
+    return false;
+  }
+
   /** The Windows service that stands for this entry, if installed. */
   async function winName(spec) {
     if (!d.isWin) return null;
@@ -235,6 +263,11 @@ function createServices(deps) {
       return { ok: false, id, running: false, error: `${id} is not installed yet` };
     }
     const [cmd, args] = spec.start({ exe });
+    // Proof for the quit sweep: were this server's own images absent before FRIDAY started it?
+    const imagesClean =
+      spec.kind === "process" && spec.images
+        ? (await imagesRunning(serverImages(spec))) === false
+        : false;
     // A CLI service starts with a command that returns once the server is up.
     const child =
       spec.kind === "cli"
@@ -244,7 +277,7 @@ function createServices(deps) {
     const up = await waitUp(spec);
     if (!up)
       return { ok: false, id, running: false, error: `${cmd} started but nothing answers yet` };
-    owned.set(id, { pid: child.pid || 0, startedAt: d.now() });
+    owned.set(id, { pid: child.pid || 0, startedAt: d.now(), imagesClean });
     touch(id);
     schedule();
     return { ok: true, id, running: true, detail: `started ${cmd}` };
@@ -320,7 +353,12 @@ function createServices(deps) {
       if (!spec || spec.kind === "winservice") continue;
       try {
         if (spec.kind === "process" && own.pid) d.killTree(own.pid);
-        else if (spec.stop) {
+        else if (spec.kind === "process" && spec.images && d.killImages && own.imagesClean) {
+          // A server that started through a hidden console has no service pid (its cmd.exe is gone): its server
+          // images are ended by name, but only when none ran before FRIDAY started hers (an image that did may be
+          // the owner's own Ollama). The tray app is the owner's own and stays.
+          d.killImages(serverImages(spec));
+        } else if (spec.stop) {
           const [cmd, args] = spec.stop();
           d.spawnDetached(cmd, args);
         }

@@ -76,7 +76,10 @@ export function DevControl() {
 
   useEffect(() => {
     if (!desktop) return;
-    return deferEffect(() => void refresh());
+    return deferEffect(() => {
+      // A failed read leaves the panel as it is, like a refused one.
+      refresh().catch(() => undefined);
+    });
   }, [desktop, refresh]);
 
   useEffect(

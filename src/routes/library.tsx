@@ -84,6 +84,8 @@ function LibraryPage() {
         await library.scan();
       }
       setItems(library.list());
+    } catch {
+      // The live scan below shows the failure with its Retry.
     } finally {
       setBusy(false);
     }
@@ -401,7 +403,7 @@ function LibraryPage() {
               <ErrorState
                 title="The Library could not be read"
                 error={scanPoll.error}
-                onRetry={() => void pull()}
+                onRetry={() => void pull().then(() => scanPoll.refresh())}
               />
             ) : (
               <EmptyState

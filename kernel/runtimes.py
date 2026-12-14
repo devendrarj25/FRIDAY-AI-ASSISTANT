@@ -18,6 +18,8 @@ import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 
+import win_console
+
 CATALOG = {
     "Python": {
         "kind": "runtime",
@@ -163,6 +165,7 @@ class RuntimeManager:
                 capture_output=True,
                 text=True,
                 timeout=10,
+                **win_console.hidden(),
             )
             return out.stdout.strip().splitlines()[0]
         except Exception:
@@ -208,7 +211,7 @@ class RuntimeManager:
         if shutil.which(exe) is None:
             return None
         try:
-            out = subprocess.run(spec["probe"], capture_output=True, text=True, timeout=15)
+            out = subprocess.run(spec["probe"], capture_output=True, text=True, timeout=15, **win_console.hidden())
             return (out.stdout or out.stderr).strip().splitlines()[0]
         except Exception:
             return "unknown"
@@ -218,7 +221,8 @@ class RuntimeManager:
             {
                 "name": name,
                 "kind": spec["kind"],
-                "installed": self._installed(name),
+                # Up to 8 --version probes: one Install Manager page load must not start 8 programs each time.
+                "installed": self._remembered(f"installed:{name}", lambda n=name: self._installed(n)),
                 "source": spec["source"],
                 "manager": "winget" if winget_id(name) else "vendor",
             }
@@ -241,7 +245,7 @@ class RuntimeManager:
         yield {"name": name, "state": "installing", "manager": "winget"}
         # winget runs for minutes: on the event loop it froze every other request, the status poll included.
         proc = await asyncio.to_thread(
-            subprocess.run,
+            win_console.run,
             [
                 "winget",
                 "install",
@@ -254,6 +258,7 @@ class RuntimeManager:
             capture_output=True,
             text=True,
         )
+        self._hardware.pop(f"installed:{name}", None)
         yield {
             "name": name,
             "state": "done" if proc.returncode == 0 else "failed",

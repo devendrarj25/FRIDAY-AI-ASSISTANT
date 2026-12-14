@@ -435,7 +435,9 @@ describe("official publish · workflow contract", () => {
     expect(src).toContain("uses: ./.github/workflows/pr-validation.yml");
     expect(src).toContain("uses: ./.github/workflows/safe-merge.yml");
     expect(src).toContain("confirm: MERGE");
+    // A bare "true" is read as a bool by actionlint and refused for safe-merge's string input; the expression is a string.
     expect(src).toContain("delete_branch: ${{ 'true' }}");
+    expect(src).not.toContain('delete_branch: "true"');
     // The publish job packs through the same composite action as PR Validation and Test Build.
     const builds = (doc.jobs.publish.steps as any[]).filter(
       (step) => step.uses === "./.github/actions/friday-build",

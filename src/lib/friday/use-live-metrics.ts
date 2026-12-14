@@ -190,13 +190,16 @@ export function useLiveMetrics(): LiveMetrics {
     });
 
     const off = api.onSystemMetrics(apply);
-    void api.subscribeSystemMetrics?.().then(apply);
+    api
+      .subscribeSystemMetrics?.()
+      .then(apply)
+      .catch(() => undefined);
 
     return () => {
       active = false;
       offVisible();
       off?.();
-      void api.unsubscribeSystemMetrics?.();
+      api.unsubscribeSystemMetrics?.().catch(() => undefined);
     };
   }, []);
 
@@ -231,17 +234,23 @@ export function useSystemSample(): SystemSample | null {
 
     // Ask once immediately so the panel is filled the moment the page opens,
     // then ride the shared subscription owned by useLiveMetrics.
-    void api?.systemMetrics?.().then((value) => {
-      if (value) publishSample(value);
-    });
+    api
+      ?.systemMetrics?.()
+      .then((value) => {
+        if (value) publishSample(value);
+      })
+      .catch(() => undefined);
     const off = api?.onSystemMetrics?.((value) => publishSample(value));
-    void api?.subscribeSystemMetrics?.().then((value) => value && publishSample(value));
+    api
+      ?.subscribeSystemMetrics?.()
+      .then((value) => value && publishSample(value))
+      .catch(() => undefined);
 
     return () => {
       active = false;
       sampleListeners.delete(bump);
       off?.();
-      void api?.unsubscribeSystemMetrics?.();
+      api?.unsubscribeSystemMetrics?.().catch(() => undefined);
     };
   }, []);
 

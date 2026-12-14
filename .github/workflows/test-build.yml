@@ -463,22 +463,11 @@ jobs:
             grep -qx "$required" <<<"$names" \
               || { echo "::error::$required was not uploaded — test prerelease incomplete."; exit 1; }
           done
-          # Read what GitHub serves back and check it against the manifest, the
-          # way an installed FRIDAY does. A fresh upload can lag the CDN briefly.
-          dir="$RUNNER_TEMP/published-test"
-          verified=false
-          for attempt in 1 2 3 4; do
-            rm -rf "$dir" && mkdir -p "$dir"
-            if gh release download "$tag" --dir "$dir" \
-                && node scripts/verify-published-release.cjs --dir "$dir" --version "$version"; then
-              verified=true
-              break
-            fi
-            echo "published TEST prerelease not verified yet (attempt $attempt)"
-            [ "$attempt" = 4 ] || sleep 30
-          done
-          [ "$verified" = true ] || {
-            echo "::error::the files GitHub serves for $tag do not match its manifest."
+          # Read what GitHub serves back and check it against the manifest, the way an installed FRIDAY does (4 tries,
+          # 30 s apart: a fresh upload can lag the CDN briefly), then against GitHub's attestation when the owner's
+          # immutable-releases setting is on.
+          node scripts/verify-published-release.cjs --tag "$tag" --version "$version" --retries 4 --wait 30 --attest || {
+            echo "::error::the files GitHub serves for $tag do not match its manifest or its attestation."
             exit 1
           }
           echo "published TEST prerelease $tag (setup + portable)" >> "$GITHUB_STEP_SUMMARY"
@@ -500,6 +489,52 @@ jobs:
             [ "$tag" = "$TEST_TAG" ] && continue
             gh release delete "$tag" --yes --cleanup-tag
           done < old-tests.txt
+
+      - name: Keep the build as an owner-only draft (not published)
+        id: draft
+        # A run that publishes nothing still leaves its files where the owner can
+        # download them: a DRAFT prerelease (the tag name is reserved, no tag
+        # exists, nothing is public and the app never lists a draft). Every asset
+        # is hashed against the built file, a failed check deletes the draft, and
+        # maintenance.yml keeps only the newest 3 of these drafts.
+        if: ${{ !inputs.publish }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TEST_VERSION: ${{ steps.testversion.outputs.version }}
+          TEST_TAG: ${{ steps.testversion.outputs.tag }}
+          NOTES_REF: ${{ inputs.ref || github.ref_name }}
+        run: |
+          version="$TEST_VERSION"
+          # The run id makes the draft's tag name its own: two try-out builds of different refs can pick the same TEST
+          # number, and a tag that ends in -draft.<run id> is never counted as a TEST number or a published test tag.
+          tag="$TEST_TAG-draft.$GITHUB_RUN_ID"
+          setup="release/FRIDAY-Test-Setup-$version.exe"
+          portable="release/FRIDAY-Portable-$version.exe"
+          if [ ! -f "$setup" ] && [ ! -f "$portable" ]; then
+            echo "::notice::this run built no installer or portable EXE (unpacked only), so there is nothing to keep as a draft."
+            exit 0
+          fi
+          assets=()
+          for file in "$setup" "$portable" "$setup.blockmap" release/latest.yml release/friday-update.json release/friday-bundle.json release/SHA256SUMS.txt; do
+            if [ -f "$file" ]; then assets+=("$file"); fi
+          done
+          {
+            echo "Owner-only draft of an unpublished TEST build of \`$NOTES_REF\` at \`$(git rev-parse --short HEAD)\`."
+            echo ""
+            echo "It is a draft: not public, no tag, and FRIDAY's update channels never list it."
+          } > draft-notes.md
+          bash scripts/ci-publish-release.sh \
+            --tag "$tag" \
+            --target "$(git rev-parse HEAD)" \
+            --title "FRIDAY TEST DRAFT $version" \
+            --notes-file draft-notes.md \
+            --prerelease \
+            --keep-draft \
+            "${assets[@]}"
+          # The draft must still be a draft: nothing of an unpublished build may be public.
+          state=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\") | .draft")
+          [ "$state" = true ] || { echo "::error::$tag is not a draft after the upload - check the Releases page."; exit 1; }
 
       - name: Name the portable test EXE after its branch and commit
         # Artifact-only naming for a build that was not published: the next test
@@ -523,11 +558,20 @@ jobs:
         env:
           RUN_NUMBER: ${{ github.run_number }}
           PUBLISHED: ${{ inputs.publish }}
+          DRAFT_URL: ${{ steps.draft.outputs.draft_url }}
         run: |
           set -euo pipefail
           echo "artifact friday-test-build-$RUN_NUMBER"
           if [ "$PUBLISHED" != 'true' ]; then
-            echo "### Not published: this run leaves no downloadable file. Run again with publish on to get the TEST prerelease." >> "$GITHUB_STEP_SUMMARY"
+            if [ -n "$DRAFT_URL" ]; then
+              echo "### Not published: kept as an owner-only draft prerelease (never public, no tag): $DRAFT_URL" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "### Not published: this run leaves no downloadable file. Run again with publish on to get the TEST prerelease." >> "$GITHUB_STEP_SUMMARY"
+            fi
           fi
           ls -l release/*.exe release/*.yml release/friday-update.json 2>/dev/null || true
-          echo "::warning title=test artifact::The Actions artifact action is not allowed in this repository. A published test build still uploads its EXE to the TEST prerelease."
+          if [ -n "$DRAFT_URL" ]; then
+            echo "draft prerelease (owner only): $DRAFT_URL"
+          else
+            echo "::warning title=test artifact::The Actions artifact action is not allowed in this repository. A published test build still uploads its EXE to the TEST prerelease."
+          fi

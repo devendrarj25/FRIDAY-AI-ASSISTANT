@@ -31,16 +31,16 @@ function pause(ms) {
   }
 }
 
-function renameWithRetry(from, to, { fsApi = fs, wait = pause } = {}) {
+function renameWithRetry(from, to, { fsApi = fs, wait = pause, waits = WAITS_MS } = {}) {
   let lastError = null;
-  for (let attempt = 0; attempt <= WAITS_MS.length; attempt += 1) {
+  for (let attempt = 0; attempt <= waits.length; attempt += 1) {
     try {
       fsApi.renameSync(from, to);
       return;
     } catch (error) {
       lastError = error;
-      if (!error || !TRANSIENT.has(error.code) || attempt === WAITS_MS.length) break;
-      wait(WAITS_MS[attempt]);
+      if (!error || !TRANSIENT.has(error.code) || attempt === waits.length) break;
+      wait(waits[attempt]);
     }
   }
   throw lastError;
@@ -48,18 +48,19 @@ function renameWithRetry(from, to, { fsApi = fs, wait = pause } = {}) {
 
 /**
  * copyFileSync that waits out a file another program holds for a moment (EPERM, EBUSY, EACCES: a virus scan of a
- * freshly written file). Same waits as renameWithRetry; the last error is thrown when the file stays held.
+ * freshly written file). Same waits as renameWithRetry unless `waits` (a list of milliseconds) says otherwise, as the
+ * source update does for the files of the program itself; the last error is thrown when the file stays held.
  */
-function copyFileWithRetry(from, to, { fsApi = fs, wait = pause } = {}) {
+function copyFileWithRetry(from, to, { fsApi = fs, wait = pause, waits = WAITS_MS } = {}) {
   let lastError = null;
-  for (let attempt = 0; attempt <= WAITS_MS.length; attempt += 1) {
+  for (let attempt = 0; attempt <= waits.length; attempt += 1) {
     try {
       fsApi.copyFileSync(from, to);
       return;
     } catch (error) {
       lastError = error;
-      if (!error || !TRANSIENT.has(error.code) || attempt === WAITS_MS.length) break;
-      wait(WAITS_MS[attempt]);
+      if (!error || !TRANSIENT.has(error.code) || attempt === waits.length) break;
+      wait(waits[attempt]);
     }
   }
   throw lastError;
@@ -69,23 +70,26 @@ function copyFileWithRetry(from, to, { fsApi = fs, wait = pause } = {}) {
  * Runs one synchronous file operation and retries it when Windows reports the file held for a moment (EPERM, EBUSY,
  * EACCES: a scanner, the indexer, a sync client). Any other error, and the last transient one, is thrown unchanged.
  */
-function retrySync(operation, { wait = pause } = {}) {
+function retrySync(operation, { wait = pause, waits = WAITS_MS } = {}) {
   let lastError = null;
-  for (let attempt = 0; attempt <= WAITS_MS.length; attempt += 1) {
+  for (let attempt = 0; attempt <= waits.length; attempt += 1) {
     try {
       return operation();
     } catch (error) {
       lastError = error;
-      if (!error || !TRANSIENT.has(error.code) || attempt === WAITS_MS.length) break;
-      wait(WAITS_MS[attempt]);
+      if (!error || !TRANSIENT.has(error.code) || attempt === waits.length) break;
+      wait(waits[attempt]);
     }
   }
   throw lastError;
 }
 
 /** rmSync (recursive, force) that waits out a held file the same way. */
-function rmWithRetry(target, { fsApi = fs, wait = pause, recursive = false } = {}) {
-  retrySync(() => fsApi.rmSync(target, { recursive, force: true }), { wait });
+function rmWithRetry(
+  target,
+  { fsApi = fs, wait = pause, recursive = false, waits = WAITS_MS } = {},
+) {
+  retrySync(() => fsApi.rmSync(target, { recursive, force: true }), { wait, waits });
 }
 
 /** Largest JSON body read back to check it parses before it is backed up. */

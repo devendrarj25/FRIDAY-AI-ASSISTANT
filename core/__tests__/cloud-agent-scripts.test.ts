@@ -386,6 +386,7 @@ describe.skipIf(!hasBash)(
         FRIDAY_NODE_DIST_BASE: dist.url,
         FRIDAY_NODE_HOME: home(),
         HOME: fakeHome,
+        NVM_DIR: path.join(fakeHome, ".nvm"),
         PATH: "/usr/bin:/bin",
       });
       expect(out.code).not.toBe(0);
@@ -402,6 +403,7 @@ describe.skipIf(!hasBash)(
         FRIDAY_NODE_DIST_BASE: `file://${gone}`,
         FRIDAY_NODE_HOME: home(),
         HOME: fakeHome,
+        NVM_DIR: path.join(fakeHome, ".nvm"),
         PATH: "/usr/bin:/bin",
       });
       expect(out.err).toContain("cannot be reached; trying nvm");
@@ -416,6 +418,7 @@ describe.skipIf(!hasBash)(
         FRIDAY_NODE_DIST_BASE: dist.url,
         FRIDAY_NODE_HOME: home(),
         HOME: fakeHome,
+        NVM_DIR: path.join(fakeHome, ".nvm"),
         PATH: "/usr/bin:/bin",
       });
       expect(out.code).not.toBe(0);

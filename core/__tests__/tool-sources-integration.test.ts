@@ -559,9 +559,19 @@ describe("the shipped data files obey the same rules", () => {
     expect(got.errors).toEqual([]);
     expect(got.warnings.join()).toMatch(/no digest source/);
     vendor.clearToolSources();
-    for (const id of ["Python", ".NET SDK", "AWS CLI", "VC++ Redistributable", "Lua"]) {
+    for (const id of ["Python", "AWS CLI", "VC++ Redistributable", "Lua"]) {
       expect(vendor.downloadReadiness(vendor.rowSpec(id)).installable, id).toBe(false);
     }
+    // The .NET SDK installs only against the SHA-512 Microsoft's releases.json lists for that exact SDK and file.
+    const dotnet = vendor.rowSpec(".NET SDK");
+    expect(dotnet.download).toMatchObject({
+      digestAlgo: "sha512",
+      digestUrl:
+        "https://builds.dotnet.microsoft.com/dotnet/release-metadata/{major}.0/releases.json",
+    });
+    expect(dotnet.download.digestPath).toContain("@.sdk.version=='{version}'");
+    expect(dotnet.download.digestPath).toContain("@.name=='dotnet-sdk-win-x64.exe'");
+    expect(vendor.downloadReadiness(dotnet).installable).toBe(true);
   });
 
   it("PHP reads the SHA-256 windows.php.net publishes beside its zips, so its download is installable", async () => {
@@ -659,9 +669,21 @@ describe("the shipped data files obey the same rules", () => {
       "fileVersion",
     ]);
     for (const [id, r] of Object.entries(rows) as [string, Record<string, unknown>][]) {
-      const text = JSON.stringify([r["download"], r["silentInstall"]]);
-      for (const m of text.matchAll(/\{(\w+)\}/g))
+      const download = (r["download"] ?? {}) as Record<string, unknown>;
+      const text = JSON.stringify([download, r["silentInstall"]]);
+      for (const m of text.matchAll(/\{(\w+)\}/g)) {
+        // A folder the digest page names (sqlite.org's year) is the one open field, and only in a product-line row's
+        // address folder, never in the file name.
+        if (m[1] === "year" && download["digestRule"] === "product-line") {
+          const template = String(download["urlTemplate"] ?? "");
+          expect(template.split("/").pop(), `${id} {year} in the file name`).not.toMatch(
+            /\{year\}/,
+          );
+          expect(template, `${id} {year} outside the address`).toMatch(/\/\{year\}\//);
+          continue;
+        }
         expect(known.has(m[1]!), `${id} {${m[1]}}`).toBe(true);
+      }
     }
   });
 });

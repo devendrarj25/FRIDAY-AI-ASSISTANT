@@ -406,3 +406,76 @@ describe("windows installer smoke: Delete all after an update over a release wit
     expect(result.stdout.trim()).toBe("0");
   });
 });
+
+describe("windows installer smoke: every failure names its check in one ::error line", () => {
+  const CHECKS = ["install", "boot", "reinstall", "update", "uninstall", "erase"];
+  const lines = smoke.split(/\r?\n/);
+
+  it("defines one writer that prints '::error title=Installer smoke::<check>: <reason>' on one line", () => {
+    const at = smoke.indexOf("function Write-SmokeError");
+    expect(at).toBeGreaterThan(-1);
+    const body = smoke.slice(at, smoke.indexOf("\n}", at));
+    expect(body).toContain("::error title=Installer smoke::");
+    expect(body).toMatch(/Write-Host "::error title=Installer smoke::\$\{Check\}: \$Reason"/);
+    // a newline, a carriage return or a percent sign in the reason must never start a second workflow command
+    expect(body).toMatch(/-replace/);
+    expect([...body.matchAll(/Write-Host "::error/g)]).toHaveLength(1);
+  });
+
+  it("every non-zero exit is directly preceded by the ::error writer", () => {
+    const exits = lines
+      .map((line, index) => ({ line: line.trim(), index }))
+      .filter(({ line }) => /\bexit\s+[1-9]/.test(line) && !line.startsWith("#"));
+    expect(exits.length).toBeGreaterThanOrEqual(2);
+    for (const { line, index } of exits) {
+      const window = lines.slice(Math.max(0, index - 2), index + 1).join("\n");
+      expect(window, line).toMatch(/Write-SmokeError/);
+    }
+    // the scenario check sits outside the try, so it reports and exits instead of throwing
+    const check = smoke.indexOf("-notcontains $scenario");
+    expect(smoke.slice(check, check + 300)).not.toContain("throw");
+  });
+
+  it("reports the stage that was running: install, boot, reinstall, update, uninstall, erase", () => {
+    for (const check of CHECKS) {
+      expect(smoke, check).toContain(`$script:smokeStage = "${check}"`);
+    }
+    expect(smoke).toContain("Write-SmokeError $script:smokeStage $smokeError");
+    expect(smoke).toContain('$script:smokeStage = "install"');
+    // Verify-Boot owns the boot stage, Invoke-EraseAll the erase stage
+    const boot = smoke.slice(smoke.indexOf("function Verify-Boot"));
+    expect(boot.slice(0, 120)).toContain('$script:smokeStage = "boot"');
+    const erase = smoke.slice(smoke.indexOf("function Invoke-EraseAll"));
+    expect(erase.slice(0, 120)).toContain('$script:smokeStage = "erase"');
+  });
+
+  it("keeps the old failure line and the single exit the pipeline reads", () => {
+    expect(smoke).toContain("[FRIDAY] FAIL installer smoke:");
+    expect(smoke).toContain("if ($null -ne $smokeError) { exit 1 }");
+    expect(smoke).toContain("FRIDAY_SMOKE_SCENARIO must be all, lifecycle, update or erase");
+  });
+
+  it("prints the ::error line when pwsh runs the script with a bad scenario", () => {
+    const pwsh = ["/tmp/pwsh-prefix/7.5.4/pwsh", "pwsh"].find((exe) => {
+      try {
+        return spawnSync(exe, ["-NoProfile", "-Command", "1"], { timeout: 20_000 }).status === 0;
+      } catch {
+        return false;
+      }
+    });
+    if (!pwsh) return;
+    const result = spawnSync(
+      pwsh,
+      ["-NoProfile", "-File", path.join(root, "scripts/windows-installer-smoke.ps1")],
+      {
+        encoding: "utf8",
+        timeout: 60_000,
+        env: { ...process.env, FRIDAY_SMOKE_SCENARIO: "nonsense" },
+      },
+    );
+    expect(result.status).not.toBe(0);
+    const errors = result.stdout.split(/\r?\n/).filter((line) => line.startsWith("::error"));
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(/^::error title=Installer smoke::install: FRIDAY_SMOKE_SCENARIO/);
+  });
+});

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -16,6 +16,10 @@ const life = require_(path.join(root, "electron/app-lifecycle.cjs")) as {
   isOwnerRuntime: (command: string) => boolean;
   alwaysAsk: (name: string) => boolean;
 };
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe("FRIDAY shutdown and restart", () => {
   it("stops only processes FRIDAY owns, in order, inside the deadline", () => {
@@ -111,7 +115,7 @@ describe("lifecycle owner", () => {
     killProcessTree: (pid: number, options?: Record<string, unknown>) => boolean;
     createPidRegistry: (options: {
       file?: string;
-      inspectProcess?: (pid: number) => { image: string; startTime: string } | null;
+      inspectProcess?: (pid: number) => { image: string; startTime: string } | null | undefined;
     }) => {
       track: (
         role: string,
@@ -155,6 +159,8 @@ describe("lifecycle owner", () => {
     // Electron app.exit does not emit before-quit or will-quit
     // (https://www.electronjs.org/docs/latest/api/app#appexitexitcode). Calling
     // quit and then exit in the same turn leaves that cleanup unfinished.
+    // A fake clock for the premature quit's own timer: the order of events is proved, never a wait in milliseconds.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const seen: string[] = [];
     const premature = {
       quit() {
@@ -196,7 +202,8 @@ describe("lifecycle owner", () => {
     expect(app.calls).toEqual(["microphone", "kernel", "unlock", "exit:0"]);
     expect(app.calls).not.toContain("quit");
     expect(life.getState()).toBe("EXITED");
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(seen).toEqual(["quit", "exit"]);
+    vi.advanceTimersByTime(15);
     expect(seen).toEqual(["quit", "exit", "before-quit"]);
   });
 
@@ -305,7 +312,10 @@ describe("lifecycle owner", () => {
       }),
     ).toBe(true);
     expect(killed).toEqual([21]);
-    const registry = owner.createPidRegistry({});
+    // The process table is injected: the real one names the runner's own image (a renamed worker, a wrapper) and a
+    // row is only stopped while the live image is the program its command names, so the real table made this flaky.
+    const live = { image: "node", startTime: "1" };
+    const registry = owner.createPidRegistry({ inspectProcess: () => live });
     const exitSlot: { fn: (() => void) | null } = { fn: null };
     expect(
       registry.track(
@@ -335,6 +345,22 @@ describe("lifecycle owner", () => {
     stopped.length = 0;
     registry.stopAll(note);
     expect(stopped).toEqual([]);
+
+    // Another program under the recorded pid (the pid was reused): the row is dropped and nothing is signalled.
+    const reused = owner.createPidRegistry({
+      inspectProcess: () => ({ image: "vitest-worker-1", startTime: "1" }),
+    });
+    reused.track("sandbox", { pid: 77 }, "node scripts/job.js");
+    reused.stopRole("sandbox", note);
+    expect(stopped).toEqual([]);
+    expect(reused.list()).toEqual([]);
+
+    // A process table that cannot be read stops this run's own row by its pid and forgets it only after the stop ran.
+    const unreadable = owner.createPidRegistry({ inspectProcess: () => undefined });
+    unreadable.track("sandbox", { pid: 78 }, "node scripts/job.js");
+    unreadable.stopRole("sandbox", note);
+    expect(stopped).toEqual([{ pid: 78, command: "node scripts/job.js" }]);
+    expect(unreadable.list()).toEqual([]);
   });
 
   it("treats a Linux node main-thread name as the node image when matching a recorded command", () => {

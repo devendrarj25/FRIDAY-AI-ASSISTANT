@@ -44,9 +44,9 @@ export function RepoSwitch({
   });
 
   const refresh = useCallback(async () => {
-    const next = await listHubConnections();
-    if (!next.ok) {
-      toast.error(next.error || "Could not read Hub connections.");
+    const next = await listHubConnections().catch(() => null);
+    if (!next?.ok) {
+      toast.error(next?.error || "Could not read Hub connections.");
       return;
     }
     setList(next.connections ?? []);
@@ -58,7 +58,9 @@ export function RepoSwitch({
 
   useEffect(() => {
     if (!desktop) return;
-    return deferEffect(() => void refresh());
+    return deferEffect(() => {
+      refresh().catch(() => undefined);
+    });
   }, [desktop, refresh]);
 
   const run = async (id: string, fn: () => Promise<void>) => {

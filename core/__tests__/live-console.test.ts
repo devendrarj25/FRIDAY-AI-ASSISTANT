@@ -315,3 +315,14 @@ describe("where it is used", () => {
     expect(check).not.toContain("~`");
   });
 });
+
+describe("the agent toolkit step limit", () => {
+  it("has no idle stop and a 45 minute hard limit, and setup runs step 3 under it", () => {
+    const { STEP_LIMITS } = require_("../../scripts/live-console.cjs");
+    expect(STEP_LIMITS.toolkit).toEqual({ idleMs: null, hardMs: 45 * 60_000 });
+    const setup = fs.readFileSync(path.join(root, "scripts", "setup-windows.ps1"), "latin1");
+    expect(setup).toContain(
+      "scripts\\with-activity.cjs --label 'agent toolkit' --limit toolkit -- node.exe scripts\\prefetch-toolkit.cjs",
+    );
+  });
+});

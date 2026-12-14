@@ -29,6 +29,7 @@ const vendor = require_("../../electron/vendor-sources.cjs") as {
     o?: Json,
   ) => { limitedUntil: () => number; note: (i: Json) => number };
   resetGithubGates: () => void;
+  setGithubLimitAnnouncer: (fn: ((line: string) => unknown) | null) => void;
 };
 
 const roots: string[] = [];
@@ -296,5 +297,168 @@ describe("no token and no login", () => {
     expect(seen.length).toBeGreaterThan(0);
     for (const r of seen)
       expect(Object.keys(r.headers).map((k) => k.toLowerCase())).not.toContain("authorization");
+  });
+});
+
+describe("GitHub is not answering: the breaker closes the gate after two network failures in a row", () => {
+  type Gate = {
+    noAnswerUntil: () => number;
+    noteNoAnswer: () => number;
+    noteAnswered: () => void;
+  };
+  const gateOf = (file: string, o: Json = {}) => vendor.githubGateFor(file, o) as unknown as Gate;
+  const clock = 1_700_000_000_000;
+  const npmDoc = JSON.stringify({
+    "dist-tags": { latest: "1.0.0" },
+    versions: { "1.0.0": { dist: { integrity: "sha512-AAAA" } } },
+  });
+  const githubHosts = [
+    "github.com",
+    "api.github.com",
+    "raw.githubusercontent.com",
+    "objects.githubusercontent.com",
+  ];
+  /** A fetch that never answers GitHub (it honours the abort signal, like a dead connection with a timeout). */
+  function dead(counts: Record<string, number>, answerGithub?: () => boolean) {
+    return (url: string, init: { signal?: AbortSignal } = {}) => {
+      const host = new URL(url).hostname;
+      counts[host] = (counts[host] ?? 0) + 1;
+      if (githubHosts.includes(host) && !(answerGithub && answerGithub()))
+        return new Promise<never>((_, reject) => {
+          init.signal?.addEventListener("abort", () =>
+            reject(Object.assign(new Error("This operation was aborted"), { name: "AbortError" })),
+          );
+        });
+      const body = host === "registry.npmjs.org" ? npmDoc : atom("o/r1", "v1.2.3");
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        url,
+        headers: { get: () => null },
+        text: async () => body,
+      });
+    };
+  }
+  const githubCount = (counts: Record<string, number>) =>
+    githubHosts.reduce((sum, h) => sum + (counts[h] ?? 0), 0);
+
+  it("after 2 failures the rest of the run makes 0 more GitHub requests, other sources still answer, one line", async () => {
+    const root = fresh();
+    const counts: Record<string, number> = {};
+    const lines: string[] = [];
+    vendor.setGithubLimitAnnouncer((l: string) => lines.push(l));
+    process.env["FRIDAY_RUN_ID"] = "run-dead";
+    const o = {
+      root,
+      fetchImpl: dead(counts),
+      runId: "run-dead",
+      timeout: 40,
+      retryPauseMs: 0,
+      passPausesMs: [],
+    };
+    try {
+      const first = await pr.resolve(row(1), o);
+      expect(first.ok).toBe(false);
+      const afterFirst = githubCount(counts);
+      expect(afterFirst).toBeLessThanOrEqual(2);
+      for (let n = 2; n <= 6; n += 1) await pr.resolve(row(n), o);
+      expect(githubCount(counts)).toBe(afterFirst);
+      // A source on another host is still asked.
+      const npm = await pr.resolve({ id: "p", sources: [{ kind: "npm", pkg: "p" }] }, o);
+      expect(npm.ok).toBe(true);
+      expect(counts["registry.npmjs.org"]).toBeGreaterThan(0);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatch(
+        /^GitHub is not answering right now: GitHub sources are skipped until \d\d:\d\d; other sources still answer$/,
+      );
+      const file = join(root, "cache", "github-limit.json");
+      const doc = JSON.parse(readFileSync(file, "utf8"));
+      expect(doc.noAnswer.reason).toBe("no-answer");
+      expect(doc.noAnswer.runId).toBe("run-dead");
+      expect(doc.noAnswer.until).toBeGreaterThan(Date.now());
+      // The API-limit field stays unused: this is not a rate limit.
+      expect(doc.until || 0).toBe(0);
+    } finally {
+      vendor.setGithubLimitAnnouncer(null);
+      delete process.env["FRIDAY_RUN_ID"];
+    }
+  });
+
+  it("a gate error is a network failure, so the caller reads 'unreachable' and not 'no match'", async () => {
+    const root = fresh();
+    const counts: Record<string, number> = {};
+    const o = { root, fetchImpl: dead(counts), timeout: 40, retryPauseMs: 0, passPausesMs: [] };
+    await pr.resolve(row(1), o);
+    const second = await pr.resolve(row(2), o);
+    expect(second.ok).toBe(false);
+    expect(
+      second["offline"] === true || /not answering|unreachable/i.test(String(second.reason)),
+    ).toBe(true);
+  });
+
+  it("one successful GitHub answer reopens the gate; the failure count starts again", () => {
+    const file = join(fresh(), "cache", "github-limit.json");
+    const gate = gateOf(file, { now: () => clock, announce: () => undefined });
+    expect(gate.noAnswerUntil()).toBe(0);
+    gate.noteNoAnswer();
+    expect(gate.noAnswerUntil()).toBe(0); // one failure alone does not close it
+    gate.noteAnswered();
+    gate.noteNoAnswer();
+    expect(gate.noAnswerUntil()).toBe(0); // the answer reset the count
+    gate.noteNoAnswer();
+    expect(gate.noAnswerUntil()).toBe(clock + 10 * 60 * 1000);
+    gate.noteAnswered();
+    expect(gate.noAnswerUntil()).toBe(0);
+    expect(JSON.parse(readFileSync(file, "utf8")).noAnswer?.until ?? 0).toBe(0);
+  });
+
+  it("the gate reopens by itself after 10 minutes", () => {
+    let t = clock;
+    const gate = gateOf(join(fresh(), "cache", "github-limit.json"), {
+      now: () => t,
+      announce: () => undefined,
+    });
+    gate.noteNoAnswer();
+    gate.noteNoAnswer();
+    expect(gate.noAnswerUntil()).toBe(clock + 600_000);
+    t = clock + 600_001;
+    expect(gate.noAnswerUntil()).toBe(0);
+  });
+
+  it("setup, Doctor and the build share it: a second process reads the record and does not repeat the line", () => {
+    const lines: string[] = [];
+    const file = join(fresh(), "cache", "github-limit.json");
+    process.env["FRIDAY_RUN_ID"] = "run-share-dead";
+    try {
+      const first = gateOf(file, { now: () => clock, announce: (l: string) => lines.push(l) });
+      first.noteNoAnswer();
+      first.noteNoAnswer();
+      expect(first.noAnswerUntil()).toBe(clock + 600_000);
+      vendor.resetGithubGates();
+      const second = gateOf(file, { now: () => clock, announce: (l: string) => lines.push(l) });
+      expect(second.noAnswerUntil()).toBe(clock + 600_000);
+      expect(lines).toHaveLength(1);
+    } finally {
+      delete process.env["FRIDAY_RUN_ID"];
+    }
+  });
+
+  it("a rate limit and a not-answering record live side by side and the limit text is unchanged", () => {
+    const lines: string[] = [];
+    const file = join(fresh(), "cache", "github-limit.json");
+    const gate = vendor.githubGateFor(file, {
+      now: () => clock,
+      announce: (l: string) => lines.push(l),
+    }) as unknown as Gate & { limitedUntil: () => number; note: (i: Json) => number };
+    gate.noteNoAnswer();
+    gate.noteNoAnswer();
+    gate.note({ resetMs: clock + 300_000 });
+    expect(gate.limitedUntil()).toBe(clock + 300_000);
+    expect(gate.noAnswerUntil()).toBe(clock + 600_000);
+    expect(
+      lines.some((l) =>
+        /^GitHub API limit reached until \d\d:\d\d; using github\.com pages$/.test(l),
+      ),
+    ).toBe(true);
   });
 });

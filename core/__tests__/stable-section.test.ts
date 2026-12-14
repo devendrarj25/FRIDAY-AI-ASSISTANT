@@ -48,8 +48,12 @@ describe("stable section is in the default npm test run", () => {
       ".github/workflows/release.yml",
     ]) {
       const text = read(file);
+      // PR Validation runs the same unfiltered suite in 4 shards (every file runs once across them).
+      const sharded = file.endsWith("pr-validation.yml");
       expect(text).toContain(
-        "npm test -- --reporter=default --reporter=json --outputFile=test-results/vitest.json",
+        sharded
+          ? 'npm test -- --shard="$SHARD/4" --retry 0 --reporter=default --reporter=json --outputFile=test-results/vitest.json'
+          : "npm test -- --reporter=default --reporter=json --outputFile=test-results/vitest.json",
       );
       expect(text).toContain("scripts/vitest-failure-summary.cjs");
       expect(text).toMatch(/shell:\s*bash[\s\S]{0,200}npm test --/);

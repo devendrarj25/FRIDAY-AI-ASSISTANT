@@ -31,7 +31,7 @@ const servers: Server[] = [];
 let dir = "";
 
 async function serve(mode: Mode = {}) {
-  const stats = { gets: 0, bytes: 0 };
+  const stats = { gets: 0, bytes: 0, cut: 0 };
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     if (mode.broken) {
       res.writeHead(500);
@@ -70,7 +70,11 @@ async function serve(mode: Mode = {}) {
       stats.bytes += piece.length;
       res.write(piece);
     }, mode.trickleMs);
-    res.on("close", () => clearInterval(tick));
+    res.on("close", () => {
+      clearInterval(tick);
+      // A response the client dropped before the last byte: the engine moved off this host mid-chunk.
+      if (sent < slice.length) stats.cut += 1;
+    });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   servers.push(server);
@@ -160,7 +164,6 @@ describe("download from several official hosts", () => {
     const slow = await serve({ trickleMs: 40 }); // about 100 KB/s
     const fast = await serve();
     const dest = target();
-    const started = Date.now();
     await download.downloadUrl(slow.url, dest, {
       ...small,
       alternates: [fast.url],
@@ -169,8 +172,9 @@ describe("download from several official hosts", () => {
       slowBps: 500_000,
     });
     expect(createHash("sha256").update(readFileSync(dest)).digest("hex")).toBe(sha);
-    // The crawling host would need about 10 s for the whole file; the fast host carried most of it.
-    expect(Date.now() - started).toBeLessThan(5000);
+    // The crawling host would need about 10 s for the whole file. No stopwatch: what proves the engine did not wait for
+    // it is the count of bytes and the count of chunks it cut off, and neither depends on how busy this machine is.
+    expect(slow.stats.cut).toBeGreaterThanOrEqual(1);
     expect(fast.stats.bytes).toBeGreaterThan(body.length / 2);
     expect(slow.stats.bytes).toBeLessThan(body.length / 2);
   });

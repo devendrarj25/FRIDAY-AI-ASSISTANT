@@ -13,6 +13,7 @@ function snapshot() {
       : execFileSync("ps", ["-eo", "pid,user,rss,comm", "--no-headers"], {
           encoding: "utf8",
           timeout: 8000,
+          windowsHide: true,
         });
     const processes = String(out)
       .split(/\n/)

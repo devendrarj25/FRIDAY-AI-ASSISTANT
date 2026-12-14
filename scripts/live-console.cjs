@@ -712,6 +712,8 @@ const STEP_LIMITS = Object.freeze({
   pip: { idleMs: 90_000, hardMs: 30 * MINUTE },
   "vendor-installer": { idleMs: 90_000, hardMs: 15 * MINUTE },
   "ollama-install": { idleMs: 90_000, hardMs: 10 * MINUTE },
+  // The agent toolkit step: many separate downloads and installs, each with its own limits, so no idle stop of the whole step.
+  toolkit: { idleMs: null, hardMs: 45 * MINUTE },
   "model-download": { idleMs: null, hardMs: null },
 });
 

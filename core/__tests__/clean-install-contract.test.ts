@@ -586,7 +586,7 @@ describe("multi-fallback installation", () => {
       "PowerShell/PowerShell",
       "npm@latest",
       "curl.exe",
-      "UB-Mannheim/tesseract",
+      "tesseract-ocr/tesseract",
       "aka.ms/vs/17/release/vc_redist.x64.exe",
       "registry.npmjs.org",
     ]) {
@@ -754,14 +754,15 @@ describe("environment check is actionable", () => {
       "llama.cpp backend (cuda, vulkan, cpu)",
       "This PC since setup",
       "Speech and chat models",
+      "TESSDATA_PREFIX points at a folder without eng.traineddata",
       "Visual C++ runtime version",
       "Install destinations",
       "Install places (inventory)",
       "Python runtime repair (Setup)",
       "Vulkan runtime (vulkan-1.dll)",
     ]);
-    // 17 named rows above plus the per-drive disk rows, built in one loop (D09).
-    expect(script.match(/warn: true/g)).toHaveLength(18);
+    // 18 named rows above plus the per-drive disk rows, built in one loop (D09).
+    expect(script.match(/warn: true/g)).toHaveLength(19);
     expect(script).toContain("SKIPPED");
     expect(script).toContain("const notRequiredBecause");
   });
@@ -829,6 +830,7 @@ describe("environment check is actionable", () => {
     );
     expect(read("scripts/verify-build.cjs")).toContain("requirements-capabilities.txt");
     expect(read("scripts/setup-windows.ps1")).toContain("Gyan.FFmpeg");
+    expect(read("scripts/setup-windows.ps1")).toContain("tesseract-ocr.tesseract");
     expect(read("scripts/setup-windows.ps1")).toContain("UB-Mannheim.TesseractOCR");
     expect(read("scripts/setup-windows.ps1")).toContain("Test-TesseractPresent");
   });
@@ -1002,5 +1004,29 @@ describe("keep-mode uninstall never loses data to a failed move", () => {
         }
       }
     }
+  });
+});
+
+describe("the full uninstall leaves no TESSDATA_PREFIX that points at a removed folder", () => {
+  const nsh = read("installer/build/installer.nsh");
+  const sweep = nsh.indexOf('RMDir /r "$LOCALAPPDATA\\FRIDAY"');
+  const clear = nsh.indexOf('ReadRegStr $0 HKCU "Environment" "TESSDATA_PREFIX"');
+
+  it("reads the user variable after the per-user folder sweep and clears it only inside FRIDAY's folder, once it is gone", () => {
+    expect(sweep).toBeGreaterThan(-1);
+    expect(clear).toBeGreaterThan(sweep);
+    const block = nsh.slice(clear, nsh.indexOf("${EndIf}", nsh.indexOf("SendMessage", clear)) + 8);
+    expect(block).toContain('StrCpy $1 "$LOCALAPPDATA\\FRIDAY\\"');
+    expect(block).toContain('${AndIfNot} ${FileExists} "$0\\*.*"');
+    expect(block).toContain('DeleteRegValue HKCU "Environment" "TESSDATA_PREFIX"');
+    expect(block).toContain('"STR:Environment"');
+    // the owner's own value is never matched: no other prefix is compared
+    expect(nsh.match(/"Environment" "TESSDATA_PREFIX"/g)?.length).toBe(2);
+  });
+
+  it("is inside the uninstaller only (the install pass never touches the variable)", () => {
+    const uninstallerStart = nsh.indexOf("!ifdef BUILD_UNINSTALLER");
+    expect(uninstallerStart).toBeGreaterThan(-1);
+    expect(clear).toBeGreaterThan(uninstallerStart);
   });
 });

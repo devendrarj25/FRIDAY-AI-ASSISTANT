@@ -214,9 +214,12 @@ function PluginsPage() {
   const [insightTick, setInsightTick] = useState(0);
   useEffect(() => {
     let live = true;
-    void pluginInsights().then((rows) => {
-      if (live) setInsights(rows);
-    });
+    // No insight is shown when the read fails: the plugin rows themselves do not depend on it.
+    pluginInsights()
+      .then((rows) => {
+        if (live) setInsights(rows);
+      })
+      .catch(() => undefined);
     return () => {
       live = false;
     };

@@ -3,15 +3,15 @@
  * code, so they may wait on git. The app's own code reads the head from files and asks git asynchronously
  * (electron/update-record.cjs) and never spawns a process synchronously.
  */
+const fs = require("node:fs");
+const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const updateRecord = (() => {
   try {
     return require("../electron/update-record.cjs");
   } catch (first) {
     if (!process.resourcesPath) throw first;
-    return require(
-      require("node:path").join(process.resourcesPath, "app.asar", "electron", "update-record.cjs"),
-    );
+    return require(path.join(process.resourcesPath, "app.asar", "electron", "update-record.cjs"));
   }
 })();
 
@@ -45,18 +45,35 @@ function gitChangedSync(root, timeout = 15000) {
     .slice(0, 500);
 }
 
+/** The commit and branch the last downloaded archive left in system/update-archive.json (its baseline), or null. */
+function baselineCommit(root) {
+  try {
+    const file = path.join(root, "system", "update-archive.json");
+    const baseline = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (baseline && /^[0-9a-f]{40}$/i.test(String(baseline.commit || "")))
+      return { commit: baseline.commit, branch: String(baseline.branch || "") };
+  } catch {
+    /* no baseline, or one that cannot be read */
+  }
+  return null;
+}
+
 /**
- * { commit, branch, changed }. A Git checkout is measured with git. A folder without .git (updated from a downloaded
- * archive by scripts/update-root-archive.cjs) has the commit its last archive carried on the shared record, so a build
- * names it `<12 hex>-<UTC>` instead of `nogit-...`; with no record everything stays empty.
+ * { commit, branch, changed, source? }. A Git checkout is measured with git. A folder without .git (updated from a downloaded
+ * archive by scripts/update-root-archive.cjs) has the commit its last archive carried: on the shared record, else in the
+ * archive baseline (a build that found no commit overwrites the record's empty one, the baseline stays), and `source` is
+ * "archive" so the build names it `<12 hex>-<UTC>` instead of `nogit-...`; with neither everything stays empty. The baseline
+ * is read as a plain file (no import of the archive writer).
  */
 function gitStateSync(root) {
   const head = updateRecord.readHead(root);
   if (head.commit) return { ...head, changed: gitChangedSync(root) };
   const record = updateRecord.readRecord(root);
   if (/^[0-9a-f]{40}$/i.test(record.sourceCommit)) {
-    return { commit: record.sourceCommit, branch: record.branch, changed: [] };
+    return { commit: record.sourceCommit, branch: record.branch, changed: [], source: "archive" };
   }
+  const baseline = baselineCommit(root);
+  if (baseline) return { ...baseline, changed: [], source: "archive" };
   return { commit: "", branch: "", changed: [] };
 }
 

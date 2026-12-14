@@ -104,6 +104,21 @@ describe("update-root pending refresh", () => {
     expect(source).toMatch(/pendingRefresh\(\{\s*project: root,\s*packageFilesChanged/);
   });
 
+  it("the Python row says the build refreshes the packages (no Doctor), and the no-.git policy has its own line", () => {
+    const source = readFileSync(
+      path.resolve(__dirname, "..", "..", "scripts", "update-root.cjs"),
+      "utf8",
+    );
+    expect(source).toContain(
+      "the requirements changed; run npm run setup:python; the build refreshes the Python packages (no Doctor needed)",
+    );
+    expect(source).not.toContain("the build gate runs Doctor once");
+    expect(source).toMatch(
+      /const LOCK_POLICY_LATEST =\s+"lockfile brought to newest stable inside the ranges \(scripts\/npm-newest\.cjs\), then installed with npm ci"/,
+    );
+    expect(source).toContain("then run the update again. Nothing was stopped.");
+  });
+
   it("says the inputs differ from this PC's last verdict, not that the update changed the binary", () => {
     const source = readFileSync(
       path.resolve(__dirname, "..", "..", "scripts", "update-root.cjs"),

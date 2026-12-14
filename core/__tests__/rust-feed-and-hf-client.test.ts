@@ -84,7 +84,9 @@ describe("Rust feed", () => {
       /tool\.allowUnsigned && tool\.sha256 && String\(signed\.reason\) === "NotSigned"/,
     );
     // Any other result (HashMismatch, NotTrusted ...) still refuses the file.
-    expect(source).toContain("ok: Boolean(signed.ok || unsignedOk)");
+    // (the expired-signer road is the only other way in, and it runs only when neither of the two held)
+    expect(source).toContain("ok: Boolean(signed.ok || unsignedOk || expired?.ok)");
+    expect(source).toContain("signed.ok || unsignedOk ? null : await expiredSignerAccepted(");
   });
 
   it("takes a bare hash only when no file name is asked for", () => {
@@ -368,7 +370,17 @@ describe("Hugging Face official client", () => {
     expect(viaMirror.HF_TOKEN_PATH).toContain("friday-no-token-for-mirrors");
     expect(hub.clientEnv({ HF_HUB_DOWNLOAD_TIMEOUT: "15" }).HF_HUB_DOWNLOAD_TIMEOUT).toBe("15");
     expect(source).toContain("using FRIDAY's own downloader");
-    expect(read("electron/hf-hub-download.cjs")).toContain('HF_XET_HIGH_PERFORMANCE: "1"');
+    // High-performance Xet is the default, and a value the caller set (Doctor's rungs send "0") is kept.
+    const dest = path.join(tmpdir(), "friday-hf-env");
+    expect(hub.downloadEnv(dest, {}).HF_XET_HIGH_PERFORMANCE).toBe("1");
+    expect(hub.downloadEnv(dest, { HF_XET_HIGH_PERFORMANCE: "  " }).HF_XET_HIGH_PERFORMANCE).toBe(
+      "1",
+    );
+    expect(hub.downloadEnv(dest, { HF_XET_HIGH_PERFORMANCE: "0" }).HF_XET_HIGH_PERFORMANCE).toBe(
+      "0",
+    );
+    expect(hub.downloadEnv(dest, {}).HF_XET_CACHE).toContain(path.join(".cache", "huggingface"));
+    expect(read("electron/hf-hub-download.cjs")).toContain("downloadEnv(dest, env, mirror)");
     // Setup hands the model step its own Python, and an owner's FRIDAY_PYTHON only while that file exists.
     expect(read("scripts/setup-python.cjs")).toMatch(
       /FRIDAY_PYTHON:\s*require\("\.\/explicit-python\.cjs"\)\.explicitPython\(process\.env\.FRIDAY_PYTHON\)\s*\|\|\s*python/,

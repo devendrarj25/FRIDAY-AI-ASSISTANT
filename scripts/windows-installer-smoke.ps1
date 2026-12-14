@@ -55,10 +55,22 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+# The check that was running when something failed: install, boot, reinstall, update, uninstall or erase.
+$script:smokeStage = "install"
+
+# One workflow-command line per failure, so a red run names its check in the annotation list. The reason is one line:
+# a newline or a percent sign in it must never start a second command; the full evidence is in the log above.
+function Write-SmokeError([string]$Check, $Reason) {
+  $Reason = "$Reason" -replace '[\r\n]+', ' ' -replace '%', ' percent '
+  if ($Reason.Length -gt 400) { $Reason = $Reason.Substring(0, 400) }
+  Write-Host "::error title=Installer smoke::${Check}: $Reason"
+}
+
 $scenario = "$env:FRIDAY_SMOKE_SCENARIO".Trim().ToLowerInvariant()
 if ([string]::IsNullOrWhiteSpace($scenario)) { $scenario = "all" }
 if (@("all", "lifecycle", "update", "erase") -notcontains $scenario) {
-  throw "FRIDAY_SMOKE_SCENARIO must be all, lifecycle, update or erase (got '$scenario')."
+  Write-SmokeError "install" "FRIDAY_SMOKE_SCENARIO must be all, lifecycle, update or erase (got '$scenario')."
+  exit 1
 }
 if (Test-Path variable:PSNativeCommandUseErrorActionPreference) {
   $PSNativeCommandUseErrorActionPreference = $true
@@ -130,6 +142,7 @@ function Write-RootMarks([string]$When) {
 # Erase-all scenario, shared by the "all" and "update" scenarios. The two scenarios split the
 # lifecycle between two runners; this part follows the update test so neither job is the long one.
 function Invoke-EraseAll {
+  $script:smokeStage = "erase"
   # Erase-all scenario: a scripted "Delete all FRIDAY data" (/S /DELETEDATA) must
   # leave nothing of the root behind. It removes the per-user FRIDAY folders and
   # the HKCU\Software\FRIDAY key too, so it runs only on a throwaway runner (CI)
@@ -518,6 +531,7 @@ function Stop-InstalledApp {
 }
 
 function Verify-Boot {
+  $script:smokeStage = "boot"
   Stop-InstalledApp
   $stamp = [Guid]::NewGuid().ToString("N")
   $stdout = Join-Path $sandbox "boot-out-$stamp.txt"
@@ -667,6 +681,7 @@ try {
     Write-Host "[FRIDAY] update test: not part of the erase scenario (no earlier release to update from)"
   } elseif (-not (Test-Blank $previousPath) -and (Test-Path -LiteralPath $previousPath)) {
     $previousPath = (Resolve-Path -LiteralPath $previousPath).Path
+    $script:smokeStage = "install"
     Write-Host "[FRIDAY] update test: installing the previously published FRIDAY first ($(Split-Path $previousPath -Leaf))"
     $previousOk = $false
     try {
@@ -691,6 +706,7 @@ try {
       }
       $marksBefore = Write-RootMarks "with the previous release installed"
       $script:legacyUpgrade = (($marksBefore.OwnedRoot -eq "") -and ($marksBefore.AdoptedRoot -eq ""))
+      $script:smokeStage = "update"
       $p = Start-Tracked -FilePath $installerPath -ArgumentList @("/S", "--updated", "--force-run", "/D=$rootDir")
       Wait-Exit $p 900 "FRIDAY Setup (update from the previously published release)" | Out-Null
       Stop-InstalledApp
@@ -724,8 +740,10 @@ try {
     if (-not ($env:CI -or $env:GITHUB_ACTIONS -or $env:FRIDAY_SMOKE_ERASE -eq "1")) {
       throw "The erase scenario deletes the per-user FRIDAY folders: run it on a throwaway runner (CI) or set FRIDAY_SMOKE_ERASE=1."
     }
+    $script:smokeStage = "erase"
     $null = Run-Setup
     Verify-Boot
+    $script:smokeStage = "erase"
     New-DataSentinels
     Assert-DataIntact "The fresh install"
     Assert-NoInstallOrphans
@@ -735,6 +753,7 @@ try {
   } elseif ($scenario -eq "update") {
     # Only the update was asked for. Remove the updated install the way a user would
     # and prove the data of every folder is still there.
+    $script:smokeStage = "uninstall"
     $uninstaller = Resolve-Uninstaller
     if (-not $uninstaller) {
       if (-not (Test-Path -LiteralPath (Join-Path $installDir "FRIDAY.exe"))) {
@@ -759,6 +778,7 @@ try {
       if ($previousOk) {
         # The HAND-RUN update: a person who runs the new Setup by hand over the earlier release
         # (plain /S /D=<root>, no --updated, no --force-run). Same data, same sentinel, new version.
+        $script:smokeStage = "update"
         Write-Host "[FRIDAY] hand-run update: installing the previously published FRIDAY again"
         $p = Start-Tracked -FilePath $previousPath -ArgumentList @("/S", "/D=$rootDir")
         Wait-Exit $p 900 "Previously published FRIDAY Setup (again, for the hand-run update)" | Out-Null
@@ -800,6 +820,7 @@ try {
   } else {
   $uninstaller = Run-Setup
   Verify-Boot
+  $script:smokeStage = "install"
   if (-not (Test-Path -LiteralPath $sentinel)) {
     throw "First install removed the FRIDAY data sentinel."
   }
@@ -825,8 +846,10 @@ try {
 
   # In-place repair: running Setup again over the same root must re-verify the
   # application without duplicating Apps & Features entries or touching data.
+  $script:smokeStage = "reinstall"
   $uninstaller = Run-Setup
   Verify-Boot
+  $script:smokeStage = "reinstall"
   Assert-NoInstallOrphans
   if (-not (Test-Path -LiteralPath $sentinel)) {
     throw "Reinstall / repair removed the FRIDAY data folder."
@@ -838,6 +861,7 @@ try {
   # --force-run should start the app again; that start is only reported, because
   # whether the runner's desktop session accepts a GUI launch is not something
   # this check can promise. The app is closed again before anything else runs.
+  $script:smokeStage = "update"
   $p = Start-Tracked -FilePath $installerPath -ArgumentList @("/S", "--updated", "--force-run", "/D=$rootDir")
   Wait-Exit $p 900 "FRIDAY Setup (silent update)" | Out-Null
   $relaunched = $false
@@ -867,9 +891,11 @@ try {
   }
   Assert-DataIntact "The silent update"
   Verify-Boot
+  $script:smokeStage = "update"
   Assert-NoInstallOrphans
   Write-Host "[FRIDAY] PASS silent update over an existing install kept the program and the data"
 
+  $script:smokeStage = "uninstall"
   $uninstallHits = 0
   foreach ($rootKey in @(
       "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall",
@@ -938,5 +964,6 @@ try {
     }
   }
 }
+if ($null -ne $smokeError) { Write-SmokeError $script:smokeStage $smokeError.Exception.Message }
 if ($null -ne $smokeError) { exit 1 }
 exit 0

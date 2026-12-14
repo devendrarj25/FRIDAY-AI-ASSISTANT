@@ -109,17 +109,35 @@ describe("pr-scope: how the workflows use it", () => {
     expect(doc.jobs.validate.needs).toEqual([
       "gate",
       "static",
+      "tests-linux",
       "kernel",
       "kernel-windows",
       "tests-windows",
       "package-windows",
+      "lifecycle-windows",
       "update-windows",
+      "root-update-windows",
       "audit",
       "secrets",
+      "docs-only",
     ]);
-    expect(doc.jobs.validate.if).toContain("needs.gate.result == 'success'");
-    expect(doc.jobs.validate.if).toContain("docs_only != 'true'");
-    expect(doc.jobs.validate.if).toContain("always()");
+    // Every Windows job and the Linux test job wait for the cheap gate, so a draft or a docs-only change costs no Windows minute.
+    for (const job of [
+      "tests-linux",
+      "kernel-windows",
+      "tests-windows",
+      "package-windows",
+      "lifecycle-windows",
+      "update-windows",
+      "root-update-windows",
+    ]) {
+      expect(doc.jobs[job].needs, job).toBe("gate");
+      expect(doc.jobs[job].if, job).toContain("docs_only != 'true'");
+    }
+    expect(doc.jobs["tests-linux"]["runs-on"]).toBe("ubuntu-latest");
+    expect(doc.jobs["lifecycle-windows"]["runs-on"]).toBe("windows-latest");
+    expect(doc.jobs["root-update-windows"]["runs-on"]).toBe("windows-latest");
+    expect(doc.jobs.validate.if).toBe("always() && needs.gate.result == 'success'");
     const dj = doc.jobs["docs-only"];
     expect(dj.needs).toBe("gate");
     expect(dj.if).toContain("docs_only == 'true'");
@@ -182,10 +200,8 @@ describe("pr-scope: how the workflows use it", () => {
     const pr = load("pr-validation.yml");
     expect(pr.jobs.secrets.if).toBeUndefined();
     expect(pr.jobs.gate.if).toContain("draft == false");
-    expect(pr.jobs.codeql.needs).toBe("gate");
-    expect(pr.jobs.codeql.if).toContain("needs.gate.result == 'success'");
-    expect(pr.jobs.codeql.if).toContain("docs_only != 'true'");
-    expect(pr.jobs.codeql.if).toContain("private == false");
+    // CodeQL no longer runs in PR Validation (Security Scan says once that it is not running), so no job of that name is left here.
+    expect(pr.jobs.codeql).toBeUndefined();
     expect(pr.jobs.audit.needs).toBe("gate");
     expect(pr.jobs.audit.if).toContain("needs.gate.result == 'success'");
     expect(pr.on.pull_request.types).toContain("ready_for_review");

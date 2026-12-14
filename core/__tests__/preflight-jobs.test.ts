@@ -42,11 +42,14 @@ const gitleaks = require("../../scripts/run-gitleaks.cjs") as {
 
 const EXPECTED_JOBS = [
   "static",
+  "tests-linux",
   "kernel",
   "kernel-windows",
   "tests-windows",
   "package-windows",
+  "lifecycle-windows",
   "update-windows",
+  "root-update-windows",
   "secrets",
   "audit",
   "local",
@@ -102,7 +105,28 @@ describe("preflight job field", () => {
       job: "package-windows",
       version: "1.0.0.2",
     });
-    expect(notRun(pack)).toEqual(expect.arrayContaining(["nsis", "verify-build", "smoke"]));
+    expect(notRun(pack)).toEqual(expect.arrayContaining(["nsis", "verify-build"]));
+    const lifecycle = preflight.buildPlan({
+      platform: "linux",
+      job: "lifecycle-windows",
+      version: "1.0.0.2",
+    });
+    expect(lifecycle.map((step) => step.id)).toEqual(["smoke"]);
+    expect(notRun(lifecycle)).toEqual(["smoke"]);
+    const root = preflight.buildPlan({
+      platform: "linux",
+      job: "root-update-windows",
+      version: "1.0.0.2",
+    });
+    expect(root.map((step) => step.id)).toEqual(["root-update-smoke"]);
+    expect(notRun(root)).toEqual(["root-update-smoke"]);
+    // The suite runs once per OS: on Linux the tests-linux row, on Windows the test-windows row.
+    const linux = preflight.buildPlan({ platform: "linux", full: true, version: "1.0.0.2" });
+    expect(notRun(linux)).toContain("test-windows");
+    expect(notRun(linux)).not.toContain("test");
+    const win = preflight.buildPlan({ platform: "win32", full: true, version: "1.0.0.2" });
+    expect(notRun(win)).toContain("test");
+    expect(notRun(win)).not.toContain("test-windows");
     const update = preflight.buildPlan({
       platform: "linux",
       job: "update-windows",
@@ -357,7 +381,7 @@ describe("preflight job table and merge verdict", () => {
   });
 
   it("every PR Validation job has a preflight job or is a named hosted-only job", () => {
-    const hostedOnly = new Set(["gate", "validate", "codeql", "docs-only"]);
+    const hostedOnly = new Set(["gate", "validate", "docs-only"]);
     const doc = parseYaml(read(".github/workflows/pr-validation.yml")) as {
       jobs: Record<string, unknown>;
     };
@@ -374,7 +398,9 @@ describe("preflight job table and merge verdict", () => {
     const byId = new Map(preflight.GATES.map((g) => [g.id, g]));
     expect(byId.get("main-contained")?.job).toBe("static");
     expect(byId.get("test-literals")?.job).toBe("static");
-    expect(byId.get("test-winsim")?.job).toBe("tests-windows");
+    expect(byId.get("test-winsim")?.job).toBe("static");
+    expect(byId.get("test")?.job).toBe("tests-linux");
+    expect(byId.get("test-windows")?.job).toBe("tests-windows");
     expect(byId.get("main-contained")?.skipExit).toBe(78);
     const row = byId.get("main-contained") as Record<string, unknown>;
     expect(row["skipDetail"]).toContain("NOTICE");

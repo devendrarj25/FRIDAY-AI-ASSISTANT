@@ -56,6 +56,7 @@ import stream_ear  # noqa: E402
 import voice_budget  # noqa: E402
 import voice_runtime  # noqa: E402
 import whisper_ears  # noqa: E402
+import win_console  # noqa: E402
 from la2_partials import (  # noqa: E402
     RATE,
     TurnLanguage,
@@ -518,6 +519,7 @@ def free_vram_gb(nvml: Any = None) -> float | None:
             text=True,
             timeout=4,
             check=False,
+            **win_console.hidden(),
         )
         first = (out.stdout or "").strip().splitlines()[:1]
         return float(first[0]) / 1024.0 if first else None
@@ -3664,6 +3666,7 @@ def windows_speech_ready() -> bool:
             check=False,
             # Never inherit the program folder as the current directory: a child that stands there keeps it alive.
             cwd=tempfile.gettempdir(),
+            **win_console.hidden(),
         )
         _windows_speech = "installed" in (done.stdout or "")
     except Exception:
@@ -3704,6 +3707,7 @@ def transcribe_windows(audio: str) -> str | None:
             timeout=20,
             check=False,
             cwd=tempfile.gettempdir(),
+            **win_console.hidden(),
         )
     except Exception:
         return None
@@ -4006,7 +4010,13 @@ def synth_speech_clip(phrase: str = HEARING_PHRASE):
         if not found:
             continue
         try:
-            subprocess.run([found, "-w", raw, "-s", "150", phrase], check=True, capture_output=True, timeout=60)
+            subprocess.run(
+                [found, "-w", raw, "-s", "150", phrase],
+                check=True,
+                capture_output=True,
+                timeout=60,
+                **win_console.hidden(),
+            )
             clip = decode_foreign(raw)
             if clip is not None and len(clip):
                 return clip, exe
@@ -4025,6 +4035,7 @@ def synth_speech_clip(phrase: str = HEARING_PHRASE):
                 capture_output=True,
                 timeout=60,
                 cwd=tempfile.gettempdir(),
+                **win_console.hidden(),
             )
             clip = decode_foreign(raw)
             if clip is not None and len(clip):

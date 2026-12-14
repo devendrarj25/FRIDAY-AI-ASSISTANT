@@ -321,12 +321,27 @@ function cmakeFeed(github) {
 }
 
 /** A feed for one asset of a GitHub release. */
-function githubFeed({ repo, asset, version, kind, installerArgs, bin, mirrors, portable }) {
+function githubFeed({
+  repo,
+  asset,
+  version,
+  versionFromAsset,
+  kind,
+  installerArgs,
+  bin,
+  mirrors,
+  portable,
+}) {
   return async (options) => {
     const release = await githubRelease(repo, options);
     if (!release?.tag) return null;
-    const v = version ? version(release.tag) : release.tag.replace(/^v/, "");
+    const tagVersion = version ? version(release.tag) : release.tag.replace(/^v/, "");
     const hit = release.assets.find((a) => asset.test(a.name));
+    // A tag shorter than the version the file ships (Tesseract tag 5.5.3, file 5.5.3.20260724): the version is read from
+    // the file's name, and must start with the tag's own version (the resolver row reads it the same way).
+    const named = hit && versionFromAsset ? versionFromAsset.exec(hit.name)?.[1] || "" : "";
+    const v =
+      named && (named === tagVersion || named.startsWith(`${tagVersion}.`)) ? named : tagVersion;
     const out = {
       version: v,
       source: `github.com/${repo}`,
@@ -734,8 +749,9 @@ const FEEDS = {
     kind: "msi",
   }),
   "Tesseract OCR": githubFeed({
-    repo: "UB-Mannheim/tesseract",
+    repo: "tesseract-ocr/tesseract",
     asset: /^tesseract-ocr-w64-setup-[\d.]+\.exe$/,
+    versionFromAsset: /^tesseract-ocr-w64-setup-(\d+(?:\.\d+)+)\.exe$/,
     kind: "exe",
     installerArgs: ["/S"],
   }),
@@ -989,7 +1005,19 @@ function clipWords(text, max = 160) {
   return `${head.replace(/[\s,;:(\-]+$/, "")}...`;
 }
 
-const shortError = (error) => clipWords(error?.message || error || "failed", 160);
+/**
+ * A bare "fetch failed" (undici) says nothing; its cause names the real one, so it is appended:
+ * "fetch failed (ENOTFOUND: getaddrinfo ENOTFOUND github.com)". The "fetch failed" prefix stays for every reader of it.
+ */
+function withCause(error) {
+  const message = String(error?.message || error || "failed");
+  if (!/^\s*fetch failed\s*$/i.test(message)) return message;
+  const word = require("./net-cause.cjs").causeWord(error);
+  if (!word) return message;
+  const said = String(error?.cause?.message || "").trim();
+  return `fetch failed (${said && said !== word ? `${word}: ${said}` : word})`;
+}
+const shortError = (error) => clipWords(withCause(error), 160);
 
 /**
  * True when no answer came back at all (DNS, connect, a timeout, a reset): the PC or the host is unreachable. A
@@ -1262,14 +1290,27 @@ function parseGithubRelease(json, strip) {
   };
 }
 
-/** The newest atom entry (optionally the newest whose tag matches `tagPattern`). */
-function parseAtomTag(xml, strip, tagPattern) {
+/**
+ * A tag that names a pre-release by a word (rc, alpha, beta, preview, pre, nightly, canary, dev, snapshot), as in
+ * `v2.98.0-rc1.windows.1`, `7.2.0-preview.3` or `v5.5.3-rc.1`. Narrow on purpose: a build number (`7.1.1-39`, `b13171`)
+ * or a prefix (`release-1.2.3`, `jq-1.8.2`) is a real release, so this is not `isStableVersion`.
+ */
+const PRERELEASE_TAG =
+  /(?:^|[\d._-])(?:rc|alpha|beta|preview|pre|nightly|canary|dev|snapshot)(?=$|[\d._-])/i;
+const isPrereleaseTag = (tag) => PRERELEASE_TAG.test(String(tag ?? ""));
+
+/**
+ * The newest atom entry (optionally the newest whose tag matches `tagPattern`). The feed lists pre-releases too; one is
+ * taken only when the source says `allowPrerelease: true`.
+ */
+function parseAtomTag(xml, strip, tagPattern, allowPrerelease = false) {
   const want = tagPattern ? new RegExp(tagPattern) : null;
   const tags = [
     ...String(xml || "").matchAll(/<entry>[\s\S]*?href="[^"]*\/releases\/tag\/([^"]+)"/g),
   ]
     .map((m) => decodeURIComponent(m[1]))
-    .filter((tag) => !want || want.test(tag));
+    .filter((tag) => !want || want.test(tag))
+    .filter((tag) => allowPrerelease === true || !isPrereleaseTag(tag));
   if (!tags.length) throw new Error("the feed lists no release");
   return { version: stripTag(tags[0], strip), tag: tags[0], assets: [] };
 }
@@ -1418,7 +1459,7 @@ function jsonPathSteps(path) {
     else if ((m = /^\[(['"])([^'"\]]+)\1\]/.exec(rest))) steps.push({ key: m[2] });
     else if (
       (m =
-        /^\[\?\(@(?:\.([A-Za-z0-9_-]+)|\[(['"])([A-Za-z0-9_-]+)\2\])\s*==\s*(['"])([^'"]*)\4\)\]/.exec(
+        /^\[\?\(@(?:\.([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){0,3})|\[(['"])([A-Za-z0-9_-]+)\2\])\s*==\s*(['"])([^'"]*)\4\)\]/.exec(
           rest,
         ))
     )
@@ -1440,10 +1481,22 @@ function queryJsonPath(doc, path) {
     if ("index" in step) {
       node = Array.isArray(node) ? node[step.index] : undefined;
     } else if ("filterKey" in step) {
+      // `@.sdk.version` walks own keys only, a step at a time.
+      const at = (e) => {
+        let v = e;
+        for (const k of String(step.filterKey).split(".")) v = ownKey(v, k) ? v[k] : undefined;
+        return v;
+      };
       node = Array.isArray(node)
-        ? node.find(
-            (e) => ownKey(e, step.filterKey) && String(e[step.filterKey]) === step.filterValue,
-          )
+        ? node.find((e) => {
+            const v = at(e);
+            return (
+              v !== undefined &&
+              v !== null &&
+              typeof v !== "object" &&
+              String(v) === step.filterValue
+            );
+          })
         : undefined;
     } else {
       node = ownKey(node, step.key) ? node[step.key] : undefined;
@@ -1717,6 +1770,7 @@ const asHex40 = (value) =>
  * `asset` is already uploaded (a tag is not a release until the file is there). `newerMajor` names the highest
  * version a `cap` left out.
  */
+const VERSION_FROM_NAME = /^\d+(?:\.\d+){1,4}$/;
 function pickGithubRelease(list, s) {
   if (!Array.isArray(list)) throw new Error("the release list is not a list");
   const tagRe = s.tagPattern ? new RegExp(s.tagPattern) : null;
@@ -1744,6 +1798,14 @@ function pickGithubRelease(list, s) {
       ? assets.find((a) => want.test(a.name) && a.state === "uploaded" && a.url)
       : null;
     if (want && !chosen) continue;
+    // A release whose tag is shorter than the version it ships (Tesseract 5.5.3 ships 5.5.3.20260724): the version is
+    // read from the chosen file's name, and must start with the tag's own version.
+    if (s.versionFromAsset && chosen) {
+      const named = new RegExp(String(s.versionFromAsset)).exec(chosen.name)?.[1] || "";
+      if (!VERSION_FROM_NAME.test(named) || !(named === version || named.startsWith(`${version}.`)))
+        continue;
+      version = named;
+    }
     if (s.cap && compareByKind(s.compare, version, s.cap) >= 0) {
       if (!newer || compareByKind(s.compare, version, newer) > 0) newer = version;
       continue;
@@ -2079,7 +2141,7 @@ const SAFE_PATH = /^[\w.@+-]+(?:\/[\w.@+-]+)*$/;
 
 const ATOM_ACCEPT = "application/atom+xml, application/xml;q=0.9, */*;q=0.5";
 /** How many release pages one web answer may read before it gives up on finding the wanted file. */
-const WEB_RELEASE_PAGES = 5;
+const WEB_RELEASE_PAGES = 10;
 /** One asset fragment may be large: a release with hundreds of files (python-build-standalone) prints several MiB. */
 const WEB_ASSET_PAGE_BYTES = 8 * 1024 * 1024;
 /** Extra `?page=N` fragments read when the first one links to a next page (a release with more files than one page holds). */
@@ -2232,85 +2294,158 @@ async function githubWebRelease(s, ctx = {}) {
   }
   if (!tags.length) throw failure || new Error("the release feed lists no release");
   const tagRe = s.tagPattern ? new RegExp(s.tagPattern) : null;
-  const candidates = [];
   let newer = "";
-  for (const tag of tags) {
-    if (tagRe && !tagRe.test(tag)) continue;
-    let version;
-    try {
-      version = stripTag(tag, s.strip);
-    } catch {
-      continue;
+  /** The tags that fit `tagPattern`, `cap` and the pre-release rule, newest first, without those already read. */
+  const fitting = (list, skip) => {
+    const out = [];
+    for (const tag of list) {
+      if (skip.has(tag) || out.some((c) => c.tag === tag)) continue;
+      if (tagRe && !tagRe.test(tag)) continue;
+      let version;
+      try {
+        version = stripTag(tag, s.strip);
+      } catch {
+        continue;
+      }
+      if (!s.allowPrerelease && !isStableVersion(version)) continue;
+      if (s.cap && compareByKind(s.compare, version, s.cap) >= 0) {
+        if (!newer || compareByKind(s.compare, version, newer) > 0) newer = version;
+        continue;
+      }
+      out.push({ tag, version });
     }
-    if (!s.allowPrerelease && !isStableVersion(version)) continue;
-    if (s.cap && compareByKind(s.compare, version, s.cap) >= 0) {
-      if (!newer || compareByKind(s.compare, version, newer) > 0) newer = version;
-      continue;
-    }
-    candidates.push({ tag, version });
-  }
-  candidates.sort(
-    (a, b) =>
-      compareByKind(s.compare, b.version, a.version) ||
-      compareNumberLists(intRuns(b.tag), intRuns(a.tag)),
-  );
+    out.sort(
+      (a, b) =>
+        compareByKind(s.compare, b.version, a.version) ||
+        compareNumberLists(intRuns(b.tag), intRuns(a.tag)),
+    );
+    return out;
+  };
+  const tried = new Set();
+  const candidates = fitting(tags, tried);
   if (!candidates.length) throw noMatch(`no release of ${s.repo} is final and fits the rules`);
   const wantsFile = Boolean(s.asset);
   let lastPage = null;
-  for (const cand of candidates.slice(0, WEB_RELEASE_PAGES)) {
-    let assets = [];
-    try {
-      const fragment = `https://github.com/${s.repo}/releases/expanded_assets/${encodeURIComponent(cand.tag)}`;
-      let at = 1;
-      for (;;) {
-        const page = await httpGet(at > 1 ? `${fragment}?page=${at}` : fragment, {
-          ...base,
-          headers: { accept: "text/html, */*;q=0.5" },
-          maxBytes: WEB_ASSET_PAGE_BYTES,
+  const sourceLink = new RegExp(
+    `/${String(s.repo).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/archive/refs/tags/`,
+    "i",
+  );
+  const tryCandidates = async (list) => {
+    for (const cand of list) {
+      tried.add(cand.tag);
+      let assets = [];
+      let sourceOnly = false;
+      try {
+        const fragment = `https://github.com/${s.repo}/releases/expanded_assets/${encodeURIComponent(cand.tag)}`;
+        let at = 1;
+        for (;;) {
+          const page = await httpGet(at > 1 ? `${fragment}?page=${at}` : fragment, {
+            ...base,
+            headers: { accept: "text/html, */*;q=0.5" },
+            maxBytes: WEB_ASSET_PAGE_BYTES,
+          });
+          const found = parseExpandedAssets(page.text, s.repo, cand.tag);
+          // A tag whose list holds only the source archives is a release with no files (llama.cpp's newest tags often
+          // are): a plain miss, not a page cut off.
+          if (at === 1 && !found.length && sourceLink.test(page.text)) sourceOnly = true;
+          assets = assets.concat(found);
+          const next =
+            at <= WEB_ASSET_EXTRA_PAGES ? nextAssetPage(page.text, s.repo, cand.tag, at) : 0;
+          if (!next) break;
+          at = next;
+        }
+      } catch (error) {
+        lastPage = error;
+        if (wantsFile) continue;
+      }
+      if (wantsFile && !assets.length && sourceOnly) continue;
+      // A fragment that lists no file at all while one is wanted is a cut-off answer, not a release without the file.
+      if (wantsFile && !assets.length) {
+        lastPage = Object.assign(new Error(`the file list of ${cand.tag} was empty or cut off`), {
+          transient: true,
         });
-        assets = assets.concat(parseExpandedAssets(page.text, s.repo, cand.tag));
-        const next =
-          at <= WEB_ASSET_EXTRA_PAGES ? nextAssetPage(page.text, s.repo, cand.tag, at) : 0;
-        if (!next) break;
-        at = next;
+        continue;
       }
-    } catch (error) {
-      lastPage = error;
-      if (wantsFile) continue;
+      let picked;
+      try {
+        picked = pickGithubRelease(
+          [
+            {
+              tag_name: cand.tag,
+              assets: assets.map((a) => ({
+                name: a.name,
+                browser_download_url: a.url,
+                size: a.bytes,
+                digest: a.sha256 ? `sha256:${a.sha256}` : null,
+                state: "uploaded",
+              })),
+            },
+          ],
+          { ...s, cap: undefined },
+        );
+      } catch (error) {
+        if (error?.policy) continue;
+        throw error;
+      }
+      if (picked.asset && !isSha(picked.asset.sha256)) {
+        const hash = await releaseSidecarDigest(picked.assets, picked.asset, base).catch(() => "");
+        if (hash) {
+          picked.asset = { ...picked.asset, sha256: hash };
+          picked.assets = picked.assets.map((a) =>
+            a.name === picked.asset.name ? picked.asset : a,
+          );
+          picked.digestSource = "vendor-sums";
+        }
+      }
+      return { ...picked, ...(newer ? { newerMajor: newer } : {}) };
     }
-    let picked;
-    try {
-      picked = pickGithubRelease(
-        [
-          {
-            tag_name: cand.tag,
-            assets: assets.map((a) => ({
-              name: a.name,
-              browser_download_url: a.url,
-              size: a.bytes,
-              digest: a.sha256 ? `sha256:${a.sha256}` : null,
-              state: "uploaded",
-            })),
-          },
-        ],
-        { ...s, cap: undefined },
-      );
-    } catch (error) {
-      if (error?.policy) continue;
-      throw error;
-    }
-    if (picked.asset && !isSha(picked.asset.sha256)) {
-      const hash = await releaseSidecarDigest(picked.assets, picked.asset, base).catch(() => "");
-      if (hash) {
-        picked.asset = { ...picked.asset, sha256: hash };
-        picked.assets = picked.assets.map((a) => (a.name === picked.asset.name ? picked.asset : a));
-        picked.digestSource = "vendor-sums";
+    return null;
+  };
+  const first = await tryCandidates(candidates.slice(0, WEB_RELEASE_PAGES));
+  if (first) return first;
+  // The feed names only the newest tags; when none of them has the file, the real release list (two pages) names the
+  // older releases that do (llama.cpp: b-tags with binaries behind a run of source-only tags).
+  if (wantsFile) {
+    const listed = [];
+    for (const at of [1, 2]) {
+      try {
+        const list = await httpGet(
+          `https://github.com/${s.repo}/releases${at > 1 ? `?page=${at}` : ""}`,
+          { ...base, headers: { accept: "text/html, */*;q=0.5" }, maxBytes: WEB_ASSET_PAGE_BYTES },
+        );
+        listed.push(...releaseListTags(list.text, s.repo));
+      } catch {
+        break;
       }
     }
-    return { ...picked, ...(newer ? { newerMajor: newer } : {}) };
+    const more = await tryCandidates(fitting(listed, tried).slice(0, WEB_RELEASE_PAGES));
+    if (more) return more;
   }
   if (lastPage) throw lastPage;
   throw noMatch(`no release of ${s.repo} is final and has the wanted file`);
+}
+
+/** The release tags a `/<repo>/releases` page links to (`href="/<repo>/releases/tag/<tag>"`), in page order. */
+function releaseListTags(html, repo) {
+  const want = `/${repo}/releases/tag/`.toLowerCase();
+  const out = [];
+  for (const m of String(html || "").matchAll(/href="([^"]+)"/gi)) {
+    let pathname;
+    try {
+      pathname = new URL(m[1].replace(/&amp;/g, "&"), "https://github.com").pathname;
+    } catch {
+      continue;
+    }
+    if (!pathname.toLowerCase().startsWith(want)) continue;
+    let tag = pathname.slice(want.length);
+    try {
+      tag = decodeURIComponent(tag);
+    } catch {
+      continue;
+    }
+    if (tag && TAG_TEXT.test(tag) && !out.includes(tag)) out.push(tag);
+  }
+  return out;
 }
 
 /** Readable text of an Atom `<content type="html">` body (release notes): entities decoded, tags dropped. */
@@ -2599,11 +2734,24 @@ const githubLooseStates = new WeakMap(); // scope object -> state (no data root)
 let githubMemoryState = null;
 let githubAnnouncer = null;
 
+const GITHUB_NO_ANSWER_FAILURES = 2;
+const GITHUB_NO_ANSWER_MS = 10 * 60 * 1000;
+const GITHUB_HOSTS = new Set([
+  "github.com",
+  "api.github.com",
+  "raw.githubusercontent.com",
+  "objects.githubusercontent.com",
+]);
 const newGithubState = () => ({
   until: 0,
   cause: 0,
   announced: false,
   fileRun: "",
+  noAnswerUntil: 0,
+  noAnswerRun: "",
+  noAnswerCause: "network",
+  noAnswerAnnounced: false,
+  failures: 0,
   memo: new Map(),
 });
 function githubStateOf(file, scope) {
@@ -2625,6 +2773,9 @@ const clockText = (ms) => {
 /** The one line that says the API is limited (printed once per run). */
 const githubLimitLine = (until) =>
   `GitHub API limit reached until ${clockText(until)}; using github.com pages`;
+/** The one line that says GitHub does not answer at all (printed once per run). */
+const githubNoAnswerLine = (until) =>
+  `GitHub is not answering right now: GitHub sources are skipped until ${clockText(until)}; other sources still answer`;
 /** Where the console flows print that line (`setGithubLimitAnnouncer`), else stdout outside the desktop app. */
 function defaultGithubAnnounce(line) {
   if (process.versions?.electron) return;
@@ -2651,6 +2802,11 @@ function githubGateFor(file, { now = Date.now, announce, scope } = {}) {
         st.until = Number(doc.until);
         st.fileRun = String(doc.announcedBy || "");
       }
+      if (doc?.schema === GITHUB_LIMIT_SCHEMA && Number(doc.noAnswer?.until) > now()) {
+        st.noAnswerUntil = Number(doc.noAnswer.until);
+        st.noAnswerRun = String(doc.noAnswer.runId || "");
+        st.noAnswerCause = String(doc.noAnswer.cause || "network");
+      }
     } catch {
       /* no record, or damaged: not limited */
     }
@@ -2664,7 +2820,21 @@ function githubGateFor(file, { now = Date.now, announce, scope } = {}) {
       const tmp = `${file}.${process.pid}.tmp`;
       fsApi.writeFileSync(
         tmp,
-        JSON.stringify({ schema: GITHUB_LIMIT_SCHEMA, until: st.until, announcedBy: st.fileRun }),
+        JSON.stringify({
+          schema: GITHUB_LIMIT_SCHEMA,
+          until: st.until,
+          announcedBy: st.fileRun,
+          ...(st.noAnswerUntil > now()
+            ? {
+                noAnswer: {
+                  reason: "no-answer",
+                  until: st.noAnswerUntil,
+                  runId: st.noAnswerRun,
+                  cause: st.noAnswerCause,
+                },
+              }
+            : {}),
+        }),
       );
       fsApi.renameSync(tmp, file);
     } catch {
@@ -2690,7 +2860,81 @@ function githubGateFor(file, { now = Date.now, announce, scope } = {}) {
     st.fileRun = run;
     writeFile();
   };
+  const announceNoAnswerOnce = () => {
+    if (st.noAnswerAnnounced) return;
+    const run = runId();
+    if (run && st.noAnswerRun === run) {
+      st.noAnswerAnnounced = true;
+      return;
+    }
+    let shown;
+    try {
+      shown = (announce || githubAnnouncer || defaultGithubAnnounce)(
+        githubNoAnswerLine(st.noAnswerUntil),
+      );
+    } catch {
+      /* a console that cannot print must not stop a lookup */
+    }
+    if (shown === false) return;
+    st.noAnswerAnnounced = true;
+    st.noAnswerRun = run;
+    writeFile();
+  };
   const gate = {
+    /**
+     * The time (ms) GitHub is skipped until because it did not answer twice in a row, or 0. Every GitHub request asks
+     * first (see `gatedFetch`); the record is shared through the same file as the API limit.
+     */
+    noAnswerUntil() {
+      if (!st.noAnswerUntil || st.noAnswerUntil <= now()) {
+        st.noAnswerUntil = 0;
+        st.noAnswerAnnounced = false;
+        readFile();
+      }
+      if (!st.noAnswerUntil || st.noAnswerUntil <= now()) {
+        st.noAnswerUntil = 0;
+        return 0;
+      }
+      announceNoAnswerOnce();
+      return st.noAnswerUntil;
+    },
+    /**
+     * A GitHub host gave no answer (timeout, reset, no data): the second one in a row closes the gate for 10 minutes.
+     * `cause` is the kind (`classifyNetworkError`) of the failure, so a skipped source says why GitHub is out.
+     */
+    noteNoAnswer(cause = "network") {
+      if (st.noAnswerUntil > now()) return st.noAnswerUntil;
+      st.noAnswerCause = String(cause || "network");
+      st.failures += 1;
+      if (st.failures < GITHUB_NO_ANSWER_FAILURES) return 0;
+      st.noAnswerUntil = now() + GITHUB_NO_ANSWER_MS;
+      // The record carries the run that printed the line; it is set when the line is shown.
+      st.noAnswerRun = "";
+      st.noAnswerAnnounced = false;
+      writeFile();
+      announceNoAnswerOnce();
+      return st.noAnswerUntil;
+    },
+    /** A GitHub host answered (any status): the failure count starts again and a closed gate opens. */
+    noteAnswered() {
+      st.failures = 0;
+      if (!st.noAnswerUntil) return;
+      st.noAnswerUntil = 0;
+      st.noAnswerAnnounced = false;
+      writeFile();
+    },
+    noAnswerError(until) {
+      const why =
+        { timeout: "timed out", reset: "connection reset (ECONNRESET)", dns: "ENOTFOUND" }[
+          st.noAnswerCause
+        ] || "network unreachable";
+      return Object.assign(
+        new Error(
+          `GitHub is not answering right now (${why}); GitHub sources are skipped until ${clockText(until)}`,
+        ),
+        { githubNoAnswer: true, retryAfterMs: 0 },
+      );
+    },
     /** The time (ms) the API is limited until, or 0 when it may be asked. */
     limitedUntil() {
       if (!st.until || st.until <= now()) {
@@ -2764,6 +3008,54 @@ function defaultGithubGate(opts = {}) {
 }
 
 /**
+ * A fetch that keeps the "GitHub is not answering" count of `gate`: a request to a GitHub host is refused at once
+ * while the gate is closed (an error `isNetworkFailure` reads as unreachable, so the caller takes its next source),
+ * a request that times out, resets or returns no data counts a failure, and any answer (whatever its status)
+ * resets the count. Other hosts pass through untouched. Used by the resolver's lookups (`pin-resolver`, and
+ * `resolveLatest` with `githubBreaker: true`), never by a download.
+ */
+function gatedFetch(fetchImpl = fetchCompat, gate) {
+  if (typeof fetchImpl !== "function" || !gate || typeof gate.noAnswerUntil !== "function")
+    return fetchImpl;
+  return async (url, init = {}) => {
+    let host = "";
+    try {
+      host = new URL(String(url)).hostname.toLowerCase();
+    } catch {
+      return fetchImpl(url, init);
+    }
+    if (!GITHUB_HOSTS.has(host)) return fetchImpl(url, init);
+    const until = gate.noAnswerUntil();
+    if (until) throw gate.noAnswerError(until);
+    let settled = false;
+    const failed = (cause = "timeout") => {
+      if (settled) return;
+      settled = true;
+      gate.noteNoAnswer(cause);
+    };
+    // A fetch that ignores the abort signal never settles: the deadline's abort is the failure.
+    const signal = init?.signal;
+    const onAbort = () => failed("timeout");
+    signal?.addEventListener?.("abort", onAbort, { once: true });
+    try {
+      const res = await fetchImpl(url, init);
+      if (!settled) {
+        settled = true;
+        gate.noteAnswered();
+      }
+      return res;
+    } catch (error) {
+      if (isNetworkFailure(error))
+        failed(require("./net-cause.cjs").classifyNetworkError(error).kind);
+      else settled = true;
+      throw error;
+    } finally {
+      signal?.removeEventListener?.("abort", onAbort);
+    }
+  };
+}
+
+/**
  * One request to api.github.com through the gate: skipped at once while the API is limited, answered from this run's
  * memo when the same URL was read already, and a 403/429 or an empty quota is recorded for every later source.
  */
@@ -2823,16 +3115,26 @@ const RESOLVER_READERS = {
     if (!commit) throw new Error("the branch answered no commit");
     let gitBlob = "";
     let bytes = 0;
-    try {
-      const meta = await githubApiGet(
-        `https://api.github.com/repos/${s.repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${commit}`,
-        { ...ctx, cond: null, headers: githubHeaders() },
-      );
-      const doc = parseJson(meta.text, "api.github.com");
-      gitBlob = asHex40(doc?.sha);
-      bytes = Number(doc?.size) || 0;
-    } catch {
-      /* the blob id is a second check only */
+    const contentsUrl = `https://api.github.com/repos/${s.repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${commit}`;
+    // The blob id is the second check of a file with no published digest: a failed call is asked once more after a
+    // pause (a limit or a closed gate is not: the next road answers instead).
+    for (let attempt = 0; attempt < 2 && !gitBlob; attempt += 1) {
+      try {
+        const meta = await githubApiGet(contentsUrl, {
+          ...ctx,
+          cond: null,
+          headers: githubHeaders(),
+        });
+        const doc = parseJson(meta.text, "api.github.com");
+        gitBlob = asHex40(doc?.sha);
+        bytes = Number(doc?.size) || 0;
+        break;
+      } catch (error) {
+        if (error?.githubLimited || error?.githubNoAnswer || attempt === 1) break;
+        if (error?.status === 403 || error?.status === 429 || error?.status === 404) break;
+        const pause = Number.isFinite(ctx.retryPauseMs) ? Number(ctx.retryPauseMs) : 1000;
+        if (pause > 0) await new Promise((resume) => setTimeout(resume, pause));
+      }
     }
     const asset = {
       name: path.split("/").pop(),
@@ -3004,7 +3306,10 @@ const SOURCE_READERS = {
       headers: { accept: "application/atom+xml, application/xml;q=0.9, */*;q=0.5" },
     });
     if (got.notModified) return got;
-    return { ...got, value: parseAtomTag(got.text, s.strip, s.tagPattern) };
+    return {
+      ...got,
+      value: parseAtomTag(got.text, s.strip, s.tagPattern, s.allowPrerelease === true),
+    };
   },
   "github-list": async (s, ctx) => {
     const got = await githubApiGet(`https://api.github.com/repos/${s.repo}/releases?per_page=15`, {
@@ -3233,7 +3538,8 @@ async function resolveLatest(rowId, sources, options = {}) {
     const prior = store?.getSource(rowId, slot) || null;
     try {
       const got = await reader(spec, {
-        fetchImpl,
+        // The "GitHub is not answering" breaker is the resolver flows' (setup, Doctor, build): a caller opts in.
+        fetchImpl: options.githubBreaker === true ? gatedFetch(fetchImpl, gate) : fetchImpl,
         githubGate: gate,
         timeout: spec.timeoutMs ?? timeoutMs,
         cond:
@@ -3333,7 +3639,7 @@ async function resolveLatest(rowId, sources, options = {}) {
 /* ------------------------------------------------ the data files: config/tool-sources/*.json */
 
 /** Hex length of each digest a data file may name. Only sha256 can start a download (`downloadVerified`). */
-const DIGEST_LENGTH = { sha256: 64, sha512: 128 };
+const DIGEST_LENGTH = { sha256: 64, sha512: 128, "sha3-256": 64 };
 const TOOL_HOMES = ["friday-root", "machine", "npm-global"];
 /** How a row's versions are ordered (`pin-resolver.cjs`): see `compareByKind`. */
 const COMPARE_KINDS = ["semver", "dotted", "integer", "date", "commit"];
@@ -3391,7 +3697,7 @@ const KNOWN_ROW_FIELDS = new Set([
   "maxBytes",
   "licence",
   "onDemand",
-  "firstSeenOk",
+  "knownGood",
 ]);
 
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -3426,7 +3732,7 @@ function sourceProblem(spec) {
       return `(text-line) ${shortError(error)}`;
     }
   }
-  for (const field of ["strip", "tagPattern", "assetPattern", "asset"]) {
+  for (const field of ["strip", "tagPattern", "assetPattern", "asset", "versionFromAsset"]) {
     if (spec[field] === undefined) continue;
     try {
       new RegExp(String(spec[field]));
@@ -3442,6 +3748,67 @@ function sourceProblem(spec) {
     }
   }
   if (spec.kind === "feed" && !hasFeed(spec.id)) return `(feed) names no vendor feed "${spec.id}"`;
+  return "";
+}
+
+const KNOWN_GOOD_FIELDS = new Set([
+  "version",
+  "tag",
+  "url",
+  "sha256",
+  "size",
+  "gitBlob",
+  "assetName",
+]);
+const ALIAS_PATH =
+  /\/releases\/latest(?:\/|$)|\/resolve\/(?:main|master|head)\/|\/(?:main|master|head)\//i;
+
+/**
+ * Why a row's `knownGood` is not usable, or "" when it is. `knownGood` is the one file of one version whose SHA-256 and
+ * size were read from the immutable address and kept in the repository: `{ version, tag?, url, sha256, size, gitBlob?,
+ * assetName? }`. The address is https, on the download allow-list, never a moving alias, and names its version (the
+ * 40-hex commit, the exact tag or version) so it can never point at other bytes.
+ */
+function knownGoodProblem(kg, { hosts } = {}) {
+  if (!isPlainObject(kg)) return `"knownGood" must be an object`;
+  for (const field of Object.keys(kg))
+    if (!KNOWN_GOOD_FIELDS.has(field))
+      return `"knownGood.${field.slice(0, 40)}" is not a known field`;
+  if (!isText(kg.version) || !/^[A-Za-z0-9][A-Za-z0-9._+~:-]{0,127}$/.test(kg.version))
+    return `"knownGood.version" must be a plain version`;
+  if (kg.tag !== undefined && !(isText(kg.tag) && TAG_TEXT.test(kg.tag)))
+    return `"knownGood.tag" must be a plain tag`;
+  if (!/^[a-f0-9]{64}$/.test(String(kg.sha256 ?? "")))
+    return `"knownGood.sha256" must be 64 lower-case hex`;
+  if (!(Number.isInteger(kg.size) && kg.size > 0))
+    return `"knownGood.size" must be a positive whole number of bytes`;
+  if (kg.gitBlob !== undefined && !/^[a-f0-9]{40}$/.test(String(kg.gitBlob)))
+    return `"knownGood.gitBlob" must be 40 lower-case hex`;
+  if (kg.assetName !== undefined && !isText(kg.assetName))
+    return `"knownGood.assetName" must be text`;
+  let url;
+  try {
+    url = new URL(httpsUrl(String(kg.url ?? "")));
+    if (url.username || url.password || url.search || url.hash) throw new Error("not plain");
+    require("./download-safety.cjs").assertAllowedUrl(url.href, Array.isArray(hosts) ? hosts : []);
+  } catch {
+    return `"knownGood.url" must be a plain https address on the download allow-list`;
+  }
+  if (url.hostname === "aka.ms" || ALIAS_PATH.test(url.pathname))
+    return `"knownGood.url" names a moving alias, not one version`;
+  let path = url.pathname;
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    /* the raw path is checked */
+  }
+  const names = [kg.tag, kg.version, expandTemplate("{sqliteNumeric}", String(kg.version))]
+    .filter((t) => isText(t) && !/\{/.test(t))
+    .map((t) => String(t).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const pinned =
+    /(?:^|\/)[a-f0-9]{40}(?:\/|$)/.test(path) ||
+    names.some((t) => new RegExp(`(?:^|[^A-Za-z0-9.])${t}(?![0-9])`).test(path));
+  if (!pinned) return `"knownGood.url" must name its commit, tag or version`;
   return "";
 }
 
@@ -3500,6 +3867,10 @@ function rowProblem(row) {
     }
     if (d.digestPath !== undefined && !isText(d.digestPath))
       return `"download.digestPath" must be text`;
+    if (d.digestRule !== undefined && d.digestRule !== "product-line")
+      return `"download.digestRule" can only be "product-line"`;
+    if (d.digestRule !== undefined && d.digestUrl === undefined)
+      return `"download.digestRule" needs "download.digestUrl"`;
   }
   for (const field of ["homeReason", "silentInstall", "checked", "singleSourceReason"]) {
     if (row[field] !== undefined && typeof row[field] !== "string")
@@ -3528,14 +3899,18 @@ function rowProblem(row) {
   if (row.licence !== undefined && !isText(row.licence)) return `"licence" must be text`;
   if (row.onDemand !== undefined && typeof row.onDemand !== "boolean")
     return `"onDemand" must be true or false`;
-  if (row.firstSeenOk !== undefined && typeof row.firstSeenOk !== "boolean")
-    return `"firstSeenOk" must be true or false`;
   if (row.allowPrerelease !== undefined && typeof row.allowPrerelease !== "boolean")
     return `"allowPrerelease" must be true or false`;
   if (row.verify !== undefined) {
     const publisher = row.verify?.authenticode?.publisher;
     if (!isPlainObject(row.verify) || !isText(publisher))
       return `"verify" must be { "authenticode": { "publisher": "<certificate name>" } }`;
+    if (row.verify.expiredCertOk !== undefined && row.verify.expiredCertOk !== true)
+      return `"verify.expiredCertOk" can only be true`;
+  }
+  if (row.knownGood !== undefined) {
+    const why = knownGoodProblem(row.knownGood, { hosts: row.hosts });
+    if (why) return why;
   }
   if (
     row.hosts !== undefined &&
@@ -3769,7 +4144,16 @@ function digestFromText(text, file, length) {
       continue;
     }
     const m = token.exec(line.trim());
-    if (m && file && m[2] === file) return m[1].toLowerCase();
+    // A list may name the file under the folder it was built in (`Packages/<build>/<file>`, Graphviz): the last part counts.
+    if (
+      m &&
+      file &&
+      (m[2] === file ||
+        String(m[2] || "")
+          .split("/")
+          .pop() === file)
+    )
+      return m[1].toLowerCase();
     const loose = new RegExp(`(?:^|[^a-f0-9])([a-f0-9]{${length}})(?![a-f0-9])`, "i").exec(line);
     if (!first && loose && !m?.[2]) first = loose[1].toLowerCase();
   }
@@ -3846,6 +4230,8 @@ async function resolveDownloadDigest(download, version, options = {}) {
       options.tag || (download.tagDefault ? expandTemplate(download.tagDefault, v) : "");
     if (rawTag && !TAG_TEXT.test(rawTag)) throw new Error("the release tag is not a plain tag");
     const tagVars = rawTag ? { tag: rawTag } : {};
+    if (download.digestRule === "product-line")
+      return await productLineDigest(download, v, tagVars, { fetchImpl, timeout, redirectHosts });
     const url = httpsUrl(expandTemplate(download.urlTemplate, v, tagVars));
     if (/\{\w+\}/.test(url)) throw new Error("the download address still has an unfilled field");
     // Each mirror fills the same fields; one with a field left open is dropped, never sent.
@@ -3894,6 +4280,67 @@ async function resolveDownloadDigest(download, version, options = {}) {
   } catch (error) {
     return { ok: false, error: shortError(error) };
   }
+}
+
+/**
+ * The digest of a file on a page that prints one `PRODUCT,<version>,<folder>/<file>,<size>,<hex>` line per file
+ * (sqlite.org/download.html, SHA3-256). Only the line naming this exact file and this exact version counts, never the
+ * first hex on the page (it belongs to another file); its folder (the year on sqlite.org) fills the open part of the
+ * address, which must still fit the row's template. `{ ok, url, algo, digest, bytes }`; throws when no line fits.
+ */
+async function productLineDigest(
+  download,
+  version,
+  tagVars,
+  { fetchImpl, timeout, redirectHosts },
+) {
+  const template = expandTemplate(download.urlTemplate, version, tagVars);
+  const file = template.split("/").pop() || "";
+  if (!file || /\{\w+\}/.test(file)) throw new Error("the file name still has an unfilled field");
+  const algo = download.digestAlgo || "sha3-256";
+  const length = DIGEST_LENGTH[algo];
+  if (!length) throw new Error(`the digest kind "${algo}" is not supported`);
+  const digestUrl = httpsUrl(expandTemplate(download.digestUrl, version, tagVars));
+  const got = await httpGet(digestUrl, {
+    fetchImpl,
+    timeout,
+    headers: PAGE_HEADERS,
+    redirectHosts,
+  });
+  const lineRe = new RegExp(
+    `^PRODUCT,([^,]+),([0-9A-Za-z._/-]+),(\\d+),([a-f0-9]{${length}})$`,
+    "i",
+  );
+  let hit = null;
+  for (const raw of String(got.text || "").split(/\r?\n/)) {
+    const m = lineRe.exec(raw.trim());
+    if (!m || m[1] !== version || m[2].split("/").pop() !== file) continue;
+    if (hit && hit[4].toLowerCase() !== m[4].toLowerCase())
+      throw new Error("the page names this file twice with different digests");
+    hit = m;
+  }
+  if (!hit) throw new Error(`the digest page has no PRODUCT line for ${file} ${version}`);
+  if (hit[2].split("/").includes(".."))
+    throw new Error("the PRODUCT line names a path that is not plain");
+  const url = httpsUrl(new URL(hit[2], digestUrl).href);
+  const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const shape = new RegExp(
+    `^${template
+      .split(/\{\w+\}/)
+      .map(esc)
+      .join("[0-9A-Za-z._-]+")}$`,
+  );
+  if (!shape.test(url)) throw new Error("the PRODUCT line names another address than the row's");
+  const digest = hit[4].toLowerCase();
+  return {
+    ok: true,
+    url,
+    mirrors: [],
+    algo,
+    digest,
+    bytes: Number(hit[3]) || 0,
+    ...(algo === "sha256" ? { sha256: digest } : {}),
+  };
 }
 
 /**
@@ -4210,6 +4657,7 @@ function agreeOnDigest(pinned, official) {
 
 module.exports = {
   FEEDS,
+  knownGoodProblem,
   expandTemplate,
   hasFeed,
   feedIds,
@@ -4263,6 +4711,7 @@ module.exports = {
   parsePypiSimple,
   parseGithubRelease,
   parseAtomTag,
+  isPrereleaseTag,
   atomTags,
   parseExpandedAssets,
   githubWebRelease,
@@ -4276,6 +4725,7 @@ module.exports = {
   githubWebCommit,
   retryAfterMs,
   githubGateFor,
+  gatedFetch,
   githubApiGet,
   resetGithubGates,
   setGithubLimitAnnouncer,

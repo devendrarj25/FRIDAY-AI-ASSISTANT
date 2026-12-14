@@ -188,8 +188,22 @@ describe("uninstall with all data erased removes the FRIDAY folder itself", () =
     expect(main).toContain('process.chdir(require("node:os").tmpdir());');
     expect(main.indexOf("if (app.isPackaged) {\n  try {\n    process.chdir")).toBeGreaterThan(-1);
     const models = read("electron/models.cjs");
-    const spawnAt = models.indexOf("child = spawn(cmd, args, {");
-    expect(models.slice(spawnAt, spawnAt + 400)).toContain('cwd: require("node:os").tmpdir()');
+    // every engine start (Ollama hidden, the others detached) goes through the one service starter with that folder
+    const spawnAt = models.indexOf('require("./hidden-process.cjs").spawnService(cmd, args, {');
+    expect(spawnAt).toBeGreaterThan(-1);
+    expect(models.slice(spawnAt, spawnAt + 200)).toContain('cwd: require("node:os").tmpdir()');
+    expect(models).not.toMatch(/spawn\(cmd, args, \{\s*detached: true/);
+    // and the starter hands `cwd` on to the child, in both its hidden and its detached form
+    const hidden = require_(path.join(root, "electron/hidden-process.cjs"));
+    for (const form of ["hidden", "detached"]) {
+      const plan = hidden.servicePlan("C:\\Tools\\ollama.exe", ["serve"], {
+        platform: "win32",
+        comspec: "cmd.exe",
+        cwd: "C:\\Temp",
+        form,
+      });
+      expect(plan?.options.cwd, form).toBe("C:\\Temp");
+    }
   });
 
   it("Setup and the update installer stop the same holders of the program folder", () => {

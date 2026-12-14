@@ -1071,6 +1071,7 @@ function resultLines({
           ),
           planned: planBytes(env, root || defaultRoot()),
           earlierBytes: earlierRunBytes({ root, env, since: since || "" }),
+          stoppedAt,
           width,
           env,
         })

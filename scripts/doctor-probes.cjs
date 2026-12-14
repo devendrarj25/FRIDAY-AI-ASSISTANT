@@ -391,9 +391,17 @@ function classifyChecks(checks) {
 /**
  * The exit code of the environment check: 1 only for a blocker, or for a notice when FRIDAY_SETUP_STRICT=1
  * (`noticesFail`), or for a warned row under `--strict`. Everything else is 0.
+ * `recordedFailed` (inside setup only): the notice ids already recorded as a failed required item. A blocker row whose
+ * notice id is in it is left out here, because the closing table of setup owns it and ends with "NOT READY FOR BUILD";
+ * a second exit 1 of the environment check would stop setup on an item the table already names.
  */
-function environmentExitCode(checks, { strict = false, noticesFail = false } = {}) {
-  const { blockers, notices, warned } = classifyChecks(checks);
+function environmentExitCode(
+  checks,
+  { strict = false, noticesFail = false, recordedFailed = [] } = {},
+) {
+  const { blockers: all, notices, warned } = classifyChecks(checks);
+  const owned = new Set(recordedFailed);
+  const blockers = owned.size ? all.filter((c) => !(c.noticeId && owned.has(noticeIdOf(c)))) : all;
   if (blockers.length) return 1;
   if (noticesFail && notices.length) return 1;
   if (strict && warned.length) return 1;
@@ -415,14 +423,103 @@ function parseTesseractLangs(text) {
   return [...new Set(codes)];
 }
 
-/** English is required; Hindi is a language pack (setup installs it, a missing one is a note, never a failure). */
+/**
+ * What `tesseract --list-langs` said, as one record: the codes, whether any was listed, eng and hin, the folder it looked in
+ * (`List of available languages in "X" (N):`) and the first cause it printed (`Error opening data file ...`, `Failed loading
+ * language ...`). English is required; Hindi is a language pack (setup installs it, a missing one is a note, never a failure).
+ */
 function tesseractLanguages(text) {
   const langs = parseTesseractLangs(text);
+  const lines = String(text || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim());
+  const where = lines
+    .map((line) => /^list of available languages in "(.*)" \(\d+\):?$/i.exec(line))
+    .find(Boolean);
   return {
     langs,
     listed: langs.length > 0,
     eng: langs.includes("eng"),
     hin: langs.includes("hin"),
+    folder: where ? where[1].replace(/[\\/]+$/, "") : "",
+    cause:
+      lines.find((line) => /^(error opening data file|failed loading language)/i.test(line)) || "",
+  };
+}
+
+const winJoin = (folder, name) =>
+  (/^[A-Za-z]:|\\/.test(folder) ? path.win32.join : path.join)(folder, name);
+const sameFolder = (a, b) =>
+  String(a || "")
+    .replace(/[\\/]+$/, "")
+    .toLowerCase() ===
+  String(b || "")
+    .replace(/[\\/]+$/, "")
+    .toLowerCase();
+
+/**
+ * English for Tesseract, with one more try. `ask(prefix?)` returns what `tesseract --list-langs` printed (stdout and stderr,
+ * whatever the exit code) with TESSDATA_PREFIX set to `prefix` when given. When nothing is listed, the engine's own
+ * `<exeDir>\tessdata` and the other known tessdata folders (`folders`) that really hold eng.traineddata are asked with that
+ * prefix, one at a time; the prefix that just failed is not asked again. `{ ...languages, retried, usedFolder, badPrefix,
+ * found }`: `found` is the text of the row. Pure: `exists` is injected.
+ */
+function tesseractEnglish({
+  ask,
+  exeDir = "",
+  folders = [],
+  env = {},
+  exists = fs.existsSync,
+} = {}) {
+  const first = tesseractLanguages(ask());
+  const looked = first.folder || String(env.TESSDATA_PREFIX || "");
+  const said = (langs) =>
+    `eng (${langs.langs.length} language pack(s): ${langs.langs.slice(0, 6).join(", ")}${langs.langs.length > 6 ? ", ..." : ""})`;
+  if (first.listed)
+    return {
+      ...first,
+      retried: false,
+      usedFolder: "",
+      badPrefix: "",
+      found: first.eng ? said(first) : `not installed (found: ${first.langs.join(", ")})`,
+    };
+  const tried = [env.TESSDATA_PREFIX, first.folder];
+  const candidates = [exeDir ? winJoin(exeDir, "tessdata") : "", ...folders].filter(
+    (folder, at, all) =>
+      folder &&
+      !tried.some((was) => was && sameFolder(was, folder)) &&
+      all.findIndex((other) => sameFolder(other, folder)) === at,
+  );
+  for (const folder of candidates) {
+    let holds = false;
+    try {
+      holds = Boolean(exists(winJoin(folder, "eng.traineddata")));
+    } catch {
+      holds = false;
+    }
+    if (!holds) continue;
+    const again = tesseractLanguages(ask(folder));
+    if (!again.eng) continue;
+    const bad = String(env.TESSDATA_PREFIX || "");
+    return {
+      ...again,
+      retried: true,
+      usedFolder: folder,
+      badPrefix: bad,
+      found: bad
+        ? `eng (in ${folder}; TESSDATA_PREFIX=${bad} holds no eng.traineddata)`
+        : `eng (in ${folder}; the engine's own folder${looked ? ` "${looked}"` : ""} holds no eng.traineddata)`,
+    };
+  }
+  return {
+    ...first,
+    retried: false,
+    usedFolder: "",
+    badPrefix: "",
+    found:
+      first.folder || first.cause
+        ? `tesseract --list-langs listed no language in "${looked}"${first.cause ? ` (${first.cause})` : ""}`
+        : "tesseract --list-langs gave no list",
   };
 }
 
@@ -1314,6 +1411,73 @@ function markerApplies(marker, { platform = "", pythonVersion = "" } = {}) {
     return m[2] === "!=" ? value !== m[3] : value === m[3];
   };
   return text.split(/\s+or\s+/).some((group) => group.split(/\s+and\s+/).every(term));
+}
+
+/**
+ * The chat-model lines of the environment check. `pulls` are the models the plan asks Ollama to pull (the fast model of the
+ * voice lane first, then the tier model): the check judges each of them as before. `listed` are ready rows for the fast model
+ * when the plan pulls nothing now (it keeps a model, defers, or offers an upgrade): a pass when Ollama holds it, a planned
+ * skip when it does not, so the table names it either way. `holds(tag)` says whether Ollama lists the tag. Pure.
+ */
+function chatModelRows(planData, chat, holds) {
+  if (!planData || !chat) return { pulls: [], listed: [] };
+  const fastTag = planData.fastModel && planData.fastModel.tag;
+  const hasFast = typeof fastTag === "string" && fastTag !== "" && fastTag !== chat.id;
+  const pulls = [{ id: chat.id, fast: false }];
+  if (!hasFast) return { pulls, listed: [] };
+  if (chat.action === "pull") return { pulls: [{ id: fastTag, fast: true }, ...pulls], listed: [] };
+  const held = Boolean(holds(fastTag));
+  return {
+    pulls,
+    listed: [
+      {
+        name: `Chat model in Ollama: ${fastTag}`,
+        required: false,
+        group: "local-models",
+        ok: true,
+        ...(held ? {} : { intentional: true }),
+        found: held
+          ? "pulled (the fast model for quick replies)"
+          : `not pulled: the plan keeps ${chat.use || chat.id} in use and pulls nothing now`,
+        want: "the fast chat model this PC's plan pulls for quick replies",
+        fix: "npm run doctor",
+        url: "https://ollama.com/library",
+      },
+    ],
+  };
+}
+
+/** What FRIDAY uses where a package has no build for this Python (the word of the "not needed" row). */
+const MARKER_STAND_IN = Object.freeze({
+  "aec-audio-processing": "FRIDAY uses pyaec (echo canceller)",
+});
+
+/**
+ * The row of a pin whose PEP 508 marker leaves this PC out (aec-audio-processing has no Python 3.14 build): a pass that
+ * is on purpose, never a missing package, a notice or a repair target. `null` when the marker applies (or there is none).
+ * `clearNotices` are the ids an earlier run may have recorded for the package; the row clears them. Pure.
+ */
+function markerExcludedRow(pin, { platform = "", pythonVersion = "" } = {}) {
+  if (!pin || !pin.marker || markerApplies(pin.marker, { platform, pythonVersion })) return null;
+  const minor = String(pythonVersion || "")
+    .split(".")
+    .slice(0, 2)
+    .join(".");
+  // the Python series when the marker would still exclude a Windows PC of it, else the platform
+  const byPython = !markerApplies(pin.marker, { platform: "win32", pythonVersion });
+  const where = byPython && minor ? `Python ${minor}` : platform || "this PC";
+  const standIn = MARKER_STAND_IN[pin.name];
+  return {
+    name: `Python package: ${pin.name}`,
+    required: false,
+    intentional: true,
+    info: true,
+    ok: true,
+    group: "python-packages",
+    found: `not needed on ${where}: no build of ${pin.name} for it${standIn ? `; ${standIn}` : ""}`,
+    want: `only where its marker applies (${pin.marker})`,
+    clearNotices: [`python:${pin.name}`, `package:${pin.name}`],
+  };
 }
 
 /* ---------------------------------------------------------------------------------------- repair by phase */
@@ -2907,6 +3071,7 @@ module.exports = {
   sourcesLine,
   parseTesseractLangs,
   tesseractLanguages,
+  tesseractEnglish,
   parseOrtProbe,
   probeOrt,
   ortRow,
@@ -2929,7 +3094,9 @@ module.exports = {
   compareVersions,
   parseRequirement,
   requirementSatisfied,
+  chatModelRows,
   markerApplies,
+  markerExcludedRow,
   legacyNoticeIds,
   classifyChecks,
   isIntentional,

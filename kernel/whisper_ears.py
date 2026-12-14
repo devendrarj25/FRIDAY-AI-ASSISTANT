@@ -30,6 +30,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import language_segmenter
+import win_console
 from la2_partials import roman_hindi, script_of
 
 HINGLISH_ID = "hinglish-ear"
@@ -225,6 +226,7 @@ def gpu_vram_gb() -> float | None:
                 text=True,
                 timeout=4,
                 check=False,
+                **win_console.hidden(),
             )
             first = (out.stdout or "").strip().splitlines()[:1]
             value = float(first[0]) / 1024.0 if first else None

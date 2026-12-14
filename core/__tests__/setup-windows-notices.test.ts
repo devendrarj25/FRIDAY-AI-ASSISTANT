@@ -266,6 +266,8 @@ describe.skipIf(pwsh === null || process.platform === "win32")(
           "Write-DoneRow",
           "Write-DownloadRow",
           "Add-FollowUp",
+          "Invoke-NoticeCli",
+          "Record-Notice",
           "Write-Notice",
           "Stop-OrNotice",
           "Write-FollowUps",
@@ -273,6 +275,7 @@ describe.skipIf(pwsh === null || process.platform === "win32")(
           "Invoke-OfficialDownload",
           "Write-DownloadDone",
           "Format-Size",
+          "Get-NodeIndex",
           "Install-NodeDirect",
           "ConvertTo-SignedExitCode",
           "Get-InstallerExitKind",
@@ -280,6 +283,10 @@ describe.skipIf(pwsh === null || process.platform === "win32")(
           "Test-Administrator",
           "Write-ElevationNote",
           "Test-ElevationRequired",
+          "Test-UacDeclined",
+          "Get-UacToolName",
+          "Set-UacDeclined",
+          "Assert-UacNotDeclined",
           "Start-InstallerProcess",
           "Install-Package",
         ];
@@ -421,14 +428,20 @@ describe.skipIf(pwsh === null || process.platform === "win32")(
     it("takes exit 1638 (a newer copy is installed) from an MSI or the vc_redist bootstrapper, and fails any other installer on it", () => {
       const out = run(
         [
-          "function Assert-InstallerSignature { }",
+          // the signature check records the hash of the file it checked: Install-Package runs only those bytes
+          "function Assert-InstallerSignature([string]$File, $Publishers, $Verified) { $script:CheckedInstallerHash = (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash }",
+          "function Clear-PendingDownload { }",
+          "function Test-Administrator { $true }",
           "function Wait-InstallerProcess { }",
           "$script:Exit = 1638",
           "function Start-Process { [pscustomobject]@{ ExitCode = $script:Exit } }",
-          "foreach ($f in @('a.msi', 'vc_redist.x64.exe', 'python-3.13.exe', 'setup.exe')) { try { Install-Package ('/tmp/' + $f) @('/q') | Out-Null; 'OK ' + $f } catch { 'FAIL ' + $f } }",
-          "$script:Exit = 3010; try { Install-Package '/tmp/x.exe' @('/q') | Out-Null; 'OK3010' } catch { 'FAIL3010' }",
-          "$script:Exit = 1641; try { Install-Package '/tmp/x.exe' @('/q') | Out-Null; 'OK1641' } catch { 'FAIL1641' }",
-          "$script:Exit = 1603; try { Install-Package '/tmp/x.exe' @('/q') | Out-Null; 'OK1603' } catch { 'FAIL1603' }",
+          "$work = Join-Path ([IO.Path]::GetTempPath()) ('friday-installer-' + [guid]::NewGuid().ToString('N')); New-Item -ItemType Directory -Path $work | Out-Null",
+          "function New-Installer([string]$Name) { $f = Join-Path $work $Name; Set-Content -LiteralPath $f -Value 'x'; $f }",
+          "foreach ($f in @('a.msi', 'vc_redist.x64.exe', 'python-3.13.exe', 'setup.exe')) { try { Install-Package (New-Installer $f) @('/q') | Out-Null; 'OK ' + $f } catch { 'FAIL ' + $f + ' ' + $_.Exception.Message } }",
+          "$script:Exit = 3010; try { Install-Package (New-Installer 'x.exe') @('/q') | Out-Null; 'OK3010' } catch { 'FAIL3010' }",
+          "$script:Exit = 1641; try { Install-Package (New-Installer 'x.exe') @('/q') | Out-Null; 'OK1641' } catch { 'FAIL1641' }",
+          "$script:Exit = 1603; try { Install-Package (New-Installer 'x.exe') @('/q') | Out-Null; 'OK1603' } catch { 'FAIL1603' }",
+          "Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue",
         ].join("\n"),
       );
       expect(out).toContain("OK a.msi");
@@ -489,7 +502,9 @@ describe("every notice setup prints is also recorded for FRIDAY, and cleared whe
     // Ensure-Tool and Ensure-RequiredCommand: the failure records, the detected and installed paths clear.
     expect(fn("Ensure-Tool")).toContain("Stop-OrNotice $message '' (Get-NoticeId $Label) $Label");
     // kept, updated in place, installed by a method (an update no method could finish raises its own notice)
-    expect(fn("Ensure-Tool").match(/Clear-Notice \(Get-NoticeId \$Label\)/g)).toHaveLength(3);
+    expect(fn("Ensure-Tool").match(/Clear-Notice \(Get-NoticeId \$Label\)/g)).toHaveLength(4);
+    // the fourth site: every update method said the copy is already the newest, or the network did not answer (kept, no notice)
+    expect(fn("Ensure-Tool")).toContain("is already the newest stable release - kept");
     expect(ps1).toContain("Stop-OrNotice $failed '' (Get-NoticeId $Label) $Label");
     expect(ps1).toContain("$failed = if ($mustImprove) {");
     expect(ps1).toContain(

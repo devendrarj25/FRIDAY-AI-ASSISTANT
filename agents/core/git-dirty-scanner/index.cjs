@@ -117,6 +117,7 @@ function plan(input = {}) {
     output = execFileSync("git", ["-C", folder, "status", "--porcelain=v1", "-b"], {
       encoding: "utf8",
       timeout: 20000,
+      windowsHide: true,
     });
   } catch (error) {
     return {

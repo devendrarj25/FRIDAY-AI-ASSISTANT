@@ -21,7 +21,7 @@ afterEach(() => {
 
 const sha = (file: string) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 
-/** A `gh` that logs every call and reports each file given to `release create` as uploaded with the right digest. */
+/** A `gh` that logs every call and reports each file posted to the draft as uploaded with the right digest. */
 function setup() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-publish-bundle-"));
   temp.push(dir);
@@ -40,9 +40,11 @@ function setup() {
     `#!/usr/bin/env bash
 echo "$*" >> "${dir}/calls"
 case "$*" in
-  "release create"*)
-    for a in "$@"; do [ -f "$a" ] && printf '%s\\t%s\\n' "$(basename "$a")" "sha256:$(sha256sum < "$a" | cut -d' ' -f1)" >> "${dir}/uploaded"; done
-    echo 777 > "${dir}/draft"; exit 0 ;;
+  "release create"*) echo 777 > "${dir}/draft"; exit 0 ;;
+  "api repos/owner/repo/releases/777/assets?per_page=100 --jq .[] | select(.name =="*) exit 0 ;;
+  "api --method POST"*)
+    file=""; for a in "$@"; do [ -f "$a" ] && file="$a"; done
+    printf '%s\\t%s\\n' "$(basename "$file")" "sha256:$(sha256sum < "$file" | cut -d' ' -f1)" >> "${dir}/uploaded"; exit 0 ;;
   "api repos/owner/repo/releases?per_page=100 --jq"*) [ -f "${dir}/draft" ] && cat "${dir}/draft"; exit 0 ;;
   "api repos/owner/repo/releases/777/assets?per_page=100 --jq"*)
     awk -F'\\t' '{ print $1 "\\t" $2 "\\t" NR }' "${dir}/uploaded"; exit 0 ;;
@@ -55,6 +57,13 @@ echo "unexpected gh $*" >&2; exit 9
   );
   return { dir, bin, files };
 }
+
+/** How many times the build record was posted to the draft. */
+const bundlePosts = (calls: string) =>
+  calls
+    .split("\n")
+    .filter((l) => l.startsWith("api --method POST") && l.endsWith("?name=friday-bundle.json"))
+    .length;
 
 function run(s: ReturnType<typeof setup>, assets: string[]) {
   const r = spawnSync(
@@ -78,6 +87,8 @@ function run(s: ReturnType<typeof setup>, assets: string[]) {
         PATH: `${s.bin}:${process.env["PATH"]}`,
         GITHUB_REPOSITORY: "owner/repo",
         GH_TOKEN: "t",
+        // A failed upload would retry; the waits are injected as zero so a regression never makes this test sleep.
+        FRIDAY_UPLOAD_BACKOFF: "0 0",
       },
     },
   );
@@ -95,14 +106,14 @@ describe.skipIf(!tools)(
       fs.writeFileSync(s.files.bundle, '{"schema":1}');
       const r = run(s, [s.files.setup, s.files.manifest]);
       expect(r.status, r.out).toBe(0);
-      expect(r.calls.match(/friday-bundle\.json/g)?.length).toBe(1);
+      expect(bundlePosts(r.calls)).toBe(1);
       expect(r.out).toContain(`verified friday-bundle.json ${sha(s.files.bundle)}`);
       // Listed by hand already: not attached twice.
       fs.rmSync(path.join(s.dir, "calls"));
       fs.rmSync(path.join(s.dir, "uploaded"));
       const again = run(s, [s.files.setup, s.files.bundle, s.files.manifest]);
       expect(again.status, again.out).toBe(0);
-      expect(again.calls.match(/friday-bundle\.json/g)?.length).toBe(1);
+      expect(bundlePosts(again.calls)).toBe(1);
     });
 
     it("publishes without it when the build wrote none", () => {
