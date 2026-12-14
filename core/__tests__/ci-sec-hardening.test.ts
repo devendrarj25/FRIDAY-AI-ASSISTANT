@@ -693,7 +693,7 @@ describe("the release workflows keep step outputs and the repository name out of
     }
   });
 
-  it("every job that runs steps has a timeout, and the delete_branch input is a literal", () => {
+  it("every job that runs steps has a timeout, and the delete_branch input is the string expression", () => {
     for (const file of fs
       .readdirSync(path.join(GH, "workflows"))
       .filter((f) => f.endsWith(".yml"))) {
@@ -703,7 +703,9 @@ describe("the release workflows keep step outputs and the repository name out of
         expect(job["timeout-minutes"], `${file} ${name}`).toBeGreaterThan(0);
       }
     }
-    expect(text("workflows/release.yml")).not.toContain("${{ 'true' }}");
+    // actionlint reads a bare "true" as a bool and refuses it for safe-merge's string input; the expression stays a string.
+    expect(text("workflows/release.yml")).toContain("delete_branch: ${{ 'true' }}");
+    expect(text("workflows/release.yml")).not.toContain('delete_branch: "true"');
   });
 
   it("Test Build keeps an unpublished build as an owner-only draft and verifies the published one through the script", () => {

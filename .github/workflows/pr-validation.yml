@@ -139,6 +139,8 @@ jobs:
       - name: Runner image
         shell: bash
         run: |
+          # The single quotes hand a literal PowerShell expression to pwsh.
+          # shellcheck disable=SC2016
           echo "runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}; node $(node --version 2>/dev/null || echo none), python $(python3 --version 2>&1 | head -n 1), pwsh $(pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()' 2>/dev/null || echo none)"
 
       - name: Refuse a call that is not FRIDAY Release
@@ -759,6 +761,8 @@ jobs:
       - name: The PowerShell tests really ran
         shell: bash
         run: |
+          # The single quotes hand a literal script to node.
+          # shellcheck disable=SC2016
           node -e '
             const fs = require("fs");
             const report = JSON.parse(fs.readFileSync("test-results/vitest.json", "utf8"));
@@ -1169,7 +1173,11 @@ jobs:
 
       - name: The CMD update wrapper checks itself
         shell: cmd
-        run: call scripts\update-root.cmd --check
+        # The job checks out the pull request's commit, which is on no branch; the engine refuses a detached HEAD on purpose,
+        # so the wrapper is tried on a local branch at that commit (history that already holds the base is "ahead", exit 0).
+        run: |
+          git switch --quiet -C main
+          call scripts\update-root.cmd --check
 
       - name: Explain a failed check
         if: failure()

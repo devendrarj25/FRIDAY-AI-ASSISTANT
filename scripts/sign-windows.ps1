@@ -15,6 +15,9 @@
 #   powershell -ExecutionPolicy Bypass -File scripts/sign-windows.ps1 -PfxPath C:\certs\friday.pfx -PfxPassword "secret"
 #   powershell -ExecutionPolicy Bypass -File scripts/sign-windows.ps1 -AllowSelfSigned
 
+# The PFX password arrives as text (CSC_KEY_PASSWORD or -PfxPassword); the only use is the one conversion below, which hands
+# it to Import-PfxCertificate so it never reaches a command line.
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingConvertToSecureStringWithPlainText', '')]
 param(
   [string]$Subject   = "CN=Devendra Singh Meena (devendrarj25), O=FRIDAY, C=IN",
   [string]$PfxPath   = $env:CSC_LINK,

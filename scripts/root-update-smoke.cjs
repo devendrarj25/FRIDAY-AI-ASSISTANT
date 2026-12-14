@@ -346,7 +346,10 @@ function divergedCase(ctx) {
   const gitDir = git(folder, ["rev-parse", "--absolute-git-dir"]).stdout;
   if (fs.existsSync(path.join(gitDir, "MERGE_HEAD"))) problems.push("a merge was left in progress");
   const conflict = path.join(folder, "ci-smoke-conflict.txt");
-  if (!fs.existsSync(conflict) || fs.readFileSync(conflict, "utf8") !== "the local side\n") {
+  if (
+    !fs.existsSync(conflict) ||
+    fs.readFileSync(conflict, "utf8").replace(/\r\n/g, "\n") !== "the local side\n"
+  ) {
     problems.push("the local commit's file changed");
   }
   problems.push(...dataProblems(folder, hashes));

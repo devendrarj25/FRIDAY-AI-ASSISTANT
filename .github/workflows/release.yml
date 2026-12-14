@@ -1057,7 +1057,7 @@ jobs:
     with:
       scope: selected
       pr_numbers: ${{ needs.pin.outputs.pr }}
-      delete_branch: "true"
+      delete_branch: ${{ 'true' }}
       confirm: MERGE
       caller: friday-release
 
