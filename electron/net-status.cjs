@@ -96,20 +96,51 @@ async function probeHttps(url, timeoutMs = HTTPS_TIMEOUT_MS, doFetch = null) {
 }
 
 /**
- * Ask every setup host at once (any HTTP answer below 500 counts, through the system proxy and trust store). Resolves
- * `{ online, answered, failed }`: online when at least one answered, `failed` names the hosts that did not.
+ * Ask every setup host at once (any HTTP answer below 500 counts, through the system proxy and trust store). A host whose
+ * HTTPS request failed is asked once more by a plain TCP connect to its port 443: a line that opens the connection is
+ * up, even when the HTTPS stack (a proxy rule, a certificate) refuses the request. Resolves `{ online, answered, failed }`:
+ * online when at least one answered, `failed` names the hosts that did not.
+ *
+ * `settle` is a list of pauses in ms (default none): while no host answers, every pause is waited and the hosts are asked
+ * again, so a resolver or a hotspot that wakes up a few seconds late is not read as "offline". The caller that is
+ * deciding whether to download opts in; the app's own reachability check does not wait.
  */
 async function probeSetupHosts({
   hosts = SETUP_HOSTS,
   timeoutMs = CONFIRM_TIMEOUT_MS,
   doFetch = null,
+  connect = null,
+  settle = null,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 } = {}) {
-  const rows = await Promise.all(
-    hosts.map(async (url) => ({
-      host: new URL(url).hostname,
-      ok: await probeHttps(url, timeoutMs, doFetch),
-    })),
-  );
+  // A test run injects its own connect: the real network is never opened from it.
+  const tcp = connect || (process.env.VITEST ? null : probeOne);
+  const round = async (limit) =>
+    Promise.all(
+      hosts.map(async (url) => {
+        const target = new URL(url);
+        // HTTPS and the plain connect run at the same time (a black-holed line costs one limit, not two); either answers.
+        const [viaHttps, viaTcp] = await Promise.all([
+          probeHttps(url, limit, doFetch),
+          tcp
+            ? Promise.resolve()
+                .then(() => tcp({ host: target.hostname, port: 443 }, limit))
+                .then(
+                  (up) => up === true,
+                  () => false,
+                )
+            : false,
+        ]);
+        const ok = viaHttps || viaTcp;
+        return { host: target.hostname, ok };
+      }),
+    );
+  let rows = await round(timeoutMs);
+  for (const pause of Array.isArray(settle) ? settle : []) {
+    if (rows.some((row) => row.ok)) break;
+    await sleep(pause);
+    rows = await round(Math.min(timeoutMs, 5000));
+  }
   return {
     online: rows.some((row) => row.ok),
     answered: rows.filter((row) => row.ok).map((row) => row.host),

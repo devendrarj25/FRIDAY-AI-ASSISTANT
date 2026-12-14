@@ -2736,9 +2736,19 @@ let githubAnnouncer = null;
 
 const GITHUB_NO_ANSWER_FAILURES = 2;
 const GITHUB_NO_ANSWER_MS = 10 * 60 * 1000;
-// A name that does not resolve is a flapping resolver far more often than a GitHub outage (a phone hotspot, a Wi-Fi
-// switch, a cached "not found"), so that kind closes the gate for half a minute, not ten.
+// A name that does not resolve, a timeout or a dropped connection is a flapping line far more often than a GitHub outage
+// (a phone hotspot, a Wi-Fi switch, a cached "not found"), so those kinds close the gate for half a minute, not ten.
+// A failure the classifier cannot name (kind "other") keeps the long window; an untrusted certificate never reaches the gate.
 const GITHUB_NO_ANSWER_DNS_MS = 30 * 1000;
+const GITHUB_NO_ANSWER_TRANSIENT = new Set([
+  "dns",
+  "timeout",
+  "reset",
+  "ipv6",
+  "refused",
+  "network",
+  "tls",
+]);
 const GITHUB_HOSTS = new Set([
   "github.com",
   "api.github.com",
@@ -2905,13 +2915,16 @@ function githubGateFor(file, { now = Date.now, announce, scope } = {}) {
      * A GitHub host gave no answer (timeout, reset, no data): the second one in a row closes the gate for 10 minutes.
      * `cause` is the kind (`classifyNetworkError`) of the failure, so a skipped source says why GitHub is out.
      */
-    noteNoAnswer(cause = "network") {
+    noteNoAnswer(cause = "other") {
       if (st.noAnswerUntil > now()) return st.noAnswerUntil;
-      st.noAnswerCause = String(cause || "network");
+      st.noAnswerCause = String(cause || "other");
       st.failures += 1;
       if (st.failures < GITHUB_NO_ANSWER_FAILURES) return 0;
       st.noAnswerUntil =
-        now() + (st.noAnswerCause === "dns" ? GITHUB_NO_ANSWER_DNS_MS : GITHUB_NO_ANSWER_MS);
+        now() +
+        (GITHUB_NO_ANSWER_TRANSIENT.has(st.noAnswerCause)
+          ? GITHUB_NO_ANSWER_DNS_MS
+          : GITHUB_NO_ANSWER_MS);
       // The record carries the run that printed the line; it is set when the line is shown.
       st.noAnswerRun = "";
       st.noAnswerAnnounced = false;

@@ -177,6 +177,72 @@ describe("readPlanSync reads the record and plans only when it must", () => {
   });
 });
 
+describe("a plan made while the line was down is planned again once the line may be back", () => {
+  const offlineRecord = (at: string) => {
+    models.writePlanRecord(root, plan(), { env: {}, now: at });
+    fs.writeFileSync(
+      planFile(),
+      JSON.stringify({ ...stored(), pc: { ...stored().pc, online: false } }),
+    );
+  };
+
+  it("stays valid for two minutes, then is stale (the CUDA libraries, llama.cpp and the chat models were deferred in it)", () => {
+    const at = "2026-12-01T10:00:00Z";
+    offlineRecord(at);
+    const soon = { ...live, now: Date.parse(at) + 60_000 };
+    expect(models.recordedPlanState(root, {}, soon).valid).toBe(true);
+    const later = { ...live, now: Date.parse(at) + 3 * 60_000 };
+    expect(models.recordedPlanState(root, {}, later).reason).toBe("offline-plan-old");
+  });
+
+  it("a plan made online never goes stale for that reason, and a read-only Doctor may record the new plan", () => {
+    const at = "2026-12-01T10:00:00Z";
+    models.writePlanRecord(root, plan(), { env: {}, now: at });
+    const far = { ...live, now: Date.parse(at) + 24 * 3_600_000 };
+    expect(models.recordedPlanState(root, {}, far).valid).toBe(true);
+    offlineRecord(at);
+    const calls: string[][] = [];
+    models.readPlanSync(
+      { FRIDAY_PLAN_READONLY: "1" },
+      {
+        root,
+        write: true,
+        ...far,
+        spawnSync: (_cmd: string, args: string[]) => (
+          calls.push(args),
+          answer({ schema: 1, required: [{ id: "x", kind: "engine" }] })
+        ),
+      },
+    );
+    expect(calls[0]).toEqual(expect.arrayContaining(["--record", "--replan"]));
+  });
+});
+
+describe("an aged-out offline plan is recorded by whoever plans it again", () => {
+  it("a reader that never writes still records it, so an offline PC does not start the planner at every call", () => {
+    const at = "2026-12-01T10:00:00Z";
+    models.writePlanRecord(root, plan(), { env: {}, now: at });
+    fs.writeFileSync(
+      planFile(),
+      JSON.stringify({ ...stored(), pc: { ...stored().pc, online: false } }),
+    );
+    const calls: string[][] = [];
+    models.readPlanSync(
+      { FRIDAY_PLAN_READONLY: "1" },
+      {
+        root,
+        ...live,
+        now: Date.parse(at) + 3 * 60_000,
+        spawnSync: (_cmd: string, args: string[]) => (
+          calls.push(args),
+          answer({ schema: 1, required: [{ id: "x", kind: "engine" }] })
+        ),
+      },
+    );
+    expect(calls[0]).toEqual(expect.arrayContaining(["--record", "--replan"]));
+  });
+});
+
 describe("the print decision and the measure line", () => {
   it("pcMeasureLine says recorded with the date, or measured now", () => {
     expect(models.pcMeasureLine("2026-12-01T10:00:00Z")).toBe("PC measure: 2026-12-01 (recorded)");

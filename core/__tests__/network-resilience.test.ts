@@ -16,6 +16,9 @@ const vendor = require_("../../electron/vendor-sources.cjs");
 const netProbe = require_("../../electron/net-probe.cjs");
 const npmNewest = require_("../../scripts/npm-newest.cjs");
 const pipeline = require_("../../scripts/build-pipeline.cjs");
+const netStatus = require_("../../electron/net-status.cjs");
+const prefetch = require_("../../scripts/prefetch-models.cjs");
+const doctorFix = require_("../../scripts/doctor-fix.cjs");
 
 const made: string[] = [];
 afterEach(() => {
@@ -348,15 +351,24 @@ describe("Doctor's probe does not turn a resolver hiccup into a verdict", () => 
     const first = probes.reachSync(["a.test"], { env: {}, run, memo, now: () => 1000 });
     expect(first["a.test"]).toMatchObject({ state: "down", dns: true });
     expect(memo.size).toBe(0);
-    // a plain refusal still is remembered, as before
-    const refused = probes.reachSync(["b.test"], {
+    // a failure with no HTTP answer at all (a reset, an unreachable route) is not remembered either
+    const reset = probes.reachSync(["b.test"], {
       env: {},
-      run: child({ "b.test": { state: "down", ms: 5 } }),
+      run: child({ "b.test": { state: "down", ms: 5, error: "fetch failed" } }),
       memo,
       now: () => 1000,
     });
-    expect(refused["b.test"]?.state).toBe("down");
-    expect(memo.has("b.test")).toBe(true);
+    expect(reset["b.test"]?.state).toBe("down");
+    expect(memo.has("b.test")).toBe(false);
+    // a real HTTP answer that says "down" (a 503) is remembered, as before
+    const served = probes.reachSync(["c.test"], {
+      env: {},
+      run: child({ "c.test": { state: "down", ms: 5, status: 503 } }),
+      memo,
+      now: () => 1000,
+    });
+    expect(served["c.test"]?.state).toBe("down");
+    expect(memo.has("c.test")).toBe(true);
   });
 
   it("asks again after a pause before every host is called down, and stops when one answers", () => {
@@ -415,15 +427,22 @@ describe("a stored 'not answering' record of a DNS failure is short, and a worki
   const gateOf = (file: string, now: () => number) =>
     vendor.githubGateFor(file, { now, announce: () => true }) as unknown as Gate;
 
-  it("closes the gate for 30 s on a name that does not resolve and for 10 minutes on a timeout", () => {
+  it("closes the gate for 30 s on a name, a timeout or a reset, and for 10 minutes only on a kind a retry cannot change", () => {
     vendor.resetGithubGates();
     const dns = gateOf(path.join(tmp(), "dns.json"), () => clock);
     dns.noteNoAnswer("dns");
     expect(dns.noteNoAnswer("dns")).toBe(clock + 30_000);
     vendor.resetGithubGates();
-    const slow = gateOf(path.join(tmp(), "slow.json"), () => clock);
-    slow.noteNoAnswer("timeout");
-    expect(slow.noteNoAnswer("timeout")).toBe(clock + 10 * 60_000);
+    for (const kind of ["timeout", "reset", "network"]) {
+      vendor.resetGithubGates();
+      const flaky = gateOf(path.join(tmp(), `${kind}.json`), () => clock);
+      flaky.noteNoAnswer(kind);
+      expect(flaky.noteNoAnswer(kind)).toBe(clock + 30_000);
+    }
+    vendor.resetGithubGates();
+    const cert = gateOf(path.join(tmp(), "cert.json"), () => clock);
+    cert.noteNoAnswer("cert");
+    expect(cert.noteNoAnswer("cert")).toBe(clock + 10 * 60_000);
   });
 
   it("opens a closed gate when the network is known to answer, in this process and in the next", () => {
@@ -625,5 +644,184 @@ describe("the PowerShell setup keeps its shape", () => {
     expect(
       ps1.split("\n").every((line, i, all) => i === all.length - 1 || line.endsWith("\r")),
     ).toBe(true);
+  });
+});
+
+describe("the line is asked again, never read from yesterday's dropped connection", () => {
+  const hosts = ["https://a.test/", "https://b.test/"];
+  const refuse = async () => {
+    throw new Error("fetch failed");
+  };
+
+  it("a host whose HTTPS request failed but whose port 443 opens is online", async () => {
+    const got = await netStatus.probeSetupHosts({
+      hosts,
+      doFetch: refuse,
+      connect: async (target: { host: string }) => target.host === "b.test",
+    });
+    expect(got).toEqual({ online: true, answered: ["b.test"], failed: ["a.test"] });
+  });
+
+  it("waits the pauses it is given and asks again while no host answers, then stops at the first answer", async () => {
+    const slept: number[] = [];
+    let rounds = 0;
+    const got = await netStatus.probeSetupHosts({
+      hosts,
+      doFetch: async () => {
+        rounds += 1;
+        if (rounds <= 2) throw new Error("fetch failed"); // round 1: two hosts
+        return new Response("x", { status: 200 });
+      },
+      connect: async () => false,
+      settle: [2000, 6000],
+      sleep: async (ms: number) => void slept.push(ms),
+    });
+    expect(got.online).toBe(true);
+    expect(slept).toEqual([2000]);
+  });
+
+  it("without pauses it asks once (the app's own check never waits)", async () => {
+    const slept: number[] = [];
+    const got = await netStatus.probeSetupHosts({
+      hosts,
+      doFetch: refuse,
+      connect: async () => false,
+      sleep: async (ms: number) => void slept.push(ms),
+    });
+    expect(got).toMatchObject({ online: false, failed: ["a.test", "b.test"] });
+    expect(slept).toEqual([]);
+  });
+
+  it("a record written while the line was down does not call the PC offline today", async () => {
+    const root = tmp();
+    const base = {
+      ramGb: 16,
+      gpus: [],
+      cudaDriverVersion: "13.2",
+      network: { online: false, type: "wifi" },
+    };
+    const live = {
+      statfs: () => ({ bavail: 100, bsize: 1024 ** 3 }),
+      totalmem: () => 16 * 1024 ** 3,
+    };
+    const first = await prefetch.measureThisPc(root, {
+      env: {},
+      measure: async () => ({ ...base }),
+      ...live,
+    });
+    expect(first.network.online).toBe(false); // an injected measurement is left as it is
+    const asked: unknown[] = [];
+    const again = await prefetch.measureThisPc(root, {
+      env: {},
+      ...live,
+      probeSetupHosts: async (options: unknown) => {
+        asked.push(options);
+        return { online: true, answered: ["github.com"], failed: [] };
+      },
+    });
+    expect(again.network).toMatchObject({ online: true, type: "wifi" });
+    expect(again.network.unreachable).toBeUndefined();
+    expect(asked).toEqual([{ settle: [2000] }]);
+    const down = await prefetch.measureThisPc(root, {
+      env: {},
+      ...live,
+      probeSetupHosts: async () => ({ online: false, answered: [], failed: ["github.com"] }),
+    });
+    expect(down.network).toMatchObject({ online: false, unreachable: ["github.com"] });
+  });
+});
+
+describe("Doctor's reach probe: a line that opens the connection is up, and an offline verdict names its cause", () => {
+  it("HTTPS refused but TCP 443 open is up (via tcp); both refused is down with the error", async () => {
+    const fetchImpl = async () => {
+      throw new Error("fetch failed");
+    };
+    const up = await probes.probeHost("github.com", {
+      fetchImpl,
+      sleep: async () => {},
+      connect: async () => true,
+    });
+    expect(up).toMatchObject({ state: "up", via: "tcp" });
+    const down = await probes.probeHost("github.com", {
+      fetchImpl,
+      sleep: async () => {},
+      connect: async () => false,
+    });
+    expect(down).toMatchObject({ state: "down", error: "fetch failed" });
+  });
+
+  it("an HTTP answer is never second-guessed by the TCP check", async () => {
+    let tcp = 0;
+    const got = await probes.probeHost("github.com", {
+      fetchImpl: async () => new Response("", { status: 403 }),
+      connect: async () => {
+        tcp += 1;
+        return true;
+      },
+    });
+    expect(got.state).toBe("up");
+    expect(tcp).toBe(0);
+  });
+
+  it("the offline line carries the first reason a host gave", async () => {
+    const lines: string[] = [];
+    const reach = (hosts: string[]) =>
+      Object.fromEntries(hosts.map((h) => [h, { state: "down", error: "getaddrinfo ENOTFOUND" }]));
+    const out = await doctorFix
+      .runFixes(
+        [],
+        { offline: false, root: tmp(), env: {}, runId: "r-1" },
+        {
+          reach,
+          log: (line: string) => lines.push(line),
+          probe: async () => [],
+          readLedger: () => null,
+          writeLedger: () => {},
+        },
+      )
+      .catch(() => null);
+    void out;
+    expect(lines.join("\n")).toContain(
+      "no connection: downloads wait, local repairs still run (getaddrinfo ENOTFOUND)",
+    );
+  });
+});
+
+describe("an offline PC is not made slow by the questions", () => {
+  it("FRIDAY_OFFLINE=1 answers offline without asking the network", async () => {
+    const root = tmp();
+    const base = { ramGb: 16, gpus: [], cudaDriverVersion: "13.2", network: { online: null } };
+    const live = {
+      statfs: () => ({ bavail: 100, bsize: 1024 ** 3 }),
+      totalmem: () => 16 * 1024 ** 3,
+    };
+    await prefetch.measureThisPc(root, { env: {}, measure: async () => ({ ...base }), ...live });
+    let asked = 0;
+    const got = await prefetch.measureThisPc(root, {
+      env: { FRIDAY_OFFLINE: "1" },
+      ...live,
+      probeSetupHosts: async () => ((asked += 1), { online: true, answered: [], failed: [] }),
+    });
+    expect(got.network.online).toBe(false);
+    expect(asked).toBe(0);
+  });
+
+  it("the TCP connect runs beside the HTTPS request, so a black-holed line costs one limit, not two", async () => {
+    const order: string[] = [];
+    // an HTTPS request that only ends when its limit aborts it, like a line that drops the packets
+    const blackHole = (_url: string, init: { signal: AbortSignal }) =>
+      new Promise<Response>((_, reject) => {
+        order.push("https-start");
+        init.signal.addEventListener("abort", () => reject(new Error("aborted")));
+      });
+    const got = await netStatus.probeSetupHosts({
+      hosts: ["https://a.test/"],
+      timeoutMs: 60,
+      doFetch: blackHole,
+      connect: async () => (order.push("tcp-start"), true),
+    });
+    expect(got).toMatchObject({ online: true, answered: ["a.test"] });
+    // both were started before either finished (no tcp-after-https wait)
+    expect(order).toEqual(["https-start", "tcp-start"]);
   });
 });

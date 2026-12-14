@@ -3531,7 +3531,9 @@ function gpuLibsPhase() {
       },
       { root: noticeRoot() },
     );
-    if (!gpuNoticeOpen() && !blockers.length) {
+    // A plan that defers the libraries (the line was down, a metered line) verified nothing: the next run tries them.
+    const waiting = [libs, ort].some((row) => row?.action === "defer");
+    if (!gpuNoticeOpen() && !blockers.length && !waiting) {
       verifiedStamp.record(GPU_LIBS, {
         root: noticeRoot(),
         by: "setup",

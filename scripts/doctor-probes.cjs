@@ -124,6 +124,20 @@ function unchecked(env) {
   return "probe off";
 }
 
+/** One TCP connect to host:port (the system resolver, IPv4 and IPv6 tried in turn); true only on a real connection. */
+function tcpConnect(host, port, timeoutMs) {
+  return new Promise((resolve) => {
+    const socket = require("node:net").createConnection({ host, port });
+    const done = (ok) => {
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.setTimeout(timeoutMs, () => done(false));
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
+  });
+}
+
 /**
  * One host: any answer below 500 means the host is up (a 403 or 405 to HEAD included: the host answered). A network error,
  * a timeout or a 5xx is asked once more with a longer limit; only a second failure means down. The request goes through the
@@ -138,6 +152,7 @@ async function probeHost(
     retryMs = 0,
     now = Date.now,
     sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    connect = null,
   } = {},
 ) {
   const ask =
@@ -149,6 +164,9 @@ async function probeHost(
     retryMs > 0 ? retryMs : Math.max(timeoutMs, Math.round(timeoutMs * 2.4)),
   ];
   let last = null;
+  // The plain connect starts with the second HTTPS attempt (never before an HTTP answer is ruled out), so it adds no time.
+  const tcp = connect || (process.env.VITEST ? null : tcpConnect);
+  let tcpAsk = null;
   for (const limit of limits) {
     // A name that did not resolve is asked again after a pause: a resolver that is waking up answers a moment later.
     if (last?.dns) await sleep(DNS_RETRY_PAUSE_MS);
@@ -182,7 +200,17 @@ async function probeHost(
     } finally {
       clearTimeout(timer);
     }
+    if (tcp && !tcpAsk && !(last && last.status))
+      tcpAsk = Promise.resolve()
+        .then(() => tcp(host, 443, PROBE_TIMEOUT_MS))
+        .then(
+          (up) => up === true,
+          () => false,
+        );
   }
+  // The request failed, but a line that opens the connection is up: a proxy rule or a certificate refused the HTTPS
+  // request, not the network. The downloaders have their own ways (a mirror, the system store) and still get through.
+  if (tcpAsk && (await tcpAsk)) return { state: "up", ms: now() - started, via: "tcp" };
   return {
     state: "down",
     ms: now() - started,
@@ -263,7 +291,7 @@ function reachSync(
     try {
       const result = run(process.execPath, [__filename, "--probe", ...list], {
         encoding: "utf8",
-        timeout: PROBE_TIMEOUT_MS + PROBE_RETRY_MS + 6000,
+        timeout: PROBE_TIMEOUT_MS + PROBE_RETRY_MS + 14000,
         windowsHide: true,
         shell: false,
         env,
@@ -286,7 +314,7 @@ function reachSync(
   const unsettled = () =>
     todo.length > 0 &&
     todo.every((host) => probed?.[host]?.state === "down") &&
-    todo.some((host) => probed[host].dns || probed[host].timedOut);
+    todo.some((host) => !probed[host].status);
   for (const delay of Array.isArray(settle) ? settle : []) {
     if (!unsettled()) break;
     sleepSync(delay);
@@ -308,10 +336,12 @@ function reachSync(
         ? { timedOut: true, seconds: Math.round((PROBE_TIMEOUT_MS + PROBE_RETRY_MS) / 1000) }
         : {}),
       ...(answer.dns ? { dns: true } : {}),
+      ...(answer.state === "down" && answer.error ? { error: answer.error } : {}),
     };
-    // A host that only stayed silent, or whose name did not resolve, is asked again by the next step: neither is
-    // remembered as down for five minutes (the resolver is usually back long before that).
-    if (answer.timedOut || answer.dns) continue;
+    // A host that gave no HTTP answer at all (silent, an unresolved name, a reset, an unreachable route) is asked again
+    // by the next step: none of these is remembered as down for five minutes (the line is usually back long before that).
+    // Only a real HTTP answer is remembered.
+    if (answer.state === "down" && (answer.timedOut || answer.dns || !answer.status)) continue;
     memo.set(host, { state: answer.state, ms: answer.ms, at: stamp });
     keep[host] = { state: answer.state, ms: answer.ms, at: stamp };
   }
