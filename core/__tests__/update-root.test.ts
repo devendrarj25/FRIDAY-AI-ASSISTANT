@@ -638,10 +638,12 @@ cp.spawnSync = function (cmd, args, ...rest) {
   });
 
   it("refuses a detached HEAD, an empty checkout, a tag, a missing folder and a busy index", async () => {
+    // The engine word-wraps its lines, and a long temp path (a hosted Windows runner) moves the wrap into a phrase.
+    const flat = (text: string) => text.replace(/\s+/g, " ");
     git(w.root, "checkout", "--detach");
     const detached = await run(w.root);
     expect(detached.code).toBe(2);
-    expect(detached.text).toMatch(/no branch/);
+    expect(flat(detached.text)).toMatch(/no branch/);
     git(w.root, "checkout", "main");
 
     const empty = path.join(w.base, "empty");
@@ -649,7 +651,7 @@ cp.spawnSync = function (cmd, args, ...rest) {
     git(empty, "remote", "add", "origin", w.origin);
     const none = await run(empty);
     expect(none.code).toBe(2);
-    expect(none.text).toMatch(/no commit/);
+    expect(flat(none.text)).toMatch(/no commit/);
 
     git(w.origin, "tag", "v1", "main");
     const tag = await run(w.root, { branch: "v1" });
@@ -660,18 +662,18 @@ cp.spawnSync = function (cmd, args, ...rest) {
     git(w.root, "switch", "-c", "zzz");
     const noBranch = await run(w.root, { branch: "zzz" });
     expect(noBranch.code).toBe(1);
-    expect(noBranch.text).toMatch(/no branch named zzz/);
+    expect(flat(noBranch.text)).toMatch(/no branch named zzz/);
     git(w.root, "switch", "main");
 
     const gone = await run(path.join(w.base, "does-not-exist"));
     expect(gone.code).toBe(2);
-    expect(gone.text).toMatch(/not a folder/);
-    expect(gone.text).not.toMatch(/Git is not installed/);
+    expect(flat(gone.text)).toMatch(/not a folder/);
+    expect(flat(gone.text)).not.toMatch(/Git is not installed/);
 
     fs.writeFileSync(path.join(w.root, ".git", "index.lock"), "");
     const busy = await run(w.root);
     expect(busy.code).toBe(2);
-    expect(busy.text).toMatch(/index\.lock/);
+    expect(flat(busy.text)).toMatch(/index\.lock/);
     fs.rmSync(path.join(w.root, ".git", "index.lock"));
   });
 

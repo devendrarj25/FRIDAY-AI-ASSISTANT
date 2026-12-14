@@ -353,6 +353,7 @@ def test_one_failed_tick_does_not_end_the_idle_watch(worker, clock, monkeypatch)
     finally:
         stop.set()
         thread.join(timeout=2)
+    assert not thread.is_alive()
     assert calls["n"] >= 2
     assert stt._unloads == 1
 

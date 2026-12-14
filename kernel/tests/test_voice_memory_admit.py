@@ -187,10 +187,9 @@ def _warm_under_pressure(machine, monkeypatch, tmp_path, *, busy: bool) -> tuple
         loaded = False
 
         def open(self, model_dir, **options):
-            free = stt._cache_lock.acquire(blocking=False)  # a load must never run under the cache lock
-            if free:
-                stt._cache_lock.release()
-            opened_free.append(free)
+            # A load must never run under the cache lock. The lock is re-entrant, so a non-blocking acquire would
+            # succeed for the owner itself and fail for any other thread; ask whether THIS thread owns it instead.
+            opened_free.append(not stt._cache_lock._is_owned())  # type: ignore[attr-defined]
             self.loaded = True
 
         def reset(self):
@@ -229,7 +228,7 @@ def test_a_warm_with_the_cache_lock_free_evicts_in_the_documented_order_then_loa
     assert opened_free == [True]
     assert stt.cache_status()["admit"]["evicted"] == ["fast", "whisper"]
     assert machine["resident"]()["fast"] is False and machine["resident"]()["whisper"] is False
-    assert stt._cache_lock.acquire(blocking=False)  # the admission released the lock before the load
+    assert stt._cache_lock.acquire(timeout=5)  # the admission released the lock before the load
     stt._cache_lock.release()
 
 

@@ -48,6 +48,10 @@ const rowsOf = (): Row[] => JSON.parse(environment("--json").stdout).rows;
 
 beforeAll(() => {
   bin = fs.mkdtempSync(path.join(os.tmpdir(), "friday-tess-"));
+  // A runner may have no ffmpeg; bin is first on PATH, so the row never depends on the host.
+  fs.writeFileSync(path.join(bin, "ffmpeg"), `${"#!"}/bin/sh\necho "ffmpeg version 7.1.1"\n`, {
+    mode: 0o755,
+  });
 });
 afterAll(() => fs.rmSync(bin, { recursive: true, force: true }));
 

@@ -18,7 +18,7 @@ const SIBLINGS = ["eng.traineddata", "osd.traineddata"];
 const CONFIG_DIRS = ["configs", "tessconfigs"];
 const LANG_CACHE_MS = 60_000;
 
-const flavour = (platform) => (platform === "win32" ? path.win32 : path);
+const flavour = (platform) => (platform === "win32" ? path.win32 : path.posix);
 const exeName = (platform) => (platform === "win32" ? "tesseract.exe" : "tesseract");
 
 /** The per-user data folder FRIDAY setup falls back to when the engine's own folder is not writable. */

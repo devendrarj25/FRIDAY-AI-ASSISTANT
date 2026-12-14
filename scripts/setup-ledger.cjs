@@ -12,9 +12,10 @@
  *    reuse (installed and newest: silent), update (installed and older than the newest) or install (missing); `newest`
  *    is the newest stable version that check saw, `checkedAt` when, `runId` the run that made it. A later step of the same
  *    run reads it with `checkedThisRun` and does not ask again.
- *  - <root>/runtime/install-inventory.json   { schema, pc, entries: { <id>: { kind, version, path, mtimeMs, at, home,
- *    expected } } }. A path and its modification time: a later reader trusts an entry while the path is there and has not
- *    changed. `home` is where the item lives (HOMES of electron/install-inventory.cjs: a machine home is a system path,
+ *  - <root>/runtime/install-inventory.json   { schema, pc, entries: { <id>: { kind, version, path, mtimeMs, contents?,
+ *    at, home, expected } } }. A path and its modification time (a folder: `contents`, a digest of what it holds, since
+ *    Windows does not keep a folder's own write time current): a later reader trusts an entry while the path is there and
+ *    has not changed. `home` is where the item lives (HOMES of electron/install-inventory.cjs: a machine home is a system path,
  *    every friday-* home is under <FRIDAY_ROOT>); `inventoryStatus` answers `wrong-place` when the path is not under it.
  *
  * Both are bound to the PC identity (`identity.hash` of runtime/pc-measure.json). Another PC, or the same PC after a
@@ -267,6 +268,38 @@ const mtimeOf = (target) => {
   }
 };
 
+/** The most entries of one folder the inventory reads; a bigger folder is judged by its first ones, sorted by name. */
+const CONTENTS_CAP = 4000;
+
+/**
+ * What a recorded FOLDER is compared by: never its own modification time. Windows does not keep a folder's write time
+ * current (the path stat Node uses there reads the copy NTFS keeps in the parent folder's index and updates lazily), so
+ * the same untouched folder reads two different times minutes apart and would look changed. Instead: the folder's own
+ * file id (a folder replaced by another is another folder) and, for each entry directly inside it, its name, whether it
+ * is a folder, its file id and, for a file, its size. So an entry added, removed, renamed, replaced or cut off is a
+ * change, as a moved folder time was on Linux. A sha256 of that list, or null when the path is gone or not a folder.
+ */
+function folderContentsOf(target) {
+  try {
+    if (!target) return null;
+    const self = fs.statSync(target, { bigint: true });
+    if (!self.isDirectory()) return null;
+    const names = fs.readdirSync(target).sort().slice(0, CONTENTS_CAP);
+    const lines = [`self ${self.ino}`];
+    for (const name of names) {
+      try {
+        const st = fs.lstatSync(path.join(target, name), { bigint: true });
+        lines.push(st.isDirectory() ? `d ${name} ${st.ino}` : `f ${name} ${st.ino} ${st.size}`);
+      } catch {
+        lines.push(`? ${name}`);
+      }
+    }
+    return require("node:crypto").createHash("sha256").update(lines.join("\n")).digest("hex");
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Where an item of this `home` belongs: a friday-* home is a folder under <FRIDAY_ROOT> (runtime/.venv, runtime, models,
  * cache/stt), the machine and npm-global homes are PC system paths (no folder under the root). "" when unknown.
@@ -309,6 +342,7 @@ function recordInventory(
   try {
     const machine = pc === undefined ? currentPc(root) : pc;
     const place = clean(where, 500);
+    const contents = place ? folderContentsOf(place) : null;
     updateJson(
       file,
       (all) => {
@@ -320,6 +354,8 @@ function recordInventory(
           version: clean(version, 80),
           path: place,
           mtimeMs: place ? mtimeOf(place) : null,
+          // A folder is judged by what it holds, not by its own write time (folderContentsOf).
+          ...(contents ? { contents } : {}),
           at: iso(now),
           home: clean(home, 40),
           expected: clean(home ? expectedPlace(home, root) : "", 500),
@@ -336,9 +372,11 @@ function recordInventory(
 }
 
 /**
- * `unknown` (no entry, or none with a path), `ok` (the path is there and unchanged), `changed` (its modification time
- * moved), `missing` (the path is gone) or `wrong-place` (it sits where its recorded home does not belong: a machine
- * item inside the FRIDAY runtime folder, a FRIDAY item outside it). A cheap stat, never a probe of the tool itself.
+ * `unknown` (no entry, or none with a path), `ok` (the path is there and unchanged), `changed` (a file's modification
+ * time moved, or a folder's contents differ: see folderContentsOf), `missing` (the path is gone) or `wrong-place` (it
+ * sits where its recorded home does not belong: a machine item inside the FRIDAY runtime folder, a FRIDAY item outside
+ * it). A cheap stat, never a probe of the tool itself. A folder entry written before `contents` was recorded is judged by
+ * its time as before: at worst it reads `changed` once, the step runs and records it again.
  */
 function inventoryStatus(id, { root, pc } = {}) {
   const entry = readInventory({ root, pc }).entries[clean(id, 160)];
@@ -346,6 +384,8 @@ function inventoryStatus(id, { root, pc } = {}) {
   const now = mtimeOf(entry.path);
   if (now === null) return "missing";
   if (!inRightHome(entry.home, entry.path, root)) return "wrong-place";
+  if (typeof entry.contents === "string" && entry.contents)
+    return folderContentsOf(entry.path) === entry.contents ? "ok" : "changed";
   return entry.mtimeMs === now ? "ok" : "changed";
 }
 
@@ -587,6 +627,7 @@ module.exports = {
   resumeSummary,
   readInventory,
   recordInventory,
+  folderContentsOf,
   inventoryStatus,
   staleInventory,
   isVerified,

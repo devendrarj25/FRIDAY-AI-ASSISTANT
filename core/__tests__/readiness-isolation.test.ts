@@ -80,6 +80,36 @@ describe("readiness isolation", () => {
     expect(line).not.toMatch(/sk-[A-Za-z0-9_-]{8,}/);
   });
 
+  it("a failed in-app stage after a kernel that started is not labelled a crash; a traceback still is", () => {
+    const stage = { name: "BASIC TASK", ok: false, detail: "scripted tool turn failed" };
+    const started = [
+      "[launcher] spawned pid 44",
+      "INFO: Application startup complete.",
+      "[launcher] kernel exited: code 1",
+    ];
+    const shutdown = harness.restartReportLine(
+      { exitCode: 1, stages: [stage], kernelLog: started, kernel: { pid: 44, port: 8765 } },
+      { kernel: { pid: 12, port: 8765 } },
+    );
+    expect(shutdown).toMatch(/^in-app stage failed: /);
+    expect(shutdown).toContain("BASIC TASK: scripted tool turn failed");
+    const traced = harness.restartReportLine(
+      {
+        exitCode: 1,
+        stages: [stage],
+        kernelLog: [...started, "Traceback (most recent call last):", "RuntimeError: boom"],
+        kernel: { pid: 44, port: 8765 },
+      },
+      { kernel: { pid: 12, port: 8765 } },
+    );
+    expect(traced).toMatch(/^crash: /);
+    const never = harness.restartReportLine(
+      { exitCode: 1, stages: [stage], kernelLog: ["[launcher] spawned pid 44"] },
+      { kernel: { pid: 12, port: 8765 } },
+    );
+    expect(never).toMatch(/^crash: /);
+  });
+
   it("warns when the folder is this checkout and ignores runtime data", () => {
     const checkout = paths.checkoutGuard(root);
     expect(checkout.checkout).toBe(true);

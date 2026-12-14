@@ -53,6 +53,7 @@ class ManagedPathTests(unittest.TestCase):
             os.makedirs(os.path.join(runtime, "rel"))
             good = os.path.join(runtime, "good")
             os.makedirs(good)
+            system = os.path.join(root, "sysbin")  # absolute on every host (a bare "/usr/bin" has no drive on Windows)
             with open(os.path.join(runtime, "managed-path.json"), "w", encoding="utf-8") as f:
                 json.dump({"first": [".", "rel", "..", good], "dirs": [".", "rel", good]}, f)
             before = os.getcwd()
@@ -60,11 +61,11 @@ class ManagedPathTests(unittest.TestCase):
             try:
                 self.assertEqual(env_guard.managed_first_dirs(root), [good])
                 self.assertEqual(env_guard.managed_dirs(root), [good])
-                env = env_guard.child_env({"PATH": "/usr/bin", "FRIDAY_ROOT": root})
+                env = env_guard.child_env({"PATH": system, "FRIDAY_ROOT": root})
             finally:
                 os.chdir(before)
             parts = env["PATH"].split(os.pathsep)
-            self.assertEqual(parts, [good, "/usr/bin"])
+            self.assertEqual(parts, [good, system])
             self.assertTrue(all(os.path.isabs(p) for p in parts))
 
 

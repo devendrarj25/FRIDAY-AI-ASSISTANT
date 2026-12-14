@@ -298,7 +298,17 @@ describe("a folder git does not trust", () => {
   it.skipIf(!posix)(
     "is explained, offers the one command, and is not misreported as 'no remote' or a network failure",
     async () => {
+      // A hosted runner trusts every folder through its system or global git config
+      // (safe.directory = *), which hides the ownership check. Read neither here.
+      const emptyConfig = path.join(sandbox, "empty-gitconfig");
+      fs.writeFileSync(emptyConfig, "");
+      const saved = {
+        nosystem: process.env["GIT_CONFIG_NOSYSTEM"],
+        global: process.env["GIT_CONFIG_GLOBAL"],
+      };
       process.env["GIT_TEST_ASSUME_DIFFERENT_OWNER"] = "1";
+      process.env["GIT_CONFIG_NOSYSTEM"] = "1";
+      process.env["GIT_CONFIG_GLOBAL"] = emptyConfig;
       try {
         const r = await run({ fromApp: true });
         expect(r.code).toBe(2);
@@ -310,6 +320,11 @@ describe("a folder git does not trust", () => {
         expect(status.needsTrust).toBe(true);
       } finally {
         delete process.env["GIT_TEST_ASSUME_DIFFERENT_OWNER"];
+        if (saved.nosystem === undefined) delete process.env["GIT_CONFIG_NOSYSTEM"];
+        else process.env["GIT_CONFIG_NOSYSTEM"] = saved.nosystem;
+        if (saved.global === undefined) delete process.env["GIT_CONFIG_GLOBAL"];
+        else process.env["GIT_CONFIG_GLOBAL"] = saved.global;
+        fs.rmSync(emptyConfig, { force: true });
       }
     },
   );

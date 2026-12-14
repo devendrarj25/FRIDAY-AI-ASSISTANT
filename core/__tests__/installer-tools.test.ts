@@ -207,7 +207,9 @@ describe("installer tools: a fresh downloader for every try", () => {
       Object.assign(process.env, {
         FRIDAY_PREFETCH_BUILDER_TOOLS: "1",
         ELECTRON_BUILDER_CACHE: path.join(dir, "cache"),
-        ELECTRON_BUILDER_BINARIES_DOWNLOAD_OVERRIDE_URL: `http://127.0.0.1:${port}`,
+        // electron-builder names its cache folder after the last path segment of this URL, so a bare host:port would
+        // make a folder called "127.0.0.1:port", which a Windows disk cannot hold. A path segment keeps it legal.
+        ELECTRON_BUILDER_BINARIES_DOWNLOAD_OVERRIDE_URL: `http://127.0.0.1:${port}/builder`,
         ELECTRON_BUILDER_BINARIES_ALLOW_HTTP: "true",
       });
       const stamps: number[] = [];
@@ -230,6 +232,7 @@ describe("installer tools: a fresh downloader for every try", () => {
       expect(stamps[3]).toBeGreaterThan(stamps[0] as number);
       expect(stamps[1]).toBeGreaterThan(stamps[0] as number);
       expect(hits.length).toBeGreaterThanOrEqual(5);
+      expect(hits.every((url) => url.startsWith("/builder/"))).toBe(true);
     } finally {
       for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
       Object.assign(process.env, saved);

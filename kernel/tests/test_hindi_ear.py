@@ -488,6 +488,7 @@ def test_the_names_it_reads_exist_in_the_installed_runtime(tmp_path):
     asr.config = {}
     asr._vocab = {0: "<blk>", 1: "▁a".replace("▁", " ")}
     asr._preprocessor = lambda w, n: (w, n)
+    asr._model_has_length = True  # read by _encode in onnx-asr 0.13; harmless on 0.12
     asr._model = types.SimpleNamespace(run=lambda names, feed: [np.log(np.full((1, 5, 2), 0.5, dtype=np.float32))])
     found = hindi_ear._ctc_engine(types.SimpleNamespace(asr=asr))
     assert found is not None and found[1] == ["<blk>", "▁a"] and found[2] == pytest.approx(0.08)

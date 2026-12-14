@@ -245,7 +245,8 @@ function fakeKernel(
       let reply = await post(messages, tools);
       if (reply.name) {
         const rel = JSON.parse(reply.args).path as string;
-        const listing = fs.readdirSync(path.join(workspace, rel)).join(", ");
+        // the real kernel resolves a relative path against its tool workspace, <root>/workspace
+        const listing = fs.readdirSync(path.join(workspace, "workspace", rel)).join(", ");
         messages.push({ role: "assistant", tool_calls: [] }, { role: "tool", content: listing });
         reply = await post(messages, tools);
       }
@@ -324,10 +325,15 @@ describe("the scripted turns end to end against the real loopback server", () =>
   it("the tool turn lists a temp workspace folder through fs.list and the answer carries the listing", async () => {
     const server = await harness.startScriptedModelServer();
     const workspace = fs.mkdtempSync(path.join(sandbox, "workspace-"));
+    fs.mkdirSync(path.join(workspace, "workspace"));
     try {
       const done = await ready.scriptedToolTurn(fakeKernel(server, workspace), workspace);
       expect(done.ok, done.error).toBe(true);
       expect(done.marker).toMatch(/^readiness-marker-\d+\.txt$/);
+      // made in the kernel's tool workspace, removed afterwards, and never made beside it in the root
+      expect(fs.existsSync(path.join(workspace, "workspace", "readiness-scripted-listing"))).toBe(
+        false,
+      );
       expect(fs.existsSync(path.join(workspace, "readiness-scripted-listing"))).toBe(false);
       const noTool = await ready.scriptedToolTurn(
         fakeKernel(server, workspace, () => "I cannot list that"),
@@ -338,6 +344,13 @@ describe("the scripted turns end to end against the real loopback server", () =>
     } finally {
       await server.close();
     }
+  });
+
+  it("pins the pairing with the kernel: its tool workspace is <root>/workspace, where the tool turn makes its folder", () => {
+    const main = fs.readFileSync(path.join(ROOT, "kernel", "main.py"), "utf8");
+    expect(main).toMatch(/workspace=DATA_DIR\.parent \/ "workspace"/);
+    const readiness = fs.readFileSync(path.join(ROOT, "electron", "readiness.cjs"), "utf8");
+    expect(readiness).toMatch(/path\.join\(workspaceRoot, "workspace", SCRIPTED_FOLDER\)/);
   });
 
   it("writes the throwaway config inside the readiness root and the script replies OK unless a listing is asked for", async () => {

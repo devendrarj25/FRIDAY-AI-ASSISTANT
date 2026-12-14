@@ -113,6 +113,45 @@ describe("root update smoke", () => {
     expect(fs.existsSync(path.join(repo, "backup"))).toBe(false);
   }, 240_000);
 
+  it("needs no git identity of the host: a runner with no user.name and user.email still reaches the real merge", () => {
+    const { repo, base, head } = throwaway("no-identity");
+    const empty = fs.mkdtempSync(path.join(sandbox, "empty-home-"));
+    const saved = { ...process.env };
+    try {
+      for (const key of [
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+        "EMAIL",
+      ])
+        delete process.env[key];
+      Object.assign(process.env, {
+        HOME: empty,
+        USERPROFILE: empty,
+        XDG_CONFIG_HOME: empty,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: path.join(empty, "no-such-gitconfig"),
+      });
+      const report = smoke.runSmoke({
+        repo,
+        base,
+        head,
+        work: path.join(sandbox, "work-no-identity"),
+        engine: path.join(ROOT, "scripts", "update-root.cjs"),
+      });
+      const diverged = report.cases.find((item) => item.name === "diverged");
+      expect(diverged?.problems).toEqual([]);
+      expect(diverged?.pass).toBe(true);
+      expect(diverged?.exit).toBe(3);
+      expect(diverged?.mergeExit).toBe(3);
+      expect(report.ok).toBe(true);
+    } finally {
+      for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+      Object.assign(process.env, saved);
+    }
+  }, 240_000);
+
   it("fails a case that breaks the contract: an engine that deletes the owner's data does not pass", () => {
     const { repo, base, head } = throwaway("broken");
     const engine = path.join(sandbox, "broken-engine.cjs");

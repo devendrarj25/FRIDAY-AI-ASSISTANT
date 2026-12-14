@@ -241,7 +241,7 @@ runs:
           const phases = reports.flatMap((r) => (Array.isArray(r.phases) ? r.phases : []));
           const last = reports[reports.length - 1] || {};
           const ok = reports.length === 2 && reports.every((r) => r.ok === true);
-          // READY needs a smoke that really ran and passed (or, for PR Validation's pack, one the pipeline accounted as run
+          // READY needs a smoke that really ran and passed (or, for the PR Validation pack, one the pipeline accounted as run
           // in the lifecycle job, said in its detail): a skipped smoke (a local caller, --through package) is PARTIAL.
           const whole = phases.some((p) => p.name === "installer-smoke" && p.status === "ok");
           const verdict = !reports.length ? "FRIDAY BUILD - no report was written"

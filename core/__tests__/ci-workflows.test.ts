@@ -182,6 +182,39 @@ describe("workflow inventory", () => {
     expect(failures).toEqual([]);
   });
 
+  it("every bash step of a composite action is valid bash (an apostrophe inside node -e '...' breaks the whole step)", () => {
+    const actionsDir = path.resolve(DIR, "../actions");
+    const failures: string[] = [];
+    let checked = 0;
+    for (const name of fs.readdirSync(actionsDir)) {
+      const file = path.join(actionsDir, name, "action.yml");
+      if (!fs.existsSync(file)) continue;
+      const doc = parseYaml(fs.readFileSync(file, "utf8")) as { runs?: { steps?: unknown } };
+      const steps = Array.isArray(doc.runs?.steps) ? (doc.runs?.steps as unknown[]) : [];
+      for (const step of steps) {
+        const row = step as { name?: unknown; shell?: unknown; run?: unknown };
+        if (typeof row.run !== "string" || !String(row.shell || "").startsWith("bash")) continue;
+        checked += 1;
+        const script = row.run.replace(/\$\{\{[\s\S]*?\}\}/g, "X");
+        const tmp = path.join(os.tmpdir(), `friday-act-${process.pid}-${checked}.sh`);
+        fs.writeFileSync(tmp, script);
+        try {
+          execFileSync("bash", ["-n", tmp], { stdio: ["ignore", "pipe", "pipe"] });
+        } catch (error) {
+          const stderr =
+            error && typeof error === "object" && "stderr" in error
+              ? String((error as { stderr?: Buffer }).stderr || "")
+              : String(error);
+          failures.push(`${name} ${String(row.name || "step")}: ${stderr.trim()}`);
+        } finally {
+          fs.rmSync(tmp, { force: true });
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
+    expect(failures).toEqual([]);
+  });
+
   it("sets up the engine-compatible toolchain before any npm ci / build step", () => {
     const firstLive = (src: string, needle: string) => {
       let offset = 0;

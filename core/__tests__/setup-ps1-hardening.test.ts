@@ -443,6 +443,8 @@ describe("one run of the pure functions in PowerShell 7", () => {
           "$script:NoticeCount = 0",
           "$script:ToolsKept = 0",
           "function Get-TesseractExe { 'tess' }",
+          "function Clear-FridayTessdataPrefix([string]$e) { }",
+          "function Find-TessdataFolder([string]$e) { '' }",
           "function Test-TesseractHindi([string]$e) { $false }",
           "function Write-Step([string]$m) { }",
           "function Add-FollowUp([string]$m) { }",
@@ -505,19 +507,22 @@ describe("one run of the pure functions in PowerShell 7", () => {
     }
   });
 
-  it.runIf(live && hasCommand("sleep"))(
+  it.runIf(live && hasCommand("bash"))(
     "Get-ProcessesUnder names a program that runs from a folder, and nothing for another folder",
     async () => {
       const dir = mkdtempSync(path.join(tmpdir(), "friday-under-"));
       const other = mkdtempSync(path.join(tmpdir(), "friday-other-"));
-      const sleepBin = spawnSync("sh", ["-c", "command -v sleep"], {
+      const bashBin = spawnSync("sh", ["-c", "command -v bash"], {
         encoding: "utf8",
       }).stdout.trim();
       const copy = path.join(dir, "fridayheld");
-      copyFileSync(sleepBin, copy);
-      const child = spawn(copy, ["30"], { stdio: "ignore" });
+      // A copy of bash, which takes its behaviour from no applet name (a multi-call coreutils
+      // binary copied under another name exits at once, and node renames its own process).
+      copyFileSync(bashBin, copy);
+      const child = spawn(copy, ["-c", "read -t 30 _"], { stdio: ["pipe", "ignore", "ignore"] });
       try {
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        expect(child.exitCode).toBeNull();
         const out = run(
           [
             `'HELD=' + ((Get-ProcessesUnder '${dir}') -join ',')`,

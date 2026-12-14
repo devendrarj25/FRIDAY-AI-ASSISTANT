@@ -41,8 +41,18 @@ const SHA = /^[0-9a-fA-F]{7,64}$/;
 
 class SmokeSetupError extends Error {}
 
+// The engine and every git it starts get the throwaway identity from the environment, never from a git config, so a
+// runner or a PC with no user.name and user.email still reaches the real merge (the engine refuses a merge with no
+// identity and invents none). Nothing is written to the checkout's or the owner's git config.
 function cleanEnv() {
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+  const env = {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_AUTHOR_NAME: IDENT.name,
+    GIT_AUTHOR_EMAIL: IDENT.email,
+    GIT_COMMITTER_NAME: IDENT.name,
+    GIT_COMMITTER_EMAIL: IDENT.email,
+  };
   for (const key of Object.keys(env)) {
     if (
       /^GIT_(DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|COMMON_DIR)$/.test(

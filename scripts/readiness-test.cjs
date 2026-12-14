@@ -605,7 +605,15 @@ function restartReportLine(second, first) {
     code: second && second.exitCode,
     text: `${details}\n${tail}`,
   });
-  return `${cause.class}: ${cause.detail}; ${details}; ${launches}; ${leak}${why ? `; kernel log: ${why}` : ""}`;
+  // A kernel that reached startup and printed no traceback did not crash: the app ends it on purpose after a failed
+  // in-app stage, so the stage is the cause and the exit text after it is only the shutdown.
+  const reachedStartup = /application startup complete/i.test(tail);
+  const traced = /traceback \(most recent call last\)|fatal python error/i.test(tail);
+  const label =
+    cause.class === "crash" && failed.length && reachedStartup && !traced
+      ? "in-app stage failed"
+      : cause.class;
+  return `${label}: ${cause.detail}; ${details}; ${launches}; ${leak}${why ? `; kernel log: ${why}` : ""}`;
 }
 
 const CHROMA_MODEL_DIR = path.join("onnx_models", "all-MiniLM-L6-v2");

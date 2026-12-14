@@ -11,3 +11,7 @@ pytest>=9.2.0
 pytest-asyncio>=1.5.0
 ruff>=0.17.6
 pyright>=1.1.414
+
+# Test-only: the contract test in tests/test_hindi_ear.py builds the real onnx-asr CTC class, and the strict voice lane
+# (FRIDAY_CI_REQUIRE_VOICE=1) cannot skip it. The packaged app installs this package on demand with the Hindi ear pack.
+onnx-asr>=0.13.0

@@ -183,7 +183,9 @@ async function scriptedChat(call, config) {
 /** BASIC TASK in scripted mode: the model asks for fs.list, the kernel runs it, the listing comes back in the answer. */
 async function scriptedToolTurn(call, workspaceRoot) {
   if (!workspaceRoot) return { ok: false, error: "no workspace root to list" };
-  const dir = path.join(workspaceRoot, SCRIPTED_FOLDER);
+  // The kernel resolves a relative fs.list path against its tool workspace, <root>/workspace (kernel/main.py builds
+  // ToolRegistry with workspace=DATA_DIR.parent / "workspace"), not against the root that workspace.get reports.
+  const dir = path.join(workspaceRoot, "workspace", SCRIPTED_FOLDER);
   const marker = `readiness-marker-${Date.now()}.txt`;
   try {
     fs.mkdirSync(dir, { recursive: true });
