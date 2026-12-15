@@ -266,6 +266,11 @@ export function ttsLadderOrder(): string[] {
   return out;
 }
 
+/** The speech size a Whisper row stands for ("small", "large-v3-turbo"), or "" for any other engine. */
+export function speechSizeOf(engine: Pick<VoiceEngine, "sizeRank">): string {
+  return engine.sizeRank === undefined ? "" : (SIZE_NAMES[engine.sizeRank] ?? "");
+}
+
 /** The Whisper sizes in order, smallest first, from the rows that carry a `sizeRank`. */
 export function speechSizeLadder(): string[] {
   return VOICE_ENGINES.filter((engine) => engine.sizeRank !== undefined)

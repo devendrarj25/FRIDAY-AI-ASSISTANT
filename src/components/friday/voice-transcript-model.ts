@@ -15,13 +15,23 @@ export type EmptyTranscriptInput = {
   muted?: boolean;
   paused?: boolean;
   error?: string | null;
+  /** Stop everything is in effect. */
+  stopped?: boolean;
+  /**
+   * The ear's own line from the one listening status (`listeningStatus().empty`), given only while the speech ear is
+   * on its way or cannot hear. It wins over a generic error: "Getting my ears ready" is not "something broke".
+   */
+  ear?: string | null;
 };
 
 /** The line shown before anything was heard. It never invites speech the microphone cannot hear. */
 export function emptyTranscriptLine(input: EmptyTranscriptInput): string {
+  const ear = (input.ear ?? "").trim();
+  if (ear && !input.stopped && !input.paused && !input.muted) return ear;
   const error = (input.error ?? "").trim();
   if (error) return error;
-  if (input.paused) return "Listening is paused from the tray. Resume it to talk to FRIDAY.";
+  if (input.stopped) return "Everything is stopped. Resume listening to talk to FRIDAY.";
+  if (input.paused) return "Listening is paused. Resume it to talk to FRIDAY.";
   if (input.muted) return "Voice is muted. Unmute it to hear FRIDAY and talk to her.";
   if (input.handsFree)
     return "Nothing heard yet. Hands-free is on, so just say what you need, no wake word.";

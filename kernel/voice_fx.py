@@ -18,6 +18,11 @@ Interface contract
   convolution with the recursion's own impulse response, so a clause costs a few milliseconds, not a Python loop per
   sample. The compressor and the de-esser read their level once per millisecond hop on a fixed global grid and move
   their gain with a linear ramp between hops, which keeps them causal and independent of the chunk size.
+* ``pitch_shift(x, rate, semitones)`` moves a clause by at most ``PITCH_MAX_ST`` semitones and keeps its length
+  (a WSOLA time stretch followed by a resample). ``Finisher`` is the shared finishing step of every engine that has
+  no chain of its own (the light Hindi voice, Kokoro, the package fallback): a high-pass, a small tilt toward the
+  FRIDAY reference, a loudness gain read from a K-weighted level and smoothed from clause to clause, and a peak
+  limiter. ``measure_loudness`` is that level (an estimate of BS.1770, not a certified meter).
 * ``fade_edges``, ``fade_in``, ``fade_out`` and ``crossfade`` are the helpers that join clause chunks without clicks.
   ``trim_silence`` cuts the digital silence the speech graphs pad around a clause (about half a second at the start),
   keeping a short guard, so the first sound of a reply is not delayed by it.
@@ -566,3 +571,188 @@ def trim_silence(
 def spec_copy(name: str) -> dict[str, Any]:
     """A private copy of one of the starting chains (the clean chain for an unknown name)."""
     return copy.deepcopy(DEFAULT_SPECS.get(name, DEFAULT_SPECS["clean"]))
+
+
+# ---- pitch -----------------------------------------------------------------------------------------------------
+
+PITCH_MAX_ST = 2.0  # the most any engine of FRIDAY is moved: a bigger move stops sounding like one voice
+_STRETCH_FRAME_S = 0.030
+_STRETCH_SEARCH_S = 0.010
+_STRETCH_DECIMATE_TO = 4000.0  # the search for the best seam runs on this rate, not on the clip's own
+
+
+def clamp_pitch(semitones: Any) -> float:
+    """A pitch offset in semitones, bounded to ``+-PITCH_MAX_ST``; anything that is not a finite number is 0."""
+    return _number(semitones, 0.0, -PITCH_MAX_ST, PITCH_MAX_ST)
+
+
+def _wsola_stretch(x: np.ndarray, sample_rate: int, stretch: float) -> np.ndarray:
+    """Make ``x`` ``stretch`` times longer (or shorter) without moving its pitch: waveform-similarity overlap-add.
+
+    Frames of 30 ms are laid down on a fixed hop; each one is taken from the input at the place (within 10 ms of
+    where the stretch asks) that continues the previous frame best, found by correlation on a decimated copy.
+    """
+    frame = max(16, int(round(sample_rate * _STRETCH_FRAME_S)) // 2 * 2)
+    hop_out = frame // 2
+    hop_in = hop_out / stretch
+    tol = max(1, int(round(sample_rate * _STRETCH_SEARCH_S)))
+    step = max(1, int(sample_rate // _STRETCH_DECIMATE_TO))
+    count = int(math.ceil((x.size * stretch) / hop_out)) + 1
+    out = np.zeros(count * hop_out + frame, dtype=np.float64)
+    norm = np.zeros_like(out)
+    window = np.hanning(frame + 2)[1:-1]
+    pad = np.concatenate([x, np.zeros(frame + 2 * tol + hop_out + 2, dtype=np.float64)])
+    chosen = 0
+    for k in range(count):
+        nominal = int(round(k * hop_in))
+        if k == 0:
+            start = 0
+        else:
+            lo = max(0, nominal - tol)
+            hi = min(pad.size - frame, nominal + tol)
+            follow = chosen + hop_out  # where the previous frame would have gone on by itself
+            if follow + frame > pad.size or hi <= lo:
+                start = min(max(nominal, 0), pad.size - frame)
+            else:
+                target = pad[follow : follow + frame : step]
+                region = pad[lo : hi + frame : step]
+                if region.size <= target.size:
+                    start = nominal
+                else:
+                    corr = np.correlate(region, target, mode="valid")
+                    energy = np.sqrt(
+                        np.convolve(region * region, np.ones(target.size), mode="valid")[: corr.size] + _TINY
+                    )
+                    start = lo + int(np.argmax(corr / energy)) * step
+        chosen = start
+        at = k * hop_out
+        out[at : at + frame] += pad[start : start + frame] * window
+        norm[at : at + frame] += window
+    norm[norm < 1e-3] = 1.0
+    made = out / norm
+    return made[: int(round(x.size * stretch))]
+
+
+def pitch_shift(x: Any, sample_rate: Any, semitones: Any) -> np.ndarray:
+    """``x`` moved by ``semitones`` (bounded to ``+-PITCH_MAX_ST``), the same length (to within a few samples).
+
+    Raising the pitch by a factor f stretches the clip f times longer without moving its pitch, then plays that
+    faster by f (a resample), which is shorter by f and f higher. The offset 0, a clip too short to stretch and a
+    non-finite input come back unchanged (zeroed where not finite). Float32 out.
+    """
+    sig = np.nan_to_num(np.asarray(x, dtype=np.float32).reshape(-1), nan=0.0, posinf=0.0, neginf=0.0)
+    st = clamp_pitch(semitones)
+    rate = _rate(sample_rate)
+    if abs(st) < 0.01 or sig.size < int(rate * 0.12):
+        return sig.copy()
+    factor = 2.0 ** (st / 12.0)
+    stretched = _wsola_stretch(sig.astype(np.float64), rate, factor)
+    if stretched.size < 2:
+        return sig.copy()
+    # Read the stretched clip ``factor`` times faster: out[n] = stretched[n * factor].
+    count = int(round(sig.size))
+    where = np.arange(count, dtype=np.float64) * factor
+    where = np.minimum(where, stretched.size - 1)
+    shifted = np.interp(where, np.arange(stretched.size, dtype=np.float64), stretched)
+    return np.nan_to_num(shifted, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
+
+
+# ---- the shared finishing step ----------------------------------------------------------------------------------
+
+FINISH_VERSION = 1  # bump when the finishing numbers change, so audio kept for an older finish is never replayed
+FINISH_TARGET_LUFS = -19.0  # mono; about where the FRIDAY chain leaves her own voice (-16 LUFS is the stereo figure)
+FINISH_CEILING = 0.84  # about -1.5 dBFS peak
+FINISH_MAX_GAIN_DB = 12.0
+FINISH_MIN_GAIN_DB = -18.0
+FINISH_TRIM_RANGE_DB = 6.0
+FINISH_SILENCE_LUFS = -55.0  # a clause below this is silence or filter ringing: the gain is left where it was
+FINISH_SMOOTHING = 0.5  # how much of the last clause's gain the next one keeps (slow, so a reply has one level)
+_GATE_ABSOLUTE_LUFS = -70.0
+_GATE_RELATIVE_LU = 10.0
+
+# A half-strength copy of the tilt of the FRIDAY chain: the clean low end, a mud cut, presence and air.
+FINISH_SPEC: dict[str, Any] = {
+    "dc_hz": 12.0,
+    "highpass_hz": 70.0,
+    "eq": [
+        {"type": "lowshelf", "hz": 190.0, "gain_db": 0.4, "q": 0.7},
+        {"type": "peak", "hz": 380.0, "gain_db": -0.8, "q": 1.0},
+        {"type": "peak", "hz": 3300.0, "gain_db": 1.5, "q": 0.8},
+        {"type": "highshelf", "hz": 7000.0, "gain_db": 2.0, "q": 0.7},
+    ],
+    "limiter": {"threshold": 0.76, "ceiling": FINISH_CEILING},
+}
+
+
+def measure_loudness(x: Any, sample_rate: Any) -> float | None:
+    """The gated, K-weighted loudness of a mono clip in LUFS (an estimate of ITU-R BS.1770: RBJ filters stand in for
+    the two published biquads). ``None`` for a clip with nothing above the absolute gate (silence)."""
+    sr = _rate(sample_rate)
+    sig = np.nan_to_num(np.asarray(x, dtype=np.float64).reshape(-1), nan=0.0, posinf=0.0, neginf=0.0)
+    if sig.size == 0:
+        return None
+    weighted = Biquad(*biquad_coefficients("highshelf", sr, 1681.97, 4.0, 0.7071)).process(sig)
+    weighted = Biquad(*biquad_coefficients("highpass", sr, 38.135, 0.0, 0.5003)).process(weighted)
+    energy = weighted * weighted
+    block = int(round(0.4 * sr))
+    if sig.size < block:
+        blocks = np.asarray([energy.mean()])
+    else:
+        hop = max(1, int(round(0.1 * sr)))
+        csum = np.concatenate([[0.0], np.cumsum(energy)])
+        starts = np.arange(0, sig.size - block + 1, hop)
+        blocks = (csum[starts + block] - csum[starts]) / block
+    lufs = -0.691 + 10.0 * np.log10(blocks + _TINY)
+    kept = blocks[lufs > _GATE_ABSOLUTE_LUFS]
+    if kept.size == 0:
+        return None
+    relative = -0.691 + 10.0 * math.log10(float(kept.mean()) + _TINY) - _GATE_RELATIVE_LU
+    kept = blocks[lufs > max(_GATE_ABSOLUTE_LUFS, relative)]
+    if kept.size == 0:
+        return None
+    return float(-0.691 + 10.0 * math.log10(float(kept.mean()) + _TINY))
+
+
+class Finisher:
+    """The finishing step of one utterance for an engine that has no chain of its own. One per utterance and rate.
+
+    ``process`` takes one clause and returns it filtered (the tilt), brought to ``target_lufs`` plus the owner's
+    ``trim_db`` and held under the peak ceiling. The gain is read from the clause, then moved only part of the way
+    from the last clause's gain, so a reply keeps one level; a clause too quiet to measure keeps the last gain.
+    ``last_lufs`` and ``last_gain_db`` are what the last clause measured and got (for the reply and the tests).
+    """
+
+    def __init__(self, sample_rate: Any, target_lufs: Any = FINISH_TARGET_LUFS, trim_db: Any = 0.0) -> None:
+        self.sample_rate = _rate(sample_rate)
+        self.target = _number(target_lufs, FINISH_TARGET_LUFS, -40.0, -6.0)
+        self.trim_db = _number(trim_db, 0.0, -FINISH_TRIM_RANGE_DB, FINISH_TRIM_RANGE_DB)
+        self._chain = FxChain(self.sample_rate, FINISH_SPEC)
+        self._gain_db: float | None = None
+        self.last_lufs: float | None = None
+        self.last_gain_db = 0.0
+
+    def reset(self) -> None:
+        self._chain.reset()
+        self._gain_db = None
+
+    def process(self, x: Any) -> np.ndarray:
+        heard = np.nan_to_num(np.asarray(x, dtype=np.float64).reshape(-1), nan=0.0, posinf=0.0, neginf=0.0)
+        shaped = self._chain.process(heard).astype(np.float64)
+        if shaped.size == 0:
+            return np.zeros(0, dtype=np.float32)
+        level = measure_loudness(shaped, self.sample_rate)
+        # A clause whose own peak is under -45 dBFS is silence or hiss, and what the filters still ring after the
+        # clause before it is not speech: neither is measured, so neither moves the gain.
+        if level is not None and (level < FINISH_SILENCE_LUFS or float(np.max(np.abs(heard))) < 0.0056):
+            level = None
+        self.last_lufs = level
+        if level is not None:
+            want = min(FINISH_MAX_GAIN_DB, max(FINISH_MIN_GAIN_DB, self.target + self.trim_db - level))
+            held = self._gain_db
+            self._gain_db = want if held is None else FINISH_SMOOTHING * held + (1.0 - FINISH_SMOOTHING) * want
+        gain_db = self._gain_db if self._gain_db is not None else self.trim_db
+        self.last_gain_db = float(gain_db)
+        out = shaped * (10.0 ** (gain_db / 20.0))
+        limiter = self._chain.spec["limiter"]
+        out = soft_limit(out, limiter["threshold"], limiter["ceiling"])
+        return np.nan_to_num(out, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)

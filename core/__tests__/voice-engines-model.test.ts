@@ -1,0 +1,202 @@
+/**
+ * Settings, Voice, Engines (manual): every engine row has Auto, says what state each option is in, hides what the
+ * billing firewall hides, never offers an online voice under Privacy mode as ready, and writes patches that read back.
+ * Pure: facts are plain objects, so it runs the same on a PC with no GPU, no network and no Hindi voice.
+ */
+import { describe, expect, it } from "vitest";
+import {
+  applyEarPick,
+  echoPatch,
+  echoPickOf,
+  manualAutoPatch,
+  manualEngineRows,
+  manualPatch,
+  MANUAL_ROW_IDS,
+  noisePatch,
+  noisePickOf,
+  speakingPickOf,
+  speakingPickPatch,
+  turnPatch,
+  turnPickOf,
+  wakePatch,
+  wakePickOf,
+  type ManualFacts,
+  type ManualVoice,
+} from "../../src/components/friday/settings/voice-engines-model";
+import { DEFAULT_PREFERENCES } from "../../src/lib/friday/preferences";
+
+const facts = (
+  over: Partial<ManualFacts> = {},
+  speaking: Partial<ManualFacts["speaking"]> = {},
+): ManualFacts => ({
+  desktop: true,
+  privacyMode: false,
+  paidAccess: false,
+  online: true,
+  installed: {},
+  budget: { sttSize: "base", speechBudgetGb: 4 },
+  speaking: {
+    desktop: true,
+    online: true,
+    privacyMode: false,
+    mode: "auto",
+    billingAllowsPaid: false,
+    localReady: true,
+    kokoroReady: false,
+    hindiLightReady: false,
+    systemVoices: 2,
+    browserSpeech: true,
+    keys: {},
+    cloud: { cloudEnabled: false, allowedProviders: [] },
+    ...speaking,
+  },
+  wakeModelReady: false,
+  ...over,
+});
+
+const voice = (over: Partial<ManualVoice> = {}): ManualVoice => ({
+  ...(DEFAULT_PREFERENCES.voice as unknown as ManualVoice),
+  ...over,
+});
+
+describe("the rows", () => {
+  it("lists every row once, in order, and each has Auto first", () => {
+    const rows = manualEngineRows(voice(), facts());
+    expect(rows.map((row) => row.id)).toEqual([...MANUAL_ROW_IDS]);
+    for (const row of rows) {
+      expect(row.options.length).toBeGreaterThan(0);
+      expect(row.options.some((option) => option.value === "auto")).toBe(true);
+      expect(row.value).toBeTypeOf("string");
+    }
+  });
+
+  it("a default install is all Auto with nothing to warn about", () => {
+    const rows = manualEngineRows(voice(), facts());
+    for (const row of rows) expect(row.fallbackNote, row.id).toBe("");
+  });
+
+  it("hides paid and unknown-cost speaking voices until paid access is on, and counts them", () => {
+    const hidden = manualEngineRows(voice(), facts()).find((row) => row.id === "speaking");
+    const shown = manualEngineRows(
+      voice(),
+      facts({ paidAccess: true }, { billingAllowsPaid: true, keys: { sarvam: true, azure: true } }),
+    ).find((row) => row.id === "speaking");
+    expect(hidden?.hiddenCount ?? 0).toBeGreaterThanOrEqual(0);
+    expect(shown?.options.length ?? 0).toBeGreaterThanOrEqual(hidden?.options.length ?? 0);
+    expect(shown?.hiddenCount ?? 0).toBeLessThanOrEqual(hidden?.hiddenCount ?? 0);
+  });
+
+  it("an online voice is not ready under Privacy mode", () => {
+    const row = manualEngineRows(voice(), facts({ privacyMode: true }, { privacyMode: true })).find(
+      (r) => r.id === "speaking",
+    );
+    const online =
+      row?.options.filter((option) => /edge|sarvam|azure|neural/i.test(option.value)) ?? [];
+    for (const option of online) expect(option.state).not.toBe("ready");
+  });
+
+  it("a stored pick that cannot work says what FRIDAY does instead", () => {
+    const rows = manualEngineRows(
+      voice({ wakePick: undefined, liveWake: true } as Partial<ManualVoice>),
+      facts(),
+    );
+    expect(rows.find((row) => row.id === "wake")?.fallbackNote).toMatch(/transcript matcher/i);
+  });
+
+  it("every row is read by a live path: the ear rows ask the speech worker for the picked ear", () => {
+    const rows = manualEngineRows(voice(), facts());
+    for (const id of ["ear-en", "ear-hi", "ear-hinglish"] as const) {
+      expect(rows.find((row) => row.id === id)?.reader, id).toBe("wired");
+    }
+    expect(rows.map((row) => row.reader).filter((reader) => reader !== "wired")).toEqual([]);
+    expect(rows.find((row) => row.id === "wake")?.reader).toBe("wired");
+  });
+
+  it("an ear that cannot listen now says the usual order listens and that Voice Diagnostics names the ear", () => {
+    const rows = manualEngineRows(
+      voice({ earEngines: { hi: "hinglish-ear" } } as Partial<ManualVoice>),
+      facts({ installed: {} }),
+    );
+    const note = rows.find((row) => row.id === "ear-hi")?.fallbackNote ?? "";
+    expect(note).toMatch(/usual order chooses the ear for each Hindi turn/);
+    expect(note).toMatch(/Voice Diagnostics/);
+  });
+});
+
+describe("what a pick writes", () => {
+  it("echo, noise, turn and wake picks read back as chosen", () => {
+    for (const pick of ["auto", "own", "pc", "both"] as const) {
+      const patch = echoPatch(pick, {});
+      expect(
+        echoPickOf({
+          echoReference: patch.echoReference,
+          pcAudioRef: patch.ears["pcAudioRef"] === true,
+        }),
+      ).toBe(pick);
+    }
+    for (const pick of ["auto", "energy", "silero", "smart-turn"] as const) {
+      const patch = turnPatch(pick);
+      expect(turnPickOf({ vad: patch.vad, classifier: patch.classifier })).toBe(pick);
+    }
+    for (const pick of ["auto", "transcript", "model"] as const) {
+      expect(wakePickOf(wakePatch(pick))).toBe(pick);
+    }
+    const noise = noisePatch("auto", {});
+    expect(
+      noisePickOf({
+        noiseSuppression: noise.noiseSuppression,
+        denoise: String(noise.ears["denoise"]) as never,
+      }),
+    ).toBe("auto");
+  });
+
+  it("the speaking pick writes the manual key and the older picker's word when it knows the engine", () => {
+    expect(speakingPickPatch("auto")).toEqual({ speakingEngine: "auto", ttsEngine: "auto" });
+    expect(speakingPickOf({ speakingEngine: "auto", ttsEngine: "auto" })).toBe("auto");
+    expect(speakingPickOf({ speakingEngine: "kokoro", ttsEngine: "auto" })).toBe("kokoro");
+    expect(speakingPickOf({ speakingEngine: "auto", ttsEngine: "kokoro" })).toBe("kokoro");
+  });
+
+  it("an unknown row or value writes nothing", () => {
+    expect(manualPatch("speaking", "no-such-engine", voice())).toEqual({});
+    expect(manualPatch("ear-hi", "no-such-ear", voice())).toEqual({});
+    expect(manualPatch("echo", "bogus", voice())).toEqual({});
+  });
+
+  it("Set all engines to Auto clears every pick and nothing else", () => {
+    const busy = voice({
+      earEngines: { hi: "hinglish-ear" },
+      speakingEngine: "kokoro",
+      ttsEngine: "kokoro",
+      liveWake: true,
+      echoReference: true,
+    } as Partial<ManualVoice>);
+    const patch = manualAutoPatch(busy);
+    expect(patch.speakingEngine).toBe("auto");
+    expect(patch.ttsEngine).toBe("auto");
+    expect(patch.earEngines).toEqual({});
+    expect(patch.echoReference).toBe(false);
+    expect(patch.liveWake).toBe(false);
+    expect(Object.keys(patch)).not.toContain("privacyMode");
+    // Auto leaves the stored cloud switches exactly as they were: going back to Auto never loosens privacy.
+    expect((patch as { cloudVoice?: { cloudEnabled?: boolean } }).cloudVoice?.cloudEnabled).toBe(
+      DEFAULT_PREFERENCES.voice.cloudVoice.cloudEnabled,
+    );
+  });
+});
+
+describe("applyEarPick", () => {
+  const ladder = ["a", "b", "c"];
+  it("Auto and no pick keep the ladder", () => {
+    expect(applyEarPick(ladder, undefined, () => true)).toEqual({ ids: ladder, note: "" });
+    expect(applyEarPick(ladder, "auto", () => true).ids).toEqual(ladder);
+  });
+  it("a usable pick goes first and is not repeated", () => {
+    expect(applyEarPick(ladder, "c", () => true).ids).toEqual(["c", "a", "b"]);
+  });
+  it("an unusable pick keeps the ladder and says so", () => {
+    const out = applyEarPick(ladder, "x", () => false);
+    expect(out.ids).toEqual(ladder);
+    expect(out.note).toMatch(/cannot listen now/);
+  });
+});

@@ -1,0 +1,284 @@
+/**
+ * The Auto bar's quick controls and small states: Replay, speak replies, voice mode, device and language switches,
+ * the Reset microphone and Pause listening words, the copy and delete-heard steps.
+ */
+import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { Mic } from "lucide-react";
+import {
+  languageRows,
+  lastReplyText,
+  QUICK_LANGUAGES,
+  QUICK_MODE_OPTIONS,
+  quickVoiceMode,
+  quickVoiceModePatch,
+  quickVoiceModeTitle,
+  replayBlockedReason,
+} from "../../src/lib/friday/voice-quick";
+import {
+  copyStripFace,
+  deleteHeardFace,
+  DELETE_CONFIRM_MS,
+  pauseTitle,
+  resetMicBlockedReason,
+} from "../../src/components/friday/auto-bar-model";
+import { HudButton } from "../../src/components/friday/VoiceControlBar";
+import { SpeakQuickControls } from "../../src/components/friday/VoiceQuickControls";
+import { sanitizeEngineMode } from "../../src/lib/friday/voice-engine/voice-mode";
+
+const read = (file: string) => readFileSync(resolve(process.cwd(), file), "utf8");
+
+describe("Replay last reply", () => {
+  it("replays the last finished line she said, never a partial one or a line of the owner's", () => {
+    expect(
+      lastReplyText([
+        { who: "friday", text: "first" },
+        { who: "user", text: "and you?" },
+        { who: "friday", text: "  second answer  " },
+        { who: "friday", text: "still being said", partial: true },
+        { who: "user", text: "stop" },
+      ]),
+    ).toBe("second answer");
+    expect(lastReplyText([])).toBe("");
+    expect(lastReplyText([{ who: "user", text: "hello" }])).toBe("");
+    expect(lastReplyText([{ who: "friday", text: "   " }])).toBe("");
+  });
+
+  it("says why it cannot run: Chat and Manual stay silent, Stop everything and Mute win, nothing to say yet", () => {
+    const ok = { auto: true, muted: false, stopped: false, hasReply: true };
+    expect(replayBlockedReason(ok)).toBe("");
+    expect(replayBlockedReason({ ...ok, auto: false })).toContain("Auto mode");
+    expect(replayBlockedReason({ ...ok, muted: true })).toContain("muted");
+    expect(replayBlockedReason({ ...ok, stopped: true })).toContain("Stop everything");
+    expect(replayBlockedReason({ ...ok, hasReply: false })).toContain("not said anything");
+    // Stop everything is named before Mute when both are on, as everywhere else.
+    expect(replayBlockedReason({ ...ok, muted: true, stopped: true })).toContain("Stop everything");
+  });
+
+  it("runs through the one speech path, Auto only, refuses under Mute and Stop everything, never opens the microphone", () => {
+    const mode = read("src/lib/friday/assistant-mode.ts");
+    const start = mode.indexOf("  replayLastReply(): boolean {");
+    const body = mode.slice(start, mode.indexOf("A turn is on its way to the Brain", start));
+    expect(body).toContain("replayBlockedReason({");
+    expect(body).toContain('auto: this.state.mode === "auto"');
+    expect(body).toContain("muted: this.state.muted");
+    expect(body).toContain("stopped: this.stopped()");
+    expect(body).toContain(
+      "this.playSpoken(text, this.speechGen, looksSensitive(text) || asksForSecret(text))",
+    );
+    expect(body).not.toMatch(/openAutoMic|startRecognition|setPaused|resume/);
+  });
+});
+
+describe("voice mode chip", () => {
+  it("shows one word when listening and speaking agree, Mixed when they differ", () => {
+    expect(quickVoiceMode({})).toEqual({ value: "auto", label: "Auto" });
+    expect(quickVoiceMode({ earMode: "local", speakerMode: "local" })).toEqual({
+      value: "local",
+      label: "Local",
+    });
+    expect(quickVoiceMode({ engineMode: "hybrid" })).toEqual({ value: "hybrid", label: "Hybrid" });
+    expect(quickVoiceMode({ earMode: "cloud", speakerMode: "local" })).toEqual({
+      value: "mixed",
+      label: "Mixed",
+    });
+  });
+
+  it("writes both stages, and an unknown word reads Auto (it can only narrow what the gates allow)", () => {
+    expect(quickVoiceModePatch("cloud")).toEqual({ earMode: "cloud", speakerMode: "cloud" });
+    expect(quickVoiceModePatch("local")).toEqual({ earMode: "local", speakerMode: "local" });
+    expect(quickVoiceModePatch("everything")).toEqual({ earMode: "auto", speakerMode: "auto" });
+    expect(sanitizeEngineMode("mixed")).toBe("auto");
+    expect(QUICK_MODE_OPTIONS.map((row) => row.value)).toEqual([
+      "auto",
+      "local",
+      "cloud",
+      "hybrid",
+    ]);
+  });
+
+  it("every hint names what stays on the PC, and Cloud and Hybrid say privacy mode still wins", () => {
+    expect(quickVoiceModeTitle("local")).toContain("stays on this PC");
+    expect(quickVoiceModeTitle("cloud")).toContain("Privacy mode");
+    expect(quickVoiceModeTitle("hybrid")).toContain("sensitive lines always stay local");
+    expect(quickVoiceModeTitle("mixed")).toContain("Settings, Voice");
+    expect(quickVoiceModeTitle("auto")).toContain("local by default");
+  });
+});
+
+describe("language quick switch", () => {
+  it("uses the stored values Settings > Voice writes, and keeps a value set elsewhere visible", () => {
+    expect(QUICK_LANGUAGES.map((row) => row.value)).toEqual([
+      "auto",
+      "hi-IN",
+      "hi-Latn",
+      "en-IN",
+      "en-US",
+    ]);
+    expect(languageRows("hi-IN")).toBe(QUICK_LANGUAGES);
+    const odd = languageRows("ta-IN");
+    expect(odd.at(-1)).toEqual({ value: "ta-IN", label: "ta-IN" });
+    expect(languageRows("")).toBe(QUICK_LANGUAGES);
+    const settings = read("src/components/friday/settings/VoiceSettings.tsx");
+    for (const row of QUICK_LANGUAGES) expect(settings).toContain(`value: "${row.value}"`);
+  });
+});
+
+describe("Auto bar small states", () => {
+  it("Pause listening says it also stops voice tasks and the current turn", () => {
+    expect(pauseTitle({ paused: false })).toContain("running voice tasks");
+    expect(pauseTitle({ paused: false })).toContain("current turn");
+    expect(pauseTitle({ paused: true })).toContain("Resume");
+  });
+
+  it("Reset microphone explains itself when muted, paused or stopped, and is free otherwise", () => {
+    expect(resetMicBlockedReason({ muted: false, paused: false, stopped: false })).toBe("");
+    expect(resetMicBlockedReason({ muted: true, paused: false, stopped: false })).toContain(
+      "muted",
+    );
+    expect(resetMicBlockedReason({ muted: false, paused: true, stopped: false })).toContain(
+      "paused",
+    );
+    expect(resetMicBlockedReason({ muted: true, paused: true, stopped: true })).toContain(
+      "Stop everything",
+    );
+  });
+
+  it("copy has a copied and a failed note", () => {
+    expect(copyStripFace("idle")).toEqual({ label: "copy", title: "Copy transcript" });
+    expect(copyStripFace("copied").label).toBe("copied");
+    expect(copyStripFace("failed").label).toBe("copy failed");
+    expect(copyStripFace("failed").title).toContain("could not be copied");
+  });
+
+  it("delete heard asks once more and cancels itself", () => {
+    expect(deleteHeardFace("idle")).toEqual({
+      label: "delete heard",
+      title: "Delete the heard log on this PC",
+    });
+    expect(deleteHeardFace("confirm").label).toContain("click again");
+    expect(deleteHeardFace("confirm").title).toContain("cannot be undone");
+    expect(DELETE_CONFIRM_MS).toBeGreaterThanOrEqual(3000);
+    expect(DELETE_CONFIRM_MS).toBeLessThanOrEqual(10_000);
+  });
+});
+
+describe("Auto bar wiring", () => {
+  const ui = read("src/components/friday/AutoMode.tsx");
+
+  it("the follow/paused strip button has a stable name with aria-pressed", () => {
+    expect(ui).toContain('stableLabel="Follow latest captions"');
+    expect(ui).toContain("pressed={follow}");
+  });
+
+  it("every existing label stays", () => {
+    for (const label of [
+      '"Resume listening" : "Pause listening"',
+      'label="Reset microphone"',
+      '"Unmute voice" : "Mute voice"',
+      'stableLabel="Hands-free"',
+      'stableLabel="Mute voice and microphone"',
+      'label="delete heard"',
+    ]) {
+      // "delete heard" now comes from the face model; the idle label is pinned by the model test above.
+      if (label === 'label="delete heard"') continue;
+      expect(ui).toContain(label);
+    }
+  });
+
+  it("the delete and copy steps use the models, and the heard log is cleared on the second click only", () => {
+    expect(ui).toContain("deleteHeardFace(deleteStep)");
+    expect(ui).toContain("copyStripFace(copied)");
+    expect(ui).toContain('"delete heard"');
+    const start = ui.indexOf("const deleteHeard = useCallback(() => {");
+    expect(start).toBeGreaterThan(-1);
+    const fn = ui.slice(start, ui.indexOf("return (", start));
+    expect(fn.indexOf("if (!deleteArmed.current)")).toBeLessThan(
+      fn.indexOf("assistantMode.clearHeardLog()"),
+    );
+  });
+
+  it("Reset microphone is disabled with its reason, Pause says what it also stops, push-to-talk reads the picked key", () => {
+    expect(ui).toContain("disabled={Boolean(resetBlocked)}");
+    expect(ui).toContain("title={resetBlocked ||");
+    expect(ui).toContain("title={pauseTitle({ paused: voice.paused })}");
+    expect(ui).toContain("pttKeyHint(prefs.voice.pttKey)");
+    // The default key keeps the baseline words exactly.
+    expect(ui).toContain(
+      '"Hold to talk. Ctrl+Space in this window, Ctrl+Alt+Space toggles from anywhere."',
+    );
+  });
+
+  it("the quick controls sit in the existing Listen and Speak groups", () => {
+    expect(ui).toContain('<HudGroup label="Listen">');
+    expect(ui).toContain('<HudGroup label="Speak">');
+    expect(ui.indexOf("<ListenQuickControls />")).toBeGreaterThan(
+      ui.indexOf('<HudGroup label="Listen">'),
+    );
+    expect(ui.indexOf("<ListenQuickControls />")).toBeLessThan(
+      ui.indexOf('<HudGroup label="Speak">'),
+    );
+    expect(ui.indexOf("<SpeakQuickControls voice={voice} />")).toBeGreaterThan(
+      ui.indexOf('<HudGroup label="Speak">'),
+    );
+  });
+});
+
+describe("a disabled HUD button", () => {
+  it("is really disabled and keeps its title and name", () => {
+    const html = renderToStaticMarkup(
+      createElement(HudButton, {
+        icon: Mic,
+        label: "Reset microphone",
+        title: "Reset microphone is off while voice is muted. Unmute first.",
+        disabled: true,
+      }),
+    );
+    expect(html).toContain("disabled");
+    expect(html).toContain("Unmute first");
+    expect(html).toContain('aria-label="Reset microphone"');
+  });
+
+  it("is enabled by default", () => {
+    expect(
+      renderToStaticMarkup(createElement(HudButton, { icon: Mic, label: "Reset" })),
+    ).not.toContain("disabled");
+  });
+});
+
+describe("the Speak quick controls draw with names for every control", () => {
+  const voice = (over: Record<string, unknown> = {}) =>
+    ({
+      mode: "auto",
+      muted: false,
+      stopped: false,
+      captions: [{ who: "friday", text: "Hello" }],
+      ...over,
+    }) as never;
+
+  it("names Replay, Speak replies, Voice mode and a device state", () => {
+    const html = renderToStaticMarkup(createElement(SpeakQuickControls, { voice: voice() }));
+    expect(html).toContain('aria-label="Replay last reply"');
+    expect(html).toContain('aria-label="Speak replies"');
+    expect(html).toContain('aria-label="Voice mode"');
+    // Devices are read after mount, so a first paint says it is reading and never shows an empty select.
+    expect(html).toContain("Reading speakers");
+  });
+
+  it("disables Replay with the reason when muted or in Manual", () => {
+    const muted = renderToStaticMarkup(
+      createElement(SpeakQuickControls, { voice: voice({ muted: true }) }),
+    );
+    expect(muted).toMatch(
+      /<button[^>]*disabled[^>]*aria-label="Replay last reply"|aria-label="Replay last reply"[^>]*disabled/,
+    );
+    expect(muted).toContain("Unmute to hear her again");
+    const manual = renderToStaticMarkup(
+      createElement(SpeakQuickControls, { voice: voice({ mode: "manual" }) }),
+    );
+    expect(manual).toContain("Replay speaks in Auto mode");
+  });
+});

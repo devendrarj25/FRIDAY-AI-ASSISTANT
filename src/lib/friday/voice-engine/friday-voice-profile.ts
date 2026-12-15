@@ -11,7 +11,8 @@
  *   - `sanitizeFridayVoiceProfile` makes any stored or imported shape safe (old shapes migrate, numbers are
  *     clamped, unknown engines and a non-female style are dropped);
  *   - `profileFits` says whether an engine can render the profile, `rebindModel` swaps the model and keeps the
- *     identity;
+ *     identity; `PROFILE_ENGINES` lists what the code really honours per engine (pitch, pace range, tag handling,
+ *     cost class), and `identityFor` (identity-for.ts) is the one function every speak path asks for the numbers;
  *   - every model reference carries its licence and credit line, read from the model catalog.
  *
  * She never imitates a real person. Cloning a voice from the owner's recordings is out of scope: the only hook is
@@ -19,8 +20,14 @@
  * decides to add one.
  */
 import { applyPronunciations } from "./text-normalizer";
-import { HINDI_LIGHT_ENGINE, HINDI_LIGHT_MODEL_ID } from "./tts-provider";
+import { HINDI_LIGHT_MODEL_ID } from "./tts-provider";
 import { modelById, NEURAL_VOICE_MODEL } from "../model-catalog";
+import {
+  SPEAKING_ENGINE_IDS,
+  preferredEnginesFor,
+  type SpeakingEngineId,
+  type SpeakingKind,
+} from "../tts-ladder";
 import type { LocalVoiceStyle, VoicePreferences } from "../preferences";
 import type { FridayVoiceStatus } from "../voice-diagnostics-rows";
 
@@ -34,32 +41,136 @@ const MAX_PRONUNCIATIONS = 200;
 const MAX_NAME_CHARS = 40;
 
 export type ProfileLanguage = "hi" | "en";
-export type ProfileEngine = "supertonic" | "hindi-light" | "edge" | "sapi";
+/** Every engine the profile can name: the one id vocabulary of the speaking ladder (`SPEAKING_ENGINE_IDS`). */
+export type ProfileEngine = SpeakingEngineId;
 
-/** What each engine can do for a profile. Pitch is only a hint where the engine can take it. */
+/** How an engine takes the delivery tags a reply carries (`[pause:300]`, `[warm]`). */
+export type TagHandling =
+  /** FRIDAY Voice reads the tags itself (pauses and the small expressions). */
+  | "keeps"
+  /** The tags are turned into silence or a break by the main process; they are never spoken. */
+  | "silence"
+  /** The engine has no pause control: a pause becomes punctuation, every other tag is removed. */
+  | "punctuation";
+
+/**
+ * What each engine really does for a profile, written from what the code honours today (not from what the engine
+ * could do in theory). `pitch` says the identity's pitch offset reaches the engine; `pitchRangeSt` is the bound the
+ * code applies; `paceBias` is the engine's own speed at pace 1.0 against FRIDAY Voice (1 until it is measured by
+ * ear on a PC; the one place to correct it). `cost` is the class the manual picker and the billing firewall read.
+ */
 export const PROFILE_ENGINES: Record<
   ProfileEngine,
   {
     languages: readonly ProfileLanguage[];
     pitch: boolean;
+    pitchRangeSt: number;
     styles: readonly string[];
     modelId: string;
+    kind: SpeakingKind;
+    cost: "free-local" | "free-online" | "keyed" | "system";
+    tags: TagHandling;
+    paceBias: number;
+    /** The pace range the engine can take (the identity clamps to it). */
+    paceRange: readonly [number, number];
   }
 > = {
   supertonic: {
     languages: ["hi", "en"],
-    pitch: false,
+    pitch: true,
+    pitchRangeSt: 2,
     styles: ["", "friday", "friday-bright", "friday-calm", "F1", "F2", "F3", "F4", "F5"],
     modelId: NEURAL_VOICE_MODEL,
+    kind: "local",
+    cost: "free-local",
+    tags: "keeps",
+    paceBias: 1,
+    paceRange: [0.6, 1.6],
   },
   "hindi-light": {
     languages: ["hi"],
     pitch: false,
+    pitchRangeSt: 0,
     styles: [""],
     modelId: HINDI_LIGHT_MODEL_ID,
+    kind: "local",
+    cost: "free-local",
+    tags: "punctuation",
+    paceBias: 1,
+    paceRange: [0.6, 1.6],
   },
-  edge: { languages: ["hi", "en"], pitch: true, styles: [""], modelId: "edge-tts" },
-  sapi: { languages: ["hi", "en"], pitch: true, styles: [""], modelId: "" },
+  kokoro: {
+    languages: ["en", "hi"],
+    pitch: false,
+    pitchRangeSt: 0,
+    styles: [""],
+    modelId: "",
+    kind: "local",
+    cost: "free-local",
+    tags: "punctuation",
+    paceBias: 1,
+    paceRange: [0.6, 1.6],
+  },
+  edge: {
+    languages: ["hi", "en"],
+    pitch: true,
+    pitchRangeSt: 2,
+    styles: [""],
+    modelId: "edge-tts",
+    kind: "cloud",
+    cost: "free-online",
+    tags: "punctuation",
+    paceBias: 1,
+    paceRange: [0.6, 1.6],
+  },
+  sarvam: {
+    languages: ["hi", "en"],
+    pitch: true,
+    pitchRangeSt: 2,
+    styles: [""],
+    modelId: "",
+    kind: "cloud",
+    cost: "keyed",
+    tags: "silence",
+    paceBias: 1,
+    paceRange: [0.5, 2],
+  },
+  "azure-speech": {
+    languages: ["hi", "en"],
+    pitch: true,
+    pitchRangeSt: 2,
+    styles: [""],
+    modelId: "",
+    kind: "cloud",
+    cost: "keyed",
+    tags: "silence",
+    paceBias: 1,
+    paceRange: [0.6, 1.6],
+  },
+  sapi: {
+    languages: ["hi", "en"],
+    pitch: true,
+    pitchRangeSt: 2,
+    styles: [""],
+    modelId: "",
+    kind: "system",
+    cost: "system",
+    tags: "silence",
+    paceBias: 1,
+    paceRange: [0.6, 1.6],
+  },
+  browser: {
+    languages: ["hi", "en"],
+    pitch: true,
+    pitchRangeSt: 2,
+    styles: [""],
+    modelId: "",
+    kind: "system",
+    cost: "system",
+    tags: "punctuation",
+    paceBias: 1,
+    paceRange: [0.6, 1.6],
+  },
 };
 
 export type ProfileModelRef = {
@@ -91,7 +202,7 @@ export type FridayVoiceProfile = {
 export type ProfileModelCredit = ProfileModelRef & { licence: string; provenance: string };
 
 const isEngine = (value: unknown): value is ProfileEngine =>
-  typeof value === "string" && Object.prototype.hasOwnProperty.call(PROFILE_ENGINES, value);
+  typeof value === "string" && (SPEAKING_ENGINE_IDS as readonly string[]).includes(value);
 
 const clamp = (value: number, min: number, max: number): number =>
   Math.min(max, Math.max(min, value));
@@ -114,8 +225,8 @@ export function defaultFridayVoiceProfile(): FridayVoiceProfile {
     displayName: "FRIDAY",
     gender: "female",
     languages: [
-      { code: "hi", preferredEngines: ["edge", "supertonic", "sapi"] },
-      { code: "en", preferredEngines: ["edge", "supertonic", "sapi"] },
+      { code: "hi", preferredEngines: preferredEnginesFor("hi") },
+      { code: "en", preferredEngines: preferredEnginesFor("en") },
     ],
     rate: 1,
     pitch: 0,
@@ -250,13 +361,8 @@ export function profileFromPreferences(voice: Partial<ProfileSource>): FridayVoi
   return sanitizeFridayVoiceProfile({
     ...base,
     languages: [
-      {
-        code: "hi",
-        preferredEngines: light
-          ? ["edge", HINDI_LIGHT_ENGINE, "supertonic", "sapi"]
-          : ["edge", "supertonic", "sapi"],
-      },
-      { code: "en", preferredEngines: ["edge", "supertonic", "sapi"] },
+      { code: "hi", preferredEngines: preferredEnginesFor("hi", { hindiLight: light }) },
+      { code: "en", preferredEngines: preferredEnginesFor("en") },
     ],
     rate: voice.rate,
     pitch: factorToSemitones(num(voice.pitch, 1)),
@@ -421,6 +527,10 @@ export function profileFits(profile: FridayVoiceProfile, engine: string): Profil
   if (!caps.styles.includes(style)) reasons.push(`${engine} has no style ${style}`);
   if (profile.pitch !== 0 && !caps.pitch)
     reasons.push(`${engine} cannot change pitch; the nudge is left out`);
+  else if (caps.pitch && Math.abs(profile.pitch) > caps.pitchRangeSt)
+    reasons.push(
+      `${engine} takes at most ${caps.pitchRangeSt} semitones; the nudge is held to that`,
+    );
   return {
     fits: covered.length > 0 && caps.styles.includes(style),
     languages: covered,
@@ -452,7 +562,10 @@ export function profileSpeakParams(
   const caps = PROFILE_ENGINES[engine];
   return {
     rate: profile.rate,
-    pitch: caps.pitch && profile.pitch !== 0 ? profile.pitch : null,
+    pitch:
+      caps.pitch && profile.pitch !== 0
+        ? clamp(profile.pitch, -caps.pitchRangeSt, caps.pitchRangeSt)
+        : null,
     style: profile.modelRefs.find((ref) => ref.engine === engine)?.voiceStyle ?? "",
   };
 }
@@ -469,6 +582,21 @@ export function profileCredits(
 ): ProfileModelCredit[] {
   return profile.modelRefs.map((ref) => {
     if (!ref.modelId) {
+      const caps = PROFILE_ENGINES[ref.engine];
+      if (caps.kind === "cloud") {
+        return {
+          ...ref,
+          licence: "the provider's own terms",
+          provenance: `${ref.engine} is an online voice; FRIDAY ships no model for it and uses it only with the owner's key.`,
+        };
+      }
+      if (caps.kind === "local") {
+        return {
+          ...ref,
+          licence: "see the model catalog",
+          provenance: `${ref.engine} runs on this PC from a model the Install Manager places; its licence is shown on the Models page.`,
+        };
+      }
       return {
         ...ref,
         licence: "the voices of this Windows install",

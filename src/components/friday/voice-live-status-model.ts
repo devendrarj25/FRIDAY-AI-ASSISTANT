@@ -5,6 +5,7 @@
  * or the clock.
  */
 import { stateLabel, type VoicePhase, type VoiceState } from "@/lib/friday/voice-state";
+import type { ListeningChip } from "@/lib/friday/voice-health";
 import { LATENCY_BUDGET_MS, type LatencySummary } from "@/lib/friday/voice-engine/latency-monitor";
 
 /** One short word for a state ("Listening for the command"), never the raw enum and never a trailing ellipsis. */
@@ -13,7 +14,14 @@ export function plainStateLabel(state: VoiceState): string {
 }
 
 export type PhaseChipKey =
-  "listening" | "hearing" | "thinking" | "speaking" | "confirm" | "stopped";
+  | "listening"
+  | "hearing"
+  | "thinking"
+  | "speaking"
+  | "confirm"
+  | "stopped"
+  | "paused"
+  | "preparing";
 
 export type PhaseChipModel = {
   key: PhaseChipKey;
@@ -32,9 +40,22 @@ export function phaseChipModel(input: {
   phase: VoicePhase;
   voiceState: VoiceState;
   pending: boolean;
+  /**
+   * The one listening status's chip (`listeningStatus`): paused, still getting the ear ready, or stopped. It only
+   * replaces the idle and the off/failed chips, so a turn in progress still reads Hearing, Thinking or Speaking.
+   */
+  listening?: ListeningChip | null;
 }): PhaseChipModel {
   const title = plainStateLabel(input.voiceState);
   const { phase } = input;
+  const idle = phase === "off" || phase === "unavailable" || phase === "listening";
+  if (idle && input.listening)
+    return {
+      key: input.listening.key,
+      label: input.listening.label,
+      tone: input.listening.tone,
+      title,
+    };
   if (phase === "off" || phase === "unavailable")
     return { key: "stopped", label: "Stopped", tone: "stopped", title };
   if (phase !== "speaking" && (input.pending || input.voiceState === "WAITING_CONFIRMATION"))

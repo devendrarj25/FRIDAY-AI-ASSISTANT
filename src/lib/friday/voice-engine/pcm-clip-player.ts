@@ -16,6 +16,7 @@ import {
   samplesToMs,
   StreamResampler,
 } from "./audio-format";
+import { finishSamples, type FinishRequest } from "./voice-finish";
 import {
   DEFAULT_EDGE_FADE_MS,
   DEFAULT_JOIN_MS,
@@ -206,10 +207,12 @@ export class PcmClipPlayer {
     pcm: Int16Array,
     sourceRate: number,
     volume = 1,
-    options: { gapMs?: number } = {},
+    options: { gapMs?: number; finish?: FinishRequest } = {},
   ): PcmClip {
     if (!(sourceRate > 0)) throw new Error("the clip has no sample rate");
     if (pcm.length === 0) throw new Error("the clip is empty");
+    // The shared finishing step for a clip no kernel finished (a voice that came from elsewhere); never fails a clip.
+    if (options.finish) pcm = finishSamples(pcm, sourceRate, options.finish).samples;
     const gain = Math.min(1, Math.max(0, Number.isFinite(volume) ? volume : 1));
     let samples = pcm16ToFloat(pcm);
     const rate = this.rate;
@@ -351,4 +354,58 @@ export function pcm16ToWavBase64(pcm: Int16Array, sampleRate: number): string {
     binary += String.fromCharCode(...bytes.subarray(i, i + step));
   }
   return btoa(binary);
+}
+
+/** A 16-bit PCM WAV (base64) as mono samples, or null for any other container, depth or channel count. */
+export function decodeWav16(base64: string): { samples: Int16Array; rate: number } | null {
+  try {
+    const bin = atob(base64);
+    if (bin.length < 44 || bin.slice(0, 4) !== "RIFF" || bin.slice(8, 12) !== "WAVE") return null;
+    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    const view = new DataView(bytes.buffer);
+    let at = 12;
+    let rate = 0;
+    let channels = 0;
+    let bits = 0;
+    let format = 0;
+    while (at + 8 <= bytes.length) {
+      const id = bin.slice(at, at + 4);
+      const size = view.getUint32(at + 4, true);
+      const body = at + 8;
+      if (id === "fmt ") {
+        format = view.getUint16(body, true);
+        channels = view.getUint16(body + 2, true);
+        rate = view.getUint32(body + 4, true);
+        bits = view.getUint16(body + 14, true);
+      } else if (id === "data") {
+        if (format !== 1 || channels !== 1 || bits !== 16 || !(rate > 0)) return null;
+        const end = Math.min(bytes.length, body + size);
+        const count = Math.floor((end - body) / 2);
+        const samples = new Int16Array(count);
+        for (let i = 0; i < count; i += 1) samples[i] = view.getInt16(body + i * 2, true);
+        return { samples, rate };
+      }
+      at = body + size + (size % 2);
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export type FinishedWav = { audioBase64: string; applied: boolean; gainDb: number; reason: string };
+
+/** Finish a WAV a voice returned. A container this cannot read (mp3, stereo, 24-bit) is returned unchanged. */
+export function finishWavBase64(base64: string, request: FinishRequest = {}): FinishedWav {
+  const wav = decodeWav16(base64);
+  if (!wav)
+    return { audioBase64: base64, applied: false, gainDb: 0, reason: "not a 16-bit mono WAV" };
+  const done = finishSamples(wav.samples, wav.rate, request);
+  if (!done.applied) return { audioBase64: base64, applied: false, gainDb: 0, reason: done.reason };
+  return {
+    audioBase64: pcm16ToWavBase64(done.samples, wav.rate),
+    applied: true,
+    gainDb: done.gainDb,
+    reason: "",
+  };
 }

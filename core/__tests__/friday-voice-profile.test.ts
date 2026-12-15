@@ -102,8 +102,19 @@ describe("sanitizeFridayVoiceProfile", () => {
     });
     expect(out.languages).toEqual([
       { code: "hi", preferredEngines: ["hindi-light", "supertonic"] },
-      { code: "en", preferredEngines: ["edge", "supertonic", "sapi"] },
+      { code: "en", preferredEngines: ["supertonic", "kokoro", "edge", "sapi", "browser"] },
     ]);
+  });
+
+  it("the default order is the ladder the code walks: FRIDAY Voice first, the online voice behind it", () => {
+    const base = defaultFridayVoiceProfile();
+    expect(base.languages.find((l) => l.code === "hi")?.preferredEngines).toEqual([
+      "supertonic",
+      "edge",
+      "sapi",
+      "browser",
+    ]);
+    expect(base.languages.find((l) => l.code === "en")?.preferredEngines[0]).toBe("supertonic");
   });
 
   it("bounds the pronunciations and refuses control characters and prototype keys", () => {
@@ -202,8 +213,14 @@ describe("profileFits and rebindModel", () => {
 
   it("a pitch nudge is reported as left out where the engine cannot take it", () => {
     const nudged = { ...profile, pitch: 2 };
-    expect(profileFits(nudged, "supertonic").reasons.join(" ")).toMatch(/cannot change pitch/);
-    expect(profileSpeakParams(nudged, "supertonic").pitch).toBeNull();
+    for (const engine of ["hindi-light", "kokoro"] as const) {
+      expect(profileFits(nudged, engine).reasons.join(" ")).toMatch(/cannot change pitch/);
+      expect(profileSpeakParams(nudged, engine).pitch).toBeNull();
+    }
+    // FRIDAY Voice takes a bounded pitch offset now (the kernel shifts it), so it is no longer left out.
+    expect(profileFits(nudged, "supertonic").pitchApplies).toBe(true);
+    expect(profileSpeakParams(nudged, "supertonic").pitch).toBe(2);
+    expect(profileSpeakParams({ ...profile, pitch: 4 }, "supertonic").pitch).toBe(2);
     expect(profileSpeakParams(nudged, "edge").pitch).toBe(2);
     expect(profileSpeakParams({ ...profile, pitch: 0 }, "edge").pitch).toBeNull();
   });

@@ -241,6 +241,7 @@ function HeaderChip({
 // The overlay link reads the brain and the voice, so it loads after the first screen (a lazy chunk, mounted once the
 // boot screen has gone) instead of in the first bundle.
 const CharacterLinkHost = lazy(() => import("@/components/friday/CharacterLinkHost"));
+const TrayCommandHost = lazy(() => import("@/components/friday/TrayCommandHost"));
 const BackgroundStartupNote = lazy(() => import("@/components/friday/BackgroundStartupNote"));
 
 /** Pause between two after-boot children, so their chunks and first renders do not land in one frame. */
@@ -272,6 +273,7 @@ export function AppShell(props: AppShellProps) {
     <>
       <AfterBoot>
         <CharacterLinkHost />
+        <TrayCommandHost />
         <BackgroundStartupNote />
         <PermissionsFirstRun />
       </AfterBoot>

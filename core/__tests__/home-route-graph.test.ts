@@ -75,10 +75,12 @@ const ON_DEMAND = [
 
 /**
  * Source bytes (TypeScript and CSS, no images) the home route may statically reach. It may only shrink; a raise
- * needs a reason. Measured at 6845 KB when Auto mode, the import strip and the starter kit moved behind import(),
- * with a little room for the rest of the same start-up change.
+ * needs a reason. Measured at 6845 KB when Auto mode, the import strip and the starter kit moved behind import().
+ * Raised to 7200 KB for one reason: the voice end-to-end work (the listening plan, the ear ladder, the one voice
+ * identity, the health lines, about 270 KB of source) is read by the shell's voice state and is reached statically.
+ * Moving it behind import() is a start-up task recorded in FRIDAY_STATE.md.
  */
-const HOME_SOURCE_BUDGET_KB = 6900;
+const HOME_SOURCE_BUDGET_KB = 7200;
 
 describe("the home route's static imports", () => {
   const files = homeGraph();

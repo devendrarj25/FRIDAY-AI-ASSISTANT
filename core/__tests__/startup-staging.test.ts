@@ -981,7 +981,11 @@ describe("the idle phase, the boot screen and the taskbar (staged start, part tw
     const text = read("electron/tray.cjs");
     expect(text).toContain("if (text !== shownTooltip)");
     expect(text).toContain("if (key !== shownMenuKey)");
-    expect(text).toContain('const menuKey = () => (state.paused ? "paused" : "listening")');
+    // The menu key now covers every state the menu draws (pause, mute, speaking), so no item is ever stale.
+    expect(text).toContain(
+      'const key = [s.paused ? 1 : 0, s.muted ? 1 : 0, auto && s.speaking ? 1 : 0].join("");',
+    );
+    expect(text).toContain("return { tooltip: tooltipText, items, key };");
   });
 });
 

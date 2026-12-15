@@ -31,6 +31,17 @@ import { VoiceEarsSettings } from "@/components/friday/settings/VoiceEarsSetting
 import { VoiceAudioPickers } from "@/components/friday/settings/VoiceAudioPickers";
 import { VoiceEnrollment } from "@/components/friday/settings/VoiceEnrollment";
 import { FridayVoice } from "@/components/friday/settings/FridayVoice";
+import { VoiceHealthRow } from "@/components/friday/settings/VoiceHealthRow";
+import { VoiceIdentityCard } from "@/components/friday/settings/VoiceIdentityCard";
+import { VoiceTimingCard } from "@/components/friday/settings/VoiceTimingCard";
+import { VoiceEnginesManual } from "@/components/friday/settings/VoiceEnginesManual";
+import { VoiceAudioPlanCard } from "@/components/friday/settings/VoiceAudioPlanCard";
+import { VoiceRecognitionPack } from "@/components/friday/settings/VoiceRecognitionPack";
+import {
+  resetVoiceConfirmText,
+  resetVoicePatch,
+} from "@/components/friday/settings/voice-settings-model";
+import { eagerTurnPatch } from "@/lib/friday/voice-duplicates";
 import { desktopApi } from "@/lib/friday/desktop";
 import { ErrorState } from "@/components/friday/PageStates";
 import {
@@ -46,11 +57,13 @@ import {
   voiceSelfTestPlan,
 } from "@/lib/friday/voice-doctor";
 import {
+  DEFAULT_PREFERENCES,
   preferences,
   sanitizeLocalVoiceStyle,
   sanitizeConfirmLevel,
   type LocalVoiceStyle,
   sanitizeStreamEngine,
+  sanitizeVoiceEars,
   sanitizeVoiceTaskPrefs,
 } from "@/lib/friday/preferences";
 import { usePreferences } from "@/lib/friday/use-preferences";
@@ -160,6 +173,8 @@ export function VoiceSettings() {
   const voice = useAssistantMode();
   const router = useRouter({ warn: false });
   const [busy, setBusy] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
 
   /** Asks, deletes the voiceprint and the audio caches, and tells the truth; a failure offers Retry. */
   const deleteVoiceData = async (confirmed = false): Promise<void> => {
@@ -187,10 +202,15 @@ export function VoiceSettings() {
 
   return (
     <div className="space-y-4">
+      <VoiceHealthRow />
       <FridayVoice />
       <HudPanel title="FRIDAY voice (default)" hint="which local voice speaks">
         <LocalVoicePicker />
       </HudPanel>
+      <VoiceIdentityCard />
+      <VoiceEnginesManual />
+      <VoiceAudioPlanCard />
+      <VoiceTimingCard />
       <HudPanel title="Voice & Wake Word" hint="used by auto mode in the title bar">
         <div className="grid gap-3 sm:grid-cols-2">
           <EditField
@@ -212,6 +232,7 @@ export function VoiceSettings() {
               ))}
             </select>
           </label>
+          <VoiceRecognitionPack />
           <div className="flex flex-wrap items-center justify-between gap-2 sm:col-span-2">
             <p className="min-w-0 text-xs text-muted-foreground">
               Voice language packs: install Hindi, English or Hinglish in one click
@@ -244,11 +265,6 @@ export function VoiceSettings() {
               ask, in every position.
             </span>
           </label>
-          <EditField
-            label="Reply language"
-            value={prefs.voice.speechLang}
-            onChange={(v) => preferences.setVoice({ speechLang: v })}
-          />
           <EditField
             label="Voice"
             value={prefs.voice.voiceName}
@@ -373,12 +389,6 @@ export function VoiceSettings() {
             onChange={(value) => preferences.setField("speakerThreshold", value)}
           />
           <VoiceEnrollment />
-          <ToggleRow
-            label="Lower other audio while FRIDAY speaks"
-            hint="Quiet hours leave other apps alone. A voice match never approves an action."
-            on={prefs.voice.duckOthers !== false}
-            onToggle={() => preferences.setVoice({ duckOthers: prefs.voice.duckOthers === false })}
-          />
           <ToggleRow
             label="Quiet voice"
             hint="FRIDAY speaks more softly. Permissions stay the same."
@@ -508,7 +518,13 @@ export function VoiceSettings() {
             label="Start thinking before I finish speaking (experimental)"
             hint="Auto mode. She begins a draft answer while you are still finishing the sentence, and throws it away if you say more. It never acts on a draft and uses more CPU. Off by default and unverified on your PC until you try it."
             on={prefs.voice.eagerTurn === true}
-            onToggle={() => preferences.setVoice({ eagerTurn: prefs.voice.eagerTurn !== true })}
+            onToggle={() => {
+              const patch = eagerTurnPatch(prefs.voice.eagerTurn !== true, prefs.voice.ears);
+              preferences.setVoice({
+                eagerTurn: patch.eagerTurn,
+                ears: sanitizeVoiceEars(patch.ears),
+              });
+            }}
           />
           <ToggleRow
             label="Cancel her own voice from the microphone (experimental)"
@@ -675,18 +691,22 @@ export function VoiceSettings() {
           <Button
             size="sm"
             variant="outline"
+            disabled={testing || voice.mode !== "auto"}
+            aria-describedby="test-voice-hint"
             onClick={() => {
-              const blocked = speechBlockedReason();
-              if (blocked) {
-                toast.error(blocked);
-                return;
-              }
-              const tuning = activeVoiceSettings();
-              if (!speakSample("Namaste, main FRIDAY hoon.", tuning)) {
-                toast.error("Speech synthesis is unavailable on this machine");
-                return;
-              }
-              toast.success(`Speaking with ${tuning.voiceName || "the default voice"}`);
+              setTesting(true);
+              void assistantMode
+                .speakTest()
+                .then((report) => {
+                  if (report.ok) toast.success(`Spoke with ${report.engine}`);
+                  else toast.error(report.detail);
+                })
+                .catch((error: unknown) =>
+                  toast.error(
+                    `The voice test failed: ${String((error as Error)?.message ?? error)}`,
+                  ),
+                )
+                .finally(() => setTesting(false));
             }}
           >
             <Mic className="size-4" /> Test voice
@@ -694,22 +714,8 @@ export function VoiceSettings() {
           <Button
             size="sm"
             variant="outline"
-            onClick={() => {
-              preferences.setVoice({
-                wakeWord: "friday",
-                recognitionLang: "auto",
-                speechLang: "hi-IN",
-                voiceName: "",
-                speakReplies: true,
-                hinglish: true,
-              });
-              resetToBestVoice();
-              assistantMode.setHandsFree(false);
-              assistantMode.setMuted(false);
-              assistantMode.setPaused(false);
-              void preferences.flush();
-              toast.success("Voice defaults restored (library kept)");
-            }}
+            aria-expanded={confirmReset}
+            onClick={() => setConfirmReset((open) => !open)}
           >
             Reset voice defaults
           </Button>
@@ -733,8 +739,50 @@ export function VoiceSettings() {
             <Save className="size-4" /> Save voice settings
           </Button>
         </div>
+        <p id="test-voice-hint" role="status" className="mt-2 text-meta-sm text-muted-foreground">
+          {voice.mode === "auto"
+            ? "Test voice speaks three short lines and names the engine that really spoke each one."
+            : "Test voice runs in Auto mode only. Manual and chat stay silent."}
+        </p>
+        {confirmReset ? (
+          <div
+            role="alertdialog"
+            aria-label="Reset voice defaults"
+            className="mt-2 space-y-2 rounded-ctl border border-warning/40 p-2"
+          >
+            <p className="text-meta-sm text-foreground">{resetVoiceConfirmText()}</p>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  preferences.setVoice(resetVoicePatch(DEFAULT_PREFERENCES.voice));
+                  resetToBestVoice();
+                  assistantMode.setHandsFree(false);
+                  assistantMode.setMuted(false);
+                  assistantMode.setPaused(false);
+                  void preferences.flush();
+                  setConfirmReset(false);
+                  toast.success("Voice defaults restored (library kept)");
+                }}
+              >
+                Reset now
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setConfirmReset(false)}>
+                Keep my settings
+              </Button>
+            </div>
+          </div>
+        ) : null}
       </HudPanel>
-      <VoiceLibraryPanel />
+      <details open className="group">
+        <summary className="label-xs cursor-pointer text-muted-foreground">
+          Advanced: voice library and imports
+        </summary>
+        <div className="mt-2">
+          <VoiceLibraryPanel />
+        </div>
+      </details>
     </div>
   );
 }
@@ -887,16 +935,28 @@ function VoiceLibraryPanel() {
   const [importing, setImporting] = useState(false);
   const [neural, setNeural] = useState<NeuralVoice[]>([]);
   const [neuralReason, setNeuralReason] = useState("");
+  const [neuralError, setNeuralError] = useState("");
   const [installingNeural, setInstallingNeural] = useState(false);
 
   useEffect(() => onSystemVoices(setInstalled), []);
+  const readNeural = () =>
+    neuralVoiceStatus()
+      .then(async (status) => {
+        setNeuralReason(status.available ? "" : (status.reason ?? "unavailable"));
+        setNeural(status.available ? await listNeuralVoices() : []);
+      })
+      .catch((error: unknown) => {
+        setNeural([]);
+        setNeuralError(String((error as Error)?.message ?? error) || "the voice list did not load");
+      });
   const loadNeural = () => {
-    void neuralVoiceStatus().then(async (status) => {
-      setNeuralReason(status.available ? "" : (status.reason ?? "unavailable"));
-      setNeural(status.available ? await listNeuralVoices() : []);
-    });
+    setNeuralError("");
+    void readNeural();
   };
-  useEffect(loadNeural, []);
+  useEffect(() => {
+    void readNeural();
+    // Read once when the library opens; Retry reads again.
+  }, []);
   if (!picked && installed[0]?.name) setPicked(installed[0].name);
 
   const models = prefs.voice.models ?? [];
@@ -918,6 +978,14 @@ function VoiceLibraryPanel() {
 
   return (
     <HudPanel title="Voice Library" hint="installed voices + imported voice models">
+      {neuralError ? (
+        <ErrorState
+          title="The neural voice list did not load"
+          error={neuralError}
+          onRetry={loadNeural}
+          className="py-2"
+        />
+      ) : null}
       <div className="flex flex-wrap items-end gap-2">
         <div className="min-w-[220px] flex-1">
           <p className="label-xs text-muted-foreground">Installed system voices</p>
@@ -1198,23 +1266,65 @@ function VoiceTasksCard() {
   );
 }
 
-/** Why the two other realtime engines are not on, in plain words, from the live switches. */
+type RealtimeFacts =
+  | { phase: "loading" }
+  | { phase: "ready"; gpuVramGb: number; cloudKey: boolean }
+  | { phase: "error"; message: string };
+
+/** Why the two other realtime engines are not on, in plain words, from the live switches and this PC's own facts. */
 function RealtimeEngineNotes() {
   const prefs = usePreferences();
   const billing = useBilling();
+  const paused = useAssistantMode().paused;
+  const [facts, setFacts] = useState<RealtimeFacts>({ phase: "loading" });
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let live = true;
+    const api = desktopApi();
+    void Promise.all([
+      Promise.resolve(api?.detectHardware?.()).catch(() => null),
+      Promise.resolve(api?.voiceCloudKeyStatus?.()).catch(() => null),
+    ])
+      .then(([hardware, keys]) => {
+        if (!live) return;
+        const vramMb = Math.max(0, ...(hardware?.gpus ?? []).map((gpu) => gpu.vramTotalMb ?? 0));
+        setFacts({
+          phase: "ready",
+          gpuVramGb: vramMb / 1024,
+          cloudKey: Object.values(keys ?? {}).some((value) => value === true),
+        });
+      })
+      .catch((error: unknown) => {
+        if (live) setFacts({ phase: "error", message: String((error as Error)?.message ?? error) });
+      });
+    return () => {
+      live = false;
+    };
+  }, [attempt]);
   const status = realtimeStatus({
     enabled: prefs.voice.realtimeExperiment === true,
     surface: "auto",
-    paused: false,
-    gpuVramGb: 0,
+    paused,
+    gpuVramGb: facts.phase === "ready" ? facts.gpuVramGb : 0,
     s2sRuntimeInstalled: false,
     paidAccess: billing.billing.paidAccess,
-    cloudKey: false,
+    cloudKey: facts.phase === "ready" && facts.cloudKey,
     privacyMode: prefs.voice.privacyMode === true,
   });
   return (
     <div className="grid gap-1 rounded-md border border-border p-2 text-meta-sm text-muted-foreground">
       <p className="text-foreground">Realtime engines</p>
+      {facts.phase === "error" ? (
+        <ErrorState
+          title="This PC's graphics and key facts did not load"
+          error={facts.message}
+          onRetry={() => {
+            setFacts({ phase: "loading" });
+            setAttempt((n) => n + 1);
+          }}
+          className="py-2"
+        />
+      ) : null}
       <p>This PC, overlapping listen, think and speak: available (the switch below).</p>
       {status.unavailable.map((row) => (
         <p key={row.engine}>

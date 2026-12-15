@@ -258,6 +258,7 @@ describe("the tripwires name their caller", () => {
       [
         "realtimeOpenCloud",
         "voiceCloudKeyStatus",
+        "voiceCloudListVoices",
         "voiceCloudSaveKey",
         "voiceCloudSpeak",
         "voiceCloudTranscribe",

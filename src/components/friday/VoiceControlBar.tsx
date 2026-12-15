@@ -37,6 +37,8 @@ import {
   phaseChipModel,
   type PhaseChipModel,
 } from "@/components/friday/voice-live-status-model";
+import { useListening } from "@/lib/friday/use-listening";
+import { EarFaultPanel, MicCheckRow } from "@/components/friday/EarFaultPanel";
 import { cn } from "@/lib/utils";
 
 /**
@@ -59,6 +61,7 @@ export function HudButton({
   active = false,
   flips = false,
   stableLabel,
+  disabled = false,
   onClick,
   className,
   ...pointer
@@ -69,6 +72,8 @@ export function HudButton({
   stableLabel?: string;
   title?: string;
   active?: boolean;
+  /** A control that cannot act now says why in its title; it stays in the row and in the tab order is skipped. */
+  disabled?: boolean;
   /** The visible label itself flips with the state (Pause, Resume), so aria-pressed is left off: never both. */
   flips?: boolean;
   onClick?: (event: React.MouseEvent<HTMLButtonElement>) => void;
@@ -84,6 +89,7 @@ export function HudButton({
       aria-label={stableLabel ?? label}
       {...(flips && !stableLabel ? {} : { "aria-pressed": active })}
       data-label={label}
+      disabled={disabled}
       onClick={onClick}
       {...pointer}
       className={cn(
@@ -91,6 +97,8 @@ export function HudButton({
         active
           ? "border-primary/40 bg-primary/10 text-primary"
           : "border-primary/20 text-muted-foreground hover:border-primary/35 hover:text-primary active:bg-primary/15",
+        disabled &&
+          "cursor-not-allowed opacity-50 hover:border-primary/20 hover:text-muted-foreground",
         className,
       )}
     >
@@ -222,8 +230,9 @@ export function PhaseChip({
   voiceState: VoiceState;
   pending: boolean;
 }) {
-  const chip = phaseChipModel({ phase, voiceState, pending });
-  const announce = chip.key === "confirm" || chip.key === "stopped";
+  const listening = useListening();
+  const chip = phaseChipModel({ phase, voiceState, pending, listening: listening.chip });
+  const announce = chip.key === "confirm" || chip.key === "stopped" || chip.key === "paused";
   return (
     <span
       {...(announce ? { role: "status", "aria-live": "polite" as const } : {})}
@@ -302,6 +311,15 @@ function gateKey(): string {
  * dismissible note. The words are announced politely through one live region. It draws `micFaultPanelModel`.
  */
 export function MicFaultPanel({ onRetry }: { onRetry: () => void }) {
+  return (
+    <>
+      <MicFaultBody onRetry={onRetry} />
+      <EarFaultPanel />
+    </>
+  );
+}
+
+function MicFaultBody({ onRetry }: { onRetry: () => void }) {
   const key = useSyncExternalStore(
     (fn) => voiceGate.subscribe(() => fn()),
     gateKey,
@@ -409,6 +427,7 @@ export function MicFaultPanel({ onRetry }: { onRetry: () => void }) {
               Retry
             </button>
           ) : null}
+          <MicCheckRow />
         </div>
       ) : null}
       {bluetooth ? (

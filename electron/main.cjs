@@ -7299,10 +7299,14 @@ ipcMain.on("voice:state", (_e, state) => {
   residency.setVoiceMode(state?.mode);
   residency.setMuted(Boolean(state?.paused || state?.muted));
   if (!wasAuto && state?.mode === "auto") warmFastChatModel();
+  // The tray tooltip is the one status line the renderer computed (listeningStatus), so it agrees with the Auto bar.
   tray.setState({
     mode: state?.mode === "auto" ? "auto" : "manual",
     listening: Boolean(state?.listening),
     paused: Boolean(state?.paused),
+    muted: Boolean(state?.muted),
+    speaking: Boolean(state?.speaking),
+    tooltip: typeof state?.tooltip === "string" ? state.tooltip : "",
   });
 });
 ipcMain.handle("voice:tray-state", () => tray.getState());
@@ -7503,37 +7507,19 @@ ipcMain.handle("voice:open-mic-privacy", (_e, url) =>
   voiceIpc.openMicPrivacySettings({ shell }, url),
 );
 // Push-to-talk toggle. A global shortcut reports a press and no release, so it
-// toggles; hold-to-talk is Ctrl+Space inside the window. Registered only while
-// the owner picked push-to-talk in Auto mode, and released again when not.
-const PTT_TOGGLE_ACCELERATOR = "Control+Alt+Space";
-let pttShortcutOn = false;
-function setPttShortcut(on) {
-  const { globalShortcut } = require("electron");
-  if (on && !pttShortcutOn) {
-    let reason = "another app holds that shortcut";
-    try {
-      pttShortcutOn = globalShortcut.register(PTT_TOGGLE_ACCELERATOR, () =>
-        send("voice:ptt-toggle", {}),
-      );
-    } catch (error) {
-      pttShortcutOn = false;
-      reason = `the system refused that shortcut (${String(error?.message || error).slice(0, 120)})`;
-    }
-    // `registered` is what the system says now, so the window never claims a key nobody holds.
-    return {
-      ok: pttShortcutOn,
-      registered: pttShortcutOn,
-      accelerator: PTT_TOGGLE_ACCELERATOR,
-      reason: pttShortcutOn ? "" : reason,
-    };
-  }
-  if (!on && pttShortcutOn) {
-    globalShortcut.unregister(PTT_TOGGLE_ACCELERATOR);
-    pttShortcutOn = false;
-  }
-  return { ok: true, registered: pttShortcutOn, accelerator: PTT_TOGGLE_ACCELERATOR, reason: "" };
+// toggles; hold-to-talk is the picked key inside the window. Registered only while
+// the owner picked push-to-talk in Auto mode, released again when not, when the key
+// changes, and on quit (electron/ptt-shortcut.cjs holds the one registration).
+const pttShortcut = require("./ptt-shortcut.cjs").createPttShortcut({
+  register: (accelerator, handler) =>
+    require("electron").globalShortcut.register(accelerator, handler),
+  unregister: (accelerator) => require("electron").globalShortcut.unregister(accelerator),
+  onToggle: () => send("voice:ptt-toggle", {}),
+});
+function setPttShortcut(on, accelerator) {
+  return pttShortcut.set(on === true, accelerator);
 }
-ipcMain.handle("voice:ptt-shortcut", (_e, on) => setPttShortcut(on === true));
+ipcMain.handle("voice:ptt-shortcut", (_e, on, accelerator) => setPttShortcut(on, accelerator));
 app.on("will-quit", () => {
   setPttShortcut(false);
   telemetry.flushLogsSync();
@@ -7707,7 +7693,7 @@ ipcMain.handle("voice:repair-cancel", () => require("./voice-repair.cjs").cancel
 
 // What this PC can carry for speech (profile, speech size, resident cap), from Electron's own GPU answer plus Node's
 // memory reading, and the Doctor repair that puts a previous verified voice model revision back.
-ipcMain.handle("voice:budget", async () => {
+async function readVoiceBudget() {
   const weights = require("./voice-weights.cjs");
   let gpuInfo = null;
   try {
@@ -7732,7 +7718,8 @@ ipcMain.handle("voice:budget", async () => {
   });
   neuralVoice.setIdleUnloadMs(budget.idleUnloadMs);
   return { ok: true, ...budget };
-});
+}
+ipcMain.handle("voice:budget", () => readVoiceBudget());
 ipcMain.handle("voice:restore", (_e, id) => {
   if (typeof id !== "string" || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(id)) {
     return { ok: false, revision: "", error: "unknown voice model id" };
@@ -8341,6 +8328,10 @@ function preferencesFile() {
 // The newest settings the page sent. A save reaches the disk a moment later (it no longer blocks the window), so a
 // check made right after a change reads this copy, not a file that may still hold the previous body.
 let latestPreferences = null;
+// The edge-tts privacy gate in neural-voice.cjs reads this same newest copy (the file may still hold the old body).
+loadHooks.afterLoad("neural-voice", (engine) =>
+  engine.setPreferencesReader(() => latestPreferences),
+);
 function ownerPrefToggle(key, fallback) {
   try {
     const raw = latestPreferences || settingsCache.get(preferencesFile(), null);
@@ -15246,6 +15237,10 @@ ipcMain.handle("voice:mode-status", () => voiceModeApi.status());
 ipcMain.handle("voice-cloud:speak", (_e, provider, request) =>
   voiceCloudApi.speak(String(provider || ""), request),
 );
+// Voice names a keyed provider offers (read at run time through the same gate as speaking; no text or audio is sent).
+ipcMain.handle("voice-cloud:list-voices", (_e, provider) =>
+  voiceCloudApi.listVoices(String(provider || "")),
+);
 ipcMain.handle("voice-cloud:transcribe", (_e, provider, request) =>
   voiceCloudApi.transcribe(String(provider || ""), request),
 );
@@ -16037,8 +16032,18 @@ app
             log,
             onOpen: () => showFridayWindow(),
             onQuit: () => quitFriday(),
+            // Mute, Stop speaking and Open voice settings are requests: the renderer owns the voice session, does it, and
+            // reports the resulting state back (voice:state), which is what the tray then shows.
+            onMuteToggle: (muted) =>
+              send("voice:tray-command", { command: "mute", muted: muted === true }),
+            onStopSpeaking: () => send("voice:tray-command", { command: "stop-speaking" }),
+            onOpenVoiceSettings: () => {
+              showFridayWindow();
+              send("voice:tray-command", { command: "open-voice-settings" });
+            },
             onPauseToggle: (paused) => {
-              tray.setState({ paused });
+              // The renderer's own line is stale the moment the tray flips pause: show the plain state until it reports.
+              tray.setState({ paused, tooltip: "" });
               // Pausing fails safe and mutes the speech worker at once. Resuming is only a request: the renderer
               // may refuse (Stop everything is on), so the worker is unmuted from its voice:state report.
               if (paused) stt.onMute(true);
@@ -16150,6 +16155,18 @@ app
           // Auto mode ticks the one policy in src/lib/friday/voice-heal.ts.
           // This task does not start a second timer.
           return { armed: true, policy: "voice-heal" };
+        },
+      });
+      startupTasks.register({
+        id: "voice-plan",
+        phase: "idle",
+        timeoutMs: 20000,
+        readiness: false,
+        async run() {
+          // The plan of this PC reaches the speech worker at start, not only when Settings or Voice Diagnostics is opened:
+          // Auto listens with the size the plan chose (voice-install bootModel).
+          const budget = await readVoiceBudget();
+          return { armed: true, sttSize: budget.sttSize, device: budget.sttDevice };
         },
       });
       startupTasks.register({

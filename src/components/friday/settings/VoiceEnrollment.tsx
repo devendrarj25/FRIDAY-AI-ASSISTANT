@@ -258,6 +258,13 @@ export function VoiceEnrollment() {
                     variant="outline"
                     disabled={!desktop || !consented || busy || Boolean(recordingId) || testing}
                     onClick={() => record(prompt, take)}
+                    title={
+                      !desktop
+                        ? "Recording runs in the installed FRIDAY app"
+                        : !consented
+                          ? "Recording needs your agreement first: use the I agree button under Privacy, below"
+                          : undefined
+                    }
                     aria-label={`${done ? "Re-record" : "Record"}: ${promptText(prompt, wakeWord)}`}
                   >
                     <Mic className="mr-1 h-3 w-3" />
@@ -284,6 +291,12 @@ export function VoiceEnrollment() {
           );
         })}
       </ul>
+      {desktop && privacy && !consented ? (
+        <p role="status">
+          Recording is off until you agree: use the I agree button under Privacy, below. Nothing is
+          recorded before that.
+        </p>
+      ) : null}
       <p>
         Each recording stops by itself after {Math.round(MAX_SAMPLE_MS / 1000)} seconds. Speak in
         your normal voice, close to the microphone, in a quiet room.

@@ -84,11 +84,18 @@ describe("the default style of every local path", () => {
 
   it("asks the engine for friday on a fresh install, for a reply, a read-aloud, an ack and an error line", () => {
     expect(activeLocalStyle()).toBe("friday");
-    // Every one of those lines is spoken by the one clip maker, which asks for `localStyle()` and nothing else.
+    // Every one of those lines is spoken by the one clip maker, which asks for the identity's style (`styleFor`,
+    // the mood's recipe or the owner's preset, the same value `localStyle()` returns) and nothing else.
     const source = read("src/lib/friday/voice-library.ts");
     const asked = source.match(/\bstyle: [^,\n]+,/g) ?? [];
     expect(asked.length).toBeGreaterThanOrEqual(2);
-    expect(new Set(asked)).toEqual(new Set(["style: localStyle(),"]));
+    expect(new Set(asked)).toEqual(
+      new Set(["style: styleFor(identity),", "style: styleFor(local),"]),
+    );
+    expect(source).toMatch(
+      /const styleFor = \(identity: Identity\): string => previewStyle \|\| identity\.style;/,
+    );
+    expect(source).toMatch(/identityFor\("supertonic", "en", identitySettingsNow\(\)\)\.style/);
     expect(source).not.toMatch(/style: "(?:F|M)\d"/);
   });
 

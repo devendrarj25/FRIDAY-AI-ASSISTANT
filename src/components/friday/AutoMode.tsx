@@ -78,6 +78,17 @@ import { interimPlaceholder, plainStateLabel } from "@/components/friday/voice-l
 import { VoiceLevelMeter } from "@/components/friday/VoiceLevelMeter";
 import { voiceLatency } from "@/lib/friday/voice-engine/latency-monitor";
 import { ConfirmationCard, VoiceTranscript } from "@/components/friday/VoiceTranscript";
+import { ListenQuickControls, SpeakQuickControls } from "@/components/friday/VoiceQuickControls";
+import {
+  copyStripFace,
+  DELETE_CONFIRM_MS,
+  deleteHeardFace,
+  pauseTitle,
+  resetMicBlockedReason,
+  type CopyNote,
+  type DeleteStep,
+} from "@/components/friday/auto-bar-model";
+import { pttKeyHint } from "@/lib/friday/push-to-talk-key";
 
 /**
  * Auto Mode main screen.
@@ -254,6 +265,10 @@ const selectBar = (state: AssistantModeState) => ({
   pending: state.pending,
   download: state.download,
   repair: state.repair,
+  // What the quick controls read: the stop flag and the mode. Replay reads its own flag (see SpeakQuickControls), so
+  // a caption never re-renders the bar.
+  stopped: state.stopped,
+  mode: state.mode,
 });
 
 const selectFooter = (state: AssistantModeState) => ({
@@ -366,6 +381,13 @@ const ControlBar = memo(function ControlBar({
   // No router in a static render; Voice settings then simply does nothing.
   const router = useRouter({ warn: false });
   const full = level === 3;
+  // The quick controls (devices, language, voice mode, Replay) show at Expanded and Transcript; Compact stays minimal.
+  const quickOn = level >= 2;
+  const resetBlocked = resetMicBlockedReason({
+    muted: voice.muted,
+    paused: voice.paused,
+    stopped: voice.stopped === true,
+  });
   const barRef = useRef<HTMLDivElement>(null);
   const barWidth = useMeasuredWidth(barRef);
   // The last finished turn's time to first sound, read from the one latency record (null until a turn ran).
@@ -552,7 +574,11 @@ const ControlBar = memo(function ControlBar({
             onPointerDown={() => assistantMode.holdToTalk(true)}
             onPointerUp={() => assistantMode.holdToTalk(false)}
             onPointerLeave={() => assistantMode.holdToTalk(false)}
-            title="Hold to talk. Ctrl+Space in this window, Ctrl+Alt+Space toggles from anywhere."
+            title={
+              prefs.voice.pttKey === "ctrl-space"
+                ? "Hold to talk. Ctrl+Space in this window, Ctrl+Alt+Space toggles from anywhere."
+                : pttKeyHint(prefs.voice.pttKey)
+            }
             active={talkHeld}
             flips
             label={talkHeld ? "listening · release to send" : "hold to talk"}
@@ -563,17 +589,20 @@ const ControlBar = memo(function ControlBar({
           onClick={() => assistantMode.setPaused(!voice.paused)}
           active={voice.paused}
           flips
+          title={pauseTitle({ paused: voice.paused })}
           label={voice.paused ? "Resume listening" : "Pause listening"}
         />
         <HudButton
           icon={RotateCcw}
           onClick={() => assistantMode.resetMicrophone()}
-          title="Close and reopen the microphone"
+          disabled={Boolean(resetBlocked)}
+          title={resetBlocked || "Close and reopen the microphone"}
           label="Reset microphone"
         />
+        {quickOn ? <ListenQuickControls /> : null}
       </HudGroup>
 
-      {voice.speaking || full ? (
+      {voice.speaking || quickOn ? (
         <>
           <HudDivider />
           <HudGroup label="Speak">
@@ -604,6 +633,7 @@ const ControlBar = memo(function ControlBar({
                 label={voice.muted ? "Unmute voice" : "Mute voice"}
               />
             ) : null}
+            {quickOn ? <SpeakQuickControls voice={voice} /> : null}
           </HudGroup>
         </>
       ) : null}
@@ -678,13 +708,17 @@ const StageFooter = memo(function StageFooter() {
 const CaptionTools = memo(function CaptionTools({
   follow,
   copied,
+  deleteStep,
   onToggleFollow,
   onCopy,
+  onDeleteHeard,
 }: {
   follow: boolean;
-  copied: boolean;
+  copied: CopyNote;
+  deleteStep: DeleteStep;
   onToggleFollow: () => void;
   onCopy: () => void;
+  onDeleteHeard: () => void;
 }) {
   return (
     <>
@@ -692,12 +726,17 @@ const CaptionTools = memo(function CaptionTools({
         icon={follow ? Pause : Play}
         label={follow ? "follow" : "paused"}
         title={follow ? "Pause auto-scroll" : "Resume auto-scroll"}
+        stableLabel="Follow latest captions"
+        pressed={follow}
         onClick={onToggleFollow}
       />
       <StripButton
-        icon={copied ? Check : Copy}
-        label={copied ? "copied" : "copy"}
-        title="Copy transcript"
+        icon={copied === "copied" ? Check : Copy}
+        label={
+          copied === "idle" ? "copy" : copied === "copied" ? "copied" : copyStripFace(copied).label
+        }
+        title={copied === "idle" ? "Copy transcript" : copyStripFace(copied).title}
+        tone={copied === "failed" ? "warning" : undefined}
         onClick={onCopy}
       />
       <StripButton
@@ -708,9 +747,14 @@ const CaptionTools = memo(function CaptionTools({
       />
       <StripButton
         icon={Trash2}
-        label="delete heard"
-        title="Delete the heard log on this PC"
-        onClick={() => assistantMode.clearHeardLog()}
+        label={deleteStep === "idle" ? "delete heard" : deleteHeardFace(deleteStep).label}
+        title={
+          deleteStep === "idle"
+            ? "Delete the heard log on this PC"
+            : deleteHeardFace(deleteStep).title
+        }
+        tone={deleteStep === "confirm" ? "warning" : undefined}
+        onClick={onDeleteHeard}
       />
     </>
   );
@@ -727,8 +771,10 @@ const CaptionStrip = memo(function CaptionStrip({
   onTogglePanel,
   follow,
   copied,
+  deleteStep,
   onToggleFollow,
   onCopy,
+  onDeleteHeard,
 }: {
   showing: boolean;
   stateLabel: string;
@@ -738,9 +784,11 @@ const CaptionStrip = memo(function CaptionStrip({
   panel: CaptionPanel;
   onTogglePanel: (next: Exclude<CaptionPanel, null>) => void;
   follow: boolean;
-  copied: boolean;
+  copied: CopyNote;
+  deleteStep: DeleteStep;
   onToggleFollow: () => void;
   onCopy: () => void;
+  onDeleteHeard: () => void;
 }) {
   return (
     <div className="voice-strip flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-primary/15 px-3 py-1">
@@ -784,8 +832,10 @@ const CaptionStrip = memo(function CaptionStrip({
         <CaptionTools
           follow={follow}
           copied={copied}
+          deleteStep={deleteStep}
           onToggleFollow={onToggleFollow}
           onCopy={onCopy}
+          onDeleteHeard={onDeleteHeard}
         />
         <VoiceLevelSwitch level={level} onSelect={selectLevel} />
       </div>
@@ -842,8 +892,11 @@ const CaptionBox = memo(function CaptionBox({
   const full = level === 3;
   const scroller = useRef<HTMLDivElement>(null);
   const [follow, setFollow] = useState(true);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<CopyNote>("idle");
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // "delete heard" asks once more before it deletes, and cancels itself.
+  const [deleteStep, setDeleteStep] = useState<DeleteStep>("idle");
+  const deleteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Only the last couple of exchanges at Compact; full history otherwise.
   const tall = level >= 2 || panel !== null;
@@ -870,6 +923,7 @@ const CaptionBox = memo(function CaptionBox({
   useEffect(
     () => () => {
       if (copiedTimer.current) clearTimeout(copiedTimer.current);
+      if (deleteTimer.current) clearTimeout(deleteTimer.current);
     },
     [],
   );
@@ -878,13 +932,33 @@ const CaptionBox = memo(function CaptionBox({
   const copyTranscript = useCallback(() => {
     const text = assistantMode.transcript();
     if (!text) return;
-    void copyText(text).then((ok) => {
-      if (!ok) return;
-      setCopied(true);
+    const show = (note: CopyNote, ms: number) => {
+      setCopied(note);
       if (copiedTimer.current) clearTimeout(copiedTimer.current);
-      copiedTimer.current = setTimeout(() => setCopied(false), 1200);
-    });
+      copiedTimer.current = setTimeout(() => setCopied("idle"), ms);
+    };
+    // A copy that is refused (no clipboard access) says so for a few seconds instead of doing nothing.
+    void copyText(text)
+      .then((ok) => show(ok ? "copied" : "failed", ok ? 1200 : 4000))
+      .catch(() => show("failed", 4000));
   }, [setCopied]);
+  // The armed flag lives in a ref so the handler stays one stable function and the caption tools never re-render for it.
+  const deleteArmed = useRef(false);
+  const deleteHeard = useCallback(() => {
+    if (deleteTimer.current) clearTimeout(deleteTimer.current);
+    if (!deleteArmed.current) {
+      deleteArmed.current = true;
+      setDeleteStep("confirm");
+      deleteTimer.current = setTimeout(() => {
+        deleteArmed.current = false;
+        setDeleteStep("idle");
+      }, DELETE_CONFIRM_MS);
+      return;
+    }
+    deleteArmed.current = false;
+    setDeleteStep("idle");
+    assistantMode.clearHeardLog();
+  }, [setDeleteStep]);
 
   return (
     <div
@@ -905,8 +979,10 @@ const CaptionBox = memo(function CaptionBox({
           onTogglePanel={onTogglePanel}
           follow={follow}
           copied={copied}
+          deleteStep={deleteStep}
           onToggleFollow={toggleFollow}
           onCopy={copyTranscript}
+          onDeleteHeard={deleteHeard}
         />
       )}
 
@@ -965,8 +1041,10 @@ const CaptionBox = memo(function CaptionBox({
             <CaptionTools
               follow={follow}
               copied={copied}
+              deleteStep={deleteStep}
               onToggleFollow={toggleFollow}
               onCopy={copyTranscript}
+              onDeleteHeard={deleteHeard}
             />
           </div>
           <SessionNumbers />

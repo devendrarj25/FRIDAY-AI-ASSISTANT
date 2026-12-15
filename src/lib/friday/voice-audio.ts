@@ -14,10 +14,13 @@
 
 import { captureRate, captureRateChanged, type CaptureRates } from "./mic-session";
 import { preferences } from "./preferences";
+import { audioPlan } from "./voice-engine/audio-plan-live";
 import { echoDiagnostics } from "./voice-engine/echo-live";
 import { echoReferenceRunning } from "./voice-engine/interruption-controller";
 import { streamWanted } from "./voice-engine/stream-session";
+import { watchdogDecision, type CapturePath } from "./capture-watchdog";
 import {
+  captureCounters,
   cleanedLevel,
   markWorklet,
   noteCaptureFrame,
@@ -297,10 +300,23 @@ export function gateSpeechKey(snapshot: {
   return `${snapshot.running ? 1 : 0}|${snapshot.speech ? 1 : 0}|${snapshot.speakingGuard ? 1 : 0}|${snapshot.noiseFloor.toFixed(3)}`;
 }
 
-/** The owner's noise-suppression choice (Settings > Voice). On is how the microphone has always been opened. */
+/**
+ * The browser noise filter to ask for: the owner's pick (Settings > Voice) or, on Auto, the plan for this PC
+ * (`voice-engine/audio-plan.ts`). Until this PC has been read it is the stored switch, which is how the microphone has
+ * always been opened.
+ */
 export function noiseSuppressionWanted(): boolean {
   try {
-    return preferences.getSnapshot().voice.noiseSuppression !== false;
+    return audioPlan.frontEnd().browserNoise;
+  } catch {
+    return true;
+  }
+}
+
+/** The browser echo control to ask for: on, unless the owner switched echo control off. */
+export function echoCancellationWanted(): boolean {
+  try {
+    return audioPlan.frontEnd().browserEcho;
   } catch {
     return true;
   }
@@ -356,6 +372,11 @@ export function noteStreamDenoise(report: unknown): void {
   if (!r || !engine) {
     streamDenoise = null;
     return;
+  }
+  try {
+    audioPlan.noteCleanup(r);
+  } catch {
+    /* the plan is advice */
   }
   const num = (v: unknown): number | null =>
     typeof v === "number" && Number.isFinite(v) ? v : null;
@@ -465,7 +486,7 @@ export function audioConstraints(
 ): MediaTrackConstraints {
   return {
     ...(deviceId && deviceId !== "default" ? { deviceId: { exact: deviceId } } : {}),
-    echoCancellation: true,
+    echoCancellation: echoCancellationWanted(),
     noiseSuppression,
     // "browser" keeps the browser's own gain control; "own" and "off" leave the level to FRIDAY's front end.
     autoGainControl: earsPrefs().agc === "browser",
@@ -598,6 +619,11 @@ export function advanceVad(input: {
   voiceFrames: number;
   speakingGuard: boolean;
   ducked: boolean;
+  /**
+   * The echo fallback policy (`echoPosture`): 1 is the usual bar while she speaks, 1.35 a little higher, 1.8 only a
+   * close, loud voice. Ignored when she is not speaking.
+   */
+  guardBoost?: number;
   /** Milliseconds since the previous frame (default one 60 Hz frame). */
   dtMs?: number;
   memory?: VadMemory;
@@ -612,7 +638,9 @@ export function advanceVad(input: {
 } {
   const dtMs = Math.min(Math.max(input.dtMs ?? 1000 / 60, 0), 250);
   const was = input.memory ?? { speechMs: 0, sinceSpeechMs: Number.POSITIVE_INFINITY };
-  const neededFrames = input.speakingGuard ? 8 : 3;
+  const boost = input.speakingGuard ? Math.min(3, Math.max(1, input.guardBoost ?? 1)) : 1;
+  const baseFrames = input.speakingGuard ? 8 : 3;
+  const neededFrames = boost > 1 ? Math.round(baseFrames * (1 + (boost - 1) / 2)) : baseFrames;
   // The floor is the room, not the voice: while speech is on (and for a moment after) it may only fall, never
   // rise, or steady speech would pull the floor up to its own level and drop out mid-sentence. After the cap the
   // run is treated as the room (a fan, a TV) and may be learned again.
@@ -629,9 +657,9 @@ export function advanceVad(input: {
           ? input.noiseFloor
           : input.noiseFloor * 0.995 + input.level * 0.005
         : input.noiseFloor * 0.9 + input.level * 0.1;
-  const floorMul = input.speakingGuard ? 4.2 : 2.4;
-  const extra = input.speakingGuard ? 0.018 : floor < 0.01 ? 0 : 0.006;
-  const minAbs = input.speakingGuard ? 0.02 : 0.006;
+  const floorMul = input.speakingGuard ? 4.2 * boost : 2.4;
+  const extra = input.speakingGuard ? 0.018 * boost : floor < 0.01 ? 0 : 0.006;
+  const minAbs = input.speakingGuard ? 0.02 * boost : 0.006;
   const threshold = Math.max(floor * floorMul, floor + extra, minAbs);
   const loud = !input.ducked && input.level > threshold;
   const voiceFrames = loud ? input.voiceFrames + 1 : Math.max(0, input.voiceFrames - 2);
@@ -755,6 +783,16 @@ export class VoiceGate {
   /** The Bluetooth call-profile warning for the open microphone, and the label it was already told for. */
   private btLine = "";
   private btTold = "";
+  /** The capture watchdog (capture-watchdog.ts): frames seen, rebuilds done, and whether the worklet was given up. */
+  private workletOff = false;
+  private processorErrors = 0;
+  private rebuilds = 0;
+  private fellBack = false;
+  private frameCount = 0;
+  private frameAt = 0;
+  private flowingSince = 0;
+  private lastWatchdog = 0;
+  private stallReport = "";
 
   /**
    * The single live microphone stream. Dictation and any other consumer share
@@ -772,6 +810,79 @@ export class VoiceGate {
   /** Non-empty while the open microphone is a Bluetooth headset in its call profile. */
   bluetoothNotice(): string {
     return this.btLine;
+  }
+
+  /** What the capture watchdog did: the path in use, how often the graph was rebuilt, and the report when it gave up. */
+  captureHealth(): {
+    path: CapturePath;
+    rebuilds: number;
+    fellBack: boolean;
+    processorErrors: number;
+    report: string;
+  } {
+    return {
+      path: this.workletOff || !this.worklet ? "analyser" : "worklet",
+      rebuilds: this.rebuilds,
+      fellBack: this.fellBack,
+      processorErrors: this.processorErrors,
+      report: this.stallReport,
+    };
+  }
+
+  /**
+   * Frames stopped while the track is live, or the capture node errored: rebuild the graph once, then read the analyser
+   * path instead of the worklet, then say the ear is not ready and why. Checked about once a second from the frame
+   * loop (no timer of its own); the decisions are in `capture-watchdog.ts`.
+   */
+  private watchFrames(force = false) {
+    if (!this.ctx || !this.holders.size || !this.stream) return;
+    const now = Date.now();
+    if (!force && now - this.lastWatchdog < 1000) return;
+    this.lastWatchdog = now;
+    const frames = captureCounters().frames;
+    if (frames !== this.frameCount) {
+      this.frameCount = frames;
+      this.frameAt = now;
+      if (!this.flowingSince) this.flowingSince = now;
+      // A graph that has delivered for half a minute is healthy again: the next stall starts a new episode.
+      if (
+        now - this.flowingSince > 30_000 &&
+        (this.rebuilds || this.fellBack || this.stallReport)
+      ) {
+        this.rebuilds = 0;
+        this.fellBack = false;
+        this.processorErrors = 0;
+        this.stallReport = "";
+      }
+      if (!force && !this.processorErrors) return;
+    } else if (!this.frameAt) {
+      this.frameAt = now;
+    }
+    const decision = watchdogDecision({
+      live: this.liveTracks() > 0,
+      path: this.workletOff || !this.worklet ? "analyser" : "worklet",
+      silentMs: now - this.frameAt,
+      processorErrors: this.processorErrors,
+      rebuilds: this.rebuilds,
+      fellBack: this.fellBack,
+    });
+    if (decision.action === "ok") return;
+    this.flowingSince = 0;
+    this.rememberError(decision.line);
+    if (decision.action === "report") {
+      this.stallReport = decision.line;
+      this.frameAt = now;
+      this.emit();
+      return;
+    }
+    this.frameAt = now;
+    this.processorErrors = 0;
+    if (decision.action === "rebuild") this.rebuilds += 1;
+    else {
+      this.workletOff = true;
+      this.fellBack = true;
+    }
+    void this.restart(this.deviceId);
   }
 
   setSoftwareGain(value: number): void {
@@ -973,7 +1084,11 @@ export class VoiceGate {
       const track = stream.getAudioTracks()[0];
       if (track) track.addEventListener("ended", this.onTrackEnded);
       this.openedRates = this.readRates();
+      this.frameAt = Date.now();
+      this.frameCount = captureCounters().frames;
+      this.stallReport = "";
       this.noteBluetooth(track?.label ?? "");
+      this.noteTrackForPlan(track);
       this.watchDevices();
       this.loop();
       this.lastFailure = null;
@@ -1052,6 +1167,14 @@ export class VoiceGate {
     this.analyser?.disconnect();
     this.stream?.getTracks().forEach((t) => t.stop());
     void this.ctx?.close().catch(() => undefined);
+    // A listening session that really ends (not a reopen in place) leaves the room's noise floor and the measured figures.
+    if (!keepRing && this.snapshot.running) {
+      try {
+        audioPlan.noteSessionEnd(this.snapshot.noiseFloor);
+      } catch {
+        /* the record is advice */
+      }
+    }
     this.ctx = null;
     this.source = null;
     this.analyser = null;
@@ -1094,6 +1217,25 @@ export class VoiceGate {
     }
   }
 
+  /** What the open track says about itself goes to the plan, and this PC is read once the microphone is open. */
+  private noteTrackForPlan(track: MediaStreamTrack | undefined) {
+    try {
+      const settings = (track?.getSettings?.() ?? {}) as {
+        sampleRate?: number;
+        echoCancellation?: boolean;
+      };
+      audioPlan.noteLiveTrack({
+        label: track?.label ?? "",
+        sampleRate: typeof settings.sampleRate === "number" ? settings.sampleRate : null,
+        echoCancellation:
+          typeof settings.echoCancellation === "boolean" ? settings.echoCancellation : null,
+      });
+      void audioPlan.probe();
+    } catch {
+      /* the plan is advice; a failed note never stops the microphone */
+    }
+  }
+
   /** One warning per headset: a Bluetooth microphone in call mode thins every sound that plays through it. */
   private noteBluetooth(label: string) {
     this.btLine = bluetoothNotice(label, this.readRates().track ?? this.readRates().ctx);
@@ -1108,6 +1250,7 @@ export class VoiceGate {
     const md = media();
     if (this.deviceWatch || !md?.addEventListener) return;
     const handler = () => {
+      audioPlan.noteDevicesChanged();
       if (this.holders.size && !this.ctx) void this.reopen();
       else this.watchRates(true);
     };
@@ -1176,7 +1319,10 @@ export class VoiceGate {
    * The analyser loop feeds the same ring only when the worklet did not start.
    */
   private async attachWorklet(ctx: AudioContext, source: MediaStreamAudioSourceNode) {
-    if (!ctx.audioWorklet) return;
+    if (!ctx.audioWorklet || this.workletOff) {
+      markWorklet(false);
+      return;
+    }
     // Batch CAPTURE_BATCH_MS of audio per message (one every 20 ms, not one per 128-sample quantum).
     const code = [
       "class FridayCapture extends AudioWorkletProcessor {",
@@ -1204,6 +1350,11 @@ export class VoiceGate {
         }
         const frame = event.data as Float32Array;
         noteCaptureFrame(frame, performance.now(), ctx.sampleRate || 48000, Date.now());
+      };
+      // A node that errors (the processor threw, or the audio thread dropped it) goes to the watchdog at once.
+      node.onprocessorerror = () => {
+        this.processorErrors += 1;
+        this.watchFrames(true);
       };
       source.connect(node);
       this.worklet = node;
@@ -1239,6 +1390,7 @@ export class VoiceGate {
     if (this.ctx?.state === "suspended" || (this.ctx?.state as string) === "interrupted")
       void this.resumeContext();
     this.watchRates();
+    this.watchFrames();
     try {
       analyser.getFloatTimeDomainData(this.buffer as Float32Array<ArrayBuffer>);
     } catch {
@@ -1279,6 +1431,7 @@ export class VoiceGate {
       voiceFrames: this.voiceFrames,
       speakingGuard: this.speakingGuard,
       ducked: this.ducked,
+      guardBoost: audioPlan.guardBoost(),
       ...(frameGap !== undefined ? { dtMs: frameGap } : {}),
       ...(this.vadMemory ? { memory: this.vadMemory } : {}),
     });

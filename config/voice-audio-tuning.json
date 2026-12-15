@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "note": "The figures that decide the measured-latency tuning of the listening front end (src/lib/friday/voice-engine/latency-tuner.ts) and that `node scripts/voice-hardware-validate.cjs tuning` judges an exported run against. They are limits for a step, not a promise about any PC. Read at run time; nothing here names a model or a version.",
+  "tuner": {
+    "keep": 24,
+    "minDecodes": 6,
+    "slowDecodeMs": 1400,
+    "fastDecodeMs": 450,
+    "slowRtf": 0.9,
+    "fastRtf": 0.25,
+    "slowRunsToStep": 4,
+    "fastRunsToStep": 8,
+    "cooldown": 10,
+    "minTurns": 10,
+    "cutRaiseAbove": 0.1,
+    "cutLowerBelow": 0.02,
+    "calmTurns": 20,
+    "eagerTurns": 30,
+    "eagerWaitMs": 900,
+    "sizeSteps": { "min": -2, "max": 1 },
+    "waitSteps": { "min": -1, "max": 1 }
+  },
+  "room": { "noisyEnter": 0.03, "noisyLeave": 0.015 },
+  "cleanup": { "maxRtf": 0.6 }
+}

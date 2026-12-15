@@ -11,6 +11,57 @@ export {
 export type TtsEngine = "neural" | "supertonic" | "sapi";
 
 /**
+ * Every engine FRIDAY can speak with, as one id vocabulary for the identity layer, the profile and the manual picker.
+ * `supertonic` is FRIDAY Voice (her own, on this PC); `edge` is the online Neural voice; `sapi` is the Windows voice
+ * made in the main process and `browser` the page's own speech synthesis.
+ */
+import { SPEAKING_ENGINE_IDS, type SpeakingEngineId } from "./voice-engine/identity-prefs";
+export { SPEAKING_ENGINE_IDS, type SpeakingEngineId };
+
+/** Where the text of a line goes when an engine speaks it. */
+export type SpeakingKind = "local" | "cloud" | "system";
+
+/**
+ * The fallback ladder as the code walks it, best first: FRIDAY Voice on this PC, then the other local voices, then the
+ * online voices only when the privacy and billing firewalls and the owner's voice mode allow them (`keyed` ones also
+ * need the owner's own key and choice), then the Windows voice, then the page's own speech. Captions are the last step
+ * and are not an engine. Pure data: `tts-ladder` tests pin it against the profile's order.
+ */
+export const SPEAKING_LADDER: ReadonlyArray<{
+  id: SpeakingEngineId;
+  kind: SpeakingKind;
+  /** The owner has to choose it and save a key before the ladder ever reaches it. */
+  keyed: boolean;
+}> = [
+  { id: "supertonic", kind: "local", keyed: false },
+  { id: "hindi-light", kind: "local", keyed: false },
+  { id: "kokoro", kind: "local", keyed: false },
+  { id: "edge", kind: "cloud", keyed: false },
+  { id: "sarvam", kind: "cloud", keyed: true },
+  { id: "azure-speech", kind: "cloud", keyed: true },
+  { id: "sapi", kind: "system", keyed: false },
+  { id: "browser", kind: "system", keyed: false },
+];
+
+/**
+ * The engines a default install speaks a language with, in the order the code tries them. Hindi in Devanagari only is
+ * the light Hindi voice's line when the owner turned it on (it then leads, as the clause planner makes it); Kokoro is
+ * listed for English only (its Hindi is a grade C voice and stays a pinned choice). A keyed online voice is not here:
+ * it is the owner's pick, not a default rung.
+ */
+export function preferredEnginesFor(
+  language: "hi" | "en",
+  options: { hindiLight?: boolean } = {},
+): SpeakingEngineId[] {
+  const lightLeads = language === "hi" && options.hindiLight === true;
+  return SPEAKING_LADDER.filter((rung) => !rung.keyed)
+    .filter((rung) => rung.id !== "hindi-light" || lightLeads)
+    .filter((rung) => rung.id !== "kokoro" || language === "en")
+    .sort((a, b) => Number(b.id === "hindi-light") - Number(a.id === "hindi-light"))
+    .map((rung) => rung.id);
+}
+
+/**
  * The ladder of the standard voice: the owner's explicit choice first, then FRIDAY Voice (the local voice) whenever it
  * is installed and its breaker is closed, online, offline and under privacy mode alike; then, only when the cloud is
  * allowed (online, privacy mode off, an explicit pick or FRIDAY Voice unavailable), the online neural voice; the system
