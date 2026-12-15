@@ -1,12 +1,10 @@
 /**
  * Turn a Vitest JSON report, and a pipeline report when one exists, into
- * one job summary. A missing runtime token skips the upload. A failed
- * upload does not change the test exit code. Tokens and signed URLs are
- * never printed.
+ * one job summary. The summary is the only report channel: nothing is
+ * uploaded, and a failure here never changes the test exit code. Tokens and
+ * signed URLs are never printed.
  */
-const crypto = require("node:crypto");
 const fs = require("node:fs");
-const path = require("node:path");
 
 const SECRET_PATTERNS = [
   /ghp_[A-Za-z0-9]+/g,
@@ -85,131 +83,6 @@ function summaryText({ vitest, pipeline, notes }) {
   return lines.join("\n");
 }
 
-function crc32(buffer) {
-  let crc = 0xffffffff;
-  for (const byte of buffer) {
-    crc ^= byte;
-    for (let bit = 0; bit < 8; bit += 1) {
-      crc = crc & 1 ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
-    }
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-function zipStored(entries) {
-  const locals = [];
-  const centrals = [];
-  let offset = 0;
-  for (const entry of entries) {
-    const name = Buffer.from(String(entry.name).replace(/\\/g, "/"), "utf8");
-    const data = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(String(entry.data));
-    const crc = crc32(data);
-    const local = Buffer.alloc(30 + name.length);
-    local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(0, 8);
-    local.writeUInt32LE(crc, 14);
-    local.writeUInt32LE(data.length, 18);
-    local.writeUInt32LE(data.length, 22);
-    local.writeUInt16LE(name.length, 26);
-    name.copy(local, 30);
-    locals.push(local, data);
-    const central = Buffer.alloc(46 + name.length);
-    central.writeUInt32LE(0x02014b50, 0);
-    central.writeUInt16LE(20, 4);
-    central.writeUInt16LE(20, 6);
-    central.writeUInt32LE(crc, 16);
-    central.writeUInt32LE(data.length, 20);
-    central.writeUInt32LE(data.length, 24);
-    central.writeUInt16LE(name.length, 28);
-    central.writeUInt32LE(offset, 42);
-    name.copy(central, 46);
-    centrals.push(central);
-    offset += local.length + data.length;
-  }
-  const centralBuf = Buffer.concat(centrals);
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(entries.length, 8);
-  end.writeUInt16LE(entries.length, 10);
-  end.writeUInt32LE(centralBuf.length, 12);
-  end.writeUInt32LE(offset, 16);
-  return Buffer.concat([...locals, centralBuf, end]);
-}
-
-function backendIds(token) {
-  const parts = String(token || "").split(".");
-  if (parts.length < 2) return null;
-  try {
-    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
-    const scope = String(payload.scp || "")
-      .split(/\s+/)
-      .find((item) => item.startsWith("Actions.Results:"));
-    if (!scope) return null;
-    const bits = scope.split(":");
-    if (bits.length !== 3 || !bits[1] || !bits[2]) return null;
-    return { workflowRunBackendId: bits[1], workflowJobRunBackendId: bits[2] };
-  } catch {
-    return null;
-  }
-}
-
-async function uploadReports(files, env, fetchImpl) {
-  const token = env.ACTIONS_RUNTIME_TOKEN || "";
-  const base = env.ACTIONS_RESULTS_URL || "";
-  if (!token || !base) return { uploaded: false, reason: "no runtime token" };
-  const ids = backendIds(token);
-  if (!ids) return { uploaded: false, reason: "runtime token has no artifact scope" };
-  const name = "friday-test-report";
-  let origin;
-  try {
-    origin = new URL(base).origin;
-  } catch {
-    return { uploaded: false, reason: "artifact service URL was refused" };
-  }
-  const endpoint = (method) =>
-    new URL(`/twirp/github.actions.results.api.v1.ArtifactService/${method}`, origin).href;
-  const headers = {
-    Authorization: `Bearer ${token}`,
-    "Content-Type": "application/json",
-  };
-  try {
-    const created = await fetchImpl(endpoint("CreateArtifact"), {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ version: 4, name, ...ids }),
-    });
-    const createdBody = await created.json();
-    const uploadUrl = createdBody.signedUploadUrl || createdBody.signed_upload_url;
-    if (!created.ok || !uploadUrl)
-      return { uploaded: false, reason: "artifact create was refused" };
-    const zip = zipStored(files);
-    const put = await fetchImpl(uploadUrl, {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/zip",
-        "Content-Length": String(zip.length),
-      },
-      body: zip,
-    });
-    if (!put.ok) return { uploaded: false, reason: "artifact upload was refused" };
-    const done = await fetchImpl(endpoint("FinalizeArtifact"), {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        name,
-        size: zip.length,
-        hash: crypto.createHash("sha256").update(zip).digest("hex"),
-        ...ids,
-      }),
-    });
-    if (!done.ok) return { uploaded: false, reason: "artifact finalize was refused" };
-    return { uploaded: true, reason: "uploaded friday-test-report" };
-  } catch {
-    return { uploaded: false, reason: "artifact upload failed" };
-  }
-}
-
 function readJson(file) {
   if (!file || !fs.existsSync(file)) return null;
   return JSON.parse(fs.readFileSync(file, "utf8"));
@@ -280,7 +153,7 @@ function writeGithubOutput(env, key, names) {
   return true;
 }
 
-async function report(argv, env, fetchImpl, io = {}) {
+function report(argv, env, io = {}) {
   const args = parseArgs(argv);
   const notes = [];
   const vitest = [];
@@ -322,24 +195,14 @@ async function report(argv, env, fetchImpl, io = {}) {
   for (const phase of pipeline) {
     error(`::error::pipeline ${phase.name} — ${phase.detail}`);
   }
-  const uploads = [];
-  for (const file of [...args.vitest, ...args.pipeline]) {
-    if (file && fs.existsSync(file)) {
-      uploads.push({ name: path.basename(file), data: fs.readFileSync(file) });
-    }
-  }
-  const upload = uploads.length
-    ? await uploadReports(uploads, env, fetchImpl || globalThis.fetch)
-    : { uploaded: false, reason: "no report file" };
-  log(upload.reason);
   if (args.githubOutput) {
     writeGithubOutput(env, args.key, failureNames(vitest, args.top));
   }
-  return { text, vitest, pipeline, upload, osDependent };
+  return { text, vitest, pipeline, osDependent };
 }
 
-async function main() {
-  await report(process.argv.slice(2), process.env);
+function main() {
+  report(process.argv.slice(2), process.env);
 }
 
 module.exports = {
@@ -349,14 +212,13 @@ module.exports = {
   summaryText,
   failureNames,
   compareOs,
-  zipStored,
-  backendIds,
-  uploadReports,
   report,
 };
 
 if (require.main === module) {
-  main().catch(() => {
+  try {
+    main();
+  } catch {
     process.exitCode = 0;
-  });
+  }
 }

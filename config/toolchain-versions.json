@@ -1,5 +1,5 @@
 {
-  "nodeMinimum": "26.14.0",
+  "nodeMinimum": "26.15.0",
   "nodeLine": "26",
   "npmMinimum": "11.21.3",
   "pythonMinimum": "3.12.10",
@@ -12,8 +12,8 @@
   "electronMinimum": "45.6.1",
   "vcRedistMinimum": "14.52.37029",
   "reasons": {
-    "nodeMinimum": "newest Node LTS (nodejs.org index.json, 2026-12-04: v26.14.0 Lithium); the app builds and runs on the newest LTS line (nodeLine), and engines.node in package.json follows this value",
-    "npmMinimum": "the npm that Node 26.14.0 ships (nodejs.org index.json npm field, 11.21.3); engines.npm in package.json follows this value",
+    "nodeMinimum": "newest Node LTS (nodejs.org index.json, 2026-12-15: v26.15.0 Lithium); the app builds and runs on the newest LTS line (nodeLine), and engines.node in package.json follows this value",
+    "npmMinimum": "the npm that Node 26.15.0 ships (nodejs.org index.json npm field, 11.21.3); engines.npm in package.json follows this value",
     "pythonMinimum": "oldest interpreter the kernel supports (numpy, av and the other floors need Python 3.12); 3.12.10 is the last 3.12 with a python.org Windows installer; setup installs the newest allowed one from pythonPrefer",
     "pythonPrefer": "the candidate series, newest first; the one used is the newest for which scripts/python-fit.cjs finds every kernel package installable on Windows (PyPI JSON read at run time), so a series is never refused by a list and the day onnxruntime and markitdown allow 3.15 the answer becomes 3.15 by itself; `node scripts/python-fit.cjs --json` shows the answer and the package that blocks each newer series",
     "pythonFallback": "the series used when PyPI cannot be read and no earlier python-fit answer is kept: 3.14, the newest series with a win_amd64 wheel for every kernel package (PyPI JSON, 2026-12-04)",
@@ -21,7 +21,7 @@
     "sqliteMinimum": "the SQLite bundled inside the python.org build: 3.12.10 ships 3.49.1 and 3.13 and 3.14 ship 3.50.4 (CPython PCbuild/get_externals.bat), so 3.49.1 is the newest floor every supported Python meets; a floor at the sqlite.org release would reject every supported Python",
     "gitMinimum": "latest Git for Windows (git-scm.com, 2026-12-04)",
     "powershellMinimum": "the newest PUBLISHED PowerShell (metadata.json ReleaseTag v7.6.10, which is also the LTS, 2026-12-04): StableReleaseTag v7.7.0 is tagged but not published to the channels yet (PublishToChannels false), so winget and the release MSI do not offer it and a floor above the published release would fail every PC",
-    "electronMinimum": "latest Electron 45.x (npm dist-tag 45-x-y, 2026-12-04); Electron 46 is alpha only",
+    "electronMinimum": "latest Electron 45.x (npm dist-tag 45-x-y, 2026-12-04); Electron 46 is alpha and beta only (npm tags alpha 46.0.0-alpha.16 and beta 46.0.0-beta.4, 2026-12-15)",
     "vcRedistMinimum": "file version of the current aka.ms/vc14/vc_redist.x64.exe (read from the download, 2026-12-04)"
   }
 }

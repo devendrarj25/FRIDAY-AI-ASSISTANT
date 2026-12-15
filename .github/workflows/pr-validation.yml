@@ -326,7 +326,8 @@ jobs:
       - name: Remove the checkout credential before the pull request's code runs
         shell: bash
         run: |
-          git config --local --get-regexp '^http\..*\.extraheader$' | cut -d' ' -f1 | while read -r key; do
+          # No header left (the checkout did not persist one) is the wanted state, not a failure: get-regexp exits 1 then.
+          { git config --local --get-regexp '^http\..*\.extraheader$' || true; } | cut -d' ' -f1 | while read -r key; do
             git config --local --unset-all "$key"
           done
           echo "checkout credential removed from .git/config"
@@ -1323,7 +1324,8 @@ jobs:
       - name: Remove the checkout credential before the pull request's code runs
         shell: bash
         run: |
-          git config --local --get-regexp '^http\..*\.extraheader$' | cut -d' ' -f1 | while read -r key; do
+          # No header left (the checkout did not persist one) is the wanted state, not a failure: get-regexp exits 1 then.
+          { git config --local --get-regexp '^http\..*\.extraheader$' || true; } | cut -d' ' -f1 | while read -r key; do
             git config --local --unset-all "$key"
           done
           echo "checkout credential removed from .git/config"

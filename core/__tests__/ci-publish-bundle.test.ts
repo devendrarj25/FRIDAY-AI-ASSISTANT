@@ -134,5 +134,17 @@ describe.skipIf(!tools)(
       expect(r.out).toContain("2147483648");
       expect(r.calls).toBe("");
     });
+
+    it("refuses an asset of exactly 2147483648 bytes, since GitHub accepts only less than 2 GiB", () => {
+      const s = setup();
+      fs.writeFileSync(s.files.bundle, "");
+      fs.truncateSync(s.files.bundle, 2147483648);
+      const r = run(s, [s.files.setup, s.files.manifest]);
+      expect(r.status).toBe(1);
+      expect(r.out).toContain(
+        "friday-bundle.json is 2147483648 bytes, at or over the 2147483648 bytes",
+      );
+      expect(r.calls).toBe("");
+    });
   },
 );

@@ -7,15 +7,15 @@
     ".github/workflows/health-weekly.yml": "3f5b748e7245e2dd46bdfd2c8ed8693851dd57993506a100a0a532d90a9539ea",
     ".github/workflows/main-safety-recovery.yml": "4c77025bc92f99bed630fb67e3335073e7f66287ce5f6b1cee3ebc477ed0bed2",
     ".github/workflows/maintenance.yml": "cf4c94abefb9d16d8d15f6946a3d283338386609b682b5132062d0f5fbf7dc6f",
-    ".github/workflows/pr-validation.yml": "7bbb64c55f8103dfdfed600b28a05552491a78fc854eec8ffbebc138a9510155",
-    ".github/workflows/release.yml": "b92825523253557eca097e09b6de1000fa8fd8a540b68871aa83ffebd3da060a",
+    ".github/workflows/pr-validation.yml": "c7eb47100265ff0323b95b1f77aadd532512c3b952a6b83c754dc03b93df7d64",
+    ".github/workflows/release.yml": "221b26f4d7db8d696b5ecd1b81a91d28251005122f334fa3bd14f1cbe41c37e3",
     ".github/workflows/repository-control.yml": "284783735db74c18ac5da87febf765d8730b8e4a1ea883753158fe5ed6b49692",
     ".github/workflows/safe-merge.yml": "af5d4e08137ca67566f8b582e0235d760584fc3bbf2878dc19001db5219bdeee",
     ".github/workflows/security.yml": "34f42115c40417b765ba44a6eda04115cee564799be57da54801485abcbb34ad",
-    ".github/workflows/test-build.yml": "1cd9bcaa8610cccac95cbfcf3802f8569f9bae0b6a4b1e58f71364c359c23b4c",
-    ".github/actions/checkout/action.yml": "5b6283bbd0851de45c6983a8285187e49e38f8dd0f30bf2c5f77549a584d0461",
-    ".github/actions/friday-build/action.yml": "5d14b8da8e18fc0db359fff9df71a67c4f17653d50ac14c157ed699610466c22",
-    ".github/actions/friday-node/action.yml": "b953b653e211d4f7aeedf96d6518596a33f8acccbe0438c3af72e2b23883699a",
-    ".github/actions/python/action.yml": "a52585ac32411dc2d3767740bad83d61d3af3d90188dcb96b32846c2ceb119f3"
+    ".github/workflows/test-build.yml": "795bdc125aaff44987e6f01516ca0817cc99796cdf1fa4a0b4fb6c7951b163d5",
+    ".github/actions/checkout/action.yml": "f1661b19e0ecebb42d519d7983a803a8e056fac56f1ea0e260308449041fc8d2",
+    ".github/actions/friday-build/action.yml": "56a8ec221b0fff44c0dcd9c36ec004f14059c2947c6a9bb9bb07f7df2eef6049",
+    ".github/actions/friday-node/action.yml": "b8cf4c34a4d143167102b37644c0663296bdfddd0712fc8c6531c9c8f9d7f6d3",
+    ".github/actions/python/action.yml": "d1d6b51f4bc59a1daeff9a354993201bd783a100f9ff22d4ec0bae9ecbe1577f"
   }
 }

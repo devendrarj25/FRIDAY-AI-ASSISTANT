@@ -57,11 +57,11 @@ describe("node toolchain version set", () => {
     const versions = JSON.parse(read("config/toolchain-versions.json")) as Record<string, string>;
     // engines.node is the open floor AGENTS.md states; the newest-LTS floor lives in config/toolchain-versions.json and
     // always satisfies it.
-    expect(pkg.engines?.["node"]).toBe(">=26.14.0");
+    expect(pkg.engines?.["node"]).toBe(">=26.15.0");
     expect(satisfies(versions["nodeMinimum"] ?? "", pkg.engines?.["node"] ?? "")).toBe(true);
     expect(pkg.engines?.["npm"]).toBe(`>=${versions["npmMinimum"]}`);
     expect(versions["nodeMinimum"]?.startsWith(`${versions["nodeLine"]}.`)).toBe(true);
-    expect(satisfies(versions["nodeMinimum"] ?? "", ">=26.14.0")).toBe(true);
+    expect(satisfies(versions["nodeMinimum"] ?? "", ">=26.15.0")).toBe(true);
   });
 
   it("keeps the Node floor at or above undici's engine requirement", () => {
@@ -81,7 +81,7 @@ describe("node toolchain version set", () => {
     const versions = JSON.parse(read("config/toolchain-versions.json")) as Record<string, string>;
     // engines.node is the open floor AGENTS.md states; the newest-LTS floor lives in config/toolchain-versions.json and
     // always satisfies it.
-    expect(pkg.engines?.["node"]).toBe(">=26.14.0");
+    expect(pkg.engines?.["node"]).toBe(">=26.15.0");
     expect(satisfies(versions["nodeMinimum"] ?? "", pkg.engines?.["node"] ?? "")).toBe(true);
     expect(pkg.engines?.["npm"]).toBe(`>=${versions["npmMinimum"]}`);
     expect(read("scripts/check-environment.cjs")).toContain("nodeMinimum");

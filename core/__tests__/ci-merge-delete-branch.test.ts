@@ -21,6 +21,7 @@ const engine = require("../../scripts/merge-engine.cjs");
 
 const ROOT = path.resolve(__dirname, "../..");
 const SCRIPT = path.join(ROOT, "scripts/ci-delete-branch.sh");
+const realGit = execFileSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).trim();
 const ready = hasCommand("git") && hasCommand("jq") && hasCommand("bash");
 
 const STUB_GH = `#!/usr/bin/env bash
@@ -55,6 +56,12 @@ fi
 exit 1
 `;
 
+// Stand-in for git on PATH: records each call, then runs the real git, so a test can see HOW the lease push was made.
+const STUB_GIT = `#!/usr/bin/env bash
+echo "git $*" >> "$FAKE_GIT_LOG"
+exec "$REAL_GIT" "$@"
+`;
+
 const GIT_ENV = {
   GIT_AUTHOR_NAME: "t",
   GIT_AUTHOR_EMAIL: "t@example.com",
@@ -68,6 +75,7 @@ describe.runIf(ready)("ci-delete-branch.sh keeps what a merged-branch delete mus
   let work = "";
   let log = "";
   let prs = "";
+  let gitLog = "";
   const git = (cwd: string, ...args: string[]) =>
     execFileSync("git", args, {
       cwd,
@@ -81,8 +89,11 @@ describe.runIf(ready)("ci-delete-branch.sh keeps what a merged-branch delete mus
     work = path.join(dir, "work");
     log = path.join(dir, "calls.log");
     prs = path.join(dir, "prs.json");
+    gitLog = path.join(dir, "git-calls.log");
     fs.mkdirSync(path.join(dir, "bin"));
     fs.writeFileSync(path.join(dir, "bin", "gh"), STUB_GH, { mode: 0o755 });
+    fs.writeFileSync(path.join(dir, "bin", "git"), STUB_GIT, { mode: 0o755 });
+    fs.writeFileSync(gitLog, "");
     fs.writeFileSync(prs, "[]");
     fs.writeFileSync(log, "");
     git(dir, "init", "-q", "--bare", "-b", "main", origin);
@@ -115,12 +126,19 @@ describe.runIf(ready)("ci-delete-branch.sh keeps what a merged-branch delete mus
         GITHUB_REPOSITORY: "owner/repo",
         FAKE_ORIGIN: origin,
         FAKE_LOG: log,
+        FAKE_GIT_LOG: gitLog,
+        REAL_GIT: realGit,
         FAKE_OPEN_PRS: prs,
         FRIDAY_DELETE_READ_PAUSE: "0",
         ...extra,
       },
     });
   const calls = () => fs.readFileSync(log, "utf8");
+  const pushes = () =>
+    fs
+      .readFileSync(gitLog, "utf8")
+      .split("\n")
+      .filter((line) => / push /.test(line));
 
   it("still deletes with no SHA (the callers that do not know one keep working)", () => {
     const res = run(["fix/topic"]);
@@ -134,6 +152,42 @@ describe.runIf(ready)("ci-delete-branch.sh keeps what a merged-branch delete mus
     expect(res.status, res.stdout + res.stderr).toBe(0);
     expect(tip("fix/topic")).toBe("");
     expect(calls()).not.toContain("-X DELETE");
+  });
+
+  it("makes the lease push through ci-git.sh with the job token and the merged SHA (Safe Merge keeps no checkout credential)", () => {
+    const sha = tip("fix/topic");
+    const res = run(["fix/topic", sha]);
+    expect(res.status, res.stdout + res.stderr).toBe(0);
+    expect(tip("fix/topic")).toBe("");
+    const auth = Buffer.from("x-access-token:test-token").toString("base64");
+    const push = pushes();
+    expect(push).toHaveLength(1);
+    // ci-git.sh puts the header on the command line of this one git process, before the sub-command.
+    expect(push[0]).toContain(
+      `-c http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth} push `,
+    );
+    expect(push[0]).toContain(`--force-with-lease=refs/heads/fix/topic:${sha}`);
+    expect(push[0]).toContain("origin :refs/heads/fix/topic");
+    expect(push[0]).not.toMatch(/ --force( |$)/);
+    expect(calls()).not.toContain("-X DELETE");
+  });
+
+  it("does not add a second auth header when the checkout already persisted one (GitHub answers 400 Duplicate header)", () => {
+    git(
+      work,
+      "config",
+      "--local",
+      "http.https://github.com/.extraheader",
+      "AUTHORIZATION: basic cGVyc2lzdGVk",
+    );
+    const sha = tip("fix/topic");
+    const res = run(["fix/topic", sha]);
+    expect(res.status, res.stdout + res.stderr).toBe(0);
+    expect(tip("fix/topic")).toBe("");
+    const push = pushes();
+    expect(push).toHaveLength(1);
+    expect(push[0]).not.toContain("extraheader");
+    expect(push[0]).toContain(`--force-with-lease=refs/heads/fix/topic:${sha}`);
   });
 
   it("keeps the branch when a commit was pushed after the merge", () => {

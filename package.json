@@ -231,7 +231,7 @@
     "rimraf@<4": ">=6.1.4"
   },
   "engines": {
-    "node": ">=26.14.0",
+    "node": ">=26.15.0",
     "npm": ">=11.21.3"
   },
   "homepage": "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT",

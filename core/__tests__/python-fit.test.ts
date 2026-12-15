@@ -17,6 +17,10 @@ const read = (file: string) => readFileSync(path.join(ROOT, file), "utf8");
 type Doc = {
   info: { name: string; version: string; requires_python?: string; requires_dist?: string[] };
   urls: Array<{ filename: string }>;
+  releases?: Record<
+    string,
+    Array<{ filename: string; yanked?: boolean; requires_python?: string }>
+  >;
 };
 type Blocker = { package: string; version: string; why: string };
 type Answer = {
@@ -29,10 +33,12 @@ type Answer = {
 };
 type Requirement = { name: string; extras: string[]; marker: string; line: string };
 const fitApi = require_("../../scripts/python-fit.cjs") as {
-  parseLine: (text: string) => { name: string; extras: string[]; marker: string } | null;
+  parseLine: (
+    text: string,
+  ) => { name: string; extras: string[]; marker: string; spec: string } | null;
   markerHolds: (marker: string, minor: string, extras?: string[]) => boolean;
   readRequirements: (root?: string, files?: string[]) => Requirement[];
-  blockReason: (doc: Doc, minor: string) => string;
+  blockReason: (doc: Doc, minor: string, spec?: string) => string;
   explain: (answer: Answer) => string;
   fit: (input: Record<string, unknown>) => Promise<Answer>;
   resolve: (input: Record<string, unknown>) => Promise<Answer>;
@@ -121,6 +127,15 @@ describe("requirement lines and markers", () => {
       name: "pillow-x",
     });
     expect(fitApi.parseLine("# a comment")).toBeNull();
+    expect(fitApi.parseLine("indic-transliteration>=2.3.110,<2.4  # cap")?.spec).toBe(
+      ">=2.3.110,<2.4",
+    );
+    expect(fitApi.parseLine("tokenizers (>=0.20, <1.0) ; python_version >= '3.9'")).toMatchObject({
+      name: "tokenizers",
+      spec: ">=0.20,<1.0",
+    });
+    expect(fitApi.parseLine("plain")?.spec).toBe("");
+    expect(fitApi.parseLine("pkg @ https://example.test/pkg.whl")?.spec).toBe("");
     expect(fitApi.parseLine("indic-num2words>=1.3.2  # import: num_to_words")).toMatchObject({
       name: "indic-num2words",
     });
@@ -168,6 +183,111 @@ describe("one package against one series", () => {
         "3.15",
       ),
     ).not.toBe("");
+  });
+});
+
+describe("a newest release that has no Windows file", () => {
+  const linuxOnly = (name: string, version: string) => ({
+    filename: `${name.replace(/-/g, "_")}-${version}-cp312-abi3-manylinux_2_34_x86_64.whl`,
+  });
+  const pure = (name: string, version: string) => ({
+    filename: `${name.replace(/-/g, "_")}-${version}-py3-none-any.whl`,
+  });
+  // The shape of indic-transliteration on 2026-12-15: pure Python 2.3.x, then Linux-only 2.5 to 2.7.
+  const indic = (over: Partial<Doc> = {}): Doc => ({
+    info: { name: "indic-transliteration", version: "2.7.4", requires_python: ">=3.10" },
+    urls: [linuxOnly("indic-transliteration", "2.7.4")],
+    releases: {
+      "2.3.99": [pure("indic-transliteration", "2.3.99")],
+      "2.3.117": [pure("indic-transliteration", "2.3.117")],
+      "2.5.0": [linuxOnly("indic-transliteration", "2.5.0")],
+      "2.7.4": [linuxOnly("indic-transliteration", "2.7.4")],
+    },
+    ...over,
+  });
+
+  it("is not a blocker when an older release that meets the specifier installs (pip takes it)", () => {
+    expect(fitApi.blockReason(indic(), "3.14", ">=2.3.110,<2.4")).toBe("");
+    expect(fitApi.blockReason(indic(), "3.14", "")).toBe("");
+    expect(fitApi.blockReason(indic(), "3.14", ">=2.3.110")).toBe("");
+  });
+
+  it("stays a blocker, naming the newest release, when no allowed release installs", () => {
+    // The specifier excludes the pure releases: only Linux wheels are left.
+    expect(fitApi.blockReason(indic(), "3.14", ">=2.4")).toBe(
+      "indic-transliteration 2.7.4 has no cp314 win_amd64 wheel",
+    );
+    // No older release at all (the shape of every document before `releases` was read).
+    const { releases: withoutReleases, ...noReleases } = indic();
+    expect(withoutReleases).toBeDefined();
+    expect(fitApi.blockReason(noReleases, "3.14")).toBe(
+      "indic-transliteration 2.7.4 has no cp314 win_amd64 wheel",
+    );
+  });
+
+  it("skips a yanked release, a prerelease and a release without files", () => {
+    const releases = {
+      "2.3.117": [{ ...pure("indic-transliteration", "2.3.117"), yanked: true }],
+      "2.3.118rc1": [pure("indic-transliteration", "2.3.118rc1")],
+      "2.3.119.dev2": [pure("indic-transliteration", "2.3.119.dev2")],
+      "2.3.120": [],
+      "2.7.4": [linuxOnly("indic-transliteration", "2.7.4")],
+    };
+    expect(fitApi.blockReason(indic({ releases }), "3.14", ">=2.3,<2.4")).toContain(
+      "has no cp314 win_amd64 wheel",
+    );
+  });
+
+  it("walks past an older release that does not allow the series, and past one with only a wrong-ABI wheel", () => {
+    const releases = {
+      "1.0.0": [pure("p", "1.0.0")],
+      "1.5.0": [{ ...pure("p", "1.5.0"), requires_python: ">=3.10,<3.15" }],
+      "1.9.0": [{ filename: "p-1.9.0-cp313-cp313-win_amd64.whl" }],
+      "2.0.0": [{ filename: "p-2.0.0-cp313-cp313-win_amd64.whl" }],
+    };
+    const newest: Doc = {
+      info: { name: "p", version: "2.0.0", requires_python: ">=3.10" },
+      urls: [{ filename: "p-2.0.0-cp313-cp313-win_amd64.whl" }],
+      releases,
+    };
+    // 3.15: 1.5.0 forbids it, 1.9.0 and 2.0.0 have a cp313 wheel only, 1.0.0 is pure Python and installs.
+    expect(fitApi.blockReason(newest, "3.15")).toBe("");
+    // A specifier that keeps 1.0.0 out leaves a blocker.
+    expect(fitApi.blockReason(newest, "3.15", ">=1.1")).toBe(
+      "p 2.0.0 has no cp315 win_amd64 wheel",
+    );
+    // On 3.13 the newest release itself installs, whatever the specifier.
+    expect(fitApi.blockReason(newest, "3.13", ">=9")).toBe("");
+  });
+
+  it("fit: a direct package is judged with its own specifier, a transitive one with the dependent's", async () => {
+    const tokenizers: Doc = {
+      info: { name: "tokenizers", version: "1.0.0", requires_python: ">=3.9" },
+      urls: [linuxOnly("tokenizers", "1.0.0")],
+      releases: {
+        "0.22.1": [{ filename: "tokenizers-0.22.1-cp39-abi3-win_amd64.whl" }],
+        "1.0.0": [linuxOnly("tokenizers", "1.0.0")],
+      },
+    };
+    const app = doc("app", { requires_dist: ["tokenizers (>=0.20,<1.0)"] });
+    const { getJson } = pypi({
+      "indic-transliteration": indic(),
+      tokenizers,
+      app,
+    });
+    const requirements = [req("indic-transliteration>=2.3.110,<2.4"), req("app>=1")];
+    const answer = await fitApi.fit({ versions, requirements, getJson });
+    expect(answer.source).toBe("network");
+    expect(answer.minor).toBe("3.15");
+    expect(answer.blockers).toEqual({});
+    // A specifier no release of the package meets leaves it a blocker on every series, so the fallback answers.
+    const none = await fitApi.fit({
+      versions,
+      requirements: [req("indic-transliteration>=3"), req("app>=1")],
+      getJson,
+    });
+    expect(none.source).toBe("fallback");
+    expect(none.minor).toBe("3.14");
   });
 });
 

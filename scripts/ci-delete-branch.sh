@@ -7,7 +7,8 @@
 # with a growing pause, and only reports success after a read shows the branch
 # is really gone (HTTP 404). It never deletes a protected name.
 #
-#   ci-delete-branch <branch> [merged-sha]    needs GH_TOKEN and GITHUB_REPOSITORY
+#   ci-delete-branch <branch> [merged-sha]    needs GH_TOKEN and GITHUB_REPOSITORY (the lease push authenticates with
+#                                             GH_TOKEN through scripts/ci-git.sh)
 #
 # What a merged-branch delete must never lose:
 #   - A commit pushed AFTER the merge. With the optional merged-sha the tip must still be that commit; when it moved
@@ -33,6 +34,7 @@ expected="${2:-}"
 repo="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY required}"
 read_pause="${FRIDAY_DELETE_READ_PAUSE:-3}"
 retry_pause="${FRIDAY_DELETE_RETRY_PAUSE:-2}"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 case "$branch" in
   main|master|develop|development|release|recovery/*)
@@ -139,9 +141,18 @@ if [ -n "$expected" ]; then
 fi
 
 lease_delete() {
-  # The checkout step left its credential in the repository config (persist-credentials), so the push needs none here;
-  # a job without one fails the push and the branch is kept (never the API delete). Never ask for a password.
-  GIT_TERMINAL_PROMPT=0 git push --force-with-lease="refs/heads/$branch:$expected" origin ":refs/heads/$branch" \
+  # Safe Merge checks out with persist-credentials false, so its repository config holds no token; Branch Cleanup keeps
+  # the checkout credential. The push therefore goes through scripts/ci-git.sh, which authenticates this one command
+  # from GH_TOKEN on its command line (nothing written to disk), unless the config already carries that header: two
+  # copies of it make GitHub answer 400 Duplicate header. Without either, the push fails and the branch is kept (never
+  # the API delete). The lease is the same in both: the ref goes only while it still points at the merged commit.
+  local server runner
+  server="${GITHUB_SERVER_URL:-https://github.com}"
+  runner=(bash "$script_dir/ci-git.sh")
+  if git config --get-all "http.${server}/.extraheader" >/dev/null 2>&1; then
+    runner=(git)
+  fi
+  GIT_TERMINAL_PROMPT=0 "${runner[@]}" push --force-with-lease="refs/heads/$branch:$expected" origin ":refs/heads/$branch" \
     >/dev/null 2>"$err"
 }
 

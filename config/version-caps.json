@@ -57,6 +57,26 @@
       }
     },
     {
+      "id": "indic-transliteration-below-2-4",
+      "heldBack": "indic-transliteration stays below 2.4 (2.3.117 is the newest release Windows can install)",
+      "reason": "indic-transliteration 2.3.x are py3-none-any wheels, but 2.5.0 to 2.7.4 (uploaded 2026-12-14 and 2026-12-15, read from the PyPI JSON on 2026-12-15) ship a single cp310 or cp312 abi3 manylinux_2_34_x86_64 wheel and no sdist, so there is no file pip can install on Windows. A requirement of 2.5 or newer would make `pip install -r kernel/requirements-capabilities.txt` fail in setup and in the Windows jobs; the requirement stays below 2.4, so pip takes the newest 2.3 release.",
+      "source": ["https://pypi.org/pypi/indic-transliteration/json"],
+      "change": "kernel/requirements-capabilities.txt: remove `,<2.4` and the cap comment above the indic-transliteration line, set the floor to the new release, and remove the indic-transliteration entry of the pip `ignore` list in .github/dependabot.yml; then drop this entry",
+      "dependabot": [
+        {
+          "ecosystem": "pip",
+          "package": "indic-transliteration",
+          "updateTypes": ["version-update:semver-minor", "version-update:semver-major"]
+        }
+      ],
+      "lift": {
+        "kind": "pypi-wheel-exists",
+        "package": "indic-transliteration",
+        "tag": "cp314",
+        "platform": "win_amd64"
+      }
+    },
+    {
       "id": "nitro-prerelease-only",
       "heldBack": "nitro follows its newest release candidate (no stable 3.x exists)",
       "reason": "The npm latest tag of nitro is 3.0.261103-rc; 3.0.0 is a deprecated placeholder that tells users to install a 3.0.1 which was never published. There is no stable 3.x to move to, so the package.json range names the newest prerelease.",
@@ -160,7 +180,7 @@
     {
       "id": "electron-below-46",
       "heldBack": "Electron stays on 45.x (electronMinimum 45.6.1)",
-      "reason": "Electron 46 is published only as alpha and beta builds (npm tags alpha 46.0.0-alpha.16 and beta 46.0.0-beta.3, read 2026-12-14); the npm latest tag is the stable 45.7.0, so 45.x is the newest stable line.",
+      "reason": "Electron 46 is published only as alpha and beta builds (npm tags alpha 46.0.0-alpha.16 and beta 46.0.0-beta.4, read 2026-12-15); the npm latest tag is the stable 45.7.0, so 45.x is the newest stable line.",
       "source": ["https://registry.npmjs.org/electron"],
       "change": "package.json devDependencies.electron and config/toolchain-versions.json electronMinimum: move to the new stable major, then drop this entry",
       "lift": {
@@ -325,7 +345,7 @@
     },
     {
       "id": "node-lts-floors",
-      "heldBack": "nodeMinimum and npmMinimum in config/toolchain-versions.json stay at the LTS release recorded there (26.14.0, npm 11.21.3)",
+      "heldBack": "nodeMinimum and npmMinimum in config/toolchain-versions.json stay at the LTS release recorded there (26.15.0, npm 11.21.3)",
       "reason": "The floors are the newest Node LTS release and the npm it ships when they were read; engines.node and engines.npm in package.json follow them. Setup does not keep or update by these floors: the newest LTS of the line is read from nodejs.org at run time (scripts/toolchain-newest.cjs) and compared with the installed Node.js, so a copy above the floor is still updated; the floors only say where Node.js cannot run the app and move by hand when the lift condition fires (npm run caps:check names it).",
       "source": ["https://nodejs.org/dist/index.json"],
       "change": "config/toolchain-versions.json: set nodeMinimum and npmMinimum to the newest LTS row of index.json (version and npm), and engines in package.json",

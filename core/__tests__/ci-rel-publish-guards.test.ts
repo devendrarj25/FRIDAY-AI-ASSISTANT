@@ -183,3 +183,104 @@ describe.runIf(hasCommand("bash"))(
     });
   },
 );
+
+describe("FRIDAY Release: waiting, release PR body, summary and cleanup guards", () => {
+  const stepRun = (job: string, name: string): string => {
+    const run = doc.jobs[job]?.steps.find((s) => s.name === name)?.run;
+    if (!run) throw new Error(`step ${name} not found in ${job}`);
+    return run;
+  };
+
+  it("stops both check loops when the evaluator itself fails (only exit 3 means keep waiting)", () => {
+    const guard = '[ "$code" != "3" ]';
+    const message = "the check evaluator itself failed (exit $code); stopping instead of waiting";
+    expect(RELEASE.split(guard).length - 1).toBe(2);
+    expect(RELEASE.split(message).length - 1).toBe(2);
+    for (const marker of [
+      'echo "waiting for checks (attempt',
+      'echo "waiting for the status to land (attempt',
+    ]) {
+      const at = RELEASE.indexOf(marker);
+      expect(at).toBeGreaterThan(0);
+      expect(RELEASE.lastIndexOf(guard, at)).toBeGreaterThan(
+        RELEASE.lastIndexOf('[ "$code" = "2" ]', at),
+      );
+    }
+  });
+
+  it("reads release pull requests through the paginated REST list in plan and publish", () => {
+    const rest =
+      'gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=all&base=main&per_page=100"';
+    expect(RELEASE.split(rest).length - 1).toBe(2);
+    expect(RELEASE).not.toContain("pr list --state all");
+  });
+
+  it("caps the release pull request body at 60000 characters and points to the full notes", () => {
+    const run = stepRun("prepare", "Open the release Pull Request");
+    expect(run).toContain("chars.length <= 60000");
+    expect(run).toContain("chars.slice(0, 60000)");
+    expect(run).toContain("--body-file pr-body.md");
+    expect(run).not.toContain("--body-file release-notes.md");
+    // The published release keeps the whole file.
+    expect(stepRun("publish", "Create GitHub Release")).toContain("--notes-file release-notes.md");
+  });
+
+  it("names the next step when a release is public but not confirmed", () => {
+    const run = stepRun("summary", "Final summary");
+    expect(run).toContain("is public but not confirmed");
+    expect(run).toContain("stage=verify");
+    expect(run).toContain("mode=rebuild");
+    expect(run).not.toMatch(/gh release (edit|delete)/);
+  });
+
+  it.skipIf(!tools)(
+    "prints that line from the summary when publish succeeded and confirm did not",
+    () => {
+      const dir = tmp("summary");
+      const bin = path.join(dir, "bin");
+      fs.mkdirSync(bin);
+      fs.writeFileSync(path.join(bin, "gh"), "#!/usr/bin/env bash\necho false\n", { mode: 0o755 });
+      const base = {
+        PATH: `${bin}${path.delimiter}${process.env["PATH"] ?? ""}`,
+        GITHUB_STEP_SUMMARY: path.join(dir, "summary.md"),
+        PLAN_RESULT: "success",
+        PREPARE_RESULT: "skipped",
+        PIN_RESULT: "skipped",
+        EVIDENCE_RESULT: "skipped",
+        VALIDATE_RESULT: "skipped",
+        CHECKS_RESULT: "skipped",
+        MERGE_RESULT: "skipped",
+        VERIFY_RESULT: "skipped",
+        CLEANUP_RESULT: "skipped",
+        PLAN_STEP: "publish",
+        STAGE: "all",
+        PUBLISH_TAG: "v1.2.3.4",
+        CONFIRM_RESULT: "failure",
+      };
+      const go = (extra: Record<string, string>) =>
+        spawnSync("bash", ["-c", stepRun("summary", "Final summary")], {
+          env: { ...base, ...extra },
+          encoding: "utf8",
+        });
+      const confirmFailed = go({ PUBLISH_RESULT: "success" });
+      expect(confirmFailed.stdout).toContain("::error::v1.2.3.4 is public but not confirmed");
+      const stillDraft = go({ PUBLISH_RESULT: "failure", CONFIRM_RESULT: "skipped" });
+      expect(stillDraft.stdout).toContain("::error::v1.2.3.4 is public but not confirmed");
+      expect(stillDraft.status).toBe(1);
+      const clean = go({
+        PUBLISH_RESULT: "success",
+        CONFIRM_RESULT: "success",
+        PREPARE_RESULT: "skipped",
+      });
+      expect(clean.stdout).not.toContain("not confirmed");
+    },
+  );
+
+  it("keeps trying the next old release when one delete fails, with exactly one delete line", () => {
+    const run = stepRun("cleanup", "Keep only the last 3 releases");
+    expect(RELEASE.split("gh release delete").length - 1).toBe(1);
+    expect(run).toContain(
+      'gh release delete "$tag" --yes --cleanup-tag || echo "::warning::could not delete old release $tag',
+    );
+  });
+});

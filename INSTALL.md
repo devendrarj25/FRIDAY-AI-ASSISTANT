@@ -1432,6 +1432,8 @@ npm run build:win
 
 Or `npm run sign:win` against `scripts\sign-windows.ps1` after a pack; a file that already has a valid signature is skipped, and `--sign off` ignores `CSC_*`. The signing password reaches signtool on its command line (known). Unset `CSC_LINK` means unsigned. Details: [SECURITY.md](SECURITY.md).
 
+A PFX file can only come from a certificate whose key can be exported, such as a self-signed or private-CA certificate for testing. A new publicly trusted code-signing certificate keeps its key on a hardware module and lives at most 460 days, so it cannot be turned into the `CSC_LINK` file or the repository secret `WINDOWS_SIGNING_CERTIFICATE_BASE64`: check this before you buy one. Microsoft's Artifact Signing (renamed from Trusted Signing) works without a PFX, but individuals qualify only in the United States and Canada and it needs a paid Azure subscription; FRIDAY has no Azure signing path, so it stays unsigned by default (read 2026-12-15, [docs/FRIDAY_BUILD_AND_RELEASE.md](docs/FRIDAY_BUILD_AND_RELEASE.md) section 5). Signed or unsigned, SmartScreen reputation still builds from download history.
+
 ### 16.8 Update and uninstall: how they work
 
 **Update.**

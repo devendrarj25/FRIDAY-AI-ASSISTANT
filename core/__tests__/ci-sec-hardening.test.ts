@@ -3,7 +3,7 @@
  * the credential the checkout leaves behind, the token each step can read, the issue body limit, and the pins.
  * These read the workflow files; nothing here starts a workflow or touches the network.
  */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -777,5 +777,183 @@ describe("the release workflows keep step outputs and the repository name out of
     expect(step.run).toContain("tail -n +4");
     expect(step.run).not.toContain("--cleanup-tag");
     expect(step.run).not.toContain("gh release delete");
+  });
+});
+
+describe("the composite actions: masked auth, sparse modes, UTF-8 logs, bounded downloads", () => {
+  const checkout = doc("actions/checkout/action.yml");
+  const checkoutRun = checkout.runs.steps[0].run as string;
+  const gitHere = hasCommand("git") && hasCommand("bash");
+
+  it("checkout registers the derived basic-auth value as a mask right after it is built", () => {
+    const built = checkoutRun.indexOf("auth=$(");
+    const mask = checkoutRun.indexOf('echo "::add-mask::${auth}"');
+    expect(built).toBeGreaterThan(-1);
+    expect(mask).toBeGreaterThan(built);
+    // No git command that could print the header runs between building the value and masking it.
+    expect(live(checkoutRun.slice(built, mask))).not.toMatch(/\bgit\b/);
+  });
+
+  it("checkout documents that fetch-tags needs fetch-depth 0 and where each sparse mode applies", () => {
+    expect(checkout.inputs["fetch-tags"].description).toContain("fetch-depth 0");
+    expect(checkout.inputs["sparse-checkout"].description).toContain("directories");
+    expect(checkout.inputs["sparse-checkout-cone-mode"].description).toContain("non-cone");
+    // The header names the form the callers use.
+    expect(text("actions/checkout/action.yml").split("\n").slice(0, 8).join("\n")).toContain(
+      "$/.github/actions/checkout",
+    );
+  });
+
+  function sparse(cone: "true" | "false", pattern: string): { files: string[]; stderr: string } {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "friday-sparse-"));
+    const env = {
+      PATH: process.env["PATH"] ?? "",
+      HOME: base,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: path.join(base, "gitconfig"),
+    };
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
+    const seed = path.join(base, "seed");
+    fs.mkdirSync(path.join(seed, "docs"), { recursive: true });
+    fs.mkdirSync(path.join(seed, "scripts"));
+    fs.mkdirSync(path.join(seed, "other"));
+    fs.writeFileSync(path.join(seed, "docs", "a.txt"), "a");
+    fs.writeFileSync(path.join(seed, "scripts", "pr-scope.cjs"), "b");
+    fs.writeFileSync(path.join(seed, "other", "c.txt"), "c");
+    git(seed, "init", "-q", "-b", "main");
+    git(seed, "add", ".");
+    git(seed, "-c", "user.name=ci", "-c", "user.email=ci@example.com", "commit", "-q", "-m", "c");
+    const bare = path.join(base, "origin.git");
+    fs.mkdirSync(bare);
+    git(bare, "init", "--bare", "-q", "-b", "main");
+    git(seed, "push", "-q", bare, "main");
+    const work = path.join(base, "work");
+    fs.mkdirSync(work);
+    const result = spawnSync("bash", ["-c", checkoutRun], {
+      env: {
+        ...env,
+        GITHUB_WORKSPACE: work,
+        GITHUB_SHA: git(seed, "rev-parse", "HEAD"),
+        INPUT_REF: "",
+        INPUT_DEPTH: "1",
+        INPUT_TAGS: "false",
+        INPUT_SPARSE: pattern,
+        INPUT_CONE: cone,
+        INPUT_SUBMODULES: "",
+        INPUT_LFS: "false",
+        INPUT_PERSIST: "false",
+        TOKEN: "fixture-token-value",
+        REPO: "origin",
+        SERVER: `file://${base}`,
+      },
+      encoding: "utf8",
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const files = git(work, "ls-files", "-z")
+      .split("\0")
+      .filter(Boolean)
+      .filter((file) => fs.existsSync(path.join(work, file)))
+      .sort();
+    return { files, stderr: String(result.stderr) };
+  }
+
+  it.runIf(gitHere)(
+    "non-cone mode checks out a single file and cone mode takes directories",
+    () => {
+      const single = sparse("false", "scripts/pr-scope.cjs");
+      expect(single.files).toEqual(["scripts/pr-scope.cjs"]);
+      const cone = sparse("true", "docs other");
+      expect(cone.files).toEqual(["docs/a.txt", "other/c.txt"]);
+      // Cone mode writes the cone format itself: no pattern warning, no silent fall back to non-cone.
+      expect(cone.stderr).not.toContain("unrecognized pattern");
+      expect(cone.stderr).not.toContain("disabling cone pattern matching");
+    },
+  );
+
+  it("friday-build writes the setup and doctor logs as UTF-8 and the explainer reads either encoding", () => {
+    const action = text("actions/friday-build/action.yml");
+    const code = live(action);
+    expect(code).not.toMatch(/Tee-Object\s+-FilePath/);
+    for (const kind of ["setup", "doctor"]) {
+      expect(code).toContain(`friday-${kind}.log"`);
+      expect(code).toMatch(
+        new RegExp(
+          `call npm run ${kind} 2>&1" \\| ForEach-Object \\{ \\$_; \\[IO\\.File\\]::AppendAllText\\(\\$log,`,
+        ),
+      );
+    }
+    // A stale log from an earlier run is emptied first, so the append cannot extend it.
+    expect(code.match(/\[IO\.File\]::WriteAllText\(\$log, "", \$utf8\)/g)).toHaveLength(2);
+    expect(code).toContain("UTF8Encoding $false");
+    expect(code).toContain('b.toString("utf16le")');
+    expect(code).toContain('tail_log "$log" 80');
+    expect(code).toContain('tail_log "$log" 40');
+    expect(code).not.toMatch(/^\s*tail -n (80|40) "\$log"/m);
+  });
+
+  it("friday-build passes the Vitest report only when the file exists", () => {
+    const code = live(text("actions/friday-build/action.yml"));
+    expect(code).toContain(
+      "if [ -f test-results/vitest.json ]; then vitest_args+=(test-results/vitest.json); fi",
+    );
+    expect(code).toContain(
+      'node scripts/vitest-failure-summary.cjs "${vitest_args[@]}" --pipeline',
+    );
+    expect(code).not.toContain("vitest-failure-summary.cjs test-results/vitest.json");
+  });
+
+  it.runIf(hasCommand("node") && hasCommand("bash"))(
+    "the explainer's tail_log decodes a UTF-16 log, a UTF-8 log, and a missing last newline",
+    () => {
+      const run = (doc("actions/friday-build/action.yml").runs.steps as any[]).find(
+        (s) => s.name === "Explain a failed build",
+      ).run as string;
+      const start = run.indexOf("tail_log() {");
+      const end = run.indexOf("\n}\n", start);
+      expect(start).toBeGreaterThan(-1);
+      const fn = run.slice(start, end + "\n}\n".length);
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-taillog-"));
+      const utf16 = path.join(dir, "u16.log");
+      const utf8 = path.join(dir, "u8.log");
+      const lines = Array.from({ length: 6 }, (_, i) => `line ${i + 1} installed; the`);
+      fs.writeFileSync(
+        utf16,
+        Buffer.concat([
+          Buffer.from([0xff, 0xfe]),
+          Buffer.from(lines.join("\r\n") + "\r\n", "utf16le"),
+        ]),
+      );
+      fs.writeFileSync(utf8, lines.join("\n"));
+      const tail = (file: string) =>
+        execFileSync("bash", ["-c", `${fn}\ntail_log "$1" 2`, "bash", file], { encoding: "utf8" });
+      expect(tail(utf16)).toBe("line 5 installed; the\nline 6 installed; the\n");
+      expect(tail(utf16)).not.toContain("\0");
+      expect(tail(utf8)).toBe("line 5 installed; the\nline 6 installed; the\n");
+    },
+  );
+
+  it("friday-node bounds both downloads and takes the checksum and the archive from one patch folder", () => {
+    const code = live(text("actions/friday-node/action.yml"));
+    expect(code).toContain(
+      "--retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 600",
+    );
+    expect(code).not.toMatch(/^\s*(sums=\$\()?curl /m);
+    expect(code).toContain(
+      'fetch "https://nodejs.org/dist/latest-v${NODE_MAJOR}.x/SHASUMS256.txt"',
+    );
+    expect(code).toContain('fetch "https://nodejs.org/dist/${ver}/SHASUMS256.txt"');
+    expect(code).toContain('fetch -o "$RUNNER_TEMP/$file" "https://nodejs.org/dist/${ver}/$file"');
+    // The archive is never requested from the moving folder.
+    expect(code).not.toMatch(/latest-v\$\{NODE_MAJOR\}\.x\/\$file/);
+  });
+
+  it("python says once, on every OS, when the newest allowed series is not on the runner", () => {
+    const code = live(text("actions/python/action.yml"));
+    const notice = code.match(/::notice title=Python::/g) ?? [];
+    expect(notice).toHaveLength(1);
+    expect(code).toContain("is not on this runner; using ${found:-none}");
+    const uvEnd = code.indexOf('echo "python $newest is not on this image');
+    expect(code.indexOf("::notice title=Python::")).toBeGreaterThan(uvEnd);
   });
 });

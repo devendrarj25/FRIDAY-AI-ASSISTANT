@@ -1,8 +1,9 @@
 # Checkout this repository without actions/checkout.
 #
-# This repository only allows actions owned by devendrarj25. The workflow
-# calls this file as devendrarj25/FRIDAY-AI-ASSISTANT/.github/actions/checkout
-# so the runner can download it before any checkout step exists.
+# This repository only allows actions owned by devendrarj25. Workflows call
+# this file as $/.github/actions/checkout (GitHub's self-repository form), which
+# runs this repository's own file at the workflow's commit, so the runner can
+# load it before any checkout step exists.
 
 name: Checkout
 description: Fetch this repository with git. No external action.
@@ -17,15 +18,15 @@ inputs:
     required: false
     default: "1"
   fetch-tags:
-    description: Also fetch tags.
+    description: Also fetch tags. Honoured only with fetch-depth 0; a shallow fetch (any other depth) fetches no tags.
     required: false
     default: "false"
   sparse-checkout:
-    description: When set, check out only this path.
+    description: When set, check out only this path. Cone mode (the default) takes space-separated directories. With sparse-checkout-cone-mode false the value is one pattern, for example a single file.
     required: false
     default: ""
   sparse-checkout-cone-mode:
-    description: Use cone-mode sparse checkout. false matches a single file.
+    description: Use cone-mode sparse checkout (directories). false uses one non-cone pattern, which can match a single file.
     required: false
     default: "true"
   submodules:
@@ -77,6 +78,9 @@ runs:
           exit 1
         fi
         auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n\r')
+        # The runner masks the raw token, not this derived value. Register it so
+        # it never prints, whatever git tracing or debug logging is turned on.
+        echo "::add-mask::${auth}"
         # One header only. Writing the same header into the repo config and
         # into GIT_CONFIG makes GitHub answer 400 Duplicate header.
         export GIT_TERMINAL_PROMPT=0
@@ -87,14 +91,14 @@ runs:
         export GIT_CONFIG_VALUE_1=""
         ref="${INPUT_REF:-$GITHUB_SHA}"
         if [ -n "$INPUT_SPARSE" ]; then
-          git config core.sparseCheckout true
-          mkdir -p .git/info
+          # git writes the pattern file in the right format for each mode: cone
+          # mode needs directory entries, non-cone mode takes the pattern as is.
           if [ "$INPUT_CONE" = "false" ]; then
-            git config core.sparseCheckoutCone false
-            printf '%s\n' "$INPUT_SPARSE" > .git/info/sparse-checkout
+            git sparse-checkout set --no-cone -- "$INPUT_SPARSE"
           else
-            git config core.sparseCheckoutCone true
-            printf '%s\n' "$INPUT_SPARSE" > .git/info/sparse-checkout
+            read -r -a sparse_dirs <<<"$INPUT_SPARSE"
+            git sparse-checkout init --cone
+            git sparse-checkout set -- "${sparse_dirs[@]}"
           fi
         fi
         if [ "$INPUT_DEPTH" = "0" ]; then

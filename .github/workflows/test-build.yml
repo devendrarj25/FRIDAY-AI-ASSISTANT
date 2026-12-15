@@ -62,17 +62,13 @@ permissions:
   actions: read
   checks: read
   statuses: read
+  # Reading one pull request: is its head in this repository (the Resolve step refuses a fork's).
+  pull-requests: read
 
 jobs:
   test-build:
     runs-on: windows-latest
     timeout-minutes: 120
-    # The same flow as the CMD build on the owner's PC: setup, then ONE doctor, then the build, sharing one run id
-    # (scripts/run-state.cjs), so each tool and package is resolved from its official source once per run and the build
-    # packs exactly what setup installed. Nothing is cached between runs: <root>/cache/resolved.json (the 6-hour
-    # resolver answers) lives on this fresh runner only, so every run reads the newest release again.
-    env:
-      FRIDAY_RUN_ID: ci-${{ github.run_id }}-${{ github.run_attempt }}
 
     steps:
       - name: Only the owner and the two GitHub bots may run this
@@ -129,6 +125,20 @@ jobs:
               echo "::error::\"$RAW\" is not a Git ref. Enter a branch (main, feature/x), a tag, a full commit SHA, or a pull request as 42 / pr/42."
               exit 1 ;;
           esac
+          # A leading "-" would be read as an option by git, and "pull/<n>/..." is a pull request's own ref written
+          # without its "refs/": a pull request is entered as 42 / pr/42, and only that form gets the fork check below.
+          case "$ref" in
+            -*|pull/*)
+              echo "::error::\"$RAW\" is not a ref this build accepts. Enter a branch (main, feature/x), a tag, a full commit SHA, or a pull request as 42 / pr/42."
+              exit 1 ;;
+          esac
+          # The build action takes the ref as letters, digits and . _ / @ + - only: refuse the rest here, not after
+          # the tests have run for half an hour.
+          case "$ref" in
+            *[!A-Za-z0-9._/@+-]*)
+              echo "::error::ref \"$RAW\" holds a character the build does not accept (allowed: letters, digits . _ / @ + -). Rename the branch or build its commit SHA."
+              exit 1 ;;
+          esac
 
           # What the ref is decides whether the build may be signed: only a branch or a tag of this repository
           # (code its own writers pushed) gets the signing certificate. A pull request of this repository and a
@@ -144,8 +154,6 @@ jobs:
                 kind=branch
               elif git ls-remote --exit-code "$remote" "refs/tags/${ref#refs/tags/}" >/dev/null 2>&1; then
                 kind=tag
-              elif git ls-remote --exit-code "$remote" "$ref" >/dev/null 2>&1; then
-                kind=ref
               elif grep -Eq '^[0-9a-f]{40}$' <<<"$ref"; then
                 kind=sha # checked after the checkout: it must be on a branch or a tag of this repository
               fi ;;
@@ -157,11 +165,20 @@ jobs:
           if [ "$kind" = pull ]; then
             number="${ref#refs/pull/}"
             number="${number%%/*}"
-            cross=$(gh pr view "$number" --repo "$GITHUB_REPOSITORY" --json isCrossRepository --jq '.isCrossRepository' 2>/dev/null || echo unknown)
-            if [ "$cross" != false ]; then
-              echo "::error::pull request #$number comes from another repository (or could not be read): a Test Build runs only code of ${GITHUB_REPOSITORY}. Push the branch here and build that."
-              exit 1
-            fi
+            # REST, not GraphQL: the head repository of the pull request must be this one. A deleted fork has no head
+            # repository, which reads as another repository. Anything but a plain true or false is refused (fail
+            # closed) and gh's own words are shown, so a missing permission is not taken for a fork.
+            cross=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${number}" --jq '.head.repo.full_name == .base.repo.full_name | not' 2>&1) || cross="unreadable: $cross"
+            case "$cross" in
+              false) ;;
+              true)
+                echo "::error::pull request #$number comes from another repository: a Test Build runs only code of ${GITHUB_REPOSITORY}. Push the branch here and build that."
+                exit 1 ;;
+              *)
+                detail=$(printf '%s' "$cross" | head -c 200 | tr '\r\n' '  ')
+                echo "::error::pull request #$number could not be read (${detail}): a Test Build runs only code of ${GITHUB_REPOSITORY}, so it is refused."
+                exit 1 ;;
+            esac
           fi
           signable=false
           case "$kind" in branch|tag) signable=true ;; esac
@@ -216,7 +233,8 @@ jobs:
       - name: Remove the checkout credential before the ref's code runs
         shell: bash
         run: |
-          git config --local --get-regexp '^http\..*\.extraheader$' | cut -d' ' -f1 | while read -r key; do
+          # No header left (the checkout did not persist one) is the wanted state, not a failure: get-regexp exits 1 then.
+          { git config --local --get-regexp '^http\..*\.extraheader$' || true; } | cut -d' ' -f1 | while read -r key; do
             git config --local --unset-all "$key"
           done
           echo "checkout credential removed from .git/config"
@@ -250,9 +268,37 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # As in Release: this commit first, then the pull request head a merge commit leaves as HEAD^2 when it has
+          # the same tree (a build of main right after a merge, or of pr/N, is a merge commit PR Validation never ran on).
           sha=$(git rev-parse HEAD)
-          node scripts/validation-freshness.cjs --sha "$sha" > decision.json
-          node -e "const d=require('./decision.json'); const fs=require('fs'); console.log(d.reason); fs.appendFileSync(process.env.GITHUB_OUTPUT, 'reuse=' + (d.reuse ? 'true' : 'false') + '\n')"
+          here=$(git rev-parse "HEAD^{tree}")
+          parent=""
+          parent_tree=""
+          if git rev-parse --verify --quiet 'HEAD^2' >/dev/null; then
+            parent=$(git rev-parse 'HEAD^2')
+            parent_tree=$(git rev-parse 'HEAD^2^{tree}')
+          fi
+          plan=$(node -e "
+            const { releaseEvidenceCandidates } = require('./scripts/validation-freshness.cjs');
+            process.stdout.write(JSON.stringify(releaseEvidenceCandidates({
+              head: process.argv[1],
+              headTree: process.argv[2],
+              mergeParent: process.argv[3],
+              mergeParentTree: process.argv[4],
+            })));
+          " "$sha" "$here" "$parent" "$parent_tree")
+          reuse=false
+          while IFS= read -r one; do
+            [ -n "$one" ] || continue
+            node scripts/validation-freshness.cjs --sha "$one" > decision.json
+            node -e "console.log(require('./decision.json').reason)"
+            if [ "$(node -e "process.stdout.write(require('./decision.json').reuse === true ? 'true' : 'false')")" = true ]; then
+              reuse=true
+              echo "fresh green PR Validation on $one"
+              break
+            fi
+          done < <(node -e "for (const sha of JSON.parse(process.argv[1]).candidates) console.log(sha)" "$plan")
+          echo "reuse=$reuse" >> "$GITHUB_OUTPUT"
 
       - name: Type check
         if: steps.evidence.outputs.reuse != 'true'
@@ -280,22 +326,30 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         id: testversion
-        # Official versions stay clean (1.3.2, 1.3.3). A test build carries a
-        # real SemVer prerelease of the version it tests: 1.3.2-test.1,
-        # 1.3.2-test.2, 1.3.3-test.1 … The counter comes from the tags and
-        # prereleases that already exist, so it never collides or goes backwards.
+        # Official versions stay clean (1.3.2, 1.3.3). A test build carries a real SemVer prerelease of the version
+        # that comes NEXT, so the Test channel sees it as newer than the installed stable (FRIDAY ranks
+        # 1.3.1 < 1.3.2-test.1 < 1.3.2-test.2 < 1.3.2, and a prerelease of the installed version is below it):
+        #   published 1.3.1, the ref declares 1.3.1  -> 1.3.2-test.1, 1.3.2-test.2 ...  (the next patch)
+        #   published 1.3.1, the ref declares 1.3.2  -> 1.3.2-test.1  (a release is prepared, not yet published)
+        # The counter comes from the tags and prereleases that already exist, so it never collides or goes backwards.
         shell: bash
         run: |
           gh release list --limit 100 --json tagName,isDraft,isPrerelease \
             --jq '.[] | select(.isDraft|not) | select(.isPrerelease|not) | .tagName' > stable-candidates.txt 2>/dev/null || true
           git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$' >> stable-candidates.txt || true
-          bash scripts/ci-git.sh fetch origin main --quiet
-          # Git Bash on windows-latest mangles `git show origin/main:config/...`
-          # (colon + slash). identity --ref uses a POSIX blob path and
-          # MSYS_NO_PATHCONV. package.json npm encoding is never a baseline.
-          node scripts/release-engine.cjs identity --ref origin/main --field releaseVersion >> stable-candidates.txt
-          node scripts/release-engine.cjs identity --field releaseVersion >> stable-candidates.txt
-          base=$(node -e "const e=require('./scripts/release-engine.cjs'); const fs=require('fs'); process.stdout.write(e.stableBaseline(fs.readFileSync('stable-candidates.txt','utf8').split(/\\r?\\n/)))")
+          # The version the ref under test declares (package.json's npm encoding is never a baseline).
+          declared=$(node scripts/release-engine.cjs identity --field releaseVersion)
+          base=$(node -e "
+            const e = require('./scripts/release-engine.cjs');
+            const fs = require('fs');
+            const published = e.stableBaseline(fs.readFileSync('stable-candidates.txt', 'utf8').split(/\\r?\\n/));
+            const declared = e.stableBaseline([process.argv[1]]);
+            let base = '0.0.0';
+            if (published === '0.0.0') base = declared;
+            else if (declared !== '0.0.0' && e.compareVersions(declared, published) > 0) base = declared;
+            else base = e.bumpVersion(published, 'patch');
+            process.stdout.write(base);
+          " "$declared")
           [ "$base" != "0.0.0" ] || { echo "::error::no valid stable version baseline was found."; exit 1; }
           {
             git tag --list "v${base}-test.*"
@@ -305,7 +359,7 @@ jobs:
           version=$(node -e "process.stdout.write(require('./testplan.json').version)")
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
-          echo "test version: $version (official versions stay $base)"
+          echo "test version: $version (the ref declares $declared, official versions stay as published; test base $base)"
 
       - name: Choose package targets
         id: package
@@ -344,6 +398,13 @@ jobs:
         uses: ./.github/actions/friday-build
         env:
           EXPECTED_PUBLISHER: ${{ vars.WINDOWS_SIGNING_PUBLISHER }}
+          # The same flow as the CMD build on the owner's PC: setup, then ONE doctor, then the build, sharing one run id
+          # (scripts/run-state.cjs), so each tool and package is resolved from its official source once per run and the
+          # build packs exactly what setup installed. Nothing is cached between runs: <root>/cache/resolved.json (the
+          # 6-hour resolver answers) lives on this fresh runner only, so every run reads the newest release again. It is
+          # set on this step only: a job-level id would reach "Run tests", where a valid id makes the per-run resolver
+          # records read as already answered and fails the suite.
+          FRIDAY_RUN_ID: ci-${{ github.run_id }}-${{ github.run_attempt }}
           # As in PR Validation: the model prefetch and the update check are the
           # owner's own-PC extras, so a hosted run keeps them off.
           FRIDAY_PREFETCH: "0"
@@ -363,7 +424,7 @@ jobs:
       # The action explains its own failure; this one covers a failure before it
       # ran (the tests), so the gate summary is written once.
       - name: Explain a failed build
-        if: ${{ failure() && steps.build.outcome != 'failure' }}
+        if: ${{ failure() && steps.build.outcome != 'failure' && steps.testversion.outcome != 'success' }}
         shell: bash
         run: |
           node scripts/vitest-failure-summary.cjs test-results/vitest.json --pipeline release/build-report.json || true
@@ -487,7 +548,8 @@ jobs:
           while read -r tag; do
             [ -n "$tag" ] || continue
             [ "$tag" = "$TEST_TAG" ] && continue
-            gh release delete "$tag" --yes --cleanup-tag
+            # One failed delete (an immutable release keeps its tag, a transient API error) must not stop the older ones.
+            gh release delete "$tag" --yes --cleanup-tag || echo "::warning::could not delete $tag; the next run trims it."
           done < old-tests.txt
 
       - name: Keep the build as an owner-only draft (not published)
@@ -536,32 +598,13 @@ jobs:
           state=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\") | .draft")
           [ "$state" = true ] || { echo "::error::$tag is not a draft after the upload - check the Releases page."; exit 1; }
 
-      - name: Name the portable test EXE after its branch and commit
-        # Artifact-only naming for a build that was not published: the next test
-        # build simply replaces this file. Skipped when the run published a
-        # prerelease, whose assets must keep their canonical version names.
-        if: ${{ !inputs.publish }}
-        shell: bash
-        env:
-          RAW_REF: ${{ inputs.ref || github.ref_name }}
-        run: |
-          short="$(git rev-parse --short=7 HEAD)"
-          slug="$(printf '%s' "$RAW_REF" | tr '/ ' '--' | tr -cd '[:alnum:]._-')"
-          for f in release/FRIDAY-Portable-*.exe; do
-            [ -e "$f" ] || continue
-            mv "$f" "release/FRIDAY-Test-${slug}-${short}.exe"
-          done
-          ls -l release/*.exe || true
-
       - name: List the test build files (no Actions artifact is available, never a stable release)
         shell: bash
         env:
-          RUN_NUMBER: ${{ github.run_number }}
           PUBLISHED: ${{ inputs.publish }}
           DRAFT_URL: ${{ steps.draft.outputs.draft_url }}
         run: |
           set -euo pipefail
-          echo "artifact friday-test-build-$RUN_NUMBER"
           if [ "$PUBLISHED" != 'true' ]; then
             if [ -n "$DRAFT_URL" ]; then
               echo "### Not published: kept as an owner-only draft prerelease (never public, no tag): $DRAFT_URL" >> "$GITHUB_STEP_SUMMARY"
@@ -572,6 +615,6 @@ jobs:
           ls -l release/*.exe release/*.yml release/friday-update.json 2>/dev/null || true
           if [ -n "$DRAFT_URL" ]; then
             echo "draft prerelease (owner only): $DRAFT_URL"
-          else
+          elif [ "$PUBLISHED" != 'true' ]; then
             echo "::warning title=test artifact::The Actions artifact action is not allowed in this repository. A published test build still uploads its EXE to the TEST prerelease."
           fi
