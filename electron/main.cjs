@@ -7437,7 +7437,7 @@ ipcMain.handle("voice:repair-cancel", () => require("./voice-repair.cjs").cancel
 
 // What this PC can carry for speech (profile, speech size, resident cap), from Electron's own GPU answer plus Node's
 // memory reading, and the Doctor repair that puts a previous verified voice model revision back.
-ipcMain.handle("voice:budget", async () => {
+async function readVoiceBudget() {
   const weights = require("./voice-weights.cjs");
   let gpuInfo = null;
   try {
@@ -7462,7 +7462,8 @@ ipcMain.handle("voice:budget", async () => {
   });
   neuralVoice.setIdleUnloadMs(budget.idleUnloadMs);
   return { ok: true, ...budget };
-});
+}
+ipcMain.handle("voice:budget", () => readVoiceBudget());
 ipcMain.handle("voice:restore", (_e, id) => {
   if (typeof id !== "string" || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(id)) {
     return { ok: false, revision: "", error: "unknown voice model id" };
@@ -15722,6 +15723,18 @@ app
           // Auto mode ticks the one policy in src/lib/friday/voice-heal.ts.
           // This task does not start a second timer.
           return { armed: true, policy: "voice-heal" };
+        },
+      });
+      startupTasks.register({
+        id: "voice-plan",
+        phase: "idle",
+        timeoutMs: 20000,
+        readiness: false,
+        async run() {
+          // The plan of this PC reaches the speech worker at start, not only when Settings or Voice Diagnostics is opened:
+          // Auto listens with the size the plan chose (voice-install bootModel).
+          const budget = await readVoiceBudget();
+          return { armed: true, sttSize: budget.sttSize, device: budget.sttDevice };
         },
       });
       startupTasks.register({

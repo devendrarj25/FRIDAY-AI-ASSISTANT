@@ -357,6 +357,9 @@ function rememberSpeechPlan(profile, card) {
   const total = Number(card?.cardVramGb);
   speechPlan = {
     cuda: device === "cuda",
+    ...(typeof profile?.sttSize === "string" && MODELS.includes(profile.sttSize)
+      ? { size: profile.sttSize }
+      : {}),
     ...(total >= 0 ? { cardVramGb: Math.round(total * 10) / 10 } : {}),
     ...(Number(card?.computeCap) > 0 ? { computeCap: Number(card.computeCap) } : {}),
   };
@@ -878,6 +881,9 @@ function cachedSizes() {
   return {
     baseCached: have.includes("base"),
     smallCached: have.includes("small"),
+    // The plan of this PC (once main has read the budget) and the sizes on disk: Auto listens with the largest installed
+    // size that does not pass the plan (voice-install bootModel).
+    ...(speechPlan?.size ? { planned: speechPlan.size, installed: have } : {}),
     ramGb: Math.round((os.totalmem() / 1024 ** 3) * 10) / 10,
     language: listeningPref,
   };

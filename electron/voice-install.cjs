@@ -205,6 +205,34 @@ function bootModel(input) {
       reason: "the first load was slow, so listening starts on a smaller model",
     };
   }
+  // The plan of this PC (voice-weights budgetFor: large-v3-turbo on a verified CUDA card, small on the CPU, base on a weak one)
+  // decides the size: the largest installed size that does not pass the plan, never a download of its own while one is
+  // installed, and the planned size itself the moment it is on disk.
+  const planned = String(input?.planned || "");
+  if (known.has(planned) && Array.isArray(input?.installed)) {
+    const order = MODEL_ORDER.slice().reverse(); // smallest to largest
+    const at = order.indexOf(planned);
+    const fits = order.filter(
+      (size) => order.indexOf(size) <= at && input.installed.includes(size),
+    );
+    if (fits.length) {
+      const best = fits[fits.length - 1];
+      return {
+        model: best,
+        upgrade: best === planned ? null : planned,
+        reason:
+          best === planned
+            ? `${planned} is the size this PC is planned for, and it is on disk`
+            : `${best} is on disk and fits this PC; ${planned} is its planned size`,
+      };
+    }
+    // Nothing that fits is on disk: listening starts on the quick size and the planned one follows.
+    return {
+      model: at > order.indexOf("base") ? "base" : planned,
+      upgrade: at > order.indexOf("base") ? planned : null,
+      reason: `${planned} is the planned size and is not on disk yet, so listening starts on a quick size`,
+    };
+  }
   const hardware = hardwareSize(input);
   if (hardware) return hardware;
   if (input?.baseCached && !input?.smallCached) {
