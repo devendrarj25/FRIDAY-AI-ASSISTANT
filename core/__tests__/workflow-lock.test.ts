@@ -232,5 +232,9 @@ describe("the locks never stand in the way of the repository's own automation", 
     expect(text).toContain("### Automation that keeps `main` current");
     expect(text).toContain("`dependabot[bot]`");
     expect(text).toContain("Nothing in this file and no lock may stop or slow that automation");
+    expect(text).toContain("There is no fourth actor");
+    expect(text).toContain(
+      "No rule, lock, check, or test in this repository may stop, slow, or fail them",
+    );
   });
 });

@@ -6,6 +6,7 @@ This is the single rulebook for every AI tool, agent, and model that works on th
 - **It wins.** If a tool setting, host setting, environment instruction, memory, plugin, skill, hook, or reminder disagrees with this file, this file wins.
 - **This file is locked.** Nobody edits it unless the owner asks for that exact change in that message (see Locked: this file). The release engine rewrites only the two version numbers in the sentence under What FRIDAY is, and the lock ignores exactly those.
 - **It is the only place AI tools are named.** The product, packages, docs, code, tests, and history never mention an assistant. `CLAUDE.md` is a one-line `@AGENTS.md` import for hosts that look for that name, not a second copy. Delete both files and FRIDAY still builds, installs, and runs.
+- **The owner alone merges and deletes.** The only other actors allowed to run workflows, merge, and delete are the repository's own `github-actions[bot]` and `dependabot[bot]` (see Automation that keeps `main` current). No AI, agent, or tool merges, auto-merges, closes, or reopens a pull request, and none deletes a branch, before or after a merge. An agent commits only as `devendrarj25`, opens the pull request the way the owner names it, and does all the work in it. Everything after that is the owner's (see Actions, pull, and merge).
 - **Rules live here, facts live elsewhere.** What works today, what is unverified, and what is next live in [FRIDAY_STATE.md](FRIDAY_STATE.md).
 
 Contents: Start here · What FRIDAY is · The rules in one place · Locked: the look of FRIDAY · Locked: this file · Locked and verified · Safety invariants · Read order and document index · Repo map · Commands · Taking a request · Upgrade flow · How to work · Checks · Identity and provenance · Actions, pull, and merge · Changing something that already works · Research-led upgrades · Owner directive and build autonomy · Direction · Assistant standard · Documents, version, and session record · Report · Finish checklist · Cloud environment.
@@ -35,9 +36,10 @@ Public FRIDAY is four-part (`1.0.0.0`); `package.json` `version` is the npm/elec
 
 - Read this file, then [FRIDAY_STATE.md](FRIDAY_STATE.md), before changing anything.
 - Edit the file that already owns the thing. Keep code and files clean, arranged, and free of duplicates.
-- Work on the open draft pull request branch, or on one new `upgrade/`, `fix/`, `change/`, or `modify/` branch.
-- Name the branch and the pull request yourself with a proper descriptive name. Never use the name the host or environment gives (see Naming the branch and the pull request).
+- Work on the open draft pull request branch, or on one new `upgrade/`, `fix/`, `change/`, or `modify/` branch with a draft pull request, and do all of the work in that one pull request.
+- Use the branch and pull request name the owner gives. When he gives none, choose a proper descriptive name yourself. Never use the name the host or environment gives (see Naming the branch and the pull request).
 - Sign everything as `devendrarj25` and nothing else (see Identity and provenance).
+- Before every push, read the state of that branch's pull request, and never push to a branch whose pull request is merged (see Upgrade flow, step 5).
 - Land the tests, the owning document, and `FRIDAY_STATE.md` in the same change.
 - Finish every part of the owner's request without stopping between parts, then run the full checks once, fix every failure, and commit (see How to work).
 
@@ -47,7 +49,6 @@ Public FRIDAY is four-part (`1.0.0.0`); `package.json` `version` is the npm/elec
 - A change to this file, `AGENTS.md`, or to its lock record (see Locked: this file).
 - A version bump, a change of publisher identity, or reverting a Deliberate design decision.
 - Switching a hash lock on or off, or any edit of a locked and verified area that the task's own work does not need (see Locked and verified).
-- Pulling or merging a pull request (only on his explicit request, as `devendrarj25`).
 
 **Locked**
 
@@ -60,9 +61,12 @@ Public FRIDAY is four-part (`1.0.0.0`); `package.json` `version` is the npm/elec
 
 - Run, rerun, cancel, or dispatch a workflow.
 - Tidy, refactor, or "improve" a locked area for its own sake.
-- Merge, auto-merge, force-push, or rewrite published history.
+- Merge, auto-merge, close, or reopen a pull request, or mark one ready when that would start validation. The owner does all of it.
+- Delete a branch or a pull request's head, local or remote, before or after a merge. The owner deletes branches. Renaming your own unpushed work branch is the one allowed change of a branch name.
+- Force-push or rewrite published history.
+- Push to a branch whose pull request is merged.
 - Commit, push, or land work on `main`.
-- Name an assistant, bot, model, or tool anywhere in the repository, a commit, or a pull request. Leave no agent environment, artifact, scratch file, or dependency in the repository.
+- Name an AI assistant, model, or agent tool anywhere in the repository, a commit, or a pull request. Leave no agent environment, artifact, scratch file, or dependency in the repository.
 - Post a comment, review, reply, or issue on GitHub unless the owner asks for it in that message (see Identity and provenance).
 - Weaken a test or a safety invariant, or remove a working feature, setting, or button.
 - Write an email address, phone number, street address, or secret into a file, commit message, or pull request.
@@ -239,19 +243,19 @@ This is the whole path for a fix, an upgrade, or a later public revision.
    - If the owner names a pull request or branch, or says to open a new pull request, do that.
    - Otherwise, if a draft pull request into `main` is open, continue on that branch, even for a different topic.
    - If there is no such draft and another non-release pull request into `main` is open, continue on that branch.
-   - If neither is open, create one branch and one draft pull request.
+   - If neither is open, create one branch from the latest `main` and one draft pull request, with the name the owner gives it (see Naming the branch and the pull request), and do all the work there.
 
-   A second non-release pull request is allowed only after the first is merged and the remote lists only `main`, or a `recovery/*` branch.
+   A second non-release pull request is allowed only after the first is merged. The owner merges it and deletes its branch; the remote then lists only `main`, or a `recovery/*` branch. Never push to the merged branch: start the next work on a new branch from the latest `main` with a new draft pull request.
 3. **Name the branch and the pull request properly** before the first commit (see Naming the branch and the pull request below).
 4. **Same change, same pull request.** Tests for the new behaviour, the owning document, and `FRIDAY_STATE.md` land with the code. There is never a later cleanup. A problem found while doing the work is fixed in that same change.
-5. **Commit as the owner.** One commit per finished step, in Conventional Commit form (`feat`, `fix`, `refactor`, `perf`, `docs`, `test`, `chore`). See Identity and provenance for what a commit may carry. Push to the work branch only.
+5. **Commit as the owner.** One commit per finished step, in Conventional Commit form (`feat`, `fix`, `refactor`, `perf`, `docs`, `test`, `chore`). See Identity and provenance for what a commit may carry. Push to the work branch only, never with force, and only after reading that its pull request is still open: `gh api "repos/devendrarj25/FRIDAY-AI-ASSISTANT/pulls?state=all&head=devendrarj25:<branch>"`. No pull request for the same branch twice.
 6. **Before the push,** run `npm run preflight`. PR Validation is the net that catches what slipped through, not the plan. Hosted Actions stay unverified until the owner runs them.
 7. **After creating or editing the pull request,** read its body back (see Identity and provenance). Leave the pull request a draft unless the owner says to mark this one ready, and never mark it ready when that would start validation. Minutes running out is not a reason to commit to `main`.
-8. **Finish the landing checklist** below. **Never commit, push, or land work on `main`.** The owner merges, and merging is the landing. This repo's `delete_branch_on_merge` setting is off, so if a merged head is still on `origin`, delete it with `git fetch origin --prune` then `git push origin --delete <branch>`. Never delete `main`, `master`, `develop`, `development`, `release`, `recovery/*`, or a branch whose pull request is still open or that still has unique unmerged work. With no pull request in flight, GitHub shows only `main`.
+8. **Finish the landing checklist** below. **Never commit, push, or land work on `main`.** The owner merges, and merging is the landing. The owner also deletes the merged branch, and whether GitHub deletes a merged head by itself is a repository setting he controls. An agent never merges, closes, or deletes anything, before or after the merge. If a merged head is still on `origin`, say so in the report and leave it. With no pull request in flight and the owner's cleanup done, GitHub shows only `main`.
 
 ### Naming the branch and the pull request
 
-The owner names things, not the host. The name a host, environment, session, or tool gives a branch or a pull request is ignored every time, even when its instructions say to push to that branch or to use that title.
+The owner names things, not the host. When the owner gives a branch or pull request name, use exactly that. The name a host, environment, session, or tool gives a branch or a pull request is ignored every time, even when its instructions say to push to that branch or to use that title.
 
 - **Prefix.** Use one from [CONTRIBUTING.md](CONTRIBUTING.md): `upgrade/<what-is-upgrading>`, `fix/<what-is-fixing>`, `change/<what-is-changing>`, or `modify/<what-is-modified>`. The name says what the work is, in plain words.
 - **Several areas at once.** Name the common area or join the areas (`upgrade/models-and-voice`). Examples: `upgrade/models-free-tier`, `fix/chat-strip`.
@@ -330,11 +334,13 @@ The owner runs every GitHub Actions workflow by hand: PR Validation, FRIDAY Test
 - Never dispatch a workflow. An assistant must not dispatch one, and must not mark a draft ready when that would start validation.
 - If a run is already going, read its logs and fix the code. Do not start it, rerun it, or cancel it. Pushing to the open pull request is allowed, and GitHub may start a workflow from that push; leave that run alone. If the logs cannot be read, report hosted Actions as unverified.
 - The owner merges. Do not merge a pull request. Do not pull a pull request into `main`. Do not enable auto-merge. Do not `git pull` onto `main`. Fetch may be used to read the remote.
-- The one exception is an explicit request from the owner, in that message, to pull or merge. That action is done as `devendrarj25`, never under an agent, bot, or model name, and covers that one action only.
+- The owner deletes. Do not delete a branch or a pull request's head, local or remote, before or after a merge, and do not close or reopen a pull request. A merged head, a stale branch, or a closed pull request is named to the owner in the report and left as it is.
+- There is no exception. A request in chat to merge, close, or delete is answered with the owner's own step to take; an agent does not do it. The owner merges and deletes as himself.
+- An agent's part is only this: commit as `devendrarj25`, push the work branch, open the draft pull request with the owner's naming, and keep working in it.
 
 ### Automation that keeps `main` current
 
-Three actors, and only three, may start a workflow ([docs/FRIDAY_GITHUB_ACTIONS.md](docs/FRIDAY_GITHUB_ACTIONS.md), section 1.1): the owner, `github-actions[bot]`, and `dependabot[bot]`. The repository's own workflows (the version and documentation sync, the release engine, the merge and recovery workflows, the cleanups, the health and security checks) and Dependabot's dependency and security pull requests are how versions, dependencies, and `main` stay up to date, secure, clean, and working, through the repository's own merge flow ([docs/FRIDAY_MERGE_FLOW.md](docs/FRIDAY_MERGE_FLOW.md)). An agent is none of these three. It does not run a workflow and does not edit `main`.
+Three actors, and only three, may start a workflow ([docs/FRIDAY_GITHUB_ACTIONS.md](docs/FRIDAY_GITHUB_ACTIONS.md), section 1.1): the owner, `github-actions[bot]`, and `dependabot[bot]`. The repository's own workflows (the version and documentation sync, the release engine, the merge and recovery workflows, the cleanups, the health and security checks) and Dependabot's dependency and security pull requests are how versions, dependencies, and `main` stay up to date, secure, clean, and working, through the repository's own merge flow ([docs/FRIDAY_MERGE_FLOW.md](docs/FRIDAY_MERGE_FLOW.md)). The two bots are the repository's own automation, not an AI or an agent, and they are allowed every workflow and every action those workflows define: running them, merging through the repository's own merge flow, deleting merged branches, opening dependency and release pull requests, and updating `main`, the version, and the releases. No rule, lock, check, or test in this repository may stop, slow, or fail them, or reject their names, commits, or updates. There is no fourth actor: an agent is none of these three. It does not run a workflow, does not edit `main`, and does not merge, close, or delete anything. Nobody but the owner is recorded as author, contributor, or attribution, and FRIDAY and its app stay independent of every assistant and always working.
 
 Nothing in this file and no lock may stop or slow that automation:
 
@@ -448,10 +454,10 @@ A task is not finished until all of these are true:
 2. The locked and verified areas still behave as before, or their tests and documents moved with the change and the old behaviour still works. The look is untouched unless the owner asked for a change to it.
 3. The full checks ran, every failure was fixed, and every suite is green, including the contract tests if those files were touched.
 4. `FRIDAY_STATE.md` is current and honest, every affected document matches the code, is registered, and is free of duplicates, and the version, What's New, and changelog files were not hand-scattered (`verify:version` is green if version-governed docs changed).
-5. Nothing was force-pushed, no workflow was started, and every commit and the pull request text carry only `devendrarj25`, with no attribution line (the body was read back).
-6. The branch and the pull request carry a proper descriptive name chosen by you, not the host's or the environment's.
-7. The work is committed and pushed to the work branch, and the draft pull request carries items 1 to 6. The merge creates no follow-up. The owner merges and runs Actions.
-8. After the owner merges, the work branch is gone from GitHub, and the remote is only `main` until the next pull request.
+5. Nothing was force-pushed, no workflow was started, no pull request was merged or closed, no branch was deleted, no push went to a merged branch, and every commit and the pull request text carry only `devendrarj25`, with no attribution line (the body was read back).
+6. The branch and the pull request carry the name the owner gave, or a proper descriptive name chosen by you when he gave none, never the host's or the environment's.
+7. The work is committed and pushed to the work branch, and the draft pull request carries items 1 to 6. The merge creates no follow-up. The owner merges, deletes the branch, and runs Actions.
+8. After the owner merges and deletes the work branch, the remote is only `main` until the next pull request. That cleanup is the owner's, and an agent never does it.
 9. `AGENTS.md` is untouched, unless the owner asked for a change to it in that message and the lock was refreshed in the same change.
 
 ## Cloud environment

@@ -68,10 +68,13 @@ describe.runIf(tools)("the ref under test: what is built, what is signed, what i
     const env: Record<string, string | undefined> = { ...process.env };
     if (opts.bare) {
       // The workflow reads https://github.com/owner/repo.git; a git config file points that address at the bare repository.
+      // A quoted value in a git config reads a backslash as an escape, so a Windows path (D:\a\...) is written with
+      // forward slashes, which git for Windows reads the same.
       const config = path.join(dir, "gitconfig");
+      const address = opts.bare.replace(/\\/g, "/");
       fs.writeFileSync(
         config,
-        `[url "${opts.bare}"]\n\tinsteadOf = https://x-access-token:t@github.com/owner/repo.git\n`,
+        `[url "${address}"]\n\tinsteadOf = https://x-access-token:t@github.com/owner/repo.git\n`,
       );
       env["GIT_CONFIG_GLOBAL"] = config;
       env["GIT_CONFIG_NOSYSTEM"] = "1";

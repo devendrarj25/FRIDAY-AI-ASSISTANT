@@ -24,10 +24,12 @@ Never edit `main`. Work stays on one non-release pull request into `main`.
    request, continue there. A different topic still goes in that draft.
 2. If there is no such draft, and another pull request into `main` is open,
    and it is not a release pull request, continue there.
-3. If neither is open, create one branch and one draft pull request.
+3. If neither is open, create one branch and one draft pull request, with the name
+   the owner gives it.
 
-A second non-release pull request is allowed only after the first is merged and
-the remote lists only `main` (or a `recovery/*` branch). Dependency-bot pull
+A second non-release pull request is allowed only after the first is merged. The
+owner merges it and deletes its branch (the remote then lists only `main`, or a
+`recovery/*` branch); never push to a merged branch. Dependency-bot pull
 requests and release pull requests (`release/v…`) do not count as the open pull
 request and take no other work. A release pull request is created by `release.yml`
 only. The full rule is [AGENTS.md](AGENTS.md) → Upgrade flow.
@@ -62,7 +64,8 @@ actor does on the path into `main` is in [docs/FRIDAY_MERGE_FLOW.md](docs/FRIDAY
 
 A contributor, by hand or with a tool, works on the one open branch, opens or updates
 the draft pull request, and stops. Nobody except the owner runs, reruns, cancels or
-dispatches a workflow, merges, or pulls a pull request into `main`. A run that is
+dispatches a workflow, merges, closes or deletes a pull request or a branch (before
+or after a merge), or pulls a pull request into `main`. A run that is
 already going may be watched, and the code fixed from its log. Pushing to the open pull
 request is allowed, and GitHub may start a workflow from that push; leave that run
 alone. Do not mark a draft ready unless the owner says to do that for this pull

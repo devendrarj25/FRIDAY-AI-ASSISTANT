@@ -10,7 +10,7 @@ _FRIDAY - AI ASSISTANT. A Private, Autonomous and Self Learning OS Based on Loca
 
 ## Who does what
 
-- **The owner clicks.** Every GitHub Actions run, including FRIDAY Release and FRIDAY Test Build, is started by hand in the Actions tab by the owner (`devendrarj25`). Nobody else runs, reruns, cancels or dispatches a workflow, merges, or edits `main` ([AGENTS.md](AGENTS.md) → Actions, pull, and merge).
+- **The owner clicks.** Every GitHub Actions run, including FRIDAY Release and FRIDAY Test Build, is started by hand in the Actions tab by the owner (`devendrarj25`). Nobody else runs, reruns, cancels or dispatches a workflow, merges, deletes a branch, or edits `main` ([AGENTS.md](AGENTS.md) → Actions, pull, and merge).
 - **Who may start a workflow.** Only the owner, `github-actions[bot]` and `dependabot[bot]`; see [docs/FRIDAY_GITHUB_ACTIONS.md](docs/FRIDAY_GITHUB_ACTIONS.md), section 1.1.
 - **The release engine writes the number.** `scripts/release-engine.cjs` rewrites the version, the notes and the governed pages inside the run. Nobody edits `config/friday-version.json`, `CHANGELOG.md` or `releases/notes` by hand for a release ([VERSIONING.md](VERSIONING.md)).
 - **A release never trips a hash lock.** The release engine rewrites no locked file, except the two version numbers in `AGENTS.md` that its lock ignores ([AGENTS.md](AGENTS.md) → Locked and verified and Automation that keeps `main` current).
