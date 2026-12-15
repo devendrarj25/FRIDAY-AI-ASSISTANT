@@ -191,6 +191,34 @@ async function resolveHead({ repo, branch, hosts = {}, fetchImpl = globalThis.fe
   return out;
 }
 
+/**
+ * What this folder looks like against the archive it was last updated to (the baseline): source files that are gone, and
+ * source files that were edited. Read-only. The owner's data folders, protected files and the lockfiles setup rewrites on
+ * this PC are not compared. The hashing yields now and then so the spinner and the update lock keep ticking.
+ */
+async function folderDrift({ root, baseline, ui, ctl, sourceUpdate }) {
+  const missing = [];
+  const edited = [];
+  let seen = 0;
+  for (const [rel, expected] of Object.entries(baseline?.files || {})) {
+    if (ui && ++seen % 400 === 0) {
+      ctl.lock?.touch();
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    if (sourceUpdate.isProtectedLocal(rel) || isMachineLock(rel) || isOwnerPath(rel)) continue;
+    const file = path.join(root, ...rel.split("/"));
+    let now = "";
+    try {
+      now = sha256(file);
+    } catch {
+      if (!fs.existsSync(file)) missing.push(rel);
+      continue;
+    }
+    if (now !== expected) edited.push(rel);
+  }
+  return { missing, edited };
+}
+
 /** The seconds GitHub asks to wait (Retry-After, at most an hour), or 0. */
 function waitSeconds(res) {
   const raw = Number(res?.headers?.get?.("retry-after"));
@@ -910,20 +938,35 @@ async function run(h) {
     step(2, `Downloading ${branch} from GitHub`);
     const head = await resolveHead({ repo, branch, hosts, fetchImpl });
     upstreamHead = head.sha;
-    if (
-      head.sha &&
-      head.sha === record.sourceCommit &&
-      baseline &&
-      !options.force &&
-      !options.zip
-    ) {
+    // The newest commit is asked from GitHub on every run (API, then the web twin). "Up to date" is said only when the commit
+    // is the one this folder was updated to AND no source file of that archive is missing on disk: a deleted file is fetched again.
+    const sameCommit = Boolean(
+      head.sha && head.sha === record.sourceCommit && baseline && !options.force && !options.zip,
+    );
+    const drift = sameCommit ? await folderDrift({ root, baseline, ui, ctl, sourceUpdate }) : null;
+    if (sameCommit && drift.missing.length) {
+      rows.push({
+        state: "NOTICE",
+        what: "sources",
+        detail: `${drift.missing.length} source file(s) of ${head.sha.slice(0, 12)} are missing here (${drift.missing.slice(0, 3).join(", ")}${drift.missing.length > 3 ? ", ..." : ""}); they are downloaded again`,
+      });
+    }
+    if (sameCommit && !drift.missing.length) {
       rows.push({
         state: "KEPT",
         what: "sources",
-        detail: `already on the newest ${branch} (${head.sha.slice(0, 12)})`,
+        detail: `already on the newest ${branch} (${head.sha.slice(0, 12)}), checked against GitHub just now`,
       });
+      if (drift.edited.length) {
+        rows.push({
+          state: "NOTICE",
+          what: "your edits",
+          detail: `${drift.edited.length} file(s) differ from ${branch} and stay as they are: ${drift.edited.slice(0, 3).join(", ")}${drift.edited.length > 3 ? ", ..." : ""}`,
+        });
+      }
       info.upToDate = true;
       if (options.build) {
+        deps.ui?.done?.();
         out("Starting the build (npm run build:win).");
         const tail = [];
         const code = await deps.runNpm(
@@ -933,7 +976,7 @@ async function run(h) {
             tail.push(String(line).slice(0, 300));
             if (tail.length > 40) tail.shift();
           },
-          { isCancelled: options.isCancelled },
+          { isCancelled: options.isCancelled, inherit: E.buildInCmd(options) },
         );
         info.built = code === 0;
         info.buildCode = code;

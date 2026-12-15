@@ -301,6 +301,63 @@ function captureOutput(cmd, args = [], extra = {}) {
   });
 }
 
+/**
+ * The async twin of spawnCaptured: resolves `{ status, stdout, stderr }` (status null after a timeout or a launch error) and
+ * never blocks the event loop, so a spinner keeps turning and an update lock keeps its heartbeat while npm works.
+ */
+function spawnAsync(cmd, args = [], extra = {}) {
+  const timeout = Number(extra.timeout) || 0;
+  const rest = { ...extra };
+  delete rest.timeout;
+  delete rest.encoding;
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawnChild(cmd, args, {
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+        ...rest,
+      });
+    } catch (error) {
+      resolve({
+        status: null,
+        stdout: "",
+        stderr: String((error && error.message) || error),
+        error,
+      });
+      return;
+    }
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    let timer = null;
+    const finish = (status, error) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve({ status, stdout, stderr, ...(error ? { error } : {}) });
+    };
+    if (timeout > 0) {
+      timer = setTimeout(() => {
+        try {
+          child.kill();
+        } catch {
+          /* already gone */
+        }
+        finish(null, new Error("timed out"));
+      }, timeout);
+    }
+    child.stdout?.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr?.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    child.on("error", (error) => finish(null, error));
+    child.on("close", (code) => finish(code ?? null));
+  });
+}
+
 function npmCliJs() {
   const candidates = [
     process.env.npm_execpath,
@@ -328,6 +385,7 @@ module.exports = {
   viteBuildPlan,
   spawnViteBuild,
   spawnCaptured,
+  spawnAsync,
   spawnNpm,
   spawnDirect,
   spawnChild,

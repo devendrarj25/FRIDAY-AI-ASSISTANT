@@ -336,6 +336,38 @@ describe("update:root on a folder with no .git, from GitHub", () => {
     expect(archives()).toBe(once + 1);
   });
 
+  it("asks GitHub every run, and 'current' also needs the source files to be on disk", async () => {
+    const flat = (text: string) => text.replace(/\n\s+/g, " ");
+    const root = newRoot();
+    expect((await run(root)).code).toBe(0);
+    const archives = () => gh.seen.filter((s) => s.url.includes("/archive/")).length;
+    const heads = () => gh.seen.filter((s) => /\/commits\//.test(s.url)).length;
+    const once = archives();
+    const asked = heads();
+    // An edited source file is kept and said; nothing is downloaded.
+    write(root, "src/app.txt", "edited by hand\n");
+    lines.length = 0;
+    const edited = await run(root);
+    expect(heads()).toBeGreaterThan(asked);
+    expect(archives()).toBe(once);
+    expect(flat(edited.text)).toMatch(/already on the newest.*checked against GitHub just now/);
+    expect(flat(edited.text)).toMatch(
+      /1 file\(s\) differ from main and stay as they are: src\/app\.txt/,
+    );
+    expect(read(root, "src/app.txt")).toBe("edited by hand\n");
+    // A deleted source file is not "current": the archive is fetched again and the file comes back.
+    fs.rmSync(path.join(root, "electron", "main.cjs"));
+    lines.length = 0;
+    const gone = await run(root);
+    expect(gone.code).toBe(0);
+    expect(archives()).toBe(once + 1);
+    expect(flat(gone.text)).toMatch(
+      /source file\(s\) of .* are missing here \(electron\/main\.cjs\)/,
+    );
+    expect(exists(root, "electron/main.cjs")).toBe(true);
+    expect(read(root, "src/app.txt")).toBe("edited by hand\n");
+  });
+
   it("--check says what GitHub holds and changes nothing", async () => {
     const root = newRoot();
     write(root, "memory/a.txt", "a");
