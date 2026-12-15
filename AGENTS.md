@@ -277,7 +277,7 @@ The owner runs every GitHub Actions workflow: PR Validation, FRIDAY Test Build, 
 
 ## What must keep working
 
-**Never break what works.** The owner verified on the Windows PC: GitHub Actions, the official publish path (FRIDAY Release), the local CMD EXE build (`scripts\build-windows.cmd`), install, uninstall, reinstall, update, boot, and the app opening. After any change:
+**Never break what works.** The owner verified on the Windows PC: GitHub Actions, the official publish path (FRIDAY Release), the local CMD EXE build (`scripts\build-windows.cmd`), install, uninstall (keep data, and erase all data), reinstall, update, boot, and the app opening. After any change:
 
 - The CMD build, NSIS installer, portable EXE, install, uninstall, reinstall, and in-app update and rollback keep working. A change to them keeps their behaviour or moves its tests and documents in the same change.
 - The workflows in [docs/FRIDAY_GITHUB_ACTIONS.md](docs/FRIDAY_GITHUB_ACTIONS.md) keep their triggers, permissions, and guarantees unless that change is the point of the work and its tests and document move with it.
@@ -300,11 +300,11 @@ Everything outside the look may be changed when the work needs it. Change it wit
 
 The contract tests, in default `npm test`: `core/__tests__/project-independence.test.ts`, `core/__tests__/ui-live-honesty.test.ts`, `core/__tests__/navigation-registry.test.ts`, `core/__tests__/safe-update.test.ts`, `core/__tests__/github-release-installer.test.ts`, `core/__tests__/clean-install-contract.test.ts`.
 
-**Hash locks are off.** `config/workflow-lock.json` and `config/cmd-chain-lock.json` can record the SHA-256 of the workflow files and of the CMD chain. Both are switched off (`"enforced": false`), so editing those files does not fail a test. The lock on this file (`config/agents-lock.json`) is a separate record and is always on. The owner switches them on again when he wants those areas frozen: set `enforced` to true and refresh with `node scripts/workflow-lock.cjs --write` (workflows) or `node scripts/workflow-lock.cjs --cmd-chain --write` (CMD chain). Do not switch them on yourself.
+**Hash locks.** `config/cmd-chain-lock.json` (the CMD chain below) and `config/update-flow-lock.json` (`update:root` and `update:app`) are on (`"enforced": true`): each records the SHA-256 of its files, so editing a listed file fails `npm test` until the same change refreshes the record after a deliberate, needed change (`node scripts/workflow-lock.cjs --cmd-chain --write`, or `--update-flow --write`). `config/workflow-lock.json` (the workflow files) stays off (`"enforced": false`). The lock on this file (`config/agents-lock.json`) is a separate record and is always on. Switching a lock on or off is the owner's decision; an agent never switches one, and never refreshes one to make an unexplained failure pass.
 
 ### The Windows CMD chain (setup, doctor, build)
 
-`npm run setup`, `npm run doctor` and `npm run build:win` ran end to end on the owner's Windows PC on 2026-11-20 (FRIDAY 1.1.5.7) and ended `SETUP PASS`, `DOCTOR PASS` and `FRIDAY BUILD READY`, with the installer and the portable EXE verified. Later changes to them are unverified on Windows until he runs them again.
+`npm run setup`, `npm run doctor` and `npm run build:win` ran end to end on the owner's Windows PC on 2026-12-14 (FRIDAY 1.2.5.7, after the earlier runs of 2026-11-20 and 2026-12-07) and ended `SETUP PASS`, `DOCTOR PASS` and `FRIDAY BUILD READY` (57 checks), with the installer and the portable EXE built and the packed app booted. On 2026-12-15 the owner also checked installing and uninstalling on the Windows PC, uninstalling with keep data and with erase all data, and all of it works. Setup, Doctor, build, install and uninstall must keep working: a change to any of them keeps its behaviour, moves its tests and documents in the same change, and stays unverified on Windows until he runs it again.
 
 The files that make it up: `scripts/setup-windows.ps1`, `scripts/build-windows.cmd`, `scripts/build-pipeline.cjs`, `scripts/doctor.cjs`, `scripts/check-environment.cjs`, `scripts/setup-python.cjs`, `scripts/prefetch-toolkit.cjs`, `scripts/prefetch-models.cjs`, `scripts/ensure-electron.cjs`, `scripts/stage-toolchain.cjs`, `scripts/electron-pack.cjs`, `scripts/verify-build.cjs`, `scripts/live-console.cjs`, `scripts/console-bar.cjs`, `scripts/download-board.cjs`.
 
