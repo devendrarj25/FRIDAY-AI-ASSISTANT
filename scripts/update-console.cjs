@@ -14,6 +14,7 @@ const table = require("./console-table.cjs");
 const bar = require("./console-bar.cjs");
 const live = require("./live-console.cjs");
 const board = require("./download-board.cjs");
+const spinnerThread = require("./spinner-thread.cjs");
 
 const STATE_COLOUR = {
   DONE: "1;32",
@@ -74,7 +75,12 @@ function create({
   } catch {
     /* no board flag: the spinner is simply never held back */
   }
-  const line = new live.LiveLine({ stream, env, now, boardActive: busy });
+  // The update has synchronous stretches (hashing, reading the archive, copying): on the real console a second thread keeps
+  // the spinner turning through them (scripts/spinner-thread.cjs); a test, a pipe and the app's panel use the plain line.
+  const Line = spinnerThread.available(stream, env)
+    ? spinnerThread.guardedLine(live.LiveLine)
+    : live.LiveLine;
+  const line = new Line({ stream, env, now, boardActive: busy });
   let open = null;
   let spinning = false;
 

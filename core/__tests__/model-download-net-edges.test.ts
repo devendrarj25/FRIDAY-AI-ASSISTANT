@@ -98,10 +98,11 @@ describe("hfFiles", () => {
     restores.push(() => (globalThis.fetch = original));
     const outcome = await Promise.race([
       md.hfFiles("org/repo", null, "", 200),
-      new Promise((resolve) => setTimeout(() => resolve("pending"), 3000)),
+      // Far below the 60 s listing limit it guards, yet wide enough for a loaded Windows runner's late timers.
+      new Promise((resolve) => setTimeout(() => resolve("pending"), 15_000)),
     ]);
     expect(outcome).toMatchObject({ ok: false });
-  });
+  }, 30_000);
 });
 
 describe("a bare 'fetch failed' keeps the cause it carries (F2c)", () => {

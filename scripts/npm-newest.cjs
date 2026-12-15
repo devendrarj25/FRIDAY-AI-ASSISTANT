@@ -199,14 +199,18 @@ function registryBases(configured) {
 }
 
 /** The registry `npm config get registry` names ("" when npm cannot say). Asked once, never throws. */
-function configuredRegistry(env = process.env) {
+async function configuredRegistry(env = process.env) {
   const given = env.npm_config_registry || env.NPM_CONFIG_REGISTRY;
   if (given) return String(given);
   try {
-    const result = require("./win-spawn.cjs").spawnDirect("npm", ["config", "get", "registry"], {
-      encoding: "utf8",
-      timeout: 15000,
-    });
+    // Async: a console spinner and an update lock's heartbeat go on while npm answers.
+    const result = await require("./win-spawn.cjs").spawnAsync(
+      "npm",
+      ["config", "get", "registry"],
+      {
+        timeout: 15000,
+      },
+    );
     return result && result.status === 0 ? String(result.stdout || "").trim() : "";
   } catch {
     return "";
@@ -322,7 +326,7 @@ async function refreshLock(root, { env = process.env, ...deps } = {}) {
       ? deps.configuredRegistry
       : deps.fetchJson
         ? ""
-        : configuredRegistry(env),
+        : await configuredRegistry(env),
   );
   const pauseMs = Number(env.FRIDAY_RETRY_PAUSE_MS);
   const retry = {
@@ -408,8 +412,8 @@ async function refreshLock(root, { env = process.env, ...deps } = {}) {
         : ""
     }`,
   );
-  const run = deps.run || require("./win-spawn.cjs").spawnDirect;
-  const result = run(
+  const run = deps.run || require("./win-spawn.cjs").spawnAsync;
+  const result = await run(
     "npm",
     ["update", "--package-lock-only", "--no-audit", "--no-fund", ...behind.map((b) => b.name)],
     { cwd: root, encoding: "utf8", timeout: 5 * 60_000 },

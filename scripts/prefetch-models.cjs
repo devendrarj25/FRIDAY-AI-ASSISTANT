@@ -5305,8 +5305,16 @@ function chosenOf(plan) {
 /** The picks of a plan read from its fields (the fallback of `chosenOf` for a role the plan did not name). */
 function derivedChosen(p) {
   const rows = [];
-  const add = (role, pick, where, sizeBytes = 0, note = "") =>
-    rows.push({ role, pick: String(pick), where, sizeBytes: Number(sizeBytes) || 0, note });
+  // A pick the PC already holds keeps its size on disk but fetches nothing, so the total never counts it twice.
+  const add = (role, pick, where, sizeBytes = 0, note = "", action = "") =>
+    rows.push({
+      role,
+      pick: String(pick),
+      where,
+      sizeBytes: Number(sizeBytes) || 0,
+      note,
+      ...(action === "present" ? { fetchBytes: 0 } : {}),
+    });
   const c = p.chat;
   if (c?.fastModel)
     add("Chat fast", c.fastModel.tag, whereOf(c.fastModel.device), c.fastModel.sizeGb * 1e9);
@@ -5316,11 +5324,25 @@ function derivedChosen(p) {
   const l = p.llama;
   if (l && !NOT_GOT.has(l.action) && l.action !== "defer") {
     const backend = String(l.install?.backend || "cpu");
-    add("Runner", `llama.cpp ${backend}`, /cpu/i.test(backend) ? "CPU" : "GPU", l.bytes || 0);
+    add(
+      "Runner",
+      `llama.cpp ${backend}`,
+      /cpu/i.test(backend) ? "CPU" : "GPU",
+      l.bytes || 0,
+      "",
+      l.action,
+    );
   }
   const pk = p.packages;
   if (pk?.cudaLibs && !NOT_GOT.has(pk.cudaLibs.action))
-    add("GPU libraries", "CUDA 12 libraries", "GPU", pk.cudaLibs.bytes || 0);
+    add(
+      "GPU libraries",
+      "CUDA 12 libraries",
+      "GPU",
+      pk.cudaLibs.bytes || 0,
+      "",
+      pk.cudaLibs.action,
+    );
   if (
     pk?.ort &&
     !NOT_GOT.has(pk.ort.action) &&
@@ -5331,6 +5353,8 @@ function derivedChosen(p) {
       `ONNX Runtime ${pk.ort.installNow || pk.ort.variant}`,
       "GPU",
       pk.ort.bytes || 0,
+      "",
+      pk.ort.action,
     );
   const v = p.voice;
   if (v?.planned) {
@@ -6266,6 +6290,7 @@ async function installLlamaEngine(root, ctx) {
       facts,
       ...(backend ? { backend } : {}),
       ...(ctx.keepCurrent ? { keepCurrent: true } : {}),
+      ...(ctx.only ? { only: ctx.only } : {}),
       ...(llama.pin ? { pin: llama.pin } : {}),
       // ROCm, SYCL, OpenVINO and the Adreno builds are optional: only FRIDAY_SETUP_OPTIONAL_LLAMA=1 tries them.
       optional:
@@ -7318,6 +7343,7 @@ module.exports = {
   finishRun,
   llamaBuildNote,
   installLlamaEngine,
+  gpuLibsOnDisk,
   finishRow,
   coreJobs,
   runCoreJobs,
@@ -7534,17 +7560,74 @@ function setupCudaVerdict(env = process.env, first, deps = {}) {
   }
 }
 
+/** The `site-packages` folders of the venv of `python` (Windows `Lib`, POSIX `lib/python*`) that exist. */
+function venvSitePackages(python) {
+  const venv = path.dirname(path.dirname(python));
+  const libRoots = [path.join(venv, "Lib", "site-packages")];
+  const lib = path.join(venv, "lib");
+  if (fs.existsSync(lib))
+    for (const dir of fs.readdirSync(lib)) libRoots.push(path.join(lib, dir, "site-packages"));
+  return libRoots.filter((site) => fs.existsSync(site));
+}
+
+/** True when a file whose name matches `pattern` lies below `dir` (at most `depth` folders down). */
+function fileBelow(dir, pattern, depth = 4) {
+  let names = [];
+  try {
+    names = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+  for (const entry of names) {
+    if (entry.isFile()) {
+      if (pattern.test(entry.name)) return true;
+    } else if (
+      entry.isDirectory() &&
+      depth > 0 &&
+      fileBelow(path.join(dir, entry.name), pattern, depth - 1)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Which GPU library sets already sit in the venv, read from the files themselves (no process is started): the CUDA 12
+ * libraries (cuBLAS 12 and cuDNN 9) and the two ONNX Runtime library bundles (CUDA 13 and CUDA 12). The setup ledger
+ * cannot answer this alone: the later bundles add folders to `nvidia/`, which changes what the ledger recorded for
+ * the earlier ones. Anything unreadable is false, so the plan falls back to counting the download. Executors keep
+ * their own probes and stay the judges of what is really missing.
+ */
+function gpuLibsOnDisk(env = process.env, deps = {}) {
+  const none = { "cuda-libs": false, "cuda13-libs": false, "cuda12-ort-libs": false };
+  try {
+    const python =
+      deps.python ?? require("./explicit-python.cjs").explicitPython(env.FRIDAY_PYTHON);
+    if (!python) return none;
+    const found = { ...none };
+    for (const site of venvSitePackages(python)) {
+      const nvidia = path.join(site, "nvidia");
+      if (!fs.existsSync(nvidia)) continue;
+      if (
+        fs.existsSync(path.join(nvidia, "cublas", "bin", "cublas64_12.dll")) &&
+        fs.existsSync(path.join(nvidia, "cudnn", "bin", "cudnn64_9.dll"))
+      )
+        found["cuda-libs"] = true;
+      if (fileBelow(nvidia, /^cudart64_13.*\.dll$/i)) found["cuda13-libs"] = true;
+      if (fileBelow(nvidia, /^cudart64_12.*\.dll$/i)) found["cuda12-ort-libs"] = true;
+    }
+    return found;
+  } catch {
+    return none;
+  }
+}
+
 /** `name@mtime` of the GPU runtime packages (nvidia, onnxruntime, ctranslate2) in the venv of `python`; [] when it cannot be read. */
 function runtimePackageParts(python) {
   const parts = [];
   try {
-    const venv = path.dirname(path.dirname(python));
-    const libRoots = [path.join(venv, "Lib", "site-packages")];
-    const lib = path.join(venv, "lib");
-    if (fs.existsSync(lib))
-      for (const dir of fs.readdirSync(lib)) libRoots.push(path.join(lib, dir, "site-packages"));
-    for (const site of libRoots) {
-      if (!fs.existsSync(site)) continue;
+    for (const site of venvSitePackages(python)) {
       for (const name of fs.readdirSync(site).sort()) {
         if (!/^(nvidia|onnxruntime|ctranslate2)/i.test(name)) continue;
         parts.push(`${name}@${Math.floor(fs.statSync(path.join(site, name)).mtimeMs)}`);
@@ -8494,6 +8577,8 @@ async function thisPcPlan(root, options = {}) {
       return false;
     }
   };
+  // The GPU libraries that already sit in the venv (read once for every plan of this call).
+  const gpuLibs = options.gpuLibs ?? gpuLibsOnDisk(env, { python: options.python });
   const deps = (installedModels, llamaHeld = llamaHere) => ({
     root,
     env,
@@ -8502,7 +8587,10 @@ async function thisPcPlan(root, options = {}) {
       onnxruntime: onnxruntimeInstalled(env, { spawnSync: options.spawnSync }),
       onnxruntimeGpu: onnxruntimeGpuReady(env, { spawnSync: options.spawnSync }),
       llama: llamaHeld,
-      "cuda-libs": ledgerHas("cuda-libs"),
+      "cuda-libs": ledgerHas("cuda-libs") || gpuLibs["cuda-libs"],
+      // The ONNX Runtime library bundles (CUDA 13 / CUDA 12) have no ledger item: their files are the answer.
+      "cuda13-libs": gpuLibs["cuda13-libs"],
+      "cuda12-ort-libs": gpuLibs["cuda12-ort-libs"],
       // The training environments setup already installed (ledger `training:friday-train-<name>`): they download nothing again.
       training: Object.fromEntries(
         ["lite", "voice", "memory", "brain", "llamafactory"].map((name) => [

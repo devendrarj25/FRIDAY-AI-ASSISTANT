@@ -264,24 +264,105 @@ const AUTO_UPDATE = new Set(["ollama", "llamacpp"]);
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Real steps (Windows only; unverified off it). Tests inject `apply`, `health` and `restore`. */
-function defaultSteps({ root, fetchImpl, run = require("node:child_process").spawnSync } = {}) {
+/** What setup measured about this PC (its GPU and driver), or null when there is no record that still fits this PC. */
+function pcFacts(root) {
+  try {
+    return require("./prefetch-models.cjs").readPcRecord(root, process.env)?.facts ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** The cause inside the engine installer's long sentence, so the one line Doctor prints says what failed. */
+function installCause(error) {
+  const text = String(error || "the build did not install");
+  const inner = text.match(
+    /^llama\.cpp was not installed \((.*)\)(?:; the previous install is untouched)?$/s,
+  );
+  return inner ? inner[1] : text;
+}
+
+/**
+ * Real steps (Windows only; unverified off it). Tests inject `apply`, `health` and `restore` (and `ready`, `readFacts`).
+ * llama.cpp is replaced with the GPU build this PC already runs (the PC record setup measured, the installed backend as
+ * the first step of the chain), by setup's own installer: a build that would step down (CUDA to CPU) is not accepted.
+ */
+function defaultSteps({
+  root,
+  fetchImpl,
+  run = require("node:child_process").spawnSync,
+  readFacts = pcFacts,
+  platform = process.platform,
+  detect = null,
+  install = null,
+} = {}) {
   const pins = load("pin-resolver.cjs");
   const engines = load("engine-install.cjs");
   const llama = load("llama-runtime.cjs");
   const base = engines.ENGINES["llama.cpp"];
   const before = new Map();
+  const detectNow = () => (detect ? detect() : engines.detectEngine(root, base));
+  const installNow = (ctx) =>
+    install ? install(ctx) : require("./prefetch-models.cjs").installLlamaEngine(root, ctx);
   return {
+    /** Whether the update can be tried at all: the llama.cpp build is chosen from the PC record, never guessed. */
+    ready(id) {
+      if (id !== "llamacpp" || platform !== "win32") return { ok: true };
+      const facts = readFacts(root);
+      if (!facts)
+        return {
+          ok: false,
+          reason:
+            "the update needs the measurement of this PC (its GPU) from setup; run npm run setup, nothing was changed",
+        };
+      // ROCm, SYCL, OpenVINO and the Adreno builds are optional builds of setup: they update from setup, not from here.
+      const was = detectNow();
+      let chain = [];
+      try {
+        chain = llama.backendChain(facts).chain.map((entry) => entry.backend);
+      } catch {
+        chain = [];
+      }
+      if (was.installed && was.backend && chain.length && !chain.includes(was.backend))
+        return {
+          ok: false,
+          reason: `the ${was.backend} build is an optional build; it updates from setup (FRIDAY_SETUP_OPTIONAL_LLAMA=1 npm run setup), nothing was changed`,
+        };
+      return { ok: true };
+    },
     async apply(id, resolved) {
-      if (process.platform !== "win32") throw new Error("updating a runner needs Windows");
+      if (platform !== "win32") throw new Error("updating a runner needs Windows");
       if (id === "llamacpp") {
-        before.set(id, engines.detectEngine(root, base));
-        const out = await engines.installPinnedLlama(
-          root,
-          { facts: llama.machineFacts(), reuse: false },
-          { ...(fetchImpl ? { fetchImpl } : {}) },
-        );
-        if (!out.ok) throw new Error(String(out.error || "the build did not install"));
+        const was = detectNow();
+        before.set(id, was);
+        const facts = readFacts(root);
+        if (!facts) throw new Error("this PC has not been measured yet");
+        const lines = [];
+        // The same installer as setup, at the backend that is installed now; a working GPU build is never swapped for CPU.
+        const put = await installNow({
+          facts,
+          ...(was.backend ? { backend: was.backend, only: was.backend } : {}),
+          fetchModel: load("model-download.cjs").downloadModel,
+          log: (line) => lines.push(String(line)),
+          env: process.env,
+          board: false,
+          llama: {},
+        });
+        if (!put.ok)
+          throw new Error(
+            `the ${was.backend || "llama.cpp"} build did not install (${installCause(put.error)})`,
+          );
+        if (was.backend && put.backend !== was.backend)
+          throw new Error(
+            `the ${was.backend} build did not install (it fell back to ${put.backend})`,
+          );
+        // The installer reads the newest release by itself: if it still sees the build that is installed, the newer
+        // one the updater resolved was not installed, and "updated" would be a false answer.
+        const now = detectNow();
+        if (resolved?.tag && now.tag && compareTags(now.tag, resolved.tag) === -1)
+          throw new Error(
+            `${resolved.tag} was not installed (the installer's own release read still gives ${now.tag})`,
+          );
         return;
       }
       const dir = path.join(root, "runtime", "installers", "ollama", String(resolved.version));
@@ -303,7 +384,7 @@ function defaultSteps({ root, fetchImpl, run = require("node:child_process").spa
     },
     async health(id, resolved) {
       if (id === "llamacpp") {
-        const found = engines.detectEngine(root, base);
+        const found = detectNow();
         if (!found.installed)
           return { ok: false, reason: "no llama-server was found after the update" };
         const checked = llama.healthCheck(found.path, ["--version"]);
@@ -330,7 +411,7 @@ function defaultSteps({ root, fetchImpl, run = require("node:child_process").spa
     async restore(id) {
       const stamp = pins.stampOf(id, { root });
       if (id === "llamacpp") {
-        const now = engines.detectEngine(root, base);
+        const now = detectNow();
         const was = before.get(id);
         if (!now.installed || (was?.installed && was.tag === now.tag)) return;
         const engineRoot = path.join(root, "runtime", "engines", base.dirName);
@@ -382,6 +463,12 @@ async function runUpdate(config, options = {}) {
     }
     if (!options.apply && !AUTO_UPDATE.has(row.id)) {
       done("KEPT", `${row.name} updates from its own app`);
+      continue;
+    }
+    // An update that cannot be tried honestly (no measurement of this PC) leaves the runner as it is and says why.
+    const gate = typeof steps.ready === "function" ? await steps.ready(row.id) : null;
+    if (gate && gate.ok === false) {
+      done("KEPT", `${row.installed} stays: ${gate.reason}`);
       continue;
     }
     const resolve = options.resolve || load("engine-install.cjs").resolveRunner;
@@ -458,6 +545,7 @@ module.exports = {
   detectInstalled,
   report,
   runUpdate,
+  defaultSteps,
   main,
   format,
   oneLine,

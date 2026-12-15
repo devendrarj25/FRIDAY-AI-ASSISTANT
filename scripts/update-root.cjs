@@ -748,11 +748,12 @@ function runNpm(args, cwd, onLine, extra = {}) {
       // With a listener the output is captured line by line (the app's panel shows it live); from CMD it stays inherited.
       const child = winSpawn.spawnChild("npm", args, {
         cwd,
-        stdio: onLine ? ["ignore", "pipe", "pipe"] : "inherit",
+        // `extra.inherit`: the build started from CMD shows its own live console (colour, bars, progress) in this window.
+        stdio: onLine && !extra.inherit ? ["ignore", "pipe", "pipe"] : "inherit",
         // The build that follows an update runs under this update's lock: it names the holder so it is not refused.
         env: { ...process.env, FRIDAY_UPDATE_LOCK_PID: String(process.pid) },
       });
-      if (onLine) {
+      if (onLine && !extra.inherit) {
         for (const stream of [child.stdout, child.stderr]) {
           stream?.on("data", (chunk) => {
             for (const line of String(chunk).split(/\r?\n/)) if (line.trim()) onLine(scrub(line));
@@ -778,6 +779,11 @@ function runNpm(args, cwd, onLine, extra = {}) {
       finishWith(1);
     }
   });
+}
+
+/** The build that follows an update runs in this console (its own output, bars and colours) unless the app or --json-events listens. */
+function buildInCmd(options) {
+  return !(options.onEvent || options.fromApp || options.jsonEvents);
 }
 
 /** Stops a child and everything it started: taskkill /T /F on Windows, a plain signal elsewhere. */
@@ -1356,6 +1362,7 @@ async function runUpdate(options, depsIn, ctl) {
     }
     if (options.build) {
       ctl.record();
+      deps.ui?.done?.();
       say("Starting the build (npm run build:win).");
       const buildTail = [];
       const code = await deps.runNpm(
@@ -1366,7 +1373,7 @@ async function runUpdate(options, depsIn, ctl) {
           if (buildTail.length > 40) buildTail.shift();
           if (onLine) onLine(line);
         },
-        { isCancelled: options.isCancelled },
+        { isCancelled: options.isCancelled, inherit: buildInCmd(options) },
       );
       // The sources are new whatever the build did: say so structurally, so no one reads a failed build as "nothing changed".
       Object.assign(info, {
@@ -1750,6 +1757,7 @@ async function runUpdate(options, depsIn, ctl) {
     const closing =
       `Already up to date. Nothing was changed.${options.build ? "" : ` ${updateRecord.staleLine({ root })}`}`.trim();
     if (!options.build || options.check) return finish(EXIT.OK, closing);
+    deps.ui?.done?.();
     say("Starting the build (npm run build:win).");
     const tail = [];
     const code = await deps.runNpm(
@@ -1760,7 +1768,7 @@ async function runUpdate(options, depsIn, ctl) {
         if (tail.length > 40) tail.shift();
         if (ctl.lock) ctl.lock.touch();
       },
-      { isCancelled: options.isCancelled },
+      { isCancelled: options.isCancelled, inherit: buildInCmd(options) },
     );
     Object.assign(info, { built: code === 0, buildCode: code, buildLogTail: tail.slice(-20) });
     rows.push({
@@ -2762,6 +2770,7 @@ async function cli(argv = process.argv.slice(2)) {
 }
 
 module.exports = {
+  buildInCmd,
   EXIT,
   PROTECTED_AREAS,
   neverCopiedArea,

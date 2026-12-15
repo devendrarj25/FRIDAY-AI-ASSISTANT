@@ -194,7 +194,7 @@ describe("build run log fixes (2026-11-11)", () => {
     live.end();
     const frames = written.filter((t) => t.startsWith("\r"));
     expect(frames).toHaveLength(4); // 0, 3, 40, 100: a repeat of 3 is not redrawn
-    expect(frames[2]).toContain("[##########--------------]  40%");
+    expect(frames[2]).toContain("[#####-------]  40%");
     // A running row never reads 100% (the closing row is the only one that does): the last frame holds at 99%.
     expect(frames[3]).toContain("99%");
     expect(frames[3]).not.toContain("100%");

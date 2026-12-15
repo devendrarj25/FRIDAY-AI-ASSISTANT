@@ -24,7 +24,7 @@ Related documents (they are not copied here): version numbers [VERSIONING.md](VE
 > **Colours on your screen.** GitHub cannot colour console text, but the real console does: a finished step starts with a **green `√`** (a failed one with a red `×`), progress bars are a green row of `▬`, detail text is soft purple-grey, headings are white and cyan, a ready result is bold green, a notice is yellow, a failure is bold red. In a log file, in CI or with `NO_COLOR=1` the same words and bars print as plain text and nothing is lost.
 
 > [!IMPORTANT]
-> **What has really been run on Windows.** The owner ran `npm run setup`, `npm run doctor` and `npm run build:win` end to end on a Windows PC (1.1.5.7, 2026-11-20; two more logs on 2026-12-07) and they ended `SETUP PASS`, `DOCTOR PASS` and `FRIDAY BUILD READY`. Everything changed since then is tested on Linux only and is marked **unverified on Windows** until the owner runs it again.
+> **What has really been run on Windows.** The owner ran `npm run setup`, `npm run doctor` and `npm run build:win` end to end on a Windows PC (1.1.5.7, 2026-11-20; more logs on 2026-12-07 and, with 1.2.5.7, on 2026-12-14) and they ended `SETUP PASS`, `DOCTOR PASS` and `FRIDAY BUILD READY`. On 2026-12-15 he also checked installing and uninstalling (keep data, and erase all data) and both work. Everything changed since then is tested on Linux only and is marked **unverified on Windows** until the owner runs it again.
 
 ## Contents
 
