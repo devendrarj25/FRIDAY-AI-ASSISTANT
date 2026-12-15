@@ -941,7 +941,12 @@ async function run(h) {
     // The newest commit is asked from GitHub on every run (API, then the web twin). "Up to date" is said only when the commit
     // is the one this folder was updated to AND no source file of that archive is missing on disk: a deleted file is fetched again.
     const sameCommit = Boolean(
-      head.sha && head.sha === record.sourceCommit && baseline && !options.force && !options.zip,
+      head.sha &&
+      head.sha === record.sourceCommit &&
+      baseline &&
+      baseline.commit === head.sha &&
+      !options.force &&
+      !options.zip,
     );
     const drift = sameCommit ? await folderDrift({ root, baseline, ui, ctl, sourceUpdate }) : null;
     if (sameCommit && drift.missing.length) {

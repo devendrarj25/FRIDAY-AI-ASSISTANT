@@ -366,6 +366,13 @@ describe("update:root on a folder with no .git, from GitHub", () => {
     );
     expect(exists(root, "electron/main.cjs")).toBe(true);
     expect(read(root, "src/app.txt")).toBe("edited by hand\n");
+    // A baseline that belongs to another archive (a zip of another commit) never counts as current.
+    const baselineFile = path.join(root, "system", "update-archive.json");
+    const other = JSON.parse(fs.readFileSync(baselineFile, "utf8"));
+    fs.writeFileSync(baselineFile, JSON.stringify({ ...other, commit: SHA2 }));
+    const before = archives();
+    expect((await run(root)).code).toBe(0);
+    expect(archives()).toBe(before + 1);
   });
 
   it("--check says what GitHub holds and changes nothing", async () => {

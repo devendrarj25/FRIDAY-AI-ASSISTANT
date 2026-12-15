@@ -57,6 +57,12 @@ function guardedLine(Base, { fd, Worker = wt.Worker, file = __filename, staleMs 
       this.thread = null;
       this.threadFd = fd ?? (this.stream && Number.isInteger(this.stream.fd) ? this.stream.fd : 1);
       this.staleMs = staleMs;
+      // The worker cannot read the console width: a resize while this thread is blocked reaches it through the shared slot.
+      if (this.stream && typeof this.stream.on === "function") {
+        this.stream.on("resize", () => {
+          Atomics.store(this.shared, COLUMNS, Number(this.stream.columns) || 0);
+        });
+      }
     }
 
     /** Runs `fn` with the shared lock held (re-entrant), stamps the beat, and publishes the console width. */
@@ -183,7 +189,16 @@ function runWorker() {
     },
     write() {},
   };
-  const line = new live.LiveLine({ stream: fake, env: process.env });
+  // fs.writeSync sends UTF-8 bytes; a Windows console reads them in its own output code page (437 or 850 by default), so
+  // there a frame is plain ASCII. Elsewhere the same glyphs as the main thread's row are used.
+  const ascii = process.platform === "win32";
+  const line = new live.LiveLine({
+    stream: fake,
+    env: process.env,
+    ...(ascii ? { frames: ["|", "/", "-", "\\"] } : {}),
+  });
+  const safe = (text) =>
+    ascii ? text.replace(/[^\x00-\x7f]/g, (c) => (c === "\u00b7" ? "-" : "?")) : text;
   wt.parentPort.on("message", (message) => {
     if (!message || typeof message.label !== "string") return;
     line.label = message.label;
@@ -200,7 +215,7 @@ function runWorker() {
     try {
       if (Atomics.load(s, ACTIVE) !== 1) return;
       line.tick += 1;
-      fs.writeSync(fd, `\r\x1b[K${line.fitted()}`);
+      fs.writeSync(fd, `\r\x1b[K${safe(line.fitted())}`);
     } catch {
       /* a console that refuses a frame costs only that frame */
     } finally {
