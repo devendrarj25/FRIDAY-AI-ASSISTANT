@@ -2,6 +2,16 @@
 
 _FRIDAY - AI ASSISTANT. A Private, Autonomous and Self Learning OS Based on Local & Cloud Models._
 
+**Document facts**
+
+- **Purpose:** the checklist the Brain roadmap works from: every Brain capability of the brief, marked by what is proven in code and tests. For the owner and for developers choosing what to build next.
+- **Written:** audited 2026-10-30; rows were re-marked as phases landed. The summary at the end was recounted from the rows on 2026-12-15 (63 DONE, 48 PARTIAL, 1 MISSING, 10 MODEL, 122 rows) and equals the first audit's 52, 56, 4 and 10 moved by the build.
+- **Status:** living inventory. Checked against the repository on 2026-12-15: every file, module and test named below exists.
+- **Maps to code:** each row names its owner module (`src/lib/friday/brain/`, `src/lib/friday/self/`, `kernel/`, `electron/`) and the tests that reach it.
+- **Read with:** [FRIDAY_BRAIN_GAP_ANALYSIS.md](FRIDAY_BRAIN_GAP_ANALYSIS.md) (what each gap needs), [FRIDAY_BRAIN_BENCHMARK.md](FRIDAY_BRAIN_BENCHMARK.md) (how a row is measured), [FRIDAY_ULTIMATE_BRAIN_ARCHITECTURE.md](FRIDAY_ULTIMATE_BRAIN_ARCHITECTURE.md) (the owners).
+
+**Contents:** [A Core](#a-core-cognitive-intelligence-25-items) · [B Thinking](#b-advanced-thinking-engine) · [C Agents](#c-autonomous-agent-intelligence) · [D Memory](#d-advanced-memory-intelligence) · [E Fusion](#e-multi-model-intelligence-fusion) · [F Learning](#f-continuous-learning) · [G Self-development](#g-self-improvement-and-self-development) · [H Research](#h-research-and-knowledge-intelligence) · [I Tools](#i-universal-tool-and-capability-intelligence) · [J Multimodal](#j-multimodal-intelligence) · [K Computer use](#k-computer-and-environment-autonomy) · [L Metacognition](#l-metacognition-and-self-awareness) · [M Proactive](#m-proactive-and-long-term-intelligence) · [Summary count](#summary-count)
+
 What the Brain has today, against the thirteen capability groups (A to M) of the Brain evolution brief, audited on 2026-10-30 against the repository. A capability is marked by what is proven, not by what files exist.
 
 **Status words**

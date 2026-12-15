@@ -8,8 +8,13 @@ _FRIDAY - AI ASSISTANT. A Private, Autonomous and Self Learning OS Based on Loca
 https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT.
 
 This file says which line receives fixes, what the app refuses to do, which
-GitHub secret names exist, and how to report a flaw in private. How a provider
-key is stored is [docs/FRIDAY_PROVIDERS_AND_SECRETS.md](docs/FRIDAY_PROVIDERS_AND_SECRETS.md).
+GitHub secret names exist, how the repository's own automation is kept safe, and
+how to report a flaw in private. It is for the owner, for anyone who reads the code
+for a flaw, and for anyone who changes it. How a provider key is stored is
+[docs/FRIDAY_PROVIDERS_AND_SECRETS.md](docs/FRIDAY_PROVIDERS_AND_SECRETS.md). The
+rules for any tool that works on this repository are [AGENTS.md](AGENTS.md).
+
+**Contents:** [Supported versions](#supported-versions) · [Scope](#scope) · [What the app keeps closed](#what-the-app-keeps-closed) · [Agent risks](#agent-risks-owasp-top-10-for-agentic-applications-december-2025) · [Awareness, MCP and self-write](#awareness-mcp-and-self-write-2026-12-12-linux-fixtures-only-unverified-on-windows) · [GitHub Secrets](#github-secrets) · [Repository automation](#repository-automation) · [Update integrity](#update-integrity) · [Reporting](#reporting)
 
 ## Supported versions
 
@@ -112,6 +117,17 @@ ASI04, ASI05, ASI07 and ASI08 are given from memory and were not re-read, so che
 Do not put tokens in Markdown, workflow logs, or chat. Workflows use least privilege per job (`permissions:` in each YAML). Auto-merge is disabled.
 Dependabot and Safe Merge both wait for an explicit owner action.
 
+## Repository automation
+
+The repository's own workflows are part of its attack surface, so they are kept narrow. The catalog and the reasons are in [docs/FRIDAY_GITHUB_ACTIONS.md](docs/FRIDAY_GITHUB_ACTIONS.md); the path into `main` is [docs/FRIDAY_MERGE_FLOW.md](docs/FRIDAY_MERGE_FLOW.md). Hosted runs are unverified from this checkout.
+
+- **Who may start a workflow.** Only the owner, `github-actions[bot]` and `dependabot[bot]`; every entry job checks the actor first and refuses anyone else, a fork contributor included ([docs/FRIDAY_GITHUB_ACTIONS.md](docs/FRIDAY_GITHUB_ACTIONS.md), section 1.1).
+- **The owner runs workflows.** Nobody except the owner runs, reruns, cancels or dispatches a workflow, merges a pull request, enables auto-merge or edits `main` ([AGENTS.md](AGENTS.md) → Actions, pull, and merge). A merge goes through Safe Merge, which fails closed and needs the owner to type `MERGE`.
+- **Least privilege.** The default token is read-only; a job raises only the scopes it needs, and a token that can write never reaches the pull request's own code. Every job has a time limit. No third-party action is used: every `uses:` is this repository's own, and the tools a workflow downloads are pinned by version or digest.
+- **Hash locks.** The workflow files, the Windows CMD chain, the update flow and `AGENTS.md` are recorded by SHA-256, and editing a locked file fails `npm test` until the same change records the new hashes. Which files, and what a bot pull request needs: [AGENTS.md](AGENTS.md) → Locked and verified and Automation that keeps `main` current.
+- **Dependencies.** Dependabot opens pull requests only, weekly for npm and the kernel and daily for GitHub Actions; security updates are ungrouped and immediate. The advisory audit fails on high, critical and unknown severity unless `config/advisory-allow.json` lists the id with an expiry that is still ahead. Nothing merges itself.
+- **Secrets and provenance.** The secret scan (gitleaks) runs in PR Validation and Security Scan; `npm run check:provenance` fails a commit or pull request that carries an attribution line, a tool-named author or a file a tool leaves behind.
+
 ## Update integrity
 
 A GitHub release update checks SHA256 against `friday-update.json` and
@@ -123,7 +139,9 @@ by an update.
 ## Reporting
 
 Do not file a public GitHub issue for a live vulnerability. Do not include a
-proof of concept in a public place.
+proof of concept in a public place, and never paste a real secret, token or key
+into any report. No comment, review or issue is posted on GitHub unless the
+owner asks for it in that message ([AGENTS.md](AGENTS.md) → Identity and provenance).
 
 Use the private report form:
 https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT/security/advisories/new

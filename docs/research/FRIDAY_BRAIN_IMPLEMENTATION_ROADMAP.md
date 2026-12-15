@@ -2,6 +2,16 @@
 
 _FRIDAY - AI ASSISTANT. A Private, Autonomous and Self Learning OS Based on Local & Cloud Models._
 
+**Document facts**
+
+- **Purpose:** the phased plan for the Brain evolution with owners, dependencies, a benchmark plan, risks and the recommended first phase. For the owner and for developers picking up the next phase.
+- **Written:** 2026-10-30. The "Delivered so far" table is the running status of each phase (kept current; counts in it were checked on 2026-12-15 against the category bank).
+- **Status:** plan with a delivery table. A phase is a planning structure over existing owners, never permission for a new subsystem. Checked against the repository on 2026-12-15: every file, module and test named below exists.
+- **Maps to code:** the owners named per phase in section 3 (`src/lib/friday/brain/`, `src/lib/friday/self/`, `kernel/`, `electron/`). The wider capability and hardware roadmap is [../FRIDAY_MASTER_ROADMAP.md](../FRIDAY_MASTER_ROADMAP.md); the live state is [FRIDAY_STATE.md](../../FRIDAY_STATE.md).
+- **Built versus not built:** the "Still open" column of "Delivered so far" is the list of what is not built; the open items also sit in `FRIDAY_STATE.md` under Next priorities.
+
+**Contents:** [Delivered so far](#delivered-so-far) · [1 How phases are ranked](#1-how-phases-are-ranked) · [2 Dependency map](#2-dependency-map) · [3 Phases](#3-phases) · [4 Baseline benchmark plan](#4-baseline-benchmark-plan) · [5 Testing strategy](#5-testing-strategy) · [6 Estimated complexity and cost](#6-estimated-complexity-and-cost) · [7 Risks and limits](#7-risks-and-limits) · [8 Recommended first implementation phase](#8-recommended-first-implementation-phase)
+
 The phased plan for the Brain evolution, written 2026-10-30. Phase 0 (the audit, research and these five documents) was the first step; the owner then asked for the code itself, so one pull request carries the documents and the delivered parts of the phases below. The phases are **a planning structure over existing owners, not permission to create new subsystems**.
 
 Inputs: [FRIDAY_BRAIN_INTELLIGENCE_RESEARCH.md](FRIDAY_BRAIN_INTELLIGENCE_RESEARCH.md), [FRIDAY_ULTIMATE_BRAIN_ARCHITECTURE.md](FRIDAY_ULTIMATE_BRAIN_ARCHITECTURE.md), [FRIDAY_BRAIN_CAPABILITY_MATRIX.md](FRIDAY_BRAIN_CAPABILITY_MATRIX.md), [FRIDAY_BRAIN_GAP_ANALYSIS.md](FRIDAY_BRAIN_GAP_ANALYSIS.md).

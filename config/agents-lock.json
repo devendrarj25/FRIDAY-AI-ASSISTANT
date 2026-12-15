@@ -1,6 +1,6 @@
 {
   "note": "SHA-256 of AGENTS.md, line endings normalised and the two version numbers the release engine rewrites ignored. Always on: there is no switch. Only the owner asks for a change to AGENTS.md; after it, record the file with: node scripts/workflow-lock.cjs --agents --write.",
   "files": {
-    "AGENTS.md": "47b6eb4343749f29a60ff3d89ce26f7c450afadc753fad047e87ef684d5002d4"
+    "AGENTS.md": "b5e59c8e8cfb2c0c188e3c68cf579223b38ff3299aee001b24641e52089a4ef5"
   }
 }

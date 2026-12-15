@@ -2,9 +2,21 @@
 
 _FRIDAY - AI ASSISTANT. A Private, Autonomous and Self Learning OS Based on Local & Cloud Models._
 
+🔌 **What this document is.** How FRIDAY speaks the Model Context Protocol: the desktop app is the MCP server that other tools (a desktop assistant, an editor, a command-line agent) can pair with, and the Connectors page is the MCP client that starts other servers as the work needs them. It is written for the owner who wants to connect a client safely and for contributors who change `electron/mcp-*.cjs`. This file is also served to a paired client as the resource `friday://docs/FRIDAY_MCP.md`.
+
 FRIDAY speaks MCP twice, through one module: `electron/mcp-protocol.cjs`. The desktop process is the server. The Connectors page is the client. Both use the same framing, versions, and error codes. There is no second protocol stack.
 
 The server is off until you turn it on. A fresh install does not listen. The transports are a stdio launcher (`electron/friday-mcp.cjs`) and Streamable HTTP on `127.0.0.1` only. A public tunnel is not created.
+
+**Contents**
+
+- [What you do](#what-you-do)
+- [Scopes and gates](#scopes-and-gates)
+- [Awareness resources and the live desk server](#awareness-resources-and-the-live-desk-server)
+- [The client: servers started as the work needs](#the-client-servers-started-as-the-work-needs)
+- [Research decisions](#research-decisions)
+- [Limits](#limits)
+- [Tools, resources and prompts (generated)](#tools-resources-and-prompts-generated)
 
 ## What you do
 
@@ -23,6 +35,41 @@ The default scope is read. The others are write, exec, memory, browser, sandbox,
 A safe tool runs. A write or exec tool waits for an approval card unless the autonomy dial is Full. Always-allow exists for read and write only, never exec. Approvals expire. Stop everything halts in-flight calls. The undo journal records write and exec. The audit row names the client. Secrets are redacted. SENSITIVE text is not sent to a model, a search query, or an MCP client. Paid and unknown-cost models stay behind the billing firewall.
 
 Shell strings, desktop input, the clipboard, the screen, and device control stay on the desktop. They are mapped so the risk table stays complete, and they are withheld from `tools/list`. No microphone tool and no speech tool is exposed. A notify tool appends text and does not speak.
+
+## Awareness resources and the live desk server
+
+A paired client with the `read` scope can read what FRIDAY knows about herself and this PC. All of it is read-only data, tagged `friday-local`, `instruction: false` and SENSITIVE (it describes this PC and stays on it), and scrubbed of user paths, e-mail addresses, phone numbers, key-looking text and secret-named fields before it leaves (`electron/mcp-awareness.cjs`, which keeps no list of its own and composes what the desktop owners pass in).
+
+| Resource and tool topic | What it holds | Scope |
+| --- | --- | --- |
+| `friday://self` | Product and version, packaged or portable, kernel state, the folder map from `config/project-structure.json`, shown relative to the FRIDAY root | `read` |
+| `friday://capabilities` | The kernel tool count, exposed tools by risk, the withheld tools with the reason, and the MCP tool names | `read` |
+| `friday://pc` | OS, CPU class, GPU names and memory, RAM and disk figures, and counts of installed and running programs (never their names) | `read` and `files` |
+| `friday://models` | Models the router may use: local or cloud, free or paid class, vision, tools, context, ready. Paid and unknown-cost models stay hidden until paid access is on | `read` |
+| `friday://catalog` | Names of agents, skills, tools, modules and workflows (folder names, two levels, capped) | `read` |
+| `friday://doctor` | The Doctor rows when the desktop is connected, scrubbed; otherwise it says it was not checked | `read` |
+
+The tool `friday.awareness` with `topic` set to `self`, `capabilities`, `pc`, `models` or `catalog` answers the same bodies (`friday://doctor` is a resource only, not a topic). A part that is not wired or fails answers `not read` and never a guess.
+
+The desk server is built from the desktop's own owners: the kernel gate (`authorizeToolCall` then `tool.exec`), Doctor diagnostics, the browser search and page reader, the isolated sandbox, and the model board. It stays off until the owner turns it on. Turning it on opens one listener on `127.0.0.1` with an OS-chosen port and puts the port and install secret into the launcher environment (`FRIDAY_MCP_PORT`, `FRIDAY_MCP_INSTALL`); turning it off, panic and quitting FRIDAY close it. The model-asking tool `friday.ask` is not connected, because the chat brain runs in the page and not in the main process.
+
+Protocol 2026-07-28 runs beside the older handshake: `server/discover` before pairing, per-request `_meta` version negotiation, `resultType`, `ttlMs` and `cacheScope` on list and read results (`tools/list` caches for 60 s), a code-point sorted tool list so the order is the same on every PC, and `ping` and `logging/setLevel` refused only in 2026. The client re-reads a server's catalog on `notifications/tools/list_changed`, keeps a declared `outputSchema`, and marks a result whose `structuredContent` does not match it (`schemaMismatch`). A server's annotations only make policy stricter.
+
+Registry discovery is data. The desk action `registry-search` reads the official MCP Registry on request and returns candidates (name, description, version, status, https remotes) marked untrusted and not installable. Nothing is added or started from it; the owner adds a server through the normal connector flow with the start command shown first.
+
+## The client: servers started as the work needs
+
+Any number of servers, custom or built in, are rows in `config/mcp-servers.json` (`electron/mcp-servers.cjs`): id, name, transport (stdio or loopback HTTP), command and args, folder, plain environment values, the names of secret variables, permissions, allow list, `stateful`, start time limit, call time limit, `maxConcurrent`, `samplingAllowed`, `trustReadOnly`, `enabled`. `autostart` is always false: nothing starts at boot and nothing starts to show a list. The old MCP connector is the first row, read from its own stored fields (nothing is copied). Secret values (an API key in a server's environment, an HTTP bearer) go to the secret store (`electron/credentials.cjs`, safeStorage) as `mcp.<id>.env.<NAME>` and `mcp.<id>.bearer`, never to the file, a log or a result.
+
+`electron/mcp-sessions.cjs` starts a stdio server on its first tool call and keeps it while it is used. It is the `mcp` driver of `electron/capability-host.cjs`, so it follows `config/capability-ttl.json`: a server is stopped after 90 s idle (20 s on the smallest PC, half on battery; 5 min for a `stateful` one; 0 under memory pressure), at most 1, 2, 3 or 5 are live on a T0, T1, T2 or T3 PC (the least recently used idle one is stopped first, one that is in use never), a start waits in the governor's `app` lane with its time limit and cancels on Stop everything, one start is shared by every caller, a crash waits 1 s, 2 s, 4 s before the next start and after five in a row stays failed until the owner retries. A call is limited to `maxConcurrent` at once per server; its time limit starts again on each progress notice; a call that never reached a server that had just closed is sent once more, a call that did reach it never is. A request still pending when the child exits is rejected with the end of its stderr. HTTP servers are opened per call (no process to keep).
+
+The child gets an allow-listed environment (PATH, system folders, temp, home, proxy, certificate and locale variables) plus what the row declares; FRIDAY's own variables and every other secret stay out. Each child is tracked by the app lifecycle (role `mcp`), so Stop everything and the app quit end it, the whole tree on Windows. Every request a server makes of FRIDAY is answered: `ping` and `roots/list`, a refusal for sampling and elicitation unless the owner allowed it (sampling then goes through the completion FRIDAY gives, after the privacy check), "method not found" for the rest.
+
+The tool catalog (`electron/mcp-tool-index.cjs`) is read at the first start and again when the server's version changed, when it says its list changed, or on the owner's Refresh. It is `{ serverId, serverVersion, catalogHash, fetchedAt, tools[] }` with a risk class per tool (the server's annotations and FRIDAY's reading of the name and description, the stricter wins; a read-only hint counts as safe only for a server the owner marked `trustReadOnly`), kept in `config/mcp-servers.json` and shown while the server is stopped. A failed refresh keeps the old catalog and marks it stale. The description and inputs of each tool are pinned on first sight; a tool whose text changed is blocked until the owner approves it. A tool call returns only the isolated output (redacted, capped, `untrusted: true`, `instruction: false`), also on the connector path.
+
+The model is shown a summary line per server and the full schema of only the best 5 to 12 tools for the request (BM25 over name, description and server), or every schema when the catalog is at most 30 tools and under a tenth of the model's context (`mcpToolExposure`).
+
+Interfaces for the app: `connectors.mcpSessionsFor(root)` (`driver`, `registry`, `attachHost`), `connectors.useMcpHost(host)`, `connectors.stopMcp(why)` for the kill switch and quit, `listMcpServers`, `saveMcpServer`, `removeMcpServer`, `refreshMcpCatalog`, `approveMcpTool`, `mcpToolExposure`, `callMcpTool`. Linux unit tests only (a fake stdio server and a fake clock): the `.cmd` and npx launch, the tree kill with `taskkill /T`, and a real server on Windows are unverified.
 
 ## Research decisions
 
@@ -56,27 +103,6 @@ Read from the current specification, the SDK pages, and each client's own setup 
 | Gemini CLI config | geminicli.com/docs/tools/mcp-server/: `%USERPROFILE%\.gemini\settings.json` | ADOPT | `trust` stays false. | snippet `gemini-cli` |
 | Codex CLI config | developers.openai.com/codex/config-reference: `%USERPROFILE%\.codex\config.toml` | ADOPT | Keys are flat `mcp_servers` entries. A project file loads only when trusted. | snippet `codex-cli` |
 
-## Awareness resources and the live desk server
-
-A paired client with the `read` scope can read what FRIDAY knows about herself and this PC. All of it is read-only data, tagged `friday-local`, `instruction: false` and SENSITIVE (it describes this PC and stays on it), and scrubbed of user paths, e-mail addresses, phone numbers, key-looking text and secret-named fields before it leaves (`electron/mcp-awareness.cjs`, which keeps no list of its own and composes what the desktop owners pass in).
-
-| Resource and tool topic | What it holds | Scope |
-| --- | --- | --- |
-| `friday://self` | Product and version, packaged or portable, kernel state, the folder map from `config/project-structure.json`, shown relative to the FRIDAY root | `read` |
-| `friday://capabilities` | The kernel tool count, exposed tools by risk, the withheld tools with the reason, and the MCP tool names | `read` |
-| `friday://pc` | OS, CPU class, GPU names and memory, RAM and disk figures, and counts of installed and running programs (never their names) | `read` and `files` |
-| `friday://models` | Models the router may use: local or cloud, free or paid class, vision, tools, context, ready. Paid and unknown-cost models stay hidden until paid access is on | `read` |
-| `friday://catalog` | Names of agents, skills, tools, modules and workflows (folder names, two levels, capped) | `read` |
-| `friday://doctor` | The Doctor rows when the desktop is connected, scrubbed; otherwise it says it was not checked | `read` |
-
-The tool `friday.awareness` with `topic` set to `self`, `capabilities`, `pc`, `models` or `catalog` answers the same bodies (`friday://doctor` is a resource only, not a topic). A part that is not wired or fails answers `not read` and never a guess.
-
-The desk server is built from the desktop's own owners: the kernel gate (`authorizeToolCall` then `tool.exec`), Doctor diagnostics, the browser search and page reader, the isolated sandbox, and the model board. It stays off until the owner turns it on. Turning it on opens one listener on `127.0.0.1` with an OS-chosen port and puts the port and install secret into the launcher environment (`FRIDAY_MCP_PORT`, `FRIDAY_MCP_INSTALL`); turning it off, panic and quitting FRIDAY close it. The model-asking tool `friday.ask` is not connected, because the chat brain runs in the page and not in the main process.
-
-Protocol 2026-07-28 runs beside the older handshake: `server/discover` before pairing, per-request `_meta` version negotiation, `resultType`, `ttlMs` and `cacheScope` on list and read results (`tools/list` caches for 60 s), a code-point sorted tool list so the order is the same on every PC, and `ping` and `logging/setLevel` refused only in 2026. The client re-reads a server's catalog on `notifications/tools/list_changed`, keeps a declared `outputSchema`, and marks a result whose `structuredContent` does not match it (`schemaMismatch`). A server's annotations only make policy stricter.
-
-Registry discovery is data. The desk action `registry-search` reads the official MCP Registry on request and returns candidates (name, description, version, status, https remotes) marked untrusted and not installable. Nothing is added or started from it; the owner adds a server through the normal connector flow with the start command shown first.
-
 ### Research records, 2026-12-12
 
 | Idea | Source | Decision | Reason | Where |
@@ -87,23 +113,13 @@ Registry discovery is data. The desk action `registry-search` reads the official
 | MCP Registry as read-only discovery | [registry](https://registry.modelcontextprotocol.io/v0/servers), response shape fetched; licence and status policy unverified | ADAPT | Candidates are data, never installed. | `discoverRegistry` |
 | Windows agentic connectors with per-tool privilege and audit identity | learn.microsoft.com agentic security, search snippet only | unverified | Not read; the existing per-client scopes and audit stay. | not built |
 
-## The client: servers started as the work needs
-
-Any number of servers, custom or built in, are rows in `config/mcp-servers.json` (`electron/mcp-servers.cjs`): id, name, transport (stdio or loopback HTTP), command and args, folder, plain environment values, the names of secret variables, permissions, allow list, `stateful`, start time limit, call time limit, `maxConcurrent`, `samplingAllowed`, `trustReadOnly`, `enabled`. `autostart` is always false: nothing starts at boot and nothing starts to show a list. The old MCP connector is the first row, read from its own stored fields (nothing is copied). Secret values (an API key in a server's environment, an HTTP bearer) go to the secret store (`electron/credentials.cjs`, safeStorage) as `mcp.<id>.env.<NAME>` and `mcp.<id>.bearer`, never to the file, a log or a result.
-
-`electron/mcp-sessions.cjs` starts a stdio server on its first tool call and keeps it while it is used. It is the `mcp` driver of `electron/capability-host.cjs`, so it follows `config/capability-ttl.json`: a server is stopped after 90 s idle (20 s on the smallest PC, half on battery; 5 min for a `stateful` one; 0 under memory pressure), at most 1, 2, 3 or 5 are live on a T0, T1, T2 or T3 PC (the least recently used idle one is stopped first, one that is in use never), a start waits in the governor's `app` lane with its time limit and cancels on Stop everything, one start is shared by every caller, a crash waits 1 s, 2 s, 4 s before the next start and after five in a row stays failed until the owner retries. A call is limited to `maxConcurrent` at once per server; its time limit starts again on each progress notice; a call that never reached a server that had just closed is sent once more, a call that did reach it never is. A request still pending when the child exits is rejected with the end of its stderr. HTTP servers are opened per call (no process to keep).
-
-The child gets an allow-listed environment (PATH, system folders, temp, home, proxy, certificate and locale variables) plus what the row declares; FRIDAY's own variables and every other secret stay out. Each child is tracked by the app lifecycle (role `mcp`), so Stop everything and the app quit end it, the whole tree on Windows. Every request a server makes of FRIDAY is answered: `ping` and `roots/list`, a refusal for sampling and elicitation unless the owner allowed it (sampling then goes through the completion FRIDAY gives, after the privacy check), "method not found" for the rest.
-
-The tool catalog (`electron/mcp-tool-index.cjs`) is read at the first start and again when the server's version changed, when it says its list changed, or on the owner's Refresh. It is `{ serverId, serverVersion, catalogHash, fetchedAt, tools[] }` with a risk class per tool (the server's annotations and FRIDAY's reading of the name and description, the stricter wins; a read-only hint counts as safe only for a server the owner marked `trustReadOnly`), kept in `config/mcp-servers.json` and shown while the server is stopped. A failed refresh keeps the old catalog and marks it stale. The description and inputs of each tool are pinned on first sight; a tool whose text changed is blocked until the owner approves it. A tool call returns only the isolated output (redacted, capped, `untrusted: true`, `instruction: false`), also on the connector path.
-
-The model is shown a summary line per server and the full schema of only the best 5 to 12 tools for the request (BM25 over name, description and server), or every schema when the catalog is at most 30 tools and under a tenth of the model's context (`mcpToolExposure`).
-
-Interfaces for the app: `connectors.mcpSessionsFor(root)` (`driver`, `registry`, `attachHost`), `connectors.useMcpHost(host)`, `connectors.stopMcp(why)` for the kill switch and quit, `listMcpServers`, `saveMcpServer`, `removeMcpServer`, `refreshMcpCatalog`, `approveMcpTool`, `mcpToolExposure`, `callMcpTool`. Linux unit tests only (a fake stdio server and a fake clock): the `.cmd` and npx launch, the tree kill with `taskkill /T`, and a real server on Windows are unverified.
-
 ## Limits
 
 Windows quoting in the snippets uses the launcher path the app resolves. A real MCP client (a desktop app or editor) is verified only by the owner on the Windows PC, as are hosted Actions, the CMD pack, and a packaged boot.
+
+This document is the one the server hands to a paired client as `friday://docs/FRIDAY_MCP.md`; when FRIDAY is packaged it is read from the app's resources (`docs/FRIDAY_MCP.md`), in development from the checkout.
+
+## Tools, resources and prompts (generated)
 
 Tool, resource, and prompt names below are generated. Edit the catalog, then run `npm run docs:sync`.
 

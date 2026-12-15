@@ -1,7 +1,14 @@
 # FRIDAY — Change Control
 
 This is the only change gate. A task is classified, bounded, implemented in
-the existing owner, and reported as PASS or BLOCK from command output.
+the existing owner, and reported as PASS or BLOCK from command output. It is for
+the owner and for anyone, or any tool, that changes FRIDAY. It holds the gate, the
+task packet, the route table that names the owner of each kind of change, the
+contracts the product itself keeps, and the research decisions behind them. The
+working rules are in [AGENTS.md](../AGENTS.md), which outranks this page and is
+not repeated here.
+
+**Contents:** [Gate](#gate) · [Task packet](#task-packet) · [Route](#route) · [Contracts in the product](#contracts-in-the-product) · [Planes](#planes) · [Validation states](#validation-states) · [Research decisions](#research-decisions) · [Definition of done](#definition-of-done)
 
 ## Gate
 
@@ -11,29 +18,29 @@ DIFF/EVIDENCE, then PASS or BLOCK.
 
 1. Classify the request with the table below. Write a short task id.
 2. Name the canonical owner. Do not add a second router, store, installer, or scheduler.
-3. List the files that may change, and the files that must not (the locked look of FRIDAY unless the owner asked for it, and anything outside the boundary).
+3. List the files that may change, and the files that must not (the locked look of FRIDAY unless the owner asked for it, `AGENTS.md`, a locked and verified area the work does not need, and anything outside the boundary).
 4. Read callers before editing. If a file outside the list is required, add it to the list first.
 5. Make the smallest change that delivers the behaviour.
 6. Run the tests that cover that owner.
 7. If more than one subsystem is crossed, test both sides.
 8. Run the wider suite when the surface warrants it.
-9. Update the owning document and `FRIDAY_STATE.md` with the same change.
+9. Update the owning document and `FRIDAY_STATE.md` with the same change. When a file that a hash lock lists changed on purpose, record the new hashes in that change (`node scripts/workflow-lock.cjs --write`, or with `--cmd-chain` or `--update-flow` before `--write`; never `--agents` unless the owner asked for a change to `AGENTS.md`).
 10. Stop. Do not refactor an area that was only nearby.
-11. Report PASS or BLOCK, the commands, and the counts.
+11. Report PASS or BLOCK, the commands, and the counts. A workflow is never run to get that evidence: only the owner runs one, so hosted Actions stay unverified until he does.
 
 ## Task packet
 
-| Field               | What it holds                                                             |
-| ------------------- | ------------------------------------------------------------------------- |
-| TASK_ID             | Short slug for this change                                                |
-| CANONICAL_OWNER     | The existing module that already owns the behaviour                       |
-| ALLOWED_FILES       | Every file the change may edit                                            |
-| FORBIDDEN_FILES     | The locked look unless the owner asked, and anything outside the boundary |
-| DIRECT_DEPENDENCIES | Callers of those files                                                    |
-| AFFECTED_BOUNDARIES | Runtime, build, installer, updater, memory, routing, capabilities, or UI  |
-| REQUIRED_TESTS      | The test files that must stay green                                       |
-| ROLLBACK_PLAN       | How to undo the diff                                                      |
-| EVIDENCE            | Commands and counts after the change                                      |
+| Field               | What it holds                                                                          |
+| ------------------- | -------------------------------------------------------------------------------------- |
+| TASK_ID             | Short slug for this change                                                             |
+| CANONICAL_OWNER     | The existing module that already owns the behaviour                                    |
+| ALLOWED_FILES       | Every file the change may edit                                                         |
+| FORBIDDEN_FILES     | The locked look unless the owner asked, `AGENTS.md`, and anything outside the boundary |
+| DIRECT_DEPENDENCIES | Callers of those files                                                                 |
+| AFFECTED_BOUNDARIES | Runtime, build, installer, updater, memory, routing, capabilities, or UI               |
+| REQUIRED_TESTS      | The test files that must stay green                                                    |
+| ROLLBACK_PLAN       | How to undo the diff                                                                   |
+| EVIDENCE            | Commands and counts after the change                                                   |
 
 More than one boundary is high-impact: analyse both sides and add the tests each side would otherwise miss.
 
@@ -41,21 +48,24 @@ A change loads a compact packet: the task statement, the owner, the direct depen
 
 ## Route
 
-| Signal                                   | Owner area                                         |
-| ---------------------------------------- | -------------------------------------------------- |
-| model, provider, fallback, cost, latency | `kernel/router.py` and `electron/model-access.cjs` |
-| memory, recall, personalization          | `src/lib/friday/self/memory-engine.ts`             |
-| agent, handoff, worker                   | `src/lib/friday/self/agent-scheduler.ts`           |
-| tool, skill, plugin, module, connector   | capability trees and `electron/` registries        |
-| screen, device, app action               | `src/lib/friday/self/computer-use.ts`              |
-| permission, privacy, secret              | autonomy, governance, and `safeStorage`            |
-| task, resume, retry, checkpoint          | `src/lib/friday/self/task-graph.ts`                |
-| chat, voice, realtime                    | the existing chat and Auto session                 |
-| build, installer, update                 | the existing pack, installer, and updater          |
-| self-learning                            | the existing learning and governance queue         |
+| Signal                                             | Owner area                                                                                                                                                                                                                                   |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| model, provider, fallback, cost, latency           | `kernel/router.py` and `electron/model-access.cjs`                                                                                                                                                                                           |
+| memory, recall, personalization                    | `src/lib/friday/self/memory-engine.ts`                                                                                                                                                                                                       |
+| agent, handoff, worker                             | `src/lib/friday/self/agent-scheduler.ts`                                                                                                                                                                                                     |
+| tool, skill, plugin, module, connector             | capability trees and `electron/` registries                                                                                                                                                                                                  |
+| screen, device, app action                         | `src/lib/friday/self/computer-use.ts`                                                                                                                                                                                                        |
+| permission, privacy, secret                        | autonomy, governance, and `safeStorage`                                                                                                                                                                                                      |
+| task, resume, retry, checkpoint                    | `src/lib/friday/self/task-graph.ts`                                                                                                                                                                                                          |
+| chat, voice, realtime                              | the existing chat and Auto session                                                                                                                                                                                                           |
+| build, installer, update                           | the existing pack, installer, and updater                                                                                                                                                                                                    |
+| self-learning                                      | the existing learning and governance queue                                                                                                                                                                                                   |
 | awareness, PC inventory, self-model, MCP awareness | `electron/pc-inventory.cjs`, `electron/mcp-awareness.cjs`, `src/lib/friday/brain/self-model.ts`; docs `FRIDAY_FEATURES.md`, `FRIDAY_MCP.md`; tests `pc-inventory`, `mcp-awareness-resources`, `self-model`, `pc-awareness-scrub-adversarial` |
-| intent, slots, Devanagari                | `src/lib/friday/brain/lexicon.ts`, `src/lib/friday/brain-catalog.ts`; tests `intent-layers`, `intent-eval-replay`, `intent-lexicon-parity`, `devanagari-consequential` |
-| self-fix, governance, writable set       | `src/lib/friday/self/governance.ts` (`PROTECTED_POLICY_FILES` stays protected); tests `self-fix-loop`, `self-fix-support`, `protected-files-writable-set` |
+| intent, slots, Devanagari                          | `src/lib/friday/brain/lexicon.ts`, `src/lib/friday/brain-catalog.ts`; tests `intent-layers`, `intent-eval-replay`, `intent-lexicon-parity`, `devanagari-consequential`                                                                       |
+| self-fix, governance, writable set                 | `src/lib/friday/self/governance.ts` (`PROTECTED_POLICY_FILES` stays protected); tests `self-fix-loop`, `self-fix-support`, `protected-files-writable-set`                                                                                    |
+| workflow, Actions, merge, cleanup                  | `.github/workflows/`, `.github/actions/`, `scripts/merge-engine.cjs`, `scripts/workflow-lock.cjs`; docs `FRIDAY_GITHUB_ACTIONS.md`, `FRIDAY_MERGE_FLOW.md`; tests `ci-workflows`, `merge-engine`, `workflow-lock`                            |
+| version, release, What's New                       | `config/friday-version.json`, `scripts/release-engine.cjs`; docs `VERSIONING.md`, `RELEASE.md`; tests `version-sync`, `release-engine`                                                                                                       |
+| documents, registry, provenance                    | `scripts/docs-engine.cjs`, `scripts/check-provenance.cjs`; tests `docs-registry`, `documentation-contract`, `commit-provenance`                                                                                                              |
 
 ## Contracts in the product
 
@@ -110,7 +120,7 @@ A model response is not proof of an external effect. Load only the owner for the
 
 SOURCE_READY means this checkout passes typecheck, lint, unit tests, and the docs registry. A missing installer is not a source failure. BUILD_READY means a Windows NSIS install, boot, and uninstall actually ran. A Linux run does not report BUILD_READY.
 
-The tool floor lives in `config/toolchain-versions.json`. A brain change re-runs brain, retrieval, and memory tests. A tool change re-runs authority, execution, and verification. A lifecycle change re-runs install, update, and recovery tests.
+The tool floor lives in `config/toolchain-versions.json`. A brain change re-runs brain, retrieval, and memory tests. A tool change re-runs authority, execution, and verification. A lifecycle change re-runs install, update, and recovery tests. A workflow change re-runs `ci-workflows` and `workflow-lock`; a change to `AGENTS.md`, which only the owner asks for, re-runs `agents-lock`. The commands and their order are [AGENTS.md](../AGENTS.md) → Checks: `npm run preflight -- --full` is the one gate.
 
 ## Research decisions
 
@@ -149,4 +159,4 @@ Recorded once, from documentation read between 2026-09 and 2026-10-20. ADOPT mea
 
 ## Definition of done
 
-A change is done when the behaviour exists in the canonical owner, a test from this change passes, the owning document matches the code, and PASS is backed by command output. A written plan is not done. Windows install, boot, microphone, and hosted Actions stay unverified until a Windows run or the owner's PC shows them.
+A change is done when the behaviour exists in the canonical owner, a test from this change passes, the owning document and `FRIDAY_STATE.md` match the code, and PASS is backed by command output. The full list is [AGENTS.md](../AGENTS.md) → Finish checklist. A written plan is not done. Windows install, boot, microphone, and hosted Actions stay unverified until a Windows run or the owner's PC shows them.
