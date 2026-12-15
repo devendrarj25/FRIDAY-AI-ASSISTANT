@@ -60,6 +60,24 @@ describe("rows of the board", () => {
     return { b, lines };
   };
 
+  it("promises no time left from the first kilobytes, then does once a megabyte or three seconds are in", () => {
+    let t = 0;
+    const { b, lines } = make(() => t);
+    b.update("model", { progress: 0, bytesDone: 1100, bytesTotal: 135 * MB, speedMbps: 0.0004 });
+    expect(lines[0]).not.toMatch(/left/);
+    t = 4000;
+    b.update("model", { progress: 20, bytesDone: 27 * MB, bytesTotal: 135 * MB, speedMbps: 6 });
+    expect(lines.at(-1)).toMatch(/left/);
+    const early = make(() => 0);
+    early.b.update("model", {
+      progress: 20,
+      bytesDone: 27 * MB,
+      bytesTotal: 135 * MB,
+      speedMbps: 6,
+    });
+    expect(early.lines[0]).toMatch(/left/);
+  });
+
   it("keeps the old row of a known total byte for byte", () => {
     const { b, lines } = make();
     b.update("model", { progress: 50, bytesDone: 100 * MB, bytesTotal: 200 * MB, speedMbps: 4 });

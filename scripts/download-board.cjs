@@ -664,6 +664,9 @@ class DownloadBoard {
       row.eta = (row.bytesTotal - row.bytesDone) / (row.speed * 1e6);
     else row.eta = finite(event.etaSeconds, MAX_LEFT_SECONDS + 1);
     row.eta = Math.min(row.eta, MAX_LEFT_SECONDS + 1);
+    // The first bytes of a file say nothing about the line (`1.1 KB/135.1 MB  11h19m left`): no time left is promised until a
+    // megabyte has arrived or three seconds have passed.
+    if (row.bytesDone < SPEED_MIN_BYTES && this.now() - (row.startedAt || 0) < 3000) row.eta = 0;
     row.connections = finite(event.connections, 999);
     if (!this.tty) {
       // Ten percent steps up to 90: the last line of a file is its DONE row, never a second row at 100%.

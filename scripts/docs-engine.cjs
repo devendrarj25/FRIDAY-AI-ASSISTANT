@@ -735,6 +735,10 @@ const COUNT_SITES = [
     pattern: (k) => new RegExp(`(\\|\\s*${k.label}\\s*\\|\\s*)(\\d+)(\\s*\`${k.file}\`)`),
   },
   {
+    file: "README.md",
+    pattern: (k) => new RegExp(`(\\|\\s*${k.label}\\s*\\|\\s*)(\\d+)(\\s*\`${k.file}\`)`),
+  },
+  {
     file: "docs/FRIDAY_FEATURES.md",
     pattern: (k) => new RegExp(`(${k.label} \\*\\*)(\\d+)(\\*\\* \`${k.file}\`)`),
   },

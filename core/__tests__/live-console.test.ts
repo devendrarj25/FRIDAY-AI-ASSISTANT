@@ -213,6 +213,53 @@ describe("running a command under the live line", () => {
   });
 });
 
+describe("a line the pipe cuts in the middle of a word", () => {
+  it("is printed whole, never as two lines (uv's ` + aiohttp==3.14.5` stayed one line)", async () => {
+    const stream = fakeStream();
+    const script =
+      "process.stdout.write(' + aiohttp==3.'); setTimeout(() => { process.stdout.write('14.5\\n + anyio==4.16.0\\n'); setTimeout(() => process.exit(0), 100); }, 120);";
+    await ui.runLive({
+      label: "fake pip",
+      cmd: process.execPath,
+      args: ["-e", script],
+      stream,
+      env: { ...process.env },
+    });
+    const text = plain(stream.out.join(""));
+    expect(text).toContain("+ aiohttp==3.14.5");
+    expect(text).toContain("+ anyio==4.16.0");
+  });
+
+  it("also when the same chunk ends a CRLF line (Python on Windows writes \\r\\n to a pipe)", async () => {
+    const stream = fakeStream();
+    const script =
+      "process.stdout.write('done\\r\\n + aiohttp==3.'); setTimeout(() => { process.stdout.write('14.5\\r\\n'); setTimeout(() => process.exit(0), 100); }, 120);";
+    await ui.runLive({
+      label: "fake pip crlf",
+      cmd: process.execPath,
+      args: ["-e", script],
+      stream,
+      env: { ...process.env },
+    });
+    expect(plain(stream.out.join(""))).toContain("+ aiohttp==3.14.5");
+  });
+
+  it("an unfinished last line is still said when the step ends", async () => {
+    const stream = fakeStream();
+    await ui.runLive({
+      label: "fake prompt",
+      cmd: process.execPath,
+      args: [
+        "-e",
+        "process.stdout.write('Choose 1 or 2:'); setTimeout(() => process.exit(0), 50);",
+      ],
+      stream,
+      env: { ...process.env },
+    });
+    expect(plain(stream.out.join(""))).toContain("Choose 1 or 2:");
+  });
+});
+
 describe("size and speed beside a download bar", () => {
   const MB = 1000 ** 2;
 

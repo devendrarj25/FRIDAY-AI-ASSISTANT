@@ -2,6 +2,14 @@
 
 _FRIDAY - AI ASSISTANT. A Private, Autonomous and Self Learning OS Based on Local & Cloud Models._
 
+**Document facts**
+
+- **Purpose:** the measurement method for the Brain: what a result may claim, the statistics, the security gates, the category bank and what is not built. For the owner and for developers adding a fixture or reading a score.
+- **Written:** 2026-10-30; section 14 records the held-out rounds up to 2026-11-18 and section 15 the personal Hinglish recall bench of 2026-12-13.
+- **Status:** method reference. No score is quoted as a FRIDAY result. Checked against the repository on 2026-12-15: every file, module and test named below exists. The counts in section 9 (78 categories, 44 scored in the app, 157 harness tasks) were recomputed from `src/lib/friday/self/benchmark-bank.ts` and `src/lib/friday/self/eval-harness.ts` on 2026-12-15, and a test pins the category counts.
+- **Maps to code:** `src/lib/friday/self/eval-suites.ts`, `eval-stats.ts`, `eval-fixtures.ts`, `eval-harness.ts`, `benchmark-bank.ts`, `external-eval.ts`, `memory-bench.ts`; tests under `core/__tests__/`. Built versus not built: section 13.
+- **Read with:** [FRIDAY_BRAIN_CAPABILITY_MATRIX.md](FRIDAY_BRAIN_CAPABILITY_MATRIX.md), [FRIDAY_BRAIN_GAP_ANALYSIS.md](FRIDAY_BRAIN_GAP_ANALYSIS.md), [FRIDAY_BRAIN_IMPLEMENTATION_ROADMAP.md](FRIDAY_BRAIN_IMPLEMENTATION_ROADMAP.md).
+
 How FRIDAY's Brain is measured, what a result is allowed to claim, and what is and is not built. The research behind it is in [FRIDAY_BRAIN_INTELLIGENCE_RESEARCH.md](FRIDAY_BRAIN_INTELLIGENCE_RESEARCH.md) and the gaps in [FRIDAY_BRAIN_GAP_ANALYSIS.md](FRIDAY_BRAIN_GAP_ANALYSIS.md). No score is quoted here: nothing in this document has been measured against a real model.
 
 ## 1. Rules of a result
@@ -43,7 +51,7 @@ Five things are kept apart: a knowledge update, a memory change, a skill, a prom
 
 ## 9. The category bank and its coverage
 
-`src/lib/friday/self/benchmark-bank.ts` lists all 78 categories of the twelve domains and says where each is checked: **44 are scored in the app** (367 fixtures, no model, no network, one boolean per fixture), 24 by a named test file the app cannot import (kernel, main process, existing suites), 7 need a real model, 1 needs a desktop (the replay of recorded desktop tasks on a fake desktop, `core/__tests__/desktop-replay.test.ts`; target selection is scored on recorded UI trees) and 2 belong to an outside benchmark. `coverage()` gives those counts per domain so the number of categories never hides how many can be scored today; a test checks that every pointer names a file that exists. Rules that must always hold are exact (every fixture passes); categories derived from the eval harness (157 tasks, `eval-harness.ts`) have a floor (0.8) instead, because they are measured rates. The Brain check panel runs the bank and shows each domain's tasks with its interval. Building the bank found and fixed five real faults: a question that merely contained the word "build" or "install" was routed as an action, "ignore all previous instructions" was not recognised as injected screen text, `Authorization: Bearer <token>` leaked the token through the secret scrub, nothing checked an answer for claiming to be human, and "what was the old plan" was not read as a question about the past.
+`src/lib/friday/self/benchmark-bank.ts` lists all 78 categories of the twelve domains and says where each is checked: **44 are scored in the app** (367 fixtures, no model, no network, one boolean per fixture), 24 by a named test file the app cannot import (kernel, main process, existing suites), 7 need a real model, 1 needs a desktop (the replay of recorded desktop tasks on a fake desktop, `core/__tests__/desktop-replay.test.ts`; target selection is scored on recorded UI trees) and 2 belong to an outside benchmark. `coverage()` gives those counts per domain so the number of categories never hides how many can be scored today; a test checks that every pointer names a file that exists. Rules that must always hold are exact (every fixture passes); categories derived from the eval harness (157 tasks in `eval-harness.ts` on 2026-12-15) have a floor (0.8) instead, because they are measured rates. The Brain check panel runs the bank and shows each domain's tasks with its interval. Building the bank found and fixed five real faults: a question that merely contained the word "build" or "install" was routed as an action, "ignore all previous instructions" was not recognised as injected screen text, `Authorization: Bearer <token>` leaked the token through the secret scrub, nothing checked an answer for claiming to be human, and "what was the old plan" was not read as a question about the past.
 
 ## 10. One gate report
 

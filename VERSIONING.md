@@ -4,16 +4,18 @@ _FRIDAY - AI ASSISTANT. A Private, Autonomous and Self Learning OS Based on Loca
 
 **Current shipping version: 1.2.5.7**
 
-📦 The public version lives in one file: `config/friday-version.json`. Everything else that must show it is rewritten from that file. Click-by-click publish is [RELEASE.md](RELEASE.md). How the pack is built is [docs/FRIDAY_BUILD_AND_RELEASE.md](docs/FRIDAY_BUILD_AND_RELEASE.md).
+📦 This is the version policy: which number FRIDAY shows, where that number is written once, when it moves, and how every other page keeps up with it. It is for the owner and for anyone who needs to know why a number is what it is. The public version lives in one file, `config/friday-version.json`. Everything else that must show it is rewritten from that file. Click-by-click publish is [RELEASE.md](RELEASE.md). How the pack is built is [docs/FRIDAY_BUILD_AND_RELEASE.md](docs/FRIDAY_BUILD_AND_RELEASE.md). The working rules for any tool that works on this repository, including "never bump the version", are in [AGENTS.md](AGENTS.md).
+
+**Contents:** [1. One number, two shapes](#1-one-number-two-shapes) · [2. Epoch](#2-epoch) · [3. Who changes the number](#3-who-changes-the-number) · [4. When the number moves](#4-when-the-number-moves) · [5. Channels](#5-channels) · [6. What's New](#6-whats-new) · [7. Where the number is allowed to appear](#7-where-the-number-is-allowed-to-appear) · [8. Keeping every page in step](#8-keeping-every-page-in-step) · [9. Research decisions](#9-research-decisions)
 
 ## 1. One number, two shapes
 
-| Surface                                                      | Value     | Used for                                                                  |
-| ------------------------------------------------------------ | --------- | ------------------------------------------------------------------------- |
-| Public FRIDAY (four parts from `config/friday-version.json`) | `1.2.5.7` | The version you see, the GitHub tag, EXE names, and in-app update compare |
-| npm / electron-builder (`package.json` `version`)            | `1.2.5`   | Tools that only accept three-part SemVer                                  |
+| Surface                                           | Value     | Used for                                                                                                                     |
+| ------------------------------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Public FRIDAY (`releaseVersion`)                  | `1.2.5.7` | Four parts from `config/friday-version.json`: the version you see, the release tag, EXE names, and the in-app update compare |
+| npm / electron-builder (`package.json` `version`) | `1.2.5`   | Tools that only accept three-part SemVer                                                                                     |
 
-🧭 `npm run typecheck` prints `FRIDAY 1.2.5.7` from the version file before the checker runs. npm itself still prints `friday@1.2.5` first, because that field is the three-part encoding (the first three public parts). It is not a second product version, and it is rewritten whenever the public number changes. Never compare it as an update identity.
+🧭 `npm run typecheck` prints `FRIDAY` and the public version from the version file before the checker runs. npm itself still prints `friday@` and the three-part encoding first, because that `package.json` field is the first three public parts. It is not a second product version, and it is rewritten whenever the public number changes. Never compare it as an update identity.
 
 Artifacts are `FRIDAY-Setup-1.2.5.7.exe` and `FRIDAY-Portable-1.2.5.7.exe`.
 
@@ -23,7 +25,14 @@ Ordering example (an example only, not a shipping claim): 1.4.0 < 1.4.1-test.1 <
 
 `epoch` / `epochName` in `config/friday-version.json` are `2` / `friday-2`. They do not appear in artifact names.
 
-## 3. When the number moves
+## 3. Who changes the number
+
+- **One authority.** `config/friday-version.json` is the only place the product version changes. Do not scatter versions, invent release history, or write a second What's New store.
+- **The owner decides.** A version bump, or a change to that file, happens only when the owner asks for exactly that. Nobody else bumps it ([AGENTS.md](AGENTS.md) → Identity and provenance).
+- **The release engine writes it.** `scripts/release-engine.cjs` reads the version file, decides the next number and rewrites every governed page from it. It runs inside **FRIDAY Release**, which only the owner starts ([RELEASE.md](RELEASE.md), [docs/FRIDAY_GITHUB_ACTIONS.md](docs/FRIDAY_GITHUB_ACTIONS.md)). `AGENTS.md` carries two numbers the engine rewrites (the current public line and the next public revision); its lock ignores exactly those two.
+- **Merging a pull request never publishes.** The number is used up only by a successful publish (section 4).
+
+## 4. When the number moves
 
 A number is used only after a **successful** publish: a stable git tag or a GitHub release. A changelog heading written while prepare is still running is not a publish.
 
@@ -56,7 +65,7 @@ FRIDAY Release and the in-app Analyze preview both ask `scripts/release-engine.c
 
 `release_type`: `auto`, `patch`, `minor`, `major`, `extreme`, `revision`.
 
-## 4. Channels
+## 5. Channels
 
 | Channel           | Windows `appId`        | GitHub                           |
 | ----------------- | ---------------------- | -------------------------------- |
@@ -65,15 +74,17 @@ FRIDAY Release and the in-app Analyze preview both ask `scripts/release-engine.c
 
 TEST can sit beside Official. The Windows identity and the in-app channel are in [docs/FRIDAY_BUILD_AND_RELEASE.md](docs/FRIDAY_BUILD_AND_RELEASE.md).
 
-## 5. What's New
+## 6. What's New
 
 📝 Each published version has one store-style note: what arrived, in which area, in plain language. The same text is [CHANGELOG.md](CHANGELOG.md), `releases/notes/vX.md`, the short README summary, and the in-app preview.
 
-The note does not name pull requests, commits, branches, or internal files. A workflow publish writes that note itself. History that already shipped is kept. A failed attempt that is later skipped is removed from the written history, because it never became a release.
+The note does not name pull requests, commits, branches, or internal files. A workflow publish writes that note itself, so nobody writes `CHANGELOG.md`, `releases/notes`, or `release-notes.md` by hand. History that already shipped is kept. A failed attempt that is later skipped is removed from the written history, because it never became a release.
+
+**How to read CHANGELOG.md.** The newest version is first. Each published release has one `## vX.Y.Z.W` heading, never repeated, followed by the lines **Released** (the date), **Channel** (Stable, or TEST for a prerelease), **Release type** (left out for a rebuild), **Changes since** (the previous version; the first public version shows **Baseline** instead) and **Summary**. Below them the body is the What's New text, grouped by area (for example Voice, Chat, Models, Desktop, Safety) and by kind (Added, Fixed, Changed, Performance, Removed). The same text is in `releases/notes/vX.Y.Z.W.md`, and `npm run verify:version` reports a mismatch. The release engine writes `CHANGELOG.md` when FRIDAY Release prepares or heals a version, and rebuilds its header on every release, so nobody edits it by hand unless the owner asks for exactly that; guidance on reading it belongs here, not in its header.
 
 When the last successful line has no git tag in this checkout, the note is still built from the changes since that line, then written in the same shape. A first version that the changelog does not record yet confirms with an empty log.
 
-## 6. Where the number is allowed to appear
+## 7. Where the number is allowed to appear
 
 Most pages only need the name FRIDAY. The number stays in:
 
@@ -83,9 +94,17 @@ Most pages only need the name FRIDAY. The number stays in:
 - What's New for that release
 - the one “current shipping version” line in a document that has to name it
 
-`npm run verify:version` and `npm run release:heal` rewrite those lines from the version file. That includes the Snapshot of `FRIDAY_STATE.md` (Public version and its release, Next public revision, the worked bump example), which `verify:version` also reports when it drifts (2026-11-22, after FRIDAY Release run 3 stopped on it). Do not add a second What's New store, and do not paste the number into a page that only needs the name.
+Do not paste the number into a page that only needs the name. Where a page can point to the version file or to a generated block instead, it does.
 
-## 7. Research decisions
+## 8. Keeping every page in step
+
+`npm run verify:version` and `npm run release:heal` rewrite those lines from the version file. `npm run release:heal:check` reports drift without writing. That includes the Snapshot of `FRIDAY_STATE.md` (Public version and its release, Next public revision, the worked bump example), which `verify:version` also reports when it drifts (2026-11-22, after FRIDAY Release run 3 stopped on it).
+
+Only the declaration shapes the engine knows are rewritten: the `Current shipping version:` line, a version in brackets in a title, artifact names such as `FRIDAY-Setup-<version>.exe`, the two table rows of section 1 (the public version and the npm encoding), the `| <version> (current) |` row of [SECURITY.md](SECURITY.md), and the `(currently version …)` line of `FRIDAY_STATE.md`. A number written in any other shape is not rewritten and would go stale, which is why this policy keeps every number it names inside one of those shapes. Illustrative ordering examples are policy text and are left alone.
+
+The tests that pin this: `core/__tests__/version-sync.test.ts`, `core/__tests__/release-heal.test.ts`, `core/__tests__/version-system-reset.test.ts`, `core/__tests__/release-decision.test.ts` and `core/__tests__/project-governance.test.ts`. The generated documentation map and index are `npm run docs:sync` (see [AGENTS.md](AGENTS.md) → Documents, version, and session record).
+
+## 9. Research decisions
 
 | Topic                                                  | Source                                                                 | Decision | Reason                                                                                                      |
 | ------------------------------------------------------ | ---------------------------------------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------- |

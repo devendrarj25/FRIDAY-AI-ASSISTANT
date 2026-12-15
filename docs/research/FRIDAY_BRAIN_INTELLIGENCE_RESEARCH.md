@@ -2,6 +2,15 @@
 
 _FRIDAY - AI ASSISTANT. A Private, Autonomous and Self Learning OS Based on Local & Cloud Models._
 
+**Document facts**
+
+- **Purpose:** the research record behind the Brain evolution: what the best documented agent, memory and evaluation systems do, which of it fits FRIDAY, and what was adopted or rejected. For the owner and for developers about to change the Brain.
+- **Written:** 2026-10-30 (section 4b added 2026-11-22). The sources are not re-read on a schedule; each phase of the roadmap re-checks the web first.
+- **Status:** research record, not a plan. Checked against the repository on 2026-12-15: every file, module and test named below exists.
+- **Maps to code:** the Brain modules under `src/lib/friday/brain/` and `src/lib/friday/self/`, the router in `electron/model-router.cjs` and `kernel/router.py`, and the memory path in `kernel/memory.py`. Ownership per capability is in [FRIDAY_ULTIMATE_BRAIN_ARCHITECTURE.md](FRIDAY_ULTIMATE_BRAIN_ARCHITECTURE.md); row-by-row status is in [FRIDAY_BRAIN_CAPABILITY_MATRIX.md](FRIDAY_BRAIN_CAPABILITY_MATRIX.md).
+
+**Built and not built (2026-12-15).** Of the eight findings in section 3, six are closed in code with Linux tests: provider reasoning control (`kernel/reasoning_control.py`, `kernel/tests/test_reasoning_control.py`), the measured model profile (`src/lib/friday/brain/model-profile.ts`), time-aware and Hinglish-aware retrieval with an optional reranker hook, shared agent context and a mailbox, the check-and-repair stage on the streaming chat and Auto mode (`planRepair`), and the long-horizon, tool-choice, routing and pass-k suites. Finding 8 is closed as far as a test goes (`kernel/tests/test_finetune_lora.py`); a real training run on the owner's PC is not done. Finding 7 is partial: MCP is built and off by default, and a local A2A agent card is served on loopback ([FRIDAY_MCP.md](../FRIDAY_MCP.md)); A2A with an outside agent is not built. Not built: an installed cross-encoder model, an OpenTelemetry exporter (rejected, see the Implementation Roadmap, Phase 12), a cheap-first cascade and a verified-answer store (listed as not built in section 4b on 2026-11-22 and not re-checked since). None of this ran on Windows. The closing record is [FRIDAY_BRAIN_GAP_ANALYSIS.md](FRIDAY_BRAIN_GAP_ANALYSIS.md) section 0.
+
 Research for the Brain evolution, written 2026-10-30. It answers one question: what do the best documented AI systems do that FRIDAY's Brain does not yet do, and which of it fits a local-first, single-owner Windows assistant. The decisions it supports are in [FRIDAY_ULTIMATE_BRAIN_ARCHITECTURE.md](FRIDAY_ULTIMATE_BRAIN_ARCHITECTURE.md), [FRIDAY_BRAIN_CAPABILITY_MATRIX.md](FRIDAY_BRAIN_CAPABILITY_MATRIX.md), [FRIDAY_BRAIN_GAP_ANALYSIS.md](FRIDAY_BRAIN_GAP_ANALYSIS.md) and [FRIDAY_BRAIN_IMPLEMENTATION_ROADMAP.md](FRIDAY_BRAIN_IMPLEMENTATION_ROADMAP.md).
 
 ## How to read this document

@@ -5106,6 +5106,12 @@ function writePlanRecord(
                 byStage: Array.isArray(plan.download.byStage)
                   ? plan.download.byStage.map((s) => ({ stage: s.stage, bytes: s.bytes }))
                   : [],
+                // What the named picks still fetched when this total was made: the closing table nets the picks off the
+                // total with THIS number, because by then the picks are held and would read as fetching nothing.
+                picksFetchBytes: chosenOf(plan).reduce(
+                  (n, row) => n + (Number(row.fetchBytes ?? row.sizeBytes) || 0),
+                  0,
+                ),
               },
             }
           : {}),
@@ -5505,7 +5511,11 @@ function getsLines(plan, { width, env = process.env } = {}) {
   // Bytes the total carries that no pick row names (the app packs, the toolkit, the Python wheels): one row, so the
   // rows add up to the total.
   // Both sides are what still downloads: a pick that is already held (fetchBytes 0) is not taken off the total again.
-  const fetched = chosen.reduce((n, row) => n + (Number(row.fetchBytes ?? row.sizeBytes) || 0), 0);
+  const atPlan = Number(plan?.download?.picksFetchBytes);
+  const fetched =
+    Number.isFinite(atPlan) && atPlan >= 0
+      ? atPlan
+      : chosen.reduce((n, row) => n + (Number(row.fetchBytes ?? row.sizeBytes) || 0), 0);
   const unnamed = download - fetched;
   if (!offline && unnamed >= 1e6)
     rows.push({

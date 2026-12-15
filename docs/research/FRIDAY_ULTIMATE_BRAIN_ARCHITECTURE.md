@@ -2,6 +2,14 @@
 
 _FRIDAY - AI ASSISTANT. A Private, Autonomous and Self Learning OS Based on Local & Cloud Models._
 
+**Document facts**
+
+- **Purpose:** the target architecture for the Brain evolution: the existing Brain in one picture, the lifecycle mapped onto existing owners, and the one canonical owner per capability group, so nothing new is created where an owner exists. For developers changing the Brain.
+- **Written:** 2026-10-30 (section 9 records the owner's own-weights order of 2026-12-05). State columns were refreshed on 2026-12-15.
+- **Status:** reference architecture. It adds no subsystem. Checked against the repository on 2026-12-15: every file, module and test named below exists.
+- **Maps to code:** `src/lib/friday/brain/` (cognition, memory, routing, verification), `src/lib/friday/self/` (governance, learning, evaluation), `src/lib/friday/self/task-graph.ts` and `agent-scheduler.ts`, `electron/model-router.cjs`, `kernel/memory.py` and `kernel/router.py`.
+- **Read with:** [FRIDAY_BRAIN_CAPABILITY_MATRIX.md](FRIDAY_BRAIN_CAPABILITY_MATRIX.md) (what each row proves), [FRIDAY_BRAIN_IMPLEMENTATION_ROADMAP.md](FRIDAY_BRAIN_IMPLEMENTATION_ROADMAP.md) (the phases), [../FRIDAY_MASTER_ROADMAP.md](../FRIDAY_MASTER_ROADMAP.md) (the wider capability map), [../FRIDAY_MASTER_FLOW.md](../FRIDAY_MASTER_FLOW.md) (the operating loop and module owners).
+
 The target architecture for the Brain evolution, written 2026-10-30 after the repository audit and the research in [FRIDAY_BRAIN_INTELLIGENCE_RESEARCH.md](FRIDAY_BRAIN_INTELLIGENCE_RESEARCH.md). It is a map of what exists, which module owns each job, and where the next changes attach. **It adds no new subsystem.** Every row names an existing owner; the roadmap in [FRIDAY_BRAIN_IMPLEMENTATION_ROADMAP.md](FRIDAY_BRAIN_IMPLEMENTATION_ROADMAP.md) extends those owners phase by phase.
 
 ## 1. The rule this architecture follows
@@ -48,21 +56,21 @@ FRIDAY already has one cognitive pipeline, one model router, one memory engine, 
 
 The requested lifecycle is the existing path with named stages. Nothing is a new pipeline.
 
-| Stage in the brief                | Owner today                                                                                | State                           | Change attaches here                                    |
-| --------------------------------- | ------------------------------------------------------------------------------------------ | ------------------------------- | ------------------------------------------------------- |
-| Input, context assembly           | `brain-engine.ts`, `context-engine.ts`                                                     | built                           | none                                                    |
-| Intent understanding              | `intent-engine.ts`, `reference-resolver.ts`, `settings-intents.ts`                         | built                           | Hinglish intent tests (Phase 2)                         |
-| Task classification, complexity   | `cognitive-route.ts`, `task-routing.ts`                                                    | built, coarse                   | per-model fit scoring (Phase 4)                         |
-| Memory and knowledge retrieval    | `retrieval.ts`, `memory-engine.ts`, `vector-index.ts`, `kernel/memory.py`                  | built, no reranker              | entity and recency fusion, optional rerank (Phase 3)    |
-| Model selection                   | `orchestrator.ts`, `model-registry.ts`, `electron/model-router.cjs`                        | built, rule-based               | measured per-model profile, reasoning adapter (Phase 4) |
-| Planning                          | `task-graph.ts` `planNodes`, `kernel/planner.py`                                           | built, list/then/parallel aware | shared plan context (Phase 5)                           |
-| Specialist selection              | `agent-router.ts`, `agent-scheduler.ts`, `agents/`                                         | built, plan-only until approved | handoff versus agent-as-tool (Phase 5)                  |
-| Execution, observation            | `task-runners.ts`, kernel tools, `computer-use.ts`                                         | built                           | none                                                    |
-| Verification                      | `core-brain.verify`, `answer-checks.ts`, `verified-run.ts`, `meta-reasoner.evaluateAnswer` | built, not on streaming chat    | wire to chat and Auto (Phase 2)                         |
-| Reflection, error recovery        | `cognitive-control.ts`, `bounded-retry`, `failure-guard`, `error-intelligence.ts`          | built                           | none                                                    |
-| Result synthesis                  | `reconciler.ts`, `core-brain.speakAsFriday`                                                | built                           | none                                                    |
-| Memory update, learning candidate | `core-brain.reflect`, `learning-engine.ts`, `skill-loop.ts`                                | built                           | none                                                    |
-| Completion, trace                 | `decision-trace.ts`, `turn-trace.ts`, `run-receipt.ts`                                     | built                           | OpenTelemetry-shaped export (Phase 12)                  |
+| Stage in the brief                | Owner today                                                                                | State                                                                                                             | Change attaches here                                       |
+| --------------------------------- | ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| Input, context assembly           | `brain-engine.ts`, `context-engine.ts`                                                     | built                                                                                                             | none                                                       |
+| Intent understanding              | `intent-engine.ts`, `reference-resolver.ts`, `settings-intents.ts`                         | built                                                                                                             | Hinglish intent tests (Phase 2)                            |
+| Task classification, complexity   | `cognitive-route.ts`, `task-routing.ts`                                                    | built, coarse                                                                                                     | per-model fit scoring (Phase 4)                            |
+| Memory and knowledge retrieval    | `retrieval.ts`, `memory-engine.ts`, `vector-index.ts`, `kernel/memory.py`                  | built, with time, tense and Hinglish-aware fusion and an optional reranker hook; no cross-encoder model installed | an installed reranker model (Phase 3)                      |
+| Model selection                   | `orchestrator.ts`, `model-registry.ts`, `electron/model-router.cjs`                        | built, rule-based, with the measured profile (`brain/model-profile.ts`) and per-model reasoning control           | role assignment by measured strength (Phase 4)             |
+| Planning                          | `task-graph.ts` `planNodes`, `kernel/planner.py`                                           | built, list/then/parallel aware                                                                                   | shared plan context (Phase 5)                              |
+| Specialist selection              | `agent-router.ts`, `agent-scheduler.ts`, `agents/`                                         | built, plan-only until approved                                                                                   | handoff versus agent-as-tool (Phase 5)                     |
+| Execution, observation            | `task-runners.ts`, kernel tools, `computer-use.ts`                                         | built                                                                                                             | none                                                       |
+| Verification                      | `core-brain.verify`, `answer-checks.ts`, `verified-run.ts`, `meta-reasoner.evaluateAnswer` | built, on the streaming chat and Auto mode through `planRepair`                                                   | none                                                       |
+| Reflection, error recovery        | `cognitive-control.ts`, `bounded-retry`, `failure-guard`, `error-intelligence.ts`          | built                                                                                                             | none                                                       |
+| Result synthesis                  | `reconciler.ts`, `core-brain.speakAsFriday`                                                | built                                                                                                             | none                                                       |
+| Memory update, learning candidate | `core-brain.reflect`, `learning-engine.ts`, `skill-loop.ts`                                | built                                                                                                             | none                                                       |
+| Completion, trace                 | `decision-trace.ts`, `turn-trace.ts`, `run-receipt.ts`                                     | built, with a local redacted run trace (`brain/run-trace.ts`, opt-in)                                             | none; the OpenTelemetry exporter stays rejected (Phase 12) |
 
 ## 4. Canonical module ownership for the evolution
 

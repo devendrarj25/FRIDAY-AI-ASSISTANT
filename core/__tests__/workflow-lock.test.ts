@@ -1,8 +1,8 @@
 /**
- * The optional content lock on the workflows and composite actions (scripts/workflow-lock.cjs). It is dormant by
- * owner policy: config/workflow-lock.json says `"enforced": false`, so editing a workflow fails nothing. These
- * tests pin the mechanism on a temporary copy, switched on and switched off, so it works the day the owner turns
- * it on. No network, no git history, no date; the real config/ files are only read.
+ * The content lock on the workflows and composite actions (scripts/workflow-lock.cjs). It is on by the owner's
+ * order: config/workflow-lock.json says `"enforced": true`, so editing a workflow fails npm test until the same
+ * change records the new hashes. These tests pin the mechanism on a temporary copy, switched on and switched off,
+ * so the switch keeps working both ways. No network, no git history, no date; the real config/ files are only read.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -47,12 +47,13 @@ describe("workflow lock, the live repository", () => {
     expect(typeof lock.verify("workflows").enforced).toBe("boolean");
   });
 
-  it("is dormant by owner policy: the lock file carries enforced false", () => {
+  it("is on by the owner's order: the lock file carries enforced true", () => {
     const body = JSON.parse(readFileSync(path.join(root, lockRel), "utf8")) as {
       enforced?: unknown;
     };
-    expect(body.enforced).toBe(false);
-    expect(lock.isEnforced("workflows")).toBe(false);
+    expect(body.enforced).toBe(true);
+    expect(lock.isEnforced("workflows")).toBe(true);
+    expect(lock.verify("workflows")).toEqual({ enforced: true, problems: [] });
   });
 });
 
@@ -186,5 +187,50 @@ describe("workflow lock, a temporary copy", () => {
       "fresh: added, not in the lock",
       "gone: removed, still in the lock",
     ]);
+  });
+});
+
+describe("the locks never stand in the way of the repository's own automation", () => {
+  const lock2 = lock as unknown as {
+    chainFiles: () => string[];
+    UPDATE_FLOW_FILES: string[];
+    updateFlowFiles: () => string[];
+  };
+  const locked = () => [
+    ...lock.lockedFiles(),
+    ...lock2.chainFiles(),
+    ...lock2.updateFlowFiles(),
+    "AGENTS.md",
+  ];
+  const automationOwned = [
+    /^package\.json$/,
+    /^package-lock\.json$/,
+    /^kernel\/requirements[^/]*\.txt$/,
+    /^config\/friday-version\.json$/,
+    /^config\/version-caps\.json$/,
+    /^CHANGELOG\.md$/,
+    /^release-notes\.md$/,
+    /^releases\//,
+    /^README\.md$/,
+    /^docs\/README\.md$/,
+    /^\.github\/dependabot\.yml$/,
+  ];
+
+  it("lists no dependency manifest, lockfile, version file, release note or generated document", () => {
+    const hits = locked().filter((file) => automationOwned.some((rx) => rx.test(file)));
+    expect(hits).toEqual([]);
+  });
+
+  it("hashes package.json only through its ten command strings", () => {
+    const keys = lock2.updateFlowFiles().filter((file) => file.startsWith("package.json"));
+    expect(keys).toHaveLength(10);
+    for (const key of keys) expect(key.startsWith("package.json#scripts.")).toBe(true);
+  });
+
+  it("is written down in AGENTS.md: three actors, nothing blocks them", () => {
+    const text = readFileSync(path.join(root, "AGENTS.md"), "utf8");
+    expect(text).toContain("### Automation that keeps `main` current");
+    expect(text).toContain("`dependabot[bot]`");
+    expect(text).toContain("Nothing in this file and no lock may stop or slow that automation");
   });
 });

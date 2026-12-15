@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 /**
- * FRIDAY - the optional content lock on the GitHub workflow files and the Windows CMD chain.
+ * FRIDAY - the content locks on the GitHub workflow files, the Windows CMD chain, the update flow and AGENTS.md.
  *
- * The lock records the SHA-256 of each file (line endings normalised). Each record has its own `enforced` switch:
- * `config/workflow-lock.json` is dormant by owner policy (`"enforced": false`), so editing a workflow or a
- * composite action fails nothing; `config/cmd-chain-lock.json` and `config/update-flow-lock.json` fail on any
- * change once the owner sets `enforced` to true. To switch one on, refresh the hashes and then set `enforced`:
+ * The lock records the SHA-256 of each file (line endings normalised). Each record has its own `enforced` switch.
+ * `config/workflow-lock.json`, `config/cmd-chain-lock.json` and `config/update-flow-lock.json` are on (`"enforced":
+ * true`, the owner's order after he verified them on his Windows PC): any later edit of a listed file fails
+ * `npm test` until the same change records the new hashes. After a deliberate, needed change, refresh the hashes;
+ * only the owner switches a lock on or off:
  *
  *   node scripts/workflow-lock.cjs --write                  record the workflow files
  *   node scripts/workflow-lock.cjs --cmd-chain --write      record the CMD chain files
@@ -25,9 +26,7 @@
  *   node scripts/workflow-lock.cjs --update-flow            check the update flow (exit 1 on any difference)
  *   node scripts/workflow-lock.cjs --update-flow --write    record it after a deliberate change
  *
- * The workflow lock stays dormant. The CMD chain and update flow locks are on once their `enforced` is true.
- *
- * The third lock is NOT dormant: `config/agents-lock.json` records AGENTS.md and is always on (no switch). The hash
+ * The fourth lock has no switch: `config/agents-lock.json` records AGENTS.md and is always on (no switch). The hash
  * ignores line endings and the two version numbers the release engine rewrites ("current public line **FRIDAY x**"
  * and "Next public revision is **x**"), so a release never trips it. Only the owner asks for a change to AGENTS.md:
  *
@@ -103,9 +102,9 @@ const PACKAGE_PREFIX = "package.json#scripts.";
 
 const NOTES = {
   workflows:
-    "SHA-256 of every workflow and composite action, line endings normalised. Dormant by owner policy: enforced is false, so nothing is checked. To re-lock, run: node scripts/workflow-lock.cjs --write, then set enforced to true.",
+    "SHA-256 of every workflow and composite action, line endings normalised. On by the owner's order: enforced is true, so any later edit fails npm test. After a deliberate, needed change, re-lock with: node scripts/workflow-lock.cjs --write.",
   "cmd-chain":
-    "SHA-256 of every file of the Windows CMD chain (npm run setup, doctor, build:win), line endings normalised. The list is the one AGENTS.md names in its Windows CMD chain section. Dormant by owner policy: enforced is false, so nothing is checked. To re-lock, run: node scripts/workflow-lock.cjs --cmd-chain --write, then set enforced to true.",
+    "SHA-256 of every file of the Windows CMD chain (npm run setup, doctor, build:win), line endings normalised. The list is the one AGENTS.md names in its Windows CMD chain section. On by the owner's order: enforced is true, so any later edit fails npm test. After a deliberate, needed change, re-lock with: node scripts/workflow-lock.cjs --cmd-chain --write.",
   agents:
     "SHA-256 of AGENTS.md, line endings normalised and the two version numbers the release engine rewrites ignored. Always on: there is no switch. Only the owner asks for a change to AGENTS.md; after it, record the file with: node scripts/workflow-lock.cjs --agents --write.",
   "update-flow":
