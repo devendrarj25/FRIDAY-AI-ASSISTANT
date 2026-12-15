@@ -4,6 +4,7 @@ import { HudButton } from "@/components/friday/VoiceControlBar";
 import { assistantMode, type AssistantModeState } from "@/lib/friday/assistant-mode";
 import { preferences } from "@/lib/friday/preferences";
 import { usePreferences } from "@/lib/friday/use-preferences";
+import { useAssistantSlice } from "@/lib/friday/use-assistant-mode";
 import { PTT_KEY_CHOICES, sanitizePttKey } from "@/lib/friday/push-to-talk-key";
 import { listAudioDevices, type AudioDeviceInfo } from "@/lib/friday/voice-audio";
 import { applySpeakerChoice } from "@/lib/friday/voice-library";
@@ -203,8 +204,18 @@ export function ListenQuickControls() {
   );
 }
 
+const selectHasReply = (state: AssistantModeState) => Boolean(lastReplyText(state.captions));
+
 /** Speak group: Replay, speak replies on or off, the voice mode and the speaker. */
-export function SpeakQuickControls({ voice }: { voice: AssistantModeState }) {
+export function SpeakQuickControls({
+  voice,
+}: {
+  // The Auto bar passes the stop flag and the mode only: Replay reads its own flag from the voice state, so a caption
+  // re-renders this group and never the whole bar. A caller with the whole voice state may pass `captions` instead.
+  voice: Pick<AssistantModeState, "stopped" | "mode" | "muted"> & {
+    captions?: AssistantModeState["captions"];
+  };
+}) {
   const prefs = usePreferences();
   const { read, retry } = useDeviceRead();
   const [note, setNote] = useState("");
@@ -217,12 +228,13 @@ export function SpeakQuickControls({ voice }: { voice: AssistantModeState }) {
   const speakOn = prefs.voice.speakReplies !== false;
   const mode = quickVoiceMode(prefs.voice);
   const stopped = voice.stopped === true;
-  const reply = lastReplyText(voice.captions);
+  const liveHasReply = useAssistantSlice(selectHasReply);
+  const hasReply = voice.captions ? Boolean(lastReplyText(voice.captions)) : liveHasReply;
   const blocked = replayBlockedReason({
     auto: voice.mode === "auto",
     muted: voice.muted,
     stopped,
-    hasReply: Boolean(reply),
+    hasReply,
   });
   return (
     <>

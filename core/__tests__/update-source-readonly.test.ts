@@ -550,14 +550,22 @@ describe("installing a downloaded update", () => {
     }
   });
 
-  it("restores a set-aside Test profile before anything creates the folder layout", () => {
+  it("restores a set-aside Test profile before the window exists, so no early call of the page can write under the root first", () => {
     const restore = main.indexOf("paths.restoreTestProfile(root");
     expect(restore).toBeGreaterThan(-1);
-    // The folder layout is made by the chunks that run after the window (prepareRootAfterWindow), which come after it.
-    expect(restore).toBeLessThan(main.indexOf("createWindow();", restore));
-    expect(restore).toBeLessThan(main.indexOf("await prepareRootAfterWindow(root);", restore));
-    expect(restore).toBeGreaterThan(main.indexOf("const root = await resolveWorkspaceRoot();"));
     expect(main.match(/paths\.restoreTestProfile\(/g)).toHaveLength(1);
+    const rootAt = main.indexOf("const root = await resolveWorkspaceRoot();");
+    expect(restore).toBeGreaterThan(rootAt);
+    // The restore is cheap and synchronous and comes before the window; only the dialog-bearing recovery question follows it.
+    const windowAt = main.indexOf("createWindow();", rootAt);
+    expect(restore).toBeLessThan(windowAt);
+    expect(restore).toBeLessThan(main.indexOf("await offerBootRecovery(root);"));
+    // The folder layout is made by the chunks that run after the window (prepareRootAfterWindow).
+    expect(restore).toBeLessThan(main.indexOf("await prepareRootAfterWindow(root);", restore));
+    expect(restore).toBeLessThan(main.indexOf("openRootReady();", restore));
+    expect(main.slice(restore, windowAt)).not.toContain("await ");
+    // The comment no longer claims the restore waits for the window or the question.
+    expect(main).not.toContain("Both still run");
   });
 
   it("answers an acknowledgement only through the shared check of a visible window, and shows only an unacknowledged offer", () => {

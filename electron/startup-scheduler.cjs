@@ -15,6 +15,12 @@
  * cost class (spawn, disk, gpu, net, cpu); a class never runs more tasks at once than its cap, and the caps and delays
  * come from the PC's tier (8 GB and CPU only up to 32 to 64 GB with a big card): every tier keeps the same order, only
  * the delays and the caps change. Pure: the clock, timers, the lag reader and the busy check are injected.
+ *
+ * A tier also holds some cost classes back until a gate opens (`holdUntilReady`, `holdUntilKernel`): a small PC keeps
+ * process spawns and disk scans out of the owner's first minute until FRIDAY is ready, a strong one starts them once the
+ * kernel answers (or after a short wait), and the background self-index waits for ready on every tier. A gate never holds
+ * for ever: each has a time limit measured from the start of stage 3. The gates are off unless the caller creates the
+ * scheduler with `gated: true` and reports `markKernelHealthy()` and `markReady()`.
  */
 "use strict";
 
@@ -40,11 +46,17 @@ function tierFromHardware(hw) {
   return tierFor({ ramGb, vramGb, gpu });
 }
 
-/** What each tier allows. `idleMs` is how long the owner has been quiet before stage 3 starts. */
+/**
+ * What each tier allows. `idleMs` is how long the owner has been quiet before stage 3 starts. `holdUntilReady` lists the
+ * cost classes that wait for FRIDAY ready, `holdUntilKernel` those that wait for the kernel's health answer (ready
+ * implies it). "self-index" is the background index of FRIDAY's own source: low priority, after ready on every tier.
+ */
 const TIER_POLICY = {
   T0: {
     idleMs: 5000,
-    caps: { spawn: 1, disk: 1, gpu: 1, net: 1, cpu: 1 },
+    caps: { spawn: 1, disk: 1, gpu: 1, net: 1, cpu: 1, "self-index": 1 },
+    holdUntilReady: ["spawn", "disk", "self-index"],
+    holdUntilKernel: [],
     autoStartEngines: false,
     warmModels: false,
     pluginsLazy: true,
@@ -52,7 +64,9 @@ const TIER_POLICY = {
   },
   T1: {
     idleMs: 2500,
-    caps: { spawn: 2, disk: 1, gpu: 1, net: 2, cpu: 2 },
+    caps: { spawn: 2, disk: 1, gpu: 1, net: 2, cpu: 2, "self-index": 1 },
+    holdUntilReady: ["spawn", "disk", "self-index"],
+    holdUntilKernel: [],
     autoStartEngines: true,
     warmModels: true,
     pluginsLazy: false,
@@ -60,7 +74,9 @@ const TIER_POLICY = {
   },
   T2: {
     idleMs: 1500,
-    caps: { spawn: 3, disk: 2, gpu: 1, net: 2, cpu: 3 },
+    caps: { spawn: 3, disk: 2, gpu: 1, net: 2, cpu: 3, "self-index": 1 },
+    holdUntilReady: ["self-index"],
+    holdUntilKernel: ["spawn", "disk"],
     autoStartEngines: true,
     warmModels: true,
     pluginsLazy: false,
@@ -68,7 +84,9 @@ const TIER_POLICY = {
   },
   T3: {
     idleMs: 1000,
-    caps: { spawn: 4, disk: 2, gpu: 2, net: 3, cpu: 4 },
+    caps: { spawn: 4, disk: 2, gpu: 2, net: 3, cpu: 4, "self-index": 1 },
+    holdUntilReady: ["self-index"],
+    holdUntilKernel: ["spawn", "disk"],
     autoStartEngines: true,
     warmModels: true,
     pluginsLazy: false,
@@ -100,6 +118,10 @@ const MILESTONES = [
   "deferred-done",
 ];
 
+/** The longest a class waits for FRIDAY ready or for the kernel, from the start of stage 3. Never starves the work. */
+const READY_HOLD_MAX_MS = 90_000;
+const KERNEL_HOLD_MAX_MS = 20_000;
+
 const BACKOFF_FIRST_MS = 1000;
 const BACKOFF_MAX_MS = 60_000;
 const QUIET_SAMPLES = 3;
@@ -114,6 +136,9 @@ function createStartupScheduler({
   // nothing for them to be disturbed by yet, and the boot screen leaves when FRIDAY is ready, not when the owner is idle).
   isBooting = () => false,
   tier = "T1",
+  // Off until the caller reports the kernel and FRIDAY ready (markKernelHealthy, markReady): a gate with nobody to open
+  // it would only wait for its time limit. On, the tier's hold lists apply.
+  gated = false,
   lagBudgetMs = 50,
   log = () => {},
   startedAt = now(),
@@ -128,6 +153,9 @@ function createStartupScheduler({
   let deferredStarted = false;
   let pumping = false;
   let backoffMs = 0;
+  let ready = false;
+  let kernelHealthy = false;
+  let deferredAt = 0;
 
   const policy = () => TIER_POLICY[currentTier];
 
@@ -203,10 +231,29 @@ function createStartupScheduler({
       run: task.run,
       state: "queued",
     });
+    // A task defined after the deferred start (a folder switch during a slow start) must not wait for a pump that has
+    // already finished: the finished mark is cleared and the pump re-armed.
+    if (deferredStarted) {
+      finished.delete("all");
+      arm(pump, 0);
+    }
     return task.id;
   }
 
   const tierRank = (name) => Number(String(name).slice(1));
+
+  /** Whether a gate of this tier still holds the class back. Both gates fall open after their time limit. */
+  function held(cost) {
+    if (!gated) return false;
+    const waited = deferredStarted ? now() - deferredAt : 0;
+    if (policy().holdUntilReady.includes(cost) && !ready && waited < READY_HOLD_MAX_MS) return true;
+    return (
+      policy().holdUntilKernel.includes(cost) &&
+      !kernelHealthy &&
+      !ready &&
+      waited < KERNEL_HOLD_MAX_MS
+    );
+  }
 
   function runningOfClass(cost) {
     let n = 0;
@@ -223,6 +270,8 @@ function createStartupScheduler({
       doneTasks: done,
       totalTasks: tasks.length,
       currentTask: current ? current.label : "",
+      held: tasks.filter((task) => task.state === "queued" && held(task.cost)).length,
+      ready,
       backoffMs,
       driftMs,
       loopP99Ms: Number((readLag() || {}).p99Ms) || 0,
@@ -269,6 +318,7 @@ function createStartupScheduler({
         task.state = "skipped";
         continue;
       }
+      if (held(task.cost)) continue;
       if (runningOfClass(task.cost) >= policy().caps[task.cost]) continue;
       task.state = "running";
       running.set(task.id, task);
@@ -297,8 +347,24 @@ function createStartupScheduler({
   function startDeferred() {
     if (deferredStarted) return;
     deferredStarted = true;
+    deferredAt = now();
     milestone("deferred-start");
     arm(pump, 0);
+  }
+
+  /** The kernel answered its health check: the classes a strong PC held for it may start. */
+  function markKernelHealthy() {
+    if (kernelHealthy) return;
+    kernelHealthy = true;
+    if (deferredStarted) arm(pump, 0);
+  }
+
+  /** FRIDAY is ready (the boot screen has ended): every held class may start. Implies a healthy kernel. */
+  function markReady() {
+    if (ready) return;
+    ready = true;
+    kernelHealthy = true;
+    if (deferredStarted) arm(pump, 0);
   }
 
   /**
@@ -326,6 +392,8 @@ function createStartupScheduler({
     summaryLine,
     define,
     startDeferred,
+    markKernelHealthy,
+    markReady,
     whenCalm,
     status,
     setTier,
@@ -339,6 +407,8 @@ module.exports = {
   tierFor,
   tierFromHardware,
   TIER_POLICY,
+  READY_HOLD_MAX_MS,
+  KERNEL_HOLD_MAX_MS,
   MILESTONES,
   BACKOFF_FIRST_MS,
   BACKOFF_MAX_MS,

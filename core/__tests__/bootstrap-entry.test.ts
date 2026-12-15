@@ -23,7 +23,12 @@ const preReady = require_("../../electron/pre-ready.cjs") as {
     attachLog: (fn: (m: string) => void) => void;
   };
   reset: () => void;
-  anotherInstanceRunning: (file: string, argv?: string[]) => boolean;
+  anotherInstanceRunning: (
+    file: string,
+    argv?: string[],
+    options?: Record<string, unknown>,
+  ) => Promise<boolean>;
+  tierFromFacts: (o: Record<string, unknown>) => string;
 };
 
 function fakeApp(userData: string) {
@@ -136,6 +141,87 @@ describe("pre-ready", () => {
     expect(source).toContain('require("./renderer.cjs").registerScheme()');
     expect(source.indexOf("registerScheme()")).toBeGreaterThan(source.indexOf("disable-features"));
     expect(read("electron/renderer.cjs")).toContain("registerSchemesAsPrivileged");
+    // Declared once, in pre-ready: the bootstrap and main.cjs never register a second privilege set.
+    expect(read("electron/bootstrap.cjs")).not.toContain("registerSchemesAsPrivileged");
+    const renderer = require_("../../electron/renderer.cjs") as {
+      SCHEME: string;
+      SCHEME_PRIVILEGES: Record<string, boolean>;
+      registerScheme: (protocolApi: unknown) => void;
+    };
+    // The V8 code cache works only together with a standard scheme: both stay on, with the privileges that were there.
+    expect(renderer.SCHEME_PRIVILEGES).toMatchObject({
+      standard: true,
+      codeCache: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+      corsEnabled: true,
+    });
+    const declared: unknown[] = [];
+    renderer.registerScheme({
+      registerSchemesAsPrivileged: (list: unknown[]) => declared.push(list),
+    });
+    expect(declared).toEqual([[{ scheme: "friday", privileges: renderer.SCHEME_PRIVILEGES }]]);
+    // An already registered scheme (a second call) never throws.
+    expect(() =>
+      renderer.registerScheme({
+        registerSchemesAsPrivileged: () => {
+          throw new Error("already registered");
+        },
+      }),
+    ).not.toThrow();
+  });
+
+  it("the splash knows the hardware tier before any probe: the saved plan wins, small PCs are T0, the rest stay T1", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-tier-"));
+    try {
+      const pc = (ramGb: number, cores: number) => ({
+        totalmem: () => ramGb * 1024 ** 3,
+        cpus: () => Array.from({ length: cores }, () => ({})),
+        arch: () => "x64",
+      });
+      expect(preReady.tierFromFacts({ os: pc(8, 8) })).toBe("T0");
+      expect(preReady.tierFromFacts({ os: pc(32, 4) })).toBe("T0");
+      expect(preReady.tierFromFacts({ os: pc(16, 8) })).toBe("T1");
+      expect(preReady.tierFromFacts({ os: pc(64, 24) })).toBe("T1");
+      // Unknown facts never demote.
+      expect(
+        preReady.tierFromFacts({
+          os: {
+            totalmem: () => {
+              throw new Error("unknown");
+            },
+            cpus: () => [],
+            arch: () => "x64",
+          },
+        }),
+      ).toBe("T1");
+      // A plan saved by the last start wins over the facts: a strong card on a 16 GB PC is T2, not T1.
+      const file = path.join(dir, "hardware-plan.json");
+      const machine = pc(16, 8);
+      const store = require_("../../electron/hardware-plan-store.cjs") as {
+        fingerprint: (os: unknown) => unknown;
+        VERSION: number;
+      };
+      fs.writeFileSync(
+        file,
+        JSON.stringify({
+          v: store.VERSION,
+          at: Date.now(),
+          fp: store.fingerprint(machine),
+          hw: {
+            plan: { backend: "gpu", threads: 6 },
+            memory: { totalGb: 16 },
+            gpus: [{ vramTotalMb: 8192 }],
+          },
+        }),
+      );
+      expect(preReady.tierFromFacts({ os: machine, file })).toBe("T2");
+      // The plan of another PC is discarded and the facts decide again.
+      expect(preReady.tierFromFacts({ os: pc(8, 8), file })).toBe("T0");
+    } finally {
+      fs.rmSync(dir, TEMP_RM_OPTIONS);
+    }
   });
 });
 
@@ -160,7 +246,7 @@ describe("bootstrap.cjs", () => {
     );
     // A load failure is shown and exits instead of leaving a splash on screen.
     expect(source).toContain("splash.close()");
-    expect(source).toContain('showErrorBox(\n        "FRIDAY failed to start"');
+    expect(source).toContain('showErrorBox(\n      "FRIDAY failed to start"');
   });
 
   it("turns the compile cache on before main.cjs loads, arms the stall journal, and waits for a previous FRIDAY without blocking", () => {
@@ -192,26 +278,78 @@ describe("bootstrap.cjs", () => {
     );
   });
 
-  it("a second launch while FRIDAY runs does not flash a splash, a restart does", () => {
-    const { anotherInstanceRunning } = require_("../../electron/pre-ready.cjs") as {
-      anotherInstanceRunning: (file: string, argv?: string[]) => boolean;
-    };
+  it("a second launch while FRIDAY runs does not flash a splash, a restart does", async () => {
+    const { anotherInstanceRunning } = preReady;
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-boot-"));
     try {
       const file = path.join(dir, "lifecycle.json");
-      expect(anotherInstanceRunning(file, [])).toBe(false); // no record
+      expect(await anotherInstanceRunning(file, [])).toBe(false); // no record
       fs.writeFileSync(file, JSON.stringify({ pid: process.ppid }));
-      expect(anotherInstanceRunning(file, [])).toBe(true); // a live other process
-      expect(anotherInstanceRunning(file, ["--friday-restart=1"])).toBe(false); // waits for it, with the splash
+      expect(await anotherInstanceRunning(file, [])).toBe(true); // a live other process
+      expect(await anotherInstanceRunning(file, ["--friday-restart=1"])).toBe(false); // waits for it, with the splash
       fs.writeFileSync(file, JSON.stringify({ pid: process.pid }));
-      expect(anotherInstanceRunning(file, [])).toBe(false); // this very process
+      expect(await anotherInstanceRunning(file, [])).toBe(false); // this very process
       fs.writeFileSync(file, JSON.stringify({ pid: 2 ** 22 + 12345 }));
-      expect(anotherInstanceRunning(file, [])).toBe(false); // a dead pid
+      expect(await anotherInstanceRunning(file, [])).toBe(false); // a dead pid
       fs.writeFileSync(file, "{not json");
-      expect(anotherInstanceRunning(file, [])).toBe(false);
+      expect(await anotherInstanceRunning(file, [])).toBe(false);
     } finally {
       fs.rmSync(dir, TEMP_RM_OPTIONS);
     }
+  });
+
+  it("the second-instance check reads the record and the process table asynchronously, and a reused pid is not a second FRIDAY", async () => {
+    const record = JSON.stringify({ pid: 4242, image: "FRIDAY.exe" });
+    const readFile = async () => record;
+    let reads = 0;
+    const live = (image: string) => async () => {
+      reads += 1;
+      return { image, startTime: "1" };
+    };
+    const base = { readFile, alive: () => true };
+    expect(
+      await preReady.anotherInstanceRunning("x", [], { ...base, inspectAsync: live("FRIDAY.exe") }),
+    ).toBe(true);
+    expect(
+      await preReady.anotherInstanceRunning("x", [], { ...base, inspectAsync: live("chrome.exe") }),
+    ).toBe(false);
+    expect(reads).toBe(2);
+    // A pid that is not alive is answered before any process table is read.
+    expect(
+      await preReady.anotherInstanceRunning("x", [], {
+        readFile,
+        alive: () => false,
+        inspectAsync: live("FRIDAY.exe"),
+      }),
+    ).toBe(false);
+    expect(reads).toBe(2);
+  });
+
+  it("starts the splash without a synchronous process read, keeps a second launch from flashing one, and tells main a relaunch already waited", () => {
+    // No blocking process call anywhere on the way to the splash: the entry, pre-ready and the splash module.
+    for (const file of [
+      "electron/bootstrap.cjs",
+      "electron/pre-ready.cjs",
+      "electron/early-splash.cjs",
+    ]) {
+      expect(read(file)).not.toMatch(/execFileSync|spawnSync|execSync|Atomics\.wait/);
+    }
+    const source = read("electron/bootstrap.cjs");
+    // The owner record is judged before the splash is created, so a confirmed second launch never shows one.
+    const check = source.indexOf("preReady\n    .anotherInstanceRunning(");
+    expect(check).toBeGreaterThan(source.indexOf("armStallJournal(app, env);"));
+    expect(check).toBeLessThan(source.indexOf("early.create("));
+    expect(source).toContain("second ? startWithoutSplash(app) : startWithSplash(app, state)");
+    // A launch that is not a second one gets the splash, a confirmed second launch loads main.cjs, which hands over and quits.
+    expect(source).toContain("tierHint: preReady.tierFromFacts(");
+    expect(source).toContain('"hardware-plan.json"');
+    expect(source).toContain(".catch((error) => failStart({ close() {} }, error))");
+    // main.cjs can skip its blocking wait: the bootstrap publishes whether the previous FRIDAY is already gone.
+    expect(source).toContain(
+      "bootstrap.previousInstanceAwaited = await waitForPreviousFriday(app, splash);",
+    );
+    expect(source).toContain("previousInstanceAwaited: released");
+    expect(source).toContain("return waited.released;");
   });
 });
 

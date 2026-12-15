@@ -6,6 +6,8 @@
  * The controls are pinned by name and must also be in core/fixtures/ui-control-baseline.json, so a rename has to pass
  * ui-control-parity.test.ts too. Test-only: the page is mounted without the window chrome (ShellPresenceContext).
  */
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { act, createElement, useEffect } from "react";
 import baseline from "../fixtures/ui-control-baseline.json";
@@ -98,6 +100,29 @@ describe("route smoke: the registry and the pins agree", () => {
   });
 });
 
+describe("route smoke: the main window and its lazy Auto mode", () => {
+  const source = readFileSync(
+    path.resolve(__dirname, "..", "..", "src", "routes", "index.tsx"),
+    "utf8",
+  );
+
+  it("starts loading the Auto mode chunk when the window mounts, in either mode", () => {
+    expect(source).toMatch(/useEffect\(\(\) => \{[^}]*preloadAutoMode\(\);[^}]*\}, \[\]\)/s);
+    expect(source).toContain('import("@/components/friday/AutoMode")');
+    expect(source).not.toMatch(/import \{[^}]*\bAutoMode\b[^}]*\} from/);
+  });
+
+  it("keeps the shared waiting view while the chunk is not there", () => {
+    expect(source).toContain("<Suspense fallback={<RoutePending />}>");
+  });
+
+  it("drops a failed load silently and builds a fresh lazy component for the retry", () => {
+    expect(source).toMatch(
+      /\.catch\(\(\) => \{[^}]*autoModeLoad = null;[^}]*AutoMode = lazy\(loadAutoMode\);/s,
+    );
+  });
+});
+
 describe("route smoke: the unhandled-rejection guard bites", () => {
   type Bridge = { friday: { readThing: () => Promise<unknown> } };
   const mountReader = async (handled: boolean) => {
@@ -136,6 +161,8 @@ describe("route smoke: every route in four states", () => {
       const Page = mod.Route.options.component;
       // The route chunk is lazy: wait for it once, so the states below measure the page, not the loader.
       await Page.preload?.();
+      // The main window loads the Auto mode chunk through lazy(): wait for it once as well.
+      if (path === "/") await import("../../src/components/friday/AutoMode");
       for (const state of STATES) {
         const logged: string[] = [];
         vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
@@ -152,6 +179,10 @@ describe("route smoke: every route in four states", () => {
           );
           await act(async () => {
             await vi.advanceTimersByTimeAsync(3000);
+          });
+          // Let a lazy chunk that is already loaded resolve (real timers' setImmediate is not faked above).
+          await act(async () => {
+            await new Promise<void>((next) => setImmediate(next));
           });
           const where = `${path} (${state})`;
           expect(logged, `console.error on ${where}`).toEqual([]);

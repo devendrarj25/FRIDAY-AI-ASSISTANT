@@ -8,13 +8,26 @@
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  getHardwareProfile,
+  resetHardwareProfile,
+  setHardwareProfile,
+  type HardwareProfile,
+} from "../../src/lib/friday/frame-budget";
+import { appearanceState } from "../../src/lib/friday/appearance";
+import { preferences } from "../../src/lib/friday/preferences";
+import { onVisibleFrame, pumpFrameClock, resetFrameClock } from "../../src/lib/friday/frame-clock";
 import {
   BAD_TO_STEP_DOWN,
+  EARLY_EVERY_MS,
+  EARLY_WINDOW_MS,
   GOOD_TO_STEP_UP,
   MIN_FRAMES,
+  UNFOCUSED_CEILING_HZ,
   UNFOCUSED_CLASS,
   createGovernor,
+  getPerfStatus,
   installPerfGovernor,
   judgeSample,
 } from "../../src/lib/friday/perf-governor";
@@ -187,8 +200,9 @@ describe("installing it in the page", () => {
     off();
   });
 
-  it("samples every 4 s in the first minute and every 10 s after", async () => {
+  it("pauses longer between samples in the first minute after boot (12 s) than after it (10 s)", async () => {
     const delays: number[] = [];
+    const fns: Array<() => void> = [];
     let clock = 0;
     const f = fakeEnv();
     const off = installPerfGovernor({
@@ -196,12 +210,16 @@ describe("installing it in the page", () => {
       now: () => clock,
       setTimer: (fn: () => void, ms: number) => {
         delays.push(ms);
-        void fn;
+        fns.push(fn);
         return 1;
       },
     });
-    expect(delays[0]).toBe(4000);
-    clock = 61_000;
+    expect(delays[0]).toBe(EARLY_EVERY_MS);
+    expect(EARLY_EVERY_MS).toBeGreaterThan(10_000);
+    clock = EARLY_WINDOW_MS + 1000;
+    fns[0]?.();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(delays[1]).toBe(10_000);
     off();
   });
 
@@ -212,6 +230,228 @@ describe("installing it in the page", () => {
     f.setSample(choppy());
     for (let i = 0; i < 6; i++) await f.tick();
     expect(f.classes.has("friday-perf-balanced")).toBe(false);
+  });
+});
+
+describe("the hardware profile, the first minute and the frame ceilings", () => {
+  function pageLike(over: Record<string, unknown> = {}) {
+    const classes = new Set<string>();
+    const dataset: Record<string, string | undefined> = {};
+    const state = { focused: true, visible: true };
+    const focusListeners: Array<() => void> = [];
+    const timers: Array<() => void> = [];
+    const sampled: number[] = [];
+    let frames: number[] = smooth();
+    let boot: (() => void) | null = null;
+    let route: (() => void) | null = null;
+    let routeInSample = false;
+    return {
+      classes,
+      dataset,
+      state,
+      sampled,
+      timers,
+      setFrames: (next: number[]) => (frames = next),
+      finishBoot: () => boot?.(),
+      /** A screen change that lands inside the next sample windows. */
+      changeRouteDuringSamples: (on: boolean) => (routeInSample = on),
+      blur: () => {
+        state.focused = false;
+        focusListeners.forEach((fn) => fn());
+      },
+      focus: () => {
+        state.focused = true;
+        focusListeners.forEach((fn) => fn());
+      },
+      round: async () => {
+        timers.at(-1)?.();
+        await new Promise((r) => setTimeout(r, 0));
+      },
+      env: {
+        root: {
+          classList: {
+            add: (c: string) => void classes.add(c),
+            remove: (c: string) => void classes.delete(c),
+          },
+          dataset,
+        },
+        focused: () => state.focused,
+        visible: () => state.visible,
+        onFocusChange: (fn: () => void) => {
+          focusListeners.push(fn);
+          return () => undefined;
+        },
+        onLongTask: () => () => undefined,
+        sampleFrames: async () => {
+          sampled.push(1);
+          if (routeInSample) route?.();
+          return frames;
+        },
+        whenBootDone: (fn: () => void) => {
+          boot = fn;
+          return () => undefined;
+        },
+        onRouteChange: (fn: () => void) => {
+          route = fn;
+          return () => undefined;
+        },
+        setTimer: (fn: () => void) => timers.push(fn),
+        clearTimer: () => undefined,
+        ...over,
+      },
+    };
+  }
+  const profile = (over: Record<string, unknown> = {}): NonNullable<HardwareProfile> =>
+    ({
+      id: "small-pc",
+      tier: "balanced",
+      floor: "full",
+      frameCapHz: 60,
+      blur: "reduced",
+      dprCap: 1.5,
+      character: "balanced",
+      reason: "small PC",
+      ...over,
+    }) as NonNullable<HardwareProfile>;
+  const settled = () => new Promise((r) => setTimeout(r, 0));
+
+  afterEach(() => {
+    resetHardwareProfile();
+    resetFrameClock();
+  });
+
+  it("starts in the profile's tier with its reason and applies its frame cap to the decorative jobs", async () => {
+    const f = pageLike({ probeGpu: async () => ({ accelerated: true, profile: profile() }) });
+    const off = installPerfGovernor(f.env as never, 0);
+    await settled();
+    expect(f.classes.has("friday-perf-balanced")).toBe(true);
+    expect(getPerfStatus().text).toBe("Visual effects: balanced (small PC)");
+    expect(getHardwareProfile()?.frameCapHz).toBe(60);
+    let decorative = 0;
+    onVisibleFrame(() => (decorative += 1), { decorative: true });
+    for (let i = 1; i <= 240; i++) pumpFrameClock(1000 + (i * 1000) / 240);
+    expect(decorative).toBeGreaterThanOrEqual(59);
+    expect(decorative).toBeLessThanOrEqual(61);
+    off();
+  });
+
+  it("follows a later push: lean when the PC goes weaker, and back to full when the profile says so", async () => {
+    const f = pageLike({
+      probeGpu: async () => ({
+        accelerated: true,
+        profile: profile({ tier: "full", id: "high", reason: "graphics card in use" }),
+      }),
+    });
+    const off = installPerfGovernor(f.env as never, 0);
+    await settled();
+    expect(f.classes.has("friday-perf-balanced")).toBe(false);
+    setHardwareProfile(profile({ id: "battery-saver", tier: "balanced", reason: "battery saver" }));
+    expect(f.classes.has("friday-perf-balanced")).toBe(true);
+    expect(getPerfStatus().reason).toBe("battery saver");
+    setHardwareProfile(
+      profile({ id: "software", tier: "lean", floor: "lean", reason: "graphics card not used" }),
+    );
+    expect(f.classes.has("friday-perf-lean")).toBe(true);
+    setHardwareProfile(profile({ tier: "full", id: "high", reason: "graphics card in use" }));
+    expect(f.classes.has("friday-perf-lean")).toBe(false);
+    expect(f.classes.has("friday-perf-balanced")).toBe(false);
+    off();
+  });
+
+  it("releases only the tier the profile held: a tier the page measured itself stays", async () => {
+    const f = pageLike({ probeGpu: async () => ({ accelerated: true, profile: profile() }) });
+    const off = installPerfGovernor(f.env as never, 0);
+    await settled();
+    f.finishBoot();
+    f.setFrames(choppy());
+    for (let i = 0; i < BAD_TO_STEP_DOWN; i++) await f.round();
+    expect(f.classes.has("friday-perf-lean")).toBe(true);
+    setHardwareProfile(profile({ tier: "full", id: "high", reason: "graphics card in use" }));
+    expect(f.classes.has("friday-perf-lean")).toBe(true);
+    off();
+  });
+
+  it("makes the window follow software drawing as well as the stored toggle, and gives it back when removed", async () => {
+    const f = pageLike({
+      probeGpu: async () => ({
+        accelerated: true,
+        drawing: "software",
+        profile: profile({
+          id: "software",
+          tier: "lean",
+          floor: "lean",
+          reason: "graphics card not used",
+        }),
+      }),
+    });
+    const off = installPerfGovernor(f.env as never, 0);
+    await settled();
+    const prefs = preferences.getSnapshot();
+    expect(appearanceState(prefs).classes["no-gpu"]).toBe(true);
+    expect(prefs.toggles["gpuRender"]).not.toBe(false);
+    off();
+    expect(appearanceState(preferences.getSnapshot()).classes["no-gpu"]).toBe(false);
+  });
+
+  it("does not measure the page before the boot screen has gone, then samples once it has", async () => {
+    const f = pageLike();
+    const off = installPerfGovernor(f.env as never, 0);
+    f.setFrames(choppy());
+    for (let i = 0; i < 4; i++) await f.round();
+    expect(f.sampled.length).toBe(0);
+    expect(f.classes.has("friday-perf-balanced")).toBe(false);
+    f.finishBoot();
+    await f.round();
+    expect(f.sampled.length).toBe(1);
+    off();
+  });
+
+  it("counts a window that held a screen change as neither bad nor good", async () => {
+    const f = pageLike();
+    const off = installPerfGovernor(f.env as never, 0);
+    f.finishBoot();
+    f.setFrames(choppy());
+    f.changeRouteDuringSamples(true);
+    for (let i = 0; i < BAD_TO_STEP_DOWN + 2; i++) await f.round();
+    expect(f.classes.has("friday-perf-balanced")).toBe(false);
+    f.changeRouteDuringSamples(false);
+    // The same choppy page, measured in windows without a screen change, still steps down: thresholds are unchanged.
+    for (let i = 0; i < BAD_TO_STEP_DOWN; i++) await f.round();
+    expect(f.classes.has("friday-perf-balanced")).toBe(true);
+    off();
+  });
+
+  it("lowers the decorative frame ceiling while another window is in use, and never touches the samplers", () => {
+    const f = pageLike();
+    const off = installPerfGovernor(f.env as never, 0);
+    let decorative = 0;
+    let free = 0;
+    onVisibleFrame(() => (decorative += 1), { decorative: true });
+    onVisibleFrame(() => (free += 1));
+    f.blur();
+    for (let i = 1; i <= 240; i++) pumpFrameClock(1000 + (i * 1000) / 240);
+    expect(free).toBe(240);
+    expect(decorative).toBeGreaterThanOrEqual(UNFOCUSED_CEILING_HZ - 1);
+    expect(decorative).toBeLessThanOrEqual(UNFOCUSED_CEILING_HZ + 1);
+    f.focus();
+    decorative = 0;
+    for (let i = 1; i <= 240; i++) pumpFrameClock(5000 + (i * 1000) / 240);
+    expect(decorative).toBe(240);
+    f.blur();
+    off();
+    decorative = 0;
+    for (let i = 1; i <= 240; i++) pumpFrameClock(9000 + (i * 1000) / 240);
+    expect(decorative).toBe(240);
+  });
+
+  it("keeps the blur steady while the page settles, and only then lets the balanced tier shrink it", () => {
+    const f = pageLike();
+    const off = installPerfGovernor(f.env as never, 6000);
+    expect(f.classes.has("friday-perf-balanced")).toBe(true);
+    expect(f.dataset["fridaySettling"]).toBe("on");
+    f.timers.find(Boolean)?.();
+    off();
+    expect(f.dataset["fridaySettling"]).toBeUndefined();
   });
 });
 

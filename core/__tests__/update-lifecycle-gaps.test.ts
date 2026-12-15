@@ -52,9 +52,15 @@ describe("a new version that never reaches its health check", () => {
     expect(safety.noteBoot({ root, version: "1.9.0" }).attempts).toBe(0);
   });
 
-  it("starts the early recovery before any window, from the boot path", () => {
+  it("starts the early recovery from the boot path: behind the window, before any folder work or the kernel", () => {
     expect(main).toMatch(/await offerBootRecovery\(root\)/);
     expect(main).toMatch(/noteBoot\(\{ root: home/);
+    const recovery = main.indexOf("await offerBootRecovery(root);");
+    expect(recovery).toBeGreaterThan(
+      main.indexOf("createWindow();", main.indexOf("const root = await resolveWorkspaceRoot();")),
+    );
+    expect(recovery).toBeLessThan(main.indexOf("await prepareRootAfterWindow(root);", recovery));
+    expect(recovery).toBeLessThan(main.indexOf("await startKernel(root);", recovery));
   });
 });
 

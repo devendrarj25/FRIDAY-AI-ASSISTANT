@@ -4,10 +4,14 @@
  * interface drops its decoration: looping animations stop, the circuit lines hide and glass blur goes, so the work
  * FRIDAY is doing gets the machine. Nothing here changes what a click does. The "Lighten effects" setting turns the
  * whole thing off.
+ *
+ * The same push carries the hardware profile again when the display or the power source changes (see frame-budget.ts);
+ * the page takes it as it comes and an absent one changes nothing.
  */
 import { toast } from "sonner";
 import { flushPendingState } from "./persist";
 import { desktopApi } from "./desktop";
+import { setHardwareProfile, type HardwareProfile } from "./frame-budget";
 import { preferences } from "./preferences";
 
 export type SystemPressure = {
@@ -19,6 +23,8 @@ export type SystemPressure = {
   appCpuPercent: number;
   onBattery: boolean;
   speedLimit: number;
+  /** What the main process now thinks this PC can draw (electron/perf-profile.cjs); absent on an older shell. */
+  profile?: HardwareProfile;
   at: number;
 };
 
@@ -44,6 +50,7 @@ function apply() {
 
 function set(next: SystemPressure | null) {
   current = next;
+  setHardwareProfile(next?.profile);
   apply();
   listeners.forEach((listener) => listener());
 }

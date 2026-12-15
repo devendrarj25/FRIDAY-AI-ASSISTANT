@@ -1,0 +1,109 @@
+/**
+ * What the home route (the window that opens first) loads with its first bundle.
+ *
+ * The renderer entry, the root route and the home route reach, through static imports, every module that is parsed
+ * and evaluated before the first interaction. Auto mode, the import strip and the starter kit (capability-seed and
+ * the marketplace catalog behind it) are fetched on first use through import(): this test walks the static graph and
+ * fails with the chain that put one of them back in front of the first screen, and holds a byte ceiling that may
+ * only shrink. Route files other than the root and home routes are lazy chunks and are not followed.
+ */
+import { existsSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+
+const ROOT = path.resolve(__dirname, "..", "..");
+const SRC = path.join(ROOT, "src");
+
+function resolveSpec(from: string, spec: string): string | null {
+  let base: string;
+  if (spec.startsWith("@/")) base = path.join(SRC, spec.slice(2));
+  else if (spec.startsWith(".")) base = path.resolve(path.dirname(from), spec);
+  else return null;
+  for (const suffix of ["", ".ts", ".tsx", "/index.ts", "/index.tsx"]) {
+    const candidate = base + suffix;
+    if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
+  }
+  return null;
+}
+
+/** Every file reachable through static import/export-from edges, with the file that first reached it. */
+function homeGraph(): Map<string, string | null> {
+  const files = new Map<string, string | null>();
+  const visit = (file: string, via: string | null) => {
+    if (files.has(file)) return;
+    files.set(file, via);
+    if (!/\.tsx?$/.test(file)) return;
+    const text = readFileSync(file, "utf8");
+    const pattern = /(?:^|\n)\s*(import|export)\s+(type\s+)?([^;'"]*?\s+from\s*)?['"]([^'"]+)['"]/g;
+    for (const m of text.matchAll(pattern)) {
+      if (m[2]) continue;
+      const target = resolveSpec(file, m[4] ?? "");
+      if (!target) continue;
+      const home = path.join(SRC, "routes", "index.tsx");
+      if (
+        /[\\/]src[\\/]routes[\\/]/.test(target) &&
+        !/__root\.tsx$/.test(target) &&
+        target !== home
+      )
+        continue;
+      visit(target, file);
+    }
+  };
+  visit(path.join(SRC, "renderer", "main.tsx"), null);
+  visit(path.join(SRC, "routes", "__root.tsx"), "root");
+  visit(path.join(SRC, "routes", "index.tsx"), "home");
+  return files;
+}
+
+function chain(files: Map<string, string | null>, target: string): string {
+  const out: string[] = [];
+  let current: string | null | undefined = target;
+  while (current && out.length < 12) {
+    out.push(path.relative(SRC, current));
+    current = files.get(current);
+  }
+  return out.join(" <- ");
+}
+
+/** Loaded on first use, never with the home route. */
+const ON_DEMAND = [
+  "components/friday/AutoMode.tsx",
+  "components/friday/ImportBar.tsx",
+  "lib/friday/capability-seed.ts",
+  "lib/friday/use-imports.ts",
+] as const;
+
+/**
+ * Source bytes (TypeScript and CSS, no images) the home route may statically reach. It may only shrink; a raise
+ * needs a reason. Measured at 6845 KB when Auto mode, the import strip and the starter kit moved behind import().
+ * Raised to 7200 KB for one reason: the voice end-to-end work (the listening plan, the ear ladder, the one voice
+ * identity, the health lines, about 270 KB of source) is read by the shell's voice state and is reached statically.
+ * Moving it behind import() is a start-up task recorded in FRIDAY_STATE.md.
+ */
+const HOME_SOURCE_BUDGET_KB = 7200;
+
+describe("the home route's static imports", () => {
+  const files = homeGraph();
+
+  it("reach none of the modules that load on first use", () => {
+    const reached = ON_DEMAND.filter((rel) => files.has(path.join(SRC, rel)));
+    expect(reached.map((rel) => chain(files, path.join(SRC, rel)))).toEqual([]);
+  });
+
+  it("stay inside the recorded source budget", () => {
+    let bytes = 0;
+    for (const file of files.keys()) {
+      if (/\.(tsx?|css)$/.test(file)) bytes += statSync(file).size;
+    }
+    expect(Math.round(bytes / 1024)).toBeLessThanOrEqual(HOME_SOURCE_BUDGET_KB);
+  });
+
+  it("load Auto mode, the import strip and the starter kit through import()", () => {
+    const read = (rel: string) => readFileSync(path.join(SRC, rel), "utf8");
+    expect(read("routes/index.tsx")).toContain('import("@/components/friday/AutoMode")');
+    expect(read("components/friday/AppShell.tsx")).toContain(
+      'import("@/components/friday/ImportBar")',
+    );
+    expect(read("lib/friday/runtime.ts")).toContain('import("./capability-seed")');
+  });
+});

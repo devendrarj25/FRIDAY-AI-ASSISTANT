@@ -48,17 +48,44 @@ function isHarness(env = process.env) {
 /**
  * True when another FRIDAY (same data folder) is alive: a second launch leaves at once and shows no splash. The
  * process under the recorded pid must still be that FRIDAY (its image and start time are checked), so a pid that
- * Windows gave to another program after a crash is not another FRIDAY and the splash shows. `options` injects the
- * liveness test and the process probe (tests); a probe that cannot read the table keeps the old, careful answer.
+ * Windows gave to another program after a crash is not another FRIDAY and the splash shows. The record is read and the
+ * process table is asked without blocking the thread (no process is spawned synchronously before the splash exists);
+ * a dead pid answers before any process table is read. `options` injects the liveness test, the probe and the file
+ * reader (tests); a probe that cannot read the table keeps the old, careful answer.
  */
-function anotherInstanceRunning(file, argv = process.argv, options = {}) {
+async function anotherInstanceRunning(file, argv = process.argv, options = {}) {
   if (argv.includes("--friday-restart=1")) return false;
   try {
-    const recorded = JSON.parse(require("node:fs").readFileSync(file, "utf8"));
-    return require("./app-lifecycle.cjs").ownerRecordLive(recorded, options);
+    const read =
+      options.readFile || ((target) => require("node:fs").promises.readFile(target, "utf8"));
+    const recorded = JSON.parse(await read(file));
+    return await require("./app-lifecycle.cjs").ownerRecordLiveAsync(recorded, options);
   } catch {
     return false;
   }
+}
+
+/**
+ * The hardware tier the splash may know before any probe exists: "T0" is a small PC (it gets no decorative motion).
+ * The plan saved by the last start wins when it is still valid for this PC (electron/hardware-plan-store.cjs). Without
+ * one, memory below 12 GB or four or fewer logical processors is T0, and everything else stays "T1": an unknown fact
+ * never demotes a PC, so no PC is treated slower than it was before this hint existed.
+ */
+function tierFromFacts({ os = require("node:os"), file = "", fs = require("node:fs") } = {}) {
+  try {
+    const saved = file ? require("./hardware-plan-store.cjs").load({ fs, file, os }) : null;
+    if (saved) return require("./startup-scheduler.cjs").tierFromHardware(saved);
+  } catch {
+    /* no saved plan: the facts below decide */
+  }
+  try {
+    const ramGb = os.totalmem() / 1024 ** 3;
+    const cores = Array.isArray(os.cpus()) ? os.cpus().length : 0;
+    if ((ramGb > 0 && ramGb < 12) || (cores > 0 && cores <= 4)) return "T0";
+  } catch {
+    /* unknown facts */
+  }
+  return "T1";
 }
 
 let applied = null;
@@ -120,7 +147,8 @@ function apply({
     for (const [name] of chromiumSwitches.backgroundSwitches()) app.commandLine.appendSwitch(name);
   }
   // The page's `friday://` scheme is privileged (a real origin, so modules and dynamic imports work), and Chromium only
-  // accepts that declaration before the app is ready. main.cjs repeats the call; after ready it is a harmless no-op.
+  // accepts that declaration before the app is ready (with the V8 code cache on, so the bundle's scripts compile once).
+  // main.cjs repeats the call; after ready it is a harmless no-op.
   try {
     require("./renderer.cjs").registerScheme();
   } catch {
@@ -144,4 +172,11 @@ function reset() {
   applied = null;
 }
 
-module.exports = { applyLaunchArgs, isHarness, anotherInstanceRunning, apply, reset };
+module.exports = {
+  applyLaunchArgs,
+  isHarness,
+  anotherInstanceRunning,
+  tierFromFacts,
+  apply,
+  reset,
+};

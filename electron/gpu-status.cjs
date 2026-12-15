@@ -12,6 +12,21 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const USED = /^enabled/;
+const NOT_USED = /^(disabled|unavailable)/;
+
+/**
+ * How the window is composited, read early from `app.getGPUFeatureStatus()` so software drawing is flagged before the
+ * first sample: `drawing` is "hardware", "software" or "unknown" (the status has not reported compositing yet, which is
+ * never taken as software). `softwareMode` is FRIDAY's own driver-fault fallback. Pure.
+ */
+function compositingState(status, { softwareMode = false } = {}) {
+  const compositing =
+    status && typeof status === "object" ? String(status.gpu_compositing || "") : "";
+  if (softwareMode) return { drawing: "software", compositing, software: true };
+  if (USED.test(compositing)) return { drawing: "hardware", compositing, software: false };
+  if (NOT_USED.test(compositing)) return { drawing: "software", compositing, software: true };
+  return { drawing: "unknown", compositing, software: false };
+}
 
 /**
  * @param status the object `app.getGPUFeatureStatus()` returns (or null when unavailable)
@@ -144,6 +159,7 @@ function describeGpu(
       : `compositing is ${features.compositing}`;
   }
   const verdict = hybridVerdict(adapters, adapter ? { ...adapter } : null);
+  const drawing = compositingState(status, { softwareMode });
   const hybrid = aux.optimus === true || aux.amdSwitchable === true;
   const detail = [
     adapter ? `${adapter.vendor} ${adapter.device}`.trim() : "",
@@ -167,6 +183,8 @@ function describeGpu(
     integratedActive: verdict.integratedActive,
     discreteAvailable: verdict.discrete,
     guardSoftwareMode: Boolean(softwareMode),
+    /** How the window is composited now: "hardware", "software" or "unknown" (not reported yet). */
+    drawing: drawing.drawing,
     /** The graphics-fallback state: mode (hardware, probing, software), why, strikes and whether it is held. */
     fallback: fallback && typeof fallback === "object" ? fallback : null,
     preference,
@@ -248,6 +266,7 @@ function writeStatus(root, report, deps = {}) {
 }
 
 module.exports = {
+  compositingState,
   hybridVerdict,
   summarizeGpu,
   describeGpu,

@@ -65,9 +65,20 @@ describe("Manual + Auto status stays on live stores", () => {
 
   it("Auto Mode still reads the assistant, brain and live stores", () => {
     const ui = source("src/components/friday/AutoMode.tsx");
+    // The voice state through named slices, the whole state only for the open side pane.
+    expect(ui).toContain("useAssistantSlice(selectBar, shallowEqual)");
+    expect(ui).toContain("useAssistantSlice(selectCaptions, shallowEqual)");
     expect(ui).toContain("useAssistantMode()");
-    expect(ui).toContain("useBrain()");
-    expect(ui).toContain("useFridayLive()");
+    // The brain, the task ledger and the voice cue reach the HUD strip through the one selector hook.
+    expect(ui).toContain("useFridayHud(selectSession)");
+    expect(ui).toContain("useFridayHud(selectWorking)");
+    expect(ui).toContain("useFridayHud(selectRunLabel)");
+    expect(ui).not.toContain("useBrain()");
+    expect(ui).not.toContain("useFridayLive()");
+    const live = source("src/lib/friday/use-friday-live.ts");
+    expect(live).toContain("brain.subscribe(notify)");
+    expect(live).toContain("ledger.subscribe(notify)");
+    expect(live).toContain("assistantMode.subscribe(notify)");
   });
 
   it("does not offer hands-free or awake while a voice error is showing", () => {

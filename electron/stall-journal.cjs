@@ -30,6 +30,8 @@ const FLUSH_MS = 2000;
 const BUFFER_MAX = 200;
 /** Distinct labels the summary keeps; further ones are counted together as "other". */
 const LABELS_MAX = 100;
+/** Rows the boot timeline keeps for one start (electron/startup-trace.cjs). */
+const WORST_ROWS = 5;
 /** After this long with no folder, the rows go to the fallback folder. */
 const DIR_WAIT_MS = 15_000;
 const FILE_NAME = "main-stalls.jsonl";
@@ -148,13 +150,18 @@ function createStallJournal({
   let lastTick = 0;
   let writing = false;
   const restore = [];
-  const totals = { count: 0, worstMs: 0, worst: null, byLabel: new Map() };
+  const totals = { count: 0, worstMs: 0, worst: null, worstRows: [], byLabel: new Map() };
 
   function note(entry) {
     totals.count += 1;
     if (entry.ms > totals.worstMs) {
       totals.worstMs = entry.ms;
       totals.worst = entry;
+    }
+    // The boot timeline keeps the five longest rows of this start, nothing more.
+    totals.worstRows.push(entry);
+    if (totals.worstRows.length > WORST_ROWS) {
+      totals.worstRows = totals.worstRows.sort((a, b) => b.ms - a.ms).slice(0, WORST_ROWS);
     }
     // The Doctor summary needs the top labels only: a long session cannot grow this table without bound.
     let key = entry.label || entry.kind;
@@ -389,6 +396,21 @@ function createStallJournal({
     };
   }
 
+  /** The longest stalls of this start, longest first: `{ kind, ms, phase, label?, where? }` (file names only, no path). */
+  function worstRows(limit = WORST_ROWS) {
+    return totals.worstRows
+      .slice()
+      .sort((a, b) => b.ms - a.ms)
+      .slice(0, Math.max(0, limit))
+      .map(({ kind, ms, phase, label, where }) => ({
+        kind,
+        ms,
+        phase,
+        ...(label ? { label } : {}),
+        ...(where ? { where } : {}),
+      }));
+  }
+
   /** Stops the sampler and puts every wrapped function back. */
   function disarm() {
     if (sampler) clearIntervalImpl(sampler);
@@ -408,6 +430,7 @@ function createStallJournal({
     flush,
     flushSync,
     summary,
+    worstRows,
     disarm,
     watchSync,
     sample,
@@ -450,6 +473,7 @@ module.exports = {
   FLUSH_MS,
   BUFFER_MAX,
   LABELS_MAX,
+  WORST_ROWS,
   FILE_NAME,
   ROTATED_NAME,
   createStallJournal,

@@ -40,13 +40,23 @@ export function nameIfMissing(el: HTMLElement | null): void {
 const UNNAMED =
   "select,textarea,input:not([type=hidden]):not([type=checkbox]):not([type=radio]),[role=slider]";
 
+/**
+ * A control that was looked at and still has no name is looked at again on a few later passes (its label may render
+ * a moment after it), then left alone, so a page full of unlabelled inputs is not walked again on every mutation.
+ */
+const MAX_JUDGEMENTS = 3;
+const judged = new WeakMap<Element, number>();
+
 /** Names every control under `root` that has no name yet. Cheap: one query and a few attribute reads. */
 export function nameUnnamedControls(root: ParentNode): number {
   let named = 0;
   root.querySelectorAll<HTMLElement>(UNNAMED).forEach((el) => {
     if (el.getAttribute("aria-label")) return;
+    const tries = judged.get(el) ?? 0;
+    if (tries >= MAX_JUDGEMENTS) return;
     nameIfMissing(el);
     if (el.getAttribute("aria-label")) named += 1;
+    else judged.set(el, tries + 1);
   });
   return named;
 }

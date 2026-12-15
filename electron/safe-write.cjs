@@ -19,6 +19,28 @@ let tempCounter = 0;
 const TRANSIENT = new Set(["EPERM", "EBUSY", "EACCES"]);
 const WAITS_MS = [15, 30, 60, 120, 240];
 
+const writeListeners = new Set();
+
+/**
+ * Tells `listener(file)` after every save through this module, whether it landed or failed part way: a read-through
+ * cache (settings-cache.cjs) drops what it holds for that file, so a saved setting is never answered from before the
+ * save. Returns the function that removes the listener. A listener that throws never fails the save.
+ */
+function onWrite(listener) {
+  writeListeners.add(listener);
+  return () => writeListeners.delete(listener);
+}
+
+function notifyWritten(file) {
+  for (const listener of writeListeners) {
+    try {
+      listener(file);
+    } catch {
+      /* a listener must never turn a good save into a failure */
+    }
+  }
+}
+
 /** A short pause that does not spin the CPU. Only reached after a rename has already failed. */
 function pause(ms) {
   try {
@@ -176,6 +198,7 @@ function writeFileSafe(file, data, { fsApi = fs, wait = pause, keepBackup = true
     } catch {
       /* a leftover temp file is removed by the next save with the same pid, or by storage cleanup */
     }
+    notifyWritten(file);
   }
 }
 
@@ -249,6 +272,7 @@ async function writeFileSafeAsync(
     } catch {
       /* a leftover temp file is removed by storage cleanup */
     }
+    notifyWritten(file);
   }
 }
 
@@ -279,6 +303,7 @@ function readJsonSafe(file, fallback = null, { fsApi = fs } = {}) {
 }
 
 module.exports = {
+  onWrite,
   writeFileSafe,
   writeFileSafeAsync,
   writeJsonSafe,

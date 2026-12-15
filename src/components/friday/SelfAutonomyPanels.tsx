@@ -34,6 +34,7 @@ import { backgroundTasks } from "@/lib/friday/self/background-tasks";
 import { self } from "@/lib/friday/self/self-manager";
 import {
   explainVerdict,
+  isIndexReady,
   onSelfProgress,
   selfApply,
   selfBridgeAvailable,
@@ -604,7 +605,8 @@ function MaintenancePanel() {
   const refresh = useCallback(async () => {
     const state = await selfState();
     if (!mounted.current || !state) return;
-    setIndex(state.index);
+    // A summary that is still building has empty totals: keep the last real one until the result arrives.
+    setIndex((current) => (isIndexReady(state.index) ? state.index : current));
     setPending(state.pending ?? []);
   }, []);
 
@@ -656,8 +658,11 @@ function MaintenancePanel() {
             onClick={() =>
               guard("Index rebuild", async () => {
                 const summary = await selfIndex(true);
-                setIndex(summary);
-                toast.success(summary ? `${summary.totals.files} files indexed` : "Index rebuilt");
+                // A rebuild still running reports when it is done; no new text is shown for it.
+                if (isIndexReady(summary)) setIndex(summary);
+                toast.success(
+                  isIndexReady(summary) ? `${summary.totals.files} files indexed` : "Index rebuilt",
+                );
               })
             }
           >

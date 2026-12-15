@@ -73,6 +73,14 @@ function hydrateDeskAndBrowser(): Stop {
   return () => undefined;
 }
 
+/**
+ * What the companion payload reads of the voice. A caption, an interim transcript or a level tick changes the
+ * voice store many times a second without changing any of these, so such a notification builds nothing.
+ */
+function companionVoiceKey(voice: ReturnType<typeof assistantMode.getSnapshot>): string {
+  return `${voice.voiceState}|${voice.listening}|${Boolean(voice.error)}|${voice.mode}`;
+}
+
 // Single source of truth for the phone: the sections here AND the one
 // capability registry the brain routes with (models, tools, skills, agents,
 // modules, plugins, workflows) are published to the companion. A capability
@@ -86,9 +94,25 @@ function publishCompanion(): Stop {
   // the "config reloaded" toast reappear, so an unchanged snapshot is simply
   // not published.
   let lastPublished = "";
+  // The capability list is mapped once per registry snapshot; a snapshot is replaced only when the registry changed.
+  let mappedSnapshot: ReturnType<typeof capabilityRegistry.getSnapshot> | null = null;
+  let mappedCapabilities: Array<Record<string, unknown>> = [];
   let remoteCache: CompanionRemoteState | null = null;
   const publish = () => {
     const snapshot = capabilityRegistry.getSnapshot();
+    if (snapshot !== mappedSnapshot) {
+      mappedSnapshot = snapshot;
+      mappedCapabilities = snapshot.resources.map((r) => ({
+        id: r.id,
+        type: r.type,
+        name: r.name,
+        ref: r.ref,
+        available: r.available,
+        health: r.health,
+        detail: r.detail,
+        runnable: resourceRunnable(r),
+      }));
+    }
     const doc = doctor.getSnapshot();
     const voice = assistantMode.getSnapshot();
     const cloud = (() => {
@@ -125,16 +149,7 @@ function publishCompanion(): Stop {
     const inFlight = Boolean(activeRun);
     const payload = {
       features: companionFeatures(),
-      capabilities: snapshot.resources.map((r) => ({
-        id: r.id,
-        type: r.type,
-        name: r.name,
-        ref: r.ref,
-        available: r.available,
-        health: r.health,
-        detail: r.detail,
-        runnable: resourceRunnable(r),
-      })),
+      capabilities: mappedCapabilities,
       live: buildCompanionLive({
         voice: voice.voiceState,
         listening: voice.listening,
@@ -205,7 +220,13 @@ function publishCompanion(): Stop {
   );
   const offCap = capabilityRegistry.subscribe(schedulePublish);
   const offDoc = doctor.subscribe(schedulePublish);
-  const offVoice = assistantMode.subscribe(schedulePublish);
+  let voiceKey = companionVoiceKey(assistantMode.getSnapshot());
+  const offVoice = assistantMode.subscribe(() => {
+    const next = companionVoiceKey(assistantMode.getSnapshot());
+    if (next === voiceKey) return;
+    voiceKey = next;
+    schedulePublish();
+  });
   const offUsage = usageRegistry.subscribe(schedulePublish);
   const offBrain = brain.subscribe(schedulePublish);
   const offLibrary = library.subscribe(schedulePublish);

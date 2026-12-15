@@ -261,7 +261,9 @@ describe("where it is used", () => {
   });
 
   it("a toggle check right after a change reads the newest settings, and the shutdown flush writes what is waiting", () => {
-    expect(main).toContain("latestPreferences || JSON.parse(");
+    // The newest body the page sent wins; only when there is none is the file read, through the settings cache (one
+    // read per change of the file, dropped by every save).
+    expect(main).toContain("latestPreferences || settingsCache.get(preferencesFile(), null)");
     const flush = main.slice(main.indexOf("lifeSteps.flush = async"));
     expect(flush.slice(0, 1400)).toContain("persistQueue.flushSync()");
     expect(flush.slice(0, 1400)).toContain("persistQueue.drain()");

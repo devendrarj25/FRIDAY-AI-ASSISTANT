@@ -372,8 +372,31 @@ export function resetAppearancePreferences(): void {
   preferences.setToggle("chatTimestamps", false);
 }
 
-/** Everything the document gets for these preferences. Pure; no DOM. */
-export function appearanceState(prefs: AppearancePrefs, systemLight = false) {
+/**
+ * Whether the window is drawn by the processor and not the card (the hardware profile or `gpu:status` say so). It
+ * switches the same `no-gpu` look as the stored GPU render toggle, without ever changing that stored choice.
+ */
+let softwareRendering = false;
+
+export function setSoftwareRendering(on: boolean): void {
+  if (softwareRendering === on) return;
+  softwareRendering = on;
+  if (typeof document === "undefined") return;
+  document.documentElement.classList.toggle(
+    "no-gpu",
+    on || preferences.getSnapshot().toggles["gpuRender"] === false,
+  );
+}
+
+/**
+ * Everything the document gets for these preferences. Pure; no DOM. `software` is the window's rendering as the page
+ * knows it now (see setSoftwareRendering).
+ */
+export function appearanceState(
+  prefs: AppearancePrefs,
+  systemLight = false,
+  software = softwareRendering,
+) {
   const mode = resolveColorMode(prefs);
   const accent = resolveAccent(prefs);
   const daylight = mode === "daylight" || (mode === "system" && systemLight);
@@ -400,7 +423,7 @@ export function appearanceState(prefs: AppearancePrefs, systemLight = false) {
       "no-scanlines": prefs.toggles["scanlines"] === false,
       "high-contrast": prefs.toggles["highContrast"] !== false,
       "no-circuit": prefs.toggles["circuit"] === false,
-      "no-gpu": prefs.toggles["gpuRender"] === false,
+      "no-gpu": prefs.toggles["gpuRender"] === false || software,
       // Stored as toggles.blur; styles.css switches off every backdrop-blur.
       "no-blur": prefs.toggles["blur"] === false,
     },

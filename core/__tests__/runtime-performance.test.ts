@@ -240,15 +240,21 @@ describe("the page does less work for the same result", () => {
   it("builds the companion snapshot once for a burst of notifications", () => {
     const shell = read("src/lib/friday/shell-services.ts");
     expect(shell).toContain("const schedulePublish = () =>");
-    for (const store of [
-      "capabilityRegistry",
-      "doctor",
-      "assistantMode",
-      "usageRegistry",
-      "brain",
-    ]) {
+    for (const store of ["capabilityRegistry", "doctor", "usageRegistry", "brain"]) {
       expect(shell).toContain(`${store}.subscribe(schedulePublish)`);
     }
+    // The voice store emits on every caption, interim transcript and level tick; only a change of a field the
+    // payload reads schedules a publish.
+    expect(shell).toContain("assistantMode.subscribe(() => {");
+    expect(shell).toContain("if (next === voiceKey) return;");
+    expect(shell).not.toContain("assistantMode.subscribe(schedulePublish)");
+    const key = shell.slice(
+      shell.indexOf("function companionVoiceKey"),
+      shell.indexOf("// Single source of truth for the phone"),
+    );
+    for (const field of ["voiceState", "listening", "error", "mode"]) expect(key).toContain(field);
+    for (const field of ["interim", "captions", "level", "status"])
+      expect(key).not.toContain(field);
     expect(shell).toContain("if (publishTimer) clearTimeout(publishTimer);");
   });
 

@@ -108,7 +108,7 @@ const CURSOR_SCAN_ROOTS = [
 
 /** Skip lists may name the folder. They do not open it. */
 const CURSOR_SKIP_LISTS = [
-  "electron/source-access.cjs",
+  "electron/architecture-index.cjs",
   "electron/plugins.cjs",
   "scripts/docs-engine.cjs",
 ];

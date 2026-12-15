@@ -50,3 +50,77 @@ describe("sidebar chrome survives route changes", () => {
     expect(asides).toBe(1);
   });
 });
+
+describe("the first bundle leaves out what only later screens use", () => {
+  it("loads Auto mode on first use, with the same waiting view as every page, in the same keyed slot", () => {
+    const route = read("src/routes/index.tsx");
+    expect(route).not.toMatch(/import \{ AutoMode \} from/);
+    expect(route).toContain('import("@/components/friday/AutoMode")');
+    expect(route).toContain('import { RoutePending } from "@/components/friday/PageStates"');
+    expect(route).toContain("<Suspense fallback={<RoutePending />}>");
+    // The lazy screen sits inside the same remount boundary, so the mode switch keeps its behaviour.
+    expect(route.indexOf('<div key={mode} className="mode-enter')).toBeLessThan(
+      route.indexOf("<Suspense fallback={<RoutePending />}>"),
+    );
+    // The chat dock is mounted in Manual mode only.
+    const manual = route.slice(route.indexOf(": ("), route.indexOf("</AppShell>"));
+    expect(manual).toContain("<ChatDock />");
+    expect(route.slice(route.indexOf('mode === "auto"'), route.indexOf(": ("))).not.toContain(
+      "ChatDock",
+    );
+  });
+
+  it("loads the import strip when a page that has one opens, and prefetches it once idle", () => {
+    const shell = read("src/components/friday/AppShell.tsx");
+    expect(shell).not.toMatch(/import \{ ImportBar \} from/);
+    expect(shell).toContain('import("@/components/friday/ImportBar")');
+    expect(shell).toContain("const ImportBar = lazy(loadImportBar)");
+    expect(shell).toMatch(/<Suspense fallback=\{null\}>\s*<ImportBar /);
+    expect(shell).toContain("void loadImportBar();");
+  });
+
+  it("starts the shell services in an idle slot after the boot screen, not with it", () => {
+    const shell = read("src/components/friday/AppShell.tsx");
+    const start = shell.slice(
+      shell.indexOf("whenBootDone(() => {\n      cancelIdle"),
+      shell.indexOf("const toggleCollapsed"),
+    );
+    expect(start).toContain("cancelIdle = whenIdle(");
+    expect(start).toContain('import("@/lib/friday/shell-services")');
+    expect(shell).toContain("requestIdleCallback(run, { timeout: timeoutMs })");
+    expect(start).toContain("cancelIdle?.()");
+  });
+
+  it("mounts the after-boot children one after another, each behind its own Suspense", () => {
+    const shell = read("src/components/friday/AppShell.tsx");
+    const after = shell.slice(
+      shell.indexOf("function AfterBoot"),
+      shell.indexOf("export function AppShell("),
+    );
+    expect(after).toContain("Children.toArray(children)");
+    expect(after).toContain("items.slice(0, shown)");
+    expect(after).toContain("AFTER_BOOT_STEP_MS");
+    expect(after).toMatch(/<Suspense key=\{index\} fallback=\{null\}>/);
+    expect(after).not.toMatch(/<Suspense fallback=\{null\}>\{children\}/);
+  });
+
+  it("labels cut text for a new page in an idle slot", () => {
+    const shell = read("src/components/friday/AppShell.tsx");
+    expect(shell).toContain("useEffect(() => scheduleTitleCut(), [pathname]);");
+    expect(shell).not.toContain("titleCutLabels()");
+  });
+
+  it("seeds the starter kit from an idle slot after the boot screen, through import()", () => {
+    const runtime = read("src/lib/friday/runtime.ts");
+    expect(runtime).not.toMatch(/import \{ ensureEssentialCapabilities \} from/);
+    const seed = runtime.slice(
+      runtime.indexOf("function seedStarterKitWhenIdle"),
+      runtime.indexOf("let installedCapabilities"),
+    );
+    expect(seed).toContain('import("./capability-seed")');
+    expect(seed).toContain("whenBootDone(");
+    expect(seed).toContain("idle(seed, { timeout: SEED_IDLE_TIMEOUT_MS })");
+    expect(seed).toContain("capabilityRegistry.refresh()");
+    expect(runtime).toContain("seedStarterKitWhenIdle();");
+  });
+});

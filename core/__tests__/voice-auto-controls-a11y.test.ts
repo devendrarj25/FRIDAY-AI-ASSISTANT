@@ -57,7 +57,7 @@ describe("Auto Mode controls (S8, S9, S10)", () => {
 
   it("the caption-strip mute has a stable name with aria-pressed", () => {
     expect(ui).toContain('stableLabel="Mute voice and microphone"');
-    expect(ui).toContain("pressed={voice.muted}");
+    expect(ui).toContain("pressed={muted}");
   });
 
   it("the mic chip has a muted state", () => {

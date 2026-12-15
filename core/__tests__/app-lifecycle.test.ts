@@ -614,6 +614,65 @@ describe("clean exit: nothing of FRIDAY survives the close (fakes only; Windows 
     expect(owner.ownerRecordLive({ pid: process.pid }, base)).toBe(false);
   });
 
+  it("the asynchronous identity check gives the same answers and never reads the table of a dead pid", async () => {
+    const record = { pid: 555, image: "FRIDAY.exe", startedMs: 1_700_000_000_000 };
+    const ticks = (ms: number) => String(ms * 10000 + 621355968000000000);
+    const live = (image: string, ms: number) => async () => ({ image, startTime: ticks(ms) });
+    const base = { alive: () => true, platform: "win32" };
+    const same = { ...base, inspectAsync: live("FRIDAY", 1_700_000_001_000) };
+    expect(await owner.ownerRecordLiveAsync(record, same)).toBe(true);
+    expect(
+      await owner.ownerRecordLiveAsync(record, {
+        ...base,
+        inspectAsync: live("chrome", 1_700_000_001_000),
+      }),
+    ).toBe(false);
+    expect(
+      await owner.ownerRecordLiveAsync(record, {
+        ...base,
+        inspectAsync: live("FRIDAY", 1_800_000_000_000),
+      }),
+    ).toBe(false);
+    expect(
+      await owner.ownerRecordLiveAsync(record, { ...base, inspectAsync: async () => null }),
+    ).toBe(false);
+    // A table that cannot be read keeps the careful answer: another FRIDAY may be there.
+    expect(
+      await owner.ownerRecordLiveAsync(record, { ...base, inspectAsync: async () => undefined }),
+    ).toBe(true);
+    expect(
+      await owner.ownerRecordLiveAsync(record, {
+        ...base,
+        inspectAsync: async () => {
+          throw new Error("boom");
+        },
+      }),
+    ).toBe(true);
+    let reads = 0;
+    const counting = {
+      alive: () => false,
+      inspectAsync: async () => {
+        reads += 1;
+        return null;
+      },
+    };
+    expect(await owner.ownerRecordLiveAsync(record, counting)).toBe(false);
+    expect(await owner.ownerRecordLiveAsync({ pid: process.pid }, base)).toBe(false);
+    expect(reads).toBe(0);
+  });
+
+  it("the asynchronous wait for the previous FRIDAY tests the process without a synchronous process read", async () => {
+    const source = read("electron/app-lifecycle.cjs");
+    const wait = source.slice(source.indexOf("async function waitForPreviousInstanceAsync"));
+    const body = wait.slice(0, wait.indexOf("function createLifecycle"));
+    expect(body).toContain("alive = recordedAliveAsync");
+    expect(body).toContain("await alive(pid, recorded)");
+    expect(body).not.toContain("recordedAlive,");
+    const helper = source.slice(source.indexOf("function recordedAliveAsync"));
+    expect(helper.slice(0, helper.indexOf("/**"))).toContain("ownerRecordLiveAsync(");
+    expect(helper.slice(0, helper.indexOf("/**"))).not.toContain("ownerRecordLive(");
+  });
+
   it("a normal exit removes the instance record", () => {
     const file = path.join(
       fs.mkdtempSync(path.join(require_("node:os").tmpdir(), "friday-rec-")),

@@ -22,7 +22,14 @@ type Sched = {
   define: (t: Task) => void;
   startDeferred: () => void;
   whenCalm: (o?: { maxMs?: number }) => Promise<boolean>;
-  status: () => { doneTasks: number; totalTasks: number; backoffMs: number; tier: string };
+  status: () => {
+    doneTasks: number;
+    totalTasks: number;
+    backoffMs: number;
+    tier: string;
+    held: number;
+    ready: boolean;
+  };
   setTier: (t: string) => string;
 };
 const mod = require_("../../electron/startup-scheduler.cjs") as {
@@ -171,6 +178,18 @@ describe("the scheduler", () => {
     await c.advance(10_000);
     expect(ran).toEqual(["a", "b", "c"]);
     expect(s.status().doneTasks).toBe(3);
+  });
+
+  it("runs a task defined after the deferred start has finished (a folder switch during a slow start)", async () => {
+    const { c, s } = make();
+    const ran: string[] = [];
+    s.define({ id: "early", cost: "cpu", run: () => ran.push("early") });
+    s.startDeferred();
+    await c.advance(10_000);
+    expect(ran).toEqual(["early"]);
+    s.define({ id: "late", cost: "cpu", run: () => ran.push("late") });
+    await c.advance(10_000);
+    expect(ran).toEqual(["early", "late"]);
   });
 
   it("waits while the owner is typing, and backs off 1 s, 2 s, 4 s ... up to 60 s while the PC is busy", async () => {
@@ -967,5 +986,377 @@ describe("the idle phase, the boot screen and the taskbar (staged start, part tw
       'const key = [s.paused ? 1 : 0, s.muted ? 1 : 0, auto && s.speaking ? 1 : 0].join("");',
     );
     expect(text).toContain("return { tooltip: tooltipText, items, key };");
+  });
+});
+
+describe("tiers from plain facts, and the gates a tier holds work behind", () => {
+  // The one rule for the tier before any probe is electron/pre-ready.cjs (the bootstrap entry and main.cjs both use it).
+  const preReady = require_("../../electron/pre-ready.cjs") as {
+    tierFromFacts: (o: Record<string, unknown>) => string;
+  };
+  const pc = (ramGb: number, cores: number) => ({
+    totalmem: () => ramGb * 1024 ** 3,
+    cpus: () => Array.from({ length: cores }, () => ({})),
+    arch: () => "x64",
+  });
+  const facts = mod as unknown as {
+    READY_HOLD_MAX_MS: number;
+    KERNEL_HOLD_MAX_MS: number;
+  };
+  type Gated = Sched & { markReady: () => void; markKernelHealthy: () => void };
+  const gated = (tier: string, extra: Record<string, unknown> = {}) => {
+    const c = clock();
+    const s = mod.createStartupScheduler({
+      now: c.now,
+      setTimer: c.setTimer,
+      lastInputAt: () => -1_000_000,
+      tier,
+      gated: true,
+      ...extra,
+    }) as Gated;
+    return { c, s };
+  };
+
+  it("the scheduler has no second tier-from-facts rule: the OS-facts rule is pre-ready's alone", () => {
+    expect(Object.keys(mod)).not.toContain("tierFromFacts");
+    expect(read("electron/startup-scheduler.cjs")).not.toContain("tierFromFacts");
+  });
+
+  it("four or fewer logical cores or under 12 GB is T0 whatever else; otherwise T1, and an unknown fact never demotes", () => {
+    expect(preReady.tierFromFacts({ os: pc(64, 4) })).toBe("T0");
+    expect(preReady.tierFromFacts({ os: pc(16, 2) })).toBe("T0");
+    expect(preReady.tierFromFacts({ os: pc(8, 8) })).toBe("T0");
+    expect(preReady.tierFromFacts({ os: pc(16, 8) })).toBe("T1");
+    expect(preReady.tierFromFacts({ os: pc(32, 12) })).toBe("T1");
+    expect(
+      preReady.tierFromFacts({
+        os: { totalmem: () => 32 * 1024 ** 3, cpus: () => [], arch: () => "x64" },
+      }),
+    ).toBe("T1");
+  });
+
+  it("more cores or memory never moves a PC to a slower tier", () => {
+    const order = ["T0", "T1", "T2", "T3"];
+    for (const cores of [2, 4, 6, 8, 16]) {
+      let last = -1;
+      for (const ramGb of [4, 8, 12, 16, 32, 64]) {
+        const now = order.indexOf(preReady.tierFromFacts({ os: pc(ramGb, cores) }));
+        expect(now).toBeGreaterThanOrEqual(last);
+        last = now;
+      }
+    }
+    for (const ramGb of [8, 16, 32]) {
+      let last = -1;
+      for (const cores of [2, 4, 6, 8, 16]) {
+        const now = order.indexOf(preReady.tierFromFacts({ os: pc(ramGb, cores) }));
+        expect(now).toBeGreaterThanOrEqual(last);
+        last = now;
+      }
+    }
+  });
+
+  it("every tier has every cost class, including the background self-index, and valid hold lists", () => {
+    const classes = Object.keys(mod.TIER_POLICY.T1.caps);
+    expect(classes).toContain("self-index");
+    for (const tier of ["T0", "T1", "T2", "T3"]) {
+      const policy = mod.TIER_POLICY[tier];
+      expect(Object.keys(policy.caps).sort()).toEqual([...classes].sort());
+      expect(policy.caps["self-index"]).toBe(1);
+      for (const cost of [...policy.holdUntilReady, ...policy.holdUntilKernel])
+        expect(classes).toContain(cost);
+      // The self-index always waits for FRIDAY ready.
+      expect(policy.holdUntilReady).toContain("self-index");
+    }
+    expect(mod.TIER_POLICY.T0.holdUntilReady).toEqual(expect.arrayContaining(["spawn", "disk"]));
+    expect(mod.TIER_POLICY.T1.holdUntilReady).toEqual(expect.arrayContaining(["spawn", "disk"]));
+    expect(mod.TIER_POLICY.T3.holdUntilKernel).toEqual(expect.arrayContaining(["spawn", "disk"]));
+  });
+
+  it("a small PC holds spawn, disk and the self-index until FRIDAY is ready; other classes run", async () => {
+    const { c, s } = gated("T1");
+    const ran: string[] = [];
+    const jobs: Array<[string, string]> = [
+      ["spawn-job", "spawn"],
+      ["disk-job", "disk"],
+      ["self", "self-index"],
+      ["net-job", "net"],
+    ];
+    for (const [id, cost] of jobs) s.define({ id, cost, run: () => ran.push(id) });
+    s.startDeferred();
+    await c.advance(20_000);
+    expect(ran).toEqual(["net-job"]);
+    expect(s.status().held).toBe(3);
+    s.markKernelHealthy();
+    await c.advance(20_000);
+    expect(ran).toEqual(["net-job"]);
+    s.markReady();
+    await c.advance(20_000);
+    expect(ran.sort()).toEqual(["disk-job", "net-job", "self", "spawn-job"]);
+    expect(s.status().held).toBe(0);
+    expect(s.status().ready).toBe(true);
+  });
+
+  it("a strong PC starts spawn and disk at the kernel's health answer, the self-index only at ready", async () => {
+    const { c, s } = gated("T3");
+    const ran: string[] = [];
+    const jobs: Array<[string, string]> = [
+      ["spawn-job", "spawn"],
+      ["disk-job", "disk"],
+      ["self", "self-index"],
+    ];
+    for (const [id, cost] of jobs) s.define({ id, cost, run: () => ran.push(id) });
+    s.startDeferred();
+    await c.advance(10_000);
+    expect(ran).toEqual([]);
+    s.markKernelHealthy();
+    await c.advance(10_000);
+    expect(ran.sort()).toEqual(["disk-job", "spawn-job"]);
+    s.markReady();
+    await c.advance(10_000);
+    expect(ran).toContain("self");
+  });
+
+  it("a gate never holds for ever: the time limit opens it", async () => {
+    const strong = gated("T2");
+    const ranStrong: string[] = [];
+    strong.s.define({ id: "scan", cost: "disk", run: () => ranStrong.push("scan") });
+    strong.s.startDeferred();
+    await strong.c.advance(facts.KERNEL_HOLD_MAX_MS - 2000);
+    expect(ranStrong).toEqual([]);
+    await strong.c.advance(8000);
+    expect(ranStrong).toEqual(["scan"]);
+
+    const small = gated("T0");
+    const ranSmall: string[] = [];
+    small.s.define({ id: "scan", cost: "disk", run: () => ranSmall.push("scan") });
+    small.s.startDeferred();
+    await small.c.advance(facts.READY_HOLD_MAX_MS - 5000);
+    expect(ranSmall).toEqual([]);
+    await small.c.advance(20_000);
+    expect(ranSmall).toEqual(["scan"]);
+  });
+
+  it("without the gates switched on nothing is held (the scheduler behaves as before)", async () => {
+    const c = clock();
+    const s = mod.createStartupScheduler({
+      now: c.now,
+      setTimer: c.setTimer,
+      lastInputAt: () => -1_000_000,
+      tier: "T0",
+    }) as Gated;
+    const ran: string[] = [];
+    s.define({ id: "scan", cost: "disk", run: () => ran.push("scan") });
+    s.define({ id: "self", cost: "self-index", run: () => ran.push("self") });
+    s.startDeferred();
+    await c.advance(30_000);
+    expect(ran.sort()).toEqual(["scan", "self"]);
+    expect(s.status().held).toBe(0);
+  });
+});
+
+describe("the staged start is wired to the gated scheduler, the settings cache and the window fit", () => {
+  /** One top-level function of main.cjs, found by its name and balanced braces. */
+  function fn(name: string): string {
+    const start = main.search(new RegExp(`^(async )?function ${name}\\(`, "m"));
+    expect(start, `${name} is declared in main.cjs`).toBeGreaterThanOrEqual(0);
+    const open = main.indexOf("{", main.indexOf(")", start));
+    let depth = 0;
+    for (let i = open; i < main.length; i += 1) {
+      if (main[i] === "{") depth += 1;
+      else if (main[i] === "}" && (depth -= 1) === 0) return main.slice(start, i + 1);
+    }
+    throw new Error(`${name} is not closed`);
+  }
+
+  it("creates the scheduler gated, from the saved plan or the OS facts, and opens the gates at the real events", () => {
+    const create = main.slice(
+      main.indexOf("const scheduler = startupScheduler.createStartupScheduler"),
+    );
+    expect(create.slice(0, 700)).toContain("tier: initialPcTier(),");
+    expect(create.slice(0, 900)).toContain("gated: true,");
+    // The same answer the boot window got: the saved plan, else cores and memory (never worse than before).
+    expect(fn("initialPcTier")).toContain("preReady.tierFromFacts({");
+    expect(fn("initialPcTier")).toContain("hardware-plan.json");
+    // FRIDAY ready opens the ready gate; the kernel's first health answer opens the kernel gate.
+    expect(fn("boot")).toMatch(
+      /if \(label === "FRIDAY ready"\) \{\s*markFridayReady\(\);[^}]*scheduler\.markReady\(\);/,
+    );
+    const wait = main.slice(main.indexOf("async function waitForKernel"));
+    const health = wait.indexOf('boot("Starting services", "ok"');
+    expect(health).toBeGreaterThan(0);
+    const opened = wait.indexOf("scheduler.markKernelHealthy();", health);
+    expect(opened).toBeGreaterThan(health);
+    expect(opened).toBeLessThan(wait.indexOf("coreWiring.onKernelReady()", health));
+  });
+
+  it("the self-index is a scheduler task of its own cost class, started where the workspace task starts self-maintenance", () => {
+    expect(fn("queueSelfIndex")).toMatch(/cost: "self-index"/);
+    const workspace = main.slice(main.indexOf('id: "workspace"'), main.indexOf('id: "runtimes"'));
+    expect(workspace).toContain("initSelfMaintenance(root);");
+    expect(workspace).not.toMatch(/ensureIndex|requestIndex/);
+  });
+
+  it("gives the boot screen the PC's tier with the plan, in the snapshot and in the plan call", () => {
+    expect(main).toMatch(
+      /const currentBootPlan = \(\) => \(\{[\s\S]{0,200}tier: scheduler\.tier\(\),/,
+    );
+    expect(main).toContain("plan: currentBootPlan(),");
+    expect(main).toContain('ipcMain.handle("boot:plan", currentBootPlan);');
+  });
+
+  it("skips its own wait for the previous FRIDAY when the bootstrap entry already awaited it", () => {
+    const at = main.indexOf("previousInstanceAwaited");
+    expect(at).toBeGreaterThan(0);
+    const lock = main.slice(at - 300, main.indexOf("app.requestSingleInstanceLock()", at));
+    expect(lock).toContain("globalThis.__fridayBootstrap.previousInstanceAwaited");
+    expect(lock).toContain('process.argv.includes("--friday-restart=1") && !previousAwaited');
+    expect(lock).toContain("appLifecycle.waitForPreviousInstance(");
+    // The lock is still requested afterwards, on every path.
+    expect(main.indexOf("app.requestSingleInstanceLock()", at)).toBeGreaterThan(at);
+  });
+
+  it("lists the interface bundle right after ready, before the window is built", () => {
+    const ready = main.slice(main.indexOf("app\n  .whenReady()"));
+    const listed = ready.indexOf("renderer.registerHandler(log);");
+    expect(listed).toBeGreaterThan(ready.indexOf("if (!fridayInstanceLockHeld) return;"));
+    expect(listed).toBeLessThan(ready.indexOf("createWindow();"));
+    expect(listed).toBeLessThan(ready.indexOf("await resolveWorkspaceRoot()"));
+  });
+
+  it("reads the settings through the cache and drops it after every write the main process makes itself", () => {
+    expect(main).toContain('const { settingsCache } = require("./settings-cache.cjs");');
+    const json = fn("readJsonFile");
+    expect(json).toContain("settingsCache.read(file)");
+    expect(json).not.toContain("fs.readFileSync(file");
+    // The quarantine of a damaged file is kept, and the entry is dropped with the file.
+    expect(json).toContain(".corrupt-");
+    expect(json).toContain("settingsCache.invalidate(file)");
+    const canonical = fn("ensureCanonicalConfig");
+    expect(canonical.match(/fs\.writeFileSync\(file,/g)?.length).toBe(
+      canonical.match(/settingsCache\.invalidate\(file\)/g)?.length,
+    );
+    expect(main).not.toMatch(/JSON\.parse\(fs\.readFileSync\((paths\.)?preferencesFile\(\)/);
+    expect(fn("ownerPrefToggle")).toContain("settingsCache.get(preferencesFile(), null)");
+    expect(fn("ownerPrefField")).toContain("settingsCache.get(preferencesFile(), null)");
+  });
+
+  it("readJsonFile, built from main.cjs on real files, parses once, sees a change and still quarantines a damaged file", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-json-"));
+    try {
+      const { createSettingsCache } = require_("../../electron/settings-cache.cjs") as {
+        createSettingsCache: (o?: Record<string, unknown>) => {
+          read: (f: string) => unknown;
+          stats: () => { reads: number };
+        };
+      };
+      const cache = createSettingsCache({ subscribe: false });
+      const logs: string[] = [];
+      const readJsonFile = new Function(
+        "settingsCache",
+        "fs",
+        "log",
+        `return (${fn("readJsonFile")});`,
+      )(cache, fs, (line: string) => logs.push(line)) as (
+        file: string,
+        options?: { repair?: boolean },
+      ) => Record<string, unknown>;
+
+      const file = path.join(dir, "settings.json");
+      fs.writeFileSync(file, JSON.stringify({ workspaceRoot: "/a" }));
+      expect(readJsonFile(file)).toEqual({ workspaceRoot: "/a" });
+      for (let i = 0; i < 5; i += 1) readJsonFile(file);
+      expect(cache.stats().reads).toBe(1);
+      // A change by another route (a different size) is seen at once.
+      fs.writeFileSync(file, JSON.stringify({ workspaceRoot: "/a-longer-path" }));
+      expect(readJsonFile(file)).toEqual({ workspaceRoot: "/a-longer-path" });
+      // A missing file is an empty record, not an error.
+      expect(readJsonFile(path.join(dir, "absent.json"))).toEqual({});
+
+      // A damaged file is set aside next to itself, the last good copy is used, and the damaged one is gone.
+      fs.writeFileSync(`${file}.bak`, JSON.stringify({ workspaceRoot: "/last-good" }));
+      fs.writeFileSync(file, "{ not json");
+      expect(readJsonFile(file, { repair: true })).toEqual({ workspaceRoot: "/last-good" });
+      expect(fs.existsSync(file)).toBe(false);
+      expect(fs.readdirSync(dir).some((name) => name.startsWith("settings.json.corrupt-"))).toBe(
+        true,
+      );
+      expect(logs.some((line) => line.includes("config repaired"))).toBe(true);
+      // Without repair the damaged file stays where it is and the last good copy still stands in.
+      fs.writeFileSync(file, "{ not json either");
+      expect(readJsonFile(file)).toEqual({ workspaceRoot: "/last-good" });
+      expect(fs.existsSync(file)).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rebuilds the root indexes and syncs the kernel modules in short slices, with the sync listing only as a cache hit", () => {
+    const rebuild = fn("rebuildRootIndexes");
+    for (const call of [
+      "rootRegistry.ensureRootDescriptorsAsync(",
+      "capabilityIndex.listAsync(",
+      "rootRegistry.rebuildRegistryAsync(",
+      "rootRegistry.writeIntegrityAsync(",
+      "rootRegistry.writeBootRecordAsync(",
+    ])
+      expect(rebuild, call).toContain(call);
+    expect(rebuild).not.toMatch(
+      /rootRegistry\.(ensureRootDescriptors|rebuildRegistry|writeIntegrity|writeBootRecord)\(/,
+    );
+    expect(rebuild).not.toContain("capabilityIndex.list(");
+    expect(rebuild).toContain("createSlicer()");
+    expect(fn("syncKernelModules")).toContain("await capabilityIndex.listAsync(roots)");
+    // The data steps await the sliced built-ins sync, and log how long each step took.
+    const data = fn("runDataBootSteps");
+    expect(data).toContain("await builtinsSync.runAsync(");
+    expect(data).not.toContain("builtinsSync.run(");
+    expect(data).toContain("data steps: migrations");
+  });
+
+  it("hands the page the hardware profile with the graphics status and again when the display or the power source changes", () => {
+    const status = main.slice(main.indexOf('ipcMain.handle("gpu:status"'));
+    expect(status.slice(0, 300)).toContain("{ ...report, profile: sentPerfProfile }");
+    const now = fn("perfProfileNow");
+    for (const fact of [
+      "tier: scheduler.tier()",
+      "gpuStatus.compositingState(app.getGPUFeatureStatus()",
+      "screen.getDisplayMatching(target.getBounds())",
+      "livePowerState()?.onBatteryPower",
+      "speedLimit: osSpeedLimit",
+      "cores: os.cpus().length",
+      "ramGb: os.totalmem() / 1024 ** 3",
+      "env: process.env",
+    ])
+      expect(now, fact).toContain(fact);
+    // The push is the existing pressure event, only when the profile moved.
+    const push = fn("pushPerfProfile");
+    expect(push).toContain("sameProfile(sentPerfProfile, next)");
+    expect(push).toContain('"system:pressure"');
+    expect(main).toContain('pushPerfProfile("display change");');
+    expect(main).toContain('pushPerfProfile("a graphics report");');
+    expect(main).toContain("pushPerfProfile(event);");
+    expect(main).toContain(
+      'if (event === "speed-limit-change") osSpeedLimit = Number(details?.limit) || 0;',
+    );
+    expect(main).toContain("pressureWithProfile(pressureMonitor.snapshot())");
+    expect(main).toContain("pressureWithProfile(snapshot)");
+  });
+
+  it("sizes the window's minimum from the display that holds it, and follows the display", () => {
+    const create = fn("createWindow");
+    expect(create).toContain(
+      "appVisibility.minimumSizeFor(screen.getDisplayMatching(state).workArea)",
+    );
+    expect(create).toContain("minWidth: minimum.width,");
+    expect(create).toContain("minHeight: minimum.height,");
+    expect(create).not.toMatch(/minWidth: 1080|minHeight: 680/);
+    const saved = fn("readWindowState");
+    expect(saved).toContain("appVisibility.fitBoundsToWorkArea(");
+    expect(saved).not.toMatch(/Math\.max\(width, 1080\)|Math\.max\(height, 680\)/);
+    expect(fn("refitWindowMinimum")).toContain(
+      "target.setMinimumSize(minimum.width, minimum.height)",
+    );
+    const changed = main.slice(main.indexOf("const displayChanged = () => {"));
+    expect(changed.slice(0, 200)).toContain("refitWindowMinimum();");
   });
 });

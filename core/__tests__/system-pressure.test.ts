@@ -1,6 +1,11 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
-import { liteActive, type SystemPressure } from "../../src/lib/friday/system-pressure";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { getHardwareProfile, resetHardwareProfile } from "../../src/lib/friday/frame-budget";
+import {
+  liteActive,
+  startSystemPressure,
+  type SystemPressure,
+} from "../../src/lib/friday/system-pressure";
 
 const read = (path: string) => readFileSync(path, "utf8");
 const snap = (over: Partial<SystemPressure> = {}): SystemPressure => ({
@@ -45,6 +50,45 @@ describe("the interface lightens itself on battery or low memory", () => {
     expect(read("electron/preload.cjs")).toContain('onSystemSuspend: on("system:suspend")');
     expect(read("src/components/friday/AppShell.tsx")).toContain("startSystemPressure()");
     expect(read("src/lib/friday/system-pressure.ts")).toContain("flushPendingState()");
+  });
+});
+
+describe("the hardware profile rides on the pressure push", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetHardwareProfile();
+  });
+
+  it("hands a profile to the page when the display or the power source changes, and ignores a push without one", async () => {
+    let push: ((next: SystemPressure) => void) | null = null;
+    const classes = new Set<string>();
+    vi.stubGlobal("document", {
+      documentElement: {
+        classList: {
+          toggle: (name: string, on: boolean) =>
+            void (on ? classes.add(name) : classes.delete(name)),
+          remove: (name: string) => void classes.delete(name),
+        },
+      },
+    });
+    vi.stubGlobal("window", {
+      friday: {
+        getSystemPressure: async () => snap(),
+        onSystemPressure: (fn: (next: SystemPressure) => void) => {
+          push = fn;
+          return () => undefined;
+        },
+      },
+    });
+    const stop = startSystemPressure();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(getHardwareProfile()).toBeNull();
+    const send = push as unknown as (next: SystemPressure) => void;
+    send(snap({ onBattery: true, profile: { id: "battery", tier: "full", frameCapHz: 60 } }));
+    expect(getHardwareProfile()).toMatchObject({ id: "battery", frameCapHz: 60 });
+    send(snap({ onBattery: false }));
+    expect(getHardwareProfile()?.id).toBe("battery");
+    stop();
   });
 });
 

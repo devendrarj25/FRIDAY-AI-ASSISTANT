@@ -16,15 +16,11 @@
 const fs = require("fs");
 const path = require("path");
 
-const { walk } = require("./importer.cjs");
+const { walkSource, runScanJob } = require("./architecture-index.cjs");
 
 const MAX_READ_BYTES = 512 * 1024;
 const MAX_SEARCH_FILES = 4000;
 const MAX_MATCHES = 200;
-
-/** Runtime / generated trees are not FRIDAY's source. Searching them first
- *  crowded out `src/` once a local `.friday-dev` or Vite `.output` existed. */
-const SKIP_SEARCH_PREFIXES = [".friday-dev/", ".output/", ".cursor/", "coverage/", "htmlcov/"];
 
 /** Extensions worth returning as text for reading/searching. */
 const TEXT_EXT = new Set([
@@ -135,17 +131,26 @@ function listSources(root, relative = "") {
   };
 }
 
-/**
- * Plain-substring search across the project's text files. Deliberately simple
- * and bounded — this is FRIDAY looking something up in her own code, not a
- * general-purpose grep service.
- */
-function searchSource(root, query, options = {}) {
-  const needle = String(query || "").trim();
+/** The answer for a search that cannot run (query too short, no root), or null. */
+function searchRefusal(root, needle) {
   if (needle.length < 2)
     return { ok: false, error: "Give me at least two characters to search for." };
   if (!root || !fs.existsSync(root))
     return { ok: false, error: "No FRIDAY project root is selected." };
+  return null;
+}
+
+/**
+ * Plain-substring search across the project's text files, in the calling thread. Deliberately simple and bounded:
+ * this is FRIDAY looking something up in her own code, not a general-purpose grep service. The walk is the index's
+ * (electron/architecture-index.cjs): runtime, the installed program, models, the owner's data and generated trees
+ * such as `.friday-dev` and `.output` are not searched, so they cannot crowd `src/` out of the file cap.
+ * The main process calls `searchSource`, which runs this in the scan worker.
+ */
+function searchSourceSync(root, query, options = {}) {
+  const needle = String(query || "").trim();
+  const refused = searchRefusal(root, needle);
+  if (refused) return refused;
 
   const limit = Math.min(Number(options.limit) || 60, MAX_MATCHES);
   const under = options.under ? norm(options.under).replace(/^\/+|\/+$/g, "") : "";
@@ -153,10 +158,9 @@ function searchSource(root, query, options = {}) {
   const matches = [];
   let scanned = 0;
 
-  const files = walk(root)
-    .filter((f) => isText(f.path) && f.size <= MAX_READ_BYTES)
-    .filter((f) => !SKIP_SEARCH_PREFIXES.some((prefix) => f.path.startsWith(prefix)))
-    .filter((f) => (under ? f.path === under || f.path.startsWith(`${under}/`) : true))
+  const files = walkSource(root)
+    .files.filter((f) => isText(f.rel) && f.size <= MAX_READ_BYTES)
+    .filter((f) => (under ? f.rel === under || f.rel.startsWith(`${under}/`) : true))
     .slice(0, MAX_SEARCH_FILES);
 
   for (const file of files) {
@@ -173,11 +177,35 @@ function searchSource(root, query, options = {}) {
     for (let i = 0; i < lines.length && matches.length < limit; i += 1) {
       const line = lines[i];
       if (!line.toLowerCase().includes(lower)) continue;
-      matches.push({ path: file.path, line: i + 1, text: line.trim().slice(0, 300) });
+      matches.push({ path: file.rel, line: i + 1, text: line.trim().slice(0, 300) });
     }
   }
 
   return { ok: true, query: needle, scanned, truncated: matches.length >= limit, matches };
 }
 
-module.exports = { readSource, listSources, searchSource, safeResolve, MAX_READ_BYTES };
+/** The same search, answered by the scan worker so the window keeps pumping messages while thousands of files are read. */
+async function searchSource(root, query, options = {}) {
+  const needle = String(query || "").trim();
+  const refused = searchRefusal(root, needle);
+  if (refused) return refused;
+  try {
+    return await runScanJob({
+      job: "search-source",
+      root,
+      query: needle,
+      options: { limit: options.limit, under: options.under },
+    });
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  }
+}
+
+module.exports = {
+  readSource,
+  listSources,
+  searchSource,
+  searchSourceSync,
+  safeResolve,
+  MAX_READ_BYTES,
+};

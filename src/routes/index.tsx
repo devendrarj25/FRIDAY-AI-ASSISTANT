@@ -1,13 +1,13 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { AppShell } from "@/components/friday/AppShell";
-import { AutoMode } from "@/components/friday/AutoMode";
+import { RoutePending } from "@/components/friday/PageStates";
 import { ChatDock } from "@/components/friday/ChatDock";
 import { NeuralCircuit } from "@/components/friday/NeuralCircuit";
 import { Stage } from "@/components/friday/Stage";
 import { useAssistantSlice } from "@/lib/friday/use-assistant-mode";
 import { backgroundTasks } from "@/lib/friday/self/background-tasks";
 import { useChatLevel } from "@/lib/friday/chat-level";
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect } from "react";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -31,6 +31,23 @@ export const Route = createFileRoute("/")({
   component: MainWindow,
 });
 
+// The voice screen and everything only it reads (voice session, captions, the pipeline panels) stay out of the first
+// screen's parse. The chunk starts loading as soon as the main window mounts, in either mode, so the stop control and
+// the autonomy dial are almost always there the moment Auto mode is shown; the waiting view is the one every other
+// page uses. A failed load is dropped silently and retried by the next mount, with a fresh lazy component.
+const loadAutoMode = () =>
+  import("@/components/friday/AutoMode").then((m) => ({ default: m.AutoMode }));
+let AutoMode = lazy(loadAutoMode);
+let autoModeLoad: Promise<unknown> | null = null;
+
+function preloadAutoMode(): void {
+  if (autoModeLoad) return;
+  autoModeLoad = loadAutoMode().catch(() => {
+    autoModeLoad = null;
+    AutoMode = lazy(loadAutoMode);
+  });
+}
+
 /**
  * FRIDAY main window.
  *
@@ -46,6 +63,7 @@ function MainWindow() {
   // FRIDAY keeps working in the background while the window is open.
   useEffect(() => {
     backgroundTasks.start();
+    preloadAutoMode();
   }, []);
   return (
     <AppShell fill>
@@ -53,7 +71,9 @@ function MainWindow() {
         <Stage />
         <div key={mode} className="mode-enter flex h-full min-h-0 flex-col">
           {mode === "auto" ? (
-            <AutoMode />
+            <Suspense fallback={<RoutePending />}>
+              <AutoMode />
+            </Suspense>
           ) : (
             <div className="flex h-full min-h-0 flex-col">
               {/* Chat level 3 (Full chat) drops the graphic; 1 and 2 keep it,

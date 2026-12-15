@@ -25,6 +25,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { drain, runSliced } = require("./slice.cjs");
 
 const SNAPSHOT_FILE = path.join("config", "builtins-last.json");
 const STATE_FILE = path.join("config", "capabilities.json");
@@ -76,8 +77,11 @@ function fill(fd, buffer) {
  * The same digest as `bufferHash(fs.readFileSync(file))`; a file over 1 MB is read in 1 MB
  * chunks, so a very large file never has to fit in memory (a whole-file read throws past about 2 GB). A CR that ends a
  * chunk waits for the next one, so CRLF is folded to LF across a chunk boundary too.
+ *
+ * Like every `*Steps` function below it is a generator: it yields between chunks, files and folders, so `drain` runs
+ * it in place and `runSliced` runs it in short slices (see slice.cjs). One body serves both.
  */
-function fileHash(file) {
+function* fileHashSteps(file) {
   if (fs.statSync(file).size <= CHUNK_BYTES) return bufferHash(fs.readFileSync(file));
   const fd = fs.openSync(file, "r");
   try {
@@ -87,6 +91,7 @@ function fileHash(file) {
     if (buffer.subarray(0, Math.min(got, 8000)).includes(0)) {
       while (got) {
         hash.update(buffer.subarray(0, got));
+        yield;
         got = fill(fd, buffer);
       }
       return hash.digest("hex");
@@ -97,6 +102,7 @@ function fileHash(file) {
       carry = chunk.endsWith("\r") ? "\r" : "";
       if (carry) chunk = chunk.slice(0, -1);
       hash.update(Buffer.from(chunk.replace(/\r\n/g, "\n"), "latin1"));
+      yield;
       got = fill(fd, buffer);
     }
     if (carry) hash.update(Buffer.from(carry, "latin1"));
@@ -106,21 +112,24 @@ function fileHash(file) {
   }
 }
 
-function collect(dir, rel, out, override) {
+function* collect(dir, rel, out, override) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     if (isIgnored(entry.name)) continue;
     const full = path.join(dir, entry.name);
     const name = rel ? `${rel}/${entry.name}` : entry.name;
-    if (entry.isDirectory()) collect(full, name, out, override);
-    else if (entry.isFile()) out.push([name, fileHashOf(full, override)]);
+    if (entry.isDirectory()) yield* collect(full, name, out, override);
+    else if (entry.isFile()) {
+      out.push([name, yield* fileHashOf(full, override)]);
+      yield;
+    }
   }
 }
 
 /** One file's hash; `override.file` is hashed from `override.text` instead of the disk. */
-function fileHashOf(file, override) {
+function* fileHashOf(file, override) {
   if (override && path.resolve(file) === path.resolve(override.file))
     return bufferHash(Buffer.from(override.text));
-  return fileHash(file);
+  return yield* fileHashSteps(file);
 }
 
 /**
@@ -129,13 +138,15 @@ function fileHashOf(file, override) {
  * `override: { file, text }` hashes that one file as `text` (the manifest as it was before its
  * own hash field was written, since a stored hash cannot contain itself).
  */
-function itemHash(target, { override = null } = {}) {
+function* itemHashSteps(target, { override = null } = {}) {
   const files = [];
-  if (fs.statSync(target).isDirectory()) collect(target, "", files, override);
-  else files.push([path.basename(target), fileHashOf(target, override)]);
+  if (fs.statSync(target).isDirectory()) yield* collect(target, "", files, override);
+  else files.push([path.basename(target), yield* fileHashOf(target, override)]);
   files.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   return sha256(files.map(([rel, hash]) => `${rel}\0${hash}\n`).join(""));
 }
+
+const itemHash = (target, options) => drain(itemHashSteps(target, options));
 
 /** Most bytes, and most files, list() will read to compare one shadowing copy with the shipped item. */
 const MAX_HASH_BYTES = 64 * 1024 * 1024;
@@ -148,7 +159,7 @@ const hashCache = new Map();
  * a file; `null` over the byte or file cap. A rename inside the item changes it even when sizes
  * and times stay the same.
  */
-function stampOf(target, maxBytes, maxFiles) {
+function* stampSteps(target, maxBytes, maxFiles) {
   const rows = [];
   let bytes = 0;
   const take = (file, rel) => {
@@ -157,19 +168,22 @@ function stampOf(target, maxBytes, maxFiles) {
     bytes += stat.size;
     return bytes <= maxBytes && rows.length <= maxFiles;
   };
-  const walk = (dir, rel) => {
+  const walk = function* (dir, rel) {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       if (isIgnored(entry.name)) continue;
       const full = path.join(dir, entry.name);
       const name = rel ? `${rel}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
-        if (!walk(full, name)) return false;
-      } else if (entry.isFile() && !take(full, name)) return false;
+        if (!(yield* walk(full, name))) return false;
+      } else if (entry.isFile()) {
+        if (!take(full, name)) return false;
+        yield;
+      }
     }
     return true;
   };
   const whole = fs.statSync(target).isDirectory()
-    ? walk(target, "")
+    ? yield* walk(target, "")
     : take(target, path.basename(target));
   return whole ? `${rows.length}:${bytes}:${sha256(rows.sort().join("\n"))}` : null;
 }
@@ -180,14 +194,14 @@ function stampOf(target, maxBytes, maxFiles) {
  * identical", so one bad file never breaks a listing. Cached by path and the stamp of the item
  * (its file names, sizes and modified times), so an unchanged copy is read once.
  */
-function shadowHash(target, { maxBytes = MAX_HASH_BYTES, maxFiles = MAX_HASH_FILES } = {}) {
+function* shadowHashSteps(target, { maxBytes = MAX_HASH_BYTES, maxFiles = MAX_HASH_FILES } = {}) {
   try {
-    const stamp = stampOf(target, maxBytes, maxFiles);
+    const stamp = yield* stampSteps(target, maxBytes, maxFiles);
     if (stamp === null) return null;
     const key = `${stamp}:${maxBytes}:${maxFiles}`;
     const hit = hashCache.get(target);
     if (hit && hit.key === key) return hit.hash;
-    const hash = itemHash(target);
+    const hash = yield* itemHashSteps(target);
     if (hashCache.size >= MAX_CACHED_ITEMS) hashCache.clear();
     hashCache.set(target, { key, hash });
     return hash;
@@ -196,6 +210,8 @@ function shadowHash(target, { maxBytes = MAX_HASH_BYTES, maxFiles = MAX_HASH_FIL
     return null;
   }
 }
+
+const shadowHash = (target, options) => drain(shadowHashSteps(target, options));
 
 function parseManifest(bytes) {
   let parsed;
@@ -286,14 +302,30 @@ function countRows(items, shipped) {
 }
 
 /**
- * Reconcile the owner's record with the shipped built-ins. Never throws; the
- * report says what happened. `capabilities` is injectable for tests.
+ * The cheap first half of a sync: the switches, the shipped manifest, the record and the snapshot are read, and the
+ * fast path is decided. `{ done }` is a finished report (skipped, or the fast path); `{ ctx }` is what the second half
+ * needs. Never throws.
  */
-function run({ appRoot, workspaceRoot, env = process.env, now = Date.now, capabilities } = {}) {
-  const report = emptyReport(appRoot && workspaceRoot ? { appRoot, workspaceRoot } : null);
-  const skip = (reason) => ({ ...report, skipped: reason });
+function prepare({ appRoot, workspaceRoot, env, capabilities }, report) {
+  const skip = (reason) => ({ done: { ...report, skipped: reason } });
   if (String(env.FRIDAY_BUILTINS_SYNC ?? "1").trim() === "0") return skip("disabled");
   if (!appRoot || !workspaceRoot) return skip("no-root");
+  const built = readBuiltins(appRoot);
+  if (!built.ok) return skip(built.reason);
+  const caps = capabilities || require("./capabilities.cjs");
+  const current = caps.readStateFile(workspaceRoot);
+  if (current.exists && !current.readable) return skip("unreadable-state");
+  if (Number(current.value.schema) > caps.STATE_SCHEMA) return skip("newer-schema");
+  const snapshot = readSnapshot(workspaceRoot);
+  const last = current.value.lastBuiltins;
+  // Fast path: the record AND the snapshot both belong to this shipped manifest.
+  if (last && last.sha256 === built.sha256 && snapshot.sha256 === built.sha256)
+    return { done: { ...report, fast: true, release: built.release, counts: last.counts || null } };
+  return { ctx: { appRoot, workspaceRoot, built, caps, snapshot } };
+}
+
+/** The second half: the guarded read-modify-write of the record, then the snapshot. */
+function reconcile({ appRoot, workspaceRoot, built, caps, snapshot }, report, now) {
   const failed = (release, failedFile) => ({
     ...report,
     ok: false,
@@ -302,83 +334,111 @@ function run({ appRoot, workspaceRoot, env = process.env, now = Date.now, capabi
     failedFile,
     error: `could not write ${failedFile}`,
   });
+  // The whole reconcile runs inside editState: one guarded read-modify-write of the record,
+  // so a damaged file with no backup or a record from a newer FRIDAY is never rebuilt.
+  let counts = null;
+  const ids = [...built.byId.keys()].sort();
+  const edited = caps.editState(
+    workspaceRoot,
+    (value) => {
+      const state = caps.upgradeState(value);
+      const removedBuiltins = { ...state.removedBuiltins };
+      for (const id of snapshot.ids) {
+        const key = id.toLowerCase();
+        if (!built.byId.has(key) && !removedBuiltins[key]) {
+          removedBuiltins[key] = { since: built.release };
+          report.removed.push(key);
+        }
+      }
+      for (const key of built.byId.keys()) delete removedBuiltins[key];
+      state.removedBuiltins = removedBuiltins;
+
+      // Statuses read the record, so list against the tombstones this run just wrote.
+      const listing = caps.list({ appRoot, workspaceRoot, state });
+      const present = new Set(listing.items.map((item) => item.id.toLowerCase()));
+      const exists = (key) => present.has(key.toLowerCase()) || built.byId.has(key.toLowerCase());
+      const notAToggle = (key) => caps.RESERVED_KEYS.has(key) || caps.NOT_AN_ID.has(key);
+      // A toggle is never lost: one for an item missing from this scan waits in prunedToggles
+      // and is given back (unless the owner set a newer one) when the item returns. A reserved
+      // key is never a toggle, parked or restored.
+      const parked = { ...(state.prunedToggles || {}) };
+      for (const key of Object.keys(parked)) {
+        if (notAToggle(key)) {
+          delete parked[key];
+          continue;
+        }
+        if (typeof parked[key] !== "boolean" || !exists(key)) continue;
+        if (typeof state[key] !== "boolean") state[key] = parked[key];
+        delete parked[key];
+      }
+      for (const key of Object.keys(state)) {
+        if (notAToggle(key) || typeof state[key] !== "boolean" || exists(key)) continue;
+        parked[key] = state[key];
+        delete state[key];
+        report.pruned.push(key);
+      }
+      const parkedKeys = Object.keys(parked);
+      for (const key of parkedKeys.slice(0, Math.max(0, parkedKeys.length - MAX_PRUNED_TOGGLES)))
+        delete parked[key];
+      if (Object.keys(parked).length) state.prunedToggles = parked;
+      else delete state.prunedToggles;
+
+      counts = countRows(listing.items, built.byId.size);
+      state.lastBuiltins = { release: built.release, sha256: built.sha256, counts };
+      return state;
+    },
+    { write: caps.writeState },
+  );
+  // The record first: only after it is safe does the snapshot move on. A failure on either
+  // leaves the fast path closed, so the next boot runs the sync again.
+  if (!edited.ok) return failed(built.release, STATE_FILE);
+  const next = { schema: 1, release: built.release, sha256: built.sha256, at: now(), ids };
+  if (!caps.writeAtomic(path.join(workspaceRoot, SNAPSHOT_FILE), next))
+    return failed(built.release, SNAPSHOT_FILE);
+  return { ...report, release: built.release, counts };
+}
+
+function failedReport(report, error) {
+  return { ...report, ok: false, skipped: "error", error: String(error?.message || error) };
+}
+
+/**
+ * Reconcile the owner's record with the shipped built-ins. Never throws; the
+ * report says what happened. `capabilities` is injectable for tests.
+ */
+function run({ appRoot, workspaceRoot, env = process.env, now = Date.now, capabilities } = {}) {
+  const report = emptyReport(appRoot && workspaceRoot ? { appRoot, workspaceRoot } : null);
   try {
-    const built = readBuiltins(appRoot);
-    if (!built.ok) return skip(built.reason);
-    const caps = capabilities || require("./capabilities.cjs");
-    const current = caps.readStateFile(workspaceRoot);
-    if (current.exists && !current.readable) return skip("unreadable-state");
-    if (Number(current.value.schema) > caps.STATE_SCHEMA) return skip("newer-schema");
-    const snapshot = readSnapshot(workspaceRoot);
-    const last = current.value.lastBuiltins;
-    // Fast path: the record AND the snapshot both belong to this shipped manifest.
-    if (last && last.sha256 === built.sha256 && snapshot.sha256 === built.sha256)
-      return { ...report, fast: true, release: built.release, counts: last.counts || null };
-
-    // The whole reconcile runs inside editState: one guarded read-modify-write of the record,
-    // so a damaged file with no backup or a record from a newer FRIDAY is never rebuilt.
-    let counts = null;
-    const ids = [...built.byId.keys()].sort();
-    const edited = caps.editState(
-      workspaceRoot,
-      (value) => {
-        const state = caps.upgradeState(value);
-        const removedBuiltins = { ...state.removedBuiltins };
-        for (const id of snapshot.ids) {
-          const key = id.toLowerCase();
-          if (!built.byId.has(key) && !removedBuiltins[key]) {
-            removedBuiltins[key] = { since: built.release };
-            report.removed.push(key);
-          }
-        }
-        for (const key of built.byId.keys()) delete removedBuiltins[key];
-        state.removedBuiltins = removedBuiltins;
-
-        // Statuses read the record, so list against the tombstones this run just wrote.
-        const listing = caps.list({ appRoot, workspaceRoot, state });
-        const present = new Set(listing.items.map((item) => item.id.toLowerCase()));
-        const exists = (key) => present.has(key.toLowerCase()) || built.byId.has(key.toLowerCase());
-        const notAToggle = (key) => caps.RESERVED_KEYS.has(key) || caps.NOT_AN_ID.has(key);
-        // A toggle is never lost: one for an item missing from this scan waits in prunedToggles
-        // and is given back (unless the owner set a newer one) when the item returns. A reserved
-        // key is never a toggle, parked or restored.
-        const parked = { ...(state.prunedToggles || {}) };
-        for (const key of Object.keys(parked)) {
-          if (notAToggle(key)) {
-            delete parked[key];
-            continue;
-          }
-          if (typeof parked[key] !== "boolean" || !exists(key)) continue;
-          if (typeof state[key] !== "boolean") state[key] = parked[key];
-          delete parked[key];
-        }
-        for (const key of Object.keys(state)) {
-          if (notAToggle(key) || typeof state[key] !== "boolean" || exists(key)) continue;
-          parked[key] = state[key];
-          delete state[key];
-          report.pruned.push(key);
-        }
-        const parkedKeys = Object.keys(parked);
-        for (const key of parkedKeys.slice(0, Math.max(0, parkedKeys.length - MAX_PRUNED_TOGGLES)))
-          delete parked[key];
-        if (Object.keys(parked).length) state.prunedToggles = parked;
-        else delete state.prunedToggles;
-
-        counts = countRows(listing.items, built.byId.size);
-        state.lastBuiltins = { release: built.release, sha256: built.sha256, counts };
-        return state;
-      },
-      { write: caps.writeState },
-    );
-    // The record first: only after it is safe does the snapshot move on. A failure on either
-    // leaves the fast path closed, so the next boot runs the sync again.
-    if (!edited.ok) return failed(built.release, STATE_FILE);
-    const next = { schema: 1, release: built.release, sha256: built.sha256, at: now(), ids };
-    if (!caps.writeAtomic(path.join(workspaceRoot, SNAPSHOT_FILE), next))
-      return failed(built.release, SNAPSHOT_FILE);
-    return { ...report, release: built.release, counts };
+    const step = prepare({ appRoot, workspaceRoot, env, capabilities }, report);
+    return step.done || reconcile(step.ctx, report, now);
   } catch (error) {
-    return { ...report, ok: false, skipped: "error", error: String(error?.message || error) };
+    return failedReport(report, error);
+  }
+}
+
+/**
+ * The same sync for the start path. When the fast path does not apply, the listing the reconcile needs is built first
+ * in short slices (capabilities.listAsync), so the guarded read-modify-write that follows finds the scan and the
+ * shadow hashes already cached and only merges. The report is the same as `run`'s.
+ */
+async function runAsync({
+  appRoot,
+  workspaceRoot,
+  env = process.env,
+  now = Date.now,
+  capabilities,
+  slicer,
+} = {}) {
+  const report = emptyReport(appRoot && workspaceRoot ? { appRoot, workspaceRoot } : null);
+  try {
+    const step = prepare({ appRoot, workspaceRoot, env, capabilities }, report);
+    if (step.done) return step.done;
+    const { caps } = step.ctx;
+    if (typeof caps.listAsync === "function")
+      await caps.listAsync({ appRoot, workspaceRoot }, { slicer });
+    return reconcile(step.ctx, report, now);
+  } catch (error) {
+    return failedReport(report, error);
   }
 }
 
@@ -423,8 +483,14 @@ module.exports = {
   IGNORED_NAMES,
   isIgnored,
   itemHash,
+  itemHashSteps,
+  itemHashAsync: (target, options, slicing) => runSliced(itemHashSteps(target, options), slicing),
   shadowHash,
+  shadowHashSteps,
+  shadowHashAsync: (target, options, slicing) =>
+    runSliced(shadowHashSteps(target, options), slicing),
   readBuiltins,
   run,
+  runAsync,
   doctorRow,
 };

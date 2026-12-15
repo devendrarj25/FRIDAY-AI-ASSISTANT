@@ -9,7 +9,7 @@
  * Everything here is pure except `sampleFrameGaps`, which listens on `onVisibleFrame`: that clock does not fire while
  * the window is hidden or minimised, so a window nobody sees is never measured and never keeps the compositor awake.
  */
-import { onVisibleFrame } from "./frame-clock";
+import { onVisibleFrame, setFrameCap } from "./frame-clock";
 
 export type PerfTier = "full" | "balanced" | "lean";
 export type Verdict = "good" | "bad" | "idle";
@@ -118,14 +118,42 @@ export function judgeFrames(
   return "good";
 }
 
+/**
+ * The hardware profile the main process works out (electron/perf-profile.cjs) and sends with `gpu:status` and again on
+ * a display or power change. Every field is optional: a missing or malformed one is an honest unknown and the page
+ * falls back to what it measures itself. `blur` is the glass blur level that goes with the tier (styles.css reads the
+ * tier class); `character` is the rig quality in the rig's own words.
+ */
+export type HardwareProfile = {
+  id?: string | undefined;
+  tier?: PerfTier | undefined;
+  floor?: PerfTier | undefined;
+  /** A ceiling for the decorative frame jobs, 0 for none. */
+  frameCapHz?: number | undefined;
+  blur?: "full" | "reduced" | "off" | undefined;
+  /** A ceiling for the canvas pixel ratio, 0 for none. */
+  dprCap?: number | undefined;
+  character?: "high" | "balanced" | "battery" | undefined;
+  reason?: string | undefined;
+} | null;
+
 /** The part of `gpu:status` the page needs. `accelerated` is null while the card has not reported. */
 export type GpuReport = {
   accelerated?: boolean | null;
   softwareReason?: string;
   guardSoftwareMode?: boolean;
+  /** How the window is composited: "hardware", "software" or "unknown" (not reported yet, never read as software). */
+  drawing?: string;
+  profile?: HardwareProfile | undefined;
 } | null;
 
-export type StartPlan = { tier: PerfTier; floor: PerfTier; reason: string };
+export type StartPlan = {
+  tier: PerfTier;
+  floor: PerfTier;
+  reason: string;
+  /** The window is drawn by the processor, not the card (styles.css `no-gpu` follows it). */
+  software?: boolean;
+};
 
 /** What the page knows about this PC before the card reports: cores, memory, power and the display. */
 export type HardwareHint = {
@@ -143,6 +171,8 @@ export type HardwareHint = {
  * or the card has not answered yet) changes nothing: the measured tier decides.
  */
 export function startPlanFromGpu(report: GpuReport, hint: HardwareHint = {}): StartPlan {
+  const fromProfile = planFromProfile(report);
+  if (fromProfile) return fromProfile;
   const plan = gpuPlan(report);
   if (plan.tier === "lean") return plan;
   // A weak PC (few cores, little memory, battery saver) starts without the endless decoration loops; the measured
@@ -157,20 +187,121 @@ export function startPlanFromGpu(report: GpuReport, hint: HardwareHint = {}): St
   return plan;
 }
 
+const TIER_ORDER: readonly PerfTier[] = ["full", "balanced", "lean"];
+const isTier = (value: unknown): value is PerfTier =>
+  typeof value === "string" && (TIER_ORDER as readonly string[]).includes(value);
+/** Profile ids that mean the window is drawn by the processor. */
+const SOFTWARE_PROFILES = new Set(["software", "driver-fault", "graphics-off"]);
+
+/** The profile's own answer, or null when the report carries none (or one the page cannot read): today's logic then decides. */
+function planFromProfile(report: GpuReport): StartPlan | null {
+  const profile = report?.profile;
+  if (!profile || typeof profile !== "object" || !isTier(profile.tier)) return null;
+  // "measured" at the full tier means the main process knew nothing about this PC: the page's own hint still decides.
+  if (profile.id === "measured" && profile.tier === "full") return null;
+  const fallback = gpuPlan(report);
+  const floor = isTier(profile.floor) ? profile.floor : fallback.floor;
+  const reason =
+    typeof profile.reason === "string" && profile.reason ? profile.reason : fallback.reason;
+  return {
+    tier: profile.tier,
+    floor,
+    reason,
+    software: SOFTWARE_PROFILES.has(String(profile.id)) || isSoftware(report),
+  };
+}
+
+const isSoftware = (report: GpuReport): boolean =>
+  Boolean(report && (report.accelerated === false || report.drawing === "software"));
+
 function gpuPlan(report: GpuReport): StartPlan {
-  if (report && report.accelerated === false) {
-    return {
-      tier: "lean",
-      floor: "lean",
-      reason: report.guardSoftwareMode
-        ? "software graphics after a driver fault"
-        : "graphics card not used",
-    };
+  if (isSoftware(report)) {
+    // The first words are what the title strip always said; the compositing note is added only when the window is
+    // drawn in software while the card still reports itself as in use.
+    const reason = report?.guardSoftwareMode
+      ? "software graphics after a driver fault"
+      : report?.accelerated === false
+        ? "graphics card not used"
+        : "graphics card not used (window drawn in software)";
+    return { tier: "lean", floor: "lean", reason, software: true };
   }
   if (report && report.accelerated === true) {
     return { tier: "full", floor: "full", reason: "graphics card in use" };
   }
   return { tier: "full", floor: "full", reason: "measured" };
+}
+
+/** A ceiling in frames per second from a profile; 0 (none) for an absent or malformed value. */
+export function profileFrameCapHz(profile: HardwareProfile | undefined): number {
+  const hz = Number(profile?.frameCapHz);
+  return Number.isFinite(hz) && hz > 0 ? hz : 0;
+}
+
+/** The pixel ratio a canvas may use: the display's own, never above 2, and never above the profile's ceiling. */
+export function canvasPixelRatio(
+  deviceRatio: number,
+  profile: HardwareProfile | undefined,
+): number {
+  const device = Number.isFinite(deviceRatio) && deviceRatio > 0 ? deviceRatio : 1;
+  const cap = Number(profile?.dprCap);
+  const limit = Number.isFinite(cap) && cap > 0 ? Math.min(2, cap) : 2;
+  return Math.min(device, limit);
+}
+
+const QUALITY_ORDER = ["high", "balanced", "battery"] as const;
+export type CharacterQuality = (typeof QUALITY_ORDER)[number];
+
+/** The character quality: the lower of the owner's choice and the profile's (a profile without one changes nothing). */
+export function lowerQuality(
+  owner: CharacterQuality,
+  profile: HardwareProfile | undefined,
+): CharacterQuality {
+  const wanted = profile?.character;
+  if (!wanted || !QUALITY_ORDER.includes(wanted)) return owner;
+  return QUALITY_ORDER[
+    Math.max(QUALITY_ORDER.indexOf(owner), QUALITY_ORDER.indexOf(wanted))
+  ] as CharacterQuality;
+}
+
+let hardwareProfile: HardwareProfile = null;
+const profileListeners = new Set<() => void>();
+
+export const getHardwareProfile = (): HardwareProfile => hardwareProfile;
+export function subscribeHardwareProfile(fn: () => void): () => void {
+  profileListeners.add(fn);
+  return () => void profileListeners.delete(fn);
+}
+
+const PROFILE_KEYS = [
+  "id",
+  "tier",
+  "floor",
+  "frameCapHz",
+  "blur",
+  "dprCap",
+  "character",
+  "reason",
+] as const;
+
+/**
+ * Takes the profile of this PC now (from `gpu:status` or a later push) and applies its frame cap to the shared clock.
+ * The same answer again changes nothing and wakes nobody; an absent or malformed profile is ignored, so a missing
+ * fact never takes a cap away or adds one.
+ */
+export function setHardwareProfile(next: HardwareProfile | undefined): void {
+  if (!next || typeof next !== "object") return;
+  const same =
+    hardwareProfile !== null && PROFILE_KEYS.every((key) => hardwareProfile?.[key] === next[key]);
+  if (same) return;
+  hardwareProfile = next;
+  setFrameCap(profileFrameCapHz(next));
+  for (const fn of profileListeners) fn();
+}
+
+/** Tests start from no profile and no cap. */
+export function resetHardwareProfile(): void {
+  hardwareProfile = null;
+  setFrameCap(0);
 }
 
 /**

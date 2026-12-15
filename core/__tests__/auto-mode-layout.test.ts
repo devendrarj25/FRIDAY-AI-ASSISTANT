@@ -171,7 +171,8 @@ describe("Auto Mode levels: Compact, Expanded, Transcript", () => {
   });
 
   it("derives the level from the saved choice without touching voice logic", () => {
-    expect(ui).toContain("voiceDisplayLevel(saved, voice.expanded)");
+    expect(ui).toContain("const expanded = useAssistantSlice((state) => state.expanded);");
+    expect(ui).toContain("voiceDisplayLevel(saved, expanded)");
     expect(ui).toContain("if (next !== 3) assistantMode.setExpanded(next === 2);");
     // Alt+1/2/3 stays inside the window, never in a field, never global.
     expect(ui).toContain("if (isTypingTarget(event.target)) return;");

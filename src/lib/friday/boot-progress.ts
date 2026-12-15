@@ -30,6 +30,61 @@ export type BootPlan = {
   stages: BootStage[];
   /** When the process started (ms since the epoch); the screen counts the owner's whole wait from it. */
   startedAt?: number;
+  /** The hardware tier the main process chose ("T0" is a small PC); a small PC gets no decorative motion. */
+  tier?: string;
+};
+
+/**
+ * The plan the screen draws the moment it mounts, before the main process has answered: every stage of
+ * `electron/boot-plan.cjs` (ids, labels, weights, groups and working words) waiting its turn, so the window never
+ * shows an empty list. `core/__tests__/boot-experience.test.ts` keeps this equal to the plan the main process sends,
+ * and the plan that arrives replaces it.
+ */
+const planStage = (
+  id: string,
+  label: string,
+  weight: number,
+  running: string,
+  flags: Pick<BootStage, "needsWorkspace" | "background"> = {},
+): BootStage => ({ id, label, weight, running, ...flags });
+
+export const DEFAULT_BOOT_PLAN: BootPlan = {
+  mode: "start",
+  title: "Starting FRIDAY",
+  detail: "Loading everything she needs.",
+  stages: [
+    planStage("program", "Loading the program", 2, "Loading the FRIDAY program"),
+    planStage("install", "Detecting installation", 1, "Looking for the installation"),
+    planStage("storage", "Checking storage and settings", 1, "Checking your storage and settings"),
+    planStage("services", "Starting the local AI service", 4, "Starting the local AI service"),
+    planStage("workspace", "Opening your FRIDAY folder", 2, "Opening your FRIDAY folder"),
+    planStage("scan", "Scanning folders", 2, "Scanning your folders", {
+      needsWorkspace: true,
+      background: true,
+    }),
+    planStage("capabilities", "Loading capabilities", 3, "Loading your capabilities", {
+      needsWorkspace: true,
+      background: true,
+    }),
+    planStage("runtimes", "Detecting runtimes", 2, "Detecting runtimes", { background: true }),
+    planStage("providers", "Detecting AI providers", 2, "Detecting AI providers", {
+      background: true,
+    }),
+    planStage("acceleration", "Checking acceleration", 2, "Checking acceleration", {
+      background: true,
+    }),
+    planStage("plugins", "Activating plugins", 4, "Activating plugins", {
+      needsWorkspace: true,
+      background: true,
+    }),
+    planStage("engines", "Starting local engines", 3, "Starting local engines", {
+      background: true,
+    }),
+    planStage("state", "Restoring your state", 2, "Restoring your state"),
+    planStage("verify", "Verifying the AI service", 2, "Verifying the AI service"),
+    planStage("models", "Restoring models", 2, "Restoring models", { background: true }),
+    planStage("ready", "Getting FRIDAY ready", 3, "Getting FRIDAY ready"),
+  ],
 };
 
 export type BootStepLike = {
@@ -84,6 +139,27 @@ export type BootProgress = {
   /** The background stage working now, for the one "Background: n of m" line. */
   backgroundActive: string;
 };
+
+/** The rows of a progress, split into the essential stages (the bar and the gate) and the background ones. */
+export function groupStages(rows: StageRow[]): { essential: StageRow[]; background: StageRow[] } {
+  return {
+    essential: rows.filter((row) => !row.background),
+    background: rows.filter((row) => row.background),
+  };
+}
+
+/** The most logical cores a small PC (tier T0) has; with no tier from the main process the core count decides. */
+const SMALL_PC_CORES = 4;
+
+/**
+ * Whether the boot screen draws without any endless decorative motion: a small PC (tier T0), or a PC that asks for
+ * reduced motion. With no tier from the main process the core count stands in; an unknown count is not small.
+ */
+export function bootIsLean(tier: string | undefined, cores: number | undefined, reduced: boolean) {
+  if (reduced) return true;
+  if (tier) return tier === "T0";
+  return cores !== undefined && cores > 0 && cores <= SMALL_PC_CORES;
+}
 
 const toState = (status: BootStepLike["status"]): StageState =>
   status === "ok"

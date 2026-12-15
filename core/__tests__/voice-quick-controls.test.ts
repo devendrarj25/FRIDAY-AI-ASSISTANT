@@ -193,11 +193,10 @@ describe("Auto bar wiring", () => {
     expect(ui).toContain("deleteHeardFace(deleteStep)");
     expect(ui).toContain("copyStripFace(copied)");
     expect(ui).toContain('"delete heard"');
-    const fn = ui.slice(
-      ui.indexOf("const deleteHeard = () => {"),
-      ui.indexOf("const openVoiceFlow"),
-    );
-    expect(fn.indexOf('if (deleteStep === "idle")')).toBeLessThan(
+    const start = ui.indexOf("const deleteHeard = useCallback(() => {");
+    expect(start).toBeGreaterThan(-1);
+    const fn = ui.slice(start, ui.indexOf("return (", start));
+    expect(fn.indexOf("if (!deleteArmed.current)")).toBeLessThan(
       fn.indexOf("assistantMode.clearHeardLog()"),
     );
   });

@@ -274,7 +274,7 @@ describe("Auto screen wiring", () => {
   });
   it("passes the empty-state inputs to the transcript", () => {
     for (const prop of ["wakeWord=", "handsFree=", "muted=", "paused=", "error="])
-      expect(ui).toContain(`                  ${prop}`);
+      expect(ui).toMatch(new RegExp(`^\\s+${prop}\\{`, "m"));
   });
   it("renders the new chips in a static render without opening anything", async () => {
     const { AutoMode } = await import("../../src/components/friday/AutoMode");

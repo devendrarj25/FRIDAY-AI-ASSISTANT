@@ -32,6 +32,78 @@ function hasKnownFailure(state) {
 }
 
 /**
+ * The sub-steps of "Starting services" the boot screen shows as live detail lines: where the time of a kernel start goes
+ * (finding Python, the process, the module imports, the wait for /health). One per kernel start. Pure: the clock is
+ * injected, and the caller feeds it the launcher's moments (begin, spawned) and the kernel's own text (output).
+ */
+const KERNEL_START_STEPS = [
+  { id: "python", label: "Locating Python" },
+  { id: "spawned", label: "Python started" },
+  { id: "import", label: "Importing the AI service" },
+  { id: "health", label: "Waiting for /health" },
+];
+
+function createKernelStartSteps({ now = Date.now } = {}) {
+  /** @type {Map<string, { startedAt: number, endedAt: number | null }>} */
+  const seen = new Map();
+  let current = "";
+
+  const close = (at) => {
+    const open = seen.get(current);
+    if (open && open.endedAt === null) open.endedAt = at;
+  };
+  const enter = (id) => {
+    const at = now();
+    close(at);
+    seen.set(id, { startedAt: at, endedAt: null });
+    current = id;
+  };
+
+  return {
+    /** The launcher starts looking for the interpreter. */
+    begin() {
+      if (!seen.has("python")) enter("python");
+    },
+    /** The process exists: finding Python is over, "Python started" is a moment, and the imports run. */
+    spawned() {
+      if (seen.has("import")) return;
+      if (!seen.has("python")) enter("python");
+      enter("spawned");
+      enter("import");
+    },
+    /** Kernel text: the first line that shows the imports are behind it moves the start on to the wait for /health. */
+    output(text) {
+      if (current !== "import") return;
+      if (require("./kernel-bind.cjs").kernelImportsFinished(text)) enter("health");
+    },
+    /** /health answered: every step that was open is closed. */
+    finish() {
+      if (current === "import") enter("health");
+      close(now());
+      current = "";
+    },
+    /** One row per step: waiting (not reached), running (with the seconds so far), or done (with its duration). */
+    snapshot() {
+      const at = now();
+      return KERNEL_START_STEPS.map(({ id, label }) => {
+        const entry = seen.get(id);
+        if (!entry) return { id, label, state: "waiting", ms: 0 };
+        if (entry.endedAt === null)
+          return { id, label, state: "running", ms: at - entry.startedAt };
+        return { id, label, state: "done", ms: entry.endedAt - entry.startedAt };
+      });
+    },
+    /** The running step as one line, with its seconds once it has run for a second: "Importing the AI service 12 s". */
+    detail() {
+      const running = this.snapshot().find((row) => row.state === "running");
+      if (!running) return "";
+      const seconds = Math.floor(running.ms / 1000);
+      return seconds >= 1 ? `${running.label} ${seconds} s` : running.label;
+    },
+  };
+}
+
+/**
  * The follower: one per spawned kernel. The 15 to 20 s waits above end on a slow PC while the kernel is still
  * importing, and nothing else asked again, so the window stayed on "not connected" until some page made a call.
  * The follower keeps asking, with a growing pause, for a budget that scales with the PC's tier, so a late kernel
@@ -61,8 +133,9 @@ function startBudgetMs(tier) {
  *   maxDelayMs?: number,
  *   watchEveryMs?: number,
  *   unresponsiveAfter?: number,
- *   onStatus?: (s: { state: string, elapsedMs: number }) => void,
- *   onReady?: (s: { elapsedMs: number }) => void,
+ *   steps?: ReturnType<typeof createKernelStartSteps>,
+ *   onStatus?: (s: { state: string, elapsedMs: number, detail: string, steps: unknown[] }) => void,
+ *   onReady?: (s: { elapsedMs: number, steps: unknown[] }) => void,
  *   onStuck?: (s: { elapsedMs: number }) => void,
  *   onUnresponsive?: (s: { elapsedMs: number, readyForMs: number, failures: number }) => void,
  * }} deps
@@ -80,6 +153,7 @@ function createKernelFollower(deps) {
     maxDelayMs = 2000,
     watchEveryMs = 5000,
     unresponsiveAfter = 6,
+    steps = null,
     onStatus = () => undefined,
     onReady = () => undefined,
     onStuck = () => undefined,
@@ -115,12 +189,15 @@ function createKernelFollower(deps) {
       safe(onStatus, {
         state: elapsedMs >= SLOW_AFTER_MS ? "slow" : "starting",
         elapsedMs: waited,
+        detail: steps ? steps.detail() : "",
+        steps: steps ? steps.snapshot() : [],
       });
       await sleep(delay);
       delay = Math.min(maxDelayMs, Math.round(delay * 1.5));
     }
     const readyAt = now();
-    safe(onReady, { elapsedMs: readyAt - started });
+    if (steps) safe(() => steps.finish());
+    safe(onReady, { elapsedMs: readyAt - started, steps: steps ? steps.snapshot() : [] });
     let failures = 0;
     while (!stopped && isCurrent()) {
       await sleep(watchEveryMs);
@@ -150,6 +227,8 @@ module.exports = {
   shouldStopWaiting,
   hasKnownFailure,
   createKernelFollower,
+  createKernelStartSteps,
+  KERNEL_START_STEPS,
   startBudgetMs,
   START_BUDGET_MS,
   SLOW_AFTER_MS,

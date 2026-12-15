@@ -291,18 +291,30 @@ describe("node toolchain version set", () => {
       main.indexOf("async function resolveWorkspaceRoot"),
       main.indexOf("function getWorkspaceRoot"),
     );
-    expect(resolver.indexOf("readRegistryWorkspace()")).toBeLessThan(
-      resolver.indexOf("readSettings().workspaceRoot"),
+    // Outside the program's own folder, the pointer Setup wrote is read before the cached setting is trusted.
+    expect(resolver.indexOf("await readRegistryWorkspace()")).toBeGreaterThan(-1);
+    expect(resolver.indexOf("await readRegistryWorkspace()")).toBeLessThan(
+      resolver.indexOf("settled(readSettings().workspaceRoot)"),
     );
     // Fresh Setup writes only the registry pointer. The window must not exist
-    // until that pointer is applied, or the renderer asks for a folder while
-    // the real root is still being resolved.
+    // until the folder is resolved (the installed program's own folder at once,
+    // any other start from that pointer), or the renderer asks for a folder
+    // while the real root is still being resolved.
     const ready = main.slice(main.indexOf("app\n  .whenReady()"));
     const resolveAt = ready.indexOf("await resolveWorkspaceRoot()");
     const windowAt = ready.indexOf("createWindow()");
     expect(resolveAt).toBeGreaterThan(-1);
     expect(windowAt).toBeGreaterThan(-1);
     expect(resolveAt).toBeLessThan(windowAt);
+    // The two questions the page asks first wait for the folder to be settled (the update's early recovery and a
+    // set-aside Test profile run after the window is made), and that gate always opens.
+    expect(main).toMatch(
+      /ipcMain\.handle\("workspace:get", async \(\) => \{\s*await rootReady;\s*return getWorkspaceRoot\(\);/,
+    );
+    expect(main).toMatch(/ipcMain\.handle\("first-run:state", async \(\) => \{\s*await rootReady;/);
+    const opens = ready.indexOf("finally {\n      openRootReady();");
+    expect(opens).toBeGreaterThan(windowAt);
+    expect(ready.indexOf("await prepareRootAfterWindow(root)")).toBeGreaterThan(opens);
   });
 
   it("closes only the installed FRIDAY process tree before lifecycle changes", () => {

@@ -5,15 +5,20 @@
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   BOOT_BLOCKED_LINGER_MS,
   BOOT_GIVE_UP_MS,
   BOOT_MIN_SHOWN_MS,
   BOOT_STUCK_MS,
+  DEFAULT_BOOT_PLAN,
   bootGate,
+  bootIsLean,
   computeBootProgress,
   creepPercent,
+  groupStages,
   type BootPlan,
   type BootStepLike,
 } from "../../src/lib/friday/boot-progress";
@@ -26,6 +31,7 @@ const plan = require_("../../electron/boot-plan.cjs") as {
   stageFor: (label: string) => string | null;
   bootModeFor: (o: { argv?: string[]; firstRun?: boolean; loginArg?: string }) => string;
   planFor: (mode: string) => BootPlan;
+  RUNNING_TEXT: Record<string, string>;
 };
 
 let clock = 1000;
@@ -39,6 +45,7 @@ const step = (label: string, status: BootStepLike["status"] = "ok", detail = "")
 
 describe("boot plan", () => {
   it("names every piece of start-up work once and maps the reported labels to stages", () => {
+    expect(plan.stageFor("Loading program")).toBe("program");
     expect(plan.stageFor("Detecting installation")).toBe("install");
     expect(plan.stageFor("Starting services")).toBe("services");
     expect(plan.stageFor("Reading workspace.json")).toBe("workspace");
@@ -66,6 +73,70 @@ describe("boot plan", () => {
   });
 });
 
+describe("the plan the screen starts with", () => {
+  it("is the main process plan, stage for stage, so the list is complete before anything is reported", () => {
+    const sent = plan.planFor("start");
+    // Same stages in the same order, with the same labels, weights, groups and working words.
+    expect(DEFAULT_BOOT_PLAN.stages).toEqual(
+      sent.stages.map((stage) => ({ ...stage, running: plan.RUNNING_TEXT[stage.id] })),
+    );
+    expect(DEFAULT_BOOT_PLAN.stages.map((stage) => stage.id)).toEqual(
+      plan.STAGES.map((stage) => stage.id),
+    );
+    expect(DEFAULT_BOOT_PLAN.stages[0]!.id).toBe("program");
+    expect(DEFAULT_BOOT_PLAN.mode).toBe(sent.mode);
+    expect(DEFAULT_BOOT_PLAN.title).toBe(sent.title);
+    expect(DEFAULT_BOOT_PLAN.detail).toBe(sent.detail);
+  });
+
+  it("shows every stage waiting, the first one working, before the main process has said anything", () => {
+    const first = computeBootProgress(DEFAULT_BOOT_PLAN, []);
+    expect(first.stages).toHaveLength(DEFAULT_BOOT_PLAN.stages.length);
+    expect(first.stages.map((row) => row.state)).toEqual(
+      DEFAULT_BOOT_PLAN.stages.map((_, index) => (index === 0 ? "active" : "waiting")),
+    );
+    expect(first.currentLabel).toBe("Loading the program");
+    expect(first.percent).toBe(0);
+  });
+
+  it("splits the rows into the essential stages and the background ones, order kept", () => {
+    const { essential, background } = groupStages(
+      computeBootProgress(DEFAULT_BOOT_PLAN, []).stages,
+    );
+    expect(essential.map((row) => row.id)).toEqual([
+      "program",
+      "install",
+      "storage",
+      "services",
+      "workspace",
+      "state",
+      "verify",
+      "ready",
+    ]);
+    expect(background.map((row) => row.id)).toEqual([
+      "scan",
+      "capabilities",
+      "runtimes",
+      "providers",
+      "acceleration",
+      "plugins",
+      "engines",
+      "models",
+    ]);
+    expect(essential.length + background.length).toBe(DEFAULT_BOOT_PLAN.stages.length);
+  });
+
+  it("draws no endless decoration on a small PC, and falls back to the core count only without a tier", () => {
+    expect(bootIsLean("T0", 16, false)).toBe(true);
+    expect(bootIsLean("T1", 2, false)).toBe(false);
+    expect(bootIsLean("T3", 32, false)).toBe(false);
+    expect(bootIsLean(undefined, 4, false)).toBe(true);
+    expect(bootIsLean(undefined, 12, false)).toBe(false);
+    expect(bootIsLean(undefined, undefined, false)).toBe(false);
+    expect(bootIsLean("T3", 32, true)).toBe(true);
+  });
+});
+
 describe("boot progress", () => {
   const thePlan = plan.planFor("start");
 
@@ -74,6 +145,7 @@ describe("boot progress", () => {
     expect(none.percent).toBe(0);
     expect(none.currentLabel).toBe(thePlan.stages[0]!.label);
     const some = computeBootProgress(thePlan, [
+      step("Loading program"),
       step("Detecting installation"),
       step("Checking storage"),
       step("Starting services", "ok", "AI service answered on 127.0.0.1:8765"),
@@ -115,6 +187,7 @@ describe("boot progress", () => {
     expect(behind.length).toBeGreaterThan(0);
     // Every essential stage done: the bar is full (capped below 100 until ready) whatever the background stages do.
     const bar = computeBootProgress(thePlan, [
+      step("Loading program"),
       step("Detecting installation"),
       step("Checking storage"),
       step("Starting services"),
@@ -122,8 +195,8 @@ describe("boot progress", () => {
       step("Loading persistent state"),
       step("Verifying kernel"),
     ]);
-    // Everything but "FRIDAY ready" (3 of 15 weight) is done: 12 of 15.
-    expect(bar.percent).toBe(80);
+    // Everything but "FRIDAY ready" (3 of 17 weight) is done: 14 of 17.
+    expect(bar.percent).toBe(82);
     // A finished or skipped background stage counts as ended; a working one is named, and is never "the current stage".
     const mixed = computeBootProgress(thePlan, [
       step("Detecting installation"),
@@ -217,5 +290,114 @@ describe("what is on screen before and during the boot", () => {
     const screen = read("src/components/friday/BootScreen.tsx");
     expect(screen).toContain('role="progressbar"');
     expect(screen).not.toContain("backdrop-blur");
+  });
+});
+
+describe("the boot screen window", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  const screen = read("src/components/friday/BootScreen.tsx");
+
+  it("follows the window: no fixed card or list height, two columns on a wide window, one below it", () => {
+    expect(screen).not.toContain("max-w-md px-6");
+    expect(screen).not.toMatch(/\bmax-h-56\b/);
+    expect(screen).toContain("lg:grid-cols-[");
+    // The list is as tall as the screen allows: a min() of a share of the height and a ceiling, never a fixed height.
+    expect(screen).toMatch(/lg:max-h-\[min\(\d+vh,[\d.]+rem\)\]/);
+    // A short window scrolls instead of clipping, and the buttons come before the list so they are always reachable.
+    expect(screen).toContain("overflow-y-auto");
+    expect(screen.indexOf("Open logs")).toBeLessThan(screen.indexOf('aria-label="Start-up steps"'));
+    for (const label of ["Retry", "Open logs", "Continue"]) expect(screen).toContain(label);
+  });
+
+  it("keeps a small PC still: no spinning icons and a still mark when the screen is lean", () => {
+    expect(screen).toContain("still={lean}");
+    expect(screen).toContain('stage.state === "active" && !lean && "animate-spin"');
+    expect(screen).not.toContain("friday-boot-indeterminate");
+    expect(screen).not.toContain("backdrop-blur");
+  });
+
+  it("lists every stage of the plan, in two groups, on the very first render", async () => {
+    vi.resetModules();
+    vi.stubGlobal("window", { friday: { isDesktop: true } });
+    const { BootScreen } = await import("../../src/components/friday/BootScreen");
+    const html = renderToStaticMarkup(createElement(BootScreen));
+    for (const stage of DEFAULT_BOOT_PLAN.stages) {
+      expect(html, stage.label).toContain(`data-stage="${stage.id}"`);
+      expect(html, stage.label).toContain(stage.label);
+    }
+    // The group headings carry how many of their stages have ended.
+    expect(html).toContain("Essential");
+    expect(html).toContain("Background");
+    expect(html).toMatch(/data-testid="boot-background"[^>]*>0 of 8</);
+    // Everything is waiting except the first stage, which is the one working.
+    expect(html.match(/data-state="waiting"/g)).toHaveLength(DEFAULT_BOOT_PLAN.stages.length - 1);
+    expect(html.match(/data-state="active"/g)).toHaveLength(1);
+    // The window keeps its words and its progress bar.
+    expect(html).toContain("Starting FRIDAY");
+    expect(html).toContain('role="progressbar"');
+  });
+
+  it("is not drawn at all in the browser preview", async () => {
+    vi.resetModules();
+    vi.stubGlobal("window", {});
+    const { BootScreen } = await import("../../src/components/friday/BootScreen");
+    expect(renderToStaticMarkup(createElement(BootScreen))).toBe("");
+  });
+});
+
+describe("the first-frame signal", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  it("is sent once, through the bridge, and never throws without one", async () => {
+    vi.resetModules();
+    const send = vi.fn();
+    vi.stubGlobal("window", { friday: { uiFirstFrame: send } });
+    const { sendFirstFrame } = await import("../../src/lib/friday/desktop");
+    sendFirstFrame();
+    sendFirstFrame();
+    expect(send).toHaveBeenCalledTimes(1);
+
+    vi.resetModules();
+    vi.stubGlobal("window", {});
+    const preview = await import("../../src/lib/friday/desktop");
+    expect(() => preview.sendFirstFrame()).not.toThrow();
+
+    vi.resetModules();
+    vi.stubGlobal("window", {
+      friday: {
+        uiFirstFrame: () => {
+          throw new Error("window is closing");
+        },
+      },
+    });
+    const closing = await import("../../src/lib/friday/desktop");
+    expect(() => closing.sendFirstFrame()).not.toThrow();
+  });
+
+  it("is sent from the entry after two visible frames, so the static splash has been presented first", () => {
+    const entry = read("src/renderer/main.tsx");
+    expect(entry).toContain("onVisibleFrame(() => {");
+    expect(entry).toContain("if (frames < 2) return;");
+    expect(entry).not.toContain("requestAnimationFrame");
+    // After the interface is handed to React, before the fail-safe that removes the static splash.
+    expect(entry.indexOf("sendFirstFrame();")).toBeGreaterThan(entry.indexOf(".render("));
+    expect(entry.indexOf("sendFirstFrame();")).toBeLessThan(entry.indexOf("setTimeout"));
+    expect(read("src/lib/friday/desktop.ts")).toContain("uiFirstFrame?: () => void;");
+  });
+
+  it("keeps the static splash still and in the same colours as the first window", () => {
+    const html = read("src/renderer/index.html");
+    expect(html).not.toMatch(/animation\s*:/);
+    expect(html).not.toContain("@keyframes");
+    expect(html).toContain("#030b1a");
+    expect(html).toContain("#00d4ff");
+    expect(html).toContain("#e8edf5");
   });
 });

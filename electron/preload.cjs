@@ -870,6 +870,8 @@ contextBridge.exposeInMainWorld("friday", {
   openWindowSystemMenu: () => ipcRenderer.send("window:system-menu"),
   getWindowState: () => ipcRenderer.invoke("window:state"),
   onWindowState: on("window:state"),
+  // The interface painted its first frame: the boot window may be replaced by this one (one-shot, no answer).
+  uiFirstFrame: () => ipcRenderer.send("ui:first-frame"),
 
   // Windows integration.
   getStartWithWindows: () => ipcRenderer.invoke("startup:get"),

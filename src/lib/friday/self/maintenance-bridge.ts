@@ -38,7 +38,13 @@ export type IndexSummary = {
   entryPoints: string[];
   broken: { file: string; specifier: string }[];
   externals: number;
+  /** True while the main process is still building the index: the totals are then empty, not zero. */
+  building?: boolean;
 };
+
+/** An index summary whose totals are real. A summary that is still building carries empty totals. */
+export const isIndexReady = (summary: IndexSummary | null | undefined): summary is IndexSummary =>
+  Boolean(summary) && !summary?.building;
 
 export type SelfProgress = {
   id: string;
@@ -124,11 +130,35 @@ export const selfBridgeAvailable = () => Boolean(bridge()?.selfApply);
 /** True when FRIDAY can read her own source right now (installed desktop app). */
 export const sourceAccessAvailable = () => Boolean(bridge()?.selfReadSource);
 
+const warned = new Set<string>();
+
+/**
+ * One self channel call that never rejects. A channel the main process answers late (its time budget runs out) or
+ * fails is a missing answer, not an unhandled rejection: the caller gets `fallback` and the channel is logged once.
+ */
+async function quiet<T>(
+  channel: string,
+  call: () => Promise<T> | undefined,
+  fallback: T,
+): Promise<T> {
+  try {
+    return (await call()) ?? fallback;
+  } catch (error) {
+    if (!warned.has(channel)) {
+      warned.add(channel);
+      console.warn(
+        `[friday.self] ${channel} did not answer: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    return fallback;
+  }
+}
+
 export const selfIndex = (rebuild = false) =>
-  bridge()?.selfIndex?.(rebuild) ?? Promise.resolve(null);
-export const selfScan = () => bridge()?.selfScan?.() ?? Promise.resolve(null);
-export const selfState = () => bridge()?.selfState?.() ?? Promise.resolve(null);
-export const selfHealth = () => bridge()?.selfHealth?.() ?? Promise.resolve(null);
+  quiet<IndexSummary | null>("self:index", () => bridge()?.selfIndex?.(rebuild), null);
+export const selfScan = () => quiet("self:scan", () => bridge()?.selfScan?.(), null);
+export const selfState = () => quiet("self:state", () => bridge()?.selfState?.(), null);
+export const selfHealth = () => quiet("self:health", () => bridge()?.selfHealth?.(), null);
 export const selfRollback = (backup: unknown) =>
   bridge()?.selfRollback?.(backup) ??
   Promise.resolve({ ok: false, error: "Desktop app required." });
@@ -136,15 +166,22 @@ export const selfRollback = (backup: unknown) =>
 /**
  * Run the sandbox checks WITHOUT applying anything, so a self-improvement
  * candidate can be compared against the last known-good baseline before the
- * owner is asked to approve it.
+ * owner is asked to approve it. A check run that does not answer is a failed
+ * run with no checks, never a pass.
  */
-export const selfVerify = (areas: string[] = []): Promise<VerifyResult> =>
-  bridge()?.selfVerify?.(areas) ??
-  Promise.resolve<VerifyResult>({
+export const selfVerify = (areas: string[] = []): Promise<VerifyResult> => {
+  if (!bridge()?.selfVerify) {
+    return Promise.resolve<VerifyResult>({
+      ok: false,
+      checks: [],
+      error: "Verification runs in the installed FRIDAY desktop app.",
+    });
+  }
+  return quiet<VerifyResult>("self:verify", () => bridge()?.selfVerify?.(areas), {
     ok: false,
     checks: [],
-    error: "Verification runs in the installed FRIDAY desktop app.",
   });
+};
 
 const NO_DESKTOP: SourceFailure = {
   ok: false,

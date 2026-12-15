@@ -2423,6 +2423,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "ui:first-frame",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "updates:apply",
       file: "electron/main.cjs",
     },
@@ -10158,8 +10162,8 @@ export const FLOW_REGISTRY = {
       total: 1130,
     },
     ipc: {
-      mapped: 588,
-      total: 588,
+      mapped: 589,
+      total: 589,
     },
     kernel: {
       mapped: 14,
