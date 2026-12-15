@@ -19,7 +19,7 @@ Each step names the section that holds the detail. This list restates nothing.
 3. Set the identity and fetch the remote (Identity and provenance, Upgrade flow).
 4. Pick the pull request and give the branch and the pull request a proper name yourself, whatever the host or environment calls them (Upgrade flow, Naming the branch and the pull request).
 5. Build every part, with its tests and documents, without stopping between parts (How to work).
-6. Run the full checks once, at the end, and fix everything they show (Checks).
+6. Update the documents the work touched (Documents, version, and session record), then run the full checks once, at the end, and fix everything they show (Checks).
 7. Commit as the owner, push to the work branch, read the pull request body back (Upgrade flow, Identity and provenance).
 8. Report briefly in the owner's language, and name what is unverified (Report, Finish checklist).
 
@@ -293,15 +293,15 @@ Read the owner's message to the end, list every part of it, and understand each 
 
 Never delete, skip, weaken, or fake-pass a test. New behaviour gets its own test in the same pull request.
 
-**While working,** run only what the change can affect (How to work, step 6). **At the end, run the full set once,** and fix every failure the work caused before calling the task done:
+**While working,** run only what the change can affect (How to work, step 6). **At the end, run the full set once,** and fix every failure the work caused before calling the task done. The order, once every part is built and the documents are updated:
 
-- `npm run preflight -- --full`, or on a machine that cannot, the commands below one by one.
-- `npm test` (includes the contract tests, the independence regex scan, and `core/__tests__/stable-section.test.ts`), `npm run lint`, `npm run typecheck`, `npm run typecheck:py`, `npm run test:kernel`.
-- `npm run docs:sync` then `npm run docs:check` when any Markdown or registry document changed.
-- `npm run arrange:check` when layout, folders, or ownership changed.
-- `npm run check:provenance` when product text or commits could carry a tool mark.
-- `npm run verify:version` when version-governed docs or `config/friday-version.json` could drift.
-- `npm run build:desktop`, then confirm `git status` is clean and `src/routeTree.gen.ts` is unchanged. Delete any `.output` folder before the test run.
+1. `npm run docs:sync` then `npm run docs:check` when any Markdown or registry document changed, so the tests see synced documents.
+2. Delete any `.output` folder, then `npm test` (includes the contract tests, the independence regex scan, and `core/__tests__/stable-section.test.ts`).
+3. `npm run lint`, `npm run typecheck`, `npm run typecheck:py`, `npm run test:kernel`.
+4. `npm run arrange:check` when layout, folders, or ownership changed; `npm run check:provenance` when product text or commits could carry a tool mark; `npm run verify:version` when version-governed docs or `config/friday-version.json` could drift.
+5. `npm run build:desktop`, then confirm `git status` shows only the intended files and `src/routeTree.gen.ts` is unchanged.
+
+`npm run preflight -- --full` runs this set with one result table, or on a machine that cannot, run the commands above one by one. Fix every failure in the owner code, rerun, and only then commit (Upgrade flow, step 5).
 
 Write tests that pass in any month, on any machine:
 
@@ -410,6 +410,20 @@ Every behaviour change updates the document that owns the subject, in the same c
 4. Tests already encode this: `core/__tests__/docs-registry.test.ts`, `core/__tests__/documentation-contract.test.ts`, `core/__tests__/version-sync.test.ts`.
 
 Owning documents: build and packaging in `docs/FRIDAY_BUILD_AND_RELEASE.md`; Actions in `docs/FRIDAY_GITHUB_ACTIONS.md`; merge in `docs/FRIDAY_MERGE_FLOW.md`.
+
+**What to update after the work.** Use the document that owns each thing, and only what the work touched:
+
+| Document | When and how |
+| --- | --- |
+| [FRIDAY_STATE.md](FRIDAY_STATE.md) | Every task, without exception (Session record, below). |
+| The owning document (Read order and document index) | Every behaviour change, in the same change. |
+| [AUDIT.md](AUDIT.md) | When the evidence of a verification row changed: the command, the result, and the counts of the run that really happened. Never invent a count; write "unverified" for what did not run. |
+| [docs/FRIDAY_FEATURES.md](docs/FRIDAY_FEATURES.md) | A feature added, changed, or removed, with its file and its test. |
+| [INSTALL.md](INSTALL.md), [SECURITY.md](SECURITY.md), [CONTRIBUTING.md](CONTRIBUTING.md), [RELEASE.md](RELEASE.md), [VERSIONING.md](VERSIONING.md) | Their own subject changed (install and setup, security and secrets, branch prefixes and the pull request process, release steps, version policy). |
+| [docs/FRIDAY_BUILD_AND_RELEASE.md](docs/FRIDAY_BUILD_AND_RELEASE.md), [docs/FRIDAY_GITHUB_ACTIONS.md](docs/FRIDAY_GITHUB_ACTIONS.md), [docs/FRIDAY_MERGE_FLOW.md](docs/FRIDAY_MERGE_FLOW.md) | Build and packaging, workflows, or the merge flow changed. |
+| `docs/README.md` and the README documentation map | Generated by `npm run docs:sync`. Never by hand. |
+| [CHANGELOG.md](CHANGELOG.md), `releases/notes`, `release-notes.md`, What's New | Written by the release engine when a version is published, from `config/friday-version.json`. Never by hand, never from a test fixture, never invented. |
+| `config/friday-version.json` | Only when the owner asks for a version change (Protected, in Identity and provenance). |
 
 **One version authority.** `config/friday-version.json` is the only place the product version changes. Do not scatter versions, invent release history, or overwrite `releases/notes`, `CHANGELOG.md`, or `release-notes.md` from a test fixture. Policy: [VERSIONING.md](VERSIONING.md).
 
