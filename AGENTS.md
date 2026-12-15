@@ -101,7 +101,7 @@ The owner ran each of these on his Windows PC and they work. He ordered them loc
 | --- | --- | --- |
 | Install, uninstall, reinstall | NSIS installer and portable EXE; uninstall with keep data and with erase all data; boot and the app opening | `core/__tests__/clean-install-contract.test.ts`, `core/__tests__/github-release-installer.test.ts` |
 | Setup, Doctor, build | `npm run setup`, `npm run doctor`, `npm run build:win` and the local CMD EXE build (`scripts\build-windows.cmd`); the CMD chain below | `config/cmd-chain-lock.json` |
-| Update and rollback | `npm run update:root` and `npm run update:app`, in-app update and rollback, user data safe | `config/update-flow-lock.json`, `core/__tests__/safe-update.test.ts` |
+| Update and rollback | `npm run update:root` (the root-folder update from GitHub, with `npm run update:root:build`) and `npm run update:app`; in-app update and rollback; user data, downloads and installs kept | `config/update-flow-lock.json`, `core/__tests__/safe-update.test.ts` |
 | GitHub workflows | The eleven workflows, the composite actions, and the official publish path (FRIDAY Release) | `config/workflow-lock.json` |
 | The look of FRIDAY | Logo, graphic, HUD, animation, theme, color, text, sizes | the Locked: the look of FRIDAY section |
 | This file | The rules | `config/agents-lock.json` |
