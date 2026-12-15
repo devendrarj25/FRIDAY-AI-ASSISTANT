@@ -647,6 +647,8 @@ export type AssistantModeState = {
 
 /** The shortest wait before the speech or microphone retry: a missing microphone is not hammered. */
 const MIN_VOICE_RETRY_MS = 2_000;
+/** How often Auto looks again while the speech model downloads (no repair attempt is spent). */
+const EAR_WAIT_MS = 3_000;
 /** How many pipeline steps the Auto Mode screen keeps. */
 const MAX_VOICE_LOG = 30;
 /** How long the ear's needs-a-wake-word tag stays valid for its turn (ms). */
@@ -3673,6 +3675,19 @@ class AssistantModeStore {
           ready,
           lastError: ready ? null : live.reason || state.reason || this.state.stt.lastError,
         };
+        if (!ready && this.earDownloading()) {
+          // The speech model is being fetched right now: that is progress, not a fault. No failure line, no spoken
+          // error and no repair attempt is spent (three "tries" used to run out while one download was still going).
+          this.state.listening = false;
+          this.state.supported = false;
+          this.to("error");
+          this.state.error = null;
+          this.state.status = this.line("preparing-model");
+          this.waitForEar();
+          this.armWakeOnly();
+          this.emit();
+          return;
+        }
         if (!ready) {
           this.state.listening = false;
           this.state.supported = false;
@@ -4205,7 +4220,7 @@ class AssistantModeStore {
       // is handed to the owner with the exact blocked step named.
       let allowed = false;
       for (const named of result.faults) {
-        const plan = this.applyVoiceHeal(named, true, false);
+        const plan = this.applyVoiceHeal(named, true, false, manual === true);
         if (plan.action !== "idle" && plan.action !== "needs-you") allowed = true;
       }
       if (result.fixable && allowed) {
@@ -4416,7 +4431,7 @@ class AssistantModeStore {
     this.lastHealFault = "none";
   }
 
-  private applyVoiceHeal(fault: string, manual = false, execute = true) {
+  private applyVoiceHeal(fault: string, manual = false, execute = true, press = false) {
     const named = healFault(fault);
     const plan = planVoiceHeal({
       fault: named,
@@ -4424,6 +4439,7 @@ class AssistantModeStore {
       memory: this.healMemory,
       auto: this.state.mode === "auto",
       manual,
+      press,
     });
     this.healMemory = plan.memory;
     this.lastHealFault = plan.fault;
@@ -4554,6 +4570,23 @@ class AssistantModeStore {
       fault: "none",
     }));
     return this.repairVoice(defects);
+  }
+
+  /** The speech model is downloading, installing or being checked: the ear is coming, not broken. */
+  private earDownloading(): boolean {
+    const stage = this.state.download?.stage;
+    return stage === "download" || stage === "install" || stage === "check";
+  }
+
+  /** Look again soon without spending a repair attempt; the download ending (or failing) decides what happens next. */
+  private waitForEar() {
+    if (!this.wantRunning || this.sttRecoveryTimer !== null) return;
+    this.sttRecoveryTimer = window.setTimeout(() => {
+      this.sttRecoveryTimer = null;
+      if (this.wantRunning && !this.state.paused && this.state.mode === "auto") {
+        this.startRecognition();
+      }
+    }, EAR_WAIT_MS);
   }
 
   private scheduleSttRecovery(reason: string) {
@@ -6587,7 +6620,7 @@ class AssistantModeStore {
       this.emit();
       return;
     }
-    this.applyVoiceHeal("mic-no-device", true);
+    this.applyVoiceHeal("mic-no-device", true, true, true);
   }
 
   /**

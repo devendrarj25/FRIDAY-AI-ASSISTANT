@@ -10,6 +10,7 @@ export const HEAL_CLASSES = [
   "stt-model-missing",
   "stt-blocked",
   "stt-checksum",
+  "stt-pin-mismatch",
   "stt-dependency-incompatible",
   "stt-engine-crash",
   "mic-permission-denied",
@@ -31,6 +32,8 @@ const ACTIONS: Record<HealClass, readonly string[]> = {
   "stt-model-missing": ["download-stt", "verify-stt", "next-stt-engine"],
   "stt-blocked": ["download-stt", "verify-stt", "next-stt-engine"],
   "stt-checksum": ["download-stt", "verify-stt", "next-stt-engine"],
+  // One fresh fetch of the failed files, then a smaller installed size: the same download is never repeated blindly.
+  "stt-pin-mismatch": ["download-stt", "next-stt-engine", "next-stt-engine"],
   "stt-dependency-incompatible": ["reinstall-pinned-av", "restart-stt-worker", "next-stt-engine"],
   "stt-engine-crash": ["restart-stt-worker", "retry-segment", "next-stt-engine"],
   "mic-permission-denied": ["show-mic-privacy", "recheck-mic", "recheck-mic"],
@@ -57,6 +60,8 @@ const NEEDS: Record<HealClass, string> = {
     "Needs you: this network blocks the speech model host. Allow it, then retry the speech model install on the Models page.",
   "stt-checksum":
     "Needs you: the speech model failed its checksum three times. Remove it on the Models page and install it again.",
+  "stt-pin-mismatch":
+    "Needs you: the speech model files do not match the expected version. Press Fix voice, or remove the model on the Models page and install it again.",
   "stt-dependency-incompatible":
     "Needs you: PyAV does not match faster-whisper. Press Fix voice to install av>=18.1.1.",
   "stt-engine-crash":
@@ -80,6 +85,7 @@ const FIXED: Record<HealClass, string> = {
   "stt-model-missing": "Fixed: speech model",
   "stt-blocked": "Fixed: speech download",
   "stt-checksum": "Fixed: speech model checksum",
+  "stt-pin-mismatch": "Fixed: speech model files",
   "stt-dependency-incompatible": "Fixed: speech decoder",
   "stt-engine-crash": "Fixed: speech recognition",
   "mic-permission-denied": "Fixed: microphone permission",
@@ -109,6 +115,12 @@ export function classifyVoiceFault(text: string): HealClass | "none" {
   if (!raw) return "none";
   if (raw.includes("ipc budget expired")) return "none";
   if (raw.includes("checksum")) return "stt-checksum";
+  if (
+    raw.includes("do not match") ||
+    raw.includes("match their pin") ||
+    raw.includes("pin mismatch")
+  )
+    return "stt-pin-mismatch";
   if (raw.includes("dependency-incompatible") || raw.includes("metadata_errors"))
     return "stt-dependency-incompatible";
   if (raw.includes("not allowlisted") || raw.includes("blocked:")) return "stt-blocked";
@@ -157,6 +169,8 @@ export function planVoiceHeal(input: {
   memory?: HealMemory;
   auto: boolean;
   manual?: boolean;
+  /** The owner pressed a button for this class (not an automatic repair): the budget starts again. */
+  press?: boolean;
 }): {
   memory: HealMemory;
   action: string;
@@ -174,6 +188,12 @@ export function planVoiceHeal(input: {
   }
   if (named === "none") {
     return { memory, action: "idle", report: null, retry: false, delayMs: 0, fault: named };
+  }
+  // A press of Fix voice / Reset microphone / Retry is the owner's own try: it is never refused for the automatic
+  // budget being spent, and it gives the class a fresh budget (the press is still logged by the caller).
+  if (input.press) {
+    memory.attempts[named] = [];
+    memory.reported[named] = false;
   }
   const stamps = recent(memory.attempts[named], input.now);
   if (stamps.length >= HEAL_MAX_ATTEMPTS) {

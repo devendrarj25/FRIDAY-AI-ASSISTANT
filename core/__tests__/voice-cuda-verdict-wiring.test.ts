@@ -120,7 +120,7 @@ describe("stt.cjs cudaRuntimeVerdict", () => {
 describe("voice:budget and voice:verify forward the kernel verdict", () => {
   it("both handlers ask stt.cudaRuntimeVerdict and pass it on, never a driver reading", () => {
     const main = read("electron/main.cjs");
-    const budget = /ipcMain\.handle\("voice:budget"[\s\S]*?\n\}\);/.exec(main)?.[0] ?? "";
+    const budget = /async function readVoiceBudget\(\)[\s\S]*?\n\}\n/.exec(main)?.[0] ?? "";
     expect(budget).toMatch(/const cudaRuntimeReady = await stt\.cudaRuntimeVerdict\(\)/);
     expect(budget).toMatch(/await weights\.refreshNvidiaSmi\(\)/);
     expect(budget).toMatch(

@@ -51,8 +51,9 @@ describe("voice:budget and voice:restore wiring", () => {
     );
     const main = read("electron/main.cjs");
     expect(main).toMatch(
-      /ipcMain\.handle\("voice:budget"[\s\S]*app\.getGPUInfo\("basic"\)[\s\S]*weights\.refreshNvidiaSmi\(\)[\s\S]*weights\.probeHardware\(\{\s*gpuInfo,\s*hardwareFacts: \(\) => facts,\s*nvidiaSmi: weights\.cachedNvidiaSmi,\s*cudaRuntimeReady,\s*\}\)[\s\S]*weights\.budgetForProbe\(/,
+      /async function readVoiceBudget\(\)[\s\S]*app\.getGPUInfo\("basic"\)[\s\S]*weights\.refreshNvidiaSmi\(\)[\s\S]*weights\.probeHardware\(\{\s*gpuInfo,\s*hardwareFacts: \(\) => facts,\s*nvidiaSmi: weights\.cachedNvidiaSmi,\s*cudaRuntimeReady,\s*\}\)[\s\S]*weights\.budgetForProbe\(/,
     );
+    expect(main).toContain('ipcMain.handle("voice:budget", () => readVoiceBudget());');
     expect(main).toMatch(
       /ipcMain\.handle\("voice:restore"[\s\S]*typeof id !== "string"[\s\S]*voiceVerify\.restoreVoiceModel\(id\)/,
     );
