@@ -161,7 +161,8 @@ describe("friday://app file server", () => {
     }
     expect(urls.length).toBeGreaterThan(0);
     for (const url of urls) {
-      expect(fileURLToPath(url).startsWith(DIR + path.sep)).toBe(true);
+      // A file URL carries the drive on Windows ("D:\app\dist-desktop"), so compare with the resolved bundle folder.
+      expect(fileURLToPath(url).startsWith(path.resolve(DIR) + path.sep)).toBe(true);
     }
     const nul = await get("friday://app/assets%00/x.js");
     expect(nul.status).toBe(404);
