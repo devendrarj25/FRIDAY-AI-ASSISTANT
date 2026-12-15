@@ -1,8 +1,8 @@
 /**
- * The optional content lock on the workflows and composite actions (scripts/workflow-lock.cjs). It is dormant by
- * owner policy: config/workflow-lock.json says `"enforced": false`, so editing a workflow fails nothing. These
- * tests pin the mechanism on a temporary copy, switched on and switched off, so it works the day the owner turns
- * it on. No network, no git history, no date; the real config/ files are only read.
+ * The content lock on the workflows and composite actions (scripts/workflow-lock.cjs). It is on by the owner's
+ * order: config/workflow-lock.json says `"enforced": true`, so editing a workflow fails npm test until the same
+ * change records the new hashes. These tests pin the mechanism on a temporary copy, switched on and switched off,
+ * so the switch keeps working both ways. No network, no git history, no date; the real config/ files are only read.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -47,12 +47,13 @@ describe("workflow lock, the live repository", () => {
     expect(typeof lock.verify("workflows").enforced).toBe("boolean");
   });
 
-  it("is dormant by owner policy: the lock file carries enforced false", () => {
+  it("is on by the owner's order: the lock file carries enforced true", () => {
     const body = JSON.parse(readFileSync(path.join(root, lockRel), "utf8")) as {
       enforced?: unknown;
     };
-    expect(body.enforced).toBe(false);
-    expect(lock.isEnforced("workflows")).toBe(false);
+    expect(body.enforced).toBe(true);
+    expect(lock.isEnforced("workflows")).toBe(true);
+    expect(lock.verify("workflows")).toEqual({ enforced: true, problems: [] });
   });
 });
 

@@ -33,6 +33,6 @@
     "scripts/update-root.cjs": "6cf609145c9026c1356f89d0f3a23b973b033ad00fe1c27ce5718d8ee0921a1b",
     "scripts/update-root.cmd": "3aa69b046643f4cf5574a1ff873760cd44bf9b766d40c854d77a101649d9fdf1",
     "scripts/win-spawn.cjs": "18e73a23f9cf1c031ae50dde0a09ea2598f97769c2db0d3f290562be4b58dd1d",
-    "scripts/workflow-lock.cjs": "f769127ce2ccb9a596a0a52bd00884db1f7f4d7598fde71b0196f7e1f1262daf"
+    "scripts/workflow-lock.cjs": "899b3d99a4a42e2dd14fc376fac5f7681b4643f5e592303eed67a61e94b2ea8b"
   }
 }

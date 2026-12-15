@@ -1,5 +1,5 @@
 {
-  "note": "SHA-256 of every file of the Windows CMD chain (npm run setup, doctor, build:win), line endings normalised. The list is the one AGENTS.md names in its Windows CMD chain section. Dormant by owner policy: enforced is false, so nothing is checked. To re-lock, run: node scripts/workflow-lock.cjs --cmd-chain --write, then set enforced to true.",
+  "note": "SHA-256 of every file of the Windows CMD chain (npm run setup, doctor, build:win), line endings normalised. The list is the one AGENTS.md names in its Windows CMD chain section. On by the owner's order: enforced is true, so any later edit fails npm test. After a deliberate, needed change, re-lock with: node scripts/workflow-lock.cjs --cmd-chain --write.",
   "enforced": true,
   "files": {
     "scripts/build-pipeline.cjs": "6cc779e66211c7b677ecf426a343e8c554d2e0cbbc921f3232c805a08c28ccdf",

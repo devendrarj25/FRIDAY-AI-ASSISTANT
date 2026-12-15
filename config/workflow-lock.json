@@ -1,21 +1,21 @@
 {
-  "note": "SHA-256 of every workflow and composite action, line endings normalised. Dormant by owner policy: enforced is false, so nothing is checked. To re-lock, run: node scripts/workflow-lock.cjs --write, then set enforced to true.",
-  "enforced": false,
+  "note": "SHA-256 of every workflow and composite action, line endings normalised. On by the owner's order: enforced is true, so any later edit fails npm test. After a deliberate, needed change, re-lock with: node scripts/workflow-lock.cjs --write.",
+  "enforced": true,
   "files": {
-    ".github/workflows/auto-recover.yml": "3a08c50ca4eb552a825d13a01f0f790c4a533348340be8b55931af78cfea1631",
+    ".github/workflows/auto-recover.yml": "5460c481f02e300903eb03366ac22ec09e6ee3dc6021c26505edc90fc7be503d",
     ".github/workflows/branch-cleanup.yml": "a9800780040f488ed59f72c0274273284c939205b970d49786294bccc7035d88",
     ".github/workflows/health-weekly.yml": "3f5b748e7245e2dd46bdfd2c8ed8693851dd57993506a100a0a532d90a9539ea",
     ".github/workflows/main-safety-recovery.yml": "4c77025bc92f99bed630fb67e3335073e7f66287ce5f6b1cee3ebc477ed0bed2",
-    ".github/workflows/maintenance.yml": "ff0b84ffbf99e99efd597c22072536b9be1ac7c7e90347d37baddbeb51e4923a",
-    ".github/workflows/pr-validation.yml": "0466fa77b9e98b8ab1001b39be29da1432bea64a0fc7b0e5f2d34f620529757b",
-    ".github/workflows/release.yml": "98a48b90c20781954314316a512b8eaf42a2931b5a568d320c53a13d08cab687",
-    ".github/workflows/repository-control.yml": "e803cb2720f2c05cbb9415ba091cd7ec9f26a9bc5ef89827c4122335b4659843",
-    ".github/workflows/safe-merge.yml": "3ca2308f362c0695f56c0f689da6cedb76df3ec74d21c0636b275cc56e977f69",
+    ".github/workflows/maintenance.yml": "cf4c94abefb9d16d8d15f6946a3d283338386609b682b5132062d0f5fbf7dc6f",
+    ".github/workflows/pr-validation.yml": "7bbb64c55f8103dfdfed600b28a05552491a78fc854eec8ffbebc138a9510155",
+    ".github/workflows/release.yml": "b92825523253557eca097e09b6de1000fa8fd8a540b68871aa83ffebd3da060a",
+    ".github/workflows/repository-control.yml": "284783735db74c18ac5da87febf765d8730b8e4a1ea883753158fe5ed6b49692",
+    ".github/workflows/safe-merge.yml": "af5d4e08137ca67566f8b582e0235d760584fc3bbf2878dc19001db5219bdeee",
     ".github/workflows/security.yml": "34f42115c40417b765ba44a6eda04115cee564799be57da54801485abcbb34ad",
-    ".github/workflows/test-build.yml": "01c15a201bf2ffcff57380b1611d85945156a914c51c55e2c811be5425cc8592",
-    ".github/actions/checkout/action.yml": "3282acdf3af3baa3071556d60819fab1d1fbd6cb74471a6fdc7c2e91b6bea5a7",
-    ".github/actions/friday-build/action.yml": "4ca1dd33c08ebcfdc5047e1c2fd126fa900314a509d11e784619ca9440b63897",
-    ".github/actions/friday-node/action.yml": "7543ea0aae97d851104af515dbc74ac480575dcb96227c1a0f336a158d4daef7",
+    ".github/workflows/test-build.yml": "1cd9bcaa8610cccac95cbfcf3802f8569f9bae0b6a4b1e58f71364c359c23b4c",
+    ".github/actions/checkout/action.yml": "5b6283bbd0851de45c6983a8285187e49e38f8dd0f30bf2c5f77549a584d0461",
+    ".github/actions/friday-build/action.yml": "5d14b8da8e18fc0db359fff9df71a67c4f17653d50ac14c157ed699610466c22",
+    ".github/actions/friday-node/action.yml": "b953b653e211d4f7aeedf96d6518596a33f8acccbe0438c3af72e2b23883699a",
     ".github/actions/python/action.yml": "a52585ac32411dc2d3767740bad83d61d3af3d90188dcb96b32846c2ceb119f3"
   }
 }
