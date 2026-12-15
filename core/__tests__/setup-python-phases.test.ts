@@ -468,6 +468,26 @@ describe("a pinned (hashed) pip step, run with stand-ins", () => {
     expect(h.printed).toEqual(["[FRIDAY] CUDA 12 libraries: SHA-256 checked for every file"]);
   });
 
+  it("a pinned wheel's download and its install do not print the same line twice, and a download is not an install", () => {
+    const h = harness({ live: true, bytes: 5 * 1024 ** 2 });
+    const download = [
+      "-m",
+      "pip",
+      "download",
+      "--no-deps",
+      "--require-hashes",
+      "-r",
+      "/t/ort-gpu/requirements.txt",
+    ];
+    h.runHashed("python", download);
+    h.runHashed("python", args("/t/ort-gpu/requirements.txt"));
+    expect(h.printed).toHaveLength(2);
+    expect(h.printed[0]).toMatch(/wheel downloaded, SHA-256 checked$/);
+    expect(h.printed[1]).toMatch(/SHA-256 checked for every file$/);
+    expect(h.printed[0]).not.toBe(h.printed[1]);
+    expect(h.installedBytes()).toBe(5 * 1024 ** 2);
+  });
+
   it("adds the measured bytes of every good step to the runtimes tally, and nothing for a failed one", () => {
     const h = harness({ bytes: 1.7 * 1024 ** 3 });
     h.runHashed("python", args("/t/cuda-libs-pinned.txt"));

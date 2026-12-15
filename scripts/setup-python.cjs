@@ -412,10 +412,13 @@ function runHashed(exe, args, opts = {}) {
   } catch {
     /* the line then holds the time and the hash check only */
   }
-  installedBytes += bytes;
+  // A `pip download` (a wheel fetched and hashed before it is installed) is not an install: its line says so, so the
+  // pinned wheel's two steps (download, then install from the folder) never print the same sentence twice.
+  const downloadOnly = args.includes("download");
+  if (!downloadOnly) installedBytes += bytes;
   console.log(
     live
-      ? `[FRIDAY] ${label}: SHA-256 checked for every file`
+      ? `[FRIDAY] ${label}: ${downloadOnly ? "wheel downloaded, SHA-256 checked" : "SHA-256 checked for every file"}`
       : runtime.installDoneLine({ label, ms: Date.now() - began, bytes, sha: true }),
   );
   return result;

@@ -79,13 +79,13 @@ function cleanPath(text, env = process.env) {
 
 const consoleCanAsk = () => Boolean(process.stdin.isTTY && process.stdout.isTTY);
 
-/** One visible line. Resolves "" when the input ends. */
-function askLine(question, { input = process.stdin, output = process.stdout } = {}) {
+/** One visible line. Resolves `eof` ("" unless the caller says otherwise) when the input ends without a line. */
+function askLine(question, { input = process.stdin, output = process.stdout, eof = "" } = {}) {
   return new Promise((resolve) => {
     const rl = readline.createInterface({ input, output, terminal: false });
     let answered = false;
     rl.on("close", () => {
-      if (!answered) resolve("");
+      if (!answered) resolve(eof);
     });
     output.write(`${question} `);
     rl.once("line", (line) => {
@@ -727,11 +727,15 @@ async function run(h) {
   else if (canAsk) {
     tell("");
     out("This folder has no .git. Where is the newest FRIDAY?");
-    tell("         1  GitHub  (download the newest " + branch + " now)");
+    tell("         1  GitHub  (download the newest " + branch + " now; Enter picks this)");
     tell("         2  Local   (a zip you already downloaded)");
     for (let tries = 0; tries < 3 && !choice; tries += 1) {
-      const answer = (await ask("Choose 1 or 2:")).toLowerCase();
-      if (["1", "g", "github"].includes(answer)) choice = { kind: "github" };
+      const said = await ask("Choose 1 or 2:", { eof: null });
+      // The input ended (Ctrl+D, Ctrl+Z): that is not an Enter, so no source is chosen for the owner.
+      if (said === null) break;
+      const answer = String(said).toLowerCase();
+      // Enter alone is the first row: GitHub is the usual source, so a plain Enter is never "no source".
+      if (["", "1", "g", "github"].includes(answer)) choice = { kind: "github" };
       else if (["2", "l", "local"].includes(answer)) choice = { kind: "local", target: "" };
     }
     if (!choice) return finish(EXIT.REFUSED, "No source was chosen. Nothing was changed.");

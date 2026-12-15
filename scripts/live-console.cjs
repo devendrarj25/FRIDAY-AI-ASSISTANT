@@ -1220,6 +1220,7 @@ function runLive({
     live.start(label);
 
     let partial = { out: "", err: "" };
+    const flushTimers = { out: null, err: null };
     let openRow = false;
     let quiet = null;
     let promptShown = false;
@@ -1308,12 +1309,24 @@ function runLive({
         }
       }
       notePrompt(partial[kind] || parts[parts.length - 1] || "");
+      if (flushTimers[kind]) {
+        clearTimeout(flushTimers[kind]);
+        flushTimers[kind] = null;
+      }
       if (partial[kind] && !logMode) {
-        // A row the command has not finished (a bar redrawn with \r): pass it through now.
-        live.raw(partial[kind]);
-        partial[kind] = "";
-        openRow = true;
-        settle();
+        const passThrough = () => {
+          flushTimers[kind] = null;
+          if (!partial[kind] || finished) return;
+          live.raw(partial[kind]);
+          partial[kind] = "";
+          openRow = true;
+          settle();
+        };
+        // A row the command has not finished is passed through now when it is a bar redrawn with \r (or the tail of one);
+        // a plain line cut by the pipe in the middle of a word waits a moment for the rest of it (a prompt that never
+        // gets a newline still shows after the pause), so "aiohttp==3.14.5" is never printed as two lines.
+        if (/\r/.test(partial[kind])) passThrough();
+        else flushTimers[kind] = setTimeout(passThrough, 300);
       }
     };
     const feed = tidy ? feedTidy : feedPlain;
@@ -1348,6 +1361,17 @@ function runLive({
         worker?.terminate();
       } catch {
         /* already gone */
+      }
+      for (const kind of ["out", "err"]) {
+        if (flushTimers[kind]) clearTimeout(flushTimers[kind]);
+        flushTimers[kind] = null;
+        // The last, unfinished line of a plain step is a line: said with its newline, never lost.
+        if (!tidy && partial[kind] && !logMode) {
+          live.raw(partial[kind]);
+          openRow = true;
+        } else if (!tidy && partial[kind])
+          live.write(tint(partial[kind]), kind === "err" ? process.stderr : stream);
+        if (!tidy) partial[kind] = "";
       }
       if (openRow) live.resume(true);
       if (tidy) {

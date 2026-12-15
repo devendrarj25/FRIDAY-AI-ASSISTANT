@@ -2876,7 +2876,11 @@ function githubGateFor(file, { now = Date.now, announce, scope } = {}) {
   const announceNoAnswerOnce = () => {
     if (st.noAnswerAnnounced) return;
     const run = runId();
-    if (run && st.noAnswerRun === run) {
+    // A run (or, with no run id, this process) that already said it says it again only after ten quiet minutes.
+    if (
+      (run && st.noAnswerRun === run) ||
+      now() - (st.noAnswerShownAt || -Infinity) < GITHUB_NO_ANSWER_MS
+    ) {
       st.noAnswerAnnounced = true;
       return;
     }
@@ -2891,6 +2895,7 @@ function githubGateFor(file, { now = Date.now, announce, scope } = {}) {
     if (shown === false) return;
     st.noAnswerAnnounced = true;
     st.noAnswerRun = run;
+    st.noAnswerShownAt = now();
     writeFile();
   };
   const gate = {
@@ -2925,8 +2930,8 @@ function githubGateFor(file, { now = Date.now, announce, scope } = {}) {
         (GITHUB_NO_ANSWER_TRANSIENT.has(st.noAnswerCause)
           ? GITHUB_NO_ANSWER_DNS_MS
           : GITHUB_NO_ANSWER_MS);
-      // The record carries the run that printed the line; it is set when the line is shown.
-      st.noAnswerRun = "";
+      // The record carries the run that printed the line (set when it is shown): a gate that closes again inside the same
+      // run stays silent, so one build says "GitHub is not answering" once, not once per half minute.
       st.noAnswerAnnounced = false;
       writeFile();
       announceNoAnswerOnce();
@@ -2962,7 +2967,7 @@ function githubGateFor(file, { now = Date.now, announce, scope } = {}) {
         new Error(
           `GitHub is not answering right now (${why}); GitHub sources are skipped until ${clockText(until)}`,
         ),
-        { githubNoAnswer: true, retryAfterMs: 0 },
+        { githubNoAnswer: true, retryAfterMs: 0, noAnswerCause: st.noAnswerCause || "other" },
       );
     },
     /** The time (ms) the API is limited until, or 0 when it may be asked. */

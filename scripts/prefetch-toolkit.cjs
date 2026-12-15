@@ -1725,7 +1725,7 @@ async function prefetchToolkit(root, deps = {}) {
     : "";
   log(
     fetchable.length
-      ? `${PREFIX} agent toolkit: ${carried.length} tools, ${fetchable.length} to fetch (${mb(fetchable.reduce((sum, row) => sum + row.bytes, 0))} at most)${wingetOnlyText}, no size limit`
+      ? `${PREFIX} agent toolkit: ${carried.length} tools, ${fetchable.length} to fetch (${mb(fetchable.reduce((sum, row) => sum + row.bytes, 0))} at most)${wingetOnlyText}, no size limit; newer releases of the tools already here are checked next and fetched too`
       : wingetOnly.length
         ? `${PREFIX} agent toolkit: ${carried.length} tools, nothing to fetch${wingetOnlyText}`
         : `${PREFIX} agent toolkit: ${carried.length} tools, nothing to fetch`,

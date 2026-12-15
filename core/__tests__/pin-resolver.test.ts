@@ -837,6 +837,36 @@ describe("the cache, the offline road and the reuse decision", () => {
     expect(got.notice).toBe("version not re-checked (the host did not answer in time)");
   });
 
+  it("a closed GitHub gate and a timed-out host together say 'did not answer in time', not offline", async () => {
+    const vendor = require_("../../electron/vendor-sources.cjs") as {
+      githubGateFor: (file: string, o: Json) => { noteNoAnswer: (cause: string) => number };
+    };
+    const root = freshRoot();
+    const gate = vendor.githubGateFor(join(root, "cache", "github-limit.json"), { scope: {} });
+    gate.noteNoAnswer("reset");
+    gate.noteNoAnswer("reset");
+    const got = await pr.resolve(
+      {
+        id: "Slow",
+        sources: [
+          { kind: "npm", pkg: "slow" },
+          { kind: "github-releases", repo: "o/r", asset: "^t\\.zip$" },
+        ],
+      },
+      {
+        root,
+        githubGate: gate,
+        installed: { version: "1.0.0" },
+        retryPauseMs: 0,
+        passPausesMs: [0, 0],
+        fetchImpl: async () => {
+          throw new Error("connect ETIMEDOUT");
+        },
+      },
+    );
+    expect(got.notice).toBe("version not re-checked (the host did not answer in time)");
+  });
+
   it("asks a slow source once more before giving up, and says offline only when the route is gone", async () => {
     let calls = 0;
     const flaky = await pr.resolve(spec, {

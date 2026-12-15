@@ -200,10 +200,11 @@ function neverCopiedArea(rel) {
 /**
  * Files this update itself writes or prunes: the shared record, its lock, the archive baseline and their copies, the
  * working area (staging, journal, downloaded archives), the backups it makes and retires, and the readiness record it
- * re-records after npm ci (setup-readiness.rerecordPackages writes runtime/readiness.json). Never a "live write".
+ * re-records after npm ci (setup-readiness.rerecordPackages writes runtime/readiness.json), and the setup ledger the
+ * newest-packages check writes its answer into (scripts/npm-newest.cjs `by: update`). Never a "live write".
  */
 const ENGINE_OWNED =
-  /^(?:system\/update[-.][^/]*|updates\/.*|backups?\/(?:update|import|source|releases)[^/]*\/.*|temporary\/downloads\/.*|runtime\/readiness\.json)$/i;
+  /^(?:system\/update[-.][^/]*|updates\/.*|backups?\/(?:update|import|source|releases)[^/]*\/.*|temporary\/downloads\/.*|runtime\/readiness\.json|runtime\/setup-ledger\.json(?:\.bak|\.tmp|\.lock)?)$/i;
 const isEngineOwned = (rel) => ENGINE_OWNED.test(posix(rel));
 
 const SKIP_DIRS = new Set(["node_modules", ".git"]);

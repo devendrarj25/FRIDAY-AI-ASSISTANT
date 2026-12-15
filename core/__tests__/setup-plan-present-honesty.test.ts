@@ -113,6 +113,20 @@ describe("G7: the packs row nets only what still downloads", () => {
     const text = models.getsLines(p, { width: 100 }).join("\n");
     expect(text).toMatch(/Packs and tools[^\n]*3\.0 GB/);
   });
+  it("the closing table keeps the packs row of the plan after the picks became held", () => {
+    // Setup recorded the total when both picks still fetched (9.3 GB of 12.9 GB); at the end they are held (fetchBytes 0).
+    const p = {
+      pc: { online: true },
+      download: { totalBytes: 12.9e9, picksFetchBytes: 9.3e9 },
+      chosen: [
+        { role: "fast", pick: "a", where: "GPU", sizeBytes: 2.7e9, fetchBytes: 0 },
+        { role: "best", pick: "b", where: "CPU", sizeBytes: 6.6e9, fetchBytes: 0 },
+      ],
+    };
+    const text = models.getsLines(p, { width: 100 }).join("\n");
+    expect(text).toMatch(/Packs and tools[^\n]*3\.6 GB/);
+    expect(text).not.toMatch(/Packs and tools[^\n]*1[0-9]\.[0-9] GB/);
+  });
   it("buildSetupPlan marks a held model fetchBytes 0", () => {
     const f = rtxFacts();
     const first = plan.buildSetupPlan(f, {});

@@ -303,7 +303,7 @@ describe("no token and no login", () => {
 describe("GitHub is not answering: the breaker closes the gate after two network failures in a row", () => {
   type Gate = {
     noAnswerUntil: () => number;
-    noteNoAnswer: () => number;
+    noteNoAnswer: (cause?: string) => number;
     noteAnswered: () => void;
   };
   const gateOf = (file: string, o: Json = {}) => vendor.githubGateFor(file, o) as unknown as Gate;
@@ -410,6 +410,32 @@ describe("GitHub is not answering: the breaker closes the gate after two network
     gate.noteAnswered();
     expect(gate.noAnswerUntil()).toBe(0);
     expect(JSON.parse(readFileSync(file, "utf8")).noAnswer?.until ?? 0).toBe(0);
+  });
+
+  it("a gate that closes again within ten minutes does not print the line a second time", () => {
+    const lines: string[] = [];
+    let t = clock;
+    const gate = gateOf(join(fresh(), "cache", "github-limit.json"), {
+      now: () => t,
+      announce: (l: string) => lines.push(l),
+    });
+    gate.noteNoAnswer("timeout");
+    gate.noteNoAnswer("timeout");
+    expect(gate.noAnswerUntil()).toBeGreaterThan(t);
+    expect(lines).toHaveLength(1);
+    // The half-minute gate of a flapping line opens again and closes again: one line for the whole stretch.
+    t = clock + 31_000;
+    expect(gate.noAnswerUntil()).toBe(0);
+    gate.noteNoAnswer("timeout");
+    gate.noteNoAnswer("timeout");
+    expect(gate.noAnswerUntil()).toBeGreaterThan(t);
+    expect(lines).toHaveLength(1);
+    t = clock + 11 * 60_000;
+    expect(gate.noAnswerUntil()).toBe(0);
+    gate.noteNoAnswer("timeout");
+    gate.noteNoAnswer("timeout");
+    gate.noAnswerUntil();
+    expect(lines).toHaveLength(2);
   });
 
   it("the gate reopens by itself after 10 minutes", () => {

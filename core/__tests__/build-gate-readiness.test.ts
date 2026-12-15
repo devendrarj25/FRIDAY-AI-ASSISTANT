@@ -82,6 +82,21 @@ describe("build-gate: which parts run", () => {
     expect(gate.decide({ root: home, project, env: {}, exists: () => true }).state).toBe("ready");
   });
 
+  it("says when the PC was verified in this PC's own clock, not in UTC", () => {
+    const { home, project } = world();
+    readiness.persist(assessment([]), {
+      root: home,
+      by: "doctor",
+      now: "2026-12-15T09:12:00.000Z",
+    });
+    const reason = gate.decide({ root: home, project, env: {}, exists: () => true })
+      .reason as string;
+    const at = new Date("2026-12-15T09:12:00.000Z");
+    const two = (n: number) => String(n).padStart(2, "0");
+    const local = `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}`;
+    expect(reason).toContain(`(${local})`);
+  });
+
   it("changed dependency files or a missing node_modules send it to doctor once", () => {
     const { home, project } = world();
     readiness.persist(assessment([]), { root: home, by: "setup" });

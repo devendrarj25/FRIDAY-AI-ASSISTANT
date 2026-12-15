@@ -575,6 +575,29 @@ describe("update:root on a folder with no .git, from a local zip", () => {
     expect(gh.seen.some((s) => s.url.includes("/archive/"))).toBe(true);
   });
 
+  it("the console menu: a plain Enter is the first row (GitHub), never 'no source'", async () => {
+    const root = newRoot();
+    const r = await run(root, { source: undefined }, { canAsk: () => true, ask: async () => "" });
+    expect(r.code, r.text).toBe(0);
+    expect(r.text).not.toMatch(/No source was chosen/);
+    expect(gh.seen.some((s) => s.url.includes("/archive/"))).toBe(true);
+  });
+
+  it("the console menu: the input ending (Ctrl+D) is not an Enter, so nothing is downloaded", async () => {
+    const root = newRoot();
+    const r = await run(
+      root,
+      { source: undefined },
+      {
+        canAsk: () => true,
+        ask: async (_q: string, o?: { eof?: unknown }) => (o?.eof === null ? null : ""),
+      },
+    );
+    expect(r.code).toBe(2);
+    expect(r.text).toMatch(/No source was chosen/);
+    expect(gh.seen.some((s) => s.url.includes("/archive/"))).toBe(false);
+  });
+
   it("a path that does not exist, a non-zip and a truncated zip are refused with nothing changed", async () => {
     const root = newRoot();
     write(root, "memory/a.txt", "a");
@@ -2019,6 +2042,32 @@ describe("update:root archive route: owner folders get nothing, packages and not
         runNpm: () => {
           // What setup-readiness.rerecordPackages does after a clean npm ci: a new fingerprint in the same file.
           write(root, "runtime/readiness.json", '{"ready":true,"pkg":"new-fingerprint"}');
+          return 0;
+        },
+      },
+    );
+    expect(r.code, r.text).toBe(0);
+    expect(r.text).not.toMatch(/live stores/);
+  });
+
+  it("is the update's own write, so it is no 'live stores' notice", async () => {
+    const root = newRoot();
+    write(root, "runtime/setup-ledger.json", '{"items":{}}');
+    write(root, "runtime/setup-ledger.json.bak", '{"items":{}}');
+    write(root, "runtime/other.json", "kept");
+    const zip = zipAt(zipOf("1.0.0", SHA1));
+    const r = await run(
+      root,
+      { source: undefined, zip },
+      {
+        ...offline,
+        runNpm: () => {
+          write(root, "runtime/setup-ledger.json", '{"items":{"npm-packages":{"by":"update"}}}');
+          write(
+            root,
+            "runtime/setup-ledger.json.bak",
+            '{"items":{"npm-packages":{"by":"update"}}}',
+          );
           return 0;
         },
       },

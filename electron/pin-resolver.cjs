@@ -805,7 +805,13 @@ async function readChain(spec, o, entry, installed) {
       }
     } catch (error) {
       errors.push(`${list[i].kind}: ${shortError(error)}`);
-      causes.push(netCause.classifyNetworkError(error).kind);
+      // A source skipped by the closed "GitHub is not answering" gate carries the kind of the failure that closed it, so
+      // hosts that timed out and a gate closed by a timeout say "did not answer in time", not "offline".
+      causes.push(
+        error?.githubNoAnswer
+          ? String(error.noAnswerCause || "other")
+          : netCause.classifyNetworkError(error).kind,
+      );
       if (error?.githubNoAnswer) closedGate += 1;
       if (vendor.isNetworkFailure(error)) unreachable += 1;
       else if (
@@ -885,7 +891,11 @@ async function readChain(spec, o, entry, installed) {
     limited:
       errors.length > 0 && unreachable + limited + weakRejected === errors.length && limited > 0,
     // The one cause every failing source shares (a certificate, a rate limit, a timeout), or "" when they differ.
-    cause: causes.length > 0 && causes.every((kind) => kind === causes[0]) ? causes[0] : "",
+    // A dropped connection (reset) and a timeout are one story for the owner: the host did not answer.
+    cause: (() => {
+      const kinds = causes.map((kind) => (kind === "reset" ? "timeout" : kind));
+      return kinds.length > 0 && kinds.every((kind) => kind === kinds[0]) ? kinds[0] : "";
+    })(),
     reason: `no official source gave an answer that fits (${errors.join("; ") || "none listed"})`,
   };
 }

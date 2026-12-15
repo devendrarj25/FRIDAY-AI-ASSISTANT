@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 "use strict";
+
 /**
  * What the build must do before it builds: read the RECORDED readiness of this PC (runtime/readiness.json, written by setup
  * and by Doctor with scripts/setup-readiness.cjs) and decide, once, which of the two earlier parts still have to run.
@@ -21,6 +22,17 @@
  * item is still open, else exit 0. build-windows.cmd and prepareEnvironment of scripts/build-pipeline.cjs use it.
  * Stdlib only, never throws. Windows behaviour is unverified (Linux unit tests only).
  */
+/** `2026-12-15 15:42`: the stored UTC time as this PC's clock shows it (the console prints local times everywhere else). */
+function localStamp(at) {
+  const date = new Date(String(at || ""));
+  if (Number.isNaN(date.getTime()))
+    return String(at || "")
+      .slice(0, 16)
+      .replace("T", " ");
+  const two = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
+}
+
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -131,11 +143,7 @@ function decide({ root, project, env = process.env, ...deps } = {}) {
       };
     return {
       state: "ready",
-      reason: `${record.by === "doctor" ? "Doctor" : "setup"} already verified this PC (${String(
-        record.at || "",
-      )
-        .slice(0, 16)
-        .replace("T", " ")}); neither runs again`,
+      reason: `${record.by === "doctor" ? "Doctor" : "setup"} already verified this PC (${localStamp(record.at)}); neither runs again`,
       record,
     };
   } catch {
