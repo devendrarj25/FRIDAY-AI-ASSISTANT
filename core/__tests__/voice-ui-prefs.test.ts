@@ -141,7 +141,12 @@ describe("voice settings rows are wired to the stored keys", () => {
     ] as const) {
       expect(source).toContain(label);
       expect(source).toContain(`on={prefs.voice.${key} === true}`);
-      expect(source).toContain(`preferences.setVoice({ ${key}: prefs.voice.${key} !== true })`);
+      // The early-draft switch has two stored copies; its row writes both through the shared patch.
+      expect(source).toContain(
+        key === "eagerTurn"
+          ? "eagerTurnPatch(prefs.voice.eagerTurn !== true, prefs.voice.ears)"
+          : `preferences.setVoice({ ${key}: prefs.voice.${key} !== true })`,
+      );
     }
     expect(source).toMatch(/unverified on your PC until you try it/i);
   });

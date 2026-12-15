@@ -5,6 +5,8 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetVoicePatch } from "../../src/components/friday/settings/voice-settings-model";
+import { DEFAULT_PREFERENCES } from "../../src/lib/friday/preferences";
 
 const root = resolve(import.meta.dirname, "../..");
 const source = readFileSync(
@@ -80,18 +82,48 @@ describe("F14: the real reset handler leaves hands-free off", () => {
     const resetToBestVoice = () => calls.push("resetToBestVoice");
     // The handler body is plain statements; running the source itself keeps the twin honest if it is edited.
     const body = resetHandler().replace(/^onClick=\{\(\) => \{/, "") + 'toast.success("done");';
-    new Function("preferences", "resetToBestVoice", "assistantMode", "toast", body)(
+    const closed: string[] = [];
+    new Function(
+      "preferences",
+      "resetToBestVoice",
+      "assistantMode",
+      "toast",
+      "resetVoicePatch",
+      "DEFAULT_PREFERENCES",
+      "setConfirmReset",
+      body,
+    )(
       preferences,
       resetToBestVoice,
       mode,
       toast,
+      resetVoicePatch,
+      DEFAULT_PREFERENCES,
+      (open: boolean) => closed.push(String(open)),
     );
+    expect(closed).toEqual(["false"]);
     expect(mode.getSnapshot().handsFree).toBe(false);
     expect(mode.getSnapshot().muted).toBe(false);
     expect(mode.getSnapshot().paused).toBe(false);
     expect(calls).toContain("resetToBestVoice");
     expect(calls).toContain("flush");
-    expect(calls.find((c) => c.startsWith("setVoice:"))).toContain('"wakeWord":"friday"');
+    const patch = calls.find((c) => c.startsWith("setVoice:")) ?? "";
+    expect(patch).toContain('"wakeWord":"friday"');
+    expect(patch).toContain('"speakingEngine":"auto"');
+    // A reset never loosens privacy and never turns hands-free on.
+    expect(patch).not.toContain("privacyMode");
+    expect(patch).not.toContain("allowAmbientCloud");
+    expect(patch).not.toContain("handsFree");
+  });
+});
+
+describe("the reset asks first", () => {
+  it("the button only opens a confirm that names what is reset and what is kept; the reset itself is the second button", () => {
+    expect(source).toContain("resetVoiceConfirmText()");
+    expect(source).toContain("aria-expanded={confirmReset}");
+    expect(source.indexOf("Reset now")).toBeGreaterThan(source.indexOf("Reset voice defaults"));
+    // The confirm is an in-page row (never window.confirm), so it is reachable by keyboard and by a screen reader.
+    expect(source.slice(source.indexOf('role="alertdialog"'))).toContain("Keep my settings");
   });
 });
 

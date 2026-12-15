@@ -40,6 +40,18 @@ import {
 } from "@/lib/friday/voice-diagnostics-rows";
 import { captureCounters, captureTapCount } from "@/lib/friday/pcm-capture";
 import { desktopApi } from "@/lib/friday/desktop";
+import { copyText } from "@/lib/friday/clipboard";
+import { usePreferences } from "@/lib/friday/use-preferences";
+import { ErrorState } from "@/components/friday/PageStates";
+import { plainStateLabel } from "@/components/friday/voice-live-status-model";
+import { resetMicBlockedReason } from "@/components/friday/auto-bar-model";
+import {
+  copyDiagnosticsNote,
+  IDLE_NOTE,
+  recheckWake,
+  runSelfTest,
+  type Note,
+} from "@/lib/friday/voice-diagnostics-actions";
 import { useVoiceProfile } from "@/lib/friday/use-voice-profile";
 import { turnTraceLine, voiceTurn, whereItStopped } from "@/lib/friday/voice-turn-trace";
 import {
@@ -52,11 +64,7 @@ import {
 } from "@/lib/friday/voice-doctor";
 import type { AssistantModeState } from "@/lib/friday/assistant-mode";
 import { gateSpeechKey, voiceGate } from "@/lib/friday/voice-audio";
-import {
-  captureClockNote,
-  keepUtteranceWavs,
-  setKeepUtteranceWavs,
-} from "@/lib/friday/voice-hearing";
+import { captureClockNote, setKeepUtteranceWavs } from "@/lib/friday/voice-hearing";
 
 /**
  * Voice Diagnostics — the real values behind Auto Mode, in the Auto Mode
@@ -90,7 +98,12 @@ export function VoiceDiagnostics({ voice }: { voice: AssistantModeState }) {
   const [speakError, setSpeakError] = useState("");
   const [micLevel, setMicLevel] = useState(0);
   const micLevelRef = useRef(0);
-  const [keepWav, setKeepWav] = useState(keepUtteranceWavs);
+  // The one keep-wavs switch: it reads and writes the same stored key as Settings > Voice > Privacy.
+  const keepWav = usePreferences().voice.keepUtteranceWavs === true;
+  const [probeError, setProbeError] = useState("");
+  const [wakeBusy, setWakeBusy] = useState(false);
+  const [wakeNote, setWakeNote] = useState<Note>(IDLE_NOTE);
+  const [copyNote, setCopyNote] = useState<Note>(IDLE_NOTE);
   const levelRef = useRef<HTMLSpanElement>(null);
   const gateKey = useSyncExternalStore(
     (fn) => voiceGate.subscribe(() => fn()),
@@ -169,7 +182,7 @@ export function VoiceDiagnostics({ voice }: { voice: AssistantModeState }) {
   }, []);
 
   const rows: Array<{ label: string; value: string; bad?: boolean }> = [
-    { label: "state", value: voice.voiceState },
+    { label: "state", value: plainStateLabel(voice.voiceState) },
     {
       label: "microphone",
       value: voice.mic.available
@@ -325,20 +338,49 @@ export function VoiceDiagnostics({ voice }: { voice: AssistantModeState }) {
 
   const runProbes = async () => {
     setBusy(true);
-    try {
-      const result = await assistantMode.verifyVoiceRuntime();
-      setChecks(formatVoiceProbeReport(result.checks).checks);
-    } finally {
-      setBusy(false);
-    }
+    setProbeError("");
+    const outcome = await runSelfTest(() => assistantMode.verifyVoiceRuntime());
+    if (outcome.ok) setChecks(formatVoiceProbeReport(outcome.value.checks).checks);
+    else setProbeError(outcome.error);
+    setBusy(false);
   };
+
+  const recheckWakeEngine = async () => {
+    setWakeBusy(true);
+    setWakeNote(IDLE_NOTE);
+    setWakeNote(await recheckWake((force) => assistantMode.refreshWakeEngine(force)));
+    setWakeBusy(false);
+  };
+
+  const copyAll = async () => {
+    const probes = formatVoiceProbeReport(checks);
+    const live = redactDiagnostics(
+      [
+        rows.map((row) => `${row.label}: ${row.value}`).join("\n"),
+        assistantMode.micDebug(),
+        `barge-in shadow data:\n${assistantMode.bargeShadowReport()}`,
+        `soak record:\n${assistantMode.soakReport()}`,
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    );
+    setCopyNote(
+      await copyDiagnosticsNote([probes.diagnostics, live].filter(Boolean).join("\n"), copyText),
+    );
+  };
+
+  const resetBlocked = resetMicBlockedReason({
+    muted: voice.muted,
+    paused: voice.paused,
+    stopped: voice.stopped === true,
+  });
 
   return (
     // Opened from the "diagnostics" button on the Live captions strip, so it
     // renders open: the strip button is the only open/close.
     <section aria-label="Voice diagnostics">
       <p className="mb-1 text-meta-sm uppercase text-primary/70">
-        voice diagnostics · {voice.voiceState.toLowerCase()}
+        voice diagnostics · {plainStateLabel(voice.voiceState).toLowerCase()}
       </p>
       <ul className="mt-1 space-y-0.5">
         {rows.map((row) => (
@@ -418,11 +460,7 @@ export function VoiceDiagnostics({ voice }: { voice: AssistantModeState }) {
           <input
             type="checkbox"
             checked={keepWav}
-            onChange={(event) => {
-              const on = event.target.checked;
-              setKeepWav(on);
-              setKeepUtteranceWavs(on);
-            }}
+            onChange={(event) => setKeepUtteranceWavs(event.target.checked)}
           />
           keep last 5 wavs
         </label>
@@ -477,10 +515,12 @@ export function VoiceDiagnostics({ voice }: { voice: AssistantModeState }) {
           variant="ghost"
           size="sm"
           className="text-accent"
-          onClick={() => assistantMode.refreshWakeEngine(true)}
+          onClick={() => recheckWakeEngine()}
+          disabled={wakeBusy}
+          aria-busy={wakeBusy}
         >
-          <RefreshCw className="size-3" aria-hidden="true" />
-          Recheck wake engine
+          <RefreshCw className={cn("size-3", wakeBusy && "animate-spin")} aria-hidden="true" />
+          {wakeBusy ? "Rechecking…" : "Recheck wake engine"}
         </Button>
         {/* Fix voice shows only while a real, fixable defect is on record; a clean voice has nothing to fix. */}
         {voice.repair.running ? (
@@ -517,6 +557,8 @@ export function VoiceDiagnostics({ voice }: { voice: AssistantModeState }) {
           size="sm"
           className="text-accent"
           onClick={() => assistantMode.resetMicrophone()}
+          disabled={Boolean(resetBlocked)}
+          title={resetBlocked || "Close and reopen the microphone"}
         >
           <RotateCcw className="size-3" aria-hidden="true" />
           Reset microphone
@@ -526,27 +568,42 @@ export function VoiceDiagnostics({ voice }: { voice: AssistantModeState }) {
           variant="ghost"
           size="sm"
           className="text-accent"
-          onClick={() => {
-            const probes = formatVoiceProbeReport(checks);
-            const live = redactDiagnostics(
-              [
-                rows.map((row) => `${row.label}: ${row.value}`).join("\n"),
-                assistantMode.micDebug(),
-                `barge-in shadow data:\n${assistantMode.bargeShadowReport()}`,
-                `soak record:\n${assistantMode.soakReport()}`,
-              ]
-                .filter(Boolean)
-                .join("\n"),
-            );
-            void navigator.clipboard?.writeText(
-              [probes.diagnostics, live].filter(Boolean).join("\n"),
-            );
-          }}
+          onClick={() => copyAll()}
         >
           <ClipboardCopy className="size-3" aria-hidden="true" />
           Copy diagnostics
         </Button>
       </div>
+      {wakeNote.line ? (
+        <p
+          role="status"
+          className={cn(
+            "mt-1 text-meta-sm",
+            wakeNote.state === "failed" ? "text-destructive" : "text-foreground/80",
+          )}
+        >
+          {wakeNote.line}
+        </p>
+      ) : null}
+      {copyNote.line ? (
+        <p
+          role="status"
+          className={cn(
+            "mt-1 text-meta-sm",
+            copyNote.state === "failed" ? "text-destructive" : "text-foreground/80",
+          )}
+        >
+          {copyNote.line}
+        </p>
+      ) : null}
+      {probeError ? (
+        <ErrorState
+          className="mt-1 py-3"
+          title="The voice self-test could not run"
+          error={probeError}
+          onRetry={() => void runProbes()}
+        />
+      ) : null}
       {micBusy ? (
         <p className="mt-1 text-meta-sm text-foreground/80">mic level {micLevel.toFixed(3)}</p>
       ) : null}

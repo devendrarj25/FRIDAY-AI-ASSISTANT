@@ -34,7 +34,9 @@ import {
   workletCapturing,
   type MicFaultKind,
 } from "./pcm-capture";
+import { earPickForTurn, earPickLine, type EarPickTurn } from "./ear-ladder";
 import { preferences } from "./preferences";
+import { stageMode } from "./voice-engine/voice-mode";
 import { normalizeListenStyle, pttCapturing, pttHeldForMs } from "./push-to-talk";
 import { biasPrompt } from "./speech-parse";
 import { noteStreamDenoise, noteStreamVad, voiceGate } from "./voice-audio";
@@ -55,6 +57,7 @@ import {
 } from "./voice-hearing";
 import type { HeardQuality } from "./asr-bias";
 import type { LiveWordsUpdate } from "./voice-engine/live-words";
+import { audioPlan } from "./voice-engine/audio-plan-live";
 import { eotHoldFrames, maxWaitFramesFor, type EotLang } from "./voice-engine/endpoint-calibration";
 import type { TurnExpect } from "./voice-engine/turn-engine";
 import {
@@ -315,11 +318,17 @@ export async function sttStatus(
 /** How long a warm-up may keep the caller polling before it counts as failed (the worker's own limits are 90 s + 180 s). */
 export const STT_WARM_MAX_MS = 300_000;
 export const STT_WARM_POLL_MS = 2_000;
+/** A speech model that is being fetched is waited for as long as bytes keep arriving; this long with none is a stall. */
+export const STT_STALL_MS = 90_000;
 
 /**
  * A warm status that came back "still loading" is followed by light polls until the engine is ready, fails (the status
- * then carries the cause) or the cap is reached, which is reported as a cause too. Never blocks the interface: each wait
+ * then carries the cause) or the wait ends, which is reported as a cause too. Never blocks the interface: each wait
  * is a timer. `onTick` sees the stage and the seconds.
+ *
+ * `progress` reads a marker that moves while bytes arrive (null when nothing is being fetched). While it moves the wait
+ * has no end: a slow link is not a failure. It fails only after `stallMs` (90 s) without the marker moving. With no
+ * fetch in progress the plain `maxMs` cap counts from the last time anything moved.
  */
 export async function awaitSttWarm(
   first: SttStatus,
@@ -329,6 +338,8 @@ export async function awaitSttWarm(
     now?: () => number;
     maxMs?: number;
     pollMs?: number;
+    stallMs?: number;
+    progress?: () => number | null;
     onTick?: (loading: { stage: string; elapsedMs: number }) => void;
     stillWanted?: () => boolean;
   } = {},
@@ -338,17 +349,26 @@ export async function awaitSttWarm(
   const now = options.now ?? Date.now;
   const maxMs = options.maxMs ?? STT_WARM_MAX_MS;
   const pollMs = options.pollMs ?? STT_WARM_POLL_MS;
-  const started = now();
+  const stallMs = options.stallMs ?? STT_STALL_MS;
+  let lastMoveAt = now();
+  let lastMarker: number | null = null;
   let state = first;
   while (state.loading && !state.ready) {
     if (options.stillWanted && !options.stillWanted()) return state;
     options.onTick?.(state.loading);
-    if (now() - started >= maxMs) {
+    const marker = options.progress ? options.progress() : null;
+    if (marker !== null && marker !== lastMarker) lastMoveAt = now();
+    lastMarker = marker;
+    const quiet = now() - lastMoveAt;
+    const fetching = marker !== null;
+    if (quiet >= (fetching ? stallMs : maxMs)) {
       const { loading, ...rest } = state;
       return {
         ...rest,
         ready: false,
-        reason: `The speech engine is still starting after ${Math.round(maxMs / 1000)} s (${loading.stage || "engine"}). Open Install Manager > Models to check it, or use Fix voice.`,
+        reason: fetching
+          ? `The speech model download made no progress for ${Math.round(quiet / 1000)} s (${loading.stage || "engine"}). Open Install Manager > Models to check it, or use Fix voice.`
+          : `The speech engine is still starting after ${Math.round(quiet / 1000)} s (${loading.stage || "engine"}). Open Install Manager > Models to check it, or use Fix voice.`,
       };
     }
     await sleep(pollMs);
@@ -387,7 +407,11 @@ function earsBridge<T extends StreamBridge | null | undefined>(bridge: T): T {
   return {
     ...bridge,
     openSttStream: async (payload: Parameters<typeof open>[0]) => {
-      const withEars = { ...payload, ears: preferences.getSnapshot().voice.ears };
+      // The stored listening settings with what the plan chose for this PC (clean-up engine, PC reference, wait).
+      const withEars = {
+        ...payload,
+        ears: audioPlan.effectiveEars(preferences.getSnapshot().voice.ears),
+      };
       const reply = await open.call(bridge, withEars);
       noteStreamVad((reply as { vad?: unknown } | null | undefined)?.vad);
       noteStreamDenoise((reply as { denoise?: unknown } | null | undefined)?.denoise);
@@ -733,6 +757,11 @@ type TranscribeReply = {
   lines?: { en?: string; hi?: string; hinglish?: string };
   retry?: boolean;
   retryAfterMs?: number;
+  /** The speech worker's account of the owner's manual ear pick for this turn (absent on Auto). */
+  earPick?: { asked?: string; heardBy?: string; honoured?: boolean; note?: string } | null;
+  /** The Windows-speech one-shot says it may use the online service; the label is what the owner reads. */
+  engineLabel?: string;
+  windowsSpeechSkipped?: string;
 };
 type ProvisionalReply = TranscribeReply;
 /**
@@ -1257,6 +1286,8 @@ export class DesktopDictation {
     const plan = this.options.streamPlan?.() ?? null;
     if (!plan || !streamWanted(plan.streamEngine)) return;
     this.streamSeq += 1;
+    const openedAt = Date.now();
+    let firstPartial = false;
     const session: SttStreamSession = new SttStreamSession({
       bridge: earsBridge(desktop()),
       onTurn: (turn) => {
@@ -1265,6 +1296,10 @@ export class DesktopDictation {
       streamId: `dictation-${Date.now().toString(36)}-${this.streamSeq}`,
       onPartial: (update) => {
         if (this.streamSession !== session) return;
+        if (!firstPartial && (update.shown || update.settled)) {
+          firstPartial = true;
+          audioPlan.noteFirstPartial(Date.now() - openedAt);
+        }
         this.streamTail = update.shown || update.settled || this.streamTail;
         this.options.onStreamPartial?.(update);
       },
@@ -1538,6 +1573,20 @@ export class DesktopDictation {
     return this.pause;
   }
 
+  /**
+   * The owner's manual ear for this turn's language (Settings, Voice, Engines (manual)): Auto sends nothing. The pick is
+   * only ever a local ear, so neither firewall can be crossed by it; the speech worker says whether it could listen.
+   */
+  private earPickTurn(): EarPickTurn {
+    const voice = preferences.getSnapshot().voice;
+    return earPickForTurn({
+      speechPref: this.options.language,
+      picks: voice.earEngines,
+      privacyMode: voice.privacyMode === true,
+      localMode: stageMode(voice, "ear") === "local",
+    });
+  }
+
   /** Everything about a decode except the audio, read once per request so an early read and the final one agree. */
   private decodeFields() {
     const language = whisperLanguageArg(this.options.language) || undefined;
@@ -1547,14 +1596,24 @@ export class DesktopDictation {
         ? promptOpt()
         : (promptOpt ?? sttInitialPrompt({ preference: this.options.language ?? "" }));
     const sttSize = preferences.getSnapshot().voice.sttSize;
+    // On Auto, a size the measured decode speed stepped to (an installed one); null leaves the size to the speech budget.
+    const planned = sttSize && sttSize !== "auto" ? null : audioPlan.earSize();
     const hotOpt = this.options.hotwords;
     const hotwords = (typeof hotOpt === "function" ? hotOpt() : (hotOpt ?? "")).trim();
     const multilingual = preferences.getSnapshot().voice.sttMultilingual === true;
     const hinglishEar = preferences.getSnapshot().voice.hinglishEar;
+    const pick = this.earPickTurn();
+    // A manual pick of a speech size (a Whisper row in the ear list) is that size for this turn's language.
+    const turnSize = pick.size || (sttSize && sttSize !== "auto" ? sttSize : "");
     return {
       language,
       ...(this.options.language ? { speechPref: this.options.language } : {}),
-      ...(sttSize && sttSize !== "auto" ? { model: sttSize, sttSize } : {}),
+      ...(turnSize
+        ? { model: turnSize, sttSize: turnSize }
+        : planned
+          ? { model: planned, sttSize: planned }
+          : {}),
+      ...(pick.asked ? { earPick: pick.asked } : {}),
       localOnly: Boolean(this.options.localOnly),
       ...(initialPrompt ? { initialPrompt } : {}),
       ...(hotwords ? { hotwords } : {}),
@@ -1799,6 +1858,10 @@ export class DesktopDictation {
         this.pause = null;
         this.lastErrorDetail = "";
         if (typeof result.elapsedMs === "number" && result.elapsedMs > 0) {
+          audioPlan.noteDecode({
+            decodeMs: result.elapsedMs,
+            audioMs: typeof result.audio?.durationMs === "number" ? result.audio.durationMs : null,
+          });
           this.decodeMs =
             this.decodeMs === null
               ? result.elapsedMs
@@ -1830,6 +1893,14 @@ export class DesktopDictation {
             });
           }
           this.noteHearingForSize(result.audio);
+          const earLine = earPickLine(this.earPickTurn(), result);
+          if (earLine) {
+            this.options.onDiagnostic?.({
+              stage: "segment",
+              detail: earLine,
+              ms: Date.now() - startedAt,
+            });
+          }
           if (result.languageNote) {
             this.options.onDiagnostic?.({
               stage: "segment",
@@ -1866,7 +1937,9 @@ export class DesktopDictation {
         }
       } else if (result?.error) {
         this.noteCrashLoop(result);
-        const detail = transcriptionFaultLine(result);
+        const detail = [transcriptionFaultLine(result), result.windowsSpeechSkipped]
+          .filter(Boolean)
+          .join(" ");
         this.options.onDiagnostic?.({
           stage: "dropped",
           detail: dropLine("stt-fault", detail),

@@ -457,10 +457,46 @@ function crashLoopClear() {
   crashLoop.holdUntil = 0;
 }
 
-/** The one-shot Windows-speech rung (System.Speech dictation, installed language pack, no download). Null when it cannot hear. */
+/** What the owner reads wherever the one-shot rung is shown: System.Speech dictation may use Microsoft's online service. */
+const WINDOWS_SPEECH_ONLINE_LABEL = "Windows speech (may use the online service)";
+
+/**
+ * Why online-backed speech may not run now, or "" when it may (the privacy firewall of the main process): Local mode,
+ * or the saved Keep speech on this PC switch. Settings that exist and cannot be read refuse; no settings file is a
+ * fresh install (switch off). A test may set `hooks.privacyMode`.
+ */
+function onlineSpeechForbidden() {
+  if (currentMode() === "local") return "voice mode is Local";
+  if (typeof hooks.privacyMode === "boolean")
+    return hooks.privacyMode ? "Keep speech on this PC is on" : "";
+  let file;
+  try {
+    file = paths.preferencesFile();
+  } catch {
+    return "";
+  }
+  let text;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch (error) {
+    return error?.code === "ENOENT" ? "" : "voice settings could not be read";
+  }
+  try {
+    return JSON.parse(text)?.voice?.privacyMode === true ? "Keep speech on this PC is on" : "";
+  } catch {
+    return "voice settings could not be read";
+  }
+}
+
+/**
+ * The one-shot Windows-speech rung (System.Speech dictation, installed language pack, no download). Null when it
+ * cannot hear, and always null while Local mode or privacy mode forbids online-backed speech: the dictation grammar
+ * may be served by Microsoft's online service, so it never runs in the main process then.
+ */
 async function windowsSpeechOneShot(file) {
   if ((hooks.platform || process.platform) !== "win32") return null;
   if (!lastLocalLayers.windowsSpeech || !/\.wav$/i.test(String(file))) return null;
+  if (onlineSpeechForbidden()) return null;
   // The path travels in an environment variable: pasted into the script, U+2018 and U+2019 would act as quotes.
   const script =
     "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Speech; " +
@@ -1854,10 +1890,14 @@ function snapshotStatus({ localOnly, py, probeReason, pythonPath }) {
     value.hinglishEarTrelisReady = lastHinglishEar.ready;
   if (lastHinglishEar.skipped) value.hinglishEarSkipped = lastHinglishEar.skipped;
   value.cache = worker?.alive ? lastWorkerCache : null;
-  if (!value.available && (value.moonshineReady || value.windowsSpeech)) {
+  // Windows speech may be served online: while Local mode or privacy mode forbids that it is not a rung, and says why.
+  const windowsRefused = value.windowsSpeech ? onlineSpeechForbidden() : "";
+  if (windowsRefused) value.windowsSpeechBlocked = windowsRefused;
+  if (!value.available && (value.moonshineReady || (value.windowsSpeech && !windowsRefused))) {
     value.available = true;
     value.ready = false;
     value.engine = value.moonshineReady ? "moonshine" : "windows-speech";
+    if (!value.moonshineReady) value.engineLabel = WINDOWS_SPEECH_ONLINE_LABEL;
   }
   // The cloud ear as the status of this PC: the local ear stays the safety net (`localReady`).
   const withCloudEar = (engine) => ({
@@ -2251,8 +2291,14 @@ function decodeExtras(req) {
   const hotwords = String(req.hotwords || "")
     .trim()
     .slice(0, 200);
+  const earPick = cleanEarPick(req.earPick ?? req.ear_pick);
   return {
     ...(hotwords ? { hotwords } : {}),
+    // The owner's manual ear for this turn's language (Settings, Voice, Engines (manual)): an id the kernel knows, or
+    // nothing (Auto). The kernel orders its own local ears with it and says whether it could; an unknown id changes nothing.
+    ...(earPick ? { ear_pick: earPick } : {}),
+    // The worker's own Windows-speech fallback may be served online: it stays off while Local or privacy mode is on.
+    ...(onlineSpeechForbidden() ? { no_online_speech: true } : {}),
     ...(req.multilingual === true ? { multilingual: true } : {}),
     // The opt-in Hinglish ear: only the one named engine is passed on; anything else sends nothing.
     ...(req.hinglishEar === "trelis" ? { hinglishEar: "trelis" } : {}),
@@ -2264,6 +2310,25 @@ function decodeExtras(req) {
       : {}),
     // A live pass (live words) is a provisional read that wants timed words from the lean path of the worker.
     ...(req.provisional === true && req.livePass === true ? { live: true } : {}),
+  };
+}
+
+/** An ear id shaped like a registry id (lower case, digits, dot, dash, underscore; 64 at most), or "". */
+function cleanEarPick(value) {
+  const text = typeof value === "string" ? value.trim() : "";
+  return /^[a-z0-9][a-z0-9._-]{0,63}$/.test(text) && text !== "auto" ? text : "";
+}
+
+/** The kernel's account of a manual ear pick, trimmed to plain bounded values; null when the reply carries none. */
+function cleanEarPickReply(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const asked = cleanEarPick(raw.asked);
+  if (!asked) return null;
+  return {
+    asked,
+    heardBy: String(raw.heardBy || "").slice(0, 60),
+    honoured: raw.honoured === true,
+    note: scrubPaths(String(raw.note || "")).slice(0, 240),
   };
 }
 
@@ -2471,7 +2536,9 @@ async function transcribeNow(req = {}, onPartial) {
   noteListeningPref(req);
   const asLocalOnly = req.localOnly !== false || currentMode() === "local";
   const state = await status(false, { localOnly: req.localOnly !== false });
-  const ladderReady = Boolean(state.moonshineReady || state.windowsSpeech);
+  const ladderReady = Boolean(
+    state.moonshineReady || (state.windowsSpeech && !state.windowsSpeechBlocked),
+  );
   if (!state.available && !ladderReady)
     return { ok: false, reason: "unavailable", error: state.reason };
 
@@ -2634,9 +2701,20 @@ async function transcribeNow(req = {}, onPartial) {
             model: "windows-speech",
             elapsedMs: Date.now() - started,
             engine: "windows-speech",
+            engineLabel: WINDOWS_SPEECH_ONLINE_LABEL,
+            onlineBacked: true,
+            notice: `Heard by ${WINDOWS_SPEECH_ONLINE_LABEL} while the speech worker restarts.`,
           };
         }
-        return crashLoopReply(waitMs || 30_000);
+        const refused = lastLocalLayers.windowsSpeech ? onlineSpeechForbidden() : "";
+        return {
+          ...crashLoopReply(waitMs || 30_000),
+          ...(refused
+            ? {
+                windowsSpeechSkipped: `${WINDOWS_SPEECH_ONLINE_LABEL} stays off: ${refused}.`,
+              }
+            : {}),
+        };
       }
       try {
         if (!ladderEngine && ladderReady) {
@@ -2731,6 +2809,7 @@ async function transcribeNow(req = {}, onPartial) {
       ...(parsed.hinglishEarSkipped
         ? { hinglishEarSkipped: String(parsed.hinglishEarSkipped).slice(0, 160) }
         : {}),
+      ...(cleanEarPickReply(parsed.earPick) ? { earPick: cleanEarPickReply(parsed.earPick) } : {}),
       turnProbability: typeof parsed.turnProbability === "number" ? parsed.turnProbability : null,
       loadCount: parsed.loadCount,
       emptyReason: String(parsed.emptyReason || (parsed.audio && parsed.audio.emptyReason) || ""),
@@ -2973,6 +3052,10 @@ module.exports = {
   cancelTranscribe,
   provisionalReply,
   decodeExtras,
+  cleanEarPick,
+  windowsSpeechOneShot,
+  onlineSpeechForbidden,
+  WINDOWS_SPEECH_ONLINE_LABEL,
   liveReplyFields,
   liveModel,
   createTurnGate,

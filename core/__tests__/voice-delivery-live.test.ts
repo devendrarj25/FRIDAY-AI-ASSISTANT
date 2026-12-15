@@ -469,6 +469,11 @@ describe("wiring (source-pinned; the speaker cannot run here)", () => {
 
   it("a cloud voice never reads a tag aloud", () => {
     expect(streaming).toMatch(/text: stripDeliveryTags\(asked\.text\)/);
-    expect(lib).toContain("cloudClip(plan.plain,");
+    // A streamed clause is asked with plain words; any other keeps only `[pause:N]`, which the main process
+    // turns into a break or silence (voice-identity-main.test.ts) and never speaks.
+    expect(lib).toMatch(/\.cloudClip\(text, plan\.lang/);
+    expect(lib).toMatch(
+      /streaming\s*\?\s*plan\.plain\s*:\s*prepareTextForEngine\(plan\.text, engine/,
+    );
   });
 });

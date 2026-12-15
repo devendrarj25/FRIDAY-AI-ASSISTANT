@@ -75,6 +75,17 @@ import { interimPlaceholder, plainStateLabel } from "@/components/friday/voice-l
 import { VoiceLevelMeter } from "@/components/friday/VoiceLevelMeter";
 import { voiceLatency } from "@/lib/friday/voice-engine/latency-monitor";
 import { ConfirmationCard, VoiceTranscript } from "@/components/friday/VoiceTranscript";
+import { ListenQuickControls, SpeakQuickControls } from "@/components/friday/VoiceQuickControls";
+import {
+  copyStripFace,
+  DELETE_CONFIRM_MS,
+  deleteHeardFace,
+  pauseTitle,
+  resetMicBlockedReason,
+  type CopyNote,
+  type DeleteStep,
+} from "@/components/friday/auto-bar-model";
+import { pttKeyHint } from "@/lib/friday/push-to-talk-key";
 
 /**
  * Auto Mode main screen.
@@ -239,12 +250,22 @@ export function AutoMode() {
   const saved = useVoiceLevel();
   const level = voiceDisplayLevel(saved, voice.expanded);
   const full = level === 3;
+  // The quick controls (devices, language, voice mode, Replay) show at Expanded and Transcript; Compact stays minimal.
+  const quickOn = level >= 2;
+  const resetBlocked = resetMicBlockedReason({
+    muted: voice.muted,
+    paused: voice.paused,
+    stopped: voice.stopped === true,
+  });
   const scroller = useRef<HTMLDivElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
   const barWidth = useMeasuredWidth(barRef);
   const [follow, setFollow] = useState(true);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<CopyNote>("idle");
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // "delete heard" asks once more before it deletes, and cancels itself.
+  const [deleteStep, setDeleteStep] = useState<DeleteStep>("idle");
+  const deleteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Diagnostics and the pipeline open beside the captions, never inside them.
   const [panel, setPanel] = useState<CaptionPanel>(null);
   const togglePanel = (next: Exclude<CaptionPanel, null>) =>
@@ -279,6 +300,7 @@ export function AutoMode() {
   useEffect(
     () => () => {
       if (copiedTimer.current) clearTimeout(copiedTimer.current);
+      if (deleteTimer.current) clearTimeout(deleteTimer.current);
     },
     [],
   );
@@ -295,12 +317,26 @@ export function AutoMode() {
   const copyTranscript = () => {
     const text = assistantMode.transcript();
     if (!text) return;
-    void copyText(text).then((ok) => {
-      if (!ok) return;
-      setCopied(true);
+    const show = (note: CopyNote, ms: number) => {
+      setCopied(note);
       if (copiedTimer.current) clearTimeout(copiedTimer.current);
-      copiedTimer.current = setTimeout(() => setCopied(false), 1200);
-    });
+      copiedTimer.current = setTimeout(() => setCopied("idle"), ms);
+    };
+    // A copy that is refused (no clipboard access) says so for a few seconds instead of doing nothing.
+    void copyText(text)
+      .then((ok) => show(ok ? "copied" : "failed", ok ? 1200 : 4000))
+      .catch(() => show("failed", 4000));
+  };
+
+  const deleteHeard = () => {
+    if (deleteTimer.current) clearTimeout(deleteTimer.current);
+    if (deleteStep === "idle") {
+      setDeleteStep("confirm");
+      deleteTimer.current = setTimeout(() => setDeleteStep("idle"), DELETE_CONFIRM_MS);
+      return;
+    }
+    setDeleteStep("idle");
+    assistantMode.clearHeardLog();
   };
 
   const openVoiceFlow = () => {
@@ -482,7 +518,11 @@ export function AutoMode() {
             onPointerDown={() => assistantMode.holdToTalk(true)}
             onPointerUp={() => assistantMode.holdToTalk(false)}
             onPointerLeave={() => assistantMode.holdToTalk(false)}
-            title="Hold to talk. Ctrl+Space in this window, Ctrl+Alt+Space toggles from anywhere."
+            title={
+              prefs.voice.pttKey === "ctrl-space"
+                ? "Hold to talk. Ctrl+Space in this window, Ctrl+Alt+Space toggles from anywhere."
+                : pttKeyHint(prefs.voice.pttKey)
+            }
             active={talkHeld}
             flips
             label={talkHeld ? "listening · release to send" : "hold to talk"}
@@ -493,17 +533,20 @@ export function AutoMode() {
           onClick={() => assistantMode.setPaused(!voice.paused)}
           active={voice.paused}
           flips
+          title={pauseTitle({ paused: voice.paused })}
           label={voice.paused ? "Resume listening" : "Pause listening"}
         />
         <HudButton
           icon={RotateCcw}
           onClick={() => assistantMode.resetMicrophone()}
-          title="Close and reopen the microphone"
+          disabled={Boolean(resetBlocked)}
+          title={resetBlocked || "Close and reopen the microphone"}
           label="Reset microphone"
         />
+        {quickOn ? <ListenQuickControls /> : null}
       </HudGroup>
 
-      {voice.speaking || full ? (
+      {voice.speaking || quickOn ? (
         <>
           <HudDivider />
           <HudGroup label="Speak">
@@ -534,6 +577,7 @@ export function AutoMode() {
                 label={voice.muted ? "Unmute voice" : "Mute voice"}
               />
             ) : null}
+            {quickOn ? <SpeakQuickControls voice={voice} /> : null}
           </HudGroup>
         </>
       ) : null}
@@ -636,12 +680,17 @@ export function AutoMode() {
         icon={follow ? Pause : Play}
         label={follow ? "follow" : "paused"}
         title={follow ? "Pause auto-scroll" : "Resume auto-scroll"}
+        stableLabel="Follow latest captions"
+        pressed={follow}
         onClick={() => setFollow((f) => !f)}
       />
       <StripButton
-        icon={copied ? Check : Copy}
-        label={copied ? "copied" : "copy"}
-        title="Copy transcript"
+        icon={copied === "copied" ? Check : Copy}
+        label={
+          copied === "idle" ? "copy" : copied === "copied" ? "copied" : copyStripFace(copied).label
+        }
+        title={copied === "idle" ? "Copy transcript" : copyStripFace(copied).title}
+        tone={copied === "failed" ? "warning" : undefined}
         onClick={copyTranscript}
       />
       <StripButton
@@ -652,9 +701,14 @@ export function AutoMode() {
       />
       <StripButton
         icon={Trash2}
-        label="delete heard"
-        title="Delete the heard log on this PC"
-        onClick={() => assistantMode.clearHeardLog()}
+        label={deleteStep === "idle" ? "delete heard" : deleteHeardFace(deleteStep).label}
+        title={
+          deleteStep === "idle"
+            ? "Delete the heard log on this PC"
+            : deleteHeardFace(deleteStep).title
+        }
+        tone={deleteStep === "confirm" ? "warning" : undefined}
+        onClick={deleteHeard}
       />
     </>
   );

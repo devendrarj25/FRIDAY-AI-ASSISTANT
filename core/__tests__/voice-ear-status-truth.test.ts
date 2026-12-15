@@ -130,3 +130,20 @@ describe("the owner's own press is never refused for a spent budget", () => {
     expect(pressed.retry).toBe(true);
   });
 });
+
+describe("the microphone check never opens a closed microphone", () => {
+  it("returns the owner's switch instead of capturing", async () => {
+    const { runMicPreflight } = await import("../../src/lib/friday/mic-preflight");
+    let opened = 0;
+    const result = await runMicPreflight({
+      closedReason: () => "The microphone is muted. Unmute it to check.",
+      getUserMedia: async () => {
+        opened += 1;
+        return { getAudioTracks: () => [] };
+      },
+    });
+    expect(result.state).toBe("closed-by-owner");
+    expect(opened).toBe(0);
+    expect(result.retry).toBe(false);
+  });
+});

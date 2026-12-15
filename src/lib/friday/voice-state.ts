@@ -267,3 +267,68 @@ export function stateLabel(state: VoiceState): string {
       return "Stopping…";
   }
 }
+
+/* ------------------------------------------------------------------ the ear */
+
+/**
+ * Whether FRIDAY's EAR (the speech model that turns what the microphone hears into words) can hear. It is a fact of
+ * its own, beside the microphone and beside `VoiceState`: a live microphone with a speech model that is still being
+ * fetched is "downloading", not a fault, and a real microphone fault is never hidden behind it.
+ *
+ *   ready        the local ear is installed, checked and listening
+ *   preparing    the ear is loading or its repair is about to start (nothing is broken yet)
+ *   downloading  the speech model is being fetched or installed right now
+ *   verifying    the fetched files are being checked
+ *   degraded     listening with a fallback (a smaller installed size, or the Windows recogniser)
+ *   unavailable  not listening: a repair needs the owner, or the engine is held for a moment (see `cause`)
+ */
+export type EarState =
+  "ready" | "preparing" | "downloading" | "verifying" | "degraded" | "unavailable";
+
+/** Which listening rung is in use (the ladder is in `ear-ladder.ts`). */
+export type EarRung = "local" | "other-local" | "windows-speech" | "wake-only" | "none";
+
+/** One shared vocabulary for why the ear is not ready (the same codes the Doctor and the kernel use). */
+export type EarCause =
+  | "none"
+  | "ear-missing"
+  | "ear-downloading"
+  | "ear-verifying"
+  | "ear-pin-mismatch"
+  | "ear-checksum"
+  | "ear-engine-incompatible"
+  | "ear-worker-crash"
+  | "ear-blocked"
+  | "ear-offline";
+
+export type EarView = {
+  state: EarState;
+  rung: EarRung;
+  cause: EarCause;
+  /** One short plain reason; empty when ready. */
+  reason: string;
+  /** 0 to 100 while a model is fetched, otherwise null. */
+  percent: number | null;
+  /** Seconds until FRIDAY tries again by herself, or null when nothing is scheduled. */
+  nextTryS: number | null;
+};
+
+/** What the ear is before anything was read: coming, never "broken". */
+export const EAR_PREPARING: EarView = {
+  state: "preparing",
+  rung: "local",
+  cause: "none",
+  reason: "",
+  percent: null,
+  nextTryS: null,
+};
+
+/** The ear is on its way (a short wait, not a fault). */
+export function earIsComing(state: EarState): boolean {
+  return state === "preparing" || state === "downloading" || state === "verifying";
+}
+
+/** The ear can turn speech into words now, on the local engine or on a labelled fallback. */
+export function earCanHear(state: EarState): boolean {
+  return state === "ready" || state === "degraded";
+}

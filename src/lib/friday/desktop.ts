@@ -13,6 +13,7 @@ import {
 } from "./boot-progress";
 import type { SystemPressure } from "./system-pressure";
 import type { SttProgressPayload } from "./voice-download";
+import type { TrayVoiceCommand } from "./tray-commands";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { visibleInterval } from "./visibility-store";
@@ -1026,6 +1027,7 @@ type DesktopApi = {
     request: { audioBase64: string; language?: string; hinglish?: boolean },
   ) => Promise<{ ok: boolean; error?: string; text?: string; language?: string | null }>;
   voiceCloudKeyStatus?: () => Promise<Record<string, boolean>>;
+  voiceCloudListVoices?: (provider: string) => Promise<unknown>;
   /** Streaming speech (Sarvam realtime STT and TTS). The main process owns the socket and the key. */
   voiceStreamOpen?: (
     id: string,
@@ -1498,6 +1500,19 @@ type DesktopApi = {
   voiceBudget?: () => Promise<VoiceBudget>;
   /** Settings > Voice: the engine mode as the main process reads it, the cloud lanes that are visible and usable, and the local ears and voices. */
   voiceModeStatus?: () => Promise<VoiceModeStatus>;
+  /**
+   * The tray menu's requests for the voice session (Mute, Stop speaking, Open voice settings). The renderer does them and
+   * reports the resulting state through `reportVoiceState`. Returns the unsubscribe.
+   */
+  onVoiceTrayCommand?: (cb: (payload: TrayVoiceCommand) => void) => () => void;
+  /**
+   * Register or release the push-to-talk global TOGGLE shortcut. The main process allows only the accelerators of the
+   * push-to-talk key choices; it is registered only while Auto is on with the listen style Push-to-talk.
+   */
+  setPttShortcut?: (
+    on: boolean,
+    accelerator?: string,
+  ) => Promise<{ ok: boolean; registered?: boolean; accelerator: string; reason: string }>;
   /** The Doctor repair: put the previous verified revision of a voice model back. */
   restoreVoiceModel?: (id: string) => Promise<{ ok: boolean; revision: string; error?: string }>;
 

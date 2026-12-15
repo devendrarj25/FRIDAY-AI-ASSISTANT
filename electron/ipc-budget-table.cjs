@@ -493,6 +493,7 @@ const CHANNEL_CLASS = Object.freeze({
   "voice-cloud:speak": "quick",
   "voice-cloud:transcribe": "quick",
   "voice-cloud:key-status": "quick",
+  "voice-cloud:list-voices": "quick",
   "voice-stream:open": "quick",
   "voice-stream:send": "quick",
   "voice-stream:close": "quick",
