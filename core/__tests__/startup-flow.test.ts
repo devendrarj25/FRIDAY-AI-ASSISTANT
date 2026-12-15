@@ -350,3 +350,78 @@ describe("runStartupFlow: ready comes before the background work", () => {
     expect(report.phase).toBe("complete");
   });
 });
+
+describe("the two folder stages", () => {
+  const folder = () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-startup-folder-"));
+    for (const name of ["config", "memory", "database"]) fs.mkdirSync(path.join(dir, name));
+    return dir;
+  };
+  const flow = (extra: Record<string, unknown>) => {
+    const steps: Array<[string, string | undefined]> = [];
+    const done = startup.runStartupFlow({
+      boot: (label: string, status?: string) => steps.push([label, status]),
+      listCapabilities: async () => ({ items: [], counts: {} }),
+      engineStatus: async () => [],
+      startEngine: async () => ({ ok: false }),
+      kernelAlive: async () => true,
+      routableModels: async () => 0,
+      ...extra,
+    });
+    return { steps, done };
+  };
+
+  it("reads them from the disk alone: the folder, then config, memory and database", () => {
+    const dir = folder();
+    try {
+      const whole = startup.describeWorkspace(dir);
+      expect(whole.workspace).toEqual({ status: "ok", detail: dir });
+      expect(whole.state).toEqual({ status: "ok", detail: "settings, memory, database" });
+      expect(whole.persisted).toEqual({ settings: true, memory: true, database: true });
+      fs.rmSync(path.join(dir, "memory"), { recursive: true });
+      expect(startup.describeWorkspace(dir).state).toEqual({
+        status: "warn",
+        detail: "settings, database",
+      });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    expect(startup.describeWorkspace(null)).toMatchObject({
+      exists: false,
+      workspace: { status: "missing", detail: "No workspace configured" },
+      state: { status: "missing", detail: "nothing to restore yet" },
+    });
+  });
+
+  it("reports them in the order of the plan, and the flow does so itself unless the host already did", async () => {
+    const dir = folder();
+    try {
+      const own: Array<[string, string]> = [];
+      startup.reportWorkspace(
+        (label: string, status: string) => own.push([label, status]),
+        startup.describeWorkspace(dir),
+      );
+      expect(own).toEqual([
+        ["Detecting workspace", "ok"],
+        ["Loading persistent state", "ok"],
+      ]);
+      const asked = flow({ workspaceRoot: dir });
+      await asked.done;
+      expect(asked.steps.slice(0, 3).map(([label]) => label)).toEqual([
+        "Detecting workspace",
+        "Loading persistent state",
+        "Verifying kernel",
+      ]);
+      const told = flow({ workspaceRoot: dir, workspaceReported: true });
+      const report = await told.done;
+      const labels = told.steps.map(([label]) => label);
+      expect(labels).not.toContain("Detecting workspace");
+      expect(labels).not.toContain("Loading persistent state");
+      expect(labels).toContain("FRIDAY ready");
+      // What the report says does not depend on who told the boot screen.
+      expect(report.persisted).toEqual({ settings: true, memory: true, database: true });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

@@ -22,6 +22,8 @@
  * Stage ids, in the order they usually finish. `weight` shares the progress bar; `needsWorkspace` stages are
  *  skipped when the owner has not chosen a FRIDAY folder yet; `background` stages carry on after "FRIDAY ready". */
 const STAGES = [
+  // The program itself: from the first window to the moment its code has loaded (before any other work can start).
+  { id: "program", label: "Loading the program", weight: 2, match: /^Loading program/ },
   { id: "install", label: "Detecting installation", weight: 1, match: /^Detecting installation/ },
   {
     id: "storage",
@@ -108,6 +110,7 @@ const STAGES = [
 
 /** The words every stage has while it works (shown as the line under the bar before it reports a detail). */
 const RUNNING_TEXT = {
+  program: "Loading the FRIDAY program",
   install: "Looking for the installation",
   storage: "Checking your storage and settings",
   services: "Starting the local AI service",

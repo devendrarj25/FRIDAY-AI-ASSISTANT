@@ -535,3 +535,505 @@ describe("the per-app graphics preference is offered, never applied by itself", 
     expect(main).toContain('String(id) === "gpu-preference"');
   });
 });
+
+describe("long start-path work is cut into slices that give the loop back", () => {
+  type Slicer = { yields: number; check: () => Promise<void> | null };
+  const slice = require_("../../electron/slice.cjs") as {
+    DEFAULT_BUDGET_MS: number;
+    createSlicer: (o?: Record<string, unknown>) => Slicer;
+    drain: <T>(steps: Generator<unknown, T>) => T;
+    runSliced: <T>(steps: Generator<unknown, T>, o?: { slicer?: Slicer }) => Promise<T>;
+    sliceEach: <T>(items: T[], fn: (item: T) => void, o?: { slicer?: Slicer }) => Promise<void>;
+  };
+
+  /** A clock that moves only when the test says so, and a yield that records how much ran since the last one. */
+  function fakeSlicer(budgetMs = 8) {
+    const clock = { ms: 0 };
+    const chunks: number[] = [];
+    let since = 0;
+    const slicer = slice.createSlicer({
+      budgetMs,
+      now: () => clock.ms,
+      yieldFn: async () => {
+        chunks.push(clock.ms - since);
+        since = clock.ms;
+      },
+    });
+    return { slicer, clock, chunks, rest: () => clock.ms - since };
+  }
+
+  it("the default budget is a fraction of a frame, and a drained generator gives the same answer in place", () => {
+    expect(slice.DEFAULT_BUDGET_MS).toBeLessThanOrEqual(16);
+    function* steps() {
+      let sum = 0;
+      for (let i = 1; i <= 5; i += 1) {
+        sum += i;
+        yield;
+      }
+      return sum;
+    }
+    expect(slice.drain(steps())).toBe(15);
+  });
+
+  it("runSliced hands the loop back whenever a slice has used its budget, and no slice outruns it by more than one step", async () => {
+    const { slicer, clock, chunks, rest } = fakeSlicer(8);
+    function* steps() {
+      for (let i = 0; i < 100; i += 1) {
+        clock.ms += 3;
+        yield;
+      }
+      return "done";
+    }
+    await expect(slice.runSliced(steps(), { slicer })).resolves.toBe("done");
+    expect(slicer.yields).toBeGreaterThan(20);
+    expect(Math.max(...chunks, rest())).toBeLessThanOrEqual(8 + 3);
+  });
+
+  it("sliceEach visits every item in order and yields on the budget; an error rejects", async () => {
+    const { slicer, clock, chunks } = fakeSlicer(8);
+    const seen: number[] = [];
+    await slice.sliceEach(
+      Array.from({ length: 40 }, (_, i) => i),
+      (n) => {
+        clock.ms += 2;
+        seen.push(n);
+      },
+      { slicer },
+    );
+    expect(seen).toEqual(Array.from({ length: 40 }, (_, i) => i));
+    expect(chunks.length).toBeGreaterThanOrEqual(8);
+    await expect(
+      slice.sliceEach([1], () => {
+        throw new Error("boom");
+      }),
+    ).rejects.toThrow("boom");
+  });
+
+  describe("the capability listing", () => {
+    type Listing = {
+      items: { id: string; status: string; manifestHash: string | null }[];
+      counts: Record<string, { total: number; enabled: number }>;
+    };
+    const caps = require_("../../electron/capabilities.cjs") as {
+      list: (r: Record<string, unknown>) => Listing;
+      listAsync: (r: Record<string, unknown>, o?: { slicer?: Slicer }) => Promise<Listing>;
+      resetIndex: () => void;
+      indexStats: () => { scans: number };
+      scanRoot: (root: string, origin: string) => unknown[];
+    };
+
+    function fixture(items: number) {
+      const base = temp();
+      const appRoot = path.join(base, "app");
+      const workspaceRoot = path.join(base, "workspace");
+      for (let i = 0; i < items; i += 1) {
+        for (const [root, tree] of [
+          [appRoot, "agents"],
+          [workspaceRoot, "skills"],
+        ] as const) {
+          const dir = path.join(root, tree, "core", `item-${String(i).padStart(3, "0")}`);
+          fs.mkdirSync(dir, { recursive: true });
+          fs.writeFileSync(
+            path.join(dir, "manifest.json"),
+            JSON.stringify({ name: `item ${i}`, version: "1.0.0" }),
+          );
+        }
+      }
+      return { appRoot, workspaceRoot };
+    }
+    const strip = (listing: Listing) => ({ items: listing.items, counts: listing.counts });
+
+    it("listAsync answers exactly what list answers, and fills the index so the next list is a hit", async () => {
+      const roots = fixture(30);
+      caps.resetIndex();
+      const sync = strip(caps.list(roots));
+      caps.resetIndex();
+      const sliced = await caps.listAsync(roots);
+      expect(strip(sliced)).toEqual(sync);
+      expect(sync.items).toHaveLength(60);
+      const scans = caps.indexStats().scans;
+      expect(strip(caps.list(roots))).toEqual(sync);
+      expect(caps.indexStats().scans).toBe(scans);
+    });
+
+    it("reads no more than a budget's worth of manifests between two turns of the loop", async () => {
+      const roots = fixture(150);
+      caps.resetIndex();
+      // One tick per manifest read or existence check: the work the scan does per item. (The stat-only
+      // fingerprint of the trees is not counted here.)
+      const clock = { ticks: 0 };
+      const chunks: number[] = [];
+      let since = 0;
+      for (const name of ["readFileSync", "existsSync"] as const) {
+        const real = fs[name] as (...args: unknown[]) => unknown;
+        vi.spyOn(fs, name).mockImplementation(((...args: unknown[]) => {
+          clock.ticks += 1;
+          return real(...args);
+        }) as never);
+      }
+      const slicer = slice.createSlicer({
+        budgetMs: 8,
+        now: () => clock.ticks,
+        yieldFn: async () => {
+          chunks.push(clock.ticks - since);
+          since = clock.ticks;
+        },
+      });
+      const sliced = await caps.listAsync(roots, { slicer });
+      chunks.push(clock.ticks - since);
+      vi.restoreAllMocks();
+      expect(sliced.items).toHaveLength(300);
+      expect(slicer.yields).toBeGreaterThan(40);
+      // A step is one folder: its manifest read plus a handful of existence checks.
+      expect(Math.max(...chunks)).toBeLessThanOrEqual(8 + 12);
+    });
+
+    it("calls for the same roots made while one is running share it, and a later call is a fresh listing", async () => {
+      const roots = fixture(5);
+      caps.resetIndex();
+      const [a, b] = await Promise.all([caps.listAsync(roots), caps.listAsync(roots)]);
+      expect(strip(a)).toEqual(strip(b));
+      expect(a).not.toBe(b);
+      expect(a.items).toBe(b.items);
+      fs.mkdirSync(path.join(roots.workspaceRoot, "skills", "core", "late"), { recursive: true });
+      fs.writeFileSync(
+        path.join(roots.workspaceRoot, "skills", "core", "late", "manifest.json"),
+        JSON.stringify({ name: "late" }),
+      );
+      expect((await caps.listAsync(roots)).items).toHaveLength(11);
+    });
+
+    it("scanRoot, used by the importer, still scans in place", () => {
+      const roots = fixture(3);
+      expect(caps.scanRoot(roots.workspaceRoot, "workspace")).toHaveLength(3);
+    });
+  });
+
+  describe("the built-in hashes and the boot sync", () => {
+    const builtins = require_("../../electron/builtins-sync.cjs") as {
+      itemHash: (target: string) => string;
+      itemHashAsync: (target: string, o?: unknown, s?: { slicer?: Slicer }) => Promise<string>;
+      shadowHash: (target: string) => string | null;
+      shadowHashAsync: (
+        target: string,
+        o?: unknown,
+        s?: { slicer?: Slicer },
+      ) => Promise<string | null>;
+      run: (o: Record<string, unknown>) => Record<string, unknown>;
+      runAsync: (o: Record<string, unknown>) => Promise<Record<string, unknown>>;
+    };
+
+    function folder() {
+      const dir = path.join(temp(), "item");
+      fs.mkdirSync(path.join(dir, "sub"), { recursive: true });
+      fs.writeFileSync(path.join(dir, "manifest.json"), '{"name":"x"}\r\n');
+      fs.writeFileSync(path.join(dir, "sub", "a.txt"), "line one\r\nline two\r\n");
+      fs.writeFileSync(path.join(dir, "big.bin"), Buffer.alloc(2.5 * 1024 * 1024, 7));
+      return dir;
+    }
+
+    it("the sliced item hash and shadow hash are the in-place digests, and a 2.5 MB file yields between chunks", async () => {
+      const dir = folder();
+      let turns = 0;
+      const slicer = slice.createSlicer({
+        budgetMs: 0,
+        yieldFn: async () => {
+          turns += 1;
+        },
+      });
+      expect(await builtins.itemHashAsync(dir, undefined, { slicer })).toBe(builtins.itemHash(dir));
+      expect(turns).toBeGreaterThan(3);
+      expect(await builtins.shadowHashAsync(dir)).toBe(builtins.shadowHash(dir));
+    });
+
+    it("runAsync reports exactly what run reports for a switched-off sync and for missing roots", async () => {
+      const env = { FRIDAY_BUILTINS_SYNC: "0" };
+      const roots = { appRoot: temp(), workspaceRoot: temp() };
+      expect(await builtins.runAsync({ ...roots, env })).toEqual(builtins.run({ ...roots, env }));
+      expect(await builtins.runAsync({ env: {} })).toEqual(builtins.run({ env: {} }));
+    });
+
+    it("runAsync builds the listing in slices before the guarded write, and skips that work on the fast path", async () => {
+      const appRoot = temp();
+      const workspaceRoot = temp();
+      fs.mkdirSync(path.join(appRoot, "agents", "core", "demo"), { recursive: true });
+      fs.writeFileSync(
+        path.join(appRoot, "agents", "core", "demo", "manifest.json"),
+        JSON.stringify({ name: "demo", version: "1.0.0" }),
+      );
+      const manifest = require_("../../scripts/builtins-manifest.cjs") as {
+        write: (root: string, file: string, o: { release: string }) => unknown;
+      };
+      manifest.write(appRoot, path.join(appRoot, "builtins.json"), { release: "1.0.0.0" });
+      const caps = require_("../../electron/capabilities.cjs") as Record<string, unknown>;
+      const listAsync = vi.fn(async () => ({ items: [], counts: {} }));
+      const first = await builtins.runAsync({
+        appRoot,
+        workspaceRoot,
+        env: {},
+        capabilities: { ...caps, listAsync },
+      });
+      expect(first).toMatchObject({ ok: true, fast: false, release: "1.0.0.0" });
+      expect(listAsync).toHaveBeenCalledTimes(1);
+      const second = await builtins.runAsync({
+        appRoot,
+        workspaceRoot,
+        env: {},
+        capabilities: { ...caps, listAsync },
+      });
+      expect(second).toMatchObject({ ok: true, fast: true });
+      expect(listAsync).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("the root registry", () => {
+    const registry = require_("../../electron/root-registry.cjs") as {
+      rebuildRegistry: (root: string, scan: unknown, o?: unknown) => Record<string, unknown>;
+      rebuildRegistryAsync: (
+        root: string,
+        scan: unknown,
+        o?: { version?: string; slicer?: Slicer },
+      ) => Promise<Record<string, unknown>>;
+      ensureRootDescriptors: (root: string, o?: unknown) => { created: string[] };
+      ensureRootDescriptorsAsync: (root: string, o?: unknown) => Promise<{ created: string[] }>;
+      writeIntegrity: (root: string, folders: string[], o?: unknown) => Record<string, unknown>;
+      writeIntegrityAsync: (
+        root: string,
+        folders: string[],
+        o?: unknown,
+      ) => Promise<Record<string, unknown>>;
+      writeBootRecord: (root: string, record: unknown) => { history: unknown[] };
+      writeBootRecordAsync: (root: string, record: unknown) => Promise<{ history: unknown[] }>;
+    };
+    const volatile = (value: Record<string, unknown>) => {
+      const copy = JSON.parse(JSON.stringify(value));
+      delete copy.rebuiltAt;
+      delete copy.checkedAt;
+      for (const c of copy.components || []) delete c.checkedAt;
+      return copy;
+    };
+
+    function scanOf(root: string, count: number) {
+      const items = [];
+      for (let i = 0; i < count; i += 1) {
+        const dir = path.join(root, "tools", "system", `t${i}`);
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, "tool.json"), JSON.stringify({ entry: "index.cjs" }));
+        if (i % 2) fs.writeFileSync(path.join(dir, "index.cjs"), "module.exports = {};\n");
+        items.push({
+          id: `tools/system/t${i}`,
+          tree: "tools",
+          segment: "system",
+          origin: "workspace",
+          name: `t${i}`,
+          version: "1.0.0",
+          path: dir,
+          manifestFile: path.join(dir, "tool.json"),
+          entry: "index.cjs",
+          risk: "safe",
+          enabled: true,
+          configured: true,
+        });
+      }
+      return { items };
+    }
+
+    it("the sliced registry is the in-place registry, written to the same file, in slices", async () => {
+      const root = temp();
+      const scan = scanOf(root, 60);
+      const inPlace = registry.rebuildRegistry(root, scan, { version: "9.9.9" });
+      const fileBefore = fs.readFileSync(path.join(root, "registry.json"), "utf8");
+      let turns = 0;
+      const slicer = slice.createSlicer({
+        budgetMs: 0,
+        yieldFn: async () => {
+          turns += 1;
+        },
+      });
+      const sliced = await registry.rebuildRegistryAsync(root, scan, { version: "9.9.9", slicer });
+      expect(volatile(sliced)).toEqual(volatile(inPlace));
+      expect(turns).toBeGreaterThanOrEqual(60);
+      const written = JSON.parse(fs.readFileSync(path.join(root, "registry.json"), "utf8"));
+      expect(volatile(written)).toEqual(volatile(JSON.parse(fileBefore)));
+      expect(sliced["totals"]).toEqual({ components: 60, registered: 30, invalid: 30 });
+    });
+
+    it("integrity and the boot record are the same reports without a synchronous read", async () => {
+      const root = temp();
+      fs.mkdirSync(path.join(root, "config"));
+      registry.ensureRootDescriptors(root, { version: "1.0.0" });
+      const inPlace = registry.writeIntegrity(root, ["config", "missing-one"], {
+        version: "1.0.0",
+      });
+      fs.rmSync(path.join(root, "integrity.json"));
+      const sliced = await registry.writeIntegrityAsync(root, ["config", "missing-one"], {
+        version: "1.0.0",
+      });
+      expect(volatile(sliced)).toEqual(volatile(inPlace));
+      expect((sliced["folders"] as { missing: string[] }).missing).toEqual(["missing-one"]);
+      expect(sliced["ok"]).toBe(false);
+      registry.writeBootRecord(root, { version: "1.0.0", ok: true, ms: 5 });
+      const next = await registry.writeBootRecordAsync(root, { version: "1.0.0", ok: false });
+      expect(next.history).toHaveLength(2);
+      expect(
+        JSON.parse(fs.readFileSync(path.join(root, "boot.json"), "utf8")).history,
+      ).toHaveLength(2);
+    });
+
+    it("the asynchronous descriptors are written once and never overwrite the owner's choices", async () => {
+      const root = temp();
+      const first = await registry.ensureRootDescriptorsAsync(root, { version: "1.0.0" });
+      expect(first.created).toEqual(["root.json", "permissions.json", "CHANGELOG.md"]);
+      fs.writeFileSync(path.join(root, "permissions.json"), JSON.stringify({ paidModels: true }));
+      expect((await registry.ensureRootDescriptorsAsync(root)).created).toEqual([]);
+      expect(JSON.parse(fs.readFileSync(path.join(root, "permissions.json"), "utf8"))).toEqual({
+        paidModels: true,
+      });
+      const other = temp();
+      expect(registry.ensureRootDescriptors(other, { version: "1.0.0" }).created).toEqual(
+        first.created,
+      );
+    });
+  });
+});
+
+describe("the settings cache reads a file once and is never older than the file", () => {
+  type Result =
+    { ok: true; value: Record<string, unknown> } | { ok: false; reason: string; raw?: string };
+  type Cache = {
+    read: (file: string) => Result;
+    readAsync: (file: string) => Promise<Result>;
+    get: (file: string, fallback?: unknown) => Record<string, unknown>;
+    invalidate: (file?: string) => void;
+    write: (file: string, value: unknown) => void;
+    writeAsync: (file: string, value: unknown) => Promise<unknown>;
+    stats: () => { hits: number; misses: number; reads: number; size: number };
+    dispose: () => void;
+  };
+  const { createSettingsCache } = require_("../../electron/settings-cache.cjs") as {
+    createSettingsCache: (o?: Record<string, unknown>) => Cache;
+  };
+  const safeWrite = require_("../../electron/safe-write.cjs") as {
+    writeJsonSafe: (file: string, value: unknown) => void;
+    writeJsonSafeAsync: (file: string, value: unknown) => Promise<unknown>;
+  };
+  const caches: Cache[] = [];
+  const fresh = () => {
+    const cache = createSettingsCache();
+    caches.push(cache);
+    return cache;
+  };
+  afterEach(() => {
+    while (caches.length) caches.pop()!.dispose();
+  });
+  const settingsFile = () => {
+    const file = path.join(temp(), "friday-settings.json");
+    fs.writeFileSync(file, JSON.stringify({ workspaceRoot: "C:\\FRIDAY", tray: false }));
+    return file;
+  };
+  const fileReads = (file: string) =>
+    vi.spyOn(fs, "readFileSync").mock.calls.filter((call) => call[0] === file).length;
+
+  it("a hundred reads of an untouched file cost one read of its bytes", () => {
+    const cache = fresh();
+    const file = settingsFile();
+    const spy = vi.spyOn(fs, "readFileSync");
+    for (let i = 0; i < 100; i += 1)
+      expect(cache.get(file)).toEqual({ workspaceRoot: "C:\\FRIDAY", tray: false });
+    expect(fileReads(file)).toBe(1);
+    expect(spy).toHaveBeenCalled();
+    expect(cache.stats()).toMatchObject({ hits: 99, misses: 1, reads: 1 });
+  });
+
+  it("is fresh after a save through the safe writer, sync and async, and after cache.write", async () => {
+    const cache = fresh();
+    const file = settingsFile();
+    expect(cache.get(file)["tray"]).toBe(false);
+    safeWrite.writeJsonSafe(file, { tray: true });
+    expect(cache.get(file)).toEqual({ tray: true });
+    await safeWrite.writeJsonSafeAsync(file, { tray: false, again: 1 });
+    expect(cache.get(file)).toEqual({ tray: false, again: 1 });
+    cache.write(file, { tray: true, third: 3 });
+    expect(cache.get(file)).toEqual({ tray: true, third: 3 });
+    await cache.writeAsync(file, { fourth: 4 });
+    expect(cache.get(file)).toEqual({ fourth: 4 });
+  });
+
+  it("is fresh after a file written by another program, even one of the same size, once its time moves", () => {
+    const cache = fresh();
+    const file = settingsFile();
+    fs.utimesSync(file, new Date(2020, 0, 1), new Date(2020, 0, 1));
+    expect(cache.get(file)["tray"]).toBe(false);
+    const same = fs.readFileSync(file, "utf8").replace("false", "true ");
+    expect(same.length).toBe(fs.readFileSync(file, "utf8").length);
+    fs.writeFileSync(file, same);
+    fs.utimesSync(file, new Date(2021, 5, 5), new Date(2021, 5, 5));
+    expect(cache.get(file)["tray"]).toBe(true);
+    fs.writeFileSync(file, JSON.stringify({ longer: "a different size" }));
+    expect(cache.get(file)).toEqual({ longer: "a different size" });
+  });
+
+  it("never caches a missing, unreadable or damaged file, so the repair path runs every time", async () => {
+    const cache = fresh();
+    const file = settingsFile();
+    fs.writeFileSync(file, '{"tray": tru');
+    const spy = vi.spyOn(fs, "readFileSync");
+    for (let i = 0; i < 3; i += 1) {
+      const result = cache.read(file);
+      expect(result).toMatchObject({ ok: false, reason: "invalid", raw: '{"tray": tru' });
+    }
+    expect(spy.mock.calls.filter((c) => c[0] === file)).toHaveLength(3);
+    expect(cache.get(file, "fallback")).toBe("fallback");
+    expect(cache.read(path.join(temp(), "none.json"))).toMatchObject({
+      ok: false,
+      reason: "absent",
+    });
+    expect(await cache.readAsync(file)).toMatchObject({ ok: false, reason: "invalid" });
+    fs.writeFileSync(file, '{"tray": true}');
+    expect(cache.get(file)).toEqual({ tray: true });
+    fs.rmSync(file);
+    expect(cache.read(file)).toMatchObject({ ok: false, reason: "absent" });
+  });
+
+  it("answers a copy, so a caller that edits the answer cannot change the next one", async () => {
+    const cache = fresh();
+    const file = settingsFile();
+    const first = cache.get(file) as { tray: boolean; nested?: { deep: number } };
+    first.tray = true;
+    expect(cache.get(file)["tray"]).toBe(false);
+    fs.writeFileSync(file, JSON.stringify({ nested: { deep: 1 } }));
+    const second = (await cache.readAsync(file)) as unknown as {
+      value: { nested: { deep: number } };
+    };
+    second.value.nested.deep = 99;
+    expect((cache.get(file) as { nested: { deep: number } }).nested.deep).toBe(1);
+  });
+
+  it("invalidate drops one file or all, and the cache keeps no more than its limit", () => {
+    const cache = createSettingsCache({ maxEntries: 3 });
+    caches.push(cache);
+    const dir = temp();
+    const files = [1, 2, 3, 4].map((n) => {
+      const file = path.join(dir, `f${n}.json`);
+      fs.writeFileSync(file, JSON.stringify({ n }));
+      return file;
+    });
+    for (const file of files) cache.get(file);
+    expect(cache.stats().size).toBe(3);
+    cache.invalidate(files[3]);
+    expect(cache.stats().size).toBe(2);
+    cache.invalidate();
+    expect(cache.stats().size).toBe(0);
+  });
+
+  it("a disposed cache stops listening to saves", () => {
+    const cache = createSettingsCache();
+    const file = settingsFile();
+    cache.get(file);
+    cache.dispose();
+    expect(cache.stats().size).toBe(0);
+    cache.get(file);
+    safeWrite.writeJsonSafe(file, { tray: true });
+    expect(cache.stats().size).toBe(1);
+  });
+});

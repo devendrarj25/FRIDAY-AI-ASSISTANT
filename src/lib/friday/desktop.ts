@@ -5,6 +5,7 @@
  * a no-op so the UI still renders.
  */
 import {
+  DEFAULT_BOOT_PLAN,
   bootGate,
   computeBootProgress,
   creepPercent,
@@ -803,6 +804,8 @@ type DesktopApi = {
     startedAt: number;
     now: number;
   }>;
+  /** Tells the main process the interface painted its first frame, so it may replace the boot window (one-shot). */
+  uiFirstFrame?: () => void;
   onBootStep?: (cb: (s: BootStep) => void) => () => void;
   onBootProgress?: (cb: (e: BootProgressEvent) => void) => () => void;
   scanWorkspace?: (force?: boolean) => Promise<WorkspaceScanResult | null>;
@@ -2448,7 +2451,7 @@ let bootDismissed = false;
 type BootSnapshot = {
   steps: BootStep[];
   plan: BootPlan | null;
-  progress: ReturnType<typeof computeBootProgress> | null;
+  progress: ReturnType<typeof computeBootProgress>;
   shownPercent: number;
   /** Time on screen (the gates run on it). */
   elapsedMs: number;
@@ -2493,19 +2496,18 @@ const bootStore = (() => {
 
   const compute = (): BootSnapshot => {
     const now = Date.now();
-    const progress = plan ? computeBootProgress(plan, steps) : null;
-    if (progress) {
-      const key = `${progress.percent}|${progress.currentLabel}`;
-      if (key !== stageKey) {
-        stageKey = key;
-        stageAt = now;
-      }
-      if (progress.ready && !readyAt) readyAt = now;
+    // Until the main process answers, the screen draws the default plan: every stage waiting, then live.
+    const progress = computeBootProgress(plan ?? DEFAULT_BOOT_PLAN, steps);
+    const key = `${progress.percent}|${progress.currentLabel}`;
+    if (key !== stageKey) {
+      stageKey = key;
+      stageAt = now;
     }
+    if (progress.ready && !readyAt) readyAt = now;
     const elapsedMs = shownAt ? Math.max(0, now - shownAt) : 0;
     const readyReport = [...steps].reverse().find((step) => step.stage === "ready");
-    const retrying = Boolean(retryAt && progress?.ready && (readyReport?.at ?? 0) <= retryAt);
-    if (progress) shownMax = Math.max(shownMax, targetPercent(progress, now));
+    const retrying = Boolean(retryAt && progress.ready && (readyReport?.at ?? 0) <= retryAt);
+    shownMax = Math.max(shownMax, targetPercent(progress, now));
     return {
       steps,
       plan,
@@ -2517,9 +2519,7 @@ const bootStore = (() => {
       quietMs: lastReportAt ? Math.max(0, now - lastReportAt) : 0,
       retrying,
       // While a retry is running the old blocked report must not run out the clock that closes the screen.
-      gate: progress
-        ? bootGate(progress, elapsedMs, readyAt && !retrying ? now - readyAt : 0)
-        : "wait",
+      gate: bootGate(progress, elapsedMs, readyAt && !retrying ? now - readyAt : 0),
       done,
       leaving,
     };
@@ -2528,7 +2528,7 @@ const bootStore = (() => {
   let snap: BootSnapshot = {
     steps,
     plan,
-    progress: null,
+    progress: computeBootProgress(DEFAULT_BOOT_PLAN, []),
     shownPercent: 0,
     elapsedMs: 0,
     nowMs: 0,
@@ -2686,9 +2686,7 @@ const bootStore = (() => {
     },
     /** Where the bar should be right now (monotonic); cheap enough to ask every frame. */
     target(): number {
-      const current = snap.progress;
-      if (!current) return 0;
-      shownMax = Math.max(shownMax, targetPercent(current, Date.now()));
+      shownMax = Math.max(shownMax, targetPercent(snap.progress, Date.now()));
       return shownMax;
     },
   };
@@ -2696,6 +2694,23 @@ const bootStore = (() => {
 
 /** The bar's target, for the screen's frame loop. */
 export const bootTarget = () => bootStore.target();
+
+let firstFrameSent = false;
+
+/**
+ * Tells the main process, once, that the interface has painted its first frame (the static splash of index.html), so
+ * the boot window may be replaced by the real one. Safe anywhere: the browser preview and an older shell have no
+ * receiver, and a second call does nothing.
+ */
+export function sendFirstFrame(): void {
+  if (firstFrameSent) return;
+  firstFrameSent = true;
+  try {
+    api()?.uiFirstFrame?.();
+  } catch {
+    /* the window is closing: nothing is waiting for the signal */
+  }
+}
 
 /**
  * True while the boot screen is up in the desktop app. Nothing may listen or speak behind it: FRIDAY started talking

@@ -876,22 +876,15 @@ function pidAliveOrDenied(pid) {
   }
 }
 
-/**
- * Is the process under a recorded pid really the FRIDAY that wrote the record? A dead pid is not. A live pid whose
- * program image differs (or, on Windows, whose start time is far from the recorded one) is a reused pid: not FRIDAY.
- * A table that cannot be read answers true (the old, careful behaviour). Options inject the pid test and the probe.
- */
-function ownerRecordLive(recorded, options = {}) {
+/** The recorded pid when it can be another live FRIDAY by pid alone (no process-table read), else 0. */
+function ownerCandidatePid(recorded, options) {
   const pid = Number(recorded && recorded.pid);
-  if (!pid || pid === process.pid) return false;
-  const alive = options.alive || pidAliveOrDenied;
-  if (!alive(pid)) return false;
-  let live;
-  try {
-    live = (options.inspect || inspectProcess)(pid, options);
-  } catch {
-    live = undefined;
-  }
+  if (!pid || pid === process.pid) return 0;
+  return (options.alive || pidAliveOrDenied)(pid) ? pid : 0;
+}
+
+/** Judges what the process table said about a live recorded pid: image, then (Windows) start time. */
+function ownerLiveVerdict(recorded, live, options) {
   if (live === null) return false;
   if (!live || !live.image) return true;
   if (recorded.image && normalizeImage(live.image) !== normalizeImage(recorded.image)) return false;
@@ -903,6 +896,39 @@ function ownerRecordLive(recorded, options = {}) {
     }
   }
   return true;
+}
+
+/**
+ * Is the process under a recorded pid really the FRIDAY that wrote the record? A dead pid is not. A live pid whose
+ * program image differs (or, on Windows, whose start time is far from the recorded one) is a reused pid: not FRIDAY.
+ * A table that cannot be read answers true (the old, careful behaviour). Options inject the pid test and the probe.
+ */
+function ownerRecordLive(recorded, options = {}) {
+  const pid = ownerCandidatePid(recorded, options);
+  if (!pid) return false;
+  let live;
+  try {
+    live = (options.inspect || inspectProcess)(pid, options);
+  } catch {
+    live = undefined;
+  }
+  return ownerLiveVerdict(recorded, live, options);
+}
+
+/**
+ * The same answer without blocking the caller: the process table is read through inspectProcessAsync, so a cold
+ * PowerShell start never stops the message pump while the splash paints. A dead pid answers without any read at all.
+ */
+async function ownerRecordLiveAsync(recorded, options = {}) {
+  const pid = ownerCandidatePid(recorded, options);
+  if (!pid) return false;
+  let live;
+  try {
+    live = await (options.inspectAsync || inspectProcessAsync)(pid, options);
+  } catch {
+    live = undefined;
+  }
+  return ownerLiveVerdict(recorded, live, options);
 }
 
 function clearOwnerPid(file) {
@@ -919,6 +945,13 @@ function recordedAlive(pid, recorded) {
   if (!pidAlive(pid)) return false;
   if (pid === process.pid || !recorded) return true;
   return ownerRecordLive(recorded, { alive: () => true });
+}
+
+/** The default wait test of the asynchronous wait: the same answer, read without blocking the thread. */
+function recordedAliveAsync(pid, recorded) {
+  if (!pidAlive(pid)) return false;
+  if (pid === process.pid || !recorded) return true;
+  return ownerRecordLiveAsync(recorded, { alive: () => true });
 }
 
 /**
@@ -962,7 +995,7 @@ async function waitForPreviousInstanceAsync({
   file,
   budgetMs = RESTART_WAIT_MS,
   stepMs = 200,
-  alive = recordedAlive,
+  alive = recordedAliveAsync,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   read = null,
   now = Date.now,
@@ -978,7 +1011,7 @@ async function waitForPreviousInstanceAsync({
       return { waited, released: true };
     }
     const pid = Number(recorded && recorded.pid);
-    if (!pid || !alive(pid, recorded)) return { waited, released: true };
+    if (!pid || !(await alive(pid, recorded))) return { waited, released: true };
     waited = true;
     await sleep(stepMs);
   }
@@ -1354,6 +1387,7 @@ module.exports = {
   setQuitting,
   isQuitting,
   ownerRecordLive,
+  ownerRecordLiveAsync,
   stopChild,
   killImage,
   waitForProcessGone,

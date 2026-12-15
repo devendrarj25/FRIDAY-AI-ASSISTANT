@@ -22,6 +22,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { compositingState } = require("./gpu-status.cjs");
 
 const FILE_NAME = "gpu-mode.json";
 const GRAPHICS_MODES = Object.freeze(["auto", "on", "off"]);
@@ -152,11 +153,13 @@ function buildState({
   const discrete = Boolean(gpu) && gpu.integrated !== true;
   const reasons = [];
 
-  const softwareChromium =
-    chromium && typeof chromium === "object"
-      ? String(chromium.gpu_compositing || "").startsWith("disabled")
-      : false;
-  const software = rendering ? rendering.software : marker.software === true || softwareChromium;
+  // Chromium's own compositing answer counts even when this start asked for the card: a blocklisted driver, a remote
+  // session or a missing adapter leaves the window in software, and the page and the profile must know early.
+  const drawing = compositingState(chromium);
+  const softwareChromium = drawing.software;
+  const software = rendering
+    ? rendering.software === true || softwareChromium
+    : marker.software === true || softwareChromium;
   if (rendering?.reason === "owner-off") reasons.push("owner-off");
   else if (rendering?.reason === "driver-fault" || marker.software) reasons.push("driver-fault");
   else if (softwareChromium) reasons.push("software-render");
@@ -184,6 +187,13 @@ function buildState({
       ["owner-cpu", "no-adapter", "integrated-only", "vram-unread"].includes(r),
     ) || "none";
 
+  // This start asked for the card but Chromium reports software drawing: that is its own reason, not the saved mode's.
+  const renderReason =
+    rendering && rendering.software !== true && software
+      ? "software-render"
+      : rendering?.reason ||
+        (software ? reasons.find((r) => /fault|render/.test(r)) || "software" : "auto");
+
   const headline = (() => {
     if (!gpu) return REASON_TEXT["no-adapter"];
     const where = computeOnGpu
@@ -207,9 +217,9 @@ function buildState({
     rendering: {
       mode: saved.graphics,
       software,
-      reason:
-        rendering?.reason ||
-        (software ? reasons.find((r) => /fault|render/.test(r)) || "software" : "auto"),
+      reason: renderReason,
+      // "hardware", "software" or "unknown": Chromium's compositing answer, read as early as the status exists.
+      drawing: software ? "software" : drawing.drawing,
     },
     preference:
       preference?.state === "set"

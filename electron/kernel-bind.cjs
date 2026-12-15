@@ -192,6 +192,17 @@ function tailKernelOutput(root, count = 60, io = fs) {
   }
 }
 
+/**
+ * True when kernel text shows the kernel finished importing and is on its way to listening. The kernel prints its
+ * "[data] ..." lines right after its module imports (kernel/main.py), and uvicorn prints its own startup lines once the
+ * application is loading, so either one means the imports are behind it. Pure: text in, answer out.
+ */
+function kernelImportsFinished(text) {
+  return /^\[data\] |Started server process|Waiting for application startup|Uvicorn running on/m.test(
+    String(text || ""),
+  );
+}
+
 function probeFriday(port, timeoutMs = 400) {
   return new Promise((resolve) => {
     const request = http.get(
@@ -227,6 +238,7 @@ module.exports = {
   appendKernelOutputAsync,
   createKernelOutputBuffer,
   tailKernelOutput,
+  kernelImportsFinished,
   probeFriday,
   redact,
 };

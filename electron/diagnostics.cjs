@@ -22,6 +22,7 @@ const anyReachable = (...args) => toolchain.anyReachable(...args);
 const project = require("./project.cjs");
 const { resolvePython } = require("./python.cjs");
 const resourcePaths = require("./resource-paths.cjs");
+const startupTrace = require("./startup-trace.cjs");
 
 const WIN = process.platform === "win32";
 
@@ -251,6 +252,67 @@ const NETWORK_PROBES = [
   "https://cloudflare.com/cdn-cgi/trace",
 ];
 
+const formatDuration = (ms) =>
+  ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(Number(ms) || 0)} ms`;
+
+/**
+ * The Doctor "Start-up" row: informational, it never turns the Doctor red. `starts` are the rows of
+ * `<FRIDAY folder>/logs/boot-timeline.json` (electron/startup-trace.cjs), oldest first; `file` says where it is.
+ */
+function startupRow(starts, file) {
+  const where = file || `<FRIDAY folder>\\logs\\${startupTrace.TIMELINE_FILE}`;
+  const rows = Array.isArray(starts) ? starts.filter((row) => row && typeof row === "object") : [];
+  let detail;
+  if (!rows.length) {
+    detail = `Info: no start-up timeline is recorded yet. It is written once FRIDAY is ready, to ${where}.`;
+  } else {
+    const last = rows[rows.length - 1];
+    const slowest = (Array.isArray(last.steps) ? last.steps : []).reduce(
+      (most, step) => (Number(step?.ms) > (most ? most.ms : 0) ? step : most),
+      null,
+    );
+    const stall = Array.isArray(last.stalls) && last.stalls.length ? last.stalls[0] : null;
+    const cold = Object.keys(last.cold || {}).filter((key) => last.cold[key] === true);
+    const parts = [`last start took ${formatDuration(last.spanMs)}`];
+    if (slowest) parts.push(`slowest step ${slowest.label}, ${formatDuration(slowest.ms)}`);
+    if (stall) {
+      parts.push(
+        `worst stall ${stall.label || stall.phase || stall.kind}, ${formatDuration(stall.ms)}`,
+      );
+    }
+    if (cold.length) parts.push(`cold: ${cold.join(", ")}`);
+    const spans = rows
+      .map((row) => Number(row.spanMs) || 0)
+      .filter((ms) => ms > 0)
+      .sort((a, b) => a - b);
+    const history =
+      spans.length > 1
+        ? ` Last ${spans.length} starts: typical ${formatDuration(spans[Math.floor(spans.length / 2)])}, slowest ${formatDuration(spans[spans.length - 1])}.`
+        : "";
+    detail = `Info: ${parts.join("; ")}.${history} The timeline is ${where}.`;
+  }
+  return {
+    id: "startup-timeline",
+    label: "Start-up",
+    group: "FRIDAY",
+    status: "Ready",
+    detail,
+    fixable: false,
+  };
+}
+
+/** The recorded starts: the caller's own list, else the FRIDAY folder's file, else the user-data one. */
+async function readStartups(ctx) {
+  if (Array.isArray(ctx.bootTimeline)) return { starts: ctx.bootTimeline, file: "" };
+  for (const base of [ctx.root, ctx.userData]) {
+    if (!base) continue;
+    const file = path.join(base, "logs", startupTrace.TIMELINE_FILE);
+    const starts = await startupTrace.readTimeline(file);
+    if (starts.length) return { starts, file };
+  }
+  return { starts: [], file: "" };
+}
+
 async function runDiagnostics(ctx = {}, { deep = false } = {}) {
   const {
     root = null,
@@ -299,6 +361,9 @@ async function runDiagnostics(ctx = {}, { deep = false } = {}) {
       }),
     );
   }
+
+  const startups = await readStartups(ctx);
+  checks.push(check(startupRow(startups.starts, startups.file)));
 
   // --- packaged app files ---------------------------------------------------
   // Each file is searched across the project root, resources/ and the
@@ -1484,6 +1549,7 @@ module.exports = {
   kernelBridgeCheck,
   KERNEL_NOTICE_GRACE_MS,
   runDiagnostics,
+  startupRow,
   applyFix,
   rollbackFix,
   ocrDoctorRow,

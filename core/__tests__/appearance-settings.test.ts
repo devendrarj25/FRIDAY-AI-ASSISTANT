@@ -33,10 +33,12 @@ import {
   resolveCornerStyle,
   resolveGlassDepth,
   resolveUiStyle,
+  setSoftwareRendering,
 } from "../../src/lib/friday/appearance";
 
 afterEach(() => {
   resetAppearancePreferences();
+  setSoftwareRendering(false);
 });
 
 describe("appearance color mode vs accent", () => {
@@ -167,6 +169,21 @@ describe("appearance state (what the document gets)", () => {
         appearanceState(snap()).classes[cls as keyof ReturnType<typeof appearanceState>["classes"]];
       expect(after, toggle).not.toBe(before);
     }
+  });
+
+  it("switches the no-gpu look when the window is drawn in software, without touching the stored toggle", () => {
+    const snap = () => preferences.getSnapshot();
+    expect(appearanceState(snap()).classes["no-gpu"]).toBe(false);
+    setSoftwareRendering(true);
+    expect(appearanceState(snap()).classes["no-gpu"]).toBe(true);
+    expect(snap().toggles["gpuRender"]).toBe(true);
+    // The owner's own choice still wins on its own, and an explicit answer overrides the module state.
+    setSoftwareRendering(false);
+    preferences.setToggle("gpuRender", false);
+    expect(appearanceState(snap()).classes["no-gpu"]).toBe(true);
+    preferences.setToggle("gpuRender", true);
+    expect(appearanceState(snap(), false, true).classes["no-gpu"]).toBe(true);
+    expect(appearanceState(snap(), false, false).classes["no-gpu"]).toBe(false);
   });
 
   it("applies density, text size, opacity, intensity and both fonts", () => {

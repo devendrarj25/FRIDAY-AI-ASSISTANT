@@ -16,18 +16,29 @@
  * The frame numbers (median, p95, dropped share) and the GPU-aware starting tier live in frame-budget.ts; a window
  * drawn in software starts lean and never climbs back, a real card starts full. The title strip shows the reason.
  *
+ * The main process also knows the PC (cores, memory, display, power) and sends a hardware profile with `gpu:status` and
+ * again when the display or the power source changes. When it carries a tier the page starts there and follows the
+ * profile while it changes; without one (an older shell, the browser preview) the measured tier decides as before. The
+ * full tier is never changed by any of this: a PC that copes keeps the full look.
+ *
  * The decision logic is pure (`judgeSample`, `createGovernor`) so a test can read it; `installPerfGovernor` is the
  * only part that touches the page.
  */
 
+import { setSoftwareRendering } from "./appearance";
+import { whenBootDone } from "./desktop";
+import { setFrameCeiling } from "./frame-clock";
 import {
   MIN_FRAMES,
   SLOW_FRAME_MS,
   STALL_MS,
   frameStats,
+  getHardwareProfile,
   judgeFrames,
   sampleFrameGaps,
+  setHardwareProfile,
   startPlanFromGpu,
+  subscribeHardwareProfile,
   type FrameStats,
   type GpuReport,
   type HardwareHint,
@@ -44,6 +55,11 @@ export const TIER_CLASS: Record<Exclude<PerfTier, "full">, string> = {
   lean: "friday-perf-lean",
 };
 export const UNFOCUSED_CLASS = "friday-unfocused";
+/**
+ * The decorative frame jobs (the character) draw at most this often while the window is visible but not the one in use.
+ * Jobs that carry voice or measure the page ask for no ceiling and never wait on it.
+ */
+export const UNFOCUSED_CEILING_HZ = 20;
 
 /** A task this long (ms) blocks input and animation. */
 export const LONG_TASK_MS = 120;
@@ -175,6 +191,10 @@ type Env = {
   probeGpu?: () => Promise<GpuReport>;
   /** Cores, memory and the data-saver flag of this PC; absent in tests that do not need it. */
   hardware?: () => HardwareHint;
+  /** Calls the function once the boot screen has gone (at once when it has); absent means there is no boot screen. */
+  whenBootDone?: (fn: () => void) => () => void;
+  /** The page moved to another screen: mounting it is work, not a measurement of the page. */
+  onRouteChange?: (fn: () => void) => () => void;
   now?: () => number;
   setTimer: (fn: () => void, ms: number) => unknown;
   clearTimer: (h: unknown) => void;
@@ -209,6 +229,24 @@ function pageEnv(): Env | null {
     },
     sampleFrames: (ms) => sampleFrameGaps(ms),
     now: () => performance.now(),
+    whenBootDone,
+    onRouteChange: (fn) => {
+      // Chromium's Navigation API sees every in-page route change; popstate covers back and forward without it.
+      const navigation = (
+        window as unknown as {
+          navigation?: {
+            addEventListener(type: string, fn: () => void): void;
+            removeEventListener(type: string, fn: () => void): void;
+          };
+        }
+      ).navigation;
+      navigation?.addEventListener("navigate", fn);
+      window.addEventListener("popstate", fn);
+      return () => {
+        navigation?.removeEventListener("navigate", fn);
+        window.removeEventListener("popstate", fn);
+      };
+    },
     hardware: () => {
       const nav = navigator as Navigator & {
         deviceMemory?: number;
@@ -232,8 +270,12 @@ function pageEnv(): Env | null {
 
 const SAMPLE_MS = 2000;
 const EVERY_MS = 10_000;
-/** The first minute after the window opens is sampled faster: that is where a slow PC shows itself. */
-export const EARLY_EVERY_MS = 4000;
+/**
+ * The first minute after the boot screen goes is sampled with a longer pause than later: that is when the lazy
+ * screens load and the stores fill, the page is busiest, and the hardware profile has already chosen the starting tier,
+ * so a sample of its own would only add to the load it is measuring.
+ */
+export const EARLY_EVERY_MS = 12_000;
 export const EARLY_WINDOW_MS = 60_000;
 /**
  * The first seconds after the window opens are the heaviest (scripts evaluate, stores hydrate, the shell renders
@@ -253,14 +295,26 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
   let longTasks: number[] = [];
   let applied: PerfTier = "full";
   let settling = false;
-  let plan: StartPlan = startPlanFromGpu(null);
   let lastStats: FrameStats | null = null;
   let disturbed = false;
   let refMedianMs = 0;
-  const startedAt = e.now ? e.now() : 0;
+  // The page is only measured once the boot screen has gone, and a window that held a screen change says nothing.
+  let booted = !e.whenBootDone;
+  let routeChanged = false;
+  let bootedAt = e.now ? e.now() : 0;
   const hint: HardwareHint = e.hardware ? e.hardware() : {};
-  plan = startPlanFromGpu(null, hint);
+  let lastReport: GpuReport = getHardwareProfile() ? { profile: getHardwareProfile() } : null;
+  let plan: StartPlan = startPlanFromGpu(lastReport, hint);
+  setSoftwareRendering(Boolean(plan.software));
   if (plan.tier !== "full") governor.force(plan.tier);
+  const offBoot = e.whenBootDone?.(() => {
+    booted = true;
+    routeChanged = true;
+    bootedAt = e.now ? e.now() : 0;
+  });
+  const offRoute = e.onRouteChange?.(() => {
+    routeChanged = true;
+  });
 
   const reasonNow = (): string => {
     if (settling) return "starting up";
@@ -286,17 +340,25 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
   // 1. Not the window in use: the decorative loops hold still.
   const syncFocus = () => {
     disturbed = true;
-    if (e.focused() && e.visible()) e.root.classList.remove(UNFOCUSED_CLASS);
-    else e.root.classList.add(UNFOCUSED_CLASS);
+    if (e.focused() && e.visible()) {
+      e.root.classList.remove(UNFOCUSED_CLASS);
+      setFrameCeiling(0);
+    } else {
+      e.root.classList.add(UNFOCUSED_CLASS);
+      setFrameCeiling(UNFOCUSED_CEILING_HZ);
+    }
   };
   syncFocus();
   let settleHandle: unknown = null;
   if (settle > 0) {
     settling = true;
+    // The loops hold still for the first seconds, but the glass keeps its blur: it must not jump when they come back.
+    e.root.dataset["fridaySettling"] = "on";
     applyTier("balanced");
     settleHandle = e.setTimer(() => {
       settleHandle = null;
       settling = false;
+      delete e.root.dataset["fridaySettling"];
       if (!stopped) applyTier(governor.tier());
     }, settle);
   } else if (governor.tier() !== "full") applyTier(governor.tier());
@@ -306,18 +368,33 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
     if (longTasks.length > 200) longTasks = longTasks.slice(-100);
   });
 
-  // 1b. The graphics card decides where the page starts: software drawing starts lean and stays there.
+  // 1b. The graphics card and the hardware profile decide where the page starts: software drawing starts lean and stays
+  // there. A later profile (the display changed, the PC went on or off battery) moves the plan the same way, and a
+  // plan that got better releases the tier the earlier one was holding.
+  const applyReport = (report: GpuReport) => {
+    const before = plan;
+    plan = startPlanFromGpu(report, hint);
+    setSoftwareRendering(Boolean(plan.software));
+    governor.setFloor(plan.floor);
+    if (plan.tier === "lean" || (plan.tier === "balanced" && governor.tier() === "full"))
+      governor.force(plan.tier);
+    else if (index(plan.tier) < index(before.tier) && governor.tier() === before.tier)
+      governor.force(plan.tier);
+    if (!settling) applyTier(governor.tier());
+    else publishStatus(applied, reasonNow());
+  };
+  const index = (t: PerfTier) => ORDER.indexOf(t);
+  const offProfile = subscribeHardwareProfile(() => {
+    if (!stopped) applyReport({ ...lastReport, profile: getHardwareProfile() });
+  });
   if (e.probeGpu) {
     void e
       .probeGpu()
       .then((report) => {
         if (stopped) return;
-        plan = startPlanFromGpu(report ?? null, hint);
-        governor.setFloor(plan.floor);
-        if (plan.tier === "lean" || (plan.tier === "balanced" && governor.tier() === "full"))
-          governor.force(plan.tier);
-        if (!settling) applyTier(governor.tier());
-        else publishStatus(applied, reasonNow());
+        lastReport = report ?? null;
+        if (report?.profile) setHardwareProfile(report.profile);
+        applyReport(lastReport);
       })
       .catch(() => undefined);
   }
@@ -326,9 +403,10 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
   const round = async () => {
     handle = null;
     if (stopped) return;
-    if (e.focused() && e.visible()) {
+    if (booted && e.focused() && e.visible()) {
       longTasks = [];
       disturbed = false;
+      routeChanged = false;
       const frameMs = await e.sampleFrames(SAMPLE_MS);
       if (stopped) return;
       const steady = !disturbed && e.focused() && e.visible();
@@ -340,7 +418,8 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
         refMedianMs: refMedianMs || undefined,
       };
       lastStats = frameStats(frameMs, { steady });
-      const verdict = judgeSample(sample);
+      // A window that held a screen change measured the mounting, not the page: it counts as neither good nor bad.
+      const verdict = routeChanged ? "idle" : judgeSample(sample);
       if (verdict === "good" && lastStats.frames >= MIN_FRAMES && lastStats.medianMs > 0)
         refMedianMs = refMedianMs ? Math.min(refMedianMs, lastStats.medianMs) : lastStats.medianMs;
       const next = governor.push(verdict, verdict === "bad" && isSevereSample(sample));
@@ -349,7 +428,7 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
     if (!stopped) handle = e.setTimer(() => void round(), nextDelay());
   };
   const nextDelay = () =>
-    e.now && e.now() - startedAt < EARLY_WINDOW_MS ? EARLY_EVERY_MS : EVERY_MS;
+    e.now && e.now() - bootedAt < EARLY_WINDOW_MS ? EARLY_EVERY_MS : EVERY_MS;
   handle = e.setTimer(() => void round(), nextDelay());
 
   return () => {
@@ -358,6 +437,12 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
     if (settleHandle !== null) e.clearTimer(settleHandle);
     offFocus();
     offLong();
+    offProfile();
+    offBoot?.();
+    offRoute?.();
+    setFrameCeiling(0);
+    setSoftwareRendering(false);
+    delete e.root.dataset["fridaySettling"];
     e.root.classList.remove(UNFOCUSED_CLASS);
     applyTier("full");
   };

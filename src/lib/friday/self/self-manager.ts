@@ -20,6 +20,7 @@ import { systemTurnProvenance } from "./turn-provenance";
 import { readLocalState, restoreFromDisk, writeState } from "../persist";
 import {
   explainVerdict,
+  isIndexReady,
   onSelfImpact,
   onSelfIndexUpdate,
   onSelfProgress,
@@ -293,15 +294,19 @@ class SelfManager {
   private startProjectMonitor() {
     if (!selfBridgeAvailable() || this.projectUnsubscribe.length) return;
 
-    void selfState().then((state) => {
-      if (!state) return;
-      this.state.index = state.index ?? null;
-      this.state.impacts = state.pending ?? [];
-      this.state.impacts.forEach((entry) => this.trackImpact(entry, false));
-      this.emit();
-    });
+    void selfState()
+      .then((state) => {
+        if (!state) return;
+        // A summary that is still building has empty totals: keep what is shown until the pushed result arrives.
+        if (isIndexReady(state.index)) this.state.index = state.index;
+        this.state.impacts = state.pending ?? [];
+        this.state.impacts.forEach((entry) => this.trackImpact(entry, false));
+        this.emit();
+      })
+      .catch(() => undefined);
 
     const offIndex = onSelfIndexUpdate((summary) => {
+      if (!isIndexReady(summary)) return;
       this.state.index = summary;
       this.emit();
     });

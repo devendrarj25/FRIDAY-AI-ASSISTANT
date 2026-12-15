@@ -6,6 +6,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoticeGate, startupComplete } from "../../src/lib/friday/notification-policy";
+import { installRejectionToast } from "../../src/lib/friday/rejection-toast";
 import { decidePopup, type PopupInput } from "../../src/lib/friday/toast-bridge";
 
 vi.mock("../../src/lib/friday/settings-runtime", () => ({
@@ -132,5 +133,43 @@ describe("the sources start after the gate", () => {
   it("exactly one settle scan runs, then rows the scan did not confirm are swept", () => {
     expect(wiring.match(/doctor\.scan\(/g)).toHaveLength(1);
     expect(wiring).toContain("notifications.sweepStale()");
+  });
+});
+
+describe("a late answer from the main process while starting", () => {
+  const budget = new Error("ipc budget expired: quick (self:index)");
+
+  const harness = (booting: () => boolean) => {
+    let handler: ((event: Event) => void) | null = null;
+    const shown: string[] = [];
+    installRejectionToast(
+      {
+        addEventListener: (_type: string, fn: EventListenerOrEventListenerObject) =>
+          void (handler = fn as (event: Event) => void),
+        removeEventListener: () => undefined,
+      },
+      (_title, description) => shown.push(description),
+      () => 0,
+      booting,
+    );
+    return {
+      shown,
+      fire: (reason: unknown) => handler?.({ reason } as unknown as Event),
+    };
+  };
+
+  it("gives no toast for a budget expiry before the boot screen has gone", () => {
+    const { shown, fire } = harness(() => true);
+    fire(budget);
+    expect(shown).toEqual([]);
+  });
+
+  it("still toasts a real unexpected rejection while starting, and a budget expiry afterwards", () => {
+    const starting = harness(() => true);
+    starting.fire(new Error("Kernel said no"));
+    expect(starting.shown).toEqual(["Kernel said no"]);
+    const started = harness(() => false);
+    started.fire(budget);
+    expect(started.shown).toEqual(["ipc budget expired: quick (self:index)"]);
   });
 });

@@ -4,16 +4,23 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   DROPPED_RATIO_BAD,
   MIN_FRAMES,
   RESUME_GAP_MS,
+  canvasPixelRatio,
   frameStats,
+  getHardwareProfile,
   hitchLineMs,
   judgeFrames,
+  lowerQuality,
+  profileFrameCapHz,
+  resetHardwareProfile,
   sampleFrameGaps,
+  setHardwareProfile,
   startPlanFromGpu,
+  subscribeHardwareProfile,
 } from "../../src/lib/friday/frame-budget";
 import {
   BAD_TO_STEP_DOWN,
@@ -242,5 +249,179 @@ describe("the start plan uses the PC, not only the graphics card", () => {
       ".react-flow__edge.animated",
     ])
       expect(block).toContain(name);
+  });
+});
+
+describe("the hardware profile from the main process", () => {
+  afterEach(() => resetHardwareProfile());
+  const profile = (over: Record<string, unknown> = {}) => ({
+    id: "small-pc",
+    tier: "balanced" as const,
+    floor: "full" as const,
+    frameCapHz: 60,
+    blur: "reduced" as const,
+    dprCap: 1.5,
+    character: "balanced" as const,
+    reason: "small PC",
+    ...over,
+  });
+
+  it("is preferred over the page's own guess, with its own floor and reason", () => {
+    expect(startPlanFromGpu({ accelerated: true, profile: profile() }, { cores: 16 })).toEqual({
+      tier: "balanced",
+      floor: "full",
+      reason: "small PC",
+      software: false,
+    });
+    expect(
+      startPlanFromGpu({ profile: profile({ tier: "full", id: "high" }) }, { cores: 2 }),
+    ).toMatchObject({
+      tier: "full",
+    });
+  });
+
+  it("falls back to today's logic for an absent, unreadable or knowledge-free profile", () => {
+    for (const bad of [undefined, null, {}, { tier: "huge" }, { tier: 3 }, "lean"]) {
+      expect(
+        startPlanFromGpu({ accelerated: true, profile: bad as never }, { cores: 2 }).tier,
+      ).toBe("lean");
+    }
+    // "measured" means the main process knew nothing: the page's hint still decides, so no PC gets slower.
+    expect(
+      startPlanFromGpu(
+        { profile: profile({ id: "measured", tier: "full", reason: "measured" }) },
+        { cores: 2 },
+      ).tier,
+    ).toBe("lean");
+    expect(startPlanFromGpu({ profile: profile({ tier: "full", id: "standard" }) }).tier).toBe(
+      "full",
+    );
+  });
+
+  it("fills a missing floor and reason from the graphics report, and never demotes on unknown facts", () => {
+    const plan = startPlanFromGpu({ profile: { tier: "balanced" } });
+    expect(plan).toMatchObject({ tier: "balanced", floor: "full", reason: "measured" });
+    expect(startPlanFromGpu({ accelerated: true, profile: { tier: "full" } })).toMatchObject({
+      tier: "full",
+      reason: "graphics card in use",
+    });
+  });
+
+  it("flags software drawing from the profile id, the report, or the early compositing state", () => {
+    expect(
+      startPlanFromGpu({ profile: profile({ id: "driver-fault", tier: "lean", floor: "lean" }) })
+        .software,
+    ).toBe(true);
+    expect(startPlanFromGpu({ profile: profile({ id: "standard", tier: "full" }) }).software).toBe(
+      false,
+    );
+    const early = startPlanFromGpu({ accelerated: true, drawing: "software" });
+    expect(early).toMatchObject({ tier: "lean", floor: "lean", software: true });
+    // The existing wording stays; the compositing note is only added to it.
+    expect(early.reason).toBe("graphics card not used (window drawn in software)");
+    expect(startPlanFromGpu({ accelerated: false, drawing: "software" }).reason).toBe(
+      "graphics card not used",
+    );
+    // An unknown compositing state is never read as software.
+    const unknown = startPlanFromGpu({ accelerated: null, drawing: "unknown" });
+    expect(unknown.tier).toBe("full");
+    expect(unknown.software).toBeUndefined();
+  });
+
+  it("keeps a store that tells subscribers once per change and ignores an absent profile", () => {
+    let calls = 0;
+    const off = subscribeHardwareProfile(() => (calls += 1));
+    setHardwareProfile(undefined);
+    setHardwareProfile(null);
+    expect(getHardwareProfile()).toBeNull();
+    setHardwareProfile(profile());
+    setHardwareProfile(profile());
+    expect(calls).toBe(1);
+    setHardwareProfile(profile({ frameCapHz: 30 }));
+    expect(calls).toBe(2);
+    setHardwareProfile(undefined);
+    expect(getHardwareProfile()?.frameCapHz).toBe(30);
+    off();
+    setHardwareProfile(profile({ frameCapHz: 144 }));
+    expect(calls).toBe(2);
+  });
+
+  it("reads the frame cap, the pixel ratio and the character quality, treating every field as optional", () => {
+    expect(profileFrameCapHz(profile())).toBe(60);
+    expect(profileFrameCapHz(profile({ frameCapHz: 0 }))).toBe(0);
+    expect(profileFrameCapHz(null)).toBe(0);
+    expect(profileFrameCapHz(profile({ frameCapHz: "fast" as never }))).toBe(0);
+
+    expect(canvasPixelRatio(3, null)).toBe(2);
+    expect(canvasPixelRatio(1.25, profile({ dprCap: 0 }))).toBe(1.25);
+    expect(canvasPixelRatio(2, profile({ dprCap: 1.5 }))).toBe(1.5);
+    expect(canvasPixelRatio(1, profile({ dprCap: 1.5 }))).toBe(1);
+    expect(canvasPixelRatio(Number.NaN, profile({ dprCap: 1 }))).toBe(1);
+
+    expect(lowerQuality("high", profile({ character: "battery" }))).toBe("battery");
+    expect(lowerQuality("battery", profile({ character: "high" }))).toBe("battery");
+    expect(lowerQuality("balanced", profile({ character: "high" }))).toBe("balanced");
+    expect(lowerQuality("high", profile({ character: undefined }))).toBe("high");
+    expect(lowerQuality("high", null)).toBe("high");
+    expect(lowerQuality("high", profile({ character: "turbo" as never }))).toBe("high");
+  });
+});
+
+describe("every glass blur surface has a lean rule", () => {
+  const css = fs
+    .readFileSync(path.join(__dirname, "..", "..", "src", "styles.css"), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, "");
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({
+    selectors: (m[1] as string)
+      .split(",")
+      .map((x) => x.trim().replace(/\s+/g, " "))
+      .filter(Boolean),
+    body: m[2] as string,
+  }));
+  /** The last compound of a selector: the thing the rule styles. */
+  const target = (sel: string) =>
+    sel
+      .replace(/^@utility\s+/, ".")
+      .split(/[\s>+~]+/)
+      .pop() as string;
+
+  const blurred = rules
+    .filter((r) => /(^|;|\s)backdrop-filter\s*:\s*blur\(/.test(r.body))
+    .flatMap((r) => r.selectors.map(target));
+  const lean = new Set(
+    rules
+      .filter((r) => /(^|;|\s)backdrop-filter\s*:\s*none/.test(r.body))
+      .flatMap((r) => r.selectors.filter((x) => x.startsWith("html.friday-perf-lean")).map(target)),
+  );
+
+  it("finds the blur surfaces it is meant to guard", () => {
+    expect(blurred).toEqual(
+      expect.arrayContaining([
+        ".friday-sidebar",
+        ".friday-titlestrip",
+        ".friday-chat-full",
+        ".voice-glass",
+      ]),
+    );
+  });
+
+  it("switches off every one of them in the lean tier, by name or through the backdrop-blur class", () => {
+    const uncovered = blurred.filter((t) => !t.includes("backdrop-blur") && !lean.has(t));
+    expect(uncovered).toEqual([]);
+    expect(css).toMatch(
+      /html\.friday-perf-lean \[class\*="backdrop-blur"\][\s\S]*?backdrop-filter: none !important/,
+    );
+  });
+
+  it("pairs the lean tier's floating surfaces with a solid fill, and only shrinks the blur in the balanced tier", () => {
+    expect(css).toMatch(
+      /html\.friday-perf-lean\[data-ui-style="glass"\]\s*:is\((?=[^)]*\.friday-sidebar)(?=[^)]*\.glass-menu)[^)]*\)\s*\{\s*background: var\(--color-card\)/,
+    );
+    expect(css).toMatch(/html\.friday-perf-lean\[data-ui-style="glass"\] \[data-sonner-toast\]/);
+    expect(css).toMatch(
+      /html\.friday-perf-balanced\[data-ui-style="glass"\]:not\(\[data-friday-settling\]\)\s*\{\s*--friday-glass-blur: 8px;/,
+    );
+    // The full tier is not touched: no rule of the full look names a tier class.
+    expect(css).not.toMatch(/html\.friday-perf-full/);
   });
 });

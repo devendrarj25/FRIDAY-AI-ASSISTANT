@@ -33,6 +33,7 @@ const { boundedInit } = require("./net-fetch.cjs");
 const safeWrite = require("./safe-write.cjs");
 const builtinsSync = require("./builtins-sync.cjs");
 const idx = require("./capability-index.cjs");
+const { drain, runSliced } = require("./slice.cjs");
 
 const RISKS = new Set(["safe", "write", "exec"]);
 const STATE_FILE = path.join("config", "capabilities.json");
@@ -377,11 +378,15 @@ function readManifestIn(target, names) {
 
 const SKIP_SCAN = new Set(["node_modules", ".git", "__pycache__"]);
 
-function scanSegment(root, origin, tree, segment, names, roots = [root]) {
+/*
+ * The scans below are step generators (see slice.cjs): they yield after every folder or file they handle.
+ * `scanRoot` runs them in place for callers that cannot wait, `scanRootAsync` in short slices for the start path.
+ */
+function* scanSegment(root, origin, tree, segment, names, roots = [root]) {
   const dir = path.join(root, tree, segment);
   const out = [];
 
-  const walk = (base, relParts) => {
+  const walk = function* (base, relParts) {
     let entries = [];
     try {
       entries = fs.readdirSync(base, { withFileTypes: true });
@@ -390,6 +395,7 @@ function scanSegment(root, origin, tree, segment, names, roots = [root]) {
     }
     for (const entry of entries) {
       if (!entry.isDirectory() || SKIP_SCAN.has(entry.name)) continue;
+      yield;
       const target = path.join(base, entry.name);
       const rel = [...relParts, entry.name];
       const { manifestFile, manifest, manifestHash } = readManifestIn(target, names);
@@ -417,7 +423,7 @@ function scanSegment(root, origin, tree, segment, names, roots = [root]) {
       }
       const subdirs = children.filter((child) => child.isDirectory() && !SKIP_SCAN.has(child.name));
       if (subdirs.length) {
-        walk(target, rel);
+        yield* walk(target, rel);
         continue;
       }
       if (
@@ -441,7 +447,7 @@ function scanSegment(root, origin, tree, segment, names, roots = [root]) {
     }
   };
 
-  walk(dir, []);
+  yield* walk(dir, []);
   return out;
 }
 
@@ -469,7 +475,7 @@ function flatManifestId(tree, file, claimed, fileIds) {
   return own;
 }
 
-function scanManifestFolder(root, origin, tree, roots = [root]) {
+function* scanManifestFolder(root, origin, tree, roots = [root]) {
   const dir = path.join(root, tree, "manifests");
   let files = [];
   try {
@@ -483,6 +489,7 @@ function scanManifestFolder(root, origin, tree, roots = [root]) {
     jsonFiles.map((file) => `${tree}/manifests/${path.basename(file, ".json")}`.toLowerCase()),
   );
   for (const file of jsonFiles) {
+    yield;
     const full = path.join(dir, file);
     const { value: manifest, hash } = readJsonHashed(full);
     if (!manifest) continue;
@@ -499,7 +506,7 @@ function scanManifestFolder(root, origin, tree, roots = [root]) {
  * Modules page lists those packs. Known segment folders are skipped — they
  * are already walked by scanSegment.
  */
-function scanLooseModulePacks(root, origin, names, skipSegments, roots = [root]) {
+function* scanLooseModulePacks(root, origin, names, skipSegments, roots = [root]) {
   const dir = path.join(root, "modules");
   const skip = new Set([...(skipSegments || []), "manifests", ...SKIP_SCAN]);
   let entries = [];
@@ -511,6 +518,7 @@ function scanLooseModulePacks(root, origin, names, skipSegments, roots = [root])
   const out = [];
   for (const entry of entries) {
     if (!entry.isDirectory() || skip.has(entry.name)) continue;
+    yield;
     const target = path.join(dir, entry.name);
     const { manifestFile, manifest, manifestHash } = readManifestIn(target, names);
     if (!manifest) continue;
@@ -532,19 +540,24 @@ function scanLooseModulePacks(root, origin, names, skipSegments, roots = [root])
   return out;
 }
 
-/** Full scan of one root. */
-function scanRoot(root, origin, roots = [root]) {
+/** Full scan of one root, as steps. */
+function* scanRootSteps(root, origin, roots = [root]) {
   if (!root || !fs.existsSync(root)) return [];
   const out = [];
   for (const [tree, config] of Object.entries(TREES)) {
     for (const segment of config.segments)
-      out.push(...scanSegment(root, origin, tree, segment, config.names, roots));
-    out.push(...scanManifestFolder(root, origin, tree, roots));
+      out.push(...(yield* scanSegment(root, origin, tree, segment, config.names, roots)));
+    out.push(...(yield* scanManifestFolder(root, origin, tree, roots)));
     if (tree === "modules")
-      out.push(...scanLooseModulePacks(root, origin, config.names, config.segments, roots));
+      out.push(
+        ...(yield* scanLooseModulePacks(root, origin, config.names, config.segments, roots)),
+      );
   }
   return out;
 }
+
+/** Full scan of one root. */
+const scanRoot = (root, origin, roots) => drain(scanRootSteps(root, origin, roots));
 
 /** a > b for dotted numeric versions; false when either side is not one. */
 function versionGreater(a, b) {
@@ -567,7 +580,7 @@ function versionGreater(a, b) {
  * Workspace entries win over app entries with the same id (user override),
  * unless the built-in is strictly newer.
  */
-function mergeScans({ appRoot, workspaceRoot, appItems, workspaceItems, overrides }) {
+function* mergeScans({ appRoot, workspaceRoot, appItems, workspaceItems, overrides }) {
   const forks = isPlain(overrides.forks) ? overrides.forks : {};
   const removed = isPlain(overrides.removedBuiltins) ? overrides.removedBuiltins : {};
   const shipped = builtinsSync.readBuiltins(appRoot);
@@ -588,12 +601,17 @@ function mergeScans({ appRoot, workspaceRoot, appItems, workspaceItems, override
   for (const entry of appItems)
     merged.set(entry.id, { ...entry, shadows: null, status: "builtin" });
   for (const entry of workspaceItems) {
+    yield;
     const builtIn = merged.get(entry.id);
     const key = entry.id.toLowerCase();
     const shippedItem = shipped.ok ? shipped.byId.get(key) : null;
     // shadowHash never throws (a locked file reads as "not identical") and caches per item.
     if (builtIn && shippedItem) shadowed.push(entry.path);
-    if (builtIn && shippedItem && builtinsSync.shadowHash(entry.path) === shippedItem.sha256) {
+    if (
+      builtIn &&
+      shippedItem &&
+      (yield* builtinsSync.shadowHashSteps(entry.path)) === shippedItem.sha256
+    ) {
       merged.set(entry.id, {
         ...builtIn,
         shadows: null,
@@ -702,14 +720,15 @@ function invalidate() {
   index.generation += 1;
 }
 
-function shadowStampsOk(entry) {
+function* shadowStampsOk(entry) {
   for (const [file, hash] of entry.shadowHashes) {
-    if (builtinsSync.shadowHash(file) !== hash) return false;
+    if ((yield* builtinsSync.shadowHashSteps(file)) !== hash) return false;
+    yield;
   }
   return true;
 }
 
-function loadSnapshot(key, appRoot, workspaceRoot, fingerprint) {
+function* loadSnapshot(key, appRoot, workspaceRoot, fingerprint) {
   if (!index.cacheDir || index.snapshotTried.has(key)) return null;
   index.snapshotTried.add(key);
   const snap = idx.readSnapshot(index.cacheDir, { appRoot, workspaceRoot });
@@ -724,7 +743,7 @@ function loadSnapshot(key, appRoot, workspaceRoot, fingerprint) {
     final: null,
     fromSnapshot: true,
   };
-  if (!shadowStampsOk(entry)) return null;
+  if (!(yield* shadowStampsOk(entry))) return null;
   index.stats.snapshotLoads += 1;
   return entry;
 }
@@ -767,7 +786,7 @@ function flushSnapshot() {
   return wrote;
 }
 
-function build(key, appRoot, workspaceRoot, watched) {
+function* build(key, appRoot, workspaceRoot, watched) {
   // The fingerprint is taken BEFORE the scan: a change made while scanning shows as a mismatch
   // at the next validation instead of being baked in.
   const fingerprint = !watched || index.cacheDir ? fingerprintOf(appRoot, workspaceRoot) : null;
@@ -777,8 +796,8 @@ function build(key, appRoot, workspaceRoot, watched) {
     generation,
     fingerprint,
     treeSig: treeSigOf(appRoot, workspaceRoot),
-    app: scanRoot(appRoot, "app", roots),
-    workspace: scanRoot(workspaceRoot, "workspace", roots),
+    app: yield* scanRootSteps(appRoot, "app", roots),
+    workspace: yield* scanRootSteps(workspaceRoot, "workspace", roots),
     shadowHashes: new Map(),
     final: null,
     dirty: Boolean(index.cacheDir),
@@ -787,7 +806,7 @@ function build(key, appRoot, workspaceRoot, watched) {
   return entry;
 }
 
-function scansFor(appRoot, workspaceRoot) {
+function* scansSteps(appRoot, workspaceRoot) {
   const key = rootsKey(appRoot, workspaceRoot);
   const watched = isWatched(key);
   let entry = index.entries.get(key);
@@ -799,7 +818,10 @@ function scansFor(appRoot, workspaceRoot) {
       }
     } else if (entry.fingerprint) {
       index.stats.validations += 1;
-      if (entry.fingerprint === fingerprintOf(appRoot, workspaceRoot) && shadowStampsOk(entry)) {
+      if (
+        entry.fingerprint === fingerprintOf(appRoot, workspaceRoot) &&
+        (yield* shadowStampsOk(entry))
+      ) {
         index.stats.hits += 1;
         return entry;
       }
@@ -808,13 +830,15 @@ function scansFor(appRoot, workspaceRoot) {
   if (!entry) {
     // First call for these roots: the persisted snapshot, validated by stat, replaces the scan.
     const fingerprint = index.cacheDir ? fingerprintOf(appRoot, workspaceRoot) : null;
-    const loaded = fingerprint ? loadSnapshot(key, appRoot, workspaceRoot, fingerprint) : null;
+    const loaded = fingerprint
+      ? yield* loadSnapshot(key, appRoot, workspaceRoot, fingerprint)
+      : null;
     if (loaded) {
       index.entries.set(key, loaded);
       return loaded;
     }
   }
-  entry = build(key, appRoot, workspaceRoot, watched);
+  entry = yield* build(key, appRoot, workspaceRoot, watched);
   index.entries.delete(key);
   index.entries.set(key, entry);
   while (index.entries.size > MAX_ENTRIES) index.entries.delete(index.entries.keys().next().value);
@@ -822,6 +846,8 @@ function scansFor(appRoot, workspaceRoot) {
   if (index.cacheDir) scheduleSnapshot();
   return entry;
 }
+
+const scansFor = (appRoot, workspaceRoot) => drain(scansSteps(appRoot, workspaceRoot));
 
 /** What the merged view depends on besides the scans: the owner's record and the shipped manifest. */
 function stateToken(appRoot, workspaceRoot, state) {
@@ -834,18 +860,23 @@ function stateToken(appRoot, workspaceRoot, state) {
   return `f:${shipped}:${main !== "-" ? main : `b${idx.fileToken(`${file}.bak`)}`}`;
 }
 
-function finalFor(entry, appRoot, workspaceRoot, state) {
+function* finalSteps(entry, appRoot, workspaceRoot, state) {
   const token = stateToken(appRoot, workspaceRoot, state);
   if (entry.final && entry.final.token === token) return entry.final;
   const overrides = state || readOverrides(workspaceRoot);
-  const { merged, shadowed } = mergeScans({
+  const { merged, shadowed } = yield* mergeScans({
     appRoot,
     workspaceRoot,
     appItems: entry.app,
     workspaceItems: entry.workspace,
     overrides,
   });
-  entry.shadowHashes = new Map(shadowed.map((file) => [file, builtinsSync.shadowHash(file)]));
+  const shadowHashes = new Map();
+  for (const file of shadowed) {
+    shadowHashes.set(file, yield* builtinsSync.shadowHashSteps(file));
+    yield;
+  }
+  entry.shadowHashes = shadowHashes;
   const items = merged.map((item) =>
     overrides[item.id] === undefined ? item : { ...item, enabled: Boolean(overrides[item.id]) },
   );
@@ -874,6 +905,9 @@ function finalFor(entry, appRoot, workspaceRoot, state) {
   return entry.final;
 }
 
+const finalFor = (entry, appRoot, workspaceRoot, state) =>
+  drain(finalSteps(entry, appRoot, workspaceRoot, state));
+
 /**
  * Merged view of shipped + user-installed capabilities with persisted toggles. Served from the
  * index: `items` is one shared, frozen array, the object around it is a fresh copy per call.
@@ -881,6 +915,32 @@ function finalFor(entry, appRoot, workspaceRoot, state) {
 function list({ appRoot, workspaceRoot, state } = {}) {
   const entry = scansFor(appRoot || null, workspaceRoot || null);
   return { ...finalFor(entry, appRoot || null, workspaceRoot || null, state).result };
+}
+
+const inFlight = new Map();
+
+/**
+ * `list()` for the start path: the same answer, built in short slices (slice.cjs) so the main thread keeps answering
+ * its window while a large tree is scanned or hashed. It fills the same index, so the `list()` that follows is a
+ * cache hit. Calls for the same roots made while one is running share it (unless they carry their own `state`).
+ * `options.slicer` is a shared time budget; the default is a fresh one.
+ */
+function listAsync({ appRoot, workspaceRoot, state } = {}, options = {}) {
+  const app = appRoot || null;
+  const workspace = workspaceRoot || null;
+  const build = async () => {
+    const entry = await runSliced(scansSteps(app, workspace), options);
+    const final = await runSliced(finalSteps(entry, app, workspace, state), options);
+    return final.result;
+  };
+  if (state !== undefined) return build().then((result) => ({ ...result }));
+  const key = rootsKey(app, workspace);
+  let work = inFlight.get(key);
+  if (!work) {
+    work = build().finally(() => inFlight.delete(key));
+    inFlight.set(key, work);
+  }
+  return work.then((result) => ({ ...result }));
 }
 
 function currentFinal(roots) {
@@ -982,7 +1042,7 @@ function getRow(roots, id, kind) {
 function revalidate({ appRoot, workspaceRoot } = {}) {
   const key = rootsKey(appRoot || null, workspaceRoot || null);
   const before = index.entries.get(key);
-  const fresh = build(key, appRoot || null, workspaceRoot || null, isWatched(key));
+  const fresh = drain(build(key, appRoot || null, workspaceRoot || null, isWatched(key)));
   const same =
     Boolean(before) &&
     JSON.stringify(before.app.map((i) => [i.id, i.manifestHash, i.updatedAt])) ===
@@ -1774,6 +1834,7 @@ module.exports = {
   resetBuiltin,
   TREES,
   list,
+  listAsync,
   setEnabled,
   watch,
   scanRoot,

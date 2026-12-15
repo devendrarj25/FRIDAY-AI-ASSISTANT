@@ -344,3 +344,146 @@ describe("how the app uses it", () => {
     expect(mod.THRESHOLD_MS).toBe(150);
   });
 });
+
+describe("the self:index channel", () => {
+  it("is named as its own row when its synchronous part holds the loop, and leaves none when it answers at once", () => {
+    const c = clock();
+    const journal = mod.createStallJournal({ ...c });
+    const dir = temp();
+    journal.arm({ fallbackDir: dir, env: {} });
+    const selfMaintenance = require_("../../electron/self-maintenance.cjs") as {
+      init: (o: Record<string, unknown>) => unknown;
+      requestIndex: (o: { root: string }) => { building: boolean } | null;
+    };
+    selfMaintenance.init({
+      root: dir,
+      send: () => {},
+      log: () => {},
+      buildIndex: () => new Promise(() => {}),
+    });
+    // The handler answers in milliseconds with building:true: nothing is recorded.
+    expect(
+      journal.timeIpc("self:index", () => selfMaintenance.requestIndex({ root: dir })),
+    ).toEqual(expect.objectContaining({ building: true }));
+    expect(journal.summary().count).toBe(0);
+    // A handler that walks the tree before answering is the stall the journal exists to name.
+    journal.timeIpc("self:index", () => {
+      c.advance(7000);
+    });
+    expect(journal.summary()).toMatchObject({ count: 1, worstMs: 7000 });
+    expect(journal.summary().top).toMatchObject({ label: "self:index" });
+    journal.flushSync();
+    const rows = rowsOf(path.join(dir, mod.FILE_NAME));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      kind: "ipc",
+      ms: 7000,
+      phase: "self:index",
+      label: "self:index",
+    });
+    expect(JSON.stringify(rows[0])).not.toContain(dir);
+    selfMaintenance.init({ root: null, send: () => {}, log: () => {}, buildIndex: undefined });
+    journal.disarm();
+  });
+});
+
+describe("the boot timeline", () => {
+  type Start = {
+    at: string;
+    version: string;
+    tier: string;
+    spanMs: number;
+    milestones: Array<{ name: string; ms: number }>;
+    steps: Array<{ label: string; status: string; ms: number }>;
+    stalls: Array<{ kind: string; ms: number; phase: string; label?: string; where?: string }>;
+    cold: Record<string, boolean>;
+  };
+  const trace = require_("../../electron/startup-trace.cjs") as {
+    TIMELINE_FILE: string;
+    TIMELINE_MAX: number;
+    plain: (value: unknown, max?: number) => string;
+    buildRecord: (input: Record<string, unknown>) => Start;
+    readTimeline: (file: string) => Promise<Start[]>;
+    writeTimeline: (file: string, record: Start) => Promise<Start[] | null>;
+  };
+  const input = (n: number) => ({
+    startedAt: 1_700_000_000_000 + n,
+    version: "1.2.5.8",
+    tier: "T1",
+    milestones: [
+      { name: "app-ready", ms: 300 },
+      { name: "interactive", ms: 4200 + n },
+    ],
+    steps: [
+      { label: "Starting services", status: "ok", ms: 1500, detail: "C:\\Users\\me\\secret.txt" },
+    ],
+    stalls: [],
+    cold: { firstRun: n === 0 },
+  });
+
+  it("keeps the five longest stalls of a start, longest first, with file names and no path", () => {
+    const c = clock();
+    const journal = mod.createStallJournal({ ...c });
+    journal.arm({ dir: temp(), env: {} });
+    for (const ms of [200, 900, 150, 400, 700, 300, 1200]) {
+      journal.record({
+        kind: "sync-fs",
+        ms,
+        label: "readFileSync:main.cjs",
+        where: "electron/main.cjs:42",
+      });
+    }
+    const worst = (journal as unknown as { worstRows: (n?: number) => Row[] }).worstRows();
+    expect(worst.map((row) => row.ms)).toEqual([1200, 900, 700, 400, 300]);
+    expect(JSON.stringify(worst)).not.toMatch(/[A-Za-z]:\\|\/home\/|\/Users\//);
+    journal.disarm();
+  });
+
+  it("stores the milestones, the step durations, five stalls and the cold flags, and cuts every path to a file name", () => {
+    const record = trace.buildRecord({
+      ...input(0),
+      stalls: Array.from({ length: 8 }, (_, i) => ({
+        kind: "sync-fs",
+        ms: 100 + i,
+        phase: "C:\\Users\\me\\AppData\\boot",
+        label: "readFileSync:a.json",
+        where: "/home/me/FRIDAY/electron/main.cjs:7",
+      })),
+      cold: { firstRun: true, "not a flag": true, empty: "yes" },
+    });
+    expect(record.spanMs).toBe(4200);
+    expect(record.steps).toEqual([{ label: "Starting services", status: "ok", ms: 1500 }]);
+    expect(record.stalls).toHaveLength(5);
+    expect(record.stalls[0]).toMatchObject({ phase: "boot", where: "main.cjs:7" });
+    expect(record.cold).toEqual({ firstRun: true });
+    expect(JSON.stringify(record)).not.toMatch(/Users|secret|\/home\//);
+    expect(trace.plain("electron/main.cjs:42")).toBe("electron/main.cjs:42");
+    expect(trace.plain("a\u0000b\nc")).toBe("a b c");
+  });
+
+  it("keeps the newest ten starts in <root>/logs/boot-timeline.json and survives a damaged file", async () => {
+    const file = path.join(temp(), "logs", trace.TIMELINE_FILE);
+    for (let n = 0; n < 13; n += 1) {
+      expect(await trace.writeTimeline(file, trace.buildRecord(input(n)))).not.toBeNull();
+    }
+    const starts = await trace.readTimeline(file);
+    expect(trace.TIMELINE_MAX).toBe(10);
+    expect(starts).toHaveLength(10);
+    expect(starts.map((row) => row.spanMs)).toEqual(
+      Array.from({ length: 10 }, (_, i) => 4200 + 3 + i),
+    );
+    expect(fs.existsSync(`${file}.tmp`)).toBe(false);
+    expect(fs.readFileSync(file, "utf8")).not.toContain(os.tmpdir());
+    fs.writeFileSync(file, "{ not json");
+    expect(await trace.readTimeline(file)).toEqual([]);
+    expect(await trace.writeTimeline(file, trace.buildRecord(input(1)))).toHaveLength(1);
+  });
+
+  it("never throws when the disk refuses", async () => {
+    const blocker = path.join(temp(), "file");
+    fs.writeFileSync(blocker, "x");
+    expect(
+      await trace.writeTimeline(path.join(blocker, "logs", "t.json"), trace.buildRecord(input(0))),
+    ).toBeNull();
+  });
+});

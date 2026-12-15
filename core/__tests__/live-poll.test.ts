@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { backoffMs, createPoller, type PollerEnv } from "../../src/lib/friday/live-poll";
+import {
+  backoffMs,
+  createPoller,
+  MAX_RUNS_PER_TICK,
+  STAGGER_CAP_MS,
+  STAGGER_STEP_MS,
+  type PollerEnv,
+} from "../../src/lib/friday/live-poll";
 
 function fakeEnv() {
   let t = 0;
@@ -132,5 +139,81 @@ describe("shared poller", () => {
     p.subscribe("k", () => void runs++, 60_000, undefined, false);
     await p.refresh("k");
     expect(runs).toBe(1);
+  });
+
+  it("staggers the first runs of jobs that subscribe in one burst", async () => {
+    const f = fakeEnv();
+    const p = createPoller(f.env);
+    const ran: string[] = [];
+    for (const key of ["a", "b", "c"]) p.subscribe(key, () => void ran.push(key), 60_000);
+    await f.advance(0);
+    expect(ran).toEqual(["a"]);
+    await f.advance(STAGGER_STEP_MS);
+    expect(ran).toEqual(["a", "b"]);
+    await f.advance(STAGGER_STEP_MS);
+    expect(ran).toEqual(["a", "b", "c"]);
+  });
+
+  it("caps the stagger, so a long burst has fully started a few seconds after it began", async () => {
+    const f = fakeEnv();
+    const p = createPoller(f.env);
+    let runs = 0;
+    for (let i = 0; i < 40; i++) p.subscribe(`k${i}`, () => void runs++, 60_000);
+    // Every first run is due by the cap; the two-per-tick limit then drains them 50 ms apart (20 ticks).
+    await f.advance(STAGGER_CAP_MS + 1500);
+    expect(runs).toBe(40);
+  });
+
+  it("runs the kernel status job at once and does not count it in the burst", async () => {
+    const f = fakeEnv();
+    const p = createPoller(f.env);
+    const ran: string[] = [];
+    p.subscribe("a", () => void ran.push("a"), 60_000);
+    p.subscribe("kernel.status", () => void ran.push("kernel"), 60_000);
+    p.subscribe("b", () => void ran.push("b"), 60_000);
+    await f.advance(0);
+    expect(ran).toEqual(["a", "kernel"]);
+    await f.advance(STAGGER_STEP_MS);
+    expect(ran).toEqual(["a", "kernel", "b"]);
+  });
+
+  it("starts a new burst after a quiet moment", async () => {
+    const f = fakeEnv();
+    const p = createPoller(f.env);
+    const ran: string[] = [];
+    p.subscribe("a", () => void ran.push("a"), 60_000);
+    p.subscribe("b", () => void ran.push("b"), 60_000);
+    await f.advance(5000);
+    p.subscribe("c", () => void ran.push("c"), 60_000);
+    await f.advance(0);
+    expect(ran.at(-1)).toBe("c");
+  });
+
+  it("starts at most two due jobs per tick and the rest a moment later", async () => {
+    const f = fakeEnv();
+    const p = createPoller(f.env);
+    let runs = 0;
+    for (let i = 0; i < 5; i++) p.subscribe(`k${i}`, () => void runs++, 1000, undefined, false);
+    await f.advance(1000);
+    expect(runs).toBe(MAX_RUNS_PER_TICK);
+    await f.advance(50);
+    expect(runs).toBe(4);
+    await f.advance(50);
+    expect(runs).toBe(5);
+  });
+
+  it("catches up on what went stale while hidden two jobs at a time", async () => {
+    const f = fakeEnv();
+    const p = createPoller(f.env);
+    let runs = 0;
+    for (let i = 0; i < 4; i++) p.subscribe(`k${i}`, () => void runs++, 1000, undefined, false);
+    f.setHidden(true);
+    await f.advance(10_000);
+    expect(runs).toBe(0);
+    f.setHidden(false);
+    await f.advance(0);
+    expect(runs).toBe(MAX_RUNS_PER_TICK);
+    await f.advance(50);
+    expect(runs).toBe(4);
   });
 });

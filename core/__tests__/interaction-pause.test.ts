@@ -69,6 +69,17 @@ describe("interaction pause", () => {
   it("is wired in the shell and styled in the sheet", () => {
     const read = (p: string) => readFileSync(resolve(process.cwd(), p), "utf8");
     expect(read("src/components/friday/AppShell.tsx")).toContain("installInteractionPause()");
-    expect(read("src/styles.css")).toContain("html.friday-busy *");
+    const css = read("src/styles.css");
+    // Only the looping elements hold still while typing: no selector reaches every element on the page.
+    expect(css).not.toMatch(/html\.friday-busy\s*(\*|,|\{)/);
+    for (const looping of [
+      "body::before",
+      ".orb-halo",
+      ".circuit-flow",
+      ".node-glow",
+      ".animate-spin",
+      ".animate-pulse",
+    ])
+      expect(css).toContain(`html.friday-busy ${looping}`);
   });
 });

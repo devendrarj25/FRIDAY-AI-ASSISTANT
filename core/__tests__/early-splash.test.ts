@@ -6,9 +6,11 @@
  */
 import { createRequire } from "node:module";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import vm from "node:vm";
+import { afterAll, describe, expect, it } from "vitest";
 import {
   ACTION_WINDOW_MS,
   BURST_LIMIT,
@@ -26,13 +28,21 @@ type Splash = {
   shown: boolean;
   shownAt: number;
   status: (t: string) => void;
+  stage: (event: { stage?: string | null; state?: string; detail?: string; ms?: number }) => void;
   close: () => void;
   fail: (cause: string) => void;
   whenPainted: (ms?: number) => Promise<unknown>;
 };
 const splash = require_("../../electron/early-splash.cjs") as {
   shouldShow: (o: { env?: Record<string, string>; argv?: string[]; loginArg?: string }) => boolean;
-  splashHtml: (status?: string) => string;
+  splashHtml: (status?: string, options?: { tier?: string }) => string;
+  splashSizeFor: (workArea: unknown) => {
+    width: number;
+    height: number;
+    x?: number;
+    y?: number;
+  };
+  placementFor: (screen: unknown, savedBounds: unknown) => { width: number; height: number };
   splashUrl: (html?: string) => string;
   splashScript: () => string;
   scriptHash: (script?: string) => string;
@@ -41,6 +51,15 @@ const splash = require_("../../electron/early-splash.cjs") as {
   MAX_LIFE_MS: number;
   SHOW_FAILSAFE_MS: number;
   FRAME_MS: number;
+  MAX_WIDTH: number;
+  MAX_HEIGHT: number;
+  WIDTH: number;
+  HEIGHT: number;
+  SAVED_BOUNDS_BUDGET_MS: number;
+  readSavedBounds: (userDataDir: string) => Promise<unknown>;
+};
+const bootPlan = require_("../../electron/boot-plan.cjs") as {
+  STAGES: Array<{ id: string; label: string; background?: boolean }>;
 };
 const assets = require_("../../electron/splash-assets.cjs") as {
   ORBITRON_700_LATIN_FRIDAY: string;
@@ -106,7 +125,7 @@ describe("the first window", () => {
   });
 
   /** A fake Electron window that records what the splash does with it. */
-  function fakeSplash(options: { finishLoad?: boolean } = {}) {
+  function fakeSplash(options: { finishLoad?: boolean; create?: Record<string, unknown> } = {}) {
     const made: Record<string, unknown>[] = [];
     const js: string[] = [];
     const events: string[] = [];
@@ -160,6 +179,7 @@ describe("the first window", () => {
         return { unref() {} };
       },
       clearTimer: () => undefined,
+      ...options.create,
     });
     return {
       handle,
@@ -277,6 +297,399 @@ describe("the first window", () => {
     const after = fake.js.length;
     fake.handle.fail("after close");
     expect(fake.js.length).toBe(after);
+  });
+
+  it("lists every stage of the boot plan, essential first and background after, one row each", () => {
+    const html = splash.splashHtml();
+    const ids = [...html.matchAll(/<li id="r-([a-z]+)" data-s="waiting">/g)].map((m) => m[1]);
+    const essential = bootPlan.STAGES.filter((stage) => !stage.background).map((stage) => stage.id);
+    const behind = bootPlan.STAGES.filter((stage) => stage.background).map((stage) => stage.id);
+    expect(ids).toEqual([...essential, ...behind]);
+    expect(ids).toHaveLength(bootPlan.STAGES.length);
+    expect(bootPlan.STAGES[0]?.id).toBe("program");
+    for (const stage of bootPlan.STAGES)
+      expect(html).toContain(`<span class="l">${stage.label}</span>`);
+    const split = html.indexOf('id="bg"');
+    for (const id of essential) expect(html.indexOf(`id="r-${id}"`)).toBeLessThan(split);
+    for (const id of behind) expect(html.indexOf(`id="r-${id}"`)).toBeGreaterThan(split);
+    expect(html).toContain(`<span id="bc">0 of ${behind.length}</span>`);
+    // Still one hashed inline script and no remote or eval source after the rows were added.
+    expect(html.match(/<script/g)).toHaveLength(1);
+    expect(html).not.toMatch(/https?:\/\//);
+  });
+
+  /** Runs the page script against a tiny fake document: every row of the plan, a clock and the note line. */
+  function livePage() {
+    type Node = {
+      textContent: string;
+      className: string;
+      attrs: Record<string, string>;
+      setAttribute: (k: string, v: string) => void;
+      getAttribute: (k: string) => string | undefined;
+      querySelector: (sel: string) => Node;
+    };
+    const node = (): Node => {
+      const children: Record<string, Node> = {};
+      const self: Node = {
+        textContent: "",
+        className: "",
+        attrs: {},
+        setAttribute(k, v) {
+          self.attrs[k] = v;
+        },
+        getAttribute: (k) => self.attrs[k],
+        querySelector: (sel) => (children[sel] ??= node()),
+      };
+      return self;
+    };
+    const byId: Record<string, Node> = { t: node(), n: node(), bc: node() };
+    for (const stage of bootPlan.STAGES) {
+      byId[`r-${stage.id}`] = node();
+      byId[`r-${stage.id}`]!.setAttribute("data-s", "waiting");
+    }
+    const background = bootPlan.STAGES.filter((stage) => stage.background).map(
+      (stage) => byId[`r-${stage.id}`]!,
+    );
+    let now = 1_000_000;
+    let tick: () => void = () => undefined;
+    const context = {
+      document: {
+        getElementById: (id: string) => byId[id],
+        querySelectorAll: () => background,
+      },
+      Date: { now: () => now },
+      setInterval: (fn: () => void) => {
+        tick = fn;
+        return 1;
+      },
+      window: {} as { __fs?: Record<string, (...a: unknown[]) => void> },
+    };
+    vm.runInNewContext(splash.splashScript(), context);
+    return {
+      fs: context.window.__fs as Record<string, (...a: unknown[]) => void>,
+      row: (id: string) => byId[`r-${id}`] as Node,
+      byId,
+      advance: (ms: number) => {
+        now += ms;
+        tick();
+      },
+    };
+  }
+
+  it("the page ticks every running stage's own clock and keeps the finished stage's time, with no help from the main process", () => {
+    const page = livePage();
+    page.fs["stage"]?.("services", "running", "Starting the local AI service", 0);
+    expect(page.row("services").getAttribute("data-s")).toBe("running");
+    expect(page.row("services").querySelector(".d").textContent).toBe(
+      "Starting the local AI service",
+    );
+    page.advance(3_200);
+    expect(page.row("services").querySelector(".c").textContent).toBe("3s");
+    expect(page.byId["t"]?.textContent).toBe("3s");
+    // A repeated running report does not restart the clock.
+    page.fs["stage"]?.("services", "running", "Waiting for the health check", 0);
+    page.advance(2_000);
+    expect(page.row("services").querySelector(".c").textContent).toBe("5s");
+    page.fs["stage"]?.("services", "ok", "", 5_300);
+    expect(page.row("services").getAttribute("data-s")).toBe("ok");
+    expect(page.row("services").querySelector(".c").textContent).toBe("5.3s");
+    page.advance(10_000);
+    expect(page.row("services").querySelector(".c").textContent).toBe("5.3s");
+    // A stage that was already running when the page loaded counts from its real start.
+    page.fs["stage"]?.("program", "running", "", 4_000);
+    expect(page.row("program").querySelector(".c").textContent).toBe("4s");
+    // A very short stage shows no time, and an unknown stage is ignored.
+    page.fs["stage"]?.("install", "ok", "", 40);
+    expect(page.row("install").querySelector(".c").textContent).toBe("");
+    expect(() => page.fs["stage"]?.("nothing", "ok", "", 1)).not.toThrow();
+  });
+
+  it("the page counts the background stages that have ended, and a stage report clears the 'still working' line", () => {
+    const page = livePage();
+    const behind = bootPlan.STAGES.filter((stage) => stage.background);
+    page.fs["stage"]?.("scan", "ok", "", 800);
+    page.fs["stage"]?.("providers", "skipped", "on demand", 0);
+    page.fs["stage"]?.("runtimes", "running", "", 0);
+    expect(page.byId["bc"]?.textContent).toBe(`2 of ${behind.length}`);
+    page.advance(4_600);
+    expect(page.byId["n"]?.textContent).toBe("Still working, one moment");
+    page.fs["stage"]?.("runtimes", "warn", "Python not found", 4_600);
+    page.advance(500);
+    expect(page.byId["n"]?.textContent).toBe("");
+    expect(page.row("runtimes").getAttribute("data-s")).toBe("warn");
+    expect(page.byId["bc"]?.textContent).toBe(`3 of ${behind.length}`);
+  });
+
+  it("styles a state by its own data attribute, hides the detail of a finished stage and has a reduced-motion rule for the spinner", () => {
+    const html = splash.splashHtml();
+    for (const state of ["waiting", "running", "ok", "warn", "missing", "skipped"]) {
+      expect(html, state).toContain(`li[data-s=${state}] .k`);
+    }
+    expect(html).toContain("li[data-s=ok] .d{display:none}");
+    expect(html).toMatch(
+      /prefers-reduced-motion:reduce\)\{[^@]*li\[data-s=running\] \.k\{animation:none\}/,
+    );
+    // The list is a real list with a name, and the bar keeps its accessible name.
+    expect(html).toContain('<section class="plan" aria-label="Start-up steps">');
+    expect(html).toContain('aria-label="FRIDAY start-up progress"');
+  });
+
+  it("a small PC (T0) gets no decorative animation; any other tier keeps the look", () => {
+    const lean = splash.splashHtml("Starting FRIDAY", { tier: "T0" });
+    expect(lean).toContain('<html lang="en" class="lean">');
+    expect(lean).toContain("html.lean .logo{animation:none}");
+    expect(lean).toContain("html.lean li[data-s=running] .k{animation:none");
+    for (const tier of ["T1", "T2", "T3", "", undefined]) {
+      const options = tier === undefined ? {} : { tier };
+      expect(splash.splashHtml("Starting FRIDAY", options)).toContain('<html lang="en">');
+    }
+    // The creeping bar is a one-shot, not an infinite loop; the only infinite animations are the logo and the spinner.
+    const infinite = [...lean.matchAll(/animation:([^;}]*infinite)/g)].map((m) => m[1]);
+    expect(infinite).toHaveLength(2);
+  });
+
+  it("is sized from the work area: 546x380 on a 1366x768 laptop, 640x480 at the least on a roomy screen, 960x640 at the most", () => {
+    const size = (width: number, height: number, x = 0, y = 0) =>
+      splash.splashSizeFor({ x, y, width, height });
+    // 1366x768 (work area without the taskbar): the small lower bound of 480x380 applies.
+    expect(size(1366, 728)).toMatchObject({ width: 546, height: 380 });
+    expect(size(1280, 680)).toMatchObject({ width: 512, height: 380 });
+    expect(size(1024, 728)).toMatchObject({ width: 480, height: 380 });
+    // 1600x900 and 1080p: 640x480 is the floor, then about 40 and 46 percent.
+    expect(size(1600, 860)).toMatchObject({ width: 640, height: 480 });
+    expect(size(1920, 1040)).toMatchObject({ width: 768, height: 480 });
+    expect(size(2560, 1400)).toMatchObject({ width: 960, height: 640 });
+    // 4K at 100 percent, and a 4K display at 200 percent (a 1920x1040 work area in device-independent pixels).
+    expect(size(3840, 2120)).toMatchObject({ width: 960, height: 640 });
+    // Never larger than the work area, and always inside it.
+    expect(size(400, 300)).toMatchObject({ width: 400, height: 300, x: 0, y: 0 });
+    const grid = [
+      [1366, 728],
+      [1440, 860],
+      [1536, 816],
+      [1600, 860],
+      [1920, 1040],
+      [2560, 1400],
+      [3440, 1400],
+      [3840, 2120],
+      [1280, 680],
+      [800, 560],
+    ] as const;
+    for (const [w, h] of grid) {
+      const got = size(w, h, -w, 30);
+      expect(got.width, `${w}x${h}`).toBeLessThanOrEqual(Math.min(splash.MAX_WIDTH, w));
+      expect(got.height, `${w}x${h}`).toBeLessThanOrEqual(Math.min(splash.MAX_HEIGHT, h));
+      expect(got.width, `${w}x${h}`).toBeGreaterThanOrEqual(splash.WIDTH);
+      expect(got.height, `${w}x${h}`).toBeGreaterThanOrEqual(splash.HEIGHT);
+      // Centred in the work area, wherever the display sits.
+      expect(got.x).toBe(Math.round(-w + (w - got.width) / 2));
+      expect(got.y).toBe(Math.round(30 + (h - got.height) / 2));
+    }
+    // No usable work area: the smallest size, no position (Electron centres it).
+    expect(splash.splashSizeFor(null)).toEqual({ width: 480, height: 380 });
+    expect(splash.splashSizeFor({ x: 0, y: 0, width: 0, height: 700 })).toEqual({
+      width: 480,
+      height: 380,
+    });
+  });
+
+  it("opens on the display that holds the saved window, else on the primary display, and never throws", async () => {
+    const left = { workArea: { x: 0, y: 0, width: 1366, height: 728 } };
+    const right = { workArea: { x: 1366, y: 0, width: 2560, height: 1400 } };
+    const asked: unknown[] = [];
+    const screen = {
+      getPrimaryDisplay: () => left,
+      getDisplayMatching: (rect: unknown) => {
+        asked.push(rect);
+        return right;
+      },
+    };
+    const saved = { x: 1500, y: 100, width: 1200, height: 800 };
+    expect(splash.placementFor(screen, saved)).toMatchObject({ width: 960, height: 640 });
+    expect(asked).toEqual([saved]);
+    expect(splash.placementFor(screen, null)).toMatchObject({ width: 546, height: 380 });
+    expect(splash.placementFor(null, saved)).toEqual({ width: 480, height: 380 });
+    expect(
+      splash.placementFor(
+        {
+          getPrimaryDisplay: () => {
+            throw new Error("no display yet");
+          },
+        },
+        null,
+      ),
+    ).toEqual({ width: 480, height: 380 });
+
+    const fake = fakeSplash({ create: { screen, savedBounds: saved } });
+    fake.ready();
+    await Promise.resolve();
+    expect(fake.made[0]).toMatchObject({ width: 960, height: 640, x: 1366 + 800, y: 380 });
+    expect(fake.made[0]).not.toHaveProperty("center");
+    const plain = fakeSplash();
+    plain.ready();
+    await Promise.resolve();
+    expect(plain.made[0]).toMatchObject({ width: 480, height: 380, center: true });
+  });
+
+  describe("resolves the display and the saved window by itself", () => {
+    const left = { workArea: { x: 0, y: 0, width: 1366, height: 728 } };
+    const right = { workArea: { x: 1366, y: 0, width: 2560, height: 1400 } };
+    const saved = { x: 1500, y: 100, width: 1200, height: 800 };
+    const fakeScreen = (asked: unknown[] = []) => ({
+      getPrimaryDisplay: () => left,
+      getDisplayMatching: (rect: unknown) => {
+        asked.push(rect);
+        return right;
+      },
+    });
+    const dirs: string[] = [];
+    const tempDir = () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-splash-"));
+      dirs.push(dir);
+      return dir;
+    };
+    afterAll(() => {
+      for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
+    });
+    /** Waits (in real time) for the asynchronous settings read to finish and the window to be made. */
+    const settle = async (fake: { made: unknown[] }) => {
+      for (let i = 0; i < 200 && fake.made.length === 0; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    };
+    const withUserData = (dir: string) => ({
+      create: {
+        screen: fakeScreen(),
+        app: {
+          getPath: (name: string) => (name === "userData" ? dir : ""),
+          whenReady: () => Promise.resolve(),
+        },
+      },
+    });
+
+    it("reads windowState from the settings file in the user data folder and opens on the display that holds it", async () => {
+      const dir = tempDir();
+      fs.writeFileSync(
+        path.join(dir, "friday-settings.json"),
+        JSON.stringify({ windowState: { ...saved, maximized: false }, other: 1 }),
+      );
+      const asked: unknown[] = [];
+      const fake = fakeSplash({
+        create: { ...withUserData(dir).create, screen: fakeScreen(asked) },
+      });
+      fake.ready();
+      await settle(fake);
+      expect(asked).toEqual([saved]);
+      expect(fake.made[0]).toMatchObject({ width: 960, height: 640, x: 1366 + 800, y: 380 });
+      expect(fake.made[0]).not.toHaveProperty("center");
+    });
+
+    it("lets the workspace copy of the settings override the user data pointer, as the main process does", async () => {
+      const dir = tempDir();
+      const workspace = tempDir();
+      fs.mkdirSync(path.join(workspace, "config"));
+      fs.writeFileSync(
+        path.join(dir, "friday-settings.json"),
+        JSON.stringify({
+          workspaceRoot: workspace,
+          windowState: { x: 0, y: 0, width: 800, height: 600 },
+        }),
+      );
+      fs.writeFileSync(
+        path.join(workspace, "config", "friday-settings.json"),
+        JSON.stringify({ windowState: saved }),
+      );
+      await expect(splash.readSavedBounds(dir)).resolves.toEqual(saved);
+      const asked: unknown[] = [];
+      const fake = fakeSplash({
+        create: { ...withUserData(dir).create, screen: fakeScreen(asked) },
+      });
+      fake.ready();
+      await settle(fake);
+      expect(asked).toEqual([saved]);
+    });
+
+    it("falls back to the primary display and never throws when the file is absent, broken or has no usable bounds", async () => {
+      const empty = tempDir();
+      const broken = tempDir();
+      fs.writeFileSync(path.join(broken, "friday-settings.json"), "{ not json");
+      const odd = tempDir();
+      fs.writeFileSync(
+        path.join(odd, "friday-settings.json"),
+        JSON.stringify({ windowState: { x: "a", y: 0, width: 0, height: 5 } }),
+      );
+      for (const dir of [empty, broken, odd, path.join(empty, "missing")]) {
+        await expect(splash.readSavedBounds(dir)).resolves.toBeNull();
+        const asked: unknown[] = [];
+        const fake = fakeSplash({
+          create: { ...withUserData(dir).create, screen: fakeScreen(asked) },
+        });
+        fake.ready();
+        await settle(fake);
+        expect(asked).toEqual([]);
+        expect(fake.made[0]).toMatchObject({ width: 546, height: 380 });
+      }
+      await expect(splash.readSavedBounds("")).resolves.toBeNull();
+    });
+
+    it("waits for the settings read for a few milliseconds at the most, then uses the fixed size", async () => {
+      const dir = tempDir();
+      fs.writeFileSync(
+        path.join(dir, "friday-settings.json"),
+        JSON.stringify({ windowState: saved }),
+      );
+      expect(splash.SAVED_BOUNDS_BUDGET_MS).toBeLessThanOrEqual(50);
+      const fake = fakeSplash(withUserData(dir));
+      fake.ready();
+      // The read is asynchronous: its budget timer is armed before the window exists.
+      await Promise.resolve();
+      const budget = fake.timers.find((t) => t.ms === splash.SAVED_BOUNDS_BUDGET_MS);
+      expect(budget).toBeDefined();
+      budget?.fn();
+      await settle(fake);
+      expect(fake.made).toHaveLength(1);
+    });
+
+    it("a window given as an option is used as it is, with no file read", async () => {
+      const asked: unknown[] = [];
+      const fake = fakeSplash({
+        create: { screen: fakeScreen(asked), savedBounds: saved },
+      });
+      fake.ready();
+      await Promise.resolve();
+      expect(asked).toEqual([saved]);
+      expect(fake.timers.some((t) => t.ms === splash.SAVED_BOUNDS_BUDGET_MS)).toBe(false);
+    });
+  });
+
+  it("a stage report reaches the page: the program is running from the start, and reports before the page loaded are replayed", async () => {
+    const fake = fakeSplash({ finishLoad: true });
+    // Reports that arrive while Electron is not ready yet (nothing to draw into).
+    fake.handle.stage({ stage: "install", state: "ok", detail: "", ms: 120 });
+    fake.handle.stage({
+      stage: "services",
+      state: "running",
+      detail: "Starting the local AI service",
+    });
+    fake.handle.stage({ stage: "nothing", state: "ok" });
+    fake.handle.stage({ stage: "scan", state: "exploded" });
+    fake.handle.stage({ stage: null, state: "ok" });
+    expect(fake.js).toHaveLength(0);
+    fake.ready();
+    await Promise.resolve();
+    const calls = fake.js.filter((code) => code.includes("window.__fs.stage("));
+    expect(calls).toHaveLength(3);
+    expect(calls[0]).toContain('window.__fs.stage("program","running","",');
+    expect(calls[1]).toContain('window.__fs.stage("install","ok","",120)');
+    expect(calls[2]).toContain('"services","running","Starting the local AI service"');
+    // A later report is sent at once, with the detail cut to fit a row.
+    fake.handle.stage({ stage: "program", state: "ok", detail: "x".repeat(200), ms: 1500 });
+    const last = fake.js[fake.js.length - 1] as string;
+    expect(last).toContain('window.__fs.stage("program","ok","' + "x".repeat(80) + '",1500)');
+    fake.handle.close();
+    const count = fake.js.length;
+    fake.handle.stage({ stage: "state", state: "running" });
+    expect(fake.js).toHaveLength(count);
   });
 
   it("only a step that cannot go on turns the splash line red, and the line clears when it passes", () => {

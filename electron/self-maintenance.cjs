@@ -12,7 +12,6 @@
 const fs = require("fs");
 const path = require("path");
 const { spawn } = require("child_process");
-const { Worker } = require("node:worker_threads");
 
 const impact = require("./impact.cjs");
 const sandbox = require("./sandbox.cjs");
@@ -25,7 +24,11 @@ const MAX_HISTORY = 60;
 
 let ctx = { root: null, send: () => {}, log: () => {}, health: async () => ({ ok: true }) };
 let index = null;
-let indexing = null;
+let indexing = null; // the build in progress (a promise), or null
+let indexingRoot = null;
+let detecting = null; // the offline-change diff in progress (a promise), or null
+let detectingRoot = null;
+let generation = 0; // bumped by init(), so a result that arrives after a new root was chosen is dropped
 let pending = new Map(); // id → assessment record
 let history = [];
 let queue = new Map(); // rel → change (debounced)
@@ -76,78 +79,111 @@ function record(entry) {
 
 /* ----------------------------------------------------------------- index -- */
 
-/** Build the index in a worker thread so the window never blocks. */
-function buildIndexAsync(root) {
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(path.join(__dirname, "scan-worker.cjs"), {
-      workerData: { root, job: "index" },
-    });
-    let settled = false;
-    const finish = (error, result) => {
-      if (settled) return;
-      settled = true;
-      if (error) reject(error);
-      else resolve(result);
-    };
-    worker.once("message", (message) =>
-      message?.ok
-        ? finish(null, message.result)
-        : finish(new Error(message?.error || "index failed")),
-    );
-    worker.once("error", (error) => finish(error));
-    worker.once("exit", (code) => {
-      if (code !== 0) finish(new Error(`Index worker stopped (${code})`));
-    });
-  });
+/**
+ * Build (or, with `reuse`, rebuild reusing the stored hashes and edges) the index in a worker thread so the
+ * window never blocks. `init({ buildIndex })` replaces the worker for tests.
+ */
+function buildIndexAsync(root, reuse) {
+  if (ctx.buildIndex) return Promise.resolve(ctx.buildIndex(root, { reuse }));
+  return archIndex.runScanJob({ root, job: "index", reuse });
 }
 
 /**
- * Load the stored index, or build a fresh one. On boot the stored index is
- * diffed against disk so changes made while FRIDAY was closed are detected.
+ * Load the stored index, or build a fresh one. A failed build clears `indexing`, so the next call tries again.
+ * Boot-time change detection is separate (detectOfflineChanges): it diffs the stored index against the disk.
  */
-async function ensureIndex({ root = ctx.root, rebuild = false } = {}) {
-  if (!root) return null;
-  if (index && index.root === root && !rebuild) return index;
-  if (indexing) return indexing;
-  indexing = (async () => {
-    const stored = rebuild ? null : archIndex.loadIndex(root);
-    const built = stored || (await buildIndexAsync(root));
-    index = built;
-    archIndex.saveIndex(index);
-    emit("self:index", summarizeIndex());
-    indexing = null;
-    return index;
+function ensureIndex({ root = ctx.root, rebuild = false } = {}) {
+  if (!root) return Promise.resolve(null);
+  if (index && index.root === root && !rebuild) return Promise.resolve(index);
+  if (indexing && indexingRoot === root) return indexing;
+  const run = (async () => {
+    const mine = generation;
+    try {
+      const stored = rebuild ? null : await archIndex.loadIndexAsync(root);
+      const built = stored || (await buildIndexAsync(root, true));
+      // The module was re-initialised for another root while this ran: its result is not this root's index.
+      if (mine !== generation) return built;
+      index = built;
+      emit("self:index", indexSummary(false));
+      await archIndex.saveIndex(index);
+      return index;
+    } finally {
+      if (indexing === run) {
+        indexing = null;
+        indexingRoot = null;
+      }
+    }
   })();
-  return indexing;
+  indexing = run;
+  indexingRoot = root;
+  return run;
 }
 
+/** The index summary the renderer reads, as a plain object. */
 function summarizeIndex() {
-  if (!index) return null;
-  const areas = {};
-  for (const info of Object.values(index.files)) areas[info.area] = (areas[info.area] || 0) + 1;
-  return {
-    at: index.at,
-    root: index.root,
-    totals: index.totals,
-    areas,
-    entryPoints: index.entryPoints,
-    broken: (index.broken || []).slice(0, 20),
-    externals: (index.externals || []).length,
-  };
+  return archIndex.summarizeIndex(index);
+}
+
+const EMPTY_SUMMARY = Object.freeze({
+  at: 0,
+  totals: Object.freeze({ files: 0, edges: 0, broken: 0 }),
+  areas: Object.freeze({}),
+  entryPoints: Object.freeze([]),
+  broken: Object.freeze([]),
+  externals: 0,
+  truncated: null,
+});
+
+/** The summary with `building` set: the shape every caller gets while there is nothing to show yet. */
+function indexSummary(building, root = ctx.root) {
+  return { ...(summarizeIndex() || { ...EMPTY_SUMMARY, root }), building };
 }
 
 /**
- * Compare every indexed file against disk. Used at boot to catch offline edits.
+ * The answer to "what is the index?" in milliseconds, never a wait. With an index it is the summary; without one it
+ * starts the build in the background and answers `building: true` with empty totals. `rebuild` starts a fresh build
+ * behind the current summary. The finished index is pushed on the "self:index" event.
  */
-async function detectOfflineChanges(root = ctx.root) {
-  const current = await ensureIndex({ root });
-  if (!current) return [];
-  const relatives = new Set(Object.keys(current.files));
-  // Newly added files are found by re-walking cheaply through the index build
-  // only when the folder count changed; otherwise the stored list is enough.
-  const { changes } = archIndex.updateIndex(current, [...relatives]);
-  if (changes.length) archIndex.saveIndex(current);
-  return changes;
+function requestIndex({ root = ctx.root, rebuild = false } = {}) {
+  if (!root) return null;
+  const have = index && index.root === root;
+  if (!have || rebuild) {
+    ensureIndex({ root, rebuild }).catch((error) =>
+      ctx.log?.(`self-maintenance index failed: ${error.message}`),
+    );
+  }
+  return have ? indexSummary(Boolean(indexing), root) : { ...EMPTY_SUMMARY, root, building: true };
+}
+
+/**
+ * Compare the stored index with the disk, so edits made while FRIDAY was closed are found. The work (one bounded walk,
+ * sizes and modified times, a hash only for what moved) runs in the scan worker; the changes come back as a list. The
+ * index in memory is then read again from the file the worker saved.
+ */
+function detectOfflineChanges(root = ctx.root) {
+  if (!root) return Promise.resolve([]);
+  if (detecting && detectingRoot === root) return detecting;
+  const run = (async () => {
+    try {
+      // A build in progress writes the same file: let it finish first.
+      if (indexing) await indexing.catch(() => null);
+      const result = await archIndex.runScanJob({ root, job: "index-diff" });
+      if (!index || index.root !== root || result.dirty) {
+        const fresh = await archIndex.loadIndexAsync(root);
+        if (fresh) index = fresh;
+      }
+      if (result.dirty) emit("self:index", indexSummary(false));
+      return result.changes;
+    } finally {
+      if (detecting === run) {
+        detecting = null;
+        detectingRoot = null;
+      }
+    }
+  })();
+  detecting = run;
+  detectingRoot = root;
+  return run;
 }
 
 /* ---------------------------------------------------------------- detect -- */
@@ -175,12 +211,17 @@ function noteChange(change) {
 async function assessBatch(batch) {
   const current = await ensureIndex({});
   if (!current) return null;
-  const { changes } = archIndex.updateIndex(
+  // A change that carries its area was already applied to the index by detectOfflineChanges; the others (the
+  // watcher's) are read from the disk now.
+  const applied = batch.filter((c) => c.area);
+  const fresh = batch.filter((c) => !c.area);
+  const { changes: read } = archIndex.updateIndex(
     current,
-    batch.map((c) => c.path),
+    fresh.map((c) => c.path),
   );
+  const changes = [...applied, ...read];
   if (!changes.length) return null;
-  archIndex.saveIndex(current);
+  if (read.length) await archIndex.saveIndex(current);
 
   const assessment = impact.assess({ index: current, changes, root: ctx.root });
   const entry = {
@@ -190,7 +231,7 @@ async function assessBatch(batch) {
   };
   pending.set(entry.id, entry);
   emit("self:impact", entry);
-  emit("self:index", summarizeIndex());
+  emit("self:index", indexSummary(false));
   record({
     id: entry.id,
     kind: "detect",
@@ -582,6 +623,11 @@ function init(options) {
   if (ctx.root) loadHistory(ctx.root);
   pending = new Map();
   index = null;
+  indexing = null;
+  indexingRoot = null;
+  detecting = null;
+  detectingRoot = null;
+  generation += 1;
   return snapshot();
 }
 
@@ -589,6 +635,7 @@ module.exports = {
   installSilently,
   init,
   ensureIndex,
+  requestIndex,
   detectOfflineChanges,
   noteChange,
   assessBatch,

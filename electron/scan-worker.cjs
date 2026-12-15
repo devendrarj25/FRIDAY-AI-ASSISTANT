@@ -1,7 +1,12 @@
 // Runs expensive discovery outside Electron's main/UI thread.
-// One worker file, four jobs, so the app never spawns a second scanner:
+// One worker file, one scanner for every job, so the app never spawns a second one:
 //   "scan"        → the workspace folder overview shown in the UI
-//   "index"       → the architecture index used by self-maintenance
+//   "index"       → the architecture index used by self-maintenance (a full build,
+//                   reusing the stored hashes and edges when `reuse` is set)
+//   "index-diff"  → the stored index against the disk at boot: one bounded walk, sizes and
+//                   modified times, a rebuild only when files came or went; saves the index and
+//                   answers with the change list, never the index itself
+//   "search-source" → a plain-text search of FRIDAY's own source (electron/source-access.cjs)
 //   "env-refresh" → the environment registry probes (many synchronous child
 //                   processes: npm, Python, pip). On the main thread they
 //                   froze the window into "Not Responding".
@@ -18,15 +23,38 @@ function runJob(data) {
     if (data.job === "env-refresh") return registry.refreshRegistry();
     return data.id ? registry.repairComponent(String(data.id)) : registry.repairAll();
   }
-  if (data.job === "index") return require("./architecture-index.cjs").buildIndex(data.root);
+  if (data.job === "index") {
+    const archive = require("./architecture-index.cjs");
+    const previous = data.reuse ? archive.loadIndex(data.root) : null;
+    return archive.buildIndex(data.root, { previous });
+  }
+  if (data.job === "index-diff") return diffStoredIndex(data.root);
+  if (data.job === "search-source") {
+    return require("./source-access.cjs").searchSourceSync(data.root, data.query, data.options);
+  }
   return require("./workspace.cjs").scanWorkspace(data.root);
 }
 
-try {
-  parentPort?.postMessage({ ok: true, result: runJob(workerData) });
-} catch (error) {
-  parentPort?.postMessage({
-    ok: false,
-    error: error instanceof Error ? error.message : String(error),
-  });
+/** Diff the stored index against the disk and save it when it moved. Resolves to { dirty, changes }. */
+async function diffStoredIndex(root) {
+  const archive = require("./architecture-index.cjs");
+  const stored = archive.loadIndex(root);
+  if (!stored) {
+    await archive.saveIndex(archive.buildIndex(root));
+    return { dirty: true, changes: [] };
+  }
+  const { index, changes, dirty } = archive.diffIndex(stored, root);
+  if (dirty) await archive.saveIndex(index);
+  return { dirty, changes };
 }
+
+Promise.resolve()
+  .then(() => runJob(workerData))
+  .then(
+    (result) => parentPort?.postMessage({ ok: true, result }),
+    (error) =>
+      parentPort?.postMessage({
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      }),
+  );

@@ -130,6 +130,40 @@ function evaluateReadiness(report) {
 }
 
 /**
+ * What the two early stages report about the FRIDAY folder, read from the disk alone (no kernel needed): "Detecting
+ * workspace" (the folder is there) and "Loading persistent state" (its config, memory and database folders are there).
+ */
+function describeWorkspace(workspaceRoot) {
+  const exists = Boolean(workspaceRoot && fs.existsSync(workspaceRoot));
+  const persisted = {
+    settings: exists && fs.existsSync(path.join(workspaceRoot, "config")),
+    memory: exists && fs.existsSync(path.join(workspaceRoot, "memory")),
+    database: exists && fs.existsSync(path.join(workspaceRoot, "database")),
+  };
+  const loaded = Object.entries(persisted)
+    .filter(([, present]) => present)
+    .map(([key]) => key);
+  return {
+    exists,
+    persisted,
+    workspace: {
+      status: exists ? "ok" : "missing",
+      detail: exists ? workspaceRoot : "No workspace configured",
+    },
+    state: {
+      status: loaded.length === 3 ? "ok" : exists ? "warn" : "missing",
+      detail: loaded.length ? loaded.join(", ") : "nothing to restore yet",
+    },
+  };
+}
+
+/** Reports the two early stages through `boot` (the host may do it before the kernel starts: `ctx.workspaceReported`). */
+function reportWorkspace(boot, described) {
+  boot("Detecting workspace", described.workspace.status, described.workspace.detail);
+  boot("Loading persistent state", described.state.status, described.state.detail);
+}
+
+/**
  * Run the whole flow once, in two parts. The essential part is what FRIDAY needs to be used: the FRIDAY folder, its saved
  * state and a kernel that answers. As soon as it is verified the flow reports "FRIDAY ready" (the boot screen leaves) and
  * hands the report to `ctx.onEssential`. The background part then carries on without holding anything: the capability
@@ -144,29 +178,13 @@ async function runStartupFlow(ctx) {
   const log = ctx.log || (() => {});
   const started = Date.now();
   const workspaceRoot = ctx.workspaceRoot || null;
-  const workspaceExists = Boolean(workspaceRoot && fs.existsSync(workspaceRoot));
+  const described = describeWorkspace(workspaceRoot);
+  const workspaceExists = described.exists;
 
-  // ---- 0. the workspace (an essential stage: it is known now, not after a deferred scan) --------------------------
-  boot(
-    "Detecting workspace",
-    workspaceExists ? "ok" : "missing",
-    workspaceExists ? workspaceRoot : "No workspace configured",
-  );
-
-  // ---- 1. persistent state ------------------------------------------------
-  const persisted = {
-    settings: workspaceExists && fs.existsSync(path.join(workspaceRoot, "config")),
-    memory: workspaceExists && fs.existsSync(path.join(workspaceRoot, "memory")),
-    database: workspaceExists && fs.existsSync(path.join(workspaceRoot, "database")),
-  };
-  const loaded = Object.entries(persisted)
-    .filter(([, present]) => present)
-    .map(([key]) => key);
-  boot(
-    "Loading persistent state",
-    loaded.length === 3 ? "ok" : workspaceExists ? "warn" : "missing",
-    loaded.length ? loaded.join(", ") : "nothing to restore yet",
-  );
+  // ---- 0. the workspace and 1. persistent state (essential stages: known now, not after a deferred scan) -----------
+  // A host that already reported them before the kernel started (`workspaceReported`) is not told twice.
+  const persisted = described.persisted;
+  if (!ctx.workspaceReported) reportWorkspace(boot, described);
 
   // ---- 2. verify the kernel really answers --------------------------------
   let kernelAlive = false;
@@ -336,5 +354,7 @@ module.exports = {
   readServiceConfig,
   ensureService,
   evaluateReadiness,
+  describeWorkspace,
+  reportWorkspace,
   runStartupFlow,
 };

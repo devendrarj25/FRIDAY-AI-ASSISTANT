@@ -211,6 +211,166 @@ describe("the kernel follower", () => {
   });
 });
 
+describe("the kernel start sub-steps", () => {
+  it("names the four steps in order, with the seconds of the running one", () => {
+    const c = clock();
+    const steps = wait.createKernelStartSteps({ now: c.now });
+    expect(steps.snapshot().map((row: { state: string }) => row.state)).toEqual([
+      "waiting",
+      "waiting",
+      "waiting",
+      "waiting",
+    ]);
+    expect(steps.detail()).toBe("");
+    steps.begin();
+    expect(steps.detail()).toBe("Locating Python");
+    c.advance(1200);
+    expect(steps.detail()).toBe("Locating Python 1 s");
+    steps.spawned();
+    expect(steps.detail()).toBe("Importing the AI service");
+    c.advance(12_400);
+    expect(steps.detail()).toBe("Importing the AI service 12 s");
+    steps.output("[data] database: x\n");
+    expect(steps.detail()).toBe("Waiting for /health");
+    c.advance(3000);
+    expect(steps.detail()).toBe("Waiting for /health 3 s");
+    expect(wait.KERNEL_START_STEPS.map((s: { label: string }) => s.label)).toEqual([
+      "Locating Python",
+      "Python started",
+      "Importing the AI service",
+      "Waiting for /health",
+    ]);
+    steps.finish();
+    const rows = steps.snapshot();
+    expect(rows.map((row: { state: string }) => row.state)).toEqual([
+      "done",
+      "done",
+      "done",
+      "done",
+    ]);
+    expect(rows.map((row: { ms: number }) => row.ms)).toEqual([1200, 0, 12_400, 3000]);
+    expect(steps.detail()).toBe("");
+  });
+
+  it("stays on the imports until the kernel's own text shows they are over", () => {
+    const c = clock();
+    const steps = wait.createKernelStartSteps({ now: c.now });
+    steps.begin();
+    steps.spawned();
+    steps.output("Traceback noise without a marker\n");
+    steps.output("");
+    expect(steps.detail()).toBe("Importing the AI service");
+    steps.output("INFO:     Started server process [42]\n");
+    expect(steps.detail()).toBe("Waiting for /health");
+    // Later text never moves a step back, and a repeated begin or spawned keeps the first moment.
+    steps.output("[data] vectors: y\n");
+    steps.begin();
+    steps.spawned();
+    expect(steps.detail()).toBe("Waiting for /health");
+  });
+
+  it("closes the imports at /health even when no marker line was seen", () => {
+    const c = clock();
+    const steps = wait.createKernelStartSteps({ now: c.now });
+    steps.begin();
+    steps.spawned();
+    c.advance(5000);
+    steps.finish();
+    const rows = steps.snapshot();
+    expect(rows.map((row: { state: string }) => row.state)).toEqual([
+      "done",
+      "done",
+      "done",
+      "done",
+    ]);
+    expect(rows[2].ms).toBe(5000);
+  });
+
+  it("recognises the kernel text that follows its imports, and nothing else", () => {
+    expect(bind.kernelImportsFinished("[data] database: C:/F/database/friday.sqlite3\n")).toBe(
+      true,
+    );
+    expect(bind.kernelImportsFinished("INFO:     Waiting for application startup.\n")).toBe(true);
+    expect(bind.kernelImportsFinished("INFO:     Uvicorn running on http://127.0.0.1:8765\n")).toBe(
+      true,
+    );
+    expect(bind.kernelImportsFinished("[launcher] spawned pid 12\n")).toBe(false);
+    expect(bind.kernelImportsFinished("see [data] in the middle of a line")).toBe(false);
+    expect(bind.kernelImportsFinished("")).toBe(false);
+    expect(bind.kernelImportsFinished(undefined)).toBe(false);
+  });
+
+  it("the follower hands the live line and the rows to every status and to ready", async () => {
+    const c = clock();
+    const steps = wait.createKernelStartSteps({ now: c.now });
+    steps.begin();
+    steps.spawned();
+    const details: string[] = [];
+    let readySteps: Array<{ state: string }> = [];
+    const follower = wait.createKernelFollower({
+      probe: async () => c.now() >= 6000,
+      isCurrent: () => true,
+      now: c.now,
+      sleep: async (ms: number) => {
+        c.advance(ms);
+        if (readySteps.length) throw new Error("stop");
+        if (c.now() >= 3000) steps.output("[data] database: x\n");
+      },
+      steps,
+      onStatus: ({ detail, steps: rows }: { detail: string; steps: unknown[] }) => {
+        details.push(detail);
+        expect(rows).toHaveLength(4);
+      },
+      onReady: ({ steps: rows }: { steps: Array<{ state: string }> }) => {
+        readySteps = rows;
+      },
+    });
+    await follower.run().catch(() => undefined);
+    expect(details[0]).toBe("Importing the AI service");
+    expect(details.some((d) => d.startsWith("Waiting for /health"))).toBe(true);
+    expect(readySteps.every((row) => row.state === "done")).toBe(true);
+  });
+
+  it("a follower without steps reports an empty line, and a throwing steps object never ends it", async () => {
+    const c = clock();
+    const plain: string[] = [];
+    const follower = wait.createKernelFollower({
+      probe: async () => c.now() >= 1000,
+      isCurrent: () => true,
+      now: c.now,
+      sleep: async (ms: number) => {
+        c.advance(ms);
+        if (c.now() >= 5000) throw new Error("stop");
+      },
+      onStatus: ({ detail }: { detail: string }) => plain.push(detail),
+    });
+    await follower.run().catch(() => undefined);
+    expect(plain.every((d) => d === "")).toBe(true);
+
+    let ready = 0;
+    const broken = wait.createKernelFollower({
+      probe: async () => true,
+      isCurrent: () => true,
+      now: c.now,
+      sleep: async () => {
+        throw new Error("stop");
+      },
+      steps: {
+        finish() {
+          throw new Error("steps gone");
+        },
+        snapshot: () => [],
+        detail: () => "",
+      },
+      onReady: () => {
+        ready += 1;
+      },
+    });
+    await broken.run().catch(() => undefined);
+    expect(ready).toBe(1);
+  });
+});
+
 describe("the kernel output buffer", () => {
   it("turns hundreds of chunks into one asynchronous write and one flush", async () => {
     const writes: string[] = [];
@@ -308,7 +468,9 @@ describe("the desktop wiring", () => {
   });
 
   it("starts the follower for every spawn and restarts a hung kernel once, then says why", () => {
-    expect(main).toContain("followKernel(thisKernel, kernelStartPromise, root, kernelOut);");
+    expect(main).toContain(
+      "followKernel(thisKernel, kernelStartPromise, root, kernelOut, kernelSteps);",
+    );
     const body = main.slice(main.indexOf("function followKernel("));
     expect(body).toContain("kernelWait.createKernelFollower");
     expect(body).toContain("kernelWait.startBudgetMs(scheduler.tier())");
@@ -317,6 +479,37 @@ describe("the desktop wiring", () => {
     expect(body).toContain('send("kernel:starting"');
     expect(body).toContain('phase: "failed"');
     expect(read("electron/preload.cjs")).toContain('onKernelStarting: on("kernel:starting")');
+  });
+
+  it("feeds the start sub-steps from the launcher, the kernel's own text and the follower", () => {
+    const start = main.slice(main.indexOf("async function startKernelNow("));
+    const begin = start.indexOf("kernelSteps.begin();");
+    // One steps object per start: it begins before the slow waits and the interpreter lookup, and the spawn moves it on.
+    expect(start).toContain("const kernelSteps = kernelWait.createKernelStartSteps();");
+    expect(start).toContain("kernelStartSteps = kernelSteps;");
+    expect(begin).toBeGreaterThan(0);
+    expect(begin).toBeLessThan(start.indexOf("const staleRecovery = recoverStaleOwned();"));
+    expect(begin).toBeLessThan(start.indexOf("await resolvePython("));
+    const spawned = start.indexOf("kernelSteps.spawned();");
+    expect(spawned).toBeGreaterThan(start.indexOf("[launcher] spawned pid"));
+    expect(spawned).toBeLessThan(start.indexOf("} catch (error) {", spawned));
+    // The buffer hands every non-launcher group over, so the launcher's own lines never end the imports.
+    const flush = start.slice(start.indexOf("onFlush(groups) {"));
+    expect(flush.indexOf('if (level === "launcher") continue;')).toBeLessThan(
+      flush.indexOf("kernelSteps.output(text);"),
+    );
+    expect(flush.indexOf("kernelSteps.output(text);")).toBeLessThan(
+      flush.indexOf('send("kernel:log"'),
+    );
+    const follow = main.slice(main.indexOf("function followKernel("));
+    expect(follow).toContain("steps: kernelSteps,");
+    expect(follow).toContain('if (detail) bootDetail("Starting services", detail);');
+    expect(follow).toContain('detail: state === "starting" || state === "slow"');
+    // /health closes every step, whichever of the follower and the wait sees the answer first.
+    const ok = main.indexOf('boot("Starting services", "ok", `AI service answered on');
+    expect(ok).toBeGreaterThan(0);
+    expect(main.slice(ok, ok + 400)).toContain("kernelStartSteps?.finish();");
+    expect(main.slice(ok, ok + 400)).toContain("scheduler.markKernelHealthy();");
   });
 
   it("the Doctor row reads the follower's state without changing its statuses", () => {

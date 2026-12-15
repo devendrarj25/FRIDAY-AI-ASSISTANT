@@ -35,9 +35,18 @@ function planRecovery(row) {
   return { recover: false, owner: "lifecycle", action: "report" };
 }
 
+/** The reloads the freeze guard may make while FRIDAY is still starting (after the interface mounted, before it is ready). */
+const BOOT_RELOADS = 1;
+
 /**
  * Renderer freeze. Long IPC work waits. Otherwise the lifecycle owner
  * reloads the page after a grace period. No process is killed.
+ *
+ * While FRIDAY starts (`ready === false`) the guard is gentler, because a page that is still loading its code and
+ * building its first screen is busy, not frozen: nothing is reloaded before the interface reports it is mounted
+ * (`mounted === false`; a load that stalls or fails is the interface recovery's job), and after that one reload at
+ * most (`bootReloads` counts the ones made), which is told to the owner without a dialog (`modal: false`). A caller
+ * that passes neither field, and every call after "FRIDAY ready", gets the behaviour of a running FRIDAY.
  */
 function planFreezeRecovery(input = {}) {
   if (input.responsive === true) {
@@ -47,6 +56,16 @@ function planFreezeRecovery(input = {}) {
       action: "none",
       killsProcesses: false,
       reason: "responsive",
+    };
+  }
+  const booting = input.ready === false;
+  if (booting && input.mounted === false) {
+    return {
+      recover: false,
+      owner: "lifecycle",
+      action: "unarmed",
+      killsProcesses: false,
+      reason: "the interface has not reported it is mounted yet",
     };
   }
   if (input.longWork) {
@@ -68,13 +87,44 @@ function planFreezeRecovery(input = {}) {
       reason: "grace period",
     };
   }
+  if (booting && (Number(input.bootReloads) || 0) >= BOOT_RELOADS) {
+    return {
+      recover: false,
+      owner: "lifecycle",
+      action: "limit",
+      killsProcesses: false,
+      reason: "the one reload allowed while starting was already made",
+    };
+  }
   return {
     recover: true,
     owner: "lifecycle",
     action: "reload-renderer",
     killsProcesses: false,
     reason: "reload the renderer",
+    modal: !booting,
   };
+}
+
+/** Reloads made while FRIDAY was starting; the guard allows BOOT_RELOADS of them (reset by `stop`). */
+let bootReloads = 0;
+
+/** The plan for one look at a frozen window, with the start-up facts the host reports (`mounted`, `ready`). */
+function freezePlan(hooks, input) {
+  const booting = typeof hooks.ready === "function" && !hooks.ready();
+  const plan = planFreezeRecovery({
+    ...input,
+    longWork: typeof hooks.longWork === "function" ? Boolean(hooks.longWork()) : false,
+    ...(booting
+      ? {
+          ready: false,
+          mounted: typeof hooks.mounted === "function" ? Boolean(hooks.mounted()) : true,
+          bootReloads,
+        }
+      : {}),
+  });
+  if (plan.recover && plan.modal === false) bootReloads += 1;
+  return plan;
 }
 
 function createLoopMonitor(options = {}) {
@@ -124,12 +174,10 @@ function watchWindow(win, hooks = {}) {
   let responsive = true;
   const tick = () => {
     timer = null;
-    const plan = planFreezeRecovery({
-      responsive,
-      elapsedMs: now() - since,
-      longWork: typeof hooks.longWork === "function" ? Boolean(hooks.longWork()) : false,
-    });
-    if (!responsive && (plan.action === "wait" || plan.action === "grace")) {
+    const plan = freezePlan(hooks, { responsive, elapsedMs: now() - since });
+    // Not recovering yet (grace, long work, not mounted, the start-up reload used): look again, so a window that is
+    // still stuck is recovered the moment the plan allows it.
+    if (!responsive && !plan.recover) {
       timer = setTimer(tick, FREEZE_GRACE_MS);
       return;
     }
@@ -188,17 +236,24 @@ function start(hooks = {}) {
       return;
     }
     if (!freezeSince) freezeSince = now();
-    note({ kind: "heartbeat", detail: "renderer heartbeat missed" });
-    const plan = planFreezeRecovery({
-      responsive: false,
-      elapsedMs: now() - freezeSince,
-      longWork: typeof hooks.longWork === "function" ? Boolean(hooks.longWork()) : false,
+    const plan = freezePlan(hooks, { responsive: false, elapsedMs: now() - freezeSince });
+    note({
+      kind: "heartbeat",
+      detail:
+        plan.action === "unarmed"
+          ? "renderer heartbeat missed while the interface is still starting"
+          : "renderer heartbeat missed",
     });
     if (plan.recover && typeof hooks.recover === "function") {
       hooks.recover(plan);
       if (heart) heart.beat(now());
       freezeSince = 0;
     } else if (plan.action === "wait") freezeSince = now();
+    else if (plan.action === "unarmed") {
+      // A page that is still starting is not counted as frozen: the count of missed beats begins when it is mounted.
+      if (heart) heart.beat(now());
+      freezeSince = 0;
+    }
   }, 5000);
   if (heartTimer && typeof heartTimer.unref === "function") heartTimer.unref();
 }
@@ -215,6 +270,7 @@ function stop() {
   heartTimer = null;
   heart = null;
   freezeSince = 0;
+  bootReloads = 0;
 }
 
 /** A stall older than this has recovered; it is history, not a standing warning. */
@@ -259,6 +315,7 @@ function doctorCheck(nowMs = Date.now()) {
 }
 
 module.exports = {
+  BOOT_RELOADS,
   FREEZE_GRACE_MS,
   LOOP_STALL_MS,
   HEARTBEAT_MISS_MS,

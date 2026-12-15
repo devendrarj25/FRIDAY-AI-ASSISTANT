@@ -183,7 +183,11 @@ describe("Part B closeout — one continuous routing + safety session", () => {
     const shell = read("src/lib/friday/shell-services.ts");
     // A burst of notifications is published once, so the stores subscribe through the coalescing wrapper.
     expect(shell).toContain("usageRegistry.subscribe(schedulePublish)");
-    expect(shell).toContain("assistantMode.subscribe(schedulePublish)");
+    // The voice store ticks on every level change, so its subscription is filtered on the voice key first.
+    expect(shell).toContain("assistantMode.subscribe(() => {");
+    expect(shell).toContain("if (next === voiceKey) return;");
+    expect(shell).toContain("function companionVoiceKey(");
+    expect(shell).not.toContain("assistantMode.subscribe(schedulePublish)");
     expect(shell).toContain("publishTimer ??= setTimeout(() => {");
     expect(read("electron/main.cjs")).toContain("void pushBillingToKernel()");
 

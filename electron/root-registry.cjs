@@ -17,8 +17,9 @@
 
 const crypto = require("node:crypto");
 const fs = require("node:fs");
-const { writeJsonSafe } = require("./safe-write.cjs");
+const { writeJsonSafe, writeJsonSafeAsync } = require("./safe-write.cjs");
 const path = require("node:path");
+const { drain, runSliced } = require("./slice.cjs");
 
 /** Root-level descriptors this module owns. */
 const DESCRIPTOR_FILES = [
@@ -48,9 +49,51 @@ function writeJson(file, value) {
   }
 }
 
+async function writeJsonAsync(file, value) {
+  try {
+    await writeJsonSafeAsync(file, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function writeIfAbsent(file, value) {
   if (fs.existsSync(file)) return false;
   return writeJson(file, value);
+}
+
+/** What a new root is given: the two JSON descriptors and the changelog text. One plan for both callers. */
+function descriptorPlan(root, options) {
+  const version = String(options.version || "0.0.0");
+  const now = new Date().toISOString();
+  return {
+    json: [
+      [
+        "root.json",
+        {
+          kind: "friday-root",
+          schemaVersion: 1,
+          root,
+          createdAt: now,
+          createdByVersion: version,
+        },
+      ],
+      [
+        "permissions.json",
+        {
+          schemaVersion: 1,
+          paidModels: false,
+          autoApproveExec: false,
+          allowShell: false,
+          allowNetwork: true,
+          allowScreenCapture: false,
+          allowRemoteControl: false,
+        },
+      ],
+    ],
+    changelog: `# FRIDAY workspace changelog\n\nEvery applied update is appended here by the updater.\n\n## ${version}\n- Workspace initialised on ${now}.\n`,
+  };
 }
 
 /**
@@ -61,46 +104,45 @@ function writeIfAbsent(file, value) {
 function ensureRootDescriptors(root, options = {}) {
   if (!root) return { created: [] };
   const created = [];
-  const version = String(options.version || "0.0.0");
-  const now = new Date().toISOString();
-
-  if (
-    writeIfAbsent(path.join(root, "root.json"), {
-      kind: "friday-root",
-      schemaVersion: 1,
-      root,
-      createdAt: now,
-      createdByVersion: version,
-    })
-  )
-    created.push("root.json");
-
-  if (
-    writeIfAbsent(path.join(root, "permissions.json"), {
-      schemaVersion: 1,
-      paidModels: false,
-      autoApproveExec: false,
-      allowShell: false,
-      allowNetwork: true,
-      allowScreenCapture: false,
-      allowRemoteControl: false,
-    })
-  )
-    created.push("permissions.json");
-
+  const plan = descriptorPlan(root, options);
+  for (const [name, value] of plan.json)
+    if (writeIfAbsent(path.join(root, name), value)) created.push(name);
   const changelog = path.join(root, "CHANGELOG.md");
   if (!fs.existsSync(changelog)) {
     try {
-      fs.writeFileSync(
-        changelog,
-        `# FRIDAY workspace changelog\n\nEvery applied update is appended here by the updater.\n\n## ${version}\n- Workspace initialised on ${now}.\n`,
-      );
+      fs.writeFileSync(changelog, plan.changelog);
       created.push("CHANGELOG.md");
     } catch {
       /* read-only root is reported by the integrity pass */
     }
   }
+  return { created };
+}
 
+const exists = (file) =>
+  fs.promises.access(file).then(
+    () => true,
+    () => false,
+  );
+
+/** `ensureRootDescriptors` without blocking the thread: the same files, the same rules. */
+async function ensureRootDescriptorsAsync(root, options = {}) {
+  if (!root) return { created: [] };
+  const created = [];
+  const plan = descriptorPlan(root, options);
+  for (const [name, value] of plan.json) {
+    const file = path.join(root, name);
+    if (!(await exists(file)) && (await writeJsonAsync(file, value))) created.push(name);
+  }
+  const changelog = path.join(root, "CHANGELOG.md");
+  if (!(await exists(changelog))) {
+    try {
+      await fs.promises.writeFile(changelog, plan.changelog);
+      created.push("CHANGELOG.md");
+    } catch {
+      /* read-only root is reported by the integrity pass */
+    }
+  }
   return { created };
 }
 
@@ -151,13 +193,13 @@ function validateComponent(item) {
   };
 }
 
-/**
- * Rebuild <root>/registry.json from a live capability scan. Callers pass the
- * result of capabilities.list() so there is exactly one discovery engine.
- */
-function rebuildRegistry(root, scan = {}, options = {}) {
+function* registrySteps(root, scan, options) {
   const items = Array.isArray(scan.items) ? scan.items : [];
-  const components = items.map(validateComponent);
+  const components = [];
+  for (const item of items) {
+    components.push(validateComponent(item));
+    yield;
+  }
   const counts = {};
   for (const record of components) {
     const bucket = (counts[record.tree] = counts[record.tree] || {
@@ -183,7 +225,26 @@ function rebuildRegistry(root, scan = {}, options = {}) {
     counts,
     components,
   };
+  return registry;
+}
+
+/**
+ * Rebuild <root>/registry.json from a live capability scan. Callers pass the
+ * result of capabilities.list() so there is exactly one discovery engine.
+ */
+function rebuildRegistry(root, scan = {}, options = {}) {
+  const registry = drain(registrySteps(root, scan, options));
   if (root) writeJson(path.join(root, "registry.json"), registry);
+  return registry;
+}
+
+/**
+ * `rebuildRegistry` for the start path: the components are validated in short slices (one manifest read and a few
+ * stats each, thousands of them on a large root) and registry.json is written without blocking the thread.
+ */
+async function rebuildRegistryAsync(root, scan = {}, options = {}) {
+  const registry = await runSliced(registrySteps(root, scan, options), options);
+  if (root) await writeJsonAsync(path.join(root, "registry.json"), registry);
   return registry;
 }
 
@@ -194,6 +255,30 @@ const sha256 = (file) => {
     return null;
   }
 };
+
+/** The same digest, streamed in small chunks: a large registry.json never holds the thread for its whole hash. */
+const sha256Async = (file) =>
+  new Promise((resolve) => {
+    const hash = crypto.createHash("sha256");
+    const stream = fs.createReadStream(file);
+    stream.on("data", (chunk) => hash.update(chunk));
+    stream.on("end", () => resolve(hash.digest("hex")));
+    stream.on("error", () => resolve(null));
+  });
+
+const INTEGRITY_FILES = [...DESCRIPTOR_FILES, "version.json", "manifest.json", "workspace.json"];
+
+function integrityReport(root, options, present, missing, files) {
+  return {
+    schemaVersion: 1,
+    root,
+    version: String(options.version || "0.0.0"),
+    checkedAt: new Date().toISOString(),
+    folders: { present: present.length, missing },
+    files,
+    ok: missing.length === 0,
+  };
+}
 
 /**
  * Structural integrity of the root: which canonical folders are present, which
@@ -209,29 +294,42 @@ function writeIntegrity(root, folders = [], options = {}) {
     (fs.existsSync(target) ? present : missing).push(path.relative(root, target) || ".");
   }
   const files = {};
-  for (const name of [...DESCRIPTOR_FILES, "version.json", "manifest.json", "workspace.json"]) {
+  for (const name of INTEGRITY_FILES) {
     const file = path.join(root, name);
     files[name] = fs.existsSync(file)
       ? { sha256: sha256(file), bytes: fs.statSync(file).size }
       : null;
   }
-  const report = {
-    schemaVersion: 1,
-    root,
-    version: String(options.version || "0.0.0"),
-    checkedAt: new Date().toISOString(),
-    folders: { present: present.length, missing },
-    files,
-    ok: missing.length === 0,
-  };
+  const report = integrityReport(root, options, present, missing, files);
   writeJson(path.join(root, "integrity.json"), report);
   return report;
 }
 
-/** Record the outcome of this boot so the next start can see what happened. */
-function writeBootRecord(root, record = {}) {
+/**
+ * `writeIntegrity` for the start path: the same report, the digests streamed and the files read with promises, so the
+ * main thread keeps answering its window while the root is checked.
+ */
+async function writeIntegrityAsync(root, folders = [], options = {}) {
   if (!root) return null;
-  const previous = readJson(path.join(root, "boot.json"));
+  const present = [];
+  const missing = [];
+  for (const folder of folders) {
+    const target = path.isAbsolute(folder) ? folder : path.join(root, folder);
+    ((await exists(target)) ? present : missing).push(path.relative(root, target) || ".");
+  }
+  const files = {};
+  for (const name of INTEGRITY_FILES) {
+    const file = path.join(root, name);
+    files[name] = (await exists(file))
+      ? { sha256: await sha256Async(file), bytes: (await fs.promises.stat(file)).size }
+      : null;
+  }
+  const report = integrityReport(root, options, present, missing, files);
+  await writeJsonAsync(path.join(root, "integrity.json"), report);
+  return report;
+}
+
+function bootRecordValue(root, record, previous) {
   const entry = {
     at: new Date().toISOString(),
     version: String(record.version || "0.0.0"),
@@ -242,16 +340,39 @@ function writeBootRecord(root, record = {}) {
     notes: Array.isArray(record.notes) ? record.notes.map(String).slice(0, 20) : [],
   };
   const history = Array.isArray(previous?.history) ? previous.history : [];
-  const value = { schemaVersion: 1, root, last: entry, history: [entry, ...history].slice(0, 20) };
+  return { schemaVersion: 1, root, last: entry, history: [entry, ...history].slice(0, 20) };
+}
+
+/** Record the outcome of this boot so the next start can see what happened. */
+function writeBootRecord(root, record = {}) {
+  if (!root) return null;
+  const value = bootRecordValue(root, record, readJson(path.join(root, "boot.json")));
   writeJson(path.join(root, "boot.json"), value);
+  return value;
+}
+
+async function writeBootRecordAsync(root, record = {}) {
+  if (!root) return null;
+  let previous = null;
+  try {
+    previous = JSON.parse(await fs.promises.readFile(path.join(root, "boot.json"), "utf8"));
+  } catch {
+    /* a first boot, or a damaged record: the history starts again */
+  }
+  const value = bootRecordValue(root, record, previous);
+  await writeJsonAsync(path.join(root, "boot.json"), value);
   return value;
 }
 
 module.exports = {
   DESCRIPTOR_FILES,
   ensureRootDescriptors,
+  ensureRootDescriptorsAsync,
   validateComponent,
   rebuildRegistry,
+  rebuildRegistryAsync,
   writeIntegrity,
+  writeIntegrityAsync,
   writeBootRecord,
+  writeBootRecordAsync,
 };

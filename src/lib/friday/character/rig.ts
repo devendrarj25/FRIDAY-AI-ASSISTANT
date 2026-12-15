@@ -367,16 +367,20 @@ export class CharacterRenderer {
     if (this.running) return;
     this.running = true;
     this.lastFrame = performance.now();
-    this.unlisten = onVisibleFrame((now) => {
-      if (!this.running) return;
-      const dt = Math.min(0.05, (now - this.lastFrame) / 1000);
-      // Battery/balanced modes really do render fewer frames.
-      const budget =
-        this.pose.quality === "battery" ? 1 / 24 : this.pose.quality === "balanced" ? 1 / 40 : 0;
-      if (budget && dt < budget) return;
-      this.lastFrame = now;
-      this.frame(now, dt);
-    });
+    // The character only decorates: it follows the hardware profile's frame cap and the unfocused ceiling.
+    this.unlisten = onVisibleFrame(
+      (now) => {
+        if (!this.running) return;
+        const dt = Math.min(0.05, (now - this.lastFrame) / 1000);
+        // Battery/balanced modes really do render fewer frames.
+        const budget =
+          this.pose.quality === "battery" ? 1 / 24 : this.pose.quality === "balanced" ? 1 / 40 : 0;
+        if (budget && dt < budget) return;
+        this.lastFrame = now;
+        this.frame(now, dt);
+      },
+      { decorative: true },
+    );
   }
 
   stop() {

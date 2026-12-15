@@ -631,18 +631,33 @@ describe("the app's own root beats a different recorded pointer", () => {
     expect(paths.sameFolder("D:\\FRIDAY", null)).toBe(false);
   });
 
-  it("resolves the app's own folder before the registry pointer and never deletes the old data", () => {
+  it("publishes the app's own folder before the registry pointer is read, repairs the pointer behind it and never deletes the old data", () => {
     const main = nodeFs.readFileSync(resolve(root, "electron/main.cjs"), "utf8");
+    const repair = main.slice(
+      main.indexOf("async function repairWorkspacePointer"),
+      main.indexOf("async function resolveWorkspaceRoot"),
+    );
     const resolver = main.slice(
       main.indexOf("async function resolveWorkspaceRoot"),
       main.indexOf("function getWorkspaceRoot"),
     );
+    // The own folder is the root as soon as it is known; the registry is not on that road any more.
     const ownAt = resolver.indexOf("paths.ownRoot(");
-    expect(ownAt).toBeGreaterThan(resolver.indexOf("readRegistryWorkspace()"));
-    expect(ownAt).toBeLessThan(resolver.indexOf("if (fromRegistry) {"));
-    expect(resolver).toContain("writeRegistryWorkspace(own)");
-    expect(resolver).toContain("is left as it is (its data is not moved or deleted)");
-    expect(resolver).not.toMatch(/rmSync|unlink|rmdir/);
+    const publishOwn = resolver.indexOf("return publish(own);");
+    const awaitedRegistry = resolver.indexOf("await readRegistryWorkspace()");
+    expect(ownAt).toBeGreaterThan(-1);
+    expect(publishOwn).toBeGreaterThan(ownAt);
+    expect(publishOwn).toBeLessThan(awaitedRegistry);
+    expect(awaitedRegistry).toBeLessThan(resolver.indexOf("if (fromRegistry) {"));
+    expect(resolver).toContain("void repairWorkspacePointer(own, recorded, settled);");
     expect(resolver).toContain("PORTABLE_RUN ?");
+    // The pointer is rewritten to the own folder after the registry read, with the same log line as before.
+    expect(repair.indexOf("await readRegistryWorkspace()")).toBeGreaterThan(-1);
+    expect(repair.indexOf("writeRegistryWorkspace(own)")).toBeGreaterThan(
+      repair.indexOf("await readRegistryWorkspace()"),
+    );
+    expect(repair).toContain("is left as it is (its data is not moved or deleted)");
+    expect(repair).toContain("paths.sameFolder(own, fromRegistry)");
+    expect(`${repair}${resolver}`).not.toMatch(/rmSync|unlink|rmdir/);
   });
 });

@@ -18,6 +18,7 @@ import { ShellPresenceContext } from "@/components/friday/shell-presence";
 import { featureForPath } from "@/lib/friday/flow-page-features";
 import { flowStudio } from "@/lib/friday/flow-studio-store";
 import {
+  Children,
   createContext,
   lazy,
   Suspense,
@@ -32,7 +33,6 @@ import {
 } from "react";
 import { BootScreen } from "@/components/friday/BootScreen";
 import { PermissionsFirstRun } from "@/components/friday/PermissionsPanel";
-import { ImportBar } from "@/components/friday/ImportBar";
 import { TitleStrip } from "@/components/friday/TitleStrip";
 import { useDesktopRuntime, useWorkspaceRootState, whenBootDone } from "@/lib/friday/desktop";
 import { useNavThumb } from "@/components/friday/nav-thumb";
@@ -40,7 +40,7 @@ import { LiveBadge, OfflineBanner } from "@/components/friday/PageStates";
 import { WorkspaceSetup } from "@/components/friday/WorkspaceSetup";
 import { installInteractionPause } from "@/lib/friday/interaction-pause";
 import { installPerfGovernor } from "@/lib/friday/perf-governor";
-import { installTruncateTitles, titleCutLabels } from "@/lib/friday/truncate-titles";
+import { installTruncateTitles, scheduleTitleCut } from "@/lib/friday/truncate-titles";
 import { installRejectionToast } from "@/lib/friday/rejection-toast";
 import { useAppVersion } from "@/lib/friday/version";
 import { watchControlNames } from "@/lib/friday/accessible-name";
@@ -64,6 +64,26 @@ import { SessionLock } from "@/components/friday/settings/SessionLock";
 import { cn } from "@/lib/utils";
 
 const ALL_ITEMS = ALL_NAV_ITEMS;
+
+// The import strip is on a few pages only, so its code (the import engine and the marketplace behind it) is fetched
+// when one of them opens. It is prefetched in an idle slot after boot, so the first visit rarely waits.
+const loadImportBar = () =>
+  import("@/components/friday/ImportBar").then((m) => ({ default: m.ImportBar }));
+const ImportBar = lazy(loadImportBar);
+
+/** Calls `run` in an idle slot (at the latest after `timeoutMs`); without idle callbacks, on the next timer tick. */
+function whenIdle(run: () => void, timeoutMs = 2000): () => void {
+  const host = globalThis as {
+    requestIdleCallback?: (cb: () => void, options?: { timeout: number }) => number;
+    cancelIdleCallback?: (handle: number) => void;
+  };
+  if (!host.requestIdleCallback) {
+    const timer = setTimeout(run, 0);
+    return () => clearTimeout(timer);
+  }
+  const handle = host.requestIdleCallback(run, { timeout: timeoutMs });
+  return () => host.cancelIdleCallback?.(handle);
+}
 
 /**
  * Nested <AppShell> (every page) must not remount chrome. The root route wraps
@@ -147,7 +167,9 @@ function AppShellPage({ title, subtitle, actions, live, fill = false, children }
         </div>
       ) : null}
       {importTargetLabel(pathname) ? (
-        <ImportBar target={importTargetLabel(pathname)!} className="mb-3 shrink-0" />
+        <Suspense fallback={null}>
+          <ImportBar target={importTargetLabel(pathname)!} className="mb-3 shrink-0" />
+        </Suspense>
       ) : null}
       {fill ? (
         <div className="min-h-0 flex-1">{children}</div>
@@ -221,10 +243,26 @@ function HeaderChip({
 const CharacterLinkHost = lazy(() => import("@/components/friday/CharacterLinkHost"));
 const BackgroundStartupNote = lazy(() => import("@/components/friday/BackgroundStartupNote"));
 
+/** Pause between two after-boot children, so their chunks and first renders do not land in one frame. */
+const AFTER_BOOT_STEP_MS = 200;
+
+/** Mounts its children one after another once the boot screen has gone, each behind its own Suspense. */
 function AfterBoot({ children }: { children: ReactNode }) {
+  const items = Children.toArray(children);
   const [done, setDone] = useState(false);
+  const [shown, setShown] = useState(0);
   useEffect(() => whenBootDone(() => setDone(true)), []);
-  return done ? <Suspense fallback={null}>{children}</Suspense> : null;
+  useEffect(() => {
+    if (!done || shown >= items.length) return undefined;
+    const timer = setTimeout(() => setShown((n) => n + 1), shown === 0 ? 0 : AFTER_BOOT_STEP_MS);
+    return () => clearTimeout(timer);
+  }, [done, shown, items.length]);
+  if (!done) return null;
+  return items.slice(0, shown).map((child, index) => (
+    <Suspense key={index} fallback={null}>
+      {child}
+    </Suspense>
+  ));
 }
 
 export function AppShell(props: AppShellProps) {
@@ -327,19 +365,25 @@ function AppShellChrome({ children }: { children: ReactNode }) {
   }, [navigate]);
 
   // Services the first screen does not need (busy report, update check, companion publishing, owner desk) start once
-  // the boot screen has gone, in a module that is fetched then, so the engines they read are not in the first bundle.
+  // the boot screen has gone and the page is idle (at the latest two seconds later), in a module that is fetched
+  // then, so the engines they read are not in the first bundle and do not compete with the first interactions.
   useEffect(() => {
     let stop: (() => void) | null = null;
     let cancelled = false;
+    let cancelIdle: (() => void) | null = null;
     const off = whenBootDone(() => {
-      void import("@/lib/friday/shell-services").then((m) => {
-        if (cancelled) return;
-        stop = m.startShellServices();
+      cancelIdle = whenIdle(() => {
+        void import("@/lib/friday/shell-services").then((m) => {
+          if (cancelled) return;
+          stop = m.startShellServices();
+        });
+        void loadImportBar();
       });
     });
     return () => {
       cancelled = true;
       off();
+      cancelIdle?.();
       stop?.();
     };
   }, []);
@@ -363,11 +407,8 @@ function AppShellChrome({ children }: { children: ReactNode }) {
   // Decorative loops hold still while another window is in use, and step down if the page keeps missing frames.
   useEffect(() => installPerfGovernor(), []);
   useEffect(() => installTruncateTitles(), []);
-  // A new page: label whatever it cut with an ellipsis once it has laid out.
-  useEffect(() => {
-    const id = window.setTimeout(() => titleCutLabels(), 600);
-    return () => window.clearTimeout(id);
-  }, [pathname]);
+  // A new page: label whatever it cut with an ellipsis once it has laid out, in an idle slot.
+  useEffect(() => scheduleTitleCut(), [pathname]);
 
   if (workspaceRoot === undefined) return null;
   if (workspaceRoot === null) return <WorkspaceSetup />;

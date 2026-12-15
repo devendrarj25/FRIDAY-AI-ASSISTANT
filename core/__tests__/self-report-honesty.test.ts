@@ -14,7 +14,11 @@ const require_ = createRequire(import.meta.url);
 const archIndex = require_(join(__dirname, "../../electron/architecture-index.cjs")) as {
   SCHEMA: number;
   withoutTemplates: (text: string) => string;
-  buildIndex: (root: string) => { totals: { broken: number }; broken: unknown[] };
+  buildIndex: (root: string) => {
+    totals: { broken: number };
+    broken: unknown[];
+    truncated: string | null;
+  };
 };
 
 /** The owner's 2026-10-22 Self-Management report: 23 critical, mostly not real. */
@@ -65,9 +69,12 @@ describe("Self-Management report", () => {
   });
 
   it("indexes this checkout with no broken import", () => {
-    expect(archIndex.SCHEMA).toBe(4);
+    // 5: bounded walk with a skip list and caps, per-file edges, a revision counter.
+    expect(archIndex.SCHEMA).toBe(5);
     expect(archIndex.withoutTemplates('a `require("./agent.cjs")` b')).toBe("a `` b");
     const index = archIndex.buildIndex(join(__dirname, "../.."));
     expect(index.broken).toEqual([]);
+    // This checkout is far below the walk caps: the index must say it saw all of it.
+    expect(index.truncated).toBeNull();
   });
 });

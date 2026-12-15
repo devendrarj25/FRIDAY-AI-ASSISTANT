@@ -15,9 +15,12 @@
  *   - a relaunch (update, restart, repair) waits for the previous FRIDAY to close with a timer, not with a blocking
  *     sleep, so the splash keeps painting and the window never turns into "Not Responding".
  *
- * It defers nothing for the harness runs (boot self-test, readiness check), for a start that shows no splash (sign-in
- * start, FRIDAY_NO_SPLASH=1), or for a second launch while FRIDAY already runs (that one must leave at once, not flash a
- * splash): those load `main.cjs` straight away, exactly as before.
+ * It defers nothing for the harness runs (boot self-test, readiness check) and for a start that shows no splash
+ * (sign-in start, FRIDAY_NO_SPLASH=1): those load `main.cjs` straight away, exactly as before. A second launch while
+ * FRIDAY already runs must leave at once and not flash a splash: the owner record is read and the process table is
+ * asked without blocking the thread (no process is spawned synchronously before the splash), and a launch that is
+ * confirmed to be a second one loads `main.cjs` with no splash, which hands over to the running window and quits. A
+ * dead or reused pid (the common case) answers before any process table is read, so the splash is created at once.
  */
 "use strict";
 
@@ -62,19 +65,39 @@ function armStallJournal(app, env) {
   }
 }
 
-/** A relaunch waits for the previous FRIDAY without blocking the thread; main.cjs then finds the lock free. */
+/**
+ * A relaunch waits for the previous FRIDAY without blocking the thread; main.cjs then finds the lock free. Returns true
+ * when the previous FRIDAY is gone, so the main process can skip its own (blocking) wait for it.
+ */
 async function waitForPreviousFriday(app, splash) {
-  if (!process.argv.includes(RESTART_ARG) || preReady.isHarness(process.env)) return;
+  if (!process.argv.includes(RESTART_ARG) || preReady.isHarness(process.env)) return false;
   try {
     const path = require("node:path");
     const lifecycle = require("./app-lifecycle.cjs");
     splash.status("Closing the previous FRIDAY");
-    await lifecycle.waitForPreviousInstanceAsync({
+    const waited = await lifecycle.waitForPreviousInstanceAsync({
       file: path.join(app.getPath("userData"), "lifecycle.json"),
     });
+    return waited.released;
   } catch {
     /* main.cjs repeats the check */
+    return false;
   }
+}
+
+/** A start that failed is shown and exits, so no splash is left on screen and no silent hang follows. */
+function failStart(splash, error) {
+  splash.close();
+  try {
+    require("electron").dialog.showErrorBox(
+      "FRIDAY failed to start",
+      String((error && error.stack) || error),
+    );
+  } catch {
+    /* the console below still has it */
+  }
+  process.stderr.write(`[FRIDAY] load failed: ${(error && error.stack) || error}\n`);
+  process.exit(1);
 }
 
 function loadMain(splash) {
@@ -82,17 +105,7 @@ function loadMain(splash) {
     require("./stall-journal.cjs").setPhase("loading-main");
     require("./main.cjs");
   } catch (error) {
-    splash.close();
-    try {
-      require("electron").dialog.showErrorBox(
-        "FRIDAY failed to start",
-        String((error && error.stack) || error),
-      );
-    } catch {
-      /* the console below still has it */
-    }
-    process.stderr.write(`[FRIDAY] load failed: ${(error && error.stack) || error}\n`);
-    process.exit(1);
+    failStart(splash, error);
   }
 }
 
@@ -103,30 +116,64 @@ function start() {
   const state = preReady.apply({ app });
   enableCompileCache(app, env);
   armStallJournal(app, env);
-  const showSplash =
-    !preReady.isHarness(env) &&
-    early.shouldShow({ env, argv: process.argv, loginArg: LOGIN_ARG }) &&
-    !preReady.anotherInstanceRunning(path.join(app.getPath("userData"), "lifecycle.json"));
-  if (!showSplash) {
-    if (process.argv.includes(RESTART_ARG) && !preReady.isHarness(env)) {
-      void waitForPreviousFriday(app, { status() {} }).then(() => loadMain({ close() {} }));
-      return;
-    }
-    require("./main.cjs");
+  const wantsSplash =
+    !preReady.isHarness(env) && early.shouldShow({ env, argv: process.argv, loginArg: LOGIN_ARG });
+  if (!wantsSplash) {
+    startWithoutSplash(app);
     return;
   }
-  const splash = early.create({ app, BrowserWindow, env, argv: process.argv, loginArg: LOGIN_ARG });
+  void preReady
+    .anotherInstanceRunning(path.join(app.getPath("userData"), "lifecycle.json"))
+    .then((second) => (second ? startWithoutSplash(app) : startWithSplash(app, state)))
+    .catch((error) => failStart({ close() {} }, error));
+}
+
+/** Loads the main process with no splash of the bootstrap: the harness, a no-splash start, a relaunch, a second launch. */
+function startWithoutSplash(app) {
+  if (process.argv.includes(RESTART_ARG) && !preReady.isHarness(process.env)) {
+    void waitForPreviousFriday(app, { status() {} }).then((released) => {
+      globalThis.__fridayBootstrap = {
+        previousInstanceAwaited: released,
+        marks: { bootstrap: enteredAt },
+      };
+      loadMain({ close() {} });
+    });
+    return;
+  }
+  require("./main.cjs");
+}
+
+function startWithSplash(app, state) {
+  const env = process.env;
+  const early = require("./early-splash.cjs");
+  const path = require("node:path");
+  const splash = early.create({
+    app,
+    BrowserWindow,
+    env,
+    argv: process.argv,
+    loginArg: LOGIN_ARG,
+    tierHint: preReady.tierFromFacts({
+      file: path.join(app.getPath("userData"), "hardware-plan.json"),
+    }),
+  });
   globalThis.__fridayBootstrap = {
     splash,
     marks: { bootstrap: enteredAt, "splash-created": Date.now() },
     portableMode: state.portableMode,
+    /** True when a relaunch already waited (without blocking) for the previous FRIDAY to close. */
+    previousInstanceAwaited: false,
   };
   void app.whenReady().then(async () => {
-    const marks = globalThis.__fridayBootstrap.marks;
-    marks["app-ready"] = Date.now();
-    await splash.whenPainted(PAINT_CAP_MS);
-    if (splash.shownAt) marks["splash-shown"] = splash.shownAt;
-    await waitForPreviousFriday(app, splash);
+    const bootstrap = globalThis.__fridayBootstrap;
+    bootstrap.marks["app-ready"] = Date.now();
+    try {
+      await splash.whenPainted(PAINT_CAP_MS);
+      if (splash.shownAt) bootstrap.marks["splash-shown"] = splash.shownAt;
+      bootstrap.previousInstanceAwaited = await waitForPreviousFriday(app, splash);
+    } catch {
+      /* the main process loads whatever happened to the splash */
+    }
     loadMain(splash);
   });
 }

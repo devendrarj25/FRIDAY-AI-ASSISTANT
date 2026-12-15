@@ -108,8 +108,8 @@ describe("read-only source access", () => {
     expect(sourceAccess.readSource(root, "/etc/passwd").ok).toBe(false);
   });
 
-  it("searches her own source and finds real matches", () => {
-    const result = sourceAccess.searchSource(root, "createFileRoute", {
+  it("searches her own source and finds real matches", async () => {
+    const result = await sourceAccess.searchSource(root, "createFileRoute", {
       limit: 5,
       under: "src/routes",
     });

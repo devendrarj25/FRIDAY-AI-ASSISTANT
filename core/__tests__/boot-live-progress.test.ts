@@ -6,6 +6,7 @@
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
+import vm from "node:vm";
 import { describe, expect, it } from "vitest";
 import {
   computeBootProgress,
@@ -75,6 +76,7 @@ describe("boot:progress from the main process", () => {
     const essential = bootPlan.STAGES.filter((s) => !s.background && !s.needsWorkspace);
     expect(essential.map((s) => s.id)).toEqual(
       expect.arrayContaining([
+        "program",
         "install",
         "storage",
         "services",
@@ -97,6 +99,7 @@ describe("boot:progress from the main process", () => {
       ]).toContain(stage.id);
     }
     const labels = [
+      "Loading program",
       "Detecting installation",
       "Checking storage",
       "Starting services",
@@ -118,6 +121,31 @@ describe("boot:progress from the main process", () => {
     const after = tracker.finish("Activating plugins", "ok", "3/3 loaded").event;
     expect(after.weightDone).toBe(last!.weightDone);
     expect(after).toMatchObject({ background: true, backgroundDone: 1 });
+  });
+
+  it("starts with the program stage: it weighs 2, ends before the install is detected and is not a background stage", () => {
+    const first = bootPlan.STAGES[0]!;
+    expect(first).toMatchObject({ id: "program", weight: 2 });
+    expect(first.background).toBeUndefined();
+    expect(first.needsWorkspace).toBeUndefined();
+    expect(bootPlan.stageFor("Loading program")).toBe("program");
+    // Only the program's own label belongs to it: the "Loading ..." detail lines and stages keep theirs.
+    expect(bootPlan.stageFor("Loading agents")).toBeNull();
+    expect(bootPlan.stageFor("Loading persistent state")).toBe("state");
+    expect(bootPlan.stageFor("Loading configuration")).toBe("storage");
+    const { tracker, tick } = clocked();
+    const running = tracker.begin("Loading program")!;
+    expect(running.event).toMatchObject({ stage: "program", state: "running", weightDone: 0 });
+    tick(900);
+    const done = tracker.finish("Loading program").event;
+    expect(done).toMatchObject({ stage: "program", state: "ok", ms: 900, doneSteps: 1 });
+    expect(done.weightDone).toBe(2);
+    expect(bootPlan.planFor("start").stages[0]).toMatchObject({
+      id: "program",
+      label: "Loading the program",
+      running: "Loading the FRIDAY program",
+      weight: 2,
+    });
   });
 
   it("times a step from its start, and from the previous report when it never announced one", () => {
@@ -343,5 +371,98 @@ describe("the renderer adds no poller at mount", () => {
     expect(store).toContain("shownMax = Math.max(shownMax");
     expect(screen).toContain("Retry");
     expect(screen).toContain("Continue");
+  });
+});
+
+describe("the services row shows the kernel start step that is running", () => {
+  const main = read("electron/main.cjs");
+  /** bootDetail of main.cjs, run with the boot plan and a recording `send` and splash. */
+  function bootDetailWith(steps: Array<Record<string, unknown>>, shown = true) {
+    const at = main.indexOf("function bootDetail(");
+    expect(at).toBeGreaterThan(0);
+    const sent: Array<[string, Record<string, unknown>]> = [];
+    const splash: Array<Record<string, unknown>> = [];
+    const context = vm.createContext({
+      bootPlan,
+      bootSteps: steps,
+      send: (channel: string, payload: Record<string, unknown>) => sent.push([channel, payload]),
+      earlySplash: { shown, stage: (event: Record<string, unknown>) => splash.push(event) },
+    });
+    vm.runInContext(
+      `${main.slice(at, main.indexOf("\n}\n", at) + 2)}\nthis.run = bootDetail;`,
+      context,
+    );
+    return {
+      run: (label: string, detail: string) =>
+        (context as { run: (l: string, d: string) => Record<string, unknown> | null }).run(
+          label,
+          detail,
+        ),
+      sent,
+      splash,
+    };
+  }
+  const running = () => ({
+    label: "Starting services",
+    status: "running",
+    detail: "waiting for the AI service",
+    at: 5_000,
+    stage: "services",
+    seq: 7,
+  });
+
+  it("replaces the running report in place: same start, same order, no new row", () => {
+    const steps: Array<Record<string, unknown>> = [
+      {
+        label: "Detecting installation",
+        status: "ok",
+        detail: "",
+        at: 4_000,
+        stage: "install",
+        seq: 5,
+      },
+      running(),
+    ];
+    const { run, sent, splash } = bootDetailWith(steps);
+    const next = run("Starting services", "Importing the AI service 12 s");
+    expect(next).toMatchObject({ status: "running", at: 5_000, seq: 7, stage: "services" });
+    expect(steps).toHaveLength(2);
+    expect(steps[1]).toBe(next);
+    expect(sent).toEqual([["boot:step", next]]);
+    expect(splash).toEqual([
+      { stage: "services", state: "running", detail: "Importing the AI service 12 s", ms: 0 },
+    ]);
+    // The renderer keeps the report with the later (or equal) order, so the new line wins and the clock keeps its start.
+    const plan = bootPlan.planFor("start");
+    const view = computeBootProgress(plan, steps as BootStepLike[]);
+    const row = view.stages.find((r) => r.id === "services");
+    expect(row).toMatchObject({
+      state: "active",
+      startedAt: 5_000,
+      detail: "Importing the AI service 12 s",
+    });
+  });
+
+  it("leaves a stage alone when it has not begun, has finished, or already shows the line", () => {
+    const none = bootDetailWith([]);
+    expect(none.run("Starting services", "Importing the AI service")).toBeNull();
+    expect(none.sent).toEqual([]);
+    const done = bootDetailWith([{ ...running(), status: "ok", detail: "answered", ms: 900 }]);
+    expect(done.run("Starting services", "Waiting for /health 2 s")).toBeNull();
+    expect(done.sent).toEqual([]);
+    const same = bootDetailWith([{ ...running(), detail: "Importing the AI service" }]);
+    expect(same.run("Starting services", "Importing the AI service")).toBeNull();
+    expect(same.sent).toEqual([]);
+    // A label that belongs to no stage (a detail line) never touches another stage's report.
+    const other = bootDetailWith([running()]);
+    expect(other.run("Rebuilding registry", "x")).toBeNull();
+    expect(other.sent).toEqual([]);
+  });
+
+  it("does not draw on a splash that is not shown", () => {
+    const { run, splash, sent } = bootDetailWith([running()], false);
+    run("Starting services", "Waiting for /health 1 s");
+    expect(splash).toEqual([]);
+    expect(sent).toHaveLength(1);
   });
 });

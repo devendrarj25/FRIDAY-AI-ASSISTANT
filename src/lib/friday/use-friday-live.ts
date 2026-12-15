@@ -7,14 +7,17 @@
  * the store that owns it.
  */
 
-import { useMemo } from "react";
+import { useMemo, useSyncExternalStore } from "react";
+import { assistantMode } from "./assistant-mode";
 import type { StageId } from "./brain-catalog";
 import { agentSpecs } from "./brain-catalog";
+import { brain, type BrainState } from "./brain-engine";
 import { useCapabilities } from "./capability-trees";
-import { useAssistantSlice } from "./use-assistant-mode";
+import { shallowEqual, useAssistantSlice } from "./use-assistant-mode";
 import { useBrain } from "./use-brain";
 import { useModels } from "./use-models";
 import { useOps } from "./use-ops";
+import { ledger, type LedgerState } from "./self/task-ledger";
 import { useLedger } from "./self/use-self";
 import { voicePhaseFromState, type VoicePhase, type VoiceState } from "./voice-state";
 import { describeActivity } from "./brain/live-activity";
@@ -304,6 +307,133 @@ export function circuitReadoutLines(heightPx: number, large: boolean, previous =
   return held === previous ? previous : next;
 }
 
+type VoiceCue = ReturnType<typeof readVoiceCue>;
+
+/** The run the pipeline is on now, if any. */
+function activeRunOf(brainState: BrainState) {
+  return brainState.runs.find((r) => r.id === brainState.activeRunId) ?? null;
+}
+
+/** The phase the graphic shows: in Auto mode a run in flight turns "listening" or "off" into "thinking". */
+function livePhase(cue: VoiceCue, run: unknown): VoicePhase {
+  const reported = voicePhaseFromState(cue.mode, cue.voiceState as VoiceState);
+  return cue.mode === "auto" && run && (reported === "listening" || reported === "off")
+    ? "thinking"
+    : reported;
+}
+
+/** The nodes the running stage, or an approval that waits, genuinely uses. */
+function pipelineIds(awaitingApproval: boolean, stage: { id: StageId } | null): ComponentId[] {
+  if (awaitingApproval) return ["brain", "tool"];
+  return stage ? STAGE_COMPONENTS[stage.id] : [];
+}
+
+/** The nodes a voice phase lights up. */
+function voiceIds(voice: VoicePhase): ComponentId[] {
+  if (voice === "listening") return ["intent"];
+  if (voice === "hearing") return ["intent", "brain"];
+  if (voice === "thinking") return ["brain"];
+  if (voice === "speaking") return ["result", "model"];
+  return [];
+}
+
+const isLiveTask = (task: LedgerState["tasks"][number]): boolean =>
+  task.status === "running" || task.status === "queued" || task.status === "awaiting-approval";
+
+/** The small real session numbers: the run that ended last, the error log and the task ledger. */
+function sessionTotals(
+  brainState: BrainState,
+  ledgerState: LedgerState,
+  run: ReturnType<typeof activeRunOf>,
+): FridayLive["session"] {
+  const lastRun = run ?? [...brainState.runs].sort((a, b) => b.startedAt - a.startedAt)[0] ?? null;
+  return {
+    runs: brainState.stats.requests,
+    tokens: lastRun?.agents.reduce((sum, a) => sum + a.tokens, 0) ?? 0,
+    avgMs: brainState.stats.avgMs,
+    errors: brainState.log.filter((l) => l.level === "error").length,
+    tasks: ledgerState.tasks.filter(isLiveTask).length,
+  };
+}
+
+/**
+ * What the Auto Mode HUD strip needs from the live state and nothing else: whether any node is working, the
+ * label of the run in flight and the session numbers. It reads the brain, the task ledger and the voice cue,
+ * not the models, the capability index or the module registry that the full graphic also reads.
+ */
+export type FridayHud = {
+  working: boolean;
+  /** The running stage, or the intent while the run has no running stage. Null with no run. */
+  runLabel: string | null;
+  session: FridayLive["session"];
+};
+
+export function deriveHud(
+  brainState: BrainState,
+  ledgerState: LedgerState,
+  cueKey: string,
+): FridayHud {
+  const cue = readVoiceCue(cueKey);
+  const run = activeRunOf(brainState);
+  const stage = run?.stages.find((s) => s.state === "running") ?? null;
+  const voice = livePhase(cue, run);
+  const working =
+    pipelineIds(Boolean(brainState.approval), stage).length > 0 || voiceIds(voice).length > 0;
+  return {
+    working,
+    runLabel: run ? (stage?.label ?? run.intentLabel) : null,
+    session: sessionTotals(brainState, ledgerState, run),
+  };
+}
+
+let hudHeld: { brain: BrainState; ledger: LedgerState; cue: string; hud: FridayHud } | null = null;
+
+/** One shared read: the same inputs give the same object, and an unchanged part keeps its identity. */
+function hudSnapshot(): FridayHud {
+  const brainState = brain.getSnapshot();
+  const ledgerState = ledger.getSnapshot();
+  const cue = voiceCueKey(assistantMode.getSnapshot());
+  const held = hudHeld;
+  if (held && held.brain === brainState && held.ledger === ledgerState && held.cue === cue) {
+    return held.hud;
+  }
+  const next = deriveHud(brainState, ledgerState, cue);
+  const session =
+    held && shallowEqual(held.hud.session, next.session) ? held.hud.session : next.session;
+  const hud =
+    held &&
+    held.hud.working === next.working &&
+    held.hud.runLabel === next.runLabel &&
+    held.hud.session === session
+      ? held.hud
+      : { ...next, session };
+  hudHeld = { brain: brainState, ledger: ledgerState, cue, hud };
+  return hud;
+}
+
+function subscribeHud(notify: () => void): () => void {
+  const stops = [
+    brain.subscribe(notify),
+    ledger.subscribe(notify),
+    assistantMode.subscribe(notify),
+  ];
+  return () => stops.forEach((stop) => stop());
+}
+
+/**
+ * Selector-based read of the HUD numbers. The component re-renders only when what its selector returns
+ * changes by Object.is, so a caption, an interim line or a log row never reaches it, and a store change that
+ * leaves the selected part alone does not either. Pass a module-level selector that returns a string, a
+ * boolean or one of the HUD's own objects.
+ */
+export function useFridayHud<T>(select: (hud: FridayHud) => T): T {
+  return useSyncExternalStore(
+    subscribeHud,
+    () => select(hudSnapshot()),
+    () => select(hudSnapshot()),
+  );
+}
+
 export function useFridayLive(): FridayLive {
   const brainState = useBrain();
   const modelsState = useModels();
@@ -319,11 +449,7 @@ export function useFridayLive(): FridayLive {
     [brainState.runs, brainState.activeRunId],
   );
 
-  const reported = voicePhaseFromState(voiceState.mode, voiceState.voiceState as VoiceState);
-  const voice: VoicePhase =
-    voiceState.mode === "auto" && run && (reported === "listening" || reported === "off")
-      ? "thinking"
-      : reported;
+  const voice = livePhase(voiceState, run);
 
   return useMemo(() => {
     const heard = readVoiceCue(cueKey);
@@ -335,13 +461,7 @@ export function useFridayLive(): FridayLive {
     const stageCount = run?.stages.length ?? 0;
     const stageProgress = stage ? streamingStageProgress(stage) : 0;
 
-    const activeIds = new Set<ComponentId>(
-      awaitingApproval
-        ? (["brain", "tool"] as ComponentId[])
-        : stage
-          ? STAGE_COMPONENTS[stage.id]
-          : [],
-    );
+    const activeIds = new Set<ComponentId>(pipelineIds(awaitingApproval, stage));
 
     /* ---------------------------------------------------- real store facts */
     const enabledAgents = Object.values(brainState.agentsEnabled).filter(Boolean).length;
@@ -354,7 +474,8 @@ export function useFridayLive(): FridayLive {
 
     const runningAgents = run?.agents.filter((a) => a.state === "running") ?? [];
     const doneAgents = lastRun?.agents.filter((a) => a.state === "done").length ?? 0;
-    const runTokens = lastRun?.agents.reduce((sum, a) => sum + a.tokens, 0) ?? 0;
+    const session = sessionTotals(brainState, ledgerState, run);
+    const runTokens = session.tokens;
     const nextStage = run?.stages.find((s) => s.state === "pending") ?? null;
     const activeAgent = runningAgents[0] ?? null;
     const activeModel = activeAgent?.modelLabel ?? run?.agents[0]?.modelLabel ?? "";
@@ -368,7 +489,7 @@ export function useFridayLive(): FridayLive {
       .slice(0, 2)
       .join(" ");
     const enabledJobs = brainState.schedule.filter((j) => j.enabled);
-    const errorLogs = brainState.log.filter((l) => l.level === "error").length;
+    const errorLogs = session.errors;
 
     // Registries — the same live capability index the sidebar pages render.
     const skillItems = caps.items.filter((item) => item.tree === "skills");
@@ -388,25 +509,13 @@ export function useFridayLive(): FridayLive {
       ) ?? null;
 
     // Task ledger — real background work, independent of the chat pipeline.
-    const liveTasks = ledgerState.tasks.filter(
-      (t) => t.status === "running" || t.status === "queued" || t.status === "awaiting-approval",
-    );
+    const liveTasks = ledgerState.tasks.filter(isLiveTask);
     const topTask = liveTasks[0] ?? ledgerState.tasks[0] ?? null;
 
     /* ------------------------------------------------------ voice activity */
     // Auto Mode is real work too: hearing, thinking and speaking light up the
     // nodes that are genuinely involved.
-    const voiceActive = new Set<ComponentId>();
-    if (voice === "listening") voiceActive.add("intent");
-    if (voice === "hearing") {
-      voiceActive.add("intent");
-      voiceActive.add("brain");
-    }
-    if (voice === "thinking") voiceActive.add("brain");
-    if (voice === "speaking") {
-      voiceActive.add("result");
-      voiceActive.add("model");
-    }
+    const voiceActive = new Set<ComponentId>(voiceIds(voice));
 
     const idleStatus: Record<ComponentId, string> = {
       brain: `${enabledAgents}/${agentSpecs.length} agents ready`,
@@ -657,13 +766,7 @@ export function useFridayLive(): FridayLive {
       progress: stageProgress,
       voice,
       components,
-      session: {
-        runs: brainState.stats.requests,
-        tokens: runTokens,
-        avgMs: brainState.stats.avgMs,
-        errors: errorLogs,
-        tasks: liveTasks.length,
-      },
+      session,
     };
   }, [brainState, modelsState, ledgerState, cueKey, moduleRegistry, caps.items, voice, run]);
 }

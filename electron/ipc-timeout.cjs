@@ -1,11 +1,29 @@
 /**
  * Wait limits for renderer invokes.
  * A budget expiry rejects the invoke. It does not abort the work.
+ *
+ * While the app is still starting (setBootGate), a quick call gets a longer wait and an expiry is not an error to the
+ * page: the start-up is busy, so the page keeps waiting and the expiry is only logged. After the start, the 30 s limit
+ * is unchanged.
  */
 const { budgetFor, QUICK_MS, STREAM_IDLE_MS } = require("./ipc-budget-table.cjs");
 const stallJournal = require("./stall-journal.cjs");
 
 const inflight = new Set();
+
+/** The wait a quick call gets while the app is starting. */
+const BOOT_QUICK_MS = 90_000;
+let isBooting = () => false;
+let onBootExpiry = () => {};
+
+/**
+ * `booting()` says whether the app is still starting; `expired(budget)` is told of each wait that ran out then.
+ * Called once by the main process. Anything that is not a function restores the default (never booting).
+ */
+function setBootGate(booting, expired) {
+  isBooting = typeof booting === "function" ? booting : () => false;
+  onBootExpiry = typeof expired === "function" ? expired : () => {};
+}
 
 function budgetError(budget) {
   const where = budget.method ? `${budget.channel} ${budget.method}` : budget.channel;
@@ -49,11 +67,19 @@ function runWithBudget(channel, args, work, options = {}) {
   };
   const promise = new Promise((resolve, reject) => {
     const arm = () => {
-      const ms = override != null ? override : budget.ms;
+      let ms = override != null ? override : budget.ms;
       if (!ms) return;
+      const quickBoot = override == null && budget.class === "quick" && isBooting();
+      if (quickBoot) ms = Math.max(ms, BOOT_QUICK_MS);
       clear();
       timer = setTimeout(() => {
         if (settled) return;
+        if (quickBoot && isBooting()) {
+          // Still starting: log it and keep waiting; the page is not told.
+          onBootExpiry(budget);
+          arm();
+          return;
+        }
         settled = true;
         reject(budgetError(budget));
       }, ms);
@@ -101,6 +127,8 @@ function withIpcTimeout(channel, work, msOrOptions) {
 module.exports = {
   QUICK_MS,
   STREAM_IDLE_MS,
+  BOOT_QUICK_MS,
+  setBootGate,
   budgetFor,
   budgetError,
   timeoutMs,

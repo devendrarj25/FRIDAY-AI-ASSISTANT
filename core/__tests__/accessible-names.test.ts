@@ -1,6 +1,10 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { contextLabel, nameIfMissing } from "../../src/lib/friday/accessible-name";
+import {
+  contextLabel,
+  nameIfMissing,
+  nameUnnamedControls,
+} from "../../src/lib/friday/accessible-name";
 
 type FakeEl = {
   tagName: string;
@@ -74,6 +78,45 @@ describe("a control with no name takes the label that comes before it", () => {
     p.textContent = "Mode";
     p.querySelector = () => ({});
     expect(contextLabel(input as never)).toBe("");
+  });
+});
+
+describe("a pass over a page does not keep re-judging the same unnamed controls", () => {
+  const rootOf = (controls: FakeEl[]) =>
+    ({ querySelectorAll: () => controls }) as unknown as ParentNode;
+
+  it("names a control whose label rendered a moment after it, within a few passes", () => {
+    const { input, p } = field("Voice speed");
+    const inner = input.parentElement as FakeEl;
+    inner.previousElementSibling = null; // the label has not rendered yet
+    const root = rootOf([input]);
+    expect(nameUnnamedControls(root)).toBe(0);
+    inner.previousElementSibling = p; // it renders
+    expect(nameUnnamedControls(root)).toBe(1);
+    expect(input.attrs["aria-label"]).toBe("Voice speed");
+  });
+
+  it("stops looking at a control that stays unnamed after three passes", () => {
+    const { input, p } = field("Voice speed");
+    const inner = input.parentElement as FakeEl;
+    inner.previousElementSibling = null;
+    const root = rootOf([input]);
+    for (let pass = 0; pass < 3; pass++) expect(nameUnnamedControls(root)).toBe(0);
+    inner.previousElementSibling = p;
+    expect(nameUnnamedControls(root)).toBe(0);
+    expect(input.attrs["aria-label"]).toBeUndefined();
+  });
+
+  it("never looks again at a control that already has a name", () => {
+    const { input } = field("Other", { "aria-label": "Mine" });
+    const reads: string[] = [];
+    const original = input.getAttribute;
+    input.getAttribute = (name) => {
+      reads.push(name);
+      return original(name);
+    };
+    expect(nameUnnamedControls(rootOf([input]))).toBe(0);
+    expect(reads).toEqual(["aria-label"]);
   });
 });
 

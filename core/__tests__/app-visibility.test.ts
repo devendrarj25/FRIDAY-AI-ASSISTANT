@@ -21,6 +21,18 @@ const vis = require_("../../electron/app-visibility.cjs") as {
     isActive: () => boolean;
   };
   boundsVisibleOn: (displays: unknown[], bounds: unknown) => boolean;
+  minimumSizeFor: (workArea: unknown) => { width: number; height: number };
+  fitBoundsToWorkArea: (
+    bounds: unknown,
+    workArea: unknown,
+  ) => { x: number; y: number; width: number; height: number };
+  clampZoomFactor: (factor: unknown) => number;
+  nextZoomFactor: (current: unknown, action: string) => number;
+  shortcutAction: (input: unknown) => { action: string; key: string };
+  MIN_SIZE_FLOOR: { width: number; height: number };
+  PREFERRED_MIN_SIZE: { width: number; height: number };
+  ZOOM_MIN: number;
+  ZOOM_MAX: number;
 };
 
 type Event = {
@@ -331,5 +343,168 @@ describe("the main loop is not blocked by a synchronous spawn", () => {
     const recover = main.slice(main.indexOf("async function recoverStaleOwned()"));
     expect(recover.slice(0, 1400)).toContain("await registry.stopAllAsync();");
     expect(recover.slice(0, 1400)).not.toContain("registry.stopAll();");
+  });
+});
+
+describe("the window fits the screen it is on", () => {
+  const area = (width: number, height: number, x = 0, y = 0) => ({ x, y, width, height });
+
+  it("keeps 1080 by 680 wherever it fits, and shrinks to the work area above the floor", () => {
+    expect(vis.minimumSizeFor(area(1920, 1040))).toEqual({ width: 1080, height: 680 });
+    expect(vis.minimumSizeFor(area(1366, 728))).toEqual({ width: 1080, height: 680 });
+    expect(vis.minimumSizeFor(area(3840, 2100))).toEqual({ width: 1080, height: 680 });
+    expect(vis.minimumSizeFor(area(5120, 1400))).toEqual({ width: 1080, height: 680 });
+    expect(vis.minimumSizeFor(area(1097, 590))).toEqual({ width: 1080, height: 600 });
+    expect(vis.minimumSizeFor(area(1024, 640))).toEqual({ width: 1024, height: 640 });
+  });
+
+  it("never goes under the 960 by 600 floor, and a missing work area is the preferred size", () => {
+    expect(vis.minimumSizeFor(area(800, 420))).toEqual({ ...vis.MIN_SIZE_FLOOR });
+    expect(vis.minimumSizeFor(area(900, 560))).toEqual({ ...vis.MIN_SIZE_FLOOR });
+    expect(vis.minimumSizeFor(null)).toEqual({ ...vis.PREFERRED_MIN_SIZE });
+    expect(vis.minimumSizeFor({})).toEqual({ ...vis.PREFERRED_MIN_SIZE });
+    const areas: [number, number][] = [
+      [1366, 728],
+      [1097, 590],
+      [1920, 1040],
+      [3840, 2100],
+      [2560, 1040],
+      [640, 400],
+    ];
+    for (const [w, h] of areas) {
+      const min = vis.minimumSizeFor(area(w, h));
+      expect(min.width).toBeGreaterThanOrEqual(vis.MIN_SIZE_FLOOR.width);
+      expect(min.height).toBeGreaterThanOrEqual(vis.MIN_SIZE_FLOOR.height);
+      expect(min.width).toBeLessThanOrEqual(vis.PREFERRED_MIN_SIZE.width);
+      expect(min.height).toBeLessThanOrEqual(vis.PREFERRED_MIN_SIZE.height);
+    }
+  });
+
+  it("fits saved bounds to the work area: at least the minimum, at most the screen, fully inside it", () => {
+    expect(
+      vis.fitBoundsToWorkArea({ x: 10, y: 10, width: 1300, height: 800 }, area(1920, 1040)),
+    ).toEqual({
+      x: 10,
+      y: 10,
+      width: 1300,
+      height: 800,
+    });
+    // Too small for this display: raised to its minimum.
+    expect(
+      vis.fitBoundsToWorkArea({ x: 0, y: 0, width: 400, height: 300 }, area(1366, 728)),
+    ).toMatchObject({
+      width: 1080,
+      height: 680,
+    });
+    // Bigger than the screen: cut to the work area and pulled back inside.
+    expect(
+      vis.fitBoundsToWorkArea({ x: 500, y: 500, width: 5000, height: 4000 }, area(1366, 728)),
+    ).toEqual({ x: 0, y: 0, width: 1366, height: 728 });
+    // Off the right edge of a second display: moved inside it.
+    expect(
+      vis.fitBoundsToWorkArea(
+        { x: 3500, y: 100, width: 1200, height: 800 },
+        area(1920, 1040, 1920, 0),
+      ),
+    ).toEqual({ x: 2640, y: 100, width: 1200, height: 800 });
+    // A 1097 by 590 work area: the window is cut to it where the floor allows.
+    expect(
+      vis.fitBoundsToWorkArea({ x: 0, y: 0, width: 1500, height: 900 }, area(1097, 590)),
+    ).toMatchObject({ width: 1097, height: 590 });
+  });
+
+  it("the fitted window is inside the work area on every grid cell, and never under the minimum when it fits", () => {
+    for (const w of [1097, 1366, 1536, 1920, 2560, 3440, 3840]) {
+      for (const h of [590, 728, 864, 1040, 1392, 2100]) {
+        const work = area(w, h, 100, 50);
+        const out = vis.fitBoundsToWorkArea({ x: -9000, y: 9000, width: 1, height: 99999 }, work);
+        const min = vis.minimumSizeFor(work);
+        expect(out.width).toBeLessThanOrEqual(w);
+        expect(out.height).toBeLessThanOrEqual(h);
+        expect(out.x).toBeGreaterThanOrEqual(work.x);
+        expect(out.y).toBeGreaterThanOrEqual(work.y);
+        expect(out.x + out.width).toBeLessThanOrEqual(work.x + w);
+        expect(out.y + out.height).toBeLessThanOrEqual(work.y + h);
+        expect(out.width).toBeGreaterThanOrEqual(Math.min(min.width, w));
+        expect(out.height).toBeGreaterThanOrEqual(Math.min(min.height, h));
+      }
+    }
+  });
+});
+
+describe("zoom and the keys the window swallows once the default menu is gone", () => {
+  const key = (k: string, mods: Record<string, boolean> = {}) => ({
+    type: "keyDown",
+    key: k,
+    control: false,
+    meta: false,
+    shift: false,
+    alt: false,
+    ...mods,
+  });
+
+  it("clamps any zoom factor to 0.8 to 1.5, and a non-number is no zoom", () => {
+    expect(vis.clampZoomFactor(0.2)).toBe(vis.ZOOM_MIN);
+    expect(vis.clampZoomFactor(5)).toBe(vis.ZOOM_MAX);
+    expect(vis.clampZoomFactor(1.234)).toBe(1.23);
+    expect(vis.clampZoomFactor(1)).toBe(1);
+    for (const bad of [Number.NaN, undefined, null, "x", -1, 0, Infinity]) {
+      expect(vis.clampZoomFactor(bad)).toBe(1);
+    }
+  });
+
+  it("steps up and down a ladder that always meets again at 1, and never leaves the clamp", () => {
+    let f = 1;
+    const seen: number[] = [];
+    for (let i = 0; i < 8; i += 1) {
+      f = vis.nextZoomFactor(f, "in");
+      seen.push(f);
+    }
+    expect(seen[0]).toBe(1.1);
+    expect(seen.at(-1)).toBe(vis.ZOOM_MAX);
+    for (let i = 0; i < 12; i += 1) f = vis.nextZoomFactor(f, "out");
+    expect(f).toBe(vis.ZOOM_MIN);
+    expect(vis.nextZoomFactor(1.5, "in")).toBe(vis.ZOOM_MAX);
+    expect(vis.nextZoomFactor(0.8, "out")).toBe(vis.ZOOM_MIN);
+    expect(vis.nextZoomFactor(1.37, "reset")).toBe(1);
+    expect(vis.nextZoomFactor(9, "other")).toBe(vis.ZOOM_MAX);
+    expect(vis.nextZoomFactor(1.1, "out")).toBe(1);
+  });
+
+  it("swallows reload, the developer tools and view-source, and moves zoom with the zoom keys", () => {
+    for (const input of [
+      key("r", { control: true }),
+      key("R", { control: true, shift: true }),
+      key("F5"),
+      key("F5", { control: true }),
+      key("F12"),
+      key("I", { control: true, shift: true }),
+      key("j", { control: true, shift: true }),
+      key("u", { control: true }),
+    ]) {
+      expect(vis.shortcutAction(input).action, JSON.stringify(input)).toBe("swallow");
+    }
+    expect(vis.shortcutAction(key("=", { control: true })).action).toBe("zoom-in");
+    expect(vis.shortcutAction(key("+", { control: true, shift: true })).action).toBe("zoom-in");
+    expect(vis.shortcutAction(key("-", { control: true })).action).toBe("zoom-out");
+    expect(vis.shortcutAction(key("0", { control: true })).action).toBe("zoom-reset");
+  });
+
+  it("never touches copy, paste, cut, undo, redo, select all, push to talk, Alt+F4, plain typing or a key release", () => {
+    for (const k of ["c", "v", "x", "z", "y", "a", "f", "s", "p", "w", "t", " "]) {
+      expect(vis.shortcutAction(key(k, { control: true })).action, `Ctrl+${k}`).toBe("none");
+    }
+    expect(vis.shortcutAction(key("z", { control: true, shift: true })).action).toBe("none");
+    expect(vis.shortcutAction(key(" ", { control: true })).action).toBe("none");
+    expect(vis.shortcutAction(key(" ", { control: true, alt: true })).action).toBe("none");
+    expect(vis.shortcutAction(key("F4", { alt: true })).action).toBe("none");
+    expect(vis.shortcutAction(key("r", { alt: true })).action).toBe("none");
+    expect(vis.shortcutAction(key("r")).action).toBe("none");
+    expect(vis.shortcutAction(key("F1")).action).toBe("none");
+    expect(vis.shortcutAction({ ...key("r", { control: true }), type: "keyUp" }).action).toBe(
+      "none",
+    );
+    expect(vis.shortcutAction(null).action).toBe("none");
+    expect(vis.shortcutAction({}).action).toBe("none");
   });
 });

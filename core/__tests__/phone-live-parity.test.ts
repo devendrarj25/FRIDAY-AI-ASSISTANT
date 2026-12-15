@@ -69,7 +69,10 @@ describe("phone live parity", () => {
     );
     expect(publish).toContain("capabilityRegistry.getSnapshot()");
     expect(publish).toContain("publishCompanionFeatures");
-    expect(publish).toContain("capabilities: snapshot.resources.map");
+    // The list is mapped once per registry snapshot (identity check) and the payload carries that array.
+    expect(publish).toContain("if (snapshot !== mappedSnapshot)");
+    expect(publish).toContain("mappedCapabilities = snapshot.resources.map");
+    expect(publish).toContain("capabilities: mappedCapabilities");
     expect(publish).toContain("buildCompanionLive");
     expect(publish).toContain("resourceRunnable");
     expect(publish).toContain("runnable: resourceRunnable");

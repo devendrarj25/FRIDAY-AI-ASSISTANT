@@ -34,6 +34,7 @@ import { browserAvailable, webSearch } from "../browser-engine";
 import { autonomy } from "./autonomy";
 import { governance, type GovRisk } from "./governance";
 import { ledger } from "./task-ledger";
+import { whenBootDone } from "../desktop";
 import { selfBridgeAvailable, selfHealth } from "./maintenance-bridge";
 import {
   createAgentPlanCache,
@@ -85,6 +86,9 @@ export type CoreState = {
 };
 
 const MAX_CYCLES = 20;
+/** The first idle pass waits this long after the boot screen has gone, then for an idle slot (at most this long). */
+const FIRST_PASS_SETTLE_MS = 8_000;
+const FIRST_PASS_IDLE_MS = 10_000;
 
 /** Below this charge, on battery, even the owner who allows battery work gets only the light pass. */
 export const LOW_BATTERY = 0.2;
@@ -253,6 +257,8 @@ class AutonomousCore {
   private snapshot: CoreState = this.state;
   private listeners = new Set<() => void>();
   private timer: ReturnType<typeof setInterval> | null = null;
+  /** Cancels the first pass that is still waiting for the boot screen, the settle delay or an idle slot. */
+  private cancelFirstPass: (() => void) | null = null;
   private busy = false;
   private agentHost: AgentSchedulerHost | null = null;
   /** What the idle agent pass remembers: a quiet agent is not planned again until its time is up. */
@@ -278,15 +284,39 @@ class AutonomousCore {
     if (this.timer || typeof window === "undefined") return;
     this.state.running = true;
     const minutes = Math.max(5, autonomy.getSnapshot().idleCycleMinutes);
-    this.timer = setInterval(() => void this.cycle(), minutes * 60_000);
+    this.timer = setInterval(() => void this.cycle().catch(() => undefined), minutes * 60_000);
     this.emit();
-    // First pass shortly after boot, once the UI has settled.
-    setTimeout(() => void this.cycle(), 8_000);
+    this.cancelFirstPass = this.scheduleFirstPass();
+  }
+
+  /** The first pass runs once the boot screen has gone and the UI has settled, in an idle slot, never during start-up. */
+  private scheduleFirstPass(): () => void {
+    let settle: ReturnType<typeof setTimeout> | null = null;
+    let idle: number | null = null;
+    const idleApi = globalThis as {
+      requestIdleCallback?: (cb: () => void, options?: { timeout: number }) => number;
+      cancelIdleCallback?: (handle: number) => void;
+    };
+    const run = () => void this.cycle().catch(() => undefined);
+    const offBoot = whenBootDone(() => {
+      settle = setTimeout(() => {
+        if (idleApi.requestIdleCallback) {
+          idle = idleApi.requestIdleCallback(run, { timeout: FIRST_PASS_IDLE_MS });
+        } else run();
+      }, FIRST_PASS_SETTLE_MS);
+    });
+    return () => {
+      offBoot();
+      if (settle) clearTimeout(settle);
+      if (idle !== null) idleApi.cancelIdleCallback?.(idle);
+    };
   }
 
   stop(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    this.cancelFirstPass?.();
+    this.cancelFirstPass = null;
     this.state.running = false;
     this.emit();
   }
@@ -307,6 +337,7 @@ class AutonomousCore {
     let discovered = 0;
     let researched = 0;
     let powerNote = "";
+    let failure = "";
     try {
       // Same timer in Manual idle and Auto Mode. Agents always plan; they never
       // apply without the existing governance approval path.
@@ -327,6 +358,9 @@ class AutonomousCore {
         researched = await this.research(settings.researchDepth);
         discovered += this.study(settings);
       }
+    } catch (error) {
+      // A pass that fails is a recorded failed pass, not an unhandled rejection from the timer.
+      failure = error instanceof Error ? error.message : String(error);
     } finally {
       this.busy = false;
     }
@@ -335,13 +369,15 @@ class AutonomousCore {
       at: Date.now(),
       discovered,
       researched,
-      note: discovered
-        ? `${discovered} improvement(s) queued for approval`
-        : settings.autonomyEnabled
-          ? powerNote
-            ? `light pass only — ${powerNote}`
-            : "no new work — FRIDAY is healthy"
-          : "idle agent pass — no actionable plans",
+      note: failure
+        ? `idle pass failed — ${failure}`
+        : discovered
+          ? `${discovered} improvement(s) queued for approval`
+          : settings.autonomyEnabled
+            ? powerNote
+              ? `light pass only — ${powerNote}`
+              : "no new work — FRIDAY is healthy"
+            : "idle agent pass — no actionable plans",
     };
     this.state.cycles = [cycle, ...this.state.cycles].slice(0, MAX_CYCLES);
     this.state.lastCycleAt = cycle.at;

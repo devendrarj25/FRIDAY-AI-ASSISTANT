@@ -5,6 +5,7 @@
  */
 import { toast } from "sonner";
 import { isExpectedClientAbort } from "../client-abort";
+import { isBootHolding } from "./desktop";
 
 const WINDOW_MS = 5000;
 
@@ -35,6 +36,7 @@ export function installRejectionToast(
   show: (title: string, description: string) => void = (title, description) =>
     void toast.error(title, { description, id: `rejection:${description}` }),
   now: () => number = () => Date.now(),
+  booting: () => boolean = isBootHolding,
 ): () => void {
   if (!target) return () => undefined;
   const last = new Map<string, number>();
@@ -42,6 +44,8 @@ export function installRejectionToast(
     const reason = (event as PromiseRejectionEvent).reason;
     const message = rejectionMessage(reason);
     if (!message) return;
+    // A channel answering late while FRIDAY starts is a slow start, not a failed action (main logs it).
+    if (/ipc budget expired/i.test(message) && booting()) return;
     const t = now();
     const prev = last.get(message);
     if (prev !== undefined && t - prev < WINDOW_MS) return;

@@ -46,11 +46,10 @@ import {
 } from "./brain/capability-registry";
 import { hub, type HubKind } from "./hub-engine";
 import { watchStartup } from "./startup";
-import { ensureEssentialCapabilities } from "./capability-seed";
 import { buildCapabilityGroups, type CapabilityKind } from "./capabilities";
 import { deliverSenses, emptySenseGate } from "./assistant-conduct";
 import { noteSense } from "./control-center";
-import { desktopApi, getWorkspaceScan, onWorkspaceScanChange } from "./desktop";
+import { desktopApi, getWorkspaceScan, onWorkspaceScanChange, whenBootDone } from "./desktop";
 import { preferences } from "./preferences";
 import { approvedFolderList, isSenseId, switchesFromToggles } from "./senses";
 import { autonomy } from "./self/autonomy";
@@ -510,6 +509,35 @@ export function completeTurn(outcome: TurnOutcome): void {
 
 let booted = false;
 
+/** The starter kit starts in an idle slot, and at the latest this long after the boot screen has gone. */
+const SEED_IDLE_TIMEOUT_MS = 2000;
+
+/**
+ * The starter kit (capability-seed, and the marketplace catalog it installs from) is not needed to answer a turn,
+ * so it is fetched and run once the boot screen has gone and the page is idle, never with the first screen.
+ */
+function seedStarterKitWhenIdle(): void {
+  const seed = () => {
+    void import("./capability-seed")
+      .then((m) => m.ensureEssentialCapabilities())
+      .then((result) => {
+        if (result.installed.length) capabilityRegistry.refresh();
+      })
+      .catch(() => {
+        /* seeding is best-effort; FRIDAY still boots without the starter kit */
+      });
+  };
+  whenBootDone(() => {
+    const idle = (
+      globalThis as {
+        requestIdleCallback?: (cb: () => void, options?: { timeout: number }) => number;
+      }
+    ).requestIdleCallback;
+    if (idle) idle(seed, { timeout: SEED_IDLE_TIMEOUT_MS });
+    else setTimeout(seed, 0);
+  });
+}
+
 /** Live mirror of the desktop capability index, kept fresh by its own event. */
 let installedCapabilities: CapabilityItem[] = [];
 
@@ -740,13 +768,7 @@ export function bootRuntime(): void {
     // tool, agent, module, plugin or workflow into the workspace once, in the
     // background. Idempotent — existing capabilities are never touched.
     bindSenseOffers();
-    void ensureEssentialCapabilities()
-      .then((result) => {
-        if (result.installed.length) capabilityRegistry.refresh();
-      })
-      .catch(() => {
-        /* seeding is best-effort; FRIDAY still boots without the starter kit */
-      });
+    seedStarterKitWhenIdle();
   } catch {
     /* boot must never block the UI */
   }

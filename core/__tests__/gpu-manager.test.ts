@@ -387,3 +387,97 @@ describe("placement and hysteresis", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 });
+
+describe("software drawing is flagged from Chromium's own answer, early", () => {
+  const gpuStatus = require_("../../electron/gpu-status.cjs");
+  const base = { facts: { gpus: [DISCRETE] }, compute: compute(DISCRETE), vram: null, mode: {} };
+
+  it("reads hardware, software and not-reported-yet from the compositing state", () => {
+    expect(gpuStatus.compositingState({ gpu_compositing: "enabled_on" })).toMatchObject({
+      drawing: "hardware",
+      software: false,
+    });
+    for (const word of ["disabled_software", "disabled_off", "unavailable_off"]) {
+      expect(gpuStatus.compositingState({ gpu_compositing: word })).toMatchObject({
+        drawing: "software",
+        software: true,
+        compositing: word,
+      });
+    }
+    // Nothing reported yet is never taken as software.
+    for (const status of [null, undefined, {}, { gpu_compositing: "" }, "x"]) {
+      expect(gpuStatus.compositingState(status)).toMatchObject({
+        drawing: "unknown",
+        software: false,
+      });
+    }
+    expect(gpuStatus.compositingState({}, { softwareMode: true })).toMatchObject({
+      drawing: "software",
+      software: true,
+    });
+  });
+
+  it("the report names how the window is drawn", () => {
+    expect(gpuStatus.describeGpu({ gpu_compositing: "enabled_on" }, null).drawing).toBe("hardware");
+    expect(gpuStatus.describeGpu({ gpu_compositing: "disabled_software" }, null).drawing).toBe(
+      "software",
+    );
+    expect(gpuStatus.describeGpu(null, null).drawing).toBe("unknown");
+    expect(gpuStatus.describeGpu({}, null, { softwareMode: true }).drawing).toBe("software");
+  });
+
+  it("a start that asked for the card but got software says so, and names its own reason", () => {
+    const state = gm.buildState({
+      ...base,
+      chromium: { gpu_compositing: "disabled_software" },
+      rendering: { software: false, forceHardware: false, reason: "auto" },
+    });
+    expect(state.rendering).toMatchObject({
+      software: true,
+      reason: "software-render",
+      drawing: "software",
+    });
+    expect(state.reasons).toContain("software-render");
+    expect(state.headline).toContain("draws in software");
+  });
+
+  it("a start that drew in hardware, or has no answer yet, is not flagged", () => {
+    const hardware = gm.buildState({
+      ...base,
+      chromium: { gpu_compositing: "enabled_on" },
+      rendering: { software: false, reason: "auto" },
+    });
+    expect(hardware.rendering).toMatchObject({
+      software: false,
+      reason: "auto",
+      drawing: "hardware",
+    });
+    const unknown = gm.buildState({
+      ...base,
+      chromium: {},
+      rendering: { software: false, reason: "auto" },
+    });
+    expect(unknown.rendering).toMatchObject({ software: false, drawing: "unknown" });
+    const none = gm.buildState({ ...base });
+    expect(none.rendering).toMatchObject({ software: false, drawing: "unknown" });
+  });
+
+  it("the owner's choices still name their own reason when the start was software anyway", () => {
+    const off = gm.buildState({
+      ...base,
+      chromium: { gpu_compositing: "disabled_software" },
+      rendering: gm.renderingDecision({ mode: { graphics: "off" } }),
+    });
+    expect(off.rendering).toMatchObject({
+      software: true,
+      reason: "owner-off",
+      drawing: "software",
+    });
+    const fault = gm.buildState({
+      ...base,
+      chromium: { gpu_compositing: "disabled_software" },
+      rendering: gm.renderingDecision({ mode: {}, markerSoftware: true }),
+    });
+    expect(fault.rendering).toMatchObject({ software: true, reason: "driver-fault" });
+  });
+});

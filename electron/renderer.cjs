@@ -15,10 +15,17 @@
  * development (project root) and packaged (inside app.asar), asar reads work
  * through fs, and module scripts / dynamic imports / CSS / images all load with
  * a real origin. Development with FRIDAY_DEV_URL is unchanged.
+ *
+ * The scheme is registered with `codeCache: true` (it needs `standard`), so V8 keeps the compiled code of every script
+ * of the bundle between starts instead of compiling it again each launch. The handler lists the bundle once, streams
+ * each file through Chromium's own file loader (`net.fetch`, no whole-file read into the main process), gives every
+ * answer a Last-Modified and an ETag, and marks the content-hashed assets immutable. `index.html` stays `no-cache` and
+ * keeps its CSP header, so a new build is picked up at once.
  */
 const { app, protocol, net } = require("electron");
 const fs = require("fs");
 const path = require("path");
+const { pathToFileURL } = require("url");
 const { navigationAllowed } = require("./navigation-policy.cjs");
 const { isAborted } = require("./interface-recovery.cjs");
 const csp = require("./csp.cjs");
@@ -64,39 +71,103 @@ function rendererExists() {
   }
 }
 
+/** What the page may do with the scheme. `codeCache` only works together with `standard`. */
+const SCHEME_PRIVILEGES = {
+  standard: true,
+  secure: true,
+  supportFetchAPI: true,
+  stream: true,
+  corsEnabled: true,
+  codeCache: true,
+};
+
 /**
  * Must run before `app.whenReady()` — privileged schemes cannot be registered
  * afterwards. `standard` gives the page a real origin, which is what makes ES
- * modules and dynamic imports work.
+ * modules and dynamic imports work; `codeCache` keeps V8's compiled scripts between starts.
  */
-function registerScheme() {
+function registerScheme(protocolApi = protocol) {
   try {
-    protocol.registerSchemesAsPrivileged([
-      {
-        scheme: SCHEME,
-        privileges: {
-          standard: true,
-          secure: true,
-          supportFetchAPI: true,
-          stream: true,
-          corsEnabled: true,
-        },
-      },
-    ]);
+    protocolApi.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: SCHEME_PRIVILEGES }]);
   } catch {
     // Already registered (second call in a test harness) — harmless.
   }
 }
 
-let handlerInstalled = false;
+const REVALIDATE = "no-cache";
+const IMMUTABLE = "public, max-age=31536000, immutable";
+/** Vite names every built asset `<name>-<8 hash characters>.<ext>` under assets/: its content is its name. */
+const HASHED_ASSET = /^assets\/.+-[A-Za-z0-9_-]{8}(\.[A-Za-z0-9]+)+$/;
 
-/** Install the file server for `friday://app/...`. Safe to call more than once. */
-function registerHandler(log = () => {}) {
-  if (handlerInstalled) return;
-  handlerInstalled = true;
-  const dir = rendererDir();
+/** Every file of the bundle with its size and time, keyed by its path relative to `dir` with forward slashes. */
+async function listBundle(dir, fsApi, log) {
+  const files = new Map();
+  const pending = [""];
+  while (pending.length) {
+    const rel = pending.pop();
+    let entries;
+    try {
+      entries = await fsApi.promises.readdir(path.join(dir, rel), { withFileTypes: true });
+    } catch (error) {
+      log(`renderer list failed for ${rel || "/"}: ${String(error && error.message)}`);
+      continue;
+    }
+    await Promise.all(
+      entries.map(async (entry) => {
+        const key = rel ? `${rel}/${entry.name}` : entry.name;
+        if (entry.isDirectory()) {
+          pending.push(key);
+          return;
+        }
+        try {
+          const stat = await fsApi.promises.stat(path.join(dir, key));
+          if (stat.isFile()) files.set(key, { size: stat.size, mtimeMs: stat.mtimeMs });
+        } catch {
+          /* gone while listing: a request for it answers from the live check */
+        }
+      }),
+    );
+  }
+  return files;
+}
 
-  protocol.handle(SCHEME, async (request) => {
+/** A file that appeared after the listing (a rebuilt bundle in development) or null when there is none. */
+async function statFile(file, fsApi) {
+  try {
+    const stat = await fsApi.promises.stat(file);
+    return stat.isFile() ? { size: stat.size, mtimeMs: stat.mtimeMs } : null;
+  } catch {
+    return null;
+  }
+}
+
+function validators(info) {
+  const headers = { etag: `"${info.size.toString(16)}-${Math.floor(info.mtimeMs).toString(16)}"` };
+  if (Number.isFinite(info.mtimeMs))
+    headers["last-modified"] = new Date(info.mtimeMs).toUTCString();
+  return headers;
+}
+
+/**
+ * The request handler of `friday://app/...`. `fetchFile(url)` streams a file (net.fetch in the app); a file it cannot
+ * stream is read from disk instead. Nothing here reads the disk synchronously: the bundle is listed once, in the
+ * background, and a request that finds no entry checks the disk asynchronously before it answers 404.
+ */
+function createHandler({ dir, fsApi = fs, fetchFile = (url) => net.fetch(url), log = () => {} }) {
+  const index = path.join(dir, "index.html");
+  const listing = listBundle(dir, fsApi, log).catch(() => new Map());
+
+  async function body(file) {
+    try {
+      const upstream = await fetchFile(pathToFileURL(file).href);
+      if (upstream.ok && upstream.body) return upstream.body;
+    } catch {
+      /* the file loader cannot read it (for example inside an archive): read it directly */
+    }
+    return fsApi.promises.readFile(file);
+  }
+
+  return async (request) => {
     let pathname = "/";
     try {
       pathname = decodeURIComponent(new URL(request.url).pathname);
@@ -108,38 +179,56 @@ function registerHandler(log = () => {}) {
     // Resolve inside the bundle only: no traversal out of dist-desktop.
     const target = path.join(dir, path.normalize(pathname).replace(/^([/\\])+/, ""));
     const withinBundle = target === dir || target.startsWith(dir + path.sep);
-    let file = withinBundle ? target : rendererIndex();
+    if (pathname.includes("\0") || !withinBundle) {
+      log(`renderer request refused: ${pathname}`);
+      return new Response("Not found", { status: 404 });
+    }
 
-    if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+    let file = target;
+    let key = path.relative(dir, target).split(path.sep).join("/");
+    let info = (await listing).get(key) || (await statFile(target, fsApi));
+    if (!info) {
       // Client-routed URLs (no file on disk) fall back to the shell document,
       // exactly like a static web host. Missing asset requests must NOT be
       // rewritten to HTML, or the failure becomes a confusing parse error.
-      if (path.extname(file)) {
+      if (path.extname(target)) {
         log(`renderer asset missing: ${pathname}`);
         return new Response("Not found", { status: 404 });
       }
-      file = rendererIndex();
+      file = index;
+      key = "index.html";
+      info = (await listing).get(key) || (await statFile(index, fsApi));
+      if (!info) return new Response("Not found", { status: 404 });
     }
 
     try {
-      const body = await fs.promises.readFile(file);
       const contentType = MIME[path.extname(file).toLowerCase()] || "application/octet-stream";
       const headers = {
         "content-type": contentType,
-        "cache-control": "no-cache",
+        "cache-control": HASHED_ASSET.test(key) ? IMMUTABLE : REVALIDATE,
+        ...validators(info),
       };
       if (contentType.startsWith("text/html")) {
         headers[csp.headerName()] = csp.reportOnlyHeader();
       }
-      return new Response(body, {
-        status: 200,
-        headers,
-      });
+      return new Response(await body(file), { status: 200, headers });
     } catch (error) {
       log(`renderer read failed for ${pathname}: ${String(error && error.message)}`);
       return new Response("Read error", { status: 500 });
     }
-  });
+  };
+}
+
+let handlerInstalled = false;
+
+/**
+ * Install the file server for `friday://app/...`. Safe to call more than once. The bundle is listed the moment this
+ * runs, so calling it right after ready (before the window is built) has the list ready for the first request.
+ */
+function registerHandler(log = () => {}) {
+  if (handlerInstalled) return;
+  handlerInstalled = true;
+  protocol.handle(SCHEME, createHandler({ dir: rendererDir(), log }));
 }
 
 /**
@@ -211,7 +300,9 @@ module.exports = {
   rendererDir,
   rendererIndex,
   rendererExists,
+  SCHEME_PRIVILEGES,
   registerScheme,
+  createHandler,
   registerHandler,
   load,
   // exported for tooling/tests that need the raw fetcher

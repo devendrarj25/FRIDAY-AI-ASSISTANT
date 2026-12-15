@@ -9,7 +9,7 @@
  * It is deliberately self-contained: the overlay window loads only this route,
  * so nothing from the main console is mounted twice.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Loader2, MessageSquare, Send, X } from "lucide-react";
 import { characterBridge } from "@/lib/friday/character/bridge";
 import { CharacterRenderer } from "@/lib/friday/character/rig";
@@ -19,6 +19,14 @@ import {
   type CharacterSettings,
   type CharacterState,
 } from "@/lib/friday/character/types";
+import {
+  canvasPixelRatio,
+  getHardwareProfile,
+  lowerQuality,
+  setHardwareProfile,
+  subscribeHardwareProfile,
+  type GpuReport,
+} from "@/lib/friday/frame-budget";
 import { cn } from "@/lib/utils";
 
 /** The shipped artwork, used when the installed copy cannot be read. */
@@ -42,6 +50,27 @@ export function CharacterStage() {
   const [chatOpen, setChatOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const [hover, setHover] = useState(false);
+  // What the main process knows about this PC (cores, display, power): it lowers the quality and the pixel ratio.
+  const profile = useSyncExternalStore(
+    subscribeHardwareProfile,
+    getHardwareProfile,
+    getHardwareProfile,
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    const friday = (window as unknown as { friday?: { gpuStatus?: () => Promise<GpuReport> } })
+      .friday;
+    void friday
+      ?.gpuStatus?.()
+      .then((report) => {
+        if (!cancelled) setHardwareProfile(report?.profile);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   /* ----------------------------------------------------------- asset load */
   useEffect(() => {
@@ -143,13 +172,19 @@ export function CharacterStage() {
       const host = stageRef.current;
       if (!host || !renderer) return;
       const rect = host.getBoundingClientRect();
-      renderer.resize(rect.width, rect.height, Math.min(2, window.devicePixelRatio || 1));
+      renderer.resize(
+        rect.width,
+        rect.height,
+        canvasPixelRatio(window.devicePixelRatio || 1, getHardwareProfile()),
+      );
     };
     resize();
+    const offProfile = subscribeHardwareProfile(resize);
     window.addEventListener("resize", resize);
 
     return () => {
       window.clearTimeout(probeTimer);
+      offProfile();
       window.removeEventListener("resize", resize);
       renderer?.dispose();
       rendererRef.current = null;
@@ -164,9 +199,10 @@ export function CharacterStage() {
       amplitude: state.amplitude,
       gaze: settings?.gaze === false ? { dx: 0, dy: 0 } : { dx: gaze.dx, dy: gaze.dy },
       reduceMotion: Boolean(settings?.reduceMotion),
-      quality: settings?.quality ?? "high",
+      // The lower of the owner's choice and what this PC can carry; the owner's saved choice is never changed.
+      quality: lowerQuality(settings?.quality ?? "high", profile),
     });
-  }, [state.action, state.emotion, state.amplitude, gaze, settings]);
+  }, [state.action, state.emotion, state.amplitude, gaze, settings, profile]);
 
   /* ------------------------------------------------------- pointer / drag */
   const setInteractive = useCallback(
