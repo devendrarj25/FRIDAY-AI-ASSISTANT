@@ -11,6 +11,17 @@
  * A fresh install asks for Swara. Privacy mode passes no Neural id.
  * Sensitive text stays on the local model or the system voice.
  *
+ * The edge-tts gate lives in THIS process (`edgeRefusal`): privacy mode and the Local voice mode are read from the
+ * saved preferences here, on every speak, exactly as `voice-cloud.cjs` reads them for Sarvam and Azure, so a renderer
+ * that is buggy or compromised cannot send text to the edge endpoint by asking for a Neural voice. Sensitive text is
+ * refused inside `speakCloud` as well (not only in `speak`), so no caller can skip it. The newest in-memory copy the
+ * main process holds is read first (it is injected with `setPreferencesReader`; the saved file lags it a moment), then
+ * the file. Where neither can be read (a damaged file, a throwing accessor) the cloud stays closed.
+ *
+ * Identity: every clip is asked for with her identity numbers (a pace, a pitch offset in semitones, a loudness
+ * trim, `identityVersion`); the version is part of every cache key here, so a changed voice map or finishing step
+ * never replays audio made before it.
+ *
  * Rules kept from the rest of FRIDAY:
  *   · the interpreter comes from the shared resolver (electron/python.cjs)
  *   · every byte written stays inside the selected FRIDAY root (cache/tts)
@@ -27,6 +38,7 @@ const { scrubPaths } = require("./path-scrub.cjs");
 const { resolvePython } = require("./python.cjs");
 const { parseJsonLine } = require("./json-line.cjs");
 const { classify } = require("./privacy-firewall.cjs");
+const { stageMode, STAYED_LOCAL_NOTE } = require("./voice-mode.cjs");
 const { trackOwned } = require("./app-lifecycle.cjs");
 const { createVoiceWorker, childEnv } = require("./voice-worker.cjs");
 
@@ -634,12 +646,40 @@ let knownRecipe = 0;
 /** The engines whose files the WAV cache may hold; a line made by a fallback is never kept. */
 const CACHEABLE_ENGINES = ["friday-voice", "supertonic-3"];
 
-function wavCacheFile(dir, { rate, lang, style, spoken, recipe, engine }) {
+function wavCacheFile(
+  dir,
+  { rate, lang, style, spoken, recipe, engine, pitchSt = 0, identity = 0, finish = 0 },
+) {
   const key = crypto
     .createHash("sha1")
-    .update(`local3|${recipe}|${engine}|${rate}|${lang}|${style || LOCAL_STYLE_DEFAULT}|${spoken}`)
+    .update(
+      `local4|${recipe}|${engine}|${rate}|${lang}|${style || LOCAL_STYLE_DEFAULT}|p${pitchSt}|i${identity}|f${finish}|${spoken}`,
+    )
     .digest("hex");
   return path.join(dir, `${key}.wav`);
+}
+
+/** The finishing version the worker last reported; the WAV cache key carries it. */
+let knownFinish = 0;
+
+/** The pitch offset of the identity in semitones: a finite number, bounded to +-2, rounded to 0.1. */
+function cleanPitchSt(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return Math.round(Math.max(-2, Math.min(2, n)) * 10) / 10;
+}
+
+/** The identity version of the renderer: a whole number from 0 to 2^31 (0 when absent). */
+function cleanIdentityVersion(value) {
+  const n = Number(value);
+  return Number.isInteger(n) && n >= 0 && n <= 2147483647 ? n : 0;
+}
+
+/** The owner's loudness trim in dB: finite, bounded to +-6, rounded to 0.1. */
+function cleanGainDb(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return Math.round(Math.max(-6, Math.min(6, n)) * 10) / 10;
 }
 
 const cleanRecipe = (value) => {
@@ -648,14 +688,22 @@ const cleanRecipe = (value) => {
 };
 
 async function speakLocal(
-  { text, rate = 1, lang = "", style = "" } = {},
+  { text, rate = 1, lang = "", style = "", pitchSt = 0, identityVersion = 0 } = {},
   { request = speakerRequest, resolvePy = python, cacheDir: dirOf = cacheDir } = {},
 ) {
   const spoken = String(text || "").trim();
   if (!spoken) return { ok: false, engine: "local", cloud: false, reason: "Nothing to speak." };
   const voiceStyle = normaliseLocalStyle(style);
   const dir = dirOf();
-  const parts = { rate, lang, style: voiceStyle, spoken };
+  const pitch = cleanPitchSt(pitchSt);
+  const parts = {
+    rate,
+    lang,
+    style: voiceStyle,
+    spoken,
+    pitchSt: pitch,
+    identity: cleanIdentityVersion(identityVersion),
+  };
   const reply = (engine, file, extra = {}) => ({
     ok: true,
     engine,
@@ -668,7 +716,7 @@ async function speakLocal(
     ...(extra.fallback ? { fallback: extra.fallback } : {}),
   });
   for (const engine of CACHEABLE_ENGINES) {
-    const hit = wavCacheFile(dir, { ...parts, recipe: knownRecipe, engine });
+    const hit = wavCacheFile(dir, { ...parts, recipe: knownRecipe, finish: knownFinish, engine });
     if (fs.existsSync(hit) && fs.statSync(hit).size > 44) {
       return reply(engine, hit, { own: engine === "friday-voice" });
     }
@@ -676,13 +724,19 @@ async function speakLocal(
   const py = await resolvePy();
   if (!py)
     return { ok: false, engine: "local", cloud: false, reason: "Python 3.12+ was not found." };
-  const scratch = wavCacheFile(dir, { ...parts, recipe: knownRecipe, engine: "pending" });
+  const scratch = wavCacheFile(dir, {
+    ...parts,
+    recipe: knownRecipe,
+    finish: knownFinish,
+    engine: "pending",
+  });
   const answered = await request(py, {
     op: "speak",
     text: spoken,
     speed: Number(rate) || 1,
     lang: String(lang || ""),
     style: voiceStyle,
+    ...(pitch ? { pitchSt: pitch } : {}),
     out: scratch,
   });
   const written = !answered?.ok || !fs.existsSync(scratch) ? 0 : fs.statSync(scratch).size;
@@ -702,6 +756,7 @@ async function speakLocal(
   const engine = CACHEABLE_ENGINES.includes(answered.engine) ? answered.engine : "supertonic-3";
   const fallback = fallbackToken(answered.fallback);
   if (answered.recipeVersion !== undefined) knownRecipe = cleanRecipe(answered.recipeVersion);
+  if (answered.finishVersion !== undefined) knownFinish = cleanRecipe(answered.finishVersion);
   const own = engine === "friday-voice" && answered.own === true && !fallback;
   if (fallback) {
     // A line a fallback made is played but never kept: the next ask must try the FRIDAY engine again.
@@ -713,7 +768,7 @@ async function speakLocal(
     }
     return { ...played, path: "" };
   }
-  const kept = wavCacheFile(dir, { ...parts, recipe: knownRecipe, engine });
+  const kept = wavCacheFile(dir, { ...parts, recipe: knownRecipe, finish: knownFinish, engine });
   try {
     fs.renameSync(scratch, kept);
   } catch {
@@ -848,7 +903,22 @@ function resetWarmUp() {
  * On any failure the answer is { ok: false, reason } and the caller keeps the existing speak path.
  */
 async function speakPcm(
-  { text, rate = 1, lang = "", style = "", seq, engine, utt, trusted, first, pauseMs, warm } = {},
+  {
+    text,
+    rate = 1,
+    lang = "",
+    style = "",
+    seq,
+    engine,
+    utt,
+    trusted,
+    first,
+    pauseMs,
+    warm,
+    pitchSt,
+    gainDb,
+    finish,
+  } = {},
   { request = speakerRequest, resolvePy = python } = {},
 ) {
   if (warm === true) return warmUp(normaliseLocalStyle(style), { request, resolvePy });
@@ -879,6 +949,10 @@ async function speakPcm(
       ...(askedEngine ? { engine: askedEngine } : {}),
       ...(Number.isInteger(seq) ? { seq } : {}),
       ...(utterance ? { utt: utterance } : {}),
+      // The identity: a pitch offset FRIDAY Voice honours, and the shared finishing step for the engines without a chain.
+      ...(cleanPitchSt(pitchSt) ? { pitchSt: cleanPitchSt(pitchSt) } : {}),
+      ...(finish === true ? { finish: true } : {}),
+      ...(finish === true && cleanGainDb(gainDb) ? { gainDb: cleanGainDb(gainDb) } : {}),
     },
     60000,
   );
@@ -919,8 +993,14 @@ async function speakPcm(
   const answeredVoice = normaliseLocalStyle(answered.voiceId);
   const recipe = Number(answered.recipeVersion);
   if (Number.isFinite(recipe) && recipe >= 0) knownRecipe = Math.floor(recipe);
+  if (answered.finishVersion !== undefined) knownFinish = cleanRecipe(answered.finishVersion);
+  const lufs = Number(answered.lufs);
   return {
     ok: true,
+    ...(answered.finished === true ? { finished: true } : {}),
+    ...(answered.finished === true && Number.isFinite(lufs)
+      ? { lufs: Math.round(lufs * 10) / 10 }
+      : {}),
     engine: engineName,
     own: engineName === "friday-voice" && answered.own === true && !fallback,
     cloud: false,
@@ -1060,20 +1140,117 @@ function pitchOffsetHz(pitch) {
   return Math.max(-40, Math.min(40, Math.round((value - 1) * 150)));
 }
 
-async function speakCloud({ text, voice, rate = 1, volume = 1, pitch = 1 } = {}) {
+/**
+ * Why the edge-tts endpoint may not be asked now, or null. Privacy mode and the Local voice mode of the speaker stage
+ * (the same two checks `voice-cloud.cjs` makes for Sarvam and Azure) are read from the saved preferences, in this
+ * process. Preferences that cannot be read close the cloud; a missing file is the defaults (both off).
+ */
+function edgeRefusal(readPrefs = readVoicePrefs) {
+  let voice;
+  try {
+    voice = readPrefs() || {};
+  } catch {
+    return { error: "voice settings could not be read", stayedLocal: STAYED_LOCAL_NOTE.local };
+  }
+  if (voice.privacyMode === true)
+    return { error: "Keep speech on this PC is on", stayedLocal: STAYED_LOCAL_NOTE.privacy };
+  if (stageMode(voice, "speaker") === "local")
+    return { error: "voice mode is Local", stayedLocal: STAYED_LOCAL_NOTE.local };
+  return null;
+}
+
+/**
+ * The newest preferences body the main process holds in memory (`electron/main.cjs` keeps it because the write queue
+ * lags the disk), or null when none arrived yet. Injected once, so this module never reaches into main.cjs.
+ */
+let newestPreferences = null;
+
+/** Wire (or, with no argument, clear) the accessor for the newest in-memory preferences body. */
+function setPreferencesReader(reader) {
+  newestPreferences = typeof reader === "function" ? reader : null;
+}
+
+/**
+ * The `voice` part of the preferences: the newest in-memory copy when main.cjs has one (a save reaches the disk a
+ * moment later, so the file can still hold the previous body), else the saved file. `{}` when there is nothing yet
+ * (no copy, no file); a throw when either cannot be read, so the caller keeps the cloud closed.
+ */
+function readVoicePrefs() {
+  if (newestPreferences) {
+    const body = newestPreferences();
+    if (body !== null && body !== undefined) {
+      if (typeof body !== "object" || Array.isArray(body))
+        throw new Error("the newest preferences are not readable");
+      const voice = body.voice;
+      if (voice === undefined || voice === null) return {};
+      if (typeof voice !== "object" || Array.isArray(voice))
+        throw new Error("the newest voice preferences are not readable");
+      return voice;
+    }
+  }
+  let raw;
+  try {
+    raw = fs.readFileSync(paths.preferencesFile(), "utf8");
+  } catch (error) {
+    if (error && error.code === "ENOENT") return {};
+    throw error;
+  }
+  return JSON.parse(raw)?.voice || {};
+}
+
+/** The online voice's rate: 0.5 to 2.0 times the voice's own pace, as the percent edge-tts takes. */
+const edgeRate = (rate) => pct(Math.min(2, Math.max(0.5, Number(rate) || 1)));
+
+async function speakCloud(
+  { text, voice, rate = 1, volume = 1, pitch = 1, gainDb = 0, identityVersion = 0 } = {},
+  {
+    prefs = readVoicePrefs,
+    runner = run,
+    statusOf = status,
+    python: pythonOf = python,
+    cacheDir: dirOf = cacheDir,
+  } = {},
+) {
   const spoken = String(text || "").trim();
   const voiceId = String(voice || "");
-  const state = await status();
+  // The adapter checks the gates itself, whoever called it: sensitive text, then privacy mode and the Local mode.
+  if (classify(spoken).level === "sensitive")
+    return {
+      ok: false,
+      engine: "edge-tts",
+      cloud: true,
+      sensitive: true,
+      stayedLocal: STAYED_LOCAL_NOTE.sensitive,
+      reason: "cloud speech is blocked for sensitive text",
+    };
+  const refused = edgeRefusal(prefs);
+  if (refused)
+    return {
+      ok: false,
+      engine: "edge-tts",
+      cloud: true,
+      refused: true,
+      stayedLocal: refused.stayedLocal,
+      reason: refused.error,
+    };
+  const state = await statusOf();
   if (!state.available) return { ok: false, reason: state.reason, engine: "edge-tts", cloud: true };
 
+  // The loudness trim of the identity rides on edge-tts's own volume (an MP3 cannot be finished here without a decoder).
+  const level = Math.min(
+    2,
+    Math.max(0.1, (Number(volume) || 1) * 10 ** (cleanGainDb(gainDb) / 20)),
+  );
   const key = crypto
     .createHash("sha1")
-    .update(`${voiceId}|${rate}|${volume}|${pitch}|${spoken}`)
+    .update(
+      `edge2|${voiceId}|${rate}|${level}|${pitch}|i${cleanIdentityVersion(identityVersion)}|${spoken}`,
+    )
     .digest("hex");
-  const file = path.join(cacheDir(), `${key}.mp3`);
+  const file = path.join(dirOf(), `${key}.mp3`);
 
   if (!fs.existsSync(file)) {
-    const py = await python();
+    const py = await pythonOf();
     if (!py)
       return { ok: false, reason: "Python 3.12+ was not found.", engine: "edge-tts", cloud: true };
     const offsetHz = pitchOffsetHz(pitch);
@@ -1085,13 +1262,13 @@ async function speakCloud({ text, voice, rate = 1, volume = 1, pitch = 1 } = {})
       voiceId,
       "--text",
       spoken,
-      `--rate=${pct(rate)}`,
-      `--volume=${pct(volume)}`,
+      `--rate=${edgeRate(rate)}`,
+      `--volume=${pct(level)}`,
       `--pitch=${offsetHz >= 0 ? "+" : ""}${offsetHz}Hz`,
       "--write-media",
       file,
     ];
-    const result = await run(py[0], args, 90000);
+    const result = await runner(py[0], args, 90000);
     if (!result.ok || !fs.existsSync(file) || fs.statSync(file).size === 0) {
       try {
         fs.rmSync(file, { force: true });
@@ -1118,18 +1295,32 @@ async function speakCloud({ text, voice, rate = 1, volume = 1, pitch = 1 } = {})
   };
 }
 
-async function speakSystem(text, options = {}) {
-  const sapi = require("./sapi-voice.cjs");
+/** When the spoken "no Hindi voice" note was last made, so a reply of many clauses says it once, not every clause. */
+let hindiNoteAt = -Infinity;
+const HINDI_NOTE_EVERY_MS = 10 * 60 * 1000;
+
+async function speakSystem(
+  text,
+  options = {},
+  { now = Date.now, exec = execFile, sapiModule = null } = {},
+) {
+  const sapi = sapiModule || require("./sapi-voice.cjs");
   if (!sapi.sapiAvailable()) return { ok: false, engine: "sapi", reason: "not-windows" };
-  const { execFile } = require("child_process");
   const dir = path.join(os.tmpdir(), "friday-sapi");
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${crypto.randomBytes(8).toString("hex")}.wav`);
-  const command = sapi.sapiCommand(text, { wav: file, rate: options.rate, volume: options.volume });
+  const noteDue = now() - hindiNoteAt >= HINDI_NOTE_EVERY_MS;
+  const command = sapi.sapiCommand(text, {
+    wav: file,
+    rate: options.rate,
+    volume: options.volume,
+    pitchSt: cleanPitchSt(options.pitchSt),
+    noteIfNoHindi: noteDue,
+  });
   const exe = command[0];
   const args = command.slice(1);
   const result = await new Promise((resolve) => {
-    execFile(
+    exec(
       exe,
       args,
       { timeout: 20000, windowsHide: true, maxBuffer: 256 * 1024 },
@@ -1142,6 +1333,38 @@ async function speakSystem(text, options = {}) {
       },
     );
   });
+  const line = (result.stdout.match(/VOICE\s+(\S.*)/) || [])[1]?.trim() || "";
+  // The Hindi guard: a Devanagari line with no Hindi voice is not read letter by letter. One English note says why
+  // (at most once in ten minutes); every other clause of the reply is refused quietly.
+  if (line === "no-hindi") {
+    const spokenNote = fs.existsSync(file) && fs.statSync(file).size > 44;
+    const audioBase64 = spokenNote ? fs.readFileSync(file).toString("base64") : "";
+    try {
+      fs.rmSync(file, { force: true });
+    } catch {
+      /* nothing written */
+    }
+    if (spokenNote) hindiNoteAt = now();
+    return spokenNote
+      ? {
+          ok: true,
+          engine: "sapi",
+          cloud: false,
+          mime: "audio/wav",
+          audioBase64,
+          voice: "",
+          note: sapi.NO_HINDI_SPOKEN_NOTE,
+          noHindiVoice: true,
+          path: "",
+        }
+      : {
+          ok: false,
+          engine: "sapi",
+          reason: "no-hindi-voice",
+          noHindiVoice: true,
+          note: sapi.NO_HINDI_SPOKEN_NOTE,
+        };
+  }
   const ready = result.ok && fs.existsSync(file) && fs.statSync(file).size > 44;
   if (!ready) {
     try {
@@ -1161,7 +1384,6 @@ async function speakSystem(text, options = {}) {
   } catch {
     /* the clip is already in memory */
   }
-  const line = (result.stdout.match(/VOICE\s+(\S.*)/) || [])[1]?.trim() || "";
   const other = line.startsWith("other ");
   const indian = Boolean(line) && line !== "none-indian" && !other;
   return {
@@ -1176,27 +1398,80 @@ async function speakSystem(text, options = {}) {
   };
 }
 
-async function speak({ text, voice, rate = 1, volume = 1, pitch = 1, lang = "", style = "" } = {}) {
+/**
+ * One line, in the order the owner's settings allow: the online voice (a Neural id was asked for, the line is not
+ * sensitive, and `speakCloud` itself finds privacy mode and the Local mode open), then FRIDAY Voice on this PC, then
+ * the system voice. A refused online voice leaves a `stayedLocal` note on the local answer.
+ */
+async function speak(
+  {
+    text,
+    voice,
+    rate = 1,
+    volume = 1,
+    pitch = 1,
+    lang = "",
+    style = "",
+    pitchSt = 0,
+    gainDb = 0,
+    identityVersion = 0,
+    prefer = "",
+    localRate = 0,
+  } = {},
+  { cloud = speakCloud, local = speakLocal, system = speakSystem } = {},
+) {
   const spoken = String(text || "").trim();
   if (!spoken) throw new Error("Nothing to speak.");
+  // The owner picked the Windows voice by hand (Settings > Voice): only the system voice is asked, nothing online.
+  if (prefer === "system") {
+    const only = await system(spoken, { rate, volume, pitchSt });
+    return only.ok
+      ? only
+      : {
+          ok: false,
+          engine: "sapi",
+          cloud: false,
+          reason: only.reason || "the system voice made no audio",
+        };
+  }
   const voiceId = String(voice || "");
   const wantsCloud = /Neural$/i.test(voiceId);
   const sensitive = classify(spoken).level === "sensitive";
+  let stayedLocal = "";
   if (wantsCloud && !sensitive) {
-    const cloud = await speakCloud({ text: spoken, voice: voiceId, rate, volume, pitch });
-    if (cloud.ok) return cloud;
+    const online = await cloud({
+      text: spoken,
+      voice: voiceId,
+      rate,
+      volume,
+      pitch,
+      gainDb,
+      identityVersion,
+    });
+    if (online.ok) return online;
+    if (online.refused) stayedLocal = online.stayedLocal || "";
   }
-  const local = await speakLocal({ text: spoken, rate, lang, style });
-  if (local.ok) return local;
-  const system = await speakSystem(spoken, { rate, volume });
-  if (system.ok) return system;
+  // FRIDAY Voice multiplies its recipe's own speed, so the pace it is asked for can differ from the online voice's.
+  const localPace = Number(localRate) > 0 ? Number(localRate) : rate;
+  const localReply = await local({
+    text: spoken,
+    rate: localPace,
+    lang,
+    style,
+    pitchSt,
+    identityVersion,
+  });
+  if (localReply.ok) return stayedLocal ? { ...localReply, stayedLocal } : localReply;
+  const systemReply = await system(spoken, { rate, volume, pitchSt });
+  if (systemReply.ok) return stayedLocal ? { ...systemReply, stayedLocal } : systemReply;
   return {
     ok: false,
-    engine: wantsCloud && !sensitive ? "edge-tts" : "local",
-    cloud: Boolean(wantsCloud && !sensitive),
+    engine: wantsCloud && !sensitive && !stayedLocal ? "edge-tts" : "local",
+    cloud: Boolean(wantsCloud && !sensitive && !stayedLocal),
+    ...(stayedLocal ? { stayedLocal } : {}),
     reason: sensitive
       ? "cloud speech is blocked for sensitive text"
-      : local.reason || "local neural voice is not installed",
+      : localReply.reason || "local neural voice is not installed",
   };
 }
 
@@ -1212,6 +1487,12 @@ module.exports = {
   install,
   voices,
   speak,
+  speakCloud,
+  speakSystem,
+  edgeRefusal,
+  readVoicePrefs,
+  setPreferencesReader,
+  cleanPitchSt,
   speakLocal,
   speakPcm,
   resetWarmUp,

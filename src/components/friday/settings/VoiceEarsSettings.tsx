@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { ToggleRow } from "@/components/friday/ui";
 import { PickRow, TuneRow } from "@/components/friday/settings/fields";
 import { desktopApi } from "@/lib/friday/desktop";
+import { eagerTurnPatch } from "@/lib/friday/voice-duplicates";
 import {
   DEFAULT_VOICE_EARS,
   EARS_AGC_PICKS,
@@ -160,7 +161,13 @@ export function VoiceEarsSettings({ readStats }: { readStats?: () => Promise<Ear
           label="Start the answer at a likely end of turn"
           hint="Streaming ear only. Drafts early, dropped if you keep talking."
           on={ears.eagerTurn}
-          onToggle={() => set({ eagerTurn: !ears.eagerTurn })}
+          onToggle={() => {
+            const patch = eagerTurnPatch(!ears.eagerTurn, ears);
+            preferences.setVoice({
+              eagerTurn: patch.eagerTurn,
+              ears: sanitizeVoiceEars(patch.ears),
+            });
+          }}
         />
         <ToggleRow
           label="Duck, then stop, when you talk over FRIDAY"

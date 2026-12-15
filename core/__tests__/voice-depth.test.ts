@@ -236,7 +236,8 @@ describe("the auto-mode store uses the same policy", () => {
     expect(assistant).toContain("pushVoiceAudit");
     const audio = source("src/lib/friday/voice-audio.ts");
     expect(audio).toContain("advanceVad");
-    expect(audio).toContain("echoCancellation: true");
+    // The browser echo control is asked for through the listening plan; Auto asks for it until the PC has been read.
+    expect(audio).toContain("echoCancellation: echoCancellationWanted()");
     const baseline = source("src/lib/friday/brain/baseline-responder.ts");
     expect(baseline).toContain("backgroundNotice");
     // Noise suppression follows the stored setting (default on), not a fixed constraint.

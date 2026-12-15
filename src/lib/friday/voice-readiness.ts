@@ -198,6 +198,7 @@ export function defectForFault(
     fault === "stt-model-missing" ||
     fault === "stt-blocked" ||
     fault === "stt-checksum" ||
+    fault === "stt-pin-mismatch" ||
     fault === "stt-dependency-incompatible"
   )
     return {

@@ -24,7 +24,7 @@
  * The clocks, the context and the timers are injected, so the logic is tested on simulated rooms without a
  * speaker. A real room, the browser's own echo cancellation and a real device clock are not measured.
  */
-import { preferences } from "../preferences";
+import { audioPlan, registerEchoLiveState } from "./audio-plan-live";
 import {
   captureLatencySeconds,
   setCaptureProcessor,
@@ -215,7 +215,8 @@ export class EchoLive {
 
   constructor(deps: EchoLiveDeps = {}) {
     this.deps = {
-      enabled: deps.enabled ?? (() => preferences.getSnapshot().voice.echoReference === true),
+      // The owner's pick, or on Auto the plan for this PC (`audio-plan.ts`); before the PC is read, the stored switch.
+      enabled: deps.enabled ?? (() => audioPlan.frontEnd().echoReference),
       nowMs: deps.nowMs ?? realNow,
       shadow: deps.shadow ?? realShadow,
       captureLatency: deps.captureLatency ?? captureLatencySeconds,
@@ -497,6 +498,11 @@ export class EchoLive {
     }
   }
 
+  /** Whether her own voice is being subtracted with a trusted filter, and whether the canceller gave up: the plan's gate reads this. */
+  liveState(): { referenceTrusted: boolean; fellBack: boolean } {
+    return { referenceTrusted: this.trusted && !this.fellBack, fellBack: this.fellBack };
+  }
+
   diagnostics(): EchoLiveDiagnostics {
     const shadow = this.shadow;
     return {
@@ -521,6 +527,7 @@ export class EchoLive {
 
 /** The one live echo reference of this page. */
 export const echoLive = new EchoLive();
+registerEchoLiveState(() => echoLive.liveState());
 
 /** What Voice diagnostics reads: counters and the last measured reduction. Read-only; no audio. */
 export const echoDiagnostics = (): EchoLiveDiagnostics => echoLive.diagnostics();

@@ -89,7 +89,6 @@ import {
   recordFromStream,
 } from "./voice-hearing";
 import {
-  isHoldKey,
   normalizeListenStyle,
   pttActive,
   pttAdmits,
@@ -107,6 +106,15 @@ import {
   type ListenStyle,
   type PttPhase,
 } from "./push-to-talk";
+import { createHoldKeyHandlers, pttKeyChoice } from "./push-to-talk-key";
+import { lastReplyText, replayBlockedReason } from "./voice-quick";
+import {
+  createIdleAutoEnd,
+  idleActivityAt,
+  idleEndLine,
+  idleWarnLine,
+  wakeLinePlan,
+} from "@/components/friday/settings/voice-timing-model";
 import { wakeThreshold } from "./wake-room";
 import { assessTone, type VoiceTone } from "./voice-tone";
 import {
@@ -116,9 +124,18 @@ import {
   voiceTurn,
   whereItStopped,
 } from "./voice-turn-trace";
-import { registerVoiceHealth, registerVoiceRepair } from "./voice-health";
+import { listeningStatus, registerVoiceHealth, registerVoiceRepair } from "./voice-health";
+import { earLine } from "./ear-lines";
+import { deriveEarView } from "./ear-status";
+import { trayTooltip } from "./listening-view";
+import {
+  countsAsFailedAttempt,
+  createProgressMarker,
+  slowProbeAllowed,
+  slowProbeDelayMs,
+} from "./ear-recovery";
 import { kernelRestartAllowed } from "./notification-policy";
-import { preferences } from "./preferences";
+import { preferences, sanitizeIdleAutoEndSec } from "./preferences";
 import { canStreamSpeechToText, speakWithCloud } from "./voice-engine/voice-cloud-client";
 import { createStreamingSpeak, pickClauseRule } from "./voice-engine/streaming-speak";
 import {
@@ -282,6 +299,7 @@ import {
   type TurnExpect,
   type TurnInput,
 } from "./voice-engine/turn-engine";
+import { audioPlan } from "./voice-engine/audio-plan-live";
 import { CalibrationBook, type EotLang } from "./voice-engine/endpoint-calibration";
 import {
   createTurnMetricsRecorder,
@@ -387,7 +405,8 @@ import {
 import { noteArc } from "./conversation-arc";
 import { voiceBudgets } from "./failure-guard";
 import { applySession, faultLanguage, plainFaultLine, savedInputPlan } from "./mic-session";
-import { MIC_PRIVACY_LINK, accessFault } from "./mic-faults";
+import { MIC_PRIVACY_LINK, accessFault, reacquireDelay } from "./mic-faults";
+import { DEVICE_DEBOUNCE_MS, planDeviceRecovery, type DeviceEvent } from "./device-recovery";
 import { noteStyleCorrection } from "./response-policy";
 import {
   cachedOutputSinkId,
@@ -481,11 +500,13 @@ import {
   type WakeProbe,
 } from "./wake-engine";
 import {
+  EAR_PREPARING,
   nextVoiceState,
   stateIsListening,
   stateIsSpeaking,
   stateLabel,
   voicePhaseFromState,
+  type EarView,
   type VoiceEvent,
   type VoicePhase,
   type VoiceState,
@@ -603,6 +624,8 @@ export type AssistantModeState = {
   muted: boolean;
   /** Microphone paused from the tray menu ("Pause listening"). */
   paused: boolean;
+  /** Stop everything (the kill switch) is on. The microphone stays closed whoever asks. */
+  stopped: boolean;
   /**
    * Hands-free conversation: once Auto Mode is on, speech is treated as a
    * request without repeating the wake word (how Siri/Gemini behave after the
@@ -621,6 +644,11 @@ export type AssistantModeState = {
   phase: VoicePhase;
   /** A spoken note or meeting note is being written down right now (the Dictating chip). */
   dictating: boolean;
+  /**
+   * Whether her ear (the speech model) can hear, apart from the microphone. A model that is being fetched is
+   * "downloading", not a fault; the words every surface shows come from `listeningStatus` (voice-health.ts).
+   */
+  ear: EarView;
   /** Which wake detector is really active right now (and why). */
   wakeEngine: WakeEngineStatus;
   /** The last wake verdict, whichever engine produced it. */
@@ -647,6 +675,10 @@ export type AssistantModeState = {
 
 /** The shortest wait before the speech or microphone retry: a missing microphone is not hammered. */
 const MIN_VOICE_RETRY_MS = 2_000;
+/** How often Auto looks again while the speech model downloads (no repair attempt is spent). */
+const EAR_WAIT_MS = 3_000;
+/** The shortest gap between two "I noticed speech" status lines while the ear is not ready (wake-only). */
+const WAKE_NOTICE_GAP_MS = 15_000;
 /** How many pipeline steps the Auto Mode screen keeps. */
 const MAX_VOICE_LOG = 30;
 /** How long the ear's needs-a-wake-word tag stays valid for its turn (ms). */
@@ -709,10 +741,18 @@ type VoiceDesktop = {
     listening: boolean;
     paused: boolean;
     muted?: boolean;
+    /** She is saying a reply now: the tray's Stop speaking is enabled only then. */
+    speaking?: boolean;
+    /** The ear's state and the one tooltip every surface agrees on (see `listeningStatus`); the tray shows the tooltip. */
+    ear?: string;
+    tooltip?: string;
   }) => void;
   onVoicePause?: (cb: (payload: { paused: boolean }) => void) => () => void;
   onPttToggle?: (cb: (payload: unknown) => void) => () => void;
-  setPttShortcut?: (on: boolean) => Promise<{ ok: boolean; accelerator: string; reason: string }>;
+  setPttShortcut?: (
+    on: boolean,
+    accelerator?: string,
+  ) => Promise<{ ok: boolean; accelerator: string; reason: string }>;
   onVoicePartial?: (cb: (payload: { text?: string }) => void) => () => void;
   onSystemResume?: (cb: () => void) => () => void;
   onSystemSuspend?: (cb: () => void) => () => void;
@@ -723,6 +763,7 @@ type VoiceDesktop = {
     checks: VoiceProbeCheck[];
   }>;
   /** The one awaited voice repair (`voice:repair`): its steps in order, then the read-only check. */
+  cancelVoiceRepair?: () => Promise<{ ok: boolean; running: boolean }>;
   repairVoice?: (request: { steps: string[]; size?: string; upgrade?: boolean }) => Promise<{
     ok: boolean;
     steps: Array<{ id: string; ok: boolean; skipped: boolean; error: string }>;
@@ -1347,6 +1388,8 @@ export class TurnEngineAdapter {
     if (last.eotWaitMs !== null) {
       this.monitor.record("turn.eotWaitMs", last.eotWaitMs);
       this.book.push(this.finalLang, { eotWaitMs: last.eotWaitMs, falseCut: last.falseCut });
+      // The same turn feeds the measured end-of-speech wait of the listening plan (voice-engine/audio-plan-live.ts).
+      audioPlan.noteTurn({ endWaitMs: last.eotWaitMs, falseCut: last.falseCut === true });
     }
   }
 
@@ -1557,6 +1600,12 @@ class AssistantModeStore {
   /** Fix voice is the one confirm before a pinned PyAV reinstall. */
   private sttRepairConfirmed = false;
   private ttsPrefer: "auto" | "supertonic" | "sapi" = "auto";
+  private earMarker = createProgressMarker();
+  private earHoldUntil = 0;
+  private slowProbeStep = 0;
+  private slowProbeTimer: number | null = null;
+  private liveEngine: "faster-whisper" | "moonshine" | "windows-speech" | "none" = "faster-whisper";
+  private windowsSpeechSeen = false;
   private wakeOnlyUnsub: (() => void) | null = null;
   private wakeOnlySpeechAt = 0;
   private quietHealSent = false;
@@ -1692,6 +1741,22 @@ class AssistantModeStore {
   private supersedeOnConfirm: { id: string; command: string; at: number } | null = null;
   private approvalRemindedAt = 0;
   private lastOwnerAt = 0;
+  /** The last time the microphone gate heard speech (any voice): idle auto-end counts it as activity. */
+  private lastHeardSpeechAt = 0;
+  /** The idle clock never runs from before this: Auto starting, an unmute, a resume or the end of a pause. */
+  private idleFloorAt = 0;
+  /**
+   * Idle auto-end (`voice.idleAutoEndSec`, default Off). It runs from the supervisor's beat, warns once, and ends only
+   * this Auto session (the microphone closes; the app stays open). It never opens a microphone.
+   */
+  private idleAutoEnd = createIdleAutoEnd({
+    now: () => Date.now(),
+    lastActivityAt: () => this.idleActivityAt(),
+    active: () => this.idleActive(),
+    limitSec: () => sanitizeIdleAutoEndSec(preferences.getSnapshot().voice.idleAutoEndSec),
+    warn: (secondsLeft) => this.warnIdleEnd(secondsLeft),
+    end: () => this.endIdleSession(),
+  });
   private lastRollupAt = 0;
   private draining = false;
   /** How much of the live answer has already been handed to speech. */
@@ -1739,6 +1804,8 @@ class AssistantModeStore {
   private downloadTimer: ReturnType<typeof setTimeout> | null = null;
   private conduct: ConductState = { ...EMPTY_CONDUCT, orders: [], journal: [] };
   private hotplugTimer: number | null = null;
+  private deviceRetryTimer: number | null = null;
+  private shownCaptureReport = "";
   private callHold = false;
   private speculative = "";
   /** "brain" already dispatched. "conduct" waits for the final line. */
@@ -1822,6 +1889,7 @@ class AssistantModeStore {
     display: null,
     muted: false,
     paused: false,
+    stopped: false,
     // Wake word required by default: FRIDAY listens continuously but stays
     // passive until she is actually called. Hands-free is an explicit opt-in.
     handsFree: false,
@@ -1832,6 +1900,7 @@ class AssistantModeStore {
     voiceState: "OFF",
     phase: "off",
     dictating: false,
+    ear: EAR_PREPARING,
     wakeEngine: TRANSCRIPT_ONLY,
     lastWake: null,
     stt: {
@@ -1858,6 +1927,8 @@ class AssistantModeStore {
 
   private emit() {
     this.state.phase = voicePhaseFromState(this.state.mode, this.state.voiceState);
+    this.state.stopped = this.stopped();
+    this.refreshEar();
     this.state.dictating = Boolean(voiceNotes.active());
     this.snapshot = { ...this.state };
     this.listeners.forEach((l) => l());
@@ -1897,7 +1968,8 @@ class AssistantModeStore {
 
   /** The tray tooltip must always show the REAL microphone state. */
   private reportToTray() {
-    const signature = `${this.state.mode}|${this.state.listening}|${this.state.paused}|${this.state.muted}`;
+    const tooltip = trayTooltip(this.state, this.lineLang());
+    const signature = `${this.state.mode}|${this.state.listening}|${this.state.paused}|${this.state.muted}|${this.state.speaking}|${tooltip}`;
     if (signature === this.traySignature) return;
     this.traySignature = signature;
     try {
@@ -1906,6 +1978,9 @@ class AssistantModeStore {
         listening: this.state.listening,
         paused: this.state.paused,
         muted: this.state.muted,
+        speaking: this.state.speaking,
+        ear: this.state.ear.state,
+        tooltip,
       });
     } catch {
       /* browser preview — no tray to update */
@@ -2153,7 +2228,15 @@ class AssistantModeStore {
     });
     desktop()?.onSystemSuspend?.(() => this.onSystemSuspend());
     desktop()?.onSystemResume?.(() => this.onSystemResume());
-    voiceGate.subscribe(() => {
+    voiceGate.subscribe((gate) => {
+      // Her own voice and its tail are not the owner: only speech heard while she is quiet counts as activity.
+      if (
+        gate.speech &&
+        !this.state.speaking &&
+        Date.now() - (this.state.tts.lastSpokenAt ?? 0) > 1500
+      )
+        this.lastHeardSpeechAt = Date.now();
+      this.noteCaptureReport();
       this.superviseTick();
       // The gate's own beat is the shadow's 80 ms frame: no timer of its own.
       if (!this.state.paused && !this.state.muted)
@@ -2172,9 +2255,18 @@ class AssistantModeStore {
       if (this.downloadTimer) clearTimeout(this.downloadTimer);
       this.downloadTimer = null;
       this.state.download = next.stage === "check" && !next.updateAvailable ? null : next;
-      if (this.state.mode === "auto") {
-        this.state.status = next.percent == null ? next.label : `${next.label} ${next.percent}%`;
-      }
+      // The progress lives in the download bar and in the typed ear fact; the status line keeps its one sentence.
+      this.earMarker.note(
+        this.state.download
+          ? {
+              stage: this.state.download.stage,
+              percent: this.state.download.percent,
+              detail: this.state.download.detail,
+            }
+          : null,
+      );
+      this.refreshEar();
+      if (next.stage === "ready") this.earModelReady();
       // A finished row stays long enough to be read, then goes. A failed row stays until the owner acts or a new
       // progress event replaces it: a failure is never cleared by a timer.
       if (next.stage === "ready" || next.stage === "check") {
@@ -2233,7 +2325,7 @@ class AssistantModeStore {
         this.hotplugTimer = null;
         void this.reopenInput("hotplug");
         void refreshOutputDevices();
-      }, 400);
+      }, DEVICE_DEBOUNCE_MS);
     });
     if (this.state.mode === "auto") this.enterAuto();
     this.emit();
@@ -2959,16 +3051,44 @@ class AssistantModeStore {
     return this.reopenInput("hotplug");
   }
 
-  /** Hot-plug, sleep, and resume. A missing saved device falls back and says so. */
-  private async reopenInput(reason: "hotplug" | "resume") {
-    if (this.state.mode !== "auto" || this.state.paused || this.state.muted) return;
+  /**
+   * Hot-plug, sleep and resume: read the input list again, reopen the saved microphone or the system default, and say
+   * which. A missing saved device falls back and says so, and the choice is kept for when it returns. Nothing happens
+   * unless Auto is running and the owner has not closed the microphone: Mute, the tray pause and Stop everything win
+   * over any recovery (`planDeviceRecovery`). A failed reopen is tried again with a short, growing wait, a few times.
+   */
+  private async reopenInput(reason: "hotplug" | "resume", attempt = 0) {
+    const event: DeviceEvent = reason === "hotplug" ? "devicechange" : "resume";
+    const facts = () => ({
+      event,
+      mode: this.state.mode,
+      paused: this.state.paused,
+      muted: this.state.muted,
+      stopped: this.stopped(),
+      attempt,
+    });
+    if (!planDeviceRecovery({ ...facts(), savedId: "", inputs: [] }).act) return;
     applySession(reason === "hotplug" ? "hotplug" : "resume");
+    if (this.deviceRetryTimer !== null) window.clearTimeout(this.deviceRetryTimer);
+    this.deviceRetryTimer = null;
     const listed = await listAudioDevices();
     const saved = preferences.getSnapshot().voice.inputDeviceId || "";
-    const plan = savedInputPlan(saved, listed.inputs);
-    if (plan.cleared) preferences.setVoice({ inputDeviceId: "" });
+    // The owner may have muted or paused while the list was being read: the decision is made again with the live facts.
+    const plan = planDeviceRecovery({
+      ...facts(),
+      savedId: saved,
+      inputs: listed.inputs,
+      list: { enumerated: listed.enumerated, permitted: listed.permitted },
+    });
+    if (!plan.act) return;
+    if (plan.clearSaved) preferences.setVoice({ inputDeviceId: "" });
     this.stopRecognition();
     const opened = await voiceGate.restart(plan.deviceId);
+    if (!this.micAllowed()) {
+      // Closed on purpose while the device was opening: the stream is let go, nothing keeps listening.
+      voiceGate.stop(true);
+      return;
+    }
     const track = voiceGate.micStream()?.getAudioTracks()[0];
     const settings = track?.getSettings?.() ?? {};
     const failure = voiceGate.lastCaptureFailure();
@@ -2985,6 +3105,12 @@ class AssistantModeStore {
     };
     this.state.micReady = opened;
     this.emit();
+    if (!opened && this.micAllowed()) {
+      this.deviceRetryTimer = window.setTimeout(() => {
+        this.deviceRetryTimer = null;
+        void this.reopenInput(reason, attempt + 1);
+      }, reacquireDelay(attempt));
+    }
     if (reason === "hotplug") this.noteVoiceTrigger("device");
     else this.noteVoiceTrigger("focus");
   }
@@ -3131,15 +3257,19 @@ class AssistantModeStore {
     this.disarmPushToTalk();
     const api = desktop();
     let shortcutWanted: boolean | null = null;
+    let shortcutKey = "";
     const syncShortcut = () => {
       // The owner's release tail and wake-gate numbers, each bounded where they are read.
       const voice = preferences.getSnapshot().voice;
       setPttTailMs(voice.pttTailMs);
       voiceGate.wake.configure(voice.wake);
+      // The global shortcut exists only while Auto is on AND the owner picked push-to-talk, and it follows the picked key.
       const want = this.state.mode === "auto" && this.listenStyle() === "push-to-talk";
-      if (want === shortcutWanted) return;
+      const accelerator = pttKeyChoice(voice.pttKey).accelerator;
+      if (want === shortcutWanted && accelerator === shortcutKey) return;
       shortcutWanted = want;
-      void api?.setPttShortcut?.(want).then((row) => {
+      shortcutKey = accelerator;
+      void api?.setPttShortcut?.(want, accelerator).then((row) => {
         if (want && row && !row.ok) this.trace("error", `push-to-talk shortcut: ${row.reason}`);
       });
     };
@@ -3147,24 +3277,29 @@ class AssistantModeStore {
     this.pttCleanup.push(preferences.subscribe(syncShortcut));
     this.pttCleanup.push(subscribePtt(() => this.publishPttPhase()));
     const off = api?.onPttToggle?.(() => {
-      if (this.listenStyle() !== "push-to-talk") return;
+      if (this.state.mode !== "auto" || this.listenStyle() !== "push-to-talk") return;
       const open = pttToggle();
       this.trace("speech", open ? "push-to-talk on" : "push-to-talk off");
       this.emit();
     });
     if (off) this.pttCleanup.push(off);
     if (typeof window !== "undefined") {
+      // Key down opens or continues the turn, key up ends it; only while Auto is on and the listen style is
+      // push-to-talk, so Chat and Manual never read the key (see createHoldKeyHandlers).
+      const keys = createHoldKeyHandlers({
+        key: () => preferences.getSnapshot().voice.pttKey,
+        enabled: () => this.state.mode === "auto" && this.listenStyle() === "push-to-talk",
+        active: () => pttActive(),
+        press: () => pttPress(),
+        release: () => pttRelease(),
+        changed: () => this.emit(),
+        held: () => this.trace("speech", "push-to-talk held"),
+      });
       const down = (event: KeyboardEvent) => {
-        if (this.listenStyle() !== "push-to-talk" || !isHoldKey(event)) return;
-        event.preventDefault();
-        if (!pttActive()) this.trace("speech", "push-to-talk held");
-        pttPress();
-        this.emit();
+        if (keys.down(event)) event.preventDefault();
       };
       const up = (event: KeyboardEvent) => {
-        if (!pttActive() || (event.code !== "Space" && event.key !== "Control")) return;
-        pttRelease();
-        this.emit();
+        keys.up(event);
       };
       const blur = () => {
         pttFocusLost();
@@ -3180,7 +3315,7 @@ class AssistantModeStore {
       });
     }
     this.pttCleanup.push(() => {
-      if (shortcutWanted) void api?.setPttShortcut?.(false);
+      if (shortcutWanted) void api?.setPttShortcut?.(false, shortcutKey);
     });
   }
 
@@ -3381,6 +3516,9 @@ class AssistantModeStore {
       if (this.state.mode === "auto") void this.selfCheckVoice(false);
     }, 6000);
     this.startBargeShadow();
+    this.idleFloorAt = Date.now();
+    this.idleWarnedAt = 0;
+    this.idleAutoEnd.reset();
     this.soak.start(Date.now());
     // Same runtime, different shape: the brain now knows replies are spoken.
     brain.setAutoMode(true);
@@ -3538,6 +3676,7 @@ class AssistantModeStore {
     this.reportedStuck = false;
     this.announcedReady = false;
     this.supervisedAt.clear();
+    this.idleAutoEnd.reset();
     if (this.autoCheckTimer) clearTimeout(this.autoCheckTimer);
     this.autoCheckTimer = null;
     if (this.downloadTimer) clearTimeout(this.downloadTimer);
@@ -3575,6 +3714,8 @@ class AssistantModeStore {
     this.cancelVoiceRecoveryTimer();
     if (this.hotplugTimer) window.clearTimeout(this.hotplugTimer);
     this.hotplugTimer = null;
+    if (this.deviceRetryTimer !== null) window.clearTimeout(this.deviceRetryTimer);
+    this.deviceRetryTimer = null;
     this.callHold = false;
     this.discardEager();
     this.draftsThisTurn = 0;
@@ -3648,6 +3789,8 @@ class AssistantModeStore {
     void sttStatus(false, true, true)
       .then((first) =>
         awaitSttWarm(first, {
+          // A model that is being fetched is waited for while bytes keep arriving; 90 s with none is a stall.
+          progress: () => this.earMarker.read(),
           stillWanted: () => this.wantRunning && this.micAllowed(),
           onTick: (loading) => {
             // Data only: the stage and the seconds reach the Doctor and the diagnostics, the status line is unchanged.
@@ -3665,14 +3808,39 @@ class AssistantModeStore {
           preferences.getSnapshot().voice.privacyMode === true,
         );
         rememberLiveStt(live);
-        const ready = live.status === "ready";
+        // Privacy firewall: Windows speech is not proven to run on this device, so with privacy mode on it is not a rung.
+        const windowsBlocked =
+          live.engine === "windows-speech" &&
+          live.status === "ready" &&
+          preferences.getSnapshot().voice.privacyMode === true;
+        const ready = live.status === "ready" && !windowsBlocked;
+        this.liveEngine = live.engine;
+        this.windowsSpeechSeen = Boolean(state.windowsSpeech);
         this.state.stt = {
           ...this.state.stt,
           engine: live.engine,
           model: state.model ?? this.state.stt.model,
           ready,
-          lastError: ready ? null : live.reason || state.reason || this.state.stt.lastError,
+          lastError: ready
+            ? null
+            : windowsBlocked
+              ? "Privacy mode keeps Windows speech off because it may be online-backed. The local speech model is not installed yet."
+              : live.reason || state.reason || this.state.stt.lastError,
         };
+        this.refreshEar();
+        if (!ready && this.earDownloading()) {
+          // The speech model is being fetched right now: that is progress, not a fault. No failure line, no spoken
+          // error and no repair attempt is spent (three "tries" used to run out while one download was still going).
+          this.state.listening = false;
+          this.state.supported = false;
+          this.to("error");
+          this.state.error = null;
+          this.state.status = this.line("preparing-model");
+          this.waitForEar();
+          this.armWakeOnly();
+          this.emit();
+          return;
+        }
         if (!ready) {
           this.state.listening = false;
           this.state.supported = false;
@@ -3686,6 +3854,7 @@ class AssistantModeStore {
           return;
         }
         this.stopWakeOnly();
+        this.earRecovered();
         // The recovery counter resets only when the microphone really opened (dictation.start below): resetting here
         // made a missing microphone retry at the first back-off step forever.
         this.state.supported = true;
@@ -3703,7 +3872,9 @@ class AssistantModeStore {
     this.sttGaveUp = false;
     this.sttRecoveryAttempt = 0;
     this.sttBlockedUntil = 0;
+    this.earHoldUntil = 0;
     this.cancelVoiceRecoveryTimer();
+    this.cancelSlowProbe();
   }
 
   private cancelVoiceRecoveryTimer() {
@@ -4016,6 +4187,68 @@ class AssistantModeStore {
     this.announceTask(line, { priority: "progress", coalesceKey: `status:${task.id}` });
   }
 
+  /** Idle auto-end may act only inside a live, unmuted, unpaused Auto session with Stop everything off. */
+  private idleActive(): boolean {
+    const live =
+      this.state.mode === "auto" && !this.state.paused && !this.state.muted && !this.stopped();
+    // Time spent muted, paused or stopped is not idle time: the clock starts again when she can listen.
+    if (!live) {
+      this.idleFloorAt = Date.now();
+      this.idleWarnedAt = 0;
+    }
+    return live;
+  }
+
+  /** When the idle warning was given and not yet answered by the owner (0 = none). Her own warning is never activity. */
+  private idleWarnedAt = 0;
+
+  /** The newest sign of life in this session; anything running or awaited counts as now. */
+  private idleActivityAt(): number {
+    const working =
+      this.queuedCommands.length > 0 ||
+      Boolean(brain.getSnapshot().activeRunId) ||
+      this.liveTasks() > 0 ||
+      this.ackAwaitingAnswer() ||
+      this.callHold ||
+      Boolean(voiceNotes.active()) ||
+      Boolean(this.dictation?.active) ||
+      this.translateTo !== null;
+    const ownerAgain =
+      this.idleWarnedAt > 0 &&
+      (this.lastOwnerAt > this.idleWarnedAt || this.lastHeardSpeechAt > this.idleWarnedAt);
+    if (working || ownerAgain) this.idleWarnedAt = 0;
+    // While the warning is open her own voice (and its tail in the queue) is not a sign of life; the owner's is.
+    const warned = this.idleWarnedAt > 0;
+    return idleActivityAt({
+      now: Date.now(),
+      floorAt: this.idleFloorAt,
+      lastOwnerAt: this.lastOwnerAt,
+      lastHeardAt: this.lastHeardSpeechAt,
+      lastSpokenAt: warned ? null : this.state.tts.lastSpokenAt,
+      busy: working || (!warned && (this.state.speaking || this.arbiter.size() > 0)),
+    });
+  }
+
+  /** The one short warning before the end: always a caption, spoken only where she may speak (not in a call or quiet hours). */
+  private warnIdleEnd(secondsLeft: number) {
+    const lang = this.lineLang();
+    const plan = wakeLinePlan(idleWarnLine(secondsLeft, lang), !this.callHold && alertsAudible());
+    this.trace("heal", "idle auto-end: warning");
+    this.idleWarnedAt = Date.now();
+    this.caption("friday", plan.caption);
+    if (plan.say) this.speak(plan.say);
+    this.emit();
+  }
+
+  /** The idle limit passed: leave Auto (the microphone closes, the app stays open). Mute, pause and Stop never reach here. */
+  private endIdleSession() {
+    if (!this.idleActive()) return;
+    this.trace("heal", "idle auto-end: Auto session ended");
+    this.setMode("manual");
+    this.caption("friday", idleEndLine(this.lineLang()));
+    this.emit();
+  }
+
   /**
    * The supervisor's turn, run from the microphone analyser's own beat (no timer of its own): if the session
    * has sat in one state longer than that state can last, mend it through the one heal policy, quietly.
@@ -4027,6 +4260,7 @@ class AssistantModeStore {
     this.soak.sample(now, heapMegabytes());
     this.slowTaskTick(now);
     this.statusLineTick(now);
+    this.idleAutoEnd.tick();
     const verdict = superviseVoice({
       mode: this.state.mode,
       paused: this.state.paused,
@@ -4205,7 +4439,7 @@ class AssistantModeStore {
       // is handed to the owner with the exact blocked step named.
       let allowed = false;
       for (const named of result.faults) {
-        const plan = this.applyVoiceHeal(named, true, false);
+        const plan = this.applyVoiceHeal(named, true, false, manual === true);
         if (plan.action !== "idle" && plan.action !== "needs-you") allowed = true;
       }
       if (result.fixable && allowed) {
@@ -4276,14 +4510,14 @@ class AssistantModeStore {
   async repairVoice(
     defects: readonly VoiceDefect[],
     register: LineRegister = socialRegister(this.lastOwnerLine),
-    options: { optionalInstallIds?: readonly string[] } = {},
+    options: { optionalInstallIds?: readonly string[]; size?: string } = {},
   ): Promise<RepairReport | null> {
     const api = desktop();
     if (!api?.repairVoice || this.state.repair.running) return null;
     const plan = planRepair(defects, options);
     if (!plan.length) return null;
     const mainIds = plan.filter((step) => MAIN_STEPS.includes(step.id)).map((step) => step.id);
-    const size = preferences.getSnapshot().voice.sttSize;
+    const size = options.size || preferences.getSnapshot().voice.sttSize;
     let mainRun: Promise<{
       steps: Array<{ id: string; ok: boolean; skipped: boolean; error: string }>;
     } | null> | null = null;
@@ -4416,7 +4650,7 @@ class AssistantModeStore {
     this.lastHealFault = "none";
   }
 
-  private applyVoiceHeal(fault: string, manual = false, execute = true) {
+  private applyVoiceHeal(fault: string, manual = false, execute = true, press = false) {
     const named = healFault(fault);
     const plan = planVoiceHeal({
       fault: named,
@@ -4424,6 +4658,7 @@ class AssistantModeStore {
       memory: this.healMemory,
       auto: this.state.mode === "auto",
       manual,
+      press,
     });
     this.healMemory = plan.memory;
     this.lastHealFault = plan.fault;
@@ -4556,10 +4791,179 @@ class AssistantModeStore {
     return this.repairVoice(defects);
   }
 
+  /**
+   * The Retry of the download bar and of the ear panel: the same installer the Fix voice button runs, for the speech
+   * weights only (one installer for the same files). The owner's press starts the repair budget again and is logged.
+   */
+  async retryEar(size?: string): Promise<RepairReport | null> {
+    if (this.state.repair.running) return null;
+    const named = healFault(this.state.stt.lastError || "stt-model-missing");
+    const cause = named === "none" ? "stt-model-missing" : named;
+    this.healMemory.attempts[cause] = [];
+    this.healMemory.reported[cause] = false;
+    this.resetVoiceRecovery();
+    this.trace("heal", `retry pressed: speech model${size ? ` ${size}` : ""}`);
+    const defect: VoiceDefect = {
+      id: "stt-weights",
+      label: "speech model",
+      kind: "install",
+      step: "stt-weights",
+      installId: "",
+      detail: "",
+      fixable: true,
+      fault: "none",
+    };
+    return this.repairVoice([defect], undefined, size ? { size } : {});
+  }
+
+  /** Cancel the speech model repair that is running: the file in flight is dropped and the check still runs. */
+  async cancelEarDownload(): Promise<boolean> {
+    try {
+      const answer = await desktop()?.cancelVoiceRepair?.();
+      return answer?.ok === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * "Use another installed size now": the owner's own pick of a size that is already on this PC. Nothing is fetched
+   * (installed weights are never downloaded again) and the choice is the owner's setting, kept until they change it.
+   */
+  useInstalledEarSize(size: string) {
+    preferences.setVoice({ sttSize: size as never });
+    this.resetVoiceRecovery();
+    this.noteVoiceTrigger("settings");
+  }
+
+  /** The ear as one typed fact, from what this session knows (no I/O). Every status surface reads it. */
+  private refreshEar() {
+    const reason = this.state.stt.lastError || "";
+    const named = healFault(reason);
+    const rung =
+      this.liveEngine === "windows-speech"
+        ? "windows-speech"
+        : this.liveEngine === "moonshine"
+          ? "other-local"
+          : "local";
+    const download = this.state.download;
+    const next = deriveEarView({
+      ready: this.state.stt.ready,
+      rung,
+      // Not ready means no ear hears: the wake word is the one rung left (it never writes a transcript).
+      fallbackRung: "wake-only",
+      download: download ? { stage: download.stage, percent: download.percent } : null,
+      loading: this.state.stt.loading ?? null,
+      reason,
+      online: typeof navigator === "undefined" ? true : navigator.onLine,
+      needsYou: named !== "none" && this.healMemory.reported[named] === true,
+      holdUntil: this.earHoldUntil,
+      now: Date.now(),
+      nextTryS: this.slowProbeTimer !== null ? this.slowProbeEtaS() : null,
+    });
+    const before = this.state.ear;
+    if (
+      before.state !== next.state ||
+      before.rung !== next.rung ||
+      before.cause !== next.cause ||
+      before.percent !== next.percent ||
+      before.nextTryS !== next.nextTryS
+    )
+      this.state.ear = next;
+  }
+
+  /** A model finished: listening starts within one tick, and the repair budget starts again. */
+  private earModelReady() {
+    if (this.state.mode !== "auto" || this.state.stt.ready) return;
+    this.resetVoiceRecovery();
+    this.healMemory = emptyHealMemory();
+    window.setTimeout(() => this.noteVoiceTrigger("model-ready"), 0);
+  }
+
+  /** The ear hears: what was said about its faults is history, so a second loss is announced again. */
+  private earRecovered() {
+    this.spokenCauses.clear();
+    this.lastFailure = "";
+    this.cancelSlowProbe();
+    this.slowProbeStep = 0;
+    this.earHoldUntil = 0;
+  }
+
+  private slowProbeAt = 0;
+  private slowProbeEtaS(): number | null {
+    return this.slowProbeAt > 0
+      ? Math.max(1, Math.ceil((this.slowProbeAt - Date.now()) / 1000))
+      : null;
+  }
+
+  private cancelSlowProbe() {
+    if (this.slowProbeTimer !== null) window.clearTimeout(this.slowProbeTimer);
+    this.slowProbeTimer = null;
+    this.slowProbeAt = 0;
+  }
+
+  /**
+   * After "Needs you" the budget is spent, but the cause may go away by itself (the network comes back, a file is put
+   * back). One free, local look every minute, then every five: it reads the engine's status and never fetches, never
+   * spends an attempt and never speaks. Mute, pause and Stop everything win: nothing runs unless Auto may listen.
+   */
+  private scheduleSlowProbe() {
+    if (this.slowProbeTimer !== null) return;
+    const delay = slowProbeDelayMs(this.slowProbeStep);
+    this.slowProbeStep += 1;
+    this.slowProbeAt = Date.now() + delay;
+    this.slowProbeTimer = window.setTimeout(() => {
+      this.slowProbeTimer = null;
+      this.slowProbeAt = 0;
+      if (this.state.mode !== "auto" || !this.micAllowed() || this.state.stt.ready) return;
+      this.startRecognition();
+    }, delay);
+  }
+
+  /** The speech model is downloading, installing or being checked: the ear is coming, not broken. */
+  private earDownloading(): boolean {
+    const stage = this.state.download?.stage;
+    return stage === "download" || stage === "install" || stage === "check";
+  }
+
+  /** Look again soon without spending a repair attempt; the download ending (or failing) decides what happens next. */
+  private waitForEar(delayMs = EAR_WAIT_MS) {
+    if (!this.wantRunning || this.sttRecoveryTimer !== null) return;
+    this.sttRecoveryTimer = window.setTimeout(() => {
+      this.sttRecoveryTimer = null;
+      if (this.wantRunning && !this.state.paused && this.state.mode === "auto") {
+        this.startRecognition();
+      }
+    }, delayMs);
+  }
+
   private scheduleSttRecovery(reason: string) {
     if (!this.wantRunning) return;
-    const plan = this.applyVoiceHeal(healFault(reason || "stt-engine-crash"), false, false);
-    if (!plan.retry) return;
+    const named = healFault(reason || "stt-engine-crash");
+    // A fault that names no class is never guessed into a repair (it is shown, not retried).
+    if (named === "none") return;
+    // Work that is still going (a fetch, a load) and a crash-loop hold in the future are not completed failed
+    // attempts: they wait, and they spend nothing from the budget.
+    const now = Date.now();
+    if (
+      !countsAsFailedAttempt({
+        cause: named,
+        inFlight: this.earDownloading() || Boolean(this.state.stt.loading),
+        holdUntil: this.earHoldUntil,
+        now,
+      })
+    ) {
+      this.waitForEar(this.earHoldUntil > now ? this.earHoldUntil - now + 500 : EAR_WAIT_MS);
+      return;
+    }
+    const plan = this.applyVoiceHeal(named, false, false);
+    if (!plan.retry) {
+      // "Needs you" was said once; a slow, free, local look keeps going so the ear can come back by itself.
+      if (plan.action === "needs-you" && slowProbeAllowed(named)) this.scheduleSlowProbe();
+      this.refreshEar();
+      this.emit();
+      return;
+    }
     // One pending retry is enough: a second failure report while it waits must not stack timers or restart the back-off.
     if (this.sttRecoveryTimer !== null) return;
     const delay = Math.max(
@@ -4601,21 +5005,48 @@ class AssistantModeStore {
   }
 
   private async scoreWakeOnly(from: number) {
-    if (this.state.stt.ready || !this.state.wakeEngine.ready) return;
+    if (this.state.stt.ready) return;
     const samples = preRollFrom(from);
     if (samples.length < 1600) return;
+    if (!this.state.wakeEngine.ready) {
+      // No native wake model (the normal case today): the transcript matcher would need a transcript, and this ear
+      // cannot make one. Nothing is invented: she only says that she noticed speech she cannot understand yet.
+      this.noteSpeechNoticed();
+      return;
+    }
     const probe = await detectWake({
       audioBytes: encodeWav(samples),
       mime: "audio/wav",
       wakeWord: wakeWord(),
     });
     if (!probe?.detected) return;
-    const line = "My speech recognition is still starting, one moment";
+    // While the ear is on its way this is a warm-up; once it needs the owner, the line says what wake-only can do.
+    const line =
+      this.state.ear.state === "unavailable"
+        ? earLine("wake-only", this.lineLang())
+        : "My speech recognition is still starting, one moment";
     this.state.lastWake = { engine: probe.engine, detail: probe.detail, at: Date.now() };
     this.to("wake-matched");
     this.noteSpeechNotReady();
-    this.caption("friday", line);
-    this.speak(line);
+    const warmUp = wakeLinePlan(line, alertsAudible());
+    this.caption("friday", warmUp.caption);
+    if (warmUp.say) this.speak(warmUp.say);
+    this.emit();
+  }
+
+  /** The last time the "I noticed speech" line was shown, so a talkative room does not rewrite the status every second. */
+  private speechNoticedAt = 0;
+
+  /** Wake-only without a wake model: an honest status line, rate limited, never spoken, never a transcript or a wake. */
+  private noteSpeechNoticed() {
+    const now = Date.now();
+    if (now - this.speechNoticedAt < WAKE_NOTICE_GAP_MS) return;
+    this.speechNoticedAt = now;
+    this.state.status = earLine("wake-notice", this.lineLang());
+    this.trace(
+      "wake",
+      "speech noticed while the ear is not ready (no wake model, nothing transcribed)",
+    );
     this.emit();
   }
 
@@ -4668,6 +5099,7 @@ class AssistantModeStore {
     const line =
       lang === "hi" ? pause.lines.hi : lang === "hi-en" ? pause.lines.hinglish : pause.lines.en;
     const seconds = Math.max(1, Math.ceil(pause.retryAfterMs / 1000));
+    this.earHoldUntil = Date.now() + pause.retryAfterMs;
     this.trace("error", `speech worker paused after repeated crashes, retry in ${seconds} s`);
     this.state.status = `${line} (${seconds} s)`;
     this.emit();
@@ -5808,10 +6240,12 @@ class AssistantModeStore {
     if (!command) {
       this.expectCommandAfterWake();
       const ready = this.variedLine("wake", text);
-      this.caption("friday", ready);
+      // Quiet hours and Do not disturb keep the wake answer off the speaker; the caption and the status still show.
+      const wakeReady = wakeLinePlan(ready, alertsAudible());
+      this.caption("friday", wakeReady.caption);
       this.state.status = this.line("awake");
       this.emit();
-      this.speak(ready);
+      if (wakeReady.say) this.speak(wakeReady.say);
       return;
     }
     // A command arrived: the wake was real, the follow-up window (if open) is used, and the turn goes to the brain.
@@ -6574,6 +7008,23 @@ class AssistantModeStore {
     this.applyVoiceHeal(message, true);
   }
 
+  /**
+   * The capture watchdog rebuilt the graph once and tried the simpler path, and still no audio arrives: the ear cannot
+   * hear, and the reason is said as it is (a named line, not the generic "quiet or busy").
+   */
+  private noteCaptureReport() {
+    const report = voiceGate.captureHealth().report;
+    if (!report) {
+      this.shownCaptureReport = "";
+      return;
+    }
+    if (report === this.shownCaptureReport || this.state.mode !== "auto") return;
+    this.shownCaptureReport = report;
+    this.noteMicFault(report);
+    this.state.error = report;
+    this.emit();
+  }
+
   /** Tear the one microphone pipeline down and open it again. */
   resetMicrophone() {
     if (this.state.mode !== "auto") return;
@@ -6587,7 +7038,7 @@ class AssistantModeStore {
       this.emit();
       return;
     }
-    this.applyVoiceHeal("mic-no-device", true);
+    this.applyVoiceHeal("mic-no-device", true, true, true);
   }
 
   /**
@@ -6601,6 +7052,35 @@ class AssistantModeStore {
     this.arbiter.clear();
     this.resumeAfterSpeech();
     this.emit();
+  }
+
+  /**
+   * "Replay last reply": say her last finished line again through the same speech path as every reply (so the engine
+   * choice, the privacy gate, the output device and Stop speaking all apply). Auto only: Chat and Manual stay silent.
+   * It never opens the microphone and is refused under Mute and Stop everything. Returns whether anything was said.
+   */
+  replayLastReply(): boolean {
+    const text = lastReplyText(this.state.captions);
+    const blocked = replayBlockedReason({
+      auto: this.state.mode === "auto",
+      muted: this.state.muted,
+      stopped: this.stopped(),
+      hasReply: Boolean(text),
+    });
+    if (blocked) {
+      this.trace("segment", `replay: ${blocked}`);
+      return false;
+    }
+    // A reply still being said is cut first; the replay is a fresh clip with its own generation.
+    if (this.state.speaking || this.arbiter.size()) {
+      this.dropPlayback();
+      this.arbiter.clear();
+    }
+    void this.playSpoken(text, this.speechGen, looksSensitive(text) || asksForSecret(text)).catch(
+      () => undefined,
+    );
+    this.emit();
+    return true;
   }
 
   /** A turn is on its way to the Brain: the speech bookkeeping of the last reply restarts, and she is Thinking. */
@@ -9607,6 +10087,7 @@ registerVoiceHealth(() => {
     interventions: assistantMode.interventionCount(),
     lastIntervention: assistantMode.lastInterventionText(),
     lastCheck: assistantMode.lastCheckSummary(),
+    ear: live.ear,
   };
 });
 

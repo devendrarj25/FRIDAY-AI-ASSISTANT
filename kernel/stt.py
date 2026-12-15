@@ -47,6 +47,7 @@ _KERNEL_DIR = str(Path(__file__).resolve().parent)
 if _KERNEL_DIR not in sys.path:
     sys.path.insert(0, _KERNEL_DIR)
 
+import ear_pick  # noqa: E402
 import glossary_learn  # noqa: E402
 import gpu_budget  # noqa: E402
 import hindi_ear  # noqa: E402
@@ -2320,11 +2321,26 @@ def _read_own(ear, samples, language: str | None = None) -> str | None:
     return text
 
 
-def english_final(samples, on_partial) -> tuple[str | None, str, str]:
+def english_final(samples, on_partial, first: str = "") -> tuple[str | None, str, str]:
     """``(text, engine, model)`` of an English final read: Ear English, then Ear Quick, then the moonshine package.
-    ``(None, "faster-whisper", "")`` sends the turn to faster-whisper. An ear that ran cleanly and heard nothing ends
-    the chain (the next ones would hear the same silence); an ear that is missing, refused or broken hands on."""
-    for ear in (ENGLISH, QUICK):
+    ``first`` is the owner's manual pick (a registry id of those three): that ear reads first, the others keep their
+    order behind it. ``(None, "faster-whisper", "")`` sends the turn to faster-whisper. An ear that ran cleanly and
+    heard nothing ends the chain (the next ones would hear the same silence); an ear that is missing, refused or
+    broken hands on."""
+    order = ["parakeet-ear", "moonshine-ear", "moonshine-en"]
+    if first in order:
+        order.remove(first)
+        order.insert(0, first)
+    own = {"parakeet-ear": ENGLISH, "moonshine-ear": QUICK}
+    for step in order:
+        if step == "moonshine-en":
+            moon_dir = moonshine_model_dir()
+            if moon_dir:
+                text = transcribe_moonshine(samples, moon_dir, on_partial)
+                if text:
+                    return text, "moonshine-en", "moonshine-tiny-streaming"
+            continue
+        ear = own[step]
         if not ear.ready():
             continue
         text = _read_own(ear, samples)
@@ -2335,11 +2351,6 @@ def english_final(samples, on_partial) -> tuple[str | None, str, str]:
         if not (ear.last_skip() or ear.fault()):
             return None, "faster-whisper", ""
         note_fallback(f"{ear.name}-to-next")
-    moon_dir = moonshine_model_dir()
-    if moon_dir:
-        text = transcribe_moonshine(samples, moon_dir, on_partial)
-        if text:
-            return text, "moonshine-en", "moonshine-tiny-streaming"
     return None, "faster-whisper", ""
 
 
@@ -2581,6 +2592,8 @@ def _transcribe_file(
             note_turn_language(
                 result.get("text") or "", result.get("language") or "", result.get("languageProbability")
             )
+        # The owner's manual ear: said in the reply whether it heard this turn, and why not when it did not.
+        ear_pick.attach(result, (extras or {}).get("ear_pick"), hindi_ear.listen_mode(language, speech_pref))
         return result
     finally:
         if cleanup and os.path.exists(cleanup):
@@ -3249,6 +3262,9 @@ def _transcribe_prepared(
     # One route per turn: the Hindi ear, or whisper with the turn's language already known (no language guess).
     prior = str((extras or {}).get("turn_prior") or "")  # (the worker puts it there: see ``_transcribe_file``)
     route = route_turn(language, speech_pref, prior, bool((extras or {}).get("route_open")))
+    # The owner's manual ear for this language (Settings, Voice, Engines (manual)); Auto sends none and nothing changes.
+    pick = ear_pick.plan((extras or {}).get("ear_pick"), hindi_ear.listen_mode(language, speech_pref))
+    own_ears_off = pick.action in {ear_pick.GENERIC, ear_pick.WHISPER_EAR}  # a faster-whisper pick: no own ear first
 
     def retry(options: dict | None = None) -> dict:
         chosen = options if options is not None else extras
@@ -3261,14 +3277,28 @@ def _transcribe_prepared(
             owner_size, model_path, hearing, original, chosen,
         )  # fmt: skip
 
-    if trelis is None and english_final_allowed(language, speech_pref, route) and samples is not None:
-        moon_text, engine, own_model = english_final(samples, on_partial)
+    if (
+        trelis is None
+        and pick.action != ear_pick.GENERIC
+        and english_final_allowed(language, speech_pref, route)
+        and samples is not None
+    ):
+        moon_text, engine, own_model = english_final(
+            samples, on_partial, pick.asked if pick.action == ear_pick.ENGLISH_FIRST else ""
+        )
     hindi_text = None
     ear_note = ""
     ear_heard: dict | None = None  # the ear's line and cue behind an English gate, handed to the open re-read
     gate_why, ear_unsure = "", False
     skip_note = ""  # the Hindi ear could not open for this turn: said in the reply, never a silent English decode
-    if trelis is None and not moon_text and samples is not None and route.ear:
+    if trelis is None and pick.action == ear_pick.SWIFT_FIRST and not moon_text and samples is not None:
+        # The owner picked FRIDAY Ear Swift for Hindi: it reads before the Hindi ear. When it cannot (not installed,
+        # refused, silent) the Hindi ear and the usual order follow, and the reply says the pick was not honoured.
+        swift_tried = True
+        swift_text = swift_final(samples, "hi", hotword_list((extras or {}).get("hotwords")))
+        if swift_text:
+            engine = SWIFT.engine
+    if trelis is None and not moon_text and not swift_text and not own_ears_off and samples is not None and route.ear:
         # Hindi chosen, or no language chosen, and FRIDAY's Hindi ear on disk: it hears first and faster-whisper
         # answers if it cannot, or if the ear itself is unsure (English or mixed speech comes out as Devanagari
         # words that mean nothing, and its own token scores say so).
@@ -3315,7 +3345,7 @@ def _transcribe_prepared(
                     note_fallback("hindi-ear-english-gate")
                 ear_note = f"the Hindi ear wrote English in Devanagari ({gate['why']}): faster-whisper heard English"
                 ear_heard = {"text": ear_line, "confidence": ear_conf, **({"cue": cue} if cue_known else {})}
-        if not hindi_text and not held and not (extras or {}).get("swift_done"):
+        if not hindi_text and not held and not swift_tried and not (extras or {}).get("swift_done"):
             # FRIDAY Ear Swift reads what the Hindi ear left (not installed, refused, unsure, or English in Devanagari).
             swift_tried = True
             swift_text = swift_final(samples, mode, hotword_list((extras or {}).get("hotwords")))
@@ -3399,7 +3429,7 @@ def _transcribe_prepared(
     # FRIDAY Ear Hinglish Pro reads the explicit Roman Hinglish mode before the Hinglish ear and the speech model of
     # today, when its certified folder is installed; a refusal, a failure or silence hands the turn on unchanged.
     pro_text = None
-    if trelis is None and samples is not None and not (extras or {}).get("pro_done"):
+    if trelis is None and samples is not None and not own_ears_off and not (extras or {}).get("pro_done"):
         pro_tried = True
         pro_text = hinglish_pro_final(samples, language, speech_pref, hotword_list((extras or {}).get("hotwords")))
     if pro_text:
@@ -3424,9 +3454,16 @@ def _transcribe_prepared(
     # An optional ear (Hinglish in Roman letters, or the Hindi fallback) listens only when its mode is chosen and its
     # pinned files are on disk; any load or decode failure is remembered and the engine of today hears the utterance.
     check_cancel()  # the ear is done and nothing was heard: do not open a model for a decode nobody wants
-    alt = trelis or whisper_ears.choose(
-        language, speech_pref, hindi_ear.ready(), hindi_ear.wants_hindi(language, speech_pref)
-    )
+    if trelis:
+        alt = trelis
+    elif pick.action == ear_pick.GENERIC:
+        alt = None  # the owner picked a faster-whisper size: the generic model of that size, no own folder
+    elif pick.asked == "hindi-fallback-ear" and pick.action == ear_pick.WHISPER_EAR:
+        alt = whisper_ears.choose(language, speech_pref, False, True)  # (the backup is chosen only when the ear is not)
+    else:
+        alt = whisper_ears.choose(
+            language, speech_pref, hindi_ear.ready(), hindi_ear.wants_hindi(language, speech_pref)
+        )
     model = None
     if alt is not None:
         try:
@@ -3450,7 +3487,8 @@ def _transcribe_prepared(
         if model is None:
             model = open_owner_model()
     except Exception:
-        windows_text = transcribe_windows(audio)
+        # Windows speech may be served online: not while Local mode or privacy mode forbids online-backed speech.
+        windows_text = None if (extras or {}).get("no_online_speech") else transcribe_windows(audio)
         if not windows_text:
             raise
         note_fallback("model-to-windows-speech")
@@ -3523,7 +3561,11 @@ def _transcribe_prepared(
             return retry()
         fault = classify_stt_exception(exc)
         windows_text = None
-        if fault.kind in {"oom", "timeout", "dependency-incompatible"} and isinstance(audio, str):
+        if (
+            fault.kind in {"oom", "timeout", "dependency-incompatible"}
+            and isinstance(audio, str)
+            and not (extras or {}).get("no_online_speech")  # Windows speech may be online: never under privacy or Local
+        ):
             windows_text = transcribe_windows(audio)
         if not windows_text:
             raise fault from exc
@@ -4397,6 +4439,8 @@ def _handle_op(req: dict) -> dict:
                     "hotwords": req.get("hotwords"),
                     "multilingual": req.get("multilingual") is True,
                     "word_timestamps": (req.get("word_timestamps") or req.get("wordTimestamps")) is True,
+                    "ear_pick": ear_pick.clean(req.get("ear_pick") or req.get("earPick")),
+                    "no_online_speech": (req.get("no_online_speech") or req.get("noOnlineSpeech")) is True,
                     **whisper_ears.request_options(req),
                 },
                 **pass_kwargs,

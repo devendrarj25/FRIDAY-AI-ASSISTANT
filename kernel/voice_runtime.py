@@ -582,12 +582,14 @@ def _synth_array(spoken: str, rate: float, lang: str, style: str = ""):
 @dataclass(frozen=True)
 class SpeakOptions:
     """What a ``speak-pcm`` request adds to plain text: its utterance, whether its tags are trusted, whether it opens
-    the reply (fewer steps, first clause short) and the silence to leave after it. All default to "not asked"."""
+    the reply (fewer steps, first clause short), the silence to leave after it and the pitch offset of the identity.
+    All default to "not asked"."""
 
     utt: str = ""
     trusted: bool = False
     first: bool = False
     pause_ms: int = 0
+    pitch_st: float = 0.0  # FRIDAY's own identity pitch offset in semitones, bounded to +-voice_fx.PITCH_MAX_ST
 
 
 FIRST_CLAUSE_STEPS = 4  # measured: 4, 5 and 8 steps are equally intelligible; 2 is not, 3 is hissier
@@ -624,6 +626,7 @@ class _Utterance:
         self.active: Any = None  # the chain that made the last clause: its state moves to the next one
         self.fallback = ""  # why the package speaks it, when it does
         self.voice = ""  # "friday" once FRIDAY Voice spoke a clause of it, "package" once the package had to
+        self.finishers: dict[tuple[int, float, float], Any] = {}  # the shared finishing step per rate and setting
 
 
 _utterances: OrderedDict[str, _Utterance] = OrderedDict()
@@ -842,6 +845,8 @@ def _render_friday(engine: Any, spoken: str, speed: float, lang: str, style: str
             wav = voice_fx.trim_silence(wav, rate)
             if wav.size == 0:
                 continue
+            if opts.pitch_st:
+                wav = voice_fx.pitch_shift(wav, rate, opts.pitch_st)
             if ctl.gain_db:
                 wav = wav * np.float32(10.0 ** (ctl.gain_db / 20.0))
             wav = _chain_for(state, persona, ctl.fx_delta, rate).process(wav)
@@ -980,9 +985,13 @@ def _speak_array(
     return made
 
 
-def speak_wav_bytes(text: str, speed: float = 1.0, lang: str = "", style: str = "") -> bytes | None:
-    """Local Supertonic speech as WAV bytes. None when the model or package is absent."""
-    made = _speak_array(text, speed, lang, style)
+def speak_wav_bytes(
+    text: str, speed: float = 1.0, lang: str = "", style: str = "", pitch_st: float = 0.0
+) -> bytes | None:
+    """Local Supertonic speech as WAV bytes. None when the model or package is absent. ``pitch_st`` is the identity
+    pitch offset (bounded); only FRIDAY Voice honours it."""
+    pitch = voice_fx_clamp_pitch(pitch_st)
+    made = _speak_array(text, speed, lang, style, opts=SpeakOptions(pitch_st=pitch) if pitch else None)
     if made is None:
         return None
     try:
@@ -997,6 +1006,13 @@ def speak_wav_bytes(text: str, speed: float = 1.0, lang: str = "", style: str = 
     except Exception:
         return None
     return data or None
+
+
+def voice_fx_clamp_pitch(value: Any) -> float:
+    """The identity pitch offset as a bounded number of semitones; anything unreadable is 0 (no shift)."""
+    import voice_fx
+
+    return voice_fx.clamp_pitch(value)
 
 
 def _int16_pcm(audio) -> bytes:
@@ -1671,9 +1687,10 @@ def _speak_options(req: dict, utt: str) -> SpeakOptions | None:
     pause = 0
     if isinstance(raw, int | float) and not isinstance(raw, bool) and math.isfinite(raw):
         pause = int(min(MAX_PAUSE_MS, max(0, raw)))
-    if not (utt or trusted or first or pause):
+    pitch = voice_fx_clamp_pitch(req.get("pitchSt"))
+    if not (utt or trusted or first or pause or pitch):
         return None
-    return SpeakOptions(utt=utt, trusted=trusted, first=first, pause_ms=pause)
+    return SpeakOptions(utt=utt, trusted=trusted, first=first, pause_ms=pause, pitch_st=pitch)
 
 
 def _voice_facts(engine: str, style: str) -> dict:
@@ -1688,12 +1705,62 @@ def _voice_facts(engine: str, style: str) -> dict:
             recipe = int(voice_persona.RECIPE_VERSION)
         except Exception:  # noqa: BLE001 - an identity field never fails a reply
             recipe = 0
+    finish = 0
+    try:
+        import voice_fx
+
+        finish = int(voice_fx.FINISH_VERSION)
+    except Exception:  # noqa: BLE001 - an identity field never fails a reply
+        finish = 0
     return {
         "engine": engine,
         "own": own,
         "voiceId": persona_name(style) if own else voice_style_name(style),
         "recipeVersion": recipe,
+        "finishVersion": finish,
     }
+
+
+def _finish_pcm16(data: bytes, rate: int, req: dict, utt: str) -> tuple[bytes, dict]:
+    """The shared finishing step of an engine with no chain of its own (the light Hindi voice, Kokoro, the package
+    fallback): the same tilt, loudness and peak ceiling for every one of them, so a switch of engine does not change
+    how loud or how bright she is. FRIDAY Voice is not passed through here: its own chain already finished it.
+
+    Only a request that says ``finish: true`` gets it (the identity layer of the renderer asks for it on every engine
+    but FRIDAY Voice), so a plain request is made exactly as it always was. ``gainDb`` is the owner's trim (bounded).
+    The clips of one utterance
+    share one ``Finisher``, so the level is held across clauses. Never raises: a clip that cannot be finished is
+    returned as it came, and the reply says ``finished: false``.
+    """
+    if req.get("finish") is not True:
+        return data, {}
+    try:
+        import numpy as np
+        import voice_fx
+
+        trim = req.get("gainDb")
+        trim_db = (
+            float(trim) if isinstance(trim, int | float) and not isinstance(trim, bool) and math.isfinite(trim) else 0.0
+        )
+        trim_db = min(voice_fx.FINISH_TRIM_RANGE_DB, max(-voice_fx.FINISH_TRIM_RANGE_DB, trim_db))
+        key = (int(rate), float(voice_fx.FINISH_TARGET_LUFS), trim_db)
+        finishers = _utterance_state(utt).finishers if utt else {}
+        finisher = finishers.get(key)
+        if finisher is None:
+            finisher = voice_fx.Finisher(rate, voice_fx.FINISH_TARGET_LUFS, trim_db)
+            if utt:
+                finishers[key] = finisher
+        samples = np.frombuffer(data[: len(data) - (len(data) % 2)], dtype="<i2").astype(np.float32) / np.float32(
+            32768.0
+        )
+        finished = finisher.process(samples)
+        out = _int16_pcm(finished)
+        info: dict = {"finished": True, "gainDb": round(finisher.last_gain_db, 2)}
+        if finisher.last_lufs is not None:
+            info["lufs"] = round(finisher.last_lufs, 1)
+        return (out or data), info
+    except Exception:  # noqa: BLE001 - finishing must never stop speech
+        return data, {"finished": False}
 
 
 def speak_pcm_payload(req: dict) -> dict:
@@ -1799,12 +1866,17 @@ def speak_pcm_payload(req: dict) -> dict:
     timing: dict = {"pausedMs": note[0] if note else 0}
     if note and note[1]:
         timing["wordTimes"] = note[1]
+    # Every engine but FRIDAY Voice (which has its own chain) gets the one shared finishing step, when it is asked for.
+    finish_info: dict = {}
+    if spoke != "friday-voice":
+        data, finish_info = _finish_pcm16(data, rate, req, utt)
     return {
         "ok": True,
         "sampleRate": rate,
         "pcm16": base64.b64encode(data).decode("ascii"),
         "ms": round((time.perf_counter() - started) * 1000),
         **timing,
+        **finish_info,
         **_voice_facts(spoke, style),
         **({"voiceId": kokoro_info["voiceId"], "frontend": kokoro_info["frontend"]} if kokoro else {}),
         **({"fallback": fallback} if fallback else {}),
@@ -1933,11 +2005,14 @@ def _handle(req: dict) -> tuple[dict, bool]:
             speed = float(req.get("speed") or 1)
         except (TypeError, ValueError):
             speed = 1.0
+        # The pitch is passed only when one was asked, so a plain request is made exactly as it always was.
+        pitch = voice_fx_clamp_pitch(req.get("pitchSt"))
         audio = speak_wav_bytes(
             str(req.get("text") or ""),
             speed,
             str(req.get("lang") or ""),
             str(req.get("style") or ""),
+            *((pitch,) if pitch else ()),
         )
         if audio and out:
             dest = Path(out)

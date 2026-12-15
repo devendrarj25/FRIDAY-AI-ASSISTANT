@@ -302,7 +302,11 @@ describe("the page is wired", () => {
   });
 
   it("gives every stored key a control that writes it", () => {
-    for (const key of Object.keys(DEFAULT_VOICE_EARS).filter((k) => k !== "v")) {
+    // The early-draft switch has two stored copies; its row writes both through the shared patch.
+    expect(page).toContain("eagerTurnPatch(!ears.eagerTurn, ears)");
+    for (const key of Object.keys(DEFAULT_VOICE_EARS).filter(
+      (k) => k !== "v" && k !== "eagerTurn",
+    )) {
       expect(page, key).toMatch(
         new RegExp(`set\\(\\{ ${key}[ :}]|\\(${key}\\) => set\\(\\{ ${key} \\}\\)`),
       );

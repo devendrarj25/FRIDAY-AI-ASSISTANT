@@ -9,6 +9,7 @@ import {
 import { copyText } from "@/lib/friday/clipboard";
 import { CorrectHeard } from "@/components/friday/CorrectHeard";
 import { formatOwnerDate } from "@/lib/friday/settings-runtime";
+import { useListening } from "@/lib/friday/use-listening";
 import { cn } from "@/lib/utils";
 import { captionMetaWords } from "@/lib/friday/voice-engine/voice-caption";
 import {
@@ -322,6 +323,7 @@ export function VoiceTranscript({
   /** How long a waiting command stays open, in milliseconds. */
   confirmTtlMs?: number;
 }) {
+  const listening = useListening();
   const body = (
     <>
       {captions.length === 0 && !interim && !display ? (
@@ -332,6 +334,10 @@ export function VoiceTranscript({
             ...(muted !== undefined ? { muted } : {}),
             ...(paused !== undefined ? { paused } : {}),
             ...(error !== undefined ? { error } : {}),
+            ...(listening.key === "ear-unavailable" || listening.coming
+              ? { ear: listening.empty }
+              : {}),
+            ...(listening.key === "stopped" ? { stopped: true } : {}),
           })}
         </p>
       ) : null}

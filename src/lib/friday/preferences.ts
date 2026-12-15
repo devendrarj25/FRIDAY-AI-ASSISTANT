@@ -25,8 +25,25 @@ import {
   type InterruptGatePrefs,
 } from "./voice-engine/interruption-controller";
 import { normalizePttTailMs, PTT_TAIL_DEFAULT_MS } from "./push-to-talk";
+import { PTT_KEY_DEFAULT, sanitizePttKey, type PttKeyId } from "./push-to-talk-key";
 import { normalizeWakeGuardConfig, WAKE_GUARD_DEFAULTS, type WakeGuardConfig } from "./wake-guard";
 import { registerFlush } from "./persist";
+import { collapseEagerTurn, eagerTurnPatch } from "./voice-duplicates";
+import { DEFAULT_AUDIO_PINS, sanitizeAudioPins, type AudioPins } from "./voice-engine/audio-pins";
+import {
+  DEFAULT_AUDIO_TUNING,
+  sanitizeAudioTuning,
+  type AudioTuning,
+} from "./voice-engine/audio-tuning-record";
+import {
+  cleanMood,
+  sanitizeEngineVoices,
+  sanitizeLoudnessTrim,
+  sanitizeSpeakingPick,
+  type EngineVoiceMap,
+  type SpeakingPick,
+  type VoiceMood,
+} from "./voice-engine/identity-prefs";
 
 /** How the voice task desk behaves while the owner keeps talking. Read by the voice conductor; stored in `voice.tasks`. */
 export type VoiceTaskPrefs = {
@@ -244,6 +261,39 @@ export function sanitizeVoiceUnderstanding(input: unknown): VoiceUnderstandingPr
   };
 }
 
+/** What Off stores in `addressWindowSec`: the session reads zero or less as its 8 s default, so Off is one millisecond. */
+export const FOLLOW_UP_OFF_SEC = 0.001;
+/** The longest follow-up window the session honours. */
+export const FOLLOW_UP_MAX_SEC = 60;
+
+/** A stored follow-up window: a number from 0.001 to 60 seconds; zero, junk or a missing value reads the 8 s default. */
+export function sanitizeFollowUpSec(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return 8;
+  return Math.min(FOLLOW_UP_MAX_SEC, Math.max(FOLLOW_UP_OFF_SEC, value));
+}
+
+/** Idle seconds before Auto mode ends by itself: 0 (never) or 30 s to 2 h; anything else reads 0. */
+export function sanitizeIdleAutoEndSec(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(7200, Math.max(30, Math.round(value)));
+}
+
+/** The languages a listening ear can be picked for. */
+export const EAR_PICK_LANGS = ["hi", "en", "hinglish"] as const;
+export type EarEnginePicks = Partial<Record<(typeof EAR_PICK_LANGS)[number], string>>;
+
+/** A stored per-language ear pick: only the three languages, only an id shaped like a registry id; "auto" is not stored. */
+export function sanitizeEarEngines(value: unknown): EarEnginePicks {
+  const out: EarEnginePicks = {};
+  if (!value || typeof value !== "object" || Array.isArray(value)) return out;
+  for (const lang of EAR_PICK_LANGS) {
+    const id = (value as Record<string, unknown>)[lang];
+    if (typeof id === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(id) && id !== "auto")
+      out[lang] = id;
+  }
+  return out;
+}
+
 /** Seconds a spoken yes stays valid: a whole number from 10 to 60; anything else reads 30. */
 export function sanitizeApprovalTtlSec(value: unknown): number {
   return wholeIn(value, 10, 60, 30);
@@ -443,6 +493,8 @@ export type VoicePreferences = {
   interruptGate: InterruptGatePrefs;
   /** Push-to-talk: how long the segment stays open after the key is released (100 to 800 ms). */
   pttTailMs: number;
+  /** Push-to-talk: the hold key (Auto only, with the listen style Push-to-talk). Ctrl+Space is the default. */
+  pttKey: PttKeyId;
   /** Hands-free wake gates: cooldown, speech before a wake, follow-up window, room-noise raise. Each value is bounded. */
   wake: WakeGuardConfig;
   /** Opt-in: a short acknowledgement is said while a task works. Off until tried on this PC. */
@@ -484,6 +536,13 @@ export type VoicePreferences = {
   streamEngine: StreamEnginePick;
   /** FRIDAY's own listening front end: filters, speech detector, turn timing, optional clean-up and scoring. */
   ears: VoiceEarsPrefs;
+  /**
+   * The manual overrides of the listening front end that a legacy key cannot say (echo pinned to the browser or off,
+   * noise pinned to the browser, tuning frozen). Auto is the default for each. See `voice-engine/audio-pins.ts`.
+   */
+  audioPins: AudioPins;
+  /** What FRIDAY decided for this PC by measuring (ear size step, end-of-speech wait step, the room, the plan line). Decisions only. */
+  audioTuning: AudioTuning;
   /** Read spoken numbers, times and money in Hinglish as digits in the words shown (runs after the tidy step). */
   itn: boolean;
   /** Score the shared microphone for the wake word as it arrives (needs a wake word model; local only). */
@@ -520,7 +579,10 @@ export type VoicePreferences = {
   addressMode: "name-only" | "conversation" | "meant-for-me";
   /** Auto mode only. "always" listens for every utterance; "push-to-talk" waits for the talk key. */
   listenStyle: "always" | "push-to-talk";
-  /** Seconds after FRIDAY speaks in which the next line is a follow-up. */
+  /**
+   * Seconds after FRIDAY speaks in which the next line is a follow-up. Off is stored as `FOLLOW_UP_OFF_SEC` (the Auto
+   * session reads a value of zero or less as its 8 s default, so Off is a window too short to catch a line).
+   */
   addressWindowSec: number;
   /** Minutes of heard lines kept on this PC. Zero turns the log off. */
   heardKeepMin: number;
@@ -528,6 +590,20 @@ export type VoicePreferences = {
   heardKeepRows: number;
   /** Ambient lines may be added to a cloud prompt only when Privacy mode is off. */
   allowAmbientCloud: boolean;
+  /** The voice of each speaking engine and language: `{ [engine]: { hi?: id, en?: id } }`. Empty uses each engine's default. */
+  engineVoices: EngineVoiceMap;
+  /** How FRIDAY sounds on every engine: natural, warm, bright or calm. Empty reads the local voice style. */
+  voiceMood: VoiceMood | "";
+  /** The owner's loudness trim on top of the shared finishing step, in dB (-6 to +6). */
+  loudnessTrimDb: number;
+  /** The speaking engine picked by hand: auto (the ladder, default) or one engine. */
+  speakingEngine: SpeakingPick;
+  /** The listening ear picked by hand for each language (`hi`, `en`, `hinglish`): an ear id of the engine registry. Missing means auto (this PC and the language decide). */
+  earEngines: EarEnginePicks;
+  /** Auto mode ends by itself after this many idle seconds (0 = never, the default). It never opens a microphone. */
+  idleAutoEndSec: number;
+  /** Pause the media another app plays while FRIDAY speaks. Off; it can only be switched on where the desktop app can do it. */
+  pauseMediaWhileSpeaking: boolean;
   /** Voice library — imported and registered voices, each with its tuning. */
   models: VoiceModel[];
   /** Id of the active entry in `models` ("" = use the plain fields above). */
@@ -749,6 +825,7 @@ export const DEFAULT_PREFERENCES: FridayPreferences = {
     tasks: { ...DEFAULT_VOICE_TASK_PREFS },
     interruptGate: { ...DEFAULT_INTERRUPT_GATE },
     pttTailMs: PTT_TAIL_DEFAULT_MS,
+    pttKey: PTT_KEY_DEFAULT,
     wake: { ...WAKE_GUARD_DEFAULTS },
     instantAck: false,
     eagerTurn: false,
@@ -759,6 +836,8 @@ export const DEFAULT_PREFERENCES: FridayPreferences = {
     liveWords: false,
     streamEngine: STREAM_ENGINE_DEFAULT,
     ears: { ...DEFAULT_VOICE_EARS },
+    audioPins: { ...DEFAULT_AUDIO_PINS },
+    audioTuning: { ...DEFAULT_AUDIO_TUNING },
     itn: true,
     liveWake: false,
     recogniseMyVoice: true,
@@ -787,6 +866,13 @@ export const DEFAULT_PREFERENCES: FridayPreferences = {
     heardKeepMin: 10,
     heardKeepRows: 40,
     allowAmbientCloud: false,
+    engineVoices: {},
+    voiceMood: "",
+    loudnessTrimDb: 0,
+    speakingEngine: "auto",
+    earEngines: {},
+    idleAutoEndSec: 0,
+    pauseMediaWhileSpeaking: false,
     models: [],
     activeId: "",
   },
@@ -853,7 +939,25 @@ function merge(
       approvalTtlSec: sanitizeApprovalTtlSec(
         patch.voice?.approvalTtlSec ?? base.voice.approvalTtlSec,
       ),
+      addressWindowSec: sanitizeFollowUpSec(
+        patch.voice?.addressWindowSec ?? base.voice.addressWindowSec,
+      ),
+      engineVoices: sanitizeEngineVoices(patch.voice?.engineVoices ?? base.voice.engineVoices),
+      voiceMood: cleanMood(patch.voice?.voiceMood ?? base.voice.voiceMood),
+      loudnessTrimDb: sanitizeLoudnessTrim(
+        patch.voice?.loudnessTrimDb ?? base.voice.loudnessTrimDb,
+      ),
+      speakingEngine: sanitizeSpeakingPick(
+        patch.voice?.speakingEngine ?? base.voice.speakingEngine,
+      ),
+      earEngines: sanitizeEarEngines(patch.voice?.earEngines ?? base.voice.earEngines),
+      idleAutoEndSec: sanitizeIdleAutoEndSec(
+        patch.voice?.idleAutoEndSec ?? base.voice.idleAutoEndSec,
+      ),
+      pauseMediaWhileSpeaking:
+        (patch.voice?.pauseMediaWhileSpeaking ?? base.voice.pauseMediaWhileSpeaking) === true,
       pttTailMs: normalizePttTailMs(patch.voice?.pttTailMs ?? base.voice.pttTailMs),
+      pttKey: sanitizePttKey(patch.voice?.pttKey ?? base.voice.pttKey),
       wake: normalizeWakeGuardConfig({ ...base.voice.wake, ...(patch.voice?.wake ?? {}) }),
       instantAck: (patch.voice?.instantAck ?? base.voice.instantAck) === true,
       eagerTurn: (patch.voice?.eagerTurn ?? base.voice.eagerTurn) === true,
@@ -876,6 +980,15 @@ function merge(
       streamEngine: sanitizeStreamEngine(patch.voice?.streamEngine ?? base.voice.streamEngine),
       // A missing or partial `ears` object (an older install) fills from the defaults and clamps.
       ears: sanitizeVoiceEars({ ...base.voice.ears, ...earsPatch(patch.voice?.ears) }),
+      audioPins: sanitizeAudioPins({
+        ...base.voice.audioPins,
+        ...objectPatch(patch.voice?.audioPins),
+      }),
+      audioTuning: sanitizeAudioTuning(
+        patch.voice && "audioTuning" in patch.voice
+          ? patch.voice.audioTuning
+          : base.voice.audioTuning,
+      ),
       itn: (patch.voice?.itn ?? base.voice.itn) !== false,
       keepUtteranceWavs: (patch.voice?.keepUtteranceWavs ?? base.voice.keepUtteranceWavs) === true,
       utteranceWavDays: sanitizeWavDays(
@@ -969,6 +1082,17 @@ class PreferencesStore {
         this.schedule();
       }
     }
+    // The two stored copies of the early-draft switch are made one, keeping the owner's "on".
+    const eager = collapseEagerTurn(this.state.voice);
+    if (eager.changed) {
+      this.state = merge(this.state, {
+        voice: eagerTurnPatch(
+          eager.eagerTurn,
+          this.state.voice.ears,
+        ) as unknown as VoicePreferences,
+      });
+      this.schedule();
+    }
     this.emit();
     return this.state;
   }
@@ -1005,6 +1129,8 @@ class PreferencesStore {
         ...DEFAULT_PREFERENCES.voice,
         tasks: { ...DEFAULT_VOICE_TASK_PREFS },
         ears: { ...DEFAULT_VOICE_EARS },
+        audioPins: { ...DEFAULT_AUDIO_PINS },
+        audioTuning: { ...DEFAULT_AUDIO_TUNING },
         models: [],
         activeId: "",
       },

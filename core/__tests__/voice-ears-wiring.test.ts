@@ -58,7 +58,9 @@ describe("voice ears wiring", () => {
   it("stream-open carries the stored ears and keeps the reply's gate engine", () => {
     const src = read("src/lib/friday/voice-stt.ts");
     expect(src).toContain("bridge: earsBridge(desktop())");
-    expect(src).toMatch(/ears: preferences\.getSnapshot\(\)\.voice\.ears/);
+    expect(src).toMatch(
+      /ears: audioPlan\.effectiveEars\(preferences\.getSnapshot\(\)\.voice\.ears\)/,
+    );
     expect(src).toContain("noteStreamVad(");
   });
 

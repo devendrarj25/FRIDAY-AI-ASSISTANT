@@ -335,7 +335,13 @@ def test_speak_pcm_keeps_its_old_reply_when_no_engine_is_asked_for(monkeypatch, 
     seen = _fake_supertonic(monkeypatch)
     body = voice_runtime.speak_pcm_payload({"text": "नमस्ते दुनिया", "lang": "hi-IN", "seq": 4})
     old_fields = {"ok", "sampleRate", "pcm16", "ms", "seq", "pausedMs"}
-    assert set(body) == old_fields | {"engine", "own", "voiceId", "recipeVersion"}  # no fallback: nothing said so
+    assert set(body) == old_fields | {
+        "engine",
+        "own",
+        "voiceId",
+        "recipeVersion",
+        "finishVersion",
+    }  # no fallback: nothing said so
     assert body["engine"] == "supertonic-3" and body["own"] is False and body["recipeVersion"] == 0
     assert body["pausedMs"] == 0
     assert seen == ["नमस्ते दुनिया"] and body["sampleRate"] == 22050
