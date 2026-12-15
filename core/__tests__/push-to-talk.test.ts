@@ -74,13 +74,15 @@ describe("push-to-talk wiring", () => {
   });
 
   it("answers every shortcut request with whether the key is really held, and why not", () => {
-    const start = main.indexOf("function setPttShortcut(on)");
+    const start = main.indexOf("function setPttShortcut(");
     const body = main.slice(start, main.indexOf('ipcMain.handle("voice:ptt-shortcut"', start));
-    // A refused or throwing registration is reported with a reason, never as a held key.
-    expect(body).toMatch(/try \{\s*pttShortcutOn = globalShortcut\.register\(/);
-    expect(body).toContain("registered: pttShortcutOn");
-    expect(body).toContain("another app holds that shortcut");
-    expect(body.match(/registered: pttShortcutOn/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(body).toContain("pttShortcut.set(on === true, accelerator)");
+    // The one registration slot reports a refused or throwing registration with a reason, never as a held key.
+    const slot = readFileSync("electron/ptt-shortcut.cjs", "utf8");
+    expect(slot).toMatch(/try \{\s*ok = register\(want, onToggle\) === true;/);
+    expect(slot).toContain("another app holds that shortcut");
+    expect(slot).toContain("registered: ok");
+    expect(slot).toContain('registered: held !== ""');
   });
 
   it("registers the global toggle only on request and releases it on quit", () => {

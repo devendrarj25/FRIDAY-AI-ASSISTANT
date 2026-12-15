@@ -81,7 +81,11 @@ describe("windows audio health", () => {
     const audio = source("src/lib/friday/voice-audio.ts");
     expect(audio).toContain("captureMayRetry");
     expect(audio).toContain("devicechange");
-    expect(audio).toContain("echoCancellation: true");
+    // The browser echo control is asked for through the listening plan, and stays on until the owner or the plan says off.
+    expect(audio).toContain("echoCancellation: echoCancellationWanted()");
+    expect(audio).toMatch(
+      /function echoCancellationWanted\(\): boolean \{[\s\S]{0,160}return true;/,
+    );
     expect(audio).not.toContain("sounddevice");
   });
 });

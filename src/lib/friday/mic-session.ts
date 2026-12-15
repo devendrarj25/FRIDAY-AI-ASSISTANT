@@ -161,6 +161,14 @@ const FAULTS: FaultRule[] = [
     hinglish: "Microphone blocked hai. Windows Settings me allow karo, phir dobara try karo.",
   },
   {
+    // A speech model that is only missing is an ear that is coming, not a part that needs the Doctor.
+    test: /^(?!.*incompatible)(?=.*(faster-whisper|stt-model|stt-weights)).*(not installed|missing|not found|not on this)/is,
+    en: "The speech model is not on this PC yet. I fetch it by myself; you can also press Retry.",
+    hi: "बोली पहचानने वाला मॉडल अभी इस PC पर नहीं है। मैं उसे खुद ला रही हूँ; आप Retry भी दबा सकते हैं।",
+    hinglish:
+      "Speech model abhi is PC par nahi hai. Main use khud la rahi hoon; aap Retry bhi daba sakte hain.",
+  },
+  {
     test: /dependency-incompatible|incompatible|faster-whisper|PyPI|\bav\s*>=/i,
     en: "A voice part needs a repair. Open Doctor and press Repair.",
     hi: "आवाज़ का एक हिस्सा ठीक करना है। Doctor खोलकर Repair दबाएँ।",

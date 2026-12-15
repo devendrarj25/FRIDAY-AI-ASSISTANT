@@ -100,7 +100,9 @@ describe("hardware:facts IPC chain", () => {
 describe("voice:budget and voice:verify receive the shared facts", () => {
   it("voice:budget resolves the facts first, passes them to probeHardware and sizes speech by TOTAL video memory only", () => {
     const main = read("electron/main.cjs");
-    const handler = /ipcMain\.handle\("voice:budget"[\s\S]*?\n\}\);/.exec(main)?.[0] ?? "";
+    const handler = /async function readVoiceBudget\(\)[\s\S]*?\n\}\n/.exec(main)?.[0] ?? "";
+    // The channel delegates to readVoiceBudget, which the startup plan task shares.
+    expect(main).toContain('ipcMain.handle("voice:budget", () => readVoiceBudget());');
     expect(handler).toContain("const facts = await currentHardwareFacts();");
     expect(handler).toContain("weights.probeHardware({");
     expect(handler).toContain("hardwareFacts: () => facts,");
@@ -139,7 +141,7 @@ describe("voice:budget and voice:verify receive the shared facts", () => {
 
   it("voice:budget hands the last budget and the card size to the speech worker env", () => {
     const main = read("electron/main.cjs");
-    const handler = /ipcMain\.handle\("voice:budget"[\s\S]*?\n\}\);/.exec(main)?.[0] ?? "";
+    const handler = /async function readVoiceBudget\(\)[\s\S]*?\n\}\n/.exec(main)?.[0] ?? "";
     expect(handler).toContain("void stt.setSpeechProfile(budget, {");
     expect(handler).toContain("cardVramGb: probe.gpu?.vramGb,");
     expect(handler).toContain("computeCap: probe.gpu?.computeCap,");
@@ -151,7 +153,10 @@ describe("voice:budget and voice:verify receive the shared facts", () => {
     expect(main).not.toMatch(/async function residentLlmVramGb/);
     for (const handler of ["voice:budget", "voice:verify"]) {
       const body =
-        new RegExp(`ipcMain\\.handle\\("${handler}"[\\s\\S]*?\\n\\}\\);`).exec(main)?.[0] ?? "";
+        handler === "voice:budget"
+          ? (/async function readVoiceBudget\(\)[\s\S]*?\n\}\n/.exec(main)?.[0] ?? "")
+          : (new RegExp(`ipcMain\\.handle\\("${handler}"[\\s\\S]*?\\n\\}\\);`).exec(main)?.[0] ??
+            "");
       expect(body).toContain("currentHardwareFacts()");
       expect(body).not.toMatch(/ollamaRunning|llmResidentVramGb|voiceChatVramGb/);
     }

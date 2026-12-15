@@ -13,6 +13,7 @@ import { voiceGate } from "./voice-audio";
 import { lastSpeechRoute } from "./voice-library";
 import { currentVoiceHealth } from "./voice-health";
 import { prewarmDoctorRows } from "./voice-engine/prewarm";
+import { audioPlanRows, type PlanRowView } from "./voice-engine/audio-plan-rows";
 import { preferences, type VoiceEarsPrefs } from "./preferences";
 import {
   bargeInRow,
@@ -238,6 +239,8 @@ export function voiceLayerChecks(
     stats: EarsStats | null;
     gate?: { ladder?: boolean };
     hinglish?: { pref: string; ready: boolean | null; skipped?: string };
+    /** The listening plan for this PC (echo, noise, tuning); see `voice-engine/audio-plan-rows.ts`. */
+    plan?: PlanRowView;
   },
 ): VoiceLayerRow[] {
   const rows: VoiceLayerRow[] = [];
@@ -279,6 +282,19 @@ export function voiceLayerChecks(
   rows.push(...prewarmDoctorRows());
   if (ears) rows.push(...earsDoctorRows(ears.prefs, ears.stats, ears.gate));
   if (ears?.hinglish) rows.push(hinglishEarRow(ears.hinglish));
+  if (ears?.plan) {
+    for (const row of audioPlanRows(ears.plan)) {
+      rows.push({
+        id: `voice:${row.id}`,
+        label: row.label,
+        group: "Voice",
+        status: row.state === "ok" ? "Ready" : "Warning",
+        detail: row.value,
+        fixable: false,
+        ...(row.steps ? { steps: row.steps } : {}),
+      });
+    }
+  }
   return rows;
 }
 

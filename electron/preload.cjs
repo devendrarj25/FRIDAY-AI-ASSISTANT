@@ -90,6 +90,8 @@ contextBridge.exposeInMainWorld("friday", {
   voiceCloudTranscribe: (provider, request) =>
     ipcRenderer.invoke("voice-cloud:transcribe", provider, request),
   voiceCloudKeyStatus: () => ipcRenderer.invoke("voice-cloud:key-status"),
+  voiceCloudListVoices: (provider) =>
+    ipcRenderer.invoke("voice-cloud:list-voices", String(provider || "")),
   voiceStreamOpen: (id, kind, options) =>
     ipcRenderer.invoke("voice-stream:open", id, kind, options),
   voiceStreamSend: (id, message) => ipcRenderer.invoke("voice-stream:send", id, message),
@@ -122,7 +124,14 @@ contextBridge.exposeInMainWorld("friday", {
   getTrayVoiceState: () => ipcRenderer.invoke("voice:tray-state"),
   onVoicePause: on("voice:pause"),
   onPttToggle: on("voice:ptt-toggle"),
-  setPttShortcut: (on) => ipcRenderer.invoke("voice:ptt-shortcut", on === true),
+  setPttShortcut: (on, accelerator) =>
+    ipcRenderer.invoke(
+      "voice:ptt-shortcut",
+      on === true,
+      typeof accelerator === "string" ? accelerator : undefined,
+    ),
+  // Tray menu requests for the voice session: { command: "mute" | "stop-speaking" | "open-voice-settings", muted? }.
+  onVoiceTrayCommand: on("voice:tray-command"),
 
   // Neural voice (edge-tts): free, no key, natural Hindi / Indian-English.
   neuralVoiceStatus: () => ipcRenderer.invoke("voice:neural-status"),

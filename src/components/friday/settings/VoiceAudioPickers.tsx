@@ -6,6 +6,7 @@ import { LoadingState, ToggleRow } from "@/components/friday/ui";
 import { ErrorState } from "@/components/friday/PageStates";
 import { SELECT_CLASS } from "@/components/friday/settings/fields";
 import { assistantMode } from "@/lib/friday/assistant-mode";
+import { useAssistantSlice } from "@/lib/friday/use-assistant-mode";
 import { desktopApi } from "@/lib/friday/desktop";
 import { NEURAL_VOICE_MODEL } from "@/lib/friday/model-catalog";
 import { preferences, sanitizeSttSize, sanitizeTtsEngine } from "@/lib/friday/preferences";
@@ -159,6 +160,14 @@ export function VoiceAudioPickers() {
     [scanned, modelState.installed, systemCount, kokoroReady, hindiLightReady],
   );
   const sttNow = stt.find((row) => row.value === prefs.voice.sttSize);
+  // What Auto resolves to on this PC, and whether that file is on disk: the line under the picker says it.
+  const autoSize = budget && budget !== "offline" ? budget.sttSize : null;
+  const useSize =
+    prefs.voice.sttSize && prefs.voice.sttSize !== "auto" ? prefs.voice.sttSize : autoSize;
+  const useRow = useSize ? stt.find((row) => row.value === useSize) : undefined;
+  const sttAuto = prefs.voice.sttSize === "auto" || !prefs.voice.sttSize;
+  const earDownload = useAssistantSlice((state) => state.download);
+  const earRepairing = useAssistantSlice((state) => state.repair.running);
   const ttsNow = tts.find((row) => row.value === prefs.voice.ttsEngine);
 
   const pickMic = (id: string) => {
@@ -264,7 +273,11 @@ export function VoiceAudioPickers() {
         </label>
       </div>
 
-      <VoiceEarList installed={scanned ? modelState.installed : null} modeState={modeState} />
+      <VoiceEarList
+        installed={scanned ? modelState.installed : null}
+        modeState={modeState}
+        jobs={modelState.jobs}
+      />
 
       <ToggleRow
         label="Noise suppression on the microphone"
@@ -293,22 +306,54 @@ export function VoiceAudioPickers() {
               : "Memory counts the voice and helpers loaded beside it. Auto picks what this PC can carry."}
             {sttNow?.installed === false ? " This size is not downloaded yet." : ""}
           </span>
-          {sttNow?.installed === false ? (
-            <Button
-              size="sm"
-              variant="outline"
-              className="mt-1"
-              onClick={() => router?.navigate({ to: "/models" })}
-            >
-              Open Models to download it
-            </Button>
+          {sttAuto && useSize ? (
+            <span role="status" className="mt-1 block text-meta-sm text-muted-foreground">
+              Auto uses: {useSize}{" "}
+              {useRow?.installed === true
+                ? "(on disk)"
+                : useRow?.installed === false
+                  ? "(not downloaded yet)"
+                  : "(not checked yet)"}
+            </span>
+          ) : null}
+          {earDownload ? (
+            <span role="status" className="mt-1 block text-meta-sm text-muted-foreground">
+              Downloading the speech model: {earDownload.stage}
+              {earDownload.percent === null ? "" : ` ${Math.round(earDownload.percent)}%`}
+            </span>
+          ) : null}
+          {useRow?.installed === false || sttNow?.installed === false ? (
+            <span className="mt-1 flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={earRepairing || desktopApi()?.voiceBudget === undefined}
+                aria-label={`Download the ${useSize || "speech"} model here`}
+                onClick={() => assistantMode.retryEar(useSize || undefined)}
+              >
+                {earRepairing ? "Working…" : "Download or repair here"}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => router?.navigate({ to: "/models" })}
+              >
+                Open Models to download it
+              </Button>
+            </span>
           ) : null}
         </label>
         <label className="block">
           <span className="label-xs text-muted-foreground">Voice engine</span>
           <select
             value={prefs.voice.ttsEngine}
-            onChange={(e) => preferences.setVoice({ ttsEngine: sanitizeTtsEngine(e.target.value) })}
+            onChange={(e) =>
+              preferences.setVoice({
+                ttsEngine: sanitizeTtsEngine(e.target.value),
+                // This older picker and the manual speaking engine are one choice: a pick here hands the turn back to it.
+                speakingEngine: "auto",
+              })
+            }
             className={SELECT_CLASS}
           >
             {tts.map((row) => (

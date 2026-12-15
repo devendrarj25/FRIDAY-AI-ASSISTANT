@@ -3413,6 +3413,35 @@ function voiceInstallPlan(root, probe, deps = {}) {
   };
 }
 
+/**
+ * The pin of a speech folder with the sizes and digests the downloader recorded in the folder's own marker
+ * (`.friday-pin.json`). The static plan pin lists the files without them (they are read from the publisher at run time), so
+ * a folder that was fetched and certified would otherwise read as "unverified" and be fetched again, or refused.
+ */
+function pinFromMarker(dir, pin, repo) {
+  if (!pin) return pin;
+  const marker = pins.readMarker(dir);
+  if (!marker || String(marker.repo).toLowerCase() !== String(repo || "").toLowerCase()) return pin;
+  const files = { ...pin.files };
+  for (const [name, row] of Object.entries(marker.files || {})) {
+    if (!files[name] || !row) continue;
+    files[name] = {
+      ...files[name],
+      ...(Number.isSafeInteger(row.bytes) ? { bytes: row.bytes } : {}),
+      ...(row.sha256 ? { sha256: String(row.sha256).toLowerCase() } : {}),
+    };
+  }
+  return { ...pin, revision: marker.revision || pin.revision, files };
+}
+
+/** An audit whose only finding is "nothing to check these files against yet": not damaged, not missing. */
+const onlyUnverified = (audit) =>
+  !audit.ok &&
+  !audit.missing.length &&
+  !audit.wrongSize.length &&
+  !audit.wrongDigest.length &&
+  audit.unverified.length > 0;
+
 async function ensureSttWeights(model, root, deps = {}) {
   const plan = sttPlan(model, root);
   plan.skipped = otherVoiceJobs().map((row) => row.id);
@@ -3426,8 +3455,15 @@ async function ensureSttWeights(model, root, deps = {}) {
   let repaired = [];
   if (weightsReady(plan.dir, exists)) {
     if (!verify || !plan.pin) return { ok: true, dir: plan.dir, downloaded: false, plan };
-    const audit = await pins.auditDir(plan.dir, plan.pin, { ...deps, hash: verify === "hash" });
+    const audit = await pins.auditDir(plan.dir, pinFromMarker(plan.dir, plan.pin, plan.repo), {
+      ...deps,
+      hash: verify === "hash",
+    });
     if (audit.ok) return { ok: true, dir: plan.dir, downloaded: false, plan, verified: verify };
+    // Every file is there and none is wrong, but the pin has no size or digest for them yet (the publisher's listing was not
+    // read, or this folder has no record): it is used as it is and never fetched again.
+    if (onlyUnverified(audit))
+      return { ok: true, dir: plan.dir, downloaded: false, plan, unverified: true };
     // Per file: only the files that fail the pin are removed, and each is named (index of count) so a repair shows
     // which file it is on. Good files stay on disk; whether the downloader skips them is its own rule (unverified here).
     const listed = [...audit.missing, ...audit.wrongSize, ...audit.wrongDigest];
@@ -3509,12 +3545,17 @@ async function ensureSttWeights(model, root, deps = {}) {
     };
   }
   if (verify && plan.pin) {
-    const after = await pins.auditDir(plan.dir, plan.pin, { ...deps, hash: verify === "hash" });
+    const after = await pins.auditDir(plan.dir, pinFromMarker(plan.dir, plan.pin, plan.repo), {
+      ...deps,
+      hash: verify === "hash",
+    });
+    if (onlyUnverified(after))
+      return { ok: true, dir: plan.dir, downloaded: true, plan, repaired, unverified: true };
     if (!after.ok) {
       return {
         ok: false,
         cause: "checksum",
-        error: `the speech weights do not match their pin (${[...after.missing, ...after.wrongSize, ...after.wrongDigest].join(", ")})`,
+        error: `the speech weights do not match their pin (${[...after.missing, ...after.wrongSize, ...after.wrongDigest, ...after.unverified].join(", ") || "no file was named"})`,
         dir: plan.dir,
         plan,
       };

@@ -217,12 +217,16 @@ export function voiceCueKey(state: {
   interim?: string;
   mic?: { available?: boolean };
   stt?: { lastError?: string | null };
+  download?: { stage?: string } | null;
 }): string {
   const mic = state.mic?.available === false ? "0" : "1";
+  // Only the fact that the speech model is being fetched: the percent never changes this key.
+  const stage = state.download?.stage;
+  const ear = stage === "download" || stage === "check" || stage === "install" ? "1" : "0";
   const reason = String(state.stt?.lastError || "")
     .replace(/\s+/g, " ")
     .slice(0, 80);
-  return `${state.mode}\u001f${state.voiceState}\u001f${state.paused ? "1" : "0"}\u001f${mic}\u001f${reason}`;
+  return `${state.mode}\u001f${state.voiceState}\u001f${state.paused ? "1" : "0"}\u001f${mic}\u001f${reason}\u001f${ear}`;
 }
 
 /** Identity of the drawing. An age label is not part of it. */
@@ -254,8 +258,9 @@ function readVoiceCue(key: string): {
   interim: string;
   micAvailable: boolean;
   sttReason: string;
+  earPreparing: boolean;
 } {
-  const [mode = "manual", voiceState = "OFF", paused = "0", mic = "1", reason = ""] =
+  const [mode = "manual", voiceState = "OFF", paused = "0", mic = "1", reason = "", ear = "0"] =
     key.split("\u001f");
   return {
     mode,
@@ -264,6 +269,7 @@ function readVoiceCue(key: string): {
     interim: "",
     micAvailable: mic !== "0",
     sttReason: reason,
+    earPreparing: ear === "1",
   };
 }
 
@@ -271,15 +277,28 @@ function readVoiceCue(key: string): {
  * How many readout lines fit. A one-pixel resize keeps the previous count so
  * the boxes do not grow and shrink on a measurement jitter.
  */
+/** The centre card's ACTION line while Auto cannot listen: the same facts as the Intent line, in the same order. */
+export function unavailableActionLine(input: {
+  paused: boolean;
+  micAvailable: boolean;
+  earPreparing?: boolean;
+}): string {
+  if (input.paused) return "Microphone paused";
+  if (!input.micAvailable) return "Microphone unavailable";
+  return input.earPreparing ? "Getting my ears ready" : "Speech recognition not ready";
+}
+
 /** Pipeline card. A live microphone with a dead recogniser is not "microphone unavailable". */
 export function intentStatusLine(input: {
   voice: string;
   paused: boolean;
   micAvailable: boolean;
+  earPreparing?: boolean;
   sttReason?: string;
 }): string {
   if (input.voice === "unavailable") {
     if (input.paused) return "microphone paused";
+    if (input.micAvailable && input.earPreparing) return "getting the speech model ready";
     if (input.micAvailable) {
       const reason = String(input.sttReason || "not verified")
         .replace(/\s+/g, " ")
@@ -414,6 +433,7 @@ export function useFridayLive(): FridayLive {
         voice,
         paused: heard.paused,
         micAvailable: heard.micAvailable,
+        earPreparing: heard.earPreparing,
         sttReason: heard.sttReason || "not verified",
       }),
       planner: `${brainState.stats.requests} runs planned`,
@@ -637,7 +657,7 @@ export function useFridayLive(): FridayLive {
       action = "Starting up the pipeline";
       emotion = "Alert";
     } else if (voice === "unavailable") {
-      action = heard.paused ? "Microphone paused" : "Microphone unavailable";
+      action = unavailableActionLine(heard);
       emotion = "Concerned";
     } else if (justAnswered) {
       action = "Idle · answer delivered";

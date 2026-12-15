@@ -264,7 +264,13 @@ def test_the_request_handler_forwards_the_options(monkeypatch, tmp_path):
     stt.handle_request(
         {"op": "transcribe", "audio": str(wav), "hotwords": "Friday", "multilingual": True, "speech_pref": "hi-Latn"}
     )
-    assert seen == {"hotwords": "Friday", "multilingual": True, "word_timestamps": False}
+    assert seen == {
+        "hotwords": "Friday",
+        "multilingual": True,
+        "word_timestamps": False,
+        "ear_pick": "",
+        "no_online_speech": False,
+    }
 
 
 def test_the_status_and_the_voice_check_report_the_ears(monkeypatch, tmp_path):

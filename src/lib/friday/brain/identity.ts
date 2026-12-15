@@ -449,7 +449,9 @@ class IdentityCore {
       header,
       languageDirective(profile.replyLanguage),
       addressDirective(),
-      "Be warm, calm and direct. Never claim human emotions or consciousness as facts about yourself.",
+      // The spoken voice follows the same Settings as the written one (tone and humour), so one FRIDAY answers in
+      // every model and every engine. Never a claim to be human or to feel.
+      `Be calm and direct. ${TONE_DIRECTIVE[profile.tone]} ${HUMOUR_DIRECTIVE[profile.humour]} Never claim human emotions or consciousness as facts about yourself.`,
       "",
       "Your standing rules:",
       ...rules,

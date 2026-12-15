@@ -9,6 +9,11 @@
  *   Azure text to speech    POST https://<region>.tts.speech.microsoft.com/cognitiveservices/v1, headers
  *                           `Ocp-Apim-Subscription-Key`, `Content-Type: application/ssml+xml`,
  *                           `X-Microsoft-OutputFormat`, `User-Agent`; body SSML
+ * Identity (one FRIDAY voice on every engine): a request may carry `pace`, `pitch` (Sarvam's own unit, clamped here to
+ * -0.5..0.5), `loudness` (0.1..2.5), `voice` (Azure, a name from the provider's own list), `pitchSt` (semitones, bounded
+ * to +-2, Azure prosody) and `style` (an Azure speaking style, used only when the renderer found it in that voice's
+ * style list). The default Azure voices are the Indian female pair, Swara for Hindi and Neerja for English. Delivery
+ * tags are turned into SSML breaks and prosody (Azure) or punctuation (Sarvam) and are never spoken.
  * Nothing here has been run against a live account. Gates (checked here, in this order): cloud voice switched on,
  * the provider allowed, privacy mode off, paid access on when the provider costs money (the billing firewall), a
  * key saved. Before any request the text itself is classified here
@@ -18,6 +23,7 @@
  */
 const { classify } = require("./privacy-firewall.cjs");
 const { stageMode, STAYED_LOCAL_NOTE } = require("./voice-mode.cjs");
+const { buildVoiceContent, plainWithPauses } = require("./voice-ssml.cjs");
 
 const SARVAM_HOST = "api.sarvam.ai";
 const REGION = /^[a-z0-9]{3,30}$/;
@@ -117,12 +123,18 @@ function sarvamModelFor(speaker) {
   return /^[a-z]+_[a-z]{2,5}_[a-z]+$/.test(speaker) ? "bulbul:v4-flash" : "bulbul:v3";
 }
 
-function buildSarvamTts({ text, language, speaker, model, rate, pace }) {
+/** Sarvam's own unit for pitch, and for loudness (a multiplier), as the provider page states them (read 2026-12-13). */
+const SARVAM_PITCH_MAX = 0.5;
+const SARVAM_LOUDNESS_MIN = 0.1;
+const SARVAM_LOUDNESS_MAX = 2.5;
+
+function buildSarvamTts({ text, language, speaker, model, rate, pace, pitch, loudness }) {
   const voice =
     !speaker || SARVAM_RETIRED_V2_SPEAKERS.includes(speaker) ? SARVAM_DEFAULT_SPEAKER : speaker;
   const chosen = model || sarvamModelFor(voice);
   const body = {
-    text,
+    // A delivery tag is never spoken: the provider has no markup, so a pause becomes punctuation.
+    text: plainWithPauses(text) || text,
     language_code: language,
     model: chosen,
     speech_sample_rate: rate ?? 24000,
@@ -131,6 +143,19 @@ function buildSarvamTts({ text, language, speaker, model, rate, pace }) {
   // Pace is 0.5 to 2.0 (provider page, 2026-12-13); 1.0 is left to the provider's default.
   if (typeof pace === "number" && Number.isFinite(pace) && Math.abs(pace - 1) > 0.01) {
     body.pace = Math.min(2, Math.max(0.5, Math.round(pace * 100) / 100));
+  }
+  // Pitch and loudness are sent only when moved off neutral, so a plain request is the request it always was.
+  if (typeof pitch === "number" && Number.isFinite(pitch) && Math.abs(pitch) >= 0.01) {
+    body.pitch = Math.min(
+      SARVAM_PITCH_MAX,
+      Math.max(-SARVAM_PITCH_MAX, Math.round(pitch * 100) / 100),
+    );
+  }
+  if (typeof loudness === "number" && Number.isFinite(loudness) && Math.abs(loudness - 1) > 0.02) {
+    body.loudness = Math.min(
+      SARVAM_LOUDNESS_MAX,
+      Math.max(SARVAM_LOUDNESS_MIN, Math.round(loudness * 100) / 100),
+    );
   }
   return {
     url: `https://${SARVAM_HOST}/text-to-speech`,
@@ -147,10 +172,36 @@ function parseSarvamTts(json) {
     : null;
 }
 
-function buildAzureTts({ region, voice, language, text }) {
+/**
+ * The default Azure voices: the Indian female pair FRIDAY has always asked the online voice for (Swara for Hindi,
+ * Neerja for English). They are names from Microsoft's own list; the owner's pick, or one chosen from the list read
+ * at run time (`listVoices`), replaces them. Whether either is the closest to the local voice is decided by ear.
+ */
+const AZURE_DEFAULT_VOICES = Object.freeze({
+  "hi-IN": "hi-IN-SwaraNeural",
+  "en-IN": "en-IN-NeerjaNeural",
+});
+
+/** The Azure voice for a request: the one named in the request, else the owner's saved one, else the default pair. */
+function chooseAzureVoice(asked, saved, language) {
+  if (VOICE.test(String(asked || ""))) return String(asked);
+  if (VOICE.test(String(saved || ""))) return String(saved);
+  return AZURE_DEFAULT_VOICES[language] || AZURE_DEFAULT_VOICES["en-IN"];
+}
+
+const AZURE_STYLE = /^[a-z][a-z0-9-]{1,30}$/;
+
+function buildAzureTts({ region, voice, language, text, rate, pitchSt, style }) {
+  const inner = buildVoiceContent(text, { rate, pitchSt });
+  const styled = typeof style === "string" && AZURE_STYLE.test(style);
+  const content = styled
+    ? `<mstts:express-as style='${escapeXml(style)}'>${inner}</mstts:express-as>`
+    : inner;
+  const lang = escapeXml(language);
   const body =
-    `<speak version='1.0' xml:lang='${language}'><voice xml:lang='${language}' name='${voice}'>` +
-    `${escapeXml(text)}</voice></speak>`;
+    `<speak version='1.0' xml:lang='${lang}'${
+      styled ? " xmlns:mstts='https://www.w3.org/2001/mstts'" : ""
+    }><voice xml:lang='${lang}' name='${escapeXml(voice)}'>` + `${content}</voice></speak>`;
   return {
     url: `https://${region}.tts.speech.microsoft.com/cognitiveservices/v1`,
     headers: {
@@ -261,9 +312,9 @@ function createVoiceCloud({
     const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
     try {
       const response = await fetchImpl(spec.url, {
-        method: "POST",
+        method: spec.method || "POST",
         headers: { ...spec.headers, [spec.keyHeader]: key },
-        body: spec.body,
+        ...(spec.body === undefined ? {} : { body: spec.body }),
         signal: controller.signal,
         redirect: "error",
       });
@@ -317,19 +368,37 @@ function createVoiceCloud({
       if (text.length > limit)
         return { ok: false, error: `that voice speaks at most ${limit} characters at a time` };
       const pace = Number(request.pace);
+      const pitch = Number(request.pitch);
+      const loudness = Number(request.loudness);
       spec = buildSarvamTts({
         text,
         language,
         speaker,
         ...(Number.isFinite(pace) ? { pace } : {}),
+        ...(Number.isFinite(pitch) ? { pitch } : {}),
+        ...(Number.isFinite(loudness) ? { loudness } : {}),
       });
     } else {
       const region = String(allowed.cloud.azureRegion || "");
-      const voice = String(allowed.cloud.azureVoice || "");
       if (!REGION.test(region))
         return { ok: false, error: "set the Azure region first (for example centralindia)" };
-      if (!VOICE.test(voice)) return { ok: false, error: "set the Azure voice name first" };
-      spec = buildAzureTts({ region, voice, language, text });
+      const asked = request.voice === undefined ? "" : String(request.voice);
+      if (asked && !VOICE.test(asked)) return { ok: false, error: "that voice name is not valid" };
+      const style = request.style === undefined ? "" : String(request.style);
+      if (style && !AZURE_STYLE.test(style))
+        return { ok: false, error: "that speaking style is not valid" };
+      const rate = Number(request.pace);
+      const pitchSt = Number(request.pitchSt);
+      const voice = chooseAzureVoice(asked, allowed.cloud.azureVoice, language);
+      spec = buildAzureTts({
+        region,
+        voice,
+        language,
+        text,
+        ...(Number.isFinite(rate) ? { rate } : {}),
+        ...(Number.isFinite(pitchSt) ? { pitchSt } : {}),
+        ...(style ? { style } : {}),
+      });
     }
     const out = await call(spec, allowed.key, provider);
     if (!out.ok) return out;
@@ -389,7 +458,70 @@ function createVoiceCloud({
       : { ok: false, error: "the provider returned no transcript" };
   }
 
-  return { speak, transcribe, gate, screenStreamMessage };
+  /**
+   * The voices this provider offers, read at run time, so no voice name is a constant a provider can rename.
+   * Azure: the provider's own list for the saved region (Hindi and Indian English only), with each voice's style
+   * list (what `express-as` may be used with). Sarvam has no list call: the speaker names of its published
+   * Bulbul v3 page are returned, marked as such, and their genders as unverified. The same gate as a speech call
+   * (cloud on, provider allowed, privacy off, mode not Local, paid access when it costs money, a key saved); no text
+   * is sent, so the privacy firewall has nothing to classify.
+   * @returns {Promise<{ok: boolean, error?: string, source?: string, note?: string, voices: Array<{id: string, label: string, locale: string, gender: string, styles: string[]}>}>}
+   */
+  async function listVoices(provider) {
+    const allowed = gate(provider);
+    if (!allowed.ok) return { ...allowed, voices: [] };
+    if (provider === "sarvam") {
+      const row = (id, gender) => ({ id, label: id, locale: "hi-IN", gender, styles: [] });
+      return {
+        ok: true,
+        source: "published-list",
+        note: "Sarvam publishes no voice list call. These are the speaker names on its Bulbul v3 page; the gender of each is unverified, so listen before you keep one.",
+        voices: [
+          ...SARVAM_V3_FEMALE.map((id) => row(id, "unverified-female")),
+          ...SARVAM_V3_MALE.map((id) => row(id, "unverified-male")),
+        ],
+      };
+    }
+    const region = String(allowed.cloud.azureRegion || "");
+    if (!REGION.test(region))
+      return {
+        ok: false,
+        error: "set the Azure region first (for example centralindia)",
+        voices: [],
+      };
+    const out = await call(
+      {
+        method: "GET",
+        url: `https://${region}.tts.speech.microsoft.com/cognitiveservices/voices/list`,
+        headers: { "User-Agent": "FRIDAY" },
+        keyHeader: "Ocp-Apim-Subscription-Key",
+      },
+      allowed.key,
+      provider,
+    );
+    if (!out.ok) return { ...out, voices: [] };
+    const rows = await out.response.json().catch(() => null);
+    if (!Array.isArray(rows))
+      return { ok: false, error: "the provider returned no voice list", voices: [] };
+    const voices = rows
+      .filter((v) => v && typeof v.ShortName === "string" && VOICE.test(v.ShortName))
+      .filter((v) => /^(hi|en)-IN$/.test(String(v.Locale || "")))
+      .slice(0, 80)
+      .map((v) => ({
+        id: v.ShortName,
+        label: String(v.LocalName || v.DisplayName || v.ShortName).slice(0, 60),
+        locale: String(v.Locale),
+        gender: String(v.Gender || "")
+          .toLowerCase()
+          .slice(0, 12),
+        styles: (Array.isArray(v.StyleList) ? v.StyleList : [])
+          .filter((name) => typeof name === "string" && AZURE_STYLE.test(name))
+          .slice(0, 40),
+      }));
+    return { ok: true, source: "provider-list", voices };
+  }
+
+  return { speak, transcribe, gate, screenStreamMessage, listVoices };
 }
 
 /**
@@ -415,6 +547,8 @@ module.exports = {
   SARVAM_RETIRED_V2_SPEAKERS,
   parseSarvamTts,
   buildAzureTts,
+  chooseAzureVoice,
+  AZURE_DEFAULT_VOICES,
   parseSarvamStt,
   escapeXml,
   SECRET_IDS,

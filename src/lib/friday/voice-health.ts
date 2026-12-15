@@ -8,6 +8,8 @@
  */
 
 import type { SelfProblem } from "./brain/self-diagnosis";
+import { earLine, type EarLang } from "./ear-lines";
+import { earCanHear, earIsComing, type EarView } from "./voice-state";
 
 /** Live facts from the Auto voice session. Registered by assistant-mode. */
 export type VoiceHealth = {
@@ -38,6 +40,8 @@ export type VoiceHealth = {
   lastIntervention?: string;
   /** Her own last check of her voice: when, and what was wrong (empty when all was fine). */
   lastCheck?: { at: number; ok: boolean; faults: string[] } | null;
+  /** The ear as one typed fact (see `voice-state.ts`). Unset: the older sttReady reading applies. */
+  ear?: EarView;
 };
 
 /** Auto mode registers how to repair the voice; a spoken "fix your voice" runs it. */
@@ -134,7 +138,17 @@ export function problemsFromVoiceHealth(health: VoiceHealth | null): {
       fix: "Check Windows Settings → Privacy → Microphone, then press reset microphone.",
     });
   }
-  if (!health.sttReady) {
+  if (!health.sttReady && health.ear && earIsComing(health.ear.state)) {
+    // The speech model is on its way: that is progress and not a problem, so nothing critical is raised for it.
+    problems.push({
+      id: "voice:ear-preparing",
+      severity: "info",
+      area: "voice",
+      title: "My ears are getting ready",
+      detail: health.ear.reason || "The speech model is being prepared.",
+      fix: "Nothing to do: listening starts by itself when it is ready.",
+    });
+  } else if (!health.sttReady) {
     problems.push({
       id: "voice:stt",
       severity: "critical",
@@ -211,4 +225,242 @@ export function describeVoiceHealth(health: VoiceHealth | null): string {
     lines.push(`Last turn: ${health.turnLine}`);
   }
   return lines.join("\n");
+}
+
+/* ------------------------------------------------- one status for every surface */
+
+export type ListeningKey =
+  | "off"
+  | "stopped"
+  | "paused"
+  | "muted"
+  | "mic-unavailable"
+  | "ear-preparing"
+  | "ear-downloading"
+  | "ear-verifying"
+  | "ear-unavailable"
+  | "ear-degraded"
+  | "listening";
+
+export type ListeningInput = {
+  /** A voice session is on: Auto, with the session started. Anything else says nothing about listening. */
+  active: boolean;
+  paused: boolean;
+  muted: boolean;
+  /** Stop everything (the kill switch) is on. */
+  stopped?: boolean;
+  micAvailable: boolean;
+  ear: EarView;
+  /** The raw reason the speech engine gave; shortened into the Intent line only. */
+  sttReason?: string;
+  language?: EarLang;
+};
+
+export type ListeningChip = {
+  key: "paused" | "preparing" | "stopped";
+  label: string;
+  tone: "idle" | "stopped";
+};
+
+export type ListeningStatus = {
+  key: ListeningKey;
+  /** The centre card's ACTION line while Auto cannot listen (or "Listening"). */
+  action: string;
+  /** The Intent line: the same facts in the same order, in lower case. */
+  intent: string;
+  /** The line the Auto bar shows (percent included while a model is fetched). */
+  bar: string;
+  /** The phase chip when this status overrides it; null leaves the chip as the voice state gives it. */
+  chip: ListeningChip | null;
+  /** The tray tooltip. */
+  tray: string;
+  /** The transcript's empty line for this state; null when the usual "Nothing heard yet" line applies. */
+  empty: string | null;
+  /** FRIDAY can turn speech into words right now (the local ear or a labelled fallback). */
+  hearing: boolean;
+  /** The ear is on its way: no error, no Fix chip, nothing critical. */
+  coming: boolean;
+  /** A Fix control belongs with this state (a real fault that her own retry will not mend). */
+  fix: boolean;
+  /** The heal budget is spent and the owner has to act (no automatic try is scheduled). */
+  needsYou: boolean;
+  /** What the polite live region announces. It is empty for a percent that is not a 25/50/75/100 step. */
+  announce: string;
+};
+
+/** The 25, 50, 75 and 100 per cent steps a screen reader hears; every other percent is silent. */
+export function announceStep(percent: number | null | undefined): 0 | 25 | 50 | 75 | 100 {
+  if (typeof percent !== "number" || !Number.isFinite(percent)) return 0;
+  if (percent >= 100) return 100;
+  if (percent >= 75) return 75;
+  if (percent >= 50) return 50;
+  if (percent >= 25) return 25;
+  return 0;
+}
+
+/** Why the ear cannot hear, as the one plain sentence its cause names (the Needs-you wording). */
+export function earProblemLine(ear: EarView, lang: EarLang = "en"): string {
+  switch (ear.cause) {
+    case "ear-pin-mismatch":
+      return earLine("pin-mismatch", lang);
+    case "ear-checksum":
+      return earLine("checksum", lang);
+    case "ear-engine-incompatible":
+      return earLine("engine-fix", lang);
+    case "ear-worker-crash":
+      return earLine("crash-hold", lang, { n: ear.nextTryS ?? 30 });
+    case "ear-offline":
+      return earLine("offline", lang);
+    case "ear-blocked":
+      return earLine("blocked", lang);
+    default:
+      return earLine("missing-needs", lang);
+  }
+}
+
+/**
+ * The ONE answer to "is she listening, and if not, why". The centre card's ACTION line, the Intent line, the Auto bar,
+ * the phase chip, the transcript's empty line and the tray tooltip all read this, so no surface can say "Microphone
+ * unavailable" while only the ear is missing, or "Listening" while muted. Order of cause: Stop everything, pause, mute,
+ * the microphone, then the ear. Pure: the same input gives the same words.
+ */
+export function listeningStatus(input: ListeningInput): ListeningStatus {
+  const lang = input.language ?? "en";
+  const ear = input.ear;
+  const base: ListeningStatus = {
+    key: "off",
+    action: "",
+    intent: "awaiting input",
+    bar: "",
+    chip: null,
+    tray: "FRIDAY — running in background · manual mode",
+    empty: null,
+    hearing: false,
+    coming: false,
+    fix: false,
+    needsYou: false,
+    announce: "",
+  };
+  if (!input.active) return base;
+  if (input.stopped) {
+    const line = earLine("stopped", lang);
+    return {
+      ...base,
+      key: "stopped",
+      action: line,
+      intent: "stopped (kill switch)",
+      bar: line,
+      chip: { key: "stopped", label: "Stopped", tone: "stopped" },
+      tray: "FRIDAY — stopped (Stop everything is on)",
+      empty: earLine("stopped-resume", lang),
+    };
+  }
+  if (input.paused) {
+    const line = earLine("mic-paused", lang);
+    return {
+      ...base,
+      key: "paused",
+      action: line,
+      intent: "microphone paused",
+      bar: line,
+      chip: { key: "paused", label: "Paused", tone: "stopped" },
+      tray: "FRIDAY — running in background · microphone paused",
+      empty: earLine("paused-resume", lang),
+    };
+  }
+  if (input.muted) {
+    const line = earLine("muted", lang);
+    return {
+      ...base,
+      key: "muted",
+      action: line,
+      intent: "microphone muted",
+      bar: line,
+      tray: "FRIDAY — voice muted",
+      empty: earLine("muted-unmute", lang),
+    };
+  }
+  if (!input.micAvailable) {
+    const line = earLine("mic-unavailable", lang);
+    return {
+      ...base,
+      key: "mic-unavailable",
+      action: line,
+      intent: "microphone unavailable",
+      bar: line,
+      tray: "FRIDAY — microphone unavailable",
+      fix: true,
+    };
+  }
+  if (earIsComing(ear.state)) {
+    const verifying = ear.state === "verifying";
+    const percent = ear.state === "downloading" ? ear.percent : null;
+    const bar = verifying
+      ? earLine("checking-model", lang)
+      : percent !== null
+        ? earLine("getting-ready-pct", lang, { pct: percent })
+        : earLine("getting-ready", lang);
+    const step = announceStep(percent);
+    return {
+      ...base,
+      key: verifying
+        ? "ear-verifying"
+        : ear.state === "downloading"
+          ? "ear-downloading"
+          : "ear-preparing",
+      action: earLine("getting-ready", lang),
+      intent: "getting the speech model ready",
+      bar,
+      chip: { key: "preparing", label: "Getting ready", tone: "idle" },
+      tray: `FRIDAY — ${earLine("getting-ready", "en").toLowerCase()}${percent !== null ? `, ${percent}%` : ""}`,
+      empty: bar,
+      coming: true,
+      announce: ear.state === "downloading" ? (step ? bar : "") : bar,
+    };
+  }
+  if (ear.state === "unavailable") {
+    const automatic = ear.nextTryS !== null || ear.cause === "ear-offline";
+    const reason = String(input.sttReason || "not verified")
+      .replace(/\s+/g, " ")
+      .slice(0, 80);
+    const line = earProblemLine(ear, lang);
+    return {
+      ...base,
+      key: "ear-unavailable",
+      action: earLine("not-ready", lang),
+      intent: `speech recognition not ready (${reason})`,
+      bar: line,
+      tray: "FRIDAY — speech recognition not ready",
+      empty: line,
+      fix: !automatic,
+      needsYou: ear.nextTryS === null && ear.cause !== "ear-offline",
+      announce: line,
+    };
+  }
+  if (ear.state === "degraded") {
+    const line =
+      ear.rung === "windows-speech"
+        ? earLine("degraded-windows", lang)
+        : earLine("degraded-local", lang);
+    const kept = ear.cause === "ear-pin-mismatch" ? earLine("pin-kept", lang) : line;
+    return {
+      ...base,
+      key: "ear-degraded",
+      action: earLine("listening", lang),
+      intent: "wake word armed",
+      bar: kept,
+      tray: "FRIDAY — listening (reduced: a fallback ear is in use)",
+      hearing: true,
+      announce: kept,
+    };
+  }
+  return {
+    ...base,
+    key: "listening",
+    action: earLine("listening", lang),
+    intent: "wake word armed",
+    bar: earLine("listening", lang),
+    tray: "FRIDAY — listening for the wake word",
+    hearing: earCanHear(ear.state),
+  };
 }

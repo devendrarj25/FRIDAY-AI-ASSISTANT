@@ -6,6 +6,8 @@
  * says what really happened; nothing here touches a file, a store or the clock.
  */
 
+import type { ListeningStatus } from "@/lib/friday/voice-health";
+
 /** The hint of a switch whose stored default is on (`DEFAULT_PREFERENCES.voice`). Hands-free is off by default and never uses it. */
 export const ON_BY_DEFAULT_HINT = "On by default. Reversible.";
 
@@ -53,3 +55,311 @@ export function deleteVoiceDataFailure(error: unknown): DeleteVoiceDataOutcome {
   const reason = String((error as Error)?.message ?? error);
   return { kind: "failed", message: `Could not delete voice data: ${reason}`, retry: true };
 }
+
+/* ----------------------------------------------------------------------- the health row at the top of the page */
+
+export type HealthTone = "ok" | "working" | "problem" | "idle";
+
+export type HealthRow = {
+  id: "ear" | "voice" | "mic" | "wake";
+  label: string;
+  tone: HealthTone;
+  /** One short plain line; the cause when the tone is a problem. */
+  line: string;
+};
+
+export type HealthInput = {
+  /** `useListening()`: the one listening status every surface shares. */
+  listening: Pick<ListeningStatus, "key" | "intent" | "hearing" | "coming">;
+  /** The microphone's verified state (`state.mic`). */
+  mic: { available: boolean; reason: string | null; deviceLabel: string | null };
+  /** The engine that spoke last (`speakingNowWith().line`) and the last speech error, if any. */
+  voice: { line: string; spokenYet: boolean; lastError: string | null };
+  /** The wake engine and whether the wake word is needed at all (hands-free off). */
+  wake: {
+    ready: boolean;
+    engine: string;
+    reason: string | null;
+    wakeWord: string;
+    needed: boolean;
+  };
+};
+
+/** Four rows (ear, voice, mic, wake) in the order the owner checks them. Never opens anything; only reads facts. */
+export function healthRows(input: HealthInput): HealthRow[] {
+  const { listening, mic, voice, wake } = input;
+  const idle = ["off", "stopped", "paused", "muted"].includes(listening.key);
+  const earTone: HealthTone =
+    listening.key === "listening" || (listening.hearing && !idle)
+      ? "ok"
+      : listening.coming
+        ? "working"
+        : idle
+          ? "idle"
+          : "problem";
+  const micTone: HealthTone = mic.available ? "ok" : listening.key === "off" ? "idle" : "problem";
+  const wakeTone: HealthTone = !wake.needed ? "idle" : wake.ready ? "ok" : "working";
+  return [
+    { id: "ear", label: "Ear", tone: earTone, line: listening.intent },
+    {
+      id: "voice",
+      label: "Voice",
+      tone: voice.lastError ? "problem" : voice.spokenYet ? "ok" : "idle",
+      line: voice.lastError ? `Last speech failed: ${voice.lastError}` : voice.line,
+    },
+    {
+      id: "mic",
+      label: "Microphone",
+      tone: micTone,
+      line: mic.available
+        ? `Open: ${mic.deviceLabel || "the default microphone"}`
+        : mic.reason || "Not open yet. Auto mode opens it.",
+    },
+    {
+      id: "wake",
+      label: "Wake word",
+      tone: wakeTone,
+      line: !wake.needed
+        ? "Hands-free is on, so no wake word is needed."
+        : wake.ready
+          ? `"${wake.wakeWord}" is matched by ${wake.engine || "the transcript matcher"}.`
+          : wake.reason || `"${wake.wakeWord}" is matched on the words she hears.`,
+    },
+  ];
+}
+
+export type FixEverythingState = { label: string; disabled: boolean; hint: string };
+
+/** The one "Fix everything" button: the single repair path (`assistantMode.fixVoice()`), only in Auto and only one at a time. */
+export function fixEverythingState(input: {
+  auto: boolean;
+  running: boolean;
+  step: string;
+  problems: number;
+}): FixEverythingState {
+  if (input.running) {
+    return {
+      label: "Fixing…",
+      disabled: true,
+      hint: input.step
+        ? `Working on ${input.step}.`
+        : "Checking the ear, the voice, the microphone and the wake word.",
+    };
+  }
+  if (!input.auto) {
+    return {
+      label: "Fix everything",
+      disabled: true,
+      hint: "Fixing runs in Auto mode only. Switch to Auto in the title bar.",
+    };
+  }
+  return {
+    label: "Fix everything",
+    disabled: false,
+    hint:
+      input.problems > 0
+        ? `${input.problems} thing${input.problems === 1 ? "" : "s"} to look at. One tap checks them all.`
+        : "Nothing looks wrong. One tap checks everything again.",
+  };
+}
+
+/* ------------------------------------------------------------------------------------------- reset voice defaults */
+
+/** What "Reset voice defaults" puts back: the choices that shape how FRIDAY sounds and listens. Nothing about privacy. */
+export const RESET_VOICE_RESETS = [
+  "wake word, language and reply language",
+  "every engine back on Auto",
+  "the voice of each engine, mood and loudness trim",
+  "timing: follow-up window, spoken-yes window, push-to-talk tail, idle end",
+  "other-audio lowering",
+] as const;
+
+/** What it never touches: privacy, the library and anything that identifies the owner. */
+export const RESET_VOICE_KEEPS = [
+  "your voice library and imported voices",
+  "pronunciations and vocabulary",
+  "Keep speech on this PC and cloud voice permissions",
+  "your saved voiceprint choices",
+] as const;
+
+/** The confirm text: names what is reset and what is kept, so the owner decides with the facts. */
+export function resetVoiceConfirmText(): string {
+  return `Reset voice defaults? This puts back: ${RESET_VOICE_RESETS.join("; ")}. It keeps: ${RESET_VOICE_KEEPS.join("; ")}. Hands-free stays off and nothing is muted.`;
+}
+
+type ResetDefaults = {
+  wake: unknown;
+  approvalTtlSec: number;
+  pttTailMs: number;
+  addressWindowSec: number;
+};
+
+/**
+ * The patch of "Reset voice defaults": the earlier fields plus the new ones, taken from the stored defaults so there is
+ * one source. Privacy, the library, cloud permissions and the voiceprint choices are never in it, so a reset cannot
+ * loosen them. `defaults` is `DEFAULT_PREFERENCES.voice`.
+ */
+export function resetVoicePatch(defaults: ResetDefaults): Record<string, unknown> {
+  return {
+    wakeWord: "friday",
+    recognitionLang: "auto",
+    speechLang: "hi-IN",
+    voiceName: "",
+    speakReplies: true,
+    hinglish: true,
+    ttsEngine: "auto",
+    speakingEngine: "auto",
+    sttSize: "auto",
+    engineVoices: {},
+    voiceMood: "",
+    loudnessTrimDb: 0,
+    earEngines: {},
+    idleAutoEndSec: 0,
+    pauseMediaWhileSpeaking: false,
+    duckOthers: true,
+    approvalTtlSec: defaults.approvalTtlSec,
+    pttTailMs: defaults.pttTailMs,
+    addressWindowSec: defaults.addressWindowSec,
+    wake: defaults.wake,
+  };
+}
+
+/* ------------------------------------------------------- every voice setting has a visible writer (or says why not) */
+
+/** One visible writer: the files that hold its key (the page and, where a pure model builds the patch, the model) and the label the owner sees. */
+export type KeyWriter = { files: readonly string[]; label: string } | { internal: string };
+
+const SETTINGS = "src/components/friday/settings/";
+const PAGE = `${SETTINGS}VoiceSettings.tsx`;
+const TIMING = [`${SETTINGS}VoiceTimingCard.tsx`, `${SETTINGS}voice-timing-model.ts`] as const;
+const IDENTITY = [
+  `${SETTINGS}VoiceIdentityCard.tsx`,
+  `${SETTINGS}voice-identity-model.ts`,
+] as const;
+const MANUAL = [`${SETTINGS}VoiceEnginesManual.tsx`, `${SETTINGS}voice-engines-model.ts`] as const;
+
+/**
+ * Every key of `DEFAULT_PREFERENCES.voice` names the files and the visible label that write it, or says why it is
+ * internal. `core/__tests__/voice-key-writers.test.ts` checks the table against the real defaults and the real files,
+ * so a new key cannot ship without a place to change it.
+ */
+export const VOICE_KEY_WRITERS: Record<string, KeyWriter> = {
+  wakeWord: { files: [PAGE], label: "Wake word" },
+  recognitionLang: { files: [PAGE], label: "Recognition language" },
+  inputDeviceId: { files: [`${SETTINGS}VoiceAudioPickers.tsx`], label: "Microphone" },
+  outputDeviceId: { files: [`${SETTINGS}VoiceAudioPickers.tsx`], label: "Speaker" },
+  noiseSuppression: {
+    files: [`${SETTINGS}VoiceAudioPickers.tsx`],
+    label: "Noise suppression on the microphone",
+  },
+  ttsEngine: { files: [`${SETTINGS}VoiceAudioPickers.tsx`], label: "Voice engine" },
+  engineMode: {
+    internal: "the fallback of the ear and speaker modes, which have their own pickers",
+  },
+  earMode: { files: [`${SETTINGS}VoiceModePicker.tsx`], label: "Voice mode" },
+  speakerMode: { files: [`${SETTINGS}VoiceModePicker.tsx`], label: "Voice mode" },
+  speechLang: {
+    files: [...IDENTITY.slice(0, 1), `${SETTINGS}voice-timing-model.ts`],
+    label: "Reply language",
+  },
+  voiceName: { files: [PAGE], label: "Voice" },
+  rate: { files: [`${SETTINGS}FridayVoice.tsx`], label: "Speaking rate" },
+  pitch: { files: [`${SETTINGS}FridayVoice.tsx`], label: "Pitch" },
+  volume: { files: [`${SETTINGS}FridayVoice.tsx`], label: "Volume" },
+  speakReplies: { files: [PAGE], label: "Speak FRIDAY's replies out loud in auto mode" },
+  hinglish: { files: [PAGE], label: "Reply in natural Hindi–English mix (Hinglish)" },
+  duckOthers: { files: TIMING, label: "Lower other audio while FRIDAY speaks" },
+  whisperMode: { files: [PAGE], label: "Quiet voice" },
+  privacyMode: { files: [PAGE], label: "Keep speech on this PC" },
+  pauseDuringCalls: { files: [PAGE], label: "Pause listening during calls" },
+  realtimeExperiment: { files: [PAGE], label: "Realtime voice (experimental)" },
+  turn: { files: TIMING, label: "How long she waits after you stop" },
+  understanding: { files: TIMING, label: "Fix a restarted phrase" },
+  approvalTtlSec: { files: TIMING, label: "Spoken yes lasts" },
+  fastFirstClause: { files: [PAGE], label: "Fast first clause (experimental)" },
+  pcmPlayback: { files: [PAGE], label: "Play the local voice as raw samples (experimental)" },
+  prewarm: { files: [PAGE], label: "Warm up the voice when Auto mode starts" },
+  trimHistoryToPlayed: { files: [PAGE], label: "Remember only what I heard when I cut her off" },
+  tasks: { files: [PAGE], label: "How much she says about a task" },
+  interruptGate: { files: [PAGE], label: "Ignore nods while she talks" },
+  pttTailMs: { files: TIMING, label: "Push-to-talk tail" },
+  pttKey: { files: ["src/components/friday/VoiceQuickControls.tsx"], label: "Push-to-talk key" },
+  wake: { files: TIMING, label: "Wake sensitivity" },
+  instantAck: { files: [PAGE], label: "Say a short acknowledgement while I work" },
+  eagerTurn: { files: [PAGE], label: "Start thinking before I finish speaking (experimental)" },
+  echoReference: {
+    files: [PAGE],
+    label: "Cancel her own voice from the microphone (experimental)",
+  },
+  cloudVoice: { files: [`${SETTINGS}VoiceModePicker.tsx`], label: "Voice mode" },
+  pronunciations: { files: [`${SETTINGS}VoiceEngineSettings.tsx`], label: "said as" },
+  tidyDictation: { files: [PAGE], label: "Tidy the words shown for what I say" },
+  liveWords: { files: [PAGE], label: "Show words while I speak (experimental)" },
+  streamEngine: { files: [PAGE], label: "FRIDAY's own streaming ear (experimental)" },
+  ears: { files: [`${SETTINGS}VoiceEarsSettings.tsx`], label: "Turn taking" },
+  itn: { files: [PAGE], label: "Write spoken numbers, times and money as digits" },
+  liveWake: { files: [PAGE], label: "Listen for the wake word live (needs a wake model)" },
+  recogniseMyVoice: { files: [`${SETTINGS}VoiceEnrollment.tsx`], label: "Recognise my voice" },
+  ownerVoiceOnly: { files: [`${SETTINGS}VoiceEnrollment.tsx`], label: "Only answer my voice" },
+  personalWake: {
+    files: [`${SETTINGS}VoiceEnrollment.tsx`],
+    label: "Wake on my own recordings of the wake word",
+  },
+  vocabulary: {
+    files: [`${SETTINGS}VoiceEnrollment.tsx`],
+    label: "Words and names FRIDAY should expect (comma separated)",
+  },
+  hindiVoice: { files: [`${SETTINGS}FridayVoice.tsx`], label: "Hindi voice" },
+  englishVoice: { files: [`${SETTINGS}FridayVoice.tsx`], label: "English voice" },
+  voicePreset: {
+    files: [`${SETTINGS}FridayVoice.tsx`, "src/lib/friday/voice-presets.ts"],
+    label: "Speaking rate",
+  },
+  voicePresetVersion: {
+    internal: "the version stamp of the stored preset, written with the preset",
+  },
+  notesRetentionDays: {
+    files: ["src/components/friday/VoiceNotesPanel.tsx"],
+    label: "Voice notes and meeting notes",
+  },
+  expressiveSpeech: { files: [PAGE], label: "Expressive speech" },
+  speechPrep: { files: [PAGE], label: "Speech Prep for Hindi and Hinglish" },
+  confirmLevel: { files: [PAGE], label: "How often she asks yes or no" },
+  hindiLightVoice: { files: [PAGE], label: "Use FRIDAY Voice Lite for Hindi (optional download)" },
+  keepUtteranceWavs: {
+    files: [`${SETTINGS}VoicePrivacy.tsx`],
+    label: "Keep my spoken clips for diagnostics",
+  },
+  utteranceWavDays: { files: [`${SETTINGS}VoicePrivacy.tsx`], label: "Keep clips for" },
+  localVoiceStyle: { files: [PAGE], label: "Local voice" },
+  sttSize: { files: [`${SETTINGS}VoiceAudioPickers.tsx`], label: "Speech model size" },
+  sttMultilingual: { files: [PAGE], label: "Check the language on every phrase (experimental)" },
+  hinglishEar: { files: [`${SETTINGS}VoiceEarsSettings.tsx`], label: "Use the large Hinglish ear" },
+  addressName: { files: [PAGE], label: "Address name" },
+  addressMode: { files: [PAGE], label: "When FRIDAY answers" },
+  listenStyle: { files: [PAGE], label: "How Auto mode listens" },
+  addressWindowSec: { files: TIMING, label: "Follow-up window after she answers" },
+  heardKeepMin: { files: [PAGE], label: "Heard lines kept on this PC" },
+  heardKeepRows: { files: [PAGE], label: "Heard rows kept on this PC" },
+  allowAmbientCloud: {
+    files: TIMING,
+    label: "Let her use what she overheard in a cloud prompt",
+  },
+  engineVoices: { files: IDENTITY, label: "Voice of each engine" },
+  voiceMood: { files: IDENTITY, label: "How she sounds (mood)" },
+  loudnessTrimDb: { files: IDENTITY, label: "Loudness trim" },
+  speakingEngine: { files: MANUAL, label: "Engines (manual)" },
+  earEngines: { files: MANUAL, label: "Engines (manual)" },
+  idleAutoEndSec: { files: TIMING, label: "End Auto mode when nothing happens" },
+  pauseMediaWhileSpeaking: { files: TIMING, label: "Lower other audio while FRIDAY speaks" },
+  audioPins: {
+    files: [`${SETTINGS}VoiceAudioPlanCard.tsx`, `${SETTINGS}voice-audio-plan-model.ts`],
+    label: "Echo handling",
+  },
+  audioTuning: {
+    internal:
+      "the measured-latency record the tuner writes (shown, and cleared, on the Measured tuning card); the owner pins values through audioPins",
+  },
+  models: { files: [PAGE], label: "Voice Library" },
+  activeId: { files: [PAGE], label: "Voice Library" },
+};

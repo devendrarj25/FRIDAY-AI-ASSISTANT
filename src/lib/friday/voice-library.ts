@@ -62,6 +62,26 @@ import {
 import { bestVoiceFields, presetFields, type VoicePresetId } from "./voice-presets";
 import { alertsAudible } from "./settings-runtime";
 import { readVoiceSurface, shouldDuck, spokenReplyAllowed } from "./voice-session";
+import {
+  identityFor,
+  identityLanguage,
+  identityVersionOf,
+  pitchWithExpression,
+  prepareTextForEngine,
+  type Identity,
+  type IdentitySettings,
+} from "./voice-engine/identity-for";
+import {
+  identitySettingsFromPrefs,
+  speakingPickFromPrefs,
+  type SpeakingPick,
+} from "./voice-engine/voice-identity-store";
+import { resolveSpeakingPick } from "./voice-engine/speaking-engines";
+import { speakingNow, type SpeakingNow } from "./voice-engine/speaking-now";
+import { ReplyEngineLock, retryOnce } from "./voice-engine/reply-engine";
+import { rememberCloudIdentity } from "./voice-engine/voice-cloud-client";
+import { finishWavBase64 } from "./voice-engine/pcm-clip-player";
+import type { SpeakingEngineId } from "./tts-ladder";
 
 export type { VoiceModel };
 
@@ -85,6 +105,16 @@ type VoiceBridge = {
     lang?: string;
     /** The local voice style id (friday, friday-bright, friday-calm, F1 to F5, M1, M2). Ignored by cloud voices. */
     style?: string;
+    /** The identity: pitch offset in semitones for FRIDAY Voice and the Windows voice (bounded to +-2). */
+    pitchSt?: number;
+    /** The owner's loudness trim in dB (the online voice moves it through its own volume). */
+    gainDb?: number;
+    /** A hash of the identity settings, so a changed voice map, mood or trim never replays an old clip. */
+    identityVersion?: number;
+    /** The pace for FRIDAY Voice when it differs from `rate` (its recipe multiplies its own speed). */
+    localRate?: number;
+    /** `system`: the owner picked the Windows voice by hand, so only that one is asked. */
+    prefer?: string;
   }) => Promise<{
     ok: boolean;
     reason?: string;
@@ -112,6 +142,10 @@ type VoiceBridge = {
     first?: boolean;
     /** Silence the voice leaves after this clause (milliseconds), so the pause lives in the clip. */
     pauseMs?: number;
+    /** The identity: a bounded pitch offset in semitones, the owner's loudness trim, and the shared finishing step. */
+    pitchSt?: number;
+    gainDb?: number;
+    finish?: boolean;
   }) => Promise<{
     ok: boolean;
     reason?: string;
@@ -589,6 +623,12 @@ let speechRoute: SpeechRoute = EMPTY_ROUTE;
 
 export function lastSpeechRoute(): SpeechRoute {
   return { ...speechRoute };
+}
+
+/** "Speaking now with": the engine and voice that really spoke the last reply, from its route and the identity. */
+export function speakingNowWith(): SpeakingNow {
+  const route = lastSpeechRoute();
+  return speakingNow(route.engine ? route : null, identitySettingsNow());
 }
 
 export function rememberSpeechRoute(route: SpeechRoute) {
@@ -1108,13 +1148,28 @@ async function makePcmClip(plan: SegmentPlan, api: VoiceBridge): Promise<SpeechC
   pcmSeq += 1;
   const utt = utteranceId();
   pcmUttAsked = utt;
+  const identity = clauseIdentity(
+    plan,
+    plan.engine === "kokoro"
+      ? "kokoro"
+      : plan.engine === HINDI_LIGHT_ENGINE
+        ? "hindi-light"
+        : "supertonic",
+  );
   const result = await Promise.resolve(
     api.speakNeuralPcm?.({
-      // The light Hindi voice never gets a tag: it would reject the clause as not speakable.
-      text: plan.engine ? plan.plain : plan.text,
-      rate: plan.rate,
+      // The light Hindi voice and Kokoro never get a tag (they would reject the clause as not speakable): a pause
+      // tag reaches them as punctuation. FRIDAY Voice keeps the tags it reads.
+      text: plan.engine
+        ? prepareTextForEngine(plan.text, identity.engine, { trusted: plan.trusted })
+        : plan.text,
+      rate: identity.rate,
       lang: plan.lang,
-      style: localStyle(),
+      style: styleFor(identity),
+      // The identity: a bounded pitch offset, the owner's loudness trim and the shared finishing step.
+      ...(identity.pitchSt ? { pitchSt: identity.pitchSt } : {}),
+      ...(identity.gainDb ? { gainDb: identity.gainDb } : {}),
+      finish: true,
       seq: pcmSeq,
       utt,
       ...(plan.engine ? { engine: plan.engine } : {}),
@@ -1283,10 +1338,77 @@ function duckOthers(speaking: boolean) {
 }
 
 /** A pinned engine (Settings > Voice) takes the owner's cloud clip maker out of the line: nothing online is asked. */
+/** The manual engine pick of one Settings preview (`speakSample`), in force only while that one sample is made. */
+let previewPick: SpeakingPick = "auto";
+/** The voice a Settings preview asks for on that engine (not saved); "" for none. */
+let previewVoiceId = "";
+
+/**
+ * The voice identity settings right now: the owner's pace, pitch, mood, per-engine voices and loudness trim. A
+ * library voice that carries its own pace or pitch (`tuning`) keeps it. The keyed voices' own picks come from the
+ * cloud voice choice.
+ */
+function identitySettingsNow(tuning?: { rate: number; pitch: number }): IdentitySettings {
+  const voice = preferences.getSnapshot().voice;
+  const base = identitySettingsFromPrefs(voice as unknown as Record<string, unknown>);
+  let cloud = { sarvamSpeaker: "", azureVoice: "" };
+  try {
+    const prefs = sanitizeCloudPrefs(voice.cloudVoice);
+    cloud = { sarvamSpeaker: prefs.sarvamSpeaker, azureVoice: prefs.azureVoice };
+  } catch {
+    /* the cloud choice is optional */
+  }
+  // A preview hears one voice of one engine before it is saved: it stands in for the per-engine voice map.
+  const engineVoices =
+    previewPick !== "auto" && previewVoiceId
+      ? { ...base.engineVoices, [previewPick]: { hi: previewVoiceId, en: previewVoiceId } }
+      : base.engineVoices;
+  return {
+    ...base,
+    ...cloud,
+    engineVoices,
+    ...(tuning
+      ? {
+          rate: tuning.rate,
+          pitchSt: identitySettingsFromPrefs({ pitch: tuning.pitch }).pitchSt,
+        }
+      : {}),
+  };
+}
+
+/** The style a clause is asked for: a Settings preview's, else the identity's (the mood's recipe or the preset). */
+const styleFor = (identity: Identity): string => previewStyle || identity.style;
+
+/** The manual engine pick in force: a preview's, else the stored one ("auto" keeps the ladder). */
+function manualPick(): SpeakingPick {
+  if (previewPick !== "auto") return previewPick;
+  return speakingPickFromPrefs(
+    preferences.getSnapshot().voice as unknown as Record<string, unknown>,
+  );
+}
+
 /** What the owner's voice engine pick and voice mode allow for this line right now. */
 function ttsPlanNow() {
   const voice = preferences.getSnapshot().voice;
-  const plan = ttsEnginePlan(voice.ttsEngine, voice.speakerMode);
+  const manual = resolveSpeakingPick(manualPick(), {
+    privacyMode: voice.privacyMode === true,
+    mode: voice.speakerMode,
+  });
+  const plan = manual
+    ? {
+        cloud: manual.cloud,
+        neural: manual.neural,
+        ...(manual.engine ? { engine: manual.engine } : {}),
+        forceSystem: manual.forceSystem,
+        edgeFirst: manual.edgeFirst,
+        note: manual.note,
+      }
+    : {
+        ...ttsEnginePlan(voice.ttsEngine, voice.speakerMode),
+        forceSystem: false,
+        edgeFirst: false,
+        note: "",
+      };
   // Privacy mode keeps the voice on this PC whatever is picked.
   return voice.privacyMode === true ? { ...plan, cloud: false } : plan;
 }
@@ -1354,6 +1476,8 @@ type SpeechClip = {
   audioBase64: string;
   mime: string;
   route: SpeechRoute;
+  /** The ladder slot that made it (`cloud-clip` or the local engine id): the engine the rest of the reply keeps. */
+  slot?: string;
   audio?: unknown;
   release?: () => void;
   /** Raw samples from the local voice (setting `voice.pcmPlayback`); played by the scheduler, not the audio element. */
@@ -1384,10 +1508,33 @@ type SegmentPlan = {
   pitch: number;
   volume: number;
   pauseAfterMs: number;
+  /** The clause's own pitch expression (a question rises a little), as a multiplier; the identity adds it to its offset. */
+  exprPitch: number;
   /** `hindi-light` when this clause asks the local voice op for the light Hindi voice; otherwise empty. */
   engine: string;
+  /** The owner picked the Windows voice by hand: only the system voice is asked, nothing else. */
+  forceSystem: boolean;
+  /** The settings this clause was planned with (identity numbers are read from them at each speak path). */
+  settings: IdentitySettings;
   key: string;
 };
+
+/** The engine id a planned clause is made by first (the identity numbers are asked for this one). */
+function planEngineOf(plan: SegmentPlan): SpeakingEngineId {
+  if (plan.forceSystem) return "sapi";
+  if (plan.cloudVoice) return "edge";
+  if (plan.engine === HINDI_LIGHT_ENGINE) return "hindi-light";
+  if (plan.engine === "kokoro") return "kokoro";
+  return "supertonic";
+}
+
+/** The identity of a clause on one engine (the numbers the speak path sends). */
+function clauseIdentity(
+  plan: SegmentPlan,
+  engine: SpeakingEngineId = planEngineOf(plan),
+): Identity {
+  return identityFor(engine, plan.lang, plan.settings, { rate: plan.rate });
+}
 
 const round2 = (value: number): number => Math.round(value * 100) / 100;
 
@@ -1414,7 +1561,14 @@ function planSegments(
           }
         : expressionFor(segment.text);
     const tone = applyExpression(tuning, expression);
-    const cloudVoice = cloudVoiceFor(tuning, segment.lang, allowCloud);
+    const settings = identitySettingsNow(tuning);
+    const pickNow = ttsPlanNow();
+    // The owner picked the online Neural voice by hand: it is the first choice for every clause, named by the
+    // identity (the per-engine voice map, then the owner's own Hindi or English pick, then Swara and Neerja).
+    const cloudVoice =
+      allowCloud && pickNow.edgeFirst && tuning.kind !== "file" && tuning.kind !== "system"
+        ? identityFor("edge", segment.lang, settings).voiceId
+        : cloudVoiceFor(tuning, segment.lang, allowCloud);
     const light = chooseHindiLightVoice({
       enabled: preferences.getSnapshot().voice.hindiLightVoice === true,
       installed: hindiLightInstalled(),
@@ -1438,7 +1592,10 @@ function planSegments(
       pitch: tone.pitch,
       volume: tone.volume,
       pauseAfterMs: expression.pauseAfterMs,
+      exprPitch: expression.pitch,
       engine,
+      forceSystem: pickNow.forceSystem,
+      settings,
       key: JSON.stringify([
         trusted ? clause.text : plain,
         segment.lang,
@@ -1449,6 +1606,9 @@ function planSegments(
         Boolean(tuning.cloudClip),
         localStyle(),
         ...(engine ? [engine] : []),
+        // The identity (voice map, mood, trim, pitch) and the manual pick are part of the clip's identity.
+        identityVersionOf(settings),
+        manualPick(),
       ]),
     };
   });
@@ -1461,7 +1621,13 @@ function planSegments(
 function localStyle(): string {
   if (previewStyle) return previewStyle;
   const voice = preferences.getSnapshot().voice;
-  return ownerPresetStyle(voice) || profileVoiceStyle(voice, "supertonic") || DEFAULT_LOCAL_STYLE;
+  // The identity names the local voice: the owner's preset, else the mood's recipe (FRIDAY's own voice by default).
+  return (
+    identityFor("supertonic", "en", identitySettingsNow()).style ||
+    ownerPresetStyle(voice) ||
+    profileVoiceStyle(voice, "supertonic") ||
+    DEFAULT_LOCAL_STYLE
+  );
 }
 
 /** The local voice style a clause would be spoken with right now (the warm-up uses the same one). */
@@ -1482,8 +1648,33 @@ export function previewStyleToken(asked: unknown): string {
 /** The cloud voice the owner picked, for one clause; null when it gave nothing. */
 async function cloudClipOf(plan: SegmentPlan, tuning: SpeechTuning): Promise<SpeechClip | null> {
   if (!tuning.cloudClip) return null;
+  let provider: "sarvam" | "azure-speech" | "" = "";
+  let streaming = false;
+  try {
+    const prefs = sanitizeCloudPrefs(preferences.getSnapshot().voice.cloudVoice);
+    provider = prefs.speakWith;
+    streaming = prefs.streaming;
+  } catch {
+    /* the cloud choice is read by the clip maker itself too */
+  }
+  // The identity of this keyed voice: its pace, pitch, voice id and style, with `[pause:N]` left for the main
+  // process to turn into a break (a streamed clause gets plain text, so no tag can ever be read aloud there).
+  const engine: SpeakingEngineId = provider === "azure-speech" ? "azure-speech" : "sarvam";
+  const identity = clauseIdentity(plan, engine);
+  const text = streaming
+    ? plan.plain
+    : prepareTextForEngine(plan.text, engine, { trusted: plan.trusted });
+  if (provider) {
+    rememberCloudIdentity(provider, text, {
+      voice: identity.voiceId,
+      pitchSt: pitchWithExpression(identity, plan.exprPitch),
+      speakingStyle: identity.style,
+      trimDb: identity.gainDb,
+      targetLufs: identity.finish.targetLufs,
+    });
+  }
   const cloud = await tuning
-    .cloudClip(plan.plain, plan.lang, { rate: plan.rate, pitch: plan.pitch, volume: plan.volume })
+    .cloudClip(text, plan.lang, { rate: identity.rate, pitch: plan.pitch, volume: plan.volume })
     .catch(() => null);
   if (!cloud?.audioBase64 && !cloud?.audio) return null;
   return {
@@ -1493,7 +1684,7 @@ async function cloudClipOf(plan: SegmentPlan, tuning: SpeechTuning): Promise<Spe
     ...(cloud.release ? { release: cloud.release } : {}),
     route: {
       engine: cloud.engine,
-      voiceId: cloud.voice ?? "",
+      voiceId: cloud.voice ?? identity.voiceId,
       lang: plan.lang,
       cloud: true,
       note: "",
@@ -1516,21 +1707,41 @@ async function localClipOf(
     // The clause is made again below, as a WAV, by the path that always worked.
   }
   if (!api?.speakNeural) return null;
+  const edge = clauseIdentity(plan, "edge");
+  const local = clauseIdentity(plan, "supertonic");
+  const system = clauseIdentity(plan, "sapi");
   const result = await api
     .speakNeural({
-      text: plan.plain,
+      // The online voice reads a pause tag as punctuation; the Windows voice gets it as a break (main process).
+      text: plan.cloudVoice
+        ? prepareTextForEngine(plan.text, "edge", { trusted: plan.trusted })
+        : plan.forceSystem
+          ? prepareTextForEngine(plan.text, "sapi", { trusted: plan.trusted })
+          : plan.plain,
       voice: plan.cloudVoice,
-      rate: plan.rate,
+      rate: plan.cloudVoice ? edge.rate : local.rate,
+      localRate: local.rate,
       volume: plan.volume,
-      pitch: plan.pitch,
+      pitch: plan.cloudVoice ? 2 ** (pitchWithExpression(edge, plan.exprPitch) / 12) : plan.pitch,
+      pitchSt: plan.forceSystem ? pitchWithExpression(system, plan.exprPitch) : local.pitchSt,
+      gainDb: edge.gainDb,
+      identityVersion: edge.version,
       lang: plan.lang,
-      style: localStyle(),
+      style: styleFor(local),
+      ...(plan.forceSystem ? { prefer: "system" } : {}),
     })
     .catch(() => null);
   if (!result?.ok || !result.audioBase64) return null;
+  // The Windows voice has no kernel step: its WAV gets the same finishing step in this renderer (the online Neural
+  // voice returns mp3, which is moved through its own volume instead, and FRIDAY Voice was finished in the kernel).
+  const mime = result.mime ?? "audio/mpeg";
+  const finished =
+    /wav/i.test(mime) && /sapi|system/i.test(String(result.engine || ""))
+      ? finishWavBase64(result.audioBase64, { trimDb: clauseIdentity(plan, "sapi").gainDb })
+      : null;
   return {
-    audioBase64: result.audioBase64,
-    mime: result.mime ?? "audio/mpeg",
+    audioBase64: finished?.audioBase64 ?? result.audioBase64,
+    mime,
     route: {
       engine: String(result.engine || (plan.cloudVoice ? "edge-tts" : "local")),
       voiceId: String(result.voice || plan.cloudVoice || ""),
@@ -1607,6 +1818,7 @@ async function makeClip(
   plan: SegmentPlan,
   tuning: SpeechTuning,
   api: VoiceBridge | null,
+  lock: ReplyEngineLock | null = null,
 ): Promise<SpeechClip | null> {
   const localId = plan.cloudVoice
     ? "edge"
@@ -1615,22 +1827,40 @@ async function makeClip(
       : plan.engine === "kokoro"
         ? "kokoro"
         : "supertonic";
-  const order: string[] = [];
-  const voices: TtsProvider[] = [];
   const gate = cloudClipGate();
   const localInfo = localId === "kokoro" ? KOKORO_INFO : TTS_INFO[localId];
   // Hybrid speaks on this PC first and asks the cloud voice only when the local one could not; every other mode
   // keeps the order it always had (the owner's cloud voice first).
   const localFirst = preferences.getSnapshot().voice.speakerMode === "hybrid";
-  const cloudVoice = () => {
+  // One engine per reply: a clause is asked of the engine that is already speaking this reply first, and a local
+  // engine is asked once more before the next one is tried. The owner's cloud voice is asked once: its caller owns
+  // the refusals and the cool-down, so a decline there is a decision, not a hiccup. A reply that moved to the local
+  // voice stays there.
+  const generation = speechGeneration;
+  const stale = () => generation !== speechGeneration;
+  const rungs: Array<{ id: string; voice: TtsProvider }> = [];
+  const cloudRung = () => {
     if (!tuning.cloudClip) return;
-    order.push(CLOUD_CLIP_INFO.id);
-    voices.push(clipVoice(gate.info, () => cloudClipOf(plan, tuning)));
+    rungs.push({
+      id: CLOUD_CLIP_INFO.id,
+      voice: clipVoice(gate.info, () => cloudClipOf(plan, tuning)),
+    });
   };
-  if (!localFirst) cloudVoice();
-  order.push(localId);
-  voices.push(clipVoice(localInfo, () => localClipOf(plan, tuning, api)));
-  if (localFirst) cloudVoice();
+  const localRung = () =>
+    rungs.push({
+      id: localId,
+      voice: clipVoice(localInfo, () => retryOnce(() => localClipOf(plan, tuning, api), stale)),
+    });
+  if (!localFirst) cloudRung();
+  localRung();
+  if (localFirst) cloudRung();
+  const onLocalAlready = lock?.current() !== null && lock?.current() !== CLOUD_CLIP_INFO.id;
+  const kept =
+    onLocalAlready && rungs.length > 1 ? rungs.filter((r) => r.id !== CLOUD_CLIP_INFO.id) : rungs;
+  const order = lock ? lock.order(kept.map((r) => r.id)) : kept.map((r) => r.id);
+  const voices = order
+    .map((id) => kept.find((r) => r.id === id)?.voice)
+    .filter((v): v is TtsProvider => Boolean(v));
   const out = await new TtsFallbackManager(voices, { maxAttempts: 2 }).speakOrdered(
     { text: plan.plain, lang: plan.lang },
     {
@@ -1647,12 +1877,20 @@ async function makeClip(
   );
   const clip = out.ok ? (out.chunks[0]?.payload as SpeechClip | undefined) : undefined;
   if (!clip) return null;
-  return out.note && out.attempts.length > 1
-    ? {
-        ...clip,
-        route: { ...clip.route, note: [clip.route.note, out.note].filter(Boolean).join(" ") },
-      }
-    : clip;
+  lock?.settle(out.engine);
+  const takeover = lock?.takeoverNote() ?? "";
+  const manual = ttsPlanNow().note;
+  const notes = [
+    clip.route.note,
+    out.note && out.attempts.length > 1 ? out.note : "",
+    takeover,
+    manual,
+  ].filter(Boolean);
+  return {
+    ...clip,
+    ...(out.engine ? { slot: out.engine } : {}),
+    route: { ...clip.route, note: notes.join(" ") },
+  };
 }
 
 /** Clips being made ahead of time for the next sentence of a reply. Each is used once, then forgotten. */
@@ -1682,14 +1920,22 @@ function remember(key: string, promise: Promise<SpeechClip | null>) {
   }, AHEAD_LIFETIME_MS);
 }
 
-async function clipFor(plan: SegmentPlan, tuning: SpeechTuning, api: VoiceBridge | null) {
+async function clipFor(
+  plan: SegmentPlan,
+  tuning: SpeechTuning,
+  api: VoiceBridge | null,
+  lock: ReplyEngineLock | null = null,
+) {
   const ready = clipAhead.get(plan.key);
   if (ready) {
     clipAhead.delete(plan.key);
     const clip = await ready;
-    if (clip) return clip;
+    if (clip) {
+      lock?.settle(clip.slot);
+      return clip;
+    }
   }
-  return makeClip(plan, tuning, api);
+  return makeClip(plan, tuning, api, lock);
 }
 
 /**
@@ -1761,6 +2007,8 @@ export async function speakText(
     if ((api?.speakNeural || tuning.cloudClip) && neuralAllowed) {
       const plans = planSegments(segments, tuning, allowCloud, hooks.first === true);
       const routes: SpeechRoute[] = [];
+      // One engine per reply: this reply keeps the engine that spoke its first clause (see `ReplyEngineLock`).
+      const replyLock = new ReplyEngineLock();
       // A clause played from raw samples leaves its pause to the scheduler (silence before the next clause, never
       // crossfaded); the clause after a sample clip that was not is held back by `pauseSpeech` below.
       const gapOwed = new Map<number, number>();
@@ -1786,7 +2034,7 @@ export async function speakText(
       const outcome = await runSpeechPipeline<SegmentPlan, SpeechClip>({
         items: plans,
         synthesize: async (plan) => {
-          const clip = await clipFor(plan, tuning, api);
+          const clip = await clipFor(plan, tuning, api, replyLock);
           if (clip) routes.push(clip.route);
           return clip;
         },
@@ -1881,13 +2129,20 @@ function speakWithSystemVoice(
   const utter = new SpeechSynthesisUtterance(spoken);
   // The rung's own language follows what the line is written in (the en-in to hi-IN mapping is unchanged).
   const wantedLang = fallbackUtterLang(spoken, tuning.lang);
+  // The identity: the same pace and the same bounded pitch offset FRIDAY's other voices are given, and the voice
+  // the owner kept for the page's speech in the per-engine map (else the library voice's own name).
+  const identity = identityFor(
+    "browser",
+    identityLanguage(wantedLang),
+    identitySettingsNow(tuning),
+  );
   utter.lang = wantedLang;
-  utter.rate = tuning.rate;
-  utter.pitch = tuning.pitch;
+  utter.rate = identity.rate;
+  utter.pitch = Math.min(2, Math.max(0.5, 2 ** (identity.pitchSt / 12)));
   utter.volume = tuning.volume;
   const picked = pickSpokenVoice(
     systemVoices().map((voice) => ({ name: voice.name, lang: voice.lang })),
-    tuning.voiceName,
+    identity.voiceId || tuning.voiceName,
   );
   const match = picked.name
     ? systemVoices().find((voice) => voice.name === picked.name)
@@ -2037,6 +2292,10 @@ export function speakSample(
     kind?: VoiceModel["kind"] | undefined;
     /** Hear one local voice style without saving it (a Settings preview). Only a listed style id is used. */
     previewStyle?: string;
+    /** Hear one engine without saving the manual pick (a Settings preview); the normal speaker pipeline plays it. */
+    previewEngine?: SpeakingEngineId;
+    /** The voice of `previewEngine` to hear (a voice id or a library voice name); not saved. */
+    previewVoice?: string;
   },
 ): boolean {
   if (typeof window === "undefined") return false;
@@ -2044,12 +2303,36 @@ export function speakSample(
   if (!spokenReplyAllowed(surface.mode, surface.muted)) return false;
   stopSpeaking();
   const privacy = preferences.getSnapshot().voice.privacyMode === true;
-  const { previewStyle: asked, ...rest } = tuning;
+  const {
+    previewStyle: asked,
+    previewEngine: engineAsked,
+    previewVoice: voiceAsked,
+    ...rest
+  } = tuning;
   const token = previewStyleToken(asked);
   previewStyle = token;
+  const pick: SpeakingPick = engineAsked ?? "auto";
+  previewPick = pick;
+  const voicePreview = engineAsked && voiceAsked ? voiceAsked : "";
+  previewVoiceId = voicePreview;
   const done = speakText(text, { ...rest, allowCloud: !privacy });
   void Promise.resolve(done).finally(() => {
     if (previewStyle === token) previewStyle = "";
+    if (previewPick === pick) previewPick = "auto";
+    if (previewVoiceId === voicePreview) previewVoiceId = "";
   });
   return true;
+}
+
+/**
+ * Play a clip a Settings preview made by itself (a keyed online voice's sample) through the normal speaker: the
+ * same refusal outside Auto and under Mute, the same output device, the same stop. Returns whether it was heard.
+ */
+export function playPreviewClip(audioBase64: string, mime: string): Promise<boolean> {
+  if (typeof window === "undefined" || !audioBase64) return Promise.resolve(false);
+  const surface = readVoiceSurface();
+  if (!spokenReplyAllowed(surface.mode, surface.muted)) return Promise.resolve(false);
+  stopSpeaking();
+  pcmPlayedLast = false;
+  return playBase64(audioBase64, mime, 1);
 }

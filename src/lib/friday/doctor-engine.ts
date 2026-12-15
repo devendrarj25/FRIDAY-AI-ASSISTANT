@@ -24,6 +24,9 @@ import {
 import { neuralVoiceStatus } from "./voice-library";
 import { preferences } from "./preferences";
 import { installer } from "./installer-engine";
+import { audioPlan } from "./voice-engine/audio-plan-live";
+import type { PlanRowView } from "./voice-engine/audio-plan-rows";
+import { echoDiagnostics } from "./voice-engine/echo-live";
 
 /** The stored listening choices with what was really measured (null when nothing ran); never throws. */
 function earsDoctorInput() {
@@ -34,13 +37,42 @@ function earsDoctorInput() {
     /* an unreadable front end is simply not measured */
   }
   const voice = preferences.getSnapshot().voice;
+  const plan = audioPlanView();
   const status = cachedSttStatus();
   const hinglish = {
     pref: voice.hinglishEar,
     ready: status?.hinglishEarTrelisReady ?? null,
     ...(status?.hinglishEarSkipped ? { skipped: status.hinglishEarSkipped } : {}),
   };
-  return { prefs: voice.ears, stats, gate: voice.interruptGate, hinglish };
+  return {
+    prefs: voice.ears,
+    stats,
+    gate: voice.interruptGate,
+    hinglish,
+    ...(plan ? { plan } : {}),
+  };
+}
+
+/** The listening plan for this PC with its probe state and the echo counters; null when it cannot be read. */
+function audioPlanView(): PlanRowView | undefined {
+  try {
+    const echo = echoDiagnostics();
+    return {
+      plan: audioPlan.plan(),
+      probe: audioPlan.state().probe,
+      problems: audioPlan.state().problems,
+      tuning: audioPlan.record(),
+      echo: echo.attached
+        ? {
+            cancelledFrames: echo.cancelledFrames,
+            reductionDb: echo.reductionDb,
+            fellBack: echo.fellBack === true,
+          }
+        : null,
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 export type DoctorStatus =
