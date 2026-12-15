@@ -5,8 +5,8 @@
  * The lock records the SHA-256 of each file (line endings normalised). Each record has its own `enforced` switch.
  * `config/workflow-lock.json`, `config/cmd-chain-lock.json` and `config/update-flow-lock.json` are on (`"enforced":
  * true`, the owner's order after he verified them on his Windows PC): any later edit of a listed file fails
- * `npm test` until the same change records the new hashes. To switch one on, refresh the hashes and then set
- * `enforced`; only the owner switches a lock on or off:
+ * `npm test` until the same change records the new hashes. After a deliberate, needed change, refresh the hashes;
+ * only the owner switches a lock on or off:
  *
  *   node scripts/workflow-lock.cjs --write                  record the workflow files
  *   node scripts/workflow-lock.cjs --cmd-chain --write      record the CMD chain files

@@ -101,5 +101,5 @@ second registry or a second What's New store.
 ## 6. What not to touch
 
 - Do not bump `config/friday-version.json` unless the owner asked.
-- Do not run a GitHub Actions workflow. The owner runs them. Leave the tree so those jobs would stay green. Workflow files under `.github/workflows/` and `.github/actions/` may be edited with care when the work needs it: read the effect on every workflow that shares the behaviour, validate the YAML and the workflow tests locally, and mark hosted Actions unverified ([AGENTS.md](AGENTS.md) → GitHub workflows).
+- Do not run a GitHub Actions workflow. The owner runs them. Leave the tree so those jobs would stay green. Workflow files under `.github/workflows/` and `.github/actions/` may be edited with care when the work needs it: read the effect on every workflow that shares the behaviour, validate the YAML and the workflow tests locally, refresh `node scripts/workflow-lock.cjs --write` in the same change (the workflow hash lock is on), and mark hosted Actions unverified ([AGENTS.md](AGENTS.md) → GitHub workflows).
 - Do not commit to `main`. Open a pull request; the owner merges.
