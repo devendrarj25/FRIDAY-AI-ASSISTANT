@@ -189,3 +189,48 @@ describe("workflow lock, a temporary copy", () => {
     ]);
   });
 });
+
+describe("the locks never stand in the way of the repository's own automation", () => {
+  const lock2 = lock as unknown as {
+    chainFiles: () => string[];
+    UPDATE_FLOW_FILES: string[];
+    updateFlowFiles: () => string[];
+  };
+  const locked = () => [
+    ...lock.lockedFiles(),
+    ...lock2.chainFiles(),
+    ...lock2.updateFlowFiles(),
+    "AGENTS.md",
+  ];
+  const automationOwned = [
+    /^package\.json$/,
+    /^package-lock\.json$/,
+    /^kernel\/requirements[^/]*\.txt$/,
+    /^config\/friday-version\.json$/,
+    /^config\/version-caps\.json$/,
+    /^CHANGELOG\.md$/,
+    /^release-notes\.md$/,
+    /^releases\//,
+    /^README\.md$/,
+    /^docs\/README\.md$/,
+    /^\.github\/dependabot\.yml$/,
+  ];
+
+  it("lists no dependency manifest, lockfile, version file, release note or generated document", () => {
+    const hits = locked().filter((file) => automationOwned.some((rx) => rx.test(file)));
+    expect(hits).toEqual([]);
+  });
+
+  it("hashes package.json only through its ten command strings", () => {
+    const keys = lock2.updateFlowFiles().filter((file) => file.startsWith("package.json"));
+    expect(keys).toHaveLength(10);
+    for (const key of keys) expect(key.startsWith("package.json#scripts.")).toBe(true);
+  });
+
+  it("is written down in AGENTS.md: three actors, nothing blocks them", () => {
+    const text = readFileSync(path.join(root, "AGENTS.md"), "utf8");
+    expect(text).toContain("### Automation that keeps `main` current");
+    expect(text).toContain("`dependabot[bot]`");
+    expect(text).toContain("Nothing in this file and no lock may stop or slow that automation");
+  });
+});

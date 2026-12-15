@@ -325,12 +325,23 @@ FRIDAY belongs to **Devendra Singh Meena**, GitHub username `devendrarj25`: the 
 
 ## Actions, pull, and merge
 
-The owner runs every GitHub Actions workflow: PR Validation, FRIDAY Test Build, FRIDAY Release, Health Weekly, Auto Recover, Security Scan, and any other, including a manual dispatch, a rerun, "Re-run failed jobs", and a cancelled run started again. No agent and no AI runs one.
+The owner runs every GitHub Actions workflow by hand: PR Validation, FRIDAY Test Build, FRIDAY Release, Health Weekly, Auto Recover, Security Scan, and any other, including a manual dispatch, a rerun, "Re-run failed jobs", and a cancelled run started again. The schedules and triggers the workflows declare, and Dependabot, start the rest on their own (Automation that keeps `main` current, below). No agent and no AI runs one.
 
 - Never dispatch a workflow. An assistant must not dispatch one, and must not mark a draft ready when that would start validation.
 - If a run is already going, read its logs and fix the code. Do not start it, rerun it, or cancel it. Pushing to the open pull request is allowed, and GitHub may start a workflow from that push; leave that run alone. If the logs cannot be read, report hosted Actions as unverified.
 - The owner merges. Do not merge a pull request. Do not pull a pull request into `main`. Do not enable auto-merge. Do not `git pull` onto `main`. Fetch may be used to read the remote.
 - The one exception is an explicit request from the owner, in that message, to pull or merge. That action is done as `devendrarj25`, never under an agent, bot, or model name, and covers that one action only.
+
+### Automation that keeps `main` current
+
+Three actors, and only three, may start a workflow ([docs/FRIDAY_GITHUB_ACTIONS.md](docs/FRIDAY_GITHUB_ACTIONS.md), section 1.1): the owner, `github-actions[bot]`, and `dependabot[bot]`. The repository's own workflows (the version and documentation sync, the release engine, the merge and recovery workflows, the cleanups, the health and security checks) and Dependabot's dependency and security pull requests are how versions, dependencies, and `main` stay up to date, secure, clean, and working, through the repository's own merge flow ([docs/FRIDAY_MERGE_FLOW.md](docs/FRIDAY_MERGE_FLOW.md)). An agent is none of these three. It does not run a workflow and does not edit `main`.
+
+Nothing in this file and no lock may stop or slow that automation:
+
+- Never disable, cancel, slow, reschedule, or rewrite a workflow, a schedule, `.github/dependabot.yml`, or a ruleset to keep it from running.
+- A hash lock never lists a file that automation rewrites: dependency manifests and lockfiles, `package.json` outside the ten command strings of the update flow, the version files, release notes and the changelog, and generated documents. If a lock list ever needs such a file, change the list, never the automation. `core/__tests__/workflow-lock.test.ts` pins this.
+- A pull request from Dependabot or the release engine that edits a workflow or a composite action fails `npm test` until `node scripts/workflow-lock.cjs --write` is recorded on that pull request's branch. Read its log and tell the owner; an agent records it only when the owner asks, and never pushes to a branch it did not open on its own.
+- The release engine rewrites only the two version numbers in this file, which the lock ignores. It rewrites no file a hash lock lists.
 
 ## Changing something that already works
 
