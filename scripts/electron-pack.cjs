@@ -182,6 +182,101 @@ function packCacheEnv(env = process.env) {
   return { ...env, ELECTRON_BUILDER_CACHE: builderCacheDir(env) };
 }
 
+/** Exit code when 7-Zip's multithreaded encoder failed twice; scripts/build-pipeline.cjs turns it into its own hint. */
+const SEVENZIP_FAILED_EXIT = 75;
+
+/**
+ * The 7z level of the one retry. Level 3 is 7-Zip's HC4 match finder with one thread per chunk; levels 5, 7 and 9 use the
+ * multithreaded BT4 match finder (two threads per chunk) whose consistency check raises "The failure in hardware (RAM or
+ * CPU), OS or program" (C/LzmaEnc.c CheckErrors, C/LzFindMt.c). Still plain LZMA2 with the BCJ filter electron-builder pins
+ * for the install-time extractor, so the installer stays valid. electron-builder reads it from ELECTRON_BUILDER_COMPRESSION_LEVEL.
+ */
+const RETRY_COMPRESSION_LEVEL = 3;
+
+/** What 7-Zip prints for its multithreaded encoder failing (E_OUTOFMEMORY text kept: the lower level also uses less memory). */
+const SEVENZIP_ENCODER_MESSAGE =
+  /failure in hardware \(RAM or CPU\), OS or program|Can'?t allocate required memory|ERROR: Not enough memory/i;
+
+function isSevenZipEncoderFailure(text) {
+  return SEVENZIP_ENCODER_MESSAGE.test(String(text || ""));
+}
+
+/** The last `limit` characters of everything the child printed. `tail(chunk)` appends, `tail.text()` reads. */
+function createTail(limit = 65536) {
+  let text = "";
+  const push = (chunk) => {
+    text += chunk;
+    if (text.length > limit) text = text.slice(-limit);
+  };
+  push.text = () => text;
+  return push;
+}
+
+/**
+ * Runs the packing; on 7-Zip's encoder failure packs ONCE more at RETRY_COMPRESSION_LEVEL. `run(env)` resolves
+ * { status, tail }. Returns the exit code: 0, electron-builder's own code for any other failure, SEVENZIP_FAILED_EXIT when
+ * the 7-Zip failure stays or cannot be retried (FRIDAY_PACK_RETRY=0, or the caller already set a level of 3 or lower).
+ */
+async function packWithRetry({
+  run,
+  env = process.env,
+  log = (text) => console.log(`${PREFIX} ${text}`),
+}) {
+  const first = await run(env);
+  if (first.status === 0 || !isSevenZipEncoderFailure(first.tail)) return first.status;
+  const said =
+    String(first.tail)
+      .split(/\r?\n/)
+      .find((line) => SEVENZIP_ENCODER_MESSAGE.test(line)) || "";
+  const level = String(env.ELECTRON_BUILDER_COMPRESSION_LEVEL ?? "").trim();
+  if (String(env.FRIDAY_PACK_RETRY ?? "").trim() === "0" || /^[0-3]$/.test(level))
+    return SEVENZIP_FAILED_EXIT;
+  log(
+    `NOTICE 7-Zip stopped while compressing the Portable payload (${said.trim().slice(0, 160)}).`,
+  );
+  log(
+    `packing again, once, at 7z level ${RETRY_COMPRESSION_LEVEL} (single-threaded encoder; the installer stays a valid LZMA2 archive)`,
+  );
+  const second = await run({
+    ...env,
+    ELECTRON_BUILDER_COMPRESSION_LEVEL: String(RETRY_COMPRESSION_LEVEL),
+  });
+  if (second.status === 0) return 0;
+  return isSevenZipEncoderFailure(second.tail) ? SEVENZIP_FAILED_EXIT : second.status;
+}
+
+/** Starts electron-builder once; resolves { status, tail } with the forwarded output kept for the 7-Zip check. */
+function spawnBuilder(args, env, root = ROOT) {
+  return new Promise((resolve) => {
+    const tail = createTail();
+    const child = spawn(process.execPath, args, {
+      cwd: root,
+      stdio: ["inherit", "pipe", "pipe"],
+      env: packCacheEnv(env),
+    });
+    const relay = createDownloadRelay({ env });
+    const out = lineForwarder((t) => process.stdout.write(t), relay);
+    const err = lineForwarder((t) => process.stderr.write(t), relay);
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      tail(chunk);
+      out(chunk);
+    });
+    child.stderr.setEncoding("utf8").on("data", (chunk) => {
+      tail(chunk);
+      err(chunk);
+    });
+    child.on("error", (e) => {
+      console.error(`ERROR: electron-builder did not start: ${e.message}`);
+      resolve({ status: 1, tail: "" });
+    });
+    child.on("close", (code) => {
+      out.flush();
+      err.flush();
+      resolve({ status: code === null ? 1 : code, tail: tail.text() });
+    });
+  });
+}
+
 function main() {
   const identity = engine.readCanonicalIdentity({ root: ROOT });
   if (!identity) {
@@ -216,32 +311,21 @@ function main() {
     ...require("./core-env.cjs").buildJobsEnv(),
     ...process.env,
   });
-  // The folder setup fetched and verified NSIS into: a standalone pack reads it instead of downloading again.
-  const child = spawn(process.execPath, args, {
-    cwd: ROOT,
-    stdio: ["inherit", "pipe", "pipe"],
-    env: packCacheEnv(env),
-  });
-  const relay = createDownloadRelay({ env });
-  const out = lineForwarder((t) => process.stdout.write(t), relay);
-  const err = lineForwarder((t) => process.stderr.write(t), relay);
-  child.stdout.setEncoding("utf8").on("data", out);
-  child.stderr.setEncoding("utf8").on("data", err);
-  child.on("error", (e) => {
-    console.error(`ERROR: electron-builder did not start: ${e.message}`);
-    process.exit(1);
-  });
-  child.on("close", (code) => {
-    out.flush();
-    err.flush();
-    const status = code === null ? 1 : code;
-    if (status === 0) {
-      // electron-builder's latest.yml uses the npm encoding. Rewrite it to the
-      // public four-part identity before verify-build / checksums run.
-      engine.syncLatestYml(identity, { root: ROOT });
-    }
-    leave(status);
-  });
+  // The folder setup fetched and verified NSIS into (packCacheEnv): a standalone pack reads it instead of downloading again.
+  packWithRetry({ run: (runEnv) => spawnBuilder(args, runEnv), env }).then(
+    (status) => {
+      if (status === 0) {
+        // electron-builder's latest.yml uses the npm encoding. Rewrite it to the
+        // public four-part identity before verify-build / checksums run.
+        engine.syncLatestYml(identity, { root: ROOT });
+      }
+      leave(status);
+    },
+    (error) => {
+      console.error(`ERROR: packaging stopped: ${error && error.message ? error.message : error}`);
+      leave(1);
+    },
+  );
 }
 
 module.exports = {
@@ -252,6 +336,11 @@ module.exports = {
   createDownloadRelay,
   builderCacheFolders,
   packCacheEnv,
+  SEVENZIP_FAILED_EXIT,
+  RETRY_COMPRESSION_LEVEL,
+  isSevenZipEncoderFailure,
+  createTail,
+  packWithRetry,
 };
 
 if (require.main === module) main();

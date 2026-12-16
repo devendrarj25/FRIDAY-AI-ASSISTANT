@@ -1481,6 +1481,16 @@ describe("update-root: the saved Settings source, the token and the events", () 
     expect(flat(r.text)).toMatch(/Still to do: npm run setup:python/);
   });
 
+  it("--build with changed Python requirements: the build that follows does the work, so the closing line lists nothing as still to do", async () => {
+    w.push(() => write(w.pusher, "kernel/requirements.txt", "fastapi\n"));
+    const r = await run(w.root, { build: true });
+    expect(r.code).toBe(0);
+    expect(flat(r.text)).toMatch(/the build that starts now refreshes the Python packages/);
+    expect(flat(r.text)).toMatch(/building now with npm run build:win/);
+    expect(flat(r.text)).not.toMatch(/Still to do/);
+    expect(flat(r.text)).not.toMatch(/run npm run setup:python/);
+  });
+
   it("--json-events prints one JSON object per line, ends with the result, and holds no secret and no outside path", () => {
     w.push(() => write(w.pusher, "src/app.txt", "two\n"));
     const r = cli(w.root, ["--json-events", "--check"], {

@@ -948,7 +948,14 @@ function llamaBackendRow(planRow, installed) {
     };
   const have = installed.backend ? String(installed.backend) : "";
   if (!have) return { ok: true, found: `planned ${planned}, installed (build not recorded)`, want };
-  return { ok: have === planned, found: `planned ${planned}, installed ${have}`, want };
+  const why = (Array.isArray(installed.fellBack) ? installed.fellBack : []).find(
+    (f) => f && f.backend === planned && f.stage === "plan" && f.reason,
+  );
+  const reason =
+    have !== planned && why
+      ? ` (${planned} was not used: ${String(why.reason).slice(0, 120)}; Doctor tries it again when a newer release has it)`
+      : "";
+  return { ok: have === planned, found: `planned ${planned}, installed ${have}${reason}`, want };
 }
 
 /** The one place the llama.cpp engine comes from (its row's source link). */

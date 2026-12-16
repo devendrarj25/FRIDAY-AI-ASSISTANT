@@ -12,7 +12,7 @@
     ".github/workflows/repository-control.yml": "284783735db74c18ac5da87febf765d8730b8e4a1ea883753158fe5ed6b49692",
     ".github/workflows/safe-merge.yml": "af5d4e08137ca67566f8b582e0235d760584fc3bbf2878dc19001db5219bdeee",
     ".github/workflows/security.yml": "34f42115c40417b765ba44a6eda04115cee564799be57da54801485abcbb34ad",
-    ".github/workflows/test-build.yml": "795bdc125aaff44987e6f01516ca0817cc99796cdf1fa4a0b4fb6c7951b163d5",
+    ".github/workflows/test-build.yml": "13ba5dd58085e22da4ca50685131b6ce2602899cdc6483823b89026bc6bd2f02",
     ".github/actions/checkout/action.yml": "f1661b19e0ecebb42d519d7983a803a8e056fac56f1ea0e260308449041fc8d2",
     ".github/actions/friday-build/action.yml": "56a8ec221b0fff44c0dcd9c36ec004f14059c2947c6a9bb9bb07f7df2eef6049",
     ".github/actions/friday-node/action.yml": "b8cf4c34a4d143167102b37644c0663296bdfddd0712fc8c6531c9c8f9d7f6d3",

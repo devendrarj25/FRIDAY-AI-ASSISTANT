@@ -4401,7 +4401,7 @@ async function prefetch(
               root,
               "llamacpp",
               {
-                version: pins.llamacpp?.tag || "",
+                version: put.tag || pins.llamacpp?.tag || "",
                 newest: pins.llamacpp?.tag || "",
                 action: have ? "update" : "install",
                 path: now?.server || "",
@@ -6359,7 +6359,14 @@ async function installLlamaEngine(root, ctx) {
     log(
       `[FRIDAY] ok       llama.cpp ${out.tag} installed: ${out.backend} build (${out.variant})${out.reused ? ", already current" : ""} at ${out.bin}`,
     );
-    return { ok: true, backend: out.backend, bin: out.bin, bytes: fetchedBytes };
+    return {
+      ok: true,
+      backend: out.backend,
+      bin: out.bin,
+      bytes: fetchedBytes,
+      tag: out.tag,
+      newestTag: out.newestTag,
+    };
   }
   if (ctx.keepCurrent) {
     // The CPU build is still in use and still healthy: one calm line, the reason in the step lines above it.
@@ -6382,7 +6389,7 @@ function llamaBuildNote(install, manifest) {
   const assets = Array.isArray(manifest?.runtime?.assets) ? manifest.runtime.assets : [];
   const id = install?.assetId;
   if (id && assets.some((a) => a && a.id === id))
-    return `is installed by this setup as ${id}, SHA-256 checked and health-checked, with the pinned CPU build as the fallback`;
+    return `is planned as ${id}; setup downloads it, checks its SHA-256 and starts it once, and keeps the CPU build of the newest release as the fallback`;
   return "has no pinned release asset in this FRIDAY, so the CPU build stays";
 }
 

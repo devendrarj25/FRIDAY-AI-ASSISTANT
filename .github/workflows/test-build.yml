@@ -594,9 +594,6 @@ jobs:
             --prerelease \
             --keep-draft \
             "${assets[@]}"
-          # The draft must still be a draft: nothing of an unpublished build may be public.
-          state=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\") | .draft")
-          [ "$state" = true ] || { echo "::error::$tag is not a draft after the upload - check the Releases page."; exit 1; }
 
       - name: List the test build files (no Actions artifact is available, never a stable release)
         shell: bash

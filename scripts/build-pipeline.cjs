@@ -1249,6 +1249,14 @@ function runNode(script, args, root, deps = {}) {
     );
     return { notice: true };
   }
+  if (
+    script === "scripts/electron-pack.cjs" &&
+    result.status === require("./electron-pack.cjs").SEVENZIP_FAILED_EXIT
+  ) {
+    throw new Error(
+      `${script} failed (${result.status}): 7-Zip's compressor stopped with its own internal error while packing, also on a retry at a lower compression level`,
+    );
+  }
   throw new Error(`${script} failed (${result.status === null ? "no exit" : result.status})`);
 }
 
@@ -2762,6 +2770,17 @@ const FAILED_NEXT = {
     "close FRIDAY if it runs, then set FRIDAY_BUILD_INSTALLER_SMOKE=1 and run npm run build:win again",
 };
 
+/** The next step of a package phase whose 7-Zip compressor failed twice (electron-pack exit 75): not a locked file, not antivirus. */
+const SEVENZIP_NEXT =
+  "7-Zip stopped with its own internal error (it blames RAM, CPU, the OS or the program) twice, also at a lower compression level; close large programs, turn off memory or CPU overclocking (XMP/EXPO), run Windows Memory Diagnostic if it repeats, then run npm run build:win again";
+
+/** The next step printed under the first failed phase: the phase's own line, or the 7-Zip one for that cause. */
+function failedNext(phase) {
+  const detail = String(phase?.detail || "");
+  if (phase?.name === "package" && /7-Zip's compressor stopped/.test(detail)) return SEVENZIP_NEXT;
+  return FAILED_NEXT[phase?.name] || "";
+}
+
 /**
  * The open items of the report as the table shows them: each once (the same id, or the same label and reason, is one
  * item), the real failures apart from the items that are not a fault (a planned decision, FRIDAY Core).
@@ -2969,7 +2988,8 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
         lines.push(...say(`  also: ${more.trim().slice(0, 300)}`));
       if (causes.length > 3)
         lines.push(...say(`  and ${causes.length - 3} more in BUILD-RESULT.txt`));
-      if (FAILED_NEXT[first.name]) lines.push(...say(`Next: ${FAILED_NEXT[first.name]}`));
+      const next = failedNext(first);
+      if (next) lines.push(...say(`Next: ${next}`));
     }
   }
   lines.push(rule);
@@ -3441,6 +3461,8 @@ module.exports = {
   writeBuildResult,
   crashSummary,
   FAILED_NEXT,
+  failedNext,
+  SEVENZIP_NEXT,
   runNode,
   NOTICE_TIER,
   NOTICE_EXIT,

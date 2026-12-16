@@ -256,3 +256,59 @@ describe("installEngine keeps the folder it just installed", () => {
     ).toMatchObject({ installedAt: 400 });
   });
 });
+
+describe("releaseForStep: a CUDA step takes the newest release below that has its pair", () => {
+  const asset = (name: string) => ({
+    name,
+    url: `https://github.com/x/${name}`,
+    sha256: sha(name),
+    bytes: 100,
+  });
+  const cpuZip = (tag: string) => asset(`llama-${tag}-bin-win-cpu-x64.zip`);
+  const cudaSet = (tag: string) => [
+    cpuZip(tag),
+    asset(`llama-${tag}-bin-win-cuda-13.5-x64.zip`),
+    asset("cudart-llama-bin-win-cuda-13.5-x64.zip"),
+  ];
+  const cuda = { backend: "cuda", variant: "cuda", driverCuda: 13.5, maxMajor: 13 };
+  const newest = (older: unknown[]) => ({
+    version: "3",
+    tag: "b3",
+    assets: [cpuZip("b3")],
+    older,
+  });
+
+  it("the newest release that plans is returned as it is", async () => {
+    const rel = { ...newest([]), assets: cudaSet("b3") };
+    const got = await engines.releaseForStep(spec(), cuda, rel);
+    expect(got.release).toBe(rel);
+    expect(got.planned.ok).toBe(true);
+  });
+
+  it("a CPU step never walks back, even with older releases", async () => {
+    const rel = newest([{ version: "2", tag: "b2", assets: cudaSet("b2") }]);
+    const got = await engines.releaseForStep(spec(), { backend: "cpu", variant: "avx2" }, rel);
+    expect(got.release).toBe(rel);
+    expect(got.planned.ok).toBe(true);
+  });
+
+  it("the first older release with the pair is used, with its own tag, version and files, and no older list", async () => {
+    const rel = newest([
+      { version: "2", tag: "b2", assets: [cpuZip("b2")] },
+      { version: "1", tag: "b1", assets: cudaSet("b1") },
+    ]);
+    const got = await engines.releaseForStep(spec(), cuda, rel);
+    expect(got.planned.ok).toBe(true);
+    expect(got.release).toMatchObject({ version: "1", tag: "b1" });
+    expect(got.release.older).toBeUndefined();
+    expect(got.release.assets).toHaveLength(3);
+  });
+
+  it("with no pair anywhere the newest release stays and the reason counts the releases looked at", async () => {
+    const rel = newest([{ version: "2", tag: "b2", assets: [cpuZip("b2")] }]);
+    const got = await engines.releaseForStep(spec(), cuda, rel);
+    expect(got.release).toBe(rel);
+    expect(got.planned.ok).toBe(false);
+    expect(got.planned.reason).toMatch(/none of the 1 releases before b3 has one either/);
+  });
+});
