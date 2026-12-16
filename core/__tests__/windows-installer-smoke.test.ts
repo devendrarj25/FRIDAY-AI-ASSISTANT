@@ -351,6 +351,29 @@ describe("windows installer smoke: Delete all after an update over a release wit
     expect(erase).not.toContain("Setup wrote no ownership mark for the sandbox root");
   });
 
+  it("a root that held data when Setup first looked is expected adopted, never owned (the scenario all of the release)", () => {
+    // The data goes into the root before the first Setup in every scenario but erase, and the script says so once.
+    expect(lines).toContain("$script:rootHeldDataAtSetup = $false");
+    expect(lines).toMatch(
+      /if \(\$scenario -ne "erase"\) \{\s+New-DataSentinels\s+\$script:rootHeldDataAtSetup = \$true/,
+    );
+    const legacy = erase.indexOf("if ($script:legacyUpgrade) {");
+    const held = erase.indexOf("} elseif ($script:rootHeldDataAtSetup) {", legacy);
+    const fresh = erase.indexOf("} else {", held);
+    expect(held).toBeGreaterThan(legacy);
+    expect(fresh).toBeGreaterThan(held);
+    const heldBlock = erase.slice(held, fresh);
+    expect(heldBlock).toContain("if ($wholeRoot) {");
+    expect(heldBlock).toContain("must be adopted, never owned");
+    expect(heldBlock).toContain("if (-not $adoptedRoot) {");
+    expect(heldBlock).toContain("was not recorded as adopted");
+    // A root Setup created (erase) is still asserted OWNED in the branch after it.
+    expect(erase.slice(fresh)).toContain("did not write OwnedRoot for the sandbox root");
+    // The marks are printed after the first install and after the keep-uninstall, so a hosted log explains itself.
+    expect(lines).toContain('Write-RootMarks "after the first install"');
+    expect(lines).toContain('Write-RootMarks "after the keep-uninstall"');
+  });
+
   it("the adopted contract: program gone, FRIDAY's data folders gone, the folder and every other file stay", () => {
     expect(erase).toContain("The ADOPTED contract");
     expect(erase).toContain("left the program folder behind");

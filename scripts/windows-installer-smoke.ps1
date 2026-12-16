@@ -181,6 +181,15 @@ function Invoke-EraseAll {
       if ((-not $adoptedRoot) -or ($marks.AdoptedPreexisting -ne ",")) {
         throw "The update over a release with no ownership marks did not record the data folders as FRIDAY's: AdoptedRoot='$($marks.AdoptedRoot)' AdoptedPreexisting='$($marks.AdoptedPreexisting)' (expected the sandbox root and ',')."
       }
+    } elseif ($script:rootHeldDataAtSetup) {
+      # The smoke wrote the data folders into the root BEFORE the first Setup, so the root was not new or empty: Setup adopts
+      # it (the adopted erase below), it never owns it, and the folder must not be offered for the whole-folder erase.
+      if ($wholeRoot) {
+        throw "A root that held data when Setup first looked at it was marked OwnedRoot ($($marks.OwnedRoot)); it must be adopted, never owned."
+      }
+      if (-not $adoptedRoot) {
+        throw "A root that held data when Setup first looked at it was not recorded as adopted: OwnedRoot='$($marks.OwnedRoot)' AdoptedRoot='$($marks.AdoptedRoot)' (expected AdoptedRoot to be the sandbox root)."
+      }
     } else {
       # A fresh install into a new or empty root: Setup created the folder, so it must own it (the whole-folder erase) and
       # must not also record it as adopted. Each scenario names the mark it expects; a mark read back is never the contract.
@@ -289,6 +298,10 @@ $script:dataSentinels = @()
 $script:foreignFile = $null
 $script:foreignText = "not FRIDAY's: keep"
 $script:legacyUpgrade = $false
+# True when the root already held the data folders when the FIRST Setup looked at it (every scenario but "erase"): Setup
+# adopts such a root and never owns it, so the erase-all step expects the adopted marks there. Only a root Setup itself
+# created (the "erase" scenario) is expected to come out owned.
+$script:rootHeldDataAtSetup = $false
 $installerPath = $null
 $registry = "HKCU:\Software\FRIDAY"
 $oldWorkspace = $null
@@ -657,7 +670,12 @@ try {
   $sentinel = Join-Path $dataDir "config\installer-smoke-sentinel.txt"
 
   # In the erase scenario only the sandbox exists; the root is left for Setup to create (see New-DataSentinels).
-  if ($scenario -ne "erase") { New-DataSentinels } else { New-Item -ItemType Directory -Path $sandbox -Force | Out-Null }
+  if ($scenario -ne "erase") {
+    New-DataSentinels
+    $script:rootHeldDataAtSetup = $true
+  } else {
+    New-Item -ItemType Directory -Path $sandbox -Force | Out-Null
+  }
   if (Test-Path $registry) {
     $saved = Get-ItemProperty $registry -ErrorAction SilentlyContinue
     if ($null -ne $saved) {
@@ -821,6 +839,7 @@ try {
   $uninstaller = Run-Setup
   Verify-Boot
   $script:smokeStage = "install"
+  Write-RootMarks "after the first install" | Out-Null
   if (-not (Test-Path -LiteralPath $sentinel)) {
     throw "First install removed the FRIDAY data sentinel."
   }
@@ -929,6 +948,7 @@ try {
   Assert-NoInstallOrphans
   if (-not (Test-Path $sentinel)) { throw "Uninstall removed the FRIDAY data folder." }
   Assert-DataIntact "The keep-uninstall"
+  Write-RootMarks "after the keep-uninstall" | Out-Null
   if ($scenario -eq "lifecycle") {
     Write-Host "[FRIDAY] erase-all uninstall: runs in the update job (scenario lifecycle)"
   } else {

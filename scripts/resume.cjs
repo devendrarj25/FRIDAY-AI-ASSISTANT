@@ -32,11 +32,29 @@ function step(name, fn) {
     out = { status: "FAIL", note: String(e.message || e) };
   }
   console.log(out.status + (out.note ? `  (${out.note})` : ""));
+  if (out.status === "FAIL" && out.tail) console.log(out.tail.replace(/^/gm, "    | "));
   results.push({ name, ...out });
+}
+// The last lines a failed step printed (stdout and stderr), so a red health report names the failing test instead of
+// only "exit 1". Bounded: a report is read by a person, not stored as a log.
+const TAIL_LINES = 40;
+const TAIL_LINE_CHARS = 300;
+function tailOf(r) {
+  const rows = `${r.stdout || ""}\n${r.stderr || ""}`
+    .replace(/\u001b\[[0-9;]*[A-Za-z]/g, "")
+    .split(/\r?\n/)
+    .map((row) => row.trimEnd())
+    .filter(Boolean);
+  return rows
+    .slice(-TAIL_LINES)
+    .map((row) => row.slice(0, TAIL_LINE_CHARS))
+    .join("\n");
 }
 const cmd = (cmdName, args, note) => () => {
   const r = run(cmdName, args);
-  return r.status === 0 ? { status: "PASS" } : { status: "FAIL", note: note || `exit ${r.status}` };
+  return r.status === 0
+    ? { status: "PASS" }
+    : { status: "FAIL", note: note || `exit ${r.status}`, tail: tailOf(r) };
 };
 
 console.log("FRIDAY resume check\n");
@@ -84,7 +102,7 @@ step("kernel tests", () => {
   const r = run(bin, ["-m", "pytest", "kernel/tests", "-q"]);
   return r.status === 0
     ? { status: "PASS" }
-    : { status: "FAIL", note: "run: npm run setup:python:test" };
+    : { status: "FAIL", note: "run: npm run setup:python:test", tail: tailOf(r) };
 });
 step("full test suite", cmd("npm", ["test", "--silent"]));
 if (CI) {
@@ -126,10 +144,18 @@ if (REPORT) {
   const rows = results
     .map((r) => `| ${r.name} | ${r.status} | ${(r.note || "").replace(/\|/g, "/")} |`)
     .join("\n");
+  const FENCE = "`".repeat(3);
+  const details = failed
+    .filter((r) => r.tail)
+    .map(
+      (r) =>
+        `\n#### ${r.name}: last output\n\n${FENCE}text\n${r.tail.split(FENCE).join("~~~")}\n${FENCE}\n`,
+    )
+    .join("");
   fs.writeFileSync(
     REPORT,
     `| Check | Result | Note |\n| --- | --- | --- |\n${rows}\n\n` +
-      `${failed.length ? "**NOT HEALTHY**" : "**HEALTHY**"} - ${failed.length} failed, ${warned.length} warning(s).\n`,
+      `${failed.length ? "**NOT HEALTHY**" : "**HEALTHY**"} - ${failed.length} failed, ${warned.length} warning(s).\n${details}`,
   );
 }
 process.exit(failed.length ? 1 : 0);
