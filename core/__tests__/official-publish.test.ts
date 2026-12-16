@@ -426,6 +426,11 @@ describe("official publish · workflow contract", () => {
       src.indexOf("Decide the next safe step"),
     );
     expect(state).toContain("--limit 100");
+    // Release pull requests come from the paginated REST list, so an old merged one never falls out of a page limit.
+    expect(state).toContain(
+      'gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=all&base=main&per_page=100"',
+    );
+    expect(state).not.toContain("gh pr list");
     expect(state).toContain("select(.isDraft|not)");
     expect(state).toContain("select(.isPrerelease|not)");
   });
@@ -471,7 +476,11 @@ describe("official publish · workflow contract", () => {
     });
     expect(doc.jobs.merge.permissions["pull-requests"]).toBe("write");
     expect(doc.jobs.validate.permissions.statuses).toBe("write");
-    expect(doc.jobs.validate.permissions["security-events"]).toBe("write");
+    expect(doc.jobs.validate.permissions).toEqual({
+      contents: "write",
+      statuses: "write",
+      "pull-requests": "read",
+    });
     expect(src).toContain("needs.plan.outputs.step == 'publish'");
     expect(src).toContain("needs.plan.outputs.step == 'rebuild'");
     expect(src).toContain("needs.plan.result == 'success'");

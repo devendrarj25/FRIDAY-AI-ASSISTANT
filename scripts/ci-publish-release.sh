@@ -80,8 +80,8 @@ done
 max_bytes=2147483648
 for asset in "$@"; do
   size=$(wc -c < "$asset" | tr -d '[:space:]')
-  [ "$size" -le "$max_bytes" ] \
-    || { echo "::error::$(basename "$asset") is $size bytes, over the $max_bytes bytes GitHub accepts for one release asset - nothing was published."; exit 1; }
+  [ "$size" -lt "$max_bytes" ] \
+    || { echo "::error::$(basename "$asset") is $size bytes, at or over the $max_bytes bytes GitHub accepts for one release asset - nothing was published."; exit 1; }
 done
 
 drafts() {

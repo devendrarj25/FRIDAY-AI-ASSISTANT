@@ -169,8 +169,9 @@ runs:
               found="$newest"
             fi
           fi
-          [ "$found" = "$newest" ] || echo "::notice title=Python::uv could not install Python $newest; using ${found:-none}"
         fi
+        # Every OS: when the newest allowed series is not the one in use, say so once.
+        [ "$found" = "$newest" ] || echo "::notice title=Python::Python $newest is not on this runner; using ${found:-none}"
         if [ -z "$found" ]; then
           echo "::error::no allowed Python series ($allowed) is on this runner and uv could not install it"
           exit 1

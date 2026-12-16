@@ -113,7 +113,7 @@ describe("CI/release cannot publish from a pull request", () => {
 
   it("uses the same Node engines floor everywhere that matters", () => {
     const pkg = JSON.parse(read("package.json")) as { engines: { node: string; npm: string } };
-    expect(pkg.engines.node).toBe(">=26.14.0");
+    expect(pkg.engines.node).toBe(">=26.15.0");
     const floors = JSON.parse(read("config/toolchain-versions.json")) as {
       nodeMinimum: string;
       npmMinimum: string;

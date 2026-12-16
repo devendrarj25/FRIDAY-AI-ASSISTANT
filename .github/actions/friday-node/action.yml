@@ -101,10 +101,11 @@ runs:
     # Node 20.20.2 / npm 10.8.2 failure) with the latest patch of the declared
     # major line. The official setup-node action is not used: this repository
     # only allows actions owned by devendrarj25.
-    # The Node line floats on purpose: latest-v<major>.x is the newest patch of the declared major, so a security
+    # The Node line floats on purpose: the newest patch folder of the declared major is read at run time, so a security
     # release reaches CI without a workflow edit. It is not pinned to one version; what is pinned is the integrity of
-    # what is downloaded: the SHA-256 comes from SHASUMS256.txt on the same nodejs.org release folder (over TLS) and the
-    # archive must match it before anything is put on PATH.
+    # what is downloaded: the moving folder is read once to learn which patch is newest, then the SHA-256 and the archive
+    # both come from that one patch folder on nodejs.org (over TLS), so a release between the two requests cannot split
+    # them, and the archive must match the checksum before anything is put on PATH.
     # Values from package.json reach the scripts as environment variables, never pasted into the script text, so
     # an engines string cannot become shell or JavaScript code. The PATH entry written below is the folder of the
     # nodejs.org archive whose SHA-256 was just checked, never a value from the event.
@@ -127,11 +128,20 @@ runs:
           aarch64|arm64) arch=arm64 ;;
           *) echo "::error::unsupported arch $(uname -m)"; exit 1 ;;
         esac
-        sums=$(curl -fsSL "https://nodejs.org/dist/latest-v${NODE_MAJOR}.x/SHASUMS256.txt")
+        fetch() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 600 "$@"; }
+        sums=$(fetch "https://nodejs.org/dist/latest-v${NODE_MAJOR}.x/SHASUMS256.txt")
         file=$(printf '%s\n' "$sums" | awk -v plat="$plat" -v arch="$arch" -v ext="$ext" '$2 ~ ("-" plat "-" arch "\\." ext "$") { print $2; exit }')
         [ -n "$file" ] || { echo "::error::no Node $NODE_MAJOR build for $plat-$arch"; exit 1; }
+        ver=$(printf '%s' "$file" | sed -E 's/^node-(v[0-9]+\.[0-9]+\.[0-9]+)-.*/\1/')
+        case "$ver" in
+          v[0-9]*.[0-9]*.[0-9]*) ;;
+          *) echo "::error::cannot read the Node version from $file"; exit 1 ;;
+        esac
+        # The checksum and the archive come from the same patch folder.
+        sums=$(fetch "https://nodejs.org/dist/${ver}/SHASUMS256.txt")
         want=$(printf '%s\n' "$sums" | awk -v f="$file" '$2 == f { print $1; exit }')
-        curl -fsSL -o "$RUNNER_TEMP/$file" "https://nodejs.org/dist/latest-v${NODE_MAJOR}.x/$file"
+        [ -n "$want" ] || { echo "::error::no checksum for $file in nodejs.org/dist/${ver}"; exit 1; }
+        fetch -o "$RUNNER_TEMP/$file" "https://nodejs.org/dist/${ver}/$file"
         got=$(node -e "const fs=require('fs');const c=require('crypto');process.stdout.write(c.createHash('sha256').update(fs.readFileSync(process.argv[1])).digest('hex'))" "$RUNNER_TEMP/$file")
         [ "$got" = "$want" ] || { echo "::error::Node checksum mismatch"; exit 1; }
         dest="$RUNNER_TEMP/friday-node"

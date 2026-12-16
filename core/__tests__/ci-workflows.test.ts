@@ -805,7 +805,11 @@ describe("test EXE build", () => {
     expect(src).not.toContain("CHANGELOG.md");
     expect(src).toContain("stableBaseline");
     expect(src).toContain("select(.isPrerelease|not)");
-    expect(src).toContain("identity --ref origin/main --field releaseVersion");
+    // The test number is a prerelease of the NEXT version: the declared version of the ref under test is compared
+    // with the newest published stable (ci-test-build-version.test.ts runs the step).
+    expect(src).toContain("identity --field releaseVersion");
+    expect(src).toContain("bumpVersion(published, 'patch')");
+    expect(src).not.toContain("identity --ref origin/main");
     expect(src).not.toContain("git show origin/main:package.json");
     expect(src).not.toContain("git show origin/main:config/friday-version.json");
   });
@@ -844,6 +848,8 @@ describe("test EXE build", () => {
   it("only ever deletes TEST prereleases, never an official release", () => {
     expect(src).toContain("select(.isPrerelease)");
     expect(src.split("gh release delete").length - 1).toBe(1);
+    // One delete that fails (an immutable release keeps its tag) must not stop the older ones from being trimmed.
+    expect(src).toMatch(/gh release delete "\$tag" --yes --cleanup-tag \|\| echo "::warning::/);
   });
 
   it("stamps the test channel and uploads the packaged EXE artifacts", () => {
@@ -861,6 +867,20 @@ describe("test EXE build", () => {
     expect(pipeline).toContain('"all"');
   });
 
+  it("has no step that renames a file nothing uploads, and explains only a failure before the build", () => {
+    const steps = doc.jobs["test-build"].steps as { name?: string; if?: string }[];
+    expect(steps.some((step) => String(step.name).startsWith("Name the portable test EXE"))).toBe(
+      false,
+    );
+    expect(src).not.toContain('echo "artifact friday-test-build-');
+    // The Actions-artifact warning is for a run that kept nothing: not for a published one, not for a draft.
+    expect(src).toContain('elif [ "$PUBLISHED" != \'true\' ]; then\n            echo "::warning');
+    // A failed publish or draft is not "no failed assertion": only a run that never reached the version step.
+    expect(steps.find((step) => step.name === "Explain a failed build")?.if).toBe(
+      "${{ failure() && steps.build.outcome != 'failure' && steps.testversion.outcome != 'success' }}",
+    );
+  });
+
   it("never commits, pushes or touches main", () => {
     // Write exists for one thing only: the TEST prerelease and its tag.
     // The other permissions are read-only, so a fresh PR Validation result
@@ -870,6 +890,8 @@ describe("test EXE build", () => {
       actions: "read",
       checks: "read",
       statuses: "read",
+      // Read-only: the fork check of a pull request build.
+      "pull-requests": "read",
     });
     for (const forbidden of ["git push", "git commit", "release-engine.cjs apply"]) {
       expect(src, forbidden).not.toContain(forbidden);

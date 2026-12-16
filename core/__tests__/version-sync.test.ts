@@ -516,7 +516,9 @@ describe("documentation governance coverage", () => {
   it("keeps one upgrade flow and the real branch-cleanup fact", () => {
     const agents = fs.readFileSync(path.join(ROOT, "AGENTS.md"), "utf8");
     expect(agents).toContain("## Upgrade flow");
-    expect(agents).toContain("`delete_branch_on_merge` setting is off");
+    expect(agents).not.toContain("`delete_branch_on_merge` setting is off");
+    expect(agents).toContain("The owner alone merges and deletes.");
+    expect(agents).toContain("The owner deletes. Do not delete a branch");
     expect(agents).not.toContain("-a9ef");
     expect(agents).toContain("One open pull request into `main`");
     expect(agents.match(/Never commit, push, or land work on `main`/g)?.length).toBe(1);

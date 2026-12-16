@@ -566,6 +566,7 @@ describe("config/version-caps.json", () => {
       "electron-builder-latest-tag-lag",
       "elkjs-0-12-2",
       "gguf-converter-llama-tag",
+      "indic-transliteration-below-2-4",
       "mariadb-series-13-1",
       "moonshine-english-model-set",
       "nitro-prerelease-only",

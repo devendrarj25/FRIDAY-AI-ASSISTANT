@@ -347,6 +347,23 @@ describe("the FRIDAY Test Build and FRIDAY Release callers of the action", () =>
     });
   });
 
+  it("Test Build gives the run id to the build step only, never to the job or to the tests", () => {
+    const doc = yaml.load(
+      fs.readFileSync(path.join(ROOT, ".github/workflows/test-build.yml"), "utf8"),
+    ) as { env?: unknown; jobs: Record<string, { env?: Record<string, string>; steps: Step[] }> };
+    const job = doc.jobs["test-build"]!;
+    // A job-level id would reach "Run tests" and fail the suite.
+    expect(doc.env).toBeUndefined();
+    expect(job.env).toBeUndefined();
+    for (const step of job.steps) {
+      if (step.uses === "./.github/actions/friday-build") continue;
+      expect(JSON.stringify(step.env ?? {}), String(step.name)).not.toContain("FRIDAY_RUN_ID");
+    }
+    const tests = job.steps.find((step) => step.name === "Run tests");
+    expect(tests?.run).toContain("npm test");
+    expect(tests?.env).toBeUndefined();
+  });
+
   it("keeps the signing certificate to the build: the action writes it after setup, doctor and prepare and removes it always()", () => {
     for (const [file, job] of [
       ["test-build.yml", "test-build"],
@@ -365,8 +382,20 @@ describe("the FRIDAY Test Build and FRIDAY Release callers of the action", () =>
       );
       // Test Build and Release keep the own-PC extras off like PR Validation; nothing else rides on the uses step.
       const extras = ["FRIDAY_PREFETCH", "FRIDAY_SETUP_UPDATE"];
-      expect(Object.keys(build?.env ?? {}), file).toEqual(["EXPECTED_PUBLISHER", ...extras]);
+      // Test Build also hands the run id to the action here, so setup, doctor and the build share one id while
+      // "Run tests" never sees it (a valid id makes the per-run resolver records read as already answered and fails
+      // the suite). Release sets it on its publish job, which runs no npm test.
+      const runId = file === "test-build.yml" ? ["FRIDAY_RUN_ID"] : [];
+      expect(Object.keys(build?.env ?? {}), file).toEqual([
+        "EXPECTED_PUBLISHER",
+        ...runId,
+        ...extras,
+      ]);
       for (const name of extras) expect(build?.env?.[name], `${file} ${name}`).toBe("0");
+      if (runId.length)
+        expect(build?.env?.["FRIDAY_RUN_ID"], file).toBe(
+          "ci-${{ github.run_id }}-${{ github.run_attempt }}",
+        );
       expect(build?.env?.["EXPECTED_PUBLISHER"], file).toBe(
         "${{ vars.WINDOWS_SIGNING_PUBLISHER }}",
       );

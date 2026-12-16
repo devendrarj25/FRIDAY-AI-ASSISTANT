@@ -122,12 +122,16 @@ runs:
 
     # The same two commands the owner runs first on a fresh PC. cmd /c merges the
     # error stream inside cmd, so PowerShell never turns a progress line into a failure.
+    # The log is written as UTF-8 by hand: Tee-Object in Windows PowerShell 5.1 writes UTF-16, which the
+    # failure explainer (and grep) would read as NUL-separated text. $LASTEXITCODE is still cmd's own.
     - name: Set up this machine (npm run setup)
       if: ${{ inputs.setup == 'true' }}
       shell: powershell
       run: |
         $log = Join-Path $env:RUNNER_TEMP "friday-setup.log"
-        cmd /d /c "call npm run setup 2>&1" | Tee-Object -FilePath $log
+        $utf8 = New-Object System.Text.UTF8Encoding $false
+        [IO.File]::WriteAllText($log, "", $utf8)
+        cmd /d /c "call npm run setup 2>&1" | ForEach-Object { $_; [IO.File]::AppendAllText($log, "$_`r`n", $utf8) }
         $code = $LASTEXITCODE
         if ($code -ne 0) { throw "npm run setup failed with exit code $code" }
         if (-not (Select-String -Path $log -Pattern "SETUP PASS" -Quiet)) { throw "npm run setup did not end with SETUP PASS" }
@@ -137,7 +141,9 @@ runs:
       shell: powershell
       run: |
         $log = Join-Path $env:RUNNER_TEMP "friday-doctor.log"
-        cmd /d /c "call npm run doctor 2>&1" | Tee-Object -FilePath $log
+        $utf8 = New-Object System.Text.UTF8Encoding $false
+        [IO.File]::WriteAllText($log, "", $utf8)
+        cmd /d /c "call npm run doctor 2>&1" | ForEach-Object { $_; [IO.File]::AppendAllText($log, "$_`r`n", $utf8) }
         $code = $LASTEXITCODE
         if ($code -ne 0) { throw "npm run doctor failed with exit code $code" }
         if (-not (Select-String -Path $log -Pattern "DOCTOR PASS" -Quiet)) { throw "npm run doctor did not end with DOCTOR PASS" }
@@ -273,7 +279,17 @@ runs:
         GATE: ${{ inputs.gate }}
       run: |
         # Diagnostics only: nothing here may hide the failure that brought us here.
-        node scripts/vitest-failure-summary.cjs test-results/vitest.json --pipeline "$RUNNER_TEMP/prepare-report.json" --pipeline release/build-report.json || true
+        # Gates that run no tests (package, update, lifecycle) write no Vitest report: pass it only when it exists.
+        vitest_args=()
+        if [ -f test-results/vitest.json ]; then vitest_args+=(test-results/vitest.json); fi
+        node scripts/vitest-failure-summary.cjs "${vitest_args[@]}" --pipeline "$RUNNER_TEMP/prepare-report.json" --pipeline release/build-report.json || true
+
+        # The setup and doctor logs may be UTF-16 (a BOM) from an older writer: decode through node, which reads both.
+        tail_log() {
+          local file=$1 count=$2
+          if command -v cygpath >/dev/null 2>&1; then file=$(cygpath -m "$file"); fi
+          node -e 'const b = require("fs").readFileSync(process.argv[1]); const t = b[0] === 0xff && b[1] === 0xfe ? b.toString("utf16le") : b.toString("utf8"); process.stdout.write(t.replace(/^\uFEFF/, "").replace(/\r?\n$/, "").split(/\r?\n/).slice(-Number(process.argv[2])).join("\n") + "\n")' "$file" "$count" 2>/dev/null || tail -n "$count" "$1"
+        }
 
         # Setup writes one line per refusal and per check Windows could not answer.
         notes="${TEMP:-$RUNNER_TEMP}/friday-setup-refusal.txt"
@@ -299,12 +315,12 @@ runs:
         for log in release/builder-debug.yml release/*.log "$smoke_root"/friday-installer-smoke-*/*.txt "$smoke_root"/friday-setup.log "$smoke_root"/friday-doctor.log; do
           [ -f "$log" ] || continue
           echo "::group::$log (last 80 lines)"
-          tail -n 80 "$log" || true
+          tail_log "$log" 80 || true
           echo "::endgroup::"
           {
             echo "### $(basename "$log") (last 40 lines)"
             echo '```'
-            tail -n 40 "$log"
+            tail_log "$log" 40
             echo '```'
           } >> "${GITHUB_STEP_SUMMARY:-/dev/null}" || true
         done

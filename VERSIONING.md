@@ -21,6 +21,8 @@ Artifacts are `FRIDAY-Setup-1.2.5.7.exe` and `FRIDAY-Portable-1.2.5.7.exe`.
 
 Ordering example (an example only, not a shipping claim): 1.4.0 < 1.4.1-test.1 < 1.4.1-test.2 < 1.4.1
 
+**Test numbers.** A TEST build is a prerelease of the version that comes next, never of a number that is already published, because a prerelease ranks below its own release and the Test channel would never offer it as an update. With `P` the newest published stable number and `D` the number the ref under test declares: nothing published gives `D`, a `D` above `P` gives `D`, anything else gives `P` with its fourth part plus one. The build is `<that number>-test.<n>`, and `n` counts the tags and releases that already carry that number. While `1.4.1.3` is the latest published: a ref that declares `1.4.1.3` builds `1.4.1.4-test.1` (then `-test.2`), a ref that already declares `1.4.1.4` builds `1.4.1.4-test.1`, and a ref that declares `1.5.1.3` builds `1.5.1.3-test.1`. Test Build never changes `config/friday-version.json` ([docs/FRIDAY_GITHUB_ACTIONS.md](docs/FRIDAY_GITHUB_ACTIONS.md), section 1.0i). Hosted behaviour UNVERIFIED.
+
 ## 2. Epoch
 
 `epoch` / `epochName` in `config/friday-version.json` are `2` / `friday-2`. They do not appear in artifact names.

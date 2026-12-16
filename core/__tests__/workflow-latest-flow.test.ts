@@ -44,8 +44,16 @@ describe("one run id for setup, doctor and the build", () => {
     ["pr-validation.yml", "package-windows"],
     ["pr-validation.yml", "update-windows"],
   ];
-  it.each(cases)("%s %s sets FRIDAY_RUN_ID for the whole job from the run", (file, job) => {
-    const id = jobs(file)[job]?.env?.["FRIDAY_RUN_ID"] ?? "";
+  it.each(cases)("%s %s sets FRIDAY_RUN_ID from the run", (file, job) => {
+    // Test Build runs npm test in the same job, and a valid run id there makes the per-run resolver records read as
+    // already answered (12 tests fail): it sets the id on the build step, which reaches every step of the action.
+    // The other three jobs run no npm test.
+    const id =
+      file === "test-build.yml"
+        ? (jobs(file)[job]?.steps?.find((step) => step.uses === "./.github/actions/friday-build")
+            ?.env?.["FRIDAY_RUN_ID"] ?? "")
+        : (jobs(file)[job]?.env?.["FRIDAY_RUN_ID"] ?? "");
+    if (file === "test-build.yml") expect(jobs(file)[job]?.env?.["FRIDAY_RUN_ID"]).toBeUndefined();
     expect(id).toMatch(/^ci-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/);
     // The id the runner fills in passes the run-state pattern, so setup joins it instead of starting its own.
     const sample = id

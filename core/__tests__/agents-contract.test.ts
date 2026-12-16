@@ -55,7 +55,16 @@ describe("AGENTS.md anchors", () => {
     expect(text).toMatch(/not dispatch/i);
     expect(text).toContain("Changing something that already works");
     expect(text).toContain("## Upgrade flow");
-    expect(text).toContain("`delete_branch_on_merge` setting is off");
+    expect(text).not.toContain("`delete_branch_on_merge` setting is off");
+    expect(text).not.toContain("git push origin --delete");
+    expect(text).toContain("**The owner alone merges and deletes.**");
+    expect(text).toContain("The owner deletes. Do not delete a branch or a pull request's head");
+    expect(text).toContain("There is no exception.");
+    expect(text).toContain("never push to a branch whose pull request is merged");
+    expect(text).toContain(
+      "An agent never merges, closes, or deletes anything, before or after the merge",
+    );
+    expect(text).not.toContain("The one exception is an explicit request from the owner");
     expect(text).toContain("One open pull request into `main`");
     expect(text).toMatch(/hunt for bugs and weak spots and fix them in the\s+same change/);
     expect(text).toMatch(/Never delete, skip, weaken, or\s+fake-pass a test/);

@@ -6,8 +6,9 @@
 # and stops. stage=publish packs the version already on main. stage=verify
 # builds nothing: it reads the version main already declares as published back
 # from GitHub, checks it against its manifest (and its signed attestation when
-# GitHub's immutable releases are on) and then trims old releases. Like every other
-# job it refuses anyone but the owner and the two GitHub bots, and any ref but main.
+# GitHub's immutable releases are on) and then trims old releases. The plan, publish,
+# confirm and cleanup jobs each refuse anyone but the owner and the two GitHub bots, and
+# any ref but main. The other jobs run only after plan succeeded, so they inherit that refusal.
 #
 # Prepare and publish are ordinary jobs in this file. They call
 # scripts/build-pipeline.cjs, the same recipe as the Windows CMD pack and
@@ -29,7 +30,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "auto = finish the current number, do not invent the next; update = next number from release_type; rebuild = pack this number again"
+        description: "auto = finish the current number, do not invent the next; update = next number from release_type (when the latest number is already published, update with release_type=patch publishes the next revision); rebuild = pack this number again"
         type: choice
         default: auto
         options: [auto, update, rebuild]
@@ -137,14 +138,13 @@ jobs:
           bash scripts/ci-git.sh fetch origin main --tags --force --quiet || bash scripts/ci-git.sh fetch origin main --quiet
           # Always the live main identity, even if this job's checkout lagged.
           current=$(node scripts/release-engine.cjs identity --ref origin/main --field releaseVersion)
-          gh pr list --state all --base main --limit 100 \
-            --json number,state,headRefName,mergedAt \
-            | jq '[ .[]
-                    | select(.headRefName | test("^release/v[0-9]+\\.[0-9]+\\.[0-9]+(\\.[0-9]+)?$"))
-                    | { number: .number,
-                        version: (.headRefName | sub("^release/v";"")),
-                        state: (if .mergedAt != null then "merged" else (.state|ascii_downcase) end) } ]' \
-            > prepared.json
+          # Only release branches, through the paginated REST list: a page limit on the list drops an old
+          # merged release pull request once enough newer pull requests exist.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=all&base=main&per_page=100" \
+            --jq '.[] | select(.head.ref | test("^release/v[0-9]+\\.[0-9]+\\.[0-9]+(\\.[0-9]+)?$"))
+                  | { number, version: (.head.ref | sub("^release/v";"")),
+                      state: (if .merged_at != null then "merged" else (.state|ascii_downcase) end) }' \
+            | jq -s '.' > prepared.json
           gh release list --limit 100 --json tagName,isDraft,isPrerelease \
             | jq -r '.[] | select(.isDraft|not) | select(.isPrerelease|not) | .tagName | sub("^v";"")' > released.txt
           git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$' > tags.txt || true
@@ -563,7 +563,8 @@ jobs:
       - name: Remove the checkout credential before npm ci
         shell: bash
         run: |
-          git config --local --get-regexp '^http\..*\.extraheader$' | cut -d' ' -f1 | while read -r key; do
+          # No header left (the checkout did not persist one) is the wanted state, not a failure: get-regexp exits 1 then.
+          { git config --local --get-regexp '^http\..*\.extraheader$' || true; } | cut -d' ' -f1 | while read -r key; do
             git config --local --unset-all "$key"
           done
           echo "checkout credential removed from .git/config"
@@ -689,12 +690,25 @@ jobs:
             exit 1
           }
 
+          # GitHub refuses a pull request body over 65536 characters. Cap the body at 60000 characters
+          # (whole characters, never half of one) and point to the full notes file on the branch. The
+          # published release body keeps the whole file.
+          node -e '
+            const fs = require("fs");
+            const [src, dest, pointer] = process.argv.slice(1);
+            const chars = Array.from(fs.readFileSync(src, "utf8"));
+            const body = chars.length <= 60000
+              ? chars.join("")
+              : chars.slice(0, 60000).join("") + "\n\n... the notes are cut here. The full notes are in " + pointer + " on this branch.\n";
+            fs.writeFileSync(dest, body);
+          ' release-notes.md pr-body.md "releases/notes/${{ steps.plan.outputs.tag }}.md"
+
           # Explicitly CREATE the pull request. Only if creation fails because
           # one already exists do we fall back to reading it; any other failure
           # stops the prepare stage.
           if ! create_out=$(gh pr create --base main --head "$branch" \
                 --title "release: v${{ steps.plan.outputs.version }}" \
-                --body-file release-notes.md 2>&1); then
+                --body-file pr-body.md 2>&1); then
             echo "$create_out"
             case "$create_out" in
               *"already exists"*) echo "a pull request for $branch already exists — reusing it" ;;
@@ -936,6 +950,12 @@ jobs:
               jq -r '.diagnostic // ""' verdict.json
               exit 1
             fi
+            # 3 is the only "not ready yet" code. Anything else means the evaluator itself broke.
+            if [ "$code" != "3" ]; then
+              echo "::error::the check evaluator itself failed (exit $code); stopping instead of waiting"
+              cat verdict.json 2>/dev/null || true
+              exit 1
+            fi
             echo "waiting for checks (attempt $attempt): $reason"
             sleep 180
           done
@@ -957,8 +977,6 @@ jobs:
       contents: write
       statuses: write
       pull-requests: read
-      security-events: write
-      actions: read
     uses: ./.github/workflows/pr-validation.yml
     with:
       sha: ${{ needs.pin.outputs.head }}
@@ -1029,6 +1047,12 @@ jobs:
             if [ "$code" = "2" ]; then
               echo "::error::$reason"
               jq -r '.diagnostic // ""' verdict.json
+              exit 1
+            fi
+            # 3 is the only "not ready yet" code. Anything else means the evaluator itself broke.
+            if [ "$code" != "3" ]; then
+              echo "::error::the check evaluator itself failed (exit $code); stopping instead of waiting"
+              cat verdict.json 2>/dev/null || true
               exit 1
             fi
             echo "waiting for the status to land (attempt $attempt): $reason"
@@ -1272,12 +1296,11 @@ jobs:
           # is NOT on main — publishing then would silently fall back to the
           # previous public identity. The shared engine refuses that with an
           # actionable message instead.
-          gh pr list --state all --base main --limit 50 \
-            --json number,headRefName,state,mergedAt \
-            --jq '[ .[] | select(.headRefName | test("^release/v[0-9]+\\.[0-9]+\\.[0-9]+(\\.[0-9]+)?$"))
-                    | { number, version: (.headRefName | sub("^release/v"; "")),
-                        state: (if .mergedAt then "merged" else (.state | ascii_downcase) end) } ]' \
-            > prepared.json 2>/dev/null || echo '[]' > prepared.json
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=all&base=main&per_page=100" \
+            --jq '.[] | select(.head.ref | test("^release/v[0-9]+\\.[0-9]+\\.[0-9]+(\\.[0-9]+)?$"))
+                  | { number, version: (.head.ref | sub("^release/v"; "")),
+                      state: (if .merged_at then "merged" else (.state | ascii_downcase) end) }' \
+            | jq -s '.' > prepared.json 2>/dev/null || echo '[]' > prepared.json
           [ -s prepared.json ] || echo '[]' > prepared.json
 
           gh release list --limit 100 --json tagName,isDraft,isPrerelease \
@@ -1458,7 +1481,8 @@ jobs:
       - name: Remove the checkout credential before npm ci
         shell: bash
         run: |
-          git config --local --get-regexp '^http\..*\.extraheader$' | cut -d' ' -f1 | while read -r key; do
+          # No header left (the checkout did not persist one) is the wanted state, not a failure: get-regexp exits 1 then.
+          { git config --local --get-regexp '^http\..*\.extraheader$' || true; } | cut -d' ' -f1 | while read -r key; do
             git config --local --unset-all "$key"
           done
           echo "checkout credential removed from .git/config"
@@ -1962,7 +1986,7 @@ jobs:
             [ -n "$tag" ] || continue
             [ "$tag" = "$KEEP_TAG" ] && continue
             echo "deleting old release $tag and its assets (source history is untouched)"
-            gh release delete "$tag" --yes --cleanup-tag
+            gh release delete "$tag" --yes --cleanup-tag || echo "::warning::could not delete old release $tag; the next ones are still tried"
           done < old.txt
 
   summary:
@@ -2008,7 +2032,10 @@ jobs:
           PREPARED_PR: ${{ needs.pin.outputs.pr }}
           MERGED_VERSION: ${{ needs.verify-main.outputs.version }}
           PUBLISHED_VERSION: ${{ needs.confirm.outputs.version }}
+          PUBLISH_TAG: ${{ needs.publish.outputs.tag }}
           STAGE: ${{ inputs.stage }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           {
@@ -2032,6 +2059,20 @@ jobs:
             echo "| cleanup | $CLEANUP_RESULT |"
           } >> "$GITHUB_STEP_SUMMARY"
           stage="$STAGE"
+          # A public release that was not confirmed stays live: a plain re-dispatch with mode=auto is refused
+          # (the number is already published), so the run names the next step. Nothing is demoted automatically.
+          if [ "$stage" = "all" ] || [ "$stage" = "publish" ]; then
+            live=""
+            if [ "$PUBLISH_RESULT" = "success" ] && [ "$CONFIRM_RESULT" != "success" ]; then
+              live="yes"
+            elif [ "$PUBLISH_RESULT" = "failure" ] && [ -n "$PUBLISH_TAG" ]; then
+              is_draft=$(gh release view "$PUBLISH_TAG" --json isDraft --jq '.isDraft' 2>/dev/null || true)
+              if [ "$is_draft" = "false" ]; then live="yes"; fi
+            fi
+            if [ -n "$live" ]; then
+              echo "::error::$PUBLISH_TAG is public but not confirmed. Run FRIDAY Release with stage=verify to read it back, or with mode=rebuild to replace its assets."
+            fi
+          fi
           if [ "$stage" = "prepare" ]; then
             if [ "$PREPARE_RESULT" != "success" ]; then
               echo "::error::FRIDAY Release prepare finished as $PREPARE_RESULT."

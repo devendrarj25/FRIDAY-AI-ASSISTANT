@@ -9,11 +9,14 @@
  * reads the PyPI JSON of every package in kernel/requirements.txt and kernel/requirements-capabilities.txt, follows
  * their dependencies (the marker of a requirement is evaluated for the candidate and for Windows, so a line such as
  * `python_version < "3.14"` only counts on the series it holds for), and picks the newest candidate for which EVERY
- * package's newest release
+ * package has a release that
  *   - allows that series (`requires_python`), and
  *   - installs without a compiler on win_amd64: a wheel built for it (or a stable-ABI or pure Python wheel), or a
  *     release that ships no wheel at all (an sdist-only release is pure Python, pip needs no C compiler for it).
- * The day onnxruntime or markitdown allows the next series, the answer moves to it by itself; no list holds it back.
+ * The newest release is judged first. When it has no such file, python-fit does what pip does and judges the newest
+ * older release (a yanked release and a prerelease are skipped) that still meets the specifier the kernel asks for
+ * (`indic-transliteration>=2.3.110,<2.4` in a requirements file, or the one a dependent writes in `requires_dist`; a
+ * name nobody constrains accepts any release). A package is a blocker only when no allowed release installs. The day onnxruntime or markitdown allows the next series, the answer moves to it by itself; no list holds it back.
  *
  * The answer is cached for 6 hours under `<root>/cache/python-fit.json` (the same cache folder as the pin resolver).
  * Offline, or when PyPI cannot be read, the last answer stays; with none, `pythonFallback` of the config is the
@@ -66,7 +69,8 @@ const tagOf = (minor) => `cp${String(minor).replace(".", "")}`;
 
 /**
  * One PEP 508 text (`name[extra]>=1.0; marker` or the `requires_dist` form `name (>=1.0) ; marker`) as
- * { name, extras, marker }, or null for a comment or an option line.
+ * { name, extras, marker, spec }, or null for a comment or an option line. `spec` is the version specifier (`>=1.0,<2`),
+ * empty when there is none (or for a direct URL reference).
  */
 function parseLine(text) {
   const line = String(text || "")
@@ -78,11 +82,17 @@ function parseLine(text) {
   const marker = at < 0 ? "" : line.slice(at + 1).trim();
   const m = /^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[([^\]]*)\])?/.exec(head);
   if (!m) return null;
+  const rest = head
+    .slice(m[0].length)
+    .replace(/^\s*\(/, "")
+    .replace(/\)\s*$/, "")
+    .trim();
+  const spec = rest.startsWith("@") ? "" : rest.replace(/\s+/g, "");
   const extras = (m[2] || "")
     .split(",")
     .map((extra) => normalizeName(extra))
     .filter(Boolean);
-  return { name: normalizeName(m[1]), extras, marker };
+  return { name: normalizeName(m[1]), extras, marker, spec };
 }
 
 /**
@@ -118,20 +128,75 @@ function readRequirements(root = ROOT, files = REQUIREMENT_FILES) {
 
 /* ------------------------------------------------------------------ one package against one series */
 
-/** Why `doc` (a PyPI JSON answer) cannot install on `minor` for Windows x64, or "" when it can. */
-function blockReason(doc, minor) {
-  const info = doc?.info || {};
-  const label = `${info.name || "package"} ${info.version || ""}`.trim();
-  const range = String(info.requires_python || "");
+/** Why one release (its `requires_python` and files) cannot install on `minor` for Windows x64, or "" when it can. */
+function releaseReason(label, range, files, minor) {
   if (range && !capWatch.satisfies(minor, range))
     return `${label} requires Python ${range}, not ${minor}`;
-  const files = Array.isArray(doc?.urls) ? doc.urls : [];
   const wheels = files.filter((file) => String(file.filename || "").endsWith(".whl"));
   if (!wheels.length) return "";
   const tag = tagOf(minor);
   return wheels.some((file) => capWatch.wheelServes(file.filename, tag, PLATFORM))
     ? ""
     : `${label} has no ${tag} ${PLATFORM} wheel`;
+}
+
+/** A PEP 440 prerelease or development release (`1.0rc1`, `2.0.dev3`): pip skips it unless nothing else is asked for. */
+const isPreRelease = (version) =>
+  /\d(?:a|b|c|rc|alpha|beta|pre|preview)\d*$|\.?dev\d*/i.test(String(version || ""));
+
+/** Numeric order of two release numbers (`2.3.117` after `2.3.99`); a label such as `post1` counts as 0. */
+function versionOrder(a, b) {
+  const x = String(a).split(".");
+  const y = String(b).split(".");
+  for (let i = 0; i < Math.max(x.length, y.length); i += 1) {
+    const d = (parseInt(x[i], 10) || 0) - (parseInt(y[i], 10) || 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
+/**
+ * The older releases of a PyPI JSON answer that pip could still pick, newest first: not the newest itself, no
+ * prerelease, no yanked file, at least one file, and the version meets `spec` (the specifier of the requirement).
+ */
+function olderReleases(doc, spec) {
+  const newest = String(doc?.info?.version || "");
+  const table = doc?.releases && typeof doc.releases === "object" ? doc.releases : {};
+  return Object.keys(table)
+    .filter((version) => version !== newest && !isPreRelease(version))
+    .filter((version) => capWatch.satisfies(version, spec))
+    .sort((a, b) => versionOrder(b, a))
+    .map((version) => {
+      const files = (Array.isArray(table[version]) ? table[version] : []).filter(
+        (file) => file && !file.yanked,
+      );
+      return { version, files };
+    })
+    .filter((release) => release.files.length);
+}
+
+/**
+ * Why package `doc` (a PyPI JSON answer) cannot install on `minor` for Windows x64, or "" when it can. The newest
+ * release is judged first; when it cannot install, the newest older release that meets `spec` is (pip skips a file it
+ * cannot use and takes the release before it), so a newest release that ships only a Linux wheel does not block a
+ * series an older release serves. The reason names the newest release.
+ */
+function blockReason(doc, minor, spec = "") {
+  const info = doc?.info || {};
+  const name = info.name || "package";
+  const files = Array.isArray(doc?.urls) ? doc.urls : [];
+  const newest = releaseReason(
+    `${name} ${info.version || ""}`.trim(),
+    String(info.requires_python || ""),
+    files,
+    minor,
+  );
+  if (!newest) return "";
+  for (const release of olderReleases(doc, spec)) {
+    const range = String(release.files.find((file) => file.requires_python)?.requires_python || "");
+    if (!releaseReason(`${name} ${release.version}`, range, release.files, minor)) return "";
+  }
+  return newest;
 }
 
 /* ------------------------------------------------------------------ the whole fit */
@@ -141,20 +206,24 @@ function blockReason(doc, minor) {
  * `getDoc(name)` returns the PyPI JSON (or null for an unknown package) and throws when PyPI cannot be read.
  */
 async function blockersOf(minor, requirements, getDoc, { optional = new Set() } = {}) {
-  const blockers = [];
   const seen = new Map();
+  const judged = [];
   let queue = requirements
     .filter((req) => markerHolds(req.marker, minor))
-    .map((req) => ({ name: req.name, extras: req.extras }));
+    .map((req) => ({ name: req.name, extras: req.extras, spec: req.spec }));
   while (queue.length) {
     const batch = [];
     for (const item of queue) {
       const known = seen.get(item.name);
       if (known) {
         for (const extra of item.extras) known.extras.add(extra);
+        if (item.spec) known.specs.add(item.spec);
         continue;
       }
-      seen.set(item.name, { extras: new Set(item.extras), done: false });
+      seen.set(item.name, {
+        extras: new Set(item.extras),
+        specs: new Set(item.spec ? [item.spec] : []),
+      });
       batch.push(item.name);
       if (seen.size > MAX_PACKAGES) throw new Error("the dependency graph is too large");
     }
@@ -163,20 +232,25 @@ async function blockersOf(minor, requirements, getDoc, { optional = new Set() } 
     batch.forEach((name, index) => {
       const doc = docs[index];
       const entry = seen.get(name);
-      entry.done = true;
       if (optional.has(name)) return;
-      if (!doc) {
-        blockers.push({ package: name, version: "", why: `${name} is not on PyPI` });
-        return;
-      }
-      const why = blockReason(doc, minor);
-      if (why) blockers.push({ package: name, version: String(doc.info?.version || ""), why });
+      judged.push({ name, doc, entry });
+      if (!doc) return;
       for (const line of doc.info?.requires_dist || []) {
         const dep = parseLine(line);
         if (!dep || !markerHolds(dep.marker, minor, [...entry.extras])) continue;
-        queue.push({ name: dep.name, extras: dep.extras });
+        queue.push({ name: dep.name, extras: dep.extras, spec: dep.spec });
       }
     });
+  }
+  // Judged once the graph is walked, so every specifier a dependent wrote for a package is known.
+  const blockers = [];
+  for (const { name, doc, entry } of judged) {
+    if (!doc) {
+      blockers.push({ package: name, version: "", why: `${name} is not on PyPI` });
+      continue;
+    }
+    const why = blockReason(doc, minor, [...entry.specs].join(","));
+    if (why) blockers.push({ package: name, version: String(doc.info?.version || ""), why });
   }
   return blockers;
 }

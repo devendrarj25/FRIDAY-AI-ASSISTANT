@@ -29,6 +29,9 @@
 #                       `typescript-native` (cap typescript-below-7)
 #   elkjs minor/major   elkjs 0.13.0 is published but deprecated by its maintainers while the npm `latest` tag is
 #                       0.12.2, so ^0.12.2 stays; patches of 0.12 are still proposed (cap elkjs-0-12-2)
+#   indic-transliteration minor/major
+#                       2.5.0 and newer ship a Linux wheel only, so there is no Windows file; the requirement stays
+#                       below 2.4 and patches of 2.3 are still proposed (cap indic-transliteration-below-2-4)
 # electron-builder has no ignore: its cap says the npm `latest` tag (26.18.0) lags the v26 tag (26.18.1) that package.json
 # follows. Dependabot reads the `latest` tag, which is below the committed floor, so it proposes nothing until the tag
 # passes it (unverified on a hosted Dependabot run); nothing can pull the floor down.
@@ -141,3 +144,7 @@ updates:
           - "*"
         update-types:
           - major
+    ignore:
+      # cap indic-transliteration-below-2-4 (config/version-caps.json): 2.5.0 and newer have no Windows file
+      - dependency-name: indic-transliteration
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]

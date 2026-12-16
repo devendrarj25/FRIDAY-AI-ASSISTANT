@@ -109,7 +109,14 @@ describe("Python requirements are floors", () => {
       .filter((r) => /<|;\s*python_version/.test(r.line.replace(/\s+#.*$/, "")))
       .map((r) => r.line.split(/[>=<;\s]/)[0])
       .sort();
-    expect(capped).toEqual(["aec-audio-processing"]);
+    // aec-audio-processing: a marker for the missing cp314 wheel; indic-transliteration: `<2.4`, 2.5.0 and newer have
+    // no Windows file. Each one is a cap of config/version-caps.json.
+    expect(capped).toEqual(["aec-audio-processing", "indic-transliteration"]);
+    const capIds = json<{ caps: Array<{ id: string }> }>("config/version-caps.json").caps.map(
+      (c) => c.id,
+    );
+    expect(capIds).toContain("aec-audio-processing-python-3-14");
+    expect(capIds).toContain("indic-transliteration-below-2-4");
   });
 
   it("is followed by the wheelhouse lock: every floor is met by the locked wheel", () => {
@@ -167,8 +174,8 @@ describe("npm dependencies are caret floors", () => {
   });
 
   it("follows the newest LTS: engines.node and engines.npm are the open floors of config/toolchain-versions.json", () => {
-    // Node 26 (Lithium, 26.14.0) is the newest LTS and ships npm 11.21.3 (nodejs.org dist index, 2026-12-04).
-    expect(pkg.engines.node).toBe(">=26.14.0");
+    // Node 26 (Lithium, 26.15.0) is the newest LTS and ships npm 11.21.3 (nodejs.org dist index, 2026-12-15).
+    expect(pkg.engines.node).toBe(">=26.15.0");
     expect(pkg.engines.npm).toBe(">=11.21.3");
     expect(pkg.engines.node).toBe(`>=${versions["nodeMinimum"]}`);
     expect(pkg.engines.npm).toBe(`>=${versions["npmMinimum"]}`);
