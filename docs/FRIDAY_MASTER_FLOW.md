@@ -2,7 +2,7 @@
 
 _FRIDAY - AI ASSISTANT. A Private, Autonomous and Self Learning OS Based on Local & Cloud Models._
 
-**Current shipping version: 1.2.5.7**
+**Current shipping version: 1.3.5.7**
 
 🔁 **What this document is.** The operating loop of FRIDAY as the owner lives it: the stages a request passes (owner, entry, brain, permission, execution, memory, improvement), the live module that owns each stage, and the behaviours that cut across them: Stop everything, closing and starting the app, the self-model, the intent engine and the proactive path. It is written for contributors who need to know which module owns a step before they change it. The loop is indexed in `src/lib/friday/flow-chart.ts`; that module owns no behaviour: every node `resolve()`s a live module. Contract: `core/__tests__/owner-flow-chart.test.ts`. Layer map: [ARCHITECTURE.md](../ARCHITECTURE.md). Run-time contracts: [FRIDAY_ARCHITECTURE_BASELINE.md](FRIDAY_ARCHITECTURE_BASELINE.md). Feature files: [FRIDAY_FEATURES.md](FRIDAY_FEATURES.md). Status lines say what ran: "UNVERIFIED" means no Windows run exists, and current facts are in [FRIDAY_STATE.md](../FRIDAY_STATE.md).
 

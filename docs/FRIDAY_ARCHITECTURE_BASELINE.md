@@ -1,8 +1,8 @@
-# FRIDAY — Architecture Baseline (v1.2.5.7)
+# FRIDAY — Architecture Baseline (v1.3.5.7)
 
 _FRIDAY - AI ASSISTANT. A Private, Autonomous and Self Learning OS Based on Local & Cloud Models._
 
-📐 **baseline locked** on the 1.2.5.7 checkout.
+📐 **baseline locked** on the 1.3.5.7 checkout.
 
 Folder and subsystem pins the architecture audit enforces, plus the run-time contracts of the desktop: how models are placed and loaded, how FRIDAY starts and closes, how the page stays smooth, and how capabilities are started and stopped. It is written for contributors who change `electron/`, `kernel/` or the renderer shell and need the rule that already exists before they add a second one. Runtime layers and the repository tree: [ARCHITECTURE.md](../ARCHITECTURE.md). Disk rules: [FRIDAY_STORAGE_CONTRACT.md](FRIDAY_STORAGE_CONTRACT.md). The owner loop: [FRIDAY_MASTER_FLOW.md](FRIDAY_MASTER_FLOW.md). Routing, firewalls and keys: [FRIDAY_PROVIDERS_AND_SECRETS.md](FRIDAY_PROVIDERS_AND_SECRETS.md).
 

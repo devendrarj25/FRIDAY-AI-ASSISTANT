@@ -2,7 +2,7 @@
 
 _FRIDAY - AI ASSISTANT. A Private, Autonomous and Self Learning OS Based on Local & Cloud Models._
 
-**Current shipping version: 1.2.5.7**
+**Current shipping version: 1.3.5.7**
 
 🏗️ **What this document is.** The map of how FRIDAY is built: which process owns what, how the renderer, the Electron main process and the Python kernel talk to each other, and where the intelligence, the memory and the capability manager sit. It is written for contributors and for the owner when he needs to find the file that owns a behaviour. It is the overview: each deeper subject has one owner document and this file links to it instead of copying it.
 

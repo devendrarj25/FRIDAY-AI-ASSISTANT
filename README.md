@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  Owner and publisher: Devendra Singh Meena (devendrarj25) · Public version <strong>1.2.5.7</strong> · Windows
+  Owner and publisher: Devendra Singh Meena (devendrarj25) · Public version <strong>1.3.5.7</strong> · Windows
 </p>
 
 <p align="center">
@@ -60,7 +60,7 @@ Pick the row that matches you. The full walkthrough, with the requirements, the 
 
 | You want | Do this |
 | --- | --- |
-| Just use it | Download `FRIDAY-Setup-1.2.5.7.exe` (or `FRIDAY-Portable-1.2.5.7.exe`) from the [latest GitHub release](https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT/releases/latest), check it as INSTALL.md shows, and run it. No Node, Python or Git needed. |
+| Just use it | Download `FRIDAY-Setup-1.3.5.7.exe` (or `FRIDAY-Portable-1.3.5.7.exe`) from the [latest GitHub release](https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT/releases/latest), check it as INSTALL.md shows, and run it. No Node, Python or Git needed. |
 | Build it yourself | Clone this repository, open **Command Prompt** (not PowerShell, not Git Bash), then run the three commands below. |
 
 ```cmd
@@ -328,12 +328,12 @@ How a change is made, checked and merged: [CONTRIBUTING.md](CONTRIBUTING.md) and
 
 ---
 
-## 9. What is new in 1.2.5.7
+## 9. What is new in 1.3.5.7
 
 <!-- release-engine: generated section. Summary plus links only - the full
      write-up lives in the changelog and the release notes. -->
 
-Released November 22, 2026 on the Stable channel - FRIDAY 1.2.5.7 adds lock the Windows CMD chain by content and document how setup grows through catalogues, reliability fixes, behaviour updates, performance improvements and removed items.
+Released December 16, 2026 on the Stable channel - FRIDAY 1.3.5.7 adds new capabilities, improvements, reliability fixes, behaviour updates, performance improvements and removed items.
 
-- Full detail for this release: **[releases/notes/v1.2.5.7.md](releases/notes/v1.2.5.7.md)**
+- Full detail for this release: **[releases/notes/v1.3.5.7.md](releases/notes/v1.3.5.7.md)**
 - Changelog for the current public line: **[CHANGELOG.md](CHANGELOG.md)**

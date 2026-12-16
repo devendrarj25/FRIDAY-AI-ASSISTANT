@@ -2,7 +2,7 @@
 
 _FRIDAY - AI ASSISTANT. A Private, Autonomous and Self Learning OS Based on Local & Cloud Models._
 
-**Current shipping version: 1.2.5.7**
+**Current shipping version: 1.3.5.7**
 
 📥 This is the reference for the JSON packs that **Add from file** and **From GitHub** accept on the Skills, Tools, Modules, Plugins, Workflows, and Agents pages (`src/components/friday/CapabilityImport.tsx`). It is written for the owner or anyone preparing a pack by hand: what the file must say, where FRIDAY writes it, and what happens after the import. Using those pages: [FRIDAY_USER_GUIDE.md](FRIDAY_USER_GUIDE.md). Catalog of what already ships: [FRIDAY_FEATURES.md](FRIDAY_FEATURES.md). The generated list of shipped skills and agents: [FRIDAY_SKILLS.md](FRIDAY_SKILLS.md).
 

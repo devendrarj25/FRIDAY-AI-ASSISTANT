@@ -1,6 +1,6 @@
 # FRIDAY — Skills and Agents
 
-**Current shipping version: 1.2.5.7**
+**Current shipping version: 1.3.5.7**
 
 This is the one place that lists every skill and system agent FRIDAY ships, and says how she and her agents use them. It is for the owner who wants to know what a spoken or typed request can reach, and for anyone writing a skill of their own. The list at the bottom is generated from the manifests on disk by `npm run docs:sync`; do not edit it by hand. Feature-by-feature detail and the research record are in [FRIDAY_FEATURES.md](FRIDAY_FEATURES.md), the buttons are in [FRIDAY_USER_GUIDE.md](FRIDAY_USER_GUIDE.md), and the JSON format for importing a skill of your own is in [FRIDAY_IMPORT_FORMAT.md](FRIDAY_IMPORT_FORMAT.md).
 
