@@ -1,6 +1,6 @@
 # FRIDAY — Windows Install and Build Guide
 
-**Shipping version: 1.2.5.7**  
+**Shipping version: 1.3.5.7**  
 **Publisher:** Devendra Singh Meena (devendrarj25)
 
 FRIDAY - AI ASSISTANT: A Private, Autonomous and Self Learning OS Based on Local & Cloud Models.
@@ -22,13 +22,13 @@ Before you begin, tick these:
 
 The steps, in order. After each one, **You should see** tells you it worked and **If not** points to the fix.
 
-1. **Download the Setup program.** Open the [FRIDAY releases page](https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT/releases), open the release tagged **v1.2.5.7**, and under **Assets** download `FRIDAY-Setup-1.2.5.7.exe` and `SHA256SUMS.txt`.
+1. **Download the Setup program.** Open the [FRIDAY releases page](https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT/releases), open the release tagged **v1.3.5.7**, and under **Assets** download `FRIDAY-Setup-1.3.5.7.exe` and `SHA256SUMS.txt`.
    - You should see: both files in your **Downloads** folder.
    - If not: [section 4](#4-path-a-install-the-ready-made-program-from-github).
 2. **Check the file.** Open **Windows PowerShell**, then run the two commands of [section 4.1](#41-verify-the-download); the answer must be `True`.
    - You should see: `True`.
    - If not: delete the file and download it again; never run a file whose check fails ([section 4.1](#41-verify-the-download)).
-3. **Run the Setup program.** Double-click `FRIDAY-Setup-1.2.5.7.exe`. If Windows shows **Windows protected your PC**, select **More info**, then **Run anyway**, but only because you checked the file in step 2 ([section 4.2](#42-smartscreen-smart-app-control-and-antivirus)).
+3. **Run the Setup program.** Double-click `FRIDAY-Setup-1.3.5.7.exe`. If Windows shows **Windows protected your PC**, select **More info**, then **Run anyway**, but only because you checked the file in step 2 ([section 4.2](#42-smartscreen-smart-app-control-and-antivirus)).
    - You should see: the FRIDAY Setup wizard.
    - If not, or if there is no **Run anyway** button: [section 4.2](#42-smartscreen-smart-app-control-and-antivirus).
 4. **Choose your FRIDAY folder, then install.** Keep the default folder or type a short local one such as `D:\FRIDAY`, then select **Install**. This folder will hold all your data. Wait: the last part prepares the Python engine and can take several minutes.
@@ -93,7 +93,7 @@ Run every command in the **Command Prompt**: press the Windows key, type `cmd`, 
 
 | I want to...                               | Do this                                                                                  | Detail                                                                                             |
 | ------------------------------------------ | ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| 🙂 **just use FRIDAY**                     | Download `FRIDAY-Setup-1.2.5.7.exe` from the GitHub release, check it, run it            | [section 4](#4-path-a-install-the-ready-made-program-from-github)                                  |
+| 🙂 **just use FRIDAY**                     | Download `FRIDAY-Setup-1.3.5.7.exe` from the GitHub release, check it, run it            | [section 4](#4-path-a-install-the-ready-made-program-from-github)                                  |
 | 🛠️ **build FRIDAY from the source code**   | `scripts\setup-windows.cmd`, then `npm run doctor`, then `npm run build:win`             | [section 5](#5-path-b-build-the-program-yourself)                                                  |
 | 🔄 **update an installed FRIDAY**          | **Settings, Updates**, then **Check for updates**, then **Install**                      | [section 12.1](#121-from-inside-the-app-the-normal-way)                                            |
 | 🔄 **update my source folder and rebuild** | `npm run update:root:build`                                                              | [section 12.5](#125-update-the-whole-friday-folder-from-github-no-in-app-update-no-release-needed) |
@@ -139,7 +139,7 @@ npm run build:win
 | --------------- | ---------------------------------------------- | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
 | 1. Setup        | `scripts\setup-windows.cmd`, `npm run setup`   | Every tool, library, runner and model that fits this PC      | [5.3](#53-run-setup)                                                                                |
 | 2. Doctor       | `npm run doctor`                               | A check of every part and a repair of what is broken         | [5.4](#54-run-doctor)                                                                               |
-| 3. Build        | `npm run build:win`                            | `FRIDAY-Setup-1.2.5.7.exe` and `FRIDAY-Portable-1.2.5.7.exe` | [5.5](#55-build-the-exe)                                                                            |
+| 3. Build        | `npm run build:win`                            | `FRIDAY-Setup-1.3.5.7.exe` and `FRIDAY-Portable-1.3.5.7.exe` | [5.5](#55-build-the-exe)                                                                            |
 | 4. Install      | the Setup EXE                                  | FRIDAY in `<root>\App`, your data in `<root>`                | [6](#6-install-the-program-you-built)                                                               |
 | 5. Open         | Start menu                                     | The kernel starts, the left menu shows                       | [7](#7-open-friday-the-first-time)                                                                  |
 | 6. Make it work | **Models**, **Settings**, **Setup & Doctor**   | A model that answers, a voice that speaks                    | [8](#8-install-models-so-friday-can-think-hear-and-speak), [10](#10-check-that-friday-really-works) |
@@ -150,7 +150,7 @@ npm run build:win
 | Word                       | Meaning                                                                                                                                                                                                                           |
 | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **CMD / Command Prompt**   | The black text window of Windows where you type commands. Open it: press the Windows key, type `cmd`, press Enter.                                                                                                                |
-| **EXE**                    | A Windows program file. FRIDAY comes as two: **Setup** (`FRIDAY-Setup-1.2.5.7.exe`, installs FRIDAY and can uninstall it) and **Portable** (`FRIDAY-Portable-1.2.5.7.exe`, runs without installing).                              |
+| **EXE**                    | A Windows program file. FRIDAY comes as two: **Setup** (`FRIDAY-Setup-1.3.5.7.exe`, installs FRIDAY and can uninstall it) and **Portable** (`FRIDAY-Portable-1.3.5.7.exe`, runs without installing).                              |
 | **FRIDAY folder ("root")** | The one folder where FRIDAY keeps everything that is yours: models, memory, chats, settings, database. The program itself sits in `<root>\App`. Default for Setup: `%USERPROFILE%\FRIDAY-AI-ASSISTANT`.                           |
 | **Kernel**                 | FRIDAY's engine, a small Python program that runs on your PC next to the window. "Kernel ready" means the engine is running.                                                                                                      |
 | **Model**                  | The AI "brain" that writes the answers. A **local** model runs on your PC and works offline. A **cloud** model runs at a company and needs the internet and a key.                                                                |
@@ -281,13 +281,13 @@ FRIDAY is local first: once a local model is installed, chat works with no inter
 
 📦 Best for: using FRIDAY. No Node.js, Python or Git needed.
 
-1. Open the releases page of `devendrarj25/FRIDAY-AI-ASSISTANT` (https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT/releases) and the release tagged **v1.2.5.7**.
-2. Under **Assets** download `FRIDAY-Setup-1.2.5.7.exe` and `SHA256SUMS.txt` (one `sha256  filename` line per published file). Compare the two hashes; they must be identical, else delete the file and download again:
+1. Open the releases page of `devendrarj25/FRIDAY-AI-ASSISTANT` (https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT/releases) and the release tagged **v1.3.5.7**.
+2. Under **Assets** download `FRIDAY-Setup-1.3.5.7.exe` and `SHA256SUMS.txt` (one `sha256  filename` line per published file). Compare the two hashes; they must be identical, else delete the file and download again:
 
    ```cmd
    cd /d %USERPROFILE%\Downloads
-   certutil -hashfile FRIDAY-Setup-1.2.5.7.exe SHA256
-   findstr /i "FRIDAY-Setup-1.2.5.7.exe" SHA256SUMS.txt
+   certutil -hashfile FRIDAY-Setup-1.3.5.7.exe SHA256
+   findstr /i "FRIDAY-Setup-1.3.5.7.exe" SHA256SUMS.txt
    ```
 
    The page also lists `latest.yml` and a `.blockmap` file: those are for the in-app updater, you do not need them. A one-step PowerShell check with an expected `True` is in [section 4.1](#41-verify-the-download).
@@ -302,7 +302,7 @@ FRIDAY is local first: once a local model is installed, chat works with no inter
 **Silent install** (for scripts), run from CMD:
 
 ```cmd
-FRIDAY-Setup-1.2.5.7.exe /S /D=D:\FRIDAY
+FRIDAY-Setup-1.3.5.7.exe /S /D=D:\FRIDAY
 ```
 
 | Switch            | Meaning                                                                                |
@@ -318,7 +318,7 @@ Exit codes: `0` done, `2` refused with nothing changed, `3` the new program coul
 
 ### 📎 Portable instead of Setup
 
-`FRIDAY-Portable-1.2.5.7.exe` is the same version with no installer and no entry in Apps & Features. Put it in a folder you keep and double-click it. It never starts at sign-in, keeps its own data in `FRIDAY-Portable-Data` next to it, uses its own kernel port (8766) and can run side by side with an installed FRIDAY. A new portable FRIDAY starts empty: connect your cloud keys again. Details and the data-copy recipe: [section 16.9.1](#1691-folder-rules-and-portable-details).
+`FRIDAY-Portable-1.3.5.7.exe` is the same version with no installer and no entry in Apps & Features. Put it in a folder you keep and double-click it. It never starts at sign-in, keeps its own data in `FRIDAY-Portable-Data` next to it, uses its own kernel port (8766) and can run side by side with an installed FRIDAY. A new portable FRIDAY starts empty: connect your cloud keys again. Details and the data-copy recipe: [section 16.9.1](#1691-folder-rules-and-portable-details).
 
 ### 4.1 Verify the download
 
@@ -333,7 +333,7 @@ A checksum proves the file you hold is byte for byte the file the release publis
 2. Print the SHA-256 of the Setup file. `Get-FileHash` uses SHA-256 by default:
 
    ```powershell
-   Get-FileHash .\FRIDAY-Setup-1.2.5.7.exe
+   Get-FileHash .\FRIDAY-Setup-1.3.5.7.exe
    ```
 
    You should see three lines: `Algorithm : SHA256`, a `Hash` of 64 letters and digits, and the `Path` of the file.
@@ -342,12 +342,12 @@ A checksum proves the file you hold is byte for byte the file the release publis
 
    ```powershell
    $published = ((Select-String -Path .\SHA256SUMS.txt -Pattern 'FRIDAY-Setup-[0-9.]+\.exe$').Line -split '\s+')[0]
-   (Get-FileHash .\FRIDAY-Setup-1.2.5.7.exe).Hash -eq $published
+   (Get-FileHash .\FRIDAY-Setup-1.3.5.7.exe).Hash -eq $published
    ```
 
    You should see `True`. Anything else means the files differ.
 
-4. Prefer the Command Prompt? `certutil -hashfile FRIDAY-Setup-1.2.5.7.exe SHA256` prints the hash and `findstr /i "FRIDAY-Setup-1.2.5.7.exe" SHA256SUMS.txt` prints the published line; compare them by eye, as in step 2 of [section 4](#4-path-a-install-the-ready-made-program-from-github).
+4. Prefer the Command Prompt? `certutil -hashfile FRIDAY-Setup-1.3.5.7.exe SHA256` prints the hash and `findstr /i "FRIDAY-Setup-1.3.5.7.exe" SHA256SUMS.txt` prints the published line; compare them by eye, as in step 2 of [section 4](#4-path-a-install-the-ready-made-program-from-github).
 
 If the answer is not `True`, delete the file, download it again from the release page, and check again. Do not run a file whose check fails. Avoid MD5 and SHA-1 for this purpose; they are not safe against tampering. (Source: the Microsoft `Get-FileHash` reference, read 2026-12-15: the default algorithm is SHA256 and the output carries the algorithm, the hash and the path; ADOPT, because it needs nothing installed.) FRIDAY's own updater does the same check for you before it installs anything, and installs nothing unverified ([section 12.1](#121-from-inside-the-app-the-normal-way)). 🧪 These commands were not run on a Windows PC from this repository.
 
@@ -580,8 +580,8 @@ This packs **both** the Setup installer and the Portable EXE. The build first re
 
 Your files are in the `release` folder inside your FRIDAY folder:
 
-- `release\FRIDAY-Setup-1.2.5.7.exe` (the installer)
-- `release\FRIDAY-Portable-1.2.5.7.exe` (no installer)
+- `release\FRIDAY-Setup-1.3.5.7.exe` (the installer)
+- `release\FRIDAY-Portable-1.3.5.7.exe` (no installer)
 - `release\win-unpacked\FRIDAY.exe` (the unpacked program)
 
 After a green run the build also copies the Setup, the Portable EXE, `friday-update.json` and `friday-bundle.json` into `installer\installers\<version>` (the next build clears `release\`, that folder stays). `set FRIDAY_PLACE_BUILD=0` turns that off. The build never builds or packs model weights.
@@ -629,7 +629,7 @@ On a normal console (Windows Terminal, or CMD on Windows 11):
 |                          | Local CMD build (this section)                                          | FRIDAY Test Build (GitHub)                                                                                   | FRIDAY Release (GitHub)                                                                                                                     |
 | ------------------------ | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | Started by               | you, with `npm run build:win` on your PC                                | the owner, in GitHub **Actions**, for a branch                                                               | the owner, in GitHub **Actions**                                                                                                            |
-| Files                    | `FRIDAY-Setup-1.2.5.7.exe`, `FRIDAY-Portable-1.2.5.7.exe` in `release\` | `FRIDAY-Test-Setup-...` and `FRIDAY-Test-Portable-...`, as a run artifact or a clearly labelled TEST release | `FRIDAY-Setup-1.2.5.7.exe`, `FRIDAY-Portable-1.2.5.7.exe` on a GitHub Release                                                               |
+| Files                    | `FRIDAY-Setup-1.3.5.7.exe`, `FRIDAY-Portable-1.3.5.7.exe` in `release\` | `FRIDAY-Test-Setup-...` and `FRIDAY-Test-Portable-...`, as a run artifact or a clearly labelled TEST release | `FRIDAY-Setup-1.3.5.7.exe`, `FRIDAY-Portable-1.3.5.7.exe` on a GitHub Release                                                               |
 | Published                | no                                                                      | never a stable release                                                                                       | yes: with `SHA256SUMS.txt`, `latest.yml`, the block map, `friday-update.json`, `friday-bundle.json` and `CHANGELOG.md`, whole or not at all |
 | Installs beside Official | it is the Official name                                                 | yes, own app id and `<root>\TestApp`                                                                         | it is the Official                                                                                                                          |
 
@@ -638,7 +638,7 @@ You never start a GitHub workflow from this guide: the owner runs them. What eac
 ## 6. Install the program you built
 
 1. Close any FRIDAY that is running (Windows cannot replace a running program).
-2. Open the `release` folder (or `installer\installers\<version>\`) and double-click `FRIDAY-Setup-1.2.5.7.exe`. The wizard is the same as in [section 4](#4-path-a-install-the-ready-made-program-from-github). Because you built in your FRIDAY folder, Setup finds that build folder by itself and offers it as the install folder: accept it.
+2. Open the `release` folder (or `installer\installers\<version>\`) and double-click `FRIDAY-Setup-1.3.5.7.exe`. The wizard is the same as in [section 4](#4-path-a-install-the-ready-made-program-from-github). Because you built in your FRIDAY folder, Setup finds that build folder by itself and offers it as the install folder: accept it.
 3. A packed **TEST** build (`FRIDAY-Test-Setup-...`) installs beside Official and keeps its own data; do not mix their folders.
 4. A locally built Setup over an older Official of the **same** four-part version is a rebuild of that version, not a version bump. Changing the version number is the owner's decision (`config/friday-version.json`). Rebuilds of one version are told apart by their build id; install such a build by running the local Setup EXE.
 
@@ -948,7 +948,7 @@ Every update way takes a safety copy first, and none of them replaces your data 
 ♻️ Reinstalling keeps your data when you do it right.
 
 1. Uninstall with the **keep data** choice ([section 14](#14-uninstall-friday)), or skip this and run Setup straight over the old install (an update).
-2. Run `FRIDAY-Setup-1.2.5.7.exe` again and choose the **same FRIDAY folder**.
+2. Run `FRIDAY-Setup-1.3.5.7.exe` again and choose the **same FRIDAY folder**.
 3. Open FRIDAY: your chats, memory, models and settings are still there; reconnect cloud keys only if you changed Windows account or PC. Doctor repairs the Python engine if needed.
 
 A clean start instead: back up, uninstall with **Delete all FRIDAY data**, then install.
@@ -977,7 +977,7 @@ A folder reached through a junction or symbolic link is never deleted as a whole
 
 **From a script:** `"Uninstall FRIDAY.exe" /S /DELETEDATA` is the silent erase; the switch is the confirmation. A silent uninstall that is not an update's closes a running FRIDAY first; if it cannot, it exits with code 2 before anything is removed. The uninstaller also removes the "start at sign-in" entry.
 
-**Portable:** delete the `FRIDAY-Portable-1.2.5.7.exe` file and, if you want its chats, memory, models and settings gone too, the `FRIDAY-Portable-Data` folder next to it. There is no entry in Apps & Features and nothing of an installed FRIDAY is touched.
+**Portable:** delete the `FRIDAY-Portable-1.3.5.7.exe` file and, if you want its chats, memory, models and settings gone too, the `FRIDAY-Portable-Data` folder next to it. There is no entry in Apps & Features and nothing of an installed FRIDAY is touched.
 
 **Source checkout from CMD:** closing FRIDAY and deleting the folder is enough; the pointer `HKCU\Software\FRIDAY\WorkspacePath` is removed by an uninstall, or you can delete it by hand.
 
@@ -1293,8 +1293,8 @@ The pipeline also validates `--targets` (`nsis`, `portable`, `dir`), picks files
 
 Expected files after a full pack:
 
-- `release\FRIDAY-Setup-1.2.5.7.exe`
-- `release\FRIDAY-Portable-1.2.5.7.exe`
+- `release\FRIDAY-Setup-1.3.5.7.exe`
+- `release\FRIDAY-Portable-1.3.5.7.exe`
 - `release\win-unpacked\FRIDAY.exe` (always, including `dir`)
 
 Python wheels: minimums, never pins (the Python series is chosen by `scripts/python-fit.cjs`). Missing capability extras do not fail kernel boot. Windows `setup-python` still fail-closes on missing voice imports.
@@ -1398,7 +1398,7 @@ One scannable root: the folder you run setup and `build:win` in is it, unless yo
 | Checkout `.cache\electron` and `.cache\electron-builder` | Project-local pack caches (`build-windows.cmd` sets `ELECTRON_CACHE`)                                                                               |
 | Checkout `temporary\downloads`                           | Official installer payloads during `npm run setup`                                                                                                  |
 | Checkout `dist-desktop\`                                 | Renderer bundle                                                                                                                                     |
-| Checkout `release\`                                      | `FRIDAY-Setup-1.2.5.7.exe`, `FRIDAY-Portable-1.2.5.7.exe`, `win-unpacked\FRIDAY.exe`                                                                |
+| Checkout `release\`                                      | `FRIDAY-Setup-1.3.5.7.exe`, `FRIDAY-Portable-1.3.5.7.exe`, `win-unpacked\FRIDAY.exe`                                                                |
 
 ### 16.6 Troubleshooting (technical)
 
@@ -1457,8 +1457,8 @@ Typed plans: `installer/uninstall/index.ts`. Contract: [docs/FRIDAY_STORAGE_CONT
 
 No CMD pack is required for daily use.
 
-1. On the Windows PC, open GitHub Latest for repository `devendrarj25/FRIDAY-AI-ASSISTANT`, tag **v1.2.5.7**.
-2. Download `FRIDAY-Setup-1.2.5.7.exe`. Optionally check `SHA256SUMS.txt` on that release.
+1. On the Windows PC, open GitHub Latest for repository `devendrarj25/FRIDAY-AI-ASSISTANT`, tag **v1.3.5.7**.
+2. Download `FRIDAY-Setup-1.3.5.7.exe`. Optionally check `SHA256SUMS.txt` on that release.
 3. Double-click Setup while signed in as the user who will run FRIDAY. The product is per-user (`perMachine: false` in `electron-builder.yml`). Do not “Run as administrator” unless that account should own the install.
 4. The wizard has one folder page: where the FRIDAY root should live. Default is `%USERPROFILE%\FRIDAY-AI-ASSISTANT`; the refusal rules are in [section 16.9.1](#1691-folder-rules-and-portable-details). Setup is forced per user: there is no elevation page.
 5. Program files go into `<chosen root>\App` (`$INSTDIR`). The chosen root is written to `HKCU\Software\FRIDAY\WorkspacePath`.
@@ -1492,7 +1492,7 @@ The detail behind [section 4](#4-path-a-install-the-ready-made-program-from-gith
 
 **What Setup does after the copy (step 5).** Setup copies the program into `<root>\App`, remembers your folder in `HKCU\Software\FRIDAY\WorkspacePath`, and then runs a repair helper (`installer/build/repair-runtime.ps1`) that prepares FRIDAY's Python engine in `<root>\runtime\.venv` (in your FRIDAY folder, not in the program folder, so an update finds it healthy and installs in seconds instead of downloading every package again) and installs its packages. The first install can take several minutes and needs the internet. It never aborts the install: if it cannot finish, FRIDAY is still installed, Setup records `PythonSetupPending`, and **Setup & Doctor** or **Install Manager** finishes the job later. The app reads that mark at start, writes the reason to its log and removes the mark once the AI service answers (it does not show the value on a page).
 
-**Portable instead of Setup.** `FRIDAY-Portable-1.2.5.7.exe` is the same version with no installer and no entry in Apps & Features. Put it in a folder you keep, double-click it, and pick your FRIDAY folder when asked. **The portable EXE is a program you run, not an installation:** it never starts at sign-in, never stays in the tray or the background after you close it (the X button asks first when tasks run, then quits FRIDAY and the programs she started), and in Settings the switches _Start Friday on system startup_, _Launch minimized to the tray_ and _Minimize to system tray_ show off with "Setup install only". It leaves nothing in the Windows start-up list.
+**Portable instead of Setup.** `FRIDAY-Portable-1.3.5.7.exe` is the same version with no installer and no entry in Apps & Features. Put it in a folder you keep, double-click it, and pick your FRIDAY folder when asked. **The portable EXE is a program you run, not an installation:** it never starts at sign-in, never stays in the tray or the background after you close it (the X button asks first when tasks run, then quits FRIDAY and the programs she started), and in Settings the switches _Start Friday on system startup_, _Launch minimized to the tray_ and _Minimize to system tray_ show off with "Setup install only". It leaves nothing in the Windows start-up list.
 
 **Portable and Setup run side by side and do not touch each other.** The portable EXE keeps its own settings, chats, memory, models, keys and logs in a folder named `FRIDAY-Portable-Data` next to the portable file (so the data travels with it; if that folder cannot be written, or the file sits in the `release\` folder of a source checkout, which the next `npm run build:win` deletes, it is `%LOCALAPPDATA%\FRIDAY-Portable-Data`; `FRIDAY_PORTABLE_DATA` names another folder, `FRIDAY_PORTABLE_ROOT` another FRIDAY folder, and a `FRIDAY_WORKSPACE_ROOT` left in your window belongs to the build and the installed FRIDAY, so the portable EXE ignores it). It never reads or changes the FRIDAY folder an installed FRIDAY uses, never writes the Windows registry, uses its own kernel port (8766; the installed FRIDAY keeps 8765) and its own taskbar identity, so you can run both at once, for example to test a fresh build with the portable EXE while your installed FRIDAY keeps working. Two portable copies in two folders are also separate. Because its data is separate, a new portable FRIDAY starts empty: connect your cloud keys again, and its first start prepares its own Python in its data folder: the boot screen shows _Preparing the portable Python environment_ while FRIDAY's Python packages install (a few minutes, needs the internet), then the kernel starts; open **Setup & Doctor** if it does not become ready. To bring your data across, close both FRIDAYs and copy the contents of your installed FRIDAY folder you want (for example `models`) into `FRIDAY-Portable-Data\FRIDAY`; keys are not copied because they are encrypted for each folder. An MCP client set up from the portable FRIDAY works only while it is open (the portable EXE runs from a temporary folder); set clients up from the installed FRIDAY. The portable EXE updates by replacing itself: **Settings → Updates** downloads the new `FRIDAY-Portable-<version>.exe`, checks its checksum, saves it beside the running file and starts it; it never runs the Setup installer, and the old file stays so you can go back. To remove it you delete the file yourself ([section 14](#14-uninstall-friday)). Prefer Setup when you want a Start-menu shortcut, easy updates and a proper uninstall with a keep-data or delete-all choice.
 

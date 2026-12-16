@@ -2,7 +2,7 @@
 
 _FRIDAY - AI ASSISTANT. A Private, Autonomous and Self Learning OS Based on Local & Cloud Models._
 
-**Current shipping version: 1.2.5.7**
+**Current shipping version: 1.3.5.7**
 
 🔑 **What this document is.** How FRIDAY reaches a model and where keys live: the local engines, the cloud providers, encrypted secret storage, the billing and privacy firewalls, how a model is judged free or paid, the one routing contract, local launcher downloads, and the research behind each rule. Sections 11 to 17 are the model-planning side: what runs on which PC, how models are loaded and installed, and which candidates were weighed. It is written for the owner and for contributors who change `electron/models.cjs`, `electron/model-access.cjs`, `electron/billing-firewall.cjs`, `electron/privacy-firewall.cjs` or `kernel/router.py`. The connector list is in [FRIDAY_FEATURES.md](FRIDAY_FEATURES.md), not this file; the registry held 113 services on 2026-12-15 (re-measure: the length of `CONNECTORS` in `electron/connectors.cjs`, for example `node -e "console.log(require('./electron/connectors.cjs').CONNECTORS.length)"`). Threat model: [SECURITY.md](../SECURITY.md). Anything not run against a live key, a real GPU or Windows is marked unverified.
 

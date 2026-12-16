@@ -1,4 +1,4 @@
-# FRIDAY — Storage, Installation, Update & Uninstall Contract (v1.2.5.7)
+# FRIDAY — Storage, Installation, Update & Uninstall Contract (v1.3.5.7)
 
 💾 **What this document is.** The contract for the one disk root: where FRIDAY keeps what, what Setup, update, rollback and uninstall may replace or delete, and what they must never touch. It is written for contributors who change an installer, an updater or anything that writes to disk, and for the owner who wants to know what happens to his data. Pack steps: [INSTALL.md](../INSTALL.md). Stable versus Test in the running app: [FRIDAY_BUILD_AND_RELEASE.md](FRIDAY_BUILD_AND_RELEASE.md). Layout and drift detectors: [FRIDAY_ARCHITECTURE_BASELINE.md](FRIDAY_ARCHITECTURE_BASELINE.md). Status lines say what ran: "UNVERIFIED" means no Windows run exists, and current facts are in [FRIDAY_STATE.md](../FRIDAY_STATE.md).
 

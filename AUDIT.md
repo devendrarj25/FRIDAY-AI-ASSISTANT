@@ -1,7 +1,7 @@
-# FRIDAY — Project Audit (v1.2.5.7)
+# FRIDAY — Project Audit (v1.3.5.7)
 
 Owner: **Devendra Singh Meena (`devendrarj25`)**
-Scope: state of the codebase at version **1.2.5.7**.
+Scope: state of the codebase at version **1.3.5.7**.
 
 📋 What is verified versus not, with the command that is the evidence. Live briefing: [FRIDAY_STATE.md](FRIDAY_STATE.md). Feature map: [docs/FRIDAY_FEATURES.md](docs/FRIDAY_FEATURES.md).
 

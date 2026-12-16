@@ -3,7 +3,7 @@
 _FRIDAY - AI ASSISTANT. A Private, Autonomous and Self Learning OS Based on Local & Cloud Models._
 
 **App:** FRIDAY · **Owner:** Devendra Singh Meena (devendrarj25)
-**Current shipping version: 1.2.5.7**
+**Current shipping version: 1.3.5.7**
 
 This page is the contributor workflow: where work goes, how a branch and a pull request are named, which branch prefixes the merge engine trusts, how commits are written, which documents move with a change, and what nobody touches. It is for anyone who changes this repository, by hand or with a tool. This repository is the whole product. FRIDAY installs, builds, and runs from these files. It does not need an outside assistant service to do that.
 

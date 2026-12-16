@@ -2,7 +2,7 @@
 
 _FRIDAY - AI ASSISTANT. A Private, Autonomous and Self Learning OS Based on Local & Cloud Models._
 
-**Current shipping version: 1.2.5.7**
+**Current shipping version: 1.3.5.7**
 
 🚀 How to publish. This runbook is for the owner: it lists the clicks for a local CMD build, a TEST build and an official release, the checks before and after, and what to do when a publish fails. The number rules are [VERSIONING.md](VERSIONING.md). The workflow catalog is [docs/FRIDAY_GITHUB_ACTIONS.md](docs/FRIDAY_GITHUB_ACTIONS.md). Pack internals are [docs/FRIDAY_BUILD_AND_RELEASE.md](docs/FRIDAY_BUILD_AND_RELEASE.md). How a pull request reaches `main` is [docs/FRIDAY_MERGE_FLOW.md](docs/FRIDAY_MERGE_FLOW.md).
 
@@ -28,7 +28,7 @@ _FRIDAY - AI ASSISTANT. A Private, Autonomous and Self Learning OS Based on Loca
 npm run build:win
 ```
 
-Produces `FRIDAY-Setup-1.2.5.7.exe` and `FRIDAY-Portable-1.2.5.7.exe` under `release\`. It does not create a GitHub Release. Steps: [INSTALL.md](INSTALL.md).
+Produces `FRIDAY-Setup-1.3.5.7.exe` and `FRIDAY-Portable-1.3.5.7.exe` under `release\`. It does not create a GitHub Release. Steps: [INSTALL.md](INSTALL.md).
 
 ## TEST EXE
 

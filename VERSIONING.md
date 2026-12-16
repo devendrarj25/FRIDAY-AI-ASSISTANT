@@ -2,7 +2,7 @@
 
 _FRIDAY - AI ASSISTANT. A Private, Autonomous and Self Learning OS Based on Local & Cloud Models._
 
-**Current shipping version: 1.2.5.7**
+**Current shipping version: 1.3.5.7**
 
 📦 This is the version policy: which number FRIDAY shows, where that number is written once, when it moves, and how every other page keeps up with it. It is for the owner and for anyone who needs to know why a number is what it is. The public version lives in one file, `config/friday-version.json`. Everything else that must show it is rewritten from that file. Click-by-click publish is [RELEASE.md](RELEASE.md). How the pack is built is [docs/FRIDAY_BUILD_AND_RELEASE.md](docs/FRIDAY_BUILD_AND_RELEASE.md). The working rules for any tool that works on this repository, including "never bump the version", are in [AGENTS.md](AGENTS.md).
 
@@ -12,12 +12,12 @@ _FRIDAY - AI ASSISTANT. A Private, Autonomous and Self Learning OS Based on Loca
 
 | Surface                                           | Value     | Used for                                                                                                                     |
 | ------------------------------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| Public FRIDAY (`releaseVersion`)                  | `1.2.5.7` | Four parts from `config/friday-version.json`: the version you see, the release tag, EXE names, and the in-app update compare |
-| npm / electron-builder (`package.json` `version`) | `1.2.5`   | Tools that only accept three-part SemVer                                                                                     |
+| Public FRIDAY (`releaseVersion`)                  | `1.3.5.7` | Four parts from `config/friday-version.json`: the version you see, the release tag, EXE names, and the in-app update compare |
+| npm / electron-builder (`package.json` `version`) | `1.3.5`   | Tools that only accept three-part SemVer                                                                                     |
 
 🧭 `npm run typecheck` prints `FRIDAY` and the public version from the version file before the checker runs. npm itself still prints `friday@` and the three-part encoding first, because that `package.json` field is the first three public parts. It is not a second product version, and it is rewritten whenever the public number changes. Never compare it as an update identity.
 
-Artifacts are `FRIDAY-Setup-1.2.5.7.exe` and `FRIDAY-Portable-1.2.5.7.exe`.
+Artifacts are `FRIDAY-Setup-1.3.5.7.exe` and `FRIDAY-Portable-1.3.5.7.exe`.
 
 Ordering example (an example only, not a shipping claim): 1.4.0 < 1.4.1-test.1 < 1.4.1-test.2 < 1.4.1
 
