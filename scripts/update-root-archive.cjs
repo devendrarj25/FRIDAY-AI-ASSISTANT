@@ -1307,6 +1307,7 @@ async function run(h) {
   const ownerSkipped = [];
   const yoursOnly = [];
   const machineTaken = [];
+  const machineKept = [];
   const keepSet = new Set();
   const incomingHash = new Map();
   const shaOrEmpty = (file) => {
@@ -1367,8 +1368,10 @@ async function run(h) {
       // saved in replaced/), and the newest-packages step brings it up again. Never an edit of yours, never kept.
       machineTaken.push(dest);
     } else if (base && newHash === base && nowHash !== base) {
-      // Upstream did not touch this file since the last archive and you did: your version stays, nothing to merge.
-      yoursOnly.push(dest);
+      // Upstream did not touch this file since the last archive and it differs here: this version stays, nothing to merge.
+      // A lockfile that setup or the build rewrote on this PC is not an edit of yours, and is said so.
+      if (isMachineLock(dest)) machineKept.push(dest);
+      else yoursOnly.push(dest);
       keepSet.add(dest);
     } else if (base && nowHash !== base) {
       if (options.keepLocal && !options.discardLocal) {
@@ -1405,7 +1408,7 @@ async function run(h) {
     );
   }
   out(
-    `${added.length} new, ${replacing.length} to replace, ${same.length} already the same${yoursOnly.length + editedKept.length ? `, ${yoursOnly.length + editedKept.length} kept as yours` : ""}${ownerKept.length + ownerSkipped.length ? `, ${ownerKept.length + ownerSkipped.length} in your own folders left alone` : ""}${protectedSkipped ? `, ${protectedSkipped} protected` : ""}${removedUpstream.length ? `, ${removedUpstream.length} gone upstream` : ""}.`,
+    `${added.length} new, ${replacing.length} to replace, ${same.length} already the same${yoursOnly.length + editedKept.length ? `, ${yoursOnly.length + editedKept.length} kept as yours` : ""}${machineKept.length ? `, ${machineKept.length} lockfile${machineKept.length === 1 ? "" : "s"} refreshed on this PC kept` : ""}${ownerKept.length + ownerSkipped.length ? `, ${ownerKept.length + ownerSkipped.length} in your own folders left alone` : ""}${protectedSkipped ? `, ${protectedSkipped} protected` : ""}${removedUpstream.length ? `, ${removedUpstream.length} gone upstream` : ""}.`,
   );
   if (!baseline) {
     out(
@@ -1504,7 +1507,7 @@ async function run(h) {
     }
   };
   copyInto("replaced", replacing, (rel) => path.join(root, ...rel.split("/")));
-  copyInto("local-files", [...editedReplaced, ...editedKept, ...yoursOnly], (rel) =>
+  copyInto("local-files", [...editedReplaced, ...editedKept, ...yoursOnly, ...machineKept], (rel) =>
     path.join(root, ...rel.split("/")),
   );
   copyInto("incoming", [...ownerKept, ...editedKept], (rel) =>
@@ -1623,6 +1626,13 @@ async function run(h) {
       state: editedGone.length ? "NOTICE" : "DONE",
       what: "gone upstream",
       detail: `${movedAway.length} moved to ${posix(path.relative(root, path.join(snapshot, "removed")))}${editedGone.length ? `; ${editedGone.length} you edited stay: ${editedGone.slice(0, 3).join(", ")}` : ""}`,
+    });
+  }
+  for (const rel of machineKept) {
+    rows.push({
+      state: "KEPT",
+      what: rel,
+      detail: `${rel} was refreshed on this PC by setup or the build and the new version does not change it; it stays (not an edit of yours)`,
     });
   }
   for (const rel of machineTaken) {

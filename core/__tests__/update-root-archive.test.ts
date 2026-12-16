@@ -1888,6 +1888,13 @@ describe("update:root archive route: owner folders get nothing, packages and not
       .sort()
       .pop() as string;
     expect(exists(root, `backup/${snap}/local-files/package-lock.json`)).toBe(true);
+    // The lockfile setup rewrote is named as such, never called an edit of yours.
+    const flat = (text: string) => text.replace(/\n\s+/g, " ");
+    expect(r.text).not.toMatch(/you edited/);
+    expect(flat(r.text)).toMatch(
+      /package-lock\.json was refreshed on this PC by setup or the build/,
+    );
+    expect(flat(r.text)).toMatch(/1 lockfile refreshed on this PC kept/);
     // The baseline is written after a successful run.
     expect(JSON.parse(read(root, "system/update-archive.json")).commit).toBe(SHA1);
   });

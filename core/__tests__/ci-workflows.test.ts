@@ -2019,6 +2019,32 @@ describe("automatic-health workflows", () => {
     expect(src).toContain("gh issue comment");
   });
 
+  it("a failed health step puts the last lines of its output in the report, so the issue names the failure", () => {
+    const resume = fs.readFileSync(path.resolve(DIR, "..", "..", "scripts/resume.cjs"), "utf8");
+    const from = resume.indexOf("const TAIL_LINES");
+    const to = resume.indexOf("const cmd = ");
+    expect(from).toBeGreaterThan(-1);
+    expect(to).toBeGreaterThan(from);
+    const tailOf = new Function(`${resume.slice(from, to)}; return tailOf;`)() as (r: {
+      stdout?: string;
+      stderr?: string;
+    }) => string;
+    const out = Array.from({ length: 80 }, (_, i) => `line ${i + 1}`).join("\n");
+    const tail = tailOf({
+      stdout: `${out}\n`,
+      stderr: "\u001b[31m FAIL core/x.test.ts > a test\u001b[39m\n",
+    });
+    const rows = tail.split("\n");
+    expect(rows.length).toBe(40);
+    expect(rows[rows.length - 1]).toBe(" FAIL core/x.test.ts > a test");
+    expect(tail).not.toContain("\u001b");
+    expect(tailOf({})).toBe("");
+    // Every step that can fail with output hands it on, and the report prints it under its own heading.
+    expect(resume).toContain("tail: tailOf(r)");
+    expect(resume).toContain("last output");
+    expect(resume).toContain("${details}");
+  });
+
   it("a leaked secret fails the scan, and a blocking advisory fails the audit job", () => {
     const src = read("security.yml");
     const doc = load("security.yml");

@@ -181,7 +181,9 @@ describe("the smoke test has an erase scenario: a fresh install, then Delete all
 
   it("installs into a root that does not exist yet, so Setup creates and owns it", () => {
     // A root holding data when Setup looks is adopted, never owned: the data goes in after the install.
-    expect(smoke).toContain('if ($scenario -ne "erase") { New-DataSentinels }');
+    expect(smoke.replace(/\r\n/g, "\n")).toMatch(
+      /if \(\$scenario -ne "erase"\) \{\n\s+New-DataSentinels\n\s+\$script:rootHeldDataAtSetup = \$true\n\s+\} else \{\n\s+New-Item -ItemType Directory -Path \$sandbox -Force/,
+    );
     const erase = smoke.slice(smoke.indexOf("# SCENARIO erase"));
     const install = erase.indexOf("Run-Setup");
     const data = erase.indexOf("New-DataSentinels");
