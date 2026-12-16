@@ -85,7 +85,7 @@ indic-num2words>=1.3.2  # import: num_to_words
 uharfbuzz>=0.57.0
 # Hindi OCR fallback (Apache-2.0): RapidOCR runs the PP-OCR ONNX models through onnxruntime, a 27 MB py3-none-any wheel with
 # the models inside (opencv-python-headless, pyclipper, Shapely and omegaconf come with it; cp312 to cp314 wheels). Optional.
-rapidocr>=3.10.0
+rapidocr>=3.10.1
 # Office, HTML and PDF files to Markdown (MIT, py3-none-any, Python < 3.15): the base install only; the converters that need
 # more packages stay off. magika, the file-type guesser it needs, runs on the onnxruntime above. Optional at runtime.
 markitdown>=0.1.10
