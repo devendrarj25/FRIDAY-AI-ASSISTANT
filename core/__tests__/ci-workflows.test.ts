@@ -637,7 +637,7 @@ describe("PR validation", () => {
 
   it("heals BEFORE the tests so documentation drift can never fail npm test", () => {
     const heal = src.indexOf("release-engine.cjs heal --version");
-    expect(heal).toBeGreaterThan(src.indexOf("run: npm ci"));
+    expect(heal).toBeGreaterThan(src.indexOf("npm ci && exit 0"));
     // Every npm test of PR Validation is sharded; the heal comes before the first of them.
     expect(src.indexOf("npm test -- --shard=")).toBeGreaterThan(-1);
     expect(heal).toBeLessThan(src.indexOf("npm test -- --shard="));
@@ -2019,6 +2019,16 @@ describe("automatic-health workflows", () => {
     expect(src).toContain("gh issue comment");
   });
 
+  it("every Linux npm ci of PR Validation is retried, so one runner network reset does not fail the pull request", () => {
+    const src = read("pr-validation.yml");
+    // The three bash installs (static, tests-linux, docs-only) retry three times with a growing wait and then fail.
+    expect(src.match(/\n\s+npm ci && exit 0\n/g)?.length).toBe(3);
+    expect(src.match(/npm ci failed \(attempt \$attempt of 3\) - retrying/g)?.length).toBe(3);
+    expect(src.match(/sleep \$\(\(attempt \* 15\)\)/g)?.length).toBe(3);
+    // The Windows installs (cmd) keep their single `npm ci` and its own gates.
+    expect(src).toMatch(/shell: cmd\n\s+run: npm ci\n/);
+  });
+
   it("a failed health step puts the last lines of its output in the report, so the issue names the failure", () => {
     const resume = fs.readFileSync(path.resolve(DIR, "..", "..", "scripts/resume.cjs"), "utf8");
     const from = resume.indexOf("const TAIL_LINES");
@@ -2205,7 +2215,7 @@ describe("PR Validation keeps the write token away from the pull request's code"
       const drop = text.indexOf(
         "name: Remove the checkout credential before the pull request's code runs",
       );
-      const install = text.search(/\n\s+run: npm ci\n/);
+      const install = text.search(/\n\s+npm ci && exit 0\n/);
       const fetch = text.indexOf('git fetch --no-tags origin "$BASE_REF"');
       expect(drop, name).toBeGreaterThan(fetch);
       expect(install, name).toBeGreaterThan(drop);

@@ -7,7 +7,7 @@
     ".github/workflows/health-weekly.yml": "3f5b748e7245e2dd46bdfd2c8ed8693851dd57993506a100a0a532d90a9539ea",
     ".github/workflows/main-safety-recovery.yml": "4c77025bc92f99bed630fb67e3335073e7f66287ce5f6b1cee3ebc477ed0bed2",
     ".github/workflows/maintenance.yml": "cf4c94abefb9d16d8d15f6946a3d283338386609b682b5132062d0f5fbf7dc6f",
-    ".github/workflows/pr-validation.yml": "c7eb47100265ff0323b95b1f77aadd532512c3b952a6b83c754dc03b93df7d64",
+    ".github/workflows/pr-validation.yml": "f6959856a43b77d276e723947615c346985c0a266d6862e1a9d970b822281393",
     ".github/workflows/release.yml": "221b26f4d7db8d696b5ecd1b81a91d28251005122f334fa3bd14f1cbe41c37e3",
     ".github/workflows/repository-control.yml": "284783735db74c18ac5da87febf765d8730b8e4a1ea883753158fe5ed6b49692",
     ".github/workflows/safe-merge.yml": "af5d4e08137ca67566f8b582e0235d760584fc3bbf2878dc19001db5219bdeee",

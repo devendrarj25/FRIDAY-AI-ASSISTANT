@@ -364,9 +364,15 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: node scripts/check-added-files.cjs "origin/$BASE_REF"
 
-      - name: Install dependencies (npm ci — package-lock is authoritative)
+      - name: Install dependencies (npm ci — package-lock is authoritative, retried on network errors)
         shell: bash
-        run: npm ci
+        run: |
+          for attempt in 1 2 3; do
+            npm ci && exit 0
+            echo "::warning::npm ci failed (attempt $attempt of 3) - retrying"
+            sleep $((attempt * 15))
+          done
+          exit 1
 
       # The same two gates a developer machine runs in npm run preflight, so a local green and a hosted green
       # name the same checks.
@@ -728,9 +734,15 @@ jobs:
       - name: Node toolchain (from config/toolchain-versions.json)
         uses: ./.github/actions/friday-node
 
-      - name: Install dependencies (npm ci — package-lock is authoritative)
+      - name: Install dependencies (npm ci — package-lock is authoritative, retried on network errors)
         shell: bash
-        run: npm ci
+        run: |
+          for attempt in 1 2 3; do
+            npm ci && exit 0
+            echo "::warning::npm ci failed (attempt $attempt of 3) - retrying"
+            sleep $((attempt * 15))
+          done
+          exit 1
 
       - name: Repair version and documentation in this workspace
         shell: bash
@@ -1380,9 +1392,15 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: node scripts/check-added-files.cjs "origin/$BASE_REF"
 
-      - name: Install dependencies
+      - name: Install dependencies (retried on network errors)
         shell: bash
-        run: npm ci
+        run: |
+          for attempt in 1 2 3; do
+            npm ci && exit 0
+            echo "::warning::npm ci failed (attempt $attempt of 3) - retrying"
+            sleep $((attempt * 15))
+          done
+          exit 1
 
       - name: Documentation, version and type checks
         shell: bash

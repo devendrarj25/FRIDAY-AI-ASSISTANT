@@ -617,8 +617,8 @@ describe("the workflows keep the write credential away from the code they build"
     [".github/workflows/release.yml", "prepare", /\n\s+run: npm ci\n/],
     [".github/workflows/release.yml", "publish", /\n\s+run: npm ci\n/],
     [".github/workflows/test-build.yml", "test-build", /name: Node toolchain/],
-    [".github/workflows/pr-validation.yml", "static", /\n\s+run: npm ci\n/],
-    [".github/workflows/pr-validation.yml", "docs-only", /\n\s+run: npm ci\n/],
+    [".github/workflows/pr-validation.yml", "static", /\n\s+npm ci && exit 0\n/],
+    [".github/workflows/pr-validation.yml", "docs-only", /\n\s+npm ci && exit 0\n/],
   ])(
     "%s %s removes the credential before its code runs and authenticates later git calls itself",
     (file, job, code) => {
