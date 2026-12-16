@@ -199,8 +199,6 @@ function Stop-LockHeartbeat($Beat) {
     }
   } catch { }
 }
-  try { [void]$Beat.Shell.BeginStop($null, $null) } catch { }
-}
 
 # The unpacked wheelhouse folder, or '' when this EXE carries none or it cannot be read. Never an error.
 function Get-Wheelhouse {
