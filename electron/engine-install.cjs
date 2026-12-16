@@ -31,6 +31,8 @@ const HEX64 = /^[a-f0-9]{64}$/;
 const DISK_FACTOR = 1.3;
 /** Zip size to unpacked size, rounded up: the downloaded zip, its copy on disk, and the unpacked files. */
 const UNPACK_FACTOR = 2.5;
+/** How many releases below the newest are read, for a GPU step whose zips are not uploaded to the newest release yet. */
+const WALK_BACK_LIMIT = 10;
 
 class StageError extends Error {
   constructor(stage, message) {
@@ -212,7 +214,23 @@ async function resolvedLlamaPin(deps = {}) {
     if (!got?.ok || !got.tag) return null;
     const assets = (got.assets || []).filter((a) => a?.name && a.url && HEX64.test(a.sha256 || ""));
     if (!assets.length) return null;
-    const pin = { kind: "pinned", version: String(got.version), tag: got.tag, assets };
+    const older = (Array.isArray(got.older) ? got.older : [])
+      .slice(0, WALK_BACK_LIMIT)
+      .map((o) => ({
+        version: String(o?.version ?? ""),
+        tag: String(o?.tag ?? ""),
+        assets: (Array.isArray(o?.assets) ? o.assets : []).filter(
+          (a) => a?.name && a.url && HEX64.test(a.sha256 || ""),
+        ),
+      }))
+      .filter((o) => o.tag && o.assets.length);
+    const pin = {
+      kind: "pinned",
+      version: String(got.version),
+      tag: got.tag,
+      assets,
+      ...(older.length ? { older } : {}),
+    };
     if (key) memo.set(key, pin);
     if (runFile) {
       try {
@@ -346,8 +364,9 @@ const ENGINES = Object.freeze({
     plan: (entry, assets) => llama.planAssets(entry, assets),
     // Upstream's "latest" is a source-only semver release; the Windows zips are in the bNNNN releases, which GitHub marks
     // as pre-releases. The list reader takes the newest bNNNN that has the CPU zip with its digest (no hold, no cadence:
-    // the newest is the one used); the atom feed names a tag only and is usable only where a stored answer holds a digest
-    // for it; the last stored resolve ends the chain.
+    // the newest is the one used; the same list also hands back the next releases for a GPU step whose zips are not
+    // uploaded yet); the atom feed names a tag only and is usable only where a stored answer holds a digest for it; the
+    // last stored resolve ends the chain.
     sources: [
       {
         kind: "github-releases",
@@ -356,6 +375,7 @@ const ENGINES = Object.freeze({
         tagPattern: "^b[0-9]+$",
         allowPrerelease: true,
         compare: "integer",
+        fallbackReleases: WALK_BACK_LIMIT,
         asset: llama.assetPattern({ backend: "cpu", arch: "x64" }),
       },
       {
@@ -436,6 +456,7 @@ function releaseForInstall(spec, answer) {
       version: spec.pinned.version,
       tag: spec.pinned.tag,
       assets: spec.pinned.assets,
+      ...(Array.isArray(spec.pinned.older) ? { older: spec.pinned.older } : {}),
       source: "pinned",
       usedPin: true,
       ok: true,
@@ -502,6 +523,31 @@ function parseBuildNumber(text) {
   return m ? Number(m[1]) : 0;
 }
 
+/**
+ * A GPU build's zips can arrive after its release does: when the newest release has no CUDA pair for this PC, the newest
+ * of the next releases that has one is used. Only a CUDA step walks back; a step with no older release, or whose newest
+ * release plans, keeps the newest release.
+ */
+async function releaseForStep(spec, entry, release, deps = {}) {
+  const planFor = (rel) => spec.plan(entry, rel.assets || [], { fetchText: deps.fetchText });
+  const newest = await planFor(release);
+  const older = Array.isArray(release.older) ? release.older.slice(0, WALK_BACK_LIMIT) : [];
+  if (newest.ok || entry.backend !== "cuda" || !older.length) return { release, planned: newest };
+  for (const alt of older) {
+    const { older: _ignored, ...rest } = release;
+    const rel = { ...rest, version: String(alt.version), tag: alt.tag, assets: alt.assets };
+    const planned = await planFor(rel);
+    if (planned.ok) return { release: rel, planned };
+  }
+  return {
+    release,
+    planned: {
+      ...newest,
+      reason: `${newest.reason}; none of the ${older.length} releases before ${release.tag || release.version} has one either`,
+    },
+  };
+}
+
 async function reusable(root, spec, release, first, deps, fsApi) {
   const found = detectEngine(root, spec, fsApi);
   if (!found.installed || found.backend !== first.backend || found.healthy === false) return null;
@@ -562,11 +608,12 @@ async function installEngine(root, spec, input, deps = {}) {
   if (!local && !release?.assets?.length) {
     return { ok: false, error: release?.error || "the release lists no files", attempts: [] };
   }
-  const tag = safeName(release.tag || release.version);
   const base = engineBase(root, spec);
   const { chain, skipped } = spec.chain(input.facts, input);
+  const firstStep =
+    chain.length && !local ? await releaseForStep(spec, chain[0], release, deps) : null;
   if (input.reuse !== false && chain.length) {
-    const kept = await reusable(root, spec, release, chain[0], deps, fsApi);
+    const kept = await reusable(root, spec, firstStep?.release || release, chain[0], deps, fsApi);
     if (kept) return kept;
   }
   const attempts = skipped.map((s) => ({
@@ -577,9 +624,11 @@ async function installEngine(root, spec, input, deps = {}) {
   }));
 
   for (const entry of chain) {
+    const step = local ? null : await releaseForStep(spec, entry, release, deps);
+    const rel = step?.release || release;
     const planned = local
       ? { ok: true, zips: [], variant: local.variant || "friday-native", files: local.files }
-      : await spec.plan(entry, release.assets, { fetchText: deps.fetchText });
+      : step.planned;
     if (!planned.ok) {
       attempts.push({ backend: entry.backend, ok: false, stage: "plan", reason: planned.reason });
       continue;
@@ -592,7 +641,7 @@ async function installEngine(root, spec, input, deps = {}) {
         return pin
           ? vendor.agreeOnDigest(
               { version: spec.pinned.version, sha256: pin.sha256 },
-              { version: release.version, sha256: z.sha256 },
+              { version: rel.version, sha256: z.sha256 },
             )
           : { ok: true };
       })
@@ -613,7 +662,11 @@ async function installEngine(root, spec, input, deps = {}) {
       continue;
     }
 
-    const final = `${tag}-${safeName(planned.variant)}`;
+    const final = `${safeName(rel.tag || rel.version)}-${safeName(planned.variant)}`;
+    if (rel !== release)
+      say(
+        `the newest release ${release.tag || release.version} has no ${entry.backend} build for this PC; using ${rel.tag}, the newest release that has one`,
+      );
     const staging = nodePath.join(base, `${final}.staging`);
     const target = nodePath.join(base, final);
     // The sizes are named before anything is downloaded (a CUDA build is a pair of zips of 600 to 750 MB).
@@ -682,13 +735,14 @@ async function installEngine(root, spec, input, deps = {}) {
       .map((a) => ({ backend: a.backend, stage: a.stage, reason: a.reason }));
     const marker = {
       id: spec.id,
-      tag: release.tag || release.version,
-      version: String(release.version),
+      tag: rel.tag || rel.version,
+      version: String(rel.version),
       backend: entry.backend,
       variant: planned.variant,
-      source: release.source || null,
+      source: rel.source || null,
       origin: spec.origin || "official",
-      pinnedRelease: Boolean(release.usedPin),
+      pinnedRelease: Boolean(rel.usedPin),
+      ...(rel !== release ? { newestTag: release.tag || release.version } : {}),
       installedAt: now(),
       files: planned.files || planned.zips.map((z) => ({ name: z.name, sha256: z.sha256 })),
       fellBack,
@@ -2708,6 +2762,8 @@ module.exports = {
   engineBase,
   engineSources,
   releaseForInstall,
+  releaseForStep,
+  WALK_BACK_LIMIT,
   engineVersion,
   detectEngine,
   pruneOld,

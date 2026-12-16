@@ -94,6 +94,40 @@ describe("the llama.cpp engine row", () => {
     expect(probes.llamaBackendRow({ backend: "cpu" }, { backend: "cpu" }).missing).toBeFalsy();
   });
 
+  it("a planned build that was not used says why, and that Doctor tries again; a matching pair and a plain marker keep the old text", () => {
+    const row = probes.llamaBackendRow(
+      { backend: "cuda" },
+      {
+        backend: "cpu",
+        fellBack: [
+          {
+            backend: "cuda",
+            stage: "plan",
+            reason: "no CUDA build up to CUDA 13 with its cudart zip in this release",
+          },
+        ],
+      },
+    );
+    expect(row.ok).toBe(false);
+    expect(row.found).toMatch(
+      /^planned cuda, installed cpu \(cuda was not used: no CUDA build up to CUDA 13/,
+    );
+    expect(row.found).toMatch(/Doctor tries it again when a newer release has it/);
+    expect(probes.llamaBackendRow({ backend: "cuda" }, { backend: "cuda" })).toMatchObject({
+      ok: true,
+      found: "planned cuda, installed cuda",
+    });
+    expect(
+      probes.llamaBackendRow(
+        { backend: "cuda" },
+        { backend: "cuda", fellBack: [{ backend: "cuda", reason: "x" }] },
+      ).found,
+    ).toBe("planned cuda, installed cuda");
+    expect(probes.llamaBackendRow({ backend: "cuda" }, { backend: "cpu" }).found).toBe(
+      "planned cuda, installed cpu",
+    );
+  });
+
   it("llamaServerProblem judges llama-server by `--version` alone: a 10240-byte launcher is healthy", () => {
     const server = path.join("/r", "runtime", "engines", "b12619", "llama-server.exe");
     const stat = (size: number) => () => ({ size });

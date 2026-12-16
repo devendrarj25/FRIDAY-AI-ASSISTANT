@@ -28,6 +28,10 @@
 # the SHA-256 of the built file. It changes and deletes nothing; it lists every
 # asset that disagrees.
 #
+# The draft's release id is the answer of the REST create call, never a lookup in the release list: GitHub's lists can
+# lag a write by seconds. The two reads that still list (a draft a failed create left behind, the assets of the draft)
+# look again a bounded number of times (FRIDAY_LIST_BACKOFF, FRIDAY_VERIFY_BACKOFF).
+#
 # Needs GH_TOKEN and GITHUB_REPOSITORY. Exit 0: published and verified.
 # Exit 1: nothing was published (the draft, if any, is deleted), or with
 # --verify: the assets that do not match the built files are listed.
@@ -120,10 +124,54 @@ problems() {
   done
 }
 
+# GitHub's REST lists can lag a write by a few seconds (FRIDAY Test Build run 49680417755: the release list did not
+# show a draft that had just been created, yet showed it 1.5 s later). Nothing here finds a release or an asset it
+# has just written by listing without waiting: the id comes from the create answer, and the two reads that still
+# list (a draft left behind by a failed create, the assets of a release) look again a bounded number of times. The
+# waits are seconds, one per gap, from FRIDAY_LIST_BACKOFF and FRIDAY_VERIFY_BACKOFF (tests set them to zeros).
+pause_for() {
+  [ "$1" = 0 ] || sleep "$1"
+}
+
+# The ids of the drafts of this tag; when none shows yet, looks again after each wait.
+drafts_settled() {
+  local -a waits
+  local n=0 found
+  read -r -a waits <<< "${FRIDAY_LIST_BACKOFF:-2 4 8}"
+  while :; do
+    found=$(drafts 2>/dev/null || true)
+    if [ -n "$found" ] || [ "$n" -ge "${#waits[@]}" ]; then
+      printf '%s' "$found"
+      return 0
+    fi
+    pause_for "${waits[$n]}"
+    n=$((n + 1))
+  done
+}
+
+# problems(), run again while the only complaint is that an asset is missing from the list (it may not show yet).
+# A digest that differs is a wrong file, never lag: it is reported at once.
+problems_settled() {
+  local -a waits
+  local n=0 out
+  read -r -a waits <<< "${FRIDAY_VERIFY_BACKOFF:-3 6 12}"
+  while :; do
+    out=$(problems "$@")
+    case "$out" in
+      *"was not uploaded"* | *"could not be listed"*) ;;
+      *) break ;;
+    esac
+    [ "$n" -lt "${#waits[@]}" ] || break
+    pause_for "${waits[$n]}"
+    n=$((n + 1))
+  done
+  printf '%s' "$out"
+}
+
 if [ "$verify" = true ]; then
   id=$(gh api "repos/$repo/releases/tags/$tag" --jq 'select(.draft | not) | .id' 2>/dev/null) || id=""
   [ -n "$id" ] || { echo "::error::there is no published release $tag to check."; exit 1; }
-  bad=$(problems "$@")
+  bad=$(problems_settled "$@")
   if [ -n "$bad" ]; then
     printf '%s\n' "$bad" | sed 's/^/::error::/'
     echo "::error::the published $tag does not carry the rebuilt files listed above - fix it before anyone updates (rebuild again or publish the next version)."
@@ -149,7 +197,7 @@ cleanup() {
   [ "$published" = true ] && return 0
   [ "$status" -ne 0 ] || return 0
   ids="$id"
-  [ -n "$ids" ] || ids=$(drafts 2>/dev/null || true)
+  [ -n "$ids" ] || ids=$(drafts_settled)
   for candidate in $ids; do
     is_draft=$(gh api "repos/$repo/releases/$candidate" --jq '.draft' 2>/dev/null || echo unknown)
     if [ "$is_draft" = true ]; then
@@ -193,24 +241,32 @@ upload_asset() {
   done
 }
 
-create=(gh release create "$tag" --draft --target "$target" --title "$title" --notes-file "$notes")
-[ "$prerelease" = true ] && create+=(--prerelease)
-"${create[@]}" >/dev/null || drop "the draft release for $tag could not be created or an asset upload failed"
-
-id=$(drafts | head -n 1)
-[ -n "$id" ] || drop "the draft release for $tag was not found after it was created"
+# The release id is the answer of the create call itself: the REST list of releases is never used to find it.
+create=(gh api -X POST "repos/$repo/releases" --jq .id
+  -f "tag_name=$tag" -f "target_commitish=$target" -f "name=$title" -F "body=@$notes"
+  -F draft=true -F "prerelease=$prerelease")
+id=$("${create[@]}") || id=""
+id=$(printf '%s' "$id" | tr -d '[:space:]')
+case "$id" in
+  '' | *[!0-9]*)
+    id=""
+    drop "the draft release for $tag could not be created or an asset upload failed" ;;
+esac
 
 for asset in "$@"; do
   upload_asset "$asset" || drop "$(basename "$asset") could not be uploaded after 3 tries"
 done
 
-bad=$(problems "$@")
+bad=$(problems_settled "$@")
 if [ -n "$bad" ]; then
   printf '%s\n' "$bad" | sed 's/^/::error::/'
   drop "$(printf '%s' "$bad" | head -n 1)"
 fi
 
 if [ "$keep_draft" = true ]; then
+  # Nothing of an unpublished build may be public: read the state by id, never by the lagging list.
+  [ "$(gh api "repos/$repo/releases/$id" --jq '.draft' 2>/dev/null || echo unknown)" != false ] \
+    || drop "release $id of $tag is not a draft after the upload"
   url=$(gh api "repos/$repo/releases/$id" --jq '.html_url' 2>/dev/null || true)
   [ -z "${GITHUB_OUTPUT:-}" ] || echo "draft_url=$url" >> "$GITHUB_OUTPUT"
   published=true

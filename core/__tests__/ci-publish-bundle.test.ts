@@ -40,7 +40,7 @@ function setup() {
     `#!/usr/bin/env bash
 echo "$*" >> "${dir}/calls"
 case "$*" in
-  "release create"*) echo 777 > "${dir}/draft"; exit 0 ;;
+  "api -X POST repos/owner/repo/releases "*) echo 777 > "${dir}/draft"; echo 777; exit 0 ;;
   "api repos/owner/repo/releases/777/assets?per_page=100 --jq .[] | select(.name =="*) exit 0 ;;
   "api --method POST"*)
     file=""; for a in "$@"; do [ -f "$a" ] && file="$a"; done
@@ -89,6 +89,8 @@ function run(s: ReturnType<typeof setup>, assets: string[]) {
         GH_TOKEN: "t",
         // A failed upload would retry; the waits are injected as zero so a regression never makes this test sleep.
         FRIDAY_UPLOAD_BACKOFF: "0 0",
+        FRIDAY_LIST_BACKOFF: "0 0 0",
+        FRIDAY_VERIFY_BACKOFF: "0 0 0",
       },
     },
   );

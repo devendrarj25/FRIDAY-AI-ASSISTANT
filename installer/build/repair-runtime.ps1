@@ -170,24 +170,34 @@ function Update-RunLock([string]$Dir) {
 
 # Refreshes run.lock every five minutes in a runspace of its own while a native pip call blocks this one. Returns the
 # handle for Stop-LockHeartbeat, or $null when it cannot be started (the lock is then only as fresh as the run's start).
+# The runspace is ended by a signal it waits on, never by stopping its pipeline from outside: a Stop on a pipeline that
+# has only just started can race its own disposal and take the whole PowerShell process down.
 function Start-LockHeartbeat([string]$Lock) {
   try {
+    $signal = New-Object System.Threading.ManualResetEvent $false
     $shell = [powershell]::Create()
     [void]$shell.AddScript({
-        param($file)
-        while ($true) {
-          Start-Sleep -Seconds 300
+        param($file, $signal)
+        while (-not $signal.WaitOne(300000)) {
           try { (Get-Item -LiteralPath $file -ErrorAction Stop).LastWriteTime = [DateTime]::Now } catch { }
         }
-      }).AddArgument($Lock)
+      }).AddArgument($Lock).AddArgument($signal)
     $handle = $shell.BeginInvoke()
-    return @{ Shell = $shell; Handle = $handle }
+    return @{ Shell = $shell; Handle = $handle; Signal = $signal }
   } catch { return $null }
 }
 
 function Stop-LockHeartbeat($Beat) {
   if ($null -eq $Beat) { return }
-  try { [void]$Beat.Shell.BeginStop($null, $null) } catch { }
+  try {
+    [void]$Beat.Signal.Set()
+    # The loop ends at once on the signal; when it does not within 5 s the runspace is left to end by itself.
+    if ($Beat.Handle.AsyncWaitHandle.WaitOne(5000)) {
+      try { $Beat.Shell.EndInvoke($Beat.Handle) } catch { }
+      $Beat.Shell.Dispose()
+      $Beat.Signal.Dispose()
+    }
+  } catch { }
 }
 
 # The unpacked wheelhouse folder, or '' when this EXE carries none or it cannot be read. Never an error.

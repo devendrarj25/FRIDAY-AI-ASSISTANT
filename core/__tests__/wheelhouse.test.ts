@@ -894,8 +894,13 @@ describe("the unpacked wheelhouse cannot be swapped between the unpack and pip",
     expect(fn).toMatch(/finally \{\s*Stop-LockHeartbeat \$beat/);
     const beat = fnText("Start-LockHeartbeat");
     expect(beat).toContain("[powershell]::Create()");
-    expect(beat).toContain("Start-Sleep -Seconds 300");
+    expect(beat).toContain("WaitOne(300000)");
     expect(beat).toContain("LastWriteTime");
+    const stopFn = fnText("Stop-LockHeartbeat");
+    expect(stopFn).toContain(".Signal.Set()");
+    // No runspace is stopped from outside: that call raced the pipeline's own disposal and crashed pwsh.
+    expect(stopFn).not.toContain("BeginStop");
+    expect(stopFn).not.toMatch(/\.Stop\(/);
     // A lock refreshed every five minutes outlives the hour after which another run may sweep its folder.
     expect(300).toBeLessThan(3600);
     expect(fnText("Update-RunLock")).toContain("LastWriteTime");
@@ -940,6 +945,8 @@ describe.skipIf(pwsh === null || process.platform === "win32")(
     function world(plan: string[]) {
       const dir = mkdtempSync(path.join(tmpdir(), "friday-repair-"));
       made.push(dir);
+      // run() points TMPDIR here; PowerShell 7 builds its Temp: drive from it and warns when the folder is missing.
+      mkdirSync(path.join(dir, "tmp"));
       const fake = path.join(dir, "fakepy");
       writeFileSync(
         fake,
@@ -1033,6 +1040,7 @@ describe.skipIf(pwsh === null || process.platform === "win32")(
         w,
         '$r = Install-FromWheelhouse $requirements; Write-Output "RESULT=$r MISMATCH=$($script:wheelhouseMismatch)"',
       );
+      expect(out).not.toMatch(/drive root|ObjectDisposedException|not properly handled/);
       expect(out).toContain("RESULT=False MISMATCH=True");
       expect(w.installs()).toHaveLength(1);
       expect(w.installs()[0]).toContain("--no-index");
@@ -1190,9 +1198,10 @@ describe.skipIf(pwsh === null || process.platform === "win32")(
       utimesSync(lock, new Date(2000, 0, 1), new Date(2000, 0, 1));
       const out = run(
         w,
-        `Update-RunLock '${path.dirname(lock)}'; $b = Start-LockHeartbeat '${lock}'; Write-Output "BEAT=$($null -ne $b)"; Stop-LockHeartbeat $b`,
+        `Update-RunLock '${path.dirname(lock)}'; $b = Start-LockHeartbeat '${lock}'; Write-Output "BEAT=$($null -ne $b)"; Stop-LockHeartbeat $b; Write-Output "DONE=$($b.Handle.IsCompleted)"`,
       );
       expect(out).toContain("BEAT=True");
+      expect(out).toContain("DONE=True");
       expect(Date.now() - statSync(lock).mtimeMs).toBeLessThan(120_000);
     });
   },

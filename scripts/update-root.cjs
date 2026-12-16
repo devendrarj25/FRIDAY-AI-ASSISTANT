@@ -1173,7 +1173,9 @@ async function runUpdate(options, depsIn, ctl) {
       state: pythonChanged ? "NOTICE" : "KEPT",
       what: "python packages",
       detail: pythonChanged
-        ? "the requirements changed; run npm run setup:python; the build refreshes the Python packages (no Doctor needed)"
+        ? options.build
+          ? "the requirements changed; the build that starts now refreshes the Python packages (no Doctor needed)"
+          : "the requirements changed; run npm run setup:python; the build refreshes the Python packages (no Doctor needed)"
         : "requirements did not change",
     });
     // Electron and the packs for the EXE are refreshed by the build itself; the update only says which inputs changed.
@@ -1193,8 +1195,9 @@ async function runUpdate(options, depsIn, ctl) {
         rows.push({
           state: "NOTICE",
           what: label,
-          detail:
-            "inputs differ from this PC's last verdict; npm run build:win refreshes it (no Doctor needed)",
+          detail: options.build
+            ? "inputs differ from this PC's last verdict; the build that starts now refreshes it (no Doctor needed)"
+            : "inputs differ from this PC's last verdict; npm run build:win refreshes it (no Doctor needed)",
         });
       }
     }
@@ -1349,7 +1352,8 @@ async function runUpdate(options, depsIn, ctl) {
     const needs = Array.isArray(info.needsYou) ? info.needsYou : [];
     // An installed FRIDAY that is older than this folder is said once; the build that follows makes it current.
     const older = options.build ? "" : updateRecord.staleLine({ root });
-    const todo = left.length ? ` Still to do: ${left.join(", ")}.` : "";
+    // With --build the build that follows does that work itself, so it is not listed as still to do.
+    const todo = left.length && !options.build ? ` Still to do: ${left.join(", ")}.` : "";
     const closing = needs.length
       ? `Update finished, but ${needs.length} of your edits need you: ${needs.slice(0, 6).join(", ")}${needs.length > 6 ? ", ..." : ""}.`
       : "Update finished.";

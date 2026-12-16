@@ -1819,12 +1819,19 @@ function pickGithubRelease(list, s) {
   );
   const best = found[0];
   if (!best) throw noMatch(`no release of ${s.repo} is final and has the wanted file`);
+  // The releases right below the newest, each with its own files (`fallbackReleases`, at most 10): llama.cpp's GPU zips can
+  // arrive after the release does, so an installer may need the newest release that already has them.
+  const keep = Math.max(0, Math.min(10, Math.floor(Number(s.fallbackReleases) || 0)));
+  const older = found
+    .slice(1, 1 + keep)
+    .map((r) => ({ version: r.version, tag: r.tag, assets: r.assets }));
   return {
     version: best.version,
     tag: best.tag,
     ...(best.rel.published_at ? { publishedAt: String(best.rel.published_at) } : {}),
     assets: best.assets,
     asset: best.chosen || null,
+    ...(older.length ? { older } : {}),
     ...(newer ? { newerMajor: newer } : {}),
     digestSource: "official",
   };
@@ -3546,9 +3553,26 @@ function trustStored(value, list = []) {
     if (mate && isSha(stripSha(mate.sha256)) && stripSha(mate.sha256) !== digest) clash = true;
     assets.push({ ...a, sha256: digest });
   }
+  const older = (Array.isArray(value.older) ? value.older : [])
+    .slice(0, 10)
+    .map((o) => ({
+      version: String(o?.version ?? ""),
+      tag: String(o?.tag ?? ""),
+      assets: (Array.isArray(o?.assets) ? o.assets : []).flatMap((a) => {
+        try {
+          httpsUrl(a?.url);
+        } catch {
+          return [];
+        }
+        const digest = stripSha(a.sha256);
+        return !digest || isSha(digest) ? [{ ...a, sha256: digest }] : [];
+      }),
+    }))
+    .filter((o) => /^[\w.+~:-]{1,128}$/.test(o.version) && o.tag && o.assets.length);
+  const { older: _dropped, ...rest } = value;
   return clash
-    ? { ...value, assets: [], distrusted: "the stored digest differs from the pinned one" }
-    : { ...value, assets };
+    ? { ...rest, assets: [], distrusted: "the stored digest differs from the pinned one" }
+    : { ...rest, assets, ...(older.length ? { older } : {}) };
 }
 
 /**

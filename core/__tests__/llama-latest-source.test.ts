@@ -459,3 +459,121 @@ describe("offline and privacy keep the cache", () => {
     expect(vendor.planFeedRefresh({ online: false }).refresh).toBe(false);
   });
 });
+
+describe("the releases just below the newest are handed back, each with its own files", () => {
+  const full = (tag: string) => [
+    zip(tag),
+    zip(tag, "cuda-13.5-x64"),
+    { name: "cudart-llama-bin-win-cuda-13.5-x64.zip", digest: `sha256:${sha("cudart-13.5")}` },
+  ];
+  const withoutFallback = () =>
+    sources().map((s: Record<string, unknown>) => {
+      const { fallbackReleases: _kept, ...rest } = s;
+      return rest;
+    });
+
+  it("the newest keeps only the CPU zip, the two below it carry their CPU and CUDA zips with 64-hex digests", async () => {
+    const n = net({
+      list: [
+        sourceOnly,
+        release("b13345", [zip("b13345")]),
+        release("b13344", full("b13344")),
+        release("b13343", full("b13343")),
+      ],
+    });
+    const out = await resolve(n);
+    expect(out).toMatchObject({ ok: true, tag: "b13345" });
+    expect(out.assets.some((a: { name: string }) => /cuda/.test(a.name))).toBe(false);
+    expect(out.older.map((o: { tag: string }) => o.tag)).toEqual(["b13344", "b13343"]);
+    for (const o of out.older) {
+      expect(o.assets.some((a: { name: string }) => /cuda-13\.5-x64\.zip$/.test(a.name))).toBe(
+        true,
+      );
+      for (const a of o.assets) expect(a.sha256).toMatch(/^[a-f0-9]{64}$/);
+    }
+  });
+
+  it("the list is cut at the limit of ten", async () => {
+    const tags = Array.from({ length: 12 }, (_, i) => `b${13400 - i}`);
+    const n = net({ list: tags.map((t) => release(t, [zip(t)])) });
+    const out = await resolve(n);
+    expect(out.tag).toBe("b13400");
+    expect(out.older).toHaveLength(engines.WALK_BACK_LIMIT);
+    expect(out.older[0].tag).toBe("b13399");
+  });
+
+  it("a source that does not ask for them gets no older list", async () => {
+    const n = net({
+      list: [release("b13345", [zip("b13345")]), release("b13344", full("b13344"))],
+    });
+    const out = await vendor.resolveLatest("llama.cpp", withoutFallback(), {
+      fetchImpl: n.fetchImpl,
+      store: null,
+      now: () => T0,
+      force: true,
+    });
+    expect(out).toMatchObject({ ok: true, tag: "b13345" });
+    expect(out.older).toBeUndefined();
+  });
+
+  it("the engine's list source asks for them", () => {
+    expect(sources()[0].fallbackReleases).toBe(engines.WALK_BACK_LIMIT);
+  });
+
+  describe("a stored answer is checked again, older releases included", () => {
+    const entry = (over: Record<string, unknown>) => ({
+      version: "5",
+      tag: "b5",
+      assets: [],
+      older: [
+        {
+          version: "4",
+          tag: "b4",
+          assets: [{ name: "a.zip", url: "https://github.com/x/a.zip", sha256: sha("a") }],
+        },
+        {
+          version: "3",
+          tag: "b3",
+          assets: [{ name: "b.zip", url: "http://github.com/x/b.zip", sha256: sha("b") }],
+        },
+        {
+          version: "2",
+          tag: "b2",
+          assets: [{ name: "c.zip", url: "https://github.com/x/c.zip", sha256: "not-a-digest" }],
+        },
+      ],
+      ...over,
+    });
+
+    it("an entry with a plain http url or a digest that is not hex is dropped, a good one stays", () => {
+      const out = vendor.trustStored(entry({}), []);
+      expect(out.older.map((o: { tag: string }) => o.tag)).toEqual(["b4"]);
+      expect(out.older[0].assets[0].sha256).toBe(sha("a"));
+    });
+
+    it("a value without older stays without it", () => {
+      const { older: _gone, ...plain } = entry({});
+      const out = vendor.trustStored(plain, []);
+      expect(out.version).toBe("5");
+      expect("older" in out).toBe(false);
+    });
+
+    it("a digest that clashes with the pin drops the files and the older list with them", () => {
+      const pin = {
+        kind: "pinned",
+        version: "5",
+        tag: "b5",
+        assets: [{ name: "n.zip", sha256: sha("pinned") }],
+      };
+      const out = vendor.trustStored(
+        entry({
+          assets: [{ name: "n.zip", url: "https://github.com/x/n.zip", sha256: sha("other") }],
+        }),
+        [pin],
+      );
+      expect(out.assets).toEqual([]);
+      expect(out.distrusted).toMatch(/differs from the pinned/);
+      expect("older" in out).toBe(false);
+    });
+  });
+});

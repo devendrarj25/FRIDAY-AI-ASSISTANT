@@ -458,8 +458,9 @@ describe("speech sizes and packages come from the same plan the Doctor reads", (
     });
     const r = await run(gpuPc, ["qwen3.5:9b"], { FRIDAY_PREFETCH_LLAMACPP: "" });
     expect(r.text).toMatch(
-      /llama\.cpp: the cuda build this PC qualifies for is installed by this setup as cuda-12\.4-x64, SHA-256 checked and health-checked, with the pinned CPU build as the fallback/,
+      /llama\.cpp: the cuda build this PC qualifies for is planned as cuda-12\.4-x64; setup downloads it, checks its SHA-256 and starts it once, and keeps the CPU build of the newest release as the fallback/,
     );
+    expect(r.text).not.toMatch(/is installed by this setup/);
     expect(r.fetched).toContain("llamacpp");
   });
 

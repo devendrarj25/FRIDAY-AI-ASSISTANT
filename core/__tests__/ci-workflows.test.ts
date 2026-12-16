@@ -1509,7 +1509,8 @@ describe("safe merge flow", () => {
             /\bgh\s/.test(run) ||
             run.includes("validation-freshness") ||
             run.includes("GH_TOKEN") ||
-            run.includes("scripts/ci-git.sh");
+            run.includes("scripts/ci-git.sh") ||
+            run.includes("scripts/ci-publish-release.sh");
           if (needsToken) expect(step.env?.GH_TOKEN, label).toBe("${{ github.token }}");
           else expect(step.env?.GH_TOKEN, label).toBeUndefined();
           // The certificate never reaches a step of the job: only the action's inputs carry it.

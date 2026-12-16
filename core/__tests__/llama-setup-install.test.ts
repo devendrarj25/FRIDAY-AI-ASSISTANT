@@ -608,3 +608,129 @@ describe("the CUDA step follows the driver, and each fallback line names its own
     expect(prefetch.sourceHostName(undefined, "base")).toBe("huggingface.co");
   });
 });
+
+describe("a newest release without its CUDA pair walks back to the newest one that has it", () => {
+  const NEWEST = "b2";
+  const cpuName = `llama-${NEWEST}-bin-win-cpu-x64.zip`;
+  /** The newest release holds the CPU zip only; `older` holds the releases below it, the full b1 set by default. */
+  function walkBack(older?: unknown[]) {
+    const rel = release();
+    const body = zipOf({ [server]: "cpu2", "ggml-cpu.dll": "x" });
+    rel.bodies.set(cpuName, body);
+    const newest = {
+      kind: "pinned",
+      version: "2",
+      tag: NEWEST,
+      assets: [
+        {
+          name: cpuName,
+          url: `https://github.com/ggml-org/llama.cpp/releases/download/${NEWEST}/${cpuName}`,
+          bytes: body.length,
+          sha256: sha(body),
+        },
+      ],
+      ...(older === undefined
+        ? { older: [{ version: "1", tag: TAG, assets: rel.pin.assets }] }
+        : older.length
+          ? { older }
+          : {}),
+    };
+    return { rel, pin: newest };
+  }
+  const run = async (dir: string, facts: Facts, w: ReturnType<typeof walkBack>) => {
+    const f = fetcher(w.rel.bodies);
+    const lines: string[] = [];
+    const out = await prefetch.installLlamaEngine(dir, {
+      facts,
+      fetchModel: f.fetchModel,
+      log: (l: string) => lines.push(l),
+      env: { FRIDAY_PYTHON: python },
+      board: false,
+      llama: { pin: w.pin, health: async () => ({ ok: true }) },
+    });
+    return { out, asked: f.asked, text: lines.join("\n") };
+  };
+
+  it("an NVIDIA PC installs the CUDA pair of the release below, names it, and records the newest tag in the marker", async () => {
+    const dir = temp();
+    const { out, asked, text } = await run(dir, nvidia(7.5), walkBack());
+    expect(out).toMatchObject({ ok: true, backend: "cuda", tag: TAG, newestTag: NEWEST });
+    expect([...asked].sort()).toEqual(
+      [`llama-${TAG}-bin-win-cuda-13.5-x64.zip`, "cudart-llama-bin-win-cuda-13.5-x64.zip"].sort(),
+    );
+    expect(text).toMatch(/the newest release b2 has no cuda build for this PC; using b1/);
+    expect(text).toMatch(/ok +llama\.cpp b1 installed: cuda build \(cuda-13\.5\)/);
+    const marker = JSON.parse(
+      readFileSync(
+        path.join(llama.engineDir(dir), `${TAG}-cuda-13.5`, ".friday-engine.json"),
+        "utf8",
+      ),
+    );
+    expect(marker).toMatchObject({ tag: TAG, version: "1", newestTag: NEWEST, backend: "cuda" });
+  });
+
+  it("a second run on the same folder reuses that build and downloads nothing", async () => {
+    const dir = temp();
+    await run(dir, nvidia(7.5), walkBack());
+    const again = await run(dir, nvidia(7.5), walkBack());
+    expect(again.out).toMatchObject({ ok: true, backend: "cuda" });
+    expect(again.asked).toEqual([]);
+  });
+
+  it("no release below has a pair: the CPU zip of the newest release stays, with the reason and the count of releases looked at", async () => {
+    const dir = temp();
+    const w = walkBack();
+    const cpuOnly = w.rel.pin.assets.filter((a: { name: string }) =>
+      /win-cpu-x64\.zip$/.test(a.name),
+    );
+    const { out, asked, text } = await run(
+      dir,
+      nvidia(7.5),
+      walkBack([{ version: "1", tag: TAG, assets: cpuOnly }]),
+    );
+    expect(out).toMatchObject({ ok: true, backend: "cpu", tag: NEWEST });
+    expect(out.newestTag).toBeUndefined();
+    expect(asked).toEqual([cpuName]);
+    expect(text).toMatch(/no CUDA build up to CUDA 13 with its cudart zip/);
+    expect(text).toMatch(/none of the 1 releases before b2/);
+  });
+
+  it("the list is bounded: a pair only at the eleventh release below is not used", async () => {
+    const dir = temp();
+    const w = walkBack();
+    const cpuOnly = w.rel.pin.assets.filter((a: { name: string }) =>
+      /win-cpu-x64\.zip$/.test(a.name),
+    );
+    const filler = Array.from({ length: engines.WALK_BACK_LIMIT }, (_, i) => ({
+      version: String(100 + i),
+      tag: `b${100 + i}`,
+      assets: cpuOnly,
+    }));
+    const beyond = walkBack([...filler, { version: "1", tag: TAG, assets: w.rel.pin.assets }]);
+    const { out, text } = await run(dir, nvidia(7.5), beyond);
+    expect(out).toMatchObject({ ok: true, backend: "cpu", tag: NEWEST });
+    expect(text).toMatch(/none of the 10 releases before b2/);
+  });
+
+  it("a pin without older releases behaves as before: the CPU zip, with the plain CUDA reason", async () => {
+    const dir = temp();
+    const { out, text } = await run(dir, nvidia(7.5), walkBack([]));
+    expect(out).toMatchObject({ ok: true, backend: "cpu", tag: NEWEST });
+    expect(text).toMatch(/no CUDA build up to CUDA 13/);
+    expect(text).not.toMatch(/none of the/);
+  });
+
+  it("a newest release that has a CUDA pair is used as it is, with no walk-back", async () => {
+    const dir = temp();
+    const rel = release();
+    const w = {
+      rel,
+      pin: { ...rel.pin, older: [{ version: "0", tag: "b0", assets: rel.pin.assets }] },
+    };
+    const { out, asked, text } = await run(dir, nvidia(7.5), w);
+    expect(out).toMatchObject({ ok: true, backend: "cuda", tag: TAG });
+    expect(out.newestTag).toBeUndefined();
+    expect(asked.some((n) => /b0/.test(n))).toBe(false);
+    expect(text).not.toMatch(/has no cuda build for this PC/);
+  });
+});
