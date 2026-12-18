@@ -181,7 +181,13 @@ describe("build-windows.cmd is three parts", () => {
     const label = cmd.slice(cmd.indexOf("\r\n:friday_wait_upgrade"));
     expect(label).toContain('if not exist "%TEMP%\\friday-running-tools-upgrade.lock" exit /b 0');
     expect(label).toContain("-match 'powershell'");
-    expect(label).toContain("Wait-Process -Id $p -Timeout 900");
+    // it waits while the lock exists AND its process lives, and gives up after 15 minutes (a lock left by a dead window never holds the build)
+    expect(label).toContain(
+      "Test-Path -LiteralPath (Join-Path $env:TEMP 'friday-running-tools-upgrade.lock')",
+    );
+    expect(label).toContain("Get-Process -Id $p -ErrorAction SilentlyContinue");
+    expect(label).toContain("AddSeconds(900)");
+    expect(label).not.toContain("Wait-Process");
   });
 
   it("names only files a failed build really leaves in the failure line", () => {

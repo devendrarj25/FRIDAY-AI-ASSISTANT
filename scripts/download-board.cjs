@@ -4,7 +4,7 @@
  *
  * In a terminal the rows are redrawn in place about ten times a second, so the bars move smoothly even with two
  * downloads side by side; any other message is printed above the board without breaking it. Anywhere else (a log
- * file, a CI run) there is no redrawing: a line per ten percent of each file and one overall line per finished file.
+ * file, a CI run) there is no redrawing: a line per 25 percent of each file and one overall line per finished file.
  *
  * The one reporter every download of setup, Doctor and the build uses (the API other scripts call; keep it small):
  *
@@ -25,6 +25,21 @@
  * `finish(id, { ok, note, bytes, seconds, speed, sha, skipped, present, items })` fills them; an event
  * `{ verified: true, seconds, bytes, speed }` (electron/model-download.cjs sends it after the SHA-256 check) makes
  * the later `finish` print `sha256 ok`. `items` is free text such as `37/74` (a group row: one row for many files).
+ *
+ * Rows that are not on a console (a log file, CI, a pipe) never get a cursor move: a file prints one line at each 25% (never
+ * at 0%, never at 99%), a heartbeat only when 60 s passed with no other line and bytes grew, and ONE closing row.
+ *
+ * The FRIDAYPROG line protocol (a child that runs under the live host, scripts/live-console.cjs, and so has a pipe for its
+ * stdout, never draws a cursor row itself; it prints one record per line and the host, which owns the console, draws):
+ *
+ *   FRIDAYPROG<TAB>id<TAB>bytesDone<TAB>bytesTotal<TAB>speedBps<TAB>phase<TAB>source<TAB>percent
+ *   FRIDAYDONE<TAB>id<TAB>{json of the finish() fields: ok, note, bytes, seconds, speed, sha, items, present, kept, ...}
+ *
+ * `encodeProgress` / `encodeDone` make a line (no newline), `decodeProgress(line)` reads it back (null for anything else, a
+ * malformed line included, so a damaged record is never drawn), `progressMode({ stream, env })` says which of `tty`
+ * (draw in place yourself), `protocol` (write these lines) and `log` (a line per 25%) a child uses, and
+ * `createProgressEmitter({ stream, env, now })` writes the lines at most once a second for each id. One id in flight is one
+ * in-place row; several are the board. The same module serves electron/run-bytes.cjs callers, prefetch-models and the toolkit.
  *
  * `update` also takes the downloader's own payload `{ id, source, done, total | null, speedBps, etaS | null, phase }`
  * (phase `probing`, `downloading`, `verifying`, `unpacking`; see `fromDownloadProgress`). With no total the row shows a
@@ -72,6 +87,74 @@ const finite = (value, max = Infinity) => {
   const n = Number(value);
   return Number.isFinite(n) && n > 0 ? Math.min(n, max) : n === Infinity ? max : 0;
 };
+/** A row shows no time left until this many bytes arrived or this many ms passed (the first bytes say nothing of the line). */
+const ETA_AFTER_MS = 3000;
+
+/**
+ * The one meter of a running row (the board, the toolkit's own row, the stage rows): a smoothed speed, a time left that
+ * follows the smoothed speed and what remains, none before a megabyte or three seconds, a percent held at 99 while running.
+ * `push(event, at)` takes `{ bytesDone, bytesTotal, speedMbps, etaSeconds, percent }` and returns
+ * `{ speed, eta, percent }`; the numbers from a downloader are made safe first.
+ */
+class RowMeter {
+  constructor({ alpha = SPEED_ALPHA } = {}) {
+    this.alpha = alpha;
+    this.speed = 0;
+    this.started = null;
+  }
+
+  push(event = {}, at = Date.now()) {
+    if (this.started === null) this.started = at;
+    const done = finite(event.bytesDone, MAX_BYTES);
+    const total = finite(event.bytesTotal, MAX_BYTES);
+    this.speed = smoothSpeed(this.speed, finite(event.speedMbps, MAX_SPEED_MBPS), this.alpha);
+    let eta =
+      this.speed > 0 && total > done
+        ? (total - done) / (this.speed * 1e6)
+        : finite(event.etaSeconds, MAX_LEFT_SECONDS + 1);
+    eta = Math.min(eta, MAX_LEFT_SECONDS + 1);
+    if (done < SPEED_MIN_BYTES && at - this.started < ETA_AFTER_MS) eta = 0;
+    const own =
+      event.percent == null ? (total > 0 ? (100 * done) / total : 0) : finite(event.percent, 100);
+    return { speed: this.speed, eta, percent: Math.min(99, Math.max(0, own)) };
+  }
+}
+
+/**
+ * When a log (no cursor) may print a line for a running file: one at each 25% (never at 0%, never at the last step, the
+ * closing row is the one at 100%), and a heartbeat when `heartbeatMs` passed with no line of this file AND bytes arrived
+ * since the last one. A slow line therefore prints a handful of lines for a whole download, never one per percent.
+ */
+class LogThrottle {
+  constructor({ step = 25, heartbeatMs = 60_000 } = {}) {
+    this.step = step;
+    this.heartbeatMs = heartbeatMs;
+    this.bucket = 0;
+    this.lastAt = null;
+    this.lastBytes = 0;
+    this.seenBytes = 0;
+  }
+
+  /** True when this reading is worth a line. `percent` is null for a file with no known size. */
+  should(percent, bytesDone, at = Date.now()) {
+    if (this.lastAt === null) this.lastAt = at;
+    const bucket =
+      percent == null ? 0 : Math.floor(Math.max(0, Math.min(99, Number(percent) || 0)) / this.step);
+    const bytes = Number(bytesDone) || 0;
+    // Alive means bytes arrived since the reading before this one AND since the last line: a stalled file prints nothing.
+    const alive = bytes > this.seenBytes && bytes > this.lastBytes;
+    this.seenBytes = Math.max(this.seenBytes, bytes);
+    let print = bucket > this.bucket;
+    if (!print && at - this.lastAt >= this.heartbeatMs && alive) print = true;
+    if (bucket > this.bucket) this.bucket = bucket;
+    if (print) {
+      this.lastAt = at;
+      this.lastBytes = bytes;
+    }
+    return print;
+  }
+}
+
 /** A size as the owner reads it everywhere: decimal, one decimal (`820.0 MB`); nothing known is `0 B`. */
 const mb = (bytes) => formatBytes(Number(bytes) || 0);
 /** Seconds as `14s`, `6m52s`, `1h03m` (a minute and more is console-table formatDuration). */
@@ -192,12 +275,15 @@ function doneDetail(row, drop = 0) {
     return `${items}${[size, why].filter(Boolean).join("  ")}`;
   }
   const arrived = row.bytesTotal > 0 && row.seconds > 0;
-  const speed =
-    Number(row.speed) > 0 ? Number(row.speed) : averageSpeed(row.bytesTotal, row.seconds);
-  const parts = [];
   // A download that went on from an earlier run: the time and the speed are of the bytes fetched NOW, so the row says how
   // much that was (`820.0 MB (30.0 MB new) in 3s`; on a narrow console `30.0 MB new in 3s`), never the whole file in 3 s.
   const kept = Number(row.kept) > 0 && Number(row.kept) < row.bytesTotal ? Number(row.kept) : 0;
+  // The speed of a finished file is what it fetched in THIS file's time, never the last live reading of its bar.
+  const speed =
+    Number(row.speed) > 0
+      ? Number(row.speed)
+      : averageSpeed(Math.max(0, row.bytesTotal - kept), row.seconds);
+  const parts = [];
   if (row.bytesTotal > 0) {
     const fresh = row.bytesTotal - kept;
     const size =
@@ -359,6 +445,8 @@ function isCheckOnly(event, row) {
  */
 function fromDownloadProgress(event) {
   if (!event || !("done" in event || "phase" in event || "speedBps" in event)) return event;
+  // An event already in the board's own shape (`bytesDone` or `progress`, as the FRIDAYPROG decoder makes it) is not converted.
+  if ("bytesDone" in event || "progress" in event) return event;
   const total = finite(event.total, MAX_BYTES);
   const done = finite(event.done, MAX_BYTES);
   return {
@@ -454,8 +542,12 @@ class DownloadBoard {
     log,
     color,
     env,
+    // `ALL` line: true always, false never, "auto" only while more than one file is on the board (a single download is
+    // one row, nothing to add up).
+    overall = true,
   } = {}) {
     this.stream = stream;
+    this.overall = overall;
     this.env = env || process.env;
     // A console that cannot move the cursor (an old Windows console host) gets lines, not a board redrawn in place.
     this.tty = tty ?? (Boolean(stream && stream.isTTY) && probe(env || process.env, stream).vt);
@@ -473,6 +565,7 @@ class DownloadBoard {
       write(line);
     };
     this.logOverall = () => {
+      if (!this.showOverall()) return;
       const total = this.total();
       const state = `${total.done}/${total.count}/${total.failed}/${Math.round(total.percent * 100)}/${total.bytesDone}`;
       if (state === this.lastOverall) return;
@@ -486,7 +579,7 @@ class DownloadBoard {
     this.drawn = 0;
     // The display width of each line drawn last: a window made narrower wraps them into more rows (see rowsUp).
     this.drawnWidths = [];
-    this.lastDraw = 0;
+    this.lastDraw = -Infinity;
     this.lastBucket = new Map();
     this.timer = null;
     this.stopped = false;
@@ -526,8 +619,7 @@ class DownloadBoard {
       });
     }
     if (this.tty) {
-      this.timer = setInterval(() => this.draw(), this.intervalMs);
-      this.timer.unref?.();
+      this.begin();
       this.draw(true);
     } else {
       // Only what really needs a fetch is named: a row already on disk (`present`) is checked, not downloaded.
@@ -554,6 +646,52 @@ class DownloadBoard {
         : `download plan (${fetching.length}): ${names}${checked ? `; ${checked} more already on disk` : ""}${left}`;
       this.log(say(text, { width: this.width() - 1, prefix: PREFIX }));
     }
+  }
+
+  /** The redraw timer of a console board (one, unref'd, gone with `stop`). */
+  begin() {
+    if (!this.tty || this.timer || this.stopped) return;
+    this.timer = setInterval(() => this.draw(), this.intervalMs);
+    this.timer.unref?.();
+  }
+
+  /**
+   * A row the plan did not announce (a child's FRIDAYPROG record names a file when its first bytes arrive): added in order,
+   * once. `approxBytes` is only a guess for the sums until the real total is known.
+   */
+  ensure(id, approxBytes = 0) {
+    if (this.rows.has(id)) return;
+    this.order.push(id);
+    this.longestId = Math.max(this.longestId, displayWidth(compactId(String(id))));
+    this.rows.set(id, {
+      id,
+      state: "queued",
+      approx: Number(approxBytes) || 0,
+      skipped: false,
+      present: false,
+      onDisk: false,
+      bytesDone: 0,
+      bytesTotal: 0,
+      percent: 0,
+      speed: 0,
+      eta: 0,
+      connections: 0,
+      startedAt: 0,
+    });
+    this.begin();
+  }
+
+  /** True when the board holds files and every one is finished, failed or skipped. */
+  allSettled() {
+    if (!this.rows.size) return false;
+    for (const row of this.rows.values())
+      if (row.state === "queued" || row.state === "running") return false;
+    return true;
+  }
+
+  /** Whether the `ALL` line is drawn (see the `overall` option). */
+  showOverall() {
+    return this.overall === "auto" ? this.rows.size > 1 : Boolean(this.overall);
   }
 
   total() {
@@ -656,28 +794,26 @@ class DownloadBoard {
       row.bytesTotal = row.approx;
       row.percent = Math.min(100, (100 * row.bytesDone) / row.bytesTotal);
     }
-    // The speed is smoothed (one reading in three is the newest), so the line and the time left move gently.
-    row.speed = smoothSpeed(row.speed, finite(event.speedMbps, MAX_SPEED_MBPS));
-    // The time left follows the smoothed speed and what remains; a source with no speed gives its own estimate.
-    row.eta = 0;
-    if (row.speed > 0 && row.bytesTotal > row.bytesDone)
-      row.eta = (row.bytesTotal - row.bytesDone) / (row.speed * 1e6);
-    else row.eta = finite(event.etaSeconds, MAX_LEFT_SECONDS + 1);
-    row.eta = Math.min(row.eta, MAX_LEFT_SECONDS + 1);
-    // The first bytes of a file say nothing about the line (`1.1 KB/135.1 MB  11h19m left`): no time left is promised until a
-    // megabyte has arrived or three seconds have passed.
-    if (row.bytesDone < SPEED_MIN_BYTES && this.now() - (row.startedAt || 0) < 3000) row.eta = 0;
+    // One meter for every row (RowMeter): the speed is smoothed, the time left follows it, and none is promised until a
+    // megabyte has arrived or three seconds have passed (`1.1 KB/135.1 MB  11h19m left`).
+    const reading = (row.meter ||= new RowMeter()).push(
+      {
+        bytesDone: row.bytesDone,
+        bytesTotal: row.bytesTotal,
+        speedMbps: finite(event.speedMbps, MAX_SPEED_MBPS),
+        etaSeconds: event.etaSeconds,
+      },
+      this.now(),
+    );
+    row.speed = reading.speed;
+    row.eta = reading.eta;
     row.connections = finite(event.connections, 999);
     if (!this.tty) {
-      // Ten percent steps up to 90: the last line of a file is its DONE row, never a second row at 100%.
-      const bucket = Math.floor(Math.max(0, Math.min(99, row.percent)) / 10);
+      // A log has no moving bar: a line at each 25%, a heartbeat only when 60 s passed and bytes grew (LogThrottle). The
+      // last line of a file is its DONE row, never a second row at 100%.
       const at = this.now();
-      // A line per ten percent, and at least one every 15 s while the file is still arriving (a log has no moving bar).
-      if (
-        bucket > (this.lastBucket.get(id) ?? -1) ||
-        at - (row.lastLogAt ?? row.startedAt) >= HEARTBEAT_MS
-      ) {
-        this.lastBucket.set(id, Math.max(bucket, this.lastBucket.get(id) ?? -1));
+      const throttle = (row.throttle ||= new LogThrottle());
+      if (throttle.should(row.indeterminate ? null : row.percent, row.bytesDone, at)) {
         row.lastLogAt = at;
         this.logOnce(id, this.rowText(row));
       }
@@ -717,6 +853,8 @@ class DownloadBoard {
     const size = finite(bytes, MAX_BYTES) > 0 ? finite(bytes, MAX_BYTES) : proof.bytes || 0;
     if (size > 0) row.bytesTotal = size;
     const own = row.startedAt ? (this.now() - row.startedAt) / 1000 : 0;
+    // The time of THIS file, as the caller measured it (every caller times its own file, never its whole step); the board's
+    // own clock of the row is the fallback.
     row.seconds = row.present
       ? 0
       : Number(seconds) >= 0 && seconds != null && Number.isFinite(Number(seconds))
@@ -830,8 +968,10 @@ class DownloadBoard {
         .map(linesOf);
     }
     const lines = shown.flat();
-    const overall = cut(renderOverall(this.total(), this.width(), this.idColumn()));
-    lines.push(this.color ? paint(overall, "running") : overall);
+    if (this.showOverall()) {
+      const overall = cut(renderOverall(this.total(), this.width(), this.idColumn()));
+      lines.push(this.color ? paint(overall, "running") : overall);
+    }
     return lines;
   }
 
@@ -846,6 +986,15 @@ class DownloadBoard {
     if (!force && at - this.lastDraw < this.intervalMs) return;
     this.lastDraw = at;
     const lines = this.frame();
+    // A board with nothing to show (every row was skipped and the overall line is hidden) writes no blank line: what was
+    // drawn before is erased, and the next frame starts clean.
+    if (lines.length === 0) {
+      if (this.drawn > 0) this.stream.write(synchronized(`\x1b[${this.rowsUp()}A\x1b[J`, this.env));
+      this.drawn = 0;
+      this.drawnWidths = [];
+      this.lastFrame = "";
+      return;
+    }
     // Nothing changed since the last draw (and the window is the same): no write, so nothing can flicker.
     const same = lines.join("\n");
     if (!force && this.drawn > 0 && same === this.lastFrame && this.rowsUp() === this.drawn) return;
@@ -895,7 +1044,184 @@ function reportDownloadDone(
   stream.write(`${shown.join("\n")}\n`);
 }
 
+/* ------------------------------------------------------------------------------- the FRIDAYPROG line protocol */
+
+const PROGRESS_TAG = "FRIDAYPROG";
+const DONE_TAG = "FRIDAYDONE";
+/** A field of a record: no tab, no line break, a bounded length. */
+const field = (value, max = 120) =>
+  String(value ?? "")
+    .replace(/[\t\r\n]+/g, " ")
+    .slice(0, max);
+const wholeNumber = (value) => {
+  const n = Math.round(finite(value, MAX_BYTES));
+  return Number.isFinite(n) && n > 0 ? n : 0;
+};
+
+/**
+ * One progress record of a download, as a line (no newline). `{ id, done, total, speedBps, phase, source, percent }`; a
+ * size that is not known is 0 and a percent that is not known is empty. Pure.
+ */
+function encodeProgress({ id, done, total, speedBps, phase, source, percent } = {}) {
+  const share = percent == null || percent === "" ? "" : String(Math.round(finite(percent, 100)));
+  return [
+    PROGRESS_TAG,
+    field(id, 80),
+    wholeNumber(done),
+    wholeNumber(total),
+    wholeNumber(speedBps),
+    field(phase, 24) || "downloading",
+    field(source, 40),
+    share,
+  ].join("\t");
+}
+
+/** The closing record of a download: the fields of `DownloadBoard.finish` as JSON. Pure. */
+function encodeDone(id, fields = {}) {
+  const keep = {};
+  for (const key of [
+    "ok",
+    "note",
+    "bytes",
+    "seconds",
+    "speed",
+    "sha",
+    "noDigest",
+    "skipped",
+    "present",
+    "items",
+    "kept",
+  ]) {
+    if (fields[key] !== undefined && fields[key] !== null) keep[key] = fields[key];
+  }
+  if (keep.ok === undefined) keep.ok = true;
+  return `${DONE_TAG}\t${field(id, 80)}\t${JSON.stringify(keep).replace(/[\r\n]+/g, " ")}`;
+}
+
+/**
+ * A record read back: `{ type: "progress", id, event }` (the event in the board's own shape, ready for `update`) or
+ * `{ type: "done", id, fields }` (ready for `finish`); null for any other text and for a damaged record. Pure.
+ */
+function decodeProgress(line) {
+  const text = String(line ?? "").replace(/\r?\n$/, "");
+  if (text.startsWith(`${PROGRESS_TAG}\t`)) {
+    const [, id, done, total, speed, phase, source, percent] = text.split("\t");
+    if (!id) return null;
+    for (const value of [done, total, speed])
+      if (!/^\d{1,16}$/.test(String(value ?? ""))) return null;
+    const bytesTotal = Number(total);
+    const bytesDone = Number(done);
+    const known =
+      percent !== undefined && /^\d{1,3}$/.test(percent) ? Math.min(100, Number(percent)) : null;
+    const progress =
+      known !== null
+        ? known
+        : bytesTotal > 0
+          ? Math.min(100, (bytesDone / bytesTotal) * 100)
+          : null;
+    return {
+      type: "progress",
+      id,
+      event: {
+        bytesDone,
+        bytesTotal,
+        progress,
+        speedMbps: finite(Number(speed) / 1e6, MAX_SPEED_MBPS),
+        source: source || "",
+        phase: phase || "downloading",
+        unknownTotal: bytesTotal === 0 && progress === null,
+      },
+    };
+  }
+  if (text.startsWith(`${DONE_TAG}\t`)) {
+    const [, id, json] = text.split("\t");
+    if (!id) return null;
+    try {
+      const fields = JSON.parse(json);
+      return fields && typeof fields === "object" && !Array.isArray(fields)
+        ? { type: "done", id, fields }
+        : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/** True while the text could still become a record: a partial chunk of a line must not be shown as output. */
+const mayBeRecord = (text) => {
+  const head = String(text ?? "");
+  if (!head) return false;
+  return [PROGRESS_TAG, DONE_TAG].some((tag) =>
+    head.length < tag.length ? tag.startsWith(head) : head.startsWith(tag),
+  );
+};
+
+/**
+ * How a child draws its downloads. `protocol`: it runs under the live host (FRIDAY_LIVE_TTY=1) and its stdout is a pipe,
+ * so it writes FRIDAYPROG lines and the host draws; `tty`: its own stdout is a console, it redraws in place; `log`: a pipe,
+ * a file or CI, one line at each 25%. `FRIDAY_PROGRESS=lines` or `=log` forces the lines.
+ */
+function progressMode({ stream = process.stdout, env = process.env } = {}) {
+  const forced = String(env.FRIDAY_PROGRESS || "").toLowerCase();
+  if (forced === "log") return "log";
+  if (stream && stream.isTTY) return forced === "lines" ? "protocol" : "tty";
+  if (forced === "lines" || String(env.FRIDAY_LIVE_TTY || "") === "1") return "protocol";
+  return "log";
+}
+
+/**
+ * The writer of a protocol child: `progress(id, event)` at most once a second for each id (the first, a change of phase and
+ * the last always go), `done(id, fields)` the closing record. `event` is the board's shape (`bytesDone`, `bytesTotal`,
+ * `speedMbps`, `phase`, `source`, `progress`) or the downloader's (`done`, `total`, `speedBps`). Never throws.
+ */
+function createProgressEmitter({ stream = process.stdout, now = Date.now, everyMs = 1000 } = {}) {
+  const last = new Map();
+  const send = (line) => {
+    try {
+      stream.write(`${line}\n`);
+    } catch {
+      /* a closed pipe only means no row */
+    }
+  };
+  return {
+    progress(id, event = {}) {
+      const at = now();
+      const before = last.get(id);
+      const phase = String(event.phase || "downloading");
+      if (before && before.phase === phase && at - before.at < everyMs) return false;
+      last.set(id, { at, phase });
+      send(
+        encodeProgress({
+          id,
+          done: event.bytesDone ?? event.done,
+          total: event.bytesTotal ?? event.total,
+          speedBps: event.speedBps ?? finite(event.speedMbps, MAX_SPEED_MBPS) * 1e6,
+          phase,
+          source: event.source,
+          percent: event.progress ?? event.percent,
+        }),
+      );
+      return true;
+    },
+    done(id, fields = {}) {
+      last.delete(id);
+      send(encodeDone(id, fields));
+    },
+  };
+}
+
 module.exports = {
+  PROGRESS_TAG,
+  DONE_TAG,
+  RowMeter,
+  LogThrottle,
+  encodeProgress,
+  encodeDone,
+  decodeProgress,
+  mayBeRecord,
+  progressMode,
+  createProgressEmitter,
   DownloadBoard,
   renderRow,
   renderOverall,

@@ -11,6 +11,12 @@
   "powershellMinimum": "7.6.10",
   "electronMinimum": "45.6.1",
   "vcRedistMinimum": "14.52.37029",
+  "upgradePolicy": {
+    "default": "guarded",
+    "node": "safe-helper",
+    "npm": "safe-helper",
+    "powershell": "guarded-not-self"
+  },
   "reasons": {
     "nodeMinimum": "newest Node LTS (nodejs.org index.json, 2026-12-15: v26.15.0 Lithium); the app builds and runs on the newest LTS line (nodeLine), and engines.node in package.json follows this value",
     "npmMinimum": "the npm that Node 26.15.0 ships (nodejs.org index.json npm field, 11.21.3); engines.npm in package.json follows this value",
@@ -22,6 +28,7 @@
     "gitMinimum": "latest Git for Windows (git-scm.com, 2026-12-04)",
     "powershellMinimum": "the newest PUBLISHED PowerShell (metadata.json ReleaseTag v7.6.10, which is also the LTS, 2026-12-04): StableReleaseTag v7.7.0 is tagged but not published to the channels yet (PublishToChannels false), so winget and the release MSI do not offer it and a floor above the published release would fail every PC",
     "electronMinimum": "latest Electron 45.x (npm dist-tag 45-x-y, 2026-12-04); Electron 46 is alpha and beta only (npm tags alpha 46.0.0-alpha.16 and beta 46.0.0-beta.4, 2026-12-15)",
+    "upgradePolicy": "how an item that is installed and supported may be replaced by a newer release: safe-helper (Node.js, npm) = used as it is and replaced only by the verified-MSI helper of setup (one Windows Installer upgrade, elevated in a visible window, node and npm checked afterwards, the old copy restored when they do not answer), never by winget upgrade, which can remove the old MSI and fail to install the new one; guarded = winget may upgrade it, but setup records the release first, re-reads it afterwards and installs the same release again when the tool is gone; guarded-not-self = guarded, and never in place while the tool hosts the running setup (PowerShell 7); default = every item not named",
     "vcRedistMinimum": "file version of the current aka.ms/vc14/vc_redist.x64.exe (read from the download, 2026-12-04)"
   }
 }

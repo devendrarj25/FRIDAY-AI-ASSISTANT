@@ -81,10 +81,13 @@ const VOICE_RUNTIME_ROLES = {
   "moonshine-voice": "small live ear",
   "sherpa-onnx": "Kokoro speaking voice runtime",
   sentencepiece: "Hindi punctuation model",
-  pyaec: "echo canceller",
-  "aec-audio-processing": "echo canceller (Windows)",
-  "pymicro-wakeword": "wake word",
-  sounddevice: "microphone and speaker access",
+  pyaec:
+    "echo canceller: measure-only in the kernel; live echo control is the browser's AEC3 and the renderer's own canceller",
+  "aec-audio-processing":
+    "echo canceller (Windows): measure-only in the kernel; live echo control is the browser's AEC3 and the renderer's own canceller",
+  "pymicro-wakeword": "wake word: installed, not used yet; wake is matched on the transcript",
+  sounddevice:
+    "microphone and speaker access: installed, not used yet (the app captures in the renderer)",
 };
 /**
  * Third-party packages the kernel's voice modules import that setup does not install on purpose, with the reason: each is

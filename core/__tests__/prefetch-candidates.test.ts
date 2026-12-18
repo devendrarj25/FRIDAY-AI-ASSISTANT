@@ -140,7 +140,7 @@ describe("the candidates phase is not part of the canonical phase list", () => {
       "voice-packs",
       "voice-models",
     ]);
-    expect(prefetch.OPTIONAL_PHASES).toEqual(["candidates"]);
+    expect(prefetch.OPTIONAL_PHASES).toEqual(["candidates", "deferred-pulls"]);
     const parsed = prefetch.parsePhases(["--phase", "candidates,voice-models"]);
     expect([...parsed.phases].sort()).toEqual(["candidates", "voice-models"]);
     expect(parsed.unknown).toEqual([]);

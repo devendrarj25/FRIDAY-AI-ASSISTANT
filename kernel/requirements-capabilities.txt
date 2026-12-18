@@ -63,18 +63,21 @@ moonshine-voice>=0.1.6
 sentencepiece>=0.2.3
 # FRIDAY Echo (kernel/echo_canceller.py): SpeexDSP echo canceller, MIT, 83 KB win_amd64 wheel. Optional at runtime.
 pyaec>=1.0.1
+# Both echo backends are measure-only in the kernel (kernel/echo_canceller.py echoShadow returns levels and gates nothing); live echo control is the browser AEC3 plus the renderer canceller.
 # Optional second echo backend (WebRTC AEC3, BSD-3-Clause). The echo canceller prefers it when it imports; FRIDAY_AEC_BACKEND overrides.
 # Marker kept (2026-12-04): aec-audio-processing 1.0.1 (latest) has no Python 3.14 wheel, so Python 3.14 skips it and the SpeexDSP backend stays.
 # The marker lifts itself: config/version-caps.json (aec-audio-processing-python-3-14) names the condition; `npm run caps:check` reports it.
 aec-audio-processing>=1.0.1; python_version < "3.14" and sys_platform == "win32"
 soundfile>=0.14.0
 # Microphone and speaker access (MIT): a pure Python module with a PortAudio-bundled win_amd64 wheel. Optional at runtime.
+# Installed, not used yet: no kernel module imports it (the app captures the microphone in the renderer); only scripts/train-friday-wake.py records takes with it.
 sounddevice>=0.5.6
 # PDF reading (D-10): pdfplumber with pypdfium2 is the default PDF path (MIT, BSD-3 and Apache-2.0, no copyleft).
 # pdfplumber 0.11.11 pins pdfminer.six 20260107 and needs Pillow>=13 and pypdfium2>=5.15.2.
 pdfplumber>=0.11.11
 pypdfium2>=5.15.2
 # "Friday" wake runtime (Apache-2.0, 1.9 MB win_amd64 wheel, needs numpy and pymicro-features, no torch). Optional at runtime.
+# Installed, not used yet: nothing imports it and no wake model ships, so wake is matched on the transcript (src/lib/friday/wake-word.ts).
 pymicro-wakeword>=2.5.0
 # Text front end for Hinglish speech (no pip package exists for Lekhani; it is a data and rules asset).
 # indic-transliteration: Devanagari <-> ITRANS, IAST, ISO, Harvard-Kyoto (MIT, pure Python up to 2.3.117). indic-num2words: digits to Hindi words (Apache-2.0).

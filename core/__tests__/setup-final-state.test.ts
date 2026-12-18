@@ -755,8 +755,10 @@ describe("G10: the Node upgrade says from which version to which, after SETUP PA
   const stage9 = ps1.slice(ps1.indexOf("Write-Stage 11 "));
 
   it("the note is 'Node.js A -> B' built from the installed and the latest version", () => {
-    expect(ps1).toContain("$($_.Label) $($_.Installed) -> $($_.Latest)");
-    expect(ps1).toMatch(/\$names = \(\$script:RunningUpgrades \| ForEach-Object \{/);
+    expect(ps1).toContain('"$($_.label) $($_.from) -> $($_.to)"');
+    expect(ps1).toMatch(/\$names = \(\$queue \| ForEach-Object \{/);
+    // the follow-up note of a release that is not installed names both versions too
+    expect(ps1).toContain("$($item.Label) $($item.Latest) is out (you have $($item.Installed)");
   });
 
   it("step 11 ends: the environment report once, no Doctor, the table, SETUP PASS, and only then the follow-up notes", () => {

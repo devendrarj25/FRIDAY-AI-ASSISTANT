@@ -12,7 +12,7 @@ const paths = require_(path.join(ROOT, "electron/resource-paths.cjs")) as {
   configHealth: () => { name: string; degraded: boolean; error: string }[];
   clearConfigCache: () => void;
 };
-const TABLES = ["sensitive-markers.json", "hinglish-lexicon.json"];
+const TABLES = ["sensitive-markers.json", "hinglish-lexicon.json", "net-line-tiers.json"];
 const proc = process as unknown as { resourcesPath?: string };
 const saved = proc.resourcesPath;
 

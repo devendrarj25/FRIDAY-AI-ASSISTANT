@@ -45,7 +45,6 @@ const EAGERNESS_LABELS: Record<VoiceEarsPrefs["eagerness"], string> = {
 };
 const DENOISE_LABELS: Record<VoiceEarsPrefs["denoise"], string> = {
   off: "Off (hear the plain sound)",
-  rnnoise: "FRIDAY Denoise Basic",
   gtcrn: "FRIDAY Denoise Lite (very small)",
   dpdfnet2: "FRIDAY Denoise",
 };

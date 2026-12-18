@@ -1227,6 +1227,12 @@ const TOOLS = [
     url: "https://nodejs.org/",
     source: "nodejs.org",
     required: true,
+    // A machine-wide MSI: winget upgrade is an uninstall of the old MSI followed by an install of the new one (two
+    // transactions), and a failure between them leaves the PC with no Node.js. Update goes through the official MSI
+    // (the vendor feed: SHA-256 and signature checked, one Windows Installer upgrade), and the job re-detects Node.js
+    // afterwards and installs it again when it is gone (see ensureStillInstalled).
+    machineWide: true,
+    noWingetUpgrade: true,
   }),
   T("npm", "Languages & Runtimes", {
     cmd: "npm",
@@ -1247,6 +1253,7 @@ const TOOLS = [
     url: "https://www.python.org/downloads/",
     source: "python.org",
     required: true,
+    machineWide: true,
   }),
   T("FRIDAY Python", "Languages & Runtimes", {
     url: "https://github.com/astral-sh/python-build-standalone",
@@ -1490,6 +1497,7 @@ const TOOLS = [
     url: "https://git-scm.com/downloads",
     source: "git-scm.com",
     required: true,
+    machineWide: true,
   }),
   T("Git LFS", "Developer Tools", {
     cmd: "git-lfs",
@@ -1514,6 +1522,7 @@ const TOOLS = [
     url: "https://github.com/PowerShell/PowerShell",
     source: "microsoft.com",
     latest: { kind: "github", ref: "PowerShell/PowerShell" },
+    machineWide: true,
   }),
   T("Windows Terminal", "Developer Tools", {
     // `wt --version` is a GUI app alias: running it pops a native modal dialog
@@ -3929,6 +3938,9 @@ async function commandFor(tool, action, opts = {}) {
       "winget",
     ];
     base.push(...(tool.wingetArgs || []));
+    // A row that must never be replaced by winget's uninstall-then-install (Node.js) has no winget update: the job goes
+    // on to the official installer of its vendor feed.
+    if (action === "update" && tool.noWingetUpgrade) return null;
     if (action === "update")
       return [
         "winget",
@@ -5784,8 +5796,48 @@ async function runCoreJob({ tool, action, root }, emit, hooks = {}) {
 /** One install, update or uninstall job; its outcome is recorded once (see `recordedOutcome`). */
 function runJob(args, emit) {
   const tool = toolById(args.id);
-  const job = runJobSteps(args, emit);
+  let job = runJobSteps(args, emit);
+  // An update of a machine-wide installer can remove the old copy and fail to put the new one: the tool is looked for
+  // again afterwards and installed again when it is gone.
+  if (tool && tool.machineWide && args.action === "update")
+    job = Promise.resolve(job).then((outcome) => ensureStillInstalled(tool, args, emit, outcome));
   return tool ? recordedOutcome(tool, args.action, args.root, Promise.resolve(job)) : job;
+}
+
+/**
+ * After an update of a machine-wide row (Node.js, Python, Git, PowerShell 7): the tool is detected again. When it no
+ * longer answers (an installer removed the old copy and did not finish the new one) the same job runs as an install,
+ * so the PC never stays without the tool the update started from. `probe` and `reinstall` are injectable for tests.
+ * Returns the outcome of the update when the tool is still there, else the outcome of the install.
+ */
+async function ensureStillInstalled(tool, args, emit, outcome, deps = {}) {
+  const name = tool.name || tool.id;
+  let present = true;
+  try {
+    const probe =
+      (await deps.probe?.(tool)) ||
+      (await (async () => {
+        await refreshProcessPath(args.root);
+        return probeTool(tool, await loadPipFreeze(true), await loadWingetList(true), args.root);
+      })());
+    present = Boolean(probe && probe.installed);
+  } catch {
+    return outcome;
+  }
+  if (present) return outcome;
+  emit({
+    id: tool.id,
+    action: "update",
+    phase: "Running",
+    line: `${name} is no longer installed after the update: installing it again from the official installer`,
+  });
+  const again = await (deps.reinstall
+    ? deps.reinstall({ ...args, action: "install" })
+    : runJobSteps({ ...args, action: "install" }, emit));
+  if (again && again.ok) return { ...again, restoredAfterUpdate: true };
+  const error = `${name} was removed by the update and could not be installed again${again && again.error ? ` (${again.error})` : ""}. Install it from ${tool.url || "its official site"}${tool.id === "Node.js LTS" ? " or run scripts\\update-node.cmd (it needs no Node.js)" : ""}.`;
+  emit({ id: tool.id, action: "update", ok: false, phase: "Failed", error });
+  return { ok: false, error, removedByUpdate: true };
 }
 
 function runJobSteps({ id, action, root, officialOnly = false }, emit) {
@@ -7169,6 +7221,7 @@ function installerDir(root) {
 }
 
 module.exports = {
+  ensureStillInstalled,
   runElevated,
   childEnv,
   DOTNET_QUIET,

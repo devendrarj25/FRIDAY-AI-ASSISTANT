@@ -2231,7 +2231,14 @@ function runPhase(phase, options, root) {
         `${PREFIX} FRIDAY_PYTHON pointed at ${stale}, which is gone; using the Python setup created.`,
       );
     // A Node.js / npm update left by the last `npm run setup` finishes before anything starts.
-    require("./running-tools-upgrade.cjs").waitForPending();
+    // The phase fails with the reason (so the closing table and the last-build result are written); Doctor, which has no table, exits.
+    require("./running-tools-upgrade.cjs").waitForPending({
+      onBusy: () => {
+        throw new Error(
+          "the Node.js / npm update window from the last setup is still open: answer its Windows prompt and wait until it says it is done, then run the build again",
+        );
+      },
+    });
     return prepareEnvironment(options, root);
   }
   if (phase === "verify-versions") {

@@ -1012,7 +1012,7 @@ describe("the toolkit log of a real setup run", () => {
   const win = { platform: "win32", env: { CI: "", GITHUB_ACTIONS: "" } };
   const installer = require_(path.join(root, "electron/installer-output.cjs"));
 
-  it("prints one line per ten percent of an installer download, not one per chunk", async () => {
+  it("prints one line per 25% of an installer download, not one per chunk or per percent", async () => {
     const lines: string[] = [];
     const stub = {
       detectTools: async () => ({ tools: [] }),
@@ -1039,8 +1039,9 @@ describe("the toolkit log of a real setup run", () => {
       log: (l: string) => lines.push(l),
     });
     const git = lines.filter((l) => /^Git +\[#*-*\] +\d+%/.test(l));
-    expect(git.length).toBeGreaterThanOrEqual(9);
-    expect(git.length).toBeLessThanOrEqual(12); // ten percent steps and the closing row
+    // A line at 25, 50 and 75 percent: never one at 0% or at the end (the closing row is the one at 100%).
+    expect(git).toHaveLength(3);
+    expect(git.map((l) => /(\d+)%/.exec(l)?.[1])).toEqual(["25", "50", "75"]);
     expect(git[1]).toContain("8.4 MB/s");
     expect(lines.some((l) => /Downloading Git \d+%/.test(l))).toBe(false);
   });

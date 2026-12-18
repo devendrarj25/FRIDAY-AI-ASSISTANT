@@ -4333,8 +4333,19 @@ async function resolveDownloadDigest(download, version, options = {}) {
     const digest = download.digestPath
       ? bareDigest(queryJsonPath(doc, expandTemplate(download.digestPath, v, { file, ...tagVars })))
       : digestFromText(got.text, file, length);
-    if (!new RegExp(`^[a-f0-9]{${length}}$`).test(digest))
+    if (!new RegExp(`^[a-f0-9]{${length}}$`).test(digest)) {
+      // A list that holds only the current release (php.net) while a lagging source named the release before it: said
+      // with the version the list does hold, so the caller can ask for that one instead of failing blind.
+      const held = newerListedVersion(got.text, file, v);
+      if (held) {
+        const failure = new Error(
+          `the vendor list holds only ${held} (newer than ${v}, the version the source answered), so it has no digest for ${file}`,
+        );
+        failure.listVersion = held;
+        throw failure;
+      }
       throw new Error("the digest source has no digest of the right kind for this file");
+    }
     return {
       ok: true,
       ...base,
@@ -4344,8 +4355,31 @@ async function resolveDownloadDigest(download, version, options = {}) {
       ...(community ? { community: true } : {}),
     };
   } catch (error) {
-    return { ok: false, error: shortError(error) };
+    return {
+      ok: false,
+      error: shortError(error),
+      ...(error && error.listVersion ? { listVersion: String(error.listVersion) } : {}),
+    };
   }
+}
+
+/**
+ * The highest version, newer than `version`, that a digest list names for the same file shape (the file name with the
+ * version replaced), or "" when it names none. Used only to say why a list has no line for the version asked for.
+ */
+function newerListedVersion(text, file, version) {
+  if (!file || !version || !file.includes(version)) return "";
+  const escape = (part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const shape = new RegExp(file.split(version).map(escape).join("([0-9][0-9A-Za-z.]*)"), "g");
+  let best = "";
+  for (const m of String(text || "")
+    .slice(0, REGEX_TEXT_CAP)
+    .matchAll(shape)) {
+    const found = m[1].replace(/\.$/, "");
+    if (compareVersions(found, version) > 0 && (!best || compareVersions(found, best) > 0))
+      best = found;
+  }
+  return best;
 }
 
 /**

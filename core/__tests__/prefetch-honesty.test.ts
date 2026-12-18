@@ -44,6 +44,7 @@ async function runChat(opts: {
   env?: Record<string, string>;
   phases?: string[];
   fetchFile?: (job: { id: string }) => unknown;
+  resolveFile?: (repo: string, file: string) => Promise<Record<string, unknown>>;
   facts?: Record<string, unknown>;
   answers?: (tag: string) => Promise<Record<string, unknown>>;
 }) {
@@ -78,6 +79,7 @@ async function runChat(opts: {
         return opts.pull(tag);
       },
       ...(opts.fetchFile ? { fetchFile: opts.fetchFile } : {}),
+      ...(opts.resolveFile ? { resolveFile: opts.resolveFile } : {}),
       ...(opts.answers ? { answers: opts.answers } : { skipAnswerCheck: true }),
       startOllama: () => {},
     },
@@ -163,6 +165,13 @@ describe("the best chat model failing is never swallowed (A3-02)", () => {
     const r = await runChat({
       chat,
       pull: () => ({ ok: false, error: "no route" }),
+      // The newest commit and digest of the file are asked of the source: here a fixed answer, never the network.
+      resolveFile: async () => ({
+        ok: true,
+        sha256: "b".repeat(64),
+        size: 10,
+        version: "a".repeat(40),
+      }),
       fetchFile: (job: { id: string; sources?: { url?: string }[] }) => {
         fetched.push(`${job.id}:${job.sources?.[0]?.url ?? ""}`);
         return { ok: false, error: "offline" };

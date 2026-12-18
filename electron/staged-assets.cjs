@@ -81,6 +81,20 @@ const ADOPTED = [
   ["runtime", "installers"],
   // llama.cpp, unpacked by setup, moves with its zip so the chosen folder has the engine too.
   ["runtime", "engines"],
+  // The recall store's small cache (the embedder's files), so a first start needs no second download.
+  ["cache", "chroma"],
+];
+
+/**
+ * Single files of a folder that are adopted by name (the folder's other children are not ours to move): the plan records
+ * setup wrote, so the app starts with the plan this PC was set up for. The same rule as every item: only when the FRIDAY
+ * folder does not hold the file yet, never over a file that is there, never a link.
+ */
+const ADOPTED_FILES = [
+  {
+    segments: ["runtime"],
+    names: ["setup-plan.json", "chat-ctx.json", "chat-speed.json", "setup-notices.json"],
+  },
 ];
 
 /** One running job per resolved root; jobs run one after the other (`tail`), so two roots never overlap. */
@@ -571,6 +585,14 @@ async function listItems(base) {
       found.push({ segments, name, from, link });
     }
   }
+  for (const { segments, names } of ADOPTED_FILES) {
+    for (const name of names) {
+      const from = path.join(base, ...segments, name);
+      const stat = await fs.promises.lstat(from).catch(() => null);
+      if (!stat || (!stat.isFile() && !stat.isSymbolicLink())) continue;
+      found.push({ segments, name, from, link: stat.isSymbolicLink() });
+    }
+  }
   return found;
 }
 
@@ -596,7 +618,11 @@ async function sourceItemKeys(root, env) {
  * copy of another running instance is left). The owner's other folders and files are never touched.
  */
 async function sweepPartials(root, report, { keys, now }) {
-  for (const segments of ADOPTED) {
+  const parents = [
+    ...ADOPTED.map((segments) => ({ segments, only: null })),
+    ...ADOPTED_FILES.map(({ segments, names }) => ({ segments, only: new Set(names) })),
+  ];
+  for (const { segments, only } of parents) {
     const parent = path.join(root, ...segments);
     let names = [];
     try {
@@ -607,6 +633,7 @@ async function sweepPartials(root, report, { keys, now }) {
     for (const name of names) {
       const own = OWN_PARTIAL.exec(name);
       if (!own) continue;
+      if (only && !only.has(name.slice(0, own.index))) continue;
       if (!keys.has(foldCase([...segments, name.slice(0, own.index)].join("/")))) continue;
       const full = path.join(parent, name);
       try {
@@ -819,6 +846,7 @@ async function whenIdle() {
 module.exports = {
   STAGING_NAME,
   ADOPTED,
+  ADOPTED_FILES,
   pointerPath,
   isLocalPath,
   recordStaging,

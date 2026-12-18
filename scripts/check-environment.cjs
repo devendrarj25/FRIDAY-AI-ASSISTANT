@@ -276,6 +276,9 @@ const windowsEdition = (recordedFacts = null) => {
 
 const checks = [];
 const add = (c) => checks.push(c);
+/** The fix of a missing npm: `npm run setup` cannot run then, the CMD wrapper needs no npm. */
+const NODE_RECOVERY =
+  "scripts\\setup-windows.cmd (it needs no npm; scripts\\update-node.cmd repairs only Node.js)";
 /** Absolute path of the interpreter FRIDAY would use, filled in below. */
 let pythonExecutable = null;
 
@@ -289,6 +292,7 @@ let pythonExecutable = null;
     ok: supported(v, versions.nodeMinimum),
     found: `v${v}`,
     want: SUPPORTED.node,
+    // This check runs on Node.js, so `npm run setup` can still start; when npm is gone the npm row names the CMD wrapper.
     fix: "npm run setup",
     url: "https://nodejs.org/en/download",
   });
@@ -311,7 +315,8 @@ let pythonExecutable = null;
     ok: supported(v, versions.npmMinimum),
     found: v ? `v${v}` : "not found",
     want: SUPPORTED.npm,
-    fix: "npm run setup",
+    // npm itself is gone: `npm run setup` cannot start, the CMD wrapper needs no npm (and update-node.cmd repairs Node.js only).
+    fix: v ? "npm run setup" : NODE_RECOVERY,
     url: "https://docs.npmjs.com/downloading-and-installing-node-js-and-npm",
   });
 }

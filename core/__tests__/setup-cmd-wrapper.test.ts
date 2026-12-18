@@ -32,6 +32,14 @@ describe("scripts\\setup-windows.cmd", () => {
     expect(code).not.toMatch(/\bwhere (node|npm)\b/);
   });
 
+  it("is the way back from \"'npm' is not recognized\": it names scripts\\update-node.cmd and finds the per-user Node.js", () => {
+    expect(text).toContain("'npm' is not recognized");
+    expect(text).toContain("scripts\\update-node.cmd");
+    expect(code).toContain(
+      'if exist "%LOCALAPPDATA%\\Programs\\nodejs\\node.exe" set "PATH=%LOCALAPPDATA%\\Programs\\nodejs;%PATH%"',
+    );
+  });
+
   it("puts a Node.js installed a moment ago on this window's PATH and keeps the exit code", () => {
     expect(code).toContain(
       'if exist "%ProgramFiles%\\nodejs\\node.exe" set "PATH=%ProgramFiles%\\nodejs;%PATH%"',
@@ -52,15 +60,22 @@ describe("scripts\\setup-windows.cmd", () => {
     expect(pkg.scripts["setup"]).toContain("scripts/setup-windows.ps1");
   });
 
-  it("the background Node.js upgrade installs Node.js again when node.exe is gone afterwards", () => {
+  it("the Node.js upgrade puts a working Node.js back when node.exe is gone afterwards, in a fixed order", () => {
     const ps1 = fs.readFileSync(path.join(root, "scripts", "setup-windows.ps1"), "utf8");
-    const at = ps1.indexOf("function Start-RunningToolUpgrades");
-    const body = ps1.slice(at, ps1.indexOf("function Show-NodeAndNpmLatest"));
-    const repair = body.indexOf("node.exe is missing after the upgrade");
-    expect(repair).toBeGreaterThan(0);
-    expect(body.indexOf("winget install --id OpenJS.NodeJS.LTS")).toBeGreaterThan(repair);
-    // the repair runs before the result line reads which version answers
-    expect(body.indexOf("Result 'Node.js'")).toBeGreaterThan(repair);
+    const at = ps1.indexOf("function Invoke-NodeUpgrade(");
+    const body = ps1.slice(at, ps1.indexOf("function Invoke-NpmUpgrade"));
+    const ladder = [
+      "Node.js does not answer",
+      "Restore-NodeSnapshot $snapshot $folder",
+      "installing the same checked Node.js release again",
+      "Install-NodePerUserZip $to",
+      "$result.Phase = 'failed'",
+    ].map((part) => body.indexOf(part));
+    expect(ladder.every((i) => i > 0)).toBe(true);
+    expect([...ladder].sort((a, b) => a - b)).toEqual(ladder);
+    // nothing in the upgrade path removes the installed Node.js first
+    expect(body).not.toMatch(/winget (upgrade|uninstall)/);
+    expect(body).not.toMatch(/msiexec[^\r\n]*\/x\b/);
   });
 
   it("never waits for a key: a double-clicked start is relaunched in a window that stays open (cmd /k)", () => {

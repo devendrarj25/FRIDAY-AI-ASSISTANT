@@ -45,6 +45,7 @@ const kit = require_(path.join(repo, "scripts/setup-training.cjs")) as {
     envs: string[];
     planOnly: boolean;
     strict: boolean;
+    now: boolean;
     unknown: string[];
   };
   driverAtLeast: (driver: string, floor?: string) => boolean;
@@ -180,8 +181,10 @@ describe("arguments and pure helpers", () => {
       envs: ["brain", "voice"],
       planOnly: true,
       strict: true,
+      now: false,
       unknown: ["--x"],
     });
+    expect(kit.parseArgs(["--now"]).now).toBe(true);
     expect(kit.parseArgs(["--root=C:\\F"]).root).toBe("C:\\F");
   });
 

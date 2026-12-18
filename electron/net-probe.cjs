@@ -247,8 +247,14 @@ function learnRangeless(host, probe) {
     probe.hosts[name] = { ...(probe.hosts[name] || { ok: true }), ranges: false };
 }
 
+/** The kept probe answer of this PC (`{ checkedAt, hosts }`), read without asking the network; an empty one when there is none. */
+function readProbe(root, io = fs) {
+  return root ? readCache(cachePath(root), io) : { hosts: {} };
+}
+
 module.exports = {
   probeHosts,
+  readProbe,
   rangeless,
   learnRangeless,
   orderSources,

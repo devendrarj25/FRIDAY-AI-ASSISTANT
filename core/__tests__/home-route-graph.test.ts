@@ -85,8 +85,10 @@ const ON_DEMAND = [
  * task list now derives from, the Manual fallback policy in the registry and the contract, and the transfer
  * pause/resume/cancel methods of the models engine (about 18 KB). The selection-mode resolver (about 40 KB) is loaded
  * on first use through import() and stays out of the first bundle.
+ * Raised to 7260 KB (measured 7241) for the listening wiring of 2026-12-18: the echo mode word, the denoise engine
+ * the plan sends, the PC class slack and the Bluetooth advice (about 13 KB) are read by the same voice state.
  */
-const HOME_SOURCE_BUDGET_KB = 7240;
+const HOME_SOURCE_BUDGET_KB = 7260;
 
 describe("the home route's static imports", () => {
   const files = homeGraph();

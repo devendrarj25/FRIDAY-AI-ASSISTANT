@@ -8,6 +8,11 @@
     "diskFactor": 1.3,
     "diskReserveGb": 1,
     "upgradeOfferRatio": 0.6,
+    "ollamaMinVersion": {
+      "default": "",
+      "byFamily": {},
+      "note": "The lowest Ollama version setup keeps without updating it (scripts/prefetch-models.cjs planOllamaUpdate): a working Ollama is not replaced by a 2 GB installer for a patch release. `default` applies to every plan, `byFamily` to a model family (the part of the tag before the colon, e.g. qwen3.5); empty means no floor. The model pages publish no minimum (https://ollama.com/library/qwen3.5 read 2026-12-18, none stated), so none is invented here: a registry that refuses a pull with 'requires a newer version of Ollama' makes setup update Ollama once and ask again. Fill a family in when its page or release notes name one."
+    },
     "ollamaMinDriver": "550",
     "ollamaMinComputeCap": 5,
     "gpuMinTotalGb": 3.5,

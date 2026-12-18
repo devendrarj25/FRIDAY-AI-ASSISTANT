@@ -230,7 +230,11 @@ describe("the Visual C++ runtime floor and the Python series", () => {
     expect(fn("Update-IfNewer")).toContain("Write-VendorLatest $Label $Command $VersionArguments");
     expect(fn("Get-VendorLatest")).toContain("Get-GitHubLatestRelease 'git-for-windows/git'");
     expect(fn("Get-VendorLatest")).toContain("Get-GitHubLatestRelease 'PowerShell/PowerShell'");
-    expect(ps1).toContain("download the LTS installer from https://nodejs.org/en/download");
+    // Node.js is never upgraded by winget (that is an uninstall and an install in two runs): its newest release is staged,
+    // checked and installed as one Windows Installer upgrade, or named as scripts\\update-node.cmd
+    expect(fn("Update-IfNewer")).toContain("'Node.js'");
+    expect(ps1).toContain("scripts\\update-node.cmd");
+    expect(ps1).not.toMatch(/winget upgrade --id \$wid/);
   });
 });
 
@@ -433,6 +437,8 @@ describe.skipIf(pwsh === null || process.platform === "win32")(
           "function Clear-PendingDownload { }",
           "function Test-Administrator { $true }",
           "function Wait-InstallerProcess { }",
+          // the wait for another installation that holds Windows Installer is its own function (tested in node-upgrade.test.ts)
+          "function Wait-WindowsInstallerIdle { }",
           "$script:Exit = 1638",
           "function Start-Process { [pscustomobject]@{ ExitCode = $script:Exit } }",
           "$work = Join-Path ([IO.Path]::GetTempPath()) ('friday-installer-' + [guid]::NewGuid().ToString('N')); New-Item -ItemType Directory -Path $work | Out-Null",

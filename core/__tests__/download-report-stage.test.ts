@@ -129,7 +129,7 @@ describe("the stage reporter", () => {
     expect(line).not.toMatch(/MB\/s| in 0s/);
   });
 
-  it("74 wheels are one live row (a line per ten percent in a log) and ONE closing line, never a bar per wheel", () => {
+  it("74 wheels are one live row (a line per quarter in a log) and ONE closing line, never a bar per wheel", () => {
     const out = sink();
     let clock = 0;
     const reporter = stage.createStageReporter({ stream: out, env: {}, now: () => clock });

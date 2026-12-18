@@ -16,7 +16,9 @@
  *        [--line 26] [--range ^45.6.1] [--series 3.14] [--root R] [--run-id ID] [--fresh]
  *   node scripts/toolchain-newest.cjs confirm --item git --installed "<text after the update>" [--path P] [--root R]
  *
- * `decide` prints one JSON line: { item, label, installed, newest, action, floorBelow, note, source, cached, checkedAt }.
+ * `decide` prints one JSON line: { item, label, installed, newest, action, floorBelow, required, optional, upgrade, note,
+ * source, cached, checkedAt }. `required` = something must be installed (missing or below the floor); `optional` = a supported
+ * copy with a newer release out; `upgrade` = the item's replacement policy (see upgradePolicyOf).
  * A newest that could not be read is said in `note` (never silently kept); the exit code is always 0. Stdlib only.
  */
 
@@ -58,6 +60,29 @@ function compareVersions(a, b) {
   }
   if (x.pre !== y.pre) return x.pre ? -1 : 1;
   return 0;
+}
+
+/**
+ * How an item may be replaced, read from `upgradePolicy` of config/toolchain-versions.json (no list is hard-coded here):
+ *   safe-helper  the item runs setup or is a machine-wide MSI that setup runs on (Node.js, npm): a supported copy is used
+ *                and never uninstalled; a newer release goes in only through the verified-MSI helper (scripts/running-tools-
+ *                upgrade.cjs, the "safe upgrade" of setup-windows.ps1), never through `winget upgrade`
+ *   guarded      any other tool: winget may upgrade it, but the installed release is recorded first, re-read afterwards and
+ *                put back when the tool vanished (Update-IfNewer and Restore-VanishedTool of setup-windows.ps1)
+ *   guarded-not-self  as guarded, and never upgraded in place while it hosts the running setup (PowerShell 7)
+ * An item with no entry takes `default`, and a missing file or key reads as `guarded`.
+ */
+const POLICY_VALUES = ["safe-helper", "guarded", "guarded-not-self"];
+function upgradePolicyOf(item, file) {
+  let table = {};
+  try {
+    const path_ = file || path.join(__dirname, "..", "config", "toolchain-versions.json");
+    table = JSON.parse(require("node:fs").readFileSync(path_, "utf8")).upgradePolicy || {};
+  } catch {
+    table = {};
+  }
+  const value = table[item] !== undefined ? table[item] : table.default;
+  return POLICY_VALUES.includes(value) ? value : "guarded";
 }
 
 /** The decision: install (missing), update (older than the newest, or below the floor) or reuse. */
@@ -509,6 +534,7 @@ async function check(item, input = {}, deps = {}) {
 
   const verdict = decide({ installed: input.installed, newest, floor: input.floor });
   if (verdict.note) note = note ? `${note}; ${verdict.note}` : verdict.note;
+  const policy = upgradePolicyOf(item, input.policyFile);
   const result = {
     item,
     label: spec.label,
@@ -516,6 +542,11 @@ async function check(item, input = {}, deps = {}) {
     newest,
     action: verdict.action,
     floorBelow: verdict.floorBelow,
+    // required: the installed copy cannot run (below its floor) or is not installed, so something must be installed. A
+    // supported copy with a newer release out is optional: it is used as it is, and replaced only by the policy's road.
+    required: verdict.action === "install" || verdict.floorBelow === true,
+    optional: verdict.action === "update" && verdict.floorBelow !== true,
+    upgrade: policy,
     note,
     source,
     cached,
@@ -580,6 +611,8 @@ function confirm(item, input = {}, deps = {}) {
 
 module.exports = {
   ITEMS,
+  POLICY_VALUES,
+  upgradePolicyOf,
   CACHE_MS,
   parseVersion,
   compareVersions,

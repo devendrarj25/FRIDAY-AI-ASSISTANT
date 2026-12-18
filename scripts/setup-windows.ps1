@@ -12,7 +12,13 @@ param(
   [switch]$Training,
   # `-QuickEdit off` switches the text selection (QuickEdit) of THIS console off and `-QuickEdit restore` puts it back; no
   # setup work is done and the exit code is 0. scripts\build-windows.cmd and `npm run doctor` call it around their run.
-  [ValidateSet('off', 'restore')][string]$QuickEdit = ''
+  [ValidateSet('off', 'restore')][string]$QuickEdit = '',
+  # `-UpdateNode` installs, repairs or updates ONLY Node.js (scripts\update-node.cmd starts it; it needs no Node.js and no npm): the
+  # newest LTS of the line this app is built on, from the official MSI after its SHA-256 and signature were checked, as one
+  # Windows Installer upgrade, with node and npm asked afterwards what they answer and the old copy put back when they do not.
+  # `-NodeUpgradeState <file>` is the visible helper window that setup starts when it ends (the file holds what to do).
+  [switch]$UpdateNode,
+  [string]$NodeUpgradeState = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -339,11 +345,6 @@ function Record-Notice([string]$Id, [string]$Label, [string]$Reason, [string]$In
 
 function Clear-Notice([string]$Id) {
   if ($Id) { Invoke-NoticeCli @('clear', '--id', $Id) }
-}
-
-# A value written inside single quotes of a generated script: an apostrophe (C:\Users\O'Brien) is doubled.
-function ConvertTo-PsLiteral([string]$Text) {
-  return "$Text".Replace("'", "''")
 }
 
 # The user PATH with one entry appended, or '' when it already lists it (compared in any case, as written and as
@@ -1071,14 +1072,18 @@ function Invoke-NodeDownload([string]$Url, [string]$Target, [string]$Label) {
 # joined. One connection often runs far below the line; the pieces need nothing but curl.exe (Windows 10 and newer). A live
 # row shows the size done of the total, the speed and the time left. Returns $true when $Target holds every byte (the caller
 # checks its SHA-256 or signature as for any download), $false when anything is missing, so the single-stream transports run
-# next; the pieces are removed either way.
+# next. The pieces are KEPT when the line stalls or drops (with <file>.pieces.json, the url and size they belong to): the
+# next call finds them and asks only for the missing end of each piece (a range that starts where the piece stopped, the same
+# resume as curl -C -), up to three rounds in one call. They are removed once the file is joined, or when the url or size
+# changed; a piece nobody continued for two weeks is cleaned by Invoke-OfficialDownload.
 function Invoke-CurlRangeDownload([string]$Url, [string]$Target, [string]$Label) {
   $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
   if (-not $curl) { return $false }
-  $pieces = New-Object System.Collections.Generic.List[string]
+  $plan = New-Object System.Collections.Generic.List[object]
   $procs = New-Object System.Collections.Generic.List[object]
   $live = Test-LiveConsole
   $hidden = $false
+  $meta = "$Target.pieces.json"
   try {
     $head = @(& curl.exe --silent --head --location --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 60 $Url 2>$null)
     if ($LASTEXITCODE -ne 0 -or $head.Count -eq 0) { return $false }
@@ -1093,17 +1098,23 @@ function Invoke-CurlRangeDownload([string]$Url, [string]$Target, [string]$Label)
     if (-not $ranges -or $length -lt 33554432) { return $false }
     $count = 8
     $each = [int64][math]::Ceiling($length / $count)
+    # Pieces of an earlier call count only when they belong to this url, this size and this split; anything else is removed.
+    $same = $false
+    if (Test-Path -LiteralPath $meta) {
+      try {
+        $old = Get-Content -LiteralPath $meta -Raw | ConvertFrom-Json
+        $same = ("$($old.url)" -eq $Url) -and ([int64]$old.length -eq $length) -and ([int]$old.count -eq $count)
+      } catch { $same = $false }
+    }
+    Get-ChildItem -LiteralPath (Split-Path -Parent $Target) -Filter ((Split-Path -Leaf $Target) + '.piece*') -File -ErrorAction SilentlyContinue |
+      Where-Object { -not $same -or $_.Name -like '*.next' } | Remove-Item -Force -ErrorAction SilentlyContinue
+    if (-not $same) { Remove-Item -LiteralPath $meta -Force -ErrorAction SilentlyContinue }
+    [IO.File]::WriteAllText($meta, ([ordered]@{ url = $Url; length = $length; count = $count } | ConvertTo-Json -Compress))
     for ($i = 0; $i -lt $count; $i++) {
       $from = [int64]$i * $each
       $to = [math]::Min($length - 1, $from + $each - 1)
       if ($from -gt $to) { break }
-      $piece = "$Target.piece$i"
-      Remove-Item -LiteralPath $piece -Force -ErrorAction SilentlyContinue
-      $pieces.Add($piece)
-      $curlArgs = @('--fail', '--silent', '--show-error', '--location', '--proto', '=https', '--proto-redir', '=https', '--connect-timeout', '30', '--speed-limit', '1024', '--speed-time', '60', '--retry', '3', '--range', "$from-$to", '--output', ('"' + $piece + '"'), ('"' + $Url + '"'))
-      $child = Start-Process -FilePath 'curl.exe' -ArgumentList $curlArgs -NoNewWindow -PassThru
-      $null = $child.Handle  # keeps the exit code readable after the process ended
-      $procs.Add($child)
+      $plan.Add([pscustomobject]@{ Piece = "$Target.piece$i"; From = $from; To = $to })
     }
     if ($live) { try { [Console]::CursorVisible = $false; $hidden = $true } catch { } }
     $frames = [char[]]'|/-\'
@@ -1112,49 +1123,89 @@ function Invoke-CurlRangeDownload([string]$Url, [string]$Target, [string]$Label)
     $last = [int64]0
     $tick = 0
     $lastBeat = 0
-    for (;;) {
-      $running = @($procs | Where-Object { -not $_.HasExited })
-      $done = [int64]0
-      foreach ($piece in $pieces) { if (Test-Path -LiteralPath $piece) { $done += (Get-Item -LiteralPath $piece).Length } }
-      if ($done -gt $last) { $last = $done; $moved = Get-Date }
-      $seconds = [math]::Max(0.1, ((Get-Date) - $started).TotalSeconds)
-      if ($running.Count -eq 0) { break }
-      if (((Get-Date) - $moved).TotalSeconds -gt 90) {
-        foreach ($proc in $running) { Stop-ProcessTree $proc.Id }
-        return $false
+    $stalled = $false
+    for ($round = 1; $round -le 3 -and -not $stalled; $round++) {
+      $procs.Clear()
+      foreach ($part in $plan) {
+        $have = if (Test-Path -LiteralPath $part.Piece) { (Get-Item -LiteralPath $part.Piece).Length } else { [int64]0 }
+        if ($have -gt ($part.To - $part.From + 1)) { Remove-Item -LiteralPath $part.Piece -Force; $have = [int64]0 }
+        if ($have -eq ($part.To - $part.From + 1)) { continue }
+        $next = "$($part.Piece).next"
+        Remove-Item -LiteralPath $next -Force -ErrorAction SilentlyContinue
+        $curlArgs = @('--fail', '--silent', '--show-error', '--location', '--proto', '=https', '--proto-redir', '=https', '--connect-timeout', '30', '--speed-limit', '1024', '--speed-time', '60', '--retry', '3', '--range', "$($part.From + $have)-$($part.To)", '--output', ('"' + $next + '"'), ('"' + $Url + '"'))
+        $child = Start-Process -FilePath 'curl.exe' -ArgumentList $curlArgs -NoNewWindow -PassThru
+        $null = $child.Handle  # keeps the exit code readable after the process ended
+        $procs.Add([pscustomobject]@{ Proc = $child; Part = $part; Next = $next })
       }
-      $speed = [double]$done / $seconds
-      $left = if ($speed -gt 0) { Format-Elapsed (([double]$length - $done) / $speed) } else { '-' }
-      $text = '{0}  {1} / {2}  {3:N1} MB/s  {4} left' -f $Label, (Format-Size $done), (Format-Size $length), ($speed / 1000000), $left
-      if ($live) {
-        $room = (Get-LineWidth) - 3
-        if ($text.Length -gt $room) { $text = $text.Substring(0, $room) }
-        Write-Host ("`r" + $frames[$tick % $frames.Count] + ' ' + $text + (' ' * [math]::Max(0, $room - $text.Length))) -NoNewline -ForegroundColor Cyan
-        $tick++
-        Start-Sleep -Milliseconds 250
-      } else {
-        if ($seconds - $lastBeat -ge 15) { Write-Host "[FRIDAY] $text"; $lastBeat = $seconds }
-        Start-Sleep -Milliseconds 500
+      if ($procs.Count -eq 0) { break }
+      for (;;) {
+        $running = @($procs | Where-Object { -not $_.Proc.HasExited })
+        $done = [int64]0
+        foreach ($part in $plan) {
+          if (Test-Path -LiteralPath $part.Piece) { $done += (Get-Item -LiteralPath $part.Piece).Length }
+          if (Test-Path -LiteralPath "$($part.Piece).next") { $done += (Get-Item -LiteralPath "$($part.Piece).next").Length }
+        }
+        if ($done -gt $last) { $last = $done; $moved = Get-Date }
+        $seconds = [math]::Max(0.1, ((Get-Date) - $started).TotalSeconds)
+        if ($running.Count -eq 0) { break }
+        if (((Get-Date) - $moved).TotalSeconds -gt 90) {
+          foreach ($job in $running) { Stop-ProcessTree $job.Proc.Id }
+          $stalled = $true
+          break
+        }
+        $speed = [double]$done / $seconds
+        $left = if ($speed -gt 0) { Format-Elapsed (([double]$length - $done) / $speed) } else { '-' }
+        $text = '{0}  {1} / {2}  {3:N1} MB/s  {4} left' -f $Label, (Format-Size $done), (Format-Size $length), ($speed / 1000000), $left
+        if ($live) {
+          $room = (Get-LineWidth) - 3
+          if ($text.Length -gt $room) { $text = $text.Substring(0, $room) }
+          Write-Host ("`r" + $frames[$tick % $frames.Count] + ' ' + $text + (' ' * [math]::Max(0, $room - $text.Length))) -NoNewline -ForegroundColor Cyan
+          $tick++
+          Start-Sleep -Milliseconds 250
+        } else {
+          if ($seconds - $lastBeat -ge 15) { Write-Host "[FRIDAY] $text"; $lastBeat = $seconds }
+          Start-Sleep -Milliseconds 500
+        }
+      }
+      if ($live) { Write-Host ("`r" + (' ' * ((Get-LineWidth) - 1)) + "`r") -NoNewline }
+      # What each curl delivered continues its piece (the bytes of a range that started where the piece stopped are a valid
+      # continuation, whether the process finished or was stopped); the next round asks for what is still missing.
+      foreach ($job in $procs) {
+        if (-not (Test-Path -LiteralPath $job.Next)) { continue }
+        $have = if (Test-Path -LiteralPath $job.Part.Piece) { (Get-Item -LiteralPath $job.Part.Piece).Length } else { [int64]0 }
+        $room = ($job.Part.To - $job.Part.From + 1) - $have
+        if ((Get-Item -LiteralPath $job.Next).Length -le $room) {
+          $in = [IO.File]::OpenRead($job.Next)
+          $out = [IO.File]::Open($job.Part.Piece, [IO.FileMode]::Append, [IO.FileAccess]::Write)
+          try { $in.CopyTo($out, 4194304) } finally { $out.Dispose(); $in.Dispose() }
+        }
+        Remove-Item -LiteralPath $job.Next -Force -ErrorAction SilentlyContinue
       }
     }
-    if ($live) { Write-Host ("`r" + (' ' * ((Get-LineWidth) - 1)) + "`r") -NoNewline }
-    foreach ($proc in $procs) { if ($proc.ExitCode -ne 0) { return $false } }
     $total = [int64]0
-    foreach ($piece in $pieces) { if (Test-Path -LiteralPath $piece) { $total += (Get-Item -LiteralPath $piece).Length } else { return $false } }
+    foreach ($part in $plan) {
+      if (-not (Test-Path -LiteralPath $part.Piece)) { return $false }
+      $got = (Get-Item -LiteralPath $part.Piece).Length
+      if ($got -ne ($part.To - $part.From + 1)) { return $false }
+      $total += $got
+    }
     if ($total -ne $length) { return $false }
     $out = [IO.File]::Open($Target, [IO.FileMode]::Create, [IO.FileAccess]::Write)
     try {
-      foreach ($piece in $pieces) {
-        $in = [IO.File]::OpenRead($piece)
+      foreach ($part in $plan) {
+        $in = [IO.File]::OpenRead($part.Piece)
         try { $in.CopyTo($out, 4194304) } finally { $in.Dispose() }
       }
     } finally { $out.Dispose() }
-    return ((Get-Item -LiteralPath $Target).Length -eq $length)
+    if ((Get-Item -LiteralPath $Target).Length -ne $length) { return $false }
+    # Joined: the pieces have done their work.
+    foreach ($part in $plan) { Remove-Item -LiteralPath $part.Piece -Force -ErrorAction SilentlyContinue }
+    Remove-Item -LiteralPath $meta -Force -ErrorAction SilentlyContinue
+    return $true
   } catch {
     return $false
   } finally {
-    foreach ($proc in $procs) { try { if (-not $proc.HasExited) { Stop-ProcessTree $proc.Id } } catch { } }
-    foreach ($piece in $pieces) { Remove-Item -LiteralPath $piece -Force -ErrorAction SilentlyContinue }
+    foreach ($job in $procs) { try { if (-not $job.Proc.HasExited) { Stop-ProcessTree $job.Proc.Id } } catch { } }
     if ($hidden) { try { [Console]::CursorVisible = $true } catch { } }
   }
 }
@@ -1239,10 +1290,12 @@ function Invoke-OfficialDownload([string]$Url, [string]$FileName, [string[]]$Mir
   $script:DownloadSha256 = "$Sha256".Trim().ToLowerInvariant()
   if ($script:DownloadSha256 -notmatch '^[0-9a-f]{64}$') { $script:DownloadSha256 = '' }
   $target = Join-Path (Get-DownloadFolder) $FileName
-  # A part nobody continued for two weeks is gone; a newer one is what the next transport resumes.
+  # A part (or a curl range piece) nobody continued for two weeks is gone; a newer one is what the next transport resumes.
   try {
-    Get-ChildItem -LiteralPath (Split-Path -Parent $target) -Filter '*.part' -File -ErrorAction SilentlyContinue |
-      Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-14) } | Remove-Item -Force -ErrorAction SilentlyContinue
+    foreach ($leftover in @('*.part', '*.piece*')) {
+      Get-ChildItem -LiteralPath (Split-Path -Parent $target) -Filter $leftover -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-14) } | Remove-Item -Force -ErrorAction SilentlyContinue
+    }
   } catch { }
   if (Test-Path -LiteralPath $target) {
     # A file of an earlier run whose SHA-256 is the published one is the download: nothing is fetched twice.
@@ -1515,12 +1568,15 @@ function Write-ElevationNote([string]$What) {
   Write-Step "$What may ask for permission (UAC): choose Yes or run as administrator"
 }
 # A permission prompt (UAC) the owner answered No to, for one tool: one line, and no second prompt for the same tool in this
-# run. winget answers 0x8A15010C (-1978334964) for a cancelled install, msiexec 1602 or 1223, and Start-Process -Verb RunAs
+# run. winget answers 0x8A15010C (-1978334964) for a cancelled install, msiexec 1602 (user cancelled) or 1223, and Start-Process -Verb RunAs
 # throws "The operation was canceled by the user." The tool is the label of the Ensure-* call that is running.
 $script:CurrentTool = ''
 $script:UacDeclinedTools = @{}
+# The exit code of the last installer Install-Package ran (the safe Node.js upgrade reads it to tell kept from failed).
+$script:LastInstallerExit = [long]0
 function Test-UacDeclined([string]$Reason, [long]$Code = 0) {
-  if ($Code -eq -1978334964 -or $Code -eq 1223) { return $true }
+  # 1602 = ERROR_INSTALL_USEREXIT: the person cancelled the installation (MS Learn, Windows Installer error codes).
+  if ($Code -eq -1978334964 -or $Code -eq 1223 -or $Code -eq 1602) { return $true }
   return [bool]("$Reason" -match '(?i)canceled by the user|cancelled by the user')
 }
 function Get-UacToolName([string]$Fallback) {
@@ -1570,6 +1626,34 @@ function Start-InstallerProcess([string]$FilePath, [string[]]$Arguments, [bool]$
   }
 }
 
+# True while another installation holds the one Windows Installer mutex (Windows Update, another setup). Best effort: when the mutex
+# cannot be looked at, it is not busy.
+function Test-WindowsInstallerBusy {
+  $mutex = $null
+  try {
+    if (-not [Threading.Mutex]::TryOpenExisting('Global\_MSIExecute', [Security.AccessControl.MutexRights]::Synchronize, [ref]$mutex)) { return $false }
+    $held = $false
+    try {
+      $free = $mutex.WaitOne(0)
+      if ($free) { $mutex.ReleaseMutex() } else { $held = $true }
+    } catch [Threading.AbandonedMutexException] { $held = $false }
+    return $held
+  } catch {
+    return $false
+  } finally {
+    if ($mutex) { $mutex.Dispose() }
+  }
+}
+
+function Wait-WindowsInstallerIdle {
+  $deadline = (Get-Date).AddMinutes(5)
+  $said = $false
+  while ((Test-WindowsInstallerBusy) -and (Get-Date) -lt $deadline) {
+    if (-not $said) { $said = $true; Write-Step 'another installation is running: waiting for Windows Installer (up to 5 min)' }
+    Start-Sleep -Seconds 5
+  }
+}
+
 function Install-Package([string]$File, [string[]]$SilentArgs, [string[]]$Publishers = @(), [bool]$ChecksumVerified = $false) {
   $extension = [IO.Path]::GetExtension($File).ToLowerInvariant()
   $leaf = Split-Path -Leaf $File
@@ -1582,18 +1666,39 @@ function Install-Package([string]$File, [string[]]$SilentArgs, [string[]]$Publis
     Remove-Item -LiteralPath $File -Force -ErrorAction SilentlyContinue
     throw "$leaf changed after it was checked; it was deleted and not run"
   }
-  if ($extension -eq '.msi') {
-    $arguments = @('/i', "`"$File`"") + $SilentArgs
-    # A per-machine MSI needs elevation and /qn shows no prompt: a window that is not elevated asks through UAC.
-    $process = Start-InstallerProcess 'msiexec.exe' $arguments $true
-  } else {
-    $process = Start-InstallerProcess $File $SilentArgs
+  # 1618 (ERROR_INSTALL_ALREADY_RUNNING) is the answer of Windows Installer while another installation holds its one mutex (Windows
+  # Update, another setup): that is not a failure of this file, so the MSI starts again after 15 s, up to 20 times (5 minutes).
+  $startLimit = if ($extension -eq '.msi') { 20 } else { 1 }
+  $process = $null
+  # Waiting for the mutex BEFORE the first start keeps a window that is not elevated from asking for permission again on every retry.
+  if ($extension -eq '.msi') { Wait-WindowsInstallerIdle }
+  for ($attempt = 1; $attempt -le $startLimit; $attempt++) {
+    if ($extension -eq '.msi') {
+      $arguments = @('/i', "`"$File`"") + $SilentArgs
+      # A per-machine MSI needs elevation and /qn shows no prompt: a window that is not elevated asks through UAC.
+      $process = Start-InstallerProcess 'msiexec.exe' $arguments $true
+    } else {
+      $process = Start-InstallerProcess $File $SilentArgs
+    }
+    $sizeNote = ''
+    try { $sizeNote = (Format-Size ((Get-Item -LiteralPath $File).Length)) + ' installer' } catch { }
+    Wait-InstallerProcess $process "installing $(Split-Path -Leaf $File)" $sizeNote
+    if ($script:InstallerTimedOut) {
+      throw "$(Split-Path -Leaf $File) did not finish within its time limit of $($script:InstallerHardMinutes) minutes and was stopped; trying the next source"
+    }
+    if ($extension -eq '.msi' -and $process.ExitCode -eq 1618 -and $attempt -lt $startLimit) {
+      Write-Step "another installation is running (1618); trying $leaf again in 15 s"
+      Start-Sleep -Seconds 15
+      continue
+    }
+    break
   }
-  $sizeNote = ''
-  try { $sizeNote = (Format-Size ((Get-Item -LiteralPath $File).Length)) + ' installer' } catch { }
-  Wait-InstallerProcess $process "installing $(Split-Path -Leaf $File)" $sizeNote
-  if ($script:InstallerTimedOut) {
-    throw "$(Split-Path -Leaf $File) did not finish within its time limit of $($script:InstallerHardMinutes) minutes and was stopped; trying the next source"
+  $script:LastInstallerExit = [long]$process.ExitCode
+  # 1602 (the person cancelled the installation) or 1223 (the permission prompt was cancelled): nothing was installed, and no second
+  # prompt for the same tool follows in this run.
+  if (Test-UacDeclined '' $process.ExitCode) {
+    Set-UacDeclined (Get-UacToolName (Split-Path -Leaf $File))
+    throw "$leaf was cancelled (exit code $($process.ExitCode)): the permission prompt or the installer was declined, so nothing was changed"
   }
   $installTook = Format-Elapsed (((Get-Date) - $installStarted).TotalSeconds)
   # 1638 (a newer copy is already installed) is the answer of an MSI package and of Microsoft's vc_redist bootstrapper only.
@@ -2242,11 +2347,47 @@ function Resolve-DataRow([string]$Row) {
 
 # Downloads one row through the resolver into the download folder (its host list, size check and first-seen SHA-256 apply) and
 # draws the one closing row; the resolver's answer stays in $script:LastDataDownload for Save-DataRow.
-function Receive-DataRow([string]$Row, [string]$FileName) {
+function Receive-DataRow([string]$Row, [string]$FileName, $Found = $null) {
   $file = Join-Path (Get-DownloadFolder) $FileName
-  if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
+  $wanted = if ($Found -and "$($Found.sha256)" -match '^[0-9a-fA-F]{64}$') { "$($Found.sha256)".ToLowerInvariant() } else { '' }
   $started = Get-Date
+  # A file of an earlier run whose SHA-256 is the pinned one is the download: nothing is fetched twice (and a slow line is not
+  # asked for the same bytes again). Any other file at that name is stale and goes.
+  if (Test-Path -LiteralPath $file) {
+    $kept = ''
+    if ($wanted) { try { $kept = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() } catch { } }
+    if ($kept -and $kept -eq $wanted) {
+      $size = (Get-Item -LiteralPath $file).Length
+      $script:LastDataDownload = [pscustomobject]@{ ok = $true; sha256 = $wanted; digestSource = "$($Found.digestSource)"; signer = '' }
+      Write-DoneRow ('{0}  {1} already on this PC, SHA-256 matches {2} - not downloaded again' -f $FileName, (Format-Size $size), $(if ("$($Found.digestSource)") { "the $($Found.digestSource) one" } else { 'the pinned one' }))
+      return $file
+    }
+    Remove-Item -LiteralPath $file -Force
+  }
   $got = Invoke-PinResolver @('download', $Row, '--dest', $file)
+  $road = ''
+  if ((-not $got -or -not $got.ok -or -not (Test-Path -LiteralPath $file)) -and $wanted -and "$($Found.url)" -match '^https://raw\.githubusercontent\.com/([^/]+)/([^/]+)/([0-9a-f]{40})/(.+)$') {
+    # The second official road of the same file: the same GitHub repository at the same commit through github.com/<repo>/raw/..., a
+    # different edge path than raw.githubusercontent.com. It must deliver exactly the pinned SHA-256 or it is deleted.
+    $why = if ($got -and $got.reason) { "$($got.reason)" } else { 'the download did not finish' }
+    $second = "https://github.com/$($Matches[1])/$($Matches[2])/raw/$($Matches[3])/$($Matches[4])"
+    Write-Step "second road for ${FileName}: github.com raw, same commit"
+    try {
+      [void](Invoke-OfficialDownload $second $FileName @() $wanted)
+      $actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+      if ($actual -ne $wanted) {
+        Clear-PendingDownload
+        Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+        throw "SHA-256 mismatch for $FileName from github.com (file deleted)"
+      }
+      Write-DownloadRow 'sha256'
+      $got = [pscustomobject]@{ ok = $true; sha256 = $wanted; digestSource = "$($Found.digestSource)"; signer = '' }
+      $road = 'github.com raw'
+    } catch {
+      Write-MethodFailure "$Row second road" $_.Exception.Message
+      Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+    }
+  }
   if (-not $got -or -not $got.ok -or -not (Test-Path -LiteralPath $file)) {
     $why = if ($got -and $got.reason) { "$($got.reason)" } else { 'the download did not finish' }
     throw "$Row could not be downloaded: $why"
@@ -2254,7 +2395,8 @@ function Receive-DataRow([string]$Row, [string]$FileName) {
   $size = (Get-Item -LiteralPath $file).Length
   $script:DownloadedBytes += [long]$size
   $script:LastDataDownload = $got
-  Write-DoneRow ('{0}  {1} in {2}  {3} ok' -f $FileName, (Format-Size $size), (Format-Elapsed (((Get-Date) - $started).TotalSeconds)), "$($got.digestSource)")
+  $via = if ($road) { " via $road" } else { '' }
+  Write-DoneRow ('{0}  {1} in {2}  {3} ok{4}' -f $FileName, (Format-Size $size), (Format-Elapsed (((Get-Date) - $started).TotalSeconds)), "$($got.digestSource)", $via)
   return $file
 }
 
@@ -2274,7 +2416,7 @@ function Install-ResolvedTesseract {
   Assert-ReleaseNewer "$($found.version)"
   $name = Split-Path -Leaf ([uri]"$($found.url)").AbsolutePath
   if (-not $name -or $name -match '[\\/:]' -or $name -match '\.\.') { throw "refusing to download to the file name '$($name -replace '[^\x20-\x7e]', '?')'" }
-  $file = Receive-DataRow 'Tesseract OCR' $name
+  $file = Receive-DataRow 'Tesseract OCR' $name $found
   Install-Package $file @('/S') @($script:PublisherMannheim)
   # The record checks that the SHA-256 is the hash of the file at --path: the installer file and its own hash go together
   # (the installed tesseract.exe is another file with another hash).
@@ -2484,7 +2626,7 @@ function Install-TesseractHindi {
       try { [void](Resolve-DataRow $bestRow); $row = $bestRow } catch { Write-MethodFailure 'Tesseract best Hindi data' $_.Exception.Message }
     }
     $found = Resolve-DataRow $row
-    $file = Receive-DataRow $row 'hin.traineddata'
+    $file = Receive-DataRow $row 'hin.traineddata' $found
     $placed = ''
     $shipped = Join-Path (Split-Path -Parent $exe) 'tessdata'
     if ($env:TESSDATA_PREFIX -and (Test-Path -LiteralPath $env:TESSDATA_PREFIX)) { $shipped = $env:TESSDATA_PREFIX }
@@ -2594,7 +2736,7 @@ function Install-TesseractBestData([string]$Exe) {
         # Without a recorded size nothing is compared: the file that is there stays.
         if ([long]$found.size -le 0 -or (Get-Item -LiteralPath $target).Length -ge [long]$found.size) { continue }
       }
-      $file = Receive-DataRow $row "$lang-best.traineddata"
+      $file = Receive-DataRow $row "$lang-best.traineddata" $found
       Copy-Item -LiteralPath $file -Destination $target -Force
       Save-DataRow $row $found $target
       Write-Step "Tesseract $lang data upgraded to tessdata_best ($folder)"
@@ -2774,9 +2916,45 @@ function Set-ToolChecked([string]$Label, [bool]$Updated, [bool]$ListRead = $fals
   if ($known -notcontains $name) { $env:FRIDAY_TOOLCHAIN_CHECKED = (@($known) + $name) -join ',' }
 }
 
+# A tool whose update removed it. winget upgrade of an MSI or EXE package is an uninstall of the old release followed by an install
+# of the new one, as two separate runs; when the second one fails (a declined prompt, a locked file, a dropped line) the tool is gone
+# and everything that needs it fails later, far from the cause. Update-IfNewer therefore records what the tool answers BEFORE the
+# update, reads it again AFTER, and when it no longer answers installs the SAME release again (winget install --version <before>
+# --force) and says so. A tool that is still gone is named in $script:ToolVanished so its own install methods run (Ensure-Tool).
+$script:ToolVanished = ''
+function Restore-VanishedTool([string]$Label, [string]$Id, [string]$Command, [string[]]$VersionArguments, [string]$Before) {
+  Write-Step "$Label does not answer after the update; installing $Before again"
+  try {
+    $wingetArgs = @('install', '--id', $Id, '--exact', '--source', 'winget', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity', '--force')
+    # Git for Windows prints 2.56.1.windows.2; its winget version is 2.56.1.2.
+    $pin = "$Before" -replace '\.windows\.', '.'
+    if ($pin -match '^\d+(\.\d+)+$') { $wingetArgs += @('--version', $pin) }
+    # Out-Host: the live row of winget is shown, and nothing of it becomes part of what this function returns.
+    Invoke-WingetQuiet $wingetArgs "winget restore $Label" | Out-Host
+  } catch { }
+  Refresh-Path
+  $now = if ($Command) { Get-Version $Command $VersionArguments } else { $null }
+  if ($now) {
+    Write-Step "$Label $now answers again (restored; nothing was lost)"
+    Add-FollowUp "${Label}: an update removed it and $now was installed again; nothing is missing. The newer release was not installed"
+    return $true
+  }
+  return $false
+}
+
 function Update-IfNewer([string]$Label, [string[]]$Ids, [string]$Command = '', [string[]]$VersionArguments = @()) {
   if (-not $script:UpdateWanted) { return }
   if (-not $Ids -or $Ids.Count -eq 0) { return }
+  $script:ToolVanished = ''
+  # Node.js and npm are replaced only by the safe upgrade (Start-RunningToolUpgrades): never by winget upgrade, which removes the old
+  # MSI before it installs the new one.
+  if ($Label -eq 'Node.js' -or $Label -eq 'npm') { return }
+  # The PowerShell that runs this setup is never upgraded in place (its files are open).
+  if ($Label -eq 'PowerShell' -and "$($PSVersionTable.PSEdition)" -eq 'Core') {
+    Write-Step 'PowerShell 7 runs this setup: it is kept, not upgraded in place'
+    Write-Step 'Upgrade it from Windows PowerShell 5.1 or a new window'
+    return
+  }
   if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) {
     # Without winget nothing is installed over a supported copy, but the vendor's own release list still says whether
     # a newer one exists, and a notice names where to get it.
@@ -2791,6 +2969,17 @@ function Update-IfNewer([string]$Label, [string[]]$Ids, [string]$Command = '', [
       Invoke-WingetQuiet @('upgrade', '--id', $id, '--exact', '--source', 'winget', '--include-unknown', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity') "winget $Label"
       $code = $LASTEXITCODE
     } catch { $code = -1 }
+    # The tool is read again (the file, not winget's word): a run that did something and left it unanswering removed it.
+    $kind = Get-InstallerExitKind $code
+    if ($before -and $Command -and $code -ne -1978335189 -and $code -ne -1978335212 -and $kind -ne 'restart') {
+      Refresh-Path
+      if (-not (Get-Version $Command $VersionArguments)) {
+        $script:ToolVanished = "$before"
+        Write-MethodFailure "winget upgrade $id" "exit code $code, and $Label no longer answers"
+        if (Restore-VanishedTool $Label $id $Command $VersionArguments $before) { $script:ToolVanished = '' }
+        return
+      }
+    }
     if ($code -eq 0) {
       Refresh-Path
       $after = if ($Command) { Get-Version $Command $VersionArguments } else { $null }
@@ -2807,7 +2996,7 @@ function Update-IfNewer([string]$Label, [string[]]$Ids, [string]$Command = '', [
       return
     }
     # 3010, 1641, 0x8A150109, 0x8A15010B: the newer release is installed and Windows must restart to finish it.
-    if ((Get-InstallerExitKind $code) -eq 'restart') {
+    if ($kind -eq 'restart') {
       Refresh-Path
       Set-RestartWanted "the newer $Label" $code
       Write-Step "$Label updated ($id); Windows must restart to finish it"
@@ -2823,21 +3012,497 @@ function Update-IfNewer([string]$Label, [string[]]$Ids, [string]$Command = '', [
     # -1978335212 (0x8A150014): winget holds no installed package of this id; the next id is tried.
     if ($code -eq -1978335212) { continue }
     Write-MethodFailure "winget upgrade $id" "exit code $code"
-    Write-Step "$Label - the installed version stays"
+    # Said only after the tool was read again above: it answers, so the installed version stays.
+    $stays = if ($Command) { Get-Version $Command $VersionArguments } else { $null }
+    if ($stays) { Write-Step "$Label - the installed version stays ($stays answers)" } else { Write-Step "$Label - the installed version stays" }
     return
   }
   Write-Step "$Label - winget does not manage this copy, so it is kept as it is"
 }
 
-# Node.js and npm run this very setup, so a running copy is never replaced from here. A newer release is
-# collected and installed by a hidden helper that starts when this window's npm command has exited (see
-# Start-RunningToolUpgrades); when that cannot start, the one command that installs it is named at the end.
+# Node.js and npm run this very setup, so a running copy is never replaced from here, and a supported copy is never uninstalled. A
+# newer release is staged and checked first, then installed by a VISIBLE helper window that starts when this window's npm command
+# has exited (see "the safe Node.js upgrade" and Start-RunningToolUpgrades); when that cannot start, the one command that installs
+# it (scripts\update-node.cmd) is named at the end.
 $script:RunningUpgrades = New-Object System.Collections.Generic.List[object]
 $script:UpgradeLock = Join-Path $env:TEMP 'friday-running-tools-upgrade.lock'
 $script:UpgradeLog = Join-Path $env:TEMP 'friday-running-tools-upgrade.log'
-# One line per tool (label|from|to|winget or npm exit code|version that answers afterwards); the next setup, doctor
-# or build reads it through scripts/running-tools-upgrade.cjs, says whether the update took effect, and removes it.
+# One line per tool (label|from|to|installer or npm exit code|version that answers afterwards|phase|log); the next setup, doctor
+# or build reads it through scripts/running-tools-upgrade.cjs, says what happened, and removes it.
 $script:UpgradeResult = Join-Path $env:TEMP 'friday-running-tools-upgrade.result'
+
+# ---------------------------------------------------------------- the safe Node.js upgrade
+# Node.js and npm run this setup, and a PC without Node.js cannot start npm, Doctor or the build. A supported copy is therefore
+# used as it is and never uninstalled. A newer release goes in only through the steps below, in this order:
+#   1. the installer is downloaded and checked first (SHASUMS256.txt of nodejs.org and the OpenJS Foundation signature), while
+#      setup is still running and nothing has been touched;
+#   2. a VISIBLE window says what it does, waits for setup and every node.exe that holds the install folder, copies the
+#      installed folder aside, and runs the checked file as ONE Windows Installer upgrade (msiexec /i, a single transaction that
+#      Windows Installer undoes when it fails) with ONE permission prompt;
+#   3. the installed node.exe and npm.cmd are asked what they answer (the files, not the PATH);
+#   4. when they do not answer: the copy made aside is put back, then the same checked file is run again, then a per-user copy
+#      is unpacked from the official zip, so the PC always ends with a Node.js; the last line then names the way back that
+#      needs no npm: scripts\setup-windows.cmd.
+# winget upgrade is never used on Node.js: for an MSI it is an uninstall of the old release followed by an install of the new one,
+# two runs, and a failure between them leaves the PC with no Node.js.
+$script:NodeStateFile = Join-Path $env:TEMP 'friday-node-upgrade.json'
+$script:NodeRecoveryHint = 'scripts\setup-windows.cmd (it needs no npm; scripts\update-node.cmd repairs only Node.js)'
+
+# The folder of the Node.js installer's copy (Program Files\nodejs), or '' when node.exe is not there.
+function Get-NodeMsiFolder {
+  $folder = Join-Path $env:ProgramFiles 'nodejs'
+  if (Test-Path -LiteralPath (Join-Path $folder 'node.exe')) {
+    # A link (nvm-windows points Program Files\nodejs at its active version) is not the installer's copy: the Windows Installer and
+    # the mirror of a snapshot would write through it into the version manager's own folder.
+    try { if ((Get-Item -LiteralPath $folder -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { return '' } } catch { }
+    return $folder
+  }
+  return ''
+}
+
+# What the FILES of one install folder answer (not what the PATH finds first): Node and Npm as numbers, '' for one that does not
+# answer. npm.cmd is asked only when node.exe answers, because npm.cmd starts that node.exe.
+function Get-NodeAnswers([string]$Folder) {
+  $answers = @{ Node = ''; Npm = '' }
+  if (-not $Folder) { return $answers }
+  $saved = $global:LASTEXITCODE
+  try {
+    $exe = Join-Path $Folder 'node.exe'
+    if (Test-Path -LiteralPath $exe) {
+      $text = (& $exe --version 2>$null | Out-String).Trim()
+      if ($LASTEXITCODE -eq 0 -and $text -match '^v?(\d+\.\d+\.\d+)') { $answers.Node = $Matches[1] }
+    }
+    $npm = Join-Path $Folder 'npm.cmd'
+    if ($answers.Node -and (Test-Path -LiteralPath $npm)) {
+      $text = (& $npm --version 2>$null | Out-String).Trim()
+      if ($LASTEXITCODE -eq 0 -and $text -match '^(\d+\.\d+\.\d+)') { $answers.Npm = $Matches[1] }
+    }
+  } catch { } finally { $global:LASTEXITCODE = $saved }
+  return $answers
+}
+
+# The Node.js MSI of one release, downloaded and checked: its SHA-256 against SHASUMS256.txt of nodejs.org and its Authenticode
+# signature (OpenJS Foundation); a file that fails either is deleted and this throws. Nothing is installed or changed. The SHA-256
+# is returned, so whatever runs the file later can check that these are the bytes that were checked.
+function Get-VerifiedNodeInstaller([string]$Version) {
+  if ("$Version" -notmatch '^\d+\.\d+\.\d+$') { throw "the Node.js version '$("$Version" -replace '[^\x20-\x7e]', '?')' is not MAJOR.MINOR.PATCH" }
+  $arch = if ([Environment]::Is64BitOperatingSystem) { 'x64' } else { 'x86' }
+  $name = "node-v$Version-$arch.msi"
+  $file = Invoke-OfficialDownload "https://nodejs.org/dist/v$Version/$name" $name (Get-MirrorUrls 'node-win' $name "v$Version")
+  $verified = Assert-NodeChecksum "v$Version" $file
+  Assert-InstallerSignature $file @('OpenJS Foundation') $verified
+  return @{ Path = $file; Sha256 = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant(); Version = $Version; Checksum = [bool]$verified }
+}
+
+# The last resort that needs no administrator: the official zip of the release, checked against SHASUMS256.txt (a zip carries no
+# signature), unpacked into %LOCALAPPDATA%\Programs\nodejs and added to the USER PATH. A working copy that is already there stays.
+function Install-NodePerUserZip([string]$Version = '') {
+  if (-not $Version) { $Version = Get-NodeTargetVersion }
+  if (-not $Version) { $Version = "$($Versions.nodeMinimum)" }
+  if ("$Version" -notmatch '^\d+\.\d+\.\d+$') { throw "the Node.js version '$("$Version" -replace '[^\x20-\x7e]', '?')' is not MAJOR.MINOR.PATCH" }
+  $base = $env:LOCALAPPDATA
+  if (-not $base) { $base = Join-Path $env:USERPROFILE 'AppData\Local' }
+  $destination = Join-Path $base 'Programs\nodejs'
+  $existing = Get-NodeAnswers $destination
+  if ($existing.Node -and (Test-SupportedVersion $existing.Node "$($Versions.nodeMinimum)")) {
+    Add-UserPathEntry $destination
+    Refresh-Path
+    Write-Step "Node.js $($existing.Node) is already unpacked there: kept, on your PATH"
+    return
+  }
+  $arch = if ([Environment]::Is64BitOperatingSystem) { 'x64' } else { 'x86' }
+  $name = "node-v$Version-win-$arch.zip"
+  $file = Invoke-OfficialDownload "https://nodejs.org/dist/v$Version/$name" $name @()
+  if (-not (Assert-NodeChecksum "v$Version" $file)) {
+    Clear-PendingDownload
+    Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+    throw "no published SHA-256 was found for $name, so the archive was deleted and not unpacked"
+  }
+  $staging = Join-Path $base ('Programs\nodejs-new-' + [guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Force -Path $staging | Out-Null
+  $inner = $null
+  try {
+    $unpackStarted = Get-Date
+    Expand-Archive -LiteralPath $file -DestinationPath $staging -Force
+    Write-UnpackRow $file $staging $unpackStarted
+    $inner = Get-ChildItem -LiteralPath $staging -Directory | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'node.exe') } | Select-Object -First 1
+    if (-not $inner) { throw 'the Node.js archive did not contain node.exe' }
+    $answers = Get-NodeAnswers $inner.FullName
+    if (-not $answers.Node) { throw 'the unpacked node.exe does not answer' }
+  } catch {
+    Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+    throw
+  }
+  if (Test-Path -LiteralPath $destination) { Remove-Item -LiteralPath $destination -Recurse -Force -ErrorAction SilentlyContinue }
+  Move-Item -LiteralPath $inner.FullName -Destination $destination
+  Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+  # A folder a running node.exe locks survives the removal above and the move nests the new copy inside it: what answers AT the
+  # destination is what is reported.
+  $placed = Get-NodeAnswers $destination
+  if (-not $placed.Node) { throw "the unpacked Node.js is not at $destination (the old folder is in use); close node.exe and run scripts\update-node.cmd" }
+  Add-UserPathEntry $destination
+  Refresh-Path
+  Write-Step "Node.js $($placed.Node) unpacked and added to your user PATH"
+}
+
+function Write-NodeUpgradeLog([string]$Text) {
+  try { Add-Content -LiteralPath $script:UpgradeLog -Value ((Get-Date -Format s) + ' ' + $Text) } catch { }
+}
+# One result line (label|from|to|exit code|version that answers|phase|log), read by scripts\running-tools-upgrade.cjs.
+function Write-NodeUpgradeResult([string]$Label, [string]$From, [string]$To, $Code, [string]$Now, [string]$Phase) {
+  try { Add-Content -LiteralPath $script:UpgradeResult -Value ("$Label|$From|$To|$Code|$Now|$Phase|$($script:UpgradeLog)") } catch { }
+  Write-NodeUpgradeLog "result $Label $From -> $To exit $Code answers '$Now' phase $Phase"
+}
+
+# node.exe processes that run from this install folder (the Windows Installer would have to replace a file they hold open).
+function Get-NodeHolders([string]$Folder) {
+  $holders = @()
+  try {
+    foreach ($row in @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction Stop)) {
+      $path = "$($row.ExecutablePath)"
+      if ($path -and $path.StartsWith($Folder, [StringComparison]::OrdinalIgnoreCase)) { $holders += $row }
+    }
+  } catch { }
+  return $holders
+}
+
+# The copy of the installed folder that is kept aside until the new one answers.
+function Copy-NodeSnapshot([string]$Folder, [string]$From) {
+  $parent = Join-Path $Root 'temporary\node-rollback'
+  $snapshot = Join-Path $parent ("v$From")
+  New-Item -ItemType Directory -Force -Path $parent | Out-Null
+  if (Test-Path -LiteralPath $snapshot) { Remove-Item -LiteralPath $snapshot -Recurse -Force }
+  Copy-Item -LiteralPath $Folder -Destination $snapshot -Recurse -Force
+  if (-not (Test-Path -LiteralPath (Join-Path $snapshot 'node.exe'))) { throw 'the copy of the installed Node.js folder has no node.exe' }
+  return $snapshot
+}
+
+# The copy aside (a full copy of Program Files\nodejs) is deleted once the new Node.js answers or the old one was kept: it is kept only
+# while a restore may still need it.
+function Remove-NodeSnapshot([string]$Snapshot) {
+  if (-not $Snapshot) { return }
+  try { Remove-Item -LiteralPath $Snapshot -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+}
+
+# Puts the folder copied aside back (one elevated robocopy: the folder is under Program Files). robocopy answers 0 to 7 for success.
+function Restore-NodeSnapshot([string]$Snapshot, [string]$Folder) {
+  $script:CurrentTool = 'Node.js restore'
+  Write-Step "putting the old Node.js folder back from $Snapshot (one more Windows prompt)"
+  $process = Start-InstallerProcess 'robocopy.exe' @(('"' + $Snapshot + '"'), ('"' + $Folder + '"'), '/MIR', '/R:2', '/W:2', '/NFL', '/NDL', '/NJH', '/NJS', '/NP') $true
+  Wait-InstallerProcess $process 'restoring the old Node.js folder' ''
+  if ($process.ExitCode -ge 8) { throw "robocopy exited with code $($process.ExitCode)" }
+}
+
+# True when the answers of a folder are a working Node.js and npm.
+function Test-NodeAnswers($Answers) { return [bool]($Answers.Node -and $Answers.Npm) }
+
+# The upgrade of the installer's copy of Node.js. $Item = @{ label; from; to; folder; msi; sha256 }. Returns @{ Phase; Code; Now }:
+#   updated     the new release answers (with npm)            restart  installed, Windows must restart to finish
+#   kept        nothing was changed (declined, held open, a checked file that changed, Windows Installer undid it)
+#   declined    the permission prompt was declined            restored the old copy was put back and answers
+#   bootstrapped the per-user copy answers                    failed   nothing answers: scripts\setup-windows.cmd
+function Invoke-NodeUpgrade($Item) {
+  $from = "$($Item.from)"
+  $to = "$($Item.to)"
+  $folder = "$($Item.folder)"
+  if (-not $folder) { $folder = Get-NodeMsiFolder }
+  $result = @{ Phase = 'kept'; Code = 0; Now = $from }
+  $kept = {
+    param([string]$Why, [string]$Phase = 'kept')
+    Write-Step "Node.js $from is kept: $Why"
+    Write-NodeUpgradeLog "kept: $Why"
+    $now = Get-NodeAnswers $folder
+    return @{ Phase = $Phase; Code = [long]$script:LastInstallerExit; Now = $(if ($now.Node) { $now.Node } else { $from }) }
+  }
+  # 1. Nothing is touched unless the installer on disk is the one that was checked, and no node.exe holds the folder.
+  if (-not $folder) { return (& $kept 'its install folder (Program Files\nodejs) is not there, so this is not the installer copy') }
+  if (-not (Test-Path -LiteralPath "$($Item.msi)")) { return (& $kept "the checked installer $($Item.msi) is gone") }
+  $actual = (Get-FileHash -LiteralPath "$($Item.msi)" -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($actual -ne "$($Item.sha256)".ToLowerInvariant()) { return (& $kept 'the installer file changed after it was checked, so it was not run') }
+  $deadline = (Get-Date).AddMinutes(5)
+  $holders = @(Get-NodeHolders $folder)
+  $said = $false
+  while ($holders.Count -gt 0 -and (Get-Date) -lt $deadline) {
+    if (-not $said) {
+      $said = $true
+      Write-Step ("node.exe is still running from $folder (process " + (($holders | ForEach-Object { $_.ProcessId }) -join ', ') + '): close terminals, dev servers and editors that use Node.js')
+      Write-Step 'Windows would have to replace a file they hold open; waiting up to 5 minutes'
+    }
+    Start-Sleep -Seconds 5
+    $holders = @(Get-NodeHolders $folder)
+  }
+  if ($holders.Count -gt 0) { return (& $kept 'a node.exe from that folder is still running, so nothing was replaced under it. Close it and run scripts\update-node.cmd') }
+  # 2. A way back is made before anything is replaced.
+  $snapshot = ''
+  try {
+    $snapshot = Copy-NodeSnapshot $folder $from
+    Write-Step "the installed Node.js $from is copied aside ($snapshot)"
+  } catch {
+    return (& $kept "its folder could not be copied aside first ($($_.Exception.Message)), and nothing is replaced without a way back")
+  }
+  # 3. ONE Windows Installer upgrade, elevated, with one permission prompt.
+  $script:CurrentTool = 'Node.js'
+  $msiLog = Join-Path $env:TEMP "friday-node-msi-$to.log"
+  Write-Step 'Windows asks for permission once (UAC): choose Yes'
+  $script:LastInstallerExit = [long]0
+  $failure = ''
+  try {
+    Install-Package "$($Item.msi)" @('/qn', '/norestart', '/L*v', ('"' + $msiLog + '"')) @('OpenJS Foundation') $true
+  } catch {
+    $failure = $_.Exception.Message
+    Write-MethodFailure 'Node.js MSI' $failure
+  }
+  $code = [long]$script:LastInstallerExit
+  $result.Code = $code
+  Refresh-Path
+  $answers = Get-NodeAnswers $folder
+  $restart = ((Get-InstallerExitKind $code) -eq 'restart')
+  if (-not $failure -and (Test-NodeAnswers $answers)) {
+    $order = Compare-ToolVersion $answers.Node $to
+    if ($null -ne $order -and $order -ge 0) {
+      $result.Phase = if ($restart) { 'restart' } else { 'updated' }
+      $result.Now = $answers.Node
+      Remove-NodeSnapshot $snapshot
+      Write-DoneRow "Node.js $($answers.Node) and npm $($answers.Npm) answer (updated from $from)"
+      return $result
+    }
+    if ($restart) {
+      $result.Phase = 'restart'
+      $result.Now = $answers.Node
+      Remove-NodeSnapshot $snapshot
+      Write-Step "Node.js $to is installed; $($answers.Node) answers until Windows restarts"
+      return $result
+    }
+  }
+  if (Test-NodeAnswers $answers) {
+    # Windows Installer ended without the new release, and the old one still answers: it is one transaction, so it was undone.
+    $declined = [bool]($failure -match 'cancelled|declined|canceled' -or (Test-UacDeclined '' $code))
+    $result.Phase = if ($declined) { 'declined' } else { 'kept' }
+    $result.Now = $answers.Node
+    Remove-NodeSnapshot $snapshot
+    if ($declined) { Write-Step "Node.js $($answers.Node) is kept: the permission prompt was declined" }
+    elseif ($code -eq 1618) { Write-Step "Node.js $($answers.Node) is kept: Windows Installer stayed busy (code 1618)" }
+    elseif ($code -eq 1638) { Write-Step "Node.js $($answers.Node) is kept: a newer Node.js is already installed" }
+    elseif ($failure) { Write-Step "Node.js $($answers.Node) is kept: the installer was undone ($failure)" }
+    else { Write-Step "Node.js $($answers.Node) is kept: the installer ended with code $code" }
+    return $result
+  }
+  # 4. Node.js does not answer: the way back, each step checked.
+  Write-Step "Node.js does not answer (installer code $code): putting a working one back"
+  Write-NodeUpgradeLog "node does not answer: node '$($answers.Node)' npm '$($answers.Npm)'"
+  try {
+    Restore-NodeSnapshot $snapshot $folder
+    Refresh-Path
+    $answers = Get-NodeAnswers $folder
+    if ($answers.Node -and -not (Get-Command node.exe -ErrorAction SilentlyContinue)) { Add-UserPathEntry $folder; Refresh-Path }
+    if (Test-NodeAnswers $answers) {
+      $result.Phase = 'restored'
+      $result.Now = $answers.Node
+      Write-DoneRow "Node.js $($answers.Node) was put back and answers"
+      return $result
+    }
+  } catch { Write-MethodFailure 'restoring the old Node.js folder' $_.Exception.Message }
+  try {
+    $script:CurrentTool = 'Node.js reinstall'
+    if (Test-Path -LiteralPath "$($Item.msi)") {
+      Write-Step 'installing the same checked Node.js release again'
+      Install-Package "$($Item.msi)" @('/qn', '/norestart', '/L*v', ('"' + $msiLog + '"')) @('OpenJS Foundation') $true
+    }
+  } catch { Write-MethodFailure 'Node.js MSI (second run)' $_.Exception.Message }
+  Refresh-Path
+  $answers = Get-NodeAnswers $folder
+  if (Test-NodeAnswers $answers) {
+    $result.Phase = 'restored'
+    $result.Now = $answers.Node
+    Write-DoneRow "Node.js $($answers.Node) answers after the second run"
+    return $result
+  }
+  try {
+    Install-NodePerUserZip $to
+    $zip = Get-NodeAnswers (Join-Path $(if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $env:USERPROFILE 'AppData\Local' }) 'Programs\nodejs')
+    if ($zip.Node) {
+      $result.Phase = 'bootstrapped'
+      $result.Now = $zip.Node
+      return $result
+    }
+  } catch { Write-MethodFailure 'Node.js per-user copy' $_.Exception.Message }
+  $result.Phase = 'failed'
+  $result.Now = ''
+  return $result
+}
+
+# npm after Node.js: the release the decision named, by number. A failed install is undone: the global copy that npm wrote is
+# removed, so the npm that ships inside the Node.js folder answers again.
+function Invoke-NpmUpgrade($Item) {
+  $result = @{ Phase = 'kept'; Code = 0; Now = "$($Item.from)" }
+  $before = Get-Version 'npm.cmd' @('--version')
+  if (-not $before) {
+    Write-Step 'npm does not answer, so it is not updated'
+    $result.Phase = 'failed'
+    $result.Now = ''
+    return $result
+  }
+  Write-Step "npm $before -> $($Item.to) (npm install --global npm@$($Item.to))"
+  $saved = $global:LASTEXITCODE
+  # A line npm writes to stderr must not end the pipeline under 'Stop' (Windows PowerShell 5.1 turns it into an error).
+  $savedPreference = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try { & npm.cmd install --global "npm@$($Item.to)" --no-audit --no-fund *>> $script:UpgradeLog; $result.Code = $LASTEXITCODE } catch { $result.Code = -1 } finally { $ErrorActionPreference = $savedPreference; $global:LASTEXITCODE = $saved }
+  Write-NodeUpgradeLog "npm install --global npm@$($Item.to) exit $($result.Code)"
+  Refresh-Path
+  $now = Get-Version 'npm.cmd' @('--version')
+  if ($now -and (Test-SupportedVersion $now "$($Item.to)")) {
+    $result.Phase = 'updated'
+    $result.Now = $now
+    Write-DoneRow "npm $now answers (updated from $before)"
+    return $result
+  }
+  if (-not $now) {
+    $global = Join-Path $env:APPDATA 'npm'
+    foreach ($leftover in @((Join-Path $global 'node_modules\npm'), (Join-Path $global 'npm'), (Join-Path $global 'npm.cmd'), (Join-Path $global 'npm.ps1'))) {
+      Remove-Item -LiteralPath $leftover -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    $now = Get-Version 'npm.cmd' @('--version')
+    Write-Step 'the npm update did not finish; the npm of the Node.js folder answers'
+    $result.Phase = if ($now) { 'restored' } else { 'failed' }
+  } else {
+    $result.Phase = 'kept'
+  }
+  $result.Now = "$now"
+  return $result
+}
+
+# The visible window setup starts when it ends (-NodeUpgradeState <file>). It says what it does, waits for the setup that started
+# it, runs the safe upgrade of each item in the file, writes one result line per item, and ends with one line that names the way
+# back when Node.js does not answer. The window stays open (powershell -NoExit) so the lines can be read.
+function Invoke-NodeUpgradeHelper([string]$StateFile) {
+  $state = $null
+  try { $state = Get-Content -LiteralPath $StateFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { }
+  if (-not $state -or -not $state.items) {
+    Write-NodeNote "the Node.js update file $StateFile could not be read; nothing was changed. Run scripts\update-node.cmd" Red
+    Remove-Item -LiteralPath $script:UpgradeLock -Force -ErrorAction SilentlyContinue
+    return 1
+  }
+  try { $Host.UI.RawUI.WindowTitle = 'FRIDAY - Node.js update' } catch { }
+  try { Set-Content -LiteralPath $script:UpgradeLock -Value $PID } catch { }
+  Write-NodeUpgradeLog 'update of the running tools started'
+  Write-Step 'FRIDAY Node.js update'
+  Write-Step ('This window updates: ' + ((@($state.items) | ForEach-Object { "$($_.label) $($_.from) -> $($_.to)" }) -join ' and '))
+  Write-Step 'The installer was downloaded and checked while setup ran'
+  Write-Step 'It runs as ONE Windows Installer upgrade, with ONE prompt: choose Yes'
+  Write-Step 'The old Node.js is copied aside and put back if node does not answer'
+  Write-Step "If anything goes wrong, $($script:NodeRecoveryHint) installs it again"
+  foreach ($id in @($state.waitPids)) {
+    $other = Get-Process -Id ([int]$id) -ErrorAction SilentlyContinue
+    if ($other -and [int]$id -ne $PID) {
+      Write-Step "waiting for the setup that started this window to end (process $id)"
+      try { Wait-Process -Id ([int]$id) -Timeout 900 -ErrorAction SilentlyContinue } catch { }
+    }
+  }
+  Refresh-Path
+  $code = 0
+  foreach ($item in @($state.items)) {
+    $r = $null
+    try {
+      if ("$($item.label)" -eq 'Node.js') { $r = Invoke-NodeUpgrade $item }
+      elseif ("$($item.label)" -eq 'npm') { $r = Invoke-NpmUpgrade $item }
+    } catch {
+      Write-MethodFailure "$($item.label) update" $_.Exception.Message
+      $r = @{ Phase = 'failed'; Code = -1; Now = '' }
+    }
+    if ($r) {
+      Write-NodeUpgradeResult "$($item.label)" "$($item.from)" "$($item.to)" $r.Code "$($r.Now)" "$($r.Phase)"
+      if ($r.Phase -eq 'failed') { $code = 1 }
+    }
+  }
+  Remove-Item -LiteralPath $script:UpgradeLock -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $StateFile -Force -ErrorAction SilentlyContinue
+  $null = Write-NodeFinalLine
+  Write-Step 'You can close this window. Open a new terminal to use the new version.'
+  return $code
+}
+
+# A sentence of the Node.js update in the colour of its meaning, wrapped to the console like every other line.
+function Write-NodeNote([string]$Text, [string]$Color) {
+  foreach ($part in (Format-Wrapped '[FRIDAY] ' $Text (Get-LineWidth))) { Write-Host $part -ForegroundColor $Color }
+}
+
+# The last line of every Node.js update: whether Node.js answers, and if it does not, the one command that works without npm.
+function Write-NodeFinalLine {
+  Refresh-Path
+  $now = Get-Version 'node.exe' @('--version')
+  if ($now) {
+    Write-NodeNote "Node.js $now answers. If npm is ever 'not recognized', run $($script:NodeRecoveryHint)." Green
+    return $true
+  }
+  Write-NodeNote "Node.js is NOT installed on this PC. Run $($script:NodeRecoveryHint): it installs Node.js again." Red
+  return $false
+}
+
+# `scripts\update-node.cmd`: install, repair or update ONLY Node.js. No Node.js and no npm are needed to run it.
+function Invoke-NodeUpdateByHand {
+  Write-Step 'Node.js: install, repair or update (this needs no Node.js and no npm)'
+  Refresh-Path
+  $line = "$($Versions.nodeLine)".Trim()
+  $target = Get-NodeTargetVersion
+  if (-not $target) {
+    $target = "$($Versions.nodeMinimum)"
+    Write-Step "the newest $line Node.js could not be read: the floor $target is used"
+  }
+  $folder = Get-NodeMsiFolder
+  $now = Get-Version 'node.exe' @('--version')
+  $nowNpm = Get-Version 'npm.cmd' @('--version')
+  $npmOk = [bool]$nowNpm
+  if ($now -and (Test-SupportedVersion $now "$($Versions.nodeMinimum)") -and $npmOk) {
+    $order = Compare-ToolVersion $target $now
+    if ($null -eq $order -or $order -le 0) {
+      Write-DoneRow "Node.js $now and npm $nowNpm answer and are the newest of the $line line - nothing to do"
+      return 0
+    }
+    $path = ''
+    try { $path = "$((Get-Command node.exe -ErrorAction Stop).Source)" } catch { }
+    if (-not $folder -or -not $path -or -not $path.StartsWith($folder, [StringComparison]::OrdinalIgnoreCase)) {
+      Write-Step "Node.js $now at $path is not the installer copy: kept"
+      Write-Step "For a machine copy install the MSI from nodejs.org/en/download"
+      return 0
+    }
+    Write-Step "Node.js $now is supported; $target is newest: updating it safely"
+    try {
+      $staged = Get-VerifiedNodeInstaller $target
+    } catch {
+      Write-MethodFailure 'Node.js installer' $_.Exception.Message
+      Write-Step "Node.js $now is kept (nothing was changed)"
+      return 0
+    }
+    $item = @{ label = 'Node.js'; from = $now; to = $target; folder = $folder; msi = $staged.Path; sha256 = $staged.Sha256 }
+    $r = Invoke-NodeUpgrade $item
+    $null = Write-NodeFinalLine
+    return $(if ($r.Phase -eq 'failed') { 1 } else { 0 })
+  }
+  # Missing, not answering, below the floor, or npm gone: the checked installer of the line is run (a Windows Installer upgrade
+  # over whatever is there), then the floor, then the per-user zip.
+  if ($now) {
+    Write-Step "Node.js $now / npm $nowNpm do not answer well: installing $target"
+  }
+  else { Write-Step "Node.js is not installed (or does not answer): installing Node.js $target" }
+  $script:CurrentTool = 'Node.js'
+  $done = $false
+  foreach ($version in @($target, "$($Versions.nodeMinimum)" | Select-Object -Unique)) {
+    try {
+      $staged = Get-VerifiedNodeInstaller $version
+      Install-Package $staged.Path @('/qn', '/norestart') @('OpenJS Foundation') $true
+      Refresh-Path
+      if (Get-Version 'node.exe' @('--version')) { $done = $true; break }
+    } catch {
+      Write-MethodFailure "Node.js $version MSI" $_.Exception.Message
+    }
+  }
+  if (-not $done) {
+    try { Install-NodePerUserZip $target } catch { Write-MethodFailure 'Node.js per-user copy' $_.Exception.Message }
+  }
+  return $(if (Write-NodeFinalLine) { 0 } else { 1 })
+}
 
 function Write-RunningToolNote([string]$Label, [string]$Installed, [string]$Latest, [string]$Command) {
   if (-not $Installed -or -not $Latest) { return }
@@ -2850,34 +3515,70 @@ function Write-RunningToolNote([string]$Label, [string]$Installed, [string]$Late
     if ($order -gt 0) {
       if ($ToolchainOnly) {
         # The build runs on this Node.js and starts no background helper, so nothing is installed after it ends.
-        Write-Step "$Label $Installed is supported; newest is $Latest (running this build)"
-        Write-Step 'It is left as it is; npm run setup installs the newer one afterwards'
+        Write-Step "$Label $Installed is used as it is for this build ($Latest is out)"
+        Write-Step "scripts\update-node.cmd installs the newer Node.js safely"
         return
       }
-      Write-Step "$Label $Installed is supported; newest is $Latest (running now)"
-      Write-Step 'It is installed right after this setup ends'
+      Write-Step "$Label $Latest is installed safely after setup; $Installed is used"
       $script:RunningUpgrades.Add(@{ Label = $Label; Installed = $Installed; Latest = $Latest; Command = $Command }) | Out-Null
     }
   } catch { }
 }
 
-# The helper from the last setup may still be replacing Node.js or npm: starting another run underneath it would
-# use half-replaced files, so this run waits for it (at most 15 minutes).
+# The helper from the last setup may still be running its update: starting another run underneath it would use half-replaced
+# files. A setup that runs under a node.exe (npm run setup) cannot wait, because that node.exe is a file the helper replaces: it
+# says the window is still open and ends (75). A setup started by scripts\setup-windows.cmd holds no node.exe and waits (15 minutes).
+# When the update did not finish and Node.js is gone, the result is read here WITHOUT node.exe and Node.js is installed again.
 function Wait-RunningToolsUpgrade {
   if (Test-Path -LiteralPath $script:UpgradeLock) { Wait-RunningToolsHelper }
-  # Whether the last helper's update took effect is said once, from its result file.
-  try { & node.exe (Join-Path $Root 'scripts\running-tools-upgrade.cjs') --report } catch { }
+  # A window that was open before the update sees the old PATH: the real one is read before saying Node.js is gone.
+  Refresh-Path
+  if (Get-Command node.exe -ErrorAction SilentlyContinue) {
+    # Whether the last helper's update took effect is said once, from its result file.
+    try { & node.exe (Join-Path $Root 'scripts\running-tools-upgrade.cjs') --report } catch { }
+    return
+  }
+  # No node.exe: the result file is read here, and what is still open is said.
+  $lines = @()
+  try { if (Test-Path -LiteralPath $script:UpgradeResult) { $lines = @(Get-Content -LiteralPath $script:UpgradeResult) } } catch { }
+  foreach ($row in $lines) {
+    $f = "$row".Trim().Split('|')
+    if ($f.Count -ge 5) {
+      $phase = if ($f.Count -ge 6) { $f[5] } else { 'unknown' }
+      Write-Step "last update of $($f[0]) $($f[1]) -> $($f[2]): $phase, now $($f[4])"
+    }
+  }
+  if ($lines.Count -gt 0) { Remove-Item -LiteralPath $script:UpgradeResult -Force -ErrorAction SilentlyContinue }
+  if ($lines.Count -gt 0 -or (Test-Path -LiteralPath $script:NodeStateFile)) {
+    Write-Step 'Node.js is gone after the last update, so it is installed again now'
+    Write-Step "$($script:NodeRecoveryHint) does the same without npm"
+    Remove-Item -LiteralPath $script:NodeStateFile -Force -ErrorAction SilentlyContinue
+  }
 }
 
 function Wait-RunningToolsHelper {
   $pending = 0
   try { $pending = [int]((Get-Content -LiteralPath $script:UpgradeLock -Raw).Trim()) } catch { }
   $process = $null
-  if ($pending -gt 0) { $process = Get-Process -Id $pending -ErrorAction SilentlyContinue }
-  if ($process -and $process.ProcessName -match 'powershell') {
-    Write-Step "the last setup's Node.js / npm update still runs; waiting up to 15 min"
+  $lockAge = 0
+  try { $lockAge = ((Get-Date) - (Get-Item -LiteralPath $script:UpgradeLock).LastWriteTime).TotalSeconds } catch { }
+  # A lock older than 15 minutes is stale (the same rule as scripts\running-tools-upgrade.cjs): a window kept open by a helper that
+  # failed does not stop a later setup.
+  if ($pending -gt 0 -and $pending -ne $PID -and $lockAge -lt 900) { $process = Get-Process -Id $pending -ErrorAction SilentlyContinue }
+  if ($process -and $process.ProcessName -match 'powershell|pwsh') {
+    if (Test-RunningUnderNode) {
+      Write-Step 'the Node.js / npm update window of the last setup is still open'
+      Write-Step 'answer its Windows prompt and wait until it says it is done'
+      Write-Step 'This setup runs under npm (a node.exe) that update replaces: no waiting'
+      Write-Step 'Run npm run setup again afterwards, or scripts\setup-windows.cmd'
+      exit 75
+    }
+    Write-Step "the Node.js / npm update window is still open: waiting up to 15 min"
     Write-Step "log: $($script:UpgradeLog)"
-    try { Wait-Process -Id $pending -Timeout 900 -ErrorAction SilentlyContinue } catch { }
+    # The helper window stays open (-NoExit) after it is done, so its process never ends: the wait ends when the helper removes
+    # its lock (or dies, or 15 minutes pass).
+    $deadline = (Get-Date).AddSeconds(900)
+    while ((Test-Path -LiteralPath $script:UpgradeLock) -and (Get-Process -Id $pending -ErrorAction SilentlyContinue) -and ((Get-Date) -lt $deadline)) { Start-Sleep -Seconds 1 }
   }
   Remove-Item -LiteralPath $script:UpgradeLock -Force -ErrorAction SilentlyContinue
 }
@@ -2903,94 +3604,86 @@ function Get-WaitIds {
   return $ids
 }
 
+# Starts the safe upgrade of a newer Node.js and npm once this setup has ended (see "the safe Node.js upgrade" above). Everything
+# that can be done without touching the installed copy is done HERE, while setup runs: the installer is downloaded and checked
+# (SHA-256 against nodejs.org, signature) and the state file the helper reads is written. The helper is a VISIBLE window, never a
+# hidden one: it asks Windows for permission once, and says what it does. Nothing changes while this setup runs. A copy that is
+# not the Node.js installer's (nvm, a zip), a failed check, a console that is not interactive, or
+# FRIDAY_SETUP_UPDATE_RUNNING_TOOLS=0 leave the installed copy as it is and name scripts\update-node.cmd in the closing block.
 function Start-RunningToolUpgrades {
   if ($script:RunningUpgrades.Count -eq 0) { return }
   $started = $false
-  # Node.js is replaced through winget only; a PC without it gets the vendor's download page instead of a helper that
-  # would fail. npm needs no winget.
-  if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) {
-    foreach ($item in @($script:RunningUpgrades | Where-Object { $_.Label -eq 'Node.js' })) {
-      Add-FollowUp "Node.js $($item.Latest) is out (you have $($item.Installed)). winget is not available here: download the LTS installer from https://nodejs.org/en/download"
-      $script:RunningUpgrades.Remove($item) | Out-Null
+  $queue = New-Object System.Collections.Generic.List[object]
+  $left = New-Object System.Collections.Generic.List[object]
+  $switchedOff = ("$env:FRIDAY_SETUP_UPDATE_RUNNING_TOOLS".Trim() -eq '0')
+  $interactive = ((Test-LiveConsole) -and [Environment]::UserInteractive)
+  # Under npm run build:win the build waits for the helper while the helper waits for the build's own cmd.exe and npm: neither could
+  # end first. The Node.js update is then left for scripts\update-node.cmd (the follow-up below names it).
+  $underBuild = (("$env:FRIDAY_RUN_BY" -eq 'build') -and (@(Get-WaitIds).Count -gt 1))
+  if (-not $switchedOff -and -not $underBuild -and $interactive) {
+    foreach ($item in $script:RunningUpgrades.ToArray()) {
+      if ($item.Label -ne 'Node.js') { $queue.Add(@{ label = "$($item.Label)"; from = "$($item.Installed)"; to = "$($item.Latest)"; folder = ''; msi = ''; sha256 = '' }); continue }
+      $folder = Get-NodeMsiFolder
+      $path = ''
+      try { $path = "$((Get-Command node.exe -ErrorAction Stop).Source)" } catch { }
+      if (-not $folder -or -not $path -or -not $path.StartsWith($folder, [StringComparison]::OrdinalIgnoreCase)) {
+        Add-FollowUp "Node.js $($item.Latest) is out (you have $($item.Installed) at $path, which is not the Node.js installer's copy). It is kept as it is: update it the way you installed it, or run scripts\update-node.cmd for a machine copy"
+        $left.Add($item)
+        continue
+      }
+      try {
+        $staged = Get-VerifiedNodeInstaller "$($item.Latest)"
+        $queue.Add(@{ label = 'Node.js'; from = "$($item.Installed)"; to = "$($item.Latest)"; folder = $folder; msi = "$($staged.Path)"; sha256 = "$($staged.Sha256)" })
+      } catch {
+        Write-MethodFailure 'Node.js installer download and check' $_.Exception.Message
+        Add-FollowUp "Node.js $($item.Latest) is out (you have $($item.Installed)). The installer could not be downloaded and checked, so Node.js $($item.Installed) is kept as it is. To update it safely later run scripts\update-node.cmd"
+        $left.Add($item)
+      }
     }
-    if ($script:RunningUpgrades.Count -eq 0) { return }
-  }
-  if ($env:FRIDAY_SETUP_UPDATE_RUNNING_TOOLS -ne '0') {
-    try {
-      $ids = (Get-WaitIds) -join ','
-      $body = New-Object System.Collections.Generic.List[string]
-      $body.Add("`$ErrorActionPreference = 'Continue'")
-      $body.Add("`$log = '$(ConvertTo-PsLiteral $script:UpgradeLog)'")
-      $body.Add("`$result = '$(ConvertTo-PsLiteral $script:UpgradeResult)'")
-      $body.Add('function Log([string]$Text) { Add-Content -LiteralPath $log -Value ((Get-Date -Format s) + '' '' + $Text) }')
-      $body.Add('function Answer([string]$Exe) { try { $env:Path = [Environment]::GetEnvironmentVariable(''Path'', ''Machine'') + '';'' + [Environment]::GetEnvironmentVariable(''Path'', ''User''); return ((& $Exe --version 2>$null | Out-String).Trim() -replace ''^v'', '''') } catch { return '''' } }')
-      $body.Add('function Result([string]$Label, [string]$From, [string]$To, [string]$Code, [string]$Now) { Add-Content -LiteralPath $result -Value ($Label + ''|'' + $From + ''|'' + $To + ''|'' + $Code + ''|'' + $Now) }')
-      $body.Add("foreach (`$id in @($ids)) { try { Wait-Process -Id `$id -Timeout 900 -ErrorAction SilentlyContinue } catch { } }")
-      $body.Add('Start-Sleep -Seconds 2')
-      $body.Add("Log 'update of the running tools started'")
-      foreach ($item in $script:RunningUpgrades) {
-        if ($item.Label -eq 'Node.js') {
-          # Node.js is registered in winget as the LTS or the Current package, so both ids are tried, exactly, and
-          # a copy winget did not install is included; -1978335212 means this id is not installed, so the next runs.
-          $body.Add('$code = -1')
-          $body.Add("foreach (`$wid in @('OpenJS.NodeJS.LTS', 'OpenJS.NodeJS')) {")
-          $body.Add('  Log (''winget upgrade --id '' + $wid)')
-          # The newest LTS of the line this app is built on is asked for by number: the id alone would take the newest LTS of any line.
-          $body.Add("  `$pin = if (`$wid -eq 'OpenJS.NodeJS.LTS') { @('--version', '$($item.Latest)') } else { @() }")
-          $body.Add('  & winget upgrade --id $wid --exact @pin --include-unknown --silent --accept-package-agreements --accept-source-agreements --disable-interactivity --source winget *>> $log')
-          $body.Add('  $code = $LASTEXITCODE')
-          $body.Add('  Log (''exit code '' + $code)')
-          $body.Add('  if ($code -ne -1978335212) { break }')
-          $body.Add('}')
-          # A winget upgrade that was cut off (a hidden window, a closed console, a prompt nobody saw) can leave the PC with no Node.js and no npm: it is installed again.
-          $body.Add('if (-not (Test-Path -LiteralPath (Join-Path $env:ProgramFiles ''nodejs\node.exe''))) {')
-          $body.Add('  Log ''node.exe is missing after the upgrade: installing Node.js again''')
-          $body.Add('  & winget install --id OpenJS.NodeJS.LTS --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity --source winget *>> $log')
-          $body.Add('  $code = $LASTEXITCODE')
-          $body.Add('  Log (''exit code '' + $code)')
-          $body.Add('}')
-          $body.Add("Result 'Node.js' '$($item.Installed)' '$($item.Latest)' `$code (Answer 'node.exe')")
-        } elseif ($item.Label -eq 'npm') {
-          $body.Add("Log 'npm install --global npm@latest'")
-          $body.Add('& npm.cmd install --global npm@latest --no-audit --no-fund *>> $log')
-          $body.Add('$code = $LASTEXITCODE')
-          $body.Add('Log (''exit code '' + $code)')
-          $body.Add("Result 'npm' '$($item.Installed)' '$($item.Latest)' `$code (Answer 'npm.cmd')")
+    foreach ($item in $left) { $script:RunningUpgrades.Remove($item) | Out-Null }
+    if ($queue.Count -gt 0) {
+      try {
+        $state = @{ waitPids = @(Get-WaitIds); items = @($queue.ToArray()) }
+        $json = ($state | ConvertTo-Json -Depth 5)
+        [IO.File]::WriteAllText($script:NodeStateFile, $json, (New-Object Text.UTF8Encoding $false))
+        Remove-Item -LiteralPath $script:UpgradeResult -Force -ErrorAction SilentlyContinue
+        # The lock exists BEFORE the helper starts (it holds this setup's own id, which is alive), so a command that starts in the
+        # gap sees it; the helper's own id replaces it as soon as the window is up.
+        Set-Content -LiteralPath $script:UpgradeLock -Value $PID
+        $helperArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-NoExit', '-File', ('"' + $PSCommandPath + '"'), '-NodeUpgradeState', ('"' + $script:NodeStateFile + '"'))
+        $helper = Start-Process -FilePath 'powershell.exe' -ArgumentList $helperArgs -PassThru
+        if ($helper) {
+          Set-Content -LiteralPath $script:UpgradeLock -Value $helper.Id
+          $started = $true
+          $names = ($queue | ForEach-Object { "$($_.label) $($_.from) -> $($_.to)" }) -join ' and '
+          Write-Step "${names}: a Node.js update window opens when this setup has ended"
+          Write-Step 'The installer was checked first; the installed copy is never uninstalled'
+          Write-Step 'The window asks Windows for permission ONCE (choose Yes) and upgrades'
+          Write-Step 'Then it checks that node and npm answer'
+          Write-Step 'If they do not answer, the old copy is put back'
+          Write-Step 'The next npm command says it is still open, or what it did'
+          Write-Step 'Open a new terminal after it to use the new version'
+          Write-Step "Log: $($script:UpgradeLog)"
         }
+      } catch {
+        Write-MethodFailure 'Node.js / npm update window' $_.Exception.Message
+        Remove-Item -LiteralPath $script:UpgradeLock -Force -ErrorAction SilentlyContinue
       }
-      $body.Add("Log 'done'")
-      $body.Add("Remove-Item -LiteralPath '$(ConvertTo-PsLiteral $script:UpgradeLock)' -Force -ErrorAction SilentlyContinue")
-      Remove-Item -LiteralPath $script:UpgradeResult -Force -ErrorAction SilentlyContinue
-      $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(($body -join "`r`n")))
-      $helper = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-EncodedCommand', $encoded) -WindowStyle Hidden -PassThru
-      if ($helper) {
-        Set-Content -LiteralPath $script:UpgradeLock -Value $helper.Id
-        $started = $true
-        $names = ($script:RunningUpgrades | ForEach-Object { "$($_.Label) $($_.Installed) -> $($_.Latest)" }) -join ' and '
-        Write-Step "${names}: winget replaces the running copy in a hidden window"
-        Write-Step 'It starts once this npm command has ended (a Windows prompt may appear)'
-        Write-Step 'Nothing changes while this setup runs'
-        Write-Step 'The next npm command (setup, doctor or build) waits for it, up to 15 minutes'
-        Write-Step 'It then says which version answers'
-        Write-Step 'Open a new terminal after it to use the new version'
-        Write-Step "Log: $($script:UpgradeLog)"
-      }
-    } catch {
-      Write-MethodFailure 'background update of Node.js / npm' $_.Exception.Message
     }
   }
   if (-not $started) {
-    foreach ($item in $script:RunningUpgrades) {
-      Add-FollowUp "$($item.Label) $($item.Latest) is out (you have $($item.Installed)). Close this window, open a new terminal and run: $($item.Command)"
+    foreach ($item in $script:RunningUpgrades.ToArray()) {
+      Add-FollowUp "$($item.Label) $($item.Latest) is out (you have $($item.Installed)). It is kept as it is and keeps working. To update it safely run: $($item.Command)"
     }
   }
 }
 
 function Show-NodeAndNpmLatest {
-  # The newest Node.js (of the line this app is built on) and npm were read once in step 1 and recorded in the setup ledger; this
-  # reads that record (scripts\toolchain-newest.cjs asks nobody a second time in a run) and names only what is older.
+  # The newest Node.js (of the line this app is built on) and npm were read once in step 1 and recorded in the setup ledger (Ensure-Tool printed
+  # the one line per tool); this reads that record (scripts\toolchain-newest.cjs asks nobody a second time in a run) and queues only
+  # a supported copy that has a newer release. A copy below its floor was installed in step 1 and is not queued.
   foreach ($row in @(
-      @{ Item = 'node'; Label = 'Node.js'; Command = 'node.exe'; Upgrade = 'winget upgrade OpenJS.NodeJS.LTS' },
+      @{ Item = 'node'; Label = 'Node.js'; Command = 'node.exe'; Upgrade = 'scripts\update-node.cmd' },
       @{ Item = 'npm'; Label = 'npm'; Command = 'npm.cmd'; Upgrade = 'npm install --global npm@latest' }
     )) {
     $installed = Get-Version $row.Command @('--version')
@@ -3022,6 +3715,19 @@ function Get-FridayRootPath {
     }
   } catch { }
   return ''
+}
+
+# The chat models that waited for the end of the run (step 7 wrote runtime\deferred-pulls.json) come last, after every download
+# the app needs to run: each is optional, and a failure is a notice with the one command that finishes it.
+function Invoke-DeferredChatPulls {
+  $record = Join-Path "$(Get-FridayRootPath)" 'runtime\deferred-pulls.json'
+  if ($env:FRIDAY_DEFERRED_PULLS -and (Test-Path -LiteralPath $record)) {
+    Write-Step 'Pulling the chat models that waited for the end of the run (optional)'
+    & node.exe scripts\prefetch-models.cjs --phase deferred-pulls
+    Assert-NotInterrupted
+    $global:LASTEXITCODE = 0
+  }
+  Remove-Item Env:FRIDAY_DEFERRED_PULLS -ErrorAction SilentlyContinue
 }
 
 function Invoke-TrainingKit {
@@ -3102,6 +3808,27 @@ function Test-RunningUnderNode {
   return $false
 }
 
+# Step 1, one line per tool (Node.js and npm): the installed version, whether it is supported, the newest release (of the Node.js
+# line this app is built on) read from the official source at the start of setup, and what happens to the installed copy. A
+# supported copy is used and never uninstalled; a newer release is installed only by the safe upgrade after setup.
+function Write-NodeToolLine([string]$Label, [string]$Found, [string]$Minimum, $Decision) {
+  $on = if ($Label -eq 'Node.js' -and "$($Versions.nodeLine)") { " of the $($Versions.nodeLine) line" } else { '' }
+  $line = "$Label $Found is installed and supported (minimum $Minimum)"
+  if ($Decision -and "$($Decision.newest)") {
+    $order = Compare-ToolVersion "$($Decision.newest)" $Found
+    if ($null -ne $order -and $order -gt 0) {
+      $off = ("$env:FRIDAY_SETUP_UPDATE_RUNNING_TOOLS".Trim() -eq '0') -or $ToolchainOnly
+      $then = if ($off) { 'it is used as it is; update it with scripts\update-node.cmd' } else { 'it is used as it is and replaced safely after setup' }
+      $line += "; newest$on is $($Decision.newest) - $then"
+    } else {
+      $line += "; newest$on is $($Decision.newest) - it is the newest, kept"
+    }
+  } else {
+    $line += '; the newest release was not checked (offline, CI or FRIDAY_SETUP_UPDATE=0) - kept'
+  }
+  Write-Step $line
+}
+
 function Ensure-Tool(
   [string]$Label,
   [string]$Command,
@@ -3114,6 +3841,7 @@ function Ensure-Tool(
   [string]$Series = ''
 ) {
   $found = Get-Version $Command $VersionArguments
+  $removedBy = ''
   # The run's one version check: the newest stable from the official source against what is installed (by number). The floor
   # (MinimumVersion) only says "cannot run at all"; an installed copy above it is still updated when a newer release exists.
   $decision = $null
@@ -3123,7 +3851,12 @@ function Ensure-Tool(
     Write-ToolDecisionNote $decision
     # Node.js and npm run this very setup: a newer release is named by Show-NodeAndNpmLatest and installed after it, not here.
     if (-not $decision -or $decision.action -ne 'update' -or $Item -eq 'node' -or $Item -eq 'npm') {
-      Write-Step "$Label $found is supported (minimum $MinimumVersion) - detected, kept"
+      if ($Item -eq 'node' -or $Item -eq 'npm') {
+        # One line per tool: what is installed, the newest release read from the official source, and what happens to it.
+        Write-NodeToolLine $Label $found $MinimumVersion $decision
+      } else {
+        Write-Step "$Label $found is supported (minimum $MinimumVersion) - detected, kept"
+      }
       $script:ToolsKept++
       Clear-Notice (Get-NoticeId $Label)
       if ($decision -and "$($decision.note)" -match 'could not be read') {
@@ -3152,8 +3885,17 @@ function Ensure-Tool(
       Confirm-ToolInstalled $Item $after (Get-ToolPath $Item $Command)
       return
     }
-    $mustImprove = $true
-    Write-Step "$Label is still $found - trying the official downloads"
+    if (-not $after -and $script:ToolVanished) {
+      # The update removed the tool and could not put it back: nothing is installed now, so the install methods below run as for
+      # a missing tool, and the closing text says what happened (never "$found is installed").
+      $removedBy = "$found"
+      $script:ToolVanished = ''
+      Write-Step "$Label $removedBy was removed by its update: installing it again"
+      $found = $null
+    } else {
+      $mustImprove = $true
+      Write-Step "$Label is still $found - trying the official downloads"
+    }
   } elseif ($found) {
     Write-Step "$Label $found is below $MinimumVersion - installing the latest stable"
     if ($Command -eq 'node.exe' -and (Test-RunningUnderNode)) {
@@ -3227,6 +3969,10 @@ function Ensure-Tool(
   }
   # Node.js, npm and Python stop the setup (the build cannot run without them); the rest is a notice.
   $message = "$Label could not be installed by any official method. Install it manually from the official source (see INSTALL.md) and run setup again."
+  if ($removedBy) {
+    $message = "$Label $removedBy was removed by its update and could not be installed again by any official method, so it is NOT installed now. Install it from the official source (see INSTALL.md) and run setup again."
+    if ($Command -eq 'node.exe') { $message += " Without Node.js npm does not start: run $($script:NodeRecoveryHint)." }
+  }
   if ($Command -eq 'node.exe' -and $found) {
     $message += " If an installer reported success, Windows is still holding the old node.exe that runs this setup: open a new window (or restart Windows) and run scripts\setup-windows.cmd again."
   }
@@ -3432,7 +4178,8 @@ function Initialize-NodeRuntime {
   Ensure-Tool 'Node.js' 'node.exe' @('--version') $Versions.nodeMinimum @(
     @{ Label = 'official winget package (OpenJS.NodeJS.LTS)'; Action = { Install-NodeWinget } },
     @{ Label = 'official nodejs.org MSI download'; Action = { Install-NodeDirect } },
-    @{ Label = 'official nodejs.org floor MSI (config/toolchain-versions.json)'; Action = { Install-NodeFloor } }
+    @{ Label = 'official nodejs.org floor MSI (config/toolchain-versions.json)'; Action = { Install-NodeFloor } },
+    @{ Label = 'official nodejs.org zip (per-user, no administrator)'; Action = { Install-NodePerUserZip } }
   ) @() $true 'node'
   Ensure-Tool 'npm' 'npm.cmd' @('--version') $Versions.npmMinimum @(
     @{ Label = 'npm bundled with the installed Node.js'; Action = { Refresh-Path } },
@@ -3483,6 +4230,30 @@ function Install-GpuDriver {
 if ($QuickEdit) {
   Set-ConsoleQuickEditSwitch $QuickEdit
   exit 0
+}
+# -NodeUpgradeState <file>: the visible helper window of the safe Node.js upgrade, and -UpdateNode: the same upgrade by hand
+# (scripts\update-node.cmd). Neither runs the setup steps.
+if ($NodeUpgradeState -or $UpdateNode) {
+  $script:ConsoleOutputPrepared = Initialize-ConsoleOutput
+  $helperCode = 1
+  # A click in this window starts text selection and freezes the output (and so the checks after the installer): off, like setup.
+  $helperQuickEdit = Disable-ConsoleQuickEdit
+  try {
+    $helperCode = if ($NodeUpgradeState) { Invoke-NodeUpgradeHelper $NodeUpgradeState } else { Invoke-NodeUpdateByHand }
+  } catch {
+    Write-NodeNote "The Node.js update stopped: $($_.Exception.Message)" Red
+    Write-NodeNote "$($script:NodeRecoveryHint) installs Node.js again" Yellow
+    $helperCode = 1
+  } finally {
+    # The lock and the state file never outlive the helper's work, whatever stopped it (the window itself stays open to be read).
+    if ($NodeUpgradeState) {
+      Remove-Item -LiteralPath $script:UpgradeLock -Force -ErrorAction SilentlyContinue
+      Remove-Item -LiteralPath $NodeUpgradeState -Force -ErrorAction SilentlyContinue
+    }
+    Restore-ConsoleQuickEdit $helperQuickEdit
+    Restore-ConsoleOutput
+  }
+  exit ([int]$helperCode)
 }
 $script:ConsoleModeBefore = Disable-ConsoleQuickEdit
 $script:ConsoleOutputPrepared = Initialize-ConsoleOutput
@@ -3681,8 +4452,14 @@ try {
         Confirm-ToolInstalled $Item $after $where
         return
       }
-      $mustImprove = $true
-      Write-Step "$Label is still $found - trying the official downloads"
+      if (-not $after -and $script:ToolVanished) {
+        $script:ToolVanished = ''
+        Write-Step "$Label $found was removed by its update: installing it again"
+        $found = $null
+      } else {
+        $mustImprove = $true
+        Write-Step "$Label is still $found - trying the official downloads"
+      }
     } else {
       Write-Step "$Label not found - installing the latest stable release"
     }
@@ -3892,6 +4669,8 @@ try {
   & node.exe scripts\prefetch-models.cjs --plan --delta --scope models
   Write-Step 'Fetching the two chat models (fast and best) and the memory model'
   Write-Step 'A small fallback chat model comes only if one cannot be fetched'
+  # A larger second chat model that a slow line would hold up is not pulled here: its tag is left for the last step of setup (below).
+  $env:FRIDAY_DEFERRED_PULLS = 'last-step'
   & node.exe scripts\setup-python.cjs --phase 'ollama-models,local-models'
   if ($LASTEXITCODE -ne 0) { Stop-OrFailed 'The chat models could not be set up' 'model:chat-models' 'Chat models' } else { Clear-Notice 'model:chat-models' }
   # The candidate models are not part of any PC's plan (R10) and are not a phase of setup-python.cjs. Only the owner's
@@ -3950,6 +4729,7 @@ try {
 
   Write-Stage 10 'Tuning kits'
   Invoke-TrainingKit
+  Invoke-DeferredChatPulls
 
   Write-Stage 11 'Final check (no downloads)'
   Write-Step 'This step downloads and installs nothing: it checks steps 1 to 10'

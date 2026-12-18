@@ -516,31 +516,37 @@ describe("what a real setup run left unsaid", () => {
     );
   });
 
-  it("installs a newer Node.js and npm after the setup process has ended, and makes the next run wait for it", () => {
+  it("installs a newer Node.js and npm after the setup process has ended, safely, and makes the next run say so", () => {
     expect(setup).toContain("FRIDAY_SETUP_UPDATE_RUNNING_TOOLS");
-    // Both winget ids of Node.js are tried, exactly, including a copy winget did not install (the owner's
-    // 26.5.1 stayed after setup promised 26.13.1 because only the LTS id was asked).
-    expect(setup).toContain("foreach (`$wid in @('OpenJS.NodeJS.LTS', 'OpenJS.NodeJS'))");
-    expect(setup).toContain(
-      "winget upgrade --id $wid --exact @pin --include-unknown --silent --accept-package-agreements",
+    // Node.js is NEVER replaced by `winget upgrade` (an MSI upgrade through winget is an uninstall and an install in two
+    // runs, and an interrupted second run left the owner's PC without Node.js and npm): the installer of the line is staged
+    // and checked while setup runs, then one Windows Installer upgrade runs in a VISIBLE helper window.
+    expect(setup).not.toMatch(/winget upgrade --id \$wid/);
+    expect(setup).not.toMatch(/winget upgrade[^\r\n]*OpenJS/);
+    expect(setup).not.toMatch(/Update-IfNewer 'Node\.js'/);
+    expect(setup).not.toContain("-EncodedCommand");
+    const start = setup.slice(
+      setup.indexOf("function Start-RunningToolUpgrades"),
+      setup.indexOf("function Show-NodeAndNpmLatest"),
     );
-    // The newest LTS of the line this app is built on is asked for by number (the id alone takes any line).
-    expect(setup).toContain("@('--version', '$($item.Latest)')");
-    expect(setup).toContain("if ($code -ne -1978335212) { break }");
-    // Each tool's outcome is written, and the next run says whether it took effect.
+    expect(start).not.toContain("-WindowStyle Hidden");
+    expect(start).toContain("Get-VerifiedNodeInstaller");
+    expect(start).toContain("'-NoExit'");
+    expect(start).toContain("'-NodeUpgradeState'");
+    // the lock is written BEFORE the helper starts, so a command that starts in the gap sees it
+    expect(start.indexOf("Set-Content -LiteralPath $script:UpgradeLock -Value $PID")).toBeLessThan(
+      start.indexOf("Start-Process -FilePath 'powershell.exe'"),
+    );
+    // Each tool's outcome is written, and the next run says what happened.
     expect(setup).toContain("friday-running-tools-upgrade.result");
-    expect(setup).toContain(
-      "Result 'Node.js' '$($item.Installed)' '$($item.Latest)' `$code (Answer 'node.exe')",
-    );
     expect(setup).toContain("running-tools-upgrade.cjs') --report");
     expect(setup).toContain("npm.cmd install --global npm@latest");
-    expect(setup).toContain("Wait-Process -Id `$id -Timeout 900");
     // The helper waits for this process and for the npm and cmd.exe processes that only wait for it.
     expect(setup).toContain("function Get-WaitIds");
-    expect(setup).toContain("-EncodedCommand");
-    expect(setup).toContain("-WindowStyle Hidden");
-    // The next setup run waits for a helper that is still replacing the files, before it looks at any tool.
+    expect(setup).toContain("Wait-Process -Id ([int]$id) -Timeout 900");
+    // The next setup run waits for a helper that is still replacing the files (in PowerShell, with no node.exe running).
     expect(setup).toContain("function Wait-RunningToolsUpgrade");
+    expect(setup).toContain("function Wait-RunningToolsHelper");
     // Node.js and npm are the first tools looked at (Initialize-NodeRuntime, right after the PC check).
     expect(setup.indexOf("  Wait-RunningToolsUpgrade\r\n")).toBeLessThan(
       setup.indexOf("  Initialize-NodeRuntime\r\n"),

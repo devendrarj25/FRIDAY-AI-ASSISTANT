@@ -28,6 +28,7 @@ import folder_watch
 import glossary_learn
 import parent_watch
 import privacy
+import router as router_module
 import run_trace
 import stt_bench
 import uvicorn
@@ -424,7 +425,8 @@ async def ask_desktop_lease(owner: str, wait_s: float) -> tuple[str, Callable[[]
 
     ``("none", noop)`` with no desktop connected (nothing governs, go on as before), ``("granted", release)`` when the
     governor gave the slot (call ``release()`` when the request is done), ``("refused", noop)`` when it held the load
-    back or did not answer inside ``wait_s``."""
+    back or did not answer inside ``wait_s``. For the owner ``"chat"`` only an explicit ``halted`` holds it back: a busy
+    lane or a slow answer is ``("none", noop)`` and the turn goes on."""
 
     def noop() -> None:
         return None
@@ -438,14 +440,17 @@ async def ask_desktop_lease(owner: str, wait_s: float) -> tuple[str, Callable[[]
         {"type": "governor.lease.ask", "data": {"id": ask_id, "owner": owner, "waitMs": int(wait_s * 1000)}}
     )
     try:
-        granted = bool(await asyncio.wait_for(fut, timeout=wait_s))
+        granted, reason = await asyncio.wait_for(fut, timeout=wait_s)
     except TimeoutError:
-        granted = False
+        granted, reason = False, "timeout"
     finally:
         _LEASE_ASKS.pop(ask_id, None)
     if not granted:
         # Tell main to drop a request that may still be queued there.
         await broadcast({"type": "governor.lease.release", "data": {"id": ask_id}})
+        # A typed chat turn is never failed by a busy load lane or a slow answer: only Stop everything holds it back.
+        if owner == "chat" and reason != "halted":
+            return "none", noop
         return "refused", noop
 
     def release() -> None:
@@ -457,10 +462,10 @@ async def ask_desktop_lease(owner: str, wait_s: float) -> tuple[str, Callable[[]
     return "granted", release
 
 
-def settle_lease_ask(ask_id: str, granted: bool) -> None:
+def settle_lease_ask(ask_id: str, granted: bool, reason: str = "") -> None:
     fut = _LEASE_ASKS.get(str(ask_id or ""))
     if fut is not None and not fut.done():
-        fut.set_result(bool(granted))
+        fut.set_result((bool(granted), str(reason or "")))
 
 
 def settle_privacy_ask(ask_id: str, allowed: bool) -> None:
@@ -1505,7 +1510,11 @@ async def bridge(ws: WebSocket) -> None:
                 await send({"id": req_id, "type": "result", "data": {"ok": True}})
                 return
             if incoming == "governor.lease.decide":
-                settle_lease_ask(str((params or {}).get("askId") or ""), bool((params or {}).get("granted")))
+                settle_lease_ask(
+                    str((params or {}).get("askId") or ""),
+                    bool((params or {}).get("granted")),
+                    str((params or {}).get("reason") or ""),
+                )
                 await send({"id": req_id, "type": "result", "data": {"ok": True}})
                 return
             if incoming == "companion.cognize_ack":
@@ -1621,6 +1630,7 @@ async def on_startup() -> None:
     router.on_billing_spent = _report_spend
     router.on_privacy_ask = ask_desktop_privacy
     embedder.lease_hook = ask_desktop_lease
+    router_module.lease_hook = ask_desktop_lease
     # Everything that is not needed to answer /health (the vector store, task recovery, the first folder scan)
     # warms after the socket is listening, in stages, so the desktop sees the kernel as soon as it can talk.
     _spawn_boot_task(_warm_after_listen(), "warm")

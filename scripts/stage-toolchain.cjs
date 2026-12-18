@@ -135,7 +135,7 @@ function sourceUrls(pack, env = process.env) {
 
 /**
  * One row through the download board's renderRow (scripts/download-board.cjs), the one format every download uses. A
- * console redraws it (`\r`, coloured on a colour console); a log gets the plain row, a running one only at each ten
+ * console redraws it (`\r`, coloured on a colour console); a log gets the plain row, a running one only at each 25
  * percent unless the caller keeps its own step count (`everyStep`). "" when there is nothing to print.
  */
 function stageRow(row, tty, everyStep = false) {
@@ -148,11 +148,11 @@ function stageRow(row, tty, everyStep = false) {
     const { colorWanted } = require("./live-console.cjs");
     return `\r${colorWanted(process.stdout) ? paint(line, percent >= 100 ? "done" : "running") : line}\x1b[K`;
   }
-  // A fast download can jump past an exact multiple of ten; the caller that keeps its own step count asks for every line.
-  return everyStep || row.state !== "running" || percent % 10 === 0 ? line : "";
+  // A fast download can jump past an exact multiple of 25; the caller that keeps its own step count asks for every line.
+  return everyStep || row.state !== "running" || percent % 25 === 0 ? line : "";
 }
 
-/** One progress line for a pack download; a TTY redraws it, a log prints every 10 percent. */
+/** One progress line for a pack download; a TTY redraws it, a log prints every 25 percent. */
 function progressLine(id, event, tty, everyStep = false) {
   if (!event || event.progress == null) return "";
   // The downloader's last event (the SHA-256 passed): the finished row, with the size, the time and the speed.
@@ -277,7 +277,12 @@ function createStageReporter({
 } = {}) {
   const board = require("./download-board.cjs");
   const { rollingSpeed } = require("./live-console.cjs");
-  const tty = Boolean(stream && stream.isTTY);
+  // `tty`: this console redraws the rows itself; `protocol`: a pipe under the live host, which draws them from the records
+  // written here (FRIDAYPROG, FRIDAYDONE); `log`: a pipe or a file, a line at each 25% and a heartbeat while bytes arrive.
+  const mode = board.progressMode({ stream, env });
+  const tty = mode === "tty";
+  const protocol = mode === "protocol";
+  const emitter = protocol ? board.createProgressEmitter({ stream, now }) : null;
   let open = false;
   const live = (line) => {
     if (!line) return;
@@ -313,6 +318,20 @@ function createStageReporter({
     seen.mark();
     if (open) stream.write("\r\x1b[K");
     open = false;
+    if (protocol) {
+      // The host draws the closing row (and the time of THIS file) from the record.
+      emitter.done(row.id, {
+        ok: row.state !== "failed",
+        note: row.note || "",
+        bytes: row.bytesTotal,
+        seconds: row.seconds,
+        speed: row.speed,
+        sha: row.sha,
+        present: row.present === true,
+        items: row.items,
+      });
+      return;
+    }
     board.reportDownloadDone(row, { stream, env, idWidth: 14 });
   };
   const wheels = {
@@ -325,7 +344,7 @@ function createStageReporter({
     samples: [],
     drawn: 0,
   };
-  let lastBucket = -1;
+  const wheelLog = new board.LogThrottle();
   const drawWheels = (force = false) => {
     const at = now();
     const bytes = Math.min(wheels.total, wheels.done + wheels.current);
@@ -333,12 +352,20 @@ function createStageReporter({
     if (tty && !force && at - wheels.drawn < 200) return;
     // A log shows the row only while wheels are really being fetched; wheels that are all in the cache close as ONE row.
     if (!tty && wheels.fetched + wheels.current <= 0) return;
-    if (!tty && Math.floor(percent / 10) === lastBucket) return;
+    if (!tty && !protocol && !wheelLog.should(percent, wheels.fetched + wheels.current, at)) return;
     wheels.drawn = at;
-    lastBucket = Math.floor(percent / 10);
     wheels.samples.push({ at, bytes: wheels.fetched + wheels.current });
     while (wheels.samples.length > 40) wheels.samples.shift();
     const speed = rollingSpeed(wheels.samples, at) / 1024 ** 2;
+    if (protocol) {
+      emitter.progress("python wheels", {
+        bytesDone: bytes,
+        bytesTotal: wheels.total,
+        speedMbps: speed,
+        progress: percent,
+      });
+      return;
+    }
     live(
       stageRow(
         {
@@ -366,6 +393,7 @@ function createStageReporter({
         };
       }
       let lastLine = "";
+      const throttle = new board.LogThrottle();
       // A pack whose source publishes no digest (get-pip) is not "sha256 ok": its first-seen sha256 is recorded and said so.
       const vendorDigest = !isFirstSeen(pack);
       return (event) => {
@@ -379,7 +407,23 @@ function createStageReporter({
             sha: vendorDigest,
             note: vendorDigest ? "" : FIRST_SEEN_NOTE,
           });
-        const line = progressLine(id, event, tty);
+        if (protocol) {
+          if (event?.progress != null)
+            emitter.progress(id, {
+              bytesDone: event.bytesDone,
+              bytesTotal: event.bytesTotal,
+              speedMbps: Number(event.speedMbps) || 0,
+              progress: event.progress,
+            });
+          return;
+        }
+        // A log gets a line at each 25% (and one a minute while bytes arrive), a console redraws on every event.
+        const line = progressLine(
+          id,
+          event,
+          tty,
+          !tty && throttle.should(event?.progress, event?.bytesDone, now()),
+        );
         if (line && line !== lastLine) {
           lastLine = line;
           live(line);

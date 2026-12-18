@@ -238,7 +238,7 @@ describe("the order of work", () => {
       source: "live",
     };
     const r = await runAll({
-      env: { FRIDAY_SETUP_UPDATE: "1" },
+      env: { FRIDAY_SETUP_UPDATE: "1", FRIDAY_OLLAMA_UPDATE_NEWEST: "1" },
       latest: async () => newest,
     });
     const at = (name: string) => r.events.findIndex((event) => event === name);
@@ -687,6 +687,26 @@ describe("the plan is one aligned table, printed once", () => {
     prefetch.printPlan(plan, { log: (line: string) => lines.push(line), env: {} });
     expect(lines.filter((line) => line.startsWith("This PC")).length).toBe(2);
     expect(lines.some((line) => line.includes("INFO"))).toBe(true);
+  });
+
+  it("says how long the download takes at the measured line, and says nothing about a line it did not measure", () => {
+    const big = { ...plan, downloadBytes: 12_000_000_000 };
+    const line = prefetch.planEtaLine(big, { line: { measured: true, bps: 10_000_000 } });
+    expect(line).toMatch(
+      /^Time at this line {2}about 20m\d\ds for 12(?:\.0)? GB at 10 MB\/s, as measured here$/,
+    );
+    expect(prefetch.planEtaLine(big, { line: { measured: false, bps: 10_000_000 } })).toBe("");
+    expect(prefetch.planEtaLine(big, { line: { measured: true, bps: 0 } })).toBe("");
+    const none = { ...plan, downloadBytes: 0 };
+    expect(prefetch.planEtaLine(none, { line: { measured: true, bps: 10_000_000 } })).toBe("");
+    // an owner-pinned speed is a measured line: the printed plan carries the line
+    prefetch.resetPlanPrinted();
+    const lines: string[] = [];
+    prefetch.printPlan(big, {
+      log: (text: string) => lines.push(text),
+      env: { FRIDAY_LINE_MBPS: "10" },
+    });
+    expect(lines.at(-1)).toMatch(/^Time at this line/);
   });
 
   it("--plan --delta prints only the rows that changed since the recorded plan", () => {

@@ -2616,8 +2616,13 @@ function exePackBytes(opt) {
   return total;
 }
 
-/** The Ollama chat models setup pulls (as scripts/prefetch-models.cjs `chatPullPlan`) that Ollama does not hold yet. */
-function chatPullBytes(chat, held) {
+/**
+ * The Ollama chat models setup pulls (as scripts/prefetch-models.cjs `chatPullPlan`) that Ollama does not hold yet.
+ * `real` is what the registry and the disk said (scripts/prefetch-models.cjs): `sizes` the real layer bytes of a tag (the
+ * manifest's own sum, so a projector or a Q8 file the table's `sizeGb` leaves out is counted), and `partialBytes` what
+ * Ollama's `-partial` blobs already hold, which an ask resumes and so is not fetched again. Without it the tier table's size.
+ */
+function chatPullBytes(chat, held, real = {}) {
   if (chat.action !== "pull" || !chat.tag) return 0;
   const seen = new Set();
   let total = 0;
@@ -2625,12 +2630,14 @@ function chatPullBytes(chat, held) {
     if (!tag || seen.has(tag)) return;
     seen.add(tag);
     if (held.has(tag)) return;
-    total += Math.round((num(gbValue) ?? 0) * GIB);
+    const measured = Number(real.sizes?.[tag]);
+    total += measured > 0 ? Math.round(measured) : Math.round((num(gbValue) ?? 0) * GIB);
   };
   add(chat.fastModel?.tag, chat.fastModel?.sizeGb);
   add(chat.bestModel?.tag, chat.bestModel?.sizeGb);
   add(chat.tag, chat.needs?.downloadGb);
-  return total;
+  const resumed = Number(real.partialBytes);
+  return resumed > 0 ? Math.max(0, total - Math.round(resumed)) : total;
 }
 
 /* --------------------------------------------------- optional groups (candidates, training kit) */
@@ -3277,6 +3284,8 @@ function buildSetupPlan(facts, deps = {}) {
   const held = new Set(normalizeInstalled(deps.installedModels, cfgTiers || {}).map((m) => m.tag));
   // One number per stage, the same sum setup prints as "plan Y GB". Offline every stage waits and counts nothing.
   const stageBytes = (bytes) => (offline ? 0 : Math.max(0, Math.round(bytes)));
+  // What the registry and the disk said about the chat pulls (the caller measures it; nothing here reads the network).
+  const realChat = { sizes: deps.layerBytes, partialBytes: deps.partialBytes };
   // Disk gates whole stages, essentials first (llama, runtimes, chat, voice), then the EXE packs and the training kit:
   // what does not fit `free - reserve` with the plan headroom is a decision with its reason, never a printed row.
   const essentialBytes =
@@ -3284,7 +3293,7 @@ function buildSetupPlan(facts, deps = {}) {
     (packages.cudaLibs.action === "install" ? packages.cudaLibs.bytes : 0) +
     (packages.ortLibs.action === "install" ? packages.ortLibs.bytes : 0) +
     (packages.ort.action === "install" ? packages.ort.bytes : 0) +
-    chatPullBytes(chat, held) +
+    chatPullBytes(chat, held, realChat) +
     voiceBytes;
   const diskFreeBytes = positive(f.diskFreeGb) !== null ? positive(f.diskFreeGb) * DISK_GB : null;
   const reserveBytes = DISK_GB * (num(cfgTiers?.rules?.diskReserveGb) ?? 1);
@@ -3320,7 +3329,7 @@ function buildSetupPlan(facts, deps = {}) {
         (packages.ortLibs.action === "install" ? packages.ortLibs.bytes : 0) +
         (packages.ort.action === "install" ? packages.ort.bytes : 0),
     },
-    { stage: "chat", bytes: chatPullBytes(chat, held) },
+    { stage: "chat", bytes: chatPullBytes(chat, held, realChat) },
     { stage: "voice", bytes: voiceBytes },
     ...(exePacks ? [{ stage: "exe-packs", bytes: packNeed }] : []),
     ...optionalGroups.extraStages,
@@ -3389,9 +3398,9 @@ function buildSetupPlan(facts, deps = {}) {
           (exePacks ? packNeed || 0 : 0) +
           trainingBytes +
           bytesOf(toolkit, (row) => carried(row) && row.home !== "machine") +
-          (positive(f.disk?.ollamaStoreFreeGb) === null ? chatPullBytes(chat, held) : 0),
+          (positive(f.disk?.ollamaStoreFreeGb) === null ? chatPullBytes(chat, held, realChat) : 0),
       ),
-      ollama: planned(chatPullBytes(chat, held)),
+      ollama: planned(chatPullBytes(chat, held, realChat)),
     },
     th,
     reserveBytes,

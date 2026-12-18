@@ -1,12 +1,21 @@
 /**
- * `npm run setup` leaves a hidden helper that installs a newer Node.js and npm once its own npm command has ended
- * (they run the setup, so they cannot be replaced from inside it). Doctor and the build wait for that helper,
- * because Node.js or npm half-replaced under a running command breaks it. The helper's process id is in a lock
- * file in the temp folder; a lock that is old, or whose process is gone, is ignored and removed.
+ * Node.js and npm run `npm run setup`, so a newer release cannot be installed from inside it. When a supported copy is
+ * installed it is USED and never uninstalled; a newer release is put in only by the safe upgrade of setup-windows.ps1:
+ * the installer is downloaded and checked first (nodejs.org SHASUMS256 and the OpenJS Foundation signature), a visible
+ * PowerShell window waits for the setup's npm command to end, runs the verified MSI as one Windows Installer upgrade
+ * (one permission prompt, rolled back by Windows Installer when it fails), then checks that node and npm answer, and
+ * puts the old copy back when they do not. `winget upgrade` is never used on Node.js: it uninstalls the old MSI and
+ * installs the new one as two separate runs, and a failure between them leaves a PC with no Node.js.
  *
- * The helper also writes one result line per tool (label|from|to|exit code|version that answers afterwards). The
- * next setup, doctor or build says once whether the update took effect, names the one command when it did not,
- * and removes the file, so a silent failure (a winget id that is not installed, a refused prompt) is never hidden.
+ * Every Node.js program (npm, Doctor, the build) holds node.exe open, so none of them may wait for that window: they say
+ * it is still open and end (exit 75); only a CMD wait (scripts/build-windows.cmd) is safe. The helper's process id is in
+ * a lock file in the temp folder (written BEFORE the helper starts); a lock that is old, or whose process is gone, is
+ * ignored and removed.
+ *
+ * The helper writes one result line per tool (label|from|to|exit code|version that answers afterwards|phase|log). The
+ * next setup, doctor or build says once what happened, names the one command that works without npm
+ * (scripts\setup-windows.cmd, or scripts\update-node.cmd for Node.js) and removes the file, so a silent failure
+ * (a refused prompt, a restart pending) is never hidden. Result lines of the older helper (five fields) are read too.
  */
 "use strict";
 
@@ -14,17 +23,17 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const LOCK = path.join(
-  process.env.TEMP || process.env.TMPDIR || os.tmpdir(),
-  "friday-running-tools-upgrade.lock",
-);
 const TEMP_DIR = process.env.TEMP || process.env.TMPDIR || os.tmpdir();
+const LOCK = path.join(TEMP_DIR, "friday-running-tools-upgrade.lock");
 const RESULT = path.join(TEMP_DIR, "friday-running-tools-upgrade.result");
 const LOG = path.join(TEMP_DIR, "friday-running-tools-upgrade.log");
 const MAX_WAIT_MS = 15 * 60_000;
+/** The exit code of a command that stops because the Node.js update window is still open. */
+const BUSY_EXIT = 75;
+/** The commands that work with no npm (npm is not there when Node.js is gone). */
+const RECOVER = "scripts\\setup-windows.cmd";
 const COMMANDS = {
-  "Node.js":
-    "winget upgrade --id OpenJS.NodeJS.LTS --exact --include-unknown (or the LTS installer from nodejs.org)",
+  "Node.js": "scripts\\update-node.cmd (it needs no Node.js and no npm)",
   npm: "npm install --global npm@latest",
 };
 
@@ -56,10 +65,6 @@ function pending(file = LOCK, { now = Date.now(), isAlive = alive } = {}) {
   return 0;
 }
 
-function sleep(ms) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-
 function atLeast(have, want) {
   const a = String(have).split(".").map(Number);
   const b = String(want).split(".").map(Number);
@@ -72,6 +77,29 @@ function atLeast(have, want) {
   return true;
 }
 
+/** What each phase of the helper's result means for the person, in one line (the phases of Invoke-NodeUpgrade). */
+function phaseLine(phase, { label, from, to, now, code }) {
+  const log = ` Log: ${LOG}`;
+  switch (phase) {
+    case "updated":
+      return `[FRIDAY] ok       ${label} was updated from ${from} to ${now} after the last setup`;
+    case "restart":
+      return `[FRIDAY] ok       ${label} ${to} is installed after the last setup; ${label} ${now || from} answers until Windows restarts, restart Windows to finish`;
+    case "kept":
+      return `[FRIDAY] ok       ${label} ${now || from} was kept: the update to ${to} was not applied and nothing was changed. To update it later run ${COMMANDS[label] || "npm run setup"}.${log}`;
+    case "declined":
+      return `[FRIDAY] ok       ${label} ${now || from} was kept: the Windows permission prompt for the ${to} update was declined, so nothing was changed. To update it later run ${COMMANDS[label] || "npm run setup"}.`;
+    case "restored":
+      return `[FRIDAY] WARN     the ${label} ${to} update after the last setup failed (exit code ${code || "unknown"}); the old ${label} ${now || from} was put back and answers. To try again run ${COMMANDS[label] || "npm run setup"}.${log}`;
+    case "bootstrapped":
+      return `[FRIDAY] WARN     the ${label} ${to} update after the last setup failed (exit code ${code || "unknown"}) and the machine copy could not be restored; ${label} ${now} was installed for this Windows user instead (open a new terminal). To repair the machine copy run ${COMMANDS[label] || RECOVER}.${log}`;
+    case "failed":
+      return `[FRIDAY] FAIL     ${label} is NOT installed on this PC after the last setup (the ${to} update failed with exit code ${code || "unknown"} and could not be undone). npm does not work now: run ${RECOVER} (it needs no npm and installs Node.js again), then open a new terminal.${log}`;
+    default:
+      return "";
+  }
+}
+
 /** The lines that say whether the last helper's updates took effect. Reads and removes the result file. */
 function reportResult({ file = RESULT, log = console.log } = {}) {
   let text = "";
@@ -82,9 +110,13 @@ function reportResult({ file = RESULT, log = console.log } = {}) {
   }
   const lines = [];
   for (const row of text.split(/\r?\n/)) {
-    const [label, from, to, code, now] = row.trim().split("|");
+    const [label, from, to, code, now, phase] = row.trim().split("|");
     if (!label || !to) continue;
-    if (now && atLeast(now, to)) {
+    const fields = { label, from, to, code, now };
+    const byPhase = phase ? phaseLine(phase, fields) : "";
+    if (byPhase) {
+      lines.push(byPhase);
+    } else if (now && atLeast(now, to)) {
       lines.push(
         `[FRIDAY] ok       ${label} was updated from ${from} to ${now} after the last setup`,
       );
@@ -96,7 +128,7 @@ function reportResult({ file = RESULT, log = console.log } = {}) {
       );
     } else {
       lines.push(
-        `[FRIDAY] WARN     the ${label} ${to} update after the last setup did not take effect (exit code ${code || "unknown"}; ${label} answers ${now || "nothing"}). ${label} ${from} keeps working. To update it, open a new terminal and run: ${COMMANDS[label] || "npm run setup"}. Log: ${LOG}`,
+        `[FRIDAY] WARN     the ${label} ${to} update after the last setup did not take effect (exit code ${code || "unknown"}; ${label} answers ${now || "nothing"}). ${label} ${from} keeps working. To update it, run: ${COMMANDS[label] || "npm run setup"}. If ${label} does not answer at all, run ${RECOVER} (it needs no npm). Log: ${LOG}`,
       );
     }
   }
@@ -109,32 +141,50 @@ function reportResult({ file = RESULT, log = console.log } = {}) {
   return lines;
 }
 
-/** Block until the helper has ended (at most 15 minutes), then report its result. Returns whether it had to wait. */
+/** The line a Node.js command prints when the update window is still open (it cannot wait: it holds node.exe itself). */
+function busyLine() {
+  return `[FRIDAY] the Node.js / npm update window from the last setup is still open: answer its Windows prompt and wait until it says it is done (or close it), then run this command again. A command that runs on node.exe cannot wait for it, because the update replaces node.exe. Nothing is changed by this command.`;
+}
+
+/**
+ * Called first by Doctor and the build, which both run on node.exe. A finished helper's result is reported; a helper that
+ * is still running is NOT waited for (waiting would keep node.exe open under it, and the helper replaces node.exe): the
+ * command says so and ends with BUSY_EXIT through `onBusy`. Returns true when it had to stop (only with an `onBusy` that
+ * returns), false when nothing is pending.
+ */
 function waitForPending({
   file = LOCK,
   result = RESULT,
   log = console.log,
   isAlive = alive,
-  wait = sleep,
   now = Date.now,
+  onBusy = null,
 } = {}) {
-  let pid = pending(file, { now: now(), isAlive });
+  const pid = pending(file, { now: now(), isAlive });
   if (!pid) {
     reportResult({ file: result, log });
     return false;
   }
-  log(
-    "[FRIDAY] a Node.js / npm update started by the last setup is still running; waiting for it (up to 15 minutes)",
-  );
-  const began = now();
-  while (pid && now() - began < MAX_WAIT_MS) {
-    wait(1000);
-    pid = pending(file, { now: now(), isAlive });
-  }
-  reportResult({ file: result, log });
+  log(busyLine());
+  if (onBusy) onBusy(BUSY_EXIT);
+  else process.exit(BUSY_EXIT);
   return true;
 }
 
-module.exports = { LOCK, RESULT, MAX_WAIT_MS, atLeast, pending, reportResult, waitForPending };
+module.exports = {
+  LOCK,
+  RESULT,
+  LOG,
+  MAX_WAIT_MS,
+  BUSY_EXIT,
+  RECOVER,
+  COMMANDS,
+  atLeast,
+  pending,
+  phaseLine,
+  busyLine,
+  reportResult,
+  waitForPending,
+};
 
 if (require.main === module && process.argv.includes("--report")) reportResult();

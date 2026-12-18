@@ -1,7 +1,8 @@
 /**
- * Node.js and npm run `npm run setup`, so a newer release cannot be installed from inside it. Setup starts a hidden
- * helper that waits for the npm command to end and then installs it; Doctor, the build and the next setup wait for
- * that helper, because Node.js or npm half-replaced under a running command breaks it.
+ * Node.js and npm run `npm run setup`, so a newer release cannot be installed from inside it. Setup stages and checks the
+ * installer, then starts a VISIBLE helper window that waits for the npm command to end and runs it as one Windows Installer
+ * upgrade. Doctor and the build run on node.exe, which that upgrade replaces: they never wait for the helper, they say it
+ * is still open and end (exit 75); only a CMD wait is safe.
  */
 import { afterEach, describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
@@ -19,9 +20,13 @@ const upgrade = require_("../../scripts/running-tools-upgrade.cjs") as {
     result?: string;
     log: (line: string) => void;
     isAlive: (pid: number) => boolean;
-    wait: (ms: number) => void;
     now: () => number;
+    onBusy?: (code: number) => void;
   }) => boolean;
+  BUSY_EXIT: number;
+  RECOVER: string;
+  COMMANDS: Record<string, string>;
+  phaseLine: (phase: string, f: Record<string, string>) => string;
 };
 const temp: string[] = [];
 afterEach(() => {
@@ -56,34 +61,47 @@ describe("the update helper's lock", () => {
     expect(upgrade.pending(path.join(tmpdir(), "friday-no-such-lock"))).toBe(0);
   });
 
-  it("waits while the helper runs, says so once, and returns when it ends", () => {
+  it("never waits for the helper (a node.exe waiter would hold the file it replaces): it says the window is open and ends with 75", () => {
     const file = lockWith("4242");
-    let alive = true;
-    let clock = Date.now();
     const lines: string[] = [];
-    const waited = upgrade.waitForPending({
+    const codes: number[] = [];
+    const stopped = upgrade.waitForPending({
       file,
       result: path.join(tmpdir(), "friday-no-such-result"),
       log: (line) => lines.push(line),
-      isAlive: () => alive,
-      wait: (ms) => {
-        clock += ms;
-        if (clock > Date.now() + 3000) alive = false;
-      },
-      now: () => clock,
+      isAlive: () => true,
+      now: () => Date.now(),
+      onBusy: (code) => codes.push(code),
     });
-    expect(waited).toBe(true);
+    expect(stopped).toBe(true);
+    expect(codes).toEqual([75]);
+    expect(upgrade.BUSY_EXIT).toBe(75);
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain("still running");
+    expect(lines[0]).toContain("update window from the last setup is still open");
+    expect(lines[0]).toContain("run this command again");
+    // The lock stays: the helper is alive and owns it.
+    expect(existsSync(file)).toBe(true);
     const none = upgrade.waitForPending({
       file: path.join(tmpdir(), "friday-no-such-lock"),
       result: path.join(tmpdir(), "friday-no-such-result"),
       log: () => expect.fail("nothing to wait for"),
       isAlive: () => true,
-      wait: () => {},
       now: Date.now,
+      onBusy: () => expect.fail("nothing is pending"),
     });
     expect(none).toBe(false);
+    // A helper that has ended (or a lock from an older run) is not a reason to stop.
+    const gone = lockWith("4242");
+    expect(
+      upgrade.waitForPending({
+        file: gone,
+        result: path.join(tmpdir(), "friday-no-such-result"),
+        log: () => expect.fail("the helper is gone"),
+        isAlive: () => false,
+        now: Date.now,
+        onBusy: () => expect.fail("the helper is gone"),
+      }),
+    ).toBe(false);
   });
 });
 
@@ -110,7 +128,10 @@ describe("the update helper's result", () => {
     expect(lines[0]).toContain("Node.js 26.13.1 update after the last setup did not take effect");
     expect(lines[0]).toContain("exit code -1978335212");
     expect(lines[0]).toContain("Node.js answers 26.5.1");
-    expect(lines[0]).toContain("winget upgrade --id OpenJS.NodeJS.LTS --exact --include-unknown");
+    // The one command that works with no npm is named; the winget upgrade that removed Node.js is not.
+    expect(lines[0]).toContain("scripts\\update-node.cmd");
+    expect(lines[0]).toContain("scripts\\setup-windows.cmd");
+    expect(lines[0]).not.toContain("winget upgrade");
     expect(lines[0]).toContain("friday-running-tools-upgrade.log");
     expect(existsSync(file)).toBe(false);
   });
@@ -123,13 +144,49 @@ describe("the update helper's result", () => {
       result,
       log: (line) => lines.push(line),
       isAlive: () => true,
-      wait: () => {},
       now: Date.now,
     });
     expect(waited).toBe(false);
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain("npm answers nothing");
     expect(lines[0]).toContain("npm install --global npm@latest");
+  });
+
+  it("says what each phase of the safe upgrade ended with, and names the way back when Node.js is gone", () => {
+    const lines: string[] = [];
+    const file = lockWith(
+      [
+        "Node.js|26.15.0|26.15.1|0|26.15.1|updated|C:/t/log",
+        "Node.js|26.15.0|26.15.1|3010|26.15.0|restart|C:/t/log",
+        "Node.js|26.15.0|26.15.1|0|26.15.0|kept|C:/t/log",
+        "Node.js|26.15.0|26.15.1|1602|26.15.0|declined|C:/t/log",
+        "Node.js|26.15.0|26.15.1|1603|26.15.0|restored|C:/t/log",
+        "Node.js|26.15.0|26.15.1|1603|26.15.1|bootstrapped|C:/t/log",
+        "Node.js|26.15.0|26.15.1|1603||failed|C:/t/log",
+      ].join("\r\n"),
+    );
+    upgrade.reportResult({ file, log: (line) => lines.push(line) });
+    expect(lines).toHaveLength(7);
+    expect(lines[0]).toContain("was updated from 26.15.0 to 26.15.1");
+    expect(lines[1]).toContain("restart Windows to finish");
+    expect(lines[2]).toContain("was kept");
+    expect(lines[2]).toContain("nothing was changed");
+    expect(lines[3]).toContain("permission prompt");
+    expect(lines[3]).toContain("declined");
+    expect(lines[4]).toContain("was put back and answers");
+    expect(lines[5]).toContain("for this Windows user");
+    expect(lines[6]).toContain("FAIL");
+    expect(lines[6]).toContain("NOT installed");
+    expect(lines[6]).toContain("scripts\\setup-windows.cmd");
+    expect(lines[6]).toContain("needs no npm");
+    for (const line of lines) expect(line).not.toContain("winget upgrade");
+    // The lines of the older helper (five fields, no phase) still read as before.
+    const old = lockWith("npm|11.0.0|11.1.0|0|11.1.0\n");
+    const oldLines: string[] = [];
+    upgrade.reportResult({ file: old, log: (line) => oldLines.push(line) });
+    expect(oldLines).toEqual([
+      "[FRIDAY] ok       npm was updated from 11.0.0 to 11.1.0 after the last setup",
+    ]);
   });
 
   it("compares versions by number, not by text", () => {

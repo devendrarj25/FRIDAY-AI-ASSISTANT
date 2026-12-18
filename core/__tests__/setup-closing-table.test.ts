@@ -6,7 +6,15 @@
  * the owner's console are unverified.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -300,6 +308,26 @@ describe("the closing lines: one byte formatter and the verdict", () => {
     expect(out[0]).toBe("Downloaded this run 3.2 GB (plan 3.2 GB)");
     const none = notices.closingLines({ tallies: {}, notices: [], env: {} }) as string[];
     expect(none[0]).toBe(`Downloaded this run ${table.formatBytes(0)}`);
+  });
+
+  it("prints the engines' measured bytes of this run, and the stages' disk growth only when there is no record", () => {
+    const place = temp();
+    mkdirSync(path.join(place, "runtime"), { recursive: true });
+    writeFileSync(
+      path.join(place, "runtime", "run-bytes.json"),
+      JSON.stringify({ runId: "run-7", total: 1_500_000_000, engines: {}, samples: [] }),
+    );
+    const sum = { a: { counts: { bytes: 3_200_000_000 } } };
+    const line = (env: Record<string, string>) =>
+      (notices.closingLines({ tallies: sum, notices: [], env, root: place }) as string[])[0];
+    expect(line({ FRIDAY_RUN_ID: "run-7" })).toBe(
+      `Downloaded this run ${table.formatBytes(1_500_000_000)}`,
+    );
+    // another run's record, or a run without an id, is not this run's measurement
+    expect(line({ FRIDAY_RUN_ID: "run-8" })).toBe(
+      `Downloaded this run ${table.formatBytes(3_200_000_000)}`,
+    );
+    expect(line({})).toBe(`Downloaded this run ${table.formatBytes(3_200_000_000)}`);
   });
 
   it("says READY TO BUILD, or NOT READY with the owner items, or NOT READY with the step setup stopped at", () => {

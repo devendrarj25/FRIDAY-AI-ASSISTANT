@@ -516,7 +516,7 @@ describe("an Ollama that is already on this PC", () => {
           FRIDAY_PREFETCH_CHAT: "0",
           FRIDAY_PREFETCH_TTS: "0",
           FRIDAY_PREFETCH_LLAMACPP: "0",
-          ...(due ? { FRIDAY_SETUP_UPDATE: "1" } : {}),
+          ...(due ? { FRIDAY_SETUP_UPDATE: "1", FRIDAY_OLLAMA_UPDATE_NEWEST: "1" } : {}),
         },
         platform: win,
         log: (line: string) => lines.push(line),
@@ -834,6 +834,7 @@ describe("one local chat model, and nothing downloaded twice", () => {
             FRIDAY_PREFETCH_TTS: "0",
             FRIDAY_PREFETCH_LLAMACPP: "0",
             FRIDAY_SETUP_UPDATE: "1",
+            FRIDAY_OLLAMA_UPDATE_NEWEST: "1",
             ...env,
           },
           platform: win,
@@ -1066,6 +1067,7 @@ describe("one local chat model, and nothing downloaded twice", () => {
             FRIDAY_PREFETCH_TTS: "0",
             FRIDAY_PREFETCH_LLAMACPP: "0",
             FRIDAY_SETUP_UPDATE: "1",
+            FRIDAY_OLLAMA_UPDATE_NEWEST: "1",
           },
           platform: win,
           policyRoot: dir,
@@ -1567,13 +1569,13 @@ describe("download speed", () => {
     const models = run.indexOf('async "ollama-models"()');
     expect(engines).toBeGreaterThan(0);
     expect(models).toBeGreaterThan(engines);
-    const update = run.indexOf("await updateOllama({");
+    const update = run.indexOf("await updateOllama({", engines);
     // the update is decided before the engines board opens (its row is on it), then runs after the install
     expect(run.indexOf("await planOllamaUpdate()")).toBeGreaterThan(engines);
     expect(update).toBeGreaterThan(run.indexOf('deps: ollamaDeps({ stage: "engine" })'));
     expect(update).toBeLessThan(models);
     // the pulls come after it, and nothing calls the old last-step update any more
-    expect(run.indexOf('deps: ollamaDeps({ stage: "models"')).toBeGreaterThan(update);
+    expect(run.search(/deps: ollamaDeps\(\{\s*stage: "models"/)).toBeGreaterThan(update);
     expect(run).not.toContain("updateOllamaLast");
   });
 
@@ -1652,11 +1654,13 @@ describe("the live download board", () => {
     expect(total.bytesTotal).toBe(400 * 1024 ** 2);
     expect(board.renderOverall(total)).toContain("1/2 ready");
     expect(board.renderOverall(total)).toContain("12s left");
-    // Non-terminal output: a line per ten percent of a file, never one per event.
+    // Non-terminal output: a line per quarter of a file, never one per event.
     const before = lines.length;
     ui.update("b", { progress: 26, bytesDone: 78 * 1024 ** 2, bytesTotal: 300 * 1024 ** 2 });
     expect(lines.length).toBe(before);
     ui.update("b", { progress: 31, bytesDone: 93 * 1024 ** 2, bytesTotal: 300 * 1024 ** 2 });
+    expect(lines.length).toBe(before);
+    ui.update("b", { progress: 51, bytesDone: 153 * 1024 ** 2, bytesTotal: 300 * 1024 ** 2 });
     expect(lines.length).toBe(before + 1);
   });
 
@@ -1940,9 +1944,12 @@ describe("the light model must also answer, not only be pulled", () => {
 
   it("reports a model that does not answer as a note that never fails setup", async () => {
     const r = await run(async () => ({ ok: false, error: "timed out", timedOut: true }));
-    expect(r.lines).toContain("did not answer a test prompt within 90 s (timed out)");
+    // The first request is what loads the model: a timeout is asked once more, and the note says how long it waited.
+    expect(r.lines).toContain("was still loading after 240 s; asking once more");
+    expect(r.lines).toContain("loading it took longer than 240 s on this PC (asked twice)");
+    expect(r.lines).not.toContain("within 90 s");
     const row = r.rows.find((x: { id: string }) => x.id === "ollama-answers");
-    expect(row).toMatchObject({ ok: false, optional: true });
+    expect(row).toMatchObject({ ok: false, optional: true, kind: "check" });
     expect(prefetch.failureReport(r.rows)).toEqual([]);
   });
 
@@ -2524,6 +2531,7 @@ describe("the run tally counts the bytes that arrived", () => {
         FRIDAY_AUTO_INSTALL: "1",
         FRIDAY_MODEL_FRESHNESS: "0",
         FRIDAY_SETUP_UPDATE: "1",
+        FRIDAY_OLLAMA_UPDATE_NEWEST: "1",
       },
       platform: "win32",
       totalGb: 16,

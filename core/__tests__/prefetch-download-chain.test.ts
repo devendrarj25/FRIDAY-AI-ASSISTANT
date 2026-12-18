@@ -242,6 +242,47 @@ describe("the ways to one chat model", () => {
     expect(res.error).toBe("no route; ollama-modelscope: no route");
   });
 
+  it("a registry that says the model needs a newer Ollama stops the chain: no mirror and no GGUF is asked first", async () => {
+    const pulled: string[] = [];
+    const model = {
+      tag: "m:1",
+      pin: {
+        ollamaTag: "m:1",
+        gguf: { sha256: SHA },
+        sources: [
+          { kind: "ollama-registry", ref: "m:1" },
+          { kind: "ollama-hf", ref: "hf.co/o/r:Q4" },
+        ],
+      },
+    };
+    const ask = (extra: Record<string, unknown>) =>
+      prefetch.pullChatModel(model, {
+        root: temp(),
+        fetchImpl: async () => ({ ok: true }),
+        log: () => {},
+        onEvent: () => {},
+        onPayload: () => {},
+        deps: {
+          pull: async (tag: string) => {
+            pulled.push(tag);
+            return { ok: false, error: "this model requires a newer version of Ollama" };
+          },
+          ...extra,
+        },
+      });
+    const stopped = await ask({ updateOllamaNow: async () => ({ ok: true }) });
+    expect(stopped.ok).toBe(false);
+    expect(pulled).toEqual(["m:1"]);
+    expect(stopped.error).toMatch(/newer version of Ollama/);
+    // With no way to update (or after the one update of the run) the other roads are still tried.
+    pulled.length = 0;
+    await ask({});
+    expect(pulled).toContain("hf.co/o/r:Q4");
+    pulled.length = 0;
+    await ask({ updateOllamaNow: async () => ({ ok: true }), updatedForPull: true });
+    expect(pulled).toContain("hf.co/o/r:Q4");
+  });
+
   it("the direct GGUF road fetches the pinned file and the best model's mmproj through the one downloader, then registers it", async () => {
     const dir = temp();
     const asked: Array<{ fileName: string; sha256: string; hosts: string[] }> = [];

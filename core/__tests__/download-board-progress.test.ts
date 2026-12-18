@@ -63,14 +63,17 @@ describe("rows of the board", () => {
   it("promises no time left from the first kilobytes, then does once a megabyte or three seconds are in", () => {
     let t = 0;
     const { b, lines } = make(() => t);
+    // 0% prints nothing in a log: the first line of a file is its 25% step.
     b.update("model", { progress: 0, bytesDone: 1100, bytesTotal: 135 * MB, speedMbps: 0.0004 });
+    expect(lines).toEqual([]);
+    b.update("model", { progress: 26, bytesDone: 1200, bytesTotal: 135 * MB, speedMbps: 0.0004 });
     expect(lines[0]).not.toMatch(/left/);
     t = 4000;
-    b.update("model", { progress: 20, bytesDone: 27 * MB, bytesTotal: 135 * MB, speedMbps: 6 });
+    b.update("model", { progress: 51, bytesDone: 27 * MB, bytesTotal: 135 * MB, speedMbps: 6 });
     expect(lines.at(-1)).toMatch(/left/);
     const early = make(() => 0);
     early.b.update("model", {
-      progress: 20,
+      progress: 30,
       bytesDone: 27 * MB,
       bytesTotal: 135 * MB,
       speedMbps: 6,
@@ -159,16 +162,23 @@ describe("rows of the board", () => {
     expect(plain(shown)).toContain("4.0 MB");
   });
 
-  it("prints a heartbeat line every 15 s in a log, even while the percent stays the same", () => {
+  it("prints a heartbeat line after 60 s in a log only when bytes arrived, never at 0%", () => {
     let now = 0;
     const { b, lines } = make(() => now);
     b.update("model", { done: 10 * MB, total: 200 * MB, phase: "downloading" });
-    expect(lines).toHaveLength(1);
-    now = 5_000;
+    expect(lines).toHaveLength(0); // 5%: no line at the start of a file
+    now = 59_000;
     b.update("model", { done: 11 * MB, total: 200 * MB, phase: "downloading" });
-    expect(lines).toHaveLength(1);
-    now = 16_000;
+    expect(lines).toHaveLength(0);
+    now = 61_000;
     b.update("model", { done: 12 * MB, total: 200 * MB, phase: "downloading" });
+    expect(lines).toHaveLength(1);
+    now = 125_000;
+    // A stall (no new byte) prints nothing, however long it lasts.
+    b.update("model", { done: 12 * MB, total: 200 * MB, phase: "downloading" });
+    expect(lines).toHaveLength(1);
+    now = 126_000;
+    b.update("model", { done: 13 * MB, total: 200 * MB, phase: "downloading" });
     expect(lines).toHaveLength(2);
   });
 
