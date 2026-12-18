@@ -17,8 +17,8 @@ const root = path.resolve(import.meta.dirname, "../..");
 const read = (file: string) => readFileSync(path.join(root, file), "utf8");
 const modelsApi = require_(path.join(root, "electron/models.cjs"));
 
-// The route, every block under src/components/friday/models, and the live panel.
-const PAGE_FILES = [...modelsFiles(), "src/components/friday/ModelsLivePanel.tsx"];
+// The route and every block under src/components/friday/models (the live panels are blocks there).
+const PAGE_FILES = [...modelsFiles()];
 
 function walk(file: string, visit: (node: ts.Node, sf: ts.SourceFile) => void) {
   const sf = ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);

@@ -127,7 +127,13 @@ describe("Models Live tab", () => {
   });
 
   it("is built from the shared states: loading, error with Retry, and the Live badge", () => {
-    const panel = read("src/components/friday/ModelsLivePanel.tsx");
+    const panel = [
+      "src/components/friday/models/LiveNotReady.tsx",
+      "src/components/friday/models/RouterHealth.tsx",
+      "src/components/friday/models/UsageSpend.tsx",
+    ]
+      .map(read)
+      .join("\n");
     expect(panel).toContain("<LoadingState");
     expect(panel).toContain("<ErrorState");
     expect(panel).toContain("onRetry={() => void modelLive.refresh()}");

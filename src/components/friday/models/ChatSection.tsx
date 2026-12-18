@@ -1,4 +1,4 @@
-import { ModelsLivePanel } from "@/components/friday/ModelsLivePanel";
+import { RouterHealth } from "./RouterHealth";
 import { AnsweringChatNow } from "./AnsweringChatNow";
 import { ChatModelsList } from "./ChatModelsList";
 import { MultiModelMode } from "./blocks/MultiModelMode";
@@ -19,7 +19,7 @@ export function ChatSection() {
         modes: <RoutingModes />,
         multi: <MultiModelMode />,
         playground: <RoutingPlayground />,
-        health: <ModelsLivePanel />,
+        health: <RouterHealth />,
       }}
     />
   );

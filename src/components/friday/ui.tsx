@@ -129,7 +129,16 @@ export function StatTile({
   );
 }
 
-export function StatusPill({ label, tone = "accent" }: { label: string; tone?: Tone }) {
+export function StatusPill({
+  label,
+  tone = "accent",
+  icon: Icon,
+}: {
+  label: string;
+  tone?: Tone;
+  /** An optional leading icon, so a chip never relies on color alone. */
+  icon?: LucideIcon | undefined;
+}) {
   const bg: Record<Tone, string> = {
     primary: "bg-primary/12 text-primary border-primary/30",
     accent: "bg-accent/12 text-accent border-accent/30",
@@ -145,6 +154,7 @@ export function StatusPill({ label, tone = "accent" }: { label: string; tone?: T
         bg[tone],
       )}
     >
+      {Icon ? <Icon className="size-3 shrink-0" aria-hidden="true" /> : null}
       {label}
     </span>
   );

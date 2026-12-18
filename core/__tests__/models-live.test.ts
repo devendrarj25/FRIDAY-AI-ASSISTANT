@@ -382,7 +382,7 @@ describe("voice stack on the Models page", () => {
     });
     expect(live.find((l) => l.label === "Speaks with")?.value).toBe("supertonic-3");
     expect(live.find((l) => l.label.startsWith("Task routing"))?.status).toBe("Pinned");
-    expect(read_("src/components/friday/ModelsLivePanel.tsx")).toContain("voiceStackLines(");
+    expect(read_("src/components/friday/models/VoiceStackLive.tsx")).toContain("voiceStackLines(");
   });
 });
 
