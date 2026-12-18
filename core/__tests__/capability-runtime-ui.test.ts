@@ -21,6 +21,7 @@ import {
 } from "../../src/lib/friday/capability-runtime";
 import { governorRows } from "../../src/lib/friday/pc-status";
 import type { GovernorStatus } from "../../src/lib/friday/desktop";
+import { modelsSource } from "./helpers/models-sources";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(__dirname, "..", "..");
@@ -192,7 +193,7 @@ describe("every control is wired to a real channel", () => {
       expect(source).toContain("aria-");
     }
     expect(read("src/routes/plugins.tsx")).toContain("RunButtons");
-    expect(read("src/routes/models.tsx")).toContain("KeepLoadedButton");
+    expect(modelsSource()).toContain("KeepLoadedButton");
     expect(read("src/components/friday/settings/AISettings.tsx")).toContain("ROUTE_STRATEGY_HINTS");
   });
 });

@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { pinKnowledgeClock } from "./helpers/knowledge-clock";
+import { modelsSource } from "./helpers/models-sources";
 
 const require_ = createRequire(import.meta.url);
 pinKnowledgeClock();
@@ -364,7 +365,7 @@ describe("probe funnel", () => {
 describe("one probe path", () => {
   it("sends Test selected models through the existing provider probe", () => {
     const engine = readFileSync(path.join(root, "src/lib/friday/models-engine.ts"), "utf8");
-    const page = readFileSync(path.join(root, "src/routes/models.tsx"), "utf8");
+    const page = modelsSource();
     expect(engine).toMatch(/testSelectedModels[\s\S]*testModelProvider/);
     expect(page).toContain("Test selected models");
     expect(page).toMatch(/testSelectedModels\(selected\)/);

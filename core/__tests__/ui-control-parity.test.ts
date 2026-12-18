@@ -63,6 +63,14 @@ export const RENAMES: Record<string, string> = {
   // (Settings > Performance and Appearance); the owner asked for it.
   "GPU-accelerated rendering": "Graphics acceleration",
   "GPU-accelerated rendering (recommended)": "Graphics acceleration",
+  // The Models page moved from 3 sections and 9 tabs to five tabs (Chat, Voice, Local, Cloud, Limits) with Daily
+  // panels and Manage accordions (owner's request, upgrade/models-chat-voice-local-cloud). The retired tab labels
+  // below name panels that kept their controls: each points at the panel that took the tab's place.
+  Activity: "Model activity log",
+  Benchmarks: "Benchmarks & comparison",
+  "Import & Connect": "Connect a cloud provider",
+  Providers: "All cloud providers",
+  "Cloud providers": "All cloud providers",
 };
 
 describe("UI control parity", () => {

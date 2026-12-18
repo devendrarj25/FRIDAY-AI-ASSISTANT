@@ -15,6 +15,7 @@ import {
   type SystemProfile,
 } from "../../src/lib/friday/model-catalog";
 import { arrangeByFit, onlineFit, paramsBillions } from "../../src/lib/friday/model-sections";
+import { modelsSource } from "./helpers/models-sources";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -122,7 +123,7 @@ describe("what runs on this PC", () => {
 
 describe("search", () => {
   it("is always visible, searches online on Enter and when nothing local matches", () => {
-    const page = read("src/routes/models.tsx");
+    const page = modelsSource();
     expect(page).not.toContain('className="relative hidden sm:block"');
     expect(page).toContain('if (e.key === "Enter") void engine.discover(query)');
     expect(page).toContain("void engine.discover(text)");
@@ -237,8 +238,7 @@ describe("bringing your own model", () => {
   });
 
   it("is wired through the bridge with a real file picker, not the workspace folder picker", () => {
-    const page = read("src/routes/models.tsx");
-    const panel = page.slice(page.indexOf("function ImportPanel"));
+    const panel = read("src/components/friday/models/ImportPanel.tsx");
     expect(panel).toContain("pickModelFiles");
     expect(panel).not.toContain("pickFolder");
     expect(panel).toContain("pathForFile");
@@ -268,7 +268,7 @@ describe("transfers of found models", () => {
     const engine = read("src/lib/friday/models-engine.ts");
     expect(engine).toContain("label: item.name");
     expect(engine).toContain("export const jobName");
-    const page = read("src/routes/models.tsx");
+    const page = modelsSource();
     expect(page).toContain("jobName(job)");
     expect(page).toContain("jobName(j)");
   });

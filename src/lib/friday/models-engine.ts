@@ -25,6 +25,7 @@ import {
   UNSUPPORTED_CLOUD,
   sttSizeOf,
   registryTag,
+  registryRowMatches,
   modelCatalog,
   packPlan,
   packStatus,
@@ -44,8 +45,19 @@ import { livePoller } from "./live-poll";
 import { isUiVisible } from "./visibility-store";
 import { preferences, type VoicePreferences } from "./preferences";
 import { modelIdleMs, shouldKeepModelsWarm, shouldUnloadIdleModels } from "./settings-runtime";
+import { modelRegistry } from "./model-registry";
+
+/** The selection-mode actions load on first use (the Multi-model panel), not with the first screen. */
+const modeActions = () => import("./model-modes");
 
 export type JobKind = "download" | "update" | "remove" | "benchmark" | "import";
+
+/** What a transfer action (pause, resume, cancel) did: `restart` means the download was started again from its saved part. */
+export type TransferActionResult = {
+  ok: boolean;
+  via: "pause" | "resume" | "restart" | "cancel" | "none";
+  error?: string;
+};
 export type JobPhase =
   | "Queued"
   | "Resolving"
@@ -72,6 +84,8 @@ export type Job = {
   startedAt: number;
   /** True when a real desktop operation drives this job (never the ticker). */
   remote?: boolean;
+  /** The owner paused this download. Resume continues it. Not stored: a restart starts clean. */
+  paused?: boolean;
   /** Shown for a model that is not in the catalog (one found online). */
   label?: string;
 };
@@ -1509,6 +1523,99 @@ class ModelsStore {
     this.emit();
   }
 
+  /* ------------------------------------------------------------ transfers */
+
+  /** Pause a running download. It keeps its place on disk; `resumeTransfer` continues it. */
+  async pauseTransfer(jobId: string): Promise<TransferActionResult> {
+    const job = this.state.jobs.find((j) => j.id === jobId);
+    const api = desktopApi();
+    if (!job || !isJobActive(job.phase))
+      return { ok: false, via: "none", error: "no running download" };
+    if (!api?.transferModel)
+      return { ok: false, via: "none", error: "pausing needs the desktop app" };
+    try {
+      const res = await api.transferModel(jobId, "pause");
+      if (!res?.ok) return { ok: false, via: "none", error: res?.error ?? "could not pause" };
+    } catch (err) {
+      return { ok: false, via: "none", error: (err as Error).message };
+    }
+    job.paused = true;
+    job.detail = "paused";
+    this.push("info", `${jobName(job)} download paused`);
+    this.emit(false);
+    return { ok: true, via: "pause" };
+  }
+
+  /**
+   * Continue a paused or interrupted download, in the one way that is true:
+   *  - the main process still holds the transfer: it is released (`transferModel(id, "resume")`);
+   *  - the transfer is gone (the app restarted, the job failed or was cancelled): the same model is started again and the
+   *    downloader continues from the saved `.part` file instead of starting over.
+   * Never downloads anything the owner did not ask for: it only continues a model the page already listed a job for.
+   */
+  async resumeTransfer(jobId: string): Promise<TransferActionResult> {
+    const job = this.state.jobs.find((j) => j.id === jobId);
+    if (!job) return { ok: false, via: "none", error: "no such download" };
+    const api = desktopApi();
+    if (job.remote && isJobActive(job.phase) && api?.transferModel) {
+      try {
+        const res = await api.transferModel(jobId, "resume");
+        if (res?.ok) {
+          job.paused = false;
+          job.detail = "resumed";
+          this.push("info", `${jobName(job)} download resumed`);
+          this.emit(false);
+          return { ok: true, via: "resume" };
+        }
+      } catch {
+        /* the transfer is gone: fall through to a fresh start from the saved part */
+      }
+      // The renderer still lists it, but the main process no longer does: close the old row so it can start again.
+      job.phase = "Cancelled";
+      job.detail = "interrupted, continuing from the saved part";
+    }
+    return this.resumeModelDownload(job.modelId);
+  }
+
+  /**
+   * Start a model's download again; the downloader keeps the `.part` file, so it continues. Used by Resume after a
+   * restart (the transfer list `listTransfers` names the model) and for a failed or cancelled row.
+   */
+  async resumeModelDownload(modelId: string): Promise<TransferActionResult> {
+    if (this.state.jobs.some((j) => j.modelId === modelId && isJobActive(j.phase) && !j.paused)) {
+      return { ok: true, via: "resume" };
+    }
+    if (modelById.has(modelId) || voicePackById.has(modelId)) {
+      this.install(modelId);
+      return { ok: true, via: "restart" };
+    }
+    const found = this.state.discovered.find((item) => item.id === modelId);
+    if (found) {
+      void this.installDiscovered(found);
+      return { ok: true, via: "restart" };
+    }
+    return { ok: false, via: "none", error: "this download is not in the list any more" };
+  }
+
+  /** Cancel a download. The partial file is kept so a later Resume can continue it. */
+  async cancelTransfer(jobId: string): Promise<TransferActionResult> {
+    const job = this.state.jobs.find((j) => j.id === jobId);
+    const api = desktopApi();
+    if (!job || !isJobActive(job.phase))
+      return { ok: false, via: "none", error: "no running download" };
+    try {
+      await api?.transferModel?.(jobId, "cancel");
+    } catch (err) {
+      return { ok: false, via: "none", error: (err as Error).message };
+    }
+    job.phase = "Cancelled";
+    job.paused = false;
+    job.detail = "cancelled";
+    this.push("info", `${jobName(job)} download cancelled`);
+    this.emit(false);
+    return { ok: true, via: "cancel" };
+  }
+
   /** Start one member through `install` and wait for its job to end, so a pack installs one model at a time. */
   installAndWait(modelId: string): Promise<PackInstallResult> {
     this.install(modelId);
@@ -2097,28 +2204,69 @@ class ModelsStore {
     this.emit();
   }
 
+  /**
+   * The Multi-model panel is wired to the real router: a model with a live router row is added to (or removed from)
+   * the owner's Multi picks (`modelRegistry.selected`, route mode Multi), which `electron/model-router.cjs` reads for
+   * every turn. A model with no live row stays in the saved list only, and the log says the router cannot use it.
+   */
   toggleMulti(modelId: string) {
-    this.state.multiModel = this.state.multiModel.includes(modelId)
-      ? this.state.multiModel.filter((id) => id !== modelId)
-      : [...this.state.multiModel, modelId];
-    this.push("info", `multi-model panel: ${this.state.multiModel.length} model(s) selected`);
+    const picked = !this.state.multiModel.includes(modelId);
+    this.state.multiModel = picked
+      ? [...this.state.multiModel, modelId]
+      : this.state.multiModel.filter((id) => id !== modelId);
+    const spec = modelById.get(modelId);
+    const row = spec
+      ? modelRegistry.getSnapshot().models.find((candidate) => registryRowMatches(spec, candidate))
+      : undefined;
+    if (row) {
+      const has = modelRegistry.getSnapshot().selected.includes(row.id);
+      if (has !== picked) void modeActions().then((m) => m.toggleMultiPick(row.id));
+      this.push(
+        "info",
+        `multi-model: ${spec?.name ?? modelId} ${picked ? "added to" : "removed from"} the router picks`,
+      );
+    } else {
+      this.push(
+        "warn",
+        `multi-model: ${spec?.name ?? modelId} has no live router row, so chat cannot use it yet`,
+      );
+    }
     this.emit();
   }
 
+  /** Parallel execution on runs the picked models together; off tries them one after another. Both are real shapes. */
   setParallel(on: boolean) {
     this.state.parallel = on;
+    const current = modelRegistry.getSnapshot().strategy;
+    if (on && (current === "fallback" || current === "single")) {
+      void modeActions().then((m) => m.setMultiStrategy("parallel"));
+    }
+    if (!on && current === "parallel") {
+      void modeActions().then((m) => m.setMultiStrategy("fallback"));
+    }
     this.push("info", `parallel execution ${on ? "enabled" : "disabled"}`);
     this.emit();
   }
 
+  /**
+   * Each answer choice runs as the route strategy it names (show all = parallel, first good = race, judged = judge).
+   * Majority vote has no executor yet: it is saved, the router keeps its strategy, and the log says so.
+   */
   setLocalAnswer(strategy: ModelsState["localAnswer"]) {
     this.state.localAnswer = strategy;
-    this.push(
-      "info",
-      strategy === "judged"
-        ? "local answers: judged. The judge does not choose a provider."
-        : `local answers: ${strategy}`,
-    );
+    void modeActions().then(async (m) => {
+      const routed = m.strategyForLocalAnswer(strategy);
+      if (routed) await m.setMultiStrategy(routed);
+      this.push(
+        "info",
+        strategy === "judged"
+          ? "local answers: judged. The judge does not choose a provider."
+          : routed
+            ? `local answers: ${strategy} (router strategy ${routed})`
+            : `local answers: ${strategy} is not wired yet, so the router keeps its strategy`,
+      );
+      this.emit();
+    });
     this.emit();
   }
 

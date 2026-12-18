@@ -4,9 +4,12 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { modelsFiles } from "./helpers/models-sources";
 
 const root = path.resolve(__dirname, "..", "..");
-const files = ["src/routes/models.tsx", "src/components/friday/settings/AISettings.tsx"];
+const settingsFile = "src/components/friday/settings/AISettings.tsx";
+// The Models page is the route plus every block under src/components/friday/models.
+const files = [...modelsFiles(), settingsFile];
 
 function openingTags(source: string, name: string): string[] {
   const tags: string[] = [];
@@ -51,7 +54,6 @@ describe("models controls are wired", () => {
       const buttons = openingTags(source, "Button");
       const switches = openingTags(source, "Switch");
       const selects = openingTags(source, "select");
-      expect(buttons.length).toBeGreaterThan(0);
       for (const tag of buttons) {
         expect(tag, tag).toMatch(/onClick=/);
         expect(tag).not.toMatch(/\sdisabled(?:\s|>|=\{true\})/);
@@ -65,4 +67,15 @@ describe("models controls are wired", () => {
       }
     });
   }
+
+  it("the Models page and AI settings still hold buttons to check", () => {
+    const count = (list: string[]) =>
+      list.reduce(
+        (sum, file) =>
+          sum + openingTags(readFileSync(path.join(root, file), "utf8"), "Button").length,
+        0,
+      );
+    expect(count(modelsFiles())).toBeGreaterThan(0);
+    expect(count([settingsFile])).toBeGreaterThan(0);
+  });
 });

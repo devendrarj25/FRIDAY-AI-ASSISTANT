@@ -766,7 +766,14 @@ export function Toolbar({
   );
 }
 
-export type SectionTab = { key: string; label: string; icon?: LucideIcon; count?: number };
+export type SectionTab = {
+  key: string;
+  label: string;
+  icon?: LucideIcon;
+  count?: number;
+  /** A small warning dot after the label, with the reason read out to a screen reader. */
+  dot?: string;
+};
 
 /** Tabs for a page's sections: icon, label and an optional live count. */
 export function SectionTabs({
@@ -823,6 +830,15 @@ export function SectionTabs({
               <span className="rounded-ctl bg-primary/15 px-1 text-meta-sm text-primary">
                 {t.count}
               </span>
+            ) : null}
+            {t.dot ? (
+              <>
+                <span
+                  aria-hidden="true"
+                  className="size-1.5 rounded-full bg-warning shadow-[0_0_8px_1px_var(--color-warning)]"
+                />
+                <span className="sr-only">{t.dot}</span>
+              </>
             ) : null}
           </button>
         );

@@ -21,6 +21,7 @@ import {
   type ModelsView,
 } from "../../src/lib/friday/models-command";
 import type { ModelLiveRow } from "../../src/lib/friday/desktop";
+import { modelsSource } from "./helpers/models-sources";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -315,7 +316,7 @@ describe("speech and voice routing are the voice stack's real choices", () => {
     const voice = routingTasks.find((t) => t.key === "voice")!;
     expect(speech.only).toEqual(Object.values(STT_SIZE_MODEL));
     expect(voice.only).toEqual([NEURAL_VOICE_MODEL]);
-    expect(read_("src/routes/models.tsx")).toContain("(!task.only || task.only.includes(m.id))");
+    expect(modelsSource()).toContain("(!task.only || task.only.includes(m.id))");
   });
 
   it("assigning a speech model sets the Settings size, and the Settings size sets the assignment", async () => {

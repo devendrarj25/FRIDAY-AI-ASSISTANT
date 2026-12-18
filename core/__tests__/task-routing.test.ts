@@ -12,6 +12,7 @@ import {
   taskPreference,
   type TaskRow,
 } from "../../src/lib/friday/brain/task-routing";
+import { modelsSource } from "./helpers/models-sources";
 
 const rows: TaskRow[] = [
   {
@@ -77,14 +78,20 @@ describe("Task routing says who reads each assignment", () => {
       speech: "voice",
       voice: "voice",
       image: "none",
-      embedding: "none",
-      rerank: "none",
+      embedding: "memory",
+      rerank: "memory",
     });
     const readable = new Set(["brain", "coding", "research", "reasoning", "vision", "fast"]);
     for (const [key, effect] of Object.entries(effects)) {
       if (effect === "turns") expect(readable.has(key), key).toBe(true);
     }
-    expect(read_("src/routes/models.tsx")).toContain("not used yet");
+    expect(modelsSource()).toContain("not used yet");
+  });
+
+  it("the memory jobs are read by the vector index, so they are not dead rows", () => {
+    const index = read_("src/lib/friday/brain/vector-index.ts");
+    expect(index).toContain("embeddingModelProvider");
+    expect(index).toContain("rerankModelProvider");
   });
 });
 

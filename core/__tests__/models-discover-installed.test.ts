@@ -9,6 +9,7 @@ import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { discoveredFolderId, discoveredInstalledTag } from "../../src/lib/friday/models-engine";
+import { modelsSource } from "./helpers/models-sources";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -62,7 +63,7 @@ describe("discovered model ids", () => {
 
 describe("Discover rows are wired to the real state and the existing remove path", () => {
   const engine = read("src/lib/friday/models-engine.ts");
-  const page = read("src/routes/models.tsx");
+  const page = modelsSource();
 
   it("installs under the slug and deletes through models:remove (removeModel)", () => {
     expect(engine).toContain("modelId: discoveredFolderId(item)");

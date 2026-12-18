@@ -15,13 +15,17 @@
 import { livePoller } from "./live-poll";
 import { readLocalState, writeState } from "./persist";
 import {
+  type ManualFallback,
   type ModelRoutingContract,
   type QualityTarget,
   type RouteStrategy,
   type RoutingTask,
   type RoutingRequirements,
   createRoutingContract,
+  DEFAULT_MANUAL_FALLBACK,
+  MANUAL_FALLBACKS,
   normaliseCostPolicy,
+  normaliseManualFallback,
   normaliseQualityTarget,
   normaliseStrategy,
   QUALITY_TARGETS,
@@ -67,8 +71,8 @@ export const ROUTE_MODE_HINTS: Record<RouteMode, string> = {
 /** Modes where the owner's explicit picks ARE the pool. */
 export const MODES_NEEDING_PICKS = new Set<RouteMode>(["manual", "multi"]);
 
-export { QUALITY_TARGETS, ROUTE_STRATEGIES };
-export type { QualityTarget, RouteStrategy };
+export { QUALITY_TARGETS, ROUTE_STRATEGIES, MANUAL_FALLBACKS };
+export type { ManualFallback, QualityTarget, RouteStrategy };
 
 export const QUALITY_TARGET_LABELS: Record<QualityTarget, string> = {
   balanced: "Balanced",
@@ -158,6 +162,8 @@ export type RegistryState = {
   qualityTarget: QualityTarget;
   /** How a multi run is shaped. Auto keeps today's parallel collaboration. */
   strategy: RouteStrategy;
+  /** What a Manual pin may fall back to. Read by the main-process router; the pin always comes first. */
+  manualFallback: ManualFallback;
   /**
    * Model menus show installed / reachable models only by default; this
    * opens the full catalog for advanced use.
@@ -179,6 +185,8 @@ type RegistryBridge = {
   setModelQualityTarget?: (value: string) => Promise<{ qualityTarget: string }>;
   modelRouteStrategy?: () => Promise<{ strategy: string }>;
   setModelRouteStrategy?: (value: string) => Promise<{ strategy: string }>;
+  modelManualFallback?: () => Promise<{ manualFallback: string }>;
+  setModelManualFallback?: (value: string) => Promise<{ manualFallback: string }>;
   modelSelection?: () => Promise<{ ids?: string[] }>;
   setModelSelection?: (ids: string[]) => Promise<{ ids?: string[] }>;
   onModelRegistryChanged?: (cb: () => void) => () => void;
@@ -195,6 +203,7 @@ const SELECTION_KEY = "friday.models.selection.v1";
 const ROUTE_MODE_KEY = "friday.models.route-mode.v1";
 const QUALITY_TARGET_KEY = "friday.models.quality-target.v1";
 const ROUTE_STRATEGY_KEY = "friday.models.route-strategy.v1";
+const MANUAL_FALLBACK_KEY = "friday.models.manual-fallback.v1";
 const SHOW_ALL_KEY = "friday.models.show-all.v1";
 const FRESH_MS = 20_000;
 const BACKGROUND_MS = 120_000;
@@ -211,6 +220,7 @@ const empty: RegistryState = {
   routeMode: "auto",
   qualityTarget: "balanced",
   strategy: "auto",
+  manualFallback: DEFAULT_MANUAL_FALLBACK,
   showAll: false,
   error: null,
   hint: "",
@@ -263,6 +273,10 @@ class ModelRegistryStore {
     }
     const savedStrategy = readLocalState<string>(ROUTE_STRATEGY_KEY);
     if (savedStrategy) this.state = { ...this.state, strategy: normaliseStrategy(savedStrategy) };
+    const savedFallback = readLocalState<string>(MANUAL_FALLBACK_KEY);
+    if (savedFallback) {
+      this.state = { ...this.state, manualFallback: normaliseManualFallback(savedFallback) };
+    }
     if (readLocalState<boolean>(SHOW_ALL_KEY) === true) {
       this.state = { ...this.state, showAll: true };
     }
@@ -278,6 +292,12 @@ class ModelRegistryStore {
     void bridge()
       ?.modelRouteStrategy?.()
       .then((result) => this.emit({ strategy: normaliseStrategy(result?.strategy) }))
+      .catch(() => undefined);
+    void bridge()
+      ?.modelManualFallback?.()
+      .then((result) =>
+        this.emit({ manualFallback: normaliseManualFallback(result?.manualFallback) }),
+      )
       .catch(() => undefined);
     void bridge()
       ?.modelSelection?.()
@@ -411,6 +431,35 @@ class ModelRegistryStore {
     } catch {
       /* offline / browser preview: the local choice still stands */
     }
+  }
+
+  /** What a Manual pin may fall back to. Persisted here AND pushed to the main-process router. */
+  async setManualFallback(value: ManualFallback) {
+    const next = normaliseManualFallback(value);
+    this.emit({ manualFallback: next });
+    writeState(MANUAL_FALLBACK_KEY, next);
+    try {
+      const result = await bridge()?.setModelManualFallback?.(next);
+      if (result?.manualFallback) {
+        this.emit({ manualFallback: normaliseManualFallback(result.manualFallback) });
+      }
+    } catch {
+      /* offline / browser preview: the local choice still stands */
+    }
+  }
+
+  /**
+   * Replace the whole pick list at once (the Models page's Multi and Manual pickers). Manual keeps one pick.
+   * Ids that are not live rows are dropped when the registry next refreshes, never before.
+   */
+  setSelection(ids: readonly string[]) {
+    const clean = [...new Set(ids.map((id) => String(id || "").trim()).filter(Boolean))];
+    const selected = this.state.routeMode === "manual" ? clean.slice(0, 1) : clean;
+    this.emit({ selected });
+    writeState(SELECTION_KEY, selected);
+    void bridge()
+      ?.setModelSelection?.(selected)
+      ?.catch(() => undefined);
   }
 
   /** Installed-only (default) vs the whole catalog in the model menus. */

@@ -1615,6 +1615,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "models:manual-fallback",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "models:pick-files",
       file: "electron/main.cjs",
     },
@@ -1704,6 +1708,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "models:set-key",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "models:set-manual-fallback",
       file: "electron/main.cjs",
     },
     {
@@ -10162,8 +10170,8 @@ export const FLOW_REGISTRY = {
       total: 1130,
     },
     ipc: {
-      mapped: 589,
-      total: 589,
+      mapped: 591,
+      total: 591,
     },
     kernel: {
       mapped: 14,

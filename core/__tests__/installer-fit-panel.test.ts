@@ -24,6 +24,7 @@ import {
   realCatalog,
   withRows,
 } from "./helpers/installer-catalog-fixtures";
+import { modelsSource } from "./helpers/models-sources";
 
 const read = (file: string) =>
   readFileSync(path.join(import.meta.dirname, "..", "..", file), "utf8").replace(/\r\n/g, "\n");
@@ -370,7 +371,7 @@ describe("wiring", () => {
     expect(read("src/routes/install-manager.tsx")).toContain(
       '<InstallerFitPanel scope="installManager" />',
     );
-    expect(read("src/routes/models.tsx")).toContain('<InstallerFitPanel scope="models" />');
+    expect(modelsSource()).toContain('<InstallerFitPanel scope="models" />');
     const voice = read("src/components/friday/VoicePacksCard.tsx");
     expect(voice).toContain("useInstallerCatalog().catalog");
     expect(voice).toContain("bundleFit(");

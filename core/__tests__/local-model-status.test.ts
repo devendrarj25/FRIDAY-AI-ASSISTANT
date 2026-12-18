@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
+import { modelsSource } from "./helpers/models-sources";
 
 const require_ = createRequire(import.meta.url);
 const status = require_("../../electron/local-model-status.cjs");
@@ -81,14 +82,14 @@ describe("local model status says which fact is missing", () => {
     expect(main).toContain('ipcMain.handle("models:local-status"');
     const start = main.slice(main.indexOf('ipcMain.handle("models:engine-start"'));
     expect(start.slice(0, 1400)).toContain('refreshRoutable(true, "runner-started")');
-    const page = readFileSync("src/routes/models.tsx", "utf8");
+    const page = modelsSource();
     expect(page).toContain("Click Start again to allow it");
     expect(page).toContain("startModelEngine(runner.id)");
     expect(readFileSync("electron/preload.cjs", "utf8")).toContain("models:local-status");
   });
 
   it("installs a runner through the Install Manager only after a second click", () => {
-    const page = readFileSync("src/routes/models.tsx", "utf8");
+    const page = modelsSource();
     expect(page).toContain("Click Install again to allow it");
     expect(page).toContain('installer.enqueue(pkg, "install")');
     const sections = readFileSync("src/lib/friday/model-sections.ts", "utf8");
