@@ -183,6 +183,10 @@ export function connectedCards(
     .filter((card) => card.state !== "not-connected");
 }
 
+/** "a" or "an" in front of a word, by its first letter ("an OpenAI key", "a Groq key", "an API key"). */
+export const withArticle = (word: string): string =>
+  `${/^[aeiou]/i.test(word.trim()) ? "an" : "a"} ${word}`;
+
 /** "+ 23 more providers" for the link under the cards, or an empty string when every provider has a card. */
 export function moreProvidersLine(totalProviders: number, shownCards: number): string {
   const rest = Math.max(0, totalProviders - shownCards);

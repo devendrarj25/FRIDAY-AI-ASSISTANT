@@ -571,7 +571,21 @@ class ModelsStore {
   getSnapshot = () => this.snapshot;
 
   private emit(persist = true) {
-    this.snapshot = { ...this.state };
+    // installed, providerState, runtimes and benchmarks are mutated in place by the engine, so
+    // the published snapshot carries fresh copies: anything memoised on their identity (the
+    // installed list, the Local and Cloud badges, row chips) re-reads after every change.
+    const providerState: ModelsState["providerState"] = {};
+    for (const [id, ps] of Object.entries(this.state.providerState)) providerState[id] = { ...ps };
+    const runtimes: ModelsState["runtimes"] = {};
+    for (const [id, rt] of Object.entries(this.state.runtimes)) runtimes[id] = { ...rt };
+    this.snapshot = {
+      ...this.state,
+      installed: { ...this.state.installed },
+      providerState,
+      runtimes,
+      jobs: this.state.jobs.map((j) => ({ ...j })),
+      benchmarks: { ...this.state.benchmarks },
+    };
     this.listeners.forEach((l) => l());
     if (persist) this.persist();
   }
@@ -1110,7 +1124,10 @@ class ModelsStore {
       this.push("warn", error);
       return Promise.resolve({ ok: false, models: 0, error });
     }
-    ps.apiKey = apiKey.trim() || null;
+    // The typed text is only ever handed to the bridge. This store (saved to disk) holds the
+    // word "stored" from the first moment, never the key.
+    const typed = apiKey.trim() || null;
+    ps.apiKey = typed ? "stored" : null;
     const customEndpoint = endpoint?.trim() ? endpoint.trim() : null;
     if (customEndpoint) ps.endpoint = customEndpoint;
     const bridge = desktopApi();
@@ -1127,13 +1144,12 @@ class ModelsStore {
       ps.checkedAt = Date.now();
       this.push("info", `${p.name} — validating key against ${ps.endpoint}`);
       this.emit();
-      // The typed key goes to Windows secure storage and is checked once; this store (which is saved to disk) only
-      // ever keeps the word "stored", never the key.
-      const typed = ps.apiKey;
+      // The typed key goes to Windows secure storage and is checked once.
+      let written = false;
       return bridge
         .setProviderKey(id, typed)
         .then(() => {
-          if (ps.apiKey === typed) ps.apiKey = typed ? "stored" : null;
+          written = true;
           return bridge.testModelProvider?.(id, typed);
         })
         .then((probe): ConnectResult => {
@@ -1154,8 +1170,8 @@ class ModelsStore {
           return { ok: probe.online, models: probe.models, error: probe.error };
         })
         .catch((err: Error): ConnectResult => {
-          // The key was never stored when the write itself failed: do not keep the typed text either.
-          if (ps.apiKey === typed) ps.apiKey = null;
+          // The key was never stored when the write itself failed: roll the marker back.
+          if (!written) ps.apiKey = null;
           ps.online = false;
           ps.error = err.message;
           this.log("error", `${p.name} — ${err.message}`);

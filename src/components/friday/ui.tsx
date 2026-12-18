@@ -791,11 +791,14 @@ export function SectionTabs({
   value,
   onChange,
   label = "Sections",
+  idPrefix,
 }: {
   tabs: SectionTab[];
   value: string;
   onChange: (key: string) => void;
   label?: string;
+  /** With a prefix each tab gets the id `{prefix}-tab-{key}` and points at the one panel `{prefix}-panel`. */
+  idPrefix?: string;
 }) {
   const [shown, pick] = useTransitionValue(value, onChange);
   const { listRef, thumbRef } = useSlidingThumb(shown);
@@ -824,6 +827,9 @@ export function SectionTabs({
             type="button"
             role="tab"
             aria-selected={on}
+            {...(idPrefix
+              ? { id: `${idPrefix}-tab-${t.key}`, "aria-controls": `${idPrefix}-panel` }
+              : {})}
             tabIndex={on ? 0 : -1}
             data-tab-key={t.key}
             onClick={() => pick(t.key)}

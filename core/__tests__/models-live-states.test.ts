@@ -59,7 +59,15 @@ describe("Router health states", () => {
     await settle(3);
     const text = view.container.textContent ?? "";
     expect(view.container.querySelector("[data-models-live-state='offline']")).not.toBeNull();
-    expect(view.container.querySelector('[role="alert"]')).not.toBeNull();
+    // Offline is a calm status with a Retry, not a red error.
+    const offline = view.container.querySelector("[data-models-live-state='offline']");
+    expect(offline?.querySelector('[role="status"]')).not.toBeNull();
+    expect(offline?.querySelector('[role="alert"]')).toBeNull();
+    expect(
+      [...(offline?.querySelectorAll("button") ?? [])].some((b) =>
+        b.textContent?.includes("Retry"),
+      ),
+    ).toBe(true);
     expect(text).toContain("Offline");
     expect(text).not.toContain(NONE_YET);
     expect(text).not.toContain("Requests");

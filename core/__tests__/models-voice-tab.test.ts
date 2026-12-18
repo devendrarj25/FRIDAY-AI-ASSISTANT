@@ -128,6 +128,18 @@ const show = async (element: ReturnType<typeof createElement>) => {
   return view.container;
 };
 const text = (root: ParentNode) => root.textContent ?? "";
+/** The lists show six rows and keep the not-wired ones behind a button; this opens both. */
+const expandRows = async (root: ParentNode) => {
+  for (const pattern of [/^Show \d+ more$/, /^Show not wired yet/]) {
+    const button = [...root.querySelectorAll("button")].find((b) =>
+      pattern.test(b.textContent?.trim() ?? ""),
+    );
+    if (button) {
+      await click(button);
+      await settle();
+    }
+  }
+};
 const byName = (root: ParentNode, name: string) =>
   root.querySelector<HTMLElement>(`[aria-label="${name}"]`);
 
@@ -159,6 +171,10 @@ afterEach(async () => {
 describe("Ears (hear you)", () => {
   it("lists the registry's ears; a not-wired ear has no button; hosted ears say the audio leaves this PC", async () => {
     const root = await show(createElement(VoiceEars));
+    // Six rows first, the rest behind Show more, and the not-wired ones behind their own button.
+    expect(root.querySelectorAll("[data-voice-row]").length).toBeLessThanOrEqual(6);
+    expect(root.querySelector('[data-voice-row="deepgram-stt"]')).toBeNull();
+    await expandRows(root);
     const rows = [...root.querySelectorAll("[data-voice-row]")];
     expect(rows.length).toBeGreaterThan(8);
     const deepgram = root.querySelector('[data-voice-row="deepgram-stt"]')!;
@@ -234,6 +250,7 @@ describe("Ears (hear you)", () => {
 describe("Voices (speak)", () => {
   it("a hosted voice says who hosts it and that the text leaves this PC", async () => {
     const root = await show(createElement(VoiceVoices));
+    await expandRows(root);
     const edge = root.querySelector('[data-voice-row="edge-tts"]')!;
     expect(text(edge)).toContain("Hosted by Microsoft");
     expect(text(edge)).toContain("Text leaves this PC");
@@ -245,6 +262,7 @@ describe("Voices (speak)", () => {
 
   it("Use writes the speaking pick (the same store as Settings)", async () => {
     const root = await show(createElement(VoiceVoices));
+    await expandRows(root);
     await click(
       root.querySelector<HTMLElement>(
         '[data-voice-row$="kokoro-82m-hindi-onnx"] [aria-label^="Use:"]',
@@ -320,7 +338,7 @@ describe("Voice pipeline", () => {
 
   it("the Brain card only reads and links to Chat's jobs", async () => {
     const root = await show(createElement(VoicePipeline));
-    await click(byName(root, "Edit spoken-turn jobs in Chat"));
+    await click(byName(root, "Edit in Chat jobs: spoken turns"));
     expect(page.jump).toHaveBeenCalledWith({ section: "chat", open: "jobs" });
   });
 

@@ -29,7 +29,7 @@ export function FreeTierDecisions() {
   const open = () => jump({ section: "cloud", open: "providers" });
 
   return (
-    <ModelPanel title="Free-tier decisions" hint="read-only: change them on the provider card">
+    <ModelPanel title="Free-tier decisions">
       <div className="space-y-3" data-free-tier-decisions="">
         {decisions.length === 0 ? (
           <EmptyState

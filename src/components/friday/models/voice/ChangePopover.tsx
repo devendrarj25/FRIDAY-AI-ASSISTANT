@@ -97,6 +97,11 @@ function PickShell({ label, children }: { label: string; children: ReactNode }) 
         role="dialog"
         aria-label={label}
         className="max-h-[min(26rem,calc(100vh-8rem))] w-[22rem] max-w-[calc(100vw-2rem)] space-y-2 overflow-y-auto p-3"
+        // The popover has no trigger of its own, so focus goes back to the button by hand.
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          button.current?.focus();
+        }}
         onInteractOutside={(event) => {
           const target = event.target as Node | null;
           if (target && button.current?.contains(target)) event.preventDefault();

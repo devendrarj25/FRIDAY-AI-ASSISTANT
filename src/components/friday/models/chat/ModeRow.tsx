@@ -49,11 +49,11 @@ export function ModeRow({ selection }: { selection: ChatSelection }) {
           options={SELECTION_MODES.map((mode) => ({ id: mode.id, label: mode.label }))}
           onChange={(mode) => void chooseMode(mode)}
         />
-        <SameSetting where="Settings > AI and the chat dock menu" />
       </div>
       <p data-mode-description="" className="text-sm text-muted-foreground">
         {spec.description}
       </p>
+      <SameSetting where="Settings > AI and the chat dock menu" className="block" />
       {resolution ? (
         <div data-what-will-happen="" className="space-y-0.5">
           <p className="text-sm text-foreground">{resolution.headline}</p>

@@ -7,6 +7,7 @@ import { desktopApi } from "@/lib/friday/desktop";
 import { MANUAL_FALLBACK_LABELS } from "@/lib/friday/model-modes";
 import { modeWord } from "@/lib/friday/models-chat";
 import { QUALITY_TARGET_LABELS, ROUTE_STRATEGY_LABELS } from "@/lib/friday/model-registry";
+import { policyLabel } from "@/lib/friday/models-limits";
 import {
   formatTokens,
   modelLivePageStatus,
@@ -120,7 +121,7 @@ export function RouterHealth() {
           <dt className="text-muted-foreground">Mode</dt>
           <dd>{modeWord(registry.routeMode)}</dd>
           <dt className="text-muted-foreground">Cost policy</dt>
-          <dd>{registry.policy}</dd>
+          <dd>{policyLabel(registry.policy)}</dd>
           <dt className="text-muted-foreground">Quality</dt>
           <dd>{QUALITY_TARGET_LABELS[registry.qualityTarget]}</dd>
           <dt className="text-muted-foreground">Strategy</dt>

@@ -1020,10 +1020,10 @@ const MULTI: SelectionModeSpec = {
 /** Every selection mode, in the order the control shows them. */
 export const SELECTION_MODES: readonly SelectionModeSpec[] = [
   AUTO,
-  MANUAL,
-  HYBRID,
   LOCAL_ONLY,
   CLOUD_ONLY,
+  HYBRID,
+  MANUAL,
   MULTI,
 ];
 

@@ -320,8 +320,13 @@ export type StrategyChoice = {
 };
 
 const choiceOf = (cap: StrategyCapability, picks: number | null): StrategyChoice => {
-  const enough = picks === null || picks >= cap.minModels;
-  const reason = !cap.wired ? "Not wired yet" : !enough ? `needs ${cap.minModels} models` : "";
+  // Auto picks the models itself, so it never needs the owner's picks and can always be put back.
+  const enough = picks === null || cap.id === "auto" || picks >= cap.minModels;
+  const reason = !cap.wired
+    ? "Not wired yet"
+    : !enough
+      ? `needs ${cap.minModels} ${cap.minModels === 1 ? "model" : "models"}`
+      : "";
   return {
     id: cap.id,
     label: cap.label,

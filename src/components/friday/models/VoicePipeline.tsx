@@ -169,7 +169,7 @@ export function VoicePipeline() {
                 <Button
                   size="sm"
                   variant="outline"
-                  aria-label="Edit spoken-turn jobs in Chat"
+                  aria-label="Edit in Chat jobs: spoken turns"
                   data-no-icon=""
                   onClick={() => jump({ section: "chat", open: "jobs" })}
                 >

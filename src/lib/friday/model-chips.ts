@@ -18,6 +18,9 @@
 import type { SupportLevel } from "./model-catalog";
 import type { ModelAccess, RegistryModel } from "./model-registry";
 
+/** The one sentence every "Needs key" row carries; a list prints it once above the rows. */
+export const NEEDS_KEY_REASON = "Connect this provider with your own API key in the Cloud tab.";
+
 export type ChipTone = "primary" | "accent" | "warning" | "magenta" | "destructive" | "muted";
 
 /** Icon names the page maps to its icon set (lucide-react names). The chip is understood without the icon. */
@@ -293,7 +296,7 @@ export function stateChip(input: ModelStateInput): ModelChip {
   }
   if (input.needsKey) {
     return chip("state", "Needs key", "warning", "key-round", {
-      reason: "Connect this provider with your own API key in the Cloud tab.",
+      reason: NEEDS_KEY_REASON,
     });
   }
   if (input.downloading) {

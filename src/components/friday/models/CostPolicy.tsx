@@ -18,7 +18,7 @@ import { ModelPanel } from "./ModelPanel";
  */
 export function CostPolicy() {
   const registry = useModelRegistry();
-  const { policy: effective, bridge } = useBilling();
+  const { policy: effective } = useBilling();
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const active =
@@ -41,7 +41,7 @@ export function CostPolicy() {
   };
 
   return (
-    <ModelPanel title="Cost policy" hint="how free and paid models are weighed">
+    <ModelPanel title="Cost policy">
       <div className="space-y-3" data-cost-policy="">
         <div aria-label="Cost policy">
           <FilterTabs
@@ -56,11 +56,6 @@ export function CostPolicy() {
         {effect ? (
           <p role="status" className="text-meta text-warning" data-policy-effect="">
             {effect}
-          </p>
-        ) : null}
-        {bridge === "preview" ? (
-          <p role="status" className="text-meta-sm text-muted-foreground">
-            Preview mode: the FRIDAY desktop app stores this setting.
           </p>
         ) : null}
         {error ? (

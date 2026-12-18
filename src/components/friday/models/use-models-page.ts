@@ -25,7 +25,9 @@ import {
 } from "@/lib/friday/model-registry";
 import {
   blockById,
+  homeOfBlock,
   initialSection,
+  isModelSection,
   isBlockOpen,
   knowledgeLine,
   readSavedOpen,
@@ -39,7 +41,7 @@ import {
 } from "@/lib/friday/model-sections";
 import { isJobActive, jobName, models as engine } from "@/lib/friday/models-engine";
 import { useModelRegistry } from "@/lib/friday/use-model-registry";
-import { isVoiceStackModel } from "@/lib/friday/models-local";
+import { catalogPool, isVoiceStackModel } from "@/lib/friday/models-local";
 import { useModels } from "@/lib/friday/use-models";
 import { VOICE_IDS } from "./local/voice-ids";
 
@@ -61,7 +63,13 @@ function browserStorage(): Storage | null {
   }
 }
 
-function useModelsPageState(link: ModelsLink | undefined) {
+function useModelsPageState(rawLink: ModelsLink | undefined) {
+  // Whatever the route hands over is checked again: a section that is not one of the tabs, or a
+  // block that does not exist, never reaches the page state.
+  const link: ModelsLink | undefined = rawLink && {
+    section: isModelSection(rawLink.section) ? rawLink.section : undefined,
+    open: rawLink.open && homeOfBlock(rawLink.open) ? rawLink.open : undefined,
+  };
   const state = useModels();
   const registry = useModelRegistry();
   const [section, setSectionState] = useState<ModelSection>(() => {
@@ -103,12 +111,11 @@ function useModelsPageState(link: ModelsLink | undefined) {
   const scrollTarget = link?.open;
   useEffect(() => {
     if (!scrollTarget) return;
-    const timer = window.setTimeout(
-      () =>
-        document.getElementById(`models-block-${scrollTarget}`)?.scrollIntoView({ block: "start" }),
-      60,
-    );
-    return () => window.clearTimeout(timer);
+    // Scrolled twice: once when the tab has mounted, and again after its rows have laid out and moved the block.
+    const scroll = () =>
+      document.getElementById(`models-block-${scrollTarget}`)?.scrollIntoView({ block: "start" });
+    const timers = [window.setTimeout(scroll, 60), window.setTimeout(scroll, 500)];
+    return () => timers.forEach((timer) => window.clearTimeout(timer));
   }, [scrollTarget, linkKey]);
 
   const [routeDraft, setRouteDraft] = useState("");
@@ -210,7 +217,8 @@ function useModelsPageState(link: ModelsLink | undefined) {
     const sys = state.system;
     return {
       bridge: state.bridge === "desktop",
-      catalogTotal: modelCatalog.length,
+      catalogTotal: catalogPool(modelCatalog, "local", VOICE_IDS).length,
+      cloudCatalog: catalogPool(modelCatalog, "cloud", VOICE_IDS).length,
       installedLocal: counts.installed,
       fitCount,
       recommended: recommended.length,
@@ -234,7 +242,7 @@ function useModelsPageState(link: ModelsLink | undefined) {
       jobsUnused: routingTasks.filter((t) => t.effect === "none").length,
       // The picks and the strategy are the router's own stored values (the registry), not the old page-only list.
       multiPicked: registry.routeMode === "multi" ? registry.selected.length : 0,
-      parallel: registry.strategy === "parallel" || registry.strategy === "race",
+      multiOn: registry.routeMode === "multi",
       routeModeLabel: ROUTE_MODE_LABELS[registry.routeMode].split(" (")[0] ?? "Auto",
       qualityLabel: QUALITY_TARGET_LABELS[registry.qualityTarget] ?? "Balanced",
       strategyLabel: ROUTE_STRATEGY_LABELS[registry.strategy] ?? "Auto",

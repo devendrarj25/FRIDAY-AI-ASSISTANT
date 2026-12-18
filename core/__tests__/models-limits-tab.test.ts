@@ -439,7 +439,9 @@ describe("Free proof and catalogue", () => {
     delete (window as unknown as { friday?: unknown }).friday;
     view = await mount(createElement(CatalogueStatus));
     await settle(4);
-    expect(view.container.textContent).toContain("Preview mode");
+    // The page banner says "Preview mode" once; this block does not repeat it.
+    expect(view.container.textContent).not.toContain("Preview mode");
+    expect(view.container.textContent).toContain("Refresh now");
   });
 });
 

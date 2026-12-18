@@ -95,7 +95,7 @@ function QueueRow({ job }: { job: Job }) {
                 ? "Pause keeps the partial file"
                 : "Pause keeps the partial file. Pausing needs the desktop app."
             }
-            aria-label={`Pause ${job.modelId}`}
+            aria-label={`Pause ${jobName(job)}`}
             disabled={busy || !hasDesktop}
             onClick={() => run(() => engine.pauseTransfer(job.id))}
           >
@@ -109,7 +109,7 @@ function QueueRow({ job }: { job: Job }) {
             variant="ghost"
             data-no-icon=""
             title="Resume continues from the partial file"
-            aria-label={`Resume ${job.modelId}`}
+            aria-label={`Resume ${jobName(job)}`}
             disabled={busy}
             onClick={() => run(() => engine.resumeTransfer(job.id))}
           >
@@ -121,7 +121,7 @@ function QueueRow({ job }: { job: Job }) {
           <Button
             size="sm"
             variant="ghost"
-            aria-label="Cancel download"
+            aria-label={`Cancel download: ${jobName(job)}`}
             title="Cancel download"
             disabled={busy}
             onClick={() => run(() => engine.cancelTransfer(job.id))}

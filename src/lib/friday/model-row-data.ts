@@ -456,7 +456,10 @@ export function rowFromCatalogModel(spec: ModelSpec, ctx: CatalogRowContext): Mo
   return {
     id: spec.id,
     name: spec.name,
-    hint: [spec.params, place === "local" ? sizeText(spec.sizeGb) : "hosted"]
+    hint: [
+      spec.params && spec.params.toLowerCase() !== "hosted" ? spec.params : "",
+      place === "local" ? sizeText(spec.sizeGb) : "hosted",
+    ]
       .filter(Boolean)
       .join(" · "),
     words,

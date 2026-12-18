@@ -334,7 +334,9 @@ export function modalityOf(model: {
 export type ModelsSummaryInput = {
   /** The desktop bridge is connected, so counts are measured, not estimated. */
   bridge: boolean;
+  /** Local models in the Get models list (the same pool the list counts), and hosted models in the cloud catalogue. */
   catalogTotal: number;
+  cloudCatalog: number;
   installedLocal: number;
   /** Local models that fit this PC, and the ones the page recommends. */
   fitCount: number;
@@ -355,7 +357,8 @@ export type ModelsSummaryInput = {
   /** Jobs FRIDAY does not read yet (Embeddings, Reranking, Image generation). */
   jobsUnused: number;
   multiPicked: number;
-  parallel: boolean;
+  /** The chat mode is Multi (not just a stored strategy), so the block is "On". */
+  multiOn: boolean;
   routeModeLabel: string;
   qualityLabel: string;
   strategyLabel: string;
@@ -368,6 +371,7 @@ export type ModelsSummaryInput = {
 export const EMPTY_SUMMARY_INPUT: ModelsSummaryInput = {
   bridge: false,
   catalogTotal: 0,
+  cloudCatalog: 0,
   installedLocal: 0,
   fitCount: 0,
   recommended: 0,
@@ -384,7 +388,7 @@ export const EMPTY_SUMMARY_INPUT: ModelsSummaryInput = {
   jobsTotal: 0,
   jobsUnused: 0,
   multiPicked: 0,
-  parallel: false,
+  multiOn: false,
   routeModeLabel: "Auto",
   qualityLabel: "Balanced",
   strategyLabel: "Auto",
@@ -452,7 +456,7 @@ export const MODEL_BLOCKS: readonly ModelBlock[] = [
     section: "chat",
     zone: "manage",
     title: "Multi-model mode",
-    summary: (i) => `${i.parallel ? "On" : "Off"} - ${plural(i.multiPicked, "model")} picked`,
+    summary: (i) => `${i.multiOn ? "On" : "Off"} - ${plural(i.multiPicked, "model")} picked`,
   },
   {
     id: "playground",
@@ -641,7 +645,7 @@ export const MODEL_BLOCKS: readonly ModelBlock[] = [
     section: "cloud",
     zone: "manage",
     title: "Browse cloud catalogue",
-    summary: (i) => `${plural(i.cloudModels, "model")} in the registry`,
+    summary: (i) => `${plural(i.cloudCatalog, "hosted model")} in the catalogue`,
   },
   {
     id: "providers",

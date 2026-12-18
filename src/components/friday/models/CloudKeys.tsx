@@ -61,13 +61,6 @@ export function CloudKeys() {
           />
         ) : null}
         {reading ? <LoadingState label="Reading your cloud providers..." rows={2} /> : null}
-        {!desktop ? (
-          <p role="status" className="text-meta-sm text-muted-foreground">
-            Preview mode: keys are stored and checked by the FRIDAY desktop app. The cards show what
-            this window knows.
-          </p>
-        ) : null}
-
         {cards.length === 0 && !reading ? (
           <EmptyState
             title="No cloud provider is connected. FRIDAY works fully on this PC."
@@ -101,7 +94,7 @@ export function CloudKeys() {
             <Button
               size="sm"
               variant="link"
-              className="h-auto p-0 text-meta"
+              className="h-auto p-0 text-meta underline"
               onClick={() => jump({ section: "cloud", open: "providers" })}
             >
               {more}

@@ -5,6 +5,7 @@ import {
   useContext,
   useId,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -120,6 +121,8 @@ export type ModelRowProps = {
 /* ------------------------------------------------------------- the list shell */
 
 const ListColumns = createContext(false);
+/** A reason line the whole list says once above its rows, so a row does not repeat it. */
+const SharedReason = createContext("");
 
 /**
  * The container of a group of rows: a `list` with the column header. Rows are two lines in a narrow window and one
@@ -129,6 +132,7 @@ export function ModelRowList({
   label,
   hasSelection = false,
   header = true,
+  sharedReason = "",
   children,
   className,
 }: {
@@ -137,41 +141,48 @@ export function ModelRowList({
   hasSelection?: boolean;
   /** Draw the column header (wide containers only). */
   header?: boolean;
+  /** One reason every row would repeat: printed once above the list and left off the rows. */
+  sharedReason?: string;
   children: ReactNode;
   className?: string;
 }) {
   return (
     <ListColumns.Provider value={hasSelection}>
-      <div className={cn("@container", className)}>
-        {header ? (
-          <div
-            aria-hidden="true"
-            className={cn(
-              "label-xs hidden gap-x-3 border-b border-primary/15 px-2 pb-1.5 text-primary/70 @4xl:grid",
-              hasSelection ? GRID_WITH_SELECT : GRID_PLAIN,
-            )}
-          >
-            {hasSelection ? <span /> : null}
-            <span />
-            <span>Model</span>
-            <span>Place</span>
-            <span>Cost</span>
-            <span>Fit</span>
-            <span>State</span>
-            <span />
-          </div>
-        ) : null}
-        <ul aria-label={label} className="divide-y divide-border/60">
-          {children}
-        </ul>
-      </div>
+      <SharedReason.Provider value={sharedReason}>
+        <div className={cn("@container", className)}>
+          {sharedReason ? (
+            <p className="mb-1.5 text-meta-sm text-muted-foreground">{sharedReason}</p>
+          ) : null}
+          {header ? (
+            <div
+              aria-hidden="true"
+              className={cn(
+                "label-xs hidden gap-x-3 border-b border-primary/15 px-2 pb-1.5 text-primary/70 @4xl:grid",
+                hasSelection ? GRID_WITH_SELECT : GRID_PLAIN,
+              )}
+            >
+              {hasSelection ? <span /> : null}
+              <span />
+              <span>Model</span>
+              <span>Place</span>
+              <span>Cost</span>
+              <span>Fit</span>
+              <span>State</span>
+              <span />
+            </div>
+          ) : null}
+          <ul aria-label={label} className="divide-y divide-border/60">
+            {children}
+          </ul>
+        </div>
+      </SharedReason.Provider>
     </ListColumns.Provider>
   );
 }
 
-const GRID_PLAIN = "@4xl:grid-cols-[1.75rem_minmax(0,1fr)_6.5rem_9.5rem_7.5rem_12rem_auto]";
+const GRID_PLAIN = "@4xl:grid-cols-[1.75rem_minmax(0,1fr)_6.5rem_9.5rem_7.5rem_12rem_11rem]";
 const GRID_WITH_SELECT =
-  "@4xl:grid-cols-[1.5rem_1.75rem_minmax(0,1fr)_6.5rem_9.5rem_7.5rem_12rem_auto]";
+  "@4xl:grid-cols-[1.5rem_1.75rem_minmax(0,1fr)_6.5rem_9.5rem_7.5rem_12rem_11rem]";
 
 /* --------------------------------------------------------------- favourite */
 
@@ -232,10 +243,14 @@ function ModelRowImpl({
   className,
 }: ModelRowProps) {
   const hasSelectColumn = useContext(ListColumns);
+  const sharedReason = useContext(SharedReason);
   const reasonId = useId();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [note, setNote] = useState("");
+  // The drawer and the delete dialog open from a menu item, so focus goes back to the More button by hand.
+  const moreButton = useRef<HTMLButtonElement | null>(null);
+  const backToMore = () => window.setTimeout(() => moreButton.current?.focus(), 0);
   const items = useMemo(() => resolveMenu(menu), [menu]);
   const { chips } = row;
 
@@ -282,7 +297,7 @@ function ModelRowImpl({
       return action;
     });
 
-  const showReason = !chips.usable && chips.reasonLine;
+  const showReason = !chips.usable && chips.reasonLine && chips.reasonLine !== sharedReason;
   const StateIcon = CHIP_ICONS[chips.state.icon];
   const name = row.name;
   const primaryLabel = row.inUse ? "In use" : primary ? PRIMARY_LABELS[primary.kind] : "";
@@ -327,12 +342,14 @@ function ModelRowImpl({
       </span>
 
       <div className="min-w-0">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="truncate font-medium" title={name}>
+        <div className="flex min-w-0 items-center gap-x-2">
+          <span className="min-w-0 truncate font-medium" title={name}>
             {name}
           </span>
           {row.words.map((word) => (
-            <StatusPill key={word} label={word} tone="muted" />
+            <span key={word} className="model-chip shrink-0">
+              <StatusPill label={word} tone="muted" />
+            </span>
           ))}
         </div>
         {row.hint ? (
@@ -344,7 +361,7 @@ function ModelRowImpl({
         className={cn(
           "flex shrink-0 items-center justify-end gap-1.5 @4xl:row-start-1",
           // Pinned to the last column of the first row, so a reason or note line below never pushes it to a new row.
-          hasSelectColumn ? "@4xl:col-start-9" : "@4xl:col-start-8",
+          hasSelectColumn ? "@4xl:col-start-8" : "@4xl:col-start-7",
         )}
       >
         {row.inUse ? (
@@ -377,6 +394,7 @@ function ModelRowImpl({
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button
+                ref={moreButton}
                 type="button"
                 aria-label={`More actions for ${name}`}
                 className={buttonVariants({ size: "sm", variant: "ghost" })}
@@ -485,14 +503,23 @@ function ModelRowImpl({
         <ModelDetailsSheet
           detail={row.detail}
           open={detailsOpen}
-          onOpenChange={setDetailsOpen}
+          onOpenChange={(next) => {
+            setDetailsOpen(next);
+            if (!next) backToMore();
+          }}
           actions={detailActions}
           note={note}
         />
       ) : null}
 
       {items.some((item) => item.id === "delete") ? (
-        <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+        <AlertDialog
+          open={confirmOpen}
+          onOpenChange={(next) => {
+            setConfirmOpen(next);
+            if (!next) backToMore();
+          }}
+        >
           <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle>Delete {name}?</AlertDialogTitle>

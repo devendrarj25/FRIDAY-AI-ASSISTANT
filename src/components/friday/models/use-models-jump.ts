@@ -23,12 +23,21 @@ export function useModelsJump() {
       if (target.section && target.section !== section) setSection(target.section);
       const id = target.open;
       if (!id) return;
-      if (blockById(id)?.zone === "manage") setBlockOpen(id, true);
+      const manage = blockById(id)?.zone === "manage";
+      if (manage) setBlockOpen(id, true);
       window.setTimeout(() => {
         const el = document.getElementById(`models-block-${id}`);
         if (!el) return;
-        el.scrollIntoView({ block: "start" });
-        el.querySelector<HTMLElement>("button[aria-expanded]")?.focus({ preventScroll: true });
+        // "nearest" brings the block in without pushing the strip and the tab row off screen.
+        el.scrollIntoView({ block: "nearest" });
+        // A Manage accordion takes focus on its header; any other block takes it on itself, so the
+        // keyboard lands on the block and not on the first control inside it.
+        const target = manage ? el.querySelector<HTMLElement>("button[aria-expanded]") : null;
+        if (target) target.focus({ preventScroll: true });
+        else {
+          if (!el.hasAttribute("tabindex")) el.setAttribute("tabindex", "-1");
+          el.focus({ preventScroll: true });
+        }
       }, SETTLE_MS);
     },
     [section, setSection, setBlockOpen],

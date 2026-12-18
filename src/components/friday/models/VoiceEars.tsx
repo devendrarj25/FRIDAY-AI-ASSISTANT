@@ -16,7 +16,7 @@ import {
 import { ModelPanel } from "./ModelPanel";
 import { useOpenVoiceSettings } from "./voice/use-open-voice-settings";
 import { useVoiceFacts } from "./voice/use-voice-facts";
-import { VoiceRowItem, VoiceRowList } from "./voice/VoiceRows";
+import { VoiceRowGroups, VoiceRowItem } from "./voice/VoiceRows";
 
 /**
  * Voice > Ears (hear you): every ear the registry lists, filtered by language, with where it runs, what it costs, what
@@ -58,14 +58,21 @@ export function VoiceEars() {
             what each ear is.
           </p>
         ) : null}
-        {facts.installed === null && phase !== "error" ? (
+        {facts.installed === null && phase === "loading" ? (
           <LoadingState label="Reading the models on this PC..." rows={1} />
+        ) : null}
+        {facts.installed === null && phase !== "loading" && phase !== "error" ? (
+          <p role="status" data-voice-not-read="" className="text-meta-sm text-muted-foreground">
+            The model store has not been read yet, so no ear is marked as ready.
+          </p>
         ) : null}
         {rows.length === 0 ? (
           <EmptyState title="No ear for this language" hint="Pick another language above." />
         ) : (
-          <VoiceRowList label={`Ears for ${filterLabel}`}>
-            {rows.map((row) => (
+          <VoiceRowGroups
+            label={`Ears for ${filterLabel}`}
+            rows={rows}
+            render={(row) => (
               <VoiceRowItem
                 key={row.id}
                 row={row}
@@ -77,8 +84,8 @@ export function VoiceEars() {
                 }}
                 onSettings={openSettings}
               />
-            ))}
-          </VoiceRowList>
+            )}
+          />
         )}
         <p data-voice-order="" className="text-meta-sm text-muted-foreground">
           <span className="font-medium text-foreground">Order on this PC (read-only): </span>

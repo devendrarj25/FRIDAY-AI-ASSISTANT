@@ -1,5 +1,5 @@
 /**
- * The Models page shell pieces: the accordion header reads "{title}, {summary}, expanded|collapsed", a
+ * The Models page shell pieces: the accordion header reads "{title} {summary}" with aria-expanded, a
  * closed accordion mounts nothing, a panel inside an accordion drops its own title, and the one tab row
  * carries the five tabs with their count badges and warning dot.
  */
@@ -19,12 +19,12 @@ describe("Manage accordion", () => {
     const closed = html(
       createElement(ManageGroup, { ...props, open: false, children: "BODY-TEXT" }),
     );
-    expect(closed).toContain('aria-label="Get models, 165 known, collapsed"');
+    expect(closed).toContain('aria-label="Get models 165 known"');
     expect(closed).toContain('aria-expanded="false"');
     expect(closed).toContain('id="models-block-get"');
     expect(closed).not.toContain("BODY-TEXT");
     const open = html(createElement(ManageGroup, { ...props, open: true, children: "BODY-TEXT" }));
-    expect(open).toContain('aria-label="Get models, 165 known, expanded"');
+    expect(open).toContain('aria-label="Get models 165 known"');
     expect(open).toContain('aria-expanded="true"');
     expect(open).toContain("BODY-TEXT");
     expect(open).toContain('role="region"');

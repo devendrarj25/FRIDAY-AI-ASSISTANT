@@ -14,7 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { StatusPill } from "@/components/friday/ui";
 import { billing } from "@/lib/friday/billing";
-import { budgetView, paidView, voicePaidView } from "@/lib/friday/models-limits";
+import { budgetView, paidView, policyLabel, voicePaidView } from "@/lib/friday/models-limits";
 import { useBilling } from "@/lib/friday/use-billing";
 import { usePreferences } from "@/lib/friday/use-preferences";
 import { sanitizeCloudPrefs } from "@/lib/friday/voice-engine/voice-cloud-settings";
@@ -158,7 +158,7 @@ export function BillingPanel() {
 
         <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
           <StatusPill
-            label={`Effective policy: ${state.policy}`}
+            label={`Effective policy: ${policyLabel(state.policy)}`}
             tone={
               state.policy === "allow-paid" || state.policy === "paid-only" ? "magenta" : "accent"
             }
@@ -178,24 +178,24 @@ export function BillingPanel() {
             <KeyRound className="size-4" />
             Allow paid for 1 hour
           </Button>
-          {state.billing.grantScope !== "off" ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                setNote(null);
-                void apply(
-                  () => billing.grant("off"),
-                  () => current().grantScope === "off",
-                  "The grant is revoked.",
-                  "The grant is still active.",
-                );
-              }}
-            >
-              <X className="size-4" />
-              Revoke grant
-            </Button>
-          ) : null}
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={state.billing.grantScope === "off"}
+            title={state.billing.grantScope === "off" ? "No paid grant is active" : undefined}
+            onClick={() => {
+              setNote(null);
+              void apply(
+                () => billing.grant("off"),
+                () => current().grantScope === "off",
+                "The grant is revoked.",
+                "The grant is still active.",
+              );
+            }}
+          >
+            <X className="size-4" />
+            Revoke grant
+          </Button>
         </div>
 
         <dl

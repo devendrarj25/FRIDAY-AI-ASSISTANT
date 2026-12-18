@@ -36,6 +36,7 @@ export function ModelsTabs({
   return (
     <SectionTabs
       label="Models"
+      idPrefix="models"
       tabs={tabs}
       value={value}
       onChange={(key) => {

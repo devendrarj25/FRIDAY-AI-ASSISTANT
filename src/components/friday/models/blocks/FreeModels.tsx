@@ -5,7 +5,7 @@ import { EmptyState, LoadingState, MetricBar, StatusPill } from "@/components/fr
 import { costChip } from "@/lib/friday/model-chips";
 import { providers } from "@/lib/friday/model-catalog";
 import { explainChoice, signupGuide } from "@/lib/friday/free-board";
-import { freeBoard, pricingAgeLine } from "@/lib/friday/models-cloud";
+import { freeBoard, pricingAgeLine, withArticle } from "@/lib/friday/models-cloud";
 import { FreeRows } from "../cloud/FreeRows";
 import { useFreeTest } from "../cloud/use-free-test";
 import { useCatalogueRefresh } from "../limits/use-catalogue-refresh";
@@ -210,7 +210,7 @@ export function FreeModels() {
 
         <ul
           aria-label="Where to get a free key"
-          className="space-y-1 text-meta text-muted-foreground"
+          className="space-y-1.5 text-sm text-muted-foreground"
         >
           {visibleLinks.map((row) => (
             <li key={row.id}>
@@ -219,9 +219,9 @@ export function FreeModels() {
                 href={row.href}
                 target="_blank"
                 rel="noreferrer"
-                aria-label={`Get a ${row.label} key`}
+                aria-label={`Get ${withArticle(row.label)} key`}
               >
-                Get a {row.label} key
+                Get {withArticle(row.label)} key
                 <ExternalLink className="size-3" aria-hidden="true" />
               </a>
               <span> - {row.dataUse}</span>

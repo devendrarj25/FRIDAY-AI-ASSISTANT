@@ -51,6 +51,8 @@ export function MultiModelMode() {
   const multi = registry.routeMode === "multi";
   const cap = STRATEGY_CAPABILITIES[strategy];
   const short = picks.length < cap.minModels;
+  // With Auto the router races two or more picked models in Multi mode, as the chat headline says.
+  const runsTogether = together || (multi && strategy === "auto" && picks.length >= 2);
 
   return (
     <ModelPanel
@@ -95,7 +97,7 @@ export function MultiModelMode() {
         <p className="text-note text-muted-foreground">
           These are the same strategy that Chat models you can use and Routing &amp; Modes set,
           shown as presets. Multi mode runs the picked models{" "}
-          {together ? "together" : "one after another"} ({cap.label}).{" "}
+          {runsTogether ? "together" : "one after another"} ({cap.label}).{" "}
           {stored ? LOCAL_ANSWER_CAPABILITIES[stored].note : cap.description}
         </p>
         <div className="space-y-1.5">

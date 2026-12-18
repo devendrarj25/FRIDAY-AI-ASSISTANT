@@ -117,7 +117,7 @@ export function LocalRunners({ comfy = true }: { comfy?: boolean } = {}) {
                     <Button
                       size="sm"
                       variant="outline"
-                      aria-label={`Check ${runner.name} for a newer official release`}
+                      aria-label={`Check for update: ${runner.name}`}
                       onClick={() => {
                         const api = desktopApi();
                         if (!api?.checkLauncherRelease) {
@@ -237,7 +237,7 @@ export function LocalRunners({ comfy = true }: { comfy?: boolean } = {}) {
               <Button
                 size="sm"
                 variant="ghost"
-                aria-label={`Open ${row.name}`}
+                aria-label={`Official page: ${row.name}`}
                 onClick={() => desktopApi()?.openExternalUrl?.(row.officialPage)}
               >
                 Official page

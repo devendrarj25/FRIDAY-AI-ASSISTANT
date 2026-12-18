@@ -31,8 +31,10 @@ import { useModelsPage } from "./use-models-page";
 /** local = every local model to get, cloud = the cloud catalogue. */
 export type CatalogScopeName = "local" | "cloud";
 
-/** Rows drawn at first and added by each Show more. */
+/** Rows each Show more adds to a catalogue list. */
 export const CATALOG_PAGE = 40;
+/** Rows a catalogue list draws before any Show more, so the long list never crowds the block. */
+export const CATALOG_FIRST = 3;
 
 function useCatalogScopeState(scope: CatalogScopeName) {
   const { state } = useModelsPage();
@@ -73,7 +75,7 @@ function useCatalogScopeState(scope: CatalogScopeName) {
   const foundKey = `${state.discoveryAt ?? 0}:${state.discovered.length}`;
   const catalogWindow = firstPage(
     filtered,
-    (catalogStamp === catalogKey ? catalogPages : 1) * CATALOG_PAGE,
+    CATALOG_FIRST + ((catalogStamp === catalogKey ? catalogPages : 1) - 1) * CATALOG_PAGE,
   );
   const foundArranged = useMemo(
     () =>

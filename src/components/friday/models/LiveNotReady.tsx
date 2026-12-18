@@ -1,4 +1,5 @@
-import { LoadingState } from "@/components/friday/ui";
+import { RotateCcw, WifiOff } from "lucide-react";
+import { ActionButton, LoadingState } from "@/components/friday/ui";
 import { ErrorState } from "@/components/friday/PageStates";
 import { modelLive, type modelLivePageStatus } from "@/lib/friday/model-live";
 
@@ -20,7 +21,23 @@ export function LiveNotReady({
       ) : status === "error" ? (
         <ErrorState error={error} onRetry={() => void modelLive.refresh()} />
       ) : (
-        <ErrorState error="no desktop bridge" />
+        <div
+          role="status"
+          className="flex flex-wrap items-center gap-3 rounded-surface border border-warning/40 bg-warning/10 px-3 py-2 text-meta text-warning"
+        >
+          <WifiOff className="size-4 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 flex-1">
+            Live numbers come from the FRIDAY desktop app, which is not connected. Nothing is
+            counted until it is.
+          </span>
+          <ActionButton
+            icon={RotateCcw}
+            label="Retry"
+            labelMode="inline"
+            title="Ask the desktop app again"
+            onClick={() => void modelLive.refresh()}
+          />
+        </div>
       )}
     </div>
   );

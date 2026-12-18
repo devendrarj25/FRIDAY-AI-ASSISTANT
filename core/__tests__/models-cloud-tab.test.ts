@@ -316,7 +316,9 @@ describe("Cloud keys", () => {
     page.bridge = "browser";
     patch({ error: null });
     await settle(2);
-    expect(root.textContent).toContain("Preview mode");
+    // The page banner says "Preview mode" once; the keys block does not repeat it.
+    expect(root.textContent).not.toContain("Preview mode");
+    expect(root.textContent).not.toContain("network down");
   });
 });
 

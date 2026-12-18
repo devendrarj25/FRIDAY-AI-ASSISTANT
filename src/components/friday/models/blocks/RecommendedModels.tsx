@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { MonitorCog } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { models as engine } from "@/lib/friday/models-engine";
@@ -5,10 +6,14 @@ import { useCatalogScope } from "../catalog-scope";
 import { CatalogRowList } from "../local/CatalogRowList";
 import { useModelsPage } from "../use-models-page";
 
+/** Bigger rigs drawn before "Show all". */
+const BIGGER_RIGS_FIRST = 3;
+
 /** Recommended for this PC, and bigger models for a bigger rig: each a short list of rows with Download. */
 export function RecommendedModels() {
   const { state, recommended, stretch } = useModelsPage();
   const { scope } = useCatalogScope();
+  const [allRigs, setAllRigs] = useState(false);
   if (scope !== "local") return null;
   const probed = Boolean(state.system.probedAt);
   const pc = [
@@ -40,15 +45,27 @@ export function RecommendedModels() {
           <CatalogRowList label="Recommended for this PC" specs={recommended} />
         )}
       </section>
-      {stretch.length > 0 ? (
+      {probed && stretch.length > 0 ? (
         <section aria-label="Bigger rigs" className="space-y-1.5">
           <p className="label-xs text-primary/80">
-            Bigger rigs ({stretch.length}) · downloadable, needs more VRAM/RAM
+            Bigger rigs (
+            {allRigs || stretch.length <= BIGGER_RIGS_FIRST
+              ? stretch.length
+              : `${BIGGER_RIGS_FIRST} of ${stretch.length}`}
+            ) · downloadable, needs more VRAM/RAM
           </p>
           <p className="text-meta-sm text-muted-foreground">
             Shown for planning. You can still install one.
           </p>
-          <CatalogRowList label="Bigger rigs" specs={stretch} />
+          <CatalogRowList
+            label="Bigger rigs"
+            specs={allRigs ? stretch : stretch.slice(0, BIGGER_RIGS_FIRST)}
+          />
+          {stretch.length > BIGGER_RIGS_FIRST ? (
+            <Button size="sm" variant="ghost" onClick={() => setAllRigs((on) => !on)}>
+              {allRigs ? "Show fewer" : `Show all ${stretch.length}`}
+            </Button>
+          ) : null}
         </section>
       ) : null}
     </div>

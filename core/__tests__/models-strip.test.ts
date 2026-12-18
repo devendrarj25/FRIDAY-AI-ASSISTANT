@@ -263,7 +263,7 @@ describe("ActivityPopover", () => {
     return view;
   }
   const button = (name: string) =>
-    document.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`);
+    document.querySelector<HTMLButtonElement>(`[aria-label="${name}"], [aria-label^="${name}:"]`);
 
   it("is closed until the Activity tile opens it, then lists the queue and the log", async () => {
     setPage(
@@ -291,9 +291,9 @@ describe("ActivityPopover", () => {
     setPage({}, { jobs: [job()] });
     const s = spies();
     const view = await open();
-    await click(button("Pause qwen2.5-1.5b"));
+    await click(button("Pause Qwen2.5 1.5B Instruct"));
     expect(s.pause).toHaveBeenCalledWith("job-1");
-    expect(button("Resume qwen2.5-1.5b")).toBeNull();
+    expect(button("Resume Qwen2.5 1.5B Instruct")).toBeNull();
     await click(button("Cancel download"));
     expect(s.cancel).toHaveBeenCalledWith("job-1");
     await view.unmount();
@@ -304,8 +304,8 @@ describe("ActivityPopover", () => {
     setPage({}, { jobs: [job({ paused: true })] });
     const s = spies();
     const view = await open();
-    expect(button("Pause qwen2.5-1.5b")).toBeNull();
-    await click(button("Resume qwen2.5-1.5b"));
+    expect(button("Pause Qwen2.5 1.5B Instruct")).toBeNull();
+    await click(button("Resume Qwen2.5 1.5B Instruct"));
     expect(s.resume).toHaveBeenCalledWith("job-1");
     await view.unmount();
   });
@@ -322,7 +322,7 @@ describe("ActivityPopover", () => {
     );
     const s = spies();
     const view = await open();
-    await click(button("Resume qwen2.5-1.5b"));
+    await click(button("Resume Qwen2.5 1.5B Instruct"));
     expect(s.resume).toHaveBeenCalledWith("job-1");
     expect(button("Cancel download")).toBeNull();
     await click(button("Resume other"));
@@ -334,7 +334,7 @@ describe("ActivityPopover", () => {
     setPage({}, { jobs: [job({ remote: false })] });
     const s = spies();
     const view = await open();
-    const pause = button("Pause qwen2.5-1.5b")!;
+    const pause = button("Pause Qwen2.5 1.5B Instruct")!;
     expect(pause.disabled).toBe(true);
     expect(pause.title).toContain("needs the desktop app");
     await click(pause);
@@ -353,7 +353,7 @@ describe("ActivityPopover", () => {
       error: "could not pause",
     });
     const view = await open();
-    await click(button("Pause qwen2.5-1.5b"));
+    await click(button("Pause Qwen2.5 1.5B Instruct"));
     await settle(3);
     expect(document.querySelector('[data-transfer-row] [role="status"]')?.textContent).toBe(
       "could not pause",

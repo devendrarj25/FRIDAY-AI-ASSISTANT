@@ -1,5 +1,6 @@
 import { memo } from "react";
 import type { ModelSpec } from "@/lib/friday/model-catalog";
+import { NEEDS_KEY_REASON } from "@/lib/friday/model-chips";
 import { planCatalogMenu, planCatalogPrimary } from "@/lib/friday/models-local";
 import { ModelRow, ModelRowList } from "../ModelRow";
 import { useModelsJump } from "../use-models-jump";
@@ -22,8 +23,13 @@ function CatalogRowListImpl({
 }) {
   const tools = useLocalRows();
   const jump = useModelsJump();
+  // Every hosted row without a key would print the same sentence: say it once above the list.
+  const needsKey = specs.some((spec) => {
+    const { chips } = tools.catalogRow(spec);
+    return !chips.usable && chips.reasonLine === NEEDS_KEY_REASON;
+  });
   return (
-    <ModelRowList label={label} header={header}>
+    <ModelRowList label={label} header={header} sharedReason={needsKey ? NEEDS_KEY_REASON : ""}>
       {specs.map((spec) => {
         const handlers = {
           prefsId: spec.id,

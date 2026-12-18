@@ -15,7 +15,7 @@ import {
 import { ModelPanel } from "./ModelPanel";
 import { useOpenVoiceSettings } from "./voice/use-open-voice-settings";
 import { useVoiceFacts } from "./voice/use-voice-facts";
-import { VoiceRowItem, VoiceRowList } from "./voice/VoiceRows";
+import { VoiceRowGroups, VoiceRowItem } from "./voice/VoiceRows";
 import { useVoicePreview } from "./voice/use-voice-preview";
 
 /**
@@ -72,8 +72,10 @@ export function VoiceVoices() {
         {rows.length === 0 ? (
           <EmptyState title="No voice for this language" hint="Pick another language above." />
         ) : (
-          <VoiceRowList label={`Voices for ${filterLabel}`}>
-            {rows.map((row) => (
+          <VoiceRowGroups
+            label={`Voices for ${filterLabel}`}
+            rows={rows}
+            render={(row) => (
               <VoiceRowItem
                 key={row.id}
                 row={row}
@@ -86,8 +88,8 @@ export function VoiceVoices() {
                 onSettings={openSettings}
                 preview={preview}
               />
-            ))}
-          </VoiceRowList>
+            )}
+          />
         )}
         <p data-voice-order="" className="text-meta-sm text-muted-foreground">
           <span className="font-medium text-foreground">If a voice fails (read-only): </span>

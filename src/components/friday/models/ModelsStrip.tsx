@@ -166,7 +166,7 @@ function Tile({
       aria-label={tileLabel(tile)}
       {...(isActivity ? { "aria-haspopup": "dialog" as const, "aria-expanded": expanded } : {})}
       onClick={onPress}
-      className="hud-tile friday-btn flex min-w-[10.5rem] flex-1 shrink-0 flex-col gap-0.5 rounded-surface px-3 py-2 text-left transition-colors hover:border-primary/45 aria-expanded:border-primary/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      className="hud-tile friday-btn flex min-w-[9rem] flex-1 shrink-0 flex-col gap-0.5 rounded-surface px-3 py-2 text-left transition-colors hover:border-primary/45 aria-expanded:border-primary/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
     >
       <span className="flex items-center justify-between gap-2 text-primary">
         <span className="label-xs flex items-center gap-1.5">

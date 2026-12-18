@@ -47,7 +47,12 @@ export const CHIP_ICONS: Record<ChipIcon, LucideIcon> = {
 /** One chip of the Models vocabulary (place, cost, fit, state): icon + words, with the reason as its tooltip. */
 export function ModelChipPill({ chip }: { chip: ModelChip }) {
   return (
-    <span title={chip.reason || undefined} data-chip-kind={chip.kind} data-chip={chip.label}>
+    <span
+      className="model-chip"
+      title={chip.reason || undefined}
+      data-chip-kind={chip.kind}
+      data-chip={chip.label}
+    >
       <StatusPill label={chip.text} tone={chip.tone} icon={CHIP_ICONS[chip.icon]} />
     </span>
   );

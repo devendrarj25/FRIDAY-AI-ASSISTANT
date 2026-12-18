@@ -5,7 +5,7 @@ import { EmbeddedPanels } from "./ModelPanel";
 
 /**
  * One Manage block: a panel whose header is a button that opens and closes it. The header
- * reads "{title}, {summary}, expanded|collapsed" to a screen reader, and the closed body is
+ * reads "{title} {summary}" to a screen reader (aria-expanded says open or closed), and the closed body is
  * not mounted, so a block nobody opened costs nothing.
  */
 export function ManageGroup({
@@ -34,7 +34,7 @@ export function ManageGroup({
             type="button"
             aria-expanded={open}
             aria-controls={bodyId}
-            aria-label={`${title}, ${summary}, ${open ? "expanded" : "collapsed"}`}
+            aria-label={`${title} ${summary}`}
             onClick={() => onOpenChange(!open)}
             className="friday-btn flex w-full min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 px-[calc(1rem*var(--friday-density-scale,1))] py-[calc(0.625rem*var(--friday-density-scale,1))] text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >

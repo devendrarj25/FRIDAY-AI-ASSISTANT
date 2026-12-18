@@ -100,8 +100,12 @@ export function useAttentionItems(): AttentionItem[] {
     }
     return attentionItems({
       bridge: state.bridge === "desktop",
-      registryLoaded: loaded,
-      noChatModel: loaded && usable.length === 0,
+      // Without the desktop app the registry never loads, so a PC with nothing installed and no key is named from the
+      // stored state instead: that is the first-run picture.
+      registryLoaded: loaded || state.bridge !== "desktop",
+      noChatModel: loaded
+        ? usable.length === 0
+        : state.bridge !== "desktop" && counts.installed === 0 && counts.cloud === 0,
       noCloudProvider: counts.cloud === 0,
       runnersStopped: facts.stopped,
       keyProblems: [...keyProblems].map(([id, name]) => ({ id, name })),

@@ -52,15 +52,23 @@ export function CloudModelsSummary() {
         ) : null}
         {allow.phase === "offline" ? (
           <p role="status" className="text-meta text-muted-foreground">
-            Preview mode: the allowlist is stored by the FRIDAY desktop app. Showing every cloud
-            model the registry knows.
+            Preview mode: the FRIDAY desktop app stores the allowlist and reports which cloud models
+            the router can see.
           </p>
         ) : null}
 
         {allow.phase === "loading" || allow.phase === "error" ? null : summary.total === 0 ? (
           <EmptyState
-            title="No cloud models are known yet."
-            hint="Connect a provider, then its models appear here and in the allowlist."
+            title={
+              allow.phase === "offline"
+                ? "The desktop app has not reported any cloud models."
+                : "No cloud models are known yet."
+            }
+            hint={
+              allow.phase === "offline"
+                ? "Every hosted model FRIDAY knows is listed in Browse cloud catalogue."
+                : "Connect a provider, then its models appear here and in the allowlist."
+            }
           />
         ) : (
           <>

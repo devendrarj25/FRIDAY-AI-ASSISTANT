@@ -15,7 +15,7 @@ import { VoiceSection } from "@/components/friday/models/VoiceSection";
 import { useLimitsWarning } from "@/components/friday/models/limits/use-budget";
 import { ModelsPageProvider, useModelsPage } from "@/components/friday/models/use-models-page";
 import { modelRegistry } from "@/lib/friday/model-registry";
-import { MODEL_SECTIONS, parseModelsSearch, type ModelsLink } from "@/lib/friday/model-sections";
+import { parseModelsSearch, type ModelsLink } from "@/lib/friday/model-sections";
 
 export const Route = createFileRoute("/models")({
   head: () => ({
@@ -36,7 +36,12 @@ export const Route = createFileRoute("/models")({
       { name: "twitter:card", content: "summary_large_image" },
     ],
   }),
-  validateSearch: (search: Record<string, unknown>): ModelsLink => parseModelsSearch(search),
+  // Both keys are always returned (undefined when invalid): the router merges this over the raw
+  // search, so a key left out would let ?section=bogus through to the page.
+  validateSearch: (search: Record<string, unknown>): ModelsLink & { tab?: undefined } => {
+    const link = parseModelsSearch(search);
+    return { section: link.section, open: link.open, tab: undefined };
+  },
   component: ModelsPage,
 });
 
@@ -60,7 +65,7 @@ function ModelsPageView() {
       live={{ at: registry.at || null, everyMs: 120_000 }}
       actions={<ModelsHeaderActions />}
     >
-      <div className="space-y-4">
+      <div className="model-chip space-y-4">
         <ModelsPreviewBanner />
         {registry.error ? (
           <ErrorState
@@ -81,10 +86,7 @@ function ModelsPageView() {
             limits: limitsWarning ? { warning: limitsWarning } : {},
           }}
         />
-        <div
-          role="tabpanel"
-          aria-label={MODEL_SECTIONS.find((entry) => entry.key === section)?.label ?? section}
-        >
+        <div role="tabpanel" id="models-panel" aria-labelledby={`models-tab-${section}`}>
           {section === "chat" ? <ChatSection /> : null}
           {section === "voice" ? <VoiceSection /> : null}
           {section === "local" ? <LocalSection /> : null}

@@ -8,6 +8,7 @@ import {
   registryTag,
   type ModelSpec,
 } from "@/lib/friday/model-catalog";
+import { NEEDS_KEY_REASON } from "@/lib/friday/model-chips";
 import { modelJob, jobEffectLabel } from "@/lib/friday/model-jobs";
 import { rowFromCatalogModel, type ModelRowData } from "@/lib/friday/model-row-data";
 import type { RegistryModel } from "@/lib/friday/model-registry";
@@ -233,7 +234,7 @@ export function useLocalRows(): LocalRows {
           text: "Needs key",
           tone: "warning" as const,
           icon: "key-round" as const,
-          reason: "Connect this provider with your own API key in the Cloud tab.",
+          reason: NEEDS_KEY_REASON,
         };
         const chips = { ...base.chips, state: state2, reasonLine: state2.reason, usable: false };
         return { ...base, chips, detail: { ...base.detail, chips } };

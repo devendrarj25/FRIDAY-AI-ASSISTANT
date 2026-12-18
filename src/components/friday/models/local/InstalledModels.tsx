@@ -179,7 +179,7 @@ export function InstalledModels() {
   return (
     <ModelPanel
       title="Installed models"
-      hint={kindCounts.all ? `${kindCounts.all} on this PC` : "chat models, embeddings and images"}
+      hint={`${kindCounts.all} on this PC`}
       actions={
         <div className="relative min-w-[12rem] max-w-sm flex-1">
           <Search

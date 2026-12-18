@@ -16,7 +16,12 @@ import { StatusPill } from "@/components/friday/ui";
 import { billing, type AccessTier } from "@/lib/friday/billing";
 import { modelRegistry } from "@/lib/friday/model-registry";
 import { providerById, providers, type ProviderId } from "@/lib/friday/model-catalog";
-import { buildProviderCard, connectFormFor, keyStatusWords } from "@/lib/friday/models-cloud";
+import {
+  buildProviderCard,
+  connectFormFor,
+  keyStatusWords,
+  withArticle,
+} from "@/lib/friday/models-cloud";
 import { models as engine } from "@/lib/friday/models-engine";
 import { useBilling } from "@/lib/friday/use-billing";
 import { useModelRegistry } from "@/lib/friday/use-model-registry";
@@ -106,7 +111,7 @@ export function ConnectPanel({ state }: { state: ReturnType<typeof useModels> })
     if (form.needsKey && !key.trim()) {
       setOutcome({
         tone: "error",
-        text: `${selected.name} did not connect: enter a ${form.keyLabel.toLowerCase()} first.`,
+        text: `${selected.name} did not connect: enter ${withArticle(form.keyLabel.toLowerCase())} first.`,
       });
       return;
     }
@@ -166,7 +171,7 @@ export function ConnectPanel({ state }: { state: ReturnType<typeof useModels> })
   };
 
   return (
-    <ModelPanel title="Connect a cloud provider" hint="your key, stored locally">
+    <ModelPanel title="Connect a cloud provider">
       <div className="space-y-3" data-connect-panel="">
         <div>
           <label className="label-xs mb-1 block text-muted-foreground" htmlFor="connect-provider">

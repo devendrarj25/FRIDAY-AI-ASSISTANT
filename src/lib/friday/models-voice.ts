@@ -167,8 +167,12 @@ const shorten = (text: string): string => {
     .replace(/\s+/g, " ")
     .trim();
   if (!line) return "";
+  // The table marks an ear nothing runs yet with "a CANDIDATE, not a default: ..."; the row says it plainly.
+  if (/^a candidate, not a default/i.test(line)) return "A candidate, not a default.";
   const first = line.split(/(?<=[.;:])\s/)[0] ?? line;
-  return first.length > 150 ? `${first.slice(0, 147)}...` : first;
+  const cut = first.length > 150 ? `${first.slice(0, 147)}...` : first;
+  const sentence = cut.charAt(0).toUpperCase() + cut.slice(1);
+  return /[.;:]$/.test(sentence) ? `${sentence.slice(0, -1)}.` : sentence;
 };
 
 const langsOf = (engine: VoiceEngine): VoiceLang[] =>
@@ -414,8 +418,8 @@ export function earRows(facts: VoiceFacts, filter: VoiceFilter): VoiceListRow[] 
         "A last rung of Windows. It may use Microsoft's online service unless proven on this device, and it is never picked by hand.";
       state = make("state", "Last resort", "muted", "archive", reason);
     } else if (row.state === "unchecked") {
+      // The list says once, above the rows, that the model store has not been read.
       state = stateNotRead();
-      reason = "The model store has not been read yet.";
     } else if (row.state === "needs-download") {
       const percent = facts.downloading[engine.id];
       const busy = percent !== undefined;
@@ -570,7 +574,8 @@ export function voiceRows(facts: VoiceFacts, filter: VoiceFilter): VoiceListRow[
         action = { kind: "use", label: "Use", disabled: true, reason };
       }
     } else {
-      state = stateChip({ active: inUse });
+      // Until the desktop app has answered, nothing is claimed to be ready: the chip says "Not read yet".
+      state = facts.statusPhase === "ready" ? stateChip({ active: inUse }) : stateNotRead();
       canPreview = true;
       action = inUse
         ? { kind: "none" }

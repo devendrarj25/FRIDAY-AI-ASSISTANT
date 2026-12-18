@@ -100,11 +100,6 @@ export function CatalogueStatus() {
             onRetry={() => void knowledgeStore.load()}
           />
         ) : null}
-        {knowledge.phase === "offline" ? (
-          <p role="status" className="text-meta text-muted-foreground">
-            Preview mode: the pricing evidence is read by the FRIDAY desktop app.
-          </p>
-        ) : null}
         {knowledge.phase === "ready" ? (
           evidence.length > 0 ? (
             <>

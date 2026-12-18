@@ -47,7 +47,6 @@ export function UsageSpend() {
   return (
     <ModelPanel
       title="Usage and spend"
-      hint="counts only, no prompt text is kept"
       actions={
         <>
           <LiveBadge
@@ -100,8 +99,8 @@ export function UsageSpend() {
             </p>
           )}
           <p className="text-note text-muted-foreground">
-            Tokens are counted from text length (about four characters each) unless the provider
-            reports its own number.
+            Counts only; no prompt text is kept. Tokens are counted from text length (about four
+            characters each) unless the provider reports its own number.
           </p>
           {error ? (
             <p role="alert" className="text-meta text-destructive">

@@ -41,12 +41,11 @@ export function CatalogTable() {
               setCatalogPages((pages) => (catalogStamp === catalogKey ? pages + 1 : 2));
             }}
           >
-            Show more
+            Show {Math.min(CATALOG_PAGE, filtered.length - catalogWindow.rows.length)} more
           </Button>
         ) : null}
         <span role="status" className="text-meta text-muted-foreground">
           Showing {catalogWindow.rows.length} of {filtered.length}
-          {catalogWindow.more ? ` (${CATALOG_PAGE} more each press)` : ""}
         </span>
       </div>
     </section>
