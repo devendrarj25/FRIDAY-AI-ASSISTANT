@@ -117,6 +117,48 @@ describe("a prewarm", () => {
     expect(p.request({ trigger: "voice-mode", tag: "qwen3:4b" }).status).toBe("scheduled");
   });
 
+  it("tells a waiting caller how its warm ended: warmed, failed, or skipped late (the boot stage reads this)", async () => {
+    const warmed = rig("T1");
+    const done = vi.fn();
+    warmed.p.request({ trigger: "voice-mode", tag: "qwen3:4b", role: "fast", onSettled: done });
+    await warmed.advance(0);
+    expect(done).toHaveBeenCalledWith({ status: "warmed" });
+
+    const failing = rig("T1", { warm: vi.fn(async () => Promise.reject(new Error("no model"))) });
+    const failed = vi.fn();
+    failing.p.request({ trigger: "voice-mode", tag: "qwen3:4b", onSettled: failed });
+    await failing.advance(0);
+    expect(failed).toHaveBeenCalledWith({ status: "failed" });
+
+    // Busy at the moment the timer fires: the late skip is reported, and the load never ran.
+    const busy = rig("T3");
+    const late = vi.fn();
+    busy.p.request({ trigger: "model-switch", tag: "qwen3:4b", onSettled: late });
+    busy.setAllowed(false);
+    await busy.advance(1500);
+    expect(late).toHaveBeenCalledWith({ status: "skipped", reason: "busy" });
+    expect(busy.warm).not.toHaveBeenCalled();
+
+    // A request skipped at once answers through its return value and never calls the hook.
+    const hook = vi.fn();
+    expect(warmed.p.request({ trigger: "voice-mode", tag: "qwen3:4b", onSettled: hook })).toEqual({
+      status: "skipped",
+      reason: "recent",
+    });
+    await warmed.advance(0);
+    expect(hook).not.toHaveBeenCalled();
+    // A hook that throws never breaks the warm.
+    const t3 = rig("T3");
+    t3.p.request({
+      trigger: "voice-mode",
+      tag: "a",
+      onSettled: () => {
+        throw new Error("hook");
+      },
+    });
+    await expect(t3.advance(0)).resolves.toBeUndefined();
+  });
+
   it("a burst of model switches is collapsed: only the last one warms, after the debounce", async () => {
     const { p, warm, advance } = rig("T2");
     p.request({ trigger: "model-switch", tag: "a:1b" });

@@ -217,7 +217,6 @@ const earlySplash = (() => {
     return {
       shown: false,
       status() {},
-      stage() {},
       progress() {},
       note() {},
       fail() {},
@@ -317,17 +316,66 @@ const loopLag = require("./loop-lag.cjs").createLoopLag({
   // The resource governor rides this existing window (no timer of its own): see governorWindow below.
   onWindow: (window) => governorWindow(window),
 });
+// `app.getAppMetrics()` reports each process's CPU as the average since the previous call, from whoever made it, so every
+// reader shares one cache: the pressure monitor reads fresh (it owns the CPU figure), the others reuse a recent answer.
+let appMetricsMemo = { at: 0, rows: [] };
+function appMetricsCached(maxAgeMs = 10_000) {
+  const t = Date.now();
+  if (t - appMetricsMemo.at <= maxAgeMs && appMetricsMemo.at > 0) return appMetricsMemo.rows;
+  try {
+    appMetricsMemo = { at: t, rows: app.getAppMetrics() || [] };
+  } catch {
+    appMetricsMemo = { at: t, rows: [] };
+  }
+  return appMetricsMemo.rows;
+}
 // The window and the games come first: the AI service runs below normal, the window above normal while in use.
 const priority = processPriority.createPriorityManager({
-  getMetrics: () => {
-    try {
-      return app.getAppMetrics();
-    } catch {
-      return [];
-    }
-  },
+  getMetrics: () => appMetricsCached(),
   log: (message) => log(message),
 });
+
+// ---- EcoQoS opt-out (electron/qos.cjs): one manager for the run, asked again when the process list changes ----
+let qosManager = null;
+let qosTimer = null;
+/** The processes that serve the owner now: the window, graphics, the audio service, the kernel and the tracked helpers. */
+function qosRows() {
+  const rows = [{ pid: process.pid, role: "main" }];
+  for (const entry of appMetricsCached(1500)) {
+    if (entry?.type === "Tab") rows.push({ pid: entry.pid, role: "renderer" });
+    else if (entry?.type === "GPU") rows.push({ pid: entry.pid, role: "gpu" });
+    else if (
+      entry?.type === "Utility" &&
+      /audio/i.test(String(entry.name || entry.serviceName || ""))
+    )
+      rows.push({ pid: entry.pid, role: "audio" });
+  }
+  if (kernel?.pid) rows.push({ pid: kernel.pid, role: "kernel" });
+  for (const [pid, role] of trackedRoles) rows.push({ pid, role });
+  return rows;
+}
+/** Opt the processes not yet done out of EcoQoS. Windows only, silent on failure, `FRIDAY_QOS=0` turns it off. */
+function applyQosNow() {
+  const qos = require("./qos.cjs");
+  if (process.platform !== "win32" || !qos.enabled()) return Promise.resolve();
+  qosManager ??= qos.createQosManager({ log: (line) => log(line) });
+  return qosManager
+    .apply(qosRows())
+    .then((result) => {
+      if (result.applied.length)
+        log(`EcoQoS opt-out applied to ${result.applied.length} process(es)`);
+    })
+    .catch(() => undefined);
+}
+/** One trailing run (a burst of triggers is one call): a process died, Auto mode started listening, the window came back. */
+function scheduleQos(delayMs = 2000) {
+  if (process.platform !== "win32" || qosTimer || app.__fridayQuitting) return;
+  qosTimer = setTimeout(() => {
+    qosTimer = null;
+    void applyQosNow();
+  }, delayMs);
+  qosTimer.unref?.();
+}
 // The staged start (electron/startup-scheduler.cjs): milestones are always recorded, and everything that is not needed
 // for the first paint or the first click waits for the first paint and then for a calm PC.
 const startupScheduler = require("./startup-scheduler.cjs");
@@ -417,9 +465,24 @@ const residency = modelResidency.createResidency({
   },
   log: (line) => log(line),
 });
+/** The PC's own limits for the scheduler (few cores, a hard disk): the cores now, the drive from the last probe when it said. */
+function applyPcConstraints() {
+  try {
+    const media = lastHardware ? routingHardwareFacts()?.modelDrive?.media : null;
+    scheduler.setConstraints(
+      startupScheduler.constraintsFrom({
+        cores: require("node:os").cpus().length,
+        media: media || null,
+      }),
+    );
+  } catch {
+    /* the limits stay as they were */
+  }
+}
 /** Tell the scheduler and the residency policy the PC's tier at the same moment. */
 function applyPcTier(tier) {
   scheduler.setTier(tier);
+  applyPcConstraints();
   try {
     residency.setTier(tier);
   } catch {
@@ -1320,12 +1383,31 @@ function seedHardwareFromDisk() {
   }
   log(`hardware plan from the last start: ${saved.plan.backend}, ${saved.plan.threads} threads`);
 }
-function currentPlan() {
+function currentPlan({ spawn = false } = {}) {
   if (!lastHardware) return null;
   return systemHealth.adaptPlan(
     lastHardware.plan,
     pressureMonitor ? pressureMonitor.snapshot() : null,
+    { spawn },
   );
+}
+// The live thread budget file the kernel re-reads when it builds a speech session (kernel/voice_budget.py): written at
+// the kernel's start and whenever the pressure reading changes (battery, speed limit, memory), so a session built after
+// the PC is plugged in again gets its full count even though the kernel's start-time threads cannot change.
+const runtimeBudgetFile = () => path.join(app.getPath("userData"), "runtime-budget.json");
+let runtimeBudgetWriter = null;
+function publishRuntimeBudget() {
+  try {
+    if (!lastHardware?.plan) return;
+    const budget = systemHealth.runtimeBudget(
+      lastHardware.plan,
+      pressureMonitor ? pressureMonitor.snapshot() : null,
+    );
+    runtimeBudgetWriter ??= systemHealth.createBudgetWriter({ fs, file: runtimeBudgetFile() });
+    void runtimeBudgetWriter.write(budget);
+  } catch {
+    /* the kernel then applies no ceiling */
+  }
 }
 /**
  * What the model router may know about this PC: the last hardware probe plus the free memory right now, and
@@ -1674,6 +1756,24 @@ async function repairWorkspacePointer(own, recorded, settled) {
   }
 }
 
+/**
+ * Whether the pointer file and the workspace copy of the settings both already name `root` and both read as valid JSON:
+ * a write of that same folder would only run two fsync writes on the thread that starts the window, so it is skipped.
+ * A missing, damaged or different file reads as "no", and the write (which repairs it) runs as before.
+ */
+function settingsAlreadyName(root) {
+  try {
+    const copy = workspaceSettingsFile(root);
+    if (!root || !copy) return false;
+    return [bootstrapSettingsFile(), copy].every((file) => {
+      const read = settingsCache.read(file);
+      return read.ok && Boolean(read.value) && paths.sameFolder(read.value.workspaceRoot, root);
+    });
+  } catch {
+    return false;
+  }
+}
+
 async function resolveWorkspaceRoot() {
   staleWorkspaceRoot = null;
   const publish = (value) => {
@@ -1726,7 +1826,9 @@ async function resolveWorkspaceRoot() {
   const own = PORTABLE_RUN ? "" : usable(paths.ownRoot({ execPath: process.execPath }));
   if (own) {
     const recorded = readSettings().workspaceRoot;
-    writeSettings({ ...readSettings(), workspaceRoot: own });
+    // The same folder is recorded in both files on every normal start: nothing is written then (the pointer repair
+    // below still runs, and any difference or damage is written as before).
+    if (!settingsAlreadyName(own)) writeSettings({ ...readSettings(), workspaceRoot: own });
     void repairWorkspacePointer(own, recorded, settled);
     return publish(own);
   }
@@ -1989,6 +2091,13 @@ const visibility = appVisibility.createAppVisibility({
   log: (message) => log(message),
 });
 ipcMain.handle("app:visibility", () => visibility.get());
+// The live sampler (PowerShell counters, nvidia-smi, IPC) runs only while the window is on screen; it samples once at once
+// when the window comes back, and reads the network counters less often on the page's lower tiers.
+visibility.onChange((payload) => {
+  systemMonitor.setActive(payload.active);
+  if (payload.active) scheduleQos();
+});
+systemMonitor.setActive(visibility.isActive());
 
 // One canonical live telemetry sampler for the whole app (CPU/RAM/GPU/disk).
 systemMonitor.init(send);
@@ -2046,8 +2155,6 @@ function bootEmit(step, progress) {
   if (earlySplash.shown) {
     const percent = Math.min(99, Math.round((progress.weightDone / progress.weightTotal) * 100));
     earlySplash.progress(percent, progress.detail || progress.label);
-    // The row of the stage this event belongs to (state, detail and clock); an event with no stage has no row.
-    earlySplash.stage(progress);
     // A step that cannot go on is named on the splash with its cause, and the line clears when it passes. Only these
     // three: "missing" also means "nothing to restore yet" on a first start, which is not a problem.
     if (step && SPLASH_BLOCKER_STEPS.has(step.label)) {
@@ -2088,7 +2195,7 @@ function bootDetail(label, detail) {
     const next = { ...step, detail };
     bootSteps[index] = next;
     send("boot:step", next);
-    if (earlySplash.shown) earlySplash.stage({ stage, state: "running", detail, ms: 0 });
+    if (earlySplash.shown) earlySplash.status(detail);
     return next;
   }
   return null;
@@ -2578,6 +2685,8 @@ async function startKernelNow(root) {
   }
 
   kernelInstanceId = crypto.randomUUID();
+  // The live thread budget the new kernel re-reads is current before it exists (an older file never caps this start).
+  publishRuntimeBudget();
   // The router keeps its model list in memory only: a new kernel starts empty, so the next sync must really send.
   lastKernelSyncHash = "";
   // Program Files tools (Tesseract, FFmpeg, Git) join PATH before the first kernel start, as after an install.
@@ -2635,7 +2744,8 @@ async function startKernelNow(root) {
         ...(lastHardware
           ? {
               FRIDAY_BACKEND: currentPlan().backend,
-              FRIDAY_THREADS: String(currentPlan().threads),
+              FRIDAY_THREADS: String(currentPlan({ spawn: true }).threads),
+              FRIDAY_RUNTIME_BUDGET: runtimeBudgetFile(),
               FRIDAY_MAX_RAM_GB: String(currentPlan().maxRamGb),
               FRIDAY_MAX_VRAM_GB: String(currentPlan().maxVramGb),
               FRIDAY_GPU_FALLBACK: currentPlan().fallback,
@@ -2649,7 +2759,7 @@ async function startKernelNow(root) {
                 stateFile: gpuStateFile(),
               }),
               // The libraries the kernel really uses read these, not the FRIDAY_ ones above.
-              ...systemHealth.threadEnv(currentPlan().threads),
+              ...systemHealth.threadEnv(currentPlan({ spawn: true }).threads),
               // ONE thread rule for the speech stack: its share of the cores the interface leaves free.
               ...voiceCoresEnv(lastHardware),
             }
@@ -3076,6 +3186,9 @@ async function waitForKernel(timeoutMs = 20000, { fetchMs = 800 } = {}) {
             // The desktop's enabled-module set becomes the kernel's: nothing is imported there until a module is called.
             void syncKernelModules();
             serviceHealth.invalidate();
+            // A start that gave up before the kernel answered ("kernel is not responding") is made true: the same flow
+            // runs once more now. Only that case; a normal start is never run twice.
+            if (!startupJob && lastStartup && lastStartup.kernelAlive === false) void runStartup();
           }
           return true;
         }
@@ -7285,20 +7398,25 @@ ipcMain.handle("app:quit", () => {
 // listening state the tray shows. Pausing from the tray is forwarded back and
 // really stops recognition there (assistant-mode.ts).
 let trayResumeRequested = false;
+let autoWasListening = false;
 ipcMain.on("voice:state", (_e, state) => {
   backgroundThrottle?.setKeepAwake(require("./background-throttle.cjs").voiceNeedsAwake(state));
+  // Auto mode starting to listen is the moment the audio service and the speech path matter: cover them (EcoQoS).
+  const autoListening = state?.mode === "auto" && Boolean(state?.listening);
+  if (autoListening && !autoWasListening) scheduleQos();
+  autoWasListening = autoListening;
   if (state?.paused || state?.muted) stt.onMute(true);
   else if (trayResumeRequested) {
     // The renderer accepted the tray's Resume: only now does the speech worker listen again.
     trayResumeRequested = false;
     stt.onMute(false);
   }
-  // Auto mode with the microphone on is the one live voice session: it pins the fast model and the speech worker, and
-  // switching to it warms the fast model ahead of the first spoken turn (electron/model-residency.cjs).
-  const wasAuto = residency.status().voiceMode === "auto";
+  // Auto mode with the microphone on is the one live voice session: it pins the fast model and the speech worker
+  // (electron/model-residency.cjs).
   residency.setVoiceMode(state?.mode);
   residency.setMuted(Boolean(state?.paused || state?.muted));
-  if (!wasAuto && state?.mode === "auto") warmFastChatModel();
+  // The fast model warms ahead of the first spoken turn, after the speech ear: entering Auto asks the ear for its status
+  // (warm), and that call warms the model once the ear is loaded, so the two never load side by side.
   // The tray tooltip is the one status line the renderer computed (listeningStatus), so it agrees with the Auto bar.
   tray.setState({
     mode: state?.mode === "auto" ? "auto" : "manual",
@@ -7559,13 +7677,64 @@ ipcMain.handle("voice-privacy:delete-all", () => voicePrivacy.deleteAll());
 function warmFastChatModel() {
   // A speed-up, never worth memory: the prewarm policy of this PC's tier decides whether it runs at all, debounces it
   // (10 minutes per model), and skips it under pressure, on battery, while the app is lagging or after Stop everything.
-  void localChatTag()
+  // It goes after the speech ear's own warm, so the ear is not slowed by a second model loading beside it.
+  void stt
+    .afterEarWarm(() => localChatTag())
     .then((tag) => {
       if (tag) modelPrewarm.request({ trigger: "voice-mode", tag, role: "fast" });
     })
     .catch(() => {
       /* warming is a speed-up, never a requirement */
     });
+}
+/**
+ * The two warm-ups that start beside the kernel (electron/boot-warm.cjs): the speech ear and the fast chat model, each a
+ * stage of the boot plan. Built on first use. Loading is not listening: the ear is the existing status warm (local only,
+ * no microphone), the model goes through the same prewarm policy as every other warm.
+ */
+let bootWarmShared = null;
+function bootWarmNow() {
+  bootWarmShared ||= require("./boot-warm.cjs").createBootWarm({
+    policy: () => scheduler.policy(),
+    begin: bootBegin,
+    report: boot,
+    detail: bootDetail,
+    milestone: (name) => scheduler.milestone(name),
+    whenReady: fridayReady,
+    halted: () => Boolean(governor?.status().halted),
+    log: (line) => log(line),
+    speech: {
+      mode: () => voiceModeApi.mode(),
+      // A warm never downloads a model: it runs only when a speech size is on disk (setup or the voice repair put it there).
+      installed: () =>
+        require("./voice-weights.cjs").installedSizes(paths.root() || "", fs.existsSync).length > 0,
+      // The plan of this PC (size, card) reaches the worker before it starts, as the idle voice-plan task does later.
+      plan: () => readVoiceBudget(),
+      warm: () => stt.status(false, { localOnly: true, warm: true }),
+      peek: () => stt.status(false, { localOnly: true }),
+    },
+    model: {
+      hasIntent: () =>
+        Object.keys(readSettings().modelUsage || {}).length > 0 || modelSelection().length > 0,
+      warm: () =>
+        localChatTag()
+          .then(
+            (tag) =>
+              new Promise((resolve) => {
+                if (!tag) return resolve({ status: "skipped", reason: "no-local-model" });
+                const asked = modelPrewarm.request({
+                  trigger: "voice-mode",
+                  tag,
+                  role: "fast",
+                  onSettled: resolve,
+                });
+                if (asked.status === "skipped") resolve(asked);
+              }),
+          )
+          .catch(() => ({ status: "failed" })),
+    },
+  });
+  return bootWarmShared;
 }
 /** The Ollama chat model to warm: what Ollama holds, ranked by the setup plan for this PC's memory (local-library). */
 async function localChatTag() {
@@ -7610,11 +7779,13 @@ loadHooks.afterLoad("stt", (engine) =>
 );
 ipcMain.handle("voice:stt-status", (_e, request) => {
   const options = request && typeof request === "object" ? request : { force: Boolean(request) };
-  if (options.warm) warmFastChatModel();
-  return stt.status(Boolean(options.force), {
+  const answer = stt.status(Boolean(options.force), {
     localOnly: options.localOnly,
     warm: Boolean(options.warm),
   });
+  // After the status call, so the speech warm it starts is already running and the chat model waits for it.
+  if (options.warm) warmFastChatModel();
+  return answer;
 });
 ipcMain.handle("voice:stt-install", (_e, request) =>
   stt.install({ upgrade: Boolean(request?.upgrade) }),
@@ -7666,6 +7837,13 @@ async function runVoiceVerify(payload) {
     hardwareFacts: () => facts,
     nvidiaSmi: weights.cachedNvidiaSmi,
     cudaRuntimeReady,
+    // The check tests the engine the app listens with: same device, and through the loaded worker when there is one.
+    gpuEnv: stt.speechGpuEnv(),
+    live: {
+      resident: stt.residentEar,
+      speakPcm: (request) => neuralVoice.speakPcm(request),
+      transcribe: (request) => stt.transcribe(request),
+    },
   });
 }
 ipcMain.handle("voice:verify", (_e, payload) => runVoiceVerify(payload));
@@ -7719,6 +7897,8 @@ async function readVoiceBudget() {
   neuralVoice.setIdleUnloadMs(budget.idleUnloadMs);
   return { ok: true, ...budget };
 }
+// The first speech worker start waits a moment (3 s) for this plan, so it starts on the device the plan chose.
+loadHooks.afterLoad("stt", (engine) => engine.setPlanSource(() => readVoiceBudget()));
 ipcMain.handle("voice:budget", () => readVoiceBudget());
 ipcMain.handle("voice:restore", (_e, id) => {
   if (typeof id !== "string" || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(id)) {
@@ -10008,6 +10188,14 @@ function perfProfileNow() {
   });
 }
 
+// What the page says about its own frames (the heartbeat carries it): the dropped-frame share the resource governor holds
+// heavy GPU work by, and the visual tier the live readers pace themselves by (electron/perf-profile.cjs).
+const pageFrames = require("./perf-profile.cjs").createFrameReports();
+/** The cadence of the page's current visual tier; before its first report, the hardware profile's tier. */
+const perfCadenceNow = () =>
+  require("./perf-profile.cjs").cadenceFor(pageFrames.cadenceTier(sentPerfProfile?.tier));
+systemMonitor.setNetCadence(() => perfCadenceNow().netMs);
+
 /** The pressure snapshot with the profile the page should draw by, which is remembered as sent. */
 function pressureWithProfile(snapshot) {
   if (!snapshot) return snapshot;
@@ -10449,6 +10637,8 @@ governorHalt.resume = () => capabilityWiringNow().resume();
 
 // Every download loop yields the line to interactive traffic through the governor's one share rule.
 require("./download-safety.cjs").setBulkPacer((bytes) => (governor ? governor.netPace(bytes) : 0));
+// The line speed those downloads taught the governor decides how many connections the next segmented download opens.
+require("./download-safety.cjs").setLineSpeedReader(() => (governor ? governor.lineBps() : 0));
 
 /** One window of the main event loop (electron/loop-lag.cjs): feed the lag rule, then take a pressure reading. */
 function governorWindow(window) {
@@ -10458,8 +10648,13 @@ function governorWindow(window) {
     .then(() => governor.tick())
     // The capability host stops what has been idle past its class time (one sweep on the governor's own tick).
     .then(() => capabilityWiring?.sweep())
-    // The same window carries the GPU load the shared monitor last read: a saturated GPU holds heavy GPU work.
-    .then(() => governor.onFrames({ gpuPct: systemMonitor.cachedGpuLoad()?.percent ?? 0 }))
+    // The GPU load and the page's own fresh dropped-frame share (its heartbeat, else 0) hold heavy GPU work.
+    .then(() =>
+      governor.onFrames({
+        gpuPct: systemMonitor.cachedGpuLoad()?.percent ?? 0,
+        droppedPct: visibility.isActive() ? pageFrames.droppedPct() : 0,
+      }),
+    )
     .then(() => {
       // One reading for the yield rule: the governor's pressure level and its dropped-frame hold (no timer of its own).
       const state = governor.status();
@@ -10935,8 +11130,10 @@ const diagnosticsContext = () => ({
 
 let diagnosticsInflight = null;
 
-ipcMain.handle("watchdog:beat", () => {
+ipcMain.handle("watchdog:beat", (_e, frames) => {
   require("./watchdog.cjs").beat();
+  // The heartbeat carries the page's last frame sample as one short string (strictly parsed, clamped, dated).
+  pageFrames.accept(frames);
   return { ok: true };
 });
 
@@ -13323,30 +13520,7 @@ app.whenReady().then(() => {
     run() {
       const qos = require("./qos.cjs");
       if (process.platform !== "win32" || !qos.enabled()) return { armed: false };
-      const timer = setTimeout(() => {
-        const metrics = (() => {
-          try {
-            return app.getAppMetrics();
-          } catch {
-            return [];
-          }
-        })();
-        const rows = [{ pid: process.pid, role: "main" }];
-        for (const entry of metrics) {
-          if (entry?.type === "Tab") rows.push({ pid: entry.pid, role: "renderer" });
-          else if (entry?.type === "GPU") rows.push({ pid: entry.pid, role: "gpu" });
-        }
-        if (kernel?.pid) rows.push({ pid: kernel.pid, role: "kernel" });
-        for (const [pid, role] of trackedRoles) rows.push({ pid, role });
-        void qos
-          .createQosManager({ log: (line) => log(line) })
-          .apply(rows)
-          .then((result) => {
-            if (result.applied.length)
-              log(`EcoQoS opt-out applied to ${result.applied.length} process(es)`);
-          })
-          .catch(() => undefined);
-      }, 20_000);
+      const timer = setTimeout(() => void applyQosNow(), 20_000);
       timer.unref?.();
       return { armed: true };
     },
@@ -15112,7 +15286,9 @@ function startupContext() {
     listCapabilities: () => capabilityIndex.list(capabilityRoots()),
     engineStatus: () => modelsApi.engineStatus(),
     startEngine: (id) => modelsApi.startEngine(id),
-    kernelAlive: () => waitForKernel(15000),
+    // The same wait as the kernel follower (a small PC gets longer): a slow import is waited for, not reported as a
+    // blocker after 15 s. A kernel that is known to have failed or died answers false at once.
+    kernelAlive: () => waitForKernel(kernelWait.startBudgetMs(scheduler.tier())),
     routableModels: async () => (await refreshRoutable(true)).models.length,
   };
 }
@@ -15179,15 +15355,27 @@ ipcMain.handle("realtime:close", (_e, id) => realtimeSessions.close(String(id ||
 
 // ---- Cloud speech (Sarvam, Azure Speech): requests are made here so a key never reaches the renderer ----
 const voiceCloud = require("./voice-cloud.cjs");
+// Uploads the speech engine makes (OpenAI and Groq ears, which use the Models key) are counted here against the
+// owner's daily, monthly and audio-minute limits; the count survives a restart.
+const earUsageFile = () => paths.file("config", "voice-ear-usage.json");
+const earUsage = require("./voice-ear-usage.cjs").createEarUsage({
+  load: () => JSON.parse(fs.readFileSync(earUsageFile(), "utf8")),
+  save: (rows) => {
+    fs.promises.writeFile(earUsageFile(), JSON.stringify(rows)).catch(() => {});
+  },
+});
 const voiceCloudApi = voiceCloud.createVoiceCloud({
   paidUnlocked: () => billingPolicy.paidUnlocked(billingState()).allowed === true,
   getSecret: (id) => require("./credentials.cjs").getSecret(keyStoreRoot(), id),
+  hasModelKey: (id) => Boolean(modelsApi.readKeys(keyStoreRoot())?.[String(id || "")]),
+  earUsage,
   prefs: () => settingsCache.get(paths.preferencesFile(), null)?.voice || {},
 });
 loadHooks.afterLoad("stt", (engine) =>
-  engine.setCloudGate((provider) => ({
-    ok: voiceCloudApi.gate(String(provider || ""), "ear").ok === true,
-  })),
+  engine.setCloudGate((provider, facts) => {
+    const answer = voiceCloudApi.gate(String(provider || ""), "ear", facts);
+    return { ok: answer.ok === true, reason: answer.ok === true ? "" : String(answer.error || "") };
+  }),
 );
 // The voice engine mode (Local, Cloud, Hybrid, Auto): read from the saved voice preferences, only ever narrowing the
 // gate above. The speech engine takes the route and the one cloud ear the gate knows (Sarvam); the status row set
@@ -15196,6 +15384,9 @@ const voiceModeApi = require("./voice-mode.cjs").createVoiceMode({
   prefs: () => settingsCache.get(paths.preferencesFile(), null)?.voice || {},
   paidUnlocked: () => billingPolicy.paidUnlocked(billingState()).allowed === true,
   costsMoney: (id) => voiceCloud.PAID_PROVIDERS.has(String(id || "")),
+  // A lane is Ready only when the gate the speech engine itself asks says yes (the same quota, approval and key checks).
+  realGate: (id, stage) => voiceCloudApi.gate(String(id || ""), stage),
+  laneHealth: () => (loadHooks.isLoaded("stt") ? stt.cloudEarLanes() : {}),
   hasCloudKey: (id) => {
     const secretId = voiceCloud.SECRET_IDS[String(id || "")];
     try {
@@ -15232,6 +15423,11 @@ const voiceModeApi = require("./voice-mode.cjs").createVoiceMode({
 loadHooks.afterLoad("stt", (engine) => {
   engine.setRoute(() => voiceModeApi.mode());
   engine.setSarvamLane(voiceCloudApi);
+  // No route to the internet skips a cloud ear at once; every upload is counted against the owner's limits.
+  engine.setCloudSupport({
+    offline: () => netStatus.isOffline(),
+    record: (provider, minutes) => earUsage.record(String(provider || ""), minutes),
+  });
 });
 ipcMain.handle("voice:mode-status", () => voiceModeApi.status());
 ipcMain.handle("voice-cloud:speak", (_e, provider, request) =>
@@ -15988,6 +16184,12 @@ app
     }
     readinessTrace.trace("window-created");
     scheduler.milestone("window-created");
+    // The interpreter probe (one `python -c` per candidate) is the longest wait the kernel start still has behind the
+    // folder work, and it needs nothing from it: it starts here, beside the window, and `startKernelNow` joins this same
+    // probe (electron/python.cjs shares a probe in flight). The harness runs resolve their own interpreter.
+    if (!process.env.FRIDAY_BOOT_SELFTEST && process.env.FRIDAY_READINESS !== "1") {
+      void resolvePython(app.isPackaged ? null : path.join(__dirname, "..")).catch(() => null);
+    }
     secretsPrimed = primeSecretStores().then(() => scheduler.milestone("secrets-ready"));
 
     // The window is up (the boot screen shows the start), so the early recovery question no longer keeps it waiting
@@ -16146,6 +16348,26 @@ app
           return { armed: true, policy: "once-per-version" };
         },
       });
+      // The compile cache of the modules this start loaded is written now, once, instead of only at a clean exit: a start
+      // that is killed, crashes or ends in the installer smoke would otherwise leave nothing for the next start.
+      startupTasks.register({
+        id: "compile-cache-flush",
+        phase: "idle",
+        timeoutMs: 2000,
+        readiness: false,
+        run() {
+          if (process.env.FRIDAY_BOOT_SELFTEST) return { armed: false, reason: "self-test" };
+          try {
+            const flushed = require("node:module").flushCompileCache;
+            if (typeof flushed !== "function") return { armed: false, reason: "not supported" };
+            flushed();
+            return { armed: true, once: true };
+          } catch (error) {
+            log(`compile cache flush: ${String(error?.message || error)}`);
+            return { armed: false, reason: "failed" };
+          }
+        },
+      });
       startupTasks.register({
         id: "voice-heal",
         phase: "idle",
@@ -16282,6 +16504,28 @@ function startAfterKernel(root, bootStartedAt) {
       return hardwareBoot;
     },
   });
+
+  // The speech ear and the fast chat model load beside the kernel's import: right after the spawn on a strong PC, once
+  // FRIDAY is ready on a common or small one (TIER_POLICY warmAt). Two background stages of the boot plan; neither holds
+  // the boot screen, and loading a model never opens the microphone. A start that runs no background work skips them.
+  if (!process.env.FRIDAY_BOOT_SELFTEST) {
+    scheduler.define({
+      id: "voice-warm",
+      label: "Preparing speech recognition",
+      cost: "cpu",
+      run: () => {
+        void bootWarmNow().warmSpeech();
+      },
+    });
+    scheduler.define({
+      id: "model-warm",
+      label: "Warming the chat model",
+      cost: "cpu",
+      run: () => {
+        void bootWarmNow().warmModel();
+      },
+    });
+  }
 
   // The workspace: registry, scan, watcher, self-maintenance (disk).
   scheduler.define({
@@ -16453,7 +16697,7 @@ function startPressureMonitor(powerMonitor) {
   const os = require("node:os");
   pressureMonitor = systemHealth.createPressureMonitor({
     os,
-    getMetrics: () => app.getAppMetrics(),
+    getMetrics: () => appMetricsCached(0),
     isOnBattery: () => {
       try {
         return Boolean(powerMonitor && powerMonitor.isOnBatteryPower());
@@ -16466,6 +16710,7 @@ function startPressureMonitor(powerMonitor) {
     log(
       `system pressure ${snapshot.level}${snapshot.onBattery ? " on battery" : ""}: ${snapshot.freeGb} GB free, FRIDAY ${snapshot.appMemMb} MB`,
     );
+    publishRuntimeBudget();
     const withProfile = pressureWithProfile(snapshot);
     for (const open of BrowserWindow.getAllWindows()) {
       if (!open.isDestroyed()) open.webContents.send("system:pressure", withProfile);
@@ -16495,6 +16740,8 @@ ipcMain.handle("system:pressure", () =>
 app.on("child-process-gone", (_event, details) => {
   // The window's process list (kept by the priority manager) changed: it is read again at the next focus change.
   priority.refresh();
+  // A restarted graphics, renderer or audio process has a new pid and no EcoQoS opt-out yet.
+  scheduleQos(4000);
   governor?.note(
     "child-process-gone",
     `${details?.type || "process"}: ${details?.reason || "gone"}`,

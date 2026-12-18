@@ -108,7 +108,31 @@ export interface SttStatus {
   /** Why the last request for the Trelis ear fell back to the usual one. */
   hinglishEarSkipped?: string;
   /** The engine is still starting after the soft deadline: the stage (engine, model) and the seconds so far. Poll again. */
-  loading?: { stage: string; elapsedMs: number };
+  loading?: { stage: string; elapsedMs: number; slow?: boolean };
+}
+
+/**
+ * Why the ear is not ready, in plain words from what the status measured (the reason it gave, else the loading stage and
+ * seconds, the dependency, the worker, the model). Never empty, so no caller falls back to a generic "not verified yet".
+ */
+export function sttNotReadyReason(state: Partial<SttStatus>): string {
+  const given = String(state.reason || "").trim();
+  if (given) return given;
+  if (state.loading) {
+    const seconds = Math.round((state.loading.elapsedMs || 0) / 1000);
+    if (/moving downloaded models/i.test(state.loading.stage))
+      return `The downloaded speech models are being moved into place (${seconds} s).`;
+    const part = state.loading.stage === "model" ? "speech model" : "speech engine";
+    return state.loading.slow
+      ? `The ${part} is still loading (${seconds} s). The first start on this PC can take a few minutes.`
+      : `The ${part} is loading (${seconds} s).`;
+  }
+  if (state.dependency === "missing") return "The speech engine is not installed on this PC.";
+  if (state.worker === "crashed") return "The speech worker stopped unexpectedly.";
+  if (state.inference === "failed") return "The speech model could not load.";
+  if (state.hinglishEarSkipped)
+    return `The speech model is not ready (${state.hinglishEarSkipped}).`;
+  return "The speech model is not loaded yet; it loads when listening starts.";
 }
 
 const OFFLINE: SttStatus = {
@@ -295,6 +319,7 @@ export async function sttStatus(
       value.loading = {
         stage: String(raw.loading.stage || ""),
         elapsedMs: Number(raw.loading.elapsedMs) || 0,
+        ...(raw.loading.slow === true ? { slow: true } : {}),
       };
     }
     if (typeof raw?.loadCount === "number") value.loadCount = raw.loadCount;
@@ -315,8 +340,8 @@ export async function sttStatus(
   }
 }
 
-/** How long a warm-up may keep the caller polling before it counts as failed (the worker's own limits are 90 s + 180 s). */
-export const STT_WARM_MAX_MS = 300_000;
+/** How long a warm-up may keep the caller polling before it counts as failed (the worker's own limits are 90 s + 300 s). */
+export const STT_WARM_MAX_MS = 420_000;
 export const STT_WARM_POLL_MS = 2_000;
 /** A speech model that is being fetched is waited for as long as bytes keep arriving; this long with none is a stall. */
 export const STT_STALL_MS = 90_000;
@@ -340,7 +365,7 @@ export async function awaitSttWarm(
     pollMs?: number;
     stallMs?: number;
     progress?: () => number | null;
-    onTick?: (loading: { stage: string; elapsedMs: number }) => void;
+    onTick?: (loading: { stage: string; elapsedMs: number; slow?: boolean }) => void;
     stillWanted?: () => boolean;
   } = {},
 ): Promise<SttStatus> {
@@ -456,8 +481,12 @@ function pickMime(): string {
 export interface DictationOptions {
   language?: string;
   deviceId?: string | null;
-  /** Require faster-whisper; never use a network transcription provider. */
-  localOnly?: boolean;
+  /**
+   * Require faster-whisper; never use a network transcription provider. A function is asked again for every
+   * request (`start`: the status check when listening begins; `wakeDetected`: the raw-audio wake probe matched), so
+   * the cloud ear is requested per utterance and a mode change applies at once. Early reads are always local.
+   */
+  localOnly?: boolean | ((ctx: { start?: boolean; wakeDetected?: boolean }) => boolean);
   /** Silence after speech that ends an utterance. */
   silenceMs?: number | (() => number);
   /** Optional faster-whisper initial_prompt (Hinglish + session topic). */
@@ -482,6 +511,8 @@ export interface DictationOptions {
       quality?: HeardQuality | null;
       /** How the utterance scored against the owner's saved voice (null when no voice is saved). */
       voice?: VoiceMatchResult | null;
+      /** Which engine read the audio, and a cloud ear that was asked for but not used (shown in Voice diagnostics). */
+      heardBy?: { engine: string; cloudTried?: { lane: string; why: string } | null };
     },
   ) => void;
   /**
@@ -562,6 +593,8 @@ export type DictationClaim =
 
 export const DICTATION_LEASE_TTL_MS = 20_000;
 const DICTATION_START_GRACE_MS = 15_000;
+/** The longest a start waits for a model that is still loading: under the grace above, so the lease is never reclaimed. */
+const DICTATION_START_WAIT_MS = 12_000;
 
 type DictationLease = {
   token: string;
@@ -762,6 +795,10 @@ type TranscribeReply = {
   /** The Windows-speech one-shot says it may use the online service; the label is what the owner reads. */
   engineLabel?: string;
   windowsSpeechSkipped?: string;
+  /** The engine that read the audio (`cloud:openai`, `faster-whisper`, ...). */
+  engine?: string;
+  /** A cloud ear was asked for but this PC's ear read the clip: the lane and the plain reason. */
+  cloudTried?: { lane: string; why: string };
 };
 type ProvisionalReply = TranscribeReply;
 /**
@@ -945,7 +982,15 @@ export class DesktopDictation {
       this.options.onError?.("audio capture is unavailable in this runtime");
       return false;
     }
-    const state = await sttStatus(true, Boolean(this.options.localOnly), true);
+    const localOnly = this.localOnlyFor({ start: true });
+    // A model that is still loading is waited for, not refused. The wait stays inside the start grace of the lease
+    // (DICTATION_START_GRACE_MS) so another start never reclaims the microphone this one holds.
+    const state = await awaitSttWarm(await sttStatus(true, localOnly, true), {
+      poll: () => sttStatus(true, localOnly, false),
+      maxMs: DICTATION_START_WAIT_MS,
+      pollMs: 1_000,
+      stillWanted: () => gen === this.startGen,
+    });
     if (abandoned()) return false;
     const fasterOk =
       state.engine === "faster-whisper" &&
@@ -953,15 +998,15 @@ export class DesktopDictation {
       state.ready !== false &&
       state.inference !== "failed";
     const cloudOk =
-      !this.options.localOnly &&
+      !localOnly &&
       Boolean(state.available) &&
       String(state.engine || "").startsWith("cloud:") &&
       state.ready !== false;
-    if (this.options.localOnly ? !fasterOk : !(fasterOk || cloudOk)) {
+    if (localOnly ? !fasterOk : !(fasterOk || cloudOk)) {
       voiceGate.release("dictation");
       this.stream = null;
       this.releaseLease();
-      this.options.onError?.(state.reason || "speech recognition is not verified yet");
+      this.options.onError?.(sttNotReadyReason(state));
       return false;
     }
     this.running = true;
@@ -1614,12 +1659,26 @@ export class DesktopDictation {
           ? { model: planned, sttSize: planned }
           : {}),
       ...(pick.asked ? { earPick: pick.asked } : {}),
-      localOnly: Boolean(this.options.localOnly),
       ...(initialPrompt ? { initialPrompt } : {}),
       ...(hotwords ? { hotwords } : {}),
       ...(multilingual ? { multilingual: true } : {}),
       ...(hinglishEar === "trelis" ? { hinglishEar } : {}),
     };
+  }
+
+  /** Whether this request is local-only: the option as a value, or asked now (a function that throws reads true). */
+  private localOnlyFor(ctx: { start?: boolean; wakeDetected?: boolean } = {}): boolean {
+    const option = this.options.localOnly;
+    try {
+      return Boolean(typeof option === "function" ? option(ctx) : option);
+    } catch {
+      return true;
+    }
+  }
+
+  /** A turn the owner's per-turn rule lets the cloud ear hear (a plain boolean option never asks for it here). */
+  private cloudMayHear(ctx: { wakeDetected?: boolean }): boolean {
+    return typeof this.options.localOnly === "function" && !this.localOnlyFor(ctx);
   }
 
   /** One early (not final, never counted) read of the audio so far. A bridge that cannot do it answers not ok. */
@@ -1631,6 +1690,7 @@ export class DesktopDictation {
       audioBytes: wav,
       mime: "audio/wav",
       ...this.decodeFields(),
+      localOnly: true,
       provisional: true,
       utteranceId,
     })) as ProvisionalReply;
@@ -1649,6 +1709,8 @@ export class DesktopDictation {
   private maybeReadEarly(input: { speech: boolean; tooLong: boolean; quietMs: number }) {
     // The streaming ear already reads this utterance; a second decode would only wait for its turn gate.
     if (this.streamSession?.live) return;
+    // A turn that may go to the cloud ear is not read early: a local guess would stand in for the cloud's words.
+    if (this.cloudMayHear({ wakeDetected: this.earlyWake?.detected === true })) return;
     if (this.segmentSamples > (LONGFORM_EARLY_READ_MAX_MS / 1000) * STREAM_RATE) return;
     if (
       !provisionalWanted({
@@ -1835,8 +1897,12 @@ export class DesktopDictation {
           bytes: blob.size,
         });
       }
+      // A turn the cloud ear may hear (Cloud or Hybrid, FRIDAY addressed) does not adopt a local early read.
+      const localOnly = this.localOnlyFor({ wakeDetected: wake?.detected === true });
+      const cloudHears = this.cloudMayHear({ wakeDetected: wake?.detected === true });
+      if (cloudHears) provisional?.cancel();
       // A read of this very audio, started at the model-confirmed end, stands as the answer when it finished clean.
-      const adopted = provisional ? await provisional.take() : null;
+      const adopted = provisional && !cloudHears ? await provisional.take() : null;
       if (adopted) {
         this.options.onDiagnostic?.({
           stage: "transcribing",
@@ -1852,6 +1918,7 @@ export class DesktopDictation {
           audioBytes,
           mime: blob.type,
           ...this.decodeFields(),
+          localOnly,
           ...(keepUtteranceWavs() ? { keepWav: true } : {}),
         }))) as TranscribeReply;
       if (result?.ok) {
@@ -1922,6 +1989,7 @@ export class DesktopDictation {
             ms: Date.now() - startedAt,
             prosody: result.audio?.prosody ?? null,
             durationMs: result.audio?.durationMs ?? null,
+            heardBy: { engine: String(result.engine || ""), cloudTried: result.cloudTried ?? null },
             quality: {
               avgLogprob: result.avgLogprob ?? null,
               languageProbability: result.languageProbability ?? null,

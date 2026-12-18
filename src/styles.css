@@ -1713,6 +1713,24 @@ html.friday-unfocused .animate-ping,
 html.friday-unfocused .animate-bounce {
   animation-play-state: paused !important;
 }
+/* The boot screen covers the page while FRIDAY starts (BootScreen.tsx): what is mounted behind it holds its endless
+   loops still until the screen leaves, so the screen's own mark and bar have the frames. The screen's own mark
+   (.friday-boot) keeps moving. */
+html.friday-booting body::before,
+html.friday-booting :is(
+    .orb-breathe,
+    .orb-spin-slow,
+    .orb-spin-rev,
+    .orb-halo,
+    .orb-sweep,
+    .pulse-dot,
+    .circuit-flow,
+    .circuit-flicker,
+    .node-glow,
+    .typing-dot
+  ):not(.friday-boot *) {
+  animation-play-state: paused;
+}
 /* Adaptive quality (perf-governor.ts): only after the page measured itself missing frames, and only until it has been
    smooth for a while. The owner's settings are not changed; the decoration is held back for the moment. */
 html.friday-perf-balanced body::before,

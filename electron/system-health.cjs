@@ -291,9 +291,13 @@ function createPressureMonitor({
  * Scale a worker plan to the memory that is free now. Threads halve under pressure (never below one), the memory
  * budget never exceeds 60 percent of what is free, and the GPU choice is left as it is.
  */
-function adaptPlan(plan, snap) {
+function adaptPlan(plan, snap, { spawn = false } = {}) {
   if (!plan || !snap) return plan;
-  const stressed = snap.level !== "ok" || snap.onBattery || snap.speedLimit < 100;
+  // A kernel keeps the threads it was started with for the whole session. At its start only a lasting reason halves them
+  // (battery, an OS speed limit, critical memory); a passing "high" memory level does not, the live budget (below) lowers
+  // what is built later while it lasts.
+  const memoryStress = spawn ? snap.level === "critical" : snap.level !== "ok";
+  const stressed = memoryStress || snap.onBattery || snap.speedLimit < 100;
   const threads = stressed ? Math.max(1, Math.floor(plan.threads / 2)) : plan.threads;
   const freeBudget =
     snap.freeGb > 0 ? Math.max(1, Math.round(snap.freeGb * 0.6 * 10) / 10) : plan.maxRamGb;
@@ -341,6 +345,53 @@ function rootHealth({ fs, root, minFreeGb = 2 }) {
 }
 
 /**
+ * The live budget the kernel re-reads whenever it builds a speech session (kernel/voice_budget.py): `stressed` while the
+ * PC is on battery, speed limited or short of memory, with the thread count the plan then allows. Calm says
+ * `stressed: false`, and the kernel then applies no ceiling. Null without a plan or a pressure reading.
+ */
+function runtimeBudget(plan, snap) {
+  if (!plan || !snap) return null;
+  const stressed = snap.level !== "ok" || Boolean(snap.onBattery) || snap.speedLimit < 100;
+  return { threads: adaptPlan(plan, snap).threads, stressed };
+}
+
+/**
+ * Keeps the budget file current without ever blocking the main thread: writes are atomic (temp file, rename), one at a
+ * time, and a newer budget replaces one that is still waiting. Never rejects.
+ */
+function createBudgetWriter({ fs, file, now = () => Date.now() }) {
+  let writing = false;
+  let pending = null;
+  async function flush() {
+    if (writing) return;
+    writing = true;
+    try {
+      while (pending) {
+        const budget = pending;
+        pending = null;
+        try {
+          await fs.promises.mkdir(nodePath.dirname(file), { recursive: true });
+          const temp = `${file}.tmp`;
+          await fs.promises.writeFile(temp, JSON.stringify({ at: now(), ...budget }), "utf8");
+          await fs.promises.rename(temp, file);
+        } catch {
+          /* a budget that cannot be written leaves the kernel with no ceiling */
+        }
+      }
+    } finally {
+      writing = false;
+    }
+  }
+  return {
+    write(budget) {
+      if (!budget) return Promise.resolve();
+      pending = budget;
+      return flush();
+    },
+  };
+}
+
+/**
  * The thread count of the plan, in the variables that numpy's BLAS, ONNX Runtime and CTranslate2 (the speech and
  * embedding libraries of the kernel) actually read. Before this the plan was exported as FRIDAY_THREADS and
  * nothing read it. A variable the owner already set is left alone.
@@ -366,6 +417,8 @@ module.exports = {
   createGpuGuard,
   createPressureMonitor,
   adaptPlan,
+  runtimeBudget,
+  createBudgetWriter,
   memoryLevel,
   BAD_GPU_REASONS,
   GPU_LIMIT,

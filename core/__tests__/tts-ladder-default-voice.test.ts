@@ -122,7 +122,9 @@ describe("how the conductor wires the ladder", () => {
   });
 
   it("takes the cloud rung only from an explicit Neural pick or when FRIDAY Voice cannot speak", () => {
-    expect(mode).toMatch(/prefer: this\.ttsPrefer === "auto" && ownerPickedCloud \? "neural"/);
+    expect(mode).toMatch(
+      /prefer:\s+this\.ttsPrefer === "auto" && \(ownerPickedCloud \|\| cloudSpeaker\) \? "neural"/,
+    );
     expect(mode).toMatch(/voiceName: cloudFallbackVoice\(spokenLang\.lang\)/);
     expect(mode).toMatch(/allowCloud: fallen === "neural" && !privacy && !localOnly/);
   });

@@ -216,7 +216,7 @@ describe("the main process uses what it detects", () => {
   const doctor = fsx.readFileSync("electron/diagnostics.cjs", "utf8") as string;
 
   it("hands the plan to the kernel in the variables its libraries read, and waits for the probe first", () => {
-    expect(main).toContain("...systemHealth.threadEnv(currentPlan().threads)");
+    expect(main).toContain("...systemHealth.threadEnv(currentPlan({ spawn: true }).threads)");
     // The wait is bounded and overlaps the interpreter lookup; it is awaited just before the spawn.
     expect(main).toMatch(
       /if \(!lastHardware && hardwareBoot\) \{\s*hardwareWait = Promise\.race\(\[\s*hardwareBoot,\s*new Promise\(\(resolve\) => setTimeout\(resolve, HARDWARE_SPAWN_WAIT_MS\)\)/,

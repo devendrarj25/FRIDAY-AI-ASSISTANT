@@ -495,8 +495,8 @@ describe("the hardware plan survives to the next start", () => {
       main.indexOf("kernel = spawn(", spawn),
       main.indexOf("windowsHide: true,", spawn),
     );
-    expect(env).toContain("FRIDAY_THREADS: String(currentPlan().threads)");
-    expect(env).toContain("...systemHealth.threadEnv(currentPlan().threads)");
+    expect(env).toContain("FRIDAY_THREADS: String(currentPlan({ spawn: true }).threads)");
+    expect(env).toContain("...systemHealth.threadEnv(currentPlan({ spawn: true }).threads)");
     // A PC with no saved plan (the first start ever) probes before the spawn instead of after it.
     expect(main).toMatch(
       /if \(!lastHardware && !hardwareBoot\) hardwareBoot = detectHardwareCached\(\)[^;]*;\s*\/\/[^\n]*\n\s*await Promise\.race\(\[\s*secretsPrimed,[^;]*;\s*await startKernel\(root\);/,

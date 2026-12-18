@@ -16,9 +16,15 @@ function createWarmTracker({ now = Date.now, softMs = SOFT_MS } = {}) {
   let inflight = null;
   let stage = "";
   let since = 0;
+  let slow = false;
 
   function setStage(next) {
     if (inflight) stage = String(next || "");
+  }
+
+  /** A step of the run missed its soft deadline: it is still going (slow, not dead), and the view says so. */
+  function noteSlow() {
+    if (inflight) slow = true;
   }
 
   /**
@@ -29,6 +35,7 @@ function createWarmTracker({ now = Date.now, softMs = SOFT_MS } = {}) {
     if (!inflight) {
       since = now();
       stage = "engine";
+      slow = false;
       inflight = Promise.resolve()
         .then(start)
         .catch(() => undefined)
@@ -53,10 +60,17 @@ function createWarmTracker({ now = Date.now, softMs = SOFT_MS } = {}) {
 
   /** What a status carries while the run goes on; null when nothing is loading. */
   function view() {
-    return inflight ? { stage, elapsedMs: Math.max(0, now() - since) } : null;
+    return inflight
+      ? { stage, elapsedMs: Math.max(0, now() - since), ...(slow ? { slow: true } : {}) }
+      : null;
   }
 
-  return { run, view, setStage, active: () => Boolean(inflight) };
+  /** Resolves when no warm is running (at once when none is): a caller that must go after the ear waits on this. */
+  function idle() {
+    return inflight ? inflight.then(() => undefined) : Promise.resolve();
+  }
+
+  return { run, view, setStage, noteSlow, idle, active: () => Boolean(inflight) };
 }
 
 module.exports = { createWarmTracker, SOFT_MS };

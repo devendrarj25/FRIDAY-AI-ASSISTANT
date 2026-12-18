@@ -49,13 +49,20 @@ const DEFAULTS = Object.freeze({
 
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** 4 connections for a mid-size file, up to 8 for the biggest. */
-function workersFor(total, wanted) {
+/** A line slower than this (about 20 Mbit/s, in bytes a second) gets few connections: each piece then finishes and resumes cleanly. */
+const SLOW_LINE_BPS = 2_500_000;
+const SLOW_LINE_WORKERS = 3;
+
+/**
+ * 4 connections for a mid-size file, up to 8 for the biggest. `lineBps` is the line speed the resource governor already
+ * learned from earlier downloads (0 or absent: unknown, so the table above decides); a slow line takes at most 3.
+ */
+function workersFor(total, wanted, lineBps = 0) {
   const clamp = (n) => Math.max(1, Math.min(8, Math.floor(n)));
   if (Number(wanted) > 0) return clamp(wanted);
-  if (total >= 200 * MB) return 8;
-  if (total >= 64 * MB) return 6;
-  return 4;
+  const bySize = total >= 200 * MB ? 8 : total >= 64 * MB ? 6 : 4;
+  const speed = Number(lineBps);
+  return speed > 0 && speed < SLOW_LINE_BPS ? Math.min(bySize, SLOW_LINE_WORKERS) : bySize;
 }
 
 /** Inclusive byte ranges that cover [0, total). */
@@ -166,6 +173,7 @@ async function downloadSegmented(options = {}) {
     backoffMs = DEFAULTS.backoffMs,
     tableEveryMs = DEFAULTS.tableEveryMs,
     pace = (bytes) => require("./download-safety.cjs").paceBulk(bytes),
+    lineBps = () => require("./download-safety.cjs").learnedLineBps(),
   } = options;
   if (!url || !dest) return { ok: false, fallback: true, reason: "no-target" };
   const part = options.part || `${dest}.segments.part`;
@@ -207,7 +215,11 @@ async function downloadSegmented(options = {}) {
     };
   }
 
-  const workers = workersFor(total, wantedWorkers);
+  const workers = workersFor(
+    total,
+    wantedWorkers,
+    typeof lineBps === "function" ? lineBps() : lineBps,
+  );
   let table = await readTable(part, total, found.etag);
   let resumed = false;
   let sparse = null;
@@ -547,6 +559,7 @@ module.exports = {
   downloadSegmented,
   planPieces,
   workersFor,
+  SLOW_LINE_BPS,
   probe,
   readTable,
 };

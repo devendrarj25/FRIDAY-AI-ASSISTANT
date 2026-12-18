@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 
 import file_tools
+import win_background
 
 MAX_PER_FOLDER = 300
 MAX_REPORTED = 20
@@ -38,6 +39,7 @@ def _listing(root: Path) -> dict[str, float]:
     return found
 
 
+@win_background.background
 def scan(roots: list[Path], state_path: Path) -> dict:
     try:
         known = json.loads(state_path.read_text(encoding="utf-8"))

@@ -248,8 +248,10 @@ const STT_SIZES = ["tiny", "base", "small", "medium", "large-v3-turbo", "large-v
  * the self-tests looked up a model by name, found nothing on disk, and the
  * hearing test fell back to Windows speech recognition.
  */
-function sttEnv(size, prepared) {
-  const env = { FRIDAY_STT_MODEL: size };
+function sttEnv(size, prepared, gpuEnv) {
+  // `gpuEnv` is the live worker's own device choice (electron/stt.cjs speechGpuEnv): without it these processes loaded
+  // the model on the CPU while the app's worker used the card, so the check tested a different engine.
+  const env = { ...(gpuEnv && typeof gpuEnv === "object" ? gpuEnv : {}), FRIDAY_STT_MODEL: size };
   if (prepared && prepared.ok && prepared.dir) env.FRIDAY_STT_MODEL_PATH = prepared.dir;
   return env;
 }
@@ -354,6 +356,14 @@ async function speechSelfTest(env) {
 }
 
 /**
+ * Only the normal input level (peak 0.5) decides whether the ear works. The two quiet levels (0.05, 0.008) are a
+ * measure of a very quiet microphone, not a fault of the engine: a healthy ear can miss a clip at 0.8% of full scale,
+ * and one such miss used to turn the whole voice red. They stay in the list, as advice.
+ */
+const REQUIRED_HEARING_PEAK = 0.5;
+const levelRequired = (level) => Number(level) >= REQUIRED_HEARING_PEAK;
+
+/**
  * Spoken clip -> WAV -> denoise -> Whisper at three input levels. One check per
  * level so the diagnostics screen shows PASS or FAIL for each. A machine with no
  * synthesiser or no speech model gets one visible skip, never a pass.
@@ -404,10 +414,136 @@ async function hearingSelfTest(env) {
     id: `hearing-level-${row.level}`,
     label: `hearing at peak ${row.level} (${parsed.engine})`,
     ok: Boolean(row.ok),
-    required: true,
+    required: levelRequired(row.level),
     detail: row.ok
       ? `heard "${String(row.text).slice(0, 80)}" in ${row.ms}ms${row.denoiseNote ? ` · ${row.denoiseNote}` : ""}`
       : `${row.dropCode || row.sttClass || "empty"}: ${String(row.error || row.text || "nothing heard").slice(0, 120)}${row.recogniser ? ` · ${row.recogniser}${row.model ? ` ${row.model}` : ""}` : ""}`,
+  }));
+}
+
+const LOOP_PHRASE = "Friday, what time is it";
+const LOOP_WORDS = ["friday", "what", "time"];
+const LOOP_LEVELS = [0.5, 0.05, 0.008];
+const LOOP_RATE = 16000;
+/** One spoken clip is at most this many seconds of samples (a runaway voice answer is not decoded). */
+const LOOP_MAX_SECONDS = 20;
+
+/** 16-bit mono PCM at `rate` to float samples at 16 kHz (linear interpolation: the test clip, not a recording). */
+function pcm16To16k(pcm, rate) {
+  const source = Math.floor(pcm.length / 2);
+  const from = Number.isFinite(rate) && rate >= 8000 && rate <= 192000 ? rate : 24000;
+  const count = Math.min(Math.floor((source * LOOP_RATE) / from), LOOP_RATE * LOOP_MAX_SECONDS);
+  const out = new Float32Array(count);
+  for (let at = 0; at < count; at += 1) {
+    const position = (at * from) / LOOP_RATE;
+    const left = Math.floor(position);
+    const right = Math.min(left + 1, source - 1);
+    const weight = position - left;
+    out[at] =
+      (pcm.readInt16LE(left * 2) * (1 - weight) + pcm.readInt16LE(right * 2) * weight) / 32768;
+  }
+  return out;
+}
+
+/** A 16 kHz mono WAV from float samples scaled so the loudest one sits at `peak`. */
+function wavAtPeak(samples, peak) {
+  let top = 0;
+  for (const value of samples) top = Math.max(top, Math.abs(value));
+  const gain = top > 0 ? peak / top : 0;
+  const bytes = Buffer.alloc(44 + samples.length * 2);
+  bytes.write("RIFF", 0);
+  bytes.writeUInt32LE(36 + samples.length * 2, 4);
+  bytes.write("WAVEfmt ", 8);
+  bytes.writeUInt32LE(16, 16);
+  bytes.writeUInt16LE(1, 20);
+  bytes.writeUInt16LE(1, 22);
+  bytes.writeUInt32LE(LOOP_RATE, 24);
+  bytes.writeUInt32LE(LOOP_RATE * 2, 28);
+  bytes.writeUInt16LE(2, 32);
+  bytes.writeUInt16LE(16, 34);
+  bytes.write("data", 36);
+  bytes.writeUInt32LE(samples.length * 2, 40);
+  samples.forEach((value, at) => {
+    const scaled = Math.max(-1, Math.min(1, value * gain));
+    bytes.writeInt16LE(Math.round(scaled * 32767), 44 + at * 2);
+  });
+  return bytes;
+}
+
+/**
+ * The silent loopback: FRIDAY's own voice speaks the test phrase into memory (never to a speaker), and the clip, at
+ * three input levels, goes to the speech worker that is already running. No microphone, no speaker, no second model
+ * load, so it tests the engine the app really uses. `speakPcm` and `transcribe` are injected (the main process gives
+ * the local voice and the live ear). Null means the loopback could not run and the caller keeps the process-based
+ * test; it never fakes a pass. Quiet levels are advice only (`levelRequired`).
+ */
+async function loopbackHearing({ speakPcm, transcribe, levels = LOOP_LEVELS } = {}) {
+  if (typeof speakPcm !== "function" || typeof transcribe !== "function") return null;
+  let spoken;
+  try {
+    spoken = await speakPcm({ text: LOOP_PHRASE, lang: "en" });
+  } catch (error) {
+    return {
+      skipped: `the local voice could not speak the test phrase: ${String(error?.message || error).slice(0, 120)}`,
+    };
+  }
+  if (!spoken?.ok || !Buffer.isBuffer(spoken.pcm) || spoken.pcm.length < 4) {
+    return { skipped: String(spoken?.reason || "the local voice gave no audio").slice(0, 160) };
+  }
+  const clip = pcm16To16k(spoken.pcm, Number(spoken.sampleRate));
+  const rows = [];
+  let engine = "faster-whisper";
+  for (const level of levels) {
+    const started = Date.now();
+    let result;
+    try {
+      result = await transcribe({
+        audioBytes: wavAtPeak(clip, level),
+        mime: "audio/wav",
+        language: "en",
+        localOnly: true,
+        provisional: true,
+        utteranceId: "voice-selftest",
+      });
+    } catch (error) {
+      result = { ok: false, reason: "failed", error: String(error?.message || error) };
+    }
+    if (result?.reason === "busy" || result?.reason === "not-ready") {
+      return {
+        busy: true,
+        skipped: `the speech engine was busy (${result.reason}), so the hearing check waits for the next run`,
+      };
+    }
+    if (result?.engine) engine = String(result.engine);
+    const text = String(result?.text || "");
+    const heard = new Set(
+      text.split(/\s+/).map((word) => word.replace(/[.,!?;:'"]/g, "").toLowerCase()),
+    );
+    const hit = LOOP_WORDS.filter((word) => heard.has(word));
+    const ok = result?.ok === true && hit.length >= 2;
+    rows.push({
+      level,
+      ok,
+      transcribed: result?.ok === true,
+      ms: Date.now() - started,
+      detail: ok
+        ? `heard "${text.slice(0, 80)}" in ${Date.now() - started}ms`
+        : result?.ok === true
+          ? `${text.trim() ? "misheard" : "empty"}: ${text.trim().slice(0, 80) || "nothing heard"}${result.emptyReason ? ` (${String(result.emptyReason).slice(0, 60)})` : ""}`
+          : `${String(result?.sttClass || result?.reason || "failed")}: ${String(result?.error || "the speech engine did not answer").slice(0, 120)}`,
+    });
+  }
+  return { engine, rows };
+}
+
+/** The hearing rows of a loopback, in the shape and ids the process-based test uses. */
+function loopbackRows(loop) {
+  return loop.rows.map((row) => ({
+    id: `hearing-level-${row.level}`,
+    label: `hearing at peak ${row.level} (${loop.engine})`,
+    ok: row.ok,
+    required: levelRequired(row.level),
+    detail: row.detail,
   }));
 }
 
@@ -442,10 +578,15 @@ async function verifyVoiceRuntime({
   hardwareFacts,
   nvidiaSmi,
   cudaRuntimeReady,
+  gpuEnv,
+  live,
 } = {}) {
   let size = STT_SIZES.includes(model) ? model : liveAutoSize();
   let prepared = null;
   const checks = [];
+  // The speech worker the app listens with, when it is loaded (`live.resident()`): the checks then ask it, so no
+  // second copy of the model is loaded beside it and the verdict is about the engine in use. Never started here.
+  const resident = typeof live?.resident === "function" ? live.resident() : null;
   const found = await resolvePython();
   if (!found) {
     return {
@@ -562,12 +703,19 @@ async function verifyVoiceRuntime({
           ? prepared.error || "speech weights are not on disk"
           : "no speech model is installed on this PC yet",
       });
+    } else if (resident) {
+      checks.push({
+        id: "stt-model",
+        label: "speech model loads",
+        ok: true,
+        detail: `model "${resident.model || size}" is loaded in the running speech engine${prepared.note ? ` · ${prepared.note}` : ""}`,
+      });
     } else {
       const load = await run(
         exe,
         [...prefix, sttScript(), "--load-probe", "--model", size],
         600000,
-        sttEnv(size, prepared),
+        sttEnv(size, prepared, gpuEnv),
       );
       const parsed = parseJsonLine(load.stdout);
       checks.push({
@@ -693,15 +841,56 @@ async function verifyVoiceRuntime({
     ...(await ownEarsRows(exe, prefix, run, { hinglishPro: true, root: paths.root() || "" })),
   );
 
-  const speech = await speechSelfTest(sttEnv(size, prepared));
-  checks.push({
-    id: "stt-transcribe",
-    label: "speech transcription",
-    ok: speech.ok,
-    required: !speech.skipped,
-    detail: speech.detail,
-  });
-  checks.push(...(await hearingSelfTest(sttEnv(size, prepared))));
+  // Through the running engine when it is loaded (silent, no second load); otherwise the process-based tests, on the same
+  // device the live worker uses.
+  const loop = resident ? await loopbackHearing(live) : null;
+  let speech = { ok: true, skipped: true, detail: "", av: null };
+  if (loop?.rows) {
+    const answered = loop.rows.some((row) => row.transcribed);
+    speech = {
+      ok: answered,
+      skipped: false,
+      detail: answered
+        ? `${loop.engine} · the running engine transcribed the voice's own test clip`
+        : loop.rows[0]?.detail || "the running speech engine did not answer",
+      av: null,
+    };
+    checks.push({
+      id: "stt-transcribe",
+      label: "speech transcription",
+      ok: speech.ok,
+      required: true,
+      detail: speech.detail,
+    });
+    checks.push(...loopbackRows(loop));
+  } else if (loop?.busy || (!loadModel && !resident)) {
+    // Busy, or the caller asked for no model load (a load of the live ear is in flight): a visible skip, never a pass.
+    const detail = `skipped: ${loop?.skipped || "the speech engine is loading; the check runs again when it is ready"}`;
+    checks.push({
+      id: "stt-transcribe",
+      label: "speech transcription",
+      ok: true,
+      required: false,
+      detail,
+    });
+    checks.push({
+      id: "hearing-self-test",
+      label: "hearing self-test",
+      ok: true,
+      required: false,
+      detail,
+    });
+  } else {
+    speech = await speechSelfTest(sttEnv(size, prepared, gpuEnv));
+    checks.push({
+      id: "stt-transcribe",
+      label: "speech transcription",
+      ok: speech.ok,
+      required: !speech.skipped,
+      detail: speech.detail,
+    });
+    checks.push(...(await hearingSelfTest(sttEnv(size, prepared, gpuEnv))));
+  }
   if (speech.av && speech.av.installed && !speech.av.ok) {
     checks.push({
       id: "av-pin",
@@ -747,6 +936,9 @@ module.exports = {
   restoreVoiceModel,
   speechSelfTest,
   hearingSelfTest,
+  loopbackHearing,
+  loopbackRows,
+  levelRequired,
   sttEnv,
   stagedSttEnv,
 };

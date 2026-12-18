@@ -94,7 +94,7 @@ describe("background start-up note", () => {
 describe("kernel restart", () => {
   it("forgets the synced model list for a new kernel and syncs when it is ready", () => {
     expect(main).toMatch(
-      /kernelInstanceId = crypto\.randomUUID\(\);\n[^\n]*\n\s*lastKernelSyncHash = "";/,
+      /kernelInstanceId = crypto\.randomUUID\(\);\n(?:[^\n]*\n){1,4}?\s*lastKernelSyncHash = "";/,
     );
     const effects = main.slice(main.indexOf("kernelReadyEffects = kernelInstanceId;"));
     expect(effects.slice(0, 1500)).toContain("void syncKernelModels(true);");

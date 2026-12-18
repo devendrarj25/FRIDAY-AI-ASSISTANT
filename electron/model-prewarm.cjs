@@ -138,34 +138,53 @@ function createPrewarm({
     return { status: "skipped", reason };
   };
 
-  async function fire(trigger, tag, role) {
+  /** Runs one warm. `settled({ status: "warmed" | "failed" | "skipped", reason? })` tells a caller that waits (the boot stage). */
+  async function fire(trigger, tag, role, settled = () => undefined) {
     pending.delete(trigger);
-    if (halted || !policy().triggers.includes(trigger) || disabled.has(trigger)) return;
-    if (!allowed() || isResident(tag)) return;
+    const end = (outcome) => {
+      try {
+        settled(outcome);
+      } catch {
+        /* a caller's hook never breaks a warm */
+      }
+    };
+    if (halted) return end({ status: "skipped", reason: "halted" });
+    if (!policy().triggers.includes(trigger)) return end({ status: "skipped", reason: "tier" });
+    if (disabled.has(trigger)) return end({ status: "skipped", reason: "disabled" });
+    if (!allowed()) return end({ status: "skipped", reason: "busy" });
+    if (isResident(tag)) return end({ status: "skipped", reason: "resident" });
     const key = `${trigger}:${tag}`;
-    if (now() - (lastWarmAt.get(key) ?? -Infinity) < cfg(trigger).minGapMs) return;
+    if (now() - (lastWarmAt.get(key) ?? -Infinity) < cfg(trigger).minGapMs) {
+      return end({ status: "skipped", reason: "recent" });
+    }
     const controller = new AbortController();
     inFlight = controller;
     lastWarmAt.set(key, now());
+    let outcome = { status: "failed" };
     try {
       const r = await warm({ tag, role, trigger, signal: controller.signal });
-      if (controller.signal.aborted) return;
-      if (r && r.ok !== false) {
+      if (controller.signal.aborted) {
+        outcome = { status: "skipped", reason: "halted" };
+      } else if (r && r.ok !== false) {
         stats[trigger].warms += 1;
         warmed.set(tag, { at: now(), trigger });
+        outcome = { status: "warmed" };
       }
     } catch (error) {
       log(`prewarm: ${trigger} ${tag} failed (${String(error?.message || error)})`);
     } finally {
       if (inFlight === controller) inFlight = null;
     }
+    return end(outcome);
   }
 
   /**
    * A trigger fired. `idleForMs` is how long the chat has been unused (the chat-focus trigger needs a quiet spell first).
-   * Resolves `{ status: "scheduled" | "skipped", reason? }`; nothing throws.
+   * Returns `{ status: "scheduled" | "skipped", reason? }`; nothing throws. A request that was scheduled calls
+   * `onSettled({ status, reason? })` once its warm has ended (warmed, failed or skipped late); a request that was skipped
+   * at once never does (its answer is the return value).
    */
-  function request({ trigger, tag, role = "best", idleForMs = Infinity } = {}) {
+  function request({ trigger, tag, role = "best", idleForMs = Infinity, onSettled } = {}) {
     expire();
     if (!TRIGGERS.includes(trigger) || !tag) return skip(trigger, "unknown");
     if (halted) return skip(trigger, "halted");
@@ -179,7 +198,7 @@ function createPrewarm({
       return skip(trigger, "recent");
     const before = pending.get(trigger);
     if (before) clearTimer(before.timer);
-    const run = () => void fire(trigger, String(tag), role);
+    const run = () => void fire(trigger, String(tag), role, onSettled);
     if (c.debounceMs > 0) {
       const timer = setTimer(run, c.debounceMs);
       timer?.unref?.();

@@ -237,7 +237,9 @@ describe("the early read is wired through the desktop bridge", () => {
       /this\.turnScore = null;\s*\/\/[^\n]*\n\s*this\.provisional\.invalidate\(\);/,
     );
     expect(stt).toMatch(/this\.provisional\s*\.seal\(\{/);
-    expect(stt).toMatch(/const adopted = provisional \? await provisional\.take\(\) : null;/);
+    expect(stt).toMatch(
+      /const adopted = provisional && !cloudHears \? await provisional\.take\(\) : null;/,
+    );
     expect(stt).toMatch(/for \(const row of this\.queue\) row\.provisional\?\.cancel\(\);/);
   });
 });

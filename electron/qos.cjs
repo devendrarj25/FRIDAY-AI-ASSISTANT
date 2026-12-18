@@ -9,8 +9,10 @@
  * PowerShell `Add-Type` P/Invoke does it, once, after the window has settled.
  *
  * Rules: Windows only; one call for a batch of process ids; a timeout; every failure is silent (the log gets one
- * line, the app runs as before); a pid is never asked twice; background roles are never touched (they keep the
- * system's own EcoQoS decision, so they stay efficient). `FRIDAY_QOS=0` turns it off, and so do the readiness harnesses.
+ * line, the app runs as before); a pid is never asked twice by one manager (main.cjs keeps ONE manager for the whole run
+ * and asks again after a process went away, Auto mode started listening and the window came back, so a respawned
+ * renderer, graphics or audio process is covered too); background roles are never touched (they keep the system's own
+ * EcoQoS decision, so they stay efficient). `FRIDAY_QOS=0` turns it off, and so do the readiness harnesses.
  *
  * Source (read 2026-12-07, unverified on a Windows PC): Microsoft Learn, "SetProcessInformation" and
  * "PROCESS_POWER_THROTTLING_STATE" (Version 1, ControlMask / StateMask, EXECUTION_SPEED = 0x1).
@@ -29,6 +31,8 @@ const FOREGROUND_ROLES = new Set([
   "chat-engine",
   "tts",
   "voice",
+  // Chromium's audio service (a Utility process): the microphone and the speaker run through it.
+  "audio",
 ]);
 /** Roles that should stay efficient: never touched. */
 const EFFICIENT_ROLES = new Set([

@@ -17,11 +17,19 @@ frame loop, so they are one group that holds one thread. Phases: ``idle``, ``lis
 The plan puts every group on its own thread when the cores allow it. With fewer cores the audio group joins the live
 reader, and on one core everything takes turns on one thread. What is left over goes to the speaker first, then the
 readers, each up to its cap. ``FRIDAY_VOICE_THREADS`` is one number for every role, or ``role=n`` pairs.
+
+The desktop also keeps a small live budget file (``FRIDAY_RUNTIME_BUDGET``): while the PC is stressed (on battery,
+under memory pressure, speed limited) it names a lower thread ceiling, and it says nothing once the PC is calm again.
+It is read when a session is built (never while one runs, which keeps the count it was built with), at most every two
+seconds. A missing, damaged or calm file changes nothing.
 """
 
 from __future__ import annotations
 
+import json
 import os
+import time
+from pathlib import Path
 from typing import Any, NamedTuple
 
 ROLES = ("asr_final", "asr_stream", "tts", "turn", "vad", "wake", "denoise", "punct", "tts_light")
@@ -42,6 +50,8 @@ MAX_THREADS = 32
 ENV = "FRIDAY_VOICE_THREADS"
 CORES_ENV = "FRIDAY_VOICE_CORES"  # the speech stack share of the cores (the one thread rule), set by the desktop
 BURST_ENV = "FRIDAY_VOICE_BURST_CORES"  # what the final reader may use while the language model is idle (same rule)
+BUDGET_ENV = "FRIDAY_RUNTIME_BUDGET"  # the desktop's live budget file: a lower thread ceiling while the PC is stressed
+BUDGET_TTL_SECONDS = 2.0
 
 
 class Group(NamedTuple):
@@ -58,6 +68,34 @@ def _env_cores(name: str) -> int:
         return 0
 
 
+_cap_cache: tuple[float, str, int] | None = None
+
+
+def _read_cap(name: str) -> int:
+    try:
+        data = json.loads(Path(name).read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.get("stressed") is not True:
+            return 0
+        count = int(data.get("threads") or 0)
+    except (OSError, ValueError, TypeError):
+        return 0
+    return count if 1 <= count <= MAX_THREADS else 0
+
+
+def live_cap(now: float | None = None) -> int:
+    """The thread ceiling the desktop names while the PC is stressed, or 0 for none (calm, missing or damaged file)."""
+    global _cap_cache
+    name = os.environ.get(BUDGET_ENV, "").strip()
+    if not name:
+        return 0
+    at = time.monotonic() if now is None else now
+    if _cap_cache and _cap_cache[1] == name and 0 <= at - _cap_cache[0] < BUDGET_TTL_SECONDS:
+        return _cap_cache[2]
+    cap = _read_cap(name)
+    _cap_cache = (at, name, cap)
+    return cap
+
+
 def _available() -> int | None:
     try:
         return len(os.sched_getaffinity(0))  # type: ignore[attr-defined]
@@ -72,7 +110,9 @@ def cpu_count() -> int | None:
     and the interface."""
     found = _available()
     share = _env_cores(CORES_ENV)
-    return min(found, share) if found and share > 0 else found
+    found = min(found, share) if found and share > 0 else found
+    cap = live_cap()
+    return min(found, cap) if found and cap > 0 else found
 
 
 def _cores(cores: int | None, phase: str | None = None) -> int:
@@ -83,6 +123,9 @@ def _cores(cores: int | None, phase: str | None = None) -> int:
         # burst figure of the one thread rule instead of the steady share.
         if phase == "thinking" and burst > _env_cores(CORES_ENV) > 0 and found:
             found = min(_available() or found, burst)
+        cap = live_cap()
+        if cap > 0 and found:
+            found = min(found, cap)
     else:
         found = cores
     return max(1, int(found or 1))

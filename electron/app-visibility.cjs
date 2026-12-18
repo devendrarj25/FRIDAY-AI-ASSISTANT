@@ -25,6 +25,7 @@ function createAppVisibility({ send = () => {}, now = Date.now, log = () => {} }
   let seq = 0;
   let lastState = "hidden";
   let lastAt = now();
+  const listeners = new Set();
 
   const active = () => windowState === "visible" && !suspended && !locked;
   const snapshot = () => ({
@@ -46,6 +47,13 @@ function createAppVisibility({ send = () => {}, now = Date.now, log = () => {} }
       send("app:visibility", payload);
     } catch (error) {
       log(`visibility event not sent: ${error && error.message ? error.message : error}`);
+    }
+    for (const listener of listeners) {
+      try {
+        listener(payload);
+      } catch (error) {
+        log(`visibility listener failed: ${error && error.message ? error.message : error}`);
+      }
     }
     return payload;
   }
@@ -103,7 +111,22 @@ function createAppVisibility({ send = () => {}, now = Date.now, log = () => {} }
     }
   }
 
-  return { setWindow, setPower, attachWindow, attachPower, get: snapshot, isActive: active };
+  /** The main process follows the same event the page does (`fn(payload)` on every change); returns the way to stop. */
+  function onChange(fn) {
+    if (typeof fn !== "function") return () => undefined;
+    listeners.add(fn);
+    return () => void listeners.delete(fn);
+  }
+
+  return {
+    setWindow,
+    setPower,
+    attachWindow,
+    attachPower,
+    onChange,
+    get: snapshot,
+    isActive: active,
+  };
 }
 
 /** How long a burst of window events (focus, blur, show, restore, minimize) is gathered into one call. */

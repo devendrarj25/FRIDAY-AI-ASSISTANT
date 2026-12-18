@@ -12,7 +12,8 @@ export function FridayOrb({
   still = false,
   className,
 }: {
-  size?: number;
+  /** Pixels, or any CSS length (the boot screen sizes the mark from the window height). */
+  size?: number | string;
   live?: boolean;
   /** Full colour but no looping animation. For a small mark that sits under a blurred panel, where a
    *  looping animation repaints the blur behind it every frame. */

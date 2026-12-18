@@ -53,6 +53,8 @@ const SYNC_FS = [
   "rmSync",
   "unlinkSync",
   "mkdirSync",
+  // The flush of a safe write (electron/safe-write.cjs): the slow part of a settings save on a PC with a virus scanner.
+  "fsyncSync",
 ];
 
 /** One plain word or flag (`--version`, `list`): anything that could carry a path, a secret or a URL is dropped. */

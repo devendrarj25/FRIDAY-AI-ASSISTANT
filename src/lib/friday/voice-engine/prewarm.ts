@@ -47,6 +47,11 @@ export type PrewarmIO = {
   after: (ms: number, fire: () => void) => () => void;
   /** Load the speech worker and decode one second of silence (a provisional pass: not counted, not recorded). */
   warmListening: () => Promise<PrewarmResult>;
+  /**
+   * Resolves when the speech worker is no longer loading its model (or after a bound): the voice engines warm after it,
+   * in sequence, so two cold loads never compete for one small card or one disk. Optional; never rejects.
+   */
+  listeningSettled?: () => Promise<void>;
   /** Open the kernel connection. Makes no model call. */
   warmBrain: () => Promise<PrewarmResult>;
   /** Load the local voice and make `text` once; the samples are discarded. */
@@ -218,9 +223,23 @@ export class Prewarm {
         push({ step, state: "skipped", ms: 0, attempts: 0, reason: skip });
         continue;
       }
+      if (step === "tts" || step === "acks") await this.afterListening();
+      if (this.cancelled) {
+        push({ step, state: "cancelled", ms: 0, attempts: 0, reason: "stopped before it ran" });
+        continue;
+      }
       push(await this.attempt(step));
     }
     return finish();
+  }
+
+  /** The voice warms after the speech engine has finished loading, never beside it. A failure here is not a failure of the step. */
+  private async afterListening(): Promise<void> {
+    try {
+      await this.io.listeningSettled?.();
+    } catch {
+      /* the voice warms anyway */
+    }
   }
 
   private call(step: PrewarmStep): Promise<PrewarmResult> {

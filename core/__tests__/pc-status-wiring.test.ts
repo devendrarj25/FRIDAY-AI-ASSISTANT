@@ -105,7 +105,7 @@ describe("main process: leases at the heavy load sites", () => {
       /warm: \(\{ tag \}\) => \{[\s\S]{0,200}loadLeases\s*\.runLoad\("prefetch", \(\) => modelsApi\.ollamaWarm\(tag\)\)/,
     );
     expect(main).toMatch(
-      /void localChatTag\(\)\s*\.then\(\(tag\) => \{\s*if \(tag\) modelPrewarm\.request\(\{ trigger: "voice-mode"[\s\S]{0,120}\.catch\(\(\) => \{/,
+      /void stt\s*\.afterEarWarm\(\(\) => localChatTag\(\)\)\s*\.then\(\(tag\) => \{\s*if \(tag\) modelPrewarm\.request\(\{ trigger: "voice-mode"[\s\S]{0,120}\.catch\(\(\) => \{/,
     );
     // The prefetch slot is the only fire-and-forget warm; the one other call is the lease's own load, which
     // uses the shared plan keep_alive, never a hard-coded duration.

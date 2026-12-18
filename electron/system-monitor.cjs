@@ -20,6 +20,9 @@ let sampleMs = SAMPLE_MS;
 const GPU_MS = 5000;
 const DISK_MS = 60000;
 const NET_MS = 4000;
+// The pause between two network counter reads (a cold PowerShell on Windows). main.cjs hands over a reader that follows
+// the page's visual tier (electron/perf-profile.cjs `cadenceFor`): a lower tier reads less often, the full tier as before.
+let netMsReader = () => NET_MS;
 // Windows PowerShell 5.1 has to cold-start and auto-load the NetAdapter /
 // CIM modules on first use. On an AV-scanned machine that regularly exceeds
 // six seconds, which is why the old budget timed out on every single sample.
@@ -240,7 +243,7 @@ async function readCounters() {
 
 async function netSample() {
   const now = Date.now();
-  if (netCache.at && now - netCache.at < NET_MS) return netCache.value;
+  if (netCache.at && now - netCache.at < netMsReader()) return netCache.value;
   if (!netInFlight) {
     netInFlight = readCounters()
       .then(({ counters, reason }) => {
@@ -407,6 +410,9 @@ let subscribers = 0;
 let latest = null;
 let publish = null;
 let ticking = false;
+// False while the window is hidden, minimized or in the tray, or the PC sleeps or is locked: the interval is stopped, so
+// no PowerShell, no nvidia-smi and no IPC runs for a chip nobody sees. Explicit `snapshot()` reads still sample.
+let active = true;
 
 async function tick() {
   if (ticking) return;
@@ -426,41 +432,68 @@ function init(send) {
   publish = (value) => send("system:metrics", value);
 }
 
+/** The one interval: runs only while someone listens and the window is on screen. */
+function arm() {
+  if (timer) clearInterval(timer);
+  timer = null;
+  if (subscribers === 0 || !active) return;
+  timer = setInterval(() => void tick(), sampleMs);
+  timer.unref?.();
+}
+
 /** A renderer wants live samples. Reference-counted: one interval, app-wide. */
 function subscribe() {
   subscribers += 1;
-  if (!timer) {
+  if (!timer && active) {
     void tick();
-    timer = setInterval(() => void tick(), sampleMs);
-    timer.unref?.();
+    arm();
   }
   return latest;
+}
+
+/**
+ * The window went on or off screen (electron/app-visibility.cjs `active`). Off stops the interval and the probes behind
+ * it; on takes one reading at once and starts the interval again, so the chip is fresh the instant the window shows.
+ */
+function setActive(next) {
+  const on = next !== false;
+  if (on === active) return active;
+  active = on;
+  if (!active) arm();
+  else if (subscribers > 0) {
+    void tick();
+    arm();
+  }
+  return active;
+}
+
+/** main.cjs hands over the network counter pause (ms) for the page's current tier; anything but a function resets it. */
+function setNetCadence(reader) {
+  netMsReader =
+    typeof reader === "function"
+      ? () => {
+          const ms = Number(reader());
+          return Number.isFinite(ms) && ms >= NET_MS ? Math.min(ms, 60_000) : NET_MS;
+        }
+      : () => NET_MS;
 }
 
 /** Settings → Performance sample interval. Clamped 1–30s. */
 function setSampleMs(ms) {
   const next = Math.min(30_000, Math.max(1_000, Math.round(Number(ms) || SAMPLE_MS)));
   sampleMs = next;
-  if (timer) {
-    clearInterval(timer);
-    timer = setInterval(() => void tick(), sampleMs);
-    timer.unref?.();
-  }
+  if (timer) arm();
   return sampleMs;
 }
 
 function unsubscribe() {
   subscribers = Math.max(0, subscribers - 1);
-  if (subscribers === 0 && timer) {
-    clearInterval(timer);
-    timer = null;
-  }
+  if (subscribers === 0) arm();
 }
 
 function stop() {
   subscribers = 0;
-  if (timer) clearInterval(timer);
-  timer = null;
+  arm();
 }
 
 /** Last measured sample, or a fresh one when nothing is subscribed yet. */
@@ -481,6 +514,9 @@ module.exports = {
   unsubscribe,
   init,
   stop,
+  setActive,
+  setNetCadence,
+  netCadenceMs: () => netMsReader(),
   lanAddresses,
   SAMPLE_MS,
   setSampleMs,

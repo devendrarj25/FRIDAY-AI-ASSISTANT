@@ -288,9 +288,26 @@ async function chainStatus({
   };
 }
 
+/** What Voice Diagnostics shows of the running speaker: its state, whether it is warm, and the last slow or failed request. */
+function speakerSummary() {
+  const health = speakerHealth();
+  return {
+    state: String(health.state || "cold"),
+    warm: health.warm === true,
+    ...(health.lastSlow ? { lastSlowMs: Math.round(Number(health.lastSlow.elapsedMs) || 0) } : {}),
+    ...(health.lastFailure ? { lastFailure: String(health.lastFailure.code || "unknown") } : {}),
+  };
+}
+
+/** The status with the live speaker health inside `fridayVoice` (read each time: the cached part is a minute old). */
+function withSpeaker(value) {
+  return { ...value, fridayVoice: { ...(value.fridayVoice || {}), speaker: speakerSummary() } };
+}
+
 /** Is edge-tts importable right now? Cached briefly — this spawns a process. */
 async function status(force = false) {
-  if (cachedStatus && !force && Date.now() - cachedStatus.at < 60000) return cachedStatus.value;
+  if (cachedStatus && !force && Date.now() - cachedStatus.at < 60000)
+    return withSpeaker(cachedStatus.value);
   const py = await python();
   let value;
   const fridayVoice = await fridayVoiceStatus(py);
@@ -330,7 +347,7 @@ async function status(force = false) {
         };
   }
   cachedStatus = { at: Date.now(), value };
-  return value;
+  return withSpeaker(value);
 }
 
 /** Install edge-tts with the same pip path every other Python dependency uses. */
@@ -439,6 +456,12 @@ const SPEAK_WARM_MS_PER_CAP = 15000;
 const SPEAK_WARM_MIN_MS = 8000;
 /** A cold or still loading speaker gets this much extra for its model load. */
 const SPEAK_COLD_EXTRA_MS = 60000;
+/**
+ * The first warm-up of a speaker loads its model (an antivirus scan, a cold disk): slow is not dead. A miss at the soft
+ * limit is only noted (the health view shows it); the hard limit, which kills the speaker, is the generous one.
+ */
+const SPEAK_FIRST_WARM_MS = 150000;
+const SPEAK_FIRST_WARM_SOFT_MS = 20000;
 /** A cancel never waits behind a clause; if even it is not answered the speaker is hung. */
 const CANCEL_DEADLINE_MS = 10000;
 
@@ -465,7 +488,16 @@ function speakDeadlineMs(chars, warm) {
 async function speakerInit(send, { generation }) {
   if (!warmOnStart) return;
   warmOnStart = false;
-  const answered = await send({ op: "warm-up", style: "" }, { hardMs: SPEAK_COLD_EXTRA_MS });
+  const answered = await send(
+    { op: "warm-up", style: "" },
+    {
+      hardMs: SPEAK_FIRST_WARM_MS,
+      softMs: SPEAK_FIRST_WARM_SOFT_MS,
+      onSlow: (info) => {
+        lastSlow = { op: info.op, elapsedMs: info.elapsedMs };
+      },
+    },
+  );
   if (answered?.ok === true) {
     warmedOnce = true;
     warmGeneration = generation;
@@ -1198,6 +1230,18 @@ function readVoicePrefs() {
   return JSON.parse(raw)?.voice || {};
 }
 
+/**
+ * The online voice (edge-tts, an unofficial free endpoint) is a convenience, never a dependency: a failed or timed-out
+ * run closes it for 60 s, doubling to 10 min, so an offline or blocked endpoint costs one clause of waiting, not
+ * every clause, and the reply falls to this PC's voice at once. A cached clip needs no network and ignores it.
+ */
+const edgeHealth = require("./stt-cloud-ear.cjs").createLaneHealth();
+/** One online clause: a short sentence takes seconds; a longer wait is a dead endpoint. */
+const EDGE_RUN_MS = 20_000;
+/** Until one online run has succeeded, a run may start Python and load edge_tts cold (a disk and antivirus scan on Windows). */
+const EDGE_FIRST_RUN_MS = 45_000;
+let edgeStarted = false;
+
 /** The online voice's rate: 0.5 to 2.0 times the voice's own pace, as the percent edge-tts takes. */
 const edgeRate = (rate) => pct(Math.min(2, Math.max(0.5, Number(rate) || 1)));
 
@@ -1250,6 +1294,15 @@ async function speakCloud(
   const file = path.join(dirOf(), `${key}.mp3`);
 
   if (!fs.existsSync(file)) {
+    const resting = edgeHealth.cooling("edge");
+    if (resting > 0)
+      return {
+        ok: false,
+        engine: "edge-tts",
+        cloud: true,
+        cooling: true,
+        reason: `the online voice is resting for ${resting} s after a failure`,
+      };
     const py = await pythonOf();
     if (!py)
       return { ok: false, reason: "Python 3.12+ was not found.", engine: "edge-tts", cloud: true };
@@ -1268,8 +1321,10 @@ async function speakCloud(
       "--write-media",
       file,
     ];
-    const result = await runner(py[0], args, 90000);
+    const cap = edgeStarted ? EDGE_RUN_MS : EDGE_FIRST_RUN_MS;
+    const result = await runner(py[0], args, cap);
     if (!result.ok || !fs.existsSync(file) || fs.statSync(file).size === 0) {
+      edgeHealth.failure("edge", "the online voice failed");
       try {
         fs.rmSync(file, { force: true });
       } catch {
@@ -1282,6 +1337,8 @@ async function speakCloud(
         reason: scrubPaths(result.stderr || "edge-tts produced no audio").slice(-400),
       };
     }
+    edgeStarted = true;
+    edgeHealth.success("edge");
     trimTtsCache(file);
   }
   return {
@@ -1438,6 +1495,8 @@ async function speak(
   const wantsCloud = /Neural$/i.test(voiceId);
   const sensitive = classify(spoken).level === "sensitive";
   let stayedLocal = "";
+  // Why the online voice did not speak (a failure or a rest, not a refusal by a mode): shown with the voice that did.
+  let onlineNote = "";
   if (wantsCloud && !sensitive) {
     const online = await cloud({
       text: spoken,
@@ -1450,7 +1509,13 @@ async function speak(
     });
     if (online.ok) return online;
     if (online.refused) stayedLocal = online.stayedLocal || "";
+    else
+      onlineNote = `The online voice did not speak (${String(online.reason || "no audio").slice(0, 80)}); this PC's voice did.`;
   }
+  const withNote = (reply) => {
+    const out = stayedLocal ? { ...reply, stayedLocal } : reply;
+    return onlineNote ? { ...out, note: [reply.note, onlineNote].filter(Boolean).join(" ") } : out;
+  };
   // FRIDAY Voice multiplies its recipe's own speed, so the pace it is asked for can differ from the online voice's.
   const localPace = Number(localRate) > 0 ? Number(localRate) : rate;
   const localReply = await local({
@@ -1461,9 +1526,9 @@ async function speak(
     pitchSt,
     identityVersion,
   });
-  if (localReply.ok) return stayedLocal ? { ...localReply, stayedLocal } : localReply;
+  if (localReply.ok) return withNote(localReply);
   const systemReply = await system(spoken, { rate, volume, pitchSt });
-  if (systemReply.ok) return stayedLocal ? { ...systemReply, stayedLocal } : systemReply;
+  if (systemReply.ok) return withNote(systemReply);
   return {
     ok: false,
     engine: wantsCloud && !sensitive && !stayedLocal ? "edge-tts" : "local",
@@ -1488,6 +1553,7 @@ module.exports = {
   voices,
   speak,
   speakCloud,
+  edgeHealth,
   speakSystem,
   edgeRefusal,
   readVoicePrefs,

@@ -78,6 +78,10 @@ const NO_BRIDGE: PrewarmResult = {
 /** One second of silence at 16 kHz, as a WAV file. */
 const silence = (): Uint8Array => encodeWav(new Float32Array(16_000));
 
+/** The voice warms after the speech engine; it waits for a load in flight at most this long (a cold start can be slow). */
+const LISTENING_SETTLE_MS = 120_000;
+const LISTENING_SETTLE_POLL_MS = 2_000;
+
 let engineWarmed = false;
 let engineWarmTries = 0;
 /** A warm-up that failed is asked again by the next prewarm, this many times in all per app run. */
@@ -180,6 +184,16 @@ export function createPrewarmIO(alive: () => boolean = () => true): PrewarmIO {
           : {}),
       });
       return out?.ok ? { ok: true } : { ok: false, reason: String(out?.error || "decode failed") };
+    },
+    listeningSettled: async () => {
+      if (!bridge()) return;
+      const until = Date.now() + LISTENING_SETTLE_MS;
+      // The light status (no warm) only reads: it starts nothing. Loading ends when the worker is ready or has failed.
+      while (alive() && Date.now() < until) {
+        const state = await sttStatus(true, true, false);
+        if (state.ready || !state.loading) return;
+        await new Promise((resolve) => setTimeout(resolve, LISTENING_SETTLE_POLL_MS));
+      }
     },
     warmBrain: async () => {
       if (!bridge()) return NO_BRIDGE;

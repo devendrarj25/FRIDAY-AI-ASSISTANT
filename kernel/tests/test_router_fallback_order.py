@@ -114,6 +114,18 @@ def test_desktop_order_is_primary_and_only_the_tail_is_ranked():
     assert attempted == ["lmstudio:b", "ollama:a", "groq:c", "gemini:d"]
 
 
+def test_a_failed_cloud_brain_on_a_voice_turn_falls_to_this_pc_and_a_paid_cloud_model_stays_blocked():
+    router = build(
+        ("groq:c", "groq", "https://api.groq.com", "cloud", "free", {"avg_ms": 50}),
+        ("openai:paid", "openai", "https://api.openai.com/v1", "cloud", "paid", {"avg_ms": 1, "quality": 1.0}),
+        ("ollama:a", "ollama", OLLAMA, "local", "free", {"avg_ms": 400}),
+    )
+    attempted, events = drive(router, {"groq:c": RuntimeError("HTTP 401")}, model_ids=["groq:c"], surface="voice")
+    assert attempted == ["groq:c", "ollama:a"]
+    assert any(e.get("delta") == "ok" for e in events)
+    assert not any("error" in e for e in events)
+
+
 def test_private_never_reaches_cloud_even_when_cloud_ranks_best():
     router = build(
         ("ollama:a", "ollama", OLLAMA, "local", "free", {"avg_ms": 900}),
