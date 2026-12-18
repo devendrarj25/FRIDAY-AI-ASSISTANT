@@ -81,8 +81,12 @@ const ON_DEMAND = [
  * Moving it behind import() is a start-up task recorded in FRIDAY_STATE.md.
  * Raised to 7220 KB (measured 7210) for the voice pipeline wiring of 2026-12-18: the managed microphone layer, the one
  * voice inventory and the voice flow fixes (about 10 KB) are read by the same voice state. Same start-up task.
+ * Raised to 7240 KB (measured 7228) for the Models selection layer of 2026-12-18: the jobs registry that the catalog's
+ * task list now derives from, the Manual fallback policy in the registry and the contract, and the transfer
+ * pause/resume/cancel methods of the models engine (about 18 KB). The selection-mode resolver (about 40 KB) is loaded
+ * on first use through import() and stays out of the first bundle.
  */
-const HOME_SOURCE_BUDGET_KB = 7220;
+const HOME_SOURCE_BUDGET_KB = 7240;
 
 describe("the home route's static imports", () => {
   const files = homeGraph();

@@ -57,7 +57,16 @@ export type CollaborationDecision = {
  */
 export function considerCollaboration(
   prompt: string,
-  options: { confidence?: Confidence; enabled?: boolean } = {},
+  options: {
+    confidence?: Confidence;
+    enabled?: boolean;
+    /**
+     * The owner chose Multi mode with a role strategy (critic, verifier, judge, pipeline) and picked the models. That
+     * is his own request for the models to work together, so it runs as separate steps on every typed turn; it never
+     * overrides the switch in Settings > AI that turns multi-model collaboration off.
+     */
+    forced?: { count: number; reason: string };
+  } = {},
 ): CollaborationDecision {
   turnMark("multi-model", "consider");
   const text = (prompt ?? "").trim();
@@ -75,6 +84,17 @@ export function considerCollaboration(
 
   if (options.enabled === false) return no("multi-model collaboration is switched off in settings");
   if (!text) return no("nothing to work on");
+
+  if (options.forced) {
+    turnDone("multi-model", "consider", "owner");
+    return {
+      warranted: true,
+      initiator: "owner",
+      count: Math.max(2, Math.min(3, Math.floor(options.forced.count) || 2)),
+      reason: options.forced.reason,
+      confidence,
+    };
+  }
 
   if (ownerAskedForSecondOpinion(text)) {
     turnDone("multi-model", "consider", "owner");

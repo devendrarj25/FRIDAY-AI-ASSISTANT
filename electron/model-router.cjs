@@ -52,6 +52,24 @@ function usesOwnerPool(mode, preferred = []) {
 }
 
 /**
+ * What a Manual pin may fall back to when the pinned model cannot answer. The pin always comes first and both
+ * firewalls apply to every model after it.
+ *   fail-closed       the pinned model only; when it cannot answer, FRIDAY says so.
+ *   local-fallback    the pin, then a ready model on this PC (never the cloud). This is the app default.
+ *   fallback-allowed  the pin, then whatever the Auto order would choose under the same cost policy.
+ * A router call that names no policy is fail-closed (a pure function never widens by itself): the app passes the
+ * stored policy from electron/main.cjs.
+ */
+const MANUAL_FALLBACKS = ["fail-closed", "local-fallback", "fallback-allowed"];
+const DEFAULT_MANUAL_FALLBACK = "local-fallback";
+function normaliseManualFallback(value, fallback = DEFAULT_MANUAL_FALLBACK) {
+  const s = String(value || "")
+    .toLowerCase()
+    .trim();
+  return MANUAL_FALLBACKS.includes(s) ? s : fallback;
+}
+
+/**
  * Owner-facing cost modes. They are the vocabulary of the settings UI; the
  * router itself only ever enforces the hard policies above, so every cost
  * mode maps onto exactly one of them. Paid modes still pass through the
@@ -1851,17 +1869,29 @@ function prepareRoute(models, options = {}) {
   const neededCap = TASK_CAPABILITY[task] || null;
 
   const exclusive = options.exclusive ?? usesOwnerPool(mode, preferred);
-  const pool =
-    exclusive && preferred.length
-      ? described.filter((m) => preferred.some((id) => matchPreferred([m], id)))
+  const manualFallback =
+    mode === "manual" && preferred.length
+      ? normaliseManualFallback(options.manualFallback ?? contract?.manualFallback, "fail-closed")
+      : "fail-closed";
+  // A Manual pin that may fall back keeps the pin first and widens only what comes after it.
+  const widenManual = exclusive && mode === "manual" && manualFallback !== "fail-closed";
+  const isPick = (m) => preferred.some((id) => matchPreferred([m], id));
+  const pool = widenManual
+    ? described.filter(
+        (m) => isPick(m) || manualFallback === "fallback-allowed" || m.type === "local",
+      )
+    : exclusive && preferred.length
+      ? described.filter(isPick)
       : described;
 
   /**
    * Free cloud models are in Auto. Paid and unknown-cost models enter only
    * when paid access is on (allow-paid / paid-only), or the owner chose
    * Cloud only / an exclusive pool. The billing firewall still gates spend.
+   * A widened Manual fallback is not an owner pick: it follows the Auto rules.
    */
-  const cloudChosenByMode = mode === "cloud-only" || isExclusiveMode(mode) || usage === "paid-only";
+  const cloudChosenByMode =
+    mode === "cloud-only" || (isExclusiveMode(mode) && !widenManual) || usage === "paid-only";
   const cloudOptIn = (m) =>
     m.type === "local" ||
     m.access === "free" ||
@@ -1952,6 +1982,7 @@ function prepareRoute(models, options = {}) {
     requirements,
     privateRoute,
     offline,
+    manualFallback,
   };
 }
 
@@ -2005,6 +2036,14 @@ function explainPlan(route) {
     (ids.length >= 2 && route.mode === "multi" && strategy !== "fallback")
   ) {
     return `parallel: run ${ids.join(", ")} together under ${route.mode}.`;
+  }
+  if (route.mode === "manual" && route.manualFallback && route.manualFallback !== "fail-closed") {
+    return ids.length > 1
+      ? `manual: ${ids[0]} first, then ${ids.slice(1).join(", then ")} (${route.manualFallback}).`
+      : `manual: ${ids[0]} (${route.manualFallback}; nothing else is eligible to back it up).`;
+  }
+  if (route.mode === "manual") {
+    return `manual: only ${ids[0]}; if it cannot answer, FRIDAY says so (fail-closed).`;
   }
   if (ids.length > 1) {
     return `primary-fallback: try ${ids.join(", then ")} under ${route.mode}.`;
@@ -2846,6 +2885,7 @@ function planRoute(models, options = {}) {
       privacy: route.privateRoute ? "private" : route.requirements.privacy || "standard",
       offline: route.offline,
       task: route.task,
+      manualFallback: route.mode === "manual" ? route.manualFallback : null,
     },
     budgets: {
       maxCalls: Math.max(steps.length, candidates.length, 1),
@@ -3309,15 +3349,21 @@ function decideLane(models, options = {}) {
       paidOpen,
     };
   }
-  const handoff = localCapableLoaded(models)
+  // Hybrid is local first by its own definition: cloud answers only when no local model can, and both firewalls
+  // still decide whether it may. Auto looks at what is actually loaded.
+  const hybrid = mode === "hybrid";
+  const localFirst = hybrid || localCapableLoaded(models);
+  const handoff = localFirst
     ? ["local", "cloud-free", ...(paidOpen ? ["cloud-paid"] : [])]
     : ["cloud-free", "local", ...(paidOpen ? ["cloud-paid"] : [])];
   return {
     lane: handoff[0],
     handoff,
-    reason: localCapableLoaded(models)
-      ? "a capable local model is available, so the local lane is first"
-      : "no capable local model is loaded, so verified free cloud is first",
+    reason: hybrid
+      ? "hybrid is local first; cloud answers only when no model on this PC can"
+      : localFirst
+        ? "a capable local model is available, so the local lane is first"
+        : "no capable local model is loaded, so verified free cloud is first",
     paidOpen,
   };
 }
@@ -4346,6 +4392,9 @@ module.exports = {
   selectParallel,
   isExclusiveMode,
   usesOwnerPool,
+  MANUAL_FALLBACKS,
+  DEFAULT_MANUAL_FALLBACK,
+  normaliseManualFallback,
   EXCLUSIVE_MODES,
   explainFailure,
   explainUnavailable,

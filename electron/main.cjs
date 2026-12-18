@@ -3940,6 +3940,7 @@ async function resolveChatModels(
     selectedProviderIds,
     qualityTarget: extraOptions.qualityTarget || modelQualityTarget(),
     strategy: extraOptions.strategy || modelRouteStrategy(),
+    manualFallback: extraOptions.manualFallback || modelManualFallback(),
     now: Date.now(),
     // Measured facts only: a local model that does not fit this PC is demoted, never hidden.
     hardware: routingHardwareFacts(),
@@ -4055,6 +4056,19 @@ function setModelRouteStrategy(value) {
   writeSettings({ ...readSettings(), modelRouteStrategy: strategy });
   log(`model route strategy set to ${strategy}`);
   return { strategy };
+}
+
+/** What a Manual pin may fall back to (fail-closed, a model on this PC, or any allowed model). Default: this PC. */
+function modelManualFallback() {
+  return modelRouter.normaliseManualFallback(readSettings().modelManualFallback);
+}
+
+function setModelManualFallback(value) {
+  const manualFallback = modelRouter.normaliseManualFallback(value);
+  writeSettings({ ...readSettings(), modelManualFallback: manualFallback });
+  routableCache = { ...routableCache, at: 0 };
+  log(`model manual fallback set to ${manualFallback}`);
+  return { manualFallback };
 }
 
 function setModelRouteMode(value) {
@@ -9382,6 +9396,7 @@ ipcMain.handle("models:policy", () => ({ policy: modelUsagePolicy() }));
 ipcMain.handle("models:route-mode", () => ({ mode: modelRouteMode() }));
 ipcMain.handle("models:quality-target", () => ({ qualityTarget: modelQualityTarget() }));
 ipcMain.handle("models:route-strategy", () => ({ strategy: modelRouteStrategy() }));
+ipcMain.handle("models:manual-fallback", () => ({ manualFallback: modelManualFallback() }));
 ipcMain.handle("models:selection", () => ({ ids: modelSelection() }));
 ipcMain.handle("models:allowlist", () => modelAllowlist());
 ipcMain.handle("models:budget", () => modelBudget());
@@ -9390,6 +9405,7 @@ ipcMain.handle("system:network", (_e, force) => checkNetwork(Boolean(force)));
 ipcMain.handle("models:set-route-mode", (_e, mode) => setModelRouteMode(mode));
 ipcMain.handle("models:set-quality-target", (_e, value) => setModelQualityTarget(value));
 ipcMain.handle("models:set-route-strategy", (_e, value) => setModelRouteStrategy(value));
+ipcMain.handle("models:set-manual-fallback", (_e, value) => setModelManualFallback(value));
 ipcMain.handle("models:set-selection", (_e, ids) => setModelSelection(ids));
 // The owner's per-model "keep loaded" choice (pins the model, never a default) and the chat box asking for a warm-up.
 ipcMain.handle("models:keep-loaded", () => ({ ids: ownerKeepLoaded() }));

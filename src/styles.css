@@ -2174,6 +2174,12 @@ html[data-ui-style="glass"] .friday-chip {
   padding-inline: 0.55rem;
 }
 
+/* Model chips (place, cost, fit, state, capability words) read in sentence case in Glass, as the mockups draw them. */
+html[data-ui-style="glass"] .model-chip .friday-chip {
+  text-transform: none;
+  letter-spacing: normal;
+}
+
 /* Themed thin scrollbar, rounded. */
 html[data-ui-style="glass"] *::-webkit-scrollbar-track,
 html[data-ui-style="glass"] *::-webkit-scrollbar-corner {

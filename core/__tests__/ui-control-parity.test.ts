@@ -63,6 +63,20 @@ export const RENAMES: Record<string, string> = {
   // (Settings > Performance and Appearance); the owner asked for it.
   "GPU-accelerated rendering": "Graphics acceleration",
   "GPU-accelerated rendering (recommended)": "Graphics acceleration",
+  // The Models page moved from 3 sections and 9 tabs to five tabs (Chat, Voice, Local, Cloud, Limits) with Daily
+  // panels and Manage accordions (owner's request, upgrade/models-chat-voice-local-cloud). The retired tab labels
+  // below name panels that kept their controls: each points at the panel that took the tab's place.
+  Activity: "Model activity log",
+  Benchmarks: "Benchmarks & comparison",
+  "Import & Connect": "Connect a cloud provider",
+  Providers: "All cloud providers",
+  "Cloud providers": "All cloud providers",
+  // The Cloud allowlist is the shared model row with its own checkbox (it no longer draws a switch per model), the
+  // key field's example follows the plain-ASCII form, and the paid confirmation is the "Confirm paid" button itself.
+  "Cloud models": "Cloud models allowlist",
+  "Confirm paid before this model is used": "Confirm paid models",
+  paid: "Select all paid",
+  "sk-…": "sk-...",
 };
 
 describe("UI control parity", () => {

@@ -104,132 +104,143 @@ export function VoicePacksCardView({
         {!loading && cards.length === 0 ? (
           <EmptyState title="No voice language packs" hint="The catalog has none to offer." />
         ) : null}
-        {!loading
-          ? cards.map((card) => {
-              const { pack, status } = card;
-              const inUse = recognitionLang === pack.recognitionLang;
-              const blocked = offline || (anyRunning && !card.running);
-              return (
-                <article
-                  key={pack.id}
-                  aria-label={pack.label}
-                  className="space-y-2 rounded-surface border border-border/60 bg-muted/20 p-3"
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="min-w-0 flex-1 text-sm font-medium text-foreground">
-                      {pack.label}
-                    </h3>
-                    <StatusPill label={card.badge.label} tone={card.badge.tone} />
-                    {status.damaged.length > 0 ? (
-                      <StatusPill label={`${status.damaged.length} damaged`} tone="warning" />
-                    ) : null}
-                    <span className="text-meta text-muted-foreground">{card.totalLabel}</span>
-                  </div>
-                  <p className="text-xs text-muted-foreground">{pack.description}</p>
-                  <p className="text-meta-sm text-muted-foreground">{languageHint(pack)}</p>
-                  {fit?.[pack.id] ? (
-                    <div data-pack-fit={fit[pack.id]!.state} className="space-y-0.5">
-                      <StatusPill
-                        label={fitTitle(fit[pack.id]!.state)}
-                        tone={
-                          fit[pack.id]!.state === "supported"
-                            ? "accent"
-                            : fit[pack.id]!.state === "limited"
-                              ? "warning"
-                              : "muted"
-                        }
-                      />
-                      {fit[pack.id]!.lines.map((line) => (
-                        <p key={line} className="text-meta-sm text-warning">
-                          {line}
-                        </p>
-                      ))}
+        {!loading ? (
+          <div className="@container">
+            <div className="grid gap-3 @3xl:grid-cols-3">
+              {cards.map((card) => {
+                const { pack, status } = card;
+                const inUse = recognitionLang === pack.recognitionLang;
+                const blocked = offline || (anyRunning && !card.running);
+                return (
+                  <article
+                    key={pack.id}
+                    aria-label={pack.label}
+                    className="min-w-0 space-y-2 rounded-surface border border-border/60 bg-muted/20 p-3"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="min-w-0 flex-1 text-sm font-medium text-foreground">
+                        {pack.label}
+                      </h3>
+                      <StatusPill label={card.badge.label} tone={card.badge.tone} />
+                      {status.damaged.length > 0 ? (
+                        <StatusPill label={`${status.damaged.length} damaged`} tone="warning" />
+                      ) : null}
+                      <span className="text-meta text-muted-foreground">{card.totalLabel}</span>
                     </div>
-                  ) : null}
-                  <div className="flex flex-wrap items-center gap-2">
-                    {card.action !== "none" ? (
-                      <ActionButton
-                        icon={
-                          card.action === "resume"
-                            ? RotateCcw
-                            : card.action === "repair"
-                              ? Wrench
-                              : Download
-                        }
-                        label={
-                          card.action === "resume"
-                            ? "Run again to continue"
-                            : card.action === "repair"
-                              ? "Repair"
-                              : "Install all"
-                        }
-                        labelMode="inline"
-                        title={
-                          offline
-                            ? "Installing needs the desktop app and its kernel"
-                            : anyRunning
-                              ? "Another pack is installing; one at a time"
-                              : "Downloads only what is missing, checks every file against its pin"
-                        }
-                        disabled={blocked}
-                        onClick={() => actions.install(pack.id, card.damaged)}
+                    <p className="text-xs text-muted-foreground">{pack.description}</p>
+                    <p className="text-meta-sm text-muted-foreground">{languageHint(pack)}</p>
+                    {fit?.[pack.id] ? (
+                      <div data-pack-fit={fit[pack.id]!.state} className="space-y-0.5">
+                        <StatusPill
+                          label={fitTitle(fit[pack.id]!.state)}
+                          tone={
+                            fit[pack.id]!.state === "supported"
+                              ? "accent"
+                              : fit[pack.id]!.state === "limited"
+                                ? "warning"
+                                : "muted"
+                          }
+                        />
+                        {fit[pack.id]!.lines.map((line) => (
+                          <p key={line} className="text-meta-sm text-warning">
+                            {line}
+                          </p>
+                        ))}
+                      </div>
+                    ) : null}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {card.action !== "none" ? (
+                        <ActionButton
+                          icon={
+                            card.action === "resume"
+                              ? RotateCcw
+                              : card.action === "repair"
+                                ? Wrench
+                                : Download
+                          }
+                          label={
+                            card.action === "resume"
+                              ? "Run again to continue"
+                              : card.action === "repair"
+                                ? "Repair"
+                                : "Install all"
+                          }
+                          labelMode="inline"
+                          title={
+                            offline
+                              ? "Installing needs the desktop app and its kernel"
+                              : anyRunning
+                                ? "Another pack is installing; one at a time"
+                                : "Downloads only what is missing, checks every file against its pin"
+                          }
+                          disabled={blocked}
+                          onClick={() => actions.install(pack.id, card.damaged)}
+                        />
+                      ) : null}
+                      {card.running ? (
+                        <ActionButton
+                          icon={Square}
+                          label="Stop"
+                          labelMode="inline"
+                          title="Stops after the file that is downloading now; what finished stays installed"
+                          onClick={() => actions.stop(pack.id)}
+                        />
+                      ) : null}
+                      {status.state === "installed" && !inUse ? (
+                        <ActionButton
+                          icon={Languages}
+                          label="Use this language"
+                          labelMode="inline"
+                          title="Sets Settings > Voice > Recognition language to this pack's language"
+                          onClick={() => actions.useLanguage(pack.id)}
+                        />
+                      ) : null}
+                      {status.state === "installed" && inUse ? (
+                        <StatusPill label="In use" tone="accent" />
+                      ) : null}
+                    </div>
+                    {card.progress ? (
+                      <MetricBar
+                        label={`Downloading: ${card.progress.label}`}
+                        value={card.progress.percent}
+                        detail={`${card.progress.done} of ${card.progress.total} models ready`}
                       />
                     ) : null}
-                    {card.running ? (
-                      <ActionButton
-                        icon={Square}
-                        label="Stop"
-                        labelMode="inline"
-                        title="Stops after the file that is downloading now; what finished stays installed"
-                        onClick={() => actions.stop(pack.id)}
-                      />
+                    {card.failure ? (
+                      <p role="alert" className="text-xs text-destructive">
+                        Stopped at {card.failure.id}: {card.failure.error}. What finished stays
+                        installed; run it again to continue.
+                      </p>
                     ) : null}
-                    {status.state === "installed" && !inUse ? (
-                      <ActionButton
-                        icon={Languages}
-                        label="Use this language"
-                        labelMode="inline"
-                        title="Sets Settings > Voice > Recognition language to this pack's language"
-                        onClick={() => actions.useLanguage(pack.id)}
-                      />
+                    {card.stopped ? (
+                      <p role="status" className="text-xs text-muted-foreground">
+                        Stopped. What finished stays installed; run it again to continue.
+                      </p>
                     ) : null}
-                    {status.state === "installed" && inUse ? (
-                      <StatusPill label="In use" tone="accent" />
-                    ) : null}
-                  </div>
-                  {card.progress ? (
-                    <MetricBar
-                      label={`Downloading: ${card.progress.label}`}
-                      value={card.progress.percent}
-                      detail={`${card.progress.done} of ${card.progress.total} models ready`}
-                    />
-                  ) : null}
-                  {card.failure ? (
-                    <p role="alert" className="text-xs text-destructive">
-                      Stopped at {card.failure.id}: {card.failure.error}. What finished stays
-                      installed; run it again to continue.
-                    </p>
-                  ) : null}
-                  {card.stopped ? (
-                    <p role="status" className="text-xs text-muted-foreground">
-                      Stopped. What finished stays installed; run it again to continue.
-                    </p>
-                  ) : null}
-                  <ul className="space-y-1">
-                    {card.rows.map((row) => (
-                      <li key={row.id} className="flex flex-wrap items-center gap-2 text-xs">
-                        <span className="min-w-0 flex-1 text-foreground" title={row.id}>
-                          {row.role}
-                        </span>
-                        <span className="text-meta-sm text-muted-foreground">{row.sizeLabel}</span>
-                        <StatusPill label={row.stateLabel} tone={row.tone} />
-                      </li>
-                    ))}
-                  </ul>
-                </article>
-              );
-            })
-          : null}
+                    <details className="group">
+                      <summary className="cursor-pointer text-meta text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
+                        Files in this pack ({card.rows.length})
+                      </summary>
+                      <ul className="mt-1.5 space-y-1">
+                        {card.rows.map((row) => (
+                          <li key={row.id} className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="min-w-0 flex-1 text-foreground" title={row.id}>
+                              {row.role}
+                            </span>
+                            <span className="text-meta-sm text-muted-foreground">
+                              {row.sizeLabel}
+                            </span>
+                            <StatusPill label={row.stateLabel} tone={row.tone} />
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  </article>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
         {notice ? (
           <p role="status" className="text-xs text-muted-foreground">
             {notice}

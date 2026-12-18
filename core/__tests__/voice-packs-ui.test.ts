@@ -25,6 +25,7 @@ import {
   sanitizeConfirmLevel,
 } from "../../src/lib/friday/preferences";
 import type { Job, PackRunState } from "../../src/lib/friday/models-engine";
+import { modelsSource } from "./helpers/models-sources";
 
 const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), "utf8");
 
@@ -335,7 +336,7 @@ describe("damaged members from the Doctor pin rows", () => {
 
 describe("wiring", () => {
   it("the Models page mounts the card exactly once and Settings > Voice links it", () => {
-    const models = read("src/routes/models.tsx");
+    const models = modelsSource();
     expect(models.match(/<VoicePacksCard\b/g)?.length).toBe(1);
     expect(models).toContain("@/components/friday/VoicePacksCard");
     const voice = read("src/components/friday/settings/VoiceSettings.tsx");

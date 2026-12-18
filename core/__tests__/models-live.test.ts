@@ -21,6 +21,7 @@ import {
   type ModelsView,
 } from "../../src/lib/friday/models-command";
 import type { ModelLiveRow } from "../../src/lib/friday/desktop";
+import { modelsSource } from "./helpers/models-sources";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -315,7 +316,11 @@ describe("speech and voice routing are the voice stack's real choices", () => {
     const voice = routingTasks.find((t) => t.key === "voice")!;
     expect(speech.only).toEqual(Object.values(STT_SIZE_MODEL));
     expect(voice.only).toEqual([NEURAL_VOICE_MODEL]);
-    expect(read_("src/routes/models.tsx")).toContain("(!task.only || task.only.includes(m.id))");
+    // The one rule that decides which models a job may be given now lives in the Chat tab's pure layer, and the
+    // Task routing select and the quick job chips both read it (a job's own id list narrows the category).
+    const chat = readFileSync(path.join(root, "src/lib/friday/models-chat.ts"), "utf8");
+    expect(chat).toContain("(!job.only || job.only.includes(model.id))");
+    expect(modelsSource()).toContain("jobModelOptions(");
   });
 
   it("assigning a speech model sets the Settings size, and the Settings size sets the assignment", async () => {
@@ -381,7 +386,7 @@ describe("voice stack on the Models page", () => {
     });
     expect(live.find((l) => l.label === "Speaks with")?.value).toBe("supertonic-3");
     expect(live.find((l) => l.label.startsWith("Task routing"))?.status).toBe("Pinned");
-    expect(read_("src/components/friday/ModelsLivePanel.tsx")).toContain("voiceStackLines(");
+    expect(read_("src/components/friday/models/VoiceStackLive.tsx")).toContain("voiceStackLines(");
   });
 });
 

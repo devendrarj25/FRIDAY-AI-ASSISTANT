@@ -2961,8 +2961,27 @@ class BrainStore {
 
     // Rare, deliberate multi-model collaboration: only on a real capability
     // gap that matters, or when the owner asked for a second opinion.
+    // The role table loads on first use: only a Multi turn needs it.
+    const turnMode = options.routeMode ?? registryNow.routeMode;
+    const rolesAsked =
+      turnMode === "multi"
+        ? (await import("./model-modes")).multiRolesRequested({
+            routeMode: turnMode,
+            strategy: registryNow.strategy,
+            picks: modelIds.length ? modelIds : registryNow.selected,
+            surface,
+          })
+        : { requested: false, count: 1 };
     const collaboration = considerCollaboration(text, {
       enabled: this.state.settings.multiModel,
+      ...(rolesAsked.requested
+        ? {
+            forced: {
+              count: rolesAsked.count,
+              reason: `Multi mode with the ${registryNow.strategy} strategy runs your picked models as separate steps`,
+            },
+          }
+        : {}),
     });
     this.noteTurn(
       run,

@@ -10,13 +10,15 @@ import path from "node:path";
 import ts from "typescript";
 import { modelCatalog, providers, UNSUPPORTED_CLOUD } from "../../src/lib/friday/model-catalog";
 import { MODALITY_FILTERS, modalityOf } from "../../src/lib/friday/model-sections";
+import { modelsFiles, modelsSource } from "./helpers/models-sources";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
 const read = (file: string) => readFileSync(path.join(root, file), "utf8");
 const modelsApi = require_(path.join(root, "electron/models.cjs"));
 
-const PAGE_FILES = ["src/routes/models.tsx", "src/components/friday/ModelsLivePanel.tsx"];
+// The route and every block under src/components/friday/models (the live panels are blocks there).
+const PAGE_FILES = [...modelsFiles()];
 
 function walk(file: string, visit: (node: ts.Node, sf: ts.SourceFile) => void) {
   const sf = ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -81,13 +83,13 @@ describe("Models page controls", () => {
     }
     for (const id of dispatch) expect(offered, id).toContain(id);
     for (const id of UNSUPPORTED_CLOUD) expect(dispatch.has(id), id).toBe(false);
-    expect(read("src/routes/models.tsx")).toContain("disabled={unsupported}");
+    expect(modelsSource()).toContain("disabled={unsupported}");
   });
 
   it("a rejected key is not shown as connected", () => {
     const engine = read("src/lib/friday/models-engine.ts");
     expect(engine).toContain('return ps?.apiKey && ps.online ? "Connected" : "Available"');
-    expect(read("src/routes/models.tsx")).toContain("did not connect");
+    expect(modelsSource()).toContain("did not connect");
   });
 });
 

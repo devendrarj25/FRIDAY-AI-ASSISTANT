@@ -37,7 +37,7 @@ The steps, in order. After each one, **You should see** tells you it worked and 
 5. **Open FRIDAY and wait for the engine.** Select **Finish**, or start FRIDAY from the Start menu. Open **FRIDAY Status** in the left menu and wait until the kernel is ready (a few minutes on the very first start is normal).
    - You should see: the left menu, and a ready kernel in **FRIDAY Status**.
    - If not: [section 7](#7-open-friday-the-first-time) and [section 15](#15-quick-fixes).
-6. **Add a model and say hello.** Open **Models**, then **LOCAL AI**, then **Catalog**, pick a model marked **Optimal** or **Supported**, select **Install**, and wait until it says installed. Or connect a free cloud key ([section 9](#9-connect-a-cloud-provider-with-an-api-key)). Then open **Friday (Main Window)**, choose Manual, type `hello` and send.
+6. **Add a model and say hello.** Open **Models**, then **Local**, then **Get models**, pick a model marked **Optimal** or **Supported**, select **Install**, and wait until it says installed. Or connect a free cloud key ([section 9](#9-connect-a-cloud-provider-with-an-api-key)). Then open **Friday (Main Window)**, choose Manual, type `hello` and send.
    - You should see: an answer that streams in.
    - If not: [section 8](#8-install-models-so-friday-can-think-hear-and-speak) and [section 10](#10-check-that-friday-really-works).
 
@@ -245,7 +245,7 @@ Sizes below are the ones this guide has recorded from real runs and from the set
 | Road                              | What is downloaded                                                                                                                                                                               | About how much                                                                                                                                                                                                |
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Path A**, Setup EXE             | The Setup file, then (inside the installer) FRIDAY's Python engine and its packages. Models are added later in the app.                                                                          | The published Setup EXE is about 320 MB (321406580 bytes for the published release; the release page shows the exact size); the engine's size is not recorded here (unverified). Setup needs about 6 GB free. |
-| **Path A**, a chat model          | One chat model from **Models**, **LOCAL AI**, **Catalog**, chosen by your RAM and card                                                                                                           | The Catalog shows each model's size before you press **Install**.                                                                                                                                             |
+| **Path A**, a chat model          | One chat model from **Models**, **Local**, **Get models**, chosen by your RAM and card                                                                                                           | Get models shows each model's size before you press **Install**.                                                                                                                                             |
 | **Path B**, first `npm run setup` | Node libraries, Electron, tools, Python packages, runners (llama.cpp, Ollama), a fast and a best chat model, voice packs and models, the packs for the EXE                                       | About 10 GB downloaded and about 15 GB used on a real first run; keep at least 25 GB free (Doctor warns below that, setup stops below 8 GB). A full plan with every optional part can be larger.              |
 | **Path B**, a repeat run          | Only what is missing or older                                                                                                                                                                    | Usually little: what is on disk is checked, not downloaded again.                                                                                                                                             |
 | **Optional, on demand**           | FRIDAY Core (about 4.6 GB, Models page or Install Manager), the Lite tuning kit (about 150 MB), the Full tuning kit (needs 60 GB free), candidate models (only with `FRIDAY_SETUP_CANDIDATES=1`) | Never fetched by setup, Doctor or the build unless named here.                                                                                                                                                |
@@ -684,10 +684,10 @@ You need **at least one**: a local model, or a cloud key from [section 9](#9-con
 
 - **If you did Path B,** setup already installed Ollama and downloaded the chat model that fits this PC (setup measures the PC first and prints a "this PC" block; the tier follows the PC's total memory and its graphics card: a PC with a 6 GB card gets `qwen3.5:2b` as the fast model and `qwen3.5:4b` as the best one, a 4 GB card gets `qwen3.5:2b-q4_K_M` as the best one, an 8 GB PC without a card gets `qwen3.5:0.8b` as the fast model and `qwen3.5:2b-q4_K_M` as the best one, a PC below the 8 GB floor is stopped before any download and gets none, and a large-memory PC gets larger ones; an already installed model that is as good is kept; the fast model also answers the first words of a spoken turn) into it. Check in **Models → LOCAL AI → Installed**; it should be listed as installed.
 - **Otherwise (Path A),** add one:
-  1. Open **Models** and the **LOCAL AI** section, then **Catalog**.
-  2. The Catalog opens on **Runs on this PC**: FRIDAY measured your RAM, graphics card and free disk space and ranks models best-fit first (Optimal, Supported, Tight, CPU only, Unsupported). Pick one marked Optimal or Supported. A good first choice is `llama3.2-3b`.
+  1. Open **Models** and the **Local** tab, then **Get models** (it is open by default when nothing is installed).
+  2. Get models opens on **Runs on this PC**: FRIDAY measured your RAM, graphics card and free disk space and ranks models best-fit first (Optimal, Supported, Tight, CPU only, Unsupported). Pick one marked Optimal or Supported. A good first choice is `llama3.2-3b`.
   3. Press **Install**. A row with progress, **Pause** and **Cancel** appears. Wait until it says installed. If Ollama is missing, Install Manager (below) installs it first.
-  4. Search a model by name in the search box (Enter or **Search online** also looks in the Hugging Face index) or **Import & Connect** to add your own `.gguf` file.
+  4. Search a model by name in the search box (Enter or **Search online** also looks in the Hugging Face index) or **Add your own model** to add your own `.gguf` file.
 - **Local engines FRIDAY finds by herself** once they are running: Ollama (port 11434), LM Studio (1234, with a model loaded), llama.cpp (8080), vLLM (8000), LocalAI (8081), Jan, KoboldCpp (5001), GPT4All (4891, with its Local API Server turned on). Their models appear when the engine answers.
 
 **Installed is not loaded.** FRIDAY loads a model only when a turn needs it, keeps it while you use it and lets it go after an idle time that depends on your PC (an 8 GB PC without a graphics card keeps one chat model for a short time, a large PC keeps more for longer). The same holds for plugins, tools and MCP servers: they start when their work needs them and stop when idle, and Stop everything ends all of them. On the **Models** page, **Keep loaded** keeps one model in memory and **Release after idle** (Short, Normal, Long) sets how long the others stay; in **Settings**, the routing mode and shape (local only, cloud only, local then cloud, cloud then local, together, best by task) apply to chat and voice alike. These were tested on Linux with fakes; real load times on your Windows PC are unverified.
@@ -742,16 +742,16 @@ Open the provider's website, sign in or sign up, create an API key, and copy it.
 | **OpenRouter**    | https://openrouter.ai/keys             |
 | **Google Gemini** | https://aistudio.google.com/app/apikey |
 
-Other providers (OpenAI, Anthropic, DeepSeek, Mistral, Together, xAI, Cohere, Perplexity, Hugging Face and more) have a card in **Models → CLOUD AI → Providers** that names the official page. Azure OpenAI, Bedrock, Vertex, "OpenAI-compatible" and "Custom" are listed as "no connector yet" and cannot be connected.
+Other providers (OpenAI, Anthropic, DeepSeek, Mistral, Together, xAI, Cohere, Perplexity, Hugging Face and more) have a card in **Models → Cloud → All cloud providers** that names the official page. Azure OpenAI, Bedrock, Vertex, "OpenAI-compatible" and "Custom" are listed as "no connector yet" and cannot be connected.
 
 ### 9.2 Paste the key into FRIDAY
 
-1. Open **Models** and the **CLOUD AI** section, then **Providers**.
-2. Find the provider's card. Open **Connections**, paste the key, and press **Connect**.
+1. Open **Models** and the **Cloud** tab, then **Connect a cloud provider** (it is open by default when none is connected).
+2. Pick the provider in the list, paste the key, and press **Connect**.
 3. FRIDAY checks the key and says what happened: **"connected — N models ready"**, or "did not connect" with the provider's reason (a wrong key, no credit, a network problem).
 4. The key is stored encrypted in Windows (Electron `safeStorage`) for your Windows user only. It is never written to a plain file, and on another PC or another Windows account you enter it again.
 
-**What you should see:** the provider's models appear in the chat model picker and in **Models → CLOUD AI → Catalog**.
+**What you should see:** the provider's models appear in the chat model picker and in **Models → Cloud → Browse cloud catalogue**.
 
 ### 9.3 Free, paid and private: what FRIDAY will and will not do
 

@@ -129,7 +129,16 @@ export function StatTile({
   );
 }
 
-export function StatusPill({ label, tone = "accent" }: { label: string; tone?: Tone }) {
+export function StatusPill({
+  label,
+  tone = "accent",
+  icon: Icon,
+}: {
+  label: string;
+  tone?: Tone;
+  /** An optional leading icon, so a chip never relies on color alone. */
+  icon?: LucideIcon | undefined;
+}) {
   const bg: Record<Tone, string> = {
     primary: "bg-primary/12 text-primary border-primary/30",
     accent: "bg-accent/12 text-accent border-accent/30",
@@ -145,6 +154,7 @@ export function StatusPill({ label, tone = "accent" }: { label: string; tone?: T
         bg[tone],
       )}
     >
+      {Icon ? <Icon className="size-3 shrink-0" aria-hidden="true" /> : null}
       {label}
     </span>
   );
@@ -766,7 +776,14 @@ export function Toolbar({
   );
 }
 
-export type SectionTab = { key: string; label: string; icon?: LucideIcon; count?: number };
+export type SectionTab = {
+  key: string;
+  label: string;
+  icon?: LucideIcon;
+  count?: number;
+  /** A small warning dot after the label, with the reason read out to a screen reader. */
+  dot?: string;
+};
 
 /** Tabs for a page's sections: icon, label and an optional live count. */
 export function SectionTabs({
@@ -774,11 +791,14 @@ export function SectionTabs({
   value,
   onChange,
   label = "Sections",
+  idPrefix,
 }: {
   tabs: SectionTab[];
   value: string;
   onChange: (key: string) => void;
   label?: string;
+  /** With a prefix each tab gets the id `{prefix}-tab-{key}` and points at the one panel `{prefix}-panel`. */
+  idPrefix?: string;
 }) {
   const [shown, pick] = useTransitionValue(value, onChange);
   const { listRef, thumbRef } = useSlidingThumb(shown);
@@ -807,6 +827,9 @@ export function SectionTabs({
             type="button"
             role="tab"
             aria-selected={on}
+            {...(idPrefix
+              ? { id: `${idPrefix}-tab-${t.key}`, "aria-controls": `${idPrefix}-panel` }
+              : {})}
             tabIndex={on ? 0 : -1}
             data-tab-key={t.key}
             onClick={() => pick(t.key)}
@@ -823,6 +846,15 @@ export function SectionTabs({
               <span className="rounded-ctl bg-primary/15 px-1 text-meta-sm text-primary">
                 {t.count}
               </span>
+            ) : null}
+            {t.dot ? (
+              <>
+                <span
+                  aria-hidden="true"
+                  className="size-1.5 rounded-full bg-warning shadow-[0_0_8px_1px_var(--color-warning)]"
+                />
+                <span className="sr-only">{t.dot}</span>
+              </>
             ) : null}
           </button>
         );

@@ -125,6 +125,24 @@ export function shapeForStrategy(
   }
 }
 
+/**
+ * What a Manual pin may fall back to when the pinned model cannot answer. Mirrors MANUAL_FALLBACKS in
+ * electron/model-router.cjs (pinned equal by core/__tests__/routing-contract-parity.test.ts). The pin always comes
+ * first and both firewalls apply to every model after it.
+ */
+export const MANUAL_FALLBACKS = ["fail-closed", "local-fallback", "fallback-allowed"] as const;
+export type ManualFallback = (typeof MANUAL_FALLBACKS)[number];
+export const DEFAULT_MANUAL_FALLBACK: ManualFallback = "local-fallback";
+
+export function normaliseManualFallback(value: unknown): ManualFallback {
+  const s = String(value || "")
+    .toLowerCase()
+    .trim();
+  return (MANUAL_FALLBACKS as readonly string[]).includes(s)
+    ? (s as ManualFallback)
+    : DEFAULT_MANUAL_FALLBACK;
+}
+
 export interface RoutingRequirements {
   streaming?: boolean;
   structuredOutput?: boolean;

@@ -9,6 +9,15 @@
  * models-engine.ts.
  */
 
+import {
+  MODEL_JOBS,
+  NEURAL_VOICE_MODEL,
+  STT_SIZE_MODEL,
+  type ModelJobEffect,
+  type ModelJobGroup,
+  type ModelJobId,
+} from "./model-jobs";
+
 export type ProviderKind = "local" | "cloud";
 
 export type ProviderId =
@@ -3014,42 +3023,17 @@ export const categories: ModelCategory[] = [
 
 /* ----------------------------------------------------------------- routing */
 
-export type RoutingTask =
-  | "brain"
-  | "coding"
-  | "research"
-  | "reasoning"
-  | "vision"
-  | "fast"
-  | "speech"
-  | "voice"
-  | "image"
-  | "embedding"
-  | "rerank";
+/** The job ids of the Models page Task routing. The registry is src/lib/friday/model-jobs.ts. */
+export type RoutingTask = ModelJobId;
 
-/**
- * The speech sizes voice mode can load, by the Models-page id. The speech worker
- * opens these folders (electron/voice-weights.cjs STT_CATALOG says the same);
- * any other Speech to Text row (FRIDAY Listen Gate, FRIDAY Turn, FRIDAY Ear English lite) is a helper or not
- * shipped, and is never offered as "the" speech model.
- */
-export const STT_SIZE_MODEL: Record<string, string> = {
-  tiny: "faster-whisper-tiny",
-  base: "faster-whisper-base",
-  small: "faster-whisper-small",
-  medium: "faster-whisper-medium",
-  "large-v3-turbo": "faster-whisper-large-v3-turbo",
-  "large-v3": "faster-whisper",
-};
+// The speech sizes voice mode can load, and the one neural voice, live with the job that names them.
+export { STT_SIZE_MODEL, NEURAL_VOICE_MODEL };
 
 /** The size a speech model id means, or null when voice mode cannot run it. */
 export function sttSizeOf(modelId: string | null | undefined): string | null {
   if (!modelId) return null;
   return Object.entries(STT_SIZE_MODEL).find(([, id]) => id === modelId)?.[0] ?? null;
 }
-
-/** The only text-to-speech model FRIDAY's own voice stack loads (the neural voice). */
-export const NEURAL_VOICE_MODEL = "supertonic-3";
 
 /* ------------------------------------------------------------ voice language packs */
 
@@ -3641,89 +3625,18 @@ export const routingTasks: {
   hint: string;
   /** When set, only these ids can do the job; the category alone is not enough. */
   only?: string[];
-  /** Who reads the assignment: chat and voice turns, voice mode alone, or nobody yet. */
-  effect: "turns" | "voice" | "none";
-}[] = [
-  {
-    key: "brain",
-    effect: "turns",
-    label: "Brain (default)",
-    accepts: ["Chat", "Reasoning", "Multimodal"],
-    hint: "Primary conversation and orchestration model",
-  },
-  {
-    key: "coding",
-    effect: "turns",
-    label: "Coding",
-    accepts: ["Coding", "Chat"],
-    hint: "Code generation, refactors, reviews",
-  },
-  {
-    key: "research",
-    effect: "turns",
-    label: "Research",
-    accepts: ["Chat", "Multimodal", "Reasoning"],
-    hint: "Long-context reading and synthesis",
-  },
-  {
-    key: "reasoning",
-    effect: "turns",
-    label: "Reasoning",
-    accepts: ["Reasoning", "Chat"],
-    hint: "Step-by-step planning and hard problems",
-  },
-  {
-    key: "vision",
-    effect: "turns",
-    label: "Vision",
-    accepts: ["Vision", "Multimodal"],
-    hint: "Screenshots, documents, image understanding",
-  },
-  {
-    key: "fast",
-    effect: "turns",
-    label: "Fast / cheap",
-    accepts: ["Chat", "Coding"],
-    hint: "Classification, routing, short replies",
-  },
-  {
-    key: "speech",
-    effect: "voice",
-    label: "Speech to text",
-    accepts: ["Speech to Text"],
-    hint: "Microphone and audio file transcription. Unassigned means Auto: voice mode picks the size.",
-    only: Object.values(STT_SIZE_MODEL),
-  },
-  {
-    key: "voice",
-    effect: "voice",
-    label: "Text to speech",
-    accepts: ["Text to Speech"],
-    hint: "FRIDAY's spoken voice. FRIDAY Voice speaks when installed; otherwise Edge or the system voice does.",
-    only: [NEURAL_VOICE_MODEL],
-  },
-  {
-    key: "image",
-    effect: "none",
-    label: "Image generation",
-    accepts: ["Image"],
-    hint: "Diffusion pipelines. Saved as your preference; FRIDAY draws through ComfyUI and does not read this yet.",
-  },
-  {
-    key: "embedding",
-    effect: "none",
-    label: "Embeddings",
-    accepts: ["Embedding"],
-    hint: "Saved as your preference. Memory indexes on its own today; FRIDAY does not read this yet.",
-  },
-  {
-    key: "rerank",
-    effect: "none",
-    label: "Reranking",
-    accepts: ["Reranking"],
-    hint: "Saved as your preference; FRIDAY does not rerank with a model yet.",
-  },
-];
+  /** Who reads the assignment: chat and voice turns, voice mode alone, the memory search, or nobody yet. */
+  effect: ModelJobEffect;
+  group: ModelJobGroup;
+}[] = MODEL_JOBS.map((entry) => ({
+  key: entry.id,
+  label: entry.label,
+  accepts: entry.accepts,
+  hint: entry.hint,
+  ...(entry.only ? { only: entry.only } : {}),
+  effect: entry.effect,
+  group: entry.group,
+}));
 
 /* ------------------------------------------------------- system capability */
 

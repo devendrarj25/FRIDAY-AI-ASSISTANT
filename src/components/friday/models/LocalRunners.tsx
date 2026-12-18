@@ -1,0 +1,251 @@
+import { useEffect, useState } from "react";
+import { EmptyState, HudPanel, LoadingState, StatusPill } from "@/components/friday/ui";
+import { ErrorState } from "@/components/friday/PageStates";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { desktopApi } from "@/lib/friday/desktop";
+import { isJobActive as isInstallJobActive } from "@/lib/friday/installer-engine";
+import { launcherLines, pinAgeLabel, runnerPackage } from "@/lib/friday/model-sections";
+import { engineChips, runnerActionsFor, type RunnerActionId } from "@/lib/friday/models-local";
+import { useInstaller } from "@/lib/friday/use-installer";
+import runnersFile from "../../../../config/local-runners.json";
+import { ComfyPanel } from "./ComfyPanel";
+import { useRunnerFlow } from "./local/use-runner-flow";
+import { refreshRunnerStatus, useRunnerStatus } from "./local/runner-flow-status";
+import { modelsPageClock } from "./use-models-page";
+
+/** Engines and launchers: every official launcher with the buttons that make sense for its state, and what each model serves. */
+export function LocalRunners({ comfy = true }: { comfy?: boolean } = {}) {
+  const { phase, status, error, refresh } = useRunnerStatus();
+  const flow = useRunnerFlow();
+  // A finished install job changes what is installed: read the runner status again.
+  const finishedInstalls = useInstaller().jobs.filter(
+    (job) => !isInstallJobActive(job.phase),
+  ).length;
+  useEffect(() => {
+    if (finishedInstalls > 0) void refreshRunnerStatus();
+  }, [finishedInstalls]);
+  const [clicked, setClicked] = useState<Record<string, boolean>>({});
+  const [releaseNote, setReleaseNote] = useState<Record<string, string>>({});
+  const pinLine = pinAgeLabel(runnersFile.checked, modelsPageClock);
+  const chips = engineChips(runnersFile.runners, status);
+  return (
+    <div className="grid gap-4">
+      <HudPanel title="Runners" hint="official launchers, started and stopped here with your yes">
+        {phase === "loading" && !status ? (
+          <LoadingState label="Reading the engines..." rows={2} />
+        ) : null}
+        {phase === "error" ? (
+          <ErrorState
+            title="The engine status could not be read."
+            error={error}
+            onRetry={() => void refresh()}
+          />
+        ) : null}
+        {phase === "offline" ? (
+          <p className="mb-2 text-meta text-muted-foreground">
+            Preview: engine status is read in the desktop app. The buttons below still show what
+            each one does.
+          </p>
+        ) : null}
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+          {runnersFile.runners.map((runner) => {
+            const lines = launcherLines(runner, clicked[runner.id] === true);
+            const live = status?.runners.find((row) => row.id === runner.id) ?? null;
+            const chip = chips.find((c) => c.id === runner.id);
+            const actions = new Set<RunnerActionId>(
+              runnerActionsFor(live, Boolean(runnerPackage(runner.id))),
+            );
+            const note = flow.notes[runner.id];
+            return (
+              <div key={runner.id} className="hud-tile min-w-0 rounded-surface px-3 py-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="truncate text-sm font-medium" title={runner.name}>
+                    {runner.name}
+                  </p>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {chip && live ? <StatusPill label={chip.label} tone={chip.tone} /> : null}
+                    <Badge variant="outline" className="label-xs">
+                      {runner.catalog === "none" ? "no catalog" : runner.catalog}
+                    </Badge>
+                  </div>
+                </div>
+                <p
+                  className="mt-1 truncate text-meta-sm text-muted-foreground"
+                  title={lines.source}
+                >
+                  {lines.source}
+                </p>
+                <p className="truncate text-note text-muted-foreground" title={runner.catalogNote}>
+                  {runner.catalogNote}
+                </p>
+                {live ? (
+                  <p
+                    className="mt-1 text-note text-foreground/80"
+                    title={live.line}
+                    data-runner-state={live.state}
+                  >
+                    {live.line}
+                  </p>
+                ) : null}
+                <p className="mt-1 text-note text-muted-foreground" title={note || lines.check}>
+                  {note || lines.check}
+                </p>
+                <p
+                  className="mt-1 text-note text-muted-foreground"
+                  title={releaseNote[runner.id] || pinLine}
+                >
+                  {releaseNote[runner.id] || pinLine}
+                </p>
+                <div className="mt-2 flex flex-wrap gap-1">
+                  {actions.has("download") ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      aria-label={`Download ${runner.name}`}
+                      onClick={() =>
+                        flow.note(
+                          runner.id,
+                          `${lines.source} · ${lines.size || "size not pinned"} · ${lines.check}`,
+                        )
+                      }
+                    >
+                      Download
+                    </Button>
+                  ) : null}
+                  {actions.has("check") ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      aria-label={`Check for update: ${runner.name}`}
+                      onClick={() => {
+                        const api = desktopApi();
+                        if (!api?.checkLauncherRelease) {
+                          setReleaseNote((prev) => ({
+                            ...prev,
+                            [runner.id]: `${pinLine} · check for update runs in the desktop app`,
+                          }));
+                          return;
+                        }
+                        void api
+                          .checkLauncherRelease(runner.id)
+                          .then((row) =>
+                            setReleaseNote((prev) => ({
+                              ...prev,
+                              [runner.id]: row?.label || pinLine,
+                            })),
+                          )
+                          .catch(() =>
+                            setReleaseNote((prev) => ({
+                              ...prev,
+                              [runner.id]: `${pinLine} · the check did not connect`,
+                            })),
+                          );
+                      }}
+                    >
+                      Check for update
+                    </Button>
+                  ) : null}
+                  {actions.has("install") ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      aria-label={`Install ${runner.name}`}
+                      title={launcherLines(runner, true).check}
+                      onClick={() => {
+                        setClicked((prev) => ({ ...prev, [runner.id]: true }));
+                        flow.install(runner);
+                      }}
+                    >
+                      {flow.confirmingInstall(runner.id) ? "Confirm install" : "Install"}
+                    </Button>
+                  ) : null}
+                  {actions.has("start") ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={`Start ${runner.name}`}
+                      disabled={flow.busy === runner.id}
+                      onClick={() => flow.start(runner)}
+                    >
+                      {flow.confirmingStart(runner.id) ? "Confirm start" : "Start"}
+                    </Button>
+                  ) : null}
+                  {actions.has("stop") ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={`Stop ${runner.name}`}
+                      disabled={flow.busy === runner.id}
+                      onClick={() => flow.stop(runner)}
+                    >
+                      {flow.confirmingStop(runner.id) ? "Confirm stop" : "Stop"}
+                    </Button>
+                  ) : null}
+                  {actions.has("open") ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={`Open ${runner.name}`}
+                      onClick={() => desktopApi()?.openExternalUrl?.(runner.officialPage)}
+                    >
+                      Open
+                    </Button>
+                  ) : null}
+                  {actions.has("uninstall") ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={`Uninstall help for ${runner.name}`}
+                      onClick={() => flow.note(runner.id, runner.uninstallHint)}
+                    >
+                      Uninstall help
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        {status?.models.length ? (
+          <ul className="mt-3 space-y-1" aria-label="Local model status">
+            {status.models.map((row) => (
+              <li
+                key={row.id}
+                className="text-note text-muted-foreground"
+                data-model-state={row.state}
+              >
+                {row.line}
+              </li>
+            ))}
+          </ul>
+        ) : phase === "ready" ? (
+          <EmptyState
+            title="No local model is reported yet."
+            hint="Install a model, or start an engine."
+          />
+        ) : null}
+      </HudPanel>
+      {comfy ? <ComfyPanel /> : null}
+      <HudPanel title="Curated library" hint="official page plus a manual import">
+        <ul className="space-y-1.5">
+          {runnersFile.curated.map((row) => (
+            <li key={row.id} className="flex items-center justify-between gap-2">
+              <p className="truncate text-sm" title={row.name}>
+                {row.name}
+              </p>
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-label={`Official page: ${row.name}`}
+                onClick={() => desktopApi()?.openExternalUrl?.(row.officialPage)}
+              >
+                Official page
+              </Button>
+            </li>
+          ))}
+        </ul>
+      </HudPanel>
+    </div>
+  );
+}
