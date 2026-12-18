@@ -23,6 +23,7 @@ import {
   captureCounters,
   cleanedLevel,
   markWorklet,
+  MUTE_GRACE_MS,
   noteCaptureFrame,
   resetCaptureRing,
   setCaptureLatency,
@@ -30,7 +31,13 @@ import {
 } from "./pcm-capture";
 import { CAPTURE_BATCH_MS, configureFrontEnd, frontEndStats } from "./voice-engine/front-end-dsp";
 import type { DiagnosticsRow, EarsStats } from "./voice-diagnostics-rows";
-import { bluetoothNotice, reacquireDelay } from "./mic-faults";
+import {
+  bluetoothNotice,
+  reacquireDelay,
+  silentStreamFault,
+  type MicAccess,
+  type SilentStreamKind,
+} from "./mic-faults";
 import { captureMayRetry } from "./voice-session";
 import { classifyMicHold, relaxedCapture } from "./mic-truth";
 import { WakeGuard } from "./wake-guard";
@@ -108,6 +115,11 @@ function classify(
   }
   if (!name) return { state: "device-error", reason: message };
   return { state: "device-error", reason: hold.reason || message };
+}
+
+/** The error names a permission refusal raises; trying another device or step cannot change the answer. */
+function isPermissionError(name: string): boolean {
+  return name === "NotAllowedError" || name === "PermissionDeniedError" || name === "SecurityError";
 }
 
 /** Real device list. Labels only appear once permission has been granted. */
@@ -457,8 +469,8 @@ export function earsStatsNow(): EarsStats | null {
 export const readEarsStats = async (): Promise<EarsStats | null> => earsStatsNow();
 
 /**
- * One step of opening the microphone: strict constraints first, then the relaxed ones. The owner's noise-suppression
- * choice applies to every step that names processing; the bare last step asks the browser for nothing.
+ * One step of opening the microphone: strict constraints first, then the relaxed ones. The owner's echo, noise and
+ * gain choices apply to every step that names processing; the bare last step asks the browser for nothing.
  */
 export function capturePlan(
   step: number,
@@ -473,11 +485,12 @@ export function capturePlan(
       audio: audioConstraints(id, noiseSuppression),
     };
   }
-  const relaxed = relaxedCapture(step, id);
-  if (!relaxed) return null;
-  return typeof relaxed.audio === "object"
-    ? { ...relaxed, audio: { ...relaxed.audio, noiseSuppression } }
-    : relaxed;
+  // The fallback steps keep the owner's echo, noise and gain choices; they only drop the exact device and the rate.
+  return relaxedCapture(step, id, {
+    echoCancellation: echoCancellationWanted(),
+    noiseSuppression,
+    autoGainControl: earsPrefs().agc === "browser",
+  });
 }
 
 export function audioConstraints(
@@ -702,6 +715,68 @@ export function quietInputPlan(input: {
   };
 }
 
+/** The input is digital silence below this RMS (about a third of one 16-bit step): a real room never sits there. */
+const DIGITAL_ZERO = 1e-5;
+/** A live, running track that delivers only digital silence this long, with nobody speaking, sends no sound. */
+export const SILENT_STREAM_MS = 2500;
+
+/** True when one analyser read is digital silence: no RMS and no peak. */
+export function isDigitalSilence(level: number, peak: number): boolean {
+  return level < DIGITAL_ZERO && peak < DIGITAL_ZERO;
+}
+
+/**
+ * Whether a microphone that is open has stopped delivering sound. A track that stays muted past the grace is "muted";
+ * a live, running, enabled track that has delivered only digital silence for `SILENT_STREAM_MS` while FRIDAY is not
+ * speaking (her own echo control can null the input then) is "silent", but only when it has never delivered a sound
+ * since this open: a noise-gated or noise-removing input sends exact zeros between words by design, and that is a
+ * healthy microphone. Anything else, including a quiet but non-zero input, is "": that case belongs to the
+ * quiet-microphone path. The result only names a fault; nothing is reopened.
+ */
+export function silentStreamPlan(input: {
+  /** How long the input has been digital silence (0 when it is not now). */
+  zeroMs: number;
+  /** How long the track has reported muted (0 when it is not). */
+  mutedMs: number;
+  /** True once this open has delivered any non-zero sound: a gate that zeroes the pauses is then not a fault. */
+  heardSound: boolean;
+  live: boolean;
+  /** `track.enabled`; a track the owner's own switch disabled is not a fault. */
+  enabled: boolean;
+  /** The audio context runs: a suspended one reads zeros by itself. */
+  running: boolean;
+  speakingGuard: boolean;
+}): SilentStreamKind | "" {
+  if (!input.live || !input.running || !input.enabled) return "";
+  if (input.mutedMs >= MUTE_GRACE_MS) return "muted";
+  if (!input.speakingGuard && !input.heardSound && input.zeroMs >= SILENT_STREAM_MS)
+    return "silent";
+  return "";
+}
+
+/** The quiet-microphone gain reaches the audio the ear hears: scaled in place and held inside the legal range. */
+export function applyInputGain(frame: Float32Array, gain: number): Float32Array {
+  if (!(gain > 1)) return frame;
+  for (let i = 0; i < frame.length; i += 1) {
+    const v = (frame[i] ?? 0) * gain;
+    frame[i] = v > 1 ? 1 : v < -1 ? -1 : v;
+  }
+  return frame;
+}
+
+/** The floor that ends the quiet notice, a little above the 0.003 that starts it, so a borderline room does not flap. */
+export const QUIET_RECOVER_FLOOR = 0.006;
+export const QUIET_RECOVER_MS = 3000;
+
+/** True once the floor has stayed above the recovery level long enough that the quiet notice and the gain end. */
+export function quietRecovered(input: {
+  floor: number;
+  aboveMs: number;
+  active: boolean;
+}): boolean {
+  return input.active && input.floor >= QUIET_RECOVER_FLOOR && input.aboveMs >= QUIET_RECOVER_MS;
+}
+
 const SILENT: VadSnapshot = {
   level: 0,
   noiseFloor: 0,
@@ -793,6 +868,28 @@ export class VoiceGate {
   private flowingSince = 0;
   private lastWatchdog = 0;
   private stallReport = "";
+  /** When the input first read as digital silence in this run, and when the track last reported muted (0 = not now). */
+  private zeroSince = 0;
+  private mutedAt = 0;
+  /** True once this open has delivered a non-zero frame (a noise gate's later zeros are then healthy, not a fault). */
+  private heardSound = false;
+  /** When the floor first stood above the quiet-recovery level (0 = it does not). */
+  private loudSince = 0;
+  /** Loop frames since the open, and how many in a row had exactly the same level: the Doctor's stuck-track counters. */
+  private loopFrames = 0;
+  private sameRun = 0;
+  private lastLevel = -1;
+  /** A microphone that is open but delivers no sound: its kind, the view shown, and whether Windows was asked yet. */
+  private liveFault: { kind: SilentStreamKind; state: MicState; reason: string } | null = null;
+  private faultAsked = false;
+  private accessProbe: (() => Promise<MicAccess | string | null | undefined>) | null = null;
+  /** The track whose mute and unmute are watched, so the listeners come off with the graph. */
+  private watched: MediaStreamTrack | null = null;
+  /** The reopen loop ran out of tries with a holder still waiting; cleared by the next open or a stop. */
+  private gaveUp = false;
+  private openedAt = 0;
+  /** The saved microphone could not open and another input did: the choice is kept, and the owner is told. */
+  private usedFallback = false;
 
   /**
    * The single live microphone stream. Dictation and any other consumer share
@@ -891,9 +988,18 @@ export class VoiceGate {
 
   recalibrate(): void {
     this.voiceFrames = 0;
-    this.quietSince = 0;
-    this.snapshot = { ...this.snapshot, noiseFloor: 0, speech: false };
+    this.resetQuiet();
+    this.snapshot = { ...this.snapshot, noiseFloor: 0, speech: false, quietNotice: "" };
     this.emit();
+  }
+
+  /** The quiet-microphone state belongs to one open: its notice, its one-shot flag, its gain and its timers all start over. */
+  private resetQuiet(): void {
+    this.softwareGain = 1;
+    this.quietSince = 0;
+    this.quietTold = false;
+    this.quietLine = "";
+    this.loudSince = 0;
   }
 
   async resumeAudio(): Promise<void> {
@@ -936,6 +1042,8 @@ export class VoiceGate {
       return this.opening.run;
     if (this.opening) await this.opening.run.catch(() => false);
     const holders = new Set(this.holders);
+    // A different microphone has its own level: the quiet notice and the gain of the last one do not carry over.
+    if (!same) this.resetQuiet();
     this.teardown(true);
     this.holders = holders;
     return this.start(deviceId);
@@ -956,8 +1064,59 @@ export class VoiceGate {
     return typeof rate === "number" && rate > 0 ? rate : null;
   }
 
+  /** The newest fault: a failed open, or a microphone that opened but sends no sound (muted, silent). */
   lastCaptureFailure(): { state: MicState; reason: string } | null {
-    return this.lastFailure;
+    if (this.lastFailure) return this.lastFailure;
+    return this.liveFault ? { state: this.liveFault.state, reason: this.liveFault.reason } : null;
+  }
+
+  /** "muted" or "silent" while the open microphone delivers no sound, else "". */
+  silentKind(): SilentStreamKind | "" {
+    return this.liveFault?.kind ?? "";
+  }
+
+  /** True after the bounded reopen tries ran out while a holder still needed the microphone. */
+  gaveUpReopening(): boolean {
+    return this.gaveUp;
+  }
+
+  /** True when the saved microphone did not open and another input (the default) carries the capture. */
+  openedWithFallback(): boolean {
+    return this.usedFallback;
+  }
+
+  /**
+   * True when a live graph for the same requested input opened within `withinMs`, so a second recovery event for the
+   * same device change does not open the microphone again. The device is compared as requested, not as opened; a
+   * request for the system default also matches a graph that is already on the default because the saved one is gone.
+   */
+  openedRecently(deviceId: string | null | undefined, withinMs: number): boolean {
+    return (
+      Boolean(this.ctx) &&
+      this.liveTracks() > 0 &&
+      (deviceId == null
+        ? this.usedFallback || this.deviceId == null
+        : !this.usedFallback && deviceId === this.deviceId) &&
+      this.openedAt > 0 &&
+      Date.now() - this.openedAt <= withinMs
+    );
+  }
+
+  /** Whether sound has really arrived on this open: "silent" for a muted or zero stream, "heard" once the floor moved. */
+  signalState(): "heard" | "silent" | "unknown" {
+    if (!this.snapshot.running) return "unknown";
+    if (this.liveFault) return "silent";
+    return this.snapshot.noiseFloor > 0 || this.snapshot.level > 0 ? "heard" : "unknown";
+  }
+
+  /** Counters for the Doctor's stuck-track watch: loop frames since the open, and frames in a row with the same level. */
+  watchCounters(): { frames: number; sameEnergy: number } {
+    return { frames: this.loopFrames, sameEnergy: this.sameRun };
+  }
+
+  /** Windows' own privacy answer, asked once per silent episode; set by the app (this module reads no system API). */
+  setAccessProbe(probe: (() => Promise<MicAccess | string | null | undefined>) | null): void {
+    this.accessProbe = probe;
   }
 
   /** Opens (or joins) the shared stream on behalf of one named owner. */
@@ -1082,7 +1241,21 @@ export class VoiceGate {
       // track. Without this the gate kept reporting "running" forever and the
       // whole voice pipeline waited for speech that could never arrive.
       const track = stream.getAudioTracks()[0];
-      if (track) track.addEventListener("ended", this.onTrackEnded);
+      if (track) {
+        track.addEventListener("ended", this.onTrackEnded);
+        // A mute is waited out for a moment and cleared by its unmute; the loop names it when it lasts.
+        track.addEventListener("mute", this.onTrackMute);
+        track.addEventListener("unmute", this.onTrackUnmute);
+        this.watched = track;
+        this.mutedAt = track.muted === true ? Date.now() : 0;
+      }
+      this.openedAt = Date.now();
+      this.gaveUp = false;
+      this.zeroSince = 0;
+      this.heardSound = false;
+      this.loopFrames = 0;
+      this.sameRun = 0;
+      this.lastLevel = -1;
       this.openedRates = this.readRates();
       this.frameAt = Date.now();
       this.frameCount = captureCounters().frames;
@@ -1113,7 +1286,9 @@ export class VoiceGate {
   /** Strict constraints, then a relaxed open, then the system default. One stream. */
   private async openStream(md: MediaDevices, deviceId?: string | null): Promise<MediaStream> {
     const ids: Array<string | undefined> = [];
-    if (deviceId && deviceId !== "default") ids.push(deviceId);
+    const requested = Boolean(deviceId && deviceId !== "default");
+    this.usedFallback = false;
+    if (requested) ids.push(deviceId as string);
     ids.push(undefined);
     let last: unknown = null;
     for (const id of ids) {
@@ -1121,10 +1296,16 @@ export class VoiceGate {
         const plan = capturePlan(step, id);
         if (!plan) break;
         try {
-          return await md.getUserMedia({ audio: plan.audio });
+          const opened = await md.getUserMedia({ audio: plan.audio });
+          // The relaxed steps carry no exact device, so a saved microphone that only opened on step 1 or 2 (or on the
+          // second pass) is really the default: the saved choice is kept and the owner is told.
+          this.usedFallback = requested && (id === undefined || step >= 1);
+          return opened;
         } catch (err) {
           last = err;
           const name = (err as { name?: string }).name ?? "";
+          // A refused permission is the same for every device and every step: no further open is tried.
+          if (isPermissionError(name)) throw err;
           if (
             name !== "NotReadableError" &&
             name !== "TrackStartError" &&
@@ -1142,6 +1323,7 @@ export class VoiceGate {
     // A shared stream is never torn down under a holder that still needs it.
     if (!force && this.holders.size) return;
     this.holders.clear();
+    this.gaveUp = false;
     this.deviceWatch?.();
     this.deviceWatch = null;
     this.teardown();
@@ -1165,6 +1347,9 @@ export class VoiceGate {
     markWorklet(false);
     this.source?.disconnect();
     this.analyser?.disconnect();
+    this.watched?.removeEventListener?.("mute", this.onTrackMute);
+    this.watched?.removeEventListener?.("unmute", this.onTrackUnmute);
+    this.watched = null;
     this.stream?.getTracks().forEach((t) => t.stop());
     void this.ctx?.close().catch(() => undefined);
     // A listening session that really ends (not a reopen in place) leaves the room's noise floor and the measured figures.
@@ -1180,6 +1365,17 @@ export class VoiceGate {
     this.analyser = null;
     this.stream = null;
     this.btLine = "";
+    this.usedFallback = false;
+    this.zeroSince = 0;
+    this.heardSound = false;
+    this.mutedAt = 0;
+    this.liveFault = null;
+    this.faultAsked = false;
+    this.loopFrames = 0;
+    this.sameRun = 0;
+    this.lastLevel = -1;
+    // A listening session that really ends starts the next one with a clean quiet notice and gain.
+    if (!keepRing) this.resetQuiet();
     this.voiceFrames = 0;
     this.vadMemory = undefined;
     this.lastVadAt = 0;
@@ -1202,15 +1398,37 @@ export class VoiceGate {
     void this.reopen();
   };
 
+  /** The track reports muted (a profile switch, a headset button, Windows): noted now, named only if it lasts. */
+  private onTrackMute = () => {
+    if (!this.mutedAt) this.mutedAt = Date.now();
+  };
+
+  /** The mute ended on its own: the fault it may have raised goes away at the next frame. */
+  private onTrackUnmute = () => {
+    this.mutedAt = 0;
+    this.zeroSince = 0;
+    this.noteSilent("");
+  };
+
   private async reopen(attempt = 0): Promise<void> {
     if (this.reopening || !this.holders.size) return;
     this.reopening = true;
     try {
       const ok = await this.start(this.deviceId);
-      if (!ok && captureMayRetry(attempt) && this.holders.size) {
-        await new Promise((resolve) => setTimeout(resolve, reacquireDelay(attempt)));
-        this.reopening = false;
-        return this.reopen(attempt + 1);
+      if (!ok && this.holders.size) {
+        // A refused permission is not a device that may come back: waiting does not change it, so there is no loop.
+        const blocked =
+          this.lastFailure?.state === "permission-denied" ||
+          this.lastFailure?.state === "permission-required";
+        if (captureMayRetry(attempt) && !blocked) {
+          await new Promise((resolve) => setTimeout(resolve, reacquireDelay(attempt)));
+          this.reopening = false;
+          return this.reopen(attempt + 1);
+        }
+        if (this.lastFailure) {
+          this.gaveUp = true;
+          this.emit();
+        }
       }
     } finally {
       this.reopening = false;
@@ -1348,7 +1566,8 @@ export class VoiceGate {
           markWorklet(true);
           this.clearWorkletWatch();
         }
-        const frame = event.data as Float32Array;
+        // The quiet-microphone gain is applied here too, so the ring (and the ear behind it) hears what the meter sees.
+        const frame = applyInputGain(event.data as Float32Array, this.softwareGain);
         noteCaptureFrame(frame, performance.now(), ctx.sampleRate || 48000, Date.now());
       };
       // A node that errors (the processor threw, or the audio thread dropped it) goes to the watchdog at once.
@@ -1384,6 +1603,67 @@ export class VoiceGate {
     this.workletWatch = null;
   }
 
+  /**
+   * One analyser read: count the frames for the Doctor's stuck-track watch, and name a microphone that is open but
+   * delivers no sound (a muted track, or digital silence for a while with nobody speaking). It only describes the
+   * fault; the owner's Retry, the mute switch or Windows privacy fixes it, and sound returning clears it.
+   */
+  private watchSignal(level: number, peak: number) {
+    const now = Date.now();
+    this.loopFrames += 1;
+    const running = this.ctx?.state === "running";
+    this.sameRun = running && level === this.lastLevel ? this.sameRun + 1 : 0;
+    this.lastLevel = level;
+    // Her own echo control can null the input while she speaks, so the dwell counts only zeros heard after she stops.
+    const silence = isDigitalSilence(level, peak);
+    if (running && !silence) this.heardSound = true;
+    if (running && !this.speakingGuard && silence) {
+      if (!this.zeroSince) this.zeroSince = now;
+    } else this.zeroSince = 0;
+    const track = this.stream?.getAudioTracks()[0];
+    if (track?.muted === true && !this.mutedAt) this.mutedAt = now;
+    if (track?.muted === false && this.mutedAt) this.mutedAt = 0;
+    this.noteSilent(
+      silentStreamPlan({
+        zeroMs: this.zeroSince ? now - this.zeroSince : 0,
+        mutedMs: this.mutedAt ? now - this.mutedAt : 0,
+        heardSound: this.heardSound,
+        live: track?.readyState === "live",
+        enabled: track?.enabled !== false,
+        running,
+        speakingGuard: this.speakingGuard,
+      }),
+    );
+  }
+
+  /** Raise or clear the "open but no sound" fault. Windows' privacy answer is asked once per episode, never per frame. */
+  private noteSilent(kind: SilentStreamKind | "") {
+    if ((this.liveFault?.kind ?? "") === kind) return;
+    if (!kind) {
+      this.liveFault = null;
+      this.faultAsked = false;
+      this.emit();
+      return;
+    }
+    const view = silentStreamFault(kind);
+    this.liveFault = { kind, state: view.state, reason: view.line };
+    this.rememberError(view.line);
+    this.emit();
+    const probe = this.accessProbe;
+    if (!probe || this.faultAsked) return;
+    this.faultAsked = true;
+    void probe()
+      .then((status) => {
+        const now = this.liveFault;
+        if (!now || now.kind !== kind) return;
+        const refined = silentStreamFault(kind, status);
+        if (refined.line === now.reason) return;
+        this.liveFault = { kind, state: refined.state, reason: refined.line };
+        this.emit();
+      })
+      .catch(() => undefined);
+  }
+
   private loop = () => {
     const analyser = this.analyser;
     if (!analyser) return;
@@ -1402,22 +1682,22 @@ export class VoiceGate {
         return;
       }
     }
-    if (this.softwareGain > 1) {
-      for (let i = 0; i < this.buffer.length; i += 1) {
-        this.buffer[i] = (this.buffer[i] ?? 0) * this.softwareGain;
-      }
-    }
+    applyInputGain(this.buffer, this.softwareGain);
     let sum = 0;
+    let peak = 0;
     for (let i = 0; i < this.buffer.length; i += 1) {
       const v = this.buffer[i] ?? 0;
       sum += v * v;
+      const magnitude = v < 0 ? -v : v;
+      if (magnitude > peak) peak = magnitude;
     }
     const analyserLevel = Math.sqrt(sum / this.buffer.length);
+    this.watchSignal(analyserLevel, peak);
     // While the live echo reference cleans the frames, the level is the cleaned one, so her own voice does not
-    // count as speech; otherwise (setting off, nothing played, any error) it is the analyser's, as before.
+    // count as speech; otherwise (setting off, nothing played, any error) it is the analyser's, as before. The
+    // cleaned frames already carry the quiet-microphone gain.
     const cleaned = cleanedLevel(performance.now());
-    const level =
-      cleaned === null ? analyserLevel : cleaned * (this.softwareGain > 1 ? this.softwareGain : 1);
+    const level = cleaned === null ? analyserLevel : cleaned;
     if (!workletCapturing()) {
       noteCaptureFrame(this.buffer, performance.now(), this.ctx?.sampleRate || 48000, Date.now());
     }
@@ -1464,6 +1744,22 @@ export class VoiceGate {
     if (quiet.tellOwner && quiet.line) {
       this.quietTold = true;
       this.quietLine = quiet.line;
+    }
+    // The room (or the Windows level) came back up: the notice and the gain end instead of staying for the whole run.
+    if (this.quietLine || this.softwareGain > 1) {
+      // The floor is measured after the gain, so the room's own floor is read back before the gain to keep the margin.
+      const roomFloor = step.noiseFloor / Math.max(1, this.softwareGain);
+      if (roomFloor >= QUIET_RECOVER_FLOOR) {
+        if (!this.loudSince) this.loudSince = now;
+      } else this.loudSince = 0;
+      if (
+        quietRecovered({
+          floor: roomFloor,
+          aboveMs: this.loudSince ? now - this.loudSince : 0,
+          active: true,
+        })
+      )
+        this.resetQuiet();
     }
     this.snapshot = {
       level,

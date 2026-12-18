@@ -28,7 +28,6 @@ type Splash = {
   shown: boolean;
   shownAt: number;
   status: (t: string) => void;
-  stage: (event: { stage?: string | null; state?: string; detail?: string; ms?: number }) => void;
   close: () => void;
   fail: (cause: string) => void;
   whenPainted: (ms?: number) => Promise<unknown>;
@@ -51,15 +50,10 @@ const splash = require_("../../electron/early-splash.cjs") as {
   MAX_LIFE_MS: number;
   SHOW_FAILSAFE_MS: number;
   FRAME_MS: number;
-  MAX_WIDTH: number;
-  MAX_HEIGHT: number;
   WIDTH: number;
   HEIGHT: number;
   SAVED_BOUNDS_BUDGET_MS: number;
   readSavedBounds: (userDataDir: string) => Promise<unknown>;
-};
-const bootPlan = require_("../../electron/boot-plan.cjs") as {
-  STAGES: Array<{ id: string; label: string; background?: boolean }>;
 };
 const assets = require_("../../electron/splash-assets.cjs") as {
   ORBITRON_700_LATIN_FRIDAY: string;
@@ -299,64 +293,57 @@ describe("the first window", () => {
     expect(fake.js.length).toBe(after);
   });
 
-  it("lists every stage of the boot plan, essential first and background after, one row each", () => {
+  it("is one centred column: the big mark in the exact centre, the word, the line, the live bar and its meta row, and no stage list", () => {
     const html = splash.splashHtml();
-    const ids = [...html.matchAll(/<li id="r-([a-z]+)" data-s="waiting">/g)].map((m) => m[1]);
-    const essential = bootPlan.STAGES.filter((stage) => !stage.background).map((stage) => stage.id);
-    const behind = bootPlan.STAGES.filter((stage) => stage.background).map((stage) => stage.id);
-    expect(ids).toEqual([...essential, ...behind]);
-    expect(ids).toHaveLength(bootPlan.STAGES.length);
-    expect(bootPlan.STAGES[0]?.id).toBe("program");
-    for (const stage of bootPlan.STAGES)
-      expect(html).toContain(`<span class="l">${stage.label}</span>`);
-    const split = html.indexOf('id="bg"');
-    for (const id of essential) expect(html.indexOf(`id="r-${id}"`)).toBeLessThan(split);
-    for (const id of behind) expect(html.indexOf(`id="r-${id}"`)).toBeGreaterThan(split);
-    expect(html).toContain(`<span id="bc">0 of ${behind.length}</span>`);
-    // Still one hashed inline script and no remote or eval source after the rows were added.
+    expect(html).toContain("body{display:grid;place-items:center;text-align:center;");
+    expect(html).toContain(".logo{display:block;margin:0 auto;width:120px;height:120px;");
+    expect(html).toContain(".bar{position:relative;margin:20px auto 0;width:300px;height:5px;");
+    expect(html).toContain(".meta{display:flex;justify-content:space-between;");
+    // The order down the column: mark, word, status line, bar, then the note and the seconds.
+    const order = ['class="logo"', 'class="word"', 'id="s"', 'id="b"', 'class="meta"'].map(
+      (needle) => html.indexOf(needle),
+    );
+    expect(order.every((at) => at > 0)).toBe(true);
+    expect([...order].sort((x, y) => x - y)).toEqual(order);
+    // The per-stage list lives on the boot screen of the main window, not here.
+    expect(html).not.toContain("<li");
+    expect(html).not.toContain('id="r-');
+    expect(html).not.toContain("grid-template-columns");
+    expect(html).not.toContain("Start-up steps");
+    expect(html).toContain('aria-label="FRIDAY start-up progress"');
     expect(html.match(/<script/g)).toHaveLength(1);
     expect(html).not.toMatch(/https?:\/\//);
   });
 
-  /** Runs the page script against a tiny fake document: every row of the plan, a clock and the note line. */
-  function livePage() {
-    type Node = {
-      textContent: string;
-      className: string;
-      attrs: Record<string, string>;
-      setAttribute: (k: string, v: string) => void;
-      getAttribute: (k: string) => string | undefined;
-      querySelector: (sel: string) => Node;
-    };
-    const node = (): Node => {
-      const children: Record<string, Node> = {};
-      const self: Node = {
-        textContent: "",
-        className: "",
-        attrs: {},
-        setAttribute(k, v) {
-          self.attrs[k] = v;
-        },
-        getAttribute: (k) => self.attrs[k],
-        querySelector: (sel) => (children[sel] ??= node()),
-      };
-      return self;
-    };
-    const byId: Record<string, Node> = { t: node(), n: node(), bc: node() };
-    for (const stage of bootPlan.STAGES) {
-      byId[`r-${stage.id}`] = node();
-      byId[`r-${stage.id}`]!.setAttribute("data-s", "waiting");
-    }
-    const background = bootPlan.STAGES.filter((stage) => stage.background).map(
-      (stage) => byId[`r-${stage.id}`]!,
+  it("the bar is a live fill: a weighted fill, a creeping ghost bar and a sliding highlight, all on the compositor", () => {
+    const html = splash.splashHtml();
+    expect(html).toContain('<u></u><i id="p"></i>');
+    expect(html).toMatch(/\.bar i::after\{[^}]*animation:s 1\.6s ease-in-out infinite/);
+    expect(html).toContain(
+      "@keyframes s{from{transform:translateX(-100%)}to{transform:translateX(250%)}}",
     );
+    // Only transform and opacity move: no layout or paint property is animated.
+    for (const frames of html.matchAll(/@keyframes [a-z]\{([^@]*?\}\})/g)) {
+      expect(frames[1]).not.toMatch(
+        /(width|height|left|top|margin|background|box-shadow|filter)\s*:/,
+      );
+    }
+    expect(html).toMatch(
+      /prefers-reduced-motion:reduce\)\{\.logo,\.bar i::after\{animation:none\}/,
+    );
+  });
+
+  /** Runs the page script against a tiny fake document: the clock and the note line. */
+  function livePage() {
+    type Node = { textContent: string; className: string };
+    const byId: Record<string, Node> = {
+      t: { textContent: "", className: "" },
+      n: { textContent: "", className: "" },
+    };
     let now = 1_000_000;
     let tick: () => void = () => undefined;
     const context = {
-      document: {
-        getElementById: (id: string) => byId[id],
-        querySelectorAll: () => background,
-      },
+      document: { getElementById: (id: string) => byId[id] },
       Date: { now: () => now },
       setInterval: (fn: () => void) => {
         tick = fn;
@@ -367,7 +354,6 @@ describe("the first window", () => {
     vm.runInNewContext(splash.splashScript(), context);
     return {
       fs: context.window.__fs as Record<string, (...a: unknown[]) => void>,
-      row: (id: string) => byId[`r-${id}`] as Node,
       byId,
       advance: (ms: number) => {
         now += ms;
@@ -376,116 +362,70 @@ describe("the first window", () => {
     };
   }
 
-  it("the page ticks every running stage's own clock and keeps the finished stage's time, with no help from the main process", () => {
+  it("the page ticks its own clock, says it is still working when no fact arrives, and a report or a note clears the line", () => {
     const page = livePage();
-    page.fs["stage"]?.("services", "running", "Starting the local AI service", 0);
-    expect(page.row("services").getAttribute("data-s")).toBe("running");
-    expect(page.row("services").querySelector(".d").textContent).toBe(
-      "Starting the local AI service",
-    );
     page.advance(3_200);
-    expect(page.row("services").querySelector(".c").textContent).toBe("3s");
     expect(page.byId["t"]?.textContent).toBe("3s");
-    // A repeated running report does not restart the clock.
-    page.fs["stage"]?.("services", "running", "Waiting for the health check", 0);
-    page.advance(2_000);
-    expect(page.row("services").querySelector(".c").textContent).toBe("5s");
-    page.fs["stage"]?.("services", "ok", "", 5_300);
-    expect(page.row("services").getAttribute("data-s")).toBe("ok");
-    expect(page.row("services").querySelector(".c").textContent).toBe("5.3s");
-    page.advance(10_000);
-    expect(page.row("services").querySelector(".c").textContent).toBe("5.3s");
-    // A stage that was already running when the page loaded counts from its real start.
-    page.fs["stage"]?.("program", "running", "", 4_000);
-    expect(page.row("program").querySelector(".c").textContent).toBe("4s");
-    // A very short stage shows no time, and an unknown stage is ignored.
-    page.fs["stage"]?.("install", "ok", "", 40);
-    expect(page.row("install").querySelector(".c").textContent).toBe("");
-    expect(() => page.fs["stage"]?.("nothing", "ok", "", 1)).not.toThrow();
-  });
-
-  it("the page counts the background stages that have ended, and a stage report clears the 'still working' line", () => {
-    const page = livePage();
-    const behind = bootPlan.STAGES.filter((stage) => stage.background);
-    page.fs["stage"]?.("scan", "ok", "", 800);
-    page.fs["stage"]?.("providers", "skipped", "on demand", 0);
-    page.fs["stage"]?.("runtimes", "running", "", 0);
-    expect(page.byId["bc"]?.textContent).toBe(`2 of ${behind.length}`);
-    page.advance(4_600);
+    expect(page.byId["n"]?.textContent).toBe("");
+    page.advance(1_500);
     expect(page.byId["n"]?.textContent).toBe("Still working, one moment");
-    page.fs["stage"]?.("runtimes", "warn", "Python not found", 4_600);
+    expect(page.byId["n"]?.className).toBe("slow");
+    page.fs["report"]?.();
     page.advance(500);
     expect(page.byId["n"]?.textContent).toBe("");
-    expect(page.row("runtimes").getAttribute("data-s")).toBe("warn");
-    expect(page.byId["bc"]?.textContent).toBe(`3 of ${behind.length}`);
-  });
-
-  it("styles a state by its own data attribute, hides the detail of a finished stage and has a reduced-motion rule for the spinner", () => {
-    const html = splash.splashHtml();
-    for (const state of ["waiting", "running", "ok", "warn", "missing", "skipped"]) {
-      expect(html, state).toContain(`li[data-s=${state}] .k`);
-    }
-    expect(html).toContain("li[data-s=ok] .d{display:none}");
-    expect(html).toMatch(
-      /prefers-reduced-motion:reduce\)\{[^@]*li\[data-s=running\] \.k\{animation:none\}/,
-    );
-    // The list is a real list with a name, and the bar keeps its accessible name.
-    expect(html).toContain('<section class="plan" aria-label="Start-up steps">');
-    expect(html).toContain('aria-label="FRIDAY start-up progress"');
+    // A problem stays until it is cleared, and the clock keeps running.
+    page.fs["note"]?.("Problem: x", "fail");
+    page.advance(9_000);
+    expect(page.byId["n"]?.textContent).toBe("Problem: x");
+    expect(page.byId["n"]?.className).toBe("fail");
+    page.fs["note"]?.("", "");
+    page.advance(500);
+    expect(page.byId["n"]?.textContent).toBe("");
+    expect(page.byId["t"]?.textContent).toBe("14s");
   });
 
   it("a small PC (T0) gets no decorative animation; any other tier keeps the look", () => {
     const lean = splash.splashHtml("Starting FRIDAY", { tier: "T0" });
     expect(lean).toContain('<html lang="en" class="lean">');
-    expect(lean).toContain("html.lean .logo{animation:none}");
-    expect(lean).toContain("html.lean li[data-s=running] .k{animation:none");
+    expect(lean).toContain("html.lean .logo,html.lean .bar i::after{animation:none}");
     for (const tier of ["T1", "T2", "T3", "", undefined]) {
       const options = tier === undefined ? {} : { tier };
       expect(splash.splashHtml("Starting FRIDAY", options)).toContain('<html lang="en">');
     }
-    // The creeping bar is a one-shot, not an infinite loop; the only infinite animations are the logo and the spinner.
+    // The creeping bar is a one-shot, not an infinite loop; the only infinite animations are the logo and the highlight.
     const infinite = [...lean.matchAll(/animation:([^;}]*infinite)/g)].map((m) => m[1]);
     expect(infinite).toHaveLength(2);
   });
 
-  it("is sized from the work area: 546x380 on a 1366x768 laptop, 640x480 at the least on a roomy screen, 960x640 at the most", () => {
+  it("is a fixed 480x380 window centred in the work area, never larger than it", () => {
     const size = (width: number, height: number, x = 0, y = 0) =>
       splash.splashSizeFor({ x, y, width, height });
-    // 1366x768 (work area without the taskbar): the small lower bound of 480x380 applies.
-    expect(size(1366, 728)).toMatchObject({ width: 546, height: 380 });
-    expect(size(1280, 680)).toMatchObject({ width: 512, height: 380 });
-    expect(size(1024, 728)).toMatchObject({ width: 480, height: 380 });
-    // 1600x900 and 1080p: 640x480 is the floor, then about 40 and 46 percent.
-    expect(size(1600, 860)).toMatchObject({ width: 640, height: 480 });
-    expect(size(1920, 1040)).toMatchObject({ width: 768, height: 480 });
-    expect(size(2560, 1400)).toMatchObject({ width: 960, height: 640 });
-    // 4K at 100 percent, and a 4K display at 200 percent (a 1920x1040 work area in device-independent pixels).
-    expect(size(3840, 2120)).toMatchObject({ width: 960, height: 640 });
+    expect(splash.WIDTH).toBe(480);
+    expect(splash.HEIGHT).toBe(380);
+    // The same size on a laptop, a 1080p screen, a wide screen and 4K: only the position follows the display.
+    expect(size(1366, 728)).toEqual({ width: 480, height: 380, x: 443, y: 174 });
+    expect(size(1920, 1040)).toEqual({ width: 480, height: 380, x: 720, y: 330 });
+    expect(size(3840, 2120)).toEqual({ width: 480, height: 380, x: 1680, y: 870 });
     // Never larger than the work area, and always inside it.
     expect(size(400, 300)).toMatchObject({ width: 400, height: 300, x: 0, y: 0 });
     const grid = [
       [1366, 728],
       [1440, 860],
-      [1536, 816],
       [1600, 860],
-      [1920, 1040],
       [2560, 1400],
       [3440, 1400],
-      [3840, 2120],
       [1280, 680],
       [800, 560],
     ] as const;
     for (const [w, h] of grid) {
       const got = size(w, h, -w, 30);
-      expect(got.width, `${w}x${h}`).toBeLessThanOrEqual(Math.min(splash.MAX_WIDTH, w));
-      expect(got.height, `${w}x${h}`).toBeLessThanOrEqual(Math.min(splash.MAX_HEIGHT, h));
-      expect(got.width, `${w}x${h}`).toBeGreaterThanOrEqual(splash.WIDTH);
-      expect(got.height, `${w}x${h}`).toBeGreaterThanOrEqual(splash.HEIGHT);
+      expect(got.width, `${w}x${h}`).toBe(480);
+      expect(got.height, `${w}x${h}`).toBe(380);
       // Centred in the work area, wherever the display sits.
       expect(got.x).toBe(Math.round(-w + (w - got.width) / 2));
       expect(got.y).toBe(Math.round(30 + (h - got.height) / 2));
     }
-    // No usable work area: the smallest size, no position (Electron centres it).
+    // No usable work area: the same size, no position (Electron centres it).
     expect(splash.splashSizeFor(null)).toEqual({ width: 480, height: 380 });
     expect(splash.splashSizeFor({ x: 0, y: 0, width: 0, height: 700 })).toEqual({
       width: 480,
@@ -505,9 +445,14 @@ describe("the first window", () => {
       },
     };
     const saved = { x: 1500, y: 100, width: 1200, height: 800 };
-    expect(splash.placementFor(screen, saved)).toMatchObject({ width: 960, height: 640 });
+    expect(splash.placementFor(screen, saved)).toEqual({
+      width: 480,
+      height: 380,
+      x: 1366 + 1040,
+      y: 510,
+    });
     expect(asked).toEqual([saved]);
-    expect(splash.placementFor(screen, null)).toMatchObject({ width: 546, height: 380 });
+    expect(splash.placementFor(screen, null)).toEqual({ width: 480, height: 380, x: 443, y: 174 });
     expect(splash.placementFor(null, saved)).toEqual({ width: 480, height: 380 });
     expect(
       splash.placementFor(
@@ -523,7 +468,7 @@ describe("the first window", () => {
     const fake = fakeSplash({ create: { screen, savedBounds: saved } });
     fake.ready();
     await Promise.resolve();
-    expect(fake.made[0]).toMatchObject({ width: 960, height: 640, x: 1366 + 800, y: 380 });
+    expect(fake.made[0]).toMatchObject({ width: 480, height: 380, x: 1366 + 1040, y: 510 });
     expect(fake.made[0]).not.toHaveProperty("center");
     const plain = fakeSplash();
     plain.ready();
@@ -580,7 +525,7 @@ describe("the first window", () => {
       fake.ready();
       await settle(fake);
       expect(asked).toEqual([saved]);
-      expect(fake.made[0]).toMatchObject({ width: 960, height: 640, x: 1366 + 800, y: 380 });
+      expect(fake.made[0]).toMatchObject({ width: 480, height: 380, x: 1366 + 1040, y: 510 });
       expect(fake.made[0]).not.toHaveProperty("center");
     });
 
@@ -627,7 +572,7 @@ describe("the first window", () => {
         fake.ready();
         await settle(fake);
         expect(asked).toEqual([]);
-        expect(fake.made[0]).toMatchObject({ width: 546, height: 380 });
+        expect(fake.made[0]).toMatchObject({ width: 480, height: 380, x: 443, y: 174 });
       }
       await expect(splash.readSavedBounds("")).resolves.toBeNull();
     });
@@ -660,36 +605,6 @@ describe("the first window", () => {
       expect(asked).toEqual([saved]);
       expect(fake.timers.some((t) => t.ms === splash.SAVED_BOUNDS_BUDGET_MS)).toBe(false);
     });
-  });
-
-  it("a stage report reaches the page: the program is running from the start, and reports before the page loaded are replayed", async () => {
-    const fake = fakeSplash({ finishLoad: true });
-    // Reports that arrive while Electron is not ready yet (nothing to draw into).
-    fake.handle.stage({ stage: "install", state: "ok", detail: "", ms: 120 });
-    fake.handle.stage({
-      stage: "services",
-      state: "running",
-      detail: "Starting the local AI service",
-    });
-    fake.handle.stage({ stage: "nothing", state: "ok" });
-    fake.handle.stage({ stage: "scan", state: "exploded" });
-    fake.handle.stage({ stage: null, state: "ok" });
-    expect(fake.js).toHaveLength(0);
-    fake.ready();
-    await Promise.resolve();
-    const calls = fake.js.filter((code) => code.includes("window.__fs.stage("));
-    expect(calls).toHaveLength(3);
-    expect(calls[0]).toContain('window.__fs.stage("program","running","",');
-    expect(calls[1]).toContain('window.__fs.stage("install","ok","",120)');
-    expect(calls[2]).toContain('"services","running","Starting the local AI service"');
-    // A later report is sent at once, with the detail cut to fit a row.
-    fake.handle.stage({ stage: "program", state: "ok", detail: "x".repeat(200), ms: 1500 });
-    const last = fake.js[fake.js.length - 1] as string;
-    expect(last).toContain('window.__fs.stage("program","ok","' + "x".repeat(80) + '",1500)');
-    fake.handle.close();
-    const count = fake.js.length;
-    fake.handle.stage({ stage: "state", state: "running" });
-    expect(fake.js).toHaveLength(count);
   });
 
   it("only a step that cannot go on turns the splash line red, and the line clears when it passes", () => {

@@ -322,9 +322,13 @@ export function repairOutcomeLine(
     : left
       ? `${left.label}${left.detail ? ` (${plainDetail(left.detail)})` : ""}`
       : "the voice check";
-  if (register === "hi") return `${what} अब भी अटका है। बाक़ी हिस्से जाँच में ठीक हैं।`;
-  if (register === "hinglish") return `${what} abhi bhi atka hai. Baaki parts check me theek hain.`;
-  return `Still blocked: ${what}.${ran.length ? ` Done and checked: ${ran.join(", ")}.` : ""}`;
+  // The measured reason joins the line unless the blocked step already said it.
+  const fact =
+    measured && !what.includes(plainDetail(measured)) ? ` ${plainDetail(measured)}.` : "";
+  if (register === "hi") return `${what} अब भी अटका है।${fact} बाक़ी हिस्से जाँच में ठीक हैं।`;
+  if (register === "hinglish")
+    return `${what} abhi bhi atka hai.${fact} Baaki parts check me theek hain.`;
+  return `Still blocked: ${what}.${fact}${ran.length ? ` Done and checked: ${ran.join(", ")}.` : ""}`;
 }
 
 /**

@@ -20,6 +20,7 @@ export type PreflightState =
   | "no-device"
   | "in-use"
   | "track-muted"
+  | "no-signal"
   | "closed-by-owner"
   | "blocked-by-policy"
   | "constraints"
@@ -77,6 +78,11 @@ export type PreflightDeps = {
   /** The shared microphone's live track, when the Auto session already holds one (no second capture is opened). */
   liveTrack?: () => TrackLike | null;
   /**
+   * What the shared microphone has really delivered: "heard" once sound arrived, "silent" while it is muted or sends
+   * only zeros, "unknown" before either. A live track alone is not proof that audio arrives.
+   */
+  liveSignal?: () => "heard" | "silent" | "unknown";
+  /**
    * A plain reason the microphone must stay closed (Mute, tray pause, Stop everything, or not in Auto). When it names
    * one and no live track exists, no capture is opened at all: the owner's switch wins over a check.
    */
@@ -87,6 +93,9 @@ export type PreflightDeps = {
   settleMs?: number;
   sleep?: (ms: number) => Promise<void>;
 };
+
+const MUTED_LINE =
+  "Windows is muting the microphone. Check the mute switch on the headset or in Sound settings, then press Retry.";
 
 const PRIVACY_LINE =
   "The microphone is switched off in Windows privacy settings. Turn it on, then press Retry.";
@@ -259,10 +268,28 @@ export async function runMicPreflight(deps: PreflightDeps = {}): Promise<Preflig
 
   const live = deps.liveTrack?.() ?? null;
   if (live && live.readyState === "live") {
+    const signal = deps.liveSignal?.() ?? "unknown";
+    if (live.muted === true)
+      return fail({
+        state: "track-muted",
+        line: MUTED_LINE,
+        opensPrivacyPage: false,
+        retry: true,
+      });
+    if (signal === "silent")
+      return fail({
+        state: "no-signal",
+        line: "The microphone is open but sends no sound. Check the mute switch on the headset or keyboard and the Windows microphone privacy setting, then press Retry.",
+        opensPrivacyPage: true,
+        retry: true,
+      });
     return {
       ...base,
       state: "ready",
-      line: "The microphone is open and delivering audio.",
+      line:
+        signal === "heard"
+          ? "The microphone is open and delivering audio."
+          : "The microphone is open. No sound has been heard from it yet.",
       opensPrivacyPage: false,
       retry: false,
       capture: captureOf(live, false),
@@ -319,7 +346,7 @@ export async function runMicPreflight(deps: PreflightDeps = {}): Promise<Preflig
     stop();
     return fail({
       state: "track-muted",
-      line: "Windows is muting the microphone. Check the mute switch on the headset or in Sound settings, then press Retry.",
+      line: MUTED_LINE,
       opensPrivacyPage: false,
       retry: true,
     });

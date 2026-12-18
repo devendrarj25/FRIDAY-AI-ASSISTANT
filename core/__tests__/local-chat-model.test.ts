@@ -147,7 +147,7 @@ describe("Auto mode warm-up is wired to the discovery", () => {
     expect(main).toContain("function warmFastChatModel()");
     expect(main).toContain("async function localChatTag()");
     expect(main).toContain("library.installedChatModel(held, { facts })");
-    expect(main).toContain("void localChatTag()");
+    expect(main).toContain(".afterEarWarm(() => localChatTag())");
     expect(main).not.toContain('require("./local-library.cjs").ollamaModels()[0]');
   });
 

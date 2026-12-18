@@ -161,3 +161,36 @@ export function isHardClip(result: {
   if (typeof result.avgLogprob === "number") return result.avgLogprob < -1.0;
   return false;
 }
+
+/**
+ * What one Auto-mode dictation request tells the main process about the cloud ear. Only Cloud and Hybrid ear mode
+ * ever ask for it, privacy mode never does, and a request is a request: the main process still checks the cloud
+ * gate (consent, provider, privacy, billing, quota, key), the lane's cooldown and the network, and a refusal there
+ * is heard by this PC's ear. Re-read on every utterance, so a mode change applies to the next one.
+ *   · `start`: the status asked when listening begins may offer a cloud ear when this PC has none (no wake gate yet);
+ *   · `speculative`: an early or provisional read is a guess and is never uploaded;
+ *   · `sensitive`: the last turn or reply was sensitive (a secret asked for or said), so the follow-up, a PIN or a
+ *     password, is heard by this PC's ear and never offered to a cloud ear;
+ *   · otherwise a clip is offered to the cloud only once FRIDAY knows she is being spoken to: the wake word was
+ *     heard in the audio, hands-free is on, or a conversation window or an open question is live. Ambient speech
+ *     with no wake word never leaves this PC to be checked for one.
+ */
+export function earLocalOnly(
+  voice: { earMode?: unknown; engineMode?: unknown; privacyMode?: unknown } | null | undefined,
+  facts: {
+    start?: boolean;
+    speculative?: boolean;
+    wakeHeard?: boolean;
+    handsFree?: boolean;
+    conversationOpen?: boolean;
+    sensitive?: boolean;
+  } = {},
+): boolean {
+  if (voice?.privacyMode === true || facts.speculative === true || facts.sensitive === true) {
+    return true;
+  }
+  const mode = stageMode(voice, "ear");
+  if (mode !== "cloud" && mode !== "hybrid") return true;
+  if (facts.start === true) return false;
+  return !(facts.wakeHeard === true || facts.handsFree === true || facts.conversationOpen === true);
+}

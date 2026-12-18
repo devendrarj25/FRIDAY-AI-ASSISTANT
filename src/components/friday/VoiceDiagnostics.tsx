@@ -215,6 +215,8 @@ export function VoiceDiagnostics({ voice }: { voice: AssistantModeState }) {
       bad: Boolean(voice.stt.lastError),
     },
     { label: "last transcript", value: voice.stt.lastTranscript || "—" },
+    { label: "heard by (last turn)", value: assistantMode.heardByLine() },
+    { label: "answered by (last turn)", value: assistantMode.answeredByLine() },
     {
       label: "how sure",
       value: heardQualityLine(assistantMode.heardQuality(), voice.stt.lastTranscript || ""),

@@ -3794,8 +3794,8 @@ def live_ladder(facts: dict | None) -> dict:
         return {
             "engine": "windows-speech",
             "status": "ready",
-            "reason": "Windows speech language pack is installed",
-            "local": True,
+            "reason": "Windows speech (may use the online service): a Windows speech language pack is installed",
+            "local": False,
         }
     if blocked:
         return blocked

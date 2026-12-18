@@ -39,6 +39,11 @@
         z-index: 60;
         display: grid;
         place-items: center;
+        /* The same column as the boot screen that replaces it (BootScreen.tsx): the mark near the top, the same
+           size, so nothing jumps when React takes over. */
+        align-content: start;
+        padding-top: 8vh;
+        box-sizing: border-box;
         background: #030b1a;
         font-family: "FridaySplashBody", "Segoe UI", system-ui, sans-serif;
         text-align: center;
@@ -52,9 +57,14 @@
         /* block + auto margins: the app's stylesheet (Tailwind preflight) makes every image a block once it loads */
         display: block;
         margin: 0 auto;
-        width: 120px;
-        height: 120px;
+        width: clamp(120px, 22vh, 220px);
+        height: clamp(120px, 22vh, 220px);
         object-fit: contain;
+      }
+      @media (max-height: 560px) {
+        #friday-splash .fs-logo {
+          display: none;
+        }
       }
       #friday-splash .fs-word {
         margin: 18px 0 0;
@@ -71,7 +81,7 @@
       }
       #friday-splash .fs-bar {
         margin: 20px auto 0;
-        width: min(300px, calc(100vw - 3rem));
+        width: min(576px, calc(100vw - 3rem));
         height: 5px;
         border-radius: 999px;
         overflow: hidden;
@@ -93,7 +103,7 @@
   <body>
     <div id="friday-splash" role="status" aria-label="Starting FRIDAY">
       <div>
-        <img class="fs-logo" src="./splash-logo.png" width="120" height="120" alt="" />
+        <img class="fs-logo" src="./splash-logo.png" width="256" height="256" alt="" />
         <p class="fs-word">FRIDAY</p>
         <p class="fs-line">Starting FRIDAY</p>
         <div class="fs-bar"><i></i></div>

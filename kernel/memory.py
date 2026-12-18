@@ -35,6 +35,7 @@ from pathlib import Path
 
 import file_tools
 import privacy
+import win_background
 
 log = logging.getLogger("friday.memory")
 
@@ -994,6 +995,7 @@ class VectorMemory:
         return "doc-" + sha1(f"{path}\0{index}".encode()).hexdigest()[:24]
 
     @staticmethod
+    @win_background.background
     def _walk(base: Path) -> tuple[list[Path], int]:
         """Indexable files under base, and how many were skipped (hidden, vendor, FRIDAY data, sensitive, large)."""
         files: list[Path] = []
@@ -1033,6 +1035,7 @@ class VectorMemory:
         return files, skipped
 
     @staticmethod
+    @win_background.background
     def _public_chunks(path: Path) -> tuple[int, dict[int, str]]:
         """The file's chunk slots and the public ones. A chunk the privacy classifier does not call public (a
         password, a card number, a private address) is never embedded."""

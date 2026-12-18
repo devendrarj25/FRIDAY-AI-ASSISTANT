@@ -28,6 +28,7 @@ import {
   visibleLanes,
   type Need,
 } from "@/lib/friday/voice-engine/voice-provider-router";
+import { laneBacksNeed } from "@/lib/friday/voice-engine/voice-engine-registry";
 import {
   prepareForSpeech,
   sanitizePronunciations,
@@ -143,7 +144,8 @@ function RealtimeCloudSession({
       <p>
         Needs Auto mode ({autoOn ? "on" : "off now"}), paid use allowed and approved above, a saved
         OpenAI key ({keys[provider] ? "saved" : "none"}), and privacy mode off. Microphone audio
-        leaves this PC while it runs.
+        leaves this PC while it runs. It is a separate chat with the provider: it has no FRIDAY
+        tools, memory or approvals, and it is not part of Auto mode.
       </p>
       <label className="flex items-center gap-2">
         <span>Provider</span>
@@ -652,6 +654,7 @@ export function VoiceEngineSettings() {
               privacyMode: prefs.voice.privacyMode === true,
               billingAllowsPaid: billing.billing.paidAccess,
               online: typeof navigator === "undefined" ? true : navigator.onLine,
+              lanes: laneBacksNeed,
             },
             settings,
             ledger,

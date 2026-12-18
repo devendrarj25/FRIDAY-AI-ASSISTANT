@@ -1,0 +1,292 @@
+/**
+ * The two warm-ups that start beside the kernel (electron/boot-warm.cjs): the speech ear and the fast chat model, each a
+ * background stage of the boot plan. Nothing here opens a microphone or holds the boot screen; every stage ends in an
+ * honest state with its cause. Fake hooks and a fake clock, so no PC, model or microphone is needed.
+ */
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { describe, expect, it, vi } from "vitest";
+
+const require_ = createRequire(import.meta.url);
+const root = path.resolve(__dirname, "..", "..");
+const read = (file: string) => readFileSync(path.join(root, file), "utf8");
+const warmApi = require_("../../electron/boot-warm.cjs") as {
+  createBootWarm: (deps: Record<string, unknown>) => {
+    warmSpeech: () => Promise<void>;
+    warmModel: () => Promise<void>;
+  };
+  VOICE_LABEL: string;
+  MODEL_LABEL: string;
+};
+const sched = require_("../../electron/startup-scheduler.cjs") as {
+  TIER_POLICY: Record<
+    string,
+    { warmAt: string; warmBudgetMs: { voice: number; model: number }; warmModels: boolean }
+  >;
+  MILESTONES: string[];
+};
+const plan = require_("../../electron/boot-plan.cjs") as {
+  stageFor: (label: string) => string | null;
+  STAGES: Array<{ id: string; background?: boolean }>;
+};
+
+type Value = Record<string, unknown>;
+
+function rig(
+  tier = "T2",
+  over: {
+    mode?: string;
+    installed?: boolean;
+    warm?: Value[];
+    peek?: Value[];
+    intent?: boolean;
+    model?: () => Promise<{ status: string; reason?: string }>;
+    halted?: boolean;
+    whenReady?: Promise<unknown>;
+  } = {},
+) {
+  const events: string[] = [];
+  const clock = { t: 0 };
+  const warmReplies = [
+    ...(over.warm ?? [{ ready: true, engine: "faster-whisper", model: "base" }]),
+  ];
+  const peekReplies = [...(over.peek ?? [])];
+  const speech = {
+    mode: vi.fn(() => over.mode ?? "auto"),
+    installed: vi.fn(() => over.installed ?? true),
+    plan: vi.fn(async () => {
+      events.push("plan");
+    }),
+    warm: vi.fn(async () => {
+      events.push("warm");
+      return warmReplies.shift() as Value;
+    }),
+    peek: vi.fn(async () => {
+      events.push("peek");
+      return (peekReplies.length > 1 ? peekReplies.shift() : peekReplies[0]) as Value;
+    }),
+  };
+  const model = {
+    hasIntent: vi.fn(() => over.intent ?? true),
+    warm: vi.fn(over.model ?? (async () => ({ status: "warmed" }))),
+  };
+  const reports: Array<[string, string, string | undefined]> = [];
+  const details: string[] = [];
+  const begins: string[] = [];
+  const milestones: string[] = [];
+  const bootWarm = warmApi.createBootWarm({
+    policy: () => sched.TIER_POLICY[tier],
+    begin: (label: string) => begins.push(label),
+    report: (label: string, status: string, why?: string) => reports.push([label, status, why]),
+    detail: (_label: string, text: string) => details.push(text),
+    milestone: (name: string) => milestones.push(name),
+    whenReady: over.whenReady ?? Promise.resolve(),
+    halted: () => over.halted === true,
+    speech,
+    model,
+    now: () => clock.t,
+    sleep: async (ms: number) => {
+      clock.t += ms;
+    },
+  });
+  return { bootWarm, speech, model, reports, details, begins, milestones, clock, events };
+}
+
+describe("the speech warm", () => {
+  it("loads the ear on this PC and ends ok only when the status says it is ready", async () => {
+    const r = rig("T2");
+    await r.bootWarm.warmSpeech();
+    expect(r.begins).toEqual([warmApi.VOICE_LABEL]);
+    expect(r.reports).toEqual([
+      [warmApi.VOICE_LABEL, "ok", "faster-whisper (base) loaded on this PC"],
+    ]);
+    // The plan of this PC reaches the worker before it starts.
+    expect(r.events).toEqual(["plan", "warm"]);
+    expect(r.milestones).toEqual(["voice-warm-start", "voice-warm-done"]);
+  });
+
+  it("polls a still-loading ear with its live line, then ends with the answer", async () => {
+    const r = rig("T2", {
+      warm: [{ ready: false, loading: { stage: "model", elapsedMs: 21_000, slow: true } }],
+      peek: [
+        { ready: false, loading: { stage: "model", elapsedMs: 23_000 } },
+        { ready: true, engine: "faster-whisper", model: "small" },
+      ],
+    });
+    await r.bootWarm.warmSpeech();
+    expect(r.details).toEqual(["loading the speech model 21 s", "loading the speech model 23 s"]);
+    expect(r.reports[0]?.[1]).toBe("ok");
+  });
+
+  it("ends as skipped (never ok) when the tier budget runs out while it still loads", async () => {
+    const r = rig("T2", {
+      warm: [{ ready: false, loading: { stage: "engine", elapsedMs: 1000 } }],
+      peek: [{ ready: false, loading: { stage: "engine", elapsedMs: 70_000 } }],
+    });
+    await r.bootWarm.warmSpeech();
+    expect(r.reports).toEqual([
+      [warmApi.VOICE_LABEL, "skipped", "still loading; it carries on in the background"],
+    ]);
+    // It polled for about the budget (60 s on T2) and no longer.
+    expect(r.clock.t).toBeGreaterThanOrEqual(sched.TIER_POLICY["T2"]!.warmBudgetMs.voice);
+    expect(r.clock.t).toBeLessThan(sched.TIER_POLICY["T2"]!.warmBudgetMs.voice + 4000);
+  });
+
+  it("reports why the ear did not load, with the status's own reason", async () => {
+    const r = rig("T3", { warm: [{ ready: false, reason: "The speech model did not load." }] });
+    await r.bootWarm.warmSpeech();
+    expect(r.reports).toEqual([[warmApi.VOICE_LABEL, "warn", "The speech model did not load."]]);
+  });
+
+  it("is skipped, with the reason, in Cloud voice mode, with no installed model, and after Stop everything", async () => {
+    const cloud = rig("T2", { mode: "cloud" });
+    await cloud.bootWarm.warmSpeech();
+    expect(cloud.reports[0]?.[1]).toBe("skipped");
+    expect(cloud.speech.warm).not.toHaveBeenCalled();
+    const bare = rig("T2", { installed: false });
+    await bare.bootWarm.warmSpeech();
+    expect(bare.reports[0]).toEqual([
+      warmApi.VOICE_LABEL,
+      "skipped",
+      "no speech model is installed yet (Voice repair in Settings installs it)",
+    ]);
+    expect(bare.speech.warm).not.toHaveBeenCalled();
+    const stopped = rig("T2", { halted: true });
+    await stopped.bootWarm.warmSpeech();
+    expect(stopped.reports[0]?.[2]).toBe("Stop everything is on");
+    expect(stopped.speech.warm).not.toHaveBeenCalled();
+  });
+
+  it("a thrown error is a warn with its text, never a crash", async () => {
+    const r = rig("T2");
+    r.speech.warm.mockRejectedValueOnce(new Error("worker spawn failed"));
+    await expect(r.bootWarm.warmSpeech()).resolves.toBeUndefined();
+    expect(r.reports).toEqual([[warmApi.VOICE_LABEL, "warn", "worker spawn failed"]]);
+  });
+
+  it("a strong PC starts at once; a common or small PC waits for FRIDAY ready", async () => {
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    const small = rig("T1", { whenReady: gate });
+    const run = small.bootWarm.warmSpeech();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(small.begins).toEqual([]);
+    expect(small.speech.warm).not.toHaveBeenCalled();
+    open();
+    await run;
+    expect(small.begins).toEqual([warmApi.VOICE_LABEL]);
+    const strong = rig("T3", { whenReady: new Promise(() => undefined) });
+    await strong.bootWarm.warmSpeech();
+    expect(strong.begins).toEqual([warmApi.VOICE_LABEL]);
+  });
+});
+
+describe("the chat model warm", () => {
+  it("ends ok when the model loaded, and the stage is a background stage that never holds the bar", async () => {
+    const r = rig("T2");
+    await r.bootWarm.warmModel();
+    expect(r.reports).toEqual([[warmApi.MODEL_LABEL, "ok", "the fast chat model is loaded"]]);
+    expect(r.milestones).toEqual(["model-warm-start", "model-warm-done"]);
+    for (const id of ["voice", "warm-model"]) {
+      expect(plan.STAGES.find((stage) => stage.id === id)?.background).toBe(true);
+    }
+  });
+
+  it("a T0 PC never warms a chat model; no intent, Stop everything and a model already loaded are explained", async () => {
+    const small = rig("T0");
+    await small.bootWarm.warmModel();
+    expect(small.reports[0]?.[1]).toBe("skipped");
+    expect(small.model.warm).not.toHaveBeenCalled();
+    const none = rig("T2", { intent: false });
+    await none.bootWarm.warmModel();
+    expect(none.reports[0]?.[2]).toBe("no chat model has been used yet");
+    expect(none.model.warm).not.toHaveBeenCalled();
+    const stopped = rig("T2", { halted: true });
+    await stopped.bootWarm.warmModel();
+    expect(stopped.model.warm).not.toHaveBeenCalled();
+    const loaded = rig("T2", { model: async () => ({ status: "skipped", reason: "resident" }) });
+    await loaded.bootWarm.warmModel();
+    expect(loaded.reports[0]?.[1]).toBe("ok");
+    const busy = rig("T2", { model: async () => ({ status: "skipped", reason: "busy" }) });
+    await busy.bootWarm.warmModel();
+    expect(busy.reports[0]).toEqual([
+      warmApi.MODEL_LABEL,
+      "skipped",
+      "the PC is busy, so the model loads on first use",
+    ]);
+    const failed = rig("T2", { model: async () => ({ status: "failed" }) });
+    await failed.bootWarm.warmModel();
+    expect(failed.reports[0]?.[1]).toBe("warn");
+  });
+
+  it("a model still loading when the budget ends is skipped as 'carries on', never ok", async () => {
+    vi.useFakeTimers();
+    try {
+      const r = rig("T2", { model: () => new Promise(() => undefined) });
+      const run = r.bootWarm.warmModel();
+      await vi.advanceTimersByTimeAsync(sched.TIER_POLICY["T2"]!.warmBudgetMs.model + 10);
+      await run;
+      expect(r.reports).toEqual([
+        [warmApi.MODEL_LABEL, "skipped", "still loading; it carries on in the background"],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("the plan, the policy and the wiring", () => {
+  it("names both stages in the boot plan, and no other label can land on them", () => {
+    expect(plan.stageFor(warmApi.VOICE_LABEL)).toBe("voice");
+    expect(plan.stageFor(warmApi.MODEL_LABEL)).toBe("warm-model");
+    expect(plan.stageFor("Preparing speech recognition")).toBe("voice");
+  });
+
+  it("each tier says when the warm-ups start and how long they may work: strong PCs at the spawn, others at ready", () => {
+    expect(sched.TIER_POLICY["T0"]!.warmAt).toBe("ready");
+    expect(sched.TIER_POLICY["T1"]!.warmAt).toBe("ready");
+    expect(sched.TIER_POLICY["T2"]!.warmAt).toBe("spawn");
+    expect(sched.TIER_POLICY["T3"]!.warmAt).toBe("spawn");
+    for (const [tier, row] of Object.entries(sched.TIER_POLICY)) {
+      expect(row.warmBudgetMs.voice, tier).toBeGreaterThan(0);
+      // The chat model budget is zero exactly where the policy never warms models.
+      expect(row.warmBudgetMs.model > 0, tier).toBe(row.warmModels);
+    }
+    for (const name of [
+      "voice-warm-start",
+      "voice-warm-done",
+      "model-warm-start",
+      "model-warm-done",
+    ]) {
+      expect(sched.MILESTONES).toContain(name);
+    }
+  });
+
+  it("main registers both as scheduler tasks started after the kernel spawn, never in the boot self-test, and calls only the status warm", () => {
+    const main = read("electron/main.cjs");
+    const start = main.indexOf("function startAfterKernel(");
+    const body = main.slice(start, main.indexOf("function startPressureMonitor"));
+    expect(body).toContain("if (!process.env.FRIDAY_BOOT_SELFTEST) {");
+    expect(body).toContain('id: "voice-warm"');
+    expect(body).toContain('id: "model-warm"');
+    expect(body.indexOf('id: "voice-warm"')).toBeLessThan(
+      body.indexOf("scheduler.startDeferred()"),
+    );
+    expect(body).toContain("void bootWarmNow().warmSpeech();");
+    expect(body).toContain("void bootWarmNow().warmModel();");
+    const factory = main.slice(
+      main.indexOf("function bootWarmNow()"),
+      main.indexOf("async function localChatTag()"),
+    );
+    expect(factory).toContain("stt.status(false, { localOnly: true, warm: true })");
+    // Loading is not listening: no microphone, capture or speaking call in the warm wiring.
+    expect(factory).not.toMatch(/transcribe|speak|mic|capture|handsFree|autoApprove/i);
+    expect(factory).toContain("modelPrewarm.request(");
+    // The module itself is pure: nothing but the injected hooks.
+    const module_ = read("electron/boot-warm.cjs");
+    expect(module_).not.toMatch(/require\(["'](?!node:)/);
+    expect(module_).not.toMatch(/transcribe|speak\(|getUserMedia/);
+  });
+});

@@ -163,14 +163,21 @@ function isHardClip(result) {
  *   paidUnlocked?: () => boolean,
  *   costsMoney?: (provider: string) => boolean,
  *   hasCloudKey?: (provider: string) => boolean,
+ *   realGate?: (provider: string, stage: string) => { ok?: boolean, error?: string },
+ *   laneHealth?: () => Record<string, { state: string, retryInS?: number, lastError?: string }>,
  *   localState?: () => Promise<{ stt?: object, tts?: object }>,
  * }} deps
+ * `realGate` is the gate the speech engine itself asks before an upload (electron/voice-cloud.cjs `gate`): when it is
+ * wired, a lane is Ready only if that gate says yes, so the page can never say Ready where the upload is refused.
+ * `laneHealth` is the ear's own cooldown view (electron/stt.cjs `cloudEarLanes`), shown next to each ear lane.
  */
 function createVoiceMode({
   prefs,
   paidUnlocked = () => false,
   costsMoney = () => true,
   hasCloudKey = () => false,
+  realGate = null,
+  laneHealth = () => ({}),
   localState = async () => ({}),
 }) {
   const voice = () => {
@@ -259,14 +266,32 @@ function createVoiceMode({
     })();
     const lanes = [];
     let hiddenLanes = 0;
+    // Keyed lanes the billing firewall keeps hidden, by stage: the page says they wait for paid access.
+    const waitingPaid = { ear: [], speaker: [] };
+    let health = {};
+    try {
+      health = laneHealth() || {};
+    } catch {
+      health = {};
+    }
     for (const lane of CLOUD_LANES) {
       const costs = costsMoney(lane.id) === true;
       if (costs && !paid) {
         hiddenLanes += 1;
+        if (lane.connected && hasCloudKey(lane.id)) waitingPaid[lane.stage].push(lane.id);
         continue;
       }
       const gate = sttGate(lane.id, {}, lane.stage);
-      const open = gate.ok && lane.connected;
+      // The engine's own gate has the last word (it also checks the spend approval, the quotas and the connection).
+      let real = null;
+      if (gate.ok && lane.connected && realGate) {
+        try {
+          real = realGate(lane.id, lane.stage) || { ok: false };
+        } catch {
+          real = { ok: false, error: "the cloud gate could not be read" };
+        }
+      }
+      const open = gate.ok && lane.connected && (real ? real.ok === true : true);
       lanes.push({
         id: lane.id,
         label: lane.label,
@@ -280,7 +305,10 @@ function createVoiceMode({
           ? ""
           : !lane.connected
             ? "not connected here yet (unverified: the provider page was not fetched)"
-            : gate.reason,
+            : gate.ok && real
+              ? String(real.error || "the cloud gate refused")
+              : gate.reason,
+        ...(lane.stage === "ear" && health[lane.id] ? { health: health[lane.id] } : {}),
       });
     }
     let local = {};
@@ -298,6 +326,7 @@ function createVoiceMode({
       privacyMode: v.privacyMode === true,
       paidAccess: paid,
       hiddenLanes,
+      waitingPaid,
       lanes,
       local,
     };

@@ -181,7 +181,13 @@ describe("Fix voice checks her own voice and mends what is broken", () => {
       ],
     });
     expect(result.ok).toBe(false);
-    expect(result.faults).toEqual(["mic-no-device", "stt-model-missing", "tts-engine-fail"]);
+    // The ear that is "not verified" is a worker to start again; the weights probe names the missing files separately.
+    expect(result.faults).toEqual([
+      "mic-no-device",
+      "stt-engine-crash",
+      "tts-engine-fail",
+      "stt-model-missing",
+    ]);
     expect(result.parts.filter((part) => part.id === "engine")).toHaveLength(1);
   });
 
@@ -212,8 +218,11 @@ describe("Fix voice checks her own voice and mends what is broken", () => {
     expect(mode).toContain("void this.selfCheckVoice(true);");
     expect(mode).toContain("void this.selfCheckVoice(false);");
     expect(mode).toMatch(
-      /await this\.verifyVoiceRuntime\(\{\s*heal: false,\s*loadModel: !this\.state\.stt\.ready,?\s*\}\)/,
+      /await this\.verifyVoiceRuntime\(\{\s*heal: false,\s*(?:\/\/[^\n]*\n\s*)?loadModel:\s*!this\.state\.stt\.ready &&\s*!this\.recognitionPending &&\s*!this\.state\.stt\.loading,?\s*\}\)/,
     );
+    // the automatic check waits for a load in flight and the check never writes the live ear verdict
+    expect(mode).toContain("this.autoCheckWaiting = true");
+    expect(mode).not.toMatch(/ready: Boolean\(result\?\.ok\)/);
     expect(mode).toContain("clearTimeout(this.autoCheckTimer)");
   });
 });

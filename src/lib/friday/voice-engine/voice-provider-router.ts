@@ -374,6 +374,11 @@ export type RouteRequest = {
   /** Hybrid only: the local engine was not sure about this clip, so a cloud lane may be asked. */
   hard?: boolean;
   online: boolean;
+  /**
+   * Whether the main process builds a request for this provider at this need (the registry's lane rows). When given, a
+   * cloud provider without one is refused, so a preview never names a lane the main process would refuse.
+   */
+  lanes?: (providerId: string, need: Need) => boolean;
 };
 
 export type RouteDecision = {
@@ -391,6 +396,7 @@ function lacksFreeProof(p: ProviderCaps): boolean {
 }
 
 /** The refusal for a cloud lane with no cost proof: it is treated like a paid lane. */
+const NO_LANE = "no connection is built for it at this step here yet";
 const NO_COST_PROOF = "no cost proof: paid access must be on";
 const TRIAL_ONLY = "only a one-time trial credit, not a free allowance: paid access must be on";
 
@@ -455,6 +461,10 @@ export function routeVoice(
 
   if (cloudAllowed) {
     for (const p of table.filter((x) => x.kind === "cloud" && fits(x))) {
+      if (request.lanes && !request.lanes(p.id, request.need)) {
+        refused.push({ id: p.id, why: NO_LANE });
+        continue;
+      }
       if (!settings.allowedProviders.includes(p.id)) {
         refused.push({ id: p.id, why: "not on the allowed list" });
         continue;

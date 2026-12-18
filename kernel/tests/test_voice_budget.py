@@ -173,3 +173,54 @@ def test_the_final_reader_may_burst_past_the_steady_share(monkeypatch):
     monkeypatch.delenv("FRIDAY_VOICE_CORES")
     assert vb.cpu_count() == 8
     assert sum(g.threads for g in vb.plan("thinking")) == 7  # the final reader's cap (6) and the audio group
+
+
+def _budget_file(tmp_path, monkeypatch, body: str):
+    path = tmp_path / "runtime-budget.json"
+    path.write_text(body, encoding="utf-8")
+    monkeypatch.setenv(vb.BUDGET_ENV, str(path))
+    vb._cap_cache = None
+    return path
+
+
+def test_a_stressed_budget_file_lowers_the_cores_a_session_is_built_with(tmp_path, monkeypatch):
+    monkeypatch.delenv(vb.CORES_ENV, raising=False)
+    monkeypatch.delenv(vb.BURST_ENV, raising=False)
+    monkeypatch.setattr(vb, "_available", lambda: 12)
+    _budget_file(tmp_path, monkeypatch, '{"at": 1, "stressed": true, "threads": 3}')
+    assert vb.live_cap(now=0.0) == 3
+    assert vb.cpu_count() == 3
+    assert vb.session_settings("asr_final", "thinking")["intra_op"] <= 2
+
+
+def test_a_calm_missing_or_damaged_file_changes_nothing(tmp_path, monkeypatch):
+    monkeypatch.delenv(vb.CORES_ENV, raising=False)
+    monkeypatch.setattr(vb, "_available", lambda: 12)
+    for body in (
+        '{"stressed": false, "threads": 2}',
+        "not json",
+        "[]",
+        '{"stressed": true}',
+        '{"stressed": true, "threads": 0}',
+    ):
+        _budget_file(tmp_path, monkeypatch, body)
+        assert vb.live_cap(now=0.0) == 0
+        assert vb.cpu_count() == 12
+    monkeypatch.setenv(vb.BUDGET_ENV, str(tmp_path / "missing.json"))
+    vb._cap_cache = None
+    assert vb.live_cap(now=0.0) == 0
+
+
+def test_the_file_is_read_again_after_two_seconds_and_a_calm_one_lifts_the_ceiling(tmp_path, monkeypatch):
+    monkeypatch.delenv(vb.CORES_ENV, raising=False)
+    path = _budget_file(tmp_path, monkeypatch, '{"stressed": true, "threads": 2}')
+    assert vb.live_cap(now=100.0) == 2
+    path.write_text('{"stressed": false, "threads": 8}', encoding="utf-8")
+    assert vb.live_cap(now=101.0) == 2  # inside the cache window
+    assert vb.live_cap(now=103.0) == 0  # plugged in again: no ceiling
+
+
+def test_without_the_env_name_there_is_no_ceiling(monkeypatch):
+    monkeypatch.delenv(vb.BUDGET_ENV, raising=False)
+    vb._cap_cache = None
+    assert vb.live_cap() == 0

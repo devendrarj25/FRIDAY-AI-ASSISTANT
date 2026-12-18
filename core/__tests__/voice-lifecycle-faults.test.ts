@@ -113,6 +113,61 @@ describe("a microphone that opens but nothing can hear", () => {
     expect(release).toHaveBeenCalledWith("dictation");
   });
 
+  it("model still loading: the start waits for it (12 s at most) instead of failing at once", async () => {
+    let calls = 0;
+    bridge = {
+      sttStatus: async () => {
+        calls += 1;
+        return calls < 4
+          ? {
+              available: true,
+              ready: false,
+              engine: "faster-whisper",
+              loading: { stage: "model", elapsedMs: calls * 1000 },
+            }
+          : { available: true, ready: true, engine: "faster-whisper", model: "small" };
+      },
+    };
+    arrange({ acquire: true });
+    const errors: string[] = [];
+    const dictation = new DesktopDictation({
+      onError: (m) => void errors.push(m),
+      onFinal: () => undefined,
+      silenceMs: () => 700,
+    });
+    const started = dictation.start();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await started).toBe(true);
+    expect(errors).toEqual([]);
+    expect(calls).toBeGreaterThanOrEqual(4);
+    dictation.stop();
+  });
+
+  it("model that keeps loading past the wait: one measured reason, never the generic line", async () => {
+    bridge = {
+      sttStatus: async () => ({
+        available: true,
+        ready: false,
+        engine: "faster-whisper",
+        loading: { stage: "model", elapsedMs: 90_000, slow: true },
+      }),
+    };
+    arrange({ acquire: true });
+    const errors: string[] = [];
+    const dictation = new DesktopDictation({
+      onError: (m) => void errors.push(m),
+      onFinal: () => undefined,
+      silenceMs: () => 700,
+    });
+    const started = dictation.start();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(await started).toBe(false);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(/speech|model/i);
+    expect(errors[0]).not.toMatch(/not verified/i);
+    expect(release).toHaveBeenCalledWith("dictation");
+  });
+
   it("kernel down: the status call fails, the microphone is let go, a plain reason is shown", async () => {
     bridge = {
       sttStatus: async () => {

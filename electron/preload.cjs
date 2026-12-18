@@ -931,6 +931,14 @@ contextBridge.exposeInMainWorld("friday", {
   onModelPullDone: on("models:pull-done"),
 });
 
+// The heartbeat also carries the page's last frame sample (`droppedPct|tier|atMs`, set by the page's own governor on the
+// root element): the main process holds heavy work while the page drops frames. A page with no sample sends nothing.
 setInterval(() => {
-  ipcRenderer.invoke("watchdog:beat").catch(() => {});
+  let frames = null;
+  try {
+    frames = globalThis.document?.documentElement?.dataset?.fridayFrames ?? null;
+  } catch {
+    /* no document yet */
+  }
+  ipcRenderer.invoke("watchdog:beat", frames).catch(() => {});
 }, 5000);

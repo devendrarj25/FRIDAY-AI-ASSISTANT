@@ -47,9 +47,31 @@ function tierFromHardware(hw) {
 }
 
 /**
+ * Logical processors at or under this are a "few cores" PC. The one number for both answers to "how strong is this PC":
+ * the first-launch hint before any probe (electron/pre-ready.cjs, which starts such a PC in T0) and the scheduler's own
+ * limits after it (`constraintsFrom`), so a PC never counts as few-core in one place and not in the other.
+ */
+const FEW_CORES = 4;
+
+/**
+ * Limits that depend on facts a tier does not carry, read by the scheduler only (a tier keeps its meaning for model
+ * residency and the chat tiers): `fewCores` keeps one CPU task at a time, `hdd` keeps process spawns and disk scans to
+ * one at a time and out of the first minute (they wait for FRIDAY ready like a common PC's). An unknown fact limits
+ * nothing: `media` is "ssd", "hdd", "scm" or null when Windows did not say.
+ */
+function constraintsFrom({ cores = 0, media = null } = {}) {
+  const logical = Number(cores) || 0;
+  return { fewCores: logical > 0 && logical <= FEW_CORES, hdd: media === "hdd" };
+}
+
+/**
  * What each tier allows. `idleMs` is how long the owner has been quiet before stage 3 starts. `holdUntilReady` lists the
  * cost classes that wait for FRIDAY ready, `holdUntilKernel` those that wait for the kernel's health answer (ready
  * implies it). "self-index" is the background index of FRIDAY's own source: low priority, after ready on every tier.
+ * `warmAt` is when the speech and chat-model warm-ups start (electron/boot-warm.cjs): "spawn" is right after the kernel
+ * process is spawned, so they load beside its import; "ready" is once FRIDAY is ready, so a small or common PC never
+ * shares its memory and disk between the kernel import and a model load. `warmBudgetMs` is how long a warm-up stage may
+ * stay "working" before it is reported as still loading in the background (0: that warm-up never runs on this tier).
  */
 const TIER_POLICY = {
   T0: {
@@ -61,6 +83,8 @@ const TIER_POLICY = {
     warmModels: false,
     pluginsLazy: true,
     modelWarmIdleMs: Infinity,
+    warmAt: "ready",
+    warmBudgetMs: { voice: 120_000, model: 0 },
   },
   T1: {
     idleMs: 2500,
@@ -71,6 +95,8 @@ const TIER_POLICY = {
     warmModels: true,
     pluginsLazy: false,
     modelWarmIdleMs: 10_000,
+    warmAt: "ready",
+    warmBudgetMs: { voice: 90_000, model: 45_000 },
   },
   T2: {
     idleMs: 1500,
@@ -81,6 +107,8 @@ const TIER_POLICY = {
     warmModels: true,
     pluginsLazy: false,
     modelWarmIdleMs: 6000,
+    warmAt: "spawn",
+    warmBudgetMs: { voice: 60_000, model: 30_000 },
   },
   T3: {
     idleMs: 1000,
@@ -91,6 +119,8 @@ const TIER_POLICY = {
     warmModels: true,
     pluginsLazy: false,
     modelWarmIdleMs: 3000,
+    warmAt: "spawn",
+    warmBudgetMs: { voice: 60_000, model: 30_000 },
   },
 };
 
@@ -113,6 +143,10 @@ const MILESTONES = [
   "window-shown",
   "renderer-loaded",
   "kernel-ready",
+  "voice-warm-start",
+  "voice-warm-done",
+  "model-warm-start",
+  "model-warm-done",
   "interactive",
   "deferred-start",
   "deferred-done",
@@ -145,6 +179,7 @@ function createStartupScheduler({
   onMilestone = null,
 } = {}) {
   let currentTier = TIER_POLICY[tier] ? tier : "T1";
+  let constraints = constraintsFrom();
   const timeline = [];
   const tasks = [];
   const running = new Map();
@@ -200,6 +235,23 @@ function createStartupScheduler({
     return currentTier;
   }
 
+  /** The PC's own limits (`constraintsFrom`): a new probe replaces them; anything but the two flags is ignored. */
+  function setConstraints(next) {
+    constraints = constraintsFrom();
+    if (next && typeof next === "object") {
+      constraints = { fewCores: next.fewCores === true, hdd: next.hdd === true };
+    }
+    return constraints;
+  }
+
+  /** How many tasks of a class may run at once: the tier's cap, lowered by the PC's limits. */
+  function capFor(cost) {
+    const cap = policy().caps[cost];
+    if (constraints.hdd && (cost === "disk" || cost === "spawn")) return Math.min(cap, 1);
+    if (constraints.fewCores && cost === "cpu") return Math.min(cap, 1);
+    return cap;
+  }
+
   /** Whether the PC is calm enough for the next deferred task right now. */
   function calm() {
     if (isBusy()) return { ok: false, reason: "busy" };
@@ -246,7 +298,10 @@ function createStartupScheduler({
   function held(cost) {
     if (!gated) return false;
     const waited = deferredStarted ? now() - deferredAt : 0;
-    if (policy().holdUntilReady.includes(cost) && !ready && waited < READY_HOLD_MAX_MS) return true;
+    const waitsForReady =
+      policy().holdUntilReady.includes(cost) ||
+      (constraints.hdd && (cost === "disk" || cost === "spawn"));
+    if (waitsForReady && !ready && waited < READY_HOLD_MAX_MS) return true;
     return (
       policy().holdUntilKernel.includes(cost) &&
       !kernelHealthy &&
@@ -267,6 +322,7 @@ function createStartupScheduler({
     return {
       stage: deferredStarted ? 3 : 2,
       tier: currentTier,
+      constraints: { ...constraints },
       doneTasks: done,
       totalTasks: tasks.length,
       currentTask: current ? current.label : "",
@@ -319,7 +375,7 @@ function createStartupScheduler({
         continue;
       }
       if (held(task.cost)) continue;
-      if (runningOfClass(task.cost) >= policy().caps[task.cost]) continue;
+      if (runningOfClass(task.cost) >= capFor(task.cost)) continue;
       task.state = "running";
       running.set(task.id, task);
       Promise.resolve()
@@ -397,6 +453,7 @@ function createStartupScheduler({
     whenCalm,
     status,
     setTier,
+    setConstraints,
     tier: () => currentTier,
     policy,
   };
@@ -406,6 +463,8 @@ module.exports = {
   createStartupScheduler,
   tierFor,
   tierFromHardware,
+  constraintsFrom,
+  FEW_CORES,
   TIER_POLICY,
   READY_HOLD_MAX_MS,
   KERNEL_HOLD_MAX_MS,

@@ -432,6 +432,14 @@ function cacheKey(projectRoot) {
   ].join("|");
 }
 
+/**
+ * Probes in flight, by cache key. The kernel start, the speech engine, the voice, the toolchain and the Doctor all ask for
+ * the interpreter, and the first start asks several of them at once (the main process also starts one early, beside the
+ * window): the callers that ask for the same interpreter at the same time share one probe instead of each running its own
+ * `python -c` per candidate. A forced call (the runtime was repaired) always starts a new probe.
+ */
+const inflight = new Map();
+
 async function resolvePython(projectRoot = null, force = false) {
   // The packaged boot self-test only has to mount the window. Extracting the
   // bundled runtime and probing every interpreter is synchronous or several
@@ -453,6 +461,17 @@ async function resolvePython(projectRoot = null, force = false) {
   }
   const key = cacheKey(projectRoot);
   if (cached && cachedKey === key && !force && fs.existsSync(cached.executable)) return cached;
+  const running = inflight.get(key);
+  if (running && !force) return running;
+  const run = probeInterpreters(projectRoot, key).finally(() => {
+    if (inflight.get(key) === run) inflight.delete(key);
+  });
+  inflight.set(key, run);
+  return run;
+}
+
+/** The sequential probe of every candidate for one cache key (see resolvePython). */
+async function probeInterpreters(projectRoot, key) {
   cached = null;
   cachedKey = key;
   let staged = false;
@@ -498,6 +517,7 @@ async function resolvePython(projectRoot = null, force = false) {
 function invalidatePython() {
   cached = null;
   cachedKey = "";
+  inflight.clear();
 }
 
 module.exports = {

@@ -81,6 +81,42 @@ export function faultView(
   };
 }
 
+/** What a live microphone that stopped delivering sound is called: the track says muted, or only zeros arrive. */
+export type SilentStreamKind = "muted" | "silent";
+
+/**
+ * A microphone that opened but delivers no sound, as a fault the owner can act on. Windows' own privacy answer wins
+ * when it says the switch is off; an unknown or granted answer leaves the plain reason. This only describes: it never
+ * reopens anything, and it clears the moment sound returns.
+ */
+export function silentStreamFault(
+  kind: SilentStreamKind,
+  access: MicAccess | string | null | undefined = null,
+): MicFaultView {
+  const fromAccess = accessFault(access);
+  if (fromAccess) return fromAccess;
+  if (kind === "muted") {
+    return {
+      state: "device-error",
+      line: "Windows or the headset is muting the microphone. Check the mute key or switch, then press Retry.",
+      retry: true,
+    };
+  }
+  return {
+    state: "device-error",
+    line: "The microphone is open but sends no sound. Check the mute switch on the headset or keyboard and the Windows microphone privacy setting, then press Retry.",
+    retry: true,
+    settingsLink: MIC_PRIVACY_LINK,
+  };
+}
+
+/** The saved microphone could not open and the system default carries the capture; the saved choice is kept. */
+export const MIC_FALLBACK_LINE = "Using the default microphone until the one you chose returns.";
+
+/** The microphone could not be reopened after the bounded tries; the owner's Retry (or the next device change) is the way on. */
+export const MIC_GAVE_UP_LINE =
+  "The microphone could not be reopened. Plug it in or pick another input, then press Retry.";
+
 /** Another app (or exclusive mode) holds the microphone. Retry waits for it; picking another input also works. */
 export function busyFault(holder = ""): MicFaultView {
   const who = holder.trim();

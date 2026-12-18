@@ -31,6 +31,7 @@ import {
   type PcmContext,
 } from "./voice-engine/pcm-clip-player";
 import { echoLive } from "./voice-engine/echo-live";
+import { PLAYBACK_STALL_NOTE, playbackDeadlineMs } from "./voice-engine/playback-deadline";
 import { LOCAL_VOICE_STYLES, preferences, type VoiceModel } from "./preferences";
 import { listAudioDevices } from "./voice-audio";
 import { readFridayVoiceStatus } from "./voice-diagnostics-rows";
@@ -694,6 +695,23 @@ export function splitByLanguage(text: string): Array<{ text: string; lang: strin
   return out;
 }
 
+/** When sound last came out of the speaker (a clip began, a level was read, an element advanced); 0 before any. */
+let lastSoundStamp = 0;
+const noteSound = () => {
+  lastSoundStamp = Date.now();
+};
+/** The moment FRIDAY's voice was last heard coming out (0 when none yet): the supervisor's proof a speaker is alive. */
+export const lastSoundAt = (): number => lastSoundStamp;
+
+/** Set when a clip passed its deadline and the reply moved on; read once by the caller, which tells the owner. */
+let playbackStall = "";
+/** The line for a clip that never finished (empty when none); reading it clears it. */
+export function takePlaybackStallNote(): string {
+  const note = playbackStall;
+  playbackStall = "";
+  return note;
+}
+
 let currentAudio: HTMLAudioElement | null = null;
 /** Bumped on every stop so a late neural clip from the previous turn cannot play. */
 let speechGeneration = 0;
@@ -929,6 +947,28 @@ function playBase64(
       heard?.drop();
       finish(false);
     };
+    // A speaker that vanishes mid-clip can leave the element with neither "ended" nor "error": past the clip's own
+    // length plus a grace it counts as unheard, and the reply goes on through the next voice (like a refused play()).
+    let deadline: ReturnType<typeof setTimeout> | null = null;
+    const armDeadline = () => {
+      if (deadline !== null) clearTimeout(deadline);
+      deadline = setTimeout(
+        () => {
+          playbackStall = PLAYBACK_STALL_NOTE;
+          failed();
+        },
+        playbackDeadlineMs(Number(audio.duration)),
+      );
+    };
+    const onProgress = () => noteSound();
+    const listen = typeof audio.addEventListener === "function";
+    if (listen) {
+      audio.addEventListener("loadedmetadata", armDeadline);
+      audio.addEventListener("durationchange", armDeadline);
+      audio.addEventListener("timeupdate", onProgress);
+    }
+    noteSound();
+    armDeadline();
     // A saved speaker is set before the first sample; with none saved the clip plays at once, as it always did.
     if (savedSpeaker())
       void routeSpeaker(audio)
@@ -937,6 +977,12 @@ function playBase64(
     else void audio.play().catch(failed);
     return () => {
       // Whether it ended, failed or was cancelled: detach, stop and give the clip's resources back.
+      if (deadline !== null) clearTimeout(deadline);
+      if (listen) {
+        audio.removeEventListener("loadedmetadata", armDeadline);
+        audio.removeEventListener("durationchange", armDeadline);
+        audio.removeEventListener("timeupdate", onProgress);
+      }
       audio.onended = null;
       audio.onerror = null;
       try {
@@ -1061,8 +1107,10 @@ function getPcmPlayer(): PcmClipPlayer {
     onLevel: (rms) => {
       // The measured loudness of the samples that are playing drives the companion's mouth.
       try {
-        if (rms > 0) pulseSpeechAudio(Math.min(1, Math.pow(rms * 3.4, 0.72)));
-        else stopSpeechAudio();
+        if (rms > 0) {
+          noteSound();
+          pulseSpeechAudio(Math.min(1, Math.pow(rms * 3.4, 0.72)));
+        } else stopSpeechAudio();
       } catch {
         /* the companion is not on screen */
       }
@@ -1990,10 +2038,12 @@ export async function speakText(
   const api = bridge();
   const playback = {
     onStart: () => {
+      noteSound();
       duckOthers(true);
       hooks.onStart?.();
     },
     onEnd: () => {
+      noteSound();
       duckOthers(false);
       hooks.onEnd?.();
     },
@@ -2192,6 +2242,7 @@ function speakWithSystemVoice(
         return;
       }
       started = true;
+      noteSound();
       heard = playedTracker.startClip(spoken, 0, () => ({
         elapsedMs: atChar,
         durMs: spoken.length,
@@ -2202,6 +2253,7 @@ function speakWithSystemVoice(
     // the companion's mouth instead of a synthetic envelope.
     utter.onboundary = (event) => {
       atChar = Math.max(atChar, Number(event?.charIndex) || 0);
+      noteSound();
       pulseSpeechAudio(0.8);
     };
     utter.onend = () => {

@@ -22,7 +22,7 @@ import {
   type ProviderCaps,
   type RouteDecision,
 } from "./voice-provider-router";
-import { ttsLadderOrder } from "./voice-engine-registry";
+import { laneBacksNeed, ttsLadderOrder } from "./voice-engine-registry";
 
 /* ------------------------------------------------------------------ light Hindi voice rule */
 
@@ -187,10 +187,14 @@ function hasFreeProof(p: ProviderCaps): boolean {
   return p.lane?.costProof === "official" || p.lane?.costProof === "cached";
 }
 
-/** The cloud voices the existing provider router knows (Sarvam, Azure, ...), as ranking rows. */
+/**
+ * The cloud voices the provider router knows AND the main process builds a speaker request for (Sarvam, Azure), as
+ * ranking rows. A provider that lists text to speech but has no speaker lane (OpenAI's voices are refused as a speaker)
+ * is not a candidate, so the ranking never names a voice that would be refused.
+ */
 export function cloudTtsInfos(table: ProviderCaps[] = PROVIDERS): TtsProviderInfo[] {
   return table
-    .filter((p) => p.kind === "cloud" && p.needs.includes("tts"))
+    .filter((p) => p.kind === "cloud" && p.needs.includes("tts") && laneBacksNeed(p.id, "tts"))
     .map((p) => ({
       id: p.id,
       label: p.label,

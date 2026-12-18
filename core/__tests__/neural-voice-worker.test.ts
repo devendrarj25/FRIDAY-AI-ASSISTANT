@@ -400,8 +400,17 @@ describe("the supervisor restarts a hung speaker", () => {
     });
     expect(superviseVoice({ ...base, speechQueued: true })).toEqual({ act: false });
     expect(
-      superviseVoice({ ...base, speaking: true, speechQueued: true, silentMs: 99_000 }),
+      superviseVoice({ ...base, speaking: true, speechQueued: true, silentMs: 3_000 }),
     ).toEqual({ act: false });
+    expect(superviseVoice({ ...base, speaking: true, speechQueued: true })).toEqual({
+      act: false,
+    });
+  });
+
+  it("a speaking guard that stays up with no sound for the whole spell is a hung speaker, not a busy one", () => {
+    expect(
+      superviseVoice({ ...base, speaking: true, speechQueued: true, silentMs: 99_000 }),
+    ).toMatchObject({ act: true, remedy: "restart-tts", fault: "tts-engine-fail" });
   });
 
   it("still only releases the state when nothing is waiting or playing", () => {

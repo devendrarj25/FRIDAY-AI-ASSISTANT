@@ -10,7 +10,7 @@
  * "FRIDAY ready" is reported by the startup flow (electron/startup.cjs) as soon as the essential services are up: the
  * storage, the workspace, the local AI service and its health check. The boot screen leaves when it arrives, not after a
  * fixed number of seconds. The stages marked `background` (the folder scan, capabilities, runtimes, providers,
- * acceleration, plugins, local engines, models) carry on after that without holding the screen: they are not part of the
+ * acceleration, plugins, local engines, models, the speech and chat-model warm-ups) carry on after that without holding the screen: they are not part of the
  * bar's weight, their events carry `background: true` and the running `backgroundDone / backgroundTotal`, and the screen
  * shows them as one small line.
  */
@@ -105,6 +105,22 @@ const STAGES = [
     weight: 2,
     match: /^Restoring models/,
   },
+  // Warm-ups that start beside the kernel (electron/boot-warm.cjs): the speech ear and the fast chat model are loaded
+  // while the owner waits anyway, so the first spoken turn is not a cold start. They never hold the screen.
+  {
+    id: "voice",
+    background: true,
+    label: "Preparing speech recognition",
+    weight: 2,
+    match: /^Preparing speech/,
+  },
+  {
+    id: "warm-model",
+    background: true,
+    label: "Warming the chat model",
+    weight: 2,
+    match: /^Warming the chat model/,
+  },
   { id: "ready", label: "Getting FRIDAY ready", weight: 3, match: /^FRIDAY ready/ },
 ];
 
@@ -125,6 +141,8 @@ const RUNNING_TEXT = {
   state: "Restoring your state",
   verify: "Verifying the AI service",
   models: "Restoring models",
+  voice: "Preparing speech recognition",
+  "warm-model": "Warming the chat model",
   ready: "Getting FRIDAY ready",
 };
 

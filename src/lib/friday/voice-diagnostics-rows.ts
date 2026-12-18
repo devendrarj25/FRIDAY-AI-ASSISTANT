@@ -77,11 +77,28 @@ export function echoReferenceRows(diagnostics: EchoLiveDiagnostics): Diagnostics
   ];
 }
 
+/**
+ * The one suggestion the measured first-sound time can make: with the instant acknowledgement off and the turns kept
+ * over the budget, say what the switch does. Nothing is changed (a default flips only on the owner's own numbers), and
+ * nothing is said while the turns are within budget or none was measured.
+ */
+export function instantAckAdvice(
+  switches: VoiceSwitches,
+  monitor: LatencyMonitor = voiceLatency,
+): string {
+  if (switches.instantAck === true) return "";
+  const verdict = monitor.budgetVerdict();
+  if (verdict.verdict !== "over" && verdict.verdict !== "slow-tail") return "";
+  const typical = verdict.firstSound ? `${verdict.firstSound.p50} ms typical` : "over the budget";
+  return `first sound is ${typical} against ${verdict.budgetMs} ms: turning on Instant acknowledgement (Settings > Voice) plays a short pre-rendered line from this PC while the answer is made`;
+}
+
 /** Instant acknowledgement and early start: the stored setting, then what the latency monitor really stamped. */
 export function earlyStartRows(
   switches: VoiceSwitches,
   monitor: LatencyMonitor = voiceLatency,
 ): DiagnosticsRow[] {
+  const advice = instantAckAdvice(switches, monitor);
   return [
     {
       label: "instant acknowledgement (setting · armed to audible)",
@@ -92,6 +109,7 @@ export function earlyStartRows(
       value: `${onOff(switches.eagerTurn)} · ${stampedFigure("eagerOverlap", monitor)}`,
     },
     { label: "echo reference (setting)", value: onOff(switches.echoReference) },
+    ...(advice ? [{ label: "turn timing advice", value: advice }] : []),
   ];
 }
 
@@ -637,7 +655,28 @@ export type FridayVoiceStatus = {
   state: string;
   /** How many syntheses failed in the running worker (0 when unknown). */
   failures: number;
+  /** The speaker process itself: its state, whether it is warm, and the last slow or failed request (empty when unknown). */
+  speaker: string;
 };
+
+/** The speaker's own health as one short phrase, from whatever shape arrived; "" when it reported nothing. */
+function speakerPhrase(raw: unknown): string {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return "";
+  const row = raw as Record<string, unknown>;
+  const word = (value: unknown): string =>
+    typeof value === "string" && /^[a-z0-9-]{1,32}$/.test(value) ? value : "";
+  const state = word(row["state"]);
+  if (!state) return "";
+  const slow = Number(row["lastSlowMs"]);
+  const failure = word(row["lastFailure"]);
+  return [
+    `speaker ${state}${row["warm"] === true ? ", warm" : state === "cold" ? "" : ", not warmed yet"}`,
+    ...(Number.isFinite(slow) && slow > 0
+      ? [`last slow request ${Math.round(slow / 1000)} s`]
+      : []),
+    ...(failure ? [`last failure ${failure}`] : []),
+  ].join(" · ");
+}
 
 /** A worker status of any shape as a safe `FridayVoiceStatus`, or null when nothing was reported at all. */
 export function readFridayVoiceStatus(raw: unknown): FridayVoiceStatus | null {
@@ -668,6 +707,7 @@ export function readFridayVoiceStatus(raw: unknown): FridayVoiceStatus | null {
       Number.isFinite(Number(row["failures"])) && Number(row["failures"]) > 0
         ? Math.floor(Number(row["failures"]))
         : 0,
+    speaker: speakerPhrase(row["speaker"]),
   };
 }
 
@@ -692,7 +732,9 @@ export function fridayVoiceRows(status: FridayVoiceStatus | null, failure = ""):
   }
   const why = status.reason ? ` (${status.reason})` : "";
   // A cold read only knows what is installed; it cannot say what the running worker is doing.
-  const cold = status.live === false ? " · cold view: the speech worker is not running yet" : "";
+  const cold =
+    (status.live === false ? " · cold view: the speech worker is not running yet" : "") +
+    (status.speaker ? ` · ${status.speaker}` : "");
   const engine: EarsRow =
     status.engine === "friday-voice" && status.own && status.ready
       ? {

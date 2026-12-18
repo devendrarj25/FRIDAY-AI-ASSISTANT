@@ -182,7 +182,9 @@ describe("stream fallback: refusals and throws answer null", () => {
   });
 
   it("the dictation transcribes whenever the early read answers null", () => {
-    expect(sttSource).toMatch(/const adopted = provisional \? await provisional\.take\(\) : null;/);
+    expect(sttSource).toMatch(
+      /const adopted = provisional && !cloudHears \? await provisional\.take\(\) : null;/,
+    );
     expect(sttSource).toMatch(/const result = \(adopted \?\?\s*\(await api\.transcribe\(\{/);
   });
 });

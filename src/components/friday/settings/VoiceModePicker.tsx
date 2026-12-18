@@ -16,6 +16,7 @@ import {
   type VoiceStage,
 } from "@/lib/friday/voice-engine/voice-mode";
 import { modeRows, type ModeRow } from "@/lib/friday/voice-engine/voice-choices";
+import { waitingPaidLine } from "@/lib/friday/voice-engine/heard-answered";
 import type { VoiceModeState } from "@/lib/friday/use-voice-mode-status";
 
 const MODE_LABEL: Record<EngineMode, string> = {
@@ -81,6 +82,11 @@ export function VoiceModePicker({
             {stayed?.[stage] ? (
               <p role="status" className="text-meta-sm text-warning">
                 {stayed[stage]}
+              </p>
+            ) : null}
+            {state.phase === "ready" && waitingPaidLine(state.status, stage) ? (
+              <p role="status" className="text-meta-sm text-muted-foreground">
+                {waitingPaidLine(state.status, stage)}
               </p>
             ) : null}
           </div>

@@ -21,11 +21,11 @@ export type SupervisorInput = {
   brainActive: boolean;
   /** Replies are waiting to be said. */
   speechQueued: boolean;
-  /** Audio is coming out of the speaker right now. */
+  /** The speaking guard is up (a clip began and its end was not seen); a hung speaker keeps it up. */
   speaking: boolean;
   /** A speech model is being fetched (a first load is slow on purpose, not stuck). */
   downloading: boolean;
-  /** How long since audio last came out of the speaker (unset when the caller does not know). */
+  /** How long since sound last came out of the speaker (unset when no sound was ever stamped). */
   silentMs?: number;
 };
 
@@ -101,20 +101,19 @@ export function superviseVoice(input: SupervisorInput): SupervisorVerdict {
         fault: "none",
         reason: `thinking for ${seconds} s with no turn running`,
       };
-    case "SPEAKING":
-      if (input.speaking) return { act: false };
+    case "SPEAKING": {
+      // Hung: the speaking guard is up and replies wait, yet no sound has come out for the whole spell. A reply that
+      // is really sounding (or between two clauses) keeps stamping the sound clock, so it is never cut.
+      const hung = input.silentMs !== undefined && input.silentMs >= SPEAKER_HUNG_AFTER_MS;
+      if (input.speaking && !hung) return { act: false };
       if (input.speechQueued) {
-        // Replies wait but nothing plays: a speaker that is merely between clauses is quiet for a moment, a hung one
-        // for the whole spell. Restart it so the next clause is not queued behind the hung one.
-        if (input.silentMs === undefined || input.silentMs < SPEAKER_HUNG_AFTER_MS) {
-          return { act: false };
-        }
+        if (!hung) return { act: false };
         return {
           act: true,
           state: input.state,
           remedy: "restart-tts",
           fault: "tts-engine-fail",
-          reason: `replies waited ${Math.round(input.silentMs / 1000)} s with no sound`,
+          reason: `replies waited ${Math.round((input.silentMs ?? 0) / 1000)} s with no sound`,
         };
       }
       return {
@@ -124,6 +123,7 @@ export function superviseVoice(input: SupervisorInput): SupervisorVerdict {
         fault: "tts-engine-fail",
         reason: `speaking for ${seconds} s with nothing playing`,
       };
+    }
     case "ERROR":
       return {
         act: true,

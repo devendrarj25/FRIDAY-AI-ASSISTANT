@@ -17,8 +17,14 @@ describe("Auto Mode local speech recognition contract", () => {
     const main = source("electron/main.cjs");
     const stt = source("electron/stt.cjs");
 
+    // The live loop asks per utterance (earLocalOnly: Auto and Local stay on this PC, Cloud and Hybrid request the
+    // cloud ear when privacy mode is off); the mic test and the wake probe stay local.
     expect(assistant).toContain("localOnly: true");
-    expect(dictation).toContain("localOnly: Boolean(this.options.localOnly)");
+    expect(assistant).toContain("earLocalOnly(preferences.getSnapshot().voice");
+    expect(dictation).toContain('Boolean(typeof option === "function" ? option(ctx) : option)');
+    expect(dictation).toContain("const localOnly = this.localOnlyFor({ start: true });");
+    expect(dictation).toMatch(/localOnly: true,\n\s+provisional: true,/);
+    expect(dictation).toMatch(/\.\.\.this\.decodeFields\(\),\n\s+localOnly,\n/);
     expect(preload).toMatch(/voice:stt-status[\s\S]*localOnly/);
     expect(main).toMatch(/voice:stt-status[\s\S]*stt\.status[\s\S]*localOnly/);
     expect(main).toMatch(/voice:transcribe[\s\S]*stt\.transcribe/);

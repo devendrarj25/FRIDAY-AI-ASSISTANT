@@ -14,6 +14,19 @@ import { onVisibleFrame, setFrameCap } from "./frame-clock";
 export type PerfTier = "full" | "balanced" | "lean";
 export type Verdict = "good" | "bad" | "idle";
 
+/**
+ * How much slower the UI refreshes poll on each tier (the shared poller multiplies an interval by it). The full tier
+ * keeps today's cadence; a PC that already sheds decoration also reads less often. Same numbers as the main process
+ * uses for its own readers (electron/perf-profile.cjs `CADENCE`).
+ */
+export const POLL_SCALE: Readonly<Record<PerfTier, number>> = { full: 1, balanced: 1.5, lean: 2 };
+let liveTier: PerfTier = "full";
+/** The governor tells the page which tier it draws in now (its hysteresis already keeps this from flapping). */
+export function setLiveTier(tier: PerfTier): void {
+  liveTier = tier;
+}
+export const pollScale = (): number => POLL_SCALE[liveTier];
+
 /** A frame later than this (ms) is a visible hitch (about 25 fps). */
 export const SLOW_FRAME_MS = 40;
 /** More than this share of slow frames in one window is a bad window even when the p95 looks fine. */

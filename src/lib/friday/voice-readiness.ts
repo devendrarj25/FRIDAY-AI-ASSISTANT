@@ -219,6 +219,28 @@ export type LiveVoiceFacts = {
   ttsError: string | null;
 };
 
+/** Words that say the engine has not answered (not loaded, still loading, not verified), as against files that are missing. */
+const NOT_ANSWERING =
+  /not verified|unverified|not loaded|(?:still )?loading|is starting|still starting/i;
+const FILES_MISSING =
+  /not installed|not on (?:this pc|disk)|not on this|download|offline|fetch failed|checksum|\bpin(?:ned|s)?\b/i;
+
+/**
+ * The fault class of a speech failure. A speech model that is on this PC but has not answered (not verified, not
+ * loaded, still loading) is a worker to start again, not weights to audit: the weights audit is a no-op that reports
+ * "speech model" as done and leaves the ear exactly as it was. Missing files stay missing: the probes name those.
+ */
+function speechFaultOf(text: string): HealClass | "none" {
+  const named = classifyVoiceFault(text);
+  if (
+    (named === "stt-model-missing" || named === "none") &&
+    NOT_ANSWERING.test(text) &&
+    !FILES_MISSING.test(text)
+  )
+    return "stt-engine-crash";
+  return named;
+}
+
 /** Defects of the live session (microphone, speech engine, voice) from what the pipeline reported. */
 export function liveDefects(facts: LiveVoiceFacts): VoiceDefect[] {
   const out: VoiceDefect[] = [];
@@ -230,7 +252,7 @@ export function liveDefects(facts: LiveVoiceFacts): VoiceDefect[] {
   const sttOk = facts.sttReady && !facts.sttError;
   if (!sttOk) {
     const text = facts.sttError || "speech model not verified";
-    out.push(defectForFault(classifyVoiceFault(text), "speech", "speech recognition", text));
+    out.push(defectForFault(speechFaultOf(text), "speech", "speech recognition", text));
   }
   const ttsOk = !facts.ttsError && facts.ttsEngine !== "none";
   if (!ttsOk)

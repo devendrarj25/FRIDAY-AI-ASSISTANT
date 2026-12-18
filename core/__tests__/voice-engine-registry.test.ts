@@ -12,8 +12,10 @@ import {
   VOICE_ENGINES,
   allowedSpeechSizes,
   chainFor,
+  cloudLanes,
   defaultEngines,
   engineFacts,
+  isDefaultEligible,
   isUsable,
   notYetUsable,
   ownerDecisions,
@@ -21,6 +23,7 @@ import {
   ttsLadderOrder,
   unusableReason,
   voiceEngineById,
+  voiceInventory,
   type ChainFacts,
 } from "../../src/lib/friday/voice-engine/voice-engine-registry";
 import { VOICE_CHAINS } from "../../src/lib/friday/voice-engine/voice-engine-table";
@@ -670,5 +673,129 @@ describe("FRIDAY Ear Hinglish Pro installs from its pinned community conversion 
     expect(listed(all)).toContain(ID);
     expect(listed(all.filter((name) => name !== "model.bin"))).not.toContain(ID);
     expect(listed(["model.safetensors"])).not.toContain(ID);
+  });
+});
+
+describe("can be picked is not the same as chosen by default", () => {
+  it("the four own ears the kernel runs are usable picks, with a self-test, and never an automatic default", () => {
+    for (const id of ["shruti-ear", "parakeet-ear", "moonshine-ear", "hinglish-ear-pro"]) {
+      const engine = voiceEngineById.get(id)!;
+      expect(engine.wrapper, id).toBe("kernel/stt.py");
+      expect(engine.selfTest, id).toBe(true);
+      expect(isUsable(engine), id).toBe(true);
+      expect(isDefaultEligible(engine), id).toBe(false);
+      expect(engine.blockedBy, id).toMatch(/never replaces the speech engine of today/);
+    }
+    // The kernel's own self-test names all four.
+    const verify = fs.readFileSync(path.join(ROOT, "electron/voice-verify.cjs"), "utf8");
+    for (const id of [
+      "friday-ear-swift",
+      "friday-ear-quick",
+      "friday-ear-english",
+      "friday-ear-hinglish-pro",
+    ])
+      expect(verify, id).toContain(`"${id}"`);
+  });
+
+  it("a usable engine that is not an automatic default never enters a chain", () => {
+    for (const lang of ["hi", "en", "hinglish"] as const) {
+      const result = chainFor("stt", lang, pc(32, 24, 12, true));
+      for (const id of ["shruti-ear", "parakeet-ear", "moonshine-ear", "hinglish-ear-pro"]) {
+        expect(ids(result.order), `${lang} ${id}`).not.toContain(id);
+      }
+    }
+    const probe = {
+      ...voiceEngineById.get("hindi-ear")!,
+      autoDefault: false,
+      blockedBy: "a manual pick only",
+    };
+    expect(isUsable(probe)).toBe(true);
+    expect(isDefaultEligible(probe)).toBe(false);
+  });
+
+  it("the candidates and the pins that stay unusable still say why", () => {
+    for (const id of [
+      "hinglish-ear-trelis",
+      "stream-ear-nemotron",
+      "hindi-vaani-ear",
+      "denoise-gtcrn",
+    ]) {
+      expect(isUsable(voiceEngineById.get(id)!), id).toBe(false);
+      expect(unusableReason(voiceEngineById.get(id)!).length, id).toBeGreaterThan(30);
+    }
+    // The stale sentences about the denoiser and the speaker model are gone: the worker reads them.
+    expect(voiceEngineById.get("denoise-dpdfnet")!.blockedBy).toMatch(/denoise_pcm/);
+    expect(voiceEngineById.get("denoise-dpdfnet")!.blockedBy).not.toMatch(/no live path connects/);
+    expect(voiceEngineById.get("speaker-wespeaker")!.blockedBy).toMatch(/ear_scene\.py/);
+    expect(voiceEngineById.get("speaker-wespeaker")!.blockedBy).not.toMatch(/no wrapper computes/);
+  });
+});
+
+describe("hosted lanes and last-resort rungs are rows, with honest words", () => {
+  it("every online lane row is never usable by hand and says it is a lane", () => {
+    const lanes = cloudLanes();
+    expect(lanes.length).toBeGreaterThanOrEqual(10);
+    for (const row of lanes) {
+      expect(isUsable(row), row.id).toBe(false);
+      expect(unusableReason(row), row.id).toMatch(/lane|listed only/);
+    }
+    const ears = lanes.filter((row) => row.lane!.stage === "ear" && row.lane!.connected);
+    expect(ears.map((row) => row.lane!.id).sort()).toEqual(["groq", "openai", "sarvam"]);
+  });
+
+  it("Windows speech and the page's speech are last rungs that never claim to stay on this PC", () => {
+    const windows = voiceEngineById.get("windows-speech")!;
+    expect(windows.status).toBe("system-fallback");
+    expect(windows.role).toBe("stt");
+    expect(windows.autoDefault).toBe(false);
+    expect(windows.label).toMatch(/may use the online service/);
+    expect(windows.blockedBy).toMatch(/online service/);
+    expect(windows.blockedBy).toMatch(/privacy mode and Local mode keep it off/);
+    expect(isUsable(windows)).toBe(false);
+    const browser = voiceEngineById.get("browser-speech")!;
+    expect(browser.ladderId).toBe("browser");
+    expect(`${browser.label} ${browser.blockedBy}`).toMatch(/may use an online voice/);
+    expect(`${browser.label} ${browser.blockedBy}`).not.toMatch(/stays on this PC\./);
+  });
+
+  it("no chain gains a row: the order today is unchanged", () => {
+    expect(ttsLadderOrder()).toEqual(["edge", "hindi-light", "supertonic", "sapi", "formant"]);
+    for (const byLang of Object.values(VOICE_CHAINS)) {
+      for (const chain of Object.values(byLang!)) {
+        for (const id of chain!) {
+          expect(voiceEngineById.get(id)?.status, id).not.toBe("cloud-lane");
+          expect(voiceEngineById.get(id)?.status, id).not.toBe("system-fallback");
+        }
+      }
+    }
+  });
+});
+
+describe("one inventory of the ears and voices", () => {
+  const all = (installed: ReadonlySet<string> | null) =>
+    new Map(
+      voiceInventory({ installed, packageReady: new Set(["moonshine-en"]) }).map((r) => [r.id, r]),
+    );
+
+  it("claims nothing about the disk when the model store was not read", () => {
+    const rows = all(null);
+    expect(rows.get("shruti-ear")!.state).toBe("unchecked");
+    expect(rows.get("sapi")!.state).toBe("ready");
+  });
+
+  it("separates ready, needs a download, online, not connected, a candidate and a last resort", () => {
+    const rows = all(new Set(["hindi-ear", "shruti-ear", "supertonic-3"]));
+    expect(rows.get("hindi-ear")).toMatchObject({ state: "ready", auto: true });
+    expect(rows.get("shruti-ear")).toMatchObject({ state: "ready", auto: false });
+    expect(rows.get("parakeet-ear")!.state).toBe("needs-download");
+    expect(rows.get("moonshine-en")!.state).toBe("ready");
+    expect(rows.get("openai-transcribe")!.state).toBe("online-lane");
+    expect(rows.get("edge-tts")!.state).toBe("online-lane");
+    expect(rows.get("deepgram-stt")!.state).toBe("not-connected");
+    expect(rows.get("kokoro-82m")!.state).toBe("candidate");
+    expect(rows.get("kokoro-82m")!.note).toMatch(/no working runner/);
+    expect(rows.get("windows-speech")!.state).toBe("last-resort");
+    expect(rows.get("moonshine-ear-vocab")).toBeUndefined();
+    for (const row of rows.values()) expect(["stt", "tts"]).toContain(row.role);
   });
 });

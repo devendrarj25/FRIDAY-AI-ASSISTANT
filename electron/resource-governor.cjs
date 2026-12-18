@@ -1669,6 +1669,8 @@ function createResourceGovernor({
     onFrames,
     netBegin,
     netPace,
+    /** The best speed (bytes a second) bulk traffic reached alone, as learned from the downloads; 0 until one ran. */
+    lineBps: () => Math.round(bulk.peakBps),
     haltAll,
     resumeAll,
     touch: touchResident,

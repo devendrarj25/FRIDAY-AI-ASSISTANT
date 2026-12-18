@@ -55,7 +55,7 @@ describe("Auto Mode never fails silently at any stage", () => {
     // The real cause stays on the status line. The caption and the voice get
     // the friendly line, never the raw host or fetch error.
     expect(assistant).toMatch(
-      /private reportFailure\([\s\S]*this\.caption\("friday", spokenLine\);[\s\S]*this\.speak\(spokenLine\);/,
+      /private reportFailure\([\s\S]*this\.caption\("friday", spokenLine\);[\s\S]*this\.speak\(spokenLine, \{ keepWhileBooting: true \}\);/,
     );
     expect(assistant).toContain("spokenRepairLine");
     expect(assistant).not.toMatch(/this\.caption\("friday", message\)/);

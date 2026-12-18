@@ -70,27 +70,49 @@ export type RelaxedStep = {
   audio: true | MediaTrackConstraints;
 };
 
-/** Strict, then drop the chosen device, then drop processing, then bare audio. */
-export function relaxedCapture(step: number, deviceId?: string): RelaxedStep | null {
+/** The owner's processing choices (echo, noise, gain) that every fallback step that names processing keeps. */
+export type CaptureFlags = {
+  echoCancellation?: boolean;
+  noiseSuppression?: boolean;
+  autoGainControl?: boolean;
+};
+
+/**
+ * Strict, then drop the chosen device, then drop the sample rate and channel count, then bare audio. Steps 0 and 1
+ * keep the owner's echo, noise and gain choices (each defaults to on, as the microphone has always opened); only the
+ * risky keys (the exact device, the rate) are dropped. The last step is the deliberate bare last resort: it asks the
+ * browser for nothing at all.
+ */
+export function relaxedCapture(
+  step: number,
+  deviceId?: string,
+  flags: CaptureFlags = {},
+): RelaxedStep | null {
+  const processing = {
+    echoCancellation: flags.echoCancellation ?? true,
+    noiseSuppression: flags.noiseSuppression ?? true,
+    autoGainControl: flags.autoGainControl ?? true,
+  };
   if (step <= 0) {
     return {
       ...(deviceId && deviceId !== "default" ? { deviceId } : {}),
       audio: {
         ...(deviceId && deviceId !== "default" ? { deviceId: { exact: deviceId } } : {}),
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
+        ...processing,
         channelCount: 1,
         sampleRate: negotiateRate([16000, 48000]),
       },
     };
   }
-  if (step === 1)
-    return { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
+  if (step === 1) return { audio: { ...processing } };
   if (step === 2) return { audio: true };
   return null;
 }
 
+/**
+ * The microphone to keep as the owner's choice after an open. A saved choice is never replaced by whatever opened (a
+ * busy headset opens the default, and the headset is still the pick); only an empty choice takes the opened device.
+ */
 export function rememberDevice(worked: string | null, previous: string | null): string | null {
-  return worked || previous;
+  return previous || worked;
 }

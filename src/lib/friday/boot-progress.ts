@@ -83,6 +83,12 @@ export const DEFAULT_BOOT_PLAN: BootPlan = {
     planStage("state", "Restoring your state", 2, "Restoring your state"),
     planStage("verify", "Verifying the AI service", 2, "Verifying the AI service"),
     planStage("models", "Restoring models", 2, "Restoring models", { background: true }),
+    planStage("voice", "Preparing speech recognition", 2, "Preparing speech recognition", {
+      background: true,
+    }),
+    planStage("warm-model", "Warming the chat model", 2, "Warming the chat model", {
+      background: true,
+    }),
     planStage("ready", "Getting FRIDAY ready", 3, "Getting FRIDAY ready"),
   ],
 };
@@ -297,6 +303,21 @@ export const BOOT_STUCK_MS = 45_000;
 export const BOOT_GIVE_UP_MS = 90_000;
 
 /**
+ * The same two limits for a PC of a given tier. The kernel follower keeps asking /health for a budget that grows on a
+ * small PC (electron/kernel-wait.cjs START_BUDGET_MS: T0 150 s, T1 90 s, T2 and T3 60 s), and the startup flow waits
+ * for the same time before it reports "FRIDAY ready" or the blocker; the screen gives up 15 s after that budget, so it
+ * never leaves while the kernel is still being waited for, and the "continue anyway" button comes at the point a start
+ * on that PC is really slow. A tier the screen does not know keeps the two limits above.
+ * `core/__tests__/boot-experience.test.ts` keeps this table above the follower's budgets.
+ */
+export const BOOT_LIMITS_BY_TIER: Record<string, { stuckMs: number; giveUpMs: number }> = {
+  T0: { stuckMs: 70_000, giveUpMs: 165_000 },
+  T1: { stuckMs: BOOT_STUCK_MS, giveUpMs: 105_000 },
+  T2: { stuckMs: BOOT_STUCK_MS, giveUpMs: BOOT_GIVE_UP_MS },
+  T3: { stuckMs: BOOT_STUCK_MS, giveUpMs: BOOT_GIVE_UP_MS },
+};
+
+/**
  * When the boot screen leaves.
  *  - "leave": FRIDAY reported ready (and it has been on screen long enough not to flash), a blocked start has
  *    shown its reason for a few seconds, or it has been far too long.
@@ -306,11 +327,16 @@ export function bootGate(
   progress: BootProgress,
   elapsedMs: number,
   sinceReadyMs: number,
+  tier?: string,
 ): BootGate {
-  if (elapsedMs >= BOOT_GIVE_UP_MS) return "leave";
+  const limits = (tier && BOOT_LIMITS_BY_TIER[tier]) || {
+    stuckMs: BOOT_STUCK_MS,
+    giveUpMs: BOOT_GIVE_UP_MS,
+  };
+  if (elapsedMs >= limits.giveUpMs) return "leave";
   if (progress.ready) {
     if (progress.readyOk) return elapsedMs >= BOOT_MIN_SHOWN_MS ? "leave" : "wait";
     return sinceReadyMs >= BOOT_BLOCKED_LINGER_MS ? "leave" : "wait";
   }
-  return elapsedMs >= BOOT_STUCK_MS ? "stuck" : "wait";
+  return elapsedMs >= limits.stuckMs ? "stuck" : "wait";
 }

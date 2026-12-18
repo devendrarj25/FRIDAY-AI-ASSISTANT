@@ -112,9 +112,52 @@ describe("the rows", () => {
     expect(rows.find((row) => row.id === "wake")?.reader).toBe("wired");
   });
 
+  it("the own ears the speech worker runs are selectable picks for the languages it honours, and only those", () => {
+    const rows = manualEngineRows(voice(), facts({ installed: { "shruti-ear": "1" } }));
+    const option = (row: string, id: string) =>
+      rows.find((r) => r.id === row)?.options.find((o) => o.value === id);
+    // Swift on Hindi: on disk, so ready and selectable; not on disk elsewhere, so it says to download.
+    expect(option("ear-hi", "shruti-ear")).toMatchObject({ state: "ready", selectable: true });
+    expect(option("ear-hinglish", "hinglish-ear-pro")).toMatchObject({
+      state: "needs-download",
+      selectable: true,
+    });
+    expect(option("ear-en", "parakeet-ear")).toMatchObject({
+      state: "needs-download",
+      selectable: true,
+    });
+    expect(option("ear-en", "moonshine-ear")?.selectable).toBe(true);
+    // The worker reads Swift for Hindi turns only and Hinglish Pro for Roman turns only: no pick that always falls back.
+    expect(option("ear-en", "shruti-ear")).toBeUndefined();
+    expect(option("ear-hinglish", "shruti-ear")).toBeUndefined();
+    expect(option("ear-hi", "hinglish-ear-pro")).toBeUndefined();
+    expect(option("ear-hi", "hindi-ear")).toBeDefined();
+    expect(option("ear-hinglish", "hindi-ear")).toBeUndefined();
+  });
+
+  it("the ear lists name the online ears that exist, and never offer the Windows last resort as a pick", () => {
+    const paid = manualEngineRows(voice(), facts({ paidAccess: true }));
+    const hinglish = paid.find((r) => r.id === "ear-hinglish")!;
+    const ids = hinglish.options.map((o) => o.value);
+    expect(ids).toEqual(
+      expect.arrayContaining(["sarvam-codemix-stt", "openai-transcribe", "groq-whisper"]),
+    );
+    expect(ids).not.toContain("windows-speech");
+    const online = hinglish.options.find((o) => o.value === "openai-transcribe")!;
+    expect(online).toMatchObject({ state: "not-on-this-pc", selectable: false });
+    expect(online.reason).toMatch(/Cloud voice/);
+    // A lane that is only listed says so instead of pointing at Cloud voice.
+    const listed = hinglish.options.find((o) => o.value === "deepgram-stt");
+    expect(listed?.reason ?? "").toMatch(/no connection/i);
+    // With paid access off the online ears stay hidden and are counted.
+    const hidden = manualEngineRows(voice(), facts()).find((r) => r.id === "ear-hinglish")!;
+    expect(hidden.options.map((o) => o.value)).not.toContain("openai-transcribe");
+    expect(hidden.hiddenCount).toBeGreaterThan(0);
+  });
+
   it("an ear that cannot listen now says the usual order listens and that Voice Diagnostics names the ear", () => {
     const rows = manualEngineRows(
-      voice({ earEngines: { hi: "hinglish-ear" } } as Partial<ManualVoice>),
+      voice({ earEngines: { hi: "hindi-fallback-ear" } } as Partial<ManualVoice>),
       facts({ installed: {} }),
     );
     const note = rows.find((row) => row.id === "ear-hi")?.fallbackNote ?? "";

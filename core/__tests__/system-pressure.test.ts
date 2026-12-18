@@ -106,7 +106,7 @@ describe("the main process uses what it reads", () => {
   });
 
   it("starts the kernel with a plan that follows free memory", () => {
-    expect(main).toContain("currentPlan().threads");
+    expect(main).toContain("currentPlan({ spawn: true }).threads");
     expect(main).not.toContain("lastHardware.plan.threads");
   });
 

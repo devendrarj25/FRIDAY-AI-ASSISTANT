@@ -15,8 +15,13 @@
  * Start-up burst: many panels subscribe in the first seconds. Their first runs are staggered (about 150 ms apart,
  * capped), and a tick starts at most two due jobs, so the window never takes a dozen requests in one frame. The
  * kernel status job is the one exception: it answers the "is FRIDAY up" question and runs at once.
+ *
+ * Cadence follows the visual tier: after a run, the next one is due `every` times the tier's scale away (1 on the full
+ * tier, 1.5 balanced, 2 lean, frame-budget.ts), so a PC that sheds decoration also reads less often. The first run, a
+ * Refresh and the kernel status job are never slowed.
  */
 
+import { pollScale } from "./frame-budget";
 import { isUiVisible, visibilityStore } from "./visibility-store";
 
 export type PollJob = () => void | Promise<void>;
@@ -30,6 +35,8 @@ export type PollerEnv = {
   clearTimer: (handle: unknown) => void;
   hidden: () => boolean;
   onVisible: (fn: () => void) => () => void;
+  /** Multiplies the pause after a run (clamped 1 to 3); absent means 1. */
+  scale?: () => number;
 };
 
 type Entry = {
@@ -57,6 +64,12 @@ const IMMEDIATE_KEYS = new Set(["kernel.status"]);
 
 export function backoffMs(every: number, fails: number): number {
   return every * Math.min(MAX_BACKOFF, 2 ** Math.max(0, fails));
+}
+
+const MAX_SCALE = 3;
+/** The tier scale as a safe factor: a missing, NaN or sub-1 answer is 1. */
+export function clampScale(value: number | undefined): number {
+  return Number.isFinite(value) ? Math.min(MAX_SCALE, Math.max(1, value as number)) : 1;
 }
 
 export function createPoller(env: PollerEnv) {
@@ -92,7 +105,10 @@ export function createPoller(env: PollerEnv) {
     } finally {
       for (const l of [...e.listeners]) l(failure);
       e.running = false;
-      if (entries.get(e.key) === e) e.due = env.now() + backoffMs(e.every, e.fails);
+      if (entries.get(e.key) === e) {
+        const factor = IMMEDIATE_KEYS.has(e.key) ? 1 : clampScale(env.scale?.());
+        e.due = env.now() + backoffMs(e.every, e.fails) * factor;
+      }
       arm();
     }
   };
@@ -197,6 +213,7 @@ const browserEnv = (): PollerEnv => ({
   setTimer: (fn, ms) => setTimeout(fn, ms),
   clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
   hidden: () => typeof document !== "undefined" && !isUiVisible(),
+  scale: pollScale,
   onVisible: (fn) => {
     const off = visibilityStore.subscribe(fn);
     window.addEventListener("focus", fn);

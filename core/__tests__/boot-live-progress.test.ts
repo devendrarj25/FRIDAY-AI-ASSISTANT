@@ -96,6 +96,8 @@ describe("boot:progress from the main process", () => {
         "plugins",
         "engines",
         "models",
+        "voice",
+        "warm-model",
       ]).toContain(stage.id);
     }
     const labels = [
@@ -352,7 +354,10 @@ describe("the first window shows the same bar", () => {
       .map(Number);
     expect(widths).toEqual([0.3, 0.3, 0.99]);
     expect(splash.splashHtml()).toContain('role="progressbar"');
-    expect(splash.splashHtml()).not.toContain("animation:s ");
+    // The fill's width is the real percent (an indeterminate 34% sweep is not the bar); a transform-only highlight
+    // slides on top of it so the bar visibly moves even when the percent holds still.
+    expect(splash.splashHtml()).not.toContain("width:34%");
+    expect(splash.splashHtml()).toContain(".bar i::after{");
     handle.close();
   });
 });
@@ -381,12 +386,12 @@ describe("the services row shows the kernel start step that is running", () => {
     const at = main.indexOf("function bootDetail(");
     expect(at).toBeGreaterThan(0);
     const sent: Array<[string, Record<string, unknown>]> = [];
-    const splash: Array<Record<string, unknown>> = [];
+    const splash: string[] = [];
     const context = vm.createContext({
       bootPlan,
       bootSteps: steps,
       send: (channel: string, payload: Record<string, unknown>) => sent.push([channel, payload]),
-      earlySplash: { shown, stage: (event: Record<string, unknown>) => splash.push(event) },
+      earlySplash: { shown, status: (text: string) => splash.push(text) },
     });
     vm.runInContext(
       `${main.slice(at, main.indexOf("\n}\n", at) + 2)}\nthis.run = bootDetail;`,
@@ -429,9 +434,8 @@ describe("the services row shows the kernel start step that is running", () => {
     expect(steps).toHaveLength(2);
     expect(steps[1]).toBe(next);
     expect(sent).toEqual([["boot:step", next]]);
-    expect(splash).toEqual([
-      { stage: "services", state: "running", detail: "Importing the AI service 12 s", ms: 0 },
-    ]);
+    // The preload page keeps the live sub-step on its status line under the logo.
+    expect(splash).toEqual(["Importing the AI service 12 s"]);
     // The renderer keeps the report with the later (or equal) order, so the new line wins and the clock keeps its start.
     const plan = bootPlan.planFor("start");
     const view = computeBootProgress(plan, steps as BootStepLike[]);

@@ -68,7 +68,7 @@ async function anotherInstanceRunning(file, argv = process.argv, options = {}) {
 /**
  * The hardware tier the splash may know before any probe exists: "T0" is a small PC (it gets no decorative motion).
  * The plan saved by the last start wins when it is still valid for this PC (electron/hardware-plan-store.cjs). Without
- * one, memory below 12 GB or four or fewer logical processors is T0, and everything else stays "T1": an unknown fact
+ * one, memory below 12 GB or FEW_CORES (four) or fewer logical processors is T0, and everything else stays "T1": an unknown fact
  * never demotes a PC, so no PC is treated slower than it was before this hint existed.
  */
 function tierFromFacts({ os = require("node:os"), file = "", fs = require("node:fs") } = {}) {
@@ -81,7 +81,8 @@ function tierFromFacts({ os = require("node:os"), file = "", fs = require("node:
   try {
     const ramGb = os.totalmem() / 1024 ** 3;
     const cores = Array.isArray(os.cpus()) ? os.cpus().length : 0;
-    if ((ramGb > 0 && ramGb < 12) || (cores > 0 && cores <= 4)) return "T0";
+    const { FEW_CORES } = require("./startup-scheduler.cjs");
+    if ((ramGb > 0 && ramGb < 12) || (cores > 0 && cores <= FEW_CORES)) return "T0";
   } catch {
     /* unknown facts */
   }

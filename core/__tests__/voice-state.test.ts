@@ -169,9 +169,7 @@ describe("diagnostics, TTS identity and the shared microphone", () => {
     expect(assistant).toContain('voiceGate.release("auto-mode")');
     expect(source("src/lib/friday/voice-stt.ts")).toContain('voiceGate.acquire("dictation"');
     expect(source("src/lib/friday/voice-audio.ts")).toContain("resumeContext");
-    expect(source("src/lib/friday/voice-stt.ts")).toContain(
-      "sttStatus(true, Boolean(this.options.localOnly), true)",
-    );
+    expect(source("src/lib/friday/voice-stt.ts")).toContain("sttStatus(true, localOnly, true)");
     expect(source("src/components/friday/ChatDock.tsx")).toContain(
       "Chat does not use the microphone. Auto mode listens.",
     );
@@ -197,8 +195,8 @@ describe("voice check uses the live speech model", () => {
       FRIDAY_STT_MODEL_PATH: "D:/F/cache/stt/base",
     });
     expect(sttEnv("small", { ok: false, dir: "x" })).toEqual({ FRIDAY_STT_MODEL: "small" });
-    expect(verify).toContain("speechSelfTest(sttEnv(size, prepared))");
-    expect(verify).toContain("hearingSelfTest(sttEnv(size, prepared))");
+    expect(verify).toContain("speechSelfTest(sttEnv(size, prepared, gpuEnv))");
+    expect(verify).toContain("hearingSelfTest(sttEnv(size, prepared, gpuEnv))");
     expect(verify).toContain('"--load-probe", "--model", size');
     expect(verify).toContain('bootModel({ requested: "auto" })');
     const mode = readFileSync(join(process.cwd(), "src/lib/friday/assistant-mode.ts"), "utf8");

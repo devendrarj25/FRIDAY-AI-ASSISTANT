@@ -109,6 +109,17 @@ describe("FRIDAY capability registry", () => {
     expect(wiring?.runnable).toBe(false);
   });
 
+  it("lists the voice engines as a built-in, read-only resource so she can answer about her own ears and voices", () => {
+    const snapshot = capabilityRegistry.refresh();
+    const voice = snapshot.resources.find((resource) => resource.ref === "voice-engines");
+    expect(voice).toBeDefined();
+    expect(voice?.type).toBe("system");
+    expect(voice?.runnable).toBe(false);
+    expect(voice?.capabilities).toEqual(expect.arrayContaining(["ears", "speech", "inventory"]));
+    expect(voice?.detail).toMatch(/no key is shown/);
+    expect(voice?.detail).toMatch(/separate chat without tools or memory/);
+  });
+
   it("registers page interact, skill-forge drafts and real-data charts in the one registry", () => {
     const snapshot = capabilityRegistry.refresh();
     expect(snapshot.resources.find((resource) => resource.ref === "web-interact")).toBeDefined();

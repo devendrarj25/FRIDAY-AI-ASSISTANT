@@ -467,9 +467,10 @@ export function voiceReadinessNote(root: string): string {
   const first = corpus[0];
   const graded = first ? gradeCase(first).length : 0;
   const wake = roomWakeDecision([0.01, 0.02, 0.8], 0.8, 0.01);
+  const counters = voiceGate.watchCounters();
   const watch = trackWatch({
-    frames: 0,
-    sameEnergy: 0,
+    frames: counters.frames,
+    sameEnergy: counters.sameEnergy,
     handles: voiceGate.liveTracks(),
     crashes: voiceGate.lastCaptureFailure() ? 1 : 0,
   });

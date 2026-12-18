@@ -159,6 +159,22 @@ describe("what is recorded", () => {
     expect(mod.whereFromStack("")).toBe("");
   });
 
+  it("watches the flush of a safe write (fsyncSync) like any other synchronous file call, and restores it", () => {
+    const c = clock();
+    const flush = () => {
+      c.advance(300);
+    };
+    const fake = { ...fs, fsyncSync: flush, promises: fs.promises } as unknown as typeof fs;
+    const journal = mod.createStallJournal({ ...c, fs: fake });
+    journal.arm({ fallbackDir: temp(), env: {} });
+    expect(fake.fsyncSync).not.toBe(flush);
+    fake.fsyncSync(3);
+    expect(journal.summary()).toMatchObject({ count: 1, worstMs: 300 });
+    expect(journal.summary().top?.label).toBe("fsyncSync");
+    journal.disarm();
+    expect(fake.fsyncSync).toBe(flush);
+  });
+
   it("times the synchronous part of an IPC handler and passes the result through", () => {
     const c = clock();
     const journal = mod.createStallJournal({ ...c });

@@ -1,3 +1,5 @@
+import { WINDOWS_SPEECH_ONLINE_LABEL } from "./ear-ladder";
+
 export type SttEngine = "whisper.cpp" | "faster-whisper" | "moonshine" | "cloud" | "command";
 
 export type SttChoice = {
@@ -114,7 +116,8 @@ export function planLiveStt(input: {
   engine: LiveSttEngine;
   status: LiveSttStatus;
   reason: string;
-  local: true;
+  /** False for the Windows rung: it may use Microsoft's online service unless proven to run on this device. */
+  local: boolean;
 } {
   void input.privacy;
   if (input.whisperReady && input.weightsReady) {
@@ -156,8 +159,8 @@ export function planLiveStt(input: {
     return {
       engine: "windows-speech",
       status: "ready",
-      reason: "Windows speech language pack is installed",
-      local: true,
+      reason: `${WINDOWS_SPEECH_ONLINE_LABEL}: a Windows speech language pack is installed`,
+      local: false,
     };
   }
   if (blocked) return blocked;
@@ -178,6 +181,8 @@ export type LiveSttFacts = {
   moonshineReady?: boolean;
   windowsSpeech?: boolean;
   downloading?: boolean;
+  /** FRIDAY's own ears as the speech worker reports them (the status payload's `ownEars`). */
+  ownEars?: ReadonlyArray<{ label: string; ready: boolean; loaded: boolean }>;
 };
 
 /** The same ladder Auto mode uses, fed by a kernel status payload. */
@@ -210,7 +215,21 @@ export function rememberedLiveStt(): ReturnType<typeof planLiveStt> | null {
   return remembered;
 }
 
-export function sttLadderDoctor(plan: ReturnType<typeof planLiveStt>): {
+/**
+ * One short sentence naming FRIDAY's own ears that are installed and ready on this PC ("" when none is), so the Doctor
+ * row does not name only the generic engine while an own ear may be the one hearing the owner.
+ */
+export function ownEarsLine(ears: LiveSttFacts["ownEars"]): string {
+  const ready = (ears ?? []).filter((ear) => ear.ready);
+  if (!ready.length) return "";
+  const names = ready.map((ear) => (ear.loaded ? `${ear.label} (loaded)` : ear.label));
+  return `Own ears ready: ${names.join(", ")}.`;
+}
+
+export function sttLadderDoctor(
+  plan: ReturnType<typeof planLiveStt>,
+  ears?: LiveSttFacts["ownEars"],
+): {
   id: string;
   label: string;
   group: string;
@@ -223,7 +242,7 @@ export function sttLadderDoctor(plan: ReturnType<typeof planLiveStt>): {
     label: "Speech engine",
     group: "Voice",
     status: plan.status === "ready" ? "Ready" : "Warning",
-    detail: `${plan.engine}: ${plan.reason}`,
+    detail: [`${plan.engine}: ${plan.reason}`, ownEarsLine(ears)].filter(Boolean).join(". "),
     fixable: false,
   };
 }

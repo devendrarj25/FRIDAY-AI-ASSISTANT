@@ -21,6 +21,9 @@
  * first of equals wins the id. Voice, agents and the kernel are not touched by any of it: it only shapes what is drawn.
  * FRIDAY_PERF_PROFILE=full|balanced|lean is a support-only override (no Settings control). Pure: nothing is read from
  * the machine, `env` is passed in.
+ *
+ * The same tier also paces the live readers (`cadenceFor`), and the page's frame report reaches the main process
+ * through `createFrameReports` (docs/FRIDAY_ARCHITECTURE_BASELINE.md, section 5.25).
  */
 "use strict";
 
@@ -196,8 +199,88 @@ function profileFor({ tier, gpu, rendering, display, power, cores, ramGb, env } 
   });
 }
 
+// ---- Cadence: how often the live readers refresh on a tier, and what the page tells main about its frames. ----
+// A tier that carries less decoration also polls less: the readers cost CPU on the PC that has the least of it. The full
+// tier keeps today's cadence exactly. Only the page's own tiers decide (they already have their hysteresis).
+const CADENCE = Object.freeze({
+  full: Object.freeze({ scale: 1, netMs: 4000 }),
+  balanced: Object.freeze({ scale: 1.5, netMs: 6000 }),
+  lean: Object.freeze({ scale: 2, netMs: 10_000 }),
+});
+
+/** `{ scale, netMs }` for a tier; an unknown tier is the full cadence. `scale` multiplies a UI refresh interval. */
+function cadenceFor(tier) {
+  return CADENCE[tier] || CADENCE.full;
+}
+
+/** A report older than this says nothing about the page now, and is read as "no drops". */
+const REPORT_MAX_AGE_MS = 30_000;
+/** The page and main share one clock; a report stamped further ahead than this is not believed. */
+const REPORT_FUTURE_SLACK_MS = 5000;
+/** A faster tier is followed only after this many reports in a row at it; a slower one at once. */
+const FASTER_AFTER_REPORTS = 3;
+const REPORT_PATTERN = /^(\d{1,3})\|(full|balanced|lean)\|(\d{10,15})$/;
+
+/** The page's frame report `droppedPct|tier|atMs` as `{ droppedPct, tier, at }` (0-100 clamped), or null when it is not one. */
+function parseFrameReport(raw) {
+  if (typeof raw !== "string" || raw.length > 40) return null;
+  const match = REPORT_PATTERN.exec(raw);
+  if (!match) return null;
+  return {
+    droppedPct: Math.min(100, Number(match[1])),
+    tier: match[2],
+    at: Number(match[3]),
+  };
+}
+
+/**
+ * What the page last said about its own frames (the heartbeat carries it), kept for the resource governor. Pure: the
+ * clock is injected. `accept` takes a report once (a repeat of the one it holds changes nothing), `droppedPct` is the
+ * last share while the report is fresh and 0 after it, so a stale value never holds work, and `cadenceTier` follows the
+ * page's tier with a hysteresis (down at once, back up after FASTER_AFTER_REPORTS reports) so a flapping tier does not
+ * flap the pollers.
+ */
+function createFrameReports({ now = Date.now, maxAgeMs = REPORT_MAX_AGE_MS } = {}) {
+  let last = null;
+  let held = null;
+  let streak = 0;
+  const rank = (tier) => TIERS.indexOf(tier);
+  const fresh = () => last !== null && now() - last.at <= maxAgeMs;
+  return {
+    accept(raw) {
+      const report = parseFrameReport(raw);
+      if (!report) return false;
+      const t = now();
+      if (report.at > t + REPORT_FUTURE_SLACK_MS || t - report.at > maxAgeMs) return false;
+      if (last && report.at <= last.at) return false;
+      last = report;
+      if (held === null || rank(report.tier) >= rank(held)) {
+        held = report.tier;
+        streak = 0;
+      } else {
+        streak += 1;
+        if (streak >= FASTER_AFTER_REPORTS) {
+          held = report.tier;
+          streak = 0;
+        }
+      }
+      return true;
+    },
+    fresh,
+    droppedPct: () => (fresh() ? last.droppedPct : 0),
+    /** The tier the pollers follow: the page's held tier, or `fallback` (the profile's) before it has reported. */
+    cadenceTier: (fallback = "full") => held ?? (TIERS.includes(fallback) ? fallback : "full"),
+  };
+}
+
 module.exports = {
   TIERS,
+  CADENCE,
+  REPORT_MAX_AGE_MS,
+  FASTER_AFTER_REPORTS,
+  cadenceFor,
+  parseFrameReport,
+  createFrameReports,
   HIGH_REFRESH_CAP_HZ,
   DENSE_DISPLAY_PIXELS,
   SPEED_LIMIT_PERCENT,

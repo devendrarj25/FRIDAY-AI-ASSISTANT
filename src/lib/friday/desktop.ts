@@ -496,6 +496,8 @@ export type VoiceModeStatus = {
   paidAccess: boolean;
   /** Cloud lanes left out of `lanes` because they cost money or have no free-allowance proof while paid access is off. */
   hiddenLanes: number;
+  /** Of those, the lanes that already have a key saved, by stage: they wait for paid access (the page says so). */
+  waitingPaid?: { ear: string[]; speaker: string[] };
   lanes: Array<{
     id: string;
     label: string;
@@ -508,6 +510,8 @@ export type VoiceModeStatus = {
     keySaved: boolean;
     state: "ready" | "blocked";
     why: string;
+    /** An ear that failed lately: its cooldown (the local ear listens meanwhile) and the short reason. */
+    health?: { state: string; retryInS?: number; lastError?: string };
   }>;
   local: {
     stt?: {
@@ -2534,7 +2538,7 @@ const bootStore = (() => {
       quietMs: lastReportAt ? Math.max(0, now - lastReportAt) : 0,
       retrying,
       // While a retry is running the old blocked report must not run out the clock that closes the screen.
-      gate: bootGate(progress, elapsedMs, readyAt && !retrying ? now - readyAt : 0),
+      gate: bootGate(progress, elapsedMs, readyAt && !retrying ? now - readyAt : 0, plan?.tier),
       done,
       leaving,
     };

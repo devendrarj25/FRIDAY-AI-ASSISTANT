@@ -292,6 +292,8 @@ export function earPickForTurn(input: {
     );
   }
   if (engine.languages[lang] === "no") return refuse("It does not speak this language.");
+  if (engine.pickLangs && !engine.pickLangs.includes(lang))
+    return refuse("The speech worker reads it for another language only.");
   if (!isUsable(engine)) {
     const why = firstSentence(unusableReason(engine)) || "It is not built into FRIDAY yet";
     return refuse(/[.;:]$/.test(why) ? why : `${why}.`);

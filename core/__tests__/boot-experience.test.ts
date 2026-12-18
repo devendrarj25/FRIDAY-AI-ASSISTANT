@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   BOOT_BLOCKED_LINGER_MS,
   BOOT_GIVE_UP_MS,
+  BOOT_LIMITS_BY_TIER,
   BOOT_MIN_SHOWN_MS,
   BOOT_STUCK_MS,
   DEFAULT_BOOT_PLAN,
@@ -122,6 +123,8 @@ describe("the plan the screen starts with", () => {
       "plugins",
       "engines",
       "models",
+      "voice",
+      "warm-model",
     ]);
     expect(essential.length + background.length).toBe(DEFAULT_BOOT_PLAN.stages.length);
   });
@@ -267,14 +270,39 @@ describe("when the boot screen leaves", () => {
     expect(bootGate(working, BOOT_STUCK_MS, 0)).toBe("stuck");
     expect(bootGate(working, BOOT_GIVE_UP_MS, 0)).toBe("leave");
   });
+
+  it("never gives up before the kernel follower does: the limits follow the tier's start budget", () => {
+    const wait = require_("../../electron/kernel-wait.cjs") as {
+      startBudgetMs: (tier: string) => number;
+    };
+    for (const tier of ["T0", "T1", "T2", "T3"]) {
+      const limits = BOOT_LIMITS_BY_TIER[tier]!;
+      expect(limits.giveUpMs, tier).toBeGreaterThanOrEqual(wait.startBudgetMs(tier) + 15_000);
+      expect(limits.stuckMs, tier).toBeLessThan(limits.giveUpMs);
+      // A start still waiting for the kernel just before the follower's budget is waited for, not given up on.
+      expect(bootGate(working, wait.startBudgetMs(tier) - 1, 0, tier), tier).not.toBe("leave");
+      expect(bootGate(working, limits.giveUpMs, 0, tier), tier).toBe("leave");
+      expect(bootGate(working, limits.stuckMs, 0, tier), tier).toBe("stuck");
+    }
+    // The default limits are unchanged for a caller with no tier, and an unknown tier uses them too.
+    expect(bootGate(working, BOOT_STUCK_MS - 1, 0)).toBe("wait");
+    expect(bootGate(working, BOOT_GIVE_UP_MS, 0, "T9")).toBe("leave");
+    expect(bootGate(working, BOOT_GIVE_UP_MS, 0, undefined)).toBe("leave");
+    // A ready start still leaves after the moment it must be shown, on every tier.
+    expect(bootGate(ready, BOOT_MIN_SHOWN_MS, 0, "T0")).toBe("leave");
+  });
 });
 
 describe("what is on screen before and during the boot", () => {
-  it("has a static splash in index.html: centered, no script, handed over by BootScreen", () => {
+  it("has a static splash in index.html: a centred column with the boot screen's mark size, no script, handed over by BootScreen", () => {
     const html = read("src/renderer/index.html");
     expect(html).toContain('id="friday-splash"');
     expect(html).toContain("splash-logo.png");
     expect(html).toMatch(/place-items:\s*center/);
+    // The same big mark and the same offset as the boot screen, so nothing jumps when React replaces it.
+    expect(html).toContain("width: clamp(120px, 22vh, 220px);");
+    expect(html).toContain("padding-top: 8vh;");
+    expect(html).not.toMatch(/https?:\/\//);
     expect(html).not.toMatch(/<script(?![^>]*src=)/);
     expect(fs.statSync(path.join(root, "src/renderer/splash-logo.png")).size).toBeLessThan(150_000);
     expect(read("src/components/friday/BootScreen.tsx")).toContain("friday-splash");
@@ -301,16 +329,48 @@ describe("the boot screen window", () => {
 
   const screen = read("src/components/friday/BootScreen.tsx");
 
-  it("follows the window: no fixed card or list height, two columns on a wide window, one below it", () => {
+  it("is one centred column: the big live mark first, the buttons, then every stage in a grid that fills left to right and down", () => {
     expect(screen).not.toContain("max-w-md px-6");
     expect(screen).not.toMatch(/\bmax-h-56\b/);
-    expect(screen).toContain("lg:grid-cols-[");
-    // The list is as tall as the screen allows: a min() of a share of the height and a ceiling, never a fixed height.
-    expect(screen).toMatch(/lg:max-h-\[min\(\d+vh,[\d.]+rem\)\]/);
-    // A short window scrolls instead of clipping, and the buttons come before the list so they are always reachable.
+    // No two-column page and no inner scroll box: the list is as tall as its rows and the page scrolls as a whole.
+    expect(screen).not.toContain("lg:grid-cols-[");
+    expect(screen).not.toMatch(/lg:max-h-/);
     expect(screen).toContain("overflow-y-auto");
-    expect(screen.indexOf("Open logs")).toBeLessThan(screen.indexOf('aria-label="Start-up steps"'));
+    expect(screen).toContain("flex-col items-center");
+    // The mark is big and follows the window height; a short window drops it instead of scrolling for it.
+    expect(screen).toContain('size="clamp(120px, 22vh, 220px)"');
+    expect(screen).toContain("[@media(max-height:560px)]:hidden");
+    expect(screen).not.toContain("size={120}");
+    // The stages are a responsive grid in reading order: one column, two, then three.
+    expect(screen).toContain("grid gap-x-6 gap-y-0.5 sm:grid-cols-2 lg:grid-cols-3");
+    // Order in the page: mark, word, bar, buttons, then the list (so the buttons are always reachable).
+    const at = (needle: string) => screen.indexOf(needle);
+    expect(at("<FridayOrb")).toBeLessThan(at("font-display text-[2.125rem]"));
+    expect(at("<FridayOrb")).toBeLessThan(at('role="progressbar"'));
+    expect(at('role="progressbar"')).toBeLessThan(at("Open logs"));
+    expect(at("Open logs")).toBeLessThan(at('aria-label="Start-up steps"'));
     for (const label of ["Retry", "Open logs", "Continue"]) expect(screen).toContain(label);
+  });
+
+  it("holds the covered page's decorative loops while it is up, and lets them go when it leaves", () => {
+    expect(screen).toContain('root.classList.add("friday-booting")');
+    expect(screen).toContain('root.classList.remove("friday-booting")');
+    expect(screen).toContain("useBootingClass(!done)");
+    expect(screen).toContain("friday-boot fixed inset-0");
+    const css = read("src/styles.css");
+    const block = css.slice(css.indexOf("html.friday-booting body::before"));
+    const rule = block.slice(0, block.indexOf("}") + 1);
+    expect(rule).toContain(".orb-halo");
+    expect(rule).toContain(":not(.friday-boot *)");
+    expect(rule).toContain("animation-play-state: paused");
+    // Paused, never removed: nothing about the look after the boot changes.
+    expect(rule).not.toMatch(/animation:|display:/);
+  });
+
+  it("sizes the mark from a CSS length too, so the boot screen can follow the window", () => {
+    const orb = read("src/components/friday/FridayOrb.tsx");
+    expect(orb).toContain("size?: number | string;");
+    expect(orb).toContain("style={{ width: size, height: size }}");
   });
 
   it("keeps a small PC still: no spinning icons and a still mark when the screen is lean", () => {
@@ -332,7 +392,7 @@ describe("the boot screen window", () => {
     // The group headings carry how many of their stages have ended.
     expect(html).toContain("Essential");
     expect(html).toContain("Background");
-    expect(html).toMatch(/data-testid="boot-background"[^>]*>0 of 8</);
+    expect(html).toMatch(/data-testid="boot-background"[^>]*>0 of 10</);
     // Everything is waiting except the first stage, which is the one working.
     expect(html.match(/data-state="waiting"/g)).toHaveLength(DEFAULT_BOOT_PLAN.stages.length - 1);
     expect(html.match(/data-state="active"/g)).toHaveLength(1);

@@ -328,7 +328,7 @@ describe("the hand-over from the boot window to the real window", () => {
 });
 
 describe("what the boot window is told", () => {
-  it("every boot event also goes to the row of its stage, and the stand-in splash has the method", () => {
+  it("every boot event moves the preload bar and line only, and the stand-in splash has no stage list", () => {
     const calls: string[] = [];
     const bootEmit = build<(step: { label: string }, progress: Record<string, unknown>) => void>(
       "bootEmit",
@@ -339,7 +339,6 @@ describe("what the boot window is told", () => {
         earlySplash: {
           shown: true,
           progress: () => calls.push("progress"),
-          stage: (event: { stage: string }) => calls.push(`stage:${event.stage}`),
           fail: () => undefined,
           note: () => undefined,
         },
@@ -349,12 +348,17 @@ describe("what the boot window is told", () => {
       { label: "Detecting installation" },
       { stage: "install", weightDone: 2, weightTotal: 10 },
     );
-    expect(calls).toEqual(["progress", "stage:install"]);
+    expect(calls).toEqual(["progress"]);
     const stand = main.slice(
       main.indexOf("const earlySplash = (() => {"),
       main.indexOf("headlessFatalMode() && dialog"),
     );
-    expect(stand).toContain("stage() {},");
+    expect(stand).not.toContain("stage()");
+    expect(stand).toContain("status() {},");
+    expect(stand).toContain("progress() {},");
+    expect(
+      main.slice(main.indexOf("function bootEmit"), main.indexOf("function bootBegin")),
+    ).not.toMatch(/earlySplash\.stage/);
   });
 
   it("reports the program stage once the code has loaded, and the folder stages before the kernel starts", () => {
@@ -451,6 +455,8 @@ describe("the folder is published before the registry is read", () => {
       },
       writeRegistryWorkspace: (root: string) => writes.push({ registry: root }),
       staleWorkspaceRoot: null,
+      // the files on disk are covered in boot-startup-real.test.ts
+      settingsAlreadyName: () => false,
     };
     const repairWorkspacePointer = build<(...args: unknown[]) => Promise<void>>(
       "repairWorkspacePointer",

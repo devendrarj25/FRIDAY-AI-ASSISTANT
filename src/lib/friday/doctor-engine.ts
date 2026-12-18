@@ -814,13 +814,14 @@ function brainSurfaceChecks(): DoctorCheck[] {
 
 function sttLadderChecks(): DoctorCheck[] {
   const remembered = rememberedLiveStt();
-  if (remembered) return [sttLadderDoctor(remembered)];
   const state = cachedSttStatus();
+  if (remembered) return [sttLadderDoctor(remembered, state?.ownEars)];
   if (!state || state.engine === "browser") return [];
   const lang = preferences.getSnapshot().voice.recognitionLang || "hi-IN";
   return [
     sttLadderDoctor(
       liveSttFromStatus(state, lang, preferences.getSnapshot().voice.privacyMode === true),
+      state.ownEars,
     ),
   ];
 }

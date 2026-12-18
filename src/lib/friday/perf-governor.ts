@@ -37,6 +37,7 @@ import {
   judgeFrames,
   sampleFrameGaps,
   setHardwareProfile,
+  setLiveTier,
   startPlanFromGpu,
   subscribeHardwareProfile,
   type FrameStats,
@@ -66,6 +67,25 @@ export const LONG_TASK_MS = 120;
 
 /** A single task this long (ms) steps the tier down at once, without waiting for a second bad window. */
 export const SEVERE_TASK_MS = 250;
+
+/** A freeze steps the tier down the moment it happens (not at the next sample) at most this often. */
+export const SEVERE_REACT_EVERY_MS = 5000;
+
+/**
+ * The page's last frame sample as the one short string the main process reads from the heartbeat
+ * (`droppedPct|tier|atMs`, electron/perf-profile.cjs `parseFrameReport`). Null when the sample says nothing about the
+ * page: a window that was not steady, held a screen change, or had too few frames.
+ */
+export function frameReportText(
+  stats: Pick<FrameStats, "frames" | "droppedRatio">,
+  tier: PerfTier,
+  atMs: number,
+  steady: boolean,
+): string | null {
+  if (!steady || stats.frames < MIN_FRAMES || !Number.isFinite(atMs) || atMs <= 0) return null;
+  const pct = Math.max(0, Math.min(100, Math.round(stats.droppedRatio * 100)));
+  return `${pct}|${tier}|${Math.round(atMs)}`;
+}
 
 export type Sample = {
   frameMs: number[];
@@ -196,6 +216,8 @@ type Env = {
   /** The page moved to another screen: mounting it is work, not a measurement of the page. */
   onRouteChange?: (fn: () => void) => () => void;
   now?: () => number;
+  /** Wall-clock milliseconds for the frame report the main process dates; absent means `Date.now`. */
+  epoch?: () => number;
   setTimer: (fn: () => void, ms: number) => unknown;
   clearTimer: (h: unknown) => void;
 };
@@ -302,6 +324,9 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
   let booted = !e.whenBootDone;
   let routeChanged = false;
   let bootedAt = e.now ? e.now() : 0;
+  // A freeze reacts at once (see `reactToFreeze`); the sample that follows must not count the same freeze twice.
+  let reactedAt = Number.NEGATIVE_INFINITY;
+  let reactedThisWindow = false;
   const hint: HardwareHint = e.hardware ? e.hardware() : {};
   let lastReport: GpuReport = getHardwareProfile() ? { profile: getHardwareProfile() } : null;
   let plan: StartPlan = startPlanFromGpu(lastReport, hint);
@@ -334,6 +359,8 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
       e.root.dataset["fridayPerf"] = tier;
       applied = tier;
     }
+    // The opening seconds draw balanced on purpose; the readers pace by the tier the governor holds, not by that.
+    setLiveTier(settling ? governor.tier() : applied);
     publishStatus(applied, reasonNow());
   };
 
@@ -363,7 +390,22 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
     }, settle);
   } else if (governor.tier() !== "full") applyTier(governor.tier());
   const offFocus = e.onFocusChange(syncFocus);
+  // A freeze (one task of SEVERE_TASK_MS or more) steps the tier down when it happens, not up to a round later. Only
+  // while the page is in use and settled: a screen mounting, the boot burst, a focus change or the first seconds are not
+  // the page failing. Debounced, and the governor never goes below lean. No timer is added.
+  const reactToFreeze = (ms: number): boolean => {
+    if (ms < SEVERE_TASK_MS || stopped || settling || !booted || routeChanged || disturbed)
+      return false;
+    if (!e.focused() || !e.visible()) return false;
+    const at = e.now ? e.now() : 0;
+    if (at - reactedAt < SEVERE_REACT_EVERY_MS) return false;
+    reactedAt = at;
+    reactedThisWindow = true;
+    applyTier(governor.push("bad", true));
+    return true;
+  };
   const offLong = e.onLongTask((ms) => {
+    if (reactToFreeze(ms)) return;
     longTasks.push(ms);
     if (longTasks.length > 200) longTasks = longTasks.slice(-100);
   });
@@ -407,6 +449,7 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
       longTasks = [];
       disturbed = false;
       routeChanged = false;
+      reactedThisWindow = false;
       const frameMs = await e.sampleFrames(SAMPLE_MS);
       if (stopped) return;
       const steady = !disturbed && e.focused() && e.visible();
@@ -422,9 +465,19 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
       const verdict = routeChanged ? "idle" : judgeSample(sample);
       if (verdict === "good" && lastStats.frames >= MIN_FRAMES && lastStats.medianMs > 0)
         refMedianMs = refMedianMs ? Math.min(refMedianMs, lastStats.medianMs) : lastStats.medianMs;
-      const next = governor.push(verdict, verdict === "bad" && isSevereSample(sample));
+      // A freeze that already stepped the tier down inside this window is one bad window, not a second step.
+      const next = governor.push(
+        verdict,
+        verdict === "bad" && !reactedThisWindow && isSevereSample(sample),
+      );
       if (!settling) applyTier(next);
-    }
+      // The main process reads the sample (resource governor, poll cadence); none while it says nothing.
+      const report = routeChanged
+        ? null
+        : frameReportText(lastStats, applied, (e.epoch ?? Date.now)(), steady);
+      if (report && !settling) e.root.dataset["fridayFrames"] = report;
+      else delete e.root.dataset["fridayFrames"];
+    } else delete e.root.dataset["fridayFrames"];
     if (!stopped) handle = e.setTimer(() => void round(), nextDelay());
   };
   const nextDelay = () =>
@@ -443,6 +496,7 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
     setFrameCeiling(0);
     setSoftwareRendering(false);
     delete e.root.dataset["fridaySettling"];
+    delete e.root.dataset["fridayFrames"];
     e.root.classList.remove(UNFOCUSED_CLASS);
     applyTier("full");
   };

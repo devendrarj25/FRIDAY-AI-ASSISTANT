@@ -133,7 +133,9 @@ describe("voice:budget and voice:verify forward the kernel verdict", () => {
     );
     expect(verify).not.toContain("llmResidentVramGb");
     const file = read("electron/voice-verify.cjs");
-    expect(file).toMatch(/hardwareFacts,\s*nvidiaSmi,\s*cudaRuntimeReady,\s*\} = \{\}/);
+    expect(file).toMatch(
+      /hardwareFacts,\s*nvidiaSmi,\s*cudaRuntimeReady,\s*gpuEnv,\s*live,\s*\} = \{\}/,
+    );
     expect(file).not.toContain("llmResidentVramGb");
     expect(file).toMatch(/cudaRuntimeReady === true \? \{ cudaRuntimeReady: true \} : \{\}/);
   });

@@ -298,10 +298,9 @@ describe("the provider router decides the cloud voices", () => {
 
   it("lists the cloud voices of the router's own table, with paid ones marked", () => {
     const table = cloudTtsInfos();
-    expect(table.map((i) => i.id)).toEqual(
-      expect.arrayContaining(["sarvam", "azure-speech", "openai"]),
-    );
-    expect(table.find((i) => i.id === "openai")?.cost).toBe("paid");
+    expect(table.map((i) => i.id)).toEqual(expect.arrayContaining(["sarvam", "azure-speech"]));
+    // OpenAI lists text to speech, but the main process refuses its voices as a speaker (no speaker lane), so it is no candidate.
+    expect(table.map((i) => i.id)).not.toContain("openai");
     // Sarvam has only a one-time trial credit (no proof of a free allowance), so it is ranked as paid.
     expect(table.find((i) => i.id === "sarvam")?.cost).toBe("paid");
     expect(table.find((i) => i.id === "azure-speech")?.cost).toBe("free-quota");
@@ -355,16 +354,16 @@ describe("the provider router decides the cloud voices", () => {
     }
     const paid = rankTtsProviders(infos, EN, {
       ...base,
-      cloud: { provider: { id: "openai" } as never, active: "cloud", reason: "", refused: [] },
+      cloud: { provider: { id: "sarvam" } as never, active: "cloud", reason: "", refused: [] },
     });
-    expect(paid.order.map((i) => i.id)).not.toContain("openai");
-    expect(paid.refused.find((r) => r.id === "openai")?.why).toMatch(/paid use/);
+    expect(paid.order.map((i) => i.id)).not.toContain("sarvam");
+    expect(paid.refused.find((r) => r.id === "sarvam")?.why).toMatch(/paid use/);
     const approved = rankTtsProviders(infos, EN, {
       ...base,
       billingAllowsPaid: true,
-      cloud: { provider: { id: "openai" } as never, active: "cloud", reason: "", refused: [] },
+      cloud: { provider: { id: "sarvam" } as never, active: "cloud", reason: "", refused: [] },
     });
-    expect(approved.order[0]?.id).toBe("openai");
+    expect(approved.order[0]?.id).toBe("sarvam");
   });
 });
 
@@ -487,14 +486,14 @@ describe("TtsFallbackManager: the fallback matrix", () => {
   });
 
   it("billing: a paid cloud voice is refused until paid use is allowed, and is never tried", async () => {
-    const openai = TTS_INFO.edge;
+    const edge = TTS_INFO.edge;
     const paidInfo: TtsProviderInfo = {
-      ...cloudTtsInfos().find((i) => i.id === "openai")!,
+      ...cloudTtsInfos().find((i) => i.id === "sarvam")!,
     };
-    expect(openai.cost).toBe("free");
+    expect(edge.cost).toBe("free");
     const rig = build({}, [paidInfo]);
     const decision = {
-      provider: { id: "openai" } as never,
+      provider: { id: "sarvam" } as never,
       active: "cloud" as const,
       reason: "",
       refused: [],
@@ -502,7 +501,7 @@ describe("TtsFallbackManager: the fallback matrix", () => {
     const out = await speak(rig, { billingAllowsPaid: false, cloud: decision, online: true });
     expect(out.engine).toBe("edge");
     expect(rig.cloud[0]?.calls).toHaveLength(0);
-    expect(out.refused.find((r) => r.id === "openai")?.why).toMatch(/paid use/);
+    expect(out.refused.find((r) => r.id === "sarvam")?.why).toMatch(/paid use/);
   });
 
   it("offline: the online voice is not tried and the reason is on the note", async () => {

@@ -31,6 +31,7 @@ const { resolvePython } = require("./python.cjs");
 const { boundedInit, fetchCompat } = require("./net-fetch.cjs");
 // The credential store is owned by models.cjs — read it, never duplicate it.
 const modelsApi = require("./models.cjs");
+const earSafety = require("./stt-cloud-ear.cjs");
 
 function whisperLanguage(raw) {
   const value = String(raw || "")
@@ -67,6 +68,15 @@ const CLOUD_STT = [
   { id: "openai", model: "gpt-4o-transcribe" },
   { id: "groq", model: "whisper-large-v3" },
 ];
+// The ids above are the conservative defaults, used until the provider's own model list has been read (a day-old
+// read stands): `modelFor` then returns the newest transcription model it lists, and a "model not found" answer
+// is retried once with another id (askCloudEar). No id is a constant a provider can retire.
+const earClock = () => (hooks.now ? hooks.now() : Date.now());
+const laneHealth = earSafety.createLaneHealth({ now: earClock });
+const modelResolver = earSafety.createModelResolver({
+  now: earClock,
+  list: (lane) => listCloudModels(lane),
+});
 
 /**
  * The cloud-voice gate (consent, allowed provider, privacy mode, billing), wired by main from electron/voice-cloud.cjs.
@@ -76,6 +86,14 @@ const CLOUD_STT = [
 let cloudGate = null;
 function setCloudGate(gate) {
   cloudGate = typeof gate === "function" ? gate : null;
+}
+/**
+ * What main wires beside the gate: `offline()` (this PC has no route to the internet, so a cloud ear is skipped at
+ * once) and `record(lane, audioMinutes)` (the main-process count of uploads that the owner's quotas are read from).
+ */
+let cloudSupport = {};
+function setCloudSupport(support) {
+  cloudSupport = support && typeof support === "object" ? support : {};
 }
 /**
  * The owner's voice mode (Local, Cloud, Hybrid, Auto), wired by main from electron/voice-mode.cjs. Nothing wired, or a
@@ -94,13 +112,46 @@ function currentMode() {
   }
 }
 let lastRouteSeen = "auto";
-function cloudAllowed(engine) {
+function cloudAllowed(engine, facts) {
   try {
-    return cloudGate?.(engine.id)?.ok === true;
+    return (facts ? cloudGate?.(engine.id, facts) : cloudGate?.(engine.id))?.ok === true;
   } catch {
     return false;
   }
 }
+
+/**
+ * Why a cloud ear may not be used for this clip right now, or "" when it may: the cloud-voice gate (asked with the
+ * clip's length, so the quota sees it), a closed lane (it failed lately and is cooling), no route to the internet.
+ * The local ear answers in every one of these cases.
+ */
+function cloudRefusal(engine, facts) {
+  let answer;
+  try {
+    answer = facts ? cloudGate?.(engine.id, facts) : cloudGate?.(engine.id);
+  } catch {
+    return "the cloud gate could not be read";
+  }
+  if (answer?.ok !== true) return String(answer?.reason || "the cloud gate refused it");
+  const wait = laneHealth.cooling(engine.id);
+  if (wait > 0) return `the ${engine.id} ear is cooling for ${wait} s after a failure`;
+  try {
+    if (cloudSupport.offline?.() === true) return "this PC is offline";
+  } catch {
+    /* an unreadable network state does not block the lane */
+  }
+  return "";
+}
+const cloudUsable = (engine) => cloudRefusal(engine) === "";
+
+/** Which cloud lanes are closed right now: a status read while a lane was closed (or open) is stale once that changes. */
+const laneStateKey = () =>
+  Object.entries(laneHealth.view())
+    .map(([id, row]) => `${id}:${row.state}`)
+    .join(",");
+
+/** What voice:mode-status shows next to a cloud ear that failed: its cooldown and the short reason. */
+const cloudEarLanes = () => laneHealth.view();
 
 /**
  * The Sarvam speech-to-text lane of electron/voice-cloud.cjs, wired by main (its own gate and key store). It is the
@@ -129,7 +180,14 @@ function cloudEngines() {
       const urls = modelsApi.resolveEndpoints(root, entry.id);
       const base = urls?.base;
       if (!base) continue;
-      found.push({ id: entry.id, model: entry.model, base, key });
+      found.push({
+        id: entry.id,
+        model: modelResolver.modelFor(entry.id, entry.model),
+        defaultModel: entry.model,
+        base,
+        list: urls.list || "",
+        key,
+      });
     }
   }
   if (sarvamLane) found.push({ id: "sarvam", model: "saaras:v4", lane: true });
@@ -140,7 +198,12 @@ function cloudEngines() {
 function cloudEngine() {
   if (hooks.cloudEngine) return hooks.cloudEngine();
   const all = cloudEngines();
-  return all.find((engine) => cloudAllowed(engine)) || all[0] || null;
+  return (
+    all.find((engine) => cloudUsable(engine)) ||
+    all.find((engine) => cloudAllowed(engine)) ||
+    all[0] ||
+    null
+  );
 }
 
 /** The speech language as Sarvam names it; anything else is left to the provider to detect. */
@@ -164,6 +227,7 @@ async function sarvamTranscribe(engine, file, language) {
       ok: false,
       reason: "engine-failed",
       error: scrubPaths(String(out?.error || "the cloud transcriber did not answer")),
+      ...(Number.isFinite(out?.status) ? { status: out.status } : {}),
     };
   }
   return {
@@ -187,10 +251,10 @@ async function cloudTranscribe(engine, file, language) {
   const locked = whisperLanguage(language);
   if (locked) form.append("language", locked);
   const started = Date.now();
-  // A long recording takes a while to upload, but not forever: the whole call is bounded.
+  // A spoken turn is seconds of audio: the call is bounded well below the provider client's own wait.
   const bounded = boundedInit(
     { method: "POST", headers: { Authorization: `Bearer ${engine.key}` }, body: form },
-    120_000,
+    earSafety.EAR_DEADLINE_MS,
   );
   let res;
   let body;
@@ -204,6 +268,7 @@ async function cloudTranscribe(engine, file, language) {
     return {
       ok: false,
       reason: "engine-failed",
+      status: res.status,
       error: `HTTP ${res.status} — ${body.slice(-300)}`,
     };
   }
@@ -221,6 +286,89 @@ async function cloudTranscribe(engine, file, language) {
     elapsedMs: Date.now() - started,
     engine: `cloud:${engine.id}`,
   };
+}
+
+/** The provider's own model list (`GET /models`), bounded; null when it cannot be read. Only asked behind the gate. */
+async function listCloudModels(engine) {
+  if (hooks.cloudModels) return hooks.cloudModels(engine);
+  if (!engine.list || !engine.key) return null;
+  const bounded = boundedInit(
+    { method: "GET", headers: { Authorization: `Bearer ${engine.key}` } },
+    earSafety.MODEL_LIST_MS,
+  );
+  try {
+    const res = await fetchCompat(engine.list, bounded.init);
+    if (!res.ok) return null;
+    const data = JSON.parse(await res.text())?.data;
+    return Array.isArray(data) ? data : null;
+  } catch {
+    return null;
+  } finally {
+    bounded.clear();
+  }
+}
+
+/** The minutes of audio in a clip file for the quota; 0 when the file cannot be read (the upload then fails on its own). */
+function clipMinutesOf(file) {
+  try {
+    return earSafety.clipMinutes(fs.readFileSync(file), path.extname(file));
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * One upload to a cloud ear with every guard that must hold at the moment of the call: the gate again (consent, mode,
+ * privacy, billing, the owner's quota for this clip's length), a closed lane, no internet. A passed gate counts the
+ * upload, the call has a hard deadline, and the answer opens or closes the lane: a hard failure closes it (60 s,
+ * doubling to 10 min) so the next utterance is heard locally at once. "Model not found" is retried once with the
+ * newest id the provider lists (else the default); no other retry is made in one utterance.
+ * @returns {Promise<{ ok: true, text: string } | { ok: false, skipped?: string, why?: string, error?: string }>}
+ */
+async function askCloudEar(engine, file, language, audioMinutes) {
+  const skipped = cloudRefusal(engine, { audioMinutes });
+  if (skipped) return { ok: false, skipped };
+  try {
+    cloudSupport.record?.(engine.id, audioMinutes);
+  } catch {
+    /* a counter that cannot be written never blocks the ear */
+  }
+  const attempt = async () => {
+    let out = await cloudTranscribe(engine, file, language);
+    if (out?.ok !== true && earSafety.classifyFailure(out).modelMissing && !engine.lane) {
+      const next = await modelResolver.refresh(engine, [engine.model]);
+      const retry = next || (engine.model !== engine.defaultModel ? engine.defaultModel : "");
+      if (retry) {
+        if (!next) modelResolver.forget(engine.id);
+        out = await cloudTranscribe({ ...engine, model: retry }, file, language);
+      }
+    }
+    return out;
+  };
+  let out;
+  try {
+    out = await earSafety.withDeadline(
+      attempt(),
+      hooks.earDeadlineMs ?? earSafety.EAR_DEADLINE_MS,
+      () => ({ ok: false, reason: "engine-failed", error: "the provider did not answer in time" }),
+    );
+  } catch (error) {
+    out = {
+      ok: false,
+      reason: "engine-failed",
+      error: scrubPaths(String(error?.message || error)),
+    };
+  }
+  cachedStatus = null;
+  if (out?.ok === true) {
+    laneHealth.success(engine.id);
+    if (!engine.lane && engine.list && modelResolver.stale(engine.id))
+      void modelResolver.refresh(engine).catch(() => {});
+    return out;
+  }
+  const verdict = earSafety.classifyFailure(out);
+  if (verdict.hard) laneHealth.failure(engine.id, verdict.why);
+  return { ok: false, why: verdict.why, error: scrubPaths(String(out?.error || verdict.why)) };
 }
 
 let cachedStatus = null;
@@ -321,6 +469,19 @@ const INIT_MS = 30_000;
 const warmTracker = require("./stt-warm.cjs").createWarmTracker();
 /** True once a start of this run answered its ping; useForTests clears it. */
 let everReady = false;
+/**
+ * The model load. The first one of a run reads a ~1.6 GB file (an antivirus scan, the CUDA libraries, cuDNN) and may
+ * take minutes on a small PC: 300 s, and a miss at LOAD_SOFT_MS is "still loading" (the warm view says so), never a
+ * kill. Later loads of a run get 180 s. The hard cap stays, so a hung load still ends.
+ */
+const ADOPTION_STAGE = "moving downloaded models into place";
+/** How often the wait for staged models re-checks whether the wanted weights already sit in their final folder (ms). */
+const ADOPTION_POLL_MS = 1000;
+const LOAD_FIRST_MS = 300_000;
+const LOAD_MS = 180_000;
+const LOAD_SOFT_MS = 30_000;
+/** True once a load of this run succeeded; useForTests clears it. */
+let everLoaded = false;
 
 /**
  * The speech profile's idle unload (electron/voice-weights.cjs `budgetFor`, read only): how long the worker keeps its
@@ -351,6 +512,14 @@ function profileIdleMs() {
 /** The last budget's device and the card's TOTAL video memory; null until main has read a budget. */
 let speechPlan = null;
 
+/** "cuda" or "cpu" once a budget was read, "auto" before (the worker then picks its own device). */
+function plannedDevice() {
+  return speechPlan ? (speechPlan.cuda ? "cuda" : "cpu") : "auto";
+}
+
+/** The device the running worker was started with (plannedDevice at its spawn); null while none was spawned. */
+let spawnedDevice = null;
+
 function rememberSpeechPlan(profile, card) {
   const device = profile?.sttDevice;
   if (device !== "cuda" && device !== "cpu") return;
@@ -363,6 +532,52 @@ function rememberSpeechPlan(profile, card) {
     ...(total >= 0 ? { cardVramGb: Math.round(total * 10) / 10 } : {}),
     ...(Number(card?.computeCap) > 0 ? { computeCap: Number(card.computeCap) } : {}),
   };
+  restartForPlan();
+}
+
+/**
+ * A plan that arrives after the worker started and says another device (it started on its own pick, the plan keeps
+ * speech on the CPU; or the reverse) restarts the idle worker once, on purpose, so it loads on the planned device.
+ * The restart is the module's own intentional stop, so the crash-loop breaker never counts it, and the new spawn
+ * starts with the plan, so it cannot repeat.
+ */
+function restartForPlan() {
+  const session = worker;
+  if (!session?.alive || spawnedDevice === null) return;
+  const now = plannedDevice();
+  if (spawnedDevice === now || (spawnedDevice === "auto" && now === "cuda")) return;
+  if (session.pending.size > 0 || streamEar.active()) return;
+  spawnedDevice = now;
+  void getVoiceWorker()
+    .stop()
+    .catch(() => undefined);
+}
+
+/** How long the first spawn waits for the plan of this PC (a persisted hardware plan makes it instant). */
+const PLAN_WAIT_MS = 3_000;
+let planSource = null;
+
+/** main hands over the function that reads this PC's speech budget; the first worker start waits for it, bounded. */
+function setPlanSource(read) {
+  planSource = typeof read === "function" ? read : null;
+}
+
+async function awaitSpeechPlan() {
+  if (speechPlan || !planSource) return;
+  let timer = null;
+  try {
+    await Promise.race([
+      Promise.resolve().then(planSource),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, PLAN_WAIT_MS);
+        timer.unref?.();
+      }),
+    ]);
+  } catch {
+    /* no plan: the worker picks its own device, and a plan that arrives later restarts it once if it differs */
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /**
@@ -383,6 +598,15 @@ function speechGpuEnv() {
       ? { FRIDAY_STT_GPU_CC: String(speechPlan.computeCap) }
       : {}),
   };
+}
+
+/**
+ * The model the running worker holds, or null when none is loaded and answering. Read only: it never starts a worker
+ * and never loads a model, so a check that asks it adds no load of its own.
+ */
+function residentEar() {
+  if (!worker?.alive || !worker.loaded || lastLocalLayers.inference !== "verified") return null;
+  return { model: worker.modelName || lastLocalLayers.model || "" };
 }
 
 /** `{ idleUnloadSec }` for a request to the worker (kernel/stt.py configure_idle), or nothing when no profile is known. */
@@ -671,15 +895,18 @@ function getVoiceWorker() {
       const py = startPlan?.py || (await python());
       return py ? [...py[1], scriptPath(), "--serve"] : [];
     },
-    env: () => ({
-      FRIDAY_ROOT: paths.root() || process.env.FRIDAY_ROOT || "",
-      FRIDAY_STT_TIER: "auto",
-      // The app's resource governor planned and leased this worker's memory: the worker's own eviction is only the
-      // last-resort live guard (kernel/stt.py admit).
-      FRIDAY_GOVERNED: loadLeases ? "1" : "0",
-      FRIDAY_RAM_GB: String(Math.round((os.totalmem() / 1024 ** 3) * 10) / 10),
-      ...speechGpuEnv(),
-    }),
+    env: () => {
+      spawnedDevice = plannedDevice();
+      return {
+        FRIDAY_ROOT: paths.root() || process.env.FRIDAY_ROOT || "",
+        FRIDAY_STT_TIER: "auto",
+        // The app's resource governor planned and leased this worker's memory: the worker's own eviction is only the
+        // last-resort live guard (kernel/stt.py admit).
+        FRIDAY_GOVERNED: loadLeases ? "1" : "0",
+        FRIDAY_RAM_GB: String(Math.round((os.totalmem() / 1024 ** 3) * 10) / 10),
+        ...speechGpuEnv(),
+      };
+    },
     idleUnloadMs: 0,
     // The first open cools 30 s (one probe start then); the second in a row holds CRASH_LOOP_HOLD_MS (noteBreaker).
     breaker: { max: 3, windowMs: 60_000, coolMs: BREAKER_COOL_MS },
@@ -760,7 +987,7 @@ async function initWorker(send, info) {
   lastLocalLayers.dependency = "ready";
   warmTracker.setStage("model");
   const loaded = await guardedLoad(
-    () => send({ op: "load", model: plan.wanted, model_path: plan.modelPath }, { hardMs: 180000 }),
+    () => send({ op: "load", model: plan.wanted, model_path: plan.modelPath }, loadLimits()),
     plan.wanted,
   );
   if (!loaded?.ok) {
@@ -769,6 +996,7 @@ async function initWorker(send, info) {
     session.failure = lastLocalLayers.reason;
     return;
   }
+  everLoaded = true;
   session.loaded = true;
   session.modelName = plan.wanted;
   session.modelPath = plan.modelPath;
@@ -783,6 +1011,15 @@ async function initWorker(send, info) {
     moonshineReady: Boolean(lastLocalLayers.moonshineReady),
     windowsSpeech: Boolean(lastLocalLayers.windowsSpeech),
     cudaRuntimeReady: Boolean(lastLocalLayers.cudaRuntimeReady),
+  };
+}
+
+/** The deadlines of one load op: the hard cap kills, the soft miss only tells the warm view that it is still going. */
+function loadLimits() {
+  return {
+    hardMs: everLoaded ? LOAD_MS : LOAD_FIRST_MS,
+    softMs: LOAD_SOFT_MS,
+    onSlow: () => warmTracker.noteSlow(),
   };
 }
 
@@ -849,10 +1086,54 @@ async function startWorker() {
   }
 }
 
+/**
+ * Runs `fn` once the speech ear's own warm has ended (at once when none runs). The fast chat model is warmed after the
+ * ear, so the two never compete for memory or the disk while the speech model loads. Never throws.
+ */
+function afterEarWarm(fn) {
+  return warmTracker.idle().then(fn, fn);
+}
+
+/**
+ * Downloaded models are being moved into this root (staged-assets): wait for that instead of fetching them again, and
+ * say so as a warm stage so the status reads "moving downloaded models into place" rather than a silent hang. A
+ * multi-GB copy may take minutes, so the wait ends when the move finishes or when the wanted weights are already in
+ * their final folder (a model that is in place never waits for unrelated items). The move rules are the owner's
+ * (staged-assets.cjs); this only waits.
+ */
+async function awaitAdoption(wanted) {
+  const adopting = require("./staged-assets.cjs").whenIdle();
+  const inPlace = () => {
+    if (!wanted) return false;
+    try {
+      return require("./voice-weights.cjs")
+        .installedSizes(paths.root() || "", (file) => fs.existsSync(file))
+        .includes(wanted);
+    } catch {
+      return false;
+    }
+  };
+  const stage = warmTracker.view()?.stage || "";
+  if (stage) warmTracker.setStage(ADOPTION_STAGE);
+  let timer = null;
+  const placed = new Promise((resolve) => {
+    timer = setInterval(() => {
+      if (inPlace()) resolve();
+    }, ADOPTION_POLL_MS);
+    timer.unref?.();
+  });
+  try {
+    await Promise.race([adopting, placed]);
+  } finally {
+    if (timer) clearInterval(timer);
+    if (stage && warmTracker.view()?.stage === ADOPTION_STAGE) warmTracker.setStage(stage);
+  }
+}
+
 async function prepareWeights(model, onEvent, signal) {
   // Weights the build already downloaded are being moved into this root: wait
   // for that instead of fetching the same model a second time.
-  await require("./staged-assets.cjs").whenIdle();
+  await awaitAdoption(model);
   const weights = require("./voice-weights.cjs");
   return weights.ensureSttWeights(model, paths.root() || "", {
     exists: (file) => fs.existsSync(file),
@@ -982,8 +1263,8 @@ function fetchInBackground(size) {
  * size is fetched in the background. Only a PC with no speech model at all waits for a download.
  */
 async function chooseWeights(wanted, onEvent) {
+  await awaitAdoption(wanted);
   if (hooks.weights) return hooks.weights(wanted, onEvent);
-  await require("./staged-assets.cjs").whenIdle();
   const weights = require("./voice-weights.cjs");
   const root = paths.root() || "";
   const have = weights.installedSizes(root, (file) => fs.existsSync(file));
@@ -1167,19 +1448,32 @@ async function loadWorker(model, onEvent, options = {}) {
   if (!worker?.alive) {
     const py = await python();
     if (!py) throw new Error("Python 3.12+ was not found — install it from Install Manager.");
+    await awaitSpeechPlan();
     startPlan = { py, wanted, modelPath, loadModel };
     await startWorker();
   }
   const session = worker;
   if (!session?.alive) throw new Error("STT worker is not running");
   if (!loadModel) return session;
-  // A start shared with another caller may have loaded a different size: switch it, as an alive worker always did.
-  if (session.modelName && session.modelName !== wanted) {
+  // A different size (a start shared with another caller), or a worker whose model is gone (the kernel unloaded it
+  // after idle, or the last ping said so) is loaded again: a status that only looked at the size answered "not
+  // verified" for ever on a worker that was alive but empty.
+  const stale = !session.loaded || lastLocalLayers.inference !== "verified";
+  if (session.modelName !== wanted || stale) {
+    const limits = loadLimits();
     const loaded = await guardedLoad(
-      () => workerRequest(session, { op: "load", model: wanted, model_path: modelPath }, 180000),
+      () =>
+        workerRequest(
+          session,
+          { op: "load", model: wanted, model_path: modelPath },
+          limits.hardMs,
+          undefined,
+          { softMs: limits.softMs, onSlow: limits.onSlow },
+        ),
       wanted,
     );
     if (!loaded?.ok) throw new Error(loaded?.error || "STT model reload failed");
+    everLoaded = true;
     session.loaded = true;
     session.modelName = wanted;
     session.modelPath = modelPath;
@@ -1835,8 +2129,30 @@ const streamWarm = (payload) => streamEar.warm(payload || {});
 const streamFeed = (payload) => streamEar.feed(payload || {});
 const streamClose = (payload) => streamEar.close(payload || {});
 
+/**
+ * Why a PC whose speech package is installed is not listening yet, in plain words from what is measured: never an
+ * empty reason, so no caller has to guess ("speech recognition is not verified yet") what the ear is waiting for.
+ */
+function notReadyReason(layers, loading) {
+  if (loading) {
+    const seconds = Math.round((loading.elapsedMs || 0) / 1000);
+    const part = loading.stage === "model" ? "speech model" : "speech engine";
+    return loading.slow
+      ? `The ${part} is still loading (${seconds} s). The first start on this PC can take a few minutes.`
+      : `The ${part} is loading (${seconds} s).`;
+  }
+  if (layers.worker === "crashed")
+    return "The speech worker stopped; it starts again on the next try.";
+  if (layers.inference === "failed") return "The speech model could not load.";
+  if (layers.worker === "stopped")
+    return "The speech worker is not running yet; it starts when listening starts.";
+  return "The speech model is not loaded (it unloads when idle); it loads again when listening starts.";
+}
+
 function snapshotStatus({ localOnly, py, probeReason, pythonPath }) {
   const layers = { ...lastLocalLayers };
+  // Still starting after the soft deadline: the stage and seconds, so the caller polls instead of waiting blind.
+  const loading = warmTracker.view();
   const localReady = layers.dependency === "ready" && layers.inference === "verified";
   let value;
   if (localReady) {
@@ -1863,7 +2179,7 @@ function snapshotStatus({ localOnly, py, probeReason, pythonPath }) {
       worker: layers.worker,
       inference: layers.inference,
       loadCount: layers.loadCount,
-      reason: layers.reason,
+      reason: layers.reason || notReadyReason(layers, loading),
     };
   } else {
     value = {
@@ -1878,8 +2194,6 @@ function snapshotStatus({ localOnly, py, probeReason, pythonPath }) {
       reason: layers.reason || probeReason || "The FRIDAY Ear speech engine is not installed yet.",
     };
   }
-  // Still starting after the soft deadline: the stage and seconds, so the caller polls instead of waiting blind.
-  const loading = warmTracker.view();
   if (loading && !value.ready) value.loading = loading;
   value.moonshineReady = Boolean(layers.moonshineReady);
   value.windowsSpeech = Boolean(layers.windowsSpeech);
@@ -1914,13 +2228,13 @@ function snapshotStatus({ localOnly, py, probeReason, pythonPath }) {
   if (!value.available && !localOnly) {
     const engine = cloudEngine();
     // A connected key is not consent: the cloud-voice gate must also say yes (consent, provider, privacy, billing).
-    if (engine && cloudAllowed(engine)) value = withCloudEar(engine);
+    if (engine && cloudUsable(engine)) value = withCloudEar(engine);
   } else if (value.available && !localOnly && currentMode() === "cloud") {
     // Cloud mode: an allowed cloud lane is the first choice even while the local ear is ready; the local ear stays
     // the safety net (transcribeNow falls back to it when the cloud call fails). Auto and Hybrid use the cloud only
     // as the fallback of a missing local ear, Hybrid also for a hard clip (see hybridUpgrade).
     const engine = cloudEngine();
-    if (engine && cloudAllowed(engine)) value = withCloudEar(engine);
+    if (engine && cloudUsable(engine)) value = withCloudEar(engine);
   }
   if (py && !pythonPath) value.python = py[0];
   // Nothing in the status that reaches the renderer names a folder of this PC.
@@ -1948,6 +2262,8 @@ async function refreshFromWorker() {
       ping?.dependency === "ready" || ping?.available ? "ready" : "missing";
     lastLocalLayers.inference =
       ping?.inference === "verified" || ping?.modelLoaded ? "verified" : "unverified";
+    // The kernel dropped its model (idle unload): the next start must load again, not call this worker resident.
+    if (ping?.modelLoaded === false) session.loaded = false;
     lastLocalLayers.loadCount = ping?.loadCount || lastLocalLayers.loadCount;
     lastLocalLayers.model = ping?.model || lastLocalLayers.model;
     lastLocalLayers.reason = ping?.error ? scrubPaths(ping.error) : null;
@@ -1972,6 +2288,7 @@ async function status(force = false, options = {}) {
     !force &&
     !warm &&
     Date.now() - cachedStatus.at < 60000 &&
+    cachedStatus.lanes === laneStateKey() &&
     (!localOnly || cachedStatus.value.engine === "faster-whisper")
   )
     return cachedStatus.value;
@@ -2016,7 +2333,7 @@ async function status(force = false, options = {}) {
         reason:
           "The FRIDAY Ear fallback is on disk. Listening still needs a wav capture; this build does not mark it ready.",
       };
-      if (!localOnly) cachedStatus = { at: Date.now(), value };
+      if (!localOnly) cachedStatus = { at: Date.now(), value, lanes: laneStateKey() };
       return value;
     }
     lastLocalLayers = {
@@ -2031,7 +2348,7 @@ async function status(force = false, options = {}) {
       cudaRuntimeReady: false,
     };
     const value = snapshotStatus({ localOnly, py: null, pythonPath: null });
-    if (!localOnly) cachedStatus = { at: Date.now(), value };
+    if (!localOnly) cachedStatus = { at: Date.now(), value, lanes: laneStateKey() };
     return value;
   }
 
@@ -2075,7 +2392,7 @@ async function status(force = false, options = {}) {
   }
 
   const value = snapshotStatus({ localOnly, py, pythonPath: py[0] });
-  if (!localOnly) cachedStatus = { at: Date.now(), value };
+  if (!localOnly) cachedStatus = { at: Date.now(), value, lanes: laneStateKey() };
   return value;
 }
 
@@ -2523,7 +2840,7 @@ async function hybridUpgrade(req, heard, file, asLocalOnly) {
   const engine = cloudEngine();
   if (!engine || !cloudAllowed(engine)) return heard;
   try {
-    const cloud = await cloudTranscribe(engine, file, req.language);
+    const cloud = await askCloudEar(engine, file, req.language, clipMinutesOf(file));
     if (cloud?.ok === true && String(cloud.text || "").trim())
       return { ...cloud, hybrid: "cloud", localText: String(heard.text || "") };
   } catch {
@@ -2564,22 +2881,32 @@ async function transcribeNow(req = {}, onPartial) {
   try {
     if (String(state.engine || "").startsWith("cloud:")) {
       const engine = cloudEngine();
-      if (!engine)
+      // Cloud mode keeps this PC's ear as the safety net: a refused, cooling, offline, failed or empty cloud answer
+      // is heard locally instead, with the lane and the reason on the result (`cloudTried`).
+      const heardLocally = async (cloudTried) => {
+        const local = await transcribeNow({ ...req, localOnly: true }, onPartial);
+        return local && typeof local === "object" ? { ...local, cloudTried } : local;
+      };
+      if (!engine) {
+        if (state.localReady === true)
+          return heardLocally({ lane: "", why: "the connected transcriber went away" });
         return { ok: false, reason: "unavailable", error: "the connected transcriber went away" };
+      }
       // Asked again here: a consent or privacy mode changed since the status check still wins over the upload.
-      if (asLocalOnly || !cloudAllowed(engine)) {
+      const asked = asLocalOnly
+        ? { ok: false, skipped: "this clip stays on this PC" }
+        : await askCloudEar(engine, file, req.language, earSafety.clipMinutes(bytes, ext));
+      if (asked.ok === true && (String(asked.text || "").trim() || state.localReady !== true))
+        return asked;
+      if (state.localReady === true)
+        return heardLocally({ lane: engine.id, why: asked.skipped || asked.why || "no text" });
+      if (asked.skipped)
         return {
           ok: false,
           reason: "cloud-stt-not-allowed",
-          error:
-            "Cloud transcription is not allowed right now (consent, provider, privacy mode or billing).",
+          error: `Cloud transcription is not allowed right now (${asked.skipped}).`,
         };
-      }
-      const sent = await cloudTranscribe(engine, file, req.language);
-      // Cloud mode keeps this PC's ear as the safety net: a failed or empty cloud answer is heard locally instead.
-      if (sent?.ok === true && String(sent.text || "").trim()) return sent;
-      if (state.localReady !== true) return sent;
-      return await transcribeNow({ ...req, localOnly: true }, onPartial);
+      return { ok: false, reason: "engine-failed", error: asked.error };
     }
     if (state.engine === "whisper.cpp") {
       const whisperApi = require("./whisper-cpp.cjs");
@@ -2981,6 +3308,9 @@ function useForTests(overrides = {}) {
   startPlan = null;
   cachedStatus = null;
   cloudGate = null;
+  cloudSupport = {};
+  laneHealth.clear();
+  modelResolver.clear();
   routeMode = null;
   sarvamLane = null;
   lastRouteSeen = "auto";
@@ -2989,9 +3319,12 @@ function useForTests(overrides = {}) {
   lastWorkerCache = null;
   lastHinglishEar = { ready: null, skipped: "" };
   everReady = false;
+  everLoaded = false;
   speechIdleMs = 0;
   idleDirty = false;
   speechPlan = null;
+  spawnedDevice = null;
+  planSource = null;
   crashLoopClear();
   provisionals.clear();
   if (previous) void previous.stop();
@@ -3065,11 +3398,17 @@ module.exports = {
   streamOpen,
   streamWarm,
   setSpeechProfile,
+  speechGpuEnv,
+  residentEar,
+  afterEarWarm,
+  setPlanSource,
   streamFeed,
   streamClose,
   STREAM_ENGINES,
   workerRequest,
   setCloudGate,
+  setCloudSupport,
+  cloudEarLanes,
   setRoute,
   setSarvamLane,
   hybridUpgrade,

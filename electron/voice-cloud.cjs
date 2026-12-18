@@ -16,7 +16,10 @@
  * tags are turned into SSML breaks and prosody (Azure) or punctuation (Sarvam) and are never spoken.
  * Nothing here has been run against a live account. Gates (checked here, in this order): cloud voice switched on,
  * the provider allowed, privacy mode off, paid access on when the provider costs money (the billing firewall), a
- * key saved. Before any request the text itself is classified here
+ * key saved. OpenAI and Groq speech to text (the ear only, never a speaker) read their key from the Models key store
+ * through `hasModelKey` (one credential store, the key never read here) and, because the upload starts in the main
+ * process, also need the owner's paid approval and spend limit and stay inside the quotas counted by
+ * electron/voice-ear-usage.cjs. Before any request the text itself is classified here
  * (the privacy firewall), so a SENSITIVE reply never leaves this PC whatever the renderer sent; a renderer
  * `sensitiveReply: true` (the whole reply was classified) can only add a refusal. Quotas are counted by the renderer's usage ledger before
  * the call. Only the two fixed hosts below are ever contacted; an error text is scrubbed of the key.
@@ -35,6 +38,13 @@ const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
 const TIMEOUT_MS = 20_000;
 
 const SECRET_IDS = { sarvam: "voice-sarvam", "azure-speech": "voice-azure-speech" };
+
+/**
+ * Ears that use a key from the Models store (electron/stt.cjs makes the upload): they have a connection for the ear
+ * stage only. OpenAI's speech voices are refused as a speaker (English-optimised, paid, shutting down: see
+ * docs/FRIDAY_VOICE_ENGINE.md), and Groq has no speaker.
+ */
+const MODEL_KEY_EARS = new Set(["openai", "groq"]);
 
 /**
  * Providers refused while paid access is off: the renderer router's PAID_BY_DEFAULT plus every lane with no
@@ -230,6 +240,8 @@ function parseSarvamStt(json) {
  *   prefs: () => any,
  *   costsMoney?: (provider: string) => boolean,
  *   paidUnlocked?: () => boolean,
+ *   hasModelKey?: (provider: string) => boolean,
+ *   earUsage?: { refusal: (provider: string, limits: object, audioMinutes?: number) => string | null } | null,
  * }} deps
  */
 function createVoiceCloud({
@@ -238,6 +250,8 @@ function createVoiceCloud({
   prefs,
   costsMoney = (id) => PAID_PROVIDERS.has(id),
   paidUnlocked = () => false,
+  hasModelKey = () => false,
+  earUsage = null,
 }) {
   /**
    * The settings part of the gate, with no key read: cloud voice on, the provider allowed, privacy mode off, and
@@ -275,7 +289,47 @@ function createVoiceCloud({
     return null;
   }
 
-  function gate(provider, stage = "speaker") {
+  /**
+   * The gate of an ear that uses a Models key (OpenAI, Groq). Everything `refusal` asks, then the owner's paid
+   * approval and spend limit (the renderer router asks the same for a paid lane, but an ear upload never passes
+   * through it), the key, and the quotas counted here. No key is returned: stt.cjs reads it from the same store.
+   */
+  function modelKeyEarGate(provider, facts) {
+    const refused = refusal(provider, "ear");
+    if (refused) return refused;
+    const cloud = (prefs() || {}).cloudVoice || {};
+    if (
+      costsMoney(provider) === true &&
+      !(
+        cloud.paidAllowed === true &&
+        cloud.paidApproved === true &&
+        Number(cloud.spendLimitUsd) > 0
+      )
+    )
+      return {
+        ok: false,
+        error:
+          "paid use is not approved here (Settings > Voice: allow paid use, approve it, set a spend limit)",
+      };
+    let keyed = false;
+    try {
+      keyed = hasModelKey(provider) === true;
+    } catch {
+      keyed = false;
+    }
+    if (!keyed) return { ok: false, error: "no key is saved for that provider" };
+    // Quotas need a counter; with none wired, nothing is uploaded (fail closed).
+    if (!earUsage) return { ok: false, error: "daily quota used up or not set" };
+    const over = earUsage.refusal(provider, cloud, Number(facts?.audioMinutes) || 0);
+    if (over) return { ok: false, error: over };
+    return { ok: true, cloud };
+  }
+
+  function gate(provider, stage = "speaker", facts = {}) {
+    if (MODEL_KEY_EARS.has(provider))
+      return stage === "ear"
+        ? modelKeyEarGate(provider, facts)
+        : { ok: false, error: "that provider has no speech connection here" };
     const secretId = SECRET_IDS[provider];
     if (!secretId) return { ok: false, error: "that provider has no speech connection here" };
     const refused = refusal(provider, stage);
@@ -552,5 +606,6 @@ module.exports = {
   parseSarvamStt,
   escapeXml,
   SECRET_IDS,
+  MODEL_KEY_EARS,
   PAID_PROVIDERS,
 };

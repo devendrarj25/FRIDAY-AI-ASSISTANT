@@ -265,12 +265,18 @@ export function modeRows(
     });
   }
   for (const lane of status.lanes || []) {
-    const detail = lane.state === "ready" ? "Allowed and a key is saved" : lane.why || "Blocked";
+    // A lane that failed lately rests (60 s, doubling): it is shown as such, and this PC listens meanwhile.
+    const resting = lane.health?.state === "cooling";
+    const detail = resting
+      ? `Resting for ${Math.max(1, Math.round(lane.health?.retryInS ?? 0))} s after a failure${lane.health?.lastError ? ` (${lane.health.lastError})` : ""}; this PC listens meanwhile`
+      : lane.state === "ready"
+        ? "Allowed and a key is saved"
+        : lane.why || "Blocked";
     rows.push({
       id: `cloud-${lane.id}${lane.stage ? `-${lane.stage}` : ""}`,
       label: `${lane.label} (cloud)`,
       group: "cloud",
-      state: lane.state === "ready" ? "ready" : "blocked",
+      state: lane.state === "ready" && !resting ? "ready" : "blocked",
       detail:
         lane.unverified === true && !/unverified/.test(detail) ? `${detail} (unverified)` : detail,
     });
@@ -301,5 +307,6 @@ export type VoiceModeStatusLike = {
     why: string;
     stage?: "ear" | "speaker";
     unverified?: boolean;
+    health?: { state: string; retryInS?: number; lastError?: string };
   }>;
 };

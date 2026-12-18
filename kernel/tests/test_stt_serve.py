@@ -110,7 +110,10 @@ class SttServeTests(unittest.TestCase):
             self.assertIsInstance(payload["windowsSpeech"], bool)  # the probe ran the recogniser check itself
         else:
             self.assertIs(payload.get("windowsSpeech"), False)
-        self.assertTrue(payload["ladder"]["local"])
+        ladder = payload["ladder"]
+        self.assertIsInstance(ladder["local"], bool)
+        # Windows speech may be served online, so its rung is never reported as local; every other rung is on this PC.
+        self.assertEqual(ladder["local"], ladder["engine"] != "windows-speech")
 
 
 class SttStatusIsLightTests(unittest.TestCase):
@@ -350,6 +353,10 @@ class SttAudioGuardTests(unittest.TestCase):
             }
         )
         self.assertEqual(windows["engine"], "windows-speech")
+        # Windows speech may be served online unless proven on this device: the ladder never calls it local.
+        self.assertFalse(windows["local"])
+        self.assertIn("may use the online service", windows["reason"])
+        self.assertTrue(moon["local"])
 
 
 if __name__ == "__main__":

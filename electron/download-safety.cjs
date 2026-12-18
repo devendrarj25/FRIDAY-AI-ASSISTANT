@@ -454,9 +454,27 @@ async function paceBulk(bytes) {
   }
 }
 
+// The best speed (bytes a second) bulk traffic reached alone on this line, as the resource governor learned it from the
+// downloads themselves: no speed test of its own. Unset or unknown: 0.
+let lineSpeedReader = null;
+function setLineSpeedReader(fn) {
+  lineSpeedReader = typeof fn === "function" ? fn : null;
+}
+/** The learned line speed in bytes a second, or 0 when nothing is known yet. Never throws. */
+function learnedLineBps() {
+  try {
+    const bps = Number(lineSpeedReader ? lineSpeedReader() : 0);
+    return Number.isFinite(bps) && bps > 0 ? bps : 0;
+  } catch {
+    return 0;
+  }
+}
+
 module.exports = {
   setBulkPacer,
   paceBulk,
+  setLineSpeedReader,
+  learnedLineBps,
   VERIFIED_REDIRECTS,
   withOptInMirror,
   authenticodeStatus,

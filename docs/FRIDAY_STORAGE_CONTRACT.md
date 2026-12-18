@@ -154,7 +154,7 @@ The portable EXE is not an installation, so it never uses the installed FRIDAY's
 
 ### GPU choices and state (userData; 2026-12-12, Linux unit tests only, UNVERIFIED on Windows)
 
-`gpu-mode.json` (the owner's Graphics acceleration and Compute choice), `gpu-state.json` (the live state the kernel re-reads before each model load) and `permission-guide.json` (per-item "Not now" and the first-run popup's "seen") live in Electron's `userData` folder (for the portable EXE, `<FRIDAY-Portable-Data>\userData`), never in the page's storage. App-only uninstall keeps them; they hold no secret and no path outside the FRIDAY folders. The portable EXE reads and writes no Windows graphics preference.
+`gpu-mode.json` (the owner's Graphics acceleration and Compute choice), `gpu-state.json` (the live state the kernel re-reads before each model load), `runtime-budget.json` (the live thread ceiling the kernel re-reads when it builds a speech session, only while the PC is stressed) and `permission-guide.json` (per-item "Not now" and the first-run popup's "seen") live in Electron's `userData` folder (for the portable EXE, `<FRIDAY-Portable-Data>\userData`), never in the page's storage. App-only uninstall keeps them; they hold no secret and no path outside the FRIDAY folders. The portable EXE reads and writes no Windows graphics preference.
 
 ## 3. Update backup / rollback
 

@@ -77,6 +77,14 @@ import {
 import { commandHints, streamHotwords } from "./voice-engine/hotwords";
 import type { CommandHit, CommandRegistryEntry } from "./voice-engine/command-lane";
 import { judgeAddressedness } from "./voice-engine/addressedness";
+import { earLocalOnly, stageMode } from "./voice-engine/voice-mode";
+import {
+  answeredByLine,
+  brainFellBackNotice,
+  heardByLine,
+  type AnsweredByLike,
+  type HeardBy,
+} from "./voice-engine/heard-answered";
 import { detectSelfRepair, repairAuditLine } from "./voice-engine/self-repair";
 import { whisperLanguageArg } from "./voice-stt";
 import { desktopApi, isBootHolding, whenBootDone } from "./desktop";
@@ -195,8 +203,10 @@ import {
   beginPlayedReply,
   billingAllowsPaidNow,
   cloudFallbackVoice,
+  applySpeakerChoice,
   duckSpeech,
   lastClipUsedPcm,
+  lastSoundAt,
   lastSpeechRoute,
   localVoiceReadiness,
   neuralVoiceStatus,
@@ -212,6 +222,7 @@ import {
   spokenSummary,
   statusWithVoice,
   stopSpeaking,
+  takePlaybackStallNote,
 } from "./voice-library";
 import { formatVoiceProbeReport, noteVoiceCheck, type VoiceProbeCheck } from "./voice-doctor";
 import {
@@ -405,7 +416,13 @@ import {
 import { noteArc } from "./conversation-arc";
 import { voiceBudgets } from "./failure-guard";
 import { applySession, faultLanguage, plainFaultLine, savedInputPlan } from "./mic-session";
-import { MIC_PRIVACY_LINK, accessFault, reacquireDelay } from "./mic-faults";
+import {
+  MIC_FALLBACK_LINE,
+  MIC_GAVE_UP_LINE,
+  MIC_PRIVACY_LINK,
+  accessFault,
+  reacquireDelay,
+} from "./mic-faults";
 import { DEVICE_DEBOUNCE_MS, planDeviceRecovery, type DeviceEvent } from "./device-recovery";
 import { noteStyleCorrection } from "./response-policy";
 import {
@@ -435,6 +452,8 @@ import {
   sttInitialPrompt,
   sttStatus,
   awaitSttWarm,
+  sttNotReadyReason,
+  type SttStatus,
   type ListeningPause,
 } from "./voice-stt";
 import {
@@ -484,6 +503,7 @@ import {
   voiceFailureLine,
 } from "./voice-recovery";
 import {
+  classifyVoiceFault,
   emptyHealMemory,
   healFault,
   noteHealFixed,
@@ -673,6 +693,8 @@ export type AssistantModeState = {
   };
 };
 
+/** A microphone the gate opened this recently already answers the device change that asks to open it again. */
+const FRESH_OPEN_MS = 1_500;
 /** The shortest wait before the speech or microphone retry: a missing microphone is not hammered. */
 const MIN_VOICE_RETRY_MS = 2_000;
 /** How often Auto looks again while the speech model downloads (no repair attempt is spent). */
@@ -1518,6 +1540,8 @@ type SpeakMeta = {
   uncapped?: boolean;
   /** The first clause of that reply. */
   first?: boolean;
+  /** A repair, ready or failure line: said while the boot screen still holds, it is kept briefly and spoken once the screen is gone. */
+  keepWhileBooting?: boolean;
 };
 
 type EagerSnapshot = {
@@ -1536,6 +1560,8 @@ type AddressFacts = {
   speaker?: "owner" | "other" | "unknown";
 };
 
+/** How long a repair, ready or failure line kept through the boot screen stays worth saying. */
+const BOOT_LINE_TTL_MS = 45_000;
 /** Retry triggers after which the local voice may have changed, so its reason is read again. */
 const VOICE_STATUS_TRIGGERS = new Set(["install-finished", "model-ready", "settings", "fix-voice"]);
 
@@ -1546,6 +1572,13 @@ class AssistantModeStore {
   private wantRunning = false;
   /** A start already in flight must not open a second capture. */
   private recognitionPending = false;
+  /** The warm-up and the status decision of the start in flight (a repair awaits it), and its dictation's start. */
+  private recognitionRun: Promise<void> | null = null;
+  private dictationStart: Promise<boolean> | null = null;
+  /** What the ear last measured while starting: the real reason a repair or a failure line carries. */
+  private lastSttFacts: Partial<SttStatus> | null = null;
+  /** The error line a speech failure put on screen, so a later success clears that line and no other. */
+  private sttErrorLine = "";
   /** True after Install Manager reports the offline voice package. */
   private offlineVoiceReady = false;
   /** Why the local voice is not ready (the speech worker's own words), empty while it is. */
@@ -2243,10 +2276,20 @@ class AssistantModeStore {
         this.shadowTurn((a) =>
           a.vad(voiceGate.getSnapshot().speech, this.echoCleanedSpeech(), Date.now()),
         );
+      this.noteGateFault();
+      if (!voiceGate.quietNotice()) {
+        // The notice ended (a new open, a device change, the level came back up): the next one heals again.
+        this.quietHealSent = false;
+        return;
+      }
       if (this.state.mode !== "auto" || this.quietHealSent) return;
-      if (!voiceGate.quietNotice()) return;
       this.quietHealSent = true;
       this.applyVoiceHeal("vad-too-quiet", false);
+    });
+    // Windows' own privacy answer, asked once when the microphone opens but delivers no sound. Unknown stays unknown.
+    voiceGate.setAccessProbe(async () => {
+      const answer = await desktopApi()?.micAccessStatus?.();
+      return answer?.ok ? answer.status : "unknown";
     });
     this.turnStreamOff ??= subscribeStreamTurns((turn) => this.noteStreamTurn(turn));
     desktop()?.onSttProgress?.((payload) => {
@@ -2324,7 +2367,12 @@ class AssistantModeStore {
       this.hotplugTimer = window.setTimeout(() => {
         this.hotplugTimer = null;
         void this.reopenInput("hotplug");
-        void refreshOutputDevices();
+        // The speaker list is read again, then the saved speaker is applied to what is playing and to the sample
+        // player (made once per session): a headset plugged back in gets the replies again, a missing one falls
+        // back to the default with its plain note.
+        void refreshOutputDevices()
+          .then(() => applySpeakerChoice())
+          .catch(() => undefined);
       }, DEVICE_DEBOUNCE_MS);
     });
     if (this.state.mode === "auto") this.enterAuto();
@@ -3042,13 +3090,40 @@ class AssistantModeStore {
     this.micErrorLine = "";
   }
 
+  /** What the gate last said about a microphone it lost for good or that sends no sound ("" when there is nothing). */
+  private gateFaultKey = "";
+
+  /**
+   * The capture gate ran out of reopen tries, or the microphone is open but delivers no sound (muted, or only zeros):
+   * the ear is not ready and the line says why and what to press. Both clear, and the ear is ready again, the moment
+   * the gate recovers. The gate keeps owning the stream; this only reads it.
+   */
+  private noteGateFault() {
+    if (this.state.mode !== "auto") return;
+    const gaveUp = voiceGate.gaveUpReopening();
+    const silent = voiceGate.silentKind();
+    const failure = gaveUp || silent ? voiceGate.lastCaptureFailure() : null;
+    const key = failure ? `${gaveUp ? "lost" : silent}|${failure.reason}` : "";
+    if (key === this.gateFaultKey) return;
+    const wasLost = this.gateFaultKey.startsWith("lost|");
+    this.gateFaultKey = key;
+    if (failure) {
+      if (gaveUp) this.state.micReady = false;
+      this.setMicError(gaveUp ? MIC_GAVE_UP_LINE : failure.reason, failure.state);
+    } else {
+      if (wasLost && voiceGate.liveTracks() > 0) this.state.micReady = true;
+      this.clearMicError();
+    }
+    this.emit();
+  }
+
   /**
    * Settings > Voice changed the microphone or the noise-suppression choice: open the input again now, with the
    * saved device (a missing one falls back to the default and says so). Nothing happens outside Auto, while paused,
    * muted or stopped; the choice is then read the next time the microphone opens.
    */
   applyInputChoice(): Promise<void> {
-    return this.reopenInput("hotplug");
+    return this.reopenInput("hotplug", 0, true);
   }
 
   /**
@@ -3057,7 +3132,7 @@ class AssistantModeStore {
    * unless Auto is running and the owner has not closed the microphone: Mute, the tray pause and Stop everything win
    * over any recovery (`planDeviceRecovery`). A failed reopen is tried again with a short, growing wait, a few times.
    */
-  private async reopenInput(reason: "hotplug" | "resume", attempt = 0) {
+  private async reopenInput(reason: "hotplug" | "resume", attempt = 0, ownerPick = false) {
     const event: DeviceEvent = reason === "hotplug" ? "devicechange" : "resume";
     const facts = () => ({
       event,
@@ -3083,7 +3158,12 @@ class AssistantModeStore {
     if (!plan.act) return;
     if (plan.clearSaved) preferences.setVoice({ inputDeviceId: "" });
     this.stopRecognition();
-    const opened = await voiceGate.restart(plan.deviceId);
+    // The gate may have reopened the same input a moment ago for this very device change (an ended track): that open
+    // is the one, and a second one would clip the speech that started in between. The owner's own pick always opens.
+    const opened =
+      !ownerPick && voiceGate.openedRecently(plan.deviceId, FRESH_OPEN_MS)
+        ? true
+        : await voiceGate.restart(plan.deviceId);
     if (!this.micAllowed()) {
       // Closed on purpose while the device was opening: the stream is let go, nothing keeps listening.
       voiceGate.stop(true);
@@ -3141,6 +3221,16 @@ class AssistantModeStore {
   /** The speech model's own scores for the last utterance, for the diagnostics panel. */
   heardQuality(): HeardQuality | null {
     return this.lastHeardQuality;
+  }
+
+  /** The engine that read the last utterance and the answer that followed, for Voice diagnostics. */
+  private lastHeardBy: HeardBy | null = null;
+  private lastAnswered: AnsweredByLike | null = null;
+  heardByLine(): string {
+    return heardByLine(this.lastHeardBy);
+  }
+  answeredByLine(): string {
+    return answeredByLine(this.lastAnswered);
   }
 
   voiceTone(): VoiceTone | null {
@@ -3498,6 +3588,8 @@ class AssistantModeStore {
       const next = rememberDevice(worked, previous);
       if (next && next !== previous) preferences.setVoice({ inputDeviceId: next });
       this.clearMicError();
+      // The saved microphone did not open and the default carries the capture: the saved choice stays, and it is said.
+      if (voiceGate.openedWithFallback()) this.state.status = MIC_FALLBACK_LINE;
       this.emit();
     });
   }
@@ -3511,9 +3603,14 @@ class AssistantModeStore {
     void this.refreshOfflineVoice();
     // Her own look at her ears and voice a few seconds after Auto starts; silent unless something is wrong.
     if (this.autoCheckTimer) clearTimeout(this.autoCheckTimer);
+    this.autoCheckWaiting = false;
     this.autoCheckTimer = setTimeout(() => {
       this.autoCheckTimer = null;
-      if (this.state.mode === "auto") void this.selfCheckVoice(false);
+      if (this.state.mode !== "auto") return;
+      // While the ear is still loading the check would load the model a second time beside the live one: it waits for
+      // the start to finish (ready or failed) and then runs once.
+      if (this.recognitionPending) this.autoCheckWaiting = true;
+      else void this.selfCheckVoice(false);
     }, 6000);
     this.startBargeShadow();
     this.idleFloorAt = Date.now();
@@ -3679,6 +3776,8 @@ class AssistantModeStore {
     this.idleAutoEnd.reset();
     if (this.autoCheckTimer) clearTimeout(this.autoCheckTimer);
     this.autoCheckTimer = null;
+    this.autoCheckWaiting = false;
+    this.dropBootLines();
     if (this.downloadTimer) clearTimeout(this.downloadTimer);
     this.downloadTimer = null;
     this.to("session-stop");
@@ -3786,7 +3885,7 @@ class AssistantModeStore {
       ...this.state.stt,
       engine: this.state.stt.engine || ladder.engine,
     };
-    void sttStatus(false, true, true)
+    const run = sttStatus(false, true, true)
       .then((first) =>
         awaitSttWarm(first, {
           // A model that is being fetched is waited for while bytes keep arriving; 90 s with none is a stall.
@@ -3801,6 +3900,7 @@ class AssistantModeStore {
       .then((state) => {
         if (!this.wantRunning || !this.micAllowed()) return;
         if (this.state.stt.loading) this.state.stt = { ...this.state.stt, loading: null };
+        this.lastSttFacts = state;
         const lang = preferences.getSnapshot().voice.recognitionLang || "hi-IN";
         const live = liveSttFromStatus(
           state,
@@ -3813,7 +3913,10 @@ class AssistantModeStore {
           live.engine === "windows-speech" &&
           live.status === "ready" &&
           preferences.getSnapshot().voice.privacyMode === true;
-        const ready = live.status === "ready" && !windowsBlocked;
+        // Ready means the engine DesktopDictation will use is ready: faster-whisper. A Windows-speech or Moonshine rung
+        // is only a fallback this session cannot listen with, so it stays "not ready" and the worker keeps healing.
+        const dictationEngine = live.engine === "faster-whisper";
+        const ready = live.status === "ready" && dictationEngine && !windowsBlocked;
         this.liveEngine = live.engine;
         this.windowsSpeechSeen = Boolean(state.windowsSpeech);
         this.state.stt = {
@@ -3825,7 +3928,9 @@ class AssistantModeStore {
             ? null
             : windowsBlocked
               ? "Privacy mode keeps Windows speech off because it may be online-backed. The local speech model is not installed yet."
-              : live.reason || state.reason || this.state.stt.lastError,
+              : dictationEngine
+                ? live.reason || sttNotReadyReason(state)
+                : sttNotReadyReason(state),
         };
         this.refreshEar();
         if (!ready && this.earDownloading()) {
@@ -3844,17 +3949,20 @@ class AssistantModeStore {
         if (!ready) {
           this.state.listening = false;
           this.state.supported = false;
+          // The measured reason, never the Windows-pack text of a rung this session cannot listen with.
           const missing =
-            live.reason ||
-            state.reason ||
+            (dictationEngine ? live.reason : "") ||
+            sttNotReadyReason(state) ||
             "I can't hear you — local speech recognition is not installed. Install faster-whisper in Install Manager.";
           this.reportFailure(missing, "Local speech recognition not installed");
+          this.sttErrorLine = this.state.error || "";
           this.scheduleSttRecovery(missing);
           this.armWakeOnly();
           return;
         }
         this.stopWakeOnly();
         this.earRecovered();
+        this.clearSttError();
         // The recovery counter resets only when the microphone really opened (dictation.start below): resetting here
         // made a missing microphone retry at the first back-off step forever.
         this.state.supported = true;
@@ -3864,7 +3972,21 @@ class AssistantModeStore {
       })
       .finally(() => {
         this.recognitionPending = false;
+        if (this.recognitionRun === done) this.recognitionRun = null;
+        if (this.autoCheckWaiting) {
+          this.autoCheckWaiting = false;
+          if (this.state.mode === "auto") void this.selfCheckVoice(false);
+        }
       });
+    const done: Promise<void> = run;
+    this.recognitionRun = done;
+  }
+
+  /** A start that worked leaves no speech failure behind: the stored error and the line it put on screen go. */
+  private clearSttError() {
+    if (this.state.stt.lastError) this.state.stt = { ...this.state.stt, lastError: null };
+    if (this.sttErrorLine && this.state.error === this.sttErrorLine) this.state.error = null;
+    this.sttErrorLine = "";
   }
 
   /** Owner (or a real install) asked again — same as a manual kernel restart. */
@@ -3937,7 +4059,7 @@ class AssistantModeStore {
     this.announcedReady = true;
     const line = this.variedLine("ready", this.lastOwnerLine);
     this.caption("friday", line);
-    this.speak(line);
+    this.speak(line, { keepWhileBooting: true });
     this.offerRestartRedo();
   }
 
@@ -4261,6 +4383,7 @@ class AssistantModeStore {
     this.slowTaskTick(now);
     this.statusLineTick(now);
     this.idleAutoEnd.tick();
+    const soundAt = lastSoundAt();
     const verdict = superviseVoice({
       mode: this.state.mode,
       paused: this.state.paused,
@@ -4270,6 +4393,7 @@ class AssistantModeStore {
       speechQueued: this.arbiter.size() > 0 || this.arbiter.playing() !== null,
       speaking: voiceGate.isSpeakingGuarded(),
       downloading: Boolean(this.state.download && this.state.download.stage === "download"),
+      ...(soundAt > 0 ? { silentMs: now - soundAt } : {}),
     });
     if (!verdict.act) return;
     if (now - (this.supervisedAt.get(verdict.state) ?? 0) < SUPERVISOR_COOLDOWN_MS) return;
@@ -4286,6 +4410,9 @@ class AssistantModeStore {
       this.applyVoiceHeal(verdict.fault, false);
     }
     if (verdict.remedy === "restart-tts") this.requestTtsRestart();
+    // A hung clip, a held queue and the speaking guard are let go first (a new speech generation, the arbiter and the
+    // guard cleared, the pending clip settled); letting go of the state alone left the next reply behind the hung one.
+    if (verdict.remedy === "release" || verdict.remedy === "restart-tts") this.dropPlayback(false);
     this.forceListening(verdict.reason);
     // Never fail silently: the first few are mended quietly, a run of them is said once.
     if (this.interventions >= 3 && !this.reportedStuck) {
@@ -4356,16 +4483,27 @@ class AssistantModeStore {
     }
   }
 
-  /** Let go of a stuck state: back to listening with nothing half-done left behind. */
+  /**
+   * Let go of a stuck state: back to listening with nothing half-done left behind. Only when the microphone is really
+   * open: with it closed the state is the error it is (and recovers through "mic-opened" when it opens), never a
+   * "Listening" over a dead ear.
+   */
   private forceListening(reason: string) {
     this.clearHoldLines();
     this.state.interim = "";
-    this.state.voiceState = "LISTENING";
-    this.state.listening = true;
-    this.state.speaking = false;
-    this.state.status = statusWithVoice(stateLabel("LISTENING"));
     this.stateSince = Date.now();
     this.arbiter.setOwnerSpeaking(false); // a stuck "owner is talking" must not hold her lines for good
+    this.state.speaking = false;
+    if (!this.state.micReady) {
+      this.to("mic-failed");
+      this.state.status = this.micErrorLine || statusWithVoice(stateLabel("ERROR"));
+      this.trace("segment", `microphone not open — ${reason}`);
+      this.emit();
+      return;
+    }
+    this.state.voiceState = "LISTENING";
+    this.state.listening = true;
+    this.state.status = statusWithVoice(stateLabel("LISTENING"));
     this.trace("segment", `back to listening — ${reason}`);
     this.emit();
   }
@@ -4383,6 +4521,8 @@ class AssistantModeStore {
 
   private selfChecking = false;
   private autoCheckTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The automatic check came due while the ear was loading; it runs when that start ends. */
+  private autoCheckWaiting = false;
 
   /**
    * Check the voice and, when something real is wrong and fixable, repair it. `manual` is the owner pressing Fix voice
@@ -4453,7 +4593,7 @@ class AssistantModeStore {
       });
       this.state.status = `Voice needs you: ${blocked?.label ?? "a part"}`;
       this.caption("friday", line);
-      this.speak(line);
+      this.speak(line, { keepWhileBooting: true });
       this.noteVoiceTrigger("fix-voice");
       this.emit();
       return result;
@@ -4469,12 +4609,13 @@ class AssistantModeStore {
   private async diagnoseNow(fault: string): Promise<SelfCheckResult> {
     const verified = await this.verifyVoiceRuntime({
       heal: false,
-      loadModel: !this.state.stt.ready,
+      // A load already in flight is the live one: the check never starts a second.
+      loadModel: !this.state.stt.ready && !this.recognitionPending && !this.state.stt.loading,
     });
     this.lastProbes = verified.checks;
     return diagnoseVoice({
       micReady: this.state.micReady,
-      micError: fault || null,
+      micError: this.micFaultOf(fault),
       sttReady: this.state.stt.ready,
       sttModel: this.state.stt.model,
       sttError: this.state.stt.lastError,
@@ -4484,6 +4625,19 @@ class AssistantModeStore {
       wakeEngine: this.state.wakeEngine.engine,
       probes: verified.checks,
     });
+  }
+
+  /**
+   * The part of the error line that belongs to the microphone. The line may hold a speech or voice failure, and that
+   * is not a microphone defect: it is read as the speech part from the engine's own state.
+   */
+  private micFaultOf(fault: string): string | null {
+    if (!fault) return null;
+    const named = classifyVoiceFault(fault);
+    if (/^(stt-|tts-|kernel-|heard-|wake-)/.test(named)) return null;
+    if (named === "none" && /speech (recognition|model|engine)|voice error/i.test(fault))
+      return null;
+    return fault;
   }
 
   /** What the Fix controls read: set from a check's defects, never from a button press. */
@@ -4547,12 +4701,7 @@ class AssistantModeStore {
         }
         return { ok: true };
       }
-      if (step.id === "stt-worker") {
-        this.stopRecognition();
-        this.wantRunning = true;
-        this.startRecognition();
-        return { ok: true };
-      }
+      if (step.id === "stt-worker") return this.restartEar();
       if (step.id === "mic") {
         void voiceGate.resumeAudio();
         await this.reopenInput("resume");
@@ -4609,7 +4758,13 @@ class AssistantModeStore {
     });
     this.sttRepairConfirmed = false;
     this.noteRepairView(report.after, null);
-    const line = repairOutcomeLine(report, register, this.measuredLine());
+    // A repair that left the ear not listening says what was measured; one that fixed it says what loaded.
+    const measured = report.fixed
+      ? this.measuredLine()
+      : this.state.stt.ready
+        ? ""
+        : this.earReason();
+    const line = repairOutcomeLine(report, register, measured);
     this.state.status = report.fixed ? "Voice fixed and checked" : "Voice repair finished";
     this.state.download = null;
     if (report.fixed) {
@@ -4621,10 +4776,56 @@ class AssistantModeStore {
       this.state.error = null;
     }
     this.caption("friday", line);
-    this.speak(line);
+    this.speak(line, { keepWhileBooting: true });
     this.lastRepairLine = line;
     this.emit();
     return report;
+  }
+
+  /** How long the repair waits for the ear to come back before it reports what it measured (a slow load goes on). */
+  private static readonly EAR_RESTART_WAIT_MS = 120_000;
+
+  /**
+   * The repair step for the speech worker: start listening again and wait for the answer. It is ok only when the ear
+   * says it is ready and the dictation really opened; otherwise it carries the measured reason (a load still going,
+   * a crash, a missing model), so "Voice repair finished" is never said over an ear that is not listening.
+   */
+  private async restartEar(): Promise<StepResult> {
+    this.resetVoiceRecovery();
+    this.stopRecognition();
+    this.wantRunning = true;
+    this.lastSttFacts = null;
+    this.startRecognition();
+    const run = this.recognitionRun;
+    if (!run) {
+      return {
+        ok: false,
+        error: this.micAllowed() ? "listening could not start" : "listening is paused",
+      };
+    }
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const timedOut = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), AssistantModeStore.EAR_RESTART_WAIT_MS);
+    });
+    try {
+      const finished = await Promise.race([run.then(() => true as const), timedOut]);
+      const started = finished && this.dictationStart ? await this.dictationStart : false;
+      if (finished && this.state.stt.ready && started) return { ok: true };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    return { ok: false, error: this.earReason() };
+  }
+
+  /** What the ear last measured, in plain words: the stored fault, else the status it answered with. */
+  private earReason(): string {
+    return (
+      this.state.stt.lastError ||
+      sttNotReadyReason({
+        ...(this.lastSttFacts ?? {}),
+        ...(this.state.stt.loading ? { loading: this.state.stt.loading } : {}),
+      })
+    );
   }
 
   /** The last repair line, for the spoken "fix your voice" answer. */
@@ -5065,6 +5266,30 @@ class AssistantModeStore {
     this.state.status = "Speech recognition is warming up";
   }
 
+  /**
+   * Remember which model answered the last turn. When a cloud model failed and a model on this PC answered, one plain
+   * line says so on the captions, once per cause (a second turn with the same cause stays quiet): the local brain keeps
+   * her working, and the owner knows why it was not the cloud one. It is shown, never spoken, so it cannot loop.
+   */
+  private noteAnsweredBy(answered: AnsweredByLike | undefined) {
+    this.lastAnswered = answered ?? null;
+    const notice = brainFellBackNotice(answered);
+    if (!notice || !mayAnnounce(notice.cause, this.spokenCauses)) return;
+    this.spokenCauses.add(notice.cause);
+    this.caption("friday", notice.line);
+  }
+
+  /** A conversation is live (awake, a follow-up window or an open question): the next utterance is meant for her. */
+  private conversationOpenForEar(): boolean {
+    const now = Date.now();
+    return (
+      now < this.awakeUntil ||
+      now < this.followUpUntil ||
+      now - this.liveWakeAt < LIVE_WAKE_MS ||
+      Boolean(this.state.pending || this.pendingHeard || this.approvalAsked || this.restartAsk)
+    );
+  }
+
   /** How long the mic stays quiet before the turn gate confirms the end of the utterance. */
   private endpointHoldMs(): number {
     const open = Date.now() < this.awakeUntil || this.state.handsFree;
@@ -5114,7 +5339,16 @@ class AssistantModeStore {
     const dictation = new DesktopDictation({
       language: preferences.getSnapshot().voice.recognitionLang || "hi-IN",
       deviceId: preferences.getSnapshot().voice.inputDeviceId || null,
-      localOnly: true,
+      // Asked again for every utterance: only Cloud or Hybrid ear mode (privacy mode off) requests the cloud ear, and
+      // only once FRIDAY is being addressed; the main process still applies the cloud gate and keeps the local ear.
+      localOnly: (ctx) =>
+        earLocalOnly(preferences.getSnapshot().voice, {
+          ...ctx,
+          wakeHeard: ctx.wakeDetected === true,
+          handsFree: this.state.handsFree,
+          conversationOpen: this.conversationOpenForEar(),
+          sensitive: this.turnSensitive || this.replySensitive,
+        }),
       silenceMs: () => this.endpointHoldMs(),
       initialPrompt: () => {
         const voice = preferences.getSnapshot().voice;
@@ -5266,6 +5500,8 @@ class AssistantModeStore {
         // Which recogniser may make the turn is decided in one place (stt-authority.ts). By default the local text goes
         // straight through; when the owner made Sarvam the authority it waits briefly for the cloud sentence.
         if (trimmed) this.rememberLocalMeta(trimmed, meta);
+        // Every transcript replaces the line, so a reply that names no engine never keeps the last turn's ear.
+        if (trimmed) this.lastHeardBy = meta?.heardBy?.engine ? meta.heardBy : { engine: "local" };
         const decision = this.sttArbiter().local(trimmed);
         if (decision.action === "hold")
           this.trace("segment", "local text held for the Sarvam sentence");
@@ -5292,6 +5528,7 @@ class AssistantModeStore {
       onError: (message) => {
         const current = this.dictation;
         this.state.error = this.plainFault(`voice: ${message}`);
+        this.sttErrorLine = this.state.error || "";
         this.state.stt = { ...this.state.stt, lastError: message };
         this.to("error");
         this.state.status = this.line("voice-error");
@@ -5308,7 +5545,9 @@ class AssistantModeStore {
       },
     });
     this.dictation = dictation;
-    void dictation.start().then((ok) => {
+    const started = dictation.start();
+    this.dictationStart = started;
+    void started.then((ok) => {
       if (this.dictation !== dictation) {
         // The store let go of this session while it was opening: nothing may keep listening for it.
         if (ok) dictation.stop();
@@ -5329,6 +5568,7 @@ class AssistantModeStore {
         );
       } else {
         this.resetVoiceRecovery();
+        this.clearSttError();
         this.markHealFixed();
       }
     });
@@ -5410,7 +5650,8 @@ class AssistantModeStore {
       const defect = failed ? probeDefects([failed])[0] : undefined;
       if (defect?.fixable && options.heal !== false) this.applyVoiceHeal(defect.fault, true);
     }
-    this.state.stt = { ...this.state.stt, ready: Boolean(result?.ok) };
+    // The marks above are this check's own verdict. Whether the ear can listen is the live engine's status alone
+    // (startRecognition): a check that needs the network or a quiet room must never turn a hearing ear off.
     if (result?.ok) this.noteVoiceTrigger("model-ready");
     for (const check of report.checks) {
       // An optional part that is not installed is information, never an error.
@@ -6944,7 +7185,7 @@ class AssistantModeStore {
     }
     this.spokenCauses.add(cause);
     this.emit();
-    this.speak(spokenLine);
+    this.speak(spokenLine, { keepWhileBooting: true });
   }
 
   private followMs(): number {
@@ -8171,11 +8412,37 @@ class AssistantModeStore {
     });
   }
 
+  /** Lines kept while the boot screen holds (at most three, each for BOOT_LINE_TTL_MS), spoken in order when it goes. */
+  private bootLines: Array<{ text: string; meta: SpeakMeta; at: number }> = [];
+  private bootLinesOff: (() => void) | null = null;
+
+  private keepBootLine(text: string, meta: SpeakMeta) {
+    const now = Date.now();
+    this.bootLines = [
+      ...this.bootLines.filter((line) => now - line.at < BOOT_LINE_TTL_MS && line.text !== text),
+      { text, meta: { ...meta, keepWhileBooting: false }, at: now },
+    ].slice(-3);
+    this.bootLinesOff ??= whenBootDone(() => {
+      this.bootLinesOff = null;
+      const due = this.bootLines.filter((line) => Date.now() - line.at < BOOT_LINE_TTL_MS);
+      this.bootLines = [];
+      // Only if she is still in Auto: a line is never spoken into Chat or Manual.
+      if (this.state.mode === "auto") for (const line of due) this.speak(line.text, line.meta);
+    });
+  }
+
+  private dropBootLines() {
+    this.bootLinesOff?.();
+    this.bootLinesOff = null;
+    this.bootLines = [];
+  }
+
   private speak(text: string, meta: SpeakMeta = {}) {
     // tokenAt is the first speakable line, not the brain's first token (that is the brainFirstToken stamp).
     if (this.turnClock.tokenAt == null) this.turnClock = { ...this.turnClock, tokenAt: Date.now() };
     if (isBootHolding()) {
       markTurnStage("spoken", false, "FRIDAY is still starting");
+      if (meta.keepWhileBooting) this.keepBootLine(text, meta);
       return;
     }
     if (this.stopped()) {
@@ -8520,12 +8787,22 @@ class AssistantModeStore {
     // The owner's explicit online pick (a Neural voice in the library) is the one way auto keeps a cloud voice first.
     const ownerPickedCloud =
       tuning.kind !== "system" && tuning.kind !== "file" && /Neural$/i.test(tuning.voiceName || "");
+    // Speaking mode Cloud is the owner's own yes to an online voice: it speaks first (the keyed Sarvam or Azure clip
+    // if chosen, then the free online voice, then this PC's voice, then Windows) for every line that may leave this PC.
+    // Hybrid, Auto and Local keep the local voice first, and a private or sensitive line, privacy mode, no network
+    // and a manually pinned engine keep the line on this PC. The main process refuses it again by the same rules.
+    const cloudSpeaker =
+      !ownerPickedCloud &&
+      online &&
+      !privateLine &&
+      stageMode(preferences.getSnapshot().voice, "speaker") === "cloud";
     const engine = chooseTtsEngine({
       network: online,
       supertonicReady: this.offlineVoiceReady,
       supertonicBreakerOpen: this.supertonicBreakerOpen(),
       privacy: privateLine,
-      prefer: this.ttsPrefer === "auto" && ownerPickedCloud ? "neural" : this.ttsPrefer,
+      prefer:
+        this.ttsPrefer === "auto" && (ownerPickedCloud || cloudSpeaker) ? "neural" : this.ttsPrefer,
     });
     const fallen = switchMidSentence({
       networkDropped: !online,
@@ -8574,7 +8851,9 @@ class AssistantModeStore {
           }
         : // The cloud rung (FRIDAY Voice cannot speak): a tuning with no voice of its own gets the owner's online voice,
           // named here and nowhere else; an explicit pick, a system voice or a file stays as it is.
-          tuning.kind === undefined && !ownerPickedCloud
+          !ownerPickedCloud &&
+            (tuning.kind === undefined ||
+              (cloudSpeaker && tuning.kind !== "system" && tuning.kind !== "file"))
           ? { kind: "neural" as const, voiceName: cloudFallbackVoice(spokenLang.lang) }
           : {}),
       ...(cloudClip ? { cloudClip } : {}),
@@ -9675,6 +9954,12 @@ class AssistantModeStore {
         if (how !== "none" && (route.note || (route.voiceId && !route.cloud))) {
           this.state.status = statusWithVoice(this.state.status);
         }
+        // A clip that never finished was cut at its deadline and the rest went to the system voice: say so once.
+        const stalled = takePlaybackStallNote();
+        if (stalled) {
+          this.state.status = stalled;
+          this.trace("heal", stalled);
+        }
         this.trace("segment", `tts engine: ${how.toUpperCase()}`);
         // Raw-sample playback is opt-in: say when a clause used it, and why it was given up (never silent).
         const pcmNote = pcmPlaybackNote();
@@ -10018,13 +10303,11 @@ class AssistantModeStore {
       return runs.find((row) => row.id === message.runId)?.state === "failed";
     });
     const spoken = failed ? spokenRouteError(say) : say;
-    markTurnStage(
-      "model",
-      !failed,
-      spokenRouteError(say),
-      runs.find((row) => row.id === fresh.find((m) => m.role !== "user")?.runId)?.answeredBy
-        ?.line || "",
-    );
+    const answeredBy = runs.find(
+      (row) => row.id === fresh.find((m) => m.role !== "user")?.runId,
+    )?.answeredBy;
+    this.noteAnsweredBy(answeredBy);
+    markTurnStage("model", !failed, spokenRouteError(say), answeredBy?.line || "");
     markTurnStage("reply", !failed, failed ? "the model call failed" : "", `${say.length} chars`);
     this.caption("friday", say);
     this.setAwake();
