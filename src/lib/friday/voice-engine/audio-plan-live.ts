@@ -17,6 +17,7 @@
  * record (`voice.audioTuning`) is written only when a decision changes, never per sample.
  */
 import { desktopApi } from "../desktop";
+import { bluetoothOutputAdvice } from "../mic-faults";
 import { preferences, type VoicePreferences } from "../preferences";
 import { STT_SIZE_MODEL } from "../model-catalog";
 import { echoPickOf, noisePickOf, tuningPinOf } from "./audio-pins";
@@ -88,6 +89,7 @@ export function ownerAudioOf(voice: VoiceView): OwnerAudio {
     sttSize: String(voice.sttSize || "auto"),
     tuningPin: tuningPinOf(voice),
     tuning: sanitizeAudioTuning(voice.audioTuning),
+    ...(voice.ears?.agc ? { agc: voice.ears.agc } : {}),
   };
 }
 
@@ -150,6 +152,18 @@ export class AudioPlanStore {
 
   frontEnd(): FrontEnd {
     return frontEndOf(this.plan());
+  }
+
+  /**
+   * The clean-up the final reader should run for this turn: the engine the plan chose, or "off". Null when the plan
+   * cannot be read, which sends nothing and leaves the worker on its earlier behaviour.
+   */
+  denoise(): FrontEnd["denoise"] | null {
+    try {
+      return this.frontEnd().denoise;
+    } catch {
+      return null;
+    }
   }
 
   /** The multiplier on the bar a voice must clear while she speaks (1 until the probe has read this PC). */
@@ -371,7 +385,14 @@ export class AudioPlanStore {
 
 const DEFAULT_PREFIX = /^default\s*-\s*/i;
 
-type DeviceRead = { input: string; output: string; thirdParty: string[] };
+type DeviceRead = {
+  input: string;
+  output: string;
+  thirdParty: string[];
+  /** One sentence when her voice and the microphone share one Bluetooth headset, and the better microphone's label when one is plugged in. */
+  bluetoothAdvice: string;
+  betterInput: string;
+};
 
 async function readDevices(inputId: string, outputId: string): Promise<DeviceRead | null> {
   const md = typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
@@ -383,12 +404,15 @@ async function readDevices(inputId: string, outputId: string): Promise<DeviceRea
       rows.find((d) => id && d.deviceId === id) ?? rows.find((d) => d.deviceId === "default");
     return String(chosen?.label || "").replace(DEFAULT_PREFIX, "");
   };
+  const shared = bluetoothOutputAdvice(list, { inputId, outputId });
   return {
     input: labelOf("audioinput", inputId),
     output: labelOf("audiooutput", outputId),
     thirdParty: thirdPartySuppressors(
       list.filter((d) => d.kind === "audioinput").map((d) => String(d.label || "")),
     ),
+    bluetoothAdvice: shared.advice,
+    betterInput: shared.betterInput?.label ?? "",
   };
 }
 
@@ -431,6 +455,7 @@ export async function readRealFacts(
       facts.inputLabel = devices.input;
       facts.outputLabel = devices.output;
       facts.thirdPartyInputs = devices.thirdParty;
+      facts.bluetoothAdvice = devices.bluetoothAdvice;
     } else problems.push("devices: the browser could not list the audio devices");
   } catch (error) {
     problems.push(`devices: ${String((error as Error)?.message || error)}`);

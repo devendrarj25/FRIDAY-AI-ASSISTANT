@@ -6,12 +6,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AUDIO_PREF_KEYS,
+  CLEANUP_ENGINES,
   DEFAULT_AUDIO_PINS,
   ECHO_PINS,
   echoPickOf,
   echoPinPatch,
   legacyEchoOf,
   legacyNoiseOf,
+  migrateCleanupName,
   NOISE_PINS,
   noisePickOf,
   noisePinPatch,
@@ -69,7 +71,11 @@ describe("what the legacy keys say", () => {
     expect(legacyNoiseOf({ noiseSuppression: true, denoise: "off" })).toBe("auto");
     expect(legacyNoiseOf({ noiseSuppression: false, denoise: "off" })).toBe("off");
     expect(legacyNoiseOf({ noiseSuppression: true, denoise: "gtcrn" })).toBe("gtcrn");
-    expect(legacyNoiseOf({ noiseSuppression: false, denoise: "rnnoise" })).toBe("rnnoise");
+    // RNNoise is not an engine FRIDAY runs: a stored `rnnoise` reads as the small engine that setup installs.
+    expect(legacyNoiseOf({ noiseSuppression: false, denoise: "rnnoise" })).toBe("gtcrn");
+    expect(CLEANUP_ENGINES).toEqual(["gtcrn", "dpdfnet2"]);
+    expect(migrateCleanupName("rnnoise")).toBe("gtcrn");
+    expect(migrateCleanupName("dpdfnet2")).toBe("dpdfnet2");
   });
 });
 
@@ -132,7 +138,7 @@ describe("the patches write the pin and the legacy keys together", () => {
     }
   });
   it("round-trips every noise pick", () => {
-    for (const pick of ["auto", "browser", "off", "rnnoise", "gtcrn", "dpdfnet2"] as const) {
+    for (const pick of ["auto", "browser", "off", "gtcrn", "dpdfnet2"] as const) {
       const patch = noisePinPatch(pick, base);
       const voice = {
         ...base,

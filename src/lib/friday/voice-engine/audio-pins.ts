@@ -72,12 +72,21 @@ export const pinsAreAuto = (pins: AudioPins): boolean =>
 /** The echo handling the two legacy switches read as: `auto` is neither on. */
 export type LegacyEcho = "auto" | "own" | "pc" | "both";
 /** The noise handling the legacy keys read as: `auto` is the shipped default (browser filter on, no clean-up copy). */
-export type LegacyNoise = "auto" | "off" | "rnnoise" | "gtcrn" | "dpdfnet2";
-export const CLEANUP_ENGINES = ["rnnoise", "gtcrn", "dpdfnet2"] as const;
+export type LegacyNoise = "auto" | "off" | "gtcrn" | "dpdfnet2";
+/**
+ * The clean-up engines FRIDAY can run: the two ONNX ones in kernel/denoise_onnx.py. RNNoise was a third name here, but
+ * nothing ships or runs it (the wheel is not installed by setup and the streaming ear has no wrapper for it), so it is
+ * not a pick any more; a stored `rnnoise` is read as `gtcrn` (`migrateCleanupName`).
+ */
+export const CLEANUP_ENGINES = ["gtcrn", "dpdfnet2"] as const;
 export type CleanupEngine = (typeof CLEANUP_ENGINES)[number];
 
 export const isCleanupEngine = (value: unknown): value is CleanupEngine =>
   (CLEANUP_ENGINES as readonly unknown[]).includes(value);
+
+/** The name a stored clean-up pick reads as: the retired `rnnoise` becomes the small engine that is actually installed (`gtcrn`). */
+export const migrateCleanupName = <T>(value: T): T | "gtcrn" =>
+  value === "rnnoise" ? "gtcrn" : value;
 
 export function legacyEchoOf(keys: { echoReference?: unknown; pcAudioRef?: unknown }): LegacyEcho {
   const own = keys.echoReference === true;
@@ -89,7 +98,8 @@ export function legacyNoiseOf(keys: {
   noiseSuppression?: unknown;
   denoise?: unknown;
 }): LegacyNoise {
-  if (isCleanupEngine(keys.denoise)) return keys.denoise;
+  const denoise = migrateCleanupName(keys.denoise);
+  if (isCleanupEngine(denoise)) return denoise;
   return keys.noiseSuppression === false ? "off" : "auto";
 }
 

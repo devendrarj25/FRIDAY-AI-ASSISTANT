@@ -26,6 +26,9 @@ import {
 import { PcmClipPlayer, type PcmContext } from "../../src/lib/friday/voice-engine/pcm-clip-player";
 import {
   audioConstraints,
+  capturePlan,
+  echoCancellationAsk,
+  echoCancellationWanted,
   trackProcessing,
   trackProcessingRows,
 } from "../../src/lib/friday/voice-audio";
@@ -351,7 +354,11 @@ describe("diagnostics: what the browser really applied to the live microphone tr
 
   it("the asked side is the constraint the capture really sends, so the two can never disagree", () => {
     const c = audioConstraints(undefined, true);
-    expect(c.echoCancellation).toBe(true);
+    // The strict open asks for Chromium's whole-PC mode; the relaxed steps (capturePlan 1) ask for plain `true`.
+    expect(c.echoCancellation).toBe("all");
+    expect(echoCancellationAsk()).toBe("all");
+    expect(echoCancellationWanted()).toBe(true);
+    expect(capturePlan(1, "mic-a", true)?.audio).toMatchObject({ echoCancellation: true });
     expect(c.noiseSuppression).toBe(true);
     expect(typeof c.autoGainControl).toBe("boolean");
   });

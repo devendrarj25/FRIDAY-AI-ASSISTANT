@@ -63,15 +63,16 @@ describe("the select options", () => {
       auto: "ready",
       browser: "ready",
       off: "ready",
-      rnnoise: "ready",
       gtcrn: "needs-download",
       dpdfnet2: "ready",
     });
+    // RNNoise is gone from the picks: nothing ships or runs it.
+    expect(Object.keys(byValue)).not.toContain("rnnoise");
     const preview = Object.fromEntries(
       noiseOptions(facts({ desktop: false })).map((o) => [o.value, o.state]),
     );
     expect(preview["gtcrn"]).toBe("not-on-this-pc");
-    expect(preview["rnnoise"]).toBe("not-on-this-pc");
+    expect(preview["dpdfnet2"]).toBe("not-on-this-pc");
     const unread = Object.fromEntries(
       noiseOptions(facts({ installed: null })).map((o) => [o.value, o.state]),
     );
@@ -80,7 +81,6 @@ describe("the select options", () => {
   it("name the Install Manager id of each engine that has one", () => {
     expect(installIdFor("gtcrn")).toBe("denoise-gtcrn");
     expect(installIdFor("dpdfnet2")).toBe("denoise-dpdfnet");
-    expect(installIdFor("rnnoise")).toBeNull();
   });
   it("write a patch for each known word and refuse an unknown one", () => {
     expect(pickPatch("echo", "off", voice)?.audioPins.echo).toBe("off");
@@ -178,7 +178,7 @@ describe("the Doctor rows", () => {
     const loud = { ...owner, tuning: { ...DEFAULT_AUDIO_TUNING, noisyRoom: true } };
     const f = facts({
       hardware: { cpuClass: "mid", threads: 8, ramGb: 16, gpu: false },
-      cleanupProblems: { rnnoise: "it did not start" },
+      cleanupProblems: {},
       installed: { "denoise-gtcrn": null },
     });
     const rows = byId(audioPlanRows(view({}, f, loud)));

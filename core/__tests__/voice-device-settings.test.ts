@@ -233,9 +233,13 @@ describe("the microphone opens with the saved noise-suppression choice", () => {
   it("every step that names processing follows the switch; the bare last step stays bare", () => {
     for (const on of [true, false]) {
       const strict = capturePlan(0, "mic-a", on);
-      expect(strict?.audio).toMatchObject({ noiseSuppression: on, echoCancellation: true });
+      // The strict open asks for the whole-PC echo mode; every relaxed step asks for plain echo cancellation.
+      expect(strict?.audio).toMatchObject({ noiseSuppression: on, echoCancellation: "all" });
       expect(strict?.audio).toMatchObject({ deviceId: { exact: "mic-a" } });
-      expect(capturePlan(1, "mic-a", on)?.audio).toMatchObject({ noiseSuppression: on });
+      expect(capturePlan(1, "mic-a", on)?.audio).toMatchObject({
+        noiseSuppression: on,
+        echoCancellation: true,
+      });
       expect(capturePlan(2, "mic-a", on)?.audio).toBe(true);
       expect(capturePlan(3, "mic-a", on)).toBeNull();
     }

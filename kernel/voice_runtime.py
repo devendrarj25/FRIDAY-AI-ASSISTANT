@@ -1176,12 +1176,48 @@ def guard_denoised(original, cleaned, ratio: float = DENOISE_KEEP_RATIO):
     return result, ""
 
 
-def _friday_denoise(samples, sample_rate: int):
-    """FRIDAY Denoise (DPDFNet) then Denoise Lite (GTCRN) over the pinned weights; None when neither is usable."""
+# One denoiser object per engine for the life of this process: the ONNX session is already shared
+# (denoise_onnx._session), and this keeps the frame loop and its buffers too, so the batch reader builds nothing per
+# clip. ``run_clip`` resets the recurrent state first, so a clip never starts from the end of the last one. A denoiser
+# that turned itself into a passthrough (a runtime error) is dropped so the next clip builds a fresh one.
+_DENOISERS: dict[str, Any] = {}
+_DENOISER_LOCKS: dict[str, threading.Lock] = {}
+_DENOISERS_LOCK = threading.Lock()
+
+
+def held_denoiser(name: str):
+    """``(denoiser, lock)`` for ``name``, built once; None when its weights or runtime are missing or will not start."""
+    import denoise_onnx
+
+    if name not in denoise_onnx.ENGINES or denoise_onnx.find_model(denoise_onnx.ENGINES[name]) is None:
+        return None
+    with _DENOISERS_LOCK:
+        held = _DENOISERS.get(name)
+        lock = _DENOISER_LOCKS.setdefault(name, threading.Lock())
+        if held is not None and held.active:
+            return held, lock
+        built = denoise_onnx.build_denoiser(name)
+        if not built.active:
+            _DENOISERS.pop(name, None)
+            return None
+        _DENOISERS[name] = built
+        return built, lock
+
+
+def forget_denoisers() -> None:
+    """Drop the held denoisers (tests, and a model file that changed on disk)."""
+    with _DENOISERS_LOCK:
+        _DENOISERS.clear()
+
+
+def _friday_denoise(samples, sample_rate: int, engine: str | None = None):
+    """FRIDAY Denoise (DPDFNet) then Denoise Lite (GTCRN) over the pinned weights; None when neither is usable.
+
+    ``engine`` names one engine ("gtcrn" or "dpdfnet2"): only that one is tried (the owner's or the plan's choice is not
+    swapped for another). None keeps the order of ``FRIDAY_DENOISE_ORDER``."""
     if int(sample_rate) != 16000:
         return None
     try:
-        import denoise_onnx
         import numpy as np  # type: ignore
 
         mono = np.asarray(samples, dtype=np.float32).reshape(-1)
@@ -1189,31 +1225,38 @@ def _friday_denoise(samples, sample_rate: int):
             return mono
         peak = float(np.max(np.abs(mono)))
         scaled = mono / 32768.0 if peak > 1.5 else mono
-        for name in FRIDAY_DENOISE_ORDER:
-            if denoise_onnx.find_model(denoise_onnx.ENGINES[name]) is None:
+        names = (engine,) if engine else FRIDAY_DENOISE_ORDER
+        for name in names:
+            held = held_denoiser(name)
+            if held is None:
                 continue
-            denoiser = denoise_onnx.build_denoiser(name)
-            if not denoiser.active:
-                continue
-            out = np.asarray(denoiser.run_clip(scaled), dtype=np.float32)
-            if denoiser.active and out.size == scaled.size:
+            denoiser, lock = held
+            with lock:
+                out = np.asarray(denoiser.run_clip(scaled), dtype=np.float32)
+                ran = denoiser.active
+            if ran and out.size == scaled.size:
                 return np.clip(out, -1.0, 1.0).astype(np.float32)
     except Exception:  # noqa: BLE001 - fall back to pyrnnoise, never raise into the audio path
         return None
     return None
 
 
-def denoise_pcm(samples, sample_rate: int = 16000):
+def denoise_pcm(samples, sample_rate: int = 16000, engine: str | None = None):
     """FRIDAY Denoise when its weights are installed, else RNNoise when the wheel is installed, else the same samples.
+
+    ``engine`` is the plan's named clean-up ("gtcrn" or "dpdfnet2"): then only that FRIDAY engine runs, and with its
+    weights absent the samples come back as they were (no other engine, no RNNoise). Without it the old order stands.
 
     pyrnnoise 0.4.5 ``denoise_chunk`` yields int16 frames whatever the input
     (a 0.2 peak sine came back at 7116). This is the one place that scales them,
     so every caller gets float32 in [-1, 1]. A failed import or a failed decode
     returns the original array.
     """
-    friday = _friday_denoise(samples, sample_rate)
+    friday = _friday_denoise(samples, sample_rate, engine)
     if friday is not None:
         return friday
+    if engine:
+        return samples
     try:
         import numpy as np  # type: ignore
         from pyrnnoise import RNNoise  # type: ignore
@@ -1590,14 +1633,15 @@ def check_lines() -> list[str]:
         lines.append("PASS smart-turn file present")
     noise = noise_status()
     if noise["ready"]:
-        lines.append("PASS rnnoise")
+        # The row keeps its first id ("rnnoise") for the readers that match it; the engine named is FRIDAY Denoise.
+        lines.append(f"PASS rnnoise noise suppression is {noise['engine']}")
     else:
         lines.append(f"OPTIONAL rnnoise {noise['reason']}")
     echo = echo_canceller.echo_status()
     if echo["ready"]:
         lines.append(
-            "PASS echo-canceller pyaec available (measure-only in the kernel; "
-            "live reference behind voice.echoReference)"
+            f"PASS echo-canceller backend {echo['engine']} is measure-only in the kernel (it gates nothing); "
+            "live echo control is the browser's AEC3 and the renderer's own canceller"
         )
     else:
         lines.append(f"OPTIONAL echo-canceller {echo['reason']}")
@@ -1637,6 +1681,79 @@ def load_pcm(path: str):
         return stt.load_audio_array(path)
     except Exception:
         return None
+
+
+def selftest_denoise(seconds: float = 1.0) -> dict:
+    """Run the installed FRIDAY denoiser over a synthetic noisy second and say what happened: engine, real-time factor,
+    whether the clip came back the length it went in. ``ran`` is False (with a reason) when no engine is on disk or it
+    would not start; nothing here raises."""
+    try:
+        import denoise_onnx
+        import numpy as np  # type: ignore
+
+        rate = 16000
+        t = np.arange(int(rate * seconds)) / rate
+        rng = np.random.default_rng(7)
+        voice = 0.25 * np.sin(2 * np.pi * 180 * t) * (0.6 + 0.4 * np.sin(2 * np.pi * 3 * t))
+        noisy = (voice + 0.05 * rng.standard_normal(t.size)).astype(np.float32)
+        for name in FRIDAY_DENOISE_ORDER:
+            if denoise_onnx.find_model(denoise_onnx.ENGINES[name]) is None:
+                continue
+            held = held_denoiser(name)
+            if held is None:
+                return {"ok": True, "ran": False, "engine": name, "reason": "the model is on disk but did not start"}
+            denoiser, lock = held
+            with lock:
+                started = time.perf_counter()
+                out = np.asarray(denoiser.run_clip(noisy), dtype=np.float32)
+                busy = time.perf_counter() - started
+                active = denoiser.active
+            return {
+                "ok": True,
+                "ran": bool(active),
+                "engine": name,
+                "rtf": round(busy / seconds, 4),
+                "lengthOk": bool(out.size == noisy.size),
+                "reason": "" if active else "the denoiser stopped itself while running",
+            }
+        return {"ok": True, "ran": False, "engine": "none", "reason": "no FRIDAY Denoise model is on disk"}
+    except Exception as exc:  # noqa: BLE001 - a self-test reports, it never raises
+        return {"ok": True, "ran": False, "engine": "none", "reason": _safe_error(exc)}
+
+
+def selftest_vad(audio_path: str) -> dict:
+    """Score Silero on a frame of speech from ``audio_path`` and on a frame of silence. ``ran`` is False (with a reason)
+    when the file or the runtime is absent. ``speechProbability`` is the highest of the spoken clip's windows."""
+    try:
+        import numpy as np  # type: ignore
+
+        if find_named(SILERO_NAME) is None:
+            return {"ok": True, "ran": False, "reason": "silero file absent"}
+        samples = load_pcm(audio_path)
+        if samples is None:
+            return {"ok": True, "ran": False, "reason": "the clip could not be read"}
+        audio = np.asarray(samples, dtype=np.float32).reshape(-1)
+        best = None
+        for start in range(0, max(0, audio.size - 512), 512):
+            window = audio[start : start + 512]
+            if float(np.sqrt(np.mean(window * window))) < 0.01:
+                continue
+            scored = score_vad(window.tolist())
+            if not scored.get("ready"):
+                return {"ok": True, "ran": False, "reason": str(scored.get("reason") or "silero did not run")}
+            probability = float(scored["probability"])
+            best = probability if best is None else max(best, probability)
+        quiet = score_vad([0.0] * 512)
+        if not quiet.get("ready"):
+            return {"ok": True, "ran": False, "reason": str(quiet.get("reason") or "silero did not run")}
+        return {
+            "ok": True,
+            "ran": True,
+            "speechProbability": None if best is None else round(best, 3),
+            "silenceProbability": round(float(quiet["probability"]), 3),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": True, "ran": False, "reason": _safe_error(exc)}
 
 
 HINDI_LIGHT_ENGINE = "hindi-light"
@@ -2134,6 +2251,8 @@ def main() -> int:
     parser.add_argument("--serve", action="store_true")
     parser.add_argument("--fetch", action="store_true")
     parser.add_argument("--score", action="store_true")
+    parser.add_argument("--selftest-denoise", action="store_true")
+    parser.add_argument("--selftest-vad", action="store_true")
     parser.add_argument("--text", default="")
     parser.add_argument("--lang", default="")
     parser.add_argument("--speed", type=float, default=1.0)
@@ -2148,6 +2267,12 @@ def main() -> int:
         return 0
     if args.fetch:
         print(json.dumps(fetch_models()))
+        return 0
+    if args.selftest_denoise:
+        print(json.dumps(selftest_denoise()))
+        return 0
+    if args.selftest_vad:
+        print(json.dumps(selftest_vad(args.audio)))
         return 0
     if args.score:
         samples = load_pcm(args.audio)

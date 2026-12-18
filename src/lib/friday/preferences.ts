@@ -302,7 +302,8 @@ export function sanitizeApprovalTtlSec(value: unknown): number {
 export const EARS_AGC_PICKS = ["browser", "own", "off"] as const;
 export const EARS_VAD_PICKS = ["auto", "silero", "energy"] as const;
 export const EARS_EAGERNESS_PICKS = ["eager", "normal", "patient"] as const;
-export const EARS_DENOISE_PICKS = ["off", "rnnoise", "gtcrn", "dpdfnet2"] as const;
+/** The clean-up copy engines. RNNoise is not here: nothing ships or runs it, and a stored `rnnoise` is read as `gtcrn` (`sanitizeVoiceEars`). */
+export const EARS_DENOISE_PICKS = ["off", "gtcrn", "dpdfnet2"] as const;
 export const EARS_SCENE_PICKS = ["off", "score"] as const;
 export const EARS_OTHER_VOICE_PICKS = ["off", "score", "hold"] as const;
 
@@ -391,7 +392,7 @@ export function sanitizeVoiceEars(input: unknown): VoiceEarsPrefs {
     preRollMs: wholeIn(src.preRollMs, 200, 1000, d.preRollMs),
     eagerness: pick(EARS_EAGERNESS_PICKS, src.eagerness, d.eagerness),
     eagerTurn: src.eagerTurn === true,
-    denoise: pick(EARS_DENOISE_PICKS, src.denoise, d.denoise),
+    denoise: pick(EARS_DENOISE_PICKS, src.denoise === "rnnoise" ? "gtcrn" : src.denoise, d.denoise),
     scene: pick(EARS_SCENE_PICKS, src.scene, d.scene),
     otherVoice: pick(EARS_OTHER_VOICE_PICKS, src.otherVoice, d.otherVoice),
     pcAudioRef: src.pcAudioRef === true,

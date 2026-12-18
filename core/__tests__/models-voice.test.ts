@@ -627,10 +627,10 @@ describe("helpers and wake read-outs", () => {
   });
   it("reads the picks that are stored", () => {
     const v = voice();
-    v.ears = { ...v.ears, vad: "silero", denoise: "rnnoise" };
+    v.ears = { ...v.ears, vad: "silero", denoise: "gtcrn" };
     const groups = helperGroups(facts({ voice: v }));
     expect(groups[0]!.current).toBe("Silero");
-    expect(groups[2]!.current).toBe("Basic");
+    expect(groups[2]!.current).toBe("Lite");
   });
   it("wake and speaker engines carry their state", () => {
     expect(roleEngines("wake", facts()).map((e) => e.id)).toContain("transcript-wake");

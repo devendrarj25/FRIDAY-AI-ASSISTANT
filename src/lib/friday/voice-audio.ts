@@ -243,13 +243,7 @@ async function tryCapture(md: MediaDevices, deviceId?: string): Promise<CaptureA
     } catch (err) {
       last = err;
       const name = (err as { name?: string }).name ?? "";
-      if (
-        name !== "NotReadableError" &&
-        name !== "TrackStartError" &&
-        name !== "OverconstrainedError"
-      ) {
-        break;
-      }
+      if (!openMayRelax(name, step)) break;
     }
   }
   return { ok: false, ...classify(last, ownLiveTracks(), namedHolders) };
@@ -332,6 +326,28 @@ export function echoCancellationWanted(): boolean {
   } catch {
     return true;
   }
+}
+
+/**
+ * The echo cancellation mode the first (strict) open asks for: `"all"` (Chromium 141 and later cancel every sound the PC
+ * plays, not only the remote side of a call; this app's Electron 45 carries Chromium 156) when echo control is wanted,
+ * else `false`. The relaxed steps ask for plain `true`, so a browser that rejects the word still gets echo control. The
+ * DOM typings only know a boolean here, so the one cast is in `audioConstraints`.
+ */
+export type EchoAsk = "all" | false;
+
+export function echoCancellationAsk(): EchoAsk {
+  return echoCancellationWanted() ? "all" : false;
+}
+
+/** Whether a failed open on this step may be tried again on the next, more relaxed one (a browser that rejects the word `"all"` throws a TypeError on step 0 only). */
+export function openMayRelax(errorName: string, step: number): boolean {
+  return (
+    errorName === "NotReadableError" ||
+    errorName === "TrackStartError" ||
+    errorName === "OverconstrainedError" ||
+    (step === 0 && errorName === "TypeError")
+  );
 }
 
 /** The owner's listening front-end choices (Settings > Voice), always the sanitized stored shape. */
@@ -499,7 +515,8 @@ export function audioConstraints(
 ): MediaTrackConstraints {
   return {
     ...(deviceId && deviceId !== "default" ? { deviceId: { exact: deviceId } } : {}),
-    echoCancellation: echoCancellationWanted(),
+    // The strict open asks for the whole-PC mode ("all"); the relaxed steps in `capturePlan` ask for plain `true`.
+    echoCancellation: echoCancellationAsk() as unknown as boolean,
     noiseSuppression,
     // "browser" keeps the browser's own gain control; "own" and "off" leave the level to FRIDAY's front end.
     autoGainControl: earsPrefs().agc === "browser",
@@ -510,21 +527,30 @@ export function audioConstraints(
 
 /** The three processing flags a live track reports through `getSettings()`; `null` is "the browser did not say". */
 export type TrackProcessing = {
+  /** True for `true`, `"all"` and `"remote-only"`: the browser cancels echo in some mode. */
   echoCancellation: boolean | null;
   noiseSuppression: boolean | null;
   autoGainControl: boolean | null;
+  /** The mode word the track reported (Chromium 141 and later answer `"all"` or `"remote-only"`); absent when it reported a boolean or nothing. */
+  echoMode?: "all" | "remote-only";
 };
 
-const flag = (value: unknown): boolean | null => (typeof value === "boolean" ? value : null);
+const flag = (value: unknown): boolean | null =>
+  typeof value === "boolean" ? value : value === "all" || value === "remote-only" ? true : null;
+
+const echoModeOf = (value: unknown): "all" | "remote-only" | undefined =>
+  value === "all" || value === "remote-only" ? value : undefined;
 
 /** What the browser really applied to a track, or null when there is no track settings object at all. */
 export function trackProcessing(settings: object | null | undefined): TrackProcessing | null {
   if (!settings) return null;
   const got = settings as Partial<Record<keyof TrackProcessing, unknown>>;
+  const echoMode = echoModeOf(got.echoCancellation);
   return {
     echoCancellation: flag(got.echoCancellation),
     noiseSuppression: flag(got.noiseSuppression),
     autoGainControl: flag(got.autoGainControl),
+    ...(echoMode ? { echoMode } : {}),
   };
 }
 
@@ -535,24 +561,53 @@ export function trackProcessing(settings: object | null | undefined): TrackProce
  */
 export function trackProcessingRows(
   live: TrackProcessing | null,
-  asked: { echoCancellation: boolean; noiseSuppression: boolean; autoGainControl: boolean },
+  asked: {
+    echoCancellation: boolean;
+    noiseSuppression: boolean;
+    autoGainControl: boolean;
+    /** The echo mode word the strict open asked for (`"all"`); with none the echo row says on or off as before. */
+    echoAsk?: EchoAsk;
+    /** The owner picked the PC's own playback as the echo reference (the `pc` or `both` pick, or its switch). */
+    pcReference?: boolean;
+  },
 ): DiagnosticsRow[] {
-  const names: Array<[keyof TrackProcessing, string]> = [
+  const names: Array<[Exclude<keyof TrackProcessing, "echoMode">, string]> = [
     ["echoCancellation", "microphone echo cancellation"],
     ["noiseSuppression", "microphone noise suppression"],
     ["autoGainControl", "microphone auto gain"],
   ];
-  return names.map(([key, label]) => {
+  const rows = names.map(([key, label]) => {
     const wanted = asked[key];
-    const side = `${wanted ? "on" : "off"} · live `;
+    const askedWord =
+      key === "echoCancellation" && asked.echoAsk === "all" ? "all" : wanted ? "on" : "off";
+    const side = `${askedWord} · live `;
     const got = live ? live[key] : undefined;
-    const text = !live ? "no live microphone" : got === null ? "not reported" : got ? "on" : "off";
+    const liveWord =
+      key === "echoCancellation" && live?.echoMode ? live.echoMode : got ? "on" : "off";
+    const text = !live ? "no live microphone" : got === null ? "not reported" : liveWord;
+    // Asked for the whole-PC mode and only plain cancellation came back: say so, it is not the same protection.
+    const plainOnly =
+      key === "echoCancellation" && askedWord === "all" && live && got === true && !live.echoMode;
     return {
       label: `${label} (asked · live track)`,
-      value: `${side}${text}`,
+      value: `${side}${text}${plainOnly ? " (this browser did not report the whole-PC mode, so plain echo cancellation is what is known)" : ""}`,
       ...(live && got === false && wanted ? { bad: true } : {}),
     };
   });
+  if (asked.pcReference) {
+    // The PC's own playback as the reference is Chromium's `"all"` mode (there is no separate capture path): it counts only when the track says so.
+    const accepted = live?.echoMode === "all";
+    rows.splice(1, 0, {
+      label: "PC playback as echo reference (asked · live track)",
+      value: !live
+        ? "asked · no live microphone"
+        : accepted
+          ? "asked · live all"
+          : "asked · not accepted by this browser (the track did not report the all mode)",
+      ...(live && !accepted ? { bad: true } : {}),
+    });
+  }
+  return rows;
 }
 
 /* ----------------------------------------------------------------- the VAD */
@@ -1014,8 +1069,9 @@ export class VoiceGate {
   echoCancellation(): boolean | null {
     const track = this.stream?.getAudioTracks()[0];
     if (!track) return null;
-    const settings = track.getSettings?.() as { echoCancellation?: boolean } | undefined;
-    if (typeof settings?.echoCancellation === "boolean") return settings.echoCancellation;
+    const settings = track.getSettings?.() as { echoCancellation?: unknown } | undefined;
+    const reported = flag(settings?.echoCancellation);
+    if (reported !== null) return reported;
     return true;
   }
 
@@ -1024,8 +1080,17 @@ export class VoiceGate {
     const track = this.stream?.getAudioTracks()[0];
     const live = track ? trackProcessing(track.getSettings?.()) : null;
     const asked = audioConstraints();
+    const echoAsk = echoCancellationAsk();
+    let pcReference: boolean;
+    try {
+      pcReference = audioPlan.frontEnd().pcAudioRef;
+    } catch {
+      pcReference = false;
+    }
     return trackProcessingRows(live, {
-      echoCancellation: asked.echoCancellation === true,
+      echoCancellation: echoAsk !== false,
+      echoAsk,
+      pcReference,
       noiseSuppression: asked.noiseSuppression === true,
       autoGainControl: asked.autoGainControl === true,
     });
@@ -1306,13 +1371,7 @@ export class VoiceGate {
           const name = (err as { name?: string }).name ?? "";
           // A refused permission is the same for every device and every step: no further open is tried.
           if (isPermissionError(name)) throw err;
-          if (
-            name !== "NotReadableError" &&
-            name !== "TrackStartError" &&
-            name !== "OverconstrainedError"
-          ) {
-            break;
-          }
+          if (!openMayRelax(name, step)) break;
         }
       }
     }
@@ -1440,13 +1499,13 @@ export class VoiceGate {
     try {
       const settings = (track?.getSettings?.() ?? {}) as {
         sampleRate?: number;
-        echoCancellation?: boolean;
+        echoCancellation?: boolean | string;
       };
       audioPlan.noteLiveTrack({
         label: track?.label ?? "",
         sampleRate: typeof settings.sampleRate === "number" ? settings.sampleRate : null,
-        echoCancellation:
-          typeof settings.echoCancellation === "boolean" ? settings.echoCancellation : null,
+        // Chromium 141 and later report the mode word ("all", "remote-only"): that is echo cancellation on, not "did not say".
+        echoCancellation: trackProcessing(settings)?.echoCancellation ?? null,
       });
       void audioPlan.probe();
     } catch {

@@ -54,10 +54,10 @@ const HINDI_PUNCT_REPO = "1-800-BAD-CODE/punct_cap_seg_47_language";
 /** The optional light Hindi voice in `<root>/models/hindi-light-tts`. */
 const HINDI_LIGHT_REPO = "sulabhkatiyar/indic-tiny-tts-hindi";
 
-/** The optional streaming denoiser (FRIDAY Denoise) in `<root>/models/denoise-dpdfnet`; off by default, never fetched on its own. */
+/** The streaming denoiser (FRIDAY Denoise) in `<root>/models/denoise-dpdfnet`; setup fetches it on the balanced and quality profiles, and it is used only when the listening plan or `ears.denoise` names it. */
 const DENOISE_REPO = "Ceva-IP/DPDFNet";
 
-/** The optional tiny streaming denoiser (FRIDAY Denoise Lite) in `<root>/models/denoise-gtcrn`; off by default, never fetched on its own. */
+/** The tiny streaming denoiser (FRIDAY Denoise Lite) in `<root>/models/denoise-gtcrn`; setup fetches it on every profile, and it is used only when the listening plan or `ears.denoise` names it. */
 const GTCRN_REPO = "TigreGotico/audiosronnx-gtcrn";
 
 /** The optional speaker-verification candidate in `<root>/models/speaker-wespeaker`. */
@@ -109,17 +109,19 @@ const STREAM_EAR_FALLBACK = "the turn-by-turn ears (the speech model and the Hin
  *     for Devanagari Hindi or English; it is small (78 MB) and goes on every profile, the lite one too;
  *   · hindi-fallback-ear is the Hindi Whisper copy kernel/whisper_ears.py falls back to when the Hindi ear is absent;
  *   · hindi-light-tts is the light Hindi voice (a second speaker, never the default);
- *   · denoise-dpdfnet (FRIDAY Denoise, 10 MB) is read by kernel/voice_runtime.py denoise_pcm before the speech ear, so every
- *     PC gets it, and the voice check then reports noise suppression ready;
+ *   · denoise-gtcrn (FRIDAY Denoise Lite, 0.5 MB, MIT) goes on every profile: it is the one clean-up copy a light PC can run,
+ *     the listening plan picks it for a loud room, and the batch reader and the streaming ear read it when `ears.denoise` names it;
+ *   · denoise-dpdfnet (FRIDAY Denoise, 10 MB) goes on the balanced and quality profiles (a strong PC picks it first); the
+ *     lite profile leaves it on demand;
  *   · speaker-wespeaker (FRIDAY Speaker, 6.7 MB) is the speaker model kernel/ear_scene.py and the voice check read;
- *   · denoise-gtcrn is the smaller second choice of the same denoiser and stays on demand.
  */
 const OPTIONAL_PLAN_FALLBACKS = {
   "hinglish-ear": "the Hindi ear and the speech model of today (Roman Hinglish is read by them)",
   "hindi-fallback-ear": "the Hindi ear and the speech model of today",
   "hindi-light-tts": "FRIDAY Voice (Supertonic) in Hindi",
-  "denoise-gtcrn": "FRIDAY Denoise, or the energy gate when it is absent",
-  "denoise-dpdfnet": "the energy gate (no noise suppression) until it is installed",
+  "denoise-gtcrn": "FRIDAY Denoise when it is installed, else the browser's own noise filter",
+  "denoise-dpdfnet":
+    "FRIDAY Denoise Lite, else the browser's own noise filter, until it is installed",
   "speaker-wespeaker":
     "no speaker check (every voice is heard as the owner's) until it is installed",
   "faster-whisper-large-v3-turbo": "the live speech model of this PC (small) for the final pass",
@@ -190,8 +192,9 @@ const EXTRA_MODELS = [
     label: "FRIDAY Voice Lite",
     kind: "tts",
   },
-  // The optional pins below with no live wrapper yet download and verify, and each has a self-test (`voice-pins.cjs`
-  // SELF_TESTS), but the registry (`voice-engine-registry.ts`) keeps them "not usable" until a wrapper lands.
+  // The clean-up pins below (`denoise-dpdfnet` on the balanced and quality profiles, `denoise-gtcrn` on every profile) are planned by
+  // setup and run by kernel/denoise_onnx.py when the listening plan names them; each has a self-test (`voice-pins.cjs` SELF_TESTS). Pins of other kinds that follow keep the
+  // registry (`voice-engine-registry.ts`) at "not usable" until a wrapper lands.
   {
     catalogId: "denoise-dpdfnet",
     repo: DENOISE_REPO,
@@ -2112,17 +2115,28 @@ const round1 = (value) => Math.round(value * 10) / 10;
  * The voice extras a fresh setup plans on this PC (see OPTIONAL_PLAN_FALLBACKS), smallest need first: the Roman Hinglish
  * ear on every profile, the Hindi Whisper backup when the speech budget carries it (the disk is checked by
  * `voiceInstallPlan`), the light Hindi voice from 8 GB of RAM, and, on a CPU PC that may be promoted (`cpuPromotion`
- * pending its bench), the large-v3-turbo weights the bench opens. The two small denoisers are NOT planned: nothing in the
- * live capture reads them (kernel/denoise_onnx.py is an A/B tool), so planning them claims no noise cleanup
- * (`budgetFor` records that in `decisions`). `hardware-profile.ts` `optionalPlanFor` is the same table.
+ * pending its bench), the large-v3-turbo weights the bench opens. The two denoisers are planned because the listening
+ * plan reads both (src/lib/friday/voice-engine/audio-plan.ts): FRIDAY Denoise Lite (GTCRN, 0.5 MB) on every profile, since
+ * it is the one cleaner a light PC can run, and FRIDAY Denoise (DPDFNet2, 10 MB) on the balanced and quality profiles only
+ * (it is 20 times larger and a light PC never picks it). RNNoise is not planned: nothing ships or runs it.
+ * `hardware-profile.ts` `optionalPlanFor` is the same table.
  */
-function optionalPlanFor(total, speechBudgetGb, benchCandidate = false, tierIds = []) {
+function optionalPlanFor(
+  total,
+  speechBudgetGb,
+  benchCandidate = false,
+  tierIds = [],
+  profile = "balanced",
+) {
   const ids = ["hinglish-ear"];
   if (speechBudgetGb >= (manifestOf("hindi-fallback-ear")?.minRamGb ?? Infinity))
     ids.push("hindi-fallback-ear");
   if (total >= nominalGb(8)) ids.push("hindi-light-tts");
-  // The two small helpers the voice check reads (noise suppression, the speaker model): 17 MB together, every profile.
-  ids.push("denoise-dpdfnet", "speaker-wespeaker");
+  // The helpers the listening plan and the voice check read: the 0.5 MB cleaner and the speaker model on every profile,
+  // the 10 MB cleaner on the balanced and quality profiles.
+  ids.push("denoise-gtcrn");
+  if (profile !== "lite") ids.push("denoise-dpdfnet");
+  ids.push("speaker-wespeaker");
   if (benchCandidate) ids.push(STT_CATALOG[CPU_PROMOTION_SIZE]);
   // The best ears of the tier (speechTierPlan), each only when the speech budget carries its resident memory.
   for (const id of tierIds) {
@@ -2307,12 +2321,6 @@ function tierOptionalIds(plan) {
  */
 function planDecisions({ device, size, promotion, speechTier, total }) {
   const rows = [
-    {
-      id: "denoise-gtcrn",
-      role: "not-planned",
-      reason:
-        "FRIDAY Denoise (DPDFNet) is the denoiser setup installs; this smaller one is the second choice and stays on demand",
-    },
     {
       id: "kokoro-82m",
       role: "not-planned",
@@ -2511,6 +2519,7 @@ function budgetFor(totalRamGb, _freeRamGb, vramGb, gpuInfo = {}, options = {}) {
     speechBudgetGb,
     promotion?.state === "pending-bench",
     tierIds,
+    profile,
   );
   const packs = VOICE_PACKS.filter((pack) => LANGUAGE_PACKS.includes(pack.id)).map((pack) => {
     const members = packMemberIds(pack, size);
@@ -3656,6 +3665,7 @@ module.exports = {
   STREAM_EAR_FALLBACK,
   isPlanOptional,
   planFallback,
+  optionalPlanFor,
   OPTIONAL_PLAN_FALLBACKS,
   modelscopeSource,
   withModelscopeRoad,

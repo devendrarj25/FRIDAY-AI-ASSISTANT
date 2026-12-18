@@ -60,3 +60,12 @@ def pytest_configure(config):
 @pytest.fixture(autouse=True)
 def _no_public_network(request, monkeypatch):
     install(monkeypatch, request.node.nodeid)
+
+
+@pytest.fixture(autouse=True)
+def _forget_held_denoisers():
+    """The speech worker keeps one denoiser per engine; a test that fakes the model must not leave it behind."""
+    yield
+    runtime = sys.modules.get("voice_runtime")
+    if runtime is not None and hasattr(runtime, "forget_denoisers"):
+        runtime.forget_denoisers()

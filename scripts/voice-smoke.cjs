@@ -13,6 +13,13 @@
  * ear is on disk it decodes the Hindi clip back to text. Those rows only WARN (`warnings`, a "voice warn:" line): a
  * language row never fails the run. FRIDAY_VOICE_SMOKE_LANGS=0 turns them off for a slow PC.
  *
+ * Then, only for what is on disk, the spoken English line is heard back by the speech ear (`stt.py --audio`; a problem
+ * only when an ear loads and returns nothing, a note when no ear is installed yet or its words differ), the installed
+ * FRIDAY Denoise engine runs over a synthetic noisy second (engine, real-time factor, length kept), and Silero scores a
+ * frame of that speech against a frame of silence. The echo row says the kernel canceller is measure-only and the live
+ * echo control is the browser's AEC3 plus the renderer's own canceller. The last log line says exactly what was proven
+ * and what was not (microphone capture, echo cancellation, wake word and GPU use are never run here).
+ *
  * `npm run setup` (scripts/setup-python.cjs) and Doctor use the same code; each gets the list of problems.
  * Windows only: the models are staged there. FRIDAY_VOICE_SMOKE=1 forces it on another system.
  */
@@ -35,6 +42,52 @@ const LANGUAGE_LINES = [
 const DEVANAGARI = /[\u0900-\u097F]/;
 /** The files the Hindi ear needs (kernel/hindi_ear.py REQUIRED); the decode round trip runs only when all are on disk. */
 const HINDI_EAR_FILES = ["model.int8.onnx", "vocab.txt", "config.json"];
+
+/** The speech ears whose folder under `<root>/models` means an English ear can be loaded (the speech worker's own catalog ids). */
+const ENGLISH_EAR_DIRS = [
+  "faster-whisper-small",
+  "faster-whisper-base",
+  "faster-whisper-tiny",
+  "faster-whisper-medium",
+  "faster-whisper-large-v3-turbo",
+  "faster-whisper",
+  "moonshine-en",
+];
+const DENOISE_DIRS = ["denoise-gtcrn", "denoise-dpdfnet"];
+const ENGLISH_TEST_LINE = "FRIDAY voice check.";
+
+/** True when at least one of `dirs` exists under `<root>/models`. */
+function anyModelDir(root, dirs, exists) {
+  return dirs.some((name) => exists(path.join(root, "models", name)));
+}
+
+/**
+ * The Whisper size of the first ear on disk (`faster-whisper-<size>` under `<root>/models`), or "" for an ear whose folder does
+ * not name a size: the round trip then asks for that size, not for the default one, which a light PC may not have.
+ */
+function installedEarSize(root, exists) {
+  for (const name of ENGLISH_EAR_DIRS) {
+    if (name.startsWith("faster-whisper-") && exists(path.join(root, "models", name)))
+      return name.slice("faster-whisper-".length);
+  }
+  return "";
+}
+
+/** Words of a line, lower case, letters and digits only. */
+function wordsOf(text) {
+  return String(text || "")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+/** The share (0 to 1) of the spoken words that the ear returned, each counted once. */
+function wordMatch(spoken, heard) {
+  const want = wordsOf(spoken);
+  if (!want.length) return 0;
+  const got = new Set(wordsOf(heard));
+  return want.filter((word) => got.has(word)).length / want.length;
+}
 
 /** Language rows run unless FRIDAY_VOICE_SMOKE_LANGS=0 (or the caller says `langs: false`). */
 function languageRowsOn(env = process.env) {
@@ -140,6 +193,7 @@ function voiceSmoke({
 }) {
   const problems = [];
   const warnings = [];
+  const proven = [];
   const script = path.join(kernelDir, "voice_runtime.py");
   const env = { ...process.env, FRIDAY_ROOT: fridayRoot, PYTHONIOENCODING: "utf-8" };
   const checked = run(python, [script, "--check"], { env, timeout: 300000 });
@@ -165,6 +219,7 @@ function voiceSmoke({
     const size = fs.existsSync(wav) ? fs.statSync(wav).size : 0;
     if (said && said.ok && size > 1000) {
       log(`offline voice (Supertonic) spoke a test line (${size} bytes)`);
+      proven.push("the offline voice spoke the English test line");
     } else {
       const why = (said && said.reason) || "no audio came out";
       log(`offline voice (Supertonic) did not speak: ${why}`);
@@ -175,10 +230,181 @@ function voiceSmoke({
       warnings.push(
         ...languageRows({ python, script, kernelDir, env, run, log, exists, dir, fridayRoot }),
       );
+    // The spoken line is heard back, cleaned and scored, for the parts that are on disk.
+    if (said && said.ok && size > 1000)
+      hearBackRows({
+        python,
+        script,
+        kernelDir,
+        env,
+        run,
+        log,
+        exists,
+        fridayRoot,
+        wav,
+        problems,
+        notes,
+        proven,
+      });
+    echoRow(lines, log);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-  return { ok: problems.length === 0, problems, notes, ...(warnings.length ? { warnings } : {}) };
+  if (!problems.length) log(summaryLine(proven));
+  return {
+    ok: problems.length === 0,
+    problems,
+    notes,
+    ...(warnings.length ? { warnings } : {}),
+  };
+}
+
+/**
+ * What was proven, in plain words, and what this check never runs. The first part lists only rows that ran and passed;
+ * the second is fixed, because the microphone, echo cancellation, the wake word and the GPU are not exercised here.
+ */
+function summaryLine(proven) {
+  const did = proven.length
+    ? proven.join("; ")
+    : "nothing beyond the file checks above (the offline voice did not speak)";
+  return `voice runtime: PASS. Proven here: ${did}. Not run here: microphone capture, echo cancellation, the wake word, GPU use`;
+}
+
+/**
+ * The echo row, from the runtime check's own line: the kernel canceller (WebRTC AEC3 or SpeexDSP) only measures and
+ * gates nothing; the live control is the browser's AEC3 on the microphone and the renderer's own canceller.
+ */
+function echoRow(lines, log) {
+  const row = lines.find((line) => /^(PASS|OPTIONAL)\s+echo-canceller\b/.test(line));
+  if (!row) return;
+  const present = /^PASS/.test(row);
+  const text = present
+    ? "echo: the kernel canceller is measure-only (it gates nothing); live echo control is the browser's AEC3 and the renderer's own canceller, not run by this check"
+    : "echo: no kernel canceller is installed, which changes nothing live: echo control is the browser's AEC3 and the renderer's own canceller, not run by this check";
+  log(text);
+}
+
+/**
+ * The rows that listen to the line the voice just spoke. Each runs only when its files are on disk, so a PC that does
+ * not have them yet is told so (a note) and a PC that does is tested. A row is a problem only when something that loaded
+ * returned nothing.
+ */
+function hearBackRows({
+  python,
+  script,
+  kernelDir,
+  env,
+  run,
+  log,
+  exists,
+  fridayRoot,
+  wav,
+  problems,
+  notes,
+  proven,
+}) {
+  const note = (text) => {
+    notes.push(text);
+    log(`NOTICE ${text}`);
+  };
+  if (anyModelDir(fridayRoot, ENGLISH_EAR_DIRS, exists)) {
+    let reply = null;
+    const earSize = installedEarSize(fridayRoot, exists);
+    try {
+      const heard = run(
+        python,
+        [
+          path.join(kernelDir, "stt.py"),
+          "--audio",
+          wav,
+          "--language",
+          "en",
+          ...(earSize ? ["--model", earSize] : []),
+        ],
+        { env, timeout: 300000 },
+      );
+      reply = lastJson(heard?.stdout);
+    } catch {
+      reply = null;
+    }
+    if (reply && reply.ok === true) {
+      const text = String(reply.text || "").trim();
+      if (!text) {
+        problems.push("the speech ear loaded but heard nothing from the spoken English test line");
+        log("English ear round trip: the ear loaded and returned no text");
+      } else {
+        const share = wordMatch(ENGLISH_TEST_LINE, text);
+        if (share >= 0.6) {
+          log(
+            `English ear round trip: the spoken test line was heard back as "${text.slice(0, 80)}"`,
+          );
+          proven.push("the English test line was heard back by the speech ear");
+        } else
+          note(
+            `the English test line was heard back as "${text.slice(0, 80)}", which is not the words spoken (the ear loaded and returned text)`,
+          );
+      }
+    } else
+      note(
+        `the English test line was not heard back: the ${earSize || "default"} speech ear did not answer (${String((reply && (reply.reason || reply.error)) || "no reply").slice(0, 100)})`,
+      );
+  } else
+    // Nothing to test yet (setup fetches an ear): a log line only, never a note or a problem.
+    log(
+      "NOTICE the English test line was not heard back: no speech ear is on disk yet (setup fetches one; FRIDAY has no ear to test until then)",
+    );
+
+  if (anyModelDir(fridayRoot, DENOISE_DIRS, exists)) {
+    let denoise = null;
+    try {
+      denoise = lastJson(
+        run(python, [script, "--selftest-denoise"], { env, timeout: 120000 })?.stdout,
+      );
+    } catch {
+      denoise = null;
+    }
+    if (denoise && denoise.ran === true && denoise.lengthOk === true) {
+      const rtf = Number(denoise.rtf);
+      const speed = Number.isFinite(rtf)
+        ? `${rtf} times the length of the sound`
+        : "speed not measured";
+      if (Number.isFinite(rtf) && rtf > 1)
+        note(
+          `noise suppression (${denoise.engine}) ran but slower than the sound it cleans (${speed})`,
+        );
+      else {
+        log(
+          `noise suppression self-test: ${denoise.engine} cleaned one noisy second, same length back, ${speed}`,
+        );
+        proven.push(`noise suppression ran (${denoise.engine}, ${speed})`);
+      }
+    } else
+      note(
+        `noise suppression did not run its self-test (${String((denoise && denoise.reason) || (denoise && denoise.ran === true ? "the clip came back a different length" : "no answer")).slice(0, 100)})`,
+      );
+  }
+
+  if (anyModelDir(fridayRoot, ["silero-vad"], exists)) {
+    let vad = null;
+    try {
+      vad = lastJson(
+        run(python, [script, "--selftest-vad", "--audio", wav], { env, timeout: 120000 })?.stdout,
+      );
+    } catch {
+      vad = null;
+    }
+    if (vad && vad.ran === true && vad.speechProbability > 0.5 && vad.silenceProbability < 0.3) {
+      log(
+        `Silero self-test: speech scored ${vad.speechProbability}, silence scored ${vad.silenceProbability}`,
+      );
+      proven.push("Silero told the spoken line from silence");
+    } else
+      note(
+        vad && vad.ran === true
+          ? `Silero scored the spoken line ${vad.speechProbability} and silence ${vad.silenceProbability}, which does not separate them well`
+          : `Silero did not run its self-test (${String((vad && vad.reason) || "no answer").slice(0, 100)})`,
+      );
+  }
 }
 
 /**
@@ -260,6 +486,9 @@ module.exports = {
   plainRow,
   languageRowsOn,
   LANGUAGE_LINES,
+  wordMatch,
+  summaryLine,
+  hearBackRows,
 };
 
 if (require.main === module) {

@@ -3,6 +3,8 @@
  * when no echo cancellation is working, the owner's picks winning, and the measured clean-up trouble. Facts only:
  * no device, no CPU, no clock.
  */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   classifyPc,
@@ -23,6 +25,7 @@ import {
   type AudioFacts,
   type OwnerAudio,
 } from "../../src/lib/friday/voice-engine/audio-plan";
+import { CLEANUP_ENGINES } from "../../src/lib/friday/voice-engine/audio-pins";
 import { DEFAULT_AUDIO_TUNING } from "../../src/lib/friday/voice-engine/latency-tuner";
 
 const strongPc = { cpuClass: "high" as const, threads: 16, ramGb: 32, gpu: true };
@@ -66,6 +69,29 @@ describe("the PC class", () => {
     expect(classifyPc({ ...strongPc, ramGb: 8 }).pcClass).toBe("standard");
     expect(classifyPc(midPc).pcClass).toBe("standard");
     expect(classifyPc({ cpuClass: "high", threads: 4, ramGb: 32, gpu: true }).pcClass).toBe("weak");
+  });
+  it("draws the memory lines with the same ramSlack as the speech plan: 15.8 GB is a 16 GB PC, 7.8 GB is an 8 GB laptop", () => {
+    // config/setup-thresholds.json ramSlack 0.93: strong from 16 x 0.93 = 14.88 GB, weak below 8 x 0.93 = 7.44 GB.
+    expect(classifyPc({ cpuClass: "high", threads: 16, ramGb: 15.8, gpu: true }).pcClass).toBe(
+      "strong",
+    );
+    expect(classifyPc({ cpuClass: "mid", threads: 8, ramGb: 15.8, gpu: true }).pcClass).toBe(
+      "strong",
+    );
+    expect(classifyPc({ cpuClass: "high", threads: 16, ramGb: 14.5, gpu: true }).pcClass).toBe(
+      "standard",
+    );
+    // A 7.8 GB reading is not weak by rounding; the threads and the processor class still decide.
+    expect(classifyPc({ cpuClass: "mid", threads: 8, ramGb: 7.8, gpu: false }).pcClass).toBe(
+      "standard",
+    );
+    expect(classifyPc({ cpuClass: "mid", threads: 8, ramGb: 7.2, gpu: false }).pcClass).toBe(
+      "weak",
+    );
+    expect(
+      JSON.parse(readFileSync(resolve(__dirname, "../../config/setup-thresholds.json"), "utf8"))
+        .ramSlack,
+    ).toBe(0.93);
   });
   it("is unknown when nothing could be read, and never guesses", () => {
     expect(classifyPc(null).pcClass).toBe("unknown");
@@ -209,7 +235,7 @@ describe("the noise choice", () => {
   const noise = (
     f: AudioFacts,
     pc: "weak" | "standard" | "strong",
-    pick: "auto" | "browser" | "off" | "rnnoise" | "gtcrn" | "dpdfnet2",
+    pick: "auto" | "browser" | "off" | "gtcrn" | "dpdfnet2",
     noisy: boolean,
     third = false,
   ) => planNoise(f, pc, pick, noisy, third);
@@ -222,28 +248,41 @@ describe("the noise choice", () => {
   it("adds the best clean-up engine that is ready in a loud room, by PC class", () => {
     const f = facts({ installed: { "denoise-gtcrn": "1", "denoise-dpdfnet": "1" } });
     expect(noise(f, "strong", "auto", true).decision.value).toBe("dpdfnet2");
-    expect(noise(f, "weak", "auto", true).decision.value).toBe("rnnoise");
+    // A light PC gets the 0.5 MB engine setup downloads for every profile; RNNoise is not an engine here any more.
+    expect(noise(f, "weak", "auto", true).decision.value).toBe("gtcrn");
     expect(noise(f, "standard", "auto", true).decision.value).toBe("gtcrn");
   });
-  it("falls to the engine that is on disk, then to RNNoise, and suggests the missing download", () => {
+  it("never names RNNoise: a weak PC with only the large engine on disk is told to download the small one", () => {
+    const large = facts({ installed: { "denoise-gtcrn": null, "denoise-dpdfnet": "1" } });
+    const r = noise(large, "weak", "auto", true);
+    expect(r.decision.value).toBe("browser");
+    expect(r.suggest).toBe("gtcrn");
+    expect(JSON.stringify(r)).not.toMatch(/rnnoise/i);
+  });
+  it("falls to the engine that is on disk, then to the browser's filter, and suggests the missing download", () => {
     const only = facts({ installed: { "denoise-gtcrn": "1", "denoise-dpdfnet": null } });
     expect(noise(only, "strong", "auto", true).decision.value).toBe("gtcrn");
     const none = facts({ installed: { "denoise-gtcrn": null, "denoise-dpdfnet": null } });
-    expect(noise(none, "standard", "auto", true).decision.value).toBe("rnnoise");
+    const missing = noise(none, "standard", "auto", true);
+    expect(missing.decision.value).toBe("browser");
+    expect(missing.suggest).toBe("gtcrn");
     const browser = facts({ desktop: false });
     const r = noise(browser, "strong", "auto", true);
     expect(r.decision.value).toBe("browser");
     expect(r.suggest).toBeNull();
   });
-  it("suggests a download in a loud room when the model is missing on a desktop with no RNNoise route", () => {
+  it("suggests a download in a loud room when the model is missing on a desktop, and says the engine that failed was skipped", () => {
     const f = facts({
       installed: { "denoise-gtcrn": null, "denoise-dpdfnet": null },
-      cleanupProblems: { rnnoise: "it did not start" },
+      cleanupProblems: { dpdfnet2: "it did not start" },
     });
+    // A standard PC never tries dpdfnet2, so the skip note is only for a strong one; the suggestion is the small engine.
+    const strong = noise(f, "strong", "auto", true);
+    expect(strong.decision.reason).toContain("skipped");
+    expect(strong.suggest).toBe("gtcrn");
     const r = noise(f, "standard", "auto", true);
     expect(r.decision.value).toBe("browser");
     expect(r.suggest).toBe("gtcrn");
-    expect(r.decision.reason).toContain("skipped");
   });
   it("does not stack a second filter on a microphone a third-party suppressor already cleans", () => {
     const f = facts({ inputLabel: "Microphone (NVIDIA Broadcast)" });
@@ -276,7 +315,7 @@ describe("the noise choice", () => {
     expect(noise(facts(), "weak", "browser", true).decision.reason).toContain("as it is");
   });
   it("knows whether an engine can run", () => {
-    expect(cleanupAvailable("rnnoise", { desktop: true, installed: null })).toBe(true);
+    expect(CLEANUP_ENGINES).not.toContain("rnnoise");
     expect(cleanupAvailable("gtcrn", { desktop: true, installed: null })).toBeNull();
     expect(cleanupAvailable("gtcrn", { desktop: false, installed: { "denoise-gtcrn": "1" } })).toBe(
       false,
@@ -331,6 +370,30 @@ describe("the whole plan", () => {
     expect(line).toContain("echo own (auto)");
     expect(line).toContain("PC strong");
     expect(line).toContain("gate normal");
+  });
+  it("records who levels the microphone in the plan line while her own voice is subtracted, and only then", () => {
+    const own = planAudio(facts({ hardware: strongPc }), mine({ agc: "browser" }));
+    expect(own.echo.value).toBe("own");
+    expect(planLine(own)).toContain("echo own (auto) with browser gain");
+    const leveled = planAudio(facts({ hardware: strongPc }), mine({ agc: "own" }));
+    expect(planLine(leveled)).toContain("with own gain");
+    // The browser's control alone: the gain is not part of the echo story, so the line reads as before.
+    const browserOnly = planAudio(facts({ hardware: weakPc }), mine({ agc: "browser" }));
+    expect(planLine(browserOnly)).not.toContain("gain");
+    expect(planLine(planAudio(facts({ hardware: strongPc }), mine()))).not.toContain("gain");
+  });
+  it("adds the named advice when her voice and the microphone share one Bluetooth headset", () => {
+    const plan = planAudio(
+      facts({
+        bluetoothAdvice:
+          "Her voice and your microphone both use the headset. Pick the laptop microphone.",
+      }),
+      mine(),
+    );
+    expect(plan.advice).toContain(
+      "Her voice and your microphone both use the headset. Pick the laptop microphone.",
+    );
+    expect(planAudio(facts(), mine()).advice.join(" ")).not.toContain("both use");
   });
   it("plans a weak PC on speakers with no subtractor, and a strict gate when the browser reports no cancellation", () => {
     const plan = planAudio(facts({ hardware: weakPc, trackEcho: false }), mine());

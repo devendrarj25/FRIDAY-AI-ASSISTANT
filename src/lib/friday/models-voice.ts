@@ -1130,7 +1130,6 @@ const VAD_WORD: Record<string, string> = {
 };
 const DENOISE_WORD: Record<string, string> = {
   off: "off",
-  rnnoise: "Basic",
   gtcrn: "Lite",
   dpdfnet2: "Full",
 };

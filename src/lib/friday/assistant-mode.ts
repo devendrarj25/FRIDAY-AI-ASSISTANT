@@ -2793,10 +2793,13 @@ class AssistantModeStore {
         return verdict;
       }
       const startedAt = Date.now();
+      // The test reads the clip the way a real turn does, with the listening plan's clean-up (none when the plan says none).
+      const denoise = audioPlan.denoise();
       const result = await api.transcribe({
         audioBytes: clip.wav,
         mime: "audio/wav",
         localOnly: true,
+        ...(denoise ? { denoise } : {}),
         ...(keepUtteranceWavs() ? { keepWav: true } : {}),
       });
       const elapsedMs = Date.now() - startedAt;

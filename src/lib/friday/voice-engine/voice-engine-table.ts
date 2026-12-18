@@ -965,7 +965,8 @@ export const VOICE_ENGINE_TABLE: VoiceEngine[] = [
   /* ------------------------------------------------------------------ denoise */
   row({
     id: "rnnoise",
-    label: "RNNoise through the pyrnnoise package (on the captured audio)",
+    label:
+      "RNNoise through the pyrnnoise package (only the speech worker's own fallback when that wheel is present; setup does not install it and it is not a pick)",
     role: "denoise",
     languages: L("yes", "yes", "yes"),
     code: "BSD-3-Clause (RNNoise)",
@@ -977,8 +978,7 @@ export const VOICE_ENGINE_TABLE: VoiceEngine[] = [
     selfTest: true,
     lat: "instant",
     evidence: [
-      "kernel/requirements-capabilities.txt pyrnnoise",
-      "kernel/voice_runtime.py noise_status",
+      "kernel/voice_runtime.py noise_status (reads the wheel only when it is installed by hand)",
     ],
   }),
   row({
