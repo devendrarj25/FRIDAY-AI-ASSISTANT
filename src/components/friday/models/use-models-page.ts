@@ -39,7 +39,9 @@ import {
 } from "@/lib/friday/model-sections";
 import { isJobActive, jobName, models as engine } from "@/lib/friday/models-engine";
 import { useModelRegistry } from "@/lib/friday/use-model-registry";
+import { isVoiceStackModel } from "@/lib/friday/models-local";
 import { useModels } from "@/lib/friday/use-models";
+import { VOICE_IDS } from "./local/voice-ids";
 
 /** Fixed when the page loads, so every "how old is this" line on the page agrees. */
 export const modelsPageClock = Date.now();
@@ -162,7 +164,10 @@ function useModelsPageState(link: ModelsLink | undefined) {
    * contain models FRIDAY has a real download source for.
    */
   const { recommended, stretch, fitCount } = useMemo(() => {
-    const local = modelCatalog.filter((m) => m.kind === "local");
+    // Ears and voices are the Voice tab's: Recommended for this PC lists chat, memory and image models.
+    const local = modelCatalog.filter(
+      (m) => m.kind === "local" && !isVoiceStackModel(m.id, VOICE_IDS, m.category),
+    );
     const fitsAny = local.filter((m) => {
       const level = checkSupport(m, state.system).level;
       return level === "Supported" || level === "Optimal";
@@ -182,9 +187,11 @@ function useModelsPageState(link: ModelsLink | undefined) {
   const counts = useMemo(() => {
     const values = [...statuses.values()];
     const local = modelCatalog.filter((m) => m.kind === "local" && state.installed[m.id]);
+    // The installed list leaves the speech stack to the Voice tab, so the counts that name it do the same.
+    const listed = local.filter((m) => !isVoiceStackModel(m.id, VOICE_IDS, m.category));
     return {
       total: modelCatalog.length,
-      installed: local.length,
+      installed: listed.length,
       updates: values.filter((v) => v === "Update available").length,
       cloud: providers.filter((p) => p.kind === "cloud" && state.providerState[p.id]?.apiKey)
         .length,

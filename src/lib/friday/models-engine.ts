@@ -1127,9 +1127,15 @@ class ModelsStore {
       ps.checkedAt = Date.now();
       this.push("info", `${p.name} — validating key against ${ps.endpoint}`);
       this.emit();
+      // The typed key goes to Windows secure storage and is checked once; this store (which is saved to disk) only
+      // ever keeps the word "stored", never the key.
+      const typed = ps.apiKey;
       return bridge
-        .setProviderKey(id, ps.apiKey)
-        .then(() => bridge.testModelProvider?.(id, ps.apiKey))
+        .setProviderKey(id, typed)
+        .then(() => {
+          if (ps.apiKey === typed) ps.apiKey = typed ? "stored" : null;
+          return bridge.testModelProvider?.(id, typed);
+        })
         .then((probe): ConnectResult => {
           if (!probe || !("online" in probe)) {
             return { ok: false, models: 0, error: "the provider check returned nothing" };
@@ -1148,6 +1154,8 @@ class ModelsStore {
           return { ok: probe.online, models: probe.models, error: probe.error };
         })
         .catch((err: Error): ConnectResult => {
+          // The key was never stored when the write itself failed: do not keep the typed text either.
+          if (ps.apiKey === typed) ps.apiKey = null;
           ps.online = false;
           ps.error = err.message;
           this.log("error", `${p.name} — ${err.message}`);

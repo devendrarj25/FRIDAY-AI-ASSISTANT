@@ -80,19 +80,19 @@ describe("models areas: every block lives in exactly one tab", () => {
         seen.set(key, file);
       }
     }
-    // The catalogue list is mounted three times, each with its own scope.
+    // The catalogue list is mounted twice, each with its own scope; the installed models have their own list.
     expect([...seen.keys()].filter((k) => k.startsWith("CatalogPanel:")).sort()).toEqual([
       "CatalogPanel:cloud",
-      "CatalogPanel:installed",
       "CatalogPanel:local",
     ]);
+    expect(seen.get("InstalledModels:")).toBe(SECTION_FILE.local);
     expect([...seen.keys()].filter((k) => k.startsWith("ProviderGroup:")).sort()).toEqual([
       "ProviderGroup:cloud",
       "ProviderGroup:local",
     ]);
   });
 
-  it("keeps a placeholder's title equal to its registry title", () => {
+  it("has no placeholder left: every block of every tab is a real component", () => {
     const titles = new Map(MODEL_BLOCKS.map((b) => [b.id, b.title]));
     let placeholders = 0;
     for (const section of MODEL_SECTIONS) {
@@ -111,7 +111,8 @@ describe("models areas: every block lives in exactly one tab", () => {
         expect(MODEL_BLOCKS.find((b) => b.id === placeholder[1])?.section, file).toBe(section.key);
       }
     }
-    expect(placeholders).toBeGreaterThan(0);
+    expect(placeholders).toBe(0);
+    expect(() => read(`${MODELS}/PlaceholderPanel.tsx`)).toThrow();
   });
 
   it("has a slot for the strip, the attention row and the activity log in the page shell", () => {
@@ -124,12 +125,12 @@ describe("models areas: every block lives in exactly one tab", () => {
 
   it("offers Search online, Latest and AI refresh only where found models are shown", () => {
     const actions = read(`${MODELS}/blocks/CatalogSearchActions.tsx`);
-    expect(actions).toContain('const online = scope === "local" || scope === "all"');
-    const buttons = actions.slice(actions.lastIndexOf("{online ? ("));
+    expect(actions).toContain('const online = scope === "local"');
+    const buttons = actions.slice(actions.indexOf("{online ? (\n          <>"));
     for (const label of ["Search online", "Latest", "AI refresh"]) expect(buttons).toContain(label);
     // The found-online list is the only place those results show.
     expect(read(`${MODELS}/blocks/FoundOnline.tsx`)).toContain(
-      'if (scope !== "local" && scope !== "all") return null;',
+      'if (scope !== "local") return null;',
     );
   });
 
@@ -190,9 +191,9 @@ const HOMES: [string, string, string | null, ModelSection | "page", string][] = 
   ],
   ["Bigger rigs", `${MODELS}/blocks/RecommendedModels.tsx`, "CatalogPanel", "local", "get"],
   ["Runs on this PC", `${MODELS}/blocks/CatalogFilters.tsx`, "CatalogPanel", "local", "get"],
-  ["Official source", `${MODELS}/blocks/CatalogTable.tsx`, "CatalogPanel", "local", "installed"],
+  ["Official source", "src/lib/friday/model-row-data.ts", "CatalogPanel", "local", "get"],
   ["Master catalog", `${MODELS}/blocks/CatalogPanel.tsx`, null, "cloud", "browse"],
-  ["Installed models", `${MODELS}/blocks/CatalogPanel.tsx`, null, "local", "installed"],
+  ["Installed models", `${MODELS}/local/InstalledModels.tsx`, null, "local", "installed"],
   ['<InstallerFitPanel scope="models" />', `${MODELS}/LocalSection.tsx`, null, "local", "get"],
   ["Task routing", `${MODELS}/blocks/TaskRouting.tsx`, null, "chat", "jobs"],
   ["Parallel execution", `${MODELS}/blocks/MultiModelMode.tsx`, null, "chat", "multi"],

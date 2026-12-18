@@ -12,8 +12,8 @@ import { ModelsPreviewBanner } from "@/components/friday/models/ModelsPreviewBan
 import { ModelsStrip } from "@/components/friday/models/ModelsStrip";
 import { ModelsTabs } from "@/components/friday/models/ModelsTabs";
 import { VoiceSection } from "@/components/friday/models/VoiceSection";
+import { useLimitsWarning } from "@/components/friday/models/limits/use-budget";
 import { ModelsPageProvider, useModelsPage } from "@/components/friday/models/use-models-page";
-import { useBilling } from "@/lib/friday/use-billing";
 import { modelRegistry } from "@/lib/friday/model-registry";
 import { MODEL_SECTIONS, parseModelsSearch, type ModelsLink } from "@/lib/friday/model-sections";
 
@@ -52,12 +52,7 @@ function ModelsPage() {
 /** The page shell: header, banner, strip, one tab row and the open tab. Each tab owns its own blocks. */
 function ModelsPageView() {
   const { registry, section, setSection, counts } = useModelsPage();
-  const { billing } = useBilling();
-  const limitsWarning = billing.paidAccess
-    ? "Paid access is on"
-    : billing.killSwitch
-      ? "Emergency kill switch is on"
-      : undefined;
+  const limitsWarning = useLimitsWarning();
   return (
     <AppShell
       title="Models Manager"
