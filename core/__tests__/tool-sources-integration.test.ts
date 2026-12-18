@@ -589,10 +589,51 @@ describe("the shipped data files obey the same rules", () => {
     expect(calls).toEqual(["https://windows.php.net/downloads/releases/sha256sum.txt"]);
   });
 
-  it("PHP: windows.php.net may send the digest list on to downloads.php.net, and to no other host", async () => {
+  it("PHP: the first source is the digest list itself, so the version always has its digest (8.6.1 list, lagging 8.6.0 sources)", async () => {
     vendor.clearToolSources();
     const spec = vendor.rowSpec("PHP");
-    expect(spec.hosts).toEqual(["downloads.php.net"]);
+    expect(spec.sources[0]).toMatchObject({
+      kind: "html-regex",
+      url: "https://windows.php.net/downloads/releases/sha256sum.txt",
+      pick: "highest",
+    });
+    expect(spec.sources[1].url).toBe("https://www.php.net/downloads.php?os=windows");
+    expect(spec.hosts).toEqual(["downloads.php.net", "www.php.net"]);
+    const sums = `${"d".repeat(64)} *php-8.6.1-nts-Win32-vs18-x64.zip\n`;
+    const fetchImpl = async (url: string) => {
+      if (url.includes("endoflife.date") || url.includes("scoop")) return reply("8.6.0", { url });
+      return reply(sums, { url });
+    };
+    const plan = await vendor.planRowDownload("PHP", { fetchImpl });
+    expect(plan).toMatchObject({ ok: true, version: "8.6.1", sha256: "d".repeat(64) });
+  });
+
+  it("a digest list that holds only a newer release says so and names that version (never a bare 'no digest')", async () => {
+    vendor.clearToolSources();
+    const spec = vendor.rowSpec("PHP");
+    const sums = `${"d".repeat(64)} *php-8.6.1-nts-Win32-vs18-x64.zip\n`;
+    const fetchImpl = async (url: string) => reply(sums, { url });
+    const got = await vendor.resolveDownloadDigest(spec.download, "8.6.0", {
+      fetchImpl,
+      hosts: spec.hosts,
+    });
+    expect(got.ok).toBe(false);
+    expect(got.listVersion).toBe("8.6.1");
+    expect(got.error).toMatch(/holds only 8\.6\.1/);
+    // A list with no line for the file at all keeps the old honest answer.
+    const empty = await vendor.resolveDownloadDigest(spec.download, "8.6.0", {
+      fetchImpl: async (url: string) => reply("nothing here\n", { url }),
+      hosts: spec.hosts,
+    });
+    expect(empty.ok).toBe(false);
+    expect(empty.listVersion).toBeUndefined();
+    expect(empty.error).toMatch(/no digest of the right kind/);
+  });
+
+  it("PHP: the digest list is read from windows.php.net, and a redirect may go only to the row hosts", async () => {
+    vendor.clearToolSources();
+    const spec = vendor.rowSpec("PHP");
+    expect(spec.hosts).toEqual(["downloads.php.net", "www.php.net"]);
     const sums = `${"b".repeat(64)} *php-8.6.0-nts-Win32-vs18-x64.zip\n`;
     const sentTo = (host: string) => async (url: string) => ({
       ok: true,
@@ -607,9 +648,9 @@ describe("the shipped data files obey the same rules", () => {
       hosts: spec.hosts,
     });
     expect(named).toMatchObject({ ok: true, sha256: "b".repeat(64) });
-    // Without the row's own host list the same redirect is still refused, and an unknown host always is.
+    // A host that is neither the row's nor on the allow-list is refused even for a redirect of the digest list.
     const bare = await vendor.resolveDownloadDigest(spec.download, "8.6.0", {
-      fetchImpl: sentTo("downloads.php.net"),
+      fetchImpl: sentTo("windows.example"),
     });
     expect(bare.ok).toBe(false);
     expect(bare.error).toMatch(/not an allowed host/);
@@ -625,9 +666,8 @@ describe("the shipped data files obey the same rules", () => {
     vendor.clearToolSources();
     const sums = `${"c".repeat(64)} *php-8.6.0-nts-Win32-vs18-x64.zip\n`;
     const fetchImpl = async (url: string) => {
-      if (url.includes("windows.php.net/download/"))
-        return reply("php-8.6.0-nts-Win32-vs18-x64.zip", { url });
-      return reply(sums, { url: "https://downloads.php.net/~windows/releases/sha256sum.txt" });
+      if (url.includes("sha256sum.txt")) return reply(sums, { url });
+      return reply("php-8.6.0-nts-Win32-vs18-x64.zip", { url });
     };
     const plan = await vendor.planRowDownload("PHP", { fetchImpl });
     expect(plan).toMatchObject({ ok: true, version: "8.6.0", sha256: "c".repeat(64) });
@@ -997,5 +1037,27 @@ describe("Doctor shows a newer bundled runtime without offering to install it", 
     expect(shown[0].detail).toMatch(/41\.2\.0/);
     expect(catalog.doctorRows([row({ updateStatus: "current" })])).toEqual([]);
     expect(catalog.doctorRows([row({ notifyOnly: false })])).toEqual([]);
+  });
+});
+
+describe("ExifTool has two roads: winget first, then its own address on SourceForge", () => {
+  it("the row names the winget id, and the install job runs the package manager before the data-file road", () => {
+    const shipped = JSON.parse(
+      readFileSync(path.join(root, "config/install-extensions.json"), "utf8"),
+    );
+    const row = shipped.tools.find((t: { id: string }) => t.id === "ExifTool");
+    expect(row.winget).toBe("OliverBetz.ExifTool");
+    // no official-release installer or vendor feed puts the vendor road first for this row
+    expect(row.release).toBeUndefined();
+    expect(row.vendorFirst).toBeFalsy();
+    const source = readFileSync(path.join(root, "electron/toolchain.cjs"), "utf8");
+    const order = source.indexOf(
+      "[tryPackageManager, tryVendorInstaller, tryDataFileInstaller, tryAlternateManagers]",
+    );
+    expect(order).toBeGreaterThan(-1);
+    const toolkit = JSON.parse(readFileSync(path.join(root, "config/agent-toolkit.json"), "utf8"));
+    const entry = toolkit.prefetch.find((t: { id: string }) => t.id === "ExifTool");
+    expect(entry.install.winget).toBe(row.winget);
+    expect(entry.install.source.download.urlTemplate).toContain("sourceforge.net");
   });
 });

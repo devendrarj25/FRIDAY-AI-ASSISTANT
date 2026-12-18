@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_PREFERENCES,
   DEFAULT_VOICE_EARS,
+  EARS_DENOISE_PICKS,
   sanitizeVoiceEars,
   type VoiceEarsPrefs,
 } from "../../src/lib/friday/preferences";
@@ -178,12 +179,19 @@ describe("the store: migration of an older preferences file", () => {
     expect(saved.voice.noiseSuppression).toBe(true);
   });
 
+  it("a stored RNNoise pick (an engine nothing ships) reads as the small denoiser that setup installs", () => {
+    expect(sanitizeVoiceEars({ denoise: "rnnoise" }).denoise).toBe("gtcrn");
+    expect(sanitizeVoiceEars({ denoise: "dpdfnet2" }).denoise).toBe("dpdfnet2");
+    expect(sanitizeVoiceEars({ denoise: "nonsense" }).denoise).toBe("off");
+    expect(EARS_DENOISE_PICKS).toEqual(["off", "gtcrn", "dpdfnet2"]);
+  });
+
   it("an import without `ears` and a reset both end on the defaults", async () => {
     const { preferences } = await import("../../src/lib/friday/preferences");
-    preferences.setVoice({ ears: { ...DEFAULT_VOICE_EARS, denoise: "rnnoise" } });
+    preferences.setVoice({ ears: { ...DEFAULT_VOICE_EARS, denoise: "gtcrn" } });
     preferences.importJson(JSON.stringify({ voice: { wakeWord: "friday" } }));
     expect(preferences.getSnapshot().voice.ears).toEqual(DEFAULT_VOICE_EARS);
-    preferences.setVoice({ ears: { ...DEFAULT_VOICE_EARS, denoise: "rnnoise" } });
+    preferences.setVoice({ ears: { ...DEFAULT_VOICE_EARS, denoise: "gtcrn" } });
     preferences.reset();
     expect(preferences.getSnapshot().voice.ears).toEqual(DEFAULT_VOICE_EARS);
     expect(preferences.getSnapshot().voice.ears).not.toBe(DEFAULT_VOICE_EARS);

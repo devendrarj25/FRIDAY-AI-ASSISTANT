@@ -270,7 +270,11 @@ def test_the_request_handler_forwards_the_options(monkeypatch, tmp_path):
         "word_timestamps": False,
         "ear_pick": "",
         "no_online_speech": False,
+        "denoise": None,
     }
+    seen.clear()
+    stt.handle_request({"op": "transcribe", "audio": str(wav), "denoise": "gtcrn"})
+    assert seen["denoise"] == "gtcrn"
 
 
 def test_the_status_and_the_voice_check_report_the_ears(monkeypatch, tmp_path):

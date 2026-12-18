@@ -18,7 +18,8 @@ describe("the kernel asks the app governor before it loads a model", () => {
   });
 
   it("the admission is the governor's background model-load lane, bounded and freed at once (an embed holds no slot)", () => {
-    expect(main).toMatch(/loadLeases\.runLoad\(\s*"background"/);
+    expect(main).toContain('const lane = data.owner === "chat" ? "chat" : "background";');
+    expect(main).toMatch(/loadLeases\.runLoad\(\s*lane,/);
     expect(main).toContain("deadlineMs: KERNEL_LEASE_DEADLINE_MS");
     expect(main).not.toContain("await held");
   });

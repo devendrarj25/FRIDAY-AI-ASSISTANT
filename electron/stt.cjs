@@ -1545,7 +1545,7 @@ function cleanStreamHotwords(value) {
 const EARS_ENUMS = {
   vad: ["auto", "silero", "energy"],
   eagerness: ["eager", "normal", "patient"],
-  denoise: ["off", "rnnoise", "gtcrn", "dpdfnet2"],
+  denoise: ["off", "gtcrn", "dpdfnet2"],
   scene: ["score", "off"],
   otherVoice: ["off", "score", "hold"],
 };
@@ -1566,7 +1566,9 @@ function cleanStreamEars(value) {
   const out = {};
   if (!value || typeof value !== "object" || Array.isArray(value)) return out;
   for (const [key, list] of Object.entries(EARS_ENUMS)) {
-    if (typeof value[key] === "string" && list.includes(value[key])) out[key] = value[key];
+    // A stored `rnnoise` (an engine nothing ships) is the small denoiser that is installed: `gtcrn`.
+    const word = key === "denoise" && value[key] === "rnnoise" ? "gtcrn" : value[key];
+    if (typeof word === "string" && list.includes(word)) out[key] = word;
   }
   for (const key of EARS_BOOLS) if (typeof value[key] === "boolean") out[key] = value[key];
   const start = earsNumber(value.vadStart, 0.2, 0.9, false);
@@ -2609,7 +2611,11 @@ function decodeExtras(req) {
     .trim()
     .slice(0, 200);
   const earPick = cleanEarPick(req.earPick ?? req.ear_pick);
+  const denoise = cleanDenoiseAsk(req.denoise);
   return {
+    // The listening plan's clean-up for this turn, clamped here again: "off" or an engine the worker can run. Nothing
+    // (an older caller) leaves the worker's earlier behaviour. The final reader obeys it; it no longer always cleans.
+    ...(denoise ? { denoise } : {}),
     ...(hotwords ? { hotwords } : {}),
     // The owner's manual ear for this turn's language (Settings, Voice, Engines (manual)): an id the kernel knows, or
     // nothing (Auto). The kernel orders its own local ears with it and says whether it could; an unknown id changes nothing.
@@ -2628,6 +2634,13 @@ function decodeExtras(req) {
     // A live pass (live words) is a provisional read that wants timed words from the lean path of the worker.
     ...(req.provisional === true && req.livePass === true ? { live: true } : {}),
   };
+}
+
+/** The clean-up a transcribe request names, from the same list as stream-open: "off", "gtcrn" or "dpdfnet2", else "" (nothing asked). A stored `rnnoise` is `gtcrn`. */
+function cleanDenoiseAsk(value) {
+  const word = typeof value === "string" ? value.trim().toLowerCase() : "";
+  const named = word === "rnnoise" ? "gtcrn" : word;
+  return EARS_ENUMS.denoise.includes(named) ? named : "";
 }
 
 /** An ear id shaped like a registry id (lower case, digits, dot, dash, underscore; 64 at most), or "". */
@@ -3369,6 +3382,7 @@ module.exports = {
   cudaRuntimeVerdict,
   scrubPaths,
   cleanStreamEars,
+  cleanDenoiseAsk,
   cleanOwnEars,
   transcribeDeadlineMs,
   install,

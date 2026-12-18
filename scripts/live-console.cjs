@@ -458,6 +458,14 @@ class LiveLine {
     this.stream.write(synchronized(`${erase}${recolorBars(chunk)}`, this.env));
   }
 
+  /** A download board takes the bottom rows: the line is erased and stays away until `resume`. */
+  yield() {
+    if (this.piped) return;
+    if (this.drawn) this.stream.write("\r\x1b[K");
+    this.drawn = false;
+    this.paused = true;
+  }
+
   /** The child's bar is over. `closeRow` ends a row left open by a bar so the line starts on a fresh one. */
   resume(closeRow) {
     if (closeRow) this.stream.write("\n");
@@ -473,6 +481,9 @@ class LiveLine {
     if (finalLine) this.stream.write(`${finalLine}\n`);
   }
 }
+
+/** How long a child's open `\r` row may stay silent before the live line comes back under it (see `settle`). */
+const OPEN_ROW_QUIET_MS = 12_000;
 
 /* -------------------------------------------------------------------------------------- sizes and summary */
 
@@ -1022,6 +1033,7 @@ class LogLine {
   setDetail() {}
   setProgress() {}
   setIndeterminate() {}
+  yield() {}
   resume() {}
 
   write(text, stream = this.stream) {
@@ -1072,10 +1084,12 @@ function runLive({
   now = mono,
   checkEveryMs = 1000,
   graceMs = 3000,
+  openRowQuietMs = OPEN_ROW_QUIET_MS,
 }) {
   return new Promise((resolve) => {
     const win = require("./win-spawn.cjs");
     const activity = require("./electron-module.cjs").load("activity.cjs");
+    const { decodeProgress, mayBeRecord, DownloadBoard } = require("./download-board.cjs");
     const logMode = mode === "log";
     // A step is limited only when its caller asks (a `limit` kind, or `idleMs` / `hardMs`): without a CPU reading (only
     // Linux has one here) a silent but busy step could not be told from a hung one, so no step is stopped by surprise.
@@ -1224,20 +1238,78 @@ function runLive({
     let openRow = false;
     let quiet = null;
     let promptShown = false;
+    // A row the command left open (a `\r` frame with no newline) stays the command's own until it prints a newline or ends:
+    // a slow download needs longer than any quiet time between two frames, and closing the row on a timer turned every
+    // percent into a permanent line. Only a finished line that moved the cursor (its own board) hands the row back after a pause.
+    // A row left open is handed back only after a long silence (`openRowQuietMs`, 12 s, longer than the gap between two frames of a slow
+    // download): the live line, its time and its size come back, and the row ends where it stood. Without that a step that shows
+    // a bar and then verifies, installs or compiles silently for minutes would look frozen.
     const settle = () => {
       if (quiet) clearTimeout(quiet);
-      quiet = setTimeout(() => {
-        if (openRow || live.paused) {
-          live.resume(openRow);
-          openRow = false;
-        }
-      }, 1200);
+      quiet = setTimeout(
+        () => {
+          if (!live.paused || (pboard && pboard.tty && !pboard.stopped)) return;
+          if (openRow) {
+            live.resume(true);
+            openRow = false;
+          } else live.resume(false);
+        },
+        openRow ? openRowQuietMs : 1200,
+      );
+    };
+    // The download board of the FRIDAYPROG records (scripts/download-board.cjs): the host owns the console, so the host draws
+    // ONE in-place row for one file, or the board for several. Nothing else is printed over it: other lines go above it.
+    let pboard = null;
+    const closeBoard = () => {
+      if (!pboard) return;
+      const old = pboard;
+      pboard = null;
+      try {
+        old.stop();
+      } finally {
+        live.resume(false);
+      }
+    };
+    const boardOf = (id) => {
+      if (pboard && pboard.tty && pboard.allSettled() && !pboard.rows.has(id)) closeBoard();
+      if (pboard && !pboard.stopped) return pboard;
+      const drawsInPlace = !logMode && !live.piped;
+      pboard = new DownloadBoard({
+        stream,
+        env,
+        now,
+        overall: "auto",
+        tty: drawsInPlace ? undefined : false,
+        log: (line) => live.write(tint(line), stream),
+      });
+      // A board that cannot draw in place (an old console) prints lines through the live line instead.
+      if (pboard.tty) live.yield();
+      return pboard;
+    };
+    const onRecord = (record) => {
+      try {
+        const board = boardOf(record.id);
+        board.ensure(record.id, record.type === "progress" ? record.event.bytesTotal : 0);
+        if (record.type === "progress") board.update(record.id, record.event);
+        else board.finish(record.id, { ...record.fields, ok: record.fields.ok !== false });
+        // The first frame of a row is drawn at once, not at the next tick of the board's timer.
+        if (board.tty) board.draw();
+      } catch {
+        /* a record that cannot be drawn is never allowed to stop the step */
+      }
+    };
+    // One line of the command's text: above the board while one is drawn, else above the live line.
+    const emit = (text, kind) => {
+      if (pboard && pboard.tty && !pboard.stopped) {
+        if (pboard.allSettled()) closeBoard();
+        else return void pboard.say(text);
+      }
+      live.write(text, kind === "err" ? process.stderr : stream);
     };
     // A question that waits for a person: said once, until the command prints something else.
     const notePrompt = (text) => {
       const asking = detectPrompt(text);
-      if (asking && !promptShown)
-        live.write(logMode ? "waiting for input" : yellow("waiting for input"));
+      if (asking && !promptShown) emit(logMode ? "waiting for input" : yellow("waiting for input"));
       promptShown = asking;
     };
     // An installer (winget) redraws one progress frame over and over: read as a pipe that is noise. `tidy` keeps the
@@ -1282,6 +1354,8 @@ function runLive({
       // A bar a tool redraws with \r is read by its last frame; every line is read for the phase and the sizes it states.
       let latest = null;
       for (const piece of String(chunk).split(/[\r\n]+/)) {
+        // A FRIDAYPROG record is the child's progress for the board, not the output of a tool: it is read below.
+        if (mayBeRecord(piece)) continue;
         const found = parseToolProgress(piece);
         if (found) latest = found;
       }
@@ -1291,6 +1365,13 @@ function runLive({
       partial[kind] = parts.pop() ?? "";
       for (const rawLine of parts) {
         const line = rawLine.replace(/\r$/, "");
+        const record = decodeProgress(line);
+        if (record) {
+          onRecord(record);
+          continue;
+        }
+        // A damaged record is dropped, never printed as text.
+        if (mayBeRecord(line) && /^FRIDAY(?:PROG|DONE)\t/.test(line)) continue;
         if (redrawsInPlace(line) && !logMode) {
           // The command draws in place (its own bar): let it, and keep the line out of its way.
           live.raw(`${rawLine}\n`);
@@ -1301,10 +1382,10 @@ function runLive({
           if (openRow) {
             live.resume(true);
             openRow = false;
-            if (line !== "") live.write(tint(line), kind === "err" ? process.stderr : stream);
+            if (line !== "") emit(tint(line), kind);
           } else {
-            if (live.paused) live.resume(false);
-            live.write(tint(line), kind === "err" ? process.stderr : stream);
+            if (live.paused && !(pboard && pboard.tty && !pboard.stopped)) live.resume(false);
+            emit(tint(line), kind);
           }
         }
       }
@@ -1317,6 +1398,8 @@ function runLive({
         const passThrough = () => {
           flushTimers[kind] = null;
           if (!partial[kind] || finished) return;
+          // The first half of a progress record (the pipe cut it) waits for its other half.
+          if (mayBeRecord(partial[kind]) || /^FRIDAY(?:PROG|DONE)\t/.test(partial[kind])) return;
           live.raw(partial[kind]);
           partial[kind] = "";
           openRow = true;
@@ -1326,7 +1409,7 @@ function runLive({
         // a plain line cut by the pipe in the middle of a word waits a moment for the rest of it (a prompt that never
         // gets a newline still shows after the pause), so "aiohttp==3.14.5" is never printed as two lines.
         if (/\r/.test(partial[kind])) passThrough();
-        else flushTimers[kind] = setTimeout(passThrough, 300);
+        else if (!mayBeRecord(partial[kind])) flushTimers[kind] = setTimeout(passThrough, 300);
       }
     };
     const feed = tidy ? feedTidy : feedPlain;
@@ -1366,6 +1449,11 @@ function runLive({
         if (flushTimers[kind]) clearTimeout(flushTimers[kind]);
         flushTimers[kind] = null;
         // The last, unfinished line of a plain step is a line: said with its newline, never lost.
+        if (!tidy && partial[kind] && /^FRIDAY(?:PROG|DONE)\t/.test(partial[kind])) {
+          const record = decodeProgress(partial[kind]);
+          if (record) onRecord(record);
+          partial[kind] = "";
+        } else if (!tidy && partial[kind] && mayBeRecord(partial[kind])) partial[kind] = "";
         if (!tidy && partial[kind] && !logMode) {
           live.raw(partial[kind]);
           openRow = true;
@@ -1373,6 +1461,7 @@ function runLive({
           live.write(tint(partial[kind]), kind === "err" ? process.stderr : stream);
         if (!tidy) partial[kind] = "";
       }
+      closeBoard();
       if (openRow) live.resume(true);
       if (tidy) {
         for (const kind of ["out", "err"]) {

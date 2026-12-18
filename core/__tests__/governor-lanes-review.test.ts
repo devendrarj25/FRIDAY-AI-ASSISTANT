@@ -102,7 +102,9 @@ describe("G4: the kernel embed takes an admission, not the slot", () => {
       main.indexOf("function scheduleSessionReconnect"),
     );
     expect(body).not.toContain("await held");
-    expect(body).toMatch(/runLoad\("background", async \(\) => answer\(true\)/);
+    // a typed chat turn asks in the chat lane; the embedder and the rest ask in the background lane
+    expect(body).toContain('const lane = data.owner === "chat" ? "chat" : "background";');
+    expect(body).toMatch(/runLoad\(lane, async \(\) => answer\(true\)/);
     // The lane is free again while the embed is still running.
     const g = gov.createResourceGovernor({
       readMemory: () => ({ freeMb: 9_000, totalMb: 16_384 }),

@@ -958,6 +958,18 @@ describe("what an archive update leaves, saves and moves", () => {
     expect(arc.scriptsWithoutCrlf(root2)).toEqual([]);
   });
 
+  it("names the Node.js update window and the setup wrapper among the scripts that must end in CRLF", () => {
+    const root = newRoot();
+    for (const rel of ["scripts/update-node.cmd", "scripts/setup-windows.cmd"])
+      write(root, rel, "@echo off\nrem lone LF\n");
+    expect(arc.scriptsWithoutCrlf(root)).toEqual(
+      expect.arrayContaining(["scripts/update-node.cmd", "scripts/setup-windows.cmd"]),
+    );
+    for (const rel of ["scripts/update-node.cmd", "scripts/setup-windows.cmd"])
+      write(root, rel, "@echo off\r\nrem ok\r\n");
+    expect(arc.scriptsWithoutCrlf(root)).toEqual([]);
+  });
+
   it("too little free disk space refuses before the snapshot, with nothing changed", async () => {
     const root = newRoot();
     seedOwned(root);

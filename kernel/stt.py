@@ -1844,8 +1844,30 @@ def empty_transcript_reason(
     return "empty transcript"
 
 
-def prepare_audio(audio_path: str) -> tuple[str, object | None, str | None, dict]:
-    """Denoise the array. The whisper call receives the array, not a PyAV path.
+DENOISE_REQUEST_ENGINES = ("gtcrn", "dpdfnet2")
+
+
+def _denoise_name(value) -> str | None:
+    """The clean-up a transcribe request names: an engine, "off", or None when the caller sent nothing usable.
+
+    None keeps the earlier behaviour. A stored ``rnnoise`` reads as ``gtcrn``: RNNoise is not an engine FRIDAY runs."""
+    if value is None:
+        return None
+    name = str(value).strip().lower()
+    if name == "rnnoise":
+        name = "gtcrn"
+    if name in DENOISE_REQUEST_ENGINES or name == "off":
+        return name
+    return None
+
+
+def prepare_audio(audio_path: str, denoise: str | None = None) -> tuple[str, object | None, str | None, dict]:
+    """Denoise the array when asked. The whisper call receives the array, not a PyAV path.
+
+    ``denoise`` is the listening plan's clean-up for this turn (``voice.ears.denoise`` as the page resolved it): an
+    engine name ("gtcrn" or "dpdfnet2") cleans a copy with that engine only; "off" skips the clean-up (the gain lift
+    stays); None is an older caller that sent nothing, which keeps the earlier behaviour (FRIDAY Denoise when its
+    weights are on disk).
 
     A failed import or decode keeps the original array. A denoise result that
     drops speech-level energy is discarded for that original array too.
@@ -1870,7 +1892,17 @@ def prepare_audio(audio_path: str) -> tuple[str, object | None, str | None, dict
         original, gain_db = voice_runtime.normalize_gain(raw)
         original = np.asarray(original, dtype=np.float32).reshape(-1)
         hearing["gainDb"] = gain_db
-        cleaned = np.asarray(voice_runtime.denoise_pcm(original, PROBE_RATE), dtype=np.float32).reshape(-1)
+        wanted = _denoise_name(denoise)
+        if wanted == "off":
+            hearing["denoiseEngine"] = "off"
+            cleaned = original
+        else:
+            hearing["denoiseEngine"] = wanted or "auto"
+            if wanted:
+                result = voice_runtime.denoise_pcm(original, PROBE_RATE, wanted)
+            else:
+                result = voice_runtime.denoise_pcm(original, PROBE_RATE)
+            cleaned = np.asarray(result, dtype=np.float32).reshape(-1)
         after = voice_runtime.pcm_levels(cleaned, PROBE_RATE)
         chosen, note = voice_runtime.guard_denoised(original, cleaned)
         chosen = np.asarray(chosen, dtype=np.float32).reshape(-1)
@@ -2563,7 +2595,9 @@ def _transcribe_file(
     extras: dict | None,
     provisional: bool,
 ) -> dict:
-    prepared, samples, cleanup, hearing = prepare_audio(audio)
+    # The page sends the plan's clean-up with each request; a caller that sent none keeps the earlier behaviour.
+    asked = (extras or {}).get("denoise")
+    prepared, samples, cleanup, hearing = prepare_audio(audio, asked) if asked is not None else prepare_audio(audio)
     original = None
     try:
         import numpy as np  # type: ignore
@@ -4441,6 +4475,7 @@ def _handle_op(req: dict) -> dict:
                     "word_timestamps": (req.get("word_timestamps") or req.get("wordTimestamps")) is True,
                     "ear_pick": ear_pick.clean(req.get("ear_pick") or req.get("earPick")),
                     "no_online_speech": (req.get("no_online_speech") or req.get("noOnlineSpeech")) is True,
+                    "denoise": req.get("denoise"),
                     **whisper_ears.request_options(req),
                 },
                 **pass_kwargs,

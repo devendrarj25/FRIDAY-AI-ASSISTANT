@@ -357,9 +357,20 @@ describe("setup-windows.ps1 on a PC without Node.js", () => {
     expect(body).toContain("'--range'");
     expect(body).toContain("CursorVisible = $true");
     expect(body).toContain("-lt 33554432");
-    // every piece is removed and the file is complete only when the sizes add up
-    expect(body).toContain("Remove-Item -LiteralPath $piece");
+    // the file is complete only when the sizes add up; the pieces are removed once it is joined
+    expect(body).toContain("Remove-Item -LiteralPath $part.Piece");
     expect(body).toContain("$total -ne $length");
+    // a stalled or dropped line keeps its pieces (with the url and size they belong to) and the next call asks only for the
+    // missing end of each piece, up to three rounds in one call
+    expect(body).toContain('$meta = "$Target.pieces.json"');
+    expect(body).toContain("$round -le 3");
+    expect(body).toContain("$part.From + $have");
+    expect(body).toContain("[IO.FileMode]::Append");
+    const finallyBlock = body.slice(body.lastIndexOf("} finally {"));
+    expect(finallyBlock).not.toContain("Remove-Item -LiteralPath $part.Piece");
+    // a piece nobody continued for two weeks is cleaned next to the .part files
+    const official = ps1.slice(ps1.indexOf("function Invoke-OfficialDownload"));
+    expect(official.slice(0, 1500)).toContain("'*.piece*'");
     expect(/^[\x00-\x7f]*$/.test(ps1)).toBe(true);
     expect(ps1.includes("\r\n")).toBe(true);
     expect(ps1.replace(/\r\n/g, "").includes("\n")).toBe(false);

@@ -258,14 +258,21 @@
       "checked": "2026-11-27"
     },
     "PHP": {
-      "singleSourceReason": "windows.php.net is the only publisher of the zip and of its sha256sum.txt list; downloads.php.net is the same server behind a redirect, so it is the one host a request may be sent on to (`hosts`).",
+      "singleSourceReason": "windows.php.net is the only publisher of the zip and of its sha256sum.txt list; downloads.php.net is the same server behind a redirect, and www.php.net lists the same zip for Windows, so these are the hosts a request may be sent on to (`hosts`). The first source is the digest list itself: the version it names is by construction the one whose digest the list holds (the list carries only the current release, and a lagging source such as endoflife.date or Scoop answered the release before it).",
       "home": "friday-root",
       "homeReason": "The non-thread-safe zip is portable: copy php.ini-development to php.ini and run, no installer and no UAC.",
       "sources": [
         {
           "kind": "html-regex",
-          "url": "https://windows.php.net/download/",
-          "pattern": "php-([0-9.]+)-nts-Win32-vs[0-9]+-x64\\.zip"
+          "url": "https://windows.php.net/downloads/releases/sha256sum.txt",
+          "pattern": "php-([0-9.]+)-nts-Win32-vs[0-9]+-x64\\.zip",
+          "pick": "highest"
+        },
+        {
+          "kind": "html-regex",
+          "url": "https://www.php.net/downloads.php?os=windows",
+          "pattern": "php-([0-9.]+)-nts-Win32-vs[0-9]+-x64\\.zip",
+          "pick": "highest"
         },
         {
           "kind": "endoflife",
@@ -281,8 +288,8 @@
         "archive": "zip",
         "digestUrl": "https://windows.php.net/downloads/releases/sha256sum.txt"
       },
-      "hosts": ["downloads.php.net"],
-      "checked": "2026-12-11"
+      "hosts": ["downloads.php.net", "www.php.net"],
+      "checked": "2026-12-18"
     },
     "Perl": {
       "home": "friday-root",

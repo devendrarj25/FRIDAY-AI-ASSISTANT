@@ -26,6 +26,7 @@ import {
 } from "./voice-engine/prewarm";
 import { stopAckClip } from "./voice-engine/ack-player";
 import { bytesToPcm16 } from "./voice-engine/pcm-clip-player";
+import { audioPlan } from "./voice-engine/audio-plan-live";
 import { streamLocale, streamWanted } from "./voice-engine/stream-session";
 import { prepareForSpeech } from "./voice-engine/text-normalizer";
 
@@ -168,6 +169,7 @@ export function createPrewarmIO(alive: () => boolean = () => true): PrewarmIO {
       }
       if (!api.transcribe) return { ok: true };
       const language = whisperLanguageArg(voice.recognitionLang) || undefined;
+      const denoise = audioPlan.denoise();
       const out = await api.transcribe({
         audioBytes: silence(),
         mime: "audio/wav",
@@ -179,6 +181,8 @@ export function createPrewarmIO(alive: () => boolean = () => true): PrewarmIO {
         // A provisional pass is never counted as heard or dropped and never written to the hearing log.
         provisional: true,
         utteranceId: "prewarm",
+        // The clean-up engine a real turn will use is the one warmed here.
+        ...(denoise ? { denoise } : {}),
         ...(voice.sttSize && voice.sttSize !== "auto"
           ? { model: voice.sttSize, sttSize: voice.sttSize }
           : {}),

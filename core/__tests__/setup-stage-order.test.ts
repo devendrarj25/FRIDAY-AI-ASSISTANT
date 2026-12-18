@@ -143,6 +143,8 @@ describe("the eleven stages, in the owner's order", () => {
   it("step 10: the tuning kits are the last download, after the packs for the EXE", () => {
     const body = stage(10);
     expect(body).toContain("Invoke-TrainingKit");
+    // the chat models that waited come after the kit, through one function (its --phase call is not in the stage body)
+    expect(body).toContain("Invoke-TrainingKit\r\n  Invoke-DeferredChatPulls");
     expect(body).not.toMatch(/--phase|setup-python\.cjs|stage-toolchain/);
     expect(ps1.indexOf("Write-Stage 9 '")).toBeLessThan(ps1.indexOf("Write-Stage 10 '"));
   });
@@ -229,7 +231,7 @@ describe("the eleven stages, in the owner's order", () => {
       "--phase voice-packs\r\n",
       "--phase voice-models",
       "scripts\\stage-toolchain.cjs",
-      "Invoke-TrainingKit\r\n\r\n  Write-Stage 11",
+      "Invoke-TrainingKit\r\n  Invoke-DeferredChatPulls\r\n\r\n  Write-Stage 11",
       "scripts\\check-environment.cjs --summary --in-setup",
       "& node.exe scripts\\setup-notices.cjs --result setup\r\n",
     ].map((needle) => ps1.indexOf(needle));
@@ -346,13 +348,16 @@ describe("one plan, one list, one owner of the closing blocks", () => {
 });
 
 describe("the Node.js update line says what really happens", () => {
-  it("names the versions, that the next command waits, and the log", () => {
+  it("names the versions, the visible window, the one prompt, the restore and what the next command does", () => {
     const body = fn("Start-RunningToolUpgrades");
-    expect(body).toContain("hidden window");
-    expect(body).toContain("Nothing changes while this setup runs");
-    expect(body).toMatch(/waits for it/);
+    expect(body).toContain("a Node.js update window opens when this setup has ended");
+    expect(body).toContain("ONCE (choose Yes)");
+    expect(body).toContain("the old copy is put back");
+    expect(body).toContain("says it is still open, or what it did");
     expect(body).toContain("$($script:UpgradeLog)");
-    expect(body).toContain("$($_.Installed) -> $($_.Latest)");
+    expect(body).toContain("$($_.from) -> $($_.to)");
+    expect(body).not.toContain("hidden window");
+    expect(body).not.toContain("-WindowStyle Hidden");
     expect(body).not.toContain("Wait about a minute");
   });
 });
@@ -379,7 +384,8 @@ describe("every download and install prints one closing row", () => {
 
   it("prints a row for an unpacked archive and for an installer that ran", () => {
     expect(fn("Write-UnpackRow")).toContain("unpacked");
-    expect(ps1.match(/Write-UnpackRow \$file /g)).toHaveLength(2);
+    // the two archive installs of step 1 and the per-user Node.js copy of the recovery
+    expect(ps1.match(/Write-UnpackRow \$file /g)).toHaveLength(3);
     expect(fn("Install-Package")).toContain("installer finished with exit code");
     expect(fn("Install-Package")).toContain("Write-DoneRow");
   });

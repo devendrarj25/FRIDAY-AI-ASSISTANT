@@ -380,7 +380,7 @@ describe("Hugging Face official client", () => {
       "0",
     );
     expect(hub.downloadEnv(dest, {}).HF_XET_CACHE).toContain(path.join(".cache", "huggingface"));
-    expect(read("electron/hf-hub-download.cjs")).toContain("downloadEnv(dest, env, mirror)");
+    expect(read("electron/hf-hub-download.cjs")).toContain("downloadEnv(dest, env, mirror, line)");
     // Setup hands the model step its own Python, and an owner's FRIDAY_PYTHON only while that file exists.
     expect(read("scripts/setup-python.cjs")).toMatch(
       /FRIDAY_PYTHON:\s*require\("\.\/explicit-python\.cjs"\)\.explicitPython\(process\.env\.FRIDAY_PYTHON\)\s*\|\|\s*python/,

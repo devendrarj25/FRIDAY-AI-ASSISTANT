@@ -340,20 +340,24 @@ const minRam = (id: string) => voiceModelFacts[id]?.minRamGb ?? 0;
 /**
  * The voice extras a fresh setup plans (the same table as `optionalPlanFor` in electron/voice-weights.cjs): the Roman
  * Hinglish ear on every profile, the Hindi Whisper backup when the speech budget carries it, the light Hindi voice from
- * 8 GB of RAM, FRIDAY Denoise and FRIDAY Speaker (17 MB together) on every profile, and the large-v3-turbo weights a CPU
- * PC benches before it may promote them. The smaller Denoise Lite stays on demand.
+ * 8 GB of RAM, FRIDAY Denoise Lite (0.5 MB) and FRIDAY Speaker on every profile, FRIDAY Denoise (10 MB) on the balanced and
+ * quality profiles, and the large-v3-turbo weights a CPU PC benches before it may promote them. RNNoise is not planned:
+ * nothing ships or runs it.
  */
-function optionalPlanFor(
+export function optionalPlanFor(
   total: number,
   speechBudgetGb: number,
   benchCandidate = false,
   tierIds: string[] = [],
+  profile: ProfileName = "balanced",
 ): string[] {
   const ids = ["hinglish-ear"];
   if (speechBudgetGb >= (voiceModelFacts["hindi-fallback-ear"]?.minRamGb ?? Infinity))
     ids.push("hindi-fallback-ear");
   if (total >= nominalGb(8)) ids.push("hindi-light-tts");
-  ids.push("denoise-dpdfnet", "speaker-wespeaker");
+  ids.push("denoise-gtcrn");
+  if (profile !== "lite") ids.push("denoise-dpdfnet");
+  ids.push("speaker-wespeaker");
   if (benchCandidate)
     ids.push(STT_SIZE_MODEL[CPU_PROMOTION_SIZE] ?? "faster-whisper-large-v3-turbo");
   for (const id of tierIds) {
@@ -542,12 +546,6 @@ function planDecisions(input: {
   const { device, size, promotion, speechTier, total } = input;
   const rows: VoiceBudget["decisions"] = [
     {
-      id: "denoise-gtcrn",
-      role: "not-planned",
-      reason:
-        "FRIDAY Denoise (DPDFNet) is the denoiser setup installs; this smaller one is the second choice and stays on demand",
-    },
-    {
       id: "kokoro-82m",
       role: "not-planned",
       reason:
@@ -735,6 +733,7 @@ export function budgetFor(
     speechBudgetGb,
     promotion?.state === "pending-bench",
     tierIds,
+    profile,
   );
   const packs = LANGUAGE_PACKS.flatMap((id) => {
     const pack = voicePackById.get(id);

@@ -219,7 +219,8 @@ function versionIn(dir, entry, deps = {}) {
  * seen there, so an update that landed in that folder looked "shadowed" by an older copy found first on PATH.
  */
 function wingetPackageDirs(entry, env, deps = {}) {
-  const id = String(entry?.install?.winget || "");
+  // Most entries carry no `install.winget` (the Install Manager row of the tool names the id): the row's id answers then.
+  const id = String(entry?.install?.winget || deps.tool?.winget || "");
   const base = env.LOCALAPPDATA;
   if (!id || !base) return [];
   const readdir =
@@ -246,6 +247,16 @@ function wingetPackageDirs(entry, env, deps = {}) {
     /* no winget packages folder on this PC */
   }
   return out;
+}
+
+/**
+ * The folder winget exposes portable packages in (`%LOCALAPPDATA%\\Microsoft\\WinGet\\Links`: one alias file per command, a
+ * link to the file inside the package folder). It is on the user's PATH, so the copy it names is the one that answers
+ * first when PATH lists it before the older one.
+ */
+function wingetLinksDir(env) {
+  const base = env?.LOCALAPPDATA;
+  return base ? path.join(base, "Microsoft", "WinGet", "Links") : "";
 }
 
 /**
@@ -309,7 +320,8 @@ function preferNewestCopy(root, entry, tool, deps = {}) {
           .replace(/%([^%]+)%/g, (_m, name) => env[name] ?? "\0")
           .replace(/^.*\0.*$/, ""),
       );
-    for (const dir of wingetPackageDirs(entry, env, deps)) add(dir);
+    for (const dir of wingetPackageDirs(entry, env, { ...deps, tool })) add(dir);
+    add(wingetLinksDir(env));
     const copies = dirs
       .map((dir) => ({ dir, version: versionIn(dir, entry, deps) }))
       .filter((copy) => copy.version);
@@ -354,9 +366,19 @@ function frontCopy(entry, deps = {}) {
  */
 function shadowWhere(entry, deps = {}, front = null) {
   const winner = front?.file || firstCopyOnPath(entry, deps);
-  return winner
-    ? ` (${winner}; remove that copy, or move its folder below the newer one in the PATH list of Environment Variables)`
-    : "";
+  if (!winner) return "";
+  // A link (a winget alias, a pip or pipx launcher) says where it really points: the older copy is that file, not the link.
+  let real = "";
+  try {
+    real = (deps.realpath || fs.realpathSync)(winner);
+  } catch {
+    real = "";
+  }
+  const where =
+    real && path.normalize(real).toLowerCase() !== path.normalize(winner).toLowerCase()
+      ? `${winner} -> ${real}`
+      : winner;
+  return ` (${where}; remove that copy, or move its folder below the newer one in the PATH list of Environment Variables)`;
 }
 
 /** What a finished update turned out to be, from the job result and the version seen afterwards. Pure. */
@@ -631,6 +653,68 @@ function skipReason(env = process.env, platform = process.platform) {
   return "";
 }
 
+/** An installer above this many bytes is not fetched to move a supported tool by a patch or a minor release. */
+const BIG_UPDATE_BYTES = 150_000_000;
+
+const majorOf = (version) => {
+  const found = /\d+/.exec(String(version || ""));
+  return found ? Number(found[0]) : NaN;
+};
+
+/**
+ * Whether an installed tool is moved to a newer release now, later, or not at all. Pure.
+ *
+ *   entry   the toolkit entry (`approxBytes`, `minVersion`, and `updatePolicy`: "supported-ok" keeps a supported copy when the
+ *           installer is big, "always" moves it whenever a release is newer; without the field a big installer is
+ *           "supported-ok", a small one "always"), `securityFlag` or `options.security` for a release the feed marks as a fix
+ *   have / next   the installed and the newest version
+ *   line    `{ tier }` of electron/net-line.cjs (fast, ok, slow, crawl); not measured is "ok"
+ *   options `{ force }` the owner's switch (FRIDAY_PREFETCH_TOOLKIT_UPDATE_NEWEST=1): move to the newest whatever it costs
+ *
+ * Returns `{ action: "update" | "keep", reason, notice? }`. A tool is moved when its copy is older than `minVersion` (no longer
+ * supported), when the release is a security fix, or when it is a new major version (on a slow or crawling line only with
+ * `force`; a `versionScheme: "calendar"` entry has none); a patch or minor release of a supported copy is moved only when the installer is small and the line is fast
+ * or ok. A kept tool says so with the size, so nothing a person did not need is fetched on a slow line (a 2.1 GB
+ * installer for 0.40.22 -> 0.40.24).
+ */
+function updateDecision(entry = {}, have, next, line = {}, options = {}) {
+  const tier = String(line?.tier || "ok");
+  const slow = tier === "slow" || tier === "crawl";
+  const bytes = Number(entry.approxBytes) || 0;
+  const policy =
+    entry.updatePolicy === "always" || entry.updatePolicy === "supported-ok"
+      ? entry.updatePolicy
+      : bytes > BIG_UPDATE_BYTES
+        ? "supported-ok"
+        : "always";
+  const size = bytes > 0 ? ` (${mb(bytes)})` : "";
+  const keep = (reason, why) => ({
+    action: "keep",
+    reason,
+    notice: `${next} is available${size}; the installed ${shortVersion(have)} is supported, so ${why}`,
+  });
+  if (options.force === true) return { action: "update", reason: "forced" };
+  const unsupported = Boolean(entry.minVersion) && newer(entry.minVersion, shortVersion(have));
+  const security = Boolean(entry.securityFlag || options.security);
+  // A calendar-versioned tool (LibreOffice 25.8 -> 26.2) has a new "major" twice a year: that is a feature release, not a break.
+  const major = entry.versionScheme !== "calendar" && majorOf(next) > majorOf(have);
+  if (unsupported || security || major) {
+    const reason = unsupported ? "unsupported" : security ? "security" : "major";
+    // A line that is slow or crawls does not carry a large installer for a release nobody asked for yet.
+    if (slow && !unsupported && !security)
+      return keep(reason, "it is not fetched on this slow line (update from the Install Manager)");
+    return { action: "update", reason };
+  }
+  if (slow)
+    return keep(
+      "slow-line",
+      "it is not fetched on this slow line (update from the Install Manager)",
+    );
+  if (policy === "supported-ok" && bytes > BIG_UPDATE_BYTES)
+    return keep("big-installer", "it is not fetched now (update from the Install Manager)");
+  return { action: "update", reason: "newer" };
+}
+
 /**
  * One row per toolkit entry. `detected` maps id -> {installed, version};
  * `latest` maps id -> newest version string. Pure, so a test can read it.
@@ -649,6 +733,7 @@ function toolkitPlan({
   known = () => true,
   env = process.env,
   entries = config.prefetch,
+  line = null,
 } = {}) {
   return entries.map((entry) => {
     const base = {
@@ -747,7 +832,30 @@ function toolkitPlan({
     }
     const next = latest[entry.id];
     if (next && have.version && newer(next, have.version)) {
-      return { ...base, action: update ? "update" : "outdated", from: have.version, to: next };
+      if (!update) return { ...base, action: "outdated", from: have.version, to: next };
+      const decision = updateDecision(entry, have.version, next, line || {}, {
+        // The owner's switches: this step's own, and the one setup shares (FRIDAY_SETUP_UPDATE=1: take the newest now).
+        force:
+          String(env.FRIDAY_PREFETCH_TOOLKIT_UPDATE_NEWEST || "") === "1" ||
+          String(env.FRIDAY_SETUP_UPDATE || "").trim() === "1",
+      });
+      // A supported copy that is not worth the download stays; the notice says what is available and the cost.
+      if (decision.action === "keep")
+        return {
+          ...base,
+          action: "outdated",
+          from: have.version,
+          to: next,
+          note: decision.notice,
+          supported: true,
+        };
+      return {
+        ...base,
+        action: "update",
+        from: have.version,
+        to: next,
+        updateReason: decision.reason,
+      };
     }
     return { ...base, action: "keep", version: have.version || "" };
   });
@@ -960,50 +1068,82 @@ function settleHeldRow() {
   if (end) end();
 }
 
+/** What the toolchain says when winget did not do the job and the vendor's own installer takes over. */
+const FALLBACK_TEXT =
+  /falling back to the vendor installer|downloading the vendor installer|the earlier sources did not install it|trying the next source/i;
+
 /**
- * Print an Install Manager job event as the tool's row of the download board. A terminal gets one progress row that
- * is redrawn in place (and ended with a newline before any other message); a log file or CI gets one row per ten
- * percent. winget's own lines (Found, Downloading, hash verified, Starting package install, Successfully installed)
- * are collected, not printed, and `.summary()` hands them to the closing row. Noise is dropped and a repeat is printed
- * once. The returned function has `.end()` to close an open bar. The third argument is kept for older callers.
+ * Print an Install Manager job event as the tool's row of the download board. Three modes, by where the output goes:
+ *  - `tty` (this process' own console): one progress row redrawn in place (and ended with a newline before any other
+ *    message);
+ *  - `protocol` (a pipe under the live host, scripts/live-console.cjs): no cursor frame at all, one FRIDAYPROG record per
+ *    second (scripts/download-board.cjs), which the host draws as ONE in-place row; the closing row is a FRIDAYDONE record;
+ *  - neither (a log file, CI): a line at each 25% (never at 0%), a heartbeat after 60 s only while bytes grow.
+ * Every mode reads speed and time left from one RowMeter (smoothed, no time left before a megabyte or three seconds).
+ * winget's own lines (Found, Downloading, hash verified, Starting package install, Successfully installed) are collected,
+ * not printed, and `.summary()` hands them to the closing row. Noise is dropped and a repeat is printed once. The
+ * returned function has `.end()` to close an open bar. The third argument is kept for older callers.
  */
 function eventPrinter(
   log,
   id,
   _legacyLine,
-  { tty = false, out = process.stdout, idWidth = 14, now = Date.now, env = process.env } = {},
+  {
+    tty = false,
+    protocol = false,
+    out = process.stdout,
+    idWidth = 14,
+    now = Date.now,
+    env = process.env,
+    emitter = null,
+  } = {},
 ) {
   const verbose = String(env.FRIDAY_VERBOSE || "") === "1";
+  const boardModule = require("./download-board.cjs");
   // The row is sized to the console (61 to 81 columns, FRIDAY_COLUMNS from the live host): a row that wraps would leave a
   // stale copy of its first half on every redraw, so a live frame is one line.
   const width = () => require("./console-table.cjs").consoleWidth(env, out);
   const firstLine = (row) => String(row).split("\n")[0];
   const started = now();
-  const proof = { bytes: 0, hash: false, winget: false, version: "" };
+  // The proof of ONE download: where it came from is read from the job's result at the end, never carried over from an
+  // earlier attempt (a winget run that failed and a vendor installer that took over are two proofs, not one).
+  const proof = {
+    bytes: 0,
+    wingetHash: false,
+    vendorHash: false,
+    winget: false,
+    version: "",
+    firstAt: 0,
+    lastAt: 0,
+  };
+  const meter = new boardModule.RowMeter();
+  const throttle = new boardModule.LogThrottle();
+  const send = protocol ? emitter || boardModule.createProgressEmitter({ stream: out, now }) : null;
   let last = "";
-  let bucket = -1;
   let shown = -1;
   let open = false;
+  // A progress record is on the host's board and its closing record has not been sent.
+  let announced = false;
   const seen = new Set();
   const close = () => {
     if (heldRow === close) heldRow = null;
     if (open) out.write("\n");
     open = false;
   };
-  const rowFor = (percent, event) => ({
+  const rowFor = (percent, event, reading) => ({
     id,
     state: "running",
     percent,
     bytesDone: Number(event.bytesDone) || 0,
     bytesTotal: Number(event.bytesTotal) || 0,
-    speed: Number(event.speedMbps) || 0,
-    eta: Number(event.etaSeconds) || 0,
+    speed: reading.speed,
+    eta: reading.eta,
   });
   const print = (event) => {
     if (!event) return;
     if (Number(event.bytesTotal) > 0) proof.bytes = Math.max(proof.bytes, Number(event.bytesTotal));
     if (event.source === "winget") proof.winget = true;
-    if (event.verified === true) proof.hash = true;
+    if (event.verified === true) proof.vendorHash = true;
     const raw =
       event.progress != null
         ? event.progress
@@ -1012,22 +1152,46 @@ function eventPrinter(
           : null;
     if (raw != null) {
       const percent = Math.max(0, Math.min(100, Math.round(Number(raw))));
+      const at = now();
+      if (!proof.firstAt && (Number(event.bytesDone) > 0 || percent > 0)) proof.firstAt = at;
+      proof.lastAt = at;
+      const reading = meter.push(
+        {
+          bytesDone: event.bytesDone,
+          bytesTotal: event.bytesTotal,
+          speedMbps: event.speedMbps,
+          etaSeconds: event.etaSeconds,
+          percent,
+        },
+        at,
+      );
+      if (protocol) {
+        // The host draws; this process only reports (a record a second, none for a percent that did not change).
+        send.progress(id, {
+          bytesDone: Number(event.bytesDone) || 0,
+          bytesTotal: Number(event.bytesTotal) || 0,
+          speedMbps: Number(event.speedMbps) || 0,
+          phase: "downloading",
+          progress: Math.min(99, percent),
+        });
+        announced = true;
+        return;
+      }
       if (tty) {
         if (percent === shown) return;
         shown = percent;
         if (heldRow && heldRow !== close) settleHeldRow();
         require("./electron-module.cjs").load("activity.cjs").markBoardActive();
         out.write(
-          `\r${firstLine(boardRow(rowFor(percent, event), idWidth, percent >= 100 ? "done" : "running", width()))}\x1b[K`,
+          `\r${firstLine(boardRow(rowFor(percent, event, reading), idWidth, percent >= 100 ? "done" : "running", width()))}\x1b[K`,
         );
         open = true;
         return;
       }
-      // One row per ten percent, not one per update (the speed and ETA change every second).
-      const step = Math.floor(percent / 10);
-      if (step <= bucket) return;
-      bucket = step;
-      const line = boardRow(rowFor(percent, event), idWidth, "running", width());
+      // A log: a line at each 25%, never at 0% and never at the end (the closing row is the one at 100%); a heartbeat
+      // only while bytes still arrive. The speed and time left change every second and are not a reason for a line.
+      if (percent >= 100 || !throttle.should(percent, Number(event.bytesDone) || 0, at)) return;
+      const line = boardRow(rowFor(percent, event, reading), idWidth, "running", width());
       if (line !== last) {
         last = line;
         close();
@@ -1043,17 +1207,22 @@ function eventPrinter(
     seen.add(text);
     const found = text.match(/^Found .+ Version (\S+)/i);
     const hashLine = /^Successfully verified installer hash/i.test(text);
-    // The toolchain's own check of the official installer: the closing row says "sha256 ok" (proof.hash), once.
+    // The toolchain's own check of the official installer: the closing row says "sha256 ok" (proof.vendorHash), once.
     const verifying =
       event.phase === "Verifying" &&
       /^(?:checking the SHA-256\b|sha256 verified\b|hash matches\b)/i.test(text);
     if (verifying) {
-      if (event.verified === true) proof.hash = true;
+      if (event.verified === true) proof.vendorHash = true;
       if (!verbose) return;
+    }
+    // winget did not do it and the vendor's own installer takes over: what winget proved belongs to a road not taken.
+    if (FALLBACK_TEXT.test(text)) {
+      proof.winget = false;
+      proof.wingetHash = false;
     }
     const step = WINGET_STEPS.some((pattern) => pattern.test(text));
     if (found) proof.version = found[1];
-    if (hashLine) proof.hash = true;
+    if (hashLine) proof.wingetHash = true;
     if (found || hashLine || step) proof.winget = true;
     if (!verbose && (found || hashLine || step || /\bPATH refreshed$/i.test(text))) return;
     const line = `${PREFIX} ${id.padEnd(idWidth)} ${text.slice(0, 260)}`;
@@ -1063,13 +1232,31 @@ function eventPrinter(
       log(line);
     }
   };
-  print.end = close;
+  /** The row left the board without a closing row (a failed or abandoned download): its reason follows as a line. */
+  const dropAnnounced = () => {
+    if (protocol && announced) {
+      send.done(id, { ok: true, skipped: true });
+      announced = false;
+    }
+  };
+  print.end = () => {
+    close();
+    dropAnnounced();
+  };
   /** The download is over: the bar stays on its row until the closing row replaces it (or any other line ends it). */
   print.hold = () => {
     if (open) heldRow = close;
   };
-  /** The closing row: drawn over the bar of this download in one write, or logged when no bar is open. */
-  print.finish = (text) => {
+  /**
+   * The closing row: drawn over the bar of this download in one write, or logged when no bar is open. A protocol child sends
+   * the closing record (`fields`, the finish() fields of the row) and the host draws it.
+   */
+  print.finish = (text, fields) => {
+    if (protocol && fields) {
+      announced = false;
+      send.done(id, fields);
+      return;
+    }
     if (open && heldRow === close) {
       heldRow = null;
       open = false;
@@ -1077,16 +1264,27 @@ function eventPrinter(
       return;
     }
     close();
+    dropAnnounced();
     log(text);
   };
   /** What the job proved while it ran: size, time, hash and whether winget did it. */
-  print.summary = () => ({
-    bytes: proof.bytes,
-    seconds: Math.max(0, (now() - started) / 1000),
-    hash: proof.hash,
-    winget: proof.winget,
-    version: proof.version,
-  });
+  print.summary = () => {
+    const at = now();
+    const download =
+      proof.firstAt && proof.lastAt > proof.firstAt ? (proof.lastAt - proof.firstAt) / 1000 : 0;
+    return {
+      bytes: proof.bytes,
+      seconds: Math.max(0, (at - started) / 1000),
+      // The seconds the bytes took to arrive (first to last progress event): the closing speed is read over these, not
+      // over the install that follows the download.
+      downloadSeconds: download,
+      hash: proof.wingetHash || proof.vendorHash,
+      wingetHash: proof.wingetHash,
+      vendorHash: proof.vendorHash,
+      winget: proof.winget,
+      version: proof.version,
+    };
+  };
   return print;
 }
 
@@ -1112,38 +1310,71 @@ function wingetOnlyReason(id) {
     : "";
 }
 
-/** The closing row of a tool that was fetched: version, size in elapsed time, speed, where it came from, the hash. */
-function fetchedRow(id, summary, { version = "", idWidth = 16 } = {}) {
-  const source = summary.winget ? "winget" : "official installer";
-  const winget = summary.winget;
+/**
+ * What the closing row of a fetched tool says, as the fields of one download-board row. The road is read from the job's
+ * RESULT (`via`: "url" is the vendor's official installer, anything else the package manager that did it); the proof
+ * of the download (`summary.winget`, the hashes) only decides between winget and the vendor when the result names no road.
+ * Proof of one road is never worn by the other: a winget run that failed and a vendor installer that took over is an
+ * `official installer` row, with the hash the vendor road checked.
+ */
+function fetchedFields(id, summary, { version = "", via = "" } = {}) {
+  const vendor = via === "url" || via === "store" || (!via && !summary.winget);
   const hash = summary.hash;
-  return boardRow(
-    {
-      id,
-      state: "done",
-      ...(version ? { items: version } : {}),
-      bytesTotal: summary.bytes,
-      seconds: summary.seconds,
-      sha: hash && !winget,
-      note: winget && hash ? `${source}  hash verified` : source,
-    },
-    idWidth,
-    "done",
-  );
+  const vendorHash =
+    summary.vendorHash !== undefined ? summary.vendorHash : hash && !summary.winget;
+  const wingetHash = summary.wingetHash !== undefined ? summary.wingetHash : hash && summary.winget;
+  const manager = via && via !== "url" && via !== "store" ? via : "winget";
+  const downloaded = Number(summary.downloadSeconds) >= 1 && Number(summary.bytes) >= 1_000_000;
+  return {
+    id,
+    state: "done",
+    ...(version ? { items: version } : {}),
+    bytesTotal: summary.bytes,
+    seconds: summary.seconds,
+    // The speed of the bytes over the time they took to arrive, not over the install that followed them.
+    ...(downloaded
+      ? {
+          speed: require("./download-board.cjs").averageSpeed(
+            summary.bytes,
+            summary.downloadSeconds,
+          ),
+        }
+      : {}),
+    sha: vendor && Boolean(vendorHash),
+    note: vendor ? "official installer" : wingetHash ? `${manager}  hash verified` : manager,
+  };
+}
+
+/** The closing row of a tool that was fetched: version, size in elapsed time, speed, where it came from, the hash. */
+function fetchedRow(id, summary, { version = "", idWidth = 16, via = "" } = {}) {
+  return boardRow(fetchedFields(id, summary, { version, via }), idWidth, "done");
+}
+
+/** The finish() fields of a row, for the closing record a protocol child sends (the host draws the same row). */
+function finishFieldsOf(row) {
+  return {
+    ok: true,
+    bytes: row.bytesTotal,
+    seconds: row.seconds,
+    ...(row.speed > 0 ? { speed: row.speed } : {}),
+    sha: Boolean(row.sha),
+    note: row.note,
+    ...(row.items ? { items: row.items } : {}),
+    ...(row.present ? { present: true } : {}),
+  };
 }
 
 /** The closing row of a tool that was already on this PC: no bar of a download that never happened, no elapsed time. */
+function presentFields(id, version) {
+  return {
+    id,
+    state: "done",
+    present: true,
+    note: `${version ? `${version}  ` : ""}already installed`,
+  };
+}
 function presentRow(id, version, idWidth = 16) {
-  return boardRow(
-    {
-      id,
-      state: "done",
-      present: true,
-      note: `${version ? `${version}  ` : ""}already installed`,
-    },
-    idWidth,
-    "done",
-  );
+  return boardRow(presentFields(id, version), idWidth, "done");
 }
 
 /** Every intentional skip, update left for later and kind left for the Install Manager: ONE aligned table. */
@@ -1376,6 +1607,15 @@ function checkedNewest(root, id, runId) {
   }
 }
 
+/** The line profile of this PC (electron/net-line.cjs), or `{ tier: "ok" }` when it cannot be read. Never throws. */
+function lineOf(root, env = process.env) {
+  try {
+    return require("./electron-module.cjs").load("net-line.cjs").lineProfile(root, { env });
+  } catch {
+    return { tier: "ok" };
+  }
+}
+
 /** Plan and run. Returns one row per tool. Never throws. */
 async function prefetchToolkit(root, deps = {}) {
   const env = deps.env || process.env;
@@ -1437,6 +1677,9 @@ async function prefetchToolkit(root, deps = {}) {
   }
   const update = enabled(env, "FRIDAY_PREFETCH_TOOLKIT_UPDATE");
   const elevated = enabled(env, "FRIDAY_PREFETCH_TOOLKIT_ELEVATED");
+  // The speed of this PC's line (electron/net-line.cjs: measured by the probe and by earlier downloads of the run) decides
+  // whether a supported tool is moved to a newer release now; nothing measured is treated as an ordinary line.
+  const line = deps.line || lineOf(root, env);
   // The owner's silent override: every entry is installed whatever this PC measures. Never printed as help text.
   const force = String(env.FRIDAY_PREFETCH_TOOLKIT_OPTIONAL ?? "0").trim() === "1";
   const detected = {};
@@ -1544,6 +1787,7 @@ async function prefetchToolkit(root, deps = {}) {
       known,
       env,
       entries,
+      line,
       ...(deps.exists ? { exists: deps.exists } : {}),
     }).map((row) => {
       if (row.action !== "update") return row;
@@ -1784,13 +2028,20 @@ async function prefetchToolkit(root, deps = {}) {
   // The rows run in this order: what is to be installed (and what needs nothing) first. With an update check still to do,
   // the installed tools wait behind it (UPDATE_CHECK), and the MinGit decision comes last, after the Git row has run.
   const UPDATE_CHECK = { id: "", action: "check" };
+  // The updates stage: a release of a tool that is already here (an optional gain) comes after everything this PC still
+  // needs, so a slow line spends its first hours on what is missing, not on what only gets newer.
+  const updatesLast = (rows) => [
+    ...rows.filter((one) => one.action !== "update"),
+    ...rows.filter((one) => one.action === "update"),
+  ];
   const queue = installIds.size
     ? [...plan.filter((row) => row.action !== "keep"), UPDATE_CHECK]
-    : [...plan, ...(fallbackRow ? [fallbackRow] : [])];
+    : [...updatesLast(plan), ...(fallbackRow ? [fallbackRow] : [])];
   if (!installIds.size && fallbackRow) plan.push(fallbackRow);
   // Doctor sets the epoch it must be finished by: a new job starts only with a minute to spare, and no job runs longer.
   const deadline = stepDeadline(env);
   let timeUp = false;
+  let updatesStage = false;
   for (const row of queue) {
     if (row === UPDATE_CHECK) {
       // The installs are done. The check of the installed tools follows (unless the time is up), then their rows.
@@ -1801,7 +2052,7 @@ async function prefetchToolkit(root, deps = {}) {
       disk = diskFor(later);
       if (!disk.ok)
         log(`${PREFIX} NOTE     ${disk.reason}; the tools that no longer fit are not downloaded`);
-      queue.push(...later, ...(fallbackRow ? [fallbackRow] : []));
+      queue.push(...updatesLast(later), ...(fallbackRow ? [fallbackRow] : []));
       if (fallbackRow) plan.push(fallbackRow);
       continue;
     }
@@ -1886,7 +2137,7 @@ async function prefetchToolkit(root, deps = {}) {
         status: "outdated",
         tool: row.id,
         version: shortVersion(row.from),
-        note: `${row.to} is available (update from Install Manager)`,
+        note: row.note || `${row.to} is available (update from Install Manager)`,
       });
       rows.push({ id: row.id, ok: true, downloaded: false, outdated: true });
       continue;
@@ -1920,6 +2171,13 @@ async function prefetchToolkit(root, deps = {}) {
       });
       continue;
     }
+    if (row.action === "update" && !updatesStage) {
+      updatesStage = true;
+      const later = queue.filter((one) => one.action === "update").map((one) => one.id);
+      log(
+        `${PREFIX} updates: ${later.length} optional update${later.length === 1 ? "" : "s"} run last (${later.join(", ")}); what is missing was installed first`,
+      );
+    }
     log(
       row.action === "update"
         ? wingetOnlyReason(row.id)
@@ -1946,12 +2204,15 @@ async function prefetchToolkit(root, deps = {}) {
       1,
       Math.min(jobLimitMs(env, row.elevated), deadline ? deadline - clock() : Infinity),
     );
-    // A real console (and no injected logger) gets the in-place bar: this process' own terminal, or the live host's
-    // console behind the pipe (FRIDAY_LIVE_TTY, which the host sets only while a person watches); anything else keeps
-    // the ten-percent lines.
+    // This process' own console gets the in-place bar. Behind the live host's pipe (FRIDAY_LIVE_TTY, which the host sets
+    // only while a person watches) the process draws nothing itself: it reports FRIDAYPROG records and the host draws one
+    // row. Anything else (a log, CI, an injected logger) gets a line at each 25%.
+    const mode = deps.log
+      ? "log"
+      : require("./download-board.cjs").progressMode({ stream: process.stdout, env });
     const printEvent = eventPrinter(log, row.id, undefined, {
-      tty:
-        !deps.log && (Boolean(process.stdout.isTTY) || String(env.FRIDAY_LIVE_TTY || "") === "1"),
+      tty: mode === "tty",
+      protocol: mode === "protocol",
       idWidth,
       env,
     });
@@ -2200,18 +2461,19 @@ async function prefetchToolkit(root, deps = {}) {
         );
       } else if (row.action !== "update" && result.upToDate) {
         // winget answered "nothing to do": the tool was already here and current.
-        printEvent.finish(presentRow(row.id, shortVersion(result.probe?.version || ""), idWidth));
+        const here = presentFields(row.id, shortVersion(result.probe?.version || ""));
+        printEvent.finish(boardRow(here, idWidth, "done"), finishFieldsOf(here));
       } else if (row.action === "update" && result.outsideWinget) {
         log(
           `${PREFIX} ok       ${row.id} ${row.from} was not installed by winget; left as it is (${row.to} is out; update it from its own installer)`,
         );
       } else {
-        printEvent.finish(
-          fetchedRow(row.id, printEvent.summary(), {
-            version: shortVersion(result.probe?.version || row.to || ""),
-            idWidth,
-          }),
-        );
+        // The road is the job's own answer (`via`), so a winget attempt that failed never labels a vendor installer.
+        const fetched = fetchedFields(row.id, printEvent.summary(), {
+          version: shortVersion(result.probe?.version || row.to || ""),
+          via: String(result.via || ""),
+        });
+        printEvent.finish(boardRow(fetched, idWidth, "done"), finishFieldsOf(fetched));
       }
       if (result.restartRequired) {
         log(
@@ -2425,7 +2687,13 @@ module.exports = {
   openItemLines,
   noteTable,
   fetchedRow,
+  fetchedFields,
   presentRow,
+  presentFields,
+  finishFieldsOf,
+  updateDecision,
+  wingetLinksDir,
+  lineOf,
   recordToolNotices,
   cudaToolkitGate,
   wingetOnlyReason,

@@ -508,6 +508,8 @@ const CRLF_REQUIRED = Object.freeze([
   "scripts/setup-windows.ps1",
   "setup-windows.cmd",
   "scripts/build-windows.cmd",
+  "scripts/setup-windows.cmd",
+  "scripts/update-node.cmd",
   "scripts/update-root.cmd",
 ]);
 

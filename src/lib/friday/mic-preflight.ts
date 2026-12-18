@@ -203,6 +203,9 @@ function captureOf(
 ): NonNullable<PreflightResult["capture"]> {
   const settings = track.getSettings?.() ?? {};
   const flag = (value: unknown): boolean | null => (typeof value === "boolean" ? value : null);
+  // Chromium 141 and later report the echo mode as a word ("all", "remote-only"): echo cancellation is on.
+  const echo = (value: unknown): boolean | null =>
+    value === "all" || value === "remote-only" ? true : flag(value);
   const num = (value: unknown): number | null =>
     typeof value === "number" && Number.isFinite(value) ? value : null;
   return {
@@ -210,7 +213,7 @@ function captureOf(
     deviceId: typeof settings.deviceId === "string" ? settings.deviceId : null,
     sampleRate: num(settings.sampleRate),
     channelCount: num(settings.channelCount),
-    echoCancellation: flag(settings.echoCancellation),
+    echoCancellation: echo(settings.echoCancellation),
     noiseSuppression: flag(settings.noiseSuppression),
     usedDefault,
   };

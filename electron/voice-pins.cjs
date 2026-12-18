@@ -383,7 +383,7 @@ const PINS = {
       "onnx/dpdfnet2.onnx": { sizeHint: 10178747 },
     },
   },
-  // Optional, off by default, never fetched on its own: GTCRN, an ultra-light 16 kHz streaming denoiser (MIT, upstream
+  // GTCRN, the small clean-up engine (planned by setup on every profile as `denoise-gtcrn`; the listening plan picks it per turn): an ultra-light 16 kHz streaming denoiser (MIT, upstream
   // Xiaobin-Rong/gtcrn). This copy (TigreGotico/audiosronnx-gtcrn, MIT) holds the same bytes as bitsydarel/gtcrn-onnx
   // (the sha256 is identical); the graph carries three cache tensors, so it is the streaming export (read with
   // onnxruntime 1.32 on 2026-11-26: `mix [1,257,1,2]` plus conv, tra and inter caches). Read from the Hugging Face API

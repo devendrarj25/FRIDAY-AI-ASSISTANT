@@ -102,7 +102,8 @@ describe("the board in a log", () => {
 
   it("the same heartbeat text is not printed twice", () => {
     const { b, lines, advance } = logBoard();
-    const event = { progress: 20, bytesDone: 40 * MB, bytesTotal: 200 * MB, speedMbps: 4 };
+    // 30% is the first quarter step; the same reading a heartbeat later is not a new line.
+    const event = { progress: 30, bytesDone: 60 * MB, bytesTotal: 200 * MB, speedMbps: 4 };
     b.update("model", event);
     advance(16_000);
     b.update("model", event);
@@ -133,10 +134,10 @@ describe("the speed and the time left", () => {
   it("the row speed follows the smoothed value and the time left follows that speed", () => {
     const { b, lines } = logBoard();
     b.update("model", { progress: 10, bytesDone: 20 * MB, bytesTotal: 200 * MB, speedMbps: 10 });
-    b.update("model", { progress: 20, bytesDone: 40 * MB, bytesTotal: 200 * MB, speedMbps: 20 });
+    b.update("model", { progress: 30, bytesDone: 60 * MB, bytesTotal: 200 * MB, speedMbps: 20 });
     const row = b.rows.get("model");
     expect(row.speed).toBeCloseTo(13, 5);
-    expect(row.eta).toBeCloseTo((160 * MB) / (13 * 1e6), 3);
+    expect(row.eta).toBeCloseTo((140 * MB) / (13 * 1e6), 3);
     expect(lines.at(-1)).toContain("13.0 MB/s");
   });
 });

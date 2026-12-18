@@ -3089,7 +3089,9 @@ async function handleKernelLeaseAsk(data) {
       return;
     }
     const waitMs = Math.min(10_000, Math.max(0, Number(data.waitMs) || 5000));
-    const slot = await loadLeases.runLoad("background", async () => answer(true), {
+    // A typed chat turn asks in the chat lane; the embedder and the rest ask in the background lane.
+    const lane = data.owner === "chat" ? "chat" : "background";
+    const slot = await loadLeases.runLoad(lane, async () => answer(true), {
       waitMs,
       deadlineMs: KERNEL_LEASE_DEADLINE_MS,
     });

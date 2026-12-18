@@ -172,7 +172,7 @@ describe("build run log fixes (2026-11-11)", () => {
     expect(bad).toEqual([]);
   });
 
-  it("a terminal gets one in-place progress bar per tool download; a log keeps one line per ten percent", () => {
+  it("a terminal gets one in-place progress bar per tool download; a log keeps one line per 25 percent", () => {
     const toolkit = require_(path.join(ROOT, "scripts/prefetch-toolkit.cjs")) as {
       eventPrinter: (
         log: (l: string) => void,
@@ -208,7 +208,9 @@ describe("build run log fixes (2026-11-11)", () => {
       out: { write: () => undefined },
     });
     for (let percent = 0; percent <= 100; percent += 1) log({ phase: "Downloading", percent });
-    expect(plain).toHaveLength(11);
+    // 25, 50 and 75 percent: never a line at 0% or at the end.
+    expect(plain).toHaveLength(3);
+    expect(plain.map((line) => /(\d+)%/.exec(line)?.[1])).toEqual(["25", "50", "75"]);
   });
 
   it("the readiness run starts the installed Ollama first so chat tries the model setup pulled", async () => {

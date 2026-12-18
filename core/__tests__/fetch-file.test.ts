@@ -84,6 +84,74 @@ function serve(replies: Reply[]) {
   return asked;
 }
 
+describe("fetch-file counts its bytes for the run", () => {
+  const runBytes = require_("../../electron/run-bytes.cjs") as {
+    read: (o: { root: string; runId: string }) => {
+      total: number;
+      engines: Record<string, number>;
+    };
+  };
+  const saved = { id: process.env["FRIDAY_RUN_ID"], root: process.env["FRIDAY_ROOT"] };
+  afterEach(() => {
+    if (saved.id === undefined) delete process.env["FRIDAY_RUN_ID"];
+    else process.env["FRIDAY_RUN_ID"] = saved.id;
+    if (saved.root === undefined) delete process.env["FRIDAY_ROOT"];
+    else process.env["FRIDAY_ROOT"] = saved.root;
+  });
+
+  it("adds the bytes that crossed the network while the run has an id, and a speed sample", async () => {
+    const root = temp();
+    process.env["FRIDAY_RUN_ID"] = "run-fetch";
+    process.env["FRIDAY_ROOT"] = root;
+    const body = Buffer.alloc(4096, 7);
+    serve([{ status: 200, headers: { "content-length": String(body.length) }, body }]);
+    await fetchFile.fetchFile("https://a.example/tool.msi", path.join(root, "tool.msi"));
+    const record = runBytes.read({ root, runId: "run-fetch" }) as {
+      total: number;
+      engines: Record<string, number>;
+      samples: { engine: string; id: string; bytes: number }[];
+    };
+    expect(record.total).toBe(4096);
+    expect(record.engines["fetch-file"]).toBe(4096);
+    expect(record.samples.at(-1)).toMatchObject({
+      engine: "fetch-file",
+      id: "tool.msi",
+      bytes: 4096,
+    });
+  });
+
+  it("does not count the bytes a kept part already had", async () => {
+    const root = temp();
+    process.env["FRIDAY_RUN_ID"] = "run-resume";
+    process.env["FRIDAY_ROOT"] = root;
+    const body = Buffer.alloc(4096, 9);
+    const out = path.join(root, "kept.msi");
+    writeFileSync(`${out}.part`, body.subarray(0, 1000));
+    serve([
+      {
+        status: 206,
+        headers: {
+          "content-range": `bytes 1000-4095/4096`,
+          "content-length": String(body.length - 1000),
+        },
+        body: body.subarray(1000),
+      },
+    ]);
+    await fetchFile.fetchFile("https://a.example/kept.msi", out);
+    expect(runBytes.read({ root, runId: "run-resume" }).total).toBe(4096 - 1000);
+  });
+
+  it("keeps no record, and nothing throws, outside a setup run", async () => {
+    const root = temp();
+    delete process.env["FRIDAY_RUN_ID"];
+    process.env["FRIDAY_ROOT"] = root;
+    const body = Buffer.from("plain");
+    serve([{ status: 200, headers: { "content-length": String(body.length) }, body }]);
+    await fetchFile.fetchFile("https://a.example/plain.msi", path.join(root, "plain.msi"));
+    expect(existsSync(path.join(root, "runtime", "run-bytes.json"))).toBe(false);
+  });
+});
+
 describe("fetch-file", () => {
   it("writes the file through a .part name and reports each chunk", async () => {
     const body = Buffer.from("installer bytes");

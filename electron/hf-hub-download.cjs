@@ -10,8 +10,13 @@
  * tried first, is cut off when no byte arrives for a minute, and every weight it fetches is
  * checked against the SHA-256 Hugging Face lists, so a bad or half result is never kept.
  *
- * Progress is read from the folder (finished files plus the client's `.incomplete` parts) rather
- * than from the client's own bars, so it needs nothing from the client but the files.
+ * Progress is read from the folder (finished files plus the client's `.incomplete` parts) and from the client's own bar.
+ *
+ * The client is a fast-line tool: electron/net-line.cjs `lineProfile` (the `line` option of `download`, `downloadEnv`) says
+ * whether to use it at all (not on a slow or crawling line, where FRIDAY's own downloader resumes and keeps its part), whether
+ * Xet may take every core (`HF_XET_HIGH_PERFORMANCE`, the fast tier only) and how long a quiet read may last
+ * (`HF_HUB_DOWNLOAD_TIMEOUT`). What the client did fetch is not thrown away when it drops: `incompleteOf` names the longest
+ * `.incomplete` prefix of a file and `takeIncomplete` moves it where the own downloader resumes from it.
  */
 const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
@@ -27,6 +32,15 @@ const POLL_MS = 500;
 /** How long a failed client is left alone: the next files of the same run go straight to FRIDAY's downloader. */
 const BROKEN_FOR_MS = 30 * 60_000;
 let brokenUntil = 0;
+
+/** The network bytes of this transfer for the run's own counter (electron/run-bytes.cjs `forRun`); it never throws. */
+function runCounter(engine, resumedFrom, root, env = process.env) {
+  try {
+    return require("./run-bytes.cjs").forRun(engine, resumedFrom, root, env);
+  } catch {
+    return { update() {}, finish() {} };
+  }
+}
 
 const HF_OWN_HOST = /^(?:[\w-]+\.)?(?:huggingface\.co|hf\.co)$/i;
 const TOKEN_VARS = ["HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_HUB_TOKEN"];
@@ -66,17 +80,29 @@ function clientEnv(env = process.env, mirror = "") {
  * The environment of one download: the client's own (`clientEnv`) plus FRIDAY's settings. High-performance Xet is the
  * default and only the default: a value the caller already set (Doctor's rungs send "0" on a PC where it stalls) is kept.
  */
-function downloadEnv(dest, env = process.env, mirror = "") {
+function downloadEnv(dest, env = process.env, mirror = "", line = null) {
   const callerXet = String(env?.HF_XET_HIGH_PERFORMANCE ?? "").trim();
-  return {
+  // High-performance Xet saturates the line and every core: right on a fast tier, it starves every connection of a slow one.
+  // Without a line profile (an older caller), or with a line nobody measured and the owner did not pin, the long-standing
+  // default, on, stands: an unknown line is not a slow one.
+  const known =
+    line && typeof line === "object" && !(line.measured === false && line.source !== "owner");
+  const tierXet = known ? (line.hfXetHighPerformance ? "1" : "0") : "1";
+  const out = {
     ...clientEnv(env, mirror),
-    HF_XET_HIGH_PERFORMANCE: callerXet || "1",
+    HF_XET_HIGH_PERFORMANCE: callerXet || tierXet,
     HF_HUB_DISABLE_TELEMETRY: "1",
     HF_HUB_DISABLE_PROGRESS_BARS: "0", // the client reports its bytes through the bar (see SCRIPT)
     HF_XET_CACHE: path.join(dest, CACHE_DIR, "xet"), // inside the folder that is cleaned up afterwards
     HF_HUB_DISABLE_SYMLINKS_WARNING: "1",
     PYTHONIOENCODING: "utf-8",
   };
+  // A slow line gets a longer quiet read (the owner's own value, set before, is kept by clientEnv).
+  const owned = String(env?.HF_HUB_DOWNLOAD_TIMEOUT ?? "").trim();
+  const wanted = Number(line?.hfDownloadTimeoutSec);
+  if (!owned && Number.isFinite(wanted) && wanted > 0)
+    out.HF_HUB_DOWNLOAD_TIMEOUT = String(Math.round(wanted));
+  return out;
 }
 
 /** Remember that the client failed, so the rest of this run does not wait for it again. */
@@ -222,6 +248,48 @@ function partsOf(dest, name) {
 }
 
 /**
+ * The longest `.incomplete` prefix the client left for one file: `{ path, size }`, or null. Only a part that is shorter than
+ * the file counts (a part as long as the file may be a space the client reserved up front, with holes in it, and a part
+ * with no size to compare it with says nothing): the hash of the finished file is still what decides.
+ */
+function incompleteOf(dest, name, expected) {
+  const total = Number(expected) || 0;
+  let best = null;
+  for (const part of partsOf(dest, name)) {
+    const size = sizeOf(part);
+    if (size <= 0 || !(total > 0) || size >= total) continue;
+    if (!best || size > best.size) best = { path: part, size };
+  }
+  return best;
+}
+
+/**
+ * Move the client's prefix of a file to `<dest>/<name>.part`, the place FRIDAY's own downloader resumes from, so a client
+ * that dropped does not cost the bytes it already moved. Returns the bytes taken (0 when there is nothing to take or the
+ * file already has a part of its own that is at least as long). Never throws.
+ */
+function takeIncomplete(dest, name, expected, io = fs) {
+  try {
+    const found = incompleteOf(dest, name, expected);
+    if (!found) return 0;
+    const target = path.join(dest, `${name}.part`);
+    const have = sizeOf(target);
+    if (have >= found.size) return 0;
+    io.mkdirSync(path.dirname(target), { recursive: true });
+    io.rmSync(target, { force: true });
+    try {
+      io.renameSync(found.path, target);
+    } catch {
+      io.copyFileSync(found.path, target);
+      io.rmSync(found.path, { force: true });
+    }
+    return found.size;
+  } catch {
+    return 0;
+  }
+}
+
+/**
  * Bytes on disk for the wanted files. A part counts for at most 99 percent of its file, so a client
  * that reserves the whole length up front can never show a finished download that is not.
  */
@@ -302,10 +370,12 @@ async function download({
   mirror = "",
   onProgress = null,
   signal = null,
-  stallMs = STALL_MS,
+  stallMs = null,
   startMs = null,
   pollMs = POLL_MS,
   spawnImpl = spawn,
+  line = null,
+  root = "",
 }) {
   if (!python) return { ok: false, error: "no Python with huggingface_hub was found" };
   const wanted = files.map((file) => ({ ...file }));
@@ -313,8 +383,13 @@ async function download({
   // A big model takes the client longer to open (it lists the pieces and sets up the file first): two more
   // seconds of patience for every 100 MB, up to two minutes, instead of giving up on a 1.4 GB file after 25 s.
   const firstByteMs = startMs ?? startWindowMs(total);
+  // Xet writes late, so the quiet window is longer than the tier's own (which is for plain connections): at least a minute.
+  const quietMs = stallMs ?? Math.max(STALL_MS, (Number(line?.stallMs) || 0) * 2);
   fs.mkdirSync(dest, { recursive: true });
-  const childEnv = downloadEnv(dest, env, mirror);
+  const childEnv = downloadEnv(dest, env, mirror, line);
+  // What the client keeps from an earlier run is not network bytes of this one: only the growth above it is counted.
+  const resumed = bytesOnDisk(dest, wanted).done;
+  const count = runCounter("hf-hub", resumed, root, env);
   const args = [
     "-c",
     SCRIPT,
@@ -325,6 +400,7 @@ async function download({
   ];
   const started = Date.now();
   let failure = "";
+  let stalled = false; // the client was cut off for a quiet window (not a drop with an error of its own)
   let reached = 0; // the most bytes the client reported or left on disk, even when it then failed
   const code = await new Promise((resolve) => {
     let child;
@@ -388,6 +464,7 @@ async function download({
       if (moved) lastMove = Date.now();
       best = Math.max(best, done);
       reached = best;
+      count.update(best);
       const now = Date.now();
       samples.push([now, best]);
       while (samples.length > 2 && now - samples[0][0] > 4000) samples.shift();
@@ -411,8 +488,11 @@ async function download({
       } else {
         // Once every byte has arrived the client still assembles and hashes the file: give that more time.
         const limit =
-          total > 0 && clientDone >= total * 0.999 ? Math.max(stallMs, 180_000) : stallMs;
-        if (now - lastMove > limit) stop(`no byte for ${Math.round(limit / 1000)}s`);
+          total > 0 && clientDone >= total * 0.999 ? Math.max(quietMs, 180_000) : quietMs;
+        if (now - lastMove > limit) {
+          stalled = true;
+          stop(`no byte for ${Math.round(limit / 1000)}s`);
+        }
       }
     }, pollMs);
     child.on("error", (err) => {
@@ -429,7 +509,7 @@ async function download({
   });
   const cleanup = () => discardCache(dest);
   if (code !== 0) {
-    return { ok: false, error: failure || `the client exited with ${code}`, reached };
+    return { ok: false, error: failure || `the client exited with ${code}`, reached, stalled };
   }
   const problem = await verify(dest, wanted);
   if (problem) {
@@ -439,7 +519,10 @@ async function download({
   }
   cleanup();
   const bytes = wanted.reduce((sum, file) => sum + sizeOf(path.join(dest, file.name)), 0);
-  return { ok: true, bytes, seconds: (Date.now() - started) / 1000 };
+  const seconds = (Date.now() - started) / 1000;
+  count.update(bytes);
+  count.finish({ id: repo, seconds });
+  return { ok: true, bytes, seconds };
 }
 
 module.exports = {
@@ -450,11 +533,14 @@ module.exports = {
   available,
   download,
   discardCache,
+  incompleteOf,
+  takeIncomplete,
   bytesOnDisk,
   verify,
   markBroken,
   isBroken,
   resetBroken,
   startWindowMs,
+  runCounter,
   SCRIPT,
 };

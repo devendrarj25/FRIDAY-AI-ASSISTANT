@@ -387,8 +387,8 @@ class VoiceRuntimeDegradeTests(unittest.TestCase):
         with mock.patch.object(echo_canceller, "_load", return_value=(object(), object(), "")):
             lines = voice_runtime.check_lines()
         wanted = (
-            "PASS echo-canceller pyaec available (measure-only in the kernel; "
-            "live reference behind voice.echoReference)"
+            f"PASS echo-canceller backend {echo_canceller.ENGINE} is measure-only in the kernel (it gates nothing); "
+            "live echo control is the browser's AEC3 and the renderer's own canceller"
         )
         self.assertIn(wanted, lines)
         self.assertFalse(any("not wired into live capture" in line for line in lines))

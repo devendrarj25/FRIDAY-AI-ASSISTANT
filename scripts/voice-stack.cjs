@@ -529,6 +529,23 @@ function languageRows({
   add("hinglish punctuation", ["hindi-punct"], ["sentencepiece"]);
   add("noise suppression (all languages)", [], [], ["pyrnnoise"]);
   add("echo canceller (all languages)", [], ["pyaec"]);
+  // Two rows that only say what each part does, so a present package is not read as a live feature. INFO, never a failure.
+  rows.push({
+    layer: "language",
+    name: "echo control, live path (all languages)",
+    state: "INFO",
+    decision: true,
+    detail:
+      "the kernel canceller above only measures (it gates nothing); live echo control is the browser's AEC3 on the microphone and the renderer's own canceller",
+  });
+  rows.push({
+    layer: "language",
+    name: "wake word (all languages)",
+    state: "INFO",
+    decision: true,
+    detail:
+      "matched on the transcript; the pymicro-wakeword and sounddevice packages are installed, not used yet (no wake model ships)",
+  });
   return rows;
 }
 

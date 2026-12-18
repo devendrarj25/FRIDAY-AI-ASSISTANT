@@ -100,6 +100,10 @@ const LITE_RESERVE_BYTES = THRESHOLDS.training.liteReserveGb * 1e9;
 const MIN_VRAM_MB = THRESHOLDS.training.minVramMb;
 const MIN_FREE_BYTES = THRESHOLDS.training.minFreeGb * 1e9;
 const RAM_SLACK = THRESHOLDS.ramSlack;
+// A Full-kit env installs inside setup only while the disk keeps this much beyond what it needs (its size, the margin and this
+// headroom): on a tighter disk it waits for the owner (`npm run setup:training`), so the drive is not filled by the last step.
+const TIGHT_DISK_HEADROOM_BYTES = 10e9;
+const REPAIR_COMMAND = "npm run setup:training";
 const SWITCH = "FRIDAY_SETUP_TRAINING";
 const TALLY_NAME = "training-envs";
 // What the closing table prints before the env name of a skipped row: `Training kit friday-train-brain`.
@@ -109,7 +113,7 @@ const gb = (bytes) => formatBytes(Number(bytes));
 
 /** `--root X --envs a,b --plan-only --strict` (and the `--k=v` spelling). Unknown flags are listed, never fatal. */
 function parseArgs(argv = []) {
-  const out = { root: "", envs: [], planOnly: false, strict: false, unknown: [] };
+  const out = { root: "", envs: [], planOnly: false, strict: false, now: false, unknown: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const [flag, inline] = String(argv[i]).split(/=(.*)/s);
     const take = () => (inline !== undefined ? inline : String(argv[++i] ?? ""));
@@ -121,6 +125,7 @@ function parseArgs(argv = []) {
         .filter(Boolean);
     } else if (flag === "--plan-only") out.planOnly = true;
     else if (flag === "--strict") out.strict = true;
+    else if (flag === "--now") out.now = true;
     else out.unknown.push(String(argv[i]));
   }
   return out;
@@ -875,8 +880,57 @@ function planTrainingRows(deps = {}) {
   }
 }
 
+/** "about 2 h 10 min" / "about 25 min" at `bps` bytes a second; "" when the line was not measured. */
+function etaText(bytes, bps) {
+  if (!(Number(bps) > 0) || !(Number(bytes) > 0)) return "";
+  const minutes = Math.max(1, Math.round(Number(bytes) / Number(bps) / 60));
+  return minutes >= 60
+    ? `about ${Math.floor(minutes / 60)} h ${minutes % 60} min`
+    : `about ${minutes} min`;
+}
+
+/**
+ * Why a Full-kit environment waits for the owner instead of installing inside setup (A2-10): the line is slow or a crawl
+ * (the kit is the last and largest download, and is optional), or the disk would be left tight. "" when it installs now.
+ * Only setup's own run defers (FRIDAY_RUN_ID set, no `--now`) and only on the automatic mode: naming envs, FRIDAY_SETUP_TRAINING=1
+ * and a run by hand (`npm run setup:training`) install. The Lite kit is small and never waits. Pure: `line` is lineProfile's.
+ */
+function deferReason(
+  env,
+  facts = {},
+  { mode = "auto", line = null, inSetup = false, now = false } = {},
+) {
+  if (mode !== "auto" || !inSetup || now || env.kit === "lite") return "";
+  const size = Number(env.sizeBytes || 0);
+  if (line && (line.tier === "slow" || line.tier === "crawl")) {
+    const eta = etaText(size, line.bps);
+    return `deferred on this ${line.tier} line (${gb(size)}${eta ? `, ${eta}` : ""}); run ${REPAIR_COMMAND} when the line is better`;
+  }
+  const need = size + SPACE_RESERVE_BYTES + TIGHT_DISK_HEADROOM_BYTES;
+  if (Number.isFinite(facts.freeBytes) && facts.freeBytes !== null && facts.freeBytes < need)
+    return `deferred, the disk would be left tight (${gb(size)} needed, ${gb(facts.freeBytes)} free); run ${REPAIR_COMMAND} after freeing space`;
+  return "";
+}
+
 /** One plan row per environment: `{ env, python, sizeBytes, status, reason }`; status is install, installed or skipped. */
-function planRows(manifest, envs, root, facts, deps = {}, mode = "auto") {
+function planRows(manifest, envs, root, facts, deps = {}, mode = "auto", now = false) {
+  const runEnv = deps.env || process.env;
+  const defer = {
+    mode,
+    now,
+    inSetup: deps.inSetup !== undefined ? Boolean(deps.inSetup) : Boolean(runEnv.FRIDAY_RUN_ID),
+    line: (() => {
+      if (deps.line !== undefined) return deps.line;
+      if (mode !== "auto" || !runEnv.FRIDAY_RUN_ID) return null;
+      try {
+        return require("./electron-module.cjs")
+          .load("net-line.cjs")
+          .lineProfile(root, { env: runEnv });
+      } catch {
+        return null;
+      }
+    })(),
+  };
   const opts = {
     mode,
     policy: manifest.kitPolicy || {},
@@ -899,10 +953,13 @@ function planRows(manifest, envs, root, facts, deps = {}, mode = "auto") {
       rows.push({ ...base, status: "installed", reason: "" });
     } else {
       const guard = guardEnv(env, facts, opts);
+      const wait = guard.ok ? deferReason(env, facts, defer) : "";
       rows.push(
-        guard.ok
-          ? { ...base, status: "install", reason: "" }
-          : { ...base, status: "skipped", reason: guard.reason },
+        !guard.ok
+          ? { ...base, status: "skipped", reason: guard.reason }
+          : wait
+            ? { ...base, status: "skipped", reason: wait, deferred: true }
+            : { ...base, status: "install", reason: "" },
       );
     }
   }
@@ -2488,7 +2545,7 @@ function main(argv = process.argv.slice(2), deps = {}) {
   };
   // Naming envs is asking for them; otherwise FRIDAY_SETUP_TRAINING (0 off, 1 force, unset by hardware) decides.
   const mode = args.envs.length ? "force" : trainingMode(deps.env || process.env);
-  const rows = planRows(manifest, envs, root, facts, deps, mode);
+  const rows = planRows(manifest, envs, root, facts, deps, mode, args.now);
   result.rows = rows;
   for (const row of rows) {
     if (row.status === "skipped")
@@ -3044,7 +3101,7 @@ function main(argv = process.argv.slice(2), deps = {}) {
     const dir = envDirOf(root, env);
     const recordPath = path.join(dir, "friday-env.json");
     if (row.status === "skipped") {
-      skip(env, row.reason);
+      skip(env, row.reason, row.deferred ? "NOTE" : "SKIP");
       continue;
     }
     // The closure of today: compiled on this PC from the Inputs of the committed lock (uv pip compile --generate-hashes),
@@ -3530,6 +3587,8 @@ if (require.main === module) {
 }
 
 module.exports = {
+  deferReason,
+  etaText,
   preloadLargeWheels,
   preloadOverlayWheels,
   compileOverlayLock,

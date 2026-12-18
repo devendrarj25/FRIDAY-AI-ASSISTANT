@@ -953,6 +953,25 @@ function planBytes(env, root) {
   }
 }
 
+/**
+ * The bytes this run fetched over the network as the download engines counted them (electron/run-bytes.cjs,
+ * <root>/runtime/run-bytes.json), or null when there is no record for this run id: the closing line then falls back to
+ * what the stages measured as disk growth.
+ */
+function measuredBytes(env, root) {
+  const runId = String((env && env.FRIDAY_RUN_ID) || "").trim();
+  if (!runId || !root) return null;
+  try {
+    const record = JSON.parse(
+      fs.readFileSync(path.join(root, "runtime", "run-bytes.json"), "utf8"),
+    );
+    const total = Number(record && record.total);
+    return record && record.runId === runId && total > 0 ? Math.floor(total) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** One line, wrapped under itself only when it is wider than `width` (a normal line keeps its own spacing). */
 function fitLine(text, width) {
   return consoleTable.displayWidth(text) <= width
@@ -979,9 +998,13 @@ function closingLines({
   model = null,
   width = consoleTable.lineWidth(),
 } = {}) {
-  // `bytes` is what crossed the network; `unpacked` is what a stage grew on disk by installing (node_modules). Two facts,
+  // `bytes` is what crossed the network (the engines' own count when this run has one, else the stages' disk growth); `unpacked` is what a stage grew on disk by installing (node_modules). Two facts,
   // two numbers: the plan is a download plan and is only ever set against the first.
-  const bytes = Object.values(tallies).reduce((n, t) => n + ((t.counts && t.counts.bytes) || 0), 0);
+  const measured = measuredBytes(env, root);
+  const bytes =
+    measured !== null
+      ? measured
+      : Object.values(tallies).reduce((n, t) => n + ((t.counts && t.counts.bytes) || 0), 0);
   const unpacked = Object.values(tallies).reduce(
     (n, t) => n + ((t.counts && t.counts.unpacked) || 0),
     0,

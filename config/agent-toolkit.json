@@ -1,5 +1,5 @@
 {
-  "$comment": "What FRIDAY needs installed to run, build, test, search, convert, containerise and use the GPU. scripts/prefetch-toolkit.cjs installs every entry of `prefetch` before the EXE is built, whatever its size, through the Install Manager job. There is no size cap: `onDemand` is by kind, not by size. Big AI models are chosen in the Models section, and the heavy runners and GPU stacks that only a model needs (PyTorch, the Hugging Face runner, vLLM) come from the Install Manager when that model is used. `catalog` is the row name in the Install Manager list when it differs from the tool id; `elevated` entries need an administrator prompt and may ask for a restart; `uac` marks a winget installer that raises a Windows administrator prompt of its own (the step announces it once before the rows; unlike `elevated` it is never skipped for a quick build); `requires` gates an entry on this PC's hardware. `probe` is how `npm run doctor` and the tests tell the tool is there (a command on PATH or in a folder, or a file). Every entry has a `category` (Search/text, Build, Git, Docs, Languages, Containers, Devices, Browser automation, GPU SDK, Download booster, Office, Media, Big IDE) and a `verdict` (see `verdicts`). `prefetch` holds everything setup installs on a PC that fits the entry (R10: capability-driven; there is no optional tier and no env switch); `onDemand` entries (the CUDA Toolkit, the Vulkan SDK, aria2, the model runners and the big IDEs) are never part of setup and stay Install Manager rows. `install` is the record of one tool (winget id, its `source` for the version, address and checksum (a row id of config/tool-sources or an inline spec of the same shape), the `digest` it is checked against, silent flags, licence, `sizeHint` for planning only and `fallbacks`; no version, address or hash is stored here); `requires` also takes amd and intel and the PC fit values listed under `requiresValues`, `minRamGb` skips a PC with less memory, `minDiskGb` one with less free space on the FRIDAY drive (a PC fit gate is read from the measured facts of this PC only, never guessed: an unmeasured fact lets the tool in, a measured failure leaves the tool out of this PC's plan, recorded only in the plan decisions, and it stays installable from the Install Manager); `home` (or `install.home`) names the drive its size is checked against: machine is the system drive, friday-root the FRIDAY drive, `skipIfFile` skips when that file exists and `unsupportedNote` words the skip on an edition that lacks the tool. `pending` holds DEFAULT entries whose Install Manager row is not shipped yet: nothing reads them until they move to `prefetch` (it is empty now: fd, bat and adb have their rows in config/install-extensions.json).",
+  "$comment": "What FRIDAY needs installed to run, build, test, search, convert, containerise and use the GPU. scripts/prefetch-toolkit.cjs installs every entry of `prefetch` before the EXE is built, whatever its size, through the Install Manager job. There is no size cap: `onDemand` is by kind, not by size. Big AI models are chosen in the Models section, and the heavy runners and GPU stacks that only a model needs (PyTorch, the Hugging Face runner, vLLM) come from the Install Manager when that model is used. `catalog` is the row name in the Install Manager list when it differs from the tool id; `elevated` entries need an administrator prompt and may ask for a restart; `uac` marks a winget installer that raises a Windows administrator prompt of its own (the step announces it once before the rows; unlike `elevated` it is never skipped for a quick build); `requires` gates an entry on this PC's hardware. `probe` is how `npm run doctor` and the tests tell the tool is there (a command on PATH or in a folder, or a file). Every entry has a `category` (Search/text, Build, Git, Docs, Languages, Containers, Devices, Browser automation, GPU SDK, Download booster, Office, Media, Big IDE) and a `verdict` (see `verdicts`). `prefetch` holds everything setup installs on a PC that fits the entry (R10: capability-driven; there is no optional tier and no env switch); `onDemand` entries (the CUDA Toolkit, the Vulkan SDK, aria2, the model runners and the big IDEs) are never part of setup and stay Install Manager rows. `install` is the record of one tool (winget id, its `source` for the version, address and checksum (a row id of config/tool-sources or an inline spec of the same shape), the `digest` it is checked against, silent flags, licence, `sizeHint` for planning only and `fallbacks`; no version, address or hash is stored here); `requires` also takes amd and intel and the PC fit values listed under `requiresValues`, `minRamGb` skips a PC with less memory, `minDiskGb` one with less free space on the FRIDAY drive (a PC fit gate is read from the measured facts of this PC only, never guessed: an unmeasured fact lets the tool in, a measured failure leaves the tool out of this PC's plan, recorded only in the plan decisions, and it stays installable from the Install Manager); `home` (or `install.home`) names the drive its size is checked against: machine is the system drive, friday-root the FRIDAY drive, `skipIfFile` skips when that file exists and `unsupportedNote` words the skip on an edition that lacks the tool. `pending` holds DEFAULT entries whose Install Manager row is not shipped yet: nothing reads them until they move to `prefetch` (it is empty now: fd, bat and adb have their rows in config/install-extensions.json). `updatePolicy` says how an installed tool follows newer releases: `supported-ok` keeps a supported copy (at or above `minVersion`, same major) when the installer is over 150 MB or the line is slow and shows a notice instead; `always` (the default for a small installer) moves it whenever a release is newer; a copy below `minVersion`, a security fix or a new major version is moved, in the updates stage at the end of the run (a new major is held back on a slow or crawling line; `versionScheme: calendar` marks a tool whose first number is a year, which has no major; scripts/prefetch-toolkit.cjs updateDecision).",
   "prefetch": [
     {
       "id": "ripgrep",
@@ -253,6 +253,7 @@
       "verdict": "DEFAULT",
       "why": "build and run Java programs",
       "approxBytes": 200000000,
+      "updatePolicy": "supported-ok",
       "probe": {
         "cmd": ["java", "java.exe"],
         "args": ["-version"]
@@ -295,6 +296,7 @@
       "verdict": "DEFAULT",
       "why": "compile and run C and C++ programs (the project runner calls gcc and g++)",
       "approxBytes": 250000000,
+      "updatePolicy": "supported-ok",
       "probe": {
         "cmd": ["g++", "g++.exe"],
         "args": ["--version"]
@@ -354,6 +356,7 @@
       "verdict": "DEFAULT",
       "why": "build and run C# programs (the supported line, 10; an older SDK stays installed)",
       "approxBytes": 230000000,
+      "updatePolicy": "supported-ok",
       "probe": {
         "cmd": ["dotnet", "dotnet.exe"],
         "args": ["--version"],
@@ -389,6 +392,7 @@
       "minRamGb": 4,
       "minDiskGb": 30,
       "approxBytes": 300000000,
+      "updatePolicy": "supported-ok",
       "probe": {
         "cmd": ["wsl", "wsl.exe"],
         "args": ["--version"]
@@ -406,6 +410,7 @@
       "minRamGb": 4,
       "minDiskGb": 60,
       "approxBytes": 600000000,
+      "updatePolicy": "supported-ok",
       "probe": {
         "cmd": ["docker", "docker.exe"],
         "args": ["--version"],
@@ -626,6 +631,7 @@
       "verdict": "DEFAULT",
       "why": "drive a web page from a script (screenshots, forms); Microsoft Edge is used first, Chromium headless shell only when Edge is missing",
       "approxBytes": 281000000,
+      "updatePolicy": "supported-ok",
       "probe": {
         "file": "%LOCALAPPDATA%\\ms-playwright"
       },
@@ -775,6 +781,8 @@
       "verdict": "DEFAULT",
       "why": "convert and preview Office files headlessly (legacy .doc, .xls, .ppt); on every supported PC (8 GB of RAM and up)",
       "approxBytes": 376311808,
+      "updatePolicy": "supported-ok",
+      "versionScheme": "calendar",
       "probe": {
         "cmd": ["soffice", "soffice.exe", "soffice.com"],
         "args": ["--version"],

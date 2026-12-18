@@ -40,13 +40,15 @@ function findPwsh(): string | null {
 const pwsh = findPwsh();
 
 describe("the background update helper survives an apostrophe in the user name (source)", () => {
-  it("doubles the apostrophe of every path it embeds in single quotes", () => {
-    expect(fn("ConvertTo-PsLiteral")).toContain('.Replace("\'", "\'\'")');
-    for (const name of ["UpgradeLog", "UpgradeResult", "UpgradeLock"])
-      expect(ps1).toContain(`ConvertTo-PsLiteral $script:${name}`);
-    expect(ps1).not.toContain("'$($script:UpgradeLog)'");
-    expect(ps1).not.toContain("'$($script:UpgradeResult)'");
-    expect(ps1).not.toContain("'$($script:UpgradeLock)'");
+  it("passes every path as data (a JSON state file and a quoted -File argument), never inside generated script text", () => {
+    const body = fn("Start-RunningToolUpgrades");
+    expect(body).toContain("ConvertTo-Json");
+    expect(body).toContain("WriteAllText($script:NodeStateFile");
+    expect(body).toContain("'-File', ('\"' + $PSCommandPath + '\"')");
+    expect(body).toContain("'-NodeUpgradeState', ('\"' + $script:NodeStateFile + '\"')");
+    expect(body).not.toMatch(/EncodedCommand|'-Command'|ConvertTo-PsLiteral/);
+    expect(ps1).not.toContain("ConvertTo-PsLiteral");
+    expect(fn("Invoke-NodeUpgradeHelper")).toContain("ConvertFrom-Json");
   });
 });
 
@@ -95,17 +97,17 @@ describe.runIf(pwsh !== null && process.platform !== "win32")(
       }
     };
 
-    it("ConvertTo-PsLiteral makes a path with an apostrophe parse back to the same path", () => {
+    it("the update state file brings a path with an apostrophe back unchanged", () => {
       const out = run(
         [
-          `$p = 'C:\\Users\\O''Brien\\AppData\\Local\\Temp\\x.log'`,
-          "$code = \"`$log = '$(ConvertTo-PsLiteral $p)'`n`$log\"",
-          "$sb = [scriptblock]::Create($code)",
-          "'BACK=' + (& $sb)",
+          `$p = 'C:\\Users\\O''Brien\\AppData\\Local\\Temp\\x.msi'`,
+          "$json = (@{ waitPids = @(1); items = @(@{ label = 'Node.js'; msi = $p }) } | ConvertTo-Json -Depth 5)",
+          "$back = $json | ConvertFrom-Json",
+          "'BACK=' + $back.items[0].msi",
         ].join("\n"),
-        ["ConvertTo-PsLiteral"],
+        [],
       );
-      expect(out).toContain("BACK=C:\\Users\\O'Brien\\AppData\\Local\\Temp\\x.log");
+      expect(out).toContain("BACK=C:\\Users\\O'Brien\\AppData\\Local\\Temp\\x.msi");
     });
 
     it("ConvertTo-ProxyUrl takes the first entry of a list without scheme names", () => {

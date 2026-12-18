@@ -8,7 +8,10 @@ import { describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { budgetFor as tsBudgetFor } from "../../src/lib/friday/voice-engine/hardware-profile";
+import {
+  budgetFor as tsBudgetFor,
+  optionalPlanFor as tsOptionalPlanFor,
+} from "../../src/lib/friday/voice-engine/hardware-profile";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -301,7 +304,7 @@ describe("a PC without a usable GPU skips every GPU item with the plan's text", 
       expect(row).toMatchObject({ role: "not-planned", reason: "no GPU available" });
   });
 
-  it("Kokoro, its eSpeak NG data and the smaller denoiser are recorded as not planned, with a reason, on every PC", () => {
+  it("Kokoro and its eSpeak NG data are recorded as not planned, with a reason, on every PC; both denoisers are planned instead", () => {
     for (const [ram, vram] of [
       [8, 0],
       [15.8, 0],
@@ -310,17 +313,32 @@ describe("a PC without a usable GPU skips every GPU item with the plan's text", 
     ] as const) {
       const budget = weights.budgetForProbe(gpuProbe(ram, vram));
       const byId = new Map(budget.decisions.map((row: { id: string }) => [row.id, row]));
-      for (const id of ["kokoro-82m", "espeak-ng-data", "denoise-gtcrn"]) {
+      for (const id of ["kokoro-82m", "espeak-ng-data"]) {
         expect(byId.get(id), `${id} ${ram}/${vram}`).toMatchObject({ role: "not-planned" });
         expect((byId.get(id) as { reason: string }).reason.length).toBeGreaterThan(20);
       }
       const planned = [...budget.install, ...budget.optionalInstall].join(" ");
-      expect(planned).not.toMatch(/kokoro|espeak-ng|denoise-gtcrn/);
-      // FRIDAY Denoise and FRIDAY Speaker are planned instead: the voice check reads both.
+      expect(planned).not.toMatch(/kokoro|espeak-ng/);
+      // The 0.5 MB cleaner goes on every profile, the 10 MB one on the balanced and quality profiles, and the speaker
+      // model on all: the listening plan and the voice check read them. Neither denoiser is a "not planned" row now.
       expect(budget.optionalInstall).toEqual(
-        expect.arrayContaining(["denoise-dpdfnet", "speaker-wespeaker"]),
+        expect.arrayContaining(["denoise-gtcrn", "denoise-dpdfnet", "speaker-wespeaker"]),
       );
+      expect(byId.get("denoise-gtcrn")).toBeUndefined();
       expect(byId.get("denoise-dpdfnet")).toBeUndefined();
+    }
+  });
+
+  it("the lite profile plans the 0.5 MB cleaner and leaves the 10 MB one on demand, in both copies of the table", () => {
+    const total = 8;
+    for (const profile of ["lite", "balanced", "quality"] as const) {
+      const js = weights.optionalPlanFor(total, 5, false, [], profile) as string[];
+      const ts = tsOptionalPlanFor(total, 5, false, [], profile);
+      expect(ts, profile).toEqual(js);
+      expect(js, profile).toContain("denoise-gtcrn");
+      expect(js, profile).toContain("speaker-wespeaker");
+      expect(js.includes("denoise-dpdfnet"), profile).toBe(profile !== "lite");
+      expect(js.join(" "), profile).not.toMatch(/rnnoise/);
     }
   });
 

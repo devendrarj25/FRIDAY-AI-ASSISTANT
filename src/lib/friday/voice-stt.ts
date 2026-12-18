@@ -1680,6 +1680,8 @@ export class DesktopDictation {
     const multilingual = preferences.getSnapshot().voice.sttMultilingual === true;
     const hinglishEar = preferences.getSnapshot().voice.hinglishEar;
     const pick = this.earPickTurn();
+    // The listening plan's clean-up for this turn; the final reader cleans a copy only when an engine is named here.
+    const denoise = audioPlan.denoise();
     // A manual pick of a speech size (a Whisper row in the ear list) is that size for this turn's language.
     const turnSize = pick.size || (sttSize && sttSize !== "auto" ? sttSize : "");
     return {
@@ -1695,6 +1697,7 @@ export class DesktopDictation {
       ...(hotwords ? { hotwords } : {}),
       ...(multilingual ? { multilingual: true } : {}),
       ...(hinglishEar === "trelis" ? { hinglishEar } : {}),
+      ...(denoise ? { denoise } : {}),
     };
   }
 

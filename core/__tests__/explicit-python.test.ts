@@ -61,8 +61,9 @@ describe("an interpreter named in FRIDAY_PYTHON is used only while it exists", (
         return { ok: false, error: "offline" };
       },
     });
-    // Python is never asked for; the first file that cannot arrive ends the fetch as an optional note.
-    expect(jobs).toBe(1);
+    // Python is never asked for; the first file that cannot arrive is asked 3 times (it resumes from its part), and
+    // then ends the fetch as an optional note: the second file is never tried.
+    expect(jobs).toBe(3);
     expect(row).toMatchObject({ id: "moonshine-en", ok: false, optional: true });
     expect(lines.join("\n")).not.toContain("no Python runtime yet");
   });

@@ -39,6 +39,71 @@ export function bluetoothHandsFree(label: string, rate: number | null = null): b
   return /headset|headphone/i.test(text) && typeof rate === "number" && rate > 0 && rate <= 16000;
 }
 
+/** The slice of an `enumerateDevices()` row the Bluetooth advice reads (`groupId` ties a headset's input and output together). */
+export type DeviceListRow = {
+  kind: string;
+  deviceId: string;
+  label?: string;
+  groupId?: string;
+};
+
+const ALIAS_IDS = new Set(["default", "communications"]);
+const cleanLabel = (label: string | undefined): string =>
+  String(label || "").replace(/^(default|communications)\s*-\s*/i, "");
+
+/**
+ * When her voice plays through a Bluetooth headset and the microphone is that same headset (one `groupId`, or a label
+ * that says Bluetooth), the headset drops to its thin call profile for as long as the microphone is open. The other
+ * way round (a built-in or USB microphone with a Bluetooth output) keeps the stereo sound, so it is what to advise.
+ * Pure: it reads a device list and names a better input when one is plugged in; it never opens or switches anything.
+ */
+export function bluetoothOutputAdvice(
+  list: readonly DeviceListRow[],
+  chosen: { inputId?: string | null; outputId?: string | null } = {},
+): { advice: string; betterInput: { id: string; label: string } | null } {
+  const none = { advice: "", betterInput: null };
+  const inputs = list.filter((row) => row.kind === "audioinput");
+  const outputs = list.filter((row) => row.kind === "audiooutput");
+  const pick = (rows: readonly DeviceListRow[], id: string | null | undefined) =>
+    (id ? rows.find((row) => row.deviceId === id) : undefined) ??
+    rows.find((row) => row.deviceId === "default");
+  const input = pick(inputs, chosen.inputId);
+  const output = pick(outputs, chosen.outputId);
+  if (!input || !output) return none;
+  // The default rows carry the label of the device behind them but their own group; follow the label to the real row.
+  const real = (rows: readonly DeviceListRow[], row: DeviceListRow): DeviceListRow =>
+    ALIAS_IDS.has(row.deviceId)
+      ? (rows.find(
+          (other) =>
+            !ALIAS_IDS.has(other.deviceId) && cleanLabel(other.label) === cleanLabel(row.label),
+        ) ?? row)
+      : row;
+  const inRow = real(inputs, input);
+  const outRow = real(outputs, output);
+  const groupOf = (row: DeviceListRow) => String(row.groupId || "");
+  const bluetoothRow = (row: DeviceListRow, others: readonly DeviceListRow[]) =>
+    BLUETOOTH.test(cleanLabel(row.label)) ||
+    (groupOf(row) !== "" &&
+      others.some(
+        (other) => groupOf(other) === groupOf(row) && BLUETOOTH.test(cleanLabel(other.label)),
+      ));
+  const outputIsBluetooth = bluetoothRow(outRow, inputs);
+  const inputIsBluetooth = bluetoothRow(inRow, outputs);
+  if (!outputIsBluetooth || !inputIsBluetooth) return none;
+  const others = inputs.filter(
+    (row) =>
+      !ALIAS_IDS.has(row.deviceId) && cleanLabel(row.label) !== "" && !bluetoothRow(row, outputs),
+  );
+  // A built-in or USB microphone first, then any other input that is not the headset.
+  const named = others.find((row) => WIRED.test(cleanLabel(row.label))) ?? others[0];
+  return {
+    advice: named
+      ? `Her voice and your microphone both use ${cleanLabel(outRow.label) || "the Bluetooth headset"}, which falls to call quality while the microphone is open. Pick ${cleanLabel(named.label)} as the microphone and keep the headset for playback.`
+      : `Her voice and your microphone both use ${cleanLabel(outRow.label) || "the Bluetooth headset"}, which falls to call quality while the microphone is open. A built-in or USB microphone with the headset for playback keeps the sound clear.`,
+    betterInput: named ? { id: named.deviceId, label: cleanLabel(named.label) } : null,
+  };
+}
+
 /** The one-time warning for a Bluetooth microphone, or "" when there is nothing to say. */
 export function bluetoothNotice(label: string, rate: number | null = null): string {
   return bluetoothHandsFree(label, rate)

@@ -30,7 +30,7 @@ function wingetRun(env: Record<string, string> = {}) {
   const print: Printer = toolkit.eventPrinter((l: string) => lines.push(l), "ripgrep", undefined, {
     tty: false,
     out: { write: () => undefined },
-    now: () => (at += 6000),
+    now: () => at,
     env,
   });
   print({ line: "Found ripgrep [BurntSushi.ripgrep.MSVC] Version 16.0.0" });
@@ -47,6 +47,8 @@ function wingetRun(env: Record<string, string> = {}) {
   print({ line: "Starting package install..." });
   print({ line: "Successfully installed" });
   print.end();
+  // The clock is explicit (the printer reads it for the meter and the throttle too): the job took six seconds.
+  at = 6000;
   return { lines, summary: print.summary() };
 }
 

@@ -83,6 +83,63 @@ const RETRIES = 3;
 const gb = (bytes) => Number(((bytes || 0) / 1024 ** 3).toFixed(2));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * This PC's internet line (electron/net-line.cjs): the tier and the waits, retries and connections that go with it. A line
+ * nothing measured is an ordinary one; any trouble reading it means that too. Never throws.
+ */
+function lineOf(root, env = process.env) {
+  try {
+    return require("./net-line.cjs").lineProfile(root || env.FRIDAY_ROOT || "", { env });
+  } catch {
+    return { tier: "ok", useHubClient: true, hfXetHighPerformance: false };
+  }
+}
+
+/**
+ * The knobs of a line for one file of the own downloader (`downloadUrl` options): waits, retries and connections that fit
+ * the speed this PC really gets, so a crawl is not cut off by timeouts made for a fast line. A caller's own value wins.
+ */
+/** True for a line the engine may act on: one that was measured, or whose tier the owner pinned (the owner's word wins). */
+const lineTrusted = (line) =>
+  Boolean(line) && typeof line === "object" && (line.measured === true || line.source === "owner");
+
+function lineOptions(line, options = {}) {
+  // Only a line that was measured (this run's own downloads or the start-of-setup probe) or that the owner pinned changes the
+  // engine's waits: a line nobody measured keeps the ones made for an ordinary line.
+  if (!lineTrusted(line)) return {};
+  const out = {};
+  if (Number(line.stallMs) > 0 && options.stallMs === undefined) out.stallMs = line.stallMs;
+  if (Number(line.headersMs) > 0 && options.headersMs === undefined) out.headersMs = line.headersMs;
+  if (Number(line.retries) > 0 && options.retries === undefined) out.retries = line.retries;
+  if (Number(line.connections) > 0 && options.maxSegments === undefined)
+    out.maxSegments = line.connections;
+  if (Number(line.startConnections) > 0 && options.startConnections === undefined)
+    out.startConnections = Math.min(line.startConnections, line.connections || Infinity);
+  return out;
+}
+
+/**
+ * The run's own byte counter (electron/run-bytes.cjs) for one engine, only while a setup run has an id (FRIDAY_RUN_ID):
+ * the in-app downloads keep no file. `add(bytes)` takes bytes that crossed the network now; `sample(...)` records a finished
+ * transfer as a speed sample of the line. Never throws.
+ */
+function runCount(engine, root, env = process.env) {
+  const idle = { add() {}, sample() {} };
+  try {
+    const runId = String(env.FRIDAY_RUN_ID || "").trim();
+    const place = String(root || env.FRIDAY_ROOT || "");
+    if (!runId || !place) return idle;
+    const bytes = require("./run-bytes.cjs");
+    const options = { root: place, runId };
+    return {
+      add: (n) => bytes.add(engine, n, options),
+      sample: (fields) => bytes.sample(engine, fields, options),
+    };
+  } catch {
+    return idle;
+  }
+}
+
 function hashFile(file) {
   const hash = crypto.createHash("sha256");
   const fd = fs.openSync(file, "r");
@@ -290,6 +347,7 @@ function progressReporter(total, onEvent, label, stats = {}) {
   return {
     add(bytes) {
       done += bytes;
+      stats.onFetch?.(bytes);
       const now = Date.now();
       if (now - last < 400) return;
       last = now;
@@ -790,6 +848,7 @@ async function fetchSegment(segment, ctx) {
   const slowBps = ctx.slowBps ?? SLOW_BPS;
   let failures = 0;
   let slowMoves = 0;
+  const retries = Number(ctx.retries) > 0 ? Number(ctx.retries) : RETRIES;
   let at = board.pick();
   while (segment.got < length) {
     const from = segment.start + segment.got;
@@ -859,7 +918,7 @@ async function fetchSegment(segment, ctx) {
       failures += 1;
       const gone = GONE.test(String(err?.message || ""));
       if (gone && failures >= board.hosts.length) throw err;
-      if (failures >= RETRIES) {
+      if (failures >= retries) {
         throw new Error(describeFailure(err));
       }
       at = board.next(at);
@@ -872,6 +931,7 @@ async function fetchSegment(segment, ctx) {
 /** A body of unknown length (no usable HEAD): one plain stream, tried again from the start. */
 async function fetchUnknownLength(ctx) {
   const { url, handle, report, signal, control, extraHosts } = ctx;
+  const retries = Number(ctx.retries) > 0 ? Number(ctx.retries) : RETRIES;
   for (let failures = 1; ; failures += 1) {
     try {
       await handle.truncate(0);
@@ -882,7 +942,7 @@ async function fetchUnknownLength(ctx) {
     } catch (err) {
       if (
         endsDownload(err, signal) ||
-        failures >= RETRIES ||
+        failures >= retries ||
         GONE.test(String(err?.message || ""))
       ) {
         if (endsDownload(err, signal)) throw err;
@@ -930,6 +990,9 @@ async function downloadOnce(url, dest, options) {
   const canRange = head.ok && head.ranges && total > 0 && !forceSingle;
   const count = canRange && total > segmentThreshold ? maxSegments : 1;
   const stats = { connections: 0, host: new URL(url).hostname };
+  // The bytes that crossed the network now, for the run's own counter (never the bytes a resumed part already held).
+  const counted = runCount("model-download", options.runRoot);
+  stats.onFetch = (bytes) => counted.add(bytes);
   const report = progressReporter(total, onEvent, label, stats);
 
   // A partial file is only trusted together with the table of what each range
@@ -988,6 +1051,7 @@ async function downloadOnce(url, dest, options) {
       stallMs: options.stallMs,
       headersMs: options.headersMs,
       rampMs: options.rampMs,
+      retries: options.retries,
     };
     try {
       if (total > 0) {
@@ -1024,6 +1088,11 @@ async function downloadOnce(url, dest, options) {
     throw new Error(`incomplete download (${stat.size}/${total} bytes)`);
   }
   await fsp.rm(table, { force: true });
+  // What this call fetched NOW (a resumed part or an adopted client prefix is not network time). A caller that samples the whole
+  // set hands in a sink and reads the sum: the line's speed is bytes moved over the time they took, never the file sizes.
+  const fetched = Math.max(0, stat.size - resumedBytes);
+  if (options.fetchedSink && typeof options.fetchedSink === "object")
+    options.fetchedSink.bytes = (Number(options.fetchedSink.bytes) || 0) + fetched;
   // fetchWithFallback checks the bytes and moves the file itself (with its rename retry), so it takes the part as is.
   if (options.keepPart) return stat.size;
   // The bytes are checked while they are still a part file: a working file at `dest` is never replaced by
@@ -1035,7 +1104,8 @@ async function downloadOnce(url, dest, options) {
   // The last event of a file: `verified` is true only when its SHA-256 was checked above, and `seconds`, `bytes` and
   // `speed` (MB/s over the bytes this run fetched) are what the finished row of the download board prints.
   const seconds = Math.max(0, (Date.now() - startedAt) / 1000);
-  const fetched = Math.max(0, stat.size - resumedBytes);
+  // One file is one speed sample of the line, unless its caller samples the whole set (files side by side share the line).
+  if (!options.noSample) counted.sample({ id: path.basename(dest), bytes: fetched, seconds });
   onEvent?.({
     status: "downloaded",
     gbTotal: gb(stat.size),
@@ -1060,6 +1130,8 @@ async function downloadOnce(url, dest, options) {
  * error is reported. Returns the number of bytes written.
  */
 async function downloadUrl(url, dest, options = {}) {
+  // The waits, retries and connections of this PC's measured line, for every file whose caller did not name its own.
+  options = { ...lineOptions(lineOf(options.runRoot), options), ...options };
   // One writer per `.part`: a second download of this target waits here, and the folder is swept of week-old leftovers.
   let guard = null;
   try {
@@ -1707,10 +1779,20 @@ async function fetchFromSources(opts, deps, guard) {
       return done(false, { error: String(err?.message || err), code: err?.code || "" });
     }
   }
+  // A line measured slow or crawling (electron/net-line.cjs) is given the longer silence its tier names; an unmeasured or
+  // ordinary line keeps the waits made for it. The caller's own stall window always wins.
+  const line =
+    opts.line || (deps.fs || deps.transfer ? null : lineOf(opts.root || opts.destDir, env));
+  const slowLine = lineTrusted(line) && (line.tier === "slow" || line.tier === "crawl");
   const stallMs =
     Number(opts.stallMs) > 0
       ? Number(opts.stallMs)
-      : FALLBACK_STALL_MS[opts.class || "model"] || 20_000;
+      : Math.max(
+          FALLBACK_STALL_MS[opts.class || "model"] || 20_000,
+          slowLine ? Number(line.stallMs) || 0 : 0,
+        );
+  const tally = runCount("model-download", opts.root, env);
+  let tallied = null;
   const emit = (source, phase, got, total, speedBps = 0, etaS = null) =>
     opts.onProgress?.({
       id,
@@ -1775,7 +1857,11 @@ async function fetchFromSources(opts, deps, guard) {
 
     // A host that ignores Range gets one plain connection: parallel ranges there only fail and start over.
     const noRange = netProbe.rangeless(opts.probe, source.host);
-    let connections = noRange ? 1 : MAX_SEGMENTS;
+    let connections = noRange
+      ? 1
+      : slowLine
+        ? Math.max(1, Number(line.connections) || MAX_SEGMENTS)
+        : MAX_SEGMENTS;
     let waited = false;
     for (;;) {
       const control = new AbortController();
@@ -1855,7 +1941,19 @@ async function fetchFromSources(opts, deps, guard) {
           if (deps.transfer) return deps.transfer(ctx);
           if (accel) {
             try {
-              return await aria2Transfer(ctx, accel.bin, deps.spawn);
+              // The accelerator's bytes are counted here (the Node engine counts its own).
+              const counting = {
+                ...ctx,
+                onBytes: (got, size) => {
+                  if (tallied === null) tallied = got;
+                  else if (got > tallied) {
+                    tally.add(got - tallied);
+                    tallied = got;
+                  }
+                  ctx.onBytes(got, size);
+                },
+              };
+              return await aria2Transfer(counting, accel.bin, deps.spawn);
             } catch (err) {
               if (control.signal.aborted) throw err;
               // The accelerator is only a faster road: the Node engine takes the same source when it fails.
@@ -2777,6 +2875,58 @@ function isSafeModelId(id) {
  * @param {string} job.dir              destination root for file downloads
  * @param {object} deps                 { ollamaPull } injected from models.cjs
  */
+/**
+ * The range table that makes a `.part` of adopted bytes resumable: `<file>.part.json` with the same chunks the own downloader
+ * would plan, the first `<size of the part>` bytes marked as held. A file with no part, or a part that is not shorter than the
+ * file, gets none (the own downloader starts it clean).
+ */
+function writeAdoptedTables(dest, files, listedSize, line) {
+  for (const file of files) {
+    const target = path.join(dest, file);
+    const total = Number(listedSize(file)) || 0;
+    const held = sizeOf(`${target}.part`);
+    if (!(total > 0) || held <= 0 || held >= total) continue;
+    const count = total > SEGMENT_THRESHOLD ? Number(line?.connections) || MAX_SEGMENTS : 1;
+    const segments = planSegments(total, count).map((row) => ({
+      ...row,
+      got: Math.max(0, Math.min(row.end - row.start + 1, held - row.start)),
+    }));
+    try {
+      fs.writeFileSync(`${target}.part.json`, JSON.stringify({ total, segments }));
+    } catch {
+      /* without the table the part is started again, which is only slower */
+    }
+  }
+}
+
+/**
+ * The files of `todo` that are not whole in `dest`. A file that is there with the listed size is kept when its SHA-256 (the
+ * listing's) agrees, and removed when it does not, so it is fetched again; this is what the Hugging Face client left when it
+ * finished some files and dropped on another.
+ */
+async function filesStillMissing(dest, todo, meta, deps = {}) {
+  const rest = [];
+  for (const file of todo) {
+    const target = path.join(dest, file);
+    const row = meta && meta[file] ? meta[file] : {};
+    const have = sizeOf(target);
+    if (have <= 0) {
+      rest.push(file);
+      continue;
+    }
+    const sizeOk = !row.size || have === Number(row.size);
+    let hashOk = true;
+    if (sizeOk && row.sha256)
+      hashOk =
+        (await (deps.hashFileAsync || hashFileAsync)(target).catch(() => "")) ===
+        String(row.sha256).toLowerCase();
+    if (sizeOk && hashOk) continue;
+    fs.rmSync(target, { force: true });
+    rest.push(file);
+  }
+  return rest;
+}
+
 async function downloadModelInner(job, onEvent, signal, deps = {}) {
   const { modelId, dir } = job;
   // The id becomes a folder name under the models root: a path is refused before anything is fetched or made.
@@ -3486,23 +3636,33 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
               throw error;
             }
           }
-          // First choice: Hugging Face's official client with hf_xet (see hf-hub-download.cjs). It is
-          // used only against huggingface.co itself, and any failure falls through to the downloader below.
+          // First choice on a line that can carry it: Hugging Face's official client with hf_xet (see hf-hub-download.cjs). It
+          // is used only against huggingface.co itself, never on a slow or crawling line (electron/net-line.cjs: there
+          // FRIDAY's own downloader is the better road, it resumes and keeps its part), and any failure falls through to the
+          // downloader below, which takes over the bytes the client already moved.
           const hub = deps.hub || require("./hf-hub-download.cjs");
           const mode = hub.engineMode(process.env);
+          const line = deps.line || lineOf(root, process.env);
+          const counted = runCount("model-download", root);
           // A client that already failed in this run (no byte, or a dead route) is not waited for again:
           // each large model used to cost another minute before FRIDAY's own downloader took over.
           const hubFailedEarlier = mode === "auto" && Boolean(hub.isBroken && hub.isBroken());
+          const slowLine = mode === "auto" && line.useHubClient === false;
           if (hubFailedEarlier && todo.length) {
             onEvent?.({
               status:
                 "the Hugging Face client failed earlier in this run; using FRIDAY's own downloader",
+            });
+          } else if (slowLine && todo.length) {
+            onEvent?.({
+              status: `own downloader (${line.tier} line): it resumes and keeps its part`,
             });
           }
           if (
             todo.length &&
             mode !== "own" &&
             !hubFailedEarlier &&
+            !slowLine &&
             listing.host === (source.mirror || "https://huggingface.co")
           ) {
             const python = deps.hubPython !== undefined ? deps.hubPython : hub.findPython({ root });
@@ -3513,23 +3673,8 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
                 size: sizeOf(file),
                 sha256: listing.meta?.[file]?.sha256 || "",
               }));
-              let res = await hub.download({
-                repo: source.repo,
-                dest,
-                python,
-                files: hubFiles,
-                ...(pin ? { revision: pin.revision } : {}),
-                ...(source.mirror ? { mirror: source.mirror } : {}),
-                onProgress: onEvent,
-                signal,
-              });
-              // A client that had started (bytes moved) and then dropped is a network hiccup, not a dead
-              // route: once more, resuming from what it kept, before FRIDAY's slower own downloader.
-              if (!res.ok && res.reached > 0 && !signal?.aborted && mode !== "own") {
-                onEvent?.({
-                  status: `the Hugging Face client dropped after ${Math.round(res.reached / 1024 ** 2)} MB (${res.error}); trying it once more`,
-                });
-                res = await hub.download({
+              const attemptClient = () =>
+                hub.download({
                   repo: source.repo,
                   dest,
                   python,
@@ -3538,16 +3683,50 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
                   ...(source.mirror ? { mirror: source.mirror } : {}),
                   onProgress: onEvent,
                   signal,
+                  line,
+                  root,
                 });
+              let res = await attemptClient();
+              // A client that had started (bytes moved) and then dropped with an error of its own is a network hiccup, not
+              // a dead route: once more, resuming from what it kept. A client cut off for a quiet window made no progress
+              // for that long: asking it again would only spend the window twice, so FRIDAY's own downloader takes over now.
+              const quiet =
+                res.stalled === true ||
+                /no byte (?:for|in the first)/i.test(String(res.error || ""));
+              if (!res.ok && res.reached > 0 && !quiet && !signal?.aborted && mode !== "own") {
+                onEvent?.({
+                  status: `the Hugging Face client dropped after ${Math.round(res.reached / 1024 ** 2)} MB (${res.error}); trying it once more`,
+                });
+                res = await attemptClient();
               }
               if (signal?.aborted) throw abortError(signal);
               if (res.ok) {
                 bytes = res.bytes;
                 engine = "hub";
+                // The client's own counter recorded this set's speed sample (bytes fetched now, in its own seconds): a second
+                // one here would carry the whole size of a resumed set.
               } else {
                 if (hub.markBroken) hub.markBroken();
+                // What the client did fetch is not thrown away: the longest `.incomplete` prefix of each file becomes the
+                // `.part` the own downloader resumes from (a wrong byte is still caught by the file's SHA-256).
+                let adopted = 0;
+                if (typeof hub.takeIncomplete === "function") {
+                  // A table is written only for a file whose part the client's prefix replaced: a part of the own downloader
+                  // (ranges written at their offsets, holes between them) keeps the table that says which ranges it holds.
+                  const taken = [];
+                  for (const file of todo) {
+                    const got = hub.takeIncomplete(dest, file, sizeOf(file));
+                    adopted += got;
+                    if (got > 0) taken.push(file);
+                  }
+                  if (taken.length) writeAdoptedTables(dest, taken, sizeOf, line);
+                }
                 onEvent?.({
-                  status: `the Hugging Face client did not finish (${res.error}); using FRIDAY's own downloader`,
+                  status: `the Hugging Face client did not finish (${res.error}); using FRIDAY's own downloader${
+                    adopted > 0
+                      ? `, which carries on from the ${Math.round(adopted / 1024 ** 2)} MB the client fetched`
+                      : ""
+                  }`,
                 });
                 if (mode === "hub") throw new Error(`Hugging Face client: ${res.error}`);
               }
@@ -3558,12 +3737,17 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
             }
           }
           if (engine === "own") {
-            const progress = combinedProgress(todo.length, onEvent, todo.map(sizeOf));
+            // A file the client finished (and a file this run already has whole) is not fetched again.
+            const rest = await filesStillMissing(dest, todo, listing.meta, deps);
+            const progress = combinedProgress(rest.length, onEvent, rest.map(sizeOf));
             const ref = pin?.revision || "main";
             const fileUrl = (host, file) =>
               `${host}/${source.repo}/resolve/${ref}/${encodeRepoPath(file)}?download=true`;
+            const knobs = lineOptions(line);
+            const fetchedSink = { bytes: 0 };
+            const ownStarted = Date.now();
             const fetchAll = () =>
-              mapPool(todo, PARALLEL_FILES, async (file, index) => {
+              mapPool(rest, PARALLEL_FILES, async (file, index) => {
                 const row = listing.meta && listing.meta[file] ? listing.meta[file] : {};
                 return (deps.downloadUrl || downloadUrl)(
                   fileUrl(listing.host, file),
@@ -3580,12 +3764,28 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
                     control: job.control,
                     sha256: row.sha256 || "",
                     needBytes: row.size || 0,
+                    ...knobs,
+                    runRoot: root,
+                    // The files of one set share the line: the set is one speed sample, not each file.
+                    noSample: true,
+                    fetchedSink,
                   },
                 );
               });
             // The mirror host is on the allowlist only for this call (download-safety withOptInMirror).
             const sizes = await (source.mirror ? safety.withOptInMirror(fetchAll) : fetchAll());
-            bytes = sizes.reduce((sum, size) => sum + size, 0);
+            bytes =
+              sizes.reduce((sum, size) => sum + size, 0) +
+              todo
+                .filter((file) => !rest.includes(file))
+                .reduce((sum, file) => sum + sizeOf(file), 0);
+            // Only the bytes this run fetched, over the time they took (a resumed part is not network time).
+            if (fetchedSink.bytes > 0)
+              counted.sample({
+                id: modelId,
+                bytes: fetchedSink.bytes,
+                seconds: (Date.now() - ownStarted) / 1000,
+              });
             // What a Hugging Face client left behind when it gave up (parts, chunk cache) is of no use any more.
             const hub = deps.hub || require("./hf-hub-download.cjs");
             if (typeof hub.discardCache === "function") hub.discardCache(dest);
@@ -3804,6 +4004,11 @@ async function removeDownloaded(modelId, io = {}) {
 }
 
 module.exports = {
+  lineOf,
+  lineOptions,
+  runCount,
+  writeAdoptedTables,
+  filesStillMissing,
   pipeReader,
   fsyncFileAsync,
   removeDownloaded,

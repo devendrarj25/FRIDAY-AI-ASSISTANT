@@ -255,10 +255,11 @@ describe("step 11 and the Node.js before -> after pair", () => {
 
   it("names both versions of a queued background upgrade and what to do next, after SETUP PASS", () => {
     const body = fn("Start-RunningToolUpgrades");
-    expect(body).toContain("$($_.Installed) -> $($_.Latest)");
+    expect(body).toContain("$($_.from) -> $($_.to)");
     expect(body).toContain("Open a new terminal after it to use the new version");
-    expect(body).toMatch(/waits for it/);
-    expect(body).toContain("is out (you have $($item.Installed))");
+    expect(body).toContain("says it is still open, or what it did");
+    expect(body).toContain("is out (you have $($item.Installed)");
+    expect(body).toContain("scripts\\update-node.cmd");
     expect(ps1.indexOf("SETUP PASS")).toBeLessThan(
       ps1.indexOf("Start-RunningToolUpgrades\r\n  Write-FollowUps"),
     );

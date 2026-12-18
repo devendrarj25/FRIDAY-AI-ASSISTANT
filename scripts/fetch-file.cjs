@@ -583,6 +583,45 @@ async function pooled(url, part, onProgress, options) {
 }
 
 /**
+ * The run's own byte counter (electron/run-bytes.cjs) for one file: only while a setup run has an id (FRIDAY_RUN_ID), it
+ * adds the bytes that crossed the network now, never the bytes a kept part already had (`resumedFrom`; null = the first
+ * report of a pool part says, because a pool part is sparse). Returns the progress function to call and `finish()`, which
+ * records the file as a speed sample of the line. It never throws and never changes what `onProgress` gets.
+ */
+function runCounted(id, resumedFrom, onProgress) {
+  let count = null;
+  let began = Date.now();
+  const pass = (event) => {
+    try {
+      if (!count) {
+        began = Date.now();
+        count = require("./electron-module.cjs")
+          .load("run-bytes.cjs")
+          .forRun(
+            "fetch-file",
+            resumedFrom === null ? Number(event?.bytesDone) || 0 : resumedFrom,
+            process.env.FRIDAY_ROOT || "",
+          );
+      }
+      count.update(event?.bytesDone);
+    } catch {
+      /* a counter that fails only means a smaller number */
+    }
+    onProgress(event);
+  };
+  return {
+    progress: pass,
+    finish() {
+      try {
+        if (count) count.finish({ id, seconds: (Date.now() - began) / 1000 });
+      } catch {
+        /* see above */
+      }
+    },
+  };
+}
+
+/**
  * Download `url` to `out` (through `<out>.part`), calling `onProgress({ bytesDone, bytesTotal })`. A connection that
  * breaks leaves the `.part` file, and the next call asks only for the rest (Range); the caller still checks the whole
  * file's SHA-256 or signature. Any other failure leaves nothing behind.
@@ -594,6 +633,8 @@ async function fetchFile(url, out, onProgress = () => {}, options = {}) {
   let have = keptBytes(part);
   // A part with a range table belongs to the pool; a part without one continues as one stream (and the reverse).
   const poolPart = fs.existsSync(table);
+  const counted = runCounted(path.basename(out), poolPart ? null : have, onProgress);
+  onProgress = counted.progress;
   const usePool = options.parallel === true && !options.noRange && (have === 0 || poolPart);
   if (have === 0 || (poolPart && !usePool)) {
     fs.rmSync(part, { force: true });
@@ -623,9 +664,13 @@ async function fetchFile(url, out, onProgress = () => {}, options = {}) {
       }
     }
     // The download engine checks the bytes and moves the part into place itself.
-    if (options.keepPart) return fs.statSync(part).size;
+    if (options.keepPart) {
+      counted.finish();
+      return fs.statSync(part).size;
+    }
     fs.rmSync(out, { force: true });
     fs.renameSync(part, out);
+    counted.finish();
     return fs.statSync(out).size;
   } catch (error) {
     if (!(error && error.keepPart && keptBytes(part) > 0)) {
@@ -640,7 +685,7 @@ async function fetchFile(url, out, onProgress = () => {}, options = {}) {
  * The row printer: a redrawn coloured row on a console, a plain line every tenth in a log. Called with
  * `state = "done"` (and `{ sha: true }` when the file's SHA-256 was checked) it prints the closing row: the size,
  * the time it took, the average speed of the bytes fetched in this run and `sha256 ok`. A file under 1 MB (the pinned
- * converter script is 23 KB) prints that closing row only, once, never a progress row per tenth.
+ * converter script is 23 KB) prints that closing row only, once, never a progress row per quarter.
  */
 function makeReporter(
   label,
@@ -660,7 +705,8 @@ function makeReporter(
   let began = null;
   let firstBytes = 0;
   let lastDraw = 0;
-  let lastTenth = -1;
+  // A log (no cursor) gets a row at each 25% and one a minute while bytes arrive, never one per percent.
+  const throttle = new board.LogThrottle();
   let shownSpeed = 0;
   let lastText = "";
   return (progress, state = "running", extra = {}) => {
@@ -701,12 +747,10 @@ function makeReporter(
     }
     // A small file gets its closing row only: no 0%, 10% ... 100% lines for a few kilobytes, on a console or in a log.
     if (progress.bytesTotal > 0 && progress.bytesTotal < SMALL_BYTES) return;
-    // A log gets a row per ten percent up to 90: the closing row is the only one at 100% (no bar twice at 100%).
-    const tenth = Math.min(9, Math.floor(percent / 10));
+    // The closing row is the only one at 100% (no bar twice at 100%).
     if (tty && at - lastDraw < 200) return;
-    if (!tty && (percent >= 100 || tenth === lastTenth)) return;
+    if (!tty && (percent >= 100 || !throttle.should(percent, progress.bytesDone, at))) return;
     lastDraw = at;
-    lastTenth = tenth;
     // MB/s of 1,000,000 bytes, the unit of every size and of the closing row (a MiB divisor read 4.9% low), smoothed.
     shownSpeed = board.smoothSpeed(shownSpeed, rollingSpeed(samples, at) / 1e6);
     const speed = shownSpeed;

@@ -16,7 +16,7 @@ import json
 import os
 import re
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -776,6 +776,37 @@ _NETWORK_MARKERS = (
 
 # A small local chat model is labelled "fast" (electron/models.cjs inferRole) but can still be the brain.
 _BRAIN_CAPABLE_ROLES = ("brain", "fast")
+
+
+# The app's resource governor (electron/resource-governor.cjs) is the one authority on whether a model may load now.
+# A non-voice local Ollama generation asks it for a slot before the first request. ``lease_hook`` is set by the
+# kernel's main module: an async ``(owner, wait_s) -> (state, release)``. ``granted`` (call ``release()`` when the
+# answer is done), ``none`` (no desktop connected: go on as before) or ``refused`` (held back, Stop everything, or no
+# answer inside the cap: this candidate is skipped and the next one answers). A spoken turn never waits for it.
+LEASE_WAIT_S = 5.0
+lease_hook: Callable[[str, float], Awaitable[tuple[str, Callable[[], None]]]] | None = None
+
+
+def _no_release() -> None:
+    return None
+
+
+async def take_generation_lease(model: Model, surface: str | None) -> tuple[str, Callable[[], None]]:
+    """The governor's slot for one local Ollama generation: ``(state, release)``. Never raises, bounded by the cap."""
+    if surface == "voice" or wire_for(model.provider) != "ollama" or not is_local_model(model):
+        return "none", _no_release
+    if is_voice_fast_model(model):
+        return "none", _no_release
+    hook = lease_hook
+    if hook is None:
+        return "none", _no_release
+    try:
+        state, release = await asyncio.wait_for(hook("chat", LEASE_WAIT_S), timeout=LEASE_WAIT_S + 1.0)
+    except Exception:  # noqa: BLE001 — a hook that fails or hangs is "refused", never a stuck turn
+        return "refused", _no_release
+    if state == "granted" and callable(release):
+        return "granted", release
+    return ("none", _no_release) if state == "none" else ("refused", _no_release)
 
 
 def is_local_model(model: Model) -> bool:
@@ -2030,7 +2061,11 @@ class ModelRouter:
         tools_ran = False
 
         def turn_kw() -> dict:
-            return {"privacy_yes": privacy_yes, **({"no_tools": True} if tools_ran else {})}
+            return {
+                "privacy_yes": privacy_yes,
+                "surface": surface,
+                **({"no_tools": True} if tools_ran else {}),
+            }
 
         # Auto mode: try the best model, then the next candidate if it fails
         # before producing a single token. The UI reports which one answered.
@@ -2170,6 +2205,7 @@ class ModelRouter:
         owner_text: str | list | None = None,
         privacy_yes: dict | None = None,
         no_tools: bool = False,
+        surface: str | None = None,
     ) -> AsyncIterator[str]:
         # FINAL PRIVACY FIREWALL (mirrors electron/privacy-firewall.cjs).
         # Privacy outranks cost: SENSITIVE content never leaves without a
@@ -2256,6 +2292,13 @@ class ModelRouter:
         if grant_before is not None and _takes_keyword(handler, "wire_progress"):
             extra["wire_progress"] = wire_progress
         streamed = False
+        # A non-voice local generation takes the desktop governor's slot first (5 s cap). Refused: this candidate is
+        # skipped (the caller tries the next one); no desktop: go on as before.
+        lease_state, lease_release = await take_generation_lease(model, surface)
+        if lease_state == "refused":
+            raise RuntimeError(
+                f"{model.id}: the app's resource governor held this model's load back; trying the next model"
+            )
         try:
             async for chunk in handler(model, model_view(messages), reasoning_effort, **extra):
                 streamed = True
@@ -2268,6 +2311,8 @@ class ModelRouter:
                 if wire_progress["requests"] <= 1 and refused_before_provider_work(exc):
                     await self._restore_grant(grant_before, grant_after)
             raise
+        finally:
+            lease_release()
 
     async def _restore_grant(self, before: dict, after: dict) -> None:
         """Give back the one-shot grant spent for a request that never reached the provider.

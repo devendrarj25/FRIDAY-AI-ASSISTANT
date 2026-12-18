@@ -567,7 +567,6 @@ export const NOISE_PICKS = [
 ] as const;
 
 const DENOISE_REGISTRY_ID: Record<string, string> = {
-  rnnoise: "rnnoise",
   gtcrn: "denoise-gtcrn",
   dpdfnet2: "denoise-dpdfnet",
 };
@@ -612,12 +611,7 @@ function noiseRow(keys: NoiseKeys, facts: ManualFacts): ManualRow {
   for (const id of EARS_DENOISE_PICKS) {
     if (id === "off") continue;
     const engine = voiceEngineById.get(DENOISE_REGISTRY_ID[id] ?? id);
-    const label =
-      id === "rnnoise"
-        ? "FRIDAY Denoise Basic"
-        : id === "gtcrn"
-          ? "FRIDAY Denoise Lite (very small)"
-          : "FRIDAY Denoise";
+    const label = id === "gtcrn" ? "FRIDAY Denoise Lite (very small)" : "FRIDAY Denoise";
     if (!engine || !isUsable(engine)) {
       options.push({
         value: id,

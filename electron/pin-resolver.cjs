@@ -1468,7 +1468,77 @@ async function hashPart(file, extra) {
  * capped (the size seen at resolve time, else `maxBytes`) and a longer body or announcement aborts at once.
  * Returns `{ bytes, sha256 }`; the caller verifies and moves the file into place.
  */
-async function fetchToFile(
+async function fetchToFile(raw, dest, options) {
+  const {
+    sameUrlRetries = 2,
+    retryPauseMs = (attempt) => 1000 * 2 ** attempt,
+    sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  } = options || {};
+  // The same address is asked again (resuming from the kept partial) when the line dropped or went silent, before the
+  // caller moves on to another road: a mirror starts at byte 0, the partial of this address does not.
+  let busy = 0;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await fetchToFileOnce(raw, dest, options);
+    } catch (error) {
+      if (attempt >= sameUrlRetries || !transientFetchError(error)) throw error;
+      // A server that ANSWERED "busy" (408, 425, 429, 5xx) is asked once more after a short pause, then the caller moves on
+      // to the next road; a connection that dropped or went silent is asked again with the growing pause, resuming.
+      if (/answered (?:408|425|429|5\d\d)\b/.test(String(error?.message || error))) {
+        busy += 1;
+        if (busy > 1) throw error;
+        await sleep(Math.min(400, retryPauseMs(attempt)));
+        continue;
+      }
+      await sleep(retryPauseMs(attempt));
+    }
+  }
+}
+
+/** Whether a failed fetch is the line's doing (a drop, a silence, a busy server), so the same address is worth asking again. */
+function transientFetchError(error) {
+  if (error?.code === "SHORT_BODY") return true;
+  const text = `${error?.name || ""} ${error?.code || ""} ${error?.message || error}`;
+  if (
+    /over the limit|longer than|differs from|too many redirects|not on the allow-list|not allowed|refus/i.test(
+      text,
+    )
+  )
+    return false;
+  return /abort|timed? ?out|ECONNRESET|ETIMEDOUT|EPIPE|ECONNABORTED|ENOTFOUND|EAI_AGAIN|socket|terminated|fetch failed|answered (?:408|425|429|5\d\d)\b|premature|body|stream/i.test(
+    text,
+  );
+}
+
+/** The validator a partial was fetched under (its strong ETag, else its Last-Modified), kept beside the part. */
+function partMetaOf(part) {
+  return `${part}.json`;
+}
+function readValidator(part) {
+  try {
+    const meta = JSON.parse(nodeFs.readFileSync(partMetaOf(part), "utf8"));
+    const etag = String(meta?.etag || "");
+    if (etag && !/^W\//i.test(etag)) return etag;
+    return String(meta?.lastModified || "");
+  } catch {
+    return "";
+  }
+}
+function dropPart(part) {
+  nodeFs.rmSync(part, { force: true });
+  nodeFs.rmSync(partMetaOf(part), { force: true });
+}
+
+/** The run's own byte counter (electron/run-bytes.cjs) for this fetch: idle without a setup run id, never throws. */
+function runCounter(engine, resumedFrom = 0) {
+  try {
+    return require("./run-bytes.cjs").forRun(engine, resumedFrom);
+  } catch {
+    return { update() {}, finish() {} };
+  }
+}
+
+async function fetchToFileOnce(
   raw,
   dest,
   {
@@ -1480,6 +1550,7 @@ async function fetchToFile(
     sha512 = false,
     extraAlgo = "",
     partMaxAgeMs = 24 * 60 * 60 * 1000,
+    connections,
   },
 ) {
   const cap = expectedSize > 0 ? expectedSize : maxBytes;
@@ -1511,10 +1582,14 @@ async function fetchToFile(
           Date.now() - stat.mtimeMs < partMaxAgeMs
         )
           offset = stat.size;
-        else nodeFs.rmSync(part, { force: true });
+        else dropPart(part);
       } catch {
         offset = 0;
       }
+      // The partial continues only if the file is still the one it came from: If-Range makes the server answer 200 (the
+      // whole file again) when the validator no longer matches, instead of 206 with bytes of another file.
+      const ifRange = offset > 0 ? readValidator(part) : "";
+      const hopStarted = Date.now();
       const controller = new AbortController();
       let timer = setTimeout(() => controller.abort(), idleMs);
       const rearm = () => {
@@ -1529,6 +1604,7 @@ async function fetchToFile(
             "user-agent": "FRIDAY-PinResolver",
             accept: "*/*",
             ...(offset > 0 ? { range: `bytes=${offset}-` } : {}),
+            ...(offset > 0 && ifRange ? { "if-range": ifRange } : {}),
           },
         });
         const status = Number(res.status) || 0;
@@ -1540,7 +1616,7 @@ async function fetchToFile(
         }
         if (status === 416 && offset > 0) {
           // The server cannot serve that range (the file changed or the partial is whole): start again from zero.
-          nodeFs.rmSync(part, { force: true });
+          dropPart(part);
           freshOnly = true;
           continue;
         }
@@ -1572,10 +1648,23 @@ async function fetchToFile(
           // The server does ranges and the size is known: drop this single stream and pull the file in parallel ranges.
           await res.body?.cancel?.().catch?.(() => {});
           clearTimeout(timer);
-          if (await fetchRanges(url.href, part, poolBytes, { fetchImpl, idleMs })) {
+          if (
+            await fetchRanges(url.href, part, poolBytes, {
+              fetchImpl,
+              idleMs,
+              ...(connections > 0 ? { connections } : {}),
+            })
+          ) {
             const sums = await hashPart(part, extra);
             nodeFs.rmSync(dest, { force: true });
             nodeFs.renameSync(part, dest);
+            nodeFs.rmSync(partMetaOf(part), { force: true });
+            const pooledCount = runCounter("pin-resolver");
+            pooledCount.update(poolBytes);
+            pooledCount.finish({
+              id: nodePath.basename(dest),
+              seconds: (Date.now() - hopStarted) / 1000,
+            });
             return { bytes: poolBytes, ...sums, resumedFrom: 0 };
           }
           rangesRefused = true;
@@ -1592,8 +1681,21 @@ async function fetchToFile(
             if (hash512) hash512.update(chunk);
           }
         }
+        // What the file is (its strong ETag or Last-Modified) is kept with the partial for the next try's If-Range.
+        if (offset === 0) {
+          const etag = String(res.headers?.get?.("etag") || "");
+          const lastModified = String(res.headers?.get?.("last-modified") || "");
+          try {
+            if (etag || lastModified)
+              nodeFs.writeFileSync(partMetaOf(part), JSON.stringify({ etag, lastModified }));
+            else nodeFs.rmSync(partMetaOf(part), { force: true });
+          } catch {
+            /* without a validator the next try asks with a plain Range, as before */
+          }
+        }
         const fd = nodeFs.openSync(part, offset > 0 ? "a" : "w");
         let written = offset;
+        const count = runCounter("pin-resolver", offset);
         // Pieces are gathered into ~1 MB writes, and one write runs while the next pieces are read and hashed.
         let batch = [];
         let batched = 0;
@@ -1616,8 +1718,9 @@ async function fetchToFile(
         };
         const take = (chunk) => {
           written += chunk.byteLength;
+          count.update(written);
           if (written > cap) {
-            nodeFs.rmSync(part, { force: true });
+            dropPart(part);
             throw new Error(`the body is longer than the limit of ${cap} bytes`);
           }
           batch.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
@@ -1648,13 +1751,18 @@ async function fetchToFile(
         await inflight;
         if (expectedSize > 0 && written !== expectedSize) {
           // A short body is an interrupted one: it is kept and continued; a longer one is wrong and dropped.
-          if (written > expectedSize) nodeFs.rmSync(part, { force: true });
-          throw new Error(
+          if (written > expectedSize) dropPart(part);
+          const sized = new Error(
             `the size ${written} differs from the ${expectedSize} bytes seen at resolve time`,
           );
+          // A short body is the line's doing (the connection closed cleanly early): the same address is asked again with Range.
+          if (written < expectedSize) sized.code = "SHORT_BODY";
+          throw sized;
         }
         nodeFs.rmSync(dest, { force: true });
         nodeFs.renameSync(part, dest);
+        nodeFs.rmSync(partMetaOf(part), { force: true });
+        count.finish({ id: nodePath.basename(dest), seconds: (Date.now() - hopStarted) / 1000 });
         return {
           bytes: written,
           sha256: hash.digest("hex"),
@@ -1762,6 +1870,15 @@ async function verifyAuthenticode(file, { publisher = "", platform = process.pla
  * all is accepted only when its row is installable (a digest source it could use, silent switches), names a
  * publisher and the signature really verifies. Never throws.
  */
+/** This PC's line tier (electron/net-line.cjs), read lazily; any trouble reading it means the safe "ok" line. */
+function lineOf(o) {
+  try {
+    return require("./net-line.cjs").lineProfile(o.root, { env: o.env, now: o.now });
+  } catch {
+    return {};
+  }
+}
+
 async function download(resolved, opts = {}) {
   const o = settings(opts);
   const id = String(resolved?.id ?? "");
@@ -1846,6 +1963,8 @@ async function download(resolved, opts = {}) {
       roads.map((road) => ({ url: road, ...want, source: new URL(road).hostname }));
     let streamed = "";
     let streamed512 = "";
+    // This PC's line (electron/net-line.cjs): a slow one is given longer silences and more asks of the same address.
+    const line = o.line || lineOf(o);
     const fetchOne = async (u, d) => {
       const got = await fetchToFile(u, d, {
         fetchImpl: o.fetchImpl,
@@ -1853,12 +1972,42 @@ async function download(resolved, opts = {}) {
         expectedSize,
         maxBytes,
         extraAlgo: integrity && integrity.algo !== "sha256" ? integrity.algo : "",
+        // Never shorter than the 60 s this always had: only a slow line waits longer.
+        idleMs: Math.max(60_000, Number(line.stallMs) || 0),
+        // A slow line asks over fewer connections (each one shares the same thin pipe); a fast one keeps the pool's own 8.
+        ...(line.connections > 0
+          ? { connections: Math.min(POOL_CONNECTIONS, line.connections) }
+          : {}),
+        sameUrlRetries: Math.min(4, Math.max(2, Math.floor((Number(line.retries) || 4) / 2))),
+        ...(o.retryPauseMs !== undefined ? { retryPauseMs: o.retryPauseMs } : {}),
+        ...(o.sleep ? { sleep: o.sleep } : {}),
       });
       streamed = got.sha256;
       streamed512 = got.extraDigest || "";
       return got;
     };
-    if (integrity) {
+    // A file already at `dest` that is exactly the file this answer names (the published SHA-256, and the size seen at
+    // resolve time when there is one) is not downloaded again: it was verified when it was put there, and the same
+    // checks below (git blob, signature) still run on it. Nothing reaches the network.
+    let reused = false;
+    const wantSha = expected || (integrity && integrity.algo === "sha256" ? integrity.hex : "");
+    if (wantSha && nodeFs.existsSync(dest)) {
+      try {
+        const size = nodeFs.statSync(dest).size;
+        if (!(expectedSize > 0 && size !== expectedSize)) {
+          const have = await hashPart(dest, "");
+          if (have.sha256 === wantSha) {
+            reused = true;
+            streamed = have.sha256;
+          }
+        }
+      } catch {
+        reused = false;
+      }
+    }
+    if (reused) {
+      sha256 = streamed;
+    } else if (integrity) {
       // A SHA3-256 is 64 hex like a SHA-256: the list carries it under that length, the check below reads the SHA3 sum.
       const want =
         integrity.algo === "sha512" ? { sha512: integrity.hex } : { sha256: integrity.hex };
@@ -1905,8 +2054,10 @@ async function download(resolved, opts = {}) {
       // the file, and "none" when no check of the bytes exists at all.
       digestSource = trustOnFirstUse || resolved.gitBlob ? "first-seen" : "none";
     }
+    // The file the checks read: the staged download, or the verified file that was already at `dest`.
+    const checked = reused ? dest : stage;
     if (resolved.gitBlob) {
-      const blob = await gitBlobSha1(stage);
+      const blob = await gitBlobSha1(checked);
       if (blob !== String(resolved.gitBlob).toLowerCase()) {
         dropStage();
         return done(false, "the git blob id of the file differs from the one the source named");
@@ -1916,8 +2067,8 @@ async function download(resolved, opts = {}) {
     if (resolved.publisher) {
       const check =
         typeof o.verifySignature === "function"
-          ? await o.verifySignature(stage, { publisher: resolved.publisher })
-          : await verifyAuthenticode(stage, {
+          ? await o.verifySignature(checked, { publisher: resolved.publisher })
+          : await verifyAuthenticode(checked, {
               publisher: resolved.publisher,
               platform: o.platform,
               run: o.run,
@@ -1931,8 +2082,10 @@ async function download(resolved, opts = {}) {
       }
     }
     // Defender or the indexer often holds a just-written installer for a moment: EPERM, EBUSY and EACCES are retried.
-    require("./safe-write.cjs").renameWithRetry(stage, dest, { fsApi: o.fsApi || nodeFs });
-    return done(true, null, firstSeen);
+    if (!reused)
+      require("./safe-write.cjs").renameWithRetry(stage, dest, { fsApi: o.fsApi || nodeFs });
+    const result = done(true, null, firstSeen);
+    return reused ? { ...result, reused: true } : result;
   } catch (error) {
     try {
       dropStage();

@@ -7,10 +7,12 @@
  * by version: the plan is a function of what the probe saw, and it is computed again whenever the facts change.
  *
  *   PC class      weak (a low-class or 4-thread CPU, or under 8 GB), standard, strong (a high-class CPU or a GPU, 8 or
- *                 more threads, 16 GB), unknown (nothing could be read: plan as standard, keep heavy options off).
+ *                 more threads, 16 GB; both memory lines are nominal sizes times the `ramSlack` of
+ *                 config/setup-thresholds.json, the rule the speech plan uses, so a 15.8 GB PC is a 16 GB PC and a 7.8 GB
+ *                 laptop is an 8 GB one), unknown (nothing could be read: plan as standard, keep heavy options off).
  *   Route         headset, bluetooth-call (a headset in its 16 kHz call profile), speakers, unknown.
  *   Echo          browser (the browser's own cancellation), own (her playback is subtracted from the microphone),
- *                 pc (the PC's loopback as the reference), both, off. Own is chosen on speakers on a PC that can spare
+ *                 pc (the browser's whole-PC mode, `echoCancellation: "all"`, as the reference), both, off. Own is chosen on speakers on a PC that can spare
  *                 it and has raw-sample playback; a headset needs none.
  *   Posture       the fallback policy. With no trusted cancellation the gate while she speaks is stricter (a close,
  *                 loud voice only), the owner is told what to do, and the non-voice interrupts (Stop, the tray,
@@ -24,6 +26,7 @@
  * work here stays chosen with a note saying what is done instead. The choices are recorded with their reasons.
  * Tested on facts only; a real room, a real device list and a real CPU are not measured here.
  */
+import thresholds from "../../../../config/setup-thresholds.json";
 import tuning from "../../../../config/voice-audio-tuning.json";
 import { bluetoothHandsFree } from "../mic-faults";
 import {
@@ -57,6 +60,8 @@ export type AudioFacts = {
   trackEcho: boolean | null;
   /** The labels of every microphone that looks like a third-party suppressor (a virtual microphone). */
   thirdPartyInputs: string[];
+  /** One sentence for the owner when her voice and the microphone share one Bluetooth headset (`mic-faults.ts bluetoothOutputAdvice`); "" otherwise. */
+  bluetoothAdvice?: string;
   /**
    * Clean-up engines that were chosen and then measured too slow or failed to start on this PC this run, with the
    * reason; Auto does not choose them again until the PC is read again.
@@ -100,6 +105,8 @@ export type OwnerAudio = {
   sttSize: string;
   tuningPin: TuningPin;
   tuning: AudioTuning;
+  /** Who levels the microphone (`voice.ears.agc`); recorded in the plan line while her own voice is subtracted. */
+  agc?: "browser" | "own" | "off";
 };
 
 /** The live state the posture reads: whether her own reference is cancelling, and whether the canceller fell back. */
@@ -111,6 +118,9 @@ export type EchoLiveState = {
 /* ------------------------------------------------------------------ PC class and route */
 
 export type PcClass = "weak" | "standard" | "strong" | "unknown";
+
+/** Windows reports a little under the nominal memory (a 16 GB PC 15.8 GB, an 8 GB one 7.7 GB): the same `ramSlack` the speech plan draws every line with. */
+const nominalRamGb = (gb: number): number => gb * thresholds.ramSlack;
 
 export function classifyPc(hardware: HardwareView | null): { pcClass: PcClass; reason: string } {
   if (
@@ -127,7 +137,8 @@ export function classifyPc(hardware: HardwareView | null): { pcClass: PcClass; r
   const weak: string[] = [];
   if (cpuClass === "low") weak.push("a low-class processor");
   if (threads !== null && threads <= 4) weak.push(`${threads} processor threads`);
-  if (ramGb !== null && ramGb < 8) weak.push(`${Math.round(ramGb * 10) / 10} GB of memory`);
+  if (ramGb !== null && ramGb < nominalRamGb(8))
+    weak.push(`${Math.round(ramGb * 10) / 10} GB of memory`);
   if (weak.length)
     return {
       pcClass: "weak",
@@ -136,7 +147,7 @@ export function classifyPc(hardware: HardwareView | null): { pcClass: PcClass; r
   const strong =
     (cpuClass === "high" || gpu === true) &&
     (threads === null || threads >= 8) &&
-    (ramGb === null || ramGb >= 16);
+    (ramGb === null || ramGb >= nominalRamGb(16));
   if (strong)
     return {
       pcClass: "strong",
@@ -224,24 +235,22 @@ const auto = <T>(value: T, reason: string, note = ""): Decision<T> => ({
   note,
 });
 
-const MODEL_OF: Record<Exclude<CleanupEngine, "rnnoise">, string> = {
+const MODEL_OF: Record<CleanupEngine, string> = {
   gtcrn: "denoise-gtcrn",
   dpdfnet2: "denoise-dpdfnet",
 };
 
 export const CLEANUP_LABEL: Record<CleanupEngine, string> = {
-  rnnoise: "FRIDAY Denoise Basic",
   gtcrn: "FRIDAY Denoise Lite",
   dpdfnet2: "FRIDAY Denoise",
 };
 
-/** Is the clean-up engine usable here: its model on disk (or bundled, for RNNoise) and the desktop app. */
+/** Is the clean-up engine usable here: its model on disk and the desktop app. */
 export function cleanupAvailable(
   engine: CleanupEngine,
   facts: Pick<AudioFacts, "desktop" | "installed">,
 ): boolean | null {
   if (!facts.desktop) return false;
-  if (engine === "rnnoise") return true;
   if (!facts.installed) return null;
   return Boolean(facts.installed[MODEL_OF[engine]]);
 }
@@ -253,7 +262,7 @@ const echoAvailable = (
   if ((choice === "own" || choice === "both") && !facts.pcmPlayback)
     return "Her voice is not playing through the raw-sample player, which has the tap the subtractor needs.";
   if ((choice === "pc" || choice === "both") && !facts.desktop)
-    return "The PC's own playback reference needs the FRIDAY desktop app.";
+    return "The PC's own playback reference is the browser's whole-PC echo mode (asked on the microphone), which needs the FRIDAY desktop app.";
   return "";
 };
 
@@ -448,12 +457,10 @@ export function planNoise(
       ),
       suggest: null,
     };
-  const order: CleanupEngine[] =
-    pcClass === "strong"
-      ? ["dpdfnet2", "gtcrn", "rnnoise"]
-      : pcClass === "weak"
-        ? ["rnnoise"]
-        : ["gtcrn", "rnnoise"];
+  // A weak or standard PC gets the 0.5 MB engine (the one setup downloads for every profile); a strong one may
+  // use the larger one first, and still falls back to the small one. Nothing else is named here: an engine that
+  // is not on this PC is never "chosen", it is suggested for download.
+  const order: CleanupEngine[] = pcClass === "strong" ? ["dpdfnet2", "gtcrn"] : ["gtcrn"];
   const skipped: string[] = [];
   for (const engine of order) {
     const problem = facts.cleanupProblems?.[engine];
@@ -470,8 +477,7 @@ export function planNoise(
         suggest: null,
       };
   }
-  const want =
-    order.find((engine) => engine !== "rnnoise" && !facts.cleanupProblems?.[engine]) ?? null;
+  const want = order.find((engine) => !facts.cleanupProblems?.[engine]) ?? null;
   return {
     decision: auto(
       "browser",
@@ -503,6 +509,8 @@ export type AudioPlan = {
   plannedSize: string;
   /** Sentences for the owner that need an action (a headset, a download). */
   advice: string[];
+  /** The gain control in use (`voice.ears.agc`), or null when the caller did not say. */
+  agc?: "browser" | "own" | "off" | null;
 };
 
 export function planAudio(
@@ -591,6 +599,8 @@ export function planAudio(
     advice.push(
       "A Bluetooth headset in call mode makes the sound thin. A wired or built-in microphone keeps it clear.",
     );
+  // Her voice and the microphone on one headset, named from the device list's group ids (advice only, nothing is switched).
+  if (facts.bluetoothAdvice) advice.push(facts.bluetoothAdvice);
 
   return {
     pc: { class: pc.pcClass, reason: pc.reason },
@@ -605,6 +615,7 @@ export function planAudio(
     earSize,
     plannedSize: facts.plannedSize,
     advice,
+    agc: mine.agc ?? null,
   };
 }
 
@@ -618,7 +629,11 @@ export type FrontEnd = {
   browserNoise: boolean;
   /** Her own playback is subtracted from the microphone (`EchoLive` runs). */
   echoReference: boolean;
-  /** The PC's loopback is the reference (the streaming ear). */
+  /**
+   * The PC's own playback is the echo reference. It is the browser's whole-PC echo mode (`echoCancellation: "all"`, asked
+   * on the microphone by `voice-audio.ts`); the Doctor row says whether the live track accepted it. There is no separate
+   * loopback capture, and the streaming ear gets the flag only as a record.
+   */
   pcAudioRef: boolean;
   denoise: CleanupEngine | "off";
   eagerness: (typeof EAGERNESS_ORDER)[number];
@@ -657,10 +672,14 @@ export function frontEndOf(plan: AudioPlan): FrontEnd {
 export function planLine(plan: AudioPlan): string {
   const tag = (d: Decision<unknown>): string =>
     `${String(d.value)} (${d.source === "owner" ? "your pick" : "auto"})`;
+  // With her own voice subtracted, who levels the microphone matters: the browser's gain moves under the canceller and
+  // slows its convergence, FRIDAY's own slow leveller sits after it. Named only when it is relevant, so a line without
+  // the subtractor reads as before.
+  const own = plan.echo.value === "own" || plan.echo.value === "both";
   return [
     `PC ${plan.pc.class}`,
     `route ${plan.route.kind}`,
-    `echo ${tag(plan.echo)}`,
+    `echo ${tag(plan.echo)}${own && plan.agc ? ` with ${plan.agc} gain` : ""}`,
     `noise ${tag(plan.noise)}`,
     `turn model ${tag(plan.classifier)}`,
     `wait ${tag(plan.wait)}`,

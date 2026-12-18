@@ -82,10 +82,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0setup-windows.ps1"
 set "FRIDAY_SETUP_CODE=%ERRORLEVEL%"
 REM Ctrl+C in setup (exit 130) stops the whole build; every other setup code is judged by the recorded readiness below.
 if "%FRIDAY_SETUP_CODE%"=="130" (call :friday_quickedit_restore & popd & exit /b 130)
-REM A Node.js installed a moment ago is not on this window's PATH yet.
+REM A Node.js installed a moment ago is not on this window's PATH yet (the machine copy, or the per-user copy the recovery installs).
+REM The per-user copy is added first so that the machine copy ends up first on PATH, as in a new terminal (machine PATH before user PATH).
+if exist "%LOCALAPPDATA%\Programs\nodejs\node.exe" set "PATH=%LOCALAPPDATA%\Programs\nodejs;%PATH%"
 if exist "%ProgramFiles%\nodejs\node.exe" set "PATH=%ProgramFiles%\nodejs;%PATH%"
 if not "%FRIDAY_SETUP_CODE%"=="0" echo [FRIDAY] NOTICE setup ended with exit code %FRIDAY_SETUP_CODE%: the reasons are listed above
-where node >nul 2>nul || (echo [FRIDAY] Node.js at the engines floor of package.json is still missing after setup - close this window, open a new CMD and run this again & call :friday_quickedit_restore & popd & exit /b 1)
+where node >nul 2>nul || (echo [FRIDAY] Node.js at the engines floor of package.json is still missing after setup - close this window, open a new CMD and run scripts\setup-windows.cmd - it needs no npm - or scripts\update-node.cmd, then this file again & call :friday_quickedit_restore & popd & exit /b 1)
 REM Setup that ended ready (no required item open) leaves Doctor nothing to repair: the doctor pass says so in one line.
 
 :friday_part2_only
@@ -128,9 +130,11 @@ endlocal & exit /b %FRIDAY_BUILD_CODE%
 :friday_quickedit_restore
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0setup-windows.ps1" -QuickEdit restore >nul 2>nul & exit /b 0
 
-REM The hidden Node.js / npm update that setup starts as it ends runs winget on node.exe. It waits only for node.exe parents, never for this
-REM window, so every node.exe started here (gate, Doctor, build) would race it. This waits for it, up to 15 minutes, with no node.exe running.
+REM The Node.js / npm update window that setup starts as it ends (a visible PowerShell window: one Windows Installer upgrade of a checked
+REM installer, node and npm answer-checked afterwards) replaces node.exe. It waits only for node.exe parents, never for this window, so every
+REM node.exe started here (gate, Doctor, build) would race it. This waits for it (until it removes its lock; the window stays open after it is done), up to 15 minutes, with no node.exe running; a command that
+REM runs on node.exe (Doctor, the build phases) never waits for it, it ends with exit code 75 and says the window is still open.
 :friday_wait_upgrade
 if not exist "%TEMP%\friday-running-tools-upgrade.lock" exit /b 0
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$p = 0; try { $p = [int](Get-Content -LiteralPath (Join-Path $env:TEMP 'friday-running-tools-upgrade.lock') -Raw).Trim() } catch { }; $q = $null; if ($p -gt 0) { $q = Get-Process -Id $p -ErrorAction SilentlyContinue }; if ($q -and $q.ProcessName -match 'powershell') { Write-Host '[FRIDAY] the Node.js / npm update from the last setup is still running; waiting up to 15 min'; try { Wait-Process -Id $p -Timeout 900 -ErrorAction SilentlyContinue } catch { } }; Remove-Item -LiteralPath (Join-Path $env:TEMP 'friday-running-tools-upgrade.lock') -Force -ErrorAction SilentlyContinue" 2>nul
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$p = 0; try { $p = [int](Get-Content -LiteralPath (Join-Path $env:TEMP 'friday-running-tools-upgrade.lock') -Raw).Trim() } catch { }; $q = $null; if ($p -gt 0) { $q = Get-Process -Id $p -ErrorAction SilentlyContinue }; if ($q -and $q.ProcessName -match 'powershell') { Write-Host '[FRIDAY] the Node.js / npm update window from the last setup is still open: answer its Windows prompt; waiting up to 15 min'; $end = (Get-Date).AddSeconds(900); while ((Test-Path -LiteralPath (Join-Path $env:TEMP 'friday-running-tools-upgrade.lock')) -and (Get-Process -Id $p -ErrorAction SilentlyContinue) -and ((Get-Date) -lt $end)) { Start-Sleep -Seconds 1 } }; Remove-Item -LiteralPath (Join-Path $env:TEMP 'friday-running-tools-upgrade.lock') -Force -ErrorAction SilentlyContinue" 2>nul
 exit /b 0

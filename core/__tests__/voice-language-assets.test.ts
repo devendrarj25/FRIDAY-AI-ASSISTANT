@@ -115,18 +115,24 @@ describe("the optional planned set follows the PC", () => {
 
   it("every profile, the lite one too, plans the Roman Hinglish ear", () => {
     expect(weights.budgetFor(4, 3, 0).profile).toBe("balanced");
-    expect(optional(4, 3)).toEqual(["hinglish-ear", "denoise-dpdfnet", "speaker-wespeaker"]);
+    expect(optional(4, 3)).toEqual([
+      "hinglish-ear",
+      "denoise-gtcrn",
+      "denoise-dpdfnet",
+      "speaker-wespeaker",
+    ]);
     expect(optional(3, 2)).toContain("hinglish-ear");
     expect(optional(16, 10)).toContain("hinglish-ear");
   });
 
-  it("the Hindi Whisper backup needs the speech budget, the light Hindi voice needs 8 GB, FRIDAY Denoise and FRIDAY Speaker go on every PC, Denoise Lite stays on demand", () => {
-    // 16 GB CPU-only: the language models and the best ears of its tier. FRIDAY Denoise and FRIDAY Speaker (the two helpers
-    // the voice check reads), not Denoise Lite, and no turbo (a 16 GB CPU PC never benches it).
+  it("the Hindi Whisper backup needs the speech budget, the light Hindi voice needs 8 GB, FRIDAY Denoise Lite and FRIDAY Speaker go on every PC, FRIDAY Denoise on the balanced and quality profiles", () => {
+    // 16 GB CPU-only: the language models and the best ears of its tier. Both denoisers and FRIDAY Speaker (the helpers
+    // the listening plan and the voice check read), and no turbo (a 16 GB CPU PC never benches it).
     expect(optional(16, 10)).toEqual([
       "hinglish-ear",
       "hindi-fallback-ear",
       "hindi-light-tts",
+      "denoise-gtcrn",
       "denoise-dpdfnet",
       "speaker-wespeaker",
       // the best ears of the T16 speech plan (electron/voice-weights.cjs speechTierPlan), each carried by the speech budget
@@ -136,7 +142,7 @@ describe("the optional planned set follows the PC", () => {
       "hinglish-ear-trelis",
     ]);
     for (const total of [4, 8, 16, 32]) {
-      expect(optional(total, 5)).not.toContain("denoise-gtcrn");
+      expect(optional(total, 5)).toContain("denoise-gtcrn");
       expect(optional(total, 5)).toContain("denoise-dpdfnet");
       expect(optional(total, 5)).toContain("speaker-wespeaker");
     }
@@ -144,6 +150,7 @@ describe("the optional planned set follows the PC", () => {
     expect(optional(6, 4)).toEqual([
       "hinglish-ear",
       "hindi-fallback-ear",
+      "denoise-gtcrn",
       "denoise-dpdfnet",
       "speaker-wespeaker",
     ]);
@@ -228,6 +235,7 @@ describe("the voice plan carries them as optional items with a fallback", () => 
     const lite = weights.voiceInstallPlan(temp(), pc(4, 3), plenty);
     expect(lite.optionalItems.map((item: { id: string }) => item.id)).toEqual([
       "hinglish-ear",
+      "denoise-gtcrn",
       "denoise-dpdfnet",
       "speaker-wespeaker",
     ]);
@@ -276,10 +284,15 @@ describe("the voice plan carries them as optional items with a fallback", () => 
   });
 
   it("names what stays in use for the denoisers and the speaker model, and claims nothing live they do not do", () => {
-    expect(weights.planFallback("denoise-dpdfnet")).toMatch(/energy gate/);
-    expect(weights.planFallback("denoise-gtcrn")).toMatch(/FRIDAY Denoise/);
+    // Neither is claimed as live: the fallback names what stays in use until the file is installed.
+    expect(weights.planFallback("denoise-dpdfnet")).toMatch(
+      /Denoise Lite, else the browser's own noise filter/,
+    );
+    expect(weights.planFallback("denoise-gtcrn")).toMatch(
+      /FRIDAY Denoise when it is installed, else the browser's own noise filter/,
+    );
     expect(weights.planFallback("speaker-wespeaker")).toMatch(/no speaker check/);
-    for (const id of ["denoise-dpdfnet", "speaker-wespeaker"])
+    for (const id of ["denoise-gtcrn", "denoise-dpdfnet", "speaker-wespeaker"])
       expect(weights.isPlanOptional(id)).toBe(true);
   });
 });

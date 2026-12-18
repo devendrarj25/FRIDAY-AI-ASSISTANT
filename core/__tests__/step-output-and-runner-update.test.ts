@@ -111,13 +111,16 @@ describe("step 3 prints one in-place bar per tool", () => {
     expect(lines.join("\n")).toContain("checking the SHA-256");
   });
 
-  it("treats the live host's console as a terminal, so its piped child redraws one row", () => {
+  it("a piped child under the live host reports records and never draws a cursor row itself", () => {
     const source = fs.readFileSync(path.join(ROOT, "scripts/prefetch-toolkit.cjs"), "utf8");
-    expect(source).toMatch(
-      /tty:\s*!deps\.log &&\s*\(Boolean\(process\.stdout\.isTTY\) \|\| String\(env\.FRIDAY_LIVE_TTY \|\| ""\) === "1"\)/,
-    );
+    // The mode comes from the one shared decision: a console draws, a pipe under the host reports, anything else logs.
+    expect(source).toContain("progressMode({ stream: process.stdout, env })");
+    expect(source).toMatch(/tty: mode === "tty",\s*protocol: mode === "protocol"/);
+    expect(source).not.toMatch(/FRIDAY_LIVE_TTY \|\| ""\) === "1"\)/);
     const host = fs.readFileSync(path.join(ROOT, "scripts/live-console.cjs"), "utf8");
     expect(host).toContain('FRIDAY_LIVE_TTY: logMode ? "" : "1"');
+    // The host never closes an open row on a timer: that turned every percent of a slow download into a line.
+    expect(host).not.toMatch(/live\.resume\(openRow\);\s*openRow = false;\s*\}\s*\}, 1200\)/);
   });
 });
 

@@ -101,7 +101,8 @@ const voiceWeights = electronModule.load("voice-weights.cjs");
 const voicePins = electronModule.load("voice-pins.cjs");
 const stageToolchain = require("./stage-toolchain.cjs");
 const downloadHosts = require("../config/download-hosts.json");
-const { DownloadBoard } = require("./download-board.cjs");
+const downloadBoard = require("./download-board.cjs");
+const { DownloadBoard } = downloadBoard;
 const localLibrary = electronModule.load("local-library.cjs");
 const updatePolicy = require("./update-policy.cjs");
 const llamaRuntime = electronModule.load("llama-runtime.cjs");
@@ -139,6 +140,67 @@ for (const id of Object.keys(APPROX_BYTES)) {
   } catch {
     /* no manifest row: the estimate stays */
   }
+}
+
+/**
+ * The board of one phase. Under the live host (scripts/live-console.cjs, which owns the console and gives this process a
+ * pipe) a child draws no cursor frames: this one writes FRIDAYPROG / FRIDAYDONE records, one at most a second for each row
+ * (scripts/download-board.cjs `createProgressEmitter`), and the host draws the row or the board. On a console of its own it is
+ * the DownloadBoard (redrawn in place), and in a log file or CI the same board in its line mode. `options.protocol` and
+ * `options.stream` are injectable for a test. Same calls either way: start, update, finish, say, stop, ensure and `rows`.
+ */
+function openProgressBoard(options = {}) {
+  const env = options.env || process.env;
+  const stream = options.stream || process.stdout;
+  const mode =
+    options.protocol === true
+      ? "protocol"
+      : options.protocol === false
+        ? "tty"
+        : downloadBoard.progressMode({ stream, env });
+  const log = options.log;
+  if (mode !== "protocol") return new DownloadBoard({ ...(log ? { log } : {}) });
+  const emitter = downloadBoard.createProgressEmitter({
+    stream,
+    ...(options.now ? { now: options.now } : {}),
+  });
+  const say = log || ((line) => stream.write(`${line}\n`));
+  const rows = new Map();
+  const open = (id, approxBytes = 0) => {
+    if (!rows.has(id)) rows.set(id, { id, approxBytes, finished: false });
+    return rows.get(id);
+  };
+  return {
+    protocol: true,
+    rows,
+    start(planned = []) {
+      for (const item of planned) open(item.id, item.approxBytes || 0);
+    },
+    ensure(id, approxBytes = 0) {
+      open(id, approxBytes);
+    },
+    update(id, event = {}) {
+      const row = open(id);
+      if (row.finished) return;
+      emitter.progress(id, {
+        ...event,
+        bytesTotal:
+          Number(event.bytesTotal ?? event.total) > 0
+            ? Number(event.bytesTotal ?? event.total)
+            : row.approxBytes,
+      });
+    },
+    finish(id, fields = {}) {
+      const row = open(id);
+      row.finished = true;
+      emitter.done(id, { ...fields, ok: fields.ok !== false });
+    },
+    say(line) {
+      say(line);
+    },
+    allSettled: () => [...rows.values()].every((row) => row.finished),
+    stop() {},
+  };
 }
 
 /** The marker line `--plan --json` prints, so a console banner or a warning above it cannot be mistaken for the data. */
@@ -216,7 +278,44 @@ const DEFAULT_PHASES = [...PHASES];
  * `candidates` fetches the evaluation weights only for the owner's override (FRIDAY_SETUP_CANDIDATES=1), after the voice models. A full run
  * from the CLI includes it; `--phase candidates` names it.
  */
-const OPTIONAL_PHASES = ["candidates"];
+const OPTIONAL_PHASES = ["candidates", "deferred-pulls"];
+
+/**
+ * The chat models that waited for the end of the run (a slow line, a second, larger model). Setup runs the model steps as
+ * separate processes, with the voice and the other downloads after them, so the tags are handed over in a file keyed by the
+ * run id (`runtime/deferred-pulls.json`), and the last model step of setup (`--phase deferred-pulls`) pulls them.
+ */
+function deferredPullsFile(root) {
+  return path.join(root, "runtime", "deferred-pulls.json");
+}
+function writeDeferredPulls(root, runId, tags) {
+  try {
+    const file = deferredPullsFile(root);
+    if (!tags.length) {
+      fs.rmSync(file, { force: true });
+      return;
+    }
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ runId, at: new Date().toISOString(), tags }, null, 2) + "\n",
+    );
+  } catch {
+    /* the model is then pulled later from Models, or by the Doctor */
+  }
+}
+function readDeferredPulls(root, runId) {
+  try {
+    const record = JSON.parse(fs.readFileSync(deferredPullsFile(root), "utf8"));
+    // A record of another run is not this run's promise (an empty run id is the owner calling the step by hand).
+    if (runId && String(record.runId || "") !== runId) return [];
+    return (Array.isArray(record.tags) ? record.tags : []).filter(
+      (one) => one && typeof one.tag === "string" && one.tag,
+    );
+  } catch {
+    return [];
+  }
+}
 
 /**
  * `--phase a,b` (or the voice shortcut `--voice`) as a Set, in no particular order; `null` means every phase. An unknown
@@ -1593,11 +1692,13 @@ async function ollamaUp(fetchImpl) {
 }
 
 /**
- * One short real answer from the light model, so "pulled" also means "loads and answers". A slow first load
- * on a CPU-only PC gets a generous time; a timeout or a refusal is reported, never thrown.
+ * One short real answer from a chat model, so "pulled" also means "loads and answers". The request carries the window the
+ * app will use (`numCtx`, the plan's: Ollama loads the model again when a window differs, so a test with the default window
+ * would load it twice) and `think: false`; `keepAlive` says how long it stays loaded. A slow first load on a CPU-only PC gets
+ * a generous time; a timeout or a refusal is reported, never thrown.
  */
-const ANSWER_TIMEOUT_MS = 90000;
-async function ollamaAnswers(tag, fetchImpl, timeoutMs = 240000) {
+async function ollamaAnswers(tag, fetchImpl, timeoutMs = 240000, options = {}) {
+  const numCtx = Number(options.numCtx) > 0 ? Math.round(Number(options.numCtx)) : 0;
   try {
     const res = await fetchImpl(`${OLLAMA_API}/api/generate`, {
       method: "POST",
@@ -1609,8 +1710,8 @@ async function ollamaAnswers(tag, fetchImpl, timeoutMs = 240000) {
         // Qwen3 is a thinking model: left to think, a short reply budget is spent on the thinking and the
         // answer comes back empty. The check wants an answer, so thinking is off for it.
         think: false,
-        options: { num_predict: 32, temperature: 0 },
-        keep_alive: "30s",
+        options: { num_predict: 32, temperature: 0, ...(numCtx ? { num_ctx: numCtx } : {}) },
+        keep_alive: options.keepAlive || "30s",
       }),
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -1629,6 +1730,81 @@ async function ollamaAnswers(tag, fetchImpl, timeoutMs = 240000) {
       timedOut: err?.name === "TimeoutError" || err?.name === "AbortError",
     };
   }
+}
+
+/** The tag as Ollama names it with and without the default `:latest`, so `qwen3.5:2b` and `QWEN3.5:2b:latest` compare equal. */
+const sameOllamaTag = (a, b) =>
+  String(a || "")
+    .toLowerCase()
+    .replace(/:latest$/, "") ===
+  String(b || "")
+    .toLowerCase()
+    .replace(/:latest$/, "");
+
+/** The models Ollama holds in memory right now (`/api/ps`); an empty list when it cannot be read. */
+async function ollamaResident(fetchImpl) {
+  try {
+    const res = await fetchImpl(`${OLLAMA_API}/api/ps`, { signal: AbortSignal.timeout(3000) });
+    if (!res.ok) return [];
+    const body = await res.json();
+    return (body.models || []).map((row) => String(row.name || row.model || "")).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Unload every resident model that is not in `keep` (`keep_alive: 0`, Ollama's documented way: memory only, nothing on disk is
+ * touched) and wait until Ollama no longer lists them, up to `waitMs`. On a 6 GB card a second model otherwise queues behind
+ * the first until it is evicted, and a test prompt "did not answer within 90 s" for a model that was only waiting its turn.
+ * Returns the tags it asked to leave. Never throws.
+ */
+async function unloadResident(keep, fetchImpl, { wait, waitMs = 30_000, stepMs = 500 } = {}) {
+  const keepList = [...(keep || [])];
+  const pause = wait || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const others = (list) => list.filter((name) => !keepList.some((tag) => sameOllamaTag(tag, name)));
+  const asked = others(await ollamaResident(fetchImpl));
+  for (const name of asked) {
+    try {
+      await fetchImpl(`${OLLAMA_API}/api/generate`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: name, prompt: "", keep_alive: 0, stream: false }),
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch {
+      /* the wait below says whether it left */
+    }
+  }
+  let waited = 0;
+  while (asked.length && waited < waitMs) {
+    const left = others(await ollamaResident(fetchImpl)).filter((name) =>
+      asked.some((tag) => sameOllamaTag(tag, name)),
+    );
+    if (!left.length) break;
+    await pause(stepMs);
+    waited += stepMs;
+  }
+  return asked;
+}
+
+/**
+ * The window a test prompt of `tag` must carry so the app does not load the model again: the plan's (`numCtx` of the chat
+ * model, the small window of the fast twin). 0 when the plan names none (the request then leaves the window to Ollama).
+ */
+function testWindowOf(chat, tag) {
+  const whole = (value) => (Number.isInteger(value) && value > 0 ? value : 0);
+  if (!chat || !tag) return 0;
+  if (
+    chat.fastModel?.tag &&
+    sameOllamaTag(chat.fastModel.tag, tag) &&
+    !sameOllamaTag(chat.bestModel?.tag, tag)
+  )
+    return whole(chat.fastModel.numCtx) || whole(chat.voice?.ctx);
+  const own = [chat.bestModel, chat.fastModel].find(
+    (model) => model?.tag && sameOllamaTag(model.tag, tag),
+  );
+  return whole(own?.numCtx) || whole(chat.numCtx);
 }
 
 /**
@@ -1679,7 +1855,8 @@ function readChatSpeed(root, fingerprint) {
  * one short answer. Read after the pull: under the floor of its placement the plan moves one step down (the model is
  * never removed). Null when it cannot be read.
  */
-async function ollamaSpeed(tag, fetchImpl, timeoutMs = 120000) {
+async function ollamaSpeed(tag, fetchImpl, timeoutMs = 120000, options = {}) {
+  const numCtx = Number(options.numCtx) > 0 ? Math.round(Number(options.numCtx)) : 0;
   try {
     const res = await fetchImpl(`${OLLAMA_API}/api/generate`, {
       method: "POST",
@@ -1689,8 +1866,8 @@ async function ollamaSpeed(tag, fetchImpl, timeoutMs = 120000) {
         prompt: "Count from one to twenty in words.",
         stream: false,
         think: false,
-        options: { num_predict: 48, temperature: 0 },
-        keep_alive: "30s",
+        options: { num_predict: 48, temperature: 0, ...(numCtx ? { num_ctx: numCtx } : {}) },
+        keep_alive: options.keepAlive || "30s",
       }),
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -1816,8 +1993,38 @@ function slowPullWatch({
 }
 
 /** Stream POST /api/pull and report size, speed and time left; resolves ok when the daemon says success. */
+/**
+ * The network bytes of one pull, for the run counter (electron/run-bytes.cjs): a layer's `completed` already includes what an
+ * earlier ask left in Ollama's `-partial` blob, so only the growth after the first row of each digest is counted. Idle outside a
+ * setup run (no FRIDAY_RUN_ID) and when the run record is not reachable.
+ */
+function pullByteCounter({ env = process.env, add = null } = {}) {
+  const seen = new Map();
+  let sink = add;
+  if (!sink) {
+    if (!String(env.FRIDAY_RUN_ID || "").trim() || !String(env.FRIDAY_ROOT || "").trim())
+      return () => {};
+    try {
+      const counted = electronModule.load("run-bytes.cjs");
+      sink = (bytes) =>
+        counted.add("ollama-pull", bytes, { root: env.FRIDAY_ROOT, runId: env.FRIDAY_RUN_ID });
+    } catch {
+      return () => {};
+    }
+  }
+  return (row) => {
+    const digest = String(row?.digest || "");
+    const done = Number(row?.completed);
+    if (!digest || !(done >= 0)) return;
+    const last = seen.get(digest);
+    seen.set(digest, done);
+    if (last !== undefined && done > last) sink(done - last);
+  };
+}
+
 async function ollamaPull(tag, { fetchImpl = fetch, onEvent, idleMs = PULL_IDLE_MS } = {}) {
   const meter = pullMeter();
+  const countBytes = pullByteCounter();
   const guard = new AbortController();
   let timer = null;
   let idled = false;
@@ -1866,7 +2073,10 @@ async function ollamaPull(tag, { fetchImpl = fetch, onEvent, idleMs = PULL_IDLE_
         if (row.error) return { ok: false, error: String(row.error) };
         if (row.status === "success") ok = true;
         quietWork = /verifying|writing manifest/i.test(String(row.status || ""));
-        if (row.total > 0 && row.completed >= 0) onEvent?.(meter(row));
+        if (row.total > 0 && row.completed >= 0) {
+          countBytes(row);
+          onEvent?.(meter(row));
+        }
       }
       rearm(); // again, now that the status of this chunk says how long a silence may be
     }
@@ -2594,6 +2804,60 @@ async function fetchChatGguf(
 }
 
 /**
+ * How long a pull may be silent before it is given up, by this PC's line (the tier's own silence window, doubled: a registry
+ * answers in bursts, and Ollama keeps what it has, so the next ask resumes). The owner's FRIDAY_OLLAMA_PULL_IDLE_S wins.
+ */
+function pullIdleMs(line, env = process.env) {
+  if (Number(env.FRIDAY_OLLAMA_PULL_IDLE_S) > 0) return PULL_IDLE_MS;
+  return Math.max(PULL_IDLE_MS, (Number(line?.stallMs) || 0) * 2);
+}
+
+/** Does a failed pull look like a dropped line (worth asking the same registry again) rather than a refusal? */
+function pullIsTransient(error) {
+  const text = String(error || "");
+  if (
+    /newer version of ollama|manifest .*(?:unknown|not found)|file does not exist|not found|invalid|unauthorized|forbidden|digest mismatch|no space|disk full/i.test(
+      text,
+    )
+  )
+    return false;
+  return (
+    looksTransient(text) ||
+    /no progress|fetch failed|terminated|aborted|ended without success|unexpected eof|\bEOF\b|connection|\bHTTP 5\d\d\b/i.test(
+      text,
+    )
+  );
+}
+
+/**
+ * One registry (or mirror) asked again before another road is tried: Ollama resumes a partly pulled layer from its own
+ * `-partial` blob, so a second and third ask of the SAME source costs nothing already fetched, while a GGUF or a mirror starts
+ * from byte 0. Three asks with 15 s and 45 s between them. Returns the last result; never throws.
+ */
+async function pullSameSource(
+  pull,
+  ref,
+  { fetchImpl, onEvent, idleMs, log, tag, label, wait, attempts = 3, pauses = [15_000, 45_000] },
+) {
+  let res = { ok: false, error: "not asked" };
+  for (let n = 1; n <= attempts; n += 1) {
+    try {
+      res = await pull(ref, { fetchImpl, onEvent, ...(idleMs ? { idleMs } : {}) });
+    } catch (err) {
+      res = { ok: false, error: String((err && err.message) || err) };
+    }
+    if (res && res.ok) return res;
+    if (n >= attempts || !pullIsTransient(res?.error)) break;
+    const ms = pauses[Math.min(n, pauses.length) - 1];
+    log(
+      `[FRIDAY] NOTE     ${tag}: ${label} stopped (${String(res?.error || "failed").slice(0, 100)}); Ollama keeps the layers it has, so the same source is asked again in ${Math.round(ms / 1000)} s (try ${n + 1} of ${attempts})`,
+    );
+    await wait(ms);
+  }
+  return res;
+}
+
+/**
  * Pull one chat model down the chain: the Ollama tag first, then the ordered `sources` of its pin (hf.co, modelscope, the
  * direct GGUF with its SHA-256). A source that fails is said once, with the next one named. Resolves
  * `{ ok, bytes?, source?, error?, tried }`; never throws.
@@ -2605,6 +2869,13 @@ async function pullChatModel(
   const pull = deps.pull || ollamaPull;
   const order = chatSourceOrder(model.pin, probe);
   const tried = [];
+  const idleMs = pullIdleMs(deps.line || fetchLine(root, deps.env || process.env), deps.env);
+  // A caller that hands in its own pull (a test) does not wait the real pauses.
+  const wait =
+    deps.wait ||
+    (deps.pull ? async () => {} : (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const again = (ref, label) =>
+    pullSameSource(pull, ref, { fetchImpl, onEvent, idleMs, log, tag: model.tag, label, wait });
   for (let at = 0; at < order.length; at += 1) {
     const source = order[at];
     let res;
@@ -2612,9 +2883,9 @@ async function pullChatModel(
       if (source.kind === "gguf") {
         res = await fetchChatGguf(model, { root, fetchImpl, deps, probe, onPayload, log });
       } else if (source.kind === "ollama-registry") {
-        res = await pull(model.tag, { fetchImpl, onEvent });
+        res = await again(model.tag, "the Ollama registry");
       } else {
-        res = await pull(source.ref, { fetchImpl, onEvent });
+        res = await again(source.ref, source.kind);
         if (res.ok) {
           // A mirror's file is checked against the pinned digest BEFORE it gets the official tag; a different one is deleted.
           const checked = checkPulledDigest(
@@ -2648,6 +2919,14 @@ async function pullChatModel(
     const why = String((res && res.error) || "failed");
     // The first road's own words come first (the failure report names the tag and what it said), then the others.
     tried.push(tried.length ? `${source.kind}: ${why}` : why);
+    // "Needs a newer Ollama" is the answer of the engine, not of a source: the mirrors and the GGUF (hours on a slow line) would
+    // end the same way. The chain stops so the caller can update Ollama once and ask again.
+    if (
+      /newer version of ollama/i.test(why) &&
+      typeof deps.updateOllamaNow === "function" &&
+      !deps.updatedForPull
+    )
+      break;
     const next = order[at + 1];
     if (next)
       log(
@@ -2658,6 +2937,39 @@ async function pullChatModel(
 }
 
 /**
+ * The lowest Ollama version the planned chat models need, from `rules.ollamaMinVersion` of config/chat-tiers.json: a `default`
+ * and a `byFamily` map (the part of a tag before the colon, `qwen3.5`). Empty when the table names none (the model pages publish
+ * no minimum; a registry that refuses a pull with "requires a newer version of Ollama" is the other trigger). The highest
+ * floor of the pulled families wins. Pure apart from reading the table; `rules` stands in for it in a test.
+ */
+function ollamaFloorOf(chat, rules = null) {
+  let table = rules;
+  if (!table) {
+    try {
+      table = electronModule.load("resource-paths.cjs").readConfigJson("chat-tiers.json", null)
+        ?.value?.rules?.ollamaMinVersion;
+    } catch {
+      table = null;
+    }
+  }
+  if (!table || typeof table !== "object") return "";
+  const tags = new Set(
+    [chat?.tag, chat?.use, chat?.fastModel?.tag, chat?.bestModel?.tag].filter(
+      (tag) => typeof tag === "string" && tag,
+    ),
+  );
+  const floors = [table.default];
+  for (const tag of tags) floors.push(table.byFamily?.[String(tag).split(":")[0]]);
+  let best = "";
+  for (const floor of floors) {
+    const version = String(floor || "").replace(/^v/, "");
+    if (/^\d+(?:\.\d+)*$/.test(version) && (!best || localLibrary.newerTag(version, best)))
+      best = version;
+  }
+  return best;
+}
+
+/**
  * Install Ollama from the pinned, already verified installer, start it, and pull
  * the lite models. Every step is injectable and none throws.
  */
@@ -2665,6 +2977,9 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
   const fetchImpl = deps.fetch || fetch;
   const exists = deps.exists || fs.existsSync;
   const rows = [];
+  // This PC's internet line decides how long a pull may be silent, how long a model may take to answer its first prompt, and
+  // whether a second, larger model waits for the end of the run (electron/net-line.cjs).
+  const line = deps.line || fetchLine(root, deps.env || process.env);
   // A row of the phase's board for this tag: the pull draws on it. Without one (or without a board) lines are printed.
   const onBoard = (tag) => Boolean(deps.board?.rows?.has?.(tag));
   let have = await ollamaUp(fetchImpl);
@@ -2740,7 +3055,12 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
       }
     }
   }
-  const models = chat ? chatTargets(chat, log, rows) : deps.models || OLLAMA_MODELS;
+  // The end-of-run pass (`pullOnly`) pulls just the models that waited; it prints none of the plan's settings again.
+  const models = deps.pullOnly
+    ? chatPullPlan(chat).filter((model) => deps.pullOnly.has(model.tag))
+    : chat
+      ? chatTargets(chat, log, rows)
+      : deps.models || OLLAMA_MODELS;
   const ramGb = deps.ramGb ?? deps.totalGb ?? os.totalmem() / 1024 ** 3;
   const skip = new Set(
     String(deps.skipOptional ?? process.env.FRIDAY_PREFETCH_CHAT_SMART ?? "").trim() === "0"
@@ -2829,6 +3149,40 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
         `[FRIDAY] INFO     ${model.tag} could not be registered from the file (${registered.error}); trying Ollama's registry`,
       );
     }
+    // A slow or crawling line does not hold the run for a second, larger model: the first model (the small one) is what the
+    // chat needs to start, and the others wait for the end of the run, after the voice and the other steps, in the pass that
+    // `prefetch` makes for them. The owner can pull it earlier from Models.
+    const modelBytes = (Number(model.sizeGb) || 0) * 1024 ** 3;
+    if (
+      deps.deferOptional !== false &&
+      !deps.pullOnly &&
+      models.indexOf(model) > 0 &&
+      (line.tier === "slow" || line.tier === "crawl") &&
+      Number.isFinite(line.deferOptional) &&
+      modelBytes > line.deferOptional
+    ) {
+      const rate = line.bps > 0 ? ` at about ${(line.bps / 1e6).toFixed(2)} MB/s` : "";
+      const why = `${sizeLabel(modelBytes)} on a ${line.tier} line${rate}: it waits for the end of the run`;
+      log(
+        `[FRIDAY] INFO     ${model.tag} (${model.role}) is pulled after the other steps: ${why}. Finish it any time: ollama pull ${model.tag}`,
+      );
+      if (onBoard(model.tag))
+        finishRow(deps.board, model.tag, {
+          ok: true,
+          skipped: true,
+          note: "waits for the end of the run",
+        });
+      if (Array.isArray(deps.deferred)) deps.deferred.push({ tag: model.tag, role: model.role });
+      rows.push({
+        id: model.tag,
+        ok: true,
+        downloaded: false,
+        deferred: true,
+        reason: why,
+        repair: `ollama pull ${model.tag}`,
+      });
+      continue;
+    }
     // The drive Ollama writes to must hold the model before a byte is asked for: a full C: otherwise fails late, on
     // every road in turn, and each road refills the disk.
     const freeGb = deps.ollamaFreeGb ? deps.ollamaFreeGb() : null;
@@ -2840,7 +3194,7 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
         id: model.tag,
         ok: false,
         error: why,
-        ...(model.optional ? { optional: true } : {}),
+        ...(model.optional || deps.optionalTags?.has(model.tag) ? { optional: true } : {}),
       });
       continue;
     }
@@ -2881,6 +3235,41 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
       result = { ok: false, error: String((err && err.message) || err) };
     }
     progress.end();
+    // The registry refuses a model that needs a newer Ollama than this one: the one case where a working Ollama is updated
+    // for a pull. Once per run, then the pull is asked again.
+    if (
+      !result.ok &&
+      /newer version of ollama/i.test(String(result.error || "")) &&
+      typeof deps.updateOllamaNow === "function" &&
+      !deps.updatedForPull
+    ) {
+      deps.updatedForPull = true;
+      log(
+        `[FRIDAY] INFO     ${model.tag} needs a newer Ollama than the one installed (the registry said so); updating Ollama once, then asking again`,
+      );
+      let updated = { ok: false };
+      try {
+        updated = (await deps.updateOllamaNow()) || { ok: false };
+      } catch {
+        updated = { ok: false };
+      }
+      if (updated.ok) {
+        try {
+          result = await pullChatModel(model, {
+            root,
+            fetchImpl,
+            deps,
+            log,
+            onEvent: (event) => progress(event),
+            onPayload: (payload) =>
+              boarded ? deps.board.update(model.tag, payload) : progress(paintEvent(payload)),
+          });
+        } catch (err) {
+          result = { ok: false, error: String((err && err.message) || err) };
+        }
+        if (result.ok && !pulledBytes) pulledBytes = Number(result.bytes) || 0;
+      }
+    }
     if (result.ok) {
       const seconds = Math.max(1, (Date.now() - pullStart) / 1000);
       if (boarded)
@@ -2897,7 +3286,13 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
           `[FRIDAY] ok       ${model.tag} pulled: ${sizeLabel(pulledBytes)} in ${elapsedText(seconds)}, ${(pulledBytes / 1e6 / seconds).toFixed(1)} MB/s average, every layer verified by Ollama${thinkingOff(chat) ? ", thinking off" : ""}`,
         );
     } else if (boarded) {
-      deps.board.finish(model.tag, { ok: false, note: String(result.error || "").slice(0, 80) });
+      // An optional model (the second one of the pair) that did not arrive is a notice, never a FAILED row.
+      deps.board.finish(
+        model.tag,
+        model.optional || deps.optionalTags?.has(model.tag)
+          ? { ok: true, skipped: true, note: String(result.error || "").slice(0, 80) }
+          : { ok: false, note: String(result.error || "").slice(0, 80) },
+      );
     }
     if (result.ok)
       rows.push({
@@ -2917,7 +3312,7 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
         id: model.tag,
         ok: false,
         error: result.error,
-        ...(model.optional ? { optional: true } : {}),
+        ...(model.optional || deps.optionalTags?.has(model.tag) ? { optional: true } : {}),
       });
     }
   }
@@ -2934,11 +3329,49 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
     askFor(chat.bestModel?.tag, "best");
   } else askFor(answerTag, "");
   const say = typeof deps.later === "function" ? deps.later : log;
+  // The tests run one after the other, the small model first and the best last, and each one starts from an empty memory:
+  // another resident model (the owner's own, the one a previous test left) is unloaded first, because on a 6 GB card a second
+  // model queues behind the first until it is evicted and a test then "did not answer" for a model that only waited its
+  // turn. The prompt carries the window the app will use, so the app does not load the model a second time; the time it may
+  // take follows this PC's line profile and is never under four minutes for a first load; a timeout is asked once more.
+  const answerLimit = Math.max(240_000, Number(line.answerTimeoutMs) || 0);
+  const waitFor = deps.wait || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const unloadOthers = async (keep) => {
+    if (deps.skipUnload) return [];
+    const gone = await unloadResident(keep, fetchImpl, {
+      wait: waitFor,
+      // A caller that hands in its own fetch (a test) does not wait for a real Ollama to let go of a model.
+      waitMs: deps.unloadWaitMs ?? (deps.fetch ? 0 : 30_000),
+    });
+    if (gone.length)
+      log(
+        `[FRIDAY] INFO     ${gone.join(", ")} was in memory and was unloaded (memory only; the files stay)${keep.length ? ` so ${keep.join(", ")} can load` : ""}`,
+      );
+    return gone;
+  };
+  let tested = false;
   for (const { tag, role } of asked) {
     const light = rows.find((row) => row.id === tag && row.ok && !row.skipped && !row.deferred);
     if (!light || deps.skipAnswerCheck) continue;
+    if (deps.pullOnly && !deps.pullOnly.has(tag)) continue;
+    tested = true;
     const name = role ? `${light.id} (${role} chat model)` : light.id;
-    const answer = await (deps.answers || ollamaAnswers)(light.id, fetchImpl, ANSWER_TIMEOUT_MS);
+    const window = testWindowOf(chat, light.id);
+    const ask = () =>
+      (deps.answers || ollamaAnswers)(light.id, fetchImpl, answerLimit, {
+        numCtx: window,
+        keepAlive: "2m",
+      });
+    await unloadOthers([light.id]);
+    let answer = await ask();
+    if (answer.timedOut && !answer.ok) {
+      // The first request is what loads the model: once more, after anything else that crept in has left.
+      log(
+        `[FRIDAY] INFO     ${name} was still loading after ${Math.round(answerLimit / 1000)} s; asking once more`,
+      );
+      await unloadOthers([light.id]);
+      answer = await ask();
+    }
     if (answer.ok) say(`[FRIDAY] ok       ${name} loaded and answered a test prompt`);
     else if (answer.notInstalled) {
       say(
@@ -2954,10 +3387,16 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
     } else {
       say(
         answer.timedOut
-          ? `[FRIDAY] INFO     ${name} is pulled but did not answer a test prompt within ${Math.round(ANSWER_TIMEOUT_MS / 1000)} s (${answer.error}); Doctor checks it again`
+          ? `[FRIDAY] INFO     ${name} is pulled but loading it took longer than ${Math.round(answerLimit / 1000)} s on this PC (asked twice); this is a note, not a failure: the app loads it on first use, and Doctor checks it again`
           : `[FRIDAY] INFO     ${name} is pulled but the test prompt failed: ${answer.error}; Doctor checks it again`,
       );
-      rows.push({ id: "ollama-answers", ok: false, error: answer.error, optional: true });
+      rows.push({
+        id: "ollama-answers",
+        ok: false,
+        error: answer.error,
+        optional: true,
+        kind: "check",
+      });
     }
   }
   // The speed gate (config/chat-tiers.json speedGate): the best model's real speed is read once after the pull. Under the
@@ -2973,9 +3412,16 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
     !deps.skipSpeedCheck &&
     !deps.skipAnswerCheck
   ) {
-    const bestRow = rows.find((row) => row.id === bestTag && row.ok && !row.skipped);
-    if (bestRow) {
-      const tokPerS = await (deps.speed || ollamaSpeed)(bestTag, fetchImpl);
+    const bestRow = rows.find(
+      (row) => row.id === bestTag && row.ok && !row.skipped && !row.deferred,
+    );
+    if (bestRow && !(deps.pullOnly && !deps.pullOnly.has(bestTag))) {
+      const tokPerS = await (deps.speed || ollamaSpeed)(
+        bestTag,
+        fetchImpl,
+        Math.max(120_000, answerLimit / 2),
+        { numCtx: testWindowOf(chat, bestTag), keepAlive: "2m" },
+      );
       if (tokPerS === null) {
         log(
           `[FRIDAY] INFO     speed of ${bestTag} could not be measured; the plan floor is ${gate.minTokPerS} tokens/s`,
@@ -3025,6 +3471,9 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
       }
     }
   }
+  // The tests leave nothing in memory: the app (or the owner's next program) starts from a clean card, and its first turn
+  // loads the model with its own window. Memory only; every file stays.
+  if (tested && !deps.skipUnload && !deps.speedDepth) await unloadOthers([]);
   return rows;
 }
 
@@ -3346,6 +3795,15 @@ async function useLatestInstaller(row, latest) {
  * names the fallback, never a stop.
  */
 const MOONSHINE_ID = "moonshine-en";
+
+/** This PC's internet line (electron/net-line.cjs): `{ tier, ... }`; an unreadable one is an ordinary line. Never throws. */
+function fetchLine(root, env = process.env) {
+  try {
+    return electronModule.load("net-line.cjs").lineProfile(root, { env });
+  } catch {
+    return { tier: "ok", measured: false, answerTimeoutMs: 240_000 };
+  }
+}
 const MOONSHINE_DIR = ["models", MOONSHINE_ID];
 const MOONSHINE_BASE_URL = (set) => String(set.files[0]?.url || "").replace(/\/[^/]*$/, "");
 
@@ -3406,7 +3864,10 @@ function moonshineReady(dir) {
  * Every file already at its pinned size is kept; a missing or wrong one is fetched again and its SHA-256 is checked, so
  * no unverified file stays. Returns one result row; never throws.
  */
-async function fetchMoonshine(root, { log = console.log, download, reach, board } = {}) {
+async function fetchMoonshine(
+  root,
+  { log = console.log, download, reach, board, wait, fileTries, line } = {},
+) {
   const set = voiceWeights.fileSets().find((row) => row.id === MOONSHINE_ID);
   if (!root || !set) return { id: MOONSHINE_ID, ok: true, downloaded: false, skipped: true };
   // The row on the shared board (prefetch passes it), or its own board for a standalone run; a test that injects
@@ -3416,7 +3877,7 @@ async function fetchMoonshine(root, { log = console.log, download, reach, board 
     board !== undefined
       ? board
       : ownBoard
-        ? new DownloadBoard({ ...(log !== console.log ? { log } : {}) })
+        ? openProgressBoard({ ...(log !== console.log ? { log } : {}) })
         : null;
   if (ownBoard && ui) {
     const here = voiceWeights.fileSetReady(root, MOONSHINE_ID);
@@ -3501,38 +3962,67 @@ async function fetchMoonshine(root, { log = console.log, download, reach, board 
     );
     if (ui)
       ui.finish(MOONSHINE_ID, {
-        ok: false,
+        ok: true,
+        skipped: true,
         note: `not installed: ${reason}`.slice(0, 80),
       });
     closeBoard();
-    return { id: MOONSHINE_ID, ok: false, error: reason, optional: true };
+    return {
+      id: MOONSHINE_ID,
+      ok: false,
+      error: reason,
+      optional: true,
+      repair: "node scripts/setup-python.cjs --phase voice-models",
+    };
   };
   const startedAt = Date.now();
   const jobs = voiceWeights.fileSetJobs(root, MOONSHINE_ID);
   const totalBytes = jobs.reduce((sum, item) => sum + (Number(item.job.sources[0]?.bytes) || 0), 0);
+  // One file that stops on the line is asked again, resuming from the bytes its part already holds (the downloader keeps the
+  // `.part` and its range table), before the set is given up: 3 tries and pauses that grow with how slow this PC's line is.
+  const profile = line || fetchLine(root);
+  const slowLine = profile.tier === "slow" || profile.tier === "crawl";
+  const tries = Math.max(1, Number(fileTries) || 3);
+  const pauses = (slowLine ? [15_000, 45_000] : [5_000, 15_000]).map((ms) =>
+    download && !wait ? 0 : ms,
+  );
+  const pause =
+    wait || ((ms) => (ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : null));
   for (const job of jobs) {
     // The downloader hashes a file that is already there and keeps it only when it matches the pin.
     let result;
-    try {
-      result = await fetchModel(
-        { ...job.job, sources: orderByReach(job.job.sources, reach) },
-        (event) => {
-          if (!ui) return;
-          // One row for the whole file set: bytes of the finished files plus the file in flight.
-          const inFlight = Number(event?.bytesDone) || 0;
-          const fileSize = Number(job.job.sources[0]?.bytes) || 0;
-          const done = bytes + (inFlight || ((Number(event?.progress) || 0) / 100) * fileSize);
-          ui.update(MOONSHINE_ID, {
-            ...event,
-            bytesDone: done,
-            bytesTotal: totalBytes,
-            progress: totalBytes > 0 ? Math.min(100, (done / totalBytes) * 100) : event?.progress,
-          });
-        },
-        undefined,
+    for (let attempt = 1; attempt <= tries; attempt += 1) {
+      try {
+        result = await fetchModel(
+          { ...job.job, sources: orderByReach(job.job.sources, reach) },
+          (event) => {
+            if (!ui) return;
+            // One row for the whole file set: bytes of the finished files plus the file in flight.
+            const inFlight = Number(event?.bytesDone) || 0;
+            const fileSize = Number(job.job.sources[0]?.bytes) || 0;
+            const done = bytes + (inFlight || ((Number(event?.progress) || 0) / 100) * fileSize);
+            ui.update(MOONSHINE_ID, {
+              ...event,
+              bytesDone: done,
+              bytesTotal: totalBytes,
+              progress: totalBytes > 0 ? Math.min(100, (done / totalBytes) * 100) : event?.progress,
+            });
+          },
+          undefined,
+        );
+      } catch (err) {
+        result = { ok: false, error: String((err && err.message) || err) };
+      }
+      if (result && result.ok) break;
+      const why = String((result && result.error) || "no files arrived");
+      if (attempt >= tries || !looksTransient(why)) break;
+      const ms = pauses[Math.min(attempt, pauses.length) - 1];
+      log(
+        `[FRIDAY] NOTE     ${MOONSHINE_ID}: ${String(job.id || "a file")
+          .split("/")
+          .pop()} stopped (${why.slice(0, 100)}); asking again in ${Math.round(ms / 1000)} s and carrying on from the bytes it has (try ${attempt + 1} of ${tries})`,
       );
-    } catch (err) {
-      result = { ok: false, error: String((err && err.message) || err) };
+      await pause(ms);
     }
     if (!result || !result.ok) return fail(result && result.error);
     bytes += Number(result.bytes) || 0;
@@ -3828,11 +4318,29 @@ async function prefetch(
         path: existing.exe || "",
         home: "machine",
       };
-      if (newer && how !== "off" && enabled(env, "FRIDAY_AUTO_INSTALL")) {
+      // A working Ollama is kept: a 2 GB installer for a patch release is not fetched for a plan that runs on the one here.
+      // It is updated when the version is under the floor the planned chat models need (`ollamaFloorOf`), when the owner
+      // asks for the newest (FRIDAY_OLLAMA_UPDATE_NEWEST=1), or later in this run when a planned pull is refused for needing
+      // a newer Ollama. Otherwise the line says what is installed and what is newest, and the Install Manager row stays an
+      // update row.
+      const floor = ollamaFloorOf(plan?.chat);
+      const below =
+        Boolean(floor) &&
+        Boolean(existing.version) &&
+        localLibrary.newerTag(floor, existing.version);
+      const wantNewest = /^(?:1|true|yes|on)$/i.test(String(env.FRIDAY_OLLAMA_UPDATE_NEWEST ?? ""));
+      if (newer && how !== "off" && enabled(env, "FRIDAY_AUTO_INSTALL") && (below || wantNewest)) {
         log(
-          `[FRIDAY] ok       ${have} installed; the newest official release is ${String(newest.tag).replace(/^v/, "")}, updating`,
+          `[FRIDAY] ok       ${have} installed; ${below ? `the planned chat models need ${floor} or newer` : "the owner asked for the newest"}; the newest official release is ${String(newest.tag).replace(/^v/, "")}, updating`,
         );
         return { newest, policy };
+      }
+      if (newer && how !== "off" && enabled(env, "FRIDAY_AUTO_INSTALL")) {
+        log(
+          `[FRIDAY] ok       ${have} installed and enough for this plan; the newest official release is ${String(newest.tag).replace(/^v/, "")}, not needed now (the Install Manager can update it, and setup updates it if a planned model asks for a newer Ollama)`,
+        );
+        recordEngine(root, "ollama", { ...engineNow, action: "reuse" }, { env });
+        return null;
       }
       if (newer) {
         log(
@@ -4005,7 +4513,7 @@ async function prefetch(
       return board;
     }
     if (download) return null;
-    const own = new DownloadBoard({ ...(log !== console.log ? { log } : {}) });
+    const own = openProgressBoard({ ...(log !== console.log ? { log } : {}) });
     own.start(planned);
     return own;
   };
@@ -4214,8 +4722,10 @@ async function prefetch(
     }
     const why = (result && result.error) || "download failed";
     if (row.optional) {
-      // A planned piece with a built-in fallback that did not arrive is a note naming the fallback: setup goes on.
-      if (ui) ui.finish(row.id, { ok: false, note: String(why) });
+      // A planned piece with a built-in fallback that did not arrive is a note naming the fallback: setup goes on. Its row
+      // never reads FAILED (it is optional): the NOTE below carries the words and the repair command, the closing table
+      // records a NOTICE, and the retry rounds ask for it again.
+      if (ui) ui.finish(row.id, { ok: true, skipped: true, note: String(why).slice(0, 80) });
       say(
         `[FRIDAY] NOTE     ${
           typeof row.failureLine === "function"
@@ -4280,13 +4790,55 @@ async function prefetch(
   };
 
   // Shared by the phases below.
+  const deferredPulls = [];
   let ollamaRows = [];
   let ollamaStatus = { failed: false };
   const ollamaFirst = () => {
     const fetched = installer ? rows.find((row) => row.id === installer.id) : null;
     return existing.installed || fetched?.ok || (installer && alreadyThere(installer));
   };
+  // The update a refused pull asks for (a planned model needs a newer Ollama than the one here): the newest official release.
+  const updateOllamaNow = async () => {
+    if (
+      !existing.installed ||
+      updatePolicy.mode(env) === "off" ||
+      !enabled(env, "FRIDAY_AUTO_INSTALL")
+    )
+      return { ok: false, error: "updates are switched off" };
+    const newest = await latestOnce("ollama");
+    if (!newest?.tag) return { ok: false, error: "the newest release could not be read" };
+    const done = await updateOllama({
+      root,
+      newest,
+      current: existing.version,
+      fetchModel,
+      log: say,
+      deps: {
+        signed: async (file) => electronModule.load("download-safety.cjs").authenticodeStatus(file),
+        ...(existing.exe ? { ollamaExe: existing.exe } : {}),
+        ...ollama,
+      },
+    });
+    if (done.ok) {
+      recordEngine(
+        root,
+        "ollama",
+        {
+          version: String(newest.tag).replace(/^v/, ""),
+          newest: String(newest.tag).replace(/^v/, ""),
+          action: "update",
+          path: existing.exe || "",
+          home: "machine",
+        },
+        { env },
+      );
+      if (done.bytes > 0)
+        rows.push({ id: "ollama-update", ok: true, downloaded: true, bytes: done.bytes });
+    }
+    return done;
+  };
   const ollamaDeps = (extra) => ({
+    updateOllamaNow,
     signed: async (file) => electronModule.load("download-safety.cjs").authenticodeStatus(file),
     ramGb,
     // The gate reads the live free space when this run measured the Ollama drive (measureThisPc) or an override names it.
@@ -4509,7 +5061,13 @@ async function prefetch(
       try {
         ollamaRows = await ensureOllama(root, installer || null, {
           log: ui ? (line) => ui.say(line) : log,
-          deps: ollamaDeps({ stage: "models", ...(ui ? { board: ui, later } : {}) }),
+          deps: ollamaDeps({
+            stage: "models",
+            // A larger second model on a slow line waits for the end of the run (`runDeferredPulls`); not in a retry round.
+            deferred: deferredPulls,
+            deferOptional: !onlyIds,
+            ...(ui ? { board: ui, later } : {}),
+          }),
         });
       } catch (err) {
         const why = String((err && err.message) || err);
@@ -4718,6 +5276,68 @@ async function prefetch(
       const held = fresh.length ? null : await presence(name);
       stampers.settle(name, fresh, held?.ok ? held.count : 0);
     }
+  }
+  // The chat models that waited for the end of the run (a slow line, a second, larger model). Under setup the tags are handed to
+  // its last model step (`--phase deferred-pulls`, after the voice, the EXE packs and the tuning kit); a run by hand pulls them here.
+  if (root && !onlyIds) {
+    const runId = String(env.FRIDAY_RUN_ID ?? "").trim();
+    const modelPhase = wanted.has("ollama-models") || wanted.has("local-models");
+    if (
+      String(env.FRIDAY_DEFERRED_PULLS ?? "").trim() === "last-step" &&
+      modelPhase &&
+      !wanted.has("deferred-pulls")
+    ) {
+      writeDeferredPulls(
+        root,
+        runId,
+        deferredPulls.map((one) => ({ tag: one.tag, role: one.role })),
+      );
+      deferredPulls.length = 0;
+    } else if (wanted.has("deferred-pulls")) {
+      const kept = readDeferredPulls(root, runId);
+      const known = new Set(deferredPulls.map((one) => one.tag));
+      for (const one of kept) if (!known.has(one.tag)) deferredPulls.push(one);
+      // The promise is taken up once: a pull that fails is a notice with its own repair, not a record that returns every run.
+      if (kept.length) writeDeferredPulls(root, runId, []);
+    }
+  }
+  // The chat models that waited for the end of the run: pulled now, after everything the run needs to work, each one optional
+  // (a failure is a notice with `ollama pull <tag>`, and the retry rounds ask again).
+  if (deferredPulls.length && !onlyIds && ollamaOn() && !ollamaStatus.failed) {
+    const tags = new Set(deferredPulls.map((one) => one.tag));
+    log(
+      `[FRIDAY] INFO     the rest of the chat models waited for the end of the run: ${[...tags].join(", ")}`,
+    );
+    const announced = pullRows().filter((row) => tags.has(row.id));
+    const ui = announced.length ? openBoard(announced) : null;
+    uiRef.current = ui;
+    const lateLines = [];
+    try {
+      const more = await ensureOllama(root, installer || null, {
+        log: ui ? (line) => ui.say(line) : log,
+        deps: ollamaDeps({
+          stage: "models",
+          pullOnly: tags,
+          optionalTags: tags,
+          deferOptional: false,
+          ...(ui ? { board: ui, later: (line) => lateLines.push(line) } : {}),
+        }),
+      });
+      closeBoard(ui);
+      for (const line of lateLines) log(line);
+      for (const next of more) {
+        if (next.id === "ollama") continue;
+        const at = rows.findIndex((row) => row.id === next.id && row.deferred);
+        if (at >= 0) rows.splice(at, 1, next);
+        else rows.push(next);
+      }
+    } catch (err) {
+      closeBoard(ui);
+      log(
+        `[FRIDAY] NOTE     the models that waited did not finish (${String((err && err.message) || err)}); ollama pull ${[...tags].join(" and ")} finishes them`,
+      );
+    }
+    uiRef.current = null;
   }
   if (candidatesWanted) await runCandidates();
   if (board && sharedStarted) board.stop();
@@ -5799,14 +6419,30 @@ function resetPlanPrinted() {
 }
 
 /**
- * Print the plan table once per command (the header, the rows) and, under FRIDAY_VERBOSE=1, the long INFO list too.
- * Returns true when it printed.
+ * One line with the time the plan's download takes at the speed this PC's line really showed (electron/net-line.cjs: a
+ * measured line only, never a guess), or "" when the line was not measured or the plan downloads nothing. `line` stands in
+ * for the measured profile in a test.
+ */
+function planEtaLine(plan, { root, env = process.env, phases, line = null } = {}) {
+  const bytes = planTotalBytes(plan, { phases });
+  const profile = line || fetchLine(root, env);
+  const bps = Number(profile?.bps);
+  if (!(bytes > 0) || profile?.measured !== true || !(bps >= 100_000)) return "";
+  const speed = `${(bps / 1e6).toFixed(bps >= 10e6 ? 0 : 1)} MB/s`;
+  return `Time at this line  about ${elapsedText(bytes / bps)} for ${sizeLabel(bytes)} at ${speed}, as measured here`;
+}
+
+/**
+ * Print the plan table once per command (the header, the rows), the one-line time estimate when the line was measured
+ * and, under FRIDAY_VERBOSE=1, the long INFO list too. Returns true when it printed.
  */
 function printPlan(plan, { log = console.log, root, env = process.env, phases } = {}) {
   const real = log === console.log;
   if (real && planPrinted) return false;
   if (real) planPrinted = true;
   for (const line of planTable(plan, { root, env, phases })) log(line);
+  const eta = planEtaLine(plan, { root, env, phases });
+  if (eta) log(eta);
   if (String(env.FRIDAY_VERBOSE ?? "") === "1")
     for (const line of planLines(plan, { root, env })) log(line);
   return true;
@@ -6094,7 +6730,55 @@ function phaseStamps(
  * The end of a model run, in this order: the failure report and the notice record of the rows, then the open-items
  * summary, printed once per command (FRIDAY_SUMMARY_OWNER). Returns the number of failure lines.
  */
+/**
+ * "Downloaded 34.6 GB (plan 31.7 GB; not in the plan: Ollama update 2.1 GB, restarted or repeated files 0.8 GB)": what really
+ * crossed the network this run (electron/run-bytes.cjs, counted where the bytes arrive, never folder growth) against the plan,
+ * with the one named extra the rows know (the Ollama update) and the rest said as repeated work. "" when the run counted
+ * nothing, or the two agree inside 5% and nothing was added after the plan. Pure.
+ */
+function downloadedLine({ fetched, plan, extras = [] } = {}) {
+  const got = Number(fetched) || 0;
+  const planned = Number(plan) || 0;
+  if (got <= 0) return "";
+  const named = extras.filter((item) => Number(item?.bytes) > 0);
+  const namedBytes = named.reduce((sum, item) => sum + Number(item.bytes), 0);
+  const rest = Math.max(0, got - planned - namedBytes);
+  const parts = [...named.map((item) => `${item.label} ${gbOf(item.bytes)}`)];
+  if (planned > 0 && rest > planned * 0.02) parts.push(`restarted or repeated files ${gbOf(rest)}`);
+  if (!parts.length && (planned <= 0 || Math.abs(got - planned) <= planned * 0.05)) return "";
+  const against =
+    planned > 0
+      ? ` (plan ${gbOf(planned)}${parts.length ? `; not in the plan: ${parts.join(", ")}` : ""})`
+      : "";
+  return `[FRIDAY] INFO     models: downloaded ${gbOf(got)} over the network${against}`;
+}
+
+/** The measured network bytes of this run, from the counter every download engine feeds; 0 outside a setup run. */
+function runFetchedBytes(root, env = process.env) {
+  if (!String(env.FRIDAY_RUN_ID || "").trim()) return 0;
+  try {
+    return (
+      Number(electronModule.load("run-bytes.cjs").read({ root, runId: env.FRIDAY_RUN_ID }).total) ||
+      0
+    );
+  } catch {
+    return 0;
+  }
+}
+
 async function finishRun(root, rows, { env = process.env, log = console.log } = {}) {
+  try {
+    const plan = recordedPlanState(root, env, {})?.record;
+    const update = (rows || []).find((row) => row?.id === "ollama-update" && row.downloaded);
+    const said = downloadedLine({
+      fetched: runFetchedBytes(root, env),
+      plan: planTotalBytes(plan),
+      extras: update ? [{ label: "Ollama update", bytes: update.bytes }] : [],
+    });
+    if (said) log(said);
+  } catch {
+    /* the line is a courtesy */
+  }
   const lines = failureReport(rows);
   // Every model that did not arrive is one NOTICE line and one entry of the notice record; strict mode adds the
   // old ACTION REQUIRED report and the exit code 1.
@@ -6227,7 +6911,6 @@ async function installLlamaEngine(root, ctx) {
   const sizes = new Map();
   const open = new Set();
   let ui = null;
-  let startedAt = 0;
   let fetchedBytes = 0; // the zips that really arrived here (a pooled or present one is not counted)
   const say = (line) => (ui ? ui.say(line) : log(line));
   const finish = (id, outcome) => {
@@ -6253,6 +6936,8 @@ async function installLlamaEngine(root, ctx) {
       finish(id, { ok: true, present: true, bytes: bytesOnDisk(dest) });
       return;
     }
+    // The seconds of THIS zip (the step-wide clock made the second zip's speed look slower than its line).
+    const began = Date.now();
     const result = await fetchModel(
       {
         modelId: "llama.cpp",
@@ -6279,7 +6964,7 @@ async function installLlamaEngine(root, ctx) {
     finish(id, {
       ok: true,
       bytes: arrived,
-      seconds: Math.max(1, (Date.now() - startedAt) / 1000),
+      seconds: Math.max(1, (Date.now() - began) / 1000),
       sha: true,
     });
   };
@@ -6325,7 +7010,6 @@ async function installLlamaEngine(root, ctx) {
       diskFree: llama.diskFree || freeBytes,
       download: llama.download || fetchZip,
       stepStart: (_entry, planned) => {
-        startedAt = Date.now();
         for (const zip of planned.zips) sizes.set(path.basename(zip.name), zip.bytes);
         const todo = planned.zips.filter(
           (zip) =>
@@ -6333,7 +7017,7 @@ async function installLlamaEngine(root, ctx) {
             !fs.existsSync(path.join(pooledDir, path.basename(zip.name))),
         );
         if (!ctx.board || !todo.length) return;
-        ui = new DownloadBoard(log !== console.log ? { log } : {});
+        ui = openProgressBoard(log !== console.log ? { log } : {});
         for (const zip of todo) open.add(llamaRowId(zip.name));
         ui.start(todo.map((zip) => ({ id: llamaRowId(zip.name), approxBytes: zip.bytes })));
       },
@@ -7311,6 +7995,21 @@ async function prefetchCore(root, opts = {}) {
 
 module.exports = {
   APPROX_BYTES,
+  registryLayerBytes,
+  ollamaPartialBytes,
+  pullByteCounter,
+  downloadedLine,
+  runFetchedBytes,
+  openProgressBoard,
+  ollamaFloorOf,
+  pullSameSource,
+  pullIsTransient,
+  pullIdleMs,
+  unloadResident,
+  ollamaResident,
+  testWindowOf,
+  isCheckRow,
+  fetchLine,
   llamaCppBehind,
   formatItems,
   thisPcRows,
@@ -7318,6 +8017,8 @@ module.exports = {
   registryState,
   PHASES,
   DEFAULT_PHASES,
+  writeDeferredPulls,
+  readDeferredPulls,
   VOICE_PHASES,
   OPTIONAL_PHASES,
   CANDIDATES_SWITCH,
@@ -7355,6 +8056,7 @@ module.exports = {
   planTable,
   planDelta,
   printPlan,
+  planEtaLine,
   resetPlanPrinted,
   phaseStamps,
   finishRun,
@@ -7511,6 +8213,11 @@ function retryWaitMs(round, jitter = () => Math.floor(Math.random() * 500)) {
   return seconds * 1000 + jitter();
 }
 
+/** A row that is a test and not a download (the test prompt of a pulled model): no retry of the download can mend it. */
+function isCheckRow(row) {
+  return row?.kind === "check" || row?.id === "ollama-answers";
+}
+
 async function prefetchWithRetries(root, options = {}, { wait, rounds, run, jitter } = {}) {
   const env = (options && options.env) || process.env;
   const maxExtra = Number.isFinite(rounds)
@@ -7523,10 +8230,22 @@ async function prefetchWithRetries(root, options = {}, { wait, rounds, run, jitt
   // A row a retry round could not plan again (its phase has no job for it any more) is final: never counted, never retried.
   const final = new Set();
   for (let round = 1; round <= maxExtra; round += 1) {
-    // An optional check (the test prompt of a pulled model) is a notice, not a download: no retry can mend it, and waiting
-    // for it would only delay setup.
-    const failed = rows.filter((row) => !row.ok && !row.optional && !final.has(row.id));
-    if (!failed.length || !failed.every((row) => looksTransient(row.error))) break;
+    // What a retry round may run again: every required row that failed, and every OPTIONAL download that failed on a network
+    // problem (moonshine-en, the helper models, the second chat model). An optional check (the test prompt of a pulled model,
+    // `kind: "check"`) is a notice, not a download: no retry can mend it, and waiting for it would only delay setup. An
+    // optional download whose failure is a verdict (a digest, a full disk) is not retried either.
+    const failed = rows.filter(
+      (row) =>
+        !row.ok &&
+        !final.has(row.id) &&
+        !isCheckRow(row) &&
+        (!row.optional || looksTransient(row.error)),
+    );
+    if (
+      !failed.length ||
+      !failed.filter((row) => !row.optional).every((row) => looksTransient(row.error))
+    )
+      break;
     const waitMs = retryWaitMs(round, jitter);
     const seconds = Math.max(1, Math.round(waitMs / 1000));
     log(
@@ -8596,6 +9315,7 @@ async function thisPcPlan(root, options = {}) {
   };
   // The GPU libraries that already sit in the venv (read once for every plan of this call).
   const gpuLibs = options.gpuLibs ?? gpuLibsOnDisk(env, { python: options.python });
+  const real = { sizes: {}, partialBytes: 0 };
   const deps = (installedModels, llamaHeld = llamaHere) => ({
     root,
     env,
@@ -8618,6 +9338,9 @@ async function thisPcPlan(root, options = {}) {
     },
     exists: options.exists || fs.existsSync,
     runtimes,
+    // What the registry and the disk said about the chat pulls (`measureChat`, below): the plan counts real bytes.
+    layerBytes: real.sizes,
+    partialBytes: real.partialBytes,
     ...(options.statfs ? { statfs: options.statfs } : {}),
     voiceProbe: options.probe || setupProbe(env, { hardwareFacts: () => facts, root }),
     voiceWeights: voice,
@@ -8649,6 +9372,15 @@ async function thisPcPlan(root, options = {}) {
     )
       plan = plannedWith(held, false);
   }
+  // The chat stage by REAL bytes: the registry manifest's own size of each tag the plan pulls, less what Ollama's `-partial`
+  // blobs already hold. Planned again only when something real was read (otherwise the table's figures stand, as before).
+  const pulls = chatPullPlan(plan.chat).map((item) => item.tag);
+  if (pulls.length) {
+    real.sizes = await registryLayerBytes(pulls, env, options);
+    real.partialBytes = ollamaPartialBytes(env, options);
+    if (Object.keys(real.sizes).length || real.partialBytes > 0)
+      plan = plannedWith(held, plan.llama?.action === "present" ? llamaHere : false);
+  }
   if (facts && facts.probeFailed === true) plan.probeFailed = true;
   return {
     plan,
@@ -8662,6 +9394,69 @@ async function thisPcPlan(root, options = {}) {
           : {}),
       }).chat,
   };
+}
+
+/**
+ * The real size of each Ollama tag the plan pulls: the registry's own manifest (config plus every layer), so the plan table's
+ * `sizeGb` (a GGUF figure) no longer stands for a 2.7 GB Q8 pull with its projector. `{ [tag]: bytes }` for the tags it could
+ * read; a tag that is not a registry tag, or whose manifest did not answer in 6 s, is left out (the table's size stands).
+ * One short request per tag, only on Windows with the network on; `options.layerBytes` is the injected answer. Never throws.
+ */
+async function registryLayerBytes(tags, env, options = {}) {
+  if (options.layerBytes !== undefined) return { ...options.layerBytes };
+  if (
+    (options.platform || process.platform) !== "win32" ||
+    !enabled(env, "FRIDAY_PREFETCH_OLLAMA") ||
+    offlineSwitch(env)
+  )
+    return {};
+  const out = {};
+  const fetchImpl = options.fetchImpl || fetch;
+  await Promise.all(
+    [...new Set(tags)].map(async (tag) => {
+      const match = /^([a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)?):([\w.-]+)$/i.exec(
+        String(tag),
+      );
+      if (!match) return;
+      const name = match[1].includes("/") ? match[1] : `library/${match[1]}`;
+      try {
+        const res = await fetchImpl(`${OLLAMA_REGISTRY}/v2/${name}/manifests/${match[2]}`, {
+          headers: { accept: "application/vnd.docker.distribution.manifest.v2+json" },
+          signal: AbortSignal.timeout(6000),
+        });
+        if (!res.ok) return;
+        const body = await res.json();
+        const layers = Array.isArray(body?.layers) ? body.layers : [];
+        const sum =
+          layers.reduce((n, row) => n + (Number(row?.size) || 0), 0) +
+          (Number(body?.config?.size) || 0);
+        if (sum > 0) out[tag] = sum;
+      } catch {
+        /* the table's size stands */
+      }
+    }),
+  );
+  return out;
+}
+
+/** The bytes Ollama's `-partial` blobs already hold (a pull resumes them), 0 when the store cannot be read. */
+function ollamaPartialBytes(env = process.env, options = {}) {
+  if (options.partialBytes !== undefined) return Math.max(0, Number(options.partialBytes) || 0);
+  try {
+    const dir = path.join(ollamaStoreDir(env), "blobs");
+    return fs
+      .readdirSync(dir)
+      .filter((name) => /-partial/i.test(name))
+      .reduce((sum, name) => {
+        try {
+          return sum + fs.statSync(path.join(dir, name)).size;
+        } catch {
+          return sum;
+        }
+      }, 0);
+  } catch {
+    return 0;
+  }
 }
 
 /**
@@ -8681,6 +9476,14 @@ async function ollamaUpdateBytes(root, env, options = {}) {
   try {
     const have = await detectOllama({ fetchImpl: options.fetchImpl || fetch });
     if (!have.installed || !have.version || updatePolicy.mode(env) === "off") return 0;
+    // The same decision `planOllamaUpdate` takes: a working Ollama is kept unless it is under the floor of the tier table
+    // (`rules.ollamaMinVersion.default`; the per-model floors only join once the plan names the models) or the owner asked
+    // for the newest. A patch release is not a 1.6 GB line of the plan.
+    const floor = ollamaFloorOf(null);
+    const wanted =
+      /^(?:1|true|yes|on)$/i.test(String(env.FRIDAY_OLLAMA_UPDATE_NEWEST ?? "")) ||
+      (Boolean(floor) && localLibrary.newerTag(floor, have.version));
+    if (!wanted) return 0;
     const newest = await localLibrary.latestOfficialRelease("ollama", { root });
     return newest?.tag && localLibrary.newerTag(newest.tag, have.version)
       ? Math.max(0, Number(newest.bytes) || 0)

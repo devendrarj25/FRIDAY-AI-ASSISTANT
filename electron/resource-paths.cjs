@@ -22,6 +22,7 @@ const WATCHED = [
   "models.yaml",
   "sensitive-markers.json",
   "hinglish-lexicon.json",
+  "net-line-tiers.json",
 ];
 
 const cache = new Map();

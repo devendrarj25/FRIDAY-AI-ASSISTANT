@@ -121,6 +121,32 @@ describe("staged build downloads", () => {
     expect(fs.existsSync(path.join(dev, "cache", "stt", "small", "model.bin"))).toBe(true);
   });
 
+  it("adopts the plan records and the recall cache by name, and never over a file the folder already holds", async () => {
+    const dev = path.join(temp, "checkout", ".friday-dev");
+    write(dev, "runtime/setup-plan.json", '{"staged":true}');
+    write(dev, "runtime/chat-ctx.json", '{"staged":true}');
+    write(dev, "runtime/net-probe.json", "{}");
+    write(dev, "runtime/other-state.json", "{}");
+    write(dev, "cache/chroma/onnx_models/all-MiniLM/model.onnx", "m");
+    write(root, "runtime/chat-ctx.json", '{"kept":true}');
+    staged.recordStaging(dev, { env });
+
+    const report = await staged.adopt(root, { env });
+
+    expect(report.failed).toEqual([]);
+    expect(report.moved.map((row: { item: string }) => row.item).sort()).toEqual([
+      "cache/chroma/onnx_models",
+      "runtime/setup-plan.json",
+    ]);
+    expect(report.kept).toEqual(["runtime/chat-ctx.json"]);
+    expect(fs.readFileSync(path.join(root, "runtime", "chat-ctx.json"), "utf8")).toBe(
+      '{"kept":true}',
+    );
+    // Only the named records move: the line probe and any other runtime file stay where they were.
+    expect(fs.existsSync(path.join(root, "runtime", "net-probe.json"))).toBe(false);
+    expect(fs.existsSync(path.join(root, "runtime", "other-state.json"))).toBe(false);
+  });
+
   it("leaves the staged database, memory and settings alone", async () => {
     const dev = path.join(temp, "checkout", ".friday-dev");
     write(dev, "database/friday.sqlite3", "db");

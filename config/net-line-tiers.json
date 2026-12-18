@@ -1,0 +1,62 @@
+{
+  "$comment": "How FRIDAY treats this PC's internet line (electron/net-line.cjs lineProfile). The tier comes from the speed measured on this PC: the files this run already downloaded in the last sampleMaxAgeMs (electron/run-bytes.cjs), else the host probe of the start of setup (electron/net-probe.cjs); a line nothing was measured on is treated as `unknown`. Every download engine reads its waits, retries and connections from the tier instead of one number made for a fast line: stallMs is how long a transfer may be silent, headersMs how long the first answer may take, retries how often one piece is asked again, startConnections and connections the first and the largest number of parallel ranges, deferOptionalAboveBytes the size above which the second, larger chat model waits for the end of the run (null: never; the tuning kit has its own rule), useHubClient and hfXetHighPerformance how the Hugging Face client is used (not on a slow line: FRIDAY's own downloader resumes and keeps its part), hfDownloadTimeoutSec its read timeout, answerTimeoutMs how long a model may take to answer its first test prompt after it was loaded. Speeds are bytes per second of this PC's line; the tiers are read from the fastest down, the first whose minBps is reached wins.",
+  "sampleFiles": 5,
+  "sampleMinBytes": 1000000,
+  "sampleMaxAgeMs": 21600000,
+  "probeMaxAgeMs": 86400000,
+  "unknown": "ok",
+  "tiers": {
+    "fast": {
+      "minBps": 8000000,
+      "stallMs": 20000,
+      "headersMs": 20000,
+      "retries": 3,
+      "startConnections": 8,
+      "connections": 16,
+      "deferOptionalAboveBytes": null,
+      "useHubClient": true,
+      "hfXetHighPerformance": true,
+      "hfDownloadTimeoutSec": 60,
+      "answerTimeoutMs": 240000
+    },
+    "ok": {
+      "minBps": 1000000,
+      "stallMs": 30000,
+      "headersMs": 30000,
+      "retries": 4,
+      "startConnections": 6,
+      "connections": 12,
+      "deferOptionalAboveBytes": 2000000000,
+      "useHubClient": true,
+      "hfXetHighPerformance": false,
+      "hfDownloadTimeoutSec": 60,
+      "answerTimeoutMs": 240000
+    },
+    "slow": {
+      "minBps": 250000,
+      "stallMs": 90000,
+      "headersMs": 60000,
+      "retries": 8,
+      "startConnections": 3,
+      "connections": 6,
+      "deferOptionalAboveBytes": 400000000,
+      "useHubClient": false,
+      "hfXetHighPerformance": false,
+      "hfDownloadTimeoutSec": 120,
+      "answerTimeoutMs": 420000
+    },
+    "crawl": {
+      "minBps": 0,
+      "stallMs": 180000,
+      "headersMs": 120000,
+      "retries": 12,
+      "startConnections": 2,
+      "connections": 4,
+      "deferOptionalAboveBytes": 100000000,
+      "useHubClient": false,
+      "hfXetHighPerformance": false,
+      "hfDownloadTimeoutSec": 120,
+      "answerTimeoutMs": 420000
+    }
+  }
+}
