@@ -1,6 +1,7 @@
 import { InstallerFitPanel } from "@/components/friday/InstallerFitPanel";
 import { Benchmarks } from "./blocks/Benchmarks";
 import { CatalogPanel } from "./blocks/CatalogPanel";
+import { InstalledModels } from "./local/InstalledModels";
 import { LiveRuntime } from "./blocks/LiveRuntime";
 import { ProviderGroup } from "./blocks/ProviderGroup";
 import { SystemSupport } from "./blocks/SystemSupport";
@@ -21,7 +22,7 @@ export function LocalSection() {
     <SectionBody
       section="local"
       blocks={{
-        installed: <CatalogPanel scope="installed" />,
+        installed: <InstalledModels />,
         runtime: <LiveRuntime />,
         get: (
           <div className="space-y-4">

@@ -5,6 +5,7 @@ import { FilterTabs, MetricBar, StatusPill } from "@/components/friday/ui";
 import { ModelPanel } from "../ModelPanel";
 import { supportedFormats } from "@/lib/friday/model-catalog";
 import { formatGb, models as engine } from "@/lib/friday/models-engine";
+import { DEVICE_NOTE, systemFacts } from "@/lib/friday/models-local";
 import { useModelsPage } from "../use-models-page";
 
 /** What this PC can run: facts, VRAM and storage bars, device choice, formats. */
@@ -33,36 +34,7 @@ export function SystemSupport() {
     >
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
         <div className="grid gap-2 sm:grid-cols-2">
-          {[
-            ["Operating system", state.system.os],
-            [
-              "CPU",
-              state.system.probedAt
-                ? `${state.system.cpu} · ${state.system.cores} threads`
-                : "unknown",
-            ],
-            [
-              "System RAM",
-              state.system.probedAt && state.system.ramGb ? `${state.system.ramGb} GB` : "unknown",
-            ],
-            ["GPU", state.system.gpu],
-            [
-              "VRAM",
-              state.system.probedAt
-                ? state.system.vramGb
-                  ? `${state.system.vramGb} GB`
-                  : "unknown"
-                : "unknown",
-            ],
-            ["Accelerator", state.system.cuda ?? "unknown"],
-            [
-              "Free disk",
-              state.system.probedAt && state.system.diskFreeGb
-                ? `${state.system.diskFreeGb} GB`
-                : "unknown",
-            ],
-            ["Execution device", state.device],
-          ].map(([k, v]) => (
+          {systemFacts(state.system, state.device).map(([k, v]) => (
             <div key={k} className="hud-tile rounded-surface px-3 py-2">
               <p className="label-xs text-muted-foreground">{k}</p>
               <p className="truncate text-meta text-foreground">{v}</p>
@@ -105,6 +77,7 @@ export function SystemSupport() {
               value={state.device}
               onChange={(k) => engine.setDevice(k as typeof state.device)}
             />
+            <p className="basis-full text-meta-sm text-muted-foreground">{DEVICE_NOTE}</p>
           </div>
           <div className="flex flex-wrap gap-1.5">
             {supportedFormats.map((f) => (

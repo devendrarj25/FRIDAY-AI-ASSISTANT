@@ -49,6 +49,8 @@ export function ProviderGroup({ group }: { group: "local" | "cloud" }) {
                       variant="ghost"
                       onClick={() => engine.testProvider(p.id)}
                       title="Health check"
+                      aria-label={`Health check ${p.name}`}
+                      disabled={Boolean(ps.checking)}
                     >
                       <RadioTower className="size-3.5" />
                     </Button>
@@ -57,6 +59,8 @@ export function ProviderGroup({ group }: { group: "local" | "cloud" }) {
                         href={p.docs}
                         target="_blank"
                         rel="noreferrer"
+                        aria-label={`${p.name} documentation`}
+                        title="Documentation"
                         className="grid size-8 place-items-center rounded-ctl text-muted-foreground hover:text-primary"
                       >
                         <ExternalLink className="size-3.5" />

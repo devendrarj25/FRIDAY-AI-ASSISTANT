@@ -1,51 +1,58 @@
 import { FilterTabs } from "@/components/friday/ui";
 import { categories } from "@/lib/friday/model-catalog";
 import { MODALITY_FILTERS, type FitFilter } from "@/lib/friday/model-sections";
+import { installedKindOf } from "@/lib/friday/models-local";
+import { SELECT_CLASS } from "../chat/chat-bits";
 import { useCatalogScope } from "../catalog-scope";
 
-/** Fit, source, type and input-output filters for the catalogue list. */
+/** Fit, type and input-output filters for the catalogue list. The hosted catalogue has no fit filter: nothing runs on this PC. */
 export function CatalogFilters() {
-  const { scope, fit, setFit, kind, setKind, category, setCategory, modality, setModality } =
-    useCatalogScope();
+  const { scope, fit, setFit, category, setCategory, modality, setModality } = useCatalogScope();
+  // Ears and voices are the Voice tab's, so the Get models list offers no speech type to pick.
+  const types =
+    scope === "local" ? categories.filter((c) => installedKindOf(c) !== "voice") : categories;
+  const modalities =
+    scope === "local" ? MODALITY_FILTERS.filter((f) => !f.key.includes("audio")) : MODALITY_FILTERS;
   return (
-    <div className="mb-3 space-y-2">
-      {kind !== "cloud" ? (
-        <FilterTabs
-          tabs={[
-            { key: "runs", label: "Runs on this PC" },
-            { key: "all", label: "Everything" },
-          ]}
-          value={fit}
-          onChange={(k) => setFit(k as FitFilter)}
-        />
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2" data-catalog-filters="">
+      {scope === "local" ? (
+        <div className="flex items-center gap-2">
+          <span className="text-meta text-muted-foreground">Fit</span>
+          <FilterTabs
+            tabs={[
+              { key: "runs", label: "Runs on this PC" },
+              { key: "all", label: "Everything" },
+            ]}
+            value={fit}
+            onChange={(k) => setFit(k as FitFilter)}
+          />
+        </div>
       ) : null}
-      {scope === "all" ? (
+      <div className="flex min-w-0 items-center gap-2">
+        <span className="text-meta text-muted-foreground">Type</span>
         <FilterTabs
-          tabs={[
-            { key: "all", label: "All sources" },
-            { key: "local", label: "Local" },
-            { key: "cloud", label: "Cloud" },
-          ]}
-          value={kind}
-          onChange={(k) => setKind(k as typeof kind)}
+          tabs={[{ key: "all", label: "All types" }, ...types.map((c) => ({ key: c, label: c }))]}
+          value={category}
+          onChange={(k) => setCategory(k as typeof category)}
+          wrap
         />
-      ) : null}
-      <FilterTabs
-        tabs={[
-          { key: "all", label: "All types" },
-          ...categories.map((c) => ({ key: c, label: c })),
-        ]}
-        value={category}
-        onChange={(k) => setCategory(k as typeof category)}
-      />
-      <FilterTabs
-        tabs={[
-          { key: "all", label: "Any input → output" },
-          ...MODALITY_FILTERS.map((f) => ({ key: f.key, label: f.label })),
-        ]}
-        value={modality}
-        onChange={setModality}
-      />
+      </div>
+      <label className="flex items-center gap-2 text-meta text-muted-foreground">
+        <span>I/O</span>
+        <select
+          aria-label="Input and output"
+          value={modality}
+          onChange={(event) => setModality(event.target.value)}
+          className={SELECT_CLASS}
+        >
+          <option value="all">Any input → output</option>
+          {modalities.map((f) => (
+            <option key={f.key} value={f.key}>
+              {f.label}
+            </option>
+          ))}
+        </select>
+      </label>
     </div>
   );
 }

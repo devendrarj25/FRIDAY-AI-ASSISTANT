@@ -1,8 +1,8 @@
 /**
- * One catalogue list with its own search, filters and paging. The Models page
- * shows the catalogue in three places (Installed models, Get models, Browse
- * cloud catalogue); each mounts a scope, so typing in one never filters another.
- * The list blocks read the scope through `useCatalogScope()`.
+ * One catalogue list with its own search, filters and paging. The Models page shows the catalogue in two places (Get
+ * models on the Local tab and Browse cloud catalogue on the Cloud tab); each mounts a scope, so typing in one never
+ * filters the other. The list blocks read the scope through `useCatalogScope()`. The installed models are not a scope: they
+ * have their own list (local/InstalledModels.tsx), and the Chat tab's list is its own too.
  */
 import {
   createContext,
@@ -24,20 +24,18 @@ import {
   type FitFilter,
 } from "@/lib/friday/model-sections";
 import { models as engine } from "@/lib/friday/models-engine";
+import { catalogPool } from "@/lib/friday/models-local";
+import { VOICE_IDS } from "./local/voice-ids";
 import { useModelsPage } from "./use-models-page";
 
-/**
- * installed = what is on this PC, local = every local model to get, cloud = the cloud catalogue,
- * all = both places with a Place filter (the one list that spans local and cloud).
- */
-export type CatalogScopeName = "installed" | "local" | "cloud" | "all";
+/** local = every local model to get, cloud = the cloud catalogue. */
+export type CatalogScopeName = "local" | "cloud";
+
+/** Rows drawn at first and added by each Show more. */
+export const CATALOG_PAGE = 40;
 
 function useCatalogScopeState(scope: CatalogScopeName) {
-  const { state, statuses } = useModelsPage();
-  const [place, setPlace] = useState<"all" | "local" | "cloud">("all");
-  const kind: "all" | "local" | "cloud" =
-    scope === "all" ? place : scope === "cloud" ? "cloud" : "local";
-  const tab: "catalog" | "installed" = scope === "installed" ? "installed" : "catalog";
+  const { state } = useModelsPage();
   const [category, setCategory] = useState<"all" | ModelCategory>("all");
   const [modality, setModality] = useState("all");
   const [query, setQuery] = useState("");
@@ -50,14 +48,13 @@ function useCatalogScopeState(scope: CatalogScopeName) {
   const [foundPages, setFoundPages] = useState(1);
   const [foundStamp, setFoundStamp] = useState("");
 
-  const pool = useMemo(() => modelCatalog.filter((m) => kind === "all" || m.kind === kind), [kind]);
+  const pool = useMemo(() => catalogPool(modelCatalog, scope, VOICE_IDS), [scope]);
 
   const { filtered, tooBig } = useMemo(() => {
     const q = deferredQuery.trim().toLowerCase();
     const matching = pool.filter((m) => {
       if (category !== "all" && m.category !== category) return false;
       if (modality !== "all" && modalityOf(m).key !== modality) return false;
-      if (tab === "installed" && statuses.get(m.id) === "Not installed") return false;
       if (!q) return true;
       return `${m.name} ${m.provider} ${m.category} ${m.params} ${m.format} ${m.license}`
         .toLowerCase()
@@ -65,16 +62,19 @@ function useCatalogScopeState(scope: CatalogScopeName) {
     });
     // What is installed always stays; the rest is ordered by how well it runs here.
     const arranged = arrangeByFit(matching, (m) => checkSupport(m, state.system).level, {
-      fit: tab === "installed" ? "all" : fit,
+      fit,
       measured: Boolean(state.system.probedAt),
       installed: (m) => Boolean(state.installed[m.id]) && m.kind === "local",
     });
     return { filtered: arranged.shown, tooBig: arranged.hidden };
-  }, [pool, deferredQuery, category, modality, tab, statuses, fit, state.system, state.installed]);
+  }, [pool, deferredQuery, category, modality, fit, state.system, state.installed]);
 
-  const catalogKey = `${query}\u001f${kind}\u001f${category}\u001f${modality}\u001f${tab}\u001f${fit}`;
+  const catalogKey = `${query}\u001f${scope}\u001f${category}\u001f${modality}\u001f${fit}`;
   const foundKey = `${state.discoveryAt ?? 0}:${state.discovered.length}`;
-  const catalogWindow = firstPage(filtered, (catalogStamp === catalogKey ? catalogPages : 1) * 40);
+  const catalogWindow = firstPage(
+    filtered,
+    (catalogStamp === catalogKey ? catalogPages : 1) * CATALOG_PAGE,
+  );
   const foundArranged = useMemo(
     () =>
       arrangeByFit(state.discovered, (d) => onlineFit(d, state.system).level, {
@@ -87,11 +87,11 @@ function useCatalogScopeState(scope: CatalogScopeName) {
   );
   const foundWindow = firstPage(
     foundArranged.shown,
-    (foundStamp === foundKey ? foundPages : 1) * 40,
+    (foundStamp === foundKey ? foundPages : 1) * CATALOG_PAGE,
   );
 
   // Nothing in the catalogue matches what was typed: look online without another click.
-  // Only the Get models list does this, so Installed and the cloud list never start a search.
+  // Only the Get models list does this, so the cloud list never starts a search.
   useEffect(() => {
     if (scope !== "local") return;
     const text = deferredQuery.trim();
@@ -103,9 +103,6 @@ function useCatalogScopeState(scope: CatalogScopeName) {
 
   return {
     scope,
-    tab,
-    kind,
-    setKind: setPlace,
     /** Rows in this list before any search or filter. */
     poolSize: pool.length,
     category,

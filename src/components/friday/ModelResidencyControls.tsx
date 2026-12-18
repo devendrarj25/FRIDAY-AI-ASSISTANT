@@ -2,18 +2,21 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Pin } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import {
-  IDLE_PRESETS,
-  idlePresetFor,
-  loadedNowLine,
-  routeLineOf,
-  useKeepLoaded,
-  useRuntimeStatus,
-} from "@/lib/friday/capability-runtime";
+import { FilterTabs } from "@/components/friday/ui";
+import { IDLE_PRESETS, idlePresetFor, useKeepLoaded } from "@/lib/friday/capability-runtime";
 import { desktopApi } from "@/lib/friday/desktop";
 
 /** "Keep loaded" for one local model: pinned models are never released by the idle timer. Hidden outside the desktop app. */
-export function KeepLoadedButton({ modelId, name }: { modelId: string; name: string }) {
+export function KeepLoadedButton({
+  modelId,
+  name,
+  labelled = false,
+}: {
+  modelId: string;
+  name: string;
+  /** Say "Keep loaded" in words next to the pin (the Live Runtime rows); the icon alone is for tight rows. */
+  labelled?: boolean;
+}) {
   const keep = useKeepLoaded();
   if (!keep.supported) return null;
   const pinned = keep.ids.includes(modelId);
@@ -31,18 +34,20 @@ export function KeepLoadedButton({ modelId, name }: { modelId: string; name: str
       }
     >
       <Pin className={pinned ? "size-3.5 text-primary" : "size-3.5"} />
+      {labelled ? (pinned ? "Kept loaded" : "Keep loaded") : null}
     </Button>
   );
 }
 
 /**
- * What is loaded now and how long an idle model stays: the status line from the governor, the last route, and the
- * Short / Normal / Long release choice. Loading, error with Retry and offline states are shown, never a blank.
+ * The "release after idle" choice: Short, Normal or Long, with the minutes it means. The value is the main process's own
+ * setting (`modelIdleMinutes`), read once and written on a click. Hidden outside the desktop app, where nothing is
+ * released by a timer.
  */
-export function ResidencyStatus() {
-  const { phase, status, error, refresh } = useRuntimeStatus();
+export function IdleReleaseTabs() {
   const [minutes, setMinutes] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState("");
   const api = desktopApi();
 
   useEffect(() => {
@@ -56,74 +61,42 @@ export function ResidencyStatus() {
     };
   }, [api]);
 
-  if (phase === "offline") {
+  if (!api?.setModelIdleMinutes) {
     return (
-      <p className="text-note text-muted-foreground">
-        What is loaded is reported by the FRIDAY desktop app.
-      </p>
+      <span className="text-meta text-muted-foreground">
+        The release time is set in the FRIDAY desktop app.
+      </span>
     );
   }
-  if (phase === "loading") {
-    return (
-      <p role="status" className="text-note text-muted-foreground">
-        Reading what is loaded…
-      </p>
-    );
-  }
-  const choose = async (next: number) => {
+  const choose = async (key: string) => {
+    const preset = IDLE_PRESETS.find((item) => item.id === key);
+    if (!preset) return;
     const before = minutes;
-    setMinutes(next);
+    setMinutes(preset.minutes);
     setSaving(true);
+    setFailed("");
     try {
-      const saved = await api?.setModelIdleMinutes?.(next);
+      const saved = await api.setModelIdleMinutes?.(preset.minutes);
       if (saved?.minutes) setMinutes(saved.minutes);
     } catch {
       setMinutes(before);
+      setFailed("Could not change the release time");
       toast.error("Could not change the release time");
     } finally {
       setSaving(false);
     }
   };
-  const route = routeLineOf(status?.route);
+  const current = idlePresetFor(minutes ?? -1)?.id ?? "";
   return (
-    <div className="space-y-2">
-      {phase === "error" ? (
-        <div className="flex flex-wrap items-center gap-2" role="alert">
-          <p className="text-note text-destructive">{error}</p>
-          <Button size="sm" variant="outline" onClick={() => refresh()}>
-            Retry
-          </Button>
-        </div>
-      ) : null}
-      <p className="text-note text-muted-foreground" role="status">
-        Loaded now: {loadedNowLine(status)}
-        {route ? ` · Last route: ${route}` : ""}
-      </p>
-      {api?.setModelIdleMinutes ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="label-xs text-muted-foreground" id="idle-release-label">
-            Release after idle
-          </span>
-          <div role="group" aria-labelledby="idle-release-label" className="flex flex-wrap gap-2">
-            {IDLE_PRESETS.map((preset) => (
-              <Button
-                key={preset.id}
-                size="sm"
-                variant={idlePresetFor(minutes ?? -1)?.id === preset.id ? "default" : "outline"}
-                className="h-7 px-3 text-xs"
-                aria-pressed={idlePresetFor(minutes ?? -1)?.id === preset.id}
-                disabled={saving}
-                onClick={() => choose(preset.minutes)}
-              >
-                {preset.label} ({preset.minutes} min)
-              </Button>
-            ))}
-          </div>
-          <span className="text-meta-sm text-muted-foreground">
-            Kept-loaded models are never released.
-          </span>
-        </div>
-      ) : null}
+    <div className="flex flex-wrap items-center gap-2" aria-busy={saving}>
+      <span className="text-meta text-muted-foreground" role="status">
+        {failed || (minutes ? `Release after ${minutes} min` : "Reading the release time…")}
+      </span>
+      <FilterTabs
+        tabs={IDLE_PRESETS.map((preset) => ({ key: preset.id, label: preset.label }))}
+        value={current}
+        onChange={(key) => void choose(key)}
+      />
     </div>
   );
 }

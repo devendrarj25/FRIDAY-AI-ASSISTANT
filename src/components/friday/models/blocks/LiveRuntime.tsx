@@ -1,66 +1,165 @@
-import { Play, Square } from "lucide-react";
-import { ResidencyStatus } from "@/components/friday/ModelResidencyControls";
-import { DataTable, StatusPill } from "@/components/friday/ui";
-import { ModelPanel } from "../ModelPanel";
+import { Square } from "lucide-react";
+import { IdleReleaseTabs, KeepLoadedButton } from "@/components/friday/ModelResidencyControls";
+import { EmptyState, MetricBar, StatusPill } from "@/components/friday/ui";
+import { ErrorState } from "@/components/friday/PageStates";
 import { Button } from "@/components/ui/button";
-import { modelById, providerById } from "@/lib/friday/model-catalog";
+import { useKeepLoaded, useRuntimeStatus } from "@/lib/friday/capability-runtime";
+import { modelById, modelByTag, registryTag } from "@/lib/friday/model-catalog";
 import { models as engine } from "@/lib/friday/models-engine";
+import { loadedRows, memoryBars, type ResidentRow } from "@/lib/friday/models-local";
+import { EngineChips } from "../local/EngineChips";
+import { refreshLoaded } from "../local/local-actions";
+import { ModelPanel } from "../ModelPanel";
 import { useModelsPage } from "../use-models-page";
 
-/** Loaded models with live telemetry and Unload. */
-export function LiveRuntime() {
-  const { state, counts } = useModelsPage();
+const normalTag = (id: string) =>
+  String(id ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/:latest$/, "");
+
+/** The governor lists a resident model by engine tag; the page knows it by catalogue id. */
+function matchResident(id: string, resident: readonly ResidentRow[]): ResidentRow | null {
+  const spec = modelById.get(id);
+  const tag = spec ? registryTag(spec) : null;
   return (
-    <ModelPanel title="Live Runtime" hint={`${counts.running} running`}>
-      <div role="region" aria-label="Loaded models — live telemetry">
-        <div className="mb-3">
-          <ResidencyStatus />
-        </div>
-        {Object.keys(state.runtimes).length === 0 ? (
-          <p className="py-6 text-center text-sm text-muted-foreground">
-            No model loaded. Press <Play className="inline size-3.5" /> on any installed model to
-            bring it online.
-          </p>
-        ) : (
-          <DataTable
-            columns={["Model", "State", "Tokens/s", "Latency", "VRAM", "CPU / GPU", "Requests", ""]}
-            rows={Object.values(state.runtimes).map((rt) => {
-              const m = modelById.get(rt.modelId)!;
-              return [
-                <div key="n" className="min-w-0">
-                  <p className="truncate font-medium">{m.name}</p>
-                  <p className="text-meta-sm text-muted-foreground">
-                    {providerById.get(m.provider)?.name} · ctx {m.ctxK}k
-                  </p>
-                </div>,
-                <StatusPill
-                  key="s"
-                  label={rt.state}
-                  tone={rt.state === "Running" ? "accent" : "primary"}
-                />,
-                <span key="t" className="text-meta text-accent">
-                  {rt.tokensPerSec.toFixed(1)}
-                </span>,
-                <span key="l" className="text-meta text-muted-foreground">
-                  {rt.latencyMs} ms
-                </span>,
-                <span key="v" className="text-meta text-warning">
-                  {rt.vramGb.toFixed(1)} GB
-                </span>,
-                <span key="c" className="text-meta text-muted-foreground">
-                  {rt.cpuPct}% / {rt.gpuPct}%
-                </span>,
-                <span key="r" className="text-meta text-muted-foreground">
-                  {rt.requests}
-                </span>,
-                <Button key="a" size="sm" variant="ghost" onClick={() => engine.unload(rt.modelId)}>
-                  <Square className="size-3.5" />
-                  Unload
-                </Button>,
-              ];
-            })}
+    resident.find(
+      (row) =>
+        normalTag(row.id) === normalTag(id) ||
+        (tag !== null && normalTag(row.id) === normalTag(tag)),
+    ) ?? null
+  );
+}
+
+/**
+ * Block "runtime" (Local > Daily): what is loaded on this PC right now. The engines row comes first (state and a quick
+ * Start), then every loaded model with its size, where it sits (GPU or CPU), context and idle timer, and Unload and Keep
+ * loaded. Short, Normal and Long set how long an idle model stays. VRAM and storage bars close the block; a bar says
+ * "estimate" when the numbers are the preview's and not read from this PC.
+ */
+export function LiveRuntime() {
+  const { state, counts, vramUsed } = useModelsPage();
+  const runtime = useRuntimeStatus();
+  const keep = useKeepLoaded();
+  const resident = (runtime.status?.resident ?? []) as readonly ResidentRow[];
+  const rows = loadedRows({
+    runtimes: Object.values(state.runtimes),
+    resident,
+    keptIds: keep.ids,
+    nameOf: (id) => modelById.get(id)?.name ?? id,
+    ctxOf: (id) => modelById.get(id)?.ctxK ?? 0,
+    matchResident,
+    isKnownResident: (row) => modelByTag(row.id) !== null,
+  });
+  const preview = state.bridge !== "desktop";
+  const estimate = preview || !state.system.probedAt;
+  const bars = memoryBars({
+    vramUsedGb: vramUsed,
+    vramTotalGb: state.system.vramGb,
+    gpu: state.system.gpu,
+    storageGb: counts.diskGb,
+    diskFreeGb: state.system.diskFreeGb,
+  });
+
+  return (
+    <ModelPanel
+      title="Live Runtime"
+      hint={`${rows.length} loaded`}
+      actions={<IdleReleaseTabs />}
+      bodyClassName="@container space-y-3"
+    >
+      <EngineChips />
+      <div role="region" aria-label="Loaded models — live telemetry" className="space-y-3">
+        {runtime.phase === "error" && rows.length === 0 ? (
+          <ErrorState
+            title="What is loaded could not be read"
+            error={runtime.error}
+            onRetry={() => void runtime.refresh()}
           />
+        ) : rows.length === 0 ? (
+          <EmptyState
+            title="Nothing is loaded."
+            hint={
+              runtime.phase === "loading"
+                ? "Reading what is loaded…"
+                : "FRIDAY loads a model when a turn needs it."
+            }
+          />
+        ) : (
+          <ul
+            aria-label="Loaded models"
+            className="hud-tile divide-y divide-border/60 rounded-surface"
+          >
+            {rows.map((row) => (
+              <li
+                key={row.id}
+                data-loaded-model={row.id}
+                className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 px-3 py-2.5 @3xl:grid-cols-[minmax(0,1fr)_5rem_6rem_6rem_9rem_auto]"
+              >
+                <span className="truncate font-medium" title={row.name}>
+                  {row.name}
+                </span>
+                <span className="text-meta text-muted-foreground">{row.size}</span>
+                <span>{row.device ? <StatusPill label={row.device} tone="primary" /> : null}</span>
+                <span className="text-meta text-muted-foreground">{row.ctx}</span>
+                <span className="text-meta text-muted-foreground">{row.idle}</span>
+                <span className="flex items-center justify-end gap-1.5">
+                  {modelById.has(row.id) ? (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        aria-label={`Unload: ${row.name}`}
+                        onClick={() => {
+                          engine.unload(row.id);
+                          refreshLoaded();
+                        }}
+                      >
+                        <Square className="size-3.5" aria-hidden="true" />
+                        Unload
+                      </Button>
+                      <KeepLoadedButton modelId={row.id} name={row.name} labelled />
+                    </>
+                  ) : null}
+                </span>
+              </li>
+            ))}
+          </ul>
         )}
+        <div className="grid gap-4 md:grid-cols-2">
+          {bars.vram ? (
+            <MetricBar
+              label="VRAM in use"
+              value={bars.vram.percent}
+              detail={bars.vram.detail}
+              tone="primary"
+            />
+          ) : (
+            <p className="text-meta text-muted-foreground">
+              VRAM in use: unknown until the PC is checked.
+            </p>
+          )}
+          {bars.storage ? (
+            <MetricBar
+              label="Model storage"
+              value={bars.storage.percent}
+              detail={bars.storage.detail}
+              tone="primary"
+            />
+          ) : (
+            <p className="text-meta text-muted-foreground">
+              Model storage: free disk is not known yet.
+            </p>
+          )}
+        </div>
+        {estimate ? (
+          <p className="flex items-center gap-2 text-meta-sm text-muted-foreground">
+            <StatusPill label="estimate" tone="muted" />
+            {preview
+              ? "Preview mode: these numbers are estimates until the desktop app reads them."
+              : "Check system reads the real numbers."}
+          </p>
+        ) : null}
       </div>
     </ModelPanel>
   );

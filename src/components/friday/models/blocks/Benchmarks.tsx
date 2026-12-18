@@ -1,21 +1,31 @@
-import { Gauge } from "lucide-react";
-import { DataTable } from "@/components/friday/ui";
+import { Button } from "@/components/ui/button";
+import { DataTable, EmptyState } from "@/components/friday/ui";
 import { ModelPanel } from "../ModelPanel";
 import { modelById } from "@/lib/friday/model-catalog";
 import { useModelsPage } from "../use-models-page";
+import { useModelsJump } from "../use-models-jump";
 
-/** Benchmarks and comparison table. */
+/** Benchmarks and comparison table. A model measured once stays here until it is measured again. */
 export function Benchmarks() {
   const { state } = useModelsPage();
+  const jump = useModelsJump();
+  const measured = Object.values(state.benchmarks).filter((b) => modelById.has(b.modelId));
   return (
-    <ModelPanel
-      title="Benchmarks & comparison"
-      hint={`${Object.keys(state.benchmarks).length} measured`}
-    >
-      {Object.keys(state.benchmarks).length === 0 ? (
-        <p className="py-6 text-center text-sm text-muted-foreground">
-          No benchmark yet — press <Gauge className="inline size-3.5" /> on a model in the catalog.
-        </p>
+    <ModelPanel title="Benchmarks & comparison" hint={`${measured.length} measured`}>
+      {measured.length === 0 ? (
+        <EmptyState
+          title="No benchmark yet."
+          hint="Open Installed models, More, Benchmark on a model."
+          action={
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => jump({ section: "local", open: "installed" })}
+            >
+              Open Installed models
+            </Button>
+          }
+        />
       ) : (
         <DataTable
           columns={[
@@ -27,7 +37,7 @@ export function Benchmarks() {
             "Peak VRAM",
             "Measured",
           ]}
-          rows={Object.values(state.benchmarks)
+          rows={[...measured]
             .sort((a, b) => b.tokensPerSec - a.tokensPerSec)
             .map((b) => {
               const m = modelById.get(b.modelId)!;

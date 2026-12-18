@@ -1,6 +1,8 @@
 import { Trash2 } from "lucide-react";
 import { StatusPill } from "@/components/friday/ui";
 import { Badge } from "@/components/ui/badge";
+import { fitChip, fitFromSupport } from "@/lib/friday/model-chips";
+import { ModelChipPill } from "../ModelChipPill";
 import { Button } from "@/components/ui/button";
 import { onlineFit } from "@/lib/friday/model-sections";
 import { models as engine } from "@/lib/friday/models-engine";
@@ -13,10 +15,14 @@ export function FoundOnline() {
   const { scope, foundArranged, foundWindow, foundKey, foundStamp, setFoundStamp, setFoundPages } =
     useCatalogScope();
   // Models found online are local models to get: only the Get models list shows them.
-  if (scope !== "local" && scope !== "all") return null;
+  if (scope !== "local") return null;
   if (!(state.discovered.length > 0 || state.discoveryError)) return null;
   return (
-    <div className="mb-3 rounded-surface border border-border/60 bg-muted/20 p-2">
+    <section
+      aria-label="Found online"
+      data-found-online=""
+      className="rounded-surface border border-border/60 bg-muted/20 p-2"
+    >
       <div className="mb-1.5 flex items-center justify-between">
         <span className="label-xs text-muted-foreground">
           {state.discoveryError
@@ -46,12 +52,19 @@ export function FoundOnline() {
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-1">
-              <span title={onlineFit(d, state.system).reason}>
-                <StatusPill
-                  label={onlineFit(d, state.system).level}
-                  tone={onlineFit(d, state.system).tone}
-                />
-              </span>
+              {(() => {
+                const fit = onlineFit(d, state.system);
+                const kind = fitFromSupport(fit.level);
+                return kind ? (
+                  <span title={fit.reason}>
+                    <ModelChipPill chip={fitChip(kind)} />
+                  </span>
+                ) : (
+                  <span title={fit.reason}>
+                    <StatusPill label={fit.level} tone={fit.tone} />
+                  </span>
+                );
+              })()}
               <Badge variant="outline" className="label-xs">
                 {d.category}
               </Badge>
@@ -88,6 +101,6 @@ export function FoundOnline() {
           </Button>
         ) : null}
       </div>
-    </div>
+    </section>
   );
 }

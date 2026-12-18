@@ -1,80 +1,56 @@
-import { Download } from "lucide-react";
+import { MonitorCog } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { sourceCount } from "@/lib/friday/model-sources";
-import { formatGb, models as engine } from "@/lib/friday/models-engine";
-import { useModelsPage } from "../use-models-page";
+import { models as engine } from "@/lib/friday/models-engine";
 import { useCatalogScope } from "../catalog-scope";
+import { CatalogRowList } from "../local/CatalogRowList";
+import { useModelsPage } from "../use-models-page";
 
-/** Recommended for this PC, and bigger models for a bigger rig. */
+/** Recommended for this PC, and bigger models for a bigger rig: each a short list of rows with Download. */
 export function RecommendedModels() {
   const { state, recommended, stretch } = useModelsPage();
   const { scope } = useCatalogScope();
-  if (!(scope === "local" && (recommended.length > 0 || stretch.length > 0))) return null;
+  if (scope !== "local") return null;
+  const probed = Boolean(state.system.probedAt);
+  const pc = [
+    state.system.gpu || "CPU",
+    state.system.vramGb ? `${state.system.vramGb} GB VRAM` : "",
+    state.system.ramGb ? `${state.system.ramGb} GB RAM` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
   return (
-    <div className="mb-3 grid gap-2 lg:grid-cols-2">
-      <div className="rounded-surface border border-border/60 bg-muted/20 p-2">
-        <p className="label-xs mb-1.5 text-muted-foreground">
-          Recommended for this PC · {state.system.gpu || "CPU"} · {state.system.vramGb} GB VRAM ·{" "}
-          {state.system.ramGb} GB RAM
+    <div className="space-y-5" data-recommended="">
+      <section aria-label="Recommended for this PC" className="space-y-1.5">
+        <p className="label-xs text-primary/80">
+          Recommended for this PC ({recommended.length}) · {pc}
         </p>
-        <div className="space-y-1">
-          {recommended.map((m) => (
-            <div
-              key={m.id}
-              className="flex items-center justify-between gap-2 rounded px-2 py-1 text-xs hover:bg-muted/40"
-            >
-              <div className="min-w-0">
-                <div className="truncate font-medium">{m.name}</div>
-                <div className="truncate text-meta-sm text-muted-foreground">
-                  {m.category} · {formatGb(m.sizeGb)} · {sourceCount(m.id)} source(s)
-                </div>
-              </div>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={Boolean(state.installed[m.id])}
-                onClick={() => engine.install(m.id)}
-              >
-                {state.installed[m.id] ? "Installed" : "Download"}
-              </Button>
-            </div>
-          ))}
-          {recommended.length === 0 ? (
-            <p className="px-2 py-1 text-xs text-muted-foreground">
-              No catalog model fits this machine yet — run a hardware scan.
-            </p>
-          ) : null}
-        </div>
-      </div>
-      <div className="rounded-surface border border-border/60 bg-muted/20 p-2">
-        <p className="label-xs mb-1.5 text-muted-foreground">
-          Bigger rigs · downloadable, needs more VRAM/RAM
-        </p>
-        <div className="space-y-1">
-          {stretch.map((m) => (
-            <div
-              key={m.id}
-              className="flex items-center justify-between gap-2 rounded px-2 py-1 text-xs hover:bg-muted/40"
-            >
-              <div className="min-w-0">
-                <div className="truncate font-medium">{m.name}</div>
-                <div className="truncate text-meta-sm text-muted-foreground">
-                  {m.category} · {formatGb(m.sizeGb)} · wants {m.vramGb} GB VRAM
-                </div>
-              </div>
-              <Button
-                size="sm"
-                variant="ghost"
-                aria-label={`Install ${m.name}`}
-                title="Install"
-                onClick={() => engine.install(m.id)}
-              >
-                <Download className="size-3.5" />
-              </Button>
-            </div>
-          ))}
-        </div>
-      </div>
+        {!probed ? (
+          <p className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
+            PC not checked yet.
+            <Button size="sm" variant="outline" onClick={() => engine.probeSystem()}>
+              <MonitorCog className="size-3.5" aria-hidden="true" />
+              Check system
+            </Button>
+          </p>
+        ) : recommended.length === 0 ? (
+          <p className="text-meta text-muted-foreground">
+            No catalog model fits this machine yet — run a hardware scan.
+          </p>
+        ) : (
+          <CatalogRowList label="Recommended for this PC" specs={recommended} />
+        )}
+      </section>
+      {stretch.length > 0 ? (
+        <section aria-label="Bigger rigs" className="space-y-1.5">
+          <p className="label-xs text-primary/80">
+            Bigger rigs ({stretch.length}) · downloadable, needs more VRAM/RAM
+          </p>
+          <p className="text-meta-sm text-muted-foreground">
+            Shown for planning. You can still install one.
+          </p>
+          <CatalogRowList label="Bigger rigs" specs={stretch} />
+        </section>
+      ) : null}
     </div>
   );
 }
