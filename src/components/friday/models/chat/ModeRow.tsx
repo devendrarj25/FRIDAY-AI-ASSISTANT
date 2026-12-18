@@ -123,7 +123,7 @@ export function ModeRow({ selection }: { selection: ChatSelection }) {
               <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
               {scopeNote}
             </span>
-            <Button size="sm" variant="outline" onClick={() => void setMultiStrategy("auto")}>
+            <Button size="sm" variant="outline" onClick={() => setMultiStrategy("auto")}>
               Set strategy to Auto
             </Button>
           </p>

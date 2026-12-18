@@ -28,7 +28,7 @@ export function RoutingPlayground() {
           className="h-20 w-full rounded-ctl border border-border bg-surface px-2 py-1.5 text-sm text-foreground outline-none focus:border-primary/50"
         />
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" variant="outline" disabled={running} onClick={() => void run()}>
+          <Button size="sm" variant="outline" disabled={running} onClick={() => run()}>
             Dry run
           </Button>
           <span className="text-meta text-muted-foreground">

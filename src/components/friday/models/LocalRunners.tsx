@@ -11,7 +11,7 @@ import { useInstaller } from "@/lib/friday/use-installer";
 import runnersFile from "../../../../config/local-runners.json";
 import { ComfyPanel } from "./ComfyPanel";
 import { useRunnerFlow } from "./local/use-runner-flow";
-import { refreshRunnerStatus, useRunnerStatus } from "./local/runner-status";
+import { refreshRunnerStatus, useRunnerStatus } from "./local/runner-flow-status";
 import { modelsPageClock } from "./use-models-page";
 
 /** Engines and launchers: every official launcher with the buttons that make sense for its state, and what each model serves. */

@@ -107,11 +107,7 @@ export function MultiModelMode() {
             </p>
             <div className="flex flex-wrap gap-2">
               {!multi ? (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => void applySelectionMode("multi")}
-                >
+                <Button size="sm" variant="outline" onClick={() => applySelectionMode("multi")}>
                   Use Multi mode
                 </Button>
               ) : null}

@@ -2,7 +2,7 @@ import { useCallback, useState } from "react";
 import { desktopApi } from "@/lib/friday/desktop";
 import { installer } from "@/lib/friday/installer-engine";
 import { runnerPackage } from "@/lib/friday/model-sections";
-import { refreshRunnerStatus } from "./runner-status";
+import { refreshRunnerStatus } from "./runner-flow-status";
 import runnersFile from "../../../../../config/local-runners.json";
 
 export type Runner = (typeof runnersFile.runners)[number];

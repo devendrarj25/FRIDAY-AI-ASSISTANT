@@ -75,7 +75,7 @@ function CoreRow() {
         variant="link"
         className="h-auto p-0"
         onClick={() =>
-          void router.navigate({ to: "/settings", search: { section: "general" } as never })
+          router.navigate({ to: "/settings", search: { section: "general" } as never })
         }
       >
         Open Brain settings

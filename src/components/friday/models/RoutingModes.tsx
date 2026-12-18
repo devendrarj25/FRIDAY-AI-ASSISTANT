@@ -90,7 +90,7 @@ export function RoutingModes() {
           {scope ? (
             <p className="flex flex-wrap items-center gap-2 text-meta text-warning @md:pl-[8.75rem]">
               <span>{scope}</span>
-              <Button size="sm" variant="outline" onClick={() => void setMultiStrategy("auto")}>
+              <Button size="sm" variant="outline" onClick={() => setMultiStrategy("auto")}>
                 Set strategy to Auto
               </Button>
             </p>

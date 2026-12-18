@@ -86,7 +86,7 @@ export function FallbackOrder({ resolution }: { resolution: ModeResolution | nul
               variant="outline"
               disabled={!desktop || asking}
               title={desktop ? undefined : "Needs the desktop app"}
-              onClick={() => void ask()}
+              onClick={() => ask()}
             >
               Ask the router (dry run)
             </Button>

@@ -5,7 +5,7 @@ import { engineChips, type EngineChipTone } from "@/lib/friday/models-local";
 import { cn } from "@/lib/utils";
 import { useModelsJump } from "../use-models-jump";
 import { useRunnerFlow, type Runner } from "./use-runner-flow";
-import { useRunnerStatus } from "./runner-status";
+import { useRunnerStatus } from "./runner-flow-status";
 import runnersFile from "../../../../../config/local-runners.json";
 
 const DOT: Record<EngineChipTone, string> = {
@@ -99,7 +99,7 @@ export function EngineChips() {
       {runners.phase === "error" ? (
         <p role="alert" className="flex flex-wrap items-center gap-2 text-note text-destructive">
           The engines could not be read: {runners.error}
-          <Button size="sm" variant="outline" onClick={() => void runners.refresh()}>
+          <Button size="sm" variant="outline" onClick={() => runners.refresh()}>
             Retry
           </Button>
         </p>

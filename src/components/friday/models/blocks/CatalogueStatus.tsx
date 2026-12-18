@@ -70,7 +70,7 @@ export function CatalogueStatus() {
           variant="outline"
           disabled={running}
           title="Re-read the official pricing pages. Never sends a prompt."
-          onClick={() => void refresh.run()}
+          onClick={() => refresh.run()}
         >
           <RefreshCw className="size-4" />
           {running ? "Refreshing..." : "Refresh now"}
@@ -177,7 +177,7 @@ export function CatalogueStatus() {
                   ? "Capability checks run only on a model with official free proof that can answer now."
                   : "Sends one probe to this free-verified model. No paid model is called."
             }
-            onClick={() => void verify()}
+            onClick={() => verify()}
           >
             <ScanSearch className="size-4" />
             {checking ? "Checking..." : "Verify capabilities"}

@@ -65,7 +65,7 @@ export function FreeModels() {
             variant="outline"
             disabled={refresh.phase === "running"}
             title="Re-read the official pricing pages. Never sends a prompt."
-            onClick={() => void refresh.run()}
+            onClick={() => refresh.run()}
           >
             <RefreshCw className="size-4" />
             {refresh.phase === "running" ? "Refreshing..." : "Refresh free list"}
@@ -78,7 +78,7 @@ export function FreeModels() {
               test.blocked ||
               "Sends one tiny probe to each proven-free model. No paid model is called."
             }
-            onClick={() => void test.run()}
+            onClick={() => test.run()}
           >
             <FlaskConical className="size-4" />
             {running ? "Testing..." : "Test my free models"}

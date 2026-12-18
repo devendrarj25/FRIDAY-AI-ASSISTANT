@@ -168,7 +168,7 @@ export function ProviderUse({
             Mark this model free
           </Button>
           {declared.length > 0 ? (
-            <Button size="sm" variant="outline" onClick={() => void removeMarks()}>
+            <Button size="sm" variant="outline" onClick={() => removeMarks()}>
               Remove my free-tier marks
             </Button>
           ) : null}

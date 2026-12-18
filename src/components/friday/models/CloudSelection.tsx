@@ -206,7 +206,7 @@ export function CloudSelection({ models }: { models: readonly RegistryModel[] })
             size="sm"
             disabled={allow.saving || allow.phase === "offline"}
             title={allow.phase === "offline" ? "Saving runs in the FRIDAY desktop app." : undefined}
-            onClick={() => void save()}
+            onClick={() => save()}
           >
             {allow.saving ? "Saving..." : "Save selection"}
           </Button>
