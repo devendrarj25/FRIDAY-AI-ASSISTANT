@@ -4,6 +4,9 @@ import { Button } from "@/components/ui/button";
 import { StatusPill } from "@/components/friday/ui";
 import { LiveBadge } from "@/components/friday/PageStates";
 import { desktopApi } from "@/lib/friday/desktop";
+import { MANUAL_FALLBACK_LABELS } from "@/lib/friday/model-modes";
+import { modeWord } from "@/lib/friday/models-chat";
+import { QUALITY_TARGET_LABELS, ROUTE_STRATEGY_LABELS } from "@/lib/friday/model-registry";
 import {
   formatTokens,
   modelLivePageStatus,
@@ -115,15 +118,27 @@ export function RouterHealth() {
       >
         <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-sm">
           <dt className="text-muted-foreground">Mode</dt>
-          <dd>{registry.routeMode}</dd>
+          <dd>{modeWord(registry.routeMode)}</dd>
           <dt className="text-muted-foreground">Cost policy</dt>
           <dd>{registry.policy}</dd>
           <dt className="text-muted-foreground">Quality</dt>
-          <dd>{registry.qualityTarget}</dd>
+          <dd>{QUALITY_TARGET_LABELS[registry.qualityTarget]}</dd>
           <dt className="text-muted-foreground">Strategy</dt>
-          <dd>{registry.strategy}</dd>
+          <dd title="One stored strategy, read for every mode">
+            {ROUTE_STRATEGY_LABELS[registry.strategy]}
+          </dd>
           <dt className="text-muted-foreground">Picked models</dt>
-          <dd>{registry.selected.length ? registry.selected.length : "Auto"}</dd>
+          <dd>
+            {registry.selected.length
+              ? registry.selected.map((id) => names.get(id)?.label ?? id).join(", ")
+              : "None (the router chooses)"}
+          </dd>
+          {registry.routeMode === "manual" ? (
+            <>
+              <dt className="text-muted-foreground">If the pick fails</dt>
+              <dd>{MANUAL_FALLBACK_LABELS[registry.manualFallback]}</dd>
+            </>
+          ) : null}
           {ready ? (
             <>
               <dt className="text-muted-foreground">Requests</dt>

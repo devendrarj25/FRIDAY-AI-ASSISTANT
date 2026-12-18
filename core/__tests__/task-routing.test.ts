@@ -12,6 +12,7 @@ import {
   taskPreference,
   type TaskRow,
 } from "../../src/lib/friday/brain/task-routing";
+import { jobEffectLabel } from "../../src/lib/friday/model-jobs";
 import { modelsSource } from "./helpers/models-sources";
 
 const rows: TaskRow[] = [
@@ -85,7 +86,9 @@ describe("Task routing says who reads each assignment", () => {
     for (const [key, effect] of Object.entries(effects)) {
       if (effect === "turns") expect(readable.has(key), key).toBe(true);
     }
-    expect(modelsSource()).toContain("not used yet");
+    // The pill beside each job comes from the jobs registry, so a job nothing reads says "not used yet".
+    expect(modelsSource()).toContain("jobEffectLabel(");
+    expect(jobEffectLabel({ effect: "none" })).toEqual({ label: "not used yet", tone: "muted" });
   });
 
   it("the memory jobs are read by the vector index, so they are not dead rows", () => {

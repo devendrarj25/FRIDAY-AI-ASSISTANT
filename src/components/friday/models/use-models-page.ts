@@ -225,8 +225,9 @@ function useModelsPageState(link: ModelsLink | undefined) {
       jobsSet: turnJobs.filter((t) => Boolean(state.routing[t.key])).length,
       jobsTotal: turnJobs.length,
       jobsUnused: routingTasks.filter((t) => t.effect === "none").length,
-      multiPicked: state.multiModel.length,
-      parallel: Boolean(state.parallel),
+      // The picks and the strategy are the router's own stored values (the registry), not the old page-only list.
+      multiPicked: registry.routeMode === "multi" ? registry.selected.length : 0,
+      parallel: registry.strategy === "parallel" || registry.strategy === "race",
       routeModeLabel: ROUTE_MODE_LABELS[registry.routeMode].split(" (")[0] ?? "Auto",
       qualityLabel: QUALITY_TARGET_LABELS[registry.qualityTarget] ?? "Balanced",
       strategyLabel: ROUTE_STRATEGY_LABELS[registry.strategy] ?? "Auto",

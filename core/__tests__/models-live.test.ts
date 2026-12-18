@@ -316,7 +316,11 @@ describe("speech and voice routing are the voice stack's real choices", () => {
     const voice = routingTasks.find((t) => t.key === "voice")!;
     expect(speech.only).toEqual(Object.values(STT_SIZE_MODEL));
     expect(voice.only).toEqual([NEURAL_VOICE_MODEL]);
-    expect(modelsSource()).toContain("(!task.only || task.only.includes(m.id))");
+    // The one rule that decides which models a job may be given now lives in the Chat tab's pure layer, and the
+    // Task routing select and the quick job chips both read it (a job's own id list narrows the category).
+    const chat = readFileSync(path.join(root, "src/lib/friday/models-chat.ts"), "utf8");
+    expect(chat).toContain("(!job.only || job.only.includes(model.id))");
+    expect(modelsSource()).toContain("jobModelOptions(");
   });
 
   it("assigning a speech model sets the Settings size, and the Settings size sets the assignment", async () => {
