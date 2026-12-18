@@ -458,6 +458,19 @@ const BUILTIN: Omit<CapabilityResource, "id" | "available" | "health">[] = [
       "live diagram of every FLOW_CHART node against its real module; switches go through owner approval; permission, privacy, governance, billing, and tool-authority cannot be switched",
   },
   {
+    type: "system",
+    name: "Voice engines",
+    ref: "voice-engines",
+    capabilities: ["voice", "ears", "speech", "status", "inventory", "engines"],
+    reliability: null,
+    latencyMs: null,
+    cost: "free",
+    permission: "open",
+    runnable: false,
+    detail:
+      "which ears, voices and online lanes FRIDAY has and which are ready, from the engine registry and the last speech status (read-only data; no key is shown); the cloud realtime voice is a separate chat without tools or memory",
+  },
+  {
     type: "tool",
     name: "Read a flow",
     ref: "flow.read",

@@ -34,6 +34,7 @@ export function checkMicrophone(): Promise<PreflightResult> {
       : {}),
     closedReason: micClosedReason,
     liveTrack: () => voiceGate.micStream()?.getAudioTracks()[0] ?? null,
+    liveSignal: () => voiceGate.signalState(),
     deviceId: preferences.getSnapshot().voice.inputDeviceId || null,
   });
 }

@@ -103,6 +103,14 @@ export interface SttStatus {
   loadCount?: number;
   moonshineReady?: boolean;
   windowsSpeech?: boolean;
+  /** FRIDAY's own ears as the speech worker reports them: installed and certified, loaded now, and why one cannot open. */
+  ownEars?: ReadonlyArray<{
+    id: string;
+    label: string;
+    ready: boolean;
+    loaded: boolean;
+    error?: string;
+  }>;
   /** The optional Trelis Hinglish ear: its pinned files are on disk and the PC can run it (unset = not reported). */
   hinglishEarTrelisReady?: boolean;
   /** Why the last request for the Trelis ear fell back to the usual one. */
@@ -895,6 +903,8 @@ export class DesktopDictation {
   private workletSeenAt = 0;
   private bugLogged = false;
   private lastFault = "";
+  /** When the live track went muted (0 while it is not): a short mute is waited out, and its unmute clears it. */
+  private mutedAt = 0;
   private histogram = emptyHistogram();
   private readonly restartStamps: number[] = [];
 
@@ -1116,6 +1126,9 @@ export class DesktopDictation {
       const speechFor = this.speechSince ? performance.now() - this.speechSince : 0;
       if (!workletCapturing()) this.workletSeenAt = 0;
       else if (!this.workletSeenAt) this.workletSeenAt = performance.now();
+      const muted = Boolean(track?.muted);
+      if (muted && !this.mutedAt) this.mutedAt = Date.now();
+      else if (!muted) this.mutedAt = 0;
       const decision = micWatch({
         live: true,
         lastFrameMono: clock.lastFrameMono,
@@ -1127,11 +1140,22 @@ export class DesktopDictation {
         segmentWallMs: this.startedAt && this.speaking ? Date.now() - this.startedAt : 0,
         maxUtteranceMs: this.options.maxUtteranceMs ?? LONGFORM_MAX_UTTERANCE_MS,
         trackState: track?.readyState ?? "live",
-        muted: Boolean(track?.muted),
+        muted,
+        mutedForMs: this.mutedAt ? Date.now() - this.mutedAt : 0,
         workletOn: workletCapturing(),
         workletLiveForMs: this.workletSeenAt ? performance.now() - this.workletSeenAt : 0,
       });
-      if (!decision.restart || !decision.kind) return;
+      if (!decision.restart || !decision.kind) {
+        // Frames flow again: the next fault of the same kind is reported again, not swallowed as a repeat.
+        if (
+          this.lastFault &&
+          !muted &&
+          clock.lastFrameMono > 0 &&
+          performance.now() - clock.lastFrameMono < 1000
+        )
+          this.lastFault = "";
+        return;
+      }
       if (this.lastFault === decision.message) return;
       const now = Date.now();
       if (!allowRestart(this.restartStamps, now)) {
@@ -1167,7 +1191,15 @@ export class DesktopDictation {
       this.raiseFault(track.readyState === "ended" ? "track-ended" : "track-muted");
     };
     track.addEventListener("ended", mark);
-    track.addEventListener("mute", mark);
+    // A mute is noted, not raised: the watchdog names it only if it outlasts the grace, and an unmute clears it.
+    track.addEventListener("mute", () => {
+      if (!this.mutedAt) this.mutedAt = Date.now();
+    });
+    track.addEventListener("unmute", () => {
+      this.mutedAt = 0;
+      this.lastFault = "";
+      this.captureHealthy = true;
+    });
   }
 
   private raiseFault(kind: MicFaultKind) {

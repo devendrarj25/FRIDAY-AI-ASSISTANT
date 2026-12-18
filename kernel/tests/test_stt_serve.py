@@ -350,6 +350,10 @@ class SttAudioGuardTests(unittest.TestCase):
             }
         )
         self.assertEqual(windows["engine"], "windows-speech")
+        # Windows speech may be served online unless proven on this device: the ladder never calls it local.
+        self.assertFalse(windows["local"])
+        self.assertIn("may use the online service", windows["reason"])
+        self.assertTrue(moon["local"])
 
 
 if __name__ == "__main__":

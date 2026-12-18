@@ -3524,6 +3524,8 @@ const ROUTABLE_TTL_MS = 30000;
 // for a full TTL and the owner would see an empty selector after every restart.
 const EMPTY_ROUTABLE_TTL_MS = 4000;
 let routableCache = { at: 0, models: [] };
+// True once a live detection of this run filled the cache. The catalogue read back from disk at boot is not it.
+let routableLive = false;
 let routableInFlight = null;
 let kernelSyncInFlight = null;
 
@@ -3542,6 +3544,7 @@ async function refreshRoutable(force = false, trigger = "") {
     .routable(modelsContext())
     .then((result) => {
       routableCache = result;
+      routableLive = true;
       if (
         named === "foreground" ||
         named === "manual" ||
@@ -3882,10 +3885,18 @@ async function resolveChatModels(
   routeModeOverride = null,
   extraOptions = {},
 ) {
-  const { models } = await refreshRoutable();
+  // A spoken turn never waits for a catalogue that is merely old: the last live one is used as it is and refreshed
+  // behind the turn (a stale-while-revalidate read), so a long-idle turn does not pay a full model detection before its
+  // first word. A catalogue that was invalidated (`at` is 0: a stricter policy, an access tier or a billing change) or
+  // that was only read back from disk at boot is awaited, so the billing classification of this turn is current.
+  const spoken = extraOptions.surface === "voice";
+  const warmCatalogue =
+    spoken && routableLive && routableCache.at > 0 && routableCache.models.length > 0;
+  if (warmCatalogue) void refreshRoutable().catch(() => undefined);
+  const { models } = warmCatalogue ? routableCache : await refreshRoutable();
   if (!models.length) return [];
   // The first turn right after launch waits a moment for the hardware probe so a local choice sees real facts.
-  // Once per app run, and never for the voice surface (its 800 ms budget has no room for a wait).
+  // Once per app run, and never for the voice surface (a spoken turn has no room for a wait).
   if (!lastHardware && hardwareBoot && !hardwareBootWaited && extraOptions.surface !== "voice") {
     hardwareBootWaited = true;
     let waitTimer = null;
@@ -3944,7 +3955,20 @@ async function resolveChatModels(
     const hedge = modelRouter.hedgeFree(models, routeOptions);
     if (hedge.candidates.length) log(`voice free ladder: ${hedge.candidates.join(", ")}`);
   }
-  await modelsApi.lazyVerifyForRoute(models, routeOptions);
+  if (spoken) {
+    // A live probe of an unverified free-class cloud model can take seconds: a spoken turn goes on with what is
+    // verified now (an unverified model stays unroutable, both firewalls unchanged) and the evidence lands for the
+    // next turn. The kernel mirror is synced again when the probe settles, so its own billing firewall holds the same
+    // record, and a model verified in the background is not refused there on the next turn.
+    void modelsApi
+      .lazyVerifyForRoute(models, routeOptions)
+      .then(async () => {
+        await syncKernelModels();
+      })
+      .catch((error) => log(`voice background verify failed: ${error?.message || error}`));
+  } else {
+    await modelsApi.lazyVerifyForRoute(models, routeOptions);
+  }
   // The live probe may have promoted a free-class candidate to VERIFIED.
   // Mirror that exact record into the kernel before its independent billing
   // firewall sees the request; otherwise the kernel would still hold the

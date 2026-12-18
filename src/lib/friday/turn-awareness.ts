@@ -17,6 +17,7 @@ import { shouldAttachProjectExtra } from "./brain/project-workspace-observe";
 import { shouldAttachSandboxExtra } from "./brain/sandbox-observe";
 import { shouldAttachTasksExtra } from "./brain/tasks-observe";
 import { shouldAttachTerminalExtra } from "./brain/terminal-observe";
+import { shouldAttachVoiceExtra } from "./brain/voice-observe";
 import { formatBrowserExtra } from "./browser-awareness";
 import { formatDoctorExtra } from "./doctor-awareness";
 import { formatInstallerExtra } from "./installer-awareness";
@@ -26,6 +27,7 @@ import { formatProjectExtra } from "./project-workspace-awareness";
 import { formatSandboxExtra, sandboxSnapshot } from "./sandbox-awareness";
 import { formatTasksExtra } from "./tasks-awareness";
 import { formatTerminalExtra, terminalSnapshot } from "./terminal-awareness";
+import { formatVoiceExtra } from "./voice-awareness";
 
 export type TurnAwarenessKind = "typed" | "voice" | "phone";
 
@@ -75,6 +77,7 @@ export function turnAwarenessExtra(
     }
     if (shouldAttachProjectExtra(prompt)) parts.push(formatProjectExtra());
     if (shouldAttachBrowserExtra(prompt)) parts.push(formatBrowserExtra());
+    if (shouldAttachVoiceExtra(prompt)) parts.push(formatVoiceExtra());
   } catch {
     /* session store unavailable in tests / preview */
   }

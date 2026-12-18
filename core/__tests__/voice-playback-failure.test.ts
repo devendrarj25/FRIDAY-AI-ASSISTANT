@@ -62,7 +62,8 @@ const pcmReply = () => {
 
 describe("a clip that never sounded is not reported as spoken", () => {
   let lib: typeof import("../../src/lib/friday/voice-library");
-  let playMode: "ok" | "reject" | "error";
+  let playMode: "ok" | "reject" | "error" | "hang";
+  let clipSeconds: number;
   let spoke: string[];
 
   const synthWindow = (voices: Array<{ name: string; lang: string }>, endsAfter: number | null) => {
@@ -97,15 +98,17 @@ describe("a clip that never sounded is not reported as spoken", () => {
   beforeEach(async () => {
     spoke = [];
     playMode = "ok";
+    clipSeconds = Number.NaN;
     class FakeAudio {
       volume = 1;
+      duration = clipSeconds;
       onended: (() => void) | null = null;
       onerror: (() => void) | null = null;
       constructor(public src: string) {}
       play() {
         if (playMode === "reject") return Promise.reject(new Error("NotAllowedError"));
         if (playMode === "error") setTimeout(() => this.onerror?.(), 1);
-        else setTimeout(() => this.onended?.(), 1);
+        else if (playMode !== "hang") setTimeout(() => this.onended?.(), 1);
         return Promise.resolve();
       }
       pause() {}
@@ -159,6 +162,57 @@ describe("a clip that never sounded is not reported as spoken", () => {
     const how = await lib.speakText("Hello there my friend.", tuning);
     expect(how).toBe("system");
     expect(spoke).toEqual(["Hello there my friend."]);
+  });
+
+  it("a clip that never ends is cut at its deadline: the system voice reads it and the owner is told", async () => {
+    vi.useFakeTimers();
+    const synth = synthWindow([{ name: "Zira", lang: "en-US" }], 1);
+    g.window = neuralWindow({ speechSynthesis: synth, ...pageTimers });
+    playMode = "hang";
+    const speaking = lib.speakText("Hello there my friend.", tuning);
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(spoke).toEqual([]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await speaking).toBe("system");
+    expect(spoke).toEqual(["Hello there my friend."]);
+    expect(lib.takePlaybackStallNote()).toMatch(/never finished/);
+    // the note is said once
+    expect(lib.takePlaybackStallNote()).toBe("");
+    expect(lib.pendingSpeechOperations()).toBe(0);
+  });
+
+  it("a clip of known length is held for that length plus the grace, no longer", async () => {
+    vi.useFakeTimers();
+    const synth = synthWindow([{ name: "Zira", lang: "en-US" }], 1);
+    g.window = neuralWindow({ speechSynthesis: synth, ...pageTimers });
+    playMode = "hang";
+    clipSeconds = 2;
+    const speaking = lib.speakText("Hello there my friend.", tuning);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(spoke).toEqual([]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await speaking).toBe("system");
+    lib.takePlaybackStallNote();
+  });
+
+  it("a stop settles a clip that never ends at once, with no note and nothing left pending", async () => {
+    g.window = neuralWindow();
+    playMode = "hang";
+    const speaking = lib.speakText("Hello there my friend.", tuning);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(lib.pendingSpeechOperations()).toBeGreaterThan(0);
+    lib.stopSpeaking();
+    expect(await speaking).toBe("none");
+    expect(lib.pendingSpeechOperations()).toBe(0);
+    expect(lib.takePlaybackStallNote()).toBe("");
+  });
+
+  it("the sound clock moves while a clip plays", async () => {
+    g.window = neuralWindow();
+    const before = lib.lastSoundAt();
+    await lib.speakText("Hello there my friend.", tuning);
+    expect(lib.lastSoundAt()).toBeGreaterThan(0);
+    expect(lib.lastSoundAt()).toBeGreaterThanOrEqual(before);
   });
 
   it("a clip that plays to its end is still neural", async () => {

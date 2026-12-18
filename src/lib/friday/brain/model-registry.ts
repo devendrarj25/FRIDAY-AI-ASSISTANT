@@ -25,6 +25,7 @@ import { modelRegistry as usageRegistry } from "../model-registry";
 import { models } from "../models-engine";
 import { readLocalState, restoreFromDisk, writeState } from "../persist";
 import { CONFIDENT_THRESHOLD } from "./confidence";
+import { isSpeechCatalogUnwired } from "../voice-engine/voice-catalog-wiring";
 
 /** Extra ranking weight when a local model has already beaten the domain threshold. */
 export const PROVEN_LOCAL_BOOST = 2.4;
@@ -213,14 +214,16 @@ function rolesFor(spec: ModelSpec): ModelRole[] {
       break;
     case "Speech to Text":
     case "Text to Speech":
-      roles.push("audio");
+      // A speech row no loader reads is not an audio ability the Brain may count on.
+      if (!isSpeechCatalogUnwired(spec.id)) roles.push("audio");
       break;
 
     default:
       break;
   }
   if (spec.caps.includes("vision") && !roles.includes("vision")) roles.push("vision");
-  if (spec.caps.includes("audio") && !roles.includes("audio")) roles.push("audio");
+  if (spec.caps.includes("audio") && !roles.includes("audio") && !isSpeechCatalogUnwired(spec.id))
+    roles.push("audio");
   // Small models answer quickly; that is a capability of its own.
   if (spec.sizeGb > 0 && spec.sizeGb <= 6 && !roles.includes("fast")) roles.push("fast");
   return roles;

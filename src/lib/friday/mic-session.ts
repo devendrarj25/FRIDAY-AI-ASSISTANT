@@ -186,6 +186,20 @@ const FAULTS: FaultRule[] = [
     },
   },
   {
+    test: /open but sends no sound|is muting the microphone|silent-stream/i,
+    en: "The microphone is open but no sound is arriving. Check the mute switch and Windows privacy.",
+    hi: "माइक्रोफ़ोन खुला है पर आवाज़ नहीं आ रही। म्यूट स्विच और Windows प्राइवेसी देखें।",
+    hinglish:
+      "Microphone khula hai par awaaz nahi aa rahi. Mute switch aur Windows privacy check karo.",
+  },
+  {
+    test: /could not be reopened|mic-gave-up/i,
+    en: "The microphone could not be reopened. Plug it in or pick another input, then press Retry.",
+    hi: "माइक्रोफ़ोन दोबारा नहीं खुल सका। उसे लगाइए या दूसरा इनपुट चुनिए, फिर Retry दबाइए।",
+    hinglish:
+      "Microphone dobara nahi khul saka. Use laga do ya doosra input chuno, phir Retry dabao.",
+  },
+  {
     test: NO_MIC,
     en: "No microphone found. Plug one in.",
     hi: "कोई माइक्रोफ़ोन नहीं मिला। एक लगाइए।",

@@ -45,8 +45,17 @@ export type LatencyClass = "streaming" | "fast" | "batch" | "heavy" | "cloud" | 
  * `installed-by-default`: part of what a fresh setup fetches or what the app ships, and it has a wrapper and a self-test.
  * `optional-pinned`: pinned by revision and SHA-256, installable from the Install Manager; whether it is used is `usable`.
  * `candidate-runtime-missing`: not installable, because no pin or no wrapper exists; the row says what is missing.
+ * `cloud-lane`: a hosted lane (an online ear or voice) that the main process runs, or lists as not connected, behind both
+ *   firewalls; it is switched on under Cloud voice and never picked by hand, so it is never `usable` here (see `lane`).
+ * `system-fallback`: a last rung the operating system or the page provides (Windows speech, the page's speech synthesis);
+ *   it may use an online service, so the row never says it stays on this PC, and it is not an automatic first choice.
  */
-export type EngineStatus = "installed-by-default" | "optional-pinned" | "candidate-runtime-missing";
+export type EngineStatus =
+  | "installed-by-default"
+  | "optional-pinned"
+  | "candidate-runtime-missing"
+  | "cloud-lane"
+  | "system-fallback";
 /** What the owner must decide before the engine may be installed or become a default. */
 export type OwnerFlag =
   | "openrail-m"
@@ -67,6 +76,13 @@ export type EngineFacts = {
   /** `measured`: peak memory read on a run; `estimated`: taken from the file sizes or a model of the same kind. */
   basis: "measured" | "estimated";
 };
+
+/**
+ * A hosted lane as the main process names it (`CLOUD_LANES` in electron/voice-mode.cjs): the provider id, the stage and
+ * whether a request is really built for it. A parity test keeps these rows equal to that table, to `CLOUD_STT`
+ * (electron/stt.cjs) and to the provider router, so the registry can say which online ears and voices exist.
+ */
+export type CloudLane = { id: string; stage: "ear" | "speaker"; connected: boolean };
 
 export type VoiceEngine = {
   id: string;
@@ -98,8 +114,26 @@ export type VoiceEngine = {
   wrapper: string | null;
   /** A self-test exists (Doctor row) that opens the engine, not only hashes its files. */
   selfTest: boolean;
-  /** For a candidate: what is missing, in one sentence. */
+  /**
+   * For a candidate: what is missing, in one sentence. For a usable engine that is not an automatic default: why it is
+   * not the benchmarked default (the speech worker may still read it for its own language when it is installed).
+   */
   blockedBy: string;
+  /**
+   * The benchmarked default order (`chainFor`) may choose this engine. False for an engine the owner can pick by hand
+   * that never replaces the engine of today as the benchmarked default until a measured run (`npm run voice:bench`)
+   * shows it wins; the speech worker can still read it for its own language when its files are installed (kernel/stt.py,
+   * kernel/ear_pick.py): "can be picked" (`isUsable`) and "is in the benchmarked default" (`isDefaultEligible`) are two
+   * facts, and neither means "manual only".
+   */
+  autoDefault: boolean;
+  /**
+   * The languages (of the owner's listening modes) for which the speech worker honours a manual pick of this ear
+   * (kernel/ear_pick.py `_TABLE`); absent means every language the row speaks.
+   */
+  pickLangs?: VoiceLang[];
+  /** Hosted rows: the lane this row stands for. */
+  lane?: CloudLane;
   /** The publisher's own numbers (not measured by FRIDAY), each with its dataset. */
   publishedWer?: { dataset: string; wer: number }[];
   /** The speech size this row stands for, for the Whisper ladder (tiny = 0). */
@@ -132,6 +166,15 @@ export function engineFacts(engine: VoiceEngine): EngineFacts | null {
 
 /** Why an engine may not be used now, or "" when it may. The one definition of "usable". */
 export function unusableReason(engine: VoiceEngine): string {
+  if (engine.status === "system-fallback") {
+    return engine.blockedBy || "a last-resort rung of the operating system, not picked by hand";
+  }
+  if (engine.status === "cloud-lane") {
+    return (
+      engine.blockedBy ||
+      "an online lane: it is switched on under Cloud voice, behind both firewalls, never picked by hand"
+    );
+  }
   if (engine.status === "candidate-runtime-missing") {
     return engine.blockedBy || "its runtime is not built in FRIDAY";
   }
@@ -140,6 +183,31 @@ export function unusableReason(engine: VoiceEngine): string {
   return "";
 }
 export const isUsable = (engine: VoiceEngine): boolean => unusableReason(engine) === "";
+
+/** Usable AND part of the benchmarked default order (`chainFor`); `autoDefault: false` is not "manual only": the worker may still read an installed own ear. */
+export const isDefaultEligible = (engine: VoiceEngine): boolean =>
+  isUsable(engine) && engine.autoDefault;
+
+/** The hosted lanes (online ears and voices) the registry knows, with whether the main process builds a request for each. */
+export const cloudLanes = (): VoiceEngine[] => VOICE_ENGINES.filter((engine) => engine.lane);
+
+/** True when the main process builds a request for this provider at this stage (false for a lane it only lists). */
+export function laneConnected(providerId: string, stage: "ear" | "speaker"): boolean {
+  return VOICE_ENGINES.some(
+    (engine) =>
+      engine.lane?.id === providerId && engine.lane.stage === stage && engine.lane.connected,
+  );
+}
+
+/**
+ * Whether the main process builds a request for this provider at one need of the provider router: a speech-to-text need
+ * is the ear stage, a text-to-speech need the speaker stage; every other need (text, realtime) has no lane row.
+ */
+export function laneBacksNeed(providerId: string, need: string): boolean {
+  if (need === "stt") return laneConnected(providerId, "ear");
+  if (need === "tts") return laneConnected(providerId, "speaker");
+  return true;
+}
 
 /** Only these may be named "installed by default": a wrapper and a self-test are part of the promise. */
 export const defaultEngines = (): VoiceEngine[] =>
@@ -217,6 +285,12 @@ export function chainFor(role: VoiceRole, lang: VoiceLang, facts: ChainFacts): C
   function refusal(engine: VoiceEngine): { reason: string; fit: ChainEntry["fit"] } {
     const bad = unusableReason(engine);
     if (bad) return { reason: bad, fit: "not-checked" };
+    if (!engine.autoDefault) {
+      return {
+        reason: engine.blockedBy || "not part of the benchmarked default order",
+        fit: "not-checked",
+      };
+    }
     if (engine.languages[lang] === "no") {
       return { reason: `it does not speak ${lang === "hi" ? "Hindi" : lang}`, fit: "not-checked" };
     }
@@ -335,4 +409,76 @@ export async function walkEarLadder(
     if (text) return { id, text };
   }
   return null;
+}
+
+export type InventoryState =
+  /** Usable, and on this PC (or built in). */
+  | "ready"
+  /** Usable, pinned, and its weights are not on disk. */
+  | "needs-download"
+  /** Usable and pinned, but the model store has not been read yet, so nothing is claimed about the disk. */
+  | "unchecked"
+  /** An online lane the main process builds a request for (the gates and the owner's key decide each call). */
+  | "online-lane"
+  /** An online lane that is only listed: no request is built for it here. */
+  | "not-connected"
+  /** Not installable or not working yet: the row says why. */
+  | "candidate"
+  /** A last rung of the operating system or the page. */
+  | "last-resort";
+
+export type InventoryRow = {
+  id: string;
+  label: string;
+  role: "stt" | "tts";
+  state: InventoryState;
+  /** True when it is in the benchmarked default order; false for an own ear the worker reads only for its language, a manual pick, or a last resort. */
+  auto: boolean;
+  /** One plain sentence: the registry's reason, or "" when there is nothing to add. */
+  note: string;
+};
+
+export type InventoryFacts = {
+  /** Catalog ids on disk (the model store's map keys with a value); null when it has not been read. */
+  installed: ReadonlySet<string> | null;
+  /** Python-package engines the kernel reported ready (Moonshine English partials). */
+  packageReady?: ReadonlySet<string>;
+};
+
+/**
+ * The ONE list of the ears and voices FRIDAY has or may have, from the registry rows and the facts the caller already
+ * holds. It reads nothing itself: the Doctor, Settings and the Brain's voice block all take their words from it, so they
+ * cannot name different engines. An engine is never claimed ready without the facts saying it is on disk.
+ */
+export function voiceInventory(facts: InventoryFacts): InventoryRow[] {
+  const rows: InventoryRow[] = [];
+  for (const engine of VOICE_ENGINES) {
+    if (engine.role !== "stt" && engine.role !== "tts") continue;
+    if (engine.id === "moonshine-ear-vocab") continue;
+    let state: InventoryState;
+    if (engine.status === "cloud-lane")
+      state = engine.lane?.connected ? "online-lane" : "not-connected";
+    else if (engine.status === "system-fallback") state = "last-resort";
+    else if (!isUsable(engine)) state = "candidate";
+    else if (engine.runtime === "cloud") state = "online-lane";
+    else if (engine.pinRepo) {
+      state =
+        facts.installed === null
+          ? "unchecked"
+          : facts.installed.has(engine.id)
+            ? "ready"
+            : "needs-download";
+    } else if (engine.runtime === "python-package") {
+      state = facts.packageReady?.has(engine.id) ? "ready" : "needs-download";
+    } else state = "ready";
+    rows.push({
+      id: engine.id,
+      label: engine.label,
+      role: engine.role,
+      state,
+      auto: isDefaultEligible(engine),
+      note: state === "ready" || state === "needs-download" ? "" : unusableReason(engine),
+    });
+  }
+  return rows;
 }

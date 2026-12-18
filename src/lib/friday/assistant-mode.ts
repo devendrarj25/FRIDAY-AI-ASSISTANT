@@ -203,8 +203,10 @@ import {
   beginPlayedReply,
   billingAllowsPaidNow,
   cloudFallbackVoice,
+  applySpeakerChoice,
   duckSpeech,
   lastClipUsedPcm,
+  lastSoundAt,
   lastSpeechRoute,
   localVoiceReadiness,
   neuralVoiceStatus,
@@ -220,6 +222,7 @@ import {
   spokenSummary,
   statusWithVoice,
   stopSpeaking,
+  takePlaybackStallNote,
 } from "./voice-library";
 import { formatVoiceProbeReport, noteVoiceCheck, type VoiceProbeCheck } from "./voice-doctor";
 import {
@@ -413,7 +416,13 @@ import {
 import { noteArc } from "./conversation-arc";
 import { voiceBudgets } from "./failure-guard";
 import { applySession, faultLanguage, plainFaultLine, savedInputPlan } from "./mic-session";
-import { MIC_PRIVACY_LINK, accessFault, reacquireDelay } from "./mic-faults";
+import {
+  MIC_FALLBACK_LINE,
+  MIC_GAVE_UP_LINE,
+  MIC_PRIVACY_LINK,
+  accessFault,
+  reacquireDelay,
+} from "./mic-faults";
 import { DEVICE_DEBOUNCE_MS, planDeviceRecovery, type DeviceEvent } from "./device-recovery";
 import { noteStyleCorrection } from "./response-policy";
 import {
@@ -684,6 +693,8 @@ export type AssistantModeState = {
   };
 };
 
+/** A microphone the gate opened this recently already answers the device change that asks to open it again. */
+const FRESH_OPEN_MS = 1_500;
 /** The shortest wait before the speech or microphone retry: a missing microphone is not hammered. */
 const MIN_VOICE_RETRY_MS = 2_000;
 /** How often Auto looks again while the speech model downloads (no repair attempt is spent). */
@@ -2265,10 +2276,20 @@ class AssistantModeStore {
         this.shadowTurn((a) =>
           a.vad(voiceGate.getSnapshot().speech, this.echoCleanedSpeech(), Date.now()),
         );
+      this.noteGateFault();
+      if (!voiceGate.quietNotice()) {
+        // The notice ended (a new open, a device change, the level came back up): the next one heals again.
+        this.quietHealSent = false;
+        return;
+      }
       if (this.state.mode !== "auto" || this.quietHealSent) return;
-      if (!voiceGate.quietNotice()) return;
       this.quietHealSent = true;
       this.applyVoiceHeal("vad-too-quiet", false);
+    });
+    // Windows' own privacy answer, asked once when the microphone opens but delivers no sound. Unknown stays unknown.
+    voiceGate.setAccessProbe(async () => {
+      const answer = await desktopApi()?.micAccessStatus?.();
+      return answer?.ok ? answer.status : "unknown";
     });
     this.turnStreamOff ??= subscribeStreamTurns((turn) => this.noteStreamTurn(turn));
     desktop()?.onSttProgress?.((payload) => {
@@ -2346,7 +2367,12 @@ class AssistantModeStore {
       this.hotplugTimer = window.setTimeout(() => {
         this.hotplugTimer = null;
         void this.reopenInput("hotplug");
-        void refreshOutputDevices();
+        // The speaker list is read again, then the saved speaker is applied to what is playing and to the sample
+        // player (made once per session): a headset plugged back in gets the replies again, a missing one falls
+        // back to the default with its plain note.
+        void refreshOutputDevices()
+          .then(() => applySpeakerChoice())
+          .catch(() => undefined);
       }, DEVICE_DEBOUNCE_MS);
     });
     if (this.state.mode === "auto") this.enterAuto();
@@ -3064,13 +3090,40 @@ class AssistantModeStore {
     this.micErrorLine = "";
   }
 
+  /** What the gate last said about a microphone it lost for good or that sends no sound ("" when there is nothing). */
+  private gateFaultKey = "";
+
+  /**
+   * The capture gate ran out of reopen tries, or the microphone is open but delivers no sound (muted, or only zeros):
+   * the ear is not ready and the line says why and what to press. Both clear, and the ear is ready again, the moment
+   * the gate recovers. The gate keeps owning the stream; this only reads it.
+   */
+  private noteGateFault() {
+    if (this.state.mode !== "auto") return;
+    const gaveUp = voiceGate.gaveUpReopening();
+    const silent = voiceGate.silentKind();
+    const failure = gaveUp || silent ? voiceGate.lastCaptureFailure() : null;
+    const key = failure ? `${gaveUp ? "lost" : silent}|${failure.reason}` : "";
+    if (key === this.gateFaultKey) return;
+    const wasLost = this.gateFaultKey.startsWith("lost|");
+    this.gateFaultKey = key;
+    if (failure) {
+      if (gaveUp) this.state.micReady = false;
+      this.setMicError(gaveUp ? MIC_GAVE_UP_LINE : failure.reason, failure.state);
+    } else {
+      if (wasLost && voiceGate.liveTracks() > 0) this.state.micReady = true;
+      this.clearMicError();
+    }
+    this.emit();
+  }
+
   /**
    * Settings > Voice changed the microphone or the noise-suppression choice: open the input again now, with the
    * saved device (a missing one falls back to the default and says so). Nothing happens outside Auto, while paused,
    * muted or stopped; the choice is then read the next time the microphone opens.
    */
   applyInputChoice(): Promise<void> {
-    return this.reopenInput("hotplug");
+    return this.reopenInput("hotplug", 0, true);
   }
 
   /**
@@ -3079,7 +3132,7 @@ class AssistantModeStore {
    * unless Auto is running and the owner has not closed the microphone: Mute, the tray pause and Stop everything win
    * over any recovery (`planDeviceRecovery`). A failed reopen is tried again with a short, growing wait, a few times.
    */
-  private async reopenInput(reason: "hotplug" | "resume", attempt = 0) {
+  private async reopenInput(reason: "hotplug" | "resume", attempt = 0, ownerPick = false) {
     const event: DeviceEvent = reason === "hotplug" ? "devicechange" : "resume";
     const facts = () => ({
       event,
@@ -3105,7 +3158,12 @@ class AssistantModeStore {
     if (!plan.act) return;
     if (plan.clearSaved) preferences.setVoice({ inputDeviceId: "" });
     this.stopRecognition();
-    const opened = await voiceGate.restart(plan.deviceId);
+    // The gate may have reopened the same input a moment ago for this very device change (an ended track): that open
+    // is the one, and a second one would clip the speech that started in between. The owner's own pick always opens.
+    const opened =
+      !ownerPick && voiceGate.openedRecently(plan.deviceId, FRESH_OPEN_MS)
+        ? true
+        : await voiceGate.restart(plan.deviceId);
     if (!this.micAllowed()) {
       // Closed on purpose while the device was opening: the stream is let go, nothing keeps listening.
       voiceGate.stop(true);
@@ -3530,6 +3588,8 @@ class AssistantModeStore {
       const next = rememberDevice(worked, previous);
       if (next && next !== previous) preferences.setVoice({ inputDeviceId: next });
       this.clearMicError();
+      // The saved microphone did not open and the default carries the capture: the saved choice stays, and it is said.
+      if (voiceGate.openedWithFallback()) this.state.status = MIC_FALLBACK_LINE;
       this.emit();
     });
   }
@@ -4323,6 +4383,7 @@ class AssistantModeStore {
     this.slowTaskTick(now);
     this.statusLineTick(now);
     this.idleAutoEnd.tick();
+    const soundAt = lastSoundAt();
     const verdict = superviseVoice({
       mode: this.state.mode,
       paused: this.state.paused,
@@ -4332,6 +4393,7 @@ class AssistantModeStore {
       speechQueued: this.arbiter.size() > 0 || this.arbiter.playing() !== null,
       speaking: voiceGate.isSpeakingGuarded(),
       downloading: Boolean(this.state.download && this.state.download.stage === "download"),
+      ...(soundAt > 0 ? { silentMs: now - soundAt } : {}),
     });
     if (!verdict.act) return;
     if (now - (this.supervisedAt.get(verdict.state) ?? 0) < SUPERVISOR_COOLDOWN_MS) return;
@@ -4348,6 +4410,9 @@ class AssistantModeStore {
       this.applyVoiceHeal(verdict.fault, false);
     }
     if (verdict.remedy === "restart-tts") this.requestTtsRestart();
+    // A hung clip, a held queue and the speaking guard are let go first (a new speech generation, the arbiter and the
+    // guard cleared, the pending clip settled); letting go of the state alone left the next reply behind the hung one.
+    if (verdict.remedy === "release" || verdict.remedy === "restart-tts") this.dropPlayback(false);
     this.forceListening(verdict.reason);
     // Never fail silently: the first few are mended quietly, a run of them is said once.
     if (this.interventions >= 3 && !this.reportedStuck) {
@@ -4418,16 +4483,27 @@ class AssistantModeStore {
     }
   }
 
-  /** Let go of a stuck state: back to listening with nothing half-done left behind. */
+  /**
+   * Let go of a stuck state: back to listening with nothing half-done left behind. Only when the microphone is really
+   * open: with it closed the state is the error it is (and recovers through "mic-opened" when it opens), never a
+   * "Listening" over a dead ear.
+   */
   private forceListening(reason: string) {
     this.clearHoldLines();
     this.state.interim = "";
-    this.state.voiceState = "LISTENING";
-    this.state.listening = true;
-    this.state.speaking = false;
-    this.state.status = statusWithVoice(stateLabel("LISTENING"));
     this.stateSince = Date.now();
     this.arbiter.setOwnerSpeaking(false); // a stuck "owner is talking" must not hold her lines for good
+    this.state.speaking = false;
+    if (!this.state.micReady) {
+      this.to("mic-failed");
+      this.state.status = this.micErrorLine || statusWithVoice(stateLabel("ERROR"));
+      this.trace("segment", `microphone not open — ${reason}`);
+      this.emit();
+      return;
+    }
+    this.state.voiceState = "LISTENING";
+    this.state.listening = true;
+    this.state.status = statusWithVoice(stateLabel("LISTENING"));
     this.trace("segment", `back to listening — ${reason}`);
     this.emit();
   }
@@ -9877,6 +9953,12 @@ class AssistantModeStore {
         };
         if (how !== "none" && (route.note || (route.voiceId && !route.cloud))) {
           this.state.status = statusWithVoice(this.state.status);
+        }
+        // A clip that never finished was cut at its deadline and the rest went to the system voice: say so once.
+        const stalled = takePlaybackStallNote();
+        if (stalled) {
+          this.state.status = stalled;
+          this.trace("heal", stalled);
         }
         this.trace("segment", `tts engine: ${how.toUpperCase()}`);
         // Raw-sample playback is opt-in: say when a clause used it, and why it was given up (never silent).

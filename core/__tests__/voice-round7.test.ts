@@ -184,6 +184,7 @@ type Driver = {
     listening: boolean;
     speaking: boolean;
     download: unknown;
+    micReady: boolean;
     stt: { ready: boolean };
   };
   stateSince: number;
@@ -215,6 +216,7 @@ describe("the real controller pulls itself out of a stuck state", () => {
     drive.state.paused = false;
     drive.state.muted = false;
     drive.state.download = null;
+    drive.state.micReady = true;
     drive.state.stt.ready = true;
     drive.interventions = 0;
     drive.reportedStuck = false;
@@ -239,6 +241,17 @@ describe("the real controller pulls itself out of a stuck state", () => {
     expect(drive.state.listening).toBe(true);
     expect(drive.interventionCount()).toBe(1);
     expect(drive.lastInterventionText()).toMatch(/TRANSCRIBING: transcribing for 100 s/);
+  });
+
+  it("never says Listening over a microphone that is not open: the state stays an error until it opens", () => {
+    drive.state.micReady = false;
+    drive.state.voiceState = "STARTING";
+    drive.stateSince = Date.now() - 100_000;
+    drive.superviseTick();
+    expect(healed).toEqual(["mic-no-device"]);
+    expect(drive.state.voiceState).toBe("ERROR");
+    expect(drive.state.listening).toBe(false);
+    expect(drive.interventionCount()).toBe(1);
   });
 
   it("does not touch a state that is merely long when something is really running", () => {

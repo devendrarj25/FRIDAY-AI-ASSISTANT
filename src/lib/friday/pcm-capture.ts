@@ -64,6 +64,9 @@ export type MicFaultKind =
   | "device-change"
   | "permission";
 
+/** A track muted for less than this is waited out, not reopened. */
+export const MUTE_GRACE_MS = 1500;
+
 export function micWatch(input: {
   live: boolean;
   lastFrameMono: number;
@@ -76,6 +79,11 @@ export function micWatch(input: {
   maxUtteranceMs: number;
   trackState?: string;
   muted?: boolean;
+  /**
+   * How long the track has reported muted. Given, a mute shorter than `MUTE_GRACE_MS` is a blip (a profile switch, a
+   * headset button) that its own unmute ends, so it is waited out; left out, a muted track counts at once.
+   */
+  mutedForMs?: number;
   /** The worklet was trusted (it posted a frame) and has been on for this long; no frame at all is a fault. */
   workletOn?: boolean;
   workletLiveForMs?: number;
@@ -88,7 +96,7 @@ export function micWatch(input: {
       message: "The microphone track ended. Reopening it.",
     };
   }
-  if (input.muted) {
+  if (input.muted && (input.mutedForMs === undefined || input.mutedForMs >= MUTE_GRACE_MS)) {
     return {
       restart: true,
       kind: "track-muted",

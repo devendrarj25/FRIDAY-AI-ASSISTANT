@@ -77,11 +77,28 @@ export function echoReferenceRows(diagnostics: EchoLiveDiagnostics): Diagnostics
   ];
 }
 
+/**
+ * The one suggestion the measured first-sound time can make: with the instant acknowledgement off and the turns kept
+ * over the budget, say what the switch does. Nothing is changed (a default flips only on the owner's own numbers), and
+ * nothing is said while the turns are within budget or none was measured.
+ */
+export function instantAckAdvice(
+  switches: VoiceSwitches,
+  monitor: LatencyMonitor = voiceLatency,
+): string {
+  if (switches.instantAck === true) return "";
+  const verdict = monitor.budgetVerdict();
+  if (verdict.verdict !== "over" && verdict.verdict !== "slow-tail") return "";
+  const typical = verdict.firstSound ? `${verdict.firstSound.p50} ms typical` : "over the budget";
+  return `first sound is ${typical} against ${verdict.budgetMs} ms: turning on Instant acknowledgement (Settings > Voice) plays a short pre-rendered line from this PC while the answer is made`;
+}
+
 /** Instant acknowledgement and early start: the stored setting, then what the latency monitor really stamped. */
 export function earlyStartRows(
   switches: VoiceSwitches,
   monitor: LatencyMonitor = voiceLatency,
 ): DiagnosticsRow[] {
+  const advice = instantAckAdvice(switches, monitor);
   return [
     {
       label: "instant acknowledgement (setting · armed to audible)",
@@ -92,6 +109,7 @@ export function earlyStartRows(
       value: `${onOff(switches.eagerTurn)} · ${stampedFigure("eagerOverlap", monitor)}`,
     },
     { label: "echo reference (setting)", value: onOff(switches.echoReference) },
+    ...(advice ? [{ label: "turn timing advice", value: advice }] : []),
   ];
 }
 

@@ -525,6 +525,7 @@ async function loopbackHearing({ speakPcm, transcribe, levels = LOOP_LEVELS } = 
       level,
       ok,
       transcribed: result?.ok === true,
+      text: text.trim().slice(0, 80),
       ms: Date.now() - started,
       detail: ok
         ? `heard "${text.slice(0, 80)}" in ${Date.now() - started}ms`
@@ -534,6 +535,16 @@ async function loopbackHearing({ speakPcm, transcribe, levels = LOOP_LEVELS } = 
     });
   }
   return { engine, rows };
+}
+
+/**
+ * The loopback in plain words: what FRIDAY's voice said (silently, into memory) and what the running ear read back.
+ * Nothing is played and no microphone is opened, so it says what the engines did, not what a room would do.
+ */
+function loopbackSummary(loop) {
+  const read = loop.rows.find((row) => row.ok) || loop.rows.find((row) => row.text);
+  const back = read?.text ? `read it back as "${read.text}"` : "returned no words for it";
+  return `${loop.engine}: FRIDAY's own voice said "${LOOP_PHRASE}" silently (no speaker, no microphone) and the ear ${back}`;
 }
 
 /** The hearing rows of a loopback, in the shape and ids the process-based test uses. */
@@ -851,7 +862,7 @@ async function verifyVoiceRuntime({
       ok: answered,
       skipped: false,
       detail: answered
-        ? `${loop.engine} · the running engine transcribed the voice's own test clip`
+        ? loopbackSummary(loop)
         : loop.rows[0]?.detail || "the running speech engine did not answer",
       av: null,
     };
@@ -938,6 +949,7 @@ module.exports = {
   hearingSelfTest,
   loopbackHearing,
   loopbackRows,
+  loopbackSummary,
   levelRequired,
   sttEnv,
   stagedSttEnv,

@@ -91,6 +91,42 @@ describe("what a turn asks of the speech worker", () => {
     ).toMatch(/keep listening on this PC/);
   });
 
+  it("asks for the own ears the worker routes: Swift on Hindi, Hinglish Pro on Roman, English and Quick on English", () => {
+    expect(earPickForTurn({ speechPref: "hi", picks: { hi: "shruti-ear" } })).toMatchObject({
+      asked: "shruti-ear",
+      note: "",
+    });
+    expect(
+      earPickForTurn({ speechPref: "hi-Latn", picks: { hinglish: "hinglish-ear-pro" } }),
+    ).toMatchObject({ asked: "hinglish-ear-pro", note: "" });
+    expect(earPickForTurn({ speechPref: "en", picks: { en: "parakeet-ear" } }).asked).toBe(
+      "parakeet-ear",
+    );
+    expect(earPickForTurn({ speechPref: "en", picks: { en: "moonshine-ear" } }).asked).toBe(
+      "moonshine-ear",
+    );
+  });
+
+  it("does not ask for an ear the worker reads for another language only, and says so", () => {
+    // kernel/ear_pick.py reads Swift for Hindi turns and Hinglish Pro for Roman turns only.
+    expect(earPickForTurn({ speechPref: "en", picks: { en: "shruti-ear" } })).toMatchObject({
+      asked: "",
+      note: expect.stringMatching(/another language only/),
+    });
+    expect(earPickForTurn({ speechPref: "hi", picks: { hi: "hinglish-ear-pro" } })).toMatchObject({
+      asked: "",
+      note: expect.stringMatching(/another language only/),
+    });
+  });
+
+  it("an ear another setting chooses (the live ear, Trelis) is still not asked for by a pick", () => {
+    for (const id of ["stream-ear-nemotron", "hinglish-ear-trelis"]) {
+      const turn = earPickForTurn({ speechPref: "hi-Latn", picks: { hinglish: id } });
+      expect(turn.asked, id).toBe("");
+      expect(turn.note, id).toMatch(/usual order listens/);
+    }
+  });
+
   it("an unknown ear, an ear that does not speak the language, and an ear not built yet fall back with a reason", () => {
     expect(earPickForTurn({ speechPref: "hi", picks: { hi: "no-such-ear" } })).toMatchObject({
       asked: "",

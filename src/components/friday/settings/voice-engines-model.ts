@@ -129,6 +129,13 @@ function earOption(engine: VoiceEngine, lang: VoiceLang, facts: ManualFacts): Ma
         reason: "Privacy mode keeps listening on this PC.",
         selectable: false,
       };
+    if (engine.lane && !engine.lane.connected && facts.paidAccess)
+      return {
+        ...base,
+        state: "not-on-this-pc",
+        reason: "FRIDAY has no connection for this online ear yet.",
+        selectable: false,
+      };
     return {
       ...base,
       state: facts.paidAccess ? "not-on-this-pc" : "needs-paid",
@@ -187,6 +194,10 @@ function earRow(
     if (engine.role !== "stt" || engine.languages[lang] === "no") continue;
     // A part of another engine (the Quick ear's vocabulary file) is not an ear of its own.
     if (engine.id === "moonshine-ear-vocab") continue;
+    // The last-resort Windows ear is a rung of the automatic order, never a pick; and an ear whose pick the speech worker
+    // does not honour for this language is not offered for it (kernel/ear_pick.py reads the pick per language).
+    if (engine.status === "system-fallback") continue;
+    if (engine.pickLangs && !engine.pickLangs.includes(lang)) continue;
     const option = earOption(engine, lang, facts);
     if (option.state === "needs-paid") {
       hiddenCount += 1;

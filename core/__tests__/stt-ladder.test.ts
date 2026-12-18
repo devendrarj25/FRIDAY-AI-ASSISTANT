@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   liveSttFromStatus,
+  ownEarsLine,
   planLiveStt,
   rememberLiveStt,
   sttLadderDoctor,
@@ -54,6 +55,9 @@ describe("live speech ladder", () => {
     );
     expect(windows.engine).toBe("windows-speech");
     expect(windows.reason).toContain("Windows speech");
+    // Windows speech may be served online unless proven on this device, so the ladder never calls it local.
+    expect(windows.reason).toContain("may use the online service");
+    expect(windows.local).toBe(false);
     const none = choose({ reason: "faster-whisper is not installed yet." }, "hi-IN");
     expect(none.engine).toBe("none");
     expect(none.reason).toContain("Install a local speech model");
@@ -76,6 +80,23 @@ describe("live speech ladder", () => {
       status: "Ready",
       detail: expect.stringContaining("moonshine:"),
     });
+  });
+
+  it("the Doctor row keeps its id and names the own ears that are ready beside the generic engine", () => {
+    const plan = choose({ available: true, ready: true, engine: "faster-whisper" });
+    const plain = sttLadderDoctor(plan);
+    expect(plain).toMatchObject({ id: "stt:ladder", label: "Speech engine", status: "Ready" });
+    expect(plain.detail).toBe("faster-whisper: faster-whisper base");
+    const withEars = sttLadderDoctor(plan, [
+      { label: "FRIDAY Ear Swift", ready: true, loaded: true },
+      { label: "FRIDAY Ear Quick", ready: true, loaded: false },
+      { label: "FRIDAY Ear English", ready: false, loaded: false },
+    ]);
+    expect(withEars.detail).toBe(
+      "faster-whisper: faster-whisper base. Own ears ready: FRIDAY Ear Swift (loaded), FRIDAY Ear Quick.",
+    );
+    expect(ownEarsLine([{ label: "x", ready: false, loaded: false }])).toBe("");
+    expect(ownEarsLine(undefined)).toBe("");
   });
 
   it("reads the kernel flags instead of hard-coding them off", () => {
