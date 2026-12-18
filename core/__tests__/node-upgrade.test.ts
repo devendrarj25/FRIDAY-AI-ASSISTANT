@@ -311,7 +311,7 @@ describe.runIf(pwsh !== null && process.platform !== "win32")(
       try {
         return run(
           [
-            "$script:Answer = '26.1.0'; $script:Stage = 'start'; $script:Runs = 0; $env:LOCALAPPDATA = '/tmp/friday-local'",
+            "$script:Answer = '26.1.0'; $script:Stage = 'start'; $script:Runs = 0; $env:LOCALAPPDATA = '/tmp/friday-local'; if (-not $env:TEMP) { $env:TEMP = [IO.Path]::GetTempPath() }",
             'function Write-Step([string]$m) { Write-Host "STEP: $m" }',
             'function Write-DoneRow([string]$m) { Write-Host "DONE: $m" }',
             'function Write-MethodFailure([string]$a, [string]$b) { Write-Host "FAIL: $a | $b" }',
