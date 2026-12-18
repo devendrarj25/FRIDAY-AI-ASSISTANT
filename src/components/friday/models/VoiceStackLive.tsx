@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { StatusPill } from "@/components/friday/ui";
 import { modelLive, useModelLive } from "@/lib/friday/model-live";
 import { useModels } from "@/lib/friday/use-models";
+import { useSharedVoiceStatus } from "@/lib/friday/use-shared-voice-status";
 import { currentVoiceHealth } from "@/lib/friday/voice-health";
 import { modelById } from "@/lib/friday/model-catalog";
 import { VOICE_MODEL_IDS } from "@/lib/friday/models-engine";
@@ -17,6 +18,7 @@ import { ModelPanel } from "./ModelPanel";
 export function VoiceStackLive() {
   const live = useModelLive();
   const modelsState = useModels();
+  const sharedVoice = useSharedVoiceStatus();
   const [voiceTick, setVoiceTick] = useState(0);
   const voice = useMemo(
     () =>
@@ -46,6 +48,7 @@ export function VoiceStackLive() {
           aria-label="Re-read the voice state"
           onClick={() => {
             setVoiceTick((n) => n + 1);
+            sharedVoice.refresh();
             void modelLive.refresh();
           }}
         >
