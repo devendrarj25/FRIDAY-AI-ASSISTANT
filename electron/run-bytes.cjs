@@ -114,9 +114,21 @@ const batchKey = (root, runId) => `${root}\u0000${runId}`;
  * that finish a file at once do not overwrite each other's read-modify-write. The lock is a courtesy: when it cannot be taken
  * in half a second (or the folder will not hold it) `fn` runs without it, as it always did.
  */
-function withLock(root, io, fn) {
+/** How long a flush waits for another process's write (milliseconds); the last flush at exit waits longer. */
+const LOCK_WAIT_MS = 2_000;
+const EXIT_LOCK_WAIT_MS = 10_000;
+// On Windows a lock file whose delete is still pending answers EPERM or EACCES to a new create, and an antivirus scan
+// EBUSY: all three mean "someone else's write", exactly like EEXIST.
+const LOCK_BUSY_CODES = new Set(["EEXIST", "EPERM", "EACCES", "EBUSY"]);
+
+/**
+ * Runs `fn` while this process holds the counter's lock file. A lock that cannot be had in time is never bypassed: a
+ * read-add-write without it can overwrite another process's count, so this throws and the caller keeps its bytes for
+ * the next flush.
+ */
+function withLock(root, io, fn, waitMs = LOCK_WAIT_MS) {
   const lock = `${fileOf(root)}.lock`;
-  const until = Date.now() + 500;
+  const until = Date.now() + waitMs;
   let held = false;
   let cleared = false;
   for (;;) {
@@ -126,7 +138,7 @@ function withLock(root, io, fn) {
       held = true;
       break;
     } catch (error) {
-      if (error?.code !== "EEXIST") break;
+      if (!LOCK_BUSY_CODES.has(error?.code)) break;
       try {
         if (!cleared && Date.now() - io.statSync(lock).mtimeMs > 5000) {
           cleared = true;
@@ -144,6 +156,10 @@ function withLock(root, io, fn) {
       }
     }
   }
+  if (!held)
+    throw Object.assign(new Error("the run counter is being written by another process"), {
+      code: "ELOCKBUSY",
+    });
   try {
     return fn();
   } finally {
@@ -168,17 +184,22 @@ function flush(options = {}) {
     batch.engines = {};
     batch.samples = [];
     try {
-      withLock(batch.root, io, () => {
-        const doc = readFile(batch.root, batch.runId, io);
-        doc.runId = batch.runId || doc.runId;
-        for (const [engine, bytes] of Object.entries(engines)) {
-          doc.engines[engine] = whole(doc.engines[engine]) + bytes;
-          doc.total += bytes;
-        }
-        doc.samples = keepSamples([...doc.samples, ...samples]);
-        doc.updatedAt = Date.now();
-        writeFile(batch.root, doc, io);
-      });
+      withLock(
+        batch.root,
+        io,
+        () => {
+          const doc = readFile(batch.root, batch.runId, io);
+          doc.runId = batch.runId || doc.runId;
+          for (const [engine, bytes] of Object.entries(engines)) {
+            doc.engines[engine] = whole(doc.engines[engine]) + bytes;
+            doc.total += bytes;
+          }
+          doc.samples = keepSamples([...doc.samples, ...samples]);
+          doc.updatedAt = Date.now();
+          writeFile(batch.root, doc, io);
+        },
+        options.lockWaitMs || LOCK_WAIT_MS,
+      );
       wrote = true;
     } catch {
       // The write failed (a file another program holds open, an antivirus scan): what was gathered is kept for the next flush,
@@ -202,7 +223,7 @@ function batchOf(options) {
   }
   if (!exitHooked) {
     exitHooked = true;
-    process.once("exit", () => flush());
+    process.once("exit", () => flush({ lockWaitMs: EXIT_LOCK_WAIT_MS }));
   }
   return batch;
 }
@@ -514,4 +535,5 @@ module.exports = {
   FILE,
   MAX_SAMPLES,
   keepSamples,
+  LOCK_WAIT_MS,
 };

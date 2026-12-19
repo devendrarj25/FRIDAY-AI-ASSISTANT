@@ -333,6 +333,44 @@ describe("run-bytes counts only the network bytes of this run", () => {
     expect(runBytes.read(o).total).toBe(5000);
   });
 
+  it("a lock another process holds is waited for, never bypassed: the bytes stay for the next flush", () => {
+    const fs = require_("node:fs");
+    const root = fresh();
+    const o = { root, runId: "run-l", now: () => 9_000_000, lockWaitMs: 60 };
+    runBytes.add("a", 3000, o);
+    runBytes.flush(o);
+    expect(runBytes.read(o).total).toBe(3000);
+    const lock = `${runBytes.fileOf(root)}.lock`;
+    fs.writeFileSync(lock, ""); // another process is writing right now
+    runBytes.add("a", 2000, { ...o, now: () => 9_100_000 });
+    expect(runBytes.flush(o)).toBe(false);
+    expect(runBytes.read(o).total).toBe(3000);
+    fs.rmSync(lock, { force: true });
+    expect(runBytes.flush(o)).toBe(true);
+    expect(runBytes.read(o).total).toBe(5000);
+  });
+
+  it("a lock file Windows is still deleting (EPERM on create) is busy, not a reason to write without the lock", () => {
+    const fs = require_("node:fs");
+    const root = fresh();
+    let refusals = 2;
+    const pending = {
+      ...fs,
+      openSync: (...a: unknown[]) => {
+        if (String(a[0]).endsWith(".lock") && refusals > 0) {
+          refusals -= 1;
+          throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+        }
+        return (fs.openSync as (...b: unknown[]) => number)(...a);
+      },
+    };
+    const o = { root, runId: "run-w", fs: pending, now: () => 9_000_000 };
+    runBytes.add("a", 1000, o);
+    runBytes.flush(o);
+    expect(refusals).toBe(0);
+    expect(runBytes.read(o).total).toBe(1000);
+  });
+
   it("two processes that count at once lose no byte", async () => {
     const root = fresh();
     const { spawn } = require_("node:child_process");
