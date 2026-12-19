@@ -471,36 +471,9 @@ function isOwnerPath(rel) {
 const MACHINE_LOCKS = Object.freeze(["package-lock.json", "config/wheelhouse.lock.json"]);
 const isMachineLock = (rel) => MACHINE_LOCKS.includes(posix(rel));
 
-/** A .gitignore / .gitattributes pattern as a RegExp on a posix path relative to the tree's top. */
-function globRegex(pattern) {
-  let text = pattern.replace(/\/+$/, "");
-  const anchored = text.includes("/");
-  text = text.replace(/^\/+/, "");
-  let body = "";
-  for (let i = 0; i < text.length; i += 1) {
-    const c = text[i];
-    if (c === "*" && text[i + 1] === "*") {
-      body += text[i + 2] === "/" ? "(?:.*/)?" : ".*";
-      i += text[i + 2] === "/" ? 2 : 1;
-    } else if (c === "*") body += "[^/]*";
-    else if (c === "?") body += "[^/]";
-    else body += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-  }
-  return new RegExp(anchored ? `^${body}$` : `(?:^|/)${body}$`, "i");
-}
-
-/** The lines of a text file in the tree, trimmed, without blanks and comments. */
-const patternLines = (file) => {
-  try {
-    return fs
-      .readFileSync(file, "utf8")
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => l && !l.startsWith("#"));
-  } catch {
-    return [];
-  }
-};
+/* The .gitignore / .gitattributes readers have one home, electron/importer.cjs (a folder source uses them too). */
+const globRegex = (pattern) => engine().electronModule("importer.cjs").globRegex(pattern);
+const patternLines = (file) => engine().electronModule("importer.cjs").patternLines(file);
 
 const CRLF_FALLBACK = Object.freeze(["*.cmd", "*.bat", "*.ps1", "*.nsh"]);
 /** The Windows scripts step 8 re-reads: each must end its lines with CRLF on disk. */
@@ -580,28 +553,8 @@ function scriptsWithoutCrlf(root) {
 }
 
 /** A matcher for the archive's own .gitignore (root file only; `!` re-includes; a trailing `/` matches a folder). */
-function gitignoreMatcher(contentRoot) {
-  const rules = patternLines(path.join(contentRoot, ".gitignore")).map((line) => {
-    const negate = line.startsWith("!");
-    const pattern = negate ? line.slice(1) : line;
-    return { negate, dirOnly: pattern.endsWith("/"), re: globRegex(pattern) };
-  });
-  return (rel) => {
-    const parts = posix(rel).split("/");
-    let ignored = false;
-    for (const rule of rules) {
-      for (let at = 1; at <= parts.length; at += 1) {
-        const isDir = at < parts.length;
-        if (rule.dirOnly && !isDir) continue;
-        if (rule.re.test(parts.slice(0, at).join("/"))) {
-          ignored = !rule.negate;
-          break;
-        }
-      }
-    }
-    return ignored;
-  };
-}
+const gitignoreMatcher = (contentRoot) =>
+  engine().electronModule("importer.cjs").gitignoreMatcher(contentRoot);
 
 /** Folders a first run never looks into: installs, builds, environments, caches, and hidden folders. */
 const EXTRA_SKIP = new Set([
@@ -684,6 +637,20 @@ async function run(h) {
   E.electronModule("windows-path-limit.cjs");
   E.electronModule("safe-write.cjs");
   E.snapshotsModule();
+  // The scripts this run reaches for after the apply (the baseline writer, the newest-packages step, the readiness record,
+  // the process check) are loaded now too: the run keeps the version it started with, never a newly written one.
+  for (const name of [
+    "./atomic-json.cjs",
+    "./npm-newest.cjs",
+    "./setup-readiness.cjs",
+    "./build-pipeline.cjs",
+  ]) {
+    try {
+      require(name);
+    } catch {
+      /* one that does not load stays loaded on demand, as before */
+    }
+  }
 
   const saved = E.readSavedSource(root);
   const repo = options.repo
@@ -1197,6 +1164,8 @@ async function run(h) {
       root,
       source,
       layout: "repo",
+      // A folder source (a used FRIDAY folder, a clone) is staged without its installs, data and gitignored settings.
+      sourceOnly: true,
       onProgress: () => ctl.lock?.touch(),
     });
   } catch (error) {
@@ -1287,6 +1256,11 @@ async function run(h) {
   /* ---- 4: compare with this folder ---- */
   step(4, "Comparing with this folder");
   const incomingNames = new Set(items.map((f) => f.path));
+  // What the archive's own .gitignore names is never source: a GitHub archive never carries it, and a local zip or folder
+  // that does (a used FRIDAY folder: config/friday-settings.json, permissions.json, provider keys...) never lays it here.
+  const ignoredByArchive = gitignoreMatcher(scan.contentRoot);
+  // A name this folder's own .gitignore names is never moved away as "gone upstream" either (a baseline an older run wrote).
+  const ignoredHere = gitignoreMatcher(root);
   const tracked = new Set([...incomingNames, ...Object.keys(baseline?.files || {})]);
   const stagingRel = posix(path.relative(root, scan.staging));
   const before = E.inventory(root, {
@@ -1334,6 +1308,12 @@ async function run(h) {
     }
     const dest = f.path;
     const mine = path.join(root, ...dest.split("/"));
+    if (ignoredByArchive(dest)) {
+      // Never placed (the apply leaves it through keepSet) and never in the baseline, so no later run moves it away.
+      keepSet.add(dest);
+      protectedSkipped += 1;
+      continue;
+    }
     const newHash = sha256(f.full);
     incomingHash.set(dest, newHash);
     if (sourceUpdate.isProtectedLocal(dest)) {
@@ -1385,7 +1365,13 @@ async function run(h) {
   const removedUpstream = [];
   const editedGone = [];
   for (const [name, hash] of Object.entries(baseline?.files || {})) {
-    if (incomingNames.has(name) || isOwnerPath(name) || sourceUpdate.isProtectedLocal(name))
+    if (
+      incomingNames.has(name) ||
+      isOwnerPath(name) ||
+      sourceUpdate.isProtectedLocal(name) ||
+      ignoredByArchive(name) ||
+      ignoredHere(name)
+    )
       continue;
     const mine = path.join(root, ...name.split("/"));
     if (!fs.existsSync(mine)) continue;
@@ -1561,7 +1547,14 @@ async function run(h) {
   });
   if (!result.ok) {
     cleanStaging();
-    rows.push({ state: "FAILED", what: "sources", detail: "the update was not applied" });
+    rows.push({
+      state: "FAILED",
+      what: "sources",
+      detail:
+        result.recoveryPending && result.backup
+          ? `the update was not applied and the old files could not all be put back; the next run puts them back from ${posix(path.relative(root, result.backup))}`
+          : "the update was not applied",
+    });
     return finish(
       EXIT.FAILED,
       `${E.scrub(result.error || "The update could not be applied.")}${result.rolledBack ? " Everything was put back." : ""} Your data was not touched.`,

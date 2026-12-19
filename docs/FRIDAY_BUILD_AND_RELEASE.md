@@ -33,6 +33,7 @@ _FRIDAY - AI ASSISTANT. A Private, Autonomous and Self Learning OS Based on Loca
     - [7.8 Node.js safety, one progress protocol, the line profile and deferral (2026-12-18; Linux unit tests, pwsh 7 parser runs and pty runs only, UNVERIFIED on Windows)](#78-nodejs-safety-one-progress-protocol-the-line-profile-and-deferral-2026-12-18-linux-unit-tests-pwsh-7-parser-runs-and-pty-runs-only-unverified-on-windows)
     - [7.9 Owner logs of 2026-12-19: setup, Doctor and build audit (Linux unit tests only, UNVERIFIED on Windows)](#79-owner-logs-of-2026-12-19-setup-doctor-and-build-audit-linux-unit-tests-only-unverified-on-windows)
     - [7.10 Owner run of 2026-12-19 on a fresh `D:\FRIDAY`: the remaining console, count, line and llama.cpp gaps (Linux unit tests only, UNVERIFIED on Windows)](#710-owner-run-of-2026-12-19-on-a-fresh-dfriday-the-remaining-console-count-line-and-llamacpp-gaps-linux-unit-tests-only-unverified-on-windows)
+    - [7.11 Update paths audit of 2026-12-19 (Linux unit tests only, UNVERIFIED on Windows)](#711-update-paths-audit-of-2026-12-19-linux-unit-tests-only-unverified-on-windows)
   - [8. Python series for the build environment](#8-python-series-for-the-build-environment)
   - [9. Toolchain reference](#9-toolchain-reference)
     - [FRIDAY Runtime engine (optional own build)](#friday-runtime-engine-optional-own-build)
@@ -716,6 +717,34 @@ Setup, Doctor and the build all passed on a fresh folder. The log still showed s
   - Size lines leave out a size the source did not list, never "0 MB".
   - The "qualifies for ... planned as" line prints once, in the engines call.
 - **winget narration** (dependency list, archive extraction, alias added, the two PATH notes) prints only with `FRIDAY_VERBOSE=1`. Real installer errors still print.
+
+#### 7.11 Update paths audit of 2026-12-19 (Linux unit tests only, UNVERIFIED on Windows)
+
+The owner asked for an audit of every update path. Data rules: [FRIDAY_STORAGE_CONTRACT.md](FRIDAY_STORAGE_CONTRACT.md), "Update data safety, audit of 2026-12-19". Owner steps: [INSTALL.md](../INSTALL.md) section 12.
+
+- **CMD root update** (`scripts/update-root.cjs`):
+  - Only a process that runs Node.js from the folder, or holds files in `node_modules`, defers `npm ci`. The installed app in `App` or `TestApp` and the kernel's Python do not.
+  - `--build` with a failed build exits 8, keeps the build's own code as `buildCode`, and prints a closing line.
+  - The run refuses with exit 2, changing nothing, while setup's Node.js and npm update window is open.
+- **Archive and local sources** (`scripts/update-root-archive.cjs`, `electron/importer.cjs`): the archive's `.gitignore` decides what is never placed or removed. A test pins that the repository's `.gitignore` names no source file. A rollback that fails inside an apply stays pending and is retried. The scripts the engine needs are loaded before the apply.
+- **Snapshots** (`scripts/update-root-snapshots.cjs`): restores SQLite files as a set (`restoreDataSets`). A first-run Undo sets the baseline aside.
+- **In-app folder jobs** (`electron/main.cjs`, `electron/root-update.cjs`):
+  - The app counts as "running inside" the folder only from `release` or `dist-desktop`, so Build the EXE works from `<root>\App`.
+  - Jobs run with the kernel stopped.
+  - Cancel reaches the archive download.
+  - Quitting during a job asks first.
+- **Update detection** (`electron/github-sync.cjs`):
+  - Main's scheduled check is the only start-up check.
+  - The update reads follow `updateRepo`: the saved repository, else the official one. The release list and the installer bundles in `electron/github-release.cjs` use it too.
+  - A readable running version wins over a stored `appliedRef`.
+  - The source channel counts the update record's `sourceCommit`.
+  - New notices say when the folder is behind GitHub, and when the installed app is older than the folder or a placed Setup.
+- **`update:app`** (`scripts/update-app.cjs`):
+  - It reads the installed app's version.
+  - It closes FRIDAY (`close-friday.ps1 -HelperRoot`) before the data backup, and starts FRIDAY again when Setup was not reached.
+  - `--portable` works in the Portable EXE's own data folder.
+
+`config/update-flow-lock.json` is refreshed in the same change: the owner asked for this work, and it needed edits to locked update-flow files.
 
 ### 8. Python series for the build environment
 

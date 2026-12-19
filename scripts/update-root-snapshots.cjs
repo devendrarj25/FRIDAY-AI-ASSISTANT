@@ -6,7 +6,7 @@
  *
  * Undo moves the branch back with `git reset --keep <from>`: git keeps local edits (and refuses to overwrite them), it
  * never deletes untracked data, and a data file that went missing comes back from the snapshot (an existing file is never
- * overwritten).
+ * overwritten). A SQLite -wal/-shm/-journal comes back only together with its database (restoreDataSets).
  */
 const fs = require("node:fs");
 const path = require("node:path");
@@ -15,6 +15,108 @@ const path = require("node:path");
 const engine = () => require("./update-root.cjs");
 const updateRecord = () => engine().updateRecord;
 const updateGit = () => require("./update-git.cjs");
+const sourceUpdate = () => engine().electronModule("source-update.cjs");
+
+/**
+ * The working files SQLite keeps next to a database (`<db>-wal`, `<db>-shm`, `<db>-journal`). They belong to the database
+ * file beside them and to the moment they were written: SQLite deletes or truncates them itself when it checkpoints or
+ * closes, so a missing or empty one is normal, never a loss. An old copy put back next to a newer database is replayed
+ * over newer pages on the next open (newer chats and memory gone, forgotten items back, and the integrity check still
+ * passes). So a sidecar is never restored on its own: only together with its database, from the same snapshot.
+ */
+const SQLITE_SIDECAR = /-(wal|shm|journal)$/i;
+const SQLITE_SUFFIXES = Object.freeze(["-wal", "-shm", "-journal"]);
+const isSqliteSidecar = (rel) => SQLITE_SIDECAR.test(String(rel || ""));
+/** The database a sidecar belongs to (`database/friday.sqlite3-wal` -> `database/friday.sqlite3`). */
+const sqliteDatabaseOf = (rel) => String(rel || "").replace(SQLITE_SIDECAR, "");
+
+/**
+ * Puts back the copied data files a snapshot holds, SQLite-safe. `needs(item)` says which manifest items need putting back
+ * (Undo: the missing ones). A plain file is copied back. A database is copied back together with the sidecars the same
+ * snapshot holds for it; any sidecar of it that is in the folder now (from another moment) is first moved into the
+ * snapshot's set-aside/ folder (kept, never deleted), and when one cannot be moved the database is left as it is. A sidecar
+ * whose database is not put back is never copied. Returns { restored, sidecarsLeft, setAside, failed } (paths).
+ */
+function restoreDataSets({ root, snapshotDir, items, needs }) {
+  const out = { restored: [], sidecarsLeft: [], setAside: [], failed: [] };
+  const copied = (Array.isArray(items) ? items : []).filter(
+    (item) => item && item.copied && typeof item.path === "string",
+  );
+  const live = (rel) => path.join(root, ...rel.split("/"));
+  const saved = (rel) => path.join(snapshotDir, "files", ...rel.split("/"));
+  // A name that merely ends in -wal/-shm/-journal (an owner's `notes-journal`) is a plain file: it counts as a SQLite
+  // working file only when its database is in the snapshot's list or in the folder now.
+  const listed = new Set(
+    (Array.isArray(items) ? items : [])
+      .filter((item) => item && typeof item.path === "string")
+      .map((item) => item.path),
+  );
+  const asSidecar = (rel) =>
+    isSqliteSidecar(rel) &&
+    (listed.has(sqliteDatabaseOf(rel)) || fs.existsSync(live(sqliteDatabaseOf(rel))));
+  const sidecarsOf = new Map();
+  for (const item of copied) {
+    if (!asSidecar(item.path)) continue;
+    const db = sqliteDatabaseOf(item.path);
+    sidecarsOf.set(db, [...(sidecarsOf.get(db) || []), item.path]);
+  }
+  const put = (rel) => {
+    const dest = live(rel);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(saved(rel), dest);
+  };
+  const setAside = (rel) => {
+    let target = path.join(snapshotDir, "set-aside", ...rel.split("/"));
+    for (let i = 1; fs.existsSync(target); i += 1) {
+      target = path.join(snapshotDir, "set-aside", ...`${rel}.${i}`.split("/"));
+    }
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.renameSync(live(rel), target);
+  };
+  const handled = new Set();
+  for (const item of copied) {
+    if (asSidecar(item.path) || !needs(item)) continue;
+    const sidecars = sidecarsOf.get(item.path) || [];
+    // A database put back from the snapshot must not meet a working file of another moment.
+    let clear = true;
+    for (const suffix of SQLITE_SUFFIXES) {
+      const rel = `${item.path}${suffix}`;
+      if (!fs.existsSync(live(rel))) continue;
+      try {
+        setAside(rel);
+        out.setAside.push(rel);
+      } catch {
+        clear = false;
+      }
+    }
+    if (!clear) {
+      out.failed.push(item.path);
+      continue;
+    }
+    try {
+      put(item.path);
+      out.restored.push(item.path);
+    } catch {
+      out.failed.push(item.path);
+      continue;
+    }
+    for (const rel of sidecars) {
+      handled.add(rel);
+      try {
+        put(rel);
+        out.restored.push(rel);
+      } catch {
+        out.failed.push(rel);
+      }
+    }
+  }
+  for (const item of copied) {
+    if (asSidecar(item.path) && !handled.has(item.path) && needs(item)) {
+      out.sidecarsLeft.push(item.path);
+    }
+  }
+  return out;
+}
 
 /**
  * Removes a folder the update itself made: only inside <root>/backup/update-<UTC>/ (the snapshot or something in it).
@@ -216,28 +318,35 @@ async function undoUpdate(options = {}, depsIn = {}) {
       detail: `${row.to.slice(0, 8)} -> ${row.from.slice(0, 8)}`,
     });
     emit({ type: "step", step: 2, steps: 3, text: "Checking your data" });
-    // A data file that went missing comes back; one that exists is never touched.
-    const manifest = engine().readJson(path.join(root, "backup", row.name, "manifest.json")) || {};
-    let back = 0;
-    for (const item of Array.isArray(manifest.files) ? manifest.files : []) {
-      if (!item.copied || typeof item.path !== "string") continue;
-      const dest = path.join(root, ...item.path.split("/"));
-      if (fs.existsSync(dest)) continue;
-      try {
-        fs.mkdirSync(path.dirname(dest), { recursive: true });
-        fs.copyFileSync(
-          path.join(root, "backup", row.name, "files", ...item.path.split("/")),
-          dest,
-        );
-        back += 1;
-      } catch {
-        /* reported by the count */
-      }
-    }
+    // A data file that went missing comes back; one that exists is never touched. A SQLite -wal/-shm/-journal comes back
+    // only together with its database (restoreDataSets): SQLite removes them itself when it closes.
+    const snapshotDir = path.join(root, "backup", row.name);
+    const manifest = engine().readJson(path.join(snapshotDir, "manifest.json")) || {};
+    const back = restoreDataSets({
+      root,
+      snapshotDir,
+      items: manifest.files,
+      needs: (item) => !fs.existsSync(path.join(root, ...item.path.split("/"))),
+    });
+    const restoredCount = back.restored.length;
     rows.push({
       state: "KEPT",
       what: "your data",
-      detail: back ? `${back} missing file(s) restored from the snapshot` : "nothing was missing",
+      detail: [
+        restoredCount
+          ? `${restoredCount} missing file(s) restored from the snapshot`
+          : "nothing was missing",
+        ...(back.setAside.length
+          ? [
+              `${back.setAside.length} database working file(s) of another moment moved to ${path.posix.join("backup", row.name, "set-aside")}`,
+            ]
+          : []),
+        ...(back.failed.length
+          ? [
+              `${back.failed.length} file(s) could not be put back: ${back.failed.slice(0, 4).join(", ")}`,
+            ]
+          : []),
+      ].join("; "),
     });
     const changed = engine().changedNames(root, row.to, row.from) || [];
     const pendingSetup = [
@@ -375,21 +484,36 @@ async function undoArchive({ root, row, options, deps, rows, done, emit }) {
       });
     }
     emit({ type: "step", step: 2, steps: 2, text: "Restoring the record" });
+    const manifest = E.readJson(path.join(dir, "manifest.json")) || {};
+    // The baseline goes back to what it said before this update. A first run had none (manifest.firstRun, no
+    // baseline-before.json): the baseline this update wrote describes files that were just put back, so it is set aside
+    // (system/update-archive.json -> .stale, never deleted) and the next run takes the safe no-baseline path, which saves
+    // every file it replaces first, instead of reading the restored files as your edits.
     const before = path.join(dir, "baseline-before.json");
-    if (fs.existsSync(before)) {
+    let baselineBack = false;
+    if (manifest.firstRun !== true && fs.existsSync(before)) {
       try {
         fs.copyFileSync(before, path.join(root, ...archive.BASELINE_FILE.split("/")));
+        baselineBack = true;
       } catch {
-        /* the next update just starts without one */
+        /* set aside below: the next update starts without one */
       }
     }
-    const manifest = E.readJson(path.join(dir, "manifest.json")) || {};
+    if (!baselineBack && !sourceUpdate().setBaselineAside(root)) {
+      rows.push({
+        state: "NOTICE",
+        what: "record",
+        detail: `${archive.BASELINE_FILE} could not be set aside; rename it to update-archive.json.stale before the next update`,
+      });
+    }
     const packages = listTree(path.join(dir, "replaced")).some((n) =>
       /^package(-lock)?\.json$/.test(n),
     );
     updateRecord().recordUpdate(root, {
       updatedBy: options.by === "in-app" ? "in-app" : "cmd",
-      ...(manifest.from ? { sourceCommit: manifest.from } : {}),
+      // The commit this folder was at before the update; "" when it was not known (a first run), so the record no longer
+      // names the commit that was just taken back.
+      sourceCommit: typeof manifest.from === "string" ? manifest.from : "",
       version: E.publicVersion(root),
       pendingSetup: packages ? ["npm ci"] : [],
     });
@@ -408,4 +532,14 @@ async function undoArchive({ root, row, options, deps, rows, done, emit }) {
   }
 }
 
-module.exports = { removeTree, listSnapshots, removeSnapshot, pruneSnapshots, undoUpdate };
+module.exports = {
+  SQLITE_SIDECAR,
+  isSqliteSidecar,
+  sqliteDatabaseOf,
+  restoreDataSets,
+  removeTree,
+  listSnapshots,
+  removeSnapshot,
+  pruneSnapshots,
+  undoUpdate,
+};

@@ -920,6 +920,19 @@ A folder without `.git` is refused with a clear message and nothing changed. **N
 
 **What the update does for a folder with no `.git`, and what to do next.** (1) The archive is downloaded by its commit, every entry is checked (Windows-safe names, CRC) and the CRLF of the Windows scripts is kept. (2) Files the older folder held and the archive no longer lists are **moved**, never deleted, into `backup\update-<time>\removed\` (`npm run update:root -- --keep-extra` leaves them); **Undo** brings them back. (3) `package-lock.json` is brought to the newest stable versions inside the ranges before the packages are installed (`FRIDAY_UPDATE_LATEST=0` leaves this out, `=1` does the same for a Git checkout); the lock you had is saved in the snapshot and is installed when the registry cannot be read. (4) If a program from the folder (FRIDAY, Electron, Node) is running, nothing is installed and the update names it: close it and run `npm run setup`. (5) A run killed in the middle is put back by the next `npm run update:root` (it says `earlier update`), and `npm run build:win` refuses to build until that is done. Then run `npm run build:win`; the build checks the Python pins, the offline packs, the kernel requirements and the Electron pin against its last record and repairs what moved (exit 15 prints the command). The first update after a fix still runs the older engine in the folder, so run `npm run update:root` twice. Your data is never changed: conversations, memory, database, projects, models, downloads, settings and `.env` files stay as they are. 🧪 Unverified on Windows (Linux unit tests only).
 
+**What changed on 2026-12-19 (unverified on Windows until you run it):**
+
+- Update checks no longer need a connected repository: FRIDAY reads the official repository unless you removed a saved one on purpose.
+- The app tells you once per commit when your FRIDAY folder is behind GitHub, and when the installed app is older than the folder or than a Setup a CMD build placed.
+- `npm run update:app` compares against the installed app's version, so a folder that `update:root` moved ahead no longer reads "up to date".
+- With `npm run update:root` and the in-app "Update the folder and build":
+  - FRIDAY running from `<root>\App` and the kernel's Python no longer stop `npm ci`; only a Node.js program running from the folder does.
+  - A failed build after an update exits with code 8, and the line says what to run next.
+  - An update while setup's Node.js update window is still open changes nothing and exits 2.
+- Cancel works during the GitHub download.
+- A local zip or folder never overwrites your settings, keys or preferences.
+- Undo never puts a stray SQLite working file back on its own.
+
 ### 12.6 The three ways side by side, and how they cooperate
 
 Which one to use: for a published release use way 1. For a fix that is only on GitHub use way 2. For your own changes, ask FRIDAY to change her own folder (after your approval, in a checked sandbox), then rebuild and reinstall. After way 2, run `npm run build:win`, close FRIDAY, then run `release\FRIDAY-Setup-<version>.exe` over the old install in the same FRIDAY folder.

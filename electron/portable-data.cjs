@@ -87,6 +87,44 @@ function dataHome(env = process.env, fsImpl = fs) {
 }
 
 /**
+ * The portable EXE's default FRIDAY folder inside its home: `FRIDAY_PORTABLE_ROOT`, else an existing `<home>\FRIDAY`
+ * (kept so its data stays), else `<home>\FRIDAY-AI-ASSISTANT`. prepare() and portableRoot() share it, so the app and the
+ * console update always agree.
+ */
+function defaultRoot(home, env = process.env, fsImpl = fs) {
+  const named = String(env.FRIDAY_PORTABLE_ROOT || "").trim();
+  if (named) return path.resolve(named);
+  const legacy = path.join(home, "FRIDAY");
+  return fsImpl.existsSync(legacy) ? legacy : path.join(home, "FRIDAY-AI-ASSISTANT");
+}
+
+/**
+ * The FRIDAY folder a portable EXE really uses, worked out from outside the app (npm run update:app): its home
+ * (dataHome), then the folder the owner chose inside the portable app (`workspaceRoot` in `<home>\userData\
+ * friday-settings.json`, when that folder exists), else the default folder (defaultRoot). The same order the app's own
+ * start follows, so the console update backs up, records and settles in the Portable EXE's own folder and never in
+ * another FRIDAY's. Returns `{ home, root, chosen }` (`chosen` is true for the owner's own folder), or null when
+ * this is not a portable run or no home can be found. Only the home is created (by its write probe), as the app's own
+ * start does; no data is moved or changed.
+ */
+function portableRoot({ env = process.env, fsImpl = fs } = {}) {
+  const home = dataHome(env, fsImpl);
+  if (!home) return null;
+  try {
+    const saved = JSON.parse(
+      fsImpl.readFileSync(path.join(home, "userData", "friday-settings.json"), "utf8"),
+    );
+    const picked = String((saved && saved.workspaceRoot) || "").trim();
+    if (picked && fsImpl.statSync(picked).isDirectory()) {
+      return { home, root: path.resolve(picked), chosen: true };
+    }
+  } catch {
+    /* no settings yet, or a folder that is not on disk now: the default folder */
+  }
+  return { home, root: defaultRoot(home, env, fsImpl), chosen: false };
+}
+
+/**
  * Points Electron's settings folder at the portable home and tells the rest of the app which FRIDAY folder to use.
  * Must run before the app is ready and before anything reads `userData` or asks for the single-instance lock.
  * Returns `{ portable, home, userData, root }` (`root` is the default FRIDAY folder); `portable` is false (and nothing
@@ -102,14 +140,7 @@ function prepare(app, env = process.env, fsImpl = fs) {
   // belongs to them: the portable EXE never takes it, and its children do not inherit it. FRIDAY_PORTABLE_ROOT is the
   // portable EXE's own override.
   delete env.FRIDAY_WORKSPACE_ROOT;
-  const named = String(env.FRIDAY_PORTABLE_ROOT || "").trim();
-  // No checkout and no named folder: an existing <home>\FRIDAY keeps its data, otherwise the default name is used.
-  const legacy = path.join(home, "FRIDAY");
-  const root = named
-    ? path.resolve(named)
-    : fsImpl.existsSync(legacy)
-      ? legacy
-      : path.join(home, "FRIDAY-AI-ASSISTANT");
+  const root = defaultRoot(home, env, fsImpl);
   try {
     fsImpl.mkdirSync(userData, { recursive: true });
     fsImpl.mkdirSync(root, { recursive: true });
@@ -164,6 +195,8 @@ module.exports = {
   isPortable,
   dataHome,
   insideCheckout,
+  defaultRoot,
+  portableRoot,
   prepare,
   appUserModelId,
   isPortableAsset,

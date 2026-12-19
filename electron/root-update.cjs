@@ -41,41 +41,158 @@ const OPS = Object.freeze([
   "build",
 ]);
 
+/** The jobs that change the folder: quitting while one runs is asked about first, and the kernel is stopped around them. */
+const CHANGING_OPS = Object.freeze(["apply", "undo", "build", "retry-setup"]);
+
+/** The folders a build replaces (scripts/build-pipeline.cjs cleans these and stops what runs from them). */
+const BUILD_OUTPUTS = Object.freeze(["release", "dist-desktop"]);
+
+/** The app's own folders inside a FRIDAY root: the installed program, the test copy and the shared Python runtime. */
+const APP_OWN_FOLDERS = Object.freeze(["App", "TestApp", "runtime"]);
+
+/** `file` lies strictly inside `dir` (case-blind on Windows, where C:\X and c:\x are one folder). */
+function insideDir(dir, file, platform = process.platform) {
+  if (!dir || !file) return false;
+  const p = platform === "win32" ? path.win32 : path.posix;
+  const fold = (value) => (platform === "win32" ? value.toLowerCase() : value);
+  const rel = p.relative(fold(p.resolve(dir)), fold(p.resolve(file)));
+  return Boolean(rel) && !rel.startsWith("..") && !p.isAbsolute(rel);
+}
+
+/**
+ * Where this app runs, measured against the FRIDAY root. Only a program inside what the build replaces (release/ or
+ * dist-desktop/) blocks a build: Windows will not replace a running program, and the build stops what runs from there.
+ * The installed program in <root>\App is never touched by a build, so it is reported apart (runningFromRoot) and is
+ * no reason to refuse one.
+ */
+function runningContext({ root, execPath, packaged, platform = process.platform }) {
+  if (!packaged || !root || !execPath) return { runningInside: false, runningFromRoot: false };
+  const p = platform === "win32" ? path.win32 : path.posix;
+  return {
+    runningInside: BUILD_OUTPUTS.some((dir) => insideDir(p.join(root, dir), execPath, platform)),
+    runningFromRoot: insideDir(root, execPath, platform),
+  };
+}
+
+/** A Node.js process (node or node.exe), the one kind of program outside node_modules that can hold it. */
+const isNode = (item) => /^node(\.exe)?$/i.test(String((item && item.name) || "").trim());
+
+/**
+ * The engine's "what runs from this folder" scan for an in-app run. npm ci only replaces node_modules: the app's own
+ * processes (its helpers under <root>\App or <root>\TestApp, a Python under <root>\runtime) hold nothing there, so
+ * they never defer it. A Node.js is never dropped, wherever it runs from: a runtime\node\node.exe may run a tool out of
+ * node_modules, and the engine counts it as a holder. The own folders are scanned once per job. The CMD run keeps the
+ * engine's whole-root scan.
+ */
+function appProcessScan(root, scan) {
+  let own = null;
+  const ownPids = async () => {
+    if (own) return own;
+    own = new Set();
+    for (const dir of APP_OWN_FOLDERS) {
+      try {
+        for (const item of (await scan(path.join(root, dir))) || []) {
+          if (item && item.pid) own.add(item.pid);
+        }
+      } catch {
+        /* an unreadable process list hides nothing here: the folder scan below still runs */
+      }
+    }
+    return own;
+  };
+  return async (dir) => {
+    const found = (await scan(dir)) || [];
+    if (!found.length) return found;
+    const mine = await ownPids();
+    return found.filter((item) => item && (isNode(item) || !mine.has(item.pid)));
+  };
+}
+
+/**
+ * Cancel reaches a download too: the shared flag is polled and turned into an AbortSignal, so a slow GitHub download
+ * (with its retries) stops when the owner presses Cancel, not after the whole archive has arrived.
+ */
+function cancelSignal(isCancelled, everyMs = 250) {
+  const controller = new AbortController();
+  const check = () => {
+    if (!controller.signal.aborted && isCancelled()) controller.abort();
+  };
+  check();
+  const timer = setInterval(check, everyMs);
+  return {
+    signal: controller.signal,
+    stop: () => clearInterval(timer),
+  };
+}
+
+/** The refusal of a build while FRIDAY runs from what the build replaces: the same words buildOnly gives. */
+const RUNNING_INSIDE_BUILD =
+  "FRIDAY is running from inside this folder, and the build replaces release/ (Windows will not replace a running program). Close FRIDAY and build from CMD: scripts\\build-windows.cmd. Nothing was changed.";
+
 /* ------------------------------------------------------------------------- the worker side -- */
 
-async function runJob({ op, args = {}, token = "", cancelFlag, resourcesDir = "" }) {
-  const engine = loadEngine();
-  const snapshots = loadScript("update-root-snapshots.cjs");
+async function runJob(
+  { op, args = {}, token = "", cancelFlag, resourcesDir = "" },
+  overrides = {},
+) {
+  const engine = overrides.engine || loadEngine();
+  const snapshots = overrides.snapshots || loadScript("update-root-snapshots.cjs");
   const flag = cancelFlag ? new Int32Array(cancelFlag) : null;
-  const post = (event) => parentPort.postMessage({ kind: "event", event });
+  const post = overrides.post || ((event) => parentPort.postMessage({ kind: "event", event }));
   // Git for Windows reads the system proxy from the environment; the app's own network stack is not used by git.
   try {
-    await loadScript("net-env.cjs").exportSystemProxy();
+    await (overrides.exportProxy || (() => loadScript("net-env.cjs").exportSystemProxy()))();
   } catch {
     /* a missing proxy reading never stops an update */
   }
   const root = path.resolve(String(args.root || ""));
+  const isCancelled = () => Boolean(flag && Atomics.load(flag, 0) === 1);
+  const cancel = cancelSignal(isCancelled);
   const common = {
     root,
     by: "in-app",
     fromApp: true,
     token,
     onEvent: post,
-    isCancelled: () => Boolean(flag && Atomics.load(flag, 0) === 1),
+    isCancelled,
+    signal: cancel.signal,
   };
   const quietDeps = {
     // Never a prompt in the app: the token comes from Settings (safeStorage) or the run says it needs one.
     canAsk: () => false,
-    // The app is running by definition. It matters only when it runs from inside this folder (an EXE under release/):
-    // main says so in args.runningInside, and the engine then tells the owner to close FRIDAY before a build.
+    // The app is running by definition. It matters only when it runs from what the build replaces (an EXE under
+    // release/): main says so in args.runningInside, and the engine then tells the owner to close FRIDAY before a build.
     isRunning: () => args.runningInside === true,
+    processesUnder: appProcessScan(
+      root,
+      overrides.scan || ((dir) => loadScript("build-pipeline.cjs").processesUnder(dir)),
+    ),
     out: (line) => post({ type: "log", line: String(line).slice(0, 400), at: Date.now() }),
   };
+  try {
+    return await runOp(op, args, { engine, snapshots, root, common, quietDeps, resourcesDir });
+  } finally {
+    cancel.stop();
+  }
+}
+
+async function runOp(op, args, { engine, snapshots, root, common, quietDeps, resourcesDir }) {
   switch (op) {
     case "status":
       return engine.rootStatus(root, { resourcesDir });
     case "check":
     case "apply":
+      // An update that ends in a build would stop the very program it runs in (the build stops what runs from
+      // release/): it is refused before anything changes, with the words a plain build gets.
+      if (op === "apply" && args.build === true && args.runningInside === true) {
+        return {
+          ok: false,
+          code: engine.EXIT ? engine.EXIT.REFUSED : 2,
+          rows: [],
+          message: RUNNING_INSIDE_BUILD,
+          runningInside: true,
+        };
+      }
       return engine.updateRoot(
         {
           ...common,
@@ -118,7 +235,7 @@ async function runJob({ op, args = {}, token = "", cancelFlag, resourcesDir = ""
   }
 }
 
-if (!isMainThread && workerData && workerData.rootUpdateJob) {
+if (!isMainThread && workerData && workerData.rootUpdateJob && parentPort) {
   runJob(workerData.rootUpdateJob).then(
     (result) => parentPort.postMessage({ kind: "result", result }),
     (error) =>
@@ -136,7 +253,7 @@ if (!isMainThread && workerData && workerData.rootUpdateJob) {
  *           resourcesDir?: string, worker?: (job: object) => Worker }} deps
  */
 function create({ getRoot, getToken, send, resourcesDir = "", worker }) {
-  let current = null; // { op, worker, flag, startedAt }
+  let current = null; // { op, worker, flag, startedAt, settled }
 
   const idle = () => !current;
 
@@ -163,8 +280,9 @@ function create({ getRoot, getToken, send, resourcesDir = "", worker }) {
     const instance = worker
       ? worker(job)
       : new Worker(__filename, { workerData: { rootUpdateJob: job } });
-    current = { op, worker: instance, flag, startedAt: Date.now() };
-    return new Promise((resolve) => {
+    const entry = { op, worker: instance, flag, startedAt: Date.now(), settled: null };
+    current = entry;
+    const finished = new Promise((resolve) => {
       let settled = false;
       const done = (value) => {
         if (settled) return;
@@ -195,11 +313,16 @@ function create({ getRoot, getToken, send, resourcesDir = "", worker }) {
         }
       });
     });
+    entry.settled = finished;
+    return finished;
   }
 
   return {
     idle,
     running: () => (current ? { op: current.op, startedAt: current.startedAt } : null),
+    /** Settles when the running job has ended (at once when none runs). Never rejects. */
+    whenIdle: () =>
+      current && current.settled ? current.settled.then(() => undefined) : Promise.resolve(),
     status: () => start("status"),
     check: (args) => start("check", args),
     apply: (args) => start("apply", args),
@@ -216,6 +339,74 @@ function create({ getRoot, getToken, send, resourcesDir = "", worker }) {
       return { ok: true };
     },
   };
+}
+
+/**
+ * Quitting or restarting while a job that changes the folder runs. Killing the worker mid-job leaves the snapshot
+ * unfinished, a half swap for the next run to undo and a build running on with no app behind it, so the owner is asked
+ * first: Wait (FRIDAY closes by itself when the job ends) or Quit anyway (the job is cancelled at its next safe point,
+ * which also stops a running npm and its whole tree, and the quit waits for that, bounded). With no window to ask, the
+ * job is cancelled and awaited the same bounded way. A status read, a check or a snapshot list is never asked about.
+ * @param {{ updater: { running: () => ({ op: string } | null), cancel: () => unknown, whenIdle: () => Promise<void> },
+ *           ask: (job: { op: string }) => Promise<"wait" | "quit" | null>, waitMs?: number, log?: (line: string) => void }} deps
+ */
+function createQuitGuard({ updater, ask, waitMs = 30_000, log = () => {} }) {
+  let deferred = null; // the latest quit or restart waiting for the job
+  let closing = false; // the owner chose to quit (now or after the job): nothing should start again meanwhile
+  const changing = () => {
+    const job = updater.running();
+    return job && CHANGING_OPS.includes(job.op) ? job : null;
+  };
+  const bounded = (ms) =>
+    Promise.race([
+      updater.whenIdle(),
+      new Promise((resolve) => {
+        const timer = setTimeout(resolve, Math.max(0, ms));
+        if (timer && typeof timer.unref === "function") timer.unref();
+      }),
+    ]);
+  /** Cancel a changing job and wait for it to settle, at most `ms`. True when nothing still runs. */
+  async function stop(ms = waitMs) {
+    if (!changing()) return true;
+    try {
+      updater.cancel();
+    } catch {
+      /* the job may have ended between the two calls */
+    }
+    await bounded(ms);
+    return !changing();
+  }
+  /** Runs `go` (the quit or the restart) now, after the owner's answer, or when the job ends. */
+  async function gate(reason, go) {
+    const job = changing();
+    if (!job) return go();
+    let choice = null;
+    try {
+      choice = await ask(job);
+    } catch {
+      choice = null;
+    }
+    if (!changing()) return go();
+    closing = true;
+    if (choice === "wait") {
+      log(`${reason || "quit"}: waiting for the folder update (${job.op}) to finish`);
+      const first = !deferred;
+      deferred = go;
+      if (first) {
+        void updater.whenIdle().then(() => {
+          const next = deferred;
+          deferred = null;
+          if (next) next();
+        });
+      }
+      return false;
+    }
+    deferred = null;
+    log(`${reason || "quit"}: cancelling the folder update (${job.op}) first`);
+    await stop(waitMs);
+    return go();
+  }
+  return { gate, stop, waiting: () => Boolean(deferred), closing: () => closing };
 }
 
 /**
@@ -259,4 +450,16 @@ function createZipPicker({ showOpenDialog, statSync = require("node:fs").statSyn
   };
 }
 
-module.exports = { create, createZipPicker, OPS, loadEngine };
+module.exports = {
+  create,
+  createZipPicker,
+  createQuitGuard,
+  runningContext,
+  appProcessScan,
+  cancelSignal,
+  runJob,
+  OPS,
+  CHANGING_OPS,
+  RUNNING_INSIDE_BUILD,
+  loadEngine,
+};

@@ -170,16 +170,22 @@ const PROTECTED_LOCAL = [
   /^\.git(\/|$)/,
   /^node_modules\//,
 ];
-/** Renames system/update-archive.json (and its .bak) to .stale: a baseline that no longer matches the files. */
+/**
+ * Renames system/update-archive.json (and its .bak) to .stale: a baseline that no longer matches the files. Nothing is
+ * deleted (an older .stale is replaced by the newer one). Returns true when no baseline is left in place, false when a
+ * file could not be moved (a locked file stays; the archive route then compares by hash and saves every replaced file).
+ */
 function setBaselineAside(root) {
+  let clear = true;
   for (const name of ["update-archive.json", "update-archive.json.bak"]) {
     const file = path.join(root, "system", name);
     try {
       if (fs.existsSync(file)) fs.renameSync(file, `${file}.stale`);
     } catch {
-      /* a locked file stays; the archive route then compares by hash and saves every replaced file */
+      clear = false;
     }
   }
+  return clear;
 }
 
 // One definition of the owner's data (electron/friday-contract.cjs): the same names the importer, the archive route and the
@@ -453,6 +459,8 @@ async function runStaged({
   keep = null,
   writesBaseline = false,
 }) {
+  // A journal an earlier apply left "running" (a swap it could not undo) is put back first, never overwritten by this one.
+  if (!given) recoverSourceApply({ root, importer, now, alive: () => false });
   let journal = given || startJournal(root, { tag, repo, now });
   if (!given) {
     for (const name of ["download", "verify", "extract"]) {
@@ -470,6 +478,34 @@ async function runStaged({
   const fail = (error, extra = {}) => {
     finishJournal(root, journal, "failed", { error: String(error) }, now);
     return { ok: false, applied: false, needsSetup: false, error: String(error), ...extra };
+  };
+  // A swap that failed and could not be undone: the journal stays "running" with the swap failed and the backup named, so
+  // recoverSourceApply puts the old files back at the next app start or update run (never "failed", which nothing retries).
+  const leaveForRecovery = (backup, error, undone) => {
+    journal = markStep(
+      root,
+      journal,
+      "swap",
+      "failed",
+      {
+        backup,
+        error: String((error && error.message) || error || ""),
+        ...(undone && undone.error ? { rollbackError: String(undone.error) } : {}),
+      },
+      now,
+    );
+    const why = String((error && error.message) || error || "The update could not be applied.");
+    return {
+      ok: false,
+      applied: false,
+      needsSetup: false,
+      rolledBack: false,
+      recoveryPending: true,
+      backup,
+      error: /could not all be put back/.test(why)
+        ? `${why} The next start of FRIDAY or the next npm run update:root puts them back from it.`
+        : `${why} The old files could not all be put back; the next start of FRIDAY or the next npm run update:root puts them back from ${backup}.`,
+    };
   };
   journal = markStep(root, journal, "scan", "running", {}, now);
   const audit = auditTree(scan.staging, limits);
@@ -513,12 +549,21 @@ async function runStaged({
 
   step("Backing up and applying", 55);
   journal = markStep(root, journal, "backup", "running", {}, now);
+  // A path the archive's own .gitignore names is never source (a GitHub archive never carries one): a local zip of a used
+  // folder that carries the owner's settings (config/friday-settings.json and the like) never lays them over this folder.
+  const ignoredByArchive =
+    typeof importer.gitignoreMatcher === "function" && scan.contentRoot
+      ? importer.gitignoreMatcher(scan.contentRoot)
+      : () => false;
   let applied;
   try {
     applied = await importer.applyImport({
       root,
       scan: { ...scan, githubRef: tag, layout: "repo" },
-      keep: (dest) => isProtectedLocal(dest) || (typeof keep === "function" && keep(dest)),
+      keep: (dest) =>
+        isProtectedLocal(dest) ||
+        ignoredByArchive(dest) ||
+        (typeof keep === "function" && keep(dest)),
       onBackup: (backup) => {
         // Written before the first file is copied: a crash after this point rolls back from it.
         journal = markStep(root, journal, "backup", "done", { backup }, now);
@@ -532,6 +577,7 @@ async function runStaged({
       journal.backup && importer.rollbackImport
         ? importer.rollbackImport({ root, backup: journal.backup })
         : { ok: false };
+    if (!undone.ok && journal.backup) return leaveForRecovery(journal.backup, error, undone);
     finishJournal(
       root,
       journal,
@@ -549,6 +595,10 @@ async function runStaged({
     };
   }
   if (!applied?.ok) {
+    // The copy failed and so did putting the old files back: the tree is part old, part new.
+    if (applied && applied.rolledBack === false && (applied.backup || journal.backup)) {
+      return leaveForRecovery(applied.backup || journal.backup, applied.error, null);
+    }
     journal = markStep(root, journal, "swap", "failed", {}, now);
     return fail(applied?.error || "The update could not be applied.", {
       backup: applied?.backup || null,
@@ -684,6 +734,9 @@ function pruneUpdates({
   const journal = readJournal(root);
   const busyStaging =
     journal?.state === "running" && journal.staging ? path.basename(journal.staging) : "";
+  // The backup a pending recovery will restore from is never pruned.
+  const busyBackup =
+    journal?.state === "running" && journal.backup ? path.basename(journal.backup) : "";
   const updates = path.join(root, "updates");
   const backups = path.join(root, "backups");
   const drop = (dir, name, label) => {
@@ -708,6 +761,7 @@ function pruneUpdates({
   };
   const protect = new Set([...keepNames].filter(Boolean));
   if (busyStaging) protect.add(busyStaging);
+  if (busyBackup) protect.add(busyBackup);
   if (!partsOnly) {
     sweep(updates, "updates", /^(import|stage)-[\w-]+$/, protect);
     sweep(updates, "updates", /^\d+-[\w.-]+\.(zip|tgz|tar|tar\.gz)$/i, protect);

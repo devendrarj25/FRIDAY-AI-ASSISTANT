@@ -138,7 +138,12 @@ describe("listInstallerBundles", () => {
   });
 
   it("returns the real missing-repo error instead of an empty success", async () => {
-    const listed = await release.listInstallerBundles(root);
+    // With no repository saved the read follows the official one (release-read-repo.test.ts); a repository the owner
+    // removed on purpose is the case with no repository at all.
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    const listed = await release.listInstallerBundles(root, { repo: "", repoCleared: true });
+    expect(fetchSpy).not.toHaveBeenCalled();
     expect(listed.ok).toBe(false);
     expect(listed.error).toMatch(/No repository is connected/i);
   });

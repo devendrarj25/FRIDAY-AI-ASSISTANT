@@ -30,6 +30,11 @@ let lines: string[] = [];
 let spawned: Array<{ command: string; args: string[]; options: unknown }> = [];
 let downloads: Array<{ url: string; token: string }> = [];
 let seen: Array<{ url: string; auth: string }> = [];
+// What the PowerShell calls answer: the running-program probe (-Command) and the close helper (-File).
+let probeAnswer: { code: number; out: string } = { code: 0, out: "" };
+let closeAnswer: { code: number; out: string } = { code: 0, out: "" };
+let onClose: () => void = () => {};
+const extraDirs: string[] = [];
 
 beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), "friday-app-"));
@@ -37,10 +42,14 @@ beforeEach(() => {
   spawned = [];
   downloads = [];
   seen = [];
+  probeAnswer = { code: 0, out: "" };
+  closeAnswer = { code: 0, out: "" };
+  onClose = () => {};
 });
 afterEach(() => {
   vi.unstubAllGlobals();
   fs.rmSync(root, { recursive: true, force: true });
+  while (extraDirs.length) fs.rmSync(extraDirs.pop()!, { recursive: true, force: true });
 });
 
 const write = (rel: string, data: string | Buffer = "x") => {
@@ -49,21 +58,24 @@ const write = (rel: string, data: string | Buffer = "x") => {
   fs.writeFileSync(file, data);
   return file;
 };
-const installed = (version = "1.2.5.7") => {
+const identity = (version: string) =>
+  JSON.stringify({
+    major: 1,
+    minor: 2,
+    patch: 5,
+    fourPart: true,
+    revision: Number(version.split(".")[3]),
+  });
+// An installed FRIDAY: the program (with its own identity in App/resources/config, as Setup ships it), the folder's own
+// config (a CMD root's source tree; `source` moves it ahead as npm run update:root does), and the owner's data.
+const installed = (version = "1.2.5.7", source: string | null = version) => {
   write("App/FRIDAY.exe", "program");
-  write(
-    "config/friday-version.json",
-    JSON.stringify({
-      major: 1,
-      minor: 2,
-      patch: 5,
-      fourPart: true,
-      revision: Number(version.split(".")[3]),
-    }),
-  );
+  write("App/resources/config/friday-version.json", identity(version));
+  if (source) write("config/friday-version.json", identity(source));
   write("conversations/chat.json", "my private chat");
   write("memory/notes.db", "my memory");
 };
+const helper = () => write("App/resources/installer/build/close-friday.ps1", "# closes FRIDAY");
 
 type Asset = { name: string; digest?: string | null };
 function stubGitHub({
@@ -126,12 +138,26 @@ const fakeDownloader =
 
 const fakeSpawn = (command: string, args: string[], options: unknown) => {
   spawned.push({ command, args, options });
+  if (command === "powershell.exe") {
+    const answer = args.includes("-File") ? closeAnswer : probeAnswer;
+    if (args.includes("-File")) onClose();
+    const shell = new EventEmitter() as EventEmitter & { stdout: EventEmitter };
+    shell.stdout = new EventEmitter();
+    setImmediate(() => {
+      if (answer.out) shell.stdout.emit("data", Buffer.from(answer.out));
+      shell.emit("close", answer.code);
+    });
+    return shell;
+  }
   const child = new EventEmitter() as EventEmitter & { pid: number; unref: () => void };
   child.pid = process.pid; // alive, so the lock handed to the launcher reads as held
   child.unref = () => {};
   setImmediate(() => child.emit("spawn"));
   return child;
 };
+// What was started, without the PowerShell probe and close helper.
+const launched = () => spawned.filter((s) => s.command !== "powershell.exe");
+const shells = () => spawned.filter((s) => s.command === "powershell.exe");
 
 const run = (argv: string[], extra: Record<string, unknown> = {}) =>
   app.updateApp(["--root", root, "--repo", "o/r", ...argv], {
@@ -209,9 +235,12 @@ describe("a public repository", () => {
     const result = await run([]);
     expect(result.code).toBe(0);
     for (let n = 1; n <= 8; n += 1) expect(said()).toContain(`update ${n}/8`);
-    expect(spawned).toHaveLength(1);
-    expect(spawned[0]!.command).toBe("cmd.exe");
-    expect(spawned[0]!.args).toEqual(["/d", "/c", ".\\run-update.cmd"]);
+    // FRIDAY was looked for first (it was not running), then Setup was handed over.
+    expect(spawned).toHaveLength(2);
+    expect(spawned[0]!.command).toBe("powershell.exe");
+    expect(spawned[0]!.args).toContain("-Command");
+    expect(spawned[1]!.command).toBe("cmd.exe");
+    expect(spawned[1]!.args).toEqual(["/d", "/c", ".\\run-update.cmd"]);
     const batch = fs.readFileSync(path.join(root, "updates", "run-update.cmd"), "utf8");
     expect(batch).toContain("/S --updated --force-run");
     expect(batch).toContain("last-setup-exit.txt");
@@ -272,7 +301,8 @@ describe("a public repository", () => {
     expect(spawned).toEqual([]);
     const accepted = await run(["--allow-unverified", "--yes"]);
     expect(accepted.code).toBe(0);
-    expect(spawned).toHaveLength(1);
+    expect(launched()).toHaveLength(1);
+    expect(launched()[0]!.command).toBe("cmd.exe");
   });
 
   it("an older release needs --allow-downgrade and a yes", async () => {
@@ -302,7 +332,8 @@ describe("a public repository", () => {
   it("a launcher that cannot start leaves FRIDAY untouched and the record cleared", async () => {
     installed();
     stubGitHub();
-    const failing = () => {
+    const failing = (command: string, args: string[], options: unknown) => {
+      if (command === "powershell.exe") return fakeSpawn(command, args, options);
       const child = new EventEmitter() as EventEmitter & { unref: () => void };
       child.unref = () => {};
       setImmediate(() => child.emit("error", new Error("blocked")));
@@ -387,11 +418,14 @@ describe("the Portable EXE", () => {
         { name: "FRIDAY-Portable-1.2.5.8.exe", digest: `sha256:${SHA}` },
       ],
     });
-    const result = await run(["--portable", old]);
+    const result = await run(["--portable", old], { env: {} });
     expect(result.code).toBe(0);
-    expect(spawned).toHaveLength(1);
-    expect(spawned[0]!.command.endsWith("FRIDAY-Portable-1.2.5.8.exe")).toBe(true);
-    expect(spawned[0]!.args).toEqual(["--friday-restart=1"]);
+    expect(launched()).toHaveLength(1);
+    expect(launched()[0]!.command.endsWith("FRIDAY-Portable-1.2.5.8.exe")).toBe(true);
+    expect(launched()[0]!.args).toEqual(["--friday-restart=1"]);
+    // It was looked for first, and never closed from here.
+    expect(shells()).toHaveLength(1);
+    expect(shells()[0]!.args).not.toContain("-File");
     expect(fs.readFileSync(old, "utf8")).toBe("old portable");
     expect(fs.readFileSync(path.join(root, "FRIDAY-Portable-1.2.5.8.exe")).length).toBe(
       BODY.length,
@@ -400,6 +434,315 @@ describe("the Portable EXE", () => {
       "my private chat",
     );
     expect(downloads[0]!.url).toContain("Portable");
+    // The Portable EXE's own data folder (beside the file) holds the backup and both records; this folder holds none.
+    const home = path.join(root, "FRIDAY-Portable-Data", "FRIDAY-AI-ASSISTANT");
+    expect(fs.readdirSync(path.join(home, "backup", "releases"))).toHaveLength(1);
+    expect(safety.pendingUpdate(home)).toMatchObject({ state: "installing", version: "1.2.5.8" });
+    expect(fs.existsSync(path.join(home, "updates", "portable-update.json"))).toBe(true);
+    expect(fs.existsSync(path.join(root, "updates", "pending-update.json"))).toBe(false);
+    expect(fs.existsSync(path.join(root, "updates", "portable-update.json"))).toBe(false);
+    expect(fs.existsSync(path.join(root, "backup", "releases"))).toBe(false);
+  });
+
+  it("takes the version from the file name even when the folder's config names another", async () => {
+    const old = write("FRIDAY-Portable-1.2.5.7.exe", "old portable");
+    write("config/friday-version.json", identity("1.2.5.8"));
+    stubGitHub({ assets: [{ name: "FRIDAY-Portable-1.2.5.8.exe", digest: `sha256:${SHA}` }] });
+    const result = await run(["--portable", old, "--check"], { env: {} });
+    expect(result).toMatchObject({ code: 0, available: true, version: "1.2.5.8" });
+    expect(said()).toContain("installed 1.2.5.7");
+  });
+
+  it("in a CMD root (a source checkout) backs up and records in %LOCALAPPDATA%, never in the root", async () => {
+    write("scripts/build-windows.cmd", "@echo off");
+    write("App/FRIDAY.exe", "the installed program");
+    write("App/resources/config/friday-version.json", identity("1.2.5.7"));
+    write("conversations/chat.json", "the installed FRIDAY's chat");
+    const old = write("FRIDAY-Portable-1.2.5.7.exe", "old portable");
+    const local = fs.mkdtempSync(path.join(os.tmpdir(), "friday-app-local-"));
+    extraDirs.push(local);
+    const home = path.join(local, "FRIDAY-Portable-Data", "FRIDAY-AI-ASSISTANT");
+    fs.mkdirSync(path.join(home, "conversations"), { recursive: true });
+    fs.writeFileSync(path.join(home, "conversations", "chat.json"), "the portable chat");
+    stubGitHub({ assets: [{ name: "FRIDAY-Portable-1.2.5.8.exe", digest: `sha256:${SHA}` }] });
+    const result = await run(["--portable", old], { env: { LOCALAPPDATA: local } });
+    expect(result.code).toBe(0);
+    const backups = fs.readdirSync(path.join(home, "backup", "releases"));
+    expect(backups).toHaveLength(1);
+    expect(
+      fs.readFileSync(
+        path.join(home, "backup", "releases", backups[0]!, "conversations", "chat.json"),
+        "utf8",
+      ),
+    ).toBe("the portable chat");
+    expect(safety.pendingUpdate(home)).toMatchObject({ version: "1.2.5.8", from: "1.2.5.7" });
+    expect(fs.existsSync(path.join(home, "updates", "portable-update.json"))).toBe(true);
+    // The installed FRIDAY in the root never sees a Portable update as its own.
+    expect(safety.pendingUpdate(root)).toBeNull();
+    expect(fs.existsSync(path.join(root, "updates", "portable-update.json"))).toBe(false);
+    expect(fs.existsSync(path.join(root, "backup"))).toBe(false);
+    expect(record.lockStatus(root).held).toBe(false);
+    expect(fs.readFileSync(path.join(root, "conversations/chat.json"), "utf8")).toBe(
+      "the installed FRIDAY's chat",
+    );
+  });
+
+  it("honours the folder the owner chose inside the Portable app", async () => {
+    const old = write("FRIDAY-Portable-1.2.5.7.exe", "old portable");
+    const chosen = fs.mkdtempSync(path.join(os.tmpdir(), "friday-app-chosen-"));
+    extraDirs.push(chosen);
+    fs.mkdirSync(path.join(chosen, "memory"), { recursive: true });
+    fs.writeFileSync(path.join(chosen, "memory", "notes.db"), "chosen memory");
+    write(
+      "FRIDAY-Portable-Data/userData/friday-settings.json",
+      JSON.stringify({ workspaceRoot: chosen }),
+    );
+    stubGitHub({ assets: [{ name: "FRIDAY-Portable-1.2.5.8.exe", digest: `sha256:${SHA}` }] });
+    const result = await run(["--portable", old], { env: {} });
+    expect(result.code).toBe(0);
+    expect(fs.readdirSync(path.join(chosen, "backup", "releases"))).toHaveLength(1);
+    expect(safety.pendingUpdate(chosen)).toMatchObject({ version: "1.2.5.8" });
+    expect(
+      fs.existsSync(path.join(root, "FRIDAY-Portable-Data", "FRIDAY-AI-ASSISTANT", "backup")),
+    ).toBe(false);
+  });
+
+  it("an open Portable FRIDAY is never copied while it runs: nothing is backed up or started", async () => {
+    const old = write("FRIDAY-Portable-1.2.5.7.exe", "old portable");
+    stubGitHub({ assets: [{ name: "FRIDAY-Portable-1.2.5.8.exe", digest: `sha256:${SHA}` }] });
+    probeAnswer = { code: 3, out: "Still running: FRIDAY-Portable-1.2.5.7.exe (process 42)\r\n" };
+    const result = await run(["--portable", old, "--yes"], { env: {} });
+    expect(result.code).toBe(app.EXIT.BUSY);
+    expect(said()).toContain("Still running: FRIDAY-Portable-1.2.5.7.exe (process 42)");
+    expect(said().replace(/\s+/g, " ")).toContain("Close it, then run update:app again");
+    expect(launched()).toEqual([]);
+    expect(shells().some((c) => c.args.includes("-File"))).toBe(false);
+    const home = path.join(root, "FRIDAY-Portable-Data", "FRIDAY-AI-ASSISTANT");
+    expect(fs.existsSync(path.join(home, "backup"))).toBe(false);
+    expect(safety.pendingUpdate(home)).toBeNull();
+    expect(record.lockStatus(home).held).toBe(false);
+  });
+});
+
+describe("the installed version is the program's own, not the source folder's", () => {
+  it("a source folder moved ahead by update:root still gets the installed program updated", async () => {
+    installed("1.2.5.7", "1.2.5.8");
+    stubGitHub();
+    const check = await run(["--check"]);
+    expect(check).toMatchObject({ code: 0, available: true, version: "1.2.5.8" });
+    expect(check.upToDate).toBeUndefined();
+    expect(said()).toContain("installed version 1.2.5.7");
+    expect(said().replace(/\s+/g, " ")).toContain("The source folder holds version 1.2.5.8");
+    const result = await run([]);
+    expect(result.code).toBe(0);
+    expect(launched().map((c) => c.command)).toEqual(["cmd.exe"]);
+    // The record the next start judges names the program that really ran before.
+    expect(safety.pendingUpdate(root)).toMatchObject({ version: "1.2.5.8", from: "1.2.5.7" });
+  });
+
+  it("a Setup-made folder with no source config reads the program and is up to date", async () => {
+    installed("1.2.5.8", null);
+    stubGitHub();
+    const result = await run([]);
+    expect(result).toMatchObject({ code: 0, upToDate: true, version: "1.2.5.8" });
+    expect(downloads).toEqual([]);
+    expect(spawned).toEqual([]);
+  });
+
+  it("an unreadable installed version is refused, never reinstalled on a guess", async () => {
+    write("App/FRIDAY.exe", "program");
+    write("App/resources/config/friday-version.json", "{ damaged");
+    write("conversations/chat.json", "my private chat");
+    stubGitHub();
+    const result = await run([]);
+    expect(result.code).toBe(app.EXIT.REFUSED);
+    expect(said().replace(/\s+/g, " ")).toContain("installed version cannot be read");
+    expect(downloads).toEqual([]);
+    expect(spawned).toEqual([]);
+    expect(fs.existsSync(path.join(root, "backup"))).toBe(false);
+    expect(safety.pendingUpdate(root)).toBeNull();
+    // A named release is the owner's own choice and goes on.
+    const named = await run(["--version", "v1.2.5.8"]);
+    expect(named.code).toBe(0);
+    expect(launched().map((c) => c.command)).toEqual(["cmd.exe"]);
+  });
+
+  it("installedVersion reads the program first, then the folder", () => {
+    installed("1.2.5.7", "1.2.5.9");
+    const found = app.installKind({ root });
+    expect(app.installedVersion({ root, found })).toMatchObject({
+      version: "1.2.5.7",
+      source: "1.2.5.9",
+      fromProgram: true,
+    });
+    fs.rmSync(path.join(root, "App", "resources"), { recursive: true });
+    expect(app.installedVersion({ root, found })).toMatchObject({
+      version: "1.2.5.9",
+      fromProgram: false,
+    });
+    expect(
+      app.installedVersion({
+        root,
+        found: { kind: "portable", file: path.join(root, "FRIDAY-Portable-1.2.5.6.exe") },
+      }),
+    ).toMatchObject({ version: "1.2.5.6", source: "1.2.5.9" });
+  });
+});
+
+describe("FRIDAY is closed before its data is copied", () => {
+  it("an open FRIDAY is closed with its own helper, after a yes, before the backup", async () => {
+    installed();
+    helper();
+    stubGitHub();
+    probeAnswer = { code: 3, out: "Still running: FRIDAY.exe (process 7)\n" };
+    let backupBeforeClose = true;
+    onClose = () => {
+      backupBeforeClose = fs.existsSync(path.join(root, "backup", "releases"));
+    };
+    const asked: string[] = [];
+    const result = await run([], { askYes: async (q: string) => (asked.push(q), true) });
+    expect(result.code).toBe(0);
+    expect(asked.some((q) => q.includes("FRIDAY will be closed"))).toBe(true);
+    expect(backupBeforeClose).toBe(false);
+    const close = shells().find((c) => c.args.includes("-File"))!;
+    expect(close.args).toEqual(
+      expect.arrayContaining([
+        "-File",
+        path.join(root, "App", "resources", "installer", "build", "close-friday.ps1"),
+        "-InstallDir",
+        path.join(root, "App"),
+        "-HelperRoot",
+        root,
+      ]),
+    );
+    // Closed, backed up, handed to Setup (which reopens FRIDAY itself): it is not started from here.
+    expect(launched().map((c) => c.command)).toEqual(["cmd.exe"]);
+    expect(fs.readdirSync(path.join(root, "backup", "releases"))).toHaveLength(1);
+  });
+
+  it("a FRIDAY that cannot be closed stops the update: no backup, no record, no Setup, and it is not left closed", async () => {
+    installed();
+    helper();
+    stubGitHub();
+    probeAnswer = { code: 3, out: "Still running: FRIDAY.exe (process 7)\n" };
+    closeAnswer = { code: 3, out: "Still running: python.exe (process 9)\n" };
+    const result = await run(["--yes"]);
+    expect(result.code).toBe(app.EXIT.BUSY);
+    expect(said()).toContain("Still running: python.exe (process 9)");
+    expect(said()).toContain("Nothing was changed.");
+    expect(fs.existsSync(path.join(root, "backup"))).toBe(false);
+    expect(safety.pendingUpdate(root)).toBeNull();
+    expect(record.lockStatus(root).held).toBe(false);
+    expect(launched().map((c) => c.command)).toEqual([path.join(root, "App", "FRIDAY.exe")]);
+  });
+
+  it("FRIDAY closed for the backup is started again when Setup could not be handed over", async () => {
+    installed();
+    helper();
+    stubGitHub();
+    probeAnswer = { code: 3, out: "" };
+    const failing = (command: string, args: string[], options: unknown) => {
+      if (command !== "cmd.exe") return fakeSpawn(command, args, options);
+      spawned.push({ command, args, options });
+      const child = new EventEmitter() as EventEmitter & { unref: () => void };
+      child.unref = () => {};
+      setImmediate(() => child.emit("error", new Error("blocked")));
+      return child;
+    };
+    const result = await run(["--yes"], { spawn: failing });
+    expect(result.code).toBe(app.EXIT.FAILED);
+    expect(launched().map((c) => c.command)).toEqual([
+      "cmd.exe",
+      path.join(root, "App", "FRIDAY.exe"),
+    ]);
+    expect(safety.pendingUpdate(root)).toBeNull();
+    // The copy stays; the live data is untouched.
+    expect(fs.readFileSync(path.join(root, "conversations/chat.json"), "utf8")).toBe(
+      "my private chat",
+    );
+  });
+
+  it("FRIDAY closed for the backup is started again when a later step fails with an error", async () => {
+    installed();
+    helper();
+    stubGitHub();
+    probeAnswer = { code: 3, out: "" };
+    let thrown = false;
+    const out = (l: string) => {
+      lines.push(l);
+      if (!thrown && l.includes("update 7/8")) {
+        thrown = true;
+        throw new Error("console gone");
+      }
+    };
+    await expect(run(["--yes"], { out })).rejects.toThrow("console gone");
+    expect(shells().some((c) => c.args.includes("-File"))).toBe(true);
+    expect(launched().map((c) => c.command)).toEqual([path.join(root, "App", "FRIDAY.exe")]);
+    expect(said()).toContain("FRIDAY was started again.");
+    expect(fs.readFileSync(path.join(root, "conversations/chat.json"), "utf8")).toBe(
+      "my private chat",
+    );
+  });
+
+  it("once Setup has taken over, FRIDAY is never started from here (Setup reopens it)", async () => {
+    installed();
+    helper();
+    stubGitHub();
+    probeAnswer = { code: 3, out: "" };
+    // A launcher whose process id cannot be read still took over.
+    const noPid = (command: string, args: string[], options: unknown) => {
+      if (command !== "cmd.exe") return fakeSpawn(command, args, options);
+      spawned.push({ command, args, options });
+      const child = new EventEmitter() as EventEmitter & { unref: () => void };
+      child.unref = () => {};
+      setImmediate(() => child.emit("spawn"));
+      return child;
+    };
+    const result = await run(["--yes"], { spawn: noPid });
+    expect(result.code).toBe(0);
+    expect(launched().map((c) => c.command)).toEqual(["cmd.exe"]);
+    expect(said()).not.toContain("FRIDAY was started again.");
+  });
+
+  it("a helper that cannot run refuses instead of copying a live database", async () => {
+    installed();
+    helper();
+    stubGitHub();
+    probeAnswer = { code: 3, out: "" };
+    closeAnswer = { code: 1, out: "" };
+    const result = await run(["--yes"]);
+    expect(result.code).toBe(app.EXIT.REFUSED);
+    expect(said().replace(/\s+/g, " ")).toContain("Close FRIDAY, then run update:app again");
+    expect(fs.existsSync(path.join(root, "backup"))).toBe(false);
+    expect(launched().map((c) => c.command)).toEqual([path.join(root, "App", "FRIDAY.exe")]);
+  });
+
+  it("a no keeps FRIDAY open and changes nothing; no helper while it runs refuses", async () => {
+    installed();
+    helper();
+    stubGitHub();
+    probeAnswer = { code: 3, out: "" };
+    const declined = await run([], { askYes: async () => false });
+    expect(declined.code).toBe(app.EXIT.CANCELLED);
+    expect(shells().some((c) => c.args.includes("-File"))).toBe(false);
+    expect(fs.existsSync(path.join(root, "backup"))).toBe(false);
+    fs.rmSync(path.join(root, "App", "resources", "installer"), { recursive: true });
+    const noHelper = await run(["--yes"]);
+    expect(noHelper.code).toBe(app.EXIT.REFUSED);
+    expect(fs.existsSync(path.join(root, "backup"))).toBe(false);
+    expect(launched()).toEqual([]);
+  });
+
+  it("--check never looks for or closes FRIDAY, and away from Windows nothing is closed", async () => {
+    installed();
+    helper();
+    stubGitHub();
+    probeAnswer = { code: 3, out: "" };
+    expect((await run(["--check"])).code).toBe(0);
+    expect(spawned).toEqual([]);
+    const elsewhere = await run([], { platform: "linux" });
+    expect(elsewhere.code).toBe(0);
+    expect(shells()).toEqual([]);
   });
 });
 

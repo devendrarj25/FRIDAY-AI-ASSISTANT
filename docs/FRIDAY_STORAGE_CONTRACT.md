@@ -198,6 +198,25 @@ _Status and evidence: `electron/update-safety.cjs`, unit tests._
 
 `backupState` and `backupStateAsync` return `{ ok, backup, copied, absent, keptInPlace, complete }` and write the same into `backup.json`: `copied` is what was copied (`OWNERSHIP.backedUp` folders that exist), `absent` is a backed-up folder that did not exist (nothing to lose), `keptInPlace` is owner data that exists but is not copied (models, voices, downloads, runtime ... : an update never touches it and a rollback does not restore it), and `complete` is true when every backed-up folder that exists was copied. A copy that fails is an error with nothing left behind, never a partial result. After a rollback, `previousInstaller` (the stable record's installer and SHA-256) can be started in one step (`github:run-previous-installer`) only when the file is still in `updates\installers` and its checksum matches; otherwise the answer names the path.
 
+### Update data safety, audit of 2026-12-19 (Linux tests only, UNVERIFIED on Windows)
+
+**What an update never touches.** A file the archive's own `.gitignore` names is never placed, never entered in the baseline and never moved away as "gone upstream". So a local zip or folder of another, used FRIDAY folder cannot overwrite the owner's `config\friday-settings.json`, provider keys or preferences, and a later GitHub update cannot move them out of `config`. A folder source is staged without its installs, data, weights, backups and gitignored files (`electron/importer.cjs`). A file that cannot be read is still copied, or the scan fails, so no source file is dropped silently.
+
+**SQLite files.**
+- A SQLite `-wal`, `-shm` or `-journal` file belongs to its database. It is never restored on its own, by the data check after a folder update or by Undo.
+- A missing or empty database comes back only together with the working files from its own snapshot.
+- A live working file of another moment is first moved to `backup\update-<UTC>\set-aside\` and kept, never deleted.
+- If a live working file cannot be moved, the database is not put back, and the run reports it.
+
+**Undo of a first archive update.** It sets `system\update-archive.json` (and `.bak`) aside as `.stale` and clears the recorded commit. The next update then saves every file it replaces before it writes, and does not keep the restored files as "your edits".
+
+**In-app folder jobs.** A folder update, a build, an Undo and a setup retry each run with the kernel stopped, and the kernel is started again when the last job ends. Quitting during a job asks first.
+
+**`update:app`.**
+- It reads the version of the installed app (`<root>\App\resources\config\friday-version.json`), not the version of the folder's sources.
+- It closes FRIDAY before it backs up the data, and starts it again if Setup was never reached.
+- `--portable` backs up and records in the Portable EXE's own data folder.
+
 ## 4. Uninstall
 
 **Verified on Windows (owner, 2026-12-15):** installing, uninstalling with keep data, and uninstalling with erase all data. The notes below marked unverified are the guards and edge cases around them (a refused root, adopted and linked folders, an interrupted Setup, files an antivirus holds, FRIDAY Test beside FRIDAY).

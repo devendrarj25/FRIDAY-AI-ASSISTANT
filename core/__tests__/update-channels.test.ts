@@ -7,7 +7,7 @@
  *   * neither channel ever downgrades, and TEST never installs on its own;
  *   * a test artifact can never be promoted into an official release.
  */
-import { describe, expect, it, beforeEach, afterEach } from "vitest";
+import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -119,5 +119,48 @@ describe("main process guards", () => {
 
   it("keeps background auto-apply off while the test channel is selected", () => {
     expect(MAIN).toContain('normalizeUpdateChannel(live.updateChannel) === "test"');
+  });
+});
+
+describe("a readable running version decides, not a stored installed ref", () => {
+  const release = (tag: string) => async (url: string) =>
+    String(url).includes("/releases")
+      ? new Response(
+          JSON.stringify(
+            String(url).includes("/latest")
+              ? { tag_name: tag, draft: false, prerelease: false, assets: [] }
+              : [{ tag_name: tag, draft: false, prerelease: false, assets: [] }],
+          ),
+          { status: 200 },
+        )
+      : new Response("{}", { status: 404 });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("offers a newer release even when a source run of the folder recorded its tag as applied", async () => {
+    await sync.writeConfig(root, { repo: "o/r-applied", appliedRef: "v1.3.5.8" });
+    vi.stubGlobal("fetch", release("v1.3.5.8"));
+    const older = await sync.checkUpdate(root, { channel: "release", currentVersion: "1.3.5.7" });
+    expect(older).toMatchObject({ ok: true, ref: "v1.3.5.8", updateAvailable: true });
+    const same = await sync.checkUpdate(root, { channel: "release", currentVersion: "1.3.5.8" });
+    expect(same.updateAvailable).toBe(false);
+    const newer = await sync.checkUpdate(root, { channel: "release", currentVersion: "1.3.5.9" });
+    expect(newer.updateAvailable).toBe(false);
+  });
+
+  it("keeps the installed-ref rule when the running version cannot be read", async () => {
+    await sync.writeConfig(root, { repo: "o/r-applied2", appliedRef: "v1.3.5.8" });
+    vi.stubGlobal("fetch", release("v1.3.5.8"));
+    const applied = await sync.checkUpdate(root, { channel: "release", currentVersion: "" });
+    expect(applied.updateAvailable).toBe(false);
+    const garbled = await sync.checkUpdate(root, {
+      channel: "release",
+      currentVersion: "dev-build",
+    });
+    expect(garbled).toMatchObject({ updateAvailable: false, currentVersionUnreadable: true });
+    await sync.writeConfig(root, { appliedRef: "v1.3.5.7" });
+    const other = await sync.checkUpdate(root, { channel: "release", currentVersion: "" });
+    expect(other.updateAvailable).toBe(true);
   });
 });
