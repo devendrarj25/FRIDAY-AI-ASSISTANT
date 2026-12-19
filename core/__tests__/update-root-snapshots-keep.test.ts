@@ -103,3 +103,137 @@ describe("pruning keeps the snapshots that hold the owner's only copies", () => 
     expect(fs.existsSync(newest)).toBe(true);
   });
 });
+
+describe("SQLite working files come back only together with their database", () => {
+  const MAIN = "database/friday.sqlite3";
+  const live = (root: string, rel: string) => path.join(root, ...rel.split("/"));
+  /** A snapshot that copied a database and its -wal/-shm, as step 2 of an update leaves it. */
+  const dbSnap = (root: string) => {
+    const dir = path.join(root, "backup", "update-20260101T000000Z");
+    for (const [rel, text] of [
+      [MAIN, "old db"],
+      [`${MAIN}-wal`, "old wal"],
+      [`${MAIN}-shm`, "old shm"],
+      ["conversations/a.json", "chat"],
+    ]) {
+      write(path.join(dir, "files", ...rel!.split("/")), text!);
+    }
+    const items = [MAIN, `${MAIN}-wal`, `${MAIN}-shm`, "conversations/a.json"].map((p) => ({
+      path: p,
+      copied: true,
+      size: 6,
+    }));
+    return { dir, items };
+  };
+  const missing = (root: string) => (item: { path: string }) =>
+    !fs.existsSync(path.join(root, ...item.path.split("/")));
+
+  it("names the sidecars and their database", () => {
+    for (const rel of [`${MAIN}-wal`, `${MAIN}-shm`, `${MAIN}-journal`, "memory/m.sqlite3-WAL"]) {
+      expect(snapshots.isSqliteSidecar(rel), rel).toBe(true);
+    }
+    for (const rel of [MAIN, "memory/wal.json", "conversations/journal.md", ""]) {
+      expect(snapshots.isSqliteSidecar(rel), rel).toBe(false);
+    }
+    expect(snapshots.sqliteDatabaseOf(`${MAIN}-wal`)).toBe(MAIN);
+    expect(snapshots.SQLITE_SIDECAR.test(`${MAIN}-shm`)).toBe(true);
+  });
+
+  it("a -wal/-shm that SQLite removed while the database is there is never put back on its own", () => {
+    const root = newRoot();
+    const { dir, items } = dbSnap(root);
+    write(live(root, MAIN), "newer db"); // closed cleanly: SQLite folded the WAL in and removed -wal and -shm
+    const out = snapshots.restoreDataSets({
+      root,
+      snapshotDir: dir,
+      items,
+      needs: missing(root),
+    });
+    expect(fs.existsSync(live(root, `${MAIN}-wal`))).toBe(false);
+    expect(fs.existsSync(live(root, `${MAIN}-shm`))).toBe(false);
+    expect(fs.readFileSync(live(root, MAIN), "utf8")).toBe("newer db");
+    expect([...out.sidecarsLeft].sort()).toEqual([`${MAIN}-shm`, `${MAIN}-wal`]);
+    // A plain data file that went missing still comes back.
+    expect(fs.readFileSync(live(root, "conversations/a.json"), "utf8")).toBe("chat");
+    expect(out.restored).toEqual(["conversations/a.json"]);
+    expect(out.failed).toEqual([]);
+  });
+
+  it("a truncated -wal next to a live database is left as SQLite wrote it, even when the caller asks for it", () => {
+    const root = newRoot();
+    const { dir, items } = dbSnap(root);
+    write(live(root, MAIN), "newer db");
+    write(live(root, `${MAIN}-wal`), ""); // a TRUNCATE checkpoint
+    const out = snapshots.restoreDataSets({
+      root,
+      snapshotDir: dir,
+      items,
+      needs: (item: { path: string }) =>
+        missing(root)(item) || fs.statSync(live(root, item.path)).size === 0,
+    });
+    expect(fs.statSync(live(root, `${MAIN}-wal`)).size).toBe(0);
+    expect(fs.readFileSync(live(root, MAIN), "utf8")).toBe("newer db");
+    expect(out.sidecarsLeft).toContain(`${MAIN}-wal`);
+    expect(out.restored).not.toContain(`${MAIN}-wal`);
+  });
+
+  it("a missing database comes back with its own sidecars; a working file of another moment is set aside, not deleted", () => {
+    const root = newRoot();
+    const { dir, items } = dbSnap(root);
+    write(live(root, `${MAIN}-wal`), "stray wal");
+    write(live(root, `${MAIN}-journal`), "stray journal");
+    const out = snapshots.restoreDataSets({
+      root,
+      snapshotDir: dir,
+      items,
+      needs: missing(root),
+    });
+    expect(fs.readFileSync(live(root, MAIN), "utf8")).toBe("old db");
+    expect(fs.readFileSync(live(root, `${MAIN}-wal`), "utf8")).toBe("old wal");
+    expect(fs.readFileSync(live(root, `${MAIN}-shm`), "utf8")).toBe("old shm");
+    expect(fs.existsSync(live(root, `${MAIN}-journal`))).toBe(false);
+    expect(
+      fs.readFileSync(path.join(dir, "set-aside", "database", "friday.sqlite3-wal"), "utf8"),
+    ).toBe("stray wal");
+    expect(
+      fs.readFileSync(path.join(dir, "set-aside", "database", "friday.sqlite3-journal"), "utf8"),
+    ).toBe("stray journal");
+    expect([...out.setAside].sort()).toEqual([`${MAIN}-journal`, `${MAIN}-wal`]);
+    expect(out.sidecarsLeft).toEqual([]);
+  });
+
+  it("an owner's file that only ends in -journal/-wal, with no database beside it, comes back like any data file", () => {
+    const root = newRoot();
+    const dir = path.join(root, "backup", "update-20260101T000000Z");
+    const names = ["projects/trip-journal", "workspace/notes-wal"];
+    for (const rel of names) write(path.join(dir, "files", ...rel.split("/")), `kept ${rel}`);
+    const out = snapshots.restoreDataSets({
+      root,
+      snapshotDir: dir,
+      items: names.map((p) => ({ path: p, copied: true, size: 6 })),
+      needs: missing(root),
+    });
+    for (const rel of names) {
+      expect(fs.readFileSync(live(root, rel), "utf8"), rel).toBe(`kept ${rel}`);
+    }
+    expect([...out.restored].sort()).toEqual([...names].sort());
+    expect(out.sidecarsLeft).toEqual([]);
+    expect(out.failed).toEqual([]);
+  });
+
+  it("a database too big to copy is not put back, and neither are its sidecars", () => {
+    const root = newRoot();
+    const { dir, items } = dbSnap(root);
+    const notCopied = items.map((item) => (item.path === MAIN ? { ...item, copied: false } : item));
+    const out = snapshots.restoreDataSets({
+      root,
+      snapshotDir: dir,
+      items: notCopied,
+      needs: missing(root),
+    });
+    for (const rel of [MAIN, `${MAIN}-wal`, `${MAIN}-shm`]) {
+      expect(fs.existsSync(live(root, rel)), rel).toBe(false);
+    }
+    expect([...out.sidecarsLeft].sort()).toEqual([`${MAIN}-shm`, `${MAIN}-wal`]);
+  });
+});

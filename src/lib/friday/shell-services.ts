@@ -16,7 +16,6 @@ import { brain } from "@/lib/friday/brain-engine";
 import { observeBrain } from "@/lib/friday/brain/observe";
 import { memory } from "@/lib/friday/self/memory-engine";
 import { prefOn } from "@/lib/friday/settings-runtime";
-import { githubCheck } from "@/lib/friday/github-updates";
 import { taskGraph } from "@/lib/friday/self/task-graph";
 import { library } from "@/lib/friday/library-engine";
 import { projectWorkspaces } from "@/lib/friday/project-workspace-engine";
@@ -37,12 +36,6 @@ function reportBusy(): Stop {
   return () => {
     unsub();
   };
-}
-
-function startUpdateCheck(): Stop {
-  if (!prefOn("updateCheck", false)) return () => undefined;
-  void githubCheck().catch(() => undefined);
-  return () => undefined;
 }
 
 function clearWorkingOnQuit(): Stop {
@@ -248,7 +241,9 @@ function publishCompanion(): Stop {
 export function startShellServices(): Stop {
   const stops = [
     reportBusy(),
-    startUpdateCheck(),
+    // The start-up update check belongs to the main process alone (scheduleGithubChecks, electron/main.cjs): it honours
+    // "Check for updates on startup" (autoCheck), notifies and stages the download. A second check from here used to
+    // stamp lastCheck first and throw its answer away, so the main one was skipped and nothing was announced.
     clearWorkingOnQuit(),
     hydrateDeskAndBrowser(),
     publishCompanion(),

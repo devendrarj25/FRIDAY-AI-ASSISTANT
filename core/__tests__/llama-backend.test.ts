@@ -1227,8 +1227,10 @@ describe("pinned wheels: pip verifies the SHA-256 before anything installed is t
   it("the engine source chains end in the stored answer only where one exists", () => {
     const kinds = () =>
       engines.engineSources(engines.ENGINES["llama.cpp"]).map((s: { kind: string }) => s.kind);
-    expect(kinds()).toEqual(["github-releases", "github-atom"]);
-    withStoredResolve(() => expect(kinds()).toEqual(["github-releases", "github-atom", "pinned"]));
+    expect(kinds()).toEqual(["github-releases", "github-web", "github-atom"]);
+    withStoredResolve(() =>
+      expect(kinds()).toEqual(["github-releases", "github-web", "github-atom", "pinned"]),
+    );
     expect(
       engines
         .engineSources(engines.ENGINES["stable-diffusion.cpp"])

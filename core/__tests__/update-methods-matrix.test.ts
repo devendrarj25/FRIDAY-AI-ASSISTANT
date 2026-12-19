@@ -1033,6 +1033,8 @@ describe("4  the EXE update engine (detect, asset, verified download, hand-over,
     HOLD_GITHUB_JSON.on = true;
     seedOwner(root);
     write(root, "App/FRIDAY.exe", "program");
+    // The installed program's own identity (what update:app compares with), and the folder's config.
+    setRevision(path.join(root, "App", "resources"), 7);
     setRevision(root, 7);
     before = ownerHashes(root);
   });
@@ -1056,7 +1058,13 @@ describe("4  the EXE update engine (detect, asset, verified download, hand-over,
       const bad = o.validate ? await o.validate(o.dest) : "";
       return bad ? { ok: false, error: bad } : { ok: true, file: o.dest, bytes: body.length };
     };
+  // PowerShell is only the check whether FRIDAY is open (it is not, here); everything else is a start.
   const fakeSpawn = (command: string, args: string[]) => {
+    if (command === "powershell.exe") {
+      const shell = new EventEmitter();
+      setImmediate(() => shell.emit("close", 0));
+      return shell;
+    }
     spawned.push({ command, args });
     const child = new EventEmitter() as EventEmitter & { pid: number; unref: () => void };
     child.pid = process.pid;
@@ -1196,7 +1204,8 @@ describe("4  the EXE update engine (detect, asset, verified download, hand-over,
 
   it("a launcher that cannot start leaves FRIDAY as it was: record cleared, lock released, data identical", async () => {
     vi.stubGlobal("fetch", stubGithubFetch("ok", {}, seen));
-    const failing = () => {
+    const failing = (command: string, args: string[]) => {
+      if (command === "powershell.exe") return fakeSpawn(command, args);
       const child = new EventEmitter() as EventEmitter & { unref: () => void };
       child.unref = () => {};
       setImmediate(() => child.emit("error", new Error("blocked")));
@@ -1223,7 +1232,7 @@ describe("4  the EXE update engine (detect, asset, verified download, hand-over,
         ],
       }),
     );
-    const r = await go(["--portable", old]);
+    const r = await go(["--portable", old], { env: {} });
     expect(r.code, lines.join("\n")).toBe(0);
     expect(downloads[0]!.url).toContain("Portable");
     expect(spawned).toHaveLength(1);
@@ -1233,12 +1242,13 @@ describe("4  the EXE update engine (detect, asset, verified download, hand-over,
     const next = path.join(root, PORTABLE_ASSET);
     expect(fs.statSync(next).size).toBe(BODY.length);
     expectOwnerIntact(root, before);
-    // The next start of the new file settles the update and names the old file as the way back.
-    const home = path.join(root, "updates");
+    // The record is in the Portable EXE's own data folder (beside it), where its next start reads it: that start settles
+    // the update and names the old file as the way back.
+    const home = path.join(root, "FRIDAY-Portable-Data", "FRIDAY-AI-ASSISTANT");
+    expect(exists(root, "updates/portable-update.json")).toBe(false);
     const settled = portable.settle({ home, running: next });
-    expect(["done", "none"]).toContain(settled.settled);
-    if (settled.settled === "done")
-      expect(portable.previous({ home, running: next })?.file).toBe(old);
+    expect(settled.settled).toBe("done");
+    expect(portable.previous({ home, running: next })?.file).toBe(old);
   });
 
   it("Portable swap on a fake file set: through .part, checked, then the real name; a bad copy is never runnable", async () => {
@@ -1491,7 +1501,9 @@ describe("6  the Git route: the choice for a diverged checkout, a read-only chec
           },
         },
       );
-      expect(r.code).toBe(9);
+      // The update's code is BUILD_FAILED (never the build's raw 9, which no update code means); the build's own is kept.
+      expect(r.code).toBe(upd.EXIT.BUILD_FAILED);
+      expect(r.code).toBe(8);
       expect(r).toMatchObject({ upToDate: true, built: false, buildCode: 9 });
       expect(r["buildLogTail"]).toEqual(["error: no space left"]);
       const said = describeRootResult(r as never, false);

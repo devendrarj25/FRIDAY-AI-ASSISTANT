@@ -40,6 +40,67 @@ let wired = false;
 
 type Notice = Parameters<typeof notifications.push>[0];
 
+/** What an installed FRIDAY found about its own folder in the background (electron/github-sync.cjs checkFolder). */
+export interface FolderUpdateState {
+  stale?: boolean;
+  behind?: boolean;
+  folderCommit?: string;
+  builtCommit?: string;
+  remoteCommit?: string;
+  remoteTitle?: string;
+}
+
+type FolderBridge = {
+  onRootUpdateStale?: (fn: (state: FolderUpdateState) => void) => (() => void) | void;
+};
+
+const folderBridge = (): FolderBridge | undefined =>
+  typeof window === "undefined"
+    ? undefined
+    : (window.friday as unknown as FolderBridge | undefined);
+
+// The id carries the whole commit, as the release notice carries its whole ref: a 7-character prefix of only digits
+// would be read as a counter by noticeSubject, so two different commits could share one notice key.
+const noticeCommit = (commit: string | undefined) =>
+  String(commit ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^0-9a-z]/g, "");
+
+/**
+ * The notices for the folder: one per commit (a new commit is news again, the same one never stacks), routed to
+ * Settings → Updates → Update the folder. They only inform: nothing is updated or built without the owner.
+ */
+export function folderUpdateNotices(state: FolderUpdateState | null | undefined): Notice[] {
+  if (!state) return [];
+  const notices: Notice[] = [];
+  const remote = noticeCommit(state.remoteCommit);
+  if (state.behind && remote) {
+    const title = clip(String(state.remoteTitle ?? "").trim(), 80);
+    notices.push({
+      id: `folder-update:behind:${remote}`,
+      level: "action",
+      title: `Folder update available — commit ${remote.slice(0, 7)}`,
+      detail: `${title ? `${title}\n` : ""}GitHub has a newer FRIDAY than this FRIDAY folder. Open Settings → Updates → Update the folder to check and update it. Nothing changes without your go-ahead.`,
+      source: "Updates",
+      route: "/settings",
+    });
+  }
+  const folder = noticeCommit(state.folderCommit) || noticeCommit(state.builtCommit);
+  if (state.stale && folder) {
+    notices.push({
+      id: `folder-update:stale:${folder}`,
+      level: "action",
+      title: "Installed FRIDAY is older than the FRIDAY folder",
+      detail:
+        "The folder has changes this FRIDAY was not built from. Open Settings → Updates → Update the folder to build it, or run npm run build:win, then the Setup EXE. Nothing runs without your go-ahead.",
+      source: "Updates",
+      route: "/settings",
+    });
+  }
+  return notices;
+}
+
 const DONE_NODE = new Set(["completed", "verified"]);
 const clip = (text: string, max: number) =>
   text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
@@ -403,6 +464,10 @@ function startSources(): void {
       source: "Updates",
       route: "/settings",
     });
+  });
+  // An installed FRIDAY beside its own folder: the folder moved past the build, or GitHub moved past the folder.
+  folderBridge()?.onRootUpdateStale?.((state) => {
+    for (const notice of folderUpdateNotices(state)) notifications.push(notice);
   });
   void githubUpdateState().then((saved) => {
     if (saved.pending?.state !== "failed") return;

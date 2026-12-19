@@ -79,8 +79,43 @@ function loadConfig(root, override = {}) {
   return cfg;
 }
 
+/**
+ * A module of scripts/: beside this file in a checkout, in resources/scripts of an installed app (the same lookup as
+ * electron/release-engine-loader.cjs). Throws when it is not in this build.
+ */
+function scriptModule(name) {
+  return require("./release-engine-loader.cjs").load({
+    inArchive: path.resolve(__dirname, "..", "scripts", name),
+    beside: () => require("./resource-paths.cjs").resolveResourceFile(`scripts/${name}`),
+  });
+}
+
+/** owner/name of the official FRIDAY repository, from the one identity file (scripts/identity.cjs); "" when absent. */
+function officialRepo() {
+  try {
+    return normalizeRepo(scriptModule("identity.cjs").REPOSITORY);
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * The repository the update READS follow: the one connected in Settings > Updates, else the official FRIDAY
+ * repository (the one `npm run update:app` and `npm run update:root` already fall back to), so a fresh install hears
+ * about a release without first pressing "Use the official FRIDAY repository". A repository the owner removed on
+ * purpose (`repoCleared`, set when a saved repository is changed to empty) stays removed: nothing is read then.
+ * Friday Hub (push, pull requests, releases) keeps reading `cfg.repo` itself and never gets this fallback.
+ */
+function updateRepo(cfg = {}) {
+  const own = normalizeRepo(cfg.repo);
+  if (own) return own;
+  return cfg.repoCleared === true ? "" : officialRepo();
+}
+
 const DEFAULTS = {
-  repo: "", // "owner/name"
+  repo: "", // "owner/name"; empty = the update reads follow the official repository (updateRepo)
+  // True only after the owner changed a saved repository to empty: the update reads then stay off (updateRepo).
+  repoCleared: false,
   branch: "main",
   channel: "branch", // "branch" | "release" — a packaged FRIDAY is forced to "release"
   // Update channel — the ONE switch that decides which published builds this
@@ -197,11 +232,14 @@ function readConfig(root) {
   };
 }
 
-/** The same config seen by the update path: its own token, GET-only. */
+/** The same config seen by the update path: its own token, GET-only, and the repository it follows (updateRepo). */
 function updateCfg(cfg = {}) {
   const own = String(cfg.updateToken || "");
+  const repo = updateRepo(cfg);
   return {
     ...cfg,
+    repo,
+    ...(repo && !normalizeRepo(cfg.repo) ? { officialRepoDefault: true } : {}),
     token: own || cfg.token || "",
     tokenKind: own ? "update" : cfg.token ? "shared" : "none",
     readOnly: true,
@@ -212,7 +250,14 @@ function updateCfg(cfg = {}) {
 function writeStoredConfig(root, patch) {
   if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
   const { token: _token, updateToken: _updateToken, ...rest } = patch || {};
-  const next = { ...readStored(root), ...rest };
+  const stored = readStored(root);
+  const next = { ...stored, ...rest };
+  // Emptying a saved repository is the owner switching the update reads off; saving one switches them back on. An
+  // empty field saved over an empty one (a blur with no change) says nothing, so the official default stays.
+  if (Object.prototype.hasOwnProperty.call(rest, "repo") && !("repoCleared" in rest)) {
+    if (normalizeRepo(rest.repo)) next.repoCleared = false;
+    else if (normalizeRepo(stored.repo)) next.repoCleared = true;
+  }
   delete next.token;
   delete next.updateToken;
   if (Array.isArray(next.connections)) next.connections = sanitizeConnections(next.connections);
@@ -258,6 +303,8 @@ function publicConfig(cfg) {
     hasUpdateToken: Boolean(updateToken),
     updateTokenShared: !updateToken && Boolean(token),
     encryptedStore: credentials.encryptionAvailable(),
+    // The repository the update checks really read (the official one while none is connected); display only.
+    updateRepo: updateRepo(cfg),
   };
 }
 
@@ -1639,7 +1686,9 @@ async function checkUpdate(root, override = {}) {
       manifestStatus: mainManifest.status,
       verified: Boolean(manifest) || assets.some((a) => a.releaseDigest),
       files: describeFiles(assets, `${API}/repos/${cfg.repo}/zipball/${tagPath(ref)}`),
-      updateAvailable: newer && ref !== appliedRef,
+      // A readable running version is the whole answer: the installed-ref record (shared with a source run of the same
+      // folder, which may have applied the release's source) decides only when the running version cannot be read.
+      updateAvailable: current ? newer : newer && ref !== appliedRef,
       appliedRef,
       otherChannel,
     };
@@ -1654,14 +1703,22 @@ async function checkUpdate(root, override = {}) {
   // A Git checkout is updated by `npm run update:root`, and Git HEAD is the truth about what is installed:
   // a CMD update therefore clears "update available" here, with no second record to keep in step.
   const gitHead = gitCheckoutHead(root);
-  const installedRef = gitHead || cfg.appliedRef;
+  // A folder without .git updated by `npm run update:root` (the archive route) or by the in-app folder update records
+  // the commit it took in the shared update record (system/update-record.json), not in appliedRef: either one equal to
+  // the remote head means this folder already has it.
+  const recordCommit = gitHead ? "" : recordedSourceCommit(root);
+  const installedRef =
+    gitHead ||
+    (recordCommit && recordCommit === ref ? recordCommit : cfg.appliedRef || recordCommit);
   let changedFiles = [];
+  let compareStatus = "";
   if (installedRef && installedRef !== ref) {
     const diff = await api(
       cfg,
       `/repos/${cfg.repo}/compare/${encodeURIComponent(installedRef)}...${encodeURIComponent(ref)}`,
     );
     if (diff.ok) {
+      compareStatus = String(diff.body.status || "");
       changedFiles = (diff.body.files || []).map((f) => ({
         path: f.filename,
         state: f.status,
@@ -1684,6 +1741,8 @@ async function checkUpdate(root, override = {}) {
     changedFiles,
     updateAvailable: ref !== installedRef,
     appliedRef: installedRef,
+    // GitHub's compare answer (ahead | behind | diverged | identical) of the remote head against this folder.
+    ...(compareStatus ? { compareStatus } : {}),
     ...(gitHead ? { gitCheckout: true } : {}),
     source: head.viaWeb ? "github-web" : "github-api",
     ...(head.viaWeb ? { viaWeb: true } : {}),
@@ -1722,6 +1781,79 @@ function sourceArchiveSources(cfg, ref, opts = {}) {
         { url: codeload, token: "" },
         { url: apiZip, token: "" },
       ];
+}
+
+/**
+ * The installed app's background look at the owner's FRIDAY folder (the source folder its App was built from):
+ *   stale   the installed build is older than the folder (a folder update without the build, a newer local commit)
+ *   behind  GitHub's branch has commits the folder does not have yet
+ * Reads only: nothing is downloaded, applied or built, and every next step stays a button in Settings > Updates >
+ * Update the folder. null when `root` is not a FRIDAY source folder (the data folder of a Setup-only install), when the
+ * running build carries no build-info, or when there is nothing to say. Never throws.
+ *   resourcesDir  where the running build keeps build-info.json (process.resourcesPath)
+ *   check         the branch reader (checkUpdate), injectable for tests
+ */
+async function checkFolder(root, { resourcesDir = "", check = checkUpdate } = {}) {
+  try {
+    if (!root || !scriptModule("update-root-archive.cjs").isSourceFolder(root)) return null;
+    const updateRecord = require("./update-record.cjs");
+    const installed = resourcesDir
+      ? updateRecord.readBuildInfo(path.join(resourcesDir, updateRecord.BUILD_INFO_NAME))
+      : null;
+    const record = updateRecord.readRecord(root);
+    const verdict = installed
+      ? updateRecord.staleBuild({
+          root,
+          head: updateRecord.readHead(root).commit,
+          installed,
+          record,
+        })
+      : null;
+    const stale = Boolean(verdict && verdict.state === "stale");
+    let remote = null;
+    try {
+      remote = await check(root, { channel: "branch" });
+    } catch {
+      remote = null;
+    }
+    // Only a folder whose own commit is known can be behind; a Git checkout must be behind or diverged (never only
+    // ahead with the owner's own commits), and a downloaded folder cannot be ahead of GitHub.
+    const behind = Boolean(
+      remote &&
+      remote.ok &&
+      remote.updateAvailable &&
+      remote.appliedRef &&
+      remote.ref &&
+      (remote.compareStatus
+        ? remote.compareStatus === "ahead" || remote.compareStatus === "diverged"
+        : !remote.gitCheckout),
+    );
+    if (!stale && !behind) return null;
+    return {
+      ok: true,
+      root,
+      stale,
+      behind,
+      folderCommit: String((verdict && verdict.head) || (behind ? remote.appliedRef : "") || ""),
+      builtCommit: String((verdict && verdict.built) || ""),
+      buildId: String((verdict && verdict.buildId) || ""),
+      reason: String((verdict && stale && verdict.reason) || ""),
+      remoteCommit: behind ? String(remote.ref) : "",
+      remoteTitle: behind ? String(remote.title || "") : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** The commit the shared update record says this folder's sources came from, or "" (read only, never written here). */
+function recordedSourceCommit(root) {
+  try {
+    if (!root) return "";
+    return String(require("./update-record.cjs").readRecord(root).sourceCommit || "");
+  } catch {
+    return "";
+  }
 }
 
 /** The commit a Git checkout is on, or "" when this folder is not one. */
@@ -2416,6 +2548,9 @@ module.exports = {
   classifyAsset,
   describeFiles,
   updateCfg,
+  updateRepo,
+  officialRepo,
+  checkFolder,
   UPDATE_TOKEN_ID,
   connect,
   connection,

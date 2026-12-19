@@ -372,6 +372,41 @@ describe("Undo", () => {
     ).toBe(2);
   });
 
+  it("never puts an old SQLite -wal/-shm back on its own; a missing database returns with its own set", async () => {
+    const DB = "database/friday.sqlite3";
+    write(w.root, DB, "db at update time\n");
+    write(w.root, `${DB}-wal`, "wal at update time\n");
+    write(w.root, `${DB}-shm`, "shm at update time\n");
+    write(w.root, "memory/memory.sqlite3", "memory db\n");
+    write(w.root, "memory/memory.sqlite3-wal", "memory wal at update time\n");
+    w.push(() => write(w.seed, "src/new.txt", "new\n"));
+    const done = await run();
+    expect(done.code).toBe(0);
+    const name = path.basename(String(done.snapshot));
+    // While the update stood: FRIDAY closed cleanly (SQLite folded the WAL into friday.sqlite3 and removed -wal and
+    // -shm), and memory.sqlite3 itself went missing while a -wal of a later moment stayed.
+    write(w.root, DB, "newer db\n");
+    fs.rmSync(path.join(w.root, `${DB}-wal`));
+    fs.rmSync(path.join(w.root, `${DB}-shm`));
+    fs.rmSync(path.join(w.root, "memory/memory.sqlite3"));
+    write(w.root, "memory/memory.sqlite3-wal", "later wal\n");
+    const out = await snaps.undoUpdate({ root: w.root, snapshot: name }, { runNpm: () => 0 });
+    expect(out.code, JSON.stringify(out.rows)).toBe(0);
+    expect(read(w.root, DB)).toBe("newer db\n");
+    expect(fs.existsSync(path.join(w.root, `${DB}-wal`))).toBe(false);
+    expect(fs.existsSync(path.join(w.root, `${DB}-shm`))).toBe(false);
+    expect(read(w.root, "memory/memory.sqlite3")).toBe("memory db\n");
+    expect(read(w.root, "memory/memory.sqlite3-wal")).toBe("memory wal at update time\n");
+    expect(read(w.root, `backup/${name}/set-aside/memory/memory.sqlite3-wal`)).toBe("later wal\n");
+    const data = (out.rows as Array<{ what: string; detail: string }>).find(
+      (r) => r.what === "your data",
+    );
+    expect(data?.detail).toMatch(/2 missing file\(s\) restored/);
+    expect(data?.detail).toMatch(
+      /1 database working file\(s\) of another moment moved to backup\//,
+    );
+  });
+
   it("refuses with the real reason when the folder moved on, and never overwrites a changed file", async () => {
     w.push(() => write(w.seed, "src/new.txt", "new\n"));
     const first = await run();

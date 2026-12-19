@@ -297,7 +297,8 @@ function runGuard(world: World, text?: string): void {
       if (line.startsWith("nsExec::ExecToLog")) {
         // What the helper process really receives: NSIS turns $$ into $ and $\' into a plain apostrophe.
         world.ran.push(expand(line).replace(/\$\$/g, "$").replace(/\$\\'/g, "'"));
-        pushed.push("0");
+        // The helper's exit code: 0 unless the test gives another (4 is "the destination is on another drive").
+        pushed.push(world.vars["__exit"] ?? "0");
         // The helper reads its two folders from its environment, as the shipped command does.
         const from = world.env["FRIDAY_UN_FROM"] ?? "";
         const to = world.env["FRIDAY_UN_TO"] ?? "";
@@ -1274,7 +1275,9 @@ describe("the preserved folder name is checked again right before the move", () 
     expect(refuse).toBeGreaterThan(-1);
     expect(line).toContain("GetPathRoot([System.IO.Path]::GetFullPath($$t))");
     expect(refuse).toBeLessThan(line.indexOf("[System.IO.Directory]::Move($$f, $$t)"));
-    expect(line.slice(refuse, line.indexOf("[System.IO.Directory]::Move"))).toContain("exit 3");
+    // The different volume has its own code (exit 4), so the stop message can say why without asking to close programs.
+    expect(line.slice(refuse, line.indexOf("[System.IO.Directory]::Move"))).toContain("exit 4");
+    expect(line.slice(line.indexOf("[System.IO.Directory]::Move"))).toContain("catch { exit 3 }");
     for (const forbidden of [
       "Move-Item",
       "Copy-Item",
@@ -1295,6 +1298,27 @@ describe("the preserved folder name is checked again right before the move", () 
     expect(stop).toContain("never copied to another drive");
     expect(stop).toContain("Your data is still in: $FridayUnRoot");
     expect(stop.indexOf("Abort")).toBeGreaterThan(stop.indexOf("never copied to another drive"));
+    // The helper's exit 4 (another drive) gets its own message: closing programs cannot help, so it is not asked for.
+    const other = stop.slice(stop.indexOf('${If} $0 == "4"'), stop.indexOf("${EndIf}"));
+    expect(other).toContain("MessageBox MB_OK|MB_ICONSTOP");
+    expect(other).toContain("is on a different drive than your data");
+    expect(other).toContain("Your data is still in: $FridayUnRoot");
+    expect(other).not.toContain("Close FRIDAY");
+    expect(other.indexOf("Abort")).toBeGreaterThan(other.indexOf("MessageBox"));
+    // $0 is cleared before the rename, so a rename that worked never reads an old exit code as "another drive".
+    const region2 = guardRegion();
+    expect(region2.indexOf('StrCpy $0 ""')).toBeGreaterThan(-1);
+    expect(region2.indexOf('StrCpy $0 ""')).toBeLessThan(region2.indexOf("Rename "));
+  });
+
+  it("stops with the other-drive message when the helper reports another drive, and moves nothing", () => {
+    const w = world({ renameFails: true, helper: "none" });
+    w.vars["__exit"] = "4";
+    expect(() => runGuard(w)).toThrow(UninstallAborted);
+    expect(w.boxes).toHaveLength(1);
+    expect(w.boxes[0]).toContain("is on a different drive than your data");
+    expect(w.boxes[0]).not.toContain("Close FRIDAY");
+    expect(under(w.tree, DATA)).toHaveLength(5);
   });
 
   it("a destination that appears makes the helper move nothing: the folder it names is left as it was", () => {
@@ -1304,5 +1328,123 @@ describe("the preserved folder name is checked again right before the move", () 
     expect(() => runGuard(w)).toThrow(UninstallAborted);
     expect(under(w.tree, DATA)).toHaveLength(5);
     expect(w.reg["Software\\FRIDAY\\DataMoveNote"]).toContain(DATA);
+  });
+});
+
+describe("a pointer that names the program's own files is corrected to the FRIDAY folder, never moved", () => {
+  const ROOT = "D:\\Apps\\FRIDAY";
+  const RES = `${INSTDIR}\\resources`;
+  /** Runs the shipped correction on a pointer, with the program's resources folder (it holds app.asar) in place. */
+  const repaired = (pointer: string, extra: string[] = []): World => {
+    const w = world({ reg: { [POINTER]: pointer } });
+    w.vars["FridayUnRoot"] = pointer;
+    for (const item of [ROOT, RES, `${RES}\\app.asar`, `${RES}\\kernel`, ...extra])
+      w.tree.add(item);
+    for (const name of ["R0", "R1", "R2", "R3", "FridayUnPath"]) w.vars[name] = `keep-${name}`;
+    runShipped(w, "Call un.FridayRepairPointer");
+    for (const name of ["R0", "R1", "R2", "R3", "FridayUnPath"])
+      expect(w.vars[name], `${pointer}: ${name}`).toBe(`keep-${name}`);
+    return w;
+  };
+
+  it("takes <root>\\App\\resources, a folder inside it, and a folder in App holding app.asar for program files", () => {
+    for (const [pointer, extra] of [
+      [RES, []],
+      [`${RES}\\`, []],
+      [`${RES}\\kernel`, []],
+      ["d:/apps/friday/app/RESOURCES", []],
+      [
+        `${INSTDIR}\\resources.old`,
+        [`${INSTDIR}\\resources.old`, `${INSTDIR}\\resources.old\\app.asar`],
+      ],
+    ] as const) {
+      const w = repaired(pointer, [...extra]);
+      expect(w.vars["FridayUnRoot"], pointer).toBe(ROOT);
+      expect(w.reg[POINTER], pointer).toBe(ROOT);
+      // Nothing is moved: the program's files stay for the program folder's own removal, the data stays where it is.
+      expect(w.tree.has(`${RES}\\app.asar`), pointer).toBe(true);
+      expect(w.tree.has(`${DATA}\\memory\\notes.db`), pointer).toBe(true);
+      expect(w.boxes, pointer).toEqual([]);
+      expect(w.ran, pointer).toEqual([]);
+    }
+  });
+
+  it("takes the program folder itself for program files only when none of FRIDAY's data folders are in it", () => {
+    const plain = repaired(INSTDIR);
+    expect(plain.vars["FridayUnRoot"]).toBe(ROOT);
+    expect(plain.reg[POINTER]).toBe(ROOT);
+    for (const data of ["database", "memory", "models", "config", "conversations"]) {
+      const legacy = repaired(INSTDIR, [`${INSTDIR}\\${data}`, `${INSTDIR}\\${data}\\x`]);
+      expect(legacy.vars["FridayUnRoot"], data).toBe(INSTDIR);
+      expect(legacy.reg[POINTER], data).toBe(INSTDIR);
+    }
+    const marked = repaired(INSTDIR, [`${INSTDIR}\\root.json`]);
+    expect(marked.vars["FridayUnRoot"]).toBe(INSTDIR);
+  });
+
+  it("leaves a real data folder inside App, look-alikes, the root itself, an outside folder and no pointer as they are", () => {
+    const sibling = "D:\\Apps\\FRIDAY\\App-resources";
+    for (const pointer of [
+      DATA,
+      `${INSTDIR}\\resources-backup`,
+      sibling,
+      ROOT,
+      "C:\\Users\\owner\\FRIDAY-data",
+      "",
+    ]) {
+      const w = repaired(pointer, [
+        sibling,
+        `${sibling}\\app.asar`,
+        `${INSTDIR}\\resources-backup`,
+      ]);
+      expect(w.vars["FridayUnRoot"], pointer).toBe(pointer);
+      if (pointer) expect(w.reg[POINTER], pointer).toBe(pointer);
+      else expect(w.reg[POINTER], "no pointer").toBe("");
+    }
+  });
+
+  it("after the correction the keep guard moves nothing, asks nothing and stops nothing", () => {
+    const w = repaired(RES);
+    runGuard(w);
+    expect(w.boxes).toEqual([]);
+    expect(w.ran).toEqual([]);
+    expect(w.tree.has("C:\\Users\\owner\\FRIDAY")).toBe(false);
+    expect(w.reg[POINTER]).toBe(ROOT);
+    expect(w.reg["Software\\FRIDAY\\DataMoveNote"]).toBeUndefined();
+  });
+
+  it("is called wherever the pointer is read, before anything uses it", () => {
+    const init = nsh.slice(
+      nsh.indexOf("!macro customUnInit"),
+      nsh.indexOf("!macroend", nsh.indexOf("!macro customUnInit")),
+    );
+    const read = init.indexOf('ReadRegStr $FridayUnRoot HKCU "Software\\FRIDAY" "WorkspacePath"');
+    expect(init.indexOf("Call un.FridayRepairPointer")).toBeGreaterThan(read);
+    expect(init.indexOf("Call un.FridayRepairPointer")).toBeLessThan(
+      init.indexOf("${If} ${Silent}"),
+    );
+    const page = shippedBody("Function", "un.FridayDataPagePre");
+    const pageRead = page.indexOf(
+      'ReadRegStr $FridayUnRoot HKCU "Software\\FRIDAY" "WorkspacePath"',
+    );
+    expect(page.indexOf("Call un.FridayRepairPointer")).toBeGreaterThan(pageRead);
+    expect(page.indexOf("Call un.FridayRepairPointer")).toBeLessThan(
+      page.indexOf("Call un.FridayProbeOwned"),
+    );
+    expect(page.indexOf("Call un.FridayRepairPointer")).toBeLessThan(
+      page.indexOf("FRIDAY folder: $FridayUnRoot"),
+    );
+    const body = nsh.slice(
+      nsh.indexOf("!macro customUnInstall"),
+      nsh.indexOf("!macroend", nsh.indexOf("!macro customUnInstall")),
+    );
+    const call = body.indexOf("Call un.FridayRepairPointer");
+    expect(call).toBeGreaterThan(
+      body.indexOf('StrCpy $FridayUnRoot "$INSTDIR" ${FRIDAY_APP_TAIL}'),
+    );
+    expect(call).toBeLessThan(body.indexOf('StrLen $0 "$FridayUnRoot"'));
+    expect(call).toBeLessThan(body.indexOf("Call un.FridayRefuseUnsafeRoot"));
+    expect(call).toBeLessThan(body.indexOf("is inside the program folder: it is not deleted,"));
+    expect(call).toBeLessThan(body.indexOf("LAST-LINE DATA GUARD"));
   });
 });

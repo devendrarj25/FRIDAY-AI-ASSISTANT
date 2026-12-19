@@ -26,6 +26,12 @@ const fetchFile = require_("../../scripts/fetch-file.cjs") as {
   ) => void;
   reportDownloadDone: (row: Record<string, unknown>, o: { stream: unknown; env: object }) => void;
   main: (argv: string[]) => Promise<number>;
+  drawStream: (proc: { stdout?: unknown; stderr?: unknown }) => unknown;
+  failLine: (text: string, proc: { stdout?: unknown; stderr: unknown }, env: object) => void;
+  fetchList: (
+    rows: Array<Record<string, string>>,
+    o: { slots: number; stream: unknown },
+  ) => Promise<number>;
 };
 
 const MB = 1e6;
@@ -151,5 +157,133 @@ describe("--sha256", () => {
   it("refuses a digest that is not 64 hex characters", async () => {
     const result = await run(Buffer.alloc(10, 1), ["--sha256", "abc"]);
     expect(result.code).toBe(2);
+  });
+});
+
+/**
+ * Doctor's repair engine pipes a child's stderr (it keeps the tail for the failure cause) and leaves stdout on the
+ * console. fetch-file then draws its live rows on stdout, so the board stays green and in place, and still writes every
+ * failure cause to stderr, after the board has closed.
+ */
+describe("the console fetch-file draws on", () => {
+  const sink = (isTTY: boolean) => {
+    const out: string[] = [];
+    return { out, stream: { isTTY, columns: 120, write: (t: string) => void out.push(String(t)) } };
+  };
+
+  it("drawStream picks stderr on a console, stdout when only stdout is one, and stderr on two pipes", () => {
+    const ttyErr = sink(true).stream;
+    const ttyOut = sink(true).stream;
+    const pipeErr = sink(false).stream;
+    const pipeOut = sink(false).stream;
+    expect(fetchFile.drawStream({ stdout: ttyOut, stderr: ttyErr })).toBe(ttyErr);
+    expect(fetchFile.drawStream({ stdout: ttyOut, stderr: pipeErr })).toBe(ttyOut);
+    expect(fetchFile.drawStream({ stdout: pipeOut, stderr: pipeErr })).toBe(pipeErr);
+  });
+
+  it("a failure erases the open row on the stdout console, then writes the plain cause to the piped stderr", () => {
+    const out = sink(true);
+    const err = sink(false);
+    fetchFile.failLine("[FRIDAY] torch: HTTP 503", { stdout: out.stream, stderr: err.stream }, {});
+    expect(out.out.join("")).toContain("\r\x1b[K");
+    expect(out.out.join("")).not.toContain("HTTP 503");
+    expect(err.out).toEqual(["[FRIDAY] torch: HTTP 503\n"]);
+  });
+
+  it("two pipes keep the old shape: the failure line on stderr alone", () => {
+    const out = sink(false);
+    const err = sink(false);
+    fetchFile.failLine("[FRIDAY] torch: HTTP 503", { stdout: out.stream, stderr: err.stream }, {});
+    expect(out.out).toEqual([]);
+    expect(err.out).toEqual(["[FRIDAY] torch: HTTP 503\n"]);
+  });
+
+  it("a board on the stdout console draws live rows, no # log rows, and a failed row's cause reaches stderr once, after the board", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "friday-fetch-board-"));
+    roots.push(dir);
+    const body = Buffer.alloc(300_000, 5);
+    const sha = createHash("sha256").update(body).digest("hex");
+    serve(body);
+    const saved = { ...process.env };
+    for (const name of ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"])
+      delete process.env[name];
+    // The board's flag goes to a stamp of this test alone, never the shared one another file may read.
+    process.env["FRIDAY_BOARD_ID"] = `fetchboard-${process.pid}`;
+    const order: string[] = [];
+    const console_ = {
+      isTTY: true,
+      columns: 120,
+      write: (t: string) => void order.push(`out:${String(t)}`),
+    };
+    const realWrite = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((t: string) => void order.push(`err:${String(t)}`)) as never;
+    let code: number;
+    try {
+      code = await fetchFile.fetchList(
+        [
+          {
+            url: "https://example.invalid/good",
+            out: path.join(dir, "good.whl"),
+            sha256: sha,
+            label: "good.whl",
+          },
+          {
+            url: "https://example.invalid/bad",
+            out: path.join(dir, "bad.whl"),
+            sha256: "0".repeat(64),
+            label: "bad.whl",
+          },
+        ],
+        { slots: 2, stream: console_ },
+      );
+    } finally {
+      process.stderr.write = realWrite;
+      process.env = saved;
+    }
+    expect(code).toBe(1);
+    const drawn = order.filter((t) => t.startsWith("out:")).join("");
+    expect(drawn).not.toMatch(/\[#+-*\]/);
+    expect(drawn).toContain("\x1b[");
+    const causes = order.filter((t) => t.startsWith("err:") && t.includes("[FRIDAY] bad.whl:"));
+    expect(causes).toHaveLength(1);
+    expect(causes[0]).not.toContain("\r");
+    const lastDraw = order.map((t) => t.startsWith("out:")).lastIndexOf(true);
+    expect(order.indexOf(causes[0]!)).toBeGreaterThan(lastDraw);
+    expect(order.some((t) => t.startsWith("err:") && t.includes("good.whl"))).toBe(false);
+  });
+});
+
+describe("the single live row and the step's ticker", () => {
+  const activity = require_("../../electron/activity.cjs") as {
+    clearBoardActive: () => void;
+    boardIsActive: (maxAgeMs?: number) => boolean;
+  };
+
+  it("a row redrawn on a console marks the board flag, so the plain 'still working' lines hold back; a log row does not", () => {
+    const was = process.env["FRIDAY_BOARD_ID"];
+    process.env["FRIDAY_BOARD_ID"] = `fetchrow-${process.pid}`;
+    try {
+      activity.clearBoardActive();
+      let clock = 1000;
+      const log = { isTTY: false, write: () => undefined };
+      const logged = fetchFile.makeReporter("torch.whl", log, {}, () => clock);
+      logged({ bytesDone: 0, bytesTotal: 40 * MB });
+      clock = 2000;
+      logged({ bytesDone: 20 * MB, bytesTotal: 40 * MB });
+      expect(activity.boardIsActive(1500)).toBe(false);
+
+      const out: string[] = [];
+      const tty = { isTTY: true, columns: 120, write: (t: string) => void out.push(String(t)) };
+      const live = fetchFile.makeReporter("torch.whl", tty, {}, () => clock);
+      live({ bytesDone: 0, bytesTotal: 40 * MB });
+      clock = 3000;
+      live({ bytesDone: 20 * MB, bytesTotal: 40 * MB });
+      expect(out.some((t) => t.startsWith("\r") && t.endsWith("\x1b[K"))).toBe(true);
+      expect(activity.boardIsActive(1500)).toBe(true);
+    } finally {
+      activity.clearBoardActive();
+      if (was === undefined) delete process.env["FRIDAY_BOARD_ID"];
+      else process.env["FRIDAY_BOARD_ID"] = was;
+    }
   });
 });

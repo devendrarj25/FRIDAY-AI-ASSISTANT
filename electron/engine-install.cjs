@@ -57,6 +57,16 @@ const mbText = (bytes) => {
   return n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : `${Math.round(n / 1e6)} MB`;
 };
 
+/**
+ * The size a line names after a file (" 24 MB", " 12 kB"), or "" when the size is not known: a source that lists no
+ * size (the release pages, a stored answer) carries 0, and a line never says "0 MB".
+ */
+const sizeSuffix = (bytes) => {
+  const n = Number(bytes) || 0;
+  if (n <= 0) return "";
+  return n >= 5e5 ? ` ${mbText(n)}` : ` ${Math.max(1, Math.round(n / 1e3))} kB`;
+};
+
 /* ------------------------------------------------------------ the engines */
 
 const GIB = 1024 ** 3;
@@ -378,6 +388,20 @@ const ENGINES = Object.freeze({
         fallbackReleases: WALK_BACK_LIMIT,
         asset: llama.assetPattern({ backend: "cpu", arch: "x64" }),
       },
+      // The same release read from github.com's own pages (no API quota): while the API is limited it still names every
+      // Windows zip of the newest release and the releases below it, with the SHA-256 GitHub prints beside each file, so
+      // a GPU build is not stepped down to the stored CPU-only answer.
+      {
+        kind: "github-web",
+        repo: llama.LLAMA_REPO,
+        strip: "^b",
+        tagPattern: "^b[0-9]+$",
+        allowPrerelease: true,
+        compare: "integer",
+        fallbackReleases: WALK_BACK_LIMIT,
+        requireDigest: true,
+        asset: llama.assetPattern({ backend: "cpu", arch: "x64" }),
+      },
       {
         kind: "github-atom",
         repo: llama.LLAMA_REPO,
@@ -524,15 +548,16 @@ function parseBuildNumber(text) {
 }
 
 /**
- * A GPU build's zips can arrive after its release does: when the newest release has no CUDA pair for this PC, the newest
- * of the next releases that has one is used. Only a CUDA step walks back; a step with no older release, or whose newest
- * release plans, keeps the newest release.
+ * A GPU build's zips can arrive after its release does: when the newest release has no zip (or CUDA pair) of this step's
+ * GPU build for this PC, the newest of the next releases that has one is used, so CUDA, Vulkan and the optional GPU
+ * builds do not step down to the CPU build only because upstream has not uploaded them yet. The CPU step, a step with no
+ * older release, or a step whose newest release plans, keeps the newest release.
  */
 async function releaseForStep(spec, entry, release, deps = {}) {
   const planFor = (rel) => spec.plan(entry, rel.assets || [], { fetchText: deps.fetchText });
   const newest = await planFor(release);
   const older = Array.isArray(release.older) ? release.older.slice(0, WALK_BACK_LIMIT) : [];
-  if (newest.ok || entry.backend !== "cuda" || !older.length) return { release, planned: newest };
+  if (newest.ok || entry.backend === "cpu" || !older.length) return { release, planned: newest };
   for (const alt of older) {
     const { older: _ignored, ...rest } = release;
     const rel = { ...rest, version: String(alt.version), tag: alt.tag, assets: alt.assets };
@@ -671,11 +696,16 @@ async function installEngine(root, spec, input, deps = {}) {
     const target = nodePath.join(base, final);
     // The sizes are named before anything is downloaded (a CUDA build is a pair of zips of 600 to 750 MB).
     const bytesOf = planned.zips.reduce((sum, z) => sum + (z.bytes || 0), 0);
+    // A size the source did not list (a web-page or stored answer carries 0) is left out, never shown as "0 MB".
     if (planned.zips.length && !local)
       say(
         `${entry.backend} build ${planned.variant}: ${planned.zips
-          .map((z) => `${z.name} ${mbText(z.bytes)}`)
-          .join(" + ")}${planned.zips.length > 1 ? ` = ${mbText(bytesOf)}` : ""}`,
+          .map((z) => `${z.name}${sizeSuffix(z.bytes)}`)
+          .join(" + ")}${
+          planned.zips.length > 1 && planned.zips.every((z) => Number(z.bytes) > 0)
+            ? ` =${sizeSuffix(bytesOf)}`
+            : ""
+        }`,
       );
     deps.stepStart?.(entry, planned);
     try {
@@ -699,8 +729,15 @@ async function installEngine(root, spec, input, deps = {}) {
           ),
         );
         if (!got.ok) throw new StageError("download", got.error);
+        // The size of the file on disk (the zip may have been fetched earlier and only moved in).
+        let size = Number(zip.bytes) || 0;
+        try {
+          size = Number(fsApi.statSync(file).size) || size;
+        } catch {
+          /* the listed size stays */
+        }
         say(
-          `downloaded ${zip.name} ${mbText(zip.bytes)} in ${Math.max(1, Math.round((now() - began) / 1000))}s, SHA-256 ${zip.sha256.slice(0, 12)} verified`,
+          `downloaded ${zip.name}${sizeSuffix(size)} in ${Math.max(1, Math.round((now() - began) / 1000))}s, SHA-256 ${zip.sha256.slice(0, 12)} verified`,
         );
         say(`unpacking ${zip.name}`);
         const out = await run("install", () => deps.extract(file, staging));

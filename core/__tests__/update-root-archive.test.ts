@@ -522,6 +522,25 @@ describe("update:root on a folder with no .git, from GitHub", () => {
     expect(r.code).toBe(2);
     expect(exists(root, "package.json")).toBe(false);
   });
+
+  it("the Node.js / npm update window of the last setup still open refuses before any download, lock or snapshot", async () => {
+    const root = newRoot();
+    seedOwned(root);
+    const before = snapshotOwned(root);
+    const r = await run(root, { build: true }, { toolsUpgradePending: () => 4321 });
+    expect(r.code).toBe(upd.EXIT.REFUSED);
+    expect(r.text.replace(/\s+/g, " ")).toMatch(
+      /The Node\.js \/ npm update window from the last setup is still open: .*Nothing was changed\./,
+    );
+    expect(r.calls).toEqual([]);
+    expect(gh.seen.length).toBe(0);
+    expect(exists(root, "package.json")).toBe(false);
+    expect(
+      fs.readdirSync(path.join(root, "backup")).filter((d) => d.startsWith("update-")),
+    ).toEqual([]);
+    expect(upd.updateRecord.lockStatus(root).held).toBe(false);
+    expect(snapshotOwned(root)).toEqual(before);
+  });
 });
 
 /* ------------------------------------------------------------------------------- local zip -- */
@@ -1125,6 +1144,44 @@ describe("undo of an archive update", () => {
   });
 });
 
+describe("undo of a first-run archive update", () => {
+  it("sets the new baseline aside and clears the commit, so the same archive is applied again, not read as your edits", async () => {
+    const snapshots = require_(path.resolve(process.cwd(), "scripts/update-root-snapshots.cjs"));
+    const root = newRoot();
+    const stage = (buf: Buffer) => {
+      const file = path.join(sandbox, `f${(n += 1)}`, "a.zip");
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, buf);
+      return file;
+    };
+    write(root, "src/app.txt", "old app\n");
+    const first = await run(root, { source: undefined, zip: stage(zipOf("1.0.0", SHA1)) });
+    expect(first.code, first.text).toBe(0);
+    expect(read(root, "src/app.txt")).toBe("app 1.0.0\n");
+    expect(arc.readBaseline(root)?.commit).toBe(SHA1);
+    const list = snapshots.listSnapshots(root);
+    expect(list[0].route).toBe("archive");
+    const undone = await snapshots.undoUpdate(
+      { root, snapshot: list[0].name },
+      { out: () => {}, runNpm: () => 0, isRunning: () => false, width: () => 100 },
+    );
+    expect(undone.code, JSON.stringify(undone.rows)).toBe(0);
+    expect(read(root, "src/app.txt")).toBe("old app\n");
+    // The baseline of the update that was taken back is set aside (kept as .stale), and the record no longer names SHA1.
+    expect(arc.readBaseline(root)).toBeNull();
+    expect(exists(root, "system/update-archive.json")).toBe(false);
+    expect(exists(root, "system/update-archive.json.stale")).toBe(true);
+    expect(JSON.parse(read(root, "system/update-record.json")).sourceCommit).not.toBe(SHA1);
+    // The same archive again: the old file is replaced (saved first), not kept as an edit of yours.
+    const again = await run(root, { source: undefined, zip: stage(zipOf("1.0.0", SHA1)) });
+    expect(again.code, again.text).toBe(0);
+    expect(read(root, "src/app.txt")).toBe("app 1.0.0\n");
+    expect(again.text).not.toMatch(/unchanged upstream and stay yours/);
+    expect(again.text).not.toMatch(/KEPT\s+your edits/);
+    expect(again.text).toMatch(/No earlier archive is recorded/);
+  });
+});
+
 describe("an older archive, a release asset, a private --check, the limits", () => {
   const flat = (text: string) => text.replace(/\n\s+/g, " ");
   const stage = (buf: Buffer, name = "a.zip") => {
@@ -1545,16 +1602,58 @@ describe("the folder update as the app runs it (fromApp, no console)", () => {
         },
       },
     );
-    expect(r.code).toBe(1);
+    // The update's own code says "updated, build failed"; the build's own exit code stays in buildCode.
+    expect(r.code).toBe(upd.EXIT.BUILD_FAILED);
+    expect(r.code).toBe(8);
     expect(r.built).toBe(false);
     expect(r.buildCode).toBe(1);
     expect(r.phase).toBe("sources-updated-build-failed");
+    expect(flat(r.text)).toMatch(
+      /The folder was updated, but the build failed \(exit 1\)\. Your installed FRIDAY and your data are unchanged\. Fix the build output above, then run npm run build:win\./,
+    );
     expect(r.buildLogTail).toContain("error: Cannot find module vite");
     expect(read(root, "src/app.txt")).toBe("app 1.0.0\n");
     const ts = await import("../../src/lib/friday/root-update");
     expect(ts.describeRootResult(r as never, false)).toMatch(
       /The folder was updated, but the build failed \(exit 1\)\. The sources are new and your data is unchanged/,
     );
+  });
+
+  it("a SQLite -wal that SQLite deleted or emptied while the update ran is a live write, never put back on its own", async () => {
+    for (const how of ["deleted", "emptied"] as const) {
+      lines = [];
+      const root = newRoot();
+      write(root, "database/friday.sqlite3", "DB-PAGES-OLD");
+      write(root, "database/friday.sqlite3-wal", "STALE-WAL-FRAMES");
+      write(root, "database/friday.sqlite3-shm", "SHM");
+      const wal = path.join(root, "database", "friday.sqlite3-wal");
+      const shm = path.join(root, "database", "friday.sqlite3-shm");
+      const r = await run(
+        root,
+        {},
+        {
+          // The kernel closes cleanly (or checkpoints) while npm ci runs: the WAL is folded into the database.
+          runNpm: async () => {
+            write(root, "database/friday.sqlite3", "DB-PAGES-NEWER");
+            if (how === "deleted") {
+              fs.rmSync(wal);
+              fs.rmSync(shm);
+            } else fs.writeFileSync(wal, "");
+            return 0;
+          },
+        },
+      );
+      expect(r.code, r.text).toBe(0);
+      expect(read(root, "database/friday.sqlite3")).toBe("DB-PAGES-NEWER");
+      if (how === "deleted") {
+        expect(fs.existsSync(wal)).toBe(false);
+        expect(fs.existsSync(shm)).toBe(false);
+      } else expect(fs.readFileSync(wal, "utf8")).toBe("");
+      const rows = r["rows"] as { state: string; what: string; detail: string }[];
+      expect(rows.some((row) => row.what === "your data" && row.state === "FAILED")).toBe(false);
+      expect(rows.find((row) => row.what === "your data")?.state).toBe("KEPT");
+      expect(r["liveChanged"] as string[]).toContain("database/friday.sqlite3-wal");
+    }
   });
 
   it("the build is passed the cancel flag, so Cancel can stop the npm child", async () => {

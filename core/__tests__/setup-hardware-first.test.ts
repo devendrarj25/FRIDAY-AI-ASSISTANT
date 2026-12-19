@@ -76,6 +76,7 @@ async function run(
   held: string[] = [],
   env: Record<string, string> = {},
   pull: (tag: string) => { ok: boolean; error?: string } = () => ({ ok: true }),
+  more: Record<string, unknown> = {},
 ) {
   const dir = temp();
   const pulled: string[] = [];
@@ -118,6 +119,7 @@ async function run(
       },
       answers: async () => ({ ok: true }),
     },
+    ...more,
   });
   return { rows, pulled, lines, fetched, text: lines.join("\n") };
 }
@@ -503,6 +505,22 @@ describe("speech sizes and packages come from the same plan the Doctor reads", (
     );
     expect(r.text).not.toMatch(/is installed by this setup/);
     expect(r.fetched).toContain("llamacpp");
+    // Said once a run, by the call that installs llama.cpp: setup's model and voice steps and a retry round stay quiet.
+    const qualifies = /llama\.cpp: the cuda build this PC qualifies for/;
+    for (const phases of [["voice-models"], ["voice-packs"], ["ollama-models", "local-models"]]) {
+      const other = await run(gpuPc, ["qwen3.5:9b"], { FRIDAY_PREFETCH_LLAMACPP: "" }, undefined, {
+        phases: new Set(phases),
+      });
+      expect(other.text, phases.join(",")).not.toMatch(qualifies);
+    }
+    const retry = await run(gpuPc, ["qwen3.5:9b"], { FRIDAY_PREFETCH_LLAMACPP: "" }, undefined, {
+      onlyIds: new Set(["llamacpp-runtime"]),
+    });
+    expect(retry.text).not.toMatch(qualifies);
+    const engines = await run(gpuPc, ["qwen3.5:9b"], { FRIDAY_PREFETCH_LLAMACPP: "" }, undefined, {
+      phases: new Set(["engines"]),
+    });
+    expect(engines.text.match(new RegExp(qualifies.source, "g")) || []).toHaveLength(1);
   });
 
   it("the plan installs the CUDA libraries only for an NVIDIA card with CUDA 12; no card means none", () => {

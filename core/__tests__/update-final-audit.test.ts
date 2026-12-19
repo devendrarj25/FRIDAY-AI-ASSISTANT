@@ -389,3 +389,56 @@ describe("a handed-over version settles into one truth", () => {
     expect(build).toMatch(/pendingVersion: ""/);
   });
 });
+
+describe("a folder without .git updated by update:root is not offered the same commit again", () => {
+  const head = (sha: string) => async (url: string) =>
+    String(url).includes("/commits/")
+      ? reply(200, { sha, commit: { message: "m", committer: { date: "2030-01-01T00:00:00Z" } } })
+      : reply(200, { status: "ahead", files: [] });
+
+  it("reads the update record's sourceCommit: equal to the branch head means up to date", async () => {
+    const sha = "c".repeat(40);
+    fs.mkdirSync(path.join(root, "system"), { recursive: true });
+    expect(record.recordUpdate(root, { updatedBy: "cmd", sourceCommit: sha }).ok).toBe(true);
+    vi.stubGlobal("fetch", head(sha));
+    const out = await sync.checkUpdate(root, {
+      repo: "o/r-archive",
+      updateToken: "t",
+      channel: "branch",
+      branch: "main",
+      appliedRef: "b".repeat(40),
+    });
+    expect(out.ok).toBe(true);
+    expect(out.updateAvailable).toBe(false);
+    expect(out.appliedRef).toBe(sha);
+    expect(out.gitCheckout).toBeUndefined();
+  });
+
+  it("still offers a newer head, against the in-app applied ref first and the record when that is all there is", async () => {
+    const recorded = "c".repeat(40);
+    const remote = "d".repeat(40);
+    fs.mkdirSync(path.join(root, "system"), { recursive: true });
+    record.recordUpdate(root, { updatedBy: "cmd", sourceCommit: recorded });
+    vi.stubGlobal("fetch", head(remote));
+    const withApplied = await sync.checkUpdate(root, {
+      repo: "o/r-archive2",
+      updateToken: "t",
+      channel: "branch",
+      branch: "main",
+      appliedRef: "b".repeat(40),
+    });
+    expect(withApplied).toMatchObject({ updateAvailable: true, appliedRef: "b".repeat(40) });
+    const recordOnly = await sync.checkUpdate(root, {
+      repo: "o/r-archive3",
+      updateToken: "t",
+      channel: "branch",
+      branch: "main",
+      appliedRef: null,
+    });
+    expect(recordOnly).toMatchObject({
+      updateAvailable: true,
+      appliedRef: recorded,
+      compareStatus: "ahead",
+    });
+  });
+});

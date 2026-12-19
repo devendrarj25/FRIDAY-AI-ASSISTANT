@@ -36,6 +36,8 @@ const vendor = require_("../../electron/vendor-sources.cjs") as {
   ) => { tag: string; version: string };
   isPrereleaseTag: (tag: string) => boolean;
   githubRelease: (repo: string, o?: Json) => Promise<Json | null>;
+  githubWebRelease: (s: Json, ctx?: Json) => Promise<Json>;
+  WEB_FALLBACK_RELEASES: number;
   retryAfterMs: (value: string) => number;
   validateToolSourceFile: (doc: unknown, name?: string) => unknown;
   knownGoodProblem: (kg: unknown, o?: Json) => string;
@@ -907,5 +909,95 @@ describe("llama.cpp on the public pages: source-only tags skipped, the /releases
     expect(got.ok).toBe(false);
     expect(got.sha256 ?? null).toBeNull();
     expect(String(got.reason)).not.toMatch(/empty or cut off/);
+  });
+});
+
+describe("github-web hands back the releases below the newest (fallbackReleases), with page digests only", () => {
+  const web = (fallbackReleases?: number) => ({
+    kind: "github-web",
+    repo: "o/r",
+    strip: "^b",
+    tagPattern: "^b[0-9]+$",
+    allowPrerelease: true,
+    compare: "integer",
+    asset: "^llama-{tag}-bin-win-cpu-x64\\.zip$",
+    ...(fallbackReleases === undefined ? {} : { fallbackReleases }),
+  });
+  const cpu = (tag: string) => ({ name: `llama-${tag}-bin-win-cpu-x64.zip`, sha: sha(tag) });
+  const gpu = (tag: string, digest = true) => ({
+    name: `llama-${tag}-bin-win-vulkan-x64.zip`,
+    ...(digest ? { sha: sha(`vk-${tag}`) } : {}),
+  });
+
+  it("the newest keeps its own files; the releases below carry only the files with a printed SHA-256", async () => {
+    const table: Table = {
+      [ATOM]: { body: atom("b13506", "b13505", "b13504") },
+      [assets("b13506")]: { body: page("b13506", [cpu("b13506")]) },
+      [assets("b13505")]: { body: page("b13505", [cpu("b13505"), gpu("b13505", false)]) },
+      [assets("b13504")]: { body: page("b13504", [cpu("b13504"), gpu("b13504")]) },
+    };
+    const got = await vendor.githubWebRelease(web(10), { fetchImpl: net(table) });
+    expect(got).toMatchObject({ tag: "b13506", version: "13506" });
+    expect(got["older"].map((o: Json) => o["tag"])).toEqual(["b13505", "b13504"]);
+    const [b13505, b13504] = got["older"] as Json[];
+    expect(b13505!.assets!.map((a) => a.name)).toEqual(["llama-b13505-bin-win-cpu-x64.zip"]);
+    expect(b13504!.assets!.map((a) => a.name)).toEqual([
+      "llama-b13504-bin-win-cpu-x64.zip",
+      "llama-b13504-bin-win-vulkan-x64.zip",
+    ]);
+    for (const o of got["older"] as Json[])
+      for (const a of o.assets!) expect(a.sha256).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it("the look-back is bounded, and a source without fallbackReleases reads no page below the newest", async () => {
+    const tags = Array.from({ length: 12 }, (_, i) => `b${13600 - i}`);
+    const table: Table = { [ATOM]: { body: atom(...tags) } };
+    for (const t of tags) table[assets(t)] = { body: page(t, [cpu(t), gpu(t)]) };
+    const seen: string[] = [];
+    const got = await vendor.githubWebRelease(web(10), { fetchImpl: net(table, seen) });
+    expect(got["tag"]).toBe("b13600");
+    expect(got["older"]).toHaveLength(vendor.WEB_FALLBACK_RELEASES);
+    expect(got["older"][0]["tag"]).toBe("b13599");
+    expect(seen.filter((u) => u.includes("/expanded_assets/"))).toHaveLength(
+      1 + vendor.WEB_FALLBACK_RELEASES,
+    );
+    const plainSeen: string[] = [];
+    const plain = await vendor.githubWebRelease(web(), { fetchImpl: net(table, plainSeen) });
+    expect(plain["tag"]).toBe("b13600");
+    expect("older" in plain).toBe(false);
+    expect(plainSeen.filter((u) => u.includes("/expanded_assets/"))).toHaveLength(1);
+  });
+
+  it("a page below the newest that does not answer ends the look-back; one that answers 404 is only skipped", async () => {
+    const tags = ["b13506", "b13505", "b13504", "b13503", "b13502"];
+    const table: Table = { [ATOM]: { body: atom(...tags) } };
+    for (const t of tags) table[assets(t)] = { body: page(t, [cpu(t), gpu(t)]) };
+    delete table[assets("b13505")];
+    const seen: string[] = [];
+    const base = net(table, seen);
+    const fetchImpl = async (url: string) => {
+      if (url === assets("b13503")) {
+        seen.push(url);
+        throw new Error("socket hang up");
+      }
+      return base(url);
+    };
+    const got = await vendor.githubWebRelease(web(10), { fetchImpl });
+    expect(got["tag"]).toBe("b13506");
+    expect(got["older"].map((o: Json) => o["tag"])).toEqual(["b13504"]);
+    expect(seen).not.toContain(assets("b13502"));
+  });
+
+  it("source-only tags below the newest are skipped, and no older list is added when none has a file", async () => {
+    const table: Table = {
+      [ATOM]: { body: atom("b13506", "b13505") },
+      [assets("b13506")]: { body: page("b13506", [cpu("b13506")]) },
+      [assets("b13505")]: {
+        body: `<ul><li><a href="/o/r/archive/refs/tags/b13505.zip">Source code (zip)</a></li></ul>`,
+      },
+    };
+    const got = await vendor.githubWebRelease(web(10), { fetchImpl: net(table) });
+    expect(got["tag"]).toBe("b13506");
+    expect("older" in got).toBe(false);
   });
 });

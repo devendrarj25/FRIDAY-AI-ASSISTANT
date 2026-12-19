@@ -236,6 +236,7 @@ describe("close-friday.ps1 stops everything that uses the root", () => {
       /if \(\$ownerNames -contains \$base\) \{ return \$false \}[\s\S]*?\$workerNames -contains \$base/,
     );
     expect(ps1).toContain("Still running: {0} (process {1})");
-    expect(ps1.trimEnd().endsWith("exit 1")).toBe(true);
+    // 3 is "still running"; any other non-zero code means the helper itself could not run.
+    expect(ps1.trimEnd().endsWith("exit 3")).toBe(true);
   });
 });

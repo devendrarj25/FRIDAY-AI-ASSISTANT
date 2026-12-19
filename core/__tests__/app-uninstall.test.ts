@@ -11,6 +11,7 @@ const require = createRequire(import.meta.url);
 const uninstall = require("../../electron/app-uninstall.cjs") as {
   describe: (deps: Record<string, unknown>) => any;
   confirmation: (info: Record<string, unknown>, mode: string) => any;
+  failureMessage: (info: Record<string, unknown>, mode: string) => string;
   launchPlan: (
     info: Record<string, unknown>,
     mode: string,
@@ -154,6 +155,75 @@ describe("the launch", () => {
     expect(
       uninstall.launchPlan({ ...info, supported: false }, "keep", { platform: "win32" }),
     ).toBeNull();
+  });
+});
+
+describe("a stop of the silent uninstaller is reported, not hidden", () => {
+  const info = uninstall.describe(deps());
+  const plan = uninstall.launchPlan(info, "keep", { pid: 7, platform: "win32" })!;
+  const script = plan.args[plan.args.length - 1] as string;
+
+  it("runs a %TEMP% copy with _?=<program folder> and waits for its real exit code", () => {
+    // A plain NSIS uninstaller re-launches itself from %TEMP% and exits 0 at once; the copy with _?= runs in place.
+    expect(script).toContain("Copy-Item -LiteralPath $env:FRIDAY_UNINSTALL_EXE -Destination $copy");
+    expect(script).toContain("Join-Path $env:TEMP ('FRIDAY-uninstall-'");
+    expect(script).toContain(
+      "Start-Process -FilePath $copy -ArgumentList ($env:FRIDAY_UNINSTALL_ARGS + ' _?=' + $env:FRIDAY_UNINSTALL_APPDIR) -PassThru",
+    );
+    expect(script).toContain("$p.WaitForExit(); $code = $p.ExitCode");
+    // `_?=` is the last argument (NSIS takes the rest of the line as the folder).
+    expect(script).toMatch(/' _\?=' \+ \$env:FRIDAY_UNINSTALL_APPDIR\)/);
+    // The copy is removed afterwards, and the helper waits for FRIDAY's tree before any of it.
+    expect(script).toContain("Remove-Item -LiteralPath $copy");
+    // The helper waits for the uninstaller now, so its process directory is %TEMP%, never the folder being removed.
+    expect(script).toContain("[Environment]::CurrentDirectory = $env:TEMP;");
+    expect(script.indexOf("[Environment]::CurrentDirectory")).toBeLessThan(
+      script.indexOf("Start-Process"),
+    );
+    expect(script.indexOf("Get-CimInstance")).toBeLessThan(script.indexOf("Copy-Item"));
+    // When no copy can be made, the original still starts, as before.
+    expect(script).toContain(
+      "if (-not $copy) { Start-Process -FilePath $env:FRIDAY_UNINSTALL_EXE -ArgumentList $env:FRIDAY_UNINSTALL_ARGS; exit 0 }",
+    );
+  });
+
+  it("on a non-zero exit writes one line to <root>\\logs\\setup.log and shows a plain message", () => {
+    expect(script).toContain("if ($code -ne 0) {");
+    expect(script).toContain("Join-Path $env:FRIDAY_UNINSTALL_ROOT 'logs'");
+    expect(script).toContain("Test-Path -LiteralPath $logs -PathType Container");
+    expect(script).toContain("Add-Content -LiteralPath (Join-Path $logs 'setup.log')");
+    expect(script).toContain(
+      "[System.Windows.Forms.MessageBox]::Show($env:FRIDAY_UNINSTALL_FAILMSG, $env:FRIDAY_UNINSTALL_TITLE, 'OK', 'Warning')",
+    );
+    expect(plan.options.env).toMatchObject({
+      FRIDAY_UNINSTALL_ROOT: ROOT,
+      FRIDAY_UNINSTALL_TITLE: "FRIDAY Uninstall",
+      FRIDAY_UNINSTALL_FAILMSG: uninstall.failureMessage(info, "keep"),
+    });
+    expect(plan.options.env.FRIDAY_UNINSTALL_LOGLINE).toContain("keep data");
+  });
+
+  it("keeps every path and switch out of the command line and the script 7-bit and free of PowerShell 7 syntax", () => {
+    expect(plan.args.join(" ")).not.toContain(ROOT);
+    expect(plan.args.join(" ")).not.toContain("/DELETEDATA");
+    expect(/^[\x20-\x7e]*$/.test(script)).toBe(true);
+    expect(script).not.toContain("??");
+    expect(script).not.toMatch(/\)\s*\?\s*\S+\s*:/);
+    expect(script).not.toContain("&&");
+    expect(script).not.toContain("||");
+  });
+
+  it("the message says the uninstall stopped and where to see why, per mode, without claiming data was kept", () => {
+    const keep = uninstall.failureMessage(info, "keep");
+    expect(keep).toContain("The FRIDAY uninstall stopped before it finished");
+    expect(keep).toContain("Windows Settings, Apps");
+    expect(keep).toContain(info.appDir);
+    const erase = uninstall.failureMessage(info, "erase");
+    expect(erase).toContain("uninstall and erase stopped");
+    const eraseEnv = uninstall.launchPlan(info, "erase", { pid: 7, platform: "win32" })!.options
+      .env;
+    expect(eraseEnv.FRIDAY_UNINSTALL_FAILMSG).toBe(erase);
+    expect(eraseEnv.FRIDAY_UNINSTALL_LOGLINE).toContain("erase all data");
   });
 });
 

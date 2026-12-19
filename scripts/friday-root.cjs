@@ -39,13 +39,110 @@ function fromSettingsPointer(existingOnly = true) {
   for (const name of ["FRIDAY", "friday", "friday-desk"]) {
     const file = path.join(appData, name, "friday-settings.json");
     try {
-      const value = JSON.parse(fs.readFileSync(file, "utf8")).workspaceRoot;
+      const value = homeOfPointer(JSON.parse(fs.readFileSync(file, "utf8")).workspaceRoot);
       if (value && !isThrowawayRoot(value) && (!existingOnly || fs.existsSync(value))) return value;
     } catch {
       /* no pointer here */
     }
   }
   return null;
+}
+
+/** The installed program folder's name: <root>\App, or <root>\TestApp for FRIDAY Test (installer.nsh FRIDAY_APP_DIR). */
+const PROGRAM_FOLDER_NAME = /^(?:App|TestApp)$/i;
+
+/** True when a folder is the resources folder of a packaged FRIDAY (installed or portable): it holds app.asar. */
+function isPackagedResources(project, exists = fs.existsSync) {
+  if (!project) return false;
+  try {
+    if (exists(path.join(String(project), "app.asar"))) return true;
+  } catch {
+    /* unreadable: not proven packaged by this check */
+  }
+  return Boolean(process.resourcesPath) && sameFolder(project, process.resourcesPath);
+}
+
+/** FRIDAY's data folders that keep a program folder a data folder (installer.nsh un.FridayRepairPointer's list). */
+const POINTER_DATA_MARKS = [
+  "root.json",
+  "database",
+  "memory",
+  "conversations",
+  "brain-data",
+  "models",
+  "config",
+  "security",
+  "voices",
+];
+
+/**
+ * What a saved pointer means when it names program files instead of a FRIDAY folder. An older FRIDAY could record
+ * <root>\App\resources (the packaged copy of these scripts treated it as the CMD folder), and the program folder
+ * <root>\App is never the data root:
+ *   null              the pointer names no program files (it is used as it is);
+ *   { root: <root> }  it is a real program folder <root>\App (FRIDAY.exe or resources\app.asar in it) with no data of
+ *                     its own, or its packaged resources (app.asar) or a folder inside them, so the FRIDAY folder is the
+ *                     folder that holds App;
+ *   { root: "" }      it is a packaged resources folder outside a program folder (a portable run under %TEMP%): no root.
+ * Any other folder inside App (a root an older layout left there), and a program folder that holds data, are not
+ * reinterpreted: null, so that data is never left behind; the uninstaller's own guard moves it out (installer.nsh
+ * un.FridayRepairPointer keeps the same rule). Nothing is moved here; the caller decides any rewrite.
+ * electron/friday-paths.cjs programPointerRoot keeps the same rule for the app (a test pins the match).
+ */
+function programPointerRoot(value, { exists = fs.existsSync } = {}) {
+  if (!value || isThrowawayRoot(value)) return null;
+  const has = (dir, name) => {
+    try {
+      return Boolean(exists(path.join(dir, name)));
+    } catch {
+      return false;
+    }
+  };
+  const start = path.resolve(String(value));
+  let current = start;
+  let packaged = false;
+  for (let depth = 0; depth < 64; depth += 1) {
+    const name = path.basename(current);
+    if (
+      PROGRAM_FOLDER_NAME.test(name) &&
+      (has(current, "FRIDAY.exe") || has(current, path.join("resources", "app.asar")))
+    ) {
+      // Not reached through the packaged resources: only the program folder itself, and only without data, is program
+      // files; a folder inside it is an older layout's data folder, whatever it holds.
+      if (!packaged && (current !== start || POINTER_DATA_MARKS.some((mark) => has(start, mark))))
+        return null;
+      const parent = path.dirname(current);
+      // A program folder straight on a drive (D:\App) has no FRIDAY folder above it that may be named.
+      const tooShort = parent.replace(/[\\/]+$/, "").length < (/^[a-z]:/i.test(parent) ? 4 : 2);
+      return { root: tooShort || parent === current ? "" : parent };
+    }
+    if (/^resources$/i.test(name) && has(current, "app.asar")) packaged = true;
+    const up = path.dirname(current);
+    if (up === current) break;
+    current = up;
+  }
+  return packaged ? { root: "" } : null;
+}
+
+/** The pointer as a FRIDAY folder: unchanged, the folder that holds the program folder it names, or null for none. */
+function homeOfPointer(value) {
+  if (!value) return value || null;
+  const mapped = programPointerRoot(value);
+  return mapped ? mapped.root || null : value;
+}
+
+/**
+ * The FRIDAY folder of the packaged app these scripts run in: <root>\App\resources holding app.asar, with the
+ * folder's own data beside App (the same marks as electron/friday-paths.cjs ownRoot). That is the folder the app
+ * itself uses, so a script the app loads (env-registry, the setup ledger) reads and writes the same root. null in a
+ * checkout, a portable run, or a program folder with nothing beside it.
+ */
+function fromPackagedProgram(project = projectRoot) {
+  if (!isPackagedResources(project)) return null;
+  const mapped = programPointerRoot(project);
+  if (!mapped || !mapped.root || isThrowawayRoot(mapped.root)) return null;
+  const marks = ["root.json", "database", "config", "memory", "models"];
+  return marks.some((name) => fs.existsSync(path.join(mapped.root, name))) ? mapped.root : null;
 }
 
 const REGISTRY_KEY = "HKCU\\Software\\FRIDAY";
@@ -220,13 +317,23 @@ function runRegistryAttempt(attempt, timeoutMs = 5000) {
 /** Set only while workspaceRootOrDev runs with `deps.readRegistry` (tests), so no real registry is read. */
 let injectedRegistryRead = null;
 
+/** The project folder of the running workspaceRootOrDev call (tests pass their own), read by findWorkspaceChoice. */
+let injectedProject = null;
+
 /** The registry value findWorkspaceChoice read last, kept so a missing folder is named without a second read. */
 let lastRegistryPointer = null;
 
+/** The raw registry value when fromRegistry read it as the folder that holds a program folder (null otherwise). */
+let lastHealedPointer = null;
+
 function fromRegistry() {
   lastRegistryPointer = null;
+  lastHealedPointer = null;
   if (!injectedRegistryRead && process.platform !== "win32") return null;
-  const value = (injectedRegistryRead || readRegistryWorkspace)();
+  const raw = (injectedRegistryRead || readRegistryWorkspace)();
+  // A pointer to program files (<root>\App\resources) means the folder that holds App; a portable run's files mean none.
+  const value = homeOfPointer(raw);
+  if (value && raw && value !== raw) lastHealedPointer = raw;
   if (!value || !isThrowawayRoot(value)) lastRegistryPointer = value || null;
   return value && !isThrowawayRoot(value) && fs.existsSync(value) ? value : null;
 }
@@ -253,8 +360,14 @@ function fromOwnCheckout(project = projectRoot) {
 function findWorkspaceChoice() {
   const explicit = process.env.FRIDAY_WORKSPACE_ROOT;
   if (explicit) return { root: path.resolve(explicit), source: "env" };
+  // Inside the installed app the program's own folder is the root, ahead of any pointer (as in electron/main.cjs).
+  const program = fromPackagedProgram(injectedProject || projectRoot);
+  if (program) return { root: program, source: "own-program" };
   const registry = fromRegistry();
-  if (registry) return { root: registry, source: "registry" };
+  if (registry)
+    return lastHealedPointer
+      ? { root: registry, source: "registry", healedFrom: lastHealedPointer }
+      : { root: registry, source: "registry" };
   const settings = fromSettingsPointer();
   if (settings) return { root: settings, source: "settings" };
   const own = fromOwnCheckout();
@@ -282,6 +395,9 @@ const sameFolder = (a, b, platform = process.platform) => {
  */
 function isUsableHome(project = projectRoot) {
   if (!project || isThrowawayRoot(project)) return false;
+  // The resources folder of a packaged FRIDAY (installed <root>\App\resources, or a portable run's temp folder) holds
+  // a copy of these scripts but is program files: never the CMD folder, so the app never records it as a pointer.
+  if (isPackagedResources(project)) return false;
   const lowered = `${String(project).toLowerCase().replace(/\//g, "\\").replace(/\\+$/, "")}\\`;
   // The name of the folder never matters, only where it is: a drive root, a network share, Program Files, the Windows
   // folder (anchored to the drive, so D:\work\windows\friday is a normal folder) and node_modules are not homes.
@@ -349,13 +465,14 @@ function recordWorkspaceRoot(root) {
  * a home, a clearly named development folder inside the checkout, never the user home.
  */
 function workspaceRootOrDev(options = {}) {
-  const previous = [injectedRegistryRead, injectedValueRead];
+  const previous = [injectedRegistryRead, injectedValueRead, injectedProject];
   injectedRegistryRead = (options.deps && options.deps.readRegistry) || null;
   injectedValueRead = (options.deps && options.deps.readRegistryValue) || null;
+  injectedProject = options.project || null;
   try {
     return pickWorkspaceRoot(options);
   } finally {
-    [injectedRegistryRead, injectedValueRead] = previous;
+    [injectedRegistryRead, injectedValueRead, injectedProject] = previous;
   }
 }
 
@@ -449,6 +566,10 @@ function pickWorkspaceRoot({
   }
   if (found) {
     if (record) clearDevFolderNotice(project);
+    // The saved pointer named this CMD folder's program files (<root>\App\resources, written by an older FRIDAY): the
+    // CMD folder is already the answer, and the pointers are repaired to name it (nothing is moved).
+    if (cmdHome && found.healedFrom && sameFolder(found.root, project, platform))
+      repairSavedPointer(project, found.healedFrom, platform, deps.recordRoot);
     const picked = { root: found.root, development: false, source: found.source };
     // A recorded folder that holds data and is not the checkout the CMD was opened in is named, never switched silently.
     if (
@@ -559,6 +680,9 @@ module.exports = {
   fromOwnCheckout,
   workspaceRootOrDev,
   isUsableHome,
+  isPackagedResources,
+  programPointerRoot,
+  fromPackagedProgram,
   holdsFridayData,
   recordWorkspaceRoot,
   layout,

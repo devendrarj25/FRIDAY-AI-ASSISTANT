@@ -514,6 +514,8 @@ contextBridge.exposeInMainWorld("friday", {
   rootUpdateRemoveSnapshot: (payload) => ipcRenderer.invoke("root-update:remove-snapshot", payload),
   rootUpdateTrustFolder: () => ipcRenderer.invoke("root-update:trust-folder"),
   onRootUpdateProgress: on("root-update:progress"),
+  // An installed FRIDAY's background look at its folder: the build is older than the folder, or GitHub moved on.
+  onRootUpdateStale: on("root-update:stale"),
   // Source push — development only, and only when the owner asks for it.
   githubSourceStatus: () => ipcRenderer.invoke("github:source-status"),
   githubSourceSync: () => ipcRenderer.invoke("github:source-sync"),

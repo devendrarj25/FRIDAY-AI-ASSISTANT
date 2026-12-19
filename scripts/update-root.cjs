@@ -21,7 +21,9 @@
  * Exit codes: 0 done or already current, 1 failed before any change, 2 refused (folder, remote, branch, local change),
  * 3 histories diverged (and --merge or --rebase was not chosen, or it hit a conflict and was aborted), 4 the update would
  * overwrite one of your files, 5 a protected file changed and was restored, 6 cancelled, 7 the sources are updated but the
- * packages are not installed (npm ci failed), so a requested build did not start: run npm run setup, then build.
+ * packages are not installed (npm ci failed), so a requested build did not start: run npm run setup, then build; 8 the
+ * build that --build started failed (after an update the sources are updated; on a folder that was already current nothing
+ * changed; either way the installed app and your data are not touched and the build's own exit code is in buildCode). The Node.js / npm update window of the last setup still open is 2.
  *
  * A diverged branch (your own commits and GitHub's both moved) is refused by default. --merge or --rebase (or the console
  * question) joins them with git itself: a safety ref refs/friday/pre-update-<time> keeps your commits, a conflict is
@@ -68,6 +70,7 @@ const EXIT = Object.freeze({
   DATA_CHANGED: 5,
   CANCELLED: 6,
   SETUP_PENDING: 7,
+  BUILD_FAILED: 8,
 });
 /** A file at most this big is hashed; a file at most COPY_CAP_BYTES big in a copied area is copied into the snapshot. */
 /** A fetch that hangs (dead proxy, sleeping network) ends after this long; nothing has changed by then. */
@@ -706,6 +709,8 @@ function defaultDeps() {
     // them still updates; the step then reads as unchecked).
     refreshLock: (dir, opts) => require("./npm-newest.cjs").refreshLock(dir, opts),
     processesUnder: (dir) => require("./build-pipeline.cjs").processesUnder(dir),
+    // The pid of the Node.js / npm update window that the last setup left open (0 when none is running).
+    toolsUpgradePending: () => require("./running-tools-upgrade.cjs").pending(),
     longPath: (input) => electronModule("windows-path-limit.cjs").longPathProblem(input),
     width: () => table.lineWidth(process.env, process.stdout),
   };
@@ -780,6 +785,39 @@ function runNpm(args, cwd, onLine, extra = {}) {
       finishWith(1);
     }
   });
+}
+
+/**
+ * The files SQLite keeps beside a database (write-ahead log, shared memory, rollback journal). They belong to their
+ * database: SQLite deletes or empties them itself, so the data check never restores one on its own (stepVerify), and the
+ * undo of a snapshot reads the same rule (scripts/update-root-snapshots.cjs).
+ */
+const SQLITE_SIDECAR = /-(wal|shm|journal)$/i;
+const SQLITE_SIDECAR_SUFFIXES = Object.freeze(["-wal", "-shm", "-journal"]);
+
+/** The database a sidecar path belongs to ("database/friday.sqlite3-wal" -> "database/friday.sqlite3"), or "". */
+function sqliteDatabaseOf(rel) {
+  const text = String(rel || "");
+  return SQLITE_SIDECAR.test(text) ? text.replace(SQLITE_SIDECAR, "") : "";
+}
+
+/**
+ * A process found anywhere under the FRIDAY folder that can hold files in node_modules: a Node.js runtime (node.exe of
+ * runtime\node, or a node from the folder) may run a tool out of node_modules. The installed FRIDAY.exe in App or
+ * TestApp (and its renderer, GPU and utility children) and the kernel's python.exe never open node_modules, so they do
+ * not stop npm ci. A process whose executable is inside node_modules is counted by the node_modules scan itself.
+ */
+function holdsNodeModules(item) {
+  return /^node(\.exe)?$/i.test(String((item && item.name) || "").trim());
+}
+
+/** True while the Node.js / npm update window of the last setup is still running. An unreadable state never stops the update. */
+function toolsUpgradeOpen(deps) {
+  try {
+    return typeof deps.toolsUpgradePending === "function" && Number(deps.toolsUpgradePending()) > 0;
+  } catch {
+    return false;
+  }
 }
 
 /** The build that follows an update runs in this console (its own output, bars and colours) unless the app or --json-events listens. */
@@ -1089,8 +1127,11 @@ async function runUpdate(options, depsIn, ctl) {
         : latest.action === "failed"
           ? "the newest-packages update of package-lock.json failed; the committed package-lock.json is used as it is"
           : "";
-    // On Windows a program that runs from this folder holds files in node_modules: npm ci would fail in the middle of the
-    // delete. It is said before anything is removed.
+    // On Windows a program that holds files in node_modules makes npm ci fail in the middle of its delete. It is said before
+    // anything is removed. Only two kinds can hold them: a program that runs from node_modules itself (the Electron of a dev
+    // run, an esbuild or rollup binary), and a Node.js run from this folder (a runtime node.exe running a tool out of
+    // node_modules). The installed FRIDAY in App or TestApp, its renderer and GPU children, and the kernel's Python never
+    // open node_modules, so they never stop the install (holdsNodeModules).
     const running = [];
     if (
       npmChanged &&
@@ -1099,12 +1140,13 @@ async function runUpdate(options, depsIn, ctl) {
     ) {
       try {
         const seen = new Set();
-        for (const dir of [path.join(root, "node_modules"), root]) {
+        const modules = path.join(root, "node_modules");
+        for (const dir of [modules, root]) {
           for (const item of (await deps.processesUnder(dir)) || []) {
-            if (item && !seen.has(item.pid)) {
-              seen.add(item.pid);
-              running.push(item);
-            }
+            if (!item || seen.has(item.pid)) continue;
+            if (dir === root && !holdsNodeModules(item)) continue;
+            seen.add(item.pid);
+            running.push(item);
           }
         }
       } catch {
@@ -1114,10 +1156,11 @@ async function runUpdate(options, depsIn, ctl) {
     if (npmChanged && running.length) {
       restoreKept();
       const first = `${running[0].name} (pid ${running[0].pid})`;
+      const again = options.build ? "npm run update:root:build again (or npm ci)" : "npm ci";
       const detail =
         running.length === 1
-          ? `${first} from this folder is running; close it, then run npm run setup`
-          : `${first} and ${running.length - 1} more from this folder are running; close them, then run npm run setup`;
+          ? `${first} from this folder holds node_modules; close it, then run ${again}`
+          : `${first} and ${running.length - 1} more from this folder hold node_modules; close them, then run ${again}`;
       rows.push({ state: "NOTICE", what: "npm packages", detail });
       info.dependencyFailed = { command: "npm ci", code: "running", tail: [detail] };
     } else if (npmChanged) {
@@ -1234,11 +1277,31 @@ async function runUpdate(options, depsIn, ctl) {
     // Only a file that is MISSING or TRUNCATED is a violation, and only then is it put back from the snapshot. A file that
     // exists with other content was written meanwhile (the app keeps writing chats and memory while this runs, and npm takes
     // minutes): the newer content is the live one, and putting the older snapshot copy back would destroy it.
+    //
+    // A SQLite -wal, -shm or -journal belongs to its database: SQLite itself deletes it on a clean close and empties the
+    // -wal on a checkpoint, so a sidecar that went missing or empty is a live write. It is never put back on its own: an
+    // older -wal next to a newer database replays stale pages over newer ones (newer chats and memory lost, forgotten items
+    // back) and nothing flags it. A database that went missing or empty is put back together with the sidecars of the same
+    // snapshot, and any live sidecar of it is moved into the snapshot first, so the pair is always from one moment.
     const bad = [];
     const restored = [];
     const liveChanged = [];
+    const setAside = [];
+    const listed = new Map(manifest.files.map((item) => [item.path, item]));
+    const nowOf = (item) => after.areas[item.area]?.files.get(item.path);
+    const putBack = (rel) => {
+      const dest = path.join(root, ...rel.split("/"));
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      const from = path.join(filesDir, ...rel.split("/"));
+      try {
+        fs.copyFileSync(from, dest);
+      } catch {
+        fs.chmodSync(dest, 0o666); // a read-only file that changed is put back too
+        fs.copyFileSync(from, dest);
+      }
+    };
     for (const item of manifest.files) {
-      const now = after.areas[item.area]?.files.get(item.path);
+      const now = nowOf(item);
       // The update's own record, lock, baseline and working files are written by this run, never a live write.
       const own = isEngineOwned(item.path);
       const missing = !now;
@@ -1248,19 +1311,58 @@ async function runUpdate(options, depsIn, ctl) {
         if (!same && !own) liveChanged.push(item.path);
         continue;
       }
+      const database = sqliteDatabaseOf(item.path);
+      const dbItem = database ? listed.get(database) : undefined;
+      if (database && (dbItem || after.areas[item.area]?.files.has(database))) {
+        // A sidecar of a database: a live write, or (when the database itself is put back) handled with it below.
+        const dbNow = dbItem ? nowOf(dbItem) : undefined;
+        const dbDamaged = Boolean(dbItem) && (!dbNow || (dbItem.size > 0 && dbNow.size === 0));
+        if (!dbDamaged) liveChanged.push(item.path);
+        continue;
+      }
       bad.push(item.path);
       if (item.copied) {
         try {
-          const dest = path.join(root, ...item.path.split("/"));
-          fs.mkdirSync(path.dirname(dest), { recursive: true });
-          const from = path.join(filesDir, ...item.path.split("/"));
+          // A database goes back only with its own sidecars from the same snapshot. A live sidecar of it is moved into the
+          // snapshot's set-aside/ folder first (the same folder the Undo uses: kept, never deleted); when one cannot be
+          // moved, the ones already moved go back where they were and the database is not put back beside them.
+          const moved = [];
           try {
-            fs.copyFileSync(from, dest);
-          } catch {
-            fs.chmodSync(dest, 0o666); // a read-only file that changed is put back too
-            fs.copyFileSync(from, dest);
+            for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
+              const sidecar = `${item.path}${suffix}`;
+              const live = path.join(root, ...sidecar.split("/"));
+              if (!fs.existsSync(live)) continue;
+              let aside = path.join(snapshot, "set-aside", ...sidecar.split("/"));
+              for (let i = 1; fs.existsSync(aside); i += 1) {
+                aside = path.join(snapshot, "set-aside", ...`${sidecar}.${i}`.split("/"));
+              }
+              fs.mkdirSync(path.dirname(aside), { recursive: true });
+              fs.renameSync(live, aside);
+              moved.push({ sidecar, live, aside });
+            }
+          } catch (error) {
+            for (const back of moved.reverse()) {
+              try {
+                fs.renameSync(back.aside, back.live);
+              } catch {
+                setAside.push(back.sidecar); // it stays in the snapshot, never deleted
+              }
+            }
+            throw error;
           }
+          for (const back of moved) setAside.push(back.sidecar);
+          putBack(item.path);
           restored.push(item.path);
+          for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
+            const sidecar = listed.get(`${item.path}${suffix}`);
+            if (!sidecar || !sidecar.copied) continue;
+            try {
+              putBack(sidecar.path);
+              restored.push(sidecar.path);
+            } catch {
+              /* the database alone opens; its snapshot copy of the sidecar stays in the snapshot */
+            }
+          }
         } catch {
           /* reported below */
         }
@@ -1294,6 +1396,14 @@ async function runUpdate(options, depsIn, ctl) {
         what: "your data",
         detail: `${bad.length} file(s) differed: ${bad.slice(0, 6).join(", ")}; ${restored.length} restored from the snapshot`,
       });
+      if (setAside.length) {
+        rows.push({
+          state: "NOTICE",
+          what: "database working files",
+          detail: `${table.countText(setAside.length, "file")} of another moment moved to ${posix(path.relative(root, path.join(snapshot, "set-aside")))} (kept, not deleted): ${setAside.slice(0, 4).join(", ")}`,
+        });
+      }
+      info.setAside = setAside;
       return finish(
         EXIT.DATA_CHANGED,
         "A protected file changed during the update and was put back from the snapshot where it could be. Check the names below.",
@@ -1328,13 +1438,17 @@ async function runUpdate(options, depsIn, ctl) {
 
     const exe = `release\\FRIDAY-Setup-${publicVersion(root)}.exe`;
     const setupFailed = Boolean(info.dependencyFailed);
+    // npm ci did not run because a program held node_modules: closing it and running npm ci is the whole repair.
+    const heldOpen = setupFailed && info.dependencyFailed.code === "running";
     const left = Array.isArray(ctl.pendingSetup) ? ctl.pendingSetup : [];
     const pythonLeft = left.includes("npm run setup:python");
     rows.push({
       state: setupFailed ? "NOTICE" : "DONE",
       what: "next",
       detail: setupFailed
-        ? "npm run setup (the packages did not install), then npm run build:win"
+        ? heldOpen
+          ? "close the program named above, then npm ci (the packages did not install), then npm run build:win"
+          : "npm run setup (the packages did not install), then npm run build:win"
         : options.build
           ? "building now with npm run build:win"
           : pythonLeft
@@ -1361,7 +1475,9 @@ async function runUpdate(options, depsIn, ctl) {
     if (options.build && setupFailed) {
       // A build on top of missing packages fails later and louder: it is not started, and the code says why.
       say(
-        "The build was not started because npm ci failed. Run npm run setup, then npm run update:root:build (or npm run build:win).",
+        heldOpen
+          ? "The build was not started because npm ci could not run: a program from this folder holds node_modules. Close it, then run npm run update:root:build again (or npm ci, then npm run build:win)."
+          : "The build was not started because npm ci failed. Run npm run setup, then npm run update:root:build (or npm run build:win).",
       );
       return { ...result, code: EXIT.SETUP_PENDING };
     }
@@ -1381,13 +1497,20 @@ async function runUpdate(options, depsIn, ctl) {
         { isCancelled: options.isCancelled, inherit: buildInCmd(options) },
       );
       // The sources are new whatever the build did: say so structurally, so no one reads a failed build as "nothing changed".
+      // The build's own exit code stays in buildCode; the update's code is BUILD_FAILED, so a build that ended with 1..7
+      // is never read as one of the update's own codes (failed before any change, refused, ...).
       Object.assign(info, {
         built: code === 0,
         buildCode: code,
         buildLogTail: buildTail.slice(-20),
         phase: code === 0 ? info.phase : "sources-updated-build-failed",
       });
-      return { ...result, ...info, code: code === 0 ? EXIT.OK : code };
+      if (code !== 0) {
+        say(
+          `The folder was updated, but the build failed (exit ${code}). Your installed FRIDAY and your data are unchanged. Fix the build output above, then run npm run build:win.`,
+        );
+      }
+      return { ...result, ...info, code: code === 0 ? EXIT.OK : EXIT.BUILD_FAILED };
     }
     return result;
   };
@@ -1434,6 +1557,15 @@ async function runUpdate(options, depsIn, ctl) {
   step(1, `Checking ${root}`);
   if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
     return finish(EXIT.REFUSED, `${root} is not a folder, so nothing was changed.`);
+  }
+  // The Node.js / npm update window that setup opens replaces node.exe and npm: npm ci and the build on a Node.js that is
+  // being replaced can stop halfway through the delete of node_modules. The update waits for nothing (it runs on node.exe
+  // itself, which would hold the window back) and changes nothing until that window is done. A check changes nothing.
+  if (!options.check && toolsUpgradeOpen(deps)) {
+    return finish(
+      EXIT.REFUSED,
+      "The Node.js / npm update window from the last setup is still open: answer its Windows prompt and wait until it says it is done (or close it), then run the update again. Nothing was changed.",
+    );
   }
   if (!fs.existsSync(path.join(root, ".git"))) {
     // A downloaded copy (no .git): no Git is needed. The archive route (scripts/update-root-archive.cjs) updates it.
@@ -1787,7 +1919,7 @@ async function runUpdate(options, depsIn, ctl) {
         ? "Already up to date. The build finished."
         : `Already up to date. The build failed (exit ${code}); the sources were not changed.`,
     );
-    return { ...result, code: code === 0 ? EXIT.OK : code };
+    return { ...result, code: code === 0 ? EXIT.OK : EXIT.BUILD_FAILED };
   };
   if (head === upstream) {
     info.upToDate = true;
@@ -2715,7 +2847,8 @@ const HELP = `FRIDAY update-root: update this whole FRIDAY folder from GitHub (n
   --switch-branch   switch to --branch first (only without tracked edits)
   --json-events     print one JSON object per line (step, row, fetch, log, result) instead of the table
   Exit codes: 0 done, 1 failed, 2 refused, 3 diverged or a merge conflict, 4 would overwrite your file, 5 data changed,
-              6 stopped, 7 sources updated but npm ci failed (run npm run setup, then build)
+              6 stopped, 7 sources updated but npm ci failed (run npm run setup, then build),
+              8 the build that --build started failed (the build's own output says why; run npm run build:win again)
 A folder with no .git (a downloaded copy) is updated from a source archive, no Git needed:
   --github          download the newest branch from GitHub (a private repository asks for a read-only token, hidden)
   --zip <file>      use a zip you already downloaded (or --source local to be asked for its path)
@@ -2821,6 +2954,9 @@ module.exports = {
   stamp,
   unfinishedSnapshots,
   snapshotsModule: () => snapshots(),
+  SQLITE_SIDECAR,
+  sqliteDatabaseOf,
+  holdsNodeModules,
 };
 
 if (require.main === module) {
