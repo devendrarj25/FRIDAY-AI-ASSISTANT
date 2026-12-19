@@ -58,20 +58,63 @@ type Env = {
   locked?: string[];
   /** Open FindFirst handles of the real folder tree. */
   finds?: Record<string, string[]>;
+  /** Files the script has open (FileOpen): where each goes and what was written to it so far. */
+  files?: Record<string, { path: string; text: string; utf16: boolean }>;
 };
 
 /** The uninstall section stopped (Abort): nothing after it runs, the stock RMDir of the program folder included. */
 class UninstallStopped extends Error {}
 
-/** RMDir /r as Windows does it with a busy file: everything else goes, the busy file and the folders above it stay. */
+/** A junction or a symbolic link (lstat sees the name itself, never what it points to). */
+function isLink(target: string): boolean {
+  try {
+    return lstatSync(target).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * RMDir /r as Windows does it with a busy file: everything else goes, the busy file and the folders above it stay. Like NSIS's
+ * own walk (it tests only the folder attribute, never the reparse point), it walks into a junction or a symbolic link to a
+ * folder at ANY depth and deletes what that link points to, then the link itself.
+ */
 function removeAround(target: string, locked: string[]): void {
   const held = locked.filter((l) => l === target || l.startsWith(`${target}${sep}`));
-  if (held.length === 0) {
-    rmSync(target, { recursive: true, force: true });
+  if (held.includes(target)) return;
+  if (isLink(target)) {
+    if (existsSync(target))
+      for (const name of readdirSync(target)) removeAround(join(target, name), held);
+    rmSync(target, { force: true });
     return;
   }
-  if (held.includes(target)) return;
+  let folder: boolean;
+  try {
+    folder = lstatSync(target).isDirectory();
+  } catch {
+    return;
+  }
+  if (!folder) {
+    rmSync(target, { force: true });
+    return;
+  }
   for (const name of readdirSync(target)) removeAround(join(target, name), held);
+  if (held.length === 0) rmSync(target, { recursive: true, force: true });
+}
+
+/** NSIS text as the program writes it: $\r, $\n, $\", $\' and $$ are escapes; the rest goes through `expand`. */
+function nsisText(raw: string, expand: (text: string) => string): string {
+  const escapes: Record<string, string> = {
+    "$\\r": "\r",
+    "$\\n": "\n",
+    '$\\"': '"',
+    "$\\'": "'",
+    $$: "$",
+  };
+  return raw
+    .split(/(\$\\[rn"']|\$\$)/)
+    .map((part) => escapes[part] ?? expand(part))
+    .join("");
 }
 
 /**
@@ -266,7 +309,51 @@ function runNsis(body: string, env: Env): void {
       (env.details ??= []).push(expand(line.replace(/^DetailPrint\s+/, "").replace(/^"|"$/g, "")));
       continue;
     }
-    if (/^(ClearErrors|SetShellVarContext|SetOutPath|SetErrorLevel)\b/.test(line)) continue;
+    // SetRebootFlag only changes what the last page offers; the uninstall itself does the same either way.
+    if (/^(ClearErrors|SetShellVarContext|SetOutPath|SetErrorLevel|SetRebootFlag)\b/.test(line))
+      continue;
+    // CreateDirectory, FileOpen, FileWrite, FileWriteUTF16LE, FileWriteWord and FileClose on the real folder tree.
+    const makeDir = /^CreateDirectory\s+(".*")$/.exec(line);
+    if (makeDir) {
+      mkdirSync(arg(makeDir[1]!), { recursive: true });
+      continue;
+    }
+    const fileOpen = /^FileOpen\s+\$(\w+)\s+(".*?")\s+w$/.exec(line);
+    if (fileOpen) {
+      const handle = `file${Object.keys((env.files ??= {})).length}`;
+      env.files[handle] = { path: arg(fileOpen[2]!), text: "", utf16: false };
+      env.vars[fileOpen[1]!] = handle;
+      continue;
+    }
+    const fileWrite = /^FileWrite(UTF16LE)?\s+\$(\w+)\s+(`.*`|".*")$/.exec(line);
+    if (fileWrite) {
+      const open = env.files?.[env.vars[fileWrite[2]!] ?? ""];
+      if (!open) throw new Error(`FileWrite to a file that is not open: ${line}`);
+      open.text += nsisText(fileWrite[3]!.slice(1, -1), expand);
+      continue;
+    }
+    const fileWord = /^FileWriteWord\s+\$(\w+)\s+(\d+)$/.exec(line);
+    if (fileWord) {
+      const open = env.files?.[env.vars[fileWord[1]!] ?? ""];
+      if (!open) throw new Error(`FileWriteWord to a file that is not open: ${line}`);
+      // 65279 is the byte order mark: the file is UTF-16 LE from here on.
+      if (fileWord[2] === "65279") open.utf16 = true;
+      else open.text += String.fromCharCode(Number(fileWord[2]));
+      continue;
+    }
+    const fileClose = /^FileClose\s+\$(\w+)$/.exec(line);
+    if (fileClose) {
+      const handle = env.vars[fileClose[1]!] ?? "";
+      const open = env.files?.[handle];
+      if (open) {
+        writeFileSync(
+          open.path,
+          open.utf16 ? Buffer.from(`\ufeff${open.text}`, "utf16le") : open.text,
+        );
+        delete env.files![handle];
+      }
+      continue;
+    }
     // A message box is recorded; every one in the uninstaller carries a /SD default, so a silent run never waits.
     if (line.startsWith("MessageBox")) {
       if (!/\/SD\s+ID\w+/.test(line))
@@ -295,8 +382,10 @@ function runNsis(body: string, env: Env): void {
       })();
       if (rmdir[1] && link && existsSync(target))
         for (const name of readdirSync(target)) removeAround(join(target, name), env.locked ?? []);
-      if (link) rmSync(target, { force: true });
-      else if (!rmdir[1]) {
+      // A link a program holds open (a test lists it in `locked`) cannot be removed, as on Windows.
+      if (link) {
+        if (!(env.locked ?? []).includes(target)) rmSync(target, { force: true });
+      } else if (!rmdir[1]) {
         // Without /r a folder goes only when it is empty, as in Windows: a folder with anything in it stays.
         if (existsSync(target) && readdirSync(target).length === 0)
           rmSync(target, { recursive: true, force: true });
@@ -321,7 +410,8 @@ function runNsis(body: string, env: Env): void {
     if (/^FindClose\s+\$\w+$/.test(line)) continue;
     const del = /^Delete\s+(.+)$/.exec(line);
     if (del) {
-      rmSync(arg(del[1]!), { force: true });
+      const target = arg(del[1]!);
+      if (!(env.locked ?? []).includes(target)) rmSync(target, { force: true });
       continue;
     }
     const rename = /^Rename\s+(".*?")\s+(".*?")$/.exec(line);
@@ -356,9 +446,12 @@ function runNsis(body: string, env: Env): void {
       env.vars[readReg[1]!] = env.reg[`${readReg[2]}\\${readReg[3]}`] ?? "";
       continue;
     }
-    const writeReg = /^WriteRegStr\s+\w+\s+"(.+?)"\s+"(.+?)"\s+(".*?")$/.exec(line);
+    const writeReg = /^WriteRegStr\s+\w+\s+"(.+?)"\s+"(.+?)"\s+(".*?"|'.*')$/.exec(line);
     if (writeReg) {
-      env.reg[`${writeReg[1]}\\${writeReg[2]}`] = arg(writeReg[3]!);
+      // A value in single quotes keeps its double quotes (a command line); the path inside it stays as Windows spells it.
+      env.reg[`${writeReg[1]}\\${expand(writeReg[2]!)}`] = writeReg[3]!.startsWith("'")
+        ? expand(writeReg[3]!.slice(1, -1))
+        : arg(writeReg[3]!);
       continue;
     }
     const delRegValue = /^DeleteRegValue\s+\w+\s+"(.+?)"\s+"(.+?)"$/.exec(line);
@@ -1746,9 +1839,9 @@ describe("no RMDir reaches above the program folder or into a folder the owner c
     );
     for (const folder of named)
       expect(contract.OWNERSHIP.data.concat(["models"]), folder).toContain(folder);
-    // A plain RMDir (it removes a folder only when it is empty, or a link itself) is used in two places: the clean-up after
+    // A plain RMDir (it removes a folder only when it is empty, or a link itself) is used in three places: the clean-up after
     // a refusal, which walks up from the program folder with that one line, and the link branch of the Delete all beside
-    // FRIDAY Test, which removes a junction without walking it.
+    // FRIDAY Test, which removes a junction without walking it, and the link walk before every recursive delete.
     const plain = nsh
       .split(/\r?\n/)
       .map((l) => l.trim())
@@ -1757,6 +1850,8 @@ describe("no RMDir reaches above the program folder or into a folder the owner c
       'RMDir "$R1"',
       'RMDir "$R0\\friday-write-probe"',
       'RMDir "$FridayRoot\\backup"',
+      // The link-only removal of the walk that runs before every recursive delete (un.FridayUnlinkNested).
+      'RMDir "$R4\\$R1"',
       'RMDir "$FridayUnRoot\\$FridayUnPath"',
       // Empty-only removals of FRIDAY's own leftovers, in file order: the safety-copy folder after Setup, the log folder and the
       // safety-copy folder after Delete all in a folder FRIDAY did not make, and the safety-copy folder after a keep-uninstall.
@@ -1768,6 +1863,14 @@ describe("no RMDir reaches above the program folder or into a folder the owner c
     const besideBody = functionBody("un.FridayEraseOne");
     const linkAt = besideBody.indexOf('RMDir "$FridayUnRoot\\$FridayUnPath"');
     expect(besideBody.lastIndexOf("${Else}", linkAt)).toBeGreaterThan(besideBody.indexOf("& 1024"));
+    // The walk's plain RMDir removes only a name whose reparse-point bit is set: a link, never a folder with content.
+    const walk = functionBody("un.FridayUnlinkNested");
+    const unlinkAt = walk.indexOf('RMDir "$R4\\$R1"');
+    expect(unlinkAt).toBeGreaterThan(walk.indexOf("IntOp $R3 $R2 & 1024"));
+    expect(walk.lastIndexOf("${If} $R3 != 0", unlinkAt)).toBeGreaterThan(
+      walk.indexOf("IntOp $R3 $R2 & 1024"),
+    );
+    expect(walk).not.toMatch(/RMDir \/r/);
     // The whole-folder delete sits behind the mark test, and behind the owner's confirmed removal of a source checkout.
     const wholeAt = nsh.indexOf('RMDir /r "$FridayUnRoot"');
     expect(nsh.lastIndexOf('${If} $FridayUnOwned == "1"', wholeAt)).toBeGreaterThan(
@@ -4178,7 +4281,13 @@ describe("Setup is per user, and a hidden update that cannot close FRIDAY stops 
     const check = nshMacro("customCheckAppRunning").body;
     const at = check.indexOf("MessageBox");
     expect(at).toBeGreaterThan(-1);
-    expect(check.slice(at, check.indexOf("\n", at))).toContain("/SD IDOK");
+    // Both the Setup and the uninstaller wording: a silent run answers Cancel by itself (Retry only for a person).
+    const boxes = check.split(/\r?\n/).filter((l) => l.trim().startsWith("MessageBox"));
+    expect(boxes).toHaveLength(2);
+    for (const box of boxes) {
+      expect(box).toContain("MB_RETRYCANCEL");
+      expect(box).toMatch(/\/SD IDCANCEL IDRETRY friday_close_again$/);
+    }
     expect(check.indexOf("SetErrorLevel 2")).toBeGreaterThan(at);
     expect(check.indexOf("Quit")).toBeGreaterThan(check.indexOf("SetErrorLevel 2"));
     // The app's updater reads that code (electron/update-safety.cjs): a non-zero exit is its signal to fall back.
@@ -6278,7 +6387,10 @@ describe("the uninstall words match what really happens", () => {
     const wholeBox = whole.env.boxes?.find((b) => b.includes("Kept in it:")) ?? "";
     expect(wholeBox).toContain("(still in use)");
     expect(wholeBox).not.toContain("yours, not FRIDAY's");
-    expect(wholeBox).toContain("Windows removes it at the next restart");
+    // A per-user uninstall cannot have Windows delete at the next restart: the sweeper and the next sign-in retry it.
+    expect(wholeBox).not.toContain("at the next restart");
+    expect(wholeBox).toContain("FRIDAY keeps trying for a few minutes after this window closes");
+    expect(wholeBox).toContain("once more at your next sign-in");
     const adopted = buildInstall();
     adopt(adopted.env, adopted.root, ",database,");
     adopted.env.vars["FridayUnMode"] = "delete";
@@ -6917,7 +7029,8 @@ describe("a silent uninstall closes FRIDAY first, as the wizard does", () => {
     const check = macroBody("customCheckAppRunning");
     expect(check).toContain("SetErrorLevel 2");
     expect(check.indexOf("SetErrorLevel 2")).toBeLessThan(check.indexOf("Quit"));
-    expect(check).toContain("/SD IDOK");
+    expect(check).toContain("/SD IDCANCEL IDRETRY friday_close_again");
+    expect(check.indexOf("friday_close_again:")).toBeLessThan(check.indexOf("nsExec::ExecToStack"));
   });
 });
 
@@ -7155,5 +7268,550 @@ describe("one root: the folder CMD runs in is the project root and the data root
       const crlf = raw.toString("latin1").split("\r\n").length - 1;
       expect(crlf, `${file} has bare LF line ends`).toBe(lf);
     }
+  });
+});
+
+describe("a pointer to the program's own resources folder is the FRIDAY folder's program files, never data", () => {
+  /** The owner's PC: an earlier build wrote <root>\App\resources (it holds app.asar) into WorkspacePath. */
+  const withResourcesPointer = (mode: "keep" | "delete") => {
+    const made = buildInstall();
+    const resources = join(made.instdir, "resources");
+    writeFileSync(join(resources, "app.asar"), "asar");
+    made.env.reg["Software\\FRIDAY\\WorkspacePath"] = resources;
+    made.env.vars["FridayUnRoot"] = resources;
+    made.env.vars["FridayUnMode"] = mode;
+    return { ...made, resources };
+  };
+
+  it("keep data removes only the program folder: nothing is moved, nothing stops, and the pointer names the root", () => {
+    const { base, root, instdir, env } = withResourcesPointer("keep");
+    runNsis(macroBody("customUnInstall"), env);
+    rmSync(instdir, { recursive: true, force: true });
+    expect(env.boxes ?? []).toEqual([]);
+    expect(existsSync(join(base, "profile", "FRIDAY"))).toBe(false);
+    expect(env.reg["Software\\FRIDAY\\DataMoveNote"]).toBeUndefined();
+    expect(env.reg["Software\\FRIDAY\\WorkspacePath"]).toBe(root);
+    for (const folder of ["database", "memory", "models", "config", "agents", "skills"])
+      expect(readFileSync(join(root, folder, "user-content"), "utf8"), folder).toBe(folder);
+    expect(env.deferred).toEqual([instdir]);
+  });
+
+  it("Delete all of the owned root reaches the real FRIDAY folder and removes it whole", () => {
+    const { root, instdir, env } = withResourcesPointer("delete");
+    runNsis(macroBody("customUnInstall"), env);
+    rmSync(instdir, { recursive: true, force: true });
+    sweepLater(env);
+    expect(existsSync(root)).toBe(false);
+    expect(Object.keys(env.reg).filter((k) => k.startsWith("Software\\FRIDAY"))).toEqual([]);
+  });
+
+  it("Delete all of a CMD build root Setup adopted is proven by the corrected pointer and goes whole once confirmed", () => {
+    const { root, instdir, env } = withResourcesPointer("delete");
+    adopt(env, root);
+    makeCheckout(root);
+    env.vars["FridayUnWipeSource"] = "1";
+    env.vars["FridayUnConfirmRoot"] = "1";
+    runNsis(macroBody("customUnInstall"), env);
+    rmSync(instdir, { recursive: true, force: true });
+    sweepLater(env);
+    expect(env.vars["FridayUnProven"]).toBe("1");
+    expect(existsSync(root)).toBe(false);
+    expect(Object.keys(env.reg).filter((k) => k.startsWith("Software\\FRIDAY"))).toEqual([]);
+  });
+
+  it("a real old data folder inside the program folder still takes the keep guard's move", () => {
+    const { base, instdir, env } = buildInstall();
+    const legacy = join(instdir, "data-root");
+    mkdirSync(join(legacy, "memory"), { recursive: true });
+    writeFileSync(join(legacy, "memory", "notes.db"), "notes");
+    env.reg["Software\\FRIDAY\\WorkspacePath"] = legacy;
+    env.vars["FridayUnRoot"] = legacy;
+    env.vars["FridayUnMode"] = "keep";
+    runNsis(macroBody("customUnInstall"), env);
+    expect(readFileSync(join(base, "profile", "FRIDAY", "memory", "notes.db"), "utf8")).toBe(
+      "notes",
+    );
+    expect(env.reg["Software\\FRIDAY\\WorkspacePath"]).toBe(join(base, "profile", "FRIDAY"));
+  });
+});
+
+describe("a recursive delete never walks into a junction or a link inside the folder", () => {
+  const outsideIn = (base: string) => {
+    const outside = join(base, "OllamaModels");
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, "weights.gguf"), "the owner's model");
+    return outside;
+  };
+  const untouched = (outside: string) =>
+    readFileSync(join(outside, "weights.gguf"), "utf8") === "the owner's model";
+
+  it("the interpreter's RMDir /r follows a nested link, as NSIS's own walk does (what the unlink pass protects against)", () => {
+    const { base, root, env } = buildInstall();
+    const outside = outsideIn(base);
+    symlinkSync(outside, join(root, "models", "ollama"), "dir");
+    runNsis(`RMDir /r "${root}"`, env);
+    expect(existsSync(join(outside, "weights.gguf"))).toBe(false);
+  });
+
+  it("Delete all of an owned root removes a nested link as a link and leaves what it points to", () => {
+    const { base, root, instdir, env } = buildInstall();
+    const outside = outsideIn(base);
+    symlinkSync(outside, join(root, "models", "ollama"), "dir");
+    env.vars["FridayUnMode"] = "delete";
+    runNsis(macroBody("customUnInstall"), env);
+    rmSync(instdir, { recursive: true, force: true });
+    sweepLater(env);
+    expect(untouched(outside)).toBe(true);
+    expect(existsSync(root)).toBe(false);
+    expect(env.details).toContain("Removed only the link (what it points to stays):");
+  });
+
+  it("the complete removal of a checkout, the named erase beside FRIDAY Test and an adopted folder's own data never follow one", () => {
+    for (const shape of ["wipe-source", "beside-test", "adopted"] as const) {
+      const { base, root, instdir, env } = buildInstall();
+      const outside = outsideIn(base);
+      env.vars["FridayUnMode"] = "delete";
+      if (shape === "wipe-source") {
+        makeCheckout(root);
+        env.vars["FridayUnWipeSource"] = "1";
+        mkdirSync(join(root, "sandbox", "task"), { recursive: true });
+        symlinkSync(outside, join(root, "sandbox", "task", "node_modules"), "dir");
+      } else {
+        if (shape === "beside-test") {
+          mkdirSync(join(root, "TestApp"), { recursive: true });
+          writeFileSync(join(root, "TestApp", "FRIDAY.exe"), "test");
+        } else adopt(env, root);
+        mkdirSync(join(root, "memory", "cache"), { recursive: true });
+        symlinkSync(outside, join(root, "memory", "cache", "linked"), "dir");
+      }
+      runNsis(macroBody("customUnInstall"), env);
+      rmSync(instdir, { recursive: true, force: true });
+      sweepLater(env);
+      expect(untouched(outside), shape).toBe(true);
+      if (shape === "wipe-source") expect(existsSync(root), shape).toBe(false);
+      else expect(existsSync(join(root, "memory")), shape).toBe(false);
+    }
+  });
+
+  it("FRIDAY Test's profile that is itself a link is never deleted through it", () => {
+    const { base, root, env } = buildInstall();
+    const outside = outsideIn(base);
+    mkdirSync(join(root, "profiles"), { recursive: true });
+    symlinkSync(outside, join(root, "profiles", "test"), "dir");
+    env.vars["PRODUCT_NAME"] = "FRIDAY Test";
+    env.vars["FridayUnRoot"] = root;
+    env.vars["FridayUnMode"] = "delete";
+    runNsis(macroBody("customUnInstall"), env);
+    expect(untouched(outside)).toBe(true);
+    expect(env.vars["FridayUnLinkSafe"]).toBe("0");
+  });
+
+  it("an app-data folder with a link inside it is swept without following the link", () => {
+    const { base, env } = buildInstall();
+    const outside = outsideIn(base);
+    const roaming = join(base, "appdata", "FRIDAY");
+    mkdirSync(join(roaming, "Partitions"), { recursive: true });
+    symlinkSync(outside, join(roaming, "Partitions", "linked"), "dir");
+    env.vars["FridayUnMode"] = "delete";
+    runNsis(macroBody("customUnInstall"), env);
+    expect(untouched(outside)).toBe(true);
+    expect(existsSync(roaming)).toBe(false);
+  });
+
+  it("a link that cannot be removed stops the recursive delete, is named, and the sweeper never gets the root", () => {
+    const { base, root, instdir, env } = buildInstall();
+    const outside = outsideIn(base);
+    const link = join(root, "models", "ollama");
+    symlinkSync(outside, link, "dir");
+    env.locked = [link];
+    env.vars["FridayUnMode"] = "delete";
+    runNsis(macroBody("customUnInstall"), env);
+    rmSync(instdir, { recursive: true, force: true });
+    sweepLater(env);
+    expect(untouched(outside)).toBe(true);
+    expect(readFileSync(join(root, "database", "user-content"), "utf8")).toBe("database");
+    expect(env.vars["FridayUnLinkSafe"]).toBe("0");
+    expect(env.sweepEnv?.["FRIDAY_SWEEP_ROOT"]).toBe("");
+    const box = env.boxes?.find((b) => b.includes("Kept in it:")) ?? "";
+    expect(box).toContain("a junction or link FRIDAY could not remove");
+    expect(env.reg["Software\\FRIDAY\\WorkspacePath"]).toBe(root);
+  });
+
+  it("runs before every RMDir /r of the root, a named folder, FRIDAY Test's profile and an app-data folder", () => {
+    const body = macroBody("customUnInstall");
+    for (const target of ['RMDir /r "$FridayUnRoot"', 'RMDir /r /REBOOTOK "$FridayUnRoot"']) {
+      const at = body.indexOf(target);
+      expect(at, target).toBeGreaterThan(-1);
+      expect(body.lastIndexOf("Call un.FridayUnlinkNested", at), target).toBeGreaterThan(
+        body.lastIndexOf("SetOutPath", at),
+      );
+      expect(body.slice(body.lastIndexOf("${If}", at), at), target).toContain(
+        '$FridayUnLinkSafe == "1"',
+      );
+    }
+    const profile = body.indexOf('RMDir /r "$FridayUnRoot\\profiles\\test"');
+    expect(body.lastIndexOf("Call un.FridayUnlinkNested", profile)).toBeGreaterThan(
+      body.lastIndexOf('"${PRODUCT_NAME}" == "FRIDAY Test"', profile),
+    );
+    for (const fn of ["un.FridayEraseOne", "un.FridayRemoveOwnFolder"]) {
+      const text = functionBody(fn);
+      expect(text.indexOf("Call un.FridayUnlinkNested"), fn).toBeGreaterThan(-1);
+      expect(text.indexOf("Call un.FridayUnlinkNested"), fn).toBeLessThan(
+        text.indexOf('RMDir /r "$FridayUnRoot\\$FridayUnPath"'),
+      );
+    }
+    expect(functionBody("un.FridayMaySweep")).toContain("Call un.FridayUnlinkNested");
+    // The program folder too, before its runtime and electron-builder's own RMDir /r $INSTDIR.
+    const app = body.indexOf('StrCpy $FridayUnPath "$INSTDIR"');
+    expect(app).toBeGreaterThan(-1);
+    expect(app).toBeLessThan(body.indexOf('RMDir /r "$INSTDIR\\runtime"'));
+    expect(macroBody("customRemoveFiles")).toMatch(
+      /\$\{If\} \$FridayUnAppSafe != "0"\r?\n\s*RMDir \/r \$INSTDIR/,
+    );
+  });
+});
+
+describe("Delete all that removes the whole folder treats what a program still held as in use", () => {
+  it("the complete removal of a checkout names held files as in use, clears the app data, and lets the sweeper forget the pointer", () => {
+    const { base, root, env } = buildInstall();
+    makeCheckout(root);
+    mkdirSync(join(root, "src"), { recursive: true });
+    writeFileSync(join(root, "src", "held.ts"), "export {}");
+    writeFileSync(join(root, "memory", "busy.db"), "held");
+    env.locked = [join(root, "src", "held.ts"), join(root, "memory", "busy.db")];
+    const roaming = join(base, "appdata", "FRIDAY");
+    mkdirSync(roaming, { recursive: true });
+    writeFileSync(join(roaming, "settings.json"), "{}");
+    env.vars["FridayUnMode"] = "delete";
+    env.vars["FridayUnWipeSource"] = "1";
+    runNsis(macroBody("customUnInstall"), env);
+    expect(env.vars["FridayUnWhole"]).toBe("1");
+    const box = env.boxes?.find((b) => b.includes("Kept in it:")) ?? "";
+    expect(box).toContain("src (still in use)");
+    expect(box).toContain("memory (still in use)");
+    expect(box).not.toContain("yours, not FRIDAY's");
+    expect(box).toContain("FRIDAY keeps trying for a few minutes");
+    expect(existsSync(roaming)).toBe(false);
+    expect(env.sweepEnv?.["FRIDAY_SWEEP_ROOT"]).toBe(root);
+    expect(env.sweepEnv?.["FRIDAY_SWEEP_FORGET"]).toBe("1");
+  });
+});
+
+describe("keep-my-code Delete all stops FRIDAY's helpers in the checkout first and reads the cleaner's answer", () => {
+  const checkout = () => {
+    const made = buildInstall();
+    makeCheckout(made.root);
+    const scripts = join(made.instdir, "resources", "installer", "build");
+    mkdirSync(scripts, { recursive: true });
+    writeFileSync(join(scripts, "close-friday.ps1"), "param()");
+    made.env.vars["FridayUnMode"] = "delete";
+    made.env.ran = [];
+    return made;
+  };
+
+  it("runs close-friday -HelperRoot on the checkout before the data cleaner, never -ReleaseRoot", () => {
+    const { root, env } = checkout();
+    runNsis(macroBody("customUnInstall"), env);
+    expect(env.ran).toHaveLength(2);
+    expect(env.ran![0]).toContain("close-friday.ps1");
+    expect(env.ran![0]).toContain(`-HelperRoot "${root}"`);
+    expect(env.ran![0]).not.toContain("-ReleaseRoot");
+    expect(env.ran![1]).toContain("remove-source-root-data.ps1");
+    expect(env.ran![1]).toContain(`-Root "${root}"`);
+  });
+
+  it("a cleaner that reports what it could not remove keeps the pointer and says why in the checkout's own words", () => {
+    const { root, env } = checkout();
+    env.vars["__exitCode"] = "1";
+    runNsis(macroBody("customUnInstall"), env);
+    expect(env.reg["Software\\FRIDAY\\WorkspacePath"]).toBe(root);
+    const box = env.boxes?.find((b) => b.includes("Kept in it:")) ?? "";
+    expect(box).toContain("the clean-up helper stopped with code 1");
+    expect(box).toContain("could not remove all of its own data from your source checkout");
+    expect(box).not.toContain("FRIDAY Test is installed in this folder");
+    expect(existsSync(join(root, "scripts", "build-windows.cmd"))).toBe(true);
+  });
+});
+
+describe("what a program still holds is retried at the next sign-in, not at a restart a per-user uninstall cannot use", () => {
+  const cleanupOf = (env: Env) => join(env.vars["LOCALAPPDATA"]!, "FRIDAY-cleanup");
+  const runOnce = "Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce\\FRIDAY-cleanup";
+  const targets = (env: Env) =>
+    readFileSync(join(cleanupOf(env), "targets.txt"))
+      .toString("utf16le")
+      .replace(/^\ufeff/, "")
+      .split("\r\n")
+      .filter(Boolean);
+
+  it("a whole delete writes its folders to a UTF-16 file beside a fixed script, and registers only the script", () => {
+    const { root, instdir, env } = buildInstall();
+    writeFileSync(join(root, "memory", "busy.db"), "held");
+    env.locked = [join(root, "memory", "busy.db")];
+    env.vars["FridayUnMode"] = "delete";
+    runNsis(macroBody("customUnInstall"), env);
+    expect(targets(env)).toEqual([`tree|${instdir}`, `tree|${root}`, "forget"]);
+    const command = env.reg[runOnce] ?? "";
+    expect(command).toContain("WindowsPowerShell");
+    expect(command).toContain(
+      "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File",
+    );
+    expect(command).toContain(`-File "${cleanupOf(env)}\\finish.ps1"`);
+    // The folders are never on the command line, and the entry stays short enough for RunOnce.
+    expect(command).not.toContain(root);
+    expect(
+      command
+        .replace(env.vars["SYSDIR"]!, "C:\\Windows\\system32")
+        .replace(cleanupOf(env), "C:\\Users\\someone\\AppData\\Local\\FRIDAY-cleanup").length,
+    ).toBeLessThan(260);
+  });
+
+  it("the script stands down for a new installation, cuts links before it deletes, and removes itself", () => {
+    const { env } = buildInstall();
+    runNsis(macroBody("customUnInstall"), env);
+    const script = readFileSync(join(cleanupOf(env), "finish.ps1"), "latin1");
+    expect([...script].every((c) => c.charCodeAt(0) < 128)).toBe(true);
+    expect(script).toContain("$key = 'HKCU:\\Software\\FRIDAY'");
+    const standDown = script.indexOf("-Name InstallPath");
+    expect(standDown).toBeGreaterThan(-1);
+    expect(standDown).toBeLessThan(script.indexOf("[IO.Directory]::Delete("));
+    expect(script.indexOf("Remove-FridayLinks $p")).toBeLessThan(
+      script.indexOf("[IO.Directory]::Delete('\\\\?\\' + $p, $true)"),
+    );
+    expect(script).toContain("[IO.FileAttributes]::ReparsePoint");
+    expect(script).toContain("try { $i.Delete() } catch { }");
+    expect(script).toContain("[IO.Directory]::Delete('\\\\?\\' + $p, $false)");
+    expect(script).toContain("if (-not $left -and ($lines -contains 'forget'))");
+    expect(script.trimEnd().endsWith("Remove-Item -LiteralPath $here -Recurse -Force")).toBe(true);
+    // A keep uninstall names only the program folder, and nothing it would forget.
+    expect(targets(env)).toEqual([`tree|${env.vars["INSTDIR"]}`]);
+  });
+
+  it("an update's old uninstaller registers nothing", () => {
+    const { env } = buildInstall();
+    env.vars["__updated"] = "1";
+    runNsis(macroBody("customUnInstall"), env);
+    expect(env.reg[runOnce]).toBeUndefined();
+    expect(existsSync(cleanupOf(env))).toBe(false);
+  });
+
+  it("the sweeper cuts links before its first delete and takes the entry back once nothing is left or Setup ran again", () => {
+    const sweep = nsh.split(/\r?\n/).find((l) => l.includes("FRIDAY_SWEEP_ROOT) |")) ?? "";
+    expect(sweep).toContain("function Remove-FridayLinks($$q)");
+    expect(sweep).toContain(
+      "[IO.FileAttributes]::ReparsePoint) { try { $$i.Delete() } catch { }; if ([IO.Directory]::Exists($$i.FullName) -or [IO.File]::Exists($$i.FullName)) { $$script:held = $$true } }",
+    );
+    // Every pass cuts the links first (a link can appear between passes), and Windows PowerShell 5.1's Remove-Item
+    // -Recurse walks into a junction: it runs only when no link stayed, while .NET's Directory.Delete never follows one.
+    const pass = sweep.indexOf(
+      "$$script:held = $$false; Remove-FridayLinks $$p; try { [IO.Directory]::Delete(",
+    );
+    expect(pass).toBeGreaterThan(-1);
+    expect(sweep).not.toContain("if ($$n -eq 0) { Remove-FridayLinks $$p }");
+    expect(sweep.slice(pass)).toMatch(
+      /^[^}]*\} catch \{ \}; if \(-not \$\$held\) \{ Remove-Item -LiteralPath \$\$p -Recurse -Force -ErrorAction SilentlyContinue \}/,
+    );
+    expect(sweep.split("Remove-Item -LiteralPath $$p -Recurse").length).toBe(2);
+    expect(sweep).toContain(
+      "if (-not $$left -or ($$k -and $$k.InstallPath)) { Remove-ItemProperty -LiteralPath $\\'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce$\\' -Name $\\'${PRODUCT_NAME}-cleanup$\\'",
+    );
+    expect(sweep).toContain("FRIDAY tries again at your next sign-in.");
+    expect(sweep).not.toContain("next restart");
+    // The cleanup is written before the sweeper starts, so a restart during the sweep still finishes the job.
+    const body = macroBody("customUnInstall");
+    expect(body.indexOf("Call un.FridayWriteCleanup")).toBeGreaterThan(-1);
+    expect(body.indexOf("Call un.FridayWriteCleanup")).toBeLessThan(
+      body.indexOf("nsExec::Exec 'cmd.exe /c start"),
+    );
+  });
+
+  it("no restart is offered after a /REBOOTOK delete, and no message promises one", () => {
+    const lines = nsh.split(/\r?\n/).map((l) => l.trim());
+    lines.forEach((line, at) => {
+      if (/^RMDir \/r \/REBOOTOK/.test(line))
+        expect(lines[at + 1], line).toBe("SetRebootFlag false");
+    });
+    for (const box of lines.filter((l) => l.startsWith("MessageBox")))
+      expect(box, box).not.toMatch(/(at|after) the next restart/);
+  });
+});
+
+describe("a FRIDAY folder pointer inside the program folder: reinstall over it works and the old uninstaller keeps the root", () => {
+  // The owner's PC: the CMD build root holds the program in App, and an earlier app wrote App\resources as the pointer.
+  const ROOT = "D:\\FRIDAY-AI-ASSISTANT";
+  const BAD = `${ROOT}\\App\\resources`;
+  const installed = (over: Partial<Disk> = {}, pointer = BAD): Disk => {
+    const disk = newDisk({ cmdline: '"S.exe" /S', ...over });
+    settle(disk, ROOT, [
+      "App\\FRIDAY.exe",
+      "App\\Uninstall FRIDAY.exe",
+      "App\\resources\\app.asar",
+      "App\\resources\\installer\\build\\close-friday.ps1",
+      "database\\friday.db",
+      "memory\\notes.json",
+      "models\\m.gguf",
+    ]);
+    disk.reg["Software\\FRIDAY\\WorkspacePath"] = pointer;
+    disk.reg["Software\\FRIDAY\\AdoptedRoot"] = ROOT;
+    disk.reg["Software\\FRIDAY\\AdoptedPreexisting"] = ",";
+    disk.reg[`${INSTALL_KEY}\\InstallLocation`] = `${ROOT}\\App`;
+    disk.reg[`${UNINSTALL_KEY}\\UninstallString`] =
+      `"${ROOT}\\App\\Uninstall FRIDAY.exe" /currentuser`;
+    return disk;
+  };
+  const setup = (disk: Disk): boolean => {
+    startSetup(disk);
+    return runInstallerMacro(disk, "customInit");
+  };
+
+  it("a Setup started outside the build root takes the folder that holds the program, never App\\resources\\App", () => {
+    for (const silent of [true, false]) {
+      const disk = installed({ silent });
+      expect(setup(disk), String(silent)).toBe(false);
+      expect(disk.vars["FridayRoot"], String(silent)).toBe(ROOT);
+      expect(disk.vars["INSTDIR"], String(silent)).toBe(`${ROOT}\\App`);
+      expect(disk.written[NOTE_FILE] ?? "", String(silent)).toContain(
+        `root-repaired: ${BAD} lies inside a FRIDAY program folder; the FRIDAY folder is ${ROOT}`,
+      );
+      // Choosing the folder changes nothing on the PC: the pointer is put right only once FRIDAY is closed.
+      expect(disk.reg["Software\\FRIDAY\\WorkspacePath"], String(silent)).toBe(BAD);
+    }
+  });
+
+  it("an earlier nesting (App\\resources\\App\\resources) is undone too: the topmost program folder decides", () => {
+    const nested = `${ROOT}\\App\\resources\\App\\resources`;
+    const disk = installed({}, nested);
+    settle(disk, `${ROOT}\\App\\resources\\App`, ["FRIDAY.exe", "resources\\app.asar"]);
+    expect(setup(disk)).toBe(false);
+    expect(disk.vars["FridayRoot"]).toBe(ROOT);
+    expect(disk.vars["INSTDIR"]).toBe(`${ROOT}\\App`);
+  });
+
+  it("a half-removed program folder still counts by its registered place, and a typed folder inside it is repaired", () => {
+    const disk = installed({ silent: false, answers: ["IDYES", "IDYES", "IDYES"] });
+    // An interrupted uninstall took FRIDAY.exe and app.asar; the registered InstallLocation still names the folder.
+    for (const gone of [`${ROOT}\\App\\FRIDAY.exe`, `${ROOT}\\App\\resources\\app.asar`])
+      disk.tree.delete(gone);
+    expect(setup(disk)).toBe(false);
+    expect(disk.vars["FridayRoot"]).toBe(ROOT);
+    disk.pageText = `${ROOT}\\App\\resources\\installer`;
+    expect(runFunction(disk, "FridayRootPageLeave")).toBe(false);
+    expect(disk.vars["FridayRoot"]).toBe(ROOT);
+    expect(disk.vars["INSTDIR"]).toBe(`${ROOT}\\App`);
+  });
+
+  it("the folder page shows the repaired folder when it reads the pointer itself", () => {
+    const disk = installed({ silent: false });
+    disk.vars["FridayLegacyLoc"] = `${ROOT}\\App`;
+    disk.vars["FridayRoot"] = "";
+    runNsh(disk, nshFunction("FridayRootPageCreate").split("nsDialogs::Create")[0]!);
+    expect(disk.vars["FridayRoot"]).toBe(ROOT);
+  });
+
+  it("a Setup started from the build root keeps it, and the pointer is put right before the old uninstaller runs", () => {
+    for (const fromBuild of [true, false]) {
+      const disk = installed();
+      if (fromBuild) {
+        disk.vars["EXEDIR"] = `${ROOT}\\installer\\installers\\1.3.5.7`;
+        settle(disk, ROOT, ["scripts\\build-windows.cmd"]);
+      }
+      expect(setup(disk), String(fromBuild)).toBe(false);
+      expect(disk.vars["INSTDIR"], String(fromBuild)).toBe(`${ROOT}\\App`);
+      // customCheckAppRunning, once FRIDAY is closed: the installed (older) uninstaller then reads the real root.
+      runNsh(disk, "Call FridayPointerHeal");
+      expect(disk.reg["Software\\FRIDAY\\WorkspacePath"], String(fromBuild)).toBe(ROOT);
+      expect(disk.written[NOTE_FILE] ?? "", String(fromBuild)).toContain(
+        `pointer-repaired: WorkspacePath named the program's own files (${BAD}); it is now ${ROOT}`,
+      );
+      // Nothing is moved or deleted: only the registry value changed.
+      expect(exists(disk, `${BAD}\\app.asar`), String(fromBuild)).toBe(true);
+    }
+  });
+
+  it("the pointer heal touches only program files, never a real data folder an older build left inside App", () => {
+    const heal = (pointer: string, prepare?: (disk: Disk) => void, product = "FRIDAY"): string => {
+      const disk = installed({}, pointer);
+      disk.vars["PRODUCT_NAME"] = product;
+      disk.vars["FridayLegacyLoc"] = `${ROOT}\\App`;
+      disk.vars["INSTDIR"] = `${ROOT}\\App`;
+      prepare?.(disk);
+      runNsh(disk, "Call FridayPointerHeal");
+      return disk.reg["Software\\FRIDAY\\WorkspacePath"] ?? "";
+    };
+    // The resources folder, anything inside it, a trailing backslash, another spelling of the case: program files.
+    expect(heal(BAD)).toBe(ROOT);
+    expect(heal(`${BAD}\\`)).toBe(ROOT);
+    expect(heal(`${BAD}\\installer`)).toBe(ROOT);
+    expect(heal(`${ROOT}\\APP\\Resources`)).toBe(ROOT);
+    // A folder inside App that holds app.asar is program files; the program folder with no data folders in it too.
+    expect(heal(`${ROOT}\\App\\copy`, (d) => settle(d, `${ROOT}\\App\\copy`, ["app.asar"]))).toBe(
+      ROOT,
+    );
+    expect(heal(`${ROOT}\\App`)).toBe(ROOT);
+    // An older build's real data inside App keeps the uninstaller's own way (its data is moved out): unchanged.
+    expect(heal(`${ROOT}\\App`, (d) => settle(d, `${ROOT}\\App`, ["database\\friday.db"]))).toBe(
+      `${ROOT}\\App`,
+    );
+    expect(
+      heal(`${ROOT}\\App\\data`, (d) => settle(d, `${ROOT}\\App\\data`, ["memory\\a.json"])),
+    ).toBe(`${ROOT}\\App\\data`);
+    // A neighbour whose name only starts like the resources folder, the right root, and another folder: unchanged.
+    expect(heal(`${ROOT}\\App\\resources-old`)).toBe(`${ROOT}\\App\\resources-old`);
+    expect(heal(ROOT)).toBe(ROOT);
+    expect(heal("E:\\Elsewhere")).toBe("E:\\Elsewhere");
+    expect(heal("")).toBe("");
+    // FRIDAY Test leaves the pointer an installed FRIDAY reads to FRIDAY's own Setup.
+    expect(heal(BAD, undefined, "FRIDAY Test")).toBe(BAD);
+  });
+
+  it("runs once FRIDAY is closed, before the ownership mark and the safety copy, and whether or not Setup owns the folder", () => {
+    const check = nshMacro("customCheckAppRunning").body;
+    const heal = check.indexOf("Call FridayPointerHeal");
+    expect(heal).toBeGreaterThan(check.indexOf("Quit"));
+    expect(heal).toBeLessThan(check.indexOf("!insertmacro FridayProvisionalMark"));
+    expect(heal).toBeLessThan(check.indexOf("Call FridayAppAside"));
+    // Setup's pass only (the function exists only there): NSIS marks uninstaller code with __UNINSTALL__.
+    expect(check.slice(check.lastIndexOf("!ifdef __UNINSTALL__", heal), heal)).toContain("!else");
+    expect(nshFunction("FridayPointerHeal")).not.toContain("FridayRootOwned");
+    const define = nsh.indexOf("Function FridayPointerHeal");
+    expect(define).toBeGreaterThan(nsh.indexOf("!ifndef BUILD_UNINSTALLER"));
+    expect(define).toBeLessThan(nsh.indexOf("!ifdef BUILD_UNINSTALLER"));
+  });
+});
+
+describe("Setup never accepts a FRIDAY folder inside a FRIDAY program folder, whatever its name", () => {
+  const UNPACKED = "D:\\Builds\\win-unpacked";
+  const check = (root: string): { msg: string; why: string } => {
+    const disk = newDisk();
+    settle(disk, UNPACKED, ["FRIDAY.exe", "resources\\app.asar"]);
+    settle(disk, "D:\\Builds\\data");
+    disk.vars["FridayRoot"] = root;
+    disk.vars["FridayIsUpdate"] = "0";
+    runNsh(disk, "Call FridayValidateRoot");
+    return { msg: disk.vars["FridayRootMsg"] ?? "", why: disk.vars["FridayRootWhy"] ?? "" };
+  };
+
+  it("refuses the program folder itself and every folder below it, by the program folder's name", () => {
+    for (const root of [UNPACKED, `${UNPACKED}\\data`, `${UNPACKED}\\resources\\deep\\er`]) {
+      const { msg, why } = check(root);
+      expect(msg, root).toContain("This folder is inside FRIDAY's program folder:");
+      expect(msg, root).toContain(UNPACKED);
+      expect(why, root).toBe(`inside a FRIDAY program folder (${UNPACKED})`);
+    }
+  });
+
+  it("accepts the folder beside or above it", () => {
+    for (const root of ["D:\\Builds", "D:\\Builds\\data", "D:\\FRIDAY"])
+      expect(check(root).msg, root).toBe("");
+  });
+
+  it("a silent Setup told to use such a folder stops with exit code 2 and writes nothing", () => {
+    const disk = newDisk({ cmdline: `"S.exe" /S /D=${UNPACKED}\\data` });
+    settle(disk, UNPACKED, ["FRIDAY.exe", "resources\\app.asar"]);
+    startSetup(disk);
+    expect(runInstallerMacro(disk, "customInit")).toBe(true);
+    expect(disk.exit).toBe(2);
+    expect(disk.boxes[0]?.text ?? "").toContain("This folder is inside FRIDAY's program folder:");
+    expect(disk.written[NOTE_FILE] ?? "").toContain("inside a FRIDAY program folder");
+    expect(disk.reg["Software\\FRIDAY\\WorkspacePath"]).toBeUndefined();
   });
 });

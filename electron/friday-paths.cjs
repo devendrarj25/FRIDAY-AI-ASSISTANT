@@ -795,6 +795,69 @@ function ownRoot({ execPath = process.execPath, platform = process.platform, exi
   return marks.some((name) => has(win.join(parent, name))) ? parent : "";
 }
 
+/**
+ * The FRIDAY folder a saved pointer (HKCU WorkspacePath, the settings workspaceRoot) really means when it names program
+ * files. An older FRIDAY could record <root>\App\resources, its own packaged resources folder, as the FRIDAY folder.
+ *   null              no program files: the pointer is used as it is;
+ *   { root: <root> }  a real program folder <root>\App (TestApp; FRIDAY.exe or resources\app.asar in it) with no data
+ *                     of its own, or its packaged resources (app.asar) or a folder inside them: the FRIDAY folder is the
+ *                     one that holds App;
+ *   { root: "" }      packaged resources outside a program folder (a portable run's temp files): no FRIDAY folder.
+ * Any other folder inside App (a root an older layout left there), and a program folder that holds data, stay null, so
+ * that data is never left behind: the uninstaller's keep guard moves it out (installer.nsh un.FridayRepairPointer keeps
+ * the same rule and the same data folders).
+ * Nothing is moved. scripts/friday-root.cjs programPointerRoot keeps the same rule (core/__tests__ pins the match).
+ * `exists(path)` and `platform` are injectable so the check runs on any machine.
+ */
+/** FRIDAY's data folders that keep a program folder a data folder (installer.nsh un.FridayRepairPointer's list). */
+const POINTER_DATA_MARKS = [
+  "root.json",
+  "database",
+  "memory",
+  "conversations",
+  "brain-data",
+  "models",
+  "config",
+  "security",
+  "voices",
+];
+
+function programPointerRoot(value, { platform = process.platform, exists } = {}) {
+  if (!value) return null;
+  const p = platform === "win32" ? path.win32 : path;
+  const has = (dir, name) => {
+    try {
+      return Boolean((exists || ((target) => fs.existsSync(target)))(p.join(dir, name)));
+    } catch {
+      return false;
+    }
+  };
+  const marks = POINTER_DATA_MARKS;
+  const start = p.resolve(String(value));
+  let current = start;
+  let packaged = false;
+  for (let depth = 0; depth < 64; depth += 1) {
+    const name = p.basename(current);
+    if (
+      /^(?:App|TestApp)$/i.test(name) &&
+      (has(current, "FRIDAY.exe") || has(current, p.join("resources", "app.asar")))
+    ) {
+      // Not reached through the packaged resources: only the program folder itself, and only without data, is program
+      // files; a folder inside it is an older layout's data folder, whatever it holds.
+      if (!packaged && (current !== start || marks.some((mark) => has(start, mark)))) return null;
+      const parent = p.dirname(current);
+      // A program folder straight on a drive (D:\App) has no FRIDAY folder above it that may be named.
+      const tooShort = parent.replace(/[\\/]+$/, "").length < (/^[a-z]:/i.test(parent) ? 4 : 2);
+      return { root: tooShort || parent === current ? "" : parent };
+    }
+    if (/^resources$/i.test(name) && has(current, "app.asar")) packaged = true;
+    const up = p.dirname(current);
+    if (up === current) break;
+    current = up;
+  }
+  return packaged ? { root: "" } : null;
+}
+
 /** True when two Windows folder spellings name the same folder (case and a trailing backslash aside). */
 function sameFolder(a, b) {
   const norm = (value) =>
@@ -1060,6 +1123,7 @@ module.exports = {
   programDir,
   isProgramPath,
   ownRoot,
+  programPointerRoot,
   sameFolder,
   migrateLegacy,
   restoreCheckoutCollisions,

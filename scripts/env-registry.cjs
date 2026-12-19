@@ -44,7 +44,9 @@ const resolveDatabaseFile = () =>
 /** Registry lives with FRIDAY's data so an app update never discards it. */
 const resolveRegistryFile = () => path.join(resolveDataRoot(), "environment-registry.json");
 
-const logDir = path.join(root, "debug", "diagnostics");
+// Repair logs: beside the scripts in a checkout; inside the installed app in the FRIDAY folder's debug folder, never in
+// the program's own resources folder (program files that every update replaces).
+const resolveLogDir = () => path.join(packagedApp() ? pickedRoot() : root, "debug", "diagnostics");
 
 const spawnOfficial = spawnCaptured;
 
@@ -840,6 +842,7 @@ function repairAll(options = {}) {
 
 function writeLog(name, payload) {
   try {
+    const logDir = resolveLogDir();
     fs.mkdirSync(logDir, { recursive: true });
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
     fs.writeFileSync(
@@ -853,6 +856,7 @@ function writeLog(name, payload) {
 
 module.exports = {
   packagedApp,
+  resolveLogDir,
   /** The probes that differ between a checkout and the installed app. */
   installedProbes: {
     probeNode,

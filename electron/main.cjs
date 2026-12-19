@@ -1835,12 +1835,31 @@ async function resolveWorkspaceRoot() {
   // Setup is the authoritative workspace selector. This must be checked before
   // the cached renderer setting so reinstall/repair can intentionally select a
   // different existing FRIDAY folder without deleting any user data.
-  const fromRegistry = settled(await readRegistryWorkspace());
+  // A pointer that names the program's own files (<root>\App\resources, which an older FRIDAY recorded, or the program
+  // folder itself when it holds no data) means the folder that holds App: that folder is used and the pointer is
+  // rewritten to name it. Only the pointer changes; nothing is moved or deleted. A portable run's program files under
+  // %TEMP% name no FRIDAY folder. Any other folder inside App is left to the uninstaller's own guard.
+  const healed = (value, where) => {
+    const mapped = value ? paths.programPointerRoot(value) : null;
+    if (!mapped) return value;
+    const home = mapped.root ? usable(mapped.root) : null;
+    if (!home) {
+      log(`ignoring a recorded FRIDAY folder that names program files: ${value} (${where})`);
+      return null;
+    }
+    log(
+      `the recorded FRIDAY folder ${value} (${where}) is inside the program folder; FRIDAY's folder is ${home} and the pointer now names it (nothing was moved)`,
+    );
+    if (where === "registry") writeRegistryWorkspace(home);
+    else writeSettings({ ...readSettings(), workspaceRoot: home });
+    return home;
+  };
+  const fromRegistry = healed(settled(await readRegistryWorkspace()), "registry");
   if (fromRegistry) {
     writeSettings({ ...readSettings(), workspaceRoot: fromRegistry });
     return publish(fromRegistry);
   }
-  const stored = settled(readSettings().workspaceRoot);
+  const stored = healed(settled(readSettings().workspaceRoot), "settings");
   if (stored) return publish(stored);
   // The portable EXE has its own FRIDAY folder beside its settings, so it never has to ask.
   if (PORTABLE_RUN && portableMode.root) {

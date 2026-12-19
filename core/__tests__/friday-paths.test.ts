@@ -661,3 +661,56 @@ describe("the app's own root beats a different recorded pointer", () => {
     expect(`${repair}${resolver}`).not.toMatch(/rmSync|unlink|rmdir/);
   });
 });
+
+describe("a saved pointer that names the program's own files", () => {
+  it("is read as the folder that holds App, rewritten to it at start, and nothing is moved", () => {
+    const main = nodeFs.readFileSync(resolve(root, "electron/main.cjs"), "utf8");
+    const resolver = main.slice(
+      main.indexOf("async function resolveWorkspaceRoot"),
+      main.indexOf("function getWorkspaceRoot"),
+    );
+    const healer = resolver.slice(resolver.indexOf("const healed = (value, where) => {"));
+    expect(healer).toContain("paths.programPointerRoot(value)");
+    // The registry pointer and the settings pointer both pass through it, after the sandbox and existence checks.
+    expect(resolver).toContain('healed(settled(await readRegistryWorkspace()), "registry")');
+    expect(resolver).toContain('healed(settled(readSettings().workspaceRoot), "settings")');
+    // The folder that holds App is used and the pointer that named program files is rewritten to it.
+    expect(healer).toMatch(/if \(where === "registry"\) writeRegistryWorkspace\(home\);/);
+    expect(healer).toMatch(
+      /else writeSettings\(\{ \.\.\.readSettings\(\), workspaceRoot: home \}\);/,
+    );
+    // Program files of a portable run name no folder: FRIDAY asks instead of using them.
+    expect(healer).toMatch(/if \(!home\) \{[\s\S]*?return null;/);
+    expect(healer.slice(0, healer.indexOf("const fromRegistry"))).not.toMatch(
+      /rmSync|unlink|rmdir|renameSync/,
+    );
+  });
+
+  it("maps <root>\\App\\resources and the program folder to <root>, and leaves data inside App alone", () => {
+    const disk = new Set(
+      [
+        "D:\\FRIDAY-AI-ASSISTANT\\App\\FRIDAY.exe",
+        "D:\\FRIDAY-AI-ASSISTANT\\App\\resources\\app.asar",
+        "D:\\Old\\App\\FRIDAY.exe",
+        "D:\\Old\\App\\data\\database\\friday.sqlite3",
+        "C:\\Users\\me\\AppData\\Local\\Temp\\2abc\\resources\\app.asar",
+      ].map((file) => file.toLowerCase()),
+    );
+    const read = (value: string) =>
+      paths.programPointerRoot(value, {
+        platform: "win32",
+        exists: (p: string) => disk.has(p.toLowerCase()),
+      });
+    expect(read("D:\\FRIDAY-AI-ASSISTANT\\App\\resources")).toEqual({
+      root: "D:\\FRIDAY-AI-ASSISTANT",
+    });
+    expect(read("D:\\FRIDAY-AI-ASSISTANT\\App\\resources\\scripts")).toEqual({
+      root: "D:\\FRIDAY-AI-ASSISTANT",
+    });
+    expect(read("D:\\FRIDAY-AI-ASSISTANT\\App")).toEqual({ root: "D:\\FRIDAY-AI-ASSISTANT" });
+    expect(read("D:\\FRIDAY-AI-ASSISTANT")).toBeNull();
+    expect(read("D:\\Old\\App\\data")).toBeNull();
+    expect(read("C:\\Users\\me\\AppData\\Local\\Temp\\2abc\\resources")).toEqual({ root: "" });
+    expect(read("")).toBeNull();
+  });
+});

@@ -14,6 +14,9 @@ const require = createRequire(import.meta.url);
 const root = path.resolve(__dirname, "../..");
 const main = fs.readFileSync(path.join(root, "electron/main.cjs"), "utf8");
 const preload = fs.readFileSync(path.join(root, "electron/preload.cjs"), "utf8");
+const appPaths = require(path.join(root, "electron/friday-paths.cjs")) as {
+  programPointerRoot: (value: string) => { root: string } | null;
+};
 const table = require(path.join(root, "electron/ipc-budget-table.cjs")) as {
   CHANNEL_CLASS: Record<string, string>;
 };
@@ -444,6 +447,8 @@ describe("the folder is published before the registry is read", () => {
           published = value;
         },
         ownRoot: () => options.own,
+        // The real reader: a pointer to the program's own files names the folder that holds App.
+        programPointerRoot: appPaths.programPointerRoot,
         sameFolder: (a: string, b: string | null) =>
           Boolean(a && b && path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase()),
       },
@@ -515,5 +520,67 @@ describe("the folder is published before the registry is read", () => {
     const h = harness({ own: "", registry: async () => other });
     await expect(h.resolve()).resolves.toBe(path.resolve(other));
     expect(h.writes).toEqual([{ settings: path.resolve(other) }]);
+  });
+
+  /** <home>/App with FRIDAY.exe and resources/app.asar: the program folder an installed FRIDAY runs from. */
+  const installedIn = (home: string) => {
+    const resources = path.join(home, "App", "resources");
+    fs.mkdirSync(path.join(resources, "scripts"), { recursive: true });
+    fs.writeFileSync(path.join(home, "App", "FRIDAY.exe"), "");
+    fs.writeFileSync(path.join(resources, "app.asar"), "");
+    return resources;
+  };
+
+  it("a pointer that names the program's resources means the folder that holds App, and is rewritten to it", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "friday-home-"));
+    const other2 = fs.mkdtempSync(path.join(os.tmpdir(), "friday-other-"));
+    try {
+      const resources = installedIn(home);
+      // The registry named <root>\App\resources (what an older build recorded).
+      const fromRegistry = harness({ own: "", registry: async () => resources, recorded: other2 });
+      await expect(fromRegistry.resolve()).resolves.toBe(path.resolve(home));
+      expect(fromRegistry.writes).toEqual([
+        { registry: path.resolve(home) },
+        { settings: path.resolve(home) },
+      ]);
+      expect(fromRegistry.logs.join("\n")).toContain("(nothing was moved)");
+      // Only the settings pointer is there, and it names a folder inside the program's resources.
+      const fromSettings = harness({
+        own: "",
+        registry: async () => null,
+        recorded: path.join(resources, "scripts"),
+      });
+      await expect(fromSettings.resolve()).resolves.toBe(path.resolve(home));
+      expect(fromSettings.writes).toEqual([{ settings: path.resolve(home) }]);
+      // Nothing was moved or deleted.
+      expect(fs.existsSync(path.join(resources, "app.asar"))).toBe(true);
+      expect(fs.existsSync(other2)).toBe(true);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+      fs.rmSync(other2, { recursive: true, force: true });
+    }
+  });
+
+  it("a pointer to a portable run's program files names no folder, and a data folder inside App is used as it is", async () => {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), "friday-portable-"));
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "friday-home-"));
+    try {
+      const portable = path.join(temp, "resources");
+      fs.mkdirSync(portable);
+      fs.writeFileSync(path.join(portable, "app.asar"), "");
+      const h = harness({ own: "", registry: async () => portable });
+      await expect(h.resolve()).resolves.toBeNull();
+      expect(h.writes).toEqual([]);
+      expect(h.logs.join("\n")).toContain("names program files");
+      installedIn(home);
+      const legacy = path.join(home, "App", "data-root");
+      fs.mkdirSync(path.join(legacy, "memory"), { recursive: true });
+      const kept = harness({ own: "", registry: async () => legacy });
+      await expect(kept.resolve()).resolves.toBe(path.resolve(legacy));
+      expect(kept.writes).toEqual([{ settings: path.resolve(legacy) }]);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 });

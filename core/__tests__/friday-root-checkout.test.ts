@@ -656,3 +656,218 @@ describe("the installer registry key", () => {
     expect(yml).toMatch(/^appId: dev\.friday\.desk$/m);
   });
 });
+
+/**
+ * The installed app loads these scripts from <root>\App\resources\scripts. That folder is program files, never the
+ * CMD folder: an older build recorded it as WorkspacePath (the uninstaller then tried to move the program's resources
+ * out as "data"). A pointer that names program files means the folder that holds App.
+ */
+describe("a packaged FRIDAY's resources folder", () => {
+  type Pick = { root: string; source: string; note?: string; development: boolean };
+  type Mapped = { root: string } | null;
+  const api = root as unknown as {
+    workspaceRootOrDev: (o: object) => Pick;
+    isUsableHome: (project: string) => boolean;
+    isPackagedResources: (project: string) => boolean;
+    programPointerRoot: (value: string) => Mapped;
+    fromPackagedProgram: (project: string) => string | null;
+  };
+  const app = appPaths as unknown as {
+    programPointerRoot: (
+      value: string,
+      o?: { platform?: string; exists?: (p: string) => boolean },
+    ) => Mapped;
+  };
+  const keys = [
+    "FRIDAY_WORKSPACE_ROOT",
+    "FRIDAY_USE_CMD_FOLDER",
+    "APPDATA",
+    "CI",
+    "GITHUB_ACTIONS",
+  ] as const;
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  beforeEach(() => {
+    for (const k of keys) delete process.env[k];
+    process.env["APPDATA"] = folder();
+  });
+  afterEach(() => {
+    for (const k of keys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k] as string;
+    }
+  });
+  /** <home>\App with FRIDAY.exe and resources\app.asar, plus the copy of the scripts the build ships. */
+  const installed = (home: string, programName = "App") => {
+    const program = path.join(home, programName);
+    const resources = path.join(program, "resources");
+    mkdirSync(path.join(resources, "scripts"), { recursive: true });
+    mkdirSync(path.join(resources, "config"), { recursive: true });
+    writeFileSync(path.join(program, "FRIDAY.exe"), "");
+    writeFileSync(path.join(resources, "app.asar"), "");
+    writeFileSync(path.join(resources, "scripts", "build-windows.cmd"), "");
+    writeFileSync(path.join(resources, "config", "toolchain-versions.json"), "{}");
+    return { program, resources };
+  };
+
+  it("is never a usable CMD folder, while the same folder without app.asar still is", () => {
+    const { resources } = installed(folder());
+    expect(api.isPackagedResources(resources)).toBe(true);
+    expect(api.isUsableHome(resources)).toBe(false);
+    const plain = folder();
+    expect(api.isPackagedResources(plain)).toBe(false);
+    expect(api.isUsableHome(plain)).toBe(true);
+  });
+
+  it("the installed app returns its own folder and never writes a pointer, with or without record", () => {
+    const home = withData(folder());
+    const { resources } = installed(home);
+    for (const record of [true, false]) {
+      for (const pointer of [resources, withData(folder()), null]) {
+        const recorded: string[] = [];
+        const got = api.workspaceRootOrDev({
+          platform: "win32",
+          project: resources,
+          record,
+          persist: true,
+          deps: { readRegistry: () => pointer, recordRoot: (r: string) => recorded.push(r) },
+        });
+        expect(got.root).toBe(home);
+        expect(got.source).toBe("own-program");
+        expect(got.development).toBe(false);
+        expect(recorded).toEqual([]);
+      }
+    }
+  });
+
+  it("with nothing beside App, the saved FRIDAY folder is kept as it is and nothing is written", () => {
+    const { resources } = installed(folder());
+    const data = withData(folder());
+    const settingsFile = path.join(
+      process.env["APPDATA"] as string,
+      "FRIDAY",
+      "friday-settings.json",
+    );
+    mkdirSync(path.dirname(settingsFile), { recursive: true });
+    writeFileSync(settingsFile, JSON.stringify({ workspaceRoot: data }));
+    const recorded: string[] = [];
+    const got = api.workspaceRootOrDev({
+      platform: "win32",
+      project: resources,
+      record: false,
+      deps: { readRegistry: () => data, recordRoot: (r: string) => recorded.push(r) },
+    });
+    expect(got.root).toBe(data);
+    expect(got.source).toBe("registry");
+    expect(recorded).toEqual([]);
+    expect(JSON.parse(readFileSync(settingsFile, "utf8")).workspaceRoot).toBe(data);
+  });
+
+  it("reads a pointer to program files as the folder that holds App, and leaves data inside App alone", () => {
+    const home = folder();
+    const { program, resources } = installed(home);
+    expect(api.programPointerRoot(resources)).toEqual({ root: home });
+    expect(api.programPointerRoot(path.join(resources, "scripts"))).toEqual({ root: home });
+    expect(api.programPointerRoot(program)).toEqual({ root: home });
+    // Any other folder inside App is an older layout's data folder, whatever it holds (no mark at all, or only
+    // conversations): it is not reinterpreted, so the uninstaller's keep guard still moves it out.
+    mkdirSync(path.join(program, "locales"));
+    expect(api.programPointerRoot(path.join(program, "locales"))).toBeNull();
+    const chats = path.join(program, "chats-root");
+    mkdirSync(path.join(chats, "conversations"), { recursive: true });
+    expect(api.programPointerRoot(chats)).toBeNull();
+    expect(app.programPointerRoot(chats)).toBeNull();
+    // The program folder itself with one of FRIDAY's data folders in it is a data folder too.
+    const dataProgram = installed(folder()).program;
+    mkdirSync(path.join(dataProgram, "brain-data"));
+    expect(api.programPointerRoot(dataProgram)).toBeNull();
+    expect(app.programPointerRoot(dataProgram)).toBeNull();
+    // FRIDAY Test's program folder follows the same rule.
+    const testHome = folder();
+    expect(api.programPointerRoot(installed(testHome, "TestApp").resources)).toEqual({
+      root: testHome,
+    });
+    // A root an older layout left inside App holds data: it is not reinterpreted (its own guard moves it out).
+    const legacy = path.join(program, "data-root");
+    mkdirSync(path.join(legacy, "database"), { recursive: true });
+    writeFileSync(path.join(legacy, "database", "friday.sqlite3"), "");
+    expect(api.programPointerRoot(legacy)).toBeNull();
+    // A normal FRIDAY folder, and an App folder that is no program folder, are used as they are.
+    expect(api.programPointerRoot(home)).toBeNull();
+    const notProgram = path.join(folder(), "App");
+    mkdirSync(path.join(notProgram, "resources"), { recursive: true });
+    expect(api.programPointerRoot(path.join(notProgram, "resources"))).toBeNull();
+    // A portable run's resources under %TEMP% name no FRIDAY folder.
+    const portable = path.join(folder(), "resources");
+    mkdirSync(portable);
+    writeFileSync(path.join(portable, "app.asar"), "");
+    expect(api.programPointerRoot(portable)).toEqual({ root: "" });
+    expect(api.fromPackagedProgram(portable)).toBeNull();
+  });
+
+  it("the app copy and the script copy read every pointer the same way", () => {
+    const home = folder();
+    const { program, resources } = installed(home);
+    const legacy = path.join(program, "data-root");
+    mkdirSync(path.join(legacy, "memory"), { recursive: true });
+    const portable = path.join(folder(), "resources");
+    mkdirSync(portable);
+    writeFileSync(path.join(portable, "app.asar"), "");
+    for (const value of [
+      resources,
+      path.join(resources, "scripts"),
+      program,
+      legacy,
+      home,
+      portable,
+    ]) {
+      expect(app.programPointerRoot(value), value).toEqual(api.programPointerRoot(value));
+    }
+    // Windows spellings, read without touching a disk.
+    const disk = new Set([
+      "D:\\FRIDAY-AI-ASSISTANT\\App\\FRIDAY.exe",
+      "D:\\FRIDAY-AI-ASSISTANT\\App\\resources\\app.asar",
+      "D:\\App\\FRIDAY.exe",
+      "D:\\App\\resources\\app.asar",
+    ]);
+    // Windows names are case-insensitive.
+    const exists = (p: string) => [...disk].some((file) => file.toLowerCase() === p.toLowerCase());
+    const win = (value: string) => app.programPointerRoot(value, { platform: "win32", exists });
+    expect(win("D:\\FRIDAY-AI-ASSISTANT\\App\\resources")).toEqual({
+      root: "D:\\FRIDAY-AI-ASSISTANT",
+    });
+    expect(win("d:\\FRIDAY-AI-ASSISTANT\\app\\Resources\\")).toEqual({
+      root: "d:\\FRIDAY-AI-ASSISTANT",
+    });
+    expect(win("D:\\FRIDAY-AI-ASSISTANT")).toBeNull();
+    // A program folder straight on a drive has no FRIDAY folder above it that may be named.
+    expect(win("D:\\App\\resources")).toEqual({ root: "" });
+    expect(win("D:\\App")).toEqual({ root: "" });
+    // A folder inside the program folder that is not its packaged resources is left to the uninstaller's guard.
+    expect(win("D:\\FRIDAY-AI-ASSISTANT\\App\\locales")).toBeNull();
+  });
+
+  it("a CMD run in the root repairs a pointer that names its program files, and moves nothing", () => {
+    const cmd = withData(folder());
+    const { resources } = installed(cmd);
+    const settingsFile = path.join(
+      process.env["APPDATA"] as string,
+      "FRIDAY",
+      "friday-settings.json",
+    );
+    mkdirSync(path.dirname(settingsFile), { recursive: true });
+    writeFileSync(settingsFile, JSON.stringify({ workspaceRoot: resources, keep: 1 }));
+    const recorded: string[] = [];
+    const got = api.workspaceRootOrDev({
+      platform: "win32",
+      project: cmd,
+      record: false,
+      deps: { readRegistry: () => resources, recordRoot: (r: string) => recorded.push(r) },
+    });
+    expect(got.root).toBe(cmd);
+    expect(got.source).toBe("registry");
+    expect(got.note).toBeUndefined();
+    expect(recorded).toEqual([cmd]);
+    expect(JSON.parse(readFileSync(settingsFile, "utf8"))).toEqual({ workspaceRoot: cmd, keep: 1 });
+    expect(readFileSync(path.join(resources, "app.asar"), "utf8")).toBe("");
+  });
+});

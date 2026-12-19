@@ -978,6 +978,8 @@ When a program (an antivirus, the indexer, a FRIDAY process) still holds a file 
 
 A folder reached through a junction or symbolic link is never deleted as a whole. When anything stays, the closing message names it; "Nothing of FRIDAY is left" appears only after a complete removal. FRIDAY Test ignores `/DELETEDATA`. The names list is in [docs/FRIDAY_STORAGE_CONTRACT.md](docs/FRIDAY_STORAGE_CONTRACT.md).
 
+**If an older uninstall stopped with "could not move your data out of its program folder ... App\resources"** (FRIDAY 1.3.5.7 and earlier on a CMD-built install): nothing was removed, and your data is still in your FRIDAY folder. Install the new Setup over the old install first: it repairs the saved folder pointer and closes FRIDAY with its own helper. Then uninstall with the choice you want. Starting the new FRIDAY once repairs the pointer too. "Delete all FRIDAY data too" with the "keep my source code" box left unticked removes the whole CMD build folder, the folder itself included, after FRIDAY, the portable FRIDAY of this install, the kernel and the runners have been stopped. A program FRIDAY cannot stop is named, with Retry.
+
 **From a script:** `"Uninstall FRIDAY.exe" /S /DELETEDATA` is the silent erase; the switch is the confirmation. A silent uninstall that is not an update's closes a running FRIDAY first; if it cannot, it exits with code 2 before anything is removed. The uninstaller also removes the "start at sign-in" entry.
 
 **Portable:** delete the `FRIDAY-Portable-1.3.5.7.exe` file and, if you want its chats, memory, models and settings gone too, the `FRIDAY-Portable-Data` folder next to it. There is no entry in Apps & Features and nothing of an installed FRIDAY is touched.
