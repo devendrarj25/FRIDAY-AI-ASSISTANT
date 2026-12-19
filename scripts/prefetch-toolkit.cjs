@@ -1160,6 +1160,29 @@ const WINGET_ANSWERS = [
 ];
 
 /**
+ * winget's narration of a portable install: the dependency list it reads from the manifest, the archive it unpacks, the
+ * command alias it adds and its PATH notes. The closing row already says the tool landed (and FRIDAY refreshes PATH
+ * itself), so these stay for FRIDAY_VERBOSE=1. Anchored, so a real error ("Installer failed with exit code: 1603", an
+ * 0x8... HRESULT) matches none of them. They prove nothing about the install, so they never set proof.winget.
+ */
+const WINGET_CHATTER = [
+  /^This package requires the following dependencies:?$/i,
+  /^Installing dependencies:?$/i,
+  /^Extracting archive\.*$/i,
+  /^Successfully extracted archive\.?$/i,
+  /^Command line alias added:/i,
+  /^Review PATH for /i,
+  /^Path environment variable modified; restart your shell/i,
+];
+/** The group headers of winget's dependency list ("- Packages"), only while that list is being printed. */
+const WINGET_DEPENDENCY_GROUP =
+  /^-\s*(?:Packages|Windows Features|Windows Libraries|External Dependencies)$/i;
+/** One package id of winget's dependency list ("Microsoft.VCRedist.2015+.x64", with an optional "[>= 14.0]"). */
+const WINGET_DEPENDENCY_ID = /^[A-Za-z0-9][\w+-]*(?:\.[\w+-]+)+(?:\s*\[[^\]]*\])?$/;
+const WINGET_DEPENDENCY_HEADER =
+  /^(?:This package requires the following dependencies|Installing dependencies):?$/i;
+
+/**
  * The bar of a finished download waits here for its closing row: the closing row is drawn over it (one row per tool,
  * like the voice and pack steps), and any other message ends it with a newline first.
  */
@@ -1226,6 +1249,8 @@ function eventPrinter(
   let open = false;
   // A progress record is on the host's board and its closing record has not been sent.
   let announced = false;
+  // winget is printing its dependency list: its group headers and bare package ids are part of it, any other line ends it.
+  let inDeps = false;
   const seen = new Set();
   const close = () => {
     if (heldRow === close) heldRow = null;
@@ -1303,7 +1328,12 @@ function eventPrinter(
     }
     if (!event.line) return;
     const text = tidyLine(event.line);
-    if (!text || seen.has(text)) return;
+    if (!text) return;
+    // The dependency list is read before the repeat check, so a repeated line still ends (or keeps) it.
+    const dependency =
+      inDeps && (WINGET_DEPENDENCY_GROUP.test(text) || WINGET_DEPENDENCY_ID.test(text));
+    inDeps = WINGET_DEPENDENCY_HEADER.test(text) || dependency;
+    if (seen.has(text)) return;
     // The closing line says an update that could not finish once, with its cause; the live line would say it twice.
     if (/^the newer official installer did not finish/i.test(text)) return;
     seen.add(text);
@@ -1327,7 +1357,11 @@ function eventPrinter(
     if (hashLine) proof.wingetHash = true;
     if (found || hashLine || step) proof.winget = true;
     const answer = WINGET_ANSWERS.some((pattern) => pattern.test(text));
-    if (!verbose && (found || hashLine || step || answer || /\bPATH refreshed$/i.test(text)))
+    const chatter = dependency || WINGET_CHATTER.some((pattern) => pattern.test(text));
+    if (
+      !verbose &&
+      (found || hashLine || step || answer || chatter || /\bPATH refreshed$/i.test(text))
+    )
       return;
     const line = `${PREFIX} ${id.padEnd(idWidth)} ${text.slice(0, 260)}`;
     if (line !== last) {
@@ -2860,6 +2894,7 @@ module.exports = {
   diskPlan,
   eventPrinter,
   WINGET_ANSWERS,
+  WINGET_CHATTER,
   fileLedger,
   memoryLedger,
   alreadyTried,

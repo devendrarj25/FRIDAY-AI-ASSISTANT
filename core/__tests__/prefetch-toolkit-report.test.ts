@@ -358,3 +358,81 @@ describe("the toolkit stage needs no Python", () => {
     expect(source).not.toMatch(/setup-python|python-runtime|explicit-python|\.venv/);
   });
 });
+
+describe("winget's portable-install narration stays out of the board, real errors stay in", () => {
+  // The lines of the owner's setup log for uv (Python), in winget's order.
+  const chatter = [
+    "This package requires the following dependencies:",
+    "  - Packages",
+    "      Microsoft.VCRedist.2015+.x64",
+    "Extracting archive...",
+    "Successfully extracted archive",
+    'Command line alias added: "uv"',
+    "Review PATH for 'C:\\Users\\owner\\.local\\bin'. Existing entries were preserved because WinGet cannot establish their ownership. Remove them manually if they are no longer needed.",
+    "Path environment variable modified; restart your shell to use the new value.",
+  ];
+  const errors = [
+    "Installer failed with exit code: 1603",
+    "An unexpected error occurred while executing the command: 0x8a15000f : Data required by the source is missing",
+  ];
+  const printed = (feed: string[], env: Record<string, string>) => {
+    const lines: string[] = [];
+    const print: Printer = toolkit.eventPrinter(
+      (l: string) => lines.push(l),
+      "uv (Python)",
+      undefined,
+      {
+        tty: false,
+        out: { write: () => undefined },
+        now: () => 0,
+        env,
+      },
+    );
+    for (const line of feed) print({ line });
+    print.end();
+    return { lines, summary: print.summary() };
+  };
+
+  it("prints none of the eight lines, and none of them counts as proof of a winget install", () => {
+    const { lines, summary } = printed(chatter, {});
+    expect(lines).toEqual([]);
+    expect(summary.winget).toBe(false);
+  });
+
+  it("keeps every one of them with FRIDAY_VERBOSE=1, still without claiming winget", () => {
+    const { lines, summary } = printed(chatter, { FRIDAY_VERBOSE: "1" });
+    expect(lines).toHaveLength(chatter.length);
+    expect(lines.join("\n")).toContain("Microsoft.VCRedist.2015+.x64");
+    expect(lines.join("\n")).toContain("Path environment variable modified");
+    expect(summary.winget).toBe(false);
+  });
+
+  it("still prints a real installer error, after the chatter and on its own", () => {
+    for (const feed of [errors, [...chatter, ...errors]]) {
+      const text = printed(feed, {}).lines.join("\n");
+      for (const error of errors) expect(text, error).toContain(error.slice(0, 40));
+    }
+    for (const error of errors)
+      expect(
+        toolkit.WINGET_CHATTER.some((pattern: RegExp) => pattern.test(error)),
+        error,
+      ).toBe(false);
+  });
+
+  it("hides a bare dotted id line only inside winget's dependency list", () => {
+    // Outside the list a dotted line and a group header are ordinary messages and print.
+    const outside = printed(["Some.Tool.Message", "- Packages"], {}).lines.join("\n");
+    expect(outside).toContain("Some.Tool.Message");
+    expect(outside).toContain("- Packages");
+    // Any other line ends the list, so a dotted line after it prints again.
+    const after = printed(
+      [
+        "This package requires the following dependencies:",
+        "Extracting archive...",
+        "Other.Dotted.Line",
+      ],
+      {},
+    ).lines.join("\n");
+    expect(after).toContain("Other.Dotted.Line");
+  });
+});

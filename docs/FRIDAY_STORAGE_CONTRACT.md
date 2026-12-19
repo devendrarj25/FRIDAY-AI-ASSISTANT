@@ -198,6 +198,25 @@ _Status and evidence: `electron/update-safety.cjs`, unit tests._
 
 `backupState` and `backupStateAsync` return `{ ok, backup, copied, absent, keptInPlace, complete }` and write the same into `backup.json`: `copied` is what was copied (`OWNERSHIP.backedUp` folders that exist), `absent` is a backed-up folder that did not exist (nothing to lose), `keptInPlace` is owner data that exists but is not copied (models, voices, downloads, runtime ... : an update never touches it and a rollback does not restore it), and `complete` is true when every backed-up folder that exists was copied. A copy that fails is an error with nothing left behind, never a partial result. After a rollback, `previousInstaller` (the stable record's installer and SHA-256) can be started in one step (`github:run-previous-installer`) only when the file is still in `updates\installers` and its checksum matches; otherwise the answer names the path.
 
+### Update data safety, audit of 2026-12-19 (Linux tests only, UNVERIFIED on Windows)
+
+**What an update never touches.** A file the archive's own `.gitignore` names is never placed, never entered in the baseline and never moved away as "gone upstream". So a local zip or folder of another, used FRIDAY folder cannot overwrite the owner's `config\friday-settings.json`, provider keys or preferences, and a later GitHub update cannot move them out of `config`. A folder source is staged without its installs, data, weights, backups and gitignored files (`electron/importer.cjs`). A file that cannot be read is still copied, or the scan fails, so no source file is dropped silently.
+
+**SQLite files.**
+- A SQLite `-wal`, `-shm` or `-journal` file belongs to its database. It is never restored on its own, by the data check after a folder update or by Undo.
+- A missing or empty database comes back only together with the working files from its own snapshot.
+- A live working file of another moment is first moved to `backup\update-<UTC>\set-aside\` and kept, never deleted.
+- If a live working file cannot be moved, the database is not put back, and the run reports it.
+
+**Undo of a first archive update.** It sets `system\update-archive.json` (and `.bak`) aside as `.stale` and clears the recorded commit. The next update then saves every file it replaces before it writes, and does not keep the restored files as "your edits".
+
+**In-app folder jobs.** A folder update, a build, an Undo and a setup retry each run with the kernel stopped, and the kernel is started again when the last job ends. Quitting during a job asks first.
+
+**`update:app`.**
+- It reads the version of the installed app (`<root>\App\resources\config\friday-version.json`), not the version of the folder's sources.
+- It closes FRIDAY before it backs up the data, and starts it again if Setup was never reached.
+- `--portable` backs up and records in the Portable EXE's own data folder.
+
 ## 4. Uninstall
 
 **Verified on Windows (owner, 2026-12-15):** installing, uninstalling with keep data, and uninstalling with erase all data. The notes below marked unverified are the guards and edge cases around them (a refused root, adopted and linked folders, an interrupted Setup, files an antivirus holds, FRIDAY Test beside FRIDAY).
@@ -249,6 +268,55 @@ FRIDAY Test refuses a root other than the one an installed FRIDAY uses (a silent
 _Status and evidence: Linux tests only, UNVERIFIED on Windows._
 
 `DataVersion` (`DataVersionTest` for FRIDAY Test) records the newest version that wrote the data; it survives a keep-uninstall and a Delete all that keeps anything, and goes only with a complete removal; the downgrade guard uses the higher of the uninstall key's `DisplayVersion` and `DataVersion`. An owned Delete all checks what remained and keeps the pointer, the key and the app data if anything stays. A root that is, or lies inside, `App` is refused in delete mode; the delete box is shown but disabled for a refused root, and the stock `--delete-app-data` switch is guarded the same way. The sweeper never passes a path to `cmd.exe` (it uses `[IO.Directory]::Delete`). `customUnInstallCheck` (and the current-user variant) ends a silent update whose old uninstaller failed with exit code 2 and a `/SD IDOK` message. `install-python.ps1` writes the interpreter path file as UTF-8 without a BOM, so a Hindi user name survives. `installer/uninstall/index.ts` documents these rules.
+
+### Pointer repair, safe closing and link-safe deletes (2026-12-19; Linux tests and an electron-builder makensis `-WX` compile of both installer passes only, UNVERIFIED on Windows)
+
+From the owner's report: the uninstaller of a CMD-built install (`D:\FRIDAY-AI-ASSISTANT\App`) stopped with "FRIDAY could not move your data out of its program folder ... Your data is still in: D:\FRIDAY-AI-ASSISTANT\App\resources".
+
+**Cause.** `scripts/friday-root.cjs`, loaded by the installed app from `<root>\App\resources\scripts`, took the packaged resources folder for a CMD checkout. It rewrote `HKCU\Software\FRIDAY\WorkspacePath` (and `workspaceRoot` in the settings) to `<root>\App\resources`. The uninstaller trusted that pointer, read the program's own files as "data inside the program folder", and tried to move them to `%USERPROFILE%\FRIDAY`:
+- on another drive, the move stopped (the screenshot);
+- on the same drive, the program files would have been moved and the real root cut off from the pointer.
+
+**What changed.**
+
+The root rules:
+- A packaged resources folder (`app.asar` in it, or `process.resourcesPath`) is program files, never the CMD folder: `isPackagedResources` and `isUsableHome` in `scripts/friday-root.cjs`.
+- Scripts loaded by the installed app use the app's own root, the folder beside `App` that holds `root.json`, `database`, `config`, `memory` or `models` (`fromPackagedProgram`, source `own-program`). That root comes ahead of every pointer.
+- One rule reinterprets a saved pointer, with the same copy in `scripts/friday-root.cjs` and `electron/friday-paths.cjs` (`programPointerRoot`, pinned equal by a test):
+  - a pointer reached through the program's packaged resources, or the program folder itself when it holds no data (`POINTER_DATA_MARKS`: `root.json`, `database`, `memory`, `conversations`, `brain-data`, `models`, `config`, `security`, `voices`), means `<root>`;
+  - any other folder inside `App` is left to the keep guard below;
+  - a portable run's temp resources names no folder.
+
+Who repairs a bad pointer (only the pointer changes; nothing is moved):
+- the app at start (`healed()` in `resolveWorkspaceRoot`, `electron/main.cjs`);
+- a CMD run in that root;
+- the uninstaller (`un.FridayRepairPointer`, called in `customUnInit`, the page and `customUnInstall` before every root guard);
+- Setup (`FridayPointerHeal`, after FRIDAY is closed and before the old uninstaller runs). It writes a `pointer-repaired:` note, so reinstalling over an install with the old pointer works even with the older uninstaller already on the PC.
+
+Setup never takes a FRIDAY folder inside a FRIDAY program folder:
+- A remembered, typed or `/D` folder inside `<root>\App` (or `TestApp`) becomes `<root>`, with a `root-repaired:` note.
+- A folder inside any other program folder (one that holds `FRIDAY.exe` and `resources\app.asar`) is refused, in the wizard and in silent runs (exit 2).
+
+Closing:
+- Setup runs the close helper it ships, extracted to `$PLUGINSDIR`, not the older copy in the program folder. The uninstaller runs its own copy.
+- `close-friday.ps1` exit codes: 0 closed, 3 still running (each process named), anything else means the helper could not run. A helper that cannot run falls back to an inline PowerShell closer, then to a built-in closer that ends only programs whose image path is under the program folder (never a tree, never itself, never an `Uninstall *.exe`).
+- A failed close names what still runs and offers Retry. The uninstaller says "run the uninstaller again"; Setup says "run Setup again". Cancel and silent runs end with exit 2.
+- The process-directory cache is cleared on every read, so a reused process ID cannot get another program stopped.
+- An elevated FRIDAY is found through the same `Win32_Process` list as every other rule (by name, with an unreadable path) and is named once.
+- The in-app update's own `FRIDAY.exe` ancestor is ended only by exact path, and only in the forced pass.
+- `-ReleaseRoot` skips FRIDAY Test in the same root.
+- `-HelperRoot` stops only FRIDAY's own helpers (the kernel Python, a model server or runner, a FRIDAY from a build) before the source-checkout cleaner, never the owner's shells, editors or Node tools.
+
+Deletes:
+- An erase never follows a junction or symbolic link. `un.FridayUnlinkNested` walks a folder before every NSIS `RMDir /r` and removes each link as a link. A folder whose link cannot be removed is kept and named in the closing message.
+- The detached sweeper cuts links on every pass and never uses PowerShell's recursive `Remove-Item` while a link remains.
+- The delete-at-restart fallback, which a per-user uninstaller cannot use, is replaced by a next-sign-in clean-up (`HKCU RunOnce`), which stands down if FRIDAY is installed again.
+- `remove-source-root-data.ps1` checks again after removing and exits 1 with `Still present:` lines when data it should remove remains. The uninstaller then keeps the pointer and names what stayed.
+- A complete removal of a source checkout (the "keep my source code" box left unticked) counts as a whole delete, so the key, the pointer and the app data are cleaned too.
+
+The in-app "Repair and remove" (`electron/app-uninstall.cjs`):
+- The hidden helper runs a `%TEMP%` copy of the uninstaller with `_?=<App>`, from `%TEMP%` as its working directory.
+- It waits for the exit code. On a non-zero code it adds a line to `<root>\logs\setup.log` and shows that the uninstall stopped before it finished.
 
 ## 4a. Who owns each folder (`OWNERSHIP` in `electron/friday-contract.cjs`)
 

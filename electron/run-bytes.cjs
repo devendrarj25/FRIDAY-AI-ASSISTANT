@@ -40,6 +40,40 @@ const whole = (value) => {
   return Number.isFinite(n) && n > 0 ? n : 0;
 };
 
+/** The smallest file electron/net-line.cjs reads as a line sample (its `sampleMinBytes`), read once; 8 MB when unreadable. */
+let smallSampleBytes = null;
+function smallSample() {
+  if (smallSampleBytes === null) {
+    try {
+      smallSampleBytes =
+        Number(require("./net-line.cjs").tiersConfig().sampleMinBytes) || 8_000_000;
+    } catch {
+      smallSampleBytes = 8_000_000;
+    }
+  }
+  return smallSampleBytes;
+}
+
+/**
+ * The newest `MAX_SAMPLES` samples. When there are more, the oldest SMALL ones (below what the line reader counts) go
+ * first: a step of many small files (a wheel pool) never pushes the large transfers of an earlier step out of the record
+ * the line tier is read from. Order is kept.
+ */
+function keepSamples(list) {
+  if (!Array.isArray(list)) return [];
+  if (list.length <= MAX_SAMPLES) return list;
+  const small = smallSample();
+  let extra = list.length - MAX_SAMPLES;
+  const kept = list.filter((one) => {
+    if (extra > 0 && whole(one?.bytes) < small) {
+      extra -= 1;
+      return false;
+    }
+    return true;
+  });
+  return kept.slice(-MAX_SAMPLES);
+}
+
 function blank(runId, at) {
   return { runId, startedAt: at, updatedAt: at, total: 0, engines: {}, samples: [] };
 }
@@ -56,7 +90,7 @@ function readFile(root, runId, io = fs) {
       updatedAt: Number(doc.updatedAt) || at,
       total: whole(doc.total),
       engines: doc.engines && typeof doc.engines === "object" ? { ...doc.engines } : {},
-      samples: Array.isArray(doc.samples) ? doc.samples.slice(-MAX_SAMPLES) : [],
+      samples: keepSamples(doc.samples),
     };
   } catch {
     return blank(runId, at);
@@ -80,9 +114,21 @@ const batchKey = (root, runId) => `${root}\u0000${runId}`;
  * that finish a file at once do not overwrite each other's read-modify-write. The lock is a courtesy: when it cannot be taken
  * in half a second (or the folder will not hold it) `fn` runs without it, as it always did.
  */
-function withLock(root, io, fn) {
+/** How long a flush waits for another process's write (milliseconds); the last flush at exit waits longer. */
+const LOCK_WAIT_MS = 2_000;
+const EXIT_LOCK_WAIT_MS = 10_000;
+// On Windows a lock file whose delete is still pending answers EPERM or EACCES to a new create, and an antivirus scan
+// EBUSY: all three mean "someone else's write", exactly like EEXIST.
+const LOCK_BUSY_CODES = new Set(["EEXIST", "EPERM", "EACCES", "EBUSY"]);
+
+/**
+ * Runs `fn` while this process holds the counter's lock file. A lock that cannot be had in time is never bypassed: a
+ * read-add-write without it can overwrite another process's count, so this throws and the caller keeps its bytes for
+ * the next flush.
+ */
+function withLock(root, io, fn, waitMs = LOCK_WAIT_MS) {
   const lock = `${fileOf(root)}.lock`;
-  const until = Date.now() + 500;
+  const until = Date.now() + waitMs;
   let held = false;
   let cleared = false;
   for (;;) {
@@ -92,7 +138,7 @@ function withLock(root, io, fn) {
       held = true;
       break;
     } catch (error) {
-      if (error?.code !== "EEXIST") break;
+      if (!LOCK_BUSY_CODES.has(error?.code)) break;
       try {
         if (!cleared && Date.now() - io.statSync(lock).mtimeMs > 5000) {
           cleared = true;
@@ -110,6 +156,10 @@ function withLock(root, io, fn) {
       }
     }
   }
+  if (!held)
+    throw Object.assign(new Error("the run counter is being written by another process"), {
+      code: "ELOCKBUSY",
+    });
   try {
     return fn();
   } finally {
@@ -134,24 +184,29 @@ function flush(options = {}) {
     batch.engines = {};
     batch.samples = [];
     try {
-      withLock(batch.root, io, () => {
-        const doc = readFile(batch.root, batch.runId, io);
-        doc.runId = batch.runId || doc.runId;
-        for (const [engine, bytes] of Object.entries(engines)) {
-          doc.engines[engine] = whole(doc.engines[engine]) + bytes;
-          doc.total += bytes;
-        }
-        doc.samples = [...doc.samples, ...samples].slice(-MAX_SAMPLES);
-        doc.updatedAt = Date.now();
-        writeFile(batch.root, doc, io);
-      });
+      withLock(
+        batch.root,
+        io,
+        () => {
+          const doc = readFile(batch.root, batch.runId, io);
+          doc.runId = batch.runId || doc.runId;
+          for (const [engine, bytes] of Object.entries(engines)) {
+            doc.engines[engine] = whole(doc.engines[engine]) + bytes;
+            doc.total += bytes;
+          }
+          doc.samples = keepSamples([...doc.samples, ...samples]);
+          doc.updatedAt = Date.now();
+          writeFile(batch.root, doc, io);
+        },
+        options.lockWaitMs || LOCK_WAIT_MS,
+      );
       wrote = true;
     } catch {
       // The write failed (a file another program holds open, an antivirus scan): what was gathered is kept for the next flush,
       // so the closing line is not short by those bytes. The counter is a record, never a gate.
       for (const [engine, bytes] of Object.entries(engines))
         batch.engines[engine] = (batch.engines[engine] || 0) + bytes;
-      batch.samples = [...samples, ...batch.samples].slice(-MAX_SAMPLES);
+      batch.samples = keepSamples([...samples, ...batch.samples]);
     }
   }
   return wrote;
@@ -168,7 +223,7 @@ function batchOf(options) {
   }
   if (!exitHooked) {
     exitHooked = true;
-    process.once("exit", () => flush());
+    process.once("exit", () => flush({ lockWaitMs: EXIT_LOCK_WAIT_MS }));
   }
   return batch;
 }
@@ -479,4 +534,6 @@ module.exports = {
   fileOf,
   FILE,
   MAX_SAMPLES,
+  keepSamples,
+  LOCK_WAIT_MS,
 };

@@ -315,12 +315,19 @@ describe("the ticker process does not outlive its parent", () => {
 });
 
 describe("the ticker of a synchronous call leaves no line behind on a real console", () => {
-  const fakeSpawn = () => {
+  const fakeSpawn = (events: string[] = []) => {
     const calls: { cmd: string; args: string[]; killed: number }[] = [];
     const spawnChild = (cmd: string, args: string[]) => {
       const call = { cmd, args, killed: 0 };
       calls.push(call);
-      return { on: () => undefined, kill: () => void (call.killed += 1) };
+      return {
+        pid: 7310,
+        on: () => undefined,
+        kill: () => {
+          call.killed += 1;
+          events.push("kill");
+        },
+      };
     };
     return { calls, spawnChild };
   };
@@ -333,7 +340,7 @@ describe("the ticker of a synchronous call leaves no line behind on a real conso
     };
   };
 
-  it("live: the child draws one row in place, and stop kills it, waits for its last frame and erases the row once", () => {
+  it("live (POSIX): the child draws one row in place, and stop kills it, waits for its last frame and erases the row once", () => {
     const restore = quiet();
     try {
       const { calls, spawnChild } = fakeSpawn();
@@ -349,6 +356,7 @@ describe("the ticker of a synchronous call leaves no line behind on a real conso
         stream: { isTTY: true, write: (t: string) => void out.push(t) },
         sleep: (ms: number) => void waits.push(ms),
         now: () => clock,
+        platform: "linux",
       });
       // The call ran past the one second the live row waits before its first frame.
       clock += 3_000;
@@ -382,6 +390,7 @@ describe("the ticker of a synchronous call leaves no line behind on a real conso
         stream: { isTTY: true, write: (t: string) => void out.push(t) },
         sleep: (ms: number) => void waits.push(ms),
         now: () => clock,
+        platform: "linux",
       });
       clock += 999;
       ticker.stop();
@@ -399,6 +408,7 @@ describe("the ticker of a synchronous call leaves no line behind on a real conso
         stream: { isTTY: true, write: (t: string) => void out.push(t) },
         sleep: (ms: number) => void waits.push(ms),
         now: () => clock,
+        platform: "linux",
       });
       clock += 200;
       ticker2.stop();
@@ -407,6 +417,145 @@ describe("the ticker of a synchronous call leaves no line behind on a real conso
     } finally {
       restore();
     }
+  });
+
+  it("live (Windows): stop kills the ticker, waits until it is gone, and only then erases the row once", () => {
+    const restore = quiet();
+    try {
+      const events: string[] = [];
+      const { calls, spawnChild } = fakeSpawn(events);
+      const out: string[] = [];
+      const polled: number[] = [];
+      let answers = 0;
+      let clock = 50_000;
+      const ticker = withActivity.startTickerProcess({
+        label: "unpacking the packaged Python, whisper and Node, then probing them",
+        first: 4000,
+        live: true,
+        spawnChild,
+        stream: {
+          isTTY: true,
+          write: (t: string) => {
+            out.push(t);
+            events.push("erase");
+          },
+        },
+        sleep: (ms: number) => {
+          events.push(`sleep ${ms}`);
+          clock += ms;
+        },
+        now: () => clock,
+        // TerminateProcess only starts the end: the ticker still answers twice, then it is gone.
+        alive: (pid: number) => {
+          polled.push(pid);
+          answers += 1;
+          events.push(answers <= 2 ? "alive" : "gone");
+          return answers <= 2;
+        },
+        platform: "win32",
+      });
+      clock += 16_000;
+      ticker.stop();
+      ticker.stop();
+      expect(calls[0]!.killed).toBe(1);
+      expect(polled).toEqual([7310, 7310, 7310]);
+      // Kill first, poll until gone, and the erase strictly after the last poll: no frame can land after it.
+      expect(events).toEqual(["kill", "alive", "sleep 15", "alive", "sleep 15", "gone", "erase"]);
+      expect(out).toEqual(["\r\x1b[K\x1b[?25h"]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("live (Windows): a ticker that never goes away is waited for at most two seconds, and the row is still erased", () => {
+    const restore = quiet();
+    try {
+      const { calls, spawnChild } = fakeSpawn();
+      const out: string[] = [];
+      let waited = 0;
+      let clock = 50_000;
+      const ticker = withActivity.startTickerProcess({
+        label: "checking which CUDA build of torch fits this PC",
+        first: 4000,
+        live: true,
+        spawnChild,
+        stream: { isTTY: true, write: (t: string) => void out.push(t) },
+        sleep: (ms: number) => {
+          waited += ms;
+          clock += ms;
+        },
+        now: () => clock,
+        alive: () => true,
+        platform: "win32",
+      });
+      clock += 2_000;
+      ticker.stop();
+      expect(calls[0]!.killed).toBe(1);
+      expect(waited).toBeGreaterThanOrEqual(2_000);
+      expect(waited).toBeLessThan(2_100);
+      expect(out).toEqual(["\r\x1b[K\x1b[?25h"]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("live (Windows): a quick call is neither polled nor erased", () => {
+    const restore = quiet();
+    try {
+      const { calls, spawnChild } = fakeSpawn();
+      const out: string[] = [];
+      const polled: number[] = [];
+      const ticker = withActivity.startTickerProcess({
+        label: "probe",
+        first: 4000,
+        live: true,
+        spawnChild,
+        stream: { isTTY: true, write: (t: string) => void out.push(t) },
+        sleep: () => undefined,
+        now: () => 50_000,
+        alive: (pid: number) => {
+          polled.push(pid);
+          return true;
+        },
+        platform: "win32",
+      });
+      ticker.stop();
+      expect(calls[0]!.killed).toBe(1);
+      expect(polled).toEqual([]);
+      expect(out).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("waitGone returns at once without a pid, stops polling once the process is gone, and is capped", () => {
+    const polls: number[] = [];
+    withActivity.waitGone(0, { alive: () => true, sleep: () => void polls.push(0) });
+    expect(polls).toEqual([]);
+    let clock = 0;
+    let left = 3;
+    withActivity.waitGone(42, {
+      alive: () => left-- > 0,
+      sleep: (ms: number) => {
+        polls.push(ms);
+        clock += ms;
+      },
+      now: () => clock,
+    });
+    expect(polls).toEqual([15, 15, 15]);
+    clock = 0;
+    polls.length = 0;
+    withActivity.waitGone(42, {
+      alive: () => true,
+      sleep: (ms: number) => {
+        polls.push(ms);
+        clock += ms;
+      },
+      now: () => clock,
+      limitMs: 100,
+    });
+    expect(clock).toBeGreaterThanOrEqual(100);
+    expect(clock).toBeLessThan(115);
   });
 
   it("log: the plain ticker is kept byte for byte, and stop writes nothing and does not wait", () => {

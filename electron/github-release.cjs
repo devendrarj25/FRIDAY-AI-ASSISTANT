@@ -65,9 +65,22 @@ const requireRepo = (root, override = {}) => {
   return cfg.repo ? { ok: true, cfg } : { ok: false, error: "No repository is connected." };
 };
 
+/**
+ * The repository an update READ follows (the release list and the installer bundles): the saved one, else the official
+ * FRIDAY repository through `sync.updateRepo`, unless the owner removed a saved repository on purpose. Dispatching a
+ * workflow or a release keeps `requireRepo`: it acts only on a repository the owner connected.
+ */
+const requireReadRepo = (root, override = {}) => {
+  const cfg = { ...sync.readConfig(root), ...override };
+  const repo = cfg.repo || sync.updateRepo(cfg);
+  return repo
+    ? { ok: true, cfg: { ...cfg, repo } }
+    : { ok: false, error: "No repository is connected." };
+};
+
 /** The published releases, newest first, with their Windows assets. */
 async function listReleases(root, override = {}) {
-  const found = requireRepo(root, override);
+  const found = requireReadRepo(root, override);
   if (!found.ok) return found;
   const res = await call(found.cfg, `/repos/${found.cfg.repo}/releases?per_page=100`);
   if (!res.ok) return res;
@@ -98,7 +111,7 @@ async function listReleases(root, override = {}) {
  * Read-only: lists and describes assets; never dispatches a workflow or writes.
  */
 async function listInstallerBundles(root, override = {}, { portable = false } = {}) {
-  const found = requireRepo(root, override);
+  const found = requireReadRepo(root, override);
   if (!found.ok) return found;
   const listed = await listReleases(root, override);
   if (!listed.ok) return listed;

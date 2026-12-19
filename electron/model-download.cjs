@@ -1780,9 +1780,10 @@ async function fetchFromSources(opts, deps, guard) {
     }
   }
   // A line measured slow or crawling (electron/net-line.cjs) is given the longer silence its tier names; an unmeasured or
-  // ordinary line keeps the waits made for it. The caller's own stall window always wins.
-  const line =
-    opts.line || (deps.fs || deps.transfer ? null : lineOf(opts.root || opts.destDir, env));
+  // ordinary line keeps the waits made for it. The caller's own stall window always wins. The line is read from the run's
+  // record under the FRIDAY folder (`opts.root`, else FRIDAY_ROOT), the same place the counter below writes to: the folder
+  // the file lands in holds no record of the line.
+  const line = opts.line || (deps.fs || deps.transfer ? null : lineOf(opts.root, env));
   const slowLine = lineTrusted(line) && (line.tier === "slow" || line.tier === "crawl");
   const stallMs =
     Number(opts.stallMs) > 0
@@ -3004,6 +3005,10 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
   // The resolver's facts (commit, size, official SHA-256) are asked from the source, never typed into the code: a repository
   // pin is settled once per job (`settleRepo`), a single-file helper once before its first source is tried.
   const pinRoot = deps.pinRoot !== undefined ? deps.pinRoot : canonical || path.dirname(root);
+  // The run's byte counter and line record live under the FRIDAY folder itself (`<FRIDAY_ROOT>/runtime/run-bytes.json`),
+  // never under the models folder or the speech cache this job writes into: the closing "downloaded X" line and the line
+  // tier read that one record. Empty falls back to FRIDAY_ROOT in electron/run-bytes.cjs (and counts nothing in the app).
+  const runRoot = canonical || "";
   const settledRepos = new Map();
   const settleRepo = (repo) => {
     if (!settledRepos.has(repo)) {
@@ -3646,8 +3651,8 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
           // downloader below, which takes over the bytes the client already moved.
           const hub = deps.hub || require("./hf-hub-download.cjs");
           const mode = hub.engineMode(process.env);
-          const line = deps.line || lineOf(root, process.env);
-          const counted = runCount("model-download", root);
+          const line = deps.line || lineOf(runRoot, process.env);
+          const counted = runCount("model-download", runRoot);
           // A client that already failed in this run (no byte, or a dead route) is not waited for again:
           // each large model used to cost another minute before FRIDAY's own downloader took over.
           const hubFailedEarlier = mode === "auto" && Boolean(hub.isBroken && hub.isBroken());
@@ -3669,7 +3674,8 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
             !slowLine &&
             listing.host === (source.mirror || "https://huggingface.co")
           ) {
-            const python = deps.hubPython !== undefined ? deps.hubPython : hub.findPython({ root });
+            const python =
+              deps.hubPython !== undefined ? deps.hubPython : hub.findPython({ root: installRoot });
             if (await hubReady(hub, python)) {
               onEvent?.({ status: "source: Hugging Face official client (hf_xet)" });
               const hubFiles = todo.map((file) => ({
@@ -3688,7 +3694,7 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
                   onProgress: onEvent,
                   signal,
                   line,
-                  root,
+                  root: runRoot,
                 });
               let res = await attemptClient();
               // A client that had started (bytes moved) and then dropped with an error of its own is a network hiccup, not
@@ -3769,7 +3775,7 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
                     sha256: row.sha256 || "",
                     needBytes: row.size || 0,
                     ...knobs,
-                    runRoot: root,
+                    runRoot,
                     // The files of one set share the line: the set is one speed sample, not each file.
                     noSample: true,
                     fetchedSink,

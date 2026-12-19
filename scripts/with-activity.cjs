@@ -45,18 +45,44 @@ function sleepSync(ms) {
   }
 }
 
-/** How long stop() waits after the kill before it erases the live row: a frame the ticker was writing lands first. */
+/**
+ * POSIX: how long stop() waits after the kill before it erases the live row. There the ticker's SIGTERM handler erases its
+ * own row, and a killed child stays a zombie until this blocked process reaps it (it still answers `signal 0`), so only a
+ * short settle is needed and asking whether it is gone would not help.
+ */
 const LIVE_SETTLE_MS = 120;
+
+/** Windows: the longest stop() waits for a killed ticker to be gone before it erases the row anyway. */
+const LIVE_GONE_MS = 2_000;
+
+/** How often stop() asks whether the killed ticker is gone. */
+const LIVE_GONE_POLL_MS = 15;
+
+/**
+ * Wait until the process `pid` is gone, at most `limitMs`. On Windows a kill is TerminateProcess, which only starts the
+ * end of the process and runs no handler: a frame the ticker was writing can still land after a timed erase and glue the
+ * next line to it. A process that is gone writes nothing more (`signal 0` there checks that the process has exited, and
+ * the open ChildProcess handle keeps its pid from being reused). `alive`, `sleep` and `now` are injectable for tests.
+ */
+function waitGone(
+  pid,
+  { alive = parentAlive, sleep = sleepSync, now = Date.now, limitMs = LIVE_GONE_MS } = {},
+) {
+  if (!pid) return;
+  const until = now() + limitMs;
+  while (alive(pid) && now() < until) sleep(LIVE_GONE_POLL_MS);
+}
 
 /** How long the live ticker waits before its first frame (see runLiveTicker): a call that returns sooner draws nothing. */
 const liveShowDelay = (first) => Math.min(Math.max(0, Number(first) || 0), 1_000);
 
 /**
  * Start the ticker as its own process (a synchronous call blocks this one). Returns `{ stop() }`. `live` (a real console,
- * see liveWanted) makes the ticker draw one row in place instead of printing lines; stop() then kills it, waits a moment
- * and erases the row and shows the cursor itself, because a ticker ended with TerminateProcess (Windows) runs no handler.
- * A call that returned before the ticker could draw its first frame is neither waited for nor erased: a quick call costs
- * no pause and never wipes a line the caller left open. `spawnChild`, `stream`, `sleep` and `now` are injectable for tests.
+ * see liveWanted) makes the ticker draw one row in place instead of printing lines; stop() then kills it, waits until it
+ * can draw no more (on Windows until the process is gone, see waitGone; elsewhere a short settle) and erases the row and
+ * shows the cursor itself, because a ticker ended with TerminateProcess (Windows) runs no handler. A call that returned
+ * before the ticker could draw its first frame is neither waited for nor erased: a quick call costs no pause and never
+ * wipes a line the caller left open. `spawnChild`, `stream`, `sleep`, `now`, `alive` and `platform` are injectable for tests.
  */
 function startTickerProcess({
   label,
@@ -69,6 +95,8 @@ function startTickerProcess({
   stream = process.stdout,
   sleep = sleepSync,
   now = Date.now,
+  alive = parentAlive,
+  platform = process.platform,
 } = {}) {
   if (off()) return { stop() {} };
   const began = now();
@@ -105,7 +133,9 @@ function startTickerProcess({
       // Only a live ticker drew a row: a log keeps its lines byte for byte, and nothing is written there.
       if (!live || !child) return;
       if (now() - began < liveShowDelay(first)) return;
-      sleep(LIVE_SETTLE_MS);
+      // The erase is written only once the ticker can write no more frame, so the next line starts on a clean row.
+      if (platform === "win32") waitGone(child.pid, { alive, sleep, now });
+      else sleep(LIVE_SETTLE_MS);
       try {
         stream.write("\r\x1b[K\x1b[?25h");
       } catch {
@@ -318,6 +348,7 @@ module.exports = {
   liveWanted,
   startTickerProcess,
   parentAlive,
+  waitGone,
   limitArgs,
   pipWatchDirs: core.pipWatchDirs,
   wingetWatchDirs: core.wingetWatchDirs,

@@ -1835,12 +1835,31 @@ async function resolveWorkspaceRoot() {
   // Setup is the authoritative workspace selector. This must be checked before
   // the cached renderer setting so reinstall/repair can intentionally select a
   // different existing FRIDAY folder without deleting any user data.
-  const fromRegistry = settled(await readRegistryWorkspace());
+  // A pointer that names the program's own files (<root>\App\resources, which an older FRIDAY recorded, or the program
+  // folder itself when it holds no data) means the folder that holds App: that folder is used and the pointer is
+  // rewritten to name it. Only the pointer changes; nothing is moved or deleted. A portable run's program files under
+  // %TEMP% name no FRIDAY folder. Any other folder inside App is left to the uninstaller's own guard.
+  const healed = (value, where) => {
+    const mapped = value ? paths.programPointerRoot(value) : null;
+    if (!mapped) return value;
+    const home = mapped.root ? usable(mapped.root) : null;
+    if (!home) {
+      log(`ignoring a recorded FRIDAY folder that names program files: ${value} (${where})`);
+      return null;
+    }
+    log(
+      `the recorded FRIDAY folder ${value} (${where}) is inside the program folder; FRIDAY's folder is ${home} and the pointer now names it (nothing was moved)`,
+    );
+    if (where === "registry") writeRegistryWorkspace(home);
+    else writeSettings({ ...readSettings(), workspaceRoot: home });
+    return home;
+  };
+  const fromRegistry = healed(settled(await readRegistryWorkspace()), "registry");
   if (fromRegistry) {
     writeSettings({ ...readSettings(), workspaceRoot: fromRegistry });
     return publish(fromRegistry);
   }
-  const stored = settled(readSettings().workspaceRoot);
+  const stored = healed(settled(readSettings().workspaceRoot), "settings");
   if (stored) return publish(stored);
   // The portable EXE has its own FRIDAY folder beside its settings, so it never has to ask.
   if (PORTABLE_RUN && portableMode.root) {
@@ -6522,8 +6541,10 @@ function createWindow() {
         if (closeToTray) life.hideToBackground();
         else void life.requestShutdown("window-close");
       };
+      // A full quit waits for (or first cancels) a running folder update; hiding to the tray never asks.
+      const leave = () => (closeToTray ? finish() : void rootQuitGate("window-close", finish));
       if (!confirm) {
-        finish();
+        leave();
         return;
       }
       void dialog
@@ -6542,8 +6563,10 @@ function createWindow() {
         .then(({ response }) => {
           if (closeToTray) {
             if (response === 0) life.hideToBackground();
-            else if (response === 1) void life.requestShutdown("window-close");
-          } else if (response === 0) void life.requestShutdown("window-close");
+            else if (response === 1) {
+              void rootQuitGate("window-close", () => life.requestShutdown("window-close"));
+            }
+          } else if (response === 0) leave();
         });
     }
   });
@@ -7007,7 +7030,7 @@ ipcMain.on("window:close", () => {
   // (tray setting, the "still working" question, the portable EXE, a failed interface), so every path agrees.
   const target = liveWin();
   if (target) target.close();
-  else void life.requestShutdown("window-close");
+  else void rootQuitGate("window-close", () => life.requestShutdown("window-close"));
 });
 
 /** Show + focus the one FRIDAY window (tray click, wake word, second instance). */
@@ -7249,9 +7272,12 @@ lifeSteps.downloads = () => {
     }
   }
 };
-lifeSteps.tasks = () => {
+lifeSteps.tasks = async () => {
   activeChats.forEach((_socket, requestId) => stopChat(requestId));
   pauseOwnedWork();
+  // An exit that could not ask first (a signal, a Windows sign-out): a running folder update is cancelled and given a
+  // moment, so a running npm and its tree stop with FRIDAY and nothing builds on with no app behind it.
+  if (rootQuitGuard) await rootQuitGuard.stop(2000);
 };
 lifeSteps.runner = () => {
   try {
@@ -7411,13 +7437,27 @@ lifeSteps.concealAll = () => {
   }
 };
 
+/**
+ * A quit or a restart while a folder update changes the folder (Settings > Updates) asks the owner first: Wait, and
+ * FRIDAY closes when the update ends, or Quit anyway, and the update is cancelled at its next safe point before the
+ * exit (electron/root-update.cjs createQuitGuard). Set once the folder updater exists; until then nothing can run.
+ */
+let rootQuitGuard = null;
+
+/** Runs `go` (a quit or a restart) once no folder update is left to ask about. */
+function rootQuitGate(reason, go) {
+  return rootQuitGuard ? rootQuitGuard.gate(reason, go) : go();
+}
+
 async function shutdownFriday(reason) {
-  return life.requestShutdown(reason || "requested by the owner");
+  const why = reason || "requested by the owner";
+  return rootQuitGate(why, () => life.requestShutdown(why));
 }
 
 async function restartFriday(reason) {
   restartReasons.clear();
-  return life.requestRestart(reason || "requested by the owner");
+  const why = reason || "requested by the owner";
+  return rootQuitGate(why, () => life.requestRestart(why));
 }
 
 function quitFriday() {
@@ -10273,7 +10313,9 @@ function retryGpuNow() {
   const cleared = gpuGuard.reset();
   const restarting = before.mode === "software" && !app.__fridayQuitting;
   log(`graphics: strikes cleared by the owner (${before.mode}${restarting ? ", restarting" : ""})`);
-  if (restarting) setTimeout(() => void life.requestRestart("gpu-retry"), 600);
+  if (restarting) {
+    setTimeout(() => void rootQuitGate("gpu-retry", () => life.requestRestart("gpu-retry")), 600);
+  }
   return {
     ok: true,
     cleared,
@@ -12883,6 +12925,36 @@ async function askOwner({ message, detail, yes }) {
   }
 }
 
+/**
+ * Wait for the folder update, or quit anyway (it is cancelled first). A tray Quit comes while the window is hidden, and a
+ * dialog owned by a hidden window may never be seen (the quit would then wait on it for good), so the question is a
+ * window of its own unless the window is on screen. Null only in a readiness or self-test run, which asks nothing.
+ */
+async function askRootUpdateQuit(job) {
+  if (process.env.FRIDAY_READINESS || process.env.FRIDAY_BOOT_SELFTEST) return null;
+  const target = liveWin();
+  const onScreen = Boolean(target && target.isVisible() && !target.isMinimized());
+  const ask = async (options) =>
+    (onScreen ? await dialog.showMessageBox(target, options) : await dialog.showMessageBox(options))
+      .response;
+  const response = await ask({
+    type: "warning",
+    buttons: ["Wait", "Quit anyway"],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+    title: "FRIDAY update",
+    message: "A folder update is running. Quit after it finishes?",
+    detail: `Wait: FRIDAY closes by itself when the ${job.op === "build" ? "build" : "update"} ends. Quit anyway: the update is cancelled first; a change already made stays, and Undo or Check shows where the folder is.`,
+  });
+  return response === 1 ? "quit" : "wait";
+}
+rootQuitGuard = require("./root-update.cjs").createQuitGuard({
+  updater: rootUpdater,
+  ask: (job) => askRootUpdateQuit(job),
+  log: (line) => log(line),
+});
+
 ipcMain.handle("root-update:status", async () => {
   const status = await rootUpdater.status();
   const cfg = getWorkspaceRoot() ? githubSync.readConfig(getWorkspaceRoot()) : {};
@@ -12928,15 +13000,39 @@ const rootZip = require("./root-update.cjs").createZipPicker({
 });
 ipcMain.handle("root-update:pick-zip", () => rootZip.pick());
 
-/** What the engine needs to know about this app: installed or not, and whether it runs from inside the folder. */
+/**
+ * What the engine needs to know about this app: installed or not, and whether it runs from what a build replaces
+ * (release/ or dist-desktop/). The installed program in <root>\App is inside the folder but never touched by a build,
+ * so it does not refuse one (runningFromRoot says it apart).
+ */
 function rootUpdateContext() {
-  const root = getWorkspaceRoot();
-  const exe = process.execPath || "";
-  const rel = root && exe ? path.relative(path.resolve(root), path.resolve(exe)) : "..";
-  return {
+  const { runningInside, runningFromRoot } = require("./root-update.cjs").runningContext({
+    root: getWorkspaceRoot(),
+    execPath: process.execPath || "",
     packaged: app.isPackaged,
-    runningInside: Boolean(app.isPackaged && rel && !rel.startsWith("..") && !path.isAbsolute(rel)),
-  };
+  });
+  return { packaged: app.isPackaged, runningInside, runningFromRoot };
+}
+
+/**
+ * A job that changes the folder runs with the kernel stopped, as a rollback does: the kernel holds the SQLite files
+ * (the snapshot copy of a live database and its -wal is torn, and the data check then reads SQLite's own checkpoint as
+ * a loss) and the build re-prepares the Python runtime it runs from. One hold per job; the kernel comes back when the
+ * last one ends, and not while FRIDAY is quitting. A job refused as busy never touches the kernel of the running one.
+ */
+let rootKernelHolds = 0;
+async function withKernelStopped(label, work) {
+  if (rootUpdater.running()) return work();
+  rootKernelHolds += 1;
+  try {
+    if (!(await stopKernel())) return { ok: false, error: KERNEL_NOT_STOPPED };
+    return await work();
+  } finally {
+    rootKernelHolds -= 1;
+    if (rootKernelHolds === 0 && !app.__fridayQuitting && !rootQuitGuard?.closing()) {
+      await resumeKernel(`kernel resume after ${label}`);
+    }
+  }
 }
 
 /** The source of a folder update: GitHub (the default), or the zip picked by id. Anything else is ignored. */
@@ -13019,16 +13115,18 @@ ipcMain.handle("root-update:apply", async (_e, payload = {}) => {
         error: "The build was not confirmed, so nothing was changed.",
       };
   }
-  const result = await rootUpdater.apply({
-    ...target,
-    ...source,
-    ...rootUpdateContext(),
-    keepLocal: payload.keepLocal === true,
-    discardLocal: payload.discardLocal === true && payload.keepLocal !== true,
-    switchBranch: payload.switchBranch === true,
-    join,
-    build: payload.build === true,
-  });
+  const result = await withKernelStopped("folder update", () =>
+    rootUpdater.apply({
+      ...target,
+      ...source,
+      ...rootUpdateContext(),
+      keepLocal: payload.keepLocal === true,
+      discardLocal: payload.discardLocal === true && payload.keepLocal !== true,
+      switchBranch: payload.switchBranch === true,
+      join,
+      build: payload.build === true,
+    }),
+  );
   if (source.zip && result && result.code === 0) rootZip.forget();
   if (result && result.code === 0 && !result.upToDate) scheduleRescan(getWorkspaceRoot(), 300);
   return result;
@@ -13041,7 +13139,7 @@ ipcMain.handle("root-update:build", async () => {
     yes: "Build the EXE",
   });
   if (!yes) return { ok: false, declined: true, error: "Nothing was changed." };
-  return rootUpdater.build({ ...rootUpdateContext() });
+  return withKernelStopped("build", () => rootUpdater.build({ ...rootUpdateContext() }));
 });
 ipcMain.handle("root-update:cancel", () => rootUpdater.cancel());
 ipcMain.handle("root-update:undo", async (_e, payload = {}) => {
@@ -13052,9 +13150,13 @@ ipcMain.handle("root-update:undo", async (_e, payload = {}) => {
     yes: "Take it back",
   });
   if (!yes) return { ok: false, declined: true, error: "Nothing was changed." };
-  return rootUpdater.undo({ snapshot: String(payload.snapshot || "") });
+  return withKernelStopped("undo", () =>
+    rootUpdater.undo({ snapshot: String(payload.snapshot || "") }),
+  );
 });
-ipcMain.handle("root-update:retry-setup", () => rootUpdater.retrySetup());
+ipcMain.handle("root-update:retry-setup", () =>
+  withKernelStopped("setup", () => rootUpdater.retrySetup()),
+);
 ipcMain.handle("root-update:snapshots", () => rootUpdater.snapshots());
 ipcMain.handle("root-update:remove-snapshot", (_e, payload = {}) =>
   rootUpdater.removeSnapshot(String(payload.name || "")),
@@ -13314,6 +13416,26 @@ async function runGithubCheck() {
   } catch {
     const root = getWorkspaceRoot();
     if (root) noteGithubCheckFailure(root, { error: "The update check did not finish." });
+  } finally {
+    // An installed FRIDAY reads only releases above; its own source folder, when it has one, is looked at beside them.
+    if (app.isPackaged) void noteFolderState(getWorkspaceRoot());
+  }
+}
+
+/**
+ * The owner's FRIDAY folder, seen from an installed app in the background (githubSync.checkFolder): one
+ * root-update:stale event when the installed build is older than the folder or the folder is behind GitHub. The
+ * renderer turns it into one notice per commit routed to Settings > Updates; nothing runs by itself. A data folder of a
+ * Setup-only install says nothing, and a folder update that is running is left alone.
+ */
+async function noteFolderState(root) {
+  try {
+    // No root, a folder update running, or GitHub just failed to answer (the retry comes back here): nothing to ask.
+    if (!root || rootUpdater.running() || githubSync.readConfig(root).lastCheckError) return;
+    const state = await githubSync.checkFolder(root, { resourcesDir: process.resourcesPath || "" });
+    if (state) send("root-update:stale", state);
+  } catch {
+    /* the Update the folder tab still shows the same facts when opened */
   }
 }
 
@@ -13338,7 +13460,8 @@ function scheduleGithubChecks() {
   // Portable test builds are outside the stable channel — no background polling.
   if (BUILD_CHANNEL.isTest) return;
   const cfg = githubSync.readConfig(root);
-  if (!cfg.autoCheck || !cfg.repo) return;
+  // No connected repository still watches the official one (githubSync.updateRepo), unless the owner removed it.
+  if (!cfg.autoCheck || !githubSync.updateRepo(cfg)) return;
   const every = Math.max(1, Number(cfg.intervalHours) || 6) * 3600_000;
   const sinceLast = Date.now() - (Number(cfg.lastCheck) || 0);
   if (sinceLast >= 30 * 60_000) {
@@ -16804,7 +16927,7 @@ app.on("child-process-gone", (_event, details) => {
   const wait = new Promise((resolve) => setTimeout(resolve, 15000));
   void Promise.race([ask, wait])
     .catch(() => undefined)
-    .finally(() => void life.requestRestart("gpu-fallback"));
+    .finally(() => void rootQuitGate("gpu-fallback", () => life.requestRestart("gpu-fallback")));
 });
 
 // A second start (the shortcut, the taskbar entry of a hidden window) restores and focuses the window first, before
@@ -16842,5 +16965,5 @@ app.on("before-quit", (event) => {
     return;
   }
   event.preventDefault();
-  void life.requestShutdown("before-quit");
+  void rootQuitGate("before-quit", () => void life.requestShutdown("before-quit"));
 });

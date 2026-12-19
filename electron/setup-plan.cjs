@@ -2297,6 +2297,36 @@ function voiceProbe(f, deps, packages) {
  * already claims: the voice plan sees that much less free space, so its optional models yield (the essential ones
  * are never skipped for disk).
  */
+/** A voice registry row that is a small helper or language pack (denoise, speaker, the Hindi punctuation model), not an ear or a voice. */
+const isVoicePack = (row) =>
+  Boolean(row) && (row.kind === "voice" || row.catalogId === "hindi-punct");
+
+/**
+ * The bytes of the voice stage per setup step: `voice-packs` (the helper packs, `isVoicePack`) and `voice-models` (the rest:
+ * the ears, the streaming ear and the voice). The packs are the planned picks still to fetch; the models are the remainder,
+ * so the two always add up to the stage. Never throws.
+ */
+function voicePhaseBytes(voice, total, deps = {}) {
+  let registry = [];
+  try {
+    const weights = deps.voiceWeights || require("./voice-weights.cjs");
+    registry = typeof weights.modelRegistry === "function" ? weights.modelRegistry() : [];
+  } catch {
+    registry = [];
+  }
+  const fetching = new Set(Array.isArray(voice?.install) ? voice.install : []);
+  const packs = (Array.isArray(voice?.chosen) ? voice.chosen : [])
+    .filter(
+      (row) =>
+        fetching.has(row?.pick) &&
+        isVoicePack(registry.find((item) => item?.catalogId === row.pick)),
+    )
+    .reduce((sum, row) => sum + (Number(row.sizeBytes) || 0), 0);
+  const whole = Math.max(0, Math.round(Number(total) || 0));
+  const packBytes = Math.min(whole, Math.max(0, Math.round(packs)));
+  return { "voice-packs": packBytes, "voice-models": whole - packBytes };
+}
+
 function planVoice(f, deps, chat, packages, reserveBytes = 0) {
   if (!text(deps.root))
     return {
@@ -3345,6 +3375,11 @@ function buildSetupPlan(facts, deps = {}) {
       .filter((x) => isRecord(x) && text(x.stage) && positive(x.bytes) !== null)
       .map((x) => ({ stage: text(x.stage), bytes: positive(x.bytes) })),
   ].map((x) => ({ stage: x.stage, bytes: stageBytes(x.bytes) }));
+  // The voice stage arrives in two setup steps (the helper packs, then the ears and the voice): its bytes per step
+  // (`phases`), so the closing line of each step names its own plan and not the whole stage twice.
+  const voiceStage = stages.find((x) => x.stage === "voice");
+  if (voiceStage && voiceStage.bytes > 0 && voice.planned)
+    voiceStage.phases = voicePhaseBytes(voice, voiceStage.bytes, deps);
   const totalBytes = stages.reduce((sum, x) => sum + x.bytes, 0);
   const downloadBytes = totalBytes;
   const deferredBytes =
@@ -3832,6 +3867,8 @@ function toJSON(plan) {
 
 module.exports = {
   PLAN_SCHEMA,
+  isVoicePack,
+  voicePhaseBytes,
   CANDIDATES_SWITCH,
   CUDA_LIBS_BYTES,
   buildSetupPlan,

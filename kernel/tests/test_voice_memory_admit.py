@@ -45,6 +45,11 @@ def machine(monkeypatch, tmp_path):
     monkeypatch.setattr(stt, "_model_name", None)
     monkeypatch.setattr(stt, "_fast", {"model": None, "name": "", "failed": False})
     monkeypatch.setattr(stt, "_now", lambda: 1000.0)
+    # The cache lock is module state like the models above: a daemon thread another test left behind (an idle watch,
+    # a request loop) can still hold the real one, and a busy lock rightly narrows eviction to the idle stream engine.
+    # Each test gets its own lock; the two busy-lock tests below hold this one on purpose.
+    monkeypatch.setattr(stt, "_cache_lock", threading.RLock())
+    monkeypatch.delenv("FRIDAY_GOVERNED", raising=False)
     monkeypatch.setattr(hindi_ear, "_model", None)
     monkeypatch.setattr(hindi_ear, "_model_dir", "")
     monkeypatch.setattr(hindi_ear, "_broken", {})
@@ -464,3 +469,13 @@ def test_under_the_app_governor_the_worker_still_guards_a_critical_machine(machi
     monkeypatch.setenv("FRIDAY_GOVERNED", "1")
     assert stt.admit("hindi-ear", 400) is True
     assert stt.cache_status()["admit"]["evicted"] == ["stream"]
+
+
+def test_a_lock_left_held_by_another_thread_does_not_reach_the_admission_of_this_worker(machine):
+    """A thread outside the fixture holding the module's original lock is not this worker's decode."""
+    outside = stt.__dict__["_cache_lock"]
+    assert isinstance(outside, type(threading.RLock()))
+    machine["load"]("fast", "whisper")
+    machine["empty"] = 2200.0  # 800 MB free: dropping both makes room for the stream engine
+    assert stt.admit("stream", 900) is True
+    assert stt.cache_status()["admit"].get("lockBusy") is None

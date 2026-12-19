@@ -742,6 +742,28 @@ describe("a newest release without its CUDA pair walks back to the newest one th
     expect(text).not.toMatch(/none of the/);
   });
 
+  it("a Vulkan PC (AMD) whose newest release has no Vulkan zip installs the Vulkan zip of the release below and names it", async () => {
+    const dir = temp();
+    const amd = pc({
+      vulkan: true,
+      gpus: [{ vendor: "amd", name: "card", vramGb: 8, integrated: false }],
+      gpuVendor: "amd",
+    });
+    const { out, asked, text } = await run(dir, amd, walkBack());
+    expect(out).toMatchObject({ ok: true, backend: "vulkan", tag: TAG, newestTag: NEWEST });
+    expect(asked).toEqual([`llama-${TAG}-bin-win-vulkan-x64.zip`]);
+    expect(text).toMatch(/the newest release b2 has no vulkan build for this PC; using b1/);
+    expect(text).not.toMatch(/this release has no Vulkan build/);
+  });
+
+  it("the CPU step never walks back: a CPU-only PC keeps the newest release", async () => {
+    const dir = temp();
+    const { out, asked, text } = await run(dir, pc(), walkBack());
+    expect(out).toMatchObject({ ok: true, backend: "cpu", tag: NEWEST });
+    expect(asked).toEqual([cpuName]);
+    expect(text).not.toMatch(/has no cpu build/);
+  });
+
   it("a newest release that has a CUDA pair is used as it is, with no walk-back", async () => {
     const dir = temp();
     const rel = release();
@@ -754,5 +776,61 @@ describe("a newest release without its CUDA pair walks back to the newest one th
     expect(out.newestTag).toBeUndefined();
     expect(asked.some((n) => /b0/.test(n))).toBe(false);
     expect(text).not.toMatch(/has no cuda build for this PC/);
+  });
+});
+
+describe("a zip whose size the source did not list never shows 0 MB", () => {
+  /** A CPU zip of about 2 MB on disk (stored, not compressed) listed with no size, as the release pages list it. */
+  function unsized() {
+    const dir = temp();
+    const file = path.join(dir, "z.zip");
+    execFileSync(python, [
+      "-I",
+      "-c",
+      "import sys,zipfile\nz=zipfile.ZipFile(sys.argv[1],'w')\nz.writestr(sys.argv[2],'cpu')\nz.writestr('ggml-cpu.dll','x')\nz.writestr('pad.bin',b'x'*2000000)\nz.close()",
+      file,
+      server,
+    ]);
+    const body = readFileSync(file);
+    const name = `llama-${TAG}-bin-win-cpu-x64.zip`;
+    const bodies = new Map<string, Buffer>([[name, body]]);
+    const pin = {
+      kind: "pinned",
+      version: "1",
+      tag: TAG,
+      assets: [{ name, url: `${BASE}/${name}`, bytes: 0, sha256: sha(body) }],
+    };
+    return { bodies, pin, name, size: body.length };
+  }
+
+  it("the plan line leaves the size out and the downloaded line names the size of the file on disk", async () => {
+    const dir = temp();
+    const rel = unsized();
+    const f = fetcher(rel.bodies);
+    const lines: string[] = [];
+    const out = await prefetch.installLlamaEngine(dir, {
+      facts: pc(),
+      fetchModel: f.fetchModel,
+      log: (l: string) => lines.push(l),
+      env: { FRIDAY_PYTHON: python },
+      board: false,
+      llama: { pin: rel.pin, health: async () => ({ ok: true }) },
+    });
+    const text = lines.join("\n");
+    expect(out).toMatchObject({ ok: true, backend: "cpu", tag: TAG });
+    expect(text).not.toMatch(/ 0 MB/);
+    expect(text).toMatch(new RegExp(`build [^:]+: ${rel.name.replace(/\./g, "\\.")}$`, "m"));
+    expect(text).toMatch(
+      new RegExp(
+        `downloaded ${rel.name.replace(/\./g, "\\.")} ${Math.round(rel.size / 1e6)} MB in `,
+      ),
+    );
+  });
+
+  it("a listed size is still named, a tiny file in kB, never 0 MB", async () => {
+    const dir = temp();
+    const { text } = await install(dir, pc());
+    expect(text).not.toMatch(/ 0 MB/);
+    expect(text).toMatch(/cpu build [^:]+: llama-b1-bin-win-cpu-x64\.zip \d+ kB$/m);
   });
 });

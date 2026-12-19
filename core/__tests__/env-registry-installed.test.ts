@@ -202,3 +202,39 @@ describe("environment registry repair runs one setup-python phase, not the whole
     expect(String(repairs["electron"][0][1][0])).toMatch(/ensure-electron\.cjs$/);
   });
 });
+
+describe("environment registry logs inside the installed app", () => {
+  it("writes repair logs into the FRIDAY folder, never into the program's resources", () => {
+    const appPath = mkdtempSync(join(tmpdir(), "friday-asar-"));
+    const home = mkdtempSync(join(tmpdir(), "friday-home-"));
+    const script = (packaged: boolean) => `
+      const Module = require("node:module");
+      Object.defineProperty(process.versions, "electron", { value: ${JSON.stringify(electronVersion)}, configurable: true });
+      const load = Module._load;
+      Module._load = function (request, ...rest) {
+        if (request === "electron") {
+          return { app: { isPackaged: ${packaged}, getAppPath: () => ${JSON.stringify(appPath)}, getVersion: () => "1.1.3" } };
+        }
+        return load.call(this, request, ...rest);
+      };
+      const r = require(${JSON.stringify(join(root, "scripts/env-registry.cjs"))});
+      process.stdout.write(JSON.stringify({ logs: r.resolveLogDir(), data: r.dataRoot }));
+    `;
+    const env: NodeJS.ProcessEnv = { ...process.env, FRIDAY_WORKSPACE_ROOT: home };
+    delete env["FRIDAY_DATA_DIR"];
+    const run = (packaged: boolean) => {
+      const out = spawnSync(process.execPath, ["-e", script(packaged)], {
+        cwd: root,
+        encoding: "utf8",
+        env,
+      });
+      expect(out.status, out.stderr).toBe(0);
+      return JSON.parse(out.stdout) as { logs: string; data: string };
+    };
+    const installed = run(true);
+    expect(installed.logs).toBe(join(home, "debug", "diagnostics"));
+    expect(installed.data).toBe(join(home, "data"));
+    // A checkout keeps its logs beside the scripts, as before.
+    expect(run(false).logs).toBe(join(root, "debug", "diagnostics"));
+  });
+});

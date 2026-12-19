@@ -25,6 +25,7 @@ const data = require_("../../electron/portable-data.cjs") as {
     app: unknown,
     env?: Env,
   ) => { portable: boolean; home: string; userData: string; root: string };
+  portableRoot: (o?: { env?: Env }) => { home: string; root: string; chosen: boolean } | null;
   appUserModelId: (base: string, env?: Env) => string;
   isPortableAsset: (name: string) => boolean;
   updateTarget: (o: { file: string; env?: Env; fallbackDir?: string }) => string | null;
@@ -112,6 +113,42 @@ describe("the portable EXE's own data", () => {
       PORTABLE_EXECUTABLE_DIR: dir,
     };
     expect(data.prepare(new FakeApp(), env).root).toBe(legacy);
+  });
+
+  it("the console update finds the same FRIDAY folder as the app, and the folder the owner chose", () => {
+    const dir = temp();
+    const env: Env = {
+      PORTABLE_EXECUTABLE_FILE: path.join(dir, "FRIDAY-Portable-1.1.5.7.exe"),
+      PORTABLE_EXECUTABLE_DIR: dir,
+    };
+    // Default, legacy and FRIDAY_PORTABLE_ROOT: portableRoot and prepare agree every time.
+    expect(data.portableRoot({ env: { ...env } })).toEqual({
+      home: path.join(dir, data.HOME_NAME),
+      root: data.prepare(new FakeApp(), { ...env }).root,
+      chosen: false,
+    });
+    const own = path.join(temp(), "mine");
+    expect(data.portableRoot({ env: { ...env, FRIDAY_PORTABLE_ROOT: own } })!.root).toBe(
+      data.prepare(new FakeApp(), { ...env, FRIDAY_PORTABLE_ROOT: own }).root,
+    );
+    const legacy = path.join(dir, data.HOME_NAME, "FRIDAY");
+    fs.mkdirSync(legacy, { recursive: true });
+    expect(data.portableRoot({ env: { ...env } })!.root).toBe(legacy);
+    expect(data.prepare(new FakeApp(), { ...env }).root).toBe(legacy);
+    // The folder chosen inside the portable app (its own settings) wins while it exists.
+    const picked = temp();
+    const settings = path.join(dir, data.HOME_NAME, "userData", "friday-settings.json");
+    fs.mkdirSync(path.dirname(settings), { recursive: true });
+    fs.writeFileSync(settings, JSON.stringify({ workspaceRoot: picked }));
+    expect(data.portableRoot({ env: { ...env } })).toEqual({
+      home: path.join(dir, data.HOME_NAME),
+      root: path.resolve(picked),
+      chosen: true,
+    });
+    // A chosen folder that is not on disk now (a stick not plugged in) falls back to the default.
+    fs.writeFileSync(settings, JSON.stringify({ workspaceRoot: path.join(picked, "gone") }));
+    expect(data.portableRoot({ env: { ...env } })).toMatchObject({ root: legacy, chosen: false });
+    expect(data.portableRoot({ env: {} })).toBeNull();
   });
 
   it("an installed run changes nothing", () => {

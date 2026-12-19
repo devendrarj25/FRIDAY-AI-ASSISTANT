@@ -273,6 +273,15 @@ export function editGroups(result: RootResult): { untouched: string[]; overlap: 
   return { untouched: mine.filter((f) => !overlap.includes(f)), overlap };
 }
 
+/**
+ * The next step after a failed build: Build the EXE, or, when FRIDAY runs from what the build replaces (release/), where
+ * the in-app build is refused, the CMD build after closing FRIDAY.
+ */
+export const rebuildStep = (result: RootResult): string =>
+  result.runningInside
+    ? "close FRIDAY and build from CMD: scripts\\build-windows.cmd"
+    : "press Build the EXE";
+
 /** A plain, honest sentence for each exit class of the engine. */
 export function describeRootResult(result: RootResult, check: boolean): string {
   if (result.busy) return result.error || "Another update is running. Wait for it to finish.";
@@ -298,14 +307,14 @@ export function describeRootResult(result: RootResult, check: boolean): string {
     return detail || "The newest commit is unknown: GitHub did not say. Nothing was changed.";
   }
   if (result.upToDate && result.built === false) {
-    return `The folder is already on the newest commit, but the build failed (exit ${result.buildCode ?? code}). The sources were not changed. Read the build output, fix it, then press Build the EXE.`;
+    return `The folder is already on the newest commit, but the build failed (exit ${result.buildCode ?? code}). The sources were not changed. Read the build output, fix it, then ${rebuildStep(result)}.`;
   }
   if (
     result.phase === "sources-updated-build-failed" ||
     (result.built === false && code !== 0 && code !== 6)
   ) {
     const exit = result.buildCode ?? code;
-    return `The folder was updated, but the build failed (exit ${exit}). The sources are new and your data is unchanged. Read the build output, fix it, then press Build the EXE.`;
+    return `The folder was updated, but the build failed (exit ${exit}). The sources are new and your data is unchanged. Read the build output, fix it, then ${rebuildStep(result)}.`;
   }
   if (code === 0 && check) {
     if (result.upToDate) return "The folder is already on the newest commit. Nothing would change.";

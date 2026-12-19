@@ -682,6 +682,30 @@ async function fetchFile(url, out, onProgress = () => {}, options = {}) {
 }
 
 /**
+ * The stream the live rows draw on: stderr on a console; stdout when only stdout is one (Doctor pipes a repair's
+ * stderr to keep its tail for the failure cause, so a download there would otherwise fall back to `#` log rows and a
+ * new line per update); stderr in a log or when both are pipes. Failure lines always go to stderr (failLine).
+ */
+function drawStream(proc = process) {
+  if (proc.stderr && proc.stderr.isTTY) return proc.stderr;
+  if (proc.stdout && proc.stdout.isTTY) return proc.stdout;
+  return proc.stderr;
+}
+
+/**
+ * A failure line on stderr, where a caller (Doctor's repair engine) reads the cause. When the live rows draw on another
+ * console (drawStream is stdout), the open row there is erased first, so the next line does not land on a half-drawn bar.
+ */
+function failLine(text, proc = process, env = process.env) {
+  const draw = drawStream(proc);
+  if (draw && draw !== proc.stderr && draw.isTTY) {
+    draw.write("\r\x1b[K");
+    require("./console-probe.cjs").showCursor(draw);
+  }
+  proc.stderr.write(failureText(text, proc.stderr, env));
+}
+
+/**
  * The row printer: a redrawn coloured row on a console, a plain line every tenth in a log. Called with
  * `state = "done"` (and `{ sha: true }` when the file's SHA-256 was checked) it prints the closing row: the size,
  * the time it took, the average speed of the bytes fetched in this run and `sha256 ok`. A file under 1 MB (the pinned
@@ -689,7 +713,7 @@ async function fetchFile(url, out, onProgress = () => {}, options = {}) {
  */
 function makeReporter(
   label,
-  stream = process.stderr,
+  stream = drawStream(),
   env = process.env,
   now = Date.now,
   kept = null,
@@ -781,6 +805,8 @@ function makeReporter(
     }
     const cut = fitText(row.split("\n")[0], consoleWidth(env, stream) - 1, { ellipsis: "" });
     hideCursor(stream, env);
+    // A live row owns this console line: a plain "still working" ticker of the step holds back, as for a board.
+    require("./electron-module.cjs").load("activity.cjs").markBoardActive();
     stream.write(`\r${colour ? board.paint(cut, "running") : cut}\x1b[K`);
   };
 }
@@ -927,12 +953,12 @@ async function bundle(argv) {
   };
   await Promise.all(Array.from({ length: Math.min(BUNDLE_CONNECTIONS, entries.length) }, worker));
   if (failure) {
-    process.stderr.write(failureText(`[FRIDAY] ${label}: ${String(failure.message || failure)}`));
+    failLine(`[FRIDAY] ${label}: ${String(failure.message || failure)}`);
     return 1;
   }
   const total = finished;
   report({ bytesDone: total, bytesTotal: total }, "done", { sha: true });
-  process.stderr.write(`[FRIDAY] ${label}: ${checked} files checked, ${fetched} fetched\n`);
+  drawStream().write(`[FRIDAY] ${label}: ${checked} files checked, ${fetched} fetched\n`);
   return 0;
 }
 
@@ -964,7 +990,7 @@ async function main(argv) {
   const partFile = `${path.resolve(out)}.part`;
   const report = makeReporter(
     label,
-    process.stderr,
+    drawStream(),
     process.env,
     Date.now,
     fs.existsSync(`${partFile}.json`) ? null : keptBytes(partFile),
@@ -979,17 +1005,15 @@ async function main(argv) {
           last = { bytesDone: event.done, bytesTotal: event.total || 0 };
           report(last);
         },
-        onNotice: (line) => process.stderr.write(`[FRIDAY] ${label}: ${line}\n`),
+        onNotice: (line) => drawStream().write(`[FRIDAY] ${label}: ${line}\n`),
       },
     );
     if (!result.ok) {
       const hashFailed = result.triedSources.some((row) => row.outcome === "hash");
-      process.stderr.write(
-        failureText(
-          hashFailed && result.triedSources.length === 1
-            ? `[FRIDAY] ${label}: SHA-256 does not match; the file was removed`
-            : `[FRIDAY] ${label}: ${result.error || "download failed"}`,
-        ),
+      failLine(
+        hashFailed && result.triedSources.length === 1
+          ? `[FRIDAY] ${label}: SHA-256 does not match; the file was removed`
+          : `[FRIDAY] ${label}: ${result.error || "download failed"}`,
       );
       return 1;
     }
@@ -998,9 +1022,7 @@ async function main(argv) {
     });
     return 0;
   } catch (error) {
-    process.stderr.write(
-      failureText(`[FRIDAY] ${label}: ${String((error && error.message) || error)}`),
-    );
+    failLine(`[FRIDAY] ${label}: ${String((error && error.message) || error)}`);
     return 1;
   }
 }
@@ -1058,9 +1080,11 @@ const noticed = new Set();
 
 /**
  * One file of a list through the pool. Returns 0 when it is on disk and checked, else 1 after the failure was reported.
- * `report(progress, state, extra)` is the row of one file alone; `board` (several files at once) takes its place.
+ * `report(progress, state, extra)` is the row of one file alone; `board` (several files at once) takes its place. With
+ * `failures` (the board draws on a stream other than stderr) a failed row's cause line is also kept there, for fetchList
+ * to write to stderr once the board has closed.
  */
-async function fetchRow(row, { board = null } = {}) {
+async function fetchRow(row, { board = null, failures = null } = {}) {
   const out = path.resolve(row.out);
   const label = String(row.label || path.basename(out));
   const samples = [];
@@ -1095,15 +1119,17 @@ async function fetchRow(row, { board = null } = {}) {
           if (noticed.has(text)) return;
           noticed.add(text);
           if (board) board.say(text);
-          else process.stderr.write(`${text}\n`);
+          else drawStream().write(`${text}\n`);
         },
       },
     );
     if (!result.ok) {
       fs.rmSync(out, { force: true });
       const why = result.error || "download failed";
-      if (board) board.finish(label, { ok: false, note: why });
-      else process.stderr.write(failureText(`[FRIDAY] ${label}: ${why}`));
+      if (board) {
+        board.finish(label, { ok: false, note: why });
+        failures?.push(`[FRIDAY] ${label}: ${why}`);
+      } else failLine(`[FRIDAY] ${label}: ${why}`);
       return 1;
     }
     if (board) board.finish(label, { ok: true, bytes: result.bytes, sha: result.sha256Ok });
@@ -1114,8 +1140,10 @@ async function fetchRow(row, { board = null } = {}) {
     return 0;
   } catch (error) {
     const why = String((error && error.message) || error);
-    if (board) board.finish(label, { ok: false, note: why });
-    else process.stderr.write(failureText(`[FRIDAY] ${label}: ${why}`));
+    if (board) {
+      board.finish(label, { ok: false, note: why });
+      failures?.push(`[FRIDAY] ${label}: ${why}`);
+    } else failLine(`[FRIDAY] ${label}: ${why}`);
     return 1;
   }
 }
@@ -1124,11 +1152,13 @@ async function fetchRow(row, { board = null } = {}) {
  * Each row `{ url, out, sha256, label }` fetched through the pool, a matching file skipped. A single file (or a PC that
  * takes one at a time) gets its own live row as always; several files run side by side (downloadSlots) under one board:
  * a row per file and one `ALL` line with the whole size, speed and time left. A failed file stops new ones from starting
- * (the others that run finish and keep their part files for the next run); the exit code is then 1.
+ * (the others that run finish and keep their part files for the next run); the exit code is then 1. The board draws on
+ * drawStream(); when that is not stderr, each failed row's cause line is written to stderr after the board has closed,
+ * so a caller that reads stderr (Doctor's repair engine) still gets it and nothing lands on a live row.
  */
 async function fetchList(
   rows,
-  { slots = downloadSlots(), stream = process.stderr, run = fetchRow } = {},
+  { slots = downloadSlots(), stream = drawStream(), run = fetchRow } = {},
 ) {
   const width = Math.max(1, Math.min(slots, rows.length));
   if (width === 1) {
@@ -1142,16 +1172,18 @@ async function fetchList(
   );
   let next = 0;
   let failed = false;
+  const failures = stream === process.stderr ? null : [];
   const worker = async () => {
     while (!failed && next < rows.length) {
       const row = rows[next++];
-      if ((await run(row, { board })) !== 0) failed = true;
+      if ((await run(row, { board, failures })) !== 0) failed = true;
     }
   };
   try {
     await Promise.all(Array.from({ length: width }, worker));
   } finally {
     board.stop();
+    for (const line of failures || []) process.stderr.write(failureText(line));
   }
   return failed ? 1 : 0;
 }
@@ -1486,6 +1518,8 @@ module.exports = {
   TunnelAgent,
   makeReporter,
   failureText,
+  failLine,
+  drawStream,
   reportDownloadDone: (...args) => require("./download-board.cjs").reportDownloadDone(...args),
   sha256File,
   main,

@@ -139,6 +139,97 @@ function walk(dir, base = dir, out = []) {
   return out;
 }
 
+/** A .gitignore / .gitattributes pattern as a RegExp on a posix path relative to the tree's top. */
+function globRegex(pattern) {
+  let text = pattern.replace(/\/+$/, "");
+  const anchored = text.includes("/");
+  text = text.replace(/^\/+/, "");
+  let body = "";
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i];
+    if (c === "*" && text[i + 1] === "*") {
+      body += text[i + 2] === "/" ? "(?:.*/)?" : ".*";
+      i += text[i + 2] === "/" ? 2 : 1;
+    } else if (c === "*") body += "[^/]*";
+    else if (c === "?") body += "[^/]";
+    else body += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(anchored ? `^${body}$` : `(?:^|/)${body}$`, "i");
+}
+
+/** The lines of a text file in the tree, trimmed, without blanks and comments. */
+function patternLines(file) {
+  try {
+    return fs
+      .readFileSync(file, "utf8")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith("#"));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * A matcher for a tree's own .gitignore (root file only; `!` re-includes; a trailing `/` matches a folder). The one
+ * definition the archive route and a folder source share. `matcher(rel)` reads `rel` as a file, `matcher(rel, true)` as a folder.
+ */
+function gitignoreMatcher(contentRoot) {
+  const rules = patternLines(path.join(contentRoot, ".gitignore")).map((line) => {
+    const negate = line.startsWith("!");
+    const pattern = negate ? line.slice(1) : line;
+    return { negate, dirOnly: pattern.endsWith("/"), re: globRegex(pattern) };
+  });
+  return (rel, isFolder = false) => {
+    const parts = String(rel || "")
+      .replace(/\\/g, "/")
+      .split("/");
+    let ignored = false;
+    for (const rule of rules) {
+      for (let at = 1; at <= parts.length; at += 1) {
+        const isDir = at < parts.length || isFolder;
+        if (rule.dirOnly && !isDir) continue;
+        if (rule.re.test(parts.slice(0, at).join("/"))) {
+          ignored = !rule.negate;
+          break;
+        }
+      }
+    }
+    return ignored;
+  };
+}
+
+/**
+ * The copy filter for a FOLDER brought in as the source of an update that places source only (layout "repo" with
+ * `sourceOnly`, the archive route of npm run update:root, which never places a file there): a used FRIDAY folder or a clone carries
+ * the owner's installs and data (App, runtime, model weights, backup, conversations...) and the gitignored settings
+ * (config/friday-settings.json and the like). None of it is source, so none of it is copied into the staging folder: no
+ * gigabytes staged before any size check, and no owner setting of another folder laid over this one.
+ */
+function repoFolderFilter(source) {
+  const top = unwrap(source);
+  const ignored = gitignoreMatcher(top);
+  const { isNeverPlaced } = require("./friday-contract.cjs");
+  return (from) => {
+    if (IGNORED.has(path.basename(from))) return false;
+    const rel = path.relative(top, from).replace(/\\/g, "/");
+    // The source folder itself, and anything beside the unwrapped top (a __MACOSX folder), follow the old rule.
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return true;
+    let folder = false;
+    try {
+      folder = fs.statSync(from).isDirectory();
+    } catch {
+      // Unreadable here: judged as a file by name, so a source file is still copied (and its error shown) as before.
+      folder = false;
+    }
+    // A folder is left out only when nothing below it could be placed (models/ keeps its source files; its weights are not).
+    if (folder ? isNeverPlaced(rel) && isNeverPlaced(`${rel}/index.md`) : isNeverPlaced(rel))
+      return false;
+    // A folder is walked even when .gitignore names it, so a `!` line can bring a file of it back; its files are judged one by one.
+    return folder || !ignored(rel);
+  };
+}
+
 /** SHA-1 of a file read in chunks, so a very large file is hashed instead of throwing. */
 const hashFile = (file) => {
   let fd = null;
@@ -408,10 +499,17 @@ function filenameFromDownload(url, name, response) {
 }
 
 /**
- * Unpack + recognise + diff. Nothing in the workspace is touched here.
+ * Unpack + recognise + diff. Nothing in the workspace is touched here. With `layout: "repo"` and `sourceOnly`, a folder
+ * source is staged without the owner's installs, data and gitignored files (repoFolderFilter).
  * Returns { ok, id, staging, mode, files:[{path,dest,state,area,reason}], areas, summary }.
  */
-async function scanImport({ root, source, onProgress = () => {}, layout = "" }) {
+async function scanImport({
+  root,
+  source,
+  onProgress = () => {},
+  layout = "",
+  sourceOnly = false,
+}) {
   if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
   if (!source || !fs.existsSync(source)) {
     return { ok: false, error: "The selected import could not be found." };
@@ -438,7 +536,13 @@ async function scanImport({ root, source, onProgress = () => {}, layout = "" }) 
     contentRoot = staging;
   } else {
     fs.mkdirSync(staging, { recursive: true });
-    fs.cpSync(source, staging, { recursive: true, filter: (p) => !IGNORED.has(path.basename(p)) });
+    fs.cpSync(source, staging, {
+      recursive: true,
+      filter:
+        layout === "repo" && sourceOnly
+          ? repoFolderFilter(source)
+          : (p) => !IGNORED.has(path.basename(p)),
+    });
     contentRoot = unwrap(staging);
   }
 
@@ -1123,7 +1227,19 @@ async function applyImport({
   } catch (error) {
     // Put everything back exactly as it was before this import started.
     const restored = transaction.restoreBackup({ root, backup });
-    if (restored && restored.ok !== false && current && HELD_CODES.has(error && error.code)) {
+    if (!restored || restored.ok === false) {
+      // The tree is part old, part new: never "rolled back". The backup stays (it is the only way back) and is named,
+      // so the caller can keep its journal open and the next start or update run puts the old files back from it.
+      return {
+        ok: false,
+        rolledBack: false,
+        backup,
+        error: `The update failed (${error.message}) and the old files could not all be put back (${
+          (restored && restored.error) || "the restore did not finish"
+        }); the backup is ${backup}.`,
+      };
+    }
+    if (current && HELD_CODES.has(error && error.code)) {
       const platform = fileIo.platform || process.platform;
       const holders = await require("./windows-path-limit.cjs").listFolderHolders({
         root,
@@ -1132,6 +1248,7 @@ async function applyImport({
       });
       return {
         ok: false,
+        rolledBack: true,
         error:
           `The file ${current} is held by another program (often FRIDAY.exe, an editor, or a virus scan). ` +
           "Close it and run npm run update:root again; nothing was changed." +
@@ -1145,6 +1262,7 @@ async function applyImport({
       process.platform === "win32" && String(error && error.path ? error.path : "").length >= 260;
     return {
       ok: false,
+      rolledBack: true,
       error: `Import failed and was rolled back: ${error.message}${
         tooLong
           ? " (a path here is longer than Windows allows: move the FRIDAY folder somewhere shorter, for example C:\\FRIDAY-AI-ASSISTANT or D:\\FRIDAY, or turn on long paths)"
@@ -1289,6 +1407,9 @@ module.exports = {
   saveScan,
   loadScans,
   walk,
+  globRegex,
+  patternLines,
+  gitignoreMatcher,
   CANONICAL,
   extractZip,
   extractZipDetailed,

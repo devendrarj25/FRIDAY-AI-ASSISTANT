@@ -11,13 +11,15 @@
  *
  * Eight steps, `update N/8`:
  *   1 the folder and the kind of install       5 check the file (SHA-256, signature)
- *   2 look for the newest release              6 back up your data
+ *   2 look for the newest release              6 close FRIDAY (Windows, after a yes) and back up your data
  *   3 choose the file for this install         7 close FRIDAY and hand over to Setup (or start the Portable file)
  *   4 download (resumable, other sources)      8 write the update record
  *
  * A private repository: a read-only token of the owner, typed hidden (or handed in by the app), kept in memory for this run,
  * sent only to api.github.com and never after a redirect to another host, never printed, logged, written or put in a URL.
  * GITHUB_TOKEN and a gh login are never read. Your data under the FRIDAY folder is copied, never deleted or overwritten.
+ * The installed version is the program's own (App\resources\config), never the source folder's; a Portable EXE is backed
+ * up and recorded in its own data folder (electron/portable-data.cjs portableRoot).
  */
 "use strict";
 
@@ -141,6 +143,199 @@ function installKind({ root, portable = "", exists = fs.existsSync, readdir = fs
 function versionFromName(file) {
   const m = /(\d+(?:\.\d+){1,3}(?:-[0-9A-Za-z.]+)?)\.exe$/i.exec(path.basename(String(file || "")));
   return m ? m[1] : "";
+}
+
+/**
+ * The version of the FRIDAY that is really installed, never the source folder's when there is a program to read:
+ *   app       <root>\App\resources\config\friday-version.json, the identity the installed program reads itself
+ *             (electron/friday-version.cjs); the root's own config is only a fallback when the program's is unreadable
+ *   portable  the version in the Portable file's name, then the root's config
+ * Returns { version, source } where `source` is the version of the folder's own config ("" when none), so a source
+ * folder that update:root moved ahead of the installed program can be named.
+ */
+function installedVersion({ root, found, read = publicVersion }) {
+  const source = String(read(root) || "");
+  if (found && found.kind === "app") {
+    const program = String(read(path.join(path.dirname(found.appExe), "resources")) || "");
+    return { version: program || source, source, fromProgram: Boolean(program) };
+  }
+  if (found && found.kind === "portable") {
+    const named = versionFromName(found.file);
+    return { version: named || source, source, fromProgram: Boolean(named) };
+  }
+  return { version: source, source, fromProgram: false };
+}
+
+/**
+ * The FRIDAY folder a Portable EXE keeps its data, records and update lock in (electron/portable-data.cjs portableRoot,
+ * the same order the Portable app follows at start), or "" when none can be found. A Portable EXE never shares the
+ * console's folder: its data lives beside it, in %LOCALAPPDATA%, or where the owner chose inside it.
+ */
+function portableHome({ file, env = process.env }) {
+  const portableData = require("../electron/portable-data.cjs");
+  const found = portableData.portableRoot({
+    env: {
+      ...env,
+      PORTABLE_EXECUTABLE_FILE: file,
+      PORTABLE_EXECUTABLE_DIR: path.dirname(file),
+    },
+  });
+  if (!found || !found.root) return "";
+  try {
+    fs.mkdirSync(found.root, { recursive: true });
+    return found.root;
+  } catch {
+    return "";
+  }
+}
+
+/** Run PowerShell without a window and collect what it prints. Resolves { code, lines } (code -1: it could not run). */
+function runPowerShell(d, args, env = {}) {
+  return new Promise((resolve) => {
+    let child;
+    const out = [];
+    let done = false;
+    const end = (code) => {
+      if (done) return;
+      done = true;
+      resolve({
+        code: Number.isInteger(code) ? code : -1,
+        lines: out
+          .join("")
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean),
+      });
+    };
+    try {
+      child = d.spawn(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", ...args],
+        {
+          stdio: ["ignore", "pipe", "ignore"],
+          windowsHide: true,
+          env: { ...d.env, ...env },
+        },
+      );
+    } catch {
+      end(-1);
+      return;
+    }
+    if (!child || typeof child.on !== "function") {
+      end(-1);
+      return;
+    }
+    if (child.stdout && typeof child.stdout.on === "function") {
+      child.stdout.on("data", (chunk) => out.push(String(chunk)));
+    }
+    child.on("error", () => end(-1));
+    child.on("close", (code) => end(code));
+  });
+}
+
+// Lists every process that runs this very file ("Still running: <name> (process <id>)") and ends 3 when there is one,
+// 0 when there is none. The path comes in an environment variable, never inside the command text.
+const RUNNING_PROBE = [
+  "$f = [IO.Path]::GetFullPath($env:FRIDAY_UPDATE_PROGRAM)",
+  "$p = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and [string]::Equals([IO.Path]::GetFullPath($_.ExecutablePath), $f, [StringComparison]::OrdinalIgnoreCase) })",
+  "foreach ($x in $p) { Write-Output ('Still running: {0} (process {1})' -f $x.Name, $x.ProcessId) }",
+  "if ($p.Count -gt 0) { exit 3 }",
+  "exit 0",
+].join("; ");
+
+/** Whether a program file is running now: { state: "running"|"closed"|"unknown", lines }. */
+async function programRunning(d, file) {
+  const got = await runPowerShell(d, ["-Command", RUNNING_PROBE], {
+    FRIDAY_UPDATE_PROGRAM: file,
+  });
+  return {
+    state: got.code === 3 ? "running" : got.code === 0 ? "closed" : "unknown",
+    lines: got.lines.filter((line) => line.startsWith("Still running:")),
+  };
+}
+
+/**
+ * Before the data is copied, FRIDAY and its kernel must be closed: a live kernel keeps writing friday.sqlite3 and its
+ * -wal file, and a copy taken meanwhile can be torn. The installed FRIDAY is closed with the helper it ships
+ * (App\resources\installer\build\close-friday.ps1, the one Setup uses) after the owner says yes; a running Portable
+ * file is never closed from here, the owner closes it. Windows only. Returns { ok, reopen } or { ok: false, code, message }.
+ */
+async function closeForBackup({ d, root, found, confirm, say }) {
+  if (d.platform !== "win32") return { ok: true, reopen: false };
+  if (found.kind === "portable") {
+    const probe = await programRunning(d, found.file);
+    if (probe.state === "closed") return { ok: true, reopen: false };
+    return {
+      ok: false,
+      code: probe.state === "running" ? EXIT.BUSY : EXIT.REFUSED,
+      message: [
+        ...probe.lines,
+        probe.state === "running"
+          ? `The Portable FRIDAY ${path.basename(found.file)} is open, so its data cannot be copied safely. Close it, then run update:app again. Nothing was changed.`
+          : `Could not tell whether the Portable FRIDAY ${path.basename(found.file)} is open. Close it, then run update:app again. Nothing was changed.`,
+      ].join("\n"),
+    };
+  }
+  const probe = await programRunning(d, found.appExe);
+  const helper = path.join(
+    path.dirname(found.appExe),
+    "resources",
+    "installer",
+    "build",
+    "close-friday.ps1",
+  );
+  const closeFirst =
+    "Close FRIDAY, then run update:app again, so its data is copied while nothing writes to it. Nothing was changed.";
+  if (!fs.existsSync(helper)) {
+    if (probe.state === "closed") return { ok: true, reopen: false };
+    return { ok: false, code: EXIT.REFUSED, message: closeFirst };
+  }
+  if (probe.state !== "closed") {
+    const ok = await confirm("FRIDAY will be closed so its data can be copied safely. Continue?");
+    if (!ok)
+      return { ok: false, code: EXIT.CANCELLED, message: "Not confirmed. Nothing was changed." };
+  }
+  say("Closing FRIDAY so its data can be copied safely.");
+  const closed = await runPowerShell(d, [
+    "-File",
+    helper,
+    "-InstallDir",
+    path.dirname(found.appExe),
+    "-HelperRoot",
+    root,
+  ]);
+  const reopen = probe.state === "running";
+  if (closed.code === 0) return { ok: true, reopen };
+  return {
+    ok: false,
+    reopen,
+    code: closed.code === 3 ? EXIT.BUSY : EXIT.REFUSED,
+    message:
+      closed.code === 3
+        ? [
+            ...closed.lines.filter((line) => line.startsWith("Still running:")),
+            "FRIDAY could not be closed. Nothing was changed.",
+          ].join("\n")
+        : closeFirst,
+  };
+}
+
+/** Start the installed FRIDAY again after it was closed for an update that then did not reach Setup. */
+function reopenApp(d, appExe) {
+  try {
+    const child = d.spawn(appExe, [], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: false,
+      // FRIDAY moves to the temp folder itself; it is not started standing in its own program folder.
+      cwd: require("node:os").tmpdir(),
+    });
+    if (child && typeof child.on === "function") child.on("error", () => {});
+    if (child && child.unref) child.unref();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Where the FRIDAY folder is: --root, else the folder this script sits in. */
@@ -365,18 +560,43 @@ async function updateApp(argv, deps = {}) {
     saved.repo ||
     String(identity.REPOSITORY || "").replace(/^https:\/\/github\.com\//i, "");
   const channel = options.channel || (saved.channel === "test" ? "test" : "stable");
-  const currentVersion =
-    String(publicVersion(root) || "") || (portable ? versionFromName(found.file) : "");
+  const versions = installedVersion({ root, found });
+  const currentVersion = versions.version;
   say(
-    `${portable ? "Portable EXE" : "Installed FRIDAY"} in ${root}. Repository ${repo}${options.repo ? "" : saved.repo ? " (from Settings)" : ""}, ${channel} channel, ${currentVersion ? `version ${currentVersion}` : "version not readable"}.`,
+    `${portable ? "Portable EXE" : "Installed FRIDAY"} in ${root}. Repository ${repo}${options.repo ? "" : saved.repo ? " (from Settings)" : ""}, ${channel} channel, ${currentVersion ? `installed version ${currentVersion}` : "version not readable"}.`,
   );
+  if (!portable && versions.fromProgram && versions.source && versions.source !== currentVersion) {
+    say(
+      `The source folder holds version ${versions.source}; the installed program is ${currentVersion}. A source folder is built with npm run update:root:build.`,
+    );
+  }
+  // The installed program's version is what the release is compared with. When it cannot be read, nothing is installed
+  // on a guess (it could be the same version again, or an older one): name the release with --version.
+  if (!portable && !currentVersion && !options.version) {
+    return finish(
+      EXIT.REFUSED,
+      `The installed version cannot be read (${path.join("App", "resources", "config", "friday-version.json")} is missing or damaged), so FRIDAY cannot tell whether a release is newer. Name the release with --version <tag>. Nothing was changed.`,
+      { kind: found.kind },
+    );
+  }
+  // A Portable EXE keeps its data, records and lock in its own FRIDAY folder, never in this one (which may hold an
+  // installed FRIDAY whose next start would read a Portable update as its own).
+  const home = portable ? portableHome({ file: found.file, env: d.env }) : root;
+  if (!home) {
+    return finish(
+      EXIT.REFUSED,
+      `The data folder of the Portable FRIDAY ${found.file} could not be found. Start it once, then run update:app again. Nothing was changed.`,
+      { kind: found.kind },
+    );
+  }
+  if (portable) say(`Its data folder is ${home}.`);
 
   const githubSync = require("../electron/github-sync.cjs");
   const safety = require("../electron/update-safety.cjs");
   const { compareBuilds } = require("./release-engine.cjs");
 
   // ---- the one update at a time
-  const lockNow = record.lockStatus(root);
+  const lockNow = record.lockStatus(home);
   if (!options.check && lockNow.held) {
     return finish(
       EXIT.BUSY,
@@ -562,8 +782,11 @@ async function updateApp(argv, deps = {}) {
   }
 
   // ---- the work itself holds the one update lock of this folder
-  const outcome = await record.withUpdateLock(
-    root,
+  let reopen = false;
+  // Set once Setup (or the new Portable file) really took over: from then on it reopens FRIDAY itself.
+  let handedOver = false;
+  const locked = record.withUpdateLock(
+    home,
     "cmd",
     async () => {
       // ---- 4 download
@@ -585,7 +808,7 @@ async function updateApp(argv, deps = {}) {
         token,
         downloader: d.downloader,
         signal: d.signal,
-        updatesRoot: root,
+        updatesRoot: home,
         onProgress: (info) => {
           const percent = Number(info && info.percent);
           if (!Number.isFinite(percent)) return;
@@ -640,10 +863,13 @@ async function updateApp(argv, deps = {}) {
           : "No published checksum was available; you confirmed to go on.",
       );
 
-      // ---- 6 back up your data
+      // ---- 6 back up your data (FRIDAY closed first, so nothing writes while it is copied)
       step(6, "Backing up your data");
+      const closed = await closeForBackup({ d, root, found, confirm, say });
+      reopen = Boolean(closed.reopen);
+      if (!closed.ok) return { code: closed.code, message: closed.message };
       const backup = await safety.backupStateAsync({
-        root,
+        root: home,
         version,
         product: "production",
         freeSpace: d.freeSpace,
@@ -657,7 +883,7 @@ async function updateApp(argv, deps = {}) {
       });
       if (!backup.ok) return { code: EXIT.FAILED, message: `${backup.error} Nothing was changed.` };
       const pending = safety.beginInstall({
-        root,
+        root: home,
         product: "production",
         version,
         currentVersion,
@@ -680,7 +906,7 @@ async function updateApp(argv, deps = {}) {
         .then((digest) => digest.toLowerCase() === String(verified.sha256).toLowerCase())
         .catch(() => false);
       if (!unchanged) {
-        safety.cancelInstall({ root });
+        safety.cancelInstall({ root: home });
         return {
           code: EXIT.FAILED,
           message:
@@ -690,10 +916,10 @@ async function updateApp(argv, deps = {}) {
       const handed = portable
         ? await handOverPortable({
             d,
-            root,
             found,
             staged,
             verified,
+            home,
             version,
             currentVersion,
             backup,
@@ -701,13 +927,14 @@ async function updateApp(argv, deps = {}) {
           })
         : await handOverSetup({ d, root, found, staged, safety });
       if (!handed.ok) {
-        safety.cancelInstall({ root });
+        safety.cancelInstall({ root: home });
         return { code: EXIT.FAILED, message: `${handed.error} FRIDAY was not changed.` };
       }
+      handedOver = !handed.staged;
 
       // ---- 8 the record
       step(8, "Writing the update record");
-      record.recordUpdate(root, {
+      record.recordUpdate(home, {
         updatedBy: "cmd",
         // Handed to Setup: the next start of the app settles it into `version` (electron/update-record.cjs settlePending).
         ...(handed.staged ? {} : { pendingVersion: version }),
@@ -719,7 +946,7 @@ async function updateApp(argv, deps = {}) {
         message: handed.staged
           ? `The installer was checked and kept at ${staged.file}. Setup runs on Windows only; run it there over your FRIDAY folder.`
           : portable
-            ? `The new Portable file ${handed.launched} was started. Close the old one when it asks; your data stays in the FRIDAY folder. The next start confirms the update.`
+            ? `The new Portable file ${handed.launched} was started. Close the old one when it asks; your data stays in ${home}. The next start confirms the update.`
             : `Setup was started for ${version}. It closes FRIDAY, installs in place and reopens it; your data stays. The next start confirms the update.`,
         handoffPid: handed.pid,
         launched: handed.launched || staged.file,
@@ -735,6 +962,13 @@ async function updateApp(argv, deps = {}) {
           : null,
     },
   );
+  const outcome = await locked.finally(() => {
+    // FRIDAY was closed for the backup but Setup never took over (it reopens FRIDAY itself when it runs): start it
+    // again, also when a step after the close failed with an error.
+    if (reopen && !portable && !handedOver && reopenApp(d, found.appExe)) {
+      say("FRIDAY was started again.");
+    }
+  });
   if (outcome && outcome.busy) return finish(EXIT.BUSY, `${outcome.message} Nothing was changed.`);
   return finish(outcome.code, outcome.message, outcome);
 }
@@ -782,10 +1016,10 @@ async function handOverSetup({ d, root, found, staged, safety }) {
 /** Copy the Portable file beside the running one (never over it), record it as pending, and start it. */
 async function handOverPortable({
   d,
-  root,
   found,
   staged,
   verified,
+  home,
   version,
   currentVersion,
   backup,
@@ -828,7 +1062,7 @@ async function handOverPortable({
       if (!copied.ok) return { ok: false, error: copied.error };
     }
     portableUpdate.beginUpdate({
-      home: root,
+      home,
       from: found.file,
       to: target,
       version,
@@ -843,13 +1077,13 @@ async function handOverPortable({
     });
     const started = await portableUpdate.confirmStarted(child);
     if (!started.ok) {
-      portableUpdate.failUpdate({ home: root, reason: String(started.error) });
+      portableUpdate.failUpdate({ home, reason: String(started.error) });
       return { ok: false, error: `The new file could not be started (${started.error}).` };
     }
     if (child.unref) child.unref();
     return { ok: true, launched: target, pid: child.pid };
   } catch (error) {
-    portableUpdate.failUpdate({ home: root, reason: String(error.message || error) });
+    portableUpdate.failUpdate({ home, reason: String(error.message || error) });
     return { ok: false, error: String(error.message || error) };
   }
 }
@@ -865,6 +1099,8 @@ module.exports = {
   parseArgs,
   installKind,
   versionFromName,
+  installedVersion,
+  portableHome,
   repairProgram,
   updateApp,
   cli,

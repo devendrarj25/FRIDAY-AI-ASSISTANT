@@ -133,6 +133,7 @@ const run = (
     );
 };
 
+type Row = { state: string; what: string; detail: string };
 let w: ReturnType<typeof world>;
 // The update reads this PC's setup verdict from the FRIDAY data folder. Without an explicit one it falls back to the
 // checkout's own development folder, so a verdict a real setup left on the machine decided what these runs recorded.
@@ -342,6 +343,66 @@ describe("update-root: refusals leave everything as it was", () => {
   });
 });
 
+describe("update-root: the Node.js / npm update window of the last setup", () => {
+  it("is still open: the update is refused before the lock and the snapshot, and nothing is changed (exit 2)", async () => {
+    const files = owned(w.root);
+    const before = files.map((f) => sha(path.join(w.root, f)));
+    w.push(() => write(w.pusher, "package.json", '{"name":"x","version":"1.0.3"}\n'));
+    const head = git(w.root, "rev-parse", "HEAD");
+    const calls: string[][] = [];
+    const r = await run(
+      w.root,
+      { build: true },
+      {
+        toolsUpgradePending: () => 4321,
+        runNpm: (args: string[]) => (calls.push(args), 0),
+      },
+    );
+    expect(r.code).toBe(upd.EXIT.REFUSED);
+    expect(r.text.replace(/\s+/g, " ")).toMatch(
+      /The Node\.js \/ npm update window from the last setup is still open: .*then run the update again\. Nothing was changed\./,
+    );
+    expect(calls).toEqual([]);
+    expect(r.snapshot).toBe("");
+    expect(git(w.root, "rev-parse", "HEAD")).toBe(head);
+    expect(fs.existsSync(path.join(w.root, "backup"))).toBe(false);
+    expect(upd.updateRecord.lockStatus(w.root).held).toBe(false);
+    expect(files.map((f) => sha(path.join(w.root, f)))).toEqual(before);
+  });
+
+  it("a check is never refused for it, and a closed window (or an unreadable state) lets the update run", async () => {
+    w.push(() => write(w.pusher, "src/app.txt", "two\n"));
+    const check = await run(w.root, { check: true }, { toolsUpgradePending: () => 4321 });
+    expect(check.code).toBe(0);
+    expect(check.text).not.toMatch(/update window/);
+    const throws = await run(
+      w.root,
+      {},
+      {
+        toolsUpgradePending: () => {
+          throw new Error("unreadable");
+        },
+      },
+    );
+    expect(throws.code, throws.text).toBe(0);
+    expect(fs.readFileSync(path.join(w.root, "src/app.txt"), "utf8")).toBe("two\n");
+    w.push(() => write(w.pusher, "src/app.txt", "three\n"));
+    const closed = await run(w.root, {}, { toolsUpgradePending: () => 0 });
+    expect(closed.code, closed.text).toBe(0);
+    expect(fs.readFileSync(path.join(w.root, "src/app.txt"), "utf8")).toBe("three\n");
+  });
+
+  it("the engine's own check reads the window's lock file (a live pid is open, none is closed)", () => {
+    const tools = require_(path.resolve(process.cwd(), "scripts/running-tools-upgrade.cjs"));
+    const lock = path.join(sandbox, `tools-${(n += 1)}.lock`);
+    fs.writeFileSync(lock, String(process.pid));
+    expect(tools.pending(lock)).toBe(process.pid);
+    fs.rmSync(lock, { force: true });
+    expect(tools.pending(lock)).toBe(0);
+    expect(typeof upd.defaultDeps().toolsUpgradePending).toBe("function");
+  });
+});
+
 describe("update-root: verification, dependencies, wrapper", () => {
   it("puts back a protected file that went MISSING or was TRUNCATED during the update (exit 5)", async () => {
     owned(w.root);
@@ -379,6 +440,130 @@ describe("update-root: verification, dependencies, wrapper", () => {
     );
     expect(r.liveChanged).toEqual(["conversations/active/chat1.json"]);
     expect(r.text).toMatch(/changed while the update ran/);
+  });
+
+  it("a SQLite -wal/-shm that SQLite deleted, or a -wal it emptied, is a live write: never put back next to the newer database", async () => {
+    for (const how of ["deleted", "emptied"] as const) {
+      w = world();
+      owned(w.root);
+      write(w.root, "database/friday.sqlite3", "DB-PAGES-OLD");
+      write(w.root, "database/friday.sqlite3-wal", "STALE-WAL-FRAMES");
+      write(w.root, "database/friday.sqlite3-shm", "SHM");
+      write(w.root, "memory/memory.sqlite3", "MEM-OLD");
+      write(w.root, "memory/memory.sqlite3-wal", "MEM-WAL");
+      const wal = path.join(w.root, "database", "friday.sqlite3-wal");
+      const shm = path.join(w.root, "database", "friday.sqlite3-shm");
+      const memWal = path.join(w.root, "memory", "memory.sqlite3-wal");
+      w.push(() => write(w.pusher, "package.json", '{"name":"x","version":"1.0.3"}\n'));
+      // While npm ci runs the kernel closes cleanly (SQLite deletes -wal and -shm) or checkpoints (the -wal is emptied).
+      const kernel = () => {
+        write(w.root, "database/friday.sqlite3", "DB-PAGES-NEWER");
+        if (how === "deleted") {
+          fs.rmSync(wal);
+          fs.rmSync(shm);
+          fs.rmSync(memWal);
+        } else {
+          fs.writeFileSync(wal, "");
+          fs.writeFileSync(memWal, "");
+        }
+        return 0;
+      };
+      const r = await run(w.root, {}, { runNpm: kernel });
+      expect(r.code, r.text).toBe(0);
+      expect(fs.readFileSync(path.join(w.root, "database/friday.sqlite3"), "utf8")).toBe(
+        "DB-PAGES-NEWER",
+      );
+      if (how === "deleted") {
+        expect(fs.existsSync(wal)).toBe(false);
+        expect(fs.existsSync(shm)).toBe(false);
+        expect(fs.existsSync(memWal)).toBe(false);
+      } else {
+        expect(fs.readFileSync(wal, "utf8")).toBe("");
+        expect(fs.readFileSync(memWal, "utf8")).toBe("");
+      }
+      const rows: Row[] = r.rows;
+      expect(rows.some((row) => row.what === "your data" && row.state === "FAILED")).toBe(false);
+      expect(rows.find((row) => row.what === "your data")?.state).toBe("KEPT");
+      expect(r.liveChanged).toEqual(
+        expect.arrayContaining(["database/friday.sqlite3-wal", "memory/memory.sqlite3-wal"]),
+      );
+      expect(r.text).toMatch(/changed while the update ran/);
+    }
+  });
+
+  it("a database that went missing is put back with the sidecars of the same snapshot, and a live sidecar is moved aside first", async () => {
+    owned(w.root);
+    write(w.root, "database/friday.sqlite3", "DB-PAGES-OLD");
+    write(w.root, "database/friday.sqlite3-wal", "WAL-OF-THE-SNAPSHOT");
+    w.push(() => write(w.pusher, "package.json", '{"name":"x","version":"1.0.3"}\n'));
+    const lose = () => {
+      fs.rmSync(path.join(w.root, "database/friday.sqlite3"));
+      fs.writeFileSync(path.join(w.root, "database/friday.sqlite3-wal"), "A-NEWER-WAL");
+      write(w.root, "database/friday.sqlite3-shm", "A-LIVE-SHM");
+      return 0;
+    };
+    const r = await run(w.root, {}, { runNpm: lose });
+    expect(r.code).toBe(5);
+    expect(r.text).toMatch(/database\/friday\.sqlite3/);
+    expect(fs.readFileSync(path.join(w.root, "database/friday.sqlite3"), "utf8")).toBe(
+      "DB-PAGES-OLD",
+    );
+    // The pair is from one moment: the snapshot's own -wal, and no -shm that the snapshot did not have.
+    expect(fs.readFileSync(path.join(w.root, "database/friday.sqlite3-wal"), "utf8")).toBe(
+      "WAL-OF-THE-SNAPSHOT",
+    );
+    expect(fs.existsSync(path.join(w.root, "database/friday.sqlite3-shm"))).toBe(false);
+    // Nothing live is deleted: the newer sidecars are kept inside the snapshot.
+    const aside = path.join(r.snapshot, "set-aside", "database");
+    expect(fs.readFileSync(path.join(aside, "friday.sqlite3-wal"), "utf8")).toBe("A-NEWER-WAL");
+    expect(fs.readFileSync(path.join(aside, "friday.sqlite3-shm"), "utf8")).toBe("A-LIVE-SHM");
+    // The owner is told where they went, in the same set-aside/ folder the Undo uses.
+    expect(r.setAside).toEqual(["database/friday.sqlite3-wal", "database/friday.sqlite3-shm"]);
+    const rows: Row[] = r.rows;
+    const moved = rows.find((row) => row.what === "database working files");
+    expect(moved?.state).toBe("NOTICE");
+    expect(moved?.detail).toMatch(/set-aside \(kept, not deleted\)/);
+  });
+
+  it("a database whose live sidecars cannot be moved aside is not put back beside them, and nothing live is lost", async () => {
+    owned(w.root);
+    write(w.root, "database/friday.sqlite3", "DB-PAGES-OLD");
+    write(w.root, "database/friday.sqlite3-wal", "WAL-OF-THE-SNAPSHOT");
+    w.push(() => write(w.pusher, "package.json", '{"name":"x","version":"1.0.3"}\n'));
+    const lose = () => {
+      fs.rmSync(path.join(w.root, "database/friday.sqlite3"));
+      fs.writeFileSync(path.join(w.root, "database/friday.sqlite3-wal"), "A-NEWER-WAL");
+      // The set-aside folder cannot be made (a file holds its name), so no sidecar can be moved.
+      const backups = fs
+        .readdirSync(path.join(w.root, "backup"))
+        .filter((n) => n.startsWith("update-"));
+      fs.writeFileSync(path.join(w.root, "backup", backups.sort().at(-1)!, "set-aside"), "x");
+      return 0;
+    };
+    const r = await run(w.root, {}, { runNpm: lose });
+    expect(r.code).toBe(5);
+    expect(fs.existsSync(path.join(w.root, "database/friday.sqlite3"))).toBe(false);
+    expect(fs.readFileSync(path.join(w.root, "database/friday.sqlite3-wal"), "utf8")).toBe(
+      "A-NEWER-WAL",
+    );
+    expect(r.setAside).toEqual([]);
+    const rows: Row[] = r.rows;
+    expect(rows.find((row) => row.what === "your data")?.detail).toMatch(/0 restored/);
+  });
+
+  it("a file that only ends like a sidecar, with no database beside it, is still put back when it goes missing", async () => {
+    owned(w.root);
+    write(w.root, "conversations/notes-journal", "my journal\n");
+    w.push(() => write(w.pusher, "package.json", '{"name":"x","version":"1.0.3"}\n'));
+    const lose = () => {
+      fs.rmSync(path.join(w.root, "conversations/notes-journal"));
+      return 0;
+    };
+    const r = await run(w.root, {}, { runNpm: lose });
+    expect(r.code).toBe(5);
+    expect(fs.readFileSync(path.join(w.root, "conversations/notes-journal"), "utf8")).toBe(
+      "my journal\n",
+    );
   });
 
   it("runs npm ci through the injected runner only when the package files changed", async () => {

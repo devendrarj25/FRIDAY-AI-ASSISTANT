@@ -397,9 +397,112 @@ describe("update:root brings the lock to the newest stable versions (folder with
     const rows = npmRows(r.rows);
     expect(rows[0]?.state).toBe("NOTICE");
     expect(rows[0]?.detail).toBe(
-      "electron.exe (pid 4242) from this folder is running; close it, then run npm run setup",
+      "electron.exe (pid 4242) from this folder holds node_modules; close it, then run npm ci",
+    );
+    expect(r.rows.find((row) => row.what === "next")?.detail).toBe(
+      "close the program named above, then npm ci (the packages did not install), then npm run build:win",
     );
     expect(JSON.parse(read(root, "system/update-record.json")).pendingSetup).toContain("npm ci");
+  });
+
+  // The owner's layout: FRIDAY installed in <root>\App (its main, renderer, GPU and utility processes) and the kernel's
+  // Python in <root>\runtime\.venv. They run from the folder but never open node_modules.
+  const appAndKernel = (root: string) => (dir: string) =>
+    dir === root
+      ? [
+          { pid: 10, name: "FRIDAY.exe" },
+          { pid: 11, name: "FRIDAY.exe" },
+          { pid: 12, name: "python.exe" },
+        ]
+      : [];
+
+  it("the installed FRIDAY in App and the kernel's Python (win32) do not stop npm ci", async () => {
+    const root = newRoot();
+    const asked: string[] = [];
+    const r = await run(
+      root,
+      {},
+      {
+        platform: "win32",
+        refreshLock: noRefresh(),
+        processesUnder: (dir: string) => (asked.push(dir), appAndKernel(root)(dir)),
+      },
+    );
+    expect(r.code, r.text).toBe(0);
+    expect(asked).toContain(path.join(root, "node_modules"));
+    expect(r.calls).toEqual([["ci"]]);
+    const rows = npmRows(r.rows);
+    expect(rows[0]?.state).toBe("DONE");
+    expect(rows[0]?.detail).not.toMatch(/holds node_modules|FRIDAY\.exe|python\.exe/);
+    expect(JSON.parse(read(root, "system/update-record.json")).pendingSetup || []).not.toContain(
+      "npm ci",
+    );
+  });
+
+  it("with --build, the installed FRIDAY running from App does not stop npm ci or the build", async () => {
+    const root = newRoot();
+    const r = await run(
+      root,
+      { build: true },
+      { platform: "win32", refreshLock: noRefresh(), processesUnder: appAndKernel(root) },
+    );
+    expect(r.code, r.text).toBe(0);
+    expect(r.calls).toEqual([["ci"], ["run", "build:win"]]);
+    expect(r.text).not.toMatch(/build was not started/);
+  });
+
+  it("a Node.js run from the folder (runtime node.exe) still stops npm ci, with the update's own advice", async () => {
+    const root = newRoot();
+    const r = await run(
+      root,
+      { build: true },
+      {
+        platform: "win32",
+        refreshLock: noRefresh(),
+        processesUnder: (dir: string) =>
+          dir === root
+            ? [
+                { pid: 10, name: "FRIDAY.exe" },
+                { pid: 77, name: "node.exe" },
+              ]
+            : [],
+      },
+    );
+    expect(r.code, r.text).toBe(upd.EXIT.SETUP_PENDING);
+    expect(r.calls).toEqual([]);
+    const rows = npmRows(r.rows);
+    expect(rows[0]?.state).toBe("NOTICE");
+    expect(rows[0]?.detail).toBe(
+      "node.exe (pid 77) from this folder holds node_modules; close it, then run npm run update:root:build again (or npm ci)",
+    );
+    expect(r.text.replace(/\s+/g, " ")).toMatch(
+      /The build was not started because npm ci could not run: a program from this folder holds node_modules/,
+    );
+  });
+
+  it("a program inside node_modules is counted whatever its name, and two holders are both counted", async () => {
+    const root = newRoot();
+    const r = await run(
+      root,
+      {},
+      {
+        platform: "win32",
+        refreshLock: noRefresh(),
+        processesUnder: (dir: string) =>
+          dir === path.join(root, "node_modules")
+            ? [{ pid: 5, name: "esbuild.exe" }]
+            : [
+                { pid: 5, name: "esbuild.exe" },
+                { pid: 6, name: "node.exe" },
+                { pid: 10, name: "FRIDAY.exe" },
+              ],
+      },
+    );
+    expect(r.code, r.text).toBe(0);
+    expect(r.calls).toEqual([]);
+    expect(npmRows(r.rows)[0]?.detail).toBe(
+      "esbuild.exe (pid 5) and 1 more from this folder hold node_modules; close them, then run npm ci",
+    );
   });
 
   it("another platform never reads the process list", async () => {

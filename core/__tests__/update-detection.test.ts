@@ -246,3 +246,290 @@ describe("the new installer is fetched ahead of time, and only fetched", () => {
     expect(updatesSource()).toContain("The installer is already downloaded and checked");
   });
 });
+
+describe("one start-up check, owned by the main process", () => {
+  it("the shell no longer checks at start, so its answer cannot be thrown away while lastCheck is stamped", () => {
+    const shell = src("src/lib/friday/shell-services.ts");
+    expect(shell).not.toContain("githubCheck(");
+    expect(shell).not.toMatch(/import\s*\{[^}]*\bgithubCheck\b[^}]*\}\s*from/);
+    expect(shell).not.toContain("startUpdateCheck");
+    // The toggle still saves autoCheck, and main's scheduler is what honours it.
+    expect(src("src/components/friday/settings/GeneralSettings.tsx")).toContain(
+      "githubSetConfig({ autoCheck: next })",
+    );
+    const main = src("electron/main.cjs");
+    const scheduler = main.slice(main.indexOf("function scheduleGithubChecks()"));
+    expect(scheduler.slice(0, 1600)).toContain(
+      "if (!cfg.autoCheck || !githubSync.updateRepo(cfg)) return;",
+    );
+    // A manual check in Settings > Updates stays a manual answer: it is not turned into a notice.
+    const handler = main.slice(main.indexOf('ipcMain.handle("github:check"'));
+    expect(handler.slice(0, handler.indexOf('ipcMain.handle("github:pull"'))).not.toContain(
+      "github:update-available",
+    );
+  });
+});
+
+describe("with no repository connected, the update reads follow the official one", () => {
+  const identity = require_(path.resolve(import.meta.dirname, "../../scripts/identity.cjs"));
+  const official = sync.normalizeRepo(identity.REPOSITORY);
+  const releases = (tag: string) =>
+    vi.fn(async (url: string) =>
+      String(url).includes("/releases")
+        ? new Response(
+            JSON.stringify(
+              String(url).includes("/latest")
+                ? { tag_name: tag, draft: false, prerelease: false, assets: [] }
+                : [{ tag_name: tag, draft: false, prerelease: false, assets: [] }],
+            ),
+            { status: 200 },
+          )
+        : new Response("{}", { status: 404 }),
+    );
+
+  it("is the official repository of the identity file", () => {
+    expect(official).toBe("devendrarj25/FRIDAY-AI-ASSISTANT");
+    expect(sync.officialRepo()).toBe(official);
+  });
+
+  it("a fresh install (no github.json) asks the official repository's releases and finds the newer one", async () => {
+    const fetch = releases("v9.9.9.9");
+    vi.stubGlobal("fetch", fetch);
+    expect(fs.existsSync(path.join(root, "config", "github.json"))).toBe(false);
+    // A token in the call (never saved) keeps this read off the shared anonymous limit gate other tests may close.
+    const out = await sync.checkUpdate(root, {
+      channel: "release",
+      currentVersion: "1.0.0.0",
+      updateToken: "t",
+    });
+    expect(out).toMatchObject({ ok: true, ref: "v9.9.9.9", updateAvailable: true });
+    const urls = fetch.mock.calls.map((call) => String(call[0]));
+    expect(urls.some((u) => u.includes(`/repos/${official}/releases`))).toBe(true);
+    // The download path reads the same repository.
+    const cfg = sync.updateCfg(sync.readConfig(root));
+    expect(cfg.repo).toBe(official);
+    expect(cfg.officialRepoDefault).toBe(true);
+    // The stored address stays empty: the field shows what the owner saved, and Friday Hub gets no fallback.
+    expect(sync.readConfig(root).repo).toBe("");
+    expect(sync.publicConfig(sync.readConfig(root)).updateRepo).toBe(official);
+  });
+
+  it("an empty field saved over an empty one changes nothing, and a connected repository wins", async () => {
+    await sync.writeConfig(root, { repo: "" });
+    expect(sync.readConfig(root).repoCleared).toBe(false);
+    expect(sync.updateRepo(sync.readConfig(root))).toBe(official);
+    await sync.writeConfig(root, { repo: "https://github.com/o/r.git" });
+    expect(sync.updateRepo(sync.readConfig(root))).toBe("o/r");
+    expect(sync.updateCfg(sync.readConfig(root)).officialRepoDefault).toBeUndefined();
+  });
+
+  it("a repository the owner removed stays removed: no request, the honest 'not connected' answer", async () => {
+    await sync.writeConfig(root, { repo: "o/r" });
+    await sync.writeConfig(root, { repo: "" });
+    expect(sync.readConfig(root).repoCleared).toBe(true);
+    const fetch = releases("v9.9.9.9");
+    vi.stubGlobal("fetch", fetch);
+    const out = await sync.checkUpdate(root, { channel: "release", currentVersion: "1.0.0.0" });
+    expect(out).toMatchObject({ ok: false, error: "No repository is connected." });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(sync.updateRepo(sync.readConfig(root))).toBe("");
+    // Saving one again switches the reads back on.
+    await sync.writeConfig(root, { repo: "o/r2" });
+    expect(sync.readConfig(root).repoCleared).toBe(false);
+    expect(sync.updateRepo(sync.readConfig(root))).toBe("o/r2");
+  });
+});
+
+describe("an installed FRIDAY notices its own folder in the background", () => {
+  const record = require_(path.resolve(import.meta.dirname, "../../electron/update-record.cjs"));
+  const A = "a".repeat(40);
+  const B = "b".repeat(40);
+  const C = "c".repeat(40);
+  let resources = "";
+  beforeEach(() => {
+    resources = fs.mkdtempSync(path.join(os.tmpdir(), "friday-detect-res-"));
+  });
+  afterEach(() => {
+    fs.rmSync(resources, { recursive: true, force: true });
+  });
+  const sourceFolder = () => {
+    fs.writeFileSync(path.join(root, "package.json"), "{}");
+    fs.mkdirSync(path.join(root, "config"), { recursive: true });
+    fs.writeFileSync(path.join(root, "config", "friday-version.json"), "{}");
+  };
+  const built = (commit: string) =>
+    fs.writeFileSync(
+      path.join(resources, record.BUILD_INFO_NAME),
+      JSON.stringify({ buildId: "b-1", commit }),
+    );
+  const folderAt = (commit: string) => {
+    fs.mkdirSync(path.join(root, "system"), { recursive: true });
+    expect(record.recordUpdate(root, { updatedBy: "cmd", sourceCommit: commit }).ok).toBe(true);
+  };
+
+  it("says nothing for the data folder of a Setup-only install, and asks GitHub nothing", async () => {
+    built(A);
+    const check = vi.fn();
+    expect(await sync.checkFolder(root, { resourcesDir: resources, check })).toBeNull();
+    expect(check).not.toHaveBeenCalled();
+  });
+
+  it("reports a build older than the folder (one payload, with both commits)", async () => {
+    sourceFolder();
+    built(A);
+    folderAt(B);
+    const check = vi.fn(async () => ({ ok: true, updateAvailable: false, appliedRef: B, ref: B }));
+    const out = await sync.checkFolder(root, { resourcesDir: resources, check });
+    expect(check).toHaveBeenCalledWith(root, { channel: "branch" });
+    expect(out).toMatchObject({
+      ok: true,
+      stale: true,
+      behind: false,
+      folderCommit: B,
+      builtCommit: A,
+    });
+  });
+
+  it("reports a folder behind GitHub, and nothing when the build and the folder are current", async () => {
+    sourceFolder();
+    built(B);
+    folderAt(B);
+    const behind = await sync.checkFolder(root, {
+      resourcesDir: resources,
+      check: async () => ({
+        ok: true,
+        updateAvailable: true,
+        appliedRef: B,
+        ref: C,
+        title: "fix: x",
+      }),
+    });
+    expect(behind).toMatchObject({
+      stale: false,
+      behind: true,
+      remoteCommit: C,
+      remoteTitle: "fix: x",
+    });
+    const current = await sync.checkFolder(root, {
+      resourcesDir: resources,
+      check: async () => ({ ok: true, updateAvailable: false, appliedRef: B, ref: B }),
+    });
+    expect(current).toBeNull();
+  });
+
+  it("never calls a Git checkout with only its own newer commits 'behind', nor a folder whose commit is unknown", async () => {
+    sourceFolder();
+    built(B);
+    folderAt(B);
+    const ahead = await sync.checkFolder(root, {
+      resourcesDir: resources,
+      check: async () => ({
+        ok: true,
+        updateAvailable: true,
+        appliedRef: B,
+        ref: C,
+        gitCheckout: true,
+        compareStatus: "behind",
+      }),
+    });
+    expect(ahead).toBeNull();
+    const unknown = await sync.checkFolder(root, {
+      resourcesDir: resources,
+      check: async () => ({ ok: true, updateAvailable: true, appliedRef: null, ref: C }),
+    });
+    expect(unknown).toBeNull();
+    // A failed read is silence, never a guess.
+    const failed = await sync.checkFolder(root, {
+      resourcesDir: resources,
+      check: async () => {
+        throw new Error("offline");
+      },
+    });
+    expect(failed).toBeNull();
+  });
+
+  it("with the real branch reader, a folder already at GitHub's head (no .git, update record) is not behind", async () => {
+    sourceFolder();
+    built(C);
+    folderAt(C);
+    await sync.writeConfig(root, {
+      repo: "o/r-folder",
+      branch: "main",
+      appliedRef: A,
+      updateToken: "t",
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        String(url).includes("/commits/")
+          ? new Response(
+              JSON.stringify({
+                sha: C,
+                commit: { message: "m", committer: { date: "2030-01-01T00:00:00Z" } },
+              }),
+              { status: 200 },
+            )
+          : new Response("{}", { status: 404 }),
+      ),
+    );
+    expect(await sync.checkFolder(root, { resourcesDir: resources })).toBeNull();
+  });
+
+  it("main asks only from an installed app, after the release check, and leaves a running folder update alone", () => {
+    const main = src("electron/main.cjs");
+    const check = main.slice(main.indexOf("async function runGithubCheck()"));
+    const body = check.slice(0, check.indexOf("\n}\n"));
+    // In `finally`: it runs whether or not a release was found, after the release check and its download.
+    const tail = body.slice(body.lastIndexOf("} finally {"));
+    expect(tail).toContain("if (app.isPackaged) void noteFolderState(getWorkspaceRoot());");
+    expect(body.lastIndexOf("} finally {")).toBeGreaterThan(
+      body.indexOf("await stageInBackground(root, result);"),
+    );
+    const note = main.slice(main.indexOf("async function noteFolderState(root)"));
+    // A failed release check (lastCheckError) is not followed by a second request; a running folder update is left alone.
+    expect(note.slice(0, 500)).toContain(
+      "if (!root || rootUpdater.running() || githubSync.readConfig(root).lastCheckError) return;",
+    );
+    expect(note.slice(0, 500)).toContain('send("root-update:stale", state)');
+    expect(src("electron/preload.cjs")).toContain('onRootUpdateStale: on("root-update:stale")');
+  });
+
+  it("turns the payload into one notice per commit, routed to Settings, that runs nothing", async () => {
+    const { folderUpdateNotices } = await import("../../src/lib/friday/notification-wiring");
+    expect(folderUpdateNotices(null)).toEqual([]);
+    expect(folderUpdateNotices({ stale: false, behind: false })).toEqual([]);
+    const both = folderUpdateNotices({
+      stale: true,
+      behind: true,
+      folderCommit: B,
+      builtCommit: A,
+      remoteCommit: C,
+      remoteTitle: "fix: x",
+    });
+    expect(both.map((n) => n.id)).toEqual([
+      `folder-update:behind:${C}`,
+      `folder-update:stale:${B}`,
+    ]);
+    expect(both[0]!.title).toBe("Folder update available — commit ccccccc");
+    for (const notice of both) {
+      expect(notice.route).toBe("/settings");
+      expect(notice.source).toBe("Updates");
+      expect(notice.detail).toMatch(/without your go-ahead/);
+    }
+    expect(both[0]!.detail).toContain("fix: x");
+    // The same commit gives the same id (never stacks); a new commit is news again.
+    expect(folderUpdateNotices({ behind: true, remoteCommit: C })[0]!.id).toBe(both[0]!.id);
+    expect(folderUpdateNotices({ behind: true, remoteCommit: A })[0]!.id).not.toBe(both[0]!.id);
+    // Two commits whose short forms are only digits stay two notices: the whole commit is in the id, so the notice key
+    // (which drops a trailing all-digit segment as a counter) still tells them apart.
+    const { noticeKey } = await import("../../src/lib/friday/notification-policy");
+    const one = folderUpdateNotices({ behind: true, remoteCommit: "1234567" + "a".repeat(33) })[0]!;
+    const two = folderUpdateNotices({ behind: true, remoteCommit: "7654321" + "b".repeat(33) })[0]!;
+    expect(noticeKey(one.source, one.id)).not.toBe(noticeKey(two.source, two.id));
+    // A commit with no usable characters gives no notice rather than an id with an empty subject.
+    expect(folderUpdateNotices({ behind: true, remoteCommit: "  " })).toEqual([]);
+    expect(src("src/lib/friday/notification-wiring.ts")).toContain(
+      "onRootUpdateStale?.((state) =>",
+    );
+  });
+});

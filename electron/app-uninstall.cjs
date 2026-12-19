@@ -16,6 +16,8 @@
  * The uninstaller refuses to run (exit code 2, nothing removed) while FRIDAY is open, so FRIDAY asks once in a native
  * dialog, then a hidden helper waits for this process to exit and starts it. The path and the switches travel in the
  * helper's environment, never in its command line, so a folder name with an apostrophe or an ampersand stays whole.
+ * The helper runs a %TEMP% copy of the uninstaller with `_?=<program folder>` and waits for it, so it reads the real exit
+ * code: a stop (a silent run answers its own messages) is written to <root>\logs\setup.log and shown in a plain message.
  * Portable runs have no uninstaller: the answer names the data folder instead.
  *
  * Pure: the registry, the file system and the process spawner are injected, so tests run it anywhere.
@@ -133,6 +135,17 @@ function confirmation(info, mode) {
   };
 }
 
+/** What the helper shows when the silent uninstaller stopped: the silent run answers its own stop messages, so this one says it. */
+function failureMessage(info, mode) {
+  const product = info?.product || "FRIDAY";
+  const what = mode === "erase" ? "uninstall and erase" : "uninstall";
+  return (
+    `The ${product} ${what} stopped before it finished, so ${product} may still be installed.\r\n\r\n` +
+    `A silent uninstall cannot show the reason. Open Windows Settings, Apps, and uninstall ${product} from there ` +
+    `(or run "Uninstall ${product}" in ${info?.appDir || "its program folder"}): it shows why it stopped and what to do.`
+  );
+}
+
 /** The hidden helper that waits for this process to exit, then runs the uninstaller silently. null when it cannot be built. */
 function launchPlan(
   info,
@@ -156,14 +169,34 @@ function launchPlan(
   // model server or a tray helper outlives it for a moment and would make the uninstaller stop and ask. The tree is every
   // program running from the program folder; the wait is bounded, and the uninstaller stops what is still left.
   const script =
-    "Set-Location -LiteralPath $env:TEMP; " +
+    // The helper now stays alive while the uninstaller runs, so its own process directory must not hold the program
+    // folder or the FRIDAY folder (Set-Location alone does not move it in Windows PowerShell).
+    "Set-Location -LiteralPath $env:TEMP; [Environment]::CurrentDirectory = $env:TEMP; " +
     "try { Wait-Process -Id ([int]$env:FRIDAY_UNINSTALL_PID) -Timeout 90 -ErrorAction SilentlyContinue } catch { }; " +
     "$prefix = $env:FRIDAY_UNINSTALL_APPDIR + [char]92; " +
     "for ($n = 0; $n -lt 60; $n++) { " +
     "$left = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessId -ne $PID -and $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) }); " +
     "if ($left.Count -eq 0) { break }; Start-Sleep -Seconds 1 }; " +
     "Start-Sleep -Seconds 2; " +
-    "Start-Process -FilePath $env:FRIDAY_UNINSTALL_EXE -ArgumentList $env:FRIDAY_UNINSTALL_ARGS";
+    // A plain NSIS uninstaller copies itself to %TEMP%, starts that copy and exits 0 at once, so its exit code says nothing.
+    // The helper makes that copy itself and runs it with `_?=<program folder>` (last and unquoted, NSIS reads the rest of
+    // the line), the way electron-builder runs an old uninstaller: the copy runs in place of the original, the original in
+    // App is free to be removed, and the real exit code comes back. Only when the copy cannot be made does it start the
+    // original as before.
+    "$copy = Join-Path $env:TEMP ('FRIDAY-uninstall-' + [guid]::NewGuid().ToString('N') + '.exe'); " +
+    "try { Copy-Item -LiteralPath $env:FRIDAY_UNINSTALL_EXE -Destination $copy -Force -ErrorAction Stop } catch { $copy = $null }; " +
+    "if (-not $copy) { Start-Process -FilePath $env:FRIDAY_UNINSTALL_EXE -ArgumentList $env:FRIDAY_UNINSTALL_ARGS; exit 0 }; " +
+    "$code = 1; " +
+    "try { $p = Start-Process -FilePath $copy -ArgumentList ($env:FRIDAY_UNINSTALL_ARGS + ' _?=' + $env:FRIDAY_UNINSTALL_APPDIR) -PassThru -ErrorAction Stop; " +
+    "$null = $p.Handle; $p.WaitForExit(); $code = $p.ExitCode } catch { $code = 1 }; " +
+    "for ($n = 0; $n -lt 10 -and (Test-Path -LiteralPath $copy); $n++) { Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue; if (Test-Path -LiteralPath $copy) { Start-Sleep -Seconds 1 } }; " +
+    // A silent uninstaller answers every stop message itself, so a stop is reported here: one line in FRIDAY's own install
+    // log (when the folder still has one) and one plain message, both from the environment.
+    "if ($code -ne 0) { " +
+    "$logs = $null; if ($env:FRIDAY_UNINSTALL_ROOT) { $logs = Join-Path $env:FRIDAY_UNINSTALL_ROOT 'logs' }; " +
+    "if ($logs -and (Test-Path -LiteralPath $logs -PathType Container)) { " +
+    "try { Add-Content -LiteralPath (Join-Path $logs 'setup.log') -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $env:FRIDAY_UNINSTALL_LOGLINE + ' (exit code ' + $code + ')') -Encoding ASCII -ErrorAction Stop } catch { } }; " +
+    "try { Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show($env:FRIDAY_UNINSTALL_FAILMSG, $env:FRIDAY_UNINSTALL_TITLE, 'OK', 'Warning') } catch { } }";
   return {
     command: shell,
     args: [
@@ -187,6 +220,10 @@ function launchPlan(
           mode === "erase" ? (info.proven ? "/S /DELETEDATA /DELETEROOT" : "/S /DELETEDATA") : "/S",
         FRIDAY_UNINSTALL_APPDIR: info.appDir,
         FRIDAY_UNINSTALL_PID: String(pid),
+        FRIDAY_UNINSTALL_ROOT: info.root || "",
+        FRIDAY_UNINSTALL_TITLE: `${info.product || "FRIDAY"} Uninstall`,
+        FRIDAY_UNINSTALL_LOGLINE: `${info.product || "FRIDAY"} uninstall from the app (${mode === "erase" ? "erase all data" : "keep data"}): the uninstaller stopped before it finished.`,
+        FRIDAY_UNINSTALL_FAILMSG: failureMessage(info, mode),
       },
     },
   };
@@ -231,4 +268,4 @@ async function run(mode, deps = {}) {
   };
 }
 
-module.exports = { describe, confirmation, launchPlan, run, MODES };
+module.exports = { describe, confirmation, failureMessage, launchPlan, run, MODES };
