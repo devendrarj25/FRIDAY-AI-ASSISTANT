@@ -53,6 +53,7 @@ const prefetch = require_("../../scripts/prefetch-models.cjs") as {
   openProgressBoard: (o: Record<string, unknown>) => {
     start: (rows: Record<string, unknown>[]) => void;
     finish: (id: string, fields: Record<string, unknown>) => void;
+    stop: () => void;
   };
 };
 const plain = (text: string) => text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
@@ -487,7 +488,10 @@ describe("the host draws what a child reports", () => {
       env: { ...process.env, NO_COLOR: "1" },
     });
     const writes = stream.out.map(plain);
-    const lastBoard = writes.findLastIndex((t) => /one\s+\[/.test(t));
+    let lastBoard = -1;
+    writes.forEach((t: string, i: number) => {
+      if (/one\s+\[/.test(t)) lastBoard = i;
+    });
     const next = writes.findIndex((t) => t.includes("the next stage of the child"));
     expect(lastBoard).toBeGreaterThanOrEqual(0);
     expect(next).toBeGreaterThan(lastBoard);

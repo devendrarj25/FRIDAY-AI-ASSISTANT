@@ -262,12 +262,14 @@ describe("catalogue", () => {
     expect(one("registry")[0]).toMatch(/env-registry\.cjs repair$/);
   });
 
-  it("gives npm ci 20 minutes, the toolchain 30, the model phases 60 and the rest 10", () => {
+  it("gives npm ci 20 minutes, the toolchain 30, the model phases 60, the runner update 120 and the rest 10", () => {
     const by = Object.fromEntries(engine.CATALOGUE.map((e) => [e.id, e.timeoutMs / 60_000]));
     expect(by["deps"]).toBe(20);
     expect(by["toolchain"]).toBe(30);
     expect(by["models"]).toBe(60);
     expect(by["voice"]).toBe(60);
+    // the runner update has its own inner limits (15 min update, 10 min installer and restore, 15 min repair per runner)
+    expect(by["runners"]).toBe(120);
     for (const id of [
       "electron",
       "runtimes",
@@ -276,7 +278,6 @@ describe("catalogue", () => {
       "service",
       "exe-packs",
       "toolkit",
-      "runners",
       "init-runtime",
       "registry",
     ]) {

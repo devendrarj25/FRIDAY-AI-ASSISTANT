@@ -390,7 +390,8 @@ describe("the CUDA 12 libraries are recorded on nvidia/cublas, not the shared nv
           opts,
         );
       };
-      record("package:cuda-libs", path.join(nvidia, "cublas"));
+      const cublas = path.join(nvidia, "cublas");
+      record("package:cuda-libs", cublas);
       record("package:cuda-libs-on-parent", nvidia);
       expect(ledger.isVerified("package:cuda-libs", opts)).toBe(true);
       expect(ledger.isVerified("package:cuda-libs-on-parent", opts)).toBe(true);

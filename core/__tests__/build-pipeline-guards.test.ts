@@ -350,13 +350,13 @@ describe("packing runs under an idle and a hard time limit", () => {
       stub.restore();
       fs.rmSync(root, { recursive: true, force: true });
     }
-    expect(stub.calls[0].args[0]).toBe(path.join(root, "scripts/electron-pack.cjs"));
-    expect(stub.calls[0].timing).toEqual({
+    expect(stub.calls[0]!.args[0]).toBe(path.join(root, "scripts/electron-pack.cjs"));
+    expect(stub.calls[0]!.timing).toEqual({
       summary: true,
       idleMs: 15 * 60_000,
       hardMs: 90 * 60_000,
     });
-    expect(stub.calls[1].timing).toEqual({ summary: true });
+    expect(stub.calls[1]!.timing).toEqual({ summary: true });
     expect(pipeline.STEP_LIMITS["scripts/electron-pack.cjs"]).toEqual({
       idleMs: 15 * 60_000,
       hardMs: 90 * 60_000,

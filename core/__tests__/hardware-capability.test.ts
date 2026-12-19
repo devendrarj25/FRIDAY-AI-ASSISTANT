@@ -846,7 +846,7 @@ describe("detectCapabilities with fake probes", () => {
     const files = ["C:\\Windows\\System32\\vulkan-1.dll"];
     const facts = async (fields: Record<string, unknown>) => {
       const fixture = JSON.parse(STATIC_NVIDIA_DESKTOP) as Record<string, unknown>;
-      delete fixture.vulkanIcds;
+      delete fixture["vulkanIcds"];
       const caps = await hw.detectCapabilities(
         winOptions(
           fakeShell({
@@ -860,19 +860,19 @@ describe("detectCapabilities with fake probes", () => {
     };
     // The RTX 2060 case: no legacy Khronos key at all (null), the driver lives under the adapter key.
     const adapterOnly = await facts({ vulkanIcds: null, vulkanAdapterIcds: 1 });
-    expect((adapterOnly.caps as { vulkan: Rec }).vulkan.driverCount).toBe(1);
+    expect((adapterOnly.caps as { vulkan: Rec }).vulkan["driverCount"]).toBe(1);
     expect(adapterOnly.vulkan).toBe(true);
     // An empty Khronos list does not outvote the adapter key.
     const both = await facts({ vulkanIcds: 0, vulkanAdapterIcds: 2 });
-    expect((both.caps as { vulkan: Rec }).vulkan.driverCount).toBe(2);
+    expect((both.caps as { vulkan: Rec }).vulkan["driverCount"]).toBe(2);
     expect(both.vulkan).toBe(true);
     // A missing Khronos key and an unreadable adapter list are "not measured": the loader decides, never "no Vulkan".
     const unread = await facts({ vulkanIcds: null, vulkanAdapterIcds: null });
-    expect((unread.caps as { vulkan: Rec }).vulkan.driverCount).toBeNull();
+    expect((unread.caps as { vulkan: Rec }).vulkan["driverCount"]).toBeNull();
     expect(unread.vulkan).toBe(true);
     // Both lists read and both empty: the loader alone is still not Vulkan.
     const none = await facts({ vulkanIcds: 0, vulkanAdapterIcds: 0 });
-    expect((none.caps as { vulkan: Rec }).vulkan.driverCount).toBe(0);
+    expect((none.caps as { vulkan: Rec }).vulkan["driverCount"]).toBe(0);
     expect(none.vulkan).toBe(false);
   });
 

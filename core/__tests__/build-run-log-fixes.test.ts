@@ -14,6 +14,7 @@ const pipeline = require_(path.join(ROOT, "scripts/build-pipeline.cjs")) as {
   seedElectronCache: (target: string, source: string) => string[];
   seedElectronChecksums: (cacheRoot: string, electronDir: string) => string;
   skipReason: (stdout: string) => string;
+  selfTestAnswer: (stdout: string) => Record<string, unknown> | null;
   runNode: (script: string, args: string[], root: string) => { notice: boolean };
 };
 

@@ -941,7 +941,7 @@ describe("a slow download is judged by its growth, an elevated installer by a na
   it("names every permission prompt before Start-Process -Verb RunAs waits on it, and keeps the once-only note", () => {
     const start = fn("Start-InstallerProcess");
     const said =
-      'Write-Step "waiting for the Windows permission prompt (UAC) for ${tool}: choose Yes (it may be behind this window)"';
+      'Write-Step "${tool}: say Yes to the Windows prompt (UAC), maybe behind this window"';
     expect(start.split(said)).toHaveLength(3);
     for (const at of [...start.matchAll(/-Verb RunAs/g)].map((m) => m.index ?? 0)) {
       const before = start.lastIndexOf(said, at);

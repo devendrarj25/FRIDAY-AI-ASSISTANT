@@ -1619,7 +1619,7 @@ function Start-InstallerProcess([string]$FilePath, [string[]]$Arguments, [bool]$
     Assert-UacNotDeclined $tool
     Write-ElevationNote (Split-Path -Leaf $FilePath)
     # An elevated start waits, silent and without a limit, until the permission prompt is answered: every prompt is named.
-    Write-Step "waiting for the Windows permission prompt (UAC) for ${tool}: choose Yes (it may be behind this window)"
+    Write-Step "${tool}: say Yes to the Windows prompt (UAC), maybe behind this window"
     try {
       return (Start-Process $FilePath -ArgumentList $Arguments -Verb RunAs -PassThru)
     } catch {
@@ -1635,7 +1635,7 @@ function Start-InstallerProcess([string]$FilePath, [string[]]$Arguments, [bool]$
     Assert-UacNotDeclined $tool
     Write-ElevationNote (Split-Path -Leaf $FilePath)
     # An elevated start waits, silent and without a limit, until the permission prompt is answered: every prompt is named.
-    Write-Step "waiting for the Windows permission prompt (UAC) for ${tool}: choose Yes (it may be behind this window)"
+    Write-Step "${tool}: say Yes to the Windows prompt (UAC), maybe behind this window"
     try {
       return (Start-Process $FilePath -ArgumentList $Arguments -Verb RunAs -PassThru)
     } catch {

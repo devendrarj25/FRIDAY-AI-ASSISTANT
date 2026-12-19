@@ -110,9 +110,9 @@ describe("the runner update step has a hard time limit above its own inner limit
     } finally {
       activity.withActivityCommand = original;
     }
-    expect(seen[0].args.some((a) => a.endsWith("runners-status.cjs"))).toBe(true);
-    expect(seen[0].limits).toEqual({ hardMs: 120 * 60_000 });
-    expect(seen[1].limits).toEqual({});
+    expect(seen[0]!.args.some((a) => a.endsWith("runners-status.cjs"))).toBe(true);
+    expect(seen[0]!.limits).toEqual({ hardMs: 120 * 60_000 });
+    expect(seen[1]!.limits).toEqual({});
     // The backstop never cuts a restore: per runner the update deadline, the installer, the restore and the repair
     // deadline, read from runners-status.cjs, for every runner it updates by itself.
     const runners = read("scripts/runners-status.cjs");
@@ -129,12 +129,12 @@ describe("the runner update step has a hard time limit above its own inner limit
     const autoUpdated = (runners.match(/const AUTO_UPDATE = new Set\(\[([^\]]*)\]\)/) || [
       "",
       "",
-    ])[1]
+    ])[1]!
       .split(",")
       .filter((s) => s.trim()).length;
     expect(autoUpdated).toBeGreaterThanOrEqual(1);
     const perRunner = deadline * 2 + Math.max(...installerLimits) * 2;
-    expect(seen[0].limits.hardMs).toBeGreaterThan(perRunner * autoUpdated);
+    expect(seen[0]!.limits["hardMs"]).toBeGreaterThan(perRunner * autoUpdated);
   });
 });
 

@@ -239,10 +239,10 @@ describe("only the x64 Windows Python is used, the build python-fit judges", () 
     const log = () => {};
     expect(rt.interpreterRuns("python", { spawn: spawn(86), log, host: "win32" })).toBe(false);
     expect(rt.interpreterRuns("python", { spawn: spawn(0), log, host: "win32" })).toBe(true);
-    expect(seen[0][1]).toContain("sysconfig.get_platform()");
-    expect(seen[0][1]).toContain("'win-amd64'");
+    expect(seen[0]![1]).toContain("sysconfig.get_platform()");
+    expect(seen[0]![1]).toContain("'win-amd64'");
     rt.interpreterRuns("python", { spawn: spawn(0), log, host: "linux" });
-    expect(seen[2][1]).toBe("import sys");
+    expect(seen[2]![1]).toBe("import sys");
   });
 
   it("winget is asked for the x64 build", () => {
