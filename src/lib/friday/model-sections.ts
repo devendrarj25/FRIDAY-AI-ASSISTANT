@@ -208,17 +208,85 @@ export function knowledgeLine(row: {
     : `${row.id}: ${row.basis}, cached ${ageWords(row.ageMs)}. Refresh is due; proven-free models stay free until it runs.`;
 }
 
-/** Runner id in config/local-runners.json -> package name in the Install Manager catalog. */
+/**
+ * Engine id -> package name in the installer catalog (src/lib/friday/catalog.ts), for every local engine the Models page
+ * installs, updates and starts: the launcher tiles of config/local-runners.json and the engines the desktop starts by id
+ * (electron/models.cjs ENGINE_CONTROL) that have no tile. A runner with no catalog row (GPT4All) installs from its
+ * official page.
+ */
 const RUNNER_PACKAGE: Record<string, string> = {
   ollama: "Ollama",
   lmstudio: "LM Studio",
   llamacpp: "llama.cpp",
   jan: "Jan",
+  koboldcpp: "KoboldCpp",
+  transformers: "Hugging Face runner",
   localai: "LocalAI",
+  vllm: "vLLM",
 };
 
 export function runnerPackage(runnerId: string): string {
   return RUNNER_PACKAGE[runnerId] ?? "";
+}
+
+/** Every engine id the Models page maps to an installer package. */
+export const ENGINE_IDS: readonly string[] = Object.keys(RUNNER_PACKAGE);
+
+/** The engine id that starts a catalog package, or "" when none does (a library or a CLI). */
+export function engineOfPackage(pkg: string): string {
+  return Object.keys(RUNNER_PACKAGE).find((id) => RUNNER_PACKAGE[id] === pkg) ?? "";
+}
+
+/** One row of "More engines": a model-owned package with no launcher tile, or an engine the desktop reports. */
+export type MoreEngineRow = {
+  key: string;
+  name: string;
+  /** The installer catalog package, or null when the engine is only started (no catalog row). */
+  pkg: string | null;
+  /** The id the desktop starts and stops it by, or null for a package nothing starts. */
+  engineId: string | null;
+};
+
+/**
+ * The rows of "More engines": every runtime the Models page owns that is not already a launcher tile (vLLM, LocalAI,
+ * llama-cpp-python, FRIDAY Core, the Hugging Face CLI ...), in catalog order, then any engine the desktop reports that
+ * neither a tile nor a catalog row covers. Cloud providers (configured with a key) are left out. Pure.
+ */
+export function moreEngineRows(
+  entries: readonly { pkg: string; method: string }[],
+  tileIds: readonly string[],
+  live: readonly { id: string; name: string }[] = [],
+): MoreEngineRow[] {
+  const tilePackages = new Set(tileIds.map((id) => RUNNER_PACKAGE[id]).filter(Boolean));
+  const tiles = new Set(tileIds);
+  const rows: MoreEngineRow[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    if (entry.method === "api-key" || tilePackages.has(entry.pkg) || seen.has(entry.pkg)) continue;
+    seen.add(entry.pkg);
+    const engineId = engineOfPackage(entry.pkg);
+    rows.push({ key: entry.pkg, name: entry.pkg, pkg: entry.pkg, engineId: engineId || null });
+  }
+  const covered = new Set(rows.map((row) => row.engineId).filter(Boolean));
+  for (const engine of live) {
+    if (tiles.has(engine.id) || covered.has(engine.id)) continue;
+    covered.add(engine.id);
+    const pkg = runnerPackage(engine.id);
+    rows.push({
+      key: `engine:${engine.id}`,
+      name: engine.name || engine.id,
+      pkg: pkg || null,
+      engineId: engine.id,
+    });
+  }
+  return rows;
+}
+
+/** The install button a package's row offers, from the installer's own row actions: Install, Update, or none. Pure. */
+export function engineInstallAction(actions: readonly string[]): "install" | "update" | null {
+  if (actions.includes("update")) return "update";
+  if (actions.includes("install")) return "install";
+  return null;
 }
 
 /** "7B", "1.5b", "135M" -> billions of parameters, or null when the text names none. */

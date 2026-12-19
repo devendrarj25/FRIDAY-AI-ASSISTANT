@@ -2138,7 +2138,11 @@ if (win) {
     if (probe.file) {
       found = fs.existsSync(expand(probe.file)) ? "present" : null;
     } else if (probe.cmd) {
-      const dirs = [...managedPathApi.toolkitProbeDirs(entry, process.env), ...managedDirs];
+      // A `*` probe folder (Ruby*-x64, ImageMagick*) is matched against the folders on this PC, never searched as text.
+      const dirs = [
+        ...managedPathApi.toolkitProbeDirs(entry, process.env, { expand: true }),
+        ...managedDirs,
+      ];
       let out = captureCommand(probe.cmd, probe.args || ["--version"], dirs);
       // The same locator the Install Manager uses (marker, the record's folders, WinGet Links and Packages): a program
       // that exists is installed even when this process's PATH does not list its folder or --version prints nothing.

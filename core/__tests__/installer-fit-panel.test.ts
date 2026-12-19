@@ -16,6 +16,7 @@ import {
 import type { InstallerCatalog } from "../../src/lib/friday/desktop";
 import type { CatalogState } from "../../src/lib/friday/use-installer-catalog";
 import { groupRows, INSTALLER_SCOPES } from "../../src/lib/friday/installer-fit";
+import { isModelFileTool, isModelOwnedTool } from "../../src/lib/friday/catalog";
 import {
   FIXED_NOW,
   NO_GPU_PC,
@@ -72,8 +73,15 @@ function html(
 const only = (catalog: InstallerCatalog, ...ids: string[]): InstallerCatalog =>
   withRows(catalog, {}, { rows: catalog.rows.filter((row) => ids.includes(row.id)) });
 
+/** The rows a scope lists: its kinds, and a model runner, cloud provider or model file only where models are listed. */
 const inScope = (catalog: InstallerCatalog, kinds: readonly string[], state: string) =>
-  catalog.rows.filter((row) => kinds.includes(row.kind) && row.fit.state === state);
+  catalog.rows.filter(
+    (row) =>
+      ((isModelOwnedTool(row.id, row.category) || isModelFileTool(row.id)) &&
+      (row.kind === "tool" || row.kind === "engine")
+        ? kinds.includes("model")
+        : kinds.includes(row.kind)) && row.fit.state === state,
+  );
 
 /** An enabled-or-disabled test that ignores the `disabled:` utility classes. */
 const isDisabled = (markup: string) => /\sdisabled(=|\s|>)/.test(markup);
@@ -417,5 +425,50 @@ describe("wiring", () => {
     expect(panel).toContain("dialOf(settings.approvalLevel, settings.halted)");
     expect(panel).toMatch(/update\(row\.id, dial\);[\s\S]*?outcome\.kind === "consent"/);
     expect(panel).toContain("update(row.id, dial, { granted: true })");
+  });
+});
+
+describe("the Install Manager's own look of the panel", () => {
+  const catalog = realCatalog(NO_GPU_PC);
+  const viaRow = withRows(
+    catalog,
+    {
+      ripgrep: {
+        installed: true,
+        installedVersion: "14.1.0",
+        latestVersion: "14.2.0",
+        updateStatus: "update",
+        source: "github-api",
+        via: "primary",
+      },
+    },
+    {},
+  );
+
+  it("shows no model runner among the Doctor rows (the Models page owns them)", () => {
+    const doctor =
+      /<section data-fit-doctor[\s\S]*?<\/section>/.exec(html(ready(catalog)))?.[0] ?? "";
+    expect(doctor).toContain('data-doctor-row="cuda-libs"');
+    expect(doctor).toContain("FFmpeg (LGPL, portable)");
+    for (const id of ["engine:llama.cpp", "friday-core", "engine:friday-runtime-llm"])
+      expect(doctor).not.toContain(`data-doctor-row="${id}"`);
+  });
+
+  it("names a row's source once, with the road it came by, on the Install Manager only", () => {
+    const im = article(html(ready(only(viaRow, "ripgrep"))), "ripgrep");
+    expect(im).toContain("via GitHub releases (primary)");
+    expect(im).not.toContain("Latest checked from");
+    expect(im.match(/GitHub releases/g)).toHaveLength(1);
+  });
+
+  it("gives Update the download icon the page's lists use, and keeps the Models page's own icon", () => {
+    const im = article(html(ready(only(viaRow, "ripgrep"))), "ripgrep");
+    const update = [...im.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].find((m) =>
+      m[1]!.includes("Update"),
+    )?.[1];
+    expect(update).toContain("lucide-download");
+    expect(update).not.toContain("lucide-refresh-cw");
+    const source = read("src/components/friday/InstallerFitPanel.tsx");
+    expect(source).toContain("const UpdateIcon = installManager ? Download : RefreshCw;");
   });
 });

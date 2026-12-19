@@ -396,6 +396,12 @@ export type InstallerUpdateResult = {
   error?: string;
 };
 
+/** The answer of `tools:reveal` (electron/main.cjs "Open folder"): the folder opened, or why it was refused. */
+export type ToolRevealResult = { ok: true; path: string } | { ok: false; error: string };
+
+/** Why main asks the catalogue's list to read again (`installer:catalog-changed`). */
+export type InstallerCatalogChange = { reason: "scan" | "latest" | "update"; at: number };
+
 /** One item of "Use local builds": what happened to a file or folder a build on this PC holds. */
 export type InstallerAdoptItem = {
   id: string;
@@ -909,6 +915,9 @@ type DesktopApi = {
   refreshInstallerCatalog?: () => Promise<InstallerRefreshResult>;
   adoptLocalBuilds?: () => Promise<InstallerAdoptResult>;
   updateInstallerRow?: (request: InstallerUpdateRequest) => Promise<InstallerUpdateResult>;
+  /** Opens the install folder the last scan found for a catalog row; refused outside the known homes. */
+  toolsReveal?: (pkg: string) => Promise<ToolRevealResult>;
+  onInstallerCatalogChanged?: (cb: (change: InstallerCatalogChange) => void) => () => void;
   governorStatus?: () => Promise<GovernorStatus>;
   /** Owner-pinned local models ("keep loaded") and the release-after-idle minutes (electron/main.cjs). */
   keepLoadedModels?: () => Promise<{ ids: string[] }>;
@@ -2329,6 +2338,24 @@ export function revealWorkspaceFolder(relative?: string) {
 
 export async function libraryReveal(id: string) {
   return (await api()?.libraryReveal?.(id)) ?? false;
+}
+
+/** "Open folder" on an Install Manager row. In the browser preview there is no folder to open. */
+export async function toolsReveal(pkg: string): Promise<ToolRevealResult> {
+  const reveal = api()?.toolsReveal;
+  if (!reveal) return { ok: false, error: "Open folder works in the desktop app" };
+  try {
+    return await reveal(pkg);
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/** Main's word that the Install Manager catalogue changed (a forced scan, a forced newest read, an update). */
+export function onInstallerCatalogChanged(
+  cb: (change: InstallerCatalogChange) => void,
+): () => void {
+  return api()?.onInstallerCatalogChanged?.(cb) ?? (() => {});
 }
 
 /** Native folder picker. Does not change the Folders / FRIDAY_ROOT pointer. */

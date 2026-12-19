@@ -3,7 +3,8 @@ import { toast } from "sonner";
 import { Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { EmptyState, HudPanel } from "@/components/friday/ui";
+import { EmptyState, HudPanel, LoadingState } from "@/components/friday/ui";
+import { ErrorState } from "@/components/friday/PageStates";
 import { installer, type ExtensionsInfo, type OwnToolEntry } from "@/lib/friday/installer-engine";
 import { useInstaller } from "@/lib/friday/use-installer";
 
@@ -23,7 +24,8 @@ const PLACEHOLDER: Record<Method, string> = {
 export function OwnToolsPanel({ title }: { title: string }) {
   const state = useInstaller();
   const desktop = state.bridge === "desktop";
-  const [info, setInfo] = useState<ExtensionsInfo | null>(null);
+  // undefined while the first read runs; null when the list could not be read (the panel offers Retry).
+  const [info, setInfo] = useState<ExtensionsInfo | null | undefined>(undefined);
   const [name, setName] = useState("");
   const [command, setCommand] = useState("");
   const [method, setMethod] = useState<Method>("winget");
@@ -84,6 +86,14 @@ export function OwnToolsPanel({ title }: { title: string }) {
     >
       {!desktop ? (
         <EmptyState title="Adding a tool needs the desktop app." />
+      ) : info === undefined ? (
+        <LoadingState label="Reading your own tools…" rows={2} />
+      ) : info === null ? (
+        <ErrorState
+          title="Your own tools could not be read"
+          error="The list of your own tools did not answer."
+          onRetry={reload}
+        />
       ) : (
         <div className="space-y-3">
           <p className="text-note text-muted-foreground">
@@ -140,6 +150,12 @@ export function OwnToolsPanel({ title }: { title: string }) {
               </span>
             ) : null}
           </div>
+          {mine.length === 0 ? (
+            <EmptyState
+              title="No tools of your own yet."
+              hint="Fill in the fields above and press Add tool."
+            />
+          ) : null}
           {mine.length > 0 ? (
             <ul className="divide-y divide-border rounded-surface border border-border">
               {mine.map((tool) => (

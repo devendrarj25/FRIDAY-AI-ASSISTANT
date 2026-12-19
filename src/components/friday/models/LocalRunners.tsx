@@ -4,22 +4,36 @@ import { ErrorState } from "@/components/friday/PageStates";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { desktopApi } from "@/lib/friday/desktop";
-import { isJobActive as isInstallJobActive } from "@/lib/friday/installer-engine";
-import { launcherLines, pinAgeLabel, runnerPackage } from "@/lib/friday/model-sections";
+import {
+  entryOf,
+  installer,
+  isJobActive as isInstallJobActive,
+} from "@/lib/friday/installer-engine";
+import {
+  engineInstallAction,
+  launcherLines,
+  pinAgeLabel,
+  runnerPackage,
+} from "@/lib/friday/model-sections";
 import { engineChips, runnerActionsFor, type RunnerActionId } from "@/lib/friday/models-local";
 import { useInstaller } from "@/lib/friday/use-installer";
 import runnersFile from "../../../../config/local-runners.json";
 import { ComfyPanel } from "./ComfyPanel";
+import { MoreEngines } from "./local/MoreEngines";
 import { useRunnerFlow } from "./local/use-runner-flow";
 import { refreshRunnerStatus, useRunnerStatus } from "./local/runner-flow-status";
 import { modelsPageClock } from "./use-models-page";
 
-/** Engines and launchers: every official launcher with the buttons that make sense for its state, and what each model serves. */
+/**
+ * Engines and launchers: every official launcher with the buttons that make sense for its state (Install, Update, Start,
+ * Stop), what each model serves, and "More engines" for the runtimes without a tile.
+ */
 export function LocalRunners({ comfy = true }: { comfy?: boolean } = {}) {
   const { phase, status, error, refresh } = useRunnerStatus();
   const flow = useRunnerFlow();
   // A finished install job changes what is installed: read the runner status again.
-  const finishedInstalls = useInstaller().jobs.filter(
+  const installerState = useInstaller();
+  const finishedInstalls = installerState.jobs.filter(
     (job) => !isInstallJobActive(job.phase),
   ).length;
   useEffect(() => {
@@ -57,6 +71,19 @@ export function LocalRunners({ comfy = true }: { comfy?: boolean } = {}) {
               runnerActionsFor(live, Boolean(runnerPackage(runner.id))),
             );
             const note = flow.notes[runner.id];
+            // The installer store's own row says whether this runner's package has an update (and never offers the
+            // same update again once it ran); the tile shows Update for it, with the same two clicks as Install.
+            const pkg = runnerPackage(runner.id);
+            const entry = pkg ? entryOf(pkg) : undefined;
+            const pkgJobActive = installerState.jobs.some(
+              (job) => job.pkg === pkg && isInstallJobActive(job.phase),
+            );
+            // A tile that offers Install (the runner reads as not installed) never offers Update beside it.
+            const canUpdate =
+              !actions.has("install") &&
+              !pkgJobActive &&
+              entry !== undefined &&
+              engineInstallAction(installer.actionsOf(entry).actions) === "update";
             return (
               <div key={runner.id} className="hud-tile min-w-0 rounded-surface px-3 py-2.5">
                 <div className="flex items-center justify-between gap-2">
@@ -152,12 +179,23 @@ export function LocalRunners({ comfy = true }: { comfy?: boolean } = {}) {
                       variant="outline"
                       aria-label={`Install ${runner.name}`}
                       title={launcherLines(runner, true).check}
+                      disabled={pkgJobActive}
                       onClick={() => {
                         setClicked((prev) => ({ ...prev, [runner.id]: true }));
                         flow.install(runner);
                       }}
                     >
                       {flow.confirmingInstall(runner.id) ? "Confirm install" : "Install"}
+                    </Button>
+                  ) : null}
+                  {canUpdate ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      aria-label={`Update ${runner.name}`}
+                      onClick={() => flow.install(runner, "update")}
+                    >
+                      {flow.confirmingUpdate(runner.id) ? "Confirm update" : "Update"}
                     </Button>
                   ) : null}
                   {actions.has("start") ? (
@@ -226,6 +264,7 @@ export function LocalRunners({ comfy = true }: { comfy?: boolean } = {}) {
           />
         ) : null}
       </HudPanel>
+      <MoreEngines />
       {comfy ? <ComfyPanel /> : null}
       <HudPanel title="Curated library" hint="official page plus a manual import">
         <ul className="space-y-1.5">

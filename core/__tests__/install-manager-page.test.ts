@@ -4,7 +4,7 @@
  * services and details it promises are on the page.
  */
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript";
 import { INSTALL_SECTIONS, PANEL_SECTIONS } from "../../src/lib/friday/installer-sections";
@@ -13,8 +13,13 @@ const root = path.resolve(import.meta.dirname, "../..");
 const read = (file: string) => readFileSync(path.join(root, file), "utf8");
 const PAGE = "src/routes/install-manager.tsx";
 
-function walk(visit: (node: ts.Node, sf: ts.SourceFile) => void) {
-  const sf = ts.createSourceFile(PAGE, read(PAGE), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+/** The page's own components (tabs, lists, row actions, the confirmation dialog, the link to Models). */
+const PARTS = readdirSync(path.join(root, "src/components/friday/install"))
+  .filter((name) => name.endsWith(".tsx"))
+  .map((name) => `src/components/friday/install/${name}`);
+
+function walk(visit: (node: ts.Node, sf: ts.SourceFile) => void, file = PAGE) {
+  const sf = ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const go = (node: ts.Node) => {
     visit(node, sf);
     ts.forEachChild(node, go);
@@ -23,16 +28,19 @@ function walk(visit: (node: ts.Node, sf: ts.SourceFile) => void) {
 }
 
 describe("Install Manager page", () => {
-  it("has no button without a handler", () => {
+  it("has no button without a handler, on the page and in its own components", () => {
+    expect(PARTS.length).toBeGreaterThanOrEqual(4);
     const dead: string[] = [];
-    walk((node, sf) => {
-      if (!ts.isJsxOpeningElement(node) && !ts.isJsxSelfClosingElement(node)) return;
-      if (!["Button", "button"].includes(node.tagName.getText(sf))) return;
-      const names = node.attributes.properties.map((p) => p.name?.getText(sf));
-      if (!["onClick", "asChild", "type", "disabled"].some((n) => names.includes(n))) {
-        dead.push(`line ${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}`);
-      }
-    });
+    for (const file of [PAGE, ...PARTS]) {
+      walk((node, sf) => {
+        if (!ts.isJsxOpeningElement(node) && !ts.isJsxSelfClosingElement(node)) return;
+        if (!["Button", "button"].includes(node.tagName.getText(sf))) return;
+        const names = node.attributes.properties.map((p) => p.name?.getText(sf));
+        if (!["onClick", "asChild", "type", "disabled"].some((n) => names.includes(n))) {
+          dead.push(`${file} line ${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}`);
+        }
+      }, file);
+    }
     expect(dead).toEqual([]);
   });
 
@@ -43,11 +51,13 @@ describe("Install Manager page", () => {
       [...body.matchAll(/^ {2}(?:async |private )*([a-zA-Z0-9_]+)(?:\s*=|\()/gm)].map((m) => m[1]),
     );
     const missing: string[] = [];
-    walk((node, sf) => {
-      if (ts.isPropertyAccessExpression(node) && node.expression.getText(sf) === "installer") {
-        if (!methods.has(node.name.text)) missing.push(`installer.${node.name.text}`);
-      }
-    });
+    for (const file of [PAGE, ...PARTS]) {
+      walk((node, sf) => {
+        if (ts.isPropertyAccessExpression(node) && node.expression.getText(sf) === "installer") {
+          if (!methods.has(node.name.text)) missing.push(`${file}: installer.${node.name.text}`);
+        }
+      }, file);
+    }
     const preload = read("electron/preload.cjs");
     const exposed = new Set([...preload.matchAll(/^ {2}([A-Za-z0-9_]+):/gm)].map((m) => m[1]));
     for (const name of [
@@ -100,6 +110,13 @@ describe("Install Manager page", () => {
     expect(engine).toContain("this.stopPolls()");
   });
 
+  it("opens a package's details only under a list section, once", () => {
+    const page = read(PAGE);
+    expect(PANEL_SECTIONS["Package details"]).toBe("lists");
+    expect(page.match(/<PackageDetails\b/g)).toHaveLength(1);
+    expect(page).toMatch(/isListSection\(section\) && selectedEntry \? \(\s*<PackageDetails/);
+  });
+
   it("shows a package's details and its service controls", () => {
     const page = read(PAGE);
     expect(page).toContain("<PackageDetails");
@@ -112,11 +129,13 @@ describe("Install Manager page", () => {
 describe("Install Manager page: local builds", () => {
   const page = read(PAGE);
 
-  it("shows the local builds panel in the software section, not under a registered panel title", () => {
-    const software = page.indexOf('section === "software"');
+  it("shows the local builds panel in the Health & Maintenance section, not under a registered panel title", () => {
+    const maintenance = page.indexOf('section === "maintenance"');
     const panel = page.indexOf("<LocalBuildsPanel />");
-    expect(panel).toBeGreaterThan(software);
-    expect(panel).toBeLessThan(page.indexOf('section === "queue"'));
+    expect(maintenance).toBeGreaterThanOrEqual(0);
+    expect(panel).toBeGreaterThan(maintenance);
+    expect(panel).toBeLessThan(page.indexOf('section === "ask"'));
+    expect(page.match(/<LocalBuildsPanel \/>/g)).toHaveLength(1);
     expect(page).not.toMatch(/<HudPanel[^>]*title="Local builds"/);
   });
 

@@ -710,11 +710,15 @@ contextBridge.exposeInMainWorld("friday", {
   // The Install Manager catalogue: fit, installed and latest version, update status per row.
   installerCatalog: () => ipcRenderer.invoke("installer:catalog"),
   refreshInstallerCatalog: () => ipcRenderer.invoke("installer:refresh"),
+  // Main says the catalogue's inputs changed (a forced scan, a forced newest read, an update): ask installerCatalog again.
+  onInstallerCatalogChanged: on("installer:catalog-changed"),
   updateInstallerRow: (request) => ipcRenderer.invoke("installer:update", request),
   // "Use local builds": copy verified models a build on this PC already made into the FRIDAY folder.
   adoptLocalBuilds: () => ipcRenderer.invoke("installer:adopt-local"),
   runToolJob: (job) => ipcRenderer.invoke("tools:run", job),
   cancelToolJob: (job) => ipcRenderer.invoke("tools:cancel", job),
+  // "Open folder": main opens the folder its own last scan found for the row, inside a known home only.
+  toolsReveal: (pkg) => ipcRenderer.invoke("tools:reveal", String(pkg || "")),
   listToolExtensions: () => ipcRenderer.invoke("tools:extensions"),
   addToolExtension: (entry) => ipcRenderer.invoke("tools:extension-add", entry),
   removeToolExtension: (id) => ipcRenderer.invoke("tools:extension-remove", id),

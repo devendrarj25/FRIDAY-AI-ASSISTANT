@@ -11,7 +11,15 @@
  * the UI has an observable effect.
  */
 
-import { catalog, categories, statusOf, type CatalogEntry, type CatalogStatus } from "./catalog";
+import {
+  catalog,
+  isModelOwned,
+  isModelFile,
+  sectionOf,
+  statusOf,
+  type CatalogEntry,
+  type CatalogStatus,
+} from "./catalog";
 import { isDesktop } from "./bridge";
 import { livePoller } from "./live-poll";
 import toolkitJson from "../../../config/agent-toolkit.json";
@@ -21,6 +29,7 @@ import {
   type InstallerView,
 } from "./installer-answers";
 import { readLocalState, restoreFromDisk, writeState } from "./persist";
+import { consentWording, type AutonomyDial } from "./installer-fit";
 
 export type JobAction = "install" | "update" | "repair" | "uninstall" | "rollback" | "verify";
 
@@ -34,6 +43,8 @@ export type JobPhase =
   | "Done"
   | "Failed"
   | "Manual"
+  /** The main process asked for the owner's OK (the autonomy dial): nothing ran; Approve re-runs it with the OK. */
+  | "Needs OK"
   | "Cancelled";
 
 export type Job = {
@@ -49,8 +60,56 @@ export type Job = {
   etaSeconds: number;
   targetVersion: string;
   error?: string;
+  /** The owner already said yes to this job (a confirmed click): the main process gets `consent: { granted: true }`. */
+  consent?: boolean;
+  /** Why the main process stopped it (a refusal, a manual step, the OK it needs), in its own words. */
+  reason?: string;
   startedAt: number;
   finishedAt?: number;
+};
+
+/** What the main process's installer catalogue says about one row: the one update verdict both lists show. */
+export type CatalogVerdict = {
+  updateStatus: "current" | "update" | "unknown" | "error";
+  installedVersion: string | null;
+  latestVersion: string | null;
+  notifyOnly: boolean;
+  checkedAt: number | null;
+  stale: boolean;
+  source: string | null;
+  error: string | null;
+};
+
+/** The row shape `applyCatalog` reads (a subset of the catalogue row in ./desktop). */
+export type CatalogVerdictRow = {
+  id: string;
+  updateStatus?: string | null;
+  installedVersion?: string | null;
+  latestVersion?: string | null;
+  notifyOnly?: boolean | null;
+  checkedAt?: number | null;
+  stale?: boolean | null;
+  source?: string | null;
+  error?: string | null;
+};
+
+/** The buttons an Install Manager row may show, decided from what is known about it. */
+export type RowActionKind = "install" | "update" | "repair" | "rollback" | "uninstall" | "scan";
+
+/** What runToolJob answers (the main process gate, then the job itself). */
+export type ToolJobResult = {
+  ok: boolean;
+  version?: string | null;
+  error?: string;
+  manual?: boolean;
+  /** The gate refused it (notify-only, unsupported, no OK given). */
+  allowed?: boolean;
+  needsConsent?: boolean;
+  reason?: string;
+  /** A runtime bundled in the app: it changes with a FRIDAY update, never from here. */
+  notifyOnly?: boolean;
+  /** Nothing was downloaded: the newest is already installed, or the same job was already running. */
+  reused?: boolean;
 };
 
 export type LogLevel = "info" | "ok" | "warn" | "error";
@@ -188,13 +247,16 @@ export type DesktopInstallerApi = {
   /** Which cloud providers actually have a stored credential right now. */
   providerKeys?: () => Promise<Record<string, boolean>>;
 
-  runToolJob?: (job: { id: string; action: JobAction }) => Promise<{
-    ok: boolean;
-    version?: string | null;
-    error?: string;
-    manual?: boolean;
-  }>;
-  cancelToolJob?: (job: { id: string; action: JobAction }) => Promise<boolean>;
+  runToolJob?: (job: {
+    id: string;
+    action: JobAction;
+    consent?: { granted: boolean };
+  }) => Promise<ToolJobResult>;
+  /** true/false (older main), or whether the kill was confirmed and the installer may still be closing. */
+  cancelToolJob?: (job: {
+    id: string;
+    action: JobAction;
+  }) => Promise<boolean | { cancelled?: boolean; stillRunning?: boolean } | undefined>;
   onToolProgress?: (cb: (event: ToolProgress) => void) => () => void;
 };
 
@@ -227,10 +289,17 @@ export type InstallerState = {
   extra: CatalogEntry[];
   /** Background services (Ollama, Docker, databases) and whether they run now. */
   services: ServiceRow[];
+  /** When the services were last read (null: not yet), and why the last read failed (null: it did not). */
+  servicesAt: number | null;
+  servicesError: string | null;
   /** Minutes a service FRIDAY started may sit unused before it is stopped; 0 = never. */
   serviceIdleMinutes: number;
   /** Service id -> the operation in flight. */
   serviceBusy: Record<string, ServiceOp>;
+  /** The installer catalogue's update verdict per tool id (desktop only): the one truth for "Update available". */
+  verdicts: Record<string, CatalogVerdict>;
+  /** Catalog name -> the real tool id it shows (one component, several names), from the scan. */
+  aliasOf: Record<string, string>;
 };
 
 const STORAGE_KEY = "friday.installer.v1";
@@ -239,6 +308,8 @@ const MAX_HISTORY = 120;
 const TICK_MS = 250;
 const SCAN_POLL_MS = 300_000;
 const SERVICE_POLL_MS = 15_000;
+/** How long a cancel waits for the main process to say whether the installer stopped before it frees the queue. */
+export const CANCEL_WAIT_MS = 8_000;
 
 const INSTALL_NICKNAMES: Record<string, string> = {
   python: "Python",
@@ -339,39 +410,72 @@ function failureReason(entry: CatalogEntry): string | null {
   return null;
 }
 
-/** Compare two version strings tolerantly ("v1.2.3", "1.2.3 (x64)", "installed"). */
-function sameVersion(a: string | null, b: string | null): boolean {
-  if (!a || !b) return false;
-  const norm = (v: string) => {
-    const m = /(\d+(?:\.\d+)*)/.exec(v);
-    return m ? m[1]! : v.trim().toLowerCase();
+/** Numeric dotted compare; a pre-release (1.0.0rc1, 2.0a3, 1.0.dev4) is older than its release. */
+function compareVersions(a: string, b: string): number {
+  const parse = (v: string) => {
+    const m = /^v?(\d+(?:\.\d+)*)(.*)$/.exec(String(v ?? "").trim());
+    if (!m) return { n: [] as number[], pre: false };
+    return {
+      n: m[1]!.split(".").map(Number),
+      pre: /^[-._]?(a|b|c|rc|alpha|beta|dev|pre)/i.test(m[2]!),
+    };
   };
-  if (a.trim().toLowerCase() === "installed") return true;
-  const x = norm(a);
-  const y = norm(b);
-  if (x === y) return true;
-  // A longer local build of the same release (1.2.3.4 vs 1.2.3) is not stale.
-  return x.startsWith(`${y}.`);
+  const x = parse(a);
+  const y = parse(b);
+  for (let i = 0; i < Math.max(x.n.length, y.n.length); i += 1) {
+    const d = (x.n[i] ?? 0) - (y.n[i] ?? 0);
+    if (d) return d;
+  }
+  return Number(y.pre) - Number(x.pre);
+}
+
+/**
+ * Is `latest` a newer release than `have`? The same comparator as the main process (electron/vendor-sources.cjs
+ * `isNewerVersion`, which the setup ledger, the inventory and the installer catalogue use), so the Software Catalog
+ * and "Downloads for this PC" never disagree: dotted numbers, a pre-release (3.0.0-rc1) older than its release, a
+ * packaging revision (3.4.13-1) the same release, a vendor build tail (2.47.1.windows.3) compared by its number.
+ * Text with no number ("installed", "configured") is never newer and never older.
+ */
+export function isNewerVersion(latest: string | null, have: string | null): boolean {
+  const read = (value: string | null) => {
+    const text = String(value ?? "")
+      .trim()
+      .replace(/^v/i, "")
+      .replace(/^(\d+(?:\.\d+)+)-\d+$/, "$1");
+    const m = /(\d+(?:\.\d+)*)(.*)$/.exec(text);
+    if (!m) return null;
+    return {
+      numbers: m[1]!,
+      tail: m[2]!
+        .split(/[^0-9]+/)
+        .filter(Boolean)
+        .map(Number),
+      pre: /^[-._]?(alpha|beta|rc|dev|pre|a|b|c)\d*(?:[-._]|$)/i.test(m[2]!),
+    };
+  };
+  const a = read(latest);
+  const b = read(have);
+  if (!a || !b) return false;
+  const byNumber = compareVersions(a.numbers, b.numbers);
+  if (byNumber) return byNumber > 0;
+  if (a.pre !== b.pre) return b.pre;
+  for (let i = 0; i < Math.max(a.tail.length, b.tail.length); i += 1) {
+    if ((a.tail[i] ?? 0) !== (b.tail[i] ?? 0)) return (a.tail[i] ?? 0) > (b.tail[i] ?? 0);
+  }
+  return false;
 }
 
 /** True only when `installed` is really older than `published`. A newer or equal build is current. */
 export function isOlderVersion(installed: string | null, published: string | null): boolean {
   if (!installed || !published) return false;
-  if (sameVersion(installed, published)) return false;
-  const parts = (v: string) => {
-    const m = /(\d+(?:\.\d+)*)/.exec(v);
-    return m ? m[1]!.split(".").map(Number) : null;
-  };
-  const a = parts(installed);
-  const b = parts(published);
-  // A label such as "configured" has no number to compare, so it never claims an update.
-  if (!a || !b) return false;
-  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
-    const delta = (a[i] ?? 0) - (b[i] ?? 0);
-    if (delta !== 0) return delta < 0;
-  }
-  return false;
+  return isNewerVersion(published, installed);
 }
+
+/** The same release by the one comparator (neither is newer than the other). */
+const sameRelease = (a: string | null, b: string | null): boolean =>
+  Boolean(a && b) && !isNewerVersion(a, b) && !isNewerVersion(b, a);
+
+const UPDATE_STATUSES = ["current", "update", "unknown", "error"] as const;
 
 const baseInstalled = (): InstalledMap =>
   Object.fromEntries(catalog.map((e) => [e.pkg, e.installed])) as InstalledMap;
@@ -422,8 +526,12 @@ class InstallerStore {
     probed: [],
     extra: [],
     services: [],
+    servicesAt: null,
+    servicesError: null,
     serviceIdleMinutes: 20,
     serviceBusy: {},
+    verdicts: {},
+    aliasOf: {},
   };
 
   private snapshot: InstallerState = this.state;
@@ -523,6 +631,12 @@ class InstallerStore {
       this.state.probe = {};
       this.state.probed = [];
       this.state.extra = [];
+      // FRIDAY keeps no installer download cache of its own on the desktop (winget, pip and npm keep theirs), so the
+      // preview's simulated cache number is not shown as if it were a folder on this PC.
+      this.state.cacheMb = 0;
+      // Windows installers and winget are process-global: the desktop queue runs one job at a time from the first
+      // paint, so the queue never says "2 parallel" while only one job moves.
+      this.state.concurrency = 1;
       this.bindDesktopProgress();
       void this.refreshFromSystem(false);
     }
@@ -574,10 +688,59 @@ class InstallerStore {
 
   /* ---------------------------------------------------------------- status */
 
-  /** Published version: the live registry lookup wins over the catalog value. */
+  /** The installer catalogue's verdict for a row, by its own id or the real tool id it shows. */
+  verdictOf(pkg: string): CatalogVerdict | null {
+    const own = this.state.verdicts[pkg];
+    if (own) return own;
+    const real = this.state.aliasOf[pkg];
+    return real ? (this.state.verdicts[real] ?? null) : null;
+  }
+
+  /** The verdict answers for what the scan reads now (same installed release), so it may decide the row. */
+  private currentVerdict(pkg: string): CatalogVerdict | null {
+    if (this.state.bridge !== "desktop") return null;
+    const verdict = this.verdictOf(pkg);
+    if (!verdict) return null;
+    const installed = this.state.installed[pkg] ?? null;
+    if (!installed) return verdict.installedVersion ? null : verdict;
+    return sameRelease(verdict.installedVersion, installed) ? verdict : null;
+  }
+
+  /**
+   * The main process's installer catalogue (electron/installer-catalog.cjs) read by the catalogue store: its update
+   * verdict knows revision-tagged builds and "a pinned answer never proves current", so it decides "Update available"
+   * for the Software Catalog too. One truth for both lists, and for "Update all" and the assistant.
+   */
+  applyCatalog(rows: readonly CatalogVerdictRow[]) {
+    const verdicts: Record<string, CatalogVerdict> = {};
+    for (const row of rows ?? []) {
+      if (!row?.id) continue;
+      const status = (UPDATE_STATUSES as readonly string[]).includes(String(row.updateStatus))
+        ? (row.updateStatus as CatalogVerdict["updateStatus"])
+        : "unknown";
+      verdicts[row.id] = {
+        updateStatus: status,
+        installedVersion: row.installedVersion ?? null,
+        latestVersion: row.latestVersion ?? null,
+        notifyOnly: row.notifyOnly === true,
+        checkedAt: typeof row.checkedAt === "number" ? row.checkedAt : null,
+        stale: row.stale === true,
+        source: row.source ?? null,
+        error: row.error ?? null,
+      };
+    }
+    this.state.verdicts = verdicts;
+    this.emit();
+  }
+
+  /** Published version: the catalogue's verdict, then the live registry lookup, then the catalog value. */
   latestOf(entry: CatalogEntry): string {
+    const verdict = this.currentVerdict(entry.pkg);
+    if (verdict?.latestVersion) return verdict.latestVersion;
     const live = this.state.latest[entry.pkg];
     if (live) return live;
+    const any = this.state.bridge === "desktop" ? this.verdictOf(entry.pkg) : null;
+    if (any?.latestVersion) return any.latestVersion;
     // On the desktop the bundled catalog version is history, not a fact about
     // today. An installed tool no source reports a newer version for is current
     // (its own version); anything else has no known latest and says so.
@@ -591,13 +754,20 @@ class InstallerStore {
 
   /** True when a live source (not the bundled catalog) named the newest version. */
   latestKnown(entry: CatalogEntry): boolean {
-    return Boolean(this.state.latest[entry.pkg]);
+    return (
+      Boolean(this.state.latest[entry.pkg]) ||
+      (this.state.bridge === "desktop" && Boolean(this.verdictOf(entry.pkg)?.latestVersion))
+    );
   }
 
   statusOf(entry: CatalogEntry): CatalogStatus {
     const installed = this.state.installed[entry.pkg] ?? null;
     if (installed) {
-      // Only a live registry lookup may claim an update exists. On the desktop
+      // The installer catalogue decides when it read the same installed release the scan reads now.
+      const verdict = this.currentVerdict(entry.pkg);
+      if (verdict?.updateStatus === "update") return "Update available";
+      if (verdict?.updateStatus === "current") return "Up to date";
+      // Otherwise only a live registry lookup may claim an update exists. On the desktop
       // the bundled catalog version is historical data, so comparing against it
       // left rows stuck on "Update available" even right after an upgrade.
       const live = this.state.latest[entry.pkg];
@@ -611,9 +781,128 @@ class InstallerStore {
     return "Not installed";
   }
 
-  /** Static catalog plus anything the live probe discovered. */
+  /** A runtime bundled in the app (Electron, FRIDAY Node, the pip bootstrap): FRIDAY updates it with herself. */
+  isNotifyOnly(pkg: string): boolean {
+    return this.verdictOf(pkg)?.notifyOnly === true;
+  }
+
+  /** When and where the newest version was last read for a row, for its "checked … ago" and Stale badges. */
+  updateCheckOf(
+    pkg: string,
+  ): Pick<CatalogVerdict, "updateStatus" | "checkedAt" | "stale" | "source" | "error"> | null {
+    const verdict = this.verdictOf(pkg);
+    if (!verdict) return null;
+    const { updateStatus, checkedAt, stale, source, error } = verdict;
+    return { updateStatus, checkedAt, stale, source, error };
+  }
+
+  /**
+   * An update that ran to the end and still reads the old version: the installed and the published version, so the
+   * row can say "Updated, still reads <installed>" in place of offering the same update again. Null otherwise.
+   */
+  updateStuckOf(pkg: string): { installed: string; published: string } | null {
+    const entry = entryOf(pkg);
+    if (!entry || !this.updateAlreadyTried(entry)) return null;
+    return { installed: this.state.installed[pkg] ?? "?", published: this.latestOf(entry) };
+  }
+
+  /** Whether a rollback can run for a row, and why not. */
+  rollbackOf(pkg: string): { available: boolean; target: string | null; reason: string } {
+    const previous = this.state.previous[pkg] ?? null;
+    const installed = this.state.installed[pkg] ?? null;
+    if (!previous || previous === installed) {
+      return {
+        available: false,
+        target: null,
+        reason: "No earlier version of this tool was recorded on this PC",
+      };
+    }
+    return {
+      available: true,
+      target: previous,
+      reason:
+        this.state.bridge === "desktop"
+          ? `Puts ${previous} back where FRIDAY kept that copy; otherwise the row says what to do`
+          : `Restores ${previous}`,
+    };
+  }
+
+  /**
+   * The buttons a row may have. A row the scan did not look at ("Unknown") offers a scan, not a repair or an
+   * uninstall of something nobody knows is there. Update is left out for a bundled runtime (it changes with a FRIDAY
+   * update) and for an update that already ran and still reads the old version (the row says so instead).
+   */
+  actionsOf(entry: CatalogEntry): { actions: RowActionKind[]; note: string | null } {
+    const status = this.statusOf(entry);
+    if (entry.method === "api-key") {
+      return { actions: [], note: "Configured with an API key in Models › Cloud" };
+    }
+    if (status === "Unknown") {
+      return { actions: ["scan"], note: "Not scanned on this PC yet" };
+    }
+    if (status === "Not installed") return { actions: ["install"], note: null };
+    const actions: RowActionKind[] = [];
+    let note: string | null = null;
+    if (status === "Update available") {
+      if (this.isNotifyOnly(entry.pkg)) note = "Changes with a FRIDAY update";
+      else if (this.updateStuckOf(entry.pkg)) {
+        const stuck = this.updateStuckOf(entry.pkg)!;
+        note = `Updated, still reads ${stuck.installed} (newest ${stuck.published})`;
+      } else actions.push("update");
+    }
+    actions.push("repair");
+    if (this.rollbackOf(entry.pkg).available) actions.push("rollback");
+    actions.push("uninstall");
+    return { actions, note };
+  }
+
+  /**
+   * Static catalog plus anything the live probe discovered. Complete on purpose: the Models page installs runners
+   * through this store and the assistant's "install ollama" finds them here. The Install Manager lists `listedEntries`.
+   */
   entries(): CatalogEntry[] {
     return this.state.extra.length ? [...catalog, ...this.state.extra] : catalog;
+  }
+
+  /**
+   * The rows the Install Manager lists, counts and acts on in bulk: no model, model runner or cloud model provider
+   * (those are the Models page's, see `modelsHomeOf`), and one row per real component. Several catalog names for one
+   * component (OpenCV and OpenCV (Python), Redis and Redis (server)) show once, under the real tool's name when the
+   * catalog has it, else the first name; the others are in `alsoKnownAs`.
+   */
+  listedEntries(): CatalogEntry[] {
+    const shown = new Set<string>();
+    const out: CatalogEntry[] = [];
+    const all = this.entries();
+    const names = new Set(all.map((e) => e.pkg));
+    for (const entry of all) {
+      // Models, model runners and model files (whisper weights) belong to the Models page; "Update all" and
+      // "Install required" read this list, so it holds exactly the rows the page shows.
+      if (isModelOwned(entry) || isModelFile(entry)) continue;
+      const real = this.state.aliasOf[entry.pkg];
+      // The real tool's own row wins; an alias name shows only when the catalog has no row under the real name.
+      // Names that differ only in case ("Whisper.cpp", "whisper.cpp") are one program, listed once.
+      const key = (real ?? entry.pkg).toLowerCase();
+      if (real && names.has(real)) continue;
+      if (shown.has(key)) continue;
+      shown.add(key);
+      out.push(entry);
+    }
+    return out;
+  }
+
+  /** The rows the Models page owns (runners, engines, cloud providers), for the Install Manager's link to Models. */
+  modelEntries(): CatalogEntry[] {
+    return this.entries().filter((entry) => isModelOwned(entry));
+  }
+
+  /** The other catalog names of the component a row shows. */
+  alsoKnownAs(pkg: string): string[] {
+    const real = this.state.aliasOf[pkg] ?? pkg;
+    const names = this.entries()
+      .map((e) => e.pkg)
+      .filter((name) => name !== pkg && (name === real || this.state.aliasOf[name] === real));
+    return [...new Set(names)];
   }
 
   installedVersion(pkg: string): string | null {
@@ -726,8 +1015,13 @@ class InstallerStore {
     }
   }
 
-  /** Real detection: probes the machine and the official registries. */
-  async refreshFromSystem(force = false): Promise<boolean> {
+  /**
+   * Real detection: probes the machine and the official registries. `force` reads the machine again; the newest
+   * versions are read again too unless `latest: false` (after a job: one tool changed on this PC, nothing upstream did,
+   * so the ~200 official sources are not asked again for every job of a batch).
+   */
+  async refreshFromSystem(force = false, opts: { latest?: boolean } = {}): Promise<boolean> {
+    const latestForce = force && opts.latest !== false;
     const desktop = this.desktopApi();
     if (!desktop) return false;
     if (this.detectInflight) {
@@ -744,7 +1038,7 @@ class InstallerStore {
         let latestFailed = false;
         const [detected, latest, keys] = await Promise.all([
           desktop.detectTools!(force),
-          desktop.latestToolVersions?.(force).catch(() => {
+          desktop.latestToolVersions?.(latestForce).catch(() => {
             latestFailed = true;
             return {};
           }) ?? Promise.resolve({}),
@@ -752,7 +1046,10 @@ class InstallerStore {
         ]);
         const installed: InstalledMap = {};
         const probe: Record<string, ProbeInfo> = {};
+        const aliasOf: Record<string, string> = {};
         (detected?.tools ?? []).forEach((t) => {
+          if (t.aliasOf && t.aliasOf !== t.id) aliasOf[t.id] = t.aliasOf;
+          for (const name of t.alsoKnownAs ?? []) if (name !== t.id) aliasOf[name] = t.id;
           installed[t.id] = t.installed ? (t.version ?? "installed") : null;
           probe[t.id] = {
             status: t.status,
@@ -786,6 +1083,7 @@ class InstallerStore {
         this.state.probed = Object.keys(probe);
         this.state.installed = installed;
         this.state.probe = probe;
+        this.state.aliasOf = aliasOf;
 
         // Tools the machine reports that the bundled catalog does not know about
         // become first-class rows instead of being silently dropped. Alias copies
@@ -798,9 +1096,8 @@ class InstallerStore {
           .filter((t) => !(t.alsoKnownAs ?? []).some((name) => catalogPkgs.has(name)))
           .map((t) => ({
             pkg: t.id,
-            category: categories.includes(t.category as CatalogEntry["category"])
-              ? (t.category as CatalogEntry["category"])
-              : "Developer Tools",
+            // Electron's rows and the owner's own tools may still use an older section name: read it through the map.
+            category: sectionOf(t.id, t.category) ?? "Developer Tools",
             source: t.source,
             url: t.url,
             method: (t.manager as CatalogEntry["method"]) ?? "vendor",
@@ -826,7 +1123,7 @@ class InstallerStore {
         ).length;
         this.push(
           "ok",
-          `detection complete — ${found}/${this.state.probed.length} probed tools installed, ${updates} update(s) available`,
+          `detection complete — ${found}/${this.state.probed.length} probed tools installed, ${updates} ${updates === 1 ? "update" : "updates"} available`,
         );
       } catch (err) {
         this.state.scanError = (err as Error).message || "the scan did not finish";
@@ -854,28 +1151,50 @@ class InstallerStore {
     job.detail = `${job.action} via ${this.state.probe[job.pkg]?.manager ?? "official source"}`;
     this.emit();
     let updateRan = false;
+    let ran = true;
     try {
-      const result = await desktop.runToolJob({ id: job.pkg, action: job.action });
+      const result = await desktop.runToolJob({
+        id: job.pkg,
+        action: job.action,
+        // The owner's confirmed click is the OK the autonomy gate asks for; without one, Balanced and Ask ask first.
+        ...(job.consent ? { consent: { granted: true } } : {}),
+      });
+      // A refusal or a manual step names its reason first (the gate's words), then any error text.
+      const reason = result?.reason || result?.error || "";
       if ((job as Job).phase === "Cancelled") {
         // The owner cancelled it while it ran: the row already says so and the queue has moved on.
       } else if (result?.ok) {
         updateRan = job.action === "update";
         job.targetVersion = result.version || job.targetVersion;
-        this.finish(job, Date.now());
-      } else if (result?.manual) {
-        // Not a failure: the component has no unattended installer on this
-        // machine, so the row reports the manual step instead of an error.
+        this.finish(job, Date.now(), result.version ?? null);
+        if (result.reused && job.action !== "uninstall")
+          job.detail = `${job.detail} (nothing new to download)`;
+      } else if (result?.needsConsent) {
+        // Not a failure and nothing ran: the autonomy dial wants the owner's OK. Approve runs it again with the OK.
+        ran = false;
+        job.phase = "Needs OK";
+        job.progress = 0;
+        job.finishedAt = Date.now();
+        job.reason = reason || "this needs your OK";
+        job.detail = `waiting for your OK · ${job.reason}`;
+        this.push("warn", `${job.pkg}: ${job.action} needs your OK — ${job.reason}`);
+      } else if (result?.manual || result?.notifyOnly || result?.allowed === false) {
+        // Not a failure: no unattended route on this machine (a manual step), a runtime that changes with a FRIDAY
+        // update, or a refusal that names its cause. The row says what to do instead of "failed".
         job.phase = "Manual";
         job.progress = 100;
         job.finishedAt = Date.now();
-        job.detail = result.error || "manual step required — open the vendor page";
+        job.reason = reason || "manual step required — open the vendor page";
+        job.detail = job.reason;
         this.record(job, "cancelled");
         this.push("warn", `${job.pkg}: ${job.detail}`);
       } else {
         job.phase = "Failed";
         job.progress = 100;
         job.finishedAt = Date.now();
-        job.error = result?.error || "the installer reported a failure — see the log";
+        // A failure names the installer's own error first, then the gate's reason.
+        job.error =
+          result?.error || result?.reason || "the installer reported a failure — see the log";
         this.record(job, "failed");
         this.push("error", `${job.pkg}: ${job.error}`);
       }
@@ -886,9 +1205,9 @@ class InstallerStore {
       this.record(job, "failed");
       this.push("error", `${job.pkg}: ${job.error}`);
     } finally {
-      // Re-probe so the row shows the real post-install state, then always
-      // release the queue even if IPC or detection failed unexpectedly.
-      await this.refreshFromSystem(true).catch(() => false);
+      // Re-probe so the row shows the real post-install state (the machine only: nothing upstream changed), then always
+      // release the queue even if IPC or detection failed unexpectedly. A job that waits for the OK changed nothing.
+      if (ran) await this.refreshFromSystem(true, { latest: false }).catch(() => false);
       if (updateRan) this.noteUpdateOutcome(job.pkg);
       this.emit();
       // A cancel already freed this job's place in the queue (and the next job may be running): do not free it twice.
@@ -930,6 +1249,8 @@ class InstallerStore {
    * parallel. Keep UI actions queued while executing exactly one real job. */
   private pumpDesktopQueue() {
     if (this.state.bridge !== "desktop" || this.desktopActive) return;
+    // Pause and a lost connection hold the queue on the desktop too: a queued job waits, the running one finishes.
+    if (this.state.paused || !this.state.online) return;
     const next = this.state.jobs.find((candidate) => candidate.phase === "Queued");
     if (!next) return;
     this.desktopActive = true;
@@ -1116,7 +1437,8 @@ class InstallerStore {
     }
   }
 
-  private finish(job: Job, now: number) {
+  /** A finished job. `reported` is the version the main process read after it (desktop); null when it did not say. */
+  private finish(job: Job, now: number, reported: string | null = null) {
     job.phase = "Done";
     job.progress = 100;
     job.finishedAt = now;
@@ -1128,6 +1450,17 @@ class InstallerStore {
       this.state.installed[job.pkg] = null;
       job.detail = "removed";
       this.push("ok", `${job.pkg} uninstalled (rollback point kept)`);
+    } else if (job.action === "rollback" && this.state.bridge === "desktop") {
+      // On this PC the version is what the main process read afterwards, never the target the page asked for: the scan
+      // right after shows what is really installed.
+      if (reported) {
+        this.state.previous[job.pkg] = before;
+        this.state.installed[job.pkg] = reported;
+      }
+      job.detail = reported
+        ? `rolled back to ${reported}`
+        : "rollback finished — reading this PC again";
+      this.push("warn", `${job.pkg} ${job.detail}`);
     } else if (job.action === "rollback") {
       this.state.previous[job.pkg] = before;
       this.state.installed[job.pkg] = job.targetVersion || null;
@@ -1136,6 +1469,17 @@ class InstallerStore {
     } else if (job.action === "verify" || job.action === "repair") {
       job.detail = job.action === "repair" ? "repaired and revalidated" : "verified";
       this.push("ok", `${job.pkg} ${job.detail}`);
+    } else if (this.state.bridge === "desktop") {
+      // On this PC the row shows what the main process read after the job, never the version the page aimed at (the
+      // scan right after reads it again): an update with no reported version keeps the old one until then, so the row
+      // never claims "current" from a target alone.
+      this.state.previous[job.pkg] = before;
+      this.state.installed[job.pkg] =
+        reported ?? (job.action === "update" ? before : (before ?? "installed"));
+      job.detail = reported
+        ? `${job.action === "update" ? "updated to" : "installed"} ${reported}`
+        : `${job.action === "update" ? "update finished" : "installed"} — reading this PC again`;
+      this.push("ok", `${job.pkg} ${job.detail} — ready for FRIDAY`);
     } else {
       this.state.previous[job.pkg] = before;
       this.state.installed[job.pkg] = job.targetVersion;
@@ -1162,7 +1506,12 @@ class InstallerStore {
 
   /* --------------------------------------------------------------- actions */
 
-  enqueue(pkg: string, action: JobAction): Job | null {
+  /**
+   * Queue a job. `consent: true` only from a click the owner already confirmed (Update all, Install Required, the
+   * toolkit, a consent dialog): the main process's autonomy gate takes it as the owner's OK. Without it, Balanced and
+   * Ask every time stop a machine-wide install or an update at "Needs OK" and the row asks.
+   */
+  enqueue(pkg: string, action: JobAction, opts: { consent?: boolean } = {}): Job | null {
     const entry = entryOf(pkg);
     if (!entry) {
       this.log("error", `unknown package "${pkg}"`);
@@ -1170,9 +1519,15 @@ class InstallerStore {
     }
     const existing = this.state.jobs.find((j) => j.pkg === pkg && isActive(j.phase));
     if (existing) {
+      // A queued job the owner now confirmed carries the OK when it starts.
+      if (opts.consent && existing.phase === "Queued") existing.consent = true;
       this.log("warn", `${pkg} already ${existing.phase.toLowerCase()} — job reused`);
       return existing;
     }
+    // A job that stopped for the owner's OK is replaced by the new request, not listed twice.
+    this.state.jobs = this.state.jobs.filter(
+      (j) => !(j.pkg === pkg && j.action === action && j.phase === "Needs OK"),
+    );
     const target =
       action === "uninstall"
         ? ""
@@ -1212,6 +1567,7 @@ class InstallerStore {
       speedMbps: 0,
       etaSeconds: 0,
       targetVersion,
+      ...(opts.consent ? { consent: true } : {}),
       startedAt: Date.now(),
     };
     this.state.jobs = [...this.state.jobs, job];
@@ -1244,33 +1600,145 @@ class InstallerStore {
     return job;
   }
 
-  cancel(id: string) {
+  /**
+   * Cancel a job. The row says so at once. On the desktop the running job's place in the queue is freed once the main
+   * process says the installer stopped, or after CANCEL_WAIT_MS when it does not answer, so a slow answer never keeps
+   * the queue shut. When it answers that the installer is still closing (an elevated installer FRIDAY cannot end), the
+   * next job waits until that run returns, so two Windows installers never overlap.
+   */
+  cancel(id: string): Promise<void> {
     const job = this.state.jobs.find((j) => j.id === id);
-    if (!job || !isActive(job.phase)) return;
-    if (this.state.bridge === "desktop") {
-      void this.desktopApi()?.cancelToolJob?.({ id: job.pkg, action: job.action });
-    }
+    if (!job || !isActive(job.phase)) return Promise.resolve();
+    const running = this.state.bridge === "desktop" && this.desktopJobId === job.id;
+    const answer =
+      this.state.bridge === "desktop"
+        ? this.desktopApi()?.cancelToolJob?.({ id: job.pkg, action: job.action })
+        : undefined;
     job.phase = "Cancelled";
     job.detail = "cancelled by operator";
     job.finishedAt = Date.now();
     this.record(job, "cancelled");
     this.push("warn", `${job.pkg}: ${job.action} cancelled`);
-    // The running job that is cancelled must not keep the queue shut if the main process is slow to answer.
-    if (this.state.bridge === "desktop" && this.desktopJobId === job.id) {
-      this.released.add(job.id);
-      this.desktopJobId = null;
-      this.desktopActive = false;
-      this.pumpDesktopQueue();
-    }
     this.emit();
+    if (!running) return Promise.resolve();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const waited = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), CANCEL_WAIT_MS);
+    });
+    return Promise.race([Promise.resolve(answer).catch(() => undefined), waited]).then((said) => {
+      if (timer !== undefined) clearTimeout(timer);
+      if (said && typeof said === "object" && said.stillRunning === true) {
+        job.detail = "stopping — the installer is still closing; the next job waits for it";
+        this.push("warn", `${job.pkg}: the installer is still closing, the queue waits for it`);
+        this.emit();
+        return;
+      }
+      // Still holding the queue (its run has not returned yet): free it now.
+      if (this.desktopJobId === job.id) {
+        this.released.add(job.id);
+        this.desktopJobId = null;
+        this.desktopActive = false;
+        this.pumpDesktopQueue();
+        this.emit();
+      }
+    });
   }
 
-  retry(id: string) {
+  /** Run a job that stopped at "Needs OK" again, with the owner's OK. */
+  approve(id: string): boolean {
+    const job = this.state.jobs.find((j) => j.id === id);
+    if (!job || job.phase !== "Needs OK") return false;
+    job.consent = true;
+    job.phase = "Queued";
+    job.progress = 0;
+    delete job.finishedAt;
+    delete job.error;
+    job.detail = "queued · approved by you";
+    this.push("info", `${job.pkg}: ${job.action} approved`);
+    this.emit();
+    if (this.state.bridge === "desktop") this.pumpDesktopQueue();
+    else this.ensureTimer();
+    return true;
+  }
+
+  /** Say no to a job that waits for the OK: it ends as cancelled and nothing runs. */
+  decline(id: string): boolean {
+    const job = this.state.jobs.find((j) => j.id === id);
+    if (!job || job.phase !== "Needs OK") return false;
+    job.phase = "Cancelled";
+    job.finishedAt = Date.now();
+    job.detail = "not approved";
+    this.record(job, "cancelled");
+    this.push("info", `${job.pkg}: ${job.action} not approved`);
+    this.emit();
+    return true;
+  }
+
+  /** The words of the consent dialog for a job that waits for the OK (the same wording "Downloads for this PC" uses). */
+  consentRequest(id: string, dial: AutonomyDial): { title: string; lines: string[] } | null {
+    const job = this.state.jobs.find((j) => j.id === id);
+    if (!job || job.phase !== "Needs OK") return null;
+    const entry = entryOf(job.pkg);
+    const verdict = this.verdictOf(job.pkg);
+    if (job.action === "rollback") {
+      // A rollback swaps the installed copy for an older one: its own words, never an install's.
+      const installed = this.state.installed[job.pkg] ?? "unknown";
+      const back =
+        job.targetVersion && job.targetVersion !== "latest" && job.targetVersion !== installed
+          ? job.targetVersion
+          : "the copy FRIDAY kept";
+      const lines = [
+        dial === "balanced"
+          ? "Balanced asks before rolling a tool back."
+          : "Ask every time is on, so a rollback needs your OK.",
+        `Installed ${installed}, goes back to ${back}.`,
+        "Nothing changes until you agree.",
+      ];
+      if (job.reason) lines.push(`FRIDAY says: ${job.reason}.`);
+      return { title: `Roll back ${job.pkg}?`, lines };
+    }
+    const words = consentWording(
+      {
+        name: job.pkg,
+        installedVersion: this.state.installed[job.pkg] ?? null,
+        latestVersion: entry ? this.latestOf(entry) : null,
+        source: verdict?.source ?? null,
+      },
+      dial,
+      job.action === "update" ? "update" : "install",
+    );
+    return job.reason
+      ? { ...words, lines: [...words.lines, `FRIDAY says: ${job.reason}.`] }
+      : words;
+  }
+
+  /** Resolves with the job once it stops running (done, failed, manual, waiting for the OK, cancelled). */
+  whenSettled(id: string): Promise<Job | null> {
+    const now = this.state.jobs.find((j) => j.id === id);
+    if (!now || !isActive(now.phase)) return Promise.resolve(now ? { ...now } : null);
+    // A plain listener: waiting on a job neither starts the page's pollers nor counts as a view being open.
+    return new Promise((resolve) => {
+      const listener = () => {
+        const job = this.state.jobs.find((j) => j.id === id);
+        if (job && isActive(job.phase)) return;
+        this.listeners.delete(listener);
+        resolve(job ? { ...job } : null);
+      };
+      this.listeners.add(listener);
+    });
+  }
+
+  /**
+   * Run a finished job again. The OK an earlier confirmed click gave is not carried over: a plain Retry click is not a
+   * confirmation, so the autonomy gate asks again ("Needs OK"). `consent` only from a click the owner confirmed now.
+   */
+  retry(id: string, opts: { consent?: boolean } = {}) {
     const job = this.state.jobs.find((j) => j.id === id);
     if (!job) return;
     this.state.jobs = this.state.jobs.filter((j) => j.id !== id);
     this.emit();
-    this.enqueue(job.pkg, job.action);
+    if (opts.consent) this.enqueue(job.pkg, job.action, { consent: true });
+    else this.enqueue(job.pkg, job.action);
   }
 
   clearFinished() {
@@ -1282,13 +1750,37 @@ class InstallerStore {
 
   setPaused(paused: boolean) {
     this.state.paused = paused;
-    this.push("warn", paused ? "queue paused" : "queue resumed");
+    this.push(
+      "warn",
+      paused
+        ? this.state.bridge === "desktop"
+          ? "queue paused — the running job finishes, the next waits"
+          : "queue paused"
+        : "queue resumed",
+    );
     this.emit();
+    if (!paused) this.pumpDesktopQueue();
+  }
+
+  /** Whether "+1 parallel" means anything here: the desktop runs one installer at a time on purpose. */
+  parallelSupported(): boolean {
+    return this.state.bridge !== "desktop";
   }
 
   setConcurrency(n: number) {
-    // Wraps instead of clamping, so the "+1" control cycles 1..6 and back to 1 and is never stuck at the top.
-    this.state.concurrency = Number.isFinite(n) && n >= 1 && n <= 6 ? Math.floor(n) : 1;
+    if (this.state.bridge === "desktop") {
+      // Windows installers and winget are process-global: the desktop queue runs one job at a time by design.
+      this.state.concurrency = 1;
+      this.push(
+        "info",
+        "the desktop runs one installer at a time (Windows installers cannot share)",
+      );
+      this.emit();
+      return;
+    }
+    // Clamps to 1..6: the stepper's "-" and "+" stop at the bounds (they are disabled there), so a value past either
+    // bound stays at that bound instead of jumping to the other end. Not a number is the safe 1.
+    this.state.concurrency = Number.isFinite(n) ? Math.min(6, Math.max(1, Math.floor(n))) : 1;
     this.push("info", `parallel jobs set to ${this.state.concurrency}`);
     this.emit();
   }
@@ -1300,6 +1792,8 @@ class InstallerStore {
       online ? "network restored" : "network offline — downloads halted",
     );
     this.emit();
+    // Queued desktop jobs waited for the connection: they start again now.
+    if (online) this.pumpDesktopQueue();
   }
 
   scanAll() {
@@ -1332,19 +1826,34 @@ class InstallerStore {
     this.ensureTimer();
   }
 
-  updateAll(): number {
-    const pending = this.entries().filter(
-      (e) => this.statusOf(e) === "Update available" && !this.updateAlreadyTried(e),
+  /**
+   * Queue every listed row with an update, once. Left out: a bundled runtime (it changes with a FRIDAY update), an
+   * update that already ran and still reads old, and the Models page's rows. `consent` when the owner confirmed it.
+   */
+  updateAll(opts: { consent?: boolean } = {}): number {
+    const pending = this.listedEntries().filter(
+      (e) =>
+        this.statusOf(e) === "Update available" &&
+        !this.isNotifyOnly(e.pkg) &&
+        !this.updateAlreadyTried(e),
     );
-    pending.forEach((e) => this.enqueue(e.pkg, "update"));
+    pending.forEach((e) =>
+      opts.consent
+        ? this.enqueue(e.pkg, "update", { consent: true })
+        : this.enqueue(e.pkg, "update"),
+    );
     return pending.length;
   }
 
-  installMissingRequired(): number {
-    const missing = this.entries().filter(
+  installMissingRequired(opts: { consent?: boolean } = {}): number {
+    const missing = this.listedEntries().filter(
       (e) => e.requirement === "required" && !this.state.installed[e.pkg],
     );
-    missing.forEach((e) => this.enqueue(e.pkg, "install"));
+    missing.forEach((e) =>
+      opts.consent
+        ? this.enqueue(e.pkg, "install", { consent: true })
+        : this.enqueue(e.pkg, "install"),
+    );
     return missing.length;
   }
 
@@ -1358,7 +1867,7 @@ class InstallerStore {
    * rows (WSL 2, Docker Desktop, the Sandbox runner) were always queued here and the scan marks an edition that lacks
    * them. `options` is kept for callers and changes nothing.
    */
-  installToolkit(_options: { optional?: boolean } = {}): number {
+  installToolkit(options: { optional?: boolean; consent?: boolean } = {}): number {
     const byName = new Map(this.entries().map((e) => [e.pkg, e]));
     // On the desktop only a package the scan has looked at counts as installed;
     // the catalog's seeded flags are not evidence.
@@ -1390,14 +1899,18 @@ class InstallerStore {
         return byName.has(row.pkg);
       })
       .map((row) => byName.get(row.pkg) as CatalogEntry);
-    picked.forEach((e) => this.enqueue(e.pkg, "install"));
+    picked.forEach((e) =>
+      options.consent
+        ? this.enqueue(e.pkg, "install", { consent: true })
+        : this.enqueue(e.pkg, "install"),
+    );
     return picked.length;
   }
 
-  fixIssues(): number {
+  fixIssues(opts: { consent?: boolean } = {}): number {
     const broken = this.state.jobs.filter((j) => j.phase === "Failed");
-    broken.forEach((j) => this.retry(j.id));
-    const required = this.installMissingRequired();
+    broken.forEach((j) => this.retry(j.id, opts));
+    const required = this.installMissingRequired(opts);
     this.log(
       "info",
       `repair sweep — ${broken.length} failed jobs retried, ${required} required packages queued`,
@@ -1405,12 +1918,37 @@ class InstallerStore {
     return broken.length + required;
   }
 
+  /** The MB freed (0 on the desktop, which keeps no cache of FRIDAY's own). The toast should use `clearCacheReport`. */
   clearCache(): number {
+    return this.clearCacheReport().freedMb ?? 0;
+  }
+
+  /**
+   * Clean the installer cache and say what really happened: `freedMb` is the real size that was freed, or null when
+   * there was no cache of FRIDAY's own to clean (the desktop: winget, pip and npm keep and clean their own), and
+   * `message` is the sentence for the toast, which never claims "0 MB reclaimed".
+   */
+  clearCacheReport(): { freedMb: number | null; message: string } {
+    if (this.state.bridge === "desktop") {
+      this.state.cacheMb = 0;
+      const message =
+        "No installer cache of FRIDAY's own on this PC — winget, pip and npm clean their own";
+      this.push("info", message);
+      this.emit();
+      return { freedMb: null, message };
+    }
     const freed = Math.round(this.state.cacheMb);
     this.state.cacheMb = 0;
-    this.push("ok", `installer cache cleared — ${formatMb(freed)} reclaimed`);
+    const message =
+      freed > 0 ? `Cache cleared — ${formatMb(freed)} reclaimed` : "The cache was already empty";
+    this.push(
+      "ok",
+      freed > 0
+        ? `installer cache cleared — ${formatMb(freed)} reclaimed`
+        : "installer cache already empty",
+    );
     this.emit();
-    return freed;
+    return { freedMb: freed > 0 ? freed : null, message };
   }
 
   resetEnvironment() {
@@ -1447,11 +1985,17 @@ class InstallerStore {
     if (!desktop?.toolServices) return;
     try {
       const snapshot = await desktop.toolServices();
-      this.state.services = snapshot.services;
-      this.state.serviceIdleMinutes = snapshot.idleMinutes;
+      this.state.services = Array.isArray(snapshot?.services) ? snapshot.services : [];
+      if (typeof snapshot?.idleMinutes === "number")
+        this.state.serviceIdleMinutes = snapshot.idleMinutes;
+      this.state.servicesAt = Date.now();
+      this.state.servicesError = null;
       this.emit();
     } catch (err) {
-      this.push("error", `service check failed: ${(err as Error).message}`);
+      // The panel shows the failure with Retry instead of reading forever; the last good list stays.
+      this.state.servicesError = (err as Error).message || "the services could not be read";
+      this.push("error", `service check failed: ${this.state.servicesError}`);
+      this.emit();
     }
   }
 
@@ -1521,8 +2065,15 @@ class InstallerStore {
   }
 }
 
+/** Still running or waiting in the queue. A manual step and a job that waits for the owner's OK are settled: they hold no slot. */
 function isActive(phase: JobPhase) {
-  return phase !== "Done" && phase !== "Failed" && phase !== "Cancelled";
+  return (
+    phase !== "Done" &&
+    phase !== "Failed" &&
+    phase !== "Cancelled" &&
+    phase !== "Manual" &&
+    phase !== "Needs OK"
+  );
 }
 
 function hash(s: string) {
@@ -1578,7 +2129,7 @@ export function handleInstallerCommand(text: string): string | null {
   if (/^(install required|install missing required|install the required packages?)\b/.test(lower)) {
     const n = installer.installMissingRequired();
     return n
-      ? `${n} required package(s) queued in Install Manager.`
+      ? `${n} required ${n === 1 ? "package" : "packages"} queued in Install Manager.`
       : "Every required catalog row already has a detected install.";
   }
   if (/^(update all( packages)?|update (the )?install manager)\b/.test(lower)) {
@@ -1597,7 +2148,7 @@ export function handleInstallerCommand(text: string): string | null {
     )
   ) {
     const snap = installer.getSnapshot();
-    const entries = installer.entries();
+    const entries = installer.listedEntries();
     const installed = entries.filter((e) => snap.installed[e.pkg]).length;
     const updates = entries.filter((e) => installer.statusOf(e) === "Update available").length;
     const missingRequired = entries.filter(

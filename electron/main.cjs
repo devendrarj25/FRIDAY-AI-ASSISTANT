@@ -11475,13 +11475,63 @@ ipcMain.handle("tools:detect", async (_e, force) => {
   const scan = await toolchain.detectTools({ force: Boolean(force) });
   await discoverLocalBuildsAsync().catch(() => []);
   recordInventory(scan);
+  // A forced scan (Scan All, the re-scan after a job) changed what the catalogue reads: its list asks again.
+  if (force) send("installer:catalog-changed", { reason: "scan", at: Date.now() });
   return scan;
 });
+// When the scan's newest answers were read: the Install Manager catalogue takes them as its own newest (one truth).
+let latestSeenAt = null;
 ipcMain.handle("tools:latest", async (_e, force) => {
   latestSeen = await toolchain.latestVersions({ force: Boolean(force) });
+  latestSeenAt = Date.now();
   recordInventory(toolchain.lastDetected());
+  // Scan All also asks the catalogue's own source chains again (engines, packs), rate limited and in the background.
+  if (force) {
+    try {
+      getInstallerCatalog().requestRefresh("manual");
+    } catch (error) {
+      log(`installer catalogue refresh after scan: ${String(error?.message || error)}`);
+    }
+    // The catalogue snapshot reads these newest answers at once: the Software list and "Downloads for this PC" ask
+    // again, so both name the same newest version.
+    send("installer:catalog-changed", { reason: "latest", at: Date.now() });
+  }
   return latestSeen;
 });
+// After an update the catalogue's two inputs are read again: the machine (a forced scan) and the newest answers (the
+// quiet read, where only the tool the job dropped asks its sources again), then the page's lists are told. One read
+// runs at a time and calls that arrive meanwhile share one more read after it, so a queue of updates costs at most two
+// reads and no timer is started.
+let catalogueResync = null;
+let catalogueResyncAgain = false;
+function resyncToolCatalogue(reason) {
+  if (catalogueResync) {
+    catalogueResyncAgain = true;
+    return catalogueResync;
+  }
+  catalogueResyncAgain = false;
+  catalogueResync = (async () => {
+    // Yield once first, so even a read that fails at once ends after this slot was taken, never before.
+    await null;
+    for (;;) {
+      try {
+        const scan = await toolchain.detectTools({ force: true });
+        latestSeen = await toolchain.latestVersions({ force: false });
+        latestSeenAt = Date.now();
+        recordInventory(scan);
+      } catch (error) {
+        log(`installer catalogue re-read after ${reason}: ${String(error?.message || error)}`);
+      }
+      if (!catalogueResyncAgain) break;
+      catalogueResyncAgain = false;
+    }
+    // The slot frees in the same step as the last check, so a call that arrives later starts its own read and is
+    // never folded into a read that has already ended.
+    catalogueResync = null;
+    send("installer:catalog-changed", { reason, at: Date.now() });
+  })();
+  return catalogueResync;
+}
 
 // ---- Install Manager catalogue (electron/installer-catalog.cjs) -----------------------------------------------
 // Every row with its fit for this PC, installed and latest version, update status and the official source that
@@ -11497,6 +11547,8 @@ function getInstallerCatalog() {
     enginePrefer: () => ownerPrefField("brainEnginePrefer", "auto"),
     tools: () => toolchain.TOOLS,
     detected: () => toolchain.lastDetected(),
+    // The scan's newest answers (tools:latest): the gate, both lists and this catalogue name one newest version.
+    toolLatest: () => (latestSeen ? { at: latestSeenAt, versions: latestSeen } : null),
     packs: () => require("./toolchain-pack.cjs").readManifest().packs || [],
     runners: () =>
       require("./resource-paths.cjs").readConfigJson("local-runners.json", {}).value?.runners || [],
@@ -11584,27 +11636,68 @@ function ownerAutonomyDial() {
   const { dial, halted } = ownerAutonomyState();
   return halted ? "ask" : dial;
 }
+/**
+ * The owner's OK as the page sends it: `{ granted: true }`, or `true` from a click the owner confirmed (the Models
+ * page's second Install click, a confirmed "Update all"). Anything else is no OK. Pure.
+ */
+function ownerConsentOf(consent) {
+  if (consent === true) return { granted: true };
+  if (consent && typeof consent === "object" && consent.granted === true) return { granted: true };
+  return undefined;
+}
+/**
+ * The catalogue row of a tool id. A catalogue name ("Transformers", "Redis (server)", "Tesseract OCR engine") answers
+ * for its real tool through toolchain's alias map, so the gate finds the real row; the job keeps the page's id, which
+ * its progress events are keyed by.
+ */
+function gateRowOf(catalogApi, id) {
+  const realId = toolchain.toolById(id)?.id || id;
+  const rows = catalogApi.snapshot().rows || [];
+  return rows.find((item) => item.id === realId) || rows.find((item) => item.id === id) || null;
+}
+/** A refusal the page can show as it is: the reason is also the error text, never a generic failure. */
+function gateRefusal(decision) {
+  return {
+    ok: false,
+    allowed: false,
+    ...decision,
+    ...(decision.reason ? { error: decision.reason } : {}),
+  };
+}
 async function gatedToolJob({ id, action, consent }) {
   const catalogApi = getInstallerCatalog();
-  const row = catalogApi.snapshot().rows.find((item) => item.id === id);
+  const row = gateRowOf(catalogApi, id);
   const dial = ownerAutonomyDial();
+  const granted = ownerConsentOf(consent);
   if (action === "update") {
-    const decision = catalogApi.planUpdate({ row, autonomy: dial, consent });
-    if (!decision.allowed) return { ok: false, ...decision };
+    // The installer decides whether anything is newer (an installed newest downloads nothing); the gate decides
+    // whether this update may run: notify-only, unsupported, then consent or Full autonomy.
+    const decision = catalogApi.planUpdate({
+      row,
+      autonomy: dial,
+      consent: granted,
+      installerDecides: true,
+    });
+    if (!decision.allowed) return gateRefusal(decision);
     log(`tool update ${id} allowed (${decision.via})`);
+    return { gate: decision };
+  }
+  // A rollback swaps the installed copy for an older one: the same consent as an update (Full autonomy runs).
+  if (action === "rollback") {
+    const decision = catalogApi.planRollback({ row, autonomy: dial, consent: granted });
+    if (!decision.allowed) return gateRefusal(decision);
+    log(`tool rollback ${id} allowed (${decision.via})`);
     return { gate: decision };
   }
   // A fresh install of a machine-wide tool writes into Windows' folders: it needs the owner's yes or Full autonomy.
   if (action === "install" && row?.home === "machine" && row.installed !== true) {
-    if (consent?.granted !== true && dial !== "full") {
-      return {
-        ok: false,
-        allowed: false,
+    if (granted?.granted !== true && dial !== "full") {
+      return gateRefusal({
         needsConsent: true,
         home: "machine",
         dial,
         reason: "this install changes the whole PC: it needs your OK",
-      };
+      });
     }
   }
   return { gate: { allowed: true } };
@@ -11612,21 +11705,25 @@ async function gatedToolJob({ id, action, consent }) {
 ipcMain.handle("installer:update", async (_e, request) => {
   const id = String(request?.id || "");
   if (!toolchain.toolById(id)) {
-    return { ok: false, allowed: false, reason: "this row updates through its own installer" };
+    return gateRefusal({ reason: "this row updates through its own installer" });
   }
   const catalogApi = getInstallerCatalog();
-  const row = catalogApi.snapshot().rows.find((item) => item.id === id);
+  const row = gateRowOf(catalogApi, id);
   const decision = catalogApi.planUpdate({
     row,
     autonomy: ownerAutonomyDial(),
-    consent: request?.consent,
+    consent: ownerConsentOf(request?.consent),
+    installerDecides: true,
   });
-  if (!decision.allowed) return { ok: false, ...decision };
+  if (!decision.allowed) return gateRefusal(decision);
   log(`installer update ${id} allowed (${decision.via})`);
   const result = await toolchain.runJob(
     { id, action: "update", root: paths.root() || getWorkspaceRoot() },
     (event) => send("tools:progress", event),
   );
+  // The answer goes back once the scan and the newest answers were read again, so the row it updated no longer says
+  // "update" in either list.
+  await resyncToolCatalogue("update").catch(() => {});
   return { ...result, allowed: true, via: decision.via };
 });
 // Tools the owner adds by data (config/install-extensions.user.json). Nothing here runs a command: an entry is
@@ -11639,7 +11736,40 @@ ipcMain.handle("tools:extension-remove", (_e, id) =>
   toolchain.removeExtension(getWorkspaceRoot(), String(id || "")),
 );
 ipcMain.handle("tools:active-jobs", () => toolchain.activeJobs());
-ipcMain.handle("tools:cancel", (_e, job) => toolchain.cancelJob(job || {}));
+// `{ cancelled, stillRunning, reason? }`: an installer that runs with administrator rights cannot be stopped from here,
+// and the queue keeps its place until it exits, so two Windows installers never overlap.
+ipcMain.handle("tools:cancel", (_e, job) => toolchain.cancelJobDetailed(job || {}));
+// "Open folder" on a catalog row: the folder the last scan found for it, never a path the page sends, and only inside
+// a known home (the FRIDAY folder, the user's own folders, Program Files).
+ipcMain.handle("tools:reveal", async (_e, pkg) => {
+  const id = String(pkg || "");
+  const scan = toolchain.lastDetected();
+  const rows = Array.isArray(scan?.tools) ? scan.tools : [];
+  if (!rows.length) return { ok: false, error: "scan this PC first" };
+  const realId = toolchain.toolById(id)?.id || id;
+  const probe = rows.find((row) => row?.id === id) || rows.find((row) => row?.id === realId);
+  if (!probe) return { ok: false, error: "the last scan did not list it" };
+  const env = process.env;
+  const homes = [
+    paths.root(),
+    getWorkspaceRoot(),
+    require("node:os").homedir(),
+    env.LOCALAPPDATA,
+    env.APPDATA,
+    env.ProgramFiles,
+    env["ProgramFiles(x86)"],
+    env.ProgramW6432,
+  ];
+  const answer = require("./installer-catalog.cjs").revealTargetOf(probe, { homes });
+  if (!answer.ok) return answer;
+  if (answer.kind === "file") {
+    shell.showItemInFolder(answer.target);
+  } else {
+    const failed = await shell.openPath(answer.target);
+    if (failed) return { ok: false, error: failed };
+  }
+  return { ok: true, path: answer.target };
+});
 ipcMain.handle("tools:run", async (_e, job) => {
   const id = String(job?.id || "");
   const action = String(job?.action || "install");

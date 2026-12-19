@@ -928,28 +928,131 @@ const clearFeedCache = () => cache.clear();
  * their start positions come from the header line. Returns Id -> available.
  */
 function parseWingetUpgrade(text) {
-  const lines = String(text || "").split(/\r?\n/);
-  const headerAt = lines.findIndex((l) => /\bId\b/.test(l) && /\bAvailable\b/.test(l));
-  if (headerAt < 0) return {};
-  const head = lines[headerAt];
-  const col = {
-    id: head.indexOf("Id"),
-    version: head.indexOf("Version"),
-    available: head.indexOf("Available"),
-    source: head.indexOf("Source"),
-  };
-  if (col.id < 0 || col.available < 0) return {};
+  // A progress spinner is drawn with carriage returns: only the text after the last one is the line.
+  const lines = String(text || "")
+    .split(/\n/)
+    .map((l) => l.replace(/\r+$/, ""))
+    .map((l) => l.slice(l.lastIndexOf("\r") + 1));
   const out = {};
-  for (const line of lines.slice(headerAt + 1)) {
-    if (!line.trim() || /^-+$/.test(line.trim())) continue;
-    if (/upgrades? available|^\d+ package/i.test(line)) break;
-    const id = line.slice(col.id, col.version > col.id ? col.version : undefined).trim();
-    const available = line
-      .slice(col.available, col.source > col.available ? col.source : undefined)
-      .trim();
-    if (id && available && /^\S+$/.test(id) && /\d/.test(available)) out[id] = available;
+  // Every table winget prints (the upgrades, then "require explicit targeting") is found by its dashed separator,
+  // which no display language changes; its columns come from the header line's word positions, not from its words.
+  for (let at = 0; at < lines.length; at++) {
+    if (!/^-{10,}\s*$/.test(lines[at] || "")) continue;
+    let headerAt = at - 1;
+    while (headerAt >= 0 && !String(lines[headerAt]).trim()) headerAt -= 1;
+    if (headerAt < 0) continue;
+    const col = wingetColumns(lines[headerAt]);
+    if (!col) continue;
+    for (const line of lines.slice(at + 1)) {
+      if (!line.trim() || /^-{10,}\s*$/.test(line.trim())) break;
+      if (/upgrades? available|^\d+ package/i.test(line)) break;
+      const cells = cellsOf(line);
+      const id = sliceCells(cells, col.id, col.version);
+      const available = sliceCells(cells, col.available, col.source);
+      if (id && available && /^\S+$/.test(id) && /^\S+$/.test(available) && /\d/.test(available))
+        out[id] = available;
+    }
   }
   return out;
+}
+
+/** Terminal cells of one character: an East Asian wide character takes two (winget pads its columns by cells). Pure. */
+function cellWidthOf(ch) {
+  const c = ch.codePointAt(0) || 0;
+  return c >= 0x1100 &&
+    (c <= 0x115f ||
+      (c >= 0x2e80 && c <= 0xa4cf && c !== 0x303f) ||
+      (c >= 0xac00 && c <= 0xd7a3) ||
+      (c >= 0xf900 && c <= 0xfaff) ||
+      (c >= 0xfe30 && c <= 0xfe4f) ||
+      (c >= 0xff00 && c <= 0xff60) ||
+      (c >= 0xffe0 && c <= 0xffe6) ||
+      (c >= 0x20000 && c <= 0x3fffd))
+    ? 2
+    : 1;
+}
+
+/** A line as terminal cells: the second cell of a wide character is `null`. Pure. */
+function cellsOf(line) {
+  const cells = [];
+  for (const ch of Array.from(String(line || ""))) {
+    cells.push(ch);
+    if (cellWidthOf(ch) === 2) cells.push(null);
+  }
+  return cells;
+}
+
+function sliceCells(cells, from, to) {
+  return cells
+    .slice(from, to === undefined || to <= from ? undefined : to)
+    .filter((c) => c !== null)
+    .join("")
+    .trim();
+}
+
+/**
+ * The cell where each column of a winget table starts, from its header: `{ id, version, available, source }`.
+ * The upgrade table is Name, Id, Version, Available[, Source] in every display language (German "Name ID Version
+ * Verfügbar Quelle"), so the 2nd to 5th words are the columns. A header of another shape is read by the English names
+ * as before; anything else is not a table this reader knows (null). Pure.
+ */
+function wingetColumns(header) {
+  const cells = cellsOf(header);
+  const starts = [];
+  const words = [];
+  for (let i = 0; i < cells.length; i++) {
+    const here = cells[i];
+    if (here === null || !String(here).trim()) continue;
+    const before = i === 0 ? " " : cells[i - 1];
+    if (before !== null && !String(before).trim()) {
+      starts.push(i);
+      words.push("");
+    }
+    words[words.length - 1] += here;
+  }
+  if (starts.length === 4 || starts.length === 5) {
+    return {
+      id: starts[1],
+      version: starts[2],
+      available: starts[3],
+      source: starts[4],
+    };
+  }
+  const named = (word) => {
+    const at = words.findIndex((w) => w === word);
+    return at < 0 ? undefined : starts[at];
+  };
+  const id = named("Id");
+  const available = named("Available");
+  if (id === undefined || available === undefined) return null;
+  return { id, version: named("Version"), available, source: named("Source") };
+}
+
+/**
+ * The value winget's table holds for a package id. A narrow console shortens a long Id with "…"
+ * (Microsoft.VisualStudio.2022.Build…): such a cell answers for the id it is the start of (the longest such cell).
+ * `known` lists the other package ids the caller knows: a shortened cell that is also the start of one of them
+ * (Microsoft.DotNet.DesktopRu… for runtime 8 and 9) could be either package, so it answers for neither. Pure.
+ */
+function wingetTableValue(table, id, known = []) {
+  const want = String(id || "");
+  if (!want || !table || typeof table !== "object") return undefined;
+  if (Object.prototype.hasOwnProperty.call(table, want)) return table[want];
+  let best = null;
+  for (const key of Object.keys(table)) {
+    if (!/(…|\.\.\.)$/.test(key)) continue;
+    const stem = key.replace(/(…|\.\.\.)$/, "");
+    if (
+      /^[^.\s]+\.[^.\s]/.test(stem) &&
+      want.startsWith(stem) &&
+      !(Array.isArray(known) ? known : []).some(
+        (other) => other && other !== want && String(other).startsWith(stem),
+      ) &&
+      (!best || stem.length > best.stem.length)
+    )
+      best = { stem, key };
+  }
+  return best ? table[best.key] : undefined;
 }
 
 /* ------------------------------------------------- ordered source chains */
@@ -4820,6 +4923,7 @@ module.exports = {
   feedFailure,
   hashFromSums,
   parseWingetUpgrade,
+  wingetTableValue,
   newestAppcastVersion,
   compareDotted,
   // ordered source chains

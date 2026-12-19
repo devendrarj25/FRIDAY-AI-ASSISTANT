@@ -50,7 +50,7 @@ function updateStatusOf({ installed, installedVersion, latest, byRevision = fals
  * Whether an update may start. Ask every time and Balanced need the owner's consent for this update; Full autonomy
  * may go ahead, still audited. Nothing runs without one of the two. Pure.
  */
-function planUpdate({ row, autonomy, consent } = {}) {
+function planUpdate({ row, autonomy, consent, installerDecides = false } = {}) {
   const dial = AUTONOMY.includes(String(autonomy)) ? String(autonomy) : "ask";
   if (!row) return { allowed: false, needsConsent: false, reason: "unknown row" };
   // A runtime bundled in the app (Electron, FRIDAY Node, the pip bootstrap) only reports a newer version: no dial and
@@ -65,7 +65,10 @@ function planUpdate({ row, autonomy, consent } = {}) {
       dial,
     };
   }
-  if (row.updateStatus !== "update") {
+  // `installerDecides`: the click came from a list that read a newer answer than this row's cache (Scan All). The
+  // installer compares the installed copy with the official newest itself and downloads nothing when it is current
+  // (toolchain `installedIsNewest`), so the cache's "current" or "unknown" is no reason to refuse; consent still is.
+  if (row.updateStatus !== "update" && installerDecides !== true) {
     return { allowed: false, needsConsent: false, reason: "there is no update for this row" };
   }
   if (row.fit?.state === "unsupported") {
@@ -88,6 +91,132 @@ function planUpdate({ row, autonomy, consent } = {}) {
     dial,
     ...(row.home === "machine" ? { home: "machine" } : {}),
   };
+}
+
+/**
+ * Whether a rollback may start. It swaps the installed copy for an older one (a winget `--version --force`, a pip or npm
+ * downgrade), so it passes the same gate as an update: a bundled runtime is refused under every dial, Ask every time
+ * and Balanced need the owner's OK for this rollback, and Full autonomy may go ahead. Whether an older version was
+ * recorded is the installer's answer (toolchain `rollbackTarget`), not the gate's. Pure.
+ */
+function planRollback({ row, autonomy, consent } = {}) {
+  const dial = AUTONOMY.includes(String(autonomy)) ? String(autonomy) : "ask";
+  if (!row) return { allowed: false, needsConsent: false, reason: "unknown row" };
+  if (row.notifyOnly === true) {
+    return {
+      allowed: false,
+      needsConsent: false,
+      notifyOnly: true,
+      reason: "this runtime is bundled and changes only with a FRIDAY update",
+      dial,
+    };
+  }
+  if (row.installed === false) {
+    return {
+      allowed: false,
+      needsConsent: false,
+      reason: "it is not installed: nothing to roll back",
+    };
+  }
+  const machine = row.home === "machine" ? { home: "machine", elevation: "windows" } : {};
+  if (consent?.granted === true)
+    return { allowed: true, needsConsent: false, via: "consent", dial, ...machine };
+  if (dial === "full")
+    return { allowed: true, needsConsent: false, via: "full-autonomy", dial, ...machine };
+  return {
+    allowed: false,
+    needsConsent: true,
+    reason:
+      dial === "balanced"
+        ? "Balanced asks before rolling back a tool"
+        : "Ask every time: rolling back needs your OK",
+    dial,
+    ...(row.home === "machine" ? { home: "machine" } : {}),
+  };
+}
+
+/**
+ * The folder Explorer opens for a tool row ("Open folder"): the path the last scan found (`tools:detect` `path`), never
+ * one the page sends. A file opens its folder with the file selected; a folder opens itself. Refused when the scan named
+ * no real path (a label such as "site-packages"), when it no longer exists, or when it lies outside the known homes (the
+ * FRIDAY folder, the user's own folders, Program Files). Symlinks and junctions are judged by where they really lead.
+ * `deps`: `{ homes: string[], fs, platform }`. Pure apart from the injected file checks.
+ * Answers `{ ok: true, target, kind: "file" | "folder" }` or `{ ok: false, error }`.
+ */
+function revealTargetOf(probe, deps = {}) {
+  const fs = deps.fs || nodeFs;
+  const win = (deps.platform || process.platform) === "win32";
+  const p = win ? nodePath.win32 : nodePath;
+  const raw = typeof probe?.path === "string" ? probe.path.trim() : "";
+  if (!probe || probe.installed !== true) return { ok: false, error: "it is not installed" };
+  // "C:\...\python.exe (huggingface_hub)": the note in brackets names the package, not part of the path.
+  const candidates = [raw, raw.replace(/\s+\([^()]*\)$/, "")].filter(
+    (value, i, all) => value && all.indexOf(value) === i,
+  );
+  const real = (value) => {
+    try {
+      return fs.realpathSync.native ? fs.realpathSync.native(value) : fs.realpathSync(value);
+    } catch {
+      return null;
+    }
+  };
+  const found = candidates.find((value) => p.isAbsolute(value) && fs.existsSync(value));
+  if (!found) return { ok: false, error: "the scan found no folder on this PC for it" };
+  const target = real(found) || found;
+  const fold = (value) => (win ? value.toLowerCase() : value);
+  const homes = (Array.isArray(deps.homes) ? deps.homes : [])
+    .filter((home) => typeof home === "string" && home && p.isAbsolute(home))
+    .map((home) => real(home) || p.resolve(home));
+  const inside = homes.some((home) => {
+    const rel = p.relative(fold(home), fold(target));
+    return rel !== "" && !rel.startsWith("..") && !p.isAbsolute(rel);
+  });
+  if (!inside) return { ok: false, error: "that folder is outside FRIDAY's known install homes" };
+  let folder = false;
+  try {
+    folder = fs.statSync(target).isDirectory();
+  } catch {
+    return { ok: false, error: "the scan found no folder on this PC for it" };
+  }
+  return { ok: true, target, kind: folder ? "folder" : "file" };
+}
+
+/**
+ * One newest-version truth for a tool row. The Install Manager's scan (`tools:latest`, toolchain `latestVersions`)
+ * asks the tool's own registry, the vendor feed, the toolkit record, the row chain and winget; this catalogue reads
+ * the shared feed cache. When the scan holds an answer that is newer than the cache (or the cache has none, or only a
+ * pin or a failure), that answer is the row's newest, so the gate, the "Downloads for this PC" panel and the Software
+ * Catalog name one version and one update verdict. An equal answer only refreshes the age. `answers`:
+ * `{ at, versions: { id: version } }`. Pure.
+ */
+function mergeScanAnswer(row, latest, answers) {
+  if (!row || row.kind !== "tool" || !answers || typeof answers !== "object") return latest;
+  if (row.chain?.revisionPolicy === "pinned") return latest;
+  const versions =
+    answers.versions && typeof answers.versions === "object" ? answers.versions : null;
+  const raw = versions ? versions[row.id] : null;
+  // Only a real version is an answer: a word ("Unknown", "latest") would read as "current" against any copy.
+  if (typeof raw !== "string" || !/\d/.test(raw)) return latest;
+  const version = raw.trim();
+  const at = Number.isFinite(Number(answers.at)) && answers.at !== null ? Number(answers.at) : null;
+  const pinned = row.latestPinned === true;
+  const scan = {
+    ok: true,
+    version,
+    source: pinned ? "pinned" : "official source",
+    pinned,
+    stale: false,
+    checkedAt: at,
+    upstream: version,
+    via: pinned ? "pinned" : "primary",
+  };
+  if (!latest || latest.ok === false || !latest.version) return scan;
+  if (latest.pinned && !scan.pinned) return scan;
+  if (inventory.newer(version, latest.version)) return scan;
+  if (String(latest.version) === version && latest.stale && at !== null) {
+    return { ...latest, stale: false, checkedAt: Math.max(Number(latest.checkedAt) || 0, at) };
+  }
+  return latest;
 }
 
 /** The source chain of a tool row and the key its answers are stored under (shared with the installers). */
@@ -143,6 +272,8 @@ function toolRows(tools, detected, platform = process.platform) {
       chain,
       engine: tool.engine || null,
       pinnedVersion: tool.pinVersion || null,
+      // A `latest` spec of kind "pinned" names what FRIDAY ships, not what is newest (see mergeScanAnswer).
+      latestPinned: tool.latest?.kind === "pinned",
       ...unsupportedHere(tool, platform, seen),
     });
   }
@@ -378,7 +509,8 @@ function ollamaInventory(answer) {
 
 /**
  * @param deps { root(), facts(), tools(), detected(), packs(), runners(), voice(root), store, fetchImpl, now(),
- *               run(kind, fn), privacy(), online(), log(line), computeCap() }  everything injected; all optional
+ *               run(kind, fn), privacy(), online(), log(line), computeCap(), toolLatest() }  everything injected;
+ *               all optional. `toolLatest()` is the Install Manager scan's last answer `{ at, versions }`.
  */
 function createInstallerCatalog(deps = {}) {
   const now = deps.now || Date.now;
@@ -494,6 +626,7 @@ function createInstallerCatalog(deps = {}) {
   function snapshot() {
     const facts = factsNow();
     const store = storeOf();
+    const scanAnswers = safe(() => (deps.toolLatest ? deps.toolLatest() : null), null);
     const rows = baseRows().map((row) => {
       const cached = row.chain && store ? store.getRow(row.chain.key) : null;
       let latest = null;
@@ -531,13 +664,16 @@ function createInstallerCatalog(deps = {}) {
             checkedAt: null,
           };
       }
+      // The scan's answer (tools:latest) wins when it is newer than the cache: one newest for every list and the gate.
+      latest = mergeScanAnswer(row, latest, scanAnswers);
       // How the newest version was reached: this session's answer, else what the stored row recorded, else the pin.
       const via =
-        row.chain && latest?.ok !== false && latest
+        latest?.via ||
+        (row.chain && latest?.ok !== false && latest
           ? latest.pinned || latest.source === "pinned"
             ? "pinned"
             : reached.get(row.chain.key) || cached?.via || "cache"
-          : null;
+          : null);
       const installed = row.installed;
       const fit = fitApi.classify(
         {
@@ -759,6 +895,7 @@ function createInstallerCatalog(deps = {}) {
     refresh,
     requestRefresh,
     planUpdate,
+    planRollback,
     status: () => ({
       refreshing: Boolean(refreshing),
       lastRefreshAt,
@@ -1039,6 +1176,9 @@ module.exports = {
   AUTONOMY,
   updateStatusOf,
   planUpdate,
+  planRollback,
+  revealTargetOf,
+  mergeScanAnswer,
   createInstallerCatalog,
   toolRows,
   packRows,

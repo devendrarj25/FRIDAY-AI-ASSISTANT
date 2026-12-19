@@ -27,7 +27,8 @@ type Record_ = {
 };
 const record = (id: string): Record_ =>
   [...manifest.prefetch, ...manifest.onDemand].find(
-    (row: { id: string; catalog?: string }) => (row.catalog ?? row.id) === id,
+    // By the record's own id, or by the catalog row it installs (scrcpy -> "scrcpy (phone screen mirroring)").
+    (row: { id: string; catalog?: string }) => row.id === id || (row.catalog ?? row.id) === id,
   )?.install;
 const pinned = (id: string) => toolchain.withToolkitPin(toolchain.toolById(id));
 const rows = () => vendor.loadToolSources().rows as Record<string, { home: string }>;

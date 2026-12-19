@@ -19,7 +19,9 @@ toolchain.syncExtensions("");
 describe("alternate package managers", () => {
   it("name only tools the Install Manager has", () => {
     const ids = new Set(toolchain.TOOLS.map((tool: { id: string }) => tool.id));
-    for (const id of Object.keys(alt.ALT)) expect(ids.has(id), id).toBe(true);
+    // A key is a row's id or a catalog name that row answers for (scrcpy, delta: the agent kit's names).
+    for (const id of Object.keys(alt.ALT))
+      expect(ids.has(id) || ids.has(toolchain.CATALOG_ALIAS.get(id)), id).toBe(true);
   });
 
   it("cover every tool the build installs, so a missing winget still leaves two more sources", () => {

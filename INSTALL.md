@@ -724,8 +724,36 @@ Open **Install Manager** for the tools FRIDAY can use on your PC: Git, Node, Pyt
 - Press **Install** on a row, or **Update** to update it. It uses `winget` first and the vendor's own checked installer if winget cannot. **Refresh** reads again; **Update all** updates what has a newer version; **Cancel** stops a download or an installer.
 - On an app installed from a release, the button **Install agent toolkit** installs the same toolkit Path B installs (search and convert helpers, Git and build tools, Go, Rust, Java with Maven and Gradle, C and C++ (GCC), Ruby, PHP with Composer, .NET with dotnet-script, eSpeak NG, WSL 2, Docker, Windows Sandbox, and CUDA with an NVIDIA card). Some of these ask for administrator approval.
 - **Local builds:** the **Local builds** panel looks on this PC for a build made with `build:win` (or a Setup folder that carries `friday-bundle.json`) and **Use local builds** copies the models it holds into your FRIDAY folder, so they are not downloaded again. Only files that match the recorded SHA-256 are used, nothing is overwritten and the build folder is never changed. The switch **Look for local builds before downloading** is on by default (setting `install.useLocalBuilds`; `FRIDAY_LOCAL_BUNDLES=0` turns it off for a run). Order for a model: a local build, the official source, ModelScope, hf-mirror. Unverified on Windows.
-- **Your own tools:** the **Software** section can add anything that installs with winget, npm or pip.
-- **Services** (Ollama, LM Studio, Docker Desktop) can be started and stopped there.
+- **Your own tools:** the **Your own tools** section can add anything that installs with winget, npm or pip.
+- **Services** (Docker Desktop, the databases) can be started and stopped there; Ollama, LM Studio and the Hugging Face runner start and stop in **Models › Local**.
+
+**The page, rearranged (2026-12-19; Linux tests and a dev-server look with a fake desktop bridge only, unverified in the packaged Windows app).**
+
+The Environment Summary sits above nine tabs, each with a live count. A tab is opened with `?section=<key>` (old links to `software`, `health` and `activity` still work):
+
+- **For this PC**: recommended rows and bundles.
+- **Installed**: what is on this PC.
+- **Updates**: what has a newer version.
+- **Catalog**: everything else.
+- **Queue & Activity**: the queue and the log.
+- **Services**.
+- **Your own tools**.
+- **Health & Maintenance**.
+- **Ask FRIDAY**.
+
+Each row has one action cluster with Update and a "…" menu: Details, Repair, Roll back, Copy install path, Open folder, Official page, Ask FRIDAY and Uninstall.
+
+**Models and their runners are only on the Models page.** That covers Ollama, llama.cpp, LM Studio, the Hugging Face runner, chat and voice models, and the whisper model files. A card on Installed, Updates and Catalog links to them. whisper.cpp stays here, because the Models page does not install it.
+
+**Your OK.** Under Balanced or Ask, a single Install, Update or Roll back click that needs your OK stops at **Needs OK**, with **Approve** and **Decline**. "Update all", "Install required" and first-run setup ask once in their own dialog.
+
+**After an update.** The page and the catalogue read one newest version. An update that ran shows the version FRIDAY read afterwards, never the target, and is not offered again while it still reads old. An Update on a row that is already the newest downloads nothing.
+
+**Honest buttons.**
+- The queue runs one installer at a time on the desktop.
+- Roll back is offered only where an earlier version was recorded.
+- Clean Cache says what it cleaned.
+- "Not installed" is a neutral state.
 
 ### 8.4 Diagram tools (optional)
 

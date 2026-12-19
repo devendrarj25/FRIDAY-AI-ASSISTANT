@@ -87,7 +87,10 @@ function machineToolDirs({
   const home = env.USERPROFILE || "";
   const local = env.LOCALAPPDATA || (home ? path.join(home, "AppData", "Local") : "");
   const wanted = [
-    ...(entries.prefetch || []).flatMap((entry) => toolkitProbeDirs(entry, env)),
+    // A `*` folder (Ruby*-x64, ImageMagick*) is matched against the folders that exist: PATH never gets a pattern.
+    ...(entries.prefetch || []).flatMap((entry) =>
+      toolkitProbeDirs(entry, env, { expand: true, readdir }),
+    ),
     local ? path.join(local, "Microsoft", "WinGet", "Links") : "",
     path.join(env.CARGO_HOME || (home ? path.join(home, ".cargo") : ""), "bin"),
     // The folder a winget package unpacked into (a zip package is not linked into Links, its own folder is the program).
@@ -110,11 +113,62 @@ function expandEnv(text, env = process.env) {
   return String(text || "").replace(/%([^%]+)%/g, (_m, name) => env[name] ?? "\0");
 }
 
-/** The folders a toolkit entry's program can be in on this PC: its `probe.dirs`, expanded, unresolved variables dropped. */
-function toolkitProbeDirs(entry, env = process.env) {
-  return (entry?.probe?.dirs || [])
+/**
+ * The folders a toolkit entry's program can be in on this PC: its `probe.dirs`, expanded, unresolved variables dropped.
+ * A `*` in a folder name (`%SystemDrive%\Ruby*-x64\bin`, `%ProgramFiles%\ImageMagick*`) is kept as a pattern for the
+ * scan, which matches it when it probes (toolchain `probeCandidates`). With `expand`, it is matched now against the
+ * folders that exist (`readdir` is injected by the tests), newest name first, and a pattern nothing matches is dropped,
+ * so a folder that goes on PATH or is searched for a program is always a real one.
+ */
+function toolkitProbeDirs(entry, env = process.env, { expand = false, readdir = null } = {}) {
+  const dirs = (entry?.probe?.dirs || [])
     .map((dir) => expandEnv(dir, env))
     .filter((dir) => dir && !dir.includes("\0"));
+  return expand ? dirs.flatMap((dir) => expandProbeDir(dir, readdir)) : dirs;
+}
+
+/** The sub-folder names of `dir` (what `readdir` stands in for in the tests). */
+function listDirs(dir) {
+  return fs
+    .readdirSync(dir, { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .map((d) => d.name);
+}
+
+/**
+ * Every existing folder a Windows probe folder with `*` segments names, the newest name first in each segment (Ruby40-x64
+ * before Ruby34-x64; numbers compared as numbers). A folder without `*` is returned as it is. Never throws.
+ */
+function expandProbeDir(dir, readdir = null) {
+  const text = String(dir || "");
+  if (!text.includes("*")) return text ? [text] : [];
+  const list = readdir || listDirs;
+  const parts = text.split(/[\\/]+/).filter((part, i) => part || i === 0);
+  let bases = [/^[A-Za-z]:$/.test(parts[0]) ? `${parts[0]}\\` : parts[0] || "\\"];
+  for (const part of parts.slice(1)) {
+    if (!part.includes("*")) {
+      bases = bases.map((base) => path.win32.join(base, part));
+      continue;
+    }
+    const rx = new RegExp(
+      `^${part.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`,
+      "i",
+    );
+    const next = [];
+    for (const base of bases) {
+      let names = [];
+      try {
+        names = list(base).filter((name) => rx.test(name));
+      } catch {
+        names = [];
+      }
+      names.sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
+      for (const name of names) next.push(path.win32.join(base, name));
+    }
+    bases = next;
+    if (!bases.length) return [];
+  }
+  return bases;
 }
 
 /**
@@ -251,6 +305,7 @@ module.exports = {
   liveManagedDirs,
   machineToolDirs,
   expandEnv,
+  expandProbeDir,
   toolkitProbeDirs,
   wingetPackageFolders,
   withManagedPath,

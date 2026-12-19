@@ -323,7 +323,91 @@ function isResumeMarker(x) {
   );
 }
 
+/**
+ * The PowerShell that lists the display adapters and neural processors with their drivers (one CIM query, read-only):
+ * `[{ name, manufacturer, deviceId, driverVersion, deviceClass }]` as JSON. The list is passed with `-InputObject`, so
+ * it is always a JSON array, `[]` when the PC has no such device: an empty or unreadable answer is then a failed query
+ * (`pnpAnswer`), never "no driver". The Install Manager's driver rows read it through `driversFromPnp`; nothing is
+ * installed.
+ */
+const PNP_DRIVER_SCRIPT =
+  "$ErrorActionPreference='Stop'; ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_PnPSignedDriver -Filter \"DeviceClass='DISPLAY' OR DeviceClass='NEURALPROCESSORS' OR DeviceClass='COMPUTEACCELERATOR'\" | ForEach-Object { @{ name=[string]$_.DeviceName; manufacturer=[string]$_.Manufacturer; deviceId=[string]$_.DeviceID; driverVersion=[string]$_.DriverVersion; deviceClass=[string]$_.DeviceClass } })";
+
+/**
+ * Whether the output of `PNP_DRIVER_SCRIPT` is an answer at all: JSON (an array, or one object from an older form of
+ * the script). Empty text, a timeout's null or an error message is a failed query, so a driver row reads "could not be
+ * read", not "missing". Pure.
+ */
+function pnpAnswered(text) {
+  const body = String(text ?? "").trim();
+  if (!body) return false;
+  try {
+    const value = JSON.parse(body);
+    return Array.isArray(value) || (value !== null && typeof value === "object");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Each driver from the output of `PNP_DRIVER_SCRIPT`: `{ vendor, kind: "display" | "npu", name, version, raw }`, the
+ * version in the vendor's own form (`parseDriverVersion`: NVIDIA 32.0.15.8097 -> 580.97, AMD and Intel the dotted form).
+ * An NPU is a neural processor (Intel AI Boost, AMD IPU) or an Intel compute accelerator. Pure; text that is not that
+ * JSON gives an empty list.
+ */
+function driversFromPnp(text) {
+  let rows;
+  try {
+    rows = JSON.parse(String(text || "").trim() || "[]");
+  } catch {
+    return [];
+  }
+  const list = Array.isArray(rows) ? rows : rows && typeof rows === "object" ? [rows] : [];
+  const out = [];
+  for (const row of list) {
+    if (!row || typeof row !== "object") continue;
+    const cls = String(row.deviceClass || "").toUpperCase();
+    const name = String(row.name || "").trim();
+    const vendor = vendorOf({ pnpDeviceId: row.deviceId, vendor: row.manufacturer, name });
+    const kind =
+      cls === "DISPLAY"
+        ? "display"
+        : cls === "NEURALPROCESSORS" ||
+            (cls === "COMPUTEACCELERATOR" && /npu|ai boost|neural/i.test(name))
+          ? "npu"
+          : null;
+    if (!kind || vendor === "other") continue;
+    const parsed = parseDriverVersion(row.driverVersion, vendor);
+    const raw = String(row.driverVersion || "").trim();
+    out.push({ vendor, kind, name, version: parsed.ok ? parsed.version : raw || null, raw });
+  }
+  return out;
+}
+
+/** The driver of one vendor and kind from `driversFromPnp` (the newest when there are several), or null. Pure. */
+function driverOf(drivers, vendor, kind = "display") {
+  const mine = (Array.isArray(drivers) ? drivers : []).filter(
+    (d) => d && d.vendor === vendor && d.kind === kind,
+  );
+  if (!mine.length) return null;
+  const parts = (v) =>
+    String(v || "")
+      .split(".")
+      .map((n) => Number(n) || 0);
+  return mine.sort((a, b) => {
+    const x = parts(b.version);
+    const y = parts(a.version);
+    for (let i = 0; i < Math.max(x.length, y.length); i++)
+      if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0);
+    return 0;
+  })[0];
+}
+
 module.exports = {
+  PNP_DRIVER_SCRIPT,
+  pnpAnswered,
+  driversFromPnp,
+  driverOf,
   parseDriverVersion,
   vendorOf,
   loadFloors,

@@ -547,6 +547,7 @@ const CHANNEL_CLASS = Object.freeze({
   "tools:service": "long-job",
   "tools:service-idle": "quick",
   "tools:latest": "long-job",
+  "tools:reveal": "quick",
   "tools:run": "long-job",
   "updates:apply": "long-job",
   "updates:check": "quick",

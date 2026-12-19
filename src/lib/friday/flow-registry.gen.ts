@@ -2415,6 +2415,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "tools:reveal",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "tools:run",
       file: "electron/main.cjs",
     },
@@ -10170,8 +10174,8 @@ export const FLOW_REGISTRY = {
       total: 1130,
     },
     ipc: {
-      mapped: 591,
-      total: 591,
+      mapped: 592,
+      total: 592,
     },
     kernel: {
       mapped: 14,

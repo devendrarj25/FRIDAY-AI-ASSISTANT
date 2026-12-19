@@ -8,7 +8,7 @@ import { createRequire } from "node:module";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { installer } from "../../src/lib/friday/installer-engine";
+import { CANCEL_WAIT_MS, installer } from "../../src/lib/friday/installer-engine";
 import { catalog } from "../../src/lib/friday/catalog";
 
 const require_ = createRequire(import.meta.url);
@@ -20,6 +20,7 @@ const toolchain = require_("../../electron/toolchain.cjs") as {
     problems: Array<{ id: string | null; reason: string }>;
   };
   toolById: (id: string) => Record<string, any> | null;
+  builtInTwinOf: (tool: Record<string, any>, rows: Array<Record<string, any>>) => string | null;
   installIdleMs: (elevated: boolean, env?: Record<string, string>) => number;
   idleWatchdog: (
     ms: number,
@@ -103,9 +104,7 @@ describe("an update that finished but still reads older", () => {
 });
 
 describe("cancelling the running job", () => {
-  it("frees the queue at once, even if the main process is slow to answer", () => {
-    const pump = vi.spyOn(store, "pumpDesktopQueue").mockImplementation(() => undefined);
-    vi.spyOn(store, "desktopApi").mockReturnValue({ cancelToolJob: vi.fn() });
+  const running = () => {
     store.state.bridge = "desktop";
     store.state.jobs = [
       { id: "job-1", pkg, action: "update", phase: "Installing", progress: 40 },
@@ -113,11 +112,60 @@ describe("cancelling the running job", () => {
     ];
     store.desktopActive = true;
     store.desktopJobId = "job-1";
-    store.cancel("job-1");
+  };
+
+  it("frees the queue as soon as the main process says the installer stopped", async () => {
+    const pump = vi.spyOn(store, "pumpDesktopQueue").mockImplementation(() => undefined);
+    vi.spyOn(store, "desktopApi").mockReturnValue({ cancelToolJob: vi.fn(async () => true) });
+    running();
+    const done = (store.cancel as unknown as (id: string) => Promise<void>)("job-1");
     expect(store.state.jobs[0].phase).toBe("Cancelled");
+    await done;
     expect(store.desktopActive).toBe(false);
     expect(store.released.has("job-1")).toBe(true);
     expect(pump).toHaveBeenCalledTimes(1);
+    store.released.clear();
+  });
+
+  it("frees the queue even if the main process is slow to answer, after the wait", async () => {
+    vi.useFakeTimers();
+    try {
+      const pump = vi.spyOn(store, "pumpDesktopQueue").mockImplementation(() => undefined);
+      vi.spyOn(store, "desktopApi").mockReturnValue({
+        cancelToolJob: vi.fn(() => new Promise(() => undefined)),
+      });
+      running();
+      const done = (store.cancel as unknown as (id: string) => Promise<void>)("job-1");
+      expect(store.state.jobs[0].phase).toBe("Cancelled");
+      await vi.advanceTimersByTimeAsync(CANCEL_WAIT_MS - 1);
+      expect(pump).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await done;
+      expect(store.desktopActive).toBe(false);
+      expect(store.released.has("job-1")).toBe(true);
+      expect(pump).toHaveBeenCalledTimes(1);
+      store.released.clear();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the next job waiting while an installer FRIDAY could not end is still closing", async () => {
+    const pump = vi.spyOn(store, "pumpDesktopQueue").mockImplementation(() => undefined);
+    vi.spyOn(store, "desktopApi").mockReturnValue({
+      cancelToolJob: vi.fn(async () => ({ cancelled: false, stillRunning: true })),
+    });
+    running();
+    await (store.cancel as unknown as (id: string) => Promise<void>)("job-1");
+    expect(store.state.jobs[0].phase).toBe("Cancelled");
+    expect(store.state.jobs[0].detail).toMatch(/still closing/);
+    // The slot stays taken; the run's own end (runDesktopJob's finally) frees it.
+    expect(store.desktopActive).toBe(true);
+    expect(store.desktopJobId).toBe("job-1");
+    expect(store.released.has("job-1")).toBe(false);
+    expect(pump).not.toHaveBeenCalled();
+    store.desktopActive = false;
+    store.desktopJobId = null;
   });
 
   it("does nothing special for a job that is only queued", () => {
@@ -144,7 +192,9 @@ describe("a refresh reads the sources again", () => {
     const tc = readFileSync(path.join(root, "electron/toolchain.cjs"), "utf8");
     expect(tc).toMatch(/if \(force\) \{\s*latestCache\.clear\(\);\s*wingetUpgradeCache = /);
     const engine = readFileSync(path.join(root, "src/lib/friday/installer-engine.ts"), "utf8");
-    expect(engine).toContain("desktop.latestToolVersions?.(force)");
+    // The owner's refresh (and Scan all) reads the sources again; a job's own re-scan reads only the machine again.
+    expect(engine).toContain("desktop.latestToolVersions?.(latestForce)");
+    expect(engine).toContain("const latestForce = force && opts.latest !== false;");
     expect(engine).toMatch(
       /Object\.keys\(latest as object\)\.length === 0[\s\S]{0,40}latestFailed = true/,
     );
@@ -401,14 +451,22 @@ describe("a new tool is one JSON entry", () => {
       "ExifTool",
       "LibreOffice",
       "Vulkan SDK",
-      "scrcpy",
       "just",
       "hyperfine",
       "qpdf",
       "Tectonic",
-      "delta",
       "fzf",
     ]);
+    // scrcpy and delta are built-in rows; the agent kit's names for them resolve to those rows, never a second row.
+    expect(names).not.toContain("scrcpy");
+    expect(names).not.toContain("delta");
+    expect(toolchain.toolById("scrcpy")?.["id"]).toBe("scrcpy (phone screen mirroring)");
+    expect(toolchain.toolById("delta")?.["id"]).toBe("git-delta (diff viewer)");
+    // No shipped entry names the program of a built-in row (winget id, command or pip package).
+    const builtInRows = toolchain.TOOLS.filter((t) => !names.includes(String(t["id"])));
+    for (const entry of shipped.tools) {
+      expect(toolchain.builtInTwinOf(entry, builtInRows), entry.id).toBeNull();
+    }
     const taken = new Set<string>(toolchain.TOOLS.map((t) => String(t["id"]).toLowerCase()));
     expect(taken.size).toBeGreaterThan(190);
     // A shipped id that a built-in tool already uses would be skipped with a problem instead of becoming a row.
@@ -431,7 +489,8 @@ describe("a new tool is one JSON entry", () => {
     expect(byId["ExifTool"]).toBe("exiftool");
     expect(byId["LibreOffice"]).toBe("soffice");
     expect(byId["Vulkan SDK"]).toBe("vulkaninfo");
-    expect(byId["scrcpy"]).toBe("scrcpy");
+    expect(toolchain.toolById("scrcpy")?.["cmd"]).toBe("scrcpy");
+    expect(toolchain.toolById("delta")?.["cmd"]).toBe("delta");
     const kit = JSON.parse(readFileSync(path.join(root, "config/agent-toolkit.json"), "utf8"));
     for (const entry of [...kit.prefetch, ...kit.onDemand]) {
       const id = String(entry.catalog ?? entry.id);

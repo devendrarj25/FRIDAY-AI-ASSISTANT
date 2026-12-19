@@ -91,10 +91,21 @@ describe("local model status says which fact is missing", () => {
   it("installs a runner through the Install Manager only after a second click", () => {
     const page = modelsSource();
     expect(page).toContain("Click Install again to allow it");
-    expect(page).toContain('installer.enqueue(pkg, "install")');
+    expect(page).toContain("Click Update again to allow it");
+    // The second click is the owner's confirmed OK, so the job carries it; nothing is queued on the first click.
+    expect(page).toContain("installer.enqueue(pkg, action, { consent: true })");
     const sections = readFileSync("src/lib/friday/model-sections.ts", "utf8");
     const catalog = readFileSync("src/lib/friday/catalog.ts", "utf8");
-    for (const name of ["Ollama", "LM Studio", "llama.cpp", "Jan", "LocalAI"]) {
+    for (const name of [
+      "Ollama",
+      "LM Studio",
+      "llama.cpp",
+      "Jan",
+      "KoboldCpp",
+      "Hugging Face runner",
+      "LocalAI",
+      "vLLM",
+    ]) {
       expect(sections).toContain(`"${name}"`);
       expect(catalog).toContain(`"${name}"`);
     }

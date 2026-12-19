@@ -66,7 +66,7 @@ Every row below is a real sidebar entry from `src/lib/friday/navigation.ts`; the
 | Operations   | Friday Hub            | Repository and build control, and capability imports that are tested before they are used.                         |
 | Operations   | Import & Build        | Bring anything in locally: FRIDAY recognises it, places it and tests it.                                           |
 | Operations   | Setup & Doctor        | The installation guide, real diagnosis and guarded repairs.                                                        |
-| Operations   | Install Manager       | Runtimes, AI engines, GPU stacks, libraries and dev tools from official sources.                                   |
+| Operations   | Install Manager       | Runtimes, GPU stacks, libraries and developer tools from official sources; models and runners are in Models.        |
 | Operations   | Tasks                 | Goal, plan, tools, verification, and your to-do list.                                                              |
 | Operations   | Projects & Workspaces | Scoped instructions, knowledge and sources for the work you do here.                                               |
 | Operations   | Folders               | The selected FRIDAY folder (the page is titled Primary folder).                                                    |

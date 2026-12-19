@@ -77,6 +77,11 @@ export const RENAMES: Record<string, string> = {
   "Confirm paid before this model is used": "Confirm paid models",
   paid: "Select all paid",
   "sk-…": "sk-...",
+  // The Install Manager's header and Maintenance both re-read every package (the same call); the duplicate went
+  // with the page's arrangement (owner's request, upgrade/install-manager), and "Update all" carries its count as
+  // a chip instead of "(n)" in its label, like the Models page.
+  "Verify Config": "Verify All",
+  "Update all ()": "Update all",
 };
 
 describe("UI control parity", () => {
