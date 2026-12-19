@@ -235,9 +235,10 @@ describe("source chain coverage: the catalogue", () => {
       if (known.size) expect(known.has(kind), `unknown source kind ${kind}`).toBe(true);
     }
     // an engine row's chain is the engine's own list: the release list first (the b-tags are pre-releases), then the
-    // public feed with a digest required; no pin is written, so no source of the chain is a pin
+    // same release read from github.com's pages (no API quota), then the public feed with a digest required; no pin is
+    // written, so no source of the chain is a pin
     const llama = sourcesOf(ROWS.find((t) => t["engine"] === "llama.cpp") as Tool);
-    expect(llama.map((s) => s.kind)).toEqual(["github-releases", "github-atom"]);
+    expect(llama.map((s) => s.kind)).toEqual(["github-releases", "github-web", "github-atom"]);
     expect(llama[0]).toMatchObject({ repo: "ggml-org/llama.cpp", allowPrerelease: true });
     expect(llama.some((s) => s.kind === "pinned")).toBe(false);
   });

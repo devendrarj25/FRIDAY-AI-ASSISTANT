@@ -2153,6 +2153,11 @@ const WEB_RELEASE_PAGES = 10;
 const WEB_ASSET_PAGE_BYTES = 8 * 1024 * 1024;
 /** Extra `?page=N` fragments read when the first one links to a next page (a release with more files than one page holds). */
 const WEB_ASSET_EXTRA_PAGES = 4;
+/**
+ * The most release pages read below the newest one when a source asks for `fallbackReleases` (each costs one or two
+ * github.com page fetches on every resolve, and the newest tags are often source-only).
+ */
+const WEB_FALLBACK_RELEASES = 5;
 
 /** The `?page=N` number of the next-page link of an asset fragment for `tag`, or 0 when it has none. */
 function nextAssetPage(html, repo, tag, current) {
@@ -2337,31 +2342,90 @@ async function githubWebRelease(s, ctx = {}) {
     `/${String(s.repo).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/archive/refs/tags/`,
     "i",
   );
+  /** The files of one tag from its asset fragment (every page of it); `error` is set when a page did not answer. */
+  const readAssets = async (tag) => {
+    let assets = [];
+    let sourceOnly = false;
+    try {
+      const fragment = `https://github.com/${s.repo}/releases/expanded_assets/${encodeURIComponent(tag)}`;
+      let at = 1;
+      for (;;) {
+        const page = await httpGet(at > 1 ? `${fragment}?page=${at}` : fragment, {
+          ...base,
+          headers: { accept: "text/html, */*;q=0.5" },
+          maxBytes: WEB_ASSET_PAGE_BYTES,
+        });
+        const found = parseExpandedAssets(page.text, s.repo, tag);
+        // A tag whose list holds only the source archives is a release with no files (llama.cpp's newest tags often
+        // are): a plain miss, not a page cut off.
+        if (at === 1 && !found.length && sourceLink.test(page.text)) sourceOnly = true;
+        assets = assets.concat(found);
+        const next = at <= WEB_ASSET_EXTRA_PAGES ? nextAssetPage(page.text, s.repo, tag, at) : 0;
+        if (!next) break;
+        at = next;
+      }
+    } catch (error) {
+      return { assets, sourceOnly, error };
+    }
+    return { assets, sourceOnly, error: null };
+  };
+  /** `pickGithubRelease` over one tag's files: the answer, or null when the tag does not fit the rules (a policy miss). */
+  const pickTag = (tag, assets) => {
+    try {
+      return pickGithubRelease(
+        [
+          {
+            tag_name: tag,
+            assets: assets.map((a) => ({
+              name: a.name,
+              browser_download_url: a.url,
+              size: a.bytes,
+              digest: a.sha256 ? `sha256:${a.sha256}` : null,
+              state: "uploaded",
+            })),
+          },
+        ],
+        { ...s, cap: undefined, fallbackReleases: 0 },
+      );
+    } catch (error) {
+      if (error?.policy) return null;
+      throw error;
+    }
+  };
+  /**
+   * The releases right below `picked` (`fallbackReleases`, at most WEB_FALLBACK_RELEASES pages read), each with only the
+   * files that carry the SHA-256 GitHub prints on the release page, as the API answer's `older` carries them: a GPU zip
+   * can arrive after its release does, so an installer may need the newest release that already has it.
+   */
+  const olderThan = async (picked, pool) => {
+    const keep = Math.max(
+      0,
+      Math.min(WEB_FALLBACK_RELEASES, Math.floor(Number(s.fallbackReleases) || 0)),
+    );
+    if (!keep) return [];
+    const out = [];
+    const below = fitting(pool, tried)
+      .filter((c) => compareByKind(s.compare, c.version, picked.version) < 0)
+      .slice(0, keep);
+    for (const cand of below) {
+      tried.add(cand.tag);
+      const read = await readAssets(cand.tag);
+      // A page that did not answer at all (a timeout, a dropped connection) ends the look-back: each further page would
+      // cost the same wait, and the newest release already stands. A page that answered with an error is only a miss.
+      if (read.error && !read.error.status) break;
+      if (read.error || !read.assets.length) continue;
+      const rel = pickTag(cand.tag, read.assets);
+      if (!rel) continue;
+      const assets = rel.assets.filter((a) => isSha(a.sha256));
+      if (assets.length) out.push({ version: rel.version, tag: rel.tag, assets });
+    }
+    return out;
+  };
   const tryCandidates = async (list) => {
     for (const cand of list) {
       tried.add(cand.tag);
-      let assets = [];
-      let sourceOnly = false;
-      try {
-        const fragment = `https://github.com/${s.repo}/releases/expanded_assets/${encodeURIComponent(cand.tag)}`;
-        let at = 1;
-        for (;;) {
-          const page = await httpGet(at > 1 ? `${fragment}?page=${at}` : fragment, {
-            ...base,
-            headers: { accept: "text/html, */*;q=0.5" },
-            maxBytes: WEB_ASSET_PAGE_BYTES,
-          });
-          const found = parseExpandedAssets(page.text, s.repo, cand.tag);
-          // A tag whose list holds only the source archives is a release with no files (llama.cpp's newest tags often
-          // are): a plain miss, not a page cut off.
-          if (at === 1 && !found.length && sourceLink.test(page.text)) sourceOnly = true;
-          assets = assets.concat(found);
-          const next =
-            at <= WEB_ASSET_EXTRA_PAGES ? nextAssetPage(page.text, s.repo, cand.tag, at) : 0;
-          if (!next) break;
-          at = next;
-        }
-      } catch (error) {
+      const { assets, sourceOnly, error } = await readAssets(cand.tag);
+      if (error) {
         lastPage = error;
         if (wantsFile) continue;
       }
@@ -2373,27 +2437,8 @@ async function githubWebRelease(s, ctx = {}) {
         });
         continue;
       }
-      let picked;
-      try {
-        picked = pickGithubRelease(
-          [
-            {
-              tag_name: cand.tag,
-              assets: assets.map((a) => ({
-                name: a.name,
-                browser_download_url: a.url,
-                size: a.bytes,
-                digest: a.sha256 ? `sha256:${a.sha256}` : null,
-                state: "uploaded",
-              })),
-            },
-          ],
-          { ...s, cap: undefined },
-        );
-      } catch (error) {
-        if (error?.policy) continue;
-        throw error;
-      }
+      const picked = pickTag(cand.tag, assets);
+      if (!picked) continue;
       if (picked.asset && !isSha(picked.asset.sha256)) {
         const hash = await releaseSidecarDigest(picked.assets, picked.asset, base).catch(() => "");
         if (hash) {
@@ -2408,12 +2453,17 @@ async function githubWebRelease(s, ctx = {}) {
     }
     return null;
   };
+  const listed = [];
+  /** The answer with the releases below it (`older`, only when one was found), read from every tag seen so far. */
+  const withOlder = async (picked) => {
+    const older = await olderThan(picked, [...tags, ...listed]);
+    return older.length ? { ...picked, older } : picked;
+  };
   const first = await tryCandidates(candidates.slice(0, WEB_RELEASE_PAGES));
-  if (first) return first;
+  if (first) return withOlder(first);
   // The feed names only the newest tags; when none of them has the file, the real release list (two pages) names the
   // older releases that do (llama.cpp: b-tags with binaries behind a run of source-only tags).
   if (wantsFile) {
-    const listed = [];
     for (const at of [1, 2]) {
       try {
         const list = await httpGet(
@@ -2426,7 +2476,7 @@ async function githubWebRelease(s, ctx = {}) {
       }
     }
     const more = await tryCandidates(fitting(listed, tried).slice(0, WEB_RELEASE_PAGES));
-    if (more) return more;
+    if (more) return withOlder(more);
   }
   if (lastPage) throw lastPage;
   throw noMatch(`no release of ${s.repo} is final and has the wanted file`);
@@ -4815,6 +4865,7 @@ module.exports = {
   atomTags,
   parseExpandedAssets,
   githubWebRelease,
+  WEB_FALLBACK_RELEASES,
   githubWebReleases,
   githubWebLatestTag,
   githubWebTags,

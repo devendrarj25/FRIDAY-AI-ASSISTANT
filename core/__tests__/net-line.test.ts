@@ -26,6 +26,11 @@ type Profile = {
 const netLine = require_("../../electron/net-line.cjs") as {
   lineProfile: (root: string, o?: Record<string, unknown>) => Profile;
   tierOf: (bps: number) => string;
+  sampledBps: (samples: unknown[], config?: Record<string, unknown>, now?: number) => number;
+  concurrentReadings: (
+    samples: Record<string, number>[],
+  ) => { bytes: number; seconds: number; bps: number; end: number }[];
+  tiersConfig: () => Record<string, unknown>;
 };
 const runBytes = require_("../../electron/run-bytes.cjs") as {
   add: (engine: string, bytes: number, o?: Record<string, unknown>) => number;
@@ -156,6 +161,92 @@ describe("lineProfile tiers", () => {
   });
 });
 
+describe("the line speed is the line's, not the slowest file's", () => {
+  const S = 1000;
+  // Samples as run-bytes writes them: the bytes a file fetched now, its own seconds, and the time it ended (`at`).
+  const tierOf = (samples: Record<string, number>[], now = 10_000 * S) =>
+    netLine.lineProfile(fresh(), { env: {}, samples, now: () => now });
+
+  it("one large fast transfer is not pulled down by newer small files from slow hosts", () => {
+    // stt-large-v3-turbo, 1.6 GB at 11.9 MB/s, then ExifTool from one slow host, moonshine, smart-turn, a 30 MB wheel.
+    const got = tierOf([
+      { bytes: 1600 * MB, seconds: 1600 / 11.9, at: 1000 * S },
+      { bytes: 10 * MB, seconds: 10 / 0.09, at: 2000 * S },
+      { bytes: 60 * MB, seconds: 60 / 0.1, at: 3000 * S },
+      { bytes: 8.7 * MB, seconds: 8.7 / 0.6, at: 4000 * S },
+      { bytes: 30 * MB, seconds: 30 / 2, at: 5000 * S },
+    ]);
+    expect(got.tier).toBe("fast");
+    expect(got.bps).toBeGreaterThanOrEqual(11 * MB);
+    expect(got.source).toBe("downloads");
+  });
+
+  it("files fetched side by side are read together: eight 20 MB files sharing a 10 MB/s line are not slow", () => {
+    // Each file alone reads 1.25 MB/s; together they moved 160 MB in 16 s.
+    const parallel = Array.from({ length: 8 }, (_, i) => ({
+      bytes: 20 * MB,
+      seconds: 16,
+      at: 5000 * S + i * 10,
+    }));
+    const got = tierOf(parallel);
+    expect(["fast", "ok"]).toContain(got.tier);
+    expect(got.bps).toBeGreaterThanOrEqual(9 * MB);
+    // The same files without a time to place them still read as an ordinary line, never slow.
+    const untimed = tierOf(parallel.map(({ bytes, seconds }) => ({ bytes, seconds })));
+    expect(untimed.tier).toBe("ok");
+  });
+
+  it("a line that is slow for every large file stays slow (no false fast)", () => {
+    const slow = Array.from({ length: 6 }, (_, i) => ({
+      bytes: 200 * MB,
+      seconds: 200 / 0.4,
+      at: (1000 + i * 600) * S,
+    }));
+    const got = tierOf(slow);
+    expect(got.tier).toBe("slow");
+    expect(got.bps).toBeLessThan(0.5 * MB);
+  });
+
+  it("one fast small file among slow ones does not make the line fast; the high quantile follows most files", () => {
+    // Ten sequential 20 MB files at 0.5 MB/s and one at 20 MB/s: no sustained (100 MB) proof, so the line stays slow.
+    const files = Array.from({ length: 10 }, (_, i) => ({
+      bytes: 20 * MB,
+      seconds: 40,
+      at: (1000 + i * 100) * S,
+    }));
+    files.push({ bytes: 20 * MB, seconds: 1, at: 3000 * S });
+    expect(tierOf(files).tier).toBe("slow");
+  });
+
+  it("joins only transfers that overlapped in time", () => {
+    const readings = netLine.concurrentReadings([
+      { bytes: 10 * MB, seconds: 10, at: 100 * S },
+      { bytes: 10 * MB, seconds: 10, at: 105 * S },
+      { bytes: 10 * MB, seconds: 5, at: 200 * S },
+    ]);
+    expect(readings).toHaveLength(2);
+    expect(readings[0]!.bytes).toBe(20 * MB);
+    expect(readings[0]!.seconds).toBe(15);
+    expect(readings[1]!.bps).toBe(2 * MB);
+  });
+
+  it("the tier table names the new knobs and the code keeps safe fallbacks for them", () => {
+    const table = JSON.parse(
+      readFileSync(join(import.meta.dirname, "../../config/net-line-tiers.json"), "utf8"),
+    ) as Record<string, unknown>;
+    expect(Number(table["sampleQuantile"])).toBeGreaterThan(0.5);
+    expect(Number(table["sampleQuantile"])).toBeLessThanOrEqual(1);
+    expect(Number(table["sampleLargeBytes"])).toBeGreaterThan(Number(table["sampleMinBytes"]));
+    // A table without the new keys still gives an answer (the module's fallback values).
+    const bare = {
+      ...netLine.tiersConfig(),
+      sampleQuantile: undefined,
+      sampleLargeBytes: undefined,
+    };
+    expect(netLine.sampledBps([{ bytes: 40 * MB, seconds: 20 }], bare, 0)).toBe(2 * MB);
+  });
+});
+
 describe("run-bytes counts only the network bytes of this run", () => {
   it("a resumed file adds only the growth above what it already had", () => {
     const root = fresh();
@@ -170,6 +261,33 @@ describe("run-bytes counts only the network bytes of this run", () => {
     expect(got.engines["model-download"]).toBe(10 * MB);
     expect(got.samples).toHaveLength(1);
     expect(got.samples[0]!.bytes).toBe(10 * MB);
+  });
+
+  it("a step of many small files never pushes the large transfers out of the record the line is read from", () => {
+    const root = fresh();
+    const o = { root, runId: "run-keep" };
+    runBytes.sample("model-download", { id: "stt-large", bytes: 1600 * MB, seconds: 134 }, o);
+    // a wheel pool: many files below the line reader's smallest sample, then a few counted ones
+    for (let i = 0; i < 60; i += 1)
+      runBytes.sample("fetch-file", { id: `wheel-${i}`, bytes: 2 * MB, seconds: 1 }, o);
+    runBytes.sample("fetch-file", { id: "torch", bytes: 200 * MB, seconds: 20 }, o);
+    const kept = runBytes.read(o).samples as { id?: string; bytes: number }[];
+    expect(kept).toHaveLength(40);
+    expect(kept.map((one) => one.id)).toContain("stt-large");
+    expect(kept[kept.length - 1]!.id).toBe("torch");
+    // the large one still decides the tier of this run
+    expect(netLine.lineProfile(root, { env: { FRIDAY_RUN_ID: "run-keep" } }).tier).toBe("fast");
+  });
+
+  it("when every sample counts, the newest are kept", () => {
+    const root = fresh();
+    const o = { root, runId: "run-newest" };
+    for (let i = 0; i < 50; i += 1)
+      runBytes.sample("fetch-file", { id: `big-${i}`, bytes: 20 * MB, seconds: 2 }, o);
+    const kept = runBytes.read(o).samples as { id?: string }[];
+    expect(kept).toHaveLength(40);
+    expect(kept[0]!.id).toBe("big-10");
+    expect(kept[39]!.id).toBe("big-49");
   });
 
   it("engines are summed apart and nonsense counts nothing", () => {

@@ -32,6 +32,7 @@ _FRIDAY - AI ASSISTANT. A Private, Autonomous and Self Learning OS Based on Loca
     - [7.7 Updates: Settings, the CMD tools and the update path](#77-updates-settings-the-cmd-tools-and-the-update-path)
     - [7.8 Node.js safety, one progress protocol, the line profile and deferral (2026-12-18; Linux unit tests, pwsh 7 parser runs and pty runs only, UNVERIFIED on Windows)](#78-nodejs-safety-one-progress-protocol-the-line-profile-and-deferral-2026-12-18-linux-unit-tests-pwsh-7-parser-runs-and-pty-runs-only-unverified-on-windows)
     - [7.9 Owner logs of 2026-12-19: setup, Doctor and build audit (Linux unit tests only, UNVERIFIED on Windows)](#79-owner-logs-of-2026-12-19-setup-doctor-and-build-audit-linux-unit-tests-only-unverified-on-windows)
+    - [7.10 Owner run of 2026-12-19 on a fresh `D:\FRIDAY`: the remaining console, count, line and llama.cpp gaps (Linux unit tests only, UNVERIFIED on Windows)](#710-owner-run-of-2026-12-19-on-a-fresh-dfriday-the-remaining-console-count-line-and-llamacpp-gaps-linux-unit-tests-only-unverified-on-windows)
   - [8. Python series for the build environment](#8-python-series-for-the-build-environment)
   - [9. Toolchain reference](#9-toolchain-reference)
     - [FRIDAY Runtime engine (optional own build)](#friday-runtime-engine-optional-own-build)
@@ -699,6 +700,22 @@ From the owner's `npm run setup`, `npm run doctor` and `npm run build:win` on th
 **Voice text.** See [FRIDAY_VOICE_ENGINE.md](FRIDAY_VOICE_ENGINE.md) (Roman Hinglish front end) and [FRIDAY_FEATURES.md](FRIDAY_FEATURES.md) (scanned-PDF OCR).
 
 `config/cmd-chain-lock.json` was refreshed in the same change, because the work needed edits to locked files of the CMD chain.
+
+#### 7.10 Owner run of 2026-12-19 on a fresh `D:\FRIDAY`: the remaining console, count, line and llama.cpp gaps (Linux unit tests only, UNVERIFIED on Windows)
+
+Setup, Doctor and the build all passed on a fresh folder. The log still showed six problems. Each was traced to its code and has its own test:
+- **Spinner text glued to the next line** (setup step 10, Doctor 9/10, build 12/13): on Windows, `scripts/with-activity.cjs` `stop()` now waits until the ticker process has really ended (`waitGone`, polled every 15 ms, at most 2 s) before it erases the row. Other systems keep the 120 ms settle.
+- **Plain `[###---]` bars and "still working" lines in a Doctor repair:** Doctor pipes a repair child's stderr to keep its cause. `scripts/fetch-file.cjs` now draws its live rows on stderr when stderr is a console, on stdout when only stdout is one (a Doctor repair), and writes failure causes to stderr after the board closes.
+- **The voice "models: downloaded" lines counted almost nothing:** the Hugging Face downloads wrote their byte counts under `models` or `cache\stt`. Every engine now counts into `<FRIDAY_ROOT>\runtime\run-bytes.json`. The voice stage carries per-step `phases`, so the packs line and the models line each name their own plan.
+- **A 10 MB/s line called slow** (the training kit deferred as "about 4 h 57 min"):
+  - The line is now the 0.8 quantile (nearest rank) of the newest 12 readings of at least 8 MB. Transfers that overlapped are joined into one reading, and any reading of 100 MB or more sets the floor (`sampleQuantile`, `sampleLargeBytes` in `config/net-line-tiers.json`).
+  - The record keeps 40 samples and drops the small ones first. An Ollama pull counts as one sample.
+- **llama.cpp fell to a CPU build when the GitHub API was limited:**
+  - The source chain is now `github-releases`, then `github-web`, then `github-atom`, then the stored resolve. `github-web` reads the release pages, which use no API quota.
+  - It looks back at most 5 releases, each carrying the page's SHA-256 digests. A GPU step walks back to the newest release that has its files; the CPU step never walks back.
+  - Size lines leave out a size the source did not list, never "0 MB".
+  - The "qualifies for ... planned as" line prints once, in the engines call.
+- **winget narration** (dependency list, archive extraction, alias added, the two PATH notes) prints only with `FRIDAY_VERBOSE=1`. Real installer errors still print.
 
 ### 8. Python series for the build environment
 

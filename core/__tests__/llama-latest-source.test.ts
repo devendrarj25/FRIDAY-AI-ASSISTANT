@@ -219,7 +219,7 @@ describe("github-releases: the newest bNNNN release that has the Windows CPU zip
     expect(await resolve(n)).toMatchObject({ ok: true, tag: "b13190" });
   });
 
-  it("nothing answers and no earlier resolve is stored: no release, and both sources are named", async () => {
+  it("nothing answers and no earlier resolve is stored: no release, and every source is named", async () => {
     const n = net({
       list: [sourceOnly],
       atom: atom("v1.1.0", "b13074", "b13000"),
@@ -228,6 +228,7 @@ describe("github-releases: the newest bNNNN release that has the Windows CPU zip
     expect(out.ok).toBe(false);
     expect(out.attempts.map((a: { source: string; ok: boolean }) => [a.source, a.ok])).toEqual([
       ["github-releases", false],
+      ["github-web", false],
       ["github-atom", false],
     ]);
   });
@@ -258,19 +259,30 @@ describe("the atom feed carries no digest: used only where the stored resolve ho
       expect(out.assets[0].sha256).toBe(stored.sha256);
     }));
 
-  it("the chain is github-releases, github-atom (bNNNN only), then the stored resolve", () => {
+  it("the chain is github-releases, github-web, github-atom (bNNNN only), then the stored resolve", () => {
     expect(sources().map((s: { kind: string }) => s.kind)).toEqual([
       "github-releases",
+      "github-web",
       "github-atom",
     ]);
     withStoredResolve(() =>
       expect(sources().map((s: { kind: string }) => s.kind)).toEqual([
         "github-releases",
+        "github-web",
         "github-atom",
         "pinned",
       ]),
     );
-    const [list, feed] = sources();
+    const [list, web, feed] = sources();
+    expect(web).toMatchObject({
+      repo: "ggml-org/llama.cpp",
+      tagPattern: list.tagPattern,
+      allowPrerelease: true,
+      compare: "integer",
+      fallbackReleases: engines.WALK_BACK_LIMIT,
+      requireDigest: true,
+      asset: list.asset,
+    });
     expect(list).toMatchObject({
       repo: "ggml-org/llama.cpp",
       tagPattern: "^b[0-9]+$",
@@ -575,5 +587,68 @@ describe("the releases just below the newest are handed back, each with its own 
       expect(out.distrusted).toMatch(/differs from the pinned/);
       expect("older" in out).toBe(false);
     });
+  });
+});
+
+describe("a limited API: the release pages answer with every Windows zip and the releases below", () => {
+  const LLAMA = "https://github.com/ggml-org/llama.cpp";
+  const page = (tag: string, names: string[]) =>
+    `<ul>${names
+      .map(
+        (name) =>
+          `<li class="Box-row"><a href="/ggml-org/llama.cpp/releases/download/${tag}/${name}">${name}</a>` +
+          `<span>sha256:${sha(name)}</span></li>`,
+      )
+      .join("")}</ul>`;
+  const files = (tag: string, gpu: boolean) => [
+    `llama-${tag}-bin-win-cpu-x64.zip`,
+    ...(gpu
+      ? [
+          `llama-${tag}-bin-win-cuda-13.5-x64.zip`,
+          "cudart-llama-bin-win-cuda-13.5-x64.zip",
+          `llama-${tag}-bin-win-vulkan-x64.zip`,
+        ]
+      : []),
+  ];
+  const pagesNet = (tags: string[], gpuFrom: number) => {
+    const calls: string[] = [];
+    const answer = (body: string, status = 200) => ({
+      ok: status === 200,
+      status,
+      url: "",
+      headers: { get: () => null },
+      text: async () => body,
+    });
+    const fetchImpl = async (url: string) => {
+      calls.push(url);
+      // The API is limited: every api.github.com read answers 403.
+      if (url.startsWith("https://api.github.com/")) return answer("", 403);
+      if (url === `${LLAMA}/releases.atom`) return answer(atom(...tags));
+      const m = /\/releases\/expanded_assets\/(b\d+)$/.exec(url);
+      if (m) return answer(page(m[1]!, files(m[1]!, tags.indexOf(m[1]!) >= gpuFrom)));
+      return answer("", 404);
+    };
+    return { fetchImpl, calls };
+  };
+
+  it("github-releases fails, github-web names the newest release and the GPU zips of the releases below", async () => {
+    const tags = ["b13506", "b13505", "b13504"];
+    const n = pagesNet(tags, 1);
+    const out = await resolve(n);
+    expect(out).toMatchObject({ ok: true, tag: "b13506", source: "github-web" });
+    expect(out.attempts[0]).toMatchObject({ source: "github-releases", ok: false });
+    expect(out.older.map((o: { tag: string }) => o.tag)).toEqual(["b13505", "b13504"]);
+    for (const o of out.older) {
+      expect(o.assets.some((a: { name: string }) => /vulkan-x64\.zip$/.test(a.name))).toBe(true);
+      for (const a of o.assets) expect(a.sha256).toBe(sha(a.name));
+    }
+  });
+
+  it("the look-back stays bounded on the pages", async () => {
+    const tags = Array.from({ length: 12 }, (_, i) => `b${13600 - i}`);
+    const out = await resolve(pagesNet(tags, 1));
+    expect(out).toMatchObject({ ok: true, tag: "b13600", source: "github-web" });
+    expect(out.older).toHaveLength(vendor.WEB_FALLBACK_RELEASES);
+    expect(vendor.WEB_FALLBACK_RELEASES).toBeLessThanOrEqual(engines.WALK_BACK_LIMIT);
   });
 });

@@ -376,8 +376,9 @@ function parsePhases(argv = process.argv.slice(2)) {
   };
 }
 
-/** A voice row that is a small helper or language pack (denoise, speaker, the Hindi punctuation model), not an ear or a voice. */
-const packRow = (row) => row.kind === "voice" || row.catalogId === "hindi-punct";
+/** A voice row that is a small helper or language pack (denoise, speaker, the Hindi punctuation model), not an ear or a voice:
+ * the one rule of electron/setup-plan.cjs, so the plan's per-step voice bytes and the jobs of each step agree. */
+const packRow = (row) => setupPlan.isVoicePack(row);
 
 function enabled(env, key) {
   return String(env[key] ?? "1").trim() !== "0";
@@ -2068,29 +2069,67 @@ function slowPullWatch({
  * The network bytes of one pull, for the run counter (electron/run-bytes.cjs): a layer's `completed` already includes what an
  * earlier ask left in Ollama's `-partial` blob, so only the growth after the first row of each digest is counted. Idle outside a
  * setup run (no FRIDAY_RUN_ID) and when the run record is not reachable.
+ *
+ * `finish({ id })` records the whole pull as ONE speed sample of the line (electron/net-line.cjs reads it): the bytes it
+ * fetched now over the time from its first row to its last growth (Ollama fetches the layers side by side, so a sample per
+ * layer would read as a fraction of the line; the hashing after the last byte is not network time). A pull that fetched
+ * less than the line reader's smallest sample records none. `add`, `sample` and `now` are injected by the tests.
  */
-function pullByteCounter({ env = process.env, add = null } = {}) {
+function pullByteCounter({ env = process.env, add = null, sample = null, now = Date.now } = {}) {
   const seen = new Map();
   let sink = add;
+  let sampleSink = sample;
   if (!sink) {
-    if (!String(env.FRIDAY_RUN_ID || "").trim() || !String(env.FRIDAY_ROOT || "").trim())
-      return () => {};
+    if (!String(env.FRIDAY_RUN_ID || "").trim() || !String(env.FRIDAY_ROOT || "").trim()) {
+      const idle = () => {};
+      idle.finish = () => 0;
+      return idle;
+    }
     try {
       const counted = electronModule.load("run-bytes.cjs");
-      sink = (bytes) =>
-        counted.add("ollama-pull", bytes, { root: env.FRIDAY_ROOT, runId: env.FRIDAY_RUN_ID });
+      const where = { root: env.FRIDAY_ROOT, runId: env.FRIDAY_RUN_ID };
+      sink = (bytes) => counted.add("ollama-pull", bytes, where);
+      if (!sampleSink) sampleSink = (fields) => counted.sample("ollama-pull", fields, where);
     } catch {
-      return () => {};
+      const idle = () => {};
+      idle.finish = () => 0;
+      return idle;
     }
   }
-  return (row) => {
+  let grown = 0;
+  let firstAt = null;
+  let lastGrowAt = null;
+  const count = (row) => {
     const digest = String(row?.digest || "");
     const done = Number(row?.completed);
     if (!digest || !(done >= 0)) return;
+    const at = now();
+    if (firstAt === null) firstAt = at;
     const last = seen.get(digest);
     seen.set(digest, done);
-    if (last !== undefined && done > last) sink(done - last);
+    if (last !== undefined && done > last) {
+      sink(done - last);
+      grown += done - last;
+      lastGrowAt = at;
+    }
   };
+  count.finish = ({ id = "" } = {}) => {
+    const seconds = firstAt !== null && lastGrowAt !== null ? (lastGrowAt - firstAt) / 1000 : 0;
+    let minBytes = 0;
+    try {
+      minBytes = Number(electronModule.load("net-line.cjs").tiersConfig().sampleMinBytes) || 0;
+    } catch {
+      minBytes = 0;
+    }
+    if (!sampleSink || !(seconds > 0) || grown <= 0 || grown < minBytes) return 0;
+    try {
+      sampleSink({ id, bytes: grown, seconds });
+    } catch {
+      return 0;
+    }
+    return grown;
+  };
+  return count;
 }
 
 async function ollamaPull(tag, { fetchImpl = fetch, onEvent, idleMs = PULL_IDLE_MS } = {}) {
@@ -2151,7 +2190,12 @@ async function ollamaPull(tag, { fetchImpl = fetch, onEvent, idleMs = PULL_IDLE_
       }
       rearm(); // again, now that the status of this chunk says how long a silence may be
     }
-    return ok ? { ok: true } : { ok: false, error: "the pull ended without success" };
+    if (ok) {
+      // The whole pull is one speed sample of the line (what it fetched now, over its own time).
+      countBytes.finish({ id: tag });
+      return { ok: true };
+    }
+    return { ok: false, error: "the pull ended without success" };
   } catch (err) {
     if (idled) return { ok: false, error: `no progress for ${Math.round(idleMs / 1000)}s` };
     throw err;
@@ -4445,7 +4489,11 @@ async function prefetch(
   // The PC this run planned for is kept, so Doctor can say that this PC changed since setup.
   // A record written before the download total was kept in it is renewed even when the table itself stays quiet.
   if (plan && (!hush || !planRecordHasTotal(root))) writePlanRecord(root, plan, { env });
+  // Said by the call that installs llama.cpp (the engines phase, not a retry round), once: setup's other model steps and a
+  // Doctor repair of other phases run this same code and would repeat it.
   if (
+    wanted.has("engines") &&
+    !onlyIds &&
     plan?.llama?.install &&
     plan.llama.install.backend !== "cpu" &&
     plan.llama.action !== "present"
@@ -5948,7 +5996,13 @@ function writePlanRecord(
               download: {
                 totalBytes: plan.download.totalBytes,
                 byStage: Array.isArray(plan.download.byStage)
-                  ? plan.download.byStage.map((s) => ({ stage: s.stage, bytes: s.bytes }))
+                  ? plan.download.byStage.map((s) => ({
+                      stage: s.stage,
+                      bytes: s.bytes,
+                      ...(s.phases && typeof s.phases === "object"
+                        ? { phases: { ...s.phases } }
+                        : {}),
+                    }))
                   : [],
                 // What the named picks still fetched when this total was made: the closing table nets the picks off the
                 // total with THIS number, because by then the picks are held and would read as fetching nothing.
@@ -6011,8 +6065,18 @@ function planTotalBytes(plan, { phases } = {}) {
   // training kit and the EXE packs are other steps): the one total of THIS call, so what is printed is what arrives.
   const stages = plan?.download?.byStage;
   if (!phases || !Array.isArray(stages)) return whole;
-  const owned = new Set([...phases].flatMap((phase) => STAGES_OF_PHASE[phase] || []));
-  return stages.reduce((sum, row) => sum + (owned.has(row?.stage) ? Number(row.bytes) || 0 : 0), 0);
+  const asked = [...phases];
+  const owned = new Set(asked.flatMap((phase) => STAGES_OF_PHASE[phase] || []));
+  return stages.reduce((sum, row) => {
+    if (!owned.has(row?.stage)) return sum;
+    // A stage two steps share (voice: the packs, then the models) carries its bytes per step (`phases`): this call counts
+    // the share of its own steps, so each closing line names its own plan. A record without the split counts the stage.
+    const split = row.phases && typeof row.phases === "object" ? row.phases : null;
+    const mine = asked.filter((phase) => (STAGES_OF_PHASE[phase] || []).includes(row.stage));
+    if (split && mine.every((phase) => Number.isFinite(Number(split[phase]))))
+      return sum + mine.reduce((n, phase) => n + (Number(split[phase]) || 0), 0);
+    return sum + (Number(row.bytes) || 0);
+  }, 0);
 }
 
 /** The plan stages (`plan.download.byStage`) each phase of this script downloads; no other stage arrives from here. */

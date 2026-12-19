@@ -40,6 +40,40 @@ const whole = (value) => {
   return Number.isFinite(n) && n > 0 ? n : 0;
 };
 
+/** The smallest file electron/net-line.cjs reads as a line sample (its `sampleMinBytes`), read once; 8 MB when unreadable. */
+let smallSampleBytes = null;
+function smallSample() {
+  if (smallSampleBytes === null) {
+    try {
+      smallSampleBytes =
+        Number(require("./net-line.cjs").tiersConfig().sampleMinBytes) || 8_000_000;
+    } catch {
+      smallSampleBytes = 8_000_000;
+    }
+  }
+  return smallSampleBytes;
+}
+
+/**
+ * The newest `MAX_SAMPLES` samples. When there are more, the oldest SMALL ones (below what the line reader counts) go
+ * first: a step of many small files (a wheel pool) never pushes the large transfers of an earlier step out of the record
+ * the line tier is read from. Order is kept.
+ */
+function keepSamples(list) {
+  if (!Array.isArray(list)) return [];
+  if (list.length <= MAX_SAMPLES) return list;
+  const small = smallSample();
+  let extra = list.length - MAX_SAMPLES;
+  const kept = list.filter((one) => {
+    if (extra > 0 && whole(one?.bytes) < small) {
+      extra -= 1;
+      return false;
+    }
+    return true;
+  });
+  return kept.slice(-MAX_SAMPLES);
+}
+
 function blank(runId, at) {
   return { runId, startedAt: at, updatedAt: at, total: 0, engines: {}, samples: [] };
 }
@@ -56,7 +90,7 @@ function readFile(root, runId, io = fs) {
       updatedAt: Number(doc.updatedAt) || at,
       total: whole(doc.total),
       engines: doc.engines && typeof doc.engines === "object" ? { ...doc.engines } : {},
-      samples: Array.isArray(doc.samples) ? doc.samples.slice(-MAX_SAMPLES) : [],
+      samples: keepSamples(doc.samples),
     };
   } catch {
     return blank(runId, at);
@@ -141,7 +175,7 @@ function flush(options = {}) {
           doc.engines[engine] = whole(doc.engines[engine]) + bytes;
           doc.total += bytes;
         }
-        doc.samples = [...doc.samples, ...samples].slice(-MAX_SAMPLES);
+        doc.samples = keepSamples([...doc.samples, ...samples]);
         doc.updatedAt = Date.now();
         writeFile(batch.root, doc, io);
       });
@@ -151,7 +185,7 @@ function flush(options = {}) {
       // so the closing line is not short by those bytes. The counter is a record, never a gate.
       for (const [engine, bytes] of Object.entries(engines))
         batch.engines[engine] = (batch.engines[engine] || 0) + bytes;
-      batch.samples = [...samples, ...batch.samples].slice(-MAX_SAMPLES);
+      batch.samples = keepSamples([...samples, ...batch.samples]);
     }
   }
   return wrote;
@@ -479,4 +513,5 @@ module.exports = {
   fileOf,
   FILE,
   MAX_SAMPLES,
+  keepSamples,
 };

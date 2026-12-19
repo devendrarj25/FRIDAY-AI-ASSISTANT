@@ -2629,12 +2629,21 @@ describe("the run tally counts the bytes that arrived", () => {
     const onDisk = JSON.parse(readFileSync(path.join(dir, "runtime", "setup-plan.json"), "utf8"));
     expect(p.download.totalBytes).toBeGreaterThan(0);
     expect(onDisk.download.totalBytes).toBe(p.download.totalBytes);
+    // every stage with its bytes, and a stage two steps share (voice) with its bytes per step
     expect(onDisk.download.byStage).toEqual(
-      p.download.byStage.map((s: { stage: string; bytes: number }) => ({
-        stage: s.stage,
-        bytes: s.bytes,
-      })),
+      p.download.byStage.map(
+        (s: { stage: string; bytes: number; phases?: Record<string, number> }) => ({
+          stage: s.stage,
+          bytes: s.bytes,
+          ...(s.phases ? { phases: s.phases } : {}),
+        }),
+      ),
     );
+    const voiceStage = onDisk.download.byStage.find((s: { stage: string }) => s.stage === "voice");
+    if (voiceStage?.bytes > 0)
+      expect(
+        Number(voiceStage.phases["voice-packs"]) + Number(voiceStage.phases["voice-models"]),
+      ).toBe(voiceStage.bytes);
     expect(record.download.totalBytes).toBe(p.download.totalBytes);
     // a quiet-plan run keeps the record, and renews one written without the total
     const quiet = (extra: Record<string, unknown> = {}) =>
