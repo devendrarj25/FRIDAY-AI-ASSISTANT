@@ -31,6 +31,7 @@ _FRIDAY - AI ASSISTANT. A Private, Autonomous and Self Learning OS Based on Loca
     - [7.6 Installer, uninstall and the installed app](#76-installer-uninstall-and-the-installed-app)
     - [7.7 Updates: Settings, the CMD tools and the update path](#77-updates-settings-the-cmd-tools-and-the-update-path)
     - [7.8 Node.js safety, one progress protocol, the line profile and deferral (2026-12-18; Linux unit tests, pwsh 7 parser runs and pty runs only, UNVERIFIED on Windows)](#78-nodejs-safety-one-progress-protocol-the-line-profile-and-deferral-2026-12-18-linux-unit-tests-pwsh-7-parser-runs-and-pty-runs-only-unverified-on-windows)
+    - [7.9 Owner logs of 2026-12-19: setup, Doctor and build audit (Linux unit tests only, UNVERIFIED on Windows)](#79-owner-logs-of-2026-12-19-setup-doctor-and-build-audit-linux-unit-tests-only-unverified-on-windows)
   - [8. Python series for the build environment](#8-python-series-for-the-build-environment)
   - [9. Toolchain reference](#9-toolchain-reference)
     - [FRIDAY Runtime engine (optional own build)](#friday-runtime-engine-optional-own-build)
@@ -617,6 +618,65 @@ From the owner's `npm run setup` on Windows 11: a hidden `powershell.exe` ran `w
 **Deferral.** On a line whose tier has `deferOptionalAboveBytes`, the second, larger chat model is not pulled in step 7: `scripts/prefetch-models.cjs` writes `runtime/deferred-pulls.json` keyed by the run id, `FRIDAY_DEFERRED_PULLS=last-step` is set by `setup-windows.ps1`, and `Invoke-DeferredChatPulls` runs `--phase deferred-pulls` after the tuning kit (a run by hand pulls them in step 7). The tuning kit (step 10) does not build a Full-kit environment inside setup on a slow or crawling line or when the free disk would be under the environment, the reserve and 10 GB (`deferReason` in `scripts/setup-training.cjs`); it prints a NOTE with the estimate and `npm run setup:training` builds it later (`FRIDAY_SETUP_TRAINING=1`, `-Training` and `--now` build it; the Lite kit never waits). The llama.cpp CUDA zip is not deferred (Next priorities).
 
 **Tool updates that cost too much.** Each `prefetch` entry of `config/agent-toolkit.json` may carry `updatePolicy` (`supported-ok` or `always`) and `versionScheme` (`calendar` for LibreOffice, whose first number is a year). `updateDecision` in `scripts/prefetch-toolkit.cjs` moves an installed tool when it is below `minVersion`, when the release is a security fix, or on a new major (held on a slow or crawling line unless unsupported or security); a patch or minor of a supported copy moves only when the installer is under 150 MB and the line is fast or ok; otherwise a notice says what is kept and why. `FRIDAY_SETUP_UPDATE=1` and `FRIDAY_PREFETCH_TOOLKIT_UPDATE_NEWEST=1` move to the newest whatever it costs. Ollama: [docs/FRIDAY_PROVIDERS_AND_SECRETS.md](FRIDAY_PROVIDERS_AND_SECRETS.md), "Local model setup".
+
+#### 7.9 Owner logs of 2026-12-19: setup, Doctor and build audit (Linux unit tests only, UNVERIFIED on Windows)
+
+From the owner's `npm run setup`, `npm run doctor` and `npm run build:win` on the RTX 2060 PC (all three ended PASS or READY). Each point below was traced to its code and has its own test. The Windows CMD chain, a real GPU, UAC prompts and the packaged app were not run.
+
+**Download numbers.**
+- The closing `Downloaded this run` and `Download vs plan` read one number: this run's network counter (`runtime/run-bytes.json`), now found even though setup calls `setup-notices.cjs --result setup` without `--root`. The stages' disk growth is used only when the run has no counter. Before, the closing said 11.6 GB where about 0.25 GB was fetched.
+- A training environment's size counts as `unpacked` (on disk), and only for a kit installed or updated in this run. It never counts as downloaded.
+- `models: downloaded X over the network (plan Y)` covers only what that phase call fetched, against the plan stages that call owns. Toolkit bytes no longer appear in it, and a call that fetched nothing prints no line.
+- The opening plan (`--plan`, `--record`, `--delta`) reads the kernel venv like the download phases. CUDA 12 libraries, the CUDA 13 libraries and the GPU ONNX Runtime that are already installed are planned `present` with 0 to download. A library bundle counts as present when all its pip distributions are installed (`bundleInstalled` in `electron/engine-install.cjs`).
+- Chat model sizes are decimal GB everywhere (qwen3.5:9b is 6.6 GB, not 7.1). Memory fit still uses GiB. `electron/engine-fit.cjs` download sizes are decimal too.
+- The `Speaking` row sizes every voice it lists. Present GPU libraries show their size instead of `-`.
+- Files already at their pin (Moonshine, URL and GitHub pins) count as kept, not downloaded. The `already on disk` lines and the KEPT rows print the same measured bytes.
+
+**Nothing installed twice.**
+- The CPU `onnxruntime` wheel no longer lands beside a GPU or DirectML build. Every pip road that lets pip resolve on its own resolves first (`--dry-run --report`), leaves the CPU wheel out, and installs the rest by exact version with `--no-deps`. A restore of the GPU build uses the tier's pinned, SHA-256-checked wheel (the CUDA 12 build is never taken from PyPI) and is followed by a GPU session check.
+- Step 3 looks again at a release the ledger calls installed or shadowed when detection still reads an older copy (uv 0.14 behind 0.13 on PATH, Pandoc). A newer copy is put first through managed-path `first`. A copy that is gone is installed again once per release. `findUv` in the tuning kit reads the same `first` folder.
+- SQLite at the release through winget is recorded as installed. Raw winget replies (`No installed package found matching input criteria`) show only with `FRIDAY_VERBOSE=1`. The count line ends with `N of M do not apply to this PC`.
+- Training kits compare their pins and CUDA tag (`lockPins`), not the lock text. A kept kit prints `ok <env>: kept (lock <sha12>, N packages)`, an update prints a NOTE with what changed, and every planned kit prints one result line, the lite kit included.
+- The EXE wheelhouse lock is re-read from PyPI only a day after the last real read (the full time is kept in `.cache/wheelhouse-checked.json`, not the date). A read that changes nothing leaves the lock byte-identical, so the packs fingerprint holds and no wheel is fetched again. The wheels row's speed is downloaded bytes over fetch time. Doctor's row counts files fetched. Build 3/13 names packs and wheels (`stageSummary`). The packs staged at 3/13 are reused by electron-builder's own pass after a size and SHA-256 check.
+
+**Status lines that were missing.**
+- Step 5 checks, installs and reports the CUDA 13 library bundle beside a kept GPU ONNX Runtime. A kept CUDA build must pass a real GPU session before `ok`.
+- Step 6 checks a present llama.cpp build against the newest release (`ok llama.cpp already installed at <path> (b<ver>, <backend>)`). An older build is updated on the same backend, and the build in use is kept if the update fails.
+- Step 7 checks and test-prompts the fast chat model too, and pulls it when Ollama lacks it.
+- The voice runtime summary says `GPU: proven by the GPU speech proof (this run|today)` when that proof passed, instead of listing GPU use as not run.
+
+**Hardware.** Vulkan is counted from the display adapter's own driver key (`VulkanDriverName` under the Display and Software Component classes) as well as the legacy Khronos key. A missing key is `not measured`, and `vulkan-1.dll` decides when nothing could be read. NVIDIA DCH drivers no longer read as `no Vulkan`, and AMD and Intel cards get their Vulkan chat plan back. Setup uses only an x64 Python on Windows: a 32-bit or ARM64 interpreter is skipped with a line, a venv built on one is set aside and rebuilt, and winget is asked for `--architecture x64`.
+
+**Live console.**
+- A long synchronous step (CUDA torch probe, PyPI read, voice smoke, packaged self-check) shows one live spinner row on a real console and erases it when the step ends. No `still working · Ns` lines are left behind. Logs, pipes and `NO_COLOR` are unchanged.
+- The ALL line counts only the rows it draws.
+- A board taller than the console keeps every DONE and KEPT row when it stops.
+- A step whose command has exited ends 2 s later with its own exit code, even when a helper still holds the pipes.
+- Progress protocol: a third record, `FRIDAYPLAN<TAB>[rows]`, opens one phase and the host draws one board with every planned row. Doctor 4/10 now draws one voice-packs board, not several. An empty plan ends the phase.
+- Every elevated installer start names the tool whose UAC prompt is waiting.
+
+**No endless waits.**
+- The curl and Invoke-WebRequest fallbacks stop after 90 s without growth, with a 120 min ceiling.
+- `pip download` steps obey the pip idle and hard limits and show the live line.
+- The tuning kit's `uv python install`, winget and unpack steps have limits.
+- The wheelhouse refresh has a 180 s pip timeout and a 5 min deadline that counts the pip reads.
+- Packing (electron-builder) has a 15 min idle and a 90 min hard limit and runs under the live host.
+- Doctor step 10 has a 120 min backstop above the runner updater's own limits, and the repair ladder's `runners` entry uses the same.
+
+**Doctor step 10, the runner updater (the `FAILED llamacpp ... could not be restored` row).**
+- The cause: `scripts/runners-status.cjs` did not await the llama.cpp health check, so every update read as failed. The rollback then deleted the new folder while its `--version` process still held it.
+- Now the check is awaited and runs in the build's own folder, with up to 20 s (`HEALTH_TIMEOUT_MS`).
+- A rollback demotes the new folder (an atomic marker write: `demoteFolder` in `electron/engine-install.cjs`), removes it best effort, and moves it aside when Windows holds it. It then re-detects and checks that the build in use starts.
+- A FAILED row runs a repair that reinstalls the PC's backend under its own time limit. When nothing starts, it records the required `llamacpp-runtime` notice, which blocks the build.
+- `--update` exits 1 on a rollback or a failure, with the cause as the first stderr line, so Doctor shows a NOTICE row instead of `KEPT ... nothing to repair`. Each runner update has a 15 min deadline.
+
+**Build honesty.**
+- Doctor step 2 counts with setup's rule.
+- The packaged STT self-test verdict is read from its JSON answer. A real failure fails the build, and a skip says why (`not run (faster-whisper is not installed)` on the bare packaged Python).
+
+**Voice text.** See [FRIDAY_VOICE_ENGINE.md](FRIDAY_VOICE_ENGINE.md) (Roman Hinglish front end) and [FRIDAY_FEATURES.md](FRIDAY_FEATURES.md) (scanned-PDF OCR).
+
+`config/cmd-chain-lock.json` was refreshed in the same change, because the work needed edits to locked files of the CMD chain.
 
 ### 8. Python series for the build environment
 
