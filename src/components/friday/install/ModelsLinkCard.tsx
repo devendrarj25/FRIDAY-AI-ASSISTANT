@@ -33,7 +33,7 @@ export function ModelsLinkCard() {
           variant="outline"
           className="h-7 px-2 text-note"
           title="Open Models › Local: runners, engines and local models"
-          onClick={() => void navigate({ to: "/models", search: { section: "local" } as never })}
+          onClick={() => navigate({ to: "/models", search: { section: "local" } as never })}
         >
           <HardDrive className="size-3.5" /> Local runners
         </Button>
@@ -42,7 +42,7 @@ export function ModelsLinkCard() {
           variant="outline"
           className="h-7 px-2 text-note"
           title="Open Models › Cloud: cloud providers and their keys"
-          onClick={() => void navigate({ to: "/models", search: { section: "cloud" } as never })}
+          onClick={() => navigate({ to: "/models", search: { section: "cloud" } as never })}
         >
           <Cloud className="size-3.5" /> Cloud providers
         </Button>
@@ -51,9 +51,7 @@ export function ModelsLinkCard() {
           variant="ghost"
           className="h-7 px-2 text-note"
           title="Open Settings › General › Brain: which chat engine FRIDAY uses, and its benchmark"
-          onClick={() =>
-            void navigate({ to: "/settings", search: { section: "general" } as never })
-          }
+          onClick={() => navigate({ to: "/settings", search: { section: "general" } as never })}
         >
           <Cpu className="size-3.5" /> Chat engine
         </Button>

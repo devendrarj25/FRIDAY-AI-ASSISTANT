@@ -87,8 +87,11 @@ const ON_DEMAND = [
  * on first use through import() and stays out of the first bundle.
  * Raised to 7260 KB (measured 7241) for the listening wiring of 2026-12-18: the echo mode word, the denoise engine
  * the plan sends, the PC class slack and the Bluetooth advice (about 13 KB) are read by the same voice state.
+ * Raised to 7320 KB (measured 7307) for the Install Manager rebuild of 2026-12-19, the owner's request: the installer
+ * store the shell reads (the Needs OK consent step, one update verdict, the model-file filter) and the section helpers
+ * it imports grew by about 45 KB. Moving the installer store behind import() belongs to the same start-up task.
  */
-const HOME_SOURCE_BUDGET_KB = 7260;
+const HOME_SOURCE_BUDGET_KB = 7320;
 
 describe("the home route's static imports", () => {
   const files = homeGraph();

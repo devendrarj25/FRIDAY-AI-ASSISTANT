@@ -151,7 +151,7 @@ export function RowActions({
         variant="ghost"
         className="h-6 px-2 text-note text-muted-foreground"
         title="Cancel this install"
-        onClick={() => void installer.cancel(job.id)}
+        onClick={() => installer.cancel(job.id)}
       >
         <X className="size-3" /> Cancel
       </Button>

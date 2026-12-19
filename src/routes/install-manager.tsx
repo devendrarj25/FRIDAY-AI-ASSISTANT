@@ -849,7 +849,9 @@ function InstallManagerPage() {
           onChange={setSection}
           badges={{
             overview: counts.required
-              ? { warning: `${counts.required} required ${counts.required === 1 ? "package" : "packages"} missing` }
+              ? {
+                  warning: `${counts.required} required ${counts.required === 1 ? "package" : "packages"} missing`,
+                }
               : {},
             installed: { count: counts.installed },
             updates: {
@@ -941,7 +943,7 @@ function InstallManagerPage() {
                     tone="accent"
                   >
                     {catalogState.error && !catalogState.catalog ? (
-                      <Button size="sm" variant="outline" onClick={() => void catalogState.load()}>
+                      <Button size="sm" variant="outline" onClick={() => catalogState.load()}>
                         <RefreshCw className="size-4" /> Retry
                       </Button>
                     ) : (
@@ -1351,11 +1353,7 @@ function InstallManagerPage() {
                 >
                   <RotateCcw className="size-4" /> Rollback Last
                 </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => void navigate({ to: "/doctor" })}
-                >
+                <Button size="sm" variant="outline" onClick={() => navigate({ to: "/doctor" })}>
                   <Stethoscope className="size-4" /> Open Doctor
                 </Button>
                 <Button
@@ -1898,7 +1896,7 @@ function PackageDetails({
             variant="ghost"
             disabled={!folder.enabled}
             title={folder.title}
-            onClick={() => void openPackageFolder(entry.pkg)}
+            onClick={() => openPackageFolder(entry.pkg)}
           >
             <FolderOpen className="size-4" /> Open folder
           </Button>
@@ -1935,7 +1933,7 @@ function JobRow({ job }: { job: Job }) {
             className="h-6 px-1.5 text-note text-muted-foreground"
             aria-label="Cancel this install"
             title="Cancel this install"
-            onClick={() => void installer.cancel(job.id)}
+            onClick={() => installer.cancel(job.id)}
           >
             <X className="size-3" />
           </Button>

@@ -300,7 +300,7 @@ describe("row actions (a row the scan has not read offers a scan, nothing else)"
     expect(TABLE).toContain("onSelect={() => void openPackageFolder(entry.pkg)}");
     const details = PAGE.slice(PAGE.indexOf("function PackageDetails"));
     expect(details).toContain('<FolderOpen className="size-4" /> Open folder');
-    expect(details).toContain("onClick={() => void openPackageFolder(entry.pkg)}");
+    expect(details).toContain("onClick={() => openPackageFolder(entry.pkg)}");
     expect(details).toContain("disabled={!folder.enabled}");
   });
 
@@ -426,10 +426,10 @@ describe("confirmation and consent", () => {
     );
   });
 
-  it("a cancel's Promise is ignored on purpose at every call site", () => {
+  it("a cancel's Promise reaches the shared Button, so it shows the wait (loading-states.test.ts)", () => {
     for (const source of [PAGE, TABLE]) {
-      expect(source).not.toMatch(/=> installer\.cancel\(/);
-      expect(source).toContain("void installer.cancel(job.id)");
+      expect(source).not.toContain("void installer.cancel(");
+      expect(source).toContain("onClick={() => installer.cancel(job.id)}");
     }
   });
 
