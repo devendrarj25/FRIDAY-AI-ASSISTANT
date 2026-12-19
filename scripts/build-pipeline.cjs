@@ -737,7 +737,11 @@ function signingStatusLines(env = process.env) {
  * rest answer at once. A probe that outlives its time is stopped and reported as a timeout, so a hung child can no
  * longer hold the whole build.
  */
-const PROBE_TIMEOUT_MS = Object.freeze({ "get-pip": 120_000, "stt-self-test": 300_000 });
+const PROBE_TIMEOUT_MS = Object.freeze({
+  "get-pip": 120_000,
+  wheelhouse: 120_000,
+  "stt-self-test": 300_000,
+});
 const DEFAULT_PROBE_TIMEOUT_MS = 60_000;
 const probeTimeout = (name) => PROBE_TIMEOUT_MS[name] || DEFAULT_PROBE_TIMEOUT_MS;
 
@@ -793,6 +797,104 @@ function materialisePack(unpackDir, relativePack, dest, extract, expect) {
   fs.mkdirSync(dest, { recursive: true });
   extract(packFile, dest);
   return dest;
+}
+
+/**
+ * The offline wheelhouse proof of the packaged self-check: pip resolves requirements-<tag>.txt with
+ * constraints-<tag>.txt from the packed wheels alone (--no-index, --dry-run), for the cp tag of the packaged Python,
+ * the same files and flags the first offline repair uses. It installs nothing and never reads the network. Answers a
+ * probe, or a line that says why it did not run: the wheelhouse is off, the build is offline, or pip is not bundled.
+ */
+function packagedWheelhouseProbe({
+  manifest,
+  env,
+  unpackDir,
+  work,
+  pythonDir,
+  pythonVersion,
+  pipReady,
+  offline,
+  extract,
+}) {
+  if (!manifest || !manifest.wheelhouse || String((env || {}).FRIDAY_WHEELHOUSE || "") === "0") {
+    return "wheelhouse not staged";
+  }
+  // get-pip is the only road to pip in the embeddable Python, and it reads PyPI.
+  if (offline) return "wheelhouse not run: offline build";
+  if (!pipReady) return "wheelhouse not run: pip is not bundled in this build";
+  // The committed manifest carries no version (the build resolves the newest at run time), so the series is read from
+  // the standard library zip of the unpacked embeddable Python itself (python313.zip). The _pth is not read: with no
+  // version, writeEmbedPth may have written one for its own default series.
+  let series = /^(\d+)\.(\d+)/.exec(String(pythonVersion || ""));
+  if (!series) {
+    let names = [];
+    try {
+      names = fs.readdirSync(pythonDir);
+    } catch {
+      names = [];
+    }
+    const stem = names.map((name) => /^python(\d)(\d{1,2})\.zip$/i.exec(name)).find(Boolean);
+    if (stem) series = stem;
+  }
+  if (!series) {
+    throw new Error(
+      "packaged self-check: wheelhouse failed: the packaged Python version is unknown, so no wheel tag can be chosen",
+    );
+  }
+  const tag = `cp${series[1]}${series[2]}`;
+  const pythonLabel = pythonVersion || `${series[1]}.${series[2]}`;
+  const { DEST } = require("./wheelhouse.cjs");
+  const dir = materialisePack(
+    unpackDir,
+    ["resources", ...DEST.split("/"), "pack.bin"].join("/"),
+    path.join(work, "wheelhouse"),
+    extract,
+  );
+  const indexFile = path.join(dir, "wheelhouse.json");
+  let index;
+  try {
+    index = JSON.parse(fs.readFileSync(indexFile, "utf8"));
+  } catch (error) {
+    throw new Error(
+      `packaged self-check: wheelhouse failed: wheelhouse.json is missing or unreadable in the pack (${error.message})`,
+    );
+  }
+  const requirements = path.join(dir, `requirements-${tag}.txt`);
+  const constraints = path.join(dir, `constraints-${tag}.txt`);
+  const tags = Array.isArray(index.pythonTags) ? index.pythonTags : [];
+  if (!tags.includes(tag) || !fs.existsSync(requirements) || !fs.existsSync(constraints)) {
+    throw new Error(
+      `packaged self-check: wheelhouse failed: the pack has no ${tag} set for the packaged Python ${pythonLabel} (it holds ${tags.join(", ") || "none"})`,
+    );
+  }
+  const count = (Array.isArray(index.wheels) ? index.wheels : []).filter(
+    (wheel) => !Array.isArray(wheel.tags) || wheel.tags.includes(tag),
+  ).length;
+  return {
+    name: "wheelhouse",
+    command: [
+      path.join(pythonDir, "python.exe"),
+      "-m",
+      "pip",
+      "install",
+      "--dry-run",
+      "--isolated",
+      "--no-index",
+      "--find-links",
+      dir,
+      "--only-binary=:all:",
+      "--require-hashes",
+      "--disable-pip-version-check",
+      "--no-input",
+      "--quiet",
+      "-r",
+      requirements,
+      "-c",
+      constraints,
+    ],
+    cwd: pythonDir,
+    okLine: `wheelhouse resolves (${count} wheels, ${tag})`,
+  };
 }
 
 /**
@@ -881,6 +983,18 @@ function runPackagedSelfCheck(input = {}) {
   } else if (plan.getPip) {
     probes.push({ name: "get-pip", command: plan.getPip.command, cwd: pythonDir });
   }
+  const wheelhouseProbe = packagedWheelhouseProbe({
+    manifest: input.manifest || readManifest(root),
+    env: input.env || process.env,
+    unpackDir,
+    work,
+    pythonDir,
+    pythonVersion: plan.python.version,
+    pipReady: Boolean(plan.getPip) && !offline,
+    offline,
+    extract,
+  });
+  if (typeof wheelhouseProbe === "string") lines.push(wheelhouseProbe);
   // The packaged copy of the launcher (asarUnpack), run with the packaged Node when there is one.
   const mcpDir = path.join(unpackDir, "resources", "app.asar.unpacked", "electron");
   const mcpFile = path.join(mcpDir, "friday-mcp.cjs");
@@ -914,6 +1028,8 @@ function runPackagedSelfCheck(input = {}) {
   if (plan.model) {
     probes.push({ name: "model", kind: "header", file: plan.model.file, cwd: modelDir });
   }
+  // After the python probe proved pip answers: the wheelhouse resolves offline for the packaged Python.
+  if (wheelhouseProbe && typeof wheelhouseProbe === "object") probes.push(wheelhouseProbe);
   for (const probe of probes) {
     if (probe.kind === "header") {
       const file = path.join(probe.cwd, probe.file);
@@ -953,7 +1069,7 @@ function runPackagedSelfCheck(input = {}) {
         `packaged self-check: ${probe.name} did not answer ${probe.expect}${detail ? `: ${detail}` : ""}`,
       );
     }
-    lines.push(`${probe.name} ok`);
+    lines.push(probe.okLine || `${probe.name} ok`);
   }
   const sttScript = [
     path.join(unpackDir, "resources", "kernel", "stt.py"),
@@ -976,18 +1092,18 @@ function runPackagedSelfCheck(input = {}) {
         `packaged self-check: stt-self-test timed out after ${probeTimeout("stt-self-test") / 1000} s and was stopped`,
       );
     }
-    if (speechStatus !== 0 && !/skipped/i.test(speechOut)) {
-      // The tail names the cause (an import error, a missing DLL) in the build log.
+    // The verdict is the self-test's own JSON answer, never a word search: stt.py writes `"skipped": false` on every real
+    // run, and a crash can print "skipped" in a log line (the decode patch, the av guard) before its traceback.
+    const answer = selfTestAnswer(speechOut);
+    const skipped = Boolean(answer && answer.skipped);
+    if (!skipped && (speechStatus !== 0 || !answer || answer.ok !== true)) {
+      // The tail names the cause (an import error, a missing DLL, the error of the answer) in the build log.
       const detail = speechOut.replace(/\s+/g, " ").trim().slice(-300);
       throw new Error(
-        `packaged self-check: stt-self-test failed (${speechStatus === null || speechStatus === undefined ? "no exit" : speechStatus})${detail ? `: ${detail}` : ""}`,
+        `packaged self-check: stt-self-test failed (${speechStatus === null || speechStatus === undefined ? "no exit" : speechStatus}${speechStatus === 0 ? (answer ? ", ok is not true" : ", no answer") : ""})${detail ? `: ${detail}` : ""}`,
       );
     }
-    lines.push(
-      /skipped/i.test(speechOut)
-        ? `stt-self-test not run${skipReason(speechOut)}`
-        : "stt-self-test ok",
-    );
+    lines.push(skipped ? `stt-self-test not run${skipReason(speechOut)}` : "stt-self-test ok");
   }
   return lines.join("; ");
 }
@@ -1020,6 +1136,26 @@ function seedElectronCache(target, source = defaultElectronCache()) {
 }
 
 /**
+ * The last JSON object line of a self-test's output (its answer; stderr is merged in before it), or null when there is none.
+ */
+function selfTestAnswer(stdout) {
+  for (const line of String(stdout || "")
+    .trim()
+    .split(/\r?\n/)
+    .reverse()) {
+    const text = line.trim();
+    if (!text.startsWith("{")) continue;
+    try {
+      const value = JSON.parse(text);
+      if (value && typeof value === "object" && !Array.isArray(value)) return value;
+    } catch {
+      /* not the JSON line */
+    }
+  }
+  return null;
+}
+
+/**
  * Why the speech self-test did not run, from its JSON answer (` (faster-whisper is not installed)`), so the build table
  * names the cause instead of a bare "not run". "" when the answer has no reason.
  */
@@ -1029,7 +1165,11 @@ function skipReason(stdout) {
     .split(/\r?\n/)
     .reverse()) {
     try {
-      const reason = String(JSON.parse(line).reason || "")
+      const answer = JSON.parse(line) || {};
+      // A reason, else a skip that is itself the reason (`"skipped": "no model"`).
+      const reason = String(
+        answer.reason || (typeof answer.skipped === "string" ? answer.skipped : ""),
+      )
         .replace(/\s+/g, " ")
         .trim();
       return reason ? ` (${reason.length > 90 ? `${reason.slice(0, 87)}...` : reason})` : "";
@@ -1195,6 +1335,17 @@ const NOTICE_TIER = Object.freeze({
  */
 const NOTICE_EXIT = Object.freeze({ "scripts/ensure-electron.cjs": 3 });
 
+/**
+ * Time limits of a step that has none of its own. Packing (electron-builder, 7-Zip, NSIS) can hang without end on a stuck
+ * makensis or a file another program holds. Idle means no output, no growth in the watched release and builder cache
+ * folders and no CPU (scripts/live-console.cjs), so a long compression that is still writing is never stopped; the idle
+ * limit is generous because the compressors run as grandchildren. The hard limit sits far above a real pack.
+ */
+const STEP_LIMITS = Object.freeze({
+  "scripts/electron-pack.cjs": Object.freeze({ idleMs: 15 * 60_000, hardMs: 90 * 60_000 }),
+});
+const LIMIT_STOPPED = 124;
+
 function runNode(script, args, root, deps = {}) {
   const { withActivityCommand } = require("./with-activity.cjs");
   const watched = (ACTIVITY_WATCH[script] || []).map((dir) => path.join(root, dir));
@@ -1225,7 +1376,7 @@ function runNode(script, args, root, deps = {}) {
           target,
           { cwd: root, ...childEnv },
           // A log has no live line: the step still ends with its one closing line (`√ packing ...  done in 4m33s · 2.15 GB`).
-          { summary: true },
+          { summary: true, ...(STEP_LIMITS[script] || {}) },
         );
   if (result.status === 0) return { notice: false };
   if (NOTICE_EXIT[script] === result.status && !setupNotices.isStrict(deps.env || process.env)) {
@@ -1255,6 +1406,12 @@ function runNode(script, args, root, deps = {}) {
   ) {
     throw new Error(
       `${script} failed (${result.status}): 7-Zip's compressor stopped with its own internal error while packing, also on a retry at a lower compression level`,
+    );
+  }
+  if (STEP_LIMITS[script] && result.status === LIMIT_STOPPED && !deps.run) {
+    const { idleMs, hardMs } = STEP_LIMITS[script];
+    throw new Error(
+      `${script} failed (${LIMIT_STOPPED}): stopped by its time limit (no progress for ${idleMs / 60_000} min, or ${hardMs / 60_000} min in all); the packing tools were stopped with it`,
     );
   }
   throw new Error(`${script} failed (${result.status === null ? "no exit" : result.status})`);
@@ -2258,13 +2415,14 @@ function runPhase(phase, options, root) {
     }
     const offline = options.offline === true || process.env.FRIDAY_OFFLINE === "1";
     return stage
-      .beforePack({ offline })
+      .beforePack({ offline, buildPhase: true })
       .then((result) => {
         if (!result || result.skipped) {
           throw new Error("toolchain staging produced nothing — refusing a small EXE");
         }
         const stamped = options.version ? `stamped ${options.version}; ` : "";
-        return `${stamped}staged ${result.staged.length} packs (${formatBytes(result.sum)})`;
+        // The packs AND the wheelhouse, in the words of the command line run (stage.stageSummary), never the packs alone.
+        return `${stamped}staged ${stage.stageSummary(result)}`;
       })
       .catch((error) => {
         const message = error && error.message ? error.message : String(error);
@@ -3454,6 +3612,8 @@ module.exports = {
   seedElectronCache,
   seedElectronChecksums,
   skipReason,
+  selfTestAnswer,
+  STEP_LIMITS,
   PHASES,
   PHASE_COMMANDS,
   GITHUB_ASSET_LIMIT,
@@ -3527,6 +3687,7 @@ module.exports = {
   REMOVE_OPTIONS,
   REMOVE_PATIENT_OPTIONS,
   removeTree,
+  runPhase,
   processesUnder,
   stopProcessesUnder,
   buildDiskProblem,

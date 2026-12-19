@@ -679,6 +679,249 @@ describe("build pipeline", () => {
     expect(() =>
       run({ status: 1, stdout: "ModuleNotFoundError: No module named 'voice_runtime'" }, "broken"),
     ).toThrow(/stt-self-test failed \(1\): .*voice_runtime/);
+    // The verdict is the JSON answer, not the word "skipped": stt.py writes `"skipped": false` on every real run.
+    expect(run({ status: 0, stdout: '{"ok": true, "skipped": false}' }, "real")).toContain(
+      "stt-self-test ok",
+    );
+    expect(run({ status: 0, stdout: '{"ok": true, "skipped": false}' }, "real2")).not.toContain(
+      "not run",
+    );
+    expect(() =>
+      run(
+        { status: 1, stdout: '{"ok": false, "skipped": false, "error": "model-missing: x"}' },
+        "fail",
+      ),
+    ).toThrow(/stt-self-test failed \(1\): .*model-missing/);
+    // A crash whose log line holds "skipped" before its traceback is a failure, never a skip.
+    expect(() =>
+      run(
+        {
+          status: 1,
+          stdout:
+            "stt: decode patch skipped: X\nTraceback (most recent call last):\nRuntimeError: boom",
+        },
+        "crash",
+      ),
+    ).toThrow(/stt-self-test failed \(1\): .*boom/);
+    // Exit 0 with no answer, or an answer that is not ok, is not a pass.
+    expect(() => run({ status: 0, stdout: "av is not installed; skipped" }, "noanswer")).toThrow(
+      /stt-self-test failed \(0, no answer\)/,
+    );
+    expect(() => run({ status: 0, stdout: '{"ok": false, "skipped": false}' }, "notok")).toThrow(
+      /stt-self-test failed \(0, ok is not true\)/,
+    );
+    // A skip names its cause from the answer.
+    expect(
+      run(
+        {
+          status: 0,
+          stdout:
+            'noise\n{"ok": true, "skipped": true, "reason": "faster-whisper is not installed"}',
+        },
+        "skip2",
+      ),
+    ).toContain("stt-self-test not run (faster-whisper is not installed)");
+    expect(run({ status: 1, stdout: '{"skipped": "no model"}' }, "skip3")).toContain(
+      "stt-self-test not run (no model)",
+    );
+    // The bare packaged Python (pip only) once answered audio-invalid with exit 1: that answer stays a failure here,
+    // and kernel/stt.py now answers the missing wheel as a named skip, which keeps 12/13 a pass with its cause.
+    expect(() =>
+      run(
+        {
+          status: 1,
+          stdout: '{"ok": false, "skipped": false, "local": true, "sttClass": "audio-invalid"}',
+        },
+        "audio-invalid",
+      ),
+    ).toThrow(/stt-self-test failed \(1\): .*audio-invalid/);
+    expect(
+      run(
+        {
+          status: 0,
+          stdout:
+            '{"ok": true, "skipped": true, "local": true, "reason": "numpy and faster-whisper are not installed", "engine": "none"}',
+        },
+        "bare-python",
+      ),
+    ).toContain("stt-self-test not run (numpy and faster-whisper are not installed)");
+    expect(
+      run(
+        {
+          status: 0,
+          stdout: '{"ok": true, "skipped": true, "reason": "numpy is not installed"}',
+        },
+        "numpy-only",
+      ),
+    ).toContain("stt-self-test not run (numpy is not installed)");
+  });
+
+  it("proves the packed wheelhouse resolves offline for the packaged Python, and says why when it does not run", () => {
+    const checker = pipeline as unknown as {
+      runPackagedSelfCheck: (input: Record<string, unknown>) => string;
+    };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "friday-wheelhouse-check-"));
+    try {
+      const unpack = path.join(root, "win-unpacked");
+      const body = Buffer.from("pack-bytes");
+      const sha = crypto.createHash("sha256").update(body).digest("hex");
+      const pack = (id: string) => ({
+        id,
+        tier: "bundled",
+        sha256: sha,
+        bytes: body.length,
+        license: "MIT",
+      });
+      const withPip = {
+        budgetBytes: 1000,
+        wheelhouse: { lock: "config/wheelhouse.lock.json", budgetBytes: 1000 },
+        packs: [
+          { ...pack("python-embed"), version: "3.13.5" },
+          pack("get-pip"),
+          pack("whisper-cpp"),
+        ],
+      };
+      for (const rel of [
+        "resources/toolchain/python-embed/pack.bin",
+        "resources/toolchain/get-pip/pack.bin",
+        "resources/speech/whisper-cpp/pack.bin",
+        "resources/toolchain/wheelhouse/pack.bin",
+        "resources/app.asar.unpacked/electron/friday-mcp.cjs",
+      ]) {
+        const file = path.join(unpack, rel);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, body);
+      }
+      const extractWith =
+        (tags: string[]) =>
+        (_pack: string, dest: string): void => {
+          fs.mkdirSync(dest, { recursive: true });
+          if (dest.endsWith("python")) fs.writeFileSync(path.join(dest, "python.exe"), "");
+          else if (dest.endsWith("whisper"))
+            fs.writeFileSync(path.join(dest, "whisper-cli.exe"), "");
+          else if (dest.endsWith("wheelhouse")) {
+            const wheels = [
+              { filename: "a-1-py3-none-any.whl", tags: ["cp312", "cp313"] },
+              { filename: "b-1-cp313-cp313-win_amd64.whl", tags: ["cp313"] },
+              { filename: "c-1-cp312-cp312-win_amd64.whl", tags: ["cp312"] },
+            ];
+            fs.writeFileSync(
+              path.join(dest, "wheelhouse.json"),
+              JSON.stringify({ schema: 1, pythonTags: tags, wheels }),
+            );
+            for (const tag of tags) {
+              fs.writeFileSync(path.join(dest, `requirements-${tag}.txt`), "");
+              fs.writeFileSync(path.join(dest, `constraints-${tag}.txt`), "");
+            }
+          }
+        };
+      type Probe = { name: string; command?: string[]; cwd?: string; expect?: string };
+      let n = 0;
+      const run = (
+        extra: Record<string, unknown>,
+        answer: (probe: Probe) => { status: number; stdout: string } | undefined = () => undefined,
+        tags = ["cp312", "cp313"],
+      ) => {
+        const seen: Probe[] = [];
+        n += 1;
+        const detail = checker.runPackagedSelfCheck({
+          platform: "win32",
+          unpackDir: unpack,
+          root,
+          manifest: withPip,
+          env: {},
+          workDir: path.join(root, `work-${n}`),
+          extract: extractWith(tags),
+          runner: (probe: Probe) => {
+            seen.push(probe);
+            return answer(probe) || { status: 0, stdout: probe.expect || "ok" };
+          },
+          ...extra,
+        });
+        return { detail, seen };
+      };
+
+      const online = run({});
+      const names = online.seen.map((probe) => probe.name);
+      expect(names).toContain("wheelhouse");
+      // pip comes from get-pip and is proven by the python probe before the wheelhouse resolves.
+      expect(names.indexOf("wheelhouse")).toBeGreaterThan(names.indexOf("get-pip"));
+      expect(names.indexOf("wheelhouse")).toBeGreaterThan(names.indexOf("python"));
+      const probe = online.seen.find((p) => p.name === "wheelhouse") as Probe;
+      const command = probe.command || [];
+      const house = path.join(root, `work-1`, "wheelhouse");
+      expect(command[0]).toBe(path.join(root, "work-1", "python", "python.exe"));
+      expect(command.slice(1, 4)).toEqual(["-m", "pip", "install"]);
+      for (const flag of ["--dry-run", "--no-index", "--isolated", "--require-hashes"]) {
+        expect(command).toContain(flag);
+      }
+      expect(command[command.indexOf("--find-links") + 1]).toBe(house);
+      expect(command[command.indexOf("-r") + 1]).toBe(path.join(house, "requirements-cp313.txt"));
+      expect(command[command.indexOf("-c") + 1]).toBe(path.join(house, "constraints-cp313.txt"));
+      // Nothing in the probe can reach an index: no --index-url, no --extra-index-url.
+      expect(command.join(" ")).not.toMatch(/index-url|https?:/);
+      expect(online.detail).toContain("wheelhouse resolves (2 wheels, cp313)");
+
+      // A wheelhouse pip cannot resolve fails the self-check with pip's own words.
+      expect(() =>
+        run({}, (p) =>
+          p.name === "wheelhouse"
+            ? { status: 1, stdout: "ERROR: ResolutionImpossible: numpy" }
+            : undefined,
+        ),
+      ).toThrow(/packaged self-check: wheelhouse failed \(1\): .*ResolutionImpossible/);
+      // A pack without the packaged Python's series is a failure, never a pass.
+      expect(() => run({}, undefined, ["cp312"])).toThrow(
+        /wheelhouse failed: the pack has no cp313 set for the packaged Python 3\.13\.5/,
+      );
+      // Offline: no pip, no probe, and the line says why.
+      const offline = run({ offline: true });
+      expect(offline.seen.some((p) => p.name === "wheelhouse")).toBe(false);
+      expect(offline.detail).toContain("wheelhouse not run: offline build");
+      // Switched off, or a manifest with no wheelhouse: nothing to prove.
+      const off = run({ env: { FRIDAY_WHEELHOUSE: "0" } });
+      expect(off.seen.some((p) => p.name === "wheelhouse")).toBe(false);
+      expect(off.detail).toContain("wheelhouse not staged");
+      const none = run({ manifest: { ...withPip, wheelhouse: undefined } });
+      expect(none.seen.some((p) => p.name === "wheelhouse")).toBe(false);
+      expect(none.detail).toContain("wheelhouse not staged");
+      // No get-pip pack: the embeddable Python has no pip to resolve with.
+      const noPip = run({
+        manifest: { ...withPip, packs: withPip.packs.filter((p) => p.id !== "get-pip") },
+      });
+      expect(noPip.seen.some((p) => p.name === "wheelhouse")).toBe(false);
+      expect(noPip.detail).toContain("wheelhouse not run: pip is not bundled in this build");
+      // The committed manifest carries no Python version (the real build reads it): the series comes from the unpacked
+      // embeddable Python itself (python313.zip), never a failure for want of a version.
+      const unversioned = {
+        ...withPip,
+        packs: withPip.packs.map((p) =>
+          p.id === "python-embed" ? { ...pack("python-embed") } : p,
+        ),
+      };
+      const withStem =
+        (stem: string | null) =>
+        (file: string, dest: string): void => {
+          extractWith(["cp312", "cp313"])(file, dest);
+          if (stem && dest.endsWith("python")) fs.writeFileSync(path.join(dest, stem), "");
+        };
+      const fromStem = run({ manifest: unversioned, extract: withStem("python313.zip") });
+      const stemProbe = fromStem.seen.find((p) => p.name === "wheelhouse") as Probe;
+      expect(stemProbe.command![stemProbe.command!.indexOf("-r") + 1]).toMatch(
+        /requirements-cp313\.txt$/,
+      );
+      expect(fromStem.detail).toContain("wheelhouse resolves (2 wheels, cp313)");
+      expect(() => run({ manifest: unversioned, extract: withStem("python314.zip") })).toThrow(
+        /wheelhouse failed: the pack has no cp314 set for the packaged Python 3\.14 /,
+      );
+      // No version and no stdlib zip: a failure that names the cause, never a guessed series (not even the _pth the
+      // self-check wrote for its own default).
+      expect(() => run({ manifest: unversioned, extract: withStem(null) })).toThrow(
+        /wheelhouse failed: the packaged Python version is unknown/,
+      );
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("names the official and test differences and keeps new checks in the pipeline", () => {
@@ -1399,7 +1642,9 @@ describe("packaged self-check probes that can hang have a timeout and a clear fa
         extract: () => undefined,
         runner: (probe: Record<string, unknown>) => {
           seen.push(probe);
-          return { status: 0, stdout: "initialize" };
+          return probe["name"] === "stt-self-test"
+            ? { status: 0, stdout: '{"ok": true, "skipped": false}' }
+            : { status: 0, stdout: "initialize" };
         },
       });
       const stt = seen.find((p) => p["name"] === "stt-self-test");

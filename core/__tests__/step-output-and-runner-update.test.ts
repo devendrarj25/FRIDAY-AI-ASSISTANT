@@ -7,7 +7,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 const require_ = createRequire(import.meta.url);
 const ROOT = path.resolve(__dirname, "../..");
@@ -188,7 +188,20 @@ describe("Doctor's llama.cpp update", () => {
       options: Record<string, unknown>,
     ) => Promise<Array<{ id: string; state: string; reason: string | null }>>;
   };
-  const GPU_FACTS = { gpus: [{ vendor: "NVIDIA", name: "RTX 2060" }] };
+  // The record shape electron/hardware.cjs writes (vendor in lower case, driver, VRAM, compute capability), so the base
+  // chain really holds CUDA and the CUDA update path is the one these tests drive.
+  const GPU_FACTS = {
+    gpus: [
+      {
+        vendor: "nvidia",
+        name: "NVIDIA GeForce RTX 2060",
+        driver: "581.57",
+        vramGb: 6,
+        computeCap: 7.5,
+      },
+    ],
+    cuda: { driverCuda: "13.0" },
+  };
   const steps = (extra: Record<string, unknown>) =>
     runners.defaultSteps({
       root: path.join(os.tmpdir(), "friday-runner-update-none"),
@@ -238,16 +251,92 @@ describe("Doctor's llama.cpp update", () => {
     );
   });
 
-  it("does not report UPDATED when the installer still sees the old build (its own release read was older)", async () => {
+  it("does not report UPDATED when the installer still sees the old build: nothing changed, it says so, no rollback", async () => {
     const now = engine();
     const s = steps({
       readFacts: () => GPU_FACTS,
       detect: now.detect,
       install: async () => ({ ok: true, backend: "cuda" }),
     });
+    // The newest release has no CUDA pair yet, so the installer walked back to the build that is installed.
+    await expect(s.apply("llamacpp", { tag: "b13267" })).resolves.toEqual({
+      unchanged: true,
+      tag: "b13265",
+      backend: "cuda",
+    });
+    const calls: string[] = [];
+    const rows = await runners.runUpdate(
+      { runners: [{ id: "llamacpp", name: "llama.cpp", source: { sources: [] } }] },
+      {
+        root: "",
+        installed: { llamacpp: "b13265" },
+        resolve: async () => ({ ok: true, tag: "b13267", version: "b13267", action: "update" }),
+        apply: (id: string, resolved: unknown) => s.apply(id, resolved),
+        health: async () => ({ ok: true }),
+        restore: async () => void calls.push("restore"),
+      },
+    );
+    expect(calls).toEqual([]);
+    expect(rows[0]).toMatchObject({ id: "llamacpp", state: "KEPT" });
+    expect(rows[0]?.state).not.toBe("UPDATED");
+    expect(rows[0]).not.toHaveProperty("attention");
+    expect(rows[0]?.reason).toBe(
+      "the newest release b13267 has no cuda build for this PC yet; b13265 stays",
+    );
+  });
+
+  it("an installer that leaves an older build than the one in use is never accepted", async () => {
+    const now = engine("b13265");
+    const s = steps({
+      readFacts: () => GPU_FACTS,
+      detect: now.detect,
+      install: async () => {
+        now.state.tag = "b13100";
+        return { ok: true, backend: "cuda" };
+      },
+    });
     await expect(s.apply("llamacpp", { tag: "b13267" })).rejects.toThrow(
+      "the installer left b13100, older than b13265",
+    );
+  });
+
+  it("with no build to compare with, the resolved release must be the one installed", async () => {
+    // The build found before the install has no comparable tag: the old rule (against the resolved release) holds.
+    const odd = steps({
+      readFacts: () => GPU_FACTS,
+      detect: (() => {
+        let n = 0;
+        return () =>
+          (n += 1) === 1
+            ? { installed: true, backend: "cuda", tag: "custom" }
+            : { installed: true, backend: "cuda", tag: "b13265" };
+      })(),
+      install: async () => ({ ok: true, backend: "cuda" }),
+    });
+    await expect(odd.apply("llamacpp", { tag: "b13267" })).rejects.toThrow(
       "b13267 was not installed (the installer's own release read still gives b13265)",
     );
+  });
+
+  it("the PC facts put CUDA in the chain, so an installed CUDA build is updated as CUDA (not left as an optional build)", async () => {
+    const llama = require_(path.join(ROOT, "electron/llama-runtime.cjs")) as {
+      backendChain: (facts: unknown) => { chain: Array<{ backend: string }> };
+    };
+    expect(llama.backendChain(GPU_FACTS).chain.map((e) => e.backend)).toContain("cuda");
+    const now = engine("b13040", "cuda");
+    const asked: Array<Record<string, unknown>> = [];
+    const s = steps({
+      readFacts: () => GPU_FACTS,
+      detect: now.detect,
+      install: async (ctx: Record<string, unknown>) => {
+        asked.push(ctx);
+        now.state.tag = "b13468";
+        return { ok: true, backend: "cuda" };
+      },
+    });
+    expect(s.ready("llamacpp")).toEqual({ ok: true });
+    await s.apply("llamacpp", { tag: "b13468" });
+    expect(asked[0]).toMatchObject({ backend: "cuda", only: "cuda" });
   });
 
   it("leaves an optional build (ROCm, SYCL, OpenVINO) to setup, with a plain reason", () => {
@@ -294,6 +383,735 @@ describe("Doctor's llama.cpp update", () => {
     expect(calls).toEqual([]);
     expect(rows[0]).toMatchObject({ id: "llamacpp", state: "KEPT" });
     expect(rows[0]?.reason).toMatch(/^b13265 stays: the update needs the measurement of this PC/);
+  });
+});
+
+describe("Doctor's llama.cpp update: an awaited check, a demoting rollback and an honest result", () => {
+  type Health = { ok: boolean; reason?: string };
+  type RealSteps = {
+    apply: (id: string, resolved: unknown, o?: { signal?: AbortSignal }) => Promise<void>;
+    health: (id: string, resolved?: unknown) => Promise<Health>;
+    restore: (id: string, resolved?: unknown) => Promise<void>;
+    repair: (id: string) => Promise<{ ok: boolean; tag?: string; how?: string; reason?: string }>;
+  };
+  type Result = {
+    id: string;
+    state: string;
+    reason: string | null;
+    attention?: boolean;
+    broken?: boolean;
+  };
+  const runners = require_(path.join(ROOT, "scripts/runners-status.cjs")) as {
+    defaultSteps: (deps: Record<string, unknown>) => RealSteps;
+    runUpdate: (config: unknown, options: Record<string, unknown>) => Promise<Result[]>;
+    main: (argv: string[], deps: Record<string, unknown>) => Promise<number>;
+  };
+  const engines = require_(path.join(ROOT, "electron/engine-install.cjs")) as {
+    ENGINES: Record<string, unknown>;
+    detectEngine: (
+      root: string,
+      spec: unknown,
+    ) => { installed: boolean; tag?: string; path?: string };
+    demoteFolder: (dir: string, deps?: Record<string, unknown>) => { ok: boolean; error?: string };
+    MARKER: string;
+  };
+  const notices = require_(path.join(ROOT, "scripts/setup-notices.cjs")) as {
+    readNotices: (root: string) => Array<{ id: string } & Record<string, unknown>>;
+    recordNotice: (entry: Record<string, unknown>, o: Record<string, unknown>) => string;
+  };
+  const pins = require_(path.join(ROOT, "electron/pin-resolver.cjs")) as {
+    recordInstall: (
+      id: string,
+      record: Record<string, unknown>,
+      o: Record<string, unknown>,
+    ) => boolean;
+  };
+  const FACTS = {
+    gpus: [{ vendor: "nvidia", driver: "581.57", vramGb: 6, computeCap: 7.5 }],
+    cuda: { driverCuda: "13.0" },
+  };
+  const BIN = process.platform === "win32" ? "llama-server.exe" : "llama-server";
+  const spec = engines.ENGINES["llama.cpp"];
+  const roots: string[] = [];
+  afterEach(() => {
+    for (const dir of roots.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const freshRoot = () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-llama-rollback-"));
+    roots.push(dir);
+    return dir;
+  };
+  const engineDir = (root: string) => path.join(root, "runtime", "engines", "llama.cpp");
+  /** One engine folder with its binary and (unless `marker` is null) the installer's marker. */
+  const putFolder = (
+    root: string,
+    name: string,
+    marker: Record<string, unknown> | null = { tag: name.split("-")[0], backend: "cuda" },
+  ) => {
+    const dir = path.join(engineDir(root), name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, BIN), "binary");
+    if (marker) fs.writeFileSync(path.join(dir, engines.MARKER), JSON.stringify(marker));
+    return dir;
+  };
+  const activeTag = (root: string) => engines.detectEngine(root, spec).tag;
+  /** Steps on a temp engine root whose install adds the b13468 folder, as the real installer's swap does. */
+  const onRoot = (root: string, extra: Record<string, unknown> = {}) =>
+    runners.defaultSteps({
+      root,
+      platform: "win32",
+      readFacts: () => FACTS,
+      install: async () => {
+        putFolder(root, "b13468-cuda-13.5", {
+          tag: "b13468",
+          backend: "cuda",
+          installedAt: 2_000,
+        });
+        return { ok: true, backend: "cuda" };
+      },
+      ...extra,
+    });
+
+  it("awaits the real health check: a binary that starts is healthy, not 'llama-server --version failed'", async () => {
+    // node --version exits 0 on every machine: the check that was never awaited turned this into a failure.
+    const s = runners.defaultSteps({
+      platform: "win32",
+      detect: () => ({ installed: true, path: process.execPath, tag: "b13468" }),
+    });
+    await expect(s.health("llamacpp")).resolves.toEqual({ ok: true });
+  });
+
+  it("keeps the real cause of a failed check, and gives the check the long timeout", async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const s = runners.defaultSteps({
+      platform: "win32",
+      detect: () => ({ installed: true, path: "/x/llama-server", tag: "b13468" }),
+      check: async (_bin: string, _args: string[], o: Record<string, unknown>) => {
+        seen.push(o);
+        return { ok: false, reason: "it could not start (exit status 0xc0000135)" };
+      },
+    });
+    await expect(s.health("llamacpp")).resolves.toEqual({
+      ok: false,
+      reason: "it could not start (exit status 0xc0000135)",
+    });
+    // The strict rule of Doctor's environment check: exit 0 and a version line.
+    expect(seen).toEqual([{ timeoutMs: 20000, strict: true }]);
+  });
+
+  it("demoteFolder takes a folder out of use through its marker, atomically, and the older trusted folder is active", () => {
+    const root = freshRoot();
+    putFolder(root, "b13040-cuda-13.5", { tag: "b13040", backend: "cuda", installedAt: 1_000 });
+    const fresh = putFolder(root, "b13468-cuda-13.5", {
+      tag: "b13468",
+      backend: "cuda",
+      installedAt: 2_000,
+    });
+    expect(activeTag(root)).toBe("b13468");
+    expect(engines.demoteFolder(fresh, { now: () => 5 })).toEqual({ ok: true });
+    const marker = JSON.parse(fs.readFileSync(path.join(fresh, engines.MARKER), "utf8"));
+    expect(marker).toMatchObject({ tag: "b13468", active: false, healthy: false, demotedAt: 5 });
+    expect(fs.readdirSync(fresh).filter((n) => n.endsWith(".tmp"))).toEqual([]);
+    expect(activeTag(root)).toBe("b13040");
+  });
+
+  it("a rollback demotes and removes the new folder, finds the old build again and checks that it starts", async () => {
+    const root = freshRoot();
+    putFolder(root, "b13040-cuda-13.5", { tag: "b13040", backend: "cuda", installedAt: 1_000 });
+    const checked: string[] = [];
+    const s = onRoot(root, {
+      check: async (bin: string) => {
+        checked.push(bin);
+        return { ok: true };
+      },
+    });
+    await s.apply("llamacpp", { tag: "b13468" });
+    expect(activeTag(root)).toBe("b13468");
+    await s.restore("llamacpp");
+    expect(activeTag(root)).toBe("b13040");
+    expect(fs.existsSync(path.join(engineDir(root), "b13468-cuda-13.5"))).toBe(false);
+    expect(checked).toEqual([path.join(engineDir(root), "b13040-cuda-13.5", BIN)]);
+  });
+
+  it("a folder Windows still holds is not a failed rollback: demoted is enough, the old build is active", async () => {
+    const root = freshRoot();
+    putFolder(root, "b13040-cuda-13.5", { tag: "b13040", backend: "cuda", installedAt: 1_000 });
+    const locked = {
+      ...fs,
+      rmSync: () => {
+        throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+      },
+    };
+    const s = onRoot(root, { fs: locked, check: async () => ({ ok: true }) });
+    await s.apply("llamacpp", { tag: "b13468" });
+    await expect(s.restore("llamacpp")).resolves.toBeUndefined();
+    expect(activeTag(root)).toBe("b13040");
+    const left = JSON.parse(
+      fs.readFileSync(path.join(engineDir(root), "b13468-cuda-13.5", engines.MARKER), "utf8"),
+    );
+    expect(left).toMatchObject({ active: false, healthy: false });
+  });
+
+  it("an old build with no marker becomes active again: the held new folder is moved aside by name", async () => {
+    const root = freshRoot();
+    putFolder(root, "b13040-cuda-13.5", null);
+    const locked = {
+      ...fs,
+      rmSync: () => {
+        throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+      },
+    };
+    const s = onRoot(root, { fs: locked, check: async () => ({ ok: true }) });
+    await s.apply("llamacpp", { tag: "b13468" });
+    await s.restore("llamacpp");
+    expect(activeTag(root)).toBe("b13040-cuda-13.5");
+    expect(fs.existsSync(path.join(engineDir(root), "b13468-cuda-13.5.prev"))).toBe(true);
+  });
+
+  it("a .prev left by an earlier rollback of the same build does not stop the move aside", async () => {
+    const root = freshRoot();
+    putFolder(root, "b13040-cuda-13.5", null);
+    const stale = path.join(engineDir(root), "b13468-cuda-13.5.prev");
+    fs.mkdirSync(stale, { recursive: true });
+    fs.writeFileSync(path.join(stale, "old.txt"), "earlier rollback");
+    let held = true;
+    const locked = {
+      ...fs,
+      rmSync: (target: string, o: fs.RmOptions) => {
+        // Only the new build's folder is held by Windows; its stale .prev can go.
+        if (held && target === path.join(engineDir(root), "b13468-cuda-13.5"))
+          throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
+        return fs.rmSync(target, o);
+      },
+      renameSync: (from: string, to: string) => {
+        // Windows refuses to rename a folder onto one that exists.
+        if (fs.existsSync(to)) throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+        return fs.renameSync(from, to);
+      },
+    };
+    const s = onRoot(root, { fs: locked, check: async () => ({ ok: true }) });
+    await s.apply("llamacpp", { tag: "b13468" });
+    await expect(s.restore("llamacpp")).resolves.toBeUndefined();
+    held = false;
+    expect(activeTag(root)).toBe("b13040-cuda-13.5");
+    expect(fs.existsSync(path.join(stale, "old.txt"))).toBe(false);
+    expect(fs.existsSync(path.join(stale, BIN))).toBe(true);
+  });
+
+  it("a repair that runs past the time limit is stopped and said so: the required notice, exit 1", async () => {
+    const root = freshRoot();
+    let signalSeen: AbortSignal | undefined;
+    const rows = await runners.runUpdate(config, {
+      root,
+      installed: { llamacpp: "b13040" },
+      resolve: async () => ({ ok: true, tag: "b13468", version: "b13468", action: "update" }),
+      deadlineMs: 20,
+      apply: async () => {},
+      health: async () => ({ ok: false, reason: "x" }),
+      restore: async () => {
+        throw new Error("no llama.cpp build is left");
+      },
+      repair: (_id: string, _r: unknown, o: { signal: AbortSignal }) =>
+        new Promise((resolve) => {
+          signalSeen = o.signal;
+          o.signal.addEventListener("abort", () =>
+            resolve({ ok: false, reason: "the download was stopped" }),
+          );
+        }),
+    });
+    expect(signalSeen?.aborted).toBe(true);
+    expect(rows[0]).toMatchObject({ state: "FAILED", attention: true, broken: true });
+    expect(rows[0]?.reason).toContain(
+      "no llama.cpp build starts after the update (the reinstall was stopped after 1 s, the time limit of the update)",
+    );
+    expect(notices.readNotices(root).find((n) => n.id === "llamacpp-runtime")).toMatchObject({
+      required: true,
+      state: "failed",
+    });
+  });
+
+  it("'restored' is never claimed unchecked: an old build that does not start makes the restore fail with that cause", async () => {
+    const root = freshRoot();
+    putFolder(root, "b13040-cuda-13.5", { tag: "b13040", backend: "cuda", installedAt: 1_000 });
+    const s = onRoot(root, {
+      check: async () => ({ ok: false, reason: "did not answer within 20 s" }),
+    });
+    await s.apply("llamacpp", { tag: "b13468" });
+    await expect(s.restore("llamacpp")).rejects.toThrow(
+      "b13040 does not start (did not answer within 20 s)",
+    );
+  });
+
+  it("repair: the build in use is kept when it starts, and reinstalled at the installed backend when it does not", async () => {
+    const root = freshRoot();
+    putFolder(root, "b13040-cuda-13.5", { tag: "b13040", backend: "cuda", installedAt: 1_000 });
+    const ok = onRoot(root, { check: async () => ({ ok: true }) });
+    await expect(ok.repair("llamacpp")).resolves.toEqual({
+      ok: true,
+      tag: "b13040",
+      how: "in use",
+    });
+
+    const asked: Array<Record<string, unknown>> = [];
+    let calls = 0;
+    const s = onRoot(root, {
+      check: async () => ({ ok: (calls += 1) > 1 }),
+      install: async (ctx: Record<string, unknown>) => {
+        asked.push(ctx);
+        putFolder(root, "b13468-cuda-13.5", { tag: "b13468", backend: "cuda", installedAt: 3_000 });
+        return { ok: true, backend: "cuda" };
+      },
+    });
+    await expect(s.repair("llamacpp")).resolves.toEqual({
+      ok: true,
+      tag: "b13468",
+      how: "reinstalled",
+    });
+    expect(asked[0]).toMatchObject({ facts: FACTS, backend: "cuda", only: "cuda", board: false });
+  });
+
+  const config = { runners: [{ id: "llamacpp", name: "llama.cpp", source: { sources: [] } }] };
+  const runnersApi = () =>
+    runners as unknown as { readFailed: (root: string) => Record<string, unknown> };
+  const behind = {
+    installed: { llamacpp: "b13040" },
+    resolve: async () => ({ ok: true, tag: "b13468", version: "b13468", action: "update" }),
+  };
+
+  it("FAILED and no build starts: it is reinstalled, and when that fails too the required llamacpp-runtime notice is recorded", async () => {
+    const root = freshRoot();
+    const errors: string[] = [];
+    const code = await runners.main(["--update"], {
+      config,
+      root,
+      ...behind,
+      apply: async () => {},
+      health: async () => ({ ok: false, reason: "it could not start (exit status 0xc0000135)" }),
+      restore: async () => {
+        throw new Error("no llama.cpp build is left (b13040 is gone)");
+      },
+      repair: async () => ({
+        ok: false,
+        reason: "the reinstall failed (the download was refused)",
+      }),
+      env: {},
+      out: () => {},
+      err: (line: string) => errors.push(line),
+    });
+    expect(code).toBe(1);
+    expect(errors[0]).toMatch(/^FAILED llamacpp: llamacpp b13468 failed its health check/);
+    expect(errors[0]).toContain("no llama.cpp build starts after the update");
+    expect(errors[0]).toContain("Next: node scripts/setup-python.cjs --phase engines");
+    const recorded = notices.readNotices(root).find((n) => n.id === "llamacpp-runtime");
+    // Required (category 6): Doctor's blocker list and the build gate no longer treat this PC as verified.
+    expect(recorded).toMatchObject({
+      id: "llamacpp-runtime",
+      state: "failed",
+      required: true,
+      stage: 6,
+      repair: "node scripts/setup-python.cjs --phase engines",
+    });
+  });
+
+  it("FAILED but the build in use starts: exit 1 with that said, and an older llamacpp-runtime notice is cleared", async () => {
+    const root = freshRoot();
+    notices.recordNotice(
+      { id: "llamacpp-runtime", kind: "runtime", reason: "old", state: "failed" },
+      { root, print: false },
+    );
+    const rows = await runners.runUpdate(config, {
+      root,
+      ...behind,
+      apply: async () => {},
+      health: async () => ({ ok: false, reason: "x" }),
+      restore: async () => {
+        throw new Error("b13468 is still the active build");
+      },
+      repair: async () => ({ ok: true, tag: "b13468", how: "in use" }),
+    });
+    expect(rows[0]).toMatchObject({ state: "FAILED", attention: true });
+    expect(rows[0]?.broken).toBeUndefined();
+    expect(rows[0]?.reason).toMatch(/b13468 is in use and starts$/);
+    expect(notices.readNotices(root).find((n) => n.id === "llamacpp-runtime")).toBeUndefined();
+  });
+
+  it("a healthy update clears an older llamacpp-runtime notice and exits 0", async () => {
+    const root = freshRoot();
+    notices.recordNotice(
+      { id: "llamacpp-runtime", kind: "runtime", reason: "old", state: "failed" },
+      { root, print: false },
+    );
+    const code = await runners.main(["--update"], {
+      config,
+      root,
+      ...behind,
+      apply: async () => {},
+      health: async () => ({ ok: true }),
+      restore: async () => {},
+      env: {},
+      out: () => {},
+      err: () => {},
+    });
+    expect(code).toBe(0);
+    expect(notices.readNotices(root).find((n) => n.id === "llamacpp-runtime")).toBeUndefined();
+  });
+
+  it("the time limit stops the download, waits for apply to settle, and only then restores: KEPT, exit-worthy", async () => {
+    const calls: string[] = [];
+    const root = freshRoot();
+    const rows = await runners.runUpdate(config, {
+      root,
+      ...behind,
+      deadlineMs: 30,
+      apply: (_id: string, _resolved: unknown, o: { signal: AbortSignal }) =>
+        new Promise<void>((_resolve, reject) => {
+          calls.push("apply");
+          o.signal.addEventListener("abort", () => {
+            calls.push("aborted");
+            setTimeout(() => {
+              calls.push("apply settled");
+              reject(new Error("the download was stopped"));
+            }, 5);
+          });
+        }),
+      health: async () => ({ ok: true }),
+      restore: async () => void calls.push("restore"),
+    });
+    expect(calls).toEqual(["apply", "aborted", "apply settled", "restore"]);
+    expect(rows[0]).toMatchObject({ state: "KEPT", attention: true });
+    expect(rows[0]?.reason).toBe(
+      "llamacpp b13468 failed to install (stopped after 1 s, the time limit of the update); b13040 restored",
+    );
+    // The update's own full limit ran out (no shorter step deadline): the release is recorded and waits for a newer one.
+    const record = JSON.parse(
+      fs.readFileSync(path.join(root, "runtime", "runner-update-failed.json"), "utf8"),
+    );
+    expect(record["llamacpp"]).toMatchObject({ id: "llamacpp", tag: "b13468" });
+  });
+
+  it("Ollama: the restore of the earlier installer has its own time limit, as the install has", async () => {
+    const root = freshRoot();
+    pins.recordInstall(
+      "ollama",
+      { version: "0.41.0", previous: { version: "0.40.17", path: "/old/OllamaSetup.exe" } },
+      { root },
+    );
+    const runs: Array<{ file: string; opts: Record<string, unknown> }> = [];
+    const s = runners.defaultSteps({
+      root,
+      platform: "win32",
+      run: (file: string, _args: string[], opts: Record<string, unknown>) => {
+        runs.push({ file, opts });
+        return { status: 0 };
+      },
+    });
+    await s.restore("ollama");
+    expect(runs).toEqual([
+      { file: "/old/OllamaSetup.exe", opts: { windowsHide: true, timeout: 600000 } },
+    ]);
+  });
+
+  it("a strict check: a build that prints an error and exits 1 does not start, so the update rolls back", async () => {
+    const llama = require_(path.join(ROOT, "electron/llama-runtime.cjs")) as {
+      healthCheck: (
+        bin: string,
+        args: string[],
+        o: Record<string, unknown>,
+      ) => Promise<{ ok: boolean; reason?: string }>;
+    };
+    const root = freshRoot();
+    putFolder(root, "b13040-cuda-13.5", { tag: "b13040", backend: "cuda", installedAt: 1_000 });
+    const s = onRoot(root, {
+      // The real health check, with the answer of a driver that refuses the CUDA build after printing its banner.
+      check: (bin: string, args: string[], o: Record<string, unknown>) =>
+        llama.healthCheck(bin, args, {
+          ...o,
+          exec: async () => ({ code: 1, output: "ggml_cuda_init: failed to initialize CUDA" }),
+        }),
+    });
+    await s.apply("llamacpp", { tag: "b13468" });
+    await expect(s.health("llamacpp")).resolves.toEqual({ ok: false, reason: "exit status 1" });
+    // The old build gives the same answer: "restored" is not claimed.
+    await expect(s.restore("llamacpp")).rejects.toThrow("b13040 does not start (exit status 1)");
+  });
+
+  describe("the caller's step deadline (a Doctor repair)", () => {
+    const NOW = Date.parse("2026-01-01T00:00:00Z");
+    const MIN = 60_000;
+
+    it("with 2 min left no update starts: KEPT, no attention, nothing applied, exit 0", async () => {
+      const calls: string[] = [];
+      const out: string[] = [];
+      const code = await runners.main(["--update"], {
+        config,
+        root: freshRoot(),
+        ...behind,
+        env: { FRIDAY_STEP_DEADLINE_MS: String(NOW + 2 * MIN) },
+        now: () => NOW,
+        apply: async () => void calls.push("apply"),
+        health: async () => ({ ok: true }),
+        restore: async () => void calls.push("restore"),
+        out: (line: string) => out.push(line),
+        err: () => {},
+      });
+      expect(code).toBe(0);
+      expect(calls).toEqual([]);
+      expect(out.join(" ").replace(/\s+/g, " ")).toMatch(
+        /KEPT\s+llamacpp\s+b13040 stays: no time left in this repair for an update/,
+      );
+    });
+
+    it("with 8 min left the update is capped below it (the restore keeps 3 min)", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        let signal: AbortSignal | undefined;
+        const root = freshRoot();
+        const pending = runners.runUpdate(config, {
+          root,
+          ...behind,
+          env: { FRIDAY_STEP_DEADLINE_MS: String(NOW + 8 * MIN) },
+          now: () => NOW,
+          apply: (_id: string, _r: unknown, o: { signal: AbortSignal }) =>
+            new Promise<void>((_resolve, reject) => {
+              signal = o.signal;
+              o.signal.addEventListener("abort", () => reject(new Error("stopped")));
+            }),
+          health: async () => ({ ok: true }),
+          restore: async () => {},
+        });
+        await vi.advanceTimersByTimeAsync(5 * MIN - 1000);
+        expect(signal?.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(signal?.aborted).toBe(true);
+        const rows = await pending;
+        expect(rows[0]).toMatchObject({ state: "KEPT", attention: true });
+        expect(rows[0]?.reason).toContain("stopped after 5 min, the time limit of the update");
+        // Stopped by the caller's short step, not by the release: nothing is recorded, the next full run tries it again.
+        expect(fs.existsSync(path.join(root, "runtime", "runner-update-failed.json"))).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("with too little left after a failed update only the build in use is checked: no reinstall starts", async () => {
+      let t = NOW;
+      const seen: Array<Record<string, unknown>> = [];
+      const root = freshRoot();
+      const rows = await runners.runUpdate(config, {
+        root,
+        ...behind,
+        env: { FRIDAY_STEP_DEADLINE_MS: String(NOW + 8 * MIN) },
+        now: () => t,
+        apply: async () => {
+          t += 4 * MIN;
+        },
+        health: async () => ({ ok: false, reason: "x" }),
+        restore: async () => {
+          throw new Error("no llama.cpp build is left");
+        },
+        repair: async (_id: string, _r: unknown, o: Record<string, unknown>) => {
+          seen.push(o);
+          return { ok: false, reason: "no time left in this repair for a reinstall" };
+        },
+      });
+      expect(seen[0]).toMatchObject({ reinstall: false });
+      expect(rows[0]).toMatchObject({ state: "FAILED", broken: true });
+      expect(notices.readNotices(root).find((n) => n.id === "llamacpp-runtime")).toMatchObject({
+        required: true,
+      });
+    });
+
+    it("the default repair with no reinstall allowed checks the build in use and installs nothing", async () => {
+      const root = freshRoot();
+      putFolder(root, "b13040-cuda-13.5", { tag: "b13040", backend: "cuda", installedAt: 1_000 });
+      const installs: string[] = [];
+      const s = onRoot(root, {
+        check: async () => ({ ok: false, reason: "exit status 1" }),
+        install: async () => {
+          installs.push("install");
+          return { ok: true, backend: "cuda" };
+        },
+      }) as RealSteps & {
+        repair: (
+          id: string,
+          r: unknown,
+          o: Record<string, unknown>,
+        ) => Promise<{ ok: boolean; reason?: string }>;
+      };
+      await expect(s.repair("llamacpp", null, { reinstall: false })).resolves.toEqual({
+        ok: false,
+        reason: "no time left in this repair for a reinstall",
+      });
+      expect(installs).toEqual([]);
+    });
+
+    it("the step deadline is read from FRIDAY_STEP_DEADLINE_MS only when it is a time", () => {
+      const read = (
+        runners as unknown as { stepDeadline: (env: Record<string, string>) => number | null }
+      ).stepDeadline;
+      expect(read({ FRIDAY_STEP_DEADLINE_MS: "1700000000000" })).toBe(1700000000000);
+      expect(read({})).toBeNull();
+      expect(read({ FRIDAY_STEP_DEADLINE_MS: "soon" })).toBeNull();
+    });
+  });
+
+  describe("a release that did not install here, and a GPU build from an older release", () => {
+    it("a walk-back to a newer, older-than-newest tag is UPDATED with that tag stamped, and nothing is restored", async () => {
+      const root = freshRoot();
+      const calls: string[] = [];
+      const rows = await runners.runUpdate(config, {
+        root,
+        ...behind,
+        apply: async () => ({ tag: "b13300", version: "13300" }),
+        health: async () => ({ ok: true }),
+        restore: async () => void calls.push("restore"),
+      });
+      expect(calls).toEqual([]);
+      expect(rows[0]).toMatchObject({ state: "UPDATED", installedTag: "b13300" });
+      expect(rows[0]?.reason).toBe(
+        "b13040 -> b13300 (the newest release b13468 has no build for this PC yet)",
+      );
+      const stamp = (
+        require_(path.join(ROOT, "electron/pin-resolver.cjs")) as {
+          stampOf: (id: string, o: Record<string, unknown>) => { version?: string } | null;
+        }
+      ).stampOf("llamacpp", { root });
+      expect(stamp?.version).toBe("13300");
+    });
+
+    it("a rolled-back release is recorded and not downloaded again: the next run is KEPT, exit 0, no apply", async () => {
+      const root = freshRoot();
+      const calls: string[] = [];
+      const deps = {
+        config,
+        root,
+        ...behind,
+        backend: () => "cuda",
+        apply: async () => void calls.push("apply"),
+        health: async () => ({ ok: false, reason: "it could not start" }),
+        restore: async () => void calls.push("restore"),
+        out: () => {},
+        err: () => {},
+      };
+      expect(await runners.main(["--update"], { ...deps, env: {} })).toBe(1);
+      expect(calls).toEqual(["apply", "restore"]);
+      const record = JSON.parse(
+        fs.readFileSync(path.join(root, "runtime", "runner-update-failed.json"), "utf8"),
+      );
+      expect(record["llamacpp"]).toMatchObject({ id: "llamacpp", tag: "b13468", backend: "cuda" });
+      expect(record["llamacpp"].reason).toContain("failed its health check");
+
+      const out: string[] = [];
+      expect(
+        await runners.main(["--update"], { ...deps, env: {}, out: (l: string) => out.push(l) }),
+      ).toBe(0);
+      expect(calls).toEqual(["apply", "restore"]);
+      expect(out.join(" ").replace(/\s+/g, " ")).toMatch(
+        /KEPT\s+llamacpp\s+b13040 stays: b13468 did not update here on/,
+      );
+      expect(out.join(" ").replace(/\s+/g, " ")).toContain(
+        "it waits for a newer release (FRIDAY_FORCE=1 tries it again)",
+      );
+
+      // FRIDAY_FORCE=1 tries it again; a newer release is tried without being asked.
+      await runners.main(["--update"], { ...deps, env: { FRIDAY_FORCE: "1" } });
+      expect(calls).toEqual(["apply", "restore", "apply", "restore"]);
+      await runners.main(["--update"], {
+        ...deps,
+        env: {},
+        resolve: async () => ({ ok: true, tag: "b13500", version: "b13500", action: "update" }),
+      });
+      expect(calls).toHaveLength(6);
+    });
+
+    it("a successful update clears the record of a release that was rolled back", async () => {
+      const root = freshRoot();
+      const failing = {
+        root,
+        ...behind,
+        apply: async () => {},
+        health: async () => ({ ok: false, reason: "x" }),
+        restore: async () => {},
+      };
+      await runners.runUpdate(config, failing);
+      expect(Object.keys(runnersApi().readFailed(root))).toEqual(["llamacpp"]);
+      await runners.runUpdate(config, {
+        ...failing,
+        env: { FRIDAY_FORCE: "1" },
+        health: async () => ({ ok: true }),
+      });
+      expect(runnersApi().readFailed(root)).toEqual({});
+    });
+  });
+
+  describe("Ollama after a failed update", () => {
+    const ollama = {
+      config: { runners: [{ id: "ollama", name: "Ollama", source: { sources: [] } }] },
+      installed: { ollama: "v0.40.17" },
+      resolve: async () => ({ ok: true, tag: "v0.41.0", version: "0.41.0", action: "update" }),
+    };
+
+    it("no Ollama answering records the required runtime:ollama notice and marks the row broken", async () => {
+      const root = freshRoot();
+      const rows = await runners.runUpdate(ollama.config, {
+        root,
+        ...ollama,
+        apply: async () => {},
+        health: async () => ({ ok: false, reason: "Ollama /api/version did not answer" }),
+        restore: async () => {
+          throw new Error("the earlier installer exited with 1");
+        },
+        repair: async () => ({
+          ok: false,
+          reason: "Ollama /api/version did not answer on 127.0.0.1:11434",
+        }),
+      });
+      expect(rows[0]).toMatchObject({ state: "FAILED", attention: true, broken: true });
+      expect(rows[0]?.reason).toContain("no Ollama answers after the update");
+      expect(notices.readNotices(root).find((n) => n.id === "runtime:ollama")).toMatchObject({
+        required: true,
+        state: "failed",
+        stage: 6,
+        kind: "runtime",
+      });
+      // A later update that works clears it.
+      await runners.runUpdate(ollama.config, {
+        root,
+        ...ollama,
+        env: { FRIDAY_FORCE: "1" },
+        apply: async () => {},
+        health: async () => ({ ok: true }),
+        restore: async () => {},
+      });
+      expect(notices.readNotices(root).find((n) => n.id === "runtime:ollama")).toBeUndefined();
+    });
+
+    it("the default repair asks Ollama's port: an answer is 'in use', silence is the cause", async () => {
+      const answering = runners.defaultSteps({
+        platform: "win32",
+        pause: async () => {},
+        fetchImpl: async () => ({ text: async () => JSON.stringify({ version: "0.40.17" }) }),
+      });
+      await expect(answering.repair("ollama")).resolves.toEqual({
+        ok: true,
+        tag: "v0.40.17",
+        how: "in use",
+      });
+      let asked = 0;
+      const silent = runners.defaultSteps({
+        platform: "win32",
+        pause: async () => {},
+        fetchImpl: async () => {
+          asked += 1;
+          throw new Error("ECONNREFUSED");
+        },
+      });
+      await expect(silent.repair("ollama")).resolves.toEqual({
+        ok: false,
+        reason: "Ollama /api/version did not answer on 127.0.0.1:11434",
+      });
+      expect(asked).toBe(20);
+    });
   });
 });
 

@@ -1600,7 +1600,8 @@ function chatModelFor(facts, options = {}) {
     });
   for (const alt of judged.rejectedAlternatives)
     decisions.push({ id: alt.tag, role: "chat", reason: alt.reason });
-  const sizeBytes = (row) => Math.round((num(row.downloadGb) ?? 0) * GIB);
+  // `downloadGb` is decimal (the pinned file sizes / 1e9): a download amount, so DISK_GB, never the GiB of memory fit.
+  const sizeBytes = (row) => Math.round((num(row.downloadGb) ?? 0) * DISK_GB);
   const chosen = [];
   if (fastRow.tag !== main.tag)
     chosen.push({
@@ -1822,7 +1823,7 @@ function planChat(f, deps, ctx) {
     .sort((a, b) => b.quality - a.quality);
   const best = candidates[0] || null;
   const offline = networkOf(f).online === false;
-  const wait = pick.tag ? waitReason(f, pick.needs.downloadGb * GIB, { essential: true }) : "";
+  const wait = pick.tag ? waitReason(f, pick.needs.downloadGb * DISK_GB, { essential: true }) : "";
 
   if (!pick.tag) {
     return best
@@ -2080,7 +2081,13 @@ function planPackages(f, deps, tight = false) {
       reason: `compute capability ${card.computeCap} is below 7.5, which the CUDA 12 libraries here need`,
     };
   } else if (libsPresent) {
-    cudaLibs = { action: "present", reason: "cuBLAS 12 and cuDNN 9 files were found on this PC" };
+    // Held: nothing to fetch (`bytes` stays the amount still to download, so no total counts it), but the row keeps its
+    // size (`sizeBytes`, the same wheel size an install would name) so the "what this PC got" table does not read "-".
+    cudaLibs = {
+      action: "present",
+      sizeBytes: cudaWheels.state === "resolved" ? cudaWheels.bytes : CUDA_LIBS_BYTES,
+      reason: "cuBLAS 12 and cuDNN 9 files were found on this PC",
+    };
   } else if (cudaWheels.state === "unavailable") {
     cudaLibs = {
       action: "skip",
@@ -2162,6 +2169,7 @@ function planPackages(f, deps, tight = false) {
     ortLibs = {
       id: ortLibsId,
       action: "present",
+      ...(ortLibsBytes > 0 ? { sizeBytes: ortLibsBytes } : {}),
       reason: `the ${ortLibsLabel} runtime libraries are already installed`,
     };
   } else {
@@ -2631,7 +2639,7 @@ function chatPullBytes(chat, held, real = {}) {
     seen.add(tag);
     if (held.has(tag)) return;
     const measured = Number(real.sizes?.[tag]);
-    total += measured > 0 ? Math.round(measured) : Math.round((num(gbValue) ?? 0) * GIB);
+    total += measured > 0 ? Math.round(measured) : Math.round((num(gbValue) ?? 0) * DISK_GB);
   };
   add(chat.fastModel?.tag, chat.fastModel?.sizeGb);
   add(chat.bestModel?.tag, chat.bestModel?.sizeGb);
@@ -3344,7 +3352,7 @@ function buildSetupPlan(facts, deps = {}) {
     (packages.cudaLibs.action === "defer" ? packages.cudaLibs.bytes : 0) +
     (packages.ortLibs.action === "defer" ? packages.ortLibs.bytes : 0) +
     (packages.ort.action === "defer" ? packages.ort.bytes : 0) +
-    (chat.action === "defer" && chat.needs ? Math.round(chat.needs.downloadGb * GIB) : 0) +
+    (chat.action === "defer" && chat.needs ? Math.round(chat.needs.downloadGb * DISK_GB) : 0) +
     (offline ? voiceBytes : 0);
 
   // Platform rows, one row per toolkit entry, the per-drive budgets and what waits for a network: the rest of the ONE plan
@@ -3429,7 +3437,7 @@ function buildSetupPlan(facts, deps = {}) {
       waits(
         chat.tag || "chat-model",
         "chat-model",
-        chat.needs.downloadGb * GIB,
+        chat.needs.downloadGb * DISK_GB,
         text(chat.reason) || whyLater || "waits for a better moment",
       ),
     );

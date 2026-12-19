@@ -14,7 +14,8 @@
  * right now; an AMD discrete card gets ROCm, then Vulkan; any other GPU Vulkan; Windows on ARM the arm64 CPU zip.
  * Every GPU zip carries `llama-server.exe` and the CPU backends itself. `planAssets` matches the release's asset names
  * (patterns, case-insensitive; the old avx and noavx zip names stay as fallbacks for an older release) and reads each
- * digest from the release (a zip without one is refused). After an install a 3 second health check runs the binary; a
+ * digest from the release (a zip without one is refused). After an install a health check runs the binary (20 s at most:
+ * a CUDA build loads hundreds of MB of DLLs on its first start, and a cold disk under a virus scan is slow); a
  * build that does not start is removed and the next step down (CUDA, Vulkan, CPU) is tried, with the reason recorded.
  *
  * FRIDAY Core is started from `config/friday-core.json` (`coreLaunch`): its own free loopback port, a per-launch API key
@@ -665,11 +666,22 @@ function planAssets(entry, assets) {
   return { ok: true, zips, variant };
 }
 
+/** How long `healthCheck` waits for the binary by default: a cold CUDA `--version` loads the ggml and cuBLAS DLLs first. */
+const HEALTH_TIMEOUT_MS = 20_000;
+
 /**
- * The 3 second health check: the binary must start and answer. A missing DLL, an unsupported instruction or a driver
- * that refuses the build ends the process with a loader status (0xC...) or no output. `exec` is injected by tests.
+ * The health check (HEALTH_TIMEOUT_MS at most): the binary must start and answer. A missing DLL, an unsupported
+ * instruction or a driver that refuses the build ends the process with a loader status (0xC...) or no output. The check
+ * runs in the binary's own folder, where Windows finds the DLLs that came in the same zip. `exec` is injected by tests.
+ * The default is lenient (exit 0, or any output without a loader status), for the installer's fallback chain. `strict`
+ * is the one rule Doctor's environment check uses (scripts/doctor-probes.cjs llamaServerProblem): exit 0 AND a version
+ * line, with one retry after a timeout (the second start finds the GPU libraries already loaded).
  */
-function healthCheck(bin, args = ["--version"], { timeoutMs = 3000, exec } = {}) {
+function healthCheck(
+  bin,
+  args = ["--version"],
+  { timeoutMs = HEALTH_TIMEOUT_MS, exec, strict = false } = {},
+) {
   const run =
     exec ||
     ((file, argv, opts) =>
@@ -683,17 +695,27 @@ function healthCheck(bin, args = ["--version"], { timeoutMs = 3000, exec } = {})
           }),
         );
       }));
-  return Promise.resolve(run(bin, args, { timeout: timeoutMs })).then((r) => {
-    if (r.killed) return { ok: false, reason: `did not answer within ${timeoutMs / 1000} s` };
-    const loader = Number(r.code) >= 0xc0000000 || Number(r.code) < 0;
-    if (Number(r.code) === 0 || (r.output && !loader)) return { ok: true, output: r.output };
-    return {
-      ok: false,
-      reason: loader
-        ? `it could not start (exit status 0x${(Number(r.code) >>> 0).toString(16)})`
-        : r.error || `exit status ${r.code}`,
-    };
-  });
+  const once = () =>
+    Promise.resolve(run(bin, args, { timeout: timeoutMs, cwd: path.dirname(String(bin)) }));
+  return once()
+    .then((r) => (strict && r && r.killed ? once() : r))
+    .then((answer) => {
+      const r = answer || {};
+      if (r.killed) return { ok: false, reason: `did not answer within ${timeoutMs / 1000} s` };
+      const loader = Number(r.code) >= 0xc0000000 || Number(r.code) < 0;
+      if (strict) {
+        if (Number(r.code) === 0 && /\d/.test(String(r.output || "")))
+          return { ok: true, output: r.output };
+        if (Number(r.code) === 0) return { ok: false, reason: "it printed no version line" };
+      } else if (Number(r.code) === 0 || (r.output && !loader))
+        return { ok: true, output: r.output };
+      return {
+        ok: false,
+        reason: loader
+          ? `it could not start (exit status 0x${(Number(r.code) >>> 0).toString(16)})`
+          : r.error || `exit status ${r.code}`,
+      };
+    });
 }
 
 /** What the active llama-server's folder says about its build (written by the installer), or null. */
@@ -2412,6 +2434,7 @@ module.exports = {
   nextStep,
   planAssets,
   healthCheck,
+  HEALTH_TIMEOUT_MS,
   readBackend,
   walk,
   STOCK_PORT,

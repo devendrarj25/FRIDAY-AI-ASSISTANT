@@ -48,6 +48,11 @@ const TIMEOUT_MS = 20000;
 const MAX_BODY_BYTES = DEFAULT_CAP_BYTES;
 /** One whole fit (every request, every series) stops here and answers from the last good result or the fallback. */
 const DEADLINE_MS = 120000;
+/**
+ * The one Windows platform every series is judged for: the 64-bit x86 build (wheel tag win_amd64). Setup installs and
+ * accepts only that build (scripts/python-runtime.cjs WINDOWS_PYTHON_PLATFORM, the sysconfig spelling win-amd64), also on
+ * Windows on ARM, where it runs under the x64 emulation; a 32-bit or native ARM64 Python is never chosen.
+ */
 const PLATFORM = "win_amd64";
 const SCHEMA = 1;
 const POOL = 8;
@@ -498,6 +503,7 @@ async function run({
 }
 
 module.exports = {
+  PLATFORM,
   REQUIREMENT_FILES,
   TTL_MS,
   MAX_BODY_BYTES,

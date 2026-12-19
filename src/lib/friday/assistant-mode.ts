@@ -75,6 +75,7 @@ import {
   type TurnRecord,
 } from "./voice-engine/stream-session";
 import { commandHints, streamHotwords } from "./voice-engine/hotwords";
+import { detectTurnLanguage } from "./voice-engine/hinglish-lexicon";
 import type { CommandHit, CommandRegistryEntry } from "./voice-engine/command-lane";
 import { judgeAddressedness } from "./voice-engine/addressedness";
 import { earLocalOnly, stageMode } from "./voice-engine/voice-mode";
@@ -9554,7 +9555,7 @@ class AssistantModeStore {
     return this.turnRecord;
   }
 
-  /** The five language and confidence hints of the heard turn for the Brain. Never the speaker or the room. */
+  /** The six language and confidence hints of the heard turn for the Brain. Never the speaker or the room. */
   private turnHints(): TurnHints | undefined {
     if (this.replayTurn) return this.replayTurn.hints;
     const t = this.turnRecord;
@@ -9565,6 +9566,9 @@ class AssistantModeStore {
       confidence: t.confidence,
       eager: t.eager,
       clipped: t.clipped,
+      // The record flags any Roman Hindi word (for speech); the reply line needs the whole line to be Roman
+      // Hinglish, so an English line with one borrowed Hindi word ("remind me kal") still reads as English.
+      romanised: t.romanised && detectTurnLanguage(t.text).romanised,
     };
   }
 

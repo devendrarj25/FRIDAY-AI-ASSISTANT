@@ -558,7 +558,7 @@ describe("G5: one download total for the whole run", () => {
     expect(stageBytes(p, "toolchain")).toBe(TOOLCHAIN_BYTES);
     // the fast 2B and the best 4B of Ollama, nothing else: there is no voice twin any more
     expect(stageBytes(p, "chat")).toBe(
-      Math.round((p.chat.fastModel.sizeGb + p.chat.bestModel.sizeGb) * 1024 ** 3),
+      Math.round((p.chat.fastModel.sizeGb + p.chat.bestModel.sizeGb) * 1e9), // download sizes are decimal GB
     );
     expect(stageBytes(p, "chat")).toBeGreaterThan(5e9);
     expect(p.download.totalBytes).toBeGreaterThan(20e9);

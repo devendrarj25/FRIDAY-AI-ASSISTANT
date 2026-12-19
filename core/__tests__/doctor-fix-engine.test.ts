@@ -103,6 +103,8 @@ const engine = require_("../../scripts/doctor-fix.cjs") as {
   blockersLeft: (ledger: Ledger) => number;
   isCircular: (line: string) => boolean;
   defaultSpawn: (...a: unknown[]) => Promise<unknown>;
+  RUNNER_RUNG_MS: number;
+  runnerRungMs: (limit: { timeoutMs: number; leftMs?: number }) => number;
 };
 
 const mkRow = (id: string, phase: string | null, extra: Partial<Row> = {}): Row => ({
@@ -262,12 +264,14 @@ describe("catalogue", () => {
     expect(one("registry")[0]).toMatch(/env-registry\.cjs repair$/);
   });
 
-  it("gives npm ci 20 minutes, the toolchain 30, the model phases 60 and the rest 10", () => {
+  it("gives npm ci 20 minutes, the toolchain 30, the model phases 60, the runner update 120 and the rest 10", () => {
     const by = Object.fromEntries(engine.CATALOGUE.map((e) => [e.id, e.timeoutMs / 60_000]));
     expect(by["deps"]).toBe(20);
     expect(by["toolchain"]).toBe(30);
     expect(by["models"]).toBe(60);
     expect(by["voice"]).toBe(60);
+    // the runner update has its own inner limits (15 min update, 10 min installer and restore, 15 min repair per runner)
+    expect(by["runners"]).toBe(120);
     for (const id of [
       "electron",
       "runtimes",
@@ -276,7 +280,6 @@ describe("catalogue", () => {
       "service",
       "exe-packs",
       "toolkit",
-      "runners",
       "init-runtime",
       "registry",
     ]) {
@@ -1257,6 +1260,50 @@ describe("the toolkit, the deadline, the result line, the network break and the 
           /runners-status/.test(label),
         ),
       ).toBe(false);
+    });
+
+    it("the updater way runs above the entry's 10 min, within Doctor's time left, and hands it the step deadline", async () => {
+      const def = engine.CATALOGUE.find((entry) => entry.id === "engines") as unknown as {
+        timeoutMs: number;
+        rungs: (
+          ctx: Ctx,
+          rows: Row[],
+        ) => Array<{
+          label: string;
+          run?: (
+            c: Ctx,
+            r: Row[],
+            deps: unknown,
+            limit: { timeoutMs: number; leftMs?: number },
+          ) => Promise<{ ok: boolean }>;
+        }>;
+      };
+      const rung = def
+        .rungs(baseCtx({ repo }), [mkRow("llamacpp-runtime", "engines", { found: "b8821" })])
+        .find((r) => /runners-status/.test(r.label));
+      expect(typeof rung?.run).toBe("function");
+      const h = harness();
+      const MIN = 60_000;
+      const started = h.clock.t;
+      await rung!.run!(baseCtx({ repo }), [], h.deps, {
+        timeoutMs: def.timeoutMs,
+        leftMs: 100 * MIN,
+      });
+      const call = h.calls[0]!;
+      expect(call.args.some((a) => a.endsWith("runners-status.cjs"))).toBe(true);
+      expect(call.args).toContain("--update");
+      const limitMs = engine.RUNNER_RUNG_MS;
+      expect(limitMs).toBeGreaterThan(def.timeoutMs);
+      expect(call.opts["timeoutMs"]).toBe(limitMs);
+      const env = call.opts["env"] as Record<string, string>;
+      // A minute before the rung's limit: the updater starts no swap the kill could cut.
+      expect(Number(env["FRIDAY_STEP_DEADLINE_MS"])).toBe(started + limitMs - MIN);
+      // Never more than Doctor has left in all, never less than the entry's own limit.
+      expect(engine.runnerRungMs({ timeoutMs: def.timeoutMs, leftMs: 20 * MIN })).toBe(20 * MIN);
+      expect(engine.runnerRungMs({ timeoutMs: def.timeoutMs, leftMs: 2 * MIN })).toBe(
+        def.timeoutMs,
+      );
+      expect(engine.runnerRungMs({ timeoutMs: def.timeoutMs })).toBe(limitMs);
     });
 
     it("a runner that is installed and behind still gets it", () => {

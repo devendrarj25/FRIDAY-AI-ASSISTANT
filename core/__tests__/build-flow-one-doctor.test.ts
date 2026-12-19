@@ -599,8 +599,11 @@ describe("the build tells the run state when it ends", () => {
   it("formats the staged size with formatBytes, never a raw byte count", () => {
     const source = read("scripts/build-pipeline.cjs");
     expect(source).not.toContain("(${result.sum} bytes)");
-    expect(source).toMatch(
-      /staged \$\{result\.staged\.length\} packs \(\$\{formatBytes\(result\.sum\)\}\)/,
-    );
+    // The packs AND the wheelhouse, through the one helper the command line run uses too; its size is formatBytes.
+    expect(source).toContain("staged ${stage.stageSummary(result)}");
+    const staging = read("scripts/stage-toolchain.cjs");
+    const helper = staging.slice(staging.indexOf("function stageSummaryParts"));
+    expect(helper).toMatch(/const size = formatBytes\(/);
+    expect(helper.slice(0, helper.indexOf("\n}\n"))).not.toMatch(/ bytes\)/);
   });
 });

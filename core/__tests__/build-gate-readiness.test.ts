@@ -82,6 +82,53 @@ describe("build-gate: which parts run", () => {
     expect(gate.decide({ root: home, project, env: {}, exists: () => true }).state).toBe("ready");
   });
 
+  it("a ready record does not cover a required item recorded open after it: Doctor runs once", () => {
+    const { home, project } = world();
+    const notices = require("../../scripts/setup-notices.cjs");
+    readiness.persist(assessment([]), {
+      root: home,
+      by: "doctor",
+      now: "2026-12-15T09:00:00.000Z",
+    });
+    const llama = {
+      id: "llamacpp-runtime",
+      kind: "runtime",
+      label: "Local engine: llama.cpp (llama-server)",
+      reason: "no llama.cpp build starts after the update",
+      state: "failed",
+      required: true,
+      stage: 6,
+    };
+    // Recorded before the verdict: the verdict weighed it, the record stands.
+    notices.recordNotice(llama, { root: home, print: false, now: "2026-12-15T08:00:00.000Z" });
+    expect(gate.decide({ root: home, project, env: {}, exists: () => true }).state).toBe("ready");
+    // A later item (FRIDAY installs it later) recorded after the verdict never sends the build to Doctor.
+    notices.recordNotice(
+      { id: "model:extra", kind: "model", label: "Extra model", reason: "x", required: false },
+      { root: home, print: false, now: "2026-12-15T10:00:00.000Z" },
+    );
+    expect(gate.decide({ root: home, project, env: {}, exists: () => true }).state).toBe("ready");
+    // The runner update run on its own records the required notice after the verdict.
+    notices.recordNotice(llama, { root: home, print: false, now: "2026-12-15T10:30:00.000Z" });
+    const verdict = gate.decide({ root: home, project, env: {}, exists: () => true });
+    expect(verdict.state).toBe("doctor");
+    expect(verdict.reason).toBe(
+      "Local engine: llama.cpp (llama-server) was recorded open after the last verdict; Doctor runs once",
+    );
+    // The notice reader is injectable and a reader that fails opens nothing.
+    expect(
+      gate.decide({
+        root: home,
+        project,
+        env: {},
+        exists: () => true,
+        readNotices: () => {
+          throw new Error("unreadable");
+        },
+      }).state,
+    ).toBe("ready");
+  });
+
   it("says when the PC was verified in this PC's own clock, not in UTC", () => {
     const { home, project } = world();
     readiness.persist(assessment([]), {
@@ -428,5 +475,41 @@ describe("the closing the build prints when it refuses without a listing above",
         line.startsWith("Fix: Python packages consistent (pip check): python -m pip install"),
       ),
     ).toBe(true);
+  });
+});
+
+describe("build 3/13 names the packs and the Python wheels it staged, with their size added up", () => {
+  it("the stage-toolchain phase text counts the wheelhouse beside the packs and asks the build-phase pass", async () => {
+    const stage = require("../../scripts/stage-toolchain.cjs");
+    const original = stage.beforePack;
+    const asked: unknown[] = [];
+    const saved = process.env["FRIDAY_SKIP_TOOLCHAIN_STAGE"];
+    delete process.env["FRIDAY_SKIP_TOOLCHAIN_STAGE"];
+    stage.beforePack = async (options: unknown) => {
+      asked.push(options);
+      return {
+        staged: new Array(5).fill({ bytes: 1 }),
+        sum: 212_600_000,
+        wheelhouse: { wheels: 74, bytes: 212_600_000 },
+      };
+    };
+    try {
+      const detail = await pipeline.runPhase("stage-toolchain", {}, temp("stage-phase"));
+      expect(detail).toBe("staged 5 packs and 74 Python wheels (425.2 MB)");
+      expect(asked).toHaveLength(1);
+      expect(asked[0]).toMatchObject({ buildPhase: true });
+      stage.beforePack = async () => ({
+        staged: new Array(5).fill({}),
+        sum: 212_600_000,
+        wheelhouse: null,
+      });
+      expect(await pipeline.runPhase("stage-toolchain", {}, temp("stage-phase"))).toBe(
+        "staged 5 packs (212.6 MB)",
+      );
+    } finally {
+      stage.beforePack = original;
+      if (saved === undefined) delete process.env["FRIDAY_SKIP_TOOLCHAIN_STAGE"];
+      else process.env["FRIDAY_SKIP_TOOLCHAIN_STAGE"] = saved;
+    }
   });
 });

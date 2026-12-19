@@ -934,6 +934,13 @@ const CATALOGUE = Object.freeze([
               label:
                 "runners-status.cjs --update (newest official release, health check, rollback)",
               steps: [node(ctx, "runners-status.cjs", "--update")],
+              // The update has its own limits (per runner a 15 min download, a 10 min installer, the restore): the 10 min
+              // of this entry would kill it in the middle of a swap. It gets up to RUNNER_RUNG_MS of the time Doctor has
+              // left, and FRIDAY_STEP_DEADLINE_MS (set by runSteps) makes the updater start nothing it cannot finish.
+              run: (c, r, deps, limit) =>
+                runSteps(deps, c, [node(c, "runners-status.cjs", "--update")], {
+                  timeoutMs: runnerRungMs(limit),
+                }),
             },
           ]
         : []),
@@ -1174,7 +1181,9 @@ const CATALOGUE = Object.freeze([
     order: 16,
     title: "Local runners (Ollama, llama.cpp)",
     phase: "runners",
-    timeoutMs: 10 * MIN,
+    // Above the updater's own limits (per runner: 15 min update, 10 min installer, 10 min restore, 15 min repair), the same
+    // backstop as the Doctor step: a kill in the middle of a restore would leave the runner half swapped.
+    timeoutMs: 120 * MIN,
     needsNetwork: true,
     matches: (row) => phaseOf(row) === "runners",
     command: (ctx) => node(ctx, "runners-status.cjs", "--update"),
@@ -1762,6 +1771,20 @@ function failureKind(message) {
       ? "elevated"
       : "perm";
   return "";
+}
+
+/** The most the runner update rung of the engines entry may take: above the updater's own limits for one runner. */
+const RUNNER_RUNG_MS = 45 * MIN;
+
+/**
+ * The limit of the runner update rung: the larger of the entry's own limit and RUNNER_RUNG_MS, but never more than the
+ * time Doctor has left in all (`limit.leftMs`, when the engine knows it).
+ */
+function runnerRungMs(limit) {
+  const own = Number(limit && limit.timeoutMs) || 0;
+  const left = Number(limit && limit.leftMs);
+  const wanted = Math.max(own, RUNNER_RUNG_MS);
+  return Number.isFinite(left) && left > 0 ? Math.max(own, Math.min(wanted, left)) : wanted;
 }
 
 /** Runs the commands one after the other under `limit.timeoutMs` in all; stops at the first failure. */
@@ -2362,9 +2385,8 @@ async function runFixes(rows, ctxInput, depsInput) {
         attempts: [...attempts, { label: rung.label, result: "running", why: "" }],
       });
       save();
-      const limit = {
-        timeoutMs: Math.min(def.timeoutMs, Math.max(MIN, maxMs - (deps.now() - started))),
-      };
+      const leftMs = Math.max(MIN, maxMs - (deps.now() - started));
+      const limit = { timeoutMs: Math.min(def.timeoutMs, leftMs), leftMs };
       if (def.needsAdmin && ctx.admin === false && ctx.platform === "win32" && k === startAt) {
         deps.log(
           `${PREFIX} this repair needs an administrator window; Windows will ask for permission once`,
@@ -2781,6 +2803,8 @@ function closingTable(ledger, { width, optionalAsNotice = false, byCategory = fa
 }
 
 module.exports = {
+  RUNNER_RUNG_MS,
+  runnerRungMs,
   defaultSpawn,
   firstCause,
   isCircular,

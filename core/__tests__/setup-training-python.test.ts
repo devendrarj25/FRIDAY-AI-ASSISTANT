@@ -598,7 +598,7 @@ describe("the tally counts what the install put on disk", () => {
     }
   });
 
-  it("main tallies the measured bytes, and the manifest estimate when nothing can be measured", () => {
+  it("main tallies the measured size as unpacked on disk (never as a download), and the manifest estimate when nothing can be measured", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "friday-train-tally-"));
     try {
       const lock = "config/training-envs/friday-train-lite.lock.txt";
@@ -644,9 +644,157 @@ describe("the tally counts what the install put on disk", () => {
         });
       go(4242);
       go(0);
-      expect(tallies.map((c) => c["bytes"])).toEqual([4242, 1000]);
+      expect(tallies.map((c) => c["unpacked"])).toEqual([4242, 1000]);
+      // A venv's size is disk, not network: the closing table's download line never reads it.
+      expect(tallies.map((c) => c["bytes"])).toEqual([0, 0]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("findUv takes the uv the toolkit put first, before an older copy on PATH", () => {
+  const W = (p: string) => p.replace(/\\/g, "/");
+  const any = kit as unknown as {
+    findUv: (deps: Record<string, unknown>) => string;
+    managedRecordOf: (
+      root: string,
+      deps?: Record<string, unknown>,
+    ) => { dirs: string[]; first: string[] };
+  };
+
+  it("the `first` folders of runtime/managed-path.json win over PATH and the managed folders; FRIDAY_UV still wins over all", () => {
+    const newer = "D:\\FRIDAY\\runtime\\tools\\uv-newer";
+    const older = "C:\\Users\\o\\AppData\\Local\\Microsoft\\WinGet\\Links";
+    const exists = (f: string) =>
+      [`${W(newer)}/uv.exe`, `${W(older)}/uv.exe`, "C:/x/uv.exe"].includes(W(f));
+    const base = { platform: "win32", exists, managedDirs: [], managedFirst: [newer] };
+    expect(W(any.findUv({ ...base, env: { PATH: older } }))).toBe(`${W(newer)}/uv.exe`);
+    expect(any.findUv({ ...base, env: { PATH: older, FRIDAY_UV: "C:\\x\\uv.exe" } })).toBe(
+      "C:\\x\\uv.exe",
+    );
+    // A `first` folder without a uv in it is passed over: PATH answers as before.
+    expect(W(any.findUv({ ...base, managedFirst: ["D:\\empty"], env: { PATH: older } }))).toBe(
+      `${W(older)}/uv.exe`,
+    );
+  });
+
+  it("reads `first` and `dirs` from the record under the root, and nothing without a root or a record", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "friday-uv-first-"));
+    try {
+      mkdirSync(path.join(dir, "runtime"), { recursive: true });
+      const newer = path.join(dir, "tools", "uv-new");
+      const older = path.join(dir, "old-bin");
+      for (const d of [newer, older]) {
+        mkdirSync(d, { recursive: true });
+        writeFileSync(path.join(d, "uv"), "");
+      }
+      writeFileSync(
+        path.join(dir, "runtime", "managed-path.json"),
+        JSON.stringify({ dirs: [path.join(dir, "tools")], first: [newer, 7] }),
+      );
+      expect(any.managedRecordOf(dir)).toEqual({ dirs: [path.join(dir, "tools")], first: [newer] });
+      expect(any.managedRecordOf("")).toEqual({ dirs: [], first: [] });
+      expect(any.managedRecordOf(path.join(dir, "missing"))).toEqual({ dirs: [], first: [] });
+      expect(
+        any.findUv({ root: dir, env: { PATH: older }, platform: "linux", exists: existsSyncOf }),
+      ).toBe(path.join(newer, "uv"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// The real file check, for the one findUv case that reads a record from a temp folder.
+function existsSyncOf(f: string): boolean {
+  try {
+    readFileSync(f);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe("no Python road of the kit can wait for ever", () => {
+  const any = kit as unknown as {
+    installPythonOtherRoads: (rootDir: string, deps: Record<string, unknown>) => Found;
+    defaultExec: (label: string, args: string[], opts?: Record<string, unknown>) => unknown;
+  };
+  const rootDir = "D:\\FRIDAY";
+
+  it("uv python install has the hard limit of 15 minutes and no idle limit; winget has its own limits", () => {
+    const seen: Array<{ label: string; opts: Record<string, unknown> }> = [];
+    const got = any.installPythonOtherRoads(rootDir, {
+      platform: "win32",
+      otherPythonRoads: true,
+      minor: MINOR,
+      uv: "uv.exe",
+      mkdir: () => undefined,
+      readdir: () => [],
+      exists: () => false,
+      log: () => undefined,
+      run: () => ({ status: 1, stdout: "" }),
+      // 124 is what the host answers when a limit stopped the step: a failed road, and the next one is tried.
+      exec: (label: string, _args: string[], opts: Record<string, unknown>) => {
+        seen.push({ label, opts });
+        return { status: 124 };
+      },
+    });
+    expect(got).toBeNull();
+    expect(seen.map((s) => s.label)).toEqual([
+      `uv python ${MINOR}`,
+      `winget Python.Python.${MINOR}`,
+    ]);
+    expect(seen[0]!.opts).toMatchObject({ idleMs: 0, hardMs: 15 * 60_000 });
+    expect(seen[1]!.opts).toMatchObject({ limit: "winget" });
+  });
+
+  it("the standalone unpack runs under the default idle limit", () => {
+    const seen: Array<{ label: string; opts: Record<string, unknown> }> = [];
+    kit.findPython(rootDir, {
+      standaloneMinor: MINOR,
+      env: {},
+      exists: () => false,
+      platform: "win32",
+      uv: "uv",
+      run: () => ({ status: 1, stdout: "" }),
+      mkdir: () => {},
+      rename: () => {},
+      removeTree: () => {},
+      exec: (label: string, _args: string[], opts: Record<string, unknown>) => {
+        seen.push({ label, opts: opts || {} });
+        return { status: /unpack/i.test(label) ? 124 : 0 };
+      },
+      spec: {
+        version: `${MINOR}.2`,
+        file: `cpython-${MINOR}.2-install_only.tar.gz`,
+        url: "https://example.invalid/cpython.tar.gz",
+        sha256: "f".repeat(64),
+        bytes: 1,
+      },
+    });
+    const unpack = seen.find((s) => /unpack/i.test(s.label))!;
+    expect(unpack.opts).toMatchObject({ limit: "default" });
+  });
+
+  it("defaultExec hands idleMs and hardMs to the live host (0 included), and leaves them out when not given", () => {
+    const file = require_.resolve(path.join(root, "scripts/with-activity.cjs"));
+    const mod = require_(file) as { withActivityCommand: (...a: unknown[]) => unknown };
+    const real = mod.withActivityCommand;
+    const timings: Array<Record<string, unknown>> = [];
+    mod.withActivityCommand = (...a: unknown[]) => {
+      timings.push(a[5] as Record<string, unknown>);
+      return { status: 0 };
+    };
+    try {
+      any.defaultExec("x", ["cmd"], { idleMs: 0, hardMs: 900_000 });
+      any.defaultExec("y", ["cmd"], { limit: "winget" });
+    } finally {
+      mod.withActivityCommand = real;
+    }
+    expect(timings[0]).toMatchObject({ idleMs: 0, hardMs: 900_000 });
+    expect(timings[1]).toMatchObject({ limit: "winget" });
+    expect(timings[1]).not.toHaveProperty("idleMs");
+    expect(timings[1]).not.toHaveProperty("hardMs");
   });
 });

@@ -118,6 +118,32 @@ function proofLine(result, { size, compute } = {}) {
   return `NOTE GPU speech proof: not proven (${result.reason}); the plan keeps the kernel's own CUDA verdict`;
 }
 
+/**
+ * What the voice summary may say about the GPU after the proof step: `{ proven: true, when }` only when a speech model really
+ * ran on the card (`ok` and level "model"; a CUDA device with no model on disk proves no speech), else
+ * `{ proven: false, when: null }`. `when` is "this run" for a proof that just ran, "today" for a stored one still fresh. Pure.
+ */
+function proofOutcome(result, when) {
+  return result?.ok === true &&
+    result.level === "model" &&
+    (when === "this run" || when === "today")
+    ? { proven: true, when }
+    : { proven: false, when: null };
+}
+
+/**
+ * The outcome of the proof STORED on this PC for a run that did not prove it itself (Doctor's voice check runs as its own
+ * process): `{ proven: true, when: "today" }` only for a model-level proof that passed within the last day (the same age
+ * bounds as proofStale), else `{ proven: false, when: null }`. A proof that only found a CUDA device, or failed, never
+ * counts. Pure; `rec` is what readRecord returns.
+ */
+function storedProofOutcome(rec, now = Date.now()) {
+  const age = now - Date.parse(rec?.proof?.at);
+  if (!Number.isFinite(age) || age > DAY_MS || age < -3600 * 1000)
+    return { proven: false, when: null };
+  return proofOutcome(rec.proof, "today");
+}
+
 /** Writes `proof` into the record (the record is created when the library check has not written one). */
 function storeProof(root, result, { size, compute, python, now = new Date() } = {}) {
   try {
@@ -283,6 +309,8 @@ module.exports = {
   runProof,
   runWanted,
   proofLine,
+  proofOutcome,
+  storedProofOutcome,
   storeProof,
   runCpuBench,
   cpuBenchLine,

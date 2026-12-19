@@ -22,7 +22,11 @@ describe("wheelhouse row and root", () => {
     const wheel = read("wheelhouse.cjs");
     expect(check).toContain('const root = path.resolve(__dirname, "..");');
     expect(check).toContain('path.join(root, "config", "wheelhouse.lock.json")');
-    expect(stage).toContain('stageDir: path.join(__dirname, "../resources")');
+    // The staging folder is the project's resources/ (a test may hand another in), and the stage writes there.
+    expect(stage).toContain(
+      'const stageDir = deps.stageDir || path.join(__dirname, "../resources");',
+    );
+    expect(stage).toMatch(/await stage\(\{[\s\S]{0,800}\n\s+stageDir,\n/);
     expect(wheel).toContain('const ROOT = path.resolve(__dirname, "..");');
     expect(wheel).toContain('path.join(ROOT, "config", "wheelhouse.lock.json")');
   });

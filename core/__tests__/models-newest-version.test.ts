@@ -551,11 +551,13 @@ describe("M6: an installed Ollama tag that is the picked tag is checked against 
       () => {},
       rows,
     );
-    expect(targets.map((m: { tag: string }) => m.tag)).toEqual(["qwen3.5:9b"]);
+    // the in-use tag first, then the fast model of the pair (checked against what Ollama holds, never skipped)
+    expect(targets.map((m: { tag: string }) => m.tag)).toEqual(["qwen3.5:9b", "qwen3.5:2b"]);
+    expect(targets[1]).toMatchObject({ tag: "qwen3.5:2b", role: "fast chat model" });
     expect(rows).toEqual([]);
   });
 
-  it("a keep of a different (better) installed model still pulls nothing", () => {
+  it("a keep of a different (better) installed model pulls no best model; only the fast model is checked", () => {
     const lines: string[] = [];
     const rows: unknown[] = [];
     const targets = prefetch.chatTargets(
@@ -570,9 +572,33 @@ describe("M6: an installed Ollama tag that is the picked tag is checked against 
       (line: string) => lines.push(line),
       rows,
     );
-    expect(targets).toEqual([]);
+    // the 9b best model is never pulled under a better installed model; the fast 2b (the voice model) is checked
+    expect(targets.map((m: { tag: string }) => m.tag)).toEqual(["qwen3.5:2b"]);
     expect(rows).toHaveLength(1);
-    expect(lines.join("\n")).toContain("nothing is pulled or deleted");
+    // the fast model may still be pulled (the plan did not record what Ollama holds): the line never says nothing is pulled
+    expect(lines.join("\n")).toContain(
+      "llama3.3:70b is already installed and stays the chat model; it is not pulled over, and nothing is deleted",
+    );
+    expect(lines.join("\n")).not.toContain("nothing is pulled or deleted");
+    // a plan that records what Ollama holds: the installed best model is checked, a missing one never pulled
+    const knownLines: string[] = [];
+    const known = prefetch.chatTargets(
+      {
+        action: "keep",
+        use: "llama3.3:70b",
+        tag: "qwen3.5:9b",
+        installedTags: ["llama3.3:70b", "qwen3.5:2b"],
+        fastModel: { tag: "qwen3.5:2b" },
+        bestModel: { tag: "qwen3.5:9b" },
+      },
+      (line: string) => knownLines.push(line),
+      [],
+    );
+    expect(known.map((m: { tag: string }) => m.tag)).toEqual(["qwen3.5:2b"]);
+    // the fast model is installed: nothing is pulled, and the line says so
+    expect(knownLines.join("\n")).toContain(
+      "llama3.3:70b is already installed and stays the chat model; nothing is pulled or deleted",
+    );
   });
 
   it("the pull loop updates a kept tag whose registry digest moved, and leaves an unchanged one alone", async () => {

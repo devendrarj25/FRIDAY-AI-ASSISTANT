@@ -268,6 +268,28 @@ describe("setup installs the build of this PC, not only the plan for it", () => 
     expect(llama.installed(dir)).toBe(false);
   });
 
+  it("an update of the CPU build in use (`keepCurrent` with `only: cpu`) installs the newer CPU build", async () => {
+    const dir = temp();
+    const rel = release();
+    const f = fetcher(rel.bodies);
+    const lines: string[] = [];
+    const out = await prefetch.installLlamaEngine(dir, {
+      facts: pc(),
+      backend: "cpu",
+      only: "cpu",
+      keepCurrent: "cpu",
+      fetchModel: f.fetchModel,
+      log: (l: string) => lines.push(l),
+      env: { FRIDAY_PYTHON: python },
+      board: false,
+      llama: { pin: rel.pin, health: async () => ({ ok: true }) },
+    });
+    // keepCurrent drops the CPU step only when the chain is not already held to one backend: the CPU zip is installed
+    expect(out).toMatchObject({ ok: true, backend: "cpu" });
+    expect(f.asked).toEqual([`llama-${TAG}-bin-win-cpu-x64.zip`]);
+    expect(lines.join("\n")).not.toMatch(/stays in use/);
+  });
+
   it("every step failing ends on the CPU zip, and a PC where even that fails says so once", async () => {
     const dir = temp();
     const stepped = await install(dir, nvidia(7.5), {

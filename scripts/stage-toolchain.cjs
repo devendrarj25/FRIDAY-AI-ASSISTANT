@@ -219,7 +219,8 @@ function versionLabel(pack, answer) {
  */
 function stageRowsSeen(env = process.env) {
   const id = String((env && env.FRIDAY_RUN_ID) || "");
-  if (!/^[a-z]+-[A-Za-z0-9-]{4,80}$/.test(id)) return { before: false, mark() {}, clear() {} };
+  if (!/^[a-z]+-[A-Za-z0-9-]{4,80}$/.test(id))
+    return { before: false, mark() {}, clear() {}, record() {}, recorded: () => null };
   const dir = require("node:os").tmpdir();
   const file = path.join(dir, `friday-stage-rows-${id}.marker`);
   let before = false;
@@ -257,6 +258,23 @@ function stageRowsSeen(env = process.env) {
         fs.rmSync(file, { force: true });
       } catch {
         /* a marker that stays is removed as stale a day later */
+      }
+    },
+    /** Keeps what the build's toolchain step staged in this run's marker (stageRecordOf), for electron-builder's pass. */
+    record(data) {
+      try {
+        fs.writeFileSync(file, JSON.stringify(data));
+      } catch {
+        /* without the record the packing pass stages once more, as before */
+      }
+    },
+    /** The record above, or null (no record, a plain marker, or one that cannot be read). */
+    recorded() {
+      try {
+        const value = JSON.parse(fs.readFileSync(file, "utf8"));
+        return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+      } catch {
+        return null;
       }
     },
   };
@@ -329,6 +347,7 @@ function createStageReporter({
         sha: row.sha,
         present: row.present === true,
         items: row.items,
+        ...(Number(row.kept) > 0 ? { kept: Number(row.kept) } : {}),
       });
       return;
     }
@@ -450,14 +469,20 @@ function createStageReporter({
         drawWheels(event.index === event.count);
       } else if (event.kind === "done") {
         const fresh = event.downloaded > 0;
+        // Only `downloadedBytes` arrived over the network: the row says how much of the whole that was (`212.7 MB (0.9 MB
+        // new)`, through the board's `kept`), and its speed is of those bytes over the time of the fetches alone.
+        const total = Number(event.bytes) || 0;
+        const got = Math.min(total, Math.max(0, Number(event.downloadedBytes) || 0));
+        const fetchSeconds = Number(event.fetchSeconds) > 0 ? Number(event.fetchSeconds) : 0;
         settle({
           id: "python wheels",
           state: "done",
           present: !fresh,
           items: `${event.count} wheels`,
           bytesTotal: event.bytes,
+          ...(fresh && got < total ? { kept: total - got } : {}),
           seconds: event.seconds,
-          speed: fresh ? board.averageSpeed(event.downloadedBytes, event.seconds) : 0,
+          speed: fresh ? board.averageSpeed(got, fetchSeconds || event.seconds) : 0,
           // Wheels that were not fetched were copied from the cache into the package, not "already on disk".
           note: !fresh
             ? "copied from cache"
@@ -467,6 +492,13 @@ function createStageReporter({
           sha: true,
         });
       }
+    },
+    /** The one `N packs and M wheels ready (X MB)` line of a pass that reused what an earlier pass of this run staged. */
+    ready({ packs = 0, wheels = 0, bytes = 0 } = {}) {
+      pending.packs += Number(packs) || 0;
+      pending.wheels += Number(wheels) || 0;
+      pending.bytes += Number(bytes) || 0;
+      flush();
     },
     say(line) {
       if (open) stream.write("\r\x1b[K");
@@ -700,6 +732,18 @@ function stampCounts({ packs = 0, cachedPacks = 0, wheels = null } = {}) {
 }
 
 /**
+ * The bytes this staging really fetched: the wheels downloaded (the `downloadedBytes` of the wheelhouse's closing event)
+ * and every staged pack that did not come from the cache. Pure.
+ */
+function fetchedBytes(result, tally = {}) {
+  const packs = (Array.isArray(result?.staged) ? result.staged : [])
+    .filter((row) => row && row.cached === false)
+    .reduce((sum, row) => sum + (Number(row.bytes) || 0), 0);
+  const wheels = result?.wheelhouse ? Number(tally?.wheels?.downloadedBytes) || 0 : 0;
+  return packs + wheels;
+}
+
+/**
  * Leaves the `exe-packs` stamp (scripts/verified-stamp.cjs) once every pack and wheel is staged, with the counts above,
  * so setup's result table and a later setup, Doctor or build print one line instead of this work. `tally` is what
  * `createTally` counted. A switched-off staging records nothing. Returns true when the stamp was written; never throws.
@@ -710,11 +754,14 @@ function recordStamp(result, tally = {}, { root, env = process.env } = {}) {
     const wheels = result.wheelhouse
       ? tally.wheels || { count: result.wheelhouse.wheels, downloaded: 0 }
       : null;
-    const counts = stampCounts({
-      packs: Array.isArray(result.staged) ? result.staged.length : 0,
-      cachedPacks: tally.cachedPacks || 0,
-      wheels,
-    });
+    const counts = {
+      ...stampCounts({
+        packs: Array.isArray(result.staged) ? result.staged.length : 0,
+        cachedPacks: tally.cachedPacks || 0,
+        wheels,
+      }),
+      bytes: fetchedBytes(result, tally),
+    };
     const stamps = require("./verified-stamp.cjs");
     // The run tally holds the same real counts (setup-windows.ps1 reads them for its result row, instead of a fixed 1 0 0).
     stamps.tally("exe-packs", counts, { ...(root ? { root } : {}) });
@@ -1057,6 +1104,24 @@ async function resolveAndStage({
   return { ...result, record, notices: found.notices };
 }
 
+/**
+ * What a staging put in place, in words and size: `5 packs and 74 Python wheels` and the packs and the wheelhouse added up
+ * (`425.2 MB`). The command line (Doctor, setup) and the build's own toolchain step say it the same way. Pure.
+ */
+function stageSummaryParts(result) {
+  const staged = Array.isArray(result?.staged) ? result.staged.length : 0;
+  const wheels = result?.wheelhouse || null;
+  const what = wheels ? `${staged} packs and ${wheels.wheels} Python wheels` : `${staged} packs`;
+  const size = formatBytes((Number(result?.sum) || 0) + (wheels ? Number(wheels.bytes) || 0 : 0));
+  return { what, size };
+}
+
+/** `5 packs and 74 Python wheels (425.2 MB)`: the summary of stageSummaryParts on one line. */
+function stageSummary(result) {
+  const { what, size } = stageSummaryParts(result);
+  return `${what} (${size})`;
+}
+
 /** Counts the progress events of a staging run (cached packs, the wheel summary) for `recordStamp`. */
 function createTally(next = null) {
   const tally = {
@@ -1068,6 +1133,7 @@ function createTally(next = null) {
         tally.wheels = {
           count: Number(event.count) || 0,
           downloaded: Number(event.downloaded) || 0,
+          downloadedBytes: Number(event.downloadedBytes) || 0,
         };
       if (next) next(event);
     },
@@ -1131,71 +1197,204 @@ function runIdOf(env = process.env) {
   }
 }
 
-async function beforePack(options = {}) {
-  if (process.env.FRIDAY_SKIP_TOOLCHAIN_STAGE === "1") return { skipped: true };
-  const offline = options.offline === true || process.env.FRIDAY_OFFLINE === "1";
-  const manifest = packApi.readManifest({ record: false });
-  const { downloadUrl } = electronModule.load("model-download.cjs");
-  const resolver = electronModule.load("pin-resolver.cjs");
-  const seen = stageRowsSeen();
-  const reporter = createStageReporter({ seen });
-  const tally = createTally(reporter.progress);
-  // The Python wheels keep their own pinned, hash-checked fetch (scripts/wheelhouse.cjs); the packs go through the resolver.
-  const wheelFetch = async (url, { pack } = {}) => {
-    const temp = path.join(__dirname, "../.cache/toolchain", `${pack?.sha256 || "pack"}.download`);
-    try {
-      await downloadUrl(url, temp, {
-        label: pack?.id || "pack",
-        sha256: pack?.sha256,
-        needBytes: pack?.bytes,
-        extraHosts: [url],
-        onEvent: reporter.download(pack),
-      });
-      return { body: fs.readFileSync(temp) };
-    } finally {
-      fs.rmSync(temp, { force: true });
-    }
-  };
-  // The lock is today's PyPI answer: a local build with a network refreshes it when it is older than a day (never on hosted CI
-  // or offline, where the committed lock stands, so a hosted build stays reproducible).
-  if (manifest.wheelhouse && !offline) {
-    const refreshed = await wheelhouse.refreshLockIfStale({ env: process.env });
-    if (refreshed.refreshed)
-      reporter.say(`[FRIDAY] wheelhouse lock refreshed from PyPI (${refreshed.checked})`);
-    else if (
-      !/^(checked within a day|offline|hosted CI|wheelhouse off|refresh off)/.test(refreshed.reason)
-    )
-      reporter.say(
-        `[FRIDAY] wheelhouse lock: ${refreshed.reason}; the committed lock (${refreshed.checked}) is used`,
-      );
-  }
-  const lock = manifest.wheelhouse ? wheelhouse.readLock() : null;
+/** The SHA-256 of a file, read in 1 MB pieces (a staged pack can be hundreds of MB). Throws when it cannot be read. */
+function sha256File(file) {
+  const hash = crypto.createHash("sha256");
+  const fd = fs.openSync(file, "r");
   try {
-    const staged = await resolveAndStage({
+    const chunk = Buffer.alloc(1024 * 1024);
+    let read = 0;
+    while ((read = fs.readSync(fd, chunk, 0, chunk.length, null)) > 0)
+      hash.update(read === chunk.length ? chunk : chunk.subarray(0, read));
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest("hex");
+}
+
+/** What the build's toolchain step staged, kept in this run's marker so electron-builder's own pass can reuse it. Pure. */
+function stageRecordOf(result, { stageDir, lock = null } = {}) {
+  return {
+    schema: 1,
+    stageDir: path.resolve(stageDir),
+    staged: (result?.staged || []).map((row) => ({ ...row })),
+    sum: Number(result?.sum) || 0,
+    budget: result?.budget ?? null,
+    wheelhouse: result?.wheelhouse || null,
+    lock: lock && result?.wheelhouse ? wheelhouse.lockIdentity(lock) : null,
+  };
+}
+
+/**
+ * The result of an earlier pass of this run (stageRecordOf), when everything it staged is still in place: each pack.bin of
+ * the same size and SHA-256, under the same staging folder, and the wheelhouse zip checked wheel by wheel against the lock
+ * as it is now, which must still be the lock that pass staged. Anything else (a file gone, changed or cut short, another
+ * lock, the wheelhouse switched on or off) is null, and the caller stages in full. Never throws.
+ */
+function reuseStaged({
+  recorded,
+  stageDir,
+  lock = null,
+  budgetBytes = 0,
+  requirementsText = null,
+  wheelhouseOn = false,
+}) {
+  try {
+    if (!recorded || recorded.schema !== 1) return null;
+    const base = path.resolve(stageDir);
+    if (path.resolve(String(recorded.stageDir || "")) !== base) return null;
+    const inside = (file) => {
+      const rel = path.relative(base, path.resolve(String(file || "")));
+      return rel && !rel.startsWith("..") && !path.isAbsolute(rel);
+    };
+    const staged = Array.isArray(recorded.staged) ? recorded.staged : [];
+    for (const row of staged) {
+      if (!inside(row.file) || !/^[0-9a-f]{64}$/.test(String(row.sha256 || ""))) return null;
+      if (fs.statSync(row.file).size !== Number(row.bytes)) return null;
+      if (sha256File(row.file) !== row.sha256) return null;
+    }
+    const wheels = recorded.wheelhouse;
+    if (Boolean(wheels) !== Boolean(wheelhouseOn)) return null;
+    if (wheels) {
+      if (!lock || !inside(wheels.file) || recorded.lock !== wheelhouse.lockIdentity(lock))
+        return null;
+      const plan = wheelhouse.planWheelhouse(lock, { budgetBytes, requirementsText });
+      if (plan.errors.length || plan.wheels.length !== Number(wheels.wheels)) return null;
+      if (wheelhouse.verifyWheelhouseZip(wheels.file, plan.wheels).length) return null;
+    }
+    return {
+      staged,
+      sum: Number(recorded.sum) || 0,
+      budget: recorded.budget ?? null,
+      wheelhouse: wheels || null,
+      reused: true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Stages the packs and the wheelhouse for the EXE. `options` is what electron-builder hands its beforePack hook (packager,
+ * appOutDir), or `{ offline, buildPhase }` from the build's toolchain step, or nothing from the command line. `deps` is for
+ * tests only (env, manifest, readLock, refresh, stage, stageDir, stream, root, policy). electron-builder's pass, the second of a build,
+ * reuses what the build's toolchain step staged in the same run when every staged file still checks out (reuseStaged):
+ * no resolver, no PyPI read, no rewrite of the packs.
+ */
+async function beforePack(options = {}, deps = {}) {
+  const env = deps.env || process.env;
+  if (env.FRIDAY_SKIP_TOOLCHAIN_STAGE === "1") return { skipped: true };
+  const offline = options.offline === true || env.FRIDAY_OFFLINE === "1";
+  const manifest = deps.manifest || packApi.readManifest({ record: false });
+  const stageDir = deps.stageDir || path.join(__dirname, "../resources");
+  const readLock = deps.readLock || (() => wheelhouse.readLock());
+  const refresh = deps.refresh || wheelhouse.refreshLockIfStale;
+  const stage = deps.stage || resolveAndStage;
+  const packaging = Boolean(options.packager || options.appOutDir);
+  const seen = stageRowsSeen(env);
+  const reporter = createStageReporter({
+    seen,
+    env,
+    ...(deps.stream ? { stream: deps.stream } : {}),
+  });
+  const tally = createTally(reporter.progress);
+  try {
+    if (packaging && seen.before) {
+      const recorded = seen.recorded();
+      let current = null;
+      try {
+        current = manifest.wheelhouse && recorded ? readLock() : null;
+      } catch {
+        current = null;
+      }
+      const reused = reuseStaged({
+        recorded,
+        stageDir,
+        lock: current,
+        budgetBytes: Number(manifest?.wheelhouse?.budgetBytes || 0),
+        requirementsText: current ? wheelhouse.readRequirements(current) : null,
+        wheelhouseOn: Boolean(manifest.wheelhouse) && String(env.FRIDAY_WHEELHOUSE || "") !== "0",
+      });
+      if (reused) {
+        reporter.ready({
+          packs: reused.staged.length,
+          wheels: reused.wheelhouse ? reused.wheelhouse.wheels : 0,
+          bytes: reused.sum + (reused.wheelhouse ? Number(reused.wheelhouse.bytes) || 0 : 0),
+        });
+        return { ...reused, tally };
+      }
+    }
+    return await stageNow();
+  } finally {
+    reporter.end();
+    // electron-builder's own beforePack (it hands over a context with appOutDir and packager) is the last stage of the
+    // run: its marker is not needed any more. The build's toolchain phase runs before it and keeps the marker, so the
+    // pack rows are not shown twice.
+    if (options.final === true || packaging) seen.clear();
+  }
+
+  async function stageNow() {
+    const { downloadUrl } = electronModule.load("model-download.cjs");
+    const resolver = electronModule.load("pin-resolver.cjs");
+    // The Python wheels keep their own pinned, hash-checked fetch (scripts/wheelhouse.cjs); the packs go through the resolver.
+    const wheelFetch = async (url, { pack } = {}) => {
+      const temp = path.join(
+        __dirname,
+        "../.cache/toolchain",
+        `${pack?.sha256 || "pack"}.download`,
+      );
+      try {
+        await downloadUrl(url, temp, {
+          label: pack?.id || "pack",
+          sha256: pack?.sha256,
+          needBytes: pack?.bytes,
+          extraHosts: [url],
+          onEvent: reporter.download(pack),
+        });
+        return { body: fs.readFileSync(temp) };
+      } finally {
+        fs.rmSync(temp, { force: true });
+      }
+    };
+    // The lock is today's PyPI answer: a local build with a network refreshes it when it is older than a day (never on hosted CI
+    // or offline, where the committed lock stands, so a hosted build stays reproducible).
+    if (manifest.wheelhouse && !offline) {
+      const refreshed = await refresh({ env });
+      if (refreshed.refreshed)
+        reporter.say(`[FRIDAY] wheelhouse lock refreshed from PyPI (${refreshed.checked})`);
+      else if (
+        !/^(checked within a day|PyPI unchanged|offline|hosted CI|wheelhouse off|refresh off)/.test(
+          refreshed.reason,
+        )
+      )
+        reporter.say(
+          `[FRIDAY] wheelhouse lock: ${refreshed.reason}; the committed lock (${refreshed.checked}) is used`,
+        );
+    }
+    const lock = manifest.wheelhouse ? readLock() : null;
+    const staged = await stage({
       manifest,
-      root: dataRoot(),
-      runId: runIdOf(),
+      root: deps.root ?? dataRoot(),
+      runId: runIdOf(env),
       resolver,
-      policy: await resolvePolicy({ root: dataRoot(), versions: readVersions(), offline }),
+      policy:
+        deps.policy ||
+        (await resolvePolicy({ root: dataRoot(), versions: readVersions(), offline })),
       lock,
       requirementsText: lock ? wheelhouse.readRequirements(lock) : null,
       cacheDir: path.join(__dirname, "../.cache/toolchain"),
       wheelCacheDir: path.join(__dirname, "../.cache/wheelhouse"),
       pipCacheDirs: [wheelhouse.pipCacheDir()].filter(Boolean),
-      stageDir: path.join(__dirname, "../resources"),
+      stageDir,
       wheelFetch,
       onDownload: (pack) => reporter.download(pack),
       offline,
       log: (line) => reporter.say(line),
       progress: tally.progress,
     });
+    // The build's toolchain step leaves what it staged for electron-builder's pass of the same run (reuseStaged).
+    if (options.buildPhase === true) seen.record(stageRecordOf(staged, { stageDir, lock }));
     return { ...staged, tally };
-  } finally {
-    reporter.end();
-    // electron-builder's own beforePack (it hands over a context with appOutDir and packager) is the last stage of the
-    // run: its marker is not needed any more. The build's toolchain phase runs before it and keeps the marker, so the
-    // pack rows are not shown twice.
-    if (options.final === true || options.packager || options.appOutDir) seen.clear();
   }
 }
 
@@ -1215,6 +1414,12 @@ module.exports.beforePack = beforePack;
 module.exports.stampCounts = stampCounts;
 module.exports.recordStamp = recordStamp;
 module.exports.createTally = createTally;
+module.exports.fetchedBytes = fetchedBytes;
+module.exports.reuseStaged = reuseStaged;
+module.exports.stageRecordOf = stageRecordOf;
+module.exports.sha256File = sha256File;
+module.exports.stageSummary = stageSummary;
+module.exports.stageSummaryParts = stageSummaryParts;
 module.exports.clearStamp = clearStamp;
 module.exports.cacheComplete = cacheComplete;
 module.exports.resolvePacks = resolvePacks;
@@ -1244,11 +1449,7 @@ if (require.main === module && process.argv.includes("--cache-complete")) {
         return;
       }
       recordStamp(result, result.tally);
-      const wheels = result.wheelhouse;
-      const size = formatBytes(result.sum + (wheels ? wheels.bytes : 0));
-      const what = wheels
-        ? `${result.staged.length} packs and ${wheels.wheels} Python wheels`
-        : `${result.staged.length} packs`;
+      const { what, size } = stageSummaryParts(result);
       console.log(
         `[FRIDAY] ok       ${what} for the EXE are ready (${size}); the build reuses them`,
       );

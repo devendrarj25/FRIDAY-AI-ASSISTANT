@@ -376,12 +376,15 @@ describe("D4 one unit and only what is fetched", () => {
     expect(line).toContain("download plan (1): hindi-ear 137.7 MB; 2 left out by the plan");
     expect(line).not.toMatch(/already on disk/);
     expect(line).not.toMatch(/stt-small|stt-medium/);
-    // only the real download is expected: the left-out sizes add nothing to the bytes
-    expect(b.total()).toMatchObject({ count: 3, bytesTotal: 137_677_313, done: 0 });
+    // only the real download is expected and counted: the left-out rows are not drawn, so they add nothing to the
+    // count (the ALL line counts what it draws) and nothing to the bytes
+    expect(b.total()).toMatchObject({ count: 1, bytesTotal: 137_677_313, done: 0 });
     b.finish("stt-small", { ok: true, skipped: true, note: "left out by the plan" });
     b.finish("stt-medium", { ok: true, skipped: true, note: "left out by the plan" });
     b.finish("hindi-ear", { ok: true, bytes: 137_677_313 });
-    expect(b.total()).toMatchObject({ count: 3, done: 3, bytesTotal: 137_677_313 });
+    const end = b.total();
+    expect(end).toMatchObject({ count: 1, bytesTotal: 137_677_313 });
+    expect(end.done).toBe(end.count);
     b.stop?.();
   });
 
@@ -522,6 +525,21 @@ describe("D7 the final table says what a step really did", () => {
     expect(lines.join("\n")).not.toMatch(/KEPT\s+speech, voice and chat models/);
   });
 
+  it("the EXE packs step counts what it fetched as files with their size, never all of it as packs", async () => {
+    const packs = doctor.STEPS.find(
+      (s: { name: string }) => s.name === "packs that ship inside the EXE",
+    );
+    expect(packs).toMatchObject({ tallies: ["exe-packs"], tallyNoun: "file" });
+    // All 5 packs kept, 3 wheels fetched (0.9 MB): stage-toolchain.cjs records installed 3 with those bytes.
+    const { result, lines } = await runStep(
+      { ...step, name: packs.name, tallies: packs.tallies, tallyNoun: packs.tallyNoun },
+      [{}, { "exe-packs": { at: now, counts: { installed: 3, bytes: 900_000 } } }],
+    );
+    expect(result.rows[0].state).toBe("DONE");
+    expect(result.rows[0].what).toBe("3 files fetched, 900.0 KB");
+    expect(lines.join("\n")).not.toMatch(/3 packs fetched/);
+  });
+
   it("a step whose tally did not move stays KEPT", async () => {
     const same = {
       "voice-packs": { at: "2000-01-01T00:00:00.000Z", counts: { installed: 3, bytes: 9 } },
@@ -578,6 +596,29 @@ describe("the environment check prints one summary line when all is fine", () =>
       ],
     );
     expect(lines.join("\n")).toContain("environment check: 3 ready, nothing to repair");
+  });
+
+  it("counts ready by setup's rule: informational, skipped and intentional rows are not ready", async () => {
+    const { lines } = await runStep(
+      {
+        name: "environment check and repair",
+        run: undefined,
+        needsProbe: true,
+        phases: ["owner", "toolchain"],
+        tier: "blocker",
+      },
+      [{}, {}],
+      [
+        { id: "a", phase: "owner", ok: true },
+        { id: "b", phase: "toolchain", ok: true },
+        { id: "i", phase: "toolchain", ok: true, info: true },
+        { id: "s", phase: "toolchain", ok: true, skipped: true },
+        { id: "p", phase: "toolchain", ok: false, intentional: true },
+      ],
+    );
+    const text = lines.join("\n");
+    expect(text).toContain("environment check: 2 ready, nothing to repair");
+    expect(text).not.toMatch(/environment check: [345] ready/);
   });
 });
 

@@ -119,8 +119,8 @@ const fingerprint = (root) => {
 
 /**
  * What the Python packages, the Electron binary and the packs that ship inside the EXE are made from: `py` (kernel/requirements*.txt,
- * kernel/pyproject.toml) and `packs` (config/wheelhouse.lock.json, config/toolchain-versions.json, config/toolchain-manifest.json)
- * as short hashes, `python` (the python pins of config/toolchain-versions.json) as a short hash and `electron` (the version
+ * kernel/pyproject.toml) and `packs` (config/wheelhouse.lock.json without its `checked` day, config/toolchain-versions.json,
+ * config/toolchain-manifest.json) as short hashes, `python` (the python pins of config/toolchain-versions.json) as a short hash and `electron` (the version
  * package-lock.json names, "-" when unreadable).
  * The readiness record keeps them next to the package fingerprint, so a build that finds only the package files changed
  * re-stages the packs or reinstalls the Python packages only when their own inputs changed.
@@ -133,9 +133,25 @@ const inputsFingerprint = (root) => {
       return "-";
     }
   };
-  const hashOf = (files) => {
+  // The wheelhouse lock without its `checked` day: a daily PyPI read that moved only the day is no new input for the packs.
+  // A file that is not a JSON object is hashed as it is.
+  const withoutChecked = (body) => {
+    try {
+      const lock = JSON.parse(String(body));
+      if (!lock || typeof lock !== "object" || Array.isArray(lock)) return body;
+      const { checked: _day, ...rest } = lock;
+      return JSON.stringify(rest);
+    } catch {
+      return body;
+    }
+  };
+  const hashOf = (files, shape = {}) => {
     const hash = crypto.createHash("sha256");
-    for (const file of files) hash.update(path.basename(file)).update(read(file));
+    for (const file of files) {
+      const name = path.basename(file);
+      const body = read(file);
+      hash.update(name).update(shape[name] && body !== "-" ? shape[name](body) : body);
+    }
     return hash.digest("hex").slice(0, 16);
   };
   let requirements = [];
@@ -179,6 +195,7 @@ const inputsFingerprint = (root) => {
       ["wheelhouse.lock.json", "toolchain-versions.json", "toolchain-manifest.json"].map((name) =>
         path.join(root, "config", name),
       ),
+      { "wheelhouse.lock.json": withoutChecked },
     ),
   };
 };

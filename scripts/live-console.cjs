@@ -1085,11 +1085,17 @@ function runLive({
   checkEveryMs = 1000,
   graceMs = 3000,
   openRowQuietMs = OPEN_ROW_QUIET_MS,
+  exitGraceMs = 2000,
 }) {
   return new Promise((resolve) => {
     const win = require("./win-spawn.cjs");
     const activity = require("./electron-module.cjs").load("activity.cjs");
-    const { decodeProgress, mayBeRecord, DownloadBoard } = require("./download-board.cjs");
+    const {
+      decodeProgress,
+      mayBeRecord,
+      RECORD_HEAD,
+      DownloadBoard,
+    } = require("./download-board.cjs");
     const logMode = mode === "log";
     // A step is limited only when its caller asks (a `limit` kind, or `idleMs` / `hardMs`): without a CPU reading (only
     // Linux has one here) a silent but busy step could not be told from a hung one, so no step is stopped by surprise.
@@ -1259,20 +1265,22 @@ function runLive({
     };
     // The download board of the FRIDAYPROG records (scripts/download-board.cjs): the host owns the console, so the host draws
     // ONE in-place row for one file, or the board for several. Nothing else is printed over it: other lines go above it.
+    // A FRIDAYPLAN record opens the board of one phase with every planned row, so the phase stays one board until its last
+    // row settles: a row that finishes at once (KEPT) or a text line in between never splits it.
     let pboard = null;
     const closeBoard = () => {
       if (!pboard) return;
       const old = pboard;
       pboard = null;
       try {
+        // A planned row no record ever came for draws no `waiting` line on the closing frame.
+        old.settleWaiting();
         old.stop();
       } finally {
         live.resume(false);
       }
     };
-    const boardOf = (id) => {
-      if (pboard && pboard.tty && pboard.allSettled() && !pboard.rows.has(id)) closeBoard();
-      if (pboard && !pboard.stopped) return pboard;
+    const newBoard = () => {
       const drawsInPlace = !logMode && !live.piped;
       pboard = new DownloadBoard({
         stream,
@@ -1286,8 +1294,21 @@ function runLive({
       if (pboard.tty) live.yield();
       return pboard;
     };
+    const boardOf = (id) => {
+      if (pboard && pboard.tty && pboard.allSettled() && !pboard.rows.has(id)) closeBoard();
+      if (pboard && !pboard.stopped) return pboard;
+      return newBoard();
+    };
+    // A new phase: the board of the last one is closed (the phases run one after another) and the new one holds its plan.
+    // A log gets no extra `download plan` line: the child has said its plan in its own words.
+    const onPlan = (rows) => {
+      closeBoard();
+      if (!rows.length) return;
+      newBoard().start(rows, { announce: false });
+    };
     const onRecord = (record) => {
       try {
+        if (record.type === "plan") return void onPlan(record.rows);
         const board = boardOf(record.id);
         board.ensure(record.id, record.type === "progress" ? record.event.bytesTotal : 0);
         if (record.type === "progress") board.update(record.id, record.event);
@@ -1371,7 +1392,7 @@ function runLive({
           continue;
         }
         // A damaged record is dropped, never printed as text.
-        if (mayBeRecord(line) && /^FRIDAY(?:PROG|DONE)\t/.test(line)) continue;
+        if (mayBeRecord(line) && RECORD_HEAD.test(line)) continue;
         if (redrawsInPlace(line) && !logMode) {
           // The command draws in place (its own bar): let it, and keep the line out of its way.
           live.raw(`${rawLine}\n`);
@@ -1399,7 +1420,7 @@ function runLive({
           flushTimers[kind] = null;
           if (!partial[kind] || finished) return;
           // The first half of a progress record (the pipe cut it) waits for its other half.
-          if (mayBeRecord(partial[kind]) || /^FRIDAY(?:PROG|DONE)\t/.test(partial[kind])) return;
+          if (mayBeRecord(partial[kind]) || RECORD_HEAD.test(partial[kind])) return;
           live.raw(partial[kind]);
           partial[kind] = "";
           openRow = true;
@@ -1449,7 +1470,7 @@ function runLive({
         if (flushTimers[kind]) clearTimeout(flushTimers[kind]);
         flushTimers[kind] = null;
         // The last, unfinished line of a plain step is a line: said with its newline, never lost.
-        if (!tidy && partial[kind] && /^FRIDAY(?:PROG|DONE)\t/.test(partial[kind])) {
+        if (!tidy && partial[kind] && RECORD_HEAD.test(partial[kind])) {
           const record = decodeProgress(partial[kind]);
           if (record) onRecord(record);
           partial[kind] = "";
@@ -1553,6 +1574,24 @@ function runLive({
     child.on("error", (error) => {
       process.stderr.write(`${PREFIX} ${label}: ${error.message}\n`);
       finish(1, error);
+    });
+    // 'close' waits for every holder of the pipes. A helper the command started with inherited handles (an installer's
+    // updater, a tool's server) can hold them long after the command itself exited: the step would spin on, then trip
+    // its idle limit and turn a success into 124. Once the command has exited, its pipes get a short grace to drain;
+    // then they are let go and the step ends with the command's own exit code.
+    child.on("exit", (code) => {
+      if (finished) return;
+      const late = setTimeout(() => {
+        if (finished) return;
+        try {
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+        } catch {
+          /* already closed */
+        }
+        finish(code);
+      }, exitGraceMs);
+      late.unref?.();
     });
     child.on("close", (code) => finish(code));
   });

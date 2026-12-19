@@ -972,6 +972,18 @@ function measuredBytes(env, root) {
   }
 }
 
+/**
+ * The bytes this run downloaded, the one number every closing line prints: the network counter of this run (measuredBytes,
+ * at the first of `roots` that has this run's record), else the sum of the stages' `counts.bytes`.
+ */
+function downloadedBytes(tallies, env, roots) {
+  let measured = null;
+  for (const at of roots) if (measured === null && at) measured = measuredBytes(env, at);
+  return measured !== null
+    ? measured
+    : Object.values(tallies || {}).reduce((n, t) => n + ((t.counts && t.counts.bytes) || 0), 0);
+}
+
 /** One line, wrapped under itself only when it is wider than `width` (a normal line keeps its own spacing). */
 function fitLine(text, width) {
   return consoleTable.displayWidth(text) <= width
@@ -983,7 +995,8 @@ function fitLine(text, width) {
  * The closing lines before SETUP PASS: what this run downloaded and the plan (both through the one byte formatter, so the same
  * bytes read the same everywhere) and the ONE readiness verdict (scripts/setup-readiness.cjs): `Later: ...` when items install
  * later, then READY TO BUILD, or NOT READY FOR BUILD with a `Fix:` line for every required item that is open, or NOT READY
- * FOR BUILD with the step setup stopped at. Pass `model` (a resultModel) to reuse the one already built. Pure.
+ * FOR BUILD with the step setup stopped at. Pass `model` (a resultModel) to reuse the one already built, and `downloaded` (bytes)
+ * to print a number already measured (resultLines does, so its details block and this line agree). Pure.
  */
 function closingLines({
   tallies = {},
@@ -996,15 +1009,15 @@ function closingLines({
   earlier = {},
   now = Date.now(),
   model = null,
+  downloaded = null,
   width = consoleTable.lineWidth(),
 } = {}) {
   // `bytes` is what crossed the network (the engines' own count when this run has one, else the stages' disk growth); `unpacked` is what a stage grew on disk by installing (node_modules). Two facts,
   // two numbers: the plan is a download plan and is only ever set against the first.
-  const measured = measuredBytes(env, root);
   const bytes =
-    measured !== null
-      ? measured
-      : Object.values(tallies).reduce((n, t) => n + ((t.counts && t.counts.bytes) || 0), 0);
+    Number.isFinite(downloaded) && downloaded >= 0
+      ? downloaded
+      : downloadedBytes(tallies, env, [root]);
   const unpacked = Object.values(tallies).reduce(
     (n, t) => n + ((t.counts && t.counts.unpacked) || 0),
     0,
@@ -1065,9 +1078,19 @@ function resultLines({
   details = false,
 } = {}) {
   try {
-    const run = readRun({ root, since, env, now });
+    // ONE root for every read below: setup calls `--result setup` without --root, and the network counter
+    // (<root>/runtime/run-bytes.json) is only found with a root. Without it the closing fell back to the stages' disk growth
+    // (whole venvs, site-packages) and printed it as the download.
+    const at = root || defaultRoot();
+    const run = readRun({ root: at, since, env, now });
+    // The download engines write the counter under the FRIDAY_ROOT they were given; it is read there when `at` has none.
+    const downloaded = downloadedBytes(run.tallies, env, [
+      at,
+      String((env && env.FRIDAY_ROOT) || "").trim(),
+    ]);
     const width = consoleTable.lineWidth(env);
     // Every Python FRIDAY uses (series, patch, used by, path), read from the ledger's own files; empty when none is known.
+    // Without --root the inventory keeps its own base (the folder of the kernel venv), as before.
     let pythons = [];
     try {
       const runtime = require("./python-runtime.cjs");
@@ -1079,21 +1102,20 @@ function resultLines({
     }
     const model = resultModel({ ...run, now, stoppedAt, failure });
     // The verdict is kept for later commands (Doctor and the build read it for this PC): written once, at the end.
-    require("./setup-readiness.cjs").persist(model.readiness, { root, by: "setup", now });
+    require("./setup-readiness.cjs").persist(model.readiness, { root: at, by: "setup", now });
     // `details` (the setup command): this PC, what it got, the download against the plan, the later items and the next command,
     // between the tables and the closing lines. The closing lines stay last, whatever is added above them.
+    // The details block and the closing line read the SAME downloaded bytes, so "Download vs plan" never disagrees with
+    // "Downloaded this run".
     const readiness = require("./setup-readiness.cjs");
     const detail = details
       ? readiness.detailLines({
-          record: readiness.readPlanRecord({ root }),
+          record: readiness.readPlanRecord({ root: at }),
           reasons: model.reasons,
           assessment: model.readiness,
-          bytes: Object.values(run.tallies).reduce(
-            (n, t) => n + ((t.counts && t.counts.bytes) || 0),
-            0,
-          ),
-          planned: planBytes(env, root || defaultRoot()),
-          earlierBytes: earlierRunBytes({ root, env, since: since || "" }),
+          bytes: downloaded,
+          planned: planBytes(env, at),
+          earlierBytes: earlierRunBytes({ root: at, env, since: since || "" }),
           stoppedAt,
           width,
           env,
@@ -1104,7 +1126,7 @@ function resultLines({
       ...(pythons.length ? ["", ...pythons] : []),
       ...(detail.length ? ["", ...detail] : []),
       "",
-      ...closingLines({ ...run, env, root, stoppedAt, failure, width, model, now }),
+      ...closingLines({ ...run, env, root: at, stoppedAt, failure, width, model, now, downloaded }),
     ];
   } catch {
     return [];

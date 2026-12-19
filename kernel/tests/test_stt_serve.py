@@ -604,3 +604,86 @@ def test_a_stream_error_reply_carries_no_path(monkeypatch):
     monkeypatch.setattr(host, "_open", bad)
     reply = host.handle({"op": "stream-open"})
     assert reply["ok"] is False and "RuntimeError" in reply["error"] and "owner" not in reply["error"]
+
+
+def _block_wheels(monkeypatch, blocked):
+    """find_spec answers None for the blocked wheels, as on the bare packaged Python of the build's self-check."""
+    import importlib.util
+
+    import stt
+
+    real = importlib.util.find_spec
+
+    def fake(name, *args, **kwargs):
+        if name in blocked:
+            return None
+        return real(name, *args, **kwargs)
+
+    monkeypatch.setattr(stt.importlib.util, "find_spec", fake)
+    for name in blocked:
+        monkeypatch.setitem(sys.modules, name, None)
+    return stt
+
+
+def test_self_test_without_numpy_is_a_named_skip_not_invalid_audio(monkeypatch):
+    stt = _block_wheels(monkeypatch, {"numpy", "faster_whisper"})
+    result = stt.run_speech_self_test()
+    assert result["ok"] is True, result
+    assert result["skipped"] is True, result
+    assert result["local"] is True
+    assert result["reason"] == "numpy and faster-whisper are not installed", result
+    assert "sttClass" not in result, result
+    assert result["engine"] == "none"
+
+
+def test_self_test_names_numpy_alone_when_only_numpy_is_missing(monkeypatch):
+    stt = _block_wheels(monkeypatch, {"numpy"})
+    result = stt.run_speech_self_test(transcribe=lambda _samples: "unused")
+    assert result["ok"] is True and result["skipped"] is True, result
+    assert result["reason"] == "numpy is not installed", result
+
+
+def test_self_test_with_numpy_still_fails_a_raised_transcription(monkeypatch):
+    """The numpy gate is a skip for a missing wheel only: a real crash still fails."""
+    import importlib.util
+
+    if importlib.util.find_spec("numpy") is None:
+        import pytest
+
+        pytest.skip("numpy is not installed here")
+    import stt
+
+    def boom(_samples):
+        raise RuntimeError("boom")
+
+    result = stt.run_speech_self_test(transcribe=boom)
+    assert result["ok"] is False and result["skipped"] is False, result
+
+
+def test_bare_python_self_test_answers_a_skip_and_exit_zero(tmp_path):
+    """The packaged self-check's bare Python, reproduced: numpy cannot import, the answer is a named skip, exit 0."""
+    script = KERNEL / "stt.py"
+    boot = tmp_path / "sitecustomize_block.py"
+    boot.write_text(
+        "import runpy, sys\n"
+        "for name in ('numpy', 'faster_whisper'):\n"
+        "    sys.modules[name] = None\n"
+        "import importlib.util as u\n"
+        "_real = u.find_spec\n"
+        "u.find_spec = lambda n, *a, **k: None if n in ('numpy', 'faster_whisper') else _real(n, *a, **k)\n"
+        f"sys.argv = [{str(script)!r}, '--self-test']\n"
+        f"runpy.run_path({str(script)!r}, run_name='__main__')\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [sys.executable, "-I", str(boot)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    payload = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert payload["skipped"] is True, payload
+    assert payload["ok"] is True, payload
+    assert "numpy" in payload["reason"], payload
+    assert proc.returncode == 0, (proc.returncode, proc.stderr[-400:])

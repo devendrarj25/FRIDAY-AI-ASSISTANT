@@ -325,7 +325,9 @@ describe("a long task says at most three status lines a minute, and only in Auto
       lane: "quick",
       draft: true,
     });
-    expect(JSON.stringify(asked[0])).not.toMatch(/flights|web/i);
+    // Every field that reaches the model, without the random request and session ids (a random id can hold "web").
+    const { requestId: _id, sessionId: _session, ...sent } = asked[0] as Record<string, unknown>;
+    expect(JSON.stringify(sent)).not.toMatch(/flights|web/i);
     expect(said).toEqual(["Still on it."]);
   });
 

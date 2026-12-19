@@ -518,7 +518,7 @@ describe("toolkit run", () => {
     expect(text).toContain(sqliteFile);
   });
 
-  it("tries a newer release once: a shadowed or finished update is not downloaded on the next run", async () => {
+  it("tries a newer release once: a shadowed update whose copy is still there is not downloaded on the next run", async () => {
     const all = Object.fromEntries(
       manifest.prefetch.map((row: { id: string }) => [
         row.id,
@@ -527,9 +527,24 @@ describe("toolkit run", () => {
     );
     const stub = fakeToolchain(all, { CMake: "2.0.0" });
     const lines: string[] = [];
+    // The older copy is first on PATH; the release sits in winget's Links folder and cannot be put first.
+    const oldDir = path.join(path.sep, "pf", "cmake-old");
+    const links = path.join(path.sep, "la", "Microsoft", "WinGet", "Links");
+    const copies: Record<string, string> = {
+      [path.join(oldDir, "cmake")]: "1.0.0",
+      [path.join(links, "cmake")]: "2.0.0",
+    };
     const run = () =>
       toolkit.prefetchToolkit("C:/friday", {
         ...win,
+        env: { ...win.env, PATH: oldDir, LOCALAPPDATA: path.join(path.sep, "la") },
+        exists: (file: string) => file in copies,
+        run: (exe: string) => `cmake version ${copies[exe]}`,
+        installedBin: () => null,
+        managedPath: {
+          preferManaged: () => false,
+          withFirstPath: (p: string) => p,
+        },
         toolchain: stub,
         progressLine,
         log: (l: string) => lines.push(l),
@@ -582,19 +597,21 @@ describe("toolkit run", () => {
       return lines.join("\n").replace(/\n\s+/g, " ");
     };
     expect(await note("current")).toMatch(
-      /CMake +1\.0\.0 +2\.0\.0 was tried before \(winget had nothing newer and no official installer was found last time; tried again tomorrow\)/,
+      /CMake +1\.0\.0 +2\.0\.0 was tried before \(winget answered that it had nothing newer last time; tried again tomorrow\)/,
     );
+    // winget's "nothing newer" says nothing about the official installer: the note does not claim there is none.
+    expect(await note("current")).not.toMatch(/no official installer/);
     const failed = await note("failed");
     expect(failed).toMatch(
       /2\.0\.0 was tried before \(its installer did not finish last time; tried again tomorrow\)/,
     );
-    expect(failed).not.toContain("winget had nothing newer");
+    expect(failed).not.toContain("winget answered that it had nothing newer");
     // a copy FRIDAY found outside winget is not "nothing newer": it says the copy was not installed by winget
     const outside = await note("outside-winget");
     expect(outside).toMatch(
       /2\.0\.0 was tried before \(the installed copy was not put there by winget, so winget cannot update it; tried again tomorrow\)/,
     );
-    expect(outside).not.toContain("winget had nothing newer");
+    expect(outside).not.toContain("winget answered that it had nothing newer");
   });
 
   it("does not ask again for a tool that step 2 (the toolchain) checked in this run", async () => {
@@ -1085,7 +1102,9 @@ describe("toolkit log lines say what happens", () => {
 
   it("says nothing to fetch when every tool is here, instead of `0 to fetch (1 MB at most)`", () => {
     const src = read("scripts/prefetch-toolkit.cjs");
-    expect(src).toContain("`${PREFIX} agent toolkit: ${carried.length} tools, nothing to fetch`");
+    expect(src).toContain(
+      "`${PREFIX} agent toolkit: ${carried.length} tools, nothing to fetch${notHereText}`",
+    );
     expect(src).toMatch(
       /fetchable\.length\s+\? `\$\{PREFIX\} agent toolkit: \$\{carried\.length\} tools, \$\{fetchable\.length\} to fetch/,
     );

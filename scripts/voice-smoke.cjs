@@ -190,6 +190,7 @@ function voiceSmoke({
   log = console.log,
   langs = languageRowsOn(),
   exists = fs.existsSync,
+  gpuProof = null,
 }) {
   const problems = [];
   const warnings = [];
@@ -250,7 +251,7 @@ function voiceSmoke({
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-  if (!problems.length) log(summaryLine(proven));
+  if (!problems.length) log(summaryLine(proven, { gpuProof }));
   return {
     ok: problems.length === 0,
     problems,
@@ -259,14 +260,22 @@ function voiceSmoke({
   };
 }
 
+/** The words for when the GPU speech proof passed (`gpuProof.when`): this run, or a proof stored today. */
+const GPU_PROOF_WHEN = { "this run": "this run", today: "today" };
+
 /**
  * What was proven, in plain words, and what this check never runs. The first part lists only rows that ran and passed;
- * the second is fixed, because the microphone, echo cancellation, the wake word and the GPU are not exercised here.
+ * the second names what this check does not exercise: the microphone, echo cancellation and the wake word always, and
+ * the GPU unless the GPU speech proof passed (`gpuProof: { proven: true, when: "this run" | "today" }`, from setup's GPU
+ * speech proof step). Then the GPU is not listed as not run; the line says which proof covered it instead.
  */
-function summaryLine(proven) {
+function summaryLine(proven, { gpuProof = null } = {}) {
   const did = proven.length
     ? proven.join("; ")
     : "nothing beyond the file checks above (the offline voice did not speak)";
+  const when = gpuProof?.proven === true ? GPU_PROOF_WHEN[gpuProof.when] : "";
+  if (when)
+    return `voice runtime: PASS. Proven here: ${did}. GPU: proven by the GPU speech proof (${when}). Not run here: microphone capture, echo cancellation, the wake word`;
   return `voice runtime: PASS. Proven here: ${did}. Not run here: microphone capture, echo cancellation, the wake word, GPU use`;
 }
 
@@ -511,9 +520,19 @@ if (require.main === module) {
       process.exitCode = 1;
     } else {
       const root = require("./friday-root.cjs").workspaceRootOrDev().root;
+      // Doctor runs this check as its own process: the GPU speech proof stored on this PC (a model that really ran on the
+      // card within the last day) says whether GPU use was proven, so the summary never contradicts the proof row.
+      let gpuProof = null;
+      try {
+        const proofs = require("./gpu-speech-proof.cjs");
+        gpuProof = proofs.storedProofOutcome(proofs.readRecord(root));
+      } catch {
+        gpuProof = null;
+      }
       const result = voiceSmoke({
         python,
         fridayRoot: root,
+        gpuProof,
         run: captureLive,
         log: (line) => console.log(`[FRIDAY] ${line}`),
       });

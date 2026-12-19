@@ -3915,6 +3915,28 @@ def probe_payload() -> dict:
     return status_payload()
 
 
+def _wheel_present(module: str) -> bool:
+    try:
+        return importlib.util.find_spec(module) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _self_test_missing_wheels(needs_whisper: bool) -> list[str]:
+    """The wheels the speech self-test cannot run without, when numpy is one of them.
+
+    numpy turns the probe clip into the array; without it nothing past the WAV can run. faster-whisper is named beside
+    it (when the test would load it) so the bare packaged Python always gives the same reason, whichever import is
+    first. With numpy present this is empty and a missing faster-whisper keeps its own skip after the audio check.
+    """
+    if _wheel_present("numpy"):
+        return []
+    missing = ["numpy"]
+    if needs_whisper and not _wheel_present("faster_whisper"):
+        missing.append("faster-whisper")
+    return missing
+
+
 def run_speech_self_test(transcribe=None) -> dict:
     """Same path as live speech: 1.5 s PCM WAV, then the array, never a raw path.
 
@@ -3923,6 +3945,20 @@ def run_speech_self_test(transcribe=None) -> dict:
     """
     import time
 
+    # The bare packaged Python of the build's self-check has pip and nothing else. Without numpy the probe clip
+    # cannot become an array, which read_pcm16_wav reports as None: that is a missing wheel, never invalid audio.
+    missing = _self_test_missing_wheels(transcribe is None)
+    if missing:
+        return {
+            "ok": True,
+            "skipped": True,
+            "local": True,
+            "reason": f"{' and '.join(missing)} {'is' if len(missing) == 1 else 'are'} not installed",
+            "engine": "none",
+            "model": DEFAULT_MODEL,
+            "loadMs": 0,
+            "transcribeMs": 0,
+        }
     folder = tempfile.mkdtemp(prefix="friday-stt-")
     wav = write_probe_wav(str(Path(folder) / "probe.wav"))
     started = time.perf_counter()

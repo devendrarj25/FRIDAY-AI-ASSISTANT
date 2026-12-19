@@ -255,6 +255,187 @@ function forRun(engine, resumedFrom = 0, root = "", env = process.env) {
   }
 }
 
+/** `add` for a setup run only: while the run has an id (FRIDAY_RUN_ID) and a root is known. Never throws. Returns the bytes. */
+function addForRun(engine, bytes, root = "", env = process.env) {
+  try {
+    const runId = String(env?.FRIDAY_RUN_ID || "").trim();
+    const place = String(root || env?.FRIDAY_ROOT || "");
+    if (!runId || !place) return 0;
+    return add(engine, bytes, { root: place, runId });
+  } catch {
+    return 0;
+  }
+}
+
+/** Bytes of every file under `dir` (a bounded walk; a folder that vanishes counts as 0). `since` (ms): only newer files. */
+function bytesUnder(dir, { since = 0, io = fs, budgetMs = 10_000, maxFiles = 500_000 } = {}) {
+  const started = Date.now();
+  let total = 0;
+  let files = 0;
+  const stack = [dir];
+  while (stack.length && Date.now() - started <= budgetMs && files <= maxFiles) {
+    const here = stack.pop();
+    let entries = [];
+    try {
+      entries = io.readdirSync(here, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = path.join(here, entry.name);
+      if (entry.isDirectory()) stack.push(full);
+      else if (entry.isFile()) {
+        try {
+          const stat = io.statSync(full);
+          files += 1;
+          if (!since || stat.mtimeMs >= since) total += stat.size;
+        } catch {
+          /* a file that is being replaced */
+        }
+      }
+    }
+  }
+  return total;
+}
+
+/** The names directly in `dir` (an empty list when it cannot be read). */
+function namesIn(dir, io = fs) {
+  try {
+    return io.readdirSync(dir).map(String);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The network bytes of one pip or uv step, read from the download cache it writes to (pip and uv report no byte count of
+ * their own). A cache hit writes nothing new, so only what this step fetched is counted; the venv the step installs into is
+ * never looked at. Two kinds of cache folder:
+ *
+ *   files:   folders whose NEW files are downloads (pip's http cache: one file per response, written by pip now);
+ *   entries: folders whose NEW top-level entries are downloads (uv's archive cache: one folder per fetched wheel). uv keeps
+ *            a wheel unpacked there, so this is an upper bound of the compressed bytes, never a lower one.
+ *
+ * `cacheWatch(engine, { files, entries })` notes the start; `finish()` adds the growth to the run's counter (addForRun) and
+ * returns it. The folders may be given as a function, read at the start and again at the end, so a cache folder the step
+ * itself creates counts whole. `options.localDists()` names the `name==version` wheels a local folder already held: their
+ * unpacked entries are not counted. Never throws: a cache that cannot be read only means a smaller number.
+ */
+function cacheWatch(engine, folders = {}, options = {}) {
+  const io = options.fs || fs;
+  const now = options.now || Date.now;
+  const resolve = () => {
+    try {
+      const got = typeof folders === "function" ? folders() : folders;
+      return {
+        files: (got?.files || []).filter(Boolean).map(String),
+        entries: (got?.entries || []).filter(Boolean).map(String),
+      };
+    } catch {
+      return { files: [], entries: [] };
+    }
+  };
+  // One second of slack: a file system that rounds a time down still counts a file written as the step began.
+  const since = now() - 1000;
+  const before = new Map(resolve().entries.map((dir) => [dir, new Set(namesIn(dir, io))]));
+  let done = false;
+  const measure = () => {
+    const end = resolve();
+    let bytes = 0;
+    // One time budget for the whole measure (a slow disk or a scanner never holds the step's end for long).
+    const stopAt = Date.now() + (options.budgetMs ?? 20_000);
+    const left = () => Math.max(0, stopAt - Date.now());
+    for (const dir of new Set(end.files)) bytes += bytesUnder(dir, { since, io, budgetMs: left() });
+    // Wheels a local folder already held (the parallel pool fetched them, counted by fetch-file, or an earlier run did) are
+    // unpacked into the cache too, but nothing crossed the network for them now.
+    let local = null;
+    try {
+      local = typeof options.localDists === "function" ? options.localDists() : null;
+    } catch {
+      local = null;
+    }
+    for (const dir of new Set(end.entries)) {
+      const had = before.get(dir) || new Set();
+      for (const name of namesIn(dir, io)) {
+        if (had.has(name)) continue;
+        const entry = path.join(dir, name);
+        if (local && local.size && local.has(archiveEntryDist(entry, io))) continue;
+        if (!left()) break;
+        bytes += bytesUnder(entry, { io, budgetMs: left() });
+      }
+    }
+    return bytes;
+  };
+  return {
+    measure,
+    finish() {
+      if (done) return 0;
+      done = true;
+      try {
+        return addForRun(engine, measure(), options.root || "", options.env || process.env);
+      } catch {
+        return 0;
+      }
+    },
+  };
+}
+
+/** A distribution name as PEP 503 compares it (lowercase, runs of `-`, `_`, `.` as one `-`). */
+const distName = (name) =>
+  String(name || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[-_.]+/g, "-");
+
+/** `name==version` of a wheel file name (`torch-2.9.1+cu126-cp312-cp312-win_amd64.whl`), or "" for anything else. */
+function wheelFileDist(file) {
+  const m = /^([^-]+)-([^-]+)(?:-\d[^-]*)?-[^-]+-[^-]+-[^-]+\.whl$/i.exec(
+    path.basename(String(file || "")),
+  );
+  return m ? `${distName(m[1])}==${m[2]}` : "";
+}
+
+/** `name==version` of an unpacked wheel (its `<name>-<version>.dist-info` folder), or "" when it holds none. */
+function archiveEntryDist(dir, io = fs) {
+  for (const name of namesIn(dir, io)) {
+    const m = /^(.+?)-([^-]+)\.dist-info$/i.exec(name);
+    if (m) return `${distName(m[1])}==${m[2]}`;
+  }
+  return "";
+}
+
+/** The `name==version` set of the wheel files in `dirs` (the local wheel folders a step installs from). */
+function wheelDistsIn(dirs, io = fs) {
+  const out = new Set();
+  for (const dir of dirs || [])
+    for (const name of namesIn(dir, io)) {
+      const dist = wheelFileDist(name);
+      if (dist) out.add(dist);
+    }
+  return out;
+}
+
+/** pip's download cache folders under its cache dir (`http`, `http-v2`, a later `http-vN`): one file per response. */
+function pipHttpCacheDirs(cacheDir, io = fs) {
+  if (!cacheDir) return [];
+  return namesIn(cacheDir, io)
+    .filter((name) => /^http(-v\d+)?$/.test(name))
+    .map((name) => path.join(cacheDir, name));
+}
+
+/**
+ * uv's cache folders of one download: the unpacked wheels (`archive-vN`, one new folder per wheel fetched) and the http
+ * metadata of `wheels-vN` (new files). Pass it to cacheWatch as a function, so folders the step creates count too.
+ */
+function uvCacheDirs(cacheDir, io = fs) {
+  if (!cacheDir) return { files: [], entries: [] };
+  const names = namesIn(cacheDir, io);
+  return {
+    entries: names.filter((name) => /^archive-v\d+$/.test(name)).map((n) => path.join(cacheDir, n)),
+    files: names.filter((name) => /^wheels-v\d+$/.test(name)).map((n) => path.join(cacheDir, n)),
+  };
+}
+
 /** What the run fetched so far: `{ runId, startedAt, total, engines, samples }`. Gathered bytes of this process are included. */
 function read(options = {}) {
   flush(options);
@@ -279,4 +460,23 @@ function reset(options = {}) {
   }
 }
 
-module.exports = { add, sample, counter, forRun, read, flush, reset, fileOf, FILE, MAX_SAMPLES };
+module.exports = {
+  add,
+  addForRun,
+  sample,
+  counter,
+  forRun,
+  cacheWatch,
+  bytesUnder,
+  pipHttpCacheDirs,
+  uvCacheDirs,
+  wheelFileDist,
+  archiveEntryDist,
+  wheelDistsIn,
+  read,
+  flush,
+  reset,
+  fileOf,
+  FILE,
+  MAX_SAMPLES,
+};

@@ -124,6 +124,12 @@ const HARD_LIMITS = Object.freeze({
   "stage-toolchain.cjs": 60 * 60_000,
   "verify-deps.cjs": 10 * 60_000,
   "env-registry.cjs": 20 * 60_000,
+  // The runner update (step 10) downloads, installs and health-checks each runner (Ollama and llama.cpp), and rolls back
+  // or reinstalls on failure. Its own calls carry their limits: per runner the update deadline (15 min), the installer
+  // (10 min), the restore (10 min) and the repair deadline (15 min), so up to about 50 min each. This is the last-resort
+  // backstop above the sum for both runners, so an inner limit, which rolls back, always fires first and a slow line is
+  // never cut in the middle of a restore.
+  "runners-status.cjs": 120 * 60_000,
 });
 
 function node(script, args = [], label = "", { reason = true, hardMs = 0 } = {}) {
@@ -446,11 +452,13 @@ function runners(deps = {}) {
   const env = deps.env || process.env;
   const once = deps.once === undefined ? onceMode(env, []) : !!deps.once;
   const run = deps.run || ((args) => node("runners-status.cjs", args, RUNNERS_LABEL)());
-  if (once) return run(detailRows(env) ? [] : ["--line"]);
+  // A report changes nothing on this PC (`changedPc: false`): only an update makes Doctor check the PC again at the end.
+  const report = (args) => ({ ...(run(args) || { status: 1 }), changedPc: false });
+  if (once) return report(detailRows(env) ? [] : ["--line"]);
   const allowed = (deps.allowed || runnerUpdateAllowed)(deps.root || env.FRIDAY_ROOT || ROOT);
   if (!allowed.ok) {
     (deps.log || console.log)(`${PREFIX} runner update waits: ${allowed.why}`);
-    return run(["--line"]);
+    return report(["--line"]);
   }
   return run(["--update"]);
 }
@@ -540,7 +548,9 @@ const STEPS = [
     // Staged minutes ago by setup (stamp exe-packs) or an earlier Doctor on this PC: one line, not the block again.
     stamp: "exe-packs",
     tallies: ["exe-packs"],
-    tallyNoun: "pack",
+    // The tally counts the packs AND the Python wheels fetched (stage-toolchain.cjs stampCounts), with their bytes: "3 files
+    // fetched, 0.9 MB", never "3 packs" when all the packs were kept and three wheels arrived.
+    tallyNoun: "file",
     tier: "notice",
     phases: ["exe-packs"],
     next: "node scripts/stage-toolchain.cjs",
@@ -571,6 +581,12 @@ const STEPS = [
     run: () => runners(),
     tier: "notice",
     phases: ["runners"],
+    // The update can swap a runner: the final check probes the PC again after it (never the rows from before it).
+    changesPc: true,
+    // An update that was rolled back leaves the build in use, and it starts: an optional notice, never an open item that
+    // drops the stamps of the other steps or sends the owner to Install Manager. A runner that no longer starts is the
+    // required notice of runners-status itself (llamacpp-runtime, runtime:ollama).
+    noticeOptional: true,
     next: "node scripts/runners-status.cjs --update",
   },
 ];
@@ -999,6 +1015,8 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
 
   // The environment rows, probed on first use and again after a repair changed something.
   let cache = null;
+  // True once a step body that changes the PC ran: the final check then probes the PC again.
+  let pcChanged = false;
   const probeFresh = async () => {
     if (deps.probe) {
       try {
@@ -1153,8 +1171,10 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
       const own = seen.ok ? sliceOf(step, seen.rows) : [];
       slice = own.filter(isBrokenRow);
       // The environment step prints one line when all is fine, as step 11 of setup does: a step that says nothing looks stopped.
+      // The count is the rows that pass and are asked of this PC (`environmentCounts`, the rule of setup's step 11): a row
+      // that is informational, off on this run or left out by the plan is not counted as ready.
       if (step.needsProbe && seen.ok && !slice.length)
-        out(`environment check: ${own.length} ready, nothing to repair`);
+        out(`environment check: ${probes.environmentCounts(own).ready} ready, nothing to repair`);
     }
     if (bodySkipped && !slice.length) {
       skip("Windows only; nothing was run on this system");
@@ -1248,6 +1268,11 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
     if (runBody) {
       try {
         const result = await step.run();
+        // A body that can change the PC (a runner update) makes every later look probe the PC again.
+        if (step.changesPc && !(result && result.changedPc === false)) {
+          cache = null;
+          pcChanged = true;
+        }
         status = result && typeof result.status === "number" ? result.status : 1;
         if (result && result.error) error = String(result.error.message || result.error);
         await tick();
@@ -1373,6 +1398,7 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
             label: step.name,
             reason: `exit ${row.status}${row.error ? `: ${row.error}` : ""}`.slice(0, 280),
             repair: next,
+            ...(step.noticeOptional ? { optional: true } : {}),
           },
           { print: false, ...(root ? { root } : {}) },
         );
@@ -1551,8 +1577,12 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
     );
   }
   // The step rows the engine did not account for: a failed step, or a check after a repair that failed.
+  const optionalStep = (name) =>
+    steps.some((step) => step.name === name && step.noticeOptional === true);
   for (const row of rows) {
     if ((row.ok && !row.notice) || row.skipped || (row.engine && !row.verifierFailed)) continue;
+    // An optional notice (a runner update that was rolled back) is told in its row, never counted as an open item.
+    if (row.notice && optionalStep(row.name)) continue;
     addItem(
       [noticeIdOf(row.name)],
       row.name,
@@ -1568,8 +1598,9 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
   // The verdict is judged on a FINAL check of the PC, not on the step rows: a required row still open (or a final check that
   // crashed) blocks the build whatever the steps said.
   let finalProbe = null;
-  // The rows of this run's last probe stand when nothing was repaired after it; after a repair the PC is checked again.
-  if (!stop && (cache || ledger)) {
+  // The rows of this run's last probe stand when nothing was repaired after it; after a repair (or a runner update) the PC
+  // is checked again.
+  if (!stop && (cache || ledger || pcChanged)) {
     try {
       finalProbe = await rowsNow();
     } catch {

@@ -467,7 +467,17 @@ def test_supertonic_text_gets_devanagari_for_roman_hindi_and_has_a_kill_switch(m
     assert tts_chain.supertonic_text("aaj meeting hai", "") == "aaj meeting hai"
 
 
-def test_supertonic_text_without_the_lekhani_data_is_the_text_as_written():
+def test_supertonic_text_without_the_lekhani_data_still_spells_the_checked_words():
+    spoken = tts_chain.supertonic_text("aaj 3 baje meeting hai", "")
+    assert spoken == "आज तीन बजे meeting है"
+    assert "aaj" not in spoken and "hai" not in spoken and "meeting" in spoken
+    # a Roman word the hand-checked table does not know stays as written: nothing is guessed
+    assert tts_chain.supertonic_text("kharidna", "") == "kharidna"
+    assert tts_chain.supertonic_text("Open the calendar", "en") == "Open the calendar"
+
+
+def test_supertonic_text_kill_switch_holds_without_the_lekhani_data(monkeypatch):
+    monkeypatch.setenv("FRIDAY_TTS_FRONTEND", "0")
     assert tts_chain.supertonic_text("aaj 3 baje meeting hai", "") == "aaj 3 baje meeting hai"
 
 

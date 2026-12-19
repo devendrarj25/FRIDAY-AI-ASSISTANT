@@ -59,7 +59,8 @@
       "approxBytes": 40000000,
       "probe": {
         "cmd": ["uv", "uv.exe"],
-        "args": ["--version"]
+        "args": ["--version"],
+        "dirs": ["%USERPROFILE%\\.local\\bin", "%USERPROFILE%\\.cargo\\bin"]
       }
     },
     {

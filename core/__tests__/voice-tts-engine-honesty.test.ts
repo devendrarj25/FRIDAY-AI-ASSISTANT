@@ -167,6 +167,75 @@ describe("the WAV cache key and what is stored under it", () => {
     );
     expect(own).toMatchObject({ engine: "friday-voice", own: true });
   });
+
+  it("plays but never keeps a Latin line read without the Roman-Hindi front-end data", async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const deps = make(
+      { engine: "friday-voice", recipeVersion: 4, own: true, frontend: "missing-data" },
+      sent,
+    );
+    const first = await neuralVoice.speakLocal({ text: "mujhe kal meeting hai" }, deps);
+    expect(first).toMatchObject({ ok: true, engine: "friday-voice", own: true, path: "" });
+    expect(typeof first.audioBase64).toBe("string");
+    expect(wavs()).toEqual([]);
+    await neuralVoice.speakLocal({ text: "mujhe kal meeting hai" }, deps);
+    expect(sent).toHaveLength(2);
+  });
+
+  it("keeps a line without Latin letters, and a line read with the front-end off, while the data is missing", async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    await neuralVoice.speakLocal(
+      { text: "नमस्ते" },
+      make({ engine: "friday-voice", recipeVersion: 4, frontend: "missing-data" }, sent),
+    );
+    expect(wavs()).toHaveLength(1);
+    await neuralVoice.speakLocal(
+      { text: "aaj meeting hai" },
+      make({ engine: "friday-voice", recipeVersion: 4, frontend: "off" }, sent),
+    );
+    expect(wavs()).toHaveLength(2);
+  });
+
+  it("does not replay a clip once the front-end state or the pronunciation map changed", async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const ready = {
+      engine: "friday-voice",
+      recipeVersion: 4,
+      frontend: "ready",
+      textVersion: "aaa111",
+    };
+    await neuralVoice.speakLocal({ text: "kal milte hain" }, make(ready, sent));
+    await neuralVoice.speakLocal({ text: "kal milte hain" }, make(ready, sent));
+    expect(sent).toHaveLength(1); // the same state answers from the cache
+    // the owner switched the front-end off: the same words are made again under the new key
+    await neuralVoice.speakLocal(
+      { text: "another line" },
+      make({ ...ready, frontend: "off" }, sent),
+    );
+    await neuralVoice.speakLocal(
+      { text: "kal milte hain" },
+      make({ ...ready, frontend: "off" }, sent),
+    );
+    expect(sent).toHaveLength(3);
+    // an updated pronunciation map is a new key too
+    await neuralVoice.speakLocal(
+      { text: "one more line" },
+      make({ ...ready, textVersion: "bbb222" }, sent),
+    );
+    await neuralVoice.speakLocal(
+      { text: "kal milte hain" },
+      make({ ...ready, textVersion: "bbb222" }, sent),
+    );
+    expect(sent).toHaveLength(5);
+  });
+
+  it("ignores a front-end state that is not a clean token", async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const deps = make({ engine: "friday-voice", recipeVersion: 4, frontend: "<script>" }, sent);
+    await neuralVoice.speakLocal({ text: "odd state line" }, deps);
+    // an unreadable state is never taken for "ready": the Latin line is played, not kept
+    expect(wavs()).toEqual([]);
+  });
 });
 
 describe("the warm-up is retried until it works, at most three times a run", () => {

@@ -121,7 +121,19 @@ describe("an installed GPU ONNX Runtime is kept", () => {
     const restore = fn(setup, "function restoreGpuOnnxRuntime()");
     expect(restore).toContain("if (!onnxBefore || !onnxBefore.gpu.length) return;");
     expect(restore).toContain('"uninstall"');
-    expect(restore).toContain('"--force-reinstall", "--no-deps"');
+    // The GPU build comes back the way installGpuOnnxRuntime installs it: the tier's pinned wheel, hash-checked, health-probed.
+    expect(restore).toContain("putBackGpuOnnxRuntime(gpu)");
+    const back = fn(setup, "function putBackGpuOnnxRuntime(");
+    expect(back).toContain('["install", "--force-reinstall", "--no-deps", "--require-hashes"]');
+    expect(back).toContain("pinnedGpuOrtLines");
+    expect(back).toContain('"--no-index", "--find-links", wheels');
+    expect(back).toContain("GPU_HEALTH_PROBE");
+    // The unpinned fallback keeps --force-reinstall and --no-deps, and the CUDA 12 build never comes from PyPI.
+    expect(back).toContain('["--force-reinstall", "--no-deps", spec]');
+    expect(back).toContain('"onnxruntime-gpu-cu12"');
+    // The line tells a wheel this run added from one an earlier run left.
+    expect(restore).toContain("left by an earlier run");
+    expect(restore).toContain("onnxPlainSince");
     // It runs after the capability list (runtimes phase), and before the chroma model is fetched (local-models phase).
     const call = setup.indexOf("\nrestoreGpuOnnxRuntime();");
     expect(call).toBeGreaterThan(setup.indexOf("capInstall"));

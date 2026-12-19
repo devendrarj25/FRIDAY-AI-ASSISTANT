@@ -1328,6 +1328,33 @@ function voiceModelsOnDisk(root, exists, { sizeOf } = {}) {
   return found;
 }
 
+/**
+ * What one model `voiceModelsOnDisk` found really takes on disk, in the one measure the download board prints for its KEPT
+ * row: a helper is its file; a folder is the sum of its pin's own files (never the `.friday-*` markers beside them). 0 when
+ * it cannot be measured (no `sizeOf`, no pin, or a pinned file that cannot be read): the manifest size stays then.
+ */
+function onDiskBytes(found, sizeOf) {
+  if (typeof sizeOf !== "function" || !found?.path) return 0;
+  // A single-file helper is found as its file; every other model as its folder.
+  if (PINNED.some((row) => row.id === found.catalogId)) {
+    const size = Number(sizeOf(found.path));
+    return Number.isSafeInteger(size) && size > 0 ? size : 0;
+  }
+  const repo =
+    found.kind === "tts"
+      ? TTS_REPO
+      : modelRegistry().find((row) => row.catalogId === found.catalogId)?.repo;
+  const pin = repo ? pins.pinForRepo(repo) : null;
+  if (!pin || typeof pin.files !== "object" || !pin.files) return 0;
+  let total = 0;
+  for (const name of Object.keys(pin.files)) {
+    const size = Number(sizeOf(path.join(found.path, ...name.split("/"))));
+    if (!Number.isSafeInteger(size) || size < 0) return 0;
+    total += size;
+  }
+  return total;
+}
+
 /** Where the Models page should download a speech size so the worker finds it. */
 function downloadTarget(catalogId, root) {
   if (!root) return null;
@@ -3113,7 +3140,18 @@ function voiceInstallPlan(root, probe, deps = {}) {
   const exists = deps.exists || (() => false);
   // `deps.llmResidentVramGb` (the old chat-share input) is accepted and ignored: the card's total decides.
   const budget = budgetForProbe(probe);
-  const onDisk = new Set(voiceModelsOnDisk(root, exists).map((row) => row.catalogId));
+  const found = voiceModelsOnDisk(root, exists);
+  const onDisk = new Set(found.map((row) => row.catalogId));
+  // A model already here is named with the bytes it really holds (`deps.sizeOf`: the resolved helper file, the pinned files
+  // of a folder), the size its KEPT board row prints; without `sizeOf`, or when it cannot be measured, the manifest's.
+  const measured = (item) => {
+    if (item.state !== "on-disk") return;
+    const bytes = onDiskBytes(
+      found.find((row) => row.catalogId === item.id),
+      deps.sizeOf,
+    );
+    if (bytes > 0) item.bytes = bytes;
+  };
   const essential = new Set([
     "silero-vad",
     "smart-turn",
@@ -3148,6 +3186,7 @@ function voiceInstallPlan(root, probe, deps = {}) {
       }
     }
     if (item.state === "download") planned += item.bytes;
+    measured(item);
     items.push(item);
   }
   // The essentials get the same 1.3 times rule as the downloads. A disk that cannot carry them, or a volume that cannot be
@@ -3244,6 +3283,7 @@ function voiceInstallPlan(root, probe, deps = {}) {
       optional: true,
       fallback: STREAM_EAR_FALLBACK,
     };
+    measured(item);
     if (item.state === "download") {
       const room = pins.diskPreflight(
         root,
@@ -3295,6 +3335,7 @@ function voiceInstallPlan(root, probe, deps = {}) {
         item.reason = room.error;
       }
     }
+    measured(item);
     optionalItems.push(item);
   }
   // A size the plan carries as a voice-extras row (the turbo bench candidate) is a normal row, never a blocked one.
@@ -3588,6 +3629,7 @@ module.exports = {
   STT_CATALOG,
   sttPlan,
   voiceModelsOnDisk,
+  onDiskBytes,
   pinFitsSizes,
   fileSize,
   downloadTarget,

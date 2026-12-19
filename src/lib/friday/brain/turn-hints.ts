@@ -7,7 +7,7 @@
  *
  * The hints are metadata about the words, never part of them, and they carry no authority: nothing here can
  * approve, confirm, unlock or widen anything, and the only effect of a hint is to say less or ask once. Only the
- * five fields below are ever read; any other property on the object the caller hands in is ignored, so a richer
+ * six fields below are ever read; any other property on the object the caller hands in is ignored, so a richer
  * turn record can be passed as it is and the rest never travels. Nothing here reads a store, a clock or the window.
  */
 
@@ -27,18 +27,24 @@ const HEARD_ECHO_CHARS = 80;
 
 export type TurnHintLang = "hi" | "en" | "hi-en" | "";
 
-/** The five fields the Brain accepts. Every one is optional input metadata. */
+/** The six fields the Brain accepts. Every one is optional input metadata. */
 export type TurnHints = {
   lang: TurnHintLang;
   mix: number;
   confidence: number | null;
   eager: boolean;
   clipped: boolean;
+  /**
+   * True when a Hindi or Hinglish line was heard in Roman letters ("aaj mausam kaisa hai"). The script mix of
+   * such a line is 0, so without this flag it would read as plain English. Optional for callers; `cleanTurnHints`
+   * always sets it.
+   */
+  romanised?: boolean;
 };
 
 const LANGS: readonly TurnHintLang[] = ["hi", "en", "hi-en", ""];
 
-/** Copy the five known fields out of whatever came in, with safe types. Anything else is dropped. */
+/** Copy the six known fields out of whatever came in, with safe types. Anything else is dropped. */
 export function cleanTurnHints(raw: unknown): TurnHints | null {
   if (!raw || typeof raw !== "object") return null;
   const source = raw as Record<string, unknown>;
@@ -61,6 +67,7 @@ export function cleanTurnHints(raw: unknown): TurnHints | null {
     confidence,
     eager: source["eager"] === true,
     clipped: source["clipped"] === true,
+    romanised: source["romanised"] === true,
   };
 }
 
@@ -71,6 +78,11 @@ export function cleanTurnHints(raw: unknown): TurnHints | null {
 export function replyLanguageLine(hints: TurnHints | null, pinned: boolean): string {
   if (!hints || pinned) return "";
   if (hints.lang === "hi-en") {
+    // A Roman Hinglish line has no Devanagari, so its script mix is 0. It is still Hindi the owner said: answer
+    // in the same Roman Hinglish, not in English. Any Devanagari in the line keeps the script-mix lines below.
+    if (hints.romanised === true && hints.mix === 0) {
+      return "Reply language for this turn: the owner spoke Hindi or Hinglish written in Roman letters, so answer in the same natural Roman Hinglish (Hindi words in Latin letters, not English and not Devanagari). Keep technical terms, paths, commands and code in English.";
+    }
     return hints.mix >= MIX_REPLY_SHARE
       ? "Reply language for this turn: the owner mixed Hindi and English, so answer in the same natural Hindi and English mix. Write Hindi words in Devanagari and English words in Latin, and never transliterate either. Keep technical terms, paths, commands and code in English."
       : "Reply language for this turn: the owner spoke mostly one language with a few words of the other. Answer in that main language and keep the few borrowed words as they were said.";

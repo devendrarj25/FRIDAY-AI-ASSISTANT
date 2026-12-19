@@ -51,6 +51,13 @@ const INDEX_URL = "https://pypi.org/simple";
 const DEFAULT_TAGS = ["cp312", "cp313", "cp314"];
 const HOSTS_FILE = path.join(ROOT, "config", "download-hosts.json");
 const DAY_MS = 24 * 60 * 60 * 1000;
+// When this checkout last read PyPI for the lock (a full ISO time), kept beside the other machine-local caches (.cache is
+// gitignored): the committed lock records only the day, and the day alone cannot say whether an hour or a day has passed.
+const CHECKED_FILE = path.join(ROOT, ".cache", "wheelhouse-checked.json");
+// pip and the PyPI reads of one refresh are bounded, so a stalled proxy or index never holds setup, Doctor or the build.
+const PIP_TIMEOUT_MS = 180_000;
+const REFRESH_DEADLINE_MS = 5 * 60_000;
+const PYPI_CONCURRENCY = 5;
 
 /** True on a hosted CI run, which keeps its own caches and never refreshes the lock. */
 function hostedCi(env = process.env) {
@@ -504,7 +511,8 @@ function readRequirements(lock, root = ROOT) {
  * wheels (scripts/stage-toolchain.cjs) and not one bar per wheel:
  *   { kind: "plan", count, bytes }                                   once, before the first wheel
  *   { kind: "wheel", index, count, name, bytes, cached }             after each wheel is in hand
- *   { kind: "done", count, bytes, downloaded, downloadedBytes, seconds }   after every digest was checked again
+ *   { kind: "done", count, bytes, downloaded, downloadedBytes, seconds, fetchSeconds }   after every digest was checked again
+ * (`seconds` is the whole step; `fetchSeconds` only the time spent in the fetches, the time of `downloadedBytes`)
  * and `fetchImpl` gets `pack.kind === "wheel"` so a downloader can tell a wheel from a pack.
  */
 async function stageWheelhouse({
@@ -533,6 +541,8 @@ async function stageWheelhouse({
   const began = Date.now();
   let downloaded = 0;
   let downloadedBytes = 0;
+  // The time spent in the fetches alone, so the speed of the closing row is of the bytes fetched, not of cache reads.
+  let fetchMs = 0;
   progress?.({ kind: "plan", count: plan.wheels.length, bytes: plan.sum });
   for (const [index, wheel] of plan.wheels.entries()) {
     const cacheFile = path.join(cacheDir, `${wheel.sha256}.whl`);
@@ -566,6 +576,7 @@ async function stageWheelhouse({
       let wrong = false;
       body = null;
       for (const url of urls) {
+        const fetchBegan = Date.now();
         try {
           const res = await fetchImpl(url, { pack, log });
           const got = Buffer.isBuffer(res) ? res : Buffer.from(res?.body || []);
@@ -577,6 +588,8 @@ async function stageWheelhouse({
           failures.push(`${new URL(url).hostname}: failed SHA-256 or size check`);
         } catch (err) {
           failures.push(`${new URL(url).hostname}: ${String((err && err.message) || err)}`);
+        } finally {
+          fetchMs += Date.now() - fetchBegan;
         }
         log(`[FRIDAY] ${wheel.filename}: ${failures[failures.length - 1]}; trying the next source`);
       }
@@ -641,6 +654,7 @@ async function stageWheelhouse({
     downloaded,
     downloadedBytes,
     seconds: (Date.now() - began) / 1000,
+    fetchSeconds: fetchMs / 1000,
   });
   return { file: target, wheels: plan.wheels.length, bytes: plan.sum, tags: plan.tags };
 }
@@ -678,10 +692,88 @@ function resolvePython({
 }
 
 /**
- * Rewrites the committed lock from PyPI when its `checked` day is older than one day, so a local build ships today's
- * answer (`node scripts/wheelhouse.cjs lock`). Never on a hosted CI run, with FRIDAY_OFFLINE=1, with
+ * What makes the lock a different lock: the Python series, the platform, the index, the requirements file and each wheel's
+ * file name, digest, size and series. Never `checked` (the day PyPI was read) or the upload time PyPI lists (information
+ * only, and it moves with the file anyway). Two locks with the same identity stage the same bytes. Pure.
+ */
+function lockIdentity(lock) {
+  const wheels = (Array.isArray(lock?.wheels) ? lock.wheels : [])
+    .map((w) => [
+      String(w?.filename || ""),
+      String(w?.sha256 || ""),
+      Number(w?.bytes) || 0,
+      [...(Array.isArray(w?.tags) ? w.tags : [])].map(String).sort(),
+    ])
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  const tags = [...(Array.isArray(lock?.pythonTags) ? lock.pythonTags : [])].map(String).sort();
+  const text = JSON.stringify([
+    tags,
+    String(lock?.platform || ""),
+    String(lock?.index || ""),
+    String(lock?.requirements || ""),
+    wheels,
+  ]);
+  return sha256(Buffer.from(text));
+}
+
+/** The default record of the last PyPI read for a lock file: .cache/wheelhouse-checked.json for the committed lock, a file beside any other. */
+function checkedFileFor(file = LOCK_FILE) {
+  return path.resolve(file) === LOCK_FILE
+    ? CHECKED_FILE
+    : path.join(path.dirname(file), `${path.basename(file)}.checked.json`);
+}
+
+/** The record of the last PyPI read ({ at, checked, lock }), or null when there is none or it cannot be read. Never throws. */
+function readChecked(file = CHECKED_FILE) {
+  try {
+    const value = JSON.parse(fs.readFileSync(file, "utf8"));
+    return value && typeof value === "object" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Records that PyPI was read for `lock` at `now` (a full ISO time, with the lock's `checked` day and identity), so the next
+ * setup, Doctor or build an hour later does not read it again because the day changed at midnight UTC. Never throws.
+ */
+function recordChecked(lock, { file = CHECKED_FILE, now = new Date() } = {}) {
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(
+      file,
+      `${JSON.stringify({ at: now.toISOString(), checked: String(lock?.checked || ""), lock: lockIdentity(lock) }, null, 2)}\n`,
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * When PyPI was last read for this lock, in ms: the recorded time when the record names this lock (same `checked` day and
+ * same identity), else the END of the lock's `checked` day (a day-only stamp could be from any hour of it, so its last
+ * moment is the fair reading; its midnight would call a lock read an hour ago a day old). NaN when nothing is known.
+ */
+function lastChecked(lock, record) {
+  const at = Date.parse(String(record?.at || ""));
+  if (
+    Number.isFinite(at) &&
+    String(record?.checked || "") === String(lock?.checked || "") &&
+    (!record?.lock || record.lock === lockIdentity(lock))
+  )
+    return { at, start: at };
+  const end = Date.parse(`${lock?.checked}T23:59:59.999Z`);
+  return { at: end, start: Date.parse(`${lock?.checked}T00:00:00Z`) };
+}
+
+/**
+ * Rewrites the committed lock from PyPI when PyPI was last read for it more than one day ago, so a local build ships today's
+ * answer (`node scripts/wheelhouse.cjs lock`). "Last read" is the full time this checkout recorded (recordChecked), or the end
+ * of the lock's `checked` day when none is recorded. Never on a hosted CI run, with FRIDAY_OFFLINE=1, with
  * FRIDAY_WHEELHOUSE=0, or with FRIDAY_WHEELHOUSE_REFRESH=0: the committed lock stands. A failure (no network, pip older than
- * 26, no Python) keeps the committed lock and returns the reason; no interpreter found (resolvePython) skips the read.
+ * 26, no Python, pip or PyPI past their time limits) keeps the committed lock and returns the reason; no interpreter found
+ * (resolvePython) skips the read. An answer that names the same wheels leaves the file as it is ("PyPI unchanged").
  * Returns { refreshed, reason, checked }. `resolve` defaults to resolvePython with the default writer only.
  */
 async function refreshLockIfStale({
@@ -690,6 +782,8 @@ async function refreshLockIfStale({
   now = new Date(),
   write = writeLockFromPypi,
   resolve = write === writeLockFromPypi ? resolvePython : null,
+  checkedFile = checkedFileFor(file),
+  deadlineMs = REFRESH_DEADLINE_MS,
 } = {}) {
   const lock = readLock(file);
   const skipped = (reason) => ({ refreshed: false, reason, checked: lock.checked });
@@ -697,16 +791,41 @@ async function refreshLockIfStale({
   if (String(env.FRIDAY_OFFLINE || "") === "1") return skipped("offline");
   if (String(env.FRIDAY_WHEELHOUSE || "") === "0") return skipped("wheelhouse off");
   if (String(env.FRIDAY_WHEELHOUSE_REFRESH || "") === "0") return skipped("refresh off");
-  const last = Date.parse(`${lock.checked}T00:00:00Z`);
-  if (Number.isFinite(last) && now.getTime() - last < DAY_MS && now.getTime() >= last)
+  const last = lastChecked(lock, readChecked(checkedFile));
+  const at = now.getTime();
+  if (Number.isFinite(last.at) && at - last.at < DAY_MS && at >= last.start)
     return skipped("checked within a day");
   const python = resolve ? resolve({ env }) : "";
   if (resolve && !python) return skipped("no Python found to read PyPI with");
+  // One deadline for the whole read: the writer stops before it writes when the time is up, and the wait ends here too.
+  const deadline = Date.now() + deadlineMs;
+  let timer = null;
   try {
-    const fresh = await write({ file, now, ...(python ? { python } : {}) });
+    // The timer starts BEFORE the writer is called: its pip reads run synchronously inside that call.
+    const outOfTime = new Promise((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`no answer in ${Math.round(deadlineMs / 1000)}s`)),
+        deadlineMs,
+      );
+      timer.unref?.();
+    });
+    const fresh = await Promise.race([
+      write({ file, now, deadline, ...(python ? { python } : {}) }),
+      outOfTime,
+    ]);
+    let written = fresh;
+    try {
+      written = readLock(file);
+    } catch {
+      written = fresh;
+    }
+    recordChecked(written, { file: checkedFile, now });
+    if (fresh && fresh.unchanged === true) return skipped("PyPI unchanged");
     return { refreshed: true, reason: "", checked: fresh.checked };
   } catch (err) {
     return skipped(`could not read PyPI (${String((err && err.message) || err).split("\n")[0]})`);
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -804,6 +923,7 @@ function resolveReport({
   tag,
   requirementsFile,
   spawn = require("child_process").spawnSync,
+  timeoutMs = PIP_TIMEOUT_MS,
 }) {
   const version = `${tag.slice(2, 3)}.${tag.slice(3)}`;
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "friday-wheel-lock-"));
@@ -818,6 +938,11 @@ function resolveReport({
       "install",
       "--isolated",
       "--disable-pip-version-check",
+      // pip's own limits per connection, inside the overall time limit of the spawn below.
+      "--timeout",
+      "30",
+      "--retries",
+      "2",
       "--dry-run",
       "--ignore-installed",
       "--quiet",
@@ -837,11 +962,18 @@ function resolveReport({
       "-r",
       requirementsFile,
     ];
-    const run = spawn(python, args, { encoding: "utf8", stdio: ["ignore", "inherit", "inherit"] });
+    const run = spawn(python, args, {
+      encoding: "utf8",
+      stdio: ["ignore", "inherit", "inherit"],
+      timeout: timeoutMs,
+      killSignal: "SIGKILL",
+    });
     if (run.error || run.status !== 0) {
-      throw new Error(
-        `pip could not resolve the ${tag} wheels (${run.error?.message || `exit ${run.status}`})`,
-      );
+      const why =
+        run.error?.code === "ETIMEDOUT"
+          ? `no answer in ${Math.round(timeoutMs / 1000)}s`
+          : run.error?.message || `exit ${run.status}`;
+      throw new Error(`pip could not resolve the ${tag} wheels (${why})`);
     }
     return JSON.parse(fs.readFileSync(report, "utf8"));
   } finally {
@@ -849,43 +981,89 @@ function resolveReport({
   }
 }
 
+/** Runs `work` over `items` with at most `limit` at a time, keeping the order of the answers. */
+async function mapLimited(items, limit, work) {
+  const out = new Array(items.length);
+  let next = 0;
+  const lanes = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      out[index] = await work(items[index], index);
+    }
+  });
+  await Promise.all(lanes);
+  return out;
+}
+
+/**
+ * Reads PyPI for the lock (one pip --report per series, then the release JSONs, a few at a time) and writes it. When the
+ * answer names the same wheels as the lock on disk (lockIdentity), the file is left byte for byte as it is and the lock on
+ * disk is returned with `unchanged: true`: a day that brought no new upload changes no file and no fingerprint. `deadline`
+ * (ms since the epoch) stops the read before it writes anything once the time is up.
+ */
 async function writeLockFromPypi({
   python = resolvePython() || "python",
   tags = DEFAULT_TAGS,
   requirements = "kernel/requirements.txt",
   file = LOCK_FILE,
   now = new Date(),
+  deadline = Infinity,
+  spawn = require("child_process").spawnSync,
+  concurrency = PYPI_CONCURRENCY,
   fetchJson = async (url) => {
     const res = await fetch(url, { signal: AbortSignal.timeout(60_000) });
     if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
     return res.json();
   },
 } = {}) {
+  const inTime = () => {
+    if (Date.now() > deadline) throw new Error("the time for reading PyPI ran out");
+  };
   const reports = {};
   for (const tag of tags) {
+    inTime();
     reports[tag] = resolveReport({
       python,
       tag,
       requirementsFile: path.join(ROOT, requirements),
+      spawn,
     });
   }
-  const pypi = {};
+  const releases = new Map();
   for (const report of Object.values(reports)) {
     for (const item of report.install || []) {
       const key = `${normalizeName(item.metadata.name)}==${item.metadata.version}`;
-      if (!pypi[key]) {
-        pypi[key] = await fetchJson(
-          `https://pypi.org/pypi/${encodeURIComponent(item.metadata.name)}/${encodeURIComponent(item.metadata.version)}/json`,
-        );
-      }
+      if (!releases.has(key)) releases.set(key, item.metadata);
     }
   }
+  const keys = [...releases.keys()];
+  const answers = await mapLimited(keys, concurrency, async (key) => {
+    inTime();
+    const meta = releases.get(key);
+    return fetchJson(
+      `https://pypi.org/pypi/${encodeURIComponent(meta.name)}/${encodeURIComponent(meta.version)}/json`,
+    );
+  });
+  const pypi = {};
+  keys.forEach((key, index) => {
+    pypi[key] = answers[index];
+  });
   const lock = buildLock({
     reports,
     pypi,
     checked: now.toISOString().slice(0, 10),
     requirements,
   });
+  inTime();
+  let existing = null;
+  try {
+    existing = readLock(file);
+  } catch {
+    existing = null;
+  }
+  if (existing && lockIdentity(existing) === lockIdentity(lock))
+    return { ...existing, unchanged: true };
   fs.writeFileSync(file, formatLock(lock));
   return lock;
 }
@@ -912,6 +1090,12 @@ module.exports = {
   readRequirements,
   stageWheelhouse,
   refreshLockIfStale,
+  lockIdentity,
+  checkedFileFor,
+  readChecked,
+  recordChecked,
+  lastChecked,
+  mapLimited,
   resolvePython,
   pipCacheDir,
   findInPipCache,
@@ -925,8 +1109,10 @@ module.exports = {
 if (require.main === module) {
   const command = process.argv[2] || "check";
   if (command === "lock") {
-    writeLockFromPypi().then(
+    const at = new Date();
+    writeLockFromPypi({ now: at }).then(
       (lock) => {
+        recordChecked(readLock(), { now: at });
         const size = formatBytes(lock.wheels.reduce((sum, w) => sum + w.bytes, 0));
         console.log(
           `[FRIDAY] ok       wheelhouse lock: ${lock.wheels.length} wheels for ${lock.pythonTags.join(", ")} (${size})`,

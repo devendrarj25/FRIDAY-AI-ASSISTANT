@@ -141,6 +141,45 @@ describe("2. the packs stage records its own verified stamp", () => {
     expect(stage.recordStamp({ skipped: true }, {}, { root: dir })).toBe(false);
   });
 
+  it("recordStamp writes the bytes really fetched into the run tally: fresh packs and downloaded wheels only", () => {
+    const dir = folder();
+    const result = {
+      staged: [
+        { id: "a", bytes: 1_000, cached: true },
+        { id: "b", bytes: 2_500, cached: false },
+        { id: "c", bytes: 4_000, cached: true },
+      ],
+      wheelhouse: { wheels: 74, bytes: 212_700_000 },
+    };
+    const tally = stage.createTally();
+    tally.progress({ kind: "cached", id: "a" });
+    tally.progress({ kind: "cached", id: "c" });
+    tally.progress({
+      kind: "done",
+      count: 74,
+      downloaded: 3,
+      downloadedBytes: 900_000,
+      bytes: 212_700_000,
+    });
+    expect(tally.wheels).toEqual({ count: 74, downloaded: 3, downloadedBytes: 900_000 });
+    expect(stage.fetchedBytes(result, tally)).toBe(902_500);
+    expect(stage.recordStamp(result, tally, { root: dir, env: {} })).toBe(true);
+    const run = stamp.readTally({ root: dir });
+    expect(run["exe-packs"].counts).toMatchObject({ installed: 4, kept: 73, bytes: 902_500 });
+    // Everything from the cache: no bytes, so Doctor's row says nothing was fetched.
+    const kept = folder();
+    stage.recordStamp(
+      { staged: [{ id: "a", bytes: 1_000, cached: true }], wheelhouse: { wheels: 2, bytes: 10 } },
+      { cachedPacks: 1, wheels: { count: 2, downloaded: 0, downloadedBytes: 0 } },
+      { root: kept, env: {} },
+    );
+    expect(stamp.readTally({ root: kept })["exe-packs"].counts).toMatchObject({
+      installed: 0,
+      kept: 3,
+      bytes: 0,
+    });
+  });
+
   it("is called by the command line run, and the PowerShell script no longer stamps it a second time", () => {
     expect(read("scripts/stage-toolchain.cjs")).toMatch(/recordStamp\(result/);
     expect(read("scripts/setup-windows.ps1")).not.toContain("Save-StageStamp 'exe-packs'");

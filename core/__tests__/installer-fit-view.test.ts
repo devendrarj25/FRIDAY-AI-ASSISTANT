@@ -99,7 +99,8 @@ describe("three groups on a PC with no graphics card", () => {
       "2 GB of memory (RAM)",
       "3 GB of graphics memory (VRAM)",
       "1.9 GB of free disk",
-      "a 1.4 GB download",
+      // A download is decimal GB (1.53e9 bytes reads 1.5 GB, as the model page says); free disk stays GiB.
+      "a 1.5 GB download",
     ]);
     expect(medium.reasons[0]?.text).toMatch(/needs a graphics card/);
     expect(ids(group(models, "supported"))).toContain("voice:hindi-ear");

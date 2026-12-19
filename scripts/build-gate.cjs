@@ -64,8 +64,37 @@ function changedInputs(record, repo) {
 }
 
 /**
+ * The label of the first REQUIRED item (setup-readiness assessNotices) the notice record holds open that was recorded
+ * after the verdict `since` (its `at`), or "" when none is. An item the verdict already weighed (recorded before it) is the
+ * verdict's own business. `readiness` is the readiness module (a stub without assessNotices uses the real one),
+ * `readNotices` the notice reader (tests). Best effort: a record that cannot be read opens nothing.
+ */
+function openSince(readiness, readNotices, home, since) {
+  try {
+    const verdictAt = Date.parse(String(since || ""));
+    if (!Number.isFinite(verdictAt)) return "";
+    const assess =
+      readiness && typeof readiness.assessNotices === "function"
+        ? readiness.assessNotices
+        : require("./setup-readiness.cjs").assessNotices;
+    const read = readNotices || ((root) => require("./setup-notices.cjs").readNotices(root));
+    const later = (read(home) || []).filter(
+      (entry) => entry && Date.parse(String(entry.at || "")) > verdictAt,
+    );
+    if (!later.length) return "";
+    const open = assess(later).blockers || [];
+    const first = open.find((row) => row && (row.label || row.id));
+    return first ? String(first.label || first.id) : "";
+  } catch {
+    return "";
+  }
+}
+
+/**
  * `{ state: "ready"|"doctor"|"setup"|"notReady", reason, record }` for the PC `root` (the FRIDAY data folder) and the project folder
- * `project` (package.json). FRIDAY_REDO_SETUP=1 asks for the full setup again. deps (tests): readiness, ledger, exists.
+ * `project` (package.json). FRIDAY_REDO_SETUP=1 asks for the full setup again. A ready record is not trusted while the
+ * notice record holds a required item open (recorded after the verdict): Doctor runs once. deps (tests): readiness, ledger,
+ * exists, readNotices.
  */
 function decide({ root, project, env = process.env, ...deps } = {}) {
   const home = root || defaultRoot();
@@ -110,6 +139,15 @@ function decide({ root, project, env = process.env, ...deps } = {}) {
         record,
       };
     }
+    // A required item recorded open AFTER the verdict (a runner update that left no starting llama.cpp, run on its own
+    // or by the app) is not covered by it: Doctor runs once instead of the build trusting the record.
+    const opened = openSince(readiness, deps.readNotices, home, record.at);
+    if (opened)
+      return {
+        state: "doctor",
+        reason: `${opened} was recorded open after the last verdict; Doctor runs once`,
+        record,
+      };
     if (record.pkg) {
       const now = require("./npm-newest.cjs").fingerprint(repo);
       if (now !== record.pkg) {

@@ -327,11 +327,15 @@ describe("a full run: rebuild, CUDA torch first, once-a-day probe, silence for r
     expect(calls[1]!.lockText).toMatch(/^torch==2\.15\.0\+cpu/m);
   });
 
-  it("a kept env says nothing: no 'already installed' line, no uv call", () => {
+  it("a kept env prints its one kept line and nothing else: no 'already installed' line, no uv call", () => {
     go();
     const again = go();
     expect(again.calls).toEqual([]);
     expect(again.logs.join("\n")).not.toMatch(/already (installed|in place)/);
+    expect(
+      again.logs.filter((l) => /^ok friday-train-voice: kept \(lock [0-9a-f]{12}, /.test(l)),
+    ).toHaveLength(1);
+    expect(again.logs.join("\n")).not.toMatch(/friday-train-voice: (installed|updated)/);
     expect(again.result.results.map((r: { status: string }) => r.status)).toEqual(["kept"]);
   });
 
@@ -484,6 +488,20 @@ describe("the closure of today is compiled on this PC, the committed lock is the
     ).toBe(false);
   });
 
+  it("pinsOf reads the name==version lines only; pinsSha adds the CUDA tag; pinChanges names what moved", () => {
+    const a = `# h\n${hashed("Jiwer", "1.0")}    # via x\n${hashed("gguf", "0.19")}`;
+    const b = `# other\n${hashed("gguf", "0.19").replace(/c{64}/, "e".repeat(64))}${hashed("jiwer", "1.0")}`;
+    expect(kit.pinsOf(a)).toEqual(["gguf==0.19", "jiwer==1.0"]);
+    expect(kit.pinsSha(a, "")).toBe(kit.pinsSha(b, ""));
+    expect(kit.pinsSha(a, "cu126")).not.toBe(kit.pinsSha(a, "cu132"));
+    const c = `${hashed("jiwer", "1.1")}${hashed("peft", "0.9")}`;
+    expect(kit.pinChanges(a, c)).toEqual([
+      { name: "gguf", from: "0.19", to: "" },
+      { name: "jiwer", from: "1.0", to: "1.1" },
+      { name: "peft", from: "", to: "0.9" },
+    ]);
+  });
+
   describe("in a run", () => {
     let repoRoot = "";
     let root = "";
@@ -568,13 +586,164 @@ describe("the closure of today is compiled on this PC, the committed lock is the
       expect(existsSync(path.join(root, "training", "locks", "friday-train-lite.lock.txt"))).toBe(
         true,
       );
-      // the same closure again: nothing is installed
-      expect(go({ compileLock: closure(newest) }).calls).toEqual([]);
-      // a newer closure: the env is rebuilt with --clear
-      const newer = `${newest}# newer\n`;
+      expect(record().lockPins).toBe(kit.pinsSha(newest, ""));
+      // the same closure again: nothing is installed, and the kept kit says so in one line
+      const again = go({ compileLock: closure(newest) });
+      expect(again.calls).toEqual([]);
+      expect(again.logs).toContain(
+        `ok friday-train-lite: kept (lock ${sha(newest).slice(0, 12)}, 2 packages)`,
+      );
+      // a newer closure (a pin moved): the env is rebuilt with --clear, named as an update with what changed
+      const newer = `# compiled\n${hashed("jiwer", "1.2")}${hashed("gguf", "0.19")}`;
       const third = go({ compileLock: closure(newer) });
       expect(third.calls[0]!.args).toContain("--clear");
       expect(record().lockSha256).toBe(sha(newer));
+      expect(third.logs).toContain(
+        "NOTE friday-train-lite: a newer closure (1 package changed: jiwer 1.1 -> 1.2)",
+      );
+      expect(
+        third.logs.some((l) =>
+          /^ok friday-train-lite: updated to the newest closure in \d+s \(1 package changed\)$/.test(
+            l,
+          ),
+        ),
+      ).toBe(true);
+      expect(third.logs.join("\n")).not.toMatch(/friday-train-lite: installed in/);
+    });
+
+    it("a kit's uv install adds the growth of uv's cache to the run's counter, never the environment's size", () => {
+      const runBytes = require_(path.join(repo, "electron/run-bytes.cjs"));
+      const archive = path.join(root, "cache", "uv", "archive-v0");
+      go({
+        compileLock: closure(newest),
+        env: { FRIDAY_RUN_ID: "kit-run-1" },
+        exec: (label: string, args: string[]) => {
+          if (label.endsWith("venv")) {
+            mkdirSync(path.join(args.at(-1)!, "bin"), { recursive: true });
+            writeFileSync(path.join(args.at(-1)!, "bin", "python"), "");
+          }
+          if (label.endsWith("packages")) {
+            // uv unpacks the fetched wheel into its cache, then links it into the environment
+            mkdirSync(path.join(archive, "e1", "jiwer-1.1.dist-info"), { recursive: true });
+            writeFileSync(path.join(archive, "e1", "jiwer.bin"), Buffer.alloc(6_000));
+            const site = path.join(root, "training", "envs", "friday-train-lite", "lib");
+            mkdirSync(site, { recursive: true });
+            writeFileSync(path.join(site, "jiwer.bin"), Buffer.alloc(80_000));
+          }
+          return { status: 0 };
+        },
+      });
+      expect(record().lockPins).toBe(kit.pinsSha(newest, ""));
+      expect(runBytes.read({ root, runId: "kit-run-1" }).engines).toEqual({ uv: 6_000 });
+    });
+
+    it("a closure that differs only in hash lines or notes keeps the kit: nothing is rebuilt", () => {
+      go({ compileLock: closure(newest) });
+      const churn = `# compiled\n${hashed("jiwer", "1.1").replace(/c{64}/, "d".repeat(64))}    # via friday\n${hashed("gguf", "0.19")}`;
+      expect(sha(churn)).not.toBe(sha(newest));
+      const again = go({ compileLock: closure(churn) });
+      expect(again.calls).toEqual([]);
+      expect(again.logs.some((l) => /^ok friday-train-lite: kept \(lock /.test(l))).toBe(true);
+      expect(record().lockSha256).toBe(sha(newest));
+    });
+
+    it("the committed lock installed as the fallback records its pins, so a compile with the same pins keeps it", () => {
+      go({ compileLock: () => ({ ok: false, reason: "offline" }) });
+      expect(record()).toMatchObject({
+        lockSha256: sha(lockText),
+        lockPins: kit.pinsSha(lockText, ""),
+      });
+      const samePins = `# compiled\n${hashed("gguf", "0.19")}${hashed("jiwer", "1.0")}`;
+      const again = go({ compileLock: closure(samePins) });
+      expect(again.calls).toEqual([]);
+      expect(record().lockSha256).toBe(sha(lockText));
+    });
+
+    it("a record from before the pins were kept, whose compiled lock is proven, is compared pin by pin and gets its pins", () => {
+      go({ compileLock: closure(newest) });
+      const file = path.join(root, "training", "envs", "friday-train-lite", "friday-env.json");
+      const old = JSON.parse(readFileSync(file, "utf8"));
+      delete old.lockPins;
+      writeFileSync(file, JSON.stringify(old));
+      expect(record().lockPins).toBeUndefined();
+      // one more hash line (a release gained a wheel file): the same pins, so nothing is rebuilt
+      const churn = `${newest}${hashed("gguf", "0.19").replace(/c{64}/, "f".repeat(64))}`;
+      expect(sha(churn)).not.toBe(sha(newest));
+      expect(kit.pinsOf(churn)).toEqual(kit.pinsOf(newest));
+      const kept = go({ compileLock: closure(churn) });
+      expect(kept.calls).toEqual([]);
+      expect(kept.logs).toContain(
+        `ok friday-train-lite: kept (lock ${sha(newest).slice(0, 12)}, 2 packages)`,
+      );
+      // the kept record now carries the pins of the lock it was installed from, and keeps the rest of the record
+      expect(record()).toMatchObject({
+        lockSha256: sha(newest),
+        lockSource: "compiled",
+        lockPins: kit.pinsSha(newest, ""),
+      });
+      // a pin that really moved still rebuilds it
+      const moved = `# compiled\n${hashed("jiwer", "1.2")}${hashed("gguf", "0.19")}`;
+      const rebuilt = go({ compileLock: closure(moved) });
+      expect(rebuilt.calls[0]!.args).toContain("--clear");
+      expect(rebuilt.logs).toContain(
+        "NOTE friday-train-lite: a newer closure (1 package changed: jiwer 1.1 -> 1.2)",
+      );
+    });
+
+    it("installedPinsProven holds only for the lock text the record names (line endings normalised)", () => {
+      expect(kit.installedPinsProven(newest, sha(newest))).toBe(true);
+      expect(kit.installedPinsProven(newest.replace(/\n/g, "\r\n"), sha(newest))).toBe(true);
+      expect(kit.installedPinsProven(`${newest}# other\n`, sha(newest))).toBe(false);
+      expect(kit.installedPinsProven("", sha(newest))).toBe(false);
+      expect(kit.installedPinsProven(newest, "")).toBe(false);
+    });
+
+    it("a record from before the pins were kept, whose lock cannot be proven, is compared by the whole text, as before", () => {
+      go({ compileLock: () => ({ ok: false, reason: "offline" }) });
+      const file = path.join(root, "training", "envs", "friday-train-lite", "friday-env.json");
+      const old = JSON.parse(readFileSync(file, "utf8"));
+      delete old.lockPins;
+      writeFileSync(file, JSON.stringify(old));
+      // the committed lock on disk is no longer the text the record names (same pins, another note)
+      writeFileSync(
+        path.join(repoRoot, "config", "training-envs", "l.lock.txt"),
+        `${lockText}# edited\n`,
+      );
+      const samePins = `# compiled\n${hashed("gguf", "0.19")}${hashed("jiwer", "1.0")}`;
+      expect(kit.pinsOf(samePins)).toEqual(kit.pinsOf(lockText));
+      const rebuilt = go({ compileLock: closure(samePins) });
+      expect(rebuilt.calls[0]!.args).toContain("--clear");
+      expect(record().lockPins).toBe(kit.pinsSha(samePins, ""));
+      // the rebuild of an installed kit is an update, never a first install, even with the same pins
+      expect(rebuilt.logs).toContain("NOTE friday-train-lite: a newer closure (the same pins)");
+      expect(
+        rebuilt.logs.some((l) =>
+          /^ok friday-train-lite: updated to the newest closure in \d+s \(the same pins\)$/.test(l),
+        ),
+      ).toBe(true);
+      expect(rebuilt.logs.join("\n")).not.toMatch(/friday-train-lite: installed in/);
+    });
+
+    it("a move to another CUDA tag with the same pins rebuilds the kit and names the tag as the update", () => {
+      go({ compileLock: closure(newest) });
+      const file = path.join(root, "training", "envs", "friday-train-lite", "friday-env.json");
+      const was = JSON.parse(readFileSync(file, "utf8"));
+      writeFileSync(
+        file,
+        JSON.stringify({ ...was, cudaTag: "cu126", lockPins: kit.pinsSha(newest, "cu126") }),
+      );
+      const moved = go({ compileLock: closure(newest) });
+      expect(moved.calls[0]!.args).toContain("--clear");
+      expect(moved.logs).toContain("NOTE friday-train-lite: a newer closure (CUDA cu126 -> none)");
+      expect(
+        moved.logs.some((l) =>
+          /^ok friday-train-lite: updated to the newest closure in \d+s \(CUDA cu126 -> none\)$/.test(
+            l,
+          ),
+        ),
+      ).toBe(true);
+      expect(record().lockPins).toBe(kit.pinsSha(newest, ""));
+      expect(record().cudaTag).toBeUndefined();
     });
 
     it("an uncompilable closure installs the committed lock and says so; a compiled one that fails to install falls back too", () => {

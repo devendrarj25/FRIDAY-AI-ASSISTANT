@@ -6,9 +6,12 @@
  */
 import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const require_ = createRequire(import.meta.url);
+const root = path.resolve(import.meta.dirname, "../..");
 const ui: any = require_("../../scripts/live-console.cjs");
 const activity: any = require_("../../electron/activity.cjs");
 const withActivity: any = require_("../../scripts/with-activity.cjs");
@@ -308,5 +311,137 @@ describe("the ticker process does not outlive its parent", () => {
     expect(withActivity.parentAlive(4321, gone)).toBe(false);
     expect(withActivity.parentAlive(4321, denied)).toBe(true);
     expect(withActivity.parentAlive(0, gone)).toBe(true);
+  });
+});
+
+describe("the ticker of a synchronous call leaves no line behind on a real console", () => {
+  const fakeSpawn = () => {
+    const calls: { cmd: string; args: string[]; killed: number }[] = [];
+    const spawnChild = (cmd: string, args: string[]) => {
+      const call = { cmd, args, killed: 0 };
+      calls.push(call);
+      return { on: () => undefined, kill: () => void (call.killed += 1) };
+    };
+    return { calls, spawnChild };
+  };
+  const quiet = () => {
+    const before = process.env["FRIDAY_ACTIVITY"];
+    delete process.env["FRIDAY_ACTIVITY"];
+    return () => {
+      if (before === undefined) delete process.env["FRIDAY_ACTIVITY"];
+      else process.env["FRIDAY_ACTIVITY"] = before;
+    };
+  };
+
+  it("live: the child draws one row in place, and stop kills it, waits for its last frame and erases the row once", () => {
+    const restore = quiet();
+    try {
+      const { calls, spawnChild } = fakeSpawn();
+      const out: string[] = [];
+      const waits: number[] = [];
+      let clock = 50_000;
+      const ticker = withActivity.startTickerProcess({
+        label: "checking which CUDA build of torch fits this PC",
+        first: 4000,
+        every: 10000,
+        live: true,
+        spawnChild,
+        stream: { isTTY: true, write: (t: string) => void out.push(t) },
+        sleep: (ms: number) => void waits.push(ms),
+        now: () => clock,
+      });
+      // The call ran past the one second the live row waits before its first frame.
+      clock += 3_000;
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.args[1]).toBe("--ticker-live");
+      expect(calls[0]!.args[2]).toBe("checking which CUDA build of torch fits this PC");
+      expect(calls[0]!.args).not.toContain("--ticker");
+      ticker.stop();
+      ticker.stop();
+      expect(calls[0]!.killed).toBe(1);
+      expect(waits).toEqual([120]);
+      // The erase comes after the wait, so a frame the killed ticker was writing cannot land after it.
+      expect(out).toEqual(["\r\x1b[K\x1b[?25h"]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("live: a call that returns before the first frame could be drawn is not waited for and wipes nothing", () => {
+    const restore = quiet();
+    try {
+      const { calls, spawnChild } = fakeSpawn();
+      const out: string[] = [];
+      const waits: number[] = [];
+      let clock = 50_000;
+      const ticker = withActivity.startTickerProcess({
+        label: "reading the newest release",
+        first: 4000,
+        live: true,
+        spawnChild,
+        stream: { isTTY: true, write: (t: string) => void out.push(t) },
+        sleep: (ms: number) => void waits.push(ms),
+        now: () => clock,
+      });
+      clock += 999;
+      ticker.stop();
+      expect(calls[0]!.args[1]).toBe("--ticker-live");
+      expect(calls[0]!.killed).toBe(1);
+      expect(waits).toEqual([]);
+      expect(out).toEqual([]);
+      // A short `first` shortens the wait for the first frame, and so the time after which stop erases.
+      const quick = fakeSpawn();
+      const ticker2 = withActivity.startTickerProcess({
+        label: "probe",
+        first: 200,
+        live: true,
+        spawnChild: quick.spawnChild,
+        stream: { isTTY: true, write: (t: string) => void out.push(t) },
+        sleep: (ms: number) => void waits.push(ms),
+        now: () => clock,
+      });
+      clock += 200;
+      ticker2.stop();
+      expect(waits).toEqual([120]);
+      expect(out).toEqual(["\r\x1b[K\x1b[?25h"]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("log: the plain ticker is kept byte for byte, and stop writes nothing and does not wait", () => {
+    const restore = quiet();
+    try {
+      const { calls, spawnChild } = fakeSpawn();
+      const out: string[] = [];
+      const waits: number[] = [];
+      const ticker = withActivity.startTickerProcess({
+        label: "npm ci",
+        live: false,
+        spawnChild,
+        stream: { isTTY: false, write: (t: string) => void out.push(t) },
+        sleep: (ms: number) => void waits.push(ms),
+      });
+      expect(calls[0]!.args[1]).toBe("--ticker");
+      ticker.stop();
+      expect(calls[0]!.killed).toBe(1);
+      expect(out).toEqual([]);
+      expect(waits).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("withActivity goes live only on a real console; a command that prints to the console itself keeps the plain lines", () => {
+    const source = readFileSync(path.join(root, "scripts", "with-activity.cjs"), "utf8");
+    expect(source).toMatch(
+      /startTickerProcess\(\{ label, watch, live: liveWanted\(\), \.\.\.timing \}\)/,
+    );
+    expect(source).toContain("withActivity(label, watch, run, { ...timing, live: false })");
+    // The live ticker keeps away from a download board and erases itself on a signal and when its parent is gone.
+    expect(source).toContain("boardActive: () => core.boardIsActive(1500)");
+    expect(source).toMatch(/for \(const signal of \["SIGTERM", "SIGINT", "SIGBREAK", "SIGHUP"\]\)/);
+    expect(withActivity.liveWanted({}, { isTTY: false })).toBe(false);
+    expect(withActivity.liveWanted({ FRIDAY_LIVE_LINE: "0" }, { isTTY: true })).toBe(false);
   });
 });

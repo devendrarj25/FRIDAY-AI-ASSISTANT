@@ -35,6 +35,11 @@
 const STATES = Object.freeze(["supported", "limited", "unsupported"]);
 
 const GIB = 1024 ** 3;
+/**
+ * One GB of a download (and of a size written in a row's facts) is decimal, 1e9 bytes, the way a file size is printed and
+ * the way setup-plan.cjs counts it (DISK_GB). Memory and free space stay in GiB.
+ */
+const DOWNLOAD_GB = 1e9;
 /** The downloader refuses a file unless the drive has this many times its size free (model-download.cjs). */
 const DISK_FACTOR = 1.3;
 /** A download this big on a metered connection is flagged. */
@@ -120,7 +125,7 @@ function requirementsOf(row) {
     positive(facts.diskBytes) ??
     positive(r.diskBytes) ??
     positive(r.needBytes) ??
-    (positive(own.diskGb) ?? positive(facts.diskGb) ?? 0) * GIB;
+    (positive(own.diskGb) ?? positive(facts.diskGb) ?? 0) * DOWNLOAD_GB;
   const downloadBytes = positive(own.downloadBytes) ?? positive(r.bytes) ?? diskBytes;
   return {
     ramGb: pick("ramGb", "minRamGb"),
@@ -154,7 +159,7 @@ function needsOf(req) {
     vulkan: req.vulkan,
     avx2: req.avx2,
     network: Boolean(req.downloadBytes),
-    downloadGb: req.downloadBytes ? round1(req.downloadBytes / GIB) : null,
+    downloadGb: req.downloadBytes ? round1(req.downloadBytes / DOWNLOAD_GB) : null,
   };
 }
 
@@ -399,7 +404,7 @@ function check(req, f, installed, add) {
         add(
           "limit",
           "metered-network",
-          `A ${round1(req.downloadBytes / GIB)} GB download on a metered connection.`,
+          `A ${round1(req.downloadBytes / DOWNLOAD_GB)} GB download on a metered connection.`,
         );
     }
   }

@@ -88,17 +88,35 @@ def frontend_state() -> str:
         return "missing-data"
 
 
+def spoken_frontend_state() -> str:
+    """The front-end state a spoken clip was made under: ``off`` when the switch sends the text as written, else
+    ``frontend_state()``. A saved clip carries it, so a line read before the Lekhani data arrived is not replayed
+    after. Never raises."""
+    if os.environ.get(FRONTEND_SWITCH, "").strip() == "0":
+        return "off"
+    return frontend_state()
+
+
+def text_version() -> str:
+    """A short fingerprint of the built-in pronunciation map, or "" when it cannot be read. Never raises."""
+    try:
+        return str(voice_text_frontend.TEXT_VERSION or "")
+    except Exception:  # noqa: BLE001 - an identity field never breaks a reply
+        return ""
+
+
 def supertonic_text(text: str, lang: str = "") -> str:
     """The text Supertonic should read: Roman Hindi words in Devanagari (English words, digits handled by the
-    Supertonic clause front-end as before). The text as written when the switch is off, the Lekhani data is missing,
-    no word was converted, or the front-end failed. Never raises."""
+    Supertonic clause front-end as before). Without the Lekhani data the hand-checked spelling table still converts the
+    words it knows. The text as written when the switch is off, no word was converted, or the front-end failed.
+    Never raises."""
     if os.environ.get(FRONTEND_SWITCH, "").strip() == "0":
         return text
     try:
         prepared = voice_text_frontend.prepare(text, lang)
     except Exception:  # noqa: BLE001 - prepare never raises; this guards a broken import of its data
         return text
-    if prepared.frontend != voice_text_frontend.STATE_READY or prepared.converted <= 0 or not prepared.text.strip():
+    if prepared.converted <= 0 or not prepared.text.strip():
         return text
     return prepared.text
 

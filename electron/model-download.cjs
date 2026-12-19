@@ -3096,11 +3096,15 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
         ) {
           onEvent?.({ status: "already on disk", progress: 100 });
           remember(root, job, { status: "installed", dest, sourceUrl: fileUrl });
+          // Kept, not fetched: `bytes` is the size in place and `downloaded: 0` says nothing crossed the network, the
+          // same shape every other reuse road returns.
           return {
             ok: true,
             via: source.kind,
             path: dest,
             bytes: fs.statSync(dest).size,
+            downloaded: 0,
+            reused: true,
             source: label,
             attempts,
           };
