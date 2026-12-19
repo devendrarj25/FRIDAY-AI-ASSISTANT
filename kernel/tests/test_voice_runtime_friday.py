@@ -931,8 +931,27 @@ def test_every_speak_pcm_reply_names_its_text_front_end_and_map_fingerprint(engi
     assert _speak(text="Open the calendar.")["frontend"] == "off"
 
 
+def _wav_writer(monkeypatch):
+    """The speak op encodes with soundfile; a stand-in writer keeps these reply-field tests running where the wheel is
+    absent (the hosted kernel lane), so they never turn into skips. The bytes are a RIFF header plus silence."""
+    import sys
+    import types
+
+    try:
+        import soundfile  # noqa: F401  (the real writer is used when it is installed)
+
+        return
+    except ImportError:
+        pass
+
+    def write(buf, audio, rate, format="WAV"):
+        buf.write(b"RIFF" + b"\0" * 60)
+
+    monkeypatch.setitem(sys.modules, "soundfile", types.SimpleNamespace(write=write))
+
+
 def test_the_wav_speak_reply_names_the_engine_that_spoke_and_its_front_end(engine, monkeypatch, tmp_path):
-    pytest.importorskip("soundfile")
+    _wav_writer(monkeypatch)
     import lekhani_translit
 
     monkeypatch.delenv("FRIDAY_TTS_FRONTEND", raising=False)
@@ -946,7 +965,7 @@ def test_the_wav_speak_reply_names_the_engine_that_spoke_and_its_front_end(engin
 
 
 def test_a_wav_clip_the_package_made_says_so_and_why(engine, monkeypatch, tmp_path):
-    pytest.importorskip("soundfile")
+    _wav_writer(monkeypatch)
     monkeypatch.setattr(friday_voice, "open_voice", lambda model_dir, *, threads=None: None)
     reply, _ = voice_runtime._handle({"op": "speak", "text": "Open the calendar.", "out": str(tmp_path / "b.wav")})
     assert reply["ok"] is True and PipTTS.seen == ["Open the calendar."]

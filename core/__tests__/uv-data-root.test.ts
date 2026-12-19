@@ -75,9 +75,12 @@ describe("python-runtime: uv is looked up with the FRIDAY data root", () => {
     const data = temp();
     const newer = path.join(data, "tools", "uv-new");
     const older = path.join(data, "path-bin");
+    // The real platform: its PATH separator and its uv name, so a drive letter (D:\...) is never split as a PATH entry.
+    const platform = process.platform;
+    const uv = platform === "win32" ? "uv.exe" : "uv";
     for (const dir of [newer, older]) {
       fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(path.join(dir, "uv"), "");
+      fs.writeFileSync(path.join(dir, uv), "");
     }
     fs.mkdirSync(path.join(data, "runtime"), { recursive: true });
     fs.writeFileSync(
@@ -86,9 +89,9 @@ describe("python-runtime: uv is looked up with the FRIDAY data root", () => {
     );
     const env = { PATH: older };
     const lookup = runtime.uvLookupRoot({ FRIDAY_ROOT: data }, {});
-    expect(training.findUv({ root: lookup, env, platform: "linux" })).toBe(path.join(newer, "uv"));
+    expect(training.findUv({ root: lookup, env, platform })).toBe(path.join(newer, uv));
     // The checkout holds no such record: there the older uv on PATH answers (the shadow this lookup removes).
-    expect(training.findUv({ root: temp(), env, platform: "linux" })).toBe(path.join(older, "uv"));
+    expect(training.findUv({ root: temp(), env, platform })).toBe(path.join(older, uv));
   });
 });
 
